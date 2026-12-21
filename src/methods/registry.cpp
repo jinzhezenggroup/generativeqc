@@ -171,6 +171,9 @@ void validate_system(const MethodDefinition& definition, const core::System& sys
 void validate_preliminary_system(const generativeqc_method_descriptor& descriptor,
                                  const core::System& system) {
   if (!descriptor.initial_guess) return;
+  // Periodic solvers always build their own periodic H_core(k) initial guess
+  // rather than molecular preliminary density seeds.
+  if (system.periodic.enabled) return;
   // Automatic domain misses belong to each prepared item, not shared batch admission.
   if (descriptor.initial_guess->kind == GENERATIVEQC_INITIAL_GUESS_AUTO_CPU ||
       descriptor.initial_guess->kind == GENERATIVEQC_INITIAL_GUESS_AUTO_HUCKEL_CPU)

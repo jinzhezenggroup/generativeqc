@@ -55,6 +55,14 @@ struct PeriodicKPoint {
   double weight{1.0};
 };
 
+/** Periodic electronic occupation / metallic smearing scheme. */
+enum class PeriodicOccupationScheme : std::uint32_t {
+  Fixed = 0,
+  FermiDirac = 1,
+  Gaussian = 2,
+  MethfesselPaxton = 3,
+};
+
 struct PeriodicBoundary {
   bool enabled{false};
   std::array<bool, 3> pbc{false, false, false};
@@ -62,12 +70,19 @@ struct PeriodicBoundary {
   std::array<double, 9> lattice{};
   /** Optional explicit Brillouin-zone k-point set; empty denotes Gamma-only. */
   std::vector<PeriodicKPoint> kpoints;
+  /** Electronic occupation scheme and smearing width sigma in Hartree. */
+  PeriodicOccupationScheme occupation_scheme{PeriodicOccupationScheme::Fixed};
+  double smearing_width_eh{0.0};
 
   [[nodiscard]] bool is_gamma_only() const noexcept {
     if (kpoints.empty()) return true;
     if (kpoints.size() != 1u) return false;
     const auto& f = kpoints[0].fractional;
     return std::abs(f[0]) <= 1.0e-14 && std::abs(f[1]) <= 1.0e-14 && std::abs(f[2]) <= 1.0e-14;
+  }
+
+  [[nodiscard]] bool is_smeared() const noexcept {
+    return occupation_scheme != PeriodicOccupationScheme::Fixed;
   }
 };
 

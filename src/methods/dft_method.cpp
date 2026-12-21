@@ -6043,8 +6043,15 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
           "periodic PBE RKS currently requires electrically neutral cells (charge == 0)");
     }
-    if (system_.multiplicity != 1u || system_.electron_count <= 0 ||
-        (system_.electron_count % 2) != 0) {
+    if (system_.periodic.is_smeared()) {
+      if (system_.multiplicity != 1u || system_.electron_count <= 0) {
+        throw MethodError(
+            GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "smeared periodic RKS currently requires a spin-paired cell (multiplicity == 1) with "
+            "at least one electron");
+      }
+    } else if (system_.multiplicity != 1u || system_.electron_count <= 0 ||
+               (system_.electron_count % 2) != 0) {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "periodic PBE RKS requires a closed-shell even-electron singlet cell");
     }
@@ -6084,6 +6091,8 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     options.df_metric_threshold = df_metric_threshold_;
     options.compute_forces = compute_forces;
     options.compute_stress = compute_stress;
+    options.occupation_scheme = system_.periodic.occupation_scheme;
+    options.smearing_width_eh = system_.periodic.smearing_width_eh;
     if (df_memory_budget_bytes_ > 0u) {
       options.df_memory_budget_bytes = static_cast<std::size_t>(df_memory_budget_bytes_);
     }
@@ -6121,6 +6130,19 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     result.convergence.converged = periodic_result.converged;
     result.physical_residual_rms = periodic_result.residual_rms;
     result.executed_backend = backend_;
+    if (periodic_result.has_smearing) {
+      generativeqc_periodic_occupation_diagnostic_v1 occ_diag{};
+      occ_diag.struct_size = sizeof(generativeqc_periodic_occupation_diagnostic_v1);
+      occ_diag.abi_version = GENERATIVEQC_ABI_VERSION;
+      occ_diag.available = 1;
+      occ_diag.scheme = static_cast<std::uint32_t>(system_.periodic.occupation_scheme);
+      occ_diag.smearing_width_eh = system_.periodic.smearing_width_eh;
+      occ_diag.fermi_level_eh = periodic_result.fermi_level;
+      occ_diag.entropy_energy_eh = periodic_result.entropy_energy;
+      occ_diag.internal_energy_eh = periodic_result.internal_energy;
+      occ_diag.free_energy_eh = periodic_result.total_energy;
+      result.periodic_occupation_diagnostic = occ_diag;
+    }
     return result;
   }
 

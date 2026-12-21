@@ -2356,6 +2356,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_calculation_get_periodic_occupation_diagnostic_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "d90560165ab430e47e304af9baeffbdaebc1ed39c991691285170af81c977888",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_calculation_get_precision_provenance": {
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",
@@ -4750,6 +4766,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/c_api/system_hf.h",
       "signature_sha256": "3e281c1aa29017c4f61742dabde4773d49a97bf8fe1cff2687b087bc4c286de4",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_system_set_periodic_smearing_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/system_hf.h",
+      "signature_sha256": "f4d775c37c35eab7f7e2933b15d1cf5e26bc458c5ef397314bc8b2ab3a38af6a",
       "required_facets": [
         "behavior",
         "errors",

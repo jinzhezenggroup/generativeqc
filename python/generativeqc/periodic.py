@@ -60,6 +60,8 @@ _CANONICAL_STRESS_DEFINITION = "cauchy_dE_depsilon_over_volume"
 _CANONICAL_STRESS_UNITS = "Hartree/Bohr^3"
 _CANONICAL_STRESS_SIGN = "positive_dE_depsilon"
 _CANONICAL_LATTICE_DERIVATIVE_UNITS = "Hartree/Bohr"
+# Exact CODATA 2018 Boltzmann constant k_B in Hartree / Kelvin (1.380649e-23 J/K / E_h).
+_KB_HARTREE_PER_KELVIN = 3.1668115634556076e-6
 
 
 def _strict_bool(value: typing.Any, *, label: str) -> bool:
@@ -816,6 +818,112 @@ class OccupationMetadata:
         object.__setattr__(self, "smearing_width_eh", width)
         object.__setattr__(self, "fermi_level_eh", fermi)
         object.__setattr__(self, "entropy_contribution_eh", entropy)
+
+    @classmethod
+    def _build_smeared(
+        cls,
+        scheme: str,
+        *,
+        smearing_width_eh: float | None = None,
+        electronic_temperature_k: float | None = None,
+        objective: str = "mermin_free_energy",
+    ) -> OccupationMetadata:
+        if smearing_width_eh is None and electronic_temperature_k is None:
+            raise ValueError(
+                f"smeared occupation scheme {scheme!r} requires a positive "
+                "smearing_width_eh or electronic_temperature_k"
+            )
+        width = (
+            None
+            if smearing_width_eh is None
+            else _finite_real_scalar(
+                smearing_width_eh, label="smearing_width_eh", positive=True
+            )
+        )
+        temp = (
+            None
+            if electronic_temperature_k is None
+            else _finite_real_scalar(
+                electronic_temperature_k,
+                label="electronic_temperature_k",
+                positive=True,
+            )
+        )
+        if width is None:
+            assert temp is not None
+            width = temp * _KB_HARTREE_PER_KELVIN
+        elif temp is None:
+            temp = width / _KB_HARTREE_PER_KELVIN
+        else:
+            expected_width = temp * _KB_HARTREE_PER_KELVIN
+            if abs(width - expected_width) > 1.0e-9 * max(width, expected_width):
+                raise ValueError(
+                    "smearing_width_eh and electronic_temperature_k are inconsistent "
+                    "with sigma = k_B * T_e"
+                )
+        return cls(
+            scheme=scheme,
+            electronic_temperature_k=temp,
+            smearing_width_eh=width,
+            objective=objective,
+        )
+
+    @classmethod
+    def fixed(cls) -> OccupationMetadata:
+        """Build fixed integer ground-state occupation metadata."""
+        return cls(
+            scheme="fixed",
+            electronic_temperature_k=0.0,
+            objective="internal_energy",
+        )
+
+    @classmethod
+    def fermi_dirac(
+        cls,
+        *,
+        electronic_temperature_k: float | None = None,
+        smearing_width_eh: float | None = None,
+        objective: str = "mermin_free_energy",
+    ) -> OccupationMetadata:
+        """Build Fermi-Dirac metallic smearing metadata (sigma = k_B * T_e)."""
+        return cls._build_smeared(
+            "fermi_dirac",
+            smearing_width_eh=smearing_width_eh,
+            electronic_temperature_k=electronic_temperature_k,
+            objective=objective,
+        )
+
+    @classmethod
+    def gaussian(
+        cls,
+        *,
+        smearing_width_eh: float | None = None,
+        electronic_temperature_k: float | None = None,
+        objective: str = "mermin_free_energy",
+    ) -> OccupationMetadata:
+        """Build Gaussian metallic smearing metadata."""
+        return cls._build_smeared(
+            "gaussian",
+            smearing_width_eh=smearing_width_eh,
+            electronic_temperature_k=electronic_temperature_k,
+            objective=objective,
+        )
+
+    @classmethod
+    def methfessel_paxton(
+        cls,
+        *,
+        smearing_width_eh: float | None = None,
+        electronic_temperature_k: float | None = None,
+        objective: str = "mermin_free_energy",
+    ) -> OccupationMetadata:
+        """Build first-order Methfessel-Paxton metallic smearing metadata."""
+        return cls._build_smeared(
+            "methfessel_paxton",
+            smearing_width_eh=smearing_width_eh,
+            electronic_temperature_k=electronic_temperature_k,
+            objective=objective,
+        )
 
     def to_payload(self) -> dict[str, object]:
         """Return a detached, JSON-serializable occupation metadata dictionary."""

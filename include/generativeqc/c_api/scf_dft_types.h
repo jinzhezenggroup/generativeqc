@@ -119,6 +119,30 @@ typedef struct generativeqc_periodic_stress_v1 {
   double stress[9];
 } generativeqc_periodic_stress_v1;
 
+/** Periodic electronic occupation / metallic smearing scheme selector. */
+typedef uint32_t generativeqc_periodic_occupation_scheme;
+enum {
+  GENERATIVEQC_PERIODIC_OCCUPATION_FIXED = 0,
+  GENERATIVEQC_PERIODIC_OCCUPATION_FERMI_DIRAC = 1,
+  GENERATIVEQC_PERIODIC_OCCUPATION_GAUSSIAN = 2,
+  GENERATIVEQC_PERIODIC_OCCUPATION_METHFESSEL_PAXTON = 3,
+};
+
+/** Converged smeared periodic occupation thermodynamics (Hartree).
+ * free_energy_eh == internal_energy_eh + entropy_energy_eh is the variational
+ * Mermin free energy differentiated by analytic periodic forces and stress. */
+typedef struct generativeqc_periodic_occupation_diagnostic_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  int32_t available;
+  uint32_t scheme;
+  double smearing_width_eh;
+  double fermi_level_eh;
+  double entropy_energy_eh;
+  double internal_energy_eh;
+  double free_energy_eh;
+} generativeqc_periodic_occupation_diagnostic_v1;
+
 /** One semilocal XC component from the compiler-owned KS execution plan. */
 typedef struct generativeqc_ks_semilocal_component {
   /** Stable compiler component identifier such as GGA_X_PBE. */

@@ -125,7 +125,7 @@ def test_periodic_pbe_cuda_capabilities_and_metadata_contract() -> None:
     assert pcaps.supported_backends == frozenset({"cuda"})
     assert pcaps.supports_gamma_only is True
     assert pcaps.supports_kpoints is True
-    assert pcaps.supports_metallic_occupations is False
+    assert pcaps.supports_metallic_occupations is True
     assert pcaps.supports_exact_exchange is False
 
     cell = _h2_cubic_cell()

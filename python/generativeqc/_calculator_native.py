@@ -943,6 +943,43 @@ class _CalculatorNativeMixin:
             context=context,
         )
 
+    def _attach_periodic_smearing(
+        self,
+        context: ctypes.c_void_p,
+        system: ctypes.c_void_p,
+        occupations: typing.Any,
+    ) -> None:
+        """Attach metallic occupation smearing parameters to a native periodic system."""
+        if occupations is None or occupations.scheme == "fixed":
+            return
+        from .periodic import _KB_HARTREE_PER_KELVIN
+
+        scheme_map = {
+            "fermi_dirac": _native.PERIODIC_OCCUPATION_FERMI_DIRAC,
+            "gaussian": _native.PERIODIC_OCCUPATION_GAUSSIAN,
+            "methfessel_paxton": _native.PERIODIC_OCCUPATION_METHFESSEL_PAXTON,
+        }
+        scheme_id = scheme_map.get(occupations.scheme)
+        if scheme_id is None:
+            raise ValueError(f"unsupported occupation scheme {occupations.scheme!r}")
+        width_eh = (
+            float(occupations.smearing_width_eh)
+            if occupations.smearing_width_eh is not None
+            else float(occupations.electronic_temperature_k) * _KB_HARTREE_PER_KELVIN
+        )
+        set_smearing = getattr(
+            self._library, "generativeqc_system_set_periodic_smearing_v1", None
+        )
+        if set_smearing is None:
+            raise NotImplementedError(
+                "loaded native library does not support periodic metallic occupation smearing"
+            )
+        _native.check(
+            self._library,
+            set_smearing(context, system, scheme_id, width_eh),
+            context=context,
+        )
+
     def _create_native_system(
         self,
         context: ctypes.c_void_p,
@@ -956,6 +993,7 @@ class _CalculatorNativeMixin:
         consumer: str | None = None,
         cell: typing.Any = None,
         kpoints: typing.Any = None,
+        occupations: typing.Any = None,
     ) -> ctypes.c_void_p:
         if self._method in (_native.METHOD_GFN1_XTB, _native.METHOD_GFN2_XTB):
             if basis is not None:
@@ -1016,6 +1054,7 @@ class _CalculatorNativeMixin:
                 )
                 try:
                     self._attach_periodic_kpoints(context, system, kpoints)
+                    self._attach_periodic_smearing(context, system, occupations)
                 except BaseException:
                     self._library.generativeqc_system_destroy(system)
                     raise
@@ -1273,6 +1312,7 @@ class _CalculatorNativeMixin:
             )
             try:
                 self._attach_periodic_kpoints(context, system, kpoints)
+                self._attach_periodic_smearing(context, system, occupations)
             except BaseException:
                 self._library.generativeqc_system_destroy(system)
                 raise

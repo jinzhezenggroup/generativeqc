@@ -478,6 +478,153 @@ bool build_periodic_canonical_orthogonalizer(const std::vector<double>& overlap,
   return true;
 }
 
+bool solve_periodic_smeared_occupations(core::PeriodicOccupationScheme scheme,
+                                        double smearing_width_eh, double nelec,
+                                        const std::vector<std::vector<double>>& eps_k,
+                                        const std::vector<double>& weights_k,
+                                        PeriodicSmearedOccupationResult& out, std::string& error) {
+  out = {};
+  if (scheme == core::PeriodicOccupationScheme::Fixed) {
+    error = "solve_periodic_smeared_occupations requires a smeared occupation scheme";
+    return false;
+  }
+  if (!std::isfinite(smearing_width_eh) || !(smearing_width_eh > 0.0)) {
+    error = "periodic smearing width must be finite and strictly positive";
+    return false;
+  }
+  if (eps_k.empty() || eps_k.size() != weights_k.size()) {
+    error = "periodic smeared occupation solver received mismatched k-point arrays";
+    return false;
+  }
+
+  double max_electrons = 0.0;
+  double min_eps = std::numeric_limits<double>::infinity();
+  double max_eps = -std::numeric_limits<double>::infinity();
+  for (std::size_t m = 0; m < eps_k.size(); ++m) {
+    max_electrons += 2.0 * weights_k[m] * static_cast<double>(eps_k[m].size());
+    for (double e : eps_k[m]) {
+      min_eps = std::min(min_eps, e);
+      max_eps = std::max(max_eps, e);
+    }
+  }
+  if (!(nelec > 0.0) || nelec > max_electrons + 1.0e-12) {
+    error =
+        "periodic basis has fewer linearly independent orbitals than required for target electron "
+        "count";
+    return false;
+  }
+
+  out.occupations_k.resize(eps_k.size());
+  if (nelec >= max_electrons - 1.0e-12) {
+    for (std::size_t m = 0; m < eps_k.size(); ++m) {
+      out.occupations_k[m].assign(eps_k[m].size(), 2.0);
+    }
+    out.fermi_level = max_eps + 10.0 * smearing_width_eh;
+    out.entropy_energy = 0.0;
+    return true;
+  }
+
+  constexpr double kInvSqrtPi = 0.564189583547756286948079451560772585844;
+  auto f_spin = [&](double x) noexcept -> double {
+    switch (scheme) {
+      case core::PeriodicOccupationScheme::FermiDirac:
+        if (x > 40.0) return 0.0;
+        if (x < -40.0) return 1.0;
+        return 1.0 / (1.0 + std::exp(x));
+      case core::PeriodicOccupationScheme::Gaussian:
+        return 0.5 * std::erfc(x);
+      case core::PeriodicOccupationScheme::MethfesselPaxton: {
+        // Order-1 Methfessel-Paxton: f(x) = 0.5*erfc(x) - (1/(2*sqrt(pi)))*x*exp(-x^2).
+        const double ex2 = (std::abs(x) > 30.0) ? 0.0 : std::exp(-x * x);
+        return 0.5 * std::erfc(x) - 0.5 * kInvSqrtPi * x * ex2;
+      }
+      case core::PeriodicOccupationScheme::Fixed:
+      default:
+        return 0.0;
+    }
+  };
+  auto entropy_spatial = [&](double x) noexcept -> double {
+    switch (scheme) {
+      case core::PeriodicOccupationScheme::FermiDirac: {
+        const double f = f_spin(x);
+        if (f <= 1.0e-15 || f >= 1.0 - 1.0e-15) return 0.0;
+        return 2.0 * smearing_width_eh * (f * std::log(f) + (1.0 - f) * std::log(1.0 - f));
+      }
+      case core::PeriodicOccupationScheme::Gaussian: {
+        const double ex2 = (std::abs(x) > 30.0) ? 0.0 : std::exp(-x * x);
+        return -smearing_width_eh * kInvSqrtPi * ex2;
+      }
+      case core::PeriodicOccupationScheme::MethfesselPaxton: {
+        // Variational entropy paired with order-1 MP occupation so d(E_int + E_ent)/dn = mu.
+        const double ex2 = (std::abs(x) > 30.0) ? 0.0 : std::exp(-x * x);
+        return smearing_width_eh * kInvSqrtPi * (x * x - 0.5) * ex2;
+      }
+      case core::PeriodicOccupationScheme::Fixed:
+      default:
+        return 0.0;
+    }
+  };
+
+  const double inv_sigma = 1.0 / smearing_width_eh;
+  auto count_electrons = [&](double mu) noexcept -> double {
+    double total = 0.0;
+    for (std::size_t m = 0; m < eps_k.size(); ++m) {
+      const double w2 = 2.0 * weights_k[m];
+      for (double e : eps_k[m]) {
+        total += w2 * f_spin((e - mu) * inv_sigma);
+      }
+    }
+    return total;
+  };
+
+  double lo = min_eps - 10.0 * smearing_width_eh;
+  double hi = max_eps + 10.0 * smearing_width_eh;
+  for (int expand = 0; expand < 64 && count_electrons(lo) > nelec; ++expand) {
+    lo -= 20.0 * smearing_width_eh;
+  }
+  for (int expand = 0; expand < 64 && count_electrons(hi) < nelec; ++expand) {
+    hi += 20.0 * smearing_width_eh;
+  }
+  if (count_electrons(lo) > nelec || count_electrons(hi) < nelec) {
+    error = "failed to bracket chemical potential for periodic smeared occupations";
+    return false;
+  }
+
+  double mu = 0.5 * (lo + hi);
+  for (int it = 0; it < 120; ++it) {
+    mu = 0.5 * (lo + hi);
+    const double n_mid = count_electrons(mu);
+    if (n_mid < nelec) {
+      lo = mu;
+    } else {
+      hi = mu;
+    }
+    if (std::abs(hi - lo) <= 1.0e-14 * std::max(1.0, std::abs(mu))) {
+      break;
+    }
+  }
+  mu = 0.5 * (lo + hi);
+  const double n_final = count_electrons(mu);
+  if (std::abs(n_final - nelec) > 1.0e-10 * std::max(1.0, nelec)) {
+    error = "periodic smeared occupation root-finder did not achieve electron conservation";
+    return false;
+  }
+
+  double entropy = 0.0;
+  for (std::size_t m = 0; m < eps_k.size(); ++m) {
+    out.occupations_k[m].resize(eps_k[m].size());
+    const double wk = weights_k[m];
+    for (std::size_t i = 0; i < eps_k[m].size(); ++i) {
+      const double x = (eps_k[m][i] - mu) * inv_sigma;
+      out.occupations_k[m][i] = 2.0 * f_spin(x);
+      entropy += wk * entropy_spatial(x);
+    }
+  }
+  out.fermi_level = mu;
+  out.entropy_energy = entropy;
+  return true;
+}
+
 }  // namespace detail
 
 namespace {
@@ -923,6 +1070,41 @@ std::vector<double> energy_weighted_density_from_orbitals(const std::vector<doub
       for (std::size_t k = 0; k < nocc; ++k) acc += eps[k] * ci[k] * cj[k];
       w[i * nbf + j] = 2.0 * acc;
       w[j * nbf + i] = 2.0 * acc;
+    }
+  }
+  return w;
+}
+
+std::vector<double> density_from_occupations(const std::vector<double>& c_mat,
+                                             const std::vector<double>& occ, std::size_t nbf,
+                                             std::size_t nmo) {
+  std::vector<double> d(nbf * nbf, 0.0);
+  for (std::size_t i = 0; i < nbf; ++i) {
+    const double* ci = c_mat.data() + i * nmo;
+    for (std::size_t j = 0; j <= i; ++j) {
+      const double* cj = c_mat.data() + j * nmo;
+      double acc = 0.0;
+      for (std::size_t k = 0; k < nmo; ++k) acc += occ[k] * ci[k] * cj[k];
+      d[i * nbf + j] = acc;
+      d[j * nbf + i] = acc;
+    }
+  }
+  return d;
+}
+
+std::vector<double> energy_weighted_density_from_occupations(const std::vector<double>& c_mat,
+                                                             const std::vector<double>& eps,
+                                                             const std::vector<double>& occ,
+                                                             std::size_t nbf, std::size_t nmo) {
+  std::vector<double> w(nbf * nbf, 0.0);
+  for (std::size_t i = 0; i < nbf; ++i) {
+    const double* ci = c_mat.data() + i * nmo;
+    for (std::size_t j = 0; j <= i; ++j) {
+      const double* cj = c_mat.data() + j * nmo;
+      double acc = 0.0;
+      for (std::size_t k = 0; k < nmo; ++k) acc += occ[k] * eps[k] * ci[k] * cj[k];
+      w[i * nbf + j] = acc;
+      w[j * nbf + i] = acc;
     }
   }
   return w;
@@ -1745,6 +1927,48 @@ std::vector<std::complex<double>> energy_weighted_density_complex(
       } else {
         w[mu * nbf + nu] = val;
         w[nu * nbf + mu] = std::conj(val);
+      }
+    }
+  }
+  return w;
+}
+
+std::vector<std::complex<double>> density_from_occupations_complex(
+    const std::vector<std::complex<double>>& coeff, const std::vector<double>& occ, std::size_t nbf,
+    std::size_t nmo) {
+  std::vector<std::complex<double>> d(nbf * nbf, {0.0, 0.0});
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    const auto* cmu = coeff.data() + mu * nmo;
+    for (std::size_t nu = 0; nu <= mu; ++nu) {
+      const auto* cnu = coeff.data() + nu * nmo;
+      std::complex<double> acc{0.0, 0.0};
+      for (std::size_t o = 0; o < nmo; ++o) acc += occ[o] * cmu[o] * std::conj(cnu[o]);
+      if (mu == nu) {
+        d[mu * nbf + mu] = {acc.real(), 0.0};
+      } else {
+        d[mu * nbf + nu] = acc;
+        d[nu * nbf + mu] = std::conj(acc);
+      }
+    }
+  }
+  return d;
+}
+
+std::vector<std::complex<double>> energy_weighted_density_occupations_complex(
+    const std::vector<std::complex<double>>& coeff, const std::vector<double>& eps,
+    const std::vector<double>& occ, std::size_t nbf, std::size_t nmo) {
+  std::vector<std::complex<double>> w(nbf * nbf, {0.0, 0.0});
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    const auto* cmu = coeff.data() + mu * nmo;
+    for (std::size_t nu = 0; nu <= mu; ++nu) {
+      const auto* cnu = coeff.data() + nu * nmo;
+      std::complex<double> acc{0.0, 0.0};
+      for (std::size_t o = 0; o < nmo; ++o) acc += (occ[o] * eps[o]) * cmu[o] * std::conj(cnu[o]);
+      if (mu == nu) {
+        w[mu * nbf + mu] = {acc.real(), 0.0};
+      } else {
+        w[mu * nbf + nu] = acc;
+        w[nu * nbf + mu] = std::conj(acc);
       }
     }
   }
@@ -2747,21 +2971,33 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
     return false;
   }
   const std::size_t nbf = one_e.nbf;
+  const bool is_smeared = (options.occupation_scheme != core::PeriodicOccupationScheme::Fixed);
   const std::size_t nocc = static_cast<std::size_t>(normalized_orb.electron_count / 2);
+  const double target_nelec = static_cast<double>(normalized_orb.electron_count);
+  std::vector<double> k_weights(nk, 0.0);
+  for (std::size_t m = 0; m < nk; ++m) k_weights[m] = kpoints[m].weight;
 
   std::vector<std::vector<std::complex<double>>> x_k(nk);
   std::vector<std::size_t> nmo_k(nk, 0u);
   std::size_t min_nmo = nbf;
+  double total_mo_capacity = 0.0;
   for (std::size_t m = 0; m < nk; ++m) {
     if (!build_periodic_canonical_orthogonalizer_complex(
             one_e.overlap_k[m], nbf, options.overlap_lindep_threshold, x_k[m], nmo_k[m], error)) {
       return false;
     }
-    if (nocc > nmo_k[m]) {
+    if (!is_smeared && nocc > nmo_k[m]) {
       error = "periodic Bloch basis has fewer linearly independent orbitals than occupied pairs";
       return false;
     }
+    total_mo_capacity += 2.0 * k_weights[m] * static_cast<double>(nmo_k[m]);
     min_nmo = std::min(min_nmo, nmo_k[m]);
+  }
+  if (is_smeared && target_nelec > total_mo_capacity + 1.0e-12) {
+    error =
+        "periodic Bloch basis has fewer linearly independent orbitals than required for target "
+        "electron count";
+    return false;
   }
 
   integrals::PeriodicRsGdfKPoints df;
@@ -2810,13 +3046,32 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
   std::vector<std::vector<double>> eps_k(nk);
   std::vector<std::vector<std::complex<double>>> coeff_k(nk);
   std::vector<std::vector<std::complex<double>>> densities_k(nk);
+  detail::PeriodicSmearedOccupationResult smeared_occ;
+  double current_entropy = 0.0;
+  double current_fermi = 0.0;
   for (std::size_t m = 0; m < nk; ++m) {
     hcore_k[m].resize(nbf * nbf);
     for (std::size_t i = 0; i < nbf * nbf; ++i) {
       hcore_k[m][i] = one_e.kinetic_k[m][i] + one_e.nuclear_k[m][i];
     }
     solve_canonical_roothaan_complex(hcore_k[m], x_k[m], nbf, nmo_k[m], eps_k[m], coeff_k[m]);
-    densities_k[m] = density_from_canonical_orbitals_complex(coeff_k[m], nbf, nmo_k[m], nocc);
+  }
+  if (is_smeared) {
+    if (!detail::solve_periodic_smeared_occupations(options.occupation_scheme,
+                                                    options.smearing_width_eh, target_nelec, eps_k,
+                                                    k_weights, smeared_occ, error)) {
+      return false;
+    }
+    current_entropy = smeared_occ.entropy_energy;
+    current_fermi = smeared_occ.fermi_level;
+    for (std::size_t m = 0; m < nk; ++m) {
+      densities_k[m] =
+          density_from_occupations_complex(coeff_k[m], smeared_occ.occupations_k[m], nbf, nmo_k[m]);
+    }
+  } else {
+    for (std::size_t m = 0; m < nk; ++m) {
+      densities_k[m] = density_from_canonical_orbitals_complex(coeff_k[m], nbf, nmo_k[m], nocc);
+    }
   }
 
   scf::solver::Diis diis(options.diis_history == 0u ? 8u : options.diis_history,
@@ -2873,7 +3128,8 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
         res_flat[2u * (m * nbf * nbf + i) + 1u] = sqrt_wk * ri;
       }
     }
-    total_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+    const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+    total_e = internal_e + current_entropy;
     last_rrms = std::sqrt(res_sq_sum / static_cast<double>(nbf * nbf));
     if (std::isfinite(prev_energy)) last_de = std::abs(total_e - prev_energy);
 
@@ -2885,7 +3141,6 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
     }
 
     const auto extrap_flat = diis.update(fock_flat, res_flat);
-    double ddiff_sq = 0.0;
     for (std::size_t m = 0; m < nk; ++m) {
       std::vector<std::complex<double>> f_ext(nbf * nbf);
       for (std::size_t i = 0; i < nbf * nbf; ++i) {
@@ -2893,7 +3148,22 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
                     extrap_flat[2u * (m * nbf * nbf + i) + 1u]};
       }
       solve_canonical_roothaan_complex(f_ext, x_k[m], nbf, nmo_k[m], eps_k[m], coeff_k[m]);
-      auto next_d = density_from_canonical_orbitals_complex(coeff_k[m], nbf, nmo_k[m], nocc);
+    }
+    if (is_smeared) {
+      if (!detail::solve_periodic_smeared_occupations(options.occupation_scheme,
+                                                      options.smearing_width_eh, target_nelec,
+                                                      eps_k, k_weights, smeared_occ, error)) {
+        return false;
+      }
+      current_entropy = smeared_occ.entropy_energy;
+      current_fermi = smeared_occ.fermi_level;
+    }
+    double ddiff_sq = 0.0;
+    for (std::size_t m = 0; m < nk; ++m) {
+      auto next_d = is_smeared
+                        ? density_from_occupations_complex(coeff_k[m], smeared_occ.occupations_k[m],
+                                                           nbf, nmo_k[m])
+                        : density_from_canonical_orbitals_complex(coeff_k[m], nbf, nmo_k[m], nocc);
       const double wk = kpoints[m].weight;
       for (std::size_t i = 0; i < nbf * nbf; ++i) {
         const auto diff = next_d[i] - densities_k[m][i];
@@ -2932,14 +3202,32 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
       final_res_sq += wk * (res_m[i].real() * res_m[i].real() + res_m[i].imag() * res_m[i].imag());
     }
   }
-  total_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+  const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+  if (is_smeared) {
+    for (std::size_t m = 0; m < nk; ++m) {
+      solve_canonical_roothaan_complex(fock_k[m], x_k[m], nbf, nmo_k[m], eps_k[m], coeff_k[m]);
+    }
+    if (!detail::solve_periodic_smeared_occupations(options.occupation_scheme,
+                                                    options.smearing_width_eh, target_nelec, eps_k,
+                                                    k_weights, smeared_occ, error)) {
+      return false;
+    }
+    current_entropy = smeared_occ.entropy_energy;
+    current_fermi = smeared_occ.fermi_level;
+  }
+  total_e = internal_e + current_entropy;
   last_rrms = std::sqrt(final_res_sq / static_cast<double>(nbf * nbf));
 
   if (options.compute_forces || options.compute_stress) {
     std::vector<std::vector<std::complex<double>>> w_mats_k(nk);
     for (std::size_t m = 0; m < nk; ++m) {
-      solve_canonical_roothaan_complex(fock_k[m], x_k[m], nbf, nmo_k[m], eps_k[m], coeff_k[m]);
-      w_mats_k[m] = energy_weighted_density_complex(coeff_k[m], eps_k[m], nbf, nmo_k[m], nocc);
+      if (!is_smeared) {
+        solve_canonical_roothaan_complex(fock_k[m], x_k[m], nbf, nmo_k[m], eps_k[m], coeff_k[m]);
+        w_mats_k[m] = energy_weighted_density_complex(coeff_k[m], eps_k[m], nbf, nmo_k[m], nocc);
+      } else {
+        w_mats_k[m] = energy_weighted_density_occupations_complex(
+            coeff_k[m], eps_k[m], smeared_occ.occupations_k[m], nbf, nmo_k[m]);
+      }
     }
 
     std::vector<double> g_ion, g_1e, g_df, g_xc;
@@ -2997,6 +3285,10 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
   result.nuclear_energy = e_nuc;
   result.hartree_energy = e_j;
   result.xc_energy = exc;
+  result.internal_energy = internal_e;
+  result.entropy_energy = current_entropy;
+  result.fermi_level = current_fermi;
+  result.has_smearing = is_smeared;
   result.energy_change = std::isfinite(last_de) ? last_de : 0.0;
   result.density_rms = std::isfinite(last_drms) ? last_drms : 0.0;
   result.residual_rms = last_rrms;
@@ -3026,8 +3318,18 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
     error = "periodic PBE RKS currently requires electrically neutral cells (charge == 0)";
     return false;
   }
-  if (orbital_system.multiplicity != 1u || orbital_system.electron_count <= 0 ||
-      (orbital_system.electron_count % 2) != 0) {
+  const bool is_smeared = (options.occupation_scheme != core::PeriodicOccupationScheme::Fixed);
+  if (is_smeared) {
+    if (!std::isfinite(options.smearing_width_eh) || !(options.smearing_width_eh > 0.0)) {
+      error = "smeared periodic RKS requires a finite positive smearing_width_eh";
+      return false;
+    }
+    if (orbital_system.multiplicity != 1u || orbital_system.electron_count <= 0) {
+      error = "smeared periodic RKS requires a spin-paired singlet cell with positive electrons";
+      return false;
+    }
+  } else if (orbital_system.multiplicity != 1u || orbital_system.electron_count <= 0 ||
+             (orbital_system.electron_count % 2) != 0) {
     error = "periodic PBE RKS requires an even-electron closed-shell singlet cell";
     return false;
   }
@@ -3084,6 +3386,7 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
   }
   const std::size_t nbf = one_e.nbf;
   const std::size_t nocc = static_cast<std::size_t>(normalized_orb.electron_count / 2);
+  const double target_nelec = static_cast<double>(normalized_orb.electron_count);
 
   // 2. Canonical orthogonalization of periodic overlap S.
   std::vector<double> x_mat;
@@ -3092,8 +3395,12 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
           one_e.overlap, nbf, options.overlap_lindep_threshold, x_mat, nmo, error)) {
     return false;
   }
-  if (nocc > nmo) {
+  if (!is_smeared && nocc > nmo) {
     error = "periodic basis has fewer linearly independent orbitals than occupied pairs";
+    return false;
+  }
+  if (is_smeared && target_nelec > 2.0 * static_cast<double>(nmo) + 1.0e-12) {
+    error = "periodic basis has fewer linearly independent orbitals than target electron count";
     return false;
   }
 
@@ -3150,7 +3457,22 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
   std::vector<double> eps;
   std::vector<double> coeff;
   solve_canonical_roothaan(hcore, x_mat, nbf, nmo, eps, coeff);
-  std::vector<double> density = density_from_canonical_orbitals(coeff, nbf, nmo, nocc);
+  detail::PeriodicSmearedOccupationResult smeared_occ;
+  double current_entropy = 0.0;
+  double current_fermi = 0.0;
+  std::vector<double> density;
+  if (is_smeared) {
+    if (!detail::solve_periodic_smeared_occupations(options.occupation_scheme,
+                                                    options.smearing_width_eh, target_nelec, {eps},
+                                                    {1.0}, smeared_occ, error)) {
+      return false;
+    }
+    current_entropy = smeared_occ.entropy_energy;
+    current_fermi = smeared_occ.fermi_level;
+    density = density_from_occupations(coeff, smeared_occ.occupations_k[0], nbf, nmo);
+  } else {
+    density = density_from_canonical_orbitals(coeff, nbf, nmo, nocc);
+  }
 
   scf::solver::Diis diis(options.diis_history == 0u ? 8u : options.diis_history,
                          /*normalize_metric=*/true);
@@ -3181,7 +3503,7 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
     const double e_kin = trace_product(density, one_e.kinetic);
     const double e_nuc = trace_product(density, one_e.nuclear);
     const double e_j = 0.5 * trace_product(density, j_mat);
-    total_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+    total_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc + current_entropy;
 
     const auto residual = scf::reference::commutator_residual(fock, density, one_e.overlap, nbf);
     last_rrms = scf::reference::residual_rms(residual);
@@ -3198,7 +3520,19 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
 
     const auto fock_extrap = diis.update(fock, residual);
     solve_canonical_roothaan(fock_extrap, x_mat, nbf, nmo, eps, coeff);
-    auto next_density = density_from_canonical_orbitals(coeff, nbf, nmo, nocc);
+    std::vector<double> next_density;
+    if (is_smeared) {
+      if (!detail::solve_periodic_smeared_occupations(options.occupation_scheme,
+                                                      options.smearing_width_eh, target_nelec,
+                                                      {eps}, {1.0}, smeared_occ, error)) {
+        return false;
+      }
+      current_entropy = smeared_occ.entropy_energy;
+      current_fermi = smeared_occ.fermi_level;
+      next_density = density_from_occupations(coeff, smeared_occ.occupations_k[0], nbf, nmo);
+    } else {
+      next_density = density_from_canonical_orbitals(coeff, nbf, nmo, nocc);
+    }
     last_drms = scf::reference::density_rms(next_density, density);
     prev_energy = total_e;
     density = std::move(next_density);
@@ -3216,13 +3550,30 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
   const double e_kin = trace_product(density, one_e.kinetic);
   const double e_nuc = trace_product(density, one_e.nuclear);
   const double e_j = 0.5 * trace_product(density, j_mat);
-  total_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+  const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+  if (is_smeared) {
+    solve_canonical_roothaan(fock, x_mat, nbf, nmo, eps, coeff);
+    if (!detail::solve_periodic_smeared_occupations(options.occupation_scheme,
+                                                    options.smearing_width_eh, target_nelec, {eps},
+                                                    {1.0}, smeared_occ, error)) {
+      return false;
+    }
+    current_entropy = smeared_occ.entropy_energy;
+    current_fermi = smeared_occ.fermi_level;
+  }
+  total_e = internal_e + current_entropy;
   const auto final_res = scf::reference::commutator_residual(fock, density, one_e.overlap, nbf);
   last_rrms = scf::reference::residual_rms(final_res);
 
   if (options.compute_forces || options.compute_stress) {
-    solve_canonical_roothaan(fock, x_mat, nbf, nmo, eps, coeff);
-    const auto w_mat = energy_weighted_density_from_orbitals(coeff, eps, nbf, nmo, nocc);
+    std::vector<double> w_mat;
+    if (!is_smeared) {
+      solve_canonical_roothaan(fock, x_mat, nbf, nmo, eps, coeff);
+      w_mat = energy_weighted_density_from_orbitals(coeff, eps, nbf, nmo, nocc);
+    } else {
+      w_mat = energy_weighted_density_from_occupations(coeff, eps, smeared_occ.occupations_k[0],
+                                                       nbf, nmo);
+    }
 
     std::vector<double> g_ion, g_1e, g_df, g_xc;
     std::array<double, 9> s_ion{}, s_1e{}, s_df{}, s_xc{};
@@ -3279,6 +3630,10 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
   result.nuclear_energy = e_nuc;
   result.hartree_energy = e_j;
   result.xc_energy = exc;
+  result.internal_energy = internal_e;
+  result.entropy_energy = current_entropy;
+  result.fermi_level = current_fermi;
+  result.has_smearing = is_smeared;
   result.energy_change = std::isfinite(last_de) ? last_de : 0.0;
   result.density_rms = std::isfinite(last_drms) ? last_drms : 0.0;
   result.residual_rms = last_rrms;

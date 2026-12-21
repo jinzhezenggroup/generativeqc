@@ -73,6 +73,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_system_create](#native-c-generativeqc-system-create)
 - [generativeqc_system_create_periodic_v1](#native-c-generativeqc-system-create-periodic-v1)
 - [generativeqc_system_set_periodic_kpoints_v1](#native-c-generativeqc-system-set-periodic-kpoints-v1)
+- [generativeqc_system_set_periodic_smearing_v1](#native-c-generativeqc-system-set-periodic-smearing-v1)
 - [generativeqc_bundled_basis_catalog_sha256](#native-c-generativeqc-bundled-basis-catalog-sha256)
 - [generativeqc_system_create_bundled](#native-c-generativeqc-system-create-bundled)
 - [generativeqc_system_create_basis_template_v1](#native-c-generativeqc-system-create-basis-template-v1)
@@ -122,6 +123,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_calculation_get_scf_diagnostic](#native-c-generativeqc-calculation-get-scf-diagnostic)
 - [generativeqc_calculation_get_spin_squared_v1](#native-c-generativeqc-calculation-get-spin-squared-v1)
 - [generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1](#native-c-generativeqc-calculation-get-gfn2-periodic-energy-diagnostic-v1)
+- [generativeqc_calculation_get_periodic_occupation_diagnostic_v1](#native-c-generativeqc-calculation-get-periodic-occupation-diagnostic-v1)
 - [generativeqc_calculation_get_ks_diagnostic](#native-c-generativeqc-calculation-get-ks-diagnostic)
 - [generativeqc_calculation_get_ks_coulomb_exchange_work_v1](#native-c-generativeqc-calculation-get-ks-coulomb-exchange-work-v1)
 - [generativeqc_calculation_get_ks_transport_diagnostic](#native-c-generativeqc-calculation-get-ks-transport-diagnostic)
@@ -1973,6 +1975,37 @@ Does not itself admit general k-point execution for methods without k-point capa
 **Units.** kpoints_fractional are dimensionless fractional reciprocal coordinates (k = s * B);
 weights are dimensionless and sum to 1.0.
 
+(native-c-generativeqc-system-set-periodic-smearing-v1)=
+## generativeqc_system_set_periodic_smearing_v1
+
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_system_set_periodic_smearing_v1 ( generativeqc_context * context , generativeqc_system * system , generativeqc_periodic_occupation_scheme scheme , double smearing_width_eh ) ;
+```
+
+Configure metallic electronic occupation smearing on a periodic system handle.
+
+**Behavior.** Validate and store an electronic occupation scheme and smearing width sigma in
+Hartree on an existing 3-D periodic system handle.
+
+**Inputs.** context, system (created by generativeqc_system_create_periodic_v1), scheme
+(FIXED=0, FERMI_DIRAC=1, GAUSSIAN=2, or METHFESSEL_PAXTON=3), and smearing_width_eh
+(0.0 for FIXED; strictly positive finite Hartree width for smeared schemes).
+
+**Outputs.** Replaces the occupation scheme and smearing width on system on success; leaves
+system unchanged on any failure.
+
+**Lifetime.** Value-only configuration copied into system; no external buffer is retained.
+
+**Errors.** INVALID_ARGUMENT for NULL pointers, non-periodic system handles, unknown scheme IDs,
+non-finite width, nonzero width with FIXED, or non-positive width with smeared schemes.
+Does not itself admit metallic smearing for methods without smearing capability.
+
+**Execution.** Synchronous; serialize calls involving the same context.
+
+**Units.** smearing_width_eh is in Hartree (for Fermi-Dirac, sigma = k_B * T_e).
+
 (native-c-generativeqc-bundled-basis-catalog-sha256)=
 ## generativeqc_bundled_basis_catalog_sha256
 
@@ -3495,6 +3528,39 @@ alive throughout the call.
 **Execution.** Synchronous; serialize calls involving the same owner/context.
 
 **Units.** All energy components are Hartree; Ewald alpha parameters are inverse Bohr.
+
+(native-c-generativeqc-calculation-get-periodic-occupation-diagnostic-v1)=
+## generativeqc_calculation_get_periodic_occupation_diagnostic_v1
+
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_periodic_occupation_diagnostic_v1 ( const generativeqc_calculation * calculation , generativeqc_periodic_occupation_diagnostic_v1 * diagnostic ) ;
+```
+
+Read converged metallic smearing thermodynamics from a periodic calculation.
+Returns NOT_IMPLEMENTED before execution, for fixed-occupation or non-periodic
+runs, or when the calculation did not produce smeared occupation diagnostics.
+
+**Behavior.** Copy converged chemical potential, electronic entropy, internal energy, and Mermin
+free energy from a smeared periodic calculation.
+
+**Inputs.** Live calculation handle and optional initialized versioned diagnostic descriptor. NULL
+diagnostic probes availability.
+
+**Outputs.** Copies scheme, smearing width, Fermi level, electronic entropy energy, internal
+energy, and Mermin free energy. Leaves caller output untouched on error.
+
+**Errors.** INVALID_ARGUMENT for a NULL calculation handle; ABI_MISMATCH for descriptor size or
+version mismatch; NOT_IMPLEMENTED when no smeared periodic occupation diagnostic is retained.
+
+**Lifetime.** Output buffer is borrowed only for this call; keep the calculation and its context
+alive throughout the call.
+
+**Execution.** Synchronous; serialize calls involving the same owner/context.
+
+**Units.** smearing_width_eh, fermi_level_eh, entropy_energy_eh, internal_energy_eh, and
+free_energy_eh are all in Hartree.
 
 (native-c-generativeqc-calculation-get-ks-diagnostic)=
 ## generativeqc_calculation_get_ks_diagnostic
