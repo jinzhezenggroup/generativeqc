@@ -30,7 +30,7 @@
     {
       "path": "python/generativeqc/periodic.py",
       "classification": "generic-lattice",
-      "role": "Backend-neutral public Cell, periodic result metadata, and periodic capability contracts.",
+      "role": "Backend-neutral public Cell, periodic result metadata, periodic capability contracts, BandStructureResult, DensityOfStatesResult, and reusable immutable PeriodicState.",
       "cpu": "backend-neutral",
       "cuda": "backend-neutral",
       "evidence": [
@@ -80,7 +80,7 @@
     {
       "path": "src/dft/periodic_rks.hpp",
       "classification": "reusable-runtime",
-      "role": "Native CPU/CUDA Gamma-point and general k-point periodic all-electron RKS (PBE, r2SCAN, and global hybrid PBE0) energy, analytic force, and analytic Cauchy stress solver contract (with fixed and Fermi-Dirac/Gaussian/Methfessel-Paxton metallic smearing) and shared periodic Becke grid/orthogonalizer/occupation helpers.",
+      "role": "Native CPU/CUDA Gamma-point and general k-point periodic all-electron RKS (PBE, r2SCAN, and global hybrid PBE0) energy, analytic force, analytic Cauchy stress, and immutable non-SCF band-structure solver contract (with fixed and Fermi-Dirac/Gaussian/Methfessel-Paxton metallic smearing) and shared periodic Becke grid/orthogonalizer/occupation helpers.",
       "cpu": "source-present",
       "cuda": "source-present",
       "evidence": [

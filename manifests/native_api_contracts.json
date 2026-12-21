@@ -2116,6 +2116,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_calculation_eval_periodic_bands_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "257cbb093ce04a826cf9e2fdf8e92750f2bb2d76b24cef10c3c92fe8d8fdd22a",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_calculation_execute": {
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",

@@ -3146,6 +3146,74 @@ class Calculator(
                 occupations=occupations,
             )
 
+    def converge_periodic_state(
+        self,
+        cell: Cell,
+        *,
+        kpoints: KPointSampling | None = None,
+        occupations: OccupationMetadata | None = None,
+        properties: Iterable[str] | None = ("energy",),
+    ) -> typing.Any:
+        """Converge a periodic DFT SCF state and return a reusable :class:`PeriodicState`.
+
+        The returned :class:`PeriodicState` retains the converged native SCF
+        state so :meth:`PeriodicState.band_structure` and
+        :meth:`PeriodicState.density_of_states` can be evaluated repeatedly on
+        arbitrary Brillouin-zone paths or denser meshes without re-running SCF
+        or mutating the converged state.
+
+        Raises ``TypeError`` if ``cell`` is not a :class:`Cell`,
+        ``NotImplementedError`` for methods that do not support periodic band
+        structures, and ``RuntimeError`` if SCF fails to converge.
+        """
+        from .periodic import Cell as PeriodicCellType
+        from .periodic import PeriodicState
+
+        if not isinstance(cell, PeriodicCellType):
+            raise TypeError("converge_periodic_state requires a Cell instance")
+        if self._method not in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS):
+            raise NotImplementedError(
+                f"converge_periodic_state is currently admitted only for periodic "
+                f"Gaussian DFT methods (pbe-rks, r2scan-rks, pbe0-rks), not "
+                f"{self._method_name!r}"
+            )
+        retained: list[typing.Any] = []
+        owner = self._singlepoint_context
+        with owner.lock if owner is not None else nullcontext():
+            result = self._singlepoint(
+                cell,
+                properties=properties,
+                kpoints=kpoints,
+                occupations=occupations,
+                _retain_periodic_state=retained,
+            )
+        if not result.converged or not retained:
+            raise RuntimeError(
+                "periodic SCF did not converge; no reusable PeriodicState was published"
+            )
+        library, context, calculation = retained[0]
+        assert result.periodic is not None
+        try:
+            return PeriodicState(
+                library=library,
+                context=context,
+                calculation=calculation,
+                result=result,
+                cell=cell,
+                method=self._method_name,
+                basis=(
+                    self._basis if isinstance(self._basis, str) else str(self._basis)
+                ),
+                kpoints=result.periodic.kpoints,
+                occupations=result.periodic.occupations,
+            )
+        except BaseException:
+            if calculation.value:
+                library.generativeqc_calculation_destroy(calculation)
+            if context.value:
+                library.generativeqc_context_destroy(context)
+            raise
+
     def singlepoint_components(
         self,
         atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],

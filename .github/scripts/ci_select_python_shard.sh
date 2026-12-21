@@ -168,6 +168,10 @@ slow_paths=(
   # core modulo slot. Route to uccsd-forces worksteal so all 12 independent
   # force/stress FD cases run concurrently across four workers.
   tests/python/test_periodic_hybrid_rks.py
+  # Periodic bands/DOS suite (newly introduced in Phase P7): no historical core
+  # modulo slot. Route to ecp-forces-a loadfile (10m43s) so heavy Diamond C and
+  # H2O band suites stay off core-a..f.
+  tests/python/test_periodic_bands_dos.py
   # Run 43221290971: the new 181-case emitted-g oracle used 133 worker
   # seconds in core-b. Keep its module fixture on the existing compiler
   # loadfile lane, without inserting a slot into ordinary core ownership.
@@ -756,6 +760,7 @@ case "${GENERATIVEQC_CI_SHARD}" in
     for path in \
       tests/python/test_wb97mv_uks_hessian.py \
       tests/python/test_mixed_rsh_df_forces.py \
+      tests/python/test_periodic_bands_dos.py \
       tests/python/test_r1_native_forces.py \
       tests/python/test_host_xc_curvature.py \
       tests/python/test_cpu_ityh_range_forces.py \

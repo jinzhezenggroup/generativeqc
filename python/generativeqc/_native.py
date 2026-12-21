@@ -358,6 +358,19 @@ class PeriodicOccupationDiagnosticV1(ctypes.Structure):
     ]
 
 
+class PeriodicBandOutputV1(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("band_count", ctypes.c_uint32),
+        ("atom_count", ctypes.c_uint32),
+        ("band_capacity", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
+        ("eigenvalues", ctypes.POINTER(ctypes.c_double)),
+        ("atom_projections", ctypes.POINTER(ctypes.c_double)),
+    ]
+
+
 class KsSemilocalComponentDescriptor(ctypes.Structure):
     _fields_ = [
         ("component_id", ctypes.c_char_p),
@@ -2206,6 +2219,14 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.POINTER(PeriodicOccupationDiagnosticV1),
         ]
         library.generativeqc_calculation_get_periodic_occupation_diagnostic_v1.restype = ctypes.c_int
+    if hasattr(library, "generativeqc_calculation_eval_periodic_bands_v1"):
+        library.generativeqc_calculation_eval_periodic_bands_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint32,
+            ctypes.POINTER(PeriodicBandOutputV1),
+        ]
+        library.generativeqc_calculation_eval_periodic_bands_v1.restype = ctypes.c_int
     if hasattr(library, "generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1"):
         library.generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1.argtypes = [
             ctypes.c_void_p,

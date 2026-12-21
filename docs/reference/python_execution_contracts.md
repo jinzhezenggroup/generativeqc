@@ -480,7 +480,14 @@ targeting the variational Mermin free energy, including odd-electron neutral
 metallic unit cells), using Ewald-split one-electron operators, bounded
 range-separated periodic Gaussian density fitting (Coulomb and exact exchange),
 and periodic Becke unit-cell quadrature over the shared compiler-owned PBE,
-r2SCAN, and PBE0 XC evaluators. Periodic DFT `PreparedBatch`, charged cells,
+r2SCAN, and PBE0 XC evaluators. `Calculator.converge_periodic_state` converges
+an immutable reusable `PeriodicState` handle supporting repeated non-SCF
+`band_structure` evaluation (along `KPointSampling.band_path` or explicit
+k-point lists, with Mulliken atom projections) and `density_of_states`
+evaluation (total DOS, analytic integrated DOS, and atom-projected PDOS with
+Gaussian or Lorentzian broadening on the SCF or a denser non-SCF k-mesh) across
+CPU and CUDA for `pbe-rks`, `r2scan-rks`, and `pbe0-rks`. Periodic DFT
+`PreparedBatch`, charged cells,
 spin-polarized (`multiplicity > 1`) cells, unsmeared odd-electron cells,
 non-uniform k-point meshes for hybrid `pbe0-rks`, mixed periodic/molecular
 batches, other methods, and non-admitted endpoints (`singlepoint_components`,
@@ -492,9 +499,14 @@ or SCF work begins.
 ## Periodic record ownership and cache identity
 
 `Cell`, `KPointSampling`, `OccupationMetadata`, `StressConvention`,
-`PeriodicCapabilities`, and `PeriodicMetadata` are frozen records whose array
+`PeriodicCapabilities`, `PeriodicMetadata`, `BandStructureResult`, and
+`DensityOfStatesResult` are frozen records whose array
 accessors (`positions`, `lattice_matrix`, `reciprocal_lattice`) and
-`to_payload()` methods return fresh detached copies. `Cell.identity` tracks
+`to_payload()` methods return fresh detached copies. `PeriodicState` retains
+an isolated converged native SCF handle (use as a context manager or call
+`close()`) and exposes read-only non-SCF `band_structure` and
+`density_of_states` queries tagged with `state_identity` without mutating the
+converged SCF state. `Cell.identity` tracks
 scientific equality (geometry, lattice, PBC, charge, spin), while
 `Cell.prepared_identity` also includes monotonic `geometry_generation` and
 `cell_generation` counters updated by `with_positions` and `with_lattice`.

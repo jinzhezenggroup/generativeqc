@@ -4555,6 +4555,55 @@ bool PeriodicRsGdfKPoints::build_fitted_coefficients(
   return true;
 }
 
+bool PeriodicRsGdfKPoints::compute_q_from_fitted_coefficients(const std::vector<double>& coeffs,
+                                                              std::vector<double>& q_out,
+                                                              std::string& error) const {
+  if (coeffs.size() != naux) {
+    error = "PeriodicRsGdfKPoints::compute_q_from_fitted_coefficients coefficient size mismatch";
+    return false;
+  }
+  q_out.assign(metric_rank, 0.0);
+  if (metric_rank == 0u || naux == 0u) return true;
+  // b = M * c is independent of metric eigenvector gauge; q = V_scaled^T * b maps c
+  // onto this engine's metric-orthonormal basis so L(k_b) * q == B(k_b) * c exactly.
+  std::vector<double> b(naux, 0.0);
+  tensor::cpu_gemv('N', naux, naux, metric.data(), coeffs.data(), b.data(), 1.0, 0.0);
+  tensor::cpu_gemv('T', naux, metric_rank, metric_inv_sqrt.data(), b.data(), q_out.data(), 1.0,
+                   0.0);
+  return true;
+}
+
+bool PeriodicRsGdfKPoints::build_coulomb_j_from_fitted_coefficients(
+    const std::vector<double>& coeffs, std::vector<std::vector<std::complex<double>>>& j_matrices_k,
+    std::string& error) const {
+  const std::size_t nk = kpoints.size();
+  j_matrices_k.assign(nk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
+  if (metric_rank == 0u || nbf_pair == 0u) return true;
+  std::vector<double> q;
+  if (!compute_q_from_fitted_coefficients(coeffs, q, error)) return false;
+
+  std::vector<double> j_re(nbf_pair, 0.0);
+  std::vector<double> j_im(nbf_pair, 0.0);
+  for (std::size_t m = 0; m < nk; ++m) {
+    tensor::cpu_gemv('N', nbf_pair, metric_rank, three_center_fit_re[m].data(), q.data(),
+                     j_re.data(), 1.0, 0.0);
+    tensor::cpu_gemv('N', nbf_pair, metric_rank, three_center_fit_im[m].data(), q.data(),
+                     j_im.data(), 1.0, 0.0);
+    auto& jm = j_matrices_k[m];
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t nu = 0; nu < mu; ++nu) {
+        const std::size_t p = mu * (mu + 1u) / 2u + nu;
+        const std::complex<double> val{j_re[p], j_im[p]};
+        jm[mu * nbf + nu] = val;
+        jm[nu * nbf + mu] = std::conj(val);
+      }
+      const std::size_t diag = mu * (mu + 1u) / 2u + mu;
+      jm[mu * nbf + mu] = {j_re[diag], 0.0};
+    }
+  }
+  return true;
+}
+
 bool build_periodic_rs_gdf_kpoints(const core::PeriodicCell& cell,
                                    const core::System& orbital_system,
                                    const core::System& auxiliary_system,
@@ -6945,23 +6994,25 @@ void complex_gemm_split(char trans_a, char trans_b, bool conj_a, bool conj_b, st
 bool PeriodicRsGdfKPointsExchange::build_exchange_k(
     const std::vector<std::vector<std::complex<double>>>& densities_k,
     std::vector<std::vector<std::complex<double>>>& k_matrices_k, std::string& error) const {
-  const std::size_t nk = kpoints.size();
-  if (densities_k.size() != nk) {
+  const std::vector<core::PeriodicKPoint>& kp_r = kpoints_right.empty() ? kpoints : kpoints_right;
+  const std::size_t nk_l = kpoints.size();
+  const std::size_t nk_r = kp_r.size();
+  if (densities_k.size() != nk_r) {
     error = "PeriodicRsGdfKPointsExchange::build_exchange_k k-point count mismatch";
     return false;
   }
-  for (std::size_t m = 0; m < nk; ++m) {
-    if (densities_k[m].size() != nbf * nbf) {
+  for (std::size_t n = 0; n < nk_r; ++n) {
+    if (densities_k[n].size() != nbf * nbf) {
       error = "PeriodicRsGdfKPointsExchange::build_exchange_k density size mismatch";
       return false;
     }
   }
-  k_matrices_k.assign(nk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
-  if (nbf == 0u || nk == 0u) return true;
+  k_matrices_k.assign(nk_l, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
+  if (nbf == 0u || nk_l == 0u || nk_r == 0u) return true;
 
-  std::vector<std::vector<double>> d_re(nk, std::vector<double>(nbf * nbf, 0.0));
-  std::vector<std::vector<double>> d_im(nk, std::vector<double>(nbf * nbf, 0.0));
-  for (std::size_t n = 0; n < nk; ++n) {
+  std::vector<std::vector<double>> d_re(nk_r, std::vector<double>(nbf * nbf, 0.0));
+  std::vector<std::vector<double>> d_im(nk_r, std::vector<double>(nbf * nbf, 0.0));
+  for (std::size_t n = 0; n < nk_r; ++n) {
     for (std::size_t i = 0; i < nbf * nbf; ++i) {
       d_re[n][i] = densities_k[n][i].real();
       d_im[n][i] = densities_k[n][i].imag();
@@ -6973,14 +7024,14 @@ bool PeriodicRsGdfKPointsExchange::build_exchange_k(
   std::vector<double> k_re(nbf * nbf, 0.0);
   std::vector<double> k_im(nbf * nbf, 0.0);
 
-  for (std::size_t m = 0; m < nk; ++m) {
+  for (std::size_t m = 0; m < nk_l; ++m) {
     std::fill(k_re.begin(), k_re.end(), 0.0);
     std::fill(k_im.begin(), k_im.end(), 0.0);
-    for (std::size_t n = 0; n < nk; ++n) {
-      const std::size_t pidx = m * nk + n;
+    for (std::size_t n = 0; n < nk_r; ++n) {
+      const std::size_t pidx = m * nk_r + n;
       const std::size_t rank = q_blocks[pair_to_q[pidx]].rank;
       if (rank == 0u) continue;
-      const double wn = kpoints[n].weight;
+      const double wn = kp_r[n].weight;
       t_re.assign(nbf * rank * nbf, 0.0);
       t_im.assign(nbf * rank * nbf, 0.0);
       // T[(mu * rank + r), sig] = L(m,n)[(mu * rank + r), lam] * D(k_n)[lam, sig]
@@ -7006,12 +7057,15 @@ bool PeriodicRsGdfKPointsExchange::build_exchange_k(
   return true;
 }
 
-bool build_periodic_rs_gdf_kpoints_exchange(
+namespace {
+
+bool build_periodic_rs_gdf_kpoints_exchange_rect(
     const core::PeriodicCell& cell, const core::System& orbital_system,
-    const core::System& auxiliary_system, const std::vector<core::PeriodicKPoint>& kpoints,
-    const std::vector<std::vector<std::complex<double>>>& overlap_k,
+    const core::System& auxiliary_system, const std::vector<core::PeriodicKPoint>& kpoints_left,
+    const std::vector<core::PeriodicKPoint>& kpoints_right,
+    const std::vector<std::vector<std::complex<double>>>& overlap_left,
     const PeriodicGaussianOptions& options, PeriodicRsGdfKPointsExchange& out, std::string& error) {
-  if (kpoints.empty() || overlap_k.size() != kpoints.size()) {
+  if (kpoints_left.empty() || kpoints_right.empty() || overlap_left.size() != kpoints_left.size()) {
     error = "periodic k-point RS-GDF exchange requires matching k-points and overlap matrices";
     return false;
   }
@@ -7023,9 +7077,10 @@ bool build_periodic_rs_gdf_kpoints_exchange(
     error = "periodic RS-GDF exchange requires non-empty orbital and auxiliary bases";
     return false;
   }
-  const std::size_t nk = kpoints.size();
-  for (std::size_t m = 0; m < nk; ++m) {
-    if (overlap_k[m].size() != nbf * nbf) {
+  const std::size_t nk_l = kpoints_left.size();
+  const std::size_t nk_r = kpoints_right.size();
+  for (std::size_t m = 0; m < nk_l; ++m) {
+    if (overlap_left[m].size() != nbf * nbf) {
       error = "periodic k-point RS-GDF exchange overlap size mismatch";
       return false;
     }
@@ -7044,8 +7099,8 @@ bool build_periodic_rs_gdf_kpoints_exchange(
   }
 
   // Reduce each k-point coordinate into [0, 1) before forming momentum transfers
-  // q = wrap_{[-0.5, 0.5)}(k_n - k_m) so huge equivalent coordinates (e.g. 1e308)
-  // never lose precision upon subtraction.
+  // q = wrap_{[-0.5, 0.5)}(k_right[n] - k_left[m]) so huge equivalent coordinates
+  // (e.g. 1e308) never lose precision upon subtraction.
   const auto& recip = cell.reciprocal_lattice();
   auto wrap_unit = [](double x) {
     double w = x - std::floor(x);
@@ -7058,26 +7113,35 @@ bool build_periodic_rs_gdf_kpoints_exchange(
     if (std::abs(w) <= 1.0e-12) w = 0.0;
     return w;
   };
-  std::vector<std::array<double, 3>> k_unit(nk);
-  for (std::size_t m = 0; m < nk; ++m) {
-    k_unit[m] = {
-        wrap_unit(kpoints[m].fractional[0]),
-        wrap_unit(kpoints[m].fractional[1]),
-        wrap_unit(kpoints[m].fractional[2]),
+  std::vector<std::array<double, 3>> k_unit_left(nk_l);
+  for (std::size_t m = 0; m < nk_l; ++m) {
+    k_unit_left[m] = {
+        wrap_unit(kpoints_left[m].fractional[0]),
+        wrap_unit(kpoints_left[m].fractional[1]),
+        wrap_unit(kpoints_left[m].fractional[2]),
+    };
+  }
+  std::vector<std::array<double, 3>> k_unit_right(nk_r);
+  for (std::size_t n = 0; n < nk_r; ++n) {
+    k_unit_right[n] = {
+        wrap_unit(kpoints_right[n].fractional[0]),
+        wrap_unit(kpoints_right[n].fractional[1]),
+        wrap_unit(kpoints_right[n].fractional[2]),
     };
   }
 
   out = {};
   out.nbf = nbf;
   out.naux = naux;
-  out.kpoints = kpoints;
-  out.pair_to_q.assign(nk * nk, 0u);
-  for (std::size_t m = 0; m < nk; ++m) {
-    for (std::size_t n = 0; n < nk; ++n) {
+  out.kpoints = kpoints_left;
+  out.kpoints_right = kpoints_right;
+  out.pair_to_q.assign(nk_l * nk_r, 0u);
+  for (std::size_t m = 0; m < nk_l; ++m) {
+    for (std::size_t n = 0; n < nk_r; ++n) {
       std::array<double, 3> qf{
-          wrap_mhalf_half(k_unit[n][0] - k_unit[m][0]),
-          wrap_mhalf_half(k_unit[n][1] - k_unit[m][1]),
-          wrap_mhalf_half(k_unit[n][2] - k_unit[m][2]),
+          wrap_mhalf_half(k_unit_right[n][0] - k_unit_left[m][0]),
+          wrap_mhalf_half(k_unit_right[n][1] - k_unit_left[m][1]),
+          wrap_mhalf_half(k_unit_right[n][2] - k_unit_left[m][2]),
       };
       std::size_t found = out.q_blocks.size();
       for (std::size_t u = 0; u < out.q_blocks.size(); ++u) {
@@ -7098,7 +7162,7 @@ bool build_periodic_rs_gdf_kpoints_exchange(
         }
         out.q_blocks.push_back(std::move(qb));
       }
-      out.pair_to_q[m * nk + n] = found;
+      out.pair_to_q[m * nk_r + n] = found;
     }
   }
   const std::size_t nq = out.q_blocks.size();
@@ -7108,12 +7172,12 @@ bool build_periodic_rs_gdf_kpoints_exchange(
                                                                   : options.df_memory_budget_bytes;
   const std::size_t nbf2 = nbf * nbf;
   if (nbf2 > std::numeric_limits<std::size_t>::max() / naux ||
-      nk * nk > std::numeric_limits<std::size_t>::max() / (2u * nbf2 * naux * sizeof(double))) {
+      nk_l * nk_r > std::numeric_limits<std::size_t>::max() / (2u * nbf2 * naux * sizeof(double))) {
     error = "periodic k-point RS-GDF exchange tensor extent overflows size_t";
     return false;
   }
   const std::size_t est_bytes =
-      (2u * nk * nk * nbf2 * naux + 2u * nq * naux * naux) * sizeof(double);
+      (2u * nk_l * nk_r * nbf2 * naux + 2u * nq * naux * naux) * sizeof(double);
   if (est_bytes > budget) {
     error = "periodic k-point RS-GDF exchange tensor exceeds configured memory budget";
     return false;
@@ -7443,8 +7507,8 @@ bool build_periodic_rs_gdf_kpoints_exchange(
   }
 
   // --- 2. Build 3-center B(k_m, k_n) and half-transform L(m, n) = V(q)^H B ----
-  std::vector<std::vector<double>> b_sr_re(nk * nk, std::vector<double>(naux * nbf2, 0.0));
-  std::vector<std::vector<double>> b_sr_im(nk * nk, std::vector<double>(naux * nbf2, 0.0));
+  std::vector<std::vector<double>> b_sr_re(nk_l * nk_r, std::vector<double>(naux * nbf2, 0.0));
+  std::vector<std::vector<double>> b_sr_im(nk_l * nk_r, std::vector<double>(naux * nbf2, 0.0));
 
   struct OrbPairAll {
     std::size_t si{};
@@ -7476,7 +7540,7 @@ bool build_periodic_rs_gdf_kpoints_exchange(
     std::vector<double> pcut_sq_cache(total_aux_prims);
     std::vector<double> tr_c_break_sq_cache(total_aux_prims);
     std::vector<double> pre_factor_cache(total_aux_prims);
-    std::vector<double> cos_kn(nk), sin_kn(nk);
+    std::vector<double> cos_kn(nk_r), sin_kn(nk_r);
 
     for (std::size_t idx = tid; idx < all_orb_pairs.size(); idx += nt) {
       if (failed_3c.load(std::memory_order_relaxed)) return;
@@ -7529,8 +7593,8 @@ bool build_periodic_rs_gdf_kpoints_exchange(
             const double dz = sha.center[2] - bpos[2];
             if (dx * dx + dy * dy + dz * dz > prim_ab_cut_sq) continue;
 
-            for (std::size_t n = 0; n < nk; ++n) {
-              bloch_phase_from_shifts(kpoints[n].fractional, n_b0, tr_b.shift, cos_kn[n],
+            for (std::size_t n = 0; n < nk_r; ++n) {
+              bloch_phase_from_shifts(kpoints_right[n].fractional, n_b0, tr_b.shift, cos_kn[n],
                                       sin_kn[n]);
             }
 
@@ -7716,11 +7780,11 @@ bool build_periodic_rs_gdf_kpoints_exchange(
                 }
               }
 
-              // Multiply by exp(+i k_n . T_b) and accumulate into b_sr[m * nk + n][P, mu * nbf +
+              // Multiply by exp(+i k_n . T_b) and accumulate into b_sr[m * nk_r + n][P, mu * nbf +
               // lam].
-              for (std::size_t m = 0; m < nk; ++m) {
-                for (std::size_t n = 0; n < nk; ++n) {
-                  const std::size_t pidx = m * nk + n;
+              for (std::size_t m = 0; m < nk_l; ++m) {
+                for (std::size_t n = 0; n < nk_r; ++n) {
+                  const std::size_t pidx = m * nk_r + n;
                   const std::size_t u = out.pair_to_q[pidx];
                   const double ck = cos_kn[n];
                   const double sk = sin_kn[n];
@@ -7751,23 +7815,23 @@ bool build_periodic_rs_gdf_kpoints_exchange(
   if (failed_3c.load(std::memory_order_relaxed)) return false;
 
   // 2b. Add LR reciprocal 3c + (G=0 background iff q == 0) and half-transform L(m, n) = V(q)^H B.
-  out.l_pair_re.resize(nk * nk);
-  out.l_pair_im.resize(nk * nk);
+  out.l_pair_re.resize(nk_l * nk_r);
+  out.l_pair_im.resize(nk_l * nk_r);
   std::size_t total_l_elems = 0;
 
   for (std::size_t u = 0; u < nq; ++u) {
     const std::size_t ng_u = gvecs_q[u].size();
     // Collect pairs (m, n) sharing this q_u.
     std::vector<std::pair<std::size_t, std::size_t>> q_pairs;
-    for (std::size_t m = 0; m < nk; ++m) {
-      for (std::size_t n = 0; n < nk; ++n) {
-        if (out.pair_to_q[m * nk + n] == u) q_pairs.push_back({m, n});
+    for (std::size_t m = 0; m < nk_l; ++m) {
+      for (std::size_t n = 0; n < nk_r; ++n) {
+        if (out.pair_to_q[m * nk_r + n] == u) q_pairs.push_back({m, n});
       }
     }
     if (q_pairs.empty()) continue;
 
     // Evaluate rho_tilde[n_idx, (mu, lam), ig] = sum_{T_b} exp(-i k_n . T_b) I_{mu lam, T_b}(k_G)
-    // for all unique k_n appearing in q_pairs (here simply all n in q_pairs).
+    // for all right-hand k_n on this q_u grid in one shell-pair sweep!
     if (ng_u > 0u) {
       std::vector<double> gx(ng_u), gy(ng_u), gz(ng_u), g2(ng_u);
       for (std::size_t ig = 0; ig < ng_u; ++ig) {
@@ -7777,11 +7841,10 @@ bool build_periodic_rs_gdf_kpoints_exchange(
         g2[ig] = gvecs_q[u][ig].norm_squared;
       }
 
-      // Compute rho_tilde for every n in [0, nk) on this q_u grid in one shell-pair sweep!
-      std::vector<std::vector<double>> rho_re(nk, std::vector<double>(nbf2 * ng_u, 0.0));
-      std::vector<std::vector<double>> rho_im(nk, std::vector<double>(nbf2 * ng_u, 0.0));
+      std::vector<std::vector<double>> rho_re(nk_r, std::vector<double>(nbf2 * ng_u, 0.0));
+      std::vector<std::vector<double>> rho_im(nk_r, std::vector<double>(nbf2 * ng_u, 0.0));
       detail::run_df_host_parallel_workers(nthreads_3c, [&](unsigned tid, unsigned nt) {
-        std::vector<double> cos_mkn(nk), sin_mkn(nk);
+        std::vector<double> cos_mkn(nk_r), sin_mkn(nk_r);
         std::vector<double> cart_re, cart_im;
         for (std::size_t idx = tid; idx < all_orb_pairs.size(); idx += nt) {
           const std::size_t si = all_orb_pairs[idx].si;
@@ -7799,8 +7862,8 @@ bool build_periodic_rs_gdf_kpoints_exchange(
               (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
           const double pair_rcut_sq = log_tol / std::max(pair_alpha_eff, 1.0e-8);
 
-          cart_re.assign(nk * nab_cart * ng_u, 0.0);
-          cart_im.assign(nk * nab_cart * ng_u, 0.0);
+          cart_re.assign(nk_r * nab_cart * ng_u, 0.0);
+          cart_im.assign(nk_r * nab_cart * ng_u, 0.0);
 
           for (const auto& tr : orb_pair_trans) {
             const std::array<double, 3> bpos{
@@ -7814,8 +7877,8 @@ bool build_periodic_rs_gdf_kpoints_exchange(
             const double ab2 = dx * dx + dy * dy + dz * dz;
             if (ab2 > pair_rcut_sq) continue;
 
-            for (std::size_t n = 0; n < nk; ++n) {
-              bloch_phase_from_shifts(kpoints[n].fractional, n_b0, tr.shift, cos_mkn[n],
+            for (std::size_t n = 0; n < nk_r; ++n) {
+              bloch_phase_from_shifts(kpoints_right[n].fractional, n_b0, tr.shift, cos_mkn[n],
                                       sin_mkn[n]);
               sin_mkn[n] = -sin_mkn[n];
             }
@@ -7860,7 +7923,7 @@ bool build_periodic_rs_gdf_kpoints_exchange(
                       const double ir = fxyz_r * cgp - fxyz_i * sgp;
                       const double ii = fxyz_r * sgp + fxyz_i * cgp;
                       const std::size_t cidx = ca * nb_cart + cb;
-                      for (std::size_t n = 0; n < nk; ++n) {
+                      for (std::size_t n = 0; n < nk_r; ++n) {
                         const std::size_t off = (n * nab_cart + cidx) * ng_u + ig;
                         cart_re[off] += cos_mkn[n] * ir - sin_mkn[n] * ii;
                         cart_im[off] += cos_mkn[n] * ii + sin_mkn[n] * ir;
@@ -7872,7 +7935,7 @@ bool build_periodic_rs_gdf_kpoints_exchange(
             }
           }
 
-          for (std::size_t n = 0; n < nk; ++n) {
+          for (std::size_t n = 0; n < nk_r; ++n) {
             const double* cr = cart_re.data() + n * nab_cart * ng_u;
             const double* ci = cart_im.data() + n * nab_cart * ng_u;
             for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
@@ -7904,19 +7967,19 @@ bool build_periodic_rs_gdf_kpoints_exchange(
 
       // Add B^LR(m, n) = w_aux(q_u) * rho_tilde(n)^H  [naux x nbf2]
       for (const auto& [m, n] : q_pairs) {
-        const std::size_t pidx = m * nk + n;
+        const std::size_t pidx = m * nk_r + n;
         complex_gemm_split('N', 'T', false, true, naux, nbf2, ng_u, w_aux_re_q[u].data(),
                            w_aux_im_q[u].data(), rho_re[n].data(), rho_im[n].data(),
                            b_sr_re[pidx].data(), b_sr_im[pidx].data(), 1.0, 1.0);
       }
     }
 
-    // Add G = 0 background for q_u == 0 (i.e. m == n) and half-transform L(m, n) = V(q_u)^H * B.
+    // Add G = 0 background for q_u == 0 and half-transform L(m, n) = V(q_u)^H * B.
     const std::size_t rank = out.q_blocks[u].rank;
     std::vector<double> l_tmp_re(rank * nbf2, 0.0);
     std::vector<double> l_tmp_im(rank * nbf2, 0.0);
     for (const auto& [m, n] : q_pairs) {
-      const std::size_t pidx = m * nk + n;
+      const std::size_t pidx = m * nk_r + n;
       if (out.q_blocks[u].is_zero) {
         for (std::size_t p = 0; p < naux; ++p) {
           const double pref = bg_prefactor * aux_monopoles[p];
@@ -7924,8 +7987,8 @@ bool build_periodic_rs_gdf_kpoints_exchange(
           double* dr = b_sr_re[pidx].data() + p * nbf2;
           double* di = b_sr_im[pidx].data() + p * nbf2;
           for (std::size_t col = 0; col < nbf2; ++col) {
-            dr[col] += pref * overlap_k[m][col].real();
-            di[col] += pref * overlap_k[m][col].imag();
+            dr[col] += pref * overlap_left[m][col].real();
+            di[col] += pref * overlap_left[m][col].imag();
           }
         }
       }
@@ -7964,6 +8027,146 @@ bool build_periodic_rs_gdf_kpoints_exchange(
     v_elems += qb.v_scaled_re.size() + qb.v_scaled_im.size();
   }
   out.retained_bytes = (total_l_elems + v_elems) * sizeof(double);
+  return true;
+}
+
+}  // namespace
+
+bool build_periodic_rs_gdf_kpoints_exchange(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const std::vector<core::PeriodicKPoint>& kpoints,
+    const std::vector<std::vector<std::complex<double>>>& overlap_k,
+    const PeriodicGaussianOptions& options, PeriodicRsGdfKPointsExchange& out, std::string& error) {
+  return build_periodic_rs_gdf_kpoints_exchange_rect(
+      cell, orbital_system, auxiliary_system, kpoints, kpoints, overlap_k, options, out, error);
+}
+
+bool build_periodic_rs_gdf_band_exchange_k(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const std::vector<core::PeriodicKPoint>& scf_kpoints,
+    const std::vector<std::vector<std::complex<double>>>& scf_densities_k,
+    const std::vector<core::PeriodicKPoint>& band_kpoints,
+    const std::vector<std::vector<std::complex<double>>>& band_overlap_k,
+    const PeriodicGaussianOptions& options,
+    std::vector<std::vector<std::complex<double>>>& k_band_out, std::string& error) {
+  if (scf_kpoints.empty() || scf_densities_k.size() != scf_kpoints.size() || band_kpoints.empty() ||
+      band_overlap_k.size() != band_kpoints.size()) {
+    error = "periodic band RS-GDF exchange requires matching SCF and band k-point inputs";
+    return false;
+  }
+  std::size_t nbf = 0;
+  std::size_t naux = 0;
+  (void)prepare_shell_info(orbital_system, nbf);
+  (void)prepare_shell_info(auxiliary_system, naux);
+  if (nbf == 0u || naux == 0u) {
+    error = "periodic band RS-GDF exchange requires non-empty orbital and auxiliary bases";
+    return false;
+  }
+
+  std::array<std::size_t, 3> scf_kmesh{1u, 1u, 1u};
+  if (!infer_uniform_kpoint_mesh(scf_kpoints, scf_kmesh, error)) return false;
+  double madelung_const = 0.0;
+  if (!evaluate_periodic_madelung_constant(cell, scf_kmesh, options.ewald_eta_override,
+                                           options.screening_tolerance, madelung_const, nullptr,
+                                           error)) {
+    return false;
+  }
+
+  // Bound peak L(m, n) memory by chunking band k-points to fit inside df_memory_budget_bytes.
+  const std::size_t budget = options.df_memory_budget_bytes == 0u ? (512ull * 1024ull * 1024ull)
+                                                                  : options.df_memory_budget_bytes;
+  const std::size_t nk_r = scf_kpoints.size();
+  const std::size_t per_band_k_bytes =
+      std::max<std::size_t>(1u, 2u * nk_r * (nbf * nbf * naux + naux * naux) * sizeof(double));
+  const std::size_t chunk_size = std::max<std::size_t>(
+      1u, std::min<std::size_t>(band_kpoints.size(), budget / per_band_k_bytes));
+
+  auto wrap_unit = [](double x) {
+    double w = x - std::floor(x);
+    if (w >= 1.0 - 1.0e-12 || w < 1.0e-12) w = 0.0;
+    return w;
+  };
+  auto wrap_mhalf_half = [](double x) {
+    double w = x - std::round(x);
+    if (std::abs(w - 0.5) <= 1.0e-11) w = -0.5;
+    if (std::abs(w) <= 1.0e-12) w = 0.0;
+    return w;
+  };
+  std::vector<std::array<double, 3>> scf_unit(nk_r);
+  for (std::size_t n = 0; n < nk_r; ++n) {
+    scf_unit[n] = {
+        wrap_unit(scf_kpoints[n].fractional[0]),
+        wrap_unit(scf_kpoints[n].fractional[1]),
+        wrap_unit(scf_kpoints[n].fractional[2]),
+    };
+  }
+
+  k_band_out.assign(band_kpoints.size(), std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
+  for (std::size_t b0 = 0; b0 < band_kpoints.size(); b0 += chunk_size) {
+    const std::size_t b1 = std::min(band_kpoints.size(), b0 + chunk_size);
+    std::vector<core::PeriodicKPoint> chunk_k(
+        band_kpoints.begin() + static_cast<std::ptrdiff_t>(b0),
+        band_kpoints.begin() + static_cast<std::ptrdiff_t>(b1));
+    std::vector<std::vector<std::complex<double>>> chunk_ovlp(
+        band_overlap_k.begin() + static_cast<std::ptrdiff_t>(b0),
+        band_overlap_k.begin() + static_cast<std::ptrdiff_t>(b1));
+    PeriodicRsGdfKPointsExchange chunk_exx;
+    if (!build_periodic_rs_gdf_kpoints_exchange_rect(cell, orbital_system, auxiliary_system,
+                                                     chunk_k, scf_kpoints, chunk_ovlp, options,
+                                                     chunk_exx, error)) {
+      return false;
+    }
+    std::vector<std::vector<std::complex<double>>> k_chunk;
+    if (!chunk_exx.build_exchange_k(scf_densities_k, k_chunk, error)) return false;
+
+    for (std::size_t m = 0; m < chunk_k.size(); ++m) {
+      auto& kmat = k_band_out[b0 + m];
+      kmat = std::move(k_chunk[m]);
+      const std::array<double, 3> kb_u{
+          wrap_unit(chunk_k[m].fractional[0]),
+          wrap_unit(chunk_k[m].fractional[1]),
+          wrap_unit(chunk_k[m].fractional[2]),
+      };
+      // Exact Ewald/Madelung G = 0 singularity correction whenever k_b == k_n (mod recip lattice).
+      for (std::size_t n = 0; n < nk_r; ++n) {
+        const double dq0 = wrap_mhalf_half(scf_unit[n][0] - kb_u[0]);
+        const double dq1 = wrap_mhalf_half(scf_unit[n][1] - kb_u[1]);
+        const double dq2 = wrap_mhalf_half(scf_unit[n][2] - kb_u[2]);
+        if (std::abs(dq0) <= 1.0e-10 && std::abs(dq1) <= 1.0e-10 && std::abs(dq2) <= 1.0e-10) {
+          // Add xi_Mad * S(k_b) * D(k_n) * S(k_b).
+          const auto& smat = chunk_ovlp[m];
+          const auto& dmat = scf_densities_k[n];
+          std::vector<std::complex<double>> sd(nbf * nbf, {0.0, 0.0});
+          for (std::size_t i = 0; i < nbf; ++i) {
+            for (std::size_t k = 0; k < nbf; ++k) {
+              const auto sik = smat[i * nbf + k];
+              for (std::size_t j = 0; j < nbf; ++j) {
+                sd[i * nbf + j] += sik * dmat[k * nbf + j];
+              }
+            }
+          }
+          for (std::size_t i = 0; i < nbf; ++i) {
+            for (std::size_t k = 0; k < nbf; ++k) {
+              const auto sdik = sd[i * nbf + k];
+              for (std::size_t j = 0; j < nbf; ++j) {
+                kmat[i * nbf + j] += madelung_const * sdik * smat[k * nbf + j];
+              }
+            }
+          }
+          break;
+        }
+      }
+      // Enforce exact Hermiticity.
+      for (std::size_t i = 0; i < nbf; ++i) {
+        kmat[i * nbf + i] = {kmat[i * nbf + i].real(), 0.0};
+        for (std::size_t j = 0; j < i; ++j) {
+          const auto avg = 0.5 * (kmat[i * nbf + j] + std::conj(kmat[j * nbf + i]));
+          kmat[i * nbf + j] = avg;
+          kmat[j * nbf + i] = std::conj(avg);
+        }
+      }
+    }
+  }
   return true;
 }
 
