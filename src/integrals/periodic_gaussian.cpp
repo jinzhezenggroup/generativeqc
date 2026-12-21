@@ -1126,7 +1126,8 @@ bool build_periodic_rs_gdf_gamma(const core::PeriodicCell& cell, const core::Sys
     return false;
   }
   const std::size_t three_c_bytes = 2u * nbf_pair * naux * sizeof(double);
-  const std::size_t metric_bytes = 2u * naux * naux * sizeof(double);
+  // Bound retained metric, metric_inverse, and metric_inv_sqrt (rank <= naux).
+  const std::size_t metric_bytes = 3u * naux * naux * sizeof(double);
   if (three_c_bytes + metric_bytes > budget) {
     error = "periodic RS-GDF tensor exceeds configured memory budget";
     return false;
@@ -2581,6 +2582,29 @@ bool evaluate_periodic_rs_gdf_gamma_gradient(const core::PeriodicCell& cell,
   if (nbf != df.nbf || naux != df.naux || nat == 0u) {
     error = "periodic RS-GDF gradient basis/system mismatch";
     return false;
+  }
+  if (auxiliary_system.atoms.size() != nat) {
+    error = "periodic RS-GDF gradient requires matching orbital and auxiliary atom counts";
+    return false;
+  }
+  for (std::size_t i = 0; i < nat; ++i) {
+    const auto& oa = orbital_system.atoms[i];
+    const auto& aa = auxiliary_system.atoms[i];
+    const double dx = oa.position[0] - aa.position[0];
+    const double dy = oa.position[1] - aa.position[1];
+    const double dz = oa.position[2] - aa.position[2];
+    if (oa.atomic_number != aa.atomic_number || (dx * dx + dy * dy + dz * dz) > 1.0e-18) {
+      error =
+          "periodic RS-GDF gradient requires matching orbital and auxiliary atom ordering and "
+          "geometry";
+      return false;
+    }
+  }
+  for (const auto& sh : aux_shells) {
+    if (sh.atom_index >= nat) {
+      error = "periodic RS-GDF auxiliary shell atom index exceeds orbital atom count";
+      return false;
+    }
   }
   grad_out.assign(3u * nat, 0.0);
   if (df.metric_rank == 0u) return true;

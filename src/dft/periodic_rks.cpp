@@ -1265,8 +1265,35 @@ bool evaluate_periodic_pbe_xc_gradient(const core::PeriodicCell& cell, const cor
   } else {
     std::vector<std::thread> threads;
     threads.reserve(nthreads);
-    for (unsigned tid = 0; tid < nthreads; ++tid) threads.emplace_back(worker, tid);
-    for (auto& th : threads) th.join();
+    std::exception_ptr first_exc;
+    std::mutex exc_mutex;
+    struct ThreadJoinGuard {
+      std::vector<std::thread>& ts;
+      ~ThreadJoinGuard() {
+        for (auto& th : ts) {
+          if (th.joinable()) th.join();
+        }
+      }
+    } join_guard{threads};
+    try {
+      for (unsigned tid = 0; tid < nthreads; ++tid) {
+        threads.emplace_back([&, tid]() {
+          try {
+            worker(tid);
+          } catch (...) {
+            std::lock_guard<std::mutex> lock(exc_mutex);
+            if (!first_exc) first_exc = std::current_exception();
+          }
+        });
+      }
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(exc_mutex);
+      if (!first_exc) first_exc = std::current_exception();
+    }
+    for (auto& th : threads) {
+      if (th.joinable()) th.join();
+    }
+    if (first_exc) std::rethrow_exception(first_exc);
   }
 
   for (unsigned tid = 0; tid < nthreads; ++tid) {
