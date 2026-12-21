@@ -1,0 +1,261 @@
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "core/periodic_cell.hpp"
+#include "dft/periodic_rks.hpp"
+#include "integrals/periodic_gaussian.hpp"
+#include "molecule/basis.hpp"
+
+using namespace generativeqc;
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool condition, const std::string& label) {
+  if (!condition) {
+    std::cerr << "FAIL: " << label << "\n";
+    ++g_failures;
+  }
+}
+
+core::System make_h2_sto3g_periodic() {
+  core::System sys;
+  sys.atoms = {
+      {1, {0.0, 0.0, 0.0}, 0},
+      {1, {0.0, 0.0, 1.4}, 0},
+  };
+  sys.charge = 0;
+  sys.multiplicity = 1;
+  sys.electron_count = 2;
+  sys.basis_representation = core::kSphericalBasis;
+  sys.periodic.enabled = true;
+  sys.periodic.pbc = {true, true, true};
+  sys.periodic.lattice = {8.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 8.0};
+
+  // Standard STO-3G H 1s primitives (unnormalized; validate_and_normalize normalizes).
+  const std::vector<core::Primitive> h_sto3g = {
+      {3.425250914, 0.1543289673},
+      {0.6239137298, 0.5353281423},
+      {0.1688554040, 0.4446345422},
+  };
+  sys.shells = {
+      {0u, 0u, h_sto3g},
+      {1u, 0u, h_sto3g},
+  };
+  return sys;
+}
+
+core::System make_triclinic_h2o_sto3g_periodic() {
+  core::System sys;
+  sys.atoms = {
+      {8, {1.0, 1.0, 1.0}, 0},
+      {1, {2.43, 2.11, 1.0}, 0},
+      {1, {-0.43, 2.11, 1.0}, 0},
+  };
+  sys.charge = 0;
+  sys.multiplicity = 1;
+  sys.electron_count = 10;
+  sys.basis_representation = core::kSphericalBasis;
+  sys.periodic.enabled = true;
+  sys.periodic.pbc = {true, true, true};
+  sys.periodic.lattice = {9.0, 0.5, 0.2, 0.3, 8.5, 0.4, 0.1, 0.2, 9.2};
+
+  const std::vector<core::Primitive> o_1s = {
+      {130.7093214, 0.1543289673},
+      {23.80886605, 0.5353281423},
+      {6.443608313, 0.4446345422},
+  };
+  const std::vector<core::Primitive> o_2s = {
+      {5.033151319, -0.09996722919},
+      {1.169596125, 0.3995128261},
+      {0.3803889600, 0.7001154689},
+  };
+  const std::vector<core::Primitive> o_2p = {
+      {5.033151319, 0.1559162750},
+      {1.169596125, 0.6076837186},
+      {0.3803889600, 0.3919573931},
+  };
+  const std::vector<core::Primitive> h_1s = {
+      {3.425250914, 0.1543289673},
+      {0.6239137298, 0.5353281423},
+      {0.1688554040, 0.4446345422},
+  };
+  sys.shells = {
+      {0u, 0u, o_1s}, {0u, 0u, o_2s}, {0u, 1u, o_2p}, {1u, 0u, h_1s}, {2u, 0u, h_1s},
+  };
+  return sys;
+}
+
+void test_ewald_and_rsgdf_invariances() {
+  core::System h2 = make_h2_sto3g_periodic();
+  std::string err;
+  check(molecule::validate_and_normalize(h2, err, 4u) == GENERATIVEQC_STATUS_SUCCESS,
+        "H2 validate_and_normalize: " + err);
+
+  core::PeriodicCell cell;
+  check(core::PeriodicCell::create(h2.periodic.lattice, h2.periodic.pbc, cell, err),
+        "H2 PeriodicCell::create: " + err);
+
+  // 1. Ewald splitting eta invariance for E_ion and V_nuc.
+  integrals::PeriodicGaussianOptions opt1;
+  opt1.ewald_eta_override = 0.35;
+  integrals::PeriodicOneElectronGamma oe1;
+  check(integrals::build_periodic_one_electron_gamma(cell, h2, opt1, oe1, err),
+        "H2 one-electron eta=0.35: " + err);
+
+  integrals::PeriodicGaussianOptions opt2;
+  opt2.ewald_eta_override = 0.60;
+  integrals::PeriodicOneElectronGamma oe2;
+  check(integrals::build_periodic_one_electron_gamma(cell, h2, opt2, oe2, err),
+        "H2 one-electron eta=0.60: " + err);
+
+  check(std::abs(oe1.ion_ewald_energy - oe2.ion_ewald_energy) < 1.0e-11,
+        "E_ion Ewald eta invariance < 1e-11");
+  double max_vnuc_diff = 0.0;
+  for (std::size_t i = 0; i < oe1.nuclear.size(); ++i) {
+    max_vnuc_diff = std::max(max_vnuc_diff, std::abs(oe1.nuclear[i] - oe2.nuclear[i]));
+  }
+  check(max_vnuc_diff < 1.0e-11, "V_nuc Ewald eta invariance < 1e-11");
+
+  // Verify exact symmetry of S, T, V_nuc.
+  const std::size_t nbf = oe1.nbf;
+  for (std::size_t i = 0; i < nbf; ++i) {
+    for (std::size_t j = 0; j < nbf; ++j) {
+      check(std::abs(oe1.overlap[i * nbf + j] - oe1.overlap[j * nbf + i]) < 1.0e-14, "S symmetry");
+      check(std::abs(oe1.kinetic[i * nbf + j] - oe1.kinetic[j * nbf + i]) < 1.0e-14, "T symmetry");
+      check(std::abs(oe1.nuclear[i * nbf + j] - oe1.nuclear[j * nbf + i]) < 1.0e-14,
+            "V_nuc symmetry");
+    }
+  }
+
+  // 2. RS-GDF range-separation omega invariance on triclinic H2O (includes s and p shells).
+  core::System h2o = make_triclinic_h2o_sto3g_periodic();
+  check(molecule::validate_and_normalize(h2o, err, 4u) == GENERATIVEQC_STATUS_SUCCESS,
+        "H2O validate_and_normalize: " + err);
+  core::PeriodicCell h2o_cell;
+  check(core::PeriodicCell::create(h2o.periodic.lattice, h2o.periodic.pbc, h2o_cell, err),
+        "H2O PeriodicCell::create: " + err);
+  integrals::PeriodicOneElectronGamma h2o_1e;
+  check(integrals::build_periodic_one_electron_gamma(h2o_cell, h2o, {}, h2o_1e, err),
+        "H2O one-electron build: " + err);
+
+  core::System h2o_aux;
+  check(integrals::make_even_tempered_auxiliary_basis(h2o, h2o_aux, err),
+        "H2O ETB aux build: " + err);
+
+  integrals::PeriodicGaussianOptions df_opt1;
+  df_opt1.df_omega_override = 0.28;
+  integrals::PeriodicGaussianOptions df_opt2;
+  df_opt2.df_omega_override = 0.52;
+  integrals::PeriodicRsGdfGamma df1, df2;
+  check(integrals::build_periodic_rs_gdf_gamma(h2o_cell, h2o, h2o_aux, h2o_1e.overlap, df_opt1, df1,
+                                               err),
+        "H2O RS-GDF omega=0.28: " + err);
+  check(integrals::build_periodic_rs_gdf_gamma(h2o_cell, h2o, h2o_aux, h2o_1e.overlap, df_opt2, df2,
+                                               err),
+        "H2O RS-GDF omega=0.52: " + err);
+
+  double max_m_diff = 0.0;
+  for (std::size_t i = 0; i < df1.metric.size(); ++i) {
+    max_m_diff = std::max(max_m_diff, std::abs(df1.metric[i] - df2.metric[i]));
+  }
+  double max_3c_diff = 0.0;
+  for (std::size_t i = 0; i < df1.three_center_packed.size(); ++i) {
+    max_3c_diff =
+        std::max(max_3c_diff, std::abs(df1.three_center_packed[i] - df2.three_center_packed[i]));
+  }
+  check(max_m_diff < 1.0e-8, "RS-GDF 2c metric omega invariance < 1e-8");
+  check(max_3c_diff < 1.0e-8, "RS-GDF 3c integral omega invariance < 1e-8");
+  check(df1.retained_bytes > 0u, "RS-GDF reports positive retained_bytes");
+
+  // 3. Strictly PSD Coulomb J[D] check and memory budget enforcement.
+  std::vector<double> test_d(h2o_1e.nbf * h2o_1e.nbf, 0.0);
+  for (std::size_t i = 0; i < h2o_1e.nbf; ++i) test_d[i * h2o_1e.nbf + i] = 0.5;
+  std::vector<double> j1, j2;
+  check(df1.build_coulomb_j(test_d, j1, err) && df2.build_coulomb_j(test_d, j2, err),
+        "RS-GDF build_coulomb_j: " + err);
+  double ej1 = 0.0;
+  double max_j_diff = 0.0;
+  for (std::size_t i = 0; i < j1.size(); ++i) {
+    ej1 += 0.5 * test_d[i] * j1[i];
+    max_j_diff = std::max(max_j_diff, std::abs(j1[i] - j2[i]));
+  }
+  check(ej1 >= 0.0 && std::isfinite(ej1), "RS-GDF Hartree energy non-negative and finite");
+  check(max_j_diff < 1.0e-7, "RS-GDF J[D] omega invariance < 1e-7");
+
+  integrals::PeriodicGaussianOptions tiny_budget;
+  tiny_budget.df_memory_budget_bytes = 64u;
+  integrals::PeriodicRsGdfGamma df_small;
+  std::string budget_err;
+  check(!integrals::build_periodic_rs_gdf_gamma(h2o_cell, h2o, h2o_aux, h2o_1e.overlap, tiny_budget,
+                                                df_small, budget_err),
+        "RS-GDF enforces df_memory_budget_bytes");
+}
+
+void test_periodic_pbe_rks_convergence_and_guards() {
+  core::System h2 = make_h2_sto3g_periodic();
+  std::string err;
+  check(molecule::validate_and_normalize(h2, err, 4u) == GENERATIVEQC_STATUS_SUCCESS,
+        "H2 normalize: " + err);
+
+  dft::PeriodicRksOptions ropt;
+  ropt.energy_tolerance = 1.0e-10;
+  ropt.density_tolerance = 1.0e-8;
+  dft::PeriodicRksResult res;
+  check(dft::run_periodic_pbe_rks_cpu(h2, nullptr, ropt, res, err),
+        "H2 run_periodic_pbe_rks_cpu: " + err);
+  check(res.converged, "H2 periodic PBE converged");
+  check(std::abs(res.electron_count - 2.0) < 1.0e-10, "H2 Tr(D S) == 2");
+  check(std::abs(res.quadrature_electrons - 2.0) < 1.0e-4, "H2 periodic Becke quad_e ~ 2");
+  check(std::abs(res.total_energy - (-1.1606780578)) < 1.0e-6, "H2 total energy regression");
+
+  core::System h2o = make_triclinic_h2o_sto3g_periodic();
+  check(molecule::validate_and_normalize(h2o, err, 4u) == GENERATIVEQC_STATUS_SUCCESS,
+        "H2O normalize: " + err);
+  dft::PeriodicRksResult h2o_res;
+  check(dft::run_periodic_pbe_rks_cpu(h2o, nullptr, ropt, h2o_res, err),
+        "H2O run_periodic_pbe_rks_cpu: " + err);
+  check(h2o_res.converged, "triclinic H2O periodic PBE converged");
+  check(std::abs(h2o_res.electron_count - 10.0) < 1.0e-10, "H2O Tr(D S) == 10");
+  check(std::abs(h2o_res.quadrature_electrons - 10.0) < 2.0e-3, "H2O periodic Becke quad_e ~ 10");
+  check(std::abs(h2o_res.total_energy - (-75.2245533993)) < 1.0e-5,
+        "triclinic H2O total energy regression");
+
+  // Fail-closed guards.
+  core::System non_periodic = h2;
+  non_periodic.periodic.enabled = false;
+  check(!dft::run_periodic_pbe_rks_cpu(non_periodic, nullptr, ropt, res, err),
+        "rejects non-periodic system");
+
+  core::System charged = h2;
+  charged.charge = 1;
+  charged.electron_count = 1;
+  check(!dft::run_periodic_pbe_rks_cpu(charged, nullptr, ropt, res, err), "rejects charged cell");
+
+  core::System triplet = h2;
+  triplet.multiplicity = 3;
+  check(!dft::run_periodic_pbe_rks_cpu(triplet, nullptr, ropt, res, err),
+        "rejects non-singlet cell");
+
+  core::System ecp_sys = h2;
+  ecp_sys.atoms[0].ecp_core = 2;
+  check(!dft::run_periodic_pbe_rks_cpu(ecp_sys, nullptr, ropt, res, err), "rejects ECP atoms");
+}
+
+}  // namespace
+
+int main() {
+  std::cout << std::setprecision(12) << std::fixed;
+  test_ewald_and_rsgdf_invariances();
+  test_periodic_pbe_rks_convergence_and_guards();
+  if (g_failures != 0) {
+    std::cerr << g_failures << " periodic PBE RKS CPU native test check(s) failed\n";
+    return 1;
+  }
+  std::cout << "PASS: periodic PBE RKS CPU native tests\n";
+  return 0;
+}

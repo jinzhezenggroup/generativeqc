@@ -440,6 +440,7 @@ function(generativeqc_add_cpu_component_object_targets target)
   generativeqc_add_host_object_component(${target} generativeqc_host_integrals
     SOURCES
       src/integrals/s_integrals.cpp
+      src/integrals/periodic_gaussian.cpp
       src/integrals/s_integrals_df.cpp
       src/integrals/s_integrals_derivatives.cpp
       src/integrals/generated_df_cpu.cpp
@@ -491,6 +492,7 @@ function(generativeqc_add_cpu_component_object_targets target)
       src/dft/bridge.cpp
       src/dft/grid.cpp
       src/dft/rks.cpp
+      src/dft/periodic_rks.cpp
       src/dft/uks.cpp
       src/dft/xc.cpp
       src/dft/dispersion/d3_runtime.cpp

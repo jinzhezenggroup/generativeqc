@@ -445,6 +445,12 @@ class PreparedBatch:
         count = len(self._systems)
         self._warm_state = WarmStartState(count, enabled=warm_start)
         if self._periodic_cells is not None:
+            if calculator._method != _native.METHOD_GFN2_XTB:
+                raise NotImplementedError(
+                    f"periodic PreparedBatch execution is not yet admitted for "
+                    f"{calculator._method_name!r}; use Calculator.singlepoint for "
+                    f"periodic {calculator._method_name!r}"
+                )
             default_charges = tuple(cell.charge for cell in self._periodic_cells)
             default_mults = tuple(cell.multiplicity for cell in self._periodic_cells)
             self._charges = default_charges if charges is None else tuple(charges)

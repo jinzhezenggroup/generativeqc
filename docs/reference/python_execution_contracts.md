@@ -465,8 +465,15 @@ cannot be silently unpacked as a finite atom list.
 Currently, CPU and CUDA `gfn2-xtb` admit neutral 3-D Gamma-only `energy`,
 analytic `forces`, and analytic Cauchy `stress` calculations through
 `Calculator.singlepoint` and `PreparedBatch` (with Fermi-Dirac occupations at
-300 K targeting Mermin free energy). Charged periodic cells, mixed
-periodic/molecular batches, other methods, and non-admitted endpoints
+300 K targeting Mermin free energy). CPU FP64 pure semilocal `pbe-rks` (without
+dispersion corrections or effective core potentials) additionally admits
+neutral closed-shell singlet 3-D Gamma-only `energy` calculations through
+`Calculator.singlepoint` (with fixed occupations targeting internal energy,
+using Ewald-split one-electron operators, bounded range-separated periodic
+Gaussian density fitting, and periodic Becke unit-cell quadrature over the
+shared compiler-owned PBE XC evaluator). Periodic `pbe-rks` forces, stress,
+CUDA execution, `PreparedBatch`, charged cells, open-shell/odd-electron cells,
+mixed periodic/molecular batches, other methods, and non-admitted endpoints
 (`singlepoint_components`, `hessian`, `hessian_vector_product`,
 `check_stability`, `estimate_resources`, and `PrecisionCalculator`) raise
 `NotImplementedError` before native allocation or SCF work begins.

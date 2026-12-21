@@ -1606,6 +1606,18 @@ class _CalculatorExecutionMixin:
                     f"periodic {self._method_name!r} currently requires "
                     "electrically neutral cells (charge == 0)"
                 )
+            if self._method == _native.METHOD_PBE_RKS:
+                electron_count = (
+                    sum(atom.atomic_number for atom in periodic_cell.atoms) - charge
+                )
+                if (
+                    multiplicity != 1
+                    or electron_count <= 0
+                    or (electron_count % 2) != 0
+                ):
+                    raise NotImplementedError(
+                        "periodic 'pbe-rks' requires a closed-shell even-electron singlet cell"
+                    )
             unadmitted_periodic_props = (
                 requested_properties - periodic_caps.supported_properties
             )
@@ -1674,7 +1686,8 @@ class _CalculatorExecutionMixin:
         # A CPU KS singlepoint already uses PreparedBatch. Pass the requested
         # outputs to that owner instead of revalidating its own plan as external.
         batch_admits_cpu_ks = (
-            self._resource_budget is not None
+            periodic_cell is None
+            and self._resource_budget is not None
             and self._device_name == "cpu"
             and self._capabilities.family == "density_functional"
             and (
@@ -1693,6 +1706,7 @@ class _CalculatorExecutionMixin:
         )
         if (
             not batch_admits_cpu_ks
+            and periodic_cell is None
             and self._resource_budget is not None
             and (
                 self._dispersion_method_ir is None
@@ -1705,7 +1719,7 @@ class _CalculatorExecutionMixin:
                 multiplicities=[multiplicity],
                 properties=requested_properties,
             ).require_feasible()
-        if (
+        if periodic_cell is None and (
             self._dispersion_method_ir is not None
             or self._capabilities.family == "density_functional"
             or stability_check is not None
@@ -2132,16 +2146,25 @@ class _CalculatorExecutionMixin:
                         entropy_eh = float(pdiag.entropy_energy)
                     elif pstatus != _native.STATUS_NOT_IMPLEMENTED:
                         _native.check(self._library, pstatus, context=context)
-                periodic_metadata = PeriodicMetadata.from_cell(
-                    periodic_cell,
-                    periodic_backend=backend,
-                    kpoints=KPointSampling.gamma(),
-                    occupations=OccupationMetadata(
+                occupations = (
+                    OccupationMetadata(
                         scheme="fermi_dirac",
                         electronic_temperature_k=300.0,
                         objective="mermin_free_energy",
                         entropy_contribution_eh=entropy_eh,
-                    ),
+                    )
+                    if self._method == _native.METHOD_GFN2_XTB
+                    else OccupationMetadata(
+                        scheme="fixed",
+                        electronic_temperature_k=0.0,
+                        objective="internal_energy",
+                    )
+                )
+                periodic_metadata = PeriodicMetadata.from_cell(
+                    periodic_cell,
+                    periodic_backend=backend,
+                    kpoints=KPointSampling.gamma(),
+                    occupations=occupations,
                     stress_convention=(
                         StressConvention() if stress is not None else None
                     ),

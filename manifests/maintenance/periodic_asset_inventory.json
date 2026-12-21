@@ -58,6 +58,46 @@
       ]
     },
     {
+      "path": "src/integrals/periodic_gaussian.hpp",
+      "classification": "reusable-runtime",
+      "role": "Native periodic Gamma-point Gaussian one-electron operators (overlap, kinetic, Ewald-split nuclear attraction, ion Ewald) and bounded Range-Separated Periodic Gaussian Density Fitting (RS-GDF) Coulomb contract.",
+      "cpu": "source-present",
+      "cuda": "unsupported",
+      "evidence": [
+        "src/integrals/periodic_gaussian.hpp"
+      ]
+    },
+    {
+      "path": "src/integrals/periodic_gaussian.cpp",
+      "classification": "reusable-runtime",
+      "role": "CPU implementation of periodic Gamma-point Gaussian one-electron operators, even-tempered auxiliary basis generation, and diagonally equilibrated half-transformed RS-GDF Coulomb reconstruction.",
+      "cpu": "source-present",
+      "cuda": "not-applicable",
+      "evidence": [
+        "src/integrals/periodic_gaussian.cpp"
+      ]
+    },
+    {
+      "path": "src/dft/periodic_rks.hpp",
+      "classification": "reusable-runtime",
+      "role": "Native CPU Gamma-point periodic all-electron RKS PBE solver contract.",
+      "cpu": "source-present",
+      "cuda": "unsupported",
+      "evidence": [
+        "src/dft/periodic_rks.hpp"
+      ]
+    },
+    {
+      "path": "src/dft/periodic_rks.cpp",
+      "classification": "reusable-runtime",
+      "role": "CPU Gamma-point periodic all-electron RKS PBE solver combining periodic Becke unit-cell quadrature, the shared compiler-owned PBE XC evaluator, RS-GDF Coulomb, canonical Lowdin orthogonalization, and DIIS SCF.",
+      "cpu": "source-present",
+      "cuda": "not-applicable",
+      "evidence": [
+        "src/dft/periodic_rks.cpp"
+      ]
+    },
+    {
       "path": "src/xtb/native/src/runtime/types.hpp",
       "classification": "reusable-runtime",
       "role": "Native periodic-cell descriptor plus result storage for additive strain derivatives.",

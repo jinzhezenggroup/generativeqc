@@ -1920,6 +1920,32 @@ class Calculator(
                     supports_exact_exchange=False,
                 ),
             )
+        elif (
+            self._method == _native.METHOD_PBE_RKS
+            and self._device_name == "cpu"
+            and self._precision_mode == _native.PRECISION_FP64
+            and self._dispersion_method_ir is None
+            and self._automatic_libxc_name is None
+            and self._ks_options is not None
+            and self._ks_options.method_ir.identifier == "PBE"
+            and self._ks_options.method_ir.spin == "unpolarized"
+            and len(self._ks_options.method_ir.primitives) == 1
+        ):
+            from .periodic import PeriodicCapabilities
+
+            self._capabilities = replace(
+                self._capabilities,
+                periodic=PeriodicCapabilities(
+                    supported=True,
+                    supported_dimensionalities=frozenset({3}),
+                    supported_properties=frozenset({"energy"}),
+                    supported_backends=frozenset({"cpu"}),
+                    supports_gamma_only=True,
+                    supports_kpoints=False,
+                    supports_metallic_occupations=False,
+                    supports_exact_exchange=False,
+                ),
+            )
 
     def _native_periodic_gfn2_cuda_available(self) -> bool:
         """Query the loaded native library for periodic GFN2-xTB CUDA runtime support."""

@@ -679,6 +679,8 @@ class PrecisionCalculator:
     @property
     def capabilities(self) -> MethodCapabilities:
         """Expose only this facade's admitted single-point property boundary."""
+        from .periodic import PeriodicCapabilities
+
         return replace(
             self._candidate.capabilities,
             supported_properties=(
@@ -689,6 +691,7 @@ class PrecisionCalculator:
             supported_second_order=frozenset(),
             second_order_backend=None,
             second_order_options=frozenset(),
+            periodic=PeriodicCapabilities(),
         )
 
     def clear_cache(self) -> None:
