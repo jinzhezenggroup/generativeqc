@@ -1061,6 +1061,12 @@ generativeqc_xtb_status_t add_overlap_gradient_cpu(const BasisPlan& basis, const
   return GENERATIVEQC_XTB_STATUS_SUCCESS;
 }
 
+void evaluate_shell_pair_sdq_cpu(const BasisPlan& basis, std::size_t bra_shell,
+                                 std::size_t ket_shell, const double vector[3],
+                                 double integral_cutoff, IntegralWorkspace& scratch) noexcept {
+  compute_shell_pair<>(basis, bra_shell, ket_shell, vector, integral_cutoff, false, true, scratch);
+}
+
 #endif  // !defined(GENERATIVEQC_XTB_INTEGRALS_KERNEL_VARIANT)
 
 }  // namespace generativeqc::xtb::detail::common

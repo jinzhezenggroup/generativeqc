@@ -130,6 +130,8 @@ struct generativeqc_calculation {
   std::optional<generativeqc_scf_diagnostic> scf_diagnostic;
   /** Converged mean-field <S^2>; cleared before execution and absent on nonconvergence. */
   std::optional<double> spin_squared;
+  /** Converged periodic Gamma-point GFN2-xTB energy decomposition; cleared before execution. */
+  std::optional<generativeqc_gfn2_periodic_energy_diagnostic_v1> gfn2_periodic_energy_diagnostic;
   std::optional<generativeqc::dft::ScfDiagnostic> ks_diagnostic;
   std::optional<generativeqc::scf::initial_guess::PreliminaryDiagnostic> initial_guess;
   /** Same-transaction MP2 companion; absent on legacy/rejected/failed replay. */
@@ -162,6 +164,9 @@ struct generativeqc_batch {
   std::vector<std::optional<generativeqc_scf_diagnostic>> scf_diagnostics;
   /** Converged per-item mean-field <S^2>; cleared before each batch replay. */
   std::vector<std::optional<double>> spin_squared;
+  /** Converged per-item periodic GFN2-xTB energy decomposition; cleared before each replay. */
+  std::vector<std::optional<generativeqc_gfn2_periodic_energy_diagnostic_v1>>
+      gfn2_periodic_energy_diagnostics;
   std::vector<std::optional<generativeqc::dft::ScfDiagnostic>> ks_diagnostics;
   std::vector<std::optional<generativeqc::scf::initial_guess::PreliminaryDiagnostic>>
       initial_guesses;

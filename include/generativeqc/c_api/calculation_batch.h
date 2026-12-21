@@ -478,6 +478,28 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_scf_diagnostic
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_spin_squared_v1(
     const generativeqc_calculation* calculation, double* spin_squared);
 
+/** Read decomposed energy terms from a converged periodic GFN2-xTB calculation.
+ * Returns NOT_IMPLEMENTED before execution, after an unconverged or failed
+ * solve, or for non-periodic / non-GFN2 methods. NULL diagnostic probes
+ * availability; validation failures leave caller output untouched. */
+/** @native-contract generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1
+ * @behavior Copy decomposed periodic Gamma-point GFN2-xTB energy terms and Ewald parameters.
+ * @inputs Live calculation handle and optional initialized versioned diagnostic descriptor. NULL
+ * diagnostic probes availability.
+ * @outputs Copies core, ES2, ES3, AES2, spin, D4 two-body, D4 ATM, repulsion, entropy, internal,
+ * and total energies plus Ewald splitting parameters. Leaves caller output untouched on error.
+ * @errors INVALID_ARGUMENT for a NULL calculation handle; ABI_MISMATCH for descriptor size/version
+ * mismatch; NOT_IMPLEMENTED when no converged periodic GFN2-xTB diagnostic is retained.
+ * @lifetime Output buffer is borrowed only for this call; keep the calculation and its context
+ * alive throughout the call.
+ * @execution Synchronous; serialize calls involving the same owner/context.
+ * @units All energy components are Hartree; Ewald alpha parameters are inverse Bohr.
+ */
+GENERATIVEQC_API generativeqc_status
+generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1(
+    const generativeqc_calculation* calculation,
+    generativeqc_gfn2_periodic_energy_diagnostic_v1* diagnostic);
+
 /** Query completed KS state and optionally copy its entire iteration history.
  * NULL history/zero capacity queries summary or availability only. To copy
  * history, allocate at least out->history_count initialized descriptors and
@@ -1149,6 +1171,23 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_get_scf_diagnostic(
  */
 GENERATIVEQC_API generativeqc_status generativeqc_batch_get_spin_squared_v1(
     const generativeqc_batch* batch, uint32_t index, double* spin_squared);
+
+/** Input-ordered counterpart of generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1. */
+/** @native-contract generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1
+ * @behavior Copy one batch item's converged periodic Gamma-point GFN2-xTB energy decomposition.
+ * @inputs Live batch handle, zero-based original input index, and optional initialized versioned
+ * diagnostic descriptor. NULL diagnostic probes availability.
+ * @outputs Copies decomposed periodic GFN2-xTB energies and Ewald splitting parameters for the
+ * selected converged item; leaves output untouched on error.
+ * @errors INVALID_ARGUMENT for NULL batch or out-of-range index; ABI_MISMATCH for descriptor
+ * size/version mismatch; NOT_IMPLEMENTED when no converged periodic GFN2-xTB diagnostic exists.
+ * @lifetime Output buffer is borrowed only for this call; keep the batch and its context alive.
+ * @execution Synchronous; serialize calls involving the same owner/context.
+ * @units All energy components are Hartree; Ewald alpha parameters are inverse Bohr.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1(
+    const generativeqc_batch* batch, uint32_t index,
+    generativeqc_gfn2_periodic_energy_diagnostic_v1* diagnostic);
 
 /** Input-ordered correlated-method diagnostic. The current complete descriptor
  * contract matches generativeqc_calculation_get_correlation_diagnostic. Record

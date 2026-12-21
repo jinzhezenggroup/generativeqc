@@ -28,7 +28,8 @@ function(generativeqc_add_gfn2_runtime target)
     ${_gfn2_root}/src/model/gfn2/spin.cpp
     ${_gfn2_root}/src/model/gfn2/wavefunction.cpp
     ${_gfn2_root}/src/model/gfn1/gfn1_cpu_execution.cpp
-    ${_gfn2_root}/src/runtime/gfn2_cpu_execution.cpp)
+    ${_gfn2_root}/src/runtime/gfn2_cpu_execution.cpp
+    ${_gfn2_root}/src/runtime/gfn2_periodic_cpu_execution.cpp)
 
   # Molecular CUDA execution consumes compiler-owned science and native
   # allocation/SCC/solver owners. The provenance manifest retains the original

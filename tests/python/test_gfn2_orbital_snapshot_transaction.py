@@ -14,8 +14,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 _PREFIX = r"""
+#include <array>
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -62,17 +64,24 @@ enum class Gfn2RuntimeBackend : std::uint8_t {kCpu=1,kCuda=2};
 enum class Gfn2RuntimeStatus : std::uint8_t {kSuccess=0,kInvalidArgument,kBackendUnavailable,kNotSupported,kNotImplemented,kAllocationFailed,kNotConverged,kEigensolverFailed,kInternalError};
 enum class Gfn2SccStartMode : std::uint8_t {kFresh=1,kWarm=2};
 enum class Gfn2SccStateDisposition : std::uint32_t {kFreshRequested=0};
+namespace generativeqc::core {
+struct PeriodicBoundary {bool enabled=false;std::array<double,9> lattice{};std::array<bool,3> pbc{false,false,false};};
+}
+struct Gfn2PeriodicEnergyDiagnostic {bool available=false;};
 struct Gfn2RuntimeRequest {
  std::span<const std::int32_t> atomic_numbers; std::span<const double> positions;
  int charge=0;unsigned multiplicity=1;bool compute_forces=false,compute_atomic_charges=false,compute_orbitals=false;
  Gfn2SccStartMode scc_start_mode=Gfn2SccStartMode::kFresh;
  bool update_warm_state=true,allow_warm_fallback=true;
  std::int32_t maximum_iterations=0,mixer_history=0;double energy_tolerance=0,charge_tolerance=0;
+ generativeqc::core::PeriodicBoundary periodic{};
 };
 struct Gfn2RuntimeOrbitals {int marker=0;};
 struct Gfn2RuntimeResult {
  Gfn2RuntimeStatus status=Gfn2RuntimeStatus::kInternalError;std::string detail;double energy=0;
- std::vector<double> forces,atomic_charges;std::optional<Gfn2RuntimeOrbitals> orbitals;unsigned iterations=0;bool converged=false;
+ std::vector<double> forces,atomic_charges;std::optional<Gfn2RuntimeOrbitals> orbitals;
+ std::optional<Gfn2PeriodicEnergyDiagnostic> periodic_energy_diagnostic;
+ unsigned iterations=0;bool converged=false;
  bool workspace_reused=false,warm_scc_state_used=false,warm_scc_fallback=false;
  Gfn2SccStateDisposition scc_state_disposition=Gfn2SccStateDisposition::kFreshRequested;
 };
@@ -89,6 +98,27 @@ struct Gfn2BatchExecutionTelemetry {
  std::vector<Gfn2SccDisposition> scc_disposition;
 };
 struct Gfn2CpuExecutionCache {std::mutex mutex; int marker=0;};
+struct Gfn2PeriodicCpuExecutionCache {};
+struct Gfn2PeriodicEnergyDiagnostics {bool available=false;};
+struct Gfn2PeriodicSystemRequest {
+ std::vector<std::int32_t> atomic_numbers;std::vector<double> positions;
+ std::array<double,9> lattice{};std::array<bool,3> pbc{true,true,true};
+ int charge=0;std::int32_t unpaired_electrons=0;bool active=true,warm_start=false,update_warm_state=true;
+};
+struct Gfn2PeriodicBatchRequest {
+ std::vector<Gfn2PeriodicSystemRequest> systems;
+ bool compute_forces=false,compute_atomic_charges=false,allow_warm_fallback=true;
+ std::int32_t maximum_iterations=250,mixer_history=8;
+ double mixer_damping=0.4,charge_tolerance=1e-6,energy_tolerance=1e-8,electronic_temperature=300;
+};
+struct Gfn2PeriodicSystemResult {
+ int status=0;std::string detail;double energy=0;std::vector<double> forces,atomic_charges;
+ std::int32_t iterations=0;bool converged=false,workspace_reused=false,warm_scc_state_used=false,warm_scc_fallback=false;
+ Gfn2SccDisposition scc_disposition=Gfn2SccDisposition::kFreshRequested;
+ Gfn2PeriodicEnergyDiagnostics diagnostics{};
+};
+inline int execute_periodic_gfn2_cpu(Gfn2PeriodicCpuExecutionCache&,const Gfn2PeriodicBatchRequest&,
+ std::vector<Gfn2PeriodicSystemResult>&,std::string&) {return GENERATIVEQC_XTB_STATUS_NOT_IMPLEMENTED;}
 struct Gfn2CpuOrbitalSnapshot {int marker=0;};
 int execute_restricted_gfn2_cpu(Gfn2CpuExecutionCache& cache,const generativeqc_xtb_batch_t& b,
  const generativeqc_xtb_compute_options_t&,const Gfn2BatchExecutionControl*,
@@ -123,6 +153,9 @@ int copy_restricted_gfn2_orbital_snapshot_cpu(Gfn2CpuExecutionCache& cache,
 }
 Gfn2SccStateDisposition map_disposition(generativeqc::xtb::detail::Gfn2SccDisposition d) noexcept {
  return static_cast<Gfn2SccStateDisposition>(static_cast<std::uint32_t>(d));
+}
+Gfn2PeriodicEnergyDiagnostic map_periodic_diagnostics(const generativeqc::xtb::detail::Gfn2PeriodicEnergyDiagnostics& d) noexcept {
+ return {d.available};
 }
 bool convert_cpu_orbitals(const Gfn2RuntimeRequest&,
  const generativeqc::xtb::detail::Gfn2CpuOrbitalSnapshot& snapshot,Gfn2RuntimeOrbitals& out,std::string&) {

@@ -75,6 +75,40 @@ typedef struct generativeqc_system_descriptor {
   generativeqc_basis_representation basis_representation;
 } generativeqc_system_descriptor;
 
+/** 3-D periodic simulation cell wrapping a standard system descriptor.
+ * Direct lattice rows (a, b, c) are stored row-major in Bohr and must be
+ * finite, right-handed, and nonsingular. Periodic flags use 0/1; currently
+ * only full 3-D periodicity {1, 1, 1} is admitted. reserved must be zero. */
+typedef struct generativeqc_periodic_system_descriptor_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  const generativeqc_system_descriptor* system;
+  double lattice[9];
+  uint8_t pbc[3];
+  uint8_t reserved[5];
+} generativeqc_periodic_system_descriptor_v1;
+
+/** Decomposed periodic Gamma-point GFN2-xTB energy diagnostic (Hartree). */
+typedef struct generativeqc_gfn2_periodic_energy_diagnostic_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  int32_t available;
+  uint32_t reserved;
+  double total_energy;
+  double core_energy;
+  double es2_energy;
+  double es3_energy;
+  double aes2_energy;
+  double spin_energy;
+  double d4_two_body_energy;
+  double d4_atm_energy;
+  double repulsion_energy;
+  double entropy_energy;
+  double internal_energy;
+  double ewald_alpha_es2;
+  double ewald_alpha_aes2;
+} generativeqc_gfn2_periodic_energy_diagnostic_v1;
+
 /** One semilocal XC component from the compiler-owned KS execution plan. */
 typedef struct generativeqc_ks_semilocal_component {
   /** Stable compiler component identifier such as GGA_X_PBE. */

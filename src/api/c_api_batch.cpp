@@ -454,6 +454,7 @@ static generativeqc_status prepare_batch(
     candidate->precision_work.resize(system_count);
     candidate->scf_diagnostics.resize(system_count);
     candidate->spin_squared.resize(system_count);
+    candidate->gfn2_periodic_energy_diagnostics.resize(system_count);
     candidate->ks_diagnostics.resize(system_count);
     candidate->initial_guesses.resize(system_count);
     candidate->dispersion.resize(system_count);
@@ -754,6 +755,20 @@ generativeqc_status generativeqc_batch_get_spin_squared_v1(const generativeqc_ba
   std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
   if (!batch->spin_squared[index]) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   if (spin_squared) *spin_squared = *batch->spin_squared[index];
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+generativeqc_status generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1(
+    const generativeqc_batch* batch, uint32_t index,
+    generativeqc_gfn2_periodic_energy_diagnostic_v1* diagnostic) {
+  if (!batch || index >= batch->plan->size() ||
+      index >= batch->gfn2_periodic_energy_diagnostics.size())
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (diagnostic && !generativeqc::api::valid_descriptor(diagnostic))
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  std::lock_guard<std::recursive_mutex> lock(batch->context->mutex);
+  if (!batch->gfn2_periodic_energy_diagnostics[index]) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  if (diagnostic) *diagnostic = *batch->gfn2_periodic_energy_diagnostics[index];
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
@@ -1356,6 +1371,8 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
   std::fill(batch->incremental_direct_jk.begin(), batch->incremental_direct_jk.end(), std::nullopt);
   std::fill(batch->scf_diagnostics.begin(), batch->scf_diagnostics.end(), std::nullopt);
   std::fill(batch->spin_squared.begin(), batch->spin_squared.end(), std::nullopt);
+  std::fill(batch->gfn2_periodic_energy_diagnostics.begin(),
+            batch->gfn2_periodic_energy_diagnostics.end(), std::nullopt);
   std::fill(batch->ks_diagnostics.begin(), batch->ks_diagnostics.end(), std::nullopt);
   std::fill(batch->dispersion.begin(), batch->dispersion.end(), std::nullopt);
   std::fill(batch->gfn2_scc_states.begin(), batch->gfn2_scc_states.end(), std::nullopt);
@@ -1504,6 +1521,10 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
         batch->dispersion[i] = std::move(item.calculation.dispersion);
         if (item.calculation.convergence.converged && item.calculation.spin_squared.has_value())
           batch->spin_squared[i] = *item.calculation.spin_squared;
+        if (item.calculation.convergence.converged &&
+            item.calculation.gfn2_periodic_energy_diagnostic.has_value())
+          batch->gfn2_periodic_energy_diagnostics[i] =
+              *item.calculation.gfn2_periodic_energy_diagnostic;
       }
       if (output.status == GENERATIVEQC_STATUS_SUCCESS ||
           output.status == GENERATIVEQC_STATUS_NOT_CONVERGED) {

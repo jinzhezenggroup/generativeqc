@@ -49,9 +49,10 @@ if TYPE_CHECKING:
 
     from .host_resources import HostResources
     from .orbital_stability import StabilityCheckOptions, StabilityReport
+    from .periodic import Cell
     from .spin_roots import SpinRootPolicy, SpinRootResult
 
-_UNSET: typing.Any = object()
+from ._calculator_execution import _UNSET
 
 
 def _scf_grid_fingerprint(grid: typing.Any) -> str:
@@ -1897,6 +1898,22 @@ class Calculator(
                         )
                     ),
                 )
+        if self._method == _native.METHOD_GFN2_XTB and self._device_name == "cpu":
+            from .periodic import PeriodicCapabilities
+
+            self._capabilities = replace(
+                self._capabilities,
+                periodic=PeriodicCapabilities(
+                    supported=True,
+                    supported_dimensionalities=frozenset({3}),
+                    supported_properties=frozenset({"energy"}),
+                    supported_backends=frozenset({"cpu"}),
+                    supports_gamma_only=True,
+                    supports_kpoints=False,
+                    supports_metallic_occupations=False,
+                    supports_exact_exchange=False,
+                ),
+            )
 
     def _checked_public_second_order_atoms(
         self,
@@ -2205,7 +2222,7 @@ class Calculator(
 
     def prepare_batch(
         self,
-        systems: Sequence[Iterable[Atom | tuple[str | int, Sequence[float]]]],
+        systems: Sequence[Cell | Iterable[Atom | tuple[str | int, Sequence[float]]]],
         *,
         charges: Sequence[int] | None = None,
         multiplicities: Sequence[int] | None = None,
@@ -2858,6 +2875,14 @@ class Calculator(
         shorthand booleans.
         """
         from .orbital_stability import StabilityCheckOptions
+        from .periodic import _reject_unadmitted_periodic_system
+
+        _reject_unadmitted_periodic_system(
+            atoms,
+            method_name=self._method_name,
+            capabilities=self._capabilities,
+            operation="check_stability",
+        )
 
         resolved = (
             StabilityCheckOptions(internal=internal, external=external)
@@ -2878,10 +2903,10 @@ class Calculator(
 
     def singlepoint(
         self,
-        atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
+        atoms: Cell | Iterable[Atom | tuple[str | int, Sequence[float]]],
         *,
-        charge: int = 0,
-        multiplicity: int = 1,
+        charge: int = _UNSET,
+        multiplicity: int = _UNSET,
         properties: Iterable[str] | None = None,
         stability_check: bool | str | StabilityCheckOptions | None = _UNSET,
     ) -> Result:

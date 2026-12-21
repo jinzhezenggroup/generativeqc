@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import typing
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 import numpy as np
 from generativeqc_compiler.common.provenance import canonical_hash
@@ -25,7 +26,7 @@ from ._api_types import Atom
 from .elements import atomic_number as _element_number
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from ._api_types import MethodCapabilities
 
@@ -893,6 +894,7 @@ class PeriodicMetadata:
     periodic_backend: str
     pbc: tuple[bool, bool, bool] = (True, True, True)
     stress_convention: StressConvention | None = None
+    energy_components: Mapping[str, float] | None = None
 
     def __post_init__(self) -> None:
         """Validate lattice, volume consistency, identity, and nested metadata."""
@@ -925,10 +927,23 @@ class PeriodicMetadata:
             raise TypeError(
                 "stress_convention must be a StressConvention instance or None"
             )
+        frozen_components: Mapping[str, float] | None = None
+        if self.energy_components is not None:
+            if not isinstance(self.energy_components, typing.Mapping):
+                raise TypeError("energy_components must be a mapping or None")
+            cleaned: dict[str, float] = {}
+            for key, raw_value in self.energy_components.items():
+                if not isinstance(key, str) or not key.strip():
+                    raise ValueError("energy_components keys must be non-empty strings")
+                cleaned[key] = _finite_real_scalar(
+                    raw_value, label=f"energy_components[{key!r}]"
+                )
+            frozen_components = MappingProxyType(cleaned)
 
         object.__setattr__(self, "lattice_bohr", periodic_cell.lattice)
         object.__setattr__(self, "pbc", periodic_cell.periodic_axes)
         object.__setattr__(self, "volume_bohr3", volume)
+        object.__setattr__(self, "energy_components", frozen_components)
 
     @classmethod
     def from_cell(
@@ -939,6 +954,7 @@ class PeriodicMetadata:
         kpoints: KPointSampling | None = None,
         occupations: OccupationMetadata | None = None,
         stress_convention: StressConvention | None = None,
+        energy_components: Mapping[str, float] | None = None,
     ) -> PeriodicMetadata:
         """Build a validated ``PeriodicMetadata`` record directly from a ``Cell``."""
         if not isinstance(cell, Cell):
@@ -952,6 +968,7 @@ class PeriodicMetadata:
             occupations=(OccupationMetadata() if occupations is None else occupations),
             periodic_backend=periodic_backend,
             stress_convention=stress_convention,
+            energy_components=energy_components,
         )
 
     def to_payload(self) -> dict[str, object]:
@@ -970,7 +987,13 @@ class PeriodicMetadata:
                 if self.stress_convention is None
                 else self.stress_convention.to_payload()
             ),
+            "energy_components": (
+                None if self.energy_components is None else dict(self.energy_components)
+            ),
         }
+
+
+_PERIODIC_ADMITTED_OPERATIONS = frozenset({"singlepoint", "PreparedBatch"})
 
 
 def _reject_unadmitted_periodic_system(
@@ -984,12 +1007,61 @@ def _reject_unadmitted_periodic_system(
     if not isinstance(system, Cell):
         return
     periodic = None if capabilities is None else getattr(capabilities, "periodic", None)
-    if periodic is None or not periodic.supported:
+    if (
+        operation not in _PERIODIC_ADMITTED_OPERATIONS
+        or periodic is None
+        or not periodic.supported
+    ):
         raise NotImplementedError(
             f"periodic Cell execution is not yet admitted for method "
             f"{method_name!r} in {operation}; finite molecular atom sequences "
             "remain the supported input contract"
         )
+
+
+def _normalize_batch_systems(
+    systems: typing.Any,
+    *,
+    method_name: str,
+    capabilities: MethodCapabilities | None,
+    operation: str,
+) -> tuple[tuple[tuple[Atom, ...], ...], tuple[Cell, ...] | None]:
+    """Materialize batch systems as either finite atom sequences or admitted periodic ``Cell``s.
+
+    Single-use iterables are consumed once so generators are never exhausted by
+    pre-validation. Mixing periodic ``Cell`` instances and finite atom sequences
+    in one batch is rejected fail-closed.
+    """
+    _reject_unadmitted_periodic_system(
+        systems,
+        method_name=method_name,
+        capabilities=capabilities,
+        operation=operation,
+    )
+    if isinstance(systems, Cell):
+        raise TypeError(
+            "batch systems must be a sequence of systems, not a single Cell"
+        )
+    raw_items = list(systems)
+    cells: list[Cell] = []
+    finite_items: list[tuple[Atom, ...]] = []
+    for item in raw_items:
+        if isinstance(item, Cell):
+            _reject_unadmitted_periodic_system(
+                item,
+                method_name=method_name,
+                capabilities=capabilities,
+                operation=operation,
+            )
+            cells.append(item)
+            finite_items.append(item.atoms)
+        else:
+            finite_items.append(tuple(Atom.from_value(atom) for atom in item))
+    if cells and len(cells) != len(raw_items):
+        raise NotImplementedError(
+            f"cannot mix periodic Cell and finite molecular systems in {operation}"
+        )
+    return tuple(finite_items), (tuple(cells) if cells else None)
 
 
 def _normalize_finite_systems(

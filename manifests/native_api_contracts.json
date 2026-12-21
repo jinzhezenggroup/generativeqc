@@ -1484,6 +1484,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "2058cc488717380510297d08a69a6566a6fe15928b6bf2496b3dbb11b1897bc7",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_batch_get_hf_warm_state": {
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",
@@ -2184,6 +2200,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "04d54fe05baa466a5dc39565a0d3c5c1808be742dc7e495a276930fa81947180",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "bb6ad5a762d272839d459be2be8638830e0c41d658bc8313175eaeb8fd777e98",
       "required_facets": [
         "behavior",
         "errors",
@@ -4560,6 +4592,22 @@
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",
       "signature_sha256": "8bcb53252193c008223676b30ec1d6b8e050d6545875393c9127a5df94027a95",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_system_create_periodic_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/system_hf.h",
+      "signature_sha256": "806be57b566d9bd09be11fc945cf121e1b8794832aaba1e7a20b294263411b2e",
       "required_facets": [
         "behavior",
         "errors",
