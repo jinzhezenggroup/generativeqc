@@ -340,6 +340,18 @@ def test_periodic_pbe_rks_fail_closed_guards() -> None:
     with pytest.raises(NotImplementedError):
         prec.singlepoint(cell)  # type: ignore[arg-type]
 
+    # Explicit ResourceBudget fails closed on periodic inputs until periodic admission exists.
+    from generativeqc import ResourceBudget
+
+    budgeted = Calculator(
+        "pbe-rks",
+        basis="sto-3g",
+        device="cpu",
+        resource_budget=ResourceBudget(host_bytes=0),
+    )
+    with pytest.raises(NotImplementedError, match="ResourceBudget"):
+        budgeted.singlepoint(cell, properties=("energy",))
+
     # ECP basis fails closed cleanly before periodic SCF.
     ecp_basis = BasisSet(
         "synthetic-periodic-ecp",

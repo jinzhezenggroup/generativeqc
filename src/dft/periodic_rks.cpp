@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -140,9 +142,11 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
   }
 
   // Enumerate direct translations covering the Becke partition cluster around
-  // the unit cell.
+  // the unit cell. Use a full-cell (1.0) fractional margin because wrapped
+  // atoms and wrapped quadrature points both span [0, 1) and can differ by
+  // almost one lattice vector across opposite faces of large cells.
   std::array<std::int32_t, 3> bounds{};
-  if (!cell.direct_search_bounds(kBeckeClusterCutoffBohr, 0.5, bounds, error)) return false;
+  if (!cell.direct_search_bounds(kBeckeClusterCutoffBohr, 1.0, bounds, error)) return false;
 
   struct ClusterImage {
     std::size_t atom{};
@@ -313,10 +317,35 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
   } else {
     std::vector<std::thread> threads;
     threads.reserve(nthreads);
-    for (unsigned tid = 0; tid < nthreads; ++tid) {
-      threads.emplace_back(worker, tid);
+    std::exception_ptr first_exc;
+    std::mutex exc_mutex;
+    struct ThreadJoinGuard {
+      std::vector<std::thread>& ts;
+      ~ThreadJoinGuard() {
+        for (auto& th : ts) {
+          if (th.joinable()) th.join();
+        }
+      }
+    } join_guard{threads};
+    try {
+      for (unsigned tid = 0; tid < nthreads; ++tid) {
+        threads.emplace_back([&, tid]() {
+          try {
+            worker(tid);
+          } catch (...) {
+            std::lock_guard<std::mutex> lock(exc_mutex);
+            if (!first_exc) first_exc = std::current_exception();
+          }
+        });
+      }
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(exc_mutex);
+      if (!first_exc) first_exc = std::current_exception();
     }
-    for (auto& th : threads) th.join();
+    for (auto& th : threads) {
+      if (th.joinable()) th.join();
+    }
+    if (first_exc) std::rethrow_exception(first_exc);
   }
 
   grid.points.clear();
@@ -460,10 +489,35 @@ void evaluate_periodic_ao_tile(const core::PeriodicCell& cell,
   } else {
     std::vector<std::thread> threads;
     threads.reserve(nthreads);
-    for (unsigned tid = 0; tid < nthreads; ++tid) {
-      threads.emplace_back(worker, tid);
+    std::exception_ptr first_exc;
+    std::mutex exc_mutex;
+    struct ThreadJoinGuard {
+      std::vector<std::thread>& ts;
+      ~ThreadJoinGuard() {
+        for (auto& th : ts) {
+          if (th.joinable()) th.join();
+        }
+      }
+    } join_guard{threads};
+    try {
+      for (unsigned tid = 0; tid < nthreads; ++tid) {
+        threads.emplace_back([&, tid]() {
+          try {
+            worker(tid);
+          } catch (...) {
+            std::lock_guard<std::mutex> lock(exc_mutex);
+            if (!first_exc) first_exc = std::current_exception();
+          }
+        });
+      }
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(exc_mutex);
+      if (!first_exc) first_exc = std::current_exception();
     }
-    for (auto& th : threads) th.join();
+    for (auto& th : threads) {
+      if (th.joinable()) th.join();
+    }
+    if (first_exc) std::rethrow_exception(first_exc);
   }
 }
 

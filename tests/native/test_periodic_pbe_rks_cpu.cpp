@@ -185,7 +185,7 @@ void test_ewald_and_rsgdf_invariances() {
     max_j_diff = std::max(max_j_diff, std::abs(j1[i] - j2[i]));
   }
   check(ej1 >= 0.0 && std::isfinite(ej1), "RS-GDF Hartree energy non-negative and finite");
-  check(max_j_diff < 1.0e-7, "RS-GDF J[D] omega invariance < 1e-7");
+  check(max_j_diff < 1.0e-8, "RS-GDF J[D] omega invariance < 1e-8");
 
   integrals::PeriodicGaussianOptions tiny_budget;
   tiny_budget.df_memory_budget_bytes = 64u;

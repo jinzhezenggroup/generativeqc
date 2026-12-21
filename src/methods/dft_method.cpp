@@ -5940,13 +5940,28 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
                                                               : 1.0e-6),
         screening_tolerance_(descriptor.screening_tolerance > 0.0 ? descriptor.screening_tolerance
                                                                   : 1.0e-13),
-        df_memory_budget_bytes_(descriptor.density_fitting_memory_budget_bytes) {
+        df_memory_budget_bytes_(descriptor.density_fitting_memory_budget_bytes),
+        df_metric_threshold_(descriptor.density_fitting_relative_threshold > 0.0
+                                 ? descriptor.density_fitting_relative_threshold
+                                 : 1.0e-9) {
+    if (!std::isfinite(descriptor.energy_tolerance) ||
+        !std::isfinite(descriptor.density_tolerance) ||
+        !std::isfinite(descriptor.screening_tolerance) ||
+        !std::isfinite(descriptor.density_fitting_relative_threshold) ||
+        descriptor.density_fitting_relative_threshold < 0.0) {
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "DFT tolerances and density-fitting threshold must be finite and valid");
+    }
     if (descriptor.method != GENERATIVEQC_METHOD_PBE_RKS) {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "periodic Gaussian DFT currently admits only RKS PBE");
     }
     if (descriptor.ks_options != nullptr) {
       const auto& ks = *descriptor.ks_options;
+      if (ks.struct_size < sizeof(generativeqc_ks_options) ||
+          ks.abi_version != GENERATIVEQC_ABI_VERSION) {
+        throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH, "KS execution-plan ABI mismatch");
+      }
       if (ks.exchange_term_count != 0u || ks.has_nonlocal_correlation != 0u ||
           ks.semilocal_range_omega != 0.0 || ks.semilocal_component_count != 2u ||
           ks.semilocal_components == nullptr) {
@@ -5966,6 +5981,36 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
         throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                           "periodic Gaussian DFT currently admits only pure semilocal RKS PBE");
       }
+      if (ks.grid_version != 4u) {
+        throw MethodError(
+            GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "periodic Gaussian DFT currently requires grid_version == 4 (Treutler-Becke)");
+      }
+      dft::GridSpec parsed_grid = dft::default_grid_spec();
+      parsed_grid.version = ks.grid_version;
+      parsed_grid.radial_points = ks.radial_points;
+      parsed_grid.angular_polar = ks.angular_polar;
+      parsed_grid.angular_azimuth = ks.angular_azimuth;
+      parsed_grid.partition_iterations = ks.partition_iterations;
+      parsed_grid.coincident_tolerance = ks.coincident_tolerance;
+      if ((ks.element_radii == nullptr) != (ks.element_radius_count == 0u) ||
+          (ks.element_radii != nullptr &&
+           ks.element_radius_count != parsed_grid.element_radii.size())) {
+        throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                          "KS element radii require 119 entries or NULL/zero");
+      }
+      if (ks.element_radii != nullptr) {
+        for (std::size_t z = 1; z < parsed_grid.element_radii.size(); ++z) {
+          const double radius = ks.element_radii[z];
+          if (!std::isfinite(radius) || radius < 0.0) {
+            throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, "invalid KS element radius");
+          }
+          parsed_grid.element_radii[z] = radius;
+        }
+      }
+      dft::validate_grid_spec(parsed_grid);
+      grid_spec_ = parsed_grid;
+      grid_level_ = static_cast<unsigned>(parsed_grid.radial_points);
     }
     if (backend_ != GENERATIVEQC_BACKEND_CPU_REFERENCE) {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -6014,6 +6059,9 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     options.energy_tolerance = energy_tolerance_;
     options.density_tolerance = density_tolerance_;
     options.screening_tolerance = screening_tolerance_;
+    options.grid_spec = grid_spec_;
+    options.grid_level = grid_level_;
+    options.df_metric_threshold = df_metric_threshold_;
     if (df_memory_budget_bytes_ > 0u) {
       options.df_memory_budget_bytes = static_cast<std::size_t>(df_memory_budget_bytes_);
     }
@@ -6048,6 +6096,9 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   double density_tolerance_{1.0e-6};
   double screening_tolerance_{1.0e-13};
   std::uint64_t df_memory_budget_bytes_{0};
+  double df_metric_threshold_{1.0e-9};
+  dft::GridSpec grid_spec_{dft::default_grid_spec()};
+  unsigned grid_level_{dft::kDefaultTreutlerLevel};
 };
 
 }  // namespace

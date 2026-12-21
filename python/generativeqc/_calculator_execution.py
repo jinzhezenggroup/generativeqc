@@ -1704,6 +1704,10 @@ class _CalculatorExecutionMixin:
             )
             and requested_properties <= {"energy", "forces"}
         )
+        if periodic_cell is not None and self._resource_budget is not None:
+            raise NotImplementedError(
+                "periodic Cell execution does not yet enforce explicit ResourceBudget limits"
+            )
         if (
             not batch_admits_cpu_ks
             and periodic_cell is None
