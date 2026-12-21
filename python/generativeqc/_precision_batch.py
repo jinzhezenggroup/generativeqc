@@ -337,7 +337,11 @@ class PreparedPrecisionBatch:
 
         self._systems = _normalize_finite_systems(
             systems,
-            method_name=self._calculator._method_name,
+            method_name=getattr(
+                self._calculator,
+                "_method_name",
+                getattr(facade.capabilities, "method", "<unknown>"),
+            ),
             capabilities=facade.capabilities,
             operation="PreparedPrecisionBatch",
         )

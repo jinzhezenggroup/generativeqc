@@ -428,8 +428,16 @@ class PreparedBatch:
 
         self._systems = _normalize_finite_systems(
             systems,
-            method_name=calculator._method_name,
-            capabilities=calculator._capabilities,
+            method_name=getattr(
+                calculator,
+                "_method_name",
+                getattr(
+                    getattr(calculator, "_capabilities", None),
+                    "method",
+                    "<unknown>",
+                ),
+            ),
+            capabilities=getattr(calculator, "_capabilities", None),
             operation="PreparedBatch",
         )
         if any(not system for system in self._systems):
