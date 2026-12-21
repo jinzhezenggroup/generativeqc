@@ -39,6 +39,7 @@ def _calc_mod() -> ModuleType:
     return calculator
 
 
+_UNSET: typing.Any = object()
 _COMPOSITE_METHOD_ALIASES = _method_manifest.COMPOSITE_METHOD_ALIASES
 _HF_METHODS = _method_manifest.HF_METHOD_IDS
 _COUPLED_CLUSTER_METHODS = frozenset(
@@ -1527,8 +1528,8 @@ class _CalculatorExecutionMixin:
         self,
         atoms: Cell | Iterable[Atom | tuple[str | int, Sequence[float]]],
         *,
-        charge: int = 0,
-        multiplicity: int = 1,
+        charge: int = _UNSET,
+        multiplicity: int = _UNSET,
         properties: Iterable[str] | None = None,
         component_methods: tuple[str, ...] = (),
         component_outputs: dict[str, Result] | None = None,
@@ -1585,17 +1586,25 @@ class _CalculatorExecutionMixin:
                     f"periodic Cell execution for {self._method_name!r} is not "
                     f"admitted on backend {self._device_name!r}"
                 )
-            if charge not in (0, periodic_cell.charge):
+            if charge is not _UNSET and charge != periodic_cell.charge:
                 raise ValueError(
                     f"explicit charge={charge} conflicts with Cell.charge={periodic_cell.charge}"
                 )
-            if multiplicity not in (1, periodic_cell.multiplicity):
+            if (
+                multiplicity is not _UNSET
+                and multiplicity != periodic_cell.multiplicity
+            ):
                 raise ValueError(
                     f"explicit multiplicity={multiplicity} conflicts with "
                     f"Cell.multiplicity={periodic_cell.multiplicity}"
                 )
             charge = periodic_cell.charge
             multiplicity = periodic_cell.multiplicity
+            if charge != 0:
+                raise NotImplementedError(
+                    f"periodic {self._method_name!r} currently requires "
+                    "electrically neutral cells (charge == 0)"
+                )
             unadmitted_periodic_props = (
                 requested_properties - periodic_caps.supported_properties
             )
@@ -1609,6 +1618,11 @@ class _CalculatorExecutionMixin:
                 raise NotImplementedError(
                     "periodic Cell execution is not yet supported for orbital stability checks"
                 )
+        else:
+            if charge is _UNSET:
+                charge = 0
+            if multiplicity is _UNSET:
+                multiplicity = 1
         unknown_properties = (
             requested_properties - {"energy", "forces"} - PROPERTY_NAMES
         )

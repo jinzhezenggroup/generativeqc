@@ -276,6 +276,33 @@ void test_periodic_gfn2_warm_lattice_invalidation_direct() {
   require(!res2[0].warm_scc_state_used &&
               res2[0].scc_disposition == Gfn2SccDisposition::kFreshInvalidatedState,
           "changed lattice must invalidate warm SCC checkpoint");
+
+  // A fresh solve on another lattice with update_warm_state=false must still
+  // invalidate the prior checkpoint so returning to the old lattice with
+  // warm_start=true does not silently reuse stale state.
+  auto req_fresh_other = req_disp;
+  req_fresh_other.systems[0].warm_start = false;
+  req_fresh_other.systems[0].update_warm_state = false;
+  std::vector<Gfn2PeriodicSystemResult> res3;
+  require(execute_periodic_gfn2_cpu(cache, req_fresh_other, res3, err) ==
+                  GENERATIVEQC_XTB_STATUS_SUCCESS &&
+              res3[0].converged,
+          "fresh execute on changed lattice failed: " + err);
+  require(!res3[0].warm_scc_state_used &&
+              res3[0].scc_disposition == Gfn2SccDisposition::kFreshRequested,
+          "fresh execute should report kFreshRequested");
+
+  auto req_return_warm = req_strain;
+  req_return_warm.systems[0].warm_start = true;
+  req_return_warm.systems[0].update_warm_state = false;
+  std::vector<Gfn2PeriodicSystemResult> res4;
+  require(execute_periodic_gfn2_cpu(cache, req_return_warm, res4, err) ==
+                  GENERATIVEQC_XTB_STATUS_SUCCESS &&
+              res4[0].converged,
+          "return warm execute failed: " + err);
+  require(!res4[0].warm_scc_state_used &&
+              res4[0].scc_disposition == Gfn2SccDisposition::kFreshInvalidatedState,
+          "checkpoint invalidated by intervening lattice change must not be reused");
 }
 
 generativeqc_system* create_periodic_c_system(generativeqc_context* context,

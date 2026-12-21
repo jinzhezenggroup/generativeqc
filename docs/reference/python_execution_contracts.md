@@ -440,7 +440,10 @@ so positive tensile strain increasing energy produces positive stress and
 hydrostatic pressure is `P = -(1 / 3) * Tr(sigma)`. `PeriodicMetadata` binds
 the executed direct lattice, volume, canonical `cell_identity`, `kpoints`,
 `occupations`, `periodic_backend`, optional `stress_convention`, and optional
-`energy_components` mapping decomposed periodic energy terms in Hartree.
+`energy_components` mapping decomposed periodic energy terms in Hartree, plus
+the non-energy Ewald splitting parameters `ewald_alpha_es2` and
+`ewald_alpha_aes2` in inverse Bohr (`Bohr^-1`; not every entry in the mapping
+is an energy).
 
 `PeriodicCapabilities` and `MethodCapabilities.periodic` report endpoint-specific
 periodic admission across dimensionality, properties (`energy`, `forces`,

@@ -463,6 +463,11 @@ class PreparedBatch:
                         f"multiplicities[{idx}]={self._multiplicities[idx]} conflicts with "
                         f"Cell.multiplicity={cell.multiplicity}"
                     )
+                if cell.charge != 0:
+                    raise NotImplementedError(
+                        f"periodic {calculator._method_name!r} currently requires "
+                        "electrically neutral cells (charge == 0)"
+                    )
         else:
             self._charges = (
                 tuple(0 for _ in range(count)) if charges is None else tuple(charges)

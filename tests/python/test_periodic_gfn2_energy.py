@@ -398,3 +398,27 @@ def test_periodic_prepared_batch_execution_and_warm_lattice_invalidation() -> No
         out_nc = batch.execute(strict=False, properties=("energy",))
         assert len(out_nc.items) == 2
         assert any(not item.converged for item in out_nc.items)
+        assert all(not item.succeeded for item in out_nc.items if not item.converged)
+
+
+def test_periodic_gfn2_explicit_default_charge_multiplicity_conflict() -> None:
+    """Explicit charge=0 or multiplicity=1 must conflict with non-default Cell values."""
+    calc = Calculator("gfn2-xtb", device="cpu")
+    charged = Cell(
+        atoms=[("Li", (0.0, 0.0, 0.0)), ("F", (3.8, 3.8, 3.8))],
+        lattice=np.diag([7.6, 7.6, 7.6]),
+        charge=1,
+    )
+    triplet = Cell(
+        atoms=[("Li", (0.0, 0.0, 0.0)), ("F", (3.8, 3.8, 3.8))],
+        lattice=np.diag([7.6, 7.6, 7.6]),
+        multiplicity=3,
+    )
+    with pytest.raises(ValueError, match="conflicts with Cell.charge"):
+        calc.singlepoint(charged, charge=0)
+    with pytest.raises(ValueError, match="conflicts with Cell.multiplicity"):
+        calc.singlepoint(triplet, multiplicity=1)
+    with pytest.raises(NotImplementedError, match="electrically neutral"):
+        calc.singlepoint(charged)
+    with pytest.raises(NotImplementedError, match="electrically neutral"):
+        calc.prepare_batch([charged])

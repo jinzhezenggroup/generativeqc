@@ -52,7 +52,7 @@ if TYPE_CHECKING:
     from .periodic import Cell
     from .spin_roots import SpinRootPolicy, SpinRootResult
 
-_UNSET: typing.Any = object()
+from ._calculator_execution import _UNSET
 
 
 def _scf_grid_fingerprint(grid: typing.Any) -> str:
@@ -2905,8 +2905,8 @@ class Calculator(
         self,
         atoms: Cell | Iterable[Atom | tuple[str | int, Sequence[float]]],
         *,
-        charge: int = 0,
-        multiplicity: int = 1,
+        charge: int = _UNSET,
+        multiplicity: int = _UNSET,
         properties: Iterable[str] | None = None,
         stability_check: bool | str | StabilityCheckOptions | None = _UNSET,
     ) -> Result:

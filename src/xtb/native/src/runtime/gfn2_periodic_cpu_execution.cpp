@@ -283,6 +283,7 @@ struct PeriodicWarmCheckpoint {
   bool valid = false;
   bool cleared = false;
   bool prior_failed = false;
+  bool invalidated = false;
   std::array<double, 9> lattice{};
   std::vector<double> qsh;
   std::vector<double> qat;
@@ -388,6 +389,7 @@ struct PeriodicSystemExecution {
     warm_checkpoint.valid = false;
     warm_checkpoint.cleared = true;
     warm_checkpoint.prior_failed = false;
+    warm_checkpoint.invalidated = false;
     warm_checkpoint.qsh.clear();
     warm_checkpoint.qat.clear();
     warm_checkpoint.dipole.clear();
@@ -398,6 +400,7 @@ struct PeriodicSystemExecution {
     warm_checkpoint.valid = false;
     warm_checkpoint.cleared = false;
     warm_checkpoint.prior_failed = true;
+    warm_checkpoint.invalidated = false;
     warm_checkpoint.qsh.clear();
     warm_checkpoint.qat.clear();
     warm_checkpoint.dipole.clear();
@@ -432,6 +435,7 @@ struct PeriodicSystemExecution {
     warm_checkpoint.valid = true;
     warm_checkpoint.cleared = false;
     warm_checkpoint.prior_failed = false;
+    warm_checkpoint.invalidated = false;
     if (!warm_checkpoint_matches(lattice)) {
       warm_checkpoint.valid = false;
       warm_checkpoint.qsh.clear();
@@ -1856,6 +1860,21 @@ generativeqc_xtb_status_t PeriodicSystemExecution::infer(
   }
   std::copy(sys_req.positions.begin(), sys_req.positions.end(), positions.begin());
 
+  // Unconditionally invalidate any cached warm checkpoint when the cell lattice
+  // changes (or the checkpoint is corrupted), even on a fresh solve with
+  // update_warm_state=false, so a later warm request for the prior lattice
+  // cannot silently reuse stale pre-change state.
+  if (workspace_reused && warm_checkpoint.valid && !warm_checkpoint_matches(sys_req.lattice)) {
+    warm_checkpoint.valid = false;
+    warm_checkpoint.cleared = false;
+    warm_checkpoint.prior_failed = false;
+    warm_checkpoint.invalidated = true;
+    warm_checkpoint.qsh.clear();
+    warm_checkpoint.qat.clear();
+    warm_checkpoint.dipole.clear();
+    warm_checkpoint.quadrupole.clear();
+  }
+
   bool warm_used = false;
   bool warm_fallback = false;
   Gfn2SccDisposition disposition = Gfn2SccDisposition::kFreshRequested;
@@ -1865,14 +1884,10 @@ generativeqc_xtb_status_t PeriodicSystemExecution::infer(
     disposition = had_prior_topology ? Gfn2SccDisposition::kFreshTopologyOrPolicyChanged
                                      : Gfn2SccDisposition::kFreshNoPriorState;
   } else if (warm_checkpoint.valid) {
-    if (warm_checkpoint_matches(sys_req.lattice)) {
-      warm_used = true;
-      disposition = Gfn2SccDisposition::kWarmStateReused;
-    } else {
-      // Cell lattice changed (or checkpoint corrupted): invalidate stale state.
-      warm_checkpoint.valid = false;
-      disposition = Gfn2SccDisposition::kFreshInvalidatedState;
-    }
+    warm_used = true;
+    disposition = Gfn2SccDisposition::kWarmStateReused;
+  } else if (warm_checkpoint.invalidated) {
+    disposition = Gfn2SccDisposition::kFreshInvalidatedState;
   } else if (warm_checkpoint.cleared) {
     disposition = Gfn2SccDisposition::kFreshCleared;
   } else if (warm_checkpoint.prior_failed) {
