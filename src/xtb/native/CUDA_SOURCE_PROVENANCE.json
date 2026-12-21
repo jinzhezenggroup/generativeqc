@@ -45,6 +45,7 @@
     "src/runtime/cuda_descriptor_validation.cu",
     "src/runtime/gfn2_cuda_topology_staging.cu",
     "src/runtime/gfn2_cuda_execution.cu",
+    "src/runtime/gfn2_periodic_cuda_execution.cu",
     "src/backends/cuda/gfn2_aes2.cu",
     "src/backends/cuda/gfn2_classical_force.cu",
     "src/backends/cuda/gfn2_d4.cu",
