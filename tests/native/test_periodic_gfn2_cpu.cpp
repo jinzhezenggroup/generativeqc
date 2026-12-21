@@ -525,18 +525,19 @@ void test_wigner_seitz_near_degenerate_unique_minimum_gradient() {
     return acc;
   };
 
-  const double x0 = 3.99999999999995;
-  std::vector<generativeqc::core::WignerSeitzImage> imgs;
-  require(cell.wigner_seitz_images({x0, 3.99, 0.0}, {0.0, 0.0, 0.0}, false, tol, imgs, err),
-          "wigner_seitz_images at x0 failed: " + err);
-  double analytic_dx = 0.0;
-  for (const auto& im : imgs) {
-    analytic_dx += im.weight_gradient[0] * im.norm_squared + im.weight * 2.0 * im.vector[0];
-  }
   const double h = 1.0e-6;
-  const double fd_dx = (mean_r2(x0) - mean_r2(x0 - h)) / h;
-  require_near(analytic_dx, fd_dx, 1.0e-3, "unique near-boundary WS d<r^2>/dx matches FD");
-  require(analytic_dx > 3.0, "unique near-boundary WS d<r^2>/dx must not collapse to 0");
+  for (const double x0 : {3.99999999999995, std::nextafter(4.0, 0.0)}) {
+    std::vector<generativeqc::core::WignerSeitzImage> imgs;
+    require(cell.wigner_seitz_images({x0, 3.99, 0.0}, {0.0, 0.0, 0.0}, false, tol, imgs, err),
+            "wigner_seitz_images at x0 failed: " + err);
+    double analytic_dx = 0.0;
+    for (const auto& im : imgs) {
+      analytic_dx += im.weight_gradient[0] * im.norm_squared + im.weight * 2.0 * im.vector[0];
+    }
+    const double fd_dx = (mean_r2(x0) - mean_r2(x0 - h)) / h;
+    require_near(analytic_dx, fd_dx, 1.0e-3, "unique near-boundary WS d<r^2>/dx matches FD");
+    require(analytic_dx > 3.0, "unique near-boundary WS d<r^2>/dx must not collapse to 0");
+  }
 }
 
 }  // namespace
