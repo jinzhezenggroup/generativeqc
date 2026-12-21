@@ -1937,6 +1937,12 @@ class Calculator(
                     supports_kpoints=(
                         self._method
                         in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS)
+                        and getattr(
+                            self._library,
+                            "generativeqc_system_set_periodic_kpoints_v1",
+                            None,
+                        )
+                        is not None
                     ),
                     supports_metallic_occupations=False,
                     supports_exact_exchange=False,

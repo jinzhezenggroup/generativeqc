@@ -262,22 +262,38 @@ inline std::array<double, 3> min_image_displacement(const core::PeriodicCell& ce
 }
 
 /** Compute minimum-image lattice shift shift_b0 = n_b0 * L such that
- * shb.center + shift_b0 is the nearest periodic image of shb to sha. */
+ * shb.center + shift_b0 is the nearest periodic image of shb to sha.
+ * Retains exact floating-point integer shifts without int32 narrowing. */
 inline void min_image_shift_b0(const core::PeriodicCell& cell,
                                const std::array<double, 3>& b_center,
                                const std::array<double, 3>& a_center,
                                std::array<double, 3>& shift_b0,
-                               std::array<std::int32_t, 3>& n_b0) noexcept {
+                               std::array<double, 3>& n_b0) noexcept {
   const std::array<double, 3> diff{b_center[0] - a_center[0], b_center[1] - a_center[1],
                                    b_center[2] - a_center[2]};
   const auto f_ba = cell.cartesian_to_fractional(diff);
-  n_b0 = {
-      -static_cast<std::int32_t>(std::round(f_ba[0])),
-      -static_cast<std::int32_t>(std::round(f_ba[1])),
-      -static_cast<std::int32_t>(std::round(f_ba[2])),
-  };
-  shift_b0 = cell.fractional_to_cartesian(
-      {static_cast<double>(n_b0[0]), static_cast<double>(n_b0[1]), static_cast<double>(n_b0[2])});
+  n_b0 = {-std::round(f_ba[0]), -std::round(f_ba[1]), -std::round(f_ba[2])};
+  shift_b0 = cell.fractional_to_cartesian(n_b0);
+}
+
+/** Evaluate exp(i * 2*pi * k_frac . (n_b0 + tr_shift)) with modulo-1 reduction
+ * on k_frac before multiplication so huge integer-equivalent reciprocal
+ * coordinates (e.g. 1e308) produce exact finite phase 1 without FP64 overflow. */
+inline void bloch_phase_from_shifts(const std::array<double, 3>& k_frac,
+                                    const std::array<double, 3>& n_b0,
+                                    const std::array<std::int32_t, 3>& tr_shift, double& cos_out,
+                                    double& sin_out) noexcept {
+  double cycles = 0.0;
+  for (int d = 0; d < 3; ++d) {
+    const double kr = k_frac[d] - std::round(k_frac[d]);
+    const double c0 = kr * n_b0[d];
+    const double c1 = kr * static_cast<double>(tr_shift[d]);
+    cycles += (c0 - std::round(c0)) + (c1 - std::round(c1));
+  }
+  cycles -= std::round(cycles);
+  const double theta = 2.0 * kPi * cycles;
+  cos_out = std::cos(theta);
+  sin_out = std::sin(theta);
 }
 
 /** Collect unique half-sphere non-zero reciprocal vectors G > 0 within |G| <= g_cut.
@@ -551,7 +567,7 @@ bool evaluate_ft_ao_pairs_kpoints(const core::PeriodicCell& cell,
       const std::size_t cart_block = na_cart * nb_cart;
 
       std::array<double, 3> shift_b0{};
-      std::array<std::int32_t, 3> n_b0{};
+      std::array<double, 3> n_b0{};
       min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
       const double pair_alpha_eff =
           (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
@@ -625,14 +641,8 @@ bool evaluate_ft_ao_pairs_kpoints(const core::PeriodicCell& cell,
         }
         if (!any_prim) continue;
 
-        const double n0 = static_cast<double>(n_b0[0] + tr.shift[0]);
-        const double n1 = static_cast<double>(n_b0[1] + tr.shift[1]);
-        const double n2 = static_cast<double>(n_b0[2] + tr.shift[2]);
         for (std::size_t m = 0; m < nk; ++m) {
-          const auto& kf = kpoints[m].fractional;
-          const double theta = 2.0 * kPi * (kf[0] * n0 + kf[1] * n1 + kf[2] * n2);
-          cos_k[m] = std::cos(theta);
-          sin_k[m] = std::sin(theta);
+          bloch_phase_from_shifts(kpoints[m].fractional, n_b0, tr.shift, cos_k[m], sin_k[m]);
         }
 
         for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
@@ -2273,20 +2283,17 @@ void precompute_kpoint_cart_blocks(const ShellBasisInfo& sha, const ShellBasisIn
 }
 
 inline void eval_kpoint_cart_block_for_shift(const std::vector<core::PeriodicKPoint>& kpoints,
-                                             const std::array<std::int32_t, 3>& n_true,
+                                             const std::array<double, 3>& n_b0,
+                                             const std::array<std::int32_t, 3>& tr_shift,
                                              const std::vector<double>& cart_re_k,
                                              const std::vector<double>& cart_im_k,
                                              std::size_t nblock, std::vector<double>& cart_out) {
   cart_out.assign(nblock, 0.0);
-  const double n0 = static_cast<double>(n_true[0]);
-  const double n1 = static_cast<double>(n_true[1]);
-  const double n2 = static_cast<double>(n_true[2]);
   const std::size_t nk = kpoints.size();
   for (std::size_t m = 0; m < nk; ++m) {
-    const auto& kf = kpoints[m].fractional;
-    const double theta = 2.0 * kPi * (kf[0] * n0 + kf[1] * n1 + kf[2] * n2);
-    const double ck = std::cos(theta);
-    const double sk = std::sin(theta);
+    double ck = 1.0;
+    double sk = 0.0;
+    bloch_phase_from_shifts(kpoints[m].fractional, n_b0, tr_shift, ck, sk);
     const double* src_re = cart_re_k.data() + m * nblock;
     const double* src_im = cart_im_k.data() + m * nblock;
     for (std::size_t c = 0; c < nblock; ++c) {
@@ -2382,7 +2389,7 @@ bool accumulate_ft_ao_orbital_derivatives(
       }
 
       std::array<double, 3> shift_b0{};
-      std::array<std::int32_t, 3> n_b0{};
+      std::array<double, 3> n_b0{};
       min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
       const double pair_alpha_eff =
           (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
@@ -2406,10 +2413,8 @@ bool accumulate_ft_ao_orbital_derivatives(
         const double ab2 = dx * dx + dy * dy + dz * dz;
         if (ab2 > pair_rcut_sq) continue;
         if (k_density != nullptr) {
-          const std::array<std::int32_t, 3> n_true{n_b0[0] + tr.shift[0], n_b0[1] + tr.shift[1],
-                                                   n_b0[2] + tr.shift[2]};
-          eval_kpoint_cart_block_for_shift(*k_density->kpoints, n_true, d_cart_re_k, d_cart_im_k,
-                                           na_cart * nb_cart, d_cart);
+          eval_kpoint_cart_block_for_shift(*k_density->kpoints, n_b0, tr.shift, d_cart_re_k,
+                                           d_cart_im_k, na_cart * nb_cart, d_cart);
         }
         const double d_vec[3]{dx, dy, dz};
 
@@ -2748,7 +2753,7 @@ bool evaluate_periodic_one_electron_derivatives_impl(
       }
 
       std::array<double, 3> shift_b0{};
-      std::array<std::int32_t, 3> n_b0{};
+      std::array<double, 3> n_b0{};
       min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
       const double pair_alpha_eff =
           (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
@@ -2779,12 +2784,10 @@ bool evaluate_periodic_one_electron_derivatives_impl(
         const double ab2 = dx * dx + dy * dy + dz * dz;
         if (ab2 > pair_rcut_sq) continue;
         if (k_density != nullptr) {
-          const std::array<std::int32_t, 3> n_true{n_b0[0] + tr.shift[0], n_b0[1] + tr.shift[1],
-                                                   n_b0[2] + tr.shift[2]};
-          eval_kpoint_cart_block_for_shift(*k_density->kpoints, n_true, d_cart_re_k, d_cart_im_k,
-                                           na_cart * nb_cart, d_cart);
-          eval_kpoint_cart_block_for_shift(*k_density->kpoints, n_true, sw_cart_re_k, sw_cart_im_k,
-                                           na_cart * nb_cart, sw_cart);
+          eval_kpoint_cart_block_for_shift(*k_density->kpoints, n_b0, tr.shift, d_cart_re_k,
+                                           d_cart_im_k, na_cart * nb_cart, d_cart);
+          eval_kpoint_cart_block_for_shift(*k_density->kpoints, n_b0, tr.shift, sw_cart_re_k,
+                                           sw_cart_im_k, na_cart * nb_cart, sw_cart);
         }
 
         for (const auto& pa : sha.primitives) {
@@ -3768,7 +3771,7 @@ bool evaluate_periodic_rs_gdf_derivatives_impl(
       }
 
       std::array<double, 3> shift_b0{};
-      std::array<std::int32_t, 3> n_b0{};
+      std::array<double, 3> n_b0{};
       min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
 
       const unsigned lab_grad = sha.l + shb.l + 1u;
@@ -3818,9 +3821,7 @@ bool evaluate_periodic_rs_gdf_derivatives_impl(
             const double ab2 = dx * dx + dy * dy + dz * dz;
             if (ab2 > prim_ab_cut_sq) continue;
             if (k_density != nullptr) {
-              const std::array<std::int32_t, 3> n_true{
-                  n_b0[0] + tr_b.shift[0], n_b0[1] + tr_b.shift[1], n_b0[2] + tr_b.shift[2]};
-              eval_kpoint_cart_block_for_shift(*k_density->kpoints, n_true, d_cart_re_k,
+              eval_kpoint_cart_block_for_shift(*k_density->kpoints, n_b0, tr_b.shift, d_cart_re_k,
                                                d_cart_im_k, na_cart * nb_cart, d_cart);
             }
 
@@ -4210,7 +4211,7 @@ bool build_periodic_one_electron_kpoints(const core::PeriodicCell& cell,
       const std::size_t nb_cart = shb.cart_components.size();
 
       std::array<double, 3> shift_b0{};
-      std::array<std::int32_t, 3> n_b0{};
+      std::array<double, 3> n_b0{};
       min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
       const double pair_alpha_eff =
           (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
@@ -4337,14 +4338,8 @@ bool build_periodic_one_electron_kpoints(const core::PeriodicCell& cell,
         }
         if (!any_prim) continue;
 
-        const double n0 = static_cast<double>(n_b0[0] + tr.shift[0]);
-        const double n1 = static_cast<double>(n_b0[1] + tr.shift[1]);
-        const double n2 = static_cast<double>(n_b0[2] + tr.shift[2]);
         for (std::size_t m = 0; m < nk; ++m) {
-          const auto& kf = kpoints[m].fractional;
-          const double theta = 2.0 * kPi * (kf[0] * n0 + kf[1] * n1 + kf[2] * n2);
-          cos_k[m] = std::cos(theta);
-          sin_k[m] = std::sin(theta);
+          bloch_phase_from_shifts(kpoints[m].fractional, n_b0, tr.shift, cos_k[m], sin_k[m]);
         }
 
         for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
@@ -4926,7 +4921,7 @@ bool build_periodic_rs_gdf_kpoints(const core::PeriodicCell& cell,
       const auto& shb = orb_shells[sj];
       const std::size_t nb_cart = shb.cart_components.size();
       std::array<double, 3> shift_b0{};
-      std::array<std::int32_t, 3> n_b0{};
+      std::array<double, 3> n_b0{};
       min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
 
       for (const auto& pa : sha.primitives) {
@@ -4967,14 +4962,8 @@ bool build_periodic_rs_gdf_kpoints(const core::PeriodicCell& cell,
             const double ab2 = dx * dx + dy * dy + dz * dz;
             if (ab2 > prim_ab_cut_sq) continue;
 
-            const double n0 = static_cast<double>(n_b0[0] + tr_b.shift[0]);
-            const double n1 = static_cast<double>(n_b0[1] + tr_b.shift[1]);
-            const double n2 = static_cast<double>(n_b0[2] + tr_b.shift[2]);
             for (std::size_t m = 0; m < nk; ++m) {
-              const auto& kf = kpoints[m].fractional;
-              const double theta = 2.0 * kPi * (kf[0] * n0 + kf[1] * n1 + kf[2] * n2);
-              cos_k[m] = std::cos(theta);
-              sin_k[m] = std::sin(theta);
+              bloch_phase_from_shifts(kpoints[m].fractional, n_b0, tr_b.shift, cos_k[m], sin_k[m]);
             }
 
             const std::array<double, 3> p_center{

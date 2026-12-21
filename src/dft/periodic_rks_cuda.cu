@@ -30,6 +30,14 @@ constexpr std::size_t kMaxDeviceAoCacheBytes = 256ull * 1024ull * 1024ull;
 constexpr int kAoBlockThreads = 128;
 constexpr int kXcBlockThreads = 128;
 
+/** Portable host+device cuDoubleComplex constructor (NVIDIA nvcc and CuMetal). */
+__host__ __device__ inline cuDoubleComplex make_z64(double re, double im) noexcept {
+  cuDoubleComplex z;
+  z.x = re;
+  z.y = im;
+  return z;
+}
+
 template <typename T>
 struct DeviceBuffer {
   T* ptr{nullptr};
@@ -1171,10 +1179,10 @@ __global__ void periodic_ao_grid_kpoint_kernel(
     const DeviceShellDesc sh = shells[s];
     const std::uint32_t ncart = sh.ncart;
     for (std::uint32_t c = 0; c < ncart; ++c) {
-      c_val[c] = make_cuDoubleComplex(0.0, 0.0);
-      c_gx[c] = make_cuDoubleComplex(0.0, 0.0);
-      c_gy[c] = make_cuDoubleComplex(0.0, 0.0);
-      c_gz[c] = make_cuDoubleComplex(0.0, 0.0);
+      c_val[c] = make_z64(0.0, 0.0);
+      c_gx[c] = make_z64(0.0, 0.0);
+      c_gy[c] = make_z64(0.0, 0.0);
+      c_gz[c] = make_z64(0.0, 0.0);
     }
 
     double base_x, base_y, base_z;
@@ -1246,10 +1254,10 @@ __global__ void periodic_ao_grid_kpoint_kernel(
 
     const double* c2a = cart_to_ao + sh.cart_to_ao_begin;
     for (std::uint32_t a = 0; a < sh.ao_count; ++a) {
-      cuDoubleComplex vv = make_cuDoubleComplex(0.0, 0.0);
-      cuDoubleComplex vx = make_cuDoubleComplex(0.0, 0.0);
-      cuDoubleComplex vy = make_cuDoubleComplex(0.0, 0.0);
-      cuDoubleComplex vz = make_cuDoubleComplex(0.0, 0.0);
+      cuDoubleComplex vv = make_z64(0.0, 0.0);
+      cuDoubleComplex vx = make_z64(0.0, 0.0);
+      cuDoubleComplex vy = make_z64(0.0, 0.0);
+      cuDoubleComplex vz = make_z64(0.0, 0.0);
       if (any_hit) {
         const double* wrow = c2a + a * ncart;
         for (std::uint32_t c = 0; c < ncart; ++c) {
@@ -1419,13 +1427,13 @@ __global__ void periodic_xc_vxc_weight_kpoint_kernel(
   const cuDoubleComplex px = gx[idx];
   const cuDoubleComplex py = gy[idx];
   const cuDoubleComplex pz = gz[idx];
-  a_mat[idx] = make_cuDoubleComplex(half_vr * p.x + vgx * px.x + vgy * py.x + vgz * pz.x,
-                                    half_vr * p.y + vgx * px.y + vgy * py.y + vgz * pz.y);
+  a_mat[idx] = make_z64(half_vr * p.x + vgx * px.x + vgy * py.x + vgz * pz.x,
+                        half_vr * p.y + vgx * px.y + vgy * py.y + vgz * pz.y);
   if (is_r2scan) {
     const double half_vt = 0.5 * xcd[5];
-    bx_mat[idx] = make_cuDoubleComplex(half_vt * px.x, half_vt * px.y);
-    by_mat[idx] = make_cuDoubleComplex(half_vt * py.x, half_vt * py.y);
-    bz_mat[idx] = make_cuDoubleComplex(half_vt * pz.x, half_vt * pz.y);
+    bx_mat[idx] = make_z64(half_vt * px.x, half_vt * px.y);
+    by_mat[idx] = make_z64(half_vt * py.x, half_vt * py.y);
+    bz_mat[idx] = make_z64(half_vt * pz.x, half_vt * pz.y);
   }
 }
 
@@ -1441,7 +1449,7 @@ __global__ void hermitian_vxc_finalize_kernel(const cuDoubleComplex* src_col,
   const cuDoubleComplex n_cr = src_col[row * nbf + col];
   const double re = n_rc.x + n_cr.x;
   const double im = (row == col) ? 0.0 : (-n_rc.y + n_cr.y);
-  dst_col[idx] = make_cuDoubleComplex(re, im);
+  dst_col[idx] = make_z64(re, im);
 }
 
 /** Pack weighted column-major Hermitian D(k) into lower-triangle real/imag vectors. */
@@ -1476,10 +1484,10 @@ __global__ void unpack_hermitian_kpoint_j_kernel(const double* j_re, const doubl
   if (nu < mu) {
     const double re = j_re[p];
     const double im = j_im[p];
-    j_col[nu * nbf + mu] = make_cuDoubleComplex(re, im);
-    j_col[mu * nbf + nu] = make_cuDoubleComplex(re, -im);
+    j_col[nu * nbf + mu] = make_z64(re, im);
+    j_col[mu * nbf + nu] = make_z64(re, -im);
   } else {
-    j_col[mu * nbf + mu] = make_cuDoubleComplex(j_re[p], 0.0);
+    j_col[mu * nbf + mu] = make_z64(j_re[p], 0.0);
   }
 }
 
@@ -1489,7 +1497,7 @@ __global__ void sum_three_complex_matrices_kernel(const cuDoubleComplex* a,
                                                   std::size_t n) {
   const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (idx >= n) return;
-  out[idx] = make_cuDoubleComplex(a[idx].x + b[idx].x + c[idx].x, a[idx].y + b[idx].y + c[idx].y);
+  out[idx] = make_z64(a[idx].x + b[idx].x + c[idx].x, a[idx].y + b[idx].y + c[idx].y);
 }
 
 /** Scale first nocc columns of column-major C_col [nbf x nmo] by eps[col]. */
@@ -1501,7 +1509,7 @@ __global__ void scale_complex_occ_columns_kernel(const cuDoubleComplex* c_col, c
   const std::size_t col = idx / nbf;
   const double e = eps[col];
   const cuDoubleComplex v = c_col[idx];
-  out_col[idx] = make_cuDoubleComplex(v.x * e, v.y * e);
+  out_col[idx] = make_z64(v.x * e, v.y * e);
 }
 
 /** GPU kernel for complex Bloch periodic XC AO 1st/2nd-derivative nuclear gradient
@@ -1551,10 +1559,10 @@ __global__ void periodic_xc_ao_deriv_kpoint_kernel(
     const DeviceShellDesc sh = shells[s];
     const std::uint32_t ncart = sh.ncart;
     for (std::uint32_t c = 0; c < ncart; ++c) {
-      c1[c] = make_cuDoubleComplex(0.0, 0.0);
-      c2x[c] = make_cuDoubleComplex(0.0, 0.0);
-      c2y[c] = make_cuDoubleComplex(0.0, 0.0);
-      c2z[c] = make_cuDoubleComplex(0.0, 0.0);
+      c1[c] = make_z64(0.0, 0.0);
+      c2x[c] = make_z64(0.0, 0.0);
+      c2y[c] = make_z64(0.0, 0.0);
+      c2z[c] = make_z64(0.0, 0.0);
     }
     const double* c2a = cart_to_ao + sh.cart_to_ao_begin;
     for (std::uint32_t a = 0; a < sh.ao_count; ++a) {
@@ -1720,7 +1728,7 @@ std::vector<cuDoubleComplex> hermitian_row_to_col(
     const std::vector<std::complex<double>>& row_mat) {
   std::vector<cuDoubleComplex> out(row_mat.size());
   for (std::size_t i = 0; i < row_mat.size(); ++i) {
-    out[i] = make_cuDoubleComplex(row_mat[i].real(), -row_mat[i].imag());
+    out[i] = make_z64(row_mat[i].real(), -row_mat[i].imag());
   }
   return out;
 }
@@ -1803,9 +1811,9 @@ bool solve_canonical_roothaan_kpoint_cuda(
     cuDoubleComplex* d_fprime_col, double* d_eps, cuDoubleComplex* d_cmat_col,
     cuDoubleComplex* d_density_col, char* d_heevd_work, std::size_t heevd_dbytes,
     char* h_heevd_work, std::size_t heevd_hbytes, int* d_info, std::string& error) {
-  const cuDoubleComplex one = make_cuDoubleComplex(1.0, 0.0);
-  const cuDoubleComplex zero = make_cuDoubleComplex(0.0, 0.0);
-  const cuDoubleComplex two = make_cuDoubleComplex(2.0, 0.0);
+  const cuDoubleComplex one = make_z64(1.0, 0.0);
+  const cuDoubleComplex zero = make_z64(0.0, 0.0);
+  const cuDoubleComplex two = make_z64(2.0, 0.0);
   const int nbf_i = static_cast<int>(nbf);
   const int nmo_i = static_cast<int>(nmo);
   const int nocc_i = static_cast<int>(nocc);
@@ -2036,7 +2044,7 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
       const double inv_sqrt = 1.0 / std::sqrt(evals_host[col]);
       for (std::size_t i = 0; i < nbf; ++i) {
         const auto u = eig_host[col * nbf + i];
-        x_col[r * nbf + i] = make_cuDoubleComplex(u.x * inv_sqrt, u.y * inv_sqrt);
+        x_col[r * nbf + i] = make_z64(u.x * inv_sqrt, u.y * inv_sqrt);
       }
     }
     if (!d_xmat_k[m].upload(x_col.data(), x_col.size(), error)) return false;
@@ -2045,8 +2053,8 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     h_nuc_col_k[m] = hermitian_row_to_col(one_e.nuclear_k[m]);
     h_hcore_col_k[m].resize(nbf * nbf);
     for (std::size_t i = 0; i < nbf * nbf; ++i) {
-      h_hcore_col_k[m][i] = make_cuDoubleComplex(h_kin_col_k[m][i].x + h_nuc_col_k[m][i].x,
-                                                 h_kin_col_k[m][i].y + h_nuc_col_k[m][i].y);
+      h_hcore_col_k[m][i] = make_z64(h_kin_col_k[m][i].x + h_nuc_col_k[m][i].x,
+                                     h_kin_col_k[m][i].y + h_nuc_col_k[m][i].y);
     }
     if (!d_hcore_k[m].upload(h_hcore_col_k[m].data(), h_hcore_col_k[m].size(), error)) return false;
   }
@@ -2171,8 +2179,8 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
           std::vector<std::vector<cuDoubleComplex>>& h_f_col_k) -> bool {
     const double one_d = 1.0;
     const double zero_d = 0.0;
-    const cuDoubleComplex one_z = make_cuDoubleComplex(1.0, 0.0);
-    const cuDoubleComplex zero_z = make_cuDoubleComplex(0.0, 0.0);
+    const cuDoubleComplex one_z = make_z64(1.0, 0.0);
+    const cuDoubleComplex zero_z = make_z64(0.0, 0.0);
 
     // 1. Device-resident RS-GDF Coulomb J(k) across all k-points.
     if (df.metric_rank > 0u && df.nbf_pair > 0u) {
@@ -2451,7 +2459,7 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     for (std::size_t m = 0; m < nk; ++m) {
       const std::size_t base = 2u * m * nbf * nbf;
       for (std::size_t i = 0; i < nbf * nbf; ++i) {
-        f_upload[i] = make_cuDoubleComplex(f_extrap[base + 2u * i], f_extrap[base + 2u * i + 1u]);
+        f_upload[i] = make_z64(f_extrap[base + 2u * i], f_extrap[base + 2u * i + 1u]);
       }
       if (!d_fock_k[m].upload(f_upload.data(), f_upload.size(), error)) return false;
       if (!solve_canonical_roothaan_kpoint_cuda(
@@ -2496,6 +2504,20 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     }
   }
 
+  // Recompute physical commutator residual on the final state unconditionally so
+  // non-converged diagnostics always match the published final density and Fock.
+  if (!converged) {
+    double final_err_sq = 0.0;
+    std::vector<double> tmp_err;
+    for (std::size_t m = 0; m < nk; ++m) {
+      const auto f_row = hermitian_col_to_row(h_f_col_k[m]);
+      const auto d_row = hermitian_col_to_row(h_d_col_k[m]);
+      final_err_sq += append_commutator_residual_kpoint(f_row, one_e.overlap_k[m], d_row, nbf,
+                                                        kpoints[m].weight, tmp_err);
+    }
+    res_rms = std::sqrt(final_err_sq / static_cast<double>(std::max<std::size_t>(1u, nbf * nbf)));
+  }
+
   double nelec_trace = 0.0;
   for (std::size_t m = 0; m < nk; ++m) {
     const auto s_col = hermitian_row_to_col(one_e.overlap_k[m]);
@@ -2522,9 +2544,9 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
   result.df_retained_bytes = df.retained_bytes;
 
   if (converged && (options.compute_forces || options.compute_stress)) {
-    const cuDoubleComplex one_z = make_cuDoubleComplex(1.0, 0.0);
-    const cuDoubleComplex zero_z = make_cuDoubleComplex(0.0, 0.0);
-    const cuDoubleComplex two_z = make_cuDoubleComplex(2.0, 0.0);
+    const cuDoubleComplex one_z = make_z64(1.0, 0.0);
+    const cuDoubleComplex zero_z = make_z64(0.0, 0.0);
+    const cuDoubleComplex two_z = make_z64(2.0, 0.0);
 
     // Prepare periodic Becke cluster metadata on host, then allocate all
     // post-SCF derivative device workspaces; if the optional full-grid AO cache

@@ -446,12 +446,16 @@ void test_periodic_kpoints_parity_and_invariances() {
         "H2O forced k-point Gamma energy parity < 1e-11");
   double max_fdiff = 0.0;
   for (std::size_t i = 0; i < gamma_res.forces.size(); ++i) {
-    max_fdiff = std::max(max_fdiff, std::abs(gamma_res.forces[i] - kgamma_res.forces[i]));
+    const double diff = std::abs(gamma_res.forces[i] - kgamma_res.forces[i]);
+    check(std::isfinite(diff), "H2O forced k-point Gamma force diff finite");
+    max_fdiff = std::max(max_fdiff, diff);
   }
   check(max_fdiff < 1.0e-10, "H2O forced k-point Gamma force parity < 1e-10");
   double max_sdiff = 0.0;
   for (std::size_t i = 0; i < 9u; ++i) {
-    max_sdiff = std::max(max_sdiff, std::abs(gamma_res.stress[i] - kgamma_res.stress[i]));
+    const double diff = std::abs(gamma_res.stress[i] - kgamma_res.stress[i]);
+    check(std::isfinite(diff), "H2O forced k-point Gamma stress diff finite");
+    max_sdiff = std::max(max_sdiff, diff);
   }
   check(max_sdiff < 1.0e-11, "H2O forced k-point Gamma stress parity < 1e-11");
 
@@ -497,7 +501,9 @@ void test_periodic_kpoints_parity_and_invariances() {
         "H2O kpt 1e eta invariance: " + err);
   double max_v_diff = 0.0;
   for (std::size_t i = 0; i < oe1.nuclear_k[0].size(); ++i) {
-    max_v_diff = std::max(max_v_diff, std::abs(oe1.nuclear_k[0][i] - oe2.nuclear_k[0][i]));
+    const double diff = std::abs(oe1.nuclear_k[0][i] - oe2.nuclear_k[0][i]);
+    check(std::isfinite(diff), "H2O kpt V_nuc(k) Ewald eta diff finite");
+    max_v_diff = std::max(max_v_diff, diff);
   }
   check(max_v_diff < 1.0e-11, "H2O kpt V_nuc(k) Ewald eta invariance < 1e-11");
 
@@ -520,7 +526,9 @@ void test_periodic_kpoints_parity_and_invariances() {
         "H2O kpt RS-GDF build_coulomb_j: " + err);
   double max_jk_diff = 0.0;
   for (std::size_t i = 0; i < j1_k[0].size(); ++i) {
-    max_jk_diff = std::max(max_jk_diff, std::abs(j1_k[0][i] - j2_k[0][i]));
+    const double diff = std::abs(j1_k[0][i] - j2_k[0][i]);
+    check(std::isfinite(diff), "H2O kpt RS-GDF J(k) omega diff finite");
+    max_jk_diff = std::max(max_jk_diff, diff);
   }
   check(max_jk_diff < 1.0e-7, "H2O kpt RS-GDF J(k) omega invariance < 1e-7");
 }
