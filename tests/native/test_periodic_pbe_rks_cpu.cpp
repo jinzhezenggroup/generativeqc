@@ -356,6 +356,68 @@ void test_periodic_pbe_rks_gradient_invariances_and_forces() {
   check(std::abs(h2_res.forces[5] - fz_fd) < 1.0e-5,
         "H2 analytic force matches centered FD < 1e-5");
   check(std::abs(h2_res.forces[2] + h2_res.forces[5]) < 1.0e-12, "H2 net force zero-sum < 1e-12");
+
+  // 4. Analytic Cauchy stress eta/omega invariances, symmetry, and finite-strain check.
+  std::array<double, 9> s_ion1{}, s_ion2{};
+  check(integrals::evaluate_periodic_ion_ewald_derivatives(cell, h2o.atoms, 0.32, 1.0e-13, nullptr,
+                                                           &s_ion1, err) &&
+            integrals::evaluate_periodic_ion_ewald_derivatives(cell, h2o.atoms, 0.56, 1.0e-13,
+                                                               nullptr, &s_ion2, err),
+        "ion strain eta invariance calls: " + err);
+  double max_sion_diff = 0.0;
+  for (std::size_t i = 0; i < 9u; ++i)
+    max_sion_diff = std::max(max_sion_diff, std::abs(s_ion1[i] - s_ion2[i]));
+  check(max_sion_diff < 1.0e-10, "ion Ewald strain eta invariance < 1e-10");
+
+  std::array<double, 9> s_1e1{}, s_1e2{};
+  check(integrals::evaluate_periodic_one_electron_gamma_derivatives(
+            cell, h2o, h2o_res.density, h2o_res.density, gopt1, nullptr, &s_1e1, err) &&
+            integrals::evaluate_periodic_one_electron_gamma_derivatives(
+                cell, h2o, h2o_res.density, h2o_res.density, gopt2, nullptr, &s_1e2, err),
+        "1e strain eta invariance calls: " + err);
+  double max_s1e_diff = 0.0;
+  for (std::size_t i = 0; i < 9u; ++i)
+    max_s1e_diff = std::max(max_s1e_diff, std::abs(s_1e1[i] - s_1e2[i]));
+  check(max_s1e_diff < 1.0e-10, "1e strain Ewald eta invariance < 1e-10");
+
+  std::array<double, 9> s_df1{}, s_df2{};
+  check(integrals::evaluate_periodic_rs_gdf_gamma_derivatives(cell, h2o, aux, df1, h2o_res.density,
+                                                              df_opt1, nullptr, &s_df1, err) &&
+            integrals::evaluate_periodic_rs_gdf_gamma_derivatives(
+                cell, h2o, aux, df2, h2o_res.density, df_opt2, nullptr, &s_df2, err),
+        "RS-GDF strain omega invariance calls: " + err);
+  double max_sdf_diff = 0.0;
+  for (std::size_t i = 0; i < 9u; ++i)
+    max_sdf_diff = std::max(max_sdf_diff, std::abs(s_df1[i] - s_df2[i]));
+  check(max_sdf_diff < 1.0e-8, "RS-GDF strain omega invariance < 1e-8");
+
+  dft::PeriodicRksOptions sopt = ropt;
+  sopt.compute_forces = false;
+  sopt.compute_stress = true;
+  dft::PeriodicRksResult h2_sres;
+  check(dft::run_periodic_pbe_rks_cpu(h2, nullptr, sopt, h2_sres, err), "H2 PBE stress: " + err);
+  check(h2_sres.converged && h2_sres.has_stress, "H2 PBE stress converged and populated");
+  for (int a = 0; a < 3; ++a) {
+    for (int b = 0; b < 3; ++b) {
+      check(std::abs(h2_sres.stress[3u * a + b] - h2_sres.stress[3u * b + a]) < 1.0e-12,
+            "H2 Cauchy stress symmetry");
+    }
+  }
+  const double eps = 1.0e-4;
+  core::System h2_sp = h2;
+  core::System h2_sm = h2;
+  h2_sp.periodic.lattice[8] *= (1.0 + eps);
+  h2_sp.atoms[1].position[2] *= (1.0 + eps);
+  h2_sm.periodic.lattice[8] *= (1.0 - eps);
+  h2_sm.atoms[1].position[2] *= (1.0 - eps);
+  dft::PeriodicRksResult srp, srm;
+  check(dft::run_periodic_pbe_rks_cpu(h2_sp, nullptr, eopt, srp, err) &&
+            dft::run_periodic_pbe_rks_cpu(h2_sm, nullptr, eopt, srm, err),
+        "H2 finite-strain energy solves: " + err);
+  const double vol_h2 = 8.0 * 8.0 * 8.0;
+  const double szz_fd = (srp.total_energy - srm.total_energy) / (2.0 * eps * vol_h2);
+  check(std::abs(h2_sres.stress[8] - szz_fd) < 1.0e-7,
+        "H2 analytic stress zz matches centered finite strain < 1e-7");
 }
 
 }  // namespace

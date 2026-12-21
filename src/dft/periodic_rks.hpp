@@ -34,6 +34,8 @@ struct PeriodicRksOptions {
   std::size_t df_memory_budget_bytes{512ull * 1024ull * 1024ull};
   /** When true, also compute exact analytic periodic atomic forces (-dE/dR). */
   bool compute_forces{false};
+  /** When true, also compute exact analytic Cauchy stress (1/V) dE/d(eps) [3x3]. */
+  bool compute_stress{false};
 };
 
 /** Decomposed result and diagnostics from Gamma-point periodic RKS PBE. */
@@ -61,6 +63,9 @@ struct PeriodicRksResult {
   std::vector<double> orbital_energies;
   /** Analytic periodic atomic forces -dE/dR [3 * nat] (Hartree/Bohr) when requested. */
   std::vector<double> forces;
+  /** Analytic periodic Cauchy stress (1/V) dE/d(eps) [9, row-major] (Hartree/Bohr^3). */
+  std::array<double, 9> stress{};
+  bool has_stress{false};
 };
 
 /** Run native CPU Gamma-point all-electron periodic RKS PBE using:
