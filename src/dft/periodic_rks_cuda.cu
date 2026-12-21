@@ -684,33 +684,10 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     return false;
   }
 
-  // Bounded device AO-grid cache vs tile streaming.
+  // Allocate mandatory SCF, XC, and eigensolver device workspaces BEFORE the
+  // optional AO-grid cache so optional caching can never starve required buffers.
   const std::size_t npts = grid.size();
-  const bool cache_ao_on_device =
-      (npts > 0u && nbf > 0u && npts <= kMaxDeviceAoCacheBytes / (4u * nbf * sizeof(double)));
-  const std::size_t tile_cap = cache_ao_on_device ? npts : std::min(npts, kCudaXcTilePoints);
   const std::size_t xc_tile_cap = std::min(npts, kCudaXcTilePoints);
-
-  DeviceBuffer<double> d_phi, d_gx, d_gy, d_gz;
-  if (!d_phi.allocate(tile_cap * nbf, error) || !d_gx.allocate(tile_cap * nbf, error) ||
-      !d_gy.allocate(tile_cap * nbf, error) || !d_gz.allocate(tile_cap * nbf, error)) {
-    return false;
-  }
-
-  if (cache_ao_on_device) {
-    const int blocks = static_cast<int>((npts + kAoBlockThreads - 1u) / kAoBlockThreads);
-    periodic_ao_grid_kernel<<<blocks, kAoBlockThreads>>>(
-        dev_cell, d_shells.ptr, static_cast<std::uint32_t>(h_shells.size()), d_prims.ptr,
-        d_cart_exps.ptr, d_cart_to_ao.ptr, d_trans.ptr, static_cast<std::uint32_t>(h_trans.size()),
-        d_points.ptr, npts, nbf, d_phi.ptr, d_gx.ptr, d_gy.ptr, d_gz.ptr);
-    const cudaError_t kst = cudaGetLastError();
-    if (kst != cudaSuccess) {
-      error = std::string("periodic_ao_grid_kernel launch failed: ") + cudaGetErrorString(kst);
-      return false;
-    }
-  }
-
-  // Allocate SCF & XC device workspaces.
   const int max_xc_blocks =
       static_cast<int>((xc_tile_cap + kXcBlockThreads - 1u) / kXcBlockThreads);
   DeviceBuffer<double> d_density, d_fock, d_jmat, d_vxc, d_vxc_tmp;
@@ -748,6 +725,43 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     return false;
   }
   std::vector<char> h_syevd_work(std::max<std::size_t>(1u, syevd_hbytes), 0);
+
+  // Bounded optional device AO-grid cache with automatic streaming fallback if
+  // full-grid cache allocation fails on constrained device memory.
+  bool cache_ao_on_device =
+      (npts > 0u && nbf > 0u && npts <= kMaxDeviceAoCacheBytes / (4u * nbf * sizeof(double)));
+  DeviceBuffer<double> d_phi, d_gx, d_gy, d_gz;
+  if (cache_ao_on_device) {
+    std::string cache_err;
+    if (!d_phi.allocate(npts * nbf, cache_err) || !d_gx.allocate(npts * nbf, cache_err) ||
+        !d_gy.allocate(npts * nbf, cache_err) || !d_gz.allocate(npts * nbf, cache_err)) {
+      d_phi.reset();
+      d_gx.reset();
+      d_gy.reset();
+      d_gz.reset();
+      (void)cudaGetLastError();
+      cache_ao_on_device = false;
+    }
+  }
+  if (!cache_ao_on_device) {
+    if (!d_phi.allocate(xc_tile_cap * nbf, error) || !d_gx.allocate(xc_tile_cap * nbf, error) ||
+        !d_gy.allocate(xc_tile_cap * nbf, error) || !d_gz.allocate(xc_tile_cap * nbf, error)) {
+      return false;
+    }
+  }
+
+  if (cache_ao_on_device) {
+    const int blocks = static_cast<int>((npts + kAoBlockThreads - 1u) / kAoBlockThreads);
+    periodic_ao_grid_kernel<<<blocks, kAoBlockThreads>>>(
+        dev_cell, d_shells.ptr, static_cast<std::uint32_t>(h_shells.size()), d_prims.ptr,
+        d_cart_exps.ptr, d_cart_to_ao.ptr, d_trans.ptr, static_cast<std::uint32_t>(h_trans.size()),
+        d_points.ptr, npts, nbf, d_phi.ptr, d_gx.ptr, d_gy.ptr, d_gz.ptr);
+    const cudaError_t kst = cudaGetLastError();
+    if (kst != cudaSuccess) {
+      error = std::string("periodic_ao_grid_kernel launch failed: ") + cudaGetErrorString(kst);
+      return false;
+    }
+  }
 
   std::vector<double> h_block_exc(static_cast<std::size_t>(max_xc_blocks), 0.0);
   std::vector<double> h_block_nel(static_cast<std::size_t>(max_xc_blocks), 0.0);

@@ -25,9 +25,18 @@ ANGSTROM_TO_BOHR = 1.0 / 0.529177210903
 
 
 def _cuda_available() -> bool:
+    """Probe CUDA runtime availability independently of periodic PBE admission."""
     try:
-        calc = Calculator("pbe-rks", basis="sto-3g", device="cuda")
-        return bool(calc.capabilities.periodic.supported)
+        from generativeqc._native import load_native_library
+
+        lib = load_native_library()
+        if getattr(lib, "generativeqc_context_create_cuda", None) is None:
+            return False
+        calc = Calculator("rhf", basis="sto-3g", device="cuda")
+        try:
+            return calc.device == "cuda"
+        finally:
+            calc.close()
     except (RuntimeError, OSError, NotImplementedError, ValueError):
         return False
 
