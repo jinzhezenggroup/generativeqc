@@ -109,12 +109,16 @@ const dft::host_hessian_aot::MethodBinding* linked_program(
   return nullptr;
 }
 
-void validate_linked_system(const core::System& /*system*/,
+void validate_linked_system(const core::System& system,
                             const dft::host_hessian_aot::MethodBinding& binding,
                             const methods::named_ks::Dispersion& correction) {
   // The shared AO pack, nuclear integral owner, and HostKsNuclearHessian ECP
   // curvature path handle Cartesian/real-spherical and all-electron/ECP systems
   // across all linked CPU point domains.
+  if (system.external_electrostatics.active())
+    throw methods::MethodError(
+        GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+        "CPU Hessian does not yet support external point-charge or periodic electrostatics");
   if (!supported_dispersion(binding, correction))
     throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                                "CPU Hessian requires an admitted uncut two-body D3(BJ), ATM off");

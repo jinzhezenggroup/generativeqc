@@ -19,7 +19,7 @@ void break_core_guess_ties(cudaStream_t stream, std::size_t dimension, double* c
 void orient_core_guess_orbitals(cudaStream_t stream, std::size_t dimension, double* coefficients);
 
 struct Scalars {
-  double one_electron{}, hartree{}, exact_exchange{}, xc{}, periodic_energy{};
+  double one_electron{}, hartree{}, exact_exchange{}, xc{};
   double residual{}, density_change{};
   double residual_rms{}, density_rms{};
   // Snapshot admission checks the largest AO commutator entry, not its RMS.
@@ -32,6 +32,7 @@ struct Scalars {
   // Preserve the unrounded compensated electronic trace for convergence.
   double electronic_energy{}, electronic_energy_correction{};
   double spin_overlap_trace{};
+  double periodic_energy{};
 };
 
 struct Control {

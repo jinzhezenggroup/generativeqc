@@ -3180,6 +3180,9 @@ struct RawSource::Impl {
 RawSource::RawSource(core::System orbital, const core::System* auxiliary)
     : impl_(std::make_unique<Impl>()) {
   impl_->orbital = std::move(orbital);
+  if (impl_->orbital.external_electrostatics.active() ||
+      (auxiliary && auxiliary->external_electrostatics.active()))
+    throw std::invalid_argument("raw post-HF source does not support external electrostatics");
   for (const auto& shell : impl_->orbital.shells)
     if (shell.angular_momentum > 4)
       throw std::invalid_argument("raw post-HF source supports through g");

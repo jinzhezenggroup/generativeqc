@@ -458,6 +458,7 @@ struct Fixture {
  void *xc_arena=nullptr,*nonlocal_xc_arena=nullptr,*fast_anchor_arena=nullptr,*nonlocal_arena=nullptr,*arena=nullptr;
  // The optional frozen VV10 potential owns storage independently of the grid.
  void* nonlocal_anchor_arena=nullptr;
+ struct{void release(){}} periodic_mulliken;
  std::unique_ptr<CudaXcPlan> xc,nonlocal_xc,eigensolver;Resettable matrix_products,geometry_lr;
  std::optional<runtime::DeviceProviderAllowance> matrix_provider_allowance;
  struct{void* stream=nullptr;}range_fock_binding;void retire_phase_source(bool){}

@@ -113,6 +113,7 @@ void assemble_fock(void*, std::size_t, unsigned, double*, double*, double*, doub
                    double*, double, double* potential, int*, double* fock) {
   event("assemble"); *fock = *potential;
 }
+template<class... T> void add_periodic_mulliken_fock(T&&...) {}
 }
 struct Owner {
   struct { struct {
@@ -134,7 +135,13 @@ struct Owner {
   double *density = density_storage, *j = j_storage, *exchange = exchange_storage;
   double *range_exchange = &buffer, *masked_matrix_output = scratch;
   MatrixProducts matrix_products;
-  double *hcore = &buffer, *fock = &result;
+  double *hcore = &buffer, *overlap = &buffer, *fock = &result;
+  struct {
+    bool active() const { return false; }
+    std::size_t natoms{};
+    std::uint32_t* ao_atom{};
+    double *ionic_charges{}, *b_shift{}, *a_response{}, *scratch_q{}, *scratch_v{}, *energy{};
+  } periodic_mulliken;
   double exchange_coefficient = -0.5, range_exchange_coefficient = -0.2;
   double *nonlocal_raw_density = &buffer, *nonlocal_raw_gradient = &buffer;
   double *nonlocal_effective_weights = &buffer, *nonlocal_effective_density = &buffer;

@@ -959,6 +959,7 @@ macro(generativeqc_add_native_tests)
       $<TARGET_OBJECTS:generativeqc_dft_grid_test_objects>
       src/dft/cosx_reference.cpp
       src/integrals/s_integrals.cpp
+      src/integrals/external_electrostatics.cpp
       src/integrals/generated_df_cpu.cpp
       src/integrals/ecp.cpp
       $<TARGET_OBJECTS:generativeqc_ecp_gaussian_cpu>)

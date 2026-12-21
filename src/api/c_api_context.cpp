@@ -417,7 +417,12 @@ generativeqc_status generativeqc_system_set_external_electrostatics_v1(
       auto& mat = probe.external_electrostatics.periodic_image_response;
       for (size_t i = 0; i < natoms; ++i) {
         for (size_t j = i + 1; j < natoms; ++j) {
-          const double avg = 0.5 * (mat[i * natoms + j] + mat[j * natoms + i]);
+          // Halve before summing so large finite entries cannot overflow to inf.
+          const double avg = 0.5 * mat[i * natoms + j] + 0.5 * mat[j * natoms + i];
+          if (!std::isfinite(avg)) {
+            context->last_detail = "periodic image-response matrix symmetric average overflowed";
+            return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+          }
           mat[i * natoms + j] = avg;
           mat[j * natoms + i] = avg;
         }

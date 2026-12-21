@@ -186,22 +186,6 @@ __global__ void order_occupation(std::size_t dimension, int alpha, int beta, con
     ordered_coefficients[destination * dimension + row] = coefficients[entry * dimension + row];
 }
 
-__device__ void accumulate_diagnostic_trace(double value, double& sum, double& correction) {
-  const double next = __dadd_rn(sum, value);
-  correction += fabs(sum) >= fabs(value) ? (sum - next) + value : (value - next) + sum;
-  sum = next;
-}
-
-// One fixed block owns the complete reduction. This uses bounded shared storage,
-// needs no arena allocation, and has no arrival-order-dependent floating atomics.
-// Both words of each compensated trace survive the ordered lane merge.
-constexpr unsigned kDiagnosticThreads = 256;
-struct DiagnosticPartial {
-  double energy[3], correction[3];
-  double error2[2], change2[2], electrons[2];
-  double maximum_residual;
-};
-
 __global__ void periodic_mulliken_charges_kernel(std::size_t n, unsigned spins, std::size_t natoms,
                                                  const std::uint32_t* ao_atom,
                                                  const double* ionic_charges, const double* b_shift,
@@ -260,6 +244,22 @@ __global__ void periodic_mulliken_add_fock_kernel(std::size_t n, unsigned spins,
   }
 }
 
+__device__ void accumulate_diagnostic_trace(double value, double& sum, double& correction) {
+  const double next = __dadd_rn(sum, value);
+  correction += fabs(sum) >= fabs(value) ? (sum - next) + value : (value - next) + sum;
+  sum = next;
+}
+
+// One fixed block owns the complete reduction. This uses bounded shared storage,
+// needs no arena allocation, and has no arrival-order-dependent floating atomics.
+// Both words of each compensated trace survive the ordered lane merge.
+constexpr unsigned kDiagnosticThreads = 256;
+struct DiagnosticPartial {
+  double energy[3], correction[3];
+  double error2[2], change2[2], electrons[2];
+  double maximum_residual;
+};
+
 __global__ void diagnostic_kernel(std::size_t matrix, unsigned spins, const double* density,
                                   const double* proposal, const double* residual,
                                   const double* hcore, const double* overlap, const double* coulomb,
@@ -270,7 +270,7 @@ __global__ void diagnostic_kernel(std::size_t matrix, unsigned spins, const doub
                                   const int* nonlocal_pair_error, const int* solver_info,
                                   const std::uint8_t* enabled, Scalars* output,
                                   bool retain_orbital_gradient, bool retain_spin_overlap_trace,
-                                  const double* periodic_energy) {
+                                  const double* periodic_energy = nullptr) {
   // The mask is immutable for this launch, so inactive blocks exit collectively.
   if (enabled != nullptr && *enabled == 0) return;
   __shared__ DiagnosticPartial partials[kDiagnosticThreads];

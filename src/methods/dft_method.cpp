@@ -643,6 +643,9 @@ std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservati
       options.nonlocal_grid_spec || options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
       options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
       options.incremental_direct_jk || !options.resolved_fock_build ||
+      std::any_of(
+          systems.begin(), systems.end(),
+          [](const auto& s) { return s.external_electrostatics.has_periodic_mulliken(); }) ||
       std::getenv("GENERATIVEQC_EXPERIMENTAL_PBE_POINT_FP32") ||
       std::getenv("GENERATIVEQC_EXPERIMENTAL_PBE_POINT_KEEP_DIIS"))
     return {};
@@ -1309,6 +1312,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       for (const auto* matrices : {&cpu_physical_->density, &cpu_physical_->fock})
         for (const auto& matrix : *matrices)
           bytes = runtime::add_capacity(bytes, runtime::vector_bytes(matrix));
+    bytes = runtime::add_capacity(bytes, runtime::vector_bytes(cpu_external_total_density_));
 #if GENERATIVEQC_HAS_CUDA
     if (cuda_) bytes = runtime::add_capacity(bytes, cuda_->resources().retained_host_numeric_bytes);
     if (stationary_controller_)
@@ -1395,6 +1399,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
 
   void invalidate_final_state() noexcept {
     cpu_physical_.reset();
+    cpu_external_total_density_.clear();
 #if GENERATIVEQC_HAS_CUDA
     if (cuda_) cuda_->invalidate_final_state();
 #endif
@@ -3462,25 +3467,33 @@ class KsPreparedState final : public KsSingleOwnerPort {
 
   void apply_external_electrostatics(Result& result, bool compute_forces) {
     if (!result.convergence.converged || !system_.external_electrostatics.active()) return;
-    dft::CudaKsFinalStateToken token;
-    std::string detail;
-    auto status = internal_final_state_token(token, detail);
-    if (status != GENERATIVEQC_STATUS_SUCCESS) {
-      throw MethodError(status, detail.empty()
-                                    ? "external electrostatics final-state token unavailable"
-                                    : detail);
-    }
-    dft::VerifiedKsFinalState state;
-    status = read_final_state_internal(token, false, state, detail);
-    if (status != GENERATIVEQC_STATUS_SUCCESS || state.density.empty()) {
-      throw MethodError(
-          status != GENERATIVEQC_STATUS_SUCCESS ? status : GENERATIVEQC_STATUS_INTERNAL_ERROR,
-          detail.empty() ? "external electrostatics final density unavailable" : detail);
-    }
-    std::vector<double> total_density = state.density[0];
-    if (state.density.size() == 2) {
-      for (std::size_t idx = 0; idx < total_density.size(); ++idx) {
-        total_density[idx] += state.density[1][idx];
+    std::vector<double> total_density;
+    if (backend_ != GENERATIVEQC_BACKEND_CUDA && !cpu_physical_ &&
+        !cpu_external_total_density_.empty()) {
+      // Allow CPU energy-only embedding batches with GENERATIVEQC_BATCH_DISABLE_KS_EXPORT
+      // to evaluate Mulliken charges without retaining full KS export state.
+      total_density = cpu_external_total_density_;
+    } else {
+      dft::CudaKsFinalStateToken token;
+      std::string detail;
+      auto status = internal_final_state_token(token, detail);
+      if (status != GENERATIVEQC_STATUS_SUCCESS) {
+        throw MethodError(status, detail.empty()
+                                      ? "external electrostatics final-state token unavailable"
+                                      : detail);
+      }
+      dft::VerifiedKsFinalState state;
+      status = read_final_state_internal(token, false, state, detail);
+      if (status != GENERATIVEQC_STATUS_SUCCESS || state.density.empty()) {
+        throw MethodError(
+            status != GENERATIVEQC_STATUS_SUCCESS ? status : GENERATIVEQC_STATUS_INTERNAL_ERROR,
+            detail.empty() ? "external electrostatics final density unavailable" : detail);
+      }
+      total_density = state.density[0];
+      if (state.density.size() == 2) {
+        for (std::size_t idx = 0; idx < total_density.size(); ++idx) {
+          total_density[idx] += state.density[1][idx];
+        }
       }
     }
     const auto& overlap = fock_.one_electron().overlap;
@@ -3895,6 +3908,17 @@ class KsPreparedState final : public KsSingleOwnerPort {
         }
       }
     }
+    if (native.converged && system_.external_electrostatics.active() && !options_.retain_ks_state) {
+      const auto spins = execution_plan_.spin_channels;
+      const auto matrix = fock_.one_electron().nbf * fock_.one_electron().nbf;
+      if (native.density.size() != spins * matrix)
+        throw std::runtime_error("CPU KS external electrostatics density shape mismatch");
+      cpu_external_total_density_.assign(native.density.begin(), native.density.begin() + matrix);
+      if (spins == 2) {
+        for (std::size_t idx = 0; idx < matrix; ++idx)
+          cpu_external_total_density_[idx] += native.density[matrix + idx];
+      }
+    }
     if (native.converged && update_warm && !execution_plan_.cosx_v1)
       warm_ = std::move(native.density);
     runtime::sample_cpu_capacity(host_numeric_capacity());
@@ -4149,6 +4173,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
   const std::uint64_t cpu_owner_{next_cpu_ks_owner()};
   std::uint64_t cpu_epoch_{};
   std::optional<dft::KsPhysicalState> cpu_physical_;
+  std::vector<double> cpu_external_total_density_;
   std::unique_ptr<dft::dispersion::D4Plan> d4_;
 #if GENERATIVEQC_HAS_CUDA
   std::unique_ptr<dft::dispersion::GcpCudaPlan> gcp_cuda_;

@@ -1351,6 +1351,10 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     status =
         methods::detail::dft_cuda_resident_fock_sources(batch, item, expected, owner->fock, detail);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (owner->fock.primary->system().external_electrostatics.active()) {
+      detail = "CUDA Hessian does not yet support external point-charge or periodic electrostatics";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
     require(cuda_ks_hessian_model_matches(expected, owner->fock, &owner->options.grid),
             "stationary Hessian requires a matched native grid and Fock model");
     status = methods::detail::borrow_dft_hessian_corrections(batch, item, expected,

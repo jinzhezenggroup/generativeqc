@@ -226,12 +226,13 @@ def cuda_diagnostic_probe(tmp_path_factory: pytest.TempPathFactory) -> Any:
     code = (
         "#include <cstddef>\n#include <cstdint>\n#include <cmath>\n"
         + descriptor
-        + "static_assert(sizeof(Scalars) == 20 * sizeof(double));\n"
+        + "static_assert(sizeof(Scalars) == 21 * sizeof(double));\n"
         + "static_assert(offsetof(Scalars, electrons) == 11 * sizeof(double));\n"
         + "static_assert(offsetof(Scalars, failure) == 16 * sizeof(double));\n"
         + "static_assert(offsetof(Scalars, electronic_energy) == 17 * sizeof(double));\n"
         + "static_assert(offsetof(Scalars, electronic_energy_correction) == 18 * sizeof(double));\n"
         + "static_assert(offsetof(Scalars, spin_overlap_trace) == 19 * sizeof(double));\n"
+        + "static_assert(offsetof(Scalars, periodic_energy) == 20 * sizeof(double));\n"
         + body.replace(
             "__global__ void diagnostic_kernel",
             'extern "C" __global__ void diagnostic_kernel',
@@ -264,7 +265,7 @@ def test_cuda_diagnostic_traces_match_exact_sum(
     range_exchange = -4 * cp.tile(terms, spins)
     totals = cp.zeros(3)
     status = cp.zeros(2, dtype=cp.int32)
-    output = cp.zeros(21)
+    output = cp.zeros(22)
     cuda_diagnostic_probe(
         (1,),
         (256,),
@@ -292,6 +293,7 @@ def test_cuda_diagnostic_traces_match_exact_sum(
             output,
             np.bool_(False),
             np.bool_(False),
+            np.uint64(0),
         ),
     )
     reference = (matrix // 3) * 2.0**-54 * spins
@@ -342,7 +344,7 @@ def _cuda_trace_result(
     status = [cp.asarray([value], dtype=cp.int32) for value in errors]
     solver = cp.asarray([int(solver_failure)] * spins, dtype=cp.int32)
     mask = np.uint64(0) if enabled is None else cp.asarray([enabled], dtype=cp.uint8)
-    output = cp.full(21, -99.0)
+    output = cp.full(22, -99.0)
     kernel(
         (1,),
         (256,),
@@ -366,6 +368,7 @@ def _cuda_trace_result(
             output,
             np.bool_(False),
             np.bool_(False),
+            np.uint64(0),
         ),
     )
     copied = cp.asnumpy(output)
@@ -523,8 +526,8 @@ def test_cuda_parallel_diagnostics_preserve_all_physical_metrics(
     np.testing.assert_allclose(actual[4:9], expected[:5], rtol=3e-13, atol=0)
     np.testing.assert_allclose(actual[11:13], expected[5:], rtol=3e-13, atol=1e-13)
     assert actual[8] == expected[4]
-    # The private result includes both energy words and spin_overlap_trace; guard its 160-byte extent.
-    assert actual[20] == -99.0
+    # The private result includes both energy words, spin_overlap_trace and periodic_energy; guard its 168-byte extent.
+    assert actual[21] == -99.0
 
 
 @pytest.mark.parametrize("invalid", ("residual", "proposal", "overlap"))

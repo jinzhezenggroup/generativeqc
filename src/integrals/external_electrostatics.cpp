@@ -173,13 +173,19 @@ bool validate_external_electrostatics(const core::System& system, std::string* d
     if (ext.periodic_image_response.size() != natoms * natoms) {
       return fail("periodic image-response matrix size does not match atom_count^2");
     }
+    for (double v : ext.periodic_image_response) {
+      if (!std::isfinite(v)) return fail("periodic image-response matrix contains nonfinite");
+    }
     for (std::size_t i = 0; i < natoms; ++i) {
-      for (std::size_t j = 0; j < natoms; ++j) {
+      for (std::size_t j = i + 1; j < natoms; ++j) {
         const double aij = ext.periodic_image_response[i * natoms + j];
         const double aji = ext.periodic_image_response[j * natoms + i];
-        if (!std::isfinite(aij)) return fail("periodic image-response matrix contains nonfinite");
-        const double scale = 1.0 + std::abs(aij) + std::abs(aji);
-        if (std::abs(aij - aji) > kImageResponseSymmetryTol * scale) {
+        // Scale by 0.25 before differencing so extreme finite opposite-sign
+        // values (e.g. +/-1e308) cannot overflow the difference or scale to inf.
+        const double q_aij = 0.25 * aij;
+        const double q_aji = 0.25 * aji;
+        const double q_scale = 0.25 + std::max(std::abs(q_aij), std::abs(q_aji));
+        if (std::abs(q_aij - q_aji) > kImageResponseSymmetryTol * q_scale) {
           return fail("periodic image-response matrix must be symmetric");
         }
       }

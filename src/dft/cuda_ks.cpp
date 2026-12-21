@@ -490,13 +490,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
     double* energy{};
     [[nodiscard]] bool active() const noexcept { return natoms > 0 && energy != nullptr; }
     void release() noexcept {
-      if (ao_atom) cudaFree(ao_atom);
-      if (ionic_charges) cudaFree(ionic_charges);
-      if (b_shift) cudaFree(b_shift);
-      if (a_response) cudaFree(a_response);
-      if (scratch_q) cudaFree(scratch_q);
-      if (scratch_v) cudaFree(scratch_v);
-      if (energy) cudaFree(energy);
+      if (ao_atom) runtime::resource_cuda_free(ao_atom);
+      if (ionic_charges) runtime::resource_cuda_free(ionic_charges);
+      if (b_shift) runtime::resource_cuda_free(b_shift);
+      if (a_response) runtime::resource_cuda_free(a_response);
+      if (scratch_q) runtime::resource_cuda_free(scratch_q);
+      if (scratch_v) runtime::resource_cuda_free(scratch_v);
+      if (energy) runtime::resource_cuda_free(energy);
       ao_atom = nullptr;
       ionic_charges = b_shift = a_response = scratch_q = scratch_v = energy = nullptr;
       natoms = 0;
@@ -2606,19 +2606,25 @@ struct CudaKsPlan::Impl : KsStateStorage {
         for (std::size_t i = 0; i < nat; ++i)
           ionic[i] = static_cast<double>(sys.atoms[i].ionic_charge());
         periodic_mulliken.natoms = nat;
-        check(cudaMalloc(&periodic_mulliken.ao_atom, n * sizeof(std::uint32_t)));
-        check(cudaMalloc(&periodic_mulliken.ionic_charges, nat * sizeof(double)));
-        check(cudaMalloc(&periodic_mulliken.scratch_q, nat * sizeof(double)));
-        check(cudaMalloc(&periodic_mulliken.scratch_v, nat * sizeof(double)));
-        check(cudaMalloc(&periodic_mulliken.energy, sizeof(double)));
+        const auto alloc_periodic = [&](auto*& pointer, std::size_t bytes) {
+          void* raw = nullptr;
+          check(runtime::resource_cuda_malloc(&raw, bytes));
+          pointer = static_cast<std::remove_reference_t<decltype(pointer)>>(raw);
+          resource.state_device_bytes = sum(resource.state_device_bytes, bytes);
+        };
+        alloc_periodic(periodic_mulliken.ao_atom, n * sizeof(std::uint32_t));
+        alloc_periodic(periodic_mulliken.ionic_charges, nat * sizeof(double));
+        alloc_periodic(periodic_mulliken.scratch_q, nat * sizeof(double));
+        alloc_periodic(periodic_mulliken.scratch_v, nat * sizeof(double));
+        alloc_periodic(periodic_mulliken.energy, sizeof(double));
         upload(periodic_mulliken.ao_atom, ao_atoms.data(), n * sizeof(std::uint32_t));
         upload(periodic_mulliken.ionic_charges, ionic.data(), nat * sizeof(double));
         if (!ext.periodic_mm_shift.empty()) {
-          check(cudaMalloc(&periodic_mulliken.b_shift, nat * sizeof(double)));
+          alloc_periodic(periodic_mulliken.b_shift, nat * sizeof(double));
           upload(periodic_mulliken.b_shift, ext.periodic_mm_shift.data(), nat * sizeof(double));
         }
         if (!ext.periodic_image_response.empty()) {
-          check(cudaMalloc(&periodic_mulliken.a_response, nat * nat * sizeof(double)));
+          alloc_periodic(periodic_mulliken.a_response, nat * nat * sizeof(double));
           upload(periodic_mulliken.a_response, ext.periodic_image_response.data(),
                  nat * nat * sizeof(double));
         }
@@ -5727,6 +5733,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         components.hartree = scalars.hartree;
         components.xc = scalars.xc;
         components.exact_exchange = scalars.exact_exchange;
+        components.nuclear = provider.one_electron().nuclear_repulsion + scalars.periodic_energy;
         const double energy = components.total();
         if (scalars.failure || !std::isfinite(energy) ||
             std::abs(scalars.electrons[0] - static_cast<double>(occupations[0])) > 1e-8)

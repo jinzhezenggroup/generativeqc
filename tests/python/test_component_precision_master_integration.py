@@ -77,6 +77,7 @@ struct Owner {
   bool has_exchange{}, has_range_correction{}, fitted_coulomb{}, device_chunk_mode{};
   bool device_nonlocal{}, incremental_direct_jk{}, nonlocal_initialization{};
   const void* automatic_program{};
+  struct { bool active() const { return false; } } periodic_mulliken;
   void* nonlocal_correlation{};
   std::optional<scf::ResolvedFockBuild> range_correction;
   unsigned spins{1}, functional{semilocal_family_code(SemilocalFamily::Pbe)}, width{2};

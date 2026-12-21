@@ -242,10 +242,19 @@ void attach_hf_external_electrostatics(const core::System& system,
     integrals::add_periodic_mulliken_nuclear_gradient(system, total_density, per.atom_potential,
                                                       ext_qm_grad);
   }
-  for (std::size_t k = 0; k < ncoord; ++k) result.forces[k] -= ext_qm_grad[k];
+  for (std::size_t k = 0; k < ncoord; ++k) {
+    if (!std::isfinite(ext_qm_grad[k])) {
+      throw std::runtime_error("nonfinite external electrostatics QM nuclear gradient");
+    }
+    result.forces[k] -= ext_qm_grad[k];
+  }
   result.external_point_forces.resize(ext_mm_grad.size());
-  for (std::size_t k = 0; k < ext_mm_grad.size(); ++k)
+  for (std::size_t k = 0; k < ext_mm_grad.size(); ++k) {
+    if (!std::isfinite(ext_mm_grad[k])) {
+      throw std::runtime_error("nonfinite external electrostatics MM point force");
+    }
     result.external_point_forces[k] = -ext_mm_grad[k];
+  }
 }
 
 /** Substitute only the provider of this actual matrix. Iterative matrices may
@@ -556,10 +565,11 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
                 const runtime::CpuRetainedCapacity anchor_capacity(
                     incremental_jk.numeric_capacity());
                 incremental_jk.note_bypass_full_build();
-                const Matrix trial_fock = build_fock(plan, ints.hcore, trial);
-                return std::make_pair(
-                    electronic_energy(trial, ints.hcore, trial_fock) + ints.nuclear_repulsion,
-                    commutator_residual(trial_fock, trial, ints.overlap, n));
+                double trial_extra_energy = 0.0;
+                const Matrix trial_fock = build_fock(plan, ints.hcore, trial, &trial_extra_energy);
+                return std::make_pair(electronic_energy(trial, ints.hcore, trial_fock) +
+                                          ints.nuclear_repulsion + trial_extra_energy,
+                                      commutator_residual(trial_fock, trial, ints.overlap, n));
               });
         }
         return next_density;
@@ -738,11 +748,12 @@ ScfResult run_uhf_host_plan(const core::System& system, const ScfOptions& option
               const auto [a, b] = split_spin_matrices(trial, n * n);
               const runtime::CpuRetainedCapacity anchor_capacity(incremental_jk.numeric_capacity());
               incremental_jk.note_bypass_full_build();
-              const auto [fa, fb] = build_uhf_focks(plan, ints.hcore, a, b);
-              return std::make_pair(
-                  uhf_electronic_energy(a, b, ints.hcore, fa, fb) + ints.nuclear_repulsion,
-                  concatenate(commutator_residual(fa, a, ints.overlap, n),
-                              commutator_residual(fb, b, ints.overlap, n)));
+              double trial_extra_energy = 0.0;
+              const auto [fa, fb] = build_uhf_focks(plan, ints.hcore, a, b, &trial_extra_energy);
+              return std::make_pair(uhf_electronic_energy(a, b, ints.hcore, fa, fb) +
+                                        ints.nuclear_repulsion + trial_extra_energy,
+                                    concatenate(commutator_residual(fa, a, ints.overlap, n),
+                                                commutator_residual(fb, b, ints.overlap, n)));
             });
         auto [next_alpha, next_beta] = split_spin_matrices(next, n * n);
         return UhfState{std::move(next_alpha), std::move(next_beta)};

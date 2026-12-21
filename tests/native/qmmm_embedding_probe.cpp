@@ -175,6 +175,7 @@ void verify_case(generativeqc_context* ctx, const std::string& label,
                             .energy;
       const double fd_force = -(ep - em) / (2.0 * h);
       const double err = std::abs(ref.forces_qm[3 * i + axis] - fd_force);
+      require(std::isfinite(err), label + ": nonfinite QM FD force error");
       if (err > max_qm_err) max_qm_err = err;
     }
   }
@@ -194,6 +195,7 @@ void verify_case(generativeqc_context* ctx, const std::string& label,
                             .energy;
       const double fd_force = -(ep - em) / (2.0 * h);
       const double err = std::abs(ref.forces_mm[3 * m + axis] - fd_force);
+      require(std::isfinite(err), label + ": nonfinite MM FD force error");
       if (err > max_mm_err) max_mm_err = err;
     }
   }
@@ -215,6 +217,7 @@ void verify_case(generativeqc_context* ctx, const std::string& label,
                             .energy;
       const double fd_q = (ep - em) / (2.0 * hb);
       const double err = std::abs(ref.mulliken[i] - fd_q);
+      require(std::isfinite(err), label + ": nonfinite Hellmann-Feynman dE/db error");
       if (err > max_b_err) max_b_err = err;
     }
   }
@@ -266,7 +269,7 @@ void test_validation(generativeqc_context* ctx) {
               GENERATIVEQC_STATUS_INVALID_ARGUMENT,
           "expected coincident point charge rejection");
 
-  // Asymmetric image response rejected.
+  // Asymmetric image response rejected (including extreme-magnitude opposite signs).
   const double asym[9] = {0.01, 0.02, 0.0, -0.02, 0.01, 0.0, 0.0, 0.0, 0.01};
   ext.point_xyz_bohr = nullptr;
   ext.point_charges = nullptr;
@@ -275,6 +278,16 @@ void test_validation(generativeqc_context* ctx) {
   require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, &ext) ==
               GENERATIVEQC_STATUS_INVALID_ARGUMENT,
           "expected asymmetric image_response rejection");
+  const double extreme_asym[9] = {0.0, 1e308, 0.0, -1e308, 0.0, 0.0, 0.0, 0.0, 0.0};
+  ext.periodic_image_response_hartree = extreme_asym;
+  require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, &ext) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "expected extreme-magnitude asymmetric image_response rejection");
+  const double extreme_sym[9] = {0.0, 1e308, 0.0, 1e308, 0.0, 0.0, 0.0, 0.0, 0.0};
+  ext.periodic_image_response_hartree = extreme_sym;
+  require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, &ext) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "expected overflow-safe symmetric image_response acceptance");
 
   // Non-finite point charge rejected.
   const double ok_xyz[3] = {5.0, 0.0, 0.0};
@@ -327,6 +340,25 @@ void test_validation(generativeqc_context* ctx) {
               GENERATIVEQC_STATUS_INVALID_ARGUMENT,
           "expected small capacity rejection");
   generativeqc_calculation_destroy(calc);
+
+  // Energy-only CPU batch with GENERATIVEQC_BATCH_DISABLE_KS_EXPORT must succeed.
+  {
+    const generativeqc_system* systems[1] = {sys};
+    generativeqc_batch* batch = nullptr;
+    require(
+        generativeqc_batch_prepare(ctx, systems, 1, &mdesc, GENERATIVEQC_BATCH_DISABLE_KS_EXPORT,
+                                   &batch) == GENERATIVEQC_STATUS_SUCCESS,
+        "DISABLE_KS_EXPORT batch prepare failed");
+    generativeqc_batch_item_result_descriptor bres{};
+    bres.struct_size = sizeof(bres);
+    bres.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_batch_execute(batch, nullptr, 0, &bres, 1) == GENERATIVEQC_STATUS_SUCCESS,
+            "DISABLE_KS_EXPORT energy-only embedding batch execute failed");
+    require(bres.status == GENERATIVEQC_STATUS_SUCCESS && bres.converged &&
+                std::abs(bres.energy - rdesc.energy) < 1e-12,
+            "DISABLE_KS_EXPORT energy-only embedding batch energy mismatch");
+    generativeqc_batch_destroy(batch);
+  }
 
   // NULL clears cleanly.
   require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, nullptr) ==
