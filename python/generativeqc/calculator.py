@@ -1920,12 +1920,30 @@ class Calculator(
             and self._dispersion_method_ir is None
             and self._automatic_libxc_name is None
             and self._ks_options is not None
-            and self._ks_options.method_ir.identifier in ("PBE", "R2SCAN")
             and self._ks_options.method_ir.spin == "unpolarized"
-            and len(self._ks_options.method_ir.primitives) == 1
+            and (
+                (
+                    self._ks_options.method_ir.identifier in ("PBE", "R2SCAN")
+                    and len(self._ks_options.method_ir.primitives) == 1
+                )
+                or (
+                    self._method == _native.METHOD_PBE_RKS
+                    and self._ks_options.method_ir.identifier == "PBE0"
+                    and len(self._ks_options.method_ir.primitives) == 2
+                )
+            )
         ):
             from .periodic import PeriodicCapabilities
 
+            _is_periodic_dft = self._method in (
+                _native.METHOD_PBE_RKS,
+                _native.METHOD_R2SCAN_RKS,
+            )
+            _is_periodic_pbe0 = (
+                self._method == _native.METHOD_PBE_RKS
+                and self._ks_options is not None
+                and self._ks_options.method_ir.identifier == "PBE0"
+            )
             self._capabilities = replace(
                 self._capabilities,
                 periodic=PeriodicCapabilities(
@@ -1935,8 +1953,7 @@ class Calculator(
                     supported_backends=frozenset({self._device_name}),
                     supports_gamma_only=True,
                     supports_kpoints=(
-                        self._method
-                        in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS)
+                        _is_periodic_dft
                         and getattr(
                             self._library,
                             "generativeqc_system_set_periodic_kpoints_v1",
@@ -1945,8 +1962,7 @@ class Calculator(
                         is not None
                     ),
                     supports_metallic_occupations=(
-                        self._method
-                        in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS)
+                        _is_periodic_dft
                         and getattr(
                             self._library,
                             "generativeqc_system_set_periodic_smearing_v1",
@@ -1954,7 +1970,7 @@ class Calculator(
                         )
                         is not None
                     ),
-                    supports_exact_exchange=False,
+                    supports_exact_exchange=_is_periodic_pbe0,
                 ),
             )
 

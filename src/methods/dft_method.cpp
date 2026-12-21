@@ -5962,7 +5962,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
       xc_functional_ = dft::PeriodicXcFunctional::R2scan;
     } else {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic Gaussian DFT currently admits only RKS PBE and r2SCAN");
+                        "periodic Gaussian DFT currently admits only RKS PBE, r2SCAN, and PBE0");
     }
     if (descriptor.ks_options != nullptr) {
       const auto& ks = *descriptor.ks_options;
@@ -5970,30 +5970,49 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
           ks.abi_version != GENERATIVEQC_ABI_VERSION) {
         throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH, "KS execution-plan ABI mismatch");
       }
-      if (ks.exchange_term_count != 0u || ks.has_nonlocal_correlation != 0u ||
-          ks.semilocal_range_omega != 0.0 || ks.semilocal_component_count != 2u ||
-          ks.semilocal_components == nullptr) {
+      if (ks.has_nonlocal_correlation != 0u || ks.semilocal_range_omega != 0.0 ||
+          ks.semilocal_component_count != 2u || ks.semilocal_components == nullptr) {
         throw MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-            "periodic Gaussian DFT currently admits only pure semilocal RKS PBE and r2SCAN");
+            "periodic Gaussian DFT currently admits only RKS PBE, r2SCAN, and global hybrid PBE0");
+      }
+      bool is_pbe0 = false;
+      if (ks.exchange_term_count == 1u && descriptor.method == GENERATIVEQC_METHOD_PBE_RKS) {
+        if (ks.exchange_terms == nullptr ||
+            ks.exchange_terms[0].operator_kind != GENERATIVEQC_KS_EXCHANGE_FULL_RANGE ||
+            std::abs(ks.exchange_terms[0].coefficient - 0.25) > 1.0e-12 ||
+            ks.exchange_terms[0].omega != 0.0) {
+          throw MethodError(
+              GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+              "periodic PBE0 RKS requires exact full-range exchange with fraction 0.25");
+        }
+        is_pbe0 = true;
+        xc_functional_ = dft::PeriodicXcFunctional::Pbe0;
+      } else if (ks.exchange_term_count != 0u) {
+        throw MethodError(
+            GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "periodic Gaussian DFT currently admits only RKS PBE, r2SCAN, and global hybrid PBE0");
       }
       const std::string_view expected_x =
           (xc_functional_ == dft::PeriodicXcFunctional::R2scan) ? "MGGA_X_R2SCAN" : "GGA_X_PBE";
       const std::string_view expected_c =
           (xc_functional_ == dft::PeriodicXcFunctional::R2scan) ? "MGGA_C_R2SCAN" : "GGA_C_PBE";
+      const double expected_x_coeff = is_pbe0 ? 0.75 : 1.0;
       bool has_x = false;
       bool has_c = false;
       for (std::uint32_t i = 0; i < ks.semilocal_component_count; ++i) {
         const auto& comp = ks.semilocal_components[i];
         if (comp.component_id == nullptr) continue;
         const std::string_view cid(comp.component_id);
-        if (cid == expected_x && std::abs(comp.coefficient - 1.0) <= 1.0e-12) has_x = true;
+        if (cid == expected_x && std::abs(comp.coefficient - expected_x_coeff) <= 1.0e-12) {
+          has_x = true;
+        }
         if (cid == expected_c && std::abs(comp.coefficient - 1.0) <= 1.0e-12) has_c = true;
       }
       if (!has_x || !has_c) {
         throw MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-            "periodic Gaussian DFT currently admits only pure semilocal RKS PBE and r2SCAN");
+            "periodic Gaussian DFT currently admits only RKS PBE, r2SCAN, and global hybrid PBE0");
       }
       if (ks.grid_version != 4u) {
         throw MethodError(

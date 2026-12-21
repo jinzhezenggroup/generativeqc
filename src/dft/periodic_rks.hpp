@@ -14,10 +14,11 @@
 
 namespace generativeqc::dft {
 
-/** Semilocal XC functional admitted by the periodic Gamma-point RKS solver. */
+/** XC functional admitted by the periodic all-electron RKS solver. */
 enum class PeriodicXcFunctional : std::uint8_t {
   Pbe = 0,
   R2scan = 1,
+  Pbe0 = 2,
 };
 
 /** Options controlling CPU/CUDA Gamma-point periodic RKS (PBE / r2SCAN) execution. */
@@ -60,6 +61,7 @@ struct PeriodicRksResult {
   double kinetic_energy{};
   double nuclear_energy{};
   double hartree_energy{};
+  double exact_exchange_energy{};
   double xc_energy{};
   /** Electronic internal energy E_int = E_ion + E_kin + E_nuc + E_J + E_xc (Hartree). */
   double internal_energy{};

@@ -80,7 +80,7 @@
     {
       "path": "src/dft/periodic_rks.hpp",
       "classification": "reusable-runtime",
-      "role": "Native CPU/CUDA Gamma-point and general k-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver contract (with fixed and Fermi-Dirac/Gaussian/Methfessel-Paxton metallic smearing) and shared periodic Becke grid/orthogonalizer/occupation helpers.",
+      "role": "Native CPU/CUDA Gamma-point and general k-point periodic all-electron RKS (PBE, r2SCAN, and global hybrid PBE0) energy, analytic force, and analytic Cauchy stress solver contract (with fixed and Fermi-Dirac/Gaussian/Methfessel-Paxton metallic smearing) and shared periodic Becke grid/orthogonalizer/occupation helpers.",
       "cpu": "source-present",
       "cuda": "source-present",
       "evidence": [
@@ -90,7 +90,7 @@
     {
       "path": "src/dft/periodic_rks.cpp",
       "classification": "reusable-runtime",
-      "role": "CPU Gamma-point and general k-point complex Bloch periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver with Fermi-Dirac, Gaussian, and Methfessel-Paxton metallic smearing, combining periodic Becke unit-cell quadrature and derivatives, shared compiler-owned PBE/r2SCAN XC evaluators, RS-GDF Coulomb and derivatives, canonical Lowdin orthogonalization, and DIIS SCF.",
+      "role": "CPU Gamma-point and general k-point complex Bloch periodic all-electron RKS (PBE, r2SCAN, and global hybrid PBE0) energy, analytic force, and analytic Cauchy stress solver with Fermi-Dirac, Gaussian, and Methfessel-Paxton metallic smearing, combining periodic Becke unit-cell quadrature and derivatives, shared compiler-owned PBE/r2SCAN/PBE0 XC evaluators, RS-GDF Coulomb and exact-exchange K with Ewald/Madelung G=0 correction and derivatives, canonical Lowdin orthogonalization, and DIIS SCF.",
       "cpu": "source-present",
       "cuda": "not-applicable",
       "evidence": [
@@ -100,7 +100,7 @@
     {
       "path": "src/dft/periodic_rks_cuda.hpp",
       "classification": "reusable-runtime",
-      "role": "Native CUDA Gamma-point and general k-point periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver contract.",
+      "role": "Native CUDA Gamma-point and general k-point periodic all-electron RKS (PBE, r2SCAN, and global hybrid PBE0) energy, analytic force, and analytic Cauchy stress solver contract.",
       "cpu": "not-applicable",
       "cuda": "source-present",
       "evidence": [
@@ -110,7 +110,7 @@
     {
       "path": "src/dft/periodic_rks_cuda.cu",
       "classification": "reusable-runtime",
-      "role": "Device-resident CUDA Gamma-point and general k-point complex Bloch periodic all-electron semilocal RKS (PBE and r2SCAN) energy, analytic force, and analytic Cauchy stress solver with Fermi-Dirac, Gaussian, and Methfessel-Paxton metallic smearing, using GPU Bloch-sum AO/derivative grid evaluation, GPU periodic Becke weight derivatives, shared compiler-owned PBE/r2SCAN XC device evaluators, cuBLAS GGA/meta-GGA V_xc/RS-GDF Coulomb/W contractions, and cuSOLVER real/Hermitian canonical Roothaan diagonalization.",
+      "role": "Device-resident CUDA Gamma-point and general k-point complex Bloch periodic all-electron RKS (PBE, r2SCAN, and global hybrid PBE0) energy, analytic force, and analytic Cauchy stress solver with Fermi-Dirac, Gaussian, and Methfessel-Paxton metallic smearing, using GPU Bloch-sum AO/derivative grid evaluation, GPU periodic Becke weight derivatives, shared compiler-owned PBE/r2SCAN/PBE0 XC device evaluators, cuBLAS GGA/meta-GGA V_xc, RS-GDF Coulomb and exact-exchange K/W contractions, and cuSOLVER real/Hermitian canonical Roothaan diagonalization.",
       "cpu": "not-applicable",
       "cuda": "source-present",
       "evidence": [

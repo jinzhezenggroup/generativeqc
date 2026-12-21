@@ -103,6 +103,12 @@ struct PeriodicRsGdfGamma {
   bool build_coulomb_j(const std::vector<double>& density, std::vector<double>& j_matrix,
                        std::string& error) const;
 
+  /** Build the periodic RS-GDF exact-exchange matrix K^df[D] (row-major nbf x nbf)
+   * K^df_{mu nu} = sum_r (L^r D (L^r)^T)_{mu nu} for a symmetric Gamma-point density D
+   * (G != 0 part; the G = 0 Ewald/Madelung term is added at the SCF level). */
+  bool build_exchange_k(const std::vector<double>& density, std::vector<double>& k_matrix,
+                        std::string& error) const;
+
   /** Compute the sqrt(kappa)-conditioned fitted auxiliary coefficients
    * c = M^{-1} b = V_scaled * (L^T * D_packed) [naux] for density D. */
   bool build_fitted_coefficients(const std::vector<double>& density,
@@ -257,6 +263,90 @@ bool evaluate_periodic_rs_gdf_kpoints_derivatives(
     const std::vector<std::vector<std::complex<double>>>& densities_k,
     const PeriodicGaussianOptions& options, std::vector<double>* grad_out,
     std::array<double, 9>* strain_grad_out, std::string& error);
+
+/** Infer the uniform 3-D k-point mesh dimensions (nk0, nk1, nk2) from a list
+ * of Brillouin-zone k-points. Empty input denotes Gamma-only (1, 1, 1).
+ * Fails closed when k-points do not form an equally weighted uniform 3-D grid. */
+bool infer_uniform_kpoint_mesh(const std::vector<core::PeriodicKPoint>& kpoints,
+                               std::array<std::size_t, 3>& kmesh_out, std::string& error);
+
+/** Evaluate the Born-von Karman supercell Ewald/Madelung constant xi_Mad(A_sc)
+ * (Hartree) and optionally its homogeneous strain derivative d(xi_Mad)/d(eps) [9],
+ * matching pyscf.pbc.tools.pbc.madelung(cell, kpts) to machine precision. */
+bool evaluate_periodic_madelung_constant(const core::PeriodicCell& cell,
+                                         const std::array<std::size_t, 3>& kmesh,
+                                         double eta_override, double tolerance,
+                                         double& madelung_out,
+                                         std::array<double, 9>* d_madelung_d_eps_out,
+                                         std::string& error);
+
+/** Evaluate exact analytic nuclear gradient [3 * nat] and/or homogeneous strain
+ * derivative [9, row-major] of the Gamma-point RS-GDF exact-exchange energy
+ *   E_K^df = -(a_x / 4) Tr[D K^df[D]]
+ * (G != 0 part; the G = 0 Madelung derivative is handled separately). */
+bool evaluate_periodic_rs_gdf_gamma_exchange_derivatives(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const PeriodicRsGdfGamma& df,
+    const std::vector<double>& density, double exact_exchange_fraction,
+    const PeriodicGaussianOptions& options, std::vector<double>* grad_out,
+    std::array<double, 9>* strain_grad_out, std::string& error);
+
+/** Bounded general Brillouin-zone k-point RS-GDF exact-exchange engine.
+ *
+ * For each unique momentum transfer q_u = wrap(k_n - k_m), stores the Hermitian
+ * auxiliary Coulomb metric inverse square-root V(q_u) [naux x rank(u)] such that
+ * M(q_u)^{-1} = V(q_u) V(q_u)^H, and for each k-point pair (m, n), stores the
+ * half-transformed 3-center factor L(m, n) = V(q_u)^H B(k_m, k_n) in split
+ * real/imaginary layout [(nbf * rank(u)) x nbf] (row = mu * rank + r, col = lam)
+ * so that K^df(k_m) = sum_n w_n sum_r L^r(m,n) D(k_n) L^r(m,n)^H reduces to
+ * real BLAS-3 GEMM contractions on both CPU and CUDA. */
+struct PeriodicRsGdfKPointsExchange {
+  struct QBlock {
+    std::array<double, 3> q_frac{};
+    std::array<double, 3> q_cart{};
+    bool is_zero{false};
+    std::size_t rank{0};
+    /** Complex V(q_u) [naux x rank], split into real and imaginary arrays. */
+    std::vector<double> v_scaled_re;
+    std::vector<double> v_scaled_im;
+  };
+
+  std::size_t nbf{};
+  std::size_t naux{};
+  double omega{};
+  std::size_t retained_bytes{};
+  std::vector<core::PeriodicKPoint> kpoints;
+  std::vector<QBlock> q_blocks;
+  /** Index into q_blocks for k-point pair (m * nk + n). */
+  std::vector<std::size_t> pair_to_q;
+  /** Half-transformed L(m, n) in row-major [(nbf * rank(q)) x nbf], split re/im. */
+  std::vector<std::vector<double>> l_pair_re;
+  std::vector<std::vector<double>> l_pair_im;
+
+  /** Build complex Hermitian RS-GDF exact-exchange matrices K^df(k_m) [nbf x nbf]
+   * from complex Hermitian densities D(k_n) (G != 0 part). */
+  bool build_exchange_k(const std::vector<std::vector<std::complex<double>>>& densities_k,
+                        std::vector<std::vector<std::complex<double>>>& k_matrices_k,
+                        std::string& error) const;
+};
+
+/** Construct the bounded general k-point RS-GDF exact-exchange engine. */
+bool build_periodic_rs_gdf_kpoints_exchange(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const std::vector<core::PeriodicKPoint>& kpoints,
+    const std::vector<std::vector<std::complex<double>>>& overlap_k,
+    const PeriodicGaussianOptions& options, PeriodicRsGdfKPointsExchange& out, std::string& error);
+
+/** Evaluate exact analytic nuclear gradient [3 * nat] and/or homogeneous strain
+ * derivative [9, row-major] of the general k-point RS-GDF exact-exchange energy
+ *   E_K^df = -(a_x / 4) sum_m w_m Tr[D(k_m) K^df(k_m)]
+ * (G != 0 part; the G = 0 Madelung derivative is handled separately). */
+bool evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const PeriodicRsGdfKPointsExchange& exx_df,
+    const std::vector<std::vector<std::complex<double>>>& densities_k,
+    double exact_exchange_fraction, const PeriodicGaussianOptions& options,
+    std::vector<double>* grad_out, std::array<double, 9>* strain_grad_out, std::string& error);
 
 }  // namespace generativeqc::integrals
 
