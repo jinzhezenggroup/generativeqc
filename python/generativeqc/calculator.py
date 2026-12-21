@@ -2576,6 +2576,29 @@ class Calculator(
         the Cartesian Hessian uses Hartree/Bohr squared. Invalid directions,
         failed response solves and exceeded budgets raise before publication.
         See :ref:`python-calculation-values` and :ref:`python-calculation-errors`."""
+        from .periodic import Cell as PeriodicCellType
+        from .periodic import _reject_unadmitted_periodic_system
+
+        if isinstance(atoms, PeriodicCellType):
+            _reject_unadmitted_periodic_system(
+                atoms,
+                method_name=self._method_name,
+                capabilities=self._capabilities,
+                operation="hvp",
+            )
+            periodic_caps = self._capabilities.periodic
+            if (
+                self._device_name not in periodic_caps.supported_backends
+                or "forces" not in periodic_caps.supported_properties
+            ):
+                raise NotImplementedError(
+                    f"periodic HVP requires analytic periodic forces for "
+                    f"{self._method_name!r} on backend {self._device_name!r}"
+                )
+            from .phonons import compute_periodic_hvp
+
+            return compute_periodic_hvp(self, atoms, direction)
+
         from ._native_hessian import checked_direction
 
         native_atoms = self._checked_public_second_order_atoms(
@@ -2811,6 +2834,29 @@ class Calculator(
         ``(3*natoms, 3*natoms)`` in Hartree/Bohr squared. The qualified context
         and failure/lifetime rules are those of :ref:`python-calculation-backends`,
         :ref:`python-calculation-errors` and :ref:`python-calculation-ownership`."""
+        from .periodic import Cell as PeriodicCellType
+        from .periodic import _reject_unadmitted_periodic_system
+
+        if isinstance(atoms, PeriodicCellType):
+            _reject_unadmitted_periodic_system(
+                atoms,
+                method_name=self._method_name,
+                capabilities=self._capabilities,
+                operation="hessian",
+            )
+            periodic_caps = self._capabilities.periodic
+            if (
+                self._device_name not in periodic_caps.supported_backends
+                or "forces" not in periodic_caps.supported_properties
+            ):
+                raise NotImplementedError(
+                    f"periodic Hessian requires analytic periodic forces for "
+                    f"{self._method_name!r} on backend {self._device_name!r}"
+                )
+            from .phonons import compute_periodic_force_constants
+
+            return compute_periodic_force_constants(self, atoms, supercell=(1, 1, 1))
+
         native_atoms = self._checked_public_second_order_atoms(
             atoms, multiplicity=multiplicity, endpoint="hessian"
         )
@@ -3162,7 +3208,7 @@ class Calculator(
         arbitrary Brillouin-zone paths or denser meshes without re-running SCF
         or mutating the converged state.
 
-        Raises ``TypeError`` if ``cell`` is not a :class:`Cell`,
+        Raises ``TypeError`` if ``cell`` is not a ``Cell``,
         ``NotImplementedError`` for methods that do not support periodic band
         structures, and ``RuntimeError`` if SCF fails to converge.
         """
@@ -3237,6 +3283,92 @@ class Calculator(
             ks_payload=ks_payload,
             density_fitting_payload=df_payload,
         )
+
+    def periodic_force_constants(
+        self,
+        cell: Cell,
+        *,
+        supercell: Sequence[int] = (1, 1, 1),
+        kpoints: KPointSampling | None = None,
+        occupations: OccupationMetadata | None = None,
+        masses_dalton: Sequence[float] | None = None,
+        step_bohr: float = 5.0e-4,
+        symmetrize: bool = True,
+        project_acoustic_sum_rule: bool = True,
+    ) -> typing.Any:
+        """Assemble harmonic supercell force constants for a periodic ``Cell``.
+
+        Uses crystal lattice translational invariance across ``supercell`` so only
+        the primitive-cell atoms are displaced (``6 * n_prim`` analytic force
+        evaluations), supporting both CPU and CUDA for periodic ``gfn2-xtb``,
+        ``pbe-rks``, ``r2scan-rks``, and ``pbe0-rks``.
+        """
+        from .periodic import Cell as PeriodicCellType
+        from .periodic import _reject_unadmitted_periodic_system
+        from .phonons import compute_periodic_force_constants
+
+        if not isinstance(cell, PeriodicCellType):
+            raise TypeError("periodic_force_constants requires a Cell instance")
+        _reject_unadmitted_periodic_system(
+            cell,
+            method_name=self._method_name,
+            capabilities=self._capabilities,
+            operation="hessian",
+        )
+        periodic_caps = self._capabilities.periodic
+        if (
+            self._device_name not in periodic_caps.supported_backends
+            or "forces" not in periodic_caps.supported_properties
+        ):
+            raise NotImplementedError(
+                f"periodic force constants require analytic periodic forces for "
+                f"{self._method_name!r} on backend {self._device_name!r}"
+            )
+        return compute_periodic_force_constants(
+            self,
+            cell,
+            supercell=supercell,
+            kpoints=kpoints,
+            occupations=occupations,
+            masses_dalton=masses_dalton,
+            step_bohr=step_bohr,
+            symmetrize=symmetrize,
+            project_acoustic_sum_rule=project_acoustic_sum_rule,
+        )
+
+    def periodic_phonons(
+        self,
+        cell: Cell,
+        *,
+        supercell: Sequence[int] = (1, 1, 1),
+        qpoints: KPointSampling | Sequence[Sequence[float]] | None = None,
+        kpoints: KPointSampling | None = None,
+        occupations: OccupationMetadata | None = None,
+        masses_dalton: Sequence[float] | None = None,
+        step_bohr: float = 5.0e-4,
+        project_acoustic_sum_rule: bool = True,
+        labels: Sequence[tuple[int, str]] | None = None,
+    ) -> typing.Any:
+        """Compute harmonic phonon frequencies and polarization modes across ``qpoints``.
+
+        Assembles supercell force constants via :meth:`periodic_force_constants`
+        and diagonalizes the Wigner-Seitz minimum-image dynamical matrix ``D(q)``
+        at each requested fractional phonon wavevector (defaulting to Gamma when
+        ``qpoints`` is ``None``).
+        """
+        from .periodic import KPointSampling as KPointSamplingType
+
+        fc = self.periodic_force_constants(
+            cell,
+            supercell=supercell,
+            kpoints=kpoints,
+            occupations=occupations,
+            masses_dalton=masses_dalton,
+            step_bohr=step_bohr,
+            project_acoustic_sum_rule=project_acoustic_sum_rule,
+        )
+        resolved_q = KPointSamplingType.gamma() if qpoints is None else qpoints
+        return fc.phonon_dispersion(resolved_q, labels=labels)
 
     def singlepoint_components(
         self,

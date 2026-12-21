@@ -486,14 +486,19 @@ an immutable reusable `PeriodicState` handle supporting repeated non-SCF
 k-point lists, with Mulliken atom projections) and `density_of_states`
 evaluation (total DOS, analytic integrated DOS, and atom-projected PDOS with
 Gaussian or Lorentzian broadening on the SCF or a denser non-SCF k-mesh) across
-CPU and CUDA for `pbe-rks`, `r2scan-rks`, and `pbe0-rks`. Periodic DFT
-`PreparedBatch`, charged cells,
+CPU and CUDA for `pbe-rks`, `r2scan-rks`, and `pbe0-rks`. Fixed-cell periodic
+atomic Hessian-vector products (`Calculator.hessian_vector_product`), Γ-point
+and supercell force constants (`Calculator.hessian`,
+`Calculator.periodic_force_constants`), Wigner-Seitz minimum-image dynamical
+matrices `D(q)`, phonon dispersion (`Calculator.periodic_phonons`), phonon DOS,
+and harmonic vibrational thermodynamics are admitted on CPU and CUDA for
+periodic methods with analytic forces (`gfn2-xtb`, `pbe-rks`, `r2scan-rks`, and
+`pbe0-rks`). Periodic DFT `PreparedBatch`, charged cells,
 spin-polarized (`multiplicity > 1`) cells, unsmeared odd-electron cells,
 non-uniform k-point meshes for hybrid `pbe0-rks`, mixed periodic/molecular
 batches, other methods, and non-admitted endpoints (`singlepoint_components`,
-`hessian`, `hessian_vector_product`, `check_stability`, `estimate_resources`,
-and `PrecisionCalculator`) raise `NotImplementedError` before native allocation
-or SCF work begins.
+`check_stability`, `estimate_resources`, and `PrecisionCalculator`) raise
+`NotImplementedError` before native allocation or SCF work begins.
 
 (python-periodic-ownership)=
 ## Periodic record ownership and cache identity
