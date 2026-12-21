@@ -165,6 +165,42 @@ void test_periodic_cell_transforms_and_wigner_seitz() {
   }
   require_near(w_sum2, 1.0, 1.0e-14, "unimodular Wigner-Seitz weight sum");
   require_near(weighted_r2_2, weighted_r2_1, 1.0e-12, "unimodular Wigner-Seitz <r^2>");
+
+  // Smooth Wigner-Seitz weight gradients vs centered FD near a zone boundary.
+  PeriodicCell box;
+  require(PeriodicCell::create({8.0, 0.0, 0.0, 0.0, 8.2, 0.0, 0.0, 0.0, 8.4}, {true, true, true},
+                               box, err),
+          "box creation failed: " + err);
+  const std::array<double, 3> p1 = {3.99, 0.25, -0.15};
+  const std::array<double, 3> p2 = {0.0, 0.0, 0.0};
+  std::vector<generativeqc::core::WignerSeitzImage> ws_b;
+  require(box.wigner_seitz_images(p1, p2, false, 0.3, ws_b, err), "boundary WS failed");
+  require(ws_b.size() >= 2u, "expected multiple images near Wigner-Seitz zone boundary");
+  double grad_sum[3] = {0.0, 0.0, 0.0};
+  double analytic_d_avg_r2[3] = {0.0, 0.0, 0.0};
+  for (const auto& img : ws_b) {
+    for (int c = 0; c < 3; ++c) {
+      grad_sum[c] += img.weight_gradient[c];
+      analytic_d_avg_r2[c] +=
+          img.weight * 2.0 * img.vector[c] + img.norm_squared * img.weight_gradient[c];
+    }
+  }
+  for (int c = 0; c < 3; ++c) {
+    require_near(grad_sum[c], 0.0, 1.0e-13, "WS weight gradient sum");
+    const double h = 1.0e-6;
+    auto pp = p1;
+    auto pm = p1;
+    pp[c] += h;
+    pm[c] -= h;
+    std::vector<generativeqc::core::WignerSeitzImage> wsp, wsm;
+    require(box.wigner_seitz_images(pp, p2, false, 0.3, wsp, err), "WS +h failed");
+    require(box.wigner_seitz_images(pm, p2, false, 0.3, wsm, err), "WS -h failed");
+    double rp = 0.0, rm = 0.0;
+    for (const auto& img : wsp) rp += img.weight * img.norm_squared;
+    for (const auto& img : wsm) rm += img.weight * img.norm_squared;
+    require_near(analytic_d_avg_r2[c], (rp - rm) / (2.0 * h), 1.0e-8,
+                 "WS smooth <r^2> analytic vs FD gradient");
+  }
 }
 
 void test_periodic_gfn2_ewald_alpha_invariance() {
@@ -371,8 +407,8 @@ void test_periodic_gfn2_c_api_and_batch() {
   require(generativeqc_calculation_get_supported_properties_v1(calc, &supported_props) ==
               GENERATIVEQC_STATUS_SUCCESS,
           "get_supported_properties_v1 failed");
-  require(supported_props == GENERATIVEQC_PROPERTY_ENERGY,
-          "periodic GFN2 P1.1 must advertise energy-only properties");
+  require(supported_props == (GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES),
+          "periodic GFN2 P1.2 must advertise energy and forces properties");
 
   generativeqc_result_descriptor res{};
   res.struct_size = sizeof(res);
@@ -390,15 +426,19 @@ void test_periodic_gfn2_c_api_and_batch() {
   require(diag.available == 1, "periodic energy diagnostic should be available");
   require_near(diag.total_energy, res.energy, 1.0e-12, "singlepoint diagnostic total");
 
-  // Fail-closed: periodic forces must return NOT_IMPLEMENTED.
+  // Periodic analytic forces succeed via C API and satisfy net-force neutrality.
   std::vector<double> force_buf(6u, 0.0);
   generativeqc_result_descriptor force_res{};
   force_res.struct_size = sizeof(force_res);
   force_res.abi_version = GENERATIVEQC_ABI_VERSION;
   force_res.forces = force_buf.data();
   force_res.force_count = static_cast<uint32_t>(force_buf.size());
-  require(generativeqc_calculation_execute(calc, &force_res) == GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-          "periodic GFN2 forces must fail closed with NOT_IMPLEMENTED");
+  require(generativeqc_calculation_execute(calc, &force_res) == GENERATIVEQC_STATUS_SUCCESS,
+          "periodic GFN2 forces execution failed");
+  require(force_res.converged == 1, "periodic GFN2 forces calculation did not converge");
+  for (int c = 0; c < 3; ++c) {
+    require_near(force_buf[c] + force_buf[3 + c], 0.0, 1.0e-10, "C API net force neutrality");
+  }
   generativeqc_calculation_destroy(calc);
 
   // Fail-closed: GFN1 periodic must return NOT_IMPLEMENTED.

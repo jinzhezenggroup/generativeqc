@@ -44,9 +44,10 @@ struct Gfn2PeriodicSystemRequest {
   bool update_warm_state = true;
 };
 
-/** Batch request for CPU 3-D Gamma-point periodic GFN2-xTB energy evaluation. */
+/** Batch request for CPU 3-D Gamma-point periodic GFN2-xTB execution. */
 struct Gfn2PeriodicBatchRequest {
   std::vector<Gfn2PeriodicSystemRequest> systems;
+  bool compute_forces = false;
   bool compute_atomic_charges = false;
   bool allow_warm_fallback = true;
   std::int32_t maximum_iterations = 250;
@@ -66,6 +67,7 @@ struct Gfn2PeriodicSystemResult {
   generativeqc_xtb_status_t status = GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
   std::string detail;
   double energy = 0.0;
+  std::vector<double> forces;
   std::vector<double> atomic_charges;
   std::int32_t iterations = 0;
   bool converged = false;

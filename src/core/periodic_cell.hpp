@@ -40,6 +40,9 @@ struct WignerSeitzImage {
   double norm_squared = 0.0;
   /// Normalized C^2 switching weight; weights across a pair sum to 1.0.
   double weight = 0.0;
+  /// Analytical gradient d(weight)/d(R_first) = -d(weight)/d(R_second) in Bohr^-1.
+  /// Sums to zero across the selected image set.
+  std::array<double, 3> weight_gradient{};
 };
 
 /**

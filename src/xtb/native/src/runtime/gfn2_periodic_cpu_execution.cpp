@@ -166,6 +166,14 @@ double smooth_outer_cutoff(double r, double cutoff, double width) noexcept {
   return std::max(0.0, 1.0 - x3 * (10.0 - 15.0 * x + 6.0 * x2));
 }
 
+double smooth_outer_cutoff_derivative(double r, double cutoff, double width) noexcept {
+  const double inner = cutoff - width;
+  if (r <= inner || r >= cutoff || !(width > 0.0)) return 0.0;
+  const double x = (r - inner) / width;
+  const double omx = 1.0 - x;
+  return (-30.0 * x * x * omx * omx) / width;
+}
+
 // ---------------------------------------------------------------------------
 // Ewald parameter and cutoff selection (following tblite's ewald.f90).
 // ---------------------------------------------------------------------------
@@ -295,6 +303,7 @@ struct PeriodicWarmCheckpoint {
 struct PeriodicSystemExecution {
   PeriodicSystemKey key;
   MullikenKernelTable mulliken_kernels;
+  common::IntegralKernelTable integral_kernels;
 
   std::array<std::int64_t, 2> atom_offsets{0, 0};
   std::vector<double> molecular_charges;
@@ -382,8 +391,9 @@ struct PeriodicSystemExecution {
 
   PeriodicWarmCheckpoint warm_checkpoint;
 
-  PeriodicSystemExecution(const PeriodicSystemKey& system_key, const MullikenKernelTable& kernels)
-      : key(system_key), mulliken_kernels(kernels) {}
+  PeriodicSystemExecution(const PeriodicSystemKey& system_key, const MullikenKernelTable& kernels,
+                          const common::IntegralKernelTable& int_kernels)
+      : key(system_key), mulliken_kernels(kernels), integral_kernels(int_kernels) {}
 
   void clear_warm_checkpoint() noexcept {
     warm_checkpoint.valid = false;
@@ -468,6 +478,9 @@ struct PeriodicSystemExecution {
   generativeqc_xtb_status_t evaluate_periodic_d4_geometry_and_atm(std::string& error);
   generativeqc_xtb_status_t evaluate_d4_two_body_scc(const double* atomic_charges, double& energy,
                                                      double* atomic_potentials, std::string& error);
+  generativeqc_xtb_status_t evaluate_stationary_potentials(std::string& error);
+  generativeqc_xtb_status_t evaluate_periodic_forces(std::vector<double>& forces,
+                                                     std::string& error);
 };
 
 generativeqc_xtb_status_t PeriodicSystemExecution::build(std::string& error) {
@@ -1848,6 +1861,1003 @@ generativeqc_xtb_status_t PeriodicSystemExecution::run_scc(const CpuLinearAlgebr
   return GENERATIVEQC_XTB_STATUS_SUCCESS;
 }
 
+generativeqc_xtb_status_t PeriodicSystemExecution::evaluate_stationary_potentials(
+    std::string& error) {
+  const std::size_t nat = static_cast<std::size_t>(basis.total_atoms);
+  const std::size_t nsh = static_cast<std::size_t>(basis.total_shells);
+  const ES3View es3_view = make_es3_view(es3);
+
+  std::fill(vat_scratch.begin(), vat_scratch.end(), 0.0);
+  std::fill(vsh_scratch.begin(), vsh_scratch.end(), 0.0);
+  std::fill(dipole_potential_scratch.begin(), dipole_potential_scratch.end(), 0.0);
+  std::fill(quadrupole_potential_scratch.begin(), quadrupole_potential_scratch.end(), 0.0);
+
+  for (std::size_t s = 0; s < nsh; ++s) {
+    double acc = 0.0;
+    const double* row = es2_matrix.data() + s * nsh;
+    for (std::size_t t = 0; t < nsh; ++t) {
+      acc += row[t] * wavefunction.qsh[t];
+    }
+    vsh_scratch[s] = acc;
+  }
+
+  auto status = evaluate_es3_potential_system_cpu(es3_view, 0, wavefunction.qsh,
+                                                  es3_vsh_scratch.data(), error);
+  if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+  for (std::size_t s = 0; s < nsh; ++s) {
+    vsh_scratch[s] += es3_vsh_scratch[s];
+  }
+
+  for (std::size_t i = 0; i < nat; ++i) {
+    double vq_i = 0.0;
+    double vd_i[3] = {0.0, 0.0, 0.0};
+    double vQ_i[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (std::size_t j = 0; j < nat; ++j) {
+      const std::size_t ij = i * nat + j;
+      const double qj = wavefunction.qat[j];
+      const double* dj = wavefunction.dipole + j * 3u;
+      const double* Qj = wavefunction.quadrupole + j * 6u;
+      const double* m_sd = amat_sd.data() + ij * 3u;
+      const double* m_dd = amat_dd.data() + ij * 9u;
+      const double* m_sq = amat_sq.data() + ij * 6u;
+
+      vq_i += m_sd[0] * dj[0] + m_sd[1] * dj[1] + m_sd[2] * dj[2];
+      vd_i[0] -= m_sd[0] * qj;
+      vd_i[1] -= m_sd[1] * qj;
+      vd_i[2] -= m_sd[2] * qj;
+
+      vd_i[0] += m_dd[0] * dj[0] + m_dd[1] * dj[1] + m_dd[2] * dj[2];
+      vd_i[1] += m_dd[3] * dj[0] + m_dd[4] * dj[1] + m_dd[5] * dj[2];
+      vd_i[2] += m_dd[6] * dj[0] + m_dd[7] * dj[1] + m_dd[8] * dj[2];
+
+      for (std::size_t c = 0; c < 6u; ++c) {
+        vq_i += m_sq[c] * Qj[c];
+        vQ_i[c] += qj * m_sq[c];
+      }
+    }
+    generated::Gfn2AES2OnsitePotentialResult onsite_pot{};
+    if (!generated::evaluate_gfn2_aes2_onsite_potential(
+            aes2.dipole_kernel()[i], aes2.quadrupole_kernel()[i], wavefunction.dipole + i * 3u,
+            wavefunction.quadrupole + i * 6u, onsite_pot)) {
+      error = "periodic GFN2 AES2 stationary onsite potential failed";
+      return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+    }
+    vat_scratch[i] += vq_i;
+    for (std::size_t c = 0; c < 3u; ++c) {
+      dipole_potential_scratch[i * 3u + c] = vd_i[c] + onsite_pot.dipole[c];
+    }
+    for (std::size_t c = 0; c < 6u; ++c) {
+      quadrupole_potential_scratch[i * 6u + c] = vQ_i[c] + onsite_pot.quadrupole[c];
+    }
+  }
+
+  double ignored_d4_e = 0.0;
+  std::vector<double> d4_vat(nat, 0.0);
+  status = evaluate_d4_two_body_scc(wavefunction.qat, ignored_d4_e, d4_vat.data(), error);
+  if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+  for (std::size_t i = 0; i < nat; ++i) {
+    vat_scratch[i] += d4_vat[i];
+  }
+  return GENERATIVEQC_XTB_STATUS_SUCCESS;
+}
+
+generativeqc_xtb_status_t PeriodicSystemExecution::evaluate_periodic_forces(
+    std::vector<double>& forces, std::string& error) {
+  const std::size_t nat = static_cast<std::size_t>(basis.total_atoms);
+  const std::size_t nsh = static_cast<std::size_t>(basis.total_shells);
+  const std::size_t norb = static_cast<std::size_t>(basis.total_orbitals);
+
+  auto status = evaluate_stationary_potentials(error);
+  if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+
+  std::vector<double> grad(3u * nat, 0.0);
+  std::vector<double> dE_dcn(nat, 0.0);
+
+  // Total scalar potential per shell: v_tot[s] = v_sh[s] + v_at[atom(s)].
+  std::vector<double> v_tot_sh(nsh, 0.0);
+  for (std::size_t s = 0; s < nsh; ++s) {
+    const auto atom = static_cast<std::size_t>(basis.shell_to_atom[s]);
+    v_tot_sh[s] = vsh_scratch[s] + vat_scratch[atom];
+  }
+
+  // -------------------------------------------------------------------------
+  // 1. Periodic screened repulsion gradient (distinct atom pairs i > j).
+  // -------------------------------------------------------------------------
+  {
+    std::array<std::int32_t, 3> rep_bounds{};
+    if (!cell.direct_search_bounds(kRepulsionCutoffBohr, 0.5, rep_bounds, error)) {
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+    constexpr double rep_cut_sq = kRepulsionCutoffBohr * kRepulsionCutoffBohr;
+    for (std::size_t i = 0; i < nat; ++i) {
+      const std::array<double, 3> ri{positions[3u * i], positions[3u * i + 1u],
+                                     positions[3u * i + 2u]};
+      const std::int32_t zi = key.atomic_numbers[i];
+      for (std::size_t j = 0; j < i; ++j) {
+        const std::array<double, 3> rj{positions[3u * j], positions[3u * j + 1u],
+                                       positions[3u * j + 2u]};
+        const std::int32_t zj = key.atomic_numbers[j];
+        const bool light_pair = (zi <= 2 && zj <= 2);
+        const double pair_alpha = repulsion.sqrt_alpha[i] * repulsion.sqrt_alpha[j];
+        const double pair_charge = repulsion.effective_charge[i] * repulsion.effective_charge[j];
+        const std::array<double, 3> base_vec =
+            cell.fractional_to_cartesian(cell.minimum_image_fractional_difference(ri, rj));
+
+        for (std::int32_t nx = -rep_bounds[0]; nx <= rep_bounds[0]; ++nx) {
+          for (std::int32_t ny = -rep_bounds[1]; ny <= rep_bounds[1]; ++ny) {
+            for (std::int32_t nz = -rep_bounds[2]; nz <= rep_bounds[2]; ++nz) {
+              const std::array<double, 3> tvec = cell.fractional_to_cartesian(
+                  {static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz)});
+              const double dx = base_vec[0] + tvec[0];
+              const double dy = base_vec[1] + tvec[1];
+              const double dz = base_vec[2] + tvec[2];
+              const double r2 = dx * dx + dy * dy + dz * dz;
+              if (r2 > rep_cut_sq || r2 < kMinimumDistanceSquared) continue;
+              const double r = std::sqrt(r2);
+              generated::Gfn2RepulsionPairResult pair{};
+              if (!generated::evaluate_gfn2_repulsion_pair(r, pair_alpha, pair_charge, light_pair,
+                                                           pair)) {
+                error = "periodic GFN2 repulsion gradient evaluation failed";
+                return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+              }
+              const double scale = pair.distance_derivative / r;
+              grad[3u * i] += scale * dx;
+              grad[3u * i + 1u] += scale * dy;
+              grad[3u * i + 2u] += scale * dz;
+              grad[3u * j] -= scale * dx;
+              grad[3u * j + 1u] -= scale * dy;
+              grad[3u * j + 2u] -= scale * dz;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. Periodic electronic gradient (H0 + Pulay -W dS + Mulliken shift dS/dD/dQ).
+  // -------------------------------------------------------------------------
+  {
+    double min_exponent = std::numeric_limits<double>::infinity();
+    for (double exp_val : basis.primitive_exponents) {
+      if (exp_val > 0.0 && exp_val < min_exponent) min_exponent = exp_val;
+    }
+    const double max_int_cut = std::sqrt(2.0 * integrals.integral_cutoff / min_exponent);
+    const double max_int_cut_sq = max_int_cut * max_int_cut;
+
+    std::array<std::int32_t, 3> bounds{};
+    if (!cell.direct_search_bounds(max_int_cut, 0.5, bounds, error)) {
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+    auto& scratch = *static_cast<common::IntegralWorkspace*>(integral_workspace.data());
+
+    for (std::size_t bra_atom = 0; bra_atom < nat; ++bra_atom) {
+      const std::array<double, 3> r_bra{positions[3u * bra_atom], positions[3u * bra_atom + 1u],
+                                        positions[3u * bra_atom + 2u]};
+      const std::int64_t bra_shell_begin = basis.atom_shell_offsets[bra_atom];
+      const std::int64_t bra_shell_end = basis.atom_shell_offsets[bra_atom + 1u];
+
+      for (std::size_t ket_atom = 0; ket_atom < nat; ++ket_atom) {
+        const std::array<double, 3> r_ket{positions[3u * ket_atom], positions[3u * ket_atom + 1u],
+                                          positions[3u * ket_atom + 2u]};
+        const std::int64_t ket_shell_begin = basis.atom_shell_offsets[ket_atom];
+        const std::int64_t ket_shell_end = basis.atom_shell_offsets[ket_atom + 1u];
+        const bool same_atom = (bra_atom == ket_atom);
+        const std::array<double, 3> base_vec =
+            same_atom ? std::array<double, 3>{0.0, 0.0, 0.0}
+                      : cell.fractional_to_cartesian(
+                            cell.minimum_image_fractional_difference(r_ket, r_bra));
+
+        for (std::int32_t nx = -bounds[0]; nx <= bounds[0]; ++nx) {
+          for (std::int32_t ny = -bounds[1]; ny <= bounds[1]; ++ny) {
+            for (std::int32_t nz = -bounds[2]; nz <= bounds[2]; ++nz) {
+              const bool is_onsite = same_atom && nx == 0 && ny == 0 && nz == 0;
+              const std::array<double, 3> tvec = cell.fractional_to_cartesian(
+                  {static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz)});
+              const double vec[3]{base_vec[0] + tvec[0], base_vec[1] + tvec[1],
+                                  base_vec[2] + tvec[2]};
+              const double r2 = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+              if (r2 > max_int_cut_sq) continue;
+              const double distance = is_onsite ? 0.0 : std::sqrt(r2);
+
+              for (std::int64_t bra_shell = bra_shell_begin; bra_shell < bra_shell_end;
+                   ++bra_shell) {
+                const std::size_t bs = static_cast<std::size_t>(bra_shell);
+                const std::size_t bra_count =
+                    2u * static_cast<std::size_t>(basis.angular_momenta[bs]) + 1u;
+                const std::size_t bra_orb =
+                    static_cast<std::size_t>(basis.shell_orbital_offsets[bs]);
+
+                for (std::int64_t ket_shell = ket_shell_begin; ket_shell < ket_shell_end;
+                     ++ket_shell) {
+                  const std::size_t ks = static_cast<std::size_t>(ket_shell);
+                  const std::size_t ket_count =
+                      2u * static_cast<std::size_t>(basis.angular_momenta[ks]) + 1u;
+                  const std::size_t ket_orb =
+                      static_cast<std::size_t>(basis.shell_orbital_offsets[ks]);
+                  const std::size_t block_size = bra_count * ket_count;
+
+                  if (same_atom) {
+                    common::evaluate_shell_pair_sdq_cpu(basis, bs, ks, vec,
+                                                        integrals.integral_cutoff, scratch);
+                  } else {
+                    integral_kernels.multipole_gradient_shell_pair(
+                        basis, bs, ks, vec, integrals.integral_cutoff, &scratch);
+                  }
+
+                  generated::Gfn2H0PairInput h0_in{};
+                  h0_in.first_shell_level = h0.shell_levels[bs];
+                  h0_in.second_shell_level = h0.shell_levels[ks];
+                  h0_in.first_cn_scale = h0.shell_coordination_scale[bs];
+                  h0_in.second_cn_scale = h0.shell_coordination_scale[ks];
+                  h0_in.first_cn = coordination_numbers[bra_atom];
+                  h0_in.second_cn = coordination_numbers[ket_atom];
+                  double h0_factor = 0.0;
+                  bool h0_ok = false;
+                  if (is_onsite) {
+                    h0_ok = generated::evaluate_gfn2_h0_onsite_factor(h0_in, h0_factor);
+                  } else {
+                    h0_in.first_radius = h0.atomic_radii[bra_atom];
+                    h0_in.second_radius = h0.atomic_radii[ket_atom];
+                    h0_in.first_polynomial = h0.shell_polynomial[bs];
+                    h0_in.second_polynomial = h0.shell_polynomial[ks];
+                    h0_in.pair_scale = h0.shell_pair_scale[bs * nsh + ks];
+                    h0_in.distance = distance;
+                    h0_ok = generated::evaluate_gfn2_h0_offsite_factor(h0_in, h0_factor);
+                  }
+                  if (!h0_ok || !std::isfinite(h0_factor)) {
+                    error = "periodic GFN2 H0 gradient factor arithmetic failed";
+                    return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+                  }
+
+                  double block_weight = 0.0;
+                  for (std::size_t ba = 0; ba < bra_count; ++ba) {
+                    for (std::size_t ka = 0; ka < ket_count; ++ka) {
+                      const std::size_t block_idx = ba * ket_count + ka;
+                      const std::size_t mat_idx = (bra_orb + ba) * norb + (ket_orb + ka);
+                      block_weight += wavefunction.density[mat_idx] * scratch.spherical[block_idx];
+                    }
+                  }
+
+                  generated::Gfn2H0PairAdjoint h0_adj{};
+                  const bool adj_ok =
+                      is_onsite
+                          ? generated::evaluate_gfn2_h0_onsite_vjp(block_weight, h0_in, h0_adj)
+                          : generated::evaluate_gfn2_h0_offsite_vjp(block_weight, h0_in, h0_adj);
+                  if (!adj_ok) {
+                    error = "periodic GFN2 H0 VJP arithmetic failed";
+                    return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+                  }
+                  dE_dcn[bra_atom] += h0_adj.first_cn;
+                  dE_dcn[ket_atom] += h0_adj.second_cn;
+
+                  if (!same_atom) {
+                    const double h0_r_scale = h0_adj.distance / distance;
+                    std::array<double, 3> pair_grad{h0_r_scale * vec[0], h0_r_scale * vec[1],
+                                                    h0_r_scale * vec[2]};
+                    const double v_avg = 0.5 * (v_tot_sh[bs] + v_tot_sh[ks]);
+                    const double* vd_ket = dipole_potential_scratch.data() + ket_atom * 3u;
+                    const double* vQ_ket = quadrupole_potential_scratch.data() + ket_atom * 6u;
+
+                    for (std::size_t ba = 0; ba < bra_count; ++ba) {
+                      for (std::size_t ka = 0; ka < ket_count; ++ka) {
+                        const std::size_t block_idx = ba * ket_count + ka;
+                        const std::size_t mat_idx = (bra_orb + ba) * norb + (ket_orb + ka);
+                        const double p_ij = wavefunction.density[mat_idx];
+                        const double w_ij = wavefunction.energy_weighted_density[mat_idx];
+                        const double s_adj = -w_ij + p_ij * (h0_factor - v_avg);
+
+                        for (std::size_t coord = 0; coord < 3u; ++coord) {
+                          double dg =
+                              s_adj * scratch.spherical_gradient[coord * block_size + block_idx];
+                          const double* mp_grad =
+                              scratch.spherical_multipole_gradient.data() +
+                              coord * common::kIntegralMultipoleComponents * block_size;
+                          for (std::size_t c = 0; c < 3u; ++c) {
+                            dg -= p_ij * vd_ket[c] * mp_grad[c * block_size + block_idx];
+                          }
+                          for (std::size_t c = 0; c < 6u; ++c) {
+                            dg -= p_ij * vQ_ket[c] * mp_grad[(c + 3u) * block_size + block_idx];
+                          }
+                          pair_grad[coord] += dg;
+                        }
+                      }
+                    }
+
+                    for (std::size_t coord = 0; coord < 3u; ++coord) {
+                      grad[3u * ket_atom + coord] += pair_grad[coord];
+                      grad[3u * bra_atom + coord] -= pair_grad[coord];
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. Periodic ES2 Ewald + smooth Wigner-Seitz short-range Klopman-Ohno gradient.
+  // -------------------------------------------------------------------------
+  {
+    const double alpha = ewald_alpha_es2;
+    const double vol = cell.volume();
+    const auto& dnorms = cell.direct_norms();
+    const double cell_half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
+    const double dir_cut = search_ewald_cutoff(
+        [alpha](double d) { return ewald_dir_term(d, alpha, false); }, kEwaldEs2Tolerance);
+    const double rec_cut =
+        search_ewald_cutoff([alpha, vol](double g) { return ewald_rec_term(g, alpha, vol, false); },
+                            kEwaldEs2Tolerance);
+
+    std::vector<LatticeTranslation> dtrans;
+    std::vector<ReciprocalVector> rtrans;
+    if (!cell.enumerate_lattice_translations(dir_cut + cell_half_diag,
+                                             core::kDefaultMaxLatticeImages, true, dtrans, error) ||
+        !cell.enumerate_reciprocal_vectors(rec_cut, core::kDefaultMaxLatticeImages, rtrans,
+                                           error)) {
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+    const double rec_prefactor = 4.0 * kPi / vol;
+    const double inv_4alpha2 = 0.25 / (alpha * alpha);
+    const double two_alpha_over_sqrtpi = 2.0 * alpha / kSqrtPi;
+    std::vector<double> rec_weights(rtrans.size());
+    for (std::size_t idx = 0; idx < rtrans.size(); ++idx) {
+      const double g2 = rtrans[idx].norm_squared;
+      rec_weights[idx] = rec_prefactor * std::exp(-g2 * inv_4alpha2) / g2;
+    }
+
+    std::vector<WignerSeitzImage> ws_images;
+    for (std::size_t i = 0; i < nat; ++i) {
+      const std::array<double, 3> ri{positions[3u * i], positions[3u * i + 1u],
+                                     positions[3u * i + 2u]};
+      const std::int64_t sh_i_begin = basis.atom_shell_offsets[i];
+      const std::int64_t sh_i_end = basis.atom_shell_offsets[i + 1u];
+      const double qi = wavefunction.qat[i];
+
+      for (std::size_t j = 0; j < i; ++j) {
+        const std::array<double, 3> rj{positions[3u * j], positions[3u * j + 1u],
+                                       positions[3u * j + 2u]};
+        const std::int64_t sh_j_begin = basis.atom_shell_offsets[j];
+        const std::int64_t sh_j_end = basis.atom_shell_offsets[j + 1u];
+        const double qj = wavefunction.qat[j];
+
+        if (!cell.wigner_seitz_images(ri, rj, /*exclude_zero=*/false,
+                                      core::kDefaultWignerSeitzToleranceBohr2, ws_images, error)) {
+          return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+        }
+        const std::array<double, 3> ewald_vec = ws_images.front().vector;
+
+        std::array<double, 3> ewald_grad{0.0, 0.0, 0.0};
+        for (const auto& t : dtrans) {
+          const double vx = ewald_vec[0] + t.vector[0];
+          const double vy = ewald_vec[1] + t.vector[1];
+          const double vz = ewald_vec[2] + t.vector[2];
+          const double r2 = vx * vx + vy * vy + vz * vz;
+          const double r = std::sqrt(r2);
+          if (r < kEwaldZeroDistanceEps || r > dir_cut) continue;
+          const double arg = alpha * r;
+          const double fac =
+              -(std::erfc(arg) + two_alpha_over_sqrtpi * r * std::exp(-arg * arg)) / (r2 * r);
+          ewald_grad[0] += fac * vx;
+          ewald_grad[1] += fac * vy;
+          ewald_grad[2] += fac * vz;
+        }
+        for (std::size_t g_idx = 0; g_idx < rtrans.size(); ++g_idx) {
+          const auto& g = rtrans[g_idx].vector;
+          const double gv = g[0] * ewald_vec[0] + g[1] * ewald_vec[1] + g[2] * ewald_vec[2];
+          const double fac = -std::sin(gv) * rec_weights[g_idx];
+          ewald_grad[0] += fac * g[0];
+          ewald_grad[1] += fac * g[1];
+          ewald_grad[2] += fac * g[2];
+        }
+
+        std::array<double, 3> pair_grad{qi * qj * ewald_grad[0], qi * qj * ewald_grad[1],
+                                        qi * qj * ewald_grad[2]};
+
+        for (std::int64_t si = sh_i_begin; si < sh_i_end; ++si) {
+          const auto si_u = static_cast<std::size_t>(si);
+          const double qsi = wavefunction.qsh[si_u];
+          const double gamma_i = es2.shell_hardness()[si_u];
+          for (std::int64_t sj = sh_j_begin; sj < sh_j_end; ++sj) {
+            const auto sj_u = static_cast<std::size_t>(sj);
+            const double qsj = wavefunction.qsh[sj_u];
+            const double qprod = qsi * qsj;
+            const double gamma_j = es2.shell_hardness()[sj_u];
+            const double gam = 0.5 * (gamma_i + gamma_j);
+            const double inv_gam2 = 1.0 / (gam * gam);
+
+            for (const auto& img : ws_images) {
+              const double r2 = img.norm_squared;
+              const double r = std::sqrt(r2);
+              if (r < kEwaldZeroDistanceEps) continue;
+              const double ko_denom = r2 + inv_gam2;
+              const double ko = 1.0 / std::sqrt(ko_denom);
+              const double f_val = ko - 1.0 / r;
+              const double df_dr_over_r = 1.0 / (r2 * r) - ko / ko_denom;
+              for (int c = 0; c < 3; ++c) {
+                pair_grad[c] += qprod * (img.weight * df_dr_over_r * img.vector[c] +
+                                         f_val * img.weight_gradient[c]);
+              }
+            }
+          }
+        }
+
+        for (int c = 0; c < 3; ++c) {
+          grad[3u * i + c] += pair_grad[c];
+          grad[3u * j + c] -= pair_grad[c];
+        }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. Periodic AES2 multipole Ewald + damping + CN-radius gradient.
+  // -------------------------------------------------------------------------
+  {
+    std::vector<double> mrad(nat, 0.0);
+    std::vector<double> dmrad_dcn(nat, 0.0);
+    for (std::size_t i = 0; i < nat; ++i) {
+      const double arg = parameters::gfn2::kGlobal.multipole_kexp *
+                         (coordination_numbers[i] - aes2.multipole_valence_cn()[i] -
+                          parameters::gfn2::kGlobal.multipole_shift);
+      const double logistic =
+          arg >= 0.0 ? 1.0 / (1.0 + std::exp(-arg)) : std::exp(arg) / (1.0 + std::exp(arg));
+      const double span = parameters::gfn2::kGlobal.multipole_rmax - aes2.multipole_radius()[i];
+      mrad[i] = aes2.multipole_radius()[i] + span * logistic;
+      dmrad_dcn[i] = span * parameters::gfn2::kGlobal.multipole_kexp * logistic * (1.0 - logistic);
+    }
+
+    const double alpha = ewald_alpha_aes2;
+    const double vol = cell.volume();
+    const auto& dnorms = cell.direct_norms();
+    const double cell_half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
+    const double ewald_dir_cut = search_ewald_cutoff(
+        [alpha](double d) { return ewald_dir_term(d, alpha, true); }, kEwaldAes2Tolerance);
+    const double rec_cut =
+        search_ewald_cutoff([alpha, vol](double g) { return ewald_rec_term(g, alpha, vol, true); },
+                            kEwaldAes2Tolerance);
+    const double damp_dir_cut = std::max(ewald_dir_cut, kAes2DampingCutoffBohr);
+    const double damp_dir_cut_sq = damp_dir_cut * damp_dir_cut;
+    const double ewald_dir_cut_sq = (ewald_dir_cut + 2.0) * (ewald_dir_cut + 2.0);
+
+    std::vector<LatticeTranslation> dtrans_damp;
+    std::vector<ReciprocalVector> rtrans;
+    if (!cell.enumerate_lattice_translations(damp_dir_cut + cell_half_diag,
+                                             core::kDefaultMaxLatticeImages, true, dtrans_damp,
+                                             error) ||
+        !cell.enumerate_reciprocal_vectors(rec_cut, core::kDefaultMaxLatticeImages, rtrans,
+                                           error)) {
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+    const double rec_prefactor = 4.0 * kPi / vol;
+    const double inv_4alpha2 = 0.25 / (alpha * alpha);
+    const double two_alpha_over_sqrtpi = 2.0 * alpha / kSqrtPi;
+    std::vector<double> rec_weights(rtrans.size());
+    for (std::size_t idx = 0; idx < rtrans.size(); ++idx) {
+      const double g2 = rtrans[idx].norm_squared;
+      rec_weights[idx] = rec_prefactor * std::exp(-g2 * inv_4alpha2) / g2;
+    }
+
+    std::vector<WignerSeitzImage> ws_images;
+    for (std::size_t i = 0; i < nat; ++i) {
+      const std::array<double, 3> ri{positions[3u * i], positions[3u * i + 1u],
+                                     positions[3u * i + 2u]};
+      const double qi = wavefunction.qat[i];
+      const double* di = wavefunction.dipole + i * 3u;
+      const double* Qi = wavefunction.quadrupole + i * 6u;
+
+      for (std::size_t j = 0; j <= i; ++j) {
+        const std::array<double, 3> rj{positions[3u * j], positions[3u * j + 1u],
+                                       positions[3u * j + 2u]};
+        const bool same_atom = (i == j);
+        const double qj = wavefunction.qat[j];
+        const double* dj = wavefunction.dipole + j * 3u;
+        const double* Qj = wavefunction.quadrupole + j * 6u;
+        const double rho = 0.5 * (mrad[i] + mrad[j]);
+
+        // Effective multipole combinations for unordered pair (i >= j):
+        //   E_sd = p . m_sd,  E_dd = dd_scale * (di^T M_dd dj),  E_sq = Q_eff : m_sq.
+        const double dd_scale = same_atom ? 0.5 : 1.0;
+        const std::array<double, 3> p_sd =
+            same_atom ? std::array<double, 3>{0.0, 0.0, 0.0}
+                      : std::array<double, 3>{qi * dj[0] - qj * di[0], qi * dj[1] - qj * di[1],
+                                              qi * dj[2] - qj * di[2]};
+        const double dd_dot = dd_scale * (di[0] * dj[0] + di[1] * dj[1] + di[2] * dj[2]);
+        std::array<double, 6> Q_eff{};
+        for (std::size_t c = 0; c < 6u; ++c) {
+          Q_eff[c] = same_atom ? (qi * Qi[c]) : (qi * Qj[c] + qj * Qi[c]);
+        }
+        const double tr_Q_eff = Q_eff[0] + Q_eff[2] + Q_eff[5];
+
+        if (!same_atom) {
+          if (!cell.wigner_seitz_images(ri, rj, /*exclude_zero=*/false,
+                                        core::kDefaultWignerSeitzToleranceBohr2, ws_images,
+                                        error)) {
+            return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+          }
+        }
+
+        const std::size_t n_ws = same_atom ? 1u : ws_images.size();
+        const bool need_ws_weight_grad = (!same_atom && n_ws > 1u);
+        double dE_drho = 0.0;
+        std::array<double, 3> pair_grad{0.0, 0.0, 0.0};
+
+        for (std::size_t img_idx = 0; img_idx < n_ws; ++img_idx) {
+          const double w = same_atom ? 1.0 : ws_images[img_idx].weight;
+          const std::array<double, 3> base =
+              same_atom ? std::array<double, 3>{0.0, 0.0, 0.0} : ws_images[img_idx].vector;
+          double e_img = 0.0;
+          std::array<double, 3> g_img{0.0, 0.0, 0.0};
+
+          // Reciprocal-space gradient (and energy if ws weight gradient needed).
+          if (!same_atom) {
+            for (std::size_t g_idx = 0; g_idx < rtrans.size(); ++g_idx) {
+              const auto& g = rtrans[g_idx].vector;
+              const double gv = g[0] * base[0] + g[1] * base[1] + g[2] * base[2];
+              const double expk = rec_weights[g_idx];
+              const double cosk = std::cos(gv) * expk;
+              const double sink = std::sin(gv) * expk;
+
+              const double g_dot_p = g[0] * p_sd[0] + g[1] * p_sd[1] + g[2] * p_sd[2];
+              const double g_dot_di = g[0] * di[0] + g[1] * di[1] + g[2] * di[2];
+              const double g_dot_dj = g[0] * dj[0] + g[1] * dj[1] + g[2] * dj[2];
+              const double gQg = g[0] * g[0] * Q_eff[0] + 2.0 * g[0] * g[1] * Q_eff[1] +
+                                 g[1] * g[1] * Q_eff[2] + 2.0 * g[0] * g[2] * Q_eff[3] +
+                                 2.0 * g[1] * g[2] * Q_eff[4] + g[2] * g[2] * Q_eff[5];
+
+              const double dE_dgv =
+                  g_dot_p * cosk - (dd_scale * g_dot_di * g_dot_dj - gQg / 3.0) * sink;
+              g_img[0] += dE_dgv * g[0];
+              g_img[1] += dE_dgv * g[1];
+              g_img[2] += dE_dgv * g[2];
+
+              if (need_ws_weight_grad) {
+                e_img += g_dot_p * sink + (dd_scale * g_dot_di * g_dot_dj - gQg / 3.0) * cosk;
+              }
+            }
+          }
+
+          // Direct-space gradient + rho derivative.
+          for (const auto& t : dtrans_damp) {
+            const double vx = base[0] + t.vector[0];
+            const double vy = base[1] + t.vector[1];
+            const double vz = base[2] + t.vector[2];
+            const double r2 = vx * vx + vy * vy + vz * vz;
+            if (r2 < kEwaldZeroDistanceEps * kEwaldZeroDistanceEps || r2 > damp_dir_cut_sq) {
+              continue;
+            }
+            const double r = std::sqrt(r2);
+            const double g1 = 1.0 / r;
+            const double g2 = g1 * g1;
+            const double g3 = g2 * g1;
+            const double g4 = g2 * g2;
+            const double g5 = g3 * g2;
+            const double g6 = g3 * g3;
+            const double g7 = g5 * g2;
+
+            const double rr = rho * g1;
+            const double rr2 = rr * rr;
+            const double rr3 = rr2 * rr;
+            const double rr4 = rr2 * rr2;
+            const double denom3 = 1.0 + 6.0 * rr3;
+            const double denom5 = 1.0 + 6.0 * rr4;
+            const double dm3 = -6.0 * rr3 / denom3;
+            const double dm5 = -6.0 * rr4 / denom5;
+            const double d_dm3_drho = -18.0 * rr2 * g1 / (denom3 * denom3);
+            const double d_dm5_drho = -24.0 * rr3 * g1 / (denom5 * denom5);
+
+            const double v_dot_p = vx * p_sd[0] + vy * p_sd[1] + vz * p_sd[2];
+            const double v_dot_di = vx * di[0] + vy * di[1] + vz * di[2];
+            const double v_dot_dj = vx * dj[0] + vy * dj[1] + vz * dj[2];
+            const double Qv_x = Q_eff[0] * vx + Q_eff[1] * vy + Q_eff[3] * vz;
+            const double Qv_y = Q_eff[1] * vx + Q_eff[2] * vy + Q_eff[4] * vz;
+            const double Qv_z = Q_eff[3] * vx + Q_eff[4] * vy + Q_eff[5] * vz;
+            const double vQv = vx * Qv_x + vy * Qv_y + vz * Qv_z;
+
+            // Derivative w.r.t. rho (contributes for BOTH distinct and same-atom pairs).
+            const double dd_v_term = -3.0 * dd_scale * v_dot_di * v_dot_dj;
+            dE_drho += w * ((same_atom ? 0.0 : d_dm3_drho * g3 * v_dot_p) +
+                            d_dm5_drho * (g3 * (dd_dot - tr_Q_eff / 3.0) + g5 * (dd_v_term + vQv)));
+
+            if (!same_atom) {
+              double ew3 = 0.0;
+              double ew5 = 0.0;
+              double ew7 = 0.0;
+              if (r2 <= ewald_dir_cut_sq) {
+                const double arg = alpha * r;
+                const double arg2 = arg * arg;
+                const double erfc_val = std::erfc(arg);
+                const double exp_term = two_alpha_over_sqrtpi * r * std::exp(-arg2);
+                ew3 = (erfc_val + exp_term) * g3;
+                ew5 = (erfc_val + exp_term * (1.0 + (2.0 / 3.0) * arg2)) * g5;
+                ew7 = (erfc_val +
+                       exp_term * (1.0 + (2.0 / 3.0) * arg2 + (4.0 / 15.0) * arg2 * arg2)) *
+                      g7;
+              }
+              const double k3_tot = dm3 * g3 + ew3;
+              const double k3_dd = dm5 * g3 + ew3;
+              const double k5_tot = dm5 * g5 + ew5;
+
+              // Scalar derivatives divided by r: (dk/dr) / r.
+              const double d_dm3_dr = 18.0 * rr3 * g1 / (denom3 * denom3);
+              const double d_dm5_dr = 24.0 * rr4 * g1 / (denom5 * denom5);
+              const double dk3_tot_over_r = d_dm3_dr * g4 - 3.0 * dm3 * g5 - 3.0 * ew5;
+              const double dk3_dd_over_r = d_dm5_dr * g4 - 3.0 * dm5 * g5 - 3.0 * ew5;
+              const double dk5_tot_over_r = d_dm5_dr * g6 - 5.0 * dm5 * g7 - 5.0 * ew7;
+
+              const double rad_coeff = dk3_tot_over_r * v_dot_p +
+                                       dk3_dd_over_r * (dd_dot - tr_Q_eff / 3.0) +
+                                       dk5_tot_over_r * (dd_v_term + vQv);
+
+              g_img[0] += rad_coeff * vx + k3_tot * p_sd[0] -
+                          3.0 * dd_scale * k5_tot * (v_dot_dj * di[0] + v_dot_di * dj[0]) +
+                          2.0 * k5_tot * Qv_x;
+              g_img[1] += rad_coeff * vy + k3_tot * p_sd[1] -
+                          3.0 * dd_scale * k5_tot * (v_dot_dj * di[1] + v_dot_di * dj[1]) +
+                          2.0 * k5_tot * Qv_y;
+              g_img[2] += rad_coeff * vz + k3_tot * p_sd[2] -
+                          3.0 * dd_scale * k5_tot * (v_dot_dj * di[2] + v_dot_di * dj[2]) +
+                          2.0 * k5_tot * Qv_z;
+
+              if (need_ws_weight_grad) {
+                e_img += k3_tot * v_dot_p + k3_dd * (dd_dot - tr_Q_eff / 3.0) +
+                         k5_tot * (dd_v_term + vQv);
+              }
+            }
+          }
+
+          if (!same_atom) {
+            for (int c = 0; c < 3; ++c) {
+              pair_grad[c] += w * g_img[c];
+              if (need_ws_weight_grad) {
+                pair_grad[c] += e_img * ws_images[img_idx].weight_gradient[c];
+              }
+            }
+          }
+        }
+
+        dE_dcn[i] += 0.5 * dE_drho * dmrad_dcn[i];
+        dE_dcn[j] += 0.5 * dE_drho * dmrad_dcn[j];
+
+        if (!same_atom) {
+          for (int c = 0; c < 3; ++c) {
+            grad[3u * i + c] += pair_grad[c];
+            grad[3u * j + c] -= pair_grad[c];
+          }
+        }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. Chain-rule GFN2 dE/dCN (from H0 + AES2) through periodic CN.
+  // -------------------------------------------------------------------------
+  {
+    std::array<std::int32_t, 3> cn_bounds{};
+    if (!cell.direct_search_bounds(kCnCutoffBohr, 0.5, cn_bounds, error)) {
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+    constexpr double cn_cut_sq = kCnCutoffBohr * kCnCutoffBohr;
+    for (std::size_t i = 0; i < nat; ++i) {
+      const std::array<double, 3> ri{positions[3u * i], positions[3u * i + 1u],
+                                     positions[3u * i + 2u]};
+      for (std::size_t j = 0; j < i; ++j) {
+        const std::array<double, 3> rj{positions[3u * j], positions[3u * j + 1u],
+                                       positions[3u * j + 2u]};
+        const double cn_weight = dE_dcn[i] + dE_dcn[j];
+        if (cn_weight == 0.0) continue;
+        const double rad_sum = coordination.covalent_radius[i] + coordination.covalent_radius[j];
+        const std::array<double, 3> base_vec =
+            cell.fractional_to_cartesian(cell.minimum_image_fractional_difference(ri, rj));
+
+        for (std::int32_t nx = -cn_bounds[0]; nx <= cn_bounds[0]; ++nx) {
+          for (std::int32_t ny = -cn_bounds[1]; ny <= cn_bounds[1]; ++ny) {
+            for (std::int32_t nz = -cn_bounds[2]; nz <= cn_bounds[2]; ++nz) {
+              const std::array<double, 3> tvec = cell.fractional_to_cartesian(
+                  {static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz)});
+              const double dx = base_vec[0] + tvec[0];
+              const double dy = base_vec[1] + tvec[1];
+              const double dz = base_vec[2] + tvec[2];
+              const double r2 = dx * dx + dy * dy + dz * dz;
+              if (r2 > cn_cut_sq || r2 < kMinimumDistanceSquared) continue;
+              const double r = std::sqrt(r2);
+              generated::Gfn2CoordinationPairResult pair{};
+              if (!generated::evaluate_gfn2_coordination_pair(r, rad_sum, pair)) {
+                error = "periodic GFN2 CN gradient evaluation failed";
+                return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+              }
+              const double scale = cn_weight * pair.distance_derivative / r;
+              grad[3u * i] += scale * dx;
+              grad[3u * i + 1u] += scale * dy;
+              grad[3u * i + 2u] += scale * dz;
+              grad[3u * j] -= scale * dx;
+              grad[3u * j + 1u] -= scale * dy;
+              grad[3u * j + 2u] -= scale * dz;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. Periodic D4 two-body & non-SCC ATM gradient + D4 CN chain rule.
+  // -------------------------------------------------------------------------
+  {
+    const auto d4_params = d4_shared::gfn2_d4_parameters();
+    const auto d4_tables = d4_shared::gfn2_d4_host_tables();
+    std::vector<double> dE_dd4cn(nat, 0.0);
+
+    // 6a. Two-body weights at converged qat -> C6(i,j) and dE/d(d4_cn).
+    d4_shared::prepare_d4_cached_weights(
+        static_cast<int>(nat), key.atomic_numbers.data(), d4_cn.data(), wavefunction.qat, d4_params,
+        d4_tables, d4_weights.data(), d4_weight_cn_derivs.data(), d4_weight_q_derivs.data());
+
+    std::vector<double> c6_scc(nat * nat, 0.0);
+    for (std::size_t i = 0; i < nat; ++i) {
+      for (std::size_t j = 0; j <= i; ++j) {
+        const auto coeff = d4_shared::d4_cached_pair_coefficient(
+            static_cast<int>(i), static_cast<int>(j), key.atomic_numbers.data(), d4_tables,
+            d4_weights.data(), d4_weight_cn_derivs.data(), d4_weight_q_derivs.data());
+        c6_scc[i * nat + j] = coeff.c6;
+        c6_scc[j * nat + i] = coeff.c6;
+        const double damp = d4_pair_damping[i * nat + j];
+        if (i == j) {
+          // E = -0.5 * C6(i,i) * D_ii -> dE/dCN_i = -0.5*(dC6/d1 + dC6/d2)*D_ii =
+          // -coeff.first_cn*D_ii.
+          dE_dd4cn[i] -= coeff.first_cn * damp;
+        } else {
+          dE_dd4cn[i] -= coeff.first_cn * damp;
+          dE_dd4cn[j] -= coeff.second_cn * damp;
+        }
+      }
+    }
+
+    // Two-body geometric gradient for distinct pairs (i > j).
+    std::array<std::int32_t, 3> d4_bounds{};
+    if (!cell.direct_search_bounds(kD4TwoBodyCutoffBohr, 0.5, d4_bounds, error)) {
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+    constexpr double two_body_cut_sq = kD4TwoBodyCutoffBohr * kD4TwoBodyCutoffBohr;
+    for (std::size_t i = 0; i < nat; ++i) {
+      const std::array<double, 3> ri{positions[3u * i], positions[3u * i + 1u],
+                                     positions[3u * i + 2u]};
+      const auto& elem_i = d4_tables.elements[key.atomic_numbers[i] - 1];
+      for (std::size_t j = 0; j < i; ++j) {
+        const std::array<double, 3> rj{positions[3u * j], positions[3u * j + 1u],
+                                       positions[3u * j + 2u]};
+        const auto& elem_j = d4_tables.elements[key.atomic_numbers[j] - 1];
+        const double rrij = d4_math::pair_rr(elem_i, elem_j);
+        const double damp_r0 = d4_math::damping_radius(elem_i, elem_j, d4_params.a1, d4_params.a2);
+        const double c6_ij = c6_scc[i * nat + j];
+        const std::array<double, 3> base_vec =
+            cell.fractional_to_cartesian(cell.minimum_image_fractional_difference(ri, rj));
+
+        for (std::int32_t nx = -d4_bounds[0]; nx <= d4_bounds[0]; ++nx) {
+          for (std::int32_t ny = -d4_bounds[1]; ny <= d4_bounds[1]; ++ny) {
+            for (std::int32_t nz = -d4_bounds[2]; nz <= d4_bounds[2]; ++nz) {
+              const std::array<double, 3> tvec = cell.fractional_to_cartesian(
+                  {static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz)});
+              const double dx = base_vec[0] + tvec[0];
+              const double dy = base_vec[1] + tvec[1];
+              const double dz = base_vec[2] + tvec[2];
+              const double r2 = dx * dx + dy * dy + dz * dz;
+              if (r2 > two_body_cut_sq || r2 < kMinimumDistanceSquared) continue;
+              const double r = std::sqrt(r2);
+              const double w_cut =
+                  smooth_outer_cutoff(r, kD4TwoBodyCutoffBohr, kD4CutoffSwitchWidthBohr);
+              if (w_cut <= 0.0) continue;
+              const double dw_dr =
+                  smooth_outer_cutoff_derivative(r, kD4TwoBodyCutoffBohr, kD4CutoffSwitchWidthBohr);
+              const auto damp =
+                  d4_math::pair_damping(r2, rrij, damp_r0, d4_params.s6, d4_params.s8);
+              const double scale = -c6_ij * (w_cut * damp.derivative + (dw_dr / r) * damp.value);
+              grad[3u * i] += scale * dx;
+              grad[3u * i + 1u] += scale * dy;
+              grad[3u * i + 2u] += scale * dz;
+              grad[3u * j] -= scale * dx;
+              grad[3u * j + 1u] -= scale * dy;
+              grad[3u * j + 2u] -= scale * dz;
+            }
+          }
+        }
+      }
+    }
+
+    // 6b. Non-SCC q = 0 periodic ATM geometric and CN gradient.
+    if (d4_params.s9 > 0.0) {
+      d4_shared::prepare_d4_cached_weights(static_cast<int>(nat), key.atomic_numbers.data(),
+                                           d4_cn.data(), /*charges=*/nullptr, d4_params, d4_tables,
+                                           d4_weights.data(), d4_weight_cn_derivs.data(),
+                                           d4_weight_q_derivs.data());
+      std::vector<d4_shared::D4CachedPairCoefficient> c6_zero_mat(nat * nat);
+      std::vector<double> r0_mat(nat * nat, 0.0);
+      for (std::size_t i = 0; i < nat; ++i) {
+        const auto& elem_i = d4_tables.elements[key.atomic_numbers[i] - 1];
+        for (std::size_t j = 0; j < nat; ++j) {
+          const auto& elem_j = d4_tables.elements[key.atomic_numbers[j] - 1];
+          c6_zero_mat[i * nat + j] = d4_shared::d4_cached_pair_coefficient(
+              static_cast<int>(i), static_cast<int>(j), key.atomic_numbers.data(), d4_tables,
+              d4_weights.data(), d4_weight_cn_derivs.data(), d4_weight_q_derivs.data());
+          r0_mat[i * nat + j] = d4_math::damping_radius(elem_i, elem_j, d4_params.a1, d4_params.a2);
+        }
+      }
+
+      std::array<std::int32_t, 3> atm_bounds{};
+      if (!cell.direct_search_bounds(kD4AtmCutoffBohr, 0.5, atm_bounds, error)) {
+        return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+      }
+      constexpr double atm_cut_sq = kD4AtmCutoffBohr * kD4AtmCutoffBohr;
+
+      struct AtmNeighbor {
+        std::size_t atom;
+        double dx;
+        double dy;
+        double dz;
+        double r2;
+        double r;
+        double w_cut;
+        double dw_over_r;
+      };
+      std::vector<AtmNeighbor> neighbors;
+
+      for (std::size_t i = 0; i < nat; ++i) {
+        neighbors.clear();
+        const std::array<double, 3> ri{positions[3u * i], positions[3u * i + 1u],
+                                       positions[3u * i + 2u]};
+        for (std::size_t j = 0; j < nat; ++j) {
+          const std::array<double, 3> rj{positions[3u * j], positions[3u * j + 1u],
+                                         positions[3u * j + 2u]};
+          const bool same_atom = (i == j);
+          const std::array<double, 3> base_vec =
+              same_atom
+                  ? std::array<double, 3>{0.0, 0.0, 0.0}
+                  : cell.fractional_to_cartesian(cell.minimum_image_fractional_difference(rj, ri));
+          for (std::int32_t nx = -atm_bounds[0]; nx <= atm_bounds[0]; ++nx) {
+            for (std::int32_t ny = -atm_bounds[1]; ny <= atm_bounds[1]; ++ny) {
+              for (std::int32_t nz = -atm_bounds[2]; nz <= atm_bounds[2]; ++nz) {
+                if (same_atom && nx == 0 && ny == 0 && nz == 0) continue;
+                const std::array<double, 3> tvec = cell.fractional_to_cartesian(
+                    {static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz)});
+                const double dx = base_vec[0] + tvec[0];
+                const double dy = base_vec[1] + tvec[1];
+                const double dz = base_vec[2] + tvec[2];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                if (r2 <= atm_cut_sq && r2 >= kMinimumDistanceSquared) {
+                  const double r = std::sqrt(r2);
+                  const double w =
+                      smooth_outer_cutoff(r, kD4AtmCutoffBohr, kD4CutoffSwitchWidthBohr);
+                  if (w > 0.0) {
+                    const double dw = smooth_outer_cutoff_derivative(r, kD4AtmCutoffBohr,
+                                                                     kD4CutoffSwitchWidthBohr);
+                    neighbors.push_back({j, dx, dy, dz, r2, r, w, dw / r});
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        constexpr double kThird = 1.0 / 3.0;
+        for (std::size_t p = 0; p < neighbors.size(); ++p) {
+          const auto& np = neighbors[p];
+          const auto& cip = c6_zero_mat[i * nat + np.atom];
+          const double r0_ip = r0_mat[i * nat + np.atom];
+          for (std::size_t q = p + 1u; q < neighbors.size(); ++q) {
+            const auto& nq = neighbors[q];
+            const double djk_x = nq.dx - np.dx;
+            const double djk_y = nq.dy - np.dy;
+            const double djk_z = nq.dz - np.dz;
+            const double rjk2 = djk_x * djk_x + djk_y * djk_y + djk_z * djk_z;
+            if (rjk2 < kMinimumDistanceSquared || rjk2 > atm_cut_sq) continue;
+            const double rjk = std::sqrt(rjk2);
+            const double w_jk =
+                smooth_outer_cutoff(rjk, kD4AtmCutoffBohr, kD4CutoffSwitchWidthBohr);
+            if (w_jk <= 0.0) continue;
+            const double dw_jk_over_r =
+                smooth_outer_cutoff_derivative(rjk, kD4AtmCutoffBohr, kD4CutoffSwitchWidthBohr) /
+                rjk;
+
+            const auto& ciq = c6_zero_mat[i * nat + nq.atom];
+            const auto& cpq = c6_zero_mat[np.atom * nat + nq.atom];
+            const auto atm = d4_math::atm_response<false, true>(
+                np.r2, nq.r2, rjk2, r0_ip, r0_mat[i * nat + nq.atom],
+                r0_mat[np.atom * nat + nq.atom], cip.c6, ciq.c6, cpq.c6, d4_params.s9);
+
+            const double w_tri = np.w_cut * nq.w_cut * w_jk;
+            // v_ip = R_i - (R_p + T_p) = -np.d, v_iq = -nq.d, v_pq = -djk.
+            const double s_ip =
+                kThird * (w_tri * atm.radial[0] + (np.dw_over_r * nq.w_cut * w_jk) * atm.energy);
+            const double s_iq =
+                kThird * (w_tri * atm.radial[1] + (np.w_cut * nq.dw_over_r * w_jk) * atm.energy);
+            const double s_pq = kThird * (w_tri * atm.radial[2] +
+                                          (np.w_cut * nq.w_cut * dw_jk_over_r) * atm.energy);
+
+            grad[3u * i] += s_ip * (-np.dx) + s_iq * (-nq.dx);
+            grad[3u * i + 1u] += s_ip * (-np.dy) + s_iq * (-nq.dy);
+            grad[3u * i + 2u] += s_ip * (-np.dz) + s_iq * (-nq.dz);
+
+            grad[3u * np.atom] += s_ip * np.dx + s_pq * (-djk_x);
+            grad[3u * np.atom + 1u] += s_ip * np.dy + s_pq * (-djk_y);
+            grad[3u * np.atom + 2u] += s_ip * np.dz + s_pq * (-djk_z);
+
+            grad[3u * nq.atom] += s_iq * nq.dx + s_pq * djk_x;
+            grad[3u * nq.atom + 1u] += s_iq * nq.dy + s_pq * djk_y;
+            grad[3u * nq.atom + 2u] += s_iq * nq.dz + s_pq * djk_z;
+
+            const double c_scale = kThird * w_tri;
+            dE_dd4cn[i] +=
+                c_scale * (atm.coefficient[0] * cip.first_cn + atm.coefficient[1] * ciq.first_cn);
+            dE_dd4cn[np.atom] +=
+                c_scale * (atm.coefficient[0] * cip.second_cn + atm.coefficient[2] * cpq.first_cn);
+            dE_dd4cn[nq.atom] +=
+                c_scale * (atm.coefficient[1] * ciq.second_cn + atm.coefficient[2] * cpq.second_cn);
+          }
+        }
+      }
+    }
+
+    // 6c. Chain-rule dE/d(d4_cn) through periodic D4 erf CN (30 Bohr, distinct pairs).
+    std::array<std::int32_t, 3> d4_cn_bounds{};
+    if (!cell.direct_search_bounds(kD4CnCutoffBohr, 0.5, d4_cn_bounds, error)) {
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+    constexpr double d4_cn_cut_sq = kD4CnCutoffBohr * kD4CnCutoffBohr;
+    for (std::size_t i = 0; i < nat; ++i) {
+      const std::array<double, 3> ri{positions[3u * i], positions[3u * i + 1u],
+                                     positions[3u * i + 2u]};
+      const auto& elem_i = d4_tables.elements[key.atomic_numbers[i] - 1];
+      for (std::size_t j = 0; j < i; ++j) {
+        const double cn_weight = dE_dd4cn[i] + dE_dd4cn[j];
+        if (cn_weight == 0.0) continue;
+        const std::array<double, 3> rj{positions[3u * j], positions[3u * j + 1u],
+                                       positions[3u * j + 2u]};
+        const auto& elem_j = d4_tables.elements[key.atomic_numbers[j] - 1];
+        const auto cn_param = d4_math::coordination_parameters(elem_i, elem_j);
+        const std::array<double, 3> base_vec =
+            cell.fractional_to_cartesian(cell.minimum_image_fractional_difference(ri, rj));
+
+        for (std::int32_t nx = -d4_cn_bounds[0]; nx <= d4_cn_bounds[0]; ++nx) {
+          for (std::int32_t ny = -d4_cn_bounds[1]; ny <= d4_cn_bounds[1]; ++ny) {
+            for (std::int32_t nz = -d4_cn_bounds[2]; nz <= d4_cn_bounds[2]; ++nz) {
+              const std::array<double, 3> tvec = cell.fractional_to_cartesian(
+                  {static_cast<double>(nx), static_cast<double>(ny), static_cast<double>(nz)});
+              const double dx = base_vec[0] + tvec[0];
+              const double dy = base_vec[1] + tvec[1];
+              const double dz = base_vec[2] + tvec[2];
+              const double r2 = dx * dx + dy * dy + dz * dz;
+              if (r2 > d4_cn_cut_sq || r2 < kMinimumDistanceSquared) continue;
+              const double r = std::sqrt(r2);
+              const auto cn_pair = d4_math::coordination_pair(cn_param, r);
+              const double scale = cn_weight * cn_pair.derivative / r;
+              grad[3u * i] += scale * dx;
+              grad[3u * i + 1u] += scale * dy;
+              grad[3u * i + 2u] += scale * dz;
+              grad[3u * j] -= scale * dx;
+              grad[3u * j + 1u] -= scale * dy;
+              grad[3u * j + 2u] -= scale * dz;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (!all_finite(grad)) {
+    error = "periodic GFN2 analytic gradient contains NaN or infinity";
+    return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+  }
+
+  forces.resize(3u * nat);
+  for (std::size_t k = 0; k < 3u * nat; ++k) {
+    forces[k] = -grad[k];
+  }
+  return GENERATIVEQC_XTB_STATUS_SUCCESS;
+}
+
 generativeqc_xtb_status_t PeriodicSystemExecution::infer(
     const CpuLinearAlgebraBackend& backend, const Gfn2PeriodicSystemRequest& sys_req,
     const Gfn2PeriodicBatchRequest& batch_req, bool workspace_reused, bool had_prior_topology,
@@ -1938,6 +2948,14 @@ generativeqc_xtb_status_t PeriodicSystemExecution::infer(
     return status;
   }
 
+  if (batch_req.compute_forces) {
+    status = evaluate_periodic_forces(output.forces, error);
+    if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+      output.status = status;
+      output.forces.clear();
+      return status;
+    }
+  }
   if (sys_req.update_warm_state) {
     save_warm_checkpoint(sys_req.lattice);
   }
@@ -1953,7 +2971,8 @@ generativeqc_xtb_status_t PeriodicSystemExecution::infer(
 
 struct Gfn2PeriodicCpuExecutionCache::Impl {
   explicit Impl(generativeqc::runtime::CpuIsa cpu_isa)
-      : mulliken_kernels(mulliken_kernels_for_cpu_isa(cpu_isa)) {}
+      : mulliken_kernels(mulliken_kernels_for_cpu_isa(cpu_isa)),
+        integral_kernels(common::integral_kernels_for_cpu_isa(cpu_isa)) {}
 
   ~Impl() { backend.release_thread_resources(); }
 
@@ -1964,6 +2983,7 @@ struct Gfn2PeriodicCpuExecutionCache::Impl {
   std::vector<std::unique_ptr<PeriodicSystemExecution>> systems;
   std::vector<std::uint8_t> workspace_reused;
   const MullikenKernelTable mulliken_kernels;
+  const common::IntegralKernelTable integral_kernels;
 
   generativeqc_xtb_status_t ensure_backend(std::string& error) {
     if (backend_initialized) {
@@ -1987,7 +3007,8 @@ struct Gfn2PeriodicCpuExecutionCache::Impl {
     std::vector<std::unique_ptr<PeriodicSystemExecution>> candidate;
     candidate.reserve(requested.size());
     for (const auto& key : requested) {
-      auto system = std::make_unique<PeriodicSystemExecution>(key, mulliken_kernels);
+      auto system =
+          std::make_unique<PeriodicSystemExecution>(key, mulliken_kernels, integral_kernels);
       const auto status = system->build(error);
       if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
         return status;
