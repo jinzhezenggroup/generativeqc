@@ -31,21 +31,37 @@ constexpr double kBeckeWeightFloor = 1.0e-15;
 constexpr std::size_t kXcTilePoints = 256u;
 constexpr std::size_t kMaxPrecomputedAoGridBytes = 128ull * 1024ull * 1024ull;
 
-/** Precomputed public AO shell metadata for periodic Bloch-sum grid evaluation. */
-struct PeriodicGridShell {
-  std::size_t ao_begin{};
-  std::size_t ao_count{};
-  unsigned l{};
-  double min_exponent{};
-  double cutoff_radius_sq{};
-  std::array<double, 3> center{};
-  std::vector<core::Primitive> primitives;
-  std::vector<molecule::CartesianComponent> cart_components;
-  std::vector<double> cart_to_ao;
-};
+using detail::PeriodicGridShell;
+using detail::PeriodicUnitCellGrid;
 
-std::vector<PeriodicGridShell> prepare_grid_shells(const core::System& system, double screening,
-                                                   std::size_t& total_ao) {
+inline std::array<double, 3> min_image_displacement(const core::PeriodicCell& cell,
+                                                    const std::array<double, 3>& first,
+                                                    const std::array<double, 3>& second) noexcept {
+  return cell.fractional_to_cartesian(cell.minimum_image_fractional_difference(first, second));
+}
+
+inline std::array<double, 3> wrap_into_cell(const core::PeriodicCell& cell,
+                                            const std::array<double, 3>& pos) noexcept {
+  const auto f = cell.cartesian_to_fractional(pos);
+  return cell.fractional_to_cartesian(
+      {f[0] - std::floor(f[0]), f[1] - std::floor(f[1]), f[2] - std::floor(f[2])});
+}
+
+inline double becke_step(double mu, unsigned iterations) noexcept {
+  double x = std::clamp(mu, -1.0, 1.0);
+  for (unsigned it = 0; it < iterations; ++it) {
+    x = 0.5 * x * (3.0 - x * x);
+  }
+  return 0.5 * (1.0 - x);
+}
+
+}  // namespace
+
+namespace detail {
+
+std::vector<PeriodicGridShell> prepare_periodic_grid_shells(const core::System& system,
+                                                            double screening,
+                                                            std::size_t& total_ao) {
   std::vector<PeriodicGridShell> out;
   out.reserve(system.shells.size());
   total_ao = 0;
@@ -82,36 +98,6 @@ std::vector<PeriodicGridShell> prepare_grid_shells(const core::System& system, d
   }
   return out;
 }
-
-inline std::array<double, 3> min_image_displacement(const core::PeriodicCell& cell,
-                                                    const std::array<double, 3>& first,
-                                                    const std::array<double, 3>& second) noexcept {
-  return cell.fractional_to_cartesian(cell.minimum_image_fractional_difference(first, second));
-}
-
-inline std::array<double, 3> wrap_into_cell(const core::PeriodicCell& cell,
-                                            const std::array<double, 3>& pos) noexcept {
-  const auto f = cell.cartesian_to_fractional(pos);
-  return cell.fractional_to_cartesian(
-      {f[0] - std::floor(f[0]), f[1] - std::floor(f[1]), f[2] - std::floor(f[2])});
-}
-
-inline double becke_step(double mu, unsigned iterations) noexcept {
-  double x = std::clamp(mu, -1.0, 1.0);
-  for (unsigned it = 0; it < iterations; ++it) {
-    x = 0.5 * x * (3.0 - x * x);
-  }
-  return 0.5 * (1.0 - x);
-}
-
-struct PeriodicUnitCellGrid {
-  /** Wrapped Cartesian coordinates in unit cell [3 * npoint]. */
-  std::vector<double> points;
-  /** Quadrature weights w_g [npoint]. */
-  std::vector<double> weights;
-
-  [[nodiscard]] std::size_t size() const noexcept { return weights.size(); }
-};
 
 /** Build a periodic Becke unit-cell quadrature grid by partitioning atomic
  * Treutler-Ahlrichs/Lebedev quadrature rules across periodic atom images. */
@@ -365,6 +351,35 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
   }
   return true;
 }
+
+bool build_periodic_canonical_orthogonalizer(const std::vector<double>& overlap, std::size_t nbf,
+                                             double lindep_threshold, std::vector<double>& x_mat,
+                                             std::size_t& nmo, std::string& error) {
+  const auto eig = scf::reference::symmetric_eigen(overlap, nbf);
+  std::vector<std::size_t> kept;
+  kept.reserve(nbf);
+  for (std::size_t k = 0; k < nbf; ++k) {
+    if (eig.values[k] > lindep_threshold) kept.push_back(k);
+  }
+  if (kept.empty()) {
+    error = "periodic overlap matrix has no eigenvalues above canonical orthogonalization cutoff";
+    return false;
+  }
+  nmo = kept.size();
+  x_mat.assign(nbf * nmo, 0.0);
+  for (std::size_t col = 0; col < nmo; ++col) {
+    const std::size_t k = kept[col];
+    const double inv_sqrt = 1.0 / std::sqrt(eig.values[k]);
+    for (std::size_t row = 0; row < nbf; ++row) {
+      x_mat[row * nmo + col] = eig.vectors[row * nbf + k] * inv_sqrt;
+    }
+  }
+  return true;
+}
+
+}  // namespace detail
+
+namespace {
 
 /** Evaluate periodic Bloch-sum AO values and Cartesian gradients on a tile of
  * wrapped points. Outputs are [point x nbf] for val, gx, gy, gz. */
@@ -651,33 +666,6 @@ bool integrate_periodic_pbe_rks(
   return true;
 }
 
-/** Build canonical Lowdin orthogonalizer X [nbf x nmo] keeping overlap
- * eigenvalues > lindep_threshold. */
-bool build_canonical_orthogonalizer(const std::vector<double>& overlap, std::size_t nbf,
-                                    double lindep_threshold, std::vector<double>& x_mat,
-                                    std::size_t& nmo, std::string& error) {
-  const auto eig = scf::reference::symmetric_eigen(overlap, nbf);
-  std::vector<std::size_t> kept;
-  kept.reserve(nbf);
-  for (std::size_t k = 0; k < nbf; ++k) {
-    if (eig.values[k] > lindep_threshold) kept.push_back(k);
-  }
-  if (kept.empty()) {
-    error = "periodic overlap matrix has no eigenvalues above canonical orthogonalization cutoff";
-    return false;
-  }
-  nmo = kept.size();
-  x_mat.assign(nbf * nmo, 0.0);
-  for (std::size_t col = 0; col < nmo; ++col) {
-    const std::size_t k = kept[col];
-    const double inv_sqrt = 1.0 / std::sqrt(eig.values[k]);
-    for (std::size_t row = 0; row < nbf; ++row) {
-      x_mat[row * nmo + col] = eig.vectors[row * nbf + k] * inv_sqrt;
-    }
-  }
-  return true;
-}
-
 /** Solve F C = S C e in canonical orthogonalized subspace X [nbf x nmo]. */
 void solve_canonical_roothaan(const std::vector<double>& fock, const std::vector<double>& x_mat,
                               std::size_t nbf, std::size_t nmo,
@@ -815,8 +803,8 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
   // 2. Canonical orthogonalization of periodic overlap S.
   std::vector<double> x_mat;
   std::size_t nmo = 0;
-  if (!build_canonical_orthogonalizer(one_e.overlap, nbf, options.overlap_lindep_threshold, x_mat,
-                                      nmo, error)) {
+  if (!detail::build_periodic_canonical_orthogonalizer(
+          one_e.overlap, nbf, options.overlap_lindep_threshold, x_mat, nmo, error)) {
     return false;
   }
   if (nocc > nmo) {
@@ -833,14 +821,14 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
 
   // 4. Build periodic Becke unit-cell quadrature grid and shell translation list.
   PeriodicUnitCellGrid grid;
-  if (!build_periodic_becke_grid(cell, normalized_orb, options.grid_spec, options.grid_level, grid,
-                                 error)) {
+  if (!detail::build_periodic_becke_grid(cell, normalized_orb, options.grid_spec,
+                                         options.grid_level, grid, error)) {
     return false;
   }
 
   std::size_t grid_nbf = 0;
   const auto grid_shells =
-      prepare_grid_shells(normalized_orb, options.screening_tolerance, grid_nbf);
+      detail::prepare_periodic_grid_shells(normalized_orb, options.screening_tolerance, grid_nbf);
   double max_shell_r = 0.0;
   for (const auto& s : grid_shells) {
     max_shell_r = std::max(max_shell_r, std::sqrt(s.cutoff_radius_sq));

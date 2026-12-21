@@ -80,9 +80,9 @@
     {
       "path": "src/dft/periodic_rks.hpp",
       "classification": "reusable-runtime",
-      "role": "Native CPU Gamma-point periodic all-electron RKS PBE solver contract.",
+      "role": "Native CPU Gamma-point periodic all-electron RKS PBE solver contract and shared periodic Becke grid/orthogonalizer helpers.",
       "cpu": "source-present",
-      "cuda": "unsupported",
+      "cuda": "source-present",
       "evidence": [
         "src/dft/periodic_rks.hpp"
       ]
@@ -95,6 +95,26 @@
       "cuda": "not-applicable",
       "evidence": [
         "src/dft/periodic_rks.cpp"
+      ]
+    },
+    {
+      "path": "src/dft/periodic_rks_cuda.hpp",
+      "classification": "reusable-runtime",
+      "role": "Native CUDA Gamma-point periodic all-electron RKS PBE solver contract.",
+      "cpu": "not-applicable",
+      "cuda": "source-present",
+      "evidence": [
+        "src/dft/periodic_rks_cuda.hpp"
+      ]
+    },
+    {
+      "path": "src/dft/periodic_rks_cuda.cu",
+      "classification": "reusable-runtime",
+      "role": "Device-resident CUDA Gamma-point periodic all-electron RKS PBE solver using GPU Bloch-sum AO grid evaluation, the shared compiler-owned PBE XC point evaluator, cuBLAS GGA V_xc and RS-GDF Coulomb contractions, and cuSOLVER canonical Roothaan diagonalization.",
+      "cpu": "not-applicable",
+      "cuda": "source-present",
+      "evidence": [
+        "src/dft/periodic_rks_cuda.cu"
       ]
     },
     {

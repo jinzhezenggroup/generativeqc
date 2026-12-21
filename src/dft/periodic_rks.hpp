@@ -6,9 +6,11 @@
 #include <string>
 #include <vector>
 
+#include "core/periodic_cell.hpp"
 #include "core/types.hpp"
 #include "dft/grid.hpp"
 #include "integrals/periodic_gaussian.hpp"
+#include "molecule/basis.hpp"
 
 namespace generativeqc::dft {
 
@@ -65,6 +67,43 @@ struct PeriodicRksResult {
  *    generativeqc::dft::point::evaluate PBE XC evaluator, and
  *  - canonical Lowdin orthogonalization with DIIS acceleration.
  */
+namespace detail {
+
+/** Precomputed public AO shell metadata for periodic Bloch-sum grid evaluation. */
+struct PeriodicGridShell {
+  std::size_t ao_begin{};
+  std::size_t ao_count{};
+  unsigned l{};
+  double min_exponent{};
+  double cutoff_radius_sq{};
+  std::array<double, 3> center{};
+  std::vector<core::Primitive> primitives;
+  std::vector<molecule::CartesianComponent> cart_components;
+  std::vector<double> cart_to_ao;
+};
+
+/** Periodic Becke unit-cell quadrature grid (wrapped Bohr coordinates and weights). */
+struct PeriodicUnitCellGrid {
+  std::vector<double> points;
+  std::vector<double> weights;
+
+  [[nodiscard]] std::size_t size() const noexcept { return weights.size(); }
+};
+
+std::vector<PeriodicGridShell> prepare_periodic_grid_shells(const core::System& system,
+                                                            double screening,
+                                                            std::size_t& total_ao);
+
+bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::System& system,
+                               const GridSpec& spec, unsigned level, PeriodicUnitCellGrid& grid,
+                               std::string& error);
+
+bool build_periodic_canonical_orthogonalizer(const std::vector<double>& overlap, std::size_t nbf,
+                                             double lindep_threshold, std::vector<double>& x_mat,
+                                             std::size_t& nmo, std::string& error);
+
+}  // namespace detail
+
 bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
                               const core::System* auxiliary_basis,
                               const PeriodicRksOptions& options, PeriodicRksResult& result,

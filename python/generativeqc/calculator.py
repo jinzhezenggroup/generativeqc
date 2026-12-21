@@ -1922,7 +1922,13 @@ class Calculator(
             )
         elif (
             self._method == _native.METHOD_PBE_RKS
-            and self._device_name == "cpu"
+            and (
+                self._device_name == "cpu"
+                or (
+                    self._device_name == "cuda"
+                    and self._native_periodic_dft_cuda_available()
+                )
+            )
             and self._precision_mode == _native.PRECISION_FP64
             and self._dispersion_method_ir is None
             and self._automatic_libxc_name is None
@@ -1939,13 +1945,33 @@ class Calculator(
                     supported=True,
                     supported_dimensionalities=frozenset({3}),
                     supported_properties=frozenset({"energy"}),
-                    supported_backends=frozenset({"cpu"}),
+                    supported_backends=frozenset({self._device_name}),
                     supports_gamma_only=True,
                     supports_kpoints=False,
                     supports_metallic_occupations=False,
                     supports_exact_exchange=False,
                 ),
             )
+
+    def _native_periodic_dft_cuda_available(self) -> bool:
+        """Query the loaded native library for CUDA runtime support before advertising periodic CUDA DFT."""
+        if (
+            getattr(self._library, "generativeqc_system_create_periodic_v1", None)
+            is None
+        ):
+            return False
+        context = ctypes.c_void_p()
+        try:
+            ctx_desc = self._context_descriptor()
+            return (
+                self._library.generativeqc_context_create(
+                    ctypes.byref(ctx_desc), ctypes.byref(context)
+                )
+                == _native.STATUS_SUCCESS
+            )
+        finally:
+            if context.value:
+                self._library.generativeqc_context_destroy(context)
 
     def _native_periodic_gfn2_cuda_available(self) -> bool:
         """Query the loaded native library for periodic GFN2-xTB CUDA runtime support."""
