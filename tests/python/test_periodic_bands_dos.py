@@ -199,6 +199,10 @@ def test_diamond_bands_match_pyscf_reference_cpu(method: str) -> None:
     assert state.closed
     with pytest.raises(RuntimeError, match="closed"):
         state.band_structure(_DIAMOND_BAND_KPTS)
+    with pytest.raises(RuntimeError, match="closed"):
+        state.density_of_states()
+    with pytest.raises(RuntimeError, match="closed"):
+        state.density_of_states(kpoints=KPointSampling.gamma_centered((1, 1, 1)))
 
 
 def test_pbe0_bands_match_pyscf_reference_cpu() -> None:

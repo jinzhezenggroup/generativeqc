@@ -1715,6 +1715,8 @@ class PeriodicState:
         mesh; passing a denser ``KPointSampling`` evaluates non-SCF bands on
         that mesh from the fixed converged potential without mutating state.
         """
+        if self._closed:
+            raise RuntimeError("PeriodicState has been closed")
         if (
             not isinstance(broadening, str)
             or broadening not in _ALLOWED_DOS_BROADENINGS
