@@ -72,6 +72,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_context_last_error](#native-c-generativeqc-context-last-error)
 - [generativeqc_system_create](#native-c-generativeqc-system-create)
 - [generativeqc_system_create_periodic_v1](#native-c-generativeqc-system-create-periodic-v1)
+- [generativeqc_system_set_periodic_kpoints_v1](#native-c-generativeqc-system-set-periodic-kpoints-v1)
 - [generativeqc_bundled_basis_catalog_sha256](#native-c-generativeqc-bundled-basis-catalog-sha256)
 - [generativeqc_system_create_bundled](#native-c-generativeqc-system-create-bundled)
 - [generativeqc_system_create_basis_template_v1](#native-c-generativeqc-system-create-basis-template-v1)
@@ -1939,6 +1940,38 @@ without periodic capability.
 **Execution.** Synchronous; serialize calls involving the same context.
 
 **Units.** Atom coordinates and direct lattice vectors are Bohr; basis data follow system_create.
+
+(native-c-generativeqc-system-set-periodic-kpoints-v1)=
+## generativeqc_system_set_periodic_kpoints_v1
+
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_system_set_periodic_kpoints_v1 ( generativeqc_context * context , generativeqc_system * system , const double * kpoints_fractional , const double * weights , uint32_t kpoint_count ) ;
+```
+
+Attach an explicit Brillouin-zone k-point sampling set to a periodic system handle.
+
+**Behavior.** Validate and store fractional reciprocal-space k-points and positive weights
+(summing to 1.0 within 1e-10) on an existing 3-D periodic system handle.
+
+**Inputs.** context, system (created by generativeqc_system_create_periodic_v1),
+kpoints_fractional (3 * kpoint_count finite doubles in fractional reciprocal coordinates),
+weights (kpoint_count finite positive doubles summing to 1.0), and kpoint_count >= 1.
+
+**Outputs.** Replaces the k-point sampling set stored on system on success; leaves system
+unchanged on any failure.
+
+**Lifetime.** Copies kpoints_fractional and weights; caller arrays need not survive the call.
+
+**Errors.** INVALID_ARGUMENT for NULL pointers, non-periodic system handles, zero kpoint_count,
+non-finite entries, non-positive weights, or weights not summing to 1.0 within 1e-10.
+Does not itself admit general k-point execution for methods without k-point capability.
+
+**Execution.** Synchronous; serialize calls involving the same context.
+
+**Units.** kpoints_fractional are dimensionless fractional reciprocal coordinates (k = s * B);
+weights are dimensionless and sum to 1.0.
 
 (native-c-generativeqc-bundled-basis-catalog-sha256)=
 ## generativeqc_bundled_basis_catalog_sha256

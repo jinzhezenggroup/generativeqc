@@ -2,6 +2,7 @@
 #define GENERATIVEQC_INTEGRALS_PERIODIC_GAUSSIAN_HPP
 
 #include <array>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -174,6 +175,88 @@ bool evaluate_periodic_rs_gdf_gamma_gradient(const core::PeriodicCell& cell,
                                              const std::vector<double>& density,
                                              const PeriodicGaussianOptions& options,
                                              std::vector<double>& grad_out, std::string& error);
+
+/** Complex Hermitian Bloch one-electron operators S(k), T(k), V_nuc(k) at
+ * arbitrary Brillouin-zone k-points {k_m, w_m}. */
+struct PeriodicOneElectronKPoints {
+  std::size_t nbf{};
+  std::vector<core::PeriodicKPoint> kpoints;
+  std::vector<std::vector<std::complex<double>>> overlap_k;
+  std::vector<std::vector<std::complex<double>>> kinetic_k;
+  std::vector<std::vector<std::complex<double>>> nuclear_k;
+  double ion_ewald_energy{};
+  double ewald_eta{};
+};
+
+/** Build complex Hermitian Bloch one-electron operators S(k), T(k), V_nuc(k)
+ * and neutral-cell ion-ion Ewald energy at arbitrary Brillouin-zone k-points. */
+bool build_periodic_one_electron_kpoints(const core::PeriodicCell& cell,
+                                         const core::System& orbital_system,
+                                         const std::vector<core::PeriodicKPoint>& kpoints,
+                                         const PeriodicGaussianOptions& options,
+                                         PeriodicOneElectronKPoints& out, std::string& error);
+
+/** Bounded k-point Range-Separated Periodic Gaussian Density Fitting (RS-GDF)
+ * Coulomb builder. Because the total crystal electron density is cell-periodic
+ * (q = 0), the auxiliary 2-center metric M(q=0) and its inverse square root
+ * M^{-1/2} are purely real and shared across all k-points, while the half-
+ * transformed 3-center factors L(k_m) are stored as Hermitian-packed real and
+ * imaginary blocks [nbf_pair x metric_rank] per k-point. */
+struct PeriodicRsGdfKPoints {
+  std::size_t nbf{};
+  std::size_t naux{};
+  std::size_t nbf_pair{};
+  double omega{};
+  std::size_t retained_bytes{};
+  std::size_t metric_rank{};
+  std::vector<core::PeriodicKPoint> kpoints;
+
+  std::vector<std::vector<double>> three_center_fit_re;
+  std::vector<std::vector<double>> three_center_fit_im;
+  std::vector<double> metric_inv_sqrt;
+  std::vector<double> metric;
+  std::vector<double> metric_inverse;
+
+  /** Build complex Hermitian Coulomb matrices J(k_m) from complex Hermitian
+   * densities D(k_m) weighted by kpoints[m].weight. */
+  bool build_coulomb_j(const std::vector<std::vector<std::complex<double>>>& densities_k,
+                       std::vector<std::vector<std::complex<double>>>& j_matrices_k,
+                       std::string& error) const;
+
+  /** Compute the real q = 0 fitted auxiliary coefficients c [naux] from complex
+   * Hermitian densities D(k_m) weighted by kpoints[m].weight. */
+  bool build_fitted_coefficients(const std::vector<std::vector<std::complex<double>>>& densities_k,
+                                 std::vector<double>& coeffs_out, std::string& error) const;
+};
+
+/** Construct the bounded k-point RS-GDF Coulomb engine with explicit byte accounting. */
+bool build_periodic_rs_gdf_kpoints(const core::PeriodicCell& cell,
+                                   const core::System& orbital_system,
+                                   const core::System& auxiliary_system,
+                                   const std::vector<core::PeriodicKPoint>& kpoints,
+                                   const std::vector<std::vector<std::complex<double>>>& overlap_k,
+                                   const PeriodicGaussianOptions& options,
+                                   PeriodicRsGdfKPoints& out, std::string& error);
+
+/** Evaluate exact analytic nuclear gradient [3 * nat] and/or homogeneous strain
+ * derivative [9, row-major] of periodic k-point one-electron and Pulay terms:
+ *   sum_k w_k ( -Tr[W(k) dS(k)] + Tr[D(k) dT(k)] + Tr[D(k) dV_nuc(k)] ). */
+bool evaluate_periodic_one_electron_kpoints_derivatives(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const std::vector<core::PeriodicKPoint>& kpoints,
+    const std::vector<std::vector<std::complex<double>>>& densities_k,
+    const std::vector<std::vector<std::complex<double>>>& energy_weighted_densities_k,
+    const PeriodicGaussianOptions& options, std::vector<double>* grad_out,
+    std::array<double, 9>* strain_grad_out, std::string& error);
+
+/** Evaluate exact analytic nuclear gradient [3 * nat] and/or homogeneous strain
+ * derivative [9, row-major] of periodic k-point RS-GDF Hartree energy. */
+bool evaluate_periodic_rs_gdf_kpoints_derivatives(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const PeriodicRsGdfKPoints& df,
+    const std::vector<std::vector<std::complex<double>>>& densities_k,
+    const PeriodicGaussianOptions& options, std::vector<double>* grad_out,
+    std::array<double, 9>* strain_grad_out, std::string& error);
 
 }  // namespace generativeqc::integrals
 

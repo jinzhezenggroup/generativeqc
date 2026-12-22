@@ -2,6 +2,7 @@
 #define GENERATIVEQC_CORE_TYPES_HPP
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -47,11 +48,27 @@ struct Shell {
   std::vector<Primitive> primitives;
 };
 
+/** One Brillouin-zone k-point in fractional reciprocal-lattice coordinates
+ * (k_cart = fractional * B) with positive integration weight (sum = 1). */
+struct PeriodicKPoint {
+  std::array<double, 3> fractional{0.0, 0.0, 0.0};
+  double weight{1.0};
+};
+
 struct PeriodicBoundary {
   bool enabled{false};
   std::array<bool, 3> pbc{false, false, false};
   /** Row-major 3x3 direct lattice vectors (a, b, c) in Bohr. */
   std::array<double, 9> lattice{};
+  /** Optional explicit Brillouin-zone k-point set; empty denotes Gamma-only. */
+  std::vector<PeriodicKPoint> kpoints;
+
+  [[nodiscard]] bool is_gamma_only() const noexcept {
+    if (kpoints.empty()) return true;
+    if (kpoints.size() != 1u) return false;
+    const auto& f = kpoints[0].fractional;
+    return std::abs(f[0]) <= 1.0e-14 && std::abs(f[1]) <= 1.0e-14 && std::abs(f[2]) <= 1.0e-14;
+  }
 };
 
 struct System {

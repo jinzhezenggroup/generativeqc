@@ -1977,6 +1977,15 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             void_pp,
         ]
         library.generativeqc_system_create_periodic_v1.restype = ctypes.c_int
+    if hasattr(library, "generativeqc_system_set_periodic_kpoints_v1"):
+        library.generativeqc_system_set_periodic_kpoints_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_uint32,
+        ]
+        library.generativeqc_system_set_periodic_kpoints_v1.restype = ctypes.c_int
     for name in (
         "generativeqc_correlation_auxiliary_system_create_v1",
         "generativeqc_ks_auxiliary_system_create_v1",

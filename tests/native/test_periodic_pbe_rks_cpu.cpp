@@ -420,6 +420,119 @@ void test_periodic_pbe_rks_gradient_invariances_and_forces() {
         "H2 analytic stress zz matches centered finite strain < 1e-7");
 }
 
+void test_periodic_kpoints_parity_and_invariances() {
+  core::System h2o = make_triclinic_h2o_sto3g_periodic();
+  std::string err;
+  check(molecule::validate_and_normalize(h2o, err, 4u) == GENERATIVEQC_STATUS_SUCCESS,
+        "H2O kpt normalize: " + err);
+
+  // 1. Force complex Bloch k-point path at Gamma and verify exact parity with real Gamma path.
+  dft::PeriodicRksOptions gopt;
+  gopt.energy_tolerance = 1.0e-11;
+  gopt.density_tolerance = 1.0e-9;
+  gopt.compute_forces = true;
+  gopt.compute_stress = true;
+
+  dft::PeriodicRksOptions kopt = gopt;
+  kopt.force_kpoint_path = true;
+
+  dft::PeriodicRksResult gamma_res, kgamma_res;
+  check(dft::run_periodic_pbe_rks_cpu(h2o, nullptr, gopt, gamma_res, err),
+        "H2O Gamma path: " + err);
+  check(dft::run_periodic_pbe_rks_cpu(h2o, nullptr, kopt, kgamma_res, err),
+        "H2O forced k-point path at Gamma: " + err);
+  check(gamma_res.converged && kgamma_res.converged, "H2O Gamma vs k-point converged");
+  check(std::abs(gamma_res.total_energy - kgamma_res.total_energy) < 1.0e-11,
+        "H2O forced k-point Gamma energy parity < 1e-11");
+  double max_fdiff = 0.0;
+  for (std::size_t i = 0; i < gamma_res.forces.size(); ++i) {
+    const double diff = std::abs(gamma_res.forces[i] - kgamma_res.forces[i]);
+    check(std::isfinite(diff), "H2O forced k-point Gamma force diff finite");
+    max_fdiff = std::max(max_fdiff, diff);
+  }
+  check(max_fdiff < 1.0e-10, "H2O forced k-point Gamma force parity < 1e-10");
+  double max_sdiff = 0.0;
+  for (std::size_t i = 0; i < 9u; ++i) {
+    const double diff = std::abs(gamma_res.stress[i] - kgamma_res.stress[i]);
+    check(std::isfinite(diff), "H2O forced k-point Gamma stress diff finite");
+    max_sdiff = std::max(max_sdiff, diff);
+  }
+  check(max_sdiff < 1.0e-11, "H2O forced k-point Gamma stress parity < 1e-11");
+
+  // 2. General k-point (0.25, 0.125, -0.375): k -> k + G invariance and time-reversal invariance.
+  core::System h2o_k = h2o;
+  h2o_k.periodic.kpoints = {{{0.25, 0.125, -0.375}, 1.0}};
+  core::System h2o_k_shift = h2o;
+  h2o_k_shift.periodic.kpoints = {{{1.25, -0.875, 1.625}, 1.0}};
+  core::System h2o_mk = h2o;
+  h2o_mk.periodic.kpoints = {{{-0.25, -0.125, 0.375}, 1.0}};
+
+  dft::PeriodicRksResult rk, rk_shift, rmk;
+  check(dft::run_periodic_pbe_rks_cpu(h2o_k, nullptr, gopt, rk, err) &&
+            dft::run_periodic_pbe_rks_cpu(h2o_k_shift, nullptr, gopt, rk_shift, err) &&
+            dft::run_periodic_pbe_rks_cpu(h2o_mk, nullptr, gopt, rmk, err),
+        "H2O general k-point invariance solves: " + err);
+  check(std::abs(rk.total_energy - rk_shift.total_energy) < 1.0e-11,
+        "H2O k -> k + G energy invariance < 1e-11");
+  check(std::abs(rk.total_energy - rmk.total_energy) < 1.0e-11,
+        "H2O k -> -k energy invariance < 1e-11");
+  for (std::size_t i = 0; i < rk.forces.size(); ++i) {
+    check(std::abs(rk.forces[i] - rk_shift.forces[i]) < 1.0e-10, "H2O k -> k + G force invariance");
+    check(std::abs(rk.forces[i] - rmk.forces[i]) < 1.0e-10, "H2O k -> -k force invariance");
+  }
+  for (std::size_t i = 0; i < 9u; ++i) {
+    check(std::abs(rk.stress[i] - rk_shift.stress[i]) < 1.0e-10,
+          "H2O k -> k + G stress invariance");
+    check(std::abs(rk.stress[i] - rmk.stress[i]) < 1.0e-10, "H2O k -> -k stress invariance");
+  }
+
+  // 3. Ewald eta and RS-GDF omega invariance at general k-point.
+  core::PeriodicCell cell;
+  check(core::PeriodicCell::create(h2o_k.periodic.lattice, h2o_k.periodic.pbc, cell, err),
+        "H2O kpt PeriodicCell::create: " + err);
+  integrals::PeriodicGaussianOptions o1, o2;
+  o1.ewald_eta_override = 0.34;
+  o2.ewald_eta_override = 0.58;
+  integrals::PeriodicOneElectronKPoints oe1, oe2;
+  check(integrals::build_periodic_one_electron_kpoints(cell, h2o_k, h2o_k.periodic.kpoints, o1, oe1,
+                                                       err) &&
+            integrals::build_periodic_one_electron_kpoints(cell, h2o_k, h2o_k.periodic.kpoints, o2,
+                                                           oe2, err),
+        "H2O kpt 1e eta invariance: " + err);
+  double max_v_diff = 0.0;
+  for (std::size_t i = 0; i < oe1.nuclear_k[0].size(); ++i) {
+    const double diff = std::abs(oe1.nuclear_k[0][i] - oe2.nuclear_k[0][i]);
+    check(std::isfinite(diff), "H2O kpt V_nuc(k) Ewald eta diff finite");
+    max_v_diff = std::max(max_v_diff, diff);
+  }
+  check(max_v_diff < 1.0e-11, "H2O kpt V_nuc(k) Ewald eta invariance < 1e-11");
+
+  core::System aux;
+  check(integrals::make_even_tempered_auxiliary_basis(h2o_k, aux, err), "H2O kpt aux: " + err);
+  integrals::PeriodicGaussianOptions d1, d2;
+  d1.df_omega_override = 0.28;
+  d2.df_omega_override = 0.52;
+  integrals::PeriodicRsGdfKPoints df1, df2;
+  check(integrals::build_periodic_rs_gdf_kpoints(cell, h2o_k, aux, h2o_k.periodic.kpoints,
+                                                 oe1.overlap_k, d1, df1, err) &&
+            integrals::build_periodic_rs_gdf_kpoints(cell, h2o_k, aux, h2o_k.periodic.kpoints,
+                                                     oe1.overlap_k, d2, df2, err),
+        "H2O kpt RS-GDF omega invariance: " + err);
+  std::vector<std::vector<std::complex<double>>> d_k(
+      1, std::vector<std::complex<double>>(oe1.nbf * oe1.nbf, {0.0, 0.0}));
+  for (std::size_t i = 0; i < oe1.nbf; ++i) d_k[0][i * oe1.nbf + i] = {0.5, 0.0};
+  std::vector<std::vector<std::complex<double>>> j1_k, j2_k;
+  check(df1.build_coulomb_j(d_k, j1_k, err) && df2.build_coulomb_j(d_k, j2_k, err),
+        "H2O kpt RS-GDF build_coulomb_j: " + err);
+  double max_jk_diff = 0.0;
+  for (std::size_t i = 0; i < j1_k[0].size(); ++i) {
+    const double diff = std::abs(j1_k[0][i] - j2_k[0][i]);
+    check(std::isfinite(diff), "H2O kpt RS-GDF J(k) omega diff finite");
+    max_jk_diff = std::max(max_jk_diff, diff);
+  }
+  check(max_jk_diff < 1.0e-7, "H2O kpt RS-GDF J(k) omega invariance < 1e-7");
+}
+
 }  // namespace
 
 int main() {
@@ -427,6 +540,7 @@ int main() {
   test_ewald_and_rsgdf_invariances();
   test_periodic_pbe_rks_convergence_and_guards();
   test_periodic_pbe_rks_gradient_invariances_and_forces();
+  test_periodic_kpoints_parity_and_invariances();
   if (g_failures != 0) {
     std::cerr << g_failures << " periodic PBE RKS CPU native test check(s) failed\n";
     return 1;

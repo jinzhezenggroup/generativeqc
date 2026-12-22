@@ -204,6 +204,26 @@ GENERATIVEQC_API generativeqc_status generativeqc_system_create(
 GENERATIVEQC_API generativeqc_status generativeqc_system_create_periodic_v1(
     generativeqc_context* context, const generativeqc_periodic_system_descriptor_v1* descriptor,
     generativeqc_system** system);
+/** Attach an explicit Brillouin-zone k-point sampling set to a periodic system handle. */
+/** @native-contract generativeqc_system_set_periodic_kpoints_v1
+ * @behavior Validate and store fractional reciprocal-space k-points and positive weights
+ * (summing to 1.0 within 1e-10) on an existing 3-D periodic system handle.
+ * @inputs context, system (created by generativeqc_system_create_periodic_v1),
+ * kpoints_fractional (3 * kpoint_count finite doubles in fractional reciprocal coordinates),
+ * weights (kpoint_count finite positive doubles summing to 1.0), and kpoint_count >= 1.
+ * @outputs Replaces the k-point sampling set stored on system on success; leaves system
+ * unchanged on any failure.
+ * @lifetime Copies kpoints_fractional and weights; caller arrays need not survive the call.
+ * @errors INVALID_ARGUMENT for NULL pointers, non-periodic system handles, zero kpoint_count,
+ * non-finite entries, non-positive weights, or weights not summing to 1.0 within 1e-10.
+ * Does not itself admit general k-point execution for methods without k-point capability.
+ * @execution Synchronous; serialize calls involving the same context.
+ * @units kpoints_fractional are dimensionless fractional reciprocal coordinates (k = s * B);
+ * weights are dimensionless and sum to 1.0.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_system_set_periodic_kpoints_v1(
+    generativeqc_context* context, generativeqc_system* system, const double* kpoints_fractional,
+    const double* weights, uint32_t kpoint_count);
 /** @native-contract generativeqc_bundled_basis_catalog_sha256
  * @behavior Query the canonical-JSON SHA-256 of the compiled bundled basis source pack.
  * @outputs Returns a nonnull, lowercase 64-digit NUL-terminated checksum, not a method

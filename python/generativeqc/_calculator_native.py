@@ -912,6 +912,37 @@ class _CalculatorNativeMixin:
         if not report["eligible"]:
             raise NotImplementedError("; ".join(report["reasons"]))
 
+    def _attach_periodic_kpoints(
+        self,
+        context: ctypes.c_void_p,
+        system: ctypes.c_void_p,
+        kpoints: typing.Any,
+    ) -> None:
+        """Attach explicit fractional k-points and weights to a native periodic system."""
+        if kpoints is None:
+            return
+        points = kpoints.kpoints_fractional
+        if len(points) == 1 and all(abs(coord) <= 1e-12 for coord in points[0]):
+            return
+        set_kpoints = getattr(
+            self._library, "generativeqc_system_set_periodic_kpoints_v1", None
+        )
+        if set_kpoints is None:
+            raise NotImplementedError(
+                "loaded native library does not support general periodic k-point sampling"
+            )
+        flat_kpoints = (ctypes.c_double * (3 * len(points)))(
+            *(float(coord) for pt in points for coord in pt)
+        )
+        weights = (ctypes.c_double * len(kpoints.weights))(
+            *(float(w) for w in kpoints.weights)
+        )
+        _native.check(
+            self._library,
+            set_kpoints(context, system, flat_kpoints, weights, len(points)),
+            context=context,
+        )
+
     def _create_native_system(
         self,
         context: ctypes.c_void_p,
@@ -924,6 +955,7 @@ class _CalculatorNativeMixin:
         derivative_order: int = 0,
         consumer: str | None = None,
         cell: typing.Any = None,
+        kpoints: typing.Any = None,
     ) -> ctypes.c_void_p:
         if self._method in (_native.METHOD_GFN1_XTB, _native.METHOD_GFN2_XTB):
             if basis is not None:
@@ -982,6 +1014,11 @@ class _CalculatorNativeMixin:
                     ),
                     context=context,
                 )
+                try:
+                    self._attach_periodic_kpoints(context, system, kpoints)
+                except BaseException:
+                    self._library.generativeqc_system_destroy(system)
+                    raise
             else:
                 _native.check(
                     self._library,
@@ -1234,6 +1271,11 @@ class _CalculatorNativeMixin:
                 ),
                 context=context,
             )
+            try:
+                self._attach_periodic_kpoints(context, system, kpoints)
+            except BaseException:
+                self._library.generativeqc_system_destroy(system)
+                raise
             return system
         create_system = self._library.generativeqc_system_create
         auxiliary_consumer = (
