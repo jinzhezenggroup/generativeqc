@@ -56,13 +56,13 @@ def _require_uniform_periodic_kpoint_mesh(kpoints: typing.Any) -> None:
             )
     if nk == 1:
         return
-    tol = 1.0e-8
+    tol = 1.0e-9
     wrapped: list[tuple[float, float, float]] = []
     for pt in pts:
         wpt = []
         for coord in pt:
             val = float(coord) - math.floor(float(coord))
-            if val >= 1.0 - tol or val < tol:
+            if val >= 1.0 - 1.0e-12:
                 val = 0.0
             wpt.append(val)
         wrapped.append((wpt[0], wpt[1], wpt[2]))

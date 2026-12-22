@@ -5983,6 +5983,9 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
             ks.exchange_terms[0].operator_kind != GENERATIVEQC_KS_EXCHANGE_FULL_RANGE ||
             !std::isfinite(ks.exchange_terms[0].coefficient) ||
             std::abs(ks.exchange_terms[0].coefficient - 0.25) > 1.0e-12 ||
+            !std::isfinite(ks.exchange_terms[0].fock_coefficient) ||
+            std::abs(ks.exchange_terms[0].fock_coefficient +
+                     0.5 * ks.exchange_terms[0].coefficient) > 1.0e-12 ||
             !std::isfinite(ks.exchange_terms[0].omega) || ks.exchange_terms[0].omega != 0.0) {
           throw MethodError(
               GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
