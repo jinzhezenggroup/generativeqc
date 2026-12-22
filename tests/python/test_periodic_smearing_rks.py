@@ -38,7 +38,9 @@ def _bcc_li_primitive_cell(a_angstrom: float = 3.49) -> Cell:
         (0.5 * a, -0.5 * a, 0.5 * a),
         (0.5 * a, 0.5 * a, -0.5 * a),
     )
-    return Cell(atoms=[("Li", (0.0, 0.0, 0.0))], lattice=lattice, pbc=(True, True, True))
+    return Cell(
+        atoms=[("Li", (0.0, 0.0, 0.0))], lattice=lattice, pbc=(True, True, True)
+    )
 
 
 def _distorted_bcc_li_2atom_cell() -> Cell:
@@ -238,12 +240,21 @@ def test_bcc_li_metal_pyscf_smeared_krks_parity(
     assert math.isclose(e_free, res.energy, rel_tol=0.0, abs_tol=1e-12)
     assert math.isclose(e_int + e_ent, e_free, rel_tol=0.0, abs_tol=1e-12)
     assert math.isclose(
-        e_ent, res.periodic.occupations.entropy_contribution_eh, rel_tol=0.0, abs_tol=1e-12
+        e_ent,
+        res.periodic.occupations.entropy_contribution_eh,
+        rel_tol=0.0,
+        abs_tol=1e-12,
     )
 
-    assert abs(e_int - ref_internal) < 5e-5, f"{method} {scheme} E_int mismatch: {e_int} vs {ref_internal}"
-    assert abs(e_ent - ref_entropy) < 5e-5, f"{method} {scheme} E_ent mismatch: {e_ent} vs {ref_entropy}"
-    assert abs(e_free - ref_free) < 5e-5, f"{method} {scheme} E_free mismatch: {e_free} vs {ref_free}"
+    assert abs(e_int - ref_internal) < 5e-5, (
+        f"{method} {scheme} E_int mismatch: {e_int} vs {ref_internal}"
+    )
+    assert abs(e_ent - ref_entropy) < 5e-5, (
+        f"{method} {scheme} E_ent mismatch: {e_ent} vs {ref_entropy}"
+    )
+    assert abs(e_free - ref_free) < 5e-5, (
+        f"{method} {scheme} E_free mismatch: {e_free} vs {ref_free}"
+    )
 
 
 @pytest.mark.parametrize("method", ["pbe-rks", "r2scan-rks"])
@@ -398,9 +409,7 @@ def test_bcc_li_metal_variational_forces_and_stress_fd() -> None:
         lattice=lat0 @ (eye - eps_mat.T),
         pbc=(True, True, True),
     )
-    e_plus = calc.singlepoint(
-        cell_plus, properties=("energy",), occupations=occ
-    ).energy
+    e_plus = calc.singlepoint(cell_plus, properties=("energy",), occupations=occ).energy
     e_minus = calc.singlepoint(
         cell_minus, properties=("energy",), occupations=occ
     ).energy
@@ -480,14 +489,20 @@ def test_smeared_metal_cuda_cpu_parity(method: str, scheme: str) -> None:
     assert res_cuda.executed_backend == "cuda"
     assert abs(res_cuda.energy - res_cpu.energy) < 1e-8
     assert res_cpu.periodic is not None and res_cuda.periodic is not None
-    assert abs(
-        (res_cuda.periodic.occupations.fermi_level_eh or 0.0)
-        - (res_cpu.periodic.occupations.fermi_level_eh or 0.0)
-    ) < 1e-8
-    assert abs(
-        (res_cuda.periodic.occupations.entropy_contribution_eh or 0.0)
-        - (res_cpu.periodic.occupations.entropy_contribution_eh or 0.0)
-    ) < 1e-8
+    assert (
+        abs(
+            (res_cuda.periodic.occupations.fermi_level_eh or 0.0)
+            - (res_cpu.periodic.occupations.fermi_level_eh or 0.0)
+        )
+        < 1e-8
+    )
+    assert (
+        abs(
+            (res_cuda.periodic.occupations.entropy_contribution_eh or 0.0)
+            - (res_cpu.periodic.occupations.entropy_contribution_eh or 0.0)
+        )
+        < 1e-8
+    )
     np.testing.assert_allclose(res_cuda.forces, res_cpu.forces, rtol=0.0, atol=1e-7)
     np.testing.assert_allclose(res_cuda.stress, res_cpu.stress, rtol=0.0, atol=1e-8)
 

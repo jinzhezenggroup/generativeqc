@@ -2205,9 +2205,7 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.c_void_p,
             ctypes.POINTER(PeriodicOccupationDiagnosticV1),
         ]
-        library.generativeqc_calculation_get_periodic_occupation_diagnostic_v1.restype = (
-            ctypes.c_int
-        )
+        library.generativeqc_calculation_get_periodic_occupation_diagnostic_v1.restype = ctypes.c_int
     if hasattr(library, "generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1"):
         library.generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1.argtypes = [
             ctypes.c_void_p,
