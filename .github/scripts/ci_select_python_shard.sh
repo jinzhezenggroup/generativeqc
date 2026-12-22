@@ -408,18 +408,15 @@ rebalance_paths=(
   tests/python/test_native_ecp_column.py
   tests/python/test_wb97mv_df_hessian.py
   # PR #3810 run 50998641312 exhausted core-a (kpoints + smearing with 3x
-  # worksteal fixture duplication) and core-f (r2scan Diamond FD >900s) while
-  # posthf-a (4m50s), ecp-forces-b (7m53s), and posthf-b (9m37s) had ample
-  # loadfile capacity. Preserve all core modulo slots and all numerical gates
-  # while keeping module-scoped periodic fixtures local on loadfile workers.
-  tests/python/test_periodic_r2scan_rks.py
+  # worksteal fixture duplication), while posthf-b and compiler-heavy-b had
+  # ample loadfile capacity. Preserve all core modulo slots and all numerical
+  # gates while keeping module-scoped periodic fixtures local on loadfile
+  # workers. Function-scoped test_periodic_r2scan_rks.py and
+  # test_periodic_pbe_rks_forces.py stay on their core worksteal lanes with
+  # fresh-frontier priority so 4 workers run their heavy Diamond FD cases at
+  # t=0 instead of serially on one loadfile worker.
   tests/python/test_periodic_kpoints_rks.py
   tests/python/test_periodic_smearing_rks.py
-  # Merge queue run 51050779754 timed out core-c at 29m58s (7765 passed) with
-  # test_periodic_pbe_rks_forces.py at the top of the per-case timings, while
-  # runtime-heavy finished in 11m06s (45m limit). Preserve all core modulo
-  # slots and every numerical assertion on loadfile.
-  tests/python/test_periodic_pbe_rks_forces.py
 )
 if [[ "$GITHUB_EVENT_NAME" == "schedule" || "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
   # Preserve every other core file's parity while moving WB97M-V.
@@ -563,10 +560,11 @@ case "${GENERATIVEQC_CI_SHARD}" in
       [tests/python/test_native_semilocal_grid_second_order.py]=5
       [tests/python/test_orbital_gap_preconditioner.py]=2
       # Merge queue runs 51040077926 and 51050779754 timed out uccsd-forces at
-      # 35m while core-e finished in 8m36s. All 12 periodic hybrid FD cases are
-      # function-scoped with no module fixtures; route to core-e worksteal with
-      # fresh-frontier priority so four workers finish them in ~5m.
-      [tests/python/test_periodic_hybrid_rks.py]=4
+      # 35m while core-a finished in 9m24s. All 12 periodic hybrid FD cases are
+      # function-scoped with no module fixtures; route to core-a worksteal with
+      # fresh-frontier priority so four workers finish them in ~5m (keeping
+      # core-e free for test_periodic_r2scan_rks.py).
+      [tests/python/test_periodic_hybrid_rks.py]=0
       [tests/python/test_second_component_schedule.py]=0
       [tests/python/test_spherical_global_hybrid_basis.py]=1
       [tests/python/test_stationary_one_center_integrals.py]=5
@@ -580,6 +578,8 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_global_hybrid_uks_hessian.py
       tests/python/test_direct_order5_sources.py
       tests/python/test_periodic_hybrid_rks.py
+      tests/python/test_periodic_pbe_rks_forces.py
+      tests/python/test_periodic_r2scan_rks.py
     )
     case "${GENERATIVEQC_CI_SHARD}" in
       core-a) target_bucket=0 ;;
@@ -702,7 +702,6 @@ case "${GENERATIVEQC_CI_SHARD}" in
     # Tracked missing files stay selected and fail closed in pytest; absent
     # future files and untracked local probes cannot enter the owner inventory.
     for path in \
-      tests/python/test_periodic_pbe_rks_forces.py \
       tests/python/test_uccsd_triples_response.py \
       tests/python/test_native_stationary_phased_budget.py \
       "${measured_core_runtime_paths[@]}"; do
@@ -723,7 +722,6 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_hessian_reference.py
     )
     for path in \
-      tests/python/test_periodic_r2scan_rks.py \
       tests/python/test_host_ks_nuclear_hessian.py \
       tests/python/test_ccsdt_cbs_native.py \
       tests/python/test_uccsd_t_owner.py \
@@ -789,7 +787,6 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_wb97mv_ecp_hessian.py \
       tests/python/test_analytic_ecp_uks_hessian.py \
       tests/python/test_libxc_automatic_forces.py \
-      tests/python/test_periodic_smearing_rks.py \
       tests/python/test_df_shell_units.py \
       tests/python/test_stationary_rsh_cpu.py \
       tests/python/test_pbe_subnormal_ratio.py \
@@ -858,7 +855,8 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_direct_scalar_separable_host.py \
       tests/python/test_host_xc_column.py \
       tests/python/test_cc_native_tensor_cpu.py \
-      tests/python/test_uccsd_triples_fock_response.py; do
+      tests/python/test_uccsd_triples_fock_response.py \
+      tests/python/test_periodic_smearing_rks.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi

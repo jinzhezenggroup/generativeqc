@@ -19,6 +19,7 @@ ci_prioritize_compiler_files() {
     tests/python/test_one_electron_g_shared_values.py
     tests/python/test_codegen_cuda_compile.py
     tests/python/test_codegen_production.py
+    tests/python/test_periodic_smearing_rks.py
     tests/python/test_codegen_high_l.py
   )
   local -a ordered=()
