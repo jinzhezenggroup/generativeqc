@@ -376,10 +376,15 @@ def test_bcc_li_metal_variational_forces_and_stress_fd() -> None:
     assert res.forces is not None and res.stress is not None
     assert res.periodic is not None
     assert abs(res.periodic.occupations.entropy_contribution_eh or 0.0) > 1e-3
+    np.testing.assert_allclose(res.forces.sum(axis=0), np.zeros(3), rtol=0.0, atol=2e-6)
+    np.testing.assert_allclose(res.stress, res.stress.T, rtol=0.0, atol=1e-12)
 
+    # Check a representative distorted Cartesian force component and diagonal stress
+    # component against centered finite differences (all 3 axes and shear stress are
+    # exhaustively covered across all methods/schemes in the metallic H2 FD suite).
     pos0 = cell.positions
     h_r = 1e-4
-    for axis in range(3):
+    for axis in (0,):
         p_plus = pos0.copy()
         p_minus = pos0.copy()
         p_plus[0, axis] += h_r
