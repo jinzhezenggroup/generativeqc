@@ -266,6 +266,65 @@ generativeqc_status generativeqc_system_set_periodic_kpoints_v1(generativeqc_con
   }
 }
 
+generativeqc_status generativeqc_system_set_periodic_smearing_v1(
+    generativeqc_context* context, generativeqc_system* system,
+    generativeqc_periodic_occupation_scheme scheme, double smearing_width_eh) {
+  if (context == nullptr || system == nullptr) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  try {
+    if (!system->data.periodic.enabled) {
+      std::lock_guard<std::recursive_mutex> lock(context->mutex);
+      context->last_detail =
+          "generativeqc_system_set_periodic_smearing_v1 requires a periodic system handle";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    if (!std::isfinite(smearing_width_eh)) {
+      std::lock_guard<std::recursive_mutex> lock(context->mutex);
+      context->last_detail = "periodic smearing_width_eh must be finite";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    generativeqc::core::PeriodicOccupationScheme mapped =
+        generativeqc::core::PeriodicOccupationScheme::Fixed;
+    switch (scheme) {
+      case GENERATIVEQC_PERIODIC_OCCUPATION_FIXED:
+        if (smearing_width_eh != 0.0) {
+          std::lock_guard<std::recursive_mutex> lock(context->mutex);
+          context->last_detail = "fixed periodic occupations require smearing_width_eh == 0.0";
+          return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        }
+        mapped = generativeqc::core::PeriodicOccupationScheme::Fixed;
+        break;
+      case GENERATIVEQC_PERIODIC_OCCUPATION_FERMI_DIRAC:
+        mapped = generativeqc::core::PeriodicOccupationScheme::FermiDirac;
+        break;
+      case GENERATIVEQC_PERIODIC_OCCUPATION_GAUSSIAN:
+        mapped = generativeqc::core::PeriodicOccupationScheme::Gaussian;
+        break;
+      case GENERATIVEQC_PERIODIC_OCCUPATION_METHFESSEL_PAXTON:
+        mapped = generativeqc::core::PeriodicOccupationScheme::MethfesselPaxton;
+        break;
+      default: {
+        std::lock_guard<std::recursive_mutex> lock(context->mutex);
+        context->last_detail = "unknown periodic occupation scheme";
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+    }
+    if (mapped != generativeqc::core::PeriodicOccupationScheme::Fixed &&
+        !(smearing_width_eh > 0.0)) {
+      std::lock_guard<std::recursive_mutex> lock(context->mutex);
+      context->last_detail = "smeared periodic occupations require smearing_width_eh > 0.0";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    system->data.periodic.occupation_scheme = mapped;
+    system->data.periodic.smearing_width_eh = smearing_width_eh;
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    std::lock_guard<std::recursive_mutex> lock(context->mutex);
+    return generativeqc::api::map_exception(&context->last_detail);
+  }
+}
+
 /** Private Python bridge for the correlation source's auxiliary-through-g domain.
  * Normalization remains host metadata work; this does not create a CPU reference
  * context or evaluate integrals. Preparation enforces source-only handle roles.

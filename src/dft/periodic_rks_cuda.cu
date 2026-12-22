@@ -1101,19 +1101,18 @@ double trace_product(const std::vector<double>& a, const std::vector<double>& b)
   return sum;
 }
 
-bool solve_canonical_roothaan_cuda(cublasHandle_t cublas, cusolverDnHandle_t cusolver,
-                                   cusolverDnParams_t cusolver_params, const double* d_fock,
-                                   const double* d_xmat, std::size_t nbf, std::size_t nmo,
-                                   std::size_t nocc, double* d_temp_nmo_nbf, double* d_fprime,
-                                   double* d_eps, double* d_cmat, double* d_density,
-                                   void* d_syevd_work, std::size_t syevd_dbytes, void* h_syevd_work,
-                                   std::size_t syevd_hbytes, int* d_info, std::string& error) {
+bool diagonalize_canonical_roothaan_cuda(cublasHandle_t cublas, cusolverDnHandle_t cusolver,
+                                         cusolverDnParams_t cusolver_params, const double* d_fock,
+                                         const double* d_xmat, std::size_t nbf, std::size_t nmo,
+                                         double* d_temp_nmo_nbf, double* d_fprime, double* d_eps,
+                                         double* d_cmat, void* d_syevd_work,
+                                         std::size_t syevd_dbytes, void* h_syevd_work,
+                                         std::size_t syevd_hbytes, int* d_info,
+                                         std::string& error) {
   const double one = 1.0;
   const double zero = 0.0;
-  const double two = 2.0;
   const int nbf_i = static_cast<int>(nbf);
   const int nmo_i = static_cast<int>(nmo);
-  const int nocc_i = static_cast<int>(nocc);
 
   // d_xmat stores row-major [nbf x nmo], which is col-major X^T [nmo x nbf].
   // T_col = X^T * F  [nmo x nbf]
@@ -1152,7 +1151,26 @@ bool solve_canonical_roothaan_cuda(cublasHandle_t cublas, cusolverDnHandle_t cus
     error = "cuBLAS back-transform C = X C' failed in periodic PBE CUDA";
     return false;
   }
+  return true;
+}
 
+bool solve_canonical_roothaan_cuda(cublasHandle_t cublas, cusolverDnHandle_t cusolver,
+                                   cusolverDnParams_t cusolver_params, const double* d_fock,
+                                   const double* d_xmat, std::size_t nbf, std::size_t nmo,
+                                   std::size_t nocc, double* d_temp_nmo_nbf, double* d_fprime,
+                                   double* d_eps, double* d_cmat, double* d_density,
+                                   void* d_syevd_work, std::size_t syevd_dbytes, void* h_syevd_work,
+                                   std::size_t syevd_hbytes, int* d_info, std::string& error) {
+  if (!diagonalize_canonical_roothaan_cuda(
+          cublas, cusolver, cusolver_params, d_fock, d_xmat, nbf, nmo, d_temp_nmo_nbf, d_fprime,
+          d_eps, d_cmat, d_syevd_work, syevd_dbytes, h_syevd_work, syevd_hbytes, d_info, error)) {
+    return false;
+  }
+  const double two = 2.0;
+  const double zero = 0.0;
+  const int nbf_i = static_cast<int>(nbf);
+  const int nmo_i = static_cast<int>(nmo);
+  const int nocc_i = static_cast<int>(nocc);
   // D = 2 * C_occ * C_occ^T = 2 * (C_occ^T)^T * (C_occ^T)  [nbf x nbf].
   if (cublasDgemm(cublas, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, nbf_i, nocc_i, &two, d_cmat, nmo_i,
                   d_cmat, nmo_i, &zero, d_density, nbf_i) != CUBLAS_STATUS_SUCCESS) {
@@ -1821,21 +1839,19 @@ inline cublasStatus_t zgemm_cuda(cublasHandle_t handle, cublasOperation_t transa
                       ldb, beta, c, CUDA_C_64F, ldc, CUBLAS_COMPUTE_64F, CUBLAS_GEMM_DEFAULT);
 }
 
-/** Solve canonical complex Hermitian Roothaan equations on GPU for one k-point
- * (all matrices stored in true column-major layout). */
-bool solve_canonical_roothaan_kpoint_cuda(
+/** Diagonalize canonical complex Hermitian Roothaan equations on GPU for one k-point
+ * (all matrices stored in true column-major layout), leaving C(k) in d_cmat_col and eps in d_eps.
+ */
+bool diagonalize_canonical_roothaan_kpoint_cuda(
     cublasHandle_t cublas, cusolverDnHandle_t cusolver, cusolverDnParams_t cusolver_params,
     const cuDoubleComplex* d_fock_col, const cuDoubleComplex* d_xmat_col, std::size_t nbf,
-    std::size_t nmo, std::size_t nocc, cuDoubleComplex* d_temp_nbf_nmo,
-    cuDoubleComplex* d_fprime_col, double* d_eps, cuDoubleComplex* d_cmat_col,
-    cuDoubleComplex* d_density_col, char* d_heevd_work, std::size_t heevd_dbytes,
-    char* h_heevd_work, std::size_t heevd_hbytes, int* d_info, std::string& error) {
+    std::size_t nmo, cuDoubleComplex* d_temp_nbf_nmo, cuDoubleComplex* d_fprime_col, double* d_eps,
+    cuDoubleComplex* d_cmat_col, char* d_heevd_work, std::size_t heevd_dbytes, char* h_heevd_work,
+    std::size_t heevd_hbytes, int* d_info, std::string& error) {
   const cuDoubleComplex one = make_z64(1.0, 0.0);
   const cuDoubleComplex zero = make_z64(0.0, 0.0);
-  const cuDoubleComplex two = make_z64(2.0, 0.0);
   const int nbf_i = static_cast<int>(nbf);
   const int nmo_i = static_cast<int>(nmo);
-  const int nocc_i = static_cast<int>(nocc);
 
   // T = F * X [nbf x nmo]
   if (zgemm_cuda(cublas, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, nmo_i, nbf_i, &one, d_fock_col, nbf_i,
@@ -1870,6 +1886,28 @@ bool solve_canonical_roothaan_kpoint_cuda(
     error = "cuBLAS back-transform C(k) = X(k) C'(k) failed in periodic k-point CUDA";
     return false;
   }
+  return true;
+}
+
+/** Solve canonical complex Hermitian Roothaan equations on GPU for one k-point
+ * (all matrices stored in true column-major layout). */
+bool solve_canonical_roothaan_kpoint_cuda(
+    cublasHandle_t cublas, cusolverDnHandle_t cusolver, cusolverDnParams_t cusolver_params,
+    const cuDoubleComplex* d_fock_col, const cuDoubleComplex* d_xmat_col, std::size_t nbf,
+    std::size_t nmo, std::size_t nocc, cuDoubleComplex* d_temp_nbf_nmo,
+    cuDoubleComplex* d_fprime_col, double* d_eps, cuDoubleComplex* d_cmat_col,
+    cuDoubleComplex* d_density_col, char* d_heevd_work, std::size_t heevd_dbytes,
+    char* h_heevd_work, std::size_t heevd_hbytes, int* d_info, std::string& error) {
+  if (!diagonalize_canonical_roothaan_kpoint_cuda(
+          cublas, cusolver, cusolver_params, d_fock_col, d_xmat_col, nbf, nmo, d_temp_nbf_nmo,
+          d_fprime_col, d_eps, d_cmat_col, d_heevd_work, heevd_dbytes, h_heevd_work, heevd_hbytes,
+          d_info, error)) {
+    return false;
+  }
+  const cuDoubleComplex zero = make_z64(0.0, 0.0);
+  const cuDoubleComplex two = make_z64(2.0, 0.0);
+  const int nbf_i = static_cast<int>(nbf);
+  const int nocc_i = static_cast<int>(nocc);
   // D = 2 * C_occ * C_occ^dagger [nbf x nbf]
   if (zgemm_cuda(cublas, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, nocc_i, &two, d_cmat_col, nbf_i,
                  d_cmat_col, nbf_i, &zero, d_density_col, nbf_i) != CUBLAS_STATUS_SUCCESS) {
@@ -1888,6 +1926,13 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     kpoints.push_back({{0.0, 0.0, 0.0}, 1.0});
   }
   const std::size_t nk = kpoints.size();
+  double weight_sum = 0.0;
+  for (const auto& kp : kpoints) weight_sum += kp.weight;
+  if (!(weight_sum > 0.0) || !std::isfinite(weight_sum)) {
+    error = "periodic k-point weights must have a strictly positive finite sum";
+    return false;
+  }
+  for (auto& kp : kpoints) kp.weight /= weight_sum;
   const bool is_r2scan = (options.xc_functional == PeriodicXcFunctional::R2scan);
 
   integrals::PeriodicGaussianOptions gopt;
@@ -1903,7 +1948,11 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     return false;
   }
   const std::size_t nbf = one_e.nbf;
+  const bool is_smeared = (options.occupation_scheme != core::PeriodicOccupationScheme::Fixed);
   const std::size_t nocc = static_cast<std::size_t>(orbital_system.electron_count / 2);
+  const double target_nelec = static_cast<double>(orbital_system.electron_count);
+  std::vector<double> k_weights(nk, 0.0);
+  for (std::size_t m = 0; m < nk; ++m) k_weights[m] = kpoints[m].weight;
 
   integrals::PeriodicRsGdfKPoints df;
   if (!integrals::build_periodic_rs_gdf_kpoints(cell, orbital_system, *aux_ptr, kpoints,
@@ -2051,7 +2100,7 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     for (std::size_t j = 0; j < nbf; ++j) {
       if (evals_host[j] > options.overlap_lindep_threshold) kept.push_back(j);
     }
-    if (kept.size() < nocc) {
+    if (!is_smeared && kept.size() < nocc) {
       error = "periodic k-point basis has fewer linearly independent orbitals than occupied pairs";
       return false;
     }
@@ -2145,6 +2194,34 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
       !d_block_nel.allocate(std::max<std::size_t>(1u, max_xc_blocks), error) ||
       !d_xc_err.allocate(1u, error)) {
     return false;
+  }
+
+  // Allocate mandatory smearing workspaces BEFORE the optional full-grid AO cache
+  // so optional caching can never starve required smeared-occupation buffers.
+  std::vector<DeviceBuffer<cuDoubleComplex>> d_cmat_k;
+  DeviceBuffer<cuDoubleComplex> d_cmat_scaled;
+  DeviceBuffer<double> d_occ_weights;
+  std::vector<std::vector<double>> eps_k(nk);
+  detail::PeriodicSmearedOccupationResult smeared_occ;
+  double current_entropy = 0.0;
+  double current_fermi = 0.0;
+  if (is_smeared) {
+    double total_mo_cap = 0.0;
+    d_cmat_k.resize(nk);
+    for (std::size_t m = 0; m < nk; ++m) {
+      total_mo_cap += 2.0 * k_weights[m] * static_cast<double>(nmo_k[m]);
+      eps_k[m].resize(nmo_k[m], 0.0);
+      if (!d_cmat_k[m].allocate(nbf * nmo_k[m], error)) return false;
+    }
+    if (target_nelec > total_mo_cap + 1.0e-12) {
+      error =
+          "periodic k-point basis has fewer linearly independent orbitals than required for target "
+          "electron count";
+      return false;
+    }
+    if (!d_cmat_scaled.allocate(nbf * nbf, error) || !d_occ_weights.allocate(nbf, error)) {
+      return false;
+    }
   }
 
   // Optional full-grid complex Bloch AO cache with automatic tile-streaming fallback.
@@ -2415,22 +2492,65 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
   };
 
   // 3. Initial H_core(k) guess on GPU.
-  for (std::size_t m = 0; m < nk; ++m) {
-    if (!solve_canonical_roothaan_kpoint_cuda(
-            cublas.handle, cusolver.handle, cusolver.params, d_hcore_k[m].ptr, d_xmat_k[m].ptr, nbf,
-            nmo_k[m], nocc, d_temp_nbf_nmo.ptr, d_fprime.ptr, d_eig_vals.ptr, d_cmat.ptr,
-            d_density_k[m].ptr, d_heevd_work.ptr, heevd_dbytes, h_heevd_work.data(), heevd_hbytes,
-            d_info.ptr, error)) {
+  auto build_smeared_kpoint_densities = [&](const std::vector<DeviceBuffer<cuDoubleComplex>>& f_k,
+                                            bool write_densities) -> bool {
+    const cuDoubleComplex one_z = make_z64(1.0, 0.0);
+    const cuDoubleComplex zero_z = make_z64(0.0, 0.0);
+    for (std::size_t m = 0; m < nk; ++m) {
+      if (!diagonalize_canonical_roothaan_kpoint_cuda(
+              cublas.handle, cusolver.handle, cusolver.params, f_k[m].ptr, d_xmat_k[m].ptr, nbf,
+              nmo_k[m], d_temp_nbf_nmo.ptr, d_fprime.ptr, d_eig_vals.ptr, d_cmat_k[m].ptr,
+              d_heevd_work.ptr, heevd_dbytes, h_heevd_work.data(), heevd_hbytes, d_info.ptr,
+              error)) {
+        return false;
+      }
+      if (!d_eig_vals.download(eps_k[m].data(), nmo_k[m], error)) return false;
+    }
+    if (!detail::solve_periodic_smeared_occupations(options.occupation_scheme,
+                                                    options.smearing_width_eh, target_nelec, eps_k,
+                                                    k_weights, smeared_occ, error)) {
       return false;
+    }
+    current_entropy = smeared_occ.entropy_energy;
+    current_fermi = smeared_occ.fermi_level;
+    if (!write_densities) return true;
+    for (std::size_t m = 0; m < nk; ++m) {
+      const std::size_t nmo_m = nmo_k[m];
+      if (!d_occ_weights.upload(smeared_occ.occupations_k[m].data(), nmo_m, error)) return false;
+      const int blocks = static_cast<int>((nmo_m * nbf + 127u) / 128u);
+      scale_complex_occ_columns_kernel<<<blocks, 128>>>(d_cmat_k[m].ptr, d_occ_weights.ptr,
+                                                        d_cmat_scaled.ptr, nbf, nmo_m);
+      if (zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, static_cast<int>(nmo_m),
+                     &one_z, d_cmat_scaled.ptr, nbf_i, d_cmat_k[m].ptr, nbf_i, &zero_z,
+                     d_density_k[m].ptr, nbf_i) != CUBLAS_STATUS_SUCCESS) {
+        error = "cuBLAS smeared complex density build D(k) failed in periodic k-point CUDA";
+        return false;
+      }
+    }
+    return true;
+  };
+
+  if (is_smeared) {
+    if (!build_smeared_kpoint_densities(d_hcore_k, /*write_densities=*/true)) return false;
+  } else {
+    for (std::size_t m = 0; m < nk; ++m) {
+      if (!solve_canonical_roothaan_kpoint_cuda(
+              cublas.handle, cusolver.handle, cusolver.params, d_hcore_k[m].ptr, d_xmat_k[m].ptr,
+              nbf, nmo_k[m], nocc, d_temp_nbf_nmo.ptr, d_fprime.ptr, d_eig_vals.ptr, d_cmat.ptr,
+              d_density_k[m].ptr, d_heevd_work.ptr, heevd_dbytes, h_heevd_work.data(), heevd_hbytes,
+              d_info.ptr, error)) {
+        return false;
+      }
     }
   }
 
   std::vector<std::vector<cuDoubleComplex>> h_d_col_k, h_f_col_k, prev_d_col_k;
-  double e_tot = 0.0, e_kin = 0.0, e_nuc = 0.0, e_hartree = 0.0, e_xc = 0.0, quad_e = 0.0;
-  if (!eval_fock_and_energy_cuda(e_tot, e_kin, e_nuc, e_hartree, e_xc, quad_e, h_d_col_k,
+  double e_internal = 0.0, e_kin = 0.0, e_nuc = 0.0, e_hartree = 0.0, e_xc = 0.0, quad_e = 0.0;
+  if (!eval_fock_and_energy_cuda(e_internal, e_kin, e_nuc, e_hartree, e_xc, quad_e, h_d_col_k,
                                  h_f_col_k)) {
     return false;
   }
+  double e_tot = e_internal + current_entropy;
 
   scf::solver::Diis diis(options.diis_history == 0u ? 8u : options.diis_history,
                          /*normalize_metric=*/true);
@@ -2481,19 +2601,26 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
         f_upload[i] = make_z64(f_extrap[base + 2u * i], f_extrap[base + 2u * i + 1u]);
       }
       if (!d_fock_k[m].upload(f_upload.data(), f_upload.size(), error)) return false;
-      if (!solve_canonical_roothaan_kpoint_cuda(
-              cublas.handle, cusolver.handle, cusolver.params, d_fock_k[m].ptr, d_xmat_k[m].ptr,
-              nbf, nmo_k[m], nocc, d_temp_nbf_nmo.ptr, d_fprime.ptr, d_eig_vals.ptr, d_cmat.ptr,
-              d_density_k[m].ptr, d_heevd_work.ptr, heevd_dbytes, h_heevd_work.data(), heevd_hbytes,
-              d_info.ptr, error)) {
-        return false;
+    }
+    if (is_smeared) {
+      if (!build_smeared_kpoint_densities(d_fock_k, /*write_densities=*/true)) return false;
+    } else {
+      for (std::size_t m = 0; m < nk; ++m) {
+        if (!solve_canonical_roothaan_kpoint_cuda(
+                cublas.handle, cusolver.handle, cusolver.params, d_fock_k[m].ptr, d_xmat_k[m].ptr,
+                nbf, nmo_k[m], nocc, d_temp_nbf_nmo.ptr, d_fprime.ptr, d_eig_vals.ptr, d_cmat.ptr,
+                d_density_k[m].ptr, d_heevd_work.ptr, heevd_dbytes, h_heevd_work.data(),
+                heevd_hbytes, d_info.ptr, error)) {
+          return false;
+        }
       }
     }
 
-    if (!eval_fock_and_energy_cuda(e_tot, e_kin, e_nuc, e_hartree, e_xc, quad_e, h_d_col_k,
+    if (!eval_fock_and_energy_cuda(e_internal, e_kin, e_nuc, e_hartree, e_xc, quad_e, h_d_col_k,
                                    h_f_col_k)) {
       return false;
     }
+    e_tot = e_internal + current_entropy;
     d_e = e_tot - prev_e;
     double d_diff_sq = 0.0;
     for (std::size_t m = 0; m < nk; ++m) {
@@ -2537,6 +2664,13 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     res_rms = std::sqrt(final_err_sq / static_cast<double>(std::max<std::size_t>(1u, nbf * nbf)));
   }
 
+  // Final consistent chemical potential / entropy from physical F(k) when converged
+  // and smeared; unconverged results retain the entropy paired with the final density.
+  if (converged && is_smeared) {
+    if (!build_smeared_kpoint_densities(d_fock_k, /*write_densities=*/false)) return false;
+    e_tot = e_internal + current_entropy;
+  }
+
   double nelec_trace = 0.0;
   for (std::size_t m = 0; m < nk; ++m) {
     const auto s_col = hermitian_row_to_col(one_e.overlap_k[m]);
@@ -2551,6 +2685,10 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
   result.nuclear_energy = e_nuc;
   result.hartree_energy = e_hartree;
   result.xc_energy = e_xc;
+  result.internal_energy = e_internal;
+  result.entropy_energy = current_entropy;
+  result.fermi_level = current_fermi;
+  result.has_smearing = is_smeared;
   result.energy_change = d_e;
   result.density_rms = d_rms;
   result.residual_rms = res_rms;
@@ -2649,30 +2787,47 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
       }
     }
 
-    // 4a. Build per-k energy-weighted densities W(k) = 2 C_occ(k) diag(eps_occ(k)) C_occ(k)^dagger
-    // on GPU.
-    const int nocc_i = static_cast<int>(nocc);
-    const int scale_blocks = static_cast<int>((nocc * nbf + 127u) / 128u);
+    // 4a. Build per-k energy-weighted densities W(k) on GPU.
 
     std::vector<std::vector<std::complex<double>>> densities_row_k(nk);
     std::vector<std::vector<std::complex<double>>> w_row_k(nk);
     std::vector<cuDoubleComplex> w_col_host(nbf * nbf);
     for (std::size_t m = 0; m < nk; ++m) {
       densities_row_k[m] = hermitian_col_to_row(h_d_col_k[m]);
-      if (!solve_canonical_roothaan_kpoint_cuda(
-              cublas.handle, cusolver.handle, cusolver.params, d_fock_k[m].ptr, d_xmat_k[m].ptr,
-              nbf, nmo_k[m], nocc, d_temp_nbf_nmo.ptr, d_fprime.ptr, d_eig_vals.ptr, d_cmat.ptr,
-              d_vxc_tmp.ptr, d_heevd_work.ptr, heevd_dbytes, h_heevd_work.data(), heevd_hbytes,
-              d_info.ptr, error)) {
-        return false;
-      }
-      scale_complex_occ_columns_kernel<<<scale_blocks, 128>>>(d_cmat.ptr, d_eig_vals.ptr,
-                                                              d_cmat_w.ptr, nbf, nocc);
-      if (zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, nocc_i, &two_z,
-                     d_cmat_w.ptr, nbf_i, d_cmat.ptr, nbf_i, &zero_z, d_wmat.ptr,
-                     nbf_i) != CUBLAS_STATUS_SUCCESS) {
-        error = "cuBLAS k-point energy-weighted density W(k) build failed";
-        return false;
+      if (is_smeared) {
+        const std::size_t nmo_m = nmo_k[m];
+        std::vector<double> w_weights(nmo_m, 0.0);
+        for (std::size_t i = 0; i < nmo_m; ++i) {
+          w_weights[i] = smeared_occ.occupations_k[m][i] * eps_k[m][i];
+        }
+        if (!d_occ_weights.upload(w_weights.data(), nmo_m, error)) return false;
+        const int blocks = static_cast<int>((nmo_m * nbf + 127u) / 128u);
+        scale_complex_occ_columns_kernel<<<blocks, 128>>>(d_cmat_k[m].ptr, d_occ_weights.ptr,
+                                                          d_cmat_w.ptr, nbf, nmo_m);
+        if (zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i,
+                       static_cast<int>(nmo_m), &one_z, d_cmat_w.ptr, nbf_i, d_cmat_k[m].ptr, nbf_i,
+                       &zero_z, d_wmat.ptr, nbf_i) != CUBLAS_STATUS_SUCCESS) {
+          error = "cuBLAS smeared k-point energy-weighted density W(k) build failed";
+          return false;
+        }
+      } else {
+        const int nocc_i = static_cast<int>(nocc);
+        const int scale_blocks = static_cast<int>((nocc * nbf + 127u) / 128u);
+        if (!solve_canonical_roothaan_kpoint_cuda(
+                cublas.handle, cusolver.handle, cusolver.params, d_fock_k[m].ptr, d_xmat_k[m].ptr,
+                nbf, nmo_k[m], nocc, d_temp_nbf_nmo.ptr, d_fprime.ptr, d_eig_vals.ptr, d_cmat.ptr,
+                d_vxc_tmp.ptr, d_heevd_work.ptr, heevd_dbytes, h_heevd_work.data(), heevd_hbytes,
+                d_info.ptr, error)) {
+          return false;
+        }
+        scale_complex_occ_columns_kernel<<<scale_blocks, 128>>>(d_cmat.ptr, d_eig_vals.ptr,
+                                                                d_cmat_w.ptr, nbf, nocc);
+        if (zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, nocc_i, &two_z,
+                       d_cmat_w.ptr, nbf_i, d_cmat.ptr, nbf_i, &zero_z, d_wmat.ptr,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS) {
+          error = "cuBLAS k-point energy-weighted density W(k) build failed";
+          return false;
+        }
       }
       if (!d_wmat.download(w_col_host.data(), nbf * nbf, error)) return false;
       w_row_k[m] = hermitian_col_to_row(w_col_host);
@@ -2883,8 +3038,18 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     error = "periodic PBE RKS currently requires electrically neutral cells (charge == 0)";
     return false;
   }
-  if (orbital_system.multiplicity != 1u || orbital_system.electron_count <= 0 ||
-      (orbital_system.electron_count % 2) != 0) {
+  const bool is_smeared = (options.occupation_scheme != core::PeriodicOccupationScheme::Fixed);
+  if (is_smeared) {
+    if (!std::isfinite(options.smearing_width_eh) || !(options.smearing_width_eh > 0.0)) {
+      error = "smeared periodic RKS requires a finite positive smearing_width_eh";
+      return false;
+    }
+    if (orbital_system.multiplicity != 1u || orbital_system.electron_count <= 0) {
+      error = "smeared periodic RKS requires a spin-paired singlet cell with positive electrons";
+      return false;
+    }
+  } else if (orbital_system.multiplicity != 1u || orbital_system.electron_count <= 0 ||
+             (orbital_system.electron_count % 2) != 0) {
     error = "periodic PBE RKS requires an even-electron closed-shell singlet cell";
     return false;
   }
@@ -2940,6 +3105,7 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
   }
   const std::size_t nbf = one_e.nbf;
   const std::size_t nocc = static_cast<std::size_t>(orbital_system.electron_count / 2);
+  const double target_nelec = static_cast<double>(orbital_system.electron_count);
 
   std::vector<double> x_mat;
   std::size_t nmo = 0;
@@ -2947,8 +3113,12 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
           one_e.overlap, nbf, options.overlap_lindep_threshold, x_mat, nmo, error)) {
     return false;
   }
-  if (nocc > nmo) {
+  if (!is_smeared && nocc > nmo) {
     error = "periodic basis has fewer linearly independent orbitals than occupied pairs";
+    return false;
+  }
+  if (is_smeared && target_nelec > 2.0 * static_cast<double>(nmo) + 1.0e-12) {
+    error = "periodic basis has fewer linearly independent orbitals than target electron count";
     return false;
   }
 
@@ -3112,6 +3282,15 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     return false;
   }
   std::vector<char> h_syevd_work(std::max<std::size_t>(1u, syevd_hbytes), 0);
+
+  // Allocate mandatory Gamma smearing workspaces BEFORE the optional AO-grid cache.
+  DeviceBuffer<double> d_cmat_scaled_gamma, d_occ_weights_gamma;
+  if (is_smeared) {
+    if (!d_cmat_scaled_gamma.allocate(nmo * nbf, error) ||
+        !d_occ_weights_gamma.allocate(nmo, error)) {
+      return false;
+    }
+  }
 
   // Bounded optional device AO-grid cache with automatic streaming fallback if
   // full-grid cache allocation fails on constrained device memory.
@@ -3306,10 +3485,51 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
   };
 
   // 3. Initial H_core diagonalization on GPU.
-  if (!solve_canonical_roothaan_cuda(
-          cublas.handle, cusolver.handle, cusolver.params, d_hcore.ptr, d_xmat.ptr, nbf, nmo, nocc,
-          d_temp_nmo_nbf.ptr, d_fprime.ptr, d_eps.ptr, d_cmat.ptr, d_density.ptr, d_syevd_work.ptr,
-          syevd_dbytes, h_syevd_work.data(), syevd_hbytes, d_info.ptr, error)) {
+  std::vector<double> eps(nmo, 0.0);
+  detail::PeriodicSmearedOccupationResult smeared_occ;
+  double current_entropy = 0.0;
+  double current_fermi = 0.0;
+  auto solve_gamma_roothaan = [&](const double* d_f_in, double* d_d_out,
+                                  bool write_density) -> bool {
+    if (!is_smeared) {
+      return solve_canonical_roothaan_cuda(
+          cublas.handle, cusolver.handle, cusolver.params, d_f_in, d_xmat.ptr, nbf, nmo, nocc,
+          d_temp_nmo_nbf.ptr, d_fprime.ptr, d_eps.ptr, d_cmat.ptr, d_d_out, d_syevd_work.ptr,
+          syevd_dbytes, h_syevd_work.data(), syevd_hbytes, d_info.ptr, error);
+    }
+    if (!diagonalize_canonical_roothaan_cuda(
+            cublas.handle, cusolver.handle, cusolver.params, d_f_in, d_xmat.ptr, nbf, nmo,
+            d_temp_nmo_nbf.ptr, d_fprime.ptr, d_eps.ptr, d_cmat.ptr, d_syevd_work.ptr, syevd_dbytes,
+            h_syevd_work.data(), syevd_hbytes, d_info.ptr, error)) {
+      return false;
+    }
+    if (!d_eps.download(eps.data(), nmo, error)) return false;
+    if (!detail::solve_periodic_smeared_occupations(options.occupation_scheme,
+                                                    options.smearing_width_eh, target_nelec, {eps},
+                                                    {1.0}, smeared_occ, error)) {
+      return false;
+    }
+    current_entropy = smeared_occ.entropy_energy;
+    current_fermi = smeared_occ.fermi_level;
+    if (!write_density) return true;
+    if (!d_occ_weights_gamma.upload(smeared_occ.occupations_k[0].data(), nmo, error)) return false;
+    const int scale_blocks = static_cast<int>((nmo * nbf + 127u) / 128u);
+    scale_occ_columns_kernel<<<scale_blocks, 128>>>(d_cmat.ptr, d_occ_weights_gamma.ptr,
+                                                    d_cmat_scaled_gamma.ptr, nmo, nbf, nmo);
+    const double one = 1.0;
+    const double zero = 0.0;
+    const int nbf_i = static_cast<int>(nbf);
+    const int nmo_i = static_cast<int>(nmo);
+    if (cublasDgemm(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, nbf_i, nmo_i, &one,
+                    d_cmat_scaled_gamma.ptr, nmo_i, d_cmat.ptr, nmo_i, &zero, d_d_out,
+                    nbf_i) != CUBLAS_STATUS_SUCCESS) {
+      error = "cuBLAS smeared density build failed in periodic PBE CUDA";
+      return false;
+    }
+    return true;
+  };
+
+  if (!solve_gamma_roothaan(d_hcore.ptr, d_density.ptr, /*write_density=*/true)) {
     return false;
   }
 
@@ -3342,7 +3562,7 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     const double e_kin = trace_product(density, one_e.kinetic);
     const double e_nuc = trace_product(density, one_e.nuclear);
     const double e_j = 0.5 * trace_product(density, j_mat);
-    total_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+    total_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc + current_entropy;
 
     const auto residual = scf::reference::commutator_residual(fock, density, one_e.overlap, nbf);
     last_rrms = scf::reference::residual_rms(residual);
@@ -3363,10 +3583,7 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
       error = "CUDA H2D copy of DIIS Fock failed in periodic PBE CUDA";
       return false;
     }
-    if (!solve_canonical_roothaan_cuda(
-            cublas.handle, cusolver.handle, cusolver.params, d_fock.ptr, d_xmat.ptr, nbf, nmo, nocc,
-            d_temp_nmo_nbf.ptr, d_fprime.ptr, d_eps.ptr, d_cmat.ptr, d_density.ptr,
-            d_syevd_work.ptr, syevd_dbytes, h_syevd_work.data(), syevd_hbytes, d_info.ptr, error)) {
+    if (!solve_gamma_roothaan(d_fock.ptr, d_density.ptr, /*write_density=*/true)) {
       return false;
     }
     if (!d_density.download(next_density.data(), next_density.size(), error)) return false;
@@ -3386,26 +3603,21 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
       !d_fock.download(fock.data(), fock.size(), error)) {
     return false;
   }
-  std::vector<double> eps(nmo, 0.0);
-  if (!d_eps.download(eps.data(), eps.size(), error)) return false;
 
   const double e_kin = trace_product(density, one_e.kinetic);
   const double e_nuc = trace_product(density, one_e.nuclear);
   const double e_j = 0.5 * trace_product(density, j_mat);
-  total_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+  const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+  if (converged && is_smeared) {
+    if (!solve_gamma_roothaan(d_fock.ptr, d_vxc_tmp.ptr, /*write_density=*/false)) return false;
+  } else if (!is_smeared) {
+    if (!d_eps.download(eps.data(), eps.size(), error)) return false;
+  }
+  total_e = internal_e + current_entropy;
   const auto final_res = scf::reference::commutator_residual(fock, density, one_e.overlap, nbf);
   last_rrms = scf::reference::residual_rms(final_res);
 
   if (options.compute_forces || options.compute_stress) {
-    // Re-diagonalize final physical Fock on GPU to obtain exact C_occ and eps_occ,
-    // then build energy-weighted density W = 2 C_occ diag(eps_occ) C_occ^T on GPU.
-    if (!solve_canonical_roothaan_cuda(
-            cublas.handle, cusolver.handle, cusolver.params, d_fock.ptr, d_xmat.ptr, nbf, nmo, nocc,
-            d_temp_nmo_nbf.ptr, d_fprime.ptr, d_eps.ptr, d_cmat.ptr, d_vxc_tmp.ptr,
-            d_syevd_work.ptr, syevd_dbytes, h_syevd_work.data(), syevd_hbytes, d_info.ptr, error)) {
-      return false;
-    }
-
     // Build periodic Becke cluster metadata on host first, then allocate all
     // post-SCF derivative device buffers. If the optional full-grid AO cache
     // leaves insufficient device memory for derivative workspaces, release the
@@ -3497,20 +3709,46 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
         return false;
       }
     }
-
-    const int scale_blocks = static_cast<int>((nocc * nbf + 127u) / 128u);
-    scale_occ_columns_kernel<<<scale_blocks, 128>>>(d_cmat.ptr, d_eps.ptr, d_cmat_w.ptr, nmo, nbf,
-                                                    nocc);
-    const double two = 2.0;
-    const double zero = 0.0;
     const int nbf_i = static_cast<int>(nbf);
     const int nmo_i = static_cast<int>(nmo);
-    const int nocc_i = static_cast<int>(nocc);
-    if (cublasDgemm(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, nbf_i, nocc_i, &two,
-                    d_cmat_w.ptr, nmo_i, d_cmat.ptr, nmo_i, &zero, d_wmat.ptr,
-                    nbf_i) != CUBLAS_STATUS_SUCCESS) {
-      error = "cuBLAS energy-weighted density build failed in periodic PBE CUDA";
-      return false;
+    const double zero = 0.0;
+    if (is_smeared) {
+      std::vector<double> w_weights(nmo, 0.0);
+      for (std::size_t i = 0; i < nmo; ++i) {
+        w_weights[i] = smeared_occ.occupations_k[0][i] * eps[i];
+      }
+      if (!d_occ_weights_gamma.upload(w_weights.data(), nmo, error)) return false;
+      const int scale_blocks = static_cast<int>((nmo * nbf + 127u) / 128u);
+      scale_occ_columns_kernel<<<scale_blocks, 128>>>(d_cmat.ptr, d_occ_weights_gamma.ptr,
+                                                      d_cmat_w.ptr, nmo, nbf, nmo);
+      const double one = 1.0;
+      if (cublasDgemm(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, nbf_i, nmo_i, &one,
+                      d_cmat_w.ptr, nmo_i, d_cmat.ptr, nmo_i, &zero, d_wmat.ptr,
+                      nbf_i) != CUBLAS_STATUS_SUCCESS) {
+        error = "cuBLAS smeared energy-weighted density build failed in periodic PBE CUDA";
+        return false;
+      }
+    } else {
+      // Re-diagonalize final physical Fock on GPU to obtain exact C_occ and eps_occ,
+      // then build energy-weighted density W = 2 C_occ diag(eps_occ) C_occ^T on GPU.
+      if (!solve_canonical_roothaan_cuda(cublas.handle, cusolver.handle, cusolver.params,
+                                         d_fock.ptr, d_xmat.ptr, nbf, nmo, nocc, d_temp_nmo_nbf.ptr,
+                                         d_fprime.ptr, d_eps.ptr, d_cmat.ptr, d_vxc_tmp.ptr,
+                                         d_syevd_work.ptr, syevd_dbytes, h_syevd_work.data(),
+                                         syevd_hbytes, d_info.ptr, error)) {
+        return false;
+      }
+      const int scale_blocks = static_cast<int>((nocc * nbf + 127u) / 128u);
+      scale_occ_columns_kernel<<<scale_blocks, 128>>>(d_cmat.ptr, d_eps.ptr, d_cmat_w.ptr, nmo, nbf,
+                                                      nocc);
+      const double two = 2.0;
+      const int nocc_i = static_cast<int>(nocc);
+      if (cublasDgemm(cublas.handle, CUBLAS_OP_T, CUBLAS_OP_N, nbf_i, nbf_i, nocc_i, &two,
+                      d_cmat_w.ptr, nmo_i, d_cmat.ptr, nmo_i, &zero, d_wmat.ptr,
+                      nbf_i) != CUBLAS_STATUS_SUCCESS) {
+        error = "cuBLAS energy-weighted density build failed in periodic PBE CUDA";
+        return false;
+      }
     }
     std::vector<double> w_mat(nbf * nbf, 0.0);
     if (!d_wmat.download(w_mat.data(), w_mat.size(), error)) return false;
@@ -3660,6 +3898,10 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
   result.nuclear_energy = e_nuc;
   result.hartree_energy = e_j;
   result.xc_energy = exc;
+  result.internal_energy = internal_e;
+  result.entropy_energy = current_entropy;
+  result.fermi_level = current_fermi;
+  result.has_smearing = is_smeared;
   result.energy_change = std::isfinite(last_de) ? last_de : 0.0;
   result.density_rms = std::isfinite(last_drms) ? last_drms : 0.0;
   result.residual_rms = last_rrms;

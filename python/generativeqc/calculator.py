@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 
     from .host_resources import HostResources
     from .orbital_stability import StabilityCheckOptions, StabilityReport
-    from .periodic import Cell, KPointSampling
+    from .periodic import Cell, KPointSampling, OccupationMetadata
     from .spin_roots import SpinRootPolicy, SpinRootResult
 
 from ._calculator_execution import _UNSET
@@ -1944,7 +1944,16 @@ class Calculator(
                         )
                         is not None
                     ),
-                    supports_metallic_occupations=False,
+                    supports_metallic_occupations=(
+                        self._method
+                        in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS)
+                        and getattr(
+                            self._library,
+                            "generativeqc_system_set_periodic_smearing_v1",
+                            None,
+                        )
+                        is not None
+                    ),
                     supports_exact_exchange=False,
                 ),
             )
@@ -3032,6 +3041,7 @@ class Calculator(
         properties: Iterable[str] | None = None,
         stability_check: bool | str | StabilityCheckOptions | None = _UNSET,
         kpoints: KPointSampling | None = None,
+        occupations: OccupationMetadata | None = None,
     ) -> Result:
         """Compute energy, optional analytic forces and mean-field electronic properties.
 
@@ -3078,6 +3088,7 @@ class Calculator(
                 properties=properties,
                 stability_check=resolved_stability,
                 kpoints=kpoints,
+                occupations=occupations,
             )
 
     def singlepoint_components(

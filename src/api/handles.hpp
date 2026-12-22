@@ -132,6 +132,8 @@ struct generativeqc_calculation {
   std::optional<double> spin_squared;
   /** Converged periodic Gamma-point GFN2-xTB energy decomposition; cleared before execution. */
   std::optional<generativeqc_gfn2_periodic_energy_diagnostic_v1> gfn2_periodic_energy_diagnostic;
+  /** Converged smeared periodic occupation thermodynamics; cleared before execution. */
+  std::optional<generativeqc_periodic_occupation_diagnostic_v1> periodic_occupation_diagnostic;
   std::optional<generativeqc::dft::ScfDiagnostic> ks_diagnostic;
   std::optional<generativeqc::scf::initial_guess::PreliminaryDiagnostic> initial_guess;
   /** Same-transaction MP2 companion; absent on legacy/rejected/failed replay. */

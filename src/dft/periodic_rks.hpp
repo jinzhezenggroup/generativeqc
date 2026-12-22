@@ -46,6 +46,9 @@ struct PeriodicRksOptions {
   /** When true, execute the complex Bloch k-point path even for Gamma-only input
    * (used by tests verifying exact Gamma-limit parity of the general-k solver). */
   bool force_kpoint_path{false};
+  /** Electronic occupation scheme and smearing width sigma (Hartree). */
+  core::PeriodicOccupationScheme occupation_scheme{core::PeriodicOccupationScheme::Fixed};
+  double smearing_width_eh{0.0};
 };
 
 /** Decomposed result and diagnostics from Gamma-point periodic RKS PBE. */
@@ -58,6 +61,13 @@ struct PeriodicRksResult {
   double nuclear_energy{};
   double hartree_energy{};
   double xc_energy{};
+  /** Electronic internal energy E_int = E_ion + E_kin + E_nuc + E_J + E_xc (Hartree). */
+  double internal_energy{};
+  /** Electronic entropy contribution E_ent = -T*S (Hartree; 0 for fixed occupations). */
+  double entropy_energy{};
+  /** Chemical potential / Fermi level mu (Hartree; valid when has_smearing is true). */
+  double fermi_level{};
+  bool has_smearing{false};
   double energy_change{};
   double density_rms{};
   double residual_rms{};
@@ -146,6 +156,26 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
 bool build_periodic_canonical_orthogonalizer(const std::vector<double>& overlap, std::size_t nbf,
                                              double lindep_threshold, std::vector<double>& x_mat,
                                              std::size_t& nmo, std::string& error);
+
+/** Result of solving Brillouin-zone smeared metallic occupations for spin-paired RKS. */
+struct PeriodicSmearedOccupationResult {
+  /** Spatial orbital occupations n_{m,i} = 2 * f((eps_{m,i} - mu) / sigma) per k-point. */
+  std::vector<std::vector<double>> occupations_k;
+  /** Chemical potential / Fermi level mu in Hartree. */
+  double fermi_level{};
+  /** Electronic entropy contribution E_ent (Hartree) so Mermin free energy is E_int + E_ent. */
+  double entropy_energy{};
+};
+
+/** Solve spin-paired RKS smeared occupations across the Brillouin zone so that
+ * sum_{m, i} w_m * n_{m, i} == nelec using Fermi-Dirac, Gaussian, or Methfessel-Paxton (order 1).
+ * The returned entropy_energy satisfies d(E_int + E_ent)/dn_{m,i} = mu for exact variational
+ * forces and Cauchy stress of the Mermin free energy A = E_int + E_ent. */
+bool solve_periodic_smeared_occupations(core::PeriodicOccupationScheme scheme,
+                                        double smearing_width_eh, double nelec,
+                                        const std::vector<std::vector<double>>& eps_k,
+                                        const std::vector<double>& weights_k,
+                                        PeriodicSmearedOccupationResult& out, std::string& error);
 
 }  // namespace detail
 

@@ -519,6 +519,28 @@ generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1(
     const generativeqc_calculation* calculation,
     generativeqc_gfn2_periodic_energy_diagnostic_v1* diagnostic);
 
+/** Read converged metallic smearing thermodynamics from a periodic calculation.
+ * Returns NOT_IMPLEMENTED before execution, for fixed-occupation or non-periodic
+ * runs, or when the calculation did not produce smeared occupation diagnostics. */
+/** @native-contract generativeqc_calculation_get_periodic_occupation_diagnostic_v1
+ * @behavior Copy converged chemical potential, electronic entropy, internal energy, and Mermin
+ * free energy from a smeared periodic calculation.
+ * @inputs Live calculation handle and optional initialized versioned diagnostic descriptor. NULL
+ * diagnostic probes availability.
+ * @outputs Copies scheme, smearing width, Fermi level, electronic entropy energy, internal
+ * energy, and Mermin free energy. Leaves caller output untouched on error.
+ * @errors INVALID_ARGUMENT for a NULL calculation handle; ABI_MISMATCH for descriptor size or
+ * version mismatch; NOT_IMPLEMENTED when no smeared periodic occupation diagnostic is retained.
+ * @lifetime Output buffer is borrowed only for this call; keep the calculation and its context
+ * alive throughout the call.
+ * @execution Synchronous; serialize calls involving the same owner/context.
+ * @units smearing_width_eh, fermi_level_eh, entropy_energy_eh, internal_energy_eh, and
+ * free_energy_eh are all in Hartree.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_periodic_occupation_diagnostic_v1(
+    const generativeqc_calculation* calculation,
+    generativeqc_periodic_occupation_diagnostic_v1* diagnostic);
+
 /** Query completed KS state and optionally copy its entire iteration history.
  * NULL history/zero capacity queries summary or availability only. To copy
  * history, allocate at least out->history_count initialized descriptors and

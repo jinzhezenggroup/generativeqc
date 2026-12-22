@@ -224,6 +224,25 @@ GENERATIVEQC_API generativeqc_status generativeqc_system_create_periodic_v1(
 GENERATIVEQC_API generativeqc_status generativeqc_system_set_periodic_kpoints_v1(
     generativeqc_context* context, generativeqc_system* system, const double* kpoints_fractional,
     const double* weights, uint32_t kpoint_count);
+/** Configure metallic electronic occupation smearing on a periodic system handle. */
+/** @native-contract generativeqc_system_set_periodic_smearing_v1
+ * @behavior Validate and store an electronic occupation scheme and smearing width sigma in
+ * Hartree on an existing 3-D periodic system handle.
+ * @inputs context, system (created by generativeqc_system_create_periodic_v1), scheme
+ * (FIXED=0, FERMI_DIRAC=1, GAUSSIAN=2, or METHFESSEL_PAXTON=3), and smearing_width_eh
+ * (0.0 for FIXED; strictly positive finite Hartree width for smeared schemes).
+ * @outputs Replaces the occupation scheme and smearing width on system on success; leaves
+ * system unchanged on any failure.
+ * @lifetime Value-only configuration copied into system; no external buffer is retained.
+ * @errors INVALID_ARGUMENT for NULL pointers, non-periodic system handles, unknown scheme IDs,
+ * non-finite width, nonzero width with FIXED, or non-positive width with smeared schemes.
+ * Does not itself admit metallic smearing for methods without smearing capability.
+ * @execution Synchronous; serialize calls involving the same context.
+ * @units smearing_width_eh is in Hartree (for Fermi-Dirac, sigma = k_B * T_e).
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_system_set_periodic_smearing_v1(
+    generativeqc_context* context, generativeqc_system* system,
+    generativeqc_periodic_occupation_scheme scheme, double smearing_width_eh);
 /** @native-contract generativeqc_bundled_basis_catalog_sha256
  * @behavior Query the canonical-JSON SHA-256 of the compiled bundled basis source pack.
  * @outputs Returns a nonnull, lowercase 64-digit NUL-terminated checksum, not a method

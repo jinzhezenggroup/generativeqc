@@ -5248,6 +5248,40 @@
         "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
       }
     },
+    "generativeqc/periodic.py:OccupationMetadata.fermi_dirac": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:OccupationMetadata.fixed": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:OccupationMetadata.gaussian": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:OccupationMetadata.methfessel_paxton": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
     "generativeqc/periodic.py:OccupationMetadata.to_payload": {
       "kind": "function",
       "profile": "accessor",

@@ -105,6 +105,8 @@ struct Result {
   /** Decomposed periodic Gamma-point GFN2-xTB energy diagnostic; absent for
    * molecular, non-GFN2, or unconverged solves. */
   std::optional<generativeqc_gfn2_periodic_energy_diagnostic_v1> gfn2_periodic_energy_diagnostic;
+  /** Converged smeared periodic occupation thermodynamics; absent for fixed-occupation runs. */
+  std::optional<generativeqc_periodic_occupation_diagnostic_v1> periodic_occupation_diagnostic;
   /** Completed KS solve, moved through the adapter and ABI handle. Keeping a
    * single exported history owner preserves the method resource bound. */
   std::optional<dft::ScfDiagnostic> ks_diagnostic;

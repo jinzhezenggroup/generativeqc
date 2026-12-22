@@ -1027,6 +1027,10 @@ generativeqc_status validate_dft_system(generativeqc_method, const core::System&
     detail = "DFT requires an explicit Gaussian orbital basis";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
+  if (system.periodic.enabled && system.periodic.is_smeared() && system.multiplicity == 1u &&
+      system.electron_count > 0) {
+    return GENERATIVEQC_STATUS_SUCCESS;
+  }
   const int spin_excess = static_cast<int>(system.multiplicity) - 1;
   if (system.electron_count > 0 && spin_excess >= 0 && spin_excess <= system.electron_count &&
       (system.electron_count - spin_excess) % 2 == 0)

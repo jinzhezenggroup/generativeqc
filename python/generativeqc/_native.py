@@ -338,6 +338,26 @@ class PeriodicStressV1(ctypes.Structure):
     ]
 
 
+PERIODIC_OCCUPATION_FIXED = 0
+PERIODIC_OCCUPATION_FERMI_DIRAC = 1
+PERIODIC_OCCUPATION_GAUSSIAN = 2
+PERIODIC_OCCUPATION_METHFESSEL_PAXTON = 3
+
+
+class PeriodicOccupationDiagnosticV1(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("abi_version", ctypes.c_uint32),
+        ("available", ctypes.c_int32),
+        ("scheme", ctypes.c_uint32),
+        ("smearing_width_eh", ctypes.c_double),
+        ("fermi_level_eh", ctypes.c_double),
+        ("entropy_energy_eh", ctypes.c_double),
+        ("internal_energy_eh", ctypes.c_double),
+        ("free_energy_eh", ctypes.c_double),
+    ]
+
+
 class KsSemilocalComponentDescriptor(ctypes.Structure):
     _fields_ = [
         ("component_id", ctypes.c_char_p),
@@ -1986,6 +2006,14 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.c_uint32,
         ]
         library.generativeqc_system_set_periodic_kpoints_v1.restype = ctypes.c_int
+    if hasattr(library, "generativeqc_system_set_periodic_smearing_v1"):
+        library.generativeqc_system_set_periodic_smearing_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_double,
+        ]
+        library.generativeqc_system_set_periodic_smearing_v1.restype = ctypes.c_int
     for name in (
         "generativeqc_correlation_auxiliary_system_create_v1",
         "generativeqc_ks_auxiliary_system_create_v1",
@@ -2170,6 +2198,14 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.POINTER(Gfn2PeriodicEnergyDiagnosticV1),
         ]
         library.generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1.restype = ctypes.c_int
+    if hasattr(
+        library, "generativeqc_calculation_get_periodic_occupation_diagnostic_v1"
+    ):
+        library.generativeqc_calculation_get_periodic_occupation_diagnostic_v1.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(PeriodicOccupationDiagnosticV1),
+        ]
+        library.generativeqc_calculation_get_periodic_occupation_diagnostic_v1.restype = ctypes.c_int
     if hasattr(library, "generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1"):
         library.generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1.argtypes = [
             ctypes.c_void_p,

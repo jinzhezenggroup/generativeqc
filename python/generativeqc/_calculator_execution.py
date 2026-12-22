@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from .accuracy import TargetAccuracy
-    from .periodic import Cell, KPointSampling
+    from .periodic import Cell, KPointSampling, OccupationMetadata
 
 
 def _calc_mod() -> ModuleType:
@@ -1535,9 +1535,11 @@ class _CalculatorExecutionMixin:
         component_outputs: dict[str, Result] | None = None,
         stability_check: typing.Any = None,
         kpoints: KPointSampling | None = None,
+        occupations: OccupationMetadata | None = None,
     ) -> Result:
         """Execute under the retained context's transaction lock, when present."""
         from .periodic import (
+            _KB_HARTREE_PER_KELVIN,
             Cell,
             KPointSampling,
             OccupationMetadata,
@@ -1560,7 +1562,21 @@ class _CalculatorExecutionMixin:
                 )
             if not isinstance(kpoints, KPointSampling):
                 raise TypeError("kpoints must be a KPointSampling instance or None")
+        if occupations is not None:
+            if periodic_cell is None:
+                raise ValueError(
+                    "occupations can only be specified for periodic Cell calculations"
+                )
+            if not isinstance(occupations, OccupationMetadata):
+                raise TypeError(
+                    "occupations must be an OccupationMetadata instance or None"
+                )
         resolved_kpoints = KPointSampling.gamma() if kpoints is None else kpoints
+        requested_occupations = occupations
+        is_smeared_request = (
+            requested_occupations is not None
+            and requested_occupations.scheme != "fixed"
+        )
         intent = getattr(self, "_provider_initialization_intent", None)
         if intent is not None:
             from ._provider_initialization_lifetime import require_no_pending_owner
@@ -1615,11 +1631,56 @@ class _CalculatorExecutionMixin:
                     f"periodic {self._method_name!r} currently requires "
                     "electrically neutral cells (charge == 0)"
                 )
+            if requested_occupations is not None:
+                if not periodic_caps.supports_metallic_occupations:
+                    raise NotImplementedError(
+                        f"explicit periodic occupations are not admitted for "
+                        f"{self._method_name!r} on backend {self._device_name!r}"
+                    )
+                if is_smeared_request:
+                    if requested_occupations.objective != "mermin_free_energy":
+                        raise NotImplementedError(
+                            "periodic metallic smearing currently requires "
+                            "objective='mermin_free_energy'"
+                        )
+                    if (
+                        requested_occupations.smearing_width_eh is not None
+                        and requested_occupations.electronic_temperature_k is not None
+                    ):
+                        w_eh = float(requested_occupations.smearing_width_eh)
+                        expected_w_eh = (
+                            float(requested_occupations.electronic_temperature_k)
+                            * _KB_HARTREE_PER_KELVIN
+                        )
+                        if abs(w_eh - expected_w_eh) > 1.0e-9 * max(
+                            w_eh, expected_w_eh
+                        ):
+                            raise ValueError(
+                                "smearing_width_eh and electronic_temperature_k are "
+                                "inconsistent with sigma = k_B * T_e"
+                            )
+                    width_eh = (
+                        float(requested_occupations.smearing_width_eh)
+                        if requested_occupations.smearing_width_eh is not None
+                        else float(requested_occupations.electronic_temperature_k)
+                        * _KB_HARTREE_PER_KELVIN
+                    )
+                    if not (width_eh > 0.0):
+                        raise ValueError(
+                            "smeared occupation scheme requires a strictly positive "
+                            "smearing_width_eh or electronic_temperature_k"
+                        )
             if self._method in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS):
                 electron_count = (
                     sum(atom.atomic_number for atom in periodic_cell.atoms) - charge
                 )
-                if (
+                if is_smeared_request:
+                    if multiplicity != 1 or electron_count <= 0:
+                        raise NotImplementedError(
+                            f"smeared periodic {self._method_name!r} requires a spin-paired "
+                            "cell (multiplicity == 1) with at least one electron"
+                        )
+                elif (
                     multiplicity != 1
                     or electron_count <= 0
                     or (electron_count % 2) != 0
@@ -1896,6 +1957,9 @@ class _CalculatorExecutionMixin:
                 multiplicity,
                 cell=periodic_cell,
                 kpoints=resolved_kpoints if periodic_cell is not None else None,
+                occupations=(
+                    requested_occupations if periodic_cell is not None else None
+                ),
             )
             if provider_transaction is not None:
                 provider_transaction.system = system
@@ -2173,25 +2237,67 @@ class _CalculatorExecutionMixin:
                         entropy_eh = float(pdiag.entropy_energy)
                     elif pstatus != _native.STATUS_NOT_IMPLEMENTED:
                         _native.check(self._library, pstatus, context=context)
-                occupations = (
-                    OccupationMetadata(
-                        scheme="fermi_dirac",
-                        electronic_temperature_k=300.0,
-                        objective="mermin_free_energy",
-                        entropy_contribution_eh=entropy_eh,
+                occ_diag_fn = getattr(
+                    self._library,
+                    "generativeqc_calculation_get_periodic_occupation_diagnostic_v1",
+                    None,
+                )
+                smeared_occ_meta: OccupationMetadata | None = None
+                if occ_diag_fn is not None and bool(result_descriptor.converged):
+                    occ_diag = _native.PeriodicOccupationDiagnosticV1(
+                        ctypes.sizeof(_native.PeriodicOccupationDiagnosticV1),
+                        _native.ABI_VERSION,
                     )
-                    if self._method == _native.METHOD_GFN2_XTB
-                    else OccupationMetadata(
-                        scheme="fixed",
-                        electronic_temperature_k=0.0,
-                        objective="internal_energy",
+                    occ_status = occ_diag_fn(calculation, ctypes.byref(occ_diag))
+                    if occ_status == _native.STATUS_SUCCESS and occ_diag.available:
+                        scheme_names = {
+                            _native.PERIODIC_OCCUPATION_FIXED: "fixed",
+                            _native.PERIODIC_OCCUPATION_FERMI_DIRAC: "fermi_dirac",
+                            _native.PERIODIC_OCCUPATION_GAUSSIAN: "gaussian",
+                            _native.PERIODIC_OCCUPATION_METHFESSEL_PAXTON: "methfessel_paxton",
+                        }
+                        scheme_name = scheme_names.get(int(occ_diag.scheme), "fixed")
+                        width_val = float(occ_diag.smearing_width_eh)
+                        smeared_occ_meta = OccupationMetadata(
+                            scheme=scheme_name,
+                            electronic_temperature_k=width_val / _KB_HARTREE_PER_KELVIN,
+                            smearing_width_eh=width_val,
+                            fermi_level_eh=float(occ_diag.fermi_level_eh),
+                            objective="mermin_free_energy",
+                            entropy_contribution_eh=float(occ_diag.entropy_energy_eh),
+                        )
+                        if energy_components is None:
+                            energy_components = {
+                                "internal": float(occ_diag.internal_energy_eh),
+                                "entropy": float(occ_diag.entropy_energy_eh),
+                                "free": float(occ_diag.free_energy_eh),
+                                "total": float(occ_diag.free_energy_eh),
+                            }
+                    elif occ_status != _native.STATUS_NOT_IMPLEMENTED:
+                        _native.check(self._library, occ_status, context=context)
+                resolved_occupations = (
+                    smeared_occ_meta
+                    if smeared_occ_meta is not None
+                    else (
+                        OccupationMetadata(
+                            scheme="fermi_dirac",
+                            electronic_temperature_k=300.0,
+                            objective="mermin_free_energy",
+                            entropy_contribution_eh=entropy_eh,
+                        )
+                        if self._method == _native.METHOD_GFN2_XTB
+                        else OccupationMetadata(
+                            scheme="fixed",
+                            electronic_temperature_k=0.0,
+                            objective="internal_energy",
+                        )
                     )
                 )
                 periodic_metadata = PeriodicMetadata.from_cell(
                     periodic_cell,
                     periodic_backend=backend,
                     kpoints=resolved_kpoints,
-                    occupations=occupations,
+                    occupations=resolved_occupations,
                     stress_convention=(
                         StressConvention() if stress is not None else None
                     ),
