@@ -3041,6 +3041,12 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
     return false;
   }
   for (auto& kp : kpoints) kp.weight /= weight_sum;
+  const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
+  const double ax = is_pbe0 ? 0.25 : 0.0;
+  std::array<std::size_t, 3> pbe0_kmesh{1u, 1u, 1u};
+  if (is_pbe0) {
+    if (!integrals::infer_uniform_kpoint_mesh(kpoints, pbe0_kmesh, error)) return false;
+  }
   integrals::PeriodicOneElectronKPoints one_e;
   if (!integrals::build_periodic_one_electron_kpoints(cell, normalized_orb, kpoints, gopt, one_e,
                                                       error)) {
@@ -3082,17 +3088,13 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
     return false;
   }
 
-  const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
-  const double ax = is_pbe0 ? 0.25 : 0.0;
   double madelung_const = 0.0;
   std::array<double, 9> d_madelung_d_eps{};
   integrals::PeriodicRsGdfKPointsExchange exx_df;
   if (is_pbe0) {
-    std::array<std::size_t, 3> kmesh{};
-    if (!integrals::infer_uniform_kpoint_mesh(kpoints, kmesh, error)) return false;
     if (!integrals::evaluate_periodic_madelung_constant(
-            cell, kmesh, options.ewald_eta_override, options.screening_tolerance, madelung_const,
-            options.compute_stress ? &d_madelung_d_eps : nullptr, error)) {
+            cell, pbe0_kmesh, options.ewald_eta_override, options.screening_tolerance,
+            madelung_const, options.compute_stress ? &d_madelung_d_eps : nullptr, error)) {
       return false;
     }
     if (!integrals::build_periodic_rs_gdf_kpoints_exchange(

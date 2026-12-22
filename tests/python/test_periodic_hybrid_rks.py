@@ -75,17 +75,62 @@ def test_periodic_pbe0_capabilities_and_fail_closed_nonuniform_kpoints() -> None
     assert pcaps.supports_metallic_occupations is True
     assert pcaps.supports_exact_exchange is True
 
-    # Non-uniform explicit k-point sets must fail closed for periodic hybrid Ewald G=0.
+    # Non-uniform explicit k-point sets must fail closed before native allocation/SCF.
     non_uniform = KPointSampling.explicit(
         kpoints_fractional=[(0.0, 0.0, 0.0), (0.3, 0.0, 0.0)],
         weights=[0.5, 0.5],
     )
-    with pytest.raises(
-        (RuntimeError, NotImplementedError, ValueError), match="uniform"
-    ):
+    with pytest.raises(NotImplementedError, match="uniform"):
         calc.singlepoint(
             _h2_triclinic_cell(), properties=("energy",), kpoints=non_uniform
         )
+
+    # Custom MethodIR carrying non-canonical exact-exchange fraction must not
+    # advertise periodic exact exchange.
+    from fractions import Fraction
+
+    from generativeqc_compiler.method.spec import (
+        ExactExchangePrimitive,
+        FunctionalSpec,
+        MethodIR,
+        SemilocalXCPrimitive,
+    )
+
+    non_canonical_pbe0 = MethodIR(
+        identifier="PBE0",
+        spin="unpolarized",
+        primitives=(
+            SemilocalXCPrimitive(
+                FunctionalSpec(
+                    identifier="method-ir-semilocal",
+                    components=(
+                        ("GGA_C_PBE", Fraction(1, 1)),
+                        ("GGA_X_PBE", Fraction(1, 2)),
+                    ),
+                    spin="unpolarized",
+                )
+            ),
+            ExactExchangePrimitive(coefficient=Fraction(1, 2)),
+        ),
+    )
+    custom_calc = Calculator(non_canonical_pbe0, basis="sto-3g", device="cpu")
+    assert custom_calc.capabilities.periodic.supported is False
+    assert custom_calc.capabilities.periodic.supports_exact_exchange is False
+
+    # Huge equivalent fractional k-point coordinates (e.g. 1e308 == 0 mod 1) must
+    # reduce identically to the reference 2x1x1 uniform mesh before q = k_n - k_m.
+    ref_2x1x1 = KPointSampling.explicit(
+        kpoints_fractional=[(0.0, 0.0, 0.0), (0.5, 0.0, 0.0)],
+        weights=[0.5, 0.5],
+    )
+    huge_2x1x1 = KPointSampling.explicit(
+        kpoints_fractional=[(1.0e308, 0.0, 0.0), (0.5, 0.0, 0.0)],
+        weights=[0.5, 0.5],
+    )
+    cell = _h2_triclinic_cell()
+    e_ref = calc.singlepoint(cell, properties=("energy",), kpoints=ref_2x1x1).energy
+    e_huge = calc.singlepoint(cell, properties=("energy",), kpoints=huge_2x1x1).energy
+    assert abs(e_huge - e_ref) < 1.0e-12
 
 
 @pytest.mark.parametrize(

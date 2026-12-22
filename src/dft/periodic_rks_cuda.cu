@@ -1954,6 +1954,10 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
   const bool is_r2scan = (options.xc_functional == PeriodicXcFunctional::R2scan);
   const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
   const double ax = is_pbe0 ? 0.25 : 0.0;
+  std::array<std::size_t, 3> pbe0_kmesh{1u, 1u, 1u};
+  if (is_pbe0) {
+    if (!integrals::infer_uniform_kpoint_mesh(kpoints, pbe0_kmesh, error)) return false;
+  }
 
   integrals::PeriodicGaussianOptions gopt;
   gopt.screening_tolerance = options.screening_tolerance;
@@ -1983,11 +1987,9 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
   std::array<double, 9> d_madelung_d_eps{};
   integrals::PeriodicRsGdfKPointsExchange exx_df;
   if (is_pbe0) {
-    std::array<std::size_t, 3> kmesh{};
-    if (!integrals::infer_uniform_kpoint_mesh(kpoints, kmesh, error)) return false;
     if (!integrals::evaluate_periodic_madelung_constant(
-            cell, kmesh, options.ewald_eta_override, options.screening_tolerance, madelung_const,
-            options.compute_stress ? &d_madelung_d_eps : nullptr, error)) {
+            cell, pbe0_kmesh, options.ewald_eta_override, options.screening_tolerance,
+            madelung_const, options.compute_stress ? &d_madelung_d_eps : nullptr, error)) {
       return false;
     }
     if (!integrals::build_periodic_rs_gdf_kpoints_exchange(cell, orbital_system, *aux_ptr, kpoints,

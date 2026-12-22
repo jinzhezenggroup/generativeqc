@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import math
 import typing
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -30,6 +31,87 @@ if TYPE_CHECKING:
 
     from .accuracy import TargetAccuracy
     from .periodic import Cell, KPointSampling, OccupationMetadata
+
+
+def _require_uniform_periodic_kpoint_mesh(kpoints: typing.Any) -> None:
+    """Validate that an explicit k-point set forms a uniform 3-D mesh with uniform weights."""
+    pts = kpoints.kpoints_fractional
+    weights = kpoints.weights
+    nk = len(pts)
+    if nk == 0 or len(weights) != nk:
+        raise NotImplementedError(
+            "periodic hybrid DFT exact exchange requires a non-empty uniform 3-D k-point mesh"
+        )
+    w_sum = sum(float(w) for w in weights)
+    if not math.isfinite(w_sum) or w_sum <= 0.0:
+        raise NotImplementedError(
+            "periodic hybrid DFT exact exchange requires positive finite uniform k-point weights"
+        )
+    expected_w = 1.0 / float(nk)
+    for w in weights:
+        nw = float(w) / w_sum
+        if not math.isfinite(nw) or abs(nw - expected_w) > 1.0e-7:
+            raise NotImplementedError(
+                "periodic hybrid DFT exact exchange requires uniform k-point weights (1/N_k)"
+            )
+    if nk == 1:
+        return
+    tol = 1.0e-8
+    wrapped: list[tuple[float, float, float]] = []
+    for pt in pts:
+        wpt = []
+        for coord in pt:
+            val = float(coord) - math.floor(float(coord))
+            if val >= 1.0 - tol or val < tol:
+                val = 0.0
+            wpt.append(val)
+        wrapped.append((wpt[0], wpt[1], wpt[2]))
+    uniq: list[list[float]] = [[], [], []]
+    for d in range(3):
+        for wpt in wrapped:
+            f = wpt[d]
+            if not any(
+                abs(f - u) <= tol or abs(abs(f - u) - 1.0) <= tol for u in uniq[d]
+            ):
+                uniq[d].append(f)
+        uniq[d].sort()
+        nd = len(uniq[d])
+        if nd > 1:
+            step = 1.0 / float(nd)
+            for i in range(nd):
+                nxt = uniq[d][i + 1] if i + 1 < nd else uniq[d][0] + 1.0
+                if abs((nxt - uniq[d][i]) - step) > tol:
+                    raise NotImplementedError(
+                        "periodic hybrid DFT exact exchange requires a uniform 3-D k-point mesh "
+                        "with uniform spacing along each reciprocal axis"
+                    )
+    nx, ny, nz = len(uniq[0]), len(uniq[1]), len(uniq[2])
+    if nx * ny * nz != nk:
+        raise NotImplementedError(
+            "periodic hybrid DFT exact exchange requires a complete uniform 3-D k-point mesh "
+            "(N_x * N_y * N_z == N_k)"
+        )
+    seen: set[tuple[int, int, int]] = set()
+    for wpt in wrapped:
+        idx = []
+        for d in range(3):
+            found = -1
+            for i, u in enumerate(uniq[d]):
+                diff = abs(wpt[d] - u)
+                if diff <= tol or abs(diff - 1.0) <= tol:
+                    found = i
+                    break
+            if found < 0:
+                raise NotImplementedError(
+                    "periodic hybrid DFT exact exchange requires a uniform 3-D k-point mesh"
+                )
+            idx.append(found)
+        key = (idx[0], idx[1], idx[2])
+        if key in seen:
+            raise NotImplementedError(
+                "periodic hybrid DFT exact exchange does not admit duplicate k-points in a uniform mesh"
+            )
+        seen.add(key)
 
 
 def _calc_mod() -> ModuleType:
@@ -1697,6 +1779,11 @@ class _CalculatorExecutionMixin:
                     f"general k-point sampling is not yet admitted for periodic "
                     f"{self._method_name!r} on backend {self._device_name!r}"
                 )
+            if (
+                periodic_caps.supports_exact_exchange
+                and resolved_kpoints.mode == "explicit"
+            ):
+                _require_uniform_periodic_kpoint_mesh(resolved_kpoints)
             unadmitted_periodic_props = (
                 requested_properties - periodic_caps.supported_properties
             )

@@ -5970,8 +5970,9 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
           ks.abi_version != GENERATIVEQC_ABI_VERSION) {
         throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH, "KS execution-plan ABI mismatch");
       }
-      if (ks.has_nonlocal_correlation != 0u || ks.semilocal_range_omega != 0.0 ||
-          ks.semilocal_component_count != 2u || ks.semilocal_components == nullptr) {
+      if (ks.has_nonlocal_correlation != 0u || !std::isfinite(ks.semilocal_range_omega) ||
+          ks.semilocal_range_omega != 0.0 || ks.semilocal_component_count != 2u ||
+          ks.semilocal_components == nullptr) {
         throw MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
             "periodic Gaussian DFT currently admits only RKS PBE, r2SCAN, and global hybrid PBE0");
@@ -5980,8 +5981,9 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
       if (ks.exchange_term_count == 1u && descriptor.method == GENERATIVEQC_METHOD_PBE_RKS) {
         if (ks.exchange_terms == nullptr ||
             ks.exchange_terms[0].operator_kind != GENERATIVEQC_KS_EXCHANGE_FULL_RANGE ||
+            !std::isfinite(ks.exchange_terms[0].coefficient) ||
             std::abs(ks.exchange_terms[0].coefficient - 0.25) > 1.0e-12 ||
-            ks.exchange_terms[0].omega != 0.0) {
+            !std::isfinite(ks.exchange_terms[0].omega) || ks.exchange_terms[0].omega != 0.0) {
           throw MethodError(
               GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
               "periodic PBE0 RKS requires exact full-range exchange with fraction 0.25");
@@ -6002,7 +6004,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
       bool has_c = false;
       for (std::uint32_t i = 0; i < ks.semilocal_component_count; ++i) {
         const auto& comp = ks.semilocal_components[i];
-        if (comp.component_id == nullptr) continue;
+        if (comp.component_id == nullptr || !std::isfinite(comp.coefficient)) continue;
         const std::string_view cid(comp.component_id);
         if (cid == expected_x && std::abs(comp.coefficient - expected_x_coeff) <= 1.0e-12) {
           has_x = true;

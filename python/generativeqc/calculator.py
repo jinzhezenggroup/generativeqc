@@ -207,6 +207,46 @@ def _validate_frozen_core(value: object) -> int:
     return value
 
 
+def _canonical_periodic_pbe0_ir(method_ir: typing.Any) -> bool:
+    """Return True only when ``method_ir`` is canonical full-range PBE0 (0.25 EXX + 0.75 PBE-X + 1.0 PBE-C)."""
+    from fractions import Fraction
+
+    from generativeqc_compiler.method.spec import (
+        FULL_RANGE,
+        ExactExchangePrimitive,
+        SemilocalXCPrimitive,
+    )
+
+    if (
+        method_ir.identifier != "PBE0"
+        or method_ir.spin != "unpolarized"
+        or len(method_ir.primitives) != 2
+    ):
+        return False
+    exx_terms = [
+        p for p in method_ir.primitives if isinstance(p, ExactExchangePrimitive)
+    ]
+    sl_terms = [p for p in method_ir.primitives if isinstance(p, SemilocalXCPrimitive)]
+    if len(exx_terms) != 1 or len(sl_terms) != 1:
+        return False
+    exx = exx_terms[0]
+    if exx.operator != FULL_RANGE or exx.coefficient != Fraction(1, 4):
+        return False
+    func = sl_terms[0].functional
+    if (
+        func.range_omega != 0
+        or func.exact_exchange != 0
+        or func.long_range_exchange != 0
+    ):
+        return False
+    comps = dict(func.components)
+    return (
+        len(comps) == 2
+        and comps.get("GGA_X_PBE") == Fraction(3, 4)
+        and comps.get("GGA_C_PBE") == Fraction(1, 1)
+    )
+
+
 class Calculator(
     _CalculatorExecutionMixin,
     _CalculatorNativeMixin,
@@ -1928,8 +1968,7 @@ class Calculator(
                 )
                 or (
                     self._method == _native.METHOD_PBE_RKS
-                    and self._ks_options.method_ir.identifier == "PBE0"
-                    and len(self._ks_options.method_ir.primitives) == 2
+                    and _canonical_periodic_pbe0_ir(self._ks_options.method_ir)
                 )
             )
         ):
@@ -1942,7 +1981,7 @@ class Calculator(
             _is_periodic_pbe0 = (
                 self._method == _native.METHOD_PBE_RKS
                 and self._ks_options is not None
-                and self._ks_options.method_ir.identifier == "PBE0"
+                and _canonical_periodic_pbe0_ir(self._ks_options.method_ir)
             )
             self._capabilities = replace(
                 self._capabilities,

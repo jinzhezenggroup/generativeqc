@@ -6800,7 +6800,16 @@ bool hermitian_eigen_real_embed(const std::vector<double>& h_re, const std::vect
     }
 
     // Complex Modified Gram-Schmidt with pivoting by largest residual norm.
+    // Pair each accepted vector with its own Rayleigh quotient Re(z^H H z)
+    // and sort within the cluster so near-degenerate eigenvalues are never swapped.
     std::vector<bool> used(cluster_size, false);
+    struct ClusterPair {
+      double eval;
+      std::vector<double> re;
+      std::vector<double> im;
+    };
+    std::vector<ClusterPair> accepted;
+    accepted.reserve(need_complex);
     for (std::size_t picked = 0; picked < need_complex; ++picked) {
       std::size_t best_c = cluster_size;
       double best_n2 = -1.0;
@@ -6824,11 +6833,22 @@ bool hermitian_eigen_real_embed(const std::vector<double>& h_re, const std::vect
       for (std::size_t i = 0; i < n; ++i) {
         cand_re[best_c][i] *= inv_nrm;
         cand_im[best_c][i] *= inv_nrm;
-        vecs_re_out[i * n + out_col] = cand_re[best_c][i];
-        vecs_im_out[i * n + out_col] = cand_im[best_c][i];
       }
-      evals_out.push_back(eig.values[pos + 2u * picked]);
-      ++out_col;
+      double rayleigh = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        const double zri = cand_re[best_c][i];
+        const double zii = cand_im[best_c][i];
+        double hzr = 0.0;
+        double hzi = 0.0;
+        for (std::size_t j = 0; j < n; ++j) {
+          const double ar = 0.5 * (h_re[i * n + j] + h_re[j * n + i]);
+          const double ai = 0.5 * (h_im[i * n + j] - h_im[j * n + i]);
+          hzr += ar * cand_re[best_c][j] - ai * cand_im[best_c][j];
+          hzi += ar * cand_im[best_c][j] + ai * cand_re[best_c][j];
+        }
+        rayleigh += zri * hzr + zii * hzi;
+      }
+      accepted.push_back({rayleigh, cand_re[best_c], cand_im[best_c]});
 
       // Orthogonalize remaining candidates in this cluster against the newly accepted vector.
       for (std::size_t c = 0; c < cluster_size; ++c) {
@@ -6844,6 +6864,16 @@ bool hermitian_eigen_real_embed(const std::vector<double>& h_re, const std::vect
           cand_im[c][i] -= dot_r * cand_im[best_c][i] + dot_i * cand_re[best_c][i];
         }
       }
+    }
+    std::sort(accepted.begin(), accepted.end(),
+              [](const ClusterPair& lhs, const ClusterPair& rhs) { return lhs.eval < rhs.eval; });
+    for (const auto& pair : accepted) {
+      for (std::size_t i = 0; i < n; ++i) {
+        vecs_re_out[i * n + out_col] = pair.re[i];
+        vecs_im_out[i * n + out_col] = pair.im[i];
+      }
+      evals_out.push_back(pair.eval);
+      ++out_col;
     }
     pos = end;
   }
@@ -7013,14 +7043,29 @@ bool build_periodic_rs_gdf_kpoints_exchange(
     }
   }
 
-  // Deduplicate unique momentum transfers q = wrap_{[-0.5, 0.5)}(k_n - k_m).
+  // Reduce each k-point coordinate into [0, 1) before forming momentum transfers
+  // q = wrap_{[-0.5, 0.5)}(k_n - k_m) so huge equivalent coordinates (e.g. 1e308)
+  // never lose precision upon subtraction.
   const auto& recip = cell.reciprocal_lattice();
+  auto wrap_unit = [](double x) {
+    double w = x - std::floor(x);
+    if (w >= 1.0 - 1.0e-12 || w < 1.0e-12) w = 0.0;
+    return w;
+  };
   auto wrap_mhalf_half = [](double x) {
     double w = x - std::round(x);
     if (std::abs(w - 0.5) <= 1.0e-11) w = -0.5;
     if (std::abs(w) <= 1.0e-12) w = 0.0;
     return w;
   };
+  std::vector<std::array<double, 3>> k_unit(nk);
+  for (std::size_t m = 0; m < nk; ++m) {
+    k_unit[m] = {
+        wrap_unit(kpoints[m].fractional[0]),
+        wrap_unit(kpoints[m].fractional[1]),
+        wrap_unit(kpoints[m].fractional[2]),
+    };
+  }
 
   out = {};
   out.nbf = nbf;
@@ -7030,9 +7075,9 @@ bool build_periodic_rs_gdf_kpoints_exchange(
   for (std::size_t m = 0; m < nk; ++m) {
     for (std::size_t n = 0; n < nk; ++n) {
       std::array<double, 3> qf{
-          wrap_mhalf_half(kpoints[n].fractional[0] - kpoints[m].fractional[0]),
-          wrap_mhalf_half(kpoints[n].fractional[1] - kpoints[m].fractional[1]),
-          wrap_mhalf_half(kpoints[n].fractional[2] - kpoints[m].fractional[2]),
+          wrap_mhalf_half(k_unit[n][0] - k_unit[m][0]),
+          wrap_mhalf_half(k_unit[n][1] - k_unit[m][1]),
+          wrap_mhalf_half(k_unit[n][2] - k_unit[m][2]),
       };
       std::size_t found = out.q_blocks.size();
       for (std::size_t u = 0; u < out.q_blocks.size(); ++u) {
