@@ -497,11 +497,29 @@ bool solve_periodic_smeared_occupations(core::PeriodicOccupationScheme scheme,
     return false;
   }
 
+  double weight_sum = 0.0;
+  for (double w : weights_k) {
+    if (!std::isfinite(w) || !(w > 0.0)) {
+      error =
+          "periodic smeared occupation solver requires finite strictly positive k-point weights";
+      return false;
+    }
+    weight_sum += w;
+  }
+  if (!(weight_sum > 0.0) || !std::isfinite(weight_sum)) {
+    error = "periodic smeared occupation solver requires positive k-point weight sum";
+    return false;
+  }
+  std::vector<double> norm_weights(weights_k.size(), 0.0);
+  for (std::size_t m = 0; m < weights_k.size(); ++m) {
+    norm_weights[m] = weights_k[m] / weight_sum;
+  }
+
   double max_electrons = 0.0;
   double min_eps = std::numeric_limits<double>::infinity();
   double max_eps = -std::numeric_limits<double>::infinity();
   for (std::size_t m = 0; m < eps_k.size(); ++m) {
-    max_electrons += 2.0 * weights_k[m] * static_cast<double>(eps_k[m].size());
+    max_electrons += 2.0 * norm_weights[m] * static_cast<double>(eps_k[m].size());
     for (double e : eps_k[m]) {
       min_eps = std::min(min_eps, e);
       max_eps = std::max(max_eps, e);
@@ -569,7 +587,7 @@ bool solve_periodic_smeared_occupations(core::PeriodicOccupationScheme scheme,
   auto count_electrons = [&](double mu) noexcept -> double {
     double total = 0.0;
     for (std::size_t m = 0; m < eps_k.size(); ++m) {
-      const double w2 = 2.0 * weights_k[m];
+      const double w2 = 2.0 * norm_weights[m];
       for (double e : eps_k[m]) {
         total += w2 * f_spin((e - mu) * inv_sigma);
       }
@@ -590,20 +608,29 @@ bool solve_periodic_smeared_occupations(core::PeriodicOccupationScheme scheme,
     return false;
   }
 
+  const double nelec_tol = 1.0e-12 * std::max(1.0, nelec);
   double mu = 0.5 * (lo + hi);
-  for (int it = 0; it < 120; ++it) {
+  bool root_converged = false;
+  for (int it = 0; it < 200; ++it) {
     mu = 0.5 * (lo + hi);
     const double n_mid = count_electrons(mu);
+    if (std::abs(n_mid - nelec) <= nelec_tol) {
+      root_converged = true;
+      break;
+    }
     if (n_mid < nelec) {
       lo = mu;
     } else {
       hi = mu;
     }
-    if (std::abs(hi - lo) <= 1.0e-14 * std::max(1.0, std::abs(mu))) {
+    if (std::abs(hi - lo) <=
+        4.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, std::abs(mu))) {
       break;
     }
   }
-  mu = 0.5 * (lo + hi);
+  if (!root_converged) {
+    mu = 0.5 * (lo + hi);
+  }
   const double n_final = count_electrons(mu);
   if (std::abs(n_final - nelec) > 1.0e-10 * std::max(1.0, nelec)) {
     error = "periodic smeared occupation root-finder did not achieve electron conservation";
@@ -613,7 +640,7 @@ bool solve_periodic_smeared_occupations(core::PeriodicOccupationScheme scheme,
   double entropy = 0.0;
   for (std::size_t m = 0; m < eps_k.size(); ++m) {
     out.occupations_k[m].resize(eps_k[m].size());
-    const double wk = weights_k[m];
+    const double wk = norm_weights[m];
     for (std::size_t i = 0; i < eps_k[m].size(); ++i) {
       const double x = (eps_k[m][i] - mu) * inv_sigma;
       out.occupations_k[m][i] = 2.0 * f_spin(x);
@@ -2960,11 +2987,19 @@ bool evaluate_periodic_kpoints_xc_derivatives(
 bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
                                        const core::System& normalized_orb,
                                        const core::System& normalized_aux,
-                                       const std::vector<core::PeriodicKPoint>& kpoints,
+                                       const std::vector<core::PeriodicKPoint>& raw_kpoints,
                                        const PeriodicRksOptions& options,
                                        const integrals::PeriodicGaussianOptions& gopt,
                                        PeriodicRksResult& result, std::string& error) {
+  std::vector<core::PeriodicKPoint> kpoints = raw_kpoints;
   const std::size_t nk = kpoints.size();
+  double weight_sum = 0.0;
+  for (const auto& kp : kpoints) weight_sum += kp.weight;
+  if (!(weight_sum > 0.0) || !std::isfinite(weight_sum)) {
+    error = "periodic k-point weights must have a strictly positive finite sum";
+    return false;
+  }
+  for (auto& kp : kpoints) kp.weight /= weight_sum;
   integrals::PeriodicOneElectronKPoints one_e;
   if (!integrals::build_periodic_one_electron_kpoints(cell, normalized_orb, kpoints, gopt, one_e,
                                                       error)) {

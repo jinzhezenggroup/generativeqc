@@ -1643,6 +1643,22 @@ class _CalculatorExecutionMixin:
                             "periodic metallic smearing currently requires "
                             "objective='mermin_free_energy'"
                         )
+                    if (
+                        requested_occupations.smearing_width_eh is not None
+                        and requested_occupations.electronic_temperature_k is not None
+                    ):
+                        w_eh = float(requested_occupations.smearing_width_eh)
+                        expected_w_eh = (
+                            float(requested_occupations.electronic_temperature_k)
+                            * _KB_HARTREE_PER_KELVIN
+                        )
+                        if abs(w_eh - expected_w_eh) > 1.0e-9 * max(
+                            w_eh, expected_w_eh
+                        ):
+                            raise ValueError(
+                                "smearing_width_eh and electronic_temperature_k are "
+                                "inconsistent with sigma = k_B * T_e"
+                            )
                     width_eh = (
                         float(requested_occupations.smearing_width_eh)
                         if requested_occupations.smearing_width_eh is not None

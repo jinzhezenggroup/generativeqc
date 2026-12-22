@@ -6130,7 +6130,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     result.convergence.converged = periodic_result.converged;
     result.physical_residual_rms = periodic_result.residual_rms;
     result.executed_backend = backend_;
-    if (periodic_result.has_smearing) {
+    if (periodic_result.converged && periodic_result.has_smearing) {
       generativeqc_periodic_occupation_diagnostic_v1 occ_diag{};
       occ_diag.struct_size = sizeof(generativeqc_periodic_occupation_diagnostic_v1);
       occ_diag.abi_version = GENERATIVEQC_ABI_VERSION;

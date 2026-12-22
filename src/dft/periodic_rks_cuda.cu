@@ -1926,6 +1926,13 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     kpoints.push_back({{0.0, 0.0, 0.0}, 1.0});
   }
   const std::size_t nk = kpoints.size();
+  double weight_sum = 0.0;
+  for (const auto& kp : kpoints) weight_sum += kp.weight;
+  if (!(weight_sum > 0.0) || !std::isfinite(weight_sum)) {
+    error = "periodic k-point weights must have a strictly positive finite sum";
+    return false;
+  }
+  for (auto& kp : kpoints) kp.weight /= weight_sum;
   const bool is_r2scan = (options.xc_functional == PeriodicXcFunctional::R2scan);
 
   integrals::PeriodicGaussianOptions gopt;
@@ -2187,6 +2194,34 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
       !d_block_nel.allocate(std::max<std::size_t>(1u, max_xc_blocks), error) ||
       !d_xc_err.allocate(1u, error)) {
     return false;
+  }
+
+  // Allocate mandatory smearing workspaces BEFORE the optional full-grid AO cache
+  // so optional caching can never starve required smeared-occupation buffers.
+  std::vector<DeviceBuffer<cuDoubleComplex>> d_cmat_k;
+  DeviceBuffer<cuDoubleComplex> d_cmat_scaled;
+  DeviceBuffer<double> d_occ_weights;
+  std::vector<std::vector<double>> eps_k(nk);
+  detail::PeriodicSmearedOccupationResult smeared_occ;
+  double current_entropy = 0.0;
+  double current_fermi = 0.0;
+  if (is_smeared) {
+    double total_mo_cap = 0.0;
+    d_cmat_k.resize(nk);
+    for (std::size_t m = 0; m < nk; ++m) {
+      total_mo_cap += 2.0 * k_weights[m] * static_cast<double>(nmo_k[m]);
+      eps_k[m].resize(nmo_k[m], 0.0);
+      if (!d_cmat_k[m].allocate(nbf * nmo_k[m], error)) return false;
+    }
+    if (target_nelec > total_mo_cap + 1.0e-12) {
+      error =
+          "periodic k-point basis has fewer linearly independent orbitals than required for target "
+          "electron count";
+      return false;
+    }
+    if (!d_cmat_scaled.allocate(nbf * nbf, error) || !d_occ_weights.allocate(nbf, error)) {
+      return false;
+    }
   }
 
   // Optional full-grid complex Bloch AO cache with automatic tile-streaming fallback.
@@ -2457,32 +2492,6 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
   };
 
   // 3. Initial H_core(k) guess on GPU.
-  std::vector<DeviceBuffer<cuDoubleComplex>> d_cmat_k;
-  DeviceBuffer<cuDoubleComplex> d_cmat_scaled;
-  DeviceBuffer<double> d_occ_weights;
-  std::vector<std::vector<double>> eps_k(nk);
-  detail::PeriodicSmearedOccupationResult smeared_occ;
-  double current_entropy = 0.0;
-  double current_fermi = 0.0;
-  if (is_smeared) {
-    double total_mo_cap = 0.0;
-    d_cmat_k.resize(nk);
-    for (std::size_t m = 0; m < nk; ++m) {
-      total_mo_cap += 2.0 * k_weights[m] * static_cast<double>(nmo_k[m]);
-      eps_k[m].resize(nmo_k[m], 0.0);
-      if (!d_cmat_k[m].allocate(nbf * nmo_k[m], error)) return false;
-    }
-    if (target_nelec > total_mo_cap + 1.0e-12) {
-      error =
-          "periodic k-point basis has fewer linearly independent orbitals than required for target "
-          "electron count";
-      return false;
-    }
-    if (!d_cmat_scaled.allocate(nbf * nbf, error) || !d_occ_weights.allocate(nbf, error)) {
-      return false;
-    }
-  }
-
   auto build_smeared_kpoint_densities = [&](const std::vector<DeviceBuffer<cuDoubleComplex>>& f_k,
                                             bool write_densities) -> bool {
     const cuDoubleComplex one_z = make_z64(1.0, 0.0);
@@ -3273,6 +3282,15 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
   }
   std::vector<char> h_syevd_work(std::max<std::size_t>(1u, syevd_hbytes), 0);
 
+  // Allocate mandatory Gamma smearing workspaces BEFORE the optional AO-grid cache.
+  DeviceBuffer<double> d_cmat_scaled_gamma, d_occ_weights_gamma;
+  if (is_smeared) {
+    if (!d_cmat_scaled_gamma.allocate(nmo * nbf, error) ||
+        !d_occ_weights_gamma.allocate(nmo, error)) {
+      return false;
+    }
+  }
+
   // Bounded optional device AO-grid cache with automatic streaming fallback if
   // full-grid cache allocation fails on constrained device memory.
   bool cache_ao_on_device =
@@ -3466,17 +3484,10 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
   };
 
   // 3. Initial H_core diagonalization on GPU.
-  DeviceBuffer<double> d_cmat_scaled_gamma, d_occ_weights_gamma;
   std::vector<double> eps(nmo, 0.0);
   detail::PeriodicSmearedOccupationResult smeared_occ;
   double current_entropy = 0.0;
   double current_fermi = 0.0;
-  if (is_smeared) {
-    if (!d_cmat_scaled_gamma.allocate(nmo * nbf, error) ||
-        !d_occ_weights_gamma.allocate(nmo, error)) {
-      return false;
-    }
-  }
   auto solve_gamma_roothaan = [&](const double* d_f_in, double* d_d_out,
                                   bool write_density) -> bool {
     if (!is_smeared) {
