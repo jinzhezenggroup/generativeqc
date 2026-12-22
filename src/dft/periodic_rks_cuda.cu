@@ -2664,8 +2664,9 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     res_rms = std::sqrt(final_err_sq / static_cast<double>(std::max<std::size_t>(1u, nbf * nbf)));
   }
 
-  // Final consistent chemical potential / entropy from physical F(k) when smeared.
-  if (is_smeared) {
+  // Final consistent chemical potential / entropy from physical F(k) when converged
+  // and smeared; unconverged results retain the entropy paired with the final density.
+  if (converged && is_smeared) {
     if (!build_smeared_kpoint_densities(d_fock_k, /*write_densities=*/false)) return false;
     e_tot = e_internal + current_entropy;
   }
@@ -3607,9 +3608,9 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
   const double e_nuc = trace_product(density, one_e.nuclear);
   const double e_j = 0.5 * trace_product(density, j_mat);
   const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
-  if (is_smeared) {
+  if (converged && is_smeared) {
     if (!solve_gamma_roothaan(d_fock.ptr, d_vxc_tmp.ptr, /*write_density=*/false)) return false;
-  } else {
+  } else if (!is_smeared) {
     if (!d_eps.download(eps.data(), eps.size(), error)) return false;
   }
   total_e = internal_e + current_entropy;

@@ -3238,7 +3238,10 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
     }
   }
   const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
-  if (is_smeared) {
+  // Refresh entropy/chemical potential from the final physical Fock only when
+  // converged; unconverged results retain the entropy paired with the density
+  // used to evaluate internal_e.
+  if (converged && is_smeared) {
     for (std::size_t m = 0; m < nk; ++m) {
       solve_canonical_roothaan_complex(fock_k[m], x_k[m], nbf, nmo_k[m], eps_k[m], coeff_k[m]);
     }
@@ -3586,7 +3589,10 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
   const double e_nuc = trace_product(density, one_e.nuclear);
   const double e_j = 0.5 * trace_product(density, j_mat);
   const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
-  if (is_smeared) {
+  // Refresh entropy/chemical potential from the final physical Fock only when
+  // converged; unconverged results retain the entropy paired with the density
+  // used to evaluate internal_e.
+  if (converged && is_smeared) {
     solve_canonical_roothaan(fock, x_mat, nbf, nmo, eps, coeff);
     if (!detail::solve_periodic_smeared_occupations(options.occupation_scheme,
                                                     options.smearing_width_eh, target_nelec, {eps},

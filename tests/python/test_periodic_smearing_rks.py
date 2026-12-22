@@ -357,8 +357,9 @@ def test_smeared_metal_variational_forces_and_stress_fd(
         )
 
 
-def test_bcc_li_metal_variational_forces_and_stress_fd() -> None:
-    """Verify exact variational forces and Cauchy stress on distorted 2-atom metallic BCC Li."""
+@pytest.fixture(scope="module")
+def _bcc_li_analytic_reference() -> tuple[Cell, OccupationMetadata, Calculator, object]:
+    """Compute the distorted 2-atom BCC Li analytic energy, forces, and stress once per worker."""
     cell = _distorted_bcc_li_2atom_cell()
     occ = OccupationMetadata.fermi_dirac(smearing_width_eh=0.025)
     calc = Calculator(
@@ -378,13 +379,24 @@ def test_bcc_li_metal_variational_forces_and_stress_fd() -> None:
     assert abs(res.periodic.occupations.entropy_contribution_eh or 0.0) > 1e-3
     np.testing.assert_allclose(res.forces.sum(axis=0), np.zeros(3), rtol=0.0, atol=2e-6)
     np.testing.assert_allclose(res.stress, res.stress.T, rtol=0.0, atol=1e-12)
+    return cell, occ, calc, res
 
-    # Check a representative distorted Cartesian force component and diagonal stress
-    # component against centered finite differences (all 3 axes and shear stress are
-    # exhaustively covered across all methods/schemes in the metallic H2 FD suite).
+
+@pytest.mark.parametrize("component", ["force_x", "force_y", "force_z", "stress_xx"])
+def test_bcc_li_metal_variational_forces_and_stress_fd(
+    component: str,
+    _bcc_li_analytic_reference: tuple[Cell, OccupationMetadata, Calculator, object],
+) -> None:
+    """Verify exact variational forces (x, y, z) and Cauchy stress on distorted 2-atom BCC Li.
+
+    Parametrized per component so pytest-xdist distributes the four independent
+    centered finite-difference checks across parallel workers without reducing coverage.
+    """
+    cell, occ, calc, res = _bcc_li_analytic_reference
     pos0 = cell.positions
-    h_r = 1e-4
-    for axis in (0,):
+    if component.startswith("force_"):
+        axis = {"force_x": 0, "force_y": 1, "force_z": 2}[component]
+        h_r = 1e-4
         p_plus = pos0.copy()
         p_minus = pos0.copy()
         p_plus[0, axis] += h_r
@@ -397,6 +409,7 @@ def test_bcc_li_metal_variational_forces_and_stress_fd() -> None:
         ).energy
         fd_force = -(e_plus - e_minus) / (2.0 * h_r)
         assert abs(res.forces[0, axis] - fd_force) < 1e-6
+        return
 
     lat0 = cell.lattice_matrix
     vol0 = cell.volume
