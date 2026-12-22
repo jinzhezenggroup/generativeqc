@@ -15,6 +15,7 @@ ci_prioritize_runtime_files() {
     tests/python/test_df_cc_mixed_precision.py
     tests/python/test_df_cc_native_solver.py
     tests/python/test_bulk_aot_clangxx_closure.py
+    tests/python/test_periodic_pbe_rks_forces.py
     # Start the whole cold D3 curvature fixture before the ordinary queue;
     # loadfile shares its detached Hessian results without sharing live owners.
     tests/python/test_d3_public_second_order.py

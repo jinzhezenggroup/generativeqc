@@ -763,7 +763,6 @@ def test_complete_forces_and_rks_hessian_share_prioritized_worksteal_owner(
         "tests/python/test_global_hybrid_molecular_hessian.py",
         "tests/python/test_global_hybrid_uks_hessian.py",
         "tests/python/test_global_hybrid_public_hessian.py",
-        "tests/python/test_periodic_hybrid_rks.py",
         "tests/python/test_uccsd_gradient.py",
         "tests/python/test_uccsd_t_gradient.py",
         "tests/python/test_uccsd_t_lambda.py",
