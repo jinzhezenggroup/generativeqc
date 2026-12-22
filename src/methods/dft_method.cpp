@@ -643,9 +643,8 @@ std::unique_ptr<runtime::DeviceCapacityReservation> ks_device_capacity_reservati
       options.nonlocal_grid_spec || options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
       options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
       options.incremental_direct_jk || !options.resolved_fock_build ||
-      std::any_of(
-          systems.begin(), systems.end(),
-          [](const auto& s) { return s.external_electrostatics.has_periodic_mulliken(); }) ||
+      std::any_of(systems.begin(), systems.end(),
+                  [](const auto& s) { return s.external_electrostatics.active(); }) ||
       std::getenv("GENERATIVEQC_EXPERIMENTAL_PBE_POINT_FP32") ||
       std::getenv("GENERATIVEQC_EXPERIMENTAL_PBE_POINT_KEEP_DIIS"))
     return {};
