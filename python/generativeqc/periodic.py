@@ -1737,12 +1737,32 @@ class PeriodicState:
             )
 
         if energies_eh is not None:
-            raw_grid = np.asarray(energies_eh)
-            if np.iscomplexobj(raw_grid) or raw_grid.dtype == np.bool_:
-                raise ValueError(
-                    "energies_eh must be a non-empty 1-D finite real array"
-                )
-            grid = np.asarray(raw_grid, dtype=np.float64)
+            if isinstance(energies_eh, np.ndarray):
+                if np.iscomplexobj(energies_eh) or energies_eh.dtype == np.bool_:
+                    raise ValueError(
+                        "energies_eh must be a non-empty 1-D finite real array"
+                    )
+                if energies_eh.dtype == object and any(
+                    isinstance(v, (bool, np.bool_, complex, np.complexfloating))
+                    for v in energies_eh.flat
+                ):
+                    raise ValueError(
+                        "energies_eh must be a non-empty 1-D finite real array"
+                    )
+            else:
+                obj_grid = np.asarray(energies_eh, dtype=object)
+                if (
+                    obj_grid.ndim != 1
+                    or obj_grid.size == 0
+                    or any(
+                        isinstance(v, (bool, np.bool_, complex, np.complexfloating))
+                        for v in obj_grid.flat
+                    )
+                ):
+                    raise ValueError(
+                        "energies_eh must be a non-empty 1-D finite real array"
+                    )
+            grid = np.asarray(energies_eh, dtype=np.float64)
             if grid.ndim != 1 or grid.size == 0 or not np.all(np.isfinite(grid)):
                 raise ValueError(
                     "energies_eh must be a non-empty 1-D finite real array"

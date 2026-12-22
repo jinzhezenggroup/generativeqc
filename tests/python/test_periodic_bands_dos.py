@@ -328,6 +328,14 @@ def test_band_path_dos_pdos_and_metallic_state_cpu() -> None:
             sigma_eh=0.02,
         )
         assert float(dos_ef.total_dos[0]) > 1.0
+        for bad_grid in (
+            [True, 0.5],
+            np.array([True, False]),
+            np.array([True, 0.5], dtype=object),
+            [0.1 + 0.0j, 0.5],
+        ):
+            with pytest.raises(ValueError, match="energies_eh"):
+                li_state.density_of_states(energies_eh=bad_grid)
 
 
 def test_converge_periodic_state_fail_closed() -> None:
