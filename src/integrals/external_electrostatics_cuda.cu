@@ -362,6 +362,17 @@ void launch_grad_bucket(std::size_t count, const DeviceActivePair* pairs,
       count, pairs, aos, prims, atom_xyz, n_mm, pcs, qm_grad, mm_grad);
 }
 
+template <class Fn>
+struct ScopeExit {
+  Fn fn;
+  ~ScopeExit() noexcept { fn(); }
+};
+
+template <class Fn>
+ScopeExit<Fn> make_scope_exit(Fn fn) {
+  return ScopeExit<Fn>{std::move(fn)};
+}
+
 }  // namespace
 
 bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
@@ -417,7 +428,7 @@ bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
   double* d_atom_xyz = nullptr;
   DevicePointCharge* d_pcs = nullptr;
   double* d_vext = nullptr;
-  auto cleanup = [&] {
+  const auto cleanup_guard = make_scope_exit([&]() noexcept {
     cudaFree(d_pairs);
     cudaFree(d_aos);
     cudaFree(d_prims);
@@ -425,7 +436,7 @@ bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
     cudaFree(d_pcs);
     cudaFree(d_vext);
     if (restore_device) static_cast<void>(cudaSetDevice(previous_device));
-  };
+  });
 
   cudaError_t err = cudaMalloc(&d_pairs, ordered_pairs.size() * sizeof(DeviceActivePair));
   if (err == cudaSuccess) err = cudaMalloc(&d_aos, packed.aos.size() * sizeof(DeviceCartesianAo));
@@ -452,7 +463,6 @@ bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
   if (err != cudaSuccess) {
     detail =
         std::string("CUDA allocation/upload failed in external V_ext: ") + cudaGetErrorString(err);
-    cleanup();
     return false;
   }
 
@@ -476,7 +486,6 @@ bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
   std::vector<double> host_vext(n * n, 0.0);
   if (err == cudaSuccess)
     err = cudaMemcpy(host_vext.data(), d_vext, n * n * sizeof(double), cudaMemcpyDeviceToHost);
-  cleanup();
   if (err != cudaSuccess) {
     detail = std::string("CUDA kernel failed in external V_ext: ") + cudaGetErrorString(err);
     return false;
@@ -499,6 +508,7 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
   }
   mm_gradient_out.assign(3 * n_mm, 0.0);
   if (n_mm == 0) return true;
+  if (!validate_external_electrostatics(system, &detail)) return false;
 
   const auto packed = pack_ao_geometry(system);
   if (packed.max_angular > static_cast<unsigned>(ce::kMaximumAngularMomentum)) {
@@ -570,7 +580,7 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
   DevicePointCharge* d_pcs = nullptr;
   double* d_qm_grad = nullptr;
   double* d_mm_grad = nullptr;
-  auto cleanup = [&] {
+  const auto cleanup_guard = make_scope_exit([&]() noexcept {
     cudaFree(d_pairs);
     cudaFree(d_aos);
     cudaFree(d_prims);
@@ -579,7 +589,7 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
     cudaFree(d_qm_grad);
     cudaFree(d_mm_grad);
     if (restore_device) static_cast<void>(cudaSetDevice(previous_device));
-  };
+  });
 
   cudaError_t err = cudaMalloc(&d_pairs, ordered_pairs.size() * sizeof(DeviceActivePair));
   if (err == cudaSuccess) err = cudaMalloc(&d_aos, packed.aos.size() * sizeof(DeviceCartesianAo));
@@ -609,7 +619,6 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
   if (err != cudaSuccess) {
     detail = std::string("CUDA allocation/upload failed in external gradient: ") +
              cudaGetErrorString(err);
-    cleanup();
     return false;
   }
 
@@ -639,7 +648,6 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
   if (err == cudaSuccess)
     err = cudaMemcpy(host_mm_grad.data(), d_mm_grad, 3 * n_mm * sizeof(double),
                      cudaMemcpyDeviceToHost);
-  cleanup();
   if (err != cudaSuccess) {
     detail = std::string("CUDA kernel failed in external gradient: ") + cudaGetErrorString(err);
     return false;

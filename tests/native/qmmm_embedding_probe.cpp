@@ -360,6 +360,23 @@ void test_validation(generativeqc_context* ctx) {
     generativeqc_batch_destroy(batch);
   }
 
+  // Unsupported method families (e.g. MP2) must reject active external electrostatics.
+  {
+    generativeqc_method_descriptor mp2_desc{};
+    mp2_desc.struct_size = sizeof(mp2_desc);
+    mp2_desc.abi_version = GENERATIVEQC_ABI_VERSION;
+    mp2_desc.method = GENERATIVEQC_METHOD_MP2;
+    mp2_desc.max_iterations = 80;
+    mp2_desc.diis_history = 8;
+    mp2_desc.energy_tolerance = 1e-10;
+    mp2_desc.density_tolerance = 1e-9;
+    mp2_desc.precision_mode = GENERATIVEQC_PRECISION_FP64;
+    generativeqc_calculation* mp2_calc = nullptr;
+    require(generativeqc_calculation_prepare(ctx, sys, &mp2_desc, &mp2_calc) ==
+                GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "expected MP2 to reject active external electrostatics");
+  }
+
   // NULL clears cleanly.
   require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, nullptr) ==
               GENERATIVEQC_STATUS_SUCCESS,

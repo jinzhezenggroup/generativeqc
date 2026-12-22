@@ -378,6 +378,10 @@ generativeqc_status generativeqc_system_set_external_electrostatics_v1(
   if (!generativeqc::api::valid_descriptor(descriptor)) {
     return GENERATIVEQC_STATUS_ABI_MISMATCH;
   }
+  if (system->data.periodic.enabled) {
+    context->last_detail = "external electrostatics is not supported on periodic PBC systems";
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
   if (descriptor->point_count == 0) {
     if (descriptor->point_xyz_bohr != nullptr || descriptor->point_charges != nullptr) {
       context->last_detail = "zero point_count requires NULL point coordinate and charge pointers";

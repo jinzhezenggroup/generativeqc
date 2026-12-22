@@ -160,6 +160,19 @@ void validate_system(const MethodDefinition& definition, const core::System& sys
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "periodic boundary conditions are not yet admitted for this method");
   }
+  if (system.external_electrostatics.active()) {
+    if (system.periodic.enabled) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "external electrostatics is not supported on periodic PBC systems");
+    }
+    const auto family = definition.provider.domain.family;
+    if (family != GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK &&
+        family != GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL) {
+      throw MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "external electrostatics is currently supported only for HF and DFT methods");
+    }
+  }
   std::string detail;
   const generativeqc_status status =
       definition.validate_system(definition.provider.domain.method, system, detail);
