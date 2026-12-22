@@ -541,6 +541,34 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_periodic_occup
     const generativeqc_calculation* calculation,
     generativeqc_periodic_occupation_diagnostic_v1* diagnostic);
 
+/** Evaluate non-SCF periodic Kohn-Sham band eigenvalues and optional Mulliken atom
+ * projections at arbitrary fractional k-points from a converged periodic calculation.
+ * Does not re-run SCF or mutate the retained converged SCF state. */
+/** @native-contract generativeqc_calculation_eval_periodic_bands_v1
+ * @behavior Evaluate non-SCF periodic Kohn-Sham band eigenvalues and optional Mulliken atom
+ * projections from a converged periodic calculation without mutating the converged SCF state.
+ * @inputs Live converged periodic calculation handle, initialized output descriptor with
+ * reserved == 0, and (when band_capacity > 0) kpoint_count > 0 finite fractional k-points
+ * [3 * kpoint_count] plus pre-allocated eigenvalues [kpoint_count * band_capacity] and optional
+ * atom_projections [kpoint_count * band_capacity * atom_count]. When band_capacity == 0, queries
+ * the upper-bound band_count and atom_count without evaluating bands.
+ * @outputs Writes band_count and atom_count; when band_capacity > 0, populates row-major
+ * eigenvalues [kpoint_count * band_count] and (when atom_projections != NULL) Mulliken atom
+ * projections [kpoint_count * band_count * atom_count] summing to 1.0 per band.
+ * @errors INVALID_ARGUMENT for null/invalid pointers, non-finite k-points, nonzero reserved, or
+ * insufficient band_capacity; ABI_MISMATCH for descriptor size/version mismatch; NOT_IMPLEMENTED
+ * when the calculation has no converged periodic band-capable SCF state.
+ * @lifetime Caller buffers are borrowed only for this call; keep the calculation and its context
+ * alive throughout the call.
+ * @execution Synchronous on the prepared calculation's backend (CPU or CUDA); serialize calls
+ * involving the same owner/context. Never mutates the retained SCF state.
+ * @units Fractional k-points are dimensionless reciprocal-lattice coordinates; eigenvalues are in
+ * Hartree; Mulliken atom projections are dimensionless weights summing to 1.0 per band.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_eval_periodic_bands_v1(
+    const generativeqc_calculation* calculation, const double* kpoints_fractional,
+    uint32_t kpoint_count, generativeqc_periodic_band_output_v1* output);
+
 /** Query completed KS state and optionally copy its entire iteration history.
  * NULL history/zero capacity queries summary or availability only. To copy
  * history, allocate at least out->history_count initialized descriptors and

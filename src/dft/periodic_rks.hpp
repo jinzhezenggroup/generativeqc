@@ -1,6 +1,7 @@
 #ifndef GENERATIVEQC_DFT_PERIODIC_RKS_HPP
 #define GENERATIVEQC_DFT_PERIODIC_RKS_HPP
 
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -80,14 +81,30 @@ struct PeriodicRksResult {
   std::size_t grid_points{};
   std::size_t canonical_mo_count{};
   std::size_t df_retained_bytes{};
+  std::size_t nbf{};
   std::vector<double> density;
   std::vector<double> fock;
   std::vector<double> orbital_energies;
+  /** Retained converged SCF Brillouin-zone state for immutable non-SCF band/DOS evaluation. */
+  std::vector<core::PeriodicKPoint> scf_kpoints;
+  std::vector<std::vector<std::complex<double>>> scf_densities_k;
+  std::vector<double> scf_df_coeffs;
   /** Analytic periodic atomic forces -dE/dR [3 * nat] (Hartree/Bohr) when requested. */
   std::vector<double> forces;
   /** Analytic periodic Cauchy stress (1/V) dE/d(eps) [9, row-major] (Hartree/Bohr^3). */
   std::array<double, 9> stress{};
   bool has_stress{false};
+};
+
+/** Result of non-SCF periodic band-structure evaluation from a converged SCF state. */
+struct PeriodicBandStructureResult {
+  std::size_t n_kpoints{};
+  std::size_t n_bands{};
+  std::size_t n_atoms{};
+  /** Band eigenvalues [n_kpoints * n_bands] (row-major, ascending per k-point, Hartree). */
+  std::vector<double> eigenvalues;
+  /** Optional Mulliken atom projections [n_kpoints * n_bands * n_atoms] (sum_A P_{k,i,A} == 1). */
+  std::vector<double> atom_projections;
 };
 
 /** Run native CPU Gamma-point all-electron periodic RKS PBE using:
@@ -185,6 +202,17 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
                               const core::System* auxiliary_basis,
                               const PeriodicRksOptions& options, PeriodicRksResult& result,
                               std::string& error);
+
+/** Evaluate non-SCF periodic Kohn-Sham band eigenvalues (and optional Mulliken atom
+ * projections) at arbitrary Brillouin-zone k-points `band_kpoints` from a converged,
+ * immutable `scf_state` without running SCF or mutating `scf_state`. */
+bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
+                                     const core::System* auxiliary_basis,
+                                     const PeriodicRksOptions& options,
+                                     const PeriodicRksResult& scf_state,
+                                     const std::vector<core::PeriodicKPoint>& band_kpoints,
+                                     bool compute_projections, PeriodicBandStructureResult& out,
+                                     std::string& error);
 
 }  // namespace generativeqc::dft
 

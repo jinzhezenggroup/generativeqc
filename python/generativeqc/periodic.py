@@ -9,7 +9,9 @@ and does not admit periodic calculation execution by itself.
 
 from __future__ import annotations
 
+import ctypes
 import math
+import threading
 import typing
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -31,11 +33,14 @@ if typing.TYPE_CHECKING:
     from ._api_types import MethodCapabilities
 
 __all__ = [
+    "BandStructureResult",
     "Cell",
+    "DensityOfStatesResult",
     "KPointSampling",
     "OccupationMetadata",
     "PeriodicCapabilities",
     "PeriodicMetadata",
+    "PeriodicState",
     "StressConvention",
 ]
 
@@ -717,6 +722,41 @@ class KPointSampling:
             symmetry_reduced=False,
         )
 
+    @classmethod
+    def band_path(
+        cls,
+        nodes: Sequence[Sequence[float]],
+        *,
+        points_per_segment: int = 10,
+    ) -> KPointSampling:
+        """Build a piecewise-linear high-symmetry Brillouin-zone band path.
+
+        Connects consecutive fractional k-point ``nodes`` with
+        ``points_per_segment`` uniform subdivisions per segment without
+        duplicating interior endpoints. Returns an explicit ``KPointSampling``
+        with uniform weights ``1 / N``.
+        """
+        raw_nodes = tuple(
+            _vector3_tuple(node, label="band_path node") for node in nodes
+        )
+        if len(raw_nodes) < 2:
+            raise ValueError("band_path requires at least two k-point nodes")
+        n_seg = _strict_int(points_per_segment, label="points_per_segment", minimum=1)
+        points: list[tuple[float, float, float]] = [raw_nodes[0]]
+        for seg_idx in range(len(raw_nodes) - 1):
+            start = raw_nodes[seg_idx]
+            end = raw_nodes[seg_idx + 1]
+            for step in range(1, n_seg + 1):
+                t = step / n_seg
+                points.append(
+                    (
+                        start[0] + t * (end[0] - start[0]),
+                        start[1] + t * (end[1] - start[1]),
+                        start[2] + t * (end[2] - start[2]),
+                    )
+                )
+        return cls.explicit(points)
+
     @property
     def identity(self) -> str:
         """Return the canonical scientific hash of this k-point sampling."""
@@ -1210,6 +1250,581 @@ class PeriodicMetadata:
 
 
 _PERIODIC_ADMITTED_OPERATIONS = frozenset({"singlepoint", "PreparedBatch"})
+
+
+_BAND_STRUCTURE_PAYLOAD_SCHEMA = "generativeqc.periodic-band-structure.v1"
+_DOS_PAYLOAD_SCHEMA = "generativeqc.periodic-dos.v1"
+_ALLOWED_DOS_BROADENINGS = frozenset({"gaussian", "lorentzian"})
+
+
+@dataclass(frozen=True)
+class BandStructureResult:
+    """Detached non-SCF periodic Kohn-Sham band structure result.
+
+    All energies are in Hartree, reciprocal-space path distances ``k_distances``
+    are in ``Bohr^-1``, and ``atom_projections`` (when present) are Mulliken
+    band weights of shape ``(nk, nbands, natoms)`` summing to ``1.0`` across
+    atoms for every ``(k, band)`` state.
+    """
+
+    kpoints_fractional: np.ndarray
+    k_distances: np.ndarray
+    eigenvalues_eh: np.ndarray
+    atom_projections: np.ndarray | None
+    fermi_level_eh: float
+    vbm_eh: float | None
+    cbm_eh: float | None
+    band_gap_eh: float | None
+    state_identity: str
+    periodic_backend: str
+    labels: tuple[tuple[int, str], ...] = ()
+
+    @property
+    def n_kpoints(self) -> int:
+        """Return the number of evaluated k-points."""
+        return int(self.eigenvalues_eh.shape[0])
+
+    @property
+    def n_bands(self) -> int:
+        """Return the number of canonical bands per k-point."""
+        return int(self.eigenvalues_eh.shape[1])
+
+    def to_payload(self) -> dict[str, object]:
+        """Return a detached, JSON-serializable band-structure dictionary."""
+        return {
+            "schema": _BAND_STRUCTURE_PAYLOAD_SCHEMA,
+            "kpoints_fractional": self.kpoints_fractional.tolist(),
+            "k_distances": self.k_distances.tolist(),
+            "eigenvalues_eh": self.eigenvalues_eh.tolist(),
+            "atom_projections": (
+                None
+                if self.atom_projections is None
+                else self.atom_projections.tolist()
+            ),
+            "fermi_level_eh": self.fermi_level_eh,
+            "vbm_eh": self.vbm_eh,
+            "cbm_eh": self.cbm_eh,
+            "band_gap_eh": self.band_gap_eh,
+            "state_identity": self.state_identity,
+            "periodic_backend": self.periodic_backend,
+            "labels": [[idx, label] for idx, label in self.labels],
+        }
+
+
+@dataclass(frozen=True)
+class DensityOfStatesResult:
+    """Detached periodic total, integrated, and atom-projected density of states.
+
+    ``energies_eh`` is in Hartree, ``total_dos`` and ``projected_dos`` are in
+    states per Hartree per unit cell (spin-paired factor 2 included), and
+    ``integrated_dos`` gives the exact analytic cumulative electron count up to
+    each energy grid point so ``integrated_dos[-1] -> 2 * n_bands`` as
+    ``E -> +inf`` and ``projected_dos.sum(axis=0) == total_dos``.
+    """
+
+    energies_eh: np.ndarray
+    total_dos: np.ndarray
+    integrated_dos: np.ndarray
+    projected_dos: np.ndarray | None
+    fermi_level_eh: float
+    broadening: str
+    sigma_eh: float
+    kpoints: KPointSampling
+    state_identity: str
+    periodic_backend: str
+
+    def to_payload(self) -> dict[str, object]:
+        """Return a detached, JSON-serializable DOS dictionary."""
+        return {
+            "schema": _DOS_PAYLOAD_SCHEMA,
+            "energies_eh": self.energies_eh.tolist(),
+            "total_dos": self.total_dos.tolist(),
+            "integrated_dos": self.integrated_dos.tolist(),
+            "projected_dos": (
+                None if self.projected_dos is None else self.projected_dos.tolist()
+            ),
+            "fermi_level_eh": self.fermi_level_eh,
+            "broadening": self.broadening,
+            "sigma_eh": self.sigma_eh,
+            "kpoints": self.kpoints.to_payload(),
+            "state_identity": self.state_identity,
+            "periodic_backend": self.periodic_backend,
+        }
+
+
+class PeriodicState:
+    """Reusable, immutable converged periodic electronic state.
+
+    Retains a converged native periodic SCF calculation handle so non-SCF band
+    structures (:meth:`band_structure`) and total/atom-projected densities of
+    states (:meth:`density_of_states`) can be evaluated repeatedly on arbitrary
+    k-point paths or denser DOS meshes without re-running SCF or mutating the
+    converged state.
+
+    Use as a context manager or call :meth:`close` to release native resources
+    deterministically.
+    """
+
+    def __init__(
+        self,
+        *,
+        library: typing.Any,
+        context: ctypes.c_void_p,
+        calculation: ctypes.c_void_p,
+        result: typing.Any,
+        cell: Cell,
+        method: str,
+        basis: str,
+        kpoints: KPointSampling,
+        occupations: OccupationMetadata,
+        ks_payload: typing.Any = None,
+        density_fitting_payload: dict[str, object] | None = None,
+    ) -> None:
+        """Bind an immutable converged native periodic SCF state handle."""
+        self._lock = threading.Lock()
+        self._library = library
+        self._context = context
+        self._calculation = calculation
+        self._closed = False
+        try:
+            self._result = result
+            self._cell = cell
+            self._method = method
+            self._basis = basis
+            self._kpoints = kpoints
+            self._occupations = occupations
+            self._periodic_backend = str(result.executed_backend)
+            self._state_identity = canonical_hash(
+                {
+                    "schema": "generativeqc.periodic-state.v1",
+                    "cell_identity": cell.identity,
+                    "method": method,
+                    "basis": basis,
+                    "kpoints": kpoints.to_payload(),
+                    "occupations": occupations.to_payload(),
+                    "periodic_backend": self._periodic_backend,
+                    "ks": ks_payload,
+                    "density_fitting": density_fitting_payload,
+                }
+            )
+            # Evaluate the SCF k-mesh bands once up front to determine VBM, CBM,
+            # band gap, and Fermi level consistently for both insulators and metals.
+            self._scf_eigenvalues, self._scf_projections = self._eval_native_bands(
+                kpoints.kpoints_fractional, compute_projections=True
+            )
+            n_elec = sum(cell.atomic_numbers) - cell.charge
+            n_bands = int(self._scf_eigenvalues.shape[1])
+            if occupations.scheme != "fixed" and occupations.fermi_level_eh is not None:
+                self._fermi_level_eh = float(occupations.fermi_level_eh)
+                self._vbm_eh: float | None = None
+                self._cbm_eh: float | None = None
+                self._band_gap_eh: float | None = None
+                self._direct_band_gap_eh: float | None = None
+            else:
+                n_occ = n_elec // 2
+                if n_occ <= 0 or n_occ > n_bands:
+                    self._vbm_eh = None
+                    self._cbm_eh = None
+                    self._band_gap_eh = None
+                    self._direct_band_gap_eh = None
+                    self._fermi_level_eh = (
+                        float(self._scf_eigenvalues[:, -1].max())
+                        if n_bands > 0
+                        else 0.0
+                    )
+                else:
+                    vbm = float(self._scf_eigenvalues[:, n_occ - 1].max())
+                    self._vbm_eh = vbm
+                    if n_occ < n_bands:
+                        cbm = float(self._scf_eigenvalues[:, n_occ].min())
+                        self._cbm_eh = cbm
+                        self._band_gap_eh = max(0.0, cbm - vbm)
+                        self._direct_band_gap_eh = max(
+                            0.0,
+                            float(
+                                (
+                                    self._scf_eigenvalues[:, n_occ]
+                                    - self._scf_eigenvalues[:, n_occ - 1]
+                                ).min()
+                            ),
+                        )
+                        self._fermi_level_eh = 0.5 * (vbm + cbm)
+                    else:
+                        self._cbm_eh = None
+                        self._band_gap_eh = None
+                        self._direct_band_gap_eh = None
+                        self._fermi_level_eh = vbm
+        except BaseException:
+            self.close()
+            raise
+
+    @property
+    def closed(self) -> bool:
+        """Return whether native resources held by this state have been released."""
+        return self._closed
+
+    @property
+    def result(self) -> typing.Any:
+        """Return the detached converged SCF ``Result``."""
+        return self._result
+
+    @property
+    def energy(self) -> float:
+        """Return the converged SCF total energy in Hartree."""
+        return float(self._result.energy)
+
+    @property
+    def cell(self) -> Cell:
+        """Return the immutable ``Cell`` for this converged periodic state."""
+        return self._cell
+
+    @property
+    def kpoints(self) -> KPointSampling:
+        """Return the SCF Brillouin-zone k-point sampling."""
+        return self._kpoints
+
+    @property
+    def occupations(self) -> OccupationMetadata:
+        """Return the converged occupation metadata."""
+        return self._occupations
+
+    @property
+    def method(self) -> str:
+        """Return the method name."""
+        return self._method
+
+    @property
+    def periodic_backend(self) -> str:
+        """Return the executed backend (``'cpu'`` or ``'cuda'``)."""
+        return self._periodic_backend
+
+    @property
+    def state_identity(self) -> str:
+        """Return the canonical scientific hash identifying this periodic state."""
+        return self._state_identity
+
+    @property
+    def fermi_level_eh(self) -> float:
+        """Return the Fermi level / chemical potential in Hartree."""
+        return self._fermi_level_eh
+
+    @property
+    def vbm_eh(self) -> float | None:
+        """Return the valence band maximum in Hartree for closed-shell fixed occupations."""
+        return self._vbm_eh
+
+    @property
+    def cbm_eh(self) -> float | None:
+        """Return the conduction band minimum in Hartree when virtual bands exist."""
+        return self._cbm_eh
+
+    @property
+    def band_gap_eh(self) -> float | None:
+        """Return the fundamental indirect band gap in Hartree for fixed occupations."""
+        return self._band_gap_eh
+
+    @property
+    def direct_band_gap_eh(self) -> float | None:
+        """Return the minimum direct vertical band gap in Hartree for fixed occupations."""
+        return self._direct_band_gap_eh
+
+    def close(self) -> None:
+        """Release retained native calculation and context resources."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            calc = self._calculation
+            ctx = self._context
+            lib = self._library
+            self._calculation = ctypes.c_void_p()
+            self._context = ctypes.c_void_p()
+            if lib is not None:
+                if calc and calc.value:
+                    lib.generativeqc_calculation_destroy(calc)
+                if ctx and ctx.value:
+                    lib.generativeqc_context_destroy(ctx)
+
+    def __enter__(self) -> PeriodicState:  # noqa: PYI034
+        """Return this periodic state handle for context-managed use."""
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        """Release retained native resources upon leaving the context block."""
+        self.close()
+
+    def __del__(self) -> None:
+        """Release retained native resources if not already closed."""
+        self.close()
+
+    def _eval_native_bands(
+        self,
+        kpoints_fractional: Sequence[Sequence[float]],
+        *,
+        compute_projections: bool = True,
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        from . import _native
+
+        pts = tuple(_vector3_tuple(pt, label="kpoint") for pt in kpoints_fractional)
+        if not pts:
+            raise ValueError("kpoints must be non-empty")
+        nk = len(pts)
+        with self._lock:
+            if self._closed or not self._calculation.value:
+                raise RuntimeError("PeriodicState has been closed")
+            eval_fn = getattr(
+                self._library,
+                "generativeqc_calculation_eval_periodic_bands_v1",
+                None,
+            )
+            if eval_fn is None:
+                raise NotImplementedError(
+                    "native library lacks periodic band evaluation"
+                )
+            query = _native.PeriodicBandOutputV1(
+                ctypes.sizeof(_native.PeriodicBandOutputV1),
+                _native.ABI_VERSION,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+            )
+            _native.check(
+                self._library,
+                eval_fn(self._calculation, None, 0, ctypes.byref(query)),
+                context=self._context,
+            )
+            band_cap = int(query.band_count)
+            natoms = int(query.atom_count)
+            if band_cap <= 0 or natoms <= 0:
+                raise RuntimeError(
+                    "native periodic state reported invalid band capacity"
+                )
+
+            k_buf = (ctypes.c_double * (3 * nk))()
+            for idx, (kx, ky, kz) in enumerate(pts):
+                k_buf[3 * idx + 0] = kx
+                k_buf[3 * idx + 1] = ky
+                k_buf[3 * idx + 2] = kz
+
+            eig_buf = (ctypes.c_double * (nk * band_cap))()
+            proj_buf = (
+                (ctypes.c_double * (nk * band_cap * natoms))()
+                if compute_projections
+                else None
+            )
+            output = _native.PeriodicBandOutputV1(
+                ctypes.sizeof(_native.PeriodicBandOutputV1),
+                _native.ABI_VERSION,
+                0,
+                0,
+                band_cap,
+                0,
+                eig_buf,
+                proj_buf,
+            )
+            _native.check(
+                self._library,
+                eval_fn(self._calculation, k_buf, nk, ctypes.byref(output)),
+                context=self._context,
+            )
+            nbands = int(output.band_count)
+            eigs = (
+                np.ctypeslib.as_array(eig_buf)[: nk * nbands].copy().reshape(nk, nbands)
+            )
+            projs = (
+                np.ctypeslib.as_array(proj_buf)[: nk * nbands * natoms]
+                .copy()
+                .reshape(nk, nbands, natoms)
+                if proj_buf is not None
+                else None
+            )
+            return eigs, projs
+
+    def band_structure(
+        self,
+        kpoints: KPointSampling | Sequence[Sequence[float]],
+        *,
+        compute_projections: bool = True,
+        labels: Sequence[tuple[int, str]] | None = None,
+    ) -> BandStructureResult:
+        """Evaluate non-SCF Kohn-Sham band eigenvalues along arbitrary k-points.
+
+        Accepts a :class:`KPointSampling` (such as :meth:`KPointSampling.band_path`)
+        or a sequence of fractional reciprocal-space ``(kx, ky, kz)`` vectors.
+        Does not re-run SCF or mutate this ``PeriodicState``.
+        """
+        want_proj = _strict_bool(compute_projections, label="compute_projections")
+        if isinstance(kpoints, KPointSampling):
+            pts_tuple = kpoints.kpoints_fractional
+        else:
+            pts_tuple = tuple(_vector3_tuple(pt, label="kpoint") for pt in kpoints)
+            if not pts_tuple:
+                raise ValueError("kpoints must be non-empty")
+
+        eigs, projs = self._eval_native_bands(pts_tuple, compute_projections=want_proj)
+        k_frac = np.asarray(pts_tuple, dtype=np.float64)
+        k_cart = k_frac @ self._cell.reciprocal_lattice
+        k_dist = np.zeros(len(pts_tuple), dtype=np.float64)
+        if len(pts_tuple) > 1:
+            diffs = np.diff(k_cart, axis=0)
+            k_dist[1:] = np.cumsum(np.linalg.norm(diffs, axis=1))
+
+        cleaned_labels: tuple[tuple[int, str], ...] = ()
+        if labels is not None:
+            parsed: list[tuple[int, str]] = []
+            for idx, name in labels:
+                i = _strict_int(idx, label="label index", minimum=0)
+                if i >= len(pts_tuple):
+                    raise ValueError("label index out of bounds for kpoints")
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError("label name must be a non-empty string")
+                parsed.append((i, name))
+            cleaned_labels = tuple(parsed)
+
+        return BandStructureResult(
+            kpoints_fractional=k_frac,
+            k_distances=k_dist,
+            eigenvalues_eh=eigs,
+            atom_projections=projs,
+            fermi_level_eh=self._fermi_level_eh,
+            vbm_eh=self._vbm_eh,
+            cbm_eh=self._cbm_eh,
+            band_gap_eh=self._band_gap_eh,
+            state_identity=self._state_identity,
+            periodic_backend=self._periodic_backend,
+            labels=cleaned_labels,
+        )
+
+    def density_of_states(
+        self,
+        energies_eh: Sequence[float] | np.ndarray | None = None,
+        *,
+        kpoints: KPointSampling | None = None,
+        broadening: str = "gaussian",
+        sigma_eh: float = 0.01,
+        n_points: int = 501,
+        energy_window_eh: tuple[float, float] | None = None,
+        projected: bool = True,
+    ) -> DensityOfStatesResult:
+        """Evaluate total, analytic integrated, and atom-projected DOS.
+
+        When ``kpoints`` is ``None``, reuses the converged SCF Brillouin-zone
+        mesh; passing a denser ``KPointSampling`` evaluates non-SCF bands on
+        that mesh from the fixed converged potential without mutating state.
+        """
+        if self._closed:
+            raise RuntimeError("PeriodicState has been closed")
+        if (
+            not isinstance(broadening, str)
+            or broadening not in _ALLOWED_DOS_BROADENINGS
+        ):
+            allowed = ", ".join(sorted(_ALLOWED_DOS_BROADENINGS))
+            raise ValueError(f"broadening must be one of: {allowed}")
+        sigma = _finite_real_scalar(sigma_eh, label="sigma_eh", positive=True)
+        want_proj = _strict_bool(projected, label="projected")
+
+        if kpoints is None:
+            dos_kpoints = self._kpoints
+            eigs = self._scf_eigenvalues
+            projs = self._scf_projections if want_proj else None
+        else:
+            if not isinstance(kpoints, KPointSampling):
+                raise TypeError("kpoints must be a KPointSampling instance or None")
+            dos_kpoints = kpoints
+            eigs, projs = self._eval_native_bands(
+                kpoints.kpoints_fractional, compute_projections=want_proj
+            )
+
+        if energies_eh is not None:
+            if isinstance(energies_eh, np.ndarray):
+                if np.iscomplexobj(energies_eh) or energies_eh.dtype == np.bool_:
+                    raise ValueError(
+                        "energies_eh must be a non-empty 1-D finite real array"
+                    )
+                if energies_eh.dtype == object and any(
+                    isinstance(v, (bool, np.bool_, complex, np.complexfloating))
+                    for v in energies_eh.flat
+                ):
+                    raise ValueError(
+                        "energies_eh must be a non-empty 1-D finite real array"
+                    )
+            else:
+                obj_grid = np.asarray(energies_eh, dtype=object)
+                if (
+                    obj_grid.ndim != 1
+                    or obj_grid.size == 0
+                    or any(
+                        isinstance(v, (bool, np.bool_, complex, np.complexfloating))
+                        for v in obj_grid.flat
+                    )
+                ):
+                    raise ValueError(
+                        "energies_eh must be a non-empty 1-D finite real array"
+                    )
+            grid = np.asarray(energies_eh, dtype=np.float64)
+            if grid.ndim != 1 or grid.size == 0 or not np.all(np.isfinite(grid)):
+                raise ValueError(
+                    "energies_eh must be a non-empty 1-D finite real array"
+                )
+            grid = grid.copy()
+        else:
+            count = _strict_int(n_points, label="n_points", minimum=2)
+            if energy_window_eh is not None:
+                lo = _finite_real_scalar(
+                    energy_window_eh[0], label="energy_window_eh[0]"
+                )
+                hi = _finite_real_scalar(
+                    energy_window_eh[1], label="energy_window_eh[1]"
+                )
+                if not (hi > lo):
+                    raise ValueError("energy_window_eh must satisfy low < high")
+            else:
+                pad = max(6.0 * sigma, 0.2)
+                lo = float(eigs.min()) - pad
+                hi = float(eigs.max()) + pad
+            grid = np.linspace(lo, hi, count, dtype=np.float64)
+
+        weights = np.asarray(dos_kpoints.weights, dtype=np.float64)
+        # Spin-paired factor 2 per spatial band: shape (nk, nbands, 1) vs (1, 1, nE).
+        x = grid[None, None, :] - eigs[:, :, None]
+        if broadening == "gaussian":
+            inv_s = 1.0 / sigma
+            kernel = (inv_s / math.sqrt(2.0 * math.pi)) * np.exp(
+                -0.5 * (x * inv_s) ** 2
+            )
+            from math import erfc
+
+            vec_erfc = np.vectorize(erfc, otypes=[np.float64])
+            cdf = 0.5 * vec_erfc(-x * (inv_s / math.sqrt(2.0)))
+        else:
+            kernel = (sigma / math.pi) / (x * x + sigma * sigma)
+            cdf = 0.5 + (1.0 / math.pi) * np.arctan(x / sigma)
+
+        wk = (2.0 * weights)[:, None, None]
+        total_dos = np.sum(wk * kernel, axis=(0, 1))
+        integrated_dos = np.sum(wk * cdf, axis=(0, 1))
+
+        projected_dos: np.ndarray | None = None
+        if want_proj and projs is not None:
+            # projs: (nk, nbands, natoms), kernel: (nk, nbands, nE) -> (natoms, nE)
+            weighted_kernel = wk * kernel
+            projected_dos = np.einsum("kba,kbe->ae", projs, weighted_kernel)
+
+        return DensityOfStatesResult(
+            energies_eh=grid,
+            total_dos=total_dos,
+            integrated_dos=integrated_dos,
+            projected_dos=projected_dos,
+            fermi_level_eh=self._fermi_level_eh,
+            broadening=broadening,
+            sigma_eh=sigma,
+            kpoints=dos_kpoints,
+            state_identity=self._state_identity,
+            periodic_backend=self._periodic_backend,
+        )
 
 
 def _reject_unadmitted_periodic_system(

@@ -233,6 +233,18 @@ struct PeriodicRsGdfKPoints {
    * Hermitian densities D(k_m) weighted by kpoints[m].weight. */
   bool build_fitted_coefficients(const std::vector<std::vector<std::complex<double>>>& densities_k,
                                  std::vector<double>& coeffs_out, std::string& error) const;
+
+  /** Project real q = 0 fitted auxiliary coefficients c [naux] into the
+   * metric-orthonormal basis q = V_scaled^T * M * c [metric_rank] for gauge-invariant
+   * non-SCF Coulomb J(k_b) evaluation on arbitrary band k-points. */
+  bool compute_q_from_fitted_coefficients(const std::vector<double>& coeffs,
+                                          std::vector<double>& q_out, std::string& error) const;
+
+  /** Build complex Hermitian Coulomb matrices J(k_b) at this engine's k-points
+   * from pre-fitted q = 0 auxiliary coefficients c [naux] (non-SCF band path). */
+  bool build_coulomb_j_from_fitted_coefficients(
+      const std::vector<double>& coeffs,
+      std::vector<std::vector<std::complex<double>>>& j_matrices_k, std::string& error) const;
 };
 
 /** Construct the bounded k-point RS-GDF Coulomb engine with explicit byte accounting. */
@@ -316,6 +328,9 @@ struct PeriodicRsGdfKPointsExchange {
   double omega{};
   std::size_t retained_bytes{};
   std::vector<core::PeriodicKPoint> kpoints;
+  /** Optional right-hand (SCF) k-points when left != right (non-SCF band exchange).
+   * When empty, defaults to `kpoints`. */
+  std::vector<core::PeriodicKPoint> kpoints_right;
   std::vector<QBlock> q_blocks;
   /** Index into q_blocks for k-point pair (m * nk + n). */
   std::vector<std::size_t> pair_to_q;
@@ -347,6 +362,20 @@ bool evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
     const std::vector<std::vector<std::complex<double>>>& densities_k,
     double exact_exchange_fraction, const PeriodicGaussianOptions& options,
     std::vector<double>* grad_out, std::array<double, 9>* strain_grad_out, std::string& error);
+
+/** Evaluate non-SCF periodic RS-GDF exact-exchange matrices K(k_b) [nbf x nbf]
+ * at arbitrary band k-points `band_kpoints` from a converged SCF density
+ * `scf_densities_k` on `scf_kpoints`, including the exact Ewald/Madelung G = 0
+ * singularity treatment whenever k_b == k_n (mod reciprocal lattice).
+ * Automatically chunks `band_kpoints` to remain within `options.df_memory_budget_bytes`. */
+bool build_periodic_rs_gdf_band_exchange_k(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const std::vector<core::PeriodicKPoint>& scf_kpoints,
+    const std::vector<std::vector<std::complex<double>>>& scf_densities_k,
+    const std::vector<core::PeriodicKPoint>& band_kpoints,
+    const std::vector<std::vector<std::complex<double>>>& band_overlap_k,
+    const PeriodicGaussianOptions& options,
+    std::vector<std::vector<std::complex<double>>>& k_band_out, std::string& error);
 
 }  // namespace generativeqc::integrals
 

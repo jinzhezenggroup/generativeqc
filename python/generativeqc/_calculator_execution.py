@@ -1618,6 +1618,7 @@ class _CalculatorExecutionMixin:
         stability_check: typing.Any = None,
         kpoints: KPointSampling | None = None,
         occupations: OccupationMetadata | None = None,
+        _retain_periodic_state: list[typing.Any] | None = None,
     ) -> Result:
         """Execute under the retained context's transaction lock, when present."""
         from .periodic import (
@@ -1996,14 +1997,16 @@ class _CalculatorExecutionMixin:
                 "provider intent does not admit unrestricted or ledger execution"
             )
         provider_transaction = None
+        isolated_context = False
         if intent is not None:
             from ._provider_initialization_lifetime import begin
 
             provider_transaction = begin(self._library, self._singlepoint_context)
             context = provider_transaction.context
-        elif self._singlepoint_context is not None:
+        elif self._singlepoint_context is not None and _retain_periodic_state is None:
             context = self._singlepoint_context.get(self._context_descriptor())
         else:
+            isolated_context = True
             context = ctypes.c_void_p()
             _native.check(
                 self._library,
@@ -2019,6 +2022,7 @@ class _CalculatorExecutionMixin:
         resource_prepare = None
         resource_diagnostics = None
         primary_error: BaseException | None = None
+        transferred_periodic_state = False
         if provider_transaction is not None:
             provider_transaction.calculation = calculation
         try:
@@ -2459,6 +2463,9 @@ class _CalculatorExecutionMixin:
                         if method in ("mp2", "ump2")
                         else None,
                     )
+            if _retain_periodic_state is not None and bool(result_descriptor.converged):
+                _retain_periodic_state.append((self._library, context, calculation))
+                transferred_periodic_state = True
             return native_result
         except BaseException as error:
             primary_error = error
@@ -2468,7 +2475,7 @@ class _CalculatorExecutionMixin:
                 provider_transaction.budget_lease = ledger
                 provider_transaction.close_preserving_primary(primary_error)
             else:
-                if calculation.value:
+                if calculation.value and not transferred_periodic_state:
                     self._library.generativeqc_calculation_destroy(calculation)
                 if system.value:
                     self._library.generativeqc_system_destroy(system)
@@ -2478,7 +2485,9 @@ class _CalculatorExecutionMixin:
                     )
                 if auxiliary_system.value:
                     self._library.generativeqc_system_destroy(auxiliary_system)
-                if self._singlepoint_context is None:
+                if (
+                    self._singlepoint_context is None or isolated_context
+                ) and not transferred_periodic_state:
                     self._library.generativeqc_context_destroy(context)
                 if ledger is not None:
                     ledger.close()

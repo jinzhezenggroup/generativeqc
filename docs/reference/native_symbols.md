@@ -124,6 +124,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_calculation_get_spin_squared_v1](#native-c-generativeqc-calculation-get-spin-squared-v1)
 - [generativeqc_calculation_get_gfn2_periodic_energy_diagnostic_v1](#native-c-generativeqc-calculation-get-gfn2-periodic-energy-diagnostic-v1)
 - [generativeqc_calculation_get_periodic_occupation_diagnostic_v1](#native-c-generativeqc-calculation-get-periodic-occupation-diagnostic-v1)
+- [generativeqc_calculation_eval_periodic_bands_v1](#native-c-generativeqc-calculation-eval-periodic-bands-v1)
 - [generativeqc_calculation_get_ks_diagnostic](#native-c-generativeqc-calculation-get-ks-diagnostic)
 - [generativeqc_calculation_get_ks_coulomb_exchange_work_v1](#native-c-generativeqc-calculation-get-ks-coulomb-exchange-work-v1)
 - [generativeqc_calculation_get_ks_transport_diagnostic](#native-c-generativeqc-calculation-get-ks-transport-diagnostic)
@@ -3561,6 +3562,45 @@ alive throughout the call.
 
 **Units.** smearing_width_eh, fermi_level_eh, entropy_energy_eh, internal_energy_eh, and
 free_energy_eh are all in Hartree.
+
+(native-c-generativeqc-calculation-eval-periodic-bands-v1)=
+## generativeqc_calculation_eval_periodic_bands_v1
+
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_eval_periodic_bands_v1 ( const generativeqc_calculation * calculation , const double * kpoints_fractional , uint32_t kpoint_count , generativeqc_periodic_band_output_v1 * output ) ;
+```
+
+Evaluate non-SCF periodic Kohn-Sham band eigenvalues and optional Mulliken atom
+projections at arbitrary fractional k-points from a converged periodic calculation.
+Does not re-run SCF or mutate the retained converged SCF state.
+
+**Behavior.** Evaluate non-SCF periodic Kohn-Sham band eigenvalues and optional Mulliken atom
+projections from a converged periodic calculation without mutating the converged SCF state.
+
+**Inputs.** Live converged periodic calculation handle, initialized output descriptor with
+reserved == 0, and (when band_capacity > 0) kpoint_count > 0 finite fractional k-points
+[3 * kpoint_count] plus pre-allocated eigenvalues [kpoint_count * band_capacity] and optional
+atom_projections [kpoint_count * band_capacity * atom_count]. When band_capacity == 0, queries
+the upper-bound band_count and atom_count without evaluating bands.
+
+**Outputs.** Writes band_count and atom_count; when band_capacity > 0, populates row-major
+eigenvalues [kpoint_count * band_count] and (when atom_projections != NULL) Mulliken atom
+projections [kpoint_count * band_count * atom_count] summing to 1.0 per band.
+
+**Errors.** INVALID_ARGUMENT for null/invalid pointers, non-finite k-points, nonzero reserved, or
+insufficient band_capacity; ABI_MISMATCH for descriptor size/version mismatch; NOT_IMPLEMENTED
+when the calculation has no converged periodic band-capable SCF state.
+
+**Lifetime.** Caller buffers are borrowed only for this call; keep the calculation and its context
+alive throughout the call.
+
+**Execution.** Synchronous on the prepared calculation's backend (CPU or CUDA); serialize calls
+involving the same owner/context. Never mutates the retained SCF state.
+
+**Units.** Fractional k-points are dimensionless reciprocal-lattice coordinates; eigenvalues are in
+Hartree; Mulliken atom projections are dimensionless weights summing to 1.0 per band.
 
 (native-c-generativeqc-calculation-get-ks-diagnostic)=
 ## generativeqc_calculation_get_ks_diagnostic

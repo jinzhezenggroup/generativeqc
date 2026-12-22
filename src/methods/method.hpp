@@ -75,6 +75,15 @@ struct DispersionResult {
   std::optional<Composite> composite;
 };
 
+/** Result of non-SCF periodic band-structure evaluation from a converged periodic state. */
+struct PeriodicBandEvaluation {
+  std::size_t n_kpoints{};
+  std::size_t n_bands{};
+  std::size_t n_atoms{};
+  std::vector<double> eigenvalues;
+  std::vector<double> atom_projections;
+};
+
 /** Common calculation result. Method-specific retained state stays in the plan. */
 struct Result {
   double energy{};
@@ -259,6 +268,19 @@ class PreparedCalculation {
   }
   [[nodiscard]] virtual std::optional<cc::T1Diagnostic> cc_t1_diagnostic() const {
     return std::nullopt;
+  }
+  /** Maximum number of canonical bands available from the last converged periodic SCF state,
+   * or std::nullopt when no converged periodic band-capable state is retained. */
+  [[nodiscard]] virtual std::optional<std::size_t> periodic_band_capacity() const {
+    return std::nullopt;
+  }
+  /** Non-SCF periodic band-structure evaluation at arbitrary fractional k-points.
+   * Must never mutate the retained converged SCF state. */
+  [[nodiscard]] virtual PeriodicBandEvaluation evaluate_periodic_bands(
+      const std::vector<core::PeriodicKPoint>& band_kpoints, bool compute_projections) const {
+    (void)band_kpoints;
+    (void)compute_projections;
+    throw std::runtime_error("prepared calculation does not support periodic band evaluation");
   }
 
  protected:

@@ -3480,6 +3480,10 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
   result.grid_points = grid.size();
   result.canonical_mo_count = min_nmo;
   result.df_retained_bytes = df.retained_bytes + exx_df.retained_bytes;
+  result.nbf = nbf;
+  result.scf_kpoints = kpoints;
+  result.scf_densities_k = densities_k;
+  if (!df.build_fitted_coefficients(densities_k, result.scf_df_coeffs, error)) return false;
   if (!eps_k.empty()) result.orbital_energies = eps_k[0];
   return true;
 }
@@ -3898,9 +3902,359 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
   result.grid_points = grid.size();
   result.canonical_mo_count = nmo;
   result.df_retained_bytes = df.retained_bytes;
+  result.nbf = nbf;
+  result.scf_kpoints = {core::PeriodicKPoint{{0.0, 0.0, 0.0}, 1.0}};
+  result.scf_densities_k.resize(1u);
+  result.scf_densities_k[0].resize(density.size());
+  for (std::size_t i = 0; i < density.size(); ++i) {
+    result.scf_densities_k[0][i] = std::complex<double>(density[i], 0.0);
+  }
+  if (!df.build_fitted_coefficients(density, result.scf_df_coeffs, error)) return false;
   result.density = std::move(density);
   result.fock = std::move(fock);
   result.orbital_energies = std::move(eps);
+  return true;
+}
+
+bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
+                                     const core::System* auxiliary_basis,
+                                     const PeriodicRksOptions& options,
+                                     const PeriodicRksResult& scf_state,
+                                     const std::vector<core::PeriodicKPoint>& band_kpoints,
+                                     bool compute_projections, PeriodicBandStructureResult& out,
+                                     std::string& error) {
+  out = {};
+  if (!orbital_system.periodic.enabled) {
+    error = "periodic band evaluation requires a periodic system";
+    return false;
+  }
+  if (!scf_state.converged || scf_state.scf_kpoints.empty() ||
+      scf_state.scf_densities_k.size() != scf_state.scf_kpoints.size() ||
+      scf_state.scf_df_coeffs.empty()) {
+    error = "periodic band evaluation requires a converged periodic SCF state";
+    return false;
+  }
+  if (band_kpoints.empty()) {
+    error = "periodic band evaluation requires at least one band k-point";
+    return false;
+  }
+
+  core::PeriodicCell cell;
+  if (!core::PeriodicCell::create(orbital_system.periodic.lattice, orbital_system.periodic.pbc,
+                                  cell, error)) {
+    return false;
+  }
+  const core::System& normalized_orb = orbital_system;
+  core::System generated_aux;
+  const core::System* aux_ptr = auxiliary_basis;
+  if (aux_ptr == nullptr) {
+    if (!integrals::make_even_tempered_auxiliary_basis(normalized_orb, generated_aux, error)) {
+      return false;
+    }
+    aux_ptr = &generated_aux;
+  }
+  const core::System& normalized_aux = *aux_ptr;
+
+  integrals::PeriodicGaussianOptions gopt;
+  gopt.screening_tolerance = options.screening_tolerance;
+  gopt.ewald_eta_override = options.ewald_eta_override;
+  gopt.df_omega_override = options.df_omega_override;
+  gopt.df_metric_threshold = options.df_metric_threshold;
+  gopt.df_memory_budget_bytes = options.df_memory_budget_bytes;
+
+  // 1. One-electron Bloch operators S(k_b), T(k_b), V_nuc(k_b) at band k-points.
+  integrals::PeriodicOneElectronKPoints one_e_band;
+  if (!integrals::build_periodic_one_electron_kpoints(cell, normalized_orb, band_kpoints, gopt,
+                                                      one_e_band, error)) {
+    return false;
+  }
+  const std::size_t nbf = one_e_band.nbf;
+  const std::size_t nbk = band_kpoints.size();
+  const std::size_t nsk = scf_state.scf_kpoints.size();
+  if (scf_state.nbf != nbf) {
+    error = "periodic band evaluation basis size mismatch against converged SCF state";
+    return false;
+  }
+
+  // 2. Non-SCF Coulomb J(k_b) contracted with the gauge-invariant fitted SCF auxiliary vector c.
+  integrals::PeriodicRsGdfKPoints df_band;
+  if (!integrals::build_periodic_rs_gdf_kpoints(cell, normalized_orb, normalized_aux, band_kpoints,
+                                                one_e_band.overlap_k, gopt, df_band, error)) {
+    return false;
+  }
+  std::vector<std::vector<std::complex<double>>> j_band_k;
+  if (!df_band.build_coulomb_j_from_fitted_coefficients(scf_state.scf_df_coeffs, j_band_k, error)) {
+    return false;
+  }
+
+  // 3. Non-SCF exact exchange K(k_b) for periodic hybrid PBE0 (chunked inside DF memory budget).
+  const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
+  const bool is_r2scan = (options.xc_functional == PeriodicXcFunctional::R2scan);
+  const double ax = is_pbe0 ? 0.25 : 0.0;
+  std::vector<std::vector<std::complex<double>>> k_band_k;
+  if (is_pbe0) {
+    if (!integrals::build_periodic_rs_gdf_band_exchange_k(
+            cell, normalized_orb, normalized_aux, scf_state.scf_kpoints, scf_state.scf_densities_k,
+            band_kpoints, one_e_band.overlap_k, gopt, k_band_k, error)) {
+      return false;
+    }
+  }
+
+  // 4. Non-SCF unit-cell Becke XC potential V_xc(k_b) from the converged SCF electron density.
+  detail::PeriodicUnitCellGrid grid;
+  if (!detail::build_periodic_becke_grid(cell, normalized_orb, options.grid_spec,
+                                         options.grid_level, grid, error)) {
+    return false;
+  }
+  std::size_t grid_nbf = 0;
+  const auto grid_shells =
+      detail::prepare_periodic_grid_shells(normalized_orb, options.screening_tolerance, grid_nbf);
+  if (grid_nbf != nbf) {
+    error = "periodic band evaluation AO grid basis count mismatch";
+    return false;
+  }
+  double max_shell_r = 0.0;
+  for (const auto& s : grid_shells)
+    max_shell_r = std::max(max_shell_r, std::sqrt(s.cutoff_radius_sq));
+  const auto& dnorms = cell.direct_norms();
+  const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
+  std::vector<core::LatticeTranslation> ao_trans;
+  if (!cell.enumerate_lattice_translations(max_shell_r + half_diag + 1.0e-6,
+                                           core::kDefaultMaxLatticeImages, true, ao_trans, error)) {
+    return false;
+  }
+  std::sort(ao_trans.begin(), ao_trans.end(),
+            [](const core::LatticeTranslation& a, const core::LatticeTranslation& b) {
+              return a.norm_squared < b.norm_squared;
+            });
+
+  std::vector<std::vector<std::complex<double>>> vxc_band_k(
+      nbk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
+  std::vector<std::vector<std::complex<double>>> scf_phi, scf_gx, scf_gy, scf_gz;
+  std::vector<std::vector<std::complex<double>>> band_phi, band_gx, band_gy, band_gz;
+  std::vector<double> vr_tile(kXcTilePoints, 0.0);
+  std::vector<double> vgx_tile(kXcTilePoints, 0.0);
+  std::vector<double> vgy_tile(kXcTilePoints, 0.0);
+  std::vector<double> vgz_tile(kXcTilePoints, 0.0);
+  std::vector<double> vt_tile(kXcTilePoints, 0.0);
+  std::vector<bool> active_tile(kXcTilePoints, false);
+
+  const std::size_t npts = grid.size();
+  for (std::size_t offset = 0; offset < npts; offset += kXcTilePoints) {
+    const std::size_t count = std::min(kXcTilePoints, npts - offset);
+    // Pass 1: Evaluate converged cell-periodic density/gradient/tau from SCF k-mesh and XC derivs.
+    evaluate_periodic_ao_tile_kpoints(cell, grid_shells, ao_trans, scf_state.scf_kpoints,
+                                      grid.points.data() + 3u * offset, count, nbf, scf_phi, scf_gx,
+                                      scf_gy, scf_gz);
+    for (std::size_t g = 0; g < count; ++g) {
+      const double wg = grid.weights[offset + g];
+      const std::size_t pt_off = g * nbf;
+      double rho = 0.0, grx = 0.0, gry = 0.0, grz = 0.0, tau_tot = 0.0;
+      for (std::size_t m = 0; m < nsk; ++m) {
+        const double wk = scf_state.scf_kpoints[m].weight;
+        const auto* dm = scf_state.scf_densities_k[m].data();
+        const auto* pg = scf_phi[m].data() + pt_off;
+        const auto* gxg = scf_gx[m].data() + pt_off;
+        const auto* gyg = scf_gy[m].data() + pt_off;
+        const auto* gzg = scf_gz[m].data() + pt_off;
+        double rk = 0.0, gx_k = 0.0, gy_k = 0.0, gz_k = 0.0, tk = 0.0;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const auto* drow = dm + mu * nbf;
+          std::complex<double> sz{0.0, 0.0};
+          if (is_r2scan) {
+            std::complex<double> syx{0.0, 0.0}, syy{0.0, 0.0}, syz{0.0, 0.0};
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+              const auto dmn = drow[nu];
+              sz += dmn * std::conj(pg[nu]);
+              syx += dmn * std::conj(gxg[nu]);
+              syy += dmn * std::conj(gyg[nu]);
+              syz += dmn * std::conj(gzg[nu]);
+            }
+            rk += (pg[mu] * sz).real();
+            gx_k += (gxg[mu] * sz).real();
+            gy_k += (gyg[mu] * sz).real();
+            gz_k += (gzg[mu] * sz).real();
+            tk += (gxg[mu] * syx + gyg[mu] * syy + gzg[mu] * syz).real();
+          } else {
+            for (std::size_t nu = 0; nu < nbf; ++nu) sz += drow[nu] * std::conj(pg[nu]);
+            rk += (pg[mu] * sz).real();
+            gx_k += (gxg[mu] * sz).real();
+            gy_k += (gyg[mu] * sz).real();
+            gz_k += (gzg[mu] * sz).real();
+          }
+        }
+        rho += wk * rk;
+        grx += 2.0 * wk * gx_k;
+        gry += 2.0 * wk * gy_k;
+        grz += 2.0 * wk * gz_k;
+        tau_tot += 0.5 * wk * tk;
+      }
+      if (rho < 0.0 && rho > -1.0e-12) {
+        rho = 0.0;
+        grx = gry = grz = 0.0;
+        tau_tot = 0.0;
+      }
+      if (rho < 0.0 || !std::isfinite(rho)) {
+        error = "periodic band evaluation encountered negative or non-finite density";
+        return false;
+      }
+      if (is_r2scan) {
+        if (tau_tot < 0.0 && tau_tot > -1.0e-12) tau_tot = 0.0;
+        if (tau_tot < 0.0 || !std::isfinite(tau_tot)) {
+          error = "periodic band evaluation encountered negative or non-finite kinetic density";
+          return false;
+        }
+      }
+      if (rho == 0.0) {
+        active_tile[g] = false;
+        continue;
+      }
+      active_tile[g] = true;
+      const double rho_spin[2]{0.5 * rho, 0.5 * rho};
+      const double grad_spin[2][3]{{0.5 * grx, 0.5 * gry, 0.5 * grz},
+                                   {0.5 * grx, 0.5 * gry, 0.5 * grz}};
+      if (is_r2scan) {
+        const double tau_spin[2]{0.5 * tau_tot, 0.5 * tau_tot};
+        try {
+          const auto val = evaluate_r2scan_point(rho_spin, grad_spin, tau_spin);
+          vr_tile[g] = wg * val.rho[0];
+          vgx_tile[g] = wg * val.gradient[0][0];
+          vgy_tile[g] = wg * val.gradient[0][1];
+          vgz_tile[g] = wg * val.gradient[0][2];
+          vt_tile[g] = wg * val.kinetic[0];
+        } catch (const std::exception& exc) {
+          error = std::string("shared r2SCAN XC evaluator failed during band evaluation: ") +
+                  exc.what();
+          return false;
+        }
+      } else {
+        const double x_scale = is_pbe0 ? 0.75 : 1.0;
+        const auto val = point::evaluate(true, rho_spin, grad_spin, x_scale, 1.0);
+        if (!val.valid) {
+          error = "shared PBE XC point evaluator rejected density feature during band evaluation";
+          return false;
+        }
+        vr_tile[g] = wg * val.rho[0];
+        vgx_tile[g] = wg * val.gradient[0][0];
+        vgy_tile[g] = wg * val.gradient[0][1];
+        vgz_tile[g] = wg * val.gradient[0][2];
+        vt_tile[g] = 0.0;
+      }
+    }
+
+    // Pass 2: Contract V_xc(k_b) at all requested band k-points using the converged XC potentials.
+    evaluate_periodic_ao_tile_kpoints(cell, grid_shells, ao_trans, band_kpoints,
+                                      grid.points.data() + 3u * offset, count, nbf, band_phi,
+                                      band_gx, band_gy, band_gz);
+    for (std::size_t g = 0; g < count; ++g) {
+      if (!active_tile[g]) continue;
+      const double v_r = vr_tile[g];
+      const double v_gx = vgx_tile[g];
+      const double v_gy = vgy_tile[g];
+      const double v_gz = vgz_tile[g];
+      const double v_t = vt_tile[g];
+      const std::size_t pt_off = g * nbf;
+      for (std::size_t b = 0; b < nbk; ++b) {
+        const auto* pg = band_phi[b].data() + pt_off;
+        const auto* gxg = band_gx[b].data() + pt_off;
+        const auto* gyg = band_gy[b].data() + pt_off;
+        const auto* gzg = band_gz[b].data() + pt_off;
+        auto* vmat = vxc_band_k[b].data();
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const auto pmu_c = std::conj(pg[mu]);
+          const auto gxmu_c = std::conj(gxg[mu]);
+          const auto gymu_c = std::conj(gyg[mu]);
+          const auto gzmu_c = std::conj(gzg[mu]);
+          const auto a_mu = v_r * pmu_c + v_gx * gxmu_c + v_gy * gymu_c + v_gz * gzmu_c;
+          const auto bx_mu = v_gx * pmu_c + v_t * gxmu_c;
+          const auto by_mu = v_gy * pmu_c + v_t * gymu_c;
+          const auto bz_mu = v_gz * pmu_c + v_t * gzmu_c;
+          auto* vrow = vmat + mu * nbf;
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            vrow[nu] += a_mu * pg[nu] + bx_mu * gxg[nu] + by_mu * gyg[nu] + bz_mu * gzg[nu];
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Assemble F(k_b), diagonalize in canonical orthogonal basis, and compute Mulliken PDOS.
+  std::vector<std::size_t> atom_of_ao(nbf, 0u);
+  for (const auto& sh : grid_shells) {
+    for (std::size_t a = 0; a < sh.ao_count; ++a) atom_of_ao[sh.ao_begin + a] = sh.atom_index;
+  }
+  const std::size_t natoms = normalized_orb.atoms.size();
+
+  std::vector<std::vector<double>> eps_band(nbk);
+  std::vector<std::vector<std::complex<double>>> coeff_band(nbk);
+  std::vector<std::size_t> nmo_band(nbk, 0u);
+  std::size_t min_nmo = nbf;
+
+  for (std::size_t b = 0; b < nbk; ++b) {
+    // Enforce exact Hermiticity of V_xc(k_b) and assemble F(k_b).
+    std::vector<std::complex<double>> fock_b(nbf * nbf, {0.0, 0.0});
+    for (std::size_t i = 0; i < nbf; ++i) {
+      const double v_ii = vxc_band_k[b][i * nbf + i].real();
+      std::complex<double> f_ii = one_e_band.kinetic_k[b][i * nbf + i] +
+                                  one_e_band.nuclear_k[b][i * nbf + i] + j_band_k[b][i * nbf + i] +
+                                  std::complex<double>(v_ii, 0.0);
+      if (is_pbe0) f_ii -= (0.5 * ax) * k_band_k[b][i * nbf + i];
+      fock_b[i * nbf + i] = {f_ii.real(), 0.0};
+      for (std::size_t j = 0; j < i; ++j) {
+        const auto v_ij =
+            0.5 * (vxc_band_k[b][i * nbf + j] + std::conj(vxc_band_k[b][j * nbf + i]));
+        std::complex<double> f_ij = one_e_band.kinetic_k[b][i * nbf + j] +
+                                    one_e_band.nuclear_k[b][i * nbf + j] +
+                                    j_band_k[b][i * nbf + j] + v_ij;
+        if (is_pbe0) f_ij -= (0.5 * ax) * k_band_k[b][i * nbf + j];
+        fock_b[i * nbf + j] = f_ij;
+        fock_b[j * nbf + i] = std::conj(f_ij);
+      }
+    }
+
+    std::vector<std::complex<double>> x_b;
+    if (!build_periodic_canonical_orthogonalizer_complex(one_e_band.overlap_k[b], nbf,
+                                                         options.overlap_lindep_threshold, x_b,
+                                                         nmo_band[b], error)) {
+      return false;
+    }
+    if (nmo_band[b] == 0u) {
+      error = "periodic band evaluation produced zero linearly independent orbitals";
+      return false;
+    }
+    solve_canonical_roothaan_complex(fock_b, x_b, nbf, nmo_band[b], eps_band[b], coeff_band[b]);
+    min_nmo = std::min(min_nmo, nmo_band[b]);
+  }
+
+  out.n_kpoints = nbk;
+  out.n_bands = min_nmo;
+  out.n_atoms = natoms;
+  out.eigenvalues.assign(nbk * min_nmo, 0.0);
+  if (compute_projections) {
+    out.atom_projections.assign(nbk * min_nmo * natoms, 0.0);
+  }
+  for (std::size_t b = 0; b < nbk; ++b) {
+    const std::size_t nmo_b = nmo_band[b];
+    for (std::size_t i = 0; i < min_nmo; ++i) {
+      out.eigenvalues[b * min_nmo + i] = eps_band[b][i];
+    }
+    if (compute_projections) {
+      // Mulliken band projection P_{b, i, A} = sum_{mu in A} Re[conj(C_{mu,i}) * (S C)_{mu,i}].
+      const auto& smat = one_e_band.overlap_k[b];
+      const auto& cmat = coeff_band[b];
+      for (std::size_t i = 0; i < min_nmo; ++i) {
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          std::complex<double> sc_mui{0.0, 0.0};
+          const auto* srow = smat.data() + mu * nbf;
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            sc_mui += srow[nu] * cmat[nu * nmo_b + i];
+          }
+          const double w = (std::conj(cmat[mu * nmo_b + i]) * sc_mui).real();
+          out.atom_projections[(b * min_nmo + i) * natoms + atom_of_ao[mu]] += w;
+        }
+      }
+    }
+  }
   return true;
 }
 

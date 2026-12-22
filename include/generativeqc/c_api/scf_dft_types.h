@@ -143,6 +143,24 @@ typedef struct generativeqc_periodic_occupation_diagnostic_v1 {
   double free_energy_eh;
 } generativeqc_periodic_occupation_diagnostic_v1;
 
+/** Non-SCF periodic band-structure evaluation output descriptor.
+ * Initialize struct_size and abi_version before calling
+ * generativeqc_calculation_eval_periodic_bands_v1. Set band_capacity == 0 to
+ * query the upper-bound band_count and atom_count without evaluating bands.
+ * Otherwise supply eigenvalues [kpoint_count * band_capacity] (Hartree) and
+ * optional atom_projections [kpoint_count * band_capacity * atom_count]
+ * (dimensionless Mulliken weights summing to 1.0 per band). reserved must be 0. */
+typedef struct generativeqc_periodic_band_output_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  uint32_t band_count;
+  uint32_t atom_count;
+  uint32_t band_capacity;
+  uint32_t reserved;
+  double* eigenvalues;
+  double* atom_projections;
+} generativeqc_periodic_band_output_v1;
+
 /** One semilocal XC component from the compiler-owned KS execution plan. */
 typedef struct generativeqc_ks_semilocal_component {
   /** Stable compiler component identifier such as GGA_X_PBE. */

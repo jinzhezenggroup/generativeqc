@@ -6096,8 +6096,64 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     return GENERATIVEQC_PROPERTY_ENERGY | GENERATIVEQC_PROPERTY_FORCES |
            GENERATIVEQC_PROPERTY_STRESS;
   }
+  void invalidate_result() override { last_converged_state_.reset(); }
+  [[nodiscard]] std::optional<std::size_t> periodic_band_capacity() const override {
+    if (!last_converged_state_ || !last_converged_state_->converged) return std::nullopt;
+    return last_converged_state_->nbf;
+  }
+  [[nodiscard]] PeriodicBandEvaluation evaluate_periodic_bands(
+      const std::vector<core::PeriodicKPoint>& band_kpoints,
+      bool compute_projections) const override {
+    if (!last_converged_state_ || !last_converged_state_->converged) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic band evaluation requires a converged periodic SCF state");
+    }
+    dft::PeriodicRksOptions options;
+    options.xc_functional = xc_functional_;
+    options.max_iterations = max_iterations_;
+    options.diis_history = diis_history_;
+    options.energy_tolerance = energy_tolerance_;
+    options.density_tolerance = density_tolerance_;
+    options.screening_tolerance = screening_tolerance_;
+    options.grid_spec = grid_spec_;
+    options.grid_level = grid_level_;
+    options.df_metric_threshold = df_metric_threshold_;
+    options.occupation_scheme = system_.periodic.occupation_scheme;
+    options.smearing_width_eh = system_.periodic.smearing_width_eh;
+    if (df_memory_budget_bytes_ > 0u) {
+      options.df_memory_budget_bytes = static_cast<std::size_t>(df_memory_budget_bytes_);
+    }
+
+    dft::PeriodicBandStructureResult native_bands;
+    std::string detail;
+    bool ok = false;
+    if (backend_ == GENERATIVEQC_BACKEND_CPU_REFERENCE) {
+      ok = dft::evaluate_periodic_rks_bands_cpu(
+          system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr, options,
+          *last_converged_state_, band_kpoints, compute_projections, native_bands, detail);
+    }
+#if GENERATIVEQC_HAS_CUDA
+    else if (backend_ == GENERATIVEQC_BACKEND_CUDA) {
+      ok = dft::evaluate_periodic_rks_bands_cuda(
+          system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr, device_id_, options,
+          *last_converged_state_, band_kpoints, compute_projections, native_bands, detail);
+    }
+#endif
+    if (!ok) {
+      throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                        detail.empty() ? "periodic band evaluation failed" : detail);
+    }
+    PeriodicBandEvaluation out;
+    out.n_kpoints = native_bands.n_kpoints;
+    out.n_bands = native_bands.n_bands;
+    out.n_atoms = native_bands.n_atoms;
+    out.eigenvalues = std::move(native_bands.eigenvalues);
+    out.atom_projections = std::move(native_bands.atom_projections);
+    return out;
+  }
 
  protected:
+  void reset_execution_impl() override { last_converged_state_.reset(); }
   Result execute_impl(bool compute_forces) override {
     return execute_periodic_impl(compute_forces, false);
   }
@@ -6167,6 +6223,11 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
       occ_diag.free_energy_eh = periodic_result.total_energy;
       result.periodic_occupation_diagnostic = occ_diag;
     }
+    if (periodic_result.converged) {
+      last_converged_state_ = std::move(periodic_result);
+    } else {
+      last_converged_state_.reset();
+    }
     return result;
   }
 
@@ -6174,6 +6235,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   Capabilities capabilities_;
   core::System system_;
   std::optional<core::System> auxiliary_basis_;
+  std::optional<dft::PeriodicRksResult> last_converged_state_;
   generativeqc_backend backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};
   dft::PeriodicXcFunctional xc_functional_{dft::PeriodicXcFunctional::Pbe};
   int device_id_{0};

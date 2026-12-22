@@ -718,6 +718,57 @@ generativeqc_status generativeqc_calculation_get_periodic_occupation_diagnostic_
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 
+generativeqc_status generativeqc_calculation_eval_periodic_bands_v1(
+    const generativeqc_calculation* calculation, const double* kpoints_fractional,
+    uint32_t kpoint_count, generativeqc_periodic_band_output_v1* output) {
+  if (!calculation || !output) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(output)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  if (output->reserved != 0u) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(calculation->context->mutex);
+  try {
+    const auto cap = calculation->plan->periodic_band_capacity();
+    if (!cap) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    const std::size_t natoms = calculation->plan->atom_count();
+    if (output->band_capacity == 0u) {
+      output->band_count = static_cast<uint32_t>(*cap);
+      output->atom_count = static_cast<uint32_t>(natoms);
+      return GENERATIVEQC_STATUS_SUCCESS;
+    }
+    if (!kpoints_fractional || kpoint_count == 0u || !output->eigenvalues) {
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    std::vector<generativeqc::core::PeriodicKPoint> band_kpoints;
+    band_kpoints.reserve(kpoint_count);
+    const double weight = 1.0 / static_cast<double>(kpoint_count);
+    for (uint32_t i = 0; i < kpoint_count; ++i) {
+      const double kx = kpoints_fractional[3u * i + 0u];
+      const double ky = kpoints_fractional[3u * i + 1u];
+      const double kz = kpoints_fractional[3u * i + 2u];
+      if (!std::isfinite(kx) || !std::isfinite(ky) || !std::isfinite(kz)) {
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      band_kpoints.push_back(generativeqc::core::PeriodicKPoint{{kx, ky, kz}, weight});
+    }
+    const bool want_proj = (output->atom_projections != nullptr);
+    const auto eval = calculation->plan->evaluate_periodic_bands(band_kpoints, want_proj);
+    if (eval.n_bands > output->band_capacity) {
+      calculation->context->last_detail =
+          "band_capacity is smaller than the evaluated periodic band count";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    output->band_count = static_cast<uint32_t>(eval.n_bands);
+    output->atom_count = static_cast<uint32_t>(eval.n_atoms);
+    std::copy(eval.eigenvalues.begin(), eval.eigenvalues.end(), output->eigenvalues);
+    if (want_proj) {
+      std::copy(eval.atom_projections.begin(), eval.atom_projections.end(),
+                output->atom_projections);
+    }
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&calculation->context->last_detail);
+  }
+}
+
 generativeqc_status generativeqc_calculation_get_ks_diagnostic(
     const generativeqc_calculation* calculation, generativeqc_ks_diagnostic* out,
     generativeqc_ks_iteration* history, uint32_t history_capacity) {
