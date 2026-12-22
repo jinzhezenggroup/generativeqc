@@ -608,13 +608,50 @@ bool solve_periodic_smeared_occupations(core::PeriodicOccupationScheme scheme,
     return false;
   }
 
+  // Require dN/dmu >= 0 when terminating early on |N(mu) - N_target| <= tol.
+  // First-order Methfessel-Paxton is non-monotonic in gaps wider than
+  // ~2*sqrt(3/2)*sigma and can possess an unstable negative-slope root
+  // (dN/dmu < 0) right at the initial bracket midpoint; full bisection repels
+  // from negative-slope roots and converges to a thermodynamically stable root.
+  auto dcount_dmu = [&](double mu) noexcept -> double {
+    double deriv = 0.0;
+    for (std::size_t m = 0; m < eps_k.size(); ++m) {
+      const double w2 = 2.0 * norm_weights[m] * inv_sigma;
+      for (double e : eps_k[m]) {
+        const double x = (e - mu) * inv_sigma;
+        switch (scheme) {
+          case core::PeriodicOccupationScheme::FermiDirac: {
+            const double f = f_spin(x);
+            deriv += w2 * f * (1.0 - f);
+            break;
+          }
+          case core::PeriodicOccupationScheme::Gaussian: {
+            const double ex2 = (std::abs(x) > 30.0) ? 0.0 : std::exp(-x * x);
+            deriv += w2 * kInvSqrtPi * ex2;
+            break;
+          }
+          case core::PeriodicOccupationScheme::MethfesselPaxton: {
+            // -df_1/dx = (1.5 - x^2) * exp(-x^2) / sqrt(pi).
+            const double ex2 = (std::abs(x) > 30.0) ? 0.0 : std::exp(-x * x);
+            deriv += w2 * kInvSqrtPi * (1.5 - x * x) * ex2;
+            break;
+          }
+          case core::PeriodicOccupationScheme::Fixed:
+          default:
+            break;
+        }
+      }
+    }
+    return deriv;
+  };
+
   const double nelec_tol = 1.0e-12 * std::max(1.0, nelec);
   double mu = 0.5 * (lo + hi);
   bool root_converged = false;
   for (int it = 0; it < 200; ++it) {
     mu = 0.5 * (lo + hi);
     const double n_mid = count_electrons(mu);
-    if (std::abs(n_mid - nelec) <= nelec_tol) {
+    if (std::abs(n_mid - nelec) <= nelec_tol && dcount_dmu(mu) >= 0.0) {
       root_converged = true;
       break;
     }

@@ -463,7 +463,6 @@ def test_low_temperature_insulator_matches_fixed_occupations() -> None:
     np.testing.assert_allclose(res_cold.stress, res_fixed.stress, rtol=0.0, atol=1e-10)
 
 
-@pytest.mark.gpu
 @pytest.mark.parametrize("method", ["pbe-rks", "r2scan-rks"])
 @pytest.mark.parametrize("scheme", ["fermi_dirac", "gaussian", "methfessel_paxton"])
 def test_smeared_metal_cuda_cpu_parity(method: str, scheme: str) -> None:
@@ -525,7 +524,6 @@ def test_smeared_metal_cuda_cpu_parity(method: str, scheme: str) -> None:
     np.testing.assert_allclose(res_cuda.stress, res_cpu.stress, rtol=0.0, atol=1e-8)
 
 
-@pytest.mark.gpu
 def test_smeared_metal_gamma_only_cuda_cpu_parity() -> None:
     """Verify Gamma-only metallic smeared path (odd-electron BCC Li) on CUDA vs CPU."""
     if not _cuda_available():
