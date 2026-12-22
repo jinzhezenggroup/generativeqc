@@ -3192,27 +3192,51 @@ class Calculator(
                 "periodic SCF did not converge; no reusable PeriodicState was published"
             )
         library, context, calculation = retained[0]
-        assert result.periodic is not None
         try:
-            return PeriodicState(
-                library=library,
-                context=context,
-                calculation=calculation,
-                result=result,
-                cell=cell,
-                method=self._method_name,
-                basis=(
-                    self._basis if isinstance(self._basis, str) else str(self._basis)
-                ),
-                kpoints=result.periodic.kpoints,
-                occupations=result.periodic.occupations,
+            assert result.periodic is not None
+            ks_payload = (
+                self._ks_options.to_payload() if self._ks_options is not None else None
             )
+            aux = self._auxiliary_basis
+            df_payload: dict[str, object] = {
+                "density_fitting_mode": int(self._density_fitting_mode),
+                "density_fitting_relative_threshold": float(
+                    self._density_fitting_relative_threshold
+                ),
+                "auxiliary_basis": (
+                    aux.identity
+                    if hasattr(aux, "identity")
+                    else (None if aux is None else str(aux))
+                ),
+                "basis_representation": self._representation_name,
+            }
+            basis_name = (
+                self._basis if isinstance(self._basis, str) else str(self._basis)
+            )
+            resolved_kpoints = result.periodic.kpoints
+            resolved_occupations = result.periodic.occupations
         except BaseException:
             if calculation.value:
                 library.generativeqc_calculation_destroy(calculation)
             if context.value:
                 library.generativeqc_context_destroy(context)
             raise
+        # Ownership of (context, calculation) transfers unconditionally into
+        # PeriodicState.__init__, which guarantees single-owner cleanup via
+        # close() if initialization fails (preventing double destruction).
+        return PeriodicState(
+            library=library,
+            context=context,
+            calculation=calculation,
+            result=result,
+            cell=cell,
+            method=self._method_name,
+            basis=basis_name,
+            kpoints=resolved_kpoints,
+            occupations=resolved_occupations,
+            ks_payload=ks_payload,
+            density_fitting_payload=df_payload,
+        )
 
     def singlepoint_components(
         self,

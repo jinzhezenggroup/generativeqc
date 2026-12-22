@@ -6115,6 +6115,9 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     options.energy_tolerance = energy_tolerance_;
     options.density_tolerance = density_tolerance_;
     options.screening_tolerance = screening_tolerance_;
+    options.grid_spec = grid_spec_;
+    options.grid_level = grid_level_;
+    options.df_metric_threshold = df_metric_threshold_;
     options.occupation_scheme = system_.periodic.occupation_scheme;
     options.smearing_width_eh = system_.periodic.smearing_width_eh;
     if (df_memory_budget_bytes_ > 0u) {

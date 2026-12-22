@@ -379,8 +379,8 @@ def test_periodic_bands_cuda_matches_cpu(method: str) -> None:
         assert cpu_bands.atom_projections is not None
         assert cuda_bands.atom_projections is not None
         np.testing.assert_allclose(
-            cuda_bands.eigenvalues_eh, cpu_bands.eigenvalues_eh, atol=1e-8
+            cuda_bands.eigenvalues_eh, cpu_bands.eigenvalues_eh, rtol=0.0, atol=1e-8
         )
         np.testing.assert_allclose(
-            cuda_bands.atom_projections, cpu_bands.atom_projections, atol=1e-6
+            cuda_bands.atom_projections, cpu_bands.atom_projections, rtol=0.0, atol=1e-6
         )

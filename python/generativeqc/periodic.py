@@ -1377,6 +1377,8 @@ class PeriodicState:
         basis: str,
         kpoints: KPointSampling,
         occupations: OccupationMetadata,
+        ks_payload: typing.Any = None,
+        density_fitting_payload: dict[str, object] | None = None,
     ) -> None:
         """Bind an immutable converged native periodic SCF state handle."""
         self._lock = threading.Lock()
@@ -1384,69 +1386,77 @@ class PeriodicState:
         self._context = context
         self._calculation = calculation
         self._closed = False
-        self._result = result
-        self._cell = cell
-        self._method = method
-        self._basis = basis
-        self._kpoints = kpoints
-        self._occupations = occupations
-        self._periodic_backend = str(result.executed_backend)
-        self._state_identity = canonical_hash(
-            {
-                "schema": "generativeqc.periodic-state.v1",
-                "cell_identity": cell.identity,
-                "method": method,
-                "basis": basis,
-                "kpoints": kpoints.to_payload(),
-                "occupations": occupations.to_payload(),
-                "periodic_backend": self._periodic_backend,
-            }
-        )
-        # Evaluate the SCF k-mesh bands once up front to determine VBM, CBM,
-        # band gap, and Fermi level consistently for both insulators and metals.
-        self._scf_eigenvalues, self._scf_projections = self._eval_native_bands(
-            kpoints.kpoints_fractional, compute_projections=True
-        )
-        n_elec = sum(cell.atomic_numbers) - cell.charge
-        n_bands = int(self._scf_eigenvalues.shape[1])
-        if occupations.scheme != "fixed" and occupations.fermi_level_eh is not None:
-            self._fermi_level_eh = float(occupations.fermi_level_eh)
-            self._vbm_eh: float | None = None
-            self._cbm_eh: float | None = None
-            self._band_gap_eh: float | None = None
-            self._direct_band_gap_eh: float | None = None
-        else:
-            n_occ = n_elec // 2
-            if n_occ <= 0 or n_occ > n_bands:
-                self._vbm_eh = None
-                self._cbm_eh = None
-                self._band_gap_eh = None
-                self._direct_band_gap_eh = None
-                self._fermi_level_eh = (
-                    float(self._scf_eigenvalues[:, -1].max()) if n_bands > 0 else 0.0
-                )
+        try:
+            self._result = result
+            self._cell = cell
+            self._method = method
+            self._basis = basis
+            self._kpoints = kpoints
+            self._occupations = occupations
+            self._periodic_backend = str(result.executed_backend)
+            self._state_identity = canonical_hash(
+                {
+                    "schema": "generativeqc.periodic-state.v1",
+                    "cell_identity": cell.identity,
+                    "method": method,
+                    "basis": basis,
+                    "kpoints": kpoints.to_payload(),
+                    "occupations": occupations.to_payload(),
+                    "periodic_backend": self._periodic_backend,
+                    "ks": ks_payload,
+                    "density_fitting": density_fitting_payload,
+                }
+            )
+            # Evaluate the SCF k-mesh bands once up front to determine VBM, CBM,
+            # band gap, and Fermi level consistently for both insulators and metals.
+            self._scf_eigenvalues, self._scf_projections = self._eval_native_bands(
+                kpoints.kpoints_fractional, compute_projections=True
+            )
+            n_elec = sum(cell.atomic_numbers) - cell.charge
+            n_bands = int(self._scf_eigenvalues.shape[1])
+            if occupations.scheme != "fixed" and occupations.fermi_level_eh is not None:
+                self._fermi_level_eh = float(occupations.fermi_level_eh)
+                self._vbm_eh: float | None = None
+                self._cbm_eh: float | None = None
+                self._band_gap_eh: float | None = None
+                self._direct_band_gap_eh: float | None = None
             else:
-                vbm = float(self._scf_eigenvalues[:, n_occ - 1].max())
-                self._vbm_eh = vbm
-                if n_occ < n_bands:
-                    cbm = float(self._scf_eigenvalues[:, n_occ].min())
-                    self._cbm_eh = cbm
-                    self._band_gap_eh = max(0.0, cbm - vbm)
-                    self._direct_band_gap_eh = max(
-                        0.0,
-                        float(
-                            (
-                                self._scf_eigenvalues[:, n_occ]
-                                - self._scf_eigenvalues[:, n_occ - 1]
-                            ).min()
-                        ),
-                    )
-                    self._fermi_level_eh = 0.5 * (vbm + cbm)
-                else:
+                n_occ = n_elec // 2
+                if n_occ <= 0 or n_occ > n_bands:
+                    self._vbm_eh = None
                     self._cbm_eh = None
                     self._band_gap_eh = None
                     self._direct_band_gap_eh = None
-                    self._fermi_level_eh = vbm
+                    self._fermi_level_eh = (
+                        float(self._scf_eigenvalues[:, -1].max())
+                        if n_bands > 0
+                        else 0.0
+                    )
+                else:
+                    vbm = float(self._scf_eigenvalues[:, n_occ - 1].max())
+                    self._vbm_eh = vbm
+                    if n_occ < n_bands:
+                        cbm = float(self._scf_eigenvalues[:, n_occ].min())
+                        self._cbm_eh = cbm
+                        self._band_gap_eh = max(0.0, cbm - vbm)
+                        self._direct_band_gap_eh = max(
+                            0.0,
+                            float(
+                                (
+                                    self._scf_eigenvalues[:, n_occ]
+                                    - self._scf_eigenvalues[:, n_occ - 1]
+                                ).min()
+                            ),
+                        )
+                        self._fermi_level_eh = 0.5 * (vbm + cbm)
+                    else:
+                        self._cbm_eh = None
+                        self._band_gap_eh = None
+                        self._direct_band_gap_eh = None
+                        self._fermi_level_eh = vbm
+        except BaseException:
+            self.close()
+            raise
 
     @property
     def closed(self) -> bool:
@@ -1535,7 +1545,7 @@ class PeriodicState:
                 if ctx and ctx.value:
                     lib.generativeqc_context_destroy(ctx)
 
-    def __enter__(self) -> typing.Self:
+    def __enter__(self) -> PeriodicState:  # noqa: PYI034
         """Return this periodic state handle for context-managed use."""
         return self
 
@@ -1727,7 +1737,12 @@ class PeriodicState:
             )
 
         if energies_eh is not None:
-            grid = np.asarray(energies_eh, dtype=np.float64)
+            raw_grid = np.asarray(energies_eh)
+            if np.iscomplexobj(raw_grid) or raw_grid.dtype == np.bool_:
+                raise ValueError(
+                    "energies_eh must be a non-empty 1-D finite real array"
+                )
+            grid = np.asarray(raw_grid, dtype=np.float64)
             if grid.ndim != 1 or grid.size == 0 or not np.all(np.isfinite(grid)):
                 raise ValueError(
                     "energies_eh must be a non-empty 1-D finite real array"

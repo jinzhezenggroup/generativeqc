@@ -7833,6 +7833,19 @@ bool build_periodic_rs_gdf_kpoints_exchange_rect(
     // Evaluate rho_tilde[n_idx, (mu, lam), ig] = sum_{T_b} exp(-i k_n . T_b) I_{mu lam, T_b}(k_G)
     // for all right-hand k_n on this q_u grid in one shell-pair sweep!
     if (ng_u > 0u) {
+      // Compute reciprocal transforms only for right-hand k-points actually
+      // referenced by q_pairs for this momentum-transfer block q_u.
+      std::vector<int> n_to_local(nk_r, -1);
+      std::vector<std::size_t> active_n;
+      active_n.reserve(std::min(nk_r, q_pairs.size()));
+      for (const auto& [m, n] : q_pairs) {
+        if (n_to_local[n] < 0) {
+          n_to_local[n] = static_cast<int>(active_n.size());
+          active_n.push_back(n);
+        }
+      }
+      const std::size_t n_act = active_n.size();
+
       std::vector<double> gx(ng_u), gy(ng_u), gz(ng_u), g2(ng_u);
       for (std::size_t ig = 0; ig < ng_u; ++ig) {
         gx[ig] = gvecs_q[u][ig].vector[0];
@@ -7841,10 +7854,10 @@ bool build_periodic_rs_gdf_kpoints_exchange_rect(
         g2[ig] = gvecs_q[u][ig].norm_squared;
       }
 
-      std::vector<std::vector<double>> rho_re(nk_r, std::vector<double>(nbf2 * ng_u, 0.0));
-      std::vector<std::vector<double>> rho_im(nk_r, std::vector<double>(nbf2 * ng_u, 0.0));
+      std::vector<std::vector<double>> rho_re(n_act, std::vector<double>(nbf2 * ng_u, 0.0));
+      std::vector<std::vector<double>> rho_im(n_act, std::vector<double>(nbf2 * ng_u, 0.0));
       detail::run_df_host_parallel_workers(nthreads_3c, [&](unsigned tid, unsigned nt) {
-        std::vector<double> cos_mkn(nk_r), sin_mkn(nk_r);
+        std::vector<double> cos_mkn(n_act), sin_mkn(n_act);
         std::vector<double> cart_re, cart_im;
         for (std::size_t idx = tid; idx < all_orb_pairs.size(); idx += nt) {
           const std::size_t si = all_orb_pairs[idx].si;
@@ -7862,8 +7875,8 @@ bool build_periodic_rs_gdf_kpoints_exchange_rect(
               (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
           const double pair_rcut_sq = log_tol / std::max(pair_alpha_eff, 1.0e-8);
 
-          cart_re.assign(nk_r * nab_cart * ng_u, 0.0);
-          cart_im.assign(nk_r * nab_cart * ng_u, 0.0);
+          cart_re.assign(n_act * nab_cart * ng_u, 0.0);
+          cart_im.assign(n_act * nab_cart * ng_u, 0.0);
 
           for (const auto& tr : orb_pair_trans) {
             const std::array<double, 3> bpos{
@@ -7877,10 +7890,10 @@ bool build_periodic_rs_gdf_kpoints_exchange_rect(
             const double ab2 = dx * dx + dy * dy + dz * dz;
             if (ab2 > pair_rcut_sq) continue;
 
-            for (std::size_t n = 0; n < nk_r; ++n) {
-              bloch_phase_from_shifts(kpoints_right[n].fractional, n_b0, tr.shift, cos_mkn[n],
-                                      sin_mkn[n]);
-              sin_mkn[n] = -sin_mkn[n];
+            for (std::size_t an = 0; an < n_act; ++an) {
+              bloch_phase_from_shifts(kpoints_right[active_n[an]].fractional, n_b0, tr.shift,
+                                      cos_mkn[an], sin_mkn[an]);
+              sin_mkn[an] = -sin_mkn[an];
             }
 
             for (const auto& pa : sha.primitives) {
@@ -7923,10 +7936,10 @@ bool build_periodic_rs_gdf_kpoints_exchange_rect(
                       const double ir = fxyz_r * cgp - fxyz_i * sgp;
                       const double ii = fxyz_r * sgp + fxyz_i * cgp;
                       const std::size_t cidx = ca * nb_cart + cb;
-                      for (std::size_t n = 0; n < nk_r; ++n) {
-                        const std::size_t off = (n * nab_cart + cidx) * ng_u + ig;
-                        cart_re[off] += cos_mkn[n] * ir - sin_mkn[n] * ii;
-                        cart_im[off] += cos_mkn[n] * ii + sin_mkn[n] * ir;
+                      for (std::size_t an = 0; an < n_act; ++an) {
+                        const std::size_t off = (an * nab_cart + cidx) * ng_u + ig;
+                        cart_re[off] += cos_mkn[an] * ir - sin_mkn[an] * ii;
+                        cart_im[off] += cos_mkn[an] * ii + sin_mkn[an] * ir;
                       }
                     }
                   }
@@ -7935,16 +7948,16 @@ bool build_periodic_rs_gdf_kpoints_exchange_rect(
             }
           }
 
-          for (std::size_t n = 0; n < nk_r; ++n) {
-            const double* cr = cart_re.data() + n * nab_cart * ng_u;
-            const double* ci = cart_im.data() + n * nab_cart * ng_u;
+          for (std::size_t an = 0; an < n_act; ++an) {
+            const double* cr = cart_re.data() + an * nab_cart * ng_u;
+            const double* ci = cart_im.data() + an * nab_cart * ng_u;
             for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
               const std::size_t mu = sha.ao_begin + aa;
               for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
                 const std::size_t lam = shb.ao_begin + ab;
                 const std::size_t col = mu * nbf + lam;
-                double* dr = rho_re[n].data() + col * ng_u;
-                double* di = rho_im[n].data() + col * ng_u;
+                double* dr = rho_re[an].data() + col * ng_u;
+                double* di = rho_im[an].data() + col * ng_u;
                 for (std::size_t ca = 0; ca < na_cart; ++ca) {
                   const double wa = sha.cart_to_ao[aa * na_cart + ca];
                   if (wa == 0.0) continue;
@@ -7968,8 +7981,9 @@ bool build_periodic_rs_gdf_kpoints_exchange_rect(
       // Add B^LR(m, n) = w_aux(q_u) * rho_tilde(n)^H  [naux x nbf2]
       for (const auto& [m, n] : q_pairs) {
         const std::size_t pidx = m * nk_r + n;
+        const std::size_t an = static_cast<std::size_t>(n_to_local[n]);
         complex_gemm_split('N', 'T', false, true, naux, nbf2, ng_u, w_aux_re_q[u].data(),
-                           w_aux_im_q[u].data(), rho_re[n].data(), rho_im[n].data(),
+                           w_aux_im_q[u].data(), rho_re[an].data(), rho_im[an].data(),
                            b_sr_re[pidx].data(), b_sr_im[pidx].data(), 1.0, 1.0);
       }
     }
