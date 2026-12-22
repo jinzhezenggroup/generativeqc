@@ -507,13 +507,23 @@ int main(int argc, char** argv) {
     const auto gpu_res =
         run_single(gpu_ctx, atoms, basis, repr, charge, mult, method, xyz_env, q_env, b, a, true);
     const double de = std::abs(cpu_res.energy - gpu_res.energy);
+    require(std::isfinite(de), label + ": nonfinite CPU/CUDA energy difference");
     double max_df_qm = 0.0, max_df_mm = 0.0, max_dq = 0.0;
-    for (size_t k = 0; k < cpu_res.forces_qm.size(); ++k)
-      max_df_qm = std::max(max_df_qm, std::abs(cpu_res.forces_qm[k] - gpu_res.forces_qm[k]));
-    for (size_t k = 0; k < cpu_res.forces_mm.size(); ++k)
-      max_df_mm = std::max(max_df_mm, std::abs(cpu_res.forces_mm[k] - gpu_res.forces_mm[k]));
-    for (size_t k = 0; k < cpu_res.mulliken.size(); ++k)
-      max_dq = std::max(max_dq, std::abs(cpu_res.mulliken[k] - gpu_res.mulliken[k]));
+    for (size_t k = 0; k < cpu_res.forces_qm.size(); ++k) {
+      const double diff = std::abs(cpu_res.forces_qm[k] - gpu_res.forces_qm[k]);
+      require(std::isfinite(diff), label + ": nonfinite CPU/CUDA QM force difference");
+      max_df_qm = std::max(max_df_qm, diff);
+    }
+    for (size_t k = 0; k < cpu_res.forces_mm.size(); ++k) {
+      const double diff = std::abs(cpu_res.forces_mm[k] - gpu_res.forces_mm[k]);
+      require(std::isfinite(diff), label + ": nonfinite CPU/CUDA MM force difference");
+      max_df_mm = std::max(max_df_mm, diff);
+    }
+    for (size_t k = 0; k < cpu_res.mulliken.size(); ++k) {
+      const double diff = std::abs(cpu_res.mulliken[k] - gpu_res.mulliken[k]);
+      require(std::isfinite(diff), label + ": nonfinite CPU/CUDA Mulliken difference");
+      max_dq = std::max(max_dq, diff);
+    }
     std::printf("[PARITY]     %-34s dE=%.3e  dF_qm=%.3e  dF_mm=%.3e  dq=%.3e\n", label.c_str(), de,
                 max_df_qm, max_df_mm, max_dq);
     std::fflush(stdout);

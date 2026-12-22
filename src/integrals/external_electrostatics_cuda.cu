@@ -11,6 +11,7 @@
 
 #include "integrals/external_electrostatics.hpp"
 #include "molecule/basis.hpp"
+#include "runtime/resource_cuda.cuh"
 #include "scf/cuda/coulomb_auxiliary.cuh"
 #include "scf/cuda/gaussian_geometry.cuh"
 #include "scf/cuda/hermite_recurrence.cuh"
@@ -373,6 +374,22 @@ ScopeExit<Fn> make_scope_exit(Fn fn) {
   return ScopeExit<Fn>{std::move(fn)};
 }
 
+template <class T>
+cudaError_t alloc_tracked(T*& ptr, std::size_t count) {
+  void* raw = nullptr;
+  const cudaError_t status = runtime::resource_cuda_malloc(&raw, count * sizeof(T));
+  if (status == cudaSuccess) ptr = static_cast<T*>(raw);
+  return status;
+}
+
+template <class T>
+void free_tracked(T*& ptr) noexcept {
+  if (ptr != nullptr) {
+    static_cast<void>(runtime::resource_cuda_free(ptr));
+    ptr = nullptr;
+  }
+}
+
 }  // namespace
 
 bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
@@ -429,22 +446,21 @@ bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
   DevicePointCharge* d_pcs = nullptr;
   double* d_vext = nullptr;
   const auto cleanup_guard = make_scope_exit([&]() noexcept {
-    cudaFree(d_pairs);
-    cudaFree(d_aos);
-    cudaFree(d_prims);
-    cudaFree(d_atom_xyz);
-    cudaFree(d_pcs);
-    cudaFree(d_vext);
+    free_tracked(d_pairs);
+    free_tracked(d_aos);
+    free_tracked(d_prims);
+    free_tracked(d_atom_xyz);
+    free_tracked(d_pcs);
+    free_tracked(d_vext);
     if (restore_device) static_cast<void>(cudaSetDevice(previous_device));
   });
 
-  cudaError_t err = cudaMalloc(&d_pairs, ordered_pairs.size() * sizeof(DeviceActivePair));
-  if (err == cudaSuccess) err = cudaMalloc(&d_aos, packed.aos.size() * sizeof(DeviceCartesianAo));
-  if (err == cudaSuccess)
-    err = cudaMalloc(&d_prims, packed.primitives.size() * sizeof(DevicePrimitive));
-  if (err == cudaSuccess) err = cudaMalloc(&d_atom_xyz, packed.atom_xyz.size() * sizeof(double));
-  if (err == cudaSuccess) err = cudaMalloc(&d_pcs, host_pcs.size() * sizeof(DevicePointCharge));
-  if (err == cudaSuccess) err = cudaMalloc(&d_vext, n * n * sizeof(double));
+  cudaError_t err = alloc_tracked(d_pairs, ordered_pairs.size());
+  if (err == cudaSuccess) err = alloc_tracked(d_aos, packed.aos.size());
+  if (err == cudaSuccess) err = alloc_tracked(d_prims, packed.primitives.size());
+  if (err == cudaSuccess) err = alloc_tracked(d_atom_xyz, packed.atom_xyz.size());
+  if (err == cudaSuccess) err = alloc_tracked(d_pcs, host_pcs.size());
+  if (err == cudaSuccess) err = alloc_tracked(d_vext, n * n);
   if (err == cudaSuccess)
     err = cudaMemcpy(d_pairs, ordered_pairs.data(), ordered_pairs.size() * sizeof(DeviceActivePair),
                      cudaMemcpyHostToDevice);
@@ -581,24 +597,23 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
   double* d_qm_grad = nullptr;
   double* d_mm_grad = nullptr;
   const auto cleanup_guard = make_scope_exit([&]() noexcept {
-    cudaFree(d_pairs);
-    cudaFree(d_aos);
-    cudaFree(d_prims);
-    cudaFree(d_atom_xyz);
-    cudaFree(d_pcs);
-    cudaFree(d_qm_grad);
-    cudaFree(d_mm_grad);
+    free_tracked(d_pairs);
+    free_tracked(d_aos);
+    free_tracked(d_prims);
+    free_tracked(d_atom_xyz);
+    free_tracked(d_pcs);
+    free_tracked(d_qm_grad);
+    free_tracked(d_mm_grad);
     if (restore_device) static_cast<void>(cudaSetDevice(previous_device));
   });
 
-  cudaError_t err = cudaMalloc(&d_pairs, ordered_pairs.size() * sizeof(DeviceActivePair));
-  if (err == cudaSuccess) err = cudaMalloc(&d_aos, packed.aos.size() * sizeof(DeviceCartesianAo));
-  if (err == cudaSuccess)
-    err = cudaMalloc(&d_prims, packed.primitives.size() * sizeof(DevicePrimitive));
-  if (err == cudaSuccess) err = cudaMalloc(&d_atom_xyz, packed.atom_xyz.size() * sizeof(double));
-  if (err == cudaSuccess) err = cudaMalloc(&d_pcs, host_pcs.size() * sizeof(DevicePointCharge));
-  if (err == cudaSuccess) err = cudaMalloc(&d_qm_grad, 3 * natoms * sizeof(double));
-  if (err == cudaSuccess) err = cudaMalloc(&d_mm_grad, 3 * n_mm * sizeof(double));
+  cudaError_t err = alloc_tracked(d_pairs, ordered_pairs.size());
+  if (err == cudaSuccess) err = alloc_tracked(d_aos, packed.aos.size());
+  if (err == cudaSuccess) err = alloc_tracked(d_prims, packed.primitives.size());
+  if (err == cudaSuccess) err = alloc_tracked(d_atom_xyz, packed.atom_xyz.size());
+  if (err == cudaSuccess) err = alloc_tracked(d_pcs, host_pcs.size());
+  if (err == cudaSuccess) err = alloc_tracked(d_qm_grad, 3 * natoms);
+  if (err == cudaSuccess) err = alloc_tracked(d_mm_grad, 3 * n_mm);
   if (err == cudaSuccess)
     err = cudaMemcpy(d_pairs, ordered_pairs.data(), ordered_pairs.size() * sizeof(DeviceActivePair),
                      cudaMemcpyHostToDevice);

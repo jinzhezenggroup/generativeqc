@@ -5701,6 +5701,11 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
   execution_plan.allow_public_ks_export = !disable_export;
   options.certify_ks_export = !disable_export;
   if (pt2 && pt2->active()) {
+    if (std::any_of(systems.begin(), systems.end(),
+                    [](const core::System& s) { return s.external_electrostatics.active(); }))
+      throw MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "native double-hybrid PT2 correlation does not yet support external electrostatics");
     if (context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "native double-hybrid PT2 correlation currently requires CPU");

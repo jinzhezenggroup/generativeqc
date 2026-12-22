@@ -2619,6 +2619,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
         alloc_periodic(periodic_mulliken.energy, sizeof(double));
         upload(periodic_mulliken.ao_atom, ao_atoms.data(), n * sizeof(std::uint32_t));
         upload(periodic_mulliken.ionic_charges, ionic.data(), nat * sizeof(double));
+        // Complete the async H2D copies from local pageable vectors before they leave scope.
+        check(cudaStreamSynchronize(stream));
+        ++movement.synchronizations;
         if (!ext.periodic_mm_shift.empty()) {
           alloc_periodic(periodic_mulliken.b_shift, nat * sizeof(double));
           upload(periodic_mulliken.b_shift, ext.periodic_mm_shift.data(), nat * sizeof(double));

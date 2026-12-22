@@ -220,10 +220,13 @@ __global__ void periodic_mulliken_charges_kernel(std::size_t n, unsigned spins, 
     double e_lin = 0.0;
     double e_quad = 0.0;
     for (std::size_t i = 0; i < natoms; ++i) {
-      const double bi = b_shift != nullptr ? b_shift[i] : 0.0;
-      const double aq = v_out[i] - bi;
-      e_lin += q_out[i] * bi;
-      e_quad += q_out[i] * aq;
+      if (b_shift != nullptr) e_lin += q_out[i] * b_shift[i];
+      if (a_response != nullptr) {
+        const double* a_row = a_response + i * natoms;
+        double aq = 0.0;
+        for (std::size_t j = 0; j < natoms; ++j) aq += a_row[j] * q_out[j];
+        e_quad += q_out[i] * aq;
+      }
     }
     *energy_out = e_lin + 0.5 * e_quad;
   }
