@@ -277,9 +277,18 @@ inline void min_image_shift_b0(const core::PeriodicCell& cell,
   shift_b0 = cell.fractional_to_cartesian(n_b0);
 }
 
+/** Exact fractional cycles of (kr * n) mod 1 via FMA TwoProd (hi + lo = kr * n).
+ * For any finite binary64 |kr| <= 0.5 and integer n, TwoProd is bit-exact and
+ * reducing hi and lo modulo 1 preserves all fractional bits without overflow. */
+inline double exact_frac_cycles_mul(double kr, double n) noexcept {
+  const double hi = kr * n;
+  const double lo = std::fma(kr, n, -hi);
+  return (hi - std::round(hi)) + (lo - std::round(lo));
+}
+
 /** Evaluate exp(i * 2*pi * k_frac . (n_b0 + tr_shift)) with modulo-1 reduction
- * on k_frac before multiplication so huge integer-equivalent reciprocal
- * coordinates (e.g. 1e308) produce exact finite phase 1 without FP64 overflow. */
+ * on k_frac before multiplication and FMA TwoProd reduction so huge reciprocal
+ * coordinates (e.g. 1e308) and large lattice shifts preserve exact phase. */
 inline void bloch_phase_from_shifts(const std::array<double, 3>& k_frac,
                                     const std::array<double, 3>& n_b0,
                                     const std::array<std::int32_t, 3>& tr_shift, double& cos_out,
@@ -287,9 +296,8 @@ inline void bloch_phase_from_shifts(const std::array<double, 3>& k_frac,
   double cycles = 0.0;
   for (int d = 0; d < 3; ++d) {
     const double kr = k_frac[d] - std::round(k_frac[d]);
-    const double c0 = kr * n_b0[d];
-    const double c1 = kr * static_cast<double>(tr_shift[d]);
-    cycles += (c0 - std::round(c0)) + (c1 - std::round(c1));
+    cycles += exact_frac_cycles_mul(kr, n_b0[d]) +
+              exact_frac_cycles_mul(kr, static_cast<double>(tr_shift[d]));
   }
   cycles -= std::round(cycles);
   const double theta = 2.0 * kPi * cycles;

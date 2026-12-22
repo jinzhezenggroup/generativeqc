@@ -204,6 +204,23 @@ struct DeviceTrans {
 
 constexpr double kTwoPiDev = 6.283185307179586476925286766559;
 
+__device__ inline double bloch_phase_theta_dev(double kx, double ky, double kz, double tx,
+                                               double ty, double tz) {
+  const double krx = kx - round(kx);
+  const double kry = ky - round(ky);
+  const double krz = kz - round(kz);
+  const double hix = krx * tx;
+  const double lox = fma(krx, tx, -hix);
+  const double hiy = kry * ty;
+  const double loy = fma(kry, ty, -hiy);
+  const double hiz = krz * tz;
+  const double loz = fma(krz, tz, -hiz);
+  double cycles = (hix - round(hix)) + (lox - round(lox)) + (hiy - round(hiy)) +
+                  (loy - round(loy)) + (hiz - round(hiz)) + (loz - round(loz));
+  cycles -= round(cycles);
+  return kTwoPiDev * cycles;
+}
+
 __device__ inline void min_image_disp_shift_dev(const DeviceCellData& cell, double rx, double ry,
                                                 double rz, double cx, double cy, double cz,
                                                 double& dx, double& dy, double& dz,
@@ -1211,9 +1228,10 @@ __global__ void periodic_ao_grid_kpoint_kernel(
       if (rad == 0.0 && drad == 0.0) continue;
       any_hit = true;
 
-      const double theta = kTwoPiDev * (kx * static_cast<double>(n0x + tr.sx) +
-                                        ky * static_cast<double>(n0y + tr.sy) +
-                                        kz * static_cast<double>(n0z + tr.sz));
+      const double theta =
+          bloch_phase_theta_dev(kx, ky, kz, static_cast<double>(n0x) + static_cast<double>(tr.sx),
+                                static_cast<double>(n0y) + static_cast<double>(tr.sy),
+                                static_cast<double>(n0z) + static_cast<double>(tr.sz));
       double ph_im = 0.0, ph_re = 1.0;
       ::sincos(theta, &ph_im, &ph_re);
 
@@ -1623,9 +1641,10 @@ __global__ void periodic_xc_ao_deriv_kpoint_kernel(
       }
       if (r0 == 0.0 && r1 == 0.0 && r2d == 0.0) continue;
 
-      const double theta = kTwoPiDev * (kx * static_cast<double>(n0x + tr.sx) +
-                                        ky * static_cast<double>(n0y + tr.sy) +
-                                        kz * static_cast<double>(n0z + tr.sz));
+      const double theta =
+          bloch_phase_theta_dev(kx, ky, kz, static_cast<double>(n0x) + static_cast<double>(tr.sx),
+                                static_cast<double>(n0y) + static_cast<double>(tr.sy),
+                                static_cast<double>(n0z) + static_cast<double>(tr.sz));
       double ph_im = 0.0, ph_re = 1.0;
       ::sincos(theta, &ph_im, &ph_re);
 

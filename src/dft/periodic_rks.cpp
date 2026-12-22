@@ -34,6 +34,25 @@ constexpr double kBeckeWeightFloor = 1.0e-15;
 constexpr std::size_t kXcTilePoints = 256u;
 constexpr std::size_t kMaxPrecomputedAoGridBytes = 128ull * 1024ull * 1024ull;
 
+/** Compute exp(i * 2*pi * k_frac . (n0 + tr_shift)) with modulo-1 coordinate
+ * reduction and FMA TwoProd so large reciprocal/lattice values stay finite and exact. */
+inline std::complex<double> bloch_phase_cpu(const std::array<double, 3>& kf,
+                                            const std::array<int, 3>& n0,
+                                            const std::array<std::int32_t, 3>& tr_shift) noexcept {
+  constexpr double kTwoPiPhase = 6.283185307179586476925286766559;
+  double cycles = 0.0;
+  for (int d = 0; d < 3; ++d) {
+    const double kr = kf[d] - std::round(kf[d]);
+    const double t = static_cast<double>(n0[d]) + static_cast<double>(tr_shift[d]);
+    const double hi = kr * t;
+    const double lo = std::fma(kr, t, -hi);
+    cycles += (hi - std::round(hi)) + (lo - std::round(lo));
+  }
+  cycles -= std::round(cycles);
+  const double theta = kTwoPiPhase * cycles;
+  return {std::cos(theta), std::sin(theta)};
+}
+
 using detail::BeckeClusterImage;
 using detail::build_periodic_becke_cluster;
 using detail::PeriodicBeckeCluster;
@@ -1867,13 +1886,8 @@ void evaluate_periodic_ao_tile_kpoints(const core::PeriodicCell& cell,
           c_gz[c] = dpz * rad + p * dz * drad_dr2;
         }
 
-        const double t0 = static_cast<double>(n0[0] + tr.shift[0]);
-        const double t1 = static_cast<double>(n0[1] + tr.shift[1]);
-        const double t2 = static_cast<double>(n0[2] + tr.shift[2]);
         for (std::size_t m = 0; m < nk; ++m) {
-          const auto& kf = kpoints[m].fractional;
-          const double theta = kTwoPi * (kf[0] * t0 + kf[1] * t1 + kf[2] * t2);
-          phases[m] = {std::cos(theta), std::sin(theta)};
+          phases[m] = bloch_phase_cpu(kpoints[m].fractional, n0, tr.shift);
         }
 
         for (std::size_t a = 0; a < sh.ao_count; ++a) {
@@ -2284,13 +2298,8 @@ bool evaluate_periodic_kpoints_xc_derivatives(
             c_yz[c] = p_yz * r0 + (dz * p_y + dy * p_z) * r1 + p * dy * dz * r2d;
           }
 
-          const double t0 = static_cast<double>(n0[0] + tr.shift[0]);
-          const double t1 = static_cast<double>(n0[1] + tr.shift[1]);
-          const double t2 = static_cast<double>(n0[2] + tr.shift[2]);
           for (std::size_t m = 0; m < nk; ++m) {
-            const auto& kf = kpoints[m].fractional;
-            const double theta = kTwoPi * (kf[0] * t0 + kf[1] * t1 + kf[2] * t2);
-            phases[m] = {std::cos(theta), std::sin(theta)};
+            phases[m] = bloch_phase_cpu(kpoints[m].fractional, n0, tr.shift);
           }
 
           for (std::size_t a = 0; a < sh.ao_count; ++a) {
