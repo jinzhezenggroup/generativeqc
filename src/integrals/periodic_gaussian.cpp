@@ -5191,4 +5191,4348 @@ bool build_periodic_rs_gdf_kpoints(const core::PeriodicCell& cell,
   return true;
 }
 
+// ============================================================================
+// Phase P6: Periodic Exact Exchange (RS-GDF K + Madelung G=0 + Derivatives)
+// ============================================================================
+
+bool infer_uniform_kpoint_mesh(const std::vector<core::PeriodicKPoint>& kpoints,
+                               std::array<std::size_t, 3>& kmesh_out, std::string& error) {
+  if (kpoints.empty()) {
+    kmesh_out = {1u, 1u, 1u};
+    return true;
+  }
+  const std::size_t nk = kpoints.size();
+  const double expected_w = 1.0 / static_cast<double>(nk);
+  constexpr double kTol = 1.0e-9;
+
+  auto wrap01 = [](double x) {
+    double w = x - std::floor(x);
+    if (w >= 1.0 - 1.0e-12) w = 0.0;
+    return w;
+  };
+
+  std::array<std::vector<double>, 3> uniq;
+  std::vector<std::array<double, 3>> wrapped(nk);
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (!std::isfinite(kpoints[m].weight) || std::abs(kpoints[m].weight - expected_w) > 1.0e-7) {
+      error = "periodic hybrid RKS exact exchange requires equally weighted uniform k-point meshes";
+      return false;
+    }
+    for (int d = 0; d < 3; ++d) {
+      if (!std::isfinite(kpoints[m].fractional[d])) {
+        error = "periodic k-point fractional coordinate is non-finite";
+        return false;
+      }
+      const double f = wrap01(kpoints[m].fractional[d]);
+      wrapped[m][d] = f;
+      bool found = false;
+      for (double u : uniq[d]) {
+        const double diff = std::abs(f - u);
+        if (diff <= kTol || std::abs(diff - 1.0) <= kTol) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) uniq[d].push_back(f);
+    }
+  }
+
+  for (int d = 0; d < 3; ++d) {
+    std::sort(uniq[d].begin(), uniq[d].end());
+    const std::size_t nd = uniq[d].size();
+    if (nd == 0u) {
+      error = "periodic k-point mesh dimension is empty";
+      return false;
+    }
+    const double step = 1.0 / static_cast<double>(nd);
+    for (std::size_t i = 0; i < nd; ++i) {
+      const double next = (i + 1u < nd) ? uniq[d][i + 1u] : (uniq[d][0] + 1.0);
+      if (std::abs((next - uniq[d][i]) - step) > kTol) {
+        error = "periodic hybrid RKS exact exchange requires a uniform 3-D k-point mesh";
+        return false;
+      }
+    }
+    kmesh_out[d] = nd;
+  }
+
+  if (kmesh_out[0] * kmesh_out[1] * kmesh_out[2] != nk) {
+    error = "periodic hybrid RKS exact exchange requires a complete uniform 3-D k-point mesh";
+    return false;
+  }
+
+  // Verify every grid point appears exactly once.
+  std::vector<bool> seen(nk, false);
+  for (std::size_t m = 0; m < nk; ++m) {
+    std::array<std::size_t, 3> idx{};
+    for (int d = 0; d < 3; ++d) {
+      bool matched = false;
+      for (std::size_t i = 0; i < uniq[d].size(); ++i) {
+        const double diff = std::abs(wrapped[m][d] - uniq[d][i]);
+        if (diff <= kTol || std::abs(diff - 1.0) <= kTol) {
+          idx[d] = i;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        error = "periodic hybrid RKS k-point does not lie on inferred uniform mesh";
+        return false;
+      }
+    }
+    const std::size_t flat = (idx[0] * kmesh_out[1] + idx[1]) * kmesh_out[2] + idx[2];
+    if (seen[flat]) {
+      error = "periodic hybrid RKS k-point mesh contains duplicate points";
+      return false;
+    }
+    seen[flat] = true;
+  }
+  return true;
+}
+
+bool evaluate_periodic_madelung_constant(const core::PeriodicCell& cell,
+                                         const std::array<std::size_t, 3>& kmesh,
+                                         double eta_override, double tolerance,
+                                         double& madelung_out,
+                                         std::array<double, 9>* d_madelung_d_eps_out,
+                                         std::string& error) {
+  if (kmesh[0] == 0u || kmesh[1] == 0u || kmesh[2] == 0u) {
+    error = "periodic Madelung constant requires positive k-mesh dimensions";
+    return false;
+  }
+  // Construct Born-von Karman supercell A_sc with rows kmesh[d] * a_d.
+  std::array<double, 9> sc_lattice = cell.lattice();
+  for (int row = 0; row < 3; ++row) {
+    const double scale = static_cast<double>(kmesh[row]);
+    for (int col = 0; col < 3; ++col) {
+      sc_lattice[static_cast<std::size_t>(row * 3 + col)] *= scale;
+    }
+  }
+  core::PeriodicCell sc_cell;
+  if (!core::PeriodicCell::create(sc_lattice, cell.pbc(), sc_cell, error)) return false;
+
+  core::Atom unit_charge{};
+  unit_charge.atomic_number = 1;
+  unit_charge.position = {0.0, 0.0, 0.0};
+  const std::vector<core::Atom> unit_atoms{unit_charge};
+
+  double e_ion = 0.0;
+  double eta_used = 0.0;
+  if (!evaluate_periodic_ion_ewald(sc_cell, unit_atoms, eta_override, tolerance, e_ion, eta_used,
+                                   error)) {
+    return false;
+  }
+  madelung_out = -2.0 * e_ion;
+
+  if (d_madelung_d_eps_out != nullptr) {
+    std::array<double, 9> sc_strain{};
+    if (!evaluate_periodic_ion_ewald_derivatives(sc_cell, unit_atoms, eta_override, tolerance,
+                                                 nullptr, &sc_strain, error)) {
+      return false;
+    }
+    for (std::size_t i = 0; i < 9u; ++i) {
+      (*d_madelung_d_eps_out)[i] = -2.0 * sc_strain[i];
+    }
+  }
+  return true;
+}
+
+bool PeriodicRsGdfGamma::build_exchange_k(const std::vector<double>& density,
+                                          std::vector<double>& k_matrix, std::string& error) const {
+  if (density.size() != nbf * nbf) {
+    error = "PeriodicRsGdfGamma::build_exchange_k density size mismatch";
+    return false;
+  }
+  k_matrix.assign(nbf * nbf, 0.0);
+  if (metric_rank == 0u || nbf == 0u) return true;
+
+  // Tile over auxiliary modes r in chunks bounded to ~64 MiB so L_block and B_block
+  // stay memory-bounded while contracting via two full-size BLAS-3 DGEMMs:
+  //   L_block[(mu * r_cnt + rl), lam] * D[lam, sig] -> B_block[(mu * r_cnt + rl), sig]
+  //   K[mu, nu] += sum_{rl, sig} B_block[mu, rl * nbf + sig] * L_block[nu, rl * nbf + sig].
+  constexpr std::size_t kTileBytes = 64ull * 1024ull * 1024ull;
+  const std::size_t bytes_per_mode = std::max<std::size_t>(1u, nbf * nbf * sizeof(double));
+  const std::size_t r_tile =
+      std::max<std::size_t>(1u, std::min(metric_rank, kTileBytes / (2u * bytes_per_mode)));
+
+  std::vector<double> l_block(nbf * r_tile * nbf, 0.0);
+  std::vector<double> b_block(nbf * r_tile * nbf, 0.0);
+  for (std::size_t r0 = 0; r0 < metric_rank; r0 += r_tile) {
+    const std::size_t r_cnt = std::min(r_tile, metric_rank - r0);
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t nu = 0; nu <= mu; ++nu) {
+        const std::size_t pair_idx = mu * (mu + 1u) / 2u + nu;
+        const double* src = three_center_fit.data() + pair_idx * metric_rank + r0;
+        for (std::size_t rl = 0; rl < r_cnt; ++rl) {
+          const double val = src[rl];
+          l_block[(mu * r_cnt + rl) * nbf + nu] = val;
+          l_block[(nu * r_cnt + rl) * nbf + mu] = val;
+        }
+      }
+    }
+    tensor::cpu_gemm('N', 'N', nbf * r_cnt, nbf, nbf, l_block.data(), density.data(),
+                     b_block.data(), 1.0, 0.0);
+    tensor::cpu_gemm('N', 'T', nbf, nbf, r_cnt * nbf, b_block.data(), l_block.data(),
+                     k_matrix.data(), 1.0, 1.0);
+  }
+  for (std::size_t i = 0; i < nbf; ++i) {
+    for (std::size_t j = 0; j < i; ++j) {
+      const double sym = 0.5 * (k_matrix[i * nbf + j] + k_matrix[j * nbf + i]);
+      k_matrix[i * nbf + j] = sym;
+      k_matrix[j * nbf + i] = sym;
+    }
+  }
+  return true;
+}
+
+bool evaluate_periodic_rs_gdf_gamma_exchange_derivatives(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const PeriodicRsGdfGamma& df,
+    const std::vector<double>& density, double exact_exchange_fraction,
+    const PeriodicGaussianOptions& options, std::vector<double>* grad_out,
+    std::array<double, 9>* strain_grad_out, std::string& error) {
+  std::size_t nbf = 0;
+  std::size_t naux = 0;
+  const auto orb_shells = prepare_shell_info(orbital_system, nbf);
+  const auto aux_shells = prepare_shell_info(auxiliary_system, naux);
+  const std::size_t nat = orbital_system.atoms.size();
+  if (nbf != df.nbf || naux != df.naux || nat == 0u || density.size() != nbf * nbf) {
+    error = "periodic RS-GDF Gamma exchange derivatives basis/density mismatch";
+    return false;
+  }
+  if (grad_out != nullptr) grad_out->assign(3u * nat, 0.0);
+  if (strain_grad_out != nullptr) strain_grad_out->fill(0.0);
+  if ((grad_out == nullptr && strain_grad_out == nullptr) || df.metric_rank == 0u ||
+      exact_exchange_fraction == 0.0) {
+    return true;
+  }
+
+  const bool need_grad = (grad_out != nullptr);
+  const bool need_strain = (strain_grad_out != nullptr);
+  const double ax = exact_exchange_fraction;
+  const double tol = std::clamp(options.screening_tolerance, 1.0e-15, 1.0e-8);
+  const double omega = df.omega;
+  const double vol = cell.volume();
+  const double bg_prefactor = -kPi / (vol * omega * omega);
+  const std::size_t rank = df.metric_rank;
+  const std::size_t nbf_pair = df.nbf_pair;
+
+  // Step 0: Build mode-resolved response tensors:
+  //   D_L_D[r] = D * L^r * D  (symmetric nbf x nbf, stored packed [nbf_pair x rank] with
+  //                            off-diagonal factor 2 for trace, plus unpacked for D_bg),
+  //   X[r, r'] = Tr[L^r * D * L^{r'} * D]  [rank x rank],
+  //   Gamma_P[P, pair] = sum_r V_scaled[P, r] * (D_L_D_sym)[pair, r],
+  //   Lambda[R, S] = (V_scaled * X * V_scaled^T)[R, S].
+  std::vector<double> d_l_d_sym(nbf_pair * rank, 0.0);     // symmetric (unweighted) values
+  std::vector<double> d_l_d_packed(nbf_pair * rank, 0.0);  // (2 - delta_{mu,nu}) * val
+  std::vector<double> l_mat(nbf * nbf, 0.0);
+  std::vector<double> ld_mat(nbf * nbf, 0.0);
+  std::vector<double> dld_mat(nbf * nbf, 0.0);
+  for (std::size_t r = 0; r < rank; ++r) {
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t nu = 0; nu <= mu; ++nu) {
+        const double val = df.three_center_fit[(mu * (mu + 1u) / 2u + nu) * rank + r];
+        l_mat[mu * nbf + nu] = val;
+        l_mat[nu * nbf + mu] = val;
+      }
+    }
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, l_mat.data(), density.data(), ld_mat.data(), 1.0,
+                     0.0);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, density.data(), ld_mat.data(), dld_mat.data(), 1.0,
+                     0.0);
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t nu = 0; nu <= mu; ++nu) {
+        const std::size_t pair = mu * (mu + 1u) / 2u + nu;
+        const double sym = 0.5 * (dld_mat[mu * nbf + nu] + dld_mat[nu * nbf + mu]);
+        d_l_d_sym[pair * rank + r] = sym;
+        d_l_d_packed[pair * rank + r] = (mu == nu) ? sym : (2.0 * sym);
+      }
+    }
+  }
+
+  // X[r, r'] = (L^T * D_L_D_packed)[r, r'].
+  std::vector<double> x_mat(rank * rank, 0.0);
+  tensor::cpu_gemm('T', 'N', rank, rank, nbf_pair, df.three_center_fit.data(), d_l_d_packed.data(),
+                   x_mat.data(), 1.0, 0.0);
+  for (std::size_t i = 0; i < rank; ++i) {
+    for (std::size_t j = 0; j < i; ++j) {
+      const double sym = 0.5 * (x_mat[i * rank + j] + x_mat[j * rank + i]);
+      x_mat[i * rank + j] = sym;
+      x_mat[j * rank + i] = sym;
+    }
+  }
+
+  // Lambda[R, S] = V_scaled * X * V_scaled^T  [naux x naux].
+  std::vector<double> vx_mat(naux * rank, 0.0);
+  tensor::cpu_gemm('N', 'N', naux, rank, rank, df.metric_inv_sqrt.data(), x_mat.data(),
+                   vx_mat.data(), 1.0, 0.0);
+  std::vector<double> lambda_2c(naux * naux, 0.0);
+  tensor::cpu_gemm('N', 'T', naux, naux, rank, vx_mat.data(), df.metric_inv_sqrt.data(),
+                   lambda_2c.data(), 1.0, 0.0);
+
+  // Gamma_P[pair, P] = D_L_D_sym * V_scaled^T  [nbf_pair x naux].
+  std::vector<double> gamma_3c(nbf_pair * naux, 0.0);
+  tensor::cpu_gemm('N', 'T', nbf_pair, naux, rank, d_l_d_sym.data(), df.metric_inv_sqrt.data(),
+                   gamma_3c.data(), 1.0, 0.0);
+
+  double min_orb_exp = std::numeric_limits<double>::infinity();
+  unsigned max_orb_l = 0u;
+  for (const auto& s : orb_shells) {
+    min_orb_exp = std::min(min_orb_exp, s.min_exponent);
+    max_orb_l = std::max(max_orb_l, s.l);
+  }
+  double min_aux_exp = std::numeric_limits<double>::infinity();
+  unsigned max_aux_l = 0u;
+  for (const auto& s : aux_shells) {
+    min_aux_exp = std::min(min_aux_exp, s.min_exponent);
+    max_aux_l = std::max(max_aux_l, s.l);
+  }
+  const unsigned max_l_2c = 2u * max_aux_l + 1u;
+  const unsigned max_l_3c = 2u * max_orb_l + max_aux_l + 1u;
+  const double log_tol = std::max(1.0, -std::log(tol) + 2.0);
+  const auto& dnorms = cell.direct_norms();
+  const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
+
+  std::vector<std::vector<Hermite1D>> aux_hermites(aux_shells.size());
+  for (std::size_t s = 0; s < aux_shells.size(); ++s) {
+    aux_hermites[s].reserve(aux_shells[s].primitives.size());
+    for (const auto& pr : aux_shells[s].primitives) {
+      aux_hermites[s].push_back(build_single_hermite_1d(aux_shells[s].l, pr.exponent));
+    }
+  }
+
+  // --- 1. Reciprocal-space LR 3c + LR 2c exchange derivatives -----------------
+  const double rec_cut = search_recip_ewald_cutoff(omega, vol, tol, std::max(max_l_2c, max_l_3c));
+  std::vector<core::ReciprocalVector> gvecs;
+  if (!collect_half_sphere_g_vectors(cell, rec_cut, gvecs, error)) return false;
+  const std::size_t ng = gvecs.size();
+
+  std::vector<double> ft_aux_re, ft_aux_im, aux_monopoles;
+  evaluate_ft_aux_gamma(aux_shells, naux, gvecs, ft_aux_re, ft_aux_im, aux_monopoles);
+
+  // Mode auxiliary FTs: F_r(G) = V_scaled^T * chi_aux(G)  [rank x ng].
+  std::vector<double> f_mode_re(rank * ng, 0.0);
+  std::vector<double> f_mode_im(rank * ng, 0.0);
+  if (ng > 0u) {
+    tensor::cpu_gemm('T', 'N', rank, ng, naux, df.metric_inv_sqrt.data(), ft_aux_re.data(),
+                     f_mode_re.data(), 1.0, 0.0);
+    tensor::cpu_gemm('T', 'N', rank, ng, naux, df.metric_inv_sqrt.data(), ft_aux_im.data(),
+                     f_mode_im.data(), 1.0, 0.0);
+  }
+
+  const double inv_4w2 = 0.25 / (omega * omega);
+  std::vector<double> g_weights(ng, 0.0);
+  std::vector<double> wf_re(rank * ng, 0.0);
+  std::vector<double> wf_im(rank * ng, 0.0);
+  for (std::size_t ig = 0; ig < ng; ++ig) {
+    const double wg = 2.0 * (4.0 * kPi / vol) * std::exp(-gvecs[ig].norm_squared * inv_4w2) /
+                      gvecs[ig].norm_squared;
+    g_weights[ig] = wg;
+    for (std::size_t r = 0; r < rank; ++r) {
+      // (-a_x / 2) * wg * F_r^*(G)
+      wf_re[r * ng + ig] = (-0.5 * ax * wg) * f_mode_re[r * ng + ig];
+      wf_im[r * ng + ig] = (0.5 * ax * wg) * f_mode_im[r * ng + ig];
+    }
+  }
+
+  // Pair-resolved reciprocal weights U_re[pair, ig], U_im[pair, ig] =
+  //   sum_r d_l_d_packed[pair, r] * (-a_x/2 * wg * F_r^*(G)).
+  std::vector<double> u_pair_re(nbf_pair * ng, 0.0);
+  std::vector<double> u_pair_im(nbf_pair * ng, 0.0);
+  if (ng > 0u) {
+    tensor::cpu_gemm('N', 'N', nbf_pair, ng, rank, d_l_d_packed.data(), wf_re.data(),
+                     u_pair_re.data(), 1.0, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf_pair, ng, rank, d_l_d_packed.data(), wf_im.data(),
+                     u_pair_im.data(), 1.0, 0.0);
+  }
+
+  // 1a. Orbital-center LR 3c derivatives + accumulate ft_orb_pair(G) for mode densities rho_r(G).
+  std::vector<double> ft_orb_re(nbf_pair * ng, 0.0);
+  std::vector<double> ft_orb_im(nbf_pair * ng, 0.0);
+  const double max_orb_pair_r = std::sqrt(2.0 * log_tol / std::max(min_orb_exp, 1.0e-6));
+  std::vector<core::LatticeTranslation> orb_pair_trans;
+  if (!collect_direct_translations(cell, max_orb_pair_r, orb_pair_trans, error)) return false;
+
+  std::vector<double> gx(ng), gy(ng), gz(ng), g2(ng);
+  for (std::size_t ig = 0; ig < ng; ++ig) {
+    gx[ig] = gvecs[ig].vector[0];
+    gy[ig] = gvecs[ig].vector[1];
+    gz[ig] = gvecs[ig].vector[2];
+    g2[ig] = gvecs[ig].norm_squared;
+  }
+
+  struct OrbPairTask {
+    std::size_t si{};
+    std::size_t sj{};
+  };
+  std::vector<OrbPairTask> orb_tasks;
+  orb_tasks.reserve(orb_shells.size() * (orb_shells.size() + 1u) / 2u);
+  for (std::size_t si = 0; si < orb_shells.size(); ++si) {
+    for (std::size_t sj = 0; sj <= si; ++sj) orb_tasks.push_back({si, sj});
+  }
+
+  const unsigned hw = runtime::web_threads::max_web_threads();
+  const unsigned nthreads_lr =
+      static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), orb_tasks.size()));
+  std::vector<std::vector<double>> tls_g_lr;
+  if (need_grad) tls_g_lr.assign(nthreads_lr, std::vector<double>(3u * nat, 0.0));
+  std::vector<std::array<double, 9>> tls_s_lr(nthreads_lr, std::array<double, 9>{});
+
+  if (ng > 0u && !orb_tasks.empty()) {
+    detail::run_df_host_parallel_workers(nthreads_lr, [&](unsigned tid, unsigned nt) {
+      double* lg = need_grad ? tls_g_lr[tid].data() : nullptr;
+      auto& ls = tls_s_lr[tid];
+      std::vector<double> u_cart_re, u_cart_im;
+      std::vector<double> pair_ft_re, pair_ft_im;
+      for (std::size_t tidx = tid; tidx < orb_tasks.size(); tidx += nt) {
+        const std::size_t si = orb_tasks[tidx].si;
+        const std::size_t sj = orb_tasks[tidx].sj;
+        const auto& sha = orb_shells[si];
+        const auto& shb = orb_shells[sj];
+        const std::size_t na_cart = sha.cart_components.size();
+        const std::size_t nb_cart = shb.cart_components.size();
+        const std::size_t nab_cart = na_cart * nb_cart;
+
+        // Transform U_pair(mu, nu; ig) -> Cartesian U_cart[ca, cb, ig].
+        // Note: u_pair already includes (2 - delta_{mu,nu}) for distinct AO pairs;
+        // for si == sj, distinct AO pairs (aa, ab) appear once with mu >= nu.
+        u_cart_re.assign(nab_cart * ng, 0.0);
+        u_cart_im.assign(nab_cart * ng, 0.0);
+        for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+          const std::size_t mu = sha.ao_begin + aa;
+          for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+            const std::size_t nu = shb.ao_begin + ab;
+            if (mu < nu) continue;
+            const std::size_t pair = mu * (mu + 1u) / 2u + nu;
+            const double* ur = u_pair_re.data() + pair * ng;
+            const double* ui = u_pair_im.data() + pair * ng;
+            for (std::size_t ca = 0; ca < na_cart; ++ca) {
+              const double wa = sha.cart_to_ao[aa * na_cart + ca];
+              if (wa == 0.0) continue;
+              for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                const double w = wa * shb.cart_to_ao[ab * nb_cart + cb];
+                if (w == 0.0) continue;
+                double* dr = u_cart_re.data() + (ca * nb_cart + cb) * ng;
+                double* di = u_cart_im.data() + (ca * nb_cart + cb) * ng;
+                for (std::size_t ig = 0; ig < ng; ++ig) {
+                  dr[ig] += w * ur[ig];
+                  di[ig] += w * ui[ig];
+                }
+              }
+            }
+          }
+        }
+
+        pair_ft_re.assign(nab_cart * ng, 0.0);
+        pair_ft_im.assign(nab_cart * ng, 0.0);
+
+        const auto base_ba = min_image_displacement(cell, shb.center, sha.center);
+        const std::array<double, 3> shift_b0{
+            sha.center[0] + base_ba[0] - shb.center[0],
+            sha.center[1] + base_ba[1] - shb.center[1],
+            sha.center[2] + base_ba[2] - shb.center[2],
+        };
+        const double pair_alpha_eff =
+            (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
+        const double pair_rcut_sq = log_tol / std::max(pair_alpha_eff, 1.0e-8);
+
+        double ga[3]{0.0, 0.0, 0.0};
+        double gb[3]{0.0, 0.0, 0.0};
+
+        for (const auto& tr : orb_pair_trans) {
+          const std::array<double, 3> bpos{
+              shb.center[0] + shift_b0[0] + tr.vector[0],
+              shb.center[1] + shift_b0[1] + tr.vector[1],
+              shb.center[2] + shift_b0[2] + tr.vector[2],
+          };
+          const double dx = sha.center[0] - bpos[0];
+          const double dy = sha.center[1] - bpos[1];
+          const double dz = sha.center[2] - bpos[2];
+          const double ab2 = dx * dx + dy * dy + dz * dz;
+          if (ab2 > pair_rcut_sq) continue;
+          const double d_vec[3]{dx, dy, dz};
+
+          for (const auto& pa : sha.primitives) {
+            for (const auto& pb : shb.primitives) {
+              const double p = pa.exponent + pb.exponent;
+              const double mu_exp = (pa.exponent * pb.exponent) / p;
+              if (mu_exp * ab2 > log_tol + 4.0) continue;
+
+              const double pre = pa.coefficient * pb.coefficient * std::pow(kPi / p, 1.5);
+              const double inv_4p = 0.25 / p;
+              const double inv_2p = 0.5 / p;
+              const double alpha_over_p = pa.exponent / p;
+              const double px = (pa.exponent * sha.center[0] + pb.exponent * bpos[0]) / p;
+              const double py = (pa.exponent * sha.center[1] + pb.exponent * bpos[1]) / p;
+              const double pz = (pa.exponent * sha.center[2] + pb.exponent * bpos[2]) / p;
+
+              const Hermite1D ex = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                    sha.center[0], bpos[0]);
+              const Hermite1D ey = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                    sha.center[1], bpos[1]);
+              const Hermite1D ez = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                    sha.center[2], bpos[2]);
+
+              auto mul3 = [](double xr, double xi, double yr, double yi, double zr, double zi,
+                             double& out_r, double& out_i) {
+                const double xyr = xr * yr - xi * yi;
+                const double xyi = xr * yi + xi * yr;
+                out_r = xyr * zr - xyi * zi;
+                out_i = xyr * zi + xyi * zr;
+              };
+
+              for (std::size_t ig = 0; ig < ng; ++ig) {
+                const double g_decay = std::exp(-g2[ig] * inv_4p);
+                if (g_decay < 1.0e-18) continue;
+                const double gp = gx[ig] * px + gy[ig] * py + gz[ig] * pz;
+                const double scale = pre * g_decay;
+                const double cgp = scale * std::cos(gp);
+                const double sgp = scale * std::sin(gp);
+                const double g_vec[3]{gx[ig], gy[ig], gz[ig]};
+
+                for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                  const auto& la = sha.cart_components[ca];
+                  for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                    const std::size_t cidx = ca * nb_cart + cb;
+                    const auto& lb = shb.cart_components[cb];
+
+                    double fx_r, fx_i, fy_r, fy_i, fz_r, fz_i;
+                    hermite_fourier_1d(ex, la[0], lb[0], gx[ig], fx_r, fx_i);
+                    hermite_fourier_1d(ey, la[1], lb[1], gy[ig], fy_r, fy_i);
+                    hermite_fourier_1d(ez, la[2], lb[2], gz[ig], fz_r, fz_i);
+                    double tr_r, tr_i;
+                    mul3(fx_r, fx_i, fy_r, fy_i, fz_r, fz_i, tr_r, tr_i);
+                    const double rho_r = tr_r * cgp - tr_i * sgp;
+                    const double rho_i = tr_r * sgp + tr_i * cgp;
+                    pair_ft_re[cidx * ng + ig] += rho_r;
+                    pair_ft_im[cidx * ng + ig] += rho_i;
+
+                    const double wr = u_cart_re[cidx * ng + ig];
+                    const double wi = u_cart_im[cidx * ng + ig];
+                    if (wr == 0.0 && wi == 0.0) continue;
+
+                    double dfx_r, dfx_i, dfy_r, dfy_i, dfz_r, dfz_i;
+                    hermite_fourier_1d_deriv_a(ex, la[0], lb[0], pa.exponent, gx[ig], dfx_r, dfx_i);
+                    hermite_fourier_1d_deriv_a(ey, la[1], lb[1], pa.exponent, gy[ig], dfy_r, dfy_i);
+                    hermite_fourier_1d_deriv_a(ez, la[2], lb[2], pa.exponent, gz[ig], dfz_r, dfz_i);
+
+                    double dax_r, dax_i, day_r, day_i, daz_r, daz_i;
+                    mul3(dfx_r, dfx_i, fy_r, fy_i, fz_r, fz_i, dax_r, dax_i);
+                    mul3(fx_r, fx_i, dfy_r, dfy_i, fz_r, fz_i, day_r, day_i);
+                    mul3(fx_r, fx_i, fy_r, fy_i, dfz_r, dfz_i, daz_r, daz_i);
+
+                    const double gx_a_r = dax_r * cgp - dax_i * sgp;
+                    const double gx_a_i = dax_r * sgp + dax_i * cgp;
+                    const double gy_a_r = day_r * cgp - day_i * sgp;
+                    const double gy_a_i = day_r * sgp + day_i * cgp;
+                    const double gz_a_r = daz_r * cgp - daz_i * sgp;
+                    const double gz_a_i = daz_r * sgp + daz_i * cgp;
+
+                    const double da_val[3]{wr * gx_a_r - wi * gx_a_i, wr * gy_a_r - wi * gy_a_i,
+                                           wr * gz_a_r - wi * gz_a_i};
+                    const double sum_val_fac = wr * (-rho_i) - wi * rho_r;
+
+                    if (need_grad) {
+                      ga[0] += da_val[0];
+                      ga[1] += da_val[1];
+                      ga[2] += da_val[2];
+                      gb[0] += gx[ig] * sum_val_fac - da_val[0];
+                      gb[1] += gy[ig] * sum_val_fac - da_val[1];
+                      gb[2] += gz[ig] * sum_val_fac - da_val[2];
+                    }
+                    if (need_strain) {
+                      const double w_rho = wr * rho_r - wi * rho_i;
+                      double w_dg[3]{0.0, 0.0, 0.0};
+                      if (la[0] + lb[0] + la[1] + lb[1] + la[2] + lb[2] > 0u) {
+                        double dgx1_r, dgx1_i, dgy1_r, dgy1_i, dgz1_r, dgz1_i;
+                        hermite_fourier_1d_deriv_g(ex, la[0], lb[0], gx[ig], dgx1_r, dgx1_i);
+                        hermite_fourier_1d_deriv_g(ey, la[1], lb[1], gy[ig], dgy1_r, dgy1_i);
+                        hermite_fourier_1d_deriv_g(ez, la[2], lb[2], gz[ig], dgz1_r, dgz1_i);
+                        double dg_c_r[3], dg_c_i[3];
+                        mul3(dgx1_r, dgx1_i, fy_r, fy_i, fz_r, fz_i, dg_c_r[0], dg_c_i[0]);
+                        mul3(fx_r, fx_i, dgy1_r, dgy1_i, fz_r, fz_i, dg_c_r[1], dg_c_i[1]);
+                        mul3(fx_r, fx_i, fy_r, fy_i, dgz1_r, dgz1_i, dg_c_r[2], dg_c_i[2]);
+                        for (int b = 0; b < 3; ++b) {
+                          const double dgr = dg_c_r[b] * cgp - dg_c_i[b] * sgp;
+                          const double dgi = dg_c_r[b] * sgp + dg_c_i[b] * cgp;
+                          w_dg[b] = wr * dgr - wi * dgi;
+                        }
+                      }
+                      for (int a = 0; a < 3; ++a) {
+                        const double d_tilde_d_a =
+                            da_val[a] - alpha_over_p * g_vec[a] * sum_val_fac;
+                        for (int b = 0; b < 3; ++b) {
+                          ls[static_cast<std::size_t>(3 * a + b)] +=
+                              d_tilde_d_a * d_vec[b] +
+                              g_vec[a] * (inv_2p * g_vec[b] * w_rho - w_dg[b]);
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Transform pair_ft -> AO ft_orb_re/im[pair, ig] (disjoint pairs per task).
+        for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+          const std::size_t mu = sha.ao_begin + aa;
+          for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+            const std::size_t nu = shb.ao_begin + ab;
+            if (mu < nu) continue;
+            const std::size_t pair = mu * (mu + 1u) / 2u + nu;
+            double* dst_r = ft_orb_re.data() + pair * ng;
+            double* dst_i = ft_orb_im.data() + pair * ng;
+            for (std::size_t ca = 0; ca < na_cart; ++ca) {
+              const double wa = sha.cart_to_ao[aa * na_cart + ca];
+              if (wa == 0.0) continue;
+              for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                const double w = wa * shb.cart_to_ao[ab * nb_cart + cb];
+                if (w == 0.0) continue;
+                const double* src_r = pair_ft_re.data() + (ca * nb_cart + cb) * ng;
+                const double* src_i = pair_ft_im.data() + (ca * nb_cart + cb) * ng;
+                for (std::size_t ig = 0; ig < ng; ++ig) {
+                  dst_r[ig] += w * src_r[ig];
+                  dst_i[ig] += w * src_i[ig];
+                }
+              }
+            }
+          }
+        }
+
+        if (need_grad) {
+          lg[3u * sha.atom_index] += ga[0];
+          lg[3u * sha.atom_index + 1u] += ga[1];
+          lg[3u * sha.atom_index + 2u] += ga[2];
+          lg[3u * shb.atom_index] += gb[0];
+          lg[3u * shb.atom_index + 1u] += gb[1];
+          lg[3u * shb.atom_index + 2u] += gb[2];
+        }
+      }
+    });
+
+    for (unsigned t = 0; t < nthreads_lr; ++t) {
+      if (need_grad) {
+        for (std::size_t k = 0; k < grad_out->size(); ++k) (*grad_out)[k] += tls_g_lr[t][k];
+      }
+      if (need_strain) {
+        for (std::size_t k = 0; k < 9u; ++k) (*strain_grad_out)[k] += tls_s_lr[t][k];
+      }
+    }
+
+    // Mode orbital-density FTs: rho_mode[r, ig] = d_l_d_packed^T * ft_orb  [rank x ng].
+    std::vector<double> rho_mode_re(rank * ng, 0.0);
+    std::vector<double> rho_mode_im(rank * ng, 0.0);
+    tensor::cpu_gemm('T', 'N', rank, ng, nbf_pair, d_l_d_packed.data(), ft_orb_re.data(),
+                     rho_mode_re.data(), 1.0, 0.0);
+    tensor::cpu_gemm('T', 'N', rank, ng, nbf_pair, d_l_d_packed.data(), ft_orb_im.data(),
+                     rho_mode_im.data(), 1.0, 0.0);
+
+    // X * F_mode [rank x ng].
+    std::vector<double> xf_re(rank * ng, 0.0);
+    std::vector<double> xf_im(rank * ng, 0.0);
+    tensor::cpu_gemm('N', 'N', rank, ng, rank, x_mat.data(), f_mode_re.data(), xf_re.data(), 1.0,
+                     0.0);
+    tensor::cpu_gemm('N', 'N', rank, ng, rank, x_mat.data(), f_mode_im.data(), xf_im.data(), 1.0,
+                     0.0);
+
+    // Effective aux-FT response H_aux[P, ig] = V_scaled * (-ax/2 * rho_mode + ax/2 * X * F_mode)
+    // so that dE_LR / d(chi_P^*(G)) = wg * H_aux[P, ig] (with complex conjugate).
+    std::vector<double> diff_mode_re(rank * ng, 0.0);
+    std::vector<double> diff_mode_im(rank * ng, 0.0);
+    for (std::size_t i = 0; i < rank * ng; ++i) {
+      diff_mode_re[i] = 0.5 * ax * (xf_re[i] - rho_mode_re[i]);
+      diff_mode_im[i] = 0.5 * ax * (xf_im[i] - rho_mode_im[i]);
+    }
+    std::vector<double> h_aux_re(naux * ng, 0.0);
+    std::vector<double> h_aux_im(naux * ng, 0.0);
+    tensor::cpu_gemm('N', 'N', naux, ng, rank, df.metric_inv_sqrt.data(), diff_mode_re.data(),
+                     h_aux_re.data(), 1.0, 0.0);
+    tensor::cpu_gemm('N', 'N', naux, ng, rank, df.metric_inv_sqrt.data(), diff_mode_im.data(),
+                     h_aux_im.data(), 1.0, 0.0);
+
+    // 1b. Auxiliary-center LR 3c + 2c nuclear gradient:
+    //   sum_P sum_G wg * Re[(i G chi_P(G))^* * H_aux[P, G]]
+    // = sum_P sum_G wg * G * (chi_P_re * H_aux_im - chi_P_im * H_aux_re).
+    if (need_grad) {
+      for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+        const auto& shp = aux_shells[sp];
+        double gx_a = 0.0, gy_a = 0.0, gz_a = 0.0;
+        for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+          const std::size_t p_idx = shp.ao_begin + ap;
+          const double* pr = ft_aux_re.data() + p_idx * ng;
+          const double* pi = ft_aux_im.data() + p_idx * ng;
+          const double* hr = h_aux_re.data() + p_idx * ng;
+          const double* hi = h_aux_im.data() + p_idx * ng;
+          for (std::size_t ig = 0; ig < ng; ++ig) {
+            const double fac = g_weights[ig] * (pr[ig] * hi[ig] - pi[ig] * hr[ig]);
+            gx_a += fac * gx[ig];
+            gy_a += fac * gy[ig];
+            gz_a += fac * gz[ig];
+          }
+        }
+        (*grad_out)[3u * shp.atom_index] += gx_a;
+        (*grad_out)[3u * shp.atom_index + 1u] += gy_a;
+        (*grad_out)[3u * shp.atom_index + 2u] += gz_a;
+      }
+    }
+
+    // 1c. Kernel/volume + auxiliary-FT G-derivative strain contributions.
+    if (need_strain) {
+      for (std::size_t ig = 0; ig < ng; ++ig) {
+        double term_3c = 0.0;
+        double term_2c = 0.0;
+        for (std::size_t r = 0; r < rank; ++r) {
+          const double fr = f_mode_re[r * ng + ig];
+          const double fi = f_mode_im[r * ng + ig];
+          term_3c += fr * rho_mode_re[r * ng + ig] + fi * rho_mode_im[r * ng + ig];
+          term_2c += fr * xf_re[r * ng + ig] + fi * xf_im[r * ng + ig];
+        }
+        const double e_g = g_weights[ig] * (-0.5 * ax * term_3c + 0.25 * ax * term_2c);
+        const double k_g = 2.0 * (1.0 / g2[ig] + inv_4w2);
+        const double gv[3]{gx[ig], gy[ig], gz[ig]};
+        for (int a = 0; a < 3; ++a) {
+          (*strain_grad_out)[static_cast<std::size_t>(3 * a + a)] -= e_g;
+          for (int b = 0; b < 3; ++b) {
+            (*strain_grad_out)[static_cast<std::size_t>(3 * a + b)] += e_g * k_g * gv[a] * gv[b];
+          }
+        }
+      }
+
+      // Auxiliary FT G-derivative: sum_P sum_G wg * Re[(-G_a d chi_P / d G_b)^* * H_aux[P, G]].
+      for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+        const auto& shp = aux_shells[sp];
+        const std::size_t np_cart = shp.cart_components.size();
+        // Transform H_aux[P, ig] -> Cartesian H_cart[ci, ig].
+        std::vector<double> hc_re(np_cart * ng, 0.0);
+        std::vector<double> hc_im(np_cart * ng, 0.0);
+        for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+          const std::size_t p_idx = shp.ao_begin + ap;
+          const double* hr = h_aux_re.data() + p_idx * ng;
+          const double* hi = h_aux_im.data() + p_idx * ng;
+          for (std::size_t ci = 0; ci < np_cart; ++ci) {
+            const double w = shp.cart_to_ao[ap * np_cart + ci];
+            if (w == 0.0) continue;
+            double* dr = hc_re.data() + ci * ng;
+            double* di = hc_im.data() + ci * ng;
+            for (std::size_t ig = 0; ig < ng; ++ig) {
+              dr[ig] += w * hr[ig];
+              di[ig] += w * hi[ig];
+            }
+          }
+        }
+        auto mul3 = [](double xr, double xi, double yr, double yi, double zr, double zi,
+                       double& out_r, double& out_i) {
+          const double xyr = xr * yr - xi * yi;
+          const double xyi = xr * yi + xi * yr;
+          out_r = xyr * zr - xyi * zi;
+          out_i = xyr * zi + xyi * zr;
+        };
+        for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+          const double a_exp = shp.primitives[ip].exponent;
+          const double pre = shp.primitives[ip].coefficient * std::pow(kPi / a_exp, 1.5);
+          const double inv_4a = 0.25 / a_exp;
+          const double inv_2a = 0.5 / a_exp;
+          const auto& ep = aux_hermites[sp][ip];
+          for (std::size_t ig = 0; ig < ng; ++ig) {
+            const double g_decay = std::exp(-g2[ig] * inv_4a);
+            if (g_decay < 1.0e-18) continue;
+            const double ga =
+                gx[ig] * shp.center[0] + gy[ig] * shp.center[1] + gz[ig] * shp.center[2];
+            const double scale = pre * g_decay;
+            const double cga = scale * std::cos(ga);
+            const double sga = scale * std::sin(ga);
+            const double gv[3]{gx[ig], gy[ig], gz[ig]};
+            for (std::size_t ci = 0; ci < np_cart; ++ci) {
+              const double hr = hc_re[ci * ng + ig];
+              const double hi = hc_im[ci * ng + ig];
+              if (hr == 0.0 && hi == 0.0) continue;
+              const auto& lc = shp.cart_components[ci];
+              double fx_r, fx_i, fy_r, fy_i, fz_r, fz_i;
+              hermite_fourier_1d(ep, lc[0], 0u, gx[ig], fx_r, fx_i);
+              hermite_fourier_1d(ep, lc[1], 0u, gy[ig], fy_r, fy_i);
+              hermite_fourier_1d(ep, lc[2], 0u, gz[ig], fz_r, fz_i);
+              double h_r, h_i;
+              mul3(fx_r, fx_i, fy_r, fy_i, fz_r, fz_i, h_r, h_i);
+              double dhr[3]{0.0, 0.0, 0.0};
+              double dhi[3]{0.0, 0.0, 0.0};
+              if (lc[0] + lc[1] + lc[2] > 0u) {
+                double dgx1_r, dgx1_i, dgy1_r, dgy1_i, dgz1_r, dgz1_i;
+                hermite_fourier_1d_deriv_g(ep, lc[0], 0u, gx[ig], dgx1_r, dgx1_i);
+                hermite_fourier_1d_deriv_g(ep, lc[1], 0u, gy[ig], dgy1_r, dgy1_i);
+                hermite_fourier_1d_deriv_g(ep, lc[2], 0u, gz[ig], dgz1_r, dgz1_i);
+                mul3(dgx1_r, dgx1_i, fy_r, fy_i, fz_r, fz_i, dhr[0], dhi[0]);
+                mul3(fx_r, fx_i, dgy1_r, dgy1_i, fz_r, fz_i, dhr[1], dhi[1]);
+                mul3(fx_r, fx_i, fy_r, fy_i, dgz1_r, dgz1_i, dhr[2], dhi[2]);
+              }
+              const double f0_r = h_r * cga - h_i * sga;
+              const double f0_i = h_r * sga + h_i * cga;
+              const double wg = g_weights[ig];
+              for (int b = 0; b < 3; ++b) {
+                const double df_r = (dhr[b] * cga - dhi[b] * sga) - inv_2a * gv[b] * f0_r;
+                const double df_i = (dhr[b] * sga + dhi[b] * cga) - inv_2a * gv[b] * f0_i;
+                const double dot = df_r * hr + df_i * hi;
+                for (int a = 0; a < 3; ++a) {
+                  (*strain_grad_out)[static_cast<std::size_t>(3 * a + b)] += -wg * gv[a] * dot;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // --- 2. G = 0 background derivatives for Gamma exchange ---------------------
+  // 3c bg: (-ax/2) * bg_prefactor * sum_P Q_P * Tr[Gamma_P * S]
+  // 2c bg: (+ax/4) * bg_prefactor * sum_{R,S} Q_R * Lambda_{R,S} * Q_S
+  {
+    std::vector<double> d_bg(nbf * nbf, 0.0);
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t nu = 0; nu <= mu; ++nu) {
+        const std::size_t pair = mu * (mu + 1u) / 2u + nu;
+        const double* gp = gamma_3c.data() + pair * naux;
+        double acc = 0.0;
+        for (std::size_t p = 0; p < naux; ++p) acc += aux_monopoles[p] * gp[p];
+        const double val = (-0.5 * ax * bg_prefactor) * acc;
+        d_bg[mu * nbf + nu] = val;
+        d_bg[nu * nbf + mu] = val;
+      }
+    }
+    // Nuclear & strain derivatives of Tr[d_bg * dS] + Tr[d_bg * S] for volume term.
+    double tr_dbg_s = 0.0;
+    for (std::size_t si = 0; si < orb_shells.size(); ++si) {
+      const auto& sha = orb_shells[si];
+      const std::size_t na_cart = sha.cart_components.size();
+      for (std::size_t sj = 0; sj <= si; ++sj) {
+        const auto& shb = orb_shells[sj];
+        const std::size_t nb_cart = shb.cart_components.size();
+        const double sym_fac = (si == sj) ? 1.0 : 2.0;
+        std::vector<double> d_cart(na_cart * nb_cart, 0.0);
+        bool any_d = false;
+        for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+          const std::size_t mu = sha.ao_begin + aa;
+          for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+            const std::size_t nu = shb.ao_begin + ab;
+            const double val = sym_fac * d_bg[mu * nbf + nu];
+            if (val == 0.0) continue;
+            any_d = true;
+            for (std::size_t ca = 0; ca < na_cart; ++ca) {
+              const double wa = sha.cart_to_ao[aa * na_cart + ca];
+              if (wa == 0.0) continue;
+              for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                d_cart[ca * nb_cart + cb] += val * wa * shb.cart_to_ao[ab * nb_cart + cb];
+              }
+            }
+          }
+        }
+        if (!any_d) continue;
+
+        const auto base_ba = min_image_displacement(cell, shb.center, sha.center);
+        const std::array<double, 3> shift_b0{
+            sha.center[0] + base_ba[0] - shb.center[0],
+            sha.center[1] + base_ba[1] - shb.center[1],
+            sha.center[2] + base_ba[2] - shb.center[2],
+        };
+        const double pair_alpha_eff =
+            (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
+        const double pair_rcut_sq = log_tol / std::max(pair_alpha_eff, 1.0e-8);
+
+        for (const auto& tr : orb_pair_trans) {
+          const std::array<double, 3> bpos{
+              shb.center[0] + shift_b0[0] + tr.vector[0],
+              shb.center[1] + shift_b0[1] + tr.vector[1],
+              shb.center[2] + shift_b0[2] + tr.vector[2],
+          };
+          const double dx = sha.center[0] - bpos[0];
+          const double dy = sha.center[1] - bpos[1];
+          const double dz = sha.center[2] - bpos[2];
+          const double ab2 = dx * dx + dy * dy + dz * dz;
+          if (ab2 > pair_rcut_sq) continue;
+          const double d_vec[3]{dx, dy, dz};
+
+          for (const auto& pa : sha.primitives) {
+            for (const auto& pb : shb.primitives) {
+              const double p = pa.exponent + pb.exponent;
+              const double mu_exp = (pa.exponent * pb.exponent) / p;
+              if (mu_exp * ab2 > log_tol + 4.0) continue;
+              const double ov_pre = pa.coefficient * pb.coefficient * std::pow(kPi / p, 1.5);
+              const Hermite1D ex = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                    sha.center[0], bpos[0]);
+              const Hermite1D ey = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                    sha.center[1], bpos[1]);
+              const Hermite1D ez = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                    sha.center[2], bpos[2]);
+              double ga[3]{0.0, 0.0, 0.0};
+              for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                const auto& la = sha.cart_components[ca];
+                for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                  const double w = ov_pre * d_cart[ca * nb_cart + cb];
+                  if (w == 0.0) continue;
+                  const auto& lb = shb.cart_components[cb];
+                  const double sx = ex.at(la[0], lb[0], 0);
+                  const double sy = ey.at(la[1], lb[1], 0);
+                  const double sz = ez.at(la[2], lb[2], 0);
+                  if (need_strain) tr_dbg_s += w * sx * sy * sz;
+                  const double dsx = hermite_deriv_a(ex, la[0], lb[0], 0, pa.exponent);
+                  const double dsy = hermite_deriv_a(ey, la[1], lb[1], 0, pa.exponent);
+                  const double dsz = hermite_deriv_a(ez, la[2], lb[2], 0, pa.exponent);
+                  ga[0] += w * dsx * sy * sz;
+                  ga[1] += w * sx * dsy * sz;
+                  ga[2] += w * sx * sy * dsz;
+                }
+              }
+              if (need_grad && sha.atom_index != shb.atom_index) {
+                (*grad_out)[3u * sha.atom_index] += ga[0];
+                (*grad_out)[3u * sha.atom_index + 1u] += ga[1];
+                (*grad_out)[3u * sha.atom_index + 2u] += ga[2];
+                (*grad_out)[3u * shb.atom_index] -= ga[0];
+                (*grad_out)[3u * shb.atom_index + 1u] -= ga[1];
+                (*grad_out)[3u * shb.atom_index + 2u] -= ga[2];
+              }
+              if (need_strain) {
+                for (int a = 0; a < 3; ++a) {
+                  for (int b = 0; b < 3; ++b) {
+                    (*strain_grad_out)[static_cast<std::size_t>(3 * a + b)] += ga[a] * d_vec[b];
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    if (need_strain) {
+      double q_lam_q = 0.0;
+      for (std::size_t r = 0; r < naux; ++r) {
+        const double qr = aux_monopoles[r];
+        if (qr == 0.0) continue;
+        for (std::size_t s = 0; s < naux; ++s) {
+          q_lam_q += qr * lambda_2c[r * naux + s] * aux_monopoles[s];
+        }
+      }
+      // d(1/V)/d(eps_{aa}) = -1/V:
+      //   3c bg: tr_dbg_s = (-ax/2)*bg_prefactor * sum Q_P Tr[Gamma_P S] -> -tr_dbg_s
+      //   2c bg: (+ax/4)*bg_prefactor * q_lam_q -> -(+ax/4)*bg_prefactor * q_lam_q
+      const double bg_vol = -tr_dbg_s - (0.25 * ax * bg_prefactor) * q_lam_q;
+      (*strain_grad_out)[0] += bg_vol;
+      (*strain_grad_out)[4] += bg_vol;
+      (*strain_grad_out)[8] += bg_vol;
+    }
+  }
+
+  // --- 3. Real-space short-range 2-center derivative +(ax/4) Tr[Lambda dM^SR] ---
+  const double min_rho_2c = 0.5 * min_aux_exp;
+  const double eff_w_2c =
+      1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / std::max(min_rho_2c, 1.0e-6));
+  const double sr_cut_2c = search_erfc_cutoff(eff_w_2c, tol, max_l_2c);
+  std::vector<core::LatticeTranslation> trans_2c;
+  if (!collect_direct_translations(cell, sr_cut_2c, trans_2c, error)) return false;
+
+  struct Task2c {
+    std::size_t sp{};
+    std::size_t sq{};
+  };
+  std::vector<Task2c> tasks_2c;
+  for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+    const std::size_t sq_end = need_strain ? (sp + 1u) : sp;
+    for (std::size_t sq = 0; sq < sq_end; ++sq) {
+      if (need_strain || aux_shells[sp].atom_index != aux_shells[sq].atom_index) {
+        tasks_2c.push_back({sp, sq});
+      }
+    }
+  }
+
+  std::atomic<bool> failed_exx{false};
+  std::mutex err_mutex_exx;
+
+  if (!tasks_2c.empty()) {
+    const unsigned nthreads_2c =
+        static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), tasks_2c.size()));
+    std::vector<std::vector<double>> tls_g2;
+    if (need_grad) tls_g2.assign(nthreads_2c, std::vector<double>(3u * nat, 0.0));
+    std::vector<std::array<double, 9>> tls_s2(nthreads_2c, std::array<double, 9>{});
+    detail::run_df_host_parallel_workers(nthreads_2c, [&](unsigned tid, unsigned nt) {
+      double* lg = need_grad ? tls_g2[tid].data() : nullptr;
+      auto& ls = tls_s2[tid];
+      std::vector<double> r_scratch, r0, r_sum, lam_cart;
+      std::vector<double> r_vec_sum[3];
+      for (std::size_t idx = tid; idx < tasks_2c.size(); idx += nt) {
+        if (failed_exx.load(std::memory_order_relaxed)) return;
+        const std::size_t sp = tasks_2c[idx].sp;
+        const std::size_t sq = tasks_2c[idx].sq;
+        const auto& shp = aux_shells[sp];
+        const auto& shq = aux_shells[sq];
+        const std::size_t np_cart = shp.cart_components.size();
+        const std::size_t nq_cart = shq.cart_components.size();
+        const unsigned lmax = shp.l + shq.l + 1u;
+        if (lmax > kMaxRangeOrder) {
+          std::lock_guard<std::mutex> lk(err_mutex_exx);
+          error = "periodic RS-GDF 2-center exchange gradient angular momentum exceeds bound";
+          failed_exx.store(true, std::memory_order_relaxed);
+          return;
+        }
+        const double pair_fac = (sp == sq) ? (0.25 * ax) : (0.5 * ax);
+        lam_cart.assign(np_cart * nq_cart, 0.0);
+        bool any_lam = false;
+        for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+          const std::size_t p_idx = shp.ao_begin + ap;
+          for (std::size_t aq = 0; aq < shq.ao_count; ++aq) {
+            const std::size_t q_idx = shq.ao_begin + aq;
+            const double lv = pair_fac * lambda_2c[p_idx * naux + q_idx];
+            if (lv == 0.0) continue;
+            any_lam = true;
+            for (std::size_t ci = 0; ci < np_cart; ++ci) {
+              const double wp = shp.cart_to_ao[ap * np_cart + ci];
+              if (wp == 0.0) continue;
+              for (std::size_t cj = 0; cj < nq_cart; ++cj) {
+                lam_cart[ci * nq_cart + cj] += lv * wp * shq.cart_to_ao[aq * nq_cart + cj];
+              }
+            }
+          }
+        }
+        if (!any_lam) continue;
+
+        const unsigned rdim = lmax + 1u;
+        const std::size_t r_size = static_cast<std::size_t>(rdim) * rdim * rdim;
+        const auto base_pq = min_image_displacement(cell, shp.center, shq.center);
+        const unsigned pdim = shp.l + 1u;
+        const unsigned qdim = shq.l + 1u;
+        const std::size_t hp_size = static_cast<std::size_t>(pdim) * pdim * pdim;
+        const std::size_t hq_size = static_cast<std::size_t>(qdim) * qdim * qdim;
+        std::vector<double> hpq(hp_size * hq_size, 0.0);
+
+        double gp_tot[3]{0.0, 0.0, 0.0};
+        for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+          const double gp = shp.primitives[ip].exponent;
+          const double cp = shp.primitives[ip].coefficient;
+          const auto& ep = aux_hermites[sp][ip];
+          for (std::size_t iq = 0; iq < shq.primitives.size(); ++iq) {
+            const double gq = shq.primitives[iq].exponent;
+            const double cq = shq.primitives[iq].coefficient;
+            const auto& eq = aux_hermites[sq][iq];
+
+            const double rho = (gp * gq) / (gp + gq);
+            const double eff_w = 1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / rho);
+            const double pcut = search_erfc_cutoff(eff_w, tol, lmax);
+            const double pcut_sq = pcut * pcut;
+            const double tr_break_sq = (pcut + half_diag) * (pcut + half_diag);
+            const double pre =
+                cp * cq * (2.0 * std::pow(kPi, 2.5)) / (gp * gq * std::sqrt(gp + gq));
+
+            r_sum.assign(r_size, 0.0);
+            if (need_strain) {
+              for (int b = 0; b < 3; ++b) r_vec_sum[b].assign(r_size, 0.0);
+            }
+            bool any = false;
+            for (const auto& tr : trans_2c) {
+              if (tr.norm_squared > tr_break_sq) break;
+              const double rx = base_pq[0] - tr.vector[0];
+              const double ry = base_pq[1] - tr.vector[1];
+              const double rz = base_pq[2] - tr.vector[2];
+              const double r2 = rx * rx + ry * ry + rz * rz;
+              if (r2 > pcut_sq) continue;
+              if (r2 < kZeroDistEps * kZeroDistEps && shp.atom_index == shq.atom_index) continue;
+              if (!build_sr_coulomb_r(lmax, rho, rx, ry, rz, omega, r_scratch, r0)) {
+                std::lock_guard<std::mutex> lk(err_mutex_exx);
+                error = "short-range 2c moment failed in periodic RS-GDF exchange gradient";
+                failed_exx.store(true, std::memory_order_relaxed);
+                return;
+              }
+              if (need_grad && shp.atom_index != shq.atom_index) {
+                for (std::size_t k = 0; k < r_size; ++k) r_sum[k] += r0[k];
+              }
+              if (need_strain) {
+                for (std::size_t k = 0; k < r_size; ++k) {
+                  const double rv = r0[k];
+                  r_vec_sum[0][k] += rx * rv;
+                  r_vec_sum[1][k] += ry * rv;
+                  r_vec_sum[2][k] += rz * rv;
+                }
+              }
+              any = true;
+            }
+            if (!any) continue;
+
+            std::fill(hpq.begin(), hpq.end(), 0.0);
+            for (std::size_t ci = 0; ci < np_cart; ++ci) {
+              const auto& lp = shp.cart_components[ci];
+              for (std::size_t cj = 0; cj < nq_cart; ++cj) {
+                const double w = pre * lam_cart[ci * nq_cart + cj];
+                if (w == 0.0) continue;
+                const auto& lq = shq.cart_components[cj];
+                for (unsigned tx = 0; tx <= lp[0]; ++tx) {
+                  const double etx = w * ep.at(lp[0], 0, tx);
+                  if (etx == 0.0) continue;
+                  for (unsigned ty = 0; ty <= lp[1]; ++ty) {
+                    const double ety = etx * ep.at(lp[1], 0, ty);
+                    if (ety == 0.0) continue;
+                    for (unsigned tz = 0; tz <= lp[2]; ++tz) {
+                      const double etz = ety * ep.at(lp[2], 0, tz);
+                      if (etz == 0.0) continue;
+                      const std::size_t pidx =
+                          (static_cast<std::size_t>(tx) * pdim + ty) * pdim + tz;
+                      for (unsigned gx_t = 0; gx_t <= lq[0]; ++gx_t) {
+                        const double egx = etz * eq.at(lq[0], 0, gx_t) * ((gx_t & 1u) ? -1.0 : 1.0);
+                        if (egx == 0.0) continue;
+                        for (unsigned gy_t = 0; gy_t <= lq[1]; ++gy_t) {
+                          const double egy =
+                              egx * eq.at(lq[1], 0, gy_t) * ((gy_t & 1u) ? -1.0 : 1.0);
+                          if (egy == 0.0) continue;
+                          for (unsigned gz_t = 0; gz_t <= lq[2]; ++gz_t) {
+                            const std::size_t qidx =
+                                (static_cast<std::size_t>(gx_t) * qdim + gy_t) * qdim + gz_t;
+                            hpq[pidx * hq_size + qidx] +=
+                                egy * eq.at(lq[2], 0, gz_t) * ((gz_t & 1u) ? -1.0 : 1.0);
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            const bool do_grad_pair = (need_grad && shp.atom_index != shq.atom_index);
+            for (unsigned tx = 0; tx <= shp.l; ++tx) {
+              for (unsigned ty = 0; ty <= shp.l - tx; ++ty) {
+                for (unsigned tz = 0; tz <= shp.l - tx - ty; ++tz) {
+                  const std::size_t pidx = (static_cast<std::size_t>(tx) * pdim + ty) * pdim + tz;
+                  for (unsigned gx_t = 0; gx_t <= shq.l; ++gx_t) {
+                    for (unsigned gy_t = 0; gy_t <= shq.l - gx_t; ++gy_t) {
+                      for (unsigned gz_t = 0; gz_t <= shq.l - gx_t - gy_t; ++gz_t) {
+                        const std::size_t qidx =
+                            (static_cast<std::size_t>(gx_t) * qdim + gy_t) * qdim + gz_t;
+                        const double w = hpq[pidx * hq_size + qidx];
+                        if (w == 0.0) continue;
+                        const unsigned xt = tx + gx_t;
+                        const unsigned yt = ty + gy_t;
+                        const unsigned zt = tz + gz_t;
+                        const std::size_t ix =
+                            ((static_cast<std::size_t>(xt + 1u) * rdim + yt) * rdim) + zt;
+                        const std::size_t iy =
+                            ((static_cast<std::size_t>(xt) * rdim + (yt + 1u)) * rdim) + zt;
+                        const std::size_t iz =
+                            ((static_cast<std::size_t>(xt) * rdim + yt) * rdim) + (zt + 1u);
+                        if (do_grad_pair) {
+                          gp_tot[0] += w * r_sum[ix];
+                          gp_tot[1] += w * r_sum[iy];
+                          gp_tot[2] += w * r_sum[iz];
+                        }
+                        if (need_strain) {
+                          for (int b = 0; b < 3; ++b) {
+                            ls[static_cast<std::size_t>(0 * 3 + b)] += w * r_vec_sum[b][ix];
+                            ls[static_cast<std::size_t>(1 * 3 + b)] += w * r_vec_sum[b][iy];
+                            ls[static_cast<std::size_t>(2 * 3 + b)] += w * r_vec_sum[b][iz];
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (need_grad && shp.atom_index != shq.atom_index) {
+          lg[3u * shp.atom_index] += gp_tot[0];
+          lg[3u * shp.atom_index + 1u] += gp_tot[1];
+          lg[3u * shp.atom_index + 2u] += gp_tot[2];
+          lg[3u * shq.atom_index] -= gp_tot[0];
+          lg[3u * shq.atom_index + 1u] -= gp_tot[1];
+          lg[3u * shq.atom_index + 2u] -= gp_tot[2];
+        }
+      }
+    });
+    if (failed_exx.load(std::memory_order_relaxed)) return false;
+    for (unsigned t = 0; t < nthreads_2c; ++t) {
+      if (need_grad) {
+        for (std::size_t k = 0; k < grad_out->size(); ++k) (*grad_out)[k] += tls_g2[t][k];
+      }
+      if (need_strain) {
+        for (std::size_t k = 0; k < 9u; ++k) (*strain_grad_out)[k] += tls_s2[t][k];
+      }
+    }
+  }
+
+  // --- 4. Real-space short-range 3-center derivative -(ax/2) sum_P Tr[Gamma_P d(mu nu|P)^SR] ---
+  const double min_rho_3c = (2.0 * min_orb_exp * min_aux_exp) / (2.0 * min_orb_exp + min_aux_exp);
+  const double eff_w_3c =
+      1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / std::max(min_rho_3c, 1.0e-6));
+  const double sr_cut_3c = search_erfc_cutoff(eff_w_3c, tol, max_l_3c);
+  std::vector<core::LatticeTranslation> trans_3c;
+  if (!collect_direct_translations(cell, sr_cut_3c, trans_3c, error)) return false;
+
+  std::size_t total_aux_prims = 0;
+  std::vector<std::size_t> aux_prim_offsets(aux_shells.size() + 1u, 0u);
+  for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+    aux_prim_offsets[sp] = total_aux_prims;
+    total_aux_prims += aux_shells[sp].primitives.size();
+  }
+  aux_prim_offsets[aux_shells.size()] = total_aux_prims;
+
+  const unsigned nthreads_3c =
+      static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), orb_tasks.size()));
+  std::vector<std::vector<double>> tls_g3;
+  if (need_grad) tls_g3.assign(nthreads_3c, std::vector<double>(3u * nat, 0.0));
+  std::vector<std::array<double, 9>> tls_s3(nthreads_3c, std::array<double, 9>{});
+
+  if (!orb_tasks.empty()) {
+    detail::run_df_host_parallel_workers(nthreads_3c, [&](unsigned tid, unsigned nt) {
+      double* lg = need_grad ? tls_g3[tid].data() : nullptr;
+      auto& ls = tls_s3[tid];
+      std::vector<double> r_scratch, r0, r_sum;
+      std::vector<double> r_vec_sum[3];
+      std::vector<double> g_cart;
+      std::vector<double> pcut_sq_cache(total_aux_prims);
+      std::vector<double> tr_c_break_sq_cache(total_aux_prims);
+      std::vector<double> pre_factor_cache(total_aux_prims);
+
+      for (std::size_t tidx = tid; tidx < orb_tasks.size(); tidx += nt) {
+        if (failed_exx.load(std::memory_order_relaxed)) return;
+        const std::size_t si = orb_tasks[tidx].si;
+        const std::size_t sj = orb_tasks[tidx].sj;
+        const auto& sha = orb_shells[si];
+        const auto& shb = orb_shells[sj];
+        const std::size_t na_cart = sha.cart_components.size();
+        const std::size_t nb_cart = shb.cart_components.size();
+        const std::size_t nab_cart = na_cart * nb_cart;
+
+        const auto base_ba = min_image_displacement(cell, shb.center, sha.center);
+        const std::array<double, 3> shift_b0{
+            sha.center[0] + base_ba[0] - shb.center[0],
+            sha.center[1] + base_ba[1] - shb.center[1],
+            sha.center[2] + base_ba[2] - shb.center[2],
+        };
+
+        // Precompute Cartesian-transformed (-ax/2) * (2 - delta_{mu,nu}) * Gamma[mu, nu, P]
+        // for all auxiliary functions P in one block [nab_cart x naux].
+        // Wait: transform per-aux shell inside the loop to keep memory tiny.
+        std::vector<double> g_ao_cart(nab_cart * naux, 0.0);
+        bool any_g = false;
+        for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+          const std::size_t mu = sha.ao_begin + aa;
+          for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+            const std::size_t nu = shb.ao_begin + ab;
+            if (mu < nu) continue;
+            const std::size_t pair = mu * (mu + 1u) / 2u + nu;
+            const double sym_fac = (mu == nu) ? (-0.5 * ax) : (-ax);
+            const double* gp = gamma_3c.data() + pair * naux;
+            for (std::size_t ca = 0; ca < na_cart; ++ca) {
+              const double wa = sha.cart_to_ao[aa * na_cart + ca];
+              if (wa == 0.0) continue;
+              for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                const double w = sym_fac * wa * shb.cart_to_ao[ab * nb_cart + cb];
+                if (w == 0.0) continue;
+                any_g = true;
+                double* dst = g_ao_cart.data() + (ca * nb_cart + cb) * naux;
+                for (std::size_t p = 0; p < naux; ++p) dst[p] += w * gp[p];
+              }
+            }
+          }
+        }
+        if (!any_g) continue;
+
+        const unsigned lab_grad = sha.l + shb.l + 1u;
+        const unsigned hdim = lab_grad + 1u;
+        const std::size_t h_size = static_cast<std::size_t>(hdim) * hdim * hdim;
+
+        for (const auto& pa : sha.primitives) {
+          for (const auto& pb : shb.primitives) {
+            const double p = pa.exponent + pb.exponent;
+            const double mu_exp = (pa.exponent * pb.exponent) / p;
+            const double cab = pa.coefficient * pb.coefficient;
+            const double prim_ab_cut_sq = (log_tol + 2.0) / std::max(mu_exp, 1.0e-12);
+            const double prim_tr_b_break_sq =
+                (std::sqrt(prim_ab_cut_sq) + half_diag) * (std::sqrt(prim_ab_cut_sq) + half_diag);
+
+            for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+              const auto& shp = aux_shells[sp];
+              const std::size_t base_off = aux_prim_offsets[sp];
+              for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+                const double gp = shp.primitives[ip].exponent;
+                const double cp = shp.primitives[ip].coefficient;
+                const double rho = (p * gp) / (p + gp);
+                const double eff_w = 1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / rho);
+                const double pcut = search_erfc_cutoff(eff_w, tol, lab_grad + shp.l);
+                pcut_sq_cache[base_off + ip] = pcut * pcut;
+                tr_c_break_sq_cache[base_off + ip] = (pcut + half_diag) * (pcut + half_diag);
+                pre_factor_cache[base_off + ip] =
+                    cab * cp * (2.0 * std::pow(kPi, 2.5)) / (p * gp * std::sqrt(p + gp));
+              }
+            }
+
+            const double alpha_over_p = pa.exponent / p;
+            const double beta_over_p = pb.exponent / p;
+
+            for (const auto& tr_b : orb_pair_trans) {
+              if (tr_b.norm_squared > prim_tr_b_break_sq) break;
+              const std::array<double, 3> bpos{
+                  shb.center[0] + shift_b0[0] + tr_b.vector[0],
+                  shb.center[1] + shift_b0[1] + tr_b.vector[1],
+                  shb.center[2] + shift_b0[2] + tr_b.vector[2],
+              };
+              const double dx = sha.center[0] - bpos[0];
+              const double dy = sha.center[1] - bpos[1];
+              const double dz = sha.center[2] - bpos[2];
+              const double ab2 = dx * dx + dy * dy + dz * dz;
+              if (ab2 > prim_ab_cut_sq) continue;
+              const double d_vec[3]{dx, dy, dz};
+
+              const std::array<double, 3> p_center{
+                  (pa.exponent * sha.center[0] + pb.exponent * bpos[0]) / p,
+                  (pa.exponent * sha.center[1] + pb.exponent * bpos[1]) / p,
+                  (pa.exponent * sha.center[2] + pb.exponent * bpos[2]) / p,
+              };
+              const Hermite1D ex = build_hermite_1d(sha.l + 1u, shb.l + 1u, pa.exponent,
+                                                    pb.exponent, sha.center[0], bpos[0]);
+              const Hermite1D ey = build_hermite_1d(sha.l + 1u, shb.l + 1u, pa.exponent,
+                                                    pb.exponent, sha.center[1], bpos[1]);
+              const Hermite1D ez = build_hermite_1d(sha.l + 1u, shb.l + 1u, pa.exponent,
+                                                    pb.exponent, sha.center[2], bpos[2]);
+
+              for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+                const auto& shp = aux_shells[sp];
+                const bool all_same_atom =
+                    (sha.atom_index == shb.atom_index && sha.atom_index == shp.atom_index);
+                if (!need_strain && all_same_atom) continue;
+                const unsigned lmax = lab_grad + shp.l;
+                if (lmax > kMaxRangeOrder) {
+                  std::lock_guard<std::mutex> lk(err_mutex_exx);
+                  error = "periodic RS-GDF 3c exchange gradient angular momentum exceeds bound";
+                  failed_exx.store(true, std::memory_order_relaxed);
+                  return;
+                }
+                const std::size_t np_cart = shp.cart_components.size();
+                // Contract aux AO -> Cartesian for this shell: g_cart[ab_c, cp_i].
+                g_cart.assign(nab_cart * np_cart, 0.0);
+                for (std::size_t ab_c = 0; ab_c < nab_cart; ++ab_c) {
+                  const double* src = g_ao_cart.data() + ab_c * naux + shp.ao_begin;
+                  double* dst = g_cart.data() + ab_c * np_cart;
+                  for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+                    const double val = src[ap];
+                    if (val == 0.0) continue;
+                    for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+                      dst[cp_i] += val * shp.cart_to_ao[ap * np_cart + cp_i];
+                    }
+                  }
+                }
+
+                const unsigned rdim = lmax + 1u;
+                const std::size_t r_size = static_cast<std::size_t>(rdim) * rdim * rdim;
+                const unsigned pdim = shp.l + 1u;
+                const auto base_pc = min_image_displacement(cell, p_center, shp.center);
+                const std::size_t base_off = aux_prim_offsets[sp];
+
+                // Pre-contract Hermite derivatives for each aux Cartesian component cp_i!
+                std::vector<double> h_dax(np_cart * h_size, 0.0);
+                std::vector<double> h_day(np_cart * h_size, 0.0);
+                std::vector<double> h_daz(np_cart * h_size, 0.0);
+                std::vector<double> h_dbx(np_cart * h_size, 0.0);
+                std::vector<double> h_dby(np_cart * h_size, 0.0);
+                std::vector<double> h_dbz(np_cart * h_size, 0.0);
+                for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                  const auto& la = sha.cart_components[ca];
+                  for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                    const auto& lb = shb.cart_components[cb];
+                    const double* gc = g_cart.data() + (ca * nb_cart + cb) * np_cart;
+                    const unsigned tx_m = la[0] + lb[0] + 1u;
+                    const unsigned ty_m = la[1] + lb[1] + 1u;
+                    const unsigned tz_m = la[2] + lb[2] + 1u;
+                    for (unsigned tx = 0; tx <= tx_m; ++tx) {
+                      const double et = ex.at(la[0], lb[0], tx);
+                      const double dat = hermite_deriv_a(ex, la[0], lb[0], tx, pa.exponent);
+                      const double dbt = hermite_deriv_b(ex, la[0], lb[0], tx, pb.exponent);
+                      if (et == 0.0 && dat == 0.0 && dbt == 0.0) continue;
+                      for (unsigned ty = 0; ty <= ty_m; ++ty) {
+                        const double eu = ey.at(la[1], lb[1], ty);
+                        const double dau = hermite_deriv_a(ey, la[1], lb[1], ty, pa.exponent);
+                        const double dbu = hermite_deriv_b(ey, la[1], lb[1], ty, pb.exponent);
+                        if (eu == 0.0 && dau == 0.0 && dbu == 0.0) continue;
+                        const std::size_t off = (static_cast<std::size_t>(tx) * hdim + ty) * hdim;
+                        for (unsigned tz = 0; tz <= tz_m; ++tz) {
+                          const double ev = ez.at(la[2], lb[2], tz);
+                          const double dav = hermite_deriv_a(ez, la[2], lb[2], tz, pa.exponent);
+                          const double dbv = hermite_deriv_b(ez, la[2], lb[2], tz, pb.exponent);
+                          if (ev == 0.0 && dav == 0.0 && dbv == 0.0) continue;
+                          const double c_ax = dat * eu * ev;
+                          const double c_ay = et * dau * ev;
+                          const double c_az = et * eu * dav;
+                          const double c_bx = dbt * eu * ev;
+                          const double c_by = et * dbu * ev;
+                          const double c_bz = et * eu * dbv;
+                          const std::size_t idx_h = off + tz;
+                          for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+                            const double dm = gc[cp_i];
+                            if (dm == 0.0) continue;
+                            const std::size_t hbase = cp_i * h_size + idx_h;
+                            h_dax[hbase] += dm * c_ax;
+                            h_day[hbase] += dm * c_ay;
+                            h_daz[hbase] += dm * c_az;
+                            h_dbx[hbase] += dm * c_bx;
+                            h_dby[hbase] += dm * c_by;
+                            h_dbz[hbase] += dm * c_bz;
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+
+                double ga[3]{0.0, 0.0, 0.0};
+                double gb[3]{0.0, 0.0, 0.0};
+                for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+                  const double gp = shp.primitives[ip].exponent;
+                  const double rho = (p * gp) / (p + gp);
+                  const double pcut_sq = pcut_sq_cache[base_off + ip];
+                  const double tr_c_break_sq = tr_c_break_sq_cache[base_off + ip];
+                  const double pre = pre_factor_cache[base_off + ip];
+                  const auto& ep = aux_hermites[sp][ip];
+
+                  r_sum.assign(r_size, 0.0);
+                  if (need_strain) {
+                    for (int b = 0; b < 3; ++b) r_vec_sum[b].assign(r_size, 0.0);
+                  }
+                  bool any = false;
+                  for (const auto& tr_c : trans_3c) {
+                    if (tr_c.norm_squared > tr_c_break_sq) break;
+                    const double rx = base_pc[0] - tr_c.vector[0];
+                    const double ry = base_pc[1] - tr_c.vector[1];
+                    const double rz = base_pc[2] - tr_c.vector[2];
+                    if (rx * rx + ry * ry + rz * rz > pcut_sq) continue;
+                    if (!build_sr_coulomb_r(lmax, rho, rx, ry, rz, omega, r_scratch, r0)) {
+                      std::lock_guard<std::mutex> lk(err_mutex_exx);
+                      error = "short-range 3c moment failed in periodic RS-GDF exchange gradient";
+                      failed_exx.store(true, std::memory_order_relaxed);
+                      return;
+                    }
+                    for (std::size_t k = 0; k < r_size; ++k) r_sum[k] += r0[k];
+                    if (need_strain) {
+                      for (std::size_t k = 0; k < r_size; ++k) {
+                        const double rv = r0[k];
+                        r_vec_sum[0][k] += rx * rv;
+                        r_vec_sum[1][k] += ry * rv;
+                        r_vec_sum[2][k] += rz * rv;
+                      }
+                    }
+                    any = true;
+                  }
+                  if (!any) continue;
+
+                  // Contract each aux Cartesian component cp_i with its Hermite factors.
+                  for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+                    const auto& lc = shp.cart_components[cp_i];
+                    const std::size_t p_size = static_cast<std::size_t>(pdim) * pdim * pdim;
+                    std::vector<double> hc(p_size, 0.0);
+                    for (unsigned gx_t = 0; gx_t <= lc[0]; ++gx_t) {
+                      const double egx = ep.at(lc[0], 0, gx_t) * ((gx_t & 1u) ? -1.0 : 1.0);
+                      if (egx == 0.0) continue;
+                      for (unsigned gy_t = 0; gy_t <= lc[1]; ++gy_t) {
+                        const double egy = egx * ep.at(lc[1], 0, gy_t) * ((gy_t & 1u) ? -1.0 : 1.0);
+                        if (egy == 0.0) continue;
+                        for (unsigned gz_t = 0; gz_t <= lc[2]; ++gz_t) {
+                          hc[(static_cast<std::size_t>(gx_t) * pdim + gy_t) * pdim + gz_t] =
+                              egy * ep.at(lc[2], 0, gz_t) * ((gz_t & 1u) ? -1.0 : 1.0);
+                        }
+                      }
+                    }
+                    const double* hax = h_dax.data() + cp_i * h_size;
+                    const double* hay = h_day.data() + cp_i * h_size;
+                    const double* haz = h_daz.data() + cp_i * h_size;
+                    const double* hbx = h_dbx.data() + cp_i * h_size;
+                    const double* hby = h_dby.data() + cp_i * h_size;
+                    const double* hbz = h_dbz.data() + cp_i * h_size;
+                    for (unsigned tx = 0; tx <= lab_grad; ++tx) {
+                      for (unsigned ty = 0; ty <= lab_grad - tx; ++ty) {
+                        const std::size_t hoff = (static_cast<std::size_t>(tx) * hdim + ty) * hdim;
+                        for (unsigned tz = 0; tz <= lab_grad - tx - ty; ++tz) {
+                          const double dax = hax[hoff + tz];
+                          const double day = hay[hoff + tz];
+                          const double daz = haz[hoff + tz];
+                          const double dbx = hbx[hoff + tz];
+                          const double dby = hby[hoff + tz];
+                          const double dbz = hbz[hoff + tz];
+                          if (dax == 0.0 && day == 0.0 && daz == 0.0 && dbx == 0.0 && dby == 0.0 &&
+                              dbz == 0.0) {
+                            continue;
+                          }
+                          double r_acc = 0.0;
+                          double rv_acc[3]{0.0, 0.0, 0.0};
+                          for (unsigned gx_t = 0; gx_t <= lc[0]; ++gx_t) {
+                            for (unsigned gy_t = 0; gy_t <= lc[1]; ++gy_t) {
+                              const std::size_t roff =
+                                  (static_cast<std::size_t>(tx + gx_t) * rdim + (ty + gy_t)) * rdim;
+                              const std::size_t coff =
+                                  (static_cast<std::size_t>(gx_t) * pdim + gy_t) * pdim;
+                              for (unsigned gz_t = 0; gz_t <= lc[2]; ++gz_t) {
+                                const double cval = hc[coff + gz_t];
+                                if (cval == 0.0) continue;
+                                const std::size_t ridx = roff + tz + gz_t;
+                                r_acc += cval * r_sum[ridx];
+                                if (need_strain) {
+                                  rv_acc[0] += cval * r_vec_sum[0][ridx];
+                                  rv_acc[1] += cval * r_vec_sum[1][ridx];
+                                  rv_acc[2] += cval * r_vec_sum[2][ridx];
+                                }
+                              }
+                            }
+                          }
+                          const double rv = pre * r_acc;
+                          ga[0] += dax * rv;
+                          ga[1] += day * rv;
+                          ga[2] += daz * rv;
+                          gb[0] += dbx * rv;
+                          gb[1] += dby * rv;
+                          gb[2] += dbz * rv;
+                          if (need_strain) {
+                            const double dab[3]{dax + dbx, day + dby, daz + dbz};
+                            for (int a = 0; a < 3; ++a) {
+                              for (int b = 0; b < 3; ++b) {
+                                ls[static_cast<std::size_t>(3 * a + b)] +=
+                                    dab[a] * (pre * rv_acc[b]);
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+
+                if (need_grad && !all_same_atom) {
+                  lg[3u * sha.atom_index] += ga[0];
+                  lg[3u * sha.atom_index + 1u] += ga[1];
+                  lg[3u * sha.atom_index + 2u] += ga[2];
+                  lg[3u * shb.atom_index] += gb[0];
+                  lg[3u * shb.atom_index + 1u] += gb[1];
+                  lg[3u * shb.atom_index + 2u] += gb[2];
+                  lg[3u * shp.atom_index] -= ga[0] + gb[0];
+                  lg[3u * shp.atom_index + 1u] -= ga[1] + gb[1];
+                  lg[3u * shp.atom_index + 2u] -= ga[2] + gb[2];
+                }
+                if (need_strain) {
+                  for (int a = 0; a < 3; ++a) {
+                    const double d_rel_a = beta_over_p * ga[a] - alpha_over_p * gb[a];
+                    for (int b = 0; b < 3; ++b) {
+                      ls[static_cast<std::size_t>(3 * a + b)] += d_rel_a * d_vec[b];
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    });
+    if (failed_exx.load(std::memory_order_relaxed)) return false;
+    for (unsigned t = 0; t < nthreads_3c; ++t) {
+      if (need_grad) {
+        for (std::size_t k = 0; k < grad_out->size(); ++k) (*grad_out)[k] += tls_g3[t][k];
+      }
+      if (need_strain) {
+        for (std::size_t k = 0; k < 9u; ++k) (*strain_grad_out)[k] += tls_s3[t][k];
+      }
+    }
+  }
+  return true;
+}
+
+namespace {
+
+/** Real-symmetric 2n x 2n embedding eigensolver for complex Hermitian n x n matrix H = A + i B.
+ * Extracts an exact complex orthonormal eigenbasis H * V = V * diag(values) with eigenvalues
+ * sorted ascending, handling degenerate eigenspaces cleanly via complex Modified Gram-Schmidt. */
+bool hermitian_eigen_real_embed(const std::vector<double>& h_re, const std::vector<double>& h_im,
+                                std::size_t n, std::vector<double>& evals_out,
+                                std::vector<double>& vecs_re_out, std::vector<double>& vecs_im_out,
+                                std::string& error) {
+  evals_out.clear();
+  vecs_re_out.clear();
+  vecs_im_out.clear();
+  if (n == 0u) return true;
+
+  const std::size_t n2 = 2u * n;
+  std::vector<double> sym(n2 * n2, 0.0);
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t j = 0; j < n; ++j) {
+      const double ar = 0.5 * (h_re[i * n + j] + h_re[j * n + i]);
+      const double ai = 0.5 * (h_im[i * n + j] - h_im[j * n + i]);
+      sym[i * n2 + j] = ar;
+      sym[i * n2 + (n + j)] = -ai;
+      sym[(n + i) * n2 + j] = ai;
+      sym[(n + i) * n2 + (n + j)] = ar;
+    }
+  }
+  const auto eig = tensor::cpu_symmetric_eigen(std::move(sym), n2);
+  if (eig.values.size() != n2 || eig.vectors.size() != n2 * n2) {
+    error = "Hermitian real-embedded eigensolver returned invalid size";
+    return false;
+  }
+
+  evals_out.reserve(n);
+  vecs_re_out.assign(n * n, 0.0);
+  vecs_im_out.assign(n * n, 0.0);
+
+  // Extract n complex eigenvectors by grouping duplicated/degenerate real eigenspaces.
+  std::size_t out_col = 0;
+  std::size_t pos = 0;
+  while (pos < n2 && out_col < n) {
+    // Group contiguous eigenvalues within a tight cluster tolerance.
+    const double base_ev = eig.values[pos];
+    const double cluster_tol = 1.0e-8 * std::max(1.0, std::abs(base_ev));
+    std::size_t end = pos + 1u;
+    while (end < n2 && std::abs(eig.values[end] - base_ev) <= cluster_tol) {
+      ++end;
+    }
+    const std::size_t cluster_size = end - pos;
+    const std::size_t need_complex =
+        std::min<std::size_t>(n - out_col, std::max<std::size_t>(1u, cluster_size / 2u));
+
+    // Candidate complex vectors z_c = u_c + i v_c from columns [pos, end).
+    std::vector<std::vector<double>> cand_re(cluster_size, std::vector<double>(n, 0.0));
+    std::vector<std::vector<double>> cand_im(cluster_size, std::vector<double>(n, 0.0));
+    for (std::size_t c = 0; c < cluster_size; ++c) {
+      const std::size_t col = pos + c;
+      for (std::size_t i = 0; i < n; ++i) {
+        cand_re[c][i] = eig.vectors[i * n2 + col];
+        cand_im[c][i] = eig.vectors[(n + i) * n2 + col];
+      }
+    }
+
+    // Complex Modified Gram-Schmidt with pivoting by largest residual norm.
+    // Pair each accepted vector with its own Rayleigh quotient Re(z^H H z)
+    // and sort within the cluster so near-degenerate eigenvalues are never swapped.
+    std::vector<bool> used(cluster_size, false);
+    struct ClusterPair {
+      double eval;
+      std::vector<double> re;
+      std::vector<double> im;
+    };
+    std::vector<ClusterPair> accepted;
+    accepted.reserve(need_complex);
+    for (std::size_t picked = 0; picked < need_complex; ++picked) {
+      std::size_t best_c = cluster_size;
+      double best_n2 = -1.0;
+      for (std::size_t c = 0; c < cluster_size; ++c) {
+        if (used[c]) continue;
+        double nrm2 = 0.0;
+        for (std::size_t i = 0; i < n; ++i) {
+          nrm2 += cand_re[c][i] * cand_re[c][i] + cand_im[c][i] * cand_im[c][i];
+        }
+        if (nrm2 > best_n2) {
+          best_n2 = nrm2;
+          best_c = c;
+        }
+      }
+      if (best_c == cluster_size || best_n2 <= 1.0e-24) {
+        error = "Hermitian real-embedded eigensolver failed to extract full complex eigenbasis";
+        return false;
+      }
+      used[best_c] = true;
+      const double inv_nrm = 1.0 / std::sqrt(best_n2);
+      for (std::size_t i = 0; i < n; ++i) {
+        cand_re[best_c][i] *= inv_nrm;
+        cand_im[best_c][i] *= inv_nrm;
+      }
+      double rayleigh = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        const double zri = cand_re[best_c][i];
+        const double zii = cand_im[best_c][i];
+        double hzr = 0.0;
+        double hzi = 0.0;
+        for (std::size_t j = 0; j < n; ++j) {
+          const double ar = 0.5 * (h_re[i * n + j] + h_re[j * n + i]);
+          const double ai = 0.5 * (h_im[i * n + j] - h_im[j * n + i]);
+          hzr += ar * cand_re[best_c][j] - ai * cand_im[best_c][j];
+          hzi += ar * cand_im[best_c][j] + ai * cand_re[best_c][j];
+        }
+        rayleigh += zri * hzr + zii * hzi;
+      }
+      accepted.push_back({rayleigh, cand_re[best_c], cand_im[best_c]});
+
+      // Orthogonalize remaining candidates in this cluster against the newly accepted vector.
+      for (std::size_t c = 0; c < cluster_size; ++c) {
+        if (used[c]) continue;
+        double dot_r = 0.0;
+        double dot_i = 0.0;
+        for (std::size_t i = 0; i < n; ++i) {
+          dot_r += cand_re[best_c][i] * cand_re[c][i] + cand_im[best_c][i] * cand_im[c][i];
+          dot_i += cand_re[best_c][i] * cand_im[c][i] - cand_im[best_c][i] * cand_re[c][i];
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+          cand_re[c][i] -= dot_r * cand_re[best_c][i] - dot_i * cand_im[best_c][i];
+          cand_im[c][i] -= dot_r * cand_im[best_c][i] + dot_i * cand_re[best_c][i];
+        }
+      }
+    }
+    std::sort(accepted.begin(), accepted.end(),
+              [](const ClusterPair& lhs, const ClusterPair& rhs) { return lhs.eval < rhs.eval; });
+    for (const auto& pair : accepted) {
+      for (std::size_t i = 0; i < n; ++i) {
+        vecs_re_out[i * n + out_col] = pair.re[i];
+        vecs_im_out[i * n + out_col] = pair.im[i];
+      }
+      evals_out.push_back(pair.eval);
+      ++out_col;
+    }
+    pos = end;
+  }
+  if (out_col != n) {
+    error = "Hermitian real-embedded eigensolver extracted incomplete eigenbasis";
+    return false;
+  }
+  return true;
+}
+
+/** Collect all full-sphere shifted reciprocal wavevectors k_G = G + q with
+ * 0 < |G + q| <= rec_cut (omitting G + q == 0). */
+bool collect_full_sphere_shifted_g_vectors(const core::PeriodicCell& cell,
+                                           const std::array<double, 3>& q_cart, bool q_is_zero,
+                                           double rec_cut, std::vector<core::ReciprocalVector>& out,
+                                           std::string& error) {
+  out.clear();
+  const double q_norm =
+      std::sqrt(q_cart[0] * q_cart[0] + q_cart[1] * q_cart[1] + q_cart[2] * q_cart[2]);
+  std::vector<core::ReciprocalVector> raw_g;
+  if (!cell.enumerate_reciprocal_vectors(rec_cut + q_norm + 1.0e-9, core::kDefaultMaxLatticeImages,
+                                         raw_g, error)) {
+    return false;
+  }
+  const double cut2 = rec_cut * rec_cut;
+  out.reserve(raw_g.size() + 1u);
+  if (!q_is_zero) {
+    const double q2 = q_norm * q_norm;
+    if (q2 > 1.0e-24 && q2 <= cut2) {
+      core::ReciprocalVector gv{};
+      gv.index = {0, 0, 0};
+      gv.vector = q_cart;
+      gv.norm_squared = q2;
+      out.push_back(gv);
+    }
+  }
+  for (const auto& gv : raw_g) {
+    const double kx = gv.vector[0] + q_cart[0];
+    const double ky = gv.vector[1] + q_cart[1];
+    const double kz = gv.vector[2] + q_cart[2];
+    const double k2 = kx * kx + ky * ky + kz * kz;
+    if (k2 <= 1.0e-24 || k2 > cut2) continue;
+    core::ReciprocalVector shifted{};
+    shifted.index = gv.index;
+    shifted.vector = {kx, ky, kz};
+    shifted.norm_squared = k2;
+    out.push_back(shifted);
+  }
+  return true;
+}
+
+/** Complex matrix multiply C = alpha * A * B + beta * C using split real/imaginary arrays. */
+void complex_gemm_split(char trans_a, char trans_b, bool conj_a, bool conj_b, std::size_t m,
+                        std::size_t n, std::size_t k, const double* a_re, const double* a_im,
+                        const double* b_re, const double* b_im, double* c_re, double* c_im,
+                        double alpha, double beta) {
+  const double s_a = conj_a ? -1.0 : 1.0;
+  const double s_b = conj_b ? -1.0 : 1.0;
+  // Re(C) = beta*Re(C) + alpha * (A_re*B_re - (s_a*s_b)*A_im*B_im)
+  // Im(C) = beta*Im(C) + alpha * (s_b*A_re*B_im + s_a*A_im*B_re)
+  tensor::cpu_gemm(trans_a, trans_b, m, n, k, a_re, b_re, c_re, alpha, beta);
+  tensor::cpu_gemm(trans_a, trans_b, m, n, k, a_im, b_im, c_re, -alpha * s_a * s_b, 1.0);
+  tensor::cpu_gemm(trans_a, trans_b, m, n, k, a_re, b_im, c_im, alpha * s_b, beta);
+  tensor::cpu_gemm(trans_a, trans_b, m, n, k, a_im, b_re, c_im, alpha * s_a, 1.0);
+}
+
+}  // namespace
+
+bool PeriodicRsGdfKPointsExchange::build_exchange_k(
+    const std::vector<std::vector<std::complex<double>>>& densities_k,
+    std::vector<std::vector<std::complex<double>>>& k_matrices_k, std::string& error) const {
+  const std::size_t nk = kpoints.size();
+  if (densities_k.size() != nk) {
+    error = "PeriodicRsGdfKPointsExchange::build_exchange_k k-point count mismatch";
+    return false;
+  }
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (densities_k[m].size() != nbf * nbf) {
+      error = "PeriodicRsGdfKPointsExchange::build_exchange_k density size mismatch";
+      return false;
+    }
+  }
+  k_matrices_k.assign(nk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
+  if (nbf == 0u || nk == 0u) return true;
+
+  std::vector<std::vector<double>> d_re(nk, std::vector<double>(nbf * nbf, 0.0));
+  std::vector<std::vector<double>> d_im(nk, std::vector<double>(nbf * nbf, 0.0));
+  for (std::size_t n = 0; n < nk; ++n) {
+    for (std::size_t i = 0; i < nbf * nbf; ++i) {
+      d_re[n][i] = densities_k[n][i].real();
+      d_im[n][i] = densities_k[n][i].imag();
+    }
+  }
+
+  std::vector<double> t_re;
+  std::vector<double> t_im;
+  std::vector<double> k_re(nbf * nbf, 0.0);
+  std::vector<double> k_im(nbf * nbf, 0.0);
+
+  for (std::size_t m = 0; m < nk; ++m) {
+    std::fill(k_re.begin(), k_re.end(), 0.0);
+    std::fill(k_im.begin(), k_im.end(), 0.0);
+    for (std::size_t n = 0; n < nk; ++n) {
+      const std::size_t pidx = m * nk + n;
+      const std::size_t rank = q_blocks[pair_to_q[pidx]].rank;
+      if (rank == 0u) continue;
+      const double wn = kpoints[n].weight;
+      t_re.assign(nbf * rank * nbf, 0.0);
+      t_im.assign(nbf * rank * nbf, 0.0);
+      // T[(mu * rank + r), sig] = L(m,n)[(mu * rank + r), lam] * D(k_n)[lam, sig]
+      complex_gemm_split('N', 'N', false, false, nbf * rank, nbf, nbf, l_pair_re[pidx].data(),
+                         l_pair_im[pidx].data(), d_re[n].data(), d_im[n].data(), t_re.data(),
+                         t_im.data(), 1.0, 0.0);
+      // K(k_m)[mu, nu] += w_n * T[mu, (r, sig)] * L(m,n)^H[(r, sig), nu]
+      complex_gemm_split('N', 'T', false, true, nbf, nbf, rank * nbf, t_re.data(), t_im.data(),
+                         l_pair_re[pidx].data(), l_pair_im[pidx].data(), k_re.data(), k_im.data(),
+                         wn, 1.0);
+    }
+    // Enforce exact Hermiticity K(k_m) = 0.5 * (K + K^H).
+    for (std::size_t i = 0; i < nbf; ++i) {
+      k_matrices_k[m][i * nbf + i] = std::complex<double>(k_re[i * nbf + i], 0.0);
+      for (std::size_t j = 0; j < i; ++j) {
+        const double re = 0.5 * (k_re[i * nbf + j] + k_re[j * nbf + i]);
+        const double im = 0.5 * (k_im[i * nbf + j] - k_im[j * nbf + i]);
+        k_matrices_k[m][i * nbf + j] = std::complex<double>(re, im);
+        k_matrices_k[m][j * nbf + i] = std::complex<double>(re, -im);
+      }
+    }
+  }
+  return true;
+}
+
+bool build_periodic_rs_gdf_kpoints_exchange(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const std::vector<core::PeriodicKPoint>& kpoints,
+    const std::vector<std::vector<std::complex<double>>>& overlap_k,
+    const PeriodicGaussianOptions& options, PeriodicRsGdfKPointsExchange& out, std::string& error) {
+  if (kpoints.empty() || overlap_k.size() != kpoints.size()) {
+    error = "periodic k-point RS-GDF exchange requires matching k-points and overlap matrices";
+    return false;
+  }
+  std::size_t nbf = 0;
+  std::size_t naux = 0;
+  const auto orb_shells = prepare_shell_info(orbital_system, nbf);
+  const auto aux_shells = prepare_shell_info(auxiliary_system, naux);
+  if (nbf == 0u || naux == 0u) {
+    error = "periodic RS-GDF exchange requires non-empty orbital and auxiliary bases";
+    return false;
+  }
+  const std::size_t nk = kpoints.size();
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (overlap_k[m].size() != nbf * nbf) {
+      error = "periodic k-point RS-GDF exchange overlap size mismatch";
+      return false;
+    }
+  }
+  for (const auto& s : orb_shells) {
+    if (s.l > 4u) {
+      error = "periodic RS-GDF exchange currently supports orbital shells through g (l <= 4)";
+      return false;
+    }
+  }
+  for (const auto& s : aux_shells) {
+    if (s.l > 5u) {
+      error = "periodic RS-GDF exchange currently supports auxiliary shells through h (l <= 5)";
+      return false;
+    }
+  }
+
+  // Reduce each k-point coordinate into [0, 1) before forming momentum transfers
+  // q = wrap_{[-0.5, 0.5)}(k_n - k_m) so huge equivalent coordinates (e.g. 1e308)
+  // never lose precision upon subtraction.
+  const auto& recip = cell.reciprocal_lattice();
+  auto wrap_unit = [](double x) {
+    double w = x - std::floor(x);
+    if (w >= 1.0 - 1.0e-12 || w < 1.0e-12) w = 0.0;
+    return w;
+  };
+  auto wrap_mhalf_half = [](double x) {
+    double w = x - std::round(x);
+    if (std::abs(w - 0.5) <= 1.0e-11) w = -0.5;
+    if (std::abs(w) <= 1.0e-12) w = 0.0;
+    return w;
+  };
+  std::vector<std::array<double, 3>> k_unit(nk);
+  for (std::size_t m = 0; m < nk; ++m) {
+    k_unit[m] = {
+        wrap_unit(kpoints[m].fractional[0]),
+        wrap_unit(kpoints[m].fractional[1]),
+        wrap_unit(kpoints[m].fractional[2]),
+    };
+  }
+
+  out = {};
+  out.nbf = nbf;
+  out.naux = naux;
+  out.kpoints = kpoints;
+  out.pair_to_q.assign(nk * nk, 0u);
+  for (std::size_t m = 0; m < nk; ++m) {
+    for (std::size_t n = 0; n < nk; ++n) {
+      std::array<double, 3> qf{
+          wrap_mhalf_half(k_unit[n][0] - k_unit[m][0]),
+          wrap_mhalf_half(k_unit[n][1] - k_unit[m][1]),
+          wrap_mhalf_half(k_unit[n][2] - k_unit[m][2]),
+      };
+      std::size_t found = out.q_blocks.size();
+      for (std::size_t u = 0; u < out.q_blocks.size(); ++u) {
+        if (std::abs(out.q_blocks[u].q_frac[0] - qf[0]) <= 1.0e-10 &&
+            std::abs(out.q_blocks[u].q_frac[1] - qf[1]) <= 1.0e-10 &&
+            std::abs(out.q_blocks[u].q_frac[2] - qf[2]) <= 1.0e-10) {
+          found = u;
+          break;
+        }
+      }
+      if (found == out.q_blocks.size()) {
+        PeriodicRsGdfKPointsExchange::QBlock qb{};
+        qb.q_frac = qf;
+        qb.is_zero = (std::abs(qf[0]) <= 1.0e-11 && std::abs(qf[1]) <= 1.0e-11 &&
+                      std::abs(qf[2]) <= 1.0e-11);
+        for (int c = 0; c < 3; ++c) {
+          qb.q_cart[c] = qf[0] * recip[c] + qf[1] * recip[3 + c] + qf[2] * recip[6 + c];
+        }
+        out.q_blocks.push_back(std::move(qb));
+      }
+      out.pair_to_q[m * nk + n] = found;
+    }
+  }
+  const std::size_t nq = out.q_blocks.size();
+
+  // Fail closed on configured DF memory budget before allocating L(m, n) tensors.
+  const std::size_t budget = options.df_memory_budget_bytes == 0u ? (512ull * 1024ull * 1024ull)
+                                                                  : options.df_memory_budget_bytes;
+  const std::size_t nbf2 = nbf * nbf;
+  if (nbf2 > std::numeric_limits<std::size_t>::max() / naux ||
+      nk * nk > std::numeric_limits<std::size_t>::max() / (2u * nbf2 * naux * sizeof(double))) {
+    error = "periodic k-point RS-GDF exchange tensor extent overflows size_t";
+    return false;
+  }
+  const std::size_t est_bytes =
+      (2u * nk * nk * nbf2 * naux + 2u * nq * naux * naux) * sizeof(double);
+  if (est_bytes > budget) {
+    error = "periodic k-point RS-GDF exchange tensor exceeds configured memory budget";
+    return false;
+  }
+
+  const double tol = std::clamp(options.screening_tolerance, 1.0e-15, 1.0e-8);
+  const double omega = (options.df_omega_override > 0.0 && std::isfinite(options.df_omega_override))
+                           ? options.df_omega_override
+                           : select_default_df_omega(cell);
+  out.omega = omega;
+  const double vol = cell.volume();
+  const double inv_4w2 = 0.25 / (omega * omega);
+  const double bg_prefactor = -kPi / (vol * omega * omega);
+
+  double min_orb_exp = std::numeric_limits<double>::infinity();
+  unsigned max_orb_l = 0u;
+  for (const auto& s : orb_shells) {
+    min_orb_exp = std::min(min_orb_exp, s.min_exponent);
+    max_orb_l = std::max(max_orb_l, s.l);
+  }
+  double min_aux_exp = std::numeric_limits<double>::infinity();
+  unsigned max_aux_l = 0u;
+  for (const auto& s : aux_shells) {
+    min_aux_exp = std::min(min_aux_exp, s.min_exponent);
+    max_aux_l = std::max(max_aux_l, s.l);
+  }
+  const unsigned max_l_2c = 2u * max_aux_l;
+  const unsigned max_l_3c = 2u * max_orb_l + max_aux_l;
+  const double log_tol = std::max(1.0, -std::log(tol) + 2.0);
+  const double max_orb_pair_r = std::sqrt(2.0 * log_tol / std::max(min_orb_exp, 1.0e-6));
+  const auto& dnorms = cell.direct_norms();
+  const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
+
+  std::vector<std::vector<Hermite1D>> aux_hermites(aux_shells.size());
+  for (std::size_t s = 0; s < aux_shells.size(); ++s) {
+    aux_hermites[s].reserve(aux_shells[s].primitives.size());
+    for (const auto& pr : aux_shells[s].primitives) {
+      aux_hermites[s].push_back(build_single_hermite_1d(aux_shells[s].l, pr.exponent));
+    }
+  }
+
+  const double rec_cut = search_recip_ewald_cutoff(omega, vol, tol, std::max(max_l_2c, max_l_3c));
+  const double min_rho_2c = 0.5 * min_aux_exp;
+  const double eff_w_2c =
+      1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / std::max(min_rho_2c, 1.0e-6));
+  const double sr_cut_2c = search_erfc_cutoff(eff_w_2c, tol, max_l_2c);
+  std::vector<core::LatticeTranslation> trans_2c;
+  if (!collect_direct_translations(cell, sr_cut_2c, trans_2c, error)) return false;
+
+  std::vector<core::LatticeTranslation> orb_pair_trans;
+  if (!collect_direct_translations(cell, max_orb_pair_r, orb_pair_trans, error)) return false;
+  const double min_rho_3c = (2.0 * min_orb_exp * min_aux_exp) / (2.0 * min_orb_exp + min_aux_exp);
+  const double eff_w_3c =
+      1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / std::max(min_rho_3c, 1.0e-6));
+  const double sr_cut_3c = search_erfc_cutoff(eff_w_3c, tol, max_l_3c);
+  std::vector<core::LatticeTranslation> trans_3c;
+  if (!collect_direct_translations(cell, sr_cut_3c, trans_3c, error)) return false;
+
+  const unsigned hw = runtime::web_threads::max_web_threads();
+  const double eig_cut = std::max(options.df_metric_threshold, 1.0e-14);
+
+  // Precompute shifted G-vectors and aux FTs per unique q_u.
+  std::vector<std::vector<core::ReciprocalVector>> gvecs_q(nq);
+  std::vector<std::vector<double>> ft_aux_re_q(nq), ft_aux_im_q(nq);
+  std::vector<double> aux_monopoles;
+  for (std::size_t u = 0; u < nq; ++u) {
+    if (!collect_full_sphere_shifted_g_vectors(
+            cell, out.q_blocks[u].q_cart, out.q_blocks[u].is_zero, rec_cut, gvecs_q[u], error)) {
+      return false;
+    }
+    std::vector<double> monos;
+    evaluate_ft_aux_gamma(aux_shells, naux, gvecs_q[u], ft_aux_re_q[u], ft_aux_im_q[u], monos);
+    if (u == 0u) aux_monopoles = std::move(monos);
+  }
+
+  // --- 1. Build Hermitian 2-center metrics M(q_u) and V_scaled(q_u) -----------
+  struct Task2c {
+    std::size_t sp{};
+    std::size_t sq{};
+  };
+  std::vector<Task2c> aux_pairs;
+  aux_pairs.reserve(aux_shells.size() * (aux_shells.size() + 1u) / 2u);
+  for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+    for (std::size_t sq = 0; sq <= sp; ++sq) aux_pairs.push_back({sp, sq});
+  }
+
+  std::vector<std::vector<double>> m_re_q(nq, std::vector<double>(naux * naux, 0.0));
+  std::vector<std::vector<double>> m_im_q(nq, std::vector<double>(naux * naux, 0.0));
+  std::atomic<bool> failed_2c{false};
+  std::mutex err_mutex_2c;
+  const unsigned nthreads_2c =
+      static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), aux_pairs.size()));
+  detail::run_df_host_parallel_workers(nthreads_2c, [&](unsigned tid, unsigned nt) {
+    std::vector<double> r_scratch, r0;
+    std::vector<std::vector<double>> r_sum_re(nq), r_sum_im(nq);
+    std::vector<double> cos_q(nq), sin_q(nq);
+    std::vector<double> cart_re, cart_im;
+    for (std::size_t idx = tid; idx < aux_pairs.size(); idx += nt) {
+      if (failed_2c.load(std::memory_order_relaxed)) return;
+      const std::size_t sp = aux_pairs[idx].sp;
+      const std::size_t sq = aux_pairs[idx].sq;
+      const auto& shp = aux_shells[sp];
+      const auto& shq = aux_shells[sq];
+      const std::size_t np_cart = shp.cart_components.size();
+      const std::size_t nq_cart = shq.cart_components.size();
+      const unsigned lmax = shp.l + shq.l;
+      if (lmax > kMaxRangeOrder) {
+        std::lock_guard<std::mutex> lk(err_mutex_2c);
+        error = "periodic k-point RS-GDF exchange 2c angular momentum exceeds bound";
+        failed_2c.store(true, std::memory_order_relaxed);
+        return;
+      }
+      const unsigned rdim = lmax + 1u;
+      const std::size_t r_size = static_cast<std::size_t>(rdim) * rdim * rdim;
+      std::array<double, 3> shift_q0{};
+      std::array<double, 3> n_q0{};
+      min_image_shift_b0(cell, shq.center, shp.center, shift_q0, n_q0);
+      const std::array<double, 3> base_pq{
+          shp.center[0] - (shq.center[0] + shift_q0[0]),
+          shp.center[1] - (shq.center[1] + shift_q0[1]),
+          shp.center[2] - (shq.center[2] + shift_q0[2]),
+      };
+
+      cart_re.assign(nq * np_cart * nq_cart, 0.0);
+      cart_im.assign(nq * np_cart * nq_cart, 0.0);
+      for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+        const double gp = shp.primitives[ip].exponent;
+        const double cp = shp.primitives[ip].coefficient;
+        const auto& ep = aux_hermites[sp][ip];
+        for (std::size_t iq = 0; iq < shq.primitives.size(); ++iq) {
+          const double gq = shq.primitives[iq].exponent;
+          const double cq = shq.primitives[iq].coefficient;
+          const auto& eq = aux_hermites[sq][iq];
+          const double rho = (gp * gq) / (gp + gq);
+          const double eff_w = 1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / rho);
+          const double pcut = search_erfc_cutoff(eff_w, tol, lmax);
+          const double pcut_sq = pcut * pcut;
+          const double tr_break_sq = (pcut + half_diag) * (pcut + half_diag);
+          const double pre = cp * cq * (2.0 * std::pow(kPi, 2.5)) / (gp * gq * std::sqrt(gp + gq));
+
+          for (std::size_t u = 0; u < nq; ++u) {
+            r_sum_re[u].assign(r_size, 0.0);
+            r_sum_im[u].assign(r_size, 0.0);
+          }
+          bool any = false;
+          for (const auto& tr : trans_2c) {
+            if (tr.norm_squared > tr_break_sq) break;
+            const double rx = base_pq[0] - tr.vector[0];
+            const double ry = base_pq[1] - tr.vector[1];
+            const double rz = base_pq[2] - tr.vector[2];
+            if (rx * rx + ry * ry + rz * rz > pcut_sq) continue;
+            if (!build_sr_coulomb_r(lmax, rho, rx, ry, rz, omega, r_scratch, r0)) {
+              std::lock_guard<std::mutex> lk(err_mutex_2c);
+              error = "short-range 2c moment failed in k-point RS-GDF exchange";
+              failed_2c.store(true, std::memory_order_relaxed);
+              return;
+            }
+            for (std::size_t u = 0; u < nq; ++u) {
+              double c = 1.0, s = 0.0;
+              bloch_phase_from_shifts(out.q_blocks[u].q_frac, n_q0, tr.shift, c, s);
+              double* dr = r_sum_re[u].data();
+              double* di = r_sum_im[u].data();
+              for (std::size_t k = 0; k < r_size; ++k) {
+                dr[k] += c * r0[k];
+                di[k] += s * r0[k];
+              }
+            }
+            any = true;
+          }
+          if (!any) continue;
+
+          for (std::size_t u = 0; u < nq; ++u) {
+            double* cr = cart_re.data() + u * np_cart * nq_cart;
+            double* ci = cart_im.data() + u * np_cart * nq_cart;
+            for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+              const auto& lp = shp.cart_components[cp_i];
+              for (std::size_t cq_i = 0; cq_i < nq_cart; ++cq_i) {
+                const auto& lq = shq.cart_components[cq_i];
+                double vr = 0.0, vi = 0.0;
+                for (unsigned tx = 0; tx <= lp[0]; ++tx) {
+                  const double etx = ep.at(lp[0], 0, tx);
+                  if (etx == 0.0) continue;
+                  for (unsigned ty = 0; ty <= lp[1]; ++ty) {
+                    const double ety = etx * ep.at(lp[1], 0, ty);
+                    if (ety == 0.0) continue;
+                    for (unsigned tz = 0; tz <= lp[2]; ++tz) {
+                      const double etz = ety * ep.at(lp[2], 0, tz);
+                      if (etz == 0.0) continue;
+                      for (unsigned gx_t = 0; gx_t <= lq[0]; ++gx_t) {
+                        const double egx = etz * eq.at(lq[0], 0, gx_t) * ((gx_t & 1u) ? -1.0 : 1.0);
+                        if (egx == 0.0) continue;
+                        for (unsigned gy_t = 0; gy_t <= lq[1]; ++gy_t) {
+                          const double egy =
+                              egx * eq.at(lq[1], 0, gy_t) * ((gy_t & 1u) ? -1.0 : 1.0);
+                          if (egy == 0.0) continue;
+                          const std::size_t roff =
+                              (static_cast<std::size_t>(tx + gx_t) * rdim + (ty + gy_t)) * rdim;
+                          for (unsigned gz_t = 0; gz_t <= lq[2]; ++gz_t) {
+                            const double w =
+                                egy * eq.at(lq[2], 0, gz_t) * ((gz_t & 1u) ? -1.0 : 1.0);
+                            if (w == 0.0) continue;
+                            const std::size_t ridx = roff + tz + gz_t;
+                            vr += w * r_sum_re[u][ridx];
+                            vi += w * r_sum_im[u][ridx];
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                cr[cp_i * nq_cart + cq_i] += pre * vr;
+                ci[cp_i * nq_cart + cq_i] += pre * vi;
+              }
+            }
+          }
+        }
+      }
+
+      for (std::size_t u = 0; u < nq; ++u) {
+        const double* cr = cart_re.data() + u * np_cart * nq_cart;
+        const double* ci = cart_im.data() + u * np_cart * nq_cart;
+        for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+          const std::size_t p_idx = shp.ao_begin + ap;
+          for (std::size_t aq = 0; aq < shq.ao_count; ++aq) {
+            const std::size_t q_idx = shq.ao_begin + aq;
+            if (p_idx < q_idx) continue;
+            double vr = 0.0, vi = 0.0;
+            for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+              const double wp = shp.cart_to_ao[ap * np_cart + cp_i];
+              if (wp == 0.0) continue;
+              for (std::size_t cq_i = 0; cq_i < nq_cart; ++cq_i) {
+                const double w = wp * shq.cart_to_ao[aq * nq_cart + cq_i];
+                if (w == 0.0) continue;
+                vr += w * cr[cp_i * nq_cart + cq_i];
+                vi += w * ci[cp_i * nq_cart + cq_i];
+              }
+            }
+            m_re_q[u][p_idx * naux + q_idx] = vr;
+            m_im_q[u][p_idx * naux + q_idx] = vi;
+            if (p_idx != q_idx) {
+              m_re_q[u][q_idx * naux + p_idx] = vr;
+              m_im_q[u][q_idx * naux + p_idx] = -vi;
+            } else {
+              m_im_q[u][p_idx * naux + p_idx] = 0.0;
+            }
+          }
+        }
+      }
+    }
+  });
+  if (failed_2c.load(std::memory_order_relaxed)) return false;
+
+  // Add LR reciprocal 2c + (G=0 background iff q_u == 0), equilibrate, and eigendecompose M(q_u).
+  std::vector<std::vector<double>> w_aux_re_q(nq), w_aux_im_q(nq);
+  for (std::size_t u = 0; u < nq; ++u) {
+    const std::size_t ng_u = gvecs_q[u].size();
+    w_aux_re_q[u].assign(naux * ng_u, 0.0);
+    w_aux_im_q[u].assign(naux * ng_u, 0.0);
+    for (std::size_t ig = 0; ig < ng_u; ++ig) {
+      const double wg = (4.0 * kPi / vol) * std::exp(-gvecs_q[u][ig].norm_squared * inv_4w2) /
+                        gvecs_q[u][ig].norm_squared;
+      for (std::size_t p = 0; p < naux; ++p) {
+        w_aux_re_q[u][p * ng_u + ig] = wg * ft_aux_re_q[u][p * ng_u + ig];
+        w_aux_im_q[u][p * ng_u + ig] = wg * ft_aux_im_q[u][p * ng_u + ig];
+      }
+    }
+    if (ng_u > 0u) {
+      // M^LR(q_u) = chi_P(G+q) * (w_G * chi_Q(G+q))^H
+      complex_gemm_split('N', 'T', false, true, naux, naux, ng_u, ft_aux_re_q[u].data(),
+                         ft_aux_im_q[u].data(), w_aux_re_q[u].data(), w_aux_im_q[u].data(),
+                         m_re_q[u].data(), m_im_q[u].data(), 1.0, 1.0);
+    }
+    if (out.q_blocks[u].is_zero) {
+      for (std::size_t p = 0; p < naux; ++p) {
+        for (std::size_t q = 0; q < naux; ++q) {
+          m_re_q[u][p * naux + q] += bg_prefactor * aux_monopoles[p] * aux_monopoles[q];
+        }
+      }
+    }
+
+    std::vector<double> inv_sqrt_diag(naux, 0.0);
+    for (std::size_t i = 0; i < naux; ++i) {
+      const double d = m_re_q[u][i * naux + i];
+      if (!(d > 0.0) || !std::isfinite(d)) {
+        error = "periodic k-point RS-GDF exchange metric has non-positive diagonal entry";
+        return false;
+      }
+      inv_sqrt_diag[i] = 1.0 / std::sqrt(d);
+    }
+    std::vector<double> eq_re(naux * naux, 0.0), eq_im(naux * naux, 0.0);
+    for (std::size_t i = 0; i < naux; ++i) {
+      const double si = inv_sqrt_diag[i];
+      for (std::size_t j = 0; j < naux; ++j) {
+        const double s = si * inv_sqrt_diag[j];
+        eq_re[i * naux + j] = m_re_q[u][i * naux + j] * s;
+        eq_im[i * naux + j] = m_im_q[u][i * naux + j] * s;
+      }
+    }
+    std::vector<double> evals, vecs_re, vecs_im;
+    if (!hermitian_eigen_real_embed(eq_re, eq_im, naux, evals, vecs_re, vecs_im, error)) {
+      return false;
+    }
+    double max_ev = 0.0;
+    for (double ev : evals) max_ev = std::max(max_ev, ev);
+    if (!(max_ev > 0.0) || !std::isfinite(max_ev)) {
+      error = "periodic k-point RS-GDF exchange metric has no positive eigenvalues";
+      return false;
+    }
+    std::vector<std::size_t> kept;
+    kept.reserve(naux);
+    for (std::size_t k = 0; k < naux; ++k) {
+      if (evals[k] > eig_cut) kept.push_back(k);
+    }
+    const std::size_t rank = kept.size();
+    out.q_blocks[u].rank = rank;
+    out.q_blocks[u].v_scaled_re.assign(naux * rank, 0.0);
+    out.q_blocks[u].v_scaled_im.assign(naux * rank, 0.0);
+    for (std::size_t r = 0; r < rank; ++r) {
+      const std::size_t k = kept[r];
+      const double inv_sqrt_ev = 1.0 / std::sqrt(evals[k]);
+      for (std::size_t i = 0; i < naux; ++i) {
+        const double fac = inv_sqrt_diag[i] * inv_sqrt_ev;
+        out.q_blocks[u].v_scaled_re[i * rank + r] = fac * vecs_re[i * naux + k];
+        out.q_blocks[u].v_scaled_im[i * rank + r] = fac * vecs_im[i * naux + k];
+      }
+    }
+  }
+
+  // --- 2. Build 3-center B(k_m, k_n) and half-transform L(m, n) = V(q)^H B ----
+  std::vector<std::vector<double>> b_sr_re(nk * nk, std::vector<double>(naux * nbf2, 0.0));
+  std::vector<std::vector<double>> b_sr_im(nk * nk, std::vector<double>(naux * nbf2, 0.0));
+
+  struct OrbPairAll {
+    std::size_t si{};
+    std::size_t sj{};
+  };
+  std::vector<OrbPairAll> all_orb_pairs;
+  all_orb_pairs.reserve(orb_shells.size() * orb_shells.size());
+  for (std::size_t si = 0; si < orb_shells.size(); ++si) {
+    for (std::size_t sj = 0; sj < orb_shells.size(); ++sj) all_orb_pairs.push_back({si, sj});
+  }
+
+  // 2a. Short-range 3-center B^SR_{P, mu lam}(k_m, k_n) for all (m, n) pairs.
+  std::size_t total_aux_prims = 0;
+  std::vector<std::size_t> aux_prim_offsets(aux_shells.size() + 1u, 0u);
+  for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+    aux_prim_offsets[sp] = total_aux_prims;
+    total_aux_prims += aux_shells[sp].primitives.size();
+  }
+  aux_prim_offsets[aux_shells.size()] = total_aux_prims;
+
+  std::atomic<bool> failed_3c{false};
+  std::mutex err_mutex_3c;
+  const unsigned nthreads_3c =
+      static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), all_orb_pairs.size()));
+  detail::run_df_host_parallel_workers(nthreads_3c, [&](unsigned tid, unsigned nt) {
+    std::vector<double> r_scratch, r0;
+    std::vector<std::vector<double>> r_sum_re(nq), r_sum_im(nq);
+    std::vector<double> sub_cart_re, sub_cart_im, sub_ao_re, sub_ao_im;
+    std::vector<double> pcut_sq_cache(total_aux_prims);
+    std::vector<double> tr_c_break_sq_cache(total_aux_prims);
+    std::vector<double> pre_factor_cache(total_aux_prims);
+    std::vector<double> cos_kn(nk), sin_kn(nk);
+
+    for (std::size_t idx = tid; idx < all_orb_pairs.size(); idx += nt) {
+      if (failed_3c.load(std::memory_order_relaxed)) return;
+      const std::size_t si = all_orb_pairs[idx].si;
+      const std::size_t sj = all_orb_pairs[idx].sj;
+      const auto& sha = orb_shells[si];
+      const auto& shb = orb_shells[sj];
+      const std::size_t na_cart = sha.cart_components.size();
+      const std::size_t nb_cart = shb.cart_components.size();
+      const std::size_t nab_cart = na_cart * nb_cart;
+
+      std::array<double, 3> shift_b0{};
+      std::array<double, 3> n_b0{};
+      min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
+
+      for (const auto& pa : sha.primitives) {
+        for (const auto& pb : shb.primitives) {
+          const double p = pa.exponent + pb.exponent;
+          const double mu_exp = (pa.exponent * pb.exponent) / p;
+          const double cab = pa.coefficient * pb.coefficient;
+          const double prim_ab_cut_sq = (log_tol + 2.0) / std::max(mu_exp, 1.0e-12);
+          const double prim_tr_b_break_sq =
+              (std::sqrt(prim_ab_cut_sq) + half_diag) * (std::sqrt(prim_ab_cut_sq) + half_diag);
+
+          for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+            const auto& shp = aux_shells[sp];
+            const std::size_t base_off = aux_prim_offsets[sp];
+            for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+              const double gp = shp.primitives[ip].exponent;
+              const double cp = shp.primitives[ip].coefficient;
+              const double rho = (p * gp) / (p + gp);
+              const double eff_w = 1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / rho);
+              const double pcut = search_erfc_cutoff(eff_w, tol, sha.l + shb.l + shp.l);
+              pcut_sq_cache[base_off + ip] = pcut * pcut;
+              tr_c_break_sq_cache[base_off + ip] = (pcut + half_diag) * (pcut + half_diag);
+              pre_factor_cache[base_off + ip] =
+                  cab * cp * (2.0 * std::pow(kPi, 2.5)) / (p * gp * std::sqrt(p + gp));
+            }
+          }
+
+          for (const auto& tr_b : orb_pair_trans) {
+            if (tr_b.norm_squared > prim_tr_b_break_sq) break;
+            const std::array<double, 3> bpos{
+                shb.center[0] + shift_b0[0] + tr_b.vector[0],
+                shb.center[1] + shift_b0[1] + tr_b.vector[1],
+                shb.center[2] + shift_b0[2] + tr_b.vector[2],
+            };
+            const double dx = sha.center[0] - bpos[0];
+            const double dy = sha.center[1] - bpos[1];
+            const double dz = sha.center[2] - bpos[2];
+            if (dx * dx + dy * dy + dz * dz > prim_ab_cut_sq) continue;
+
+            for (std::size_t n = 0; n < nk; ++n) {
+              bloch_phase_from_shifts(kpoints[n].fractional, n_b0, tr_b.shift, cos_kn[n],
+                                      sin_kn[n]);
+            }
+
+            const std::array<double, 3> p_center{
+                (pa.exponent * sha.center[0] + pb.exponent * bpos[0]) / p,
+                (pa.exponent * sha.center[1] + pb.exponent * bpos[1]) / p,
+                (pa.exponent * sha.center[2] + pb.exponent * bpos[2]) / p,
+            };
+            const Hermite1D ex =
+                build_hermite_1d(sha.l, shb.l, pa.exponent, pb.exponent, sha.center[0], bpos[0]);
+            const Hermite1D ey =
+                build_hermite_1d(sha.l, shb.l, pa.exponent, pb.exponent, sha.center[1], bpos[1]);
+            const Hermite1D ez =
+                build_hermite_1d(sha.l, shb.l, pa.exponent, pb.exponent, sha.center[2], bpos[2]);
+
+            for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+              const auto& shp = aux_shells[sp];
+              const std::size_t np_cart = shp.cart_components.size();
+              const unsigned lmax = sha.l + shb.l + shp.l;
+              if (lmax > kMaxRangeOrder) {
+                std::lock_guard<std::mutex> lk(err_mutex_3c);
+                error = "periodic k-point RS-GDF exchange 3c angular momentum exceeds bound";
+                failed_3c.store(true, std::memory_order_relaxed);
+                return;
+              }
+              const unsigned rdim = lmax + 1u;
+              const std::size_t r_size = static_cast<std::size_t>(rdim) * rdim * rdim;
+              std::array<double, 3> shift_c0{};
+              std::array<double, 3> n_c0{};
+              min_image_shift_b0(cell, shp.center, p_center, shift_c0, n_c0);
+              const std::array<double, 3> base_pc{
+                  p_center[0] - (shp.center[0] + shift_c0[0]),
+                  p_center[1] - (shp.center[1] + shift_c0[1]),
+                  p_center[2] - (shp.center[2] + shift_c0[2]),
+              };
+              const std::size_t base_off = aux_prim_offsets[sp];
+
+              sub_cart_re.assign(nq * nab_cart * np_cart, 0.0);
+              sub_cart_im.assign(nq * nab_cart * np_cart, 0.0);
+              bool any_sp = false;
+
+              for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+                const double gp = shp.primitives[ip].exponent;
+                const double rho = (p * gp) / (p + gp);
+                const double pcut_sq = pcut_sq_cache[base_off + ip];
+                const double tr_c_break_sq = tr_c_break_sq_cache[base_off + ip];
+                const double pre = pre_factor_cache[base_off + ip];
+                const auto& ep = aux_hermites[sp][ip];
+
+                for (std::size_t u = 0; u < nq; ++u) {
+                  r_sum_re[u].assign(r_size, 0.0);
+                  r_sum_im[u].assign(r_size, 0.0);
+                }
+                bool any_ip = false;
+                for (const auto& tr_c : trans_3c) {
+                  if (tr_c.norm_squared > tr_c_break_sq) break;
+                  const double rx = base_pc[0] - tr_c.vector[0];
+                  const double ry = base_pc[1] - tr_c.vector[1];
+                  const double rz = base_pc[2] - tr_c.vector[2];
+                  if (rx * rx + ry * ry + rz * rz > pcut_sq) continue;
+                  if (!build_sr_coulomb_r(lmax, rho, rx, ry, rz, omega, r_scratch, r0)) {
+                    std::lock_guard<std::mutex> lk(err_mutex_3c);
+                    error = "short-range 3c moment failed in k-point RS-GDF exchange";
+                    failed_3c.store(true, std::memory_order_relaxed);
+                    return;
+                  }
+                  for (std::size_t u = 0; u < nq; ++u) {
+                    // Phase exp(-i q . T_c)
+                    double c = 1.0, s = 0.0;
+                    bloch_phase_from_shifts(out.q_blocks[u].q_frac, n_c0, tr_c.shift, c, s);
+                    s = -s;
+                    double* dr = r_sum_re[u].data();
+                    double* di = r_sum_im[u].data();
+                    for (std::size_t k = 0; k < r_size; ++k) {
+                      dr[k] += c * r0[k];
+                      di[k] += s * r0[k];
+                    }
+                  }
+                  any_ip = true;
+                }
+                if (!any_ip) continue;
+                any_sp = true;
+
+                // Contract Hermite factors of (sha, shb, shp) for each q_u.
+                for (std::size_t u = 0; u < nq; ++u) {
+                  double* dst_re = sub_cart_re.data() + u * nab_cart * np_cart;
+                  double* dst_im = sub_cart_im.data() + u * nab_cart * np_cart;
+                  for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                    const auto& la = sha.cart_components[ca];
+                    for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                      const auto& lb = shb.cart_components[cb];
+                      const std::size_t ab_c = ca * nb_cart + cb;
+                      for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+                        const auto& lc = shp.cart_components[cp_i];
+                        double vr = 0.0, vi = 0.0;
+                        for (unsigned tx = 0; tx <= la[0] + lb[0]; ++tx) {
+                          const double etx = ex.at(la[0], lb[0], tx);
+                          if (etx == 0.0) continue;
+                          for (unsigned ty = 0; ty <= la[1] + lb[1]; ++ty) {
+                            const double ety = etx * ey.at(la[1], lb[1], ty);
+                            if (ety == 0.0) continue;
+                            for (unsigned tz = 0; tz <= la[2] + lb[2]; ++tz) {
+                              const double etz = ety * ez.at(la[2], lb[2], tz);
+                              if (etz == 0.0) continue;
+                              for (unsigned gx_t = 0; gx_t <= lc[0]; ++gx_t) {
+                                const double egx =
+                                    etz * ep.at(lc[0], 0, gx_t) * ((gx_t & 1u) ? -1.0 : 1.0);
+                                if (egx == 0.0) continue;
+                                for (unsigned gy_t = 0; gy_t <= lc[1]; ++gy_t) {
+                                  const double egy =
+                                      egx * ep.at(lc[1], 0, gy_t) * ((gy_t & 1u) ? -1.0 : 1.0);
+                                  if (egy == 0.0) continue;
+                                  const std::size_t roff =
+                                      (static_cast<std::size_t>(tx + gx_t) * rdim + (ty + gy_t)) *
+                                      rdim;
+                                  for (unsigned gz_t = 0; gz_t <= lc[2]; ++gz_t) {
+                                    const double w =
+                                        egy * ep.at(lc[2], 0, gz_t) * ((gz_t & 1u) ? -1.0 : 1.0);
+                                    if (w == 0.0) continue;
+                                    const std::size_t ridx = roff + tz + gz_t;
+                                    vr += w * r_sum_re[u][ridx];
+                                    vi += w * r_sum_im[u][ridx];
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                        dst_re[ab_c * np_cart + cp_i] += pre * vr;
+                        dst_im[ab_c * np_cart + cp_i] += pre * vi;
+                      }
+                    }
+                  }
+                }
+              }
+              if (!any_sp) continue;
+
+              // Transform Cartesian -> AO for (sha, shb, shp) and scatter to each (m, n) pair.
+              sub_ao_re.resize(nq * sha.ao_count * shb.ao_count * shp.ao_count);
+              sub_ao_im.resize(nq * sha.ao_count * shb.ao_count * shp.ao_count);
+              const std::size_t ao_blk = sha.ao_count * shb.ao_count * shp.ao_count;
+              std::vector<double> tmp_re(nab_cart * shp.ao_count);
+              std::vector<double> tmp_im(nab_cart * shp.ao_count);
+              for (std::size_t u = 0; u < nq; ++u) {
+                const double* sr = sub_cart_re.data() + u * nab_cart * np_cart;
+                const double* si_p = sub_cart_im.data() + u * nab_cart * np_cart;
+                for (std::size_t ab_c = 0; ab_c < nab_cart; ++ab_c) {
+                  for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+                    double ar = 0.0, ai = 0.0;
+                    for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+                      const double wp = shp.cart_to_ao[ap * np_cart + cp_i];
+                      if (wp == 0.0) continue;
+                      ar += wp * sr[ab_c * np_cart + cp_i];
+                      ai += wp * si_p[ab_c * np_cart + cp_i];
+                    }
+                    tmp_re[ab_c * shp.ao_count + ap] = ar;
+                    tmp_im[ab_c * shp.ao_count + ap] = ai;
+                  }
+                }
+                double* dr = sub_ao_re.data() + u * ao_blk;
+                double* di = sub_ao_im.data() + u * ao_blk;
+                for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+                  for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+                    double* out_r = dr + (aa * shb.ao_count + ab) * shp.ao_count;
+                    double* out_i = di + (aa * shb.ao_count + ab) * shp.ao_count;
+                    std::fill(out_r, out_r + shp.ao_count, 0.0);
+                    std::fill(out_i, out_i + shp.ao_count, 0.0);
+                    for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                      const double wa = sha.cart_to_ao[aa * na_cart + ca];
+                      if (wa == 0.0) continue;
+                      for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                        const double w = wa * shb.cart_to_ao[ab * nb_cart + cb];
+                        if (w == 0.0) continue;
+                        const double* src_r = tmp_re.data() + (ca * nb_cart + cb) * shp.ao_count;
+                        const double* src_i = tmp_im.data() + (ca * nb_cart + cb) * shp.ao_count;
+                        for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+                          out_r[ap] += w * src_r[ap];
+                          out_i[ap] += w * src_i[ap];
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+
+              // Multiply by exp(+i k_n . T_b) and accumulate into b_sr[m * nk + n][P, mu * nbf +
+              // lam].
+              for (std::size_t m = 0; m < nk; ++m) {
+                for (std::size_t n = 0; n < nk; ++n) {
+                  const std::size_t pidx = m * nk + n;
+                  const std::size_t u = out.pair_to_q[pidx];
+                  const double ck = cos_kn[n];
+                  const double sk = sin_kn[n];
+                  const double* sr = sub_ao_re.data() + u * ao_blk;
+                  const double* si_p = sub_ao_im.data() + u * ao_blk;
+                  for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+                    const std::size_t mu = sha.ao_begin + aa;
+                    for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+                      const std::size_t lam = shb.ao_begin + ab;
+                      const std::size_t col = mu * nbf + lam;
+                      const double* vr = sr + (aa * shb.ao_count + ab) * shp.ao_count;
+                      const double* vi = si_p + (aa * shb.ao_count + ab) * shp.ao_count;
+                      for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+                        const std::size_t p_idx = shp.ao_begin + ap;
+                        b_sr_re[pidx][p_idx * nbf2 + col] += ck * vr[ap] - sk * vi[ap];
+                        b_sr_im[pidx][p_idx * nbf2 + col] += ck * vi[ap] + sk * vr[ap];
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+  if (failed_3c.load(std::memory_order_relaxed)) return false;
+
+  // 2b. Add LR reciprocal 3c + (G=0 background iff q == 0) and half-transform L(m, n) = V(q)^H B.
+  out.l_pair_re.resize(nk * nk);
+  out.l_pair_im.resize(nk * nk);
+  std::size_t total_l_elems = 0;
+
+  for (std::size_t u = 0; u < nq; ++u) {
+    const std::size_t ng_u = gvecs_q[u].size();
+    // Collect pairs (m, n) sharing this q_u.
+    std::vector<std::pair<std::size_t, std::size_t>> q_pairs;
+    for (std::size_t m = 0; m < nk; ++m) {
+      for (std::size_t n = 0; n < nk; ++n) {
+        if (out.pair_to_q[m * nk + n] == u) q_pairs.push_back({m, n});
+      }
+    }
+    if (q_pairs.empty()) continue;
+
+    // Evaluate rho_tilde[n_idx, (mu, lam), ig] = sum_{T_b} exp(-i k_n . T_b) I_{mu lam, T_b}(k_G)
+    // for all unique k_n appearing in q_pairs (here simply all n in q_pairs).
+    if (ng_u > 0u) {
+      std::vector<double> gx(ng_u), gy(ng_u), gz(ng_u), g2(ng_u);
+      for (std::size_t ig = 0; ig < ng_u; ++ig) {
+        gx[ig] = gvecs_q[u][ig].vector[0];
+        gy[ig] = gvecs_q[u][ig].vector[1];
+        gz[ig] = gvecs_q[u][ig].vector[2];
+        g2[ig] = gvecs_q[u][ig].norm_squared;
+      }
+
+      // Compute rho_tilde for every n in [0, nk) on this q_u grid in one shell-pair sweep!
+      std::vector<std::vector<double>> rho_re(nk, std::vector<double>(nbf2 * ng_u, 0.0));
+      std::vector<std::vector<double>> rho_im(nk, std::vector<double>(nbf2 * ng_u, 0.0));
+      detail::run_df_host_parallel_workers(nthreads_3c, [&](unsigned tid, unsigned nt) {
+        std::vector<double> cos_mkn(nk), sin_mkn(nk);
+        std::vector<double> cart_re, cart_im;
+        for (std::size_t idx = tid; idx < all_orb_pairs.size(); idx += nt) {
+          const std::size_t si = all_orb_pairs[idx].si;
+          const std::size_t sj = all_orb_pairs[idx].sj;
+          const auto& sha = orb_shells[si];
+          const auto& shb = orb_shells[sj];
+          const std::size_t na_cart = sha.cart_components.size();
+          const std::size_t nb_cart = shb.cart_components.size();
+          const std::size_t nab_cart = na_cart * nb_cart;
+
+          std::array<double, 3> shift_b0{};
+          std::array<double, 3> n_b0{};
+          min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
+          const double pair_alpha_eff =
+              (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
+          const double pair_rcut_sq = log_tol / std::max(pair_alpha_eff, 1.0e-8);
+
+          cart_re.assign(nk * nab_cart * ng_u, 0.0);
+          cart_im.assign(nk * nab_cart * ng_u, 0.0);
+
+          for (const auto& tr : orb_pair_trans) {
+            const std::array<double, 3> bpos{
+                shb.center[0] + shift_b0[0] + tr.vector[0],
+                shb.center[1] + shift_b0[1] + tr.vector[1],
+                shb.center[2] + shift_b0[2] + tr.vector[2],
+            };
+            const double dx = sha.center[0] - bpos[0];
+            const double dy = sha.center[1] - bpos[1];
+            const double dz = sha.center[2] - bpos[2];
+            const double ab2 = dx * dx + dy * dy + dz * dz;
+            if (ab2 > pair_rcut_sq) continue;
+
+            for (std::size_t n = 0; n < nk; ++n) {
+              bloch_phase_from_shifts(kpoints[n].fractional, n_b0, tr.shift, cos_mkn[n],
+                                      sin_mkn[n]);
+              sin_mkn[n] = -sin_mkn[n];
+            }
+
+            for (const auto& pa : sha.primitives) {
+              for (const auto& pb : shb.primitives) {
+                const double p = pa.exponent + pb.exponent;
+                const double mu_exp = (pa.exponent * pb.exponent) / p;
+                if (mu_exp * ab2 > log_tol + 4.0) continue;
+                const double pre = pa.coefficient * pb.coefficient * std::pow(kPi / p, 1.5);
+                const double inv_4p = 0.25 / p;
+                const double px = (pa.exponent * sha.center[0] + pb.exponent * bpos[0]) / p;
+                const double py = (pa.exponent * sha.center[1] + pb.exponent * bpos[1]) / p;
+                const double pz = (pa.exponent * sha.center[2] + pb.exponent * bpos[2]) / p;
+                const Hermite1D ex = build_hermite_1d(sha.l, shb.l, pa.exponent, pb.exponent,
+                                                      sha.center[0], bpos[0]);
+                const Hermite1D ey = build_hermite_1d(sha.l, shb.l, pa.exponent, pb.exponent,
+                                                      sha.center[1], bpos[1]);
+                const Hermite1D ez = build_hermite_1d(sha.l, shb.l, pa.exponent, pb.exponent,
+                                                      sha.center[2], bpos[2]);
+
+                for (std::size_t ig = 0; ig < ng_u; ++ig) {
+                  const double g_decay = std::exp(-g2[ig] * inv_4p);
+                  if (g_decay < 1.0e-18) continue;
+                  const double gp = gx[ig] * px + gy[ig] * py + gz[ig] * pz;
+                  const double scale = pre * g_decay;
+                  const double cgp = scale * std::cos(gp);
+                  const double sgp = scale * std::sin(gp);
+
+                  for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                    const auto& la = sha.cart_components[ca];
+                    for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                      const auto& lb = shb.cart_components[cb];
+                      double fx_r, fx_i, fy_r, fy_i, fz_r, fz_i;
+                      hermite_fourier_1d(ex, la[0], lb[0], gx[ig], fx_r, fx_i);
+                      hermite_fourier_1d(ey, la[1], lb[1], gy[ig], fy_r, fy_i);
+                      hermite_fourier_1d(ez, la[2], lb[2], gz[ig], fz_r, fz_i);
+                      const double fxy_r = fx_r * fy_r - fx_i * fy_i;
+                      const double fxy_i = fx_r * fy_i + fx_i * fy_r;
+                      const double fxyz_r = fxy_r * fz_r - fxy_i * fz_i;
+                      const double fxyz_i = fxy_r * fz_i + fxy_i * fz_r;
+                      const double ir = fxyz_r * cgp - fxyz_i * sgp;
+                      const double ii = fxyz_r * sgp + fxyz_i * cgp;
+                      const std::size_t cidx = ca * nb_cart + cb;
+                      for (std::size_t n = 0; n < nk; ++n) {
+                        const std::size_t off = (n * nab_cart + cidx) * ng_u + ig;
+                        cart_re[off] += cos_mkn[n] * ir - sin_mkn[n] * ii;
+                        cart_im[off] += cos_mkn[n] * ii + sin_mkn[n] * ir;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          for (std::size_t n = 0; n < nk; ++n) {
+            const double* cr = cart_re.data() + n * nab_cart * ng_u;
+            const double* ci = cart_im.data() + n * nab_cart * ng_u;
+            for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+              const std::size_t mu = sha.ao_begin + aa;
+              for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+                const std::size_t lam = shb.ao_begin + ab;
+                const std::size_t col = mu * nbf + lam;
+                double* dr = rho_re[n].data() + col * ng_u;
+                double* di = rho_im[n].data() + col * ng_u;
+                for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                  const double wa = sha.cart_to_ao[aa * na_cart + ca];
+                  if (wa == 0.0) continue;
+                  for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                    const double w = wa * shb.cart_to_ao[ab * nb_cart + cb];
+                    if (w == 0.0) continue;
+                    const double* sr = cr + (ca * nb_cart + cb) * ng_u;
+                    const double* si_p = ci + (ca * nb_cart + cb) * ng_u;
+                    for (std::size_t ig = 0; ig < ng_u; ++ig) {
+                      dr[ig] += w * sr[ig];
+                      di[ig] += w * si_p[ig];
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      });
+
+      // Add B^LR(m, n) = w_aux(q_u) * rho_tilde(n)^H  [naux x nbf2]
+      for (const auto& [m, n] : q_pairs) {
+        const std::size_t pidx = m * nk + n;
+        complex_gemm_split('N', 'T', false, true, naux, nbf2, ng_u, w_aux_re_q[u].data(),
+                           w_aux_im_q[u].data(), rho_re[n].data(), rho_im[n].data(),
+                           b_sr_re[pidx].data(), b_sr_im[pidx].data(), 1.0, 1.0);
+      }
+    }
+
+    // Add G = 0 background for q_u == 0 (i.e. m == n) and half-transform L(m, n) = V(q_u)^H * B.
+    const std::size_t rank = out.q_blocks[u].rank;
+    std::vector<double> l_tmp_re(rank * nbf2, 0.0);
+    std::vector<double> l_tmp_im(rank * nbf2, 0.0);
+    for (const auto& [m, n] : q_pairs) {
+      const std::size_t pidx = m * nk + n;
+      if (out.q_blocks[u].is_zero) {
+        for (std::size_t p = 0; p < naux; ++p) {
+          const double pref = bg_prefactor * aux_monopoles[p];
+          if (pref == 0.0) continue;
+          double* dr = b_sr_re[pidx].data() + p * nbf2;
+          double* di = b_sr_im[pidx].data() + p * nbf2;
+          for (std::size_t col = 0; col < nbf2; ++col) {
+            dr[col] += pref * overlap_k[m][col].real();
+            di[col] += pref * overlap_k[m][col].imag();
+          }
+        }
+      }
+      out.l_pair_re[pidx].assign(nbf * rank * nbf, 0.0);
+      out.l_pair_im[pidx].assign(nbf * rank * nbf, 0.0);
+      if (rank > 0u) {
+        std::fill(l_tmp_re.begin(), l_tmp_re.end(), 0.0);
+        std::fill(l_tmp_im.begin(), l_tmp_im.end(), 0.0);
+        complex_gemm_split('T', 'N', true, false, rank, nbf2, naux,
+                           out.q_blocks[u].v_scaled_re.data(), out.q_blocks[u].v_scaled_im.data(),
+                           b_sr_re[pidx].data(), b_sr_im[pidx].data(), l_tmp_re.data(),
+                           l_tmp_im.data(), 1.0, 0.0);
+        // Reorder [rank, mu, lam] -> [(mu * rank + r), lam] for fast 2-GEMM K build.
+        for (std::size_t r = 0; r < rank; ++r) {
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            const double* sr = l_tmp_re.data() + r * nbf2 + mu * nbf;
+            const double* si_p = l_tmp_im.data() + r * nbf2 + mu * nbf;
+            double* dr = out.l_pair_re[pidx].data() + (mu * rank + r) * nbf;
+            double* di = out.l_pair_im[pidx].data() + (mu * rank + r) * nbf;
+            for (std::size_t lam = 0; lam < nbf; ++lam) {
+              dr[lam] = sr[lam];
+              di[lam] = si_p[lam];
+            }
+          }
+        }
+      }
+      total_l_elems += out.l_pair_re[pidx].size() + out.l_pair_im[pidx].size();
+      // Release B(m, n) immediately to keep peak memory bounded.
+      std::vector<double>().swap(b_sr_re[pidx]);
+      std::vector<double>().swap(b_sr_im[pidx]);
+    }
+  }
+
+  std::size_t v_elems = 0;
+  for (const auto& qb : out.q_blocks) {
+    v_elems += qb.v_scaled_re.size() + qb.v_scaled_im.size();
+  }
+  out.retained_bytes = (total_l_elems + v_elems) * sizeof(double);
+  return true;
+}
+
+bool evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const PeriodicRsGdfKPointsExchange& exx_df,
+    const std::vector<std::vector<std::complex<double>>>& densities_k,
+    double exact_exchange_fraction, const PeriodicGaussianOptions& options,
+    std::vector<double>* grad_out, std::array<double, 9>* strain_grad_out, std::string& error) {
+  std::size_t nbf = 0;
+  std::size_t naux = 0;
+  const auto orb_shells = prepare_shell_info(orbital_system, nbf);
+  const auto aux_shells = prepare_shell_info(auxiliary_system, naux);
+  const std::size_t nat = orbital_system.atoms.size();
+  const std::size_t nk = exx_df.kpoints.size();
+  const std::size_t nq = exx_df.q_blocks.size();
+  if (nbf != exx_df.nbf || naux != exx_df.naux || nat == 0u || densities_k.size() != nk) {
+    error = "periodic k-point RS-GDF exchange derivatives basis/density mismatch";
+    return false;
+  }
+  if (grad_out != nullptr) grad_out->assign(3u * nat, 0.0);
+  if (strain_grad_out != nullptr) strain_grad_out->fill(0.0);
+  if ((grad_out == nullptr && strain_grad_out == nullptr) || exact_exchange_fraction == 0.0 ||
+      nk == 0u || nq == 0u) {
+    return true;
+  }
+
+  const bool need_grad = (grad_out != nullptr);
+  const bool need_strain = (strain_grad_out != nullptr);
+  const double ax = exact_exchange_fraction;
+  const double tol = std::clamp(options.screening_tolerance, 1.0e-15, 1.0e-8);
+  const double omega = exx_df.omega;
+  const double vol = cell.volume();
+  const double inv_4w2 = 0.25 / (omega * omega);
+  const double bg_prefactor = -kPi / (vol * omega * omega);
+  const std::size_t nbf2 = nbf * nbf;
+
+  std::vector<std::vector<double>> d_re(nk, std::vector<double>(nbf2, 0.0));
+  std::vector<std::vector<double>> d_im(nk, std::vector<double>(nbf2, 0.0));
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (densities_k[m].size() != nbf2) {
+      error = "periodic k-point RS-GDF exchange derivatives density size mismatch";
+      return false;
+    }
+    for (std::size_t i = 0; i < nbf2; ++i) {
+      d_re[m][i] = densities_k[m][i].real();
+      d_im[m][i] = densities_k[m][i].imag();
+    }
+  }
+
+  // Step 0: Build response tensors per (m, n) pair and per unique q_u:
+  //   M_r(m, n) = D(k_m) * L^r(m, n) * D(k_n)  [nbf x nbf],
+  //   G_tilde(m, n)[P, mu, lam] = sum_r V(q_u)[P, r] * M_r(m, n)[mu, lam]  [naux x nbf2],
+  //   X(q_u)[r, r'] = sum_{(m,n)->q_u} w_m w_n sum_{mu,lam} M_r[mu,lam] * conj(L^{r'}[mu,lam]),
+  //   Lambda(q_u)[R, S] = (V(q_u) * X(q_u) * V(q_u)^H)[R, S]  [naux x naux].
+  std::vector<std::vector<double>> g_tilde_re(nk * nk);
+  std::vector<std::vector<double>> g_tilde_im(nk * nk);
+  std::vector<std::vector<double>> x_re_q(nq), x_im_q(nq);
+  std::vector<std::vector<double>> lam_re_q(nq), lam_im_q(nq);
+  for (std::size_t u = 0; u < nq; ++u) {
+    const std::size_t rank = exx_df.q_blocks[u].rank;
+    x_re_q[u].assign(rank * rank, 0.0);
+    x_im_q[u].assign(rank * rank, 0.0);
+    lam_re_q[u].assign(naux * naux, 0.0);
+    lam_im_q[u].assign(naux * naux, 0.0);
+  }
+
+  std::vector<double> l_mat_re(nbf2), l_mat_im(nbf2);
+  std::vector<double> ld_re(nbf2), ld_im(nbf2);
+  for (std::size_t m = 0; m < nk; ++m) {
+    for (std::size_t n = 0; n < nk; ++n) {
+      const std::size_t pidx = m * nk + n;
+      const std::size_t u = exx_df.pair_to_q[pidx];
+      const std::size_t rank = exx_df.q_blocks[u].rank;
+      g_tilde_re[pidx].assign(naux * nbf2, 0.0);
+      g_tilde_im[pidx].assign(naux * nbf2, 0.0);
+      if (rank == 0u) continue;
+
+      const double wmn = exx_df.kpoints[m].weight * exx_df.kpoints[n].weight;
+      std::vector<double> m_flat_re(rank * nbf2, 0.0);
+      std::vector<double> m_flat_im(rank * nbf2, 0.0);
+      std::vector<double> l_flat_re(rank * nbf2, 0.0);
+      std::vector<double> l_flat_im(rank * nbf2, 0.0);
+
+      for (std::size_t r = 0; r < rank; ++r) {
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const double* sr = exx_df.l_pair_re[pidx].data() + (mu * rank + r) * nbf;
+          const double* si_p = exx_df.l_pair_im[pidx].data() + (mu * rank + r) * nbf;
+          for (std::size_t lam = 0; lam < nbf; ++lam) {
+            l_mat_re[mu * nbf + lam] = sr[lam];
+            l_mat_im[mu * nbf + lam] = si_p[lam];
+            l_flat_re[r * nbf2 + mu * nbf + lam] = sr[lam];
+            l_flat_im[r * nbf2 + mu * nbf + lam] = si_p[lam];
+          }
+        }
+        complex_gemm_split('N', 'N', false, false, nbf, nbf, nbf, l_mat_re.data(), l_mat_im.data(),
+                           d_re[n].data(), d_im[n].data(), ld_re.data(), ld_im.data(), 1.0, 0.0);
+        complex_gemm_split('N', 'N', false, false, nbf, nbf, nbf, d_re[m].data(), d_im[m].data(),
+                           ld_re.data(), ld_im.data(), m_flat_re.data() + r * nbf2,
+                           m_flat_im.data() + r * nbf2, 1.0, 0.0);
+      }
+
+      // X(q_u) += w_m * w_n * M_flat * L_flat^H  [rank x rank].
+      complex_gemm_split('N', 'T', false, true, rank, rank, nbf2, m_flat_re.data(),
+                         m_flat_im.data(), l_flat_re.data(), l_flat_im.data(), x_re_q[u].data(),
+                         x_im_q[u].data(), wmn, 1.0);
+
+      // G_tilde(m, n) = V(q_u) * M_flat  [naux x nbf2].
+      complex_gemm_split('N', 'N', false, false, naux, nbf2, rank,
+                         exx_df.q_blocks[u].v_scaled_re.data(),
+                         exx_df.q_blocks[u].v_scaled_im.data(), m_flat_re.data(), m_flat_im.data(),
+                         g_tilde_re[pidx].data(), g_tilde_im[pidx].data(), 1.0, 0.0);
+    }
+  }
+
+  for (std::size_t u = 0; u < nq; ++u) {
+    const std::size_t rank = exx_df.q_blocks[u].rank;
+    if (rank == 0u) continue;
+    std::vector<double> vx_re(naux * rank, 0.0), vx_im(naux * rank, 0.0);
+    complex_gemm_split('N', 'N', false, false, naux, rank, rank,
+                       exx_df.q_blocks[u].v_scaled_re.data(), exx_df.q_blocks[u].v_scaled_im.data(),
+                       x_re_q[u].data(), x_im_q[u].data(), vx_re.data(), vx_im.data(), 1.0, 0.0);
+    complex_gemm_split('N', 'T', false, true, naux, naux, rank, vx_re.data(), vx_im.data(),
+                       exx_df.q_blocks[u].v_scaled_re.data(), exx_df.q_blocks[u].v_scaled_im.data(),
+                       lam_re_q[u].data(), lam_im_q[u].data(), 1.0, 0.0);
+  }
+
+  double min_orb_exp = std::numeric_limits<double>::infinity();
+  unsigned max_orb_l = 0u;
+  for (const auto& s : orb_shells) {
+    min_orb_exp = std::min(min_orb_exp, s.min_exponent);
+    max_orb_l = std::max(max_orb_l, s.l);
+  }
+  double min_aux_exp = std::numeric_limits<double>::infinity();
+  unsigned max_aux_l = 0u;
+  for (const auto& s : aux_shells) {
+    min_aux_exp = std::min(min_aux_exp, s.min_exponent);
+    max_aux_l = std::max(max_aux_l, s.l);
+  }
+  const unsigned max_l_2c = 2u * max_aux_l + 1u;
+  const unsigned max_l_3c = 2u * max_orb_l + max_aux_l + 1u;
+  const double log_tol = std::max(1.0, -std::log(tol) + 2.0);
+  const double max_orb_pair_r = std::sqrt(2.0 * log_tol / std::max(min_orb_exp, 1.0e-6));
+  const auto& dnorms = cell.direct_norms();
+  const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
+  const unsigned hw = runtime::web_threads::max_web_threads();
+
+  std::vector<std::vector<Hermite1D>> aux_hermites(aux_shells.size());
+  for (std::size_t s = 0; s < aux_shells.size(); ++s) {
+    aux_hermites[s].reserve(aux_shells[s].primitives.size());
+    for (const auto& pr : aux_shells[s].primitives) {
+      aux_hermites[s].push_back(build_single_hermite_1d(aux_shells[s].l, pr.exponent));
+    }
+  }
+
+  std::vector<core::LatticeTranslation> orb_pair_trans;
+  if (!collect_direct_translations(cell, max_orb_pair_r, orb_pair_trans, error)) return false;
+
+  struct OrbPairAll {
+    std::size_t si{};
+    std::size_t sj{};
+  };
+  std::vector<OrbPairAll> all_orb_pairs;
+  all_orb_pairs.reserve(orb_shells.size() * orb_shells.size());
+  for (std::size_t si = 0; si < orb_shells.size(); ++si) {
+    for (std::size_t sj = 0; sj < orb_shells.size(); ++sj) all_orb_pairs.push_back({si, sj});
+  }
+
+  const double rec_cut = search_recip_ewald_cutoff(omega, vol, tol, std::max(max_l_2c, max_l_3c));
+  std::vector<double> aux_monopoles;
+
+  // --- 1. Reciprocal-space LR 3c + LR 2c exchange derivatives per unique q_u ---
+  for (std::size_t u = 0; u < nq; ++u) {
+    if (exx_df.q_blocks[u].rank == 0u) continue;
+    std::vector<core::ReciprocalVector> gvecs;
+    if (!collect_full_sphere_shifted_g_vectors(cell, exx_df.q_blocks[u].q_cart,
+                                               exx_df.q_blocks[u].is_zero, rec_cut, gvecs, error)) {
+      return false;
+    }
+    const std::size_t ng = gvecs.size();
+    std::vector<double> ft_aux_re, ft_aux_im, monos;
+    evaluate_ft_aux_gamma(aux_shells, naux, gvecs, ft_aux_re, ft_aux_im, monos);
+    if (exx_df.q_blocks[u].is_zero) aux_monopoles = std::move(monos);
+    if (ng == 0u) continue;
+
+    std::vector<double> gx(ng), gy(ng), gz(ng), g2(ng), g_weights(ng);
+    for (std::size_t ig = 0; ig < ng; ++ig) {
+      gx[ig] = gvecs[ig].vector[0];
+      gy[ig] = gvecs[ig].vector[1];
+      gz[ig] = gvecs[ig].vector[2];
+      g2[ig] = gvecs[ig].norm_squared;
+      g_weights[ig] = (4.0 * kPi / vol) * std::exp(-g2[ig] * inv_4w2) / g2[ig];
+    }
+
+    // Build summed pair weights per ket k_n:
+    //   G_sum(n)[P, col] = sum_{m: (m,n)->q_u} w_m w_n G_tilde(m, n)[P, col].
+    // Note: each (m, n) with k_n - k_m = q_u has unique m for a given n!
+    std::vector<std::vector<double>> g_sum_re(nk, std::vector<double>(naux * nbf2, 0.0));
+    std::vector<std::vector<double>> g_sum_im(nk, std::vector<double>(naux * nbf2, 0.0));
+    std::vector<bool> n_active(nk, false);
+    for (std::size_t m = 0; m < nk; ++m) {
+      for (std::size_t n = 0; n < nk; ++n) {
+        if (exx_df.pair_to_q[m * nk + n] != u) continue;
+        n_active[n] = true;
+        const std::size_t pidx = m * nk + n;
+        const double wmn = exx_df.kpoints[m].weight * exx_df.kpoints[n].weight;
+        for (std::size_t i = 0; i < naux * nbf2; ++i) {
+          g_sum_re[n][i] += wmn * g_tilde_re[pidx][i];
+          g_sum_im[n][i] += wmn * g_tilde_im[pidx][i];
+        }
+      }
+    }
+
+    // Weighted auxiliary FT: wc_aux[P, ig] = (-ax/2) * g_weights[ig] * conj(chi_P(k_G)).
+    std::vector<double> wc_aux_re(naux * ng, 0.0), wc_aux_im(naux * ng, 0.0);
+    for (std::size_t p = 0; p < naux; ++p) {
+      for (std::size_t ig = 0; ig < ng; ++ig) {
+        const double fac = -0.5 * ax * g_weights[ig];
+        wc_aux_re[p * ng + ig] = fac * ft_aux_re[p * ng + ig];
+        wc_aux_im[p * ng + ig] = -fac * ft_aux_im[p * ng + ig];
+      }
+    }
+
+    // U(n)[col, ig] = G_sum(n)^T * wc_aux  [nbf2 x ng] so Re[U(n) * exp(-i k_n . T_b) dI] = dE_LR.
+    std::vector<std::vector<double>> u_orb_re(nk), u_orb_im(nk);
+    for (std::size_t n = 0; n < nk; ++n) {
+      if (!n_active[n]) continue;
+      u_orb_re[n].assign(nbf2 * ng, 0.0);
+      u_orb_im[n].assign(nbf2 * ng, 0.0);
+      complex_gemm_split('T', 'N', false, false, nbf2, ng, naux, g_sum_re[n].data(),
+                         g_sum_im[n].data(), wc_aux_re.data(), wc_aux_im.data(), u_orb_re[n].data(),
+                         u_orb_im[n].data(), 1.0, 0.0);
+    }
+
+    // 1a. Orbital-center LR derivatives + accumulate rho_tilde(n)[col, ig].
+    std::vector<std::vector<double>> rho_re(nk), rho_im(nk);
+    for (std::size_t n = 0; n < nk; ++n) {
+      if (n_active[n]) {
+        rho_re[n].assign(nbf2 * ng, 0.0);
+        rho_im[n].assign(nbf2 * ng, 0.0);
+      }
+    }
+
+    const unsigned nthreads_lr =
+        static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), all_orb_pairs.size()));
+    std::vector<std::vector<double>> tls_g;
+    if (need_grad) tls_g.assign(nthreads_lr, std::vector<double>(3u * nat, 0.0));
+    std::vector<std::array<double, 9>> tls_s(nthreads_lr, std::array<double, 9>{});
+
+    detail::run_df_host_parallel_workers(nthreads_lr, [&](unsigned tid, unsigned nt) {
+      double* lg = need_grad ? tls_g[tid].data() : nullptr;
+      auto& ls = tls_s[tid];
+      std::vector<double> cos_mkn(nk), sin_mkn(nk);
+      std::vector<double> u_cart_re, u_cart_im, pair_ft_re, pair_ft_im;
+      auto mul3 = [](double xr, double xi, double yr, double yi, double zr, double zi,
+                     double& out_r, double& out_i) {
+        const double xyr = xr * yr - xi * yi;
+        const double xyi = xr * yi + xi * yr;
+        out_r = xyr * zr - xyi * zi;
+        out_i = xyr * zi + xyi * zr;
+      };
+
+      for (std::size_t idx = tid; idx < all_orb_pairs.size(); idx += nt) {
+        const std::size_t si = all_orb_pairs[idx].si;
+        const std::size_t sj = all_orb_pairs[idx].sj;
+        const auto& sha = orb_shells[si];
+        const auto& shb = orb_shells[sj];
+        const std::size_t na_cart = sha.cart_components.size();
+        const std::size_t nb_cart = shb.cart_components.size();
+        const std::size_t nab_cart = na_cart * nb_cart;
+
+        u_cart_re.assign(nk * nab_cart * ng, 0.0);
+        u_cart_im.assign(nk * nab_cart * ng, 0.0);
+        for (std::size_t n = 0; n < nk; ++n) {
+          if (!n_active[n]) continue;
+          for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+            const std::size_t mu = sha.ao_begin + aa;
+            for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+              const std::size_t lam = shb.ao_begin + ab;
+              const std::size_t col = mu * nbf + lam;
+              const double* ur = u_orb_re[n].data() + col * ng;
+              const double* ui = u_orb_im[n].data() + col * ng;
+              for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                const double wa = sha.cart_to_ao[aa * na_cart + ca];
+                if (wa == 0.0) continue;
+                for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                  const double w = wa * shb.cart_to_ao[ab * nb_cart + cb];
+                  if (w == 0.0) continue;
+                  double* dr = u_cart_re.data() + (n * nab_cart + ca * nb_cart + cb) * ng;
+                  double* di = u_cart_im.data() + (n * nab_cart + ca * nb_cart + cb) * ng;
+                  for (std::size_t ig = 0; ig < ng; ++ig) {
+                    dr[ig] += w * ur[ig];
+                    di[ig] += w * ui[ig];
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        pair_ft_re.assign(nk * nab_cart * ng, 0.0);
+        pair_ft_im.assign(nk * nab_cart * ng, 0.0);
+
+        std::array<double, 3> shift_b0{};
+        std::array<double, 3> n_b0{};
+        min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
+        const double pair_alpha_eff =
+            (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
+        const double pair_rcut_sq = log_tol / std::max(pair_alpha_eff, 1.0e-8);
+
+        double ga[3]{0.0, 0.0, 0.0};
+        double gb[3]{0.0, 0.0, 0.0};
+
+        for (const auto& tr : orb_pair_trans) {
+          const std::array<double, 3> bpos{
+              shb.center[0] + shift_b0[0] + tr.vector[0],
+              shb.center[1] + shift_b0[1] + tr.vector[1],
+              shb.center[2] + shift_b0[2] + tr.vector[2],
+          };
+          const double dx = sha.center[0] - bpos[0];
+          const double dy = sha.center[1] - bpos[1];
+          const double dz = sha.center[2] - bpos[2];
+          const double ab2 = dx * dx + dy * dy + dz * dz;
+          if (ab2 > pair_rcut_sq) continue;
+          const double d_vec[3]{dx, dy, dz};
+
+          for (std::size_t n = 0; n < nk; ++n) {
+            if (!n_active[n]) continue;
+            bloch_phase_from_shifts(exx_df.kpoints[n].fractional, n_b0, tr.shift, cos_mkn[n],
+                                    sin_mkn[n]);
+            sin_mkn[n] = -sin_mkn[n];
+          }
+
+          for (const auto& pa : sha.primitives) {
+            for (const auto& pb : shb.primitives) {
+              const double p = pa.exponent + pb.exponent;
+              const double mu_exp = (pa.exponent * pb.exponent) / p;
+              if (mu_exp * ab2 > log_tol + 4.0) continue;
+              const double pre = pa.coefficient * pb.coefficient * std::pow(kPi / p, 1.5);
+              const double inv_4p = 0.25 / p;
+              const double inv_2p = 0.5 / p;
+              const double alpha_over_p = pa.exponent / p;
+              const double px = (pa.exponent * sha.center[0] + pb.exponent * bpos[0]) / p;
+              const double py = (pa.exponent * sha.center[1] + pb.exponent * bpos[1]) / p;
+              const double pz = (pa.exponent * sha.center[2] + pb.exponent * bpos[2]) / p;
+
+              const Hermite1D ex = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                    sha.center[0], bpos[0]);
+              const Hermite1D ey = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                    sha.center[1], bpos[1]);
+              const Hermite1D ez = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                    sha.center[2], bpos[2]);
+
+              for (std::size_t ig = 0; ig < ng; ++ig) {
+                const double g_decay = std::exp(-g2[ig] * inv_4p);
+                if (g_decay < 1.0e-18) continue;
+                const double gp = gx[ig] * px + gy[ig] * py + gz[ig] * pz;
+                const double scale = pre * g_decay;
+                const double cgp = scale * std::cos(gp);
+                const double sgp = scale * std::sin(gp);
+                const double g_vec[3]{gx[ig], gy[ig], gz[ig]};
+
+                for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                  const auto& la = sha.cart_components[ca];
+                  for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                    const std::size_t cidx = ca * nb_cart + cb;
+                    const auto& lb = shb.cart_components[cb];
+
+                    double fx_r, fx_i, fy_r, fy_i, fz_r, fz_i;
+                    hermite_fourier_1d(ex, la[0], lb[0], gx[ig], fx_r, fx_i);
+                    hermite_fourier_1d(ey, la[1], lb[1], gy[ig], fy_r, fy_i);
+                    hermite_fourier_1d(ez, la[2], lb[2], gz[ig], fz_r, fz_i);
+                    double tr_r, tr_i;
+                    mul3(fx_r, fx_i, fy_r, fy_i, fz_r, fz_i, tr_r, tr_i);
+                    const double rho_r = tr_r * cgp - tr_i * sgp;
+                    const double rho_i = tr_r * sgp + tr_i * cgp;
+
+                    // Sum effective weight across active k_n: w_eff = sum_n U_cart(n) * exp(-i k_n
+                    // . T_b).
+                    double wr = 0.0, wi = 0.0;
+                    for (std::size_t n = 0; n < nk; ++n) {
+                      if (!n_active[n]) continue;
+                      const std::size_t off = (n * nab_cart + cidx) * ng + ig;
+                      const double ck = cos_mkn[n];
+                      const double sk = sin_mkn[n];
+                      pair_ft_re[off] += ck * rho_r - sk * rho_i;
+                      pair_ft_im[off] += ck * rho_i + sk * rho_r;
+                      const double ur = u_cart_re[off];
+                      const double ui = u_cart_im[off];
+                      wr += ur * ck - ui * sk;
+                      wi += ur * sk + ui * ck;
+                    }
+                    if (wr == 0.0 && wi == 0.0) continue;
+
+                    double dfx_r, dfx_i, dfy_r, dfy_i, dfz_r, dfz_i;
+                    hermite_fourier_1d_deriv_a(ex, la[0], lb[0], pa.exponent, gx[ig], dfx_r, dfx_i);
+                    hermite_fourier_1d_deriv_a(ey, la[1], lb[1], pa.exponent, gy[ig], dfy_r, dfy_i);
+                    hermite_fourier_1d_deriv_a(ez, la[2], lb[2], pa.exponent, gz[ig], dfz_r, dfz_i);
+                    double dax_r, dax_i, day_r, day_i, daz_r, daz_i;
+                    mul3(dfx_r, dfx_i, fy_r, fy_i, fz_r, fz_i, dax_r, dax_i);
+                    mul3(fx_r, fx_i, dfy_r, dfy_i, fz_r, fz_i, day_r, day_i);
+                    mul3(fx_r, fx_i, fy_r, fy_i, dfz_r, dfz_i, daz_r, daz_i);
+
+                    const double gx_a_r = dax_r * cgp - dax_i * sgp;
+                    const double gx_a_i = dax_r * sgp + dax_i * cgp;
+                    const double gy_a_r = day_r * cgp - day_i * sgp;
+                    const double gy_a_i = day_r * sgp + day_i * cgp;
+                    const double gz_a_r = daz_r * cgp - daz_i * sgp;
+                    const double gz_a_i = daz_r * sgp + daz_i * cgp;
+
+                    const double da_val[3]{wr * gx_a_r - wi * gx_a_i, wr * gy_a_r - wi * gy_a_i,
+                                           wr * gz_a_r - wi * gz_a_i};
+                    const double sum_val_fac = wr * (-rho_i) - wi * rho_r;
+
+                    if (need_grad) {
+                      ga[0] += da_val[0];
+                      ga[1] += da_val[1];
+                      ga[2] += da_val[2];
+                      gb[0] += gx[ig] * sum_val_fac - da_val[0];
+                      gb[1] += gy[ig] * sum_val_fac - da_val[1];
+                      gb[2] += gz[ig] * sum_val_fac - da_val[2];
+                    }
+                    if (need_strain) {
+                      const double w_rho = wr * rho_r - wi * rho_i;
+                      double w_dg[3]{0.0, 0.0, 0.0};
+                      if (la[0] + lb[0] + la[1] + lb[1] + la[2] + lb[2] > 0u) {
+                        double dgx1_r, dgx1_i, dgy1_r, dgy1_i, dgz1_r, dgz1_i;
+                        hermite_fourier_1d_deriv_g(ex, la[0], lb[0], gx[ig], dgx1_r, dgx1_i);
+                        hermite_fourier_1d_deriv_g(ey, la[1], lb[1], gy[ig], dgy1_r, dgy1_i);
+                        hermite_fourier_1d_deriv_g(ez, la[2], lb[2], gz[ig], dgz1_r, dgz1_i);
+                        double dg_c_r[3], dg_c_i[3];
+                        mul3(dgx1_r, dgx1_i, fy_r, fy_i, fz_r, fz_i, dg_c_r[0], dg_c_i[0]);
+                        mul3(fx_r, fx_i, dgy1_r, dgy1_i, fz_r, fz_i, dg_c_r[1], dg_c_i[1]);
+                        mul3(fx_r, fx_i, fy_r, fy_i, dgz1_r, dgz1_i, dg_c_r[2], dg_c_i[2]);
+                        for (int b = 0; b < 3; ++b) {
+                          const double dgr = dg_c_r[b] * cgp - dg_c_i[b] * sgp;
+                          const double dgi = dg_c_r[b] * sgp + dg_c_i[b] * cgp;
+                          w_dg[b] = wr * dgr - wi * dgi;
+                        }
+                      }
+                      for (int a = 0; a < 3; ++a) {
+                        const double d_tilde_d_a =
+                            da_val[a] - alpha_over_p * g_vec[a] * sum_val_fac;
+                        for (int b = 0; b < 3; ++b) {
+                          ls[static_cast<std::size_t>(3 * a + b)] +=
+                              d_tilde_d_a * d_vec[b] +
+                              g_vec[a] * (inv_2p * g_vec[b] * w_rho - w_dg[b]);
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        for (std::size_t n = 0; n < nk; ++n) {
+          if (!n_active[n]) continue;
+          const double* cr = pair_ft_re.data() + n * nab_cart * ng;
+          const double* ci = pair_ft_im.data() + n * nab_cart * ng;
+          for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+            const std::size_t mu = sha.ao_begin + aa;
+            for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+              const std::size_t lam = shb.ao_begin + ab;
+              const std::size_t col = mu * nbf + lam;
+              double* dr = rho_re[n].data() + col * ng;
+              double* di = rho_im[n].data() + col * ng;
+              for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                const double wa = sha.cart_to_ao[aa * na_cart + ca];
+                if (wa == 0.0) continue;
+                for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                  const double w = wa * shb.cart_to_ao[ab * nb_cart + cb];
+                  if (w == 0.0) continue;
+                  const double* sr = cr + (ca * nb_cart + cb) * ng;
+                  const double* si_p = ci + (ca * nb_cart + cb) * ng;
+                  for (std::size_t ig = 0; ig < ng; ++ig) {
+                    dr[ig] += w * sr[ig];
+                    di[ig] += w * si_p[ig];
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if (need_grad) {
+          lg[3u * sha.atom_index] += ga[0];
+          lg[3u * sha.atom_index + 1u] += ga[1];
+          lg[3u * sha.atom_index + 2u] += ga[2];
+          lg[3u * shb.atom_index] += gb[0];
+          lg[3u * shb.atom_index + 1u] += gb[1];
+          lg[3u * shb.atom_index + 2u] += gb[2];
+        }
+      }
+    });
+
+    for (unsigned t = 0; t < nthreads_lr; ++t) {
+      if (need_grad) {
+        for (std::size_t k = 0; k < grad_out->size(); ++k) (*grad_out)[k] += tls_g[t][k];
+      }
+      if (need_strain) {
+        for (std::size_t k = 0; k < 9u; ++k) (*strain_grad_out)[k] += tls_s[t][k];
+      }
+    }
+
+    // Build effective auxiliary response H_aux[P, ig] such that:
+    //   dE_LR(q_u) / d(chi_P^*(k_G)) -> sum_P wg * Re[(d chi_P(k_G))^* * H_aux[P, ig]]:
+    //   3c: (-ax/2) * sum_n G_sum(n)[P, col] * rho_tilde(n)[col, ig]
+    //   2c: (+ax/2) * sum_Q Lambda(q_u)[P, Q] * chi_Q(k_G)
+    // Wait: check 2c index order:
+    //   +(ax/4) * sum_{R,S} Lambda^*_{RS} * (d chi_R * chi_S^* + chi_R * d chi_S^*)
+    //   = +(ax/2) * Re[ sum_R (d chi_R)^* * (sum_S Lambda_{RS} * chi_S) ] (since Lambda^H =
+    //   Lambda)!
+    std::vector<double> rho_aux_re(naux * ng, 0.0), rho_aux_im(naux * ng, 0.0);
+    for (std::size_t n = 0; n < nk; ++n) {
+      if (!n_active[n]) continue;
+      complex_gemm_split('N', 'N', false, false, naux, ng, nbf2, g_sum_re[n].data(),
+                         g_sum_im[n].data(), rho_re[n].data(), rho_im[n].data(), rho_aux_re.data(),
+                         rho_aux_im.data(), 1.0, 1.0);
+    }
+    std::vector<double> lam_ft_re(naux * ng, 0.0), lam_ft_im(naux * ng, 0.0);
+    complex_gemm_split('N', 'N', false, false, naux, ng, naux, lam_re_q[u].data(),
+                       lam_im_q[u].data(), ft_aux_re.data(), ft_aux_im.data(), lam_ft_re.data(),
+                       lam_ft_im.data(), 1.0, 0.0);
+
+    std::vector<double> h_aux_re(naux * ng, 0.0), h_aux_im(naux * ng, 0.0);
+    for (std::size_t i = 0; i < naux * ng; ++i) {
+      h_aux_re[i] = 0.5 * ax * (lam_ft_re[i] - rho_aux_re[i]);
+      h_aux_im[i] = 0.5 * ax * (lam_ft_im[i] - rho_aux_im[i]);
+    }
+
+    // 1b. Auxiliary-center LR nuclear gradient.
+    if (need_grad) {
+      for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+        const auto& shp = aux_shells[sp];
+        double gx_a = 0.0, gy_a = 0.0, gz_a = 0.0;
+        for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+          const std::size_t p_idx = shp.ao_begin + ap;
+          const double* pr = ft_aux_re.data() + p_idx * ng;
+          const double* pi = ft_aux_im.data() + p_idx * ng;
+          const double* hr = h_aux_re.data() + p_idx * ng;
+          const double* hi = h_aux_im.data() + p_idx * ng;
+          for (std::size_t ig = 0; ig < ng; ++ig) {
+            const double fac = g_weights[ig] * (pr[ig] * hi[ig] - pi[ig] * hr[ig]);
+            gx_a += fac * gx[ig];
+            gy_a += fac * gy[ig];
+            gz_a += fac * gz[ig];
+          }
+        }
+        (*grad_out)[3u * shp.atom_index] += gx_a;
+        (*grad_out)[3u * shp.atom_index + 1u] += gy_a;
+        (*grad_out)[3u * shp.atom_index + 2u] += gz_a;
+      }
+    }
+
+    // 1c. Kernel/volume + auxiliary-FT k_G-derivative strain contributions.
+    if (need_strain) {
+      for (std::size_t ig = 0; ig < ng; ++ig) {
+        double term_3c = 0.0;
+        double term_2c = 0.0;
+        for (std::size_t p = 0; p < naux; ++p) {
+          const double pr = ft_aux_re[p * ng + ig];
+          const double pi = ft_aux_im[p * ng + ig];
+          term_3c += pr * rho_aux_re[p * ng + ig] + pi * rho_aux_im[p * ng + ig];
+          term_2c += pr * lam_ft_re[p * ng + ig] + pi * lam_ft_im[p * ng + ig];
+        }
+        const double e_g = g_weights[ig] * (-0.5 * ax * term_3c + 0.25 * ax * term_2c);
+        const double k_g = 2.0 * (1.0 / g2[ig] + inv_4w2);
+        const double gv[3]{gx[ig], gy[ig], gz[ig]};
+        for (int a = 0; a < 3; ++a) {
+          (*strain_grad_out)[static_cast<std::size_t>(3 * a + a)] -= e_g;
+          for (int b = 0; b < 3; ++b) {
+            (*strain_grad_out)[static_cast<std::size_t>(3 * a + b)] += e_g * k_g * gv[a] * gv[b];
+          }
+        }
+      }
+
+      auto mul3 = [](double xr, double xi, double yr, double yi, double zr, double zi,
+                     double& out_r, double& out_i) {
+        const double xyr = xr * yr - xi * yi;
+        const double xyi = xr * yi + xi * yr;
+        out_r = xyr * zr - xyi * zi;
+        out_i = xyr * zi + xyi * zr;
+      };
+      for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+        const auto& shp = aux_shells[sp];
+        const std::size_t np_cart = shp.cart_components.size();
+        std::vector<double> hc_re(np_cart * ng, 0.0), hc_im(np_cart * ng, 0.0);
+        for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+          const std::size_t p_idx = shp.ao_begin + ap;
+          const double* hr = h_aux_re.data() + p_idx * ng;
+          const double* hi = h_aux_im.data() + p_idx * ng;
+          for (std::size_t ci = 0; ci < np_cart; ++ci) {
+            const double w = shp.cart_to_ao[ap * np_cart + ci];
+            if (w == 0.0) continue;
+            double* dr = hc_re.data() + ci * ng;
+            double* di = hc_im.data() + ci * ng;
+            for (std::size_t ig = 0; ig < ng; ++ig) {
+              dr[ig] += w * hr[ig];
+              di[ig] += w * hi[ig];
+            }
+          }
+        }
+        for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+          const double a_exp = shp.primitives[ip].exponent;
+          const double pre = shp.primitives[ip].coefficient * std::pow(kPi / a_exp, 1.5);
+          const double inv_4a = 0.25 / a_exp;
+          const double inv_2a = 0.5 / a_exp;
+          const auto& ep = aux_hermites[sp][ip];
+          for (std::size_t ig = 0; ig < ng; ++ig) {
+            const double g_decay = std::exp(-g2[ig] * inv_4a);
+            if (g_decay < 1.0e-18) continue;
+            const double ga =
+                gx[ig] * shp.center[0] + gy[ig] * shp.center[1] + gz[ig] * shp.center[2];
+            const double scale = pre * g_decay;
+            const double cga = scale * std::cos(ga);
+            const double sga = scale * std::sin(ga);
+            const double gv[3]{gx[ig], gy[ig], gz[ig]};
+            for (std::size_t ci = 0; ci < np_cart; ++ci) {
+              const double hr = hc_re[ci * ng + ig];
+              const double hi = hc_im[ci * ng + ig];
+              if (hr == 0.0 && hi == 0.0) continue;
+              const auto& lc = shp.cart_components[ci];
+              double fx_r, fx_i, fy_r, fy_i, fz_r, fz_i;
+              hermite_fourier_1d(ep, lc[0], 0u, gx[ig], fx_r, fx_i);
+              hermite_fourier_1d(ep, lc[1], 0u, gy[ig], fy_r, fy_i);
+              hermite_fourier_1d(ep, lc[2], 0u, gz[ig], fz_r, fz_i);
+              double h_r, h_i;
+              mul3(fx_r, fx_i, fy_r, fy_i, fz_r, fz_i, h_r, h_i);
+              double dhr[3]{0.0, 0.0, 0.0}, dhi[3]{0.0, 0.0, 0.0};
+              if (lc[0] + lc[1] + lc[2] > 0u) {
+                double dgx1_r, dgx1_i, dgy1_r, dgy1_i, dgz1_r, dgz1_i;
+                hermite_fourier_1d_deriv_g(ep, lc[0], 0u, gx[ig], dgx1_r, dgx1_i);
+                hermite_fourier_1d_deriv_g(ep, lc[1], 0u, gy[ig], dgy1_r, dgy1_i);
+                hermite_fourier_1d_deriv_g(ep, lc[2], 0u, gz[ig], dgz1_r, dgz1_i);
+                mul3(dgx1_r, dgx1_i, fy_r, fy_i, fz_r, fz_i, dhr[0], dhi[0]);
+                mul3(fx_r, fx_i, dgy1_r, dgy1_i, fz_r, fz_i, dhr[1], dhi[1]);
+                mul3(fx_r, fx_i, fy_r, fy_i, dgz1_r, dgz1_i, dhr[2], dhi[2]);
+              }
+              const double f0_r = h_r * cga - h_i * sga;
+              const double f0_i = h_r * sga + h_i * cga;
+              const double wg = g_weights[ig];
+              for (int b = 0; b < 3; ++b) {
+                const double df_r = (dhr[b] * cga - dhi[b] * sga) - inv_2a * gv[b] * f0_r;
+                const double df_i = (dhr[b] * sga + dhi[b] * cga) - inv_2a * gv[b] * f0_i;
+                const double dot = df_r * hr + df_i * hi;
+                for (int a = 0; a < 3; ++a) {
+                  (*strain_grad_out)[static_cast<std::size_t>(3 * a + b)] += -wg * gv[a] * dot;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // --- 2. G = 0 background derivatives (ONLY for q_u == 0, i.e., m == n) -----
+  for (std::size_t u = 0; u < nq; ++u) {
+    if (!exx_df.q_blocks[u].is_zero || exx_df.q_blocks[u].rank == 0u) continue;
+    if (aux_monopoles.empty()) {
+      std::vector<double> dummy_r, dummy_i;
+      std::vector<core::ReciprocalVector> empty_g;
+      evaluate_ft_aux_gamma(aux_shells, naux, empty_g, dummy_r, dummy_i, aux_monopoles);
+    }
+
+    // D_bg(k_m)[mu, lam] = (-ax/2) * bg_prefactor * w_m^2 * sum_P Q_P * G_tilde(m, m)[P, mu, lam]
+    // Contribution is Re[ sum_{mu, lam} D_bg^*(k_m)[mu, lam] * dS_{mu, lam}(k_m) ].
+    std::vector<std::vector<double>> dbg_re(nk, std::vector<double>(nbf2, 0.0));
+    std::vector<std::vector<double>> dbg_im(nk, std::vector<double>(nbf2, 0.0));
+    for (std::size_t m = 0; m < nk; ++m) {
+      const std::size_t pidx = m * nk + m;
+      const double wm = exx_df.kpoints[m].weight;
+      const double fac = -0.5 * ax * bg_prefactor * wm * wm;
+      for (std::size_t p = 0; p < naux; ++p) {
+        const double qp = fac * aux_monopoles[p];
+        if (qp == 0.0) continue;
+        const double* gr = g_tilde_re[pidx].data() + p * nbf2;
+        const double* gi = g_tilde_im[pidx].data() + p * nbf2;
+        for (std::size_t col = 0; col < nbf2; ++col) {
+          dbg_re[m][col] += qp * gr[col];
+          dbg_im[m][col] += qp * gi[col];
+        }
+      }
+    }
+
+    double tr_dbg_s = 0.0;
+    for (const auto& pair : all_orb_pairs) {
+      const auto& sha = orb_shells[pair.si];
+      const auto& shb = orb_shells[pair.sj];
+      const std::size_t na_cart = sha.cart_components.size();
+      const std::size_t nb_cart = shb.cart_components.size();
+      const std::size_t nab_cart = na_cart * nb_cart;
+
+      std::vector<double> dc_re(nk * nab_cart, 0.0);
+      std::vector<double> dc_im(nk * nab_cart, 0.0);
+      bool any_d = false;
+      for (std::size_t m = 0; m < nk; ++m) {
+        for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+          const std::size_t mu = sha.ao_begin + aa;
+          for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+            const std::size_t lam = shb.ao_begin + ab;
+            const double vr = dbg_re[m][mu * nbf + lam];
+            const double vi = dbg_im[m][mu * nbf + lam];
+            if (vr == 0.0 && vi == 0.0) continue;
+            any_d = true;
+            for (std::size_t ca = 0; ca < na_cart; ++ca) {
+              const double wa = sha.cart_to_ao[aa * na_cart + ca];
+              if (wa == 0.0) continue;
+              for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                const double w = wa * shb.cart_to_ao[ab * nb_cart + cb];
+                if (w == 0.0) continue;
+                dc_re[m * nab_cart + ca * nb_cart + cb] += w * vr;
+                dc_im[m * nab_cart + ca * nb_cart + cb] += w * vi;
+              }
+            }
+          }
+        }
+      }
+      if (!any_d) continue;
+
+      std::array<double, 3> shift_b0{};
+      std::array<double, 3> n_b0{};
+      min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
+      const double pair_alpha_eff =
+          (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
+      const double pair_rcut_sq = log_tol / std::max(pair_alpha_eff, 1.0e-8);
+
+      for (const auto& tr : orb_pair_trans) {
+        const std::array<double, 3> bpos{
+            shb.center[0] + shift_b0[0] + tr.vector[0],
+            shb.center[1] + shift_b0[1] + tr.vector[1],
+            shb.center[2] + shift_b0[2] + tr.vector[2],
+        };
+        const double dx = sha.center[0] - bpos[0];
+        const double dy = sha.center[1] - bpos[1];
+        const double dz = sha.center[2] - bpos[2];
+        const double ab2 = dx * dx + dy * dy + dz * dz;
+        if (ab2 > pair_rcut_sq) continue;
+        const double d_vec[3]{dx, dy, dz};
+
+        // Weight on real primitive overlap S_prim(T_b): sum_m Re[conj(D_bg(m)) * exp(+i k_m .
+        // T_b)].
+        std::vector<double> w_eff(nab_cart, 0.0);
+        for (std::size_t m = 0; m < nk; ++m) {
+          double ck = 1.0, sk = 0.0;
+          bloch_phase_from_shifts(exx_df.kpoints[m].fractional, n_b0, tr.shift, ck, sk);
+          const double* dr = dc_re.data() + m * nab_cart;
+          const double* di = dc_im.data() + m * nab_cart;
+          for (std::size_t c = 0; c < nab_cart; ++c) {
+            w_eff[c] += dr[c] * ck + di[c] * sk;
+          }
+        }
+
+        for (const auto& pa : sha.primitives) {
+          for (const auto& pb : shb.primitives) {
+            const double p = pa.exponent + pb.exponent;
+            const double mu_exp = (pa.exponent * pb.exponent) / p;
+            if (mu_exp * ab2 > log_tol + 4.0) continue;
+            const double ov_pre = pa.coefficient * pb.coefficient * std::pow(kPi / p, 1.5);
+            const Hermite1D ex = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                  sha.center[0], bpos[0]);
+            const Hermite1D ey = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                  sha.center[1], bpos[1]);
+            const Hermite1D ez = build_hermite_1d(sha.l + 1u, shb.l, pa.exponent, pb.exponent,
+                                                  sha.center[2], bpos[2]);
+            double ga[3]{0.0, 0.0, 0.0};
+            for (std::size_t ca = 0; ca < na_cart; ++ca) {
+              const auto& la = sha.cart_components[ca];
+              for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                const double w = ov_pre * w_eff[ca * nb_cart + cb];
+                if (w == 0.0) continue;
+                const auto& lb = shb.cart_components[cb];
+                const double sx = ex.at(la[0], lb[0], 0);
+                const double sy = ey.at(la[1], lb[1], 0);
+                const double sz = ez.at(la[2], lb[2], 0);
+                if (need_strain) tr_dbg_s += w * sx * sy * sz;
+                const double dsx = hermite_deriv_a(ex, la[0], lb[0], 0, pa.exponent);
+                const double dsy = hermite_deriv_a(ey, la[1], lb[1], 0, pa.exponent);
+                const double dsz = hermite_deriv_a(ez, la[2], lb[2], 0, pa.exponent);
+                ga[0] += w * dsx * sy * sz;
+                ga[1] += w * sx * dsy * sz;
+                ga[2] += w * sx * sy * dsz;
+              }
+            }
+            if (need_grad && sha.atom_index != shb.atom_index) {
+              (*grad_out)[3u * sha.atom_index] += ga[0];
+              (*grad_out)[3u * sha.atom_index + 1u] += ga[1];
+              (*grad_out)[3u * sha.atom_index + 2u] += ga[2];
+              (*grad_out)[3u * shb.atom_index] -= ga[0];
+              (*grad_out)[3u * shb.atom_index + 1u] -= ga[1];
+              (*grad_out)[3u * shb.atom_index + 2u] -= ga[2];
+            }
+            if (need_strain) {
+              for (int a = 0; a < 3; ++a) {
+                for (int b = 0; b < 3; ++b) {
+                  (*strain_grad_out)[static_cast<std::size_t>(3 * a + b)] += ga[a] * d_vec[b];
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (need_strain) {
+      double q_lam_q = 0.0;
+      for (std::size_t r = 0; r < naux; ++r) {
+        const double qr = aux_monopoles[r];
+        if (qr == 0.0) continue;
+        for (std::size_t s = 0; s < naux; ++s) {
+          q_lam_q += qr * lam_re_q[u][r * naux + s] * aux_monopoles[s];
+        }
+      }
+      const double bg_vol = -tr_dbg_s - (0.25 * ax * bg_prefactor) * q_lam_q;
+      (*strain_grad_out)[0] += bg_vol;
+      (*strain_grad_out)[4] += bg_vol;
+      (*strain_grad_out)[8] += bg_vol;
+    }
+  }
+
+  // --- 3. Real-space short-range 2-center derivative +(ax/4) sum_q Re[Tr(Lambda^H dM^SR)] ---
+  const double min_rho_2c = 0.5 * min_aux_exp;
+  const double eff_w_2c =
+      1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / std::max(min_rho_2c, 1.0e-6));
+  const double sr_cut_2c = search_erfc_cutoff(eff_w_2c, tol, max_l_2c);
+  std::vector<core::LatticeTranslation> trans_2c;
+  if (!collect_direct_translations(cell, sr_cut_2c, trans_2c, error)) return false;
+
+  struct Task2c {
+    std::size_t sp{};
+    std::size_t sq{};
+  };
+  std::vector<Task2c> tasks_2c;
+  for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+    const std::size_t sq_end = need_strain ? (sp + 1u) : sp;
+    for (std::size_t sq = 0; sq < sq_end; ++sq) {
+      if (need_strain || aux_shells[sp].atom_index != aux_shells[sq].atom_index) {
+        tasks_2c.push_back({sp, sq});
+      }
+    }
+  }
+
+  std::atomic<bool> failed_exx{false};
+  std::mutex err_mutex_exx;
+
+  if (!tasks_2c.empty()) {
+    const unsigned nthreads_2c =
+        static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), tasks_2c.size()));
+    std::vector<std::vector<double>> tls_g2;
+    if (need_grad) tls_g2.assign(nthreads_2c, std::vector<double>(3u * nat, 0.0));
+    std::vector<std::array<double, 9>> tls_s2(nthreads_2c, std::array<double, 9>{});
+    detail::run_df_host_parallel_workers(nthreads_2c, [&](unsigned tid, unsigned nt) {
+      double* lg = need_grad ? tls_g2[tid].data() : nullptr;
+      auto& ls = tls_s2[tid];
+      std::vector<double> r_scratch, r0, r_sum;
+      std::vector<double> r_vec_sum[3];
+      std::vector<double> lam_cart_re, lam_cart_im;
+      for (std::size_t idx = tid; idx < tasks_2c.size(); idx += nt) {
+        if (failed_exx.load(std::memory_order_relaxed)) return;
+        const std::size_t sp = tasks_2c[idx].sp;
+        const std::size_t sq = tasks_2c[idx].sq;
+        const auto& shp = aux_shells[sp];
+        const auto& shq = aux_shells[sq];
+        const std::size_t np_cart = shp.cart_components.size();
+        const std::size_t nq_cart = shq.cart_components.size();
+        const unsigned lmax = shp.l + shq.l + 1u;
+        if (lmax > kMaxRangeOrder) {
+          std::lock_guard<std::mutex> lk(err_mutex_exx);
+          error = "periodic k-point RS-GDF 2c exchange gradient angular momentum exceeds bound";
+          failed_exx.store(true, std::memory_order_relaxed);
+          return;
+        }
+        const double pair_fac = (sp == sq) ? (0.25 * ax) : (0.5 * ax);
+        lam_cart_re.assign(nq * np_cart * nq_cart, 0.0);
+        lam_cart_im.assign(nq * np_cart * nq_cart, 0.0);
+        bool any_lam = false;
+        for (std::size_t u = 0; u < nq; ++u) {
+          if (exx_df.q_blocks[u].rank == 0u) continue;
+          double* lr = lam_cart_re.data() + u * np_cart * nq_cart;
+          double* li = lam_cart_im.data() + u * np_cart * nq_cart;
+          for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+            const std::size_t p_idx = shp.ao_begin + ap;
+            for (std::size_t aq = 0; aq < shq.ao_count; ++aq) {
+              const std::size_t q_idx = shq.ao_begin + aq;
+              const double vr = pair_fac * lam_re_q[u][p_idx * naux + q_idx];
+              const double vi = pair_fac * lam_im_q[u][p_idx * naux + q_idx];
+              if (vr == 0.0 && vi == 0.0) continue;
+              any_lam = true;
+              for (std::size_t ci = 0; ci < np_cart; ++ci) {
+                const double wp = shp.cart_to_ao[ap * np_cart + ci];
+                if (wp == 0.0) continue;
+                for (std::size_t cj = 0; cj < nq_cart; ++cj) {
+                  const double w = wp * shq.cart_to_ao[aq * nq_cart + cj];
+                  if (w == 0.0) continue;
+                  lr[ci * nq_cart + cj] += w * vr;
+                  li[ci * nq_cart + cj] += w * vi;
+                }
+              }
+            }
+          }
+        }
+        if (!any_lam) continue;
+
+        const unsigned rdim = lmax + 1u;
+        std::array<double, 3> shift_q0{};
+        std::array<double, 3> n_q0{};
+        min_image_shift_b0(cell, shq.center, shp.center, shift_q0, n_q0);
+        const std::array<double, 3> base_pq{
+            shp.center[0] - (shq.center[0] + shift_q0[0]),
+            shp.center[1] - (shq.center[1] + shift_q0[1]),
+            shp.center[2] - (shq.center[2] + shift_q0[2]),
+        };
+        const unsigned pdim = shp.l + 1u;
+        const unsigned qdim = shq.l + 1u;
+        const std::size_t hp_size = static_cast<std::size_t>(pdim) * pdim * pdim;
+        const std::size_t hq_size = static_cast<std::size_t>(qdim) * qdim * qdim;
+        std::vector<double> hpq_re(nq * hp_size * hq_size, 0.0);
+        std::vector<double> hpq_im(nq * hp_size * hq_size, 0.0);
+
+        double gp_tot[3]{0.0, 0.0, 0.0};
+        for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+          const double gp = shp.primitives[ip].exponent;
+          const double cp = shp.primitives[ip].coefficient;
+          const auto& ep = aux_hermites[sp][ip];
+          for (std::size_t iq = 0; iq < shq.primitives.size(); ++iq) {
+            const double gq = shq.primitives[iq].exponent;
+            const double cq = shq.primitives[iq].coefficient;
+            const auto& eq = aux_hermites[sq][iq];
+
+            const double rho = (gp * gq) / (gp + gq);
+            const double eff_w = 1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / rho);
+            const double pcut = search_erfc_cutoff(eff_w, tol, lmax);
+            const double pcut_sq = pcut * pcut;
+            const double tr_break_sq = (pcut + half_diag) * (pcut + half_diag);
+            const double pre =
+                cp * cq * (2.0 * std::pow(kPi, 2.5)) / (gp * gq * std::sqrt(gp + gq));
+
+            // Build hpq(q_u) for all q_u once per (ip, iq).
+            std::fill(hpq_re.begin(), hpq_re.end(), 0.0);
+            std::fill(hpq_im.begin(), hpq_im.end(), 0.0);
+            for (std::size_t u = 0; u < nq; ++u) {
+              if (exx_df.q_blocks[u].rank == 0u) continue;
+              const double* lr = lam_cart_re.data() + u * np_cart * nq_cart;
+              const double* li = lam_cart_im.data() + u * np_cart * nq_cart;
+              double* dr = hpq_re.data() + u * hp_size * hq_size;
+              double* di = hpq_im.data() + u * hp_size * hq_size;
+              for (std::size_t ci = 0; ci < np_cart; ++ci) {
+                const auto& lp = shp.cart_components[ci];
+                for (std::size_t cj = 0; cj < nq_cart; ++cj) {
+                  const double wr = pre * lr[ci * nq_cart + cj];
+                  const double wi = pre * li[ci * nq_cart + cj];
+                  if (wr == 0.0 && wi == 0.0) continue;
+                  const auto& lq = shq.cart_components[cj];
+                  for (unsigned tx = 0; tx <= lp[0]; ++tx) {
+                    const double etx = ep.at(lp[0], 0, tx);
+                    if (etx == 0.0) continue;
+                    for (unsigned ty = 0; ty <= lp[1]; ++ty) {
+                      const double ety = etx * ep.at(lp[1], 0, ty);
+                      if (ety == 0.0) continue;
+                      for (unsigned tz = 0; tz <= lp[2]; ++tz) {
+                        const double etz = ety * ep.at(lp[2], 0, tz);
+                        if (etz == 0.0) continue;
+                        const std::size_t pidx =
+                            (static_cast<std::size_t>(tx) * pdim + ty) * pdim + tz;
+                        for (unsigned gx_t = 0; gx_t <= lq[0]; ++gx_t) {
+                          const double egx =
+                              etz * eq.at(lq[0], 0, gx_t) * ((gx_t & 1u) ? -1.0 : 1.0);
+                          if (egx == 0.0) continue;
+                          for (unsigned gy_t = 0; gy_t <= lq[1]; ++gy_t) {
+                            const double egy =
+                                egx * eq.at(lq[1], 0, gy_t) * ((gy_t & 1u) ? -1.0 : 1.0);
+                            if (egy == 0.0) continue;
+                            for (unsigned gz_t = 0; gz_t <= lq[2]; ++gz_t) {
+                              const double c =
+                                  egy * eq.at(lq[2], 0, gz_t) * ((gz_t & 1u) ? -1.0 : 1.0);
+                              if (c == 0.0) continue;
+                              const std::size_t qidx =
+                                  (static_cast<std::size_t>(gx_t) * qdim + gy_t) * qdim + gz_t;
+                              dr[pidx * hq_size + qidx] += c * wr;
+                              di[pidx * hq_size + qidx] += c * wi;
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            // Sum over translations T: Re[conj(Lambda(q_u)) * exp(+i q_u . T) * dR(r_pq)]!
+            const bool do_grad_pair = (need_grad && shp.atom_index != shq.atom_index);
+            for (const auto& tr : trans_2c) {
+              if (tr.norm_squared > tr_break_sq) break;
+              const double rx = base_pq[0] - tr.vector[0];
+              const double ry = base_pq[1] - tr.vector[1];
+              const double rz = base_pq[2] - tr.vector[2];
+              const double r2 = rx * rx + ry * ry + rz * rz;
+              if (r2 > pcut_sq) continue;
+              if (r2 < kZeroDistEps * kZeroDistEps && shp.atom_index == shq.atom_index) continue;
+              if (!build_sr_coulomb_r(lmax, rho, rx, ry, rz, omega, r_scratch, r0)) {
+                std::lock_guard<std::mutex> lk(err_mutex_exx);
+                error = "short-range 2c moment failed in k-point RS-GDF exchange gradient";
+                failed_exx.store(true, std::memory_order_relaxed);
+                return;
+              }
+              double r_vec[3]{rx, ry, rz};
+              for (std::size_t u = 0; u < nq; ++u) {
+                if (exx_df.q_blocks[u].rank == 0u) continue;
+                double cq_t = 1.0, sq_t = 0.0;
+                bloch_phase_from_shifts(exx_df.q_blocks[u].q_frac, n_q0, tr.shift, cq_t, sq_t);
+                const double* dr = hpq_re.data() + u * hp_size * hq_size;
+                const double* di = hpq_im.data() + u * hp_size * hq_size;
+                for (unsigned tx = 0; tx <= shp.l; ++tx) {
+                  for (unsigned ty = 0; ty <= shp.l - tx; ++ty) {
+                    for (unsigned tz = 0; tz <= shp.l - tx - ty; ++tz) {
+                      const std::size_t pidx =
+                          (static_cast<std::size_t>(tx) * pdim + ty) * pdim + tz;
+                      for (unsigned gx_t = 0; gx_t <= shq.l; ++gx_t) {
+                        for (unsigned gy_t = 0; gy_t <= shq.l - gx_t; ++gy_t) {
+                          for (unsigned gz_t = 0; gz_t <= shq.l - gx_t - gy_t; ++gz_t) {
+                            const std::size_t qidx =
+                                (static_cast<std::size_t>(gx_t) * qdim + gy_t) * qdim + gz_t;
+                            // Re[conj(hpq) * exp(+i q.T)] = hpq_re * cos + hpq_im * sin
+                            const double w =
+                                dr[pidx * hq_size + qidx] * cq_t + di[pidx * hq_size + qidx] * sq_t;
+                            if (w == 0.0) continue;
+                            const unsigned xt = tx + gx_t;
+                            const unsigned yt = ty + gy_t;
+                            const unsigned zt = tz + gz_t;
+                            const double dxr =
+                                w *
+                                r0[((static_cast<std::size_t>(xt + 1u) * rdim + yt) * rdim) + zt];
+                            const double dyr =
+                                w *
+                                r0[((static_cast<std::size_t>(xt) * rdim + (yt + 1u)) * rdim) + zt];
+                            const double dzr =
+                                w *
+                                r0[((static_cast<std::size_t>(xt) * rdim + yt) * rdim) + (zt + 1u)];
+                            if (do_grad_pair) {
+                              gp_tot[0] += dxr;
+                              gp_tot[1] += dyr;
+                              gp_tot[2] += dzr;
+                            }
+                            if (need_strain) {
+                              for (int b = 0; b < 3; ++b) {
+                                ls[static_cast<std::size_t>(0 * 3 + b)] += dxr * r_vec[b];
+                                ls[static_cast<std::size_t>(1 * 3 + b)] += dyr * r_vec[b];
+                                ls[static_cast<std::size_t>(2 * 3 + b)] += dzr * r_vec[b];
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (need_grad && shp.atom_index != shq.atom_index) {
+          lg[3u * shp.atom_index] += gp_tot[0];
+          lg[3u * shp.atom_index + 1u] += gp_tot[1];
+          lg[3u * shp.atom_index + 2u] += gp_tot[2];
+          lg[3u * shq.atom_index] -= gp_tot[0];
+          lg[3u * shq.atom_index + 1u] -= gp_tot[1];
+          lg[3u * shq.atom_index + 2u] -= gp_tot[2];
+        }
+      }
+    });
+    if (failed_exx.load(std::memory_order_relaxed)) return false;
+    for (unsigned t = 0; t < nthreads_2c; ++t) {
+      if (need_grad) {
+        for (std::size_t k = 0; k < grad_out->size(); ++k) (*grad_out)[k] += tls_g2[t][k];
+      }
+      if (need_strain) {
+        for (std::size_t k = 0; k < 9u; ++k) (*strain_grad_out)[k] += tls_s2[t][k];
+      }
+    }
+  }
+
+  // --- 4. Real-space short-range 3-center derivative -(ax/2) sum w_m w_n Re[G^* dB^SR] ---
+  const double min_rho_3c = (2.0 * min_orb_exp * min_aux_exp) / (2.0 * min_orb_exp + min_aux_exp);
+  const double eff_w_3c =
+      1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / std::max(min_rho_3c, 1.0e-6));
+  const double sr_cut_3c = search_erfc_cutoff(eff_w_3c, tol, max_l_3c);
+  std::vector<core::LatticeTranslation> trans_3c;
+  if (!collect_direct_translations(cell, sr_cut_3c, trans_3c, error)) return false;
+
+  std::size_t total_aux_prims = 0;
+  std::vector<std::size_t> aux_prim_offsets(aux_shells.size() + 1u, 0u);
+  for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+    aux_prim_offsets[sp] = total_aux_prims;
+    total_aux_prims += aux_shells[sp].primitives.size();
+  }
+  aux_prim_offsets[aux_shells.size()] = total_aux_prims;
+
+  const unsigned nthreads_3c =
+      static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), all_orb_pairs.size()));
+  std::vector<std::vector<double>> tls_g3;
+  if (need_grad) tls_g3.assign(nthreads_3c, std::vector<double>(3u * nat, 0.0));
+  std::vector<std::array<double, 9>> tls_s3(nthreads_3c, std::array<double, 9>{});
+
+  if (!all_orb_pairs.empty()) {
+    detail::run_df_host_parallel_workers(nthreads_3c, [&](unsigned tid, unsigned nt) {
+      double* lg = need_grad ? tls_g3[tid].data() : nullptr;
+      auto& ls = tls_s3[tid];
+      std::vector<double> r_scratch, r0;
+      std::vector<std::vector<double>> r_sum_re(nq), r_sum_im(nq);
+      std::vector<std::vector<double>> rv_re[3], rv_im[3];
+      for (int b = 0; b < 3; ++b) {
+        rv_re[b].resize(nq);
+        rv_im[b].resize(nq);
+      }
+      std::vector<double> pcut_sq_cache(total_aux_prims);
+      std::vector<double> tr_c_break_sq_cache(total_aux_prims);
+      std::vector<double> pre_factor_cache(total_aux_prims);
+      std::vector<double> cos_kn(nk), sin_kn(nk);
+
+      for (std::size_t idx = tid; idx < all_orb_pairs.size(); idx += nt) {
+        if (failed_exx.load(std::memory_order_relaxed)) return;
+        const std::size_t si = all_orb_pairs[idx].si;
+        const std::size_t sj = all_orb_pairs[idx].sj;
+        const auto& sha = orb_shells[si];
+        const auto& shb = orb_shells[sj];
+        const std::size_t na_cart = sha.cart_components.size();
+        const std::size_t nb_cart = shb.cart_components.size();
+        const std::size_t nab_cart = na_cart * nb_cart;
+
+        // Precompute G_ao_cart[m*nk+n, ab_c, P] = (-ax/2) * w_m * w_n * G_tilde(m, n)[P, mu, lam]
+        // transformed to orbital Cartesian pairs (ca, cb).
+        std::vector<double> g_ao_re(nk * nk * nab_cart * naux, 0.0);
+        std::vector<double> g_ao_im(nk * nk * nab_cart * naux, 0.0);
+        bool any_g = false;
+        for (std::size_t m = 0; m < nk; ++m) {
+          for (std::size_t n = 0; n < nk; ++n) {
+            const std::size_t pidx = m * nk + n;
+            const double fac = -0.5 * ax * exx_df.kpoints[m].weight * exx_df.kpoints[n].weight;
+            for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+              const std::size_t mu = sha.ao_begin + aa;
+              for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+                const std::size_t lam = shb.ao_begin + ab;
+                const std::size_t col = mu * nbf + lam;
+                for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                  const double wa = sha.cart_to_ao[aa * na_cart + ca];
+                  if (wa == 0.0) continue;
+                  for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                    const double w = fac * wa * shb.cart_to_ao[ab * nb_cart + cb];
+                    if (w == 0.0) continue;
+                    any_g = true;
+                    double* dr = g_ao_re.data() + (pidx * nab_cart + ca * nb_cart + cb) * naux;
+                    double* di = g_ao_im.data() + (pidx * nab_cart + ca * nb_cart + cb) * naux;
+                    for (std::size_t p = 0; p < naux; ++p) {
+                      dr[p] += w * g_tilde_re[pidx][p * nbf2 + col];
+                      di[p] += w * g_tilde_im[pidx][p * nbf2 + col];
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (!any_g) continue;
+
+        std::array<double, 3> shift_b0{};
+        std::array<double, 3> n_b0{};
+        min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
+        const unsigned lab_grad = sha.l + shb.l + 1u;
+        const unsigned hdim = lab_grad + 1u;
+        const std::size_t h_size = static_cast<std::size_t>(hdim) * hdim * hdim;
+
+        for (const auto& pa : sha.primitives) {
+          for (const auto& pb : shb.primitives) {
+            const double p = pa.exponent + pb.exponent;
+            const double mu_exp = (pa.exponent * pb.exponent) / p;
+            const double cab = pa.coefficient * pb.coefficient;
+            const double prim_ab_cut_sq = (log_tol + 2.0) / std::max(mu_exp, 1.0e-12);
+            const double prim_tr_b_break_sq =
+                (std::sqrt(prim_ab_cut_sq) + half_diag) * (std::sqrt(prim_ab_cut_sq) + half_diag);
+
+            for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+              const auto& shp = aux_shells[sp];
+              const std::size_t base_off = aux_prim_offsets[sp];
+              for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+                const double gp = shp.primitives[ip].exponent;
+                const double cp = shp.primitives[ip].coefficient;
+                const double rho = (p * gp) / (p + gp);
+                const double eff_w = 1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / rho);
+                const double pcut = search_erfc_cutoff(eff_w, tol, lab_grad + shp.l);
+                pcut_sq_cache[base_off + ip] = pcut * pcut;
+                tr_c_break_sq_cache[base_off + ip] = (pcut + half_diag) * (pcut + half_diag);
+                pre_factor_cache[base_off + ip] =
+                    cab * cp * (2.0 * std::pow(kPi, 2.5)) / (p * gp * std::sqrt(p + gp));
+              }
+            }
+
+            const double alpha_over_p = pa.exponent / p;
+            const double beta_over_p = pb.exponent / p;
+
+            for (const auto& tr_b : orb_pair_trans) {
+              if (tr_b.norm_squared > prim_tr_b_break_sq) break;
+              const std::array<double, 3> bpos{
+                  shb.center[0] + shift_b0[0] + tr_b.vector[0],
+                  shb.center[1] + shift_b0[1] + tr_b.vector[1],
+                  shb.center[2] + shift_b0[2] + tr_b.vector[2],
+              };
+              const double dx = sha.center[0] - bpos[0];
+              const double dy = sha.center[1] - bpos[1];
+              const double dz = sha.center[2] - bpos[2];
+              if (dx * dx + dy * dy + dz * dz > prim_ab_cut_sq) continue;
+              const double d_vec[3]{dx, dy, dz};
+
+              for (std::size_t n = 0; n < nk; ++n) {
+                bloch_phase_from_shifts(exx_df.kpoints[n].fractional, n_b0, tr_b.shift, cos_kn[n],
+                                        sin_kn[n]);
+              }
+
+              // Collapse (m, n) -> q_u:
+              //   G_q_eff[u, ab_c, P] = sum_{(m,n)->u} conj(G_ao(m, n)) * exp(+i k_n . T_b),
+              // so Re[G_q_eff * R_q(T_c)] = sum_{(m,n)->u} Re[conj(G_ao) * exp(+i k_n . T_b - i q .
+              // T_c) * R].
+              std::vector<double> g_q_re(nq * nab_cart * naux, 0.0);
+              std::vector<double> g_q_im(nq * nab_cart * naux, 0.0);
+              for (std::size_t m = 0; m < nk; ++m) {
+                for (std::size_t n = 0; n < nk; ++n) {
+                  const std::size_t pidx = m * nk + n;
+                  const std::size_t u = exx_df.pair_to_q[pidx];
+                  const double ck = cos_kn[n];
+                  const double sk = sin_kn[n];
+                  const double* sr = g_ao_re.data() + pidx * nab_cart * naux;
+                  const double* si_p = g_ao_im.data() + pidx * nab_cart * naux;
+                  double* dr = g_q_re.data() + u * nab_cart * naux;
+                  double* di = g_q_im.data() + u * nab_cart * naux;
+                  for (std::size_t i = 0; i < nab_cart * naux; ++i) {
+                    // (sr - i si_p) * (ck + i sk) = (sr*ck + si_p*sk) + i (sr*sk - si_p*ck)
+                    dr[i] += sr[i] * ck + si_p[i] * sk;
+                    di[i] += sr[i] * sk - si_p[i] * ck;
+                  }
+                }
+              }
+
+              const std::array<double, 3> p_center{
+                  (pa.exponent * sha.center[0] + pb.exponent * bpos[0]) / p,
+                  (pa.exponent * sha.center[1] + pb.exponent * bpos[1]) / p,
+                  (pa.exponent * sha.center[2] + pb.exponent * bpos[2]) / p,
+              };
+              const Hermite1D ex = build_hermite_1d(sha.l + 1u, shb.l + 1u, pa.exponent,
+                                                    pb.exponent, sha.center[0], bpos[0]);
+              const Hermite1D ey = build_hermite_1d(sha.l + 1u, shb.l + 1u, pa.exponent,
+                                                    pb.exponent, sha.center[1], bpos[1]);
+              const Hermite1D ez = build_hermite_1d(sha.l + 1u, shb.l + 1u, pa.exponent,
+                                                    pb.exponent, sha.center[2], bpos[2]);
+
+              for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+                const auto& shp = aux_shells[sp];
+                const bool all_same_atom =
+                    (sha.atom_index == shb.atom_index && sha.atom_index == shp.atom_index);
+                if (!need_strain && all_same_atom) continue;
+                const unsigned lmax = lab_grad + shp.l;
+                if (lmax > kMaxRangeOrder) {
+                  std::lock_guard<std::mutex> lk(err_mutex_exx);
+                  error =
+                      "periodic k-point RS-GDF 3c exchange gradient angular momentum exceeds bound";
+                  failed_exx.store(true, std::memory_order_relaxed);
+                  return;
+                }
+                const std::size_t np_cart = shp.cart_components.size();
+                const unsigned rdim = lmax + 1u;
+                const std::size_t r_size = static_cast<std::size_t>(rdim) * rdim * rdim;
+                const unsigned pdim = shp.l + 1u;
+
+                std::array<double, 3> shift_c0{};
+                std::array<double, 3> n_c0{};
+                min_image_shift_b0(cell, shp.center, p_center, shift_c0, n_c0);
+                const std::array<double, 3> base_pc{
+                    p_center[0] - (shp.center[0] + shift_c0[0]),
+                    p_center[1] - (shp.center[1] + shift_c0[1]),
+                    p_center[2] - (shp.center[2] + shift_c0[2]),
+                };
+                const std::size_t base_off = aux_prim_offsets[sp];
+
+                // Transform aux AO -> Cartesian per q_u: gc_re/im[u, ab_c, cp_i].
+                std::vector<double> gc_re(nq * nab_cart * np_cart, 0.0);
+                std::vector<double> gc_im(nq * nab_cart * np_cart, 0.0);
+                for (std::size_t u = 0; u < nq; ++u) {
+                  for (std::size_t ab_c = 0; ab_c < nab_cart; ++ab_c) {
+                    const double* sr = g_q_re.data() + (u * nab_cart + ab_c) * naux + shp.ao_begin;
+                    const double* si_p =
+                        g_q_im.data() + (u * nab_cart + ab_c) * naux + shp.ao_begin;
+                    double* dr = gc_re.data() + (u * nab_cart + ab_c) * np_cart;
+                    double* di = gc_im.data() + (u * nab_cart + ab_c) * np_cart;
+                    for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+                      const double vr = sr[ap];
+                      const double vi = si_p[ap];
+                      if (vr == 0.0 && vi == 0.0) continue;
+                      for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+                        const double wp = shp.cart_to_ao[ap * np_cart + cp_i];
+                        dr[cp_i] += vr * wp;
+                        di[cp_i] += vi * wp;
+                      }
+                    }
+                  }
+                }
+
+                // Build complex Hermite derivative tensors per (u, cp_i).
+                const std::size_t uc_stride = np_cart * h_size;
+                std::vector<double> h_dax_re(nq * uc_stride, 0.0), h_dax_im(nq * uc_stride, 0.0);
+                std::vector<double> h_day_re(nq * uc_stride, 0.0), h_day_im(nq * uc_stride, 0.0);
+                std::vector<double> h_daz_re(nq * uc_stride, 0.0), h_daz_im(nq * uc_stride, 0.0);
+                std::vector<double> h_dbx_re(nq * uc_stride, 0.0), h_dbx_im(nq * uc_stride, 0.0);
+                std::vector<double> h_dby_re(nq * uc_stride, 0.0), h_dby_im(nq * uc_stride, 0.0);
+                std::vector<double> h_dbz_re(nq * uc_stride, 0.0), h_dbz_im(nq * uc_stride, 0.0);
+                for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                  const auto& la = sha.cart_components[ca];
+                  for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                    const auto& lb = shb.cart_components[cb];
+                    const std::size_t ab_c = ca * nb_cart + cb;
+                    const unsigned tx_m = la[0] + lb[0] + 1u;
+                    const unsigned ty_m = la[1] + lb[1] + 1u;
+                    const unsigned tz_m = la[2] + lb[2] + 1u;
+                    for (unsigned tx = 0; tx <= tx_m; ++tx) {
+                      const double et = ex.at(la[0], lb[0], tx);
+                      const double dat = hermite_deriv_a(ex, la[0], lb[0], tx, pa.exponent);
+                      const double dbt = hermite_deriv_b(ex, la[0], lb[0], tx, pb.exponent);
+                      if (et == 0.0 && dat == 0.0 && dbt == 0.0) continue;
+                      for (unsigned ty = 0; ty <= ty_m; ++ty) {
+                        const double eu = ey.at(la[1], lb[1], ty);
+                        const double dau = hermite_deriv_a(ey, la[1], lb[1], ty, pa.exponent);
+                        const double dbu = hermite_deriv_b(ey, la[1], lb[1], ty, pb.exponent);
+                        if (eu == 0.0 && dau == 0.0 && dbu == 0.0) continue;
+                        const std::size_t off = (static_cast<std::size_t>(tx) * hdim + ty) * hdim;
+                        for (unsigned tz = 0; tz <= tz_m; ++tz) {
+                          const double ev = ez.at(la[2], lb[2], tz);
+                          const double dav = hermite_deriv_a(ez, la[2], lb[2], tz, pa.exponent);
+                          const double dbv = hermite_deriv_b(ez, la[2], lb[2], tz, pb.exponent);
+                          if (ev == 0.0 && dav == 0.0 && dbv == 0.0) continue;
+                          const double c_ax = dat * eu * ev;
+                          const double c_ay = et * dau * ev;
+                          const double c_az = et * eu * dav;
+                          const double c_bx = dbt * eu * ev;
+                          const double c_by = et * dbu * ev;
+                          const double c_bz = et * eu * dbv;
+                          const std::size_t idx_h = off + tz;
+                          for (std::size_t u = 0; u < nq; ++u) {
+                            const double* gcr = gc_re.data() + (u * nab_cart + ab_c) * np_cart;
+                            const double* gci = gc_im.data() + (u * nab_cart + ab_c) * np_cart;
+                            for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+                              const double mr = gcr[cp_i];
+                              const double mi = gci[cp_i];
+                              if (mr == 0.0 && mi == 0.0) continue;
+                              const std::size_t hb = u * uc_stride + cp_i * h_size + idx_h;
+                              h_dax_re[hb] += mr * c_ax;
+                              h_dax_im[hb] += mi * c_ax;
+                              h_day_re[hb] += mr * c_ay;
+                              h_day_im[hb] += mi * c_ay;
+                              h_daz_re[hb] += mr * c_az;
+                              h_daz_im[hb] += mi * c_az;
+                              h_dbx_re[hb] += mr * c_bx;
+                              h_dbx_im[hb] += mi * c_bx;
+                              h_dby_re[hb] += mr * c_by;
+                              h_dby_im[hb] += mi * c_by;
+                              h_dbz_re[hb] += mr * c_bz;
+                              h_dbz_im[hb] += mi * c_bz;
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+
+                double ga[3]{0.0, 0.0, 0.0};
+                double gb[3]{0.0, 0.0, 0.0};
+                for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+                  const double gp = shp.primitives[ip].exponent;
+                  const double rho = (p * gp) / (p + gp);
+                  const double pcut_sq = pcut_sq_cache[base_off + ip];
+                  const double tr_c_break_sq = tr_c_break_sq_cache[base_off + ip];
+                  const double pre = pre_factor_cache[base_off + ip];
+                  const auto& ep = aux_hermites[sp][ip];
+
+                  for (std::size_t u = 0; u < nq; ++u) {
+                    r_sum_re[u].assign(r_size, 0.0);
+                    r_sum_im[u].assign(r_size, 0.0);
+                    if (need_strain) {
+                      for (int b = 0; b < 3; ++b) {
+                        rv_re[b][u].assign(r_size, 0.0);
+                        rv_im[b][u].assign(r_size, 0.0);
+                      }
+                    }
+                  }
+                  bool any_ip = false;
+                  for (const auto& tr_c : trans_3c) {
+                    if (tr_c.norm_squared > tr_c_break_sq) break;
+                    const double rx = base_pc[0] - tr_c.vector[0];
+                    const double ry = base_pc[1] - tr_c.vector[1];
+                    const double rz = base_pc[2] - tr_c.vector[2];
+                    if (rx * rx + ry * ry + rz * rz > pcut_sq) continue;
+                    if (!build_sr_coulomb_r(lmax, rho, rx, ry, rz, omega, r_scratch, r0)) {
+                      std::lock_guard<std::mutex> lk(err_mutex_exx);
+                      error = "short-range 3c moment failed in k-point RS-GDF exchange gradient";
+                      failed_exx.store(true, std::memory_order_relaxed);
+                      return;
+                    }
+                    for (std::size_t u = 0; u < nq; ++u) {
+                      double c = 1.0, s = 0.0;
+                      bloch_phase_from_shifts(exx_df.q_blocks[u].q_frac, n_c0, tr_c.shift, c, s);
+                      s = -s;
+                      double* dr = r_sum_re[u].data();
+                      double* di = r_sum_im[u].data();
+                      for (std::size_t k = 0; k < r_size; ++k) {
+                        dr[k] += c * r0[k];
+                        di[k] += s * r0[k];
+                      }
+                      if (need_strain) {
+                        for (std::size_t k = 0; k < r_size; ++k) {
+                          const double rr = c * r0[k];
+                          const double ri = s * r0[k];
+                          rv_re[0][u][k] += rx * rr;
+                          rv_im[0][u][k] += rx * ri;
+                          rv_re[1][u][k] += ry * rr;
+                          rv_im[1][u][k] += ry * ri;
+                          rv_re[2][u][k] += rz * rr;
+                          rv_im[2][u][k] += rz * ri;
+                        }
+                      }
+                    }
+                    any_ip = true;
+                  }
+                  if (!any_ip) continue;
+
+                  for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+                    const auto& lc = shp.cart_components[cp_i];
+                    const std::size_t p_size = static_cast<std::size_t>(pdim) * pdim * pdim;
+                    std::vector<double> hc(p_size, 0.0);
+                    for (unsigned gx_t = 0; gx_t <= lc[0]; ++gx_t) {
+                      const double egx = ep.at(lc[0], 0, gx_t) * ((gx_t & 1u) ? -1.0 : 1.0);
+                      if (egx == 0.0) continue;
+                      for (unsigned gy_t = 0; gy_t <= lc[1]; ++gy_t) {
+                        const double egy = egx * ep.at(lc[1], 0, gy_t) * ((gy_t & 1u) ? -1.0 : 1.0);
+                        if (egy == 0.0) continue;
+                        for (unsigned gz_t = 0; gz_t <= lc[2]; ++gz_t) {
+                          hc[(static_cast<std::size_t>(gx_t) * pdim + gy_t) * pdim + gz_t] =
+                              egy * ep.at(lc[2], 0, gz_t) * ((gz_t & 1u) ? -1.0 : 1.0);
+                        }
+                      }
+                    }
+
+                    for (std::size_t u = 0; u < nq; ++u) {
+                      const std::size_t hb = u * uc_stride + cp_i * h_size;
+                      const double* hax_r = h_dax_re.data() + hb;
+                      const double* hax_i = h_dax_im.data() + hb;
+                      const double* hay_r = h_day_re.data() + hb;
+                      const double* hay_i = h_day_im.data() + hb;
+                      const double* haz_r = h_daz_re.data() + hb;
+                      const double* haz_i = h_daz_im.data() + hb;
+                      const double* hbx_r = h_dbx_re.data() + hb;
+                      const double* hbx_i = h_dbx_im.data() + hb;
+                      const double* hby_r = h_dby_re.data() + hb;
+                      const double* hby_i = h_dby_im.data() + hb;
+                      const double* hbz_r = h_dbz_re.data() + hb;
+                      const double* hbz_i = h_dbz_im.data() + hb;
+
+                      for (unsigned tx = 0; tx <= lab_grad; ++tx) {
+                        for (unsigned ty = 0; ty <= lab_grad - tx; ++ty) {
+                          const std::size_t hoff =
+                              (static_cast<std::size_t>(tx) * hdim + ty) * hdim;
+                          for (unsigned tz = 0; tz <= lab_grad - tx - ty; ++tz) {
+                            const std::size_t hi = hoff + tz;
+                            const double dax_r = hax_r[hi], dax_i = hax_i[hi];
+                            const double day_r = hay_r[hi], day_i = hay_i[hi];
+                            const double daz_r = haz_r[hi], daz_i = haz_i[hi];
+                            const double dbx_r = hbx_r[hi], dbx_i = hbx_i[hi];
+                            const double dby_r = hby_r[hi], dby_i = hby_i[hi];
+                            const double dbz_r = hbz_r[hi], dbz_i = hbz_i[hi];
+                            if (dax_r == 0.0 && dax_i == 0.0 && day_r == 0.0 && day_i == 0.0 &&
+                                daz_r == 0.0 && daz_i == 0.0 && dbx_r == 0.0 && dbx_i == 0.0 &&
+                                dby_r == 0.0 && dby_i == 0.0 && dbz_r == 0.0 && dbz_i == 0.0) {
+                              continue;
+                            }
+                            double rr = 0.0, ri = 0.0;
+                            double rvr[3]{0.0, 0.0, 0.0}, rvi[3]{0.0, 0.0, 0.0};
+                            for (unsigned gx_t = 0; gx_t <= lc[0]; ++gx_t) {
+                              for (unsigned gy_t = 0; gy_t <= lc[1]; ++gy_t) {
+                                const std::size_t roff =
+                                    (static_cast<std::size_t>(tx + gx_t) * rdim + (ty + gy_t)) *
+                                    rdim;
+                                const std::size_t coff =
+                                    (static_cast<std::size_t>(gx_t) * pdim + gy_t) * pdim;
+                                for (unsigned gz_t = 0; gz_t <= lc[2]; ++gz_t) {
+                                  const double cval = hc[coff + gz_t];
+                                  if (cval == 0.0) continue;
+                                  const std::size_t ridx = roff + tz + gz_t;
+                                  rr += cval * r_sum_re[u][ridx];
+                                  ri += cval * r_sum_im[u][ridx];
+                                  if (need_strain) {
+                                    for (int b = 0; b < 3; ++b) {
+                                      rvr[b] += cval * rv_re[b][u][ridx];
+                                      rvi[b] += cval * rv_im[b][u][ridx];
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                            const double pr = pre * rr;
+                            const double pi = pre * ri;
+                            // Re[(d_re + i d_im) * (pr + i pi)] = d_re*pr - d_im*pi
+                            ga[0] += dax_r * pr - dax_i * pi;
+                            ga[1] += day_r * pr - day_i * pi;
+                            ga[2] += daz_r * pr - daz_i * pi;
+                            gb[0] += dbx_r * pr - dbx_i * pi;
+                            gb[1] += dby_r * pr - dby_i * pi;
+                            gb[2] += dbz_r * pr - dbz_i * pi;
+                            if (need_strain) {
+                              const double dab_r[3]{dax_r + dbx_r, day_r + dby_r, daz_r + dbz_r};
+                              const double dab_i[3]{dax_i + dbx_i, day_i + dby_i, daz_i + dbz_i};
+                              for (int a = 0; a < 3; ++a) {
+                                for (int b = 0; b < 3; ++b) {
+                                  ls[static_cast<std::size_t>(3 * a + b)] +=
+                                      pre * (dab_r[a] * rvr[b] - dab_i[a] * rvi[b]);
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+
+                if (need_grad && !all_same_atom) {
+                  lg[3u * sha.atom_index] += ga[0];
+                  lg[3u * sha.atom_index + 1u] += ga[1];
+                  lg[3u * sha.atom_index + 2u] += ga[2];
+                  lg[3u * shb.atom_index] += gb[0];
+                  lg[3u * shb.atom_index + 1u] += gb[1];
+                  lg[3u * shb.atom_index + 2u] += gb[2];
+                  lg[3u * shp.atom_index] -= ga[0] + gb[0];
+                  lg[3u * shp.atom_index + 1u] -= ga[1] + gb[1];
+                  lg[3u * shp.atom_index + 2u] -= ga[2] + gb[2];
+                }
+                if (need_strain) {
+                  for (int a = 0; a < 3; ++a) {
+                    const double d_rel_a = beta_over_p * ga[a] - alpha_over_p * gb[a];
+                    for (int b = 0; b < 3; ++b) {
+                      ls[static_cast<std::size_t>(3 * a + b)] += d_rel_a * d_vec[b];
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    });
+    if (failed_exx.load(std::memory_order_relaxed)) return false;
+    for (unsigned t = 0; t < nthreads_3c; ++t) {
+      if (need_grad) {
+        for (std::size_t k = 0; k < grad_out->size(); ++k) (*grad_out)[k] += tls_g3[t][k];
+      }
+      if (need_strain) {
+        for (std::size_t k = 0; k < 9u; ++k) (*strain_grad_out)[k] += tls_s3[t][k];
+      }
+    }
+  }
+  return true;
+}
+
 }  // namespace generativeqc::integrals

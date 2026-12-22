@@ -465,26 +465,28 @@ cannot be silently unpacked as a finite atom list.
 Currently, CPU and CUDA `gfn2-xtb` admit neutral 3-D Gamma-only `energy`,
 analytic `forces`, and analytic Cauchy `stress` calculations through
 `Calculator.singlepoint` and `PreparedBatch` (with Fermi-Dirac occupations at
-300 K targeting Mermin free energy). CPU and CUDA FP64 pure semilocal `pbe-rks`
-and `r2scan-rks` (without dispersion corrections or effective core potentials)
-admit neutral spin-paired singlet (`multiplicity == 1`) 3-D Gamma-only and
-general Brillouin-zone k-point (`KPointSampling.gamma_centered`,
-`KPointSampling.monkhorst_pack`, and `KPointSampling.explicit`) `energy`,
-analytic atomic `forces`, and analytic Cauchy `stress` calculations through
-`Calculator.singlepoint(..., kpoints=..., occupations=...)`, supporting both
-fixed closed-shell occupations (targeting internal energy) and metallic
-smearing (`OccupationMetadata.fermi_dirac`, `OccupationMetadata.gaussian`, and
-`OccupationMetadata.methfessel_paxton` targeting the variational Mermin free
-energy, including odd-electron neutral metallic unit cells), using Ewald-split
-one-electron operators, bounded range-separated periodic Gaussian density
-fitting, and periodic Becke unit-cell quadrature over the shared compiler-owned
-PBE and r2SCAN XC evaluators. Periodic `pbe-rks`/`r2scan-rks`
-`PreparedBatch`, charged cells, spin-polarized (`multiplicity > 1`) cells,
-unsmeared odd-electron cells, mixed periodic/molecular batches, other methods,
-and non-admitted endpoints (`singlepoint_components`, `hessian`,
-`hessian_vector_product`, `check_stability`, `estimate_resources`, and
-`PrecisionCalculator`) raise `NotImplementedError` before native allocation or
-SCF work begins.
+300 K targeting Mermin free energy). CPU and CUDA FP64 `pbe-rks`, `r2scan-rks`,
+and global hybrid `pbe0-rks` (without dispersion corrections or effective core
+potentials) admit neutral spin-paired singlet (`multiplicity == 1`) 3-D
+Gamma-only and general Brillouin-zone k-point (`KPointSampling.gamma_centered`,
+`KPointSampling.monkhorst_pack`, and `KPointSampling.explicit` for semilocal
+functionals; uniform 3-D meshes for hybrid `pbe0-rks` with Ewald/Madelung
+$G = 0$ singularity treatment) `energy`, analytic atomic `forces`, and analytic
+Cauchy `stress` calculations through `Calculator.singlepoint(..., kpoints=...,
+occupations=...)`, supporting both fixed closed-shell occupations (targeting
+internal energy) and metallic smearing (`OccupationMetadata.fermi_dirac`,
+`OccupationMetadata.gaussian`, and `OccupationMetadata.methfessel_paxton`
+targeting the variational Mermin free energy, including odd-electron neutral
+metallic unit cells), using Ewald-split one-electron operators, bounded
+range-separated periodic Gaussian density fitting (Coulomb and exact exchange),
+and periodic Becke unit-cell quadrature over the shared compiler-owned PBE,
+r2SCAN, and PBE0 XC evaluators. Periodic DFT `PreparedBatch`, charged cells,
+spin-polarized (`multiplicity > 1`) cells, unsmeared odd-electron cells,
+non-uniform k-point meshes for hybrid `pbe0-rks`, mixed periodic/molecular
+batches, other methods, and non-admitted endpoints (`singlepoint_components`,
+`hessian`, `hessian_vector_product`, `check_stability`, `estimate_resources`,
+and `PrecisionCalculator`) raise `NotImplementedError` before native allocation
+or SCF work begins.
 
 (python-periodic-ownership)=
 ## Periodic record ownership and cache identity

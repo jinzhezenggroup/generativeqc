@@ -23,6 +23,8 @@ ci_prioritize_posthf_files() {
     tests/python/test_ccsd_t_complete_gradient.py
     tests/python/test_ecp_stationary_cpu.py
     tests/python/test_cc_triples_response.py
+    tests/python/test_periodic_r2scan_rks.py
+    tests/python/test_periodic_kpoints_rks.py
     tests/python/test_ecp_f.py
     tests/python/test_hessian_reference.py
     tests/python/test_hessian_analytic.py

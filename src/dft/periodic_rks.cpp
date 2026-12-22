@@ -1014,8 +1014,9 @@ bool integrate_periodic_pbe_rks(const core::PeriodicCell& cell,
           return false;
         }
       } else {
-        // Shared compiler-owned PBE XC evaluator (zero functional duplication).
-        const auto val = point::evaluate(true, rho_spin, grad_spin);
+        // Shared compiler-owned PBE/PBE0 XC evaluator (zero functional duplication).
+        const double x_scale = (functional == PeriodicXcFunctional::Pbe0) ? 0.75 : 1.0;
+        const auto val = point::evaluate(true, rho_spin, grad_spin, x_scale, 1.0);
         if (!val.valid) {
           error = "shared PBE XC point evaluator rejected periodic density feature";
           return false;
@@ -1488,7 +1489,8 @@ bool evaluate_periodic_pbe_xc_derivatives(
           return;
         }
       } else {
-        const auto val = point::evaluate(true, rho_spin, grad_spin);
+        const double x_scale = (functional == PeriodicXcFunctional::Pbe0) ? 0.75 : 1.0;
+        const auto val = point::evaluate(true, rho_spin, grad_spin, x_scale, 1.0);
         if (!val.valid) {
           if (tls_err[tid].empty()) {
             tls_err[tid] = "shared PBE XC evaluator rejected density during force evaluation";
@@ -2341,7 +2343,8 @@ bool integrate_periodic_kpoints_rks(
           return false;
         }
       } else {
-        const auto val = point::evaluate(true, rho_spin, grad_spin);
+        const double x_scale = (functional == PeriodicXcFunctional::Pbe0) ? 0.75 : 1.0;
+        const auto val = point::evaluate(true, rho_spin, grad_spin, x_scale, 1.0);
         if (!val.valid) {
           error = "shared PBE XC point evaluator rejected periodic k-point density feature";
           return false;
@@ -2723,7 +2726,8 @@ bool evaluate_periodic_kpoints_xc_derivatives(
           return;
         }
       } else {
-        const auto val = point::evaluate(true, rho_spin, grad_spin);
+        const double x_scale = (functional == PeriodicXcFunctional::Pbe0) ? 0.75 : 1.0;
+        const auto val = point::evaluate(true, rho_spin, grad_spin, x_scale, 1.0);
         if (!val.valid) {
           if (tls_err[tid].empty()) {
             tls_err[tid] = "shared PBE XC evaluator rejected density during k-point derivatives";
@@ -3037,6 +3041,12 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
     return false;
   }
   for (auto& kp : kpoints) kp.weight /= weight_sum;
+  const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
+  const double ax = is_pbe0 ? 0.25 : 0.0;
+  std::array<std::size_t, 3> pbe0_kmesh{1u, 1u, 1u};
+  if (is_pbe0) {
+    if (!integrals::infer_uniform_kpoint_mesh(kpoints, pbe0_kmesh, error)) return false;
+  }
   integrals::PeriodicOneElectronKPoints one_e;
   if (!integrals::build_periodic_one_electron_kpoints(cell, normalized_orb, kpoints, gopt, one_e,
                                                       error)) {
@@ -3077,6 +3087,54 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
                                                 one_e.overlap_k, gopt, df, error)) {
     return false;
   }
+
+  double madelung_const = 0.0;
+  std::array<double, 9> d_madelung_d_eps{};
+  integrals::PeriodicRsGdfKPointsExchange exx_df;
+  if (is_pbe0) {
+    if (!integrals::evaluate_periodic_madelung_constant(
+            cell, pbe0_kmesh, options.ewald_eta_override, options.screening_tolerance,
+            madelung_const, options.compute_stress ? &d_madelung_d_eps : nullptr, error)) {
+      return false;
+    }
+    if (!integrals::build_periodic_rs_gdf_kpoints_exchange(
+            cell, normalized_orb, normalized_aux, kpoints, one_e.overlap_k, gopt, exx_df, error)) {
+      return false;
+    }
+  }
+
+  auto triple_hermitian_complex = [nbf](const std::vector<std::complex<double>>& a,
+                                        const std::vector<std::complex<double>>& b) {
+    std::vector<std::complex<double>> ab(nbf * nbf, {0.0, 0.0});
+    for (std::size_t i = 0; i < nbf; ++i) {
+      for (std::size_t k = 0; k < nbf; ++k) {
+        const auto aik = a[i * nbf + k];
+        if (aik == std::complex<double>{0.0, 0.0}) continue;
+        for (std::size_t j = 0; j < nbf; ++j) {
+          ab[i * nbf + j] += aik * b[k * nbf + j];
+        }
+      }
+    }
+    std::vector<std::complex<double>> out(nbf * nbf, {0.0, 0.0});
+    for (std::size_t i = 0; i < nbf; ++i) {
+      for (std::size_t k = 0; k < nbf; ++k) {
+        const auto abik = ab[i * nbf + k];
+        if (abik == std::complex<double>{0.0, 0.0}) continue;
+        for (std::size_t j = 0; j < nbf; ++j) {
+          out[i * nbf + j] += abik * a[k * nbf + j];
+        }
+      }
+    }
+    for (std::size_t i = 0; i < nbf; ++i) {
+      out[i * nbf + i] = {out[i * nbf + i].real(), 0.0};
+      for (std::size_t j = 0; j < i; ++j) {
+        const auto sym = 0.5 * (out[i * nbf + j] + std::conj(out[j * nbf + i]));
+        out[i * nbf + j] = sym;
+        out[j * nbf + i] = std::conj(sym);
+      }
+    }
+    return out;
+  };
 
   PeriodicUnitCellGrid grid;
   if (!detail::build_periodic_becke_grid(cell, normalized_orb, options.grid_spec,
@@ -3156,11 +3214,11 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
   bool converged = false;
   unsigned iter = 0;
 
-  std::vector<std::vector<std::complex<double>>> j_k, vxc_k;
+  std::vector<std::vector<std::complex<double>>> j_k, vxc_k, k_k;
   std::vector<std::vector<std::complex<double>>> fock_k(
       nk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
   double exc = 0.0, quad_e = 0.0, total_e = 0.0;
-  double e_kin = 0.0, e_nuc = 0.0, e_j = 0.0;
+  double e_kin = 0.0, e_nuc = 0.0, e_j = 0.0, e_exx = 0.0;
 
   const std::size_t flat_dim = 2u * nk * nbf * nbf;
   std::vector<double> fock_flat(flat_dim, 0.0);
@@ -3168,6 +3226,7 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
 
   for (iter = 1u; iter <= options.max_iterations; ++iter) {
     if (!df.build_coulomb_j(densities_k, j_k, error)) return false;
+    if (is_pbe0 && !exx_df.build_exchange_k(densities_k, k_k, error)) return false;
     if (!integrate_periodic_kpoints_rks(cell, grid_shells, ao_trans, grid, kpoints, nbf, ao_cache,
                                         densities_k, options.xc_functional, exc, quad_e, vxc_k,
                                         error)) {
@@ -3177,14 +3236,26 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
     e_kin = 0.0;
     e_nuc = 0.0;
     e_j = 0.0;
+    e_exx = 0.0;
     double res_sq_sum = 0.0;
     for (std::size_t m = 0; m < nk; ++m) {
       const double wk = kpoints[m].weight;
       const double sqrt_wk = std::sqrt(wk);
-      for (std::size_t i = 0; i < nbf * nbf; ++i) {
-        fock_k[m][i] = hcore_k[m][i] + j_k[m][i] + vxc_k[m][i];
-        fock_flat[2u * (m * nbf * nbf + i)] = fock_k[m][i].real();
-        fock_flat[2u * (m * nbf * nbf + i) + 1u] = fock_k[m][i].imag();
+      if (is_pbe0) {
+        const auto sds = triple_hermitian_complex(one_e.overlap_k[m], densities_k[m]);
+        for (std::size_t i = 0; i < nbf * nbf; ++i) {
+          k_k[m][i] += madelung_const * sds[i];
+          fock_k[m][i] = hcore_k[m][i] + j_k[m][i] + vxc_k[m][i] - (0.5 * ax) * k_k[m][i];
+          fock_flat[2u * (m * nbf * nbf + i)] = fock_k[m][i].real();
+          fock_flat[2u * (m * nbf * nbf + i) + 1u] = fock_k[m][i].imag();
+        }
+        e_exx += (-0.25 * ax) * wk * trace_product_hermitian(densities_k[m], k_k[m]);
+      } else {
+        for (std::size_t i = 0; i < nbf * nbf; ++i) {
+          fock_k[m][i] = hcore_k[m][i] + j_k[m][i] + vxc_k[m][i];
+          fock_flat[2u * (m * nbf * nbf + i)] = fock_k[m][i].real();
+          fock_flat[2u * (m * nbf * nbf + i) + 1u] = fock_k[m][i].imag();
+        }
       }
       e_kin += wk * trace_product_hermitian(densities_k[m], one_e.kinetic_k[m]);
       e_nuc += wk * trace_product_hermitian(densities_k[m], one_e.nuclear_k[m]);
@@ -3200,7 +3271,7 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
         res_flat[2u * (m * nbf * nbf + i) + 1u] = sqrt_wk * ri;
       }
     }
-    const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+    const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc + e_exx;
     total_e = internal_e + current_entropy;
     last_rrms = std::sqrt(res_sq_sum / static_cast<double>(nbf * nbf));
     if (std::isfinite(prev_energy)) last_de = std::abs(total_e - prev_energy);
@@ -3249,6 +3320,7 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
 
   // Strict final physical verification at the converged density.
   if (!df.build_coulomb_j(densities_k, j_k, error)) return false;
+  if (is_pbe0 && !exx_df.build_exchange_k(densities_k, k_k, error)) return false;
   if (!integrate_periodic_kpoints_rks(cell, grid_shells, ao_trans, grid, kpoints, nbf, ao_cache,
                                       densities_k, options.xc_functional, exc, quad_e, vxc_k,
                                       error)) {
@@ -3257,12 +3329,24 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
   e_kin = 0.0;
   e_nuc = 0.0;
   e_j = 0.0;
+  e_exx = 0.0;
+  double mad_dsds_trace = 0.0;
   double elec_count = 0.0;
   double final_res_sq = 0.0;
   for (std::size_t m = 0; m < nk; ++m) {
     const double wk = kpoints[m].weight;
-    for (std::size_t i = 0; i < nbf * nbf; ++i) {
-      fock_k[m][i] = hcore_k[m][i] + j_k[m][i] + vxc_k[m][i];
+    if (is_pbe0) {
+      const auto sds = triple_hermitian_complex(one_e.overlap_k[m], densities_k[m]);
+      mad_dsds_trace += wk * trace_product_hermitian(densities_k[m], sds);
+      for (std::size_t i = 0; i < nbf * nbf; ++i) {
+        k_k[m][i] += madelung_const * sds[i];
+        fock_k[m][i] = hcore_k[m][i] + j_k[m][i] + vxc_k[m][i] - (0.5 * ax) * k_k[m][i];
+      }
+      e_exx += (-0.25 * ax) * wk * trace_product_hermitian(densities_k[m], k_k[m]);
+    } else {
+      for (std::size_t i = 0; i < nbf * nbf; ++i) {
+        fock_k[m][i] = hcore_k[m][i] + j_k[m][i] + vxc_k[m][i];
+      }
     }
     e_kin += wk * trace_product_hermitian(densities_k[m], one_e.kinetic_k[m]);
     e_nuc += wk * trace_product_hermitian(densities_k[m], one_e.nuclear_k[m]);
@@ -3274,7 +3358,7 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
       final_res_sq += wk * (res_m[i].real() * res_m[i].real() + res_m[i].imag() * res_m[i].imag());
     }
   }
-  const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+  const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc + e_exx;
   // Refresh entropy/chemical potential from the final physical Fock only when
   // converged; unconverged results retain the entropy paired with the density
   // used to evaluate internal_e.
@@ -3303,17 +3387,26 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
         w_mats_k[m] = energy_weighted_density_occupations_complex(
             coeff_k[m], eps_k[m], smeared_occ.occupations_k[m], nbf, nmo_k[m]);
       }
+      if (is_pbe0) {
+        // Explicit dS derivative of E_K^mad = -(ax/4) xi_Mad sum w_m Tr[D S D S]
+        // enters -Tr[W_eff dS] via W_eff += +(ax/2) xi_Mad (D S D).
+        const auto dsd = triple_hermitian_complex(densities_k[m], one_e.overlap_k[m]);
+        const double fac = 0.5 * ax * madelung_const;
+        for (std::size_t i = 0; i < nbf * nbf; ++i) w_mats_k[m][i] += fac * dsd[i];
+      }
     }
 
-    std::vector<double> g_ion, g_1e, g_df, g_xc;
-    std::array<double, 9> s_ion{}, s_1e{}, s_df{}, s_xc{};
+    std::vector<double> g_ion, g_1e, g_df, g_exx, g_xc;
+    std::array<double, 9> s_ion{}, s_1e{}, s_df{}, s_exx{}, s_xc{};
     std::vector<double>* p_g_ion = options.compute_forces ? &g_ion : nullptr;
     std::vector<double>* p_g_1e = options.compute_forces ? &g_1e : nullptr;
     std::vector<double>* p_g_df = options.compute_forces ? &g_df : nullptr;
+    std::vector<double>* p_g_exx = options.compute_forces ? &g_exx : nullptr;
     std::vector<double>* p_g_xc = options.compute_forces ? &g_xc : nullptr;
     std::array<double, 9>* p_s_ion = options.compute_stress ? &s_ion : nullptr;
     std::array<double, 9>* p_s_1e = options.compute_stress ? &s_1e : nullptr;
     std::array<double, 9>* p_s_df = options.compute_stress ? &s_df : nullptr;
+    std::array<double, 9>* p_s_exx = options.compute_stress ? &s_exx : nullptr;
     std::array<double, 9>* p_s_xc = options.compute_stress ? &s_xc : nullptr;
 
     if (!integrals::evaluate_periodic_ion_ewald_derivatives(
@@ -3328,18 +3421,30 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
                                                   options.xc_functional, p_g_xc, p_s_xc, error)) {
       return false;
     }
+    if (is_pbe0) {
+      if (!integrals::evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
+              cell, normalized_orb, normalized_aux, exx_df, densities_k, ax, gopt, p_g_exx, p_s_exx,
+              error)) {
+        return false;
+      }
+    } else if (options.compute_forces) {
+      g_exx.assign(3u * normalized_orb.atoms.size(), 0.0);
+    }
     if (options.compute_forces) {
       const std::size_t n3 = 3u * normalized_orb.atoms.size();
       result.forces.assign(n3, 0.0);
       for (std::size_t k = 0; k < n3; ++k) {
-        result.forces[k] = -(g_ion[k] + g_1e[k] + g_df[k] + g_xc[k]);
+        result.forces[k] = -(g_ion[k] + g_1e[k] + g_df[k] + g_exx[k] + g_xc[k]);
       }
     }
     if (options.compute_stress) {
       const double inv_vol = 1.0 / cell.volume();
+      const double mad_strain_coeff = is_pbe0 ? (-0.25 * ax * mad_dsds_trace) : 0.0;
       std::array<double, 9> raw{};
       for (std::size_t k = 0; k < 9u; ++k) {
-        raw[k] = (s_ion[k] + s_1e[k] + s_df[k] + s_xc[k]) * inv_vol;
+        raw[k] = (s_ion[k] + s_1e[k] + s_df[k] + s_exx[k] + mad_strain_coeff * d_madelung_d_eps[k] +
+                  s_xc[k]) *
+                 inv_vol;
       }
       for (int a = 0; a < 3; ++a) {
         for (int b = 0; b < 3; ++b) {
@@ -3359,6 +3464,7 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
   result.kinetic_energy = e_kin;
   result.nuclear_energy = e_nuc;
   result.hartree_energy = e_j;
+  result.exact_exchange_energy = e_exx;
   result.xc_energy = exc;
   result.internal_energy = internal_e;
   result.entropy_energy = current_entropy;
@@ -3373,7 +3479,7 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
   result.df_omega = df.omega;
   result.grid_points = grid.size();
   result.canonical_mo_count = min_nmo;
-  result.df_retained_bytes = df.retained_bytes;
+  result.df_retained_bytes = df.retained_bytes + exx_df.retained_bytes;
   if (!eps_k.empty()) result.orbital_energies = eps_k[0];
   return true;
 }
@@ -3479,12 +3585,37 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
     return false;
   }
 
-  // 3. Build bounded Gamma-point RS-GDF Coulomb engine.
+  // 3. Build bounded Gamma-point RS-GDF Coulomb engine (+ Madelung constant for hybrid PBE0).
   integrals::PeriodicRsGdfGamma df;
   if (!integrals::build_periodic_rs_gdf_gamma(cell, normalized_orb, normalized_aux, one_e.overlap,
                                               gopt, df, error)) {
     return false;
   }
+  const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
+  const double ax = is_pbe0 ? 0.25 : 0.0;
+  double madelung_const = 0.0;
+  std::array<double, 9> d_madelung_d_eps{};
+  if (is_pbe0) {
+    if (!integrals::evaluate_periodic_madelung_constant(
+            cell, {1u, 1u, 1u}, options.ewald_eta_override, options.screening_tolerance,
+            madelung_const, options.compute_stress ? &d_madelung_d_eps : nullptr, error)) {
+      return false;
+    }
+  }
+  auto triple_sym_real = [nbf](const std::vector<double>& a, const std::vector<double>& b) {
+    std::vector<double> ab(nbf * nbf, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, a.data(), b.data(), ab.data(), 1.0, 0.0);
+    std::vector<double> out(nbf * nbf, 0.0);
+    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, ab.data(), a.data(), out.data(), 1.0, 0.0);
+    for (std::size_t i = 0; i < nbf; ++i) {
+      for (std::size_t j = 0; j < i; ++j) {
+        const double sym = 0.5 * (out[i * nbf + j] + out[j * nbf + i]);
+        out[i * nbf + j] = sym;
+        out[j * nbf + i] = sym;
+      }
+    }
+    return out;
+  };
 
   // 4. Build periodic Becke unit-cell quadrature grid and shell translation list.
   PeriodicUnitCellGrid grid;
@@ -3559,26 +3690,38 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
   bool converged = false;
   unsigned iter = 0;
 
-  std::vector<double> j_mat, vxc_mat, fock(nbf * nbf, 0.0);
+  std::vector<double> j_mat, k_mat, vxc_mat, fock(nbf * nbf, 0.0);
   double exc = 0.0;
+  double e_exx = 0.0;
   double quad_e = 0.0;
   double total_e = 0.0;
 
   for (iter = 1u; iter <= options.max_iterations; ++iter) {
     if (!df.build_coulomb_j(density, j_mat, error)) return false;
+    if (is_pbe0 && !df.build_exchange_k(density, k_mat, error)) return false;
     if (!integrate_periodic_pbe_rks(cell, grid_shells, ao_trans, grid, nbf, ao_cache, density,
                                     options.xc_functional, exc, quad_e, vxc_mat, error)) {
       return false;
     }
 
-    for (std::size_t i = 0; i < nbf * nbf; ++i) {
-      fock[i] = hcore[i] + j_mat[i] + vxc_mat[i];
+    if (is_pbe0) {
+      const auto sds = triple_sym_real(one_e.overlap, density);
+      for (std::size_t i = 0; i < nbf * nbf; ++i) {
+        k_mat[i] += madelung_const * sds[i];
+        fock[i] = hcore[i] + j_mat[i] + vxc_mat[i] - (0.5 * ax) * k_mat[i];
+      }
+      e_exx = (-0.25 * ax) * trace_product(density, k_mat);
+    } else {
+      e_exx = 0.0;
+      for (std::size_t i = 0; i < nbf * nbf; ++i) {
+        fock[i] = hcore[i] + j_mat[i] + vxc_mat[i];
+      }
     }
 
     const double e_kin = trace_product(density, one_e.kinetic);
     const double e_nuc = trace_product(density, one_e.nuclear);
     const double e_j = 0.5 * trace_product(density, j_mat);
-    total_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc + current_entropy;
+    total_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc + e_exx + current_entropy;
 
     const auto residual = scf::reference::commutator_residual(fock, density, one_e.overlap, nbf);
     last_rrms = scf::reference::residual_rms(residual);
@@ -3615,17 +3758,30 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
 
   // Strict final physical verification at the converged density.
   if (!df.build_coulomb_j(density, j_mat, error)) return false;
+  if (is_pbe0 && !df.build_exchange_k(density, k_mat, error)) return false;
   if (!integrate_periodic_pbe_rks(cell, grid_shells, ao_trans, grid, nbf, ao_cache, density,
                                   options.xc_functional, exc, quad_e, vxc_mat, error)) {
     return false;
   }
-  for (std::size_t i = 0; i < nbf * nbf; ++i) {
-    fock[i] = hcore[i] + j_mat[i] + vxc_mat[i];
+  double mad_dsds_trace = 0.0;
+  if (is_pbe0) {
+    const auto sds = triple_sym_real(one_e.overlap, density);
+    mad_dsds_trace = trace_product(density, sds);
+    for (std::size_t i = 0; i < nbf * nbf; ++i) {
+      k_mat[i] += madelung_const * sds[i];
+      fock[i] = hcore[i] + j_mat[i] + vxc_mat[i] - (0.5 * ax) * k_mat[i];
+    }
+    e_exx = (-0.25 * ax) * trace_product(density, k_mat);
+  } else {
+    e_exx = 0.0;
+    for (std::size_t i = 0; i < nbf * nbf; ++i) {
+      fock[i] = hcore[i] + j_mat[i] + vxc_mat[i];
+    }
   }
   const double e_kin = trace_product(density, one_e.kinetic);
   const double e_nuc = trace_product(density, one_e.nuclear);
   const double e_j = 0.5 * trace_product(density, j_mat);
-  const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc;
+  const double internal_e = one_e.ion_ewald_energy + e_kin + e_nuc + e_j + exc + e_exx;
   // Refresh entropy/chemical potential from the final physical Fock only when
   // converged; unconverged results retain the entropy paired with the density
   // used to evaluate internal_e.
@@ -3652,16 +3808,23 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
       w_mat = energy_weighted_density_from_occupations(coeff, eps, smeared_occ.occupations_k[0],
                                                        nbf, nmo);
     }
+    if (is_pbe0) {
+      const auto dsd = triple_sym_real(density, one_e.overlap);
+      const double fac = 0.5 * ax * madelung_const;
+      for (std::size_t i = 0; i < nbf * nbf; ++i) w_mat[i] += fac * dsd[i];
+    }
 
-    std::vector<double> g_ion, g_1e, g_df, g_xc;
-    std::array<double, 9> s_ion{}, s_1e{}, s_df{}, s_xc{};
+    std::vector<double> g_ion, g_1e, g_df, g_exx, g_xc;
+    std::array<double, 9> s_ion{}, s_1e{}, s_df{}, s_exx{}, s_xc{};
     std::vector<double>* p_g_ion = options.compute_forces ? &g_ion : nullptr;
     std::vector<double>* p_g_1e = options.compute_forces ? &g_1e : nullptr;
     std::vector<double>* p_g_df = options.compute_forces ? &g_df : nullptr;
+    std::vector<double>* p_g_exx = options.compute_forces ? &g_exx : nullptr;
     std::vector<double>* p_g_xc = options.compute_forces ? &g_xc : nullptr;
     std::array<double, 9>* p_s_ion = options.compute_stress ? &s_ion : nullptr;
     std::array<double, 9>* p_s_1e = options.compute_stress ? &s_1e : nullptr;
     std::array<double, 9>* p_s_df = options.compute_stress ? &s_df : nullptr;
+    std::array<double, 9>* p_s_exx = options.compute_stress ? &s_exx : nullptr;
     std::array<double, 9>* p_s_xc = options.compute_stress ? &s_xc : nullptr;
 
     if (!integrals::evaluate_periodic_ion_ewald_derivatives(
@@ -3676,18 +3839,30 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
                                               options.xc_functional, p_g_xc, p_s_xc, error)) {
       return false;
     }
+    if (is_pbe0) {
+      if (!integrals::evaluate_periodic_rs_gdf_gamma_exchange_derivatives(
+              cell, normalized_orb, normalized_aux, df, density, ax, gopt, p_g_exx, p_s_exx,
+              error)) {
+        return false;
+      }
+    } else if (options.compute_forces) {
+      g_exx.assign(3u * normalized_orb.atoms.size(), 0.0);
+    }
     if (options.compute_forces) {
       const std::size_t n3 = 3u * normalized_orb.atoms.size();
       result.forces.assign(n3, 0.0);
       for (std::size_t k = 0; k < n3; ++k) {
-        result.forces[k] = -(g_ion[k] + g_1e[k] + g_df[k] + g_xc[k]);
+        result.forces[k] = -(g_ion[k] + g_1e[k] + g_df[k] + g_exx[k] + g_xc[k]);
       }
     }
     if (options.compute_stress) {
       const double inv_vol = 1.0 / cell.volume();
+      const double mad_strain_coeff = is_pbe0 ? (-0.25 * ax * mad_dsds_trace) : 0.0;
       std::array<double, 9> raw{};
       for (std::size_t k = 0; k < 9u; ++k) {
-        raw[k] = (s_ion[k] + s_1e[k] + s_df[k] + s_xc[k]) * inv_vol;
+        raw[k] = (s_ion[k] + s_1e[k] + s_df[k] + s_exx[k] + mad_strain_coeff * d_madelung_d_eps[k] +
+                  s_xc[k]) *
+                 inv_vol;
       }
       for (int a = 0; a < 3; ++a) {
         for (int b = 0; b < 3; ++b) {
@@ -3707,6 +3882,7 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
   result.kinetic_energy = e_kin;
   result.nuclear_energy = e_nuc;
   result.hartree_energy = e_j;
+  result.exact_exchange_energy = e_exx;
   result.xc_energy = exc;
   result.internal_energy = internal_e;
   result.entropy_energy = current_entropy;
