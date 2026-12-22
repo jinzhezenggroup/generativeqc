@@ -2504,11 +2504,11 @@ class Calculator(
 
     def hessian_vector_product(
         self,
-        atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
+        atoms: Cell | Iterable[Atom | tuple[str | int, Sequence[float]]],
         direction: typing.Any,
         *,
-        charge: int = 0,
-        multiplicity: int = 1,
+        charge: int = _UNSET,
+        multiplicity: int = _UNSET,
         cache: typing.Any = ".artifacts",
         integral_budget_bytes: int = 64 << 20,
         solver_options: typing.Any = None,
@@ -2575,29 +2575,43 @@ class Calculator(
         Return a detached response record whose ``value`` has that shape;
         the Cartesian Hessian uses Hartree/Bohr squared. Invalid directions,
         failed response solves and exceeded budgets raise before publication.
+        For periodic :class:`Cell` inputs on methods with analytic periodic
+        forces, evaluates an unprojected fixed-cell centered directional
+        difference of native analytic periodic forces and rejects molecular-only
+        derivative resource controls.
         See :ref:`python-calculation-values` and :ref:`python-calculation-errors`."""
         from .periodic import Cell as PeriodicCellType
-        from .periodic import _reject_unadmitted_periodic_system
 
         if isinstance(atoms, PeriodicCellType):
-            _reject_unadmitted_periodic_system(
-                atoms,
-                method_name=self._method_name,
-                capabilities=self._capabilities,
-                operation="hvp",
-            )
-            periodic_caps = self._capabilities.periodic
             if (
-                self._device_name not in periodic_caps.supported_backends
-                or "forces" not in periodic_caps.supported_properties
+                max_eri_primitives is not None
+                or max_map_terms is not None
+                or numeric_budget_bytes is not None
+                or response_budget_bytes is not None
+                or grid_budget_bytes is not None
+                or solver_options is not None
+                or integral_budget_bytes != (64 << 20)
+                or max_nonlocal_pairs != 2_000_000_000
             ):
                 raise NotImplementedError(
-                    f"periodic HVP requires analytic periodic forces for "
-                    f"{self._method_name!r} on backend {self._device_name!r}"
+                    "molecular derivative resource/solver controls are not supported "
+                    "for periodic Cell HVP evaluation"
                 )
+            self._validate_periodic_request(
+                atoms,
+                charge=charge,
+                multiplicity=multiplicity,
+                requested_properties=frozenset({"energy", "forces"}),
+                operation="hvp",
+            )
             from .phonons import compute_periodic_hvp
 
             return compute_periodic_hvp(self, atoms, direction)
+
+        if charge is _UNSET:
+            charge = 0
+        if multiplicity is _UNSET:
+            multiplicity = 1
 
         from ._native_hessian import checked_direction
 
@@ -2755,10 +2769,10 @@ class Calculator(
 
     def hessian(
         self,
-        atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
+        atoms: Cell | Iterable[Atom | tuple[str | int, Sequence[float]]],
         *,
-        charge: int = 0,
-        multiplicity: int = 1,
+        charge: int = _UNSET,
+        multiplicity: int = _UNSET,
         block_size: int | None = None,
         cache: typing.Any = ".artifacts",
         strategy: str | None = None,
@@ -2773,11 +2787,20 @@ class Calculator(
         response_budget_bytes: int | None = None,
         response_cache_precision: str = "fp64",
     ) -> typing.Any:
-        """Assemble a bounded raw analytic semilocal or hybrid Cartesian Hessian.
+        """Assemble a bounded analytic molecular Hessian or periodic Gamma force constants.
 
-        The matrix is never post-hoc symmetrized. The output budget must hold
-        both the dense matrix and immutable publication; integral/response
-        resources retain their independently checked contracts.
+        For finite molecular inputs, the returned matrix is raw analytic and
+        never post-hoc symmetrized or projected. For periodic :class:`Cell`
+        inputs, evaluates centered differences of native analytic periodic
+        forces and returns a :class:`PeriodicForceConstants` record whose
+        default ``matrix`` applies symmetrization and translational acoustic
+        sum-rule projection (raw residuals are reported on
+        ``raw_symmetry_error`` and ``raw_asr_residual``; use
+        :meth:`periodic_force_constants` with ``symmetrize=False,
+        project_acoustic_sum_rule=False`` for unprocessed periodic force
+        constants). The output budget must hold both the dense matrix and
+        immutable publication; integral/response resources retain their
+        independently checked contracts.
 
         The CPU PBE0 RKS and B3LYP RKS/UKS paths require direct all-electron FP64;
         Cartesian/spherical AOs and full-range exchange in (0, 1] are admitted.
@@ -2835,27 +2858,56 @@ class Calculator(
         and failure/lifetime rules are those of :ref:`python-calculation-backends`,
         :ref:`python-calculation-errors` and :ref:`python-calculation-ownership`."""
         from .periodic import Cell as PeriodicCellType
-        from .periodic import _reject_unadmitted_periodic_system
 
         if isinstance(atoms, PeriodicCellType):
-            _reject_unadmitted_periodic_system(
-                atoms,
-                method_name=self._method_name,
-                capabilities=self._capabilities,
-                operation="hessian",
-            )
-            periodic_caps = self._capabilities.periodic
             if (
-                self._device_name not in periodic_caps.supported_backends
-                or "forces" not in periodic_caps.supported_properties
+                block_size is not None
+                or strategy is not None
+                or max_eri_primitives is not None
+                or max_map_terms is not None
+                or numeric_budget_bytes is not None
+                or response_budget_bytes is not None
+                or grid_budget_bytes is not None
+                or solver_options is not None
+                or response_cache_precision != "fp64"
+                or integral_budget_bytes != (64 << 20)
+                or max_nonlocal_pairs != 2_000_000_000
             ):
                 raise NotImplementedError(
-                    f"periodic Hessian requires analytic periodic forces for "
-                    f"{self._method_name!r} on backend {self._device_name!r}"
+                    "molecular derivative resource/solver controls are not supported "
+                    "for periodic Cell Hessian evaluation"
+                )
+            self._validate_periodic_request(
+                atoms,
+                charge=charge,
+                multiplicity=multiplicity,
+                requested_properties=frozenset({"energy", "forces"}),
+                operation="hessian",
+            )
+            if (
+                type(output_budget_bytes) is not int
+                or not 0 < output_budget_bytes < 2**63
+            ):
+                raise ValueError(
+                    "output_budget_bytes must be a positive int64 byte count"
+                )
+            coordinates = 3 * len(atoms.atoms)
+            output_peak_bound = (
+                2 * coordinates * coordinates * np.dtype(np.float64).itemsize
+            )
+            if output_peak_bound > output_budget_bytes:
+                raise ValueError(
+                    "full periodic Hessian output and immutable publication exceed "
+                    "output_budget_bytes"
                 )
             from .phonons import compute_periodic_force_constants
 
             return compute_periodic_force_constants(self, atoms, supercell=(1, 1, 1))
+
+        if charge is _UNSET:
+            charge = 0
+        if multiplicity is _UNSET:
+            multiplicity = 1
 
         native_atoms = self._checked_public_second_order_atoms(
             atoms, multiplicity=multiplicity, endpoint="hessian"

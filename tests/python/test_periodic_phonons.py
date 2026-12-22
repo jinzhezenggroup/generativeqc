@@ -33,6 +33,7 @@ from generativeqc.phonons import (
     PeriodicHessianVectorProductResult,
     PeriodicPhononResult,
     PhononDosResult,
+    compute_periodic_hvp,
 )
 
 
@@ -217,7 +218,101 @@ def test_periodic_phonons_fail_closed_for_unadmitted_method() -> None:
     with pytest.raises(NotImplementedError):
         rhf.hessian_vector_product(cell, np.ones((2, 3)))
     with pytest.raises(NotImplementedError):
+        rhf.hessian_vector_product(cell, np.zeros((2, 3)))
+    with pytest.raises(NotImplementedError):
+        compute_periodic_hvp(rhf, cell, np.zeros((2, 3)))
+    with pytest.raises(NotImplementedError):
         rhf.periodic_phonons(cell)
+
+    # Zero-direction shortcut must still reject charged cells fail-closed.
+    gfn2 = Calculator("gfn2-xtb", device="cpu")
+    charged = Cell(
+        atoms=cell.atoms,
+        lattice=cell.lattice_matrix,
+        charge=1,
+        multiplicity=2,
+    )
+    with pytest.raises(NotImplementedError, match="neutral"):
+        gfn2.hessian_vector_product(charged, np.zeros((2, 3)))
+    with pytest.raises(NotImplementedError, match="neutral"):
+        compute_periodic_hvp(gfn2, charged, np.zeros((2, 3)))
+
+    # Conflicting charge/multiplicity and unsupported molecular controls fail closed.
+    with pytest.raises(ValueError, match="charge"):
+        gfn2.hessian(cell, charge=1)
+    with pytest.raises(ValueError, match="multiplicity"):
+        gfn2.hessian_vector_product(cell, np.zeros((2, 3)), multiplicity=3)
+    with pytest.raises(ValueError, match="output_budget_bytes"):
+        gfn2.hessian(cell, output_budget_bytes=1)
+    for bad_kwargs in (
+        {"max_eri_primitives": 10},
+        {"max_map_terms": 10},
+        {"numeric_budget_bytes": 1024},
+        {"response_budget_bytes": 1024},
+    ):
+        with pytest.raises(NotImplementedError):
+            gfn2.hessian(cell, **bad_kwargs)
+        with pytest.raises(NotImplementedError):
+            gfn2.hessian_vector_product(cell, np.zeros((2, 3)), **bad_kwargs)
+
+    # Complex and boolean inputs are rejected before float64 coercion.
+    with pytest.raises(ValueError, match="direction"):
+        compute_periodic_hvp(
+            gfn2, cell, np.array([[1.0 + 2.0j, 0.0, 0.0], [0.0, 0.0, 0.0]])
+        )
+    with pytest.raises(ValueError, match="direction"):
+        compute_periodic_hvp(gfn2, cell, [[True, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    with pytest.raises(ValueError, match="masses_dalton"):
+        gfn2.periodic_force_constants(cell, masses_dalton=[1.0 + 1.0j, 1.0])  # type: ignore[list-item]
+    with pytest.raises(ValueError, match="masses_dalton"):
+        gfn2.periodic_force_constants(cell, masses_dalton=[True, 1.0])
+
+
+def test_wigner_seitz_minimum_image_complete_for_skew_supercell() -> None:
+    """Verify LLL + exact dual-norm Wigner-Seitz search on a heavily sheared cell."""
+    from generativeqc.phonons import _build_wigner_seitz_vectors
+
+    prim = Cell(
+        atoms=[Atom("C", (0.0, 0.0, 0.0))],
+        lattice=((10.0, 0.0, 0.0), (40.0, 10.0, 0.0), (0.0, 0.0, 10.0)),
+    )
+    sc = prim.make_supercell((1, 2, 1))
+    ws = _build_wigner_seitz_vectors(prim, sc)
+    # Replica atom at (40, 10, 0) in supercell ((10,0,0),(80,20,0),(0,0,10)) has
+    # exact degenerate minimum images +-(0, 10, 0) (distance 10, outside {-2..2}^3).
+    imgs = ws[0][1]
+    assert imgs.shape == (2, 3)
+    norms = np.linalg.norm(imgs, axis=1)
+    np.testing.assert_allclose(norms, [10.0, 10.0], atol=1e-12)
+    sorted_imgs = imgs[np.argsort(imgs[:, 1])]
+    np.testing.assert_allclose(
+        sorted_imgs, [[0.0, -10.0, 0.0], [0.0, 10.0, 0.0]], atol=1e-12
+    )
+    # Averaged Bloch phase at q=(1/8, 1/4, 0) must be identically 0.
+    q_cart = np.array([0.125, 0.25, 0.0]) @ prim.reciprocal_lattice
+    phase = complex(np.mean(np.exp(1j * (imgs @ q_cart))))
+    assert abs(phase) < 1e-12
+    # Also reject complex/boolean frequency grids on phonon_dos.
+    fc = PeriodicForceConstants(
+        primitive_cell=prim,
+        supercell=sc,
+        supercell_mesh=(1, 2, 1),
+        force_constants=np.zeros((1, 2, 3, 3), dtype=np.float64),
+        full_hessian=np.zeros((6, 6), dtype=np.float64),
+        masses_dalton=np.array([12.0], dtype=np.float64),
+        raw_symmetry_error=0.0,
+        raw_asr_residual=0.0,
+        asr_projected=True,
+        step_bohr=5e-4,
+        force_evaluations=0,
+        periodic_backend="cpu",
+        method="gfn2-xtb",
+        _ws_vectors=tuple(tuple(row) for row in ws),
+    )
+    with pytest.raises(ValueError, match="frequencies_cm1"):
+        fc.phonon_dos(frequencies_cm1=np.array([10.0 + 1.0j, 20.0]), qmesh=(1, 1, 1))
+    with pytest.raises(ValueError, match="frequencies_cm1"):
+        fc.phonon_dos(frequencies_cm1=[True, 20.0], qmesh=(1, 1, 1))
 
 
 @pytest.mark.parametrize("method", ["gfn2-xtb", "pbe-rks"])

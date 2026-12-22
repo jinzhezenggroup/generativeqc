@@ -69,20 +69,44 @@ def _normalize_supercell_mesh(
     )
 
 
+def _strict_real_array(values: typing.Any, *, label: str) -> np.ndarray:
+    """Convert ``values`` to a detached float64 ndarray, rejecting bools and complex entries."""
+    if isinstance(values, np.ndarray):
+        if np.iscomplexobj(values) or values.dtype == np.bool_:
+            raise ValueError(f"{label} must contain finite real numeric values")
+        if values.dtype == object and any(
+            isinstance(v, (bool, np.bool_, complex, np.complexfloating))
+            for v in values.flat
+        ):
+            raise ValueError(f"{label} must contain finite real numeric values")
+    else:
+        obj = np.asarray(values, dtype=object)
+        if any(
+            isinstance(v, (bool, np.bool_, complex, np.complexfloating))
+            for v in obj.flat
+        ):
+            raise ValueError(f"{label} must contain finite real numeric values")
+    try:
+        arr = np.asarray(values, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must contain finite real numeric values") from exc
+    return arr.copy()
+
+
 def _normalize_masses(
     cell: _periodic.Cell,
     masses_dalton: Sequence[float] | None,
 ) -> np.ndarray:
     if masses_dalton is None:
         return np.asarray(default_atomic_masses(cell.atoms), dtype=np.float64)
-    arr = np.asarray(masses_dalton, dtype=np.float64)
+    arr = _strict_real_array(masses_dalton, label="masses_dalton")
     if arr.ndim != 1 or arr.shape != (len(cell.atoms),):
         raise ValueError(
             f"masses_dalton must have length {len(cell.atoms)}, got shape {arr.shape}"
         )
     if not np.all(np.isfinite(arr)) or not np.all(arr > 0.0):
         raise ValueError("masses_dalton must contain strictly positive finite values")
-    return arr.copy()
+    return arr
 
 
 def _signed_frequencies_cm1(eigenvalues: np.ndarray) -> np.ndarray:
@@ -91,31 +115,58 @@ def _signed_frequencies_cm1(eigenvalues: np.ndarray) -> np.ndarray:
     return signs * np.sqrt(np.abs(eigenvalues)) * _FREQUENCY_CM1
 
 
+def _lll_reduce_lattice_3d(basis: np.ndarray, delta: float = 0.99) -> np.ndarray:
+    """Return an LLL-reduced unimodular row basis generating the same 3-D Bravais lattice."""
+    b = np.asarray(basis, dtype=np.float64).copy()
+
+    def _gram_schmidt(mat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        ortho = np.zeros_like(mat)
+        mu = np.eye(3, dtype=np.float64)
+        norms2 = np.zeros(3, dtype=np.float64)
+        for i in range(3):
+            v = mat[i].copy()
+            for j in range(i):
+                mu[i, j] = float(np.dot(mat[i], ortho[j])) / norms2[j]
+                v -= mu[i, j] * ortho[j]
+            ortho[i] = v
+            norms2[i] = float(np.dot(v, v))
+        return mu, norms2
+
+    mu, norms2 = _gram_schmidt(b)
+    k = 1
+    while k < 3:
+        for j in range(k - 1, -1, -1):
+            q = round(mu[k, j])
+            if q != 0:
+                b[k] -= q * b[j]
+                mu, norms2 = _gram_schmidt(b)
+        if norms2[k] >= (delta - mu[k, k - 1] ** 2) * norms2[k - 1]:
+            k += 1
+        else:
+            b[[k, k - 1]] = b[[k - 1, k]]
+            mu, norms2 = _gram_schmidt(b)
+            k = max(k - 1, 1)
+    return b
+
+
 def _build_wigner_seitz_vectors(
     primitive_cell: _periodic.Cell,
     supercell: _periodic.Cell,
 ) -> list[list[np.ndarray]]:
     """Precompute exact minimum-image supercell displacement sets for every (k1, I_sc).
 
-    For each primitive atom ``k1`` in cell ``(0, 0, 0)`` and supercell atom ``I_sc``,
-    returns all minimum-image Cartesian vectors ``r(I_sc) + R_sc - r(k1)`` achieving
-    the Wigner-Seitz minimum norm (including boundary degeneracies of multiplicity > 1).
+    Uses 3-D LLL reduction of the supercell lattice combined with the exact
+    Cauchy-Schwarz dual-norm integer search box so all minimum-image Cartesian
+    vectors ``r(I_sc) + R_sc - r(k1)`` (including boundary degeneracies of
+    multiplicity > 1) are guaranteed to be found for arbitrarily skewed cells.
     """
     n_prim = len(primitive_cell.atoms)
     n_sc = len(supercell.atoms)
     sc_lat = supercell.lattice_matrix
-    sc_inv_lat = np.linalg.inv(sc_lat)
+    red_lat = _lll_reduce_lattice_3d(sc_lat)
+    inv_red = np.linalg.inv(red_lat)
+    dual_norms = np.linalg.norm(inv_red, axis=0)
     pos_sc = supercell.positions
-    shifts_int = np.array(
-        [
-            (ix, iy, iz)
-            for ix in range(-2, 3)
-            for iy in range(-2, 3)
-            for iz in range(-2, 3)
-        ],
-        dtype=np.float64,
-    )
-    shifts_cart = shifts_int @ sc_lat  # (125, 3)
 
     ws_vectors: list[list[np.ndarray]] = []
     for k1 in range(n_prim):
@@ -123,12 +174,32 @@ def _build_wigner_seitz_vectors(
         r1 = pos_sc[k1]
         for idx_sc in range(n_sc):
             dr0 = pos_sc[idx_sc] - r1
-            # Wrap dr0 into the centered supercell fractional box [-0.5, 0.5)^3 first
-            # so {-2..2}^3 is guaranteed to contain all exact minimum images even for
-            # strongly skewed triclinic supercells.
-            frac = dr0 @ sc_inv_lat
-            dr_wrapped = dr0 - np.round(frac) @ sc_lat
-            candidates = dr_wrapped[None, :] + shifts_cart
+            # Wrap into the centered LLL-reduced fractional box [-0.5, 0.5]^3.
+            frac = dr0 @ inv_red
+            dr_wrapped = dr0 - np.round(frac) @ red_lat
+            frac_w = dr_wrapped @ inv_red
+            # Exact Cauchy-Schwarz bound: any shift n in Z^3 achieving
+            # ||dr_wrapped + n @ red_lat|| <= r_ub must satisfy
+            # |frac_w[j] + n_j| <= r_ub * ||inv_red[:, j]||_2 for j = 0, 1, 2.
+            r_ub = float(np.linalg.norm(dr_wrapped)) + 1.0e-8
+            lo = [
+                math.floor(-float(frac_w[j]) - r_ub * float(dual_norms[j]))
+                for j in range(3)
+            ]
+            hi = [
+                math.ceil(-float(frac_w[j]) + r_ub * float(dual_norms[j]))
+                for j in range(3)
+            ]
+            grid_0, grid_1, grid_2 = np.meshgrid(
+                np.arange(lo[0], hi[0] + 1, dtype=np.float64),
+                np.arange(lo[1], hi[1] + 1, dtype=np.float64),
+                np.arange(lo[2], hi[2] + 1, dtype=np.float64),
+                indexing="ij",
+            )
+            shifts_int = np.column_stack(
+                (grid_0.ravel(), grid_1.ravel(), grid_2.ravel())
+            )
+            candidates = dr_wrapped[None, :] + shifts_int @ red_lat
             norms = np.linalg.norm(candidates, axis=1)
             dmin = float(norms.min())
             min_mask = norms <= dmin + 1.0e-8
@@ -470,15 +541,19 @@ class PeriodicForceConstants:
         weights = np.asarray(dos_qpts.weights, dtype=np.float64)
 
         if frequencies_cm1 is not None:
-            grid = np.asarray(frequencies_cm1, dtype=np.float64)
+            grid = _strict_real_array(frequencies_cm1, label="frequencies_cm1")
             if grid.ndim != 1 or grid.size == 0 or not np.all(np.isfinite(grid)):
                 raise ValueError(
                     "frequencies_cm1 must be a non-empty 1-D finite real array"
                 )
-            grid = grid.copy()
         else:
             count = _strict_int(n_points, label="n_points", minimum=2)
             if frequency_window_cm1 is not None:
+                if (
+                    isinstance(frequency_window_cm1, (str, bytes))
+                    or len(frequency_window_cm1) != 2
+                ):
+                    raise ValueError("frequency_window_cm1 must be a (low, high) pair")
                 lo = _finite_real_scalar(
                     frequency_window_cm1[0], label="frequency_window_cm1[0]"
                 )
@@ -539,6 +614,50 @@ class PeriodicForceConstants:
         }
 
 
+def _validate_periodic_force_context(
+    calculator: typing.Any,
+    cell: _periodic.Cell,
+    *,
+    kpoints: KPointSampling | None,
+    occupations: OccupationMetadata | None,
+    operation: str,
+) -> None:
+    """Validate periodic method, backend, cell, and sampling admission before force work."""
+    validate = getattr(calculator, "_validate_periodic_request", None)
+    if callable(validate):
+        validate(
+            cell,
+            requested_properties=frozenset({"energy", "forces"}),
+            kpoints=kpoints,
+            occupations=occupations,
+            operation=operation,
+        )
+        return
+    if kpoints is not None and not isinstance(kpoints, KPointSampling):
+        raise TypeError("kpoints must be a KPointSampling instance or None")
+    if occupations is not None and not isinstance(occupations, OccupationMetadata):
+        raise TypeError("occupations must be an OccupationMetadata instance or None")
+    caps = getattr(calculator, "_capabilities", None)
+    method_name = str(getattr(calculator, "_method_name", "unknown"))
+    _periodic._reject_unadmitted_periodic_system(
+        cell,
+        method_name=method_name,
+        capabilities=caps,
+        operation=operation,
+    )
+    device_name = str(getattr(calculator, "_device_name", "cpu"))
+    periodic_caps = None if caps is None else getattr(caps, "periodic", None)
+    if (
+        periodic_caps is None
+        or device_name not in periodic_caps.supported_backends
+        or "forces" not in periodic_caps.supported_properties
+    ):
+        raise NotImplementedError(
+            f"periodic {operation} requires analytic periodic forces for "
+            f"{method_name!r} on backend {device_name!r}"
+        )
+
+
 def compute_periodic_hvp(
     calculator: typing.Any,
     cell: _periodic.Cell,
@@ -557,12 +676,18 @@ def compute_periodic_hvp(
     """
     if not isinstance(cell, _periodic.Cell):
         raise TypeError("cell must be a Cell instance")
+    _validate_periodic_force_context(
+        calculator,
+        cell,
+        kpoints=kpoints,
+        occupations=occupations,
+        operation="hvp",
+    )
     step = _finite_real_scalar(step_bohr, label="step_bohr", positive=True)
-    vec = np.asarray(direction, dtype=np.float64)
+    vec = _strict_real_array(direction, label="direction")
     nat = len(cell.atoms)
     if vec.shape != (nat, 3) or not np.all(np.isfinite(vec)):
         raise ValueError(f"direction must be a finite real ({nat}, 3) array")
-    vec = vec.copy()
     max_abs = float(np.max(np.abs(vec)))
     if max_abs == 0.0:
         return PeriodicHessianVectorProductResult(
@@ -635,6 +760,13 @@ def compute_periodic_force_constants(
     """
     if not isinstance(cell, _periodic.Cell):
         raise TypeError("cell must be a Cell instance")
+    _validate_periodic_force_context(
+        calculator,
+        cell,
+        kpoints=kpoints,
+        occupations=occupations,
+        operation="hessian",
+    )
     mesh = _normalize_supercell_mesh(supercell)
     step = _finite_real_scalar(step_bohr, label="step_bohr", positive=True)
     do_sym = _strict_bool(symmetrize, label="symmetrize")

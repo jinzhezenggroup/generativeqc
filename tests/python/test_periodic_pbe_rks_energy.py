@@ -292,8 +292,6 @@ def test_periodic_pbe_rks_fail_closed_guards() -> None:
         calc.singlepoint_components(cell)
     with pytest.raises(NotImplementedError):
         calc.check_stability(cell)
-    with pytest.raises(NotImplementedError):
-        calc.hessian(cell)  # type: ignore[arg-type]
 
     # Charged, open-shell, and odd-electron cells fail closed before native SCF.
     charged_cell = Cell(

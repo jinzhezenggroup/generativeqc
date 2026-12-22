@@ -1606,6 +1606,167 @@ class _CalculatorExecutionMixin:
             )
         return result
 
+    def _validate_periodic_request(
+        self,
+        periodic_cell: typing.Any,
+        *,
+        charge: int = _UNSET,
+        multiplicity: int = _UNSET,
+        requested_properties: frozenset[str],
+        kpoints: typing.Any = None,
+        occupations: typing.Any = None,
+        operation: str = "singlepoint",
+        stability_check: typing.Any = None,
+    ) -> tuple[int, int, typing.Any, typing.Any, bool]:
+        """Validate periodic Cell admission, state consistency, and controls before execution."""
+        from .periodic import (
+            _KB_HARTREE_PER_KELVIN,
+            KPointSampling,
+            OccupationMetadata,
+            _reject_unadmitted_periodic_system,
+        )
+
+        _reject_unadmitted_periodic_system(
+            periodic_cell,
+            method_name=self._method_name,
+            capabilities=self._capabilities,
+            operation=operation,
+        )
+        if kpoints is not None and not isinstance(kpoints, KPointSampling):
+            raise TypeError("kpoints must be a KPointSampling instance or None")
+        if occupations is not None and not isinstance(occupations, OccupationMetadata):
+            raise TypeError(
+                "occupations must be an OccupationMetadata instance or None"
+            )
+        resolved_kpoints = KPointSampling.gamma() if kpoints is None else kpoints
+        requested_occupations = occupations
+        is_smeared_request = (
+            requested_occupations is not None
+            and requested_occupations.scheme != "fixed"
+        )
+        periodic_caps = self._capabilities.periodic
+        if self._device_name not in periodic_caps.supported_backends:
+            raise NotImplementedError(
+                f"periodic Cell execution for {self._method_name!r} is not "
+                f"admitted on backend {self._device_name!r}"
+            )
+        if charge is not _UNSET:
+            if isinstance(charge, bool) or not isinstance(charge, int):
+                raise TypeError("charge must be an int")
+            if charge != periodic_cell.charge:
+                raise ValueError(
+                    f"explicit charge={charge} conflicts with Cell.charge={periodic_cell.charge}"
+                )
+        if multiplicity is not _UNSET:
+            if isinstance(multiplicity, bool) or not isinstance(multiplicity, int):
+                raise TypeError("multiplicity must be an int")
+            if multiplicity != periodic_cell.multiplicity:
+                raise ValueError(
+                    f"explicit multiplicity={multiplicity} conflicts with "
+                    f"Cell.multiplicity={periodic_cell.multiplicity}"
+                )
+        resolved_charge = periodic_cell.charge
+        resolved_multiplicity = periodic_cell.multiplicity
+        if resolved_charge != 0:
+            raise NotImplementedError(
+                f"periodic {self._method_name!r} currently requires "
+                "electrically neutral cells (charge == 0)"
+            )
+        if requested_occupations is not None:
+            if not periodic_caps.supports_metallic_occupations:
+                raise NotImplementedError(
+                    f"explicit periodic occupations are not admitted for "
+                    f"{self._method_name!r} on backend {self._device_name!r}"
+                )
+            if is_smeared_request:
+                if requested_occupations.objective != "mermin_free_energy":
+                    raise NotImplementedError(
+                        "periodic metallic smearing currently requires "
+                        "objective='mermin_free_energy'"
+                    )
+                if (
+                    requested_occupations.smearing_width_eh is not None
+                    and requested_occupations.electronic_temperature_k is not None
+                ):
+                    w_eh = float(requested_occupations.smearing_width_eh)
+                    expected_w_eh = (
+                        float(requested_occupations.electronic_temperature_k)
+                        * _KB_HARTREE_PER_KELVIN
+                    )
+                    if abs(w_eh - expected_w_eh) > 1.0e-9 * max(w_eh, expected_w_eh):
+                        raise ValueError(
+                            "smearing_width_eh and electronic_temperature_k are "
+                            "inconsistent with sigma = k_B * T_e"
+                        )
+                width_eh = (
+                    float(requested_occupations.smearing_width_eh)
+                    if requested_occupations.smearing_width_eh is not None
+                    else float(requested_occupations.electronic_temperature_k)
+                    * _KB_HARTREE_PER_KELVIN
+                )
+                if not (width_eh > 0.0):
+                    raise ValueError(
+                        "smeared occupation scheme requires a strictly positive "
+                        "smearing_width_eh or electronic_temperature_k"
+                    )
+        if self._method in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS):
+            electron_count = (
+                sum(atom.atomic_number for atom in periodic_cell.atoms)
+                - resolved_charge
+            )
+            if is_smeared_request:
+                if resolved_multiplicity != 1 or electron_count <= 0:
+                    raise NotImplementedError(
+                        f"smeared periodic {self._method_name!r} requires a spin-paired "
+                        "cell (multiplicity == 1) with at least one electron"
+                    )
+            elif (
+                resolved_multiplicity != 1
+                or electron_count <= 0
+                or (electron_count % 2) != 0
+            ):
+                raise NotImplementedError(
+                    f"periodic {self._method_name!r} requires a closed-shell "
+                    "even-electron singlet cell"
+                )
+        is_non_gamma_kpoints = len(resolved_kpoints.kpoints_fractional) != 1 or any(
+            abs(coord) > 1e-12 for coord in resolved_kpoints.kpoints_fractional[0]
+        )
+        if is_non_gamma_kpoints and not periodic_caps.supports_kpoints:
+            raise NotImplementedError(
+                f"general k-point sampling is not yet admitted for periodic "
+                f"{self._method_name!r} on backend {self._device_name!r}"
+            )
+        if (
+            periodic_caps.supports_exact_exchange
+            and resolved_kpoints.mode == "explicit"
+        ):
+            _require_uniform_periodic_kpoint_mesh(resolved_kpoints)
+        unadmitted_periodic_props = (
+            requested_properties - periodic_caps.supported_properties
+        )
+        if unadmitted_periodic_props:
+            names = ", ".join(sorted(unadmitted_periodic_props))
+            raise NotImplementedError(
+                f"periodic {self._method_name!r} on {self._device_name!r} "
+                f"does not yet admit properties: {names}"
+            )
+        if stability_check is not None:
+            raise NotImplementedError(
+                "periodic Cell execution is not yet supported for orbital stability checks"
+            )
+        if self._resource_budget is not None:
+            raise NotImplementedError(
+                "periodic Cell execution does not yet enforce explicit ResourceBudget limits"
+            )
+        return (
+            resolved_charge,
+            resolved_multiplicity,
+            resolved_kpoints,
+            requested_occupations,
+            is_smeared_request,
+        )
+
     def _singlepoint(
         self,
         atoms: Cell | Iterable[Atom | tuple[str | int, Sequence[float]]],
@@ -1656,10 +1817,6 @@ class _CalculatorExecutionMixin:
                 )
         resolved_kpoints = KPointSampling.gamma() if kpoints is None else kpoints
         requested_occupations = occupations
-        is_smeared_request = (
-            requested_occupations is not None
-            and requested_occupations.scheme != "fixed"
-        )
         intent = getattr(self, "_provider_initialization_intent", None)
         if intent is not None:
             from ._provider_initialization_lifetime import require_no_pending_owner
@@ -1689,115 +1846,22 @@ class _CalculatorExecutionMixin:
 
         electronic_properties = requested_properties & PROPERTY_NAMES
         if periodic_cell is not None:
-            periodic_caps = self._capabilities.periodic
-            if self._device_name not in periodic_caps.supported_backends:
-                raise NotImplementedError(
-                    f"periodic Cell execution for {self._method_name!r} is not "
-                    f"admitted on backend {self._device_name!r}"
-                )
-            if charge is not _UNSET and charge != periodic_cell.charge:
-                raise ValueError(
-                    f"explicit charge={charge} conflicts with Cell.charge={periodic_cell.charge}"
-                )
-            if (
-                multiplicity is not _UNSET
-                and multiplicity != periodic_cell.multiplicity
-            ):
-                raise ValueError(
-                    f"explicit multiplicity={multiplicity} conflicts with "
-                    f"Cell.multiplicity={periodic_cell.multiplicity}"
-                )
-            charge = periodic_cell.charge
-            multiplicity = periodic_cell.multiplicity
-            if charge != 0:
-                raise NotImplementedError(
-                    f"periodic {self._method_name!r} currently requires "
-                    "electrically neutral cells (charge == 0)"
-                )
-            if requested_occupations is not None:
-                if not periodic_caps.supports_metallic_occupations:
-                    raise NotImplementedError(
-                        f"explicit periodic occupations are not admitted for "
-                        f"{self._method_name!r} on backend {self._device_name!r}"
-                    )
-                if is_smeared_request:
-                    if requested_occupations.objective != "mermin_free_energy":
-                        raise NotImplementedError(
-                            "periodic metallic smearing currently requires "
-                            "objective='mermin_free_energy'"
-                        )
-                    if (
-                        requested_occupations.smearing_width_eh is not None
-                        and requested_occupations.electronic_temperature_k is not None
-                    ):
-                        w_eh = float(requested_occupations.smearing_width_eh)
-                        expected_w_eh = (
-                            float(requested_occupations.electronic_temperature_k)
-                            * _KB_HARTREE_PER_KELVIN
-                        )
-                        if abs(w_eh - expected_w_eh) > 1.0e-9 * max(
-                            w_eh, expected_w_eh
-                        ):
-                            raise ValueError(
-                                "smearing_width_eh and electronic_temperature_k are "
-                                "inconsistent with sigma = k_B * T_e"
-                            )
-                    width_eh = (
-                        float(requested_occupations.smearing_width_eh)
-                        if requested_occupations.smearing_width_eh is not None
-                        else float(requested_occupations.electronic_temperature_k)
-                        * _KB_HARTREE_PER_KELVIN
-                    )
-                    if not (width_eh > 0.0):
-                        raise ValueError(
-                            "smeared occupation scheme requires a strictly positive "
-                            "smearing_width_eh or electronic_temperature_k"
-                        )
-            if self._method in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS):
-                electron_count = (
-                    sum(atom.atomic_number for atom in periodic_cell.atoms) - charge
-                )
-                if is_smeared_request:
-                    if multiplicity != 1 or electron_count <= 0:
-                        raise NotImplementedError(
-                            f"smeared periodic {self._method_name!r} requires a spin-paired "
-                            "cell (multiplicity == 1) with at least one electron"
-                        )
-                elif (
-                    multiplicity != 1
-                    or electron_count <= 0
-                    or (electron_count % 2) != 0
-                ):
-                    raise NotImplementedError(
-                        f"periodic {self._method_name!r} requires a closed-shell "
-                        "even-electron singlet cell"
-                    )
-            is_non_gamma_kpoints = len(resolved_kpoints.kpoints_fractional) != 1 or any(
-                abs(coord) > 1e-12 for coord in resolved_kpoints.kpoints_fractional[0]
+            (
+                charge,
+                multiplicity,
+                resolved_kpoints,
+                requested_occupations,
+                _is_smeared_request,
+            ) = self._validate_periodic_request(
+                periodic_cell,
+                charge=charge,
+                multiplicity=multiplicity,
+                requested_properties=requested_properties,
+                kpoints=kpoints,
+                occupations=occupations,
+                operation="singlepoint",
+                stability_check=stability_check,
             )
-            if is_non_gamma_kpoints and not periodic_caps.supports_kpoints:
-                raise NotImplementedError(
-                    f"general k-point sampling is not yet admitted for periodic "
-                    f"{self._method_name!r} on backend {self._device_name!r}"
-                )
-            if (
-                periodic_caps.supports_exact_exchange
-                and resolved_kpoints.mode == "explicit"
-            ):
-                _require_uniform_periodic_kpoint_mesh(resolved_kpoints)
-            unadmitted_periodic_props = (
-                requested_properties - periodic_caps.supported_properties
-            )
-            if unadmitted_periodic_props:
-                names = ", ".join(sorted(unadmitted_periodic_props))
-                raise NotImplementedError(
-                    f"periodic {self._method_name!r} on {self._device_name!r} "
-                    f"does not yet admit properties: {names}"
-                )
-            if stability_check is not None:
-                raise NotImplementedError(
-                    "periodic Cell execution is not yet supported for orbital stability checks"
-                )
         else:
             if charge is _UNSET:
                 charge = 0
