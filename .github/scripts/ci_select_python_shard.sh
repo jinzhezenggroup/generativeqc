@@ -168,6 +168,10 @@ slow_paths=(
   # modulo slot. Route to ecp-forces-a loadfile (10m43s) so heavy Diamond C and
   # H2O band suites stay off core-a..f.
   tests/python/test_periodic_bands_dos.py
+  # Periodic HVP/phonons suite (newly introduced in Phase P8): no historical core
+  # modulo slot. Route to compiler-heavy-a loadfile (8m18s) so heavy DFT phonon
+  # checks stay off core-a..f.
+  tests/python/test_periodic_phonons.py
   # Run 43221290971: the new 181-case emitted-g oracle used 133 worker
   # seconds in core-b. Keep its module fixture on the existing compiler
   # loadfile lane, without inserting a slot into ordinary core ownership.
@@ -826,7 +830,8 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_factorized_second.py \
       tests/python/test_native_stationary_shared_kernels.py \
       tests/python/test_uccsd_native.py \
-      tests/python/test_cli_method_catalog_codegen.py; do
+      tests/python/test_cli_method_catalog_codegen.py \
+      tests/python/test_periodic_phonons.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi

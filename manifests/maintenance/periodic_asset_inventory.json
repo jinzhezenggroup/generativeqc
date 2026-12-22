@@ -38,6 +38,16 @@
       ]
     },
     {
+      "path": "python/generativeqc/phonons.py",
+      "classification": "reusable-runtime",
+      "role": "Periodic atomic Hessian-vector products, translation-symmetry supercell force constants, acoustic sum-rule projection, Wigner-Seitz minimum-image dynamical matrices D(q), phonon dispersion, phonon DOS, and harmonic thermodynamics across CPU and CUDA.",
+      "cpu": "backend-neutral",
+      "cuda": "backend-neutral",
+      "evidence": [
+        "python/generativeqc/phonons.py"
+      ]
+    },
+    {
       "path": "src/core/periodic_cell.hpp",
       "classification": "generic-lattice",
       "role": "Backend-neutral native 3-D periodic lattice, fractional transforms, reciprocal/direct enumeration, and smooth Wigner-Seitz image weights.",

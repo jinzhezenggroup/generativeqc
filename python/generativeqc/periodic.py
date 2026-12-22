@@ -507,6 +507,45 @@ class Cell:
             cell_generation=updated_system.cell_generation,
         )
 
+    def make_supercell(self, size: Sequence[int]) -> Cell:
+        """Construct an ``(nx, ny, nz)`` periodic supercell in deterministic cell-major order.
+
+        Cell ``(0, 0, 0)`` occupies indices ``0 .. len(self.atoms) - 1`` and
+        subsequent unit cells follow lexicographic ``(ix, iy, iz)`` order with
+        lattice rows ``(nx * a, ny * b, nz * c)``.
+        """
+        raw = tuple(size)
+        if len(raw) != 3:
+            raise ValueError("supercell size must have exactly three positive ints")
+        nx = _strict_int(raw[0], label="size[0]", minimum=1)
+        ny = _strict_int(raw[1], label="size[1]", minimum=1)
+        nz = _strict_int(raw[2], label="size[2]", minimum=1)
+        lat = self.lattice_matrix
+        new_lattice = np.array(
+            [nx * lat[0], ny * lat[1], nz * lat[2]], dtype=np.float64
+        )
+        supercell_atoms: list[Atom] = []
+        for ix in range(nx):
+            for iy in range(ny):
+                for iz in range(nz):
+                    shift = ix * lat[0] + iy * lat[1] + iz * lat[2]
+                    for atom in self.atoms:
+                        pos = np.asarray(atom.position, dtype=np.float64) + shift
+                        supercell_atoms.append(
+                            Atom(
+                                atom.atomic_number,
+                                (float(pos[0]), float(pos[1]), float(pos[2])),
+                            )
+                        )
+        return Cell(
+            atoms=tuple(supercell_atoms),
+            lattice=new_lattice,
+            pbc=self.pbc,
+            units=self.units,
+            charge=self.charge * nx * ny * nz,
+            multiplicity=1 if self.multiplicity == 1 else self.multiplicity,
+        )
+
     def to_payload(self) -> dict[str, object]:
         """Return a detached, JSON-serializable dictionary describing this ``Cell``."""
         return {
@@ -1249,7 +1288,9 @@ class PeriodicMetadata:
         }
 
 
-_PERIODIC_ADMITTED_OPERATIONS = frozenset({"singlepoint", "PreparedBatch"})
+_PERIODIC_ADMITTED_OPERATIONS = frozenset(
+    {"singlepoint", "PreparedBatch", "hessian", "hvp"}
+)
 
 
 _BAND_STRUCTURE_PAYLOAD_SCHEMA = "generativeqc.periodic-band-structure.v1"

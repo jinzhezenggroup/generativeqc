@@ -30,11 +30,21 @@ bound. Correlated energy tolerances and denominator thresholds use Hartree;
 residual tolerances concern the named residual equations. Memory options ending
 in `_bytes` are integer byte capacities, never atom counts.
 
-`hessian` returns a detached record with a raw Cartesian `(3*natoms, 3*natoms)` matrix in
-Hartree/Bohr². `hessian_vector_product` accepts a finite real direction of shape
-`(natoms, 3)` and returns a detached record whose `value` has shape
-`(natoms, 3)`, containing that matrix applied to the direction; no rotational/translational projection or post-hoc symmetrization is
-implied. `hessian_vector_products` accepts a nonempty `(nrhs, natoms, 3)` panel
+For finite molecular inputs, `hessian` returns a detached record with a raw
+Cartesian `(3*natoms, 3*natoms)` analytic matrix in Hartree/Bohr², and
+`hessian_vector_product` accepts a finite real direction of shape `(natoms, 3)`
+and returns a detached record whose `value` has shape `(natoms, 3)`, containing
+that matrix applied to the direction; no rotational/translational projection or
+post-hoc symmetrization is implied. For periodic `Cell` inputs on admitted
+methods with analytic periodic forces, both endpoints evaluate centered
+directional differences of native analytic periodic forces at fixed cell:
+`hessian_vector_product` returns an unprojected directional derivative, whereas
+`hessian` returns a `PeriodicForceConstants` record whose default `matrix`
+applies symmetrization and translational acoustic sum-rule projection (raw
+symmetry and ASR residuals are reported on `raw_symmetry_error` and
+`raw_asr_residual`, and unprocessed periodic force constants are available via
+`periodic_force_constants(..., symmetrize=False, project_acoustic_sum_rule=False)`).
+`hessian_vector_products` accepts a nonempty `(nrhs, natoms, 3)` panel
 and returns direction and action arrays of the same shape and order. The linked
 CPU KS owner uses one accepted state and does not form a dense Hessian. Byte
 and work limits apply to the whole panel, and the result is published only if
@@ -486,14 +496,21 @@ an immutable reusable `PeriodicState` handle supporting repeated non-SCF
 k-point lists, with Mulliken atom projections) and `density_of_states`
 evaluation (total DOS, analytic integrated DOS, and atom-projected PDOS with
 Gaussian or Lorentzian broadening on the SCF or a denser non-SCF k-mesh) across
-CPU and CUDA for `pbe-rks`, `r2scan-rks`, and `pbe0-rks`. Periodic DFT
-`PreparedBatch`, charged cells,
+CPU and CUDA for `pbe-rks`, `r2scan-rks`, and `pbe0-rks`. Fixed-cell periodic atomic Hessian-vector products via centered differences of
+native analytic periodic forces (`Calculator.hessian_vector_product`,
+unprojected), Γ-point and supercell force constants (`Calculator.hessian`,
+applying default symmetrization and translational ASR projection, and
+`Calculator.periodic_force_constants`, where raw or projected force constants
+can be selected explicitly), Wigner-Seitz minimum-image dynamical matrices
+`D(q)`, phonon dispersion (`Calculator.periodic_phonons`), phonon DOS, and
+harmonic vibrational thermodynamics are admitted on CPU and CUDA for periodic
+methods with analytic forces (`gfn2-xtb`, `pbe-rks`, `r2scan-rks`, and
+`pbe0-rks`). Periodic DFT `PreparedBatch`, charged cells,
 spin-polarized (`multiplicity > 1`) cells, unsmeared odd-electron cells,
 non-uniform k-point meshes for hybrid `pbe0-rks`, mixed periodic/molecular
 batches, other methods, and non-admitted endpoints (`singlepoint_components`,
-`hessian`, `hessian_vector_product`, `check_stability`, `estimate_resources`,
-and `PrecisionCalculator`) raise `NotImplementedError` before native allocation
-or SCF work begins.
+`check_stability`, `estimate_resources`, and `PrecisionCalculator`) raise
+`NotImplementedError` before native allocation or SCF work begins.
 
 (python-periodic-ownership)=
 ## Periodic record ownership and cache identity
