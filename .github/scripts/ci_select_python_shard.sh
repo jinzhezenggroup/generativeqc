@@ -164,6 +164,10 @@ slow_paths=(
   # Move the intact function-scoped suite to that worksteal lane, preserving
   # its supplemental no-modulo-slot semantics and all scientific assertions.
   tests/python/test_global_hybrid_molecular_hessian.py
+  # Periodic hybrid PBE0 FD suite (newly introduced in PR #3810): no historical
+  # core modulo slot. Route to uccsd-forces worksteal so all 12 independent
+  # force/stress FD cases run concurrently across four workers.
+  tests/python/test_periodic_hybrid_rks.py
   # Run 43221290971: the new 181-case emitted-g oracle used 133 worker
   # seconds in core-b. Keep its module fixture on the existing compiler
   # loadfile lane, without inserting a slot into ordinary core ownership.
@@ -403,6 +407,14 @@ rebalance_paths=(
   tests/python/test_native_uks_forces.py
   tests/python/test_native_ecp_column.py
   tests/python/test_wb97mv_df_hessian.py
+  # PR #3810 run 50998641312 exhausted core-a (kpoints + smearing with 3x
+  # worksteal fixture duplication) and core-f (r2scan Diamond FD >900s) while
+  # posthf-a (4m50s), ecp-forces-b (7m53s), and posthf-b (9m37s) had ample
+  # loadfile capacity. Preserve all core modulo slots and all numerical gates
+  # while keeping module-scoped periodic fixtures local on loadfile workers.
+  tests/python/test_periodic_r2scan_rks.py
+  tests/python/test_periodic_kpoints_rks.py
+  tests/python/test_periodic_smearing_rks.py
 )
 if [[ "$GITHUB_EVENT_NAME" == "schedule" || "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
   # Preserve every other core file's parity while moving WB97M-V.
@@ -632,6 +644,7 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_global_hybrid_molecular_hessian.py \
       tests/python/test_global_hybrid_uks_hessian.py \
       tests/python/test_global_hybrid_public_hessian.py \
+      tests/python/test_periodic_hybrid_rks.py \
       tests/python/test_uccsd_gradient.py \
       tests/python/test_uccsd_t_gradient.py \
       tests/python/test_uccsd_t_lambda.py; do
@@ -699,6 +712,7 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_hessian_reference.py
     )
     for path in \
+      tests/python/test_periodic_r2scan_rks.py \
       tests/python/test_host_ks_nuclear_hessian.py \
       tests/python/test_ccsdt_cbs_native.py \
       tests/python/test_uccsd_t_owner.py \
@@ -720,6 +734,7 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_hessian_hvp.py
     )
     for path in \
+      tests/python/test_periodic_kpoints_rks.py \
       tests/python/test_treutler_endpoints.py \
       tests/python/test_uccsd_lambda.py \
       tests/python/test_uccsd_physical_response.py \
@@ -762,6 +777,7 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_wb97mv_ecp_hessian.py \
       tests/python/test_analytic_ecp_uks_hessian.py \
       tests/python/test_libxc_automatic_forces.py \
+      tests/python/test_periodic_smearing_rks.py \
       tests/python/test_df_shell_units.py \
       tests/python/test_stationary_rsh_cpu.py \
       tests/python/test_pbe_subnormal_ratio.py \
