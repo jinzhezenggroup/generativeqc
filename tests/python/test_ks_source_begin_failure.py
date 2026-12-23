@@ -160,6 +160,7 @@ struct Owner {
   std::size_t elements = 1;
   struct { std::size_t density_h2d_bytes{}, scalar_d2h_bytes{}, synchronizations{}; } movement;
   bool warm_energy_baseline{}, occupied_fitted_factor_ready{};
+  bool pending_mixed_fitted_exchange{}, pending_mixed_range_fitted_exchange{};
   bool warm_incumbent_deferred{};
   struct { std::size_t state_device_bytes{}, xc_device_bytes{}, provider_device_bytes{}; } resource;
   double range_warm_energy{}, range_warm_energy_correction{};

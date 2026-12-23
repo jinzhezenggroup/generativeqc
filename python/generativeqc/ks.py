@@ -701,8 +701,8 @@ def mixed_density_fitted_force_eligible(method_ir: MethodIR, *, backend: str) ->
     short, long, omega = parameters
     if execution.nonlocal_correlation is None:
         if (
-            bool(record["native_range_exchange"])
-            and Fraction(record["range_omega"]) > 0
+            bool(record.get("native_range_exchange"))
+            and Fraction(record.get("range_omega", 0)) > 0
         ):
             return (
                 bool(
@@ -879,8 +879,8 @@ def cpu_stationary_all_electron_force_eligible(
     } == {"short-range", "long-range"}
     canonical_rsh = (
         plan.nonlocal_correlation is None
-        and bool(record["native_range_exchange"])
-        and Fraction(record["range_omega"]) > 0
+        and bool(record.get("native_range_exchange"))
+        and Fraction(record.get("range_omega", 0)) > 0
         and {term.operator for term in plan.exchange} == {"short-range", "long-range"}
     )
     host_range_only = (

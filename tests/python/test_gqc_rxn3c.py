@@ -43,24 +43,33 @@ NH2_BOHR = (
 @functools.lru_cache(maxsize=1)
 def _cuda_available() -> bool:
     """Return True when a CUDA device is visible and the native library supports CUDA."""
-    # Query cudaGetDeviceCount directly first so a missing GPU skips cleanly on
-    # CPU-only runners while driver/runtime failures on GPU runners surface loudly.
-    for lib_name in ("libcudart.so", "libcudart.so.12", "libcudart.so.11.0"):
-        try:
-            cudart = ctypes.CDLL(lib_name)
-        except OSError:
-            continue
-        count = ctypes.c_int(0)
-        err = int(cudart.cudaGetDeviceCount(ctypes.byref(count)))
-        if err == 100 or (err == 0 and count.value <= 0):  # cudaErrorNoDevice
-            return False
-        if err != 0:
-            if not Path("/dev/nvidiactl").exists():
-                return False
-            raise RuntimeError(f"cudaGetDeviceCount failed with CUDA error {err}")
-        break
-    else:
+    from generativeqc import _cuda_runtime
+
+    # Invoke packaged runtime discovery first so generativeqc[cuda] wheels
+    # providing libcudart under site-packages/nvidia are found before probing.
+    _cuda_runtime.preload_cuda_runtime_libraries()
+    cudart: ctypes.CDLL | None = None
+    for lib_name in ("libcudart.so.12", "libcudart.so", "libcudart.so.11.0"):
+        cudart = _cuda_runtime._cuda_runtime_handles.get(lib_name)
+        if cudart is not None:
+            break
+    if cudart is None:
+        for lib_name in ("libcudart.so.12", "libcudart.so", "libcudart.so.11.0"):
+            try:
+                cudart = ctypes.CDLL(lib_name)
+                break
+            except OSError:
+                continue
+    if cudart is None:
         return False
+    count = ctypes.c_int(0)
+    err = int(cudart.cudaGetDeviceCount(ctypes.byref(count)))
+    if err == 100 or (err == 0 and count.value <= 0):  # cudaErrorNoDevice
+        return False
+    if err != 0:
+        if not Path("/dev/nvidiactl").exists():
+            return False
+        raise RuntimeError(f"cudaGetDeviceCount failed with CUDA error {err}")
     try:
         calc = Calculator("rhf", basis="sto-3g", device="cuda")
         calc.singlepoint(

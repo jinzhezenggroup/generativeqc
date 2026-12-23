@@ -105,6 +105,7 @@ struct Owner {
   bool pending_mixed_point{}, experimental_mixed_contractions{}, pending_mixed_exchange{};
   bool pending_mixed_contractions{};
   bool pending_mixed_resident{}, pending_mixed_range_resident{};
+  bool pending_mixed_fitted_exchange{}, pending_mixed_range_fitted_exchange{};
   bool device_chunk_mode{}, has_exchange{true}, has_range_correction{true};
   bool stabilize_occupations{}, final_closure{}, is_active{}, is_failed{}, device_nonlocal{};
   generativeqc::scf::solver::OpenShellRootFollowing root_following;

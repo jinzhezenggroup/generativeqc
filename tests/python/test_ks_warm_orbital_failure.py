@@ -139,6 +139,7 @@ struct Owner {
   unsigned spins = 1;
   std::size_t occupations[2]{1, 0};
   struct { bool any_lower_precision() const { return false; } } precision_schedule;
+  bool fitted_rsh_xc_warmup = false;
   bool warm_factor_replay = false;
   bool warm_factor_replay_enabled() const { return warm_factor_replay; }
   // This orbital-lifetime probe does not run the nonlocal initializer.
