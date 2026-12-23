@@ -570,13 +570,15 @@ int main(int argc, char** argv) {
                GENERATIVEQC_METHOD_R2SCAN_RKS, mm_xyz, mm_q, b_h2o, a_h2o);
   check_parity("PBE-UKS/sto-3g H2O+ per+pc", h2o, "sto-3g", GENERATIVEQC_BASIS_CARTESIAN, 1, 2,
                GENERATIVEQC_METHOD_PBE_UKS, mm_xyz, mm_q, b_h2o, a_h2o);
-  // Well-separated dimer (18 Bohr apart) to exercise host/device Gaussian overlap
-  // screening (mu * R_AB^2 > 45) and verify d_vext zero-initialization on CUDA.
+  // Well-separated dimer (25 Bohr apart) so even the most diffuse STO-3G H
+  // primitive pair (alpha ~ 0.1689, mu ~ 0.0845 => mu * R^2 ~ 52.8 > 45.0)
+  // triggers host/device Gaussian overlap screening and exercises d_vext
+  // zero-initialization on CUDA.
   const std::vector<generativeqc_atom> separated_h2_dimer = {
       {1, 0.0, 0.0, 0.0},
       {1, 0.0, 0.0, 1.4},
-      {1, 18.0, 0.0, 0.0},
-      {1, 18.0, 0.0, 1.4},
+      {1, 25.0, 0.0, 0.0},
+      {1, 25.0, 0.0, 1.4},
   };
   check_parity("PBE/sto-3g separated-dimer screened", separated_h2_dimer, "sto-3g",
                GENERATIVEQC_BASIS_CARTESIAN, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q, {},
