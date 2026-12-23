@@ -16,11 +16,17 @@ from generativeqc import (
     Calculator,
     GridSpec,
     KsOptions,
+    _native,
+    load_gqc_rxn3c_basis,
     method_capabilities,
 )
 from generativeqc.ecp import load_ecp_basis
 from generativeqc.extensions import method as ext_method
-from generativeqc_compiler.method import resolve_method
+from generativeqc_compiler.method import (
+    UnsupportedMethod,
+    gqc_rxn3c_ma_def2_svp_pol,
+    resolve_method,
+)
 from generativeqc_compiler.method.dispersion import gqc_rxn3c_d4_eeq
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -95,10 +101,13 @@ def test_gqc_rxn3c_method_ir_identity_matches_composed(spin: str) -> None:
         long_range_exchange="1",
         range_omega="3/10",
         dispersion=gqc_rxn3c_d4_eeq(),
+        basis=gqc_rxn3c_ma_def2_svp_pol(),
         spin=spin,
     )
     assert builtin.identity == composed.identity
     assert builtin.manifest_identity == composed.manifest_identity
+    assert builtin.basis == gqc_rxn3c_ma_def2_svp_pol()
+    assert ext_method.named("GQC-RXN-3C-ELEC", spin=spin).basis is None
 
 
 def test_gqc_rxn3c_d4_parameters_match_frozen_v13() -> None:
@@ -130,15 +139,57 @@ def test_gqc_rxn3c_public_selectors_and_capabilities(selector: str, spin: str) -
 
     calculator = Calculator(
         method=selector,
-        basis="def2-svp",
-        basis_representation="spherical",
         device="cpu",
         density_fitting="cpu",
         auxiliary_basis="def2-svp",
         ks_options=KsOptions(grid=SMALL_GRID),
     )
     assert calculator.method_ir == resolve_method("GQC-RXN-3C", spin=spin)
+    assert calculator._basis.identity == load_gqc_rxn3c_basis().identity
+    assert calculator._basis.representation == "spherical"
     assert "forces" in calculator.capabilities.supported_properties
+
+    direct_calculator = Calculator(
+        method=selector,
+        device="cpu",
+        density_fitting="none",
+        ks_options=KsOptions(grid=SMALL_GRID),
+    )
+    assert "forces" in direct_calculator.capabilities.supported_properties
+
+
+def test_gqc_rxn3c_bound_basis_native_record_and_rejection() -> None:
+    """Native library owns the exact 72-element ma-def2-SVP-pol basis and rejects overrides."""
+    library = _native.load_library(device="cpu")
+    query = library.generativeqc_bound_basis_record_v1
+    query.argtypes = [ctypes.c_char_p]
+    query.restype = ctypes.c_char_p
+
+    source = (
+        ROOT / "python/generativeqc/data/gqc_rxn3c/ma-def2-svp-pol.json"
+    ).read_bytes()
+    assert query(b"gqc-rxn-3c") == source
+    assert query(b"gqc-rxn-3c-rks") == source
+    assert query(b"gqc-rxn-3c-uks") == source
+    assert query(b"pbe-rks") is None
+    assert query(None) is None
+
+    basis = load_gqc_rxn3c_basis(library=library)
+    binding = resolve_method("GQC-RXN-3C").basis
+    assert basis.identity == binding.basis_identity
+    assert basis.representation == "spherical"
+    expected_z = (*range(1, 58), *range(72, 87))
+    assert tuple(el.atomic_number for el in basis.elements) == expected_z
+    assert sum(1 for el in basis.elements if el.ecp_core_electrons > 0) == 36
+    assert load_gqc_rxn3c_basis().identity == basis.identity
+
+    for bad_basis in ("sto-3g", "def2-svp"):
+        with pytest.raises(ValueError, match="expected basis"):
+            Calculator(
+                method="gqc-rxn-3c",
+                basis=bad_basis,
+                ks_options=KsOptions(grid=SMALL_GRID),
+            )
 
 
 def test_gqc_rxn3c_srb_energy_gradient_hessian_and_domain(
@@ -282,8 +333,6 @@ def test_gqc_rxn3c_rejects_4f_lanthanides_end_to_end() -> None:
     )
     calc = Calculator(
         method="gqc-rxn-3c-rks",
-        basis=ecp_basis,
-        basis_representation="spherical",
         auxiliary_basis=aux_basis,
         device="cpu",
         density_fitting="cpu",
@@ -295,7 +344,8 @@ def test_gqc_rxn3c_rejects_4f_lanthanides_end_to_end() -> None:
         ("H", (0.0, 0.0, -3.8)),
     )
     with pytest.raises(
-        (ValueError, RuntimeError), match="lanthanide|Ce-Lu|72 Karlsruhe"
+        (ValueError, UnsupportedMethod, RuntimeError),
+        match="lanthanide|Ce-Lu|72 Karlsruhe|does not support atomic numbers",
     ):
         calc.singlepoint(ce_h2, charge=2, multiplicity=1, properties=("energy",))
 
@@ -315,8 +365,6 @@ def test_gqc_rxn3c_cpu_analytic_forces_match_finite_difference(
     """Native CPU GQC-Rxn-3c RKS/UKS analytic forces match central finite differences."""
     calc = Calculator(
         method=method_name,
-        basis="def2-svp",
-        basis_representation="spherical",
         device="cpu",
         density_fitting="cpu",
         auxiliary_basis="def2-svp",
@@ -362,8 +410,6 @@ def test_gqc_rxn3c_prepared_batch_matches_singlepoint() -> None:
     """Prepared batch execution applies D4 and 1-SRB identically to singlepoint."""
     calc = Calculator(
         method="gqc-rxn-3c",
-        basis="def2-svp",
-        basis_representation="spherical",
         device="cpu",
         density_fitting="cpu",
         auxiliary_basis="def2-svp",
@@ -406,8 +452,6 @@ def test_gqc_rxn3c_cpu_cuda_energy_and_force_parity(
 
     common: dict[str, Any] = {
         "method": method_name,
-        "basis": "def2-svp",
-        "basis_representation": "spherical",
         "auxiliary_basis": "def2-svp",
         "precision": "fp64",
         "ks_options": KsOptions(grid=SMALL_GRID),
@@ -438,8 +482,6 @@ def test_gqc_rxn3c_cuda_auto_precision_matches_fp64() -> None:
 
     common: dict[str, Any] = {
         "method": "gqc-rxn-3c-rks",
-        "basis": "def2-svp",
-        "basis_representation": "spherical",
         "auxiliary_basis": "def2-svp",
         "device": "cuda",
         "density_fitting": "cuda",
@@ -480,8 +522,6 @@ def test_gqc_rxn3c_heavy_ecp_cpu_and_cuda_parity() -> None:
     hi_bohr = (("I", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 3.04)))
     common: dict[str, Any] = {
         "method": "gqc-rxn-3c-rks",
-        "basis": ecp_basis,
-        "basis_representation": "spherical",
         "auxiliary_basis": aux_basis,
         "precision": "fp64",
         "ks_options": KsOptions(grid=SMALL_GRID),
@@ -539,8 +579,6 @@ def test_gqc_rxn3c_cuda_precision_calculator_fast_matches_standard() -> None:
 
     common: dict[str, Any] = {
         "method": "gqc-rxn-3c",
-        "basis": "def2-svp",
-        "basis_representation": "spherical",
         "auxiliary_basis": "def2-svp",
         "device": "cuda",
         "density_fitting": "cuda",

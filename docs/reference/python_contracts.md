@@ -107,8 +107,8 @@ through g and auxiliary metric/three-center values/first derivatives through h.
 Its dependency report does not require conventional four-center ERIs, because
 RI-JK and its matching response define the reference. Exact-reference,
 unrestricted, DFT, AO-jet and higher-derivative domains remain independent.
-`load_r2scan3c_basis` supplies the canonical composite basis rather than accepting
-an interchangeable named basis.
+`load_r2scan3c_basis` and `load_gqc_rxn3c_basis` supply the canonical composite
+bases rather than accepting interchangeable named bases.
 
 (python-basis-errors)=
 ## Basis validation failures

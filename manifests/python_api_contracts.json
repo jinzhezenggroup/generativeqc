@@ -331,6 +331,7 @@
     "generativeqc.geometry.project_gradient_to_tangent_space": "generativeqc/geometry.py:project_gradient_to_tangent_space",
     "generativeqc.import_bse": "generativeqc/basis_import.py:import_bse",
     "generativeqc.load_basis": "generativeqc/basis.py:load_basis",
+    "generativeqc.load_gqc_rxn3c_basis": "generativeqc/r2scan3c.py:load_gqc_rxn3c_basis",
     "generativeqc.load_r2scan3c_basis": "generativeqc/r2scan3c.py:load_r2scan3c_basis",
     "generativeqc.method_capabilities": "generativeqc/calculator.py:method_capabilities",
     "generativeqc.orbital_stability.StabilityChannelResult": "generativeqc/orbital_stability.py:StabilityChannelResult",
@@ -5998,6 +5999,16 @@
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
+      }
+    },
+    "generativeqc/r2scan3c.py:load_gqc_rxn3c_basis": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-basis-errors",
+        "ownership": "docs/reference/python_contracts.md#python-basis-ownership",
+        "values": "docs/reference/python_contracts.md#python-basis-values"
       }
     },
     "generativeqc/r2scan3c.py:load_r2scan3c_basis": {

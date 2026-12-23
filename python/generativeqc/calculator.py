@@ -1072,17 +1072,24 @@ class Calculator(
                     supplied_method_ir is not None
                     and supplied_method_ir.basis is not None
                 ):
-                    if supplied_method_ir.identifier != "R2SCAN-3c":
-                        raise NotImplementedError(
-                            "automatic composite basis loading is qualified only for canonical r2SCAN-3c"
-                        )
-                    from .r2scan3c import load_r2scan3c_basis
-
                     if selected_library is None:
                         selected_library = _native.load_library(
                             device=device, device_id=int(device_id)
                         )
-                    basis = load_r2scan3c_basis(library=selected_library)
+                    if supplied_method_ir.identifier == "R2SCAN-3c":
+                        from .r2scan3c import load_r2scan3c_basis
+
+                        basis = load_r2scan3c_basis(library=selected_library)
+                    else:
+                        from .r2scan3c import load_bound_basis
+
+                        suffix = (
+                            "uks" if supplied_method_ir.spin == "polarized" else "rks"
+                        )
+                        basis = load_bound_basis(
+                            f"{supplied_method_ir.identifier.lower()}-{suffix}",
+                            library=selected_library,
+                        )
                 else:
                     basis = "sto-3g"
             fixed_method_basis = (

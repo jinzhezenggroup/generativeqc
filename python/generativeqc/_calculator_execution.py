@@ -273,12 +273,22 @@ class _CalculatorExecutionMixin:
                 not basis_has_ecp
                 or (
                     self._precision_mode == _native.PRECISION_FP64
-                    and qualified_basis(self._basis)
-                    and self._ks_options is not None
-                    and self._ks_options.execution_plan.nonlocal_correlation is None
-                    and all(
-                        term.operator == "full-range"
-                        for term in self._ks_options.execution_plan.exchange
+                    and (
+                        (
+                            qualified_basis(self._basis)
+                            and self._ks_options is not None
+                            and self._ks_options.execution_plan.nonlocal_correlation
+                            is None
+                            and all(
+                                term.operator == "full-range"
+                                for term in self._ks_options.execution_plan.exchange
+                            )
+                        )
+                        or (
+                            self._dispersion_method_ir is not None
+                            and self._dispersion_method_ir.basis is not None
+                            and cuda_nonlocal_force_basis_eligible(self._basis)
+                        )
                     )
                 )
             )
@@ -515,7 +525,17 @@ class _CalculatorExecutionMixin:
             and self._precision_mode == _native.PRECISION_AUTO
             and density_fitting_mode
             in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
-            and not basis_has_ecp
+            and (
+                not basis_has_ecp
+                or (
+                    isinstance(self._basis, BasisSet)
+                    and any(
+                        element.ecp_core_electrons == 0
+                        and all(shell.angular_momentum <= 2 for shell in element.shells)
+                        for element in self._basis.elements
+                    )
+                )
+            )
             and self._application_precision_budget is None
             and self._automatic_libxc_name is None
             and self._ks_options is not None
@@ -544,8 +564,19 @@ class _CalculatorExecutionMixin:
             and (
                 not basis_has_ecp
                 or (
-                    self._precision_mode == _native.PRECISION_FP64
-                    and qualified_basis(self._basis)
+                    (
+                        self._precision_mode == _native.PRECISION_FP64
+                        or fitted_budget
+                        or fitted_rsh_auto
+                    )
+                    and (
+                        qualified_basis(self._basis)
+                        or (
+                            self._dispersion_method_ir is not None
+                            and self._dispersion_method_ir.basis is not None
+                            and cuda_nonlocal_force_basis_eligible(self._basis)
+                        )
+                    )
                     and getattr(self, "_auxiliary_basis", None) is not None
                     and not (
                         isinstance(self._auxiliary_basis, BasisSet)
@@ -584,7 +615,14 @@ class _CalculatorExecutionMixin:
                                 or fitted_rsh_auto
                                 or fitted_budget
                             )
-                            and cuda_range_only_force_basis_eligible(self._basis)
+                            and (
+                                cuda_range_only_force_basis_eligible(self._basis)
+                                or (
+                                    self._dispersion_method_ir is not None
+                                    and self._dispersion_method_ir.basis is not None
+                                    and cuda_nonlocal_force_basis_eligible(self._basis)
+                                )
+                            )
                         )
                     )
                     and cuda_mixed_density_fitted_force_eligible(
@@ -626,6 +664,11 @@ class _CalculatorExecutionMixin:
                 self._device_name == "cuda"
                 and basis_has_ecp
                 and not qualified_basis(self._basis)
+                and not (
+                    self._dispersion_method_ir is not None
+                    and self._dispersion_method_ir.basis is not None
+                    and cuda_nonlocal_force_basis_eligible(self._basis)
+                )
             )
             and self._method in _method_manifest.NATIVE_DFT_METHOD_IDS
         ):
@@ -1343,22 +1386,16 @@ class _CalculatorExecutionMixin:
             return True
         if graph.identifier not in ("R2SCAN-3c", "GQC-RXN-3C"):
             return False
-        from ._named_ks import matches_bound_catalog_manifest, matches_catalog_method
+        from ._named_ks import matches_bound_catalog_manifest
 
-        if graph.identifier == "GQC-RXN-3C":
-            selector = (
-                "gqc-rxn-3c-uks" if graph.spin == "polarized" else "gqc-rxn-3c-rks"
-            )
-            return matches_catalog_method(
-                self._library,
-                graph,
-                selector,
-                self._backend,
-                legacy_identifier="GQC-RXN-3C",
-            )
-        selector = "r2scan-3c-uks" if graph.spin == "polarized" else "r2scan-3c-rks"
+        suffix = "uks" if graph.spin == "polarized" else "rks"
+        selector = f"{graph.identifier.lower()}-{suffix}"
         return matches_bound_catalog_manifest(
-            self._library, graph, selector, self._backend, legacy_identifier="R2SCAN-3c"
+            self._library,
+            graph,
+            selector,
+            self._backend,
+            legacy_identifier=graph.identifier,
         )
 
     def _default_properties(

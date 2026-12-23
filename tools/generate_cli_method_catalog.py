@@ -84,9 +84,32 @@ class Row:
     dispersion: tuple[float | int, ...] = (0,) + (0.0,) * 16
     pt2_correlation: tuple[float, float, bool] = (0.0, 0.0, False)
     bound_basis: bool = False
+    bound_basis_prefix: str = ""
+    composite_profile: int = 0
     registry_carrier: str | None = None
     graph: str = ""
     manifest_identity: str = ""
+
+
+# Canonical basis-bound composite methods embedded into the native catalog.
+# Tuple fields: (method_identifier, cpp_symbol_prefix, json_relpath, composite_profile)
+# composite_profile=1 denotes the combined r2SCAN-3c D4+gCP geometry profile;
+# composite_profile=0 uses standard D4-EEQ (with any separate 1-SRB term handled
+# by the method's own geometry owner).
+_BOUND_BASIS_SPECS: tuple[tuple[str, str, str, int], ...] = (
+    (
+        "R2SCAN-3c",
+        "kR2scan3cBoundBasis",
+        "python/generativeqc/data/r2scan3c/def2-mtzvpp-h-ar.json",
+        1,
+    ),
+    (
+        "GQC-RXN-3C",
+        "kGqcRxn3cBoundBasis",
+        "python/generativeqc/data/gqc_rxn3c/ma-def2-svp-pol.json",
+        0,
+    ),
+)
 
 
 def _match_curated(plan: Any) -> Any:
@@ -121,19 +144,32 @@ def _match_split(plan: Any) -> bool:
     )
 
 
-def _canonical_r2scan3c(plan: Any) -> bool:
-    """Only the full pinned basis/D4/gCP graph may select its native owner."""
-    canonical = resolve_method("R2SCAN-3c", spin=plan.method.spin)
-    return (
-        plan.method.basis == canonical.basis
-        and plan.method.primitives == canonical.primitives
-    )
+def _canonical_bound_composite(plan: Any) -> tuple[str, str, str, int] | None:
+    """Only a full pinned basis-bound composite graph may select its native owner."""
+    if plan.method.basis is None:
+        return None
+    for spec in _BOUND_BASIS_SPECS:
+        canonical = resolve_method(spec[0], spin=plan.method.spin)
+        if (
+            plan.method.basis == canonical.basis
+            and plan.method.primitives == canonical.primitives
+        ):
+            return spec
+    return None
 
 
 def _admit(plan: Any) -> tuple[bool, bool, str, str]:
-    if _canonical_r2scan3c(plan):
+    bound_spec = _canonical_bound_composite(plan)
+    if bound_spec is not None:
         record = _match_curated(plan)
-        # Both correction terms have native owners on the selected backend.
+        if record is None:
+            return (
+                False,
+                False,
+                "",
+                "bound-basis composite has no native semilocal owner",
+            )
+        # Both electronic and correction terms have native owners on the selected backend.
         return True, bool(record["cuda_ks"]), str(record["scf_domain"]), ""
     if plan.method.basis is not None:
         return (
@@ -313,13 +349,19 @@ def _row(identifier: str, spin: str) -> Row:
     dispersion = (0,) + (0.0,) * 16
     pt2_correlation = (0.0, 0.0, False)
     bound_basis = False
+    bound_basis_prefix = ""
+    composite_profile = 0
     registry_carrier = None
     try:
         method = resolve_method(identifier, spin=spin)
         source = method.identifier
         plan = compile_ks_execution_plan(method)
         cpu, cuda, domain, reason = _admit(plan)
-        bound_basis = _canonical_r2scan3c(plan)
+        bound_spec = _canonical_bound_composite(plan)
+        if bound_spec is not None:
+            bound_basis = True
+            bound_basis_prefix = bound_spec[1]
+            composite_profile = bound_spec[3]
         # Evaluate provenance only on valid representations. Generated Libxc
         # inventories may contain legal metadata combinations without a
         # serializable native XC point domain. Those remain visible, disabled.
@@ -354,7 +396,7 @@ def _row(identifier: str, spin: str) -> Row:
                 if (
                     isinstance(spec, D4Spec)
                     and spec.profile != "standard"
-                    and not bound_basis
+                    and composite_profile != 1
                 ):
                     raise NotImplementedError(
                         "named D4 requires the standard EEQ profile"
@@ -420,6 +462,8 @@ def _row(identifier: str, spin: str) -> Row:
         dispersion=dispersion,
         pt2_correlation=pt2_correlation,
         bound_basis=bound_basis,
+        bound_basis_prefix=bound_basis_prefix,
+        composite_profile=composite_profile,
         registry_carrier=registry_carrier,
         graph=encode_named_ks_graph(method) if cpu or cuda else "",
         manifest_identity=method.manifest_identity if cpu or cuda else "",
@@ -517,10 +561,25 @@ def selector_aliases(items: tuple[Row, ...]) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(aliases.items()))
 
 
-def _bound_basis_cpp() -> list[str]:
-    """Compile the existing audited snapshot, without another basis registry.
+def _chunked_literal_array_cpp(
+    symbol: str, value: str, chunk_size: int = 8000
+) -> list[str]:
+    """Emit a NUL-terminated std::array<char, N> from <=8KB literals (MSVC C2026 safe)."""
+    chunks = [value[i : i + chunk_size] for i in range(0, len(value), chunk_size)] or [
+        ""
+    ]
+    lines = [f"inline constexpr auto {symbol} = concat_literals("]
+    for idx, chunk in enumerate(chunks):
+        comma = "," if idx + 1 < len(chunks) else ""
+        lines.append(f"    {_q(chunk)}{comma}")
+    lines.append(");")
+    return lines
 
-    The native template retains source shell/column order and raw decimal
+
+def _bound_basis_cpp() -> list[str]:
+    """Compile the audited bound-basis snapshots without another basis registry.
+
+    Each native template retains source shell/column/ECP order and raw decimal
     values. Its normalization is shared with every ordinary system constructor.
     """
     from generativeqc_compiler.method.basis_binding import validate_basis_snapshot
@@ -536,66 +595,137 @@ def _bound_basis_cpp() -> list[str]:
         sys.modules[package_name] = package
     basis_module = importlib.import_module(f"{package_name}.basis")
 
-    binding = resolve_method("R2SCAN-3c").basis
-    source_path = ROOT / "python/generativeqc/data/r2scan3c/def2-mtzvpp-h-ar.json"
-    source_bytes = source_path.read_bytes()
-    basis = validate_basis_snapshot(
-        binding,
-        basis_module._basis_from_json(source_bytes),
-    )
-    canonical_record = source_bytes.decode("utf-8")
-    elements, shells, exponents, coefficients = [], [], [], []
-    for element in basis.elements:
-        start = len(shells)
-        for shell in element.shells:
-            exponent_start = len(exponents)
-            coefficient_start = len(coefficients)
-            exponents.extend(float(value) for value in shell.exponents)
-            for column in shell.coefficients:
-                coefficients.extend(float(value) for value in column)
-            shells.append(
+    lines = [
+        "template <std::size_t... Ns>",
+        "consteval auto concat_literals(const char (&...parts)[Ns]) {",
+        "  std::array<char, ((Ns - 1) + ...) + 1> out{};",
+        "  std::size_t pos = 0;",
+        "  auto copy = [&](const auto& part) {",
+        "    for (std::size_t i = 0; i + 1 < sizeof(part); ++i) out[pos++] = part[i];",
+        "  };",
+        "  (copy(parts), ...);",
+        "  out[pos] = '\\0';",
+        "  return out;",
+        "}",
+    ]
+    for method_id, prefix, relpath, _ in _BOUND_BASIS_SPECS:
+        binding = resolve_method(method_id).basis
+        source_path = ROOT / relpath
+        source_bytes = source_path.read_bytes()
+        basis = validate_basis_snapshot(
+            binding,
+            basis_module._basis_from_json(source_bytes),
+        )
+        canonical_record = source_bytes.decode("utf-8")
+        elements, shells, exponents, coefficients, ecp_terms = [], [], [], [], []
+        for element in basis.elements:
+            shell_start = len(shells)
+            for shell in element.shells:
+                exponent_start = len(exponents)
+                coefficient_start = len(coefficients)
+                exponents.extend(float(value) for value in shell.exponents)
+                for column in shell.coefficients:
+                    coefficients.extend(float(value) for value in column)
+                shells.append(
+                    (
+                        shell.angular_momentum,
+                        exponent_start,
+                        len(shell.exponents),
+                        coefficient_start,
+                        len(shell.coefficients),
+                    )
+                )
+            ecp_start = len(ecp_terms)
+            if element.ecp_core_electrons > 0 and element.ecp_data:
+                for potential in json.loads(element.ecp_data):
+                    channel = int(potential["angular_momentum"][0])
+                    for power, exp_raw, coeff_raw in zip(
+                        potential["r_exponents"],
+                        potential["gaussian_exponents"],
+                        potential["coefficients"][0],
+                        strict=True,
+                    ):
+                        ecp_terms.append(
+                            (
+                                channel,
+                                int(power),
+                                float(exp_raw),
+                                float(coeff_raw),
+                            )
+                        )
+            elements.append(
                 (
-                    shell.angular_momentum,
-                    exponent_start,
-                    len(shell.exponents),
-                    coefficient_start,
-                    len(shell.coefficients),
+                    element.atomic_number,
+                    element.ecp_core_electrons,
+                    shell_start,
+                    len(shells) - shell_start,
+                    ecp_start if len(ecp_terms) > ecp_start else 0,
+                    len(ecp_terms) - ecp_start,
                 )
             )
-        elements.append((element.atomic_number, 0, start, len(shells) - start, 0, 0))
-    lines = [
-        f"inline constexpr char kBoundBasisName[] = {_q(binding.name)};",
-        f"inline constexpr char kBoundBasisIdentity[] = {_q(binding.basis_identity)};",
-        f"inline constexpr char kBoundBasisCanonicalJson[] = {_q(canonical_record)};",
-    ]
-    for name, kind, records in (
-        ("Elements", "generativeqc_basis_element_template_v1", elements),
-        ("Shells", "generativeqc_basis_shell_template_v1", shells),
-        ("Exponents", "double", exponents),
-        ("Coefficients", "double", coefficients),
-    ):
-        lines.append(
-            f"inline constexpr std::array<{kind}, {len(records)}> kBoundBasis{name}{{{{"
-        )
         lines.extend(
-            "    "
-            + (
-                "{" + ", ".join(map(str, record)) + "}"
-                if isinstance(record, tuple)
-                else repr(record)
-            )
-            + ","
-            for record in records
+            [
+                f"inline constexpr char {prefix}Name[] = {_q(binding.name)};",
+                f"inline constexpr char {prefix}Identity[] = {_q(binding.basis_identity)};",
+                *_chunked_literal_array_cpp(f"{prefix}CanonicalJson", canonical_record),
+            ]
         )
-        lines.append("}};")
+        array_specs: list[tuple[str, str, list[Any]]] = [
+            ("Elements", "generativeqc_basis_element_template_v1", elements),
+            ("Shells", "generativeqc_basis_shell_template_v1", shells),
+            ("Exponents", "double", exponents),
+            ("Coefficients", "double", coefficients),
+        ]
+        if ecp_terms:
+            array_specs.append(
+                ("EcpTerms", "generativeqc_basis_ecp_template_v1", ecp_terms)
+            )
+        for name, kind, records in array_specs:
+            lines.append(
+                f"inline constexpr std::array<{kind}, {len(records)}> {prefix}{name}{{{{"
+            )
+            lines.extend(
+                "    "
+                + (
+                    "{"
+                    + ", ".join(
+                        repr(x) if isinstance(x, float) else str(x) for x in record
+                    )
+                    + "}"
+                    if isinstance(record, tuple)
+                    else repr(record)
+                )
+                + ","
+                for record in records
+            )
+            lines.append("}};")
+        ecp_ptr = f"{prefix}EcpTerms.data()" if ecp_terms else "nullptr"
+        ecp_cnt = f"{prefix}EcpTerms.size()" if ecp_terms else "0"
+        lines.extend(
+            [
+                f"inline constexpr generativeqc_basis_template_descriptor_v1 {prefix}{{",
+                "    sizeof(generativeqc_basis_template_descriptor_v1), GENERATIVEQC_ABI_VERSION,",
+                f"    {prefix}Elements.data(), {prefix}Elements.size(),",
+                f"    {prefix}Shells.data(), {prefix}Shells.size(),",
+                f"    {prefix}Exponents.data(), {prefix}Exponents.size(),",
+                f"    {prefix}Coefficients.data(), {prefix}Coefficients.size(), {ecp_ptr}, {ecp_cnt}}};",
+            ]
+        )
+    # Preserve backwards-compatible aliases for r2SCAN-3c native queries.
     lines.extend(
         [
-            "inline constexpr generativeqc_basis_template_descriptor_v1 kBoundBasis{",
-            "    sizeof(generativeqc_basis_template_descriptor_v1), GENERATIVEQC_ABI_VERSION,",
-            "    kBoundBasisElements.data(), kBoundBasisElements.size(),",
-            "    kBoundBasisShells.data(), kBoundBasisShells.size(),",
-            "    kBoundBasisExponents.data(), kBoundBasisExponents.size(),",
-            "    kBoundBasisCoefficients.data(), kBoundBasisCoefficients.size(), nullptr, 0};",
+            "inline constexpr const auto& kBoundBasis = kR2scan3cBoundBasis;",
+            "inline constexpr const auto& kBoundBasisName = kR2scan3cBoundBasisName;",
+            "inline constexpr const auto& kBoundBasisIdentity = kR2scan3cBoundBasisIdentity;",
+            "inline constexpr const char* kBoundBasisCanonicalJson = kR2scan3cBoundBasisCanonicalJson.data();",
+            "inline constexpr const char* bound_basis_canonical_json(",
+            "    const generativeqc_basis_template_descriptor_v1* basis) noexcept {",
+            *(
+                f"  if (basis == &{prefix}) return {prefix}CanonicalJson.data();"
+                for _, prefix, _, _ in _BOUND_BASIS_SPECS
+            ),
+            "  return nullptr;",
+            "}",
         ]
     )
     return lines
@@ -637,15 +767,15 @@ def render(items: tuple[Row, ...]) -> str:
             "{" + ", ".join(repr(value) for value in row.nonlocal_correlation) + "}",
             "{"
             + ", ".join(repr(value) for value in row.dispersion)
-            + (", 1" if row.bound_basis else ", 0")
+            + f", {row.composite_profile}"
             + "}",
             "{"
             + f"{row.pt2_correlation[0]!r}, {row.pt2_correlation[1]!r}, "
             + ("true" if row.pt2_correlation[2] else "false")
             + "}",
-            "&kBoundBasis" if row.bound_basis else "nullptr",
-            "kBoundBasisName" if row.bound_basis else '""',
-            "kBoundBasisIdentity" if row.bound_basis else '""',
+            f"&{row.bound_basis_prefix}" if row.bound_basis_prefix else "nullptr",
+            f"{row.bound_basis_prefix}Name" if row.bound_basis_prefix else '""',
+            f"{row.bound_basis_prefix}Identity" if row.bound_basis_prefix else '""',
             f"GENERATIVEQC_METHOD_{method_symbols[row.registry_carrier]}"
             if row.registry_carrier is not None
             else "0",
