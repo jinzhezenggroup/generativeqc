@@ -78,9 +78,13 @@ void electronic_options(const Method& entry, generativeqc_ks_options& candidate)
 
 void validate_bound_basis(const Method& method, const core::System& system) {
   if (!method.bound_basis) return;
-  if (system.basis_representation != GENERATIVEQC_BASIS_SPHERICAL || !system.ecp_terms.empty() ||
-      std::any_of(system.atoms.begin(), system.atoms.end(),
-                  [](const auto& atom) { return atom.ecp_core != 0; }))
+  if (system.basis_representation != GENERATIVEQC_BASIS_SPHERICAL)
+    throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                      "named composite requires its exact spherical defining basis");
+  const bool template_has_ecp = method.bound_basis->ecp_term_count != 0;
+  if (!template_has_ecp && (!system.ecp_terms.empty() ||
+                            std::any_of(system.atoms.begin(), system.atoms.end(),
+                                        [](const auto& atom) { return atom.ecp_core != 0; })))
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "named composite requires its exact spherical all-electron basis");
   std::vector<generativeqc_atom> atoms;
@@ -91,6 +95,8 @@ void validate_bound_basis(const Method& method, const core::System& system) {
       molecule::expand_basis_template(*method.bound_basis, atoms, GENERATIVEQC_BASIS_SPHERICAL);
   core::System reference;
   reference.atoms = system.atoms;
+  for (std::size_t index = 0; index < reference.atoms.size(); ++index)
+    reference.atoms[index].ecp_core = expanded.core_electrons[index];
   reference.charge = system.charge;
   reference.multiplicity = system.multiplicity;
   reference.basis_representation = GENERATIVEQC_BASIS_SPHERICAL;
@@ -103,15 +109,28 @@ void validate_bound_basis(const Method& method, const core::System& system) {
     }
     reference.shells.push_back(std::move(target));
   }
+  reference.ecp_terms.reserve(expanded.ecp_terms.size());
+  for (const auto& term : expanded.ecp_terms)
+    reference.ecp_terms.push_back(
+        {term.atom_index, term.channel, term.power, term.exponent, term.coefficient});
   std::string detail;
   const auto status = molecule::validate_and_normalize(reference, detail);
   if (status != GENERATIVEQC_STATUS_SUCCESS) throw MethodError(status, detail);
-  if (!molecule::BasisGeometryIdentity(reference).matches(system))
+  if (!molecule::BasisGeometryIdentity(reference).matches(system) ||
+      reference.ecp_terms != system.ecp_terms)
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "orbital basis differs from the named method's defining snapshot");
 }
 
 }  // namespace generativeqc::methods::named_ks
+
+extern "C" const char* generativeqc_bound_basis_record_v1(const char* method_name) {
+  if (!method_name || !*method_name) return nullptr;
+  const auto* method = generativeqc::methods::named_ks::find_method(method_name);
+  if (!method || !method->bound_basis) return nullptr;
+  return generativeqc::methods::named_ks::generated::bound_basis_canonical_json(
+      method->bound_basis);
+}
 
 extern "C" const char* generativeqc_r2scan3c_basis_record_v1(void) {
   const auto* method = generativeqc::methods::named_ks::find_method("r2scan-3c-rks");

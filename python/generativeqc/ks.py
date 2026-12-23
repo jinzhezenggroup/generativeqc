@@ -530,6 +530,7 @@ def _dispersion_electronic_projection(method_ir: typing.Any) -> MethodIR | None:
     remains authoritative for correction admission and native composition.
     Additional post-SCF operators remain in the graph and retain their gates.
     """
+    from generativeqc_compiler.method.gcp import GeometricCounterpoisePrimitive
     from generativeqc_compiler.method.pt2 import PT2CorrelationPrimitive
 
     if not isinstance(method_ir, MethodIR):
@@ -552,6 +553,10 @@ def _dispersion_electronic_projection(method_ir: typing.Any) -> MethodIR | None:
         corrections[0].specification, (D3Spec, D4Spec, ChgSpec)
     ):
         return None
+    has_gcp = any(
+        isinstance(primitive, GeometricCounterpoisePrimitive)
+        for primitive in method_ir.primitives
+    )
     return replace(
         method_ir,
         identifier=f"{method_ir.identifier}/electronic",
@@ -562,6 +567,7 @@ def _dispersion_electronic_projection(method_ir: typing.Any) -> MethodIR | None:
                 primitive, (DispersionCorrectionPrimitive, PT2CorrelationPrimitive)
             )
         ),
+        basis=method_ir.basis if has_gcp else None,
     )
 
 

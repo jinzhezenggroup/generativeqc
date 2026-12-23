@@ -73,6 +73,16 @@ WEB_BASIS_ALIASES = {
 }
 
 BUILTIN_BASIS_METHODS = frozenset({"gfn1-xtb", "gfn2-xtb"})
+BOUND_COMPOSITE_SELECTORS = frozenset(
+    {
+        "r2scan-3c",
+        "r2scan-3c-rks",
+        "r2scan-3c-uks",
+        "gqc-rxn-3c",
+        "gqc-rxn-3c-rks",
+        "gqc-rxn-3c-uks",
+    }
+)
 
 # Curated catalog exposed to the web workbench. Each entry is probed against
 # generativeqc.method_capabilities so unavailable methods report real status.
@@ -94,8 +104,8 @@ _CATALOG_METHODS: tuple[tuple[str, bool, str, bool], ...] = (
     ("r2scan-uks", True, "", False),
     ("r2scan-3c", True, "def2-mtzvpp", False),
     ("r2scan-3c-uks", True, "def2-mtzvpp", False),
-    ("gqc-rxn-3c-rks", True, "", False),
-    ("gqc-rxn-3c-uks", True, "", False),
+    ("gqc-rxn-3c-rks", True, "ma-def2-SVP-pol", False),
+    ("gqc-rxn-3c-uks", True, "ma-def2-SVP-pol", False),
     ("wb97m-v-rks", True, "", False),
     ("wb97m-v-uks", True, "", False),
     ("wb97x-v-rks", True, "", False),
@@ -611,9 +621,8 @@ class ComputeEngine:
             )
 
         basis_arg: Any = None
-        if method.lower() in BUILTIN_BASIS_METHODS or method.lower().startswith(
-            "r2scan-3c"
-        ):
+        is_bound_composite = method.lower() in BOUND_COMPOSITE_SELECTORS
+        if method.lower() in BUILTIN_BASIS_METHODS or is_bound_composite:
             basis_arg = None
         elif isinstance(basis_json, str) and basis_json.strip():
             basis_arg = self._load_bse_from_text(basis_json)
@@ -626,7 +635,7 @@ class ComputeEngine:
             raise RequestError("basis is required for this method.")
 
         kwargs: dict[str, Any] = {"device": self.device}
-        if basis_rep is not None:
+        if basis_rep is not None and not is_bound_composite:
             kwargs["basis_representation"] = basis_rep
 
         if _is_dft_method(method):

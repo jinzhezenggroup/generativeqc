@@ -386,6 +386,10 @@ generativeqc_status generativeqc_system_create_named_ks_v1(
     descriptor.primitives = expanded.primitives.data();
     descriptor.primitive_count = expanded.primitives.size();
     descriptor.basis_representation = GENERATIVEQC_BASIS_SPHERICAL;
+    if (!expanded.ecp_terms.empty())
+      return generativeqc_system_create_ecp(context, &descriptor, expanded.core_electrons.data(),
+                                            expanded.ecp_terms.data(), expanded.ecp_terms.size(),
+                                            system);
     return generativeqc_system_create(context, &descriptor, system);
   } catch (...) {
     return generativeqc::api::map_exception(&context->last_detail);

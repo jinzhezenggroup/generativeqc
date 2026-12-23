@@ -1637,15 +1637,14 @@ function syncMethod() {
       "gfn2-xtb", "gfn1-xtb", "r2scan-3c",
       "pbe", "pbe-d3(bj)", "pbe-d4", "pbe-d4(bj-eeq-atm)",
       "b3lyp", "b3lyp-d3(bj)", "pbe0", "wb97m-v",
-      "dpa4-nano-omol25", "dpa4-mini-omol25", "dpa4-neo-omol25",
       "hf", "mp2", "ccsd", "ccsd(t)", "df-ccsd(t)",
     ];
     const commonMethodRank = new Map(commonMethodOrder.map((id, idx) => [id, idx]));
     const {buckets, matchCount, totalRunnable, unavailable} = organizeMethods(catalog, spin, filter, currentLang);
     const originalItems = [...buckets.original];
+    const mlipItems = [...buckets.mlip];
     const allOrdered = [
       ...buckets.featured,
-      ...buckets.mlip,
       ...buckets.wavefunction,
       ...buckets.dft,
       ...buckets.libxc,
@@ -1661,6 +1660,7 @@ function syncMethod() {
     const populated = [];
     for (const [label, items] of [
       [tr("catOriginalMethods"), originalItems],
+      [tr("catMlip"), mlipItems],
       [tr("catCommonMethods"), commonItems],
       [tr("catResearchMethods"), researchItems],
     ]) {
@@ -1708,8 +1708,9 @@ function syncMethod() {
   }
   const canScfDf = supportsScfDf(group, selected);
   byId("scf-df-option").hidden = !canScfDf;
+  const effectiveBasis = selected?.basis || basis.value;
   if (canScfDf && scfDfUserOverride === null) {
-    useScfDf.checked = shouldDefaultScfDf(group, selected, basis.value);
+    useScfDf.checked = shouldDefaultScfDf(group, selected, effectiveBasis);
   }
   const showAux = Boolean(selected?.auxiliary || (canScfDf && useScfDf.checked));
   const auxControlsEl = byId("auxiliary-controls");
@@ -1718,7 +1719,7 @@ function syncMethod() {
   if (showAux) {
     const isCorrelationAux = Boolean(selected?.auxiliary);
     const maxZ = model?.numbers?.length ? Math.max(...model.numbers) : 18;
-    const recommendedAux = recommendedAuxiliaryBasis(group, basis.value, {
+    const recommendedAux = recommendedAuxiliaryBasis(group, effectiveBasis, {
       correlation: isCorrelationAux,
       maxAtomicNumber: maxZ,
     });
@@ -1738,10 +1739,12 @@ function syncMethod() {
   const reference = formatReferenceName(selected?.name);
   const explanation = mode === "invalid" ? tr("spinInvalid")
     : !group && filter ? tr("methodFilterEmpty")
-      : !selected?.forces ? tr("methodEnergyOnly") : selected.basis ? tr("methodFixedBasis", {basis: selected.basis})
-        : method.value === "gqc-rxn-3c" ? tr("methodGqcRxn3cNote")
-          : method.value === "harp" ? tr("methodHarpNote")
-            : method.value === "wb97m-v" ? tr("methodWb97mvNote") : "";
+      : !selected?.forces ? tr("methodEnergyOnly")
+        : method.value === "gqc-rxn-3c"
+          ? [selected.basis ? tr("methodFixedBasis", {basis: selected.basis}) : "", tr("methodGqcRxn3cNote")].filter(Boolean).join(" ")
+          : selected.basis ? tr("methodFixedBasis", {basis: selected.basis})
+            : method.value === "harp" ? tr("methodHarpNote")
+              : method.value === "wb97m-v" ? tr("methodWb97mvNote") : "";
   const switched = group && mode !== "invalid" && !filter && preferredMethod !== method.value
     ? tr("methodSwitched", {label: group.label}) : "";
   const filterHint = group && mode !== "invalid" && filter && preferredMethod !== method.value
@@ -5534,7 +5537,7 @@ function submit(geometry, {task = null} = {}) {
     return;
   }
   const canScfDf = supportsScfDf(group, selected);
-  const job = {...model, method: selected.name, basis: basis.value, charge: Number(charge.value),
+  const job = {...model, method: selected.name, basis: isBuiltinBasisMethod(selected.name) ? "" : (selected.basis || basis.value), charge: Number(charge.value),
     multiplicity: Number(multiplicity.value), withForces: selected.forces && checkbox.checked,
     optimize: Boolean(geometry) || isTs,
     ...(isTs ? {task: "ts"} : {}),
@@ -5608,7 +5611,7 @@ function submit(geometry, {task = null} = {}) {
     message(coverageError, true);
     return;
   }
-  if (usesExternalBasis()) {
+  if (!isBuiltinBasisMethod(selected.name) && !selected.basis && usesExternalBasis()) {
     const data = pickedBasis();
     if (!data) return;
     try {

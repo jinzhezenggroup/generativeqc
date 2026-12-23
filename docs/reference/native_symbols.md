@@ -326,6 +326,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_progressive_hf_execute_v1](#native-c-generativeqc-progressive-hf-execute-v1)
 - [generativeqc_progressive_hf_execute_adaptive_v1](#native-c-generativeqc-progressive-hf-execute-adaptive-v1)
 - [generativeqc_r2scan3c_basis_record_v1](#native-c-generativeqc-r2scan3c-basis-record-v1)
+- [generativeqc_bound_basis_record_v1](#native-c-generativeqc-bound-basis-record-v1)
 - [generativeqc_builtin_basis_record_query_v1](#native-c-generativeqc-builtin-basis-record-query-v1)
 
 (native-c-generativeqc-ks-nonlocal-grid-version-v1)=
@@ -8920,6 +8921,37 @@ runtime file access, provider initialization or numerical execution.
 
 **Units.** Decimal strings preserve the canonical source values; the record is spherical and
 basis exponents use inverse Bohr squared.
+
+(native-c-generativeqc-bound-basis-record-v1)=
+## generativeqc_bound_basis_record_v1
+
+Source: [method_catalog.h](../../include/generativeqc/method_catalog.h)
+
+```cpp
+GENERATIVEQC_API const char * generativeqc_bound_basis_record_v1 ( const char * method_name ) ;
+```
+
+**Behavior.** Return the complete canonical basis DTO owned by a basis-bound named KS method.
+
+**Inputs.** method_name is a NUL-terminated public named KS selector (for example
+"r2scan-3c-rks", "r2scan-3c", "gqc-rxn-3c-rks", or "gqc-rxn-3c").
+
+**Outputs.** Returns the exact UTF-8 canonical basis JSON embedded from the source catalog,
+or NULL when method_name is NULL/unknown or does not own a pinned defining orbital basis.
+The DTO carries its ordinary canonical basis identity, spherical representation, scalar
+ECP metadata (when defined by the method), and provenance.
+
+**Lifetime.** The immutable NUL-terminated string belongs to the loaded library and remains
+valid until that library is unloaded.
+
+**Errors.** NULL, unknown, or non-basis-bound method selectors return NULL; no alternate
+basis is selected.
+
+**Execution.** Synchronous immutable metadata lookup with no context, device, compiler, Python,
+runtime file access, provider initialization or numerical execution.
+
+**Units.** Decimal strings preserve the canonical source values; basis exponents use inverse
+Bohr squared.
 
 (native-c-generativeqc-builtin-basis-record-query-v1)=
 ## generativeqc_builtin_basis_record_query_v1

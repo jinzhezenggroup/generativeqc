@@ -51,6 +51,8 @@ struct PeriodicRksOptions {
   /** Electronic occupation scheme and smearing width sigma (Hartree). */
   core::PeriodicOccupationScheme occupation_scheme{core::PeriodicOccupationScheme::Fixed};
   double smearing_width_eh{0.0};
+  /** When true, run spin-polarized collinear UKS (separate alpha/beta channels). */
+  bool unrestricted{false};
 };
 
 /** Decomposed result and diagnostics from Gamma-point periodic RKS PBE. */
@@ -70,7 +72,10 @@ struct PeriodicRksResult {
   double entropy_energy{};
   /** Chemical potential / Fermi level mu (Hartree; valid when has_smearing is true). */
   double fermi_level{};
+  /** Beta-spin chemical potential (Hartree; valid when unrestricted && has_smearing). */
+  double fermi_level_beta{};
   bool has_smearing{false};
+  bool unrestricted{false};
   double energy_change{};
   double density_rms{};
   double residual_rms{};
@@ -85,9 +90,13 @@ struct PeriodicRksResult {
   std::vector<double> density;
   std::vector<double> fock;
   std::vector<double> orbital_energies;
-  /** Retained converged SCF Brillouin-zone state for immutable non-SCF band/DOS evaluation. */
+  std::vector<double> orbital_energies_beta;
+  /** Retained converged SCF Brillouin-zone state for immutable non-SCF band/DOS evaluation.
+   * For RKS, scf_densities_k holds the total spin-paired density D(k); for UKS,
+   * scf_densities_k holds D_alpha(k) and scf_densities_beta_k holds D_beta(k). */
   std::vector<core::PeriodicKPoint> scf_kpoints;
   std::vector<std::vector<std::complex<double>>> scf_densities_k;
+  std::vector<std::vector<std::complex<double>>> scf_densities_beta_k;
   std::vector<double> scf_df_coeffs;
   /** Analytic periodic atomic forces -dE/dR [3 * nat] (Hartree/Bohr) when requested. */
   std::vector<double> forces;
@@ -195,6 +204,16 @@ bool solve_periodic_smeared_occupations(core::PeriodicOccupationScheme scheme,
                                         const std::vector<std::vector<double>>& eps_k,
                                         const std::vector<double>& weights_k,
                                         PeriodicSmearedOccupationResult& out, std::string& error);
+
+/** Solve single-spin UKS smeared occupations f_{m,i}^sigma in [0, 1] so that
+ * sum_{m, i} w_m * f_{m, i}^sigma == n_spin, handling empty (n_spin == 0) and
+ * completely filled (n_spin == n_mo) channels exactly with variational entropy. */
+bool solve_periodic_smeared_spin_occupations(core::PeriodicOccupationScheme scheme,
+                                             double smearing_width_eh, double n_spin,
+                                             const std::vector<std::vector<double>>& eps_k,
+                                             const std::vector<double>& weights_k,
+                                             PeriodicSmearedOccupationResult& out,
+                                             std::string& error);
 
 }  // namespace detail
 

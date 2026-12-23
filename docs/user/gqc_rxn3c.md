@@ -25,27 +25,29 @@ E = E(B97M-RSH) + E(D4) + E(1-SRB)
 F = F(B97M-RSH) - dE(D4)/dR - dE(1-SRB)/dR
 ```
 
-## Element scope and basis set
+## Element scope and bound defining basis
 
-GQC-Rxn-3c is parameterized for the minimally augmented polarized double-zeta
-basis `ma-def2-svp-pol` (`def2-SVP` on H, `ma-def2-SVP` on $Z \ge 2$) paired
-with Karlsruhe `def2-ECP` ($Z \ge 37$) and `def2-universal-jkfit` across the
-**72 Karlsruhe `def2` elements**: `H–La` ($Z = 1\text{--}57$) and `Hf–Rn`
-($Z = 72\text{--}86$).
+GQC-Rxn-3c is a **basis-bound composite method** (mirroring `r2SCAN-3c`): its
+defining spherical basis **`ma-def2-SVP-pol`** (`def2-SVP` on H, `ma-def2-SVP`
+on $Z \ge 2$, plus Karlsruhe `def2-ECP` scalar ECPs on $Z \ge 37$) is built
+into the native library and loaded automatically whenever `basis` is omitted.
+Supplying a different orbital basis is rejected to protect method identity.
 
-4f lanthanides `Ce–Lu` ($Z = 58\text{--}71$) and elements with $Z > 86$ are
-explicitly rejected at preparation time to prevent silent all-electron fallback
-without lanthanide ECPs.
+The built-in basis covers all **72 Karlsruhe `def2` elements**: `H–La`
+($Z = 1\text{--}57$) and `Hf–Rn` ($Z = 72\text{--}86$). 4f lanthanides
+`Ce–Lu` ($Z = 58\text{--}71$) and elements with $Z > 86$ are explicitly
+rejected before SCF to prevent silent all-electron fallback without lanthanide
+ECPs. For density fitting, pair `gqc-rxn-3c` with an ECP-free auxiliary basis
+such as `def2-universal-jkfit` (or `def2-svp-rifit` for $Z > 36$).
 
 ## Quick start
 
 ```python
 from generativeqc import Calculator
 
+# The defining ma-def2-SVP-pol (+ def2-ECP) basis is loaded automatically.
 calc = Calculator(
     method="gqc-rxn-3c",
-    basis="def2-svp",
-    basis_representation="spherical",
     auxiliary_basis="def2-universal-jkfit",
     density_fitting="auto",
     device="cuda",  # or "cpu"
@@ -59,11 +61,11 @@ result = calc.singlepoint(water, properties=("energy", "forces"))
 print(result.energy, result.forces)  # Hartree and Hartree/Bohr
 ```
 
-For production GQC-Rxn-3c calculations with the defining `ma-def2-svp-pol`
-basis and Karlsruhe `def2-ECP`, import the basis JSON via `import_bse(...)` or
-`load_basis(...)` and pass it as `basis=` together with an ECP-free auxiliary
-basis (`def2-universal-jkfit`). Use `method="gqc-rxn-3c-uks"` with the
-appropriate `multiplicity` for open-shell systems.
+To inspect the pinned basis snapshot directly, call `load_gqc_rxn3c_basis()`.
+Use `method="gqc-rxn-3c-uks"` with the appropriate `multiplicity` for
+open-shell systems, or `gqc-rxn-3c-elec-rks` / `gqc-rxn-3c-elec-uks` if you
+specifically need the unbound electronic functional without D4, 1-SRB, or the
+fixed `ma-def2-SVP-pol` basis.
 
 ## Supported calculations
 

@@ -103,12 +103,12 @@ export function matchesMethodFilter(group, entry, query) {
 }
 
 /** Whether optional SCF density fitting (RI/DF) can be toggled by the user.
- * Composite r²SCAN-3c binds its orbital basis (def2-mTZVPP) while supporting
- * native CPU RI-J fitting via def2-universal-jfit. */
+ * Basis-bound DFT composites (such as r²SCAN-3c and GQC-Rxn-3c) bind their
+ * defining orbital basis while supporting native CPU RI-J/RI-JK fitting. */
 export function supportsScfDf(group, entry) {
   if (!group || !entry?.cpu || entry.auxiliary) return false;
   if (isBuiltinBasisMethod(group)) return false;
-  if (entry.basis && group.id !== "r2scan-3c") return false;
+  if (entry.basis && !group.dft) return false;
   return group.dft || group.id === "hf";
 }
 

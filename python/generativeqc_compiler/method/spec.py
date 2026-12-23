@@ -31,7 +31,11 @@ from generativeqc_compiler.xc.spec import COMPONENTS, FunctionalSpec
 from generativeqc_compiler.xc.spec import VERSION as XC_VERSION
 from generativeqc_compiler.xc.user_expression import UserExpression
 
-from .basis_binding import BasisBinding, r2scan3c_def2_mtzvpp_h_ar
+from .basis_binding import (
+    BasisBinding,
+    gqc_rxn3c_ma_def2_svp_pol,
+    r2scan3c_def2_mtzvpp_h_ar,
+)
 from .dispersion import (
     D4_METHOD_SUFFIX,
     ChgSpec,
@@ -497,13 +501,13 @@ class MethodIR:
                 raise UnsupportedMethod(
                     "gCP primitive basis does not match MethodIR basis"
                 )
-        if self.identifier == "R2SCAN-3c":
-            canonical = METHOD_CATALOG["R2SCAN-3c"]
+        if self.identifier in ("R2SCAN-3c", "GQC-RXN-3C"):
+            canonical = METHOD_CATALOG[self.identifier]
             if self.basis != canonical.basis or self.primitives != _method_primitives(
                 canonical, self.spin
             ):
                 raise UnsupportedMethod(
-                    "R2SCAN-3c is a canonical manifest; changed defining "
+                    f"{self.identifier} is a canonical manifest; changed defining "
                     "components require a different explicit identifier"
                 )
 
@@ -867,6 +871,7 @@ METHOD_CATALOG = MappingProxyType(
             long_range_exchange=Fraction(1, 1),
             range_omega=Fraction(3, 10),
             dispersion=gqc_rxn3c_d4_eeq(),
+            basis=gqc_rxn3c_ma_def2_svp_pol(),
         ),
         "PBE0": MethodSpec(
             "PBE0",
@@ -1138,11 +1143,15 @@ def resolve_method(
             spec = replace(spec, identifier=requested_identifier)
     elif isinstance(method, MethodSpec):
         spec = method
-        if spec.identifier == "R2SCAN-3c" and spec != METHOD_CATALOG["R2SCAN-3c"]:
-            raise UnsupportedMethod(
-                "R2SCAN-3c is a canonical manifest; changed defining "
-                "components require a different explicit identifier"
-            )
+        if spec.identifier in ("R2SCAN-3c", "GQC-RXN-3C"):
+            canonical = METHOD_CATALOG[spec.identifier]
+            if spec.basis != canonical.basis or _method_primitives(
+                spec, spin
+            ) != _method_primitives(canonical, spin):
+                raise UnsupportedMethod(
+                    f"{spec.identifier} is a canonical manifest; changed defining "
+                    "components require a different explicit identifier"
+                )
     else:
         raise TypeError("method must be a catalog name or MethodSpec")
 

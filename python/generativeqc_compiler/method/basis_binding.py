@@ -108,6 +108,28 @@ def r2scan3c_def2_mtzvpp_h_ar() -> typing.Any:
     )
 
 
+def gqc_rxn3c_ma_def2_svp_pol() -> typing.Any:
+    """Pinned 72-element defining basis binding for GQC-Rxn-3c (v1.3).
+
+    Uses Karlsruhe ``def2-SVP`` on H (Z=1), Truhlar ``ma-def2-SVP`` on
+    ``Z in {2..57, 72..86}``, spherical representation, and Karlsruhe
+    ``def2-ECP`` scalar ECPs on ``Z >= 37`` (Rb-La, Hf-Rn). 4f lanthanides
+    Ce-Lu (Z=58..71) and Z > 86 are explicitly excluded.
+    """
+
+    return BasisBinding(
+        name="ma-def2-SVP-pol",
+        basis_identity="53d950dd51b73f349d3c6deef8d6160181ac6c2701c7b723ee632c8670cd31d9",
+        source_sha256="eace7eb08ec758f8ccae5894d604542729691185b7ff7a257ed86bc1d82c15e3",
+        source="Karlsruhe def2-SVP (H, def2-ECP) + Truhlar ma-def2-SVP (Z=2-57,72-86)",
+        source_revision="pyscf@2.14.0;bse@0.11",
+        source_version="1.3",
+        supported_atomic_numbers=(*range(1, 58), *range(72, 87)),
+        representation="spherical",
+        ecp_core_electrons=60,
+    )
+
+
 def validate_basis_snapshot(
     binding: typing.Any, basis: typing.Any, *, atomic_numbers: typing.Any = ()
 ) -> typing.Any:
