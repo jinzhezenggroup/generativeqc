@@ -285,6 +285,7 @@ export function buildReactionMethodChoices(
   };
 
   addQuick("harp", "HARP (DPA3-EFH)");
+  addQuick("gqc-rxn-3c", "GQC-Rxn-3c");
   addQuick("gfn2-xtb", "GFN2-xTB");
   addQuick("gfn1-xtb", "GFN1-xTB");
   if (activeMethodId && !seen.has(activeMethodId)) {

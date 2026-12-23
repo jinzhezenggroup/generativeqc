@@ -343,6 +343,11 @@ for (const [key, value] of Object.entries(translations.en)) {
   assert.ok(ids.includes("gga_x_pbe+gga_c_lyp"), "force-capable LibXC functionals must be selectable");
   assert.ok(!ids.includes("ccsd(t)"), "energy-only methods without forces must be excluded");
   assert.equal(resDpa4.sections[0].key, "recommended");
+  assert.deepEqual(
+    resDpa4.sections[0].items.slice(0, 4).map(i => i.value),
+    ["harp", "gqc-rxn-3c", "gfn2-xtb", "gfn1-xtb"],
+    "recommended reaction methods must prioritize HARP and GQC-Rxn-3c alongside xTB",
+  );
   assert.equal(resDpa4.sections[0].items.find(i => i.value === "pbe")?.label, "Active (PBE)");
 
   // Requesting an energy-only method falls back cleanly instead of selecting it.

@@ -1014,7 +1014,7 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "run_reaction_path",
-      description: "Run IDPP + CI-NEB transition-state path search ('neb') between reactant and product XYZ geometries (or a built-in reaction preset, optionally followed by automatic P-RFO TS refinement when refine_ts=true), OR trace forward/backward mass-weighted RK2 Intrinsic Reaction Coordinate ('irc') from a converged transition state with an imaginary vibrational mode. Supports ANY force-capable method directly (e.g. 'harp' for neutral singlet H/C/N/O TS search with analytic HVP Hessian, 'gfn2-xtb', 'gfn1-xtb', 'dpa4-neo-omol25', 'gqc-rxn-3c', 'r2scan-3c', 'b3lyp', 'pbe', 'hf', or any other force-capable method from list_methods).",
+      description: "Run IDPP + CI-NEB transition-state path search ('neb') between reactant and product XYZ geometries (or a built-in reaction preset, optionally followed by automatic P-RFO TS refinement when refine_ts=true), OR trace forward/backward mass-weighted RK2 Intrinsic Reaction Coordinate ('irc') from a converged transition state with an imaginary vibrational mode. Supports ANY force-capable method directly — prefer 'gqc-rxn-3c' for first-principles DFT reactions/barriers (72 elements H–La & Hf–Rn, any charge/spin) or 'harp' for ultra-fast neutral singlet H/C/N/O TS search with analytic HVP Hessian, as well as 'gfn2-xtb', 'gfn1-xtb', 'dpa4-neo-omol25', 'r2scan-3c', 'b3lyp', 'pbe', 'hf', or any other force-capable method from list_methods.",
       mutatesCompute: true,
       needsConfirmation: (args, snapshot) => {
         const nAtoms = Number(snapshot.molecule?.atomCount ?? 0);
@@ -1038,7 +1038,7 @@ export function createWorkbenchTools(controller) {
           },
           method: {
             type: "string",
-            description: "Optional evaluation method ID: any force-capable method (e.g. 'harp' for neutral singlet H/C/N/O reactive TS/NEB/IRC, 'gfn2-xtb', 'gfn1-xtb', 'dpa4-neo-omol25', 'gqc-rxn-3c', 'r2scan-3c', 'b3lyp', 'pbe', 'hf', etc.).",
+            description: "Optional evaluation method ID: any force-capable method (prefer 'gqc-rxn-3c' for first-principles DFT reactions/barriers across 72 elements, 'harp' for fast neutral singlet H/C/N/O reactive TS/NEB/IRC, or 'gfn2-xtb', 'gfn1-xtb', 'dpa4-neo-omol25', 'r2scan-3c', 'b3lyp', 'pbe', 'hf', etc.).",
           },
           preset: {
             type: "string",
