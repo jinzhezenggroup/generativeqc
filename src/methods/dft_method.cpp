@@ -25,6 +25,7 @@
 #include "dft/dispersion/d3_runtime.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/dispersion/gcp_r2scan3c.hpp"
+#include "dft/dispersion/srb_gqc_rxn3c.hpp"
 #include "dft/host_range_program.hpp"
 #include "dft/r2scan_cuda_selection.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
@@ -494,6 +495,19 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
           scf::cuda_fock_precision_capabilities(*options.resolved_fock_build).coulomb) &&
       dft::admit_native_stationary_gradient_shape(aos, atoms, maximum_angular,
                                                   execution_plan.spin_channels == 1);
+  // Canonical DF gqc-rxn-3c-rks in Fast/application-budget mode closes in
+  // strict FP64 with strict DF J/K and therefore retains the native CUDA
+  // stationary force consumer without falling back to Python gradient setup.
+  const bool fitted_gqc_rxn3c_budget_force =
+      options.precision_mode == GENERATIVEQC_PRECISION_AUTO &&
+      options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
+      execution_plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c &&
+      execution_plan.spin_channels == 1 && all_electron &&
+      options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused &&
+      dft::admit_stationary_force_controls(options.energy_tolerance, options.density_tolerance,
+                                           options.screening_tolerance, true) &&
+      dft::admit_application_df_xc_budget(options.application_precision_budget, true) &&
+      aos >= 24 && aos <= 1200 && atoms >= 2 && atoms <= 96 && maximum_angular <= 2;
   const bool composite = execution_plan.range_exchange || execution_plan.nonlocal_correlation;
   const auto exact = options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE;
   const auto functional = ks_xc_functional_code(execution_plan);
@@ -546,14 +560,16 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   if ((!r2scan_variational && maximum_angular > maximum_direct_angular) ||
       grid.partition_iterations != 3 ||
       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict && !application &&
-       !budget_force) ||
+       !budget_force && !fitted_gqc_rxn3c_budget_force) ||
       !options.resolved_fock_build ||
       options.resolved_fock_build->backend != scf::FockBackend::Cuda)
     return {};
+  const bool gqc_rxn3c = execution_plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c;
   if (composite &&
       ((!catalog_recipe && ((!execution_plan.range_exchange && !revised_nonlocal) ||
-                            !execution_plan.nonlocal_correlation)) ||
-       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict) ||
+                            (!execution_plan.nonlocal_correlation && !gqc_rxn3c))) ||
+       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict &&
+        !fitted_gqc_rxn3c_budget_force) ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
        (options.nonlocal_grid_spec && options.nonlocal_grid_spec->partition_iterations != 3)))
     return {};
@@ -1182,7 +1198,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
         (execution_plan_.nonlocal_correlation && !nonlocal_) ||
         (composite && !host_range && !cpu_pbe_nonlocal && !cpu_r2scan_rvv10 &&
          !(execution_plan_.semilocal_family == dft::SemilocalFamily::Wb97mv &&
-           execution_plan_.range_exchange && execution_plan_.nonlocal_correlation)))
+           execution_plan_.range_exchange && execution_plan_.nonlocal_correlation) &&
+         !(execution_plan_.semilocal_family == dft::SemilocalFamily::GqcRxn3c &&
+           execution_plan_.range_exchange && !execution_plan_.nonlocal_correlation)))
       return false;
     // Auto is not itself a derivative provider. Match the actual CPU fit and
     // the existing stationary profile before sharing the explicit fit owner.
@@ -3494,6 +3512,37 @@ class KsPreparedState final : public KsSingleOwnerPort {
     result.energy += correlation_energy;
   }
 
+  void apply_gqc_rxn3c_srb(Result& result) const {
+    if (execution_plan_.semilocal_family != dft::SemilocalFamily::GqcRxn3c) return;
+    std::vector<std::int32_t> numbers;
+    std::vector<double> coordinates;
+    numbers.reserve(system_.atoms.size());
+    coordinates.reserve(3 * system_.atoms.size());
+    for (const auto& atom : system_.atoms) {
+      numbers.push_back(atom.atomic_number);
+      coordinates.insert(coordinates.end(), atom.position.begin(), atom.position.end());
+    }
+    const bool want_gradient = !result.forces.empty();
+    double srb_energy = 0.0;
+    std::vector<double> srb_gradient;
+    if (want_gradient) srb_gradient.resize(coordinates.size());
+    const auto srb_status = dft::dispersion::evaluate_gqc_rxn3c_srb(
+        numbers.size(), numbers.data(), coordinates.data(), &srb_energy,
+        want_gradient ? srb_gradient.data() : nullptr);
+    if (srb_status == dft::dispersion::SRBStatus::unsupported_element)
+      throw MethodError(
+          GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "GQC-Rxn-3c supports only the 72 Karlsruhe def2 elements H-La (Z = 1..57) and "
+          "Hf-Rn (Z = 72..86); 4f lanthanides Ce-Lu (Z = 58..71) are not supported");
+    if (srb_status != dft::dispersion::SRBStatus::success || !std::isfinite(srb_energy))
+      throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, "native GQC-Rxn-3c 1-SRB failed");
+    result.energy += srb_energy;
+    if (want_gradient) {
+      for (std::size_t index = 0; index < result.forces.size(); ++index)
+        result.forces[index] -= srb_gradient[index];
+    }
+  }
+
   void apply_dispersion(Result& result) {
     if (!result.convergence.converged) return;
     if (execution_plan_.dispersion.kind == 4) {
@@ -3501,6 +3550,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
       return;
     }
     if (!d4_ && !d3_) return;
+    apply_gqc_rxn3c_srb(result);
     std::vector<double> coordinates;
     coordinates.reserve(3 * system_.atoms.size());
     for (const auto& atom : system_.atoms)
@@ -3710,6 +3760,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
                                          execution_options, *nonlocal_, seed)
                    : scf::run_wb97mv_rks(fock_, *range_correction_, basis_, grid_,
                                          execution_options, *nonlocal_, seed);
+    } else if (execution_plan_.semilocal_family == dft::SemilocalFamily::GqcRxn3c) {
+      if (!range_correction_)
+        throw std::runtime_error("GQC-Rxn-3c requires a range-exchange correction owner");
+      native = ks_is_unrestricted(execution_plan_)
+                   ? scf::run_gqc_rxn3c_uks(fock_, *range_correction_, basis_, grid_,
+                                            execution_options, seed)
+                   : scf::run_gqc_rxn3c_rks(fock_, *range_correction_, basis_, grid_,
+                                            execution_options, seed);
     } else if (execution_plan_.range_exchange) {
       if (!range_correction_)
         throw std::runtime_error("KS range-exchange correction owner is missing");
@@ -5407,7 +5465,8 @@ std::size_t cuda_ks_radial_fock_host_capacity(const core::System& orbital,
   if (wb97x && bytes == 1) throw std::bad_alloc();
   const auto policy =
       wb97x ? KsRangeExchangePolicy::Automatic
-            : ks_range_exchange_policy(true, plan.semilocal_family == dft::SemilocalFamily::Wb97mv
+            : ks_range_exchange_policy(true, (plan.semilocal_family == dft::SemilocalFamily::Wb97mv ||
+                                              plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c)
                                                  ? KsRangeExchangePolicy::Automatic
                                                  : KsRangeExchangePolicy::Exact);
   std::size_t host_bytes = 0;
@@ -5789,6 +5848,16 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
   bool require_streamed_cpu_df = false;
   for (const auto& system : systems) {
     validate_ks_spin_state(execution_plan, system, context.requested_backend);
+    if (execution_plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c) {
+      for (const auto& atom : system.atoms) {
+        if (!dft::dispersion::gqc_rxn3c_supports_element(atom.atomic_number)) {
+          throw MethodError(
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+              "GQC-Rxn-3c supports only the 72 Karlsruhe def2 elements H-La (Z = 1..57) and "
+              "Hf-Rn (Z = 72..86); 4f lanthanides Ce-Lu (Z = 58..71) are not supported");
+        }
+      }
+    }
     if (!has_ecp(system)) continue;
     // The ECP participates only in the orbital Hamiltonian, not in either fit.
     if (cuda_range_pbe_df_ecp && (!auxiliary || has_ecp(*auxiliary)))
@@ -5837,6 +5906,7 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
             : (auxiliary && !has_ecp(*auxiliary));
     if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
         execution_plan.semilocal_family != dft::SemilocalFamily::Wb97mv &&
+        execution_plan.semilocal_family != dft::SemilocalFamily::GqcRxn3c &&
         !(cuda_canonical_df_ecp && cuda_df_ecp_aux_ok) && !cuda_range_pbe_df_ecp &&
         !revised_nonlocal && !split_hybrid_df_ecp &&
         !(cpu_qualified_df_ecp && supports_fitted_angular(system)))

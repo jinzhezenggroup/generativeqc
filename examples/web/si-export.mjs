@@ -23,6 +23,17 @@ export const DEFAULT_SHARE_MAX_LENGTH = 4096;
 /** Curated BibTeX snippets for common quantum chemistry functionals, dispersion, and bases. */
 const METHOD_BIBTEX_CATALOG = [
   {
+    match: /gqc-rxn-3c/i,
+    key: "shen2026gqcrxn3c",
+    label: "GQC-Rxn-3c force-supervised reaction density functional",
+    bib: `@misc{shen2026gqcrxn3c,
+  title = {Human--AI design of a force-supervised 16-parameter reaction density functional},
+  author = {Shen, Longhan and Zhu, Tong and Zeng, Jinzhe},
+  year = {2026},
+  note = {Preprint (arXiv:submit/8555232)}
+}`,
+  },
+  {
     match: /r2scan-3c/i,
     key: "grimme2021r2scan3c",
     label: "r²SCAN-3c composite DFT",

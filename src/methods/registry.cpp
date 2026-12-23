@@ -231,7 +231,9 @@ void validate_option_family(const MethodDefinition& definition,
          family == GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK) &&
         backend == GENERATIVEQC_BACKEND_CUDA &&
         descriptor.precision_mode == GENERATIVEQC_PRECISION_AUTO &&
-        (budget[0] > 0.0 || dft::application_precision_requested(descriptor.ks_options));
+        (budget[0] > 0.0 || dft::application_precision_requested(descriptor.ks_options) ||
+         (huckel && family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL &&
+          descriptor.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE));
     const auto seed_precision =
         strict_application_seed ? GENERATIVEQC_PRECISION_FP64 : descriptor.precision_mode;
     const bool admitted =

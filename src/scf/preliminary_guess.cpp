@@ -56,9 +56,12 @@ bool preliminary_target_common_eligible(const core::System& system,
   const auto precision = options.precision_mode.value_or(GENERATIVEQC_PRECISION_FP64);
   const bool application_seed =
       precision == GENERATIVEQC_PRECISION_AUTO && strategy.backend == FockBackend::Cuda &&
-      options.application_precision_budget[0] > 0.0 && options.preliminary_guess &&
-      (options.preliminary_guess->kind == PreliminaryKind::Minao ||
-       options.preliminary_guess->kind == PreliminaryKind::Huckel);
+      options.preliminary_guess &&
+      ((options.application_precision_budget[0] > 0.0 &&
+        (options.preliminary_guess->kind == PreliminaryKind::Minao ||
+         options.preliminary_guess->kind == PreliminaryKind::Huckel)) ||
+       (options.preliminary_guess->kind == PreliminaryKind::Huckel &&
+        strategy.spec.coulomb.approximation == FockApproximation::DensityFitted));
   return (precision == GENERATIVEQC_PRECISION_FP64 || application_seed) &&
          (options.preliminary_guess->kind == PreliminaryKind::Huckel ||
           (exact(strategy.spec.coulomb) && exact(strategy.spec.exchange))) &&

@@ -23,6 +23,10 @@ from generativeqc_compiler.xc._generated_libxc_methods import (
     METHOD_METADATA_SEMANTICS as LIBXC_METHOD_METADATA_SEMANTICS,
 )
 from generativeqc_compiler.xc._generated_split_hybrids import SPLIT_HYBRIDS
+from generativeqc_compiler.xc.gqc_rxn3c import (
+    GQC_RXN3C_COMPONENTS,
+    GQC_RXN3C_SUPPORTED_ELEMENTS,
+)
 from generativeqc_compiler.xc.spec import COMPONENTS, FunctionalSpec
 from generativeqc_compiler.xc.spec import VERSION as XC_VERSION
 from generativeqc_compiler.xc.user_expression import UserExpression
@@ -37,6 +41,7 @@ from .dispersion import (
     b3lyp_d3_bj_spec,
     d3_bj_spec_for_method,
     d4_eeq_spec_for_method,
+    gqc_rxn3c_d4_eeq,
     pbe0_d3_bj_spec,
     pbe0_d3_zero_spec,
     pbe_d3_bj_atm_spec,
@@ -165,7 +170,8 @@ class MethodSpec:
                 raise UnsupportedMethod(f"{label} must be nonnegative")
         has_range_exchange = bool(self.short_range_exchange or self.long_range_exchange)
         has_range_semilocal = any(
-            name in ("GGA_X_ITYH", "MGGA_X_WB97M_V") and coefficient
+            name in ("GGA_X_ITYH", "MGGA_X_WB97M_V", "MGGA_X_GQC_RXN_3C")
+            and coefficient
             for name, coefficient in self.semilocal_components
         )
         if bool(self.range_omega) != (has_range_exchange or has_range_semilocal):
@@ -531,6 +537,19 @@ class MethodIR:
             except (TypeError, ValueError) as error:
                 raise UnsupportedMethod(str(error)) from error
         for primitive in self.primitives:
+            if isinstance(primitive, SemilocalXCPrimitive) and any(
+                name in GQC_RXN3C_COMPONENTS and coeff
+                for name, coeff in primitive.functional.components
+            ):
+                unsupported = tuple(
+                    sorted(set(values) - set(GQC_RXN3C_SUPPORTED_ELEMENTS))
+                )
+                if unsupported:
+                    raise UnsupportedMethod(
+                        f"GQC-Rxn-3c supports only the 72 Karlsruhe def2 elements "
+                        f"H-La (Z=1..57) and Hf-Rn (Z=72..86); 4f lanthanides "
+                        f"Ce-Lu (Z=58..71) and atomic numbers {unsupported} are not supported"
+                    )
             if isinstance(primitive, GeometricCounterpoisePrimitive):
                 unsupported = tuple(
                     sorted(
@@ -833,6 +852,21 @@ METHOD_CATALOG = MappingProxyType(
             dispersion=r2scan3c_d4_eeq(),
             basis=r2scan3c_def2_mtzvpp_h_ar(),
             gcp=r2scan3c_gcp(),
+        ),
+        "GQC-RXN-3C-ELEC": MethodSpec(
+            "GQC-RXN-3C-ELEC",
+            (("MGGA_X_GQC_RXN_3C", Fraction(1)), ("MGGA_C_GQC_RXN_3C", Fraction(1))),
+            short_range_exchange=Fraction(1, 10),
+            long_range_exchange=Fraction(1, 1),
+            range_omega=Fraction(3, 10),
+        ),
+        "GQC-RXN-3C": MethodSpec(
+            "GQC-RXN-3C",
+            (("MGGA_X_GQC_RXN_3C", Fraction(1)), ("MGGA_C_GQC_RXN_3C", Fraction(1))),
+            short_range_exchange=Fraction(1, 10),
+            long_range_exchange=Fraction(1, 1),
+            range_omega=Fraction(3, 10),
+            dispersion=gqc_rxn3c_d4_eeq(),
         ),
         "PBE0": MethodSpec(
             "PBE0",

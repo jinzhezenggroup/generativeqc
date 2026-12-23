@@ -120,6 +120,8 @@ const auto kHostXcExecutors = [] {
                                                            integrate_b3lyp_uks};
   result[semilocal_family_code(SemilocalFamily::Wb97mv)] = {integrate_wb97mv_rks,
                                                             integrate_wb97mv_uks};
+  result[semilocal_family_code(SemilocalFamily::GqcRxn3c)] = {integrate_gqc_rxn3c_rks,
+                                                              integrate_gqc_rxn3c_uks};
   return result;
 }();
 
@@ -472,7 +474,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   // Eligible strict solves may replace the conservative AO-maximum margin
   // only with a successful complete canonical final-state proof.
   bool early_final_probe_requested{}, standard_convergence_model{}, standard_nonlocal_model{};
-  bool standard_wb97x_model{};
+  bool standard_wb97x_model{}, standard_rsh_model{}, fitted_rsh_xc_warmup{};
   bool default_model_grid{};
   bool strict_convergence{};
   mutable std::optional<CudaKsFinalStateToken> cached_final_token;
@@ -1071,13 +1073,19 @@ struct CudaKsPlan::Impl : KsStateStorage {
    * energy history; reconstructed delta Focks cannot publish a final state.
    * Partial/nonlocal/mixed/ECP owners retain their independent policy. */
   bool standard_convergence_active() const noexcept {
-    return !strict_convergence && standard_convergence_model &&
+    // When canonical gqc-rxn-3c-rks runs bounded FP32 XC-contraction warmup
+    // under precision='auto', convergence is still blocked during !strict_refinement
+    // (mixed_stage), and strict_refinement restores 100% strict FP64 across all
+    // regions before orbital_ks_converged and canonical final-state proof run.
+    return !strict_convergence && !budget_stationarity && standard_convergence_model &&
            scf::standard_scf_convergence_requested(options.energy_tolerance,
                                                    options.density_tolerance) &&
-           spins == 1 && !budget_fock &&
-           (standard_nonlocal_model || standard_wb97x_model ||
+           spins == 1 && (!budget_fock || (standard_rsh_model && fitted_rsh_xc_warmup)) &&
+           (standard_nonlocal_model || standard_wb97x_model || standard_rsh_model ||
             (!has_range_correction && !nonlocal_correlation)) &&
-           !precision_schedule.any_lower_precision() && configured_chunk_width() == 1 &&
+           (!precision_schedule.any_lower_precision() ||
+            (standard_rsh_model && fitted_rsh_xc_warmup)) &&
+           configured_chunk_width() == 1 &&
            final_validation_partial && matrix_products.library_enabled() &&
            provider.system().ecp_terms.empty() &&
            std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
@@ -1085,8 +1093,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
   }
 
   bool standard_stationarity_allowance_active() const noexcept {
-    return standard_ks_stationarity_allowance(
-        standard_convergence_active(), standard_nonlocal_model, options.export_physical_reference);
+    return standard_ks_stationarity_allowance(standard_convergence_active(),
+                                              standard_nonlocal_model || standard_rsh_model,
+                                              options.export_physical_reference);
   }
 
   bool standard_nonlocal_proposal_model() const noexcept {
@@ -1392,7 +1401,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
   bool qualified_warm_factor() const noexcept {
     const auto binding = scf::prepared_cuda_occupied_fock_binding(provider);
     return warm_ready && warm_factor_storage && fitted_exchange && spins == 1 &&
-           !precision_schedule.any_lower_precision() && warm_factor_owner == owner &&
+           (!precision_schedule.any_lower_precision() || fitted_rsh_xc_warmup) &&
+           warm_factor_owner == owner &&
            warm_density_generation && warm_factor_generation == warm_density_generation &&
            warm_factor_epoch && warm_factor_epoch < solve_epoch && warm_factor_rank &&
            warm_factor_rank == occupations[0] && warm_factor_rank <= n && binding &&
@@ -1441,7 +1451,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // its source identity plus this owner/generation/occupation binds the cache.
     const bool factor = warm_factor_replay_enabled() && final_fitted_projection_ready &&
                         pending_fitted_occupied && warm_orbitals_ready && warm_orbitals_are_ao &&
-                        spins == 1 && !precision_schedule.any_lower_precision();
+                        spins == 1 &&
+                        (!precision_schedule.any_lower_precision() || fitted_rsh_xc_warmup);
     warm_ready = false;
     warm_incumbent_deferred = false;
     warm_factor_storage = false;
@@ -2042,7 +2053,17 @@ struct CudaKsPlan::Impl : KsStateStorage {
                      [](const auto& atom) { return atom.ecp_core != 0; });
     const bool fitted_pbe =
         fitted_local_rks && functional == semilocal_family_code(SemilocalFamily::Pbe);
-    const bool ordinary_fitted_auto = fitted_pbe && !application_precision;
+    const bool fitted_rsh_gqc_rxn3c =
+        options.precision_mode == GENERATIVEQC_PRECISION_AUTO && fitted_coulomb &&
+        fitted_exchange && has_range_correction && !nonlocal_correlation && spins == 1 &&
+        functional == semilocal_family_code(SemilocalFamily::GqcRxn3c) &&
+        options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused &&
+        options.semilocal_exchange_scale == 1.0 && options.semilocal_correlation_scale == 1.0 &&
+        provider.system().ecp_terms.empty() &&
+        std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
+                     [](const auto& atom) { return atom.ecp_core != 0; });
+    const bool ordinary_fitted_auto =
+        (fitted_pbe && !application_precision) || (fitted_rsh_gqc_rxn3c && !application_precision);
     unsigned maximum_angular = 0;
     for (const auto& shell : provider.system().shells)
       maximum_angular = std::max(maximum_angular, shell.angular_momentum);
@@ -2050,16 +2071,26 @@ struct CudaKsPlan::Impl : KsStateStorage {
                          ? molecule::ao_count(provider.system())
                          : 0U;
     const auto atoms = provider.system().atoms.size();
+    // Canonical gqc-rxn-3c-rks under precision='auto' (and application-budget
+    // Fast mode) uses bounded FP32 XC matrix-contraction warmup followed by
+    // strict FP64 refinement on grids up to 96 atoms / 1200 AOs, without
+    // lowering J/K or final physical proof.
+    fitted_rsh_xc_warmup =
+        fitted_rsh_gqc_rxn3c && aos >= 24 && aos <= 1200 && atoms >= 2 && atoms <= 96 &&
+        maximum_angular <= 2 &&
+        (!application_precision ||
+         admit_application_df_xc_budget(options.application_precision_budget, true));
     // Share the bounded XC-only proposal with the application-budget route.
     // Ordinary AUTO can fall back to strict execution of the same fitted model;
     // it never receives the application's relaxed stationarity allowance.
     const bool fitted_xc_warmup =
-        fitted_local_rks && grid_spec == default_grid_spec() && aos >= 24 && aos <= 1200 &&
-        atoms >= 2 && atoms <= 96 && maximum_angular <= 2 &&
-        (ordinary_fitted_auto ||
-         admit_application_df_xc_budget(
-             options.application_precision_budget,
-             fitted_pbe || functional == semilocal_family_code(SemilocalFamily::R2scan)));
+        fitted_rsh_xc_warmup ||
+        (fitted_local_rks && grid_spec == default_grid_spec() && aos >= 24 && aos <= 1200 &&
+         atoms >= 2 && atoms <= 96 && maximum_angular <= 2 &&
+         ((fitted_pbe && !application_precision) ||
+          admit_application_df_xc_budget(
+              options.application_precision_budget,
+              fitted_pbe || functional == semilocal_family_code(SemilocalFamily::R2scan))));
     budget_fock = fitted_xc_warmup;
     if (application_precision) {
       for (const auto* control :
@@ -2129,7 +2160,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
       if (experimental_mixed_point || budget_fock) {
         if (!std::getenv("GENERATIVEQC_KS_MIXED_SWITCH_RESIDUAL"))
           mixed_warmup.switch_residual = 1e-4;
-        if (!std::getenv("GENERATIVEQC_KS_MIXED_MAX_ITERATIONS")) mixed_warmup.max_iterations = 12;
+        if (!std::getenv("GENERATIVEQC_KS_MIXED_MAX_ITERATIONS"))
+          mixed_warmup.max_iterations = 12;
       }
       // Early-handoff evidence currently covers restricted owners only. Keep
       // the incumbent UKS schedule until independent open-shell qualification.
@@ -2143,7 +2175,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     pure_uks_orthogonal_diis = cuda_ks_orthogonal_diis_requested(
         {spins, functional, !fitted_coulomb && !fitted_exchange,
          !has_exchange && !has_range_correction && !nonlocal_correlation,
-         spins == 1 ? strict_fp64_execution : (explicit_fp64_mode && strict_fp64_execution),
+         spins == 1 ? (strict_fp64_execution || fitted_rsh_xc_warmup)
+                    : (explicit_fp64_mode && strict_fp64_execution),
          provider.system().ecp_terms.empty() &&
              std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
                           [](const auto& atom) { return atom.ecp_core != 0; })});
@@ -2219,8 +2252,51 @@ struct CudaKsPlan::Impl : KsStateStorage {
     standard_wb97x_model = generated::is_wb97x_point(range_point) && spins == 1 &&
                            provider.system().basis_representation == core::kSphericalBasis &&
                            maximum_angular <= 2 && grid_spec.partition_iterations == 3;
+    // Canonical gqc-rxn-3c-rks uses the same compiler-owned catalog verification
+    // as wb97m-v-rks so standard MO orbital-gradient stopping (matching GPU4PySCF)
+    // and canonical final-state validation apply without authorizing arbitrary RSHs.
+    const auto* standard_rsh = methods::named_ks::find_method("gqc-rxn-3c-rks");
+    if (standard_rsh && functional == semilocal_family_code(SemilocalFamily::GqcRxn3c) &&
+        options.semilocal_exchange_scale == 1.0 && options.semilocal_correlation_scale == 1.0 &&
+        !nonlocal_correlation && range_correction) {
+      const auto terms = methods::named_ks::exchanges(*standard_rsh);
+      standard_rsh_model =
+          terms.size() == 2 && strategy.spec.coulomb.present &&
+          strategy.spec.coulomb.coefficient == 1.0 &&
+          strategy.spec.coulomb.op == scf::FockOperator::FullRange &&
+          strategy.spec.coulomb.omega == 0.0 && strategy.spec.exchange.present &&
+          strategy.spec.exchange.op == scf::FockOperator::FullRange &&
+          strategy.spec.exchange.omega == 0.0 && !range_correction->spec.coulomb.present &&
+          range_correction->backend == scf::FockBackend::Cuda &&
+          range_correction->spec.exchange.present &&
+          range_correction->spec.exchange.op == scf::FockOperator::LongRange;
+      for (const auto& term :
+           {strategy.spec.coulomb, strategy.spec.exchange, range_correction->spec.exchange})
+        standard_rsh_model = standard_rsh_model &&
+                             (term.approximation == scf::FockApproximation::Exact ||
+                              term.approximation == scf::FockApproximation::DensityFitted);
+      const auto short_range = std::find_if(terms.begin(), terms.end(), [](const auto& term) {
+        return term.operator_kind == GENERATIVEQC_KS_EXCHANGE_SHORT_RANGE;
+      });
+      const auto long_range = std::find_if(terms.begin(), terms.end(), [](const auto& term) {
+        return term.operator_kind == GENERATIVEQC_KS_EXCHANGE_LONG_RANGE;
+      });
+      if (short_range == terms.end() || long_range == terms.end()) {
+        standard_rsh_model = false;
+      } else {
+        const auto correction =
+            scf::make_rsh_correction_fock_spec(scf::FockSpin::Restricted, short_range->coefficient,
+                                               long_range->coefficient, short_range->omega);
+        standard_rsh_model =
+            standard_rsh_model && short_range->omega == long_range->omega &&
+            strategy.spec.exchange.coefficient == short_range->fock_coefficient &&
+            range_correction->spec.exchange.coefficient == correction.exchange.coefficient &&
+            range_correction->spec.exchange.omega == correction.exchange.omega;
+      }
+    }
     standard_convergence_model =
-        standard_convergence_model || standard_nonlocal_model || standard_wb97x_model;
+        standard_convergence_model || standard_nonlocal_model || standard_wb97x_model ||
+        standard_rsh_model;
     strict_convergence =
         strict_ks_convergence_requested(std::getenv("GENERATIVEQC_CUDA_KS_CONVERGENCE"));
     if (const char* setting = std::getenv("GENERATIVEQC_KS_EARLY_FINAL_PROBE")) {
@@ -2615,15 +2691,32 @@ struct CudaKsPlan::Impl : KsStateStorage {
             optional_xc_admitted) {
           cudaDeviceProp spatial_hardware{};
           if (!spatial_choice) check(cudaGetDeviceProperties(&spatial_hardware, device));
+          // GqcRxn3c has no VV10 nonlocal correlation, so spatial bisection
+          // preserves exact quadrature points/weights while shrinking active AOs
+          // per tile on diffuse-basis RKS and UKS systems starting at grid_level=2
+          // (nao >= 256, points >= 128k). Hardware capability and ledger guards
+          // remain enforced inside automatic_ks_spatial_bisection.
+          const bool gqc_rxn3c_bisect_shape =
+              functional == semilocal_family_code(SemilocalFamily::GqcRxn3c) &&
+              xc_layout.nao >= 256 && xc_layout.npoint >= (1U << 17);
           const bool bisected =
               spatial_choice
                   ? std::string_view(spatial_choice) == "2"
                   : automatic_ks_spatial_bisection(
-                        spins == 1 && strict_anchor_fp64,
+                        (spins == 1 ||
+                         functional == semilocal_family_code(SemilocalFamily::GqcRxn3c)) &&
+                            (strict_anchor_fp64 || fitted_rsh_xc_warmup),
                         !runtime::active_device_resource_ledger &&
                             !options.reference_memory_budget_bytes,
-                        has_range_correction, xc_layout.jets, xc_layout.nao, xc_layout.npoint,
-                        spatial_hardware.major, spatial_hardware.singleToDoublePrecisionPerfRatio);
+                        has_range_correction &&
+                            functional != semilocal_family_code(SemilocalFamily::GqcRxn3c),
+                        xc_layout.jets,
+                        gqc_rxn3c_bisect_shape ? std::max<std::size_t>(xc_layout.nao, 512)
+                                               : xc_layout.nao,
+                        gqc_rxn3c_bisect_shape ? std::max<std::size_t>(xc_layout.npoint, 1U << 19)
+                                               : xc_layout.npoint,
+                        spatial_hardware.major,
+                        spatial_hardware.singleToDoublePrecisionPerfRatio);
           const auto spatial_bytes = product(xc_layout.npoint, 4 * sizeof(double));
           const auto host_bytes =
               sum(spatial_bytes, product(sum(product(2, xc_layout.npoint), product(4, basis.natom)),
@@ -2840,8 +2933,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (!requested || !fitted_exchange || spins != 1 || !occupied_fock_binding ||
         occupied_fock_binding.unrestricted || occupied_fock_binding.nbf != n ||
         occupied_fock_binding.device_id != device || occupied_fock_binding.stream != stream ||
-        precision_schedule.any_lower_precision() || !matrix_products.library_enabled() ||
-        cold_factor_spectrum.size() != n)
+        (precision_schedule.any_lower_precision() && !fitted_rsh_xc_warmup) ||
+        !matrix_products.library_enabled() || cold_factor_spectrum.size() != n)
       return;
     runtime::cuda_trace::TraceRegion trace("ks_cold_factor", stream);
     auto& values = cold_factor_spectrum;
@@ -3052,8 +3145,15 @@ struct CudaKsPlan::Impl : KsStateStorage {
          !strict_direct_vv10_skip_seed);
     nonlocal_seed_stage =
         nonlocal_initialization && (!outer_requested || (native_cold_seed && cold_seed_stage));
+    // Canonical gqc-rxn-3c RKS starting from a Huckel/MINAO cold guess (input
+    // != nullptr) already has a small iteration-0 residual (~0.02); discarding
+    // F[D_0] forces an undamped Roothaan step on iteration 2 that oscillates
+    // strongly on diffuse reaction bases (e.g. ma-def2-svp-pol). Keeping F[D_0]
+    // in DIIS lets Pulay extrapolate on iteration 2 while Hcore (!input) keeps
+    // its skip-cold-seed guard unchanged.
     skip_cold_seed_diis =
-        cuda_ks_skip_cold_seed_diis(spins, native_cold_seed, use_warm) && !nonlocal_seed_stage;
+        cuda_ks_skip_cold_seed_diis(spins, native_cold_seed, use_warm) && !nonlocal_seed_stage &&
+        !(standard_rsh_model && input != nullptr);
     nonlocal_inner_residual_tolerance =
         nonlocal_proposal_model && standard_stopping ? physical_stationarity_tolerance() : 1e-9;
     nonlocal_frozen_stage = pending_nonlocal_frozen = false;
@@ -5145,7 +5245,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
       final_closure = true;
       output.converged = true;
       is_active = false;
-    } else if ((automatic_program || canonical_final_probe) && converged) {
+    } else if ((automatic_program || canonical_final_probe ||
+                (fitted_rsh_xc_warmup && standard_convergence_active())) &&
+               converged) {
       // The shared canonical proof above audited this exact physical F[D]
       // against the original density tolerance, without changing D. Applying
       // another unextrapolated update can amplify roundoff at an unstable
@@ -5504,7 +5606,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
    * work (see seed_eigen), so both buffers are dead while the owner is idle;
    * tmp1/tmp2/effective/proposal can back live final-state leases instead. */
   struct FrontierProbeStorage {
-    double *density{}, *coulomb{}, *exchange{}, *range_exchange{}, *potential{}, *totals{};
+    double *density{}, *coulomb{}, *exchange{}, *orbitals{}, *range_exchange{}, *potential{},
+        *totals{};
     int* xc_error{};
     cuda_ks_detail::Scalars* scalars{};
   };
@@ -5520,6 +5623,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     storage.density = fock_history;
     storage.coulomb = fock_history + matrix;
     storage.exchange = fock_history + 2 * matrix;
+    storage.orbitals = history >= 4 ? fock_history + 3 * matrix : nullptr;
     storage.range_exchange = residual_history;
     storage.potential = residual_history + matrix;
     auto* tail = residual_history + 2 * matrix;
@@ -5602,6 +5706,19 @@ struct CudaKsPlan::Impl : KsStateStorage {
     };
     probe = {};
     probe.reference_energy = output.dft_diagnostic.components.total();
+    // For fitted-exchange closed-shell owners with >= 4 idle DIIS slots, form
+    // the exact rotated occupied orbital frame C_occ(angle) (differing from
+    // final_coefficients only in the HOMO column) so the stability probe uses
+    // O(N_occ * N^2 * N_aux) occupied RI-K instead of dense O(N^3 * N_aux) RI-K.
+    const bool use_occupied_probe =
+        fitted_exchange && occupied_fock_binding && !occupied_fock_binding.unrestricted &&
+        storage.orbitals != nullptr && !resident_primary && occupations[0] > 0 &&
+        occupations[0] <= n;
+    if (use_occupied_probe && occupations[0] > 1) {
+      check(cudaMemcpyAsync(storage.orbitals, final_coefficients,
+                            (occupations[0] - 1) * n * sizeof(double), cudaMemcpyDeviceToDevice,
+                            stream));
+    }
     try {
       for (const double angle : angles) {
         if (!std::isfinite(angle))
@@ -5609,17 +5726,35 @@ struct CudaKsPlan::Impl : KsStateStorage {
         cuda_ks_detail::frontier_rotation_density(stream, n, density, homo, lumo, angle,
                                                   storage.density);
         check(cudaGetLastError());
-        // Dense J/K and range builds rewrite provider scratch. Revoke the final
-        // occupied DF projection lease before enqueueing so even a failing probe
-        // leaves consumers on their bounded fallback.
+        if (use_occupied_probe) {
+          cuda_ks_detail::frontier_rotation_orbital_column(
+              stream, n, homo, lumo, angle, storage.orbitals + (occupations[0] - 1) * n);
+          check(cudaGetLastError());
+        }
+        // Dense/occupied J/K and range builds rewrite provider scratch. Revoke
+        // the final occupied DF projection lease before enqueueing so even a
+        // failing probe leaves consumers on their bounded fallback.
         final_fitted_projection_ready = false;
         // The SCF's own strict operators at D(angle): the ordinary J/K facade
         // (or the combined resident source), the range correction and the
         // device-fused XC body. Nothing here publishes a density generation.
         std::string detail;
-        check(enqueue_primary_jk(storage.density, nullptr, false, detail), detail);
-        if (has_range_correction)
-          enqueue_range_correction(storage.density, nullptr, detail, true, false, false);
+        if (use_occupied_probe) {
+          const scf::PreparedCudaOccupiedFockInput occupied{
+              storage.orbitals, nullptr, occupations[0], 0};
+          const auto jk_status = scf::enqueue_prepared_cuda_occupied_fock(
+              provider, storage.density, nullptr, matrix, occupied, j, exchange, nullptr, jk_error,
+              detail);
+          check(observe_value_dispatch(jk_status, provider.strategy().spec.coulomb.present, 1U),
+                detail);
+          if (has_range_correction)
+            enqueue_range_correction(storage.density, nullptr, detail, true, false, false,
+                                     &occupied);
+        } else {
+          check(enqueue_primary_jk(storage.density, nullptr, false, detail), detail);
+          if (has_range_correction)
+            enqueue_range_correction(storage.density, nullptr, detail, true, false, false);
+        }
         const auto rotated_xc = xc->enqueue_replay_body(
             storage.density, elements, generativeqc::runtime::PrecisionPhase::StrictAudit);
         cuda_ks_detail::diagnostics(stream, n, spins, storage.density, storage.density, residual,

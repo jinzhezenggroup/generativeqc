@@ -775,13 +775,22 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
                            execution_plan.spin_channels == 1 && !execution_plan.range_exchange &&
                            !execution_plan.nonlocal_correlation && !scaled_or_hybrid;
     const bool pbe = functional == dft::semilocal_family_code(dft::SemilocalFamily::Pbe);
-    const bool ordinary_auto =
-        local_rks && pbe && options.application_precision_budget[0] == 0.0 &&
+    const bool gqc_rxn3c_rks_df =
+        backend == GENERATIVEQC_BACKEND_CUDA &&
+        functional == dft::semilocal_family_code(dft::SemilocalFamily::GqcRxn3c) &&
+        fock.spin == scf::FockSpin::Restricted && execution_plan.range_exchange &&
+        !execution_plan.nonlocal_correlation && options.semilocal_exchange_scale == 1.0 &&
+        options.semilocal_correlation_scale == 1.0 &&
         (!ks_input || ks_input->xc_execution_schedule == GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED);
+    const bool ordinary_auto =
+        (local_rks && pbe && options.application_precision_budget[0] == 0.0 &&
+         (!ks_input || ks_input->xc_execution_schedule == GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED)) ||
+        (gqc_rxn3c_rks_df && options.application_precision_budget[0] == 0.0);
     const bool df_xc_budget = dft::admit_application_df_xc_budget(
         options.application_precision_budget,
-        local_rks &&
-            (pbe || functional == dft::semilocal_family_code(dft::SemilocalFamily::R2scan)));
+        (local_rks &&
+         (pbe || functional == dft::semilocal_family_code(dft::SemilocalFamily::R2scan))) ||
+            gqc_rxn3c_rks_df);
     if (options.precision_mode == GENERATIVEQC_PRECISION_AUTO && !df_xc_budget && !ordinary_auto)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "DFT density fitting requires FP64 execution");
@@ -874,6 +883,7 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
         scf::direct_jk_incremental_exact_eligible(*options.resolved_fock_build);
   }
   const bool wb97mv = execution_plan.semilocal_family == dft::SemilocalFamily::Wb97mv;
+  const bool gqc_rxn3c = execution_plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c;
   const bool range_pbe =
       backend == GENERATIVEQC_BACKEND_CUDA && ks_is_range_pbe(execution_plan, options);
   const bool cuda_wb97x_rks =
@@ -886,19 +896,22 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     // response refusal may select the exact LR operator for every property.
     execution_plan.density_fitted_range_exchange = true;
     execution_plan.automatic_density_fitted_range_exchange = true;
-  } else if (wb97mv || range_pbe) {
+  } else if (wb97mv || gqc_rxn3c || range_pbe) {
     if (wb97mv && (!execution_plan.range_exchange || !execution_plan.nonlocal_correlation))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "WB97M-V requires complete B97M + SR/LR + VV10 primitives");
+    if (gqc_rxn3c && (!execution_plan.range_exchange || execution_plan.nonlocal_correlation))
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "GQC-Rxn-3c requires complete B97M-RSH without VV10 nonlocal correlation");
     const auto range_policy = ks_range_exchange_policy(
         fock.coulomb.approximation == scf::FockApproximation::DensityFitted,
-        wb97mv ? KsRangeExchangePolicy::Automatic : KsRangeExchangePolicy::Exact);
+        (wb97mv || gqc_rxn3c) ? KsRangeExchangePolicy::Automatic : KsRangeExchangePolicy::Exact);
     // Select the Hamiltonian before the first energy, independently of the
     // requested property. Existing range-PBE calculations default to exact LR.
     execution_plan.automatic_density_fitted_range_exchange =
         range_policy == KsRangeExchangePolicy::Automatic;
     execution_plan.density_fitted_range_exchange = range_policy != KsRangeExchangePolicy::Exact;
-    if (wb97mv) {
+    if (wb97mv || gqc_rxn3c) {
       const auto correction_backend =
           backend == GENERATIVEQC_BACKEND_CUDA ? scf::FockBackend::Cuda : scf::FockBackend::Cpu;
       const auto correction = scf::resolve_fock_build(
@@ -909,8 +922,12 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
                                                            : scf::FockApproximation::Exact),
           correction_backend, options.screening_tolerance,
           options.density_fitting_relative_threshold);
-      scf::require_wb97mv_composition(*options.resolved_fock_build, correction,
-                                      execution_plan.nonlocal_parameters);
+      if (wb97mv) {
+        scf::require_wb97mv_composition(*options.resolved_fock_build, correction,
+                                        execution_plan.nonlocal_parameters);
+      } else {
+        scf::require_gqc_rxn3c_composition(*options.resolved_fock_build, correction);
+      }
     }
   }
   options.compute_forces = false;

@@ -255,6 +255,7 @@ struct Xc {
 struct Source { bool mixed; bool mixed_recurrence() const { return mixed; } };
 struct Owner {
   bool occupied_xc_requested{}, occupied_xc_frame_ready{}, pending_occupied_xc{}, occupied_xc_executed{};
+  bool standard_rsh_model{}, fitted_rsh_xc_warmup{};
   bool experimental_mixed_history{};
   unsigned refinement_iterations{}, occupied_xc_refinement_iterations{};
   bool is_failed = true, pending_incremental_delta = true;

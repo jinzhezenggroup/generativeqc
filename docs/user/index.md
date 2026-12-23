@@ -44,6 +44,7 @@ dispersion
 dft_density_fitting
 wb97mv_cuda
 r2scan3c
+gqc_rxn3c
 ```
 
 ## Calculate properties and structures

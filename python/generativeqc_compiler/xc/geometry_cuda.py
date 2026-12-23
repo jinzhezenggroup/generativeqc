@@ -362,7 +362,7 @@ def _emit_stationary_point(
             ]
         )
 
-    if kernel == "wb97mv":
+    if kernel in ("wb97mv", "gqc_rxn3c"):
         if not isinstance(semilocal, FunctionalSpec):
             raise ValueError(
                 "omegaB97M-V stationary geometry requires its FunctionalSpec"

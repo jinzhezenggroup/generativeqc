@@ -235,6 +235,42 @@ def emit_wb97mv_polarized() -> str:
     )
 
 
+def emit_gqc_rxn3c_polarized() -> str:
+    """Emit production GQC-Rxn-3c semilocal E/vxc from exact rational Graph."""
+
+    method = resolve_method("GQC-RXN-3C", spin="polarized")
+    semilocal = next(
+        primitive.functional
+        for primitive in method.primitives
+        if isinstance(primitive, SemilocalXCPrimitive)
+    )
+    ranges = {
+        primitive.operator: primitive
+        for primitive in method.primitives
+        if isinstance(primitive, RangeSeparatedExchangePrimitive)
+    }
+    short, long = ranges["short-range"], ranges["long-range"]
+    if short.omega != long.omega or short.omega != semilocal.range_omega:
+        raise RuntimeError("GQC-RXN-3C semilocal and exact exchange disagree on omega")
+    return emit_polarized_mgga(
+        semilocal,
+        value_type="GqcRxn3cPolarizedValue",
+        function_name="gqc_rxn3c_polarized",
+        identity_constant="kGqcRxn3cSemilocalExpressionIdentity",
+        production=True,
+        declarations=(
+            f'inline constexpr const char* kGqcRxn3cMethodIdentity = "{method.identity}";',
+            f"inline constexpr double kGqcRxn3cOmega = {float(short.omega).hex()};",
+            f"inline constexpr double kGqcRxn3cShortExchange = {float(short.coefficient).hex()};",
+            f"inline constexpr double kGqcRxn3cLongExchange = {float(long.coefficient).hex()};",
+            'inline constexpr const char* kGqcRxn3cProductionPolicy = "libxc-7.0/work-mgga-v1/smooth-lr-a1.35-order16";',
+            f"inline constexpr double kGqcRxn3cDensityThreshold = {WB97MV_DENSITY_THRESHOLD.hex()};",
+            f"inline constexpr double kGqcRxn3cSigmaThreshold = {WB97MV_SIGMA_THRESHOLD.hex()};",
+            f"inline constexpr double kGqcRxn3cTauThreshold = {WB97MV_TAU_THRESHOLD.hex()};",
+        ),
+    )
+
+
 def emit_r2scan_polarized() -> str:
     """Emit the production-domain first-feature ABI used by native MGGA KS."""
 
@@ -678,6 +714,7 @@ def main() -> None:
         + emit_b3lyp_polarized()
         + emit_cam_b3lyp_polarized()
         + emit_wb97mv_polarized()
+        + emit_gqc_rxn3c_polarized()
         + emit_pw91_polarized()
         + emit_scan_polarized()
         + emit_r2scan_polarized()

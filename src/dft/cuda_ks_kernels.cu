@@ -100,6 +100,15 @@ __global__ void frontier_rotation_density_kernel(std::size_t dimension, const do
   }
 }
 
+__global__ void frontier_rotation_orbital_column_kernel(std::size_t dimension, const double* homo,
+                                                        const double* lumo, double sine,
+                                                        double cosine, double* output) {
+  for (std::size_t row = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; row < dimension;
+       row += std::size_t(blockDim.x) * gridDim.x) {
+    output[row] = cosine * homo[row] + sine * lumo[row];
+  }
+}
+
 __global__ void cold_start_fock_kernel(std::size_t elements, const double* physical_fock,
                                        double* previous_proposal, double* proposal, bool damp) {
   for (std::size_t index = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; index < elements;
@@ -447,6 +456,14 @@ void frontier_rotation_density(cudaStream_t stream, std::size_t dimension, const
   const auto blocks = std::min<std::size_t>((dimension * dimension + 127) / 128, 65535);
   frontier_rotation_density_kernel<<<static_cast<unsigned>(blocks), 128, 0, stream>>>(
       dimension, density, homo, lumo, std::sin(angle), std::cos(angle), output);
+}
+
+void frontier_rotation_orbital_column(cudaStream_t stream, std::size_t dimension,
+                                      const double* homo, const double* lumo, double angle,
+                                      double* output) {
+  const auto blocks = std::min<std::size_t>((dimension + 127) / 128, 65535);
+  frontier_rotation_orbital_column_kernel<<<static_cast<unsigned>(blocks), 128, 0, stream>>>(
+      dimension, homo, lumo, std::sin(angle), std::cos(angle), output);
 }
 
 void cold_start_fock(cudaStream_t stream, std::size_t elements, const double* physical_fock,

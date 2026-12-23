@@ -97,6 +97,14 @@ UnusedValue wb97mv_device_equal_spin(Args... args) {
   return unused_point(args...);
 }
 template <class... Args>
+UnusedValue gqc_rxn3c_device(Args... args) {
+  return unused_point(args...);
+}
+template <class... Args>
+UnusedValue gqc_rxn3c_device_equal_spin(Args... args) {
+  return unused_point(args...);
+}
+template <class... Args>
 UnusedValue r2scan_device(Args... args) {
   return unused_point(args...);
 }
@@ -111,6 +119,9 @@ UnusedValue evaluate_split_hybrid(Args... args) {
 constexpr double kWb97mvDeviceDensityThreshold = 1e-14;
 constexpr double kWb97mvDeviceSigmaThreshold = 1e-14;
 constexpr double kWb97mvDeviceTauThreshold = 1e-14;
+constexpr double kGqcRxn3cDeviceDensityThreshold = 1e-14;
+constexpr double kGqcRxn3cDeviceSigmaThreshold = 1e-14;
+constexpr double kGqcRxn3cDeviceTauThreshold = 1e-14;
 bool split_hybrid_registered(std::uint32_t code) {
   return std::find(probe_split_codes.begin(), probe_split_codes.end(), code) !=
          probe_split_codes.end();

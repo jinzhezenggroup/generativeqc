@@ -22,6 +22,8 @@ from generativeqc_compiler.method import ExactExchangePrimitive, resolve_method
     (
         ("pbe-rks", True),
         ("r2scan-rks", True),
+        ("gqc-rxn-3c-rks", True),
+        ("gqc-rxn-3c-uks", False),
         ("pbe0-rks", False),
         ("pbe-uks", False),
         ("b3lyp-rks", False),
@@ -291,6 +293,21 @@ def test_canonical_3c_requires_both_electronic_and_correction_models(
     assert (
         fitted_gradient_admission(calculator, state, basis)
         == "r2scan-df-rks-budget-fp32-v1"
+    )
+    calculator._dispersion_method_ir = resolve_method("GQC-RXN-3C")
+    assert fitted_gradient_admission(calculator, state, basis) is None
+    object.__setattr__(state._source, "method_ir", resolve_method("GQC-RXN-3C-ELEC"))
+    object.__setattr__(state._source, "coefficients", (1.0, 1.0, 0.1))
+    provider.value = ("density-fitted", "density-fitted", 1e-10)
+    assert (
+        fitted_gradient_admission(calculator, state, basis)
+        == "gqc-rxn-3c-df-rks-budget-fp32-v1"
+    )
+    object.__setattr__(state._source, "grid_spec", GridSpec.treutler(level=2))
+    basis.nao = 96
+    assert (
+        fitted_gradient_admission(calculator, state, basis)
+        == "gqc-rxn-3c-df-rks-treutler-budget-fp32-v1"
     )
     calculator._dispersion_method_ir = resolve_method("PBE0")
     assert fitted_gradient_admission(calculator, state, basis) is None

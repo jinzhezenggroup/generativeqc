@@ -241,13 +241,30 @@ int native_consume_integrals(void* pointer, const generativeqc::scf::CudaDerivat
       } else
         throw std::invalid_argument("profile has no range exchange sources");
     } else if (view->kind == CudaDerivativeSourceKind::FullRangeJkSum) {
-      if constexpr (native_exchange_slot >= 0 && native_short_exchange_slot < 0 &&
-                    native_long_exchange_slot < 0 && stationary_spin_blocks == 1) {
+      if constexpr (((native_exchange_slot >= 0 && native_short_exchange_slot < 0 &&
+                      native_long_exchange_slot < 0) ||
+                     (native_short_exchange_slot >= 0 && native_long_exchange_slot >= 0)) &&
+                    stationary_spin_blocks == 1) {
         // The compiler validates an ordered unit-source sum before emitting
-        // this adapter. J+K can therefore occupy J's existing reduction slot
-        // with a zero K slot. The mask below explicitly records coalescence:
-        // diagnostics must never report those storage slots as separate J/K.
-        const auto joint_mask = (uint64_t{1} << native_coulomb_slot) | native_exchange_mask;
+        // this adapter. J+K_full can therefore occupy J's existing reduction
+        // slot with a zero exchange slot. For RSH profiles, RangeCorrection
+        // subsequently recomposes (0, R) into (sr, lr) with sr + lr = R so the
+        // reduced sum is identically J + K_full + R without contracting the
+        // full-range three-center derivative integrals twice. The combined mask
+        // explicitly records coalescence so diagnostic source_span calls refuse
+        // unseparated J/K/SR/LR component queries.
+        constexpr size_t exchange_zero_slot = native_short_exchange_slot >= 0
+                                                  ? size_t(native_short_exchange_slot)
+                                                  : native_exchange_storage_slot;
+        constexpr uint64_t exchange_bit =
+            native_short_exchange_slot >= 0
+                ? (uint64_t{1} << static_cast<unsigned>(native_short_exchange_slot))
+                : native_exchange_mask;
+        constexpr uint64_t long_bit =
+            native_long_exchange_slot >= 0
+                ? (uint64_t{1} << static_cast<unsigned>(native_long_exchange_slot))
+                : uint64_t{0};
+        const auto joint_mask = (uint64_t{1} << native_coulomb_slot) | exchange_bit;
         if (view->channels != 1 ||
             (view->convention != CudaDerivativeConvention::EnergyGradient &&
              view->convention != CudaDerivativeConvention::Force) ||
@@ -260,12 +277,11 @@ int native_consume_integrals(void* pointer, const generativeqc::scf::CudaDerivat
             view->convention == CudaDerivativeConvention::Force ? -1.0 : 1.0,
             scientific.sources + native_coulomb_slot * view->coordinates, nullptr,
             scientific.context.error, stream));
-        cuda_check(
-            cudaMemsetAsync(scientific.sources + native_exchange_storage_slot * view->coordinates,
-                            0, view->coordinates * sizeof(double), stream));
+        cuda_check(cudaMemsetAsync(scientific.sources + exchange_zero_slot * view->coordinates, 0,
+                                   view->coordinates * sizeof(double), stream));
         ++scientific.launches;
         owner->integral_mask |= joint_mask;
-        owner->combined_integral_mask |= joint_mask;
+        owner->combined_integral_mask |= joint_mask | long_bit;
         return;
       } else {
         throw std::invalid_argument("profile requires independent J/K source channels");

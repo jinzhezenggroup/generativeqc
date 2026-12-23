@@ -94,6 +94,8 @@ _CATALOG_METHODS: tuple[tuple[str, bool, str, bool], ...] = (
     ("r2scan-uks", True, "", False),
     ("r2scan-3c", True, "def2-mtzvpp", False),
     ("r2scan-3c-uks", True, "def2-mtzvpp", False),
+    ("gqc-rxn-3c-rks", True, "", False),
+    ("gqc-rxn-3c-uks", True, "", False),
     ("wb97m-v-rks", True, "", False),
     ("wb97m-v-uks", True, "", False),
     ("wb97x-v-rks", True, "", False),
@@ -319,7 +321,9 @@ def _is_dft_method(method: str) -> bool:
         "df-rccsd(t)",
     }:
         return False
-    return low.endswith(("-rks", "-uks")) or low.startswith(("libxc", "r2scan-3c"))
+    return low.endswith(("-rks", "-uks")) or low.startswith(
+        ("libxc", "r2scan-3c", "gqc-rxn-3c")
+    )
 
 
 def _format_diagnostics(result: gqc.Result) -> dict[str, Any]:

@@ -135,6 +135,7 @@ function dispersionLabel(methodId, en) {
   if (id === "gfn2-xtb") return en ? "D4 (built-in)" : "D4（内置）";
   if (id === "gfn1-xtb") return en ? "D3(BJ) (built-in)" : "D3(BJ)（内置）";
   if (id === "r2scan-3c") return en ? "D4 + gCP (built-in)" : "D4 + gCP（内置）";
+  if (id === "gqc-rxn-3c") return en ? "D4 + 1-SRB (built-in)" : "D4 + 1-SRB（内置）";
   if (id.includes("-d3(bj)")) return "D3(BJ)";
   if (id.includes("-d4")) return "D4";
   if (id === "wb97m-v" || id === "wb97x-v" || id === "b97m-v") return en ? "VV10 (nonlocal)" : "VV10（非局域）";

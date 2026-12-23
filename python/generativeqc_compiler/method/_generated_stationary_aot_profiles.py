@@ -12,4 +12,5 @@ STATIONARY_AOT_BUILD_PROFILES = (
     ("m06_2x", 131522, "M06-2X", False, None),
     ("mn15", 131340, "MN15", False, None),
     ("wb97mv", 4, "WB97M-V", False, "libxc-7.0/work-mgga-v1/smooth-lr-a1.35-order16"),
+    ("gqc_rxn3c", 5, "GQC-RXN-3C-ELEC", False, "libxc-7.0/work-mgga-v1/smooth-lr-a1.35-order16"),
 )
