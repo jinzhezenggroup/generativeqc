@@ -1603,7 +1603,7 @@ class Calculator(
                 raise NotImplementedError(
                     f"target_accuracy is not implemented for {xtb_label} yet"
                 )
-            if resource_budget is not None:
+            if resource_budget is not None and self._method == _native.METHOD_GFN1_XTB:
                 raise NotImplementedError(
                     f"resource_budget planning is not implemented for {xtb_label} yet"
                 )
@@ -2472,8 +2472,14 @@ class Calculator(
         multiplicities: typing.Any = None,
         budget: typing.Any = None,
         properties: Iterable[str] | None = None,
+        kpoints: KPointSampling | None = None,
+        occupations: OccupationMetadata | None = None,
     ) -> typing.Any:
         """Dry-run the active scientific inputs; no solve or warm-state mutation.
+
+        Accepts either finite molecular atom batches or periodic ``Cell`` input(s)
+        (a single ``Cell`` or a sequence of ``Cell`` objects) on admitted periodic
+        methods, honoring optional ``kpoints`` and ``occupations`` sampling.
 
         Optional direct all-electron CPU semilocal forces reserve their workspace
         only when explicitly requested in ``properties``. Ordinary native Direct
@@ -2482,15 +2488,64 @@ class Calculator(
         """
         from generativeqc_compiler.common.resources import ResourceBudget
 
-        from .periodic import _normalize_finite_systems
+        from .periodic import (
+            Cell,
+            _normalize_batch_systems,
+            _reject_unadmitted_periodic_system,
+        )
         from .resources_planning import plan_resources
 
-        systems = _normalize_finite_systems(
-            systems,
-            method_name=self._method_name,
-            capabilities=self._capabilities,
-            operation="estimate_resources",
-        )
+        periodic_cells: tuple[Cell, ...] | None = None
+        if isinstance(systems, Cell):
+            _reject_unadmitted_periodic_system(
+                systems,
+                method_name=self._method_name,
+                capabilities=self._capabilities,
+                operation="estimate_resources",
+            )
+            periodic_cells = (systems,)
+        else:
+            systems, periodic_cells = _normalize_batch_systems(
+                systems,
+                method_name=self._method_name,
+                capabilities=self._capabilities,
+                operation="estimate_resources",
+            )
+
+        budget = self._resource_budget if budget is None else budget
+        if periodic_cells is not None:
+            from ._resources_periodic import periodic_resource_request
+
+            count = len(periodic_cells)
+            resolved_charges = None if charges is None else tuple(charges)
+            resolved_mults = None if multiplicities is None else tuple(multiplicities)
+            if resolved_charges is not None and len(resolved_charges) != count:
+                raise ValueError("charges and multiplicities must match the batch size")
+            if resolved_mults is not None and len(resolved_mults) != count:
+                raise ValueError("charges and multiplicities must match the batch size")
+            request = periodic_resource_request(
+                self,
+                periodic_cells,
+                charges=resolved_charges,
+                multiplicities=resolved_mults,
+                properties=properties,
+                kpoints=kpoints,
+                occupations=occupations,
+            )
+            return plan_resources(
+                (request,),
+                ResourceBudget() if budget is None else budget,
+                library=self._library,
+            )
+
+        if kpoints is not None:
+            raise ValueError(
+                "kpoints can only be specified for periodic Cell calculations"
+            )
+        if occupations is not None:
+            raise ValueError(
+                "occupations can only be specified for periodic Cell calculations"
+            )
         count = len(systems)
         charges = tuple(0 for _ in range(count)) if charges is None else tuple(charges)
         multiplicities = (
@@ -2505,7 +2560,6 @@ class Calculator(
             charges=charges,
             multiplicities=multiplicities,
         )
-        budget = self._resource_budget if budget is None else budget
         requests = [
             self._resource_request(
                 systems,

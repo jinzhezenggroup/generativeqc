@@ -1872,10 +1872,6 @@ class _CalculatorExecutionMixin:
             raise NotImplementedError(
                 "periodic Cell execution is not yet supported for orbital stability checks"
             )
-        if self._resource_budget is not None:
-            raise NotImplementedError(
-                "periodic Cell execution does not yet enforce explicit ResourceBudget limits"
-            )
         return (
             resolved_charge,
             resolved_multiplicity,
@@ -2053,9 +2049,14 @@ class _CalculatorExecutionMixin:
             and requested_properties <= {"energy", "forces"}
         )
         if periodic_cell is not None and self._resource_budget is not None:
-            raise NotImplementedError(
-                "periodic Cell execution does not yet enforce explicit ResourceBudget limits"
-            )
+            self.estimate_resources(
+                periodic_cell,
+                charges=[charge],
+                multiplicities=[multiplicity],
+                properties=requested_properties,
+                kpoints=resolved_kpoints,
+                occupations=requested_occupations,
+            ).require_feasible()
         if (
             not batch_admits_cpu_ks
             and periodic_cell is None

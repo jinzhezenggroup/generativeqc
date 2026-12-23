@@ -334,7 +334,7 @@ def test_periodic_pbe_rks_fail_closed_guards() -> None:
     with pytest.raises(NotImplementedError):
         prec.singlepoint(cell)  # type: ignore[arg-type]
 
-    # Explicit ResourceBudget fails closed on periodic inputs until periodic admission exists.
+    # Explicit ResourceBudget fails closed with MemoryError on zero-byte host cap.
     from generativeqc import ResourceBudget
 
     budgeted = Calculator(
@@ -343,7 +343,7 @@ def test_periodic_pbe_rks_fail_closed_guards() -> None:
         device="cpu",
         resource_budget=ResourceBudget(host_bytes=0),
     )
-    with pytest.raises(NotImplementedError, match="ResourceBudget"):
+    with pytest.raises(MemoryError):
         budgeted.singlepoint(cell, properties=("energy",))
 
     # Scalar ECP basis executes cleanly on periodic cells (Slice 4 / Phase P3.1).

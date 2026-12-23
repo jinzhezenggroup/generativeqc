@@ -1289,7 +1289,7 @@ class PeriodicMetadata:
 
 
 _PERIODIC_ADMITTED_OPERATIONS = frozenset(
-    {"singlepoint", "PreparedBatch", "hessian", "hvp"}
+    {"singlepoint", "PreparedBatch", "hessian", "hvp", "estimate_resources"}
 )
 
 

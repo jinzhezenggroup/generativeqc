@@ -530,9 +530,13 @@ methods, non-uniform k-point meshes for full-range global hybrids, nonlocal
 VV10 correlation, composite 3c/gCP dispersion profiles, double-hybrid PT2,
 unadmitted range-separated hybrids (`cam-b3lyp`, `wb97m-v`), mixed
 periodic/molecular batches, and non-admitted endpoints
-(`singlepoint_components`, `check_stability`, `estimate_resources`, and
+(`singlepoint_components`, `check_stability`, and
 `PrecisionCalculator`) raise `NotImplementedError` before native allocation or
-SCF work begins.
+SCF work begins. Explicit `ResourceBudget` planning (`Calculator.estimate_resources`)
+accepts periodic `Cell` inputs (with optional `kpoints` and `occupations`) on
+admitted CPU and CUDA periodic methods and enforces fail-closed `MemoryError`
+admission prior to native periodic allocation when host or device budgets are
+exceeded.
 
 (python-periodic-ownership)=
 ## Periodic record ownership and cache identity
