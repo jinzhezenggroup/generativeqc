@@ -34,10 +34,13 @@ if typing.TYPE_CHECKING:
     from collections.abc import Sequence
 
 __all__ = [
+    "PeriodicCpksHvpResult",
+    "PeriodicDfptQPointResult",
     "PeriodicForceConstants",
     "PeriodicHessianVectorProductResult",
     "PeriodicPhononResult",
     "PhononDosResult",
+    "cell_origin_fc_to_dynamical_matrix",
     "compute_periodic_force_constants",
     "compute_periodic_hvp",
 ]
@@ -50,6 +53,8 @@ _HARTREE_JOULE = 4.3597447222060e-18
 _CM1_TO_HARTREE = (_PLANCK_JOULE_SECOND * _LIGHT_METRE_SECOND * 100.0) / _HARTREE_JOULE
 
 _HVP_PAYLOAD_SCHEMA = "generativeqc.periodic-hvp.v1"
+_CPKS_HVP_PAYLOAD_SCHEMA = "generativeqc.periodic-cpks-hvp.v1"
+_DFPT_QPOINT_PAYLOAD_SCHEMA = "generativeqc.periodic-dfpt-qpoint.v1"
 _FC_PAYLOAD_SCHEMA = "generativeqc.periodic-force-constants.v1"
 _PHONON_PAYLOAD_SCHEMA = "generativeqc.periodic-phonons.v1"
 _PHONON_DOS_PAYLOAD_SCHEMA = "generativeqc.periodic-phonon-dos.v1"
@@ -256,8 +261,8 @@ class PeriodicPhononResult:
     eigenvalues_eh_bohr2_da: np.ndarray
     eigenvectors: np.ndarray
     supercell_mesh: tuple[int, int, int]
-    raw_symmetry_error: float
-    raw_asr_residual: float
+    raw_symmetry_error: float | None
+    raw_asr_residual: float | None
     asr_projected: bool
     periodic_backend: str
     method: str
@@ -888,3 +893,125 @@ def compute_periodic_force_constants(
         method=str(calculator._method_name),
         _ws_vectors=ws_vecs,
     )
+
+
+@dataclass(frozen=True)
+class PeriodicCpksHvpResult:
+    """Detached periodic CPKS atomic Hessian-vector product ``H @ v``.
+
+    Solves the analytic matrix-free Coupled-Perturbed Kohn-Sham (Sternheimer)
+    linear-response equations for the orbital/density response on the CPU host
+    (from a converged CPU or CUDA periodic SCF state without re-solving SCF on
+    displaced geometries), contracted with fixed-density central directional
+    skeleton and Hellmann-Feynman force derivatives. ``direction`` is a
+    dimensionless Cartesian atomic direction vector and ``value`` is in
+    ``Hartree / Bohr^2`` with shape ``(natoms, 3)`` (scaling linearly to
+    ``Hartree / Bohr`` if ``direction`` carries Bohr displacement units).
+    ``periodic_backend`` reports ``"cpu"`` for the host response execution.
+    """
+
+    direction: np.ndarray
+    value: np.ndarray
+    iterations: int
+    residual: float
+    cell_identity: str
+    periodic_backend: str
+    method: str
+
+    def to_payload(self) -> dict[str, object]:
+        """Return a detached, JSON-serializable analytic CPKS HVP record."""
+        return {
+            "schema": _CPKS_HVP_PAYLOAD_SCHEMA,
+            "direction": self.direction.tolist(),
+            "value": self.value.tolist(),
+            "iterations": self.iterations,
+            "residual": self.residual,
+            "cell_identity": self.cell_identity,
+            "periodic_backend": self.periodic_backend,
+            "method": self.method,
+        }
+
+
+@dataclass(frozen=True)
+class PeriodicDfptQPointResult:
+    """Detached primitive-cell q-point DFPT force-constant and dynamical-matrix result.
+
+    Executed on the CPU host from a converged CPU or CUDA primitive-cell
+    periodic RKS state (``periodic_backend == "cpu"``). ``force_constants_q`` is
+    the Hermitian cell-origin force-constant matrix
+    ``Phi_{k1 alpha, k2 beta}(q) = sum_R Phi(0 k1 alpha, R k2 beta) exp(+i q.R)``
+    in ``Hartree / Bohr^2``. ``dynamical_matrix_q`` applies the exact C-type
+    atomic phase ``exp(+i q.(r_{k2} - r_{k1})) / sqrt(M_{k1} M_{k2})`` in
+    ``Hartree / (Bohr^2 * Dalton)`` so eigenvalues and eigenvectors match
+    :meth:`PeriodicForceConstants.dynamical_matrix` at any commensurate ``q``.
+    """
+
+    q_fractional: np.ndarray
+    force_constants_q: np.ndarray
+    dynamical_matrix_q: np.ndarray
+    frequencies_cm1: np.ndarray
+    frequencies_thz: np.ndarray
+    eigenvalues_eh_bohr2_da: np.ndarray
+    eigenvectors: np.ndarray
+    iterations: int
+    max_residual: float
+    cell_identity: str
+    periodic_backend: str
+    method: str
+
+    def to_payload(self) -> dict[str, object]:
+        """Return a detached, JSON-serializable primitive-cell DFPT q-point record."""
+        return {
+            "schema": _DFPT_QPOINT_PAYLOAD_SCHEMA,
+            "q_fractional": self.q_fractional.tolist(),
+            "force_constants_q_real": self.force_constants_q.real.tolist(),
+            "force_constants_q_imag": self.force_constants_q.imag.tolist(),
+            "dynamical_matrix_q_real": self.dynamical_matrix_q.real.tolist(),
+            "dynamical_matrix_q_imag": self.dynamical_matrix_q.imag.tolist(),
+            "frequencies_cm1": self.frequencies_cm1.tolist(),
+            "frequencies_thz": self.frequencies_thz.tolist(),
+            "eigenvalues_eh_bohr2_da": self.eigenvalues_eh_bohr2_da.tolist(),
+            "iterations": self.iterations,
+            "max_residual": self.max_residual,
+            "cell_identity": self.cell_identity,
+            "periodic_backend": self.periodic_backend,
+            "method": self.method,
+        }
+
+
+def cell_origin_fc_to_dynamical_matrix(
+    cell: _periodic.Cell,
+    force_constants_q: np.ndarray,
+    q_fractional: Sequence[float],
+    *,
+    masses_dalton: Sequence[float] | None = None,
+) -> np.ndarray:
+    """Convert cell-origin DFPT force constants ``Phi(q)`` to C-type ``D(q)``.
+
+    Multiplies each ``(k1, k2)`` 3x3 block by
+    ``exp(+i q_cart . (r_{k2} - r_{k1})) / sqrt(M_{k1} M_{k2})`` and enforces
+    exact Hermiticity so ``D(q)`` is in ``Hartree / (Bohr^2 * Dalton)`` and
+    directly comparable with :meth:`PeriodicForceConstants.dynamical_matrix`.
+    """
+    qf = _vector3_tuple(q_fractional, label="q_fractional")
+    n_prim = len(cell.atoms)
+    n3 = 3 * n_prim
+    fc = np.asarray(force_constants_q, dtype=np.complex128)
+    if fc.shape != (n3, n3):
+        raise ValueError(
+            f"force_constants_q must have shape ({n3}, {n3}), got {fc.shape}"
+        )
+    masses = _normalize_masses(cell, masses_dalton)
+    inv_sqrt_m = 1.0 / np.sqrt(masses)
+    q_cart = np.asarray(qf, dtype=np.float64) @ cell.reciprocal_lattice
+    pos = cell.positions
+    dyn = np.zeros((n3, n3), dtype=np.complex128)
+    for k1 in range(n_prim):
+        for k2 in range(n_prim):
+            dr = pos[k2] - pos[k1]
+            phase = np.exp(1j * float(np.dot(q_cart, dr)))
+            scale = float(inv_sqrt_m[k1] * inv_sqrt_m[k2]) * phase
+            dyn[3 * k1 : 3 * k1 + 3, 3 * k2 : 3 * k2 + 3] = (
+                scale * fc[3 * k1 : 3 * k1 + 3, 3 * k2 : 3 * k2 + 3]
+            )
+    return 0.5 * (dyn + dyn.conj().T)

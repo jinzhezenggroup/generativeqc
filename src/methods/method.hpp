@@ -84,6 +84,24 @@ struct PeriodicBandEvaluation {
   std::vector<double> atom_projections;
 };
 
+/** Result of analytic periodic CPKS atomic Hessian-vector product evaluation. */
+struct PeriodicCpksHvpEvaluation {
+  bool converged{false};
+  unsigned iterations{0};
+  double residual{0.0};
+  std::vector<double> hvp;
+};
+
+/** Result of primitive-cell q-point DFPT force-constant matrix evaluation. */
+struct PeriodicDfptQPointEvaluation {
+  bool converged{false};
+  unsigned total_iterations{0};
+  double max_residual{0.0};
+  std::size_t natoms{0};
+  std::vector<double> fc_re;
+  std::vector<double> fc_im;
+};
+
 /** Common calculation result. Method-specific retained state stays in the plan. */
 struct Result {
   double energy{};
@@ -286,6 +304,12 @@ class PreparedCalculation {
     (void)compute_projections;
     throw std::runtime_error("prepared calculation does not support periodic band evaluation");
   }
+  /** Periodic CPKS Hessian-vector product from retained converged SCF state. */
+  [[nodiscard]] virtual PeriodicCpksHvpEvaluation evaluate_periodic_cpks_hvp(
+      const std::vector<double>& direction, double tolerance, unsigned max_iterations) const;
+  /** Primitive-cell q-point DFPT force-constant matrix Phi(q) from retained converged SCF state. */
+  [[nodiscard]] virtual PeriodicDfptQPointEvaluation evaluate_periodic_dfpt_qpoint(
+      const std::array<double, 3>& q_fractional, double tolerance, unsigned max_iterations) const;
 
  protected:
   virtual Result execute_components_impl(bool compute_forces, unsigned components) {

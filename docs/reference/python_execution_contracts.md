@@ -524,7 +524,23 @@ raw or projected force constants can be selected explicitly), Wigner-Seitz
 minimum-image dynamical matrices `D(q)`, phonon dispersion
 (`Calculator.periodic_phonons`), phonon DOS, and harmonic vibrational
 thermodynamics are admitted on CPU and CUDA for periodic methods with analytic
-forces. Periodic DFT `PreparedBatch`, charged cells, spin-polarized
+forces. Periodic Coupled-Perturbed Kohn-Sham (CPKS / Sternheimer) atomic
+Hessian-vector products (`PeriodicState.cpks_hvp` and
+`Calculator.periodic_cpks_hvp`, returning `PeriodicCpksHvpResult` via analytic
+matrix-free Sternheimer orbital/density response without displaced SCF re-solves
+plus fixed-density directional contractions) and $\Gamma$-point DFPT
+(`q = (0, 0, 0)`) are admitted from converged closed-shell fixed-occupation
+periodic RKS CPU and CUDA SCF states (including hybrids, ECPs, and D3/D4
+dispersion). Nonzero-$\mathbf{q}$ primitive-cell DFPT (`PeriodicState.dfpt_qpoint`,
+`PeriodicState.dfpt_dynamical_matrix`, `PeriodicState.dfpt_phonons`,
+`Calculator.periodic_dfpt_dynamical_matrix`, and
+`Calculator.periodic_dfpt_phonons`, returning `PeriodicDfptQPointResult` /
+`PeriodicPhononResult` directly on the primitive unit cell without supercell
+expansion) currently requires all-electron semilocal periodic RKS without
+dispersion (hybrids, ECPs, and dispersion-corrected methods fail closed with
+`NotImplementedError`). Both periodic CPKS HVP and primitive-cell DFPT execute
+linear response on the CPU host (reporting `periodic_backend="cpu"`) from either
+a CPU- or CUDA-converged `PeriodicState`. Periodic DFT `PreparedBatch`, charged cells, spin-polarized
 (`multiplicity > 1`) cells on RKS methods, unsmeared odd-electron cells on RKS
 methods, non-uniform k-point meshes for full-range global hybrids, nonlocal
 VV10 correlation, composite 3c/gCP dispersion profiles, double-hybrid PT2,
@@ -549,9 +565,9 @@ allocation when the plan is infeasible.
 accessors (`positions`, `lattice_matrix`, `reciprocal_lattice`) and
 `to_payload()` methods return fresh detached copies. `PeriodicState` retains
 an isolated converged native SCF handle (use as a context manager or call
-`close()`) and exposes read-only non-SCF `band_structure` and
-`density_of_states` queries tagged with `state_identity` without mutating the
-converged SCF state. `Cell.identity` tracks
+`close()`) and exposes read-only non-SCF `band_structure`, `density_of_states`,
+`cpks_hvp`, `dfpt_qpoint`, `dfpt_dynamical_matrix`, and `dfpt_phonons` queries
+tagged with `state_identity` without mutating the converged SCF state. `Cell.identity` tracks
 scientific equality (geometry, lattice, PBC, charge, spin), while
 `Cell.prepared_identity` also includes monotonic `geometry_generation` and
 `cell_generation` counters updated by `with_positions` and `with_lattice`.

@@ -1938,6 +1938,274 @@ class PeriodicState:
             spin_polarized=self._spin_polarized,
         )
 
+    def cpks_hvp(
+        self,
+        direction: Sequence[Sequence[float]] | np.ndarray,
+        *,
+        tolerance: float = 1.0e-9,
+        max_iterations: int = 64,
+    ) -> typing.Any:
+        """Compute an analytic periodic CPKS atomic Hessian-vector product ``H @ v``.
+
+        Solves the matrix-free Sternheimer linear-response equations directly
+        from this converged ``PeriodicState`` without re-running SCF on
+        displaced geometries or mutating this state.
+        """
+        from . import _native
+        from .phonons import PeriodicCpksHvpResult, _strict_real_array
+
+        tol = _finite_real_scalar(tolerance, label="tolerance", positive=True)
+        max_it = _strict_int(max_iterations, label="max_iterations", minimum=1)
+        if max_it > 0xFFFFFFFF:
+            raise ValueError("max_iterations must be <= 2**32 - 1")
+        nat = len(self._cell.atoms)
+        arr = _strict_real_array(direction, label="direction")
+        if arr.shape == (nat, 3):
+            flat = arr.reshape(3 * nat)
+        elif arr.shape == (3 * nat,):
+            flat = arr
+        else:
+            raise ValueError(
+                f"direction must have shape ({nat}, 3) or ({3 * nat},), got {arr.shape}"
+            )
+        if not np.all(np.isfinite(flat)):
+            raise ValueError("direction must contain finite real values")
+
+        with self._lock:
+            if self._closed or not self._calculation.value:
+                raise RuntimeError("PeriodicState has been closed")
+            fn = getattr(
+                self._library,
+                "generativeqc_calculation_periodic_cpks_hvp_v1",
+                None,
+            )
+            if fn is None:
+                raise NotImplementedError(
+                    "native library lacks analytic periodic CPKS HVP"
+                )
+            dir_buf = (ctypes.c_double * (3 * nat))(*flat.tolist())
+            out_buf = (ctypes.c_double * (3 * nat))()
+            iters_c = ctypes.c_uint32(0)
+            res_c = ctypes.c_double(0.0)
+            _native.check(
+                self._library,
+                fn(
+                    self._calculation,
+                    dir_buf,
+                    3 * nat,
+                    float(tol),
+                    int(max_it),
+                    out_buf,
+                    ctypes.byref(iters_c),
+                    ctypes.byref(res_c),
+                ),
+                context=self._context,
+            )
+            hvp_arr = np.ctypeslib.as_array(out_buf).copy().reshape(nat, 3)
+
+        return PeriodicCpksHvpResult(
+            direction=flat.copy().reshape(nat, 3),
+            value=hvp_arr,
+            iterations=int(iters_c.value),
+            residual=float(res_c.value),
+            cell_identity=self._cell.identity,
+            periodic_backend="cpu",
+            method=self._method,
+        )
+
+    def dfpt_qpoint(
+        self,
+        q_fractional: Sequence[float],
+        *,
+        tolerance: float = 1.0e-9,
+        max_iterations: int = 64,
+        masses_dalton: Sequence[float] | None = None,
+    ) -> typing.Any:
+        """Evaluate primitive-cell DFPT force constants ``Phi(q)`` and ``D(q)``.
+
+        Computes the Hermitian force-constant matrix at arbitrary fractional
+        phonon wavevector ``q_fractional`` directly on the primitive unit cell
+        without supercell expansion or mutating this ``PeriodicState``.
+        """
+        from . import _native
+        from .phonons import (
+            _CM1_TO_THZ,
+            PeriodicDfptQPointResult,
+            _signed_frequencies_cm1,
+            cell_origin_fc_to_dynamical_matrix,
+        )
+
+        qf = _vector3_tuple(q_fractional, label="q_fractional")
+        tol = _finite_real_scalar(tolerance, label="tolerance", positive=True)
+        max_it = _strict_int(max_iterations, label="max_iterations", minimum=1)
+        if max_it > 0xFFFFFFFF:
+            raise ValueError("max_iterations must be <= 2**32 - 1")
+        nat = len(self._cell.atoms)
+        n3 = 3 * nat
+
+        with self._lock:
+            if self._closed or not self._calculation.value:
+                raise RuntimeError("PeriodicState has been closed")
+            fn = getattr(
+                self._library,
+                "generativeqc_calculation_periodic_dfpt_qpoint_v1",
+                None,
+            )
+            if fn is None:
+                raise NotImplementedError(
+                    "native library lacks primitive-cell periodic DFPT"
+                )
+            q_buf = (ctypes.c_double * 3)(qf[0], qf[1], qf[2])
+            re_buf = (ctypes.c_double * (n3 * n3))()
+            im_buf = (ctypes.c_double * (n3 * n3))()
+            iters_c = ctypes.c_uint32(0)
+            res_c = ctypes.c_double(0.0)
+            _native.check(
+                self._library,
+                fn(
+                    self._calculation,
+                    q_buf,
+                    float(tol),
+                    int(max_it),
+                    re_buf,
+                    im_buf,
+                    ctypes.byref(iters_c),
+                    ctypes.byref(res_c),
+                ),
+                context=self._context,
+            )
+            fc_re = np.ctypeslib.as_array(re_buf).copy().reshape(n3, n3)
+            fc_im = np.ctypeslib.as_array(im_buf).copy().reshape(n3, n3)
+
+        fc_q = fc_re + 1j * fc_im
+        dyn_q = cell_origin_fc_to_dynamical_matrix(
+            self._cell, fc_q, qf, masses_dalton=masses_dalton
+        )
+        evals, evecs = np.linalg.eigh(dyn_q)
+        freqs_cm1 = _signed_frequencies_cm1(evals)
+        freqs_thz = freqs_cm1 * _CM1_TO_THZ
+        return PeriodicDfptQPointResult(
+            q_fractional=np.asarray(qf, dtype=np.float64),
+            force_constants_q=fc_q,
+            dynamical_matrix_q=dyn_q,
+            frequencies_cm1=freqs_cm1,
+            frequencies_thz=freqs_thz,
+            eigenvalues_eh_bohr2_da=evals,
+            eigenvectors=evecs.T,
+            iterations=int(iters_c.value),
+            max_residual=float(res_c.value),
+            cell_identity=self._cell.identity,
+            periodic_backend="cpu",
+            method=self._method,
+        )
+
+    def dfpt_dynamical_matrix(
+        self,
+        q_fractional: Sequence[float],
+        *,
+        tolerance: float = 1.0e-9,
+        max_iterations: int = 64,
+        masses_dalton: Sequence[float] | None = None,
+    ) -> np.ndarray:
+        """Return the primitive-cell DFPT C-type dynamical matrix ``D(q)``."""
+        res = self.dfpt_qpoint(
+            q_fractional,
+            tolerance=tolerance,
+            max_iterations=max_iterations,
+            masses_dalton=masses_dalton,
+        )
+        return res.dynamical_matrix_q.copy()
+
+    def dfpt_phonons(
+        self,
+        qpoints: KPointSampling | Sequence[Sequence[float]],
+        *,
+        tolerance: float = 1.0e-9,
+        max_iterations: int = 64,
+        masses_dalton: Sequence[float] | None = None,
+        labels: Sequence[tuple[int, str]] | None = None,
+    ) -> typing.Any:
+        """Compute primitive-cell DFPT phonon dispersion across arbitrary ``qpoints``.
+
+        Evaluates :meth:`dfpt_qpoint` directly at every requested fractional
+        wavevector (including non-commensurate paths) without supercell
+        expansion, returning a detached :class:`PeriodicPhononResult`.
+        """
+        from .phonons import _CM1_TO_THZ, PeriodicPhononResult, _signed_frequencies_cm1
+
+        if isinstance(qpoints, KPointSampling):
+            pts = qpoints.kpoints_fractional
+        else:
+            pts = tuple(_vector3_tuple(pt, label="qpoint") for pt in qpoints)
+            if not pts:
+                raise ValueError("qpoints must be non-empty")
+
+        nq = len(pts)
+        n_prim = len(self._cell.atoms)
+        n_modes = 3 * n_prim
+        evals = np.zeros((nq, n_modes), dtype=np.float64)
+        evecs = np.zeros((nq, n_modes, n_modes), dtype=np.complex128)
+        measured_sym_err = 0.0
+        measured_asr_res: float | None = None
+        for iq, qf in enumerate(pts):
+            qres = self.dfpt_qpoint(
+                qf,
+                tolerance=tolerance,
+                max_iterations=max_iterations,
+                masses_dalton=masses_dalton,
+            )
+            evals[iq] = qres.eigenvalues_eh_bohr2_da
+            evecs[iq] = qres.eigenvectors
+            fc_q = qres.force_constants_q
+            measured_sym_err = max(
+                measured_sym_err,
+                float(np.max(np.abs(fc_q - fc_q.conj().T))),
+            )
+            if all(abs(c - round(c)) <= 1.0e-12 for c in qf):
+                blocks = fc_q.real.reshape(n_prim, 3, n_prim, 3)
+                asr_val = float(np.max(np.abs(np.sum(blocks, axis=2))))
+                measured_asr_res = (
+                    asr_val
+                    if measured_asr_res is None
+                    else max(measured_asr_res, asr_val)
+                )
+
+        freqs_cm1 = _signed_frequencies_cm1(evals)
+        freqs_thz = freqs_cm1 * _CM1_TO_THZ
+        q_frac = np.asarray(pts, dtype=np.float64)
+        q_cart = q_frac @ self._cell.reciprocal_lattice
+        q_dist = np.zeros(nq, dtype=np.float64)
+        if nq > 1:
+            q_dist[1:] = np.cumsum(np.linalg.norm(np.diff(q_cart, axis=0), axis=1))
+
+        cleaned_labels: tuple[tuple[int, str], ...] = ()
+        if labels is not None:
+            parsed: list[tuple[int, str]] = []
+            for idx, name in labels:
+                i = _strict_int(idx, label="label index", minimum=0)
+                if i >= nq:
+                    raise ValueError("label index out of bounds for qpoints")
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError("label name must be a non-empty string")
+                parsed.append((i, name))
+            cleaned_labels = tuple(parsed)
+
+        return PeriodicPhononResult(
+            qpoints_fractional=q_frac,
+            q_distances=q_dist,
+            frequencies_cm1=freqs_cm1,
+            frequencies_thz=freqs_thz,
+            eigenvalues_eh_bohr2_da=evals,
+            eigenvectors=evecs,
+            supercell_mesh=(1, 1, 1),
+            raw_symmetry_error=measured_sym_err,
+            raw_asr_residual=measured_asr_res,
+            asr_projected=False,
+            periodic_backend="cpu",
+            method=self._method,
+            labels=cleaned_labels,
+        )
+
 
 def _reject_unadmitted_periodic_system(
     system: typing.Any,

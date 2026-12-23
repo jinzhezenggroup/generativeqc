@@ -3441,16 +3441,13 @@ class Calculator(
 
         if not isinstance(cell, PeriodicCellType):
             raise TypeError("converge_periodic_state requires a Cell instance")
-        if self._method not in (
-            _native.METHOD_PBE_RKS,
-            _native.METHOD_R2SCAN_RKS,
-            _native.METHOD_PBE_UKS,
-            _native.METHOD_R2SCAN_UKS,
+        if not (
+            self._capabilities.periodic.supported
+            and self._method != _native.METHOD_GFN2_XTB
         ):
             raise NotImplementedError(
                 f"converge_periodic_state is currently admitted only for periodic "
-                f"Gaussian DFT methods (pbe-rks, r2scan-rks, pbe0-rks, hse06-rks, "
-                f"pbe-uks, r2scan-uks, pbe0-uks, hse06-uks), not {self._method_name!r}"
+                f"Gaussian DFT methods, not {self._method_name!r}"
             )
         retained: list[typing.Any] = []
         owner = self._singlepoint_context
@@ -3513,6 +3510,8 @@ class Calculator(
             density_fitting_payload=df_payload,
             spin_polarized=(
                 self._method in (_native.METHOD_PBE_UKS, _native.METHOD_R2SCAN_UKS)
+                or self._method_name.endswith("-uks")
+                or self._method_name.endswith(":uks")
             ),
         )
 
@@ -3601,6 +3600,90 @@ class Calculator(
         )
         resolved_q = KPointSamplingType.gamma() if qpoints is None else qpoints
         return fc.phonon_dispersion(resolved_q, labels=labels)
+
+    def periodic_cpks_hvp(
+        self,
+        cell: Cell,
+        direction: Sequence[Sequence[float]] | np.ndarray,
+        *,
+        kpoints: KPointSampling | None = None,
+        occupations: OccupationMetadata | None = None,
+        tolerance: float = 1.0e-9,
+        max_iterations: int = 64,
+    ) -> typing.Any:
+        """Compute an analytic periodic CPKS atomic Hessian-vector product ``H @ v``.
+
+        Converges a primitive-cell periodic SCF state once via
+        :meth:`converge_periodic_state` and solves the matrix-free Sternheimer
+        linear-response equations without re-solving SCF on displaced geometries.
+        """
+        with self.converge_periodic_state(
+            cell, kpoints=kpoints, occupations=occupations
+        ) as state:
+            return state.cpks_hvp(
+                direction, tolerance=tolerance, max_iterations=max_iterations
+            )
+
+    def periodic_dfpt_dynamical_matrix(
+        self,
+        cell: Cell,
+        q_fractional: Sequence[float],
+        *,
+        kpoints: KPointSampling | None = None,
+        occupations: OccupationMetadata | None = None,
+        tolerance: float = 1.0e-9,
+        max_iterations: int = 64,
+        masses_dalton: Sequence[float] | None = None,
+    ) -> typing.Any:
+        """Compute primitive-cell DFPT force constants and dynamical matrix ``D(q)``.
+
+        Converges a primitive-cell periodic SCF state once via
+        :meth:`converge_periodic_state` and evaluates :meth:`PeriodicState.dfpt_qpoint`
+        at the arbitrary fractional phonon wavevector ``q_fractional`` without
+        supercell expansion.
+        """
+        with self.converge_periodic_state(
+            cell, kpoints=kpoints, occupations=occupations
+        ) as state:
+            return state.dfpt_qpoint(
+                q_fractional,
+                tolerance=tolerance,
+                max_iterations=max_iterations,
+                masses_dalton=masses_dalton,
+            )
+
+    def periodic_dfpt_phonons(
+        self,
+        cell: Cell,
+        qpoints: KPointSampling | Sequence[Sequence[float]] | None = None,
+        *,
+        kpoints: KPointSampling | None = None,
+        occupations: OccupationMetadata | None = None,
+        tolerance: float = 1.0e-9,
+        max_iterations: int = 64,
+        masses_dalton: Sequence[float] | None = None,
+        labels: Sequence[tuple[int, str]] | None = None,
+    ) -> typing.Any:
+        """Compute primitive-cell DFPT phonon dispersion across arbitrary ``qpoints``.
+
+        Converges a primitive-cell periodic SCF state once via
+        :meth:`converge_periodic_state` and evaluates :meth:`PeriodicState.dfpt_phonons`
+        at each requested fractional wavevector (defaulting to Gamma when
+        ``qpoints`` is ``None``) without supercell expansion.
+        """
+        from .periodic import KPointSampling as KPointSamplingType
+
+        resolved_q = KPointSamplingType.gamma() if qpoints is None else qpoints
+        with self.converge_periodic_state(
+            cell, kpoints=kpoints, occupations=occupations
+        ) as state:
+            return state.dfpt_phonons(
+                resolved_q,
+                tolerance=tolerance,
+                max_iterations=max_iterations,
+                masses_dalton=masses_dalton,
+                labels=labels,
+            )
 
     def singlepoint_components(
         self,

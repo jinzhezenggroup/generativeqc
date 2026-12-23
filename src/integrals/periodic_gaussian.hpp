@@ -383,6 +383,78 @@ bool build_periodic_rs_gdf_band_exchange_k(
     const PeriodicGaussianOptions& options,
     std::vector<std::vector<std::complex<double>>>& k_band_out, std::string& error);
 
+/** Evaluate exact closed-form 3-D neutral-cell ion-ion Ewald harmonic force-
+ * constant matrix at arbitrary fractional phonon wavevector `q_fractional`:
+ *   C^ion_{k1 alpha, k2 beta}(q) = sum_R (d^2 E_ion / dR_{0 k1 alpha} dR_{R k2 beta}) exp(+i q.R)
+ * returned as row-major (3 * nat) x (3 * nat) complex Hermitian matrix (Hartree/Bohr^2). */
+bool evaluate_periodic_ion_ewald_qpoint_hessian(const core::PeriodicCell& cell,
+                                                const std::vector<core::Atom>& atoms,
+                                                const std::array<double, 3>& q_fractional,
+                                                double eta_override, double tolerance,
+                                                std::vector<std::complex<double>>& hessian_q_out,
+                                                std::string& error);
+
+/** Single-momentum-transfer q-point RS-GDF Coulomb response engine for
+ * primitive-cell DFPT. Stores the Hermitian auxiliary metric inverse square
+ * root V(q) [naux x rank] (M(q)^{-1} = V(q) V(q)^H) and half-transformed
+ * 3-center factors L(k_m + q, k_m) [rank x nbf x nbf] so linearized q-Hartree
+ * response dJ(k_m + q, k_m)[dD^q] executes as two matrix-vector products. */
+struct PeriodicRsGdfQPoint {
+  std::size_t nbf{};
+  std::size_t naux{};
+  std::size_t rank{};
+  double omega{};
+  std::array<double, 3> q_frac{};
+  std::array<double, 3> q_cart{};
+  bool q_is_zero{false};
+  std::vector<core::PeriodicKPoint> kpoints;
+  /** Complex V(q) [naux x rank] such that M(q)^{-1} = V(q) V(q)^H. */
+  std::vector<std::complex<double>> v_scaled;
+  /** Complex raw auxiliary metric M(q) [naux x naux]. */
+  std::vector<std::complex<double>> metric_q;
+  /** Complex half-transformed L_r(k_m + q, k_m) [rank x nbf x nbf] per k-point m. */
+  std::vector<std::vector<std::complex<double>>> l_kq;
+
+  /** Apply linearized q-modulated Hartree operator dJ(k_m + q, k_m)[dD^q] from
+   * density perturbations dD_kq[m] (row at k_m + q, col at k_m, nbf x nbf). */
+  bool apply_coulomb_j_q(const std::vector<std::vector<std::complex<double>>>& delta_d_kq,
+                         std::vector<std::vector<std::complex<double>>>& delta_j_kq,
+                         std::string& error) const;
+};
+
+/** Primitive-cell q-point DFPT integral bundle: single-q RS-GDF Coulomb
+ * response engine plus exact q-modulated 1e & RS-GDF first-order skeleton
+ * perturbations (S^(1), H_core^(1), J_skel^(1)) and second-order skeleton
+ * force-constant matrices Phi^(1e)(q) and Phi^(DF,skel)(q). */
+struct PeriodicQPointDfptIntegrals {
+  PeriodicRsGdfQPoint q_gdf;
+  /** First-order overlap S^(1)(k_m + q, k_m; mode) [nmodes][nk][nbf * nbf]. */
+  std::vector<std::vector<std::vector<std::complex<double>>>> s1_kq;
+  /** First-order core Hamiltonian H_core^(1)(k_m + q, k_m; mode) [nmodes][nk][nbf * nbf]. */
+  std::vector<std::vector<std::vector<std::complex<double>>>> h1_kq;
+  /** First-order fixed-density RS-GDF Hartree J_skel^(1)(k_m + q, k_m; mode) [nmodes][nk][nbf *
+   * nbf]. */
+  std::vector<std::vector<std::vector<std::complex<double>>>> j1_skel_kq;
+  /** Second-order 1e skeleton force-constant matrix [nmodes * nmodes] (Hartree/Bohr^2). */
+  std::vector<std::complex<double>> phi_1e_q;
+  /** Second-order RS-GDF Dunlap skeleton force-constant matrix [nmodes * nmodes] (Hartree/Bohr^2).
+   */
+  std::vector<std::complex<double>> phi_df_skel_q;
+};
+
+/** Build exact primitive-cell q-point DFPT 1e and RS-GDF perturbations and
+ * second-order skeleton matrices at arbitrary fractional phonon wavevector q.
+ * Enforces positive `options.df_memory_budget_bytes` before allocating q-point
+ * DF factors; sets `*budget_exceeded = true` (when non-null) on refusal. */
+bool build_periodic_qpoint_dfpt_integrals(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const std::vector<core::PeriodicKPoint>& kpoints,
+    const std::array<double, 3>& q_fractional,
+    const std::vector<std::vector<std::complex<double>>>& densities_k,
+    const std::vector<std::vector<std::complex<double>>>& energy_weighted_densities_k,
+    const std::vector<double>& fitted_coeffs_q0, const PeriodicGaussianOptions& options,
+    PeriodicQPointDfptIntegrals& out, std::string& error, bool* budget_exceeded = nullptr);
+
 }  // namespace generativeqc::integrals
 
 #endif  // GENERATIVEQC_INTEGRALS_PERIODIC_GAUSSIAN_HPP

@@ -52,6 +52,7 @@ function(generativeqc_add_api_sources target)
     src/api/c_api_response_recycle.cpp
     src/api/c_api_tuning.cpp
     src/api/c_api_ecp.cpp
+    src/api/c_api_periodic_response.cpp
     src/api/error.cpp
     src/core/periodic_cell.cpp
     src/methods/registry.cpp
@@ -496,6 +497,7 @@ function(generativeqc_add_cpu_component_object_targets target)
       src/dft/bridge.cpp
       src/dft/grid.cpp
       src/dft/rks.cpp
+      src/dft/periodic_response.cpp
       src/dft/periodic_rks.cpp
       src/dft/uks.cpp
       src/dft/xc.cpp

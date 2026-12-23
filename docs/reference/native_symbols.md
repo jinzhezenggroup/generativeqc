@@ -296,6 +296,8 @@ capability authorities, serialization, and status handling.
 - [generativeqc_ks_hvp_cpu_batch_v1](#native-c-generativeqc-ks-hvp-cpu-batch-v1)
 - [generativeqc_ks_hvp_cpu_batch_minimum_bytes_v1](#native-c-generativeqc-ks-hvp-cpu-batch-minimum-bytes-v1)
 - [generativeqc_ks_hvp_cpu_prepared_minimum_bytes_v1](#native-c-generativeqc-ks-hvp-cpu-prepared-minimum-bytes-v1)
+- [generativeqc_calculation_periodic_cpks_hvp_v1](#native-c-generativeqc-calculation-periodic-cpks-hvp-v1)
+- [generativeqc_calculation_periodic_dfpt_qpoint_v1](#native-c-generativeqc-calculation-periodic-dfpt-qpoint-v1)
 - [generativeqc_precision_admission_query_v1](#native-c-generativeqc-precision-admission-query-v1)
 - [generativeqc_precision_candidate_query_v1](#native-c-generativeqc-precision-candidate-query-v1)
 - [generativeqc_precision_controls_query_v1](#native-c-generativeqc-precision-controls-query-v1)
@@ -7977,6 +7979,94 @@ and initialized host options with the expected geometry, charge and multiplicity
 **Execution.** Does not normalize a new system, copy a response frame, or run SCF.
 
 **Units.** Capacity in bytes; direction count is dimensionless.
+
+(native-c-generativeqc-calculation-periodic-cpks-hvp-v1)=
+## generativeqc_calculation_periodic_cpks_hvp_v1
+
+Source: [periodic_response.h](../../include/generativeqc/periodic_response.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_cpks_hvp_v1 ( const generativeqc_calculation * calculation , const double * direction , size_t direction_len , double tolerance , uint32_t max_iterations , double * hvp_out , uint32_t * iterations_out , double * residual_out ) ;
+```
+
+**Behavior.** Compute a periodic Kohn-Sham atomic Hessian-vector product (H * v)
+at fixed direct lattice by solving the analytic matrix-free Coupled-Perturbed
+Kohn-Sham (CPKS / Sternheimer) linear-response equations for the orbital and
+density response from the last converged periodic SCF state on calculation
+(without running SCF along displaced geometries), contracted with fixed-density
+central directional skeleton and Hellmann-Feynman force derivatives on the CPU
+host. Admits converged closed-shell fixed-occupation periodic RKS CPU or CUDA
+SCF states.
+
+**Inputs.** calculation is a nonnull periodic DFT calculation with a retained
+converged SCF state; direction points to direction_len == 3 * natoms finite
+FP64 Cartesian direction components; tolerance > 0 and max_iterations >= 1 bound
+the Sternheimer PCG linear-response residual and iteration cap (not the
+fixed-density directional step); hvp_out points to 3 * natoms FP64 slots;
+iterations_out and residual_out are optional.
+
+**Outputs.** Writes the Hessian-vector product (d^2 E / dR^2) * v into hvp_out and
+optionally records PCG iteration count and final linear-response residual norm.
+
+**Lifetime.** Borrows calculation without mutating its retained converged SCF state;
+writes strictly into caller-owned output buffers.
+
+**Errors.** INVALID_ARGUMENT for null required pointers, mismatched direction_len,
+non-finite direction, or invalid tolerance/max_iterations; NOT_IMPLEMENTED for
+non-periodic, unrestricted (UKS), smeared metallic, or unadmitted calculations;
+OUT_OF_MEMORY if configured dispersion or density-fitting budgets are exceeded;
+NUMERICAL_FAILURE or INTERNAL_ERROR if response evaluation fails or overflows.
+
+**Execution.** Synchronous CPU host response evaluation (including when calculation
+converged on CUDA); serialize calls involving the same calculation/context.
+
+**Units.** direction is a dimensionless Cartesian atomic direction vector; hvp_out
+is in Hartree / Bohr^2 (scaling linearly to Hartree / Bohr if direction carries
+Bohr displacement units); tolerance and residual_out are atomic-unit norms.
+
+(native-c-generativeqc-calculation-periodic-dfpt-qpoint-v1)=
+## generativeqc_calculation_periodic_dfpt_qpoint_v1
+
+Source: [periodic_response.h](../../include/generativeqc/periodic_response.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_dfpt_qpoint_v1 ( const generativeqc_calculation * calculation , const double * q_fractional , double tolerance , uint32_t max_iterations , double * fc_re_out , double * fc_im_out , uint32_t * iterations_out , double * residual_out ) ;
+```
+
+**Behavior.** Compute the primitive-cell harmonic force-constant matrix Phi(q) at
+an arbitrary fractional phonon wavevector q_fractional[3] via Density-Functional
+Perturbation Theory (DFPT) directly on the primitive unit cell on the CPU host
+without supercell expansion. At Gamma (q = 0), delegates to CPKS HVP across all
+3 * natoms Cartesian modes (admitting all closed-shell fixed-occupation periodic
+RKS functionals including hybrids, ECPs, and D3/D4); at nonzero q, uses analytic
+q-modulated Hermite integral and Becke XC contractions for all-electron
+semilocal periodic RKS without dispersion.
+
+**Inputs.** calculation is a nonnull periodic DFT calculation with a retained
+converged primitive-cell SCF state (CPU or CUDA); q_fractional points to 3
+finite FP64 fractional reciprocal coordinates; tolerance > 0 and
+max_iterations >= 1 bound the coupled Sternheimer PCG solve; fc_re_out and
+fc_im_out each point to (3 * natoms)^2 FP64 slots; iterations_out and
+residual_out are optional.
+
+**Outputs.** Writes the row-major complex Hermitian cell-origin force-constant matrix
+Phi_{k1 alpha, k2 beta}(q) = sum_R Phi(0 k1 alpha, R k2 beta) exp(+i q.R) into
+fc_re_out and fc_im_out, plus optional iteration count and residual norm.
+
+**Lifetime.** Borrows calculation without mutating its retained converged SCF state;
+writes strictly into caller-owned output buffers.
+
+**Errors.** INVALID_ARGUMENT for null required pointers, non-finite q_fractional,
+or invalid tolerance/max_iterations; NOT_IMPLEMENTED for non-periodic, UKS,
+smeared metallic, or nonzero-q hybrid/ECP/dispersion configurations;
+OUT_OF_MEMORY if configured dispersion or density-fitting budgets are exceeded;
+NUMERICAL_FAILURE or INTERNAL_ERROR on missing converged state or solver failure.
+
+**Execution.** Synchronous CPU host response evaluation (including when calculation
+converged on CUDA); serialize calls involving the same calculation/context.
+
+**Units.** q_fractional is in dimensionless fractional reciprocal-lattice units;
+fc_re_out and fc_im_out are in Hartree / Bohr^2.
 
 (native-c-generativeqc-precision-admission-query-v1)=
 ## generativeqc_precision_admission_query_v1

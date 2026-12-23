@@ -227,6 +227,75 @@ bool solve_periodic_smeared_spin_occupations(core::PeriodicOccupationScheme sche
                                              PeriodicSmearedOccupationResult& out,
                                              std::string& error);
 
+/** Build complex canonical Lowdin orthogonalizer X(k) [nbf x nmo] for a complex
+ * Hermitian Bloch overlap matrix S(k) [nbf x nbf]. */
+bool build_periodic_canonical_orthogonalizer_complex_pub(
+    const std::vector<std::complex<double>>& overlap, std::size_t nbf, double lindep_threshold,
+    std::vector<std::complex<double>>& x_mat, std::size_t& nmo, std::string& error);
+
+/** Solve complex Hermitian generalized eigenvalue problem F C = S C eps in
+ * canonical orthogonalized basis X [nbf x nmo]. */
+void solve_canonical_roothaan_complex_pub(const std::vector<std::complex<double>>& fock,
+                                          const std::vector<std::complex<double>>& x_mat,
+                                          std::size_t nbf, std::size_t nmo,
+                                          std::vector<double>& eps_out,
+                                          std::vector<std::complex<double>>& coeff_out);
+
+/** Evaluate fixed-density periodic RKS k-point Fock matrices F(k) and/or exact
+ * analytic fixed-density atomic forces -dE/dR(D, W) without running SCF. */
+bool evaluate_periodic_rks_fixed_density_fock_and_forces_cpu(
+    const core::System& orbital_system, const core::System* auxiliary_basis,
+    const std::vector<core::PeriodicKPoint>& kpoints,
+    const std::vector<std::vector<std::complex<double>>>& densities_k,
+    const std::vector<std::vector<std::complex<double>>>* energy_weighted_densities_k,
+    const PeriodicRksOptions& options,
+    std::vector<std::vector<std::complex<double>>>* overlap_k_out,
+    std::vector<std::vector<std::complex<double>>>* fock_k_out, std::vector<double>* forces_out,
+    std::string& error);
+
+/** Evaluate periodic RKS point XC energy density and first derivatives
+ * (v_rho, v_gx, v_gy, v_gz, v_tau) for any admitted PeriodicXcFunctional. */
+bool evaluate_periodic_xc_point_rks_pub(PeriodicXcFunctional functional, double exchange_sr_omega,
+                                        const SemilocalPointProgram* semilocal_program, double rho,
+                                        double gx, double gy, double gz, double tau,
+                                        double& exc_out, double& vr_out, double& vgx_out,
+                                        double& vgy_out, double& vgz_out, double& vt_out);
+
+/** Evaluate Bloch AO values and Cartesian gradients on a contiguous slice
+ * `[point_offset, point_offset + point_count)` of the periodic unit-cell Becke
+ * grid for arbitrary k-points `{k_m}` without materializing the full grid. */
+bool evaluate_periodic_bloch_ao_grid_slice_cpu(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const PeriodicUnitCellGrid& grid, std::size_t point_offset, std::size_t point_count,
+    const std::vector<core::PeriodicKPoint>& kpoints, double screening_tolerance,
+    std::vector<std::vector<std::complex<double>>>& val_k_out,
+    std::vector<std::vector<std::complex<double>>>& gx_k_out,
+    std::vector<std::vector<std::complex<double>>>& gy_k_out,
+    std::vector<std::vector<std::complex<double>>>& gz_k_out, std::string& error);
+
+/** Evaluate Bloch AO values and Cartesian gradients on the periodic unit-cell
+ * Becke grid for arbitrary k-points {k_m}. Output layout per k-point is
+ * row-major [npts x nbf]. */
+bool evaluate_periodic_bloch_ao_grid_cpu(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const PeriodicUnitCellGrid& grid, const std::vector<core::PeriodicKPoint>& kpoints,
+    double screening_tolerance, std::vector<std::vector<std::complex<double>>>& val_k_out,
+    std::vector<std::vector<std::complex<double>>>& gx_k_out,
+    std::vector<std::vector<std::complex<double>>>& gy_k_out,
+    std::vector<std::vector<std::complex<double>>>& gz_k_out, std::string& error);
+
+/** Evaluate primitive-cell q-modulated Becke XC skeleton first-order matrix
+ * elements V_xc,skel^(1)(k_m + q, k_m; mode) and second-order skeleton force-
+ * constant matrix Phi^(xc,skel)(q) directly on the primitive unit cell. */
+bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const PeriodicUnitCellGrid& grid, const std::vector<core::PeriodicKPoint>& kpoints,
+    const std::array<double, 3>& q_fractional,
+    const std::vector<std::vector<std::complex<double>>>& densities_k,
+    const PeriodicRksOptions& options,
+    std::vector<std::vector<std::vector<std::complex<double>>>>& vxc1_skel_kq_out,
+    std::vector<std::complex<double>>& phi_xc_skel_q_out, std::string& error);
+
 }  // namespace detail
 
 bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
