@@ -23,6 +23,7 @@ import {
   instantiateMlipRuntime,
   isMlipMemoryOrDeviceError,
   isMlipMethod,
+  isMobileWebEnvironment,
   loadCachedMlipBundle,
   loadMlipBundleFromFiles,
   loadMlipBundleFromMirrors,
@@ -40,6 +41,7 @@ import {
   runSaddleOptimizationAsync,
   selectFastestMlipMirror,
   sha256Hex,
+  shouldUseAnalyticHvpByDefault,
   validateMlipManifest,
 } from "./mlip-loader.mjs";
 import {
@@ -1744,6 +1746,111 @@ if (wasmSiteDir && existsSync(path.join(wasmSiteDir, "generativeqc_web_mt.mjs"))
   assert.equal(fallbackReasons.length, 1);
   assert.ok(fdFallbackSaddle.ts.hessianFallbackReason.includes("runtime code -4"));
   assert.ok(progressCalls.length >= 2, "FD fallback must emit onHessianProgress updates");
+  assert.deepEqual(progressCalls[0].slice(0, 2), [0, 2], "FD must emit 0/total progress before column 1");
+}
+
+// 16. Mobile & CPU-WASM smart HVP policy (skip ~42 MB HVP download & prefer faster central-FD).
+{
+  assert.equal(isMobileWebEnvironment({userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"}), true);
+  assert.equal(isMobileWebEnvironment({userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) Mobile"}), true);
+  assert.equal(isMobileWebEnvironment({userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", maxTouchPoints: 5}), true);
+  assert.equal(isMobileWebEnvironment({userAgent: "Mozilla/5.0 (X11; Linux x86_64)", maxTouchPoints: 0}), false);
+
+  assert.equal(shouldUseAnalyticHvpByDefault({backend: "webgpu", isMobile: false, hasAnalyticHessian: true}), true);
+  assert.equal(shouldUseAnalyticHvpByDefault({backend: "webgpu", isMobile: true, hasAnalyticHessian: true}), false);
+  assert.equal(shouldUseAnalyticHvpByDefault({backend: "wasm-mt", isMobile: false, hasAnalyticHessian: true}), false);
+  assert.equal(shouldUseAnalyticHvpByDefault({backend: "wasm-st", isMobile: false, hasAnalyticHessian: true}), false);
+  assert.equal(shouldUseAnalyticHvpByDefault({backend: "webgpu", isMobile: false, hasAnalyticHessian: false}), false);
+
+  // Verify loadMlipBundleFromUrl skips HVP downloads on mobile & non-WebGPU browsers,
+  // fetches only hvp.webgpu on desktop WebGPU, and fetches all HVP files when includeHvp=true.
+  const hvpWasmB = enc.encode("hvp-wasm-bin");
+  const hvpGlueB = enc.encode("export default async function(){return{};}\n");
+  const hvpPlanB = enc.encode(JSON.stringify({format: "gqc-webgpu-tensorir-v1"}));
+  const hvpWgslB = enc.encode("// hvp wgsl\n");
+  const gpuPlanB = enc.encode(JSON.stringify({format: "gqc-webgpu-tensorir-v1"}));
+  const gpuWgslB = enc.encode("// ef wgsl\n");
+  const hvpTestManifest = {
+    ...validManifest,
+    webgpu: {
+      format: "gqc-webgpu-tensorir-v1",
+      plan_file: "webgpu_plan.json",
+      plan_bytes: gpuPlanB.byteLength,
+      plan_sha256: await sha256Hex(gpuPlanB),
+      wgsl_file: "kernels.wgsl",
+      wgsl_bytes: gpuWgslB.byteLength,
+      wgsl_sha256: await sha256Hex(gpuWgslB),
+    },
+    hvp: {
+      format: "gqc-mlip-hvp-v1",
+      wasm: {
+        file: "dpa4-nano-omol25_hvp.wasm",
+        bytes: hvpWasmB.byteLength,
+        sha256: await sha256Hex(hvpWasmB),
+        js_glue: "dpa4-nano-omol25_hvp.mjs",
+        js_bytes: hvpGlueB.byteLength,
+        js_sha256: await sha256Hex(hvpGlueB),
+      },
+      webgpu: {
+        plan_file: "hvp_webgpu_plan.json",
+        plan_bytes: hvpPlanB.byteLength,
+        plan_sha256: await sha256Hex(hvpPlanB),
+        wgsl_file: "hvp_kernels.wgsl",
+        wgsl_bytes: hvpWgslB.byteLength,
+        wgsl_sha256: await sha256Hex(hvpWgslB),
+      },
+    },
+  };
+  const hvpTestFiles = new Map([
+    ...mockFiles,
+    ["manifest.json", enc.encode(JSON.stringify(hvpTestManifest))],
+    ["webgpu_plan.json", gpuPlanB],
+    ["kernels.wgsl", gpuWgslB],
+    ["dpa4-nano-omol25_hvp.wasm", hvpWasmB],
+    ["dpa4-nano-omol25_hvp.mjs", hvpGlueB],
+    ["hvp_webgpu_plan.json", hvpPlanB],
+    ["hvp_kernels.wgsl", hvpWgslB],
+  ]);
+  const makeTrackedFetch = requested => async url => {
+    const name = url.split("/").pop();
+    requested.push(name);
+    const data = hvpTestFiles.get(name);
+    return data ? new Response(data, {status: 200}) : new Response("not found", {status: 404});
+  };
+
+  // Mobile with WebGPU: skips all HVP files to avoid ~42 MB download & 10k-shader compile stall.
+  const reqMobile = [];
+  const bMobile = await loadMlipBundleFromUrl("https://models.example/harp", {
+    fetch: makeTrackedFetch(reqMobile),
+    caches: null,
+    forceFetchWebGpu: true,
+    isMobile: true,
+  });
+  assert.equal(bMobile.hvpWebgpuPlan, undefined);
+  assert.equal(bMobile.hvpWasmBytes, undefined);
+  assert.ok(!reqMobile.some(f => f.includes("hvp")), `Mobile must skip HVP downloads, fetched: ${reqMobile}`);
+
+  // Desktop WebGPU: fetches hvp.webgpu only (skips 25 MB HVP WASM).
+  const reqDesktopGpu = [];
+  const bDesktopGpu = await loadMlipBundleFromUrl("https://models.example/harp", {
+    fetch: makeTrackedFetch(reqDesktopGpu),
+    caches: null,
+    forceFetchWebGpu: true,
+    isMobile: false,
+  });
+  assert.ok(bDesktopGpu.hvpWebgpuPlan, "Desktop WebGPU must fetch hvp.webgpu");
+  assert.equal(bDesktopGpu.hvpWasmBytes, undefined, "Desktop WebGPU auto mode should skip HVP WASM");
+
+  // Explicit includeHvp=true: fetches full HVP artifacts.
+  const reqExplicit = [];
+  const bExplicit = await loadMlipBundleFromUrl("https://models.example/harp", {
+    fetch: makeTrackedFetch(reqExplicit),
+    caches: null,
+    includeHvp: true,
+    forceFetchWebGpu: true,
+    isMobile: false,
+  });
+  assert.ok(bExplicit.hvpWasmBytes && bExplicit.hvpWebgpuPlan);
 }
 
 console.log("mlip-loader-unit-test passed");
