@@ -27,6 +27,7 @@ _EXPORTS = {
     "GCPSpec": ".gcp",
     "GeometricCounterpoisePrimitive": ".gcp",
     "RangeSeparatedExchangePrimitive": ".spec",
+    "gqc_rxn3c_ma_def2_svp_pol": ".basis_binding",
     "r2scan3c_def2_mtzvpp_h_ar": ".basis_binding",
     "r2scan3c_gcp": ".gcp",
     "validate_basis_snapshot": ".basis_binding",

@@ -87,6 +87,8 @@ export function validateBasisElementCoverage({
         ? `GQC-Rxn-3c covers H–La (Z=1–57) and Hf–Rn (Z=72–86), but this molecule contains ${sym} (Z=${overRn}).`
         : `GQC-Rxn-3c 仅覆盖 H–La (Z=1–57) 与 Hf–Rn (Z=72–86)，当前分子包含 ${sym} (Z=${overRn})。`;
     }
+    // Built-in ma-def2-SVP-pol (with Karlsruhe def2-ECP for Z>=37) covers all 72 elements above.
+    if (methodFixedBasis) return null;
   }
 
   // Bound-basis composite methods (e.g. r2SCAN-3c -> def2-mTZVPP) cannot accept external basisData.

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from generativeqc_compiler.method import (
     BackendCapability,
+    BasisBinding,
     D3Spec,
     D4Spec,
     MethodIR,
@@ -40,6 +41,7 @@ def compose(
     long_range_exchange: Coefficient | None = None,
     range_omega: Coefficient | None = None,
     dispersion: D3Spec | D4Spec | None = None,
+    basis: BasisBinding | None = None,
     spin: str | None = None,
 ) -> MethodIR:
     """Compose supported primitives directly into canonical scientific IR."""
@@ -114,6 +116,7 @@ def compose(
         long_range_exchange=lr_exchange,
         range_omega=omega,
         dispersion=dispersion,
+        basis=basis,
     )
     return _resolve_method(spec, spin="unpolarized" if spin is None else spin)
 

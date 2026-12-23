@@ -45,7 +45,7 @@ from .precision_policy import (
     PrecisionSolve,
     PrecisionValidation,
 )
-from .r2scan3c import load_r2scan3c_basis
+from .r2scan3c import load_gqc_rxn3c_basis, load_r2scan3c_basis
 from .vibrations import HarmonicAnalysis, analyze_harmonic_modes
 
 _install_native_loader()
@@ -92,6 +92,7 @@ __all__ = [
     "basis_capability",
     "import_bse",
     "load_basis",
+    "load_gqc_rxn3c_basis",
     "load_r2scan3c_basis",
     "method_capabilities",
 ]

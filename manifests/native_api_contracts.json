@@ -2008,6 +2008,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_bound_basis_record_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/method_catalog.h",
+      "signature_sha256": "b542cbde9d71a0ccef9aa1041ef167a220583df77753e2f1c26b51a8a39432f7",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_builtin_basis_count_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/c_api/system_hf.h",
