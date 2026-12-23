@@ -112,11 +112,16 @@ no backend server or Python runtime.
     energy (`ΔE`, kcal/mol) readout, one-click **Use Frame**, and multi-frame
     `.xyz` export.
   - Bilingual Chinese (`zh-CN`) and English (`en`) interface.
-- **Lazy-loaded external-weight MLIPs (DPA4-OMol / OMol25)**:
+- **Lazy-loaded external-weight MLIPs (DPA4-OMol / OMol25 & HARP DPA3-EFH)**:
   - The workbench lists OMol25-trained DPA4 large atomistic models
-    (`DPA4-Nano`, `DPA4-Mini`, `DPA4-Neo`; H–Og, charge/spin conditioned) compiled
-    through GenerativeQC's Array API → TensorIR + reverse-mode AD → dynamic-extent
-    WASM32 SIMD pipeline (`generativeqc.mlip`).
+    (`DPA4-Nano`, `DPA4-Mini`, `DPA4-Neo`; H–Og, charge/spin conditioned) and the
+    GenerativeQC **Original Method** Hessian-aware reactive potential **HARP**
+    (`harp`; DPA3-EFH, 18.3M parameters, displayed under **Original Methods**
+    alongside `GQC-Rxn-3c`, fine-tuned on neutral singlet H/C/N/O transition-state
+    and reaction geometries at $\omega\text{B97X/6-31G(d)}$ from HORM Transition1x,
+    desktop WebGPU recommended),
+    compiled through GenerativeQC's Array API → TensorIR + reverse-mode AD →
+    dynamic-extent WASM32 SIMD / WASM-MT / WebGPU WGSL pipeline (`generativeqc.mlip`).
   - Zero external network requests occur on page load: selecting an MLIP model
     reveals mirror controls (**Auto (Fastest Mirror)** by default — racing tiny
     `manifest.json` probes across **Hugging Face (`huggingface.co`)**,
@@ -129,8 +134,19 @@ no backend server or Python runtime.
     every file with SHA-256, and persists verified artifacts in the browser
     Cache API (`generativeqc-mlip-v1`, content-addressed across mirrors).
   - Supports single-point energy, compiler-derived conservative analytic forces
-    ($F = -\partial E/\partial R$), L-BFGS geometry optimization, and central-difference
-    harmonic vibrational frequencies & thermochemistry directly in the Web Worker.
+    ($F = -\partial E/\partial R$), IC-RFO / L-BFGS geometry optimization,
+    P-RFO transition-state optimization (with Bofill quasi-Newton Hessian updates
+    and exact final analytic Hessian verification), CI-NEB / IRC reaction-path
+    workflows (including the built-in `HCN ↔ HNC`, `CH₃NC ↔ CH₃CN`, and
+    `H₂CO ↔ H₂ + CO` neutral singlet H/C/N/O presets), AI Copilot tool-driven TS
+    search (`run_reaction_path` with `method: "harp"` and `refine_ts: true`), and
+    harmonic vibrational frequencies & thermochemistry directly in the Web Worker. Bundles exported with
+    `--hessian` additionally ship a compiler-derived forward-over-reverse
+    analytic Hessian-vector product (HVP) module (`H·v = -∂F/∂R · v`) that
+    reuses the exact same `weights.bin` shards with zero weight duplication,
+    assembling exact $3N \times 3N$ Hessians in $3(N-1)$ HVP evaluations via
+    translational invariance and failing closed to symmetry-reduced central
+    finite differences on very large molecules.
   - Export any compatible DPA4 checkpoint to a self-contained web bundle ready for
     Hugging Face Hub, ModelScope, or offline local import with:
 
@@ -144,6 +160,20 @@ no backend server or Python runtime.
     ```
 
     Pass `--weight-dtype float16` to halve the downloaded `weights.bin` payload
+    (and add `--threads --webgpu --hessian` to emit WASM-MT, WebGPU WGSL, and
+    shared-weight analytic HVP backends).
+    For DPA3 / HARP checkpoints (`.dp` or `.jax`), pass `--architecture dpa3`:
+
+    ```bash
+    python tools/export_mlip_wasm.py \
+      --checkpoint /path/to/harp.jax \
+      --architecture dpa3 \
+      --out-dir ./harp \
+      --model-id harp \
+      --display-name "HARP (DPA3-EFH)" \
+      --weight-dtype float16 \
+      --compile-wasm --threads --webgpu --hessian
+    ```
     (dequantized to FP32 at load time inside WASM linear memory). Checkpoints are
     loaded with PyTorch restricted deserialization (`weights_only=True`) by
     default; legacy pickle checkpoints from a trusted source require passing

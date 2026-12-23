@@ -877,7 +877,7 @@ self.onmessage = async event => {
           cacheHit: runtime.cacheHit,
         });
       }
-      const result = await runMlipJob(runtime, data.job, (phase, count) => publish(phase, count));
+      const result = await runMlipJob(runtime, data.job, (phase, count, detail) => publish(phase, count, detail));
       self.postMessage({type: "result", id: data.id, result});
     } catch (error) {
       self.postMessage({type: "error", id: data.id, message: error?.message || String(error)});

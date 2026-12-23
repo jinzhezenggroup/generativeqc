@@ -1095,6 +1095,62 @@ assert.deepEqual(zhAgentKeys, enAgentKeys, "ZH and EN i18n agent* keys must matc
     assert.ok(!/[\u3400-\u9fff]/.test(en), `CJK leaked into en.${key}: ${en}`);
     assert.deepEqual(extractPlaceholders(zh), extractPlaceholders(en), `placeholder mismatch on ${key}`);
   }
+
+  // 12. HARP TS search integration in AI Copilot prompt, skills, tools, cost guard, and Markdown report.
+  const harpPromptZh = buildAgentSystemPrompt({molecule: {formula: "HCN"}}, "zh");
+  const harpPromptEn = buildAgentSystemPrompt({molecule: {formula: "HCN"}}, "en");
+  assert.match(harpPromptZh, /HARP.*refine_ts/s);
+  assert.match(harpPromptEn, /HARP.*refine_ts/s);
+  const tsSkillEn = loadQcSkillContent("ts-neb-irc-workflow", {lang: "en"});
+  assert.match(tsSkillEn.instructions, /harp/i);
+  assert.match(tsSkillEn.instructions, /analytic HVP/i);
+
+  // HARP cost gate: <= 12 atoms TS runs smoothly in smart mode; > 12 atoms asks confirmation mentioning HVP.
+  assert.equal(
+    estimateCalculationCost({mode: "ts", method: "harp"}, {molecule: {atomCount: 6}}).confirm,
+    false,
+  );
+  const bigHarpTs = estimateCalculationCost({mode: "ts", method: "harp"}, {molecule: {atomCount: 15}});
+  assert.equal(bigHarpTs.confirm, true);
+  assert.match(bigHarpTs.reason, /HVP/);
+
+  // run_reaction_path forwards method='harp', preset='h2co-h2-co', and refine_ts=true.
+  let seenRxnArgs = null;
+  const harpTools = createWorkbenchTools({
+    async runReactionPath(args) {
+      seenRxnArgs = args;
+      return {
+        ok: true,
+        kind: args.kind,
+        method: args.method,
+        peakIndex: 3,
+        forwardBarrierKcalMol: 82.5,
+        refinedTs: {ok: true, ts: {verified: true, imaginaryFreqCm1: -1920.4, hessianMethod: "analytic-hvp"}},
+      };
+    },
+  });
+  const rxnTool = harpTools.find(t => t.name === "run_reaction_path");
+  assert.ok(rxnTool.parameters.properties.method);
+  assert.ok(rxnTool.parameters.properties.refine_ts);
+  assert.ok(rxnTool.parameters.properties.preset.enum.includes("h2co-h2-co"));
+  const rxnOut = await rxnTool.execute({kind: "neb", method: "harp", preset: "h2co-h2-co", refine_ts: true});
+  assert.equal(seenRxnArgs.method, "harp");
+  assert.equal(seenRxnArgs.refine_ts, true);
+  assert.equal(rxnOut.refinedTs.ts.verified, true);
+
+  // formatMarkdownReport prints TS verification and analytic HVP Hessian badge.
+  const tsReport = formatMarkdownReport({
+    molecule: {formula: "HCN", atomCount: 3, charge: 0, multiplicity: 1},
+    lastResult: {
+      method: "harp",
+      energyEh: -93.12345678,
+      ts: {verified: true, status: "first_order_saddle", imaginaryFreqCm1: -1150.2, hessianMethod: "analytic-hvp"},
+      vibrations: {modeCount: 3, imaginaryCount: 1},
+    },
+  }, "", "en");
+  assert.match(tsReport, /Verified 1st-order saddle/);
+  assert.match(tsReport, /1150\.2i cm⁻¹/);
+  assert.match(tsReport, /analytic HVP Hessian/);
 }
 
 console.log("agent-unit-test passed");

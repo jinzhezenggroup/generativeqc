@@ -41,6 +41,7 @@ const grouped = groupMethods([
   {name: "r2scan-rks", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
   {name: "gqc-rxn-3c-rks", cpu: true, cuda: true, dft: true, forces: true, basis: "ma-def2-SVP-pol", reason: ""},
   {name: "gqc-rxn-3c-uks", cpu: true, cuda: true, dft: true, forces: true, basis: "ma-def2-SVP-pol", reason: ""},
+  {name: "harp", cpu: true, cuda: false, dft: false, forces: true, basis: "", reason: "", mlip: true},
   {name: "wb97x-v-rks", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
   {name: "libxc:gga_x_pbe", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
   {name: "libxc:hyb_gga_xc_b3lyp", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
@@ -61,6 +62,7 @@ assert.equal(chooseMethod(grouped.get("custom_fn"), 1).cpu, true);
 assert.equal(formatMethodLabel("r2scan"), "r²SCAN");
 assert.equal(formatMethodLabel("r2scan-3c"), "r²SCAN-3c");
 assert.equal(formatMethodLabel("gqc-rxn-3c"), "GQC-Rxn-3c");
+assert.equal(formatMethodLabel("harp"), "HARP (DPA3-EFH)");
 assert.equal(formatMethodLabel("wb97x-v"), "ωB97X-V");
 assert.equal(formatMethodLabel("gfn1-xtb"), "GFN1-xTB");
 assert.equal(formatMethodLabel("gfn2-xtb"), "GFN2-xTB");
@@ -81,9 +83,11 @@ assert.equal(supportsScfDf(grouped.get("pbe"), chooseMethod(grouped.get("pbe"), 
 const organized = organizeMethods(grouped, 1, "", "zh");
 assert.deepEqual(
   organized.buckets.original.map(item => item.group.id),
-  ["gqc-rxn-3c"],
+  ["gqc-rxn-3c", "harp"],
 );
 assert.equal(methodCategory(grouped.get("gqc-rxn-3c"), chooseMethod(grouped.get("gqc-rxn-3c"), 1)), "original");
+assert.equal(methodCategory(grouped.get("harp"), chooseMethod(grouped.get("harp"), 1)), "original");
+assert.equal(isBuiltinBasisMethod("harp"), true);
 assert.equal(chooseMethod(grouped.get("gqc-rxn-3c"), 1).name, "gqc-rxn-3c-rks");
 assert.equal(chooseMethod(grouped.get("gqc-rxn-3c"), 1).basis, "ma-def2-SVP-pol");
 assert.equal(chooseMethod(grouped.get("gqc-rxn-3c"), 2).name, "gqc-rxn-3c-uks");

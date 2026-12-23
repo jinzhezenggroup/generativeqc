@@ -57,7 +57,8 @@ import {
 }
 
 // 2. Built-in reaction presets + IDPP clash-free path generation + SVG & XYZ helpers.
-assert.equal(REACTION_PRESETS.length, 3);
+assert.equal(REACTION_PRESETS.length, 4);
+assert.ok(REACTION_PRESETS.some(p => p.id === "h2co-h2-co"));
 for (const preset of REACTION_PRESETS) {
   const loaded = loadReactionPreset(preset.id);
   validateReactionEndpoints(loaded.reactant, loaded.product);

@@ -86,9 +86,15 @@ export function makeJobLog(job, {result, duration, state, error}) {
   }
   const {ks, correlation, geometryEvaluations, warmStartSteps, scfPhysicalRms, electronicIterations, integralScratch, xtbPreOpt, mlip} = result.diagnostics;
   if (mlip) {
+    const backendTag = mlip.backend
+      ? `, backend: ${mlip.backend}${mlip.hvpBackend ? ` (HVP: ${mlip.hvpBackend})` : ""}`
+      : "";
     lines.push(
-      `MLIP WASM bundle: ${mlip.displayName || mlip.modelId} (${mlip.architecture || "mlip"}, weights: ${mlip.weightDtype || "float32"}, source: ${mlip.source || "local"}, cache hit: ${mlip.cacheHit ? "yes" : "no"})`,
+      `MLIP bundle: ${mlip.displayName || mlip.modelId} (${mlip.architecture || "mlip"}, weights: ${mlip.weightDtype || "float32"}${backendTag}, source: ${mlip.source || "local"}, cache hit: ${mlip.cacheHit ? "yes" : "no"})`,
     );
+    if (mlip.fallbackReason) {
+      lines.push(`  (automatic runtime fallback: ${mlip.fallbackReason})`);
+    }
   }
   if (xtbPreOpt) {
     const preOptLabel = xtbPreOpt.label || "GFN2-xTB";

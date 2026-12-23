@@ -27,19 +27,44 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "python") not in sys.path:
     sys.path.insert(0, str(ROOT / "python"))
 
-from generativeqc.mlip.dpa4_wasm import export_dpa4_checkpoint
+from generativeqc.mlip.dpa4_wasm import export_dpa3_checkpoint, export_dpa4_checkpoint
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Compile a DeePMD DPA4 OMol25 checkpoint to dynamic WASM32 SIMD + external weights."
+        description="Compile a DeePMD DPA4 or DPA3 (e.g. HARP) checkpoint to dynamic WASM32 SIMD + WebGPU + external weights."
     )
-    parser.add_argument("--checkpoint", required=True, help="Path to .pt checkpoint")
     parser.add_argument(
-        "--model-id", required=True, help="Artifact slug, e.g. dpa4-nano-omol25"
+        "--checkpoint",
+        required=True,
+        help="Path to .pt checkpoint (DPA4) or .dp / .json / .jax checkpoint (DPA3/HARP)",
+    )
+    parser.add_argument(
+        "--architecture",
+        choices=("auto", "dpa4", "dpa3"),
+        default="auto",
+        help="Model architecture (default: auto-detect from checkpoint path)",
+    )
+    parser.add_argument(
+        "--model-id", required=True, help="Artifact slug, e.g. dpa4-nano-omol25 or harp"
     )
     parser.add_argument(
         "--display-name", default=None, help="Human-readable display name"
+    )
+    parser.add_argument(
+        "--training-level",
+        default=None,
+        help="Optional training reference level string for manifest.training_level",
+    )
+    parser.add_argument(
+        "--source-repo",
+        default=None,
+        help="Optional source repository slug for manifest.source_repo",
+    )
+    parser.add_argument(
+        "--license",
+        default=None,
+        help="Optional SPDX license identifier for manifest.license",
     )
     parser.add_argument("--out-dir", required=True, help="Output bundle directory")
     parser.add_argument(
@@ -76,6 +101,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Also emit WebGPU 1.0 WGSL compute kernels (kernels.wgsl + webgpu_plan.json)",
     )
     parser.add_argument(
+        "--hessian",
+        action="store_true",
+        help="Also export analytic HVP (forward-over-reverse Hessian-vector product) sharing weights.bin",
+    )
+    parser.add_argument(
         "--eigen-include",
         default=None,
         help="Path to Eigen headers (enables SIMD128 Eigen GEMM in WASM)",
@@ -102,23 +132,57 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    artifact = export_dpa4_checkpoint(
-        args.checkpoint,
-        args.out_dir,
-        model_id=args.model_id,
-        display_name=args.display_name,
-        weight_storage_dtype=args.weight_dtype,
-        shard_mb=args.shard_mb,
-        compile_wasm=args.compile_wasm,
-        compile_wasm_mt=args.threads,
-        pthread_pool_size=args.pthread_pool_size,
-        export_webgpu=args.webgpu,
-        eigen_include_dir=Path(args.eigen_include) if args.eigen_include else None,
-        emxx=args.emxx,
-        huggingface_base_url=args.hf_url,
-        modelscope_base_url=args.modelscope_url,
-        trust_checkpoint=args.trust_checkpoint,
-    )
+    ckpt_path = Path(args.checkpoint)
+    arch = args.architecture
+    if arch == "auto":
+        arch = (
+            "dpa3"
+            if (ckpt_path.is_dir() or ckpt_path.suffix in (".dp", ".json", ".jax"))
+            else "dpa4"
+        )
+
+    if arch == "dpa3":
+        artifact = export_dpa3_checkpoint(
+            args.checkpoint,
+            args.out_dir,
+            model_id=args.model_id,
+            display_name=args.display_name,
+            training_level=args.training_level or "wB97X/6-31G(d) (HORM Transition1x)",
+            weight_storage_dtype=args.weight_dtype,
+            shard_mb=args.shard_mb,
+            compile_wasm=args.compile_wasm,
+            compile_wasm_mt=args.threads,
+            pthread_pool_size=args.pthread_pool_size,
+            export_webgpu=args.webgpu,
+            export_hvp=args.hessian,
+            eigen_include_dir=Path(args.eigen_include) if args.eigen_include else None,
+            emxx=args.emxx,
+            huggingface_base_url=args.hf_url,
+            modelscope_base_url=args.modelscope_url,
+            source_repo=args.source_repo or "jinzhezenggroup/HARP",
+            license_id=args.license or "LGPL-3.0-or-later",
+        )
+    else:
+        artifact = export_dpa4_checkpoint(
+            args.checkpoint,
+            args.out_dir,
+            model_id=args.model_id,
+            display_name=args.display_name,
+            weight_storage_dtype=args.weight_dtype,
+            shard_mb=args.shard_mb,
+            compile_wasm=args.compile_wasm,
+            compile_wasm_mt=args.threads,
+            pthread_pool_size=args.pthread_pool_size,
+            export_webgpu=args.webgpu,
+            export_hvp=args.hessian,
+            eigen_include_dir=Path(args.eigen_include) if args.eigen_include else None,
+            emxx=args.emxx,
+            huggingface_base_url=args.hf_url,
+            modelscope_base_url=args.modelscope_url,
+            source_repo=args.source_repo or "deepmodelingcommunity/DPA4-OMol",
+            license_id=args.license or "CC-BY-NC-4.0",
+            trust_checkpoint=args.trust_checkpoint,
+        )
     print(json.dumps(artifact.manifest, indent=2))
     return 0
 

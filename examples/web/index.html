@@ -273,7 +273,7 @@
             <input id="mlip-custom-url" class="mlip-custom-url" type="url" spellcheck="false" placeholder="https://.../dpa4-nano-omol25（含 manifest.json）" data-i18n-placeholder="mlipCustomUrlPlaceholder" hidden>
             <div class="mlip-actions">
               <label for="mlip-files" class="file-link" data-i18n="mlipImportLocal">导入本地模型包 ↗</label>
-              <input id="mlip-files" type="file" multiple accept=".json,.wasm,.mjs,.bin" hidden>
+              <input id="mlip-files" type="file" multiple accept=".json,.wasm,.mjs,.bin,.wgsl" hidden>
               <button type="button" id="mlip-clear-cache" class="quiet" data-i18n="mlipClearCache">清除缓存</button>
             </div>
             <progress id="mlip-progress" max="100" aria-label="MLIP 模型下载进度" data-i18n-aria="mlipProgressAria" hidden></progress>
@@ -1153,6 +1153,7 @@
         <span class="palette-label" data-i18n="rxnPresetsLabel">内置反应示例：</span>
         <button type="button" class="chip-btn" data-rxn-preset="hcn-hnc" data-i18n="rxnPresetHcn">HCN ↔ HNC</button>
         <button type="button" class="chip-btn" data-rxn-preset="ch3nc-ch3cn" data-i18n="rxnPresetCh3nc">CH₃NC ↔ CH₃CN</button>
+        <button type="button" class="chip-btn" data-rxn-preset="h2co-h2-co" data-i18n="rxnPresetH2co">H₂CO ↔ H₂ + CO</button>
         <button type="button" class="chip-btn" data-rxn-preset="sn2-f-ch3f" data-i18n="rxnPresetSn2">F⁻ + CH₃F (SN2)</button>
       </div>
       <div class="rxn-endpoints">

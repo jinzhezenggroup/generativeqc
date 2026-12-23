@@ -6,21 +6,30 @@ import {pathToFileURL} from "node:url";
 import {
   ANGSTROM_PER_BOHR,
   MLIP_REGISTRY,
+  applyBofillHessianUpdate,
+  assessMlipDomain,
   buildMlipCatalogEntries,
   canUseMlipWasmMt,
   clearMlipCache,
+  computeAnalyticHvpHessian,
+  computeAnalyticHvpHessianAsync,
   createMlipRuntimeRegistry,
+  createWasmMlipHvpRuntimeFromModule,
   createWasmMlipRuntimeFromModule,
+  estimateMlipMemoryProfile,
   findCachedMlipModelId,
   formatMlipRuntimeError,
   getMlipPreset,
   instantiateMlipRuntime,
+  isMlipMemoryOrDeviceError,
   isMlipMethod,
   loadCachedMlipBundle,
   loadMlipBundleFromFiles,
   loadMlipBundleFromMirrors,
   loadMlipBundleFromUrl,
   resolveMlipMirrorUrl,
+  runAnalyticVibrations,
+  runAnalyticVibrationsAsync,
   runInternalCoordRfoOptimization,
   runInternalCoordRfoOptimizationAsync,
   runLbfgsOptimization,
@@ -28,12 +37,15 @@ import {
   runMlipJob,
   runNumericalVibrations,
   runNumericalVibrationsAsync,
+  runSaddleOptimizationAsync,
   selectFastestMlipMirror,
   sha256Hex,
   validateMlipManifest,
 } from "./mlip-loader.mjs";
 import {
+  buildDpa3SparseNeaInputs,
   createWebGpuMlipRuntime,
+  estimateWebGpuWorkArenaBytes,
   fp16BitsToF32,
   packWorkArenaSlots,
   partitionWgslModuleForEntryPoints,
@@ -54,13 +66,25 @@ import {makeJobLog} from "./job-log.mjs";
 const enc = new TextEncoder();
 
 // 1. Registry, method categorization, and citation integration.
-assert.ok(MLIP_REGISTRY.length >= 3);
+assert.ok(MLIP_REGISTRY.length >= 4);
 assert.equal(isMlipMethod("dpa4-nano-omol25"), true);
+assert.equal(isMlipMethod("harp"), true);
 assert.equal(isMlipMethod("pbe"), false);
 assert.equal(isBuiltinBasisMethod("dpa4-nano-omol25"), true);
+assert.equal(isBuiltinBasisMethod("harp"), true);
 assert.equal(formatMethodLabel("dpa4-nano-omol25"), "DPA4-Nano (OMol25)");
+assert.equal(formatMethodLabel("harp"), "HARP (DPA3-EFH)");
 assert.equal(usesMlipMethod("dpa4-nano-omol25"), true);
+assert.equal(usesMlipMethod("harp"), true);
 assert.equal(usesMlipMethod("pbe"), false);
+
+// HARP domain advisory: validated on neutral singlet H/C/N/O reactive structures.
+assert.equal(assessMlipDomain("harp", {numbers: [6, 8, 7, 1], charge: 0, multiplicity: 1}).inDomain, true);
+assert.equal(assessMlipDomain("harp", {numbers: [6, 1, 1, 1, 17], charge: 0, multiplicity: 1}).inDomain, false);
+assert.deepEqual(assessMlipDomain("harp", {numbers: [6, 17, 16], charge: 0, multiplicity: 1}).outOfDomainElements, [16, 17]);
+assert.equal(assessMlipDomain("harp", {numbers: [8, 1, 1], charge: 1, multiplicity: 1}).chargeMismatch, true);
+assert.equal(assessMlipDomain("harp", {numbers: [8, 1, 1], charge: 0, multiplicity: 2}).multiplicityMismatch, true);
+assert.equal(assessMlipDomain("dpa4-neo-omol25", {numbers: [26, 17], charge: -1, multiplicity: 3}).inDomain, true);
 
 const grouped = groupMethods([
   {name: "pbe-rks", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
@@ -70,7 +94,14 @@ const nanoGroup = grouped.get("dpa4-nano-omol25");
 assert.ok(nanoGroup);
 assert.equal(methodCategory(nanoGroup, chooseMethod(nanoGroup, 1)), "mlip");
 assert.equal(chooseMethod(nanoGroup, 2)?.cpu, true, "MLIP models must support arbitrary spin multiplicities");
+const harpGroup = grouped.get("harp");
+assert.ok(harpGroup);
+assert.equal(methodCategory(harpGroup, chooseMethod(harpGroup, 1)), "original");
 const organized = organizeMethods(grouped, 1, "", "en");
+assert.deepEqual(
+  organized.buckets.original.map(item => item.group.id),
+  ["harp"],
+);
 assert.deepEqual(
   organized.buckets.mlip.map(item => item.group.id),
   ["dpa4-nano-omol25", "dpa4-mini-omol25", "dpa4-neo-omol25"],
@@ -79,12 +110,20 @@ assert.deepEqual(
 const mlipMeta = buildCitationMetadata({method: "dpa4-nano-omol25"});
 assert.ok(mlipMeta.related?.some(entry => entry.component.includes("DPA4-OMol")));
 assert.ok(buildCitationLogLines({method: "dpa4-nano-omol25"}).some(line => line.includes("OMol25")));
+const harpMeta = buildCitationMetadata({method: "harp"});
+assert.ok(harpMeta.related?.some(entry => entry.component.includes("HARP")));
+assert.ok(buildCitationLogLines({method: "harp"}).some(line => line.includes("jinzhezenggroup/HARP")));
 
 // 2. Mirror URL validation (HTTPS anywhere, HTTP only on loopback).
 const nanoPreset = getMlipPreset("dpa4-nano-omol25");
 assert.ok(resolveMlipMirrorUrl(nanoPreset, "huggingface").startsWith("https://huggingface.co/jinzhezenggroup/DPA4-OMol-WASM/"));
 assert.ok(resolveMlipMirrorUrl(nanoPreset, "modelscope").startsWith("https://modelscope.cn/models/jzzeng/DPA4-OMol-WASM/"));
 assert.ok(resolveMlipMirrorUrl(nanoPreset, "hf-mirror").startsWith("https://hf-mirror.com/jinzhezenggroup/DPA4-OMol-WASM/"));
+const harpPreset = getMlipPreset("harp");
+assert.equal(harpPreset.architecture, "dpa3");
+assert.ok(resolveMlipMirrorUrl(harpPreset, "huggingface").startsWith("https://huggingface.co/jinzhezenggroup/HARP-WASM/"));
+assert.ok(resolveMlipMirrorUrl(harpPreset, "modelscope").startsWith("https://modelscope.cn/models/jzzeng/HARP-WASM/"));
+assert.ok(resolveMlipMirrorUrl(harpPreset, "hf-mirror").startsWith("https://hf-mirror.com/jinzhezenggroup/HARP-WASM/"));
 assert.equal(resolveMlipMirrorUrl(nanoPreset, "custom", "http://127.0.0.1:8080/bundle/"), "http://127.0.0.1:8080/bundle");
 assert.throws(() => resolveMlipMirrorUrl(nanoPreset, "custom", "http://evil.example/bundle"), /HTTPS/);
 assert.throws(() => resolveMlipMirrorUrl(nanoPreset, "custom", ""), /empty/);
@@ -1245,6 +1284,466 @@ if (wasmSiteDir && existsSync(path.join(wasmSiteDir, "generativeqc_web_mt.mjs"))
   assert.equal(rt2Destroyed, 1);
   assert.equal(registry.getForSource("dpa4-nano-omol25", {mirror: "custom", customUrl: "https://b.example/bundle"}), rt3);
   registry.clear();
+
+  // (e) Analytic HVP manifest validation, translational-invariance Hessian assembly,
+  // analytic vibrations, and async P-RFO saddle search with analytic Hessian.
+  const hvpWasm = enc.encode("fake-hvp-wasm-v1");
+  const hvpGlue = enc.encode("export default async function () { return {}; }\n");
+  const hvpPlanBytes = enc.encode(JSON.stringify({format: "gqc-webgpu-tensorir-v1"}));
+  const hvpWgslBytes = enc.encode("// hvp wgsl\n");
+  const hvpManifest = {
+    ...validManifest,
+    hvp: {
+      format: "gqc-mlip-hvp-v1",
+      emitted_steps: 10,
+      gemm_steps: 2,
+      static_arena_bytes: 64,
+      wasm: {
+        file: "dpa4-nano-omol25_hvp.wasm",
+        bytes: hvpWasm.byteLength,
+        sha256: await sha256Hex(hvpWasm),
+        js_glue: "dpa4-nano-omol25_hvp.mjs",
+        js_bytes: hvpGlue.byteLength,
+        js_sha256: await sha256Hex(hvpGlue),
+      },
+      webgpu: {
+        plan_file: "hvp_webgpu_plan.json",
+        plan_bytes: hvpPlanBytes.byteLength,
+        plan_sha256: await sha256Hex(hvpPlanBytes),
+        wgsl_file: "hvp_kernels.wgsl",
+        wgsl_bytes: hvpWgslBytes.byteLength,
+        wgsl_sha256: await sha256Hex(hvpWgslBytes),
+      },
+    },
+  };
+  assert.equal(validateMlipManifest(hvpManifest).hvp.format, "gqc-mlip-hvp-v1");
+  assert.throws(
+    () => validateMlipManifest({...validManifest, hvp: {format: "bad-format"}}),
+    /Invalid MLIP manifest hvp/,
+  );
+  assert.throws(
+    () => validateMlipManifest({
+      ...hvpManifest,
+      hvp: {...hvpManifest.hvp, wasm: {...hvpManifest.hvp.wasm, file: "../bad.wasm"}},
+    }),
+    /Invalid MLIP manifest hvp\.wasm/,
+  );
+
+  // Verify translational-invariance HVP Hessian assembly on exact harmonic H-Cl stretch (3*(2-1)=3 calls).
+  let hvpCallCount = 0;
+  const hclHvp = v => {
+    hvpCallCount += 1;
+    // Spring along z between atom 0 (0,0,0) and atom 1 (0,0,r0): H_{z0,z0}=k, H_{z0,z1}=-k, H_{z1,z1}=k.
+    const dz = v[2] - v[5];
+    return new Float64Array([0, 0, kHCl * dz, 0, 0, -kHCl * dz]);
+  };
+  const hvpRes = computeAnalyticHvpHessian(2, hclHvp);
+  assert.equal(hvpCallCount, 3, "Translational invariance must use 3*(N-1) HVP calls");
+  assert.equal(hvpRes.hessianMethod, "analytic-hvp");
+  assert.ok(hvpRes.asymmetry < 1e-12);
+  assert.ok(Math.abs(hvpRes.hessian[2 * 6 + 2] - kHCl) < 1e-12);
+  assert.ok(Math.abs(hvpRes.hessian[2 * 6 + 5] + kHCl) < 1e-12);
+  assert.ok(Math.abs(hvpRes.hessian[5 * 6 + 5] - kHCl) < 1e-12);
+
+  const vibHClAnalytic = runAnalyticVibrations(
+    [1, 17],
+    [0, 0, 0, 0, 0, r0HCl],
+    () => ({energy: 0, forces: [0, 0, 0, 0, 0, 0]}),
+    hclHvp,
+  );
+  assert.equal(vibHClAnalytic.hessianMethod, "analytic-hvp");
+  assert.equal(vibHClAnalytic.modeCount, 1);
+  assert.ok(Math.abs(vibHClAnalytic.modes[0].frequencyCm1 - expectedHClCm1) < 1e-6);
+
+  const vibHClAsync = await runAnalyticVibrationsAsync(
+    [1, 17],
+    [0, 0, 0, 0, 0, r0HCl],
+    async () => ({energy: 0, forces: [0, 0, 0, 0, 0, 0]}),
+    async v => hclHvp(v),
+  );
+  assert.equal(vibHClAsync.hessianMethod, "analytic-hvp");
+  assert.ok(Math.abs(vibHClAsync.modes[0].frequencyCm1 - expectedHClCm1) < 1e-6);
+
+  // Verify async P-RFO saddle search converges on a 2D analytic saddle E = -0.5*x^2 + 0.5*y^2.
+  const saddleAsync = await runSaddleOptimizationAsync(
+    [0.12, -0.15],
+    async pos => ({
+      energy: -0.5 * pos[0] * pos[0] + 0.5 * pos[1] * pos[1],
+      forces: [pos[0], -pos[1]],
+    }),
+    {
+      projectRigidMotions: false,
+      hessianMethod: "analytic-hvp",
+      hessianFn: async () => new Float64Array([-1, 0, 0, 1]),
+    },
+  );
+  assert.equal(saddleAsync.ts.status, "first_order_saddle");
+  assert.equal(saddleAsync.ts.stationaryVerified, true);
+  assert.equal(saddleAsync.ts.hessianMethod, "analytic-hvp");
+  assert.ok(Math.hypot(saddleAsync.coordinates[0], saddleAsync.coordinates[1]) < 1e-6);
+
+  // Verify Bofill (1994) Hessian update satisfies symmetry and exact secant equation H_new * s = y,
+  // and accelerates anharmonic Müller-Brown P-RFO saddle convergence with fewer exact Hessians.
+  {
+    const H0 = new Float64Array([-1.2, 0.3, 0.3, 2.5]);
+    const s = new Float64Array([0.1, -0.05]);
+    const y = new Float64Array([-0.15, -0.09]);
+    const H1 = applyBofillHessianUpdate(H0, s, y, 2);
+    assert.ok(Math.abs(H1[1] - H1[2]) < 1e-14, "Bofill update must remain symmetric");
+    assert.ok(Math.abs((H1[0] * s[0] + H1[1] * s[1]) - y[0]) < 1e-12, "Bofill secant row 0");
+    assert.ok(Math.abs((H1[2] * s[0] + H1[3] * s[1]) - y[1]) < 1e-12, "Bofill secant row 1");
+
+    const A = [-200, -100, -170, 15];
+    const a = [-1, -1, -6.5, 0.7];
+    const b = [0, 0, 11, 0.6];
+    const c = [-10, -10, -6.5, 0.7];
+    const x0 = [1, 0, -0.5, -1];
+    const y0 = [0, 0.5, 1.5, 1];
+    const evalMb = async ([mx, my]) => {
+      let e = 0, gx = 0, gy = 0;
+      for (let k = 0; k < 4; ++k) {
+        const dx = mx - x0[k], dy = my - y0[k];
+        const term = A[k] * Math.exp(a[k] * dx * dx + b[k] * dx * dy + c[k] * dy * dy);
+        e += term;
+        gx += term * (2 * a[k] * dx + b[k] * dy);
+        gy += term * (b[k] * dx + 2 * c[k] * dy);
+      }
+      return {energy: e * 1e-3, forces: [-gx * 1e-3, -gy * 1e-3]};
+    };
+    const hessMb = async ([mx, my]) => {
+      let hxx = 0, hxy = 0, hyy = 0;
+      for (let k = 0; k < 4; ++k) {
+        const dx = mx - x0[k], dy = my - y0[k];
+        const term = A[k] * Math.exp(a[k] * dx * dx + b[k] * dx * dy + c[k] * dy * dy);
+        const px = 2 * a[k] * dx + b[k] * dy;
+        const py = b[k] * dx + 2 * c[k] * dy;
+        hxx += term * (px * px + 2 * a[k]);
+        hxy += term * (px * py + b[k]);
+        hyy += term * (py * py + 2 * c[k]);
+      }
+      return new Float64Array([hxx * 1e-3, hxy * 1e-3, hxy * 1e-3, hyy * 1e-3]);
+    };
+    const mbRes = await runSaddleOptimizationAsync([-0.75, 0.68], evalMb, {
+      projectRigidMotions: false,
+      hessianMethod: "analytic-hvp",
+      hessianFn: hessMb,
+      hessianRecalc: 5,
+      gradientRms: 1e-9,
+      gradientMax: 1e-9,
+      energyChange: 1e-12,
+      displacementRmsAngstrom: 1e-8,
+      displacementMaxAngstrom: 1e-8,
+      maxAttempts: 40,
+    });
+    assert.equal(mbRes.ts.status, "first_order_saddle");
+    assert.equal(mbRes.ts.stationaryVerified, true);
+    assert.ok(mbRes.ts.hessianCalls <= 4, `Expected Bofill to cut exact Hessians, got ${mbRes.ts.hessianCalls}`);
+    assert.ok(Math.abs(mbRes.coordinates[0] - (-0.822001558732732)) < 1e-8);
+    assert.ok(Math.abs(mbRes.coordinates[1] - 0.624312802814871) < 1e-8);
+
+    // Baker P-RFO + energy-model trust region must escape a 2nd-order ridge (two negative
+    // eigenvalues at the start) and converge to the true 1st-order saddle at (0, +1):
+    //   E(x, y) = -0.5 * x^2 - 0.5 * y^2 + 0.25 * y^4
+    // At (0.08, 0.05), H = diag(-1, -0.9925) has TWO negative eigenvalues; gradient-norm-only
+    // trust regions reject every downhill step off the ridge, whereas Baker P-RFO escapes cleanly.
+    const evalRidge = async pos => {
+      const [rx, ry] = pos;
+      return {
+        energy: -0.5 * rx * rx - 0.5 * ry * ry + 0.25 * ry * ry * ry * ry,
+        forces: [rx, ry - ry * ry * ry],
+      };
+    };
+    const hessRidge = async pos => {
+      const [, ry] = pos;
+      return new Float64Array([-1, 0, 0, -1 + 3 * ry * ry]);
+    };
+    const ridgeRes = await runSaddleOptimizationAsync([0.08, 0.05], evalRidge, {
+      projectRigidMotions: false,
+      hessianMethod: "analytic-hvp",
+      hessianFn: hessRidge,
+      hessianRecalc: 5,
+      initialMode: [1, 0],
+      gradientRms: 1e-9,
+      gradientMax: 1e-9,
+      energyChange: 1e-12,
+      displacementRmsAngstrom: 1e-8,
+      displacementMaxAngstrom: 1e-8,
+      maxAttempts: 40,
+    });
+    assert.equal(ridgeRes.ts.status, "first_order_saddle");
+    assert.equal(ridgeRes.ts.stationaryVerified, true);
+    assert.ok(Math.abs(ridgeRes.coordinates[0]) < 1e-8);
+    assert.ok(Math.abs(ridgeRes.coordinates[1] - 1.0) < 1e-8);
+  }
+
+  // Verify unpackWeightsToGpuWords handles inline_static_copies alongside shared weights_copies.
+  const sampleWeights = new Uint8Array(8);
+  new DataView(sampleWeights.buffer).setFloat32(0, 1.5, true);
+  new DataView(sampleWeights.buffer).setFloat32(4, -2.25, true);
+  const inlineIdxBuf = new ArrayBuffer(16);
+  const inlineIdxDv = new DataView(inlineIdxBuf);
+  inlineIdxDv.setInt32(0, 7, true);
+  inlineIdxDv.setInt32(8, 13, true);
+  const inlineB64 = Buffer.from(inlineIdxBuf).toString("base64");
+  const gpuWords = unpackWeightsToGpuWords(
+    {
+      weights_arena_words: 8,
+      weights_blob_bytes: 8,
+      weights_copies: [
+        {kind: "weight", arena_word_offset: 0, blob_byte_offset: 0, src_dtype: "float32", dst_dtype: "f32", count: 2},
+      ],
+      inline_static_copies: [
+        {kind: "index_table", arena_word_offset: 4, src_dtype: "int64", dst_dtype: "i32", count: 2, data_b64: inlineB64},
+      ],
+    },
+    sampleWeights,
+  );
+  const gpuF32 = new Float32Array(gpuWords.buffer);
+  const gpuI32 = new Int32Array(gpuWords.buffer);
+  assert.equal(gpuF32[0], 1.5);
+  assert.equal(gpuF32[1], -2.25);
+  assert.equal(gpuI32[4], 7);
+  assert.equal(gpuI32[5], 13);
+
+  // Sanity check that exported helpers are wired up.
+  assert.equal(typeof computeAnalyticHvpHessianAsync, "function");
+  assert.equal(typeof createWasmMlipHvpRuntimeFromModule, "function");
+}
+
+// 15. Sparse DPA3 (N, E, A) neighbor/angle builder, memory estimator, error classifier,
+//     3-tier E+F failover (WebGPU -> WASM-MT -> WASM-ST), and latched 6*(N-1) FD TS fallback.
+{
+  // (a) buildDpa3SparseNeaInputs: bonded H2O (3 atoms, all within 6.0 A & 4.5 A -> 6 edges, 6 angles).
+  const h2oAng = new Float64Array([0, 0, 0, 0.96, 0, 0, -0.24, 0.93, 0]);
+  const sparseH2o = buildDpa3SparseNeaInputs(h2oAng, 3, 6.0, 4.5, 30, 15);
+  assert.equal(sparseH2o.nEdges, 6);
+  assert.equal(sparseH2o.nAngles, 6);
+  assert.ok(Array.from(sparseH2o.edgeMask).every(v => v === 1.0));
+  assert.ok(Array.from(sparseH2o.angleMask).every(v => v === 1.0));
+
+  // Isolated distant pair (10 A apart > 6.0 A cutoff) must produce 1-element zero-masked sentinels.
+  const isoAng = new Float64Array([0, 0, 0, 10.0, 0, 0]);
+  const sparseIso = buildDpa3SparseNeaInputs(isoAng, 2, 6.0, 4.5, 30, 15);
+  assert.equal(sparseIso.nEdges, 1);
+  assert.equal(sparseIso.nAngles, 1);
+  assert.equal(sparseIso.edgeMask[0], 0.0);
+  assert.equal(sparseIso.angleMask[0], 0.0);
+
+  // estimateMlipMemoryProfile + estimateWebGpuWorkArenaBytes for dpa3_sparse_nea.
+  const fakeSparseBundle = {
+    manifest: {
+      model_id: "harp",
+      architecture: "dpa3",
+      neighbor_layout: "dpa3_sparse_nea",
+      rcut_angstrom: 6.0,
+      a_rcut_angstrom: 4.5,
+      e_sel: 30,
+      a_sel: 15,
+    },
+    weightsBytes: new Uint8Array(1024),
+    webgpuPlan: {
+      work_slots: [
+        {sym_id: 0, words_per_unit: 64, first_step: 0, last_step: 2},
+        {sym_id: 1, words_per_unit: 32, first_step: 0, last_step: 1},
+        {sym_id: 2, words_per_unit: 16, first_step: 1, last_step: 2},
+      ],
+    },
+    hvpWebgpuPlan: {
+      work_slots: [
+        {sym_id: 0, words_per_unit: 128, first_step: 0, last_step: 2},
+        {sym_id: 2, words_per_unit: 64, first_step: 0, last_step: 2},
+      ],
+    },
+  };
+  const h2oBohr = Array.from(h2oAng, v => v / ANGSTROM_PER_BOHR);
+  const memProf = estimateMlipMemoryProfile(fakeSparseBundle, h2oBohr);
+  assert.deepEqual(memProf.symExtents, [3, 6, 6]);
+  assert.ok(memProf.efArenaBytes > 0);
+  assert.ok(memProf.hvpArenaBytes > memProf.efArenaBytes);
+  assert.equal(memProf.efArenaBytes, estimateWebGpuWorkArenaBytes(fakeSparseBundle.webgpuPlan, [3, 6, 6]));
+
+  // (b) isMlipMemoryOrDeviceError classification.
+  assert.equal(isMlipMemoryOrDeviceError(new Error("WebGPU MLIP work_arena (3000000000 B) exceeds device limit")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("WebGPU device lost during MLIP evaluation.")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("MLIP evaluation failed with runtime code -4 (out of memory)")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("MLIP evaluation failed with runtime code -3 (overflow)")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new RangeError("WebAssembly.Memory.grow(): Unable to grow")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("Aborted(OOM)")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("Atomic number Z=99 is not supported by HARP.")), false);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("MLIP evaluation failed with runtime code -10")), false);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("SHA-256 verification failed")), false);
+
+  // (c) Full 3-tier E+F failover (WebGPU -> WASM-MT -> WASM-ST) + live telemetry + job log.
+  const events = [];
+  let gpuArenaReleased = 0;
+  let mtDestroyed = 0;
+  let stEvaluations = 0;
+  const mockBundle = {
+    manifest: {
+      model_id: "harp",
+      display_name: "HARP (DPA3-EFH)",
+      architecture: "dpa3",
+      neighbor_layout: "dpa3_sparse_nea",
+      weight_storage_dtype: "float16",
+      e_sel: 30,
+      a_sel: 15,
+    },
+    wasmBytes: new Uint8Array([1]),
+    glueSource: "// st",
+    wasmMtBytes: new Uint8Array([2]),
+    glueMtSource: "// mt",
+    webgpuPlan: {format: "gqc-webgpu-tensorir-v1"},
+    webgpuWgsl: "// wgsl",
+    hvpWasmBytes: new Uint8Array([3]),
+    hvpGlueSource: "// hvp st",
+    hvpWasmMtBytes: new Uint8Array([4]),
+    hvpGlueMtSource: "// hvp mt",
+    hvpWebgpuPlan: {format: "gqc-webgpu-tensorir-v1"},
+    hvpWebgpuWgsl: "// hvp wgsl",
+    weightsBytes: new Uint8Array(16),
+    cacheHit: true,
+    sourceUrl: "cache",
+  };
+  let hvpGpuArenaReleased = 0;
+  let hvpMtDestroyed = 0;
+  let hvpStCalls = 0;
+  const rtFallback = await instantiateMlipRuntime(mockBundle, {
+    preferWebGpu: true,
+    preferThreads: true,
+    onFallback: evt => events.push(evt),
+    _createWebGpuRuntime: async () => ({
+      manifest: mockBundle.manifest,
+      backend: "webgpu",
+      adapterLabel: "Mock GPU",
+      isAsync: true,
+      getDeviceHandle: () => ({device: {}}),
+      getLastArenaBytes: () => 2500 * 1024 * 1024,
+      releaseWorkArena() { gpuArenaReleased += 1; },
+      async evaluate() {
+        throw new Error("WebGPU MLIP work_arena (2621440000 B) exceeds device limit (2147483648 B).");
+      },
+      destroy() {},
+    }),
+    _createWasmRuntime: async (_manifest, _wb, _gs, _w, meta) => {
+      if (meta.threaded) {
+        return {
+          manifest: mockBundle.manifest,
+          backend: "wasm-mt",
+          threads: 4,
+          isAsync: false,
+          evaluate() {
+            throw new Error(formatMlipRuntimeError(-4, {displayName: "HARP", nAtoms: 200, backend: "wasm-mt"}));
+          },
+          destroy() { mtDestroyed += 1; },
+        };
+      }
+      return {
+        manifest: mockBundle.manifest,
+        backend: "wasm-st",
+        threads: 1,
+        isAsync: false,
+        evaluate(_nums, pos) {
+          stEvaluations += 1;
+          return {energy: -76.4, energyEv: -2078.9, forces: new Array(pos.length).fill(0), elapsedMs: 1.5};
+        },
+        destroy() {},
+      };
+    },
+    _createWebGpuHvpRuntime: async () => ({
+      manifest: mockBundle.manifest,
+      backend: "webgpu",
+      releaseWorkArena() { hvpGpuArenaReleased += 1; },
+      async evaluateHvp() {
+        throw new Error("WebGPU MLIP HVP work_arena exceeds device limit");
+      },
+      destroy() {},
+    }),
+    _createWasmHvpRuntime: async (_manifest, _wb, _gs, _w, meta) => {
+      if (meta.threaded) {
+        return {
+          manifest: mockBundle.manifest,
+          backend: "wasm-mt",
+          threads: 4,
+          evaluateHvp() {
+            throw new Error(formatMlipRuntimeError(-4, {displayName: "HARP", nAtoms: 80, backend: "wasm-mt"}));
+          },
+          destroy() { hvpMtDestroyed += 1; },
+        };
+      }
+      return {
+        manifest: mockBundle.manifest,
+        backend: "wasm-st",
+        threads: 1,
+        evaluateHvp(_n, _p, v) {
+          hvpStCalls += 1;
+          return new Float64Array(v.length);
+        },
+        destroy() {},
+      };
+    },
+  });
+
+  const jobRes = await runMlipJob(rtFallback, {
+    numbers: [8, 1, 1],
+    coordinates: [0, 0, 0, 0.96, 0, 0, -0.24, 0.93, 0],
+    charge: 0,
+    multiplicity: 1,
+    optimize: false,
+    withForces: true,
+  });
+  assert.equal(stEvaluations, 1, "must fall through WebGPU -> WASM-MT -> WASM-ST");
+  assert.ok(gpuArenaReleased >= 1, "must release WebGPU arena before CPU failover");
+  assert.equal(mtDestroyed, 1, "must destroy 2 GiB WASM-MT instance before allocating 4 GiB WASM-ST");
+  assert.equal(jobRes.diagnostics.mlip.backend, "wasm-st", "telemetry must report executed backend");
+  assert.ok(jobRes.diagnostics.mlip.fallbackReason.includes("webgpu -> wasm-mt"));
+  assert.ok(jobRes.diagnostics.mlip.fallbackReason.includes("wasm-mt -> wasm-st"));
+  const logText = makeJobLog(
+    {numbers: [8, 1, 1], coordinates: [0, 0, 0, 0.96, 0, 0, -0.24, 0.93, 0], charge: 0, multiplicity: 1, method: "harp", basis: ""},
+    {result: jobRes, duration: 0.1, state: "done"},
+  );
+  assert.ok(logText.includes("backend: wasm-st"), "job log must show actual executed backend");
+  assert.ok(logText.includes("automatic runtime fallback"), "job log must record runtime fallback");
+
+  // Exercise 3-tier HVP failover (WebGPU HVP -> WASM-MT HVP -> WASM-ST HVP).
+  const hvpVec = await rtFallback.evaluateHvp(
+    [8, 1, 1],
+    h2oBohr,
+    new Float64Array([1, 0, 0, 0, 0, 0, 0, 0, 0]),
+    0,
+    1,
+  );
+  assert.equal(hvpVec.length, 9);
+  assert.equal(hvpGpuArenaReleased, 1, "must release WebGPU HVP arena on limit error");
+  assert.equal(hvpMtDestroyed, 1, "must destroy 2 GiB WASM-MT HVP before allocating 4 GiB WASM-ST HVP");
+  assert.equal(hvpStCalls, 1, "must succeed on 4 GiB WASM-ST HVP");
+  assert.equal(rtFallback.getRuntimeTelemetry().hvpBackend, "wasm-st");
+  rtFallback.destroy();
+
+  // (d) Latched HVP -> 6*(N-1) Central-FD fallback in runSaddleOptimizationAsync.
+  let hvpAttempts = 0;
+  const progressCalls = [];
+  const fallbackReasons = [];
+  const evalSaddle2D = async pos => ({
+    energy: -0.5 * pos[0] * pos[0] + 0.5 * pos[1] * pos[1],
+    forces: [pos[0], -pos[1]],
+  });
+  const fdFallbackSaddle = await runSaddleOptimizationAsync([0.12, -0.15], evalSaddle2D, {
+    projectRigidMotions: false,
+    hessianMethod: "analytic-hvp",
+    hessianFn: async () => {
+      hvpAttempts += 1;
+      throw new Error("MLIP evaluation failed with runtime code -4 (WASM OOM)");
+    },
+    onHessianFallback: reason => fallbackReasons.push(reason),
+    onHessianProgress: (col, total) => progressCalls.push([col, total]),
+  });
+  assert.equal(fdFallbackSaddle.ts.status, "first_order_saddle");
+  assert.equal(fdFallbackSaddle.ts.stationaryVerified, true);
+  assert.equal(fdFallbackSaddle.ts.hessianMethod, "central-fd");
+  assert.equal(hvpAttempts, 1, "HVP OOM must be latched so subsequent TS steps skip doomed HVP retries");
+  assert.equal(fallbackReasons.length, 1);
+  assert.ok(fdFallbackSaddle.ts.hessianFallbackReason.includes("runtime code -4"));
+  assert.ok(progressCalls.length >= 2, "FD fallback must emit onHessianProgress updates");
 }
 
 console.log("mlip-loader-unit-test passed");

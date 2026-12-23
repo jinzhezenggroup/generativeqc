@@ -72,6 +72,7 @@ import {
 } from "./methods.mjs";
 import {
   MLIP_PREOPT_PRIORITY,
+  assessMlipDomain,
   buildMlipCatalogEntries,
   findCachedMlipModelId,
   getMlipPreset,
@@ -1376,6 +1377,14 @@ function calculationProgress({phase, count, detail}) {
     messageRender(() => tr("progMlipLoad"));
     return;
   }
+  if (phase === "ts-hessian") {
+    const total = Number.isFinite(Number(detail)) && Number(detail) > 0
+      ? Number(detail)
+      : Math.max(1, 3 * (active.job.numbers.length - 1));
+    const methodName = active.job.method.toUpperCase();
+    messageRender(() => `${tr("progTsHessian", {count, total})} · ${methodName}…`);
+    return;
+  }
   if (phase === "geometry") active.evaluation = count;
   if (phase === "vibrations") active.vibrationStep = count;
   const methodName = active.job.method.toUpperCase();
@@ -1587,17 +1596,24 @@ function renderMlipControls() {
       return;
     }
   }
+  const domainStatus = assessMlipDomain(preset, {
+    numbers: model?.numbers ?? [],
+    charge: Number(charge?.value) || 0,
+    multiplicity: Number(multiplicity?.value) || 1,
+  });
+  const domainNote = domainStatus.inDomain ? "" : tr("mlipDomainAdvisory", {label: preset.label});
+  const gpuNote = preset.recommendWebGpu ? tr("mlipWebGpuRecommended") : "";
   if (loaded) {
     const dtype = loaded.manifest?.weight_storage_dtype ?? loaded.manifest?.weights?.dtype ?? "float32";
     if (loaded.source === "local") {
-      mlipStatus.textContent = tr("mlipLoadedLocal", {dtype});
+      mlipStatus.textContent = tr("mlipLoadedLocal", {dtype}) + domainNote;
     } else {
       const sourceLabel = formatMlipMirrorLabel(loaded.source);
       mlipStatus.textContent = tr("mlipLoadedRemote", {
         source: sourceLabel,
         cache: loaded.cacheHit ? tr("mlipCacheTag") : "",
         dtype,
-      });
+      }) + domainNote;
     }
     return;
   }
@@ -1607,7 +1623,7 @@ function renderMlipControls() {
     elements: preset.elementsLabel,
     level: preset.trainingLevel,
     license: preset.license,
-  });
+  }) + gpuNote + domainNote;
 }
 
 function syncMethod() {
@@ -1727,7 +1743,8 @@ function syncMethod() {
         : method.value === "gqc-rxn-3c"
           ? [selected.basis ? tr("methodFixedBasis", {basis: selected.basis}) : "", tr("methodGqcRxn3cNote")].filter(Boolean).join(" ")
           : selected.basis ? tr("methodFixedBasis", {basis: selected.basis})
-            : method.value === "wb97m-v" ? tr("methodWb97mvNote") : "";
+            : method.value === "harp" ? tr("methodHarpNote")
+              : method.value === "wb97m-v" ? tr("methodWb97mvNote") : "";
   const switched = group && mode !== "invalid" && !filter && preferredMethod !== method.value
     ? tr("methodSwitched", {label: group.label}) : "";
   const filterHint = group && mode !== "invalid" && filter && preferredMethod !== method.value
@@ -8367,10 +8384,15 @@ function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false} 
   const selected = chooseMethod(group, spinVal);
   if (!selected?.cpu) throw new Error(`Method ${targetGroupId} is not available for spin ${spinVal}.`);
   const isRemote = backendMode === "remote";
+  const mlipSelected = isMlipMethod(selected.name);
+  const executeRemotely = isRemote && !mlipSelected;
+  if (isRemote && mlipSelected && !worker) {
+    throw new Error(tr("mlipWasmRequired"));
+  }
   const useActiveBasis = !methodGroupId || methodGroupId === method.value;
   const canScfDf = supportsScfDf(group, selected);
   let solvationConfig = {active: false, id: "none", dielectric: 1.0};
-  if (!isMlipMethod(selected.name) && solventSelect) {
+  if (!mlipSelected && solventSelect) {
     solvationConfig = resolveSolventConfig(solventSelect.value, solventEpsilon?.value);
   }
   const job = {
@@ -8384,11 +8406,11 @@ function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false} 
     optimize: Boolean(optimizeStep),
     wasmThreads,
     scfDensityFittingAvailable: canScfDf,
-    remoteBackend: isRemote,
-    serverDevice: isRemote ? remoteDevice : undefined,
+    remoteBackend: executeRemotely,
+    serverDevice: executeRemotely ? remoteDevice : undefined,
     ...(solvationConfig.active ? {solvation: solvationConfig} : {}),
-    ...(isMlipMethod(selected.name) ? {
-      mlipConfig: {mirror: mlipMirror?.value || "huggingface", customUrl: mlipCustomUrl?.value.trim() || ""},
+    ...(mlipSelected ? {
+      mlipConfig: {mirror: mlipMirror?.value || "auto", customUrl: mlipCustomUrl?.value.trim() || ""},
     } : {}),
     ...(group?.dft ? {grid: Number(grid.value)} : {}),
   };
@@ -8717,6 +8739,9 @@ function renderTsBanner() {
       : tr("tsNoImagFreqText", {count: ts.imaginaryCount ?? 0});
   }
   if (tsSummaryDetailEl) {
+    const hessTag = ts.hessianMethod === "analytic-hvp"
+      ? tr("tsHessianAnalyticTag")
+      : (ts.hessianFallbackReason ? tr("tsHessianFdFallbackTag") : "");
     tsSummaryDetailEl.textContent = tr("tsBannerMetrics", {
       rms: Number.isFinite(ts.gradientRms) ? ts.gradientRms.toExponential(2) : "—",
       max: Number.isFinite(ts.gradientMax) ? ts.gradientMax.toExponential(2) : "—",
@@ -8725,6 +8750,7 @@ function renderTsBanner() {
       steps: ts.acceptedSteps ?? 0,
       attempts: ts.attempts ?? 0,
       hess: ts.hessianCalls ?? 0,
+      hessTag,
     });
   }
   if (tsAnimateImagButton) tsAnimateImagButton.disabled = !imag;
@@ -8785,7 +8811,7 @@ for (const btn of rxnTabButtons) {
   btn.addEventListener("click", () => selectReactionTab(btn.dataset.rxnTab));
 }
 
-function populateReactionMethodSelect(selectEl) {
+function populateReactionMethodSelect(selectEl, preferredGroupId = null) {
   if (!selectEl) return;
   const prev = selectEl.value;
   const spin = Math.max(1, Number(multiplicity.value) || 1);
@@ -8797,6 +8823,8 @@ function populateReactionMethodSelect(selectEl) {
       choices.push({value: groupId, label: labelOverride || grp.label});
     }
   };
+  // Always surface HARP (DPA3-EFH) in Reaction Path (CI-NEB / IRC) alongside fast xTB.
+  tryAdd("harp", "HARP (DPA3-EFH)");
   tryAdd("gfn2-xtb", "GFN2-xTB");
   tryAdd("gfn1-xtb", "GFN1-xTB");
   if (method.value && !choices.some(c => c.value === method.value)) {
@@ -8810,8 +8838,17 @@ function populateReactionMethodSelect(selectEl) {
     choices.push({value: method.value, label: method.value.toUpperCase()});
   }
   selectEl.replaceChildren(...choices.map(c => new Option(c.label, c.value)));
-  if (prev && choices.some(c => c.value === prev)) selectEl.value = prev;
-  else if (choices.length) selectEl.value = choices[0].value;
+  if (preferredGroupId && choices.some(c => c.value === preferredGroupId)) {
+    selectEl.value = preferredGroupId;
+  } else if (prev && choices.some(c => c.value === prev)) {
+    selectEl.value = prev;
+  } else if (method.value && choices.some(c => c.value === method.value)) {
+    selectEl.value = method.value;
+  } else if (choices.some(c => c.value === "gfn2-xtb")) {
+    selectEl.value = "gfn2-xtb";
+  } else if (choices.length) {
+    selectEl.value = choices[0].value;
+  }
 }
 
 function stopIrcPlayback() {
@@ -8945,8 +8982,10 @@ function renderIrcChart() {
 
 function refreshReactionDialogLabels() {
   if (!reactionDialog) return;
-  populateReactionMethodSelect(nebMethodSelect);
-  populateReactionMethodSelect(ircMethodSelect);
+  const activeMethodPref = isMlipMethod(method.value) ? method.value : null;
+  const ircPref = result?.method && catalog.has(result.method) ? result.method : activeMethodPref;
+  populateReactionMethodSelect(nebMethodSelect, activeMethodPref);
+  populateReactionMethodSelect(ircMethodSelect, ircPref);
   refreshIrcSourceInfo();
   if (nebState.images.length) renderNebChart();
   if (ircState.points.length) renderIrcChart();
@@ -9008,6 +9047,18 @@ async function runNebWorkflow() {
   }
 
   const chosenMethodId = nebMethodSelect?.value || method.value;
+  if (chosenMethodId === "harp") {
+    const domain = assessMlipDomain("harp", {
+      numbers: reactant.numbers,
+      charge: Number(charge.value) || 0,
+      multiplicity: Number(multiplicity.value) || 1,
+    });
+    if (domain.outOfDomainElements.length > 0) {
+      nebStatusEl.dataset.error = "true";
+      nebStatusEl.textContent = tr("rxnHarpDomainError");
+      return;
+    }
+  }
   const maxIter = Math.max(5, Math.min(80, Math.round(Number(nebMaxIterInput.value) || 20)));
   const task = {kind: "neb", cancelled: false, abortController: null};
   batchTask = task;
@@ -9113,6 +9164,18 @@ async function runIrcWorkflow() {
   }
   stopIrcPlayback();
   const chosenMethodId = ircMethodSelect?.value || method.value;
+  if (chosenMethodId === "harp") {
+    const domain = assessMlipDomain("harp", {
+      numbers: result.numbers,
+      charge: Number(charge.value) || 0,
+      multiplicity: Number(multiplicity.value) || 1,
+    });
+    if (domain.outOfDomainElements.length > 0) {
+      ircStatusEl.dataset.error = "true";
+      ircStatusEl.textContent = tr("rxnHarpDomainError");
+      return;
+    }
+  }
   const maxSteps = Math.max(5, Math.min(60, Math.round(Number(ircStepsInput.value) || 25)));
   const stepSize = Math.max(0.02, Math.min(0.25, Number(ircStepSizeInput.value) || 0.10));
   const tsNumbers = result.numbers.slice();
@@ -9983,19 +10046,46 @@ function summarizeActiveResult(res) {
       : null,
     ts: res.ts
       ? {
-        verified: Boolean(res.ts.verified),
+        verified: Boolean(res.ts.stationaryVerified ?? res.ts.verified),
+        stationaryVerified: Boolean(res.ts.stationaryVerified ?? res.ts.verified),
         status: res.ts.status ?? null,
-        imaginaryFreqCm1: imag ? Number(imag.frequencyCm1.toFixed(2)) : null,
-        gradRms: Number.isFinite(res.ts.gradRms) ? Number(res.ts.gradRms.toFixed(6)) : null,
-        curvature: Number.isFinite(res.ts.curvature) ? Number(res.ts.curvature.toFixed(6)) : null,
+        imaginaryFreqCm1: imag
+          ? Number(imag.frequencyCm1.toFixed(2))
+          : (Number.isFinite(res.ts.imaginaryFreqCm1) ? Number(res.ts.imaginaryFreqCm1.toFixed(2)) : null),
+        imaginaryModeIndex: imag ? imag.index : (Number.isInteger(res.ts.imaginaryModeIndex) ? res.ts.imaginaryModeIndex : -1),
+        gradRms: Number.isFinite(res.ts.gradientRms ?? res.ts.gradRms)
+          ? Number((res.ts.gradientRms ?? res.ts.gradRms).toFixed(6))
+          : null,
+        gradMax: Number.isFinite(res.ts.gradientMax) ? Number(res.ts.gradientMax.toFixed(6)) : null,
+        curvature: Number.isFinite(res.ts.targetCurvature ?? res.ts.curvature)
+          ? Number((res.ts.targetCurvature ?? res.ts.curvature).toFixed(6))
+          : null,
+        acceptedSteps: res.ts.acceptedSteps ?? null,
+        attempts: res.ts.attempts ?? null,
+        hessianCalls: res.ts.hessianCalls ?? null,
+        hessianMethod: res.ts.hessianMethod ?? res.vibrations?.hessianMethod ?? null,
+        ...(res.ts.hessianFallbackReason ? {hessianFallbackReason: res.ts.hessianFallbackReason} : {}),
       }
       : null,
+    ...(res.diagnostics?.mlip
+      ? {
+          mlip: {
+            modelId: res.diagnostics.mlip.modelId ?? null,
+            backend: res.diagnostics.mlip.backend ?? null,
+            hvpBackend: res.diagnostics.mlip.hvpBackend ?? null,
+            fallbackReason: res.diagnostics.mlip.fallbackReason ?? null,
+          },
+        }
+      : {}),
     vibrations: res.vibrations
       ? {
         modeCount: res.vibrations.modeCount,
         imaginaryCount: res.vibrations.imaginaryCount,
+        hessianMethod: res.vibrations.hessianMethod ?? null,
         frequenciesCm1: (res.vibrations.modes || []).map(m => Number(m.frequencyCm1.toFixed(2))),
-        zpeEh: Number.isFinite(res.vibrations.zeroPointEnergy) ? Number(res.vibrations.zeroPointEnergy.toFixed(6)) : null,
+        zpeEh: Number.isFinite(res.vibrations.zeroPointEnergy ?? res.vibrations.zpeHartree)
+          ? Number((res.vibrations.zeroPointEnergy ?? res.vibrations.zpeHartree).toFixed(6))
+          : null,
         hasRaman: (res.vibrations.modes || []).some(m => Number.isFinite(m.ramanActivityAng4Amu)),
       }
       : null,
@@ -10769,6 +10859,16 @@ const agentController = {
       for (const item of buckets.wavefunction) {
         detailed.push(toRow("wavefunction", item));
       }
+    } else if (category === "mlip") {
+      // Include original MLIP methods (e.g. HARP) alongside general external MLIPs.
+      for (const item of buckets.original) {
+        if (isMlipMethod(item.group.id)) {
+          detailed.push(toRow("original", item));
+        }
+      }
+      for (const item of buckets.mlip) {
+        detailed.push(toRow("mlip", item));
+      }
     } else if (category !== "all" && buckets[category]) {
       detailed = buckets[category].map(item => toRow(category, item));
     } else {
@@ -11112,10 +11212,13 @@ const agentController = {
     throw new Error(`Unsupported Multiwfn analysis: ${analysis}`);
   },
 
-  async runReactionPath({kind, preset, reactant_xyz, product_xyz, images, max_iter, max_steps, step_size} = {}) {
+  async runReactionPath({kind, preset, reactant_xyz, product_xyz, method: rxnMethod, images, max_iter, max_steps, step_size, refine_ts} = {}, signal) {
     if (!ready || active || importing || batchTask) {
       throw new Error("Workbench is busy with another calculation or batch task.");
     }
+    const targetMethod = typeof rxnMethod === "string" && rxnMethod.trim()
+      ? rxnMethod.trim().toLowerCase()
+      : null;
     if (kind === "neb") {
       if (preset) {
         const p = loadReactionPreset(preset);
@@ -11132,27 +11235,68 @@ const agentController = {
         }
       }
       if (!nebReactantXyz?.value?.trim() || !nebProductXyz?.value?.trim()) {
-        throw new Error("CI-NEB requires both reactant_xyz and product_xyz (or a built-in preset: hcn-hnc, ch3nc-ch3cn, sn2-f-ch3f).");
+        throw new Error("CI-NEB requires both reactant_xyz and product_xyz (or a built-in preset: hcn-hnc, ch3nc-ch3cn, h2co-h2-co, sn2-f-ch3f).");
       }
       // Validate endpoints upfront so invalid inputs throw clearly instead of failing silently in the dialog.
-      validateReactionEndpoints(parseXYZ(nebReactantXyz.value), parseXYZ(nebProductXyz.value));
+      const rParsed = parseXYZ(nebReactantXyz.value);
+      validateReactionEndpoints(rParsed, parseXYZ(nebProductXyz.value));
       if (Number.isInteger(images) && nebImagesInput) nebImagesInput.value = String(Math.max(5, Math.min(15, images)));
       if (Number.isInteger(max_iter) && nebMaxIterInput) nebMaxIterInput.value = String(Math.max(5, Math.min(80, max_iter)));
       openReactionDialog("neb");
+      if (targetMethod && nebMethodSelect) {
+        populateReactionMethodSelect(nebMethodSelect, targetMethod);
+        if (nebMethodSelect.value !== targetMethod) {
+          throw new Error(`Reaction method '${targetMethod}' is unavailable for spin ${multiplicity.value}.`);
+        }
+      }
+      if ((nebMethodSelect?.value || method.value) === "harp") {
+        const domain = assessMlipDomain("harp", {
+          numbers: rParsed.numbers,
+          charge: Number(charge.value) || 0,
+          multiplicity: Number(multiplicity.value) || 1,
+        });
+        if (domain.outOfDomainElements.length > 0) {
+          throw new Error(tr("rxnHarpDomainError"));
+        }
+      }
       await runNebWorkflow();
       if (!nebState.images?.length) {
         throw new Error(nebStatusEl?.textContent || "CI-NEB did not produce any path images.");
       }
-      return {
+      const peakIdx = nebState.climbingIndex;
+      const peakCoords = peakIdx >= 0 ? nebState.images[peakIdx] : null;
+      const nebSummary = {
         ok: true,
         kind: "neb",
+        method: nebState.methodGroupId,
         imageCount: nebState.images.length,
-        peakIndex: nebState.peakIndex,
+        peakIndex: peakIdx,
         forwardBarrierKcalMol: Number(nebState.forwardBarrierKcal.toFixed(3)),
         reverseBarrierKcalMol: Number(nebState.reverseBarrierKcal.toFixed(3)),
         reactionEnergyKcalMol: Number(nebState.reactionEnergyKcal.toFixed(3)),
         energiesEh: nebState.energies.map(e => Number(e.toFixed(8))),
       };
+      if (refine_ts && peakCoords) {
+        rememberGeometry(true);
+        view.holdFit();
+        xyz.value = formatXYZ(nebState.numbers, peakCoords, "CI-NEB Peak TS Guess · Å");
+        charge.value = String(nebState.charge);
+        multiplicity.value = String(nebState.multiplicity);
+        updateGeometry(true, null);
+        commitGeometrySnapshot();
+        repairSpin();
+        if (nebState.methodGroupId && method.querySelector(`option[value="${CSS.escape(nebState.methodGroupId)}"]`)) {
+          method.value = nebState.methodGroupId;
+          preferredMethod = nebState.methodGroupId;
+          setCustomAccuracyPreset();
+          syncMethod();
+        }
+        persistSession();
+        reactionDialog?.close();
+        const tsSummary = await this.runCalculation({mode: "ts"}, signal);
+        return {...nebSummary, refinedTs: tsSummary};
+      }
+      return nebSummary;
     }
     if (kind === "irc") {
       const imag = findImaginaryModeInResult(result);
@@ -11162,6 +11306,12 @@ const agentController = {
       if (Number.isInteger(max_steps) && ircStepsInput) ircStepsInput.value = String(Math.max(5, Math.min(60, max_steps)));
       if (Number.isFinite(step_size) && ircStepSizeInput) ircStepSizeInput.value = String(Math.max(0.02, Math.min(0.25, step_size)));
       openReactionDialog("irc");
+      if (targetMethod && ircMethodSelect) {
+        populateReactionMethodSelect(ircMethodSelect, targetMethod);
+        if (ircMethodSelect.value !== targetMethod) {
+          throw new Error(`IRC method '${targetMethod}' is unavailable for spin ${multiplicity.value}.`);
+        }
+      }
       await runIrcWorkflow();
       if (!ircState.points?.length) {
         throw new Error(ircStatusEl?.textContent || "IRC did not produce any path points.");
@@ -11169,6 +11319,7 @@ const agentController = {
       return {
         ok: true,
         kind: "irc",
+        method: ircMethodSelect?.value || method.value,
         imaginaryFreqCm1: Number(imag.frequencyCm1.toFixed(2)),
         pointCount: ircState.points.length,
         tsIndex: ircState.tsIndex,
@@ -11533,7 +11684,7 @@ const commandPalette = initCommandPalette({
       id: "preset-mlip",
       category: tr("cmdCatPreset"),
       label: `${tr("accuracyPresetLabel")}: ${tr("presetTierMlip")}`,
-      keywords: ["mlip", "dpa4", "ai", "fast", "omol25", "快算"],
+      keywords: ["mlip", "dpa4", "harp", "dpa3", "hessian", "ai", "fast", "omol25", "快算"],
       disabled: !ready || Boolean(active),
       run: () => applyAccuracyPreset("mlip"),
     },

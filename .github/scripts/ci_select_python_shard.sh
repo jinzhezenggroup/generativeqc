@@ -563,6 +563,9 @@ case "${GENERATIVEQC_CI_SHARD}" in
       [tests/python/test_factorized_host.py]=4
       [tests/python/test_global_hybrid_grid_second_order.py]=3
       [tests/python/test_global_hybrid_hessian_lifecycle.py]=4
+      # DPA3/HARP MLIP tracing & HVP parity test: route to core-b (~8m baseline)
+      # without shifting historical modulo-6 core bucket assignments.
+      [tests/python/test_mlip_dpa3_harp.py]=1
       [tests/python/test_native_semilocal_grid_second_order.py]=5
       [tests/python/test_orbital_gap_preconditioner.py]=2
       # Merge queue runs 51040077926 and 51050779754 timed out uccsd-forces at

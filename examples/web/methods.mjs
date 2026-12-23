@@ -26,7 +26,7 @@ const labels = {
 const builtinBasisMethods = new Set(["gfn2-xtb", "gfn1-xtb"]);
 
 // Original methods developed with GenerativeQC (displayed in a dedicated top group).
-const originalOrder = ["gqc-rxn-3c"];
+const originalOrder = ["gqc-rxn-3c", "harp"];
 const originalRank = new Map(originalOrder.map((id, index) => [id, index]));
 
 // Curated display order for the Featured optgroup (DFT -> HF -> correlated -> xTB).
@@ -74,8 +74,10 @@ export function isBuiltinBasisMethod(methodOrGroup) {
  * functionals follow, and raw single-component (X-only / C-only) LibXC entries are
  * separated clearly at the bottom while remaining searchable. */
 export function methodCategory(group, entry) {
-  if (isMlipMethod(group) || entry?.mlip) return "mlip";
+  // Original GenerativeQC methods (e.g. GQC-Rxn-3c, HARP) take precedence over
+  // generic MLIP / DFT / featured buckets so they stay grouped at the top.
   if (originalRank.has(group.id)) return "original";
+  if (isMlipMethod(group) || entry?.mlip) return "mlip";
   if (featuredRank.has(group.id)) return "featured";
   if (!group.dft) return "wavefunction";
   if (entry?.name.startsWith("libxc")) {
