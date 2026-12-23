@@ -158,9 +158,26 @@ Jacobian $\hat{J}$.
   is intentionally out of scope; build scans externally on top of single-point
   constrained optimizations.
 
+## Periodic fixed-cell and variable-cell optimization
+
+`optimize_geometry(calc, cell, ...)` accepts a periodic `Cell` on admitted
+periodic methods with analytic forces (`gfn2-xtb`, `pbe-rks`, `r2scan-rks`,
+`pbe0-rks`), relaxing atomic coordinates at fixed direct lattice vectors while
+forwarding `kpoints` and `occupations` and returning the relaxed `Cell` in
+`result.cell`.
+
+`optimize_cell(calc, cell, options=CellOptimizationOptions(...))` performs
+joint atomic and lattice-vector enthalpy optimization
+$H(\mathbf{R}, \mathbf{A}) = E(\mathbf{R}, \mathbf{A}) + P_{\text{ext}} V(\mathbf{A})$
+using analytic periodic forces and analytic Cauchy stress on CPU or CUDA.
+`CellOptimizationOptions` defines cell constraints separately from electronic
+structure (`relax_atoms`, `hydrostatic_strain`, `constant_volume`, Voigt
+`strain_mask`, and `external_pressure_eh_bohr3`) and verifies convergence on
+both atomic forces and projected effective Cauchy stress.
+
 ## Limits and accuracy
 
-This is not a transition-state, periodic-cell or global-conformer optimizer.
+This is not a transition-state or global-conformer optimizer.
 An optimized stationary point is not automatically a true minimum: characterize
 the structure by vibrational/Hessian analysis when necessary. Currently there
 is no automatic cross-geometry SCF/CC amplitude warm start or persistent

@@ -496,7 +496,11 @@ an immutable reusable `PeriodicState` handle supporting repeated non-SCF
 k-point lists, with Mulliken atom projections) and `density_of_states`
 evaluation (total DOS, analytic integrated DOS, and atom-projected PDOS with
 Gaussian or Lorentzian broadening on the SCF or a denser non-SCF k-mesh) across
-CPU and CUDA for `pbe-rks`, `r2scan-rks`, and `pbe0-rks`. Fixed-cell periodic atomic Hessian-vector products via centered differences of
+CPU and CUDA for `pbe-rks`, `r2scan-rks`, and `pbe0-rks`. Fixed-cell periodic atomic relaxation (`generativeqc.geometry.optimize_geometry`
+accepting `Cell`) and variable-cell enthalpy optimization
+(`generativeqc.geometry.optimize_cell` with `CellOptimizationOptions` and
+`CellOptimizationResult`) compose directly on top of analytic periodic forces
+and Cauchy stress across CPU and CUDA for admitted periodic methods. Fixed-cell periodic atomic Hessian-vector products via centered differences of
 native analytic periodic forces (`Calculator.hessian_vector_product`,
 unprojected), Γ-point and supercell force constants (`Calculator.hessian`,
 applying default symmetrization and translational ASR projection, and

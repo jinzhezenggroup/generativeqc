@@ -569,6 +569,10 @@ case "${GENERATIVEQC_CI_SHARD}" in
       # fresh-frontier priority so four workers finish them in ~5m (keeping
       # core-e free for test_periodic_r2scan_rks.py).
       [tests/python/test_periodic_hybrid_rks.py]=0
+      # Periodic fixed-cell and variable-cell optimization (P3.4): no
+      # historical core modulo slot. Route to core-f (9m baseline) without
+      # shifting ordinary core buckets.
+      [tests/python/test_periodic_cell_optimization.py]=5
       [tests/python/test_second_component_schedule.py]=0
       [tests/python/test_spherical_global_hybrid_basis.py]=1
       [tests/python/test_stationary_one_center_integrals.py]=5

@@ -316,6 +316,8 @@
     "generativeqc.extensions.xc.inspect": "generativeqc/extensions/xc.py:inspect",
     "generativeqc.extensions.xc.named": "generativeqc/extensions/xc.py:named",
     "generativeqc.geometry.AngleConstraint": "generativeqc/geometry.py:AngleConstraint",
+    "generativeqc.geometry.CellOptimizationOptions": "generativeqc/geometry.py:CellOptimizationOptions",
+    "generativeqc.geometry.CellOptimizationResult": "generativeqc/geometry.py:CellOptimizationResult",
     "generativeqc.geometry.ConstraintDiagnostic": "generativeqc/geometry.py:ConstraintDiagnostic",
     "generativeqc.geometry.DihedralConstraint": "generativeqc/geometry.py:DihedralConstraint",
     "generativeqc.geometry.DistanceConstraint": "generativeqc/geometry.py:DistanceConstraint",
@@ -324,6 +326,7 @@
     "generativeqc.geometry.OptimizationOptions": "generativeqc/geometry.py:OptimizationOptions",
     "generativeqc.geometry.evaluate_constraints": "generativeqc/geometry.py:evaluate_constraints",
     "generativeqc.geometry.minimize_geometry": "generativeqc/geometry.py:minimize_geometry",
+    "generativeqc.geometry.optimize_cell": "generativeqc/geometry.py:optimize_cell",
     "generativeqc.geometry.optimize_geometry": "generativeqc/geometry.py:optimize_geometry",
     "generativeqc.geometry.project_gradient_to_tangent_space": "generativeqc/geometry.py:project_gradient_to_tangent_space",
     "generativeqc.import_bse": "generativeqc/basis_import.py:import_bse",
@@ -4607,6 +4610,40 @@
         "behavior": "docstring"
       }
     },
+    "generativeqc/geometry.py:CellOptimizationOptions": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/user/geometry_optimization.md#python-geometry-constraints",
+        "values": "docs/user/geometry_optimization.md#python-geometry-diagnostics"
+      }
+    },
+    "generativeqc/geometry.py:CellOptimizationOptions.__post_init__": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/user/geometry_optimization.md#python-geometry-diagnostics",
+        "values": "docs/user/geometry_optimization.md#python-geometry-diagnostics"
+      }
+    },
+    "generativeqc/geometry.py:CellOptimizationResult": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/user/geometry_optimization.md#python-geometry-diagnostics",
+        "values": "docs/user/geometry_optimization.md#python-geometry-diagnostics"
+      }
+    },
+    "generativeqc/geometry.py:CellOptimizationResult.to_payload": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
     "generativeqc/geometry.py:ConstraintDiagnostic": {
       "kind": "class",
       "profile": "record",
@@ -4732,6 +4769,17 @@
       }
     },
     "generativeqc/geometry.py:minimize_geometry": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "backends": "docs/user/geometry_optimization.md#python-geometry-constraints",
+        "behavior": "docstring",
+        "errors": "docs/user/geometry_optimization.md#python-geometry-diagnostics",
+        "ownership": "docs/user/geometry_optimization.md#python-geometry-diagnostics",
+        "values": "docs/user/geometry_optimization.md#python-geometry-diagnostics"
+      }
+    },
+    "generativeqc/geometry.py:optimize_cell": {
       "kind": "function",
       "profile": "execution",
       "facets": {

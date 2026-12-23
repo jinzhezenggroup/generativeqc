@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import periodic as _periodic
 from ._api_types import Atom
 from .constants import ANGSTROM_TO_BOHR
 
@@ -26,9 +27,15 @@ if typing.TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
     from .calculator import Calculator
+    from .periodic import KPointSampling, OccupationMetadata
+
+_SQRT2 = math.sqrt(2.0)
+_CELL_OPT_PAYLOAD_SCHEMA = "generativeqc.periodic-cell-optimization.v1"
 
 __all__ = [
     "AngleConstraint",
+    "CellOptimizationOptions",
+    "CellOptimizationResult",
     "ConstraintDiagnostic",
     "DihedralConstraint",
     "DistanceConstraint",
@@ -37,6 +44,7 @@ __all__ = [
     "OptimizationOptions",
     "evaluate_constraints",
     "minimize_geometry",
+    "optimize_cell",
     "optimize_geometry",
     "project_gradient_to_tangent_space",
 ]
@@ -330,6 +338,142 @@ class GeometryOptimizationResult:
     jacobian_min_singular_value: float | None
     steps: int
     evaluations: int
+    cell: _periodic.Cell | None = None
+
+
+@dataclass(frozen=True)
+class CellOptimizationOptions:
+    """Explicit convergence and cell-constraint controls for variable-cell optimization.
+
+    ``force_tolerance`` bounds ``max_a ||F_a||`` in Hartree/Bohr and
+    ``stress_tolerance`` bounds the maximum absolute projected effective
+    Cauchy stress ``max_{a,b} |P_cell(sigma + P_ext * I)_{a,b}|`` in
+    Hartree/Bohr^3. ``strain_mask`` uses Voigt order
+    ``(xx, yy, zz, yz, xz, xy)`` to freeze selected symmetric strain components.
+    """
+
+    max_steps: int = 80
+    force_tolerance: float = 3e-4
+    stress_tolerance: float = 5e-5
+    max_atom_step: float = 0.35
+    max_strain_step: float = 0.05
+    history: int = 8
+    max_backtracks: int = 20
+    external_pressure_eh_bohr3: float = 0.0
+    relax_atoms: bool = True
+    hydrostatic_strain: bool = False
+    constant_volume: bool = False
+    strain_mask: tuple[bool, bool, bool, bool, bool, bool] = (
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+    )
+
+    def __post_init__(self) -> None:
+        """Validate positive finite convergence, step, pressure, and cell-constraint controls."""
+        for name in ("max_steps", "history", "max_backtracks"):
+            val = getattr(self, name)
+            if type(val) is not int or val < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        for name in (
+            "force_tolerance",
+            "stress_tolerance",
+            "max_atom_step",
+            "max_strain_step",
+        ):
+            val = _require_real_finite(getattr(self, name), name)
+            if val <= 0.0:
+                raise ValueError(f"{name} must be positive and finite")
+            object.__setattr__(self, name, val)
+        pressure = _require_real_finite(
+            self.external_pressure_eh_bohr3, "external_pressure_eh_bohr3"
+        )
+        object.__setattr__(self, "external_pressure_eh_bohr3", pressure)
+        for name in ("relax_atoms", "hydrostatic_strain", "constant_volume"):
+            val = getattr(self, name)
+            if type(val) is not bool:
+                raise TypeError(f"{name} must be a bool")
+        if isinstance(self.strain_mask, (str, bytes)):
+            raise TypeError("strain_mask must be a 6-element sequence of bool")
+        mask_tuple = tuple(self.strain_mask)
+        if len(mask_tuple) != 6 or any(type(flag) is not bool for flag in mask_tuple):
+            raise ValueError("strain_mask must be a 6-element sequence of bool")
+        object.__setattr__(self, "strain_mask", mask_tuple)
+        if self.hydrostatic_strain and self.constant_volume:
+            raise ValueError(
+                "hydrostatic_strain and constant_volume cannot both be True"
+            )
+        if (self.hydrostatic_strain or self.constant_volume) and not all(mask_tuple):
+            raise ValueError(
+                "hydrostatic_strain and constant_volume require an unrestricted strain_mask"
+            )
+        if not self.relax_atoms and not any(mask_tuple):
+            raise ValueError(
+                "at least one atomic or cell degree of freedom must be enabled"
+            )
+
+
+@dataclass(frozen=True, eq=False)
+class CellOptimizationResult:
+    """Detached outcome of variable-cell periodic enthalpy/energy optimization.
+
+    ``converged`` is ``True`` strictly when atomic force stationarity (when
+    ``relax_atoms=True``) and projected effective Cauchy stress stationarity
+    (``sigma + P_ext * I`` under any active hydrostatic, constant-volume, or
+    ``strain_mask`` constraint) are simultaneously verified.
+    """
+
+    converged: bool
+    status: str
+    detail: str
+    has_valid_state: bool
+    cell: _periodic.Cell
+    energy: float | None
+    enthalpy: float | None
+    forces: np.ndarray | None
+    stress: np.ndarray | None
+    effective_stress: np.ndarray | None
+    max_force: float | None
+    max_stress: float | None
+    projected_max_stress: float | None
+    volume: float
+    external_pressure_eh_bohr3: float
+    steps: int
+    evaluations: int
+    periodic_backend: str
+    method: str
+
+    def to_payload(self) -> dict[str, object]:
+        """Return a detached, JSON-serializable cell optimization record."""
+        return {
+            "schema": _CELL_OPT_PAYLOAD_SCHEMA,
+            "converged": self.converged,
+            "status": self.status,
+            "detail": self.detail,
+            "has_valid_state": self.has_valid_state,
+            "cell": self.cell.to_payload(),
+            "energy": self.energy,
+            "enthalpy": self.enthalpy,
+            "forces": None if self.forces is None else self.forces.tolist(),
+            "stress": None if self.stress is None else self.stress.tolist(),
+            "effective_stress": (
+                None
+                if self.effective_stress is None
+                else self.effective_stress.tolist()
+            ),
+            "max_force": self.max_force,
+            "max_stress": self.max_stress,
+            "projected_max_stress": self.projected_max_stress,
+            "volume": self.volume,
+            "external_pressure_eh_bohr3": self.external_pressure_eh_bohr3,
+            "steps": self.steps,
+            "evaluations": self.evaluations,
+            "periodic_backend": self.periodic_backend,
+            "method": self.method,
+        }
 
 
 class _ConstraintFailure(Exception):
@@ -1240,23 +1384,100 @@ def minimize_geometry(
 
 def optimize_geometry(
     calculator: Calculator,
-    atoms: Iterable[Atom | tuple[str | int, Sequence[float]]],
+    atoms: _periodic.Cell | Iterable[Atom | tuple[str | int, Sequence[float]]],
     *,
     constraints: Sequence[InternalConstraint] = (),
     options: OptimizationOptions | None = None,
-    charge: int = 0,
-    multiplicity: int = 1,
+    charge: int | None = None,
+    multiplicity: int | None = None,
+    kpoints: KPointSampling | None = None,
+    occupations: OccupationMetadata | None = None,
 ) -> GeometryOptimizationResult:
-    """Optimize a molecular geometry with an existing :class:`Calculator`.
+    """Optimize molecular or fixed-cell periodic atomic coordinates with a :class:`Calculator`.
 
     Every trial and accepted geometry invokes ``calculator.singlepoint`` with
-    ``properties=("energy", "forces")`` at the exact requested ``charge`` and
-    ``multiplicity`` without altering the calculator's method, basis, grid,
-    precision, or analytic force contract.
+    ``properties=("energy", "forces")`` without altering the calculator's
+    method, basis, grid, precision, or analytic force contract. When ``atoms``
+    is a periodic :class:`~generativeqc.Cell`, optimization relaxes atomic
+    positions at fixed direct lattice vectors, forwards ``kpoints`` and
+    ``occupations`` to every evaluation, validates periodic admission upfront,
+    and returns the relaxed periodic structure in ``result.cell`` (internal
+    constraints, if provided, act on the unwrapped Cartesian coordinates).
     """
-    if type(charge) is not int:
+    if isinstance(atoms, _periodic.Cell):
+        periodic_cell = atoms
+        val_kwargs: dict[str, typing.Any] = {
+            "requested_properties": frozenset({"energy", "forces"}),
+            "kpoints": kpoints,
+            "occupations": occupations,
+            "operation": "singlepoint",
+        }
+        if charge is not None:
+            val_kwargs["charge"] = charge
+        if multiplicity is not None:
+            val_kwargs["multiplicity"] = multiplicity
+        calculator._validate_periodic_request(periodic_cell, **val_kwargs)
+        coords0 = periodic_cell.positions
+
+        def _evaluate_periodic(coords_n3: np.ndarray) -> tuple[float, np.ndarray]:
+            sp = calculator.singlepoint(
+                periodic_cell.with_positions(coords_n3),
+                properties=("energy", "forces"),
+                kpoints=kpoints,
+                occupations=occupations,
+            )
+            if not sp.converged:
+                raise RuntimeError(
+                    "periodic SCF did not converge during geometry optimization"
+                )
+            if sp.forces is None:
+                raise RuntimeError(
+                    "calculator.singlepoint did not return analytic periodic forces"
+                )
+            return float(sp.energy), np.asarray(sp.forces, dtype=np.float64)
+
+        raw = minimize_geometry(
+            coords0,
+            _evaluate_periodic,
+            constraints=constraints,
+            options=options,
+        )
+        final_cell = periodic_cell.with_positions(raw.coordinates)
+        return GeometryOptimizationResult(
+            converged=raw.converged,
+            status=raw.status,
+            detail=raw.detail,
+            has_valid_state=raw.has_valid_state,
+            atoms=final_cell.atoms,
+            coordinates=raw.coordinates,
+            energy=raw.energy,
+            forces=raw.forces,
+            projected_forces=raw.projected_forces,
+            max_force=raw.max_force,
+            projected_max_force=raw.projected_max_force,
+            projected_gradient_norm=raw.projected_gradient_norm,
+            constraint_residual_norm=raw.constraint_residual_norm,
+            max_constraint_residual=raw.max_constraint_residual,
+            constraint_diagnostics=raw.constraint_diagnostics,
+            jacobian_min_singular_value=raw.jacobian_min_singular_value,
+            steps=raw.steps,
+            evaluations=raw.evaluations,
+            cell=final_cell,
+        )
+
+    if kpoints is not None:
+        raise ValueError(
+            "kpoints can only be specified for periodic Cell optimizations"
+        )
+    if occupations is not None:
+        raise ValueError(
+            "occupations can only be specified for periodic Cell optimizations"
+        )
+    resolved_charge = 0 if charge is None else charge
+    resolved_multiplicity = 1 if multiplicity is None else multiplicity
+    if type(resolved_charge) is not int:
         raise TypeError("charge must be an integer")
-    if type(multiplicity) is not int or multiplicity < 1:
+    if type(resolved_multiplicity) is not int or resolved_multiplicity < 1:
         raise ValueError("multiplicity must be a positive integer")
     normalized_atoms = tuple(Atom.from_value(item) for item in atoms)
     if not normalized_atoms:
@@ -1272,8 +1493,8 @@ def optimize_geometry(
         )
         sp = calculator.singlepoint(
             current_atoms,
-            charge=charge,
-            multiplicity=multiplicity,
+            charge=resolved_charge,
+            multiplicity=resolved_multiplicity,
             properties=("energy", "forces"),
         )
         if sp.forces is None:
@@ -1309,4 +1530,539 @@ def optimize_geometry(
         jacobian_min_singular_value=raw.jacobian_min_singular_value,
         steps=raw.steps,
         evaluations=raw.evaluations,
+        cell=None,
     )
+
+
+def _sym3_to_voigt6(mat: np.ndarray) -> np.ndarray:
+    """Pack a symmetric 3x3 tensor into an orthonormal Voigt-6 vector (Frobenius-preserving)."""
+    return np.array(
+        [
+            mat[0, 0],
+            mat[1, 1],
+            mat[2, 2],
+            _SQRT2 * mat[1, 2],
+            _SQRT2 * mat[0, 2],
+            _SQRT2 * mat[0, 1],
+        ],
+        dtype=np.float64,
+    )
+
+
+def _voigt6_to_sym3(vec: np.ndarray) -> np.ndarray:
+    """Unpack an orthonormal Voigt-6 vector into a symmetric 3x3 matrix."""
+    inv_s2 = 1.0 / _SQRT2
+    return np.array(
+        [
+            [vec[0], inv_s2 * vec[5], inv_s2 * vec[4]],
+            [inv_s2 * vec[5], vec[1], inv_s2 * vec[3]],
+            [inv_s2 * vec[4], inv_s2 * vec[3], vec[2]],
+        ],
+        dtype=np.float64,
+    )
+
+
+def _cell_deformation_from_voigt(
+    e_voigt: np.ndarray,
+    opts: CellOptimizationOptions,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Build raw ``F_raw = I + E`` and physical deformation ``F`` (volume-normalized if needed)."""
+    if opts.hydrostatic_strain:
+        alpha = float(e_voigt[0] + e_voigt[1] + e_voigt[2]) / 3.0
+        f_raw = np.eye(3, dtype=np.float64) * (1.0 + alpha)
+    else:
+        mask = np.asarray(opts.strain_mask, dtype=np.float64)
+        f_raw = np.eye(3, dtype=np.float64) + _voigt6_to_sym3(e_voigt * mask)
+    det_raw = float(np.linalg.det(f_raw))
+    if not math.isfinite(det_raw) or det_raw <= 0.1:
+        return f_raw, f_raw, det_raw
+    if opts.constant_volume:
+        f_phys = f_raw / (det_raw ** (1.0 / 3.0))
+        return f_raw, f_phys, det_raw
+    return f_raw, f_raw, det_raw
+
+
+def _cell_gradient_in_packed_coords(
+    forces: np.ndarray,
+    stress: np.ndarray,
+    *,
+    volume: float,
+    f_raw: np.ndarray,
+    f_phys: np.ndarray,
+    cell_scale: float,
+    opts: CellOptimizationOptions,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute exact enthalpy gradient wrt reference-cell atomic coords and scaled Voigt strain.
+
+    With ``A = A_0 @ F_phys^T`` and ``r_I = x_{a,I} @ F_phys^T`` (so fractional
+    coordinates ``s_I = x_{a,I} @ A_0^{-1}`` move affinely with the lattice):
+    - ``dH / dx_{a,I} = -F_I @ F_phys`` (exact);
+    - ``dH / dE = 0.5 * V * (F_raw^{-1} @ sigma_drive + sigma_drive @ F_raw^{-1})``
+      where ``sigma_drive = sigma + P_ext * I`` (or its traceless deviatoric
+      part when ``constant_volume=True``).
+
+    Returns ``(grad_packed, eff_stress, proj_stress)`` where ``proj_stress`` is
+    the projected pulled-back effective stress tensor matching the exact
+    stationarity condition ``grad_strain == 0`` on the active strain subspace.
+    """
+    eff_stress = stress + np.eye(3, dtype=np.float64) * opts.external_pressure_eh_bohr3
+
+    if opts.relax_atoms:
+        grad_atoms = (-forces @ f_phys).reshape(-1)
+    else:
+        grad_atoms = np.zeros(forces.size, dtype=np.float64)
+
+    f_raw_inv = np.linalg.inv(f_raw)
+    if opts.hydrostatic_strain:
+        # F_raw = (1 + alpha) * I, so dH/d(e_xx) = dH/d(e_yy) = dH/d(e_zz) = (V/3) * tr(sigma_eff)/(1+alpha).
+        iso_drive = float(np.trace(eff_stress)) / 3.0
+        proj_stress = np.eye(3, dtype=np.float64) * (iso_drive * float(f_raw_inv[0, 0]))
+        grad_strain_voigt = _sym3_to_voigt6(volume * proj_stress) / cell_scale
+    else:
+        sigma_drive = (
+            eff_stress
+            - np.eye(3, dtype=np.float64) * (float(np.trace(eff_stress)) / 3.0)
+            if opts.constant_volume
+            else eff_stress
+        )
+        pulled_back = 0.5 * (f_raw_inv @ sigma_drive + sigma_drive @ f_raw_inv.T)
+        mask = np.asarray(opts.strain_mask, dtype=np.float64)
+        proj_voigt = _sym3_to_voigt6(pulled_back) * mask
+        proj_stress = _voigt6_to_sym3(proj_voigt)
+        grad_strain_voigt = (volume * proj_voigt) / cell_scale
+
+    return np.concatenate((grad_atoms, grad_strain_voigt)), eff_stress, proj_stress
+
+
+def _minimize_cell(
+    cell: _periodic.Cell,
+    evaluator: Callable[[_periodic.Cell], tuple[float, np.ndarray, np.ndarray]],
+    *,
+    options: CellOptimizationOptions | None = None,
+    periodic_backend: str = "cpu",
+    method: str = "custom",
+) -> CellOptimizationResult:
+    """Minimize periodic enthalpy ``E + P_ext * V`` over atomic and lattice degrees of freedom."""
+    if not isinstance(cell, _periodic.Cell):
+        raise TypeError("cell must be a Cell instance")
+    if not callable(evaluator):
+        raise TypeError("evaluator must be callable")
+    opts = CellOptimizationOptions() if options is None else options
+    if not isinstance(opts, CellOptimizationOptions):
+        raise TypeError("options must be a CellOptimizationOptions instance")
+
+    natoms = len(cell.atoms)
+    n_atom_dof = 3 * natoms
+    lat0 = cell.lattice_matrix
+    pos0 = cell.positions
+    vol0 = float(cell.volume)
+    cell_scale = (vol0 ** (1.0 / 3.0)) * math.sqrt(float(natoms))
+
+    evaluations = 0
+
+    def _build_cell_from_z(
+        z: np.ndarray,
+    ) -> tuple[_periodic.Cell, np.ndarray, np.ndarray] | None:
+        x_a = z[:n_atom_dof].reshape(natoms, 3)
+        e_voigt = z[n_atom_dof:] / cell_scale
+        f_raw, f_phys, det_raw = _cell_deformation_from_voigt(e_voigt, opts)
+        if not math.isfinite(det_raw) or det_raw <= 0.1:
+            return None
+        new_lat = lat0 @ f_phys.T
+        new_pos = x_a @ f_phys.T
+        if not np.isfinite(new_lat).all() or not np.isfinite(new_pos).all():
+            return None
+        try:
+            trial_cell = cell.with_lattice(new_lat).with_positions(new_pos)
+        except ValueError:
+            return None
+        return trial_cell, f_raw, f_phys
+
+    def _checked_eval(
+        trial_cell: _periodic.Cell,
+    ) -> tuple[float, float, np.ndarray, np.ndarray]:
+        nonlocal evaluations
+        e_raw, f_raw_arr, s_raw_arr = evaluator(trial_cell)
+        evaluations += 1
+        energy = float(e_raw)
+        forces = np.asarray(f_raw_arr, dtype=np.float64)
+        stress = np.asarray(s_raw_arr, dtype=np.float64)
+        if (
+            not math.isfinite(energy)
+            or forces.shape != (natoms, 3)
+            or not np.isfinite(forces).all()
+            or stress.shape != (3, 3)
+            or not np.isfinite(stress).all()
+        ):
+            raise ValueError(
+                "periodic cell evaluator returned nonfinite energy, forces, or stress"
+            )
+        stress_sym = 0.5 * (stress + stress.T)
+        enthalpy = energy + opts.external_pressure_eh_bohr3 * float(trial_cell.volume)
+        if not math.isfinite(enthalpy):
+            raise ValueError("periodic cell enthalpy is nonfinite")
+        return energy, enthalpy, forces.copy(), stress_sym
+
+    def _make_result(
+        *,
+        converged: bool,
+        status: str,
+        detail: str,
+        cur_cell: _periodic.Cell,
+        energy: float,
+        enthalpy: float,
+        forces: np.ndarray,
+        stress: np.ndarray,
+        eff_stress: np.ndarray,
+        proj_stress: np.ndarray,
+        steps: int,
+    ) -> CellOptimizationResult:
+        return CellOptimizationResult(
+            converged=converged,
+            status=status,
+            detail=detail,
+            has_valid_state=True,
+            cell=cur_cell,
+            energy=energy,
+            enthalpy=enthalpy,
+            forces=_readonly_copy(forces),
+            stress=_readonly_copy(stress),
+            effective_stress=_readonly_copy(eff_stress),
+            max_force=_max_atomic_norm(forces.reshape(-1)),
+            max_stress=float(np.max(np.abs(eff_stress))),
+            projected_max_stress=float(np.max(np.abs(proj_stress))),
+            volume=float(cur_cell.volume),
+            external_pressure_eh_bohr3=opts.external_pressure_eh_bohr3,
+            steps=steps,
+            evaluations=evaluations,
+            periodic_backend=periodic_backend,
+            method=method,
+        )
+
+    z = np.concatenate((pos0.reshape(-1), np.zeros(6, dtype=np.float64)))
+    built0 = _build_cell_from_z(z)
+    assert built0 is not None
+    cur_cell, f_raw, f_phys = built0
+    try:
+        cur_e, cur_h, cur_forces, cur_stress = _checked_eval(cur_cell)
+    except Exception as exc:  # noqa: BLE001
+        return CellOptimizationResult(
+            converged=False,
+            status="evaluation_failed",
+            detail=f"{type(exc).__name__}: {exc}",
+            has_valid_state=False,
+            cell=cell,
+            energy=None,
+            enthalpy=None,
+            forces=None,
+            stress=None,
+            effective_stress=None,
+            max_force=None,
+            max_stress=None,
+            projected_max_stress=None,
+            volume=vol0,
+            external_pressure_eh_bohr3=opts.external_pressure_eh_bohr3,
+            steps=0,
+            evaluations=evaluations,
+            periodic_backend=periodic_backend,
+            method=method,
+        )
+
+    s_hist: list[np.ndarray] = []
+    y_hist: list[np.ndarray] = []
+    rho_hist: list[float] = []
+
+    for step in range(opts.max_steps + 1):
+        grad, eff_stress, proj_stress = _cell_gradient_in_packed_coords(
+            cur_forces,
+            cur_stress,
+            volume=float(cur_cell.volume),
+            f_raw=f_raw,
+            f_phys=f_phys,
+            cell_scale=cell_scale,
+            opts=opts,
+        )
+        max_f = _max_atomic_norm(cur_forces.reshape(-1))
+        proj_max_s = float(np.max(np.abs(proj_stress)))
+        if (
+            not opts.relax_atoms or max_f <= opts.force_tolerance
+        ) and proj_max_s <= opts.stress_tolerance:
+            return _make_result(
+                converged=True,
+                status="converged",
+                detail="atomic force and projected stress tolerances satisfied",
+                cur_cell=cur_cell,
+                energy=cur_e,
+                enthalpy=cur_h,
+                forces=cur_forces,
+                stress=cur_stress,
+                eff_stress=eff_stress,
+                proj_stress=proj_stress,
+                steps=step,
+            )
+        if step == opts.max_steps:
+            return _make_result(
+                converged=False,
+                status="max_steps_exceeded",
+                detail=(
+                    f"cell optimization did not converge within {opts.max_steps} steps "
+                    f"(max_force={max_f:.3e}, projected_max_stress={proj_max_s:.3e})"
+                ),
+                cur_cell=cur_cell,
+                energy=cur_e,
+                enthalpy=cur_h,
+                forces=cur_forces,
+                stress=cur_stress,
+                eff_stress=eff_stress,
+                proj_stress=proj_stress,
+                steps=step,
+            )
+
+        # Two-loop L-BFGS search direction on the active subspace.
+        q = grad.copy()
+        alphas: list[float] = []
+        for s_k, y_k, rho_k in zip(
+            reversed(s_hist), reversed(y_hist), reversed(rho_hist), strict=True
+        ):
+            a_k = rho_k * float(np.dot(s_k, q))
+            alphas.append(a_k)
+            q -= a_k * y_k
+        if s_hist:
+            gamma = float(np.dot(s_hist[-1], y_hist[-1])) / float(
+                np.dot(y_hist[-1], y_hist[-1])
+            )
+        else:
+            gamma = 1.0
+        r_vec = gamma * q
+        for s_k, y_k, rho_k, a_k in zip(
+            s_hist, y_hist, rho_hist, reversed(alphas), strict=True
+        ):
+            b_k = rho_k * float(np.dot(y_k, r_vec))
+            r_vec += s_k * (a_k - b_k)
+        direction = -r_vec
+        # Re-project direction onto the active cell/atomic subspace.
+        if not opts.relax_atoms:
+            direction[:n_atom_dof] = 0.0
+        if opts.hydrostatic_strain:
+            iso_d = float(np.sum(direction[n_atom_dof : n_atom_dof + 3])) / 3.0
+            direction[n_atom_dof:] = np.array(
+                [iso_d, iso_d, iso_d, 0.0, 0.0, 0.0], dtype=np.float64
+            )
+        else:
+            direction[n_atom_dof:] *= np.asarray(opts.strain_mask, dtype=np.float64)
+
+        if float(np.dot(grad, direction)) >= 0.0:
+            s_hist.clear()
+            y_hist.clear()
+            rho_hist.clear()
+            direction = -grad
+
+        # Cap atomic displacement and strain component step uniformly to preserve descent.
+        scale = 1.0
+        if opts.relax_atoms and natoms > 0:
+            atom_norms = np.linalg.norm(
+                direction[:n_atom_dof].reshape(natoms, 3), axis=1
+            )
+            max_da = float(np.max(atom_norms))
+            if max_da > opts.max_atom_step:
+                scale = min(scale, opts.max_atom_step / max_da)
+        d_strain_mat = _voigt6_to_sym3(direction[n_atom_dof:] / cell_scale)
+        max_de = float(np.max(np.abs(d_strain_mat)))
+        if max_de > opts.max_strain_step:
+            scale = min(scale, opts.max_strain_step / max_de)
+        step_vec = direction * scale
+
+        # Backtracking Armijo line search.
+        slope = float(np.dot(grad, step_vec))
+        accepted = False
+        alpha_ls = 1.0
+        trial_z = z
+        trial_cell = cur_cell
+        trial_f_raw = f_raw
+        trial_f_phys = f_phys
+        trial_e = cur_e
+        trial_h = cur_h
+        trial_forces = cur_forces
+        trial_stress = cur_stress
+
+        for _ in range(opts.max_backtracks):
+            cand_z = z + alpha_ls * step_vec
+            built = _build_cell_from_z(cand_z)
+            if built is None:
+                alpha_ls *= 0.5
+                continue
+            cand_cell, cand_f_raw, cand_f_phys = built
+            try:
+                cand_e, cand_h, cand_forces, cand_stress = _checked_eval(cand_cell)
+            except Exception as exc:  # noqa: BLE001
+                return _make_result(
+                    converged=False,
+                    status="evaluation_failed",
+                    detail=f"{type(exc).__name__}: {exc}",
+                    cur_cell=cur_cell,
+                    energy=cur_e,
+                    enthalpy=cur_h,
+                    forces=cur_forces,
+                    stress=cur_stress,
+                    eff_stress=eff_stress,
+                    proj_stress=proj_stress,
+                    steps=step,
+                )
+            if cand_h <= cur_h + 1e-4 * alpha_ls * slope + 1e-12:
+                trial_z = cand_z
+                trial_cell = cand_cell
+                trial_f_raw = cand_f_raw
+                trial_f_phys = cand_f_phys
+                trial_e = cand_e
+                trial_h = cand_h
+                trial_forces = cand_forces
+                trial_stress = cand_stress
+                accepted = True
+                break
+            alpha_ls *= 0.5
+
+        if not accepted:
+            return _make_result(
+                converged=False,
+                status="line_search_failed",
+                detail=(
+                    f"backtracking line search failed to decrease enthalpy after "
+                    f"{opts.max_backtracks} trials"
+                ),
+                cur_cell=cur_cell,
+                energy=cur_e,
+                enthalpy=cur_h,
+                forces=cur_forces,
+                stress=cur_stress,
+                eff_stress=eff_stress,
+                proj_stress=proj_stress,
+                steps=step,
+            )
+
+        new_grad, _, _ = _cell_gradient_in_packed_coords(
+            trial_forces,
+            trial_stress,
+            volume=float(trial_cell.volume),
+            f_raw=trial_f_raw,
+            f_phys=trial_f_phys,
+            cell_scale=cell_scale,
+            opts=opts,
+        )
+        s_vec = trial_z - z
+        y_vec = new_grad - grad
+        sy = float(np.dot(s_vec, y_vec))
+        sn = float(np.linalg.norm(s_vec))
+        yn = float(np.linalg.norm(y_vec))
+        if sy > 1e-12 * sn * yn:
+            s_hist.append(s_vec)
+            y_hist.append(y_vec)
+            rho_hist.append(1.0 / sy)
+            if len(s_hist) > opts.history:
+                s_hist.pop(0)
+                y_hist.pop(0)
+                rho_hist.pop(0)
+        z = trial_z
+        cur_cell = trial_cell
+        f_raw = trial_f_raw
+        f_phys = trial_f_phys
+        cur_e = trial_e
+        cur_h = trial_h
+        cur_forces = trial_forces
+        cur_stress = trial_stress
+
+    raise RuntimeError("unreachable cell optimization loop exit")
+
+
+def optimize_cell(
+    calculator: Calculator,
+    cell: _periodic.Cell,
+    *,
+    options: CellOptimizationOptions | None = None,
+    kpoints: KPointSampling | None = None,
+    occupations: OccupationMetadata | None = None,
+    charge: int | None = None,
+    multiplicity: int | None = None,
+) -> CellOptimizationResult:
+    """Jointly optimize periodic atomic positions and direct lattice vectors.
+
+    Minimizes enthalpy ``E(R, A) + P_ext * V(A)`` using analytic periodic forces
+    and analytic Cauchy stress from ``calculator.singlepoint(...,
+    properties=("energy", "forces", "stress"))`` without altering the
+    calculator's method, basis, grid, precision, or backend contract. Supports
+    full triclinic cell relaxation as well as hydrostatic volume-only,
+    constant-volume shape-only, and Voigt ``strain_mask`` constraints via
+    :class:`CellOptimizationOptions`.
+    """
+    if not isinstance(cell, _periodic.Cell):
+        raise TypeError("cell must be a Cell instance")
+    opts = CellOptimizationOptions() if options is None else options
+    if not isinstance(opts, CellOptimizationOptions):
+        raise TypeError("options must be a CellOptimizationOptions instance")
+
+    val_kwargs: dict[str, typing.Any] = {
+        "requested_properties": frozenset({"energy", "forces", "stress"}),
+        "kpoints": kpoints,
+        "occupations": occupations,
+        "operation": "singlepoint",
+    }
+    if charge is not None:
+        val_kwargs["charge"] = charge
+    if multiplicity is not None:
+        val_kwargs["multiplicity"] = multiplicity
+    calculator._validate_periodic_request(cell, **val_kwargs)
+
+    executed_backend = str(calculator._device_name)
+
+    def _evaluate(trial_cell: _periodic.Cell) -> tuple[float, np.ndarray, np.ndarray]:
+        nonlocal executed_backend
+        sp = calculator.singlepoint(
+            trial_cell,
+            properties=("energy", "forces", "stress"),
+            kpoints=kpoints,
+            occupations=occupations,
+        )
+        if not sp.converged:
+            raise RuntimeError(
+                "periodic SCF did not converge during variable-cell optimization"
+            )
+        if sp.forces is None or sp.stress is None:
+            raise RuntimeError(
+                "calculator.singlepoint did not return analytic periodic forces and stress"
+            )
+        executed_backend = str(sp.executed_backend)
+        return (
+            float(sp.energy),
+            np.asarray(sp.forces, dtype=np.float64),
+            np.asarray(sp.stress, dtype=np.float64),
+        )
+
+    res = _minimize_cell(
+        cell,
+        _evaluate,
+        options=opts,
+        periodic_backend=executed_backend,
+        method=str(calculator._method_name),
+    )
+    if res.periodic_backend != executed_backend:
+        return CellOptimizationResult(
+            converged=res.converged,
+            status=res.status,
+            detail=res.detail,
+            has_valid_state=res.has_valid_state,
+            cell=res.cell,
+            energy=res.energy,
+            enthalpy=res.enthalpy,
+            forces=res.forces,
+            stress=res.stress,
+            effective_stress=res.effective_stress,
+            max_force=res.max_force,
+            max_stress=res.max_stress,
+            projected_max_stress=res.projected_max_stress,
+            volume=res.volume,
+            external_pressure_eh_bohr3=res.external_pressure_eh_bohr3,
+            steps=res.steps,
+            evaluations=res.evaluations,
+            periodic_backend=executed_backend,
+            method=res.method,
+        )
+    return res
