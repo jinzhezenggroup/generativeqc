@@ -207,6 +207,88 @@ def test_periodic_estimate_resources_validation_guards() -> None:
             other.estimate_resources(cell)
 
 
+def test_periodic_resource_accounting_exact_topology_and_df_budget() -> None:
+    """Verify exact contraction rows, explicit Shell bases, Treutler grid, GFN2 layout, and DF budget."""
+    import json
+
+    from generativeqc import Primitive, Shell
+    from generativeqc.basis import BasisProvenance, BasisSet, BasisShell, ElementBasis
+
+    cell = _h2_cell()
+
+    # 1. General-contraction BasisShell with 2 contraction rows per H must yield 4 AOs.
+    gen_basis = BasisSet(
+        name="custom-2row-s",
+        elements=(
+            ElementBasis(
+                atomic_number=1,
+                shells=(
+                    BasisShell(
+                        angular_momentum=0,
+                        exponents=("3.42525091", "0.62391373", "0.16885540"),
+                        coefficients=(
+                            ("0.15432897", "0.53532814", "0.44463454"),
+                            ("0.0", "0.0", "1.0"),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        provenance=BasisProvenance(
+            source="unit-test",
+            version="1",
+            license="MIT",
+            checksum="0" * 64,
+        ),
+        representation="cartesian",
+    )
+    calc_gen = gqc.Calculator("pbe-rks", basis=gen_basis, device="cpu")
+    plan_gen = calc_gen.estimate_resources(cell).require_feasible()
+    topo_gen = json.loads(plan_gen.requests[0].identity.topology)
+    assert topo_gen["max_nbf"] == 4
+    # Treutler(3) for 2 H atoms has far more than 2 points (not 3*0*0=1).
+    assert topo_gen["grid_points"] > 1000
+    # Even-tempered aux basis for s-only orbital basis generates both s and p channels.
+    assert topo_gen["max_naux"] > 4
+
+    # 2. Explicit Sequence[Shell] with 6 s shells per H -> 12 AOs.
+    explicit_shells = tuple(
+        Shell(
+            atom_index=atom_idx,
+            angular_momentum=0,
+            primitives=(Primitive(exponent=0.5 * (k + 1), coefficient=1.0),),
+        )
+        for atom_idx in (0, 1)
+        for k in range(6)
+    )
+    calc_shells = gqc.Calculator("pbe-rks", basis=explicit_shells, device="cpu")
+    plan_shells = calc_shells.estimate_resources(cell).require_feasible()
+    topo_shells = json.loads(plan_shells.requests[0].identity.topology)
+    assert topo_shells["max_nbf"] == 12
+
+    # 3. Insufficient density_fitting_memory_budget_bytes marks plan infeasible.
+    calc_tiny_df = gqc.Calculator(
+        "pbe-rks",
+        basis="sto-3g",
+        device="cpu",
+        density_fitting_memory_budget_bytes=1,
+    )
+    plan_tiny_df = calc_tiny_df.estimate_resources(cell)
+    assert plan_tiny_df.status == "infeasible"
+    assert plan_tiny_df.diagnostic is not None
+    assert "density_fitting_memory_budget_bytes" in plan_tiny_df.diagnostic
+
+    # 4. GFN2-xTB charges 13 nbf^2 one-electron matrices (4 + 3 dipole + 6 quadrupole)
+    #    and 18 doubles/pair Ewald multipole matrices.
+    calc_gfn2 = gqc.Calculator("gfn2-xtb", device="cpu")
+    plan_gfn2 = calc_gfn2.estimate_resources(cell).require_feasible()
+    est_by_name = {
+        e.name: e.bytes for e in plan_gfn2.requests[0].candidates[0].estimates
+    }
+    assert est_by_name["periodic_gfn2_one_electron"] >= 13 * 2 * 2 * 8
+    assert est_by_name["periodic_gfn2_multipole_ewald"] >= 8 * 8 * 18 * 8
+
+
 @pytest.mark.parametrize(
     ("method", "basis", "use_kpts"),
     [

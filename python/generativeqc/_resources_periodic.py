@@ -11,6 +11,7 @@ feasibility and dominance diagnostics to the native C++ composition engine
 from __future__ import annotations
 
 import json
+import math
 import typing
 
 from generativeqc_compiler.common.resources import (
@@ -27,87 +28,280 @@ from .periodic import Cell, KPointSampling, OccupationMetadata
 from .resources_basis import _basis_shape
 
 _PERIODIC_XC_TILE_POINTS = 2048
-_DEFAULT_GRID_RADIAL = 75
-_DEFAULT_GRID_POLAR = 14
-_DEFAULT_GRID_AZIMUTH = 28
+_CUDA_PERIODIC_XC_TILE_POINTS = 4096
+_CUDA_MAX_DEVICE_AO_CACHE_BYTES = 256 * 1024 * 1024
+_DEFAULT_EVEN_TEMPERED_BETA = 2.0
+
+# Exact spherical valence AO counts per element (Z = 1..86) matching
+# src/xtb/native/data/parameters/gfn2.hpp (kElements + kShells).
+_GFN2_AO_COUNTS: tuple[int, ...] = (
+    1,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    9,
+    4,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    4,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    4,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    4,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    4,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    4,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    4,
+    4,
+    4,
+    4,
+    4,
+    9,
+    9,
+)
 
 
 def _gfn2_valence_ao_count(atomic_number: int) -> int:
-    """Return the minimal GFN2-xTB valence AO count for an atomic number."""
-    if atomic_number <= 2:
-        return 1
-    if atomic_number <= 10:
-        return 4
-    return 9
+    """Return the exact native GFN2-xTB spherical valence AO count for Z = 1..86."""
+    if 1 <= atomic_number <= len(_GFN2_AO_COUNTS):
+        return _GFN2_AO_COUNTS[atomic_number - 1]
+    raise ValueError(
+        f"GFN2-xTB supports elements Z=1..{len(_GFN2_AO_COUNTS)}, got {atomic_number}"
+    )
 
 
-def _basis_ao_and_ecp_counts(
+def _resolve_periodic_shells(
     basis: typing.Any,
     cell: Cell,
     *,
+    representation: str,
     library: typing.Any,
-) -> tuple[int, bool]:
-    """Compute exact expanded AO count and ECP presence for a periodic Cell."""
-    if isinstance(basis, BasisSet):
-        angular: list[int] = []
-        primitives: list[int] = []
+) -> tuple[tuple[typing.Any, ...], str, bool] | None:
+    """Resolve a periodic orbital or auxiliary basis to concrete expanded Shells.
+
+    Returns ``(shells, representation, has_ecp)`` or ``None`` if the basis
+    cannot be resolved without guessing.
+    """
+    from ._api_types import Shell
+    from .resources_hf import _resource_basis_snapshot
+
+    selected = basis
+    if isinstance(basis, str):
+        try:
+            selected = _resource_basis_snapshot(basis, representation, library)
+        except (FileNotFoundError, KeyError, LookupError, TypeError, ValueError):
+            return None
+
+    if isinstance(selected, BasisSet):
         has_ecp = False
         for atom in cell.atoms:
-            elem = basis.by_element.get(atom.atomic_number)
+            elem = selected.by_element.get(atom.atomic_number)
             if elem is None:
                 raise ValueError(
-                    f"basis {basis.name!r} has no shells for atomic number {atom.atomic_number}"
+                    f"basis {selected.name!r} has no shells for atomic number {atom.atomic_number}"
                 )
             if elem.ecp_core_electrons > 0 or elem.ecp_data:
                 has_ecp = True
-            for shell in elem.shells:
-                angular.append(int(shell.angular_momentum))
-                primitives.append(len(shell.exponents))
-        shape = _basis_shape(
-            angular,
-            primitives,
-            basis.representation,
-            library=library,
-        )
-        return int(shape["nbf"]), has_ecp
-    # Fallback conservative valence-size estimate when basis is a string name not
-    # yet expanded into a BasisSet object.
-    nbf = sum(
-        5 if atom.atomic_number <= 2 else (14 if atom.atomic_number <= 18 else 24)
-        for atom in cell.atoms
+        shells = tuple(selected.shells_for(cell.atoms))
+        return shells, selected.representation, has_ecp
+
+    if hasattr(selected, "shells_for"):
+        shells = tuple(selected.shells_for(cell.atoms))
+        mode = getattr(selected, "representation", representation) or representation
+        return shells, str(mode), False
+
+    if (
+        isinstance(selected, (list, tuple))
+        and selected
+        and all(isinstance(sh, Shell) for sh in selected)
+    ):
+        return tuple(selected), representation, False
+
+    return None
+
+
+def _basis_ao_and_shells(
+    basis: typing.Any,
+    cell: Cell,
+    *,
+    representation: str,
+    library: typing.Any,
+) -> tuple[int, tuple[typing.Any, ...], bool] | None:
+    """Compute exact expanded AO count, shells, and ECP flag for a periodic Cell."""
+    resolved = _resolve_periodic_shells(
+        basis, cell, representation=representation, library=library
     )
-    return max(1, nbf), False
+    if resolved is None:
+        return None
+    shells, mode, has_ecp = resolved
+    if not shells:
+        return None
+    angular = tuple(int(sh.angular_momentum) for sh in shells)
+    primitives = tuple(len(sh.primitives) for sh in shells)
+    shape = _basis_shape(angular, primitives, mode, library=library)
+    return int(shape["nbf"]), shells, has_ecp
+
+
+def _even_tempered_aux_ao_count(
+    orbital_shells: tuple[typing.Any, ...],
+    cell: Cell,
+    *,
+    beta: float = _DEFAULT_EVEN_TEMPERED_BETA,
+) -> int:
+    """Reproduce native ``make_even_tempered_auxiliary_basis`` spherical AO count.
+
+    Mirrors ``src/integrals/periodic_gaussian.cpp:781-885`` so automatic RS-GDF
+    auxiliary dimensions match native even-tempered generation for every element
+    and orbital exponent range, including single-primitive s bases.
+    """
+    elem_max_l: dict[int, int] = {}
+    elem_bounds: dict[int, dict[int, tuple[float, float]]] = {}
+    for sh in orbital_shells:
+        atom_idx = int(sh.atom_index)
+        z = int(cell.atoms[atom_idx].atomic_number)
+        l_val = int(sh.angular_momentum)
+        elem_max_l[z] = max(elem_max_l.get(z, 0), l_val)
+        l_map = elem_bounds.setdefault(z, {})
+        emin, emax = l_map.get(l_val, (math.inf, 0.0))
+        for prim in sh.primitives:
+            exp_val = float(prim.exponent)
+            emin = min(emin, exp_val)
+            emax = max(emax, exp_val)
+        l_map[l_val] = (emin, emax)
+
+    sqrt_beta = math.sqrt(beta)
+    elem_aux_ao: dict[int, int] = {}
+    for z, l_map in elem_bounds.items():
+        max_aux_l = min(max(2 * elem_max_l[z], 1), 4)
+        all_lo = min(2.0 * b[0] for b in l_map.values())
+        all_hi = max(2.0 * b[1] for b in l_map.values())
+        ao_for_elem = 0
+        for aux_l in range(max_aux_l + 1):
+            alpha_lo = math.inf
+            alpha_hi = 0.0
+            for l1, b1 in l_map.items():
+                for l2, b2 in l_map.items():
+                    if l1 + l2 < aux_l:
+                        continue
+                    alpha_lo = min(alpha_lo, b1[0] + b2[0])
+                    alpha_hi = max(alpha_hi, b1[1] + b2[1])
+            if not math.isfinite(alpha_lo) or not (alpha_hi > 0.0):
+                alpha_lo = all_lo
+                alpha_hi = all_hi
+            if not math.isfinite(alpha_lo) or not (alpha_hi > 0.0):
+                continue
+            start = alpha_lo / sqrt_beta
+            stop = alpha_hi * sqrt_beta
+            a = start
+            guard = 0
+            shells_at_l = 0
+            while a <= stop * (1.0 + 1.0e-12) and guard < 64:
+                shells_at_l += 1
+                a *= beta
+                guard += 1
+            ao_for_elem += shells_at_l * (2 * aux_l + 1)
+        elem_aux_ao[z] = ao_for_elem
+
+    return max(1, sum(elem_aux_ao[int(atom.atomic_number)] for atom in cell.atoms))
 
 
 def _aux_basis_ao_count(
     aux_basis: typing.Any,
+    orbital_shells: tuple[typing.Any, ...],
     cell: Cell,
-    primary_nbf: int,
     *,
+    representation: str,
     library: typing.Any,
-) -> int:
-    """Compute auxiliary basis AO count for periodic RS-GDF estimation."""
-    if isinstance(aux_basis, BasisSet):
-        try:
-            naux, _ = _basis_ao_and_ecp_counts(aux_basis, cell, library=library)
-            return max(1, naux)
-        except ValueError:
-            pass
-    # Periodic RS-GDF uses an even-tempered / Weigend auxiliary basis typically
-    # 3x-4x the primary AO basis dimension.
-    return max(primary_nbf, 4 * primary_nbf)
+) -> int | None:
+    """Compute exact auxiliary basis AO count for periodic RS-GDF estimation."""
+    if aux_basis is not None:
+        resolved = _basis_ao_and_shells(
+            aux_basis, cell, representation=representation, library=library
+        )
+        if resolved is None:
+            return None
+        return max(1, resolved[0])
+    return _even_tempered_aux_ao_count(orbital_shells, cell)
 
 
-def _grid_points_per_atom(calculator: typing.Any) -> int:
-    """Return the configured Becke quadrature point count per atom."""
+def _cell_grid_point_count(calculator: typing.Any, cell: Cell) -> int:
+    """Return the exact Becke quadrature point count for ``cell``."""
+    from generativeqc_compiler.dft.grid import GridSpec
+
     ks_options = getattr(calculator, "_ks_options", None)
     grid = None if ks_options is None else getattr(ks_options, "grid", None)
-    if grid is not None:
-        radial = int(getattr(grid, "radial_points", _DEFAULT_GRID_RADIAL))
-        polar = int(getattr(grid, "angular_polar", _DEFAULT_GRID_POLAR))
-        azimuth = int(getattr(grid, "angular_azimuth", _DEFAULT_GRID_AZIMUTH))
-        return max(1, radial * polar * azimuth)
-    return _DEFAULT_GRID_RADIAL * _DEFAULT_GRID_POLAR * _DEFAULT_GRID_AZIMUTH
+    if grid is None:
+        grid = GridSpec.treutler(3)
+    atomic_numbers = tuple(int(atom.atomic_number) for atom in cell.atoms)
+    if hasattr(grid, "point_count"):
+        return max(1, int(grid.point_count(atomic_numbers)))
+    radial = int(getattr(grid, "radial_points", 75))
+    polar = int(getattr(grid, "angular_polar", 14))
+    azimuth = int(getattr(grid, "angular_azimuth", 28))
+    return max(1, len(atomic_numbers) * radial * polar * azimuth)
 
 
 def _is_gamma_only(kpoints: KPointSampling) -> bool:
@@ -177,15 +371,18 @@ def _periodic_gfn2_request(
     )
     total_nat = sum(len(cell.atoms) for cell in cells)
 
-    # Phase 0..2: persistent one-electron overlap/H0 + lattice pair tables.
-    one_e_bytes = byte_product(4, max_nbf, max_nbf, 8) + byte_product(
-        max_nat, max_nat, 16
+    # Phase 0..2: persistent one-electron overlap/H0/Hamiltonian (4 matrices) +
+    # retained dipole (3) and quadrupole (6) integral matrices + lattice pair tables.
+    one_e_bytes = (
+        byte_product(4, max_nbf, max_nbf, 8)
+        + byte_product(9, max_nbf, max_nbf, 8)
+        + byte_product(max_nat, max_nat, 16)
     )
     # Phase 1..2: SCF density/Fock/eigenvectors/DIIS scratch.
     scf_bytes = byte_product(4 + diis_history, max_nbf, max_nbf, 8)
-    # Phase 1..2: Ewald multipole electrostatics and atomic charges/dipoles/quadrupoles.
+    # Phase 1..2: Ewald multipole electrostatics (amat_sd=3, amat_dd=9, amat_sq=6 -> 18 doubles/pair).
     ewald_bytes = byte_product(max_nat, 64) + byte_product(
-        max(8, max_nat), max(8, max_nat), 8
+        max(8, max_nat), max(8, max_nat), 18, 8
     )
     # Phase 2..2: analytic nuclear/stress derivative scratch.
     deriv_bytes = (
@@ -327,55 +524,141 @@ def _periodic_dft_request(
             ing = getattr(semilocal.functional, "ingredients", ())
             has_meta_gga = "tau" in ing or "kinetic_energy_density" in ing
 
+    representation = str(getattr(calculator, "_representation_name", "cartesian"))
+    provider = "periodic_dft_cuda" if is_cuda else "periodic_dft_cpu"
+    spin_label = "uks" if is_uks else "rks"
+    k_label = "gamma" if gamma_only else f"k{nk}"
+    exclusions = (
+        ("cuda_driver_context", "cublas_cusolver_internal_scratch")
+        if is_cuda
+        else ("blas_lapack_internal_scratch",)
+    )
+
     max_nat = 0
     max_nbf = 0
     max_naux = 0
+    max_grid_points = 1
     any_ecp = False
     total_nat = 0
     for cell in cells:
         nat = len(cell.atoms)
         total_nat += nat
-        nbf, cell_ecp = _basis_ao_and_ecp_counts(
-            calculator._basis, cell, library=calculator._library
+        orbital_info = _basis_ao_and_shells(
+            calculator._basis,
+            cell,
+            representation=representation,
+            library=calculator._library,
         )
+        if orbital_info is None:
+            identity = ResourceIdentity(
+                method=str(calculator._method_name),
+                provider=provider,
+                backend=str(calculator._device_name),
+                precision="fp64",
+                topology=json.dumps({"batch_size": len(cells)}, sort_keys=True),
+                observables=tuple(sorted(requested_properties)),
+                schedule=f"periodic-{k_label}-{spin_label}",
+            )
+            return ResourceRequest(
+                name=provider,
+                identity=identity,
+                candidates=(),
+                scope_exclusions=exclusions,
+                unsupported_reason=(
+                    f"unable to resolve orbital basis {calculator._basis!r} for periodic resource estimation"
+                ),
+            )
+        nbf, orbital_shells, cell_ecp = orbital_info
         naux = _aux_basis_ao_count(
-            calculator._auxiliary_basis, cell, nbf, library=calculator._library
+            calculator._auxiliary_basis,
+            orbital_shells,
+            cell,
+            representation=representation,
+            library=calculator._library,
         )
+        if naux is None:
+            identity = ResourceIdentity(
+                method=str(calculator._method_name),
+                provider=provider,
+                backend=str(calculator._device_name),
+                precision="fp64",
+                topology=json.dumps({"batch_size": len(cells)}, sort_keys=True),
+                observables=tuple(sorted(requested_properties)),
+                schedule=f"periodic-{k_label}-{spin_label}",
+            )
+            return ResourceRequest(
+                name=provider,
+                identity=identity,
+                candidates=(),
+                scope_exclusions=exclusions,
+                unsupported_reason=(
+                    f"unable to resolve auxiliary basis {calculator._auxiliary_basis!r} "
+                    "for periodic resource estimation"
+                ),
+            )
         max_nat = max(max_nat, nat)
         max_nbf = max(max_nbf, nbf)
         max_naux = max(max_naux, naux)
+        max_grid_points = max(max_grid_points, _cell_grid_point_count(calculator, cell))
         any_ecp = any_ecp or cell_ecp
 
-    pts_per_atom = _grid_points_per_atom(calculator)
-    grid_points = max(1, max_nat * pts_per_atom)
-    tile_points = min(grid_points, _PERIODIC_XC_TILE_POINTS)
+    grid_points = max_grid_points
+    host_tile_points = min(grid_points, _PERIODIC_XC_TILE_POINTS)
+    cuda_tile_points = min(grid_points, _CUDA_PERIODIC_XC_TILE_POINTS)
 
     # Phase 0..2: 1e Bloch matrices S(k), T(k), V_nuc(k), H_core(k), X(k).
     one_e_bytes = byte_product(5, nk, max_nbf, max_nbf, scalar_bytes)
 
     # Phase 0..2: RS-GDF auxiliary metric + 3-center L tensors (Coulomb + optional EXX).
+    # Native periodic RS-GDF retains these tensors and rejects calls when their size
+    # exceeds density_fitting_memory_budget_bytes; never understate by faking streaming.
     aux_metric_bytes = byte_product(nk, max_naux, max_naux, 16)
     coulomb_3c_bytes = byte_product(nk, max_naux, max_nbf, max_nbf, scalar_bytes)
     exx_3c_bytes = (
         byte_product(nk, nk, max_naux, max_nbf, max_nbf, scalar_bytes) if has_exx else 0
     )
     rsgdf_bytes = aux_metric_bytes + coulomb_3c_bytes + exx_3c_bytes
-    if df_budget > 0:
-        # Bounded streaming mode still retains at least one k-point 3-center slice
-        # plus the auxiliary metric.
-        min_rsgdf = aux_metric_bytes + byte_product(
-            max_naux, max_nbf, max_nbf, scalar_bytes
+    df_infeasible_reason: str | None = None
+    if df_budget > 0 and rsgdf_bytes > df_budget:
+        df_infeasible_reason = (
+            f"periodic RS-GDF retained tensors require {rsgdf_bytes} bytes, "
+            f"exceeding density_fitting_memory_budget_bytes={df_budget}"
         )
-        rsgdf_bytes = max(min_rsgdf, min(rsgdf_bytes, df_budget))
 
-    # Phase 1..2: periodic Becke grid coordinates/weights + tiled AO/XC scratch.
+    # Phase 1..2: periodic Becke grid coordinates/weights + AO/XC workspace.
+    # On CUDA Gamma execution, native code attempts four full-grid AO buffers when
+    # they fit kMaxDeviceAoCacheBytes (256 MiB) and otherwise tiles at 4096 points.
     ao_deriv_channels = 10 if compute_derivs else 4
     xc_field_channels = 20 if has_meta_gga else 12
-    xc_grid_bytes = (
+    xc_grid_host_bytes = (
         byte_product(grid_points, 4, 8)
-        + byte_product(tile_points, max_nbf, ao_deriv_channels, scalar_bytes)
-        + byte_product(tile_points, xc_field_channels, spin_channels, 8)
+        + byte_product(host_tile_points, max_nbf, ao_deriv_channels, scalar_bytes)
+        + byte_product(host_tile_points, xc_field_channels, spin_channels, 8)
     )
+    if is_cuda:
+        cuda_full_ao_cache_bytes = byte_product(grid_points, max_nbf, 4, 8)
+        cuda_caches_full_ao = (
+            gamma_only and cuda_full_ao_cache_bytes <= _CUDA_MAX_DEVICE_AO_CACHE_BYTES
+        )
+        cuda_ao_bytes = (
+            max(
+                cuda_full_ao_cache_bytes,
+                byte_product(
+                    cuda_tile_points, max_nbf, ao_deriv_channels, scalar_bytes
+                ),
+            )
+            if cuda_caches_full_ao
+            else byte_product(
+                cuda_tile_points, max_nbf, ao_deriv_channels, scalar_bytes
+            )
+        )
+        xc_grid_device_bytes = (
+            byte_product(grid_points, 4, 8)
+            + cuda_ao_bytes
+            + byte_product(cuda_tile_points, xc_field_channels, spin_channels, 8)
+        )
+    else:
+        xc_grid_device_bytes = 0
 
     # Phase 1..2: SCF Fock/density/eigenvector/DIIS state across spin & k-points.
     scf_bytes = byte_product(
@@ -435,12 +718,26 @@ def _periodic_dft_request(
     _add_buffer(
         estimates,
         name="periodic_dft_xc_grid",
-        nbytes=xc_grid_bytes,
+        nbytes=xc_grid_host_bytes,
         first_phase=1,
         last_phase=2,
         kind="workspace",
         device_space=device_space,
+        host_only=True,
     )
+    if device_space is not None:
+        estimates.append(
+            ResourceEstimate(
+                name="periodic_dft_xc_grid_device",
+                bytes=checked_bytes(
+                    xc_grid_device_bytes, "periodic_dft_xc_grid_device"
+                ),
+                space=device_space,
+                first_phase=1,
+                last_phase=2,
+                kind="workspace",
+            )
+        )
     _add_buffer(
         estimates,
         name="periodic_dft_scf_state",
@@ -509,9 +806,6 @@ def _periodic_dft_request(
         "dispersion": has_dispersion,
         "smeared": requested_occupations is not None,
     }
-    provider = "periodic_dft_cuda" if is_cuda else "periodic_dft_cpu"
-    spin_label = "uks" if is_uks else "rks"
-    k_label = "gamma" if gamma_only else f"k{nk}"
     identity = ResourceIdentity(
         method=str(calculator._method_name),
         provider=provider,
@@ -533,16 +827,12 @@ def _periodic_dft_request(
             ("spin", spin_label),
         ),
     )
-    exclusions = (
-        ("cuda_driver_context", "cublas_cusolver_internal_scratch")
-        if is_cuda
-        else ("blas_lapack_internal_scratch",)
-    )
     return ResourceRequest(
         name=provider,
         identity=identity,
         candidates=(candidate,),
         scope_exclusions=exclusions,
+        infeasible_reason=df_infeasible_reason,
     )
 
 

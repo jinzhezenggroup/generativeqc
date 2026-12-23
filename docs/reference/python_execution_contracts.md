@@ -534,9 +534,11 @@ periodic/molecular batches, and non-admitted endpoints
 `PrecisionCalculator`) raise `NotImplementedError` before native allocation or
 SCF work begins. Explicit `ResourceBudget` planning (`Calculator.estimate_resources`)
 accepts periodic `Cell` inputs (with optional `kpoints` and `occupations`) on
-admitted CPU and CUDA periodic methods and enforces fail-closed `MemoryError`
-admission prior to native periodic allocation when host or device budgets are
-exceeded.
+admitted CPU and CUDA periodic methods and returns a `ResourcePlan` whose
+`status` is `"infeasible"` (without raising) when the requested host, device,
+or density-fitting budget is exceeded; budgeted `Calculator.singlepoint` invokes
+`plan.require_feasible()` and raises `MemoryError` before native periodic
+allocation when the plan is infeasible.
 
 (python-periodic-ownership)=
 ## Periodic record ownership and cache identity
