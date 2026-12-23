@@ -344,6 +344,7 @@ struct Plan {
     if (forces) throw std::logic_error("unexpected force envelope");
   }
   void add_prepared_native_forces(Result&) { throw std::logic_error("unexpected force request"); }
+  void apply_external_electrostatics(Result&, bool) {}
   void apply_dispersion(Result&) {}
   void apply_pt2_correlation(Result&) {}
   void publish_cosx_warm_density() {}

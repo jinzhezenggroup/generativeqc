@@ -8,6 +8,7 @@
 #include "api/provider_initialization_lifetime.hpp"
 #include "core/periodic_cell.hpp"
 #include "generativeqc/generativeqc.h"
+#include "integrals/external_electrostatics.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/context.hpp"
 
@@ -359,5 +360,83 @@ GENERATIVEQC_API generativeqc_status generativeqc_f12_auxiliary_system_create_v1
 }
 
 void generativeqc_system_destroy(generativeqc_system* system) { delete system; }
+
+generativeqc_status generativeqc_system_set_external_electrostatics_v1(
+    generativeqc_context* context, generativeqc_system* system,
+    const generativeqc_external_electrostatics_descriptor_v1* descriptor) {
+  if (!context || !system) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  std::lock_guard<std::recursive_mutex> lock(context->mutex);
+  if (system->correlation_auxiliary || system->ks_auxiliary || system->scf_auxiliary ||
+      system->f12_auxiliary) {
+    context->last_detail = "external electrostatics require an orbital system handle";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (!descriptor) {
+    system->data.external_electrostatics = {};
+    return GENERATIVEQC_STATUS_SUCCESS;
+  }
+  if (!generativeqc::api::valid_descriptor(descriptor)) {
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  if (system->data.periodic.enabled) {
+    context->last_detail = "external electrostatics is not supported on periodic PBC systems";
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
+  if (descriptor->point_count == 0) {
+    if (descriptor->point_xyz_bohr != nullptr || descriptor->point_charges != nullptr) {
+      context->last_detail = "zero point_count requires NULL point coordinate and charge pointers";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+  } else if (descriptor->point_xyz_bohr == nullptr || descriptor->point_charges == nullptr) {
+    context->last_detail = "positive point_count requires non-NULL point coordinates and charges";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  try {
+    generativeqc::core::System probe = system->data;
+    probe.external_electrostatics = {};
+    probe.external_electrostatics.point_charges.reserve(descriptor->point_count);
+    for (size_t i = 0; i < descriptor->point_count; ++i) {
+      probe.external_electrostatics.point_charges.push_back(
+          {{descriptor->point_xyz_bohr[3 * i + 0], descriptor->point_xyz_bohr[3 * i + 1],
+            descriptor->point_xyz_bohr[3 * i + 2]},
+           descriptor->point_charges[i]});
+    }
+    const size_t natoms = probe.atoms.size();
+    if (descriptor->periodic_mm_shift_hartree != nullptr) {
+      probe.external_electrostatics.periodic_mm_shift.assign(
+          descriptor->periodic_mm_shift_hartree, descriptor->periodic_mm_shift_hartree + natoms);
+    }
+    if (descriptor->periodic_image_response_hartree != nullptr) {
+      probe.external_electrostatics.periodic_image_response.assign(
+          descriptor->periodic_image_response_hartree,
+          descriptor->periodic_image_response_hartree + natoms * natoms);
+    }
+    std::string detail;
+    if (!generativeqc::integrals::validate_external_electrostatics(probe, &detail)) {
+      context->last_detail = std::move(detail);
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+    // Enforce exact symmetry on the stored matrix after validation passes.
+    if (!probe.external_electrostatics.periodic_image_response.empty()) {
+      auto& mat = probe.external_electrostatics.periodic_image_response;
+      for (size_t i = 0; i < natoms; ++i) {
+        for (size_t j = i + 1; j < natoms; ++j) {
+          // Halve before summing so large finite entries cannot overflow to inf.
+          const double avg = 0.5 * mat[i * natoms + j] + 0.5 * mat[j * natoms + i];
+          if (!std::isfinite(avg)) {
+            context->last_detail = "periodic image-response matrix symmetric average overflowed";
+            return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+          }
+          mat[i * natoms + j] = avg;
+          mat[j * natoms + i] = avg;
+        }
+      }
+    }
+    system->data.external_electrostatics = std::move(probe.external_electrostatics);
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&context->last_detail);
+  }
+}
 
 }  // extern "C"

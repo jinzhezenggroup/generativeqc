@@ -147,6 +147,7 @@ FockExecutionVariant execution_variant(const ResolvedFockBuild& strategy,
  * are excluded by the caller, just like absent terms in FockBuildSpec. */
 bool same_system(const core::System& a, const core::System& b) noexcept {
   if (a.ecp_terms != b.ecp_terms) return false;
+  if (a.external_electrostatics != b.external_electrostatics) return false;
   if (a.charge != b.charge || a.multiplicity != b.multiplicity ||
       a.electron_count != b.electron_count || a.basis_representation != b.basis_representation ||
       a.atoms.size() != b.atoms.size() || a.shells.size() != b.shells.size())

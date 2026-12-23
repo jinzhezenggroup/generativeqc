@@ -1,0 +1,14 @@
+{
+  "path": "src/integrals/external_electrostatics_cuda.cu",
+  "reason": "FP64 CUDA external MM point-charge nuclear attraction V_ext and exact QM/MM nuclear-gradient kernels bucketed by total angular momentum (total_l=0..6, l<=3 with CPU fallback for l>3), reusing existing Hermite and McMurchie-Davidson Coulomb auxiliary device recurrences. Host geometry packing, bucket launch dispatch, and device allocation/copy lifecycle live in the runtime region.",
+  "regions": [
+    {
+      "reason": "Host geometry packing, bucket launch dispatch, and temporary CUDA buffer management.",
+      "role": "runtime",
+      "start": "bool add_external_point_charge_one_electron_cartesian_cuda(",
+      "stop": null
+    }
+  ],
+  "role": "scientific",
+  "subsystem": "one_electron_derivatives"
+}

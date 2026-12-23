@@ -123,6 +123,8 @@ Result adapt_result(scf::ScfResult native, generativeqc_backend backend) {
   result.preliminary_guess = native.preliminary_guess;
   result.energy = native.energy;
   result.forces = std::move(native.forces);
+  result.external_point_forces = std::move(native.external_point_forces);
+  result.mulliken_charges = std::move(native.mulliken_charges);
   result.density = std::move(native.density);
   result.convergence.iterations = native.iterations;
   result.convergence.energy_change = native.energy_change;
@@ -567,6 +569,11 @@ std::unique_ptr<PreparedCalculation> prepare_hf_calculation(
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "CUDA density-fitting mode requires a CUDA execution context");
   }
+  if (execution.cuda_requested() && system.external_electrostatics.active()) {
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "CUDA Hartree-Fock external electrostatic embedding is not yet implemented; "
+                      "use CPU backend for HF or CUDA Kohn-Sham DFT");
+  }
   resolve_hf_options(options, capabilities.method, execution);
   if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE) {
     if (!system.ecp_terms.empty())
@@ -598,6 +605,16 @@ std::unique_ptr<PreparedBatch> prepare_hf_batch(const Capabilities& capabilities
       !execution.cuda_requested()) {
     throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                       "CUDA density-fitting mode requires a CUDA execution context");
+  }
+  if (execution.cuda_requested()) {
+    for (const auto& system : systems) {
+      if (system.external_electrostatics.active()) {
+        throw MethodError(
+            GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "CUDA Hartree-Fock external electrostatic embedding is not yet implemented; "
+            "use CPU backend for HF or CUDA Kohn-Sham DFT");
+      }
+    }
   }
   resolve_hf_options(options, capabilities.method, execution);
   if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE)

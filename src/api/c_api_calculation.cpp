@@ -493,6 +493,9 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
   calculation->gfn2_periodic_energy_diagnostic.reset();
   calculation->periodic_occupation_diagnostic.reset();
   calculation->ks_diagnostic.reset();
+  calculation->external_point_forces.clear();
+  calculation->mulliken_charges.clear();
+  calculation->qmmm_result_available = false;
   // An attempted execution revokes any internal final-state token even if
   // the output descriptor is rejected before the method can run.
   try {
@@ -657,6 +660,10 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
       calculation->gfn2_periodic_energy_diagnostic = *native.gfn2_periodic_energy_diagnostic;
     if (native.periodic_occupation_diagnostic.has_value())
       calculation->periodic_occupation_diagnostic = *native.periodic_occupation_diagnostic;
+    calculation->external_point_forces = std::move(native.external_point_forces);
+    calculation->mulliken_charges = std::move(native.mulliken_charges);
+    calculation->qmmm_result_available =
+        !calculation->mulliken_charges.empty() || !calculation->external_point_forces.empty();
     calculation->precision_work = std::move(native.precision_work);
     publication.commit();
     return GENERATIVEQC_STATUS_SUCCESS;
@@ -672,6 +679,35 @@ generativeqc_status generativeqc_calculation_get_mp2_component_diagnostic_v1(
   std::lock_guard<std::recursive_mutex> lock(calculation->context->mutex);
   if (!calculation->mp2_component_diagnostic) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   if (out) *out = *calculation->mp2_component_diagnostic;
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+generativeqc_status generativeqc_calculation_get_qmmm_result_v1(
+    const generativeqc_calculation* calculation, generativeqc_qmmm_result_descriptor_v1* out) {
+  if (!calculation || !out) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(out)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  if ((!out->point_forces_hartree_bohr && out->point_force_capacity != 0) ||
+      (!out->mulliken_charges && out->mulliken_charge_capacity != 0)) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::recursive_mutex> lock(calculation->context->mutex);
+  if (!calculation->qmmm_result_available) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  const size_t pf_count = calculation->external_point_forces.size();
+  const size_t q_count = calculation->mulliken_charges.size();
+  if ((out->point_forces_hartree_bohr && out->point_force_capacity < pf_count) ||
+      (out->mulliken_charges && out->mulliken_charge_capacity < q_count)) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  out->point_force_count = pf_count;
+  out->mulliken_charge_count = q_count;
+  if (out->point_forces_hartree_bohr && pf_count > 0) {
+    std::copy(calculation->external_point_forces.begin(), calculation->external_point_forces.end(),
+              out->point_forces_hartree_bohr);
+  }
+  if (out->mulliken_charges && q_count > 0) {
+    std::copy(calculation->mulliken_charges.begin(), calculation->mulliken_charges.end(),
+              out->mulliken_charges);
+  }
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 

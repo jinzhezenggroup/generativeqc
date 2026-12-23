@@ -959,6 +959,7 @@ macro(generativeqc_add_native_tests)
       $<TARGET_OBJECTS:generativeqc_dft_grid_test_objects>
       src/dft/cosx_reference.cpp
       src/integrals/s_integrals.cpp
+      src/integrals/external_electrostatics.cpp
       src/integrals/generated_df_cpu.cpp
       src/integrals/ecp.cpp
       $<TARGET_OBJECTS:generativeqc_ecp_gaussian_cpu>)
@@ -1174,5 +1175,7 @@ macro(generativeqc_add_native_tests)
         "${GENERATIVEQC_AOT_GENERATED_DIRECTORY}")
     endif()
   endif()
+  generativeqc_native_test(generativeqc_qmmm_embedding_probe
+                           tests/native/qmmm_embedding_probe.cpp NO_SRC_INCLUDE)
   generativeqc_add_ordered_gram_host_admission_test()
 endmacro()

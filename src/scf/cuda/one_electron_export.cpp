@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "integrals/ecp_cuda.hpp"
+#include "integrals/external_electrostatics.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/cuda_component_trace.hpp"
 #include "runtime/df_progress_trace.hpp"
@@ -283,6 +284,12 @@ generativeqc_status build_cuda_one_electron_integrals_impl(
                                       ecp, detail, true, qualified_spherical_g);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     integrals::add_ecp(ecp, output.hcore, output.hcore_derivative);
+  }
+  if (system.external_electrostatics.has_point_charges()) {
+    if (!integrals::add_external_point_charge_one_electron_cartesian_cuda(
+            device_id, system, output.hcore, output.nuclear_repulsion, detail)) {
+      return GENERATIVEQC_STATUS_CUDA_ERROR;
+    }
   }
   return GENERATIVEQC_STATUS_SUCCESS;
 }

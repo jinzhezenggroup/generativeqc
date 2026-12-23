@@ -773,6 +773,27 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_cc_performance
 GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_cc_t1_diagnostic_v1(
     const generativeqc_calculation* calculation, generativeqc_cc_t1_diagnostic_v1* out);
 
+/** Read QM/MM point-charge forces and Mulliken charges from the latest completed run. */
+/** @native-contract generativeqc_calculation_get_qmmm_result_v1
+ * @behavior Copy converged Mulliken atomic charges and (when forces were computed)
+ * external MM point-charge forces from the latest completed HF or DFT calculation.
+ * @inputs calculation and result are required; initialize result->struct_size to
+ * sizeof(generativeqc_qmmm_result_descriptor_v1) and result->abi_version to
+ * GENERATIVEQC_ABI_VERSION. Output buffer pointers may be NULL with zero capacity
+ * to query available counts without copying.
+ * @outputs Populates point_force_count and mulliken_charge_count and copies into
+ * any non-NULL caller buffers whose capacity is sufficient.
+ * @errors INVALID_ARGUMENT for NULL handles, undersized non-NULL buffers, or
+ * invalid pointer/capacity pairs; ABI_MISMATCH for incompatible descriptors;
+ * NOT_IMPLEMENTED when no QM/MM/Mulliken record is available from the latest run.
+ * @lifetime Copies into caller-owned buffers; no native storage is borrowed.
+ * @execution Synchronous; serialize with all calls on calculation and its context.
+ * @units point_forces_hartree_bohr are -dE/dR_mm in Hartree/Bohr; mulliken_charges
+ * are elementary charges e.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_qmmm_result_v1(
+    const generativeqc_calculation* calculation, generativeqc_qmmm_result_descriptor_v1* result);
+
 /**
  * Read one batch item's precision record by its original input index.
  * The descriptor and NULL availability probe follow the single-calculation

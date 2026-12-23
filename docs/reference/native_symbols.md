@@ -99,6 +99,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_basis_projection_query_v1](#native-c-generativeqc-basis-projection-query-v1)
 - [generativeqc_basis_project_cpu_v1](#native-c-generativeqc-basis-project-cpu-v1)
 - [generativeqc_system_df_gradient_cuda](#native-c-generativeqc-system-df-gradient-cuda)
+- [generativeqc_system_set_external_electrostatics_v1](#native-c-generativeqc-system-set-external-electrostatics-v1)
 - [generativeqc_calculation_prepare](#native-c-generativeqc-calculation-prepare)
 - [generativeqc_calculation_prepare_with_host_resources_v1](#native-c-generativeqc-calculation-prepare-with-host-resources-v1)
 - [generativeqc_system_create_named_ks_v1](#native-c-generativeqc-system-create-named-ks-v1)
@@ -134,6 +135,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_calculation_get_correlation_diagnostic](#native-c-generativeqc-calculation-get-correlation-diagnostic)
 - [generativeqc_calculation_get_cc_performance_diagnostic](#native-c-generativeqc-calculation-get-cc-performance-diagnostic)
 - [generativeqc_calculation_get_cc_t1_diagnostic_v1](#native-c-generativeqc-calculation-get-cc-t1-diagnostic-v1)
+- [generativeqc_calculation_get_qmmm_result_v1](#native-c-generativeqc-calculation-get-qmmm-result-v1)
 - [generativeqc_batch_get_precision_provenance](#native-c-generativeqc-batch-get-precision-provenance)
 - [generativeqc_batch_get_incremental_direct_jk_diagnostic](#native-c-generativeqc-batch-get-incremental-direct-jk-diagnostic)
 - [generativeqc_batch_get_precision_work](#native-c-generativeqc-batch-get-precision-work)
@@ -2805,6 +2807,42 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 **Units.** Gradient is +dE/dR in atomic units; energy-consistent weights yield Hartree/Bohr.
 Counts are elements, capacity fields bytes.
 
+(native-c-generativeqc-system-set-external-electrostatics-v1)=
+## generativeqc_system_set_external_electrostatics_v1
+
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_system_set_external_electrostatics_v1 ( generativeqc_context * context , generativeqc_system * system , const generativeqc_external_electrostatics_descriptor_v1 * descriptor ) ;
+```
+
+Attach or clear an external electrostatic-embedding environment on a system.
+
+**Behavior.** Copy validated external point charges and optional periodic Mulliken
+embedding arrays onto an existing orbital system handle, or clear them when
+descriptor is NULL.
+
+**Inputs.** context and system are required; system must be an orbital handle
+(not a density-fitting auxiliary handle). When descriptor is non-NULL,
+initialize struct_size to sizeof(generativeqc_external_electrostatics_descriptor_v1)
+and abi_version to GENERATIVEQC_ABI_VERSION. Point coordinates must not coincide
+with QM atoms; periodic_image_response_hartree must be symmetric when provided.
+
+**Outputs.** Replaces system's external electrostatics only after full validation succeeds.
+
+**Errors.** INVALID_ARGUMENT for invalid pointers, nonfinite values, coincident point
+charges, asymmetric image response, or auxiliary system handles; ABI_MISMATCH for
+incompatible versioned descriptors. Failed calls leave system unchanged.
+
+**Lifetime.** Copies all arrays into system-owned storage; caller buffers may be released
+immediately after return. Systems already prepared into calculations retain their
+copied data and are unaffected.
+
+**Execution.** Synchronous; serialize with all other operations on context and system.
+
+**Units.** Coordinates are Bohr, charges are elementary charge e, periodic shifts and
+image-response matrices are Hartree (and Hartree/e^2 respectively).
+
 (native-c-generativeqc-calculation-prepare)=
 ## generativeqc_calculation_prepare
 
@@ -3910,6 +3948,39 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 
 **Units.** Norms and T1 diagnostic are dimensionless; correlated_electrons is an integer electron
 count.
+
+(native-c-generativeqc-calculation-get-qmmm-result-v1)=
+## generativeqc_calculation_get_qmmm_result_v1
+
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_get_qmmm_result_v1 ( const generativeqc_calculation * calculation , generativeqc_qmmm_result_descriptor_v1 * result ) ;
+```
+
+Read QM/MM point-charge forces and Mulliken charges from the latest completed run.
+
+**Behavior.** Copy converged Mulliken atomic charges and (when forces were computed)
+external MM point-charge forces from the latest completed HF or DFT calculation.
+
+**Inputs.** calculation and result are required; initialize result->struct_size to
+sizeof(generativeqc_qmmm_result_descriptor_v1) and result->abi_version to
+GENERATIVEQC_ABI_VERSION. Output buffer pointers may be NULL with zero capacity
+to query available counts without copying.
+
+**Outputs.** Populates point_force_count and mulliken_charge_count and copies into
+any non-NULL caller buffers whose capacity is sufficient.
+
+**Errors.** INVALID_ARGUMENT for NULL handles, undersized non-NULL buffers, or
+invalid pointer/capacity pairs; ABI_MISMATCH for incompatible descriptors;
+NOT_IMPLEMENTED when no QM/MM/Mulliken record is available from the latest run.
+
+**Lifetime.** Copies into caller-owned buffers; no native storage is borrowed.
+
+**Execution.** Synchronous; serialize with all calls on calculation and its context.
+
+**Units.** point_forces_hartree_bohr are -dE/dR_mm in Hartree/Bohr; mulliken_charges
+are elementary charges e.
 
 (native-c-generativeqc-batch-get-precision-provenance)=
 ## generativeqc_batch_get_precision_provenance

@@ -42,6 +42,37 @@ struct Primitive {
   double coefficient{};
 };
 
+struct ExternalPointCharge {
+  std::array<double, 3> position{};
+  double charge{};
+  bool operator==(const ExternalPointCharge&) const = default;
+};
+
+/** Optional electrostatic-embedding environment for QM/MM calculations.
+ *
+ * Real-space MM point charges enter the one-electron core Hamiltonian and
+ * nuclear-point repulsion directly. When periodic Mulliken terms are present,
+ * the self-consistent periodic energy
+ *   E_per = q^T b + 0.5 * q^T A q
+ * (with q_I = Z_I^ion - sum_{mu in I} (D S)_{mu,mu}) adds
+ *   dF_{mu,nu} = -0.5 * (V_{atom(mu)} + V_{atom(nu)}) * S_{mu,nu}
+ * to the Fock matrix, where V = b + A q.
+ */
+struct ExternalElectrostatics {
+  std::vector<ExternalPointCharge> point_charges;
+  std::vector<double> periodic_mm_shift;
+  std::vector<double> periodic_image_response;
+  bool operator==(const ExternalElectrostatics&) const = default;
+
+  [[nodiscard]] bool has_point_charges() const noexcept { return !point_charges.empty(); }
+  [[nodiscard]] bool has_periodic_mulliken() const noexcept {
+    return !periodic_mm_shift.empty() || !periodic_image_response.empty();
+  }
+  [[nodiscard]] bool active() const noexcept {
+    return has_point_charges() || has_periodic_mulliken();
+  }
+};
+
 struct Shell {
   std::uint32_t atom_index{};
   std::uint32_t angular_momentum{};
@@ -95,6 +126,7 @@ struct System {
   BasisRepresentation basis_representation{kCartesianBasis};
   std::vector<EcpTerm> ecp_terms;
   PeriodicBoundary periodic;
+  ExternalElectrostatics external_electrostatics;
 };
 
 /** One context-owned execution workspace, independent of method interfaces.

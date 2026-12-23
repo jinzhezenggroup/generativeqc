@@ -1,0 +1,579 @@
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "generativeqc/generativeqc.h"
+
+namespace {
+
+struct RunOutput {
+  double energy{};
+  std::vector<double> forces_qm;
+  std::vector<double> forces_mm;
+  std::vector<double> mulliken;
+};
+
+void require(bool cond, const std::string& msg) {
+  if (!cond) {
+    std::cerr << "FAIL: " << msg << "\n";
+    std::exit(1);
+  }
+}
+
+generativeqc_context* make_context(generativeqc_backend backend) {
+  generativeqc_context_descriptor desc{};
+  desc.struct_size = sizeof(desc);
+  desc.abi_version = GENERATIVEQC_ABI_VERSION;
+  desc.backend = backend;
+  desc.device_id = 0;
+  generativeqc_context* ctx = nullptr;
+  const auto st = generativeqc_context_create(&desc, &ctx);
+  require(st == GENERATIVEQC_STATUS_SUCCESS && ctx != nullptr,
+          "context_create failed with status " + std::to_string(st));
+  return ctx;
+}
+
+RunOutput run_single(generativeqc_context* ctx, const std::vector<generativeqc_atom>& atoms,
+                     const std::string& basis, generativeqc_basis_representation repr, int charge,
+                     unsigned multiplicity, generativeqc_method method,
+                     const std::vector<double>& mm_xyz, const std::vector<double>& mm_q,
+                     const std::vector<double>& b_shift, const std::vector<double>& a_resp,
+                     bool compute_forces) {
+  generativeqc_builtin_basis_descriptor_v1 bdesc{};
+  bdesc.struct_size = sizeof(bdesc);
+  bdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  bdesc.name = basis.c_str();
+  bdesc.name_count = basis.size();
+  bdesc.atoms = atoms.data();
+  bdesc.atom_count = atoms.size();
+  bdesc.representation = repr;
+  bdesc.charge = charge;
+  bdesc.multiplicity = multiplicity;
+
+  generativeqc_system* sys = nullptr;
+  auto st = generativeqc_system_create_builtin_basis_v1(ctx, &bdesc, &sys);
+  require(st == GENERATIVEQC_STATUS_SUCCESS && sys != nullptr,
+          std::string("system_create_builtin_basis_v1 failed: ") +
+              generativeqc_context_get_last_detail(ctx));
+
+  if (!mm_q.empty() || !b_shift.empty() || !a_resp.empty()) {
+    generativeqc_external_electrostatics_descriptor_v1 ext{};
+    ext.struct_size = sizeof(ext);
+    ext.abi_version = GENERATIVEQC_ABI_VERSION;
+    ext.point_count = mm_q.size();
+    ext.point_xyz_bohr = mm_q.empty() ? nullptr : mm_xyz.data();
+    ext.point_charges = mm_q.empty() ? nullptr : mm_q.data();
+    ext.periodic_mm_shift_hartree = b_shift.empty() ? nullptr : b_shift.data();
+    ext.periodic_image_response_hartree = a_resp.empty() ? nullptr : a_resp.data();
+    st = generativeqc_system_set_external_electrostatics_v1(ctx, sys, &ext);
+    require(st == GENERATIVEQC_STATUS_SUCCESS,
+            std::string("set_external_electrostatics_v1 failed: ") +
+                generativeqc_context_get_last_detail(ctx));
+  }
+
+  generativeqc_method_descriptor mdesc{};
+  mdesc.struct_size = sizeof(mdesc);
+  mdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  mdesc.method = method;
+  mdesc.max_iterations = 100;
+  mdesc.diis_history = 8;
+  mdesc.energy_tolerance = 1e-11;
+  mdesc.density_tolerance = 1e-10;
+  mdesc.precision_mode = GENERATIVEQC_PRECISION_FP64;
+
+  generativeqc_calculation* calc = nullptr;
+  st = generativeqc_calculation_prepare(ctx, sys, &mdesc, &calc);
+  require(st == GENERATIVEQC_STATUS_SUCCESS && calc != nullptr,
+          std::string("calculation_prepare failed: ") + generativeqc_context_get_last_detail(ctx));
+
+  RunOutput out;
+  if (compute_forces) out.forces_qm.resize(3 * atoms.size(), 0.0);
+  generativeqc_result_descriptor rdesc{};
+  rdesc.struct_size = sizeof(rdesc);
+  rdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  rdesc.forces = compute_forces ? out.forces_qm.data() : nullptr;
+  rdesc.force_count = compute_forces ? out.forces_qm.size() : 0;
+
+  st = generativeqc_calculation_execute(calc, &rdesc);
+  require(st == GENERATIVEQC_STATUS_SUCCESS && rdesc.converged == 1,
+          std::string("calculation_execute failed: ") + generativeqc_context_get_last_detail(ctx));
+  out.energy = rdesc.energy;
+
+  if (!mm_q.empty() || !b_shift.empty() || !a_resp.empty()) {
+    generativeqc_qmmm_result_descriptor_v1 qdesc{};
+    qdesc.struct_size = sizeof(qdesc);
+    qdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+    if (compute_forces && !mm_q.empty()) {
+      out.forces_mm.resize(3 * mm_q.size(), 0.0);
+      qdesc.point_forces_hartree_bohr = out.forces_mm.data();
+      qdesc.point_force_capacity = out.forces_mm.size();
+    }
+    out.mulliken.resize(atoms.size(), 0.0);
+    qdesc.mulliken_charges = out.mulliken.data();
+    qdesc.mulliken_charge_capacity = out.mulliken.size();
+    st = generativeqc_calculation_get_qmmm_result_v1(calc, &qdesc);
+    require(st == GENERATIVEQC_STATUS_SUCCESS,
+            std::string("get_qmmm_result_v1 failed: ") + std::to_string(st));
+    require(qdesc.mulliken_charge_count == atoms.size(), "unexpected mulliken_charge_count");
+    if (compute_forces) {
+      require(qdesc.point_force_count == 3 * mm_q.size(), "unexpected point_force_count");
+    }
+  }
+
+  generativeqc_calculation_destroy(calc);
+  generativeqc_system_destroy(sys);
+  return out;
+}
+
+void verify_case(generativeqc_context* ctx, const std::string& label,
+                 const std::vector<generativeqc_atom>& atoms, const std::string& basis,
+                 generativeqc_basis_representation repr, int charge, unsigned multiplicity,
+                 generativeqc_method method, const std::vector<double>& mm_xyz,
+                 const std::vector<double>& mm_q, const std::vector<double>& b_shift,
+                 const std::vector<double>& a_resp, double fd_tol) {
+  const auto ref = run_single(ctx, atoms, basis, repr, charge, multiplicity, method, mm_xyz, mm_q,
+                              b_shift, a_resp, true);
+
+  // Check Mulliken total charge conservation.
+  double q_sum = 0.0;
+  for (double q : ref.mulliken) q_sum += q;
+  require(std::abs(q_sum - static_cast<double>(charge)) < 1e-10,
+          label + ": Mulliken charge sum mismatch (" + std::to_string(q_sum) + ")");
+
+  // Check translational invariance when no fixed periodic b/A breaks translation.
+  if (b_shift.empty() && a_resp.empty()) {
+    for (int axis = 0; axis < 3; ++axis) {
+      double f_sum = 0.0;
+      for (size_t i = 0; i < atoms.size(); ++i) f_sum += ref.forces_qm[3 * i + axis];
+      for (size_t m = 0; m < mm_q.size(); ++m) f_sum += ref.forces_mm[3 * m + axis];
+      require(std::abs(f_sum) < 1e-6,
+              label + ": translational invariance error " + std::to_string(f_sum));
+    }
+  }
+
+  // Central finite differences on QM coordinates and MM coordinates.
+  constexpr double h = 1e-4;
+  double max_qm_err = 0.0;
+  for (size_t i = 0; i < atoms.size(); ++i) {
+    for (int axis = 0; axis < 3; ++axis) {
+      auto atoms_p = atoms;
+      auto atoms_m = atoms;
+      double* pos_p[3] = {&atoms_p[i].x, &atoms_p[i].y, &atoms_p[i].z};
+      double* pos_m[3] = {&atoms_m[i].x, &atoms_m[i].y, &atoms_m[i].z};
+      *pos_p[axis] += h;
+      *pos_m[axis] -= h;
+      const double ep = run_single(ctx, atoms_p, basis, repr, charge, multiplicity, method, mm_xyz,
+                                   mm_q, b_shift, a_resp, false)
+                            .energy;
+      const double em = run_single(ctx, atoms_m, basis, repr, charge, multiplicity, method, mm_xyz,
+                                   mm_q, b_shift, a_resp, false)
+                            .energy;
+      const double fd_force = -(ep - em) / (2.0 * h);
+      const double err = std::abs(ref.forces_qm[3 * i + axis] - fd_force);
+      require(std::isfinite(err), label + ": nonfinite QM FD force error");
+      if (err > max_qm_err) max_qm_err = err;
+    }
+  }
+
+  double max_mm_err = 0.0;
+  for (size_t m = 0; m < mm_q.size(); ++m) {
+    for (int axis = 0; axis < 3; ++axis) {
+      auto mm_p = mm_xyz;
+      auto mm_m = mm_xyz;
+      mm_p[3 * m + axis] += h;
+      mm_m[3 * m + axis] -= h;
+      const double ep = run_single(ctx, atoms, basis, repr, charge, multiplicity, method, mm_p,
+                                   mm_q, b_shift, a_resp, false)
+                            .energy;
+      const double em = run_single(ctx, atoms, basis, repr, charge, multiplicity, method, mm_m,
+                                   mm_q, b_shift, a_resp, false)
+                            .energy;
+      const double fd_force = -(ep - em) / (2.0 * h);
+      const double err = std::abs(ref.forces_mm[3 * m + axis] - fd_force);
+      require(std::isfinite(err), label + ": nonfinite MM FD force error");
+      if (err > max_mm_err) max_mm_err = err;
+    }
+  }
+
+  // Hellmann-Feynman check on periodic shift: dE/db_I == q_I (Mulliken).
+  double max_b_err = 0.0;
+  if (!b_shift.empty()) {
+    constexpr double hb = 1e-5;
+    for (size_t i = 0; i < atoms.size(); ++i) {
+      auto bp = b_shift;
+      auto bm = b_shift;
+      bp[i] += hb;
+      bm[i] -= hb;
+      const double ep = run_single(ctx, atoms, basis, repr, charge, multiplicity, method, mm_xyz,
+                                   mm_q, bp, a_resp, false)
+                            .energy;
+      const double em = run_single(ctx, atoms, basis, repr, charge, multiplicity, method, mm_xyz,
+                                   mm_q, bm, a_resp, false)
+                            .energy;
+      const double fd_q = (ep - em) / (2.0 * hb);
+      const double err = std::abs(ref.mulliken[i] - fd_q);
+      require(std::isfinite(err), label + ": nonfinite Hellmann-Feynman dE/db error");
+      if (err > max_b_err) max_b_err = err;
+    }
+  }
+
+  std::printf("[PASS-CHECK] %-34s E=% .10f  max_dF_qm=%.3e  max_dF_mm=%.3e  max_dq_b=%.3e\n",
+              label.c_str(), ref.energy, max_qm_err, max_mm_err, max_b_err);
+  std::fflush(stdout);
+  require(max_qm_err < fd_tol, label + ": QM FD force error " + std::to_string(max_qm_err) +
+                                   " >= " + std::to_string(fd_tol));
+  require(max_mm_err < fd_tol, label + ": MM FD force error " + std::to_string(max_mm_err) +
+                                   " >= " + std::to_string(fd_tol));
+  if (!b_shift.empty()) {
+    require(max_b_err < 1e-6,
+            label + ": Hellmann-Feynman dE/db error " + std::to_string(max_b_err));
+  }
+}
+
+void test_validation(generativeqc_context* ctx) {
+  const std::vector<generativeqc_atom> h2o = {
+      {8, 0.0, 0.0, 0.2217},
+      {1, 0.0, 1.4309, -0.8867},
+      {1, 0.0, -1.4309, -0.8867},
+  };
+  generativeqc_builtin_basis_descriptor_v1 bdesc{};
+  bdesc.struct_size = sizeof(bdesc);
+  bdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  bdesc.name = "sto-3g";
+  bdesc.name_count = 6;
+  bdesc.atoms = h2o.data();
+  bdesc.atom_count = h2o.size();
+  bdesc.representation = GENERATIVEQC_BASIS_CARTESIAN;
+  bdesc.charge = 0;
+  bdesc.multiplicity = 1;
+  generativeqc_system* sys = nullptr;
+  require(
+      generativeqc_system_create_builtin_basis_v1(ctx, &bdesc, &sys) == GENERATIVEQC_STATUS_SUCCESS,
+      "validation system create failed");
+
+  // Coincident point charge rejected.
+  const double bad_xyz[3] = {0.0, 0.0, 0.2217};
+  const double bad_q[1] = {-0.5};
+  generativeqc_external_electrostatics_descriptor_v1 ext{};
+  ext.struct_size = sizeof(ext);
+  ext.abi_version = GENERATIVEQC_ABI_VERSION;
+  ext.point_xyz_bohr = bad_xyz;
+  ext.point_charges = bad_q;
+  ext.point_count = 1;
+  require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, &ext) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "expected coincident point charge rejection");
+
+  // Asymmetric image response rejected (including extreme-magnitude opposite signs).
+  const double asym[9] = {0.01, 0.02, 0.0, -0.02, 0.01, 0.0, 0.0, 0.0, 0.01};
+  ext.point_xyz_bohr = nullptr;
+  ext.point_charges = nullptr;
+  ext.point_count = 0;
+  ext.periodic_image_response_hartree = asym;
+  require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, &ext) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "expected asymmetric image_response rejection");
+  const double extreme_asym[9] = {0.0, 1e308, 0.0, -1e308, 0.0, 0.0, 0.0, 0.0, 0.0};
+  ext.periodic_image_response_hartree = extreme_asym;
+  require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, &ext) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "expected extreme-magnitude asymmetric image_response rejection");
+  const double extreme_sym[9] = {0.0, 1e308, 0.0, 1e308, 0.0, 0.0, 0.0, 0.0, 0.0};
+  ext.periodic_image_response_hartree = extreme_sym;
+  require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, &ext) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "expected overflow-safe symmetric image_response acceptance");
+
+  // Non-finite point charge rejected.
+  const double ok_xyz[3] = {5.0, 0.0, 0.0};
+  const double nan_q[1] = {std::nan("")};
+  ext.point_xyz_bohr = ok_xyz;
+  ext.point_charges = nan_q;
+  ext.point_count = 1;
+  ext.periodic_image_response_hartree = nullptr;
+  require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, &ext) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "expected NaN point charge rejection");
+
+  // Size-query and insufficient-capacity handling on get_qmmm_result_v1.
+  const double ok_q[1] = {-0.5};
+  ext.point_charges = ok_q;
+  require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, &ext) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "expected valid point charge setup");
+  generativeqc_method_descriptor mdesc{};
+  mdesc.struct_size = sizeof(mdesc);
+  mdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  mdesc.method = GENERATIVEQC_METHOD_PBE_RKS;
+  mdesc.max_iterations = 80;
+  mdesc.diis_history = 8;
+  mdesc.energy_tolerance = 1e-10;
+  mdesc.density_tolerance = 1e-9;
+  mdesc.precision_mode = GENERATIVEQC_PRECISION_FP64;
+  generativeqc_calculation* calc = nullptr;
+  require(generativeqc_calculation_prepare(ctx, sys, &mdesc, &calc) == GENERATIVEQC_STATUS_SUCCESS,
+          "validation prepare failed");
+  std::vector<double> fqm(9, 0.0);
+  generativeqc_result_descriptor rdesc{};
+  rdesc.struct_size = sizeof(rdesc);
+  rdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  rdesc.forces = fqm.data();
+  rdesc.force_count = fqm.size();
+  require(generativeqc_calculation_execute(calc, &rdesc) == GENERATIVEQC_STATUS_SUCCESS,
+          "validation execute failed");
+  generativeqc_qmmm_result_descriptor_v1 query{};
+  query.struct_size = sizeof(query);
+  query.abi_version = GENERATIVEQC_ABI_VERSION;
+  require(generativeqc_calculation_get_qmmm_result_v1(calc, &query) == GENERATIVEQC_STATUS_SUCCESS,
+          "size-only query failed");
+  require(query.point_force_count == 3 && query.mulliken_charge_count == 3,
+          "unexpected size-only query counts");
+  double too_small[1] = {0.0};
+  query.point_forces_hartree_bohr = too_small;
+  query.point_force_capacity = 1;
+  require(generativeqc_calculation_get_qmmm_result_v1(calc, &query) ==
+              GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+          "expected small capacity rejection");
+  generativeqc_calculation_destroy(calc);
+
+  // Energy-only CPU batch with GENERATIVEQC_BATCH_DISABLE_KS_EXPORT must succeed.
+  {
+    const generativeqc_system* systems[1] = {sys};
+    generativeqc_batch* batch = nullptr;
+    require(
+        generativeqc_batch_prepare(ctx, systems, 1, &mdesc, GENERATIVEQC_BATCH_DISABLE_KS_EXPORT,
+                                   &batch) == GENERATIVEQC_STATUS_SUCCESS,
+        "DISABLE_KS_EXPORT batch prepare failed");
+    generativeqc_batch_item_result_descriptor bres{};
+    bres.struct_size = sizeof(bres);
+    bres.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_batch_execute(batch, nullptr, 0, &bres, 1) == GENERATIVEQC_STATUS_SUCCESS,
+            "DISABLE_KS_EXPORT energy-only embedding batch execute failed");
+    require(bres.status == GENERATIVEQC_STATUS_SUCCESS && bres.converged &&
+                std::abs(bres.energy - rdesc.energy) < 1e-12,
+            "DISABLE_KS_EXPORT energy-only embedding batch energy mismatch");
+    generativeqc_batch_destroy(batch);
+  }
+
+  // Unsupported method families (e.g. MP2) must reject active external electrostatics.
+  {
+    generativeqc_method_descriptor mp2_desc{};
+    mp2_desc.struct_size = sizeof(mp2_desc);
+    mp2_desc.abi_version = GENERATIVEQC_ABI_VERSION;
+    mp2_desc.method = GENERATIVEQC_METHOD_MP2;
+    mp2_desc.max_iterations = 80;
+    mp2_desc.diis_history = 8;
+    mp2_desc.energy_tolerance = 1e-10;
+    mp2_desc.density_tolerance = 1e-9;
+    mp2_desc.precision_mode = GENERATIVEQC_PRECISION_FP64;
+    generativeqc_calculation* mp2_calc = nullptr;
+    require(generativeqc_calculation_prepare(ctx, sys, &mp2_desc, &mp2_calc) ==
+                GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+            "expected MP2 to reject active external electrostatics");
+  }
+
+  // NULL clears cleanly.
+  require(generativeqc_system_set_external_electrostatics_v1(ctx, sys, nullptr) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "expected NULL clear success");
+
+  generativeqc_system_destroy(sys);
+}
+
+void test_cuda_hf_guard(generativeqc_context* gpu_ctx) {
+  const std::vector<generativeqc_atom> h2o = {
+      {8, 0.0, 0.0, 0.2217},
+      {1, 0.0, 1.4309, -0.8867},
+      {1, 0.0, -1.4309, -0.8867},
+  };
+  generativeqc_builtin_basis_descriptor_v1 bdesc{};
+  bdesc.struct_size = sizeof(bdesc);
+  bdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  bdesc.name = "sto-3g";
+  bdesc.name_count = 6;
+  bdesc.atoms = h2o.data();
+  bdesc.atom_count = h2o.size();
+  bdesc.representation = GENERATIVEQC_BASIS_CARTESIAN;
+  bdesc.charge = 0;
+  bdesc.multiplicity = 1;
+  generativeqc_system* sys = nullptr;
+  require(generativeqc_system_create_builtin_basis_v1(gpu_ctx, &bdesc, &sys) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "cuda hf guard system create failed");
+  const double xyz[3] = {5.0, 0.0, 0.0};
+  const double q[1] = {-0.5};
+  generativeqc_external_electrostatics_descriptor_v1 ext{};
+  ext.struct_size = sizeof(ext);
+  ext.abi_version = GENERATIVEQC_ABI_VERSION;
+  ext.point_xyz_bohr = xyz;
+  ext.point_charges = q;
+  ext.point_count = 1;
+  require(generativeqc_system_set_external_electrostatics_v1(gpu_ctx, sys, &ext) ==
+              GENERATIVEQC_STATUS_SUCCESS,
+          "cuda hf guard ext set failed");
+  generativeqc_method_descriptor mdesc{};
+  mdesc.struct_size = sizeof(mdesc);
+  mdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  mdesc.method = GENERATIVEQC_METHOD_RHF;
+  mdesc.max_iterations = 50;
+  mdesc.diis_history = 8;
+  mdesc.energy_tolerance = 1e-10;
+  mdesc.density_tolerance = 1e-9;
+  mdesc.precision_mode = GENERATIVEQC_PRECISION_FP64;
+  generativeqc_calculation* calc = nullptr;
+  require(generativeqc_calculation_prepare(gpu_ctx, sys, &mdesc, &calc) ==
+              GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "expected NOT_IMPLEMENTED for CUDA RHF with external electrostatics");
+  generativeqc_system_destroy(sys);
+  std::printf("[PASS-CHECK] CUDA RHF external-electrostatics guard (NOT_IMPLEMENTED)\n");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  bool run_cuda = false;
+  bool cuda_parity_only = false;
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--cuda") == 0) run_cuda = true;
+    if (std::strcmp(argv[i], "--cuda-parity-only") == 0) {
+      run_cuda = true;
+      cuda_parity_only = true;
+    }
+  }
+  generativeqc_context* ctx = make_context(GENERATIVEQC_BACKEND_CPU_REFERENCE);
+  test_validation(ctx);
+
+  const std::vector<generativeqc_atom> h2o = {
+      {8, 0.0, 0.0, 0.2217},
+      {1, 0.0, 1.4309, -0.8867},
+      {1, 0.0, -1.4309, -0.8867},
+  };
+  // One nearby TIP3P water as 3 external point charges (in Bohr).
+  const std::vector<double> mm_xyz = {
+      5.2, 0.6,  -0.4,  // O
+      6.1, 1.9,  -0.9,  // H1
+      4.5, -0.5, -1.7,  // H2
+  };
+  const std::vector<double> mm_q = {-0.834, 0.417, 0.417};
+
+  // Non-trivial symmetric periodic shift b and Ewald-like image response A (Hartree).
+  const std::vector<double> b_h2o = {-0.035, 0.021, -0.014};
+  const std::vector<double> a_h2o = {
+      -0.075, -0.071, -0.072,  //
+      -0.071, -0.074, -0.070,  //
+      -0.072, -0.070, -0.073,
+  };
+
+  if (!run_cuda) {
+    verify_case(ctx, "RHF/sto-3g point-charge", h2o, "sto-3g", GENERATIVEQC_BASIS_CARTESIAN, 0, 1,
+                GENERATIVEQC_METHOD_RHF, mm_xyz, mm_q, {}, {}, 1e-6);
+    verify_case(ctx, "RHF/sto-3g periodic+pc", h2o, "sto-3g", GENERATIVEQC_BASIS_CARTESIAN, 0, 1,
+                GENERATIVEQC_METHOD_RHF, mm_xyz, mm_q, b_h2o, a_h2o, 1e-6);
+    verify_case(ctx, "UHF/sto-3g H2O+ periodic+pc", h2o, "sto-3g", GENERATIVEQC_BASIS_CARTESIAN, 1,
+                2, GENERATIVEQC_METHOD_UHF, mm_xyz, mm_q, b_h2o, a_h2o, 1e-6);
+    verify_case(ctx, "PBE/def2-svp sph point-charge", h2o, "def2-svp", GENERATIVEQC_BASIS_SPHERICAL,
+                0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q, {}, {}, 1e-5);
+    verify_case(ctx, "PBE/def2-svp sph periodic+pc", h2o, "def2-svp", GENERATIVEQC_BASIS_SPHERICAL,
+                0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q, b_h2o, a_h2o, 1e-5);
+    verify_case(ctx, "r2SCAN/6-31g* cart periodic+pc", h2o, "6-31g*", GENERATIVEQC_BASIS_CARTESIAN,
+                0, 1, GENERATIVEQC_METHOD_R2SCAN_RKS, mm_xyz, mm_q, b_h2o, a_h2o, 1e-5);
+    verify_case(ctx, "PBE-UKS/sto-3g H2O+ per+pc", h2o, "sto-3g", GENERATIVEQC_BASIS_CARTESIAN, 1,
+                2, GENERATIVEQC_METHOD_PBE_UKS, mm_xyz, mm_q, b_h2o, a_h2o, 1e-5);
+    verify_case(ctx, "PBE-D4/def2-svp sph per+pc", h2o, "def2-svp", GENERATIVEQC_BASIS_SPHERICAL, 0,
+                1, GENERATIVEQC_METHOD_PBE_D4_RKS, mm_xyz, mm_q, b_h2o, a_h2o, 1e-5);
+    verify_case(ctx, "PBE/def2-tzvp (f-shell) per+pc", h2o, "def2-tzvp",
+                GENERATIVEQC_BASIS_SPHERICAL, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q,
+                b_h2o, a_h2o, 1e-5);
+    generativeqc_context_destroy(ctx);
+    std::printf("ALL CPU QM/MM EMBEDDING GATES PASSED.\n");
+    return 0;
+  }
+
+  // CUDA Gate 1 (FD forces) + Gate 2 (CPU vs CUDA parity).
+  generativeqc_context* gpu_ctx = make_context(GENERATIVEQC_BACKEND_CUDA);
+  test_cuda_hf_guard(gpu_ctx);
+  auto check_parity = [&](const std::string& label, const std::vector<generativeqc_atom>& atoms,
+                          const std::string& basis, generativeqc_basis_representation repr,
+                          int charge, unsigned mult, generativeqc_method method,
+                          const std::vector<double>& xyz_env, const std::vector<double>& q_env,
+                          const std::vector<double>& b, const std::vector<double>& a) {
+    const auto cpu_res =
+        run_single(ctx, atoms, basis, repr, charge, mult, method, xyz_env, q_env, b, a, true);
+    const auto gpu_res =
+        run_single(gpu_ctx, atoms, basis, repr, charge, mult, method, xyz_env, q_env, b, a, true);
+    const double de = std::abs(cpu_res.energy - gpu_res.energy);
+    require(std::isfinite(de), label + ": nonfinite CPU/CUDA energy difference");
+    double max_df_qm = 0.0, max_df_mm = 0.0, max_dq = 0.0;
+    for (size_t k = 0; k < cpu_res.forces_qm.size(); ++k) {
+      const double diff = std::abs(cpu_res.forces_qm[k] - gpu_res.forces_qm[k]);
+      require(std::isfinite(diff), label + ": nonfinite CPU/CUDA QM force difference");
+      max_df_qm = std::max(max_df_qm, diff);
+    }
+    for (size_t k = 0; k < cpu_res.forces_mm.size(); ++k) {
+      const double diff = std::abs(cpu_res.forces_mm[k] - gpu_res.forces_mm[k]);
+      require(std::isfinite(diff), label + ": nonfinite CPU/CUDA MM force difference");
+      max_df_mm = std::max(max_df_mm, diff);
+    }
+    for (size_t k = 0; k < cpu_res.mulliken.size(); ++k) {
+      const double diff = std::abs(cpu_res.mulliken[k] - gpu_res.mulliken[k]);
+      require(std::isfinite(diff), label + ": nonfinite CPU/CUDA Mulliken difference");
+      max_dq = std::max(max_dq, diff);
+    }
+    std::printf("[PARITY]     %-34s dE=%.3e  dF_qm=%.3e  dF_mm=%.3e  dq=%.3e\n", label.c_str(), de,
+                max_df_qm, max_df_mm, max_dq);
+    std::fflush(stdout);
+    require(de < 1e-10, label + ": CPU/CUDA energy parity failed");
+    require(max_df_qm < 1e-7, label + ": CPU/CUDA QM force parity failed");
+    require(max_df_mm < 1e-7, label + ": CPU/CUDA MM force parity failed");
+    require(max_dq < 1e-8, label + ": CPU/CUDA Mulliken parity failed");
+  };
+
+  // Large deterministic neutral MM charge cloud (512 point charges) to test
+  // multi-block CUDA point-charge accumulation and warp-stride loops.
+  std::vector<double> many_xyz;
+  std::vector<double> many_q;
+  many_xyz.reserve(3 * 512);
+  many_q.reserve(512);
+  for (int m = 0; m < 512; ++m) {
+    const double theta = 0.37 * static_cast<double>(m);
+    const double phi = 0.19 * static_cast<double>(m) - 1.2;
+    const double rad = 6.5 + 0.025 * static_cast<double>(m % 40);
+    many_xyz.push_back(rad * std::cos(theta) * std::cos(phi));
+    many_xyz.push_back(rad * std::sin(theta) * std::cos(phi));
+    many_xyz.push_back(rad * std::sin(phi));
+    many_q.push_back((m % 2 == 0) ? 0.35 : -0.35);
+  }
+
+  check_parity("PBE/def2-svp sph point-charge", h2o, "def2-svp", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+               GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q, {}, {});
+  check_parity("PBE/def2-svp sph periodic+pc", h2o, "def2-svp", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+               GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q, b_h2o, a_h2o);
+  check_parity("PBE-D4/def2-svp sph per+pc", h2o, "def2-svp", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+               GENERATIVEQC_METHOD_PBE_D4_RKS, mm_xyz, mm_q, b_h2o, a_h2o);
+  check_parity("PBE/def2-tzvp (f-shell) per+pc", h2o, "def2-tzvp", GENERATIVEQC_BASIS_SPHERICAL, 0,
+               1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q, b_h2o, a_h2o);
+  check_parity("PBE/def2-svp 512-MM periodic+pc", h2o, "def2-svp", GENERATIVEQC_BASIS_SPHERICAL, 0,
+               1, GENERATIVEQC_METHOD_PBE_RKS, many_xyz, many_q, b_h2o, a_h2o);
+  check_parity("r2SCAN/6-31g* cart periodic+pc", h2o, "6-31g*", GENERATIVEQC_BASIS_CARTESIAN, 0, 1,
+               GENERATIVEQC_METHOD_R2SCAN_RKS, mm_xyz, mm_q, b_h2o, a_h2o);
+  check_parity("PBE-UKS/sto-3g H2O+ per+pc", h2o, "sto-3g", GENERATIVEQC_BASIS_CARTESIAN, 1, 2,
+               GENERATIVEQC_METHOD_PBE_UKS, mm_xyz, mm_q, b_h2o, a_h2o);
+  if (!cuda_parity_only) {
+    verify_case(gpu_ctx, "CUDA PBE/def2-svp periodic+pc", h2o, "def2-svp",
+                GENERATIVEQC_BASIS_SPHERICAL, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q,
+                b_h2o, a_h2o, 1e-5);
+    verify_case(gpu_ctx, "CUDA PBE/def2-tzvp f-shell", h2o, "def2-tzvp",
+                GENERATIVEQC_BASIS_SPHERICAL, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q,
+                b_h2o, a_h2o, 1e-5);
+  }
+
+  generativeqc_context_destroy(gpu_ctx);
+  generativeqc_context_destroy(ctx);
+  std::printf("ALL CUDA QM/MM EMBEDDING GATES PASSED.\n");
+  return 0;
+}

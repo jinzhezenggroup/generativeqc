@@ -41,6 +41,7 @@
 #include "generated_libxc_semilocal_cuda_registry.hpp"
 #include "generated_split_hybrid_registry.cuh"
 #include "generativeqc/generativeqc.hpp"
+#include "integrals/external_electrostatics.hpp"
 #include "methods/named_ks_catalog.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/compiled_execution_region.hpp"
@@ -478,6 +479,29 @@ struct CudaKsPlan::Impl : KsStateStorage {
   mutable std::optional<CudaKsFinalStateToken> cached_final_token;
   KsFinalStateDiagnostic final_validation_diagnostic;
   cuda_ks_detail::Scalars last_physical;
+  struct PeriodicMullikenDeviceState {
+    std::size_t natoms{};
+    std::uint32_t* ao_atom{};
+    double* ionic_charges{};
+    double* b_shift{};
+    double* a_response{};
+    double* scratch_q{};
+    double* scratch_v{};
+    double* energy{};
+    [[nodiscard]] bool active() const noexcept { return natoms > 0 && energy != nullptr; }
+    void release() noexcept {
+      if (ao_atom) runtime::resource_cuda_free(ao_atom);
+      if (ionic_charges) runtime::resource_cuda_free(ionic_charges);
+      if (b_shift) runtime::resource_cuda_free(b_shift);
+      if (a_response) runtime::resource_cuda_free(a_response);
+      if (scratch_q) runtime::resource_cuda_free(scratch_q);
+      if (scratch_v) runtime::resource_cuda_free(scratch_v);
+      if (energy) runtime::resource_cuda_free(energy);
+      ao_atom = nullptr;
+      ionic_charges = b_shift = a_response = scratch_q = scratch_v = energy = nullptr;
+      natoms = 0;
+    }
+  } periodic_mulliken;
   std::string final_rejection_detail;
   unsigned final_probe_iteration{};
   std::uint64_t owner{next_ks_owner()}, solve_epoch{}, generation{}, final_generation{};
@@ -2573,6 +2597,41 @@ struct CudaKsPlan::Impl : KsStateStorage {
       };
       upload(hcore, provider.one_electron().hcore.data(), matrix * sizeof(double));
       upload(overlap, provider.one_electron().overlap.data(), matrix * sizeof(double));
+      if (provider.system().external_electrostatics.has_periodic_mulliken()) {
+        const auto& sys = provider.system();
+        const auto& ext = sys.external_electrostatics;
+        const std::size_t nat = sys.atoms.size();
+        const auto ao_atoms = integrals::public_ao_atom_indices(sys);
+        std::vector<double> ionic(nat, 0.0);
+        for (std::size_t i = 0; i < nat; ++i)
+          ionic[i] = static_cast<double>(sys.atoms[i].ionic_charge());
+        periodic_mulliken.natoms = nat;
+        const auto alloc_periodic = [&](auto*& pointer, std::size_t bytes) {
+          void* raw = nullptr;
+          check(runtime::resource_cuda_malloc(&raw, bytes));
+          pointer = static_cast<std::remove_reference_t<decltype(pointer)>>(raw);
+          resource.state_device_bytes = sum(resource.state_device_bytes, bytes);
+        };
+        alloc_periodic(periodic_mulliken.ao_atom, n * sizeof(std::uint32_t));
+        alloc_periodic(periodic_mulliken.ionic_charges, nat * sizeof(double));
+        alloc_periodic(periodic_mulliken.scratch_q, nat * sizeof(double));
+        alloc_periodic(periodic_mulliken.scratch_v, nat * sizeof(double));
+        alloc_periodic(periodic_mulliken.energy, sizeof(double));
+        upload(periodic_mulliken.ao_atom, ao_atoms.data(), n * sizeof(std::uint32_t));
+        upload(periodic_mulliken.ionic_charges, ionic.data(), nat * sizeof(double));
+        // Complete the async H2D copies from local pageable vectors before they leave scope.
+        check(cudaStreamSynchronize(stream));
+        ++movement.synchronizations;
+        if (!ext.periodic_mm_shift.empty()) {
+          alloc_periodic(periodic_mulliken.b_shift, nat * sizeof(double));
+          upload(periodic_mulliken.b_shift, ext.periodic_mm_shift.data(), nat * sizeof(double));
+        }
+        if (!ext.periodic_image_response.empty()) {
+          alloc_periodic(periodic_mulliken.a_response, nat * nat * sizeof(double));
+          upload(periodic_mulliken.a_response, ext.periodic_image_response.data(),
+                 nat * nat * sizeof(double));
+        }
+      }
       host_spin_counts = {static_cast<std::int32_t>(occupations[0]),
                           static_cast<std::int32_t>(occupations[1])};
       host_selected = {static_cast<std::uint8_t>(occupations[0] > 0),
@@ -2820,6 +2879,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (xc_arena) runtime::resource_cuda_free(xc_arena);
     if (nonlocal_xc_arena) runtime::resource_cuda_free(nonlocal_xc_arena);
     if (arena) runtime::resource_cuda_free(arena);
+    periodic_mulliken.release();
     nonlocal_arena = xc_arena = arena = nullptr;
     nonlocal_xc_arena = nullptr;
     fast_anchor_arena = nullptr;
@@ -3191,7 +3251,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       const bool resident_nonlocal_chunk =
           rsh_chunk && device_nonlocal && nonlocal_correlation != nullptr;
       device_chunk_mode =
-          !automatic_program &&
+          !automatic_program && !periodic_mulliken.active() &&
           options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused &&
           !fitted_coulomb && (!nonlocal_correlation || resident_nonlocal_chunk) &&
           !precision_schedule.any_lower_precision() && !incremental_direct_jk && spins == 1 &&
@@ -3385,6 +3445,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
     cuda_ks_detail::assemble_fock(stream, n, spins, hcore, j, exchange, exchange_coefficient,
                                   range_exchange, range_exchange_coefficient, potential.potential,
                                   enabled, fock);
+    if (periodic_mulliken.active()) {
+      cuda_ks_detail::add_periodic_mulliken_fock(
+          stream, n, spins, periodic_mulliken.natoms, periodic_mulliken.ao_atom,
+          periodic_mulliken.ionic_charges, periodic_mulliken.b_shift, periodic_mulliken.a_response,
+          density, overlap, enabled, periodic_mulliken.scratch_q, periodic_mulliken.scratch_v,
+          periodic_mulliken.energy, fock);
+    }
     check(cudaGetLastError());
     const auto blocks = static_cast<unsigned>((elements + 127) / 128);
     const auto multiply = [&](const double* a, bool a_spin, bool transpose, const double* b,
@@ -3431,7 +3498,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                 jk_error, range_jk_error,
                                 device_nonlocal ? nonlocal_domain_error : nullptr,
                                 device_nonlocal ? nonlocal_pair_error : nullptr, solver_info,
-                                enabled, record, false, spins == 2);
+                                enabled, record, false, spins == 2, periodic_mulliken.energy);
     check(cudaGetLastError());
     cuda_ks_detail::advance(stream, n, spins, provider.one_electron().nuclear_repulsion,
                             static_cast<int>(occupations[0]), static_cast<int>(occupations[1]),
@@ -3519,8 +3586,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
       const auto& item = physical[slot];
       ++output.iterations;
       ++output.fock_builds;
-      diagnostic.components = {provider.one_electron().nuclear_repulsion, item.one_electron,
-                               item.hartree, item.xc, item.exact_exchange};
+      diagnostic.components = {provider.one_electron().nuclear_repulsion + item.periodic_energy,
+                               item.one_electron, item.hartree, item.xc, item.exact_exchange};
       diagnostic.physical_residual = item.residual;
       diagnostic.electrons = {item.electrons[0], item.electrons[1]};
       diagnostic.density_change = item.density_change;
@@ -3766,11 +3833,18 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // Only the compensated energy is consumed. Proposal/residual are either
     // the retained final state or dead preparation scratch; neither can be
     // exported as a new incumbent convergence proof.
-    cuda_ks_detail::diagnostics(stream, n, spins, density, proposal, residual, hcore, overlap, j,
-                                exchange, exchange_coefficient, range_exchange,
-                                range_exchange_coefficient, potential.totals, potential.error,
-                                jk_error, range_jk_error, nullptr, nullptr, solver_info,
-                                final_enabled, scalar_records);
+    if (periodic_mulliken.active()) {
+      cuda_ks_detail::add_periodic_mulliken_fock(
+          stream, n, spins, periodic_mulliken.natoms, periodic_mulliken.ao_atom,
+          periodic_mulliken.ionic_charges, periodic_mulliken.b_shift, periodic_mulliken.a_response,
+          density, overlap, final_enabled, periodic_mulliken.scratch_q, periodic_mulliken.scratch_v,
+          periodic_mulliken.energy, nullptr);
+    }
+    cuda_ks_detail::diagnostics(
+        stream, n, spins, density, proposal, residual, hcore, overlap, j, exchange,
+        exchange_coefficient, range_exchange, range_exchange_coefficient, potential.totals,
+        potential.error, jk_error, range_jk_error, nullptr, nullptr, solver_info, final_enabled,
+        scalar_records, false, false, periodic_mulliken.energy);
     check(cudaGetLastError());
     cuda_ks_detail::Scalars rebased{};
     check(
@@ -4579,6 +4653,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
       cuda_ks_detail::assemble_fock(stream, n, spins, hcore, j, exchange, exchange_coefficient,
                                     range_exchange, range_exchange_coefficient, potential.potential,
                                     enabled, fock);
+      if (periodic_mulliken.active()) {
+        cuda_ks_detail::add_periodic_mulliken_fock(
+            stream, n, spins, periodic_mulliken.natoms, periodic_mulliken.ao_atom,
+            periodic_mulliken.ionic_charges, periodic_mulliken.b_shift,
+            periodic_mulliken.a_response, density, overlap, enabled, periodic_mulliken.scratch_q,
+            periodic_mulliken.scratch_v, periodic_mulliken.energy, fock);
+      }
       check(cudaGetLastError());
       const auto blocks = static_cast<unsigned>((elements + 127) / 128);
       const auto multiply = [&](const double* a, bool a_spin, bool transpose, const double* b,
@@ -4695,13 +4776,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
       }
       build_density(root_following.active() ? effective : tmp1, nullptr, enabled, proposal);
       check(cudaGetLastError());
-      cuda_ks_detail::diagnostics(stream, n, spins, density, proposal, residual, hcore, overlap, j,
-                                  exchange, exchange_coefficient, range_exchange,
-                                  range_exchange_coefficient, potential.totals, potential.error,
-                                  jk_error, range_jk_error,
-                                  device_nonlocal ? nonlocal_domain_error : nullptr,
-                                  device_nonlocal ? nonlocal_pair_error : nullptr, solver_info,
-                                  enabled, scalar_records, physical_orbital_check, spins == 2);
+      cuda_ks_detail::diagnostics(
+          stream, n, spins, density, proposal, residual, hcore, overlap, j, exchange,
+          exchange_coefficient, range_exchange, range_exchange_coefficient, potential.totals,
+          potential.error, jk_error, range_jk_error,
+          device_nonlocal ? nonlocal_domain_error : nullptr,
+          device_nonlocal ? nonlocal_pair_error : nullptr, solver_info, enabled, scalar_records,
+          physical_orbital_check, spins == 2, periodic_mulliken.energy);
       if (spins == 2 && !stabilize_occupations && !root_following.active())
         cuda_ks_detail::uks_frontier_gap(stream, n, occupations[0], occupations[1], eigenvalues,
                                          enabled, scalar_records);
@@ -4806,8 +4887,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
         mixed_precision_executed && refinement_iterations > 0;
     output.precision.refinement_iterations = refinement_iterations;
     auto& diagnostic = output.dft_diagnostic;
-    diagnostic.components = {provider.one_electron().nuclear_repulsion, physical.one_electron,
-                             physical.hartree, physical.xc, physical.exact_exchange};
+    diagnostic.components = {provider.one_electron().nuclear_repulsion + physical.periodic_energy,
+                             physical.one_electron, physical.hartree, physical.xc,
+                             physical.exact_exchange};
     diagnostic.physical_residual = physical.residual;
     diagnostic.electrons = {physical.electrons[0], physical.electrons[1]};
     diagnostic.density_change = physical.density_change;
@@ -5458,7 +5540,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
     limits.require_canonicality = true;
     scf::solver::FinalStateDiagnostic products;
     std::string detail;
-    if (!resident_final_products(true, provider.one_electron().nuclear_repulsion, products, detail))
+    if (!resident_final_products(
+            true, provider.one_electron().nuclear_repulsion + last_physical.periodic_energy,
+            products, detail))
       throw std::runtime_error(detail.empty() ? "CUDA KS early final-state products failed"
                                               : detail);
     auto identity = final_identity();
@@ -5622,11 +5706,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
           enqueue_range_correction(storage.density, nullptr, detail, true, false, false);
         const auto rotated_xc = xc->enqueue_replay_body(
             storage.density, elements, generativeqc::runtime::PrecisionPhase::StrictAudit);
+        if (periodic_mulliken.active()) {
+          cuda_ks_detail::add_periodic_mulliken_fock(
+              stream, n, spins, periodic_mulliken.natoms, periodic_mulliken.ao_atom,
+              periodic_mulliken.ionic_charges, periodic_mulliken.b_shift,
+              periodic_mulliken.a_response, storage.density, overlap, final_enabled,
+              periodic_mulliken.scratch_q, periodic_mulliken.scratch_v, periodic_mulliken.energy,
+              nullptr);
+        }
         cuda_ks_detail::diagnostics(stream, n, spins, storage.density, storage.density, residual,
                                     hcore, overlap, j, exchange, exchange_coefficient,
                                     range_exchange, range_exchange_coefficient, rotated_xc.totals,
                                     rotated_xc.error, jk_error, range_jk_error, nullptr, nullptr,
-                                    final_solver_info, final_enabled, storage.scalars);
+                                    final_solver_info, final_enabled, storage.scalars, false, false,
+                                    periodic_mulliken.energy);
         check(cudaGetLastError());
         cuda_ks_detail::Scalars scalars{};
         check(cudaMemcpyAsync(&scalars, storage.scalars, sizeof(scalars), cudaMemcpyDeviceToHost,
@@ -5643,6 +5736,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         components.hartree = scalars.hartree;
         components.xc = scalars.xc;
         components.exact_exchange = scalars.exact_exchange;
+        components.nuclear = provider.one_electron().nuclear_repulsion + scalars.periodic_energy;
         const double energy = components.total();
         if (scalars.failure || !std::isfinite(energy) ||
             std::abs(scalars.electrons[0] - static_cast<double>(occupations[0])) > 1e-8)
@@ -5771,8 +5865,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
       limits.maximum_corrections = 0;
       limits.require_canonicality = true;
       scf::solver::FinalStateDiagnostic products;
-      if (!resident_final_products(true, provider.one_electron().nuclear_repulsion, products,
-                                   detail))
+      if (!resident_final_products(
+              true, provider.one_electron().nuclear_repulsion + last_physical.periodic_energy,
+              products, detail))
         throw std::runtime_error(detail.empty() ? "CUDA KS resident final-state products failed"
                                                 : detail);
       const KsFinalStateEvidence evidence{current.identity,

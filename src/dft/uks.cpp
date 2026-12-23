@@ -18,6 +18,7 @@
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
 #include "dft/semilocal_family.hpp"
 #include "dft/xc.hpp"
+#include "integrals/external_electrostatics.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_usage.hpp"
 #include "runtime/web_job_progress.hpp"
@@ -220,10 +221,18 @@ SpinEvaluation evaluate(PrimaryPlan& plan, const PreparedFockPlan* long_range_co
     }
   }
 #endif
+  double periodic_energy = 0.0;
+  if (plan.system().external_electrostatics.has_periodic_mulliken()) {
+    Matrix total_density(alpha.size());
+    for (std::size_t i = 0; i < alpha.size(); ++i) total_density[i] = alpha[i] + beta[i];
+    const auto per = integrals::evaluate_periodic_mulliken(
+        plan.system(), total_density, ints.overlap, out.fock.alpha, out.fock.beta);
+    periodic_energy = per.energy;
+  }
   if (nonlocal_correlation)
     runtime::sample_cpu_capacity(runtime::add_capacity(
         nonlocal.owned_numeric_bytes, runtime::vector_capacities(out.fock.alpha, out.fock.beta)));
-  out.components = {ints.nuclear_repulsion + cpcm_energy,
+  out.components = {ints.nuclear_repulsion + cpcm_energy + periodic_energy,
                     dot(alpha, ints.hcore) + dot(beta, ints.hcore), primary_energy.coulomb,
                     xc.energy + (nonlocal_correlation ? nonlocal.energy : 0.0), exact_exchange};
   if (!std::isfinite(out.components.total())) throw std::runtime_error("nonfinite UKS energy");

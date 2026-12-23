@@ -19,7 +19,8 @@ void break_core_guess_ties(cudaStream_t stream, std::size_t dimension, double* c
 void orient_core_guess_orbitals(cudaStream_t stream, std::size_t dimension, double* coefficients);
 
 struct Scalars {
-  double one_electron{}, hartree{}, exact_exchange{}, xc{}, residual{}, density_change{};
+  double one_electron{}, hartree{}, exact_exchange{}, xc{};
+  double residual{}, density_change{};
   double residual_rms{}, density_rms{};
   // Snapshot admission checks the largest AO commutator entry, not its RMS.
   double maximum_residual{};
@@ -31,6 +32,7 @@ struct Scalars {
   // Preserve the unrounded compensated electronic trace for convergence.
   double electronic_energy{}, electronic_energy_correction{};
   double spin_overlap_trace{};
+  double periodic_energy{};
 };
 
 struct Control {
@@ -51,6 +53,16 @@ void assemble_fock(cudaStream_t stream, std::size_t n, unsigned spins, const dou
                    const double* coulomb, const double* exchange, double exchange_coefficient,
                    const double* range_exchange, double range_exchange_coefficient,
                    const double* potential, const std::uint8_t* enabled, double* fock);
+/** Evaluate periodic Mulliken charges q_I = Z_I^ion - sum_{mu in I}(DS)_{mu,mu},
+ * periodic energy E_per = q^T b + 0.5 * q^T A q, and (when fock != nullptr)
+ * add -0.5 * (V_{atom(mu)} + V_{atom(nu)}) * S_{mu,nu} to fock on device. */
+void add_periodic_mulliken_fock(cudaStream_t stream, std::size_t n, unsigned spins,
+                                std::size_t natoms, const std::uint32_t* ao_atom,
+                                const double* ionic_charges, const double* b_shift,
+                                const double* a_response, const double* density,
+                                const double* overlap, const std::uint8_t* enabled,
+                                double* scratch_q, double* scratch_v, double* periodic_energy_out,
+                                double* fock);
 /** Closed-shell D(angle) = D + 2(c'c'^T - hh^T), c' = cos(angle) h + sin(angle) l.
  * homo/lumo are contiguous S-orthonormal AO columns of one canonical frame.
  * D(0) is D bit for bit; the S-weighted electron count is unchanged. */
@@ -83,7 +95,7 @@ void diagnostics(cudaStream_t stream, std::size_t n, unsigned spins, const doubl
                  const int* jk_error, const int* range_jk_error, const int* nonlocal_domain_error,
                  const int* nonlocal_pair_error, const int* solver_info,
                  const std::uint8_t* enabled, Scalars* output, bool retain_orbital_gradient = false,
-                 bool retain_spin_overlap_trace = false);
+                 bool retain_spin_overlap_trace = false, const double* periodic_energy = nullptr);
 /** Reduce Tr((S D_alpha)(S D_beta)) from [S D_alpha, S D_beta] into Scalars. */
 void spin_overlap_trace(cudaStream_t stream, std::size_t n, const double* overlap_density,
                         const std::uint8_t* enabled, Scalars* output);

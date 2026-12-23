@@ -964,4 +964,29 @@ GENERATIVEQC_API generativeqc_status generativeqc_system_df_gradient_cuda(
     size_t count_m, unsigned schedule, size_t maximum_bytes, size_t maximum_tile_elements,
     double* gradient, size_t gradient_count, generativeqc_df_gradient_resources* resources);
 
+/** Attach or clear an external electrostatic-embedding environment on a system. */
+/** @native-contract generativeqc_system_set_external_electrostatics_v1
+ * @behavior Copy validated external point charges and optional periodic Mulliken
+ * embedding arrays onto an existing orbital system handle, or clear them when
+ * descriptor is NULL.
+ * @inputs context and system are required; system must be an orbital handle
+ * (not a density-fitting auxiliary handle). When descriptor is non-NULL,
+ * initialize struct_size to sizeof(generativeqc_external_electrostatics_descriptor_v1)
+ * and abi_version to GENERATIVEQC_ABI_VERSION. Point coordinates must not coincide
+ * with QM atoms; periodic_image_response_hartree must be symmetric when provided.
+ * @outputs Replaces system's external electrostatics only after full validation succeeds.
+ * @errors INVALID_ARGUMENT for invalid pointers, nonfinite values, coincident point
+ * charges, asymmetric image response, or auxiliary system handles; ABI_MISMATCH for
+ * incompatible versioned descriptors. Failed calls leave system unchanged.
+ * @lifetime Copies all arrays into system-owned storage; caller buffers may be released
+ * immediately after return. Systems already prepared into calculations retain their
+ * copied data and are unaffected.
+ * @execution Synchronous; serialize with all other operations on context and system.
+ * @units Coordinates are Bohr, charges are elementary charge e, periodic shifts and
+ * image-response matrices are Hartree (and Hartree/e^2 respectively).
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_system_set_external_electrostatics_v1(
+    generativeqc_context* context, generativeqc_system* system,
+    const generativeqc_external_electrostatics_descriptor_v1* descriptor);
+
 #endif

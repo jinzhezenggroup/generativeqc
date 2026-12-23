@@ -18,6 +18,7 @@
 #include "integrals/cross_overlap_registration.hpp"
 #include "integrals/ecp.hpp"
 #include "integrals/eri_symmetry.hpp"
+#include "integrals/external_electrostatics.hpp"
 #include "integrals/generated_scalar_ad.hpp"
 #include "integrals/range_moments.hpp"
 #include "integrals/s_integrals_internal.hpp"
@@ -2753,6 +2754,9 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
   unpack_jets(overlap, out.overlap, out.overlap_derivative, out.ncoord);
   unpack_jets(hcore, out.hcore, out.hcore_derivative, out.ncoord);
   if (include_eri && include_derivatives) unpack_jets(eri, out.eri, out.eri_derivative, out.ncoord);
+  if (system.external_electrostatics.has_point_charges()) {
+    add_external_point_charge_one_electron_cartesian(system, out.hcore, out.nuclear_repulsion);
+  }
   if (!system.ecp_terms.empty() && !spherical_output) {
     add_ecp(checked_ecp_integrals(system, include_derivatives), out.hcore, out.hcore_derivative);
   }
@@ -3176,6 +3180,9 @@ struct RawSource::Impl {
 RawSource::RawSource(core::System orbital, const core::System* auxiliary)
     : impl_(std::make_unique<Impl>()) {
   impl_->orbital = std::move(orbital);
+  if (impl_->orbital.external_electrostatics.active() ||
+      (auxiliary && auxiliary->external_electrostatics.active()))
+    throw std::invalid_argument("raw post-HF source does not support external electrostatics");
   for (const auto& shell : impl_->orbital.shells)
     if (shell.angular_momentum > 4)
       throw std::invalid_argument("raw post-HF source supports through g");
