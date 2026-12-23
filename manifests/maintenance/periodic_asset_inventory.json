@@ -88,9 +88,19 @@
       ]
     },
     {
+      "path": "src/dft/hse06_point.hpp",
+      "classification": "reusable-runtime",
+      "role": "Shared CPU/CUDA host+device HSE06 semilocal XC evaluator (Libxc 7.0.0 gga_x_wpbeh(0) - ax*gga_x_wpbeh(omega) plus shared PBE correlation) using exact 2-variable forward-mode AD.",
+      "cpu": "source-present",
+      "cuda": "source-present",
+      "evidence": [
+        "src/dft/hse06_point.hpp"
+      ]
+    },
+    {
       "path": "src/dft/periodic_rks.hpp",
       "classification": "reusable-runtime",
-      "role": "Native CPU/CUDA Gamma-point and general k-point periodic all-electron RKS/UKS (PBE, r2SCAN, and global hybrid PBE0) energy, analytic force, analytic Cauchy stress, and immutable non-SCF band-structure solver contract (with fixed and Fermi-Dirac/Gaussian/Methfessel-Paxton metallic smearing) and shared periodic Becke grid/orthogonalizer/occupation helpers.",
+      "role": "Native CPU/CUDA Gamma-point and general k-point periodic all-electron RKS/UKS (PBE, r2SCAN, global hybrid PBE0, and screened hybrid HSE06) energy, analytic force, analytic Cauchy stress, and immutable non-SCF band-structure solver contract (with fixed and Fermi-Dirac/Gaussian/Methfessel-Paxton metallic smearing) and shared periodic Becke grid/orthogonalizer/occupation helpers.",
       "cpu": "source-present",
       "cuda": "source-present",
       "evidence": [

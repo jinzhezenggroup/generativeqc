@@ -6165,39 +6165,61 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
                           "KS spin_channels does not match the periodic RKS/UKS method carrier");
       }
       if (ks.has_nonlocal_correlation != 0u || !std::isfinite(ks.semilocal_range_omega) ||
-          ks.semilocal_range_omega != 0.0 || ks.semilocal_component_count != 2u ||
+          ks.semilocal_range_omega < 0.0 || ks.semilocal_component_count != 2u ||
           ks.semilocal_components == nullptr) {
         throw MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-            "periodic Gaussian DFT currently admits only RKS/UKS PBE, r2SCAN, and global hybrid "
-            "PBE0");
+            "periodic Gaussian DFT currently admits only RKS/UKS PBE, r2SCAN, PBE0, and HSE06");
       }
       bool is_pbe0 = false;
+      bool is_hse06 = false;
       if (ks.exchange_term_count == 1u && (descriptor.method == GENERATIVEQC_METHOD_PBE_RKS ||
                                            descriptor.method == GENERATIVEQC_METHOD_PBE_UKS)) {
-        const double expected_fock_coeff = unrestricted_
-                                               ? -ks.exchange_terms[0].coefficient
-                                               : (-0.5 * ks.exchange_terms[0].coefficient);
-        if (ks.exchange_terms == nullptr ||
-            ks.exchange_terms[0].operator_kind != GENERATIVEQC_KS_EXCHANGE_FULL_RANGE ||
-            !std::isfinite(ks.exchange_terms[0].coefficient) ||
-            std::abs(ks.exchange_terms[0].coefficient - 0.25) > 1.0e-12 ||
-            !std::isfinite(ks.exchange_terms[0].fock_coefficient) ||
-            std::abs(ks.exchange_terms[0].fock_coefficient - expected_fock_coeff) > 1.0e-12 ||
-            !std::isfinite(ks.exchange_terms[0].omega) || ks.exchange_terms[0].omega != 0.0) {
-          throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                            "periodic PBE0 requires exact full-range exchange with fraction 0.25");
+        if (ks.exchange_terms == nullptr) {
+          throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                            "periodic hybrid KS options require non-null exchange_terms");
         }
-        is_pbe0 = true;
-        xc_functional_ = dft::PeriodicXcFunctional::Pbe0;
-      } else if (ks.exchange_term_count != 0u) {
+        const auto& ex = ks.exchange_terms[0];
+        const double expected_fock_coeff =
+            unrestricted_ ? -ex.coefficient : (-0.5 * ex.coefficient);
+        if (ex.operator_kind == GENERATIVEQC_KS_EXCHANGE_FULL_RANGE) {
+          if (ks.semilocal_range_omega != 0.0 || !std::isfinite(ex.coefficient) ||
+              std::abs(ex.coefficient - 0.25) > 1.0e-12 || !std::isfinite(ex.fock_coefficient) ||
+              std::abs(ex.fock_coefficient - expected_fock_coeff) > 1.0e-12 ||
+              !std::isfinite(ex.omega) || ex.omega != 0.0) {
+            throw MethodError(
+                GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                "periodic PBE0 requires exact full-range exchange with fraction 0.25");
+          }
+          is_pbe0 = true;
+          xc_functional_ = dft::PeriodicXcFunctional::Pbe0;
+        } else if (ex.operator_kind == GENERATIVEQC_KS_EXCHANGE_SHORT_RANGE) {
+          if (!std::isfinite(ex.coefficient) || std::abs(ex.coefficient - 0.25) > 1.0e-12 ||
+              !std::isfinite(ex.fock_coefficient) ||
+              std::abs(ex.fock_coefficient - expected_fock_coeff) > 1.0e-12 ||
+              !std::isfinite(ex.omega) || !(ex.omega > 0.0) ||
+              std::abs(ks.semilocal_range_omega - ex.omega) > 1.0e-12) {
+            throw MethodError(
+                GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                "periodic HSE06 requires short-range exchange fraction 0.25 with matching "
+                "positive omega");
+          }
+          is_hse06 = true;
+          xc_functional_ = dft::PeriodicXcFunctional::Hse06;
+          exchange_sr_omega_ = ex.omega;
+        } else {
+          throw MethodError(
+              GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+              "periodic Gaussian DFT currently admits only RKS/UKS PBE, r2SCAN, PBE0, and HSE06");
+        }
+      } else if (ks.exchange_term_count != 0u || ks.semilocal_range_omega != 0.0) {
         throw MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-            "periodic Gaussian DFT currently admits only RKS/UKS PBE, r2SCAN, and global hybrid "
-            "PBE0");
+            "periodic Gaussian DFT currently admits only RKS/UKS PBE, r2SCAN, PBE0, and HSE06");
       }
-      const std::string_view expected_x =
-          (xc_functional_ == dft::PeriodicXcFunctional::R2scan) ? "MGGA_X_R2SCAN" : "GGA_X_PBE";
+      const std::string_view expected_x = (xc_functional_ == dft::PeriodicXcFunctional::R2scan)
+                                              ? "MGGA_X_R2SCAN"
+                                              : (is_hse06 ? "GGA_X_HSE06" : "GGA_X_PBE");
       const std::string_view expected_c =
           (xc_functional_ == dft::PeriodicXcFunctional::R2scan) ? "MGGA_C_R2SCAN" : "GGA_C_PBE";
       const double expected_x_coeff = is_pbe0 ? 0.75 : 1.0;
@@ -6215,7 +6237,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
       if (!has_x || !has_c) {
         throw MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-            "periodic Gaussian DFT currently admits only RKS PBE, r2SCAN, and global hybrid PBE0");
+            "periodic Gaussian DFT currently admits only RKS/UKS PBE, r2SCAN, PBE0, and HSE06");
       }
       if (ks.grid_version != 4u) {
         throw MethodError(
@@ -6322,6 +6344,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     dft::PeriodicRksOptions options;
     options.xc_functional = xc_functional_;
     options.unrestricted = unrestricted_;
+    options.exchange_sr_omega = exchange_sr_omega_;
     options.max_iterations = max_iterations_;
     options.diis_history = diis_history_;
     options.energy_tolerance = energy_tolerance_;
@@ -6374,6 +6397,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     dft::PeriodicRksOptions options;
     options.xc_functional = xc_functional_;
     options.unrestricted = unrestricted_;
+    options.exchange_sr_omega = exchange_sr_omega_;
     options.max_iterations = max_iterations_;
     options.diis_history = diis_history_;
     options.energy_tolerance = energy_tolerance_;
@@ -6452,6 +6476,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   generativeqc_backend backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};
   dft::PeriodicXcFunctional xc_functional_{dft::PeriodicXcFunctional::Pbe};
   bool unrestricted_{false};
+  double exchange_sr_omega_{0.11};
   int device_id_{0};
   unsigned max_iterations_{100};
   unsigned diis_history_{8};

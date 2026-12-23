@@ -247,6 +247,51 @@ def _canonical_periodic_pbe0_ir(method_ir: typing.Any) -> bool:
     )
 
 
+def _canonical_periodic_hse06_ir(method_ir: typing.Any) -> bool:
+    """Return True when ``method_ir`` is screened short-range HSE06 (0.25 SR-EXX(omega) + GGA_X_HSE06(omega) + GGA_C_PBE)."""
+    from fractions import Fraction
+
+    from generativeqc_compiler.method.spec import (
+        SHORT_RANGE,
+        RangeSeparatedExchangePrimitive,
+        SemilocalXCPrimitive,
+    )
+
+    if (
+        method_ir.spin not in ("unpolarized", "polarized")
+        or len(method_ir.primitives) != 2
+    ):
+        return False
+    rsh_terms = [
+        p
+        for p in method_ir.primitives
+        if isinstance(p, RangeSeparatedExchangePrimitive)
+    ]
+    sl_terms = [p for p in method_ir.primitives if isinstance(p, SemilocalXCPrimitive)]
+    if len(rsh_terms) != 1 or len(sl_terms) != 1:
+        return False
+    exx = rsh_terms[0]
+    if (
+        exx.operator != SHORT_RANGE
+        or exx.coefficient != Fraction(1, 4)
+        or not (exx.omega > 0)
+    ):
+        return False
+    func = sl_terms[0].functional
+    if (
+        func.range_omega != exx.omega
+        or func.exact_exchange != 0
+        or func.long_range_exchange != 0
+    ):
+        return False
+    comps = dict(func.components)
+    return (
+        len(comps) == 2
+        and comps.get("GGA_X_HSE06") == Fraction(1, 1)
+        and comps.get("GGA_C_PBE") == Fraction(1, 1)
+    )
+
+
 class Calculator(
     _CalculatorExecutionMixin,
     _CalculatorNativeMixin,
@@ -1986,7 +2031,10 @@ class Calculator(
                 )
                 or (
                     self._method in (_native.METHOD_PBE_RKS, _native.METHOD_PBE_UKS)
-                    and _canonical_periodic_pbe0_ir(self._ks_options.method_ir)
+                    and (
+                        _canonical_periodic_pbe0_ir(self._ks_options.method_ir)
+                        or _canonical_periodic_hse06_ir(self._ks_options.method_ir)
+                    )
                 )
             )
         ):
@@ -1998,10 +2046,13 @@ class Calculator(
                 _native.METHOD_PBE_UKS,
                 _native.METHOD_R2SCAN_UKS,
             )
-            _is_periodic_pbe0 = (
+            _is_periodic_hybrid = (
                 self._method in (_native.METHOD_PBE_RKS, _native.METHOD_PBE_UKS)
                 and self._ks_options is not None
-                and _canonical_periodic_pbe0_ir(self._ks_options.method_ir)
+                and (
+                    _canonical_periodic_pbe0_ir(self._ks_options.method_ir)
+                    or _canonical_periodic_hse06_ir(self._ks_options.method_ir)
+                )
             )
             self._capabilities = replace(
                 self._capabilities,
@@ -2029,7 +2080,7 @@ class Calculator(
                         )
                         is not None
                     ),
-                    supports_exact_exchange=_is_periodic_pbe0,
+                    supports_exact_exchange=_is_periodic_hybrid,
                 ),
             )
 
@@ -3297,8 +3348,8 @@ class Calculator(
         ):
             raise NotImplementedError(
                 f"converge_periodic_state is currently admitted only for periodic "
-                f"Gaussian DFT methods (pbe-rks, r2scan-rks, pbe0-rks, pbe-uks, "
-                f"r2scan-uks, pbe0-uks), not {self._method_name!r}"
+                f"Gaussian DFT methods (pbe-rks, r2scan-rks, pbe0-rks, hse06-rks, "
+                f"pbe-uks, r2scan-uks, pbe0-uks, hse06-uks), not {self._method_name!r}"
             )
         retained: list[typing.Any] = []
         owner = self._singlepoint_context

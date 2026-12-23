@@ -468,6 +468,30 @@ def _canonical_grid_spec(spec: GridSpec) -> GridSpec:
     )
 
 
+def _is_screened_short_range_hse06_plan(plan: typing.Any) -> bool:
+    """Match screened short-range HSE06 plans (0.25 SR-EXX + GGA_X_HSE06(omega) + GGA_C_PBE)."""
+    if (
+        plan.nonlocal_correlation is not None
+        or plan.post_scf
+        or len(plan.exchange) != 1
+    ):
+        return False
+    term = plan.exchange[0]
+    if (
+        term.operator != "short-range"
+        or term.coefficient != Fraction(1, 4)
+        or not (term.omega > 0)
+    ):
+        return False
+    func = plan.semilocal.functional
+    if func.range_omega != term.omega:
+        return False
+    return dict(func.components) == {
+        "GGA_X_HSE06": Fraction(1),
+        "GGA_C_PBE": Fraction(1),
+    }
+
+
 def _native_execution_plan(method_ir: typing.Any) -> typing.Any:
     """Project the common KS plan onto primitive lowerers available in native v2."""
     plan = compile_ks_execution_plan(method_ir)
@@ -502,9 +526,10 @@ def _native_execution_plan(method_ir: typing.Any) -> typing.Any:
     if range_terms:
         operators = {term.operator for term in range_terms}
         omegas = {term.omega for term in range_terms}
-        if (
-            len(range_terms) != 2 or operators != {"short-range", "long-range"}
-        ) and find_host_range_point(plan) is None:
+        if (len(range_terms) != 2 or operators != {"short-range", "long-range"}) and (
+            find_host_range_point(plan) is None
+            and not _is_screened_short_range_hse06_plan(plan)
+        ):
             raise NotImplementedError(
                 "native KS range separation requires one short- and one long-range exchange contribution"
             )
@@ -1197,6 +1222,16 @@ def _native_semilocal_record(method_ir: typing.Any) -> typing.Mapping[str, typin
             "stationary_ecp_gradient": False,
             "stationary_second_order": False,
         }
+    if _is_screened_short_range_hse06_plan(plan):
+        return {
+            "code": 1,
+            "coefficient_policy": "exact",
+            "scf_domain": SCF_DOMAIN,
+            "cpu_stationary_force_profiles": (),
+            "molecular_nonlocal_domain": False,
+            "stationary_ecp_gradient": False,
+            "stationary_second_order": False,
+        }
     return _curated_semilocal_record(
         plan.semilocal.functional, plan=plan, method_ir=method_ir
     )
@@ -1270,6 +1305,13 @@ def ks_range_exchange_parameters(method_ir: typing.Any) -> typing.Any:
         return None
     operators = {term.operator for term in range_terms}
     omegas = {term.omega for term in range_terms}
+    if (
+        len(range_terms) == 1
+        and operators == {"short-range"}
+        and _is_screened_short_range_hse06_plan(plan)
+    ):
+        (short,) = range_terms
+        return float(short.coefficient), 0.0, float(short.omega)
     if (
         len(range_terms) == 1
         and operators == {"long-range"}

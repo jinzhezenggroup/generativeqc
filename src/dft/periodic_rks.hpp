@@ -20,6 +20,7 @@ enum class PeriodicXcFunctional : std::uint8_t {
   Pbe = 0,
   R2scan = 1,
   Pbe0 = 2,
+  Hse06 = 3,
 };
 
 /** Options controlling CPU/CUDA Gamma-point periodic RKS (PBE / r2SCAN) execution. */
@@ -53,6 +54,8 @@ struct PeriodicRksOptions {
   double smearing_width_eh{0.0};
   /** When true, run spin-polarized collinear UKS (separate alpha/beta channels). */
   bool unrestricted{false};
+  /** Short-range screening parameter omega (Bohr^-1) for screened hybrids (HSE06 default 0.11). */
+  double exchange_sr_omega{0.11};
 };
 
 /** Decomposed result and diagnostics from Gamma-point periodic RKS PBE. */
