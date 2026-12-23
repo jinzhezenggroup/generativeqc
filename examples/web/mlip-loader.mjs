@@ -99,13 +99,15 @@ export const MLIP_REGISTRY = Object.freeze([
     architecture: "dpa3",
     trainingLevel: "ωB97X/6-31G(d) (HORM Transition1x)",
     license: "LGPL-3.0-or-later",
-    approxSizeMb: 42.5,
+    approxSizeMb: 46,
     paramsLabel: "18.3M",
     elementsLabel: "H, C, N, O (neutral singlet)",
     validatedElements: Object.freeze([1, 6, 7, 8]),
     validatedCharge: 0,
     validatedMultiplicity: 1,
     recommendWebGpu: true,
+    supportsAnalyticHessian: true,
+    recommendedForTs: true,
     sourceRepo: "jinzhezenggroup/HARP-WASM",
     mirrors: Object.freeze({
       huggingface: "https://huggingface.co/jinzhezenggroup/HARP-WASM/resolve/main/harp",
@@ -2239,8 +2241,55 @@ export async function computeAnalyticHvpHessianAsync(nAtoms, hvpFn, options = {}
   };
 }
 
+/** Singularity-free Bofill (1994) symmetric rank-2 Hessian update for indefinite TS Hessians.
+ * Combines SR1 and Powell-Symmetric-Broyden with weight phi = (s^T dg)^2 / (||s||^2 ||dg||^2),
+ * preserving negative curvature while satisfying the secant equation H_new * s = y identically. */
+export function applyBofillHessianUpdate(hessian, step, gradDiff, dof) {
+  const next = Float64Array.from(hessian);
+  let s2 = 0;
+  for (let i = 0; i < dof; i++) s2 += step[i] * step[i];
+  if (!(s2 > 1e-24)) return next;
+
+  const dg = new Float64Array(dof);
+  let d2 = 0;
+  let sd = 0;
+  for (let i = 0; i < dof; i++) {
+    let hs = 0;
+    const rowOff = i * dof;
+    for (let j = 0; j < dof; j++) hs += hessian[rowOff + j] * step[j];
+    const d = gradDiff[i] - hs;
+    dg[i] = d;
+    d2 += d * d;
+    sd += step[i] * d;
+  }
+  if (!(d2 > 1e-24)) return next;
+
+  const phi = (sd * sd) / (s2 * d2);
+  const oneMinusPhi = 1 - phi;
+  const invS2 = 1 / s2;
+  const sdOverS2Sq = sd * invS2 * invS2;
+  // phi * (dg dg^T / sd) simplifies identically to (sd / (s2 * d2)) * dg dg^T (zero singularity).
+  const sr1Coeff = sd / (s2 * d2);
+
+  for (let i = 0; i < dof; i++) {
+    const si = step[i];
+    const dgi = dg[i];
+    for (let j = i; j < dof; j++) {
+      const sj = step[j];
+      const dgj = dg[j];
+      const dPsb = (dgi * sj + si * dgj) * invS2 - sdOverS2Sq * si * sj;
+      const delta = sr1Coeff * dgi * dgj + oneMinusPhi * dPsb;
+      const val = next[i * dof + j] + delta;
+      next[i * dof + j] = val;
+      next[j * dof + i] = val;
+    }
+  }
+  return next;
+}
+
 /** Async P-RFO / mode-tracking first-order saddle optimizer supporting async energy/force
- * and analytic HVP Hessian evaluators (e.g. WebGPU or lazy WASM HVP). */
+ * and analytic HVP Hessian evaluators with Bofill quasi-Newton Hessian updates and exact
+ * fresh final saddle verification. */
 export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options = {}) {
   const dof = coordsBohr.length;
   const projectRigid = options.projectRigidMotions !== undefined
@@ -2259,6 +2308,7 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
   const minOverlap = options.minimumModeOverlap ?? 0.5;
   const acceptRatio = options.acceptanceRatio ?? 0.1;
   const stepBohr = options.stepBohr ?? 0.01;
+  const hessianRecalc = Math.max(1, Math.round(Number(options.hessianRecalc ?? 5)));
 
   const dotVec = (a, b) => {
     let s = 0;
@@ -2389,6 +2439,8 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
   let trustRadius = initialRadius;
   let attempts = 0;
   let acceptedSteps = 0;
+  let stepsSinceExactHess = 0;
+  let consecutiveRejects = 0;
   let energyChange = Infinity;
   let dispRmsAng = Infinity;
   let dispMaxAng = Infinity;
@@ -2466,15 +2518,86 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
       break;
     }
     if (spectrum.values[tracked.selected] >= -curvTol) {
-      status = "target_not_negative";
-      break;
+      if (stepsSinceExactHess > 0) {
+        // Verify with an exact Hessian before aborting on an approximate Bofill curvature.
+        hessian = await evalHessian(x);
+        stepsSinceExactHess = 0;
+        spectrum = computeSpectrum(x, hessian);
+        const refreshed = selectMode(spectrum, tracked.mode);
+        if (!refreshed) {
+          status = "mode_tracking_lost";
+          break;
+        }
+        tracked = refreshed;
+        if (spectrum.values[tracked.selected] >= -curvTol) {
+          status = "target_not_negative";
+          break;
+        }
+      } else {
+        status = "target_not_negative";
+        break;
+      }
     }
 
+    // Baker (1986) Partitioned Rational Function Optimization (P-RFO) step:
+    //   - Maximize along tracked mode `sel` with positive shift lambda_p > max(0, lambda_sel).
+    //   - Minimize along all orthogonal modes k != sel with shift lambda_n < min(0, min_{k!=sel} lambda_k),
+    //     solving sum_{k!=sel} g_k^2 / (lambda_k - lambda_n) + lambda_n = 0 via safeguarded bisection.
+    //     This slides downhill off higher-order ridges (extra negative eigenvalues) into the
+    //     first-order saddle basin instead of stalling on negative orthogonal curvature.
+    const nModes = spectrum.values.length;
+    const gProj = new Float64Array(nModes);
+    let minOtherLam = Infinity;
+    let otherG2Sum = 0;
+    for (let k = 0; k < nModes; k++) {
+      gProj[k] = dotVec(spectrum.vectors[k], current.gradient);
+      if (k !== tracked.selected) {
+        if (spectrum.values[k] < minOtherLam) minOtherLam = spectrum.values[k];
+        otherG2Sum += gProj[k] * gProj[k];
+      }
+    }
+    let lambdaN = 0;
+    if (nModes > 1) {
+      const upperBase = Math.min(0, minOtherLam);
+      const epsShift = Math.max(curvTol, 1e-10 * (1 + Math.abs(minOtherLam)));
+      const evalSecular = lam => {
+        let s = lam;
+        for (let k = 0; k < nModes; k++) {
+          if (k === tracked.selected) continue;
+          const denom = spectrum.values[k] - lam;
+          if (denom <= 0) return Infinity;
+          s += (gProj[k] * gProj[k]) / denom;
+        }
+        return s;
+      };
+      // Analytic lower bound where f(lo) <= 0 is guaranteed.
+      let lo = 0.5 * (minOtherLam - Math.hypot(minOtherLam, 2 * Math.sqrt(otherG2Sum))) - epsShift;
+      while (evalSecular(lo) > 0) lo = lo * 2 - 1;
+      let hi = upperBase - 1e-14;
+      if (evalSecular(hi) <= 0) {
+        // Exact zero gradient projection on lowest negative non-target mode (symmetry plane).
+        lambdaN = upperBase - epsShift;
+      } else {
+        for (let it = 0; it < 64; it++) {
+          const mid = 0.5 * (lo + hi);
+          if (evalSecular(mid) > 0) hi = mid;
+          else lo = mid;
+          if (hi - lo <= 1e-13 * (1 + Math.abs(mid))) break;
+        }
+        lambdaN = 0.5 * (lo + hi);
+      }
+    }
     const step = new Float64Array(dof);
-    for (let k = 0; k < spectrum.values.length; k++) {
-      const comp = dotVec(spectrum.vectors[k], current.gradient);
-      const stiff = Math.max(Math.abs(spectrum.values[k]), curvTol);
-      const amp = (k === tracked.selected ? 1 : -1) * (comp / (0.5 * stiff + 0.5 * Math.hypot(stiff, 2 * comp)));
+    for (let k = 0; k < nModes; k++) {
+      const comp = gProj[k];
+      let amp;
+      if (k === tracked.selected) {
+        const stiff = Math.max(Math.abs(spectrum.values[k]), curvTol);
+        amp = comp / (0.5 * stiff + 0.5 * Math.hypot(stiff, 2 * comp));
+      } else {
+        const denom = Math.max(spectrum.values[k] - lambdaN, curvTol);
+        amp = -comp / denom;
+      }
       const vk = spectrum.vectors[k];
       for (let i = 0; i < dof; i++) step[i] += vk[i] * amp;
     }
@@ -2486,28 +2609,54 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
 
     const trialX = new Float64Array(dof);
     const predGrad = Float64Array.from(current.gradient);
+    let predDeltaE = 0;
     for (let i = 0; i < dof; i++) {
       trialX[i] = x[i] + step[i];
       let hs = 0;
       for (let j = 0; j < dof; j++) hs += hessian[i * dof + j] * step[j];
       predGrad[i] += hs;
+      predDeltaE += current.gradient[i] * step[i] + 0.5 * step[i] * hs;
     }
 
     attempts += 1;
     const trial = await evalState(trialX);
+    const actDeltaE = trial.energy - current.energy;
     const merit = 0.5 * dotVec(current.gradient, current.gradient);
     const predRed = merit - 0.5 * dotVec(predGrad, predGrad);
     const actRed = merit - 0.5 * dotVec(trial.gradient, trial.gradient);
-    const ratio = predRed > 0 ? actRed / predRed : 0;
+    const gradRatio = predRed > 0 ? actRed / predRed : 0;
+    const energyRatio = Math.abs(predDeltaE) > 1e-10 ? actDeltaE / predDeltaE : NaN;
     const stepRmsAng = rmsVec(step) * ANGSTROM_PER_BOHR;
     const stepMaxAng = maxVec(step) * ANGSTROM_PER_BOHR;
     const smallStationary = (
       maxVec(trial.gradient) <= gradMaxTol && rmsVec(trial.gradient) <= gradRmsTol
       && stepMaxAng <= dispMaxTol && stepRmsAng <= dispRmsTol
-      && Math.abs(trial.energy - current.energy) <= energyChangeTol && actRed >= -1e-24
+      && Math.abs(actDeltaE) <= energyChangeTol && actRed >= -1e-24
     );
-    if (!(predRed > 0 && ratio >= acceptRatio) && !smallStationary) {
+    // Accept on quadratic energy-model agreement (required when descending off higher-order
+    // ridges where ||g||^2 temporarily grows), on gradient-merit decrease (covers crossover
+    // steps where uphill + downhill energy terms cancel), or on tiny near-stationary steps.
+    const energyModelAccepted = Number.isFinite(energyRatio) && energyRatio >= 0.1 && energyRatio <= 3.0;
+    const gradMeritAccepted = predRed > 0 && gradRatio >= acceptRatio;
+    const crossoverAccepted = !Number.isFinite(energyRatio)
+      && Math.abs(actDeltaE) <= Math.max(1e-6, 10 * energyChangeTol)
+      && maxVec(trial.gradient) <= maxVec(current.gradient) * 1.05;
+    if (!(energyModelAccepted || gradMeritAccepted || crossoverAccepted || smallStationary)) {
+      consecutiveRejects += 1;
       trustRadius *= 0.5;
+      if (stepsSinceExactHess > 0 && consecutiveRejects >= 2) {
+        // Refresh stale Bofill Hessian at the current geometry before shrinking further.
+        hessian = await evalHessian(x);
+        stepsSinceExactHess = 0;
+        consecutiveRejects = 0;
+        spectrum = computeSpectrum(x, hessian);
+        const refreshed = selectMode(spectrum, tracked.mode);
+        if (!refreshed) {
+          status = "mode_tracking_lost";
+          break;
+        }
+        tracked = refreshed;
+      }
       if (trustRadius < minRadius) {
         status = "trust_exhausted";
         break;
@@ -2515,10 +2664,34 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
       recordTraj();
       continue;
     }
+    consecutiveRejects = 0;
 
-    const trialHess = await evalHessian(trialX);
-    const trialSpec = computeSpectrum(trialX, trialHess);
-    const nextTracked = selectMode(trialSpec, tracked.mode);
+    let trialHess;
+    let trialSpec;
+    let nextTracked;
+    if (stepsSinceExactHess + 1 < hessianRecalc) {
+      const gradDiff = new Float64Array(dof);
+      for (let i = 0; i < dof; i++) gradDiff[i] = trial.gradient[i] - current.gradient[i];
+      const updatedHess = applyBofillHessianUpdate(hessian, step, gradDiff, dof);
+      const updatedSpec = computeSpectrum(trialX, updatedHess);
+      const updatedTracked = selectMode(updatedSpec, tracked.mode);
+      if (
+        updatedTracked &&
+        updatedTracked.overlap >= 0.7 &&
+        updatedSpec.values[updatedTracked.selected] < -curvTol
+      ) {
+        trialHess = updatedHess;
+        trialSpec = updatedSpec;
+        nextTracked = updatedTracked;
+        stepsSinceExactHess += 1;
+      }
+    }
+    if (!trialHess) {
+      trialHess = await evalHessian(trialX);
+      trialSpec = computeSpectrum(trialX, trialHess);
+      nextTracked = selectMode(trialSpec, tracked.mode);
+      stepsSinceExactHess = 0;
+    }
     if (!nextTracked) {
       status = "mode_tracking_lost";
       break;
@@ -2534,8 +2707,12 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
     tracked = nextTracked;
     acceptedSteps += 1;
 
-    if (ratio > 0.75 && stepNorm >= 0.8 * trustRadius) trustRadius = Math.min(maxRadius, 2 * trustRadius);
-    else if (ratio < 0.25) trustRadius = Math.max(minRadius, 0.5 * trustRadius);
+    const goodQuality = (Number.isFinite(energyRatio) && energyRatio >= 0.75 && energyRatio <= 1.25)
+      || (predRed > 0 && gradRatio > 0.75);
+    const poorQuality = (Number.isFinite(energyRatio) && (energyRatio < 0.25 || energyRatio > 2.0))
+      && !(predRed > 0 && gradRatio >= 0.5);
+    if (goodQuality && stepNorm >= 0.8 * trustRadius) trustRadius = Math.min(maxRadius, 2 * trustRadius);
+    else if (poorQuality) trustRadius = Math.max(minRadius, 0.5 * trustRadius);
     recordTraj();
   }
 
@@ -3381,6 +3558,7 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
                     computeAnalyticHvpHessianAsync(
                       numbers.length,
                       tangent => hvpCtrl.evaluateHvp(numbers, pos, tangent, charge, multiplicity),
+                      {onProgress: opts.onHessianProgress},
                     ),
                 },
               );
@@ -3459,6 +3637,7 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
               computeAnalyticHvpHessianAsync(
                 numbers.length,
                 tangent => hvpCtrl.evaluateHvp(numbers, pos, tangent, charge, multiplicity),
+                {onProgress: opts.onHessianProgress},
               ),
           },
         );
@@ -3556,6 +3735,7 @@ export async function runMlipJob(runtime, job, onProgress = () => {}) {
       optForceTol: solver.optForceTolerance,
       temperatureK: job.vibrationTemperature ?? 298.15,
       onStep: step => onProgress("geometry", step + 1),
+      onHessianProgress: (col, total) => onProgress("ts-hessian", col, total),
     });
     energy = tsRes.energy;
     iterations = tsRes.iterations;
@@ -3566,6 +3746,14 @@ export async function runMlipJob(runtime, job, onProgress = () => {}) {
     tsMeta = tsRes.ts;
     tsVibrations = tsRes.vibrations;
     converged = Boolean(tsMeta?.stationaryVerified && tsMeta?.status === "first_order_saddle");
+    if (Array.isArray(tsMeta?.trajectory) && tsMeta.trajectory.length > 1) {
+      trajectory = tsMeta.trajectory.slice(0, 500).map(frame => ({
+        step: frame.step,
+        energy: frame.energy,
+        maxForce: frame.gradMax,
+        coordinates: frame.coordinates,
+      }));
+    }
   } else if (job.optimize) {
     onProgress("geometry", 0);
     const opt = await runtime.optimize(job.numbers, coordsBohr, job.charge, job.multiplicity, {

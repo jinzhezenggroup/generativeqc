@@ -72,6 +72,27 @@ H -1.8250 -0.5140 -0.8903
 `,
   },
   {
+    id: "h2co-h2-co",
+    labelZh: "H₂CO ↔ H₂ + CO 协同脱氢 (HARP)",
+    labelEn: "H₂CO ↔ H₂ + CO Concerted Elimination (HARP)",
+    charge: 0,
+    multiplicity: 1,
+    reactantXyz: `4
+H2CO reactant · Å
+C  0.0000  0.0000 -0.5300
+O  0.0000  0.0000  0.6750
+H  0.0000  0.9400 -1.1150
+H  0.0000 -0.9400 -1.1150
+`,
+    productXyz: `4
+H2 + CO product (Cs asymmetric departure) · Å
+C  0.0000  0.0000 -0.5500
+O  0.0000  0.0000  0.5800
+H  0.0000  1.8000 -1.7500
+H  0.0000  1.1500 -2.1100
+`,
+  },
+  {
     id: "sn2-f-ch3f",
     labelZh: "F⁻ + CH₃F SN2 取代",
     labelEn: "F⁻ + CH₃F SN2 Substitution",

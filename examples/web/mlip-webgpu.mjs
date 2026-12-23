@@ -387,7 +387,7 @@ export function detectMobileLimits(deviceHandle, env = globalThis.navigator ?? {
   // 94-atom PEG-13 ~889 MiB). Keep the 32-dispatch Metal watchdog guard on mobile.
   return {
     isMobile,
-    maxArenaBytes: Math.min(maxStorage, maxBuf, isMobile ? 384 * 1024 * 1024 : 1024 * 1024 * 1024),
+    maxArenaBytes: Math.min(maxStorage, maxBuf, isMobile ? 384 * 1024 * 1024 : 2 * 1024 * 1024 * 1024),
     maxWorkgroups: deviceHandle.limits?.maxComputeWorkgroupsPerDimension ?? 65535,
     maxDispatchesPerSubmit: isMobile ? 32 : 0, // 0 = single submit on desktop
   };
@@ -430,8 +430,8 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
       // and stepped down to 256 MiB / spec defaults on WebKit/Metal inside acquireWebGpuDevice)
       // so 94+ atom DPA4-Neo work_arenas fit on desktop GPUs and up to 384 MiB fit on iOS 26.
       requiredLimits: {
-        maxStorageBufferBindingSize: 1024 * 1024 * 1024,
-        maxBufferSize: 1024 * 1024 * 1024,
+        maxStorageBufferBindingSize: 2 * 1024 * 1024 * 1024,
+        maxBufferSize: 2 * 1024 * 1024 * 1024,
       },
     });
     ownsDevice = Boolean(handle);
@@ -956,8 +956,8 @@ export async function createWebGpuMlipHvpRuntime(bundle, options = {}) {
       gpu: options.gpu,
       allowFallbackAdapter: Boolean(options.allowFallbackAdapter),
       requiredLimits: {
-        maxStorageBufferBindingSize: 1024 * 1024 * 1024,
-        maxBufferSize: 1024 * 1024 * 1024,
+        maxStorageBufferBindingSize: 2 * 1024 * 1024 * 1024,
+        maxBufferSize: 2 * 1024 * 1024 * 1024,
       },
     });
     ownsDevice = Boolean(handle);

@@ -115,9 +115,11 @@ no backend server or Python runtime.
 - **Lazy-loaded external-weight MLIPs (DPA4-OMol / OMol25 & HARP DPA3-EFH)**:
   - The workbench lists OMol25-trained DPA4 large atomistic models
     (`DPA4-Nano`, `DPA4-Mini`, `DPA4-Neo`; H–Og, charge/spin conditioned) and the
-    Hessian-aware reactive potential **HARP** (`harp`; DPA3-EFH, 18.3M parameters,
-    fine-tuned on neutral singlet H/C/N/O transition-state and reaction geometries at
-    $\omega\text{B97X/6-31G(d)}$ from HORM Transition1x, desktop WebGPU recommended),
+    GenerativeQC **Original Method** Hessian-aware reactive potential **HARP**
+    (`harp`; DPA3-EFH, 18.3M parameters, displayed under **Original Methods**
+    alongside `GQC-Rxn-3c`, fine-tuned on neutral singlet H/C/N/O transition-state
+    and reaction geometries at $\omega\text{B97X/6-31G(d)}$ from HORM Transition1x,
+    desktop WebGPU recommended),
     compiled through GenerativeQC's Array API → TensorIR + reverse-mode AD →
     dynamic-extent WASM32 SIMD / WASM-MT / WebGPU WGSL pipeline (`generativeqc.mlip`).
   - Zero external network requests occur on page load: selecting an MLIP model
@@ -133,8 +135,12 @@ no backend server or Python runtime.
     Cache API (`generativeqc-mlip-v1`, content-addressed across mirrors).
   - Supports single-point energy, compiler-derived conservative analytic forces
     ($F = -\partial E/\partial R$), IC-RFO / L-BFGS geometry optimization,
-    P-RFO transition-state optimization, and harmonic vibrational frequencies &
-    thermochemistry directly in the Web Worker. Bundles exported with
+    P-RFO transition-state optimization (with Bofill quasi-Newton Hessian updates
+    and exact final analytic Hessian verification), CI-NEB / IRC reaction-path
+    workflows (including the built-in `HCN ↔ HNC`, `CH₃NC ↔ CH₃CN`, and
+    `H₂CO ↔ H₂ + CO` neutral singlet H/C/N/O presets), AI Copilot tool-driven TS
+    search (`run_reaction_path` with `method: "harp"` and `refine_ts: true`), and
+    harmonic vibrational frequencies & thermochemistry directly in the Web Worker. Bundles exported with
     `--hessian` additionally ship a compiler-derived forward-over-reverse
     analytic Hessian-vector product (HVP) module (`H·v = -∂F/∂R · v`) that
     reuses the exact same `weights.bin` shards with zero weight duplication,

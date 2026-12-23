@@ -6,6 +6,7 @@ import {pathToFileURL} from "node:url";
 import {
   ANGSTROM_PER_BOHR,
   MLIP_REGISTRY,
+  applyBofillHessianUpdate,
   assessMlipDomain,
   buildMlipCatalogEntries,
   canUseMlipWasmMt,
@@ -91,11 +92,15 @@ assert.equal(methodCategory(nanoGroup, chooseMethod(nanoGroup, 1)), "mlip");
 assert.equal(chooseMethod(nanoGroup, 2)?.cpu, true, "MLIP models must support arbitrary spin multiplicities");
 const harpGroup = grouped.get("harp");
 assert.ok(harpGroup);
-assert.equal(methodCategory(harpGroup, chooseMethod(harpGroup, 1)), "mlip");
+assert.equal(methodCategory(harpGroup, chooseMethod(harpGroup, 1)), "original");
 const organized = organizeMethods(grouped, 1, "", "en");
 assert.deepEqual(
+  organized.buckets.original.map(item => item.group.id),
+  ["harp"],
+);
+assert.deepEqual(
   organized.buckets.mlip.map(item => item.group.id),
-  ["dpa4-nano-omol25", "dpa4-mini-omol25", "dpa4-neo-omol25", "harp"],
+  ["dpa4-nano-omol25", "dpa4-mini-omol25", "dpa4-neo-omol25"],
 );
 
 const mlipMeta = buildCitationMetadata({method: "dpa4-nano-omol25"});
@@ -1372,6 +1377,100 @@ if (wasmSiteDir && existsSync(path.join(wasmSiteDir, "generativeqc_web_mt.mjs"))
   assert.equal(saddleAsync.ts.stationaryVerified, true);
   assert.equal(saddleAsync.ts.hessianMethod, "analytic-hvp");
   assert.ok(Math.hypot(saddleAsync.coordinates[0], saddleAsync.coordinates[1]) < 1e-6);
+
+  // Verify Bofill (1994) Hessian update satisfies symmetry and exact secant equation H_new * s = y,
+  // and accelerates anharmonic Müller-Brown P-RFO saddle convergence with fewer exact Hessians.
+  {
+    const H0 = new Float64Array([-1.2, 0.3, 0.3, 2.5]);
+    const s = new Float64Array([0.1, -0.05]);
+    const y = new Float64Array([-0.15, -0.09]);
+    const H1 = applyBofillHessianUpdate(H0, s, y, 2);
+    assert.ok(Math.abs(H1[1] - H1[2]) < 1e-14, "Bofill update must remain symmetric");
+    assert.ok(Math.abs((H1[0] * s[0] + H1[1] * s[1]) - y[0]) < 1e-12, "Bofill secant row 0");
+    assert.ok(Math.abs((H1[2] * s[0] + H1[3] * s[1]) - y[1]) < 1e-12, "Bofill secant row 1");
+
+    const A = [-200, -100, -170, 15];
+    const a = [-1, -1, -6.5, 0.7];
+    const b = [0, 0, 11, 0.6];
+    const c = [-10, -10, -6.5, 0.7];
+    const x0 = [1, 0, -0.5, -1];
+    const y0 = [0, 0.5, 1.5, 1];
+    const evalMb = async ([mx, my]) => {
+      let e = 0, gx = 0, gy = 0;
+      for (let k = 0; k < 4; ++k) {
+        const dx = mx - x0[k], dy = my - y0[k];
+        const term = A[k] * Math.exp(a[k] * dx * dx + b[k] * dx * dy + c[k] * dy * dy);
+        e += term;
+        gx += term * (2 * a[k] * dx + b[k] * dy);
+        gy += term * (b[k] * dx + 2 * c[k] * dy);
+      }
+      return {energy: e * 1e-3, forces: [-gx * 1e-3, -gy * 1e-3]};
+    };
+    const hessMb = async ([mx, my]) => {
+      let hxx = 0, hxy = 0, hyy = 0;
+      for (let k = 0; k < 4; ++k) {
+        const dx = mx - x0[k], dy = my - y0[k];
+        const term = A[k] * Math.exp(a[k] * dx * dx + b[k] * dx * dy + c[k] * dy * dy);
+        const px = 2 * a[k] * dx + b[k] * dy;
+        const py = b[k] * dx + 2 * c[k] * dy;
+        hxx += term * (px * px + 2 * a[k]);
+        hxy += term * (px * py + b[k]);
+        hyy += term * (py * py + 2 * c[k]);
+      }
+      return new Float64Array([hxx * 1e-3, hxy * 1e-3, hxy * 1e-3, hyy * 1e-3]);
+    };
+    const mbRes = await runSaddleOptimizationAsync([-0.75, 0.68], evalMb, {
+      projectRigidMotions: false,
+      hessianMethod: "analytic-hvp",
+      hessianFn: hessMb,
+      hessianRecalc: 5,
+      gradientRms: 1e-9,
+      gradientMax: 1e-9,
+      energyChange: 1e-12,
+      displacementRmsAngstrom: 1e-8,
+      displacementMaxAngstrom: 1e-8,
+      maxAttempts: 40,
+    });
+    assert.equal(mbRes.ts.status, "first_order_saddle");
+    assert.equal(mbRes.ts.stationaryVerified, true);
+    assert.ok(mbRes.ts.hessianCalls <= 4, `Expected Bofill to cut exact Hessians, got ${mbRes.ts.hessianCalls}`);
+    assert.ok(Math.abs(mbRes.coordinates[0] - (-0.822001558732732)) < 1e-8);
+    assert.ok(Math.abs(mbRes.coordinates[1] - 0.624312802814871) < 1e-8);
+
+    // Baker P-RFO + energy-model trust region must escape a 2nd-order ridge (two negative
+    // eigenvalues at the start) and converge to the true 1st-order saddle at (0, +1):
+    //   E(x, y) = -0.5 * x^2 - 0.5 * y^2 + 0.25 * y^4
+    // At (0.08, 0.05), H = diag(-1, -0.9925) has TWO negative eigenvalues; gradient-norm-only
+    // trust regions reject every downhill step off the ridge, whereas Baker P-RFO escapes cleanly.
+    const evalRidge = async pos => {
+      const [rx, ry] = pos;
+      return {
+        energy: -0.5 * rx * rx - 0.5 * ry * ry + 0.25 * ry * ry * ry * ry,
+        forces: [rx, ry - ry * ry * ry],
+      };
+    };
+    const hessRidge = async pos => {
+      const [, ry] = pos;
+      return new Float64Array([-1, 0, 0, -1 + 3 * ry * ry]);
+    };
+    const ridgeRes = await runSaddleOptimizationAsync([0.08, 0.05], evalRidge, {
+      projectRigidMotions: false,
+      hessianMethod: "analytic-hvp",
+      hessianFn: hessRidge,
+      hessianRecalc: 5,
+      initialMode: [1, 0],
+      gradientRms: 1e-9,
+      gradientMax: 1e-9,
+      energyChange: 1e-12,
+      displacementRmsAngstrom: 1e-8,
+      displacementMaxAngstrom: 1e-8,
+      maxAttempts: 40,
+    });
+    assert.equal(ridgeRes.ts.status, "first_order_saddle");
+    assert.equal(ridgeRes.ts.stationaryVerified, true);
+    assert.ok(Math.abs(ridgeRes.coordinates[0]) < 1e-8);
+    assert.ok(Math.abs(ridgeRes.coordinates[1] - 1.0) < 1e-8);
+  }
 
   // Verify unpackWeightsToGpuWords handles inline_static_copies alongside shared weights_copies.
   const sampleWeights = new Uint8Array(8);

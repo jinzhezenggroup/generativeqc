@@ -259,7 +259,10 @@ export function estimateCalculationCost(args = {}, snapshot = {}) {
   const isLargeBasis = basis.includes("tzv") || basis.includes("aug-") || basis.includes("pvtz");
 
   if (isFastSurrogate) {
-    if (vibrations && nAtoms > 15) {
+    if (method === "harp" && vibrations && nAtoms > 12) {
+      return {confirm: true, reason: `Analytic HVP Hessian on ${nAtoms} atoms with HARP requires ${3 * Math.max(1, nAtoms - 1)} HVP evaluations per exact Hessian.`};
+    }
+    if (method !== "harp" && vibrations && nAtoms > 15) {
       return {confirm: true, reason: `Vibrational analysis on ${nAtoms} atoms with ${method} requires ${6 * nAtoms} gradient evaluations.`};
     }
     return {confirm: false, reason: ""};
@@ -358,6 +361,20 @@ export function formatMarkdownReport(snapshot, citationText = "", lang = "zh") {
       lines.push(isZh
         ? `- **偶极矩**: \`${res.dipoleDebye.toFixed(4)} D\``
         : `- **Dipole moment**: \`${res.dipoleDebye.toFixed(4)} D\``);
+    }
+    if (res.ts) {
+      const tsStatus = res.ts.verified
+        ? (isZh ? "已验证一阶鞍点" : "Verified 1st-order saddle")
+        : String(res.ts.status || "unverified");
+      const imagStr = Number.isFinite(res.ts.imaginaryFreqCm1)
+        ? `${Math.abs(res.ts.imaginaryFreqCm1).toFixed(1)}i cm⁻¹`
+        : "—";
+      const hTag = res.ts.hessianMethod === "analytic-hvp"
+        ? (isZh ? "，解析 HVP Hessian" : ", analytic HVP Hessian")
+        : "";
+      lines.push(isZh
+        ? `- **过渡态 (TS)**: ${tsStatus}（虚频 \`${imagStr}\`${hTag}）`
+        : `- **Transition state (TS)**: ${tsStatus} (imaginary mode \`${imagStr}\`${hTag})`);
     }
     if (res.vibrations) {
       lines.push(isZh
@@ -596,18 +613,18 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "list_available_methods",
-      description: "Query ALL runnable quantum chemistry methods (featured, DPA4-OMol25 and HARP DPA3-EFH MLIPs, semiempirical xTB, wavefunction HF/MP2/CCSD(T), named DFT, and all LibXC functionals/components) plus ALL built-in and bundled BSE basis sets available in the active backend.",
+      description: "Query ALL runnable quantum chemistry methods (Original Methods GQC-Rxn-3c & HARP DPA3-EFH, featured methods, DPA4-OMol25 MLIPs, semiempirical xTB, wavefunction HF/MP2/CCSD(T), named DFT, and all LibXC functionals/components) plus ALL built-in and bundled BSE basis sets available in the active backend.",
       parameters: {
         type: "object",
         properties: {
           query: {
             type: "string",
-            description: "Optional case-insensitive filter substring (e.g. 'pbe', 'b3lyp', 'dpa4', 'xtb', 'ccsd', 'r2scan', 'm06'). Omit to retrieve the complete catalog.",
+            description: "Optional case-insensitive filter substring (e.g. 'harp', 'gqc-rxn-3c', 'pbe', 'b3lyp', 'dpa4', 'xtb', 'ccsd', 'r2scan', 'm06'). Omit to retrieve the complete catalog.",
           },
           category: {
             type: "string",
-            enum: ["all", "featured", "mlip", "semiempirical", "wavefunction", "dft", "libxc", "libxcComponent"],
-            description: "Optional method category filter (default 'all').",
+            enum: ["all", "original", "featured", "mlip", "semiempirical", "wavefunction", "dft", "libxc", "libxcComponent"],
+            description: "Optional method category filter (default 'all'; 'original' lists GQC-Rxn-3c and HARP).",
           },
           limit: {
             type: "integer",
@@ -677,7 +694,7 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "run_calculation",
-      description: "Execute a real single-point, geometry optimization, or first-order transition-state (TS) saddle optimization calculation in the active workbench engine (WASM/WebGPU, DPA4 MLIP, or connected local server) and return the converged numerical results.",
+      description: "Execute a real single-point, geometry optimization, or first-order transition-state (TS) saddle optimization calculation in the active workbench engine (WASM/WebGPU, HARP DPA3-EFH with analytic HVP Hessian, DPA4-OMol25 MLIP, or connected local server) and return the converged numerical results.",
       mutatesCompute: true,
       needsConfirmation: (args, snapshot) => estimateCalculationCost(args, snapshot),
       parameters: {
@@ -990,16 +1007,18 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "run_reaction_path",
-      description: "Run IDPP + CI-NEB transition-state path search ('neb') between reactant and product XYZ geometries (or a built-in reaction preset), OR trace forward/backward mass-weighted RK2 Intrinsic Reaction Coordinate ('irc') from a converged transition state with an imaginary vibrational mode.",
+      description: "Run IDPP + CI-NEB transition-state path search ('neb') between reactant and product XYZ geometries (or a built-in reaction preset, optionally followed by automatic P-RFO TS refinement when refine_ts=true), OR trace forward/backward mass-weighted RK2 Intrinsic Reaction Coordinate ('irc') from a converged transition state with an imaginary vibrational mode. Supports 'harp' (recommended for neutral singlet H/C/N/O TS search with analytic HVP Hessian), 'gfn2-xtb', 'gfn1-xtb', or the active workbench method.",
       mutatesCompute: true,
       needsConfirmation: (args, snapshot) => {
         const nAtoms = Number(snapshot.molecule?.atomCount ?? 0);
         const isNeb = args.kind === "neb";
+        const rxnMethod = String(args.method || snapshot.config?.method || "").toLowerCase();
+        const isHarp = rxnMethod === "harp";
         return {
-          confirm: nAtoms > 8 || (isNeb && Number(args.max_iter ?? 20) > 25),
+          confirm: nAtoms > 8 || (isNeb && Number(args.max_iter ?? 20) > 25) || (isHarp && Boolean(args.refine_ts) && nAtoms > 10),
           reason: isNeb
-            ? `CI-NEB path search (${args.images ?? 7} images × up to ${args.max_iter ?? 20} iterations) evaluates multiple molecular forces.`
-            : `Mass-weighted IRC path tracing (${args.max_steps ?? 20} steps/branch) evaluates sequential forces along both reaction branches.`,
+            ? `CI-NEB path search${args.refine_ts ? " + P-RFO TS refinement" : ""} (${args.images ?? 7} images × up to ${args.max_iter ?? 20} iterations${isHarp ? ", HARP" : ""}) evaluates multiple molecular forces.`
+            : `Mass-weighted IRC path tracing (${args.max_steps ?? 20} steps/branch${isHarp ? ", HARP" : ""}) evaluates sequential forces along both reaction branches.`,
         };
       },
       parameters: {
@@ -1010,10 +1029,14 @@ export function createWorkbenchTools(controller) {
             enum: ["neb", "irc"],
             description: "'neb' for CI-NEB barrier/TS search, or 'irc' for forward/backward IRC path verification from a TS.",
           },
+          method: {
+            type: "string",
+            description: "Optional evaluation method ID (e.g. 'harp' for neutral singlet H/C/N/O reactive TS/NEB/IRC, 'gfn2-xtb', 'gfn1-xtb', 'dpa4-neo-omol25', or active DFT method).",
+          },
           preset: {
             type: "string",
-            enum: ["hcn-hnc", "ch3nc-ch3cn", "sn2-f-ch3f"],
-            description: "When kind='neb': optional built-in reaction preset populating reactant & product XYZ.",
+            enum: ["hcn-hnc", "ch3nc-ch3cn", "h2co-h2-co", "sn2-f-ch3f"],
+            description: "When kind='neb': optional built-in reaction preset populating reactant & product XYZ ('hcn-hnc', 'ch3nc-ch3cn', 'h2co-h2-co' are neutral singlet H/C/N/O and compatible with HARP).",
           },
           reactant_xyz: {
             type: "string",
@@ -1035,6 +1058,10 @@ export function createWorkbenchTools(controller) {
             maximum: 80,
             description: "When kind='neb': maximum CI-NEB iterations (default 20).",
           },
+          refine_ts: {
+            type: "boolean",
+            description: "When kind='neb': if true, automatically load the CI-NEB climbing-image peak and run P-RFO transition-state optimization (mode='ts') at the same method, returning refinedTs alongside the NEB barrier.",
+          },
           max_steps: {
             type: "integer",
             minimum: 5,
@@ -1051,11 +1078,11 @@ export function createWorkbenchTools(controller) {
         required: ["kind"],
         additionalProperties: false,
       },
-      async execute(args = {}) {
+      async execute(args = {}, {signal} = {}) {
         if (typeof controller.runReactionPath !== "function") {
           throw new Error("Reaction path workflows (CI-NEB / IRC) are not available in this controller.");
         }
-        return await controller.runReactionPath(args);
+        return await controller.runReactionPath(args, signal);
       },
     },
   ];
