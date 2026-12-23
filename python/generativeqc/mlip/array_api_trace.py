@@ -17,7 +17,7 @@ import math
 import threading
 import typing
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 
 import numpy as np
@@ -116,9 +116,34 @@ class TracedMlipProgram:
 
     program: Program
     weight_feeds: dict[str, np.ndarray]
-    dynamic_axes: dict[str, dict[int, str]]
+    dynamic_axes: dict[str, dict[int, str | tuple[str, int]]]
     symbol_order: tuple[str, ...]
     seed_input_name: str
+
+
+class _TracerLinalg:
+    """Minimal Array API ``linalg`` namespace backed by :class:`ArrayApiTracer`."""
+
+    def __init__(self, tracer: ArrayApiTracer) -> None:
+        self._tracer = tracer
+
+    def vector_norm(
+        self,
+        x: object,
+        /,
+        *,
+        axis: int | tuple[int, ...] | None = None,
+        keepdims: builtins.bool = False,
+        ord: float = 2,
+    ) -> SymbolicArray:
+        if ord != 2:
+            raise NotImplementedError(
+                f"ArrayApiTracer.linalg.vector_norm only supports ord=2, got {ord!r}"
+            )
+        v = self._tracer._as_vibe(x)
+        return self._tracer.sqrt(
+            self._tracer.sum(self._tracer.square(v), axis=axis, keepdims=keepdims)
+        )
 
 
 class ArrayApiTracer:
@@ -151,6 +176,7 @@ class ArrayApiTracer:
         self._kept_refs: list[np.ndarray] = []
         self._const_int_arrays: dict[int, np.ndarray] = {}
         self._weight_counter = 0
+        self.linalg = _TracerLinalg(self)
 
     def register_input(
         self,
@@ -673,6 +699,39 @@ class ArrayApiTracer:
             )
         return ns.broadcast_to(val, target)
 
+    def tile(self, x: object, reps: int | typing.Sequence[int], /) -> SymbolicArray:
+        rep_tuple = (
+            (int(reps),) if isinstance(reps, int) else tuple(int(r) for r in reps)
+        )
+        val = self._as_vibe(x)
+        if val.dtype == "int64" and id(val.node) in self._const_int_arrays:
+            return self.asarray(
+                np.tile(self._const_int_arrays[id(val.node)], rep_tuple),
+                dtype="int64",
+            )
+        # Align ranks per Array API specification.
+        if len(rep_tuple) > val.ndim:
+            pad = (1,) * (len(rep_tuple) - val.ndim)
+            val = self.reshape(val, pad + tuple(int(d) for d in val.shape))
+        elif len(rep_tuple) < val.ndim:
+            rep_tuple = (1,) * (val.ndim - len(rep_tuple)) + rep_tuple
+        cur = val
+        # Broadcast unit-extent axes directly so dynamic symbolic axes upgrade cleanly.
+        bcast_shape = [int(d) for d in cur.shape]
+        concat_axes: list[tuple[int, int]] = []
+        for ax, (d, r) in enumerate(zip(cur.shape, rep_tuple, strict=True)):
+            if r == 1:
+                continue
+            if int(d) == 1:
+                bcast_shape[ax] = r
+            else:
+                concat_axes.append((ax, r))
+        if tuple(bcast_shape) != tuple(int(d) for d in cur.shape):
+            cur = ns.broadcast_to(cur, tuple(bcast_shape))
+        for ax, r in concat_axes:
+            cur = ns.concat(tuple(cur for _ in range(r)), axis=ax)
+        return cur
+
     def expand_dims(self, x: object, /, *, axis: int = 0) -> SymbolicArray:
         val = self._as_vibe(x)
         if val.dtype == "int64" and id(val.node) in self._const_int_arrays:
@@ -702,7 +761,17 @@ class ArrayApiTracer:
         return ns.stack(tuple(self._as_vibe(a) for a in arrays), axis=axis)
 
     def matmul(self, x1: object, x2: object, /) -> SymbolicArray:
-        return ns.matmul(self._as_vibe(x1), self._as_vibe(x2))
+        a = self._as_vibe(x1)
+        b = self._as_vibe(x2)
+        # Flatten batched linear projections (..., K) @ (K, N) into a single 2D GEMM
+        # so TensorIR never broadcasts a 2D weight matrix across batch/neighbor axes.
+        if a.ndim > 2 and b.ndim == 2:
+            m = math.prod(int(d) for d in a.shape[:-1])
+            k = int(a.shape[-1])
+            n = int(b.shape[-1])
+            out_2d = ns.matmul(ns.reshape(a, (m, k)), b)
+            return ns.reshape(out_2d, (*a.shape[:-1], n))
+        return ns.matmul(a, b)
 
     def tensordot(
         self, x1: object, x2: object, /, *, axes: object = 2
@@ -1001,8 +1070,17 @@ class ArrayApiTracer:
 
             patches: tuple[tuple[str, object], ...] = (
                 ("__array_namespace__", _array_namespace),
+                ("__array_ufunc__", None),
                 ("device", "cpu"),
                 ("__getitem__", _getitem),
+                ("__add__", lambda a, b: self.add(a, b)),
+                ("__radd__", lambda a, b: self.add(b, a)),
+                ("__sub__", lambda a, b: self.subtract(a, b)),
+                ("__rsub__", lambda a, b: self.subtract(b, a)),
+                ("__mul__", lambda a, b: self.multiply(a, b)),
+                ("__rmul__", lambda a, b: self.multiply(b, a)),
+                ("__truediv__", lambda a, b: self.divide(a, b)),
+                ("__rtruediv__", lambda a, b: self.divide(b, a)),
             )
             previous = {
                 name: SymbolicArray.__dict__.get(name, _MISSING) for name, _ in patches
@@ -1024,7 +1102,7 @@ def build_energy_and_forces_program(
     *,
     coords_name: str = "coords",
     weight_feeds: typing.Mapping[str, np.ndarray],
-    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str]],
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str | tuple[str, int]]],
     symbol_order: typing.Sequence[str],
     allow_external_mask_where: builtins.bool = True,
     allow_comparison_where: builtins.bool = True,
@@ -1112,4 +1190,107 @@ def build_energy_and_forces_program(
         dynamic_axes=dyn_live,
         symbol_order=tuple(symbol_order),
         seed_input_name=seed_name,
+    )
+
+
+def build_hvp_program(
+    traced: TracedMlipProgram,
+    *,
+    coords_name: str = "coords",
+    forces_name: str = "forces",
+    hvp_output_name: str = "hvp",
+    allow_external_mask_where: builtins.bool = True,
+    allow_comparison_where: builtins.bool = True,
+) -> TracedMlipProgram:
+    """Derive an analytic Hessian-vector product ``H v = -dF/dR · v`` via forward-over-reverse AD.
+
+    Linearizes the reverse-mode conservative forces program with respect to
+    ``coords_name`` along tangent input ``d_<coords_name>`` (default ``d_coords``).
+    The resulting program reuses the exact same model weight names as ``traced``
+    so exported CPU/WASM and WebGPU HVP bundles share ``weights.bin`` with zero
+    duplicate weight storage.
+    """
+    ef = traced.program
+    if forces_name not in ef.outputs:
+        raise ValueError(
+            f"Traced MLIP program is missing required output {forces_name!r}"
+        )
+    forces_prog = Program({forces_name: ef.outputs[forces_name]}, ef.definitions)
+    coords_replacements = {
+        nd: tensor_ir.input_tensor(
+            nd.attrs["name"], replace(nd.spec, differentiable=True)
+        )
+        for nd in forces_prog.nodes
+        if nd.op == "input" and nd.attrs["name"] == coords_name
+    }
+    if not coords_replacements:
+        raise ValueError(
+            f"Traced MLIP program has no live {coords_name!r} input for HVP differentiation"
+        )
+    forces_prog = ad_program._rebuild(forces_prog, coords_replacements)
+    jvp = ad_program.linearize(
+        forces_prog,
+        (coords_name,),
+        outputs=(forces_name,),
+        allow_external_mask_where=allow_external_mask_where,
+        allow_comparison_where=allow_comparison_where,
+    )
+    d_forces_name = f"{ad_program.TANGENT_PREFIX}{forces_name}"
+    tangent_name = f"{ad_program.TANGENT_PREFIX}{coords_name}"
+    # Since F = -dE/dR, H·v = (d^2 E / dR^2)·v = -dF/dR·v = -d_forces.
+    hvp_node = tensor_ir.add(
+        jvp.program.outputs[d_forces_name], coefficients=(Fraction(-1),)
+    )
+    jvp_inputs = {nd.attrs["name"]: nd for nd in jvp.program.nodes if nd.op == "input"}
+    tangent_node = jvp_inputs.get(tangent_name)
+    if tangent_node is not None and traced.dynamic_axes.get(coords_name):
+
+        def _is_broadcast_or_const_only(nd: tensor_ir.Node) -> builtins.bool:
+            if nd.op in ("broadcast", "constant"):
+                return True
+            if nd.op in (
+                "add",
+                "cast",
+                "stop_gradient",
+                "transpose",
+                "reshape",
+                "slice",
+            ):
+                return bool(nd.inputs) and all(
+                    _is_broadcast_or_const_only(ch) for ch in nd.inputs
+                )
+            return False
+
+        if _is_broadcast_or_const_only(hvp_node):
+            zero_c = tensor_ir.broadcast(
+                tensor_ir.constant(
+                    Fraction(0),
+                    TensorSpec(dtype=tangent_node.spec.dtype, role="constant"),
+                ),
+                tangent_node.spec.indices,
+                (),
+            )
+            zero_anchor = tensor_ir.add(
+                tensor_ir.multiply(tensor_ir.stop_gradient(tangent_node), zero_c),
+                zero_c,
+            )
+            hvp_node = tensor_ir.add(hvp_node, zero_anchor)
+
+    opt_hvp = optimize(
+        Program(
+            {hvp_output_name: hvp_node},
+            tuple(dict.fromkeys((*jvp.program.nodes, hvp_node))),
+        )
+    )
+    live_inputs = {nd.attrs["name"] for nd in opt_hvp.nodes if nd.op == "input"}
+    hvp_feeds = {k: v for k, v in traced.weight_feeds.items() if k in live_inputs}
+    hvp_dyn = {k: dict(v) for k, v in traced.dynamic_axes.items() if k in live_inputs}
+    if tangent_name in live_inputs and coords_name in traced.dynamic_axes:
+        hvp_dyn[tangent_name] = dict(traced.dynamic_axes[coords_name])
+    return TracedMlipProgram(
+        program=opt_hvp,
+        weight_feeds=hvp_feeds,
+        dynamic_axes=hvp_dyn,
+        symbol_order=traced.symbol_order,
+        seed_input_name=traced.seed_input_name,
     )

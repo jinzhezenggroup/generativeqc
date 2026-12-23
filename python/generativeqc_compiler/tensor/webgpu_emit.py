@@ -30,14 +30,17 @@ so large total energies (~-20,000 eV) avoid FP32 summation cancellation.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import struct
 import typing
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
 from .cpu_resident_dynamic_emit import (
+    DynamicAxisSpec,
     SymDim,
     _gemm_sym_dims,
     _sym_product,
@@ -1013,16 +1016,20 @@ def _collect_reachable_readers(
 def emit_webgpu_dynamic_bundle(
     plan: typing.Any,
     *,
-    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str]],
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
     symbol_order: typing.Sequence[str],
     static_input_names: typing.Iterable[str] = (),
     weight_storage_dtype: str = "float32",
+    shared_weights_layout: typing.Mapping[str, typing.Any] | None = None,
 ) -> WebGpuDynamicBundle:
     """Emit portable WebGPU 1.0 WGSL kernels and a JSON dispatch plan for a dynamic TensorPlan.
 
     The emitted ``weights_copies`` table references the exact byte offsets inside
     the ``weights.bin`` produced by :func:`pack_cpu_resident_dynamic_bundle` so
     CPU/WASM and WebGPU share a single external weight file with zero duplication.
+    When ``shared_weights_layout`` is provided, static weights reuse the exact
+    byte offsets from that layout and any non-uniform constants or index tables
+    are embedded inline in ``plan_json["inline_static_copies"]``.
     """
     if weight_storage_dtype not in ("float32", "float16"):
         raise ValueError("weight_storage_dtype must be 'float32' or 'float16'")
@@ -1052,8 +1059,16 @@ def emit_webgpu_dynamic_bundle(
     weight_word_offsets: dict[int, int] = {}
     table_word_offsets: dict[int, int] = {}
     weights_copies: list[dict[str, typing.Any]] = []
+    inline_static_copies: list[dict[str, typing.Any]] = []
     weights_word_cursor = 0
     blob_cursor = 0
+    use_shared_weights = shared_weights_layout is not None
+    shared_by_name: dict[str, typing.Mapping[str, typing.Any]] = {}
+    if use_shared_weights:
+        assert shared_weights_layout is not None
+        shared_by_name = {
+            str(entry["name"]): entry for entry in shared_weights_layout["weights"]
+        }
 
     def alloc_weight_words(n_words: int) -> int:
         nonlocal weights_word_cursor
@@ -1070,40 +1085,79 @@ def emit_webgpu_dynamic_bundle(
             blob_nbytes = int(count * node.spec.itemsize)
             w_off = alloc_weight_words(count * _wgsl_words(dt))
             weight_word_offsets[i] = w_off
-            weights_copies.append(
-                {
-                    "kind": "constant",
-                    "arena_word_offset": w_off,
-                    "blob_byte_offset": blob_cursor,
-                    "blob_nbytes": blob_nbytes,
-                    "src_dtype": dt,
-                    "dst_dtype": "ds_f32"
-                    if dt == "float64"
-                    else (
-                        "i32" if dt == "int64" else ("u32" if dt == "bool" else "f32")
-                    ),
-                    "count": count,
-                }
+            dst_dt = (
+                "ds_f32"
+                if dt == "float64"
+                else ("i32" if dt == "int64" else ("u32" if dt == "bool" else "f32"))
             )
-            blob_cursor += blob_nbytes
+            if use_shared_weights:
+                vals = node.attrs["values"]
+                if dt == "bool":
+                    raw = bytes(1 if v else 0 for v in vals)
+                elif dt == "int64":
+                    raw = struct.pack(f"<{len(vals)}q", *(int(v) for v in vals))
+                elif dt == "float32":
+                    raw = struct.pack(
+                        f"<{len(vals)}f", *(float(Fraction(*pair)) for pair in vals)
+                    )
+                else:
+                    raw = struct.pack(
+                        f"<{len(vals)}d", *(float(Fraction(*pair)) for pair in vals)
+                    )
+                inline_static_copies.append(
+                    {
+                        "kind": "constant",
+                        "arena_word_offset": w_off,
+                        "src_dtype": dt,
+                        "dst_dtype": dst_dt,
+                        "count": count,
+                        "data_b64": base64.b64encode(raw).decode("ascii"),
+                    }
+                )
+            else:
+                weights_copies.append(
+                    {
+                        "kind": "constant",
+                        "arena_word_offset": w_off,
+                        "blob_byte_offset": blob_cursor,
+                        "blob_nbytes": blob_nbytes,
+                        "src_dtype": dt,
+                        "dst_dtype": dst_dt,
+                        "count": count,
+                    }
+                )
+                blob_cursor += blob_nbytes
         table_vals = _index_table_values(node)
         if table_vals:
             count = len(table_vals)
             blob_nbytes = count * 8
             w_off = alloc_weight_words(count)
             table_word_offsets[i] = w_off
-            weights_copies.append(
-                {
-                    "kind": "index_table",
-                    "arena_word_offset": w_off,
-                    "blob_byte_offset": blob_cursor,
-                    "blob_nbytes": blob_nbytes,
-                    "src_dtype": "int64",
-                    "dst_dtype": "i32",
-                    "count": count,
-                }
-            )
-            blob_cursor += blob_nbytes
+            if use_shared_weights:
+                raw = struct.pack(f"<{len(table_vals)}q", *(int(v) for v in table_vals))
+                inline_static_copies.append(
+                    {
+                        "kind": "index_table",
+                        "arena_word_offset": w_off,
+                        "src_dtype": "int64",
+                        "dst_dtype": "i32",
+                        "count": count,
+                        "data_b64": base64.b64encode(raw).decode("ascii"),
+                    }
+                )
+            else:
+                weights_copies.append(
+                    {
+                        "kind": "index_table",
+                        "arena_word_offset": w_off,
+                        "blob_byte_offset": blob_cursor,
+                        "blob_nbytes": blob_nbytes,
+                        "src_dtype": "int64",
+                        "dst_dtype": "i32",
+                        "count": count,
+                    }
+                )
+                blob_cursor += blob_nbytes
 
     for step_idx in plan.inputs:
         node = plan.steps[step_idx].node
@@ -1113,7 +1167,27 @@ def emit_webgpu_dynamic_bundle(
         dt = node.spec.dtype
         count = int(node.spec.size)
         use_fp16 = weight_storage_dtype == "float16" and dt == "float32"
+        src_dt = "float16" if use_fp16 else dt
         blob_nbytes = count * 2 if use_fp16 else int(count * node.spec.itemsize)
+        if use_shared_weights:
+            ref = shared_by_name.get(name)
+            if ref is None:
+                raise ValueError(
+                    f"weight {name!r} is missing from shared_weights_layout"
+                )
+            if (
+                list(ref["shape"]) != list(node.spec.shape)
+                or ref["dtype"] != dt
+                or ref["storage_dtype"] != src_dt
+                or int(ref["blob_nbytes"]) != blob_nbytes
+            ):
+                raise ValueError(
+                    f"weight {name!r} metadata mismatches shared_weights_layout"
+                )
+            entry_blob_offset = int(ref["blob_offset"])
+        else:
+            entry_blob_offset = blob_cursor
+            blob_cursor += blob_nbytes
         w_off = alloc_weight_words(count * _wgsl_words(dt))
         weight_word_offsets[step_idx] = w_off
         weights_copies.append(
@@ -1121,16 +1195,18 @@ def emit_webgpu_dynamic_bundle(
                 "kind": "weight",
                 "name": name,
                 "arena_word_offset": w_off,
-                "blob_byte_offset": blob_cursor,
+                "blob_byte_offset": entry_blob_offset,
                 "blob_nbytes": blob_nbytes,
-                "src_dtype": "float16" if use_fp16 else dt,
+                "src_dtype": src_dt,
                 "dst_dtype": "ds_f32"
                 if dt == "float64"
                 else ("i32" if dt == "int64" else ("u32" if dt == "bool" else "f32")),
                 "count": count,
             }
         )
-        blob_cursor += blob_nbytes
+    if use_shared_weights:
+        assert shared_weights_layout is not None
+        blob_cursor = int(shared_weights_layout["nbytes"])
 
     # 2. Assign work_arena slot IDs for all non-virtual mutable steps (both static & dynamic).
     work_slot_id: dict[int, int] = {}
@@ -1544,6 +1620,11 @@ def emit_webgpu_dynamic_bundle(
         "weights_arena_words": max(4, weights_word_cursor),
         "weights_blob_bytes": blob_cursor,
         "weights_copies": weights_copies,
+        **(
+            {"inline_static_copies": inline_static_copies}
+            if inline_static_copies
+            else {}
+        ),
         "work_slots": work_slots,
         "inputs": input_slots,
         "outputs": output_slots,
@@ -1568,11 +1649,14 @@ def emit_webgpu_dynamic_bundle(
 def pack_webgpu_dynamic_bundle(
     plan: typing.Any,
     *,
-    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str]],
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
     symbol_order: typing.Sequence[str],
     weight_feeds: typing.Mapping[str, typing.Any] | None = None,
     weight_storage_dtype: str = "float32",
+    shared_weights_layout: typing.Mapping[str, typing.Any] | None = None,
     out_dir: str | Path | None = None,
+    wgsl_filename: str = "kernels.wgsl",
+    plan_filename: str = "webgpu_plan.json",
 ) -> WebGpuDynamicBundle:
     """Emit WebGPU 1.0 WGSL shaders + plan JSON and optionally write them to ``out_dir``."""
     weights = dict(weight_feeds or {})
@@ -1582,12 +1666,13 @@ def pack_webgpu_dynamic_bundle(
         symbol_order=symbol_order,
         static_input_names=weights.keys(),
         weight_storage_dtype=weight_storage_dtype,
+        shared_weights_layout=shared_weights_layout,
     )
     if out_dir is not None:
         target = Path(out_dir)
         target.mkdir(parents=True, exist_ok=True)
-        (target / "kernels.wgsl").write_text(bundle.wgsl_source, encoding="utf-8")
-        (target / "webgpu_plan.json").write_text(
+        (target / wgsl_filename).write_text(bundle.wgsl_source, encoding="utf-8")
+        (target / plan_filename).write_text(
             json.dumps(bundle.plan_json, indent=2) + "\n", encoding="utf-8"
         )
     return bundle

@@ -10,6 +10,8 @@ import {
   PRIMARY_BIBTEX,
   PRIMARY_CITATION_TEXT,
   usesBseBasis,
+  usesDpa4Method,
+  usesHarpMethod,
   usesLibxcMethod,
   usesMlipMethod,
 } from "./citation.mjs";
@@ -204,6 +206,13 @@ const DPA4_BIBTEX = `@misc{li2026dpa4,
   archivePrefix = {arXiv}
 }`;
 
+const HARP_BIBTEX = `@misc{li2026harp,
+  title = {Exploring Ketohydroperoxide Reactions with a Hessian-Aware Reactive Potential},
+  author = {Li, Bowen and Lu, Xinyu and Mi, Sixuan and Jia, Jiuyang and Yin, Jiabin and Wang, Han and Zeng, Jinzhe and Zhu, Tong},
+  year = {2026},
+  url = {https://github.com/jinzhezenggroup/HARP}
+}`;
+
 /** Normalize heterogeneous entries (live result, history record, or diagram state component). */
 export function normalizeSiEntries(entries) {
   if (!Array.isArray(entries)) return [];
@@ -274,7 +283,11 @@ export function buildSiBibtex(entries) {
     seenKeys.add("lehtola2018libxc");
     blocks.push(LIBXC_BIBTEX);
   }
-  if (normalized.some(e => usesMlipMethod(e.method))) {
+  if (normalized.some(e => usesHarpMethod(e.method))) {
+    seenKeys.add("li2026harp");
+    blocks.push(HARP_BIBTEX);
+  }
+  if (normalized.some(e => usesDpa4Method(e.method) || (usesMlipMethod(e.method) && !usesHarpMethod(e.method)))) {
     seenKeys.add("li2026dpa4");
     blocks.push(DPA4_BIBTEX);
   }

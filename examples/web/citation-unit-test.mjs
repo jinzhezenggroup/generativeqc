@@ -8,6 +8,8 @@ import {
   buildCitationLogLines,
   buildCitationMetadata,
   usesBseBasis,
+  usesDpa4Method,
+  usesHarpMethod,
   usesLibxcMethod,
 } from "./citation.mjs";
 import {makeJobLog} from "./job-log.mjs";
@@ -33,6 +35,14 @@ assert.equal(usesLibxcMethod("libxc-uks:hyb_gga_xc_b3lyp"), true);
 assert.equal(usesBseBasis({method: "pbe"}), false);
 assert.equal(usesBseBasis({method: "pbe", basisRepresentation: "spherical"}), true);
 assert.equal(usesBseBasis({method: "pbe", auxiliaryBasis: "def2-svp-rifit"}), true);
+assert.equal(usesHarpMethod("harp"), true);
+assert.equal(usesHarpMethod("dpa4-neo-omol25"), false);
+assert.equal(usesDpa4Method("dpa4-neo-omol25"), true);
+assert.equal(usesDpa4Method("harp"), false);
+const harpCitationMeta = buildCitationMetadata({method: "harp"});
+assert.equal(harpCitationMeta.related?.length, 1);
+assert.equal(harpCitationMeta.related?.[0].component, "HARP (DPA3-EFH)");
+assert.ok(ECOSYSTEM_CITATIONS.harp.includes("jinzhezenggroup/HARP"));
 
 const baseMeta = buildCitationMetadata({method: "pbe"});
 assert.equal(baseMeta.arxiv, "2611.24744");

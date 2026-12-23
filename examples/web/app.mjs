@@ -72,6 +72,7 @@ import {
 } from "./methods.mjs";
 import {
   MLIP_PREOPT_PRIORITY,
+  assessMlipDomain,
   buildMlipCatalogEntries,
   findCachedMlipModelId,
   getMlipPreset,
@@ -1587,17 +1588,24 @@ function renderMlipControls() {
       return;
     }
   }
+  const domainStatus = assessMlipDomain(preset, {
+    numbers: model?.numbers ?? [],
+    charge: Number(charge?.value) || 0,
+    multiplicity: Number(multiplicity?.value) || 1,
+  });
+  const domainNote = domainStatus.inDomain ? "" : tr("mlipDomainAdvisory", {label: preset.label});
+  const gpuNote = preset.recommendWebGpu ? tr("mlipWebGpuRecommended") : "";
   if (loaded) {
     const dtype = loaded.manifest?.weight_storage_dtype ?? loaded.manifest?.weights?.dtype ?? "float32";
     if (loaded.source === "local") {
-      mlipStatus.textContent = tr("mlipLoadedLocal", {dtype});
+      mlipStatus.textContent = tr("mlipLoadedLocal", {dtype}) + domainNote;
     } else {
       const sourceLabel = formatMlipMirrorLabel(loaded.source);
       mlipStatus.textContent = tr("mlipLoadedRemote", {
         source: sourceLabel,
         cache: loaded.cacheHit ? tr("mlipCacheTag") : "",
         dtype,
-      });
+      }) + domainNote;
     }
     return;
   }
@@ -1607,7 +1615,7 @@ function renderMlipControls() {
     elements: preset.elementsLabel,
     level: preset.trainingLevel,
     license: preset.license,
-  });
+  }) + gpuNote + domainNote;
 }
 
 function syncMethod() {
@@ -1621,7 +1629,7 @@ function syncMethod() {
       "gfn2-xtb", "gfn1-xtb", "r2scan-3c",
       "pbe", "pbe-d3(bj)", "pbe-d4", "pbe-d4(bj-eeq-atm)",
       "b3lyp", "b3lyp-d3(bj)", "pbe0", "wb97m-v",
-      "dpa4-nano-omol25", "dpa4-mini-omol25", "dpa4-neo-omol25",
+      "dpa4-nano-omol25", "dpa4-mini-omol25", "dpa4-neo-omol25", "harp",
       "hf", "mp2", "ccsd", "ccsd(t)", "df-ccsd(t)",
     ];
     const commonMethodRank = new Map(commonMethodOrder.map((id, idx) => [id, idx]));
@@ -11530,7 +11538,7 @@ const commandPalette = initCommandPalette({
       id: "preset-mlip",
       category: tr("cmdCatPreset"),
       label: `${tr("accuracyPresetLabel")}: ${tr("presetTierMlip")}`,
-      keywords: ["mlip", "dpa4", "ai", "fast", "omol25", "快算"],
+      keywords: ["mlip", "dpa4", "harp", "dpa3", "hessian", "ai", "fast", "omol25", "快算"],
       disabled: !ready || Boolean(active),
       run: () => applyAccuracyPreset("mlip"),
     },

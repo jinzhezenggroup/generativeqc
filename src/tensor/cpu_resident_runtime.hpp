@@ -615,6 +615,7 @@ inline int prepare_dynamic_arena(DynamicResidentContext* ctx, const std::int32_t
   std::vector<std::size_t> next_offsets;
   std::vector<std::size_t> next_nbytes;
   std::vector<Interval> live;
+#if defined(__cpp_exceptions)
   try {
     next_extents.assign(extents, extents + n_syms);
     next_offsets.assign(n_slots, 0);
@@ -623,6 +624,12 @@ inline int prepare_dynamic_arena(DynamicResidentContext* ctx, const std::int32_t
   } catch (const std::bad_alloc&) {
     return -4;
   }
+#else
+  next_extents.assign(extents, extents + n_syms);
+  next_offsets.assign(n_slots, 0);
+  next_nbytes.assign(n_slots, 0);
+  live.reserve(n_slots);
+#endif
   std::size_t peak = 0;
 
   for (std::size_t i = 0; i < n_slots; ++i) {

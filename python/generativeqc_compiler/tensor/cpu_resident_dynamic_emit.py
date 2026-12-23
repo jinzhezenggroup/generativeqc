@@ -235,9 +235,30 @@ def _propagate_reshape(
     )
 
 
+DynamicAxisSpec = str | tuple[str, int]
+
+
+def _parse_dynamic_axis_spec(spec: DynamicAxisSpec) -> tuple[str, int]:
+    """Normalize a dynamic axis declaration into ``(symbol_name, factor)``."""
+    if isinstance(spec, str):
+        return spec, 1
+    if (
+        isinstance(spec, tuple)
+        and len(spec) == 2
+        and isinstance(spec[0], str)
+        and isinstance(spec[1], int)
+        and not isinstance(spec[1], bool)
+        and spec[1] > 0
+    ):
+        return spec[0], spec[1]
+    raise ValueError(
+        f"dynamic axis spec must be a symbol name or (symbol, positive_int), got {spec!r}"
+    )
+
+
 def propagate_symbolic_shapes(
     plan: typing.Any,
-    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str]],
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
     symbol_order: typing.Sequence[str],
 ) -> tuple[list[tuple[SymDim, ...]], dict[str, int]]:
     """Infer exact linear symbolic shapes for every step in a TensorPlan."""
@@ -260,7 +281,8 @@ def propagate_symbolic_shapes(
         node = plan.steps[idx].node
         name = node.attrs["name"]
         axis_map = dynamic_axes.get(name, {})
-        for ax, sym in axis_map.items():
+        for ax, raw_spec in axis_map.items():
+            sym, factor = _parse_dynamic_axis_spec(raw_spec)
             if sym not in symbol_set:
                 raise ValueError(f"dynamic axis symbol {sym!r} not in symbol_order")
             if not (0 <= ax < len(node.spec.shape)):
@@ -270,14 +292,20 @@ def propagate_symbolic_shapes(
                 raise ValueError(
                     f"trace extent for dynamic input {name!r} axis {ax} must be positive"
                 )
-            if sym in trace_extents and trace_extents[sym] != ext:
+            if ext % factor != 0:
+                raise ValueError(
+                    f"trace extent {ext} for dynamic input {name!r} axis {ax} is not "
+                    f"divisible by declared factor {factor}"
+                )
+            base_ext = ext // factor
+            if sym in trace_extents and trace_extents[sym] != base_ext:
                 raise ValueError(
                     f"inconsistent trace extent for symbol {sym!r}: "
-                    f"{trace_extents[sym]} vs {ext} on input {name!r}"
+                    f"{trace_extents[sym]} vs {base_ext} on input {name!r}"
                 )
-            trace_extents[sym] = ext
+            trace_extents[sym] = base_ext
             space_name = node.spec.indices[ax].space.name
-            if not space_name.startswith("_array_extent_"):
+            if factor == 1 and not space_name.startswith("_array_extent_"):
                 space_to_sym[space_name] = sym
 
     missing_syms = [s for s in symbol_order if s not in trace_extents]
@@ -461,7 +489,9 @@ def propagate_symbolic_shapes(
         if node.op == "input":
             axis_map = dynamic_axes.get(a["name"], {})
             s = tuple(
-                SymDim(axis_map[ax], 1) if ax in axis_map else SymDim(None, d)
+                SymDim(*_parse_dynamic_axis_spec(axis_map[ax]))
+                if ax in axis_map
+                else SymDim(None, d)
                 for ax, d in enumerate(shape)
             )
         elif node.op == "constant":
@@ -1414,14 +1444,23 @@ def _gemm_sym_dims(
 def emit_cpu_resident_dynamic_source(
     plan: typing.Any,
     *,
-    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str]],
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
     symbol_order: typing.Sequence[str],
     static_input_names: typing.Iterable[str] = (),
     weight_storage_dtype: str = "float32",
     prefix: str = "gqc_",
     extra_cpp: str = "",
+    shared_weights_layout: typing.Mapping[str, typing.Any] | None = None,
 ) -> tuple[str, dict[str, typing.Any]]:
-    """Emit portable C++17 / WASM dynamic-extent resident source and layout metadata."""
+    """Emit portable C++17 / WASM dynamic-extent resident source and layout metadata.
+
+    When ``shared_weights_layout`` (e.g. the ``weights_bin`` section from an E/F
+    manifest) is provided, static weight inputs reuse the exact byte offsets of
+    that primary ``weights.bin`` blob and any non-uniform constants or index
+    tables in this plan are embedded inline in the generated C++ source so a
+    companion program (such as analytic HVP) loads the exact same weight file
+    with zero duplicate weight storage.
+    """
     if not _PREFIX_RE.match(prefix):
         raise ValueError("CPU resident symbol prefix must be empty or a C identifier")
     if weight_storage_dtype not in ("float32", "float16"):
@@ -1511,7 +1550,41 @@ def emit_cpu_resident_dynamic_source(
     from fractions import Fraction
 
     static_entries: list[dict[str, int]] = []
+    inline_static_entries: list[dict[str, int]] = []
+    inline_static_chunks: list[bytes] = []
+    inline_cursor = 0
     blob_cursor = 0
+    use_shared_weights = shared_weights_layout is not None
+    shared_by_name: dict[str, typing.Mapping[str, typing.Any]] = {}
+    if use_shared_weights:
+        assert shared_weights_layout is not None
+        shared_by_name = {
+            str(entry["name"]): entry for entry in shared_weights_layout["weights"]
+        }
+
+    def _record_static_bytes(arena_off: int, raw: bytes) -> None:
+        nonlocal blob_cursor, inline_cursor
+        static_records.append((arena_off, raw))
+        if use_shared_weights:
+            inline_static_entries.append(
+                {
+                    "arena_offset": arena_off,
+                    "blob_offset": inline_cursor,
+                    "nbytes": len(raw),
+                }
+            )
+            inline_static_chunks.append(raw)
+            inline_cursor += len(raw)
+        else:
+            static_entries.append(
+                {
+                    "arena_offset": arena_off,
+                    "blob_offset": blob_cursor,
+                    "nbytes": len(raw),
+                }
+            )
+            blob_cursor += len(raw)
+
     for step_idx, step in enumerate(plan.steps):
         node = step.node
         if (
@@ -1533,27 +1606,11 @@ def emit_cpu_resident_dynamic_source(
                 raw = struct.pack(
                     f"<{len(vals)}d", *(float(Fraction(*pair)) for pair in vals)
                 )
-            static_records.append((static_offsets[step_idx], raw))
-            static_entries.append(
-                {
-                    "arena_offset": static_offsets[step_idx],
-                    "blob_offset": blob_cursor,
-                    "nbytes": len(raw),
-                }
-            )
-            blob_cursor += len(raw)
+            _record_static_bytes(static_offsets[step_idx], raw)
         table_vals = _index_table_values(node)
         if table_vals:
             raw = struct.pack(f"<{len(table_vals)}q", *(int(v) for v in table_vals))
-            static_records.append((table_offsets[step_idx], raw))
-            static_entries.append(
-                {
-                    "arena_offset": table_offsets[step_idx],
-                    "blob_offset": blob_cursor,
-                    "nbytes": len(raw),
-                }
-            )
-            blob_cursor += len(raw)
+            _record_static_bytes(table_offsets[step_idx], raw)
     del orig_records
 
     # Build weight entries, public slot table (dynamic inputs + outputs), and validation calls.
@@ -1581,20 +1638,39 @@ def emit_cpu_resident_dynamic_source(
         if name in static_names:
             nbytes = int(node.spec.size * node.spec.itemsize)
             use_fp16 = weight_storage_dtype == "float16" and dtype == "float32"
+            storage_dtype = "float16" if use_fp16 else dtype
             blob_nbytes = int(node.spec.size * 2) if use_fp16 else nbytes
+            if use_shared_weights:
+                ref = shared_by_name.get(name)
+                if ref is None:
+                    raise ValueError(
+                        f"weight {name!r} is missing from shared_weights_layout"
+                    )
+                if (
+                    list(ref["shape"]) != list(node.spec.shape)
+                    or ref["dtype"] != dtype
+                    or ref["storage_dtype"] != storage_dtype
+                    or int(ref["blob_nbytes"]) != blob_nbytes
+                ):
+                    raise ValueError(
+                        f"weight {name!r} metadata mismatches shared_weights_layout"
+                    )
+                entry_blob_offset = int(ref["blob_offset"])
+            else:
+                entry_blob_offset = blob_cursor
+                blob_cursor += blob_nbytes
             weight_entries.append(
                 {
                     "name": name,
                     "arena_offset": static_offsets[step_idx],
-                    "blob_offset": blob_cursor,
+                    "blob_offset": entry_blob_offset,
                     "nbytes": nbytes,
                     "blob_nbytes": blob_nbytes,
                     "dtype": dtype,
-                    "storage_dtype": "float16" if use_fp16 else dtype,
+                    "storage_dtype": storage_dtype,
                     "shape": list(node.spec.shape),
                 }
             )
-            blob_cursor += blob_nbytes
         else:
             pub_id = len(public_slots)
             is_dyn = step_idx in dyn_slot_id
@@ -1848,6 +1924,28 @@ using namespace generativeqc_tensor_cpu_resident;
         }
         for e in weight_entries
     ]
+    if use_shared_weights:
+        assert shared_weights_layout is not None
+        blob_cursor = int(shared_weights_layout["nbytes"])
+
+    inline_static_blob = b"".join(inline_static_chunks)
+    inline_copy_rows = ",\n    ".join(
+        f"{{{e['arena_offset']}ULL, {e['blob_offset']}ULL, {e['nbytes']}ULL, false}}"
+        for e in inline_static_entries
+    )
+    if inline_static_blob:
+        byte_lines: list[str] = []
+        for off in range(0, len(inline_static_blob), 24):
+            chunk = inline_static_blob[off : off + 24]
+            byte_lines.append(", ".join(str(b) for b in chunk))
+        inline_blob_decl = (
+            f"static const unsigned char kInlineStaticBlob[{len(inline_static_blob)}] = {{\n    "
+            + ",\n    ".join(byte_lines)
+            + "\n};"
+        )
+    else:
+        inline_blob_decl = "static const unsigned char kInlineStaticBlob[1] = {0};"
+
     copy_rows = ",\n    ".join(
         f"{{{e['arena_offset']}ULL, {e['blob_offset']}ULL, {e['blob_nbytes']}ULL, {'true' if e['fp16_to_fp32'] else 'false'}}}"
         for e in all_copies
@@ -1864,7 +1962,7 @@ using namespace generativeqc_tensor_cpu_resident;
         f"{call} if (err) return err;" for call in validation_calls
     )
     step_calls = "\n    ".join(emitted_calls)
-    needs_blob = bool(all_copies)
+    needs_blob = bool(all_copies) or (use_shared_weights and blob_cursor > 0)
 
     parts.append(
         f"""
@@ -1877,10 +1975,15 @@ struct PublicSlotDesc {{
 static constexpr std::size_t kStaticArenaBytes = static_cast<std::size_t>({static_arena_bytes}ULL);
 static constexpr std::size_t kWeightsBlobBytes = static_cast<std::size_t>({blob_cursor}ULL);
 static constexpr std::size_t kBlobCopyCount = {len(all_copies)}ULL;
+static constexpr std::size_t kInlineStaticCopyCount = {len(inline_static_entries)}ULL;
 static constexpr std::size_t kNumSyms = {len(sym_order)}ULL;
 static constexpr std::size_t kNumDynSlots = {len(dyn_slot_specs)}ULL;
 static constexpr std::size_t kNumPublicSlots = {len(public_slots)}ULL;
 
+{inline_blob_decl}
+static const BlobCopyEx kInlineStaticCopies[{max(1, len(inline_static_entries))}] = {{
+    {inline_copy_rows if inline_copy_rows else "{0ULL, 0ULL, 0ULL, false}"}
+}};
 static const BlobCopyEx kBlobCopies[{max(1, len(all_copies))}] = {{
     {copy_rows if copy_rows else "{0ULL, 0ULL, 0ULL, false}"}
 }};
@@ -1906,6 +2009,15 @@ extern "C" {{
 void* {prefix}model_create() {{
     auto* ctx = new generativeqc_tensor_cpu_resident::DynamicResidentContext(
         {ns}::kStaticArenaBytes, {ns}::kNumDynSlots, {ns}::kNumSyms);
+    if (ctx->static_arena && {ns}::kInlineStaticCopyCount > 0ULL) {{
+        for (std::size_t i = 0; i < {ns}::kInlineStaticCopyCount; ++i) {{
+            const auto& c = {ns}::kInlineStaticCopies[i];
+            if (c.blob_nbytes > 0ULL) {{
+                std::memcpy(ctx->static_arena + c.arena_offset,
+                            {ns}::kInlineStaticBlob + c.blob_offset, c.blob_nbytes);
+            }}
+        }}
+    }}
     {"ctx->weights_loaded = true;" if not needs_blob else ""}
     return ctx;
 }}
@@ -2001,7 +2113,7 @@ int {prefix}model_run(void* ptr) {{
 def pack_cpu_resident_dynamic_bundle(
     plan: typing.Any,
     *,
-    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str]],
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
     symbol_order: typing.Sequence[str],
     weight_feeds: typing.Mapping[str, typing.Any] | None = None,
     weight_storage_dtype: str = "float32",

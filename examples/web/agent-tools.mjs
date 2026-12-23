@@ -249,7 +249,12 @@ export function estimateCalculationCost(args = {}, snapshot = {}) {
   const vibrations = Boolean(args.with_vibrations ?? snapshot.config?.withVibrations) || args.mode === "ts";
   const isRemote = snapshot.backend?.mode === "remote";
 
-  const isFastSurrogate = method.startsWith("dpa4-") || method.includes("gfn1") || method.includes("xtb");
+  const isFastSurrogate =
+    method.startsWith("dpa4-") ||
+    method === "harp" ||
+    method.startsWith("harp-") ||
+    method.includes("gfn1") ||
+    method.includes("xtb");
   const isPostHf = method.includes("ccsd") || method.includes("mp2");
   const isLargeBasis = basis.includes("tzv") || basis.includes("aug-") || basis.includes("pvtz");
 
@@ -591,7 +596,7 @@ export function createWorkbenchTools(controller) {
     },
     {
       name: "list_available_methods",
-      description: "Query ALL runnable quantum chemistry methods (featured, DPA4-OMol25 MLIPs, semiempirical xTB, wavefunction HF/MP2/CCSD(T), named DFT, and all LibXC functionals/components) plus ALL built-in and bundled BSE basis sets available in the active backend.",
+      description: "Query ALL runnable quantum chemistry methods (featured, DPA4-OMol25 and HARP DPA3-EFH MLIPs, semiempirical xTB, wavefunction HF/MP2/CCSD(T), named DFT, and all LibXC functionals/components) plus ALL built-in and bundled BSE basis sets available in the active backend.",
       parameters: {
         type: "object",
         properties: {
@@ -630,11 +635,11 @@ export function createWorkbenchTools(controller) {
           },
           method: {
             type: "string",
-            description: "Method ID (e.g. 'gqc-rxn-3c', 'pbe', 'b3lyp', 'wb97m-v', 'r2scan-3c', 'gfn1-xtb', 'dpa4-nano-omol25', 'dpa4-mini-omol25', 'dpa4-neo-omol25').",
+            description: "Method ID (e.g. 'gqc-rxn-3c', 'pbe', 'b3lyp', 'wb97m-v', 'r2scan-3c', 'gfn1-xtb', 'dpa4-nano-omol25', 'dpa4-mini-omol25', 'dpa4-neo-omol25', 'harp').",
           },
           basis: {
             type: "string",
-            description: "Basis set ID (e.g. 'sto-3g', 'def2-svp', 'def2-tzvp', '6-31g*', 'cc-pvdz'). Ignored for built-in-basis methods like GFN1-xTB, r2SCAN-3c, or DPA4.",
+            description: "Basis set ID (e.g. 'sto-3g', 'def2-svp', 'def2-tzvp', '6-31g*', 'cc-pvdz'). Ignored for built-in-basis methods like GFN1-xTB, r2SCAN-3c, DPA4, or HARP.",
           },
           solvent: {
             type: "string",
