@@ -384,7 +384,7 @@ def load_dpa3_dpmodel(
     if path.is_dir() or path.suffix == ".jax":
         # Compatibility shim for Flax >=0.12 where nnx.Variable.set_value was
         # replaced by property assignment `.value = ...`.
-        flax_nnx = importlib.import_module("flax.nnx")
+        flax_nnx: typing.Any = importlib.import_module("flax.nnx")
         if not hasattr(flax_nnx.Variable, "set_value"):
             flax_nnx.Variable.set_value = lambda self, v: setattr(self, "value", v)
         jax_ser = importlib.import_module("deepmd.jax.utils.serialization")
@@ -696,12 +696,12 @@ def trace_dpa3_model(
     e_sel = int(repflows.e_sel)
     a_sel = int(repflows.a_sel)
 
-    dp_aa = importlib.import_module("deepmd.dpmodel.array_api")
-    env_mod = importlib.import_module("deepmd.dpmodel.utils.env_mat")
-    rf_mod = importlib.import_module("deepmd.dpmodel.descriptor.repflows")
-    rp_mod = importlib.import_module("deepmd.dpmodel.descriptor.repformers")
-    sg_mod = importlib.import_module("deepmd.dpmodel.utils.safe_gradient")
-    net_mod = importlib.import_module("deepmd.dpmodel.utils.network")
+    dp_aa: typing.Any = importlib.import_module("deepmd.dpmodel.array_api")
+    env_mod: typing.Any = importlib.import_module("deepmd.dpmodel.utils.env_mat")
+    rf_mod: typing.Any = importlib.import_module("deepmd.dpmodel.descriptor.repflows")
+    rp_mod: typing.Any = importlib.import_module("deepmd.dpmodel.descriptor.repformers")
+    sg_mod: typing.Any = importlib.import_module("deepmd.dpmodel.utils.safe_gradient")
+    net_mod: typing.Any = importlib.import_module("deepmd.dpmodel.utils.network")
 
     tracer = ArrayApiTracer(weight_min_elements=1)
     coords = tracer.register_input(
@@ -827,6 +827,7 @@ def trace_dpa3_model(
 
             # --- Step B: Edge & angle environment matrices (nf=1, nall=nloc=N) ---
             mask3 = tracer.reshape(nlist_mask_2d, (1, n_tr, e_sel))
+            assert isinstance(mask3, SymbolicArray)
             mask4 = tracer.expand_dims(mask3, axis=-1)
             mask4_f = tracer.astype(mask4, "float32")
             inv_mask4_f = tracer.astype(tracer.logical_not(mask4), "float32")

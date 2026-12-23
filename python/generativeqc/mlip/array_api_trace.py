@@ -712,10 +712,12 @@ class ArrayApiTracer:
         # Align ranks per Array API specification.
         if len(rep_tuple) > val.ndim:
             pad = (1,) * (len(rep_tuple) - val.ndim)
-            val = self.reshape(val, pad + tuple(int(d) for d in val.shape))
+            val = self._as_vibe(
+                self.reshape(val, pad + tuple(int(d) for d in val.shape))
+            )
         elif len(rep_tuple) < val.ndim:
             rep_tuple = (1,) * (val.ndim - len(rep_tuple)) + rep_tuple
-        cur = val
+        cur: SymbolicArray = val
         # Broadcast unit-extent axes directly so dynamic symbolic axes upgrade cleanly.
         bcast_shape = [int(d) for d in cur.shape]
         concat_axes: list[tuple[int, int]] = []
