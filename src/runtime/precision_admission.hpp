@@ -77,11 +77,11 @@ inline generativeqc_precision_admission_v1 precision_admission(
   const bool pure_strict_j =
       !c.full_range_exchange && !c.range_exchange && has_j && strict_j && mixed_proposal;
   // Density-fitted XC-warmup models (including canonical RSH GQC-Rxn-3c) keep
-  // J and K in strict FP64 while lowering bounded XC matrix contractions to
-  // FP32 prior to strict FP64 refinement and final audit.
+  // J in strict FP64, may lower warmup occupied RI-K and XC matrix contractions
+  // to FP32, and always close with strict FP64 refinement and final audit.
   const bool fitted_strict_jk_mixed_xc =
       c.density_fitted && !c.nonlocal_correlation && has_j && strict_j &&
-      ((!c.full_range_exchange && !c.range_exchange) || (has_k && strict_k)) && mixed_proposal;
+      ((!c.full_range_exchange && !c.range_exchange) || has_k) && mixed_proposal;
   const bool complete = c.census_presence == 1 && p.operator_work_counters_valid &&
                         detail.complete && detail.operator_inventory_complete;
   const bool budget_fock = c.ks_model && complete &&

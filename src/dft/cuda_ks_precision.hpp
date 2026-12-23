@@ -86,7 +86,7 @@ inline runtime::ExecutionPrecisionSchedule resolve_cuda_ks_precision_schedule(
   if (range_exchange)
     schedule.add_region(
         cuda_ks_precision_region::kRangeExchange,
-        budget_requested && mixed_range_exchange
+        budget_fock.any_lower_precision() && mixed_range_exchange
             ? runtime::fp32_compute_fp64_accumulation("direct-fock-budget-v3/range-k")
             : runtime::strict_fp64_precision());
   schedule.add_region(cuda_ks_precision_region::kXcPointAlgebra,

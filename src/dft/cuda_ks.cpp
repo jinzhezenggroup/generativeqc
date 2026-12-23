@@ -428,6 +428,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
   bool pending_mixed_contractions{};
   bool budget_fock{}, budget_stationarity{}, pending_mixed_exchange{}, pending_mixed_resident{};
   bool pending_mixed_range_exchange{}, pending_mixed_range_resident{}, pending_mixed_nonlocal{};
+  bool pending_mixed_fitted_exchange{};
   scf::IncrementalDirectJkPolicy incremental_direct_jk_policy{};
   bool incremental_direct_jk{}, incremental_anchored{}, pending_incremental_delta{},
       incremental_energy_refinement{};
@@ -1254,7 +1255,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     auto& work = output.precision_work;
     const bool mixed = pending_mixed_coulomb || pending_mixed_density || pending_mixed_point ||
                        pending_mixed_contractions || pending_mixed_range_resident ||
-                       mixed_range_recurrences || nonlocal_arithmetic[0];
+                       pending_mixed_fitted_exchange || mixed_range_recurrences ||
+                       nonlocal_arithmetic[0];
     const auto phase = mixed ? scf::PrecisionWorkPhase::Scf
                              : (mixed_precision_executed ? scf::PrecisionWorkPhase::Refinement
                                                          : scf::PrecisionWorkPhase::Scf);
@@ -1272,25 +1274,37 @@ struct CudaKsPlan::Impl : KsStateStorage {
           pending_mixed_resident ? scf::PrecisionDtype::Fp32 : scf::PrecisionDtype::Fp64;
       record_precision_operator(scf::PrecisionOperatorKind::CoulombJ, j_compute, j_mode, 1,
                                 source_storage);
-      record_precision_operator(
-          scf::PrecisionOperatorKind::ExchangeK,
-          pending_mixed_exchange ? scf::PrecisionDtype::Fp32 : scf::PrecisionDtype::Fp64,
-          pending_mixed_exchange ? scf::PrecisionArithmeticMode::Mixed
-                                 : scf::PrecisionArithmeticMode::Strict,
-          pending_mixed_exchange && !mixed_coulomb_recurrences && !pending_mixed_resident
-              ? 0
-              : static_cast<std::uint64_t>(has_exchange),
-          source_storage);
-      if (has_range_correction)
+      if (pending_mixed_fitted_exchange) {
+        record_precision_operator(
+            scf::PrecisionOperatorKind::ExchangeK, scf::PrecisionDtype::Fp32,
+            scf::PrecisionArithmeticMode::Mixed, static_cast<std::uint64_t>(has_exchange),
+            scf::PrecisionDtype::Fp64, scf::PrecisionDtype::Fp32, scf::PrecisionDtype::Fp32);
+        if (has_range_correction)
+          record_precision_operator(scf::PrecisionOperatorKind::ExchangeK,
+                                    scf::PrecisionDtype::Fp32, scf::PrecisionArithmeticMode::Mixed,
+                                    1, scf::PrecisionDtype::Fp64, scf::PrecisionDtype::Fp32,
+                                    scf::PrecisionDtype::Fp32);
+      } else {
         record_precision_operator(
             scf::PrecisionOperatorKind::ExchangeK,
-            mixed_range_recurrences || pending_mixed_range_resident ? scf::PrecisionDtype::Fp32
-                                                                    : scf::PrecisionDtype::Fp64,
-            mixed_range_recurrences || pending_mixed_range_resident
-                ? scf::PrecisionArithmeticMode::Mixed
-                : scf::PrecisionArithmeticMode::Strict,
-            1,
-            pending_mixed_range_resident ? scf::PrecisionDtype::Fp32 : scf::PrecisionDtype::Fp64);
+            pending_mixed_exchange ? scf::PrecisionDtype::Fp32 : scf::PrecisionDtype::Fp64,
+            pending_mixed_exchange ? scf::PrecisionArithmeticMode::Mixed
+                                   : scf::PrecisionArithmeticMode::Strict,
+            pending_mixed_exchange && !mixed_coulomb_recurrences && !pending_mixed_resident
+                ? 0
+                : static_cast<std::uint64_t>(has_exchange),
+            source_storage);
+        if (has_range_correction)
+          record_precision_operator(
+              scf::PrecisionOperatorKind::ExchangeK,
+              mixed_range_recurrences || pending_mixed_range_resident ? scf::PrecisionDtype::Fp32
+                                                                      : scf::PrecisionDtype::Fp64,
+              mixed_range_recurrences || pending_mixed_range_resident
+                  ? scf::PrecisionArithmeticMode::Mixed
+                  : scf::PrecisionArithmeticMode::Strict,
+              1,
+              pending_mixed_range_resident ? scf::PrecisionDtype::Fp32 : scf::PrecisionDtype::Fp64);
+      }
       record_precision_operator(
           scf::PrecisionOperatorKind::Xc,
           pending_mixed_point ? scf::PrecisionDtype::Fp32 : scf::PrecisionDtype::Fp64,
@@ -2777,11 +2791,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
           resource.retained_host_numeric_bytes =
               sum(resource.retained_host_numeric_bytes, prepared->host_bytes);
         }
+        const bool gqc_rxn3c_resident_ao =
+            (strict_anchor_fp64 || fitted_rsh_xc_warmup) && !nonlocal_correlation && spins == 1 &&
+            functional == semilocal_family_code(SemilocalFamily::GqcRxn3c) &&
+            xc_layout.work_jets == 4 && xc_layout.jets == 4 && xc_layout.nao > 0 &&
+            xc_layout.nao <= 1024 && xc_layout.npoint >= (1U << 16) &&
+            !runtime::active_device_resource_ledger && !options.reference_memory_budget_bytes &&
+            options.max_iterations >= 4;
         const bool resident_ao_workload =
-            strict_anchor_fp64 && !nonlocal_correlation && spins == 1 && xc_layout.work_jets == 1 &&
-            xc_layout.jets == 4 && xc_layout.nao > 0 && xc_layout.nao <= 256 &&
-            xc_layout.npoint >= (1U << 16) && !runtime::active_device_resource_ledger &&
-            !options.reference_memory_budget_bytes && options.max_iterations >= 4;
+            gqc_rxn3c_resident_ao ||
+            (strict_anchor_fp64 && !nonlocal_correlation && spins == 1 &&
+             xc_layout.work_jets == 1 && xc_layout.jets == 4 && xc_layout.nao > 0 &&
+             xc_layout.nao <= 256 && xc_layout.npoint >= (1U << 16) &&
+             !runtime::active_device_resource_ledger && !options.reference_memory_budget_bytes &&
+             options.max_iterations >= 4);
         const bool compact_potential = compact_fitted_range_xc && strict_anchor_fp64 &&
                                        xc_layout.jets == 4 && xc_layout.work_jets == 1;
         const bool joint_xc = optional_lowering && resident_ao_workload && xc_layout.local_ao &&
@@ -3961,18 +3984,19 @@ struct CudaKsPlan::Impl : KsStateStorage {
       check(cudaStreamWaitEvent(correction_stream, range_input_ready.get(), 0));
       submitted = true;
       const bool use_occupied =
-          occupied && !mixed_exchange && scf::prepared_cuda_occupied_fock_binding(*range_provider);
+          occupied && scf::prepared_cuda_occupied_fock_binding(*range_provider);
       runtime::cuda_trace::trace_counter("range_occupied_k", use_occupied);
       const auto status =
-          use_occupied ? scf::enqueue_prepared_cuda_occupied_fock(
-                             *range_provider, alpha_density, beta_density, matrix, *occupied,
-                             nullptr, range_exchange,
-                             spins == 2 ? range_exchange + matrix : nullptr, range_jk_error, detail)
-                       : scf::enqueue_prepared_cuda_exchange_correction(
-                             *range_provider, *range_correction, alpha_density, beta_density,
-                             matrix, range_exchange, spins == 2 ? range_exchange + matrix : nullptr,
-                             range_jk_error, detail, mixed_exchange,
-                             mixed_exchange ? mixed_coulomb_work_counter() + 1 : nullptr);
+          use_occupied
+              ? scf::enqueue_prepared_cuda_occupied_fock(
+                    *range_provider, alpha_density, beta_density, matrix, *occupied, nullptr,
+                    range_exchange, spins == 2 ? range_exchange + matrix : nullptr, range_jk_error,
+                    detail, mixed_exchange)
+              : scf::enqueue_prepared_cuda_exchange_correction(
+                    *range_provider, *range_correction, alpha_density, beta_density, matrix,
+                    range_exchange, spins == 2 ? range_exchange + matrix : nullptr, range_jk_error,
+                    detail, mixed_exchange,
+                    mixed_exchange ? mixed_coulomb_work_counter() + 1 : nullptr);
       observe_value_dispatch(status, false, 1, collect_work, correction_stream);
       if (status != GENERATIVEQC_STATUS_SUCCESS) {
         (void)cudaStreamSynchronize(correction_stream);
@@ -4084,9 +4108,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
           options.max_iterations - output.iterations > 2 &&
           candidate.projection_fits(prepared_ao_work.max_active, xc_layout.jets,
                                     xc_layout.work_jets) &&
-          output.physical_residual_rms > 1e-4 &&
+          (output.iterations == 0 || output.physical_residual_rms > 1e-4) &&
           phase == generativeqc::runtime::PrecisionPhase::Admitted && !device_chunk_mode &&
-          !device_nonlocal && !precision_schedule.any_lower_precision() &&
+          !device_nonlocal && (!precision_schedule.any_lower_precision() || fitted_rsh_xc_warmup) &&
           (xc_layout.feature_terms == 1 || xc_layout.feature_terms == 4 ||
            xc_layout.feature_terms == 5) &&
           xc_layout.ao_precision == CudaXcAoPrecision::Fp64) {
@@ -4613,6 +4637,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
         if (!fused_rsh_values && jk_status != GENERATIVEQC_STATUS_NOT_IMPLEMENTED)
           check(jk_status, detail);
       }
+      const bool use_mixed_fitted_exchange =
+          use_occupied_fitted && fitted_rsh_xc_warmup && !strict_refinement;
+      pending_mixed_fitted_exchange = use_mixed_fitted_exchange;
       if (!fused_rsh_values) {
         if (use_occupied_fitted) {
           const scf::PreparedCudaOccupiedFockInput occupied{
@@ -4620,7 +4647,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
               spins == 2 ? occupations[1] : 0};
           jk_status = scf::enqueue_prepared_cuda_occupied_fock(
               provider, jk_density, spins == 2 ? jk_density + matrix : nullptr, matrix, occupied, j,
-              exchange, spins == 2 ? exchange + matrix : nullptr, jk_error, detail);
+              exchange, spins == 2 ? exchange + matrix : nullptr, jk_error, detail,
+              use_mixed_fitted_exchange);
           observe_value_dispatch(jk_status, true, 1);
         } else {
           jk_status = enqueue_primary_jk(jk_density, spins == 2 ? jk_density + matrix : nullptr,
@@ -4654,15 +4682,15 @@ struct CudaKsPlan::Impl : KsStateStorage {
             tmp1, spins == 2 ? tmp1 + matrix : nullptr, occupations[0],
             spins == 2 ? occupations[1] : 0};
         enqueue_range_correction(jk_density, spins == 2 ? jk_density + matrix : nullptr, detail,
-                                 true, pending_mixed_range_exchange, true,
-                                 use_occupied_fitted ? &occupied : nullptr);
+                                 true, pending_mixed_range_exchange || use_mixed_fitted_exchange,
+                                 true, use_occupied_fitted ? &occupied : nullptr);
       }
       finalize_incremental_jk_components();
       jk_trace.finish();
       mixed_precision_executed = mixed_precision_executed || pending_mixed_coulomb ||
                                  pending_mixed_density || pending_mixed_point ||
                                  pending_mixed_contractions || pending_mixed_range_exchange ||
-                                 pending_mixed_nonlocal;
+                                 pending_mixed_fitted_exchange || pending_mixed_nonlocal;
       pending_nonlocal_seed = nonlocal_seed_stage;
       pending_nonlocal_frozen = nonlocal_frozen_stage;
       runtime::cuda_trace::TraceRegion xc_trace("ks_xc", stream);
@@ -4982,7 +5010,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         physical.residual < std::min(1e-9, options.density_tolerance) &&
         physical.density_change >= options.density_tolerance)
       stabilize_occupations = true;
-    const bool occupied_stage = occupied_xc_executed && !strict_refinement;
+    const bool occupied_stage =
+        occupied_xc_executed && !strict_refinement && !precision_schedule.any_lower_precision();
     const bool mixed_stage = precision_schedule.any_lower_precision() && !strict_refinement;
     const bool root_restart =
         !final_closure && spins == 2 && !stabilize_occupations && !mixed_stage && !occupied_stage &&
@@ -5718,12 +5747,20 @@ struct CudaKsPlan::Impl : KsStateStorage {
       for (const double angle : angles) {
         if (!std::isfinite(angle))
           throw std::invalid_argument("CUDA KS frontier probe angle must be finite");
-        cuda_ks_detail::frontier_rotation_density(stream, n, density, homo, lumo, angle,
-                                                  storage.density);
-        check(cudaGetLastError());
         if (use_occupied_probe) {
           cuda_ks_detail::frontier_rotation_orbital_column(
               stream, n, homo, lumo, angle, storage.orbitals + (occupations[0] - 1) * n);
+          check(cudaGetLastError());
+          // Materialize storage.density directly from the rotated occupied
+          // orbitals so J[D] and occupied RI-K[C] satisfy the exact-density
+          // precondition D == 2 C C^T at every probe angle.
+          launch_build_density_kernel(static_cast<unsigned>((matrix + 127) / 128), 128, 0, stream,
+                                      1, n, occupied, storage.orbitals, final_enabled,
+                                      storage.density);
+          check(cudaGetLastError());
+        } else {
+          cuda_ks_detail::frontier_rotation_density(stream, n, density, homo, lumo, angle,
+                                                    storage.density);
           check(cudaGetLastError());
         }
         // Dense/occupied J/K and range builds rewrite provider scratch. Revoke

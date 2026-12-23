@@ -197,6 +197,7 @@ def _assert_public_mixed_df_gate(
         # This range-separated route requests no application budget. Use the
         # admission helper to preserve the strict precision fallback boundary.
         "fitted_budget": fitted_scf_budget_admitted(owner, None),
+        "fitted_gqc_rxn3c_auto": False,
         "basis_has_ecp": override.get("ecp", False),
         "density_fitting_mode": (
             _native.DENSITY_FITTING_CUDA

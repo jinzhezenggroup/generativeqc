@@ -21,7 +21,7 @@ from pathlib import Path
 from generativeqc_compiler.common.provenance import canonical_hash, file_hash
 from generativeqc_compiler.integral.expr import Expr, Graph
 
-from . import wb97mv_maple
+from . import libxc_maple, wb97mv_maple
 from .wb97mv_maple import (
     DENSITY_THRESHOLD,
     SIGMA_THRESHOLD,
@@ -235,8 +235,10 @@ def gqc_rxn3c_provenance(
     module = _wb97mv_module(range_omega)
     return {
         "kind": "gqc-rxn-3c-rational-b97m-rsh-v1.3",
+        "importer_semantics": libxc_maple.IMPORTER_SEMANTICS,
         "adapter_sha256": file_hash(Path(__file__)),
         "wb97mv_adapter_sha256": file_hash(Path(wb97mv_maple.__file__)),
+        "importer_sha256": file_hash(Path(libxc_maple.__file__)),
         "libxc_maple_sha256": module.transitive_sha256,
         "parameters_sha256": canonical_hash(
             {

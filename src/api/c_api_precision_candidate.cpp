@@ -39,8 +39,10 @@ extern "C" generativeqc_status generativeqc_precision_candidate_query_v1(
   model.gradient_present = copied.gradient_present;
   model.gradient_fp64 = copied.gradient_returned_mode == 2;
   const auto* composite = generativeqc::methods::named_ks::find_method("r2scan-3c-rks");
+  const auto* gqc_rxn3c = generativeqc::methods::named_ks::find_method("gqc-rxn-3c-rks");
   auto interpreted = generativeqc::runtime::candidate_gradient(
-      copied, composite ? composite->identity : std::string_view{});
+      copied, composite ? composite->identity : std::string_view{},
+      gqc_rxn3c ? gqc_rxn3c->identity : std::string_view{});
   model.gradient_qualified = interpreted.qualified_gradient;
   generativeqc_precision_admission_v1 admitted{sizeof(admitted), GENERATIVEQC_ABI_VERSION};
   const auto status = generativeqc_precision_admission_query_v1(&model, provenance, detail, events,

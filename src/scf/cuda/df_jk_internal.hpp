@@ -23,7 +23,7 @@ generativeqc_status build_exchange(CudaDensityFittingJkPlan& plan, const double*
 generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std::size_t system,
                                             const double* coefficients, std::size_t rank,
                                             bool column_major, double weight, double* exchange,
-                                            std::string& detail);
+                                            std::string& detail, bool mixed_fp32 = false);
 
 /** Use the same exact raw traversal for a qualified RHF charge and occupied K.
  * The supplied factor must already be an admitted witness for density; this

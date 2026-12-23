@@ -251,6 +251,13 @@ inline std::uint64_t stationary_gradient_model_qualification(const CudaStationar
   if (model.functional == static_cast<std::uint32_t>(SemilocalFamily::Pbe) &&
       model.semilocal_exchange_scale == 0.75 && model.full_range_exchange == 0.25)
     return 1;
+  // Canonical restricted GQC-Rxn-3c (omega=3/10, c_x_sr=1/10, c_x_lr=1).
+  // ID 7 is reserved for rhf-df-shell-budget-fp32-v1; use ID 8 here.
+  if (model.functional == static_cast<std::uint32_t>(SemilocalFamily::GqcRxn3c) &&
+      model.semilocal_exchange_scale == 1.0 && model.full_range_exchange == 0.0 &&
+      model.short_range_exchange == (1.0 / 10.0) && model.long_range_exchange == 1.0 &&
+      model.range_omega == (3.0 / 10.0) && aos >= 24 && aos <= 1200)
+    return 8;
   if (aos > 96 || model.semilocal_exchange_scale != 1.0) return 0;
   if (model.functional == static_cast<std::uint32_t>(SemilocalFamily::Pbe) &&
       model.full_range_exchange == 0.0)
@@ -277,12 +284,27 @@ inline std::uint64_t application_gradient_qualification(
     const CudaStationaryBinding& binding, const std::array<double, 3>& allowances, std::size_t aos,
     std::size_t atoms, std::size_t maximum_angular,
     const std::array<double, 3>& controls) noexcept {
+  if (!binding.geometry_fp32) return 0;
+  const auto id = stationary_gradient_model_qualification(binding, aos);
+  if (id == 8) {
+    // Canonical restricted GQC-Rxn-3c uses budget-Fock stationarity controls
+    // and supports medium/large reaction systems (up to 96 atoms / 1200 AOs).
+    for (const auto allowance : allowances)
+      if (!std::isfinite(allowance) || allowance < 0.0) return 0;
+    const bool shape_ok = binding.model.spin_blocks == 1 && aos >= 24 && aos <= 1200 &&
+                          atoms >= 2 && atoms <= 96 && maximum_angular <= 2;
+    const bool budget_ok = allowances[0] >= 1e-5 && allowances[1] >= 1e-4 &&
+                           (allowances[2] == 0.0 || allowances[2] >= 3e-5);
+    return shape_ok && budget_ok &&
+                   admit_stationary_force_controls(controls[0], controls[1], controls[2], true)
+               ? id
+               : 0;
+  }
   if (!admit_stationary_force_controls(controls[0], controls[1], controls[2], false) ||
-      !binding.geometry_fp32 ||
       !admit_application_gradient(allowances, aos, atoms, maximum_angular,
                                   binding.model.spin_blocks == 1))
     return 0;
-  return stationary_gradient_model_qualification(binding, aos);
+  return id;
 }
 
 }  // namespace generativeqc::dft

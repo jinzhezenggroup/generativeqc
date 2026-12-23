@@ -82,11 +82,23 @@ def emit_python() -> str:
         "",
         "STATIONARY_AOT_BUILD_PROFILES = (",
     ]
-    lines.extend(
-        f"    ({json.dumps(name)}, {code}, {json.dumps(method)}, {legacy}, "
-        f"{json.dumps(point_model) if point_model is not None else 'None'}),"
-        for name, code, method, legacy, point_model in load_profiles()
-    )
+    for name, code, method, legacy, point_model in load_profiles():
+        pm = json.dumps(point_model) if point_model is not None else "None"
+        row = f"    ({json.dumps(name)}, {code}, {json.dumps(method)}, {legacy}, {pm}),"
+        if len(row) <= 88:
+            lines.append(row)
+        else:
+            lines.extend(
+                (
+                    "    (",
+                    f"        {json.dumps(name)},",
+                    f"        {code},",
+                    f"        {json.dumps(method)},",
+                    f"        {legacy},",
+                    f"        {pm},",
+                    "    ),",
+                )
+            )
     return "\n".join((*lines, ")", ""))
 
 

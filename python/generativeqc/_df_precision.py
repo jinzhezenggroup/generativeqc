@@ -35,7 +35,7 @@ def fitted_scf_budget_admitted(calculator: Any, budget: Any) -> bool:
         or capability() != 1
         or getattr(calculator, "_device_name", None) != "cuda"
         or getattr(calculator, "_density_fitting_mode", None)
-        != _native.DENSITY_FITTING_CUDA
+        not in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
         or not isinstance(budget, TargetErrorBudget)
         or budget.energy_abs < 1e-5
         or budget.force_max_abs < 1e-4
@@ -141,7 +141,8 @@ def fitted_gradient_admission(calculator: Any, state: Any, basis: Any) -> str | 
         or source.hamiltonian != "all-electron"
         or state.identity.spin != "unpolarized"
         or not (strict_scf or budget_scf)
-        or calculator._density_fitting_mode != _native.DENSITY_FITTING_CUDA
+        or calculator._density_fitting_mode
+        not in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
         or not qualified_shape
         or any(shell.angular_momentum > 2 for shell in basis.shells)
         or (

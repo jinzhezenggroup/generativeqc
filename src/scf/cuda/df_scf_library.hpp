@@ -75,6 +75,37 @@ generativeqc_status scf_matrix_product_batched_view(CudaDensityFittingJkPlan& pl
                                                     const char* failure_context,
                                                     std::string& detail);
 
+/** Bounded FP32 column-major GEMM/strided-batched GEMM adapters sharing the
+ * prepared DF cuBLAS handle. Used solely for mixed-stage occupied RI-K warmup
+ * before strict FP64 refinement and final-state certification.
+ */
+struct ScfMatrixBatchViewFp32 {
+  struct Input {
+    const float* data{};
+    std::size_t leading_dimension{}, batch_stride{};
+  };
+  struct Output {
+    float* data{};
+    std::size_t leading_dimension{}, batch_stride{};
+  };
+  Input left{}, right{};
+  Output output{};
+  std::size_t rows{}, columns{}, reduction{}, batches{};
+  bool transpose_left{}, transpose_right{};
+  float alpha{1.0f}, beta{};
+};
+
+generativeqc_status scf_matrix_product_view_fp32(
+    CudaDensityFittingJkPlan& plan, bool transpose_left, bool transpose_right, std::size_t rows,
+    std::size_t columns, std::size_t reduction, const float* left, std::size_t left_ld,
+    const float* right, std::size_t right_ld, float* output, std::size_t output_ld, float alpha,
+    float beta, const char* failure_context, std::string& detail);
+
+generativeqc_status scf_matrix_product_batched_view_fp32(CudaDensityFittingJkPlan& plan,
+                                                         const ScfMatrixBatchViewFp32& view,
+                                                         const char* failure_context,
+                                                         std::string& detail);
+
 /** Submit an explicit strided batched GEMM through the borrowed DF SCF BLAS provider.
  * Scientific callers own equation/order semantics; this boundary owns only
  * library submission, strides, accumulation coefficients, and failure mapping.

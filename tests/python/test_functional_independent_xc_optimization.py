@@ -378,6 +378,34 @@ def test_stationary_equal_spin_matches_independent_libxc(
             and spec.range_omega == Fraction(record["range_omega"])
         )
         code = record["name"].replace("-", "_")
+        if code.upper() not in libxc.XC_CODES:
+            # GenerativeQC-original functionals (e.g., GQC-Rxn-3c) are not in
+            # LibXC; verify equal-spin stationary evaluation directly against
+            # the polarized stationary evaluator and the native SCF point path.
+            from generativeqc import _native
+            from generativeqc._ks_snapshot import _scf_xc_points
+
+            candidate = _evaluate(stationary_points, consumer, True, inputs)
+            polarized = _evaluate(stationary_points, consumer, False, inputs)
+            np.testing.assert_allclose(candidate, polarized, rtol=1e-13, atol=1e-13)
+            native = _scf_xc_points(
+                _native.load_library(device="cpu"),
+                record["code"],
+                inputs[:, :2].T,
+                inputs[:, 2:8].reshape(-1, 2, 3).transpose(1, 0, 2),
+                inputs[:, 8:10].T,
+                required_ingredients=spec.ingredients,
+            )
+            actual_scf = np.column_stack(
+                (
+                    native["energy"],
+                    native["rho"].T,
+                    native["gradient"].transpose(1, 0, 2).reshape(-1, 6),
+                    native["kinetic"].T,
+                )
+            )
+            np.testing.assert_allclose(candidate, actual_scf, rtol=2e-13, atol=2e-13)
+            return
     if spec.ingredients == ("rho",):
         density = density[:, 0]
     elif spec.ingredients == ("rho", "sigma"):

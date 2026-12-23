@@ -107,6 +107,7 @@ struct Owner {
   scf::PreparedFockPlan provider;
   scf::PreparedCudaOccupiedFockBinding occupied_fock_binding{}, warm_factor_binding{};
   bool warm_ready=false, warm_factor_storage=false, fitted_exchange=true;
+  bool fitted_rsh_xc_warmup=false;
   bool pending_fitted_occupied=true, final_fitted_projection_ready=true;
   bool warm_orbitals_ready=true, occupied_fitted_factor_ready=false;
   bool warm_orbitals_are_ao=true;

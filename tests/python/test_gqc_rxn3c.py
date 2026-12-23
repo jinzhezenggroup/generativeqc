@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import math
 from dataclasses import replace
 from fractions import Fraction
@@ -36,12 +37,16 @@ OH_BOHR = (
 )
 
 
+@functools.lru_cache(maxsize=1)
 def _cuda_available() -> bool:
+    """Probe actual CUDA runtime execution independently of GENERATIVEQC_LIBRARY."""
     try:
-        from generativeqc import _native
-
-        _native.load_library(device="cuda")
-    except (OSError, RuntimeError, NotImplementedError):
+        calc = Calculator("rhf", basis="sto-3g", device="cuda")
+        calc.singlepoint(
+            (("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4))),
+            properties=("energy",),
+        )
+    except (OSError, RuntimeError, NotImplementedError, ValueError):
         return False
     return True
 

@@ -605,6 +605,7 @@ def test_native_grid_file_target_generates_its_exact_header_closure(
         "generated_b3lyp_device.cuh",
         "generated_r2scan_device.cuh",
         "generated_wb97mv_device.cuh",
+        "generated_gqc_rxn3c_device.cuh",
         "generated_split_hybrid_registry.cuh",
         "libxc_semilocal_cuda/generated_libxc_semilocal_cuda_registry.hpp",
         "libxc_semilocal_cuda/generated_libxc_semilocal_cuda_registry.cpp",

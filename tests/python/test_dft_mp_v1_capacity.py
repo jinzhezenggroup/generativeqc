@@ -1004,6 +1004,8 @@ def test_report_covers_every_required_fp64_force_row_and_aot_route(
             "mn15_uks",
             "wb97mv_rks",
             "wb97mv_uks",
+            "gqc_rxn3c_rks",
+            "gqc_rxn3c_uks",
         ],
         "component_domain": "spd",
     }
