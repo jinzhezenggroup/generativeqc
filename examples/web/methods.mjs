@@ -239,6 +239,116 @@ export function chooseMethod(group, multiplicity) {
   return group.any ?? group[multiplicity === 1 ? "restricted" : "unrestricted"];
 }
 
+const reactionCommonOrder = [
+  "gfn2-xtb", "gfn1-xtb", "r2scan-3c",
+  "pbe", "pbe-d3(bj)", "pbe-d4", "pbe-d4(bj-eeq-atm)",
+  "b3lyp", "b3lyp-d3(bj)", "pbe0", "wb97m-v",
+  "hf", "mp2", "ccsd", "ccsd(t)", "df-ccsd(t)",
+];
+const reactionCommonRank = new Map(reactionCommonOrder.map((id, idx) => [id, idx]));
+
+/**
+ * Build grouped, deduplicated reaction-path (CI-NEB / IRC) method choices containing
+ * every force-capable CPU/WASM method in ``catalog`` for the requested ``multiplicity``.
+ *
+ * Keeps fast recommended reaction methods (HARP, GFN2-xTB, GFN1-xTB) and the active
+ * workbench method at the top, followed by all remaining force-capable Original, MLIP,
+ * Common, and Research methods so both the UI dropdown and AI Copilot ``run_reaction_path``
+ * can target any force-capable method directly without pre-switching the main selector.
+ */
+export function buildReactionMethodChoices(
+  catalog,
+  multiplicity,
+  {
+    activeMethodId = "",
+    preferredMethodId = "",
+    previousMethodId = "",
+    formatActiveLabel = null,
+    lang = "zh",
+  } = {},
+) {
+  const spin = Math.max(1, Number.isInteger(multiplicity) ? multiplicity : Math.round(Number(multiplicity) || 1));
+  const seen = new Set();
+  const isForceCapable = groupId => {
+    const grp = catalog?.get?.(groupId);
+    const entry = chooseMethod(grp, spin);
+    return entry?.cpu && entry?.forces ? {group: grp, entry} : null;
+  };
+
+  const quick = [];
+  const addQuick = (groupId, labelOverride = null) => {
+    if (!groupId || seen.has(groupId)) return;
+    const hit = isForceCapable(groupId);
+    if (!hit) return;
+    seen.add(groupId);
+    quick.push({value: hit.group.id, label: labelOverride || hit.group.label});
+  };
+
+  addQuick("harp", "HARP (DPA3-EFH)");
+  addQuick("gfn2-xtb", "GFN2-xTB");
+  addQuick("gfn1-xtb", "GFN1-xTB");
+  if (activeMethodId && !seen.has(activeMethodId)) {
+    const hit = isForceCapable(activeMethodId);
+    if (hit) {
+      addQuick(
+        hit.group.id,
+        typeof formatActiveLabel === "function" ? formatActiveLabel(hit.group.label) : hit.group.label,
+      );
+    }
+  }
+
+  const {buckets} = organizeMethods(catalog, spin, "", lang);
+  const filterRemaining = items => {
+    const out = [];
+    for (const {group, entry} of items) {
+      if (!entry?.cpu || !entry?.forces || seen.has(group.id)) continue;
+      seen.add(group.id);
+      out.push({value: group.id, label: group.label});
+    }
+    return out;
+  };
+
+  const original = filterRemaining(buckets.original);
+  const mlip = filterRemaining(buckets.mlip);
+  const allOther = [
+    ...buckets.featured,
+    ...buckets.wavefunction,
+    ...buckets.dft,
+    ...buckets.libxc,
+    ...buckets.libxcComponent,
+  ];
+  const commonItems = [];
+  const researchItems = [];
+  for (const item of allOther) {
+    if (!item.entry?.cpu || !item.entry?.forces || seen.has(item.group.id)) continue;
+    seen.add(item.group.id);
+    if (reactionCommonRank.has(item.group.id)) commonItems.push(item);
+    else researchItems.push(item);
+  }
+  commonItems.sort((a, b) => reactionCommonRank.get(a.group.id) - reactionCommonRank.get(b.group.id));
+  const common = commonItems.map(({group}) => ({value: group.id, label: group.label}));
+  const research = researchItems.map(({group}) => ({value: group.id, label: group.label}));
+
+  const sections = [
+    {key: "recommended", items: quick},
+    {key: "original", items: original},
+    {key: "mlip", items: mlip},
+    {key: "common", items: common},
+    {key: "research", items: research},
+  ].filter(sec => sec.items.length > 0);
+  const flat = sections.flatMap(sec => sec.items);
+  const hasChoice = id => Boolean(id && flat.some(c => c.value === id));
+
+  let selectedValue = "";
+  if (hasChoice(preferredMethodId)) selectedValue = preferredMethodId;
+  else if (hasChoice(previousMethodId)) selectedValue = previousMethodId;
+  else if (hasChoice(activeMethodId)) selectedValue = activeMethodId;
+  else if (hasChoice("gfn2-xtb")) selectedValue = "gfn2-xtb";
+  else if (flat.length) selectedValue = flat[0].value;
+
+  return {sections, flat, selectedValue};
+}
+
 /** Separate an unavailable spin variant from a missing native backend or functional implementation. */
 export function unavailableReason(entry, lang = "zh") {
   const en = lang === "en";

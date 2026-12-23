@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  buildReactionMethodChoices,
   chooseMethod,
   formatMethodLabel,
   formatReferenceName,
@@ -310,6 +311,53 @@ for (const [key, value] of Object.entries(translations.en)) {
   assert.match(ceGqcZh, /Ce \(Z=58\)/);
   assert.match(ceGqcEn, /Ce \(Z=58\)/);
   assert.doesNotMatch(ceGqcEn, /[\u4e00-\u9fff]/);
+}
+
+// 9. Reaction-path (CI-NEB / IRC) method choices include ALL force-capable methods without
+//    requiring pre-selection on the main workbench dropdown, while excluding energy-only methods.
+{
+  const rxnCatalog = groupMethods([
+    {name: "harp", dft: false, cpu: true, cuda: false, forces: true, mlip: true, basis: "", auxiliary: false, reason: ""},
+    {name: "dpa4-neo-omol25", dft: false, cpu: true, cuda: false, forces: true, mlip: true, basis: "", auxiliary: false, reason: ""},
+    {name: "gfn2-xtb", dft: false, cpu: true, cuda: false, forces: true, basis: "", auxiliary: false, reason: ""},
+    {name: "gfn1-xtb", dft: false, cpu: true, cuda: false, forces: true, basis: "", auxiliary: false, reason: ""},
+    {name: "gqc-rxn-3c-rks", dft: true, cpu: true, cuda: false, forces: true, basis: "ma-def2-svp-pol", auxiliary: false, reason: ""},
+    {name: "pbe-rks", dft: true, cpu: true, cuda: false, forces: true, basis: "def2-svp", auxiliary: false, reason: ""},
+    {name: "b3lyp-rks", dft: true, cpu: true, cuda: false, forces: true, basis: "def2-svp", auxiliary: false, reason: ""},
+    {name: "rhf", dft: false, cpu: true, cuda: false, forces: true, basis: "def2-svp", auxiliary: false, reason: ""},
+    {name: "ccsd(t)", dft: false, cpu: true, cuda: false, forces: false, basis: "def2-svp", auxiliary: false, reason: ""},
+    {name: "libxc:gga_x_pbe+gga_c_lyp", dft: true, cpu: true, cuda: false, forces: true, basis: "def2-svp", auxiliary: false, reason: ""},
+  ]);
+
+  // AI Copilot requesting 'dpa4-neo-omol25' or 'b3lyp' directly while active method is 'pbe'.
+  const resDpa4 = buildReactionMethodChoices(rxnCatalog, 1, {
+    activeMethodId: "pbe",
+    preferredMethodId: "dpa4-neo-omol25",
+    formatActiveLabel: l => `Active (${l})`,
+  });
+  assert.equal(resDpa4.selectedValue, "dpa4-neo-omol25");
+  const ids = resDpa4.flat.map(c => c.value);
+  assert.equal(new Set(ids).size, ids.length, "reaction choices must be deduplicated");
+  assert.ok(ids.includes("harp") && ids.includes("gfn2-xtb") && ids.includes("gfn1-xtb"));
+  assert.ok(ids.includes("pbe") && ids.includes("b3lyp") && ids.includes("gqc-rxn-3c") && ids.includes("hf"));
+  assert.ok(ids.includes("gga_x_pbe+gga_c_lyp"), "force-capable LibXC functionals must be selectable");
+  assert.ok(!ids.includes("ccsd(t)"), "energy-only methods without forces must be excluded");
+  assert.equal(resDpa4.sections[0].key, "recommended");
+  assert.equal(resDpa4.sections[0].items.find(i => i.value === "pbe")?.label, "Active (PBE)");
+
+  // Requesting an energy-only method falls back cleanly instead of selecting it.
+  const resEnergyOnly = buildReactionMethodChoices(rxnCatalog, 1, {
+    activeMethodId: "pbe",
+    preferredMethodId: "ccsd(t)",
+  });
+  assert.equal(resEnergyOnly.selectedValue, "pbe");
+
+  // Requesting 'b3lyp' directly when active method is 'gfn2-xtb' selects 'b3lyp'.
+  const resB3lyp = buildReactionMethodChoices(rxnCatalog, 1, {
+    activeMethodId: "gfn2-xtb",
+    preferredMethodId: "b3lyp",
+  });
+  assert.equal(resB3lyp.selectedValue, "b3lyp");
 }
 
 console.log("Web method & basis selector unit tests passed.");
