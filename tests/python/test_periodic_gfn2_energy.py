@@ -120,10 +120,8 @@ def test_periodic_gfn2_cpu_capabilities_and_fail_closed_boundaries() -> None:
     # Non-admitted endpoints fail closed even for CPU gfn2-xtb.
     with pytest.raises(NotImplementedError):
         calc.singlepoint_components(cell)  # type: ignore[arg-type]
-    with pytest.raises(NotImplementedError):
-        calc.estimate_resources(cell)  # type: ignore[arg-type]
-    with pytest.raises(NotImplementedError):
-        calc.estimate_resources([cell])  # type: ignore[list-item]
+    assert calc.estimate_resources(cell).status == "feasible"
+    assert calc.estimate_resources([cell]).status == "feasible"
     with pytest.raises(NotImplementedError):
         calc.check_stability(cell)  # type: ignore[arg-type]
     with pytest.raises(NotImplementedError):
