@@ -6159,6 +6159,11 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
           ks.abi_version != GENERATIVEQC_ABI_VERSION) {
         throw MethodError(GENERATIVEQC_STATUS_ABI_MISMATCH, "KS execution-plan ABI mismatch");
       }
+      const std::uint32_t expected_spin_channels = unrestricted_ ? 2u : 1u;
+      if (ks.spin_channels != 0u && ks.spin_channels != expected_spin_channels) {
+        throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                          "KS spin_channels does not match the periodic RKS/UKS method carrier");
+      }
       if (ks.has_nonlocal_correlation != 0u || !std::isfinite(ks.semilocal_range_omega) ||
           ks.semilocal_range_omega != 0.0 || ks.semilocal_component_count != 2u ||
           ks.semilocal_components == nullptr) {
