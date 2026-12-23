@@ -5692,10 +5692,11 @@ bool evaluate_periodic_xc_point_rks_pub(PeriodicXcFunctional functional, double 
   return true;
 }
 
-bool evaluate_periodic_bloch_ao_grid_cpu(
+bool evaluate_periodic_bloch_ao_grid_slice_cpu(
     const core::PeriodicCell& cell, const core::System& orbital_system,
-    const PeriodicUnitCellGrid& grid, const std::vector<core::PeriodicKPoint>& kpoints,
-    double screening_tolerance, std::vector<std::vector<std::complex<double>>>& val_k_out,
+    const PeriodicUnitCellGrid& grid, std::size_t point_offset, std::size_t point_count,
+    const std::vector<core::PeriodicKPoint>& kpoints, double screening_tolerance,
+    std::vector<std::vector<std::complex<double>>>& val_k_out,
     std::vector<std::vector<std::complex<double>>>& gx_k_out,
     std::vector<std::vector<std::complex<double>>>& gy_k_out,
     std::vector<std::vector<std::complex<double>>>& gz_k_out, std::string& error) {
@@ -5703,6 +5704,10 @@ bool evaluate_periodic_bloch_ao_grid_cpu(
   const auto shells = prepare_periodic_grid_shells(orbital_system, screening_tolerance, nbf);
   if (nbf == 0u || kpoints.empty()) {
     error = "periodic Bloch AO grid evaluation requires non-empty shells and k-points";
+    return false;
+  }
+  if (point_offset > grid.size() || point_count > grid.size() - point_offset) {
+    error = "periodic Bloch AO grid slice out of bounds";
     return false;
   }
   double max_shell_r = 0.0;
@@ -5718,9 +5723,22 @@ bool evaluate_periodic_bloch_ao_grid_cpu(
             [](const core::LatticeTranslation& a, const core::LatticeTranslation& b) {
               return a.norm_squared < b.norm_squared;
             });
-  evaluate_periodic_ao_tile_kpoints(cell, shells, ao_trans, kpoints, grid.points.data(),
-                                    grid.size(), nbf, val_k_out, gx_k_out, gy_k_out, gz_k_out);
+  evaluate_periodic_ao_tile_kpoints(cell, shells, ao_trans, kpoints,
+                                    grid.points.data() + 3u * point_offset, point_count, nbf,
+                                    val_k_out, gx_k_out, gy_k_out, gz_k_out);
   return true;
+}
+
+bool evaluate_periodic_bloch_ao_grid_cpu(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const PeriodicUnitCellGrid& grid, const std::vector<core::PeriodicKPoint>& kpoints,
+    double screening_tolerance, std::vector<std::vector<std::complex<double>>>& val_k_out,
+    std::vector<std::vector<std::complex<double>>>& gx_k_out,
+    std::vector<std::vector<std::complex<double>>>& gy_k_out,
+    std::vector<std::vector<std::complex<double>>>& gz_k_out, std::string& error) {
+  return evaluate_periodic_bloch_ao_grid_slice_cpu(cell, orbital_system, grid, 0u, grid.size(),
+                                                   kpoints, screening_tolerance, val_k_out,
+                                                   gx_k_out, gy_k_out, gz_k_out, error);
 }
 
 bool evaluate_periodic_rks_fixed_density_fock_and_forces_cpu(

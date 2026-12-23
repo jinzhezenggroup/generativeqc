@@ -73,6 +73,24 @@ Result PreparedCalculation::execute_periodic_impl(bool compute_forces, bool comp
   return execute_impl(compute_forces);
 }
 
+PeriodicCpksHvpEvaluation PreparedCalculation::evaluate_periodic_cpks_hvp(
+    const std::vector<double>& direction, double tolerance, unsigned max_iterations) const {
+  (void)direction;
+  (void)tolerance;
+  (void)max_iterations;
+  throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                    "prepared calculation does not support periodic CPKS HVP");
+}
+
+PeriodicDfptQPointEvaluation PreparedCalculation::evaluate_periodic_dfpt_qpoint(
+    const std::array<double, 3>& q_fractional, double tolerance, unsigned max_iterations) const {
+  (void)q_fractional;
+  (void)tolerance;
+  (void)max_iterations;
+  throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                    "prepared calculation does not support periodic q-point DFPT");
+}
+
 void PreparedCalculation::reset_execution() {
   if (lifecycle_.running() || lifecycle_.closed())
     throw std::logic_error("cannot reset a running or closed prepared calculation");

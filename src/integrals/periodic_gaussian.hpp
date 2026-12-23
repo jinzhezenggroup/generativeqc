@@ -443,7 +443,9 @@ struct PeriodicQPointDfptIntegrals {
 };
 
 /** Build exact primitive-cell q-point DFPT 1e and RS-GDF perturbations and
- * second-order skeleton matrices at arbitrary fractional phonon wavevector q. */
+ * second-order skeleton matrices at arbitrary fractional phonon wavevector q.
+ * Enforces positive `options.df_memory_budget_bytes` before allocating q-point
+ * DF factors; sets `*budget_exceeded = true` (when non-null) on refusal. */
 bool build_periodic_qpoint_dfpt_integrals(
     const core::PeriodicCell& cell, const core::System& orbital_system,
     const core::System& auxiliary_system, const std::vector<core::PeriodicKPoint>& kpoints,
@@ -451,7 +453,7 @@ bool build_periodic_qpoint_dfpt_integrals(
     const std::vector<std::vector<std::complex<double>>>& densities_k,
     const std::vector<std::vector<std::complex<double>>>& energy_weighted_densities_k,
     const std::vector<double>& fitted_coeffs_q0, const PeriodicGaussianOptions& options,
-    PeriodicQPointDfptIntegrals& out, std::string& error);
+    PeriodicQPointDfptIntegrals& out, std::string& error, bool* budget_exceeded = nullptr);
 
 }  // namespace generativeqc::integrals
 

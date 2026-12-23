@@ -6519,13 +6519,16 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     dft::PeriodicResponseOptions resp_opts;
     resp_opts.tolerance = tolerance;
     resp_opts.max_iterations = max_iterations;
+    resp_opts.dispersion_maximum_bytes = dispersion_maximum_bytes_;
     dft::PeriodicCpksHvpResult native_res;
     std::string detail;
     if (!dft::solve_periodic_cpks_hvp(system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr,
                                       options, *last_converged_state_, dispersion_, direction,
                                       resp_opts, native_res, detail)) {
-      throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
-                        detail.empty() ? "periodic CPKS HVP failed" : detail);
+      const generativeqc_status st = native_res.failure_status != GENERATIVEQC_STATUS_SUCCESS
+                                         ? native_res.failure_status
+                                         : GENERATIVEQC_STATUS_INTERNAL_ERROR;
+      throw MethodError(st, detail.empty() ? "periodic CPKS HVP failed" : detail);
     }
     PeriodicCpksHvpEvaluation out;
     out.converged = native_res.converged;
@@ -6565,13 +6568,16 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     dft::PeriodicResponseOptions resp_opts;
     resp_opts.tolerance = tolerance;
     resp_opts.max_iterations = max_iterations;
+    resp_opts.dispersion_maximum_bytes = dispersion_maximum_bytes_;
     dft::PeriodicDfptQPointResult native_res;
     std::string detail;
     if (!dft::solve_periodic_dfpt_qpoint(system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr,
                                          options, *last_converged_state_, dispersion_, q_fractional,
                                          resp_opts, native_res, detail)) {
-      throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
-                        detail.empty() ? "periodic q-point DFPT failed" : detail);
+      const generativeqc_status st = native_res.failure_status != GENERATIVEQC_STATUS_SUCCESS
+                                         ? native_res.failure_status
+                                         : GENERATIVEQC_STATUS_INTERNAL_ERROR;
+      throw MethodError(st, detail.empty() ? "periodic q-point DFPT failed" : detail);
     }
     PeriodicDfptQPointEvaluation out;
     out.converged = native_res.converged;

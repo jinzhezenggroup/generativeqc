@@ -261,8 +261,8 @@ class PeriodicPhononResult:
     eigenvalues_eh_bohr2_da: np.ndarray
     eigenvectors: np.ndarray
     supercell_mesh: tuple[int, int, int]
-    raw_symmetry_error: float
-    raw_asr_residual: float
+    raw_symmetry_error: float | None
+    raw_asr_residual: float | None
     asr_projected: bool
     periodic_backend: str
     method: str
@@ -897,12 +897,17 @@ def compute_periodic_force_constants(
 
 @dataclass(frozen=True)
 class PeriodicCpksHvpResult:
-    """Detached analytic periodic CPKS atomic Hessian-vector product ``H @ v``.
+    """Detached periodic CPKS atomic Hessian-vector product ``H @ v``.
 
-    Computed via matrix-free Coupled-Perturbed Kohn-Sham (Sternheimer) linear
-    response from a converged periodic SCF state without re-solving SCF on
-    displaced geometries. ``direction`` is in Bohr and ``value`` is in
-    ``Hartree / Bohr^2`` with shape ``(natoms, 3)``.
+    Solves the analytic matrix-free Coupled-Perturbed Kohn-Sham (Sternheimer)
+    linear-response equations for the orbital/density response on the CPU host
+    (from a converged CPU or CUDA periodic SCF state without re-solving SCF on
+    displaced geometries), contracted with fixed-density central directional
+    skeleton and Hellmann-Feynman force derivatives. ``direction`` is a
+    dimensionless Cartesian atomic direction vector and ``value`` is in
+    ``Hartree / Bohr^2`` with shape ``(natoms, 3)`` (scaling linearly to
+    ``Hartree / Bohr`` if ``direction`` carries Bohr displacement units).
+    ``periodic_backend`` reports ``"cpu"`` for the host response execution.
     """
 
     direction: np.ndarray
@@ -931,7 +936,9 @@ class PeriodicCpksHvpResult:
 class PeriodicDfptQPointResult:
     """Detached primitive-cell q-point DFPT force-constant and dynamical-matrix result.
 
-    ``force_constants_q`` is the Hermitian cell-origin force-constant matrix
+    Executed on the CPU host from a converged CPU or CUDA primitive-cell
+    periodic RKS state (``periodic_backend == "cpu"``). ``force_constants_q`` is
+    the Hermitian cell-origin force-constant matrix
     ``Phi_{k1 alpha, k2 beta}(q) = sum_R Phi(0 k1 alpha, R k2 beta) exp(+i q.R)``
     in ``Hartree / Bohr^2``. ``dynamical_matrix_q`` applies the exact C-type
     atomic phase ``exp(+i q.(r_{k2} - r_{k1})) / sqrt(M_{k1} M_{k2})`` in

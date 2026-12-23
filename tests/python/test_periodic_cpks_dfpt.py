@@ -181,7 +181,7 @@ def test_periodic_cpks_dfpt_cuda_parity() -> None:
         calc_gpu = Calculator(method, basis="sto-3g", device="cuda")
         hvp_cpu = calc_cpu.periodic_cpks_hvp(cell, direction, kpoints=prim_kpts)
         hvp_gpu = calc_gpu.periodic_cpks_hvp(cell, direction, kpoints=prim_kpts)
-        assert hvp_gpu.periodic_backend == "cuda"
+        assert hvp_gpu.periodic_backend == "cpu"
         np.testing.assert_allclose(
             hvp_gpu.value, hvp_cpu.value, atol=2.0e-5, rtol=1.0e-4
         )
@@ -194,7 +194,7 @@ def test_periodic_cpks_dfpt_cuda_parity() -> None:
     dfpt_gpu = calc_gpu.periodic_dfpt_dynamical_matrix(
         cell, [0.5, 0.0, 0.0], kpoints=prim_kpts
     )
-    assert dfpt_gpu.periodic_backend == "cuda"
+    assert dfpt_gpu.periodic_backend == "cpu"
     np.testing.assert_allclose(
         dfpt_gpu.dynamical_matrix_q,
         dfpt_cpu.dynamical_matrix_q,
@@ -208,14 +208,14 @@ def test_periodic_cpks_dfpt_fail_closed_contracts() -> None:
     cell = _h2_cubic_cell(8.0)
     direction = np.array([[0.1, 0.0, 0.0], [-0.1, 0.0, 0.0]], dtype=np.float64)
 
-    # UKS fails closed.
+    # UKS fails closed with NotImplementedError.
     calc_uks = Calculator("pbe-uks", basis="sto-3g", device="cpu")
-    with pytest.raises((RuntimeError, NotImplementedError)):
+    with pytest.raises(NotImplementedError):
         calc_uks.periodic_cpks_hvp(cell, direction, kpoints=KPointSampling.gamma())
 
-    # Smeared metallic occupations fail closed.
+    # Smeared metallic occupations fail closed with NotImplementedError.
     calc_pbe = Calculator("pbe-rks", basis="sto-3g", device="cpu")
-    with pytest.raises((RuntimeError, NotImplementedError)):
+    with pytest.raises(NotImplementedError):
         calc_pbe.periodic_cpks_hvp(
             cell,
             direction,
@@ -223,20 +223,30 @@ def test_periodic_cpks_dfpt_fail_closed_contracts() -> None:
             occupations=OccupationMetadata.fermi_dirac(electronic_temperature_k=300.0),
         )
 
-    # Nonzero-q DFPT on hybrids fails closed cleanly (q=0 CPKS works).
+    # Nonzero-q DFPT on hybrids fails closed with NotImplementedError (q=0 CPKS works).
     calc_pbe0 = Calculator("pbe0-rks", basis="sto-3g", device="cpu")
     with calc_pbe0.converge_periodic_state(cell, kpoints=KPointSampling.gamma()) as st:
         q0 = st.dfpt_qpoint([0.0, 0.0, 0.0])
         assert q0.dynamical_matrix_q.shape == (6, 6)
-        with pytest.raises((RuntimeError, NotImplementedError)):
+        with pytest.raises(NotImplementedError):
             st.dfpt_qpoint([0.5, 0.0, 0.0])
 
-    # Invalid direction shape / non-finite values / closed state fail closed.
+    # Invalid direction shape / complex / non-finite / uint32 max_iterations / closed state fail closed.
     with calc_pbe.converge_periodic_state(cell, kpoints=KPointSampling.gamma()) as st:
         with pytest.raises(ValueError):
             st.cpks_hvp(np.zeros((3, 3)))
         with pytest.raises(ValueError):
             st.cpks_hvp(np.array([[np.nan, 0.0, 0.0], [0.0, 0.0, 0.0]]))
+        with pytest.raises(ValueError):
+            st.cpks_hvp(np.array([[0.1 + 1j, 0.0, 0.0], [0.0, 0.0, 0.0]]))
+        with pytest.raises(ValueError):
+            st.cpks_hvp(direction, max_iterations=2**32)
+        with pytest.raises(ValueError):
+            st.dfpt_qpoint([0.0, 0.0, 0.0], max_iterations=2**32)
+        # Non-Gamma DFPT phonon path reports measured symmetry error and None ASR residual.
+        ph_x = st.dfpt_phonons([[0.5, 0.0, 0.0]])
+        assert ph_x.raw_asr_residual is None
+        assert ph_x.raw_symmetry_error is not None and ph_x.raw_symmetry_error >= 0.0
     with pytest.raises(RuntimeError):
         st.cpks_hvp(direction)
     with pytest.raises(RuntimeError):

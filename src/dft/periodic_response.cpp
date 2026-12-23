@@ -137,12 +137,74 @@ struct PeriodicXcKernelCache {
   std::vector<double> hess_w;
 };
 
+constexpr std::size_t kMaxResponseAoCacheBytes = 128ull * 1024ull * 1024ull;
+constexpr std::size_t kResponseAoTilePoints = 2048u;
+
+/** Bounded Bloch AO grid provider: caches full-grid arrays when within
+ * `cache_budget_bytes` (matching SCF's 128 MiB cap), and streams 2048-point
+ * tiles on demand otherwise so response never performs unbounded AO allocation. */
+struct ResponseBlochAoProvider {
+  const core::PeriodicCell* cell{nullptr};
+  const core::System* orbital_system{nullptr};
+  const detail::PeriodicUnitCellGrid* grid{nullptr};
+  const std::vector<core::PeriodicKPoint>* kpoints{nullptr};
+  double screening_tolerance{1.0e-13};
+  bool cached{false};
+  std::vector<CMat> val_k, gx_k, gy_k, gz_k;
+
+  bool init(const core::PeriodicCell& cell_in, const core::System& sys_in,
+            const detail::PeriodicUnitCellGrid& grid_in,
+            const std::vector<core::PeriodicKPoint>& kpts_in, std::size_t nbf, double screening_tol,
+            std::size_t cache_budget_bytes, std::string& error) {
+    cell = &cell_in;
+    orbital_system = &sys_in;
+    grid = &grid_in;
+    kpoints = &kpts_in;
+    screening_tolerance = screening_tol;
+    const std::size_t nk = kpts_in.size();
+    const std::size_t npts = grid_in.size();
+    constexpr std::size_t kPerPoint = 4u * sizeof(Cplx);
+    cached = (nk > 0u && npts > 0u && nbf > 0u && nbf <= cache_budget_bytes / kPerPoint &&
+              nk <= (cache_budget_bytes / kPerPoint) / nbf &&
+              npts <= ((cache_budget_bytes / kPerPoint) / nbf) / nk);
+    if (cached) {
+      return detail::evaluate_periodic_bloch_ao_grid_cpu(
+          cell_in, sys_in, grid_in, kpts_in, screening_tol, val_k, gx_k, gy_k, gz_k, error);
+    }
+    return true;
+  }
+
+  bool get_tile(std::size_t g0, std::size_t tile_n, std::vector<CMat>& t_val,
+                std::vector<CMat>& t_gx, std::vector<CMat>& t_gy, std::vector<CMat>& t_gz,
+                const std::vector<CMat>*& p_val, const std::vector<CMat>*& p_gx,
+                const std::vector<CMat>*& p_gy, const std::vector<CMat>*& p_gz, std::size_t& base_g,
+                std::string& error) const {
+    if (cached) {
+      p_val = &val_k;
+      p_gx = &gx_k;
+      p_gy = &gy_k;
+      p_gz = &gz_k;
+      base_g = g0;
+      return true;
+    }
+    if (!detail::evaluate_periodic_bloch_ao_grid_slice_cpu(*cell, *orbital_system, *grid, g0,
+                                                           tile_n, *kpoints, screening_tolerance,
+                                                           t_val, t_gx, t_gy, t_gz, error)) {
+      return false;
+    }
+    p_val = &t_val;
+    p_gx = &t_gx;
+    p_gy = &t_gy;
+    p_gz = &t_gz;
+    base_g = 0u;
+    return true;
+  }
+};
+
 /** Precompute unperturbed XC potentials and symmetric 5x5 local XC Hessians on `grid`. */
 bool build_periodic_xc_kernel_cache(const detail::PeriodicUnitCellGrid& grid,
                                     const std::vector<core::PeriodicKPoint>& kpoints,
-                                    std::size_t nbf, const std::vector<CMat>& val_k,
-                                    const std::vector<CMat>& gx_k, const std::vector<CMat>& gy_k,
-                                    const std::vector<CMat>& gz_k,
+                                    std::size_t nbf, const ResponseBlochAoProvider& ao_k,
                                     const std::vector<CMat>& densities_k,
                                     const PeriodicRksOptions& options, PeriodicXcKernelCache& out,
                                     std::string& error) {
@@ -162,106 +224,124 @@ bool build_periodic_xc_kernel_cache(const detail::PeriodicUnitCellGrid& grid,
   out.hess_w.assign(npts * 25u, 0.0);
 
   const int ndim = needs_tau ? 5 : 4;
-  for (std::size_t g = 0; g < npts; ++g) {
-    const double wg = grid.weights[g];
-    if (wg == 0.0) continue;
-    const std::size_t pt_off = g * nbf;
-
-    double rho = 0.0, grx = 0.0, gry = 0.0, grz = 0.0, tk = 0.0;
-    for (std::size_t m = 0; m < nk; ++m) {
-      const double wk = kpoints[m].weight;
-      const auto* dm = densities_k[m].data();
-      const auto* pg = val_k[m].data() + pt_off;
-      const auto* gxg = gx_k[m].data() + pt_off;
-      const auto* gyg = gy_k[m].data() + pt_off;
-      const auto* gzg = gz_k[m].data() + pt_off;
-      double rk = 0.0, gxk = 0.0, gyk = 0.0, gzk = 0.0, tkk = 0.0;
-      for (std::size_t mu = 0; mu < nbf; ++mu) {
-        const auto* drow = dm + mu * nbf;
-        Cplx sz{0.0, 0.0}, syx{0.0, 0.0}, syy{0.0, 0.0}, syz{0.0, 0.0};
-        for (std::size_t nu = 0; nu < nbf; ++nu) {
-          const auto dmn = drow[nu];
-          sz += dmn * std::conj(pg[nu]);
-          if (needs_tau) {
-            syx += dmn * std::conj(gxg[nu]);
-            syy += dmn * std::conj(gyg[nu]);
-            syz += dmn * std::conj(gzg[nu]);
-          }
-        }
-        rk += (pg[mu] * sz).real();
-        gxk += (gxg[mu] * sz).real();
-        gyk += (gyg[mu] * sz).real();
-        gzk += (gzg[mu] * sz).real();
-        if (needs_tau) {
-          tkk += (gxg[mu] * syx + gyg[mu] * syy + gzg[mu] * syz).real();
-        }
-      }
-      rho += wk * rk;
-      grx += 2.0 * wk * gxk;
-      gry += 2.0 * wk * gyk;
-      grz += 2.0 * wk * gzk;
-      tk += wk * tkk;
-    }
-    if (!(rho > 1.0e-12)) continue;
-    if (tk < 0.0) tk = 0.0;
-
-    double exc_pt = 0.0, vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vt = 0.0;
-    if (!detail::evaluate_periodic_xc_point_rks_pub(
-            options.xc_functional, options.exchange_sr_omega, options.semilocal_program, rho, grx,
-            gry, grz, 0.5 * tk, exc_pt, vr, vgx, vgy, vgz, vt)) {
-      error = "periodic response XC point evaluator failed while building kernel cache";
+  std::vector<CMat> t_val, t_gx, t_gy, t_gz;
+  for (std::size_t g0 = 0; g0 < npts; g0 += kResponseAoTilePoints) {
+    const std::size_t tile_n = std::min(kResponseAoTilePoints, npts - g0);
+    const std::vector<CMat>* p_val = nullptr;
+    const std::vector<CMat>* p_gx = nullptr;
+    const std::vector<CMat>* p_gy = nullptr;
+    const std::vector<CMat>* p_gz = nullptr;
+    std::size_t base_g = 0u;
+    if (!ao_k.get_tile(g0, tile_n, t_val, t_gx, t_gy, t_gz, p_val, p_gx, p_gy, p_gz, base_g,
+                       error)) {
       return false;
     }
-    out.vxc0_w[5u * g + 0u] = wg * vr;
-    out.vxc0_w[5u * g + 1u] = wg * vgx;
-    out.vxc0_w[5u * g + 2u] = wg * vgy;
-    out.vxc0_w[5u * g + 3u] = wg * vgz;
-    out.vxc0_w[5u * g + 4u] = needs_tau ? (wg * vt) : 0.0;
+    const auto& val_k = *p_val;
+    const auto& gx_k = *p_gx;
+    const auto& gy_k = *p_gy;
+    const auto& gz_k = *p_gz;
+    for (std::size_t lg = 0; lg < tile_n; ++lg) {
+      const std::size_t g = g0 + lg;
+      const double wg = grid.weights[g];
+      if (wg == 0.0) continue;
+      const std::size_t pt_off = (base_g + lg) * nbf;
 
-    const double base[5]{rho, grx, gry, grz, tk};
-    const double gnorm = std::sqrt(grx * grx + gry * gry + grz * grz);
-    const double steps[5]{
-        std::max(1.0e-7, 1.0e-5 * rho),
-        std::max(1.0e-7, 1.0e-5 * std::max(gnorm, rho)),
-        std::max(1.0e-7, 1.0e-5 * std::max(gnorm, rho)),
-        std::max(1.0e-7, 1.0e-5 * std::max(gnorm, rho)),
-        std::max(1.0e-7, 1.0e-5 * std::max(tk, rho)),
-    };
-    double raw[5][5]{};
-    for (int j = 0; j < ndim; ++j) {
-      double h = steps[j];
-      if (j == 0 && h >= 0.25 * rho) h = 0.1 * rho;
-      if (j == 4 && tk > 0.0 && h >= 0.25 * tk) h = 0.1 * tk;
-      double xp[5]{base[0], base[1], base[2], base[3], base[4]};
-      double xm[5]{base[0], base[1], base[2], base[3], base[4]};
-      xp[j] += h;
-      xm[j] -= h;
-      if (j == 4 && xm[4] < 0.0) {
-        double ep = 0.0, vp[5]{};
-        if (detail::evaluate_periodic_xc_point_rks_pub(
-                options.xc_functional, options.exchange_sr_omega, options.semilocal_program, xp[0],
-                xp[1], xp[2], xp[3], 0.5 * xp[4], ep, vp[0], vp[1], vp[2], vp[3], vp[4])) {
-          const double v0[5]{vr, vgx, vgy, vgz, vt};
-          for (int i = 0; i < ndim; ++i) raw[i][j] = (vp[i] - v0[i]) / h;
+      double rho = 0.0, grx = 0.0, gry = 0.0, grz = 0.0, tk = 0.0;
+      for (std::size_t m = 0; m < nk; ++m) {
+        const double wk = kpoints[m].weight;
+        const auto* dm = densities_k[m].data();
+        const auto* pg = val_k[m].data() + pt_off;
+        const auto* gxg = gx_k[m].data() + pt_off;
+        const auto* gyg = gy_k[m].data() + pt_off;
+        const auto* gzg = gz_k[m].data() + pt_off;
+        double rk = 0.0, gxk = 0.0, gyk = 0.0, gzk = 0.0, tkk = 0.0;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const auto* drow = dm + mu * nbf;
+          Cplx sz{0.0, 0.0}, syx{0.0, 0.0}, syy{0.0, 0.0}, syz{0.0, 0.0};
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            const auto dmn = drow[nu];
+            sz += dmn * std::conj(pg[nu]);
+            if (needs_tau) {
+              syx += dmn * std::conj(gxg[nu]);
+              syy += dmn * std::conj(gyg[nu]);
+              syz += dmn * std::conj(gzg[nu]);
+            }
+          }
+          rk += (pg[mu] * sz).real();
+          gxk += (gxg[mu] * sz).real();
+          gyk += (gyg[mu] * sz).real();
+          gzk += (gzg[mu] * sz).real();
+          if (needs_tau) {
+            tkk += (gxg[mu] * syx + gyg[mu] * syy + gzg[mu] * syz).real();
+          }
         }
-        continue;
+        rho += wk * rk;
+        grx += 2.0 * wk * gxk;
+        gry += 2.0 * wk * gyk;
+        grz += 2.0 * wk * gzk;
+        tk += wk * tkk;
       }
-      double ep = 0.0, em = 0.0, vp[5]{}, vm[5]{};
-      const bool okp = detail::evaluate_periodic_xc_point_rks_pub(
-          options.xc_functional, options.exchange_sr_omega, options.semilocal_program, xp[0], xp[1],
-          xp[2], xp[3], 0.5 * xp[4], ep, vp[0], vp[1], vp[2], vp[3], vp[4]);
-      const bool okm = detail::evaluate_periodic_xc_point_rks_pub(
-          options.xc_functional, options.exchange_sr_omega, options.semilocal_program, xm[0], xm[1],
-          xm[2], xm[3], 0.5 * xm[4], em, vm[0], vm[1], vm[2], vm[3], vm[4]);
-      if (okp && okm) {
-        const double inv_2h = 0.5 / h;
-        for (int i = 0; i < ndim; ++i) raw[i][j] = (vp[i] - vm[i]) * inv_2h;
+      if (!(rho > 1.0e-12)) continue;
+      if (tk < 0.0) tk = 0.0;
+
+      double exc_pt = 0.0, vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vt = 0.0;
+      if (!detail::evaluate_periodic_xc_point_rks_pub(
+              options.xc_functional, options.exchange_sr_omega, options.semilocal_program, rho, grx,
+              gry, grz, 0.5 * tk, exc_pt, vr, vgx, vgy, vgz, vt)) {
+        error = "periodic response XC point evaluator failed while building kernel cache";
+        return false;
       }
-    }
-    double* hdst = out.hess_w.data() + 25u * g;
-    for (int i = 0; i < ndim; ++i) {
+      out.vxc0_w[5u * g + 0u] = wg * vr;
+      out.vxc0_w[5u * g + 1u] = wg * vgx;
+      out.vxc0_w[5u * g + 2u] = wg * vgy;
+      out.vxc0_w[5u * g + 3u] = wg * vgz;
+      out.vxc0_w[5u * g + 4u] = needs_tau ? (wg * vt) : 0.0;
+
+      const double base[5]{rho, grx, gry, grz, tk};
+      const double gnorm = std::sqrt(grx * grx + gry * gry + grz * grz);
+      const double steps[5]{
+          std::max(1.0e-7, 1.0e-5 * rho),
+          std::max(1.0e-7, 1.0e-5 * std::max(gnorm, rho)),
+          std::max(1.0e-7, 1.0e-5 * std::max(gnorm, rho)),
+          std::max(1.0e-7, 1.0e-5 * std::max(gnorm, rho)),
+          std::max(1.0e-7, 1.0e-5 * std::max(tk, rho)),
+      };
+      double raw[5][5]{};
       for (int j = 0; j < ndim; ++j) {
-        hdst[5 * i + j] = wg * 0.5 * (raw[i][j] + raw[j][i]);
+        double h = steps[j];
+        if (j == 0 && h >= 0.25 * rho) h = 0.1 * rho;
+        if (j == 4 && tk > 0.0 && h >= 0.25 * tk) h = 0.1 * tk;
+        double xp[5]{base[0], base[1], base[2], base[3], base[4]};
+        double xm[5]{base[0], base[1], base[2], base[3], base[4]};
+        xp[j] += h;
+        xm[j] -= h;
+        if (j == 4 && xm[4] < 0.0) {
+          double ep = 0.0, vp[5]{};
+          if (detail::evaluate_periodic_xc_point_rks_pub(
+                  options.xc_functional, options.exchange_sr_omega, options.semilocal_program,
+                  xp[0], xp[1], xp[2], xp[3], 0.5 * xp[4], ep, vp[0], vp[1], vp[2], vp[3], vp[4])) {
+            const double v0[5]{vr, vgx, vgy, vgz, vt};
+            for (int i = 0; i < ndim; ++i) raw[i][j] = (vp[i] - v0[i]) / h;
+          }
+          continue;
+        }
+        double ep = 0.0, em = 0.0, vp[5]{}, vm[5]{};
+        const bool okp = detail::evaluate_periodic_xc_point_rks_pub(
+            options.xc_functional, options.exchange_sr_omega, options.semilocal_program, xp[0],
+            xp[1], xp[2], xp[3], 0.5 * xp[4], ep, vp[0], vp[1], vp[2], vp[3], vp[4]);
+        const bool okm = detail::evaluate_periodic_xc_point_rks_pub(
+            options.xc_functional, options.exchange_sr_omega, options.semilocal_program, xm[0],
+            xm[1], xm[2], xm[3], 0.5 * xm[4], em, vm[0], vm[1], vm[2], vm[3], vm[4]);
+        if (okp && okm) {
+          const double inv_2h = 0.5 / h;
+          for (int i = 0; i < ndim; ++i) raw[i][j] = (vp[i] - vm[i]) * inv_2h;
+        }
+      }
+      double* hdst = out.hess_w.data() + 25u * g;
+      for (int i = 0; i < ndim; ++i) {
+        for (int j = 0; j < ndim; ++j) {
+          hdst[5 * i + j] = wg * 0.5 * (raw[i][j] + raw[j][i]);
+        }
       }
     }
   }
@@ -271,148 +351,203 @@ bool build_periodic_xc_kernel_cache(const detail::PeriodicUnitCellGrid& grid,
 /** Apply linearized XC kernel f_xc to complex density perturbation delta_d_kq[m] (row at k_m + q,
  * col at k_m), producing delta_vxc_kq[m] (row at k_m + q, col at k_m). Works for q = 0 and q != 0.
  */
-void apply_periodic_xc_kernel_kq(
-    const PeriodicXcKernelCache& cache, const std::vector<core::PeriodicKPoint>& kpoints,
-    const std::vector<CMat>& val_bra_k, const std::vector<CMat>& gx_bra_k,
-    const std::vector<CMat>& gy_bra_k, const std::vector<CMat>& gz_bra_k,
-    const std::vector<CMat>& val_ket_k, const std::vector<CMat>& gx_ket_k,
-    const std::vector<CMat>& gy_ket_k, const std::vector<CMat>& gz_ket_k,
-    const std::vector<CMat>& delta_d_kq, std::vector<CMat>& delta_vxc_kq) {
+bool apply_periodic_xc_kernel_kq(const PeriodicXcKernelCache& cache,
+                                 const std::vector<core::PeriodicKPoint>& kpoints,
+                                 const ResponseBlochAoProvider& ao_bra,
+                                 const ResponseBlochAoProvider& ao_ket,
+                                 const std::vector<CMat>& delta_d_kq,
+                                 std::vector<CMat>& delta_vxc_kq, std::string& error) {
   const std::size_t nk = kpoints.size();
   const std::size_t nbf = cache.nbf;
   const std::size_t nbf2 = nbf * nbf;
   const std::size_t npts = cache.npts;
   const bool needs_tau = cache.needs_tau;
   const int ndim = needs_tau ? 5 : 4;
+  const bool same_provider = (&ao_bra == &ao_ket);
 
   delta_vxc_kq.assign(nk, CMat(nbf2, {0.0, 0.0}));
-  for (std::size_t g = 0; g < npts; ++g) {
-    if (cache.weights[g] == 0.0) continue;
-    const double* h5 = cache.hess_w.data() + 25u * g;
-    // Quick skip when density was below threshold (hess_w is identically zero).
-    if (h5[0] == 0.0 && h5[6] == 0.0 && h5[12] == 0.0 && h5[18] == 0.0) continue;
-    const std::size_t pt_off = g * nbf;
-
-    // Evaluate complex (drho, dgx, dgy, dgz, dtk) at grid point g:
-    //   drho(r) = sum_m w_m sum_{mu, nu} dD_{mu,nu} phi_mu^{bra}(r) conj(phi_nu^{ket}(r)).
-    Cplx dx[5]{};
-    for (std::size_t m = 0; m < nk; ++m) {
-      const double wk = kpoints[m].weight;
-      const Cplx* dm = delta_d_kq[m].data();
-      const Cplx* pb = val_bra_k[m].data() + pt_off;
-      const Cplx* gxb = gx_bra_k[m].data() + pt_off;
-      const Cplx* gyb = gy_bra_k[m].data() + pt_off;
-      const Cplx* gzb = gz_bra_k[m].data() + pt_off;
-      const Cplx* pk = val_ket_k[m].data() + pt_off;
-      const Cplx* gxk = gx_ket_k[m].data() + pt_off;
-      const Cplx* gyk = gy_ket_k[m].data() + pt_off;
-      const Cplx* gzk = gz_ket_k[m].data() + pt_off;
-
-      Cplx r_k{0.0, 0.0}, gx_k{0.0, 0.0}, gy_k{0.0, 0.0}, gz_k{0.0, 0.0}, t_k{0.0, 0.0};
-      for (std::size_t mu = 0; mu < nbf; ++mu) {
-        const Cplx* drow = dm + mu * nbf;
-        Cplx s0{0.0, 0.0}, sx{0.0, 0.0}, sy{0.0, 0.0}, sz{0.0, 0.0};
-        for (std::size_t nu = 0; nu < nbf; ++nu) {
-          const Cplx dmn = drow[nu];
-          s0 += dmn * std::conj(pk[nu]);
-          sx += dmn * std::conj(gxk[nu]);
-          sy += dmn * std::conj(gyk[nu]);
-          sz += dmn * std::conj(gzk[nu]);
-        }
-        r_k += pb[mu] * s0;
-        gx_k += gxb[mu] * s0 + pb[mu] * sx;
-        gy_k += gyb[mu] * s0 + pb[mu] * sy;
-        gz_k += gzb[mu] * s0 + pb[mu] * sz;
-        if (needs_tau) {
-          t_k += gxb[mu] * sx + gyb[mu] * sy + gzb[mu] * sz;
-        }
+  std::vector<CMat> tb_val, tb_gx, tb_gy, tb_gz;
+  std::vector<CMat> tk_val, tk_gx, tk_gy, tk_gz;
+  for (std::size_t g0 = 0; g0 < npts; g0 += kResponseAoTilePoints) {
+    const std::size_t tile_n = std::min(kResponseAoTilePoints, npts - g0);
+    const std::vector<CMat>* pb_val = nullptr;
+    const std::vector<CMat>* pb_gx = nullptr;
+    const std::vector<CMat>* pb_gy = nullptr;
+    const std::vector<CMat>* pb_gz = nullptr;
+    std::size_t base_b = 0u;
+    if (!ao_bra.get_tile(g0, tile_n, tb_val, tb_gx, tb_gy, tb_gz, pb_val, pb_gx, pb_gy, pb_gz,
+                         base_b, error)) {
+      return false;
+    }
+    const std::vector<CMat>* pk_val = pb_val;
+    const std::vector<CMat>* pk_gx = pb_gx;
+    const std::vector<CMat>* pk_gy = pb_gy;
+    const std::vector<CMat>* pk_gz = pb_gz;
+    std::size_t base_k = base_b;
+    if (!same_provider) {
+      if (!ao_ket.get_tile(g0, tile_n, tk_val, tk_gx, tk_gy, tk_gz, pk_val, pk_gx, pk_gy, pk_gz,
+                           base_k, error)) {
+        return false;
       }
-      dx[0] += wk * r_k;
-      dx[1] += wk * gx_k;
-      dx[2] += wk * gy_k;
-      dx[3] += wk * gz_k;
-      if (needs_tau) dx[4] += wk * t_k;
     }
+    const auto& val_bra_k = *pb_val;
+    const auto& gx_bra_k = *pb_gx;
+    const auto& gy_bra_k = *pb_gy;
+    const auto& gz_bra_k = *pb_gz;
+    const auto& val_ket_k = *pk_val;
+    const auto& gx_ket_k = *pk_gx;
+    const auto& gy_ket_k = *pk_gy;
+    const auto& gz_ket_k = *pk_gz;
 
-    Cplx dv[5]{};
-    for (int i = 0; i < ndim; ++i) {
-      Cplx acc{0.0, 0.0};
-      for (int j = 0; j < ndim; ++j) acc += h5[5 * i + j] * dx[j];
-      dv[i] = acc;
-    }
+    for (std::size_t lg = 0; lg < tile_n; ++lg) {
+      const std::size_t g = g0 + lg;
+      if (cache.weights[g] == 0.0) continue;
+      const double* h5 = cache.hess_w.data() + 25u * g;
+      // Quick skip when density was below threshold (hess_w is identically zero).
+      if (h5[0] == 0.0 && h5[6] == 0.0 && h5[12] == 0.0 && h5[18] == 0.0) continue;
+      const std::size_t pt_off_b = (base_b + lg) * nbf;
+      const std::size_t pt_off_k = (base_k + lg) * nbf;
 
-    // Accumulate dV_xc[m][mu, nu] = <phi_mu^{bra} | dv | phi_nu^{ket}>.
-    for (std::size_t m = 0; m < nk; ++m) {
-      const Cplx* pb = val_bra_k[m].data() + pt_off;
-      const Cplx* gxb = gx_bra_k[m].data() + pt_off;
-      const Cplx* gyb = gy_bra_k[m].data() + pt_off;
-      const Cplx* gzb = gz_bra_k[m].data() + pt_off;
-      const Cplx* pk = val_ket_k[m].data() + pt_off;
-      const Cplx* gxk = gx_ket_k[m].data() + pt_off;
-      const Cplx* gyk = gy_ket_k[m].data() + pt_off;
-      const Cplx* gzk = gz_ket_k[m].data() + pt_off;
-      Cplx* vmat = delta_vxc_kq[m].data();
-      for (std::size_t mu = 0; mu < nbf; ++mu) {
-        const Cplx pm_c = std::conj(pb[mu]);
-        const Cplx gxm_c = std::conj(gxb[mu]);
-        const Cplx gym_c = std::conj(gyb[mu]);
-        const Cplx gzm_c = std::conj(gzb[mu]);
-        const Cplx c_phi = dv[0] * pm_c + dv[1] * gxm_c + dv[2] * gym_c + dv[3] * gzm_c;
-        Cplx* vrow = vmat + mu * nbf;
-        if (needs_tau && dv[4] != Cplx{0.0, 0.0}) {
+      // Evaluate complex (drho, dgx, dgy, dgz, dtk) at grid point g:
+      //   drho(r) = sum_m w_m sum_{mu, nu} dD_{mu,nu} phi_mu^{bra}(r) conj(phi_nu^{ket}(r)).
+      Cplx dx[5]{};
+      for (std::size_t m = 0; m < nk; ++m) {
+        const double wk = kpoints[m].weight;
+        const Cplx* dm = delta_d_kq[m].data();
+        const Cplx* pb = val_bra_k[m].data() + pt_off_b;
+        const Cplx* gxb = gx_bra_k[m].data() + pt_off_b;
+        const Cplx* gyb = gy_bra_k[m].data() + pt_off_b;
+        const Cplx* gzb = gz_bra_k[m].data() + pt_off_b;
+        const Cplx* pk = val_ket_k[m].data() + pt_off_k;
+        const Cplx* gxk = gx_ket_k[m].data() + pt_off_k;
+        const Cplx* gyk = gy_ket_k[m].data() + pt_off_k;
+        const Cplx* gzk = gz_ket_k[m].data() + pt_off_k;
+
+        Cplx r_k{0.0, 0.0}, gx_k{0.0, 0.0}, gy_k{0.0, 0.0}, gz_k{0.0, 0.0}, t_k{0.0, 0.0};
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const Cplx* drow = dm + mu * nbf;
+          Cplx s0{0.0, 0.0}, sx{0.0, 0.0}, sy{0.0, 0.0}, sz{0.0, 0.0};
           for (std::size_t nu = 0; nu < nbf; ++nu) {
-            const Cplx gn = dv[1] * gxk[nu] + dv[2] * gyk[nu] + dv[3] * gzk[nu];
-            vrow[nu] += c_phi * pk[nu] + pm_c * gn +
-                        dv[4] * (gxm_c * gxk[nu] + gym_c * gyk[nu] + gzm_c * gzk[nu]);
+            const Cplx dmn = drow[nu];
+            s0 += dmn * std::conj(pk[nu]);
+            sx += dmn * std::conj(gxk[nu]);
+            sy += dmn * std::conj(gyk[nu]);
+            sz += dmn * std::conj(gzk[nu]);
           }
-        } else {
-          for (std::size_t nu = 0; nu < nbf; ++nu) {
-            const Cplx gn = dv[1] * gxk[nu] + dv[2] * gyk[nu] + dv[3] * gzk[nu];
-            vrow[nu] += c_phi * pk[nu] + pm_c * gn;
+          r_k += pb[mu] * s0;
+          gx_k += gxb[mu] * s0 + pb[mu] * sx;
+          gy_k += gyb[mu] * s0 + pb[mu] * sy;
+          gz_k += gzb[mu] * s0 + pb[mu] * sz;
+          if (needs_tau) {
+            t_k += gxb[mu] * sx + gyb[mu] * sy + gzb[mu] * sz;
+          }
+        }
+        dx[0] += wk * r_k;
+        dx[1] += wk * gx_k;
+        dx[2] += wk * gy_k;
+        dx[3] += wk * gz_k;
+        if (needs_tau) dx[4] += wk * t_k;
+      }
+
+      Cplx dv[5]{};
+      for (int i = 0; i < ndim; ++i) {
+        Cplx acc{0.0, 0.0};
+        for (int j = 0; j < ndim; ++j) acc += h5[5 * i + j] * dx[j];
+        dv[i] = acc;
+      }
+
+      // Accumulate dV_xc[m][mu, nu] = <phi_mu^{bra} | dv | phi_nu^{ket}>.
+      for (std::size_t m = 0; m < nk; ++m) {
+        const Cplx* pb = val_bra_k[m].data() + pt_off_b;
+        const Cplx* gxb = gx_bra_k[m].data() + pt_off_b;
+        const Cplx* gyb = gy_bra_k[m].data() + pt_off_b;
+        const Cplx* gzb = gz_bra_k[m].data() + pt_off_b;
+        const Cplx* pk = val_ket_k[m].data() + pt_off_k;
+        const Cplx* gxk = gx_ket_k[m].data() + pt_off_k;
+        const Cplx* gyk = gy_ket_k[m].data() + pt_off_k;
+        const Cplx* gzk = gz_ket_k[m].data() + pt_off_k;
+        Cplx* vmat = delta_vxc_kq[m].data();
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const Cplx pm_c = std::conj(pb[mu]);
+          const Cplx gxm_c = std::conj(gxb[mu]);
+          const Cplx gym_c = std::conj(gyb[mu]);
+          const Cplx gzm_c = std::conj(gzb[mu]);
+          const Cplx c_phi = dv[0] * pm_c + dv[1] * gxm_c + dv[2] * gym_c + dv[3] * gzm_c;
+          Cplx* vrow = vmat + mu * nbf;
+          if (needs_tau && dv[4] != Cplx{0.0, 0.0}) {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+              const Cplx gn = dv[1] * gxk[nu] + dv[2] * gyk[nu] + dv[3] * gzk[nu];
+              vrow[nu] += c_phi * pk[nu] + pm_c * gn +
+                          dv[4] * (gxm_c * gxk[nu] + gym_c * gyk[nu] + gzm_c * gzk[nu]);
+            }
+          } else {
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+              const Cplx gn = dv[1] * gxk[nu] + dv[2] * gyk[nu] + dv[3] * gzk[nu];
+              vrow[nu] += c_phi * pk[nu] + pm_c * gn;
+            }
           }
         }
       }
     }
   }
+  return true;
 }
 
 /** Integrate ground-state unperturbed V_xc(k_m + q) on the fixed Becke grid using cached vxc0_w. */
-void integrate_vxc0_at_kpoints(const PeriodicXcKernelCache& cache, const std::vector<CMat>& val_k,
-                               const std::vector<CMat>& gx_k, const std::vector<CMat>& gy_k,
-                               const std::vector<CMat>& gz_k, std::vector<CMat>& vxc_k_out) {
-  const std::size_t nk = val_k.size();
+bool integrate_vxc0_at_kpoints(const PeriodicXcKernelCache& cache,
+                               const ResponseBlochAoProvider& ao_k, std::vector<CMat>& vxc_k_out,
+                               std::string& error) {
+  const std::size_t nk = ao_k.kpoints->size();
   const std::size_t nbf = cache.nbf;
   const std::size_t npts = cache.npts;
   const bool needs_tau = cache.needs_tau;
   vxc_k_out.assign(nk, CMat(nbf * nbf, {0.0, 0.0}));
-  for (std::size_t g = 0; g < npts; ++g) {
-    const double vr = cache.vxc0_w[5u * g + 0u];
-    const double vgx = cache.vxc0_w[5u * g + 1u];
-    const double vgy = cache.vxc0_w[5u * g + 2u];
-    const double vgz = cache.vxc0_w[5u * g + 3u];
-    const double vt = cache.vxc0_w[5u * g + 4u];
-    if (vr == 0.0 && vgx == 0.0 && vgy == 0.0 && vgz == 0.0 && vt == 0.0) continue;
-    const std::size_t pt_off = g * nbf;
-    for (std::size_t m = 0; m < nk; ++m) {
-      const Cplx* pg = val_k[m].data() + pt_off;
-      const Cplx* gxg = gx_k[m].data() + pt_off;
-      const Cplx* gyg = gy_k[m].data() + pt_off;
-      const Cplx* gzg = gz_k[m].data() + pt_off;
-      Cplx* vmat = vxc_k_out[m].data();
-      for (std::size_t mu = 0; mu < nbf; ++mu) {
-        const Cplx pm_c = std::conj(pg[mu]);
-        const Cplx gxm_c = std::conj(gxg[mu]);
-        const Cplx gym_c = std::conj(gyg[mu]);
-        const Cplx gzm_c = std::conj(gzg[mu]);
-        const Cplx c_phi = vr * pm_c + vgx * gxm_c + vgy * gym_c + vgz * gzm_c;
-        Cplx* vrow = vmat + mu * nbf;
-        for (std::size_t nu = 0; nu <= mu; ++nu) {
-          const Cplx gn = vgx * gxg[nu] + vgy * gyg[nu] + vgz * gzg[nu];
-          Cplx val = c_phi * pg[nu] + pm_c * gn;
-          if (needs_tau && vt != 0.0) {
-            val += vt * (gxm_c * gxg[nu] + gym_c * gyg[nu] + gzm_c * gzg[nu]);
+  std::vector<CMat> t_val, t_gx, t_gy, t_gz;
+  for (std::size_t g0 = 0; g0 < npts; g0 += kResponseAoTilePoints) {
+    const std::size_t tile_n = std::min(kResponseAoTilePoints, npts - g0);
+    const std::vector<CMat>* p_val = nullptr;
+    const std::vector<CMat>* p_gx = nullptr;
+    const std::vector<CMat>* p_gy = nullptr;
+    const std::vector<CMat>* p_gz = nullptr;
+    std::size_t base_g = 0u;
+    if (!ao_k.get_tile(g0, tile_n, t_val, t_gx, t_gy, t_gz, p_val, p_gx, p_gy, p_gz, base_g,
+                       error)) {
+      return false;
+    }
+    const auto& val_k = *p_val;
+    const auto& gx_k = *p_gx;
+    const auto& gy_k = *p_gy;
+    const auto& gz_k = *p_gz;
+    for (std::size_t lg = 0; lg < tile_n; ++lg) {
+      const std::size_t g = g0 + lg;
+      const double vr = cache.vxc0_w[5u * g + 0u];
+      const double vgx = cache.vxc0_w[5u * g + 1u];
+      const double vgy = cache.vxc0_w[5u * g + 2u];
+      const double vgz = cache.vxc0_w[5u * g + 3u];
+      const double vt = cache.vxc0_w[5u * g + 4u];
+      if (vr == 0.0 && vgx == 0.0 && vgy == 0.0 && vgz == 0.0 && vt == 0.0) continue;
+      const std::size_t pt_off = (base_g + lg) * nbf;
+      for (std::size_t m = 0; m < nk; ++m) {
+        const Cplx* pg = val_k[m].data() + pt_off;
+        const Cplx* gxg = gx_k[m].data() + pt_off;
+        const Cplx* gyg = gy_k[m].data() + pt_off;
+        const Cplx* gzg = gz_k[m].data() + pt_off;
+        Cplx* vmat = vxc_k_out[m].data();
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const Cplx pm_c = std::conj(pg[mu]);
+          const Cplx gxm_c = std::conj(gxg[mu]);
+          const Cplx gym_c = std::conj(gyg[mu]);
+          const Cplx gzm_c = std::conj(gzg[mu]);
+          const Cplx c_phi = vr * pm_c + vgx * gxm_c + vgy * gym_c + vgz * gzm_c;
+          Cplx* vrow = vmat + mu * nbf;
+          for (std::size_t nu = 0; nu <= mu; ++nu) {
+            const Cplx gn = vgx * gxg[nu] + vgy * gyg[nu] + vgz * gzg[nu];
+            Cplx val = c_phi * pg[nu] + pm_c * gn;
+            if (needs_tau && vt != 0.0) {
+              val += vt * (gxm_c * gxg[nu] + gym_c * gyg[nu] + gzm_c * gzg[nu]);
+            }
+            vrow[nu] += val;
           }
-          vrow[nu] += val;
         }
       }
     }
@@ -426,6 +561,7 @@ void integrate_vxc0_at_kpoints(const PeriodicXcKernelCache& cache, const std::ve
       }
     }
   }
+  return true;
 }
 
 /** Displace atom positions of a System copy along `direction` by `step`. */
@@ -453,53 +589,73 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
                              PeriodicCpksHvpResult& result, std::string& error) {
   result = {};
   if (!orbital_system.periodic.enabled) {
+    result.failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     error = "periodic CPKS HVP requires a periodic system";
     return false;
   }
   if (!converged_scf.converged || converged_scf.scf_kpoints.empty() ||
       converged_scf.scf_densities_k.size() != converged_scf.scf_kpoints.size()) {
+    result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     error = "periodic CPKS HVP requires a converged periodic SCF state";
     return false;
   }
   if (converged_scf.unrestricted || rks_options.unrestricted) {
-    error = "analytic periodic CPKS HVP currently requires closed-shell periodic RKS";
+    result.failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    error = "periodic CPKS HVP currently requires closed-shell periodic RKS";
     return false;
   }
   if (rks_options.occupation_scheme != core::PeriodicOccupationScheme::Fixed) {
+    result.failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     error =
-        "analytic periodic CPKS HVP currently requires gapped fixed-occupation periodic RKS "
+        "periodic CPKS HVP currently requires gapped fixed-occupation periodic RKS "
         "(use finite-difference HVP for smeared metallic systems)";
     return false;
   }
   const std::size_t nat = orbital_system.atoms.size();
   const std::size_t n3 = 3u * nat;
   if (nat == 0u || direction.size() != n3) {
+    result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     error = "periodic CPKS HVP direction length must equal 3 * natoms";
     return false;
   }
   if (!(response_options.tolerance > 0.0) || !std::isfinite(response_options.tolerance) ||
       response_options.max_iterations == 0u) {
+    result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     error = "periodic CPKS HVP requires finite positive tolerance and max_iterations >= 1";
     return false;
   }
-  double dir_norm_sq = 0.0;
+  // Overflow-safe scaled Euclidean norm so huge finite directions (e.g. 1e308)
+  // never overflow to infinity and corrupt unit_dir / final scaling with NaNs.
+  double dir_max_abs = 0.0;
   for (double v : direction) {
     if (!std::isfinite(v)) {
+      result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
       error = "periodic CPKS HVP direction contains non-finite values";
       return false;
     }
-    dir_norm_sq += v * v;
+    dir_max_abs = std::max(dir_max_abs, std::abs(v));
   }
   result.hvp.assign(n3, 0.0);
-  if (dir_norm_sq <= kZeroNormEps * kZeroNormEps) {
+  if (dir_max_abs <= kZeroNormEps) {
     result.converged = true;
     result.iterations = 0u;
     result.residual = 0.0;
     return true;
   }
-  const double dir_norm = std::sqrt(dir_norm_sq);
+  double scaled_sq = 0.0;
+  for (double v : direction) {
+    const double s = v / dir_max_abs;
+    scaled_sq += s * s;
+  }
+  const double scaled_norm = std::sqrt(scaled_sq);
+  const double dir_norm = dir_max_abs * scaled_norm;
+  if (!std::isfinite(dir_norm) || !(dir_norm > 0.0)) {
+    result.failure_status = GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    error = "periodic CPKS HVP direction Euclidean norm overflowed FP64";
+    return false;
+  }
   std::vector<double> unit_dir(n3);
-  for (std::size_t i = 0; i < n3; ++i) unit_dir[i] = direction[i] / dir_norm;
+  for (std::size_t i = 0; i < n3; ++i) unit_dir[i] = (direction[i] / dir_max_abs) / scaled_norm;
 
   core::PeriodicCell cell;
   if (!core::PeriodicCell::create(orbital_system.periodic.lattice, orbital_system.periodic.pbc,
@@ -598,10 +754,14 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
 
   if (dispersion.has_value()) {
     dispersion::PeriodicDispersionResult disp_p, disp_m;
+    bool disp_oom = false;
     if (!dispersion::evaluate_periodic_dispersion(cell, orb_p, *dispersion, true, false, disp_p,
-                                                  error) ||
+                                                  error, response_options.dispersion_maximum_bytes,
+                                                  &disp_oom) ||
         !dispersion::evaluate_periodic_dispersion(cell, orb_m, *dispersion, true, false, disp_m,
-                                                  error)) {
+                                                  error, response_options.dispersion_maximum_bytes,
+                                                  &disp_oom)) {
+      if (disp_oom) result.failure_status = GENERATIVEQC_STATUS_OUT_OF_MEMORY;
       return false;
     }
     for (std::size_t i = 0; i < n3; ++i) {
@@ -670,15 +830,14 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
                                          rks_options.grid_level, grid, error)) {
     return false;
   }
-  std::vector<CMat> val_k, gx_k, gy_k, gz_k;
-  if (!detail::evaluate_periodic_bloch_ao_grid_cpu(cell, orbital_system, grid, kpoints,
-                                                   rks_options.screening_tolerance, val_k, gx_k,
-                                                   gy_k, gz_k, error)) {
+  ResponseBlochAoProvider ao_k;
+  if (!ao_k.init(cell, orbital_system, grid, kpoints, nbf, rks_options.screening_tolerance,
+                 kMaxResponseAoCacheBytes, error)) {
     return false;
   }
   PeriodicXcKernelCache xc_cache;
-  if (!build_periodic_xc_kernel_cache(grid, kpoints, nbf, val_k, gx_k, gy_k, gz_k, d0_k,
-                                      rks_options, xc_cache, error)) {
+  if (!build_periodic_xc_kernel_cache(grid, kpoints, nbf, ao_k, d0_k, rks_options, xc_cache,
+                                      error)) {
     return false;
   }
 
@@ -687,8 +846,9 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
     std::vector<CMat> dj_k, dk_k, dvxc_k;
     if (!df0.build_coulomb_j(delta_d_k, dj_k, error)) return false;
     if (has_exx && !exx_df0.build_exchange_k(delta_d_k, dk_k, error)) return false;
-    apply_periodic_xc_kernel_kq(xc_cache, kpoints, val_k, gx_k, gy_k, gz_k, val_k, gx_k, gy_k, gz_k,
-                                delta_d_k, dvxc_k);
+    if (!apply_periodic_xc_kernel_kq(xc_cache, kpoints, ao_k, ao_k, delta_d_k, dvxc_k, error)) {
+      return false;
+    }
     delta_f_resp_k.assign(nk, CMat(nbf2, {0.0, 0.0}));
     for (std::size_t m = 0; m < nk; ++m) {
       CMat s_dd_s;
@@ -932,6 +1092,11 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
 
   for (std::size_t i = 0; i < n3; ++i) {
     result.hvp[i] = dir_norm * (hvp_skel[i] + hvp_resp[i]);
+    if (!std::isfinite(result.hvp[i])) {
+      result.failure_status = GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+      error = "periodic CPKS HVP produced non-finite output after rescaling";
+      return false;
+    }
   }
   result.converged = true;
   result.iterations = iters;
@@ -949,30 +1114,36 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
                                 PeriodicDfptQPointResult& result, std::string& error) {
   result = {};
   if (!orbital_system.periodic.enabled) {
+    result.failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     error = "periodic q-point DFPT requires a periodic system";
     return false;
   }
   if (!converged_scf.converged || converged_scf.scf_kpoints.empty() ||
       converged_scf.scf_densities_k.size() != converged_scf.scf_kpoints.size()) {
+    result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     error = "periodic q-point DFPT requires a converged periodic SCF state";
     return false;
   }
   if (converged_scf.unrestricted || rks_options.unrestricted) {
+    result.failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     error = "primitive-cell periodic DFPT currently requires closed-shell periodic RKS";
     return false;
   }
   if (rks_options.occupation_scheme != core::PeriodicOccupationScheme::Fixed) {
+    result.failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     error = "primitive-cell periodic DFPT currently requires gapped fixed-occupation periodic RKS";
     return false;
   }
   for (double qv : q_fractional) {
     if (!std::isfinite(qv)) {
+      result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
       error = "periodic q-point DFPT wavevector must be finite";
       return false;
     }
   }
   if (!(response_options.tolerance > 0.0) || !std::isfinite(response_options.tolerance) ||
       response_options.max_iterations == 0u) {
+    result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     error = "periodic q-point DFPT requires finite positive tolerance and max_iterations >= 1";
     return false;
   }
@@ -1002,6 +1173,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
       PeriodicCpksHvpResult hvp_res;
       if (!solve_periodic_cpks_hvp(orbital_system, auxiliary_basis, rks_options, converged_scf,
                                    dispersion, unit, response_options, hvp_res, error)) {
+        result.failure_status = hvp_res.failure_status;
         return false;
       }
       total_iters += hvp_res.iterations;
@@ -1030,18 +1202,21 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
                        (rks_options.xc_functional == PeriodicXcFunctional::Hse06) ||
                        (is_program && rks_options.exact_exchange_fraction > 0.0);
   if (has_exx) {
+    result.failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     error =
         "nonzero-q primitive-cell DFPT currently supports semilocal periodic RKS functionals "
         "(use supercell finite differences or q=0 CPKS for periodic hybrids)";
     return false;
   }
   if (!orbital_system.ecp_terms.empty()) {
+    result.failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     error =
         "nonzero-q primitive-cell DFPT currently supports all-electron periodic semilocal RKS "
         "(use supercell finite differences or q=0 CPKS for periodic ECP systems)";
     return false;
   }
   if (dispersion.has_value()) {
+    result.failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     error =
         "nonzero-q primitive-cell DFPT does not yet include q-modulated dispersion force constants "
         "(use supercell finite differences or q=0 CPKS for dispersion-corrected methods)";
@@ -1112,25 +1287,22 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
     }
   }
 
-  // Build fixed Becke grid and Bloch AO grids at BOTH {k_m} and {k_m + q}.
+  // Build fixed Becke grid and bounded Bloch AO providers at BOTH {k_m} and {k_m + q}.
   detail::PeriodicUnitCellGrid grid;
   if (!detail::build_periodic_becke_grid(cell, orbital_system, rks_options.grid_spec,
                                          rks_options.grid_level, grid, error)) {
     return false;
   }
-  std::vector<CMat> val_k, gx_k, gy_k, gz_k;
-  std::vector<CMat> val_kpq, gx_kpq, gy_kpq, gz_kpq;
-  if (!detail::evaluate_periodic_bloch_ao_grid_cpu(cell, orbital_system, grid, kpoints,
-                                                   rks_options.screening_tolerance, val_k, gx_k,
-                                                   gy_k, gz_k, error) ||
-      !detail::evaluate_periodic_bloch_ao_grid_cpu(cell, orbital_system, grid, kpoints_plus_q,
-                                                   rks_options.screening_tolerance, val_kpq, gx_kpq,
-                                                   gy_kpq, gz_kpq, error)) {
+  ResponseBlochAoProvider ao_k, ao_kpq;
+  if (!ao_k.init(cell, orbital_system, grid, kpoints, nbf, rks_options.screening_tolerance,
+                 kMaxResponseAoCacheBytes / 2u, error) ||
+      !ao_kpq.init(cell, orbital_system, grid, kpoints_plus_q, nbf, rks_options.screening_tolerance,
+                   kMaxResponseAoCacheBytes / 2u, error)) {
     return false;
   }
   PeriodicXcKernelCache xc_cache;
-  if (!build_periodic_xc_kernel_cache(grid, kpoints, nbf, val_k, gx_k, gy_k, gz_k, d0_k,
-                                      rks_options, xc_cache, error)) {
+  if (!build_periodic_xc_kernel_cache(grid, kpoints, nbf, ao_k, d0_k, rks_options, xc_cache,
+                                      error)) {
     return false;
   }
 
@@ -1145,10 +1317,10 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   std::vector<CMat> j0_kpq, vxc0_kpq;
   if (!integrals::build_periodic_rs_gdf_kpoints(cell, orbital_system, *aux_ptr, kpoints_plus_q,
                                                 one_e_kpq.overlap_k, gopt, df_kpq, error) ||
-      !df_kpq.build_coulomb_j_from_fitted_coefficients(c0, j0_kpq, error)) {
+      !df_kpq.build_coulomb_j_from_fitted_coefficients(c0, j0_kpq, error) ||
+      !integrate_vxc0_at_kpoints(xc_cache, ao_kpq, vxc0_kpq, error)) {
     return false;
   }
-  integrate_vxc0_at_kpoints(xc_cache, val_kpq, gx_kpq, gy_kpq, gz_kpq, vxc0_kpq);
 
   std::vector<CMat> f0_kpq(nk, CMat(nbf2, {0.0, 0.0}));
   for (std::size_t m = 0; m < nk; ++m) {
@@ -1222,9 +1394,11 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   }
 
   integrals::PeriodicQPointDfptIntegrals dfpt_ints;
+  bool df_budget_exceeded = false;
   if (!integrals::build_periodic_qpoint_dfpt_integrals(cell, orbital_system, *aux_ptr, kpoints,
                                                        q_frac, d0_k, w0_k, c0, gopt, dfpt_ints,
-                                                       error)) {
+                                                       error, &df_budget_exceeded)) {
+    if (df_budget_exceeded) result.failure_status = GENERATIVEQC_STATUS_OUT_OF_MEMORY;
     return false;
   }
 
@@ -1251,8 +1425,9 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   auto apply_kernel_q = [&](const std::vector<CMat>& dd_kq, std::vector<CMat>& df_resp_kq) -> bool {
     std::vector<CMat> dj_kq, dvxc_kq;
     if (!dfpt_ints.q_gdf.apply_coulomb_j_q(dd_kq, dj_kq, error)) return false;
-    apply_periodic_xc_kernel_kq(xc_cache, kpoints, val_kpq, gx_kpq, gy_kpq, gz_kpq, val_k, gx_k,
-                                gy_k, gz_k, dd_kq, dvxc_kq);
+    if (!apply_periodic_xc_kernel_kq(xc_cache, kpoints, ao_kpq, ao_k, dd_kq, dvxc_kq, error)) {
+      return false;
+    }
     df_resp_kq.assign(nk, CMat(nbf2, {0.0, 0.0}));
     for (std::size_t m = 0; m < nk; ++m) {
       for (std::size_t i = 0; i < nbf2; ++i) {

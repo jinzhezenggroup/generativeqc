@@ -304,22 +304,12 @@ class PreparedCalculation {
     (void)compute_projections;
     throw std::runtime_error("prepared calculation does not support periodic band evaluation");
   }
-  /** Analytic periodic CPKS Hessian-vector product from retained converged SCF state. */
+  /** Periodic CPKS Hessian-vector product from retained converged SCF state. */
   [[nodiscard]] virtual PeriodicCpksHvpEvaluation evaluate_periodic_cpks_hvp(
-      const std::vector<double>& direction, double tolerance, unsigned max_iterations) const {
-    (void)direction;
-    (void)tolerance;
-    (void)max_iterations;
-    throw std::runtime_error("prepared calculation does not support periodic CPKS HVP");
-  }
+      const std::vector<double>& direction, double tolerance, unsigned max_iterations) const;
   /** Primitive-cell q-point DFPT force-constant matrix Phi(q) from retained converged SCF state. */
   [[nodiscard]] virtual PeriodicDfptQPointEvaluation evaluate_periodic_dfpt_qpoint(
-      const std::array<double, 3>& q_fractional, double tolerance, unsigned max_iterations) const {
-    (void)q_fractional;
-    (void)tolerance;
-    (void)max_iterations;
-    throw std::runtime_error("prepared calculation does not support periodic q-point DFPT");
-  }
+      const std::array<double, 3>& q_fractional, double tolerance, unsigned max_iterations) const;
 
  protected:
   virtual Result execute_components_impl(bool compute_forces, unsigned components) {

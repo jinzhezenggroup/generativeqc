@@ -1952,12 +1952,14 @@ class PeriodicState:
         displaced geometries or mutating this state.
         """
         from . import _native
-        from .phonons import PeriodicCpksHvpResult
+        from .phonons import PeriodicCpksHvpResult, _strict_real_array
 
         tol = _finite_real_scalar(tolerance, label="tolerance", positive=True)
         max_it = _strict_int(max_iterations, label="max_iterations", minimum=1)
+        if max_it > 0xFFFFFFFF:
+            raise ValueError("max_iterations must be <= 2**32 - 1")
         nat = len(self._cell.atoms)
-        arr = np.asarray(direction, dtype=np.float64)
+        arr = _strict_real_array(direction, label="direction")
         if arr.shape == (nat, 3):
             flat = arr.reshape(3 * nat)
         elif arr.shape == (3 * nat,):
@@ -2007,7 +2009,7 @@ class PeriodicState:
             iterations=int(iters_c.value),
             residual=float(res_c.value),
             cell_identity=self._cell.identity,
-            periodic_backend=self._periodic_backend,
+            periodic_backend="cpu",
             method=self._method,
         )
 
@@ -2036,6 +2038,8 @@ class PeriodicState:
         qf = _vector3_tuple(q_fractional, label="q_fractional")
         tol = _finite_real_scalar(tolerance, label="tolerance", positive=True)
         max_it = _strict_int(max_iterations, label="max_iterations", minimum=1)
+        if max_it > 0xFFFFFFFF:
+            raise ValueError("max_iterations must be <= 2**32 - 1")
         nat = len(self._cell.atoms)
         n3 = 3 * nat
 
@@ -2091,7 +2095,7 @@ class PeriodicState:
             iterations=int(iters_c.value),
             max_residual=float(res_c.value),
             cell_identity=self._cell.identity,
-            periodic_backend=self._periodic_backend,
+            periodic_backend="cpu",
             method=self._method,
         )
 
@@ -2137,9 +2141,12 @@ class PeriodicState:
                 raise ValueError("qpoints must be non-empty")
 
         nq = len(pts)
-        n_modes = 3 * len(self._cell.atoms)
+        n_prim = len(self._cell.atoms)
+        n_modes = 3 * n_prim
         evals = np.zeros((nq, n_modes), dtype=np.float64)
         evecs = np.zeros((nq, n_modes, n_modes), dtype=np.complex128)
+        measured_sym_err = 0.0
+        measured_asr_res: float | None = None
         for iq, qf in enumerate(pts):
             qres = self.dfpt_qpoint(
                 qf,
@@ -2149,6 +2156,19 @@ class PeriodicState:
             )
             evals[iq] = qres.eigenvalues_eh_bohr2_da
             evecs[iq] = qres.eigenvectors
+            fc_q = qres.force_constants_q
+            measured_sym_err = max(
+                measured_sym_err,
+                float(np.max(np.abs(fc_q - fc_q.conj().T))),
+            )
+            if all(abs(c - round(c)) <= 1.0e-12 for c in qf):
+                blocks = fc_q.real.reshape(n_prim, 3, n_prim, 3)
+                asr_val = float(np.max(np.abs(np.sum(blocks, axis=2))))
+                measured_asr_res = (
+                    asr_val
+                    if measured_asr_res is None
+                    else max(measured_asr_res, asr_val)
+                )
 
         freqs_cm1 = _signed_frequencies_cm1(evals)
         freqs_thz = freqs_cm1 * _CM1_TO_THZ
@@ -2178,10 +2198,10 @@ class PeriodicState:
             eigenvalues_eh_bohr2_da=evals,
             eigenvectors=evecs,
             supercell_mesh=(1, 1, 1),
-            raw_symmetry_error=0.0,
-            raw_asr_residual=0.0,
+            raw_symmetry_error=measured_sym_err,
+            raw_asr_residual=measured_asr_res,
             asr_projected=False,
-            periodic_backend=self._periodic_backend,
+            periodic_backend="cpu",
             method=self._method,
             labels=cleaned_labels,
         )

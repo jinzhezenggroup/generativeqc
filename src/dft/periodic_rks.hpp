@@ -261,6 +261,18 @@ bool evaluate_periodic_xc_point_rks_pub(PeriodicXcFunctional functional, double 
                                         double& exc_out, double& vr_out, double& vgx_out,
                                         double& vgy_out, double& vgz_out, double& vt_out);
 
+/** Evaluate Bloch AO values and Cartesian gradients on a contiguous slice
+ * `[point_offset, point_offset + point_count)` of the periodic unit-cell Becke
+ * grid for arbitrary k-points `{k_m}` without materializing the full grid. */
+bool evaluate_periodic_bloch_ao_grid_slice_cpu(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const PeriodicUnitCellGrid& grid, std::size_t point_offset, std::size_t point_count,
+    const std::vector<core::PeriodicKPoint>& kpoints, double screening_tolerance,
+    std::vector<std::vector<std::complex<double>>>& val_k_out,
+    std::vector<std::vector<std::complex<double>>>& gx_k_out,
+    std::vector<std::vector<std::complex<double>>>& gy_k_out,
+    std::vector<std::vector<std::complex<double>>>& gz_k_out, std::string& error);
+
 /** Evaluate Bloch AO values and Cartesian gradients on the periodic unit-cell
  * Becke grid for arbitrary k-points {k_m}. Output layout per k-point is
  * row-major [npts x nbf]. */

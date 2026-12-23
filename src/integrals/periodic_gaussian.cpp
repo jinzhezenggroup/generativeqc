@@ -10482,7 +10482,8 @@ bool build_periodic_qpoint_dfpt_integrals(
     const std::vector<std::vector<std::complex<double>>>& densities_k,
     const std::vector<std::vector<std::complex<double>>>& energy_weighted_densities_k,
     const std::vector<double>& fitted_coeffs_q0, const PeriodicGaussianOptions& options,
-    PeriodicQPointDfptIntegrals& out, std::string& error) {
+    PeriodicQPointDfptIntegrals& out, std::string& error, bool* budget_exceeded) {
+  if (budget_exceeded != nullptr) *budget_exceeded = false;
   const std::size_t nat = orbital_system.atoms.size();
   const std::size_t nk = kpoints.size();
   if (nat == 0u || nk == 0u) {
@@ -11053,6 +11054,39 @@ bool build_periodic_qpoint_dfpt_integrals(
   // ============================================================================
   // PART 2: 1-electron (S, T, V_nuc) and 3-center RS-GDF (B, B^(1), b^(1), c0^T b^(2))
   // ============================================================================
+  // Enforce positive df_memory_budget_bytes with overflow-checked arithmetic
+  // before allocating simultaneously live q-point DF tensors (v_scaled, b_kq, l_kq).
+  {
+    auto checked_mul = [](std::size_t a, std::size_t b, std::size_t& prod) -> bool {
+      if (a == 0u || b == 0u) {
+        prod = 0u;
+        return true;
+      }
+      if (a > std::numeric_limits<std::size_t>::max() / b) return false;
+      prod = a * b;
+      return true;
+    };
+    std::size_t v_bytes = 0u;
+    std::size_t b_slice = 0u;
+    std::size_t b_bytes = 0u;
+    std::size_t l_slice = 0u;
+    std::size_t l_bytes = 0u;
+    const bool dims_ok = checked_mul(naux, rank, v_bytes) &&
+                         checked_mul(v_bytes, sizeof(std::complex<double>), v_bytes) &&
+                         checked_mul(naux, nbf2, b_slice) && checked_mul(nk, b_slice, b_bytes) &&
+                         checked_mul(b_bytes, sizeof(std::complex<double>), b_bytes) &&
+                         checked_mul(rank, nbf2, l_slice) && checked_mul(nk, l_slice, l_bytes) &&
+                         checked_mul(l_bytes, sizeof(std::complex<double>), l_bytes);
+    const bool sum_ok = dims_ok && v_bytes <= std::numeric_limits<std::size_t>::max() - b_bytes &&
+                        (v_bytes + b_bytes) <= std::numeric_limits<std::size_t>::max() - l_bytes;
+    const std::size_t total_df_bytes = sum_ok ? (v_bytes + b_bytes + l_bytes) : 0u;
+    if (!sum_ok ||
+        (options.df_memory_budget_bytes > 0u && total_df_bytes > options.df_memory_budget_bytes)) {
+      if (budget_exceeded != nullptr) *budget_exceeded = true;
+      error = "periodic q-point DFPT RS-GDF factors exceed df_memory_budget_bytes";
+      return false;
+    }
+  }
   // Unperturbed B_{P, mu nu}(k_m + q, k_m) [nk][naux * nbf2].
   std::vector<std::vector<std::complex<double>>> b_kq(
       nk, std::vector<std::complex<double>>(naux * nbf2, {0.0, 0.0}));

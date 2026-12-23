@@ -12,27 +12,31 @@
 #include "core/types.hpp"
 #include "dft/dispersion/periodic_dispersion.hpp"
 #include "dft/periodic_rks.hpp"
+#include "generativeqc/c_api/types.h"
 
 namespace generativeqc::dft {
 
-/** Solver options for analytic periodic CPKS HVP and primitive-cell q-point DFPT. */
+/** Solver options for periodic CPKS HVP and primitive-cell q-point DFPT. */
 struct PeriodicResponseOptions {
   double tolerance{1.0e-9};
   unsigned max_iterations{64};
+  std::uint64_t dispersion_maximum_bytes{0};
 };
 
-/** Output from native matrix-free analytic periodic CPKS HVP (P8.1). */
+/** Output from native matrix-free periodic CPKS HVP (P8.1). */
 struct PeriodicCpksHvpResult {
   bool converged{false};
+  generativeqc_status failure_status{GENERATIVEQC_STATUS_SUCCESS};
   unsigned iterations{0};
   double residual{0.0};
-  /** Analytic Hessian-vector product (d^2 E / dR^2) @ v [3 * nat] (Hartree / Bohr^2). */
+  /** Hessian-vector product (d^2 E / dR^2) * v [3 * nat] (Hartree / Bohr^2 for dimensionless v). */
   std::vector<double> hvp;
 };
 
 /** Output from native primitive-cell q-point DFPT force-constant calculation (P8.3). */
 struct PeriodicDfptQPointResult {
   bool converged{false};
+  generativeqc_status failure_status{GENERATIVEQC_STATUS_SUCCESS};
   unsigned total_iterations{0};
   double max_residual{0.0};
   std::size_t natoms{0};
