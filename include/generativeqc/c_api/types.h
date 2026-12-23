@@ -565,7 +565,10 @@ typedef struct generativeqc_external_electrostatics_descriptor_v1 {
  *
  * point_forces_hartree_bohr receives -dE/dR_mm in Hartree/Bohr (length 3 * point_count)
  * when forces were computed and point_count > 0. mulliken_charges receives
- * q_I = Z_I^ion - sum_{mu in I} (D S)_{mu,mu} (length atom_count).
+ * Mulliken atomic charges q_I = Z_I^ion - sum_{mu in I} (D S)_{mu,mu} for non-periodic
+ * point-charge embedding, or the variational periodic Lowdin coupling charges
+ * q_I = Z_I^ion - sum_{mu in I} (S^{1/2} D S^{1/2})_{mu,mu} when periodic_mm_shift_hartree
+ * or periodic_image_response_hartree is active (length atom_count).
  * Either output pointer may be NULL with zero capacity to skip copying that field;
  * the corresponding *_count field still reports the available element count.
  */

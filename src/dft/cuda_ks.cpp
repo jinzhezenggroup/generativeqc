@@ -1396,7 +1396,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                 scf::PrecisionDtype::Fp64, scf::PrecisionArithmeticMode::Strict);
       const std::uint64_t strict_matrix_products =
           (stabilize_occupations || root_following.active() ? 9U : 7U) +
-          pending_residual_matrix_products;
+          pending_residual_matrix_products + (periodic_mulliken.active() ? 2U : 0U);
       record_precision_operator(scf::PrecisionOperatorKind::MatrixProduct,
                                 scf::PrecisionDtype::Fp64, scf::PrecisionArithmeticMode::Strict,
                                 strict_matrix_products);
@@ -3992,6 +3992,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
     if (has_range_correction)
       record_precision_operator(scf::PrecisionOperatorKind::ExchangeK, scf::PrecisionDtype::Fp64,
                                 scf::PrecisionArithmeticMode::Strict);
+    if (periodic_mulliken.active())
+      record_precision_operator(scf::PrecisionOperatorKind::MatrixProduct,
+                                scf::PrecisionDtype::Fp64, scf::PrecisionArithmeticMode::Strict);
     CudaXcView potential;
     if (restored_warm_seed) {
       // begin() already revoked final-state leases. These dead proposal slots

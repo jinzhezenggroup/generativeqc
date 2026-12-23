@@ -283,8 +283,6 @@ __global__ void ext_grad_bucket_kernel(std::size_t npairs, const DeviceActivePai
       const double p = pa.exponent + pb.exponent;
       const double mu_r2 = (pa.exponent * pb.exponent / p) * r2_ab;
       if (mu_r2 > 45.0) continue;
-      const double coeff = pair_pref * pa.coefficient * pb.coefficient;
-      if (std::fabs(coeff) * std::exp(-mu_r2) < 1.0e-18) continue;
       const ce::Vec3<double> prod = ce::product_center(pa.exponent, ca, pb.exponent, cb);
       if (threadIdx.x == 0) {
         // Fill Hermite up to b + 1 (fits kHermiteJDimension = 6 for all l <= 3).
@@ -293,6 +291,8 @@ __global__ void ext_grad_bucket_kernel(std::size_t npairs, const DeviceActivePai
         ce::fill_hermite(a.az, b.az + 1, prod.z, ca.z, cb.z, pa.exponent, pb.exponent, shz);
       }
       __syncthreads();
+
+      const double coeff = pair_pref * pa.coefficient * pb.coefficient;
 
       for (std::size_t m = threadIdx.x; m < n_mm; m += kBlockThreads) {
         const DevicePointCharge pc = pcs[m];
@@ -497,6 +497,8 @@ bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
   if (err == cudaSuccess) err = alloc_tracked(d_atom_xyz, packed.atom_xyz.size());
   if (err == cudaSuccess) err = alloc_tracked(d_pcs, host_pcs.size());
   if (err == cudaSuccess) err = alloc_tracked(d_vext, n * n);
+  // Zero d_vext so AO pairs omitted by host overlap screening contribute exact zero.
+  if (err == cudaSuccess) err = cudaMemset(d_vext, 0, n * n * sizeof(double));
   if (err == cudaSuccess)
     err = cudaMemcpy(d_pairs, ordered_pairs.data(), ordered_pairs.size() * sizeof(DeviceActivePair),
                      cudaMemcpyHostToDevice);
@@ -613,7 +615,7 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
     for (std::size_t j = 0; j <= i; ++j) {
       const double dij = 0.5 * (d_cart[i * n + j] + d_cart[j * n + i]);
       const double w = (i == j) ? dij : (2.0 * dij);
-      if (std::fabs(w) < 1.0e-16) continue;
+      if (w == 0.0) continue;
       const auto aj = packed.aos[j].atom_index;
       if (ai != aj) {
         const double dx = ax - packed.atom_xyz[3 * aj + 0];
