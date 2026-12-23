@@ -878,6 +878,12 @@ METHOD_CATALOG = MappingProxyType(
             (("GGA_X_PBE", Fraction(3, 4)), ("GGA_C_PBE", Fraction(1))),
             exact_exchange=Fraction(1, 4),
         ),
+        "HSE06": MethodSpec(
+            "HSE06",
+            (("GGA_X_PBE", Fraction(1)), ("GGA_C_PBE", Fraction(1))),
+            short_range_exchange=Fraction(1, 4),
+            range_omega=Fraction(11, 100),
+        ),
         "PBE50": MethodSpec(
             "PBE50",
             (("GGA_X_PBE", Fraction(1, 2)), ("GGA_C_PBE", Fraction(1))),

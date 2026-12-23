@@ -7184,13 +7184,38 @@ bool build_periodic_rs_gdf_kpoints_exchange_rect(
   }
 
   const double tol = std::clamp(options.screening_tolerance, 1.0e-15, 1.0e-8);
-  const double omega = (options.df_omega_override > 0.0 && std::isfinite(options.df_omega_override))
-                           ? options.df_omega_override
-                           : select_default_df_omega(cell);
+  if (!std::isfinite(options.exchange_sr_omega) || options.exchange_sr_omega < 0.0) {
+    error = "periodic k-point RS-GDF exchange_sr_omega must be finite and non-negative";
+    return false;
+  }
+  const bool is_sr = (options.exchange_sr_omega > 0.0);
+  const double sr_omega = is_sr ? options.exchange_sr_omega : 0.0;
+  double omega = 0.0;
+  if (options.df_omega_override > 0.0 && std::isfinite(options.df_omega_override)) {
+    omega = options.df_omega_override;
+    if (is_sr && omega <= sr_omega) {
+      error =
+          "periodic RS-GDF df_omega_override must exceed exchange_sr_omega for screened exchange";
+      return false;
+    }
+  } else {
+    omega = select_default_df_omega(cell);
+    if (is_sr) {
+      // Choose RS-GDF splitting omega_df > omega_sr so the reciprocal-space
+      // difference kernel erf(omega_df r)/r - erf(omega_sr r)/r is strictly
+      // positive for all G+q != 0 and has positive finite G=0 limit
+      // (pi / V) * (1/omega_sr^2 - 1/omega_df^2).
+      omega = std::max(omega, 2.0 * sr_omega);
+    }
+  }
   out.omega = omega;
+  out.sr_omega = sr_omega;
   const double vol = cell.volume();
   const double inv_4w2 = 0.25 / (omega * omega);
-  const double bg_prefactor = -kPi / (vol * omega * omega);
+  const double inv_4w_sr2 = is_sr ? (0.25 / (sr_omega * sr_omega)) : 0.0;
+  const double bg_prefactor =
+      is_sr ? ((kPi / vol) * (1.0 / (sr_omega * sr_omega) - 1.0 / (omega * omega)))
+            : (-kPi / (vol * omega * omega));
 
   double min_orb_exp = std::numeric_limits<double>::infinity();
   unsigned max_orb_l = 0u;
@@ -7437,8 +7462,20 @@ bool build_periodic_rs_gdf_kpoints_exchange_rect(
     w_aux_re_q[u].assign(naux * ng_u, 0.0);
     w_aux_im_q[u].assign(naux * ng_u, 0.0);
     for (std::size_t ig = 0; ig < ng_u; ++ig) {
-      const double wg = (4.0 * kPi / vol) * std::exp(-gvecs_q[u][ig].norm_squared * inv_4w2) /
-                        gvecs_q[u][ig].norm_squared;
+      const double g2_val = gvecs_q[u][ig].norm_squared;
+      double wg = 0.0;
+      if (is_sr) {
+        // Cancellation-safe evaluation of (4*pi/V) * (exp(-a*g2) - exp(-b*g2)) / g2
+        // where a = inv_4w2 and b = inv_4w_sr2.
+        const double delta = inv_4w_sr2 - inv_4w2;
+        const double x = g2_val * delta;
+        const double ratio = (std::abs(x) < 1.0e-5)
+                                 ? delta * (1.0 - 0.5 * x + (x * x) / 6.0 - (x * x * x) / 24.0)
+                                 : (-std::expm1(-x) / g2_val);
+        wg = (4.0 * kPi / vol) * std::exp(-g2_val * inv_4w2) * ratio;
+      } else {
+        wg = (4.0 * kPi / vol) * std::exp(-g2_val * inv_4w2) / g2_val;
+      }
       for (std::size_t p = 0; p < naux; ++p) {
         w_aux_re_q[u][p * ng_u + ig] = wg * ft_aux_re_q[u][p * ng_u + ig];
         w_aux_im_q[u][p * ng_u + ig] = wg * ft_aux_im_q[u][p * ng_u + ig];
@@ -8077,13 +8114,16 @@ bool build_periodic_rs_gdf_band_exchange_k(
     return false;
   }
 
-  std::array<std::size_t, 3> scf_kmesh{1u, 1u, 1u};
-  if (!infer_uniform_kpoint_mesh(scf_kpoints, scf_kmesh, error)) return false;
+  const bool is_sr = (options.exchange_sr_omega > 0.0);
   double madelung_const = 0.0;
-  if (!evaluate_periodic_madelung_constant(cell, scf_kmesh, options.ewald_eta_override,
-                                           options.screening_tolerance, madelung_const, nullptr,
-                                           error)) {
-    return false;
+  if (!is_sr) {
+    std::array<std::size_t, 3> scf_kmesh{1u, 1u, 1u};
+    if (!infer_uniform_kpoint_mesh(scf_kpoints, scf_kmesh, error)) return false;
+    if (!evaluate_periodic_madelung_constant(cell, scf_kmesh, options.ewald_eta_override,
+                                             options.screening_tolerance, madelung_const, nullptr,
+                                             error)) {
+      return false;
+    }
   }
 
   // Bound peak L(m, n) memory by chunking band k-points to fit inside df_memory_budget_bytes.
@@ -8141,33 +8181,36 @@ bool build_periodic_rs_gdf_band_exchange_k(
           wrap_unit(chunk_k[m].fractional[1]),
           wrap_unit(chunk_k[m].fractional[2]),
       };
-      // Exact Ewald/Madelung G = 0 singularity correction whenever k_b == k_n (mod recip lattice).
-      for (std::size_t n = 0; n < nk_r; ++n) {
-        const double dq0 = wrap_mhalf_half(scf_unit[n][0] - kb_u[0]);
-        const double dq1 = wrap_mhalf_half(scf_unit[n][1] - kb_u[1]);
-        const double dq2 = wrap_mhalf_half(scf_unit[n][2] - kb_u[2]);
-        if (std::abs(dq0) <= 1.0e-10 && std::abs(dq1) <= 1.0e-10 && std::abs(dq2) <= 1.0e-10) {
-          // Add xi_Mad * S(k_b) * D(k_n) * S(k_b).
-          const auto& smat = chunk_ovlp[m];
-          const auto& dmat = scf_densities_k[n];
-          std::vector<std::complex<double>> sd(nbf * nbf, {0.0, 0.0});
-          for (std::size_t i = 0; i < nbf; ++i) {
-            for (std::size_t k = 0; k < nbf; ++k) {
-              const auto sik = smat[i * nbf + k];
-              for (std::size_t j = 0; j < nbf; ++j) {
-                sd[i * nbf + j] += sik * dmat[k * nbf + j];
+      // Exact Ewald/Madelung G = 0 singularity correction whenever k_b == k_n (mod recip lattice)
+      // for unscreened full-range Coulomb exchange (sr_omega == 0).
+      if (!is_sr) {
+        for (std::size_t n = 0; n < nk_r; ++n) {
+          const double dq0 = wrap_mhalf_half(scf_unit[n][0] - kb_u[0]);
+          const double dq1 = wrap_mhalf_half(scf_unit[n][1] - kb_u[1]);
+          const double dq2 = wrap_mhalf_half(scf_unit[n][2] - kb_u[2]);
+          if (std::abs(dq0) <= 1.0e-10 && std::abs(dq1) <= 1.0e-10 && std::abs(dq2) <= 1.0e-10) {
+            // Add xi_Mad * S(k_b) * D(k_n) * S(k_b).
+            const auto& smat = chunk_ovlp[m];
+            const auto& dmat = scf_densities_k[n];
+            std::vector<std::complex<double>> sd(nbf * nbf, {0.0, 0.0});
+            for (std::size_t i = 0; i < nbf; ++i) {
+              for (std::size_t k = 0; k < nbf; ++k) {
+                const auto sik = smat[i * nbf + k];
+                for (std::size_t j = 0; j < nbf; ++j) {
+                  sd[i * nbf + j] += sik * dmat[k * nbf + j];
+                }
               }
             }
-          }
-          for (std::size_t i = 0; i < nbf; ++i) {
-            for (std::size_t k = 0; k < nbf; ++k) {
-              const auto sdik = sd[i * nbf + k];
-              for (std::size_t j = 0; j < nbf; ++j) {
-                kmat[i * nbf + j] += madelung_const * sdik * smat[k * nbf + j];
+            for (std::size_t i = 0; i < nbf; ++i) {
+              for (std::size_t k = 0; k < nbf; ++k) {
+                const auto sdik = sd[i * nbf + k];
+                for (std::size_t j = 0; j < nbf; ++j) {
+                  kmat[i * nbf + j] += madelung_const * sdik * smat[k * nbf + j];
+                }
               }
             }
+            break;
           }
-          break;
         }
       }
       // Enforce exact Hermiticity.
@@ -8213,9 +8256,14 @@ bool evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
   const double ax = exact_exchange_fraction;
   const double tol = std::clamp(options.screening_tolerance, 1.0e-15, 1.0e-8);
   const double omega = exx_df.omega;
+  const bool is_sr = (exx_df.sr_omega > 0.0);
+  const double sr_omega = is_sr ? exx_df.sr_omega : 0.0;
   const double vol = cell.volume();
   const double inv_4w2 = 0.25 / (omega * omega);
-  const double bg_prefactor = -kPi / (vol * omega * omega);
+  const double inv_4w_sr2 = is_sr ? (0.25 / (sr_omega * sr_omega)) : 0.0;
+  const double bg_prefactor =
+      is_sr ? ((kPi / vol) * (1.0 / (sr_omega * sr_omega) - 1.0 / (omega * omega)))
+            : (-kPi / (vol * omega * omega));
   const std::size_t nbf2 = nbf * nbf;
 
   std::vector<std::vector<double>> d_re(nk, std::vector<double>(nbf2, 0.0));
@@ -8366,13 +8414,36 @@ bool evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
     if (exx_df.q_blocks[u].is_zero) aux_monopoles = std::move(monos);
     if (ng == 0u) continue;
 
-    std::vector<double> gx(ng), gy(ng), gz(ng), g2(ng), g_weights(ng);
+    // Cancellation-safe evaluation of f(x) = (1 - (1 + x) * exp(-x)) / x^2
+    // so -2 * d/d(g2) [(exp(-a*g2) - exp(-b*g2))/g2] = 2 * (b^2 f(b*g2) - a^2 f(a*g2))
+    // never subtracts singular 1/g^4 terms at small nonzero transfers.
+    auto kernel_deriv_aux = [](double x) noexcept -> double {
+      if (std::abs(x) < 1.0e-3) {
+        return 0.5 - x / 3.0 + (x * x) / 8.0 - (x * x * x) / 30.0 + (x * x * x * x) / 144.0;
+      }
+      return -(std::expm1(-x) + x * std::exp(-x)) / (x * x);
+    };
+    std::vector<double> gx(ng), gy(ng), gz(ng), g2(ng), g_weights(ng), g_dk_weights(ng);
     for (std::size_t ig = 0; ig < ng; ++ig) {
       gx[ig] = gvecs[ig].vector[0];
       gy[ig] = gvecs[ig].vector[1];
       gz[ig] = gvecs[ig].vector[2];
       g2[ig] = gvecs[ig].norm_squared;
-      g_weights[ig] = (4.0 * kPi / vol) * std::exp(-g2[ig] * inv_4w2) / g2[ig];
+      if (is_sr) {
+        const double delta = inv_4w_sr2 - inv_4w2;
+        const double x = g2[ig] * delta;
+        const double ratio = (std::abs(x) < 1.0e-5)
+                                 ? delta * (1.0 - 0.5 * x + (x * x) / 6.0 - (x * x * x) / 24.0)
+                                 : (-std::expm1(-x) / g2[ig]);
+        g_weights[ig] = (4.0 * kPi / vol) * std::exp(-g2[ig] * inv_4w2) * ratio;
+        g_dk_weights[ig] =
+            (8.0 * kPi / vol) * (inv_4w_sr2 * inv_4w_sr2 * kernel_deriv_aux(g2[ig] * inv_4w_sr2) -
+                                 inv_4w2 * inv_4w2 * kernel_deriv_aux(g2[ig] * inv_4w2));
+      } else {
+        const double w_df = (4.0 * kPi / vol) * std::exp(-g2[ig] * inv_4w2) / g2[ig];
+        g_weights[ig] = w_df;
+        g_dk_weights[ig] = w_df * 2.0 * (1.0 / g2[ig] + inv_4w2);
+      }
     }
 
     // Build summed pair weights per ket k_n:
@@ -8748,13 +8819,14 @@ bool evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
           term_3c += pr * rho_aux_re[p * ng + ig] + pi * rho_aux_im[p * ng + ig];
           term_2c += pr * lam_ft_re[p * ng + ig] + pi * lam_ft_im[p * ng + ig];
         }
-        const double e_g = g_weights[ig] * (-0.5 * ax * term_3c + 0.25 * ax * term_2c);
-        const double k_g = 2.0 * (1.0 / g2[ig] + inv_4w2);
+        const double coeff_g = -0.5 * ax * term_3c + 0.25 * ax * term_2c;
+        const double e_g = g_weights[ig] * coeff_g;
+        const double e_g_dk = g_dk_weights[ig] * coeff_g;
         const double gv[3]{gx[ig], gy[ig], gz[ig]};
         for (int a = 0; a < 3; ++a) {
           (*strain_grad_out)[static_cast<std::size_t>(3 * a + a)] -= e_g;
           for (int b = 0; b < 3; ++b) {
-            (*strain_grad_out)[static_cast<std::size_t>(3 * a + b)] += e_g * k_g * gv[a] * gv[b];
+            (*strain_grad_out)[static_cast<std::size_t>(3 * a + b)] += e_g_dk * gv[a] * gv[b];
           }
         }
       }
@@ -8848,22 +8920,29 @@ bool evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
       evaluate_ft_aux_gamma(aux_shells, naux, empty_g, dummy_r, dummy_i, aux_monopoles);
     }
 
-    // D_bg(k_m)[mu, lam] = (-ax/2) * bg_prefactor * w_m^2 * sum_P Q_P * G_tilde(m, m)[P, mu, lam]
-    // Contribution is Re[ sum_{mu, lam} D_bg^*(k_m)[mu, lam] * dS_{mu, lam}(k_m) ].
+    // D_bg(k_n)[mu, lam] = (-ax/2) * bg_prefactor * sum_{m: (m,n)->q_u} w_m w_n *
+    //   sum_P Q_P * G_tilde(m, n)[P, mu, lam]
+    // Accumulating every zero-transfer pair (m, n) keeps background forces and
+    // volume strain exact even when an explicit k-point set contains reciprocal-
+    // equivalent points.
     std::vector<std::vector<double>> dbg_re(nk, std::vector<double>(nbf2, 0.0));
     std::vector<std::vector<double>> dbg_im(nk, std::vector<double>(nbf2, 0.0));
     for (std::size_t m = 0; m < nk; ++m) {
-      const std::size_t pidx = m * nk + m;
       const double wm = exx_df.kpoints[m].weight;
-      const double fac = -0.5 * ax * bg_prefactor * wm * wm;
-      for (std::size_t p = 0; p < naux; ++p) {
-        const double qp = fac * aux_monopoles[p];
-        if (qp == 0.0) continue;
-        const double* gr = g_tilde_re[pidx].data() + p * nbf2;
-        const double* gi = g_tilde_im[pidx].data() + p * nbf2;
-        for (std::size_t col = 0; col < nbf2; ++col) {
-          dbg_re[m][col] += qp * gr[col];
-          dbg_im[m][col] += qp * gi[col];
+      for (std::size_t n = 0; n < nk; ++n) {
+        if (exx_df.pair_to_q[m * nk + n] != u) continue;
+        const std::size_t pidx = m * nk + n;
+        const double wn = exx_df.kpoints[n].weight;
+        const double fac = -0.5 * ax * bg_prefactor * wm * wn;
+        for (std::size_t p = 0; p < naux; ++p) {
+          const double qp = fac * aux_monopoles[p];
+          if (qp == 0.0) continue;
+          const double* gr = g_tilde_re[pidx].data() + p * nbf2;
+          const double* gi = g_tilde_im[pidx].data() + p * nbf2;
+          for (std::size_t col = 0; col < nbf2; ++col) {
+            dbg_re[n][col] += qp * gr[col];
+            dbg_im[n][col] += qp * gi[col];
+          }
         }
       }
     }

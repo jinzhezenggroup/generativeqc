@@ -1,0 +1,7 @@
+{
+  "path": "src/dft/hse06_point.hpp",
+  "reason": "Shared CPU/CUDA HSE06 short-range PBE exchange point evaluator and derivatives for periodic screened hybrid DFT (Issue #805 P6.2).",
+  "regions": [],
+  "role": "scientific",
+  "subsystem": "xc"
+}

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "core/periodic_cell.hpp"
+#include "dft/hse06_point.hpp"
 #include "dft/periodic_rks_cuda.hpp"
 #include "dft/xc_point.hpp"
 #include "generated_r2scan_device.cuh"
@@ -379,10 +380,25 @@ __global__ void periodic_ao_grid_kernel(DeviceCellData cell, const DeviceShellDe
 /** Shared device XC point evaluation for periodic PBE (0), r2SCAN (1), and PBE0 (2).
  * Outputs: energy density f_xc, v_rho = df/drho_a, v_g = df/d(grad rho_a),
  * and v_tau_half = 0.5 * df/dtau_a (0 for GGA). */
-__device__ inline bool eval_periodic_xc_point_dev(int xc_func, double rho, double grx, double gry,
-                                                  double grz, double tau_tot, double& energy,
-                                                  double& v_rho, double& v_gx, double& v_gy,
-                                                  double& v_gz, double& v_tau_half) {
+__device__ inline bool eval_periodic_xc_point_dev(int xc_func, double sr_omega, double rho,
+                                                  double grx, double gry, double grz,
+                                                  double tau_tot, double& energy, double& v_rho,
+                                                  double& v_gx, double& v_gy, double& v_gz,
+                                                  double& v_tau_half) {
+  if (xc_func == 3) {
+    const double rho_spin[2]{0.5 * rho, 0.5 * rho};
+    const double grad_spin[2][3]{{0.5 * grx, 0.5 * gry, 0.5 * grz},
+                                 {0.5 * grx, 0.5 * gry, 0.5 * grz}};
+    const auto val = point::evaluate_hse06(rho_spin, grad_spin, sr_omega, 0.25);
+    if (!val.valid) return false;
+    energy = val.energy;
+    v_rho = val.rho[0];
+    v_gx = val.gradient[0][0];
+    v_gy = val.gradient[0][1];
+    v_gz = val.gradient[0][2];
+    v_tau_half = 0.0;
+    return true;
+  }
   if (xc_func != 1) {
     const double rho_spin[2]{0.5 * rho, 0.5 * rho};
     const double grad_spin[2][3]{{0.5 * grx, 0.5 * gry, 0.5 * grz},
@@ -434,10 +450,28 @@ __device__ inline bool eval_periodic_xc_point_dev(int xc_func, double rho, doubl
  * and PBE0 (2). Outputs energy density f_xc, spin potentials v_rho = df/drho_s,
  * v_g = df/d(grad rho_s), and v_tau_half = 0.5 * df/dtau_s (0 for GGA). */
 __device__ inline bool eval_periodic_xc_point_spin_dev(
-    int xc_func, double rho_a, double rho_b, double gax, double gay, double gaz, double gbx,
-    double gby, double gbz, double tau_a, double tau_b, double& energy, double& vr_a, double& vgx_a,
-    double& vgy_a, double& vgz_a, double& vt_a, double& vr_b, double& vgx_b, double& vgy_b,
-    double& vgz_b, double& vt_b) {
+    int xc_func, double sr_omega, double rho_a, double rho_b, double gax, double gay, double gaz,
+    double gbx, double gby, double gbz, double tau_a, double tau_b, double& energy, double& vr_a,
+    double& vgx_a, double& vgy_a, double& vgz_a, double& vt_a, double& vr_b, double& vgx_b,
+    double& vgy_b, double& vgz_b, double& vt_b) {
+  if (xc_func == 3) {
+    const double rho_spin[2]{rho_a, rho_b};
+    const double grad_spin[2][3]{{gax, gay, gaz}, {gbx, gby, gbz}};
+    const auto val = point::evaluate_hse06(rho_spin, grad_spin, sr_omega, 0.25);
+    if (!val.valid) return false;
+    energy = val.energy;
+    vr_a = val.rho[0];
+    vgx_a = val.gradient[0][0];
+    vgy_a = val.gradient[0][1];
+    vgz_a = val.gradient[0][2];
+    vt_a = 0.0;
+    vr_b = val.rho[1];
+    vgx_b = val.gradient[1][0];
+    vgy_b = val.gradient[1][1];
+    vgz_b = val.gradient[1][2];
+    vt_b = 0.0;
+    return true;
+  }
   if (xc_func != 1) {
     const double rho_spin[2]{rho_a, rho_b};
     const double grad_spin[2][3]{{gax, gay, gaz}, {gbx, gby, gbz}};
@@ -568,7 +602,7 @@ __global__ void periodic_pbe_xc_point_kernel(const double* phi, const double* gx
       } else {
         double exc_pt = 0.0, v_r_raw = 0.0, v_gx_raw = 0.0, v_gy_raw = 0.0, v_gz_raw = 0.0,
                v_t_raw = 0.0;
-        if (!eval_periodic_xc_point_dev(xc_func, rho, grx, gry, grz, tau_tot, exc_pt, v_r_raw,
+        if (!eval_periodic_xc_point_dev(xc_func, 0.0, rho, grx, gry, grz, tau_tot, exc_pt, v_r_raw,
                                         v_gx_raw, v_gy_raw, v_gz_raw, v_t_raw)) {
           atomicCAS(error_flag, 0, 2);
           for (std::size_t mu = 0; mu < nbf; ++mu) {
@@ -747,8 +781,8 @@ __global__ void periodic_pbe_xc_deriv_prep_kernel(
   }
 
   double exc_pt = 0.0, v_r_raw = 0.0, v_gx_raw = 0.0, v_gy_raw = 0.0, v_gz_raw = 0.0, v_t_raw = 0.0;
-  if (!eval_periodic_xc_point_dev(xc_func, rho, grx, gry, grz, tau_tot, exc_pt, v_r_raw, v_gx_raw,
-                                  v_gy_raw, v_gz_raw, v_t_raw)) {
+  if (!eval_periodic_xc_point_dev(xc_func, 0.0, rho, grx, gry, grz, tau_tot, exc_pt, v_r_raw,
+                                  v_gx_raw, v_gy_raw, v_gz_raw, v_t_raw)) {
     atomicCAS(error_flag, 0, 2);
     for (int k = 0; k < 6; ++k) dst[k] = 0.0;
     return;
@@ -1441,7 +1475,7 @@ __global__ void periodic_xc_density_accum_kpoint_kernel(
 __global__ void periodic_xc_point_from_dens_kernel(const double* rho_buf, const double* grx_buf,
                                                    const double* gry_buf, const double* grz_buf,
                                                    const double* tau_buf, const double* weights,
-                                                   std::size_t count, int xc_func,
+                                                   std::size_t count, int xc_func, double sr_omega,
                                                    double* xc_derivs, double* block_exc,
                                                    double* block_nelec, int* error_flag) {
   __shared__ double sh_exc[kXcBlockThreads];
@@ -1474,8 +1508,8 @@ __global__ void periodic_xc_point_from_dens_kernel(const double* rho_buf, const 
         for (int k = 0; k < 6; ++k) dst[k] = 0.0;
       } else {
         double exc_pt = 0.0, vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vt = 0.0;
-        if (!eval_periodic_xc_point_dev(xc_func, rho, grx, gry, grz, tau, exc_pt, vr, vgx, vgy, vgz,
-                                        vt)) {
+        if (!eval_periodic_xc_point_dev(xc_func, sr_omega, rho, grx, gry, grz, tau, exc_pt, vr, vgx,
+                                        vgy, vgz, vt)) {
           atomicCAS(error_flag, 0, 2);
           for (int k = 0; k < 6; ++k) dst[k] = 0.0;
         } else {
@@ -1516,8 +1550,8 @@ __global__ void periodic_xc_point_from_spin_dens_kernel(
     const double* rho_a_buf, const double* gax_buf, const double* gay_buf, const double* gaz_buf,
     const double* tau_a_buf, const double* rho_b_buf, const double* gbx_buf, const double* gby_buf,
     const double* gbz_buf, const double* tau_b_buf, const double* weights, std::size_t count,
-    int xc_func, double* xc_derivs_a, double* xc_derivs_b, double* block_exc, double* block_nelec,
-    int* error_flag) {
+    int xc_func, double sr_omega, double* xc_derivs_a, double* xc_derivs_b, double* block_exc,
+    double* block_nelec, int* error_flag) {
   __shared__ double sh_exc[kXcBlockThreads];
   __shared__ double sh_nel[kXcBlockThreads];
 
@@ -1564,9 +1598,9 @@ __global__ void periodic_xc_point_from_spin_dens_kernel(
         double exc_pt = 0.0;
         double vra = 0.0, vgxa = 0.0, vgya = 0.0, vgza = 0.0, vta = 0.0;
         double vrb = 0.0, vgxb = 0.0, vgyb = 0.0, vgzb = 0.0, vtb = 0.0;
-        if (!eval_periodic_xc_point_spin_dev(xc_func, rho_a, rho_b, gax, gay, gaz, gbx, gby, gbz,
-                                             tau_a, tau_b, exc_pt, vra, vgxa, vgya, vgza, vta, vrb,
-                                             vgxb, vgyb, vgzb, vtb)) {
+        if (!eval_periodic_xc_point_spin_dev(xc_func, sr_omega, rho_a, rho_b, gax, gay, gaz, gbx,
+                                             gby, gbz, tau_a, tau_b, exc_pt, vra, vgxa, vgya, vgza,
+                                             vta, vrb, vgxb, vgyb, vgzb, vtb)) {
           atomicCAS(error_flag, 0, 2);
           for (int k = 0; k < 6; ++k) {
             dsta[k] = 0.0;
@@ -2156,7 +2190,9 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
   const int xc_func = static_cast<int>(options.xc_functional);
   const bool is_r2scan = (options.xc_functional == PeriodicXcFunctional::R2scan);
   const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
-  const double ax = is_pbe0 ? 0.25 : 0.0;
+  const bool is_hse06 = (options.xc_functional == PeriodicXcFunctional::Hse06);
+  const bool has_exx = is_pbe0 || is_hse06;
+  const double ax = has_exx ? 0.25 : 0.0;
   std::array<std::size_t, 3> pbe0_kmesh{1u, 1u, 1u};
   if (is_pbe0) {
     if (!integrals::infer_uniform_kpoint_mesh(kpoints, pbe0_kmesh, error)) return false;
@@ -2189,14 +2225,17 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
   double madelung_const = 0.0;
   std::array<double, 9> d_madelung_d_eps{};
   integrals::PeriodicRsGdfKPointsExchange exx_df;
-  if (is_pbe0) {
-    if (!integrals::evaluate_periodic_madelung_constant(
+  integrals::PeriodicGaussianOptions gopt_exx = gopt;
+  if (is_hse06) gopt_exx.exchange_sr_omega = options.exchange_sr_omega;
+  if (has_exx) {
+    if (is_pbe0 &&
+        !integrals::evaluate_periodic_madelung_constant(
             cell, pbe0_kmesh, options.ewald_eta_override, options.screening_tolerance,
             madelung_const, options.compute_stress ? &d_madelung_d_eps : nullptr, error)) {
       return false;
     }
-    if (!integrals::build_periodic_rs_gdf_kpoints_exchange(cell, orbital_system, *aux_ptr, kpoints,
-                                                           one_e.overlap_k, gopt, exx_df, error)) {
+    if (!integrals::build_periodic_rs_gdf_kpoints_exchange(
+            cell, orbital_system, *aux_ptr, kpoints, one_e.overlap_k, gopt_exx, exx_df, error)) {
       return false;
     }
   }
@@ -2408,7 +2447,7 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
       return false;
     }
   }
-  if (is_pbe0) {
+  if (has_exx) {
     d_k_k.resize(nk);
     d_overlap_k.resize(nk);
     for (std::size_t m = 0; m < nk; ++m) {
@@ -2665,8 +2704,8 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
       // Evaluate XC energy & potentials once per tile from total real density.
       periodic_xc_point_from_dens_kernel<<<xc_blocks, kXcBlockThreads>>>(
           d_rho_buf.ptr, d_grx_buf.ptr, d_gry_buf.ptr, d_grz_buf.ptr, d_tau_buf.ptr,
-          d_weights.ptr + offset, count, xc_func, d_xc_derivs.ptr, d_block_exc.ptr, d_block_nel.ptr,
-          d_xc_err.ptr);
+          d_weights.ptr + offset, count, xc_func, options.exchange_sr_omega, d_xc_derivs.ptr,
+          d_block_exc.ptr, d_block_nel.ptr, d_xc_err.ptr);
 
       if (!d_block_exc.download(host_block_exc.data(), static_cast<std::size_t>(xc_blocks),
                                 error) ||
@@ -2747,15 +2786,15 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     h_d_col_k.resize(nk);
     h_f_col_k.resize(nk);
     std::vector<cuDoubleComplex> h_j_col(nbf * nbf);
-    std::vector<cuDoubleComplex> h_k_col(is_pbe0 ? nbf * nbf : 0u);
+    std::vector<cuDoubleComplex> h_k_col(has_exx ? nbf * nbf : 0u);
 
     for (std::size_t m = 0; m < nk; ++m) {
       hermitian_vxc_finalize_kernel<<<mat_blocks, 128>>>(d_vxc_k[m].ptr, d_vxc_tmp.ptr, nbf);
       sum_three_complex_matrices_kernel<<<mat_blocks, 128>>>(
           d_hcore_k[m].ptr, d_j_k[m].ptr, d_vxc_tmp.ptr, d_fock_k[m].ptr, nbf * nbf);
-      if (is_pbe0) {
+      if (has_exx) {
         if (cudaMemset(d_k_k[m].ptr, 0, nbf * nbf * sizeof(cuDoubleComplex)) != cudaSuccess) {
-          error = "cudaMemset d_k_k failed in periodic k-point PBE0 CUDA";
+          error = "cudaMemset d_k_k failed in periodic k-point hybrid CUDA";
           return false;
         }
         for (std::size_t n = 0; n < nk; ++n) {
@@ -2775,16 +2814,18 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
             return false;
           }
         }
-        // Add Madelung G=0 term xi_Mad * S(k_m) * D(k_m) * S(k_m) on GPU.
-        const cuDoubleComplex mad_z = make_z64(madelung_const, 0.0);
-        if (zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, nbf_i, nbf_i, &one_z,
-                       d_overlap_k[m].ptr, nbf_i, d_density_k[m].ptr, nbf_i, &zero_z,
-                       d_temp_nbf_nmo.ptr, nbf_i) != CUBLAS_STATUS_SUCCESS ||
-            zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, nbf_i, nbf_i, &mad_z,
-                       d_temp_nbf_nmo.ptr, nbf_i, d_overlap_k[m].ptr, nbf_i, &one_z, d_k_k[m].ptr,
-                       nbf_i) != CUBLAS_STATUS_SUCCESS) {
-          error = "cuBLAS k-point Madelung S*D*S contraction failed";
-          return false;
+        if (is_pbe0) {
+          // Add Madelung G=0 term xi_Mad * S(k_m) * D(k_m) * S(k_m) on GPU.
+          const cuDoubleComplex mad_z = make_z64(madelung_const, 0.0);
+          if (zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, nbf_i, nbf_i, &one_z,
+                         d_overlap_k[m].ptr, nbf_i, d_density_k[m].ptr, nbf_i, &zero_z,
+                         d_temp_nbf_nmo.ptr, nbf_i) != CUBLAS_STATUS_SUCCESS ||
+              zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, nbf_i, nbf_i, &mad_z,
+                         d_temp_nbf_nmo.ptr, nbf_i, d_overlap_k[m].ptr, nbf_i, &one_z, d_k_k[m].ptr,
+                         nbf_i) != CUBLAS_STATUS_SUCCESS) {
+            error = "cuBLAS k-point Madelung S*D*S contraction failed";
+            return false;
+          }
         }
         axpy_complex_kernel<<<mat_blocks, 128>>>(d_fock_k[m].ptr, d_k_k[m].ptr, -0.5 * ax,
                                                  nbf * nbf);
@@ -2800,7 +2841,7 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
       e_kin_out += wk * trace_hermitian_col(h_d_col_k[m], h_kin_col_k[m]);
       e_nuc_out += wk * trace_hermitian_col(h_d_col_k[m], h_nuc_col_k[m]);
       e_hartree_out += 0.5 * wk * trace_hermitian_col(h_d_col_k[m], h_j_col);
-      if (is_pbe0) {
+      if (has_exx) {
         if (!d_k_k[m].download(h_k_col.data(), nbf * nbf, error)) return false;
         e_exx_out += (-0.25 * ax) * wk * trace_hermitian_col(h_d_col_k[m], h_k_col);
       }
@@ -3251,7 +3292,8 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
       // Evaluate XC potential derivatives once per tile.
       periodic_xc_point_from_dens_kernel<<<xc_blocks, kXcBlockThreads>>>(
           d_rho_buf.ptr, d_grx_buf.ptr, d_gry_buf.ptr, d_grz_buf.ptr, d_tau_buf.ptr,
-          d_weights.ptr + offset, count, xc_func, d_xc_derivs.ptr, nullptr, nullptr, d_xc_err.ptr);
+          d_weights.ptr + offset, count, xc_func, options.exchange_sr_omega, d_xc_derivs.ptr,
+          nullptr, nullptr, d_xc_err.ptr);
 
       // Pass 2: Accumulate complex Bloch AO 1st/2nd + strain derivatives per k-point.
       for (std::size_t m = 0; m < nk; ++m) {
@@ -3351,10 +3393,10 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
             cell, orbital_system, *aux_ptr, df, densities_row_k, gopt, p_g_df, p_s_df, error)) {
       return false;
     }
-    if (is_pbe0) {
+    if (has_exx) {
       if (!integrals::evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
-              cell, orbital_system, *aux_ptr, exx_df, densities_row_k, ax, gopt, p_g_exx, p_s_exx,
-              error)) {
+              cell, orbital_system, *aux_ptr, exx_df, densities_row_k, ax, gopt_exx, p_g_exx,
+              p_s_exx, error)) {
         return false;
       }
     } else if (options.compute_forces) {
@@ -3409,7 +3451,9 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
   const int xc_func = static_cast<int>(options.xc_functional);
   const bool is_r2scan = (options.xc_functional == PeriodicXcFunctional::R2scan);
   const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
-  const double ax = is_pbe0 ? 0.25 : 0.0;
+  const bool is_hse06 = (options.xc_functional == PeriodicXcFunctional::Hse06);
+  const bool has_exx = is_pbe0 || is_hse06;
+  const double ax = has_exx ? 0.25 : 0.0;
   std::array<std::size_t, 3> pbe0_kmesh{1u, 1u, 1u};
   if (is_pbe0) {
     if (!integrals::infer_uniform_kpoint_mesh(kpoints, pbe0_kmesh, error)) return false;
@@ -3447,14 +3491,17 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
   double madelung_const = 0.0;
   std::array<double, 9> d_madelung_d_eps{};
   integrals::PeriodicRsGdfKPointsExchange exx_df;
-  if (is_pbe0) {
-    if (!integrals::evaluate_periodic_madelung_constant(
+  integrals::PeriodicGaussianOptions gopt_exx = gopt;
+  if (is_hse06) gopt_exx.exchange_sr_omega = options.exchange_sr_omega;
+  if (has_exx) {
+    if (is_pbe0 &&
+        !integrals::evaluate_periodic_madelung_constant(
             cell, pbe0_kmesh, options.ewald_eta_override, options.screening_tolerance,
             madelung_const, options.compute_stress ? &d_madelung_d_eps : nullptr, error)) {
       return false;
     }
-    if (!integrals::build_periodic_rs_gdf_kpoints_exchange(cell, orbital_system, *aux_ptr, kpoints,
-                                                           one_e.overlap_k, gopt, exx_df, error)) {
+    if (!integrals::build_periodic_rs_gdf_kpoints_exchange(
+            cell, orbital_system, *aux_ptr, kpoints, one_e.overlap_k, gopt_exx, exx_df, error)) {
       return false;
     }
   }
@@ -3663,7 +3710,7 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
       return false;
     }
   }
-  if (is_pbe0) {
+  if (has_exx) {
     d_k_a_k.resize(nk);
     d_k_b_k.resize(nk);
     d_overlap_k.resize(nk);
@@ -3943,8 +3990,8 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
       periodic_xc_point_from_spin_dens_kernel<<<xc_blocks, kXcBlockThreads>>>(
           d_rho_a_buf.ptr, d_gax_buf.ptr, d_gay_buf.ptr, d_gaz_buf.ptr, d_tau_a_buf.ptr,
           d_rho_b_buf.ptr, d_gbx_buf.ptr, d_gby_buf.ptr, d_gbz_buf.ptr, d_tau_b_buf.ptr,
-          d_weights.ptr + offset, count, xc_func, d_xc_derivs_a.ptr, d_xc_derivs_b.ptr,
-          d_block_exc.ptr, d_block_nel.ptr, d_xc_err.ptr);
+          d_weights.ptr + offset, count, xc_func, options.exchange_sr_omega, d_xc_derivs_a.ptr,
+          d_xc_derivs_b.ptr, d_block_exc.ptr, d_block_nel.ptr, d_xc_err.ptr);
 
       if (!d_block_exc.download(host_block_exc.data(), static_cast<std::size_t>(xc_blocks),
                                 error) ||
@@ -4034,14 +4081,14 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
     h_fb_col_k.resize(nk);
     std::vector<cuDoubleComplex> h_j_col(nbf * nbf);
     std::vector<cuDoubleComplex> h_dtot_col(nbf * nbf);
-    std::vector<cuDoubleComplex> h_ka_col(is_pbe0 ? nbf * nbf : 0u);
-    std::vector<cuDoubleComplex> h_kb_col(is_pbe0 ? nbf * nbf : 0u);
+    std::vector<cuDoubleComplex> h_ka_col(has_exx ? nbf * nbf : 0u);
+    std::vector<cuDoubleComplex> h_kb_col(has_exx ? nbf * nbf : 0u);
 
     auto build_spin_exx_k = [&](std::size_t m,
                                 const std::vector<DeviceBuffer<cuDoubleComplex>>& d_dens_k,
                                 cuDoubleComplex* d_k_m, bool skip_zero) -> bool {
       if (cudaMemset(d_k_m, 0, nbf * nbf * sizeof(cuDoubleComplex)) != cudaSuccess) {
-        error = "cudaMemset d_k_m failed in periodic k-point UKS PBE0 CUDA";
+        error = "cudaMemset d_k_m failed in periodic k-point UKS hybrid CUDA";
         return false;
       }
       if (skip_zero) return true;
@@ -4061,15 +4108,17 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
           return false;
         }
       }
-      const cuDoubleComplex mad_z = make_z64(madelung_const, 0.0);
-      if (zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, nbf_i, nbf_i, &one_z,
-                     d_overlap_k[m].ptr, nbf_i, d_dens_k[m].ptr, nbf_i, &zero_z, d_temp_nbf_nmo.ptr,
-                     nbf_i) != CUBLAS_STATUS_SUCCESS ||
-          zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, nbf_i, nbf_i, &mad_z,
-                     d_temp_nbf_nmo.ptr, nbf_i, d_overlap_k[m].ptr, nbf_i, &one_z, d_k_m,
-                     nbf_i) != CUBLAS_STATUS_SUCCESS) {
-        error = "cuBLAS k-point UKS Madelung S*D*S contraction failed";
-        return false;
+      if (is_pbe0) {
+        const cuDoubleComplex mad_z = make_z64(madelung_const, 0.0);
+        if (zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, nbf_i, nbf_i, &one_z,
+                       d_overlap_k[m].ptr, nbf_i, d_dens_k[m].ptr, nbf_i, &zero_z,
+                       d_temp_nbf_nmo.ptr, nbf_i) != CUBLAS_STATUS_SUCCESS ||
+            zgemm_cuda(cublas.handle, CUBLAS_OP_N, CUBLAS_OP_N, nbf_i, nbf_i, nbf_i, &mad_z,
+                       d_temp_nbf_nmo.ptr, nbf_i, d_overlap_k[m].ptr, nbf_i, &one_z, d_k_m,
+                       nbf_i) != CUBLAS_STATUS_SUCCESS) {
+          error = "cuBLAS k-point UKS Madelung S*D*S contraction failed";
+          return false;
+        }
       }
       return true;
     };
@@ -4081,7 +4130,7 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
       hermitian_vxc_finalize_kernel<<<mat_blocks, 128>>>(d_vxc_b_k[m].ptr, d_vxc_tmp.ptr, nbf);
       sum_three_complex_matrices_kernel<<<mat_blocks, 128>>>(
           d_hcore_k[m].ptr, d_j_k[m].ptr, d_vxc_tmp.ptr, d_fock_b_k[m].ptr, nbf * nbf);
-      if (is_pbe0) {
+      if (has_exx) {
         if (!build_spin_exx_k(m, d_density_a_k, d_k_a_k[m].ptr, false) ||
             !build_spin_exx_k(m, d_density_b_k, d_k_b_k[m].ptr, n_beta == 0u)) {
           return false;
@@ -4108,7 +4157,7 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
       e_kin_out += wk * trace_hermitian_col(h_dtot_col, h_kin_col_k[m]);
       e_nuc_out += wk * trace_hermitian_col(h_dtot_col, h_nuc_col_k[m]);
       e_hartree_out += 0.5 * wk * trace_hermitian_col(h_dtot_col, h_j_col);
-      if (is_pbe0) {
+      if (has_exx) {
         if (!d_k_a_k[m].download(h_ka_col.data(), nbf * nbf, error) ||
             !d_k_b_k[m].download(h_kb_col.data(), nbf * nbf, error)) {
           return false;
@@ -4654,8 +4703,8 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
       periodic_xc_point_from_spin_dens_kernel<<<xc_blocks, kXcBlockThreads>>>(
           d_rho_a_buf.ptr, d_gax_buf.ptr, d_gay_buf.ptr, d_gaz_buf.ptr, d_tau_a_buf.ptr,
           d_rho_b_buf.ptr, d_gbx_buf.ptr, d_gby_buf.ptr, d_gbz_buf.ptr, d_tau_b_buf.ptr,
-          d_weights.ptr + offset, count, xc_func, d_xc_derivs_a.ptr, d_xc_derivs_b.ptr, nullptr,
-          nullptr, d_xc_err.ptr);
+          d_weights.ptr + offset, count, xc_func, options.exchange_sr_omega, d_xc_derivs_a.ptr,
+          d_xc_derivs_b.ptr, nullptr, nullptr, d_xc_err.ptr);
 
       for (std::size_t m = 0; m < nk; ++m) {
         const auto& kf = kpoints[m].fractional;
@@ -4761,9 +4810,9 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
             cell, orbital_system, *aux_ptr, df, densities_tot_row_k, gopt, p_g_df, p_s_df, error)) {
       return false;
     }
-    if (is_pbe0) {
+    if (has_exx) {
       if (!integrals::evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
-              cell, orbital_system, *aux_ptr, exx_df, result.scf_densities_k, 2.0 * ax, gopt,
+              cell, orbital_system, *aux_ptr, exx_df, result.scf_densities_k, 2.0 * ax, gopt_exx,
               p_g_exx, p_s_exx, error)) {
         return false;
       }
@@ -4771,8 +4820,8 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
         std::vector<double> g_exx_b;
         std::array<double, 9> s_exx_b{};
         if (!integrals::evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
-                cell, orbital_system, *aux_ptr, exx_df, result.scf_densities_beta_k, 2.0 * ax, gopt,
-                options.compute_forces ? &g_exx_b : nullptr,
+                cell, orbital_system, *aux_ptr, exx_df, result.scf_densities_beta_k, 2.0 * ax,
+                gopt_exx, options.compute_forces ? &g_exx_b : nullptr,
                 options.compute_stress ? &s_exx_b : nullptr, error)) {
           return false;
         }
@@ -4894,7 +4943,8 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     return run_periodic_kpoints_uks_cuda_impl(orbital_system, aux_ptr, cell, options, result,
                                               error);
   }
-  if (options.force_kpoint_path || !orbital_system.periodic.is_gamma_only()) {
+  if (options.force_kpoint_path || !orbital_system.periodic.is_gamma_only() ||
+      options.xc_functional == PeriodicXcFunctional::Hse06) {
     return run_periodic_kpoints_rks_cuda_impl(orbital_system, aux_ptr, cell, options, result,
                                               error);
   }
@@ -5954,19 +6004,23 @@ bool evaluate_periodic_rks_bands_cuda(const core::System& orbital_system,
 
   const bool is_uks = scf_state.unrestricted;
   const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
+  const bool is_hse06 = (options.xc_functional == PeriodicXcFunctional::Hse06);
+  const bool has_exx = is_pbe0 || is_hse06;
   const bool is_r2scan = (options.xc_functional == PeriodicXcFunctional::R2scan);
-  const double ax = is_pbe0 ? 0.25 : 0.0;
+  const double ax = has_exx ? 0.25 : 0.0;
   std::vector<std::vector<std::complex<double>>> k_band_host, k_band_beta_host;
-  if (is_pbe0) {
+  if (has_exx) {
+    integrals::PeriodicGaussianOptions gopt_exx = gopt;
+    if (is_hse06) gopt_exx.exchange_sr_omega = options.exchange_sr_omega;
     if (!integrals::build_periodic_rs_gdf_band_exchange_k(
             cell, normalized_orb, normalized_aux, scf_state.scf_kpoints, scf_state.scf_densities_k,
-            band_kpoints, one_e_band.overlap_k, gopt, k_band_host, error)) {
+            band_kpoints, one_e_band.overlap_k, gopt_exx, k_band_host, error)) {
       return false;
     }
     if (is_uks) {
       if (!integrals::build_periodic_rs_gdf_band_exchange_k(
               cell, normalized_orb, normalized_aux, scf_state.scf_kpoints,
-              scf_state.scf_densities_beta_k, band_kpoints, one_e_band.overlap_k, gopt,
+              scf_state.scf_densities_beta_k, band_kpoints, one_e_band.overlap_k, gopt_exx,
               k_band_beta_host, error)) {
         return false;
       }
@@ -6314,13 +6368,13 @@ bool evaluate_periodic_rks_bands_cuda(const core::System& orbital_system,
       periodic_xc_point_from_spin_dens_kernel<<<xc_blocks, kXcBlockThreads>>>(
           d_rho_buf.ptr, d_grx_buf.ptr, d_gry_buf.ptr, d_grz_buf.ptr, d_tau_buf.ptr,
           d_rho_b_buf.ptr, d_gbx_buf.ptr, d_gby_buf.ptr, d_gbz_buf.ptr, d_tau_b_buf.ptr,
-          d_weights.ptr + offset, count, xc_func, d_xc_derivs.ptr, d_xc_derivs_b.ptr,
-          d_block_exc.ptr, d_block_nel.ptr, d_xc_err.ptr);
+          d_weights.ptr + offset, count, xc_func, options.exchange_sr_omega, d_xc_derivs.ptr,
+          d_xc_derivs_b.ptr, d_block_exc.ptr, d_block_nel.ptr, d_xc_err.ptr);
     } else {
       periodic_xc_point_from_dens_kernel<<<xc_blocks, kXcBlockThreads>>>(
           d_rho_buf.ptr, d_grx_buf.ptr, d_gry_buf.ptr, d_grz_buf.ptr, d_tau_buf.ptr,
-          d_weights.ptr + offset, count, xc_func, d_xc_derivs.ptr, d_block_exc.ptr, d_block_nel.ptr,
-          d_xc_err.ptr);
+          d_weights.ptr + offset, count, xc_func, options.exchange_sr_omega, d_xc_derivs.ptr,
+          d_block_exc.ptr, d_block_nel.ptr, d_xc_err.ptr);
     }
 
     // Pass 2: Contract V_xc(k_b) on GPU for every requested band k-point.
@@ -6375,7 +6429,7 @@ bool evaluate_periodic_rks_bands_cuda(const core::System& orbital_system,
   if (!d_vxc_tmp.allocate(nbf * nbf, error) || !d_temp_nbf_nmo.allocate(nbf * nbf, error) ||
       !d_fprime.allocate(nbf * nbf, error) || !d_cmat.allocate(nbf * nbf, error) ||
       !d_scmat.allocate(compute_projections ? nbf * nbf : 1u, error) ||
-      !d_k_tmp.allocate(is_pbe0 ? nbf * nbf : 1u, error)) {
+      !d_k_tmp.allocate(has_exx ? nbf * nbf : 1u, error)) {
     return false;
   }
 
@@ -6439,11 +6493,11 @@ bool evaluate_periodic_rks_bands_cuda(const core::System& orbital_system,
 
   for (std::size_t b = 0; b < nbk; ++b) {
     const double k_scale = is_uks ? ax : (0.5 * ax);
-    if (!diag_and_store_spin(b, 0u, d_vxc_b[b].ptr, is_pbe0 ? &k_band_host[b] : nullptr, k_scale)) {
+    if (!diag_and_store_spin(b, 0u, d_vxc_b[b].ptr, has_exx ? &k_band_host[b] : nullptr, k_scale)) {
       return false;
     }
     if (is_uks && !diag_and_store_spin(b, min_nmo, d_vxc_beta_b[b].ptr,
-                                       is_pbe0 ? &k_band_beta_host[b] : nullptr, ax)) {
+                                       has_exx ? &k_band_beta_host[b] : nullptr, ax)) {
       return false;
     }
   }

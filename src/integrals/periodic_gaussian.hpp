@@ -36,6 +36,10 @@ struct PeriodicGaussianOptions {
   double ewald_eta_override{0.0};
   /** Optional positive override for RS-GDF Coulomb range-separation omega (Bohr^-1). */
   double df_omega_override{0.0};
+  /** Optional positive short-range screening parameter omega_sr (Bohr^-1) for
+   * screened exact exchange erfc(omega_sr * r) / r (e.g. HSE06 omega = 0.11).
+   * Zero selects full-range 1/r Coulomb exchange (G != 0 + Madelung). */
+  double exchange_sr_omega{0.0};
   /** Relative eigenvalue threshold for the diagonally equilibrated periodic DF Coulomb metric
    * inverse. */
   double df_metric_threshold{1.0e-9};
@@ -326,6 +330,8 @@ struct PeriodicRsGdfKPointsExchange {
   std::size_t nbf{};
   std::size_t naux{};
   double omega{};
+  /** Short-range screening omega_sr (Bohr^-1); 0.0 for full-range 1/r exchange. */
+  double sr_omega{};
   std::size_t retained_bytes{};
   std::vector<core::PeriodicKPoint> kpoints;
   /** Optional right-hand (SCF) k-points when left != right (non-SCF band exchange).

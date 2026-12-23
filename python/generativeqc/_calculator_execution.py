@@ -1843,6 +1843,11 @@ class _CalculatorExecutionMixin:
         if (
             periodic_caps.supports_exact_exchange
             and resolved_kpoints.mode == "explicit"
+            and self._ks_options is not None
+            and any(
+                term.operator == "full-range"
+                for term in self._ks_options.execution_plan.exchange
+            )
         ):
             _require_uniform_periodic_kpoint_mesh(resolved_kpoints)
         unadmitted_periodic_props = (
