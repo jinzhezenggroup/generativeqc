@@ -195,23 +195,29 @@ __global__ void order_occupation(std::size_t dimension, int alpha, int beta, con
     ordered_coefficients[destination * dimension + row] = coefficients[entry * dimension + row];
 }
 
-__global__ void periodic_mulliken_charges_kernel(std::size_t n, unsigned spins, std::size_t natoms,
-                                                 const std::uint32_t* ao_atom,
-                                                 const double* ionic_charges, const double* b_shift,
-                                                 const double* a_response, const double* density,
-                                                 const double* overlap, const std::uint8_t* enabled,
-                                                 double* q_out, double* v_out, double* energy_out) {
+__global__ void sum_spin_density_kernel(std::size_t matrix, const double* density,
+                                        const std::uint8_t* enabled, double* total_density_out) {
   if (enabled != nullptr && *enabled == 0) return;
-  const std::size_t matrix = n * n;
+  for (std::size_t idx = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; idx < matrix;
+       idx += std::size_t(blockDim.x) * gridDim.x) {
+    total_density_out[idx] = density[idx] + density[matrix + idx];
+  }
+}
+
+__global__ void periodic_lowdin_charges_kernel(std::size_t n, std::size_t natoms,
+                                               const std::uint32_t* ao_atom,
+                                               const double* ionic_charges, const double* b_shift,
+                                               const double* a_response, const double* sh_d,
+                                               const double* s_half, const std::uint8_t* enabled,
+                                               double* q_out, double* v_out, double* energy_out) {
+  if (enabled != nullptr && *enabled == 0) return;
   for (std::size_t i = threadIdx.x; i < natoms; i += blockDim.x) q_out[i] = ionic_charges[i];
   __syncthreads();
   for (std::size_t mu = threadIdx.x; mu < n; mu += blockDim.x) {
-    const double* s_row = overlap + mu * n;
+    const double* shd_row = sh_d + mu * n;
+    const double* sh_row = s_half + mu * n;
     double pop = 0.0;
-    for (unsigned spin = 0; spin < spins; ++spin) {
-      const double* d_row = density + spin * matrix + mu * n;
-      for (std::size_t nu = 0; nu < n; ++nu) pop += d_row[nu] * s_row[nu];
-    }
+    for (std::size_t nu = 0; nu < n; ++nu) pop += shd_row[nu] * sh_row[nu];
     atomicAdd(&q_out[ao_atom[mu]], -pop);
   }
   __syncthreads();
@@ -241,10 +247,22 @@ __global__ void periodic_mulliken_charges_kernel(std::size_t n, unsigned spins, 
   }
 }
 
-__global__ void periodic_mulliken_add_fock_kernel(std::size_t n, unsigned spins,
-                                                  const std::uint32_t* ao_atom,
-                                                  const double* v_atom, const double* overlap,
-                                                  const std::uint8_t* enabled, double* fock) {
+__global__ void periodic_lowdin_scale_rows_kernel(std::size_t n, const std::uint32_t* ao_atom,
+                                                  const double* v_atom, const double* s_half,
+                                                  const std::uint8_t* enabled, double* out) {
+  if (enabled != nullptr && *enabled == 0) return;
+  const std::size_t matrix = n * n;
+  // Column-major storage: element idx = col * n + row scales row by v_atom[ao_atom[row]]
+  // so out = diag(V) * S^{1/2} in column-major layout.
+  for (std::size_t idx = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; idx < matrix;
+       idx += std::size_t(blockDim.x) * gridDim.x) {
+    const std::size_t row = idx % n;
+    out[idx] = v_atom[ao_atom[row]] * s_half[idx];
+  }
+}
+
+__global__ void periodic_lowdin_sub_fock_kernel(std::size_t n, unsigned spins, const double* df_mat,
+                                                const std::uint8_t* enabled, double* fock) {
   if (enabled != nullptr && *enabled == 0) return;
   const std::size_t matrix = n * n;
   for (std::size_t idx = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; idx < spins * matrix;
@@ -252,7 +270,7 @@ __global__ void periodic_mulliken_add_fock_kernel(std::size_t n, unsigned spins,
     const std::size_t elem = idx % matrix;
     const std::size_t mu = elem / n;
     const std::size_t nu = elem - mu * n;
-    fock[idx] += -0.5 * (v_atom[ao_atom[mu]] + v_atom[ao_atom[nu]]) * overlap[elem];
+    fock[idx] -= 0.5 * (df_mat[elem] + df_mat[nu * n + mu]);
   }
 }
 
@@ -494,21 +512,38 @@ void assemble_fock(cudaStream_t stream, std::size_t n, unsigned spins, const dou
       range_exchange_coefficient, potential, enabled, fock);
 }
 
-void add_periodic_mulliken_fock(cudaStream_t stream, std::size_t n, unsigned spins,
-                                std::size_t natoms, const std::uint32_t* ao_atom,
-                                const double* ionic_charges, const double* b_shift,
-                                const double* a_response, const double* density,
-                                const double* overlap, const std::uint8_t* enabled,
-                                double* scratch_q, double* scratch_v, double* periodic_energy_out,
-                                double* fock) {
-  periodic_mulliken_charges_kernel<<<1, 256, 0, stream>>>(
-      n, spins, natoms, ao_atom, ionic_charges, b_shift, a_response, density, overlap, enabled,
-      scratch_q, scratch_v, periodic_energy_out);
-  if (fock != nullptr) {
-    const auto blocks = std::min<std::size_t>((spins * n * n + 127) / 128, 65535);
-    periodic_mulliken_add_fock_kernel<<<static_cast<unsigned>(blocks), 128, 0, stream>>>(
-        n, spins, ao_atom, scratch_v, overlap, enabled, fock);
-  }
+void sum_spin_density(cudaStream_t stream, std::size_t matrix, const double* density,
+                      const std::uint8_t* enabled, double* total_density_out) {
+  const auto blocks = std::min<std::size_t>((matrix + 127) / 128, 65535);
+  sum_spin_density_kernel<<<static_cast<unsigned>(blocks), 128, 0, stream>>>(
+      matrix, density, enabled, total_density_out);
+}
+
+void periodic_lowdin_charges_and_potential(cudaStream_t stream, std::size_t n, std::size_t natoms,
+                                           const std::uint32_t* ao_atom,
+                                           const double* ionic_charges, const double* b_shift,
+                                           const double* a_response, const double* sh_d,
+                                           const double* s_half, const std::uint8_t* enabled,
+                                           double* scratch_q, double* scratch_v,
+                                           double* periodic_energy_out) {
+  periodic_lowdin_charges_kernel<<<1, 256, 0, stream>>>(
+      n, natoms, ao_atom, ionic_charges, b_shift, a_response, sh_d, s_half, enabled, scratch_q,
+      scratch_v, periodic_energy_out);
+}
+
+void periodic_lowdin_scale_rows(cudaStream_t stream, std::size_t n, const std::uint32_t* ao_atom,
+                                const double* v_atom, const double* s_half,
+                                const std::uint8_t* enabled, double* out) {
+  const auto blocks = std::min<std::size_t>((n * n + 127) / 128, 65535);
+  periodic_lowdin_scale_rows_kernel<<<static_cast<unsigned>(blocks), 128, 0, stream>>>(
+      n, ao_atom, v_atom, s_half, enabled, out);
+}
+
+void periodic_lowdin_sub_fock(cudaStream_t stream, std::size_t n, unsigned spins,
+                              const double* df_mat, const std::uint8_t* enabled, double* fock) {
+  const auto blocks = std::min<std::size_t>((spins * n * n + 127) / 128, 65535);
+  periodic_lowdin_sub_fock_kernel<<<static_cast<unsigned>(blocks), 128, 0, stream>>>(
+      n, spins, df_mat, enabled, fock);
 }
 
 void merge_grid_contributions(cudaStream_t stream, std::size_t elements, double* potential,

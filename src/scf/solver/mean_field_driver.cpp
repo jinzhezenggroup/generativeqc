@@ -239,8 +239,8 @@ void attach_hf_external_electrostatics(const core::System& system,
                                                             ext_mm_grad);
   }
   if (system.external_electrostatics.has_periodic_mulliken()) {
-    integrals::add_periodic_mulliken_nuclear_gradient(system, total_density, per.atom_potential,
-                                                      ext_qm_grad);
+    integrals::add_periodic_mulliken_nuclear_gradient(system, total_density, ints.overlap,
+                                                      per.atom_potential, ext_qm_grad);
   }
   for (std::size_t k = 0; k < ncoord; ++k) {
     if (!std::isfinite(ext_qm_grad[k])) {

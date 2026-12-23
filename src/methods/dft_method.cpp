@@ -3550,8 +3550,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
       }
     }
     if (system_.external_electrostatics.has_periodic_mulliken()) {
-      integrals::add_periodic_mulliken_nuclear_gradient(system_, total_density, per.atom_potential,
-                                                        ext_qm_grad);
+      integrals::add_periodic_mulliken_nuclear_gradient(system_, total_density, overlap,
+                                                        per.atom_potential, ext_qm_grad);
     }
     for (std::size_t k = 0; k < ncoord; ++k) {
       if (!std::isfinite(ext_qm_grad[k])) {

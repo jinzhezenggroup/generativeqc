@@ -492,6 +492,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
     double* scratch_q{};
     double* scratch_v{};
     double* energy{};
+    double* s_half{};
+    double* scratch_mat{};
+    double* scratch_mat2{};
     [[nodiscard]] bool active() const noexcept { return natoms > 0 && energy != nullptr; }
     void release() noexcept {
       if (ao_atom) runtime::resource_cuda_free(ao_atom);
@@ -501,8 +504,12 @@ struct CudaKsPlan::Impl : KsStateStorage {
       if (scratch_q) runtime::resource_cuda_free(scratch_q);
       if (scratch_v) runtime::resource_cuda_free(scratch_v);
       if (energy) runtime::resource_cuda_free(energy);
+      if (s_half) runtime::resource_cuda_free(s_half);
+      if (scratch_mat) runtime::resource_cuda_free(scratch_mat);
+      if (scratch_mat2) runtime::resource_cuda_free(scratch_mat2);
       ao_atom = nullptr;
       ionic_charges = b_shift = a_response = scratch_q = scratch_v = energy = nullptr;
+      s_half = scratch_mat = scratch_mat2 = nullptr;
       natoms = 0;
     }
   } periodic_mulliken;
@@ -1154,6 +1161,35 @@ struct CudaKsPlan::Impl : KsStateStorage {
     check(launch_matrix_product(matrix_products.view(masked_matrix_output, elements), 1,
                                 static_cast<int>(n), left, transpose_left, right, active, output),
           "CUDA KS matrix product failed");
+  }
+
+  void apply_periodic_embedding(const double* density_ptr, const std::uint8_t* active_mask,
+                                double* fock_ptr) {
+    if (!periodic_mulliken.active()) return;
+    const double* d_tot = density_ptr;
+    if (spins == 2) {
+      cuda_ks_detail::sum_spin_density(stream, matrix, density_ptr, active_mask,
+                                       periodic_mulliken.scratch_mat);
+      d_tot = periodic_mulliken.scratch_mat;
+    }
+    // Column-major matrix storage: C = D * S^{1/2} stores column mu at [mu*n + nu],
+    // giving sum_nu C[mu*n + nu] * S^{1/2}[mu*n + nu] = (S^{1/2} D S^{1/2})_{mu,mu}.
+    multiply_matrix(d_tot, false, periodic_mulliken.s_half, nullptr,
+                    periodic_mulliken.scratch_mat2);
+    cuda_ks_detail::periodic_lowdin_charges_and_potential(
+        stream, n, periodic_mulliken.natoms, periodic_mulliken.ao_atom,
+        periodic_mulliken.ionic_charges, periodic_mulliken.b_shift, periodic_mulliken.a_response,
+        periodic_mulliken.scratch_mat2, periodic_mulliken.s_half, active_mask,
+        periodic_mulliken.scratch_q, periodic_mulliken.scratch_v, periodic_mulliken.energy);
+    if (fock_ptr != nullptr) {
+      cuda_ks_detail::periodic_lowdin_scale_rows(
+          stream, n, periodic_mulliken.ao_atom, periodic_mulliken.scratch_v,
+          periodic_mulliken.s_half, active_mask, periodic_mulliken.scratch_mat);
+      multiply_matrix(periodic_mulliken.s_half, false, periodic_mulliken.scratch_mat, nullptr,
+                      periodic_mulliken.scratch_mat2);
+      cuda_ks_detail::periodic_lowdin_sub_fock(stream, n, spins, periodic_mulliken.scratch_mat2,
+                                               active_mask, fock_ptr);
+    }
   }
 
   void multiply_spin(unsigned spin_count, const double* left, bool left_is_spin,
@@ -2735,13 +2771,19 @@ struct CudaKsPlan::Impl : KsStateStorage {
           pointer = static_cast<std::remove_reference_t<decltype(pointer)>>(raw);
           resource.state_device_bytes = sum(resource.state_device_bytes, bytes);
         };
+        const auto s_half_host =
+            integrals::compute_overlap_sqrt(provider.one_electron().overlap, n);
         alloc_periodic(periodic_mulliken.ao_atom, n * sizeof(std::uint32_t));
         alloc_periodic(periodic_mulliken.ionic_charges, nat * sizeof(double));
         alloc_periodic(periodic_mulliken.scratch_q, nat * sizeof(double));
         alloc_periodic(periodic_mulliken.scratch_v, nat * sizeof(double));
         alloc_periodic(periodic_mulliken.energy, sizeof(double));
+        alloc_periodic(periodic_mulliken.s_half, matrix * sizeof(double));
+        alloc_periodic(periodic_mulliken.scratch_mat, matrix * sizeof(double));
+        alloc_periodic(periodic_mulliken.scratch_mat2, matrix * sizeof(double));
         upload(periodic_mulliken.ao_atom, ao_atoms.data(), n * sizeof(std::uint32_t));
         upload(periodic_mulliken.ionic_charges, ionic.data(), nat * sizeof(double));
+        upload(periodic_mulliken.s_half, s_half_host.data(), matrix * sizeof(double));
         // Complete the async H2D copies from local pageable vectors before they leave scope.
         check(cudaStreamSynchronize(stream));
         ++movement.synchronizations;
@@ -3592,13 +3634,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     cuda_ks_detail::assemble_fock(stream, n, spins, hcore, j, exchange, exchange_coefficient,
                                   range_exchange, range_exchange_coefficient, potential.potential,
                                   enabled, fock);
-    if (periodic_mulliken.active()) {
-      cuda_ks_detail::add_periodic_mulliken_fock(
-          stream, n, spins, periodic_mulliken.natoms, periodic_mulliken.ao_atom,
-          periodic_mulliken.ionic_charges, periodic_mulliken.b_shift, periodic_mulliken.a_response,
-          density, overlap, enabled, periodic_mulliken.scratch_q, periodic_mulliken.scratch_v,
-          periodic_mulliken.energy, fock);
-    }
+    apply_periodic_embedding(density, enabled, fock);
     check(cudaGetLastError());
     const auto blocks = static_cast<unsigned>((elements + 127) / 128);
     const auto multiply = [&](const double* a, bool a_spin, bool transpose, const double* b,
@@ -3980,13 +4016,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // Only the compensated energy is consumed. Proposal/residual are either
     // the retained final state or dead preparation scratch; neither can be
     // exported as a new incumbent convergence proof.
-    if (periodic_mulliken.active()) {
-      cuda_ks_detail::add_periodic_mulliken_fock(
-          stream, n, spins, periodic_mulliken.natoms, periodic_mulliken.ao_atom,
-          periodic_mulliken.ionic_charges, periodic_mulliken.b_shift, periodic_mulliken.a_response,
-          density, overlap, final_enabled, periodic_mulliken.scratch_q, periodic_mulliken.scratch_v,
-          periodic_mulliken.energy, nullptr);
-    }
+    apply_periodic_embedding(density, final_enabled, nullptr);
     cuda_ks_detail::diagnostics(
         stream, n, spins, density, proposal, residual, hcore, overlap, j, exchange,
         exchange_coefficient, range_exchange, range_exchange_coefficient, potential.totals,
@@ -4808,13 +4838,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       cuda_ks_detail::assemble_fock(stream, n, spins, hcore, j, exchange, exchange_coefficient,
                                     range_exchange, range_exchange_coefficient, potential.potential,
                                     enabled, fock);
-      if (periodic_mulliken.active()) {
-        cuda_ks_detail::add_periodic_mulliken_fock(
-            stream, n, spins, periodic_mulliken.natoms, periodic_mulliken.ao_atom,
-            periodic_mulliken.ionic_charges, periodic_mulliken.b_shift,
-            periodic_mulliken.a_response, density, overlap, enabled, periodic_mulliken.scratch_q,
-            periodic_mulliken.scratch_v, periodic_mulliken.energy, fock);
-      }
+      apply_periodic_embedding(density, enabled, fock);
       check(cudaGetLastError());
       const auto blocks = static_cast<unsigned>((elements + 127) / 128);
       const auto multiply = [&](const double* a, bool a_spin, bool transpose, const double* b,
@@ -5905,14 +5929,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
         }
         const auto rotated_xc = xc->enqueue_replay_body(
             storage.density, elements, generativeqc::runtime::PrecisionPhase::StrictAudit);
-        if (periodic_mulliken.active()) {
-          cuda_ks_detail::add_periodic_mulliken_fock(
-              stream, n, spins, periodic_mulliken.natoms, periodic_mulliken.ao_atom,
-              periodic_mulliken.ionic_charges, periodic_mulliken.b_shift,
-              periodic_mulliken.a_response, storage.density, overlap, final_enabled,
-              periodic_mulliken.scratch_q, periodic_mulliken.scratch_v, periodic_mulliken.energy,
-              nullptr);
-        }
+        apply_periodic_embedding(storage.density, final_enabled, nullptr);
         cuda_ks_detail::diagnostics(stream, n, spins, storage.density, storage.density, residual,
                                     hcore, overlap, j, exchange, exchange_coefficient,
                                     range_exchange, range_exchange_coefficient, rotated_xc.totals,

@@ -72,6 +72,11 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
 /** Map each public AO index to its owning QM atom index. */
 [[nodiscard]] std::vector<std::uint32_t> public_ao_atom_indices(const core::System& system);
 
+/** Compute the symmetric square root S^{1/2} = U diag(sqrt(lambda)) U^T of a
+ * row-major symmetric positive-definite AO overlap matrix S (n x n). */
+[[nodiscard]] std::vector<double> compute_overlap_sqrt(std::span<const double> overlap,
+                                                       std::size_t n);
+
 /** Compute Mulliken atomic charges q_I = Z_I^ion - sum_{mu in I} (D S)_{mu,mu}
  * from total AO density D = P_alpha + P_beta and symmetric overlap S. */
 [[nodiscard]] std::vector<double> compute_mulliken_charges(const core::System& system,
@@ -83,25 +88,29 @@ struct PeriodicMullikenEvaluation {
   double energy{};
   /** Tr(D * dF_per) = -sum_I (Z_I^ion - q_I) * V_I (Hartree). */
   double fock_density_dot{};
+  /** Variational periodic atomic charges (Lowdin when periodic embedding is active,
+   * Mulliken otherwise). Lowdin populations n_mu = (S^{1/2} D S^{1/2})_{mu,mu} in [0, 2]
+   * prevent variational charge collapse on diffuse basis sets (e.g. ma-def2-svp-pol). */
   std::vector<double> mulliken_charges;
   /** V_I = b_I + (A q)_I (Hartree). */
   std::vector<double> atom_potential;
 };
 
-/** Evaluate self-consistent periodic Mulliken embedding energy and accumulate
- *   dF_{mu,nu} = -0.5 * (V_{atom(mu)} + V_{atom(nu)}) * S_{mu,nu}
- * into any non-empty Fock output span(s). */
+/** Evaluate self-consistent periodic Lowdin embedding energy and accumulate
+ *   dF = -S^{1/2} diag(V_{atom(mu)}) S^{1/2}
+ * into any non-empty Fock output span(s). When periodic embedding is inactive,
+ * returns standard Mulliken charges with zero periodic energy/Fock shift. */
 [[nodiscard]] PeriodicMullikenEvaluation evaluate_periodic_mulliken(
     const core::System& system, std::span<const double> total_density,
     std::span<const double> overlap, std::span<double> fock_add_alpha = {},
     std::span<double> fock_add_beta = {});
 
 /** Add the explicit fixed-density overlap-derivative nuclear gradient of
- * E_per = q^T b + 0.5 * q^T A q:
- *   dE_per/dR_K |_D = -sum_{mu,nu} 0.5 * (V_{atom(mu)} + V_{atom(nu)}) D_{mu,nu} dS_{mu,nu}/dR_K
- * into qm_gradient_add (+dE/dR, Hartree/Bohr). */
+ * periodic Lowdin E_per = q^T b + 0.5 * q^T A q via the exact Daleckii-Krein
+ * Frechet derivative of S^{1/2} into qm_gradient_add (+dE/dR, Hartree/Bohr). */
 void add_periodic_mulliken_nuclear_gradient(const core::System& system,
                                             std::span<const double> total_density,
+                                            std::span<const double> overlap,
                                             std::span<const double> atom_potential,
                                             std::vector<double>& qm_gradient_add);
 
