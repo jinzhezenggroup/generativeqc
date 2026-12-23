@@ -1319,6 +1319,7 @@ class BandStructureResult:
     state_identity: str
     periodic_backend: str
     labels: tuple[tuple[int, str], ...] = ()
+    spin_polarized: bool = False
 
     @property
     def n_kpoints(self) -> int:
@@ -1329,6 +1330,20 @@ class BandStructureResult:
     def n_bands(self) -> int:
         """Return the number of canonical bands per k-point."""
         return int(self.eigenvalues_eh.shape[1])
+
+    @property
+    def eigenvalues_alpha_eh(self) -> np.ndarray:
+        """Return the alpha-spin band eigenvalues in Hartree with shape ``(nk, n_mo)``."""
+        if self.spin_polarized:
+            return self.eigenvalues_eh[:, : self.n_bands // 2]
+        return self.eigenvalues_eh
+
+    @property
+    def eigenvalues_beta_eh(self) -> np.ndarray:
+        """Return the beta-spin band eigenvalues in Hartree with shape ``(nk, n_mo)``."""
+        if self.spin_polarized:
+            return self.eigenvalues_eh[:, self.n_bands // 2 :]
+        return self.eigenvalues_eh
 
     def to_payload(self) -> dict[str, object]:
         """Return a detached, JSON-serializable band-structure dictionary."""
@@ -1349,6 +1364,7 @@ class BandStructureResult:
             "state_identity": self.state_identity,
             "periodic_backend": self.periodic_backend,
             "labels": [[idx, label] for idx, label in self.labels],
+            "spin_polarized": self.spin_polarized,
         }
 
 
@@ -1373,6 +1389,7 @@ class DensityOfStatesResult:
     kpoints: KPointSampling
     state_identity: str
     periodic_backend: str
+    spin_polarized: bool = False
 
     def to_payload(self) -> dict[str, object]:
         """Return a detached, JSON-serializable DOS dictionary."""
@@ -1390,6 +1407,7 @@ class DensityOfStatesResult:
             "kpoints": self.kpoints.to_payload(),
             "state_identity": self.state_identity,
             "periodic_backend": self.periodic_backend,
+            "spin_polarized": self.spin_polarized,
         }
 
 
@@ -1420,6 +1438,7 @@ class PeriodicState:
         occupations: OccupationMetadata,
         ks_payload: typing.Any = None,
         density_fitting_payload: dict[str, object] | None = None,
+        spin_polarized: bool = False,
     ) -> None:
         """Bind an immutable converged native periodic SCF state handle."""
         self._lock = threading.Lock()
@@ -1427,6 +1446,7 @@ class PeriodicState:
         self._context = context
         self._calculation = calculation
         self._closed = False
+        self._spin_polarized = bool(spin_polarized)
         try:
             self._result = result
             self._cell = cell
@@ -1461,6 +1481,49 @@ class PeriodicState:
                 self._cbm_eh: float | None = None
                 self._band_gap_eh: float | None = None
                 self._direct_band_gap_eh: float | None = None
+            elif self._spin_polarized:
+                n_mo = n_bands // 2
+                spin_excess = cell.multiplicity - 1
+                n_alpha = (n_elec + spin_excess) // 2
+                n_beta = (n_elec - spin_excess) // 2
+                eigs_a = self._scf_eigenvalues[:, :n_mo]
+                eigs_b = self._scf_eigenvalues[:, n_mo : 2 * n_mo]
+                vbm_k_list: list[np.ndarray] = []
+                cbm_k_list: list[np.ndarray] = []
+                if 0 < n_alpha <= n_mo:
+                    vbm_k_list.append(eigs_a[:, n_alpha - 1])
+                if 0 <= n_alpha < n_mo:
+                    cbm_k_list.append(eigs_a[:, n_alpha])
+                if 0 < n_beta <= n_mo:
+                    vbm_k_list.append(eigs_b[:, n_beta - 1])
+                if 0 <= n_beta < n_mo:
+                    cbm_k_list.append(eigs_b[:, n_beta])
+                if not vbm_k_list:
+                    self._vbm_eh = None
+                    self._cbm_eh = None
+                    self._band_gap_eh = None
+                    self._direct_band_gap_eh = None
+                    self._fermi_level_eh = (
+                        float(self._scf_eigenvalues.max()) if n_bands > 0 else 0.0
+                    )
+                else:
+                    vbm_k = np.max(np.stack(vbm_k_list, axis=0), axis=0)
+                    vbm = float(vbm_k.max())
+                    self._vbm_eh = vbm
+                    if cbm_k_list:
+                        cbm_k = np.min(np.stack(cbm_k_list, axis=0), axis=0)
+                        cbm = float(cbm_k.min())
+                        self._cbm_eh = cbm
+                        self._band_gap_eh = max(0.0, cbm - vbm)
+                        self._direct_band_gap_eh = max(
+                            0.0, float((cbm_k - vbm_k).min())
+                        )
+                        self._fermi_level_eh = 0.5 * (vbm + cbm)
+                    else:
+                        self._cbm_eh = None
+                        self._band_gap_eh = None
+                        self._direct_band_gap_eh = None
+                        self._fermi_level_eh = vbm
             else:
                 n_occ = n_elec // 2
                 if n_occ <= 0 or n_occ > n_bands:
@@ -1543,6 +1606,11 @@ class PeriodicState:
     def state_identity(self) -> str:
         """Return the canonical scientific hash identifying this periodic state."""
         return self._state_identity
+
+    @property
+    def spin_polarized(self) -> bool:
+        """Return whether this periodic state is spin-polarized (UKS)."""
+        return self._spin_polarized
 
     @property
     def fermi_level_eh(self) -> float:
@@ -1737,6 +1805,7 @@ class PeriodicState:
             state_identity=self._state_identity,
             periodic_backend=self._periodic_backend,
             labels=cleaned_labels,
+            spin_polarized=self._spin_polarized,
         )
 
     def density_of_states(
@@ -1844,7 +1913,8 @@ class PeriodicState:
             kernel = (sigma / math.pi) / (x * x + sigma * sigma)
             cdf = 0.5 + (1.0 / math.pi) * np.arctan(x / sigma)
 
-        wk = (2.0 * weights)[:, None, None]
+        spin_factor = 1.0 if self._spin_polarized else 2.0
+        wk = (spin_factor * weights)[:, None, None]
         total_dos = np.sum(wk * kernel, axis=(0, 1))
         integrated_dos = np.sum(wk * cdf, axis=(0, 1))
 
@@ -1865,6 +1935,7 @@ class PeriodicState:
             kpoints=dos_kpoints,
             state_identity=self._state_identity,
             periodic_backend=self._periodic_backend,
+            spin_polarized=self._spin_polarized,
         )
 
 

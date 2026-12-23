@@ -172,6 +172,7 @@ slow_paths=(
   # modulo slot. Route to compiler-heavy-a loadfile (8m18s) so heavy DFT phonon
   # checks stay off core-a..f.
   tests/python/test_periodic_phonons.py
+  tests/python/test_periodic_uks.py
   # Run 43221290971: the new 181-case emitted-g oracle used 133 worker
   # seconds in core-b. Keep its module fixture on the existing compiler
   # loadfile lane, without inserting a slot into ordinary core ownership.
@@ -733,7 +734,8 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_host_ks_nuclear_hessian.py \
       tests/python/test_ccsdt_cbs_native.py \
       tests/python/test_uccsd_t_owner.py \
-      tests/python/test_host_gga_ordered.py; do
+      tests/python/test_host_gga_ordered.py \
+      tests/python/test_periodic_uks.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi

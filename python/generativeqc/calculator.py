@@ -219,7 +219,7 @@ def _canonical_periodic_pbe0_ir(method_ir: typing.Any) -> bool:
 
     if (
         method_ir.identifier != "PBE0"
-        or method_ir.spin != "unpolarized"
+        or method_ir.spin not in ("unpolarized", "polarized")
         or len(method_ir.primitives) != 2
     ):
         return False
@@ -1948,7 +1948,13 @@ class Calculator(
                 )
             )
         ) or (
-            self._method in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS)
+            self._method
+            in (
+                _native.METHOD_PBE_RKS,
+                _native.METHOD_R2SCAN_RKS,
+                _native.METHOD_PBE_UKS,
+                _native.METHOD_R2SCAN_UKS,
+            )
             and (
                 self._device_name == "cpu"
                 or (
@@ -1960,14 +1966,19 @@ class Calculator(
             and self._dispersion_method_ir is None
             and self._automatic_libxc_name is None
             and self._ks_options is not None
-            and self._ks_options.method_ir.spin == "unpolarized"
+            and self._ks_options.method_ir.spin
+            == (
+                "polarized"
+                if self._method in (_native.METHOD_PBE_UKS, _native.METHOD_R2SCAN_UKS)
+                else "unpolarized"
+            )
             and (
                 (
                     self._ks_options.method_ir.identifier in ("PBE", "R2SCAN")
                     and len(self._ks_options.method_ir.primitives) == 1
                 )
                 or (
-                    self._method == _native.METHOD_PBE_RKS
+                    self._method in (_native.METHOD_PBE_RKS, _native.METHOD_PBE_UKS)
                     and _canonical_periodic_pbe0_ir(self._ks_options.method_ir)
                 )
             )
@@ -1977,9 +1988,11 @@ class Calculator(
             _is_periodic_dft = self._method in (
                 _native.METHOD_PBE_RKS,
                 _native.METHOD_R2SCAN_RKS,
+                _native.METHOD_PBE_UKS,
+                _native.METHOD_R2SCAN_UKS,
             )
             _is_periodic_pbe0 = (
-                self._method == _native.METHOD_PBE_RKS
+                self._method in (_native.METHOD_PBE_RKS, _native.METHOD_PBE_UKS)
                 and self._ks_options is not None
                 and _canonical_periodic_pbe0_ir(self._ks_options.method_ir)
             )
@@ -3269,11 +3282,16 @@ class Calculator(
 
         if not isinstance(cell, PeriodicCellType):
             raise TypeError("converge_periodic_state requires a Cell instance")
-        if self._method not in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS):
+        if self._method not in (
+            _native.METHOD_PBE_RKS,
+            _native.METHOD_R2SCAN_RKS,
+            _native.METHOD_PBE_UKS,
+            _native.METHOD_R2SCAN_UKS,
+        ):
             raise NotImplementedError(
                 f"converge_periodic_state is currently admitted only for periodic "
-                f"Gaussian DFT methods (pbe-rks, r2scan-rks, pbe0-rks), not "
-                f"{self._method_name!r}"
+                f"Gaussian DFT methods (pbe-rks, r2scan-rks, pbe0-rks, pbe-uks, "
+                f"r2scan-uks, pbe0-uks), not {self._method_name!r}"
             )
         retained: list[typing.Any] = []
         owner = self._singlepoint_context
@@ -3334,6 +3352,9 @@ class Calculator(
             occupations=resolved_occupations,
             ks_payload=ks_payload,
             density_fitting_payload=df_payload,
+            spin_polarized=(
+                self._method in (_native.METHOD_PBE_UKS, _native.METHOD_R2SCAN_UKS)
+            ),
         )
 
     def periodic_force_constants(

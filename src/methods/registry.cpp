@@ -156,7 +156,9 @@ void validate_system(const MethodDefinition& definition, const core::System& sys
   if (system.periodic.enabled &&
       definition.provider.domain.method != GENERATIVEQC_METHOD_GFN2_XTB &&
       definition.provider.domain.method != GENERATIVEQC_METHOD_PBE_RKS &&
-      definition.provider.domain.method != GENERATIVEQC_METHOD_R2SCAN_RKS) {
+      definition.provider.domain.method != GENERATIVEQC_METHOD_R2SCAN_RKS &&
+      definition.provider.domain.method != GENERATIVEQC_METHOD_PBE_UKS &&
+      definition.provider.domain.method != GENERATIVEQC_METHOD_R2SCAN_UKS) {
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "periodic boundary conditions are not yet admitted for this method");
   }

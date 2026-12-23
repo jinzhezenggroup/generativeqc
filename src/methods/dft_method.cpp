@@ -6138,11 +6138,20 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     }
     if (descriptor.method == GENERATIVEQC_METHOD_PBE_RKS) {
       xc_functional_ = dft::PeriodicXcFunctional::Pbe;
+      unrestricted_ = false;
     } else if (descriptor.method == GENERATIVEQC_METHOD_R2SCAN_RKS) {
       xc_functional_ = dft::PeriodicXcFunctional::R2scan;
+      unrestricted_ = false;
+    } else if (descriptor.method == GENERATIVEQC_METHOD_PBE_UKS) {
+      xc_functional_ = dft::PeriodicXcFunctional::Pbe;
+      unrestricted_ = true;
+    } else if (descriptor.method == GENERATIVEQC_METHOD_R2SCAN_UKS) {
+      xc_functional_ = dft::PeriodicXcFunctional::R2scan;
+      unrestricted_ = true;
     } else {
-      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic Gaussian DFT currently admits only RKS PBE, r2SCAN, and PBE0");
+      throw MethodError(
+          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+          "periodic Gaussian DFT currently admits only RKS/UKS PBE, r2SCAN, and PBE0");
     }
     if (descriptor.ks_options != nullptr) {
       const auto& ks = *descriptor.ks_options;
@@ -6155,28 +6164,34 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
           ks.semilocal_components == nullptr) {
         throw MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-            "periodic Gaussian DFT currently admits only RKS PBE, r2SCAN, and global hybrid PBE0");
+            "periodic Gaussian DFT currently admits only RKS/UKS PBE, r2SCAN, and global hybrid "
+            "PBE0");
       }
       bool is_pbe0 = false;
-      if (ks.exchange_term_count == 1u && descriptor.method == GENERATIVEQC_METHOD_PBE_RKS) {
+      if (ks.exchange_term_count == 1u &&
+          (descriptor.method == GENERATIVEQC_METHOD_PBE_RKS ||
+           descriptor.method == GENERATIVEQC_METHOD_PBE_UKS)) {
+        const double expected_fock_coeff = unrestricted_
+                                               ? -ks.exchange_terms[0].coefficient
+                                               : (-0.5 * ks.exchange_terms[0].coefficient);
         if (ks.exchange_terms == nullptr ||
             ks.exchange_terms[0].operator_kind != GENERATIVEQC_KS_EXCHANGE_FULL_RANGE ||
             !std::isfinite(ks.exchange_terms[0].coefficient) ||
             std::abs(ks.exchange_terms[0].coefficient - 0.25) > 1.0e-12 ||
             !std::isfinite(ks.exchange_terms[0].fock_coefficient) ||
-            std::abs(ks.exchange_terms[0].fock_coefficient +
-                     0.5 * ks.exchange_terms[0].coefficient) > 1.0e-12 ||
+            std::abs(ks.exchange_terms[0].fock_coefficient - expected_fock_coeff) > 1.0e-12 ||
             !std::isfinite(ks.exchange_terms[0].omega) || ks.exchange_terms[0].omega != 0.0) {
           throw MethodError(
               GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-              "periodic PBE0 RKS requires exact full-range exchange with fraction 0.25");
+              "periodic PBE0 requires exact full-range exchange with fraction 0.25");
         }
         is_pbe0 = true;
         xc_functional_ = dft::PeriodicXcFunctional::Pbe0;
       } else if (ks.exchange_term_count != 0u) {
         throw MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-            "periodic Gaussian DFT currently admits only RKS PBE, r2SCAN, and global hybrid PBE0");
+            "periodic Gaussian DFT currently admits only RKS/UKS PBE, r2SCAN, and global hybrid "
+            "PBE0");
       }
       const std::string_view expected_x =
           (xc_functional_ == dft::PeriodicXcFunctional::R2scan) ? "MGGA_X_R2SCAN" : "GGA_X_PBE";
@@ -6247,7 +6262,19 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
           "periodic PBE RKS currently requires electrically neutral cells (charge == 0)");
     }
-    if (system_.periodic.is_smeared()) {
+    if (unrestricted_) {
+      if (system_.multiplicity < 1u || system_.electron_count <= 0) {
+        throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                          "periodic UKS requires multiplicity >= 1 and a positive electron count");
+      }
+      const int spin_excess = static_cast<int>(system_.multiplicity) - 1;
+      if (spin_excess > system_.electron_count ||
+          ((system_.electron_count + spin_excess) % 2) != 0) {
+        throw MethodError(
+            GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+            "periodic UKS multiplicity is incompatible with the unit-cell electron count");
+      }
+    } else if (system_.periodic.is_smeared()) {
       if (system_.multiplicity != 1u || system_.electron_count <= 0) {
         throw MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -6279,7 +6306,8 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   void invalidate_result() override { last_converged_state_.reset(); }
   [[nodiscard]] std::optional<std::size_t> periodic_band_capacity() const override {
     if (!last_converged_state_ || !last_converged_state_->converged) return std::nullopt;
-    return last_converged_state_->nbf;
+    return last_converged_state_->unrestricted ? (2u * last_converged_state_->nbf)
+                                               : last_converged_state_->nbf;
   }
   [[nodiscard]] PeriodicBandEvaluation evaluate_periodic_bands(
       const std::vector<core::PeriodicKPoint>& band_kpoints,
@@ -6290,6 +6318,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     }
     dft::PeriodicRksOptions options;
     options.xc_functional = xc_functional_;
+    options.unrestricted = unrestricted_;
     options.max_iterations = max_iterations_;
     options.diis_history = diis_history_;
     options.energy_tolerance = energy_tolerance_;
@@ -6341,6 +6370,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   Result execute_periodic_impl(bool compute_forces, bool compute_stress) override {
     dft::PeriodicRksOptions options;
     options.xc_functional = xc_functional_;
+    options.unrestricted = unrestricted_;
     options.max_iterations = max_iterations_;
     options.diis_history = diis_history_;
     options.energy_tolerance = energy_tolerance_;
@@ -6418,6 +6448,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   std::optional<dft::PeriodicRksResult> last_converged_state_;
   generativeqc_backend backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};
   dft::PeriodicXcFunctional xc_functional_{dft::PeriodicXcFunctional::Pbe};
+  bool unrestricted_{false};
   int device_id_{0};
   unsigned max_iterations_{100};
   unsigned diis_history_{8};
