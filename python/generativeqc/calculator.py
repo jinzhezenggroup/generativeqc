@@ -1991,6 +1991,9 @@ class Calculator(
                     ),
                 )
 
+        if not hasattr(self, "_capabilities"):
+            return
+
         def _periodic_dft_admitted() -> bool:
             if (
                 self._capabilities.family != "density_functional"

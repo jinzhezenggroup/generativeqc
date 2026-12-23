@@ -86,6 +86,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_system_create_builtin_auxiliary_v1](#native-c-generativeqc-system-create-builtin-auxiliary-v1)
 - [generativeqc_system_destroy](#native-c-generativeqc-system-destroy)
 - [generativeqc_system_create_ecp](#native-c-generativeqc-system-create-ecp)
+- [generativeqc_system_create_periodic_ecp_v1](#native-c-generativeqc-system-create-periodic-ecp-v1)
 - [generativeqc_system_ecp_integrals](#native-c-generativeqc-system-ecp-integrals)
 - [generativeqc_system_one_electron_gradient_cuda](#native-c-generativeqc-system-one-electron-gradient-cuda)
 - [generativeqc_batch_get_last_fock_builds](#native-c-generativeqc-batch-get-last-fock-builds)
@@ -2351,6 +2352,33 @@ and destruction. No concurrent execute/query or destroy/use is supported.
 
 **Units.** Coordinates and ECP radial expressions use atomic units; matrix derivatives are
 positive energy derivatives, not forces.
+
+(native-c-generativeqc-system-create-periodic-ecp-v1)=
+## generativeqc_system_create_periodic_ecp_v1
+
+Source: [system_hf.h](../../include/generativeqc/c_api/system_hf.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_system_create_periodic_ecp_v1 ( generativeqc_context * context , const generativeqc_periodic_system_descriptor_v1 * descriptor , const int32_t * core_electrons , const generativeqc_ecp_term * terms , size_t term_count , generativeqc_system * * system ) ;
+```
+
+**Behavior.** Create a 3-D periodic system with scalar Gaussian residual ECP terms.
+
+**Inputs.** Initialize descriptor with sizeof(generativeqc_periodic_system_descriptor_v1) and
+GENERATIVEQC_ABI_VERSION, with 3-D pbc={1,1,1} and right-handed direct lattice in Bohr;
+core_electrons has atom_count entries and terms has term_count entries matching
+generativeqc_system_create_ecp.
+
+**Outputs.** Returns a new owning periodic system handle on success with copied/validated ECP data.
+
+**Lifetime.** Copies atoms, basis, lattice, core counts, and ECP terms; no caller array is retained.
+
+**Errors.** INVALID_ARGUMENT denotes invalid pointers/counts/lattice or ECP parameters; ABI_MISMATCH
+denotes incompatible versioned descriptors; NOT_IMPLEMENTED denotes non-3-D periodicity.
+
+**Execution.** Synchronous; serialize calls involving the same context.
+
+**Units.** Coordinates, lattice vectors, and ECP radial expressions use atomic units (Bohr).
 
 (native-c-generativeqc-system-ecp-integrals)=
 ## generativeqc_system_ecp_integrals

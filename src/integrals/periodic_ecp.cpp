@@ -195,6 +195,15 @@ std::vector<ShiftedAoImage> build_shifted_aos_for_center(const core::PeriodicCel
   return images;
 }
 
+// Exact modulo-1 product helper matching periodic_gaussian.cpp so large
+// reciprocal-lattice-equivalent fractional coordinates (e.g. 1e16 or 1e308)
+// preserve exact Bloch phases without floating-point overflow or drift.
+inline double exact_frac_cycles_mul(double kr, double n) noexcept {
+  const double hi = kr * n;
+  const double lo = std::fma(kr, n, -hi);
+  return (hi - std::round(hi)) + (lo - std::round(lo));
+}
+
 // Compute Bloch phases exp(+i * 2*pi * (k_frac . n_lat)) for every k-point and
 // every shifted AO image.
 std::vector<std::complex<double>> build_image_phases(
@@ -204,11 +213,16 @@ std::vector<std::complex<double>> build_image_phases(
   std::vector<std::complex<double>> phases(nk * nimg);
   for (std::size_t m = 0; m < nk; ++m) {
     const auto& kf = kpoints[m].fractional;
+    const double kr0 = kf[0] - std::round(kf[0]);
+    const double kr1 = kf[1] - std::round(kf[1]);
+    const double kr2 = kf[2] - std::round(kf[2]);
     for (std::size_t idx = 0; idx < nimg; ++idx) {
       const auto& n = images[idx].n_lat;
-      const double phase =
-          kTwoPi * (kf[0] * static_cast<double>(n[0]) + kf[1] * static_cast<double>(n[1]) +
-                    kf[2] * static_cast<double>(n[2]));
+      double cycles = exact_frac_cycles_mul(kr0, static_cast<double>(n[0])) +
+                      exact_frac_cycles_mul(kr1, static_cast<double>(n[1])) +
+                      exact_frac_cycles_mul(kr2, static_cast<double>(n[2]));
+      cycles -= std::round(cycles);
+      const double phase = kTwoPi * cycles;
       phases[m * nimg + idx] = {std::cos(phase), std::sin(phase)};
     }
   }

@@ -419,6 +419,63 @@ def test_periodic_b3lyp_uks_and_bands() -> None:
     assert np.all(np.isfinite(bands.eigenvalues_beta_eh))
 
 
+def test_periodic_dispersion_memory_budget_and_smearing_diagnostics() -> None:
+    """Verify periodic dispersion honors memory budget and smeared energy_components."""
+    cell = _h2_cell(a=6.2)
+    with pytest.raises(RuntimeError, match=r"GENERATIVEQC error 7|maximum_bytes"):
+        gqc.Calculator(
+            "pbe-d3(bj)-rks",
+            basis="sto-3g",
+            device="cpu",
+            dispersion_memory_budget_bytes=1,
+        ).singlepoint(cell)
+    with pytest.raises(RuntimeError, match=r"GENERATIVEQC error 7|maximum_bytes"):
+        gqc.Calculator(
+            "pbe-d4-rks",
+            basis="sto-3g",
+            device="cpu",
+            dispersion_memory_budget_bytes=1,
+        ).singlepoint(cell)
+
+    from generativeqc.periodic import OccupationMetadata
+
+    occ = OccupationMetadata.fermi_dirac(smearing_width_eh=0.02)
+    res = gqc.Calculator(
+        "pbe-d3(bj)-rks",
+        basis="sto-3g",
+        device="cpu",
+        energy_tolerance=1e-10,
+        density_tolerance=1e-8,
+    ).singlepoint(cell, occupations=occ)
+    assert res.converged
+    assert res.periodic is not None
+    ec = res.periodic.energy_components
+    assert ec is not None
+    assert abs(ec["total"] - res.energy) < 1e-12
+    assert abs((ec["internal"] + ec["entropy"]) - ec["free"]) < 1e-12
+
+
+def test_periodic_ecp_large_reciprocal_equivalent_kpoint() -> None:
+    """Verify periodic ECP phases reduce reciprocal-equivalent fractional k-points."""
+    cell = _silicon_ecp_cell(a=12.0, distorted=False)
+    lanl2dz = load_ecp_basis("lanl2dz")
+    calc = gqc.Calculator(
+        "pbe-rks",
+        basis=lanl2dz,
+        device="cpu",
+        energy_tolerance=1e-10,
+        density_tolerance=1e-8,
+    )
+    e_gamma = calc.singlepoint(
+        cell, kpoints=KPointSampling.explicit(((0.0, 0.0, 0.0),), (1.0,))
+    )
+    e_shifted = calc.singlepoint(
+        cell, kpoints=KPointSampling.explicit(((1e16, 0.0, 0.0),), (1.0,))
+    )
+    assert e_gamma.converged and e_shifted.converged
+    assert abs(e_gamma.energy - e_shifted.energy) < 1e-10
+
+
 # ---------------------------------------------------------------------------
 # Real-GPU CUDA parity across ECP, dispersion, and compiler-imported XC/hybrids
 # ---------------------------------------------------------------------------

@@ -85,8 +85,8 @@ def test_periodic_pbe0_capabilities_and_fail_closed_nonuniform_kpoints() -> None
             _h2_triclinic_cell(), properties=("energy",), kpoints=non_uniform
         )
 
-    # Custom MethodIR carrying non-canonical exact-exchange fraction must not
-    # advertise periodic exact exchange.
+    # Custom full-range global hybrid MethodIR is admitted by general compiled
+    # periodic hybrids, while non-HSE06 long-range-separated hybrids stay rejected.
     from fractions import Fraction
 
     from generativeqc_compiler.method.spec import (
@@ -96,8 +96,8 @@ def test_periodic_pbe0_capabilities_and_fail_closed_nonuniform_kpoints() -> None
         SemilocalXCPrimitive,
     )
 
-    non_canonical_pbe0 = MethodIR(
-        identifier="PBE0",
+    custom_global_hybrid = MethodIR(
+        identifier="PBE50",
         spin="unpolarized",
         primitives=(
             SemilocalXCPrimitive(
@@ -113,9 +113,13 @@ def test_periodic_pbe0_capabilities_and_fail_closed_nonuniform_kpoints() -> None
             ExactExchangePrimitive(coefficient=Fraction(1, 2)),
         ),
     )
-    custom_calc = Calculator(non_canonical_pbe0, basis="sto-3g", device="cpu")
-    assert custom_calc.capabilities.periodic.supported is False
-    assert custom_calc.capabilities.periodic.supports_exact_exchange is False
+    custom_calc = Calculator(custom_global_hybrid, basis="sto-3g", device="cpu")
+    assert custom_calc.capabilities.periodic.supported is True
+    assert custom_calc.capabilities.periodic.supports_exact_exchange is True
+
+    rsh_calc = Calculator("cam-b3lyp-rks", basis="sto-3g", device="cpu")
+    assert rsh_calc.capabilities.periodic.supported is False
+    assert rsh_calc.capabilities.periodic.supports_exact_exchange is False
 
     # Huge equivalent fractional k-point coordinates (e.g. 1e308 == 0 mod 1) must
     # reduce identically to the reference 2x1x1 uniform mesh before q = k_n - k_m.

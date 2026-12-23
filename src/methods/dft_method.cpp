@@ -6115,11 +6115,13 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
                                  core::System system,
                                  const generativeqc_method_descriptor& descriptor,
                                  const core::System* auxiliary_basis,
-                                 const named_ks::Dispersion* dispersion = nullptr)
+                                 const named_ks::Dispersion* dispersion = nullptr,
+                                 std::uint64_t dispersion_maximum_bytes = 0)
       : PreparedCalculation(context.requested_backend, context.device_id),
         capabilities_(capabilities),
         system_(std::move(system)),
         backend_(context.requested_backend),
+        dispersion_maximum_bytes_(dispersion_maximum_bytes),
         device_id_(context.device_id),
         max_iterations_(descriptor.max_iterations == 0u ? 100u : descriptor.max_iterations),
         diis_history_(descriptor.diis_history == 0u ? 8u : descriptor.diis_history),
@@ -6543,6 +6545,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     if (compute_stress && periodic_result.has_stress) {
       result.stress = periodic_result.stress;
     }
+    double dispersion_energy = 0.0;
     if (dispersion_.has_value() && dispersion_->kind != 0u) {
       core::PeriodicCell cell;
       std::string disp_err;
@@ -6551,11 +6554,15 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
         throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT, disp_err);
       }
       dft::dispersion::PeriodicDispersionResult disp_res;
+      bool budget_exceeded = false;
       if (!dft::dispersion::evaluate_periodic_dispersion(
-              cell, system_, *dispersion_, compute_forces, compute_stress, disp_res, disp_err)) {
-        throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+              cell, system_, *dispersion_, compute_forces, compute_stress, disp_res, disp_err,
+              dispersion_maximum_bytes_, &budget_exceeded)) {
+        throw MethodError(budget_exceeded ? GENERATIVEQC_STATUS_OUT_OF_MEMORY
+                                          : GENERATIVEQC_STATUS_INTERNAL_ERROR,
                           disp_err.empty() ? "periodic dispersion evaluation failed" : disp_err);
       }
+      dispersion_energy = disp_res.energy;
       result.energy += disp_res.energy;
       if (compute_forces && disp_res.has_forces) {
         for (std::size_t i = 0; i < result.forces.size(); ++i) {
@@ -6583,8 +6590,8 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
       occ_diag.smearing_width_eh = system_.periodic.smearing_width_eh;
       occ_diag.fermi_level_eh = periodic_result.fermi_level;
       occ_diag.entropy_energy_eh = periodic_result.entropy_energy;
-      occ_diag.internal_energy_eh = periodic_result.internal_energy;
-      occ_diag.free_energy_eh = periodic_result.total_energy;
+      occ_diag.internal_energy_eh = periodic_result.internal_energy + dispersion_energy;
+      occ_diag.free_energy_eh = periodic_result.total_energy + dispersion_energy;
       result.periodic_occupation_diagnostic = occ_diag;
     }
     if (periodic_result.converged) {
@@ -6608,6 +6615,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
   std::uint32_t cuda_functional_code_{0};
   double exact_exchange_fraction_{0.0};
   std::optional<named_ks::Dispersion> dispersion_;
+  std::uint64_t dispersion_maximum_bytes_{0};
   int device_id_{0};
   unsigned max_iterations_{100};
   unsigned diis_history_{8};
@@ -6665,7 +6673,7 @@ std::unique_ptr<PreparedCalculation> prepare_composed_dft_calculation(
                         "periodic Gaussian DFT does not yet admit composed PT2 terms");
     }
     return std::make_unique<PeriodicPbePreparedCalculation>(
-        capabilities, context, system, descriptor, auxiliary_basis, dispersion);
+        capabilities, context, system, descriptor, auxiliary_basis, dispersion, maximum_bytes);
   }
   auto owner = prepare_ks_batch(capabilities, context, {system}, descriptor,
                                 GENERATIVEQC_BATCH_ENABLE_WARM_STARTS, auxiliary_basis, dispersion,

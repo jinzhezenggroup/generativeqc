@@ -2,6 +2,7 @@
 #define GENERATIVEQC_DFT_DISPERSION_PERIODIC_DISPERSION_HPP
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -34,11 +35,17 @@ struct PeriodicDispersionResult {
  *   2: D3(0)  (two-body + optional ATM three-body when s9 > 0)
  *   3: D4-EEQ (3-D Ewald periodic EEQ charges + two-body + optional ATM;
  *              composite_profile == 0)
+ *
+ * When `maximum_bytes > 0`, every simultaneously retained workspace buffer
+ * (neighbor lists, reciprocal vectors, dense D4 EEQ matrix, and atom arrays)
+ * is bounded against `maximum_bytes` before allocation; exceeding the limit
+ * sets `*budget_exceeded = true` (when non-null) and returns `false`.
  */
 bool evaluate_periodic_dispersion(const core::PeriodicCell& cell, const core::System& system,
                                   const methods::named_ks::Dispersion& dispersion,
                                   bool compute_forces, bool compute_stress,
-                                  PeriodicDispersionResult& out, std::string& error);
+                                  PeriodicDispersionResult& out, std::string& error,
+                                  std::uint64_t maximum_bytes = 0, bool* budget_exceeded = nullptr);
 
 }  // namespace generativeqc::dft::dispersion
 

@@ -34,6 +34,54 @@ struct PeriodicNeighbor {
   double r{};
 };
 
+// Tracks simultaneously retained heap workspace in periodic dispersion and
+// fails closed before exceeding a caller-configured maximum_bytes cap.
+class DispersionMemoryTracker {
+ public:
+  explicit DispersionMemoryTracker(std::uint64_t limit_bytes, bool* budget_exceeded,
+                                   std::string& error) noexcept
+      : limit_(limit_bytes), budget_exceeded_(budget_exceeded), error_(error) {}
+
+  bool reserve_bytes(std::uint64_t bytes) {
+    if (limit_ == 0u) {
+      used_ += bytes;
+      return true;
+    }
+    if (bytes > limit_ || used_ > limit_ - bytes) {
+      if (budget_exceeded_ != nullptr) *budget_exceeded_ = true;
+      error_ = "periodic dispersion workspace exceeds configured maximum_bytes";
+      return false;
+    }
+    used_ += bytes;
+    return true;
+  }
+
+  bool reserve_array(std::size_t count, std::size_t elem_bytes, std::uint64_t* charged = nullptr) {
+    if (count == 0u || elem_bytes == 0u) {
+      if (charged != nullptr) *charged = 0u;
+      return true;
+    }
+    if (count > std::numeric_limits<std::uint64_t>::max() / elem_bytes) {
+      if (budget_exceeded_ != nullptr) *budget_exceeded_ = true;
+      error_ = "periodic dispersion workspace byte count overflowed";
+      return false;
+    }
+    const std::uint64_t bytes =
+        static_cast<std::uint64_t>(count) * static_cast<std::uint64_t>(elem_bytes);
+    if (!reserve_bytes(bytes)) return false;
+    if (charged != nullptr) *charged = bytes;
+    return true;
+  }
+
+  void release(std::uint64_t bytes) noexcept { used_ = (bytes >= used_) ? 0u : (used_ - bytes); }
+
+ private:
+  std::uint64_t limit_{0u};
+  std::uint64_t used_{0u};
+  bool* budget_exceeded_{nullptr};
+  std::string& error_;
+};
+
 std::array<int, 3> lattice_bounds_for_cutoff(const core::PeriodicCell& cell, double cutoff) {
   std::array<int, 3> n_max{0, 0, 0};
   const auto& b_norms = cell.reciprocal_norms();
@@ -45,9 +93,15 @@ std::array<int, 3> lattice_bounds_for_cutoff(const core::PeriodicCell& cell, dou
 
 // Enumerate all periodic neighbors (j, T) != (i, 0) within `cutoff` of atom `i`.
 bool build_periodic_neighbors(const core::PeriodicCell& cell, const std::vector<double>& xyz,
-                              std::size_t nat, double cutoff,
+                              std::size_t nat, double cutoff, DispersionMemoryTracker& tracker,
                               std::vector<std::vector<PeriodicNeighbor>>& neighbors,
-                              std::string& error) {
+                              std::uint64_t& tracked_bytes, std::string& error) {
+  tracked_bytes = 0u;
+  std::uint64_t outer_bytes = 0u;
+  if (!tracker.reserve_array(nat, sizeof(std::vector<PeriodicNeighbor>), &outer_bytes)) {
+    return false;
+  }
+  tracked_bytes += outer_bytes;
   neighbors.assign(nat, {});
   if (!(cutoff > 0.0)) return true;
   const double cutoff_sq = cutoff * cutoff;
@@ -84,6 +138,17 @@ bool build_periodic_neighbors(const core::PeriodicCell& cell, const std::vector<
               return false;
             }
             if (r2 > cutoff_sq) continue;
+            if (list.size() == list.capacity()) {
+              const std::size_t old_cap = list.capacity();
+              const std::size_t new_cap = (old_cap == 0u) ? 8u : (old_cap * 2u);
+              std::uint64_t growth_bytes = 0u;
+              if (!tracker.reserve_array(new_cap - old_cap, sizeof(PeriodicNeighbor),
+                                         &growth_bytes)) {
+                return false;
+              }
+              tracked_bytes += growth_bytes;
+              list.reserve(new_cap);
+            }
             list.push_back(PeriodicNeighbor{j, {dx, dy, dz}, r2, std::sqrt(r2)});
           }
         }
@@ -139,7 +204,8 @@ void finalize_result(double energy, double volume, std::size_t nat, bool compute
 
 bool evaluate_periodic_d3(const core::PeriodicCell& cell, const std::vector<std::int32_t>& z,
                           const std::vector<double>& xyz, const methods::named_ks::Dispersion& disp,
-                          bool compute_forces, bool compute_stress, PeriodicDispersionResult& out,
+                          bool compute_forces, bool compute_stress,
+                          DispersionMemoryTracker& tracker, PeriodicDispersionResult& out,
                           std::string& error) {
   const std::size_t nat = z.size();
   const bool is_bj = (disp.kind == 1u);
@@ -161,13 +227,23 @@ bool evaluate_periodic_d3(const core::PeriodicCell& cell, const std::vector<std:
   const double alpha8 = alpha6 + 2.0;
 
   const bool need_deriv = compute_forces || compute_stress;
+  // Reserve atom-scale workspace (grad, cn, weights, dweights, adjoints, output forces).
+  if (!tracker.reserve_array(
+          (need_deriv ? 3u * nat : 0u) + (compute_forces ? 3u * nat : 0u) + 16u * nat,
+          sizeof(double))) {
+    return false;
+  }
   std::vector<double> grad(need_deriv ? 3u * nat : 0u, 0.0);
   std::array<double, 9> virial{};
   std::vector<double>* grad_ptr = compute_forces ? &grad : nullptr;
   std::array<double, 9>* virial_ptr = compute_stress ? &virial : nullptr;
 
   std::vector<std::vector<PeriodicNeighbor>> cn_nbrs;
-  if (!build_periodic_neighbors(cell, xyz, nat, cn_cutoff, cn_nbrs, error)) return false;
+  std::uint64_t cn_nbrs_bytes = 0u;
+  if (!build_periodic_neighbors(cell, xyz, nat, cn_cutoff, tracker, cn_nbrs, cn_nbrs_bytes,
+                                error)) {
+    return false;
+  }
 
   std::vector<double> cn(nat, 0.0);
   for (std::size_t i = 0; i < nat; ++i) {
@@ -191,66 +267,79 @@ bool evaluate_periodic_d3(const core::PeriodicCell& cell, const std::vector<std:
   double total_energy = 0.0;
 
   // Two-body lattice sum: ordered pairs (i, (j, T)) weighted by 1/2.
-  std::vector<std::vector<PeriodicNeighbor>> pair_nbrs;
-  if (!build_periodic_neighbors(cell, xyz, nat, pair_cutoff, pair_nbrs, error)) return false;
+  {
+    std::vector<std::vector<PeriodicNeighbor>> pair_nbrs;
+    std::uint64_t pair_nbrs_bytes = 0u;
+    if (!build_periodic_neighbors(cell, xyz, nat, pair_cutoff, tracker, pair_nbrs, pair_nbrs_bytes,
+                                  error)) {
+      return false;
+    }
 
-  for (std::size_t i = 0; i < nat; ++i) {
-    for (const auto& nbr : pair_nbrs[i]) {
-      const std::size_t j = nbr.atom;
-      const auto c =
-          d3_detail::coefficient(i, j, z.data(), tables, weights.data(), dweights.data());
-      if (!std::isfinite(c.c6) || !std::isfinite(c.first_cn) || !std::isfinite(c.second_cn)) {
-        error = "periodic D3 encountered non-finite C6 coefficient";
-        return false;
-      }
-      const double rr = 3.0 * tables.elements[z[i] - 1].r4r2 * tables.elements[z[j] - 1].r4r2;
-      double phi = 0.0;
-      double dphi_over_r = 0.0;
-      if (is_bj) {
-        const double rd = disp.a1 * std::sqrt(rr) + disp.a2;
-        if (!(rr > 0.0) || !(rd > 0.0)) {
-          error = "periodic D3(BJ) invalid damping parameters";
+    for (std::size_t i = 0; i < nat; ++i) {
+      for (const auto& nbr : pair_nbrs[i]) {
+        const std::size_t j = nbr.atom;
+        const auto c =
+            d3_detail::coefficient(i, j, z.data(), tables, weights.data(), dweights.data());
+        if (!std::isfinite(c.c6) || !std::isfinite(c.first_cn) || !std::isfinite(c.second_cn)) {
+          error = "periodic D3 encountered non-finite C6 coefficient";
           return false;
         }
-        double pair_val[2];
-        ::generativeqc::generated::dispersion::bj_damping(nbr.r2, rr, rd, disp.s6, disp.s8,
-                                                          pair_val);
-        phi = pair_val[0];
-        dphi_over_r = pair_val[1];
-      } else {
-        const double r0 = tables.pairs[d3_detail::pair_index(z[i], z[j])].vdw_radius;
-        if (!(rr > 0.0) || !(r0 > 0.0) || !(disp.rs6 > 0.0) || !(disp.rs8 > 0.0)) {
-          error = "periodic D3(0) invalid damping parameters";
-          return false;
+        const double rr = 3.0 * tables.elements[z[i] - 1].r4r2 * tables.elements[z[j] - 1].r4r2;
+        double phi = 0.0;
+        double dphi_over_r = 0.0;
+        if (is_bj) {
+          const double rd = disp.a1 * std::sqrt(rr) + disp.a2;
+          if (!(rr > 0.0) || !(rd > 0.0)) {
+            error = "periodic D3(BJ) invalid damping parameters";
+            return false;
+          }
+          double pair_val[2];
+          ::generativeqc::generated::dispersion::bj_damping(nbr.r2, rr, rd, disp.s6, disp.s8,
+                                                            pair_val);
+          phi = pair_val[0];
+          dphi_over_r = pair_val[1];
+        } else {
+          const double r0 = tables.pairs[d3_detail::pair_index(z[i], z[j])].vdw_radius;
+          if (!(rr > 0.0) || !(r0 > 0.0) || !(disp.rs6 > 0.0) || !(disp.rs8 > 0.0)) {
+            error = "periodic D3(0) invalid damping parameters";
+            return false;
+          }
+          const auto t6 = d3_zero_detail::damped_inverse_power<6>(nbr.r, disp.rs6 * r0, alpha6);
+          const auto t8 = d3_zero_detail::damped_inverse_power<8>(nbr.r, disp.rs8 * r0, alpha8);
+          phi = disp.s6 * t6.value + disp.s8 * rr * t8.value;
+          dphi_over_r =
+              disp.s6 * t6.derivative_over_distance + disp.s8 * rr * t8.derivative_over_distance;
         }
-        const auto t6 = d3_zero_detail::damped_inverse_power<6>(nbr.r, disp.rs6 * r0, alpha6);
-        const auto t8 = d3_zero_detail::damped_inverse_power<8>(nbr.r, disp.rs8 * r0, alpha8);
-        phi = disp.s6 * t6.value + disp.s8 * rr * t8.value;
-        dphi_over_r =
-            disp.s6 * t6.derivative_over_distance + disp.s8 * rr * t8.derivative_over_distance;
-      }
 
-      double dcut = 0.0;
-      const double cut = d3_detail::smooth_cutoff(nbr.r, pair_cutoff, pair_switch, dcut);
-      double projected[1];
-      ::generativeqc::generated::dispersion::radial_scatter(nbr.r, dcut, projected);
-      double damped[2];
-      ::generativeqc::generated::dispersion::product_response(phi, cut, dphi_over_r, projected[0],
-                                                              damped);
-      const double de = -0.5 * c.c6 * damped[0];
-      total_energy += de;
-      adjoints[i] += -0.5 * c.first_cn * damped[0];
-      adjoints[j] += -0.5 * c.second_cn * damped[0];
-      if (need_deriv) {
-        accumulate_pair_deriv(i, j, nbr.vec, -0.5 * c.c6 * damped[1], grad_ptr, virial_ptr);
+        double dcut = 0.0;
+        const double cut = d3_detail::smooth_cutoff(nbr.r, pair_cutoff, pair_switch, dcut);
+        double projected[1];
+        ::generativeqc::generated::dispersion::radial_scatter(nbr.r, dcut, projected);
+        double damped[2];
+        ::generativeqc::generated::dispersion::product_response(phi, cut, dphi_over_r, projected[0],
+                                                                damped);
+        const double de = -0.5 * c.c6 * damped[0];
+        total_energy += de;
+        adjoints[i] += -0.5 * c.first_cn * damped[0];
+        adjoints[j] += -0.5 * c.second_cn * damped[0];
+        if (need_deriv) {
+          accumulate_pair_deriv(i, j, nbr.vec, -0.5 * c.c6 * damped[1], grad_ptr, virial_ptr);
+        }
       }
     }
+    pair_nbrs.clear();
+    pair_nbrs.shrink_to_fit();
+    tracker.release(pair_nbrs_bytes);
   }
 
   // Optional three-body ATM term (s9 > 0).
   if (disp.s9 != 0.0) {
     std::vector<std::vector<PeriodicNeighbor>> atm_nbrs;
-    if (!build_periodic_neighbors(cell, xyz, nat, atm_cutoff, atm_nbrs, error)) return false;
+    std::uint64_t atm_nbrs_bytes = 0u;
+    if (!build_periodic_neighbors(cell, xyz, nat, atm_cutoff, tracker, atm_nbrs, atm_nbrs_bytes,
+                                  error)) {
+      return false;
+    }
     const double atm_cut2 = atm_cutoff * atm_cutoff;
     constexpr double kOneThird = 1.0 / 3.0;
 
@@ -320,6 +409,9 @@ bool evaluate_periodic_d3(const core::PeriodicCell& cell, const std::vector<std:
         }
       }
     }
+    atm_nbrs.clear();
+    atm_nbrs.shrink_to_fit();
+    tracker.release(atm_nbrs_bytes);
   }
 
   // Backpropagate CN adjoints into forces and virial stress.
@@ -352,8 +444,11 @@ struct RecipVec {
   double g2{};
 };
 
-std::vector<RecipVec> build_recip_vectors(const core::PeriodicCell& cell, double g_cut) {
-  std::vector<RecipVec> gvecs;
+bool build_recip_vectors(const core::PeriodicCell& cell, double g_cut,
+                         DispersionMemoryTracker& tracker, std::vector<RecipVec>& gvecs,
+                         std::uint64_t& tracked_bytes) {
+  gvecs.clear();
+  tracked_bytes = 0u;
   const auto& a_norms = cell.direct_norms();
   const auto& recip = cell.reciprocal_lattice();
   std::array<int, 3> m_max{0, 0, 0};
@@ -369,18 +464,30 @@ std::vector<RecipVec> build_recip_vectors(const core::PeriodicCell& cell, double
         const double gy = m0 * recip[1] + m1 * recip[4] + m2 * recip[7];
         const double gz = m0 * recip[2] + m1 * recip[5] + m2 * recip[8];
         const double g2 = gx * gx + gy * gy + gz * gz;
-        if (g2 <= g_cut2) gvecs.push_back(RecipVec{{gx, gy, gz}, g2});
+        if (g2 <= g_cut2) {
+          if (gvecs.size() == gvecs.capacity()) {
+            const std::size_t old_cap = gvecs.capacity();
+            const std::size_t new_cap = (old_cap == 0u) ? 16u : (old_cap * 2u);
+            std::uint64_t growth_bytes = 0u;
+            if (!tracker.reserve_array(new_cap - old_cap, sizeof(RecipVec), &growth_bytes)) {
+              return false;
+            }
+            tracked_bytes += growth_bytes;
+            gvecs.reserve(new_cap);
+          }
+          gvecs.push_back(RecipVec{{gx, gy, gz}, g2});
+        }
       }
     }
   }
-  return gvecs;
+  return true;
 }
 
 bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<std::int32_t>& z,
                               const std::vector<double>& xyz, double total_charge,
                               const methods::named_ks::Dispersion& disp, bool compute_forces,
-                              bool compute_stress, PeriodicDispersionResult& out,
-                              std::string& error) {
+                              bool compute_stress, DispersionMemoryTracker& tracker,
+                              PeriodicDispersionResult& out, std::string& error) {
   if (disp.composite_profile != 0u) {
     error = "periodic composite D4+gCP profiles are not yet admitted";
     return false;
@@ -412,6 +519,19 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
       (disp.charge_cn_cutoff > 0.0) ? disp.charge_cn_cutoff : kEEQCutoff;
 
   const bool need_deriv = compute_forces || compute_stress;
+  const std::size_t m_sz = nat + 1u;
+  if (m_sz > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+      m_sz > std::numeric_limits<std::size_t>::max() / m_sz) {
+    error = "periodic D4-EEQ matrix dimensions overflowed";
+    return false;
+  }
+  // Reserve atom-scale arrays, dense EEQ matrix (m*m), LU pivots, and output forces.
+  if (!tracker.reserve_array((need_deriv ? 3u * nat : 0u) + (compute_forces ? 3u * nat : 0u) +
+                                 m_sz * m_sz + (need_deriv ? 3u : 2u) * m_sz + 29u * nat,
+                             sizeof(double)) ||
+      !tracker.reserve_array(m_sz, sizeof(int))) {
+    return false;
+  }
   std::vector<double> grad(need_deriv ? 3u * nat : 0u, 0.0);
   std::array<double, 9> virial{};
   std::vector<double>* grad_ptr = compute_forces ? &grad : nullptr;
@@ -419,7 +539,11 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
 
   // 1. Periodic EEQ2019 charges via 3-D Ewald summation.
   std::vector<std::vector<PeriodicNeighbor>> eeq_cn_nbrs;
-  if (!build_periodic_neighbors(cell, xyz, nat, charge_cn_cutoff, eeq_cn_nbrs, error)) return false;
+  std::uint64_t eeq_cn_nbrs_bytes = 0u;
+  if (!build_periodic_neighbors(cell, xyz, nat, charge_cn_cutoff, tracker, eeq_cn_nbrs,
+                                eeq_cn_nbrs_bytes, error)) {
+    return false;
+  }
 
   std::vector<double> eeq_raw_cn(nat, 0.0);
   for (std::size_t i = 0; i < nat; ++i) {
@@ -448,12 +572,20 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
   const double ewald_g_cut = 2.0 * eta_ew * 6.0;
 
   std::vector<std::vector<PeriodicNeighbor>> ewald_nbrs;
-  if (!build_periodic_neighbors(cell, xyz, nat, ewald_r_cut, ewald_nbrs, error)) return false;
-  const auto gvecs = build_recip_vectors(cell, ewald_g_cut);
+  std::uint64_t ewald_nbrs_bytes = 0u;
+  if (!build_periodic_neighbors(cell, xyz, nat, ewald_r_cut, tracker, ewald_nbrs, ewald_nbrs_bytes,
+                                error)) {
+    return false;
+  }
+  std::vector<RecipVec> gvecs;
+  std::uint64_t gvecs_bytes = 0u;
+  if (!build_recip_vectors(cell, ewald_g_cut, tracker, gvecs, gvecs_bytes)) {
+    return false;
+  }
 
-  const int m = static_cast<int>(nat) + 1;
-  std::vector<double> a_mat(static_cast<std::size_t>(m) * m, 0.0);
-  std::vector<double> rhs_vec(static_cast<std::size_t>(m), 0.0);
+  const int m = static_cast<int>(m_sz);
+  std::vector<double> a_mat(m_sz * m_sz, 0.0);
+  std::vector<double> rhs_vec(m_sz, 0.0);
   std::vector<double> rhs_cn_slope(nat, 0.0);
   const double bg_const = -kPi / (vol * eta_ew * eta_ew);
 
@@ -487,9 +619,9 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
 
   // Reciprocal-space Ewald contribution to A_{ij}.
   const double four_pi_over_v = 4.0 * kPi / vol;
+  std::vector<double> cos_gr(nat), sin_gr(nat);
   for (const auto& gv : gvecs) {
     const double coeff = four_pi_over_v * std::exp(-gv.g2 * inv_4eta2) / gv.g2;
-    std::vector<double> cos_gr(nat), sin_gr(nat);
     for (std::size_t i = 0; i < nat; ++i) {
       const double gr =
           gv.g[0] * xyz[3u * i] + gv.g[1] * xyz[3u * i + 1u] + gv.g[2] * xyz[3u * i + 2u];
@@ -503,7 +635,7 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
     }
   }
 
-  std::vector<int> pivots(static_cast<std::size_t>(m), 0);
+  std::vector<int> pivots(m_sz, 0);
   std::vector<double> q_sol = rhs_vec;
   if (!eeq_detail::lu_factor(a_mat.data(), m, pivots.data()) ||
       !eeq_detail::lu_solve(a_mat.data(), m, pivots.data(), q_sol.data())) {
@@ -511,9 +643,25 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
     return false;
   }
 
+  if (!need_deriv) {
+    eeq_cn_nbrs.clear();
+    eeq_cn_nbrs.shrink_to_fit();
+    tracker.release(eeq_cn_nbrs_bytes);
+    ewald_nbrs.clear();
+    ewald_nbrs.shrink_to_fit();
+    tracker.release(ewald_nbrs_bytes);
+    gvecs.clear();
+    gvecs.shrink_to_fit();
+    tracker.release(gvecs_bytes);
+  }
+
   // 2. Periodic D4 coordination numbers & weights.
   std::vector<std::vector<PeriodicNeighbor>> d4_cn_nbrs;
-  if (!build_periodic_neighbors(cell, xyz, nat, p.cn_cutoff, d4_cn_nbrs, error)) return false;
+  std::uint64_t d4_cn_nbrs_bytes = 0u;
+  if (!build_periodic_neighbors(cell, xyz, nat, p.cn_cutoff, tracker, d4_cn_nbrs, d4_cn_nbrs_bytes,
+                                error)) {
+    return false;
+  }
 
   std::vector<double> d4_cn(nat, 0.0);
   for (std::size_t i = 0; i < nat; ++i) {
@@ -536,31 +684,42 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
   double total_energy = 0.0;
 
   // 3. Periodic D4 two-body lattice sum.
-  std::vector<std::vector<PeriodicNeighbor>> pair_nbrs;
-  if (!build_periodic_neighbors(cell, xyz, nat, p.pair_cutoff, pair_nbrs, error)) return false;
+  {
+    std::vector<std::vector<PeriodicNeighbor>> pair_nbrs;
+    std::uint64_t pair_nbrs_bytes = 0u;
+    if (!build_periodic_neighbors(cell, xyz, nat, p.pair_cutoff, tracker, pair_nbrs,
+                                  pair_nbrs_bytes, error)) {
+      return false;
+    }
 
-  for (std::size_t i = 0; i < nat; ++i) {
-    for (const auto& nbr : pair_nbrs[i]) {
-      const std::size_t j = nbr.atom;
-      const auto c = d4_detail::coefficient(static_cast<int>(i), static_cast<int>(j), z.data(),
-                                            d4_tables, w.data(), wc.data(), wq.data());
-      const auto damping =
-          math::pair_damping(d4_tables.elements[z[i] - 1], d4_tables.elements[z[j] - 1], nbr.r2,
-                             p.s6, p.s8, p.a1, p.a2);
-      total_energy += -0.5 * c.c6 * damping.value;
-      q_adj[i] += -0.5 * c.qi * damping.value;
-      q_adj[j] += -0.5 * c.qj * damping.value;
-      cn_adj[i] += -0.5 * c.ci * damping.value;
-      cn_adj[j] += -0.5 * c.cj * damping.value;
-      if (need_deriv) {
-        accumulate_pair_deriv(i, j, nbr.vec, -0.5 * c.c6 * damping.derivative, grad_ptr,
-                              virial_ptr);
+    for (std::size_t i = 0; i < nat; ++i) {
+      for (const auto& nbr : pair_nbrs[i]) {
+        const std::size_t j = nbr.atom;
+        const auto c = d4_detail::coefficient(static_cast<int>(i), static_cast<int>(j), z.data(),
+                                              d4_tables, w.data(), wc.data(), wq.data());
+        const auto damping =
+            math::pair_damping(d4_tables.elements[z[i] - 1], d4_tables.elements[z[j] - 1], nbr.r2,
+                               p.s6, p.s8, p.a1, p.a2);
+        total_energy += -0.5 * c.c6 * damping.value;
+        q_adj[i] += -0.5 * c.qi * damping.value;
+        q_adj[j] += -0.5 * c.qj * damping.value;
+        cn_adj[i] += -0.5 * c.ci * damping.value;
+        cn_adj[j] += -0.5 * c.cj * damping.value;
+        if (need_deriv) {
+          accumulate_pair_deriv(i, j, nbr.vec, -0.5 * c.c6 * damping.derivative, grad_ptr,
+                                virial_ptr);
+        }
       }
     }
+    pair_nbrs.clear();
+    pair_nbrs.shrink_to_fit();
+    tracker.release(pair_nbrs_bytes);
   }
 
   // 4. Periodic D4 zero-charge ATM three-body sum (s9 != 0).
   if (p.s9 != 0.0) {
+    std::uint64_t atm_weights_bytes = 0u;
+    if (!tracker.reserve_array(21u * nat, sizeof(double), &atm_weights_bytes)) return false;
     std::vector<double> w0(7u * nat, 0.0);
     std::vector<double> wc0(7u * nat, 0.0);
     std::vector<double> wq0(7u * nat, 0.0);
@@ -568,7 +727,11 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
                        w0.data(), wc0.data(), wq0.data());
 
     std::vector<std::vector<PeriodicNeighbor>> atm_nbrs;
-    if (!build_periodic_neighbors(cell, xyz, nat, p.atm_cutoff, atm_nbrs, error)) return false;
+    std::uint64_t atm_nbrs_bytes = 0u;
+    if (!build_periodic_neighbors(cell, xyz, nat, p.atm_cutoff, tracker, atm_nbrs, atm_nbrs_bytes,
+                                  error)) {
+      return false;
+    }
     const double atm_cut2 = p.atm_cutoff * p.atm_cutoff;
     constexpr double kOneThird = 1.0 / 3.0;
 
@@ -614,6 +777,10 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
         }
       }
     }
+    atm_nbrs.clear();
+    atm_nbrs.shrink_to_fit();
+    tracker.release(atm_nbrs_bytes);
+    tracker.release(atm_weights_bytes);
   }
 
   // 5. Backpropagate D4 CN adjoints and periodic EEQ charge-response adjoint.
@@ -734,7 +901,9 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
 bool evaluate_periodic_dispersion(const core::PeriodicCell& cell, const core::System& system,
                                   const methods::named_ks::Dispersion& dispersion,
                                   bool compute_forces, bool compute_stress,
-                                  PeriodicDispersionResult& out, std::string& error) {
+                                  PeriodicDispersionResult& out, std::string& error,
+                                  std::uint64_t maximum_bytes, bool* budget_exceeded) {
+  if (budget_exceeded != nullptr) *budget_exceeded = false;
   if (dispersion.kind == 0u) {
     out = PeriodicDispersionResult{};
     out.has_forces = compute_forces;
@@ -743,6 +912,11 @@ bool evaluate_periodic_dispersion(const core::PeriodicCell& cell, const core::Sy
     return true;
   }
   const std::size_t nat = system.atoms.size();
+  DispersionMemoryTracker tracker(maximum_bytes, budget_exceeded, error);
+  if (!tracker.reserve_array(nat, sizeof(std::int32_t)) ||
+      !tracker.reserve_array(3u * nat, sizeof(double))) {
+    return false;
+  }
   std::vector<std::int32_t> z(nat);
   std::vector<double> xyz(3u * nat);
   for (std::size_t i = 0; i < nat; ++i) {
@@ -752,12 +926,12 @@ bool evaluate_periodic_dispersion(const core::PeriodicCell& cell, const core::Sy
     xyz[3u * i + 2u] = system.atoms[i].position[2];
   }
   if (dispersion.kind == 1u || dispersion.kind == 2u) {
-    return evaluate_periodic_d3(cell, z, xyz, dispersion, compute_forces, compute_stress, out,
-                                error);
+    return evaluate_periodic_d3(cell, z, xyz, dispersion, compute_forces, compute_stress, tracker,
+                                out, error);
   }
   if (dispersion.kind == 3u) {
     return evaluate_periodic_d4_eeq(cell, z, xyz, static_cast<double>(system.charge), dispersion,
-                                    compute_forces, compute_stress, out, error);
+                                    compute_forces, compute_stress, tracker, out, error);
   }
   error = "periodic dispersion currently admits only D3(BJ), D3(0), and D4-EEQ";
   return false;
