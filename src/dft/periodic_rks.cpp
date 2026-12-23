@@ -2609,8 +2609,7 @@ bool integrate_periodic_kpoints_uks(
         if (is_r2scan) {
           if (tau_spin[s] < 0.0 && tau_spin[s] > -1.0e-12) tau_spin[s] = 0.0;
           if (tau_spin[s] < 0.0 || !std::isfinite(tau_spin[s])) {
-            error =
-                "periodic k-point UKS r2SCAN quadrature encountered negative or non-finite tau";
+            error = "periodic k-point UKS r2SCAN quadrature encountered negative or non-finite tau";
             return false;
           }
         }
@@ -3060,7 +3059,8 @@ bool evaluate_periodic_kpoints_xc_derivatives(
         }
         if (rho_spin[s] < 0.0 || !std::isfinite(rho_spin[s])) {
           if (tls_err[tid].empty()) {
-            tls_err[tid] = "periodic k-point XC gradient encountered negative or non-finite density";
+            tls_err[tid] =
+                "periodic k-point XC gradient encountered negative or non-finite density";
           }
           return;
         }
@@ -3078,8 +3078,7 @@ bool evaluate_periodic_kpoints_xc_derivatives(
       if (rho_spin[0] + rho_spin[1] == 0.0) continue;
 
       double exc_pt = 0.0;
-      double vr[2]{0.0, 0.0}, vgx[2]{0.0, 0.0}, vgy[2]{0.0, 0.0}, vgz[2]{0.0, 0.0},
-          vt[2]{0.0, 0.0};
+      double vr[2]{0.0, 0.0}, vgx[2]{0.0, 0.0}, vgy[2]{0.0, 0.0}, vgz[2]{0.0, 0.0}, vt[2]{0.0, 0.0};
       if (is_r2scan) {
         try {
           const auto val = evaluate_r2scan_point(rho_spin, grad_spin, tau_spin);
@@ -3134,8 +3133,7 @@ bool evaluate_periodic_kpoints_xc_derivatives(
               const auto yxmu = yx_ptrs[s][km];
               const auto yymu = yy_ptrs[s][km];
               const auto yzmu = yz_ptrs[s][km];
-              const auto c1 =
-                  m2w * (vr[s] * zmu + vgx[s] * yxmu + vgy[s] * yymu + vgz[s] * yzmu);
+              const auto c1 = m2w * (vr[s] * zmu + vgx[s] * yxmu + vgy[s] * yymu + vgz[s] * yzmu);
               const auto hx_c = m2w * (vgx[s] * zmu + vt[s] * yxmu);
               const auto hy_c = m2w * (vgy[s] * zmu + vt[s] * yymu);
               const auto hz_c = m2w * (vgz[s] * zmu + vt[s] * yzmu);
@@ -3169,8 +3167,7 @@ bool evaluate_periodic_kpoints_xc_derivatives(
               const auto yxmu = yx_ptrs[s][km];
               const auto yymu = yy_ptrs[s][km];
               const auto yzmu = yz_ptrs[s][km];
-              const auto c1 =
-                  m2w * (vr[s] * zmu + vgx[s] * yxmu + vgy[s] * yymu + vgz[s] * yzmu);
+              const auto c1 = m2w * (vr[s] * zmu + vgx[s] * yxmu + vgy[s] * yymu + vgz[s] * yzmu);
               const auto hx_c = m2w * (vgx[s] * zmu + vt[s] * yxmu);
               const auto hy_c = m2w * (vgy[s] * zmu + vt[s] * yymu);
               const auto hz_c = m2w * (vgz[s] * zmu + vt[s] * yzmu);
@@ -3911,8 +3908,10 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
   const std::size_t nbf = one_e.nbf;
   const bool is_smeared = (options.occupation_scheme != core::PeriodicOccupationScheme::Fixed);
   const int spin_excess = static_cast<int>(normalized_orb.multiplicity) - 1;
-  const std::size_t n_alpha = static_cast<std::size_t>((normalized_orb.electron_count + spin_excess) / 2);
-  const std::size_t n_beta = static_cast<std::size_t>((normalized_orb.electron_count - spin_excess) / 2);
+  const std::size_t n_alpha =
+      static_cast<std::size_t>((normalized_orb.electron_count + spin_excess) / 2);
+  const std::size_t n_beta =
+      static_cast<std::size_t>((normalized_orb.electron_count - spin_excess) / 2);
   const double target_n_alpha = static_cast<double>(n_alpha);
   const double target_n_beta = static_cast<double>(n_beta);
   std::vector<double> k_weights(nk, 0.0);
@@ -4052,14 +4051,12 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
     coeff_beta_k[m] = coeff_alpha_k[m];
   }
   if (is_smeared) {
-    if (!detail::solve_periodic_smeared_spin_occupations(options.occupation_scheme,
-                                                         options.smearing_width_eh, target_n_alpha,
-                                                         eps_alpha_k, k_weights, smeared_alpha,
-                                                         error) ||
-        !detail::solve_periodic_smeared_spin_occupations(options.occupation_scheme,
-                                                         options.smearing_width_eh, target_n_beta,
-                                                         eps_beta_k, k_weights, smeared_beta,
-                                                         error)) {
+    if (!detail::solve_periodic_smeared_spin_occupations(
+            options.occupation_scheme, options.smearing_width_eh, target_n_alpha, eps_alpha_k,
+            k_weights, smeared_alpha, error) ||
+        !detail::solve_periodic_smeared_spin_occupations(
+            options.occupation_scheme, options.smearing_width_eh, target_n_beta, eps_beta_k,
+            k_weights, smeared_beta, error)) {
       return false;
     }
     current_entropy = smeared_alpha.entropy_energy + smeared_beta.entropy_energy;
@@ -4168,9 +4165,8 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
       e_nuc += wk * trace_product_hermitian(densities_tot_k[m], one_e.nuclear_k[m]);
       e_j += 0.5 * wk * trace_product_hermitian(densities_tot_k[m], j_k[m]);
 
-      const auto res_a =
-          commutator_residual_complex(fock_alpha_k[m], densities_alpha_k[m], one_e.overlap_k[m],
-                                      nbf);
+      const auto res_a = commutator_residual_complex(fock_alpha_k[m], densities_alpha_k[m],
+                                                     one_e.overlap_k[m], nbf);
       const auto res_b =
           commutator_residual_complex(fock_beta_k[m], densities_beta_k[m], one_e.overlap_k[m], nbf);
       for (std::size_t i = 0; i < nbf * nbf; ++i) {
@@ -4212,14 +4208,12 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
                                        coeff_beta_k[m]);
     }
     if (is_smeared) {
-      if (!detail::solve_periodic_smeared_spin_occupations(options.occupation_scheme,
-                                                           options.smearing_width_eh,
-                                                           target_n_alpha, eps_alpha_k, k_weights,
-                                                           smeared_alpha, error) ||
-          !detail::solve_periodic_smeared_spin_occupations(options.occupation_scheme,
-                                                           options.smearing_width_eh,
-                                                           target_n_beta, eps_beta_k, k_weights,
-                                                           smeared_beta, error)) {
+      if (!detail::solve_periodic_smeared_spin_occupations(
+              options.occupation_scheme, options.smearing_width_eh, target_n_alpha, eps_alpha_k,
+              k_weights, smeared_alpha, error) ||
+          !detail::solve_periodic_smeared_spin_occupations(
+              options.occupation_scheme, options.smearing_width_eh, target_n_beta, eps_beta_k,
+              k_weights, smeared_beta, error)) {
         return false;
       }
       current_entropy = smeared_alpha.entropy_energy + smeared_beta.entropy_energy;
@@ -4228,18 +4222,15 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
     }
     double ddiff_sq = 0.0;
     for (std::size_t m = 0; m < nk; ++m) {
-      auto next_da =
-          is_smeared ? density_from_occupations_complex(coeff_alpha_k[m],
-                                                        smeared_alpha.occupations_k[m], nbf,
-                                                        nmo_k[m])
-                     : density_from_canonical_orbitals_spin_complex(coeff_alpha_k[m], nbf,
-                                                                    nmo_k[m], n_alpha);
-      auto next_db =
-          is_smeared ? density_from_occupations_complex(coeff_beta_k[m],
-                                                        smeared_beta.occupations_k[m], nbf,
-                                                        nmo_k[m])
-                     : density_from_canonical_orbitals_spin_complex(coeff_beta_k[m], nbf,
-                                                                    nmo_k[m], n_beta);
+      auto next_da = is_smeared
+                         ? density_from_occupations_complex(
+                               coeff_alpha_k[m], smeared_alpha.occupations_k[m], nbf, nmo_k[m])
+                         : density_from_canonical_orbitals_spin_complex(coeff_alpha_k[m], nbf,
+                                                                        nmo_k[m], n_alpha);
+      auto next_db = is_smeared ? density_from_occupations_complex(
+                                      coeff_beta_k[m], smeared_beta.occupations_k[m], nbf, nmo_k[m])
+                                : density_from_canonical_orbitals_spin_complex(coeff_beta_k[m], nbf,
+                                                                               nmo_k[m], n_beta);
       const double wk = kpoints[m].weight;
       for (std::size_t i = 0; i < nbf * nbf; ++i) {
         const auto da = next_da[i] - densities_alpha_k[m][i];
@@ -4322,14 +4313,12 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
       solve_canonical_roothaan_complex(fock_beta_k[m], x_k[m], nbf, nmo_k[m], eps_beta_k[m],
                                        coeff_beta_k[m]);
     }
-    if (!detail::solve_periodic_smeared_spin_occupations(options.occupation_scheme,
-                                                         options.smearing_width_eh, target_n_alpha,
-                                                         eps_alpha_k, k_weights, smeared_alpha,
-                                                         error) ||
-        !detail::solve_periodic_smeared_spin_occupations(options.occupation_scheme,
-                                                         options.smearing_width_eh, target_n_beta,
-                                                         eps_beta_k, k_weights, smeared_beta,
-                                                         error)) {
+    if (!detail::solve_periodic_smeared_spin_occupations(
+            options.occupation_scheme, options.smearing_width_eh, target_n_alpha, eps_alpha_k,
+            k_weights, smeared_alpha, error) ||
+        !detail::solve_periodic_smeared_spin_occupations(
+            options.occupation_scheme, options.smearing_width_eh, target_n_beta, eps_beta_k,
+            k_weights, smeared_beta, error)) {
       return false;
     }
     current_entropy = smeared_alpha.entropy_energy + smeared_beta.entropy_energy;
@@ -4361,8 +4350,8 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
       w_mats_k[m].resize(nbf * nbf);
       for (std::size_t i = 0; i < nbf * nbf; ++i) w_mats_k[m][i] = wa[i] + wb[i];
       if (is_pbe0) {
-        // Explicit dS derivative of E_K^mad = -(ax/2) xi_Mad sum w_m (Tr[Da S Da S] + Tr[Db S Db S])
-        // enters -Tr[W_eff dS] via W_eff += +(ax * xi_Mad) * (Da S Da + Db S Db).
+        // Explicit dS derivative of E_K^mad = -(ax/2) xi_Mad sum w_m (Tr[Da S Da S] + Tr[Db S Db
+        // S]) enters -Tr[W_eff dS] via W_eff += +(ax * xi_Mad) * (Da S Da + Db S Db).
         const auto dsd_a = triple_hermitian_complex(densities_alpha_k[m], one_e.overlap_k[m]);
         const double fac = ax * madelung_const;
         for (std::size_t i = 0; i < nbf * nbf; ++i) w_mats_k[m][i] += fac * dsd_a[i];
@@ -4395,10 +4384,9 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
         !integrals::evaluate_periodic_rs_gdf_kpoints_derivatives(
             cell, normalized_orb, normalized_aux, df, densities_tot_k, gopt, p_g_df, p_s_df,
             error) ||
-        !evaluate_periodic_kpoints_xc_derivatives(cell, normalized_orb, grid_shells, ao_trans, grid,
-                                                  options.grid_spec, kpoints, nbf,
-                                                  densities_alpha_k, options.xc_functional, p_g_xc,
-                                                  p_s_xc, error, &densities_beta_k)) {
+        !evaluate_periodic_kpoints_xc_derivatives(
+            cell, normalized_orb, grid_shells, ao_trans, grid, options.grid_spec, kpoints, nbf,
+            densities_alpha_k, options.xc_functional, p_g_xc, p_s_xc, error, &densities_beta_k)) {
       return false;
     }
     if (is_pbe0) {
@@ -5346,10 +5334,8 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
   std::vector<std::size_t> nmo_band(nbk, 0u);
   std::size_t min_nmo = nbf;
 
-  auto build_hermitian_fock = [&](std::size_t b,
-                                  const std::vector<std::complex<double>>& vxc_b,
-                                  const std::vector<std::complex<double>>* k_b,
-                                  double k_scale) {
+  auto build_hermitian_fock = [&](std::size_t b, const std::vector<std::complex<double>>& vxc_b,
+                                  const std::vector<std::complex<double>>* k_b, double k_scale) {
     std::vector<std::complex<double>> fock_b(nbf * nbf, {0.0, 0.0});
     for (std::size_t i = 0; i < nbf; ++i) {
       const double v_ii = vxc_b[i * nbf + i].real();
@@ -5387,8 +5373,8 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
         build_hermitian_fock(b, vxc_band_k[b], is_pbe0 ? &k_band_k[b] : nullptr, k_scale);
     solve_canonical_roothaan_complex(fock_a, x_b, nbf, nmo_band[b], eps_band[b], coeff_band[b]);
     if (is_uks) {
-      const auto fock_b = build_hermitian_fock(
-          b, vxc_band_beta_k[b], is_pbe0 ? &k_band_beta_k[b] : nullptr, ax);
+      const auto fock_b =
+          build_hermitian_fock(b, vxc_band_beta_k[b], is_pbe0 ? &k_band_beta_k[b] : nullptr, ax);
       solve_canonical_roothaan_complex(fock_b, x_b, nbf, nmo_band[b], eps_band_beta[b],
                                        coeff_band_beta[b]);
     }

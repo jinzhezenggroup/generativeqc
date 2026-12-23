@@ -6168,9 +6168,8 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
             "PBE0");
       }
       bool is_pbe0 = false;
-      if (ks.exchange_term_count == 1u &&
-          (descriptor.method == GENERATIVEQC_METHOD_PBE_RKS ||
-           descriptor.method == GENERATIVEQC_METHOD_PBE_UKS)) {
+      if (ks.exchange_term_count == 1u && (descriptor.method == GENERATIVEQC_METHOD_PBE_RKS ||
+                                           descriptor.method == GENERATIVEQC_METHOD_PBE_UKS)) {
         const double expected_fock_coeff = unrestricted_
                                                ? -ks.exchange_terms[0].coefficient
                                                : (-0.5 * ks.exchange_terms[0].coefficient);
@@ -6181,9 +6180,8 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
             !std::isfinite(ks.exchange_terms[0].fock_coefficient) ||
             std::abs(ks.exchange_terms[0].fock_coefficient - expected_fock_coeff) > 1.0e-12 ||
             !std::isfinite(ks.exchange_terms[0].omega) || ks.exchange_terms[0].omega != 0.0) {
-          throw MethodError(
-              GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-              "periodic PBE0 requires exact full-range exchange with fraction 0.25");
+          throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                            "periodic PBE0 requires exact full-range exchange with fraction 0.25");
         }
         is_pbe0 = true;
         xc_functional_ = dft::PeriodicXcFunctional::Pbe0;

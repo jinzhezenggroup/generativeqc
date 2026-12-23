@@ -435,9 +435,9 @@ __device__ inline bool eval_periodic_xc_point_dev(int xc_func, double rho, doubl
  * v_g = df/d(grad rho_s), and v_tau_half = 0.5 * df/dtau_s (0 for GGA). */
 __device__ inline bool eval_periodic_xc_point_spin_dev(
     int xc_func, double rho_a, double rho_b, double gax, double gay, double gaz, double gbx,
-    double gby, double gbz, double tau_a, double tau_b, double& energy, double& vr_a,
-    double& vgx_a, double& vgy_a, double& vgz_a, double& vt_a, double& vr_b, double& vgx_b,
-    double& vgy_b, double& vgz_b, double& vt_b) {
+    double gby, double gbz, double tau_a, double tau_b, double& energy, double& vr_a, double& vgx_a,
+    double& vgy_a, double& vgz_a, double& vt_a, double& vr_b, double& vgx_b, double& vgy_b,
+    double& vgz_b, double& vt_b) {
   if (xc_func != 1) {
     const double rho_spin[2]{rho_a, rho_b};
     const double grad_spin[2][3]{{gax, gay, gaz}, {gbx, gby, gbz}};
@@ -3796,8 +3796,8 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
     }
     const cudaError_t kst = cudaGetLastError();
     if (kst != cudaSuccess) {
-      error = std::string("periodic k-point UKS AO kernel launch failed: ") +
-              cudaGetErrorString(kst);
+      error =
+          std::string("periodic k-point UKS AO kernel launch failed: ") + cudaGetErrorString(kst);
       return false;
     }
   }
@@ -4086,10 +4086,8 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
             !build_spin_exx_k(m, d_density_b_k, d_k_b_k[m].ptr, n_beta == 0u)) {
           return false;
         }
-        axpy_complex_kernel<<<mat_blocks, 128>>>(d_fock_a_k[m].ptr, d_k_a_k[m].ptr, -ax,
-                                                 nbf * nbf);
-        axpy_complex_kernel<<<mat_blocks, 128>>>(d_fock_b_k[m].ptr, d_k_b_k[m].ptr, -ax,
-                                                 nbf * nbf);
+        axpy_complex_kernel<<<mat_blocks, 128>>>(d_fock_a_k[m].ptr, d_k_a_k[m].ptr, -ax, nbf * nbf);
+        axpy_complex_kernel<<<mat_blocks, 128>>>(d_fock_b_k[m].ptr, d_k_b_k[m].ptr, -ax, nbf * nbf);
       }
       h_da_col_k[m].resize(nbf * nbf);
       h_db_col_k[m].resize(nbf * nbf);
@@ -4146,10 +4144,9 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
         return false;
       }
     }
-    if (!detail::solve_periodic_smeared_spin_occupations(options.occupation_scheme,
-                                                         options.smearing_width_eh, target_n_alpha,
-                                                         eps_a_k, k_weights, smeared_alpha,
-                                                         error) ||
+    if (!detail::solve_periodic_smeared_spin_occupations(
+            options.occupation_scheme, options.smearing_width_eh, target_n_alpha, eps_a_k,
+            k_weights, smeared_alpha, error) ||
         !detail::solve_periodic_smeared_spin_occupations(options.occupation_scheme,
                                                          options.smearing_width_eh, target_n_beta,
                                                          eps_b_k, k_weights, smeared_beta, error)) {
@@ -4365,9 +4362,8 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
   std::vector<std::vector<std::complex<double>>> densities_tot_row_k(nk);
   for (std::size_t m = 0; m < nk; ++m) {
     const auto s_col = hermitian_row_to_col(one_e.overlap_k[m]);
-    nelec_trace += kpoints[m].weight *
-                   (trace_hermitian_col(h_da_col_k[m], s_col) +
-                    trace_hermitian_col(h_db_col_k[m], s_col));
+    nelec_trace += kpoints[m].weight * (trace_hermitian_col(h_da_col_k[m], s_col) +
+                                        trace_hermitian_col(h_db_col_k[m], s_col));
   }
 
   result.converged = converged;
@@ -6396,10 +6392,9 @@ bool evaluate_periodic_rks_bands_cuda(const core::System& orbital_system,
   std::vector<cuDoubleComplex> c_host(compute_projections ? nbf * nbf : 0u);
   std::vector<cuDoubleComplex> sc_host(compute_projections ? nbf * nbf : 0u);
 
-  auto diag_and_store_spin = [&](std::size_t b, std::size_t band_offset,
-                                 const cuDoubleComplex* d_vxc_src,
-                                 const std::vector<std::complex<double>>* k_host_src,
-                                 double k_scale) -> bool {
+  auto diag_and_store_spin =
+      [&](std::size_t b, std::size_t band_offset, const cuDoubleComplex* d_vxc_src,
+          const std::vector<std::complex<double>>* k_host_src, double k_scale) -> bool {
     hermitian_vxc_finalize_kernel<<<mat_blocks, 128>>>(d_vxc_src, d_vxc_tmp.ptr, nbf);
     sum_three_complex_matrices_kernel<<<mat_blocks, 128>>>(
         d_hcore_b[b].ptr, d_j_b[b].ptr, d_vxc_tmp.ptr, d_fock_b[b].ptr, nbf * nbf);
