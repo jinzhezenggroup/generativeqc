@@ -1218,8 +1218,11 @@ class KsPreparedState final : public KsSingleOwnerPort {
     const bool system_has_ecp = !system_.ecp_terms.empty() ||
                                 std::any_of(system_.atoms.begin(), system_.atoms.end(),
                                             [](const auto& atom) { return atom.ecp_core != 0; });
+    const bool native_rsh_cpu_df_ecp =
+        dft::semilocal_family_metadata(execution_plan_.semilocal_family).range_omega > 0.0 &&
+        execution_plan_.range_exchange && !execution_plan_.nonlocal_correlation;
     const bool automatic_cpu_df_ecp =
-        !composite && !execution_plan_.user_point &&
+        (!composite || native_rsh_cpu_df_ecp) && !execution_plan_.user_point &&
         execution_plan_.dispersion.composite_profile == 0 &&
         options_.precision_mode == GENERATIVEQC_PRECISION_FP64 &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&

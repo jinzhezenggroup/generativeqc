@@ -492,6 +492,23 @@ def test_gqc_rxn3c_heavy_ecp_cpu_and_cuda_parity() -> None:
     assert cpu_res.converged
     assert np.all(np.isfinite(cpu_res.forces))
 
+    cpu_auto_res = Calculator(
+        device="cpu", density_fitting="auto", **common
+    ).singlepoint(hi_bohr, charge=0, multiplicity=1, properties=("energy", "forces"))
+    assert cpu_auto_res.converged
+    assert abs(cpu_res.energy - cpu_auto_res.energy) < 1.0e-10
+    assert (
+        float(
+            np.max(
+                np.abs(
+                    np.asarray(cpu_res.forces, dtype=np.float64)
+                    - np.asarray(cpu_auto_res.forces, dtype=np.float64)
+                )
+            )
+        )
+        < 1.0e-9
+    )
+
     if _cuda_available():
         cuda_res = Calculator(
             device="cuda", density_fitting="cuda", **common
