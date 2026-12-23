@@ -7463,9 +7463,19 @@ bool build_periodic_rs_gdf_kpoints_exchange_rect(
     w_aux_im_q[u].assign(naux * ng_u, 0.0);
     for (std::size_t ig = 0; ig < ng_u; ++ig) {
       const double g2_val = gvecs_q[u][ig].norm_squared;
-      const double decay = is_sr ? (std::exp(-g2_val * inv_4w2) - std::exp(-g2_val * inv_4w_sr2))
-                                 : std::exp(-g2_val * inv_4w2);
-      const double wg = (4.0 * kPi / vol) * decay / g2_val;
+      double wg = 0.0;
+      if (is_sr) {
+        // Cancellation-safe evaluation of (4*pi/V) * (exp(-a*g2) - exp(-b*g2)) / g2
+        // where a = inv_4w2 and b = inv_4w_sr2.
+        const double delta = inv_4w_sr2 - inv_4w2;
+        const double x = g2_val * delta;
+        const double ratio = (std::abs(x) < 1.0e-5)
+                                 ? delta * (1.0 - 0.5 * x + (x * x) / 6.0 - (x * x * x) / 24.0)
+                                 : (-std::expm1(-x) / g2_val);
+        wg = (4.0 * kPi / vol) * std::exp(-g2_val * inv_4w2) * ratio;
+      } else {
+        wg = (4.0 * kPi / vol) * std::exp(-g2_val * inv_4w2) / g2_val;
+      }
       for (std::size_t p = 0; p < naux; ++p) {
         w_aux_re_q[u][p * ng_u + ig] = wg * ft_aux_re_q[u][p * ng_u + ig];
         w_aux_im_q[u][p * ng_u + ig] = wg * ft_aux_im_q[u][p * ng_u + ig];
@@ -8404,19 +8414,33 @@ bool evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
     if (exx_df.q_blocks[u].is_zero) aux_monopoles = std::move(monos);
     if (ng == 0u) continue;
 
+    // Cancellation-safe evaluation of f(x) = (1 - (1 + x) * exp(-x)) / x^2
+    // so -2 * d/d(g2) [(exp(-a*g2) - exp(-b*g2))/g2] = 2 * (b^2 f(b*g2) - a^2 f(a*g2))
+    // never subtracts singular 1/g^4 terms at small nonzero transfers.
+    auto kernel_deriv_aux = [](double x) noexcept -> double {
+      if (std::abs(x) < 1.0e-3) {
+        return 0.5 - x / 3.0 + (x * x) / 8.0 - (x * x * x) / 30.0 + (x * x * x * x) / 144.0;
+      }
+      return -(std::expm1(-x) + x * std::exp(-x)) / (x * x);
+    };
     std::vector<double> gx(ng), gy(ng), gz(ng), g2(ng), g_weights(ng), g_dk_weights(ng);
     for (std::size_t ig = 0; ig < ng; ++ig) {
       gx[ig] = gvecs[ig].vector[0];
       gy[ig] = gvecs[ig].vector[1];
       gz[ig] = gvecs[ig].vector[2];
       g2[ig] = gvecs[ig].norm_squared;
-      const double w_df = (4.0 * kPi / vol) * std::exp(-g2[ig] * inv_4w2) / g2[ig];
       if (is_sr) {
-        const double w_sr = (4.0 * kPi / vol) * std::exp(-g2[ig] * inv_4w_sr2) / g2[ig];
-        g_weights[ig] = w_df - w_sr;
+        const double delta = inv_4w_sr2 - inv_4w2;
+        const double x = g2[ig] * delta;
+        const double ratio = (std::abs(x) < 1.0e-5)
+                                 ? delta * (1.0 - 0.5 * x + (x * x) / 6.0 - (x * x * x) / 24.0)
+                                 : (-std::expm1(-x) / g2[ig]);
+        g_weights[ig] = (4.0 * kPi / vol) * std::exp(-g2[ig] * inv_4w2) * ratio;
         g_dk_weights[ig] =
-            w_df * 2.0 * (1.0 / g2[ig] + inv_4w2) - w_sr * 2.0 * (1.0 / g2[ig] + inv_4w_sr2);
+            (8.0 * kPi / vol) * (inv_4w_sr2 * inv_4w_sr2 * kernel_deriv_aux(g2[ig] * inv_4w_sr2) -
+                                 inv_4w2 * inv_4w2 * kernel_deriv_aux(g2[ig] * inv_4w2));
       } else {
+        const double w_df = (4.0 * kPi / vol) * std::exp(-g2[ig] * inv_4w2) / g2[ig];
         g_weights[ig] = w_df;
         g_dk_weights[ig] = w_df * 2.0 * (1.0 / g2[ig] + inv_4w2);
       }
@@ -8896,22 +8920,29 @@ bool evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
       evaluate_ft_aux_gamma(aux_shells, naux, empty_g, dummy_r, dummy_i, aux_monopoles);
     }
 
-    // D_bg(k_m)[mu, lam] = (-ax/2) * bg_prefactor * w_m^2 * sum_P Q_P * G_tilde(m, m)[P, mu, lam]
-    // Contribution is Re[ sum_{mu, lam} D_bg^*(k_m)[mu, lam] * dS_{mu, lam}(k_m) ].
+    // D_bg(k_n)[mu, lam] = (-ax/2) * bg_prefactor * sum_{m: (m,n)->q_u} w_m w_n *
+    //   sum_P Q_P * G_tilde(m, n)[P, mu, lam]
+    // Accumulating every zero-transfer pair (m, n) keeps background forces and
+    // volume strain exact even when an explicit k-point set contains reciprocal-
+    // equivalent points.
     std::vector<std::vector<double>> dbg_re(nk, std::vector<double>(nbf2, 0.0));
     std::vector<std::vector<double>> dbg_im(nk, std::vector<double>(nbf2, 0.0));
     for (std::size_t m = 0; m < nk; ++m) {
-      const std::size_t pidx = m * nk + m;
       const double wm = exx_df.kpoints[m].weight;
-      const double fac = -0.5 * ax * bg_prefactor * wm * wm;
-      for (std::size_t p = 0; p < naux; ++p) {
-        const double qp = fac * aux_monopoles[p];
-        if (qp == 0.0) continue;
-        const double* gr = g_tilde_re[pidx].data() + p * nbf2;
-        const double* gi = g_tilde_im[pidx].data() + p * nbf2;
-        for (std::size_t col = 0; col < nbf2; ++col) {
-          dbg_re[m][col] += qp * gr[col];
-          dbg_im[m][col] += qp * gi[col];
+      for (std::size_t n = 0; n < nk; ++n) {
+        if (exx_df.pair_to_q[m * nk + n] != u) continue;
+        const std::size_t pidx = m * nk + n;
+        const double wn = exx_df.kpoints[n].weight;
+        const double fac = -0.5 * ax * bg_prefactor * wm * wn;
+        for (std::size_t p = 0; p < naux; ++p) {
+          const double qp = fac * aux_monopoles[p];
+          if (qp == 0.0) continue;
+          const double* gr = g_tilde_re[pidx].data() + p * nbf2;
+          const double* gi = g_tilde_im[pidx].data() + p * nbf2;
+          for (std::size_t col = 0; col < nbf2; ++col) {
+            dbg_re[n][col] += qp * gr[col];
+            dbg_im[n][col] += qp * gi[col];
+          }
         }
       }
     }

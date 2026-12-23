@@ -248,7 +248,7 @@ def _canonical_periodic_pbe0_ir(method_ir: typing.Any) -> bool:
 
 
 def _canonical_periodic_hse06_ir(method_ir: typing.Any) -> bool:
-    """Return True when ``method_ir`` is screened short-range HSE06 (0.25 SR-EXX(omega) + GGA_X_HSE06(omega) + GGA_C_PBE)."""
+    """Return True when ``method_ir`` is screened short-range HSE06 (0.25 SR-EXX(omega) + screened PBE exchange + GGA_C_PBE)."""
     from fractions import Fraction
 
     from generativeqc_compiler.method.spec import (
@@ -287,7 +287,7 @@ def _canonical_periodic_hse06_ir(method_ir: typing.Any) -> bool:
     comps = dict(func.components)
     return (
         len(comps) == 2
-        and comps.get("GGA_X_HSE06") == Fraction(1, 1)
+        and comps.get("GGA_X_PBE") == Fraction(1, 1)
         and comps.get("GGA_C_PBE") == Fraction(1, 1)
     )
 

@@ -469,7 +469,7 @@ def _canonical_grid_spec(spec: GridSpec) -> GridSpec:
 
 
 def _is_screened_short_range_hse06_plan(plan: typing.Any) -> bool:
-    """Match screened short-range HSE06 plans (0.25 SR-EXX + GGA_X_HSE06(omega) + GGA_C_PBE)."""
+    """Match screened short-range HSE06 plans (0.25 SR-EXX + screened PBE exchange + GGA_C_PBE)."""
     if (
         plan.nonlocal_correlation is not None
         or plan.post_scf
@@ -487,7 +487,7 @@ def _is_screened_short_range_hse06_plan(plan: typing.Any) -> bool:
     if func.range_omega != term.omega:
         return False
     return dict(func.components) == {
-        "GGA_X_HSE06": Fraction(1),
+        "GGA_X_PBE": Fraction(1),
         "GGA_C_PBE": Fraction(1),
     }
 

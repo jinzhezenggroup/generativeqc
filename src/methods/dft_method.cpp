@@ -6217,9 +6217,8 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
             "periodic Gaussian DFT currently admits only RKS/UKS PBE, r2SCAN, PBE0, and HSE06");
       }
-      const std::string_view expected_x = (xc_functional_ == dft::PeriodicXcFunctional::R2scan)
-                                              ? "MGGA_X_R2SCAN"
-                                              : (is_hse06 ? "GGA_X_HSE06" : "GGA_X_PBE");
+      const std::string_view expected_x =
+          (xc_functional_ == dft::PeriodicXcFunctional::R2scan) ? "MGGA_X_R2SCAN" : "GGA_X_PBE";
       const std::string_view expected_c =
           (xc_functional_ == dft::PeriodicXcFunctional::R2scan) ? "MGGA_C_R2SCAN" : "GGA_C_PBE";
       const double expected_x_coeff = is_pbe0 ? 0.75 : 1.0;

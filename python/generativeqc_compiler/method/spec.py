@@ -174,7 +174,7 @@ class MethodSpec:
                 raise UnsupportedMethod(f"{label} must be nonnegative")
         has_range_exchange = bool(self.short_range_exchange or self.long_range_exchange)
         has_range_semilocal = any(
-            name in ("GGA_X_ITYH", "GGA_X_HSE06", "MGGA_X_WB97M_V", "MGGA_X_GQC_RXN_3C")
+            name in ("GGA_X_ITYH", "MGGA_X_WB97M_V", "MGGA_X_GQC_RXN_3C")
             and coefficient
             for name, coefficient in self.semilocal_components
         )
@@ -880,7 +880,7 @@ METHOD_CATALOG = MappingProxyType(
         ),
         "HSE06": MethodSpec(
             "HSE06",
-            (("GGA_X_HSE06", Fraction(1)), ("GGA_C_PBE", Fraction(1))),
+            (("GGA_X_PBE", Fraction(1)), ("GGA_C_PBE", Fraction(1))),
             short_range_exchange=Fraction(1, 4),
             range_omega=Fraction(11, 100),
         ),

@@ -49,7 +49,6 @@ RSH_COMPONENTS = (
 PW91_COMPONENTS = ("GGA_X_PW91", "GGA_C_PW91")
 P86_COMPONENTS = ("LDA_C_PZ", "GGA_C_P86")
 WB97MV_COMPONENTS = ("MGGA_X_WB97M_V", "MGGA_C_WB97M_V")
-HSE_COMPONENTS = ("GGA_X_HSE06",)
 
 
 def _source_method_component_name(record: typing.Mapping[str, object]) -> str:
@@ -93,7 +92,6 @@ CURATED_COMPONENTS = (
     PUBLIC_COMPONENTS
     + SPECIAL_EXPRESSION_COMPONENTS
     + WB97MV_COMPONENTS
-    + HSE_COMPONENTS
     + GQC_RXN3C_COMPONENTS
 )
 POINTWISE_BULK_COMPONENTS = claimable_components(
@@ -181,7 +179,7 @@ class FunctionalSpec:
                     "exchange metadata requires nonnegative exact fractions"
                 )
         has_range_semilocal = any(
-            name in ("GGA_X_ITYH", "GGA_X_HSE06", "MGGA_X_WB97M_V", "MGGA_X_GQC_RXN_3C")
+            name in ("GGA_X_ITYH", "MGGA_X_WB97M_V", "MGGA_X_GQC_RXN_3C")
             and coefficient
             for name, coefficient in self.components
         )
@@ -348,10 +346,6 @@ class FunctionalSpec:
             name in GQC_RXN3C_COMPONENTS and coefficient
             for name, coefficient in self.components
         )
-        hse = any(
-            name in HSE_COMPONENTS and coefficient
-            for name, coefficient in self.components
-        )
         if gqc_rxn3c:
             manifest = "wb97mv-manifest.json"
             expression_source = "gqc_rxn3c.py"
@@ -423,15 +417,10 @@ class FunctionalSpec:
                     "erf attenuation branch a<1.35; no clipping"
                     if wb97mv
                     else (
-                        "hse06-wpbeh-v1: Libxc-7.0 gga_x_wpbeh(0) - 1/4*gga_x_wpbeh(omega) "
-                        "plus PBE correlation; no clipping"
-                        if hse
-                        else (
-                            "rsh-interior-v1: interior-v1 plus explicit ITYH attenuation "
-                            "branch support; no clipping"
-                            if self.range_omega
-                            else "interior-v1: no clipping; see docs/xc_expressions.md"
-                        )
+                        "rsh-interior-v1: interior-v1 plus explicit ITYH attenuation "
+                        "branch support; no clipping"
+                        if self.range_omega
+                        else "interior-v1: no clipping; see docs/xc_expressions.md"
                     )
                 )
             ),
