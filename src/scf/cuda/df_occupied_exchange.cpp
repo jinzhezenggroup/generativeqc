@@ -208,7 +208,9 @@ generativeqc_status build_shared_coulomb_occupied_exchange(
 generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std::size_t system,
                                             const double* coefficients, std::size_t rank,
                                             bool column_major, double weight, double* exchange,
-                                            std::string& detail) {
+                                            std::string& detail, bool mixed_fp32,
+                                            bool* executed_mixed_fp32) {
+  if (executed_mixed_fp32) *executed_mixed_fp32 = false;
   if (plan.resident_raw_coulomb) {
     detail = "pure-J raw storage cannot supply occupied exchange";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -273,7 +275,73 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
     const double one = 1, zero = 0;
     const auto* b = plan.three_center + system * plan.stored_tensor_elements_per_system;
     auto* u = plan.auxiliary_tile_values;
+    auto* output = exchange + system * plan.matrix_elements;
     generativeqc_status status = GENERATIVEQC_STATUS_SUCCESS;
+    // Mixed-stage warmup fast path: reuse the existing FP64 scratch allocations
+    // as FP32 panels (zero new device allocations, zero graph-capture hazard)
+    // and never publish completed_occupied_projection_rank so force-response
+    // leases only ever bind to a strict FP64 final U projection.
+    const std::size_t float_panel_capacity =
+        plan.panel_capacity <= std::numeric_limits<std::size_t>::max() / 2
+            ? 2 * plan.panel_capacity
+            : std::numeric_limits<std::size_t>::max();
+    const auto rows_fp32 = mixed_fp32 && packed && plan.exchange_contributions &&
+                                   plan.exchange_intermediate && n * r <= float_panel_capacity &&
+                                   plan.matrix_elements <= float_panel_capacity
+                               ? std::min({n, std::size_t{256}, float_panel_capacity / n / a})
+                               : std::size_t{0};
+    if (rows_fp32) {
+      auto* c_f = reinterpret_cast<float*>(plan.exchange_contributions);
+      auto* b_f = reinterpret_cast<float*>(plan.exchange_intermediate);
+      auto* u_f = reinterpret_cast<float*>(u);
+      {
+        runtime::cuda_trace::TraceRegion projection("ri_k_occupied_packed_projection_fp32",
+                                                    plan.stream);
+        launch_cast_fp64_to_fp32(plan.stream, n * r, coefficients, c_f);
+        error = cudaPeekAtLastError();
+        if (error != cudaSuccess)
+          return cuda_failure(error, "cast occupied DF coefficients to FP32", detail);
+        for (std::size_t begin = 0; begin < n; begin += rows_fp32) {
+          const auto count = std::min(rows_fp32, n - begin);
+          launch_unpack_df_values_fp32(plan.stream, n, a, begin, count, b, b_f);
+          error = cudaPeekAtLastError();
+          if (error != cudaSuccess)
+            return cuda_failure(error, "unpack bounded occupied DF rows to FP32", detail);
+          status = scf_matrix_product_batched_view_fp32(
+              plan,
+              {{b_f, a, a * n},
+               {c_f, column_major ? n : r, 0},
+               {u_f + begin * ar, a, ar},
+               a,
+               r,
+               n,
+               count,
+               false,
+               !column_major,
+               1.0f,
+               0.0f},
+              "bounded packed FP32 occupied DF projection", detail);
+          if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+        }
+      }
+      auto* k_f = reinterpret_cast<float*>(plan.exchange_intermediate);
+      status = trace_call("ri_k_occupied_exchange_gemm_fp32", plan.stream, [&] {
+        return scf_matrix_product_view_fp32(plan, true, false, n, n, ar, u_f, ar, u_f, ar, k_f, n,
+                                            static_cast<float>(weight), 0.0f,
+                                            "resident FP32 occupied DF K product", detail);
+      });
+      if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+      launch_cast_fp32_to_fp64(plan.stream, plan.matrix_elements, k_f, output);
+      error = cudaPeekAtLastError();
+      if (error != cudaSuccess) return cuda_failure(error, "cast FP32 occupied DF K", detail);
+      trace_counter("occupied_exchange_fp32", 1);
+      trace_counter("occupied_projection_products", plan.nbf);
+      trace_counter("occupied_projection_flops", 2 * a * plan.nbf * plan.nbf * rank);
+      trace_counter("occupied_exchange_products", 1);
+      trace_counter("occupied_exchange_flops", 2 * a * rank * plan.nbf * plan.nbf);
+      if (executed_mixed_fp32) *executed_mixed_fp32 = true;
+      return GENERATIVEQC_STATUS_SUCCESS;
+    }
     if (packed) {
       runtime::cuda_trace::TraceRegion projection("ri_k_occupied_packed_projection", plan.stream);
       // exchange_intermediate is dead until the K Gram below. Borrow only its
@@ -340,7 +408,6 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
       if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
     }
     bool triangular = false;
-    auto* output = exchange + system * plan.matrix_elements;
     // U remains live for the exact final-response lease. The intermediate
     // buffer is dead between projection and K consumption; only its charged
     // capacity may hold deterministic triangular reduction slices. Restrict

@@ -38,6 +38,8 @@ const grouped = groupMethods([
   {name: "custom_fn-rks", cpu: false, cuda: false, dft: true, forces: false, basis: "", reason: "unavailable"},
   {name: "b3lyp-rks", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
   {name: "r2scan-rks", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
+  {name: "gqc-rxn-3c-rks", cpu: true, cuda: true, dft: true, forces: true, basis: "", reason: ""},
+  {name: "gqc-rxn-3c-uks", cpu: true, cuda: true, dft: true, forces: true, basis: "", reason: ""},
   {name: "wb97x-v-rks", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
   {name: "libxc:gga_x_pbe", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
   {name: "libxc:hyb_gga_xc_b3lyp", cpu: true, cuda: false, dft: true, forces: true, basis: "", reason: ""},
@@ -57,11 +59,14 @@ assert.equal(chooseMethod(grouped.get("custom_fn"), 1).cpu, true);
 // 2. Scientific typography and built-in basis classification.
 assert.equal(formatMethodLabel("r2scan"), "r²SCAN");
 assert.equal(formatMethodLabel("r2scan-3c"), "r²SCAN-3c");
+assert.equal(formatMethodLabel("gqc-rxn-3c"), "GQC-Rxn-3c");
 assert.equal(formatMethodLabel("wb97x-v"), "ωB97X-V");
 assert.equal(formatMethodLabel("gfn1-xtb"), "GFN1-xTB");
 assert.equal(formatMethodLabel("gfn2-xtb"), "GFN2-xTB");
 assert.equal(formatReferenceName("wb97x-v-rks"), "ωB97X-V-RKS");
 assert.equal(formatReferenceName("r2scan-3c-uks"), "r²SCAN-3c-UKS");
+assert.equal(formatReferenceName("gqc-rxn-3c-rks"), "GQC-Rxn-3c-RKS");
+assert.equal(formatReferenceName("gqc-rxn-3c-uks"), "GQC-Rxn-3c-UKS");
 assert.equal(formatReferenceName("gfn1-xtb"), "GFN1-xTB");
 
 assert.equal(isBuiltinBasisMethod("gfn2-xtb"), true);
@@ -71,8 +76,17 @@ assert.equal(isBuiltinBasisMethod("pbe"), false);
 assert.equal(supportsScfDf(grouped.get("gfn1-xtb"), chooseMethod(grouped.get("gfn1-xtb"), 1)), false);
 assert.equal(supportsScfDf(grouped.get("pbe"), chooseMethod(grouped.get("pbe"), 1)), true);
 
-// 3. Curated Featured ordering and LibXC single-component separation.
+// 3. Curated Original & Featured ordering and LibXC single-component separation.
 const organized = organizeMethods(grouped, 1, "", "zh");
+assert.deepEqual(
+  organized.buckets.original.map(item => item.group.id),
+  ["gqc-rxn-3c"],
+);
+assert.equal(methodCategory(grouped.get("gqc-rxn-3c"), chooseMethod(grouped.get("gqc-rxn-3c"), 1)), "original");
+assert.equal(chooseMethod(grouped.get("gqc-rxn-3c"), 1).name, "gqc-rxn-3c-rks");
+assert.equal(chooseMethod(grouped.get("gqc-rxn-3c"), 2).name, "gqc-rxn-3c-uks");
+assert.equal(isPureDftMethod(grouped.get("gqc-rxn-3c")), false);
+assert.equal(recommendedAuxiliaryBasis(grouped.get("gqc-rxn-3c"), "def2-svp"), "def2-universal-jkfit");
 assert.deepEqual(
   organized.buckets.featured.map(item => item.group.id),
   ["pbe", "b3lyp", "r2scan", "hf", "mp2", "ccsd", "ccsd(t)", "df-ccsd(t)", "gfn2-xtb", "gfn1-xtb"],
@@ -270,6 +284,13 @@ for (const [key, value] of Object.entries(translations.en)) {
   assert.equal(validateBasisElementCoverage({methodId: "dpa4-neo-omol25", numbers: [92, 8], isBuiltinMethod: true, lang: "en"}), null);
   const uXtbErr = validateBasisElementCoverage({methodId: "gfn2-xtb", numbers: [92, 8], isBuiltinMethod: true, lang: "en"});
   assert.match(uXtbErr, /U \(Z=92\)/);
+
+  // GQC-Rxn-3c rejects 4f lanthanides Ce–Lu (Z=58–71) with localized guidance.
+  const ceGqcZh = validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", basisId: "def2-svp", numbers: [58, 1], lang: "zh"});
+  const ceGqcEn = validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", basisId: "def2-svp", numbers: [58, 1], lang: "en"});
+  assert.match(ceGqcZh, /Ce \(Z=58\)/);
+  assert.match(ceGqcEn, /Ce \(Z=58\)/);
+  assert.doesNotMatch(ceGqcEn, /[\u4e00-\u9fff]/);
 }
 
 console.log("Web method & basis selector unit tests passed.");

@@ -587,7 +587,7 @@ void CudaXcPlan::prepare_resident_ao(std::size_t device_budget) {
   const auto bytes = visits * bytes_per_visit;
   std::size_t available{}, total{};
   check(cudaMemGetInfo(&available, &total));
-  if (bytes > available / 8) return;
+  if (bytes > available / 4) return;
   cudaStreamCaptureStatus capture{};
   check(cudaStreamIsCapturing(stream_, &capture));
   if (capture != cudaStreamCaptureStatusNone)

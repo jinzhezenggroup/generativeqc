@@ -25,6 +25,18 @@ void launch_unpack_df_values(cudaStream_t stream, std::size_t n, std::size_t a,
                              std::size_t qcount, bool auxiliary_major, const double* packed,
                              double* output);
 
+/** Mixed-precision warmup helpers: unpack lower-pair FP64 B directly into a
+ * row-blocked FP32 panel [row, nu, a], and cast compact MO/K arrays without
+ * extra device allocations. Used strictly during mixed-stage SCF warmup.
+ */
+void launch_unpack_df_values_fp32(cudaStream_t stream, std::size_t n, std::size_t a,
+                                  std::size_t row_begin, std::size_t rows, const double* packed,
+                                  float* output);
+void launch_cast_fp64_to_fp32(cudaStream_t stream, std::size_t count, const double* input,
+                              float* output);
+void launch_cast_fp32_to_fp64(cudaStream_t stream, std::size_t count, const float* input,
+                              double* output);
+
 /** FP64 occupied contraction directly from lower pairs into U[mu,i,Q].
  * rank>0 and complete U capacity are checked by the caller. The fixed 64x16
  * tiled iterator preserves nu order and never materializes a dense B panel.

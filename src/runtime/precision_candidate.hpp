@@ -14,10 +14,11 @@ inline bool qualified_candidate_gradient(
     const generativeqc_precision_candidate_context_v1& candidate, std::string_view name) noexcept {
   if (!candidate.gradient_present || !candidate.gradient_complete) return false;
   if (candidate.gradient_schema_version >= 1 && candidate.gradient_schema_version <= 3) {
-    constexpr std::string_view names[]{"pbe0-rks-budget-fp32-v1",  "pbe-rks-budget-fp32-v1",
-                                       "b3lyp-rks-budget-fp32-v1", "r2scan-rks-budget-fp32-v1",
-                                       "rhf-budget-fp32-v1",       "rhf-df-shell-budget-fp32-v1",
-                                       "m06-2x-rks-budget-fp32-v1"};
+    constexpr std::string_view names[]{
+        "pbe0-rks-budget-fp32-v1",   "pbe-rks-budget-fp32-v1",
+        "b3lyp-rks-budget-fp32-v1",  "r2scan-rks-budget-fp32-v1",
+        "rhf-budget-fp32-v1",        "rhf-df-shell-budget-fp32-v1",
+        "m06-2x-rks-budget-fp32-v1", "gqc-rxn-3c-df-rks-budget-fp32-v1"};
     return std::find(std::begin(names), std::end(names), name) != std::end(names);
   }
   if (candidate.gradient_schema_version != 4) return false;
@@ -27,23 +28,32 @@ inline bool qualified_candidate_gradient(
                                        "b3lyp-df-rks-budget-fp32-v1",
                                        "r2scan-df-rks-budget-fp32-v1",
                                        "m06-2x-df-rks-budget-fp32-v1",
+                                       "gqc-rxn-3c-df-rks-budget-fp32-v1",
                                        "pbe-df-rks-treutler-budget-fp32-v1",
                                        "pbe0-df-rks-treutler-budget-fp32-v1",
                                        "b3lyp-df-rks-treutler-budget-fp32-v1",
                                        "r2scan-df-rks-treutler-budget-fp32-v1",
                                        "m06-2x-df-rks-treutler-budget-fp32-v1",
+                                       "gqc-rxn-3c-df-rks-treutler-budget-fp32-v1",
                                        "pbe-df-rks-treutler-xc-budget-fp32-v1",
-                                       "r2scan-df-rks-treutler-xc-budget-fp32-v1"};
+                                       "r2scan-df-rks-treutler-xc-budget-fp32-v1",
+                                       "gqc-rxn-3c-df-rks-treutler-xc-budget-fp32-v1"};
     return std::find(std::begin(names), std::end(names), name) != std::end(names);
   }
   return candidate.gradient_owner == 2 &&
          (name == "wb97m-v-rks-budget-fp32-v1" || name == "wb97m-v-df-rks-budget-fp32-v1");
 }
 
+struct CompositeGradientRule {
+  std::string_view qualification_prefix;
+  std::string_view canonical_identity;
+  std::string_view result_prefix;
+};
+
 /** Bind electronic receipt interpretation to any complete geometry correction. */
 inline generativeqc_precision_candidate_v1 candidate_gradient(
     const generativeqc_precision_candidate_context_v1& candidate,
-    std::string_view canonical_composite_identity) noexcept {
+    std::span<const CompositeGradientRule> composite_rules) noexcept {
   generativeqc_precision_candidate_v1 result{
       sizeof(result), GENERATIVEQC_ABI_VERSION, 1, 0, 0, 0, {}};
   const auto electronic = candidate.qualification_present
@@ -52,14 +62,17 @@ inline generativeqc_precision_candidate_v1 candidate_gradient(
                                                                    : "unknown";
   auto qualified = qualified_candidate_gradient(candidate, electronic);
   std::string_view gradient = "no-application-qualified-fp32-gradient-route";
+  const CompositeGradientRule* matched_rule = nullptr;
   if (qualified && candidate.correction_present) {
-    const bool composite_electronic = electronic == "r2scan-rks-budget-fp32-v1" ||
-                                      electronic == "r2scan-df-rks-budget-fp32-v1" ||
-                                      electronic == "r2scan-df-rks-treutler-budget-fp32-v1" ||
-                                      electronic == "r2scan-df-rks-treutler-xc-budget-fp32-v1";
-    qualified = composite_electronic && !canonical_composite_identity.empty() &&
-                candidate.correction_model_identity == canonical_composite_identity &&
-                candidate.correction_result_flags == 63;
+    for (const auto& rule : composite_rules) {
+      if (!rule.canonical_identity.empty() && electronic.starts_with(rule.qualification_prefix) &&
+          candidate.correction_model_identity == rule.canonical_identity &&
+          candidate.correction_result_flags == 63) {
+        matched_rule = &rule;
+        break;
+      }
+    }
+    qualified = matched_rule != nullptr;
     if (!qualified) result.reasons |= GENERATIVEQC_PRECISION_CANDIDATE_CORRECTION_UNQUALIFIED;
   }
   result.qualified_gradient = qualified;
@@ -67,10 +80,10 @@ inline generativeqc_precision_candidate_v1 candidate_gradient(
     result.reasons |= GENERATIVEQC_PRECISION_CANDIDATE_GRADIENT_QUALIFIED;
     if (candidate.gradient_capability_fallback)
       result.reasons |= GENERATIVEQC_PRECISION_CANDIDATE_GEOMETRY_FALLBACK;
-    if (candidate.correction_present) {
-      constexpr std::string_view prefix = "r2scan-3c-";
+    if (matched_rule && !matched_rule->result_prefix.empty()) {
+      const auto prefix = matched_rule->result_prefix;
       std::copy(prefix.begin(), prefix.end(), result.gradient_admission);
-      gradient = electronic.substr(std::string_view("r2scan-").size());
+      gradient = electronic.substr(matched_rule->qualification_prefix.size());
       std::copy(gradient.begin(), gradient.end(), result.gradient_admission + prefix.size());
     } else {
       gradient = electronic;
@@ -80,6 +93,13 @@ inline generativeqc_precision_candidate_v1 candidate_gradient(
     std::copy(gradient.begin(), gradient.end(), result.gradient_admission);
   }
   return result;
+}
+
+inline generativeqc_precision_candidate_v1 candidate_gradient(
+    const generativeqc_precision_candidate_context_v1& candidate,
+    std::string_view canonical_composite_identity) noexcept {
+  const CompositeGradientRule rules[]{{"r2scan-", canonical_composite_identity, "r2scan-3c-"}};
+  return candidate_gradient(candidate, rules);
 }
 
 /** Select a route after the shared work policy has consumed the same facts.

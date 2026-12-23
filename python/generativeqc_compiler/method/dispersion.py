@@ -260,6 +260,21 @@ def r2scan3c_d4_eeq() -> D4Spec:
     return D4Spec(**_parameters.d4_parameters("r2SCAN-3c"))
 
 
+def gqc_rxn3c_d4_eeq() -> D4Spec:
+    """Frozen exact rational D4(BJ-EEQ-ATM) parameters for GQC-Rxn-3c (v1.3)."""
+    from dataclasses import replace
+    from fractions import Fraction
+
+    return replace(
+        pbe_d4_eeq_spec(),
+        s6=1.0,
+        s8=float(Fraction(217, 771)),
+        s9=1.0,
+        a1=float(Fraction(9, 20)),
+        a2=float(Fraction(9, 2)),
+    )
+
+
 def pbe_d4_eeq_spec() -> D4Spec:
     """Audited PBE-D4(BJ-EEQ-ATM) parameters from the pinned D4 catalog."""
     return d4_eeq_spec_for_method("PBE")

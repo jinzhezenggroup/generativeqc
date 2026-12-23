@@ -36,6 +36,32 @@ __global__ void unpack_values(std::size_t n, std::size_t a, std::size_t row_begi
   }
 }
 
+__global__ void unpack_values_fp32(std::size_t n, std::size_t a, std::size_t row_begin,
+                                   std::size_t rows, const double* packed, float* output) {
+  const auto elements = rows * n * a;
+  for (auto k = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x; k < elements;
+       k += std::size_t{gridDim.x} * blockDim.x) {
+    const auto q = k % a;
+    const auto pair = k / a;
+    output[k] =
+        static_cast<float>(packed[lower_pair(row_begin + pair / n, pair % n).index * a + q]);
+  }
+}
+
+__global__ void cast_fp64_to_fp32_kernel(std::size_t count, const double* input, float* output) {
+  for (auto i = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x; i < count;
+       i += std::size_t{gridDim.x} * blockDim.x) {
+    output[i] = static_cast<float>(input[i]);
+  }
+}
+
+__global__ void cast_fp32_to_fp64_kernel(std::size_t count, const float* input, double* output) {
+  for (auto i = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x; i < count;
+       i += std::size_t{gridDim.x} * blockDim.x) {
+    output[i] = static_cast<double>(input[i]);
+  }
+}
+
 /** Logical expansion on load, not a second scientific equation. Each block
  * fixes mu and reuses 32-nu tiles across a 64-Q by 16-occupied rectangle.
  * Padded shared C columns avoid bank conflicts for canonical column-major C;
@@ -97,6 +123,28 @@ void launch_unpack_df_values(cudaStream_t stream, std::size_t n, std::size_t a,
   const auto blocks = std::min<std::size_t>(4096, (rows * n * qcount + 255) / 256);
   unpack_values<<<blocks, 256, 0, stream>>>(n, a, row_begin, rows, qbegin, qcount, auxiliary_major,
                                             packed, output);
+}
+
+void launch_unpack_df_values_fp32(cudaStream_t stream, std::size_t n, std::size_t a,
+                                  std::size_t row_begin, std::size_t rows, const double* packed,
+                                  float* output) {
+  if (!rows || !a) return;
+  const auto blocks = std::min<std::size_t>(4096, (rows * n * a + 255) / 256);
+  unpack_values_fp32<<<blocks, 256, 0, stream>>>(n, a, row_begin, rows, packed, output);
+}
+
+void launch_cast_fp64_to_fp32(cudaStream_t stream, std::size_t count, const double* input,
+                              float* output) {
+  if (!count) return;
+  const auto blocks = std::min<std::size_t>(4096, (count + 255) / 256);
+  cast_fp64_to_fp32_kernel<<<blocks, 256, 0, stream>>>(count, input, output);
+}
+
+void launch_cast_fp32_to_fp64(cudaStream_t stream, std::size_t count, const float* input,
+                              double* output) {
+  if (!count) return;
+  const auto blocks = std::min<std::size_t>(4096, (count + 255) / 256);
+  cast_fp32_to_fp64_kernel<<<blocks, 256, 0, stream>>>(count, input, output);
 }
 
 void launch_project_packed_df(cudaStream_t stream, std::size_t n, std::size_t a, std::size_t rank,

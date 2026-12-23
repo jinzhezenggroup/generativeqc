@@ -630,7 +630,7 @@ export function createWorkbenchTools(controller) {
           },
           method: {
             type: "string",
-            description: "Method ID (e.g. 'pbe', 'b3lyp', 'wb97m-v', 'r2scan-3c', 'gfn1-xtb', 'dpa4-nano-omol25', 'dpa4-mini-omol25', 'dpa4-neo-omol25').",
+            description: "Method ID (e.g. 'gqc-rxn-3c', 'pbe', 'b3lyp', 'wb97m-v', 'r2scan-3c', 'gfn1-xtb', 'dpa4-nano-omol25', 'dpa4-mini-omol25', 'dpa4-neo-omol25').",
           },
           basis: {
             type: "string",

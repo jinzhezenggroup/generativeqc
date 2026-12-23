@@ -1626,6 +1626,7 @@ function syncMethod() {
     ];
     const commonMethodRank = new Map(commonMethodOrder.map((id, idx) => [id, idx]));
     const {buckets, matchCount, totalRunnable, unavailable} = organizeMethods(catalog, spin, filter, currentLang);
+    const originalItems = [...buckets.original];
     const allOrdered = [
       ...buckets.featured,
       ...buckets.mlip,
@@ -1643,6 +1644,7 @@ function syncMethod() {
     commonItems.sort((a, b) => commonMethodRank.get(a.group.id) - commonMethodRank.get(b.group.id));
     const populated = [];
     for (const [label, items] of [
+      [tr("catOriginalMethods"), originalItems],
       [tr("catCommonMethods"), commonItems],
       [tr("catResearchMethods"), researchItems],
     ]) {
@@ -1721,7 +1723,8 @@ function syncMethod() {
   const explanation = mode === "invalid" ? tr("spinInvalid")
     : !group && filter ? tr("methodFilterEmpty")
       : !selected?.forces ? tr("methodEnergyOnly") : selected.basis ? tr("methodFixedBasis", {basis: selected.basis})
-        : method.value === "wb97m-v" ? tr("methodWb97mvNote") : "";
+        : method.value === "gqc-rxn-3c" ? tr("methodGqcRxn3cNote")
+          : method.value === "wb97m-v" ? tr("methodWb97mvNote") : "";
   const switched = group && mode !== "invalid" && !filter && preferredMethod !== method.value
     ? tr("methodSwitched", {label: group.label}) : "";
   const filterHint = group && mode !== "invalid" && filter && preferredMethod !== method.value
@@ -10738,7 +10741,12 @@ const agentController = {
         }
       }
     } else if (category === "dft") {
-      // Include featured DFT functionals alongside non-featured named DFT methods.
+      // Include original and featured DFT functionals alongside non-featured named DFT methods.
+      for (const item of buckets.original) {
+        if (item.group.dft && !isMlipMethod(item.group.id)) {
+          detailed.push(toRow("original", item));
+        }
+      }
       for (const item of buckets.featured) {
         if (item.group.dft && !isMlipMethod(item.group.id)) {
           detailed.push(toRow("dft", item));
@@ -10763,7 +10771,7 @@ const agentController = {
     } else {
       // Expose 100% of runnable methods: detailed metadata for primary categories,
       // plus full LibXC lists (detailed when filtered by query, compact IDs when unfiltered).
-      for (const bucketKey of ["featured", "mlip", "wavefunction", "dft"]) {
+      for (const bucketKey of ["original", "featured", "mlip", "wavefunction", "dft"]) {
         for (const item of buckets[bucketKey]) {
           detailed.push(toRow(bucketKey, item));
         }
@@ -10799,6 +10807,7 @@ const agentController = {
       truncated,
       ...(truncated ? {totalDetailedBeforeLimit} : {}),
       categoryCounts: {
+        original: buckets.original.length,
         featured: buckets.featured.length,
         mlip: buckets.mlip.length,
         wavefunction: buckets.wavefunction.length,

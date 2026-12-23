@@ -327,6 +327,7 @@ struct Impl {
   int* range_jk_error{&range_error};
   bool has_range_correction{true};
   bool pending_mixed_range_resident{};
+  bool pending_mixed_range_fitted_exchange{};
   std::uint64_t* mixed_coulomb_work_counter() {
     throw std::logic_error("strict profiling must not borrow mixed counters");
   }

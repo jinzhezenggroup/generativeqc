@@ -69,6 +69,12 @@ void add_periodic_mulliken_fock(cudaStream_t stream, std::size_t n, unsigned spi
 void frontier_rotation_density(cudaStream_t stream, std::size_t dimension, const double* density,
                                const double* homo, const double* lumo, double angle,
                                double* output);
+/** Write c'(angle) = cos(angle) * homo + sin(angle) * lumo into output[0..dimension).
+ * Enables occupied-factor RI-K evaluation for the exact rotated closed-shell state
+ * without mutating the canonical eigenframe or staged force scratch. */
+void frontier_rotation_orbital_column(cudaStream_t stream, std::size_t dimension,
+                                      const double* homo, const double* lumo, double angle,
+                                      double* output);
 /** Retain a cold-start proposal in otherwise idle DIIS storage. Physical F[D]
  * is immutable; the first/last undamped sweeps never read uninitialized history.
  * The owner must retire this scratch role before admitting Pulay history. */

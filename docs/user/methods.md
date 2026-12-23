@@ -93,8 +93,8 @@ coordinates change. Calls on the same calculator are serialized.
 Request analytic forces with `properties=("energy", "forces")`. The method,
 basis, and backend determine which force paths are available. Start with
 [KS options](ks_options.md) for grids, exchange, precision and an energy-and-force
-example. See [r²SCAN-3c](r2scan3c.md) or [ωB97M-V on CUDA](wb97mv_cuda.md) for
-method-specific settings.
+example. See [r²SCAN-3c](r2scan3c.md), [GQC-Rxn-3c](gqc_rxn3c.md), or
+[ωB97M-V on CUDA](wb97mv_cuda.md) for method-specific settings.
 
 ## HF force convergence
 

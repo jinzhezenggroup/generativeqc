@@ -41,7 +41,8 @@ inline generativeqc_precision_admission_v1 precision_admission(
   constexpr auto mixed = GENERATIVEQC_PRECISION_ARITHMETIC_MIXED;
   const auto bit = [](auto kind) { return std::uint32_t{1} << kind; };
   std::uint32_t mixed_work = 0, observed = 0;
-  bool strict_j = true, has_j = false, mixed_proposal = false, all_strict = true;
+  bool strict_j = true, has_j = false, strict_k = true, has_k = false, mixed_proposal = false,
+       all_strict = true;
   for (const auto& row : operators) {
     if (!row.count) continue;
     const bool strict_row = row.arithmetic_mode == strict && row.storage_dtype == fp64 &&
@@ -60,6 +61,10 @@ inline generativeqc_precision_admission_v1 precision_admission(
       has_j = true;
       strict_j = strict_j && strict_row;
     }
+    if (row.kind == GENERATIVEQC_PRECISION_OPERATOR_EXCHANGE_K) {
+      has_k = true;
+      strict_k = strict_k && strict_row;
+    }
     if ((row.kind == GENERATIVEQC_PRECISION_OPERATOR_XC ||
          row.kind == GENERATIVEQC_PRECISION_OPERATOR_MATRIX_PRODUCT ||
          row.kind == GENERATIVEQC_PRECISION_OPERATOR_DENSITY_BUILD) &&
@@ -71,10 +76,17 @@ inline generativeqc_precision_admission_v1 precision_admission(
   if (c.full_range_exchange) required_mixed |= bit(GENERATIVEQC_PRECISION_OPERATOR_EXCHANGE_K);
   const bool pure_strict_j =
       !c.full_range_exchange && !c.range_exchange && has_j && strict_j && mixed_proposal;
+  // Density-fitted XC-warmup models (including canonical RSH GQC-Rxn-3c) keep
+  // J in strict FP64, may lower warmup occupied RI-K and XC matrix contractions
+  // to FP32, and always close with strict FP64 refinement and final audit.
+  const bool fitted_strict_jk_mixed_xc =
+      c.density_fitted && !c.nonlocal_correlation && has_j && strict_j &&
+      ((!c.full_range_exchange && !c.range_exchange) || has_k) && mixed_proposal;
   const bool complete = c.census_presence == 1 && p.operator_work_counters_valid &&
                         detail.complete && detail.operator_inventory_complete;
   const bool budget_fock = c.ks_model && complete &&
-                           ((mixed_work & required_mixed) == required_mixed || pure_strict_j) &&
+                           ((mixed_work & required_mixed) == required_mixed || pure_strict_j ||
+                            fitted_strict_jk_mixed_xc) &&
                            p.strict_stage_fock_builds >= 2 && p.strict_refinement_applied &&
                            p.final_residual_audits > 0;
 

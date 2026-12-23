@@ -79,6 +79,7 @@ void validate_resolved_fock_build(const Fock& f) {
  if(!std::isfinite(f.spec.exchange.coefficient))throw std::invalid_argument("coefficient");
 }
 void require_wb97mv_composition(const Fock&,const Fock&,const nlc::Vv10Parameters&) {throw std::invalid_argument("not this scope");}
+void require_gqc_rxn3c_composition(const Fock&,const Fock&) {throw std::invalid_argument("not this scope");}
 }
 struct Grid {
  unsigned partition_iterations=3;

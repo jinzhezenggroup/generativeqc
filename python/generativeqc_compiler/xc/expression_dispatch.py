@@ -17,6 +17,8 @@ from .b3lyp_production_policy import b88_exchange as production_b88_exchange
 from .b3lyp_production_policy import lyp_correlation as production_lyp_correlation
 from .b88_vwn_maple import b88_exchange as maple_b88_exchange
 from .b88_vwn_maple import vwn_correlation as maple_vwn_correlation
+from .gqc_rxn3c import GQC_RXN3C_COMPONENTS
+from .gqc_rxn3c import energy_expression as gqc_rxn3c_energy_expression
 from .p86_pz_maple import p86_correlation, pz_correlation
 from .pw91_maple import pw91_correlation as imported_pw91_correlation
 from .pw91_maple import pw91_exchange as imported_pw91_exchange
@@ -146,6 +148,12 @@ def build_energy_expression(
                 "automatic Libxc lowering currently requires one functional component"
             )
         return build_pointwise_energy_expression(spec)
+    if active & set(GQC_RXN3C_COMPONENTS):
+        if not active <= set(GQC_RXN3C_COMPONENTS):
+            raise UnsupportedXC(
+                "GQC-Rxn-3c semilocal components cannot be mixed with another XC family"
+            )
+        return gqc_rxn3c_energy_expression(spec)
     if active & set(WB97MV_COMPONENTS):
         if not active <= set(WB97MV_COMPONENTS):
             raise UnsupportedXC(

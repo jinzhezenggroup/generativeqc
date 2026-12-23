@@ -54,10 +54,9 @@ inline runtime::ExecutionPrecisionSchedule resolve_cuda_ks_precision_schedule(
     throw std::invalid_argument("CUDA KS received an unknown precision mode");
   if (automatic && fitted_coulomb && !fitted_xc_budget)
     throw std::invalid_argument("CUDA fitted KS requires strict FP64");
-  if (fitted_xc_budget &&
-      (!automatic || !fitted_coulomb || nonlocal_correlation || range_exchange ||
-       experimental_point || budget_fock.any_lower_precision()))
-    throw std::invalid_argument("fitted XC budget requires strict local DF Coulomb");
+  if (fitted_xc_budget && (!automatic || !fitted_coulomb || nonlocal_correlation ||
+                           experimental_point || budget_fock.any_lower_precision()))
+    throw std::invalid_argument("fitted XC budget requires strict DF Coulomb");
   if (experimental_point && (!automatic || nonlocal_correlation))
     throw std::invalid_argument("experimental point precision requires local CUDA AUTO KS");
   if (experimental_contractions && !experimental_point)
@@ -87,7 +86,7 @@ inline runtime::ExecutionPrecisionSchedule resolve_cuda_ks_precision_schedule(
   if (range_exchange)
     schedule.add_region(
         cuda_ks_precision_region::kRangeExchange,
-        budget_requested && mixed_range_exchange
+        budget_fock.any_lower_precision() && mixed_range_exchange
             ? runtime::fp32_compute_fp64_accumulation("direct-fock-budget-v3/range-k")
             : runtime::strict_fp64_precision());
   schedule.add_region(cuda_ks_precision_region::kXcPointAlgebra,

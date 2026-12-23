@@ -700,6 +700,25 @@ def mixed_density_fitted_force_eligible(method_ir: MethodIR, *, backend: str) ->
         )
     short, long, omega = parameters
     if execution.nonlocal_correlation is None:
+        if (
+            bool(record.get("native_range_exchange"))
+            and Fraction(record.get("range_omega", 0)) > 0
+        ):
+            return (
+                bool(
+                    record["cuda_ks"]
+                    if backend == "cuda"
+                    else record["stationary_ecp_gradient"]
+                )
+                and execution.semilocal.functional.range_omega
+                == Fraction(record["range_omega"])
+                and float(execution.semilocal.functional.range_omega) == omega
+                and len(execution.exchange) == 2
+                and omega > 0
+                and short != long
+                and gradient.external_source_names
+                == ("exchange_short_range", "exchange_long_range")
+            )
         # Range-only forces use the ordinary compiled CUDA geometry owner and
         # the native five-row mixed integral bridge on CUDA, or the native CPU
         # stationary DF force path on CPU.
@@ -858,6 +877,12 @@ def cpu_stationary_all_electron_force_eligible(
     nonlocal_range = plan.nonlocal_correlation is not None and {
         term.operator for term in plan.exchange
     } == {"short-range", "long-range"}
+    canonical_rsh = (
+        plan.nonlocal_correlation is None
+        and bool(record.get("native_range_exchange"))
+        and Fraction(record.get("range_omega", 0)) > 0
+        and {term.operator for term in plan.exchange} == {"short-range", "long-range"}
+    )
     host_range_only = (
         plan.nonlocal_correlation is None
         and any(
@@ -890,6 +915,7 @@ def cpu_stationary_all_electron_force_eligible(
             bool(record["stationary_ecp_gradient"])
             and (
                 has_dispersion
+                or canonical_rsh
                 or (full_range and record["coefficient_policy"] == "native-scales")
             )
         )
@@ -899,7 +925,7 @@ def cpu_stationary_all_electron_force_eligible(
         or host_range_only
         or (
             bool(record["stationary_ecp_gradient"])
-            and (has_dispersion or full_range or nonlocal_range)
+            and (has_dispersion or full_range or nonlocal_range or canonical_rsh)
         )
     )
 

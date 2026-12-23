@@ -70,6 +70,25 @@ export function validateBasisElementCoverage({
     return null;
   }
 
+  // GQC-Rxn-3c covers the 72 Karlsruhe def2-ECP elements H–La (Z=1–57) and Hf–Rn (Z=72–86),
+  // explicitly rejecting 4f lanthanides Ce–Lu (Z=58–71) and Z > 86.
+  if (normMethod.startsWith("gqc-rxn-3c")) {
+    const badLanthanide = uniqueZ.find(z => z >= 58 && z <= 71);
+    if (badLanthanide !== undefined) {
+      const sym = symOf(badLanthanide);
+      return en
+        ? `GQC-Rxn-3c covers the 72 Karlsruhe def2 elements H–La (Z=1–57) and Hf–Rn (Z=72–86) and does not support 4f lanthanide ${sym} (Z=${badLanthanide}). Switch to another DFT method with a dedicated lanthanide ECP basis or GFN2-xTB.`
+        : `GQC-Rxn-3c 覆盖 72 个 Karlsruhe def2 元素 H–La (Z=1–57) 与 Hf–Rn (Z=72–86)，不支持 4f 镧系元素 ${sym} (Z=${badLanthanide})。请改用配备专用镧系 ECP 基组的其他 DFT 方法或 GFN2-xTB。`;
+    }
+    const overRn = uniqueZ.find(z => z > 86);
+    if (overRn !== undefined) {
+      const sym = symOf(overRn);
+      return en
+        ? `GQC-Rxn-3c covers H–La (Z=1–57) and Hf–Rn (Z=72–86), but this molecule contains ${sym} (Z=${overRn}).`
+        : `GQC-Rxn-3c 仅覆盖 H–La (Z=1–57) 与 Hf–Rn (Z=72–86)，当前分子包含 ${sym} (Z=${overRn})。`;
+    }
+  }
+
   // Bound-basis composite methods (e.g. r2SCAN-3c -> def2-mTZVPP) cannot accept external basisData.
   if (methodFixedBasis) {
     const overAr = uniqueZ.find(z => z > BUILTIN_BASIS_MAX_Z);

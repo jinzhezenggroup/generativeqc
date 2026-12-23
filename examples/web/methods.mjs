@@ -20,9 +20,14 @@ const labels = {
   "gfn1-xtb": "GFN1-xTB",
   "wb97m-v": "ωB97M-V",
   "r2scan-3c": "r²SCAN-3c",
+  "gqc-rxn-3c": "GQC-Rxn-3c",
 };
 
 const builtinBasisMethods = new Set(["gfn2-xtb", "gfn1-xtb"]);
+
+// Original methods developed with GenerativeQC (displayed in a dedicated top group).
+const originalOrder = ["gqc-rxn-3c"];
+const originalRank = new Map(originalOrder.map((id, index) => [id, index]));
 
 // Curated display order for the Featured optgroup (DFT -> HF -> correlated -> xTB).
 const featuredOrder = [
@@ -39,6 +44,7 @@ export function formatMethodLabel(id) {
   if (mlip) return mlip.label;
   if (labels[id]) return labels[id];
   return id.toUpperCase()
+    .replace(/^GQC-RXN-3C\b/, "GQC-Rxn-3c")
     .replace(/^WB97/, "ωB97")
     .replace(/^R2SCAN/, "r²SCAN")
     .replace(/-3C\b/, "-3c")
@@ -51,6 +57,7 @@ export function formatReferenceName(name) {
   const mlip = getMlipPreset(name);
   if (mlip) return mlip.label;
   return name.toUpperCase()
+    .replace(/(^|:)GQC-RXN-3C(?=-|$)/, "$1GQC-Rxn-3c")
     .replace(/(^|:)WB97/, "$1ωB97")
     .replace(/(^|:)R2SCAN/, "$1r²SCAN")
     .replace(/-3C(?=-|$)/, "-3c")
@@ -68,6 +75,7 @@ export function isBuiltinBasisMethod(methodOrGroup) {
  * separated clearly at the bottom while remaining searchable. */
 export function methodCategory(group, entry) {
   if (isMlipMethod(group) || entry?.mlip) return "mlip";
+  if (originalRank.has(group.id)) return "original";
   if (featuredRank.has(group.id)) return "featured";
   if (!group.dft) return "wavefunction";
   if (entry?.name.startsWith("libxc")) {
@@ -108,7 +116,7 @@ const wavefunctionMethodIds = new Set([
   "ccsd(t)", "rccsd(t)", "uccsd(t)", "df-ccsd(t)", "df-rccsd(t)",
   "gfn1-xtb", "gfn2-xtb",
 ]);
-const hybridDftPattern = /^(?:hyb_|b3|b1|b97-[123k]|bhandh|cam-|lc-|wb97|hse|pbe0|pbeh|scan0|r2scan0|r2scan50|tpss0|tpssh|o3lyp|x3lyp|pw6b95|mpw1|mpwb1|sogga11-x|b2plyp|b2gpplyp|b2gp-plyp|dsd|revdsd|xyg)/i;
+const hybridDftPattern = /^(?:hyb_|gqc-rxn-3c|b3|b1|b97-[123k]|bhandh|cam-|lc-|wb97|hse|pbe0|pbeh|scan0|r2scan0|r2scan50|tpss0|tpssh|o3lyp|x3lyp|pw6b95|mpw1|mpwb1|sogga11-x|b2plyp|b2gpplyp|b2gp-plyp|dsd|revdsd|xyg)/i;
 const minnesotaHybridPattern = /^(?:m05|m06|m08|m11|mn12|mn15)(?!-?l(?:\b|[-_]))/i;
 
 /** Whether a DFT method is a pure semilocal functional (Coulomb-only J-fitting)
@@ -186,6 +194,7 @@ export function groupMethods(entries) {
 /** Organize catalog groups for the active spin multiplicity and filter query. */
 export function organizeMethods(catalog, multiplicity, query = "", lang = "zh") {
   const buckets = {
+    original: [],
     featured: [],
     mlip: [],
     wavefunction: [],
@@ -210,6 +219,7 @@ export function organizeMethods(catalog, multiplicity, query = "", lang = "zh") 
       unavailable.get(reason).push(group.label);
     }
   }
+  buckets.original.sort((left, right) => originalRank.get(left.group.id) - originalRank.get(right.group.id));
   buckets.featured.sort((left, right) => featuredRank.get(left.group.id) - featuredRank.get(right.group.id));
   const byLabel = (left, right) => left.group.label.localeCompare(right.group.label, "en", {
     numeric: true,

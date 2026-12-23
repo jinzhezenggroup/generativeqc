@@ -337,8 +337,10 @@ def emit_native_stationary_profile_cuda(
         nlc is None or nlc.spec.variant != RVV10 or lr or plan.exchange is not None
     ):
         raise ValueError("native r2SCAN+rVV10 requires rVV10 without exact exchange")
+    rsh_only = bool(lr) and nlc is None and profile_name.startswith("gqc_rxn3c_")
     if (
         not revised_nonlocal
+        and not rsh_only
         and bool(lr) != bool(nlc)
         and not find_range_point(execution)
     ):

@@ -92,7 +92,7 @@ void profile_sources(const generativeqc::dft::CudaStationaryBinding& binding) {
     binding.destroy(bounded_owner);
     require(!ledger->live, "generated arena escaped its retained ledger after scope exit");
   }
-  const bool ranged = binding.model.nonlocal_b != 0;
+  const bool ranged = binding.model.range_omega != 0.0 || binding.model.nonlocal_b != 0.0;
   std::vector<double> input(ranged ? 30 : 24);
   struct ProviderLease {
     cudaStream_t stream{};
@@ -258,9 +258,14 @@ void profile_sources(const generativeqc::dft::CudaStationaryBinding& binding) {
               unpublished == std::vector<double>(6, 42.0),
           "missing grid sources partially published a native force");
   reset();
-  if (!ranged && binding.full_range_exchange && binding.spin_blocks == 1) {
-    // A total-only provider can supply the exact J+K sum, but it must not
-    // masquerade as either independent source or accept a duplicate part.
+  const bool combined_jk_supported =
+      binding.spin_blocks == 1 &&
+      ((!ranged && binding.full_range_exchange) ||
+       (binding.model.short_range_exchange != 0.0 && binding.model.long_range_exchange != 0.0));
+  if (combined_jk_supported) {
+    // A total-only provider can supply the exact J+K_full sum (and for RSH,
+    // follow it with RangeCorrection), but it must not masquerade as any
+    // independent source or accept a duplicate part.
     require(receive(CudaDerivativeSourceKind::FullRangeJkSum, provider.values + 12, 1,
                     CudaDerivativeConvention::EnergyGradient) == 0,
             error.data());
@@ -274,6 +279,14 @@ void profile_sources(const generativeqc::dft::CudaStationaryBinding& binding) {
     require(receive(CudaDerivativeSourceKind::Exchange, provider.values + 18, 1,
                     CudaDerivativeConvention::EnergyGradient) != 0,
             "combined force J/K accepted a duplicate exchange component");
+    if (binding.model.short_range_exchange != 0.0 && binding.model.long_range_exchange != 0.0) {
+      require(receive(CudaDerivativeSourceKind::RangeCorrection, provider.values + 24, 1,
+                      CudaDerivativeConvention::Force) == 0,
+              error.data());
+      require(receive(CudaDerivativeSourceKind::RangeCorrection, provider.values + 24, 1,
+                      CudaDerivativeConvention::Force) != 0,
+              "combined RSH J/K accepted a duplicate range correction");
+    }
     std::fill(actual.begin(), actual.end(), 42.0);
     require(binding.source_span(lease.owner, 0, binding.source_count, actual.data(), actual.size(),
                                 error.data(), error.size()) != 0 &&

@@ -53,6 +53,7 @@ def test_native_semilocal_execution_traits_are_manifest_owned() -> None:
     assert by_name["R2SCAN"]["stationary_ecp_gradient"] is True
     assert by_name["B3LYP"]["stationary_kernel"] == "composed"
     assert by_name["WB97M-V"]["stationary_kernel"] == "wb97mv"
+    assert by_name["GQC-RXN-3C"]["stationary_kernel"] == "gqc_rxn3c"
     assert {
         name for name, record in by_name.items() if record["stationary_second_order"]
     } == {"LDA", "PBE"}
@@ -95,6 +96,13 @@ CUDA_FAST_PATH_CENSUS = {
         "graph_replay": "qualification-required",
     },
     "WB97M-V": {
+        "component_scaling": "unavailable",
+        "mixed_ao_precision": "qualification-required",
+        "mixed_density_precision": "qualification-required",
+        "response": "unavailable",
+        "graph_replay": "qualification-required",
+    },
+    "GQC-RXN-3C": {
         "component_scaling": "unavailable",
         "mixed_ao_precision": "qualification-required",
         "mixed_density_precision": "qualification-required",
@@ -224,7 +232,11 @@ def test_cpu_stationary_force_profiles_are_generated_admission_not_method_names(
         }
     ]
     assert profiles["Lda"][0]["spins"] == [1, 2]
-    for family, exchange in (("R2scan", "0"), ("Wb97mv", "3/20")):
+    for family, exchange in (
+        ("R2scan", "0"),
+        ("Wb97mv", "3/20"),
+        ("GqcRxn3c", "1/10"),
+    ):
         assert profiles[family] == [
             {
                 "spins": [1, 2],

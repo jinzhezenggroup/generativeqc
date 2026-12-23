@@ -35,18 +35,20 @@ def fitted_scf_budget_admitted(calculator: Any, budget: Any) -> bool:
         or capability() != 1
         or getattr(calculator, "_device_name", None) != "cuda"
         or getattr(calculator, "_density_fitting_mode", None)
-        != _native.DENSITY_FITTING_CUDA
+        not in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
         or not isinstance(budget, TargetErrorBudget)
         or budget.energy_abs < 1e-5
         or budget.force_max_abs < 1e-4
         or (budget.force_rms is not None and budget.force_rms < 3e-5)
         or options is None
         or options.xc_schedule != "device_fused"
-        or options.grid != GridSpec.treutler(level=3)
         or getattr(options, "_method_ir", None) is None
     ):
         return False
-    return _qualified_models().get(options.method_ir.identity) in (
+    qualification = _qualified_models().get(options.method_ir.identity)
+    if qualification == "gqc-rxn-3c-df-rks-budget-fp32-v1":
+        return options.grid in (GridSpec.treutler(level=2), GridSpec.treutler(level=3))
+    return options.grid == GridSpec.treutler(level=3) and qualification in (
         "pbe-df-rks-budget-fp32-v1",
         "r2scan-df-rks-budget-fp32-v1",
     )
@@ -55,20 +57,27 @@ def fitted_scf_budget_admitted(calculator: Any, budget: Any) -> bool:
 DF_GRADIENT_QUALIFICATIONS = frozenset(
     f"{name}-df-rks{domain}-budget-fp32-v1"
     for domain in ("", "-treutler")
-    for name in ("pbe", "pbe0", "b3lyp", "r2scan", "m06-2x")
-) | frozenset(f"{name}-df-rks-treutler-xc-budget-fp32-v1" for name in ("pbe", "r2scan"))
+    for name in ("pbe", "pbe0", "b3lyp", "r2scan", "m06-2x", "gqc-rxn-3c")
+) | frozenset(
+    f"{name}-df-rks-treutler-xc-budget-fp32-v1"
+    for name in ("pbe", "r2scan", "gqc-rxn-3c")
+)
 
 
 @lru_cache(maxsize=1)
 def _qualified_models() -> dict[str, str]:
     from generativeqc_compiler.method import resolve_method
 
-    return {
+    models = {
         resolve_method(name, spin="unpolarized").identity: (
             f"{name.lower()}-df-rks-budget-fp32-v1"
         )
         for name in ("PBE", "PBE0", "B3LYP", "R2SCAN", "M06-2X")
     }
+    models[resolve_method("GQC-RXN-3C-ELEC", spin="unpolarized").identity] = (
+        "gqc-rxn-3c-df-rks-budget-fp32-v1"
+    )
+    return models
 
 
 def fitted_gradient_admission(calculator: Any, state: Any, basis: Any) -> str | None:
@@ -93,7 +102,13 @@ def fitted_gradient_admission(calculator: Any, state: Any, basis: Any) -> str | 
     source = state._source
     if type(source) is not NativeKsSnapshot:
         return None
-    default_grid = source.grid_spec == GridSpec.treutler(level=3)
+    qualification = _qualified_models().get(source.method_ir.identity)
+    if qualification is None:
+        return None
+    default_grid = source.grid_spec == GridSpec.treutler(level=3) or (
+        qualification == "gqc-rxn-3c-df-rks-budget-fp32-v1"
+        and source.grid_spec == GridSpec.treutler(level=2)
+    )
     strict_scf = (
         calculator._precision_mode == _native.PRECISION_FP64
         and calculator._energy_tolerance <= 1e-10
@@ -126,7 +141,8 @@ def fitted_gradient_admission(calculator: Any, state: Any, basis: Any) -> str | 
         or source.hamiltonian != "all-electron"
         or state.identity.spin != "unpolarized"
         or not (strict_scf or budget_scf)
-        or calculator._density_fitting_mode != _native.DENSITY_FITTING_CUDA
+        or calculator._density_fitting_mode
+        not in (_native.DENSITY_FITTING_CUDA, _native.DENSITY_FITTING_AUTO)
         or not qualified_shape
         or any(shell.angular_momentum > 2 for shell in basis.shells)
         or (
@@ -135,18 +151,20 @@ def fitted_gradient_admission(calculator: Any, state: Any, basis: Any) -> str | 
         )
     ):
         return None
-    qualification = _qualified_models().get(source.method_ir.identity)
-    if qualification is None:
-        return None
     correction_model = calculator._dispersion_method_ir
     if correction_model is not None:
         from generativeqc_compiler.method import resolve_method
 
-        if (
-            qualification != "r2scan-df-rks-budget-fp32-v1"
-            or correction_model.identity
-            != resolve_method("R2SCAN-3c", spin="unpolarized").identity
-        ):
+        valid_composite = (
+            qualification == "r2scan-df-rks-budget-fp32-v1"
+            and correction_model.identity
+            == resolve_method("R2SCAN-3c", spin="unpolarized").identity
+        ) or (
+            qualification == "gqc-rxn-3c-df-rks-budget-fp32-v1"
+            and correction_model.identity
+            == resolve_method("GQC-RXN-3C", spin="unpolarized").identity
+        )
+        if not valid_composite:
             return None
     try:
         coulomb, exchange, threshold = source.fock_provider_proof()

@@ -273,6 +273,59 @@
         }
       ],
       "legacy_cpu_point_response_slot": null
+    },
+    {
+      "symbol": "GqcRxn3c",
+      "code": 5,
+      "name": "GQC-RXN-3C",
+      "scf_domain": "libxc-7.0/work-mgga-v1/smooth-lr-a1.35-order16",
+      "domain_version": 3,
+      "cuda_ks": true,
+      "components": [
+        [
+          "MGGA_X_GQC_RXN_3C",
+          "1"
+        ],
+        [
+          "MGGA_C_GQC_RXN_3C",
+          "1"
+        ]
+      ],
+      "range_omega": "3/10",
+      "coefficient_policy": "exact",
+      "exchange_policy": "canonical",
+      "canonical_method": "GQC-RXN-3C",
+      "requires_gradient": true,
+      "requires_tau": true,
+      "stationary_kernel": "gqc_rxn3c",
+      "stationary_ecp_gradient": true,
+      "cuda_fast_paths": {
+        "component_scaling": "unavailable",
+        "mixed_ao_precision": "qualification-required",
+        "mixed_density_precision": "qualification-required",
+        "response": "unavailable",
+        "graph_replay": "qualification-required"
+      },
+      "cuda_global_hybrid_exact_exchange": null,
+      "native_range_exchange": true,
+      "native_nonlocal_correlation": false,
+      "cuda_nonlocal_correlation": false,
+      "molecular_nonlocal_domain": false,
+      "incremental_xc": false,
+      "stationary_second_order": false,
+      "aliases": [],
+      "cpu_stationary_force_profiles": [
+        {
+          "spins": [
+            1,
+            2
+          ],
+          "exact_exchange": "1/10",
+          "semilocal_exchange": "1",
+          "semilocal_correlation": "1"
+        }
+      ],
+      "legacy_cpu_point_response_slot": null
     }
   ]
 }

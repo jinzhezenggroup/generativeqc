@@ -112,7 +112,8 @@ struct PreparedCudaOccupiedFockInput {
 generativeqc_status enqueue_prepared_cuda_occupied_fock(
     const PreparedFockPlan& plan, const double* density, const double* beta,
     std::size_t matrix_elements, const PreparedCudaOccupiedFockInput& occupied, double* coulomb,
-    double* alpha_exchange, double* beta_exchange, int* numerical_error, std::string& detail);
+    double* alpha_exchange, double* beta_exchange, int* numerical_error, std::string& detail,
+    bool mixed_exchange = false, bool* executed_mixed_exchange = nullptr);
 
 /** Borrow the exact Direct source only when this prepared owner retained
  * first-derivative capability. The binding is an execution capability, not a

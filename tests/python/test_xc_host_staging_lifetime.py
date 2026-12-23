@@ -76,11 +76,13 @@ RKS_STUB(integrate_pbe_rks_with_tail, 1)
 RKS_STUB(integrate_r2scan_rks, 2)
 RKS_STUB(integrate_b3lyp_rks, 3)
 RKS_STUB(integrate_wb97mv_rks, 4)
-UKS_STUB(integrate_lda_xc_pw_uks, 5)
-UKS_STUB(integrate_pbe_uks, 6)
-UKS_STUB(integrate_r2scan_uks, 7)
-UKS_STUB(integrate_b3lyp_uks, 8)
-UKS_STUB(integrate_wb97mv_uks, 9)
+RKS_STUB(integrate_gqc_rxn3c_rks, 5)
+UKS_STUB(integrate_lda_xc_pw_uks, 6)
+UKS_STUB(integrate_pbe_uks, 7)
+UKS_STUB(integrate_r2scan_uks, 8)
+UKS_STUB(integrate_b3lyp_uks, 9)
+UKS_STUB(integrate_wb97mv_uks, 10)
+UKS_STUB(integrate_gqc_rxn3c_uks, 11)
 #undef RKS_STUB
 #undef UKS_STUB
 HOST_XC_REGISTRY
@@ -129,7 +131,7 @@ struct Owner {
  CudaXcView stage_xc(STAGE_BODY
 };
 int main() {
- for(unsigned spins:{1U,2U}) for(unsigned functional:{0U,1U,2U,3U,4U}) {
+ for(unsigned spins:{1U,2U}) for(unsigned functional:{0U,1U,2U,3U,4U,5U}) {
   auto owner=std::make_unique<Owner>();
   owner->spins=spins; owner->elements=4*spins; owner->functional=functional;
   selected_route=-1;
@@ -139,7 +141,7 @@ int main() {
    owner->host_xc_potential.size()*sizeof(double)});
   try {
    const auto result=owner->stage_xc(7);
-   const auto expected_route=static_cast<int>(functional+5*(spins-1));
+   const auto expected_route=static_cast<int>(functional+6*(spins-1));
    if(selected_route!=expected_route)
     throw std::runtime_error("wrong semilocal route");
    for(auto copy:queued) std::memcpy(copy.destination,copy.source,copy.bytes);

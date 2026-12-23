@@ -214,6 +214,7 @@ FockCosxSpec make_cosx_v1_spec(std::size_t, std::size_t, std::size_t, unsigned,
 void validate_resolved_fock_build(const ResolvedFockBuild&) {}
 void require_wb97mv_composition(const ResolvedFockBuild&, const ResolvedFockBuild&,
                                 const dft::nlc::Vv10Parameters&) {}
+void require_gqc_rxn3c_composition(const ResolvedFockBuild&, const ResolvedFockBuild&) {}
 }
 namespace generativeqc::dft {
 """

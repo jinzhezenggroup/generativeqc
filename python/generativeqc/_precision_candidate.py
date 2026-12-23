@@ -130,7 +130,7 @@ def classify_candidate(
     Budget presence requests admission, not permission to approximate: the native
     owner still checks actual work, physical closure and budget qualification.
     """
-    from .dispersion import R2SCAN3CCorrectionResult
+    from .dispersion import D4CorrectionResult, R2SCAN3CCorrectionResult
 
     library = calculator._library
     query = require_candidate_classification(library)
@@ -178,6 +178,15 @@ def classify_candidate(
                 | (bool(correction.d4.ok) << 2)
                 | (bool(correction.gcp.ok) << 3)
                 | ((correction.backend == "cuda+cpu") << 4)
+                | ((correction.gradient is not None) << 5)
+            )
+        elif isinstance(correction, D4CorrectionResult):
+            context.correction_result_flags = (
+                1
+                | (bool(correction.ok) << 1)
+                | (bool(correction.ok) << 2)
+                | (bool(correction.ok) << 3)
+                | ((correction.backend in ("cuda", "cuda+cpu")) << 4)
                 | ((correction.gradient is not None) << 5)
             )
     model, provenance, detail, events, operators = evidence(

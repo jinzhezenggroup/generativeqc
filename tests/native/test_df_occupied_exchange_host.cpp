@@ -185,6 +185,48 @@ void launch_reduce_exchange_row_tile_kernel(int, int, int, cudaStream_t, std::si
       for (std::size_t i = 0; i < nr; ++i)
         output[system * n * n + rb + i + (cb + j) * n] += values[(q * nc + j) * nr + i];
 }
+// Unexercised FP32 warmup helpers keep the host FP64 contract probe compiling.
+template <class... Args>
+void launch_cast_fp64_to_fp32(Args...) {
+  std::abort();
+}
+template <class... Args>
+void launch_cast_fp32_to_fp64(Args...) {
+  std::abort();
+}
+template <class... Args>
+void launch_unpack_df_values_fp32(Args...) {
+  std::abort();
+}
+struct MatrixBatchFp32Stub {
+  const float* data{};
+  std::size_t stride{}, batch_stride{};
+};
+struct MutableMatrixBatchFp32Stub {
+  float* data{};
+  std::size_t stride{}, batch_stride{};
+};
+struct BatchedMatrixProductViewFp32Stub {
+  MatrixBatchFp32Stub a, b;
+  MutableMatrixBatchFp32Stub c;
+  std::size_t m{}, n{}, k{}, batch{};
+  bool transpose_a{}, transpose_b{};
+  float alpha{}, beta{};
+};
+generativeqc_status scf_matrix_product_batched_view_fp32(CudaDensityFittingJkPlan&,
+                                                         const BatchedMatrixProductViewFp32Stub&,
+                                                         const char*, std::string&) {
+  std::abort();
+}
+template <class... Args>
+generativeqc_status scf_matrix_product_view_fp32(Args...) {
+  std::abort();
+}
+generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std::size_t system,
+                                            const double* coefficients, std::size_t rank,
+                                            bool column_major, double weight, double* exchange,
+                                            std::string& detail, bool mixed_fp32 = false,
+                                            bool* executed_mixed_fp32 = nullptr);
 #include "df_occupied_exchange.inc"
 
 int main(int argc, char** argv) {

@@ -149,6 +149,8 @@ __global__ void batch_density_products_2x2(const CudaXcCompactTile* tiles, const
   const I global_row0 = !use_occupied && row0 < n ? (ao_ids ? ao_ids[row0] : row0) : 0;
   const I global_row1 = !use_occupied && row1 < n ? (ao_ids ? ao_ids[row1] : row1) : 0;
   int ao_exp0 = 0, ao_exp1 = 0;
+  bool fast_scale0 = true, fast_scale1 = true;
+  double inv_scale0 = 1.0, inv_scale1 = 1.0;
   if constexpr (std::is_same_v<Arithmetic, float>) {
     double max0 = 0.0, max1 = 0.0;
     if (p0 < count)
@@ -161,6 +163,10 @@ __global__ void batch_density_products_2x2(const CudaXcCompactTile* tiles, const
     }
     if (max0 > 0.0) frexp(max0, &ao_exp0);
     if (max1 > 0.0) frexp(max1, &ao_exp1);
+    fast_scale0 = ao_exp0 >= -1000 && ao_exp0 <= 1000;
+    fast_scale1 = ao_exp1 >= -1000 && ao_exp1 <= 1000;
+    if (fast_scale0) inv_scale0 = ldexp(1.0, -ao_exp0);
+    if (fast_scale1) inv_scale1 = ldexp(1.0, -ao_exp1);
   }
   Arithmetic acc00 = 0.0, acc01 = 0.0, acc10 = 0.0, acc11 = 0.0;
   for (I begin = 0; begin < n; begin += @TILE@) {
@@ -174,6 +180,16 @@ __global__ void batch_density_products_2x2(const CudaXcCompactTile* tiles, const
       if (mag1 != 0.0 && (mag1 < 0x1p-256 || mag1 > 0x1p256)) d1 = NAN;
       d[y][x] = static_cast<Arithmetic>(d0);
       d[y + @TILE@][x] = static_cast<Arithmetic>(d1);
+    } else if constexpr (std::is_same_v<Arithmetic, float>) {
+      d[y][x] = row0 < n && col < n
+                    ? 0.5f * static_cast<float>(matrix[global_row0 * full_n + global_col]) +
+                          0.5f * static_cast<float>(matrix[global_col * full_n + global_row0])
+                    : 0.0f;
+      d[y + @TILE@][x] =
+          row1 < n && col < n
+              ? 0.5f * static_cast<float>(matrix[global_row1 * full_n + global_col]) +
+                    0.5f * static_cast<float>(matrix[global_col * full_n + global_row1])
+              : 0.0f;
     } else {
       d[y][x] = row0 < n && col < n
                     ? static_cast<Arithmetic>(
@@ -187,8 +203,15 @@ __global__ void batch_density_products_2x2(const CudaXcCompactTile* tiles, const
                              : Arithmetic(0.0);
     }
     if constexpr (std::is_same_v<Arithmetic, float>) {
-      a[y][x] = p0 < count && col < n ? static_cast<float>(scalbn(source[p0 * n + col], -ao_exp0)) : 0.0f;
-      a[y + @TILE@][x] = p1 < count && col < n ? static_cast<float>(scalbn(source[p1 * n + col], -ao_exp1)) : 0.0f;
+      a[y][x] = p0 < count && col < n
+                    ? static_cast<float>(fast_scale0 ? source[p0 * n + col] * inv_scale0
+                                                     : scalbn(source[p0 * n + col], -ao_exp0))
+                    : 0.0f;
+      a[y + @TILE@][x] =
+          p1 < count && col < n
+              ? static_cast<float>(fast_scale1 ? source[p1 * n + col] * inv_scale1
+                                               : scalbn(source[p1 * n + col], -ao_exp1))
+              : 0.0f;
     } else {
       a[y][x] = p0 < count && col < n ? source[p0 * n + col] : 0.0;
       a[y + @TILE@][x] = p1 < count && col < n ? source[p1 * n + col] : 0.0;
@@ -272,16 +295,24 @@ __global__ void batch_local_diagonal_potentials_2x2(const CudaXcCompactTile* til
       am[y][x] = am0_in;
       am[y][x + @TILE@] = am1_in;
       if (!cross) {
-        constexpr double diagonal_limit = std::is_same_v<Arithmetic, float> ? 0x1p30 : 0x1p128;
-        const bool s0 = fabs(static_cast<double>(r0)) <= diagonal_limit;
-        const bool s1 = fabs(static_cast<double>(r1)) <= diagonal_limit;
+        bool s0, s1, unsafe_a;
+        if constexpr (std::is_same_v<Arithmetic, float>) {
+          constexpr float limit_f = 0x1p30f;
+          s0 = fabsf(r0) <= limit_f;
+          s1 = fabsf(r1) <= limit_f;
+          unsafe_a = !(fabsf(am0_in) <= limit_f) || !(fabsf(am1_in) <= limit_f);
+        } else {
+          constexpr double limit_d = 0x1p128;
+          s0 = fabs(r0) <= limit_d;
+          s1 = fabs(r1) <= limit_d;
+          unsafe_a = !(fabs(am0_in) <= limit_d) || !(fabs(am1_in) <= limit_d);
+        }
+        constexpr double weight_limit = std::is_same_v<Arithmetic, float> ? 0x1p30 : 0x1p128;
         wn[y][x] = s0 ? r0 + r0 : r0;
         wn[y][x + @TILE@] = s1 ? r1 + r1 : r1;
         const bool unsafe_weight =
-            !tile_weights || (p < count && fabs(tile_weights[p]) > diagonal_limit);
-        const bool unsafe = unsafe_weight || !s0 || !s1 ||
-                            !(fabs(static_cast<double>(am0_in)) <= diagonal_limit) ||
-                            !(fabs(static_cast<double>(am1_in)) <= diagonal_limit);
+            !tile_weights || (p < count && fabs(tile_weights[p]) > weight_limit);
+        const bool unsafe = unsafe_weight || !s0 || !s1 || unsafe_a;
         const bool reuse_diagonal = !__syncthreads_or(unsafe);
         if (reuse_diagonal) {
           if (mu0 < n && nu0 < n && mu0 <= nu1) {
@@ -528,7 +559,10 @@ inline void launch_batch_density(cudaStream_t stream, const CudaXcLayout& layout
   // When an occupied MO factor is available, O(N_occ) single-pass FP64
   // projection is both faster than 2-pass exponent-scaled FP32 projection and
   // keeps rho/sigma/tau exact FP64 during bounded potential warmup.
-  if (occupied.coefficients)
+  if (occupied.coefficients && layout.fp32_contractions)
+    launch_batch_density_typed<float, true>(stream, layout, tiles, tile_count, max_active, density,
+        ao, work, features, batch_begin, ids, error, occupied);
+  else if (occupied.coefficients)
     launch_batch_density_typed<double, true>(stream, layout, tiles, tile_count, max_active, density,
         ao, work, features, batch_begin, ids, error, occupied);
   else if (layout.fp32_contractions)

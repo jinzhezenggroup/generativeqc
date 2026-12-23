@@ -123,6 +123,7 @@ def decode_gradient_precision(
             5: "rhf-budget-fp32-v1",
             6: "m06-2x-rks-budget-fp32-v1",
             7: "rhf-df-shell-budget-fp32-v1",
+            8: "gqc-rxn-3c-df-rks-budget-fp32-v1",
         }.get(qualification, "unknown"),
         "complete": bool(values[0]),
         "weighted_fp32_orders": (
@@ -162,7 +163,7 @@ def decode_gradient_precision(
             ),
             *(
                 ["xc_work_input_conditioning", "xc_cartesian_conversion"]
-                if qualification in (3, 4, 6)
+                if qualification in (3, 4, 6, 8)
                 else []
             ),
         ],

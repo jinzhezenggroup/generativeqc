@@ -484,7 +484,9 @@ generativeqc_status enqueue_prepared_cuda_fock_proposal(const PreparedFockPlan& 
 generativeqc_status enqueue_prepared_cuda_occupied_fock(
     const PreparedFockPlan& plan, const double* density, const double* beta,
     std::size_t matrix_elements, const PreparedCudaOccupiedFockInput& occupied, double* coulomb,
-    double* alpha_exchange, double* beta_exchange, int* numerical_error, std::string& detail) {
+    double* alpha_exchange, double* beta_exchange, int* numerical_error, std::string& detail,
+    bool mixed_exchange, bool* executed_mixed_exchange) {
+  if (executed_mixed_exchange) *executed_mixed_exchange = false;
   const auto binding = prepared_cuda_occupied_fock_binding(plan);
   auto* fitted = plan.cuda_fitted_source();
   if (!binding || !fitted) {
@@ -530,13 +532,19 @@ generativeqc_status enqueue_prepared_cuda_occupied_fock(
 
   // The range owner carries its own transformed factors and metric. Occupied
   // contraction changes only the factorization of D, never the radial operator.
-  auto status =
-      cuda_df::build_occupied_exchange(*fitted, 0, occupied.alpha_coefficients, occupied.alpha_rank,
-                                       true, unrestricted ? 1.0 : 2.0, alpha_exchange, detail);
+  bool alpha_mixed = false;
+  auto status = cuda_df::build_occupied_exchange(
+      *fitted, 0, occupied.alpha_coefficients, occupied.alpha_rank, true, unrestricted ? 1.0 : 2.0,
+      alpha_exchange, detail, mixed_exchange, &alpha_mixed);
   if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
-  if (unrestricted)
+  bool beta_mixed = false;
+  if (unrestricted) {
     status = cuda_df::build_occupied_exchange(*fitted, 0, occupied.beta_coefficients,
-                                              occupied.beta_rank, true, 1.0, beta_exchange, detail);
+                                              occupied.beta_rank, true, 1.0, beta_exchange, detail,
+                                              mixed_exchange, &beta_mixed);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+  }
+  if (executed_mixed_exchange) *executed_mixed_exchange = alpha_mixed || beta_mixed;
   return status;
 }
 
