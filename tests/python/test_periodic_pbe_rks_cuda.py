@@ -361,7 +361,7 @@ def test_periodic_pbe_cuda_fail_closed_guards() -> None:
     with pytest.raises(NotImplementedError, match="singlet"):
         calc.singlepoint(triplet_cell, properties=("energy",))
 
-    for method in ("b3lyp-rks", "lda-rks", "pbe-d4-rks"):
+    for method in ("cam-b3lyp-rks", "wb97m-v-rks", "wb97x-v-rks"):
         other = Calculator(method, basis="sto-3g", device="cuda")
         assert other.capabilities.periodic.supported is False
         with pytest.raises(NotImplementedError):
@@ -404,5 +404,5 @@ def test_periodic_pbe_cuda_fail_closed_guards() -> None:
         lattice=np.eye(3) * 10.0,
     )
     ecp_calc = Calculator("pbe-rks", basis=ecp_basis, device="cuda")
-    with pytest.raises(NotImplementedError, match="effective core potentials"):
-        ecp_calc.singlepoint(ecp_cell, properties=("energy",))
+    ecp_res = ecp_calc.singlepoint(ecp_cell, properties=("energy",))
+    assert ecp_res.converged and np.isfinite(ecp_res.energy)

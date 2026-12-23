@@ -2301,21 +2301,28 @@ bool integrate_periodic_kpoints_rks(
     const std::vector<core::PeriodicKPoint>& kpoints, std::size_t nbf,
     const PeriodicAoGridCacheKPoints& ao_cache,
     const std::vector<std::vector<std::complex<double>>>& densities_k,
-    PeriodicXcFunctional functional, double exchange_sr_omega, double& exc_out,
-    double& electrons_out, std::vector<std::vector<std::complex<double>>>& vxc_k_out,
-    std::string& error) {
+    PeriodicXcFunctional functional, double exchange_sr_omega,
+    const SemilocalPointProgram* semilocal_program, double& exc_out, double& electrons_out,
+    std::vector<std::vector<std::complex<double>>>& vxc_k_out, std::string& error) {
   const std::size_t nk = kpoints.size();
   const bool is_r2scan = (functional == PeriodicXcFunctional::R2scan);
   const bool is_hse06 = (functional == PeriodicXcFunctional::Hse06);
+  const bool is_program = (functional == PeriodicXcFunctional::Program);
+  if (is_program && (semilocal_program == nullptr || semilocal_program->evaluate == nullptr)) {
+    error = "periodic k-point Program XC functional requires a valid SemilocalPointProgram";
+    return false;
+  }
+  const bool needs_tau =
+      is_r2scan || (is_program && (semilocal_program->ingredient_mask & 8u) != 0u);
   exc_out = 0.0;
   electrons_out = 0.0;
   vxc_k_out.assign(nk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
 
   std::vector<std::vector<std::complex<double>>> phi_tile, gx_tile, gy_tile, gz_tile;
   std::vector<std::complex<double>> z_phi(nbf);
-  std::vector<std::complex<double>> y_gx(is_r2scan ? nbf : 0u);
-  std::vector<std::complex<double>> y_gy(is_r2scan ? nbf : 0u);
-  std::vector<std::complex<double>> y_gz(is_r2scan ? nbf : 0u);
+  std::vector<std::complex<double>> y_gx(needs_tau ? nbf : 0u);
+  std::vector<std::complex<double>> y_gy(needs_tau ? nbf : 0u);
+  std::vector<std::complex<double>> y_gz(needs_tau ? nbf : 0u);
 
   const std::size_t npts = grid.size();
   for (std::size_t offset = 0; offset < npts; offset += kXcTilePoints) {
@@ -2355,7 +2362,7 @@ bool integrate_periodic_kpoints_rks(
         for (std::size_t mu = 0; mu < nbf; ++mu) {
           const auto* drow = dm + mu * nbf;
           std::complex<double> sz{0.0, 0.0};
-          if (is_r2scan) {
+          if (needs_tau) {
             std::complex<double> syx{0.0, 0.0}, syy{0.0, 0.0}, syz{0.0, 0.0};
             for (std::size_t nu = 0; nu < nbf; ++nu) {
               const auto dmn = drow[nu];
@@ -2393,7 +2400,7 @@ bool integrate_periodic_kpoints_rks(
         error = "periodic k-point RKS quadrature encountered negative or non-finite density";
         return false;
       }
-      if (is_r2scan) {
+      if (needs_tau) {
         if (tau_tot < 0.0 && tau_tot > -1.0e-12) tau_tot = 0.0;
         if (tau_tot < 0.0 || !std::isfinite(tau_tot)) {
           error =
@@ -2422,6 +2429,20 @@ bool integrate_periodic_kpoints_rks(
           v_t = wg * val.kinetic[0];
         } catch (const std::exception& exc) {
           error = std::string("shared r2SCAN XC evaluator failed: ") + exc.what();
+          return false;
+        }
+      } else if (is_program) {
+        const double tau_spin[2]{0.5 * tau_tot, 0.5 * tau_tot};
+        try {
+          const auto val = semilocal_program->evaluate(rho_spin, grad_spin, tau_spin);
+          exc_pt = val.energy;
+          v_r = wg * val.rho[0];
+          v_gx = wg * val.gradient[0][0];
+          v_gy = wg * val.gradient[0][1];
+          v_gz = wg * val.gradient[0][2];
+          v_t = wg * val.kinetic[0];
+        } catch (const std::exception& exc) {
+          error = std::string("periodic SemilocalPointProgram XC evaluator failed: ") + exc.what();
           return false;
         }
       } else if (is_hse06) {
@@ -2466,7 +2487,7 @@ bool integrate_periodic_kpoints_rks(
           const auto gm_c = v_gx * gxm_c + v_gy * gym_c + v_gz * gzm_c;
           const auto c_phi = v_r * pm_c + gm_c;
           auto* vrow = vmat + mu * nbf;
-          if (is_r2scan && v_t != 0.0) {
+          if (needs_tau && v_t != 0.0) {
             for (std::size_t nu = 0; nu <= mu; ++nu) {
               const auto gn = v_gx * gxg[nu] + v_gy * gyg[nu] + v_gz * gzg[nu];
               vrow[nu] += c_phi * pg[nu] + pm_c * gn +
@@ -2504,12 +2525,20 @@ bool integrate_periodic_kpoints_uks(
     const PeriodicAoGridCacheKPoints& ao_cache,
     const std::vector<std::vector<std::complex<double>>>& densities_alpha_k,
     const std::vector<std::vector<std::complex<double>>>& densities_beta_k,
-    PeriodicXcFunctional functional, double exchange_sr_omega, double& exc_out,
-    double& electrons_out, std::vector<std::vector<std::complex<double>>>& vxc_alpha_k_out,
+    PeriodicXcFunctional functional, double exchange_sr_omega,
+    const SemilocalPointProgram* semilocal_program, double& exc_out, double& electrons_out,
+    std::vector<std::vector<std::complex<double>>>& vxc_alpha_k_out,
     std::vector<std::vector<std::complex<double>>>& vxc_beta_k_out, std::string& error) {
   const std::size_t nk = kpoints.size();
   const bool is_r2scan = (functional == PeriodicXcFunctional::R2scan);
   const bool is_hse06 = (functional == PeriodicXcFunctional::Hse06);
+  const bool is_program = (functional == PeriodicXcFunctional::Program);
+  if (is_program && (semilocal_program == nullptr || semilocal_program->evaluate == nullptr)) {
+    error = "periodic k-point UKS Program XC functional requires a valid SemilocalPointProgram";
+    return false;
+  }
+  const bool needs_tau =
+      is_r2scan || (is_program && (semilocal_program->ingredient_mask & 8u) != 0u);
   exc_out = 0.0;
   electrons_out = 0.0;
   vxc_alpha_k_out.assign(nk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
@@ -2557,7 +2586,7 @@ bool integrate_periodic_kpoints_uks(
           const auto* drow_a = da + mu * nbf;
           const auto* drow_b = db + mu * nbf;
           std::complex<double> sza{0.0, 0.0}, szb{0.0, 0.0};
-          if (is_r2scan) {
+          if (needs_tau) {
             std::complex<double> syxa{0.0, 0.0}, syya{0.0, 0.0}, syza{0.0, 0.0};
             std::complex<double> syxb{0.0, 0.0}, syyb{0.0, 0.0}, syzb{0.0, 0.0};
             for (std::size_t nu = 0; nu < nbf; ++nu) {
@@ -2621,7 +2650,7 @@ bool integrate_periodic_kpoints_uks(
           error = "periodic k-point UKS quadrature encountered negative or non-finite spin density";
           return false;
         }
-        if (is_r2scan) {
+        if (needs_tau) {
           if (tau_spin[s] < 0.0 && tau_spin[s] > -1.0e-12) tau_spin[s] = 0.0;
           if (tau_spin[s] < 0.0 || !std::isfinite(tau_spin[s])) {
             error = "periodic k-point UKS r2SCAN quadrature encountered negative or non-finite tau";
@@ -2649,6 +2678,22 @@ bool integrate_periodic_kpoints_uks(
           }
         } catch (const std::exception& exc) {
           error = std::string("shared r2SCAN UKS XC evaluator failed: ") + exc.what();
+          return false;
+        }
+      } else if (is_program) {
+        try {
+          const auto val = semilocal_program->evaluate(rho_spin, grad_spin, tau_spin);
+          exc_pt = val.energy;
+          for (int s = 0; s < 2; ++s) {
+            v_r[s] = wg * val.rho[s];
+            v_gx[s] = wg * val.gradient[s][0];
+            v_gy[s] = wg * val.gradient[s][1];
+            v_gz[s] = wg * val.gradient[s][2];
+            v_t[s] = wg * val.kinetic[s];
+          }
+        } catch (const std::exception& exc) {
+          error =
+              std::string("periodic SemilocalPointProgram UKS XC evaluator failed: ") + exc.what();
           return false;
         }
       } else if (is_hse06) {
@@ -2696,7 +2741,7 @@ bool integrate_periodic_kpoints_uks(
             const auto gm_c = v_gx[s] * gxm_c + v_gy[s] * gym_c + v_gz[s] * gzm_c;
             const auto c_phi = v_r[s] * pm_c + gm_c;
             auto* vrow = vmats[s] + mu * nbf;
-            if (is_r2scan && v_t[s] != 0.0) {
+            if (needs_tau && v_t[s] != 0.0) {
               for (std::size_t nu = 0; nu <= mu; ++nu) {
                 const auto gn = v_gx[s] * gxg[nu] + v_gy[s] * gyg[nu] + v_gz[s] * gzg[nu];
                 vrow[nu] += c_phi * pg[nu] + pm_c * gn +
@@ -2737,12 +2782,21 @@ bool evaluate_periodic_kpoints_xc_derivatives(
     const std::vector<core::LatticeTranslation>& ao_trans, const PeriodicUnitCellGrid& grid,
     const GridSpec& spec, const std::vector<core::PeriodicKPoint>& kpoints, std::size_t nbf,
     const std::vector<std::vector<std::complex<double>>>& densities_k,
-    PeriodicXcFunctional functional, double exchange_sr_omega, std::vector<double>* grad_out,
+    PeriodicXcFunctional functional, double exchange_sr_omega,
+    const SemilocalPointProgram* semilocal_program, std::vector<double>* grad_out,
     std::array<double, 9>* strain_grad_out, std::string& error,
     const std::vector<std::vector<std::complex<double>>>* densities_beta_k = nullptr) {
   const bool is_uks = (densities_beta_k != nullptr);
   const bool is_r2scan = (functional == PeriodicXcFunctional::R2scan);
   const bool is_hse06 = (functional == PeriodicXcFunctional::Hse06);
+  const bool is_program = (functional == PeriodicXcFunctional::Program);
+  if (is_program && (semilocal_program == nullptr || semilocal_program->evaluate == nullptr)) {
+    error =
+        "periodic k-point XC derivatives Program functional requires a valid SemilocalPointProgram";
+    return false;
+  }
+  const bool needs_tau =
+      is_r2scan || (is_program && (semilocal_program->ingredient_mask & 8u) != 0u);
   const std::size_t nat = system.atoms.size();
   const std::size_t npts = grid.size();
   const std::size_t nk = kpoints.size();
@@ -3005,7 +3059,7 @@ bool evaluate_periodic_kpoints_xc_derivatives(
             gxk += (gx[off + mu] * sz).real();
             gyk += (gy[off + mu] * sz).real();
             gzk += (gz[off + mu] * sz).real();
-            if (is_r2scan) {
+            if (needs_tau) {
               tk += (gx[off + mu] * syx + gy[off + mu] * syy + gz[off + mu] * syz).real();
             }
           }
@@ -3065,7 +3119,7 @@ bool evaluate_periodic_kpoints_xc_derivatives(
             gyk[1] += (gy[off + mu] * szb).real();
             gzk[0] += (gz[off + mu] * sza).real();
             gzk[1] += (gz[off + mu] * szb).real();
-            if (is_r2scan) {
+            if (needs_tau) {
               tk[0] += (gx[off + mu] * syxa + gy[off + mu] * syya + gz[off + mu] * syza).real();
               tk[1] += (gx[off + mu] * syxb + gy[off + mu] * syyb + gz[off + mu] * syzb).real();
             }
@@ -3093,7 +3147,7 @@ bool evaluate_periodic_kpoints_xc_derivatives(
           }
           return;
         }
-        if (is_r2scan) {
+        if (needs_tau) {
           if (tau_spin[s] < 0.0 && tau_spin[s] > -1.0e-12) tau_spin[s] = 0.0;
           if (tau_spin[s] < 0.0 || !std::isfinite(tau_spin[s])) {
             if (tls_err[tid].empty()) {
@@ -3122,6 +3176,24 @@ bool evaluate_periodic_kpoints_xc_derivatives(
         } catch (const std::exception& exc) {
           if (tls_err[tid].empty()) {
             tls_err[tid] = std::string("shared r2SCAN XC evaluator failed: ") + exc.what();
+          }
+          return;
+        }
+      } else if (is_program) {
+        try {
+          const auto val = semilocal_program->evaluate(rho_spin, grad_spin, tau_spin);
+          exc_pt = val.energy;
+          for (int s = 0; s < 2; ++s) {
+            vr[s] = wg * val.rho[s];
+            vgx[s] = wg * val.gradient[s][0];
+            vgy[s] = wg * val.gradient[s][1];
+            vgz[s] = wg * val.gradient[s][2];
+            vt[s] = wg * val.kinetic[s];
+          }
+        } catch (const std::exception& exc) {
+          if (tls_err[tid].empty()) {
+            tls_err[tid] =
+                std::string("periodic SemilocalPointProgram XC evaluator failed: ") + exc.what();
           }
           return;
         }
@@ -3474,10 +3546,12 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
     return false;
   }
   for (auto& kp : kpoints) kp.weight /= weight_sum;
-  const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
+  const bool is_program = (options.xc_functional == PeriodicXcFunctional::Program);
+  const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0) ||
+                       (is_program && options.exact_exchange_fraction > 0.0);
   const bool is_hse06 = (options.xc_functional == PeriodicXcFunctional::Hse06);
   const bool has_exx = is_pbe0 || is_hse06;
-  const double ax = has_exx ? 0.25 : 0.0;
+  const double ax = is_program ? options.exact_exchange_fraction : (has_exx ? 0.25 : 0.0);
   std::array<std::size_t, 3> pbe0_kmesh{1u, 1u, 1u};
   if (is_pbe0) {
     if (!integrals::infer_uniform_kpoint_mesh(kpoints, pbe0_kmesh, error)) return false;
@@ -3668,7 +3742,8 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
     if (has_exx && !exx_df.build_exchange_k(densities_k, k_k, error)) return false;
     if (!integrate_periodic_kpoints_rks(cell, grid_shells, ao_trans, grid, kpoints, nbf, ao_cache,
                                         densities_k, options.xc_functional,
-                                        options.exchange_sr_omega, exc, quad_e, vxc_k, error)) {
+                                        options.exchange_sr_omega, options.semilocal_program, exc,
+                                        quad_e, vxc_k, error)) {
       return false;
     }
 
@@ -3764,7 +3839,7 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
   if (has_exx && !exx_df.build_exchange_k(densities_k, k_k, error)) return false;
   if (!integrate_periodic_kpoints_rks(cell, grid_shells, ao_trans, grid, kpoints, nbf, ao_cache,
                                       densities_k, options.xc_functional, options.exchange_sr_omega,
-                                      exc, quad_e, vxc_k, error)) {
+                                      options.semilocal_program, exc, quad_e, vxc_k, error)) {
     return false;
   }
   e_kin = 0.0;
@@ -3861,7 +3936,8 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
             cell, normalized_orb, normalized_aux, df, densities_k, gopt, p_g_df, p_s_df, error) ||
         !evaluate_periodic_kpoints_xc_derivatives(
             cell, normalized_orb, grid_shells, ao_trans, grid, options.grid_spec, kpoints, nbf,
-            densities_k, options.xc_functional, options.exchange_sr_omega, p_g_xc, p_s_xc, error)) {
+            densities_k, options.xc_functional, options.exchange_sr_omega,
+            options.semilocal_program, p_g_xc, p_s_xc, error)) {
       return false;
     }
     if (has_exx) {
@@ -3947,10 +4023,12 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
     return false;
   }
   for (auto& kp : kpoints) kp.weight /= weight_sum;
-  const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
+  const bool is_program = (options.xc_functional == PeriodicXcFunctional::Program);
+  const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0) ||
+                       (is_program && options.exact_exchange_fraction > 0.0);
   const bool is_hse06 = (options.xc_functional == PeriodicXcFunctional::Hse06);
   const bool has_exx = is_pbe0 || is_hse06;
-  const double ax = has_exx ? 0.25 : 0.0;
+  const double ax = is_program ? options.exact_exchange_fraction : (has_exx ? 0.25 : 0.0);
   std::array<std::size_t, 3> pbe0_kmesh{1u, 1u, 1u};
   if (is_pbe0) {
     if (!integrals::infer_uniform_kpoint_mesh(kpoints, pbe0_kmesh, error)) return false;
@@ -4180,8 +4258,8 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
     }
     if (!integrate_periodic_kpoints_uks(cell, grid_shells, ao_trans, grid, kpoints, nbf, ao_cache,
                                         densities_alpha_k, densities_beta_k, options.xc_functional,
-                                        options.exchange_sr_omega, exc, quad_e, vxc_alpha_k,
-                                        vxc_beta_k, error)) {
+                                        options.exchange_sr_omega, options.semilocal_program, exc,
+                                        quad_e, vxc_alpha_k, vxc_beta_k, error)) {
       return false;
     }
 
@@ -4323,8 +4401,8 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
   }
   if (!integrate_periodic_kpoints_uks(cell, grid_shells, ao_trans, grid, kpoints, nbf, ao_cache,
                                       densities_alpha_k, densities_beta_k, options.xc_functional,
-                                      options.exchange_sr_omega, exc, quad_e, vxc_alpha_k,
-                                      vxc_beta_k, error)) {
+                                      options.exchange_sr_omega, options.semilocal_program, exc,
+                                      quad_e, vxc_alpha_k, vxc_beta_k, error)) {
     return false;
   }
   e_kin = 0.0;
@@ -4456,8 +4534,8 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
             error) ||
         !evaluate_periodic_kpoints_xc_derivatives(
             cell, normalized_orb, grid_shells, ao_trans, grid, options.grid_spec, kpoints, nbf,
-            densities_alpha_k, options.xc_functional, options.exchange_sr_omega, p_g_xc, p_s_xc,
-            error, &densities_beta_k)) {
+            densities_alpha_k, options.xc_functional, options.exchange_sr_omega,
+            options.semilocal_program, p_g_xc, p_s_xc, error, &densities_beta_k)) {
       return false;
     }
     if (has_exx) {
@@ -4591,16 +4669,6 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
     error = "periodic PBE RKS requires an even-electron closed-shell singlet cell";
     return false;
   }
-  if (!orbital_system.ecp_terms.empty()) {
-    error = "periodic PBE RKS does not yet admit effective core potentials";
-    return false;
-  }
-  for (const auto& atom : orbital_system.atoms) {
-    if (atom.ecp_core != 0) {
-      error = "periodic PBE RKS does not yet admit effective core potentials";
-      return false;
-    }
-  }
 
   core::PeriodicCell cell;
   if (!core::PeriodicCell::create(orbital_system.periodic.lattice, orbital_system.periodic.pbc,
@@ -4638,7 +4706,8 @@ bool run_periodic_pbe_rks_cpu(const core::System& orbital_system,
                                              gopt, result, error);
   }
   if (!orbital_system.periodic.is_gamma_only() || options.force_kpoint_path ||
-      options.xc_functional == PeriodicXcFunctional::Hse06) {
+      options.xc_functional == PeriodicXcFunctional::Hse06 ||
+      options.xc_functional == PeriodicXcFunctional::Program) {
     std::vector<core::PeriodicKPoint> kpts = orbital_system.periodic.kpoints;
     if (kpts.empty()) kpts.push_back({{0.0, 0.0, 0.0}, 1.0});
     return run_periodic_kpoints_rks_cpu_impl(cell, normalized_orb, normalized_aux, kpts, options,
@@ -5071,11 +5140,20 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
 
   // 3. Non-SCF exact exchange K(k_b) for periodic hybrids (PBE0 / HSE06, chunked in budget).
   const bool is_uks = scf_state.unrestricted;
-  const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0);
+  const bool is_program = (options.xc_functional == PeriodicXcFunctional::Program);
+  const bool is_pbe0 = (options.xc_functional == PeriodicXcFunctional::Pbe0) ||
+                       (is_program && options.exact_exchange_fraction > 0.0);
   const bool is_hse06 = (options.xc_functional == PeriodicXcFunctional::Hse06);
   const bool has_exx = is_pbe0 || is_hse06;
   const bool is_r2scan = (options.xc_functional == PeriodicXcFunctional::R2scan);
-  const double ax = has_exx ? 0.25 : 0.0;
+  if (is_program &&
+      (options.semilocal_program == nullptr || options.semilocal_program->evaluate == nullptr)) {
+    error = "periodic band evaluation Program XC requires a valid SemilocalPointProgram";
+    return false;
+  }
+  const bool needs_tau =
+      is_r2scan || (is_program && (options.semilocal_program->ingredient_mask & 8u) != 0u);
+  const double ax = is_program ? options.exact_exchange_fraction : (has_exx ? 0.25 : 0.0);
   std::vector<std::vector<std::complex<double>>> k_band_k;
   std::vector<std::vector<std::complex<double>>> k_band_beta_k;
   if (has_exx) {
@@ -5170,7 +5248,7 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
             const auto* drow_a = da + mu * nbf;
             const auto* drow_b = db + mu * nbf;
             std::complex<double> sza{0.0, 0.0}, szb{0.0, 0.0};
-            if (is_r2scan) {
+            if (needs_tau) {
               std::complex<double> syxa{0.0, 0.0}, syya{0.0, 0.0}, syza{0.0, 0.0};
               std::complex<double> syxb{0.0, 0.0}, syyb{0.0, 0.0}, syzb{0.0, 0.0};
               for (std::size_t nu = 0; nu < nbf; ++nu) {
@@ -5233,7 +5311,7 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
             error = "periodic band evaluation encountered negative or non-finite spin density";
             return false;
           }
-          if (is_r2scan) {
+          if (needs_tau) {
             if (tau_spin[s] < 0.0 && tau_spin[s] > -1.0e-12) tau_spin[s] = 0.0;
             if (tau_spin[s] < 0.0 || !std::isfinite(tau_spin[s])) {
               error = "periodic band evaluation encountered negative or non-finite spin tau";
@@ -5254,7 +5332,7 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
           for (std::size_t mu = 0; mu < nbf; ++mu) {
             const auto* drow = dm + mu * nbf;
             std::complex<double> sz{0.0, 0.0};
-            if (is_r2scan) {
+            if (needs_tau) {
               std::complex<double> syx{0.0, 0.0}, syy{0.0, 0.0}, syz{0.0, 0.0};
               for (std::size_t nu = 0; nu < nbf; ++nu) {
                 const auto dmn = drow[nu];
@@ -5291,7 +5369,7 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
           error = "periodic band evaluation encountered negative or non-finite density";
           return false;
         }
-        if (is_r2scan) {
+        if (needs_tau) {
           if (tau_tot < 0.0 && tau_tot > -1.0e-12) tau_tot = 0.0;
           if (tau_tot < 0.0 || !std::isfinite(tau_tot)) {
             error = "periodic band evaluation encountered negative or non-finite kinetic density";
@@ -5326,6 +5404,26 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
           }
         } catch (const std::exception& exc) {
           error = std::string("shared r2SCAN XC evaluator failed during band evaluation: ") +
+                  exc.what();
+          return false;
+        }
+      } else if (is_program) {
+        try {
+          const auto val = options.semilocal_program->evaluate(rho_spin, grad_spin, tau_spin);
+          vr_tile[g] = wg * val.rho[0];
+          vgx_tile[g] = wg * val.gradient[0][0];
+          vgy_tile[g] = wg * val.gradient[0][1];
+          vgz_tile[g] = wg * val.gradient[0][2];
+          vt_tile[g] = wg * val.kinetic[0];
+          if (is_uks) {
+            vr_beta_tile[g] = wg * val.rho[1];
+            vgx_beta_tile[g] = wg * val.gradient[1][0];
+            vgy_beta_tile[g] = wg * val.gradient[1][1];
+            vgz_beta_tile[g] = wg * val.gradient[1][2];
+            vt_beta_tile[g] = wg * val.kinetic[1];
+          }
+        } catch (const std::exception& exc) {
+          error = std::string("periodic SemilocalPointProgram XC failed during band evaluation: ") +
                   exc.what();
           return false;
         }

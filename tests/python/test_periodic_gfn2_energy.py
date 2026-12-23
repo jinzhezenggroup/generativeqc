@@ -138,7 +138,7 @@ def test_periodic_gfn2_cpu_capabilities_and_fail_closed_boundaries() -> None:
     for method, kwargs in (
         ("gfn1-xtb", {}),
         ("rhf", {"basis": "sto-3g"}),
-        ("b3lyp-rks", {"basis": "sto-3g"}),
+        ("cam-b3lyp-rks", {"basis": "sto-3g"}),
     ):
         other = Calculator(method, device="cpu", **kwargs)
         assert not other.capabilities.periodic.supported

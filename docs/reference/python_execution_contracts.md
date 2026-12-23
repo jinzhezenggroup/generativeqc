@@ -475,53 +475,61 @@ cannot be silently unpacked as a finite atom list.
 Currently, CPU and CUDA `gfn2-xtb` admit neutral 3-D Gamma-only `energy`,
 analytic `forces`, and analytic Cauchy `stress` calculations through
 `Calculator.singlepoint` and `PreparedBatch` (with Fermi-Dirac occupations at
-300 K targeting Mermin free energy). CPU and CUDA FP64 `pbe-rks`, `r2scan-rks`,
-global hybrid `pbe0-rks`, screened range-separated hybrid `hse06-rks`, and
-spin-polarized `pbe-uks`, `r2scan-uks`, `pbe0-uks`, and `hse06-uks` (without
-dispersion corrections or effective core potentials) admit neutral 3-D
-Gamma-only and general Brillouin-zone k-point (`KPointSampling.gamma_centered`,
-`KPointSampling.monkhorst_pack`, and `KPointSampling.explicit` for semilocal
-functionals and screened hybrids `hse06-rks`/`hse06-uks` with finite $G = 0$
-screened exchange; uniform 3-D meshes for global hybrids `pbe0-rks` and
-`pbe0-uks` with Ewald/Madelung $G = 0$ singularity treatment) `energy`,
-analytic atomic `forces`, and analytic Cauchy `stress` calculations through
-`Calculator.singlepoint(..., kpoints=..., occupations=...)`, supporting both
-fixed occupations (targeting internal energy) and metallic smearing
+300 K targeting Mermin free energy). CPU and CUDA FP64 periodic Gaussian DFT
+admits curated `pbe-rks`, `r2scan-rks`, global hybrid `pbe0-rks`, screened
+range-separated hybrid `hse06-rks`, spin-polarized `pbe-uks`, `r2scan-uks`,
+`pbe0-uks`, and `hse06-uks`, plus compiler-imported semilocal and full-range
+global-hybrid functionals (e.g., `lda-rks`/`lda-uks`, `blyp-rks`, `bp86-rks`,
+`scan-rks`, `b3lyp-rks`/`b3lyp-uks`, `libxc:` automatic semilocal components),
+optional periodic scalar effective core potentials (local and semilocal
+nonlocal angular-momentum projectors with analytic forces and Cauchy stress),
+and optional periodic lattice-summed dispersion corrections (`D3(BJ)`, `D3(0)`,
+and 3-D Ewald `D4-EEQ`, e.g. `pbe-d3(bj)-rks`, `pbe-d4-rks`, `pbe-d4-uks`,
+`r2scan-d4-rks`, `b3lyp-d4-rks`, `pbe0-d4-rks`). Admitted periodic DFT methods
+support neutral 3-D Gamma-only and general Brillouin-zone k-point
+(`KPointSampling.gamma_centered`, `KPointSampling.monkhorst_pack`, and
+`KPointSampling.explicit` for semilocal functionals and screened hybrids
+`hse06-rks`/`hse06-uks` with finite $G = 0$ screened exchange; uniform 3-D
+meshes for global hybrids such as `pbe0-rks`/`pbe0-uks` and
+`b3lyp-rks`/`b3lyp-uks` with Ewald/Madelung $G = 0$ singularity treatment)
+`energy`, analytic atomic `forces`, and analytic Cauchy `stress` calculations
+through `Calculator.singlepoint(..., kpoints=..., occupations=...)`, supporting
+both fixed occupations (targeting internal energy) and metallic smearing
 (`OccupationMetadata.fermi_dirac`, `OccupationMetadata.gaussian`, and
 `OccupationMetadata.methfessel_paxton` targeting the variational Mermin free
 energy, including odd-electron and fixed-spin magnetic metallic unit cells),
-using Ewald-split one-electron operators, bounded range-separated periodic
-Gaussian density fitting (Coulomb, full-range exact exchange, and screened
-short-range $\operatorname{erfc}(\omega r)/r$ exact exchange), and periodic
-Becke unit-cell quadrature over the shared compiler-owned PBE, r2SCAN, PBE0,
-and HSE06 XC evaluators. `Calculator.converge_periodic_state` converges an
-immutable reusable `PeriodicState` handle supporting repeated non-SCF
-`band_structure` evaluation (along `KPointSampling.band_path` or explicit
-k-point lists, with Mulliken atom projections and spin-resolved
+using Ewald-split one-electron operators (with periodic ECP residuals when
+present), bounded range-separated periodic Gaussian density fitting (Coulomb,
+full-range exact exchange, and screened short-range $\operatorname{erfc}(\omega r)/r$
+exact exchange), and periodic Becke unit-cell quadrature over the shared
+compiler-owned CPU and CUDA XC evaluators. `Calculator.converge_periodic_state`
+converges an immutable reusable `PeriodicState` handle supporting repeated
+non-SCF `band_structure` evaluation (along `KPointSampling.band_path` or
+explicit k-point lists, with Mulliken atom projections and spin-resolved
 `eigenvalues_alpha_eh` / `eigenvalues_beta_eh` for UKS states) and
 `density_of_states` evaluation (total DOS, analytic integrated DOS, and
 atom-projected PDOS with Gaussian or Lorentzian broadening on the SCF or a
-denser non-SCF k-mesh) across CPU and CUDA for `pbe-rks`, `r2scan-rks`,
-`pbe0-rks`, `hse06-rks`, `pbe-uks`, `r2scan-uks`, `pbe0-uks`, and `hse06-uks`.
-Fixed-cell periodic atomic relaxation (`generativeqc.geometry.optimize_geometry`
-accepting `Cell`) and variable-cell enthalpy optimization
-(`generativeqc.geometry.optimize_cell` with `CellOptimizationOptions` and
-`CellOptimizationResult`) compose directly on top of analytic periodic forces
-and Cauchy stress across CPU and CUDA for admitted periodic methods. Fixed-cell
-periodic atomic Hessian-vector products via centered differences of native
-analytic periodic forces (`Calculator.hessian_vector_product`, unprojected),
-Γ-point and supercell force constants (`Calculator.hessian`, applying default
-symmetrization and translational ASR projection, and
-`Calculator.periodic_force_constants`, where raw or projected force constants
-can be selected explicitly), Wigner-Seitz minimum-image dynamical matrices
-`D(q)`, phonon dispersion (`Calculator.periodic_phonons`), phonon DOS, and
-harmonic vibrational thermodynamics are admitted on CPU and CUDA for periodic
-methods with analytic forces (`gfn2-xtb`, `pbe-rks`, `r2scan-rks`, `pbe0-rks`,
-`hse06-rks`, `pbe-uks`, `r2scan-uks`, `pbe0-uks`, and `hse06-uks`). Periodic
-DFT `PreparedBatch`, charged cells, spin-polarized (`multiplicity > 1`) cells
-on RKS methods, unsmeared odd-electron cells on RKS methods, non-uniform
-k-point meshes for global hybrid `pbe0-rks`/`pbe0-uks`, mixed
-periodic/molecular batches, other methods, and non-admitted endpoints
+denser non-SCF k-mesh) across CPU and CUDA for all admitted periodic DFT
+methods. Fixed-cell periodic atomic relaxation
+(`generativeqc.geometry.optimize_geometry` accepting `Cell`) and variable-cell
+enthalpy optimization (`generativeqc.geometry.optimize_cell` with
+`CellOptimizationOptions` and `CellOptimizationResult`) compose directly on top
+of analytic periodic forces and Cauchy stress across CPU and CUDA for admitted
+periodic methods. Fixed-cell periodic atomic Hessian-vector products via
+centered differences of native analytic periodic forces
+(`Calculator.hessian_vector_product`, unprojected), Γ-point and supercell force
+constants (`Calculator.hessian`, applying default symmetrization and
+translational ASR projection, and `Calculator.periodic_force_constants`, where
+raw or projected force constants can be selected explicitly), Wigner-Seitz
+minimum-image dynamical matrices `D(q)`, phonon dispersion
+(`Calculator.periodic_phonons`), phonon DOS, and harmonic vibrational
+thermodynamics are admitted on CPU and CUDA for periodic methods with analytic
+forces. Periodic DFT `PreparedBatch`, charged cells, spin-polarized
+(`multiplicity > 1`) cells on RKS methods, unsmeared odd-electron cells on RKS
+methods, non-uniform k-point meshes for full-range global hybrids, nonlocal
+VV10 correlation, composite 3c/gCP dispersion profiles, double-hybrid PT2,
+unadmitted range-separated hybrids (`cam-b3lyp`, `wb97m-v`), mixed
+periodic/molecular batches, and non-admitted endpoints
 (`singlepoint_components`, `check_stability`, `estimate_resources`, and
 `PrecisionCalculator`) raise `NotImplementedError` before native allocation or
 SCF work begins.

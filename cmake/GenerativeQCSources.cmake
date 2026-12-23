@@ -442,6 +442,7 @@ function(generativeqc_add_cpu_component_object_targets target)
   generativeqc_add_host_object_component(${target} generativeqc_host_integrals
     SOURCES
       src/integrals/s_integrals.cpp
+      src/integrals/periodic_ecp.cpp
       src/integrals/periodic_gaussian.cpp
       src/integrals/s_integrals_df.cpp
       src/integrals/s_integrals_derivatives.cpp
@@ -501,6 +502,7 @@ function(generativeqc_add_cpu_component_object_targets target)
       src/dft/dispersion/d3_runtime.cpp
       src/dft/dispersion/d4_table_data.cpp
       src/dft/dispersion/d4_runtime.cpp
+      src/dft/dispersion/periodic_dispersion.cpp
       src/dft/nonlocal_correlation/vv10_runtime.cpp
       src/dft/nonlocal_correlation/vv10_integration.cpp
     CODEGEN
