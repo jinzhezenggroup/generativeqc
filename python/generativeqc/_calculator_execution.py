@@ -273,12 +273,22 @@ class _CalculatorExecutionMixin:
                 not basis_has_ecp
                 or (
                     self._precision_mode == _native.PRECISION_FP64
-                    and qualified_basis(self._basis)
-                    and self._ks_options is not None
-                    and self._ks_options.execution_plan.nonlocal_correlation is None
-                    and all(
-                        term.operator == "full-range"
-                        for term in self._ks_options.execution_plan.exchange
+                    and (
+                        (
+                            qualified_basis(self._basis)
+                            and self._ks_options is not None
+                            and self._ks_options.execution_plan.nonlocal_correlation
+                            is None
+                            and all(
+                                term.operator == "full-range"
+                                for term in self._ks_options.execution_plan.exchange
+                            )
+                        )
+                        or (
+                            self._dispersion_method_ir is not None
+                            and self._dispersion_method_ir.basis is not None
+                            and cuda_nonlocal_force_basis_eligible(self._basis)
+                        )
                     )
                 )
             )

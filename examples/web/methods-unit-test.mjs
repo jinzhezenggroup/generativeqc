@@ -14,6 +14,7 @@ import {
   supportsScfDf,
 } from "./methods.mjs";
 import {
+  boundCompositeBasis,
   buildBasisChoices,
   extendedBuiltinBases,
   isAuxiliaryBasis,
@@ -291,11 +292,17 @@ for (const [key, value] of Object.entries(translations.en)) {
 
   // GQC-Rxn-3c (bound ma-def2-SVP-pol + def2-ECP) covers all 72 elements H–La and Hf–Rn,
   // while rejecting 4f lanthanides Ce–Lu (Z=58–71) and Z > 86 with localized guidance.
-  assert.equal(validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", methodFixedBasis: "ma-def2-SVP-pol", numbers: ferroceneNums, lang: "en"}), null);
-  assert.equal(validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", methodFixedBasis: "ma-def2-SVP-pol", numbers: [53, 1], lang: "zh"}), null);
-  assert.equal(validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", methodFixedBasis: "ma-def2-SVP-pol", numbers: [79, 1], lang: "en"}), null);
-  const ceGqcZh = validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", methodFixedBasis: "ma-def2-SVP-pol", numbers: [58, 1], lang: "zh"});
-  const ceGqcEn = validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", methodFixedBasis: "ma-def2-SVP-pol", numbers: [58, 1], lang: "en"});
+  assert.equal(boundCompositeBasis("r2scan-3c-rks"), "def2-mTZVPP");
+  assert.equal(boundCompositeBasis("gqc-rxn-3c"), "ma-def2-SVP-pol");
+  assert.equal(boundCompositeBasis("gqc-rxn-3c-rks"), "ma-def2-SVP-pol");
+  assert.equal(boundCompositeBasis("gqc-rxn-3c-uks"), "ma-def2-SVP-pol");
+  assert.equal(boundCompositeBasis("gqc-rxn-3c-elec-rks"), "");
+  assert.equal(boundCompositeBasis("gqc-rxn-3c-elec-uks"), "");
+  assert.equal(validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", methodFixedBasis: boundCompositeBasis("gqc-rxn-3c-rks"), numbers: ferroceneNums, lang: "en"}), null);
+  assert.equal(validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", methodFixedBasis: boundCompositeBasis("gqc-rxn-3c-rks"), numbers: [53, 1], lang: "zh"}), null);
+  assert.equal(validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", methodFixedBasis: boundCompositeBasis("gqc-rxn-3c-rks"), numbers: [79, 1], lang: "en"}), null);
+  const ceGqcZh = validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", methodFixedBasis: boundCompositeBasis("gqc-rxn-3c-rks"), numbers: [58, 1], lang: "zh"});
+  const ceGqcEn = validateBasisElementCoverage({methodId: "gqc-rxn-3c-rks", methodFixedBasis: boundCompositeBasis("gqc-rxn-3c-rks"), numbers: [58, 1], lang: "en"});
   assert.match(ceGqcZh, /Ce \(Z=58\)/);
   assert.match(ceGqcEn, /Ce \(Z=58\)/);
   assert.doesNotMatch(ceGqcEn, /[\u4e00-\u9fff]/);

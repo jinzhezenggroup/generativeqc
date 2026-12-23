@@ -149,6 +149,14 @@ def test_gqc_rxn3c_public_selectors_and_capabilities(selector: str, spin: str) -
     assert calculator._basis.representation == "spherical"
     assert "forces" in calculator.capabilities.supported_properties
 
+    direct_calculator = Calculator(
+        method=selector,
+        device="cpu",
+        density_fitting="none",
+        ks_options=KsOptions(grid=SMALL_GRID),
+    )
+    assert "forces" in direct_calculator.capabilities.supported_properties
+
 
 def test_gqc_rxn3c_bound_basis_native_record_and_rejection() -> None:
     """Native library owns the exact 72-element ma-def2-SVP-pol basis and rejects overrides."""

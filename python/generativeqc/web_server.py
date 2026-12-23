@@ -73,6 +73,16 @@ WEB_BASIS_ALIASES = {
 }
 
 BUILTIN_BASIS_METHODS = frozenset({"gfn1-xtb", "gfn2-xtb"})
+BOUND_COMPOSITE_SELECTORS = frozenset(
+    {
+        "r2scan-3c",
+        "r2scan-3c-rks",
+        "r2scan-3c-uks",
+        "gqc-rxn-3c",
+        "gqc-rxn-3c-rks",
+        "gqc-rxn-3c-uks",
+    }
+)
 
 # Curated catalog exposed to the web workbench. Each entry is probed against
 # generativeqc.method_capabilities so unavailable methods report real status.
@@ -611,7 +621,7 @@ class ComputeEngine:
             )
 
         basis_arg: Any = None
-        is_bound_composite = method.lower().startswith(("r2scan-3c", "gqc-rxn-3c"))
+        is_bound_composite = method.lower() in BOUND_COMPOSITE_SELECTORS
         if method.lower() in BUILTIN_BASIS_METHODS or is_bound_composite:
             basis_arg = None
         elif isinstance(basis_json, str) and basis_json.strip():

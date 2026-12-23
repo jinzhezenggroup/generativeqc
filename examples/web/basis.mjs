@@ -1,6 +1,23 @@
 export const BUILTIN_BASIS_MAX_Z = 18;
 export const EXTENDED_BASIS_MAX_Z = 36;
 
+/** Canonical basis-bound composite selectors mapped to their defining basis names.
+ * Electronic-only selectors (e.g. gqc-rxn-3c-elec-rks) intentionally stay unbound. */
+const BOUND_COMPOSITE_BASES = new Map([
+  ["r2scan-3c", "def2-mTZVPP"],
+  ["r2scan-3c-rks", "def2-mTZVPP"],
+  ["r2scan-3c-uks", "def2-mTZVPP"],
+  ["gqc-rxn-3c", "ma-def2-SVP-pol"],
+  ["gqc-rxn-3c-rks", "ma-def2-SVP-pol"],
+  ["gqc-rxn-3c-uks", "ma-def2-SVP-pol"],
+]);
+
+/** Return the defining basis name for a canonical bound composite selector, or "". */
+export function boundCompositeBasis(methodId) {
+  const normalized = String(methodId ?? "").trim().toLowerCase();
+  return BOUND_COMPOSITE_BASES.get(normalized) ?? "";
+}
+
 export const extraBases = new Map([
   ["6-31g", "6-31G"], ["6-31g-d", "6-31G(d)"], ["6-31g-dp", "6-31G(d,p)"], ["cc-pvdz", "cc-pVDZ"],
   ["cc-pvtz", "cc-pVTZ"], ["aug-cc-pvdz", "aug-cc-pVDZ"], ["def2-tzvpp", "def2-TZVPP"],
@@ -70,9 +87,10 @@ export function validateBasisElementCoverage({
     return null;
   }
 
-  // GQC-Rxn-3c covers the 72 Karlsruhe def2-ECP elements H–La (Z=1–57) and Hf–Rn (Z=72–86),
-  // explicitly rejecting 4f lanthanides Ce–Lu (Z=58–71) and Z > 86.
-  if (normMethod.startsWith("gqc-rxn-3c")) {
+  // Canonical GQC-Rxn-3c composite covers the 72 Karlsruhe def2-ECP elements H–La (Z=1–57)
+  // and Hf–Rn (Z=72–86), explicitly rejecting 4f lanthanides Ce–Lu (Z=58–71) and Z > 86.
+  // Electronic-only selectors (gqc-rxn-3c-elec-*) remain unbound and follow ordinary basis rules.
+  if (boundCompositeBasis(normMethod) === "ma-def2-SVP-pol") {
     const badLanthanide = uniqueZ.find(z => z >= 58 && z <= 71);
     if (badLanthanide !== undefined) {
       const sym = symOf(badLanthanide);

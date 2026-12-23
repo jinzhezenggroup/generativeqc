@@ -20,6 +20,7 @@ import {
 } from "./engine.mjs";
 import {
   BUILTIN_BASIS_MAX_Z,
+  boundCompositeBasis,
   extendedBuiltinBases,
   packBasis,
   parseBasis,
@@ -1034,8 +1035,8 @@ self.onmessage = async event => {
       Array.isArray(stage2Job.numbers) &&
       stage2Job.numbers.some(z => z > BUILTIN_BASIS_MAX_Z)
     ) {
-      const normMethod = String(stage2Job.method ?? "").trim().toLowerCase();
-      const isBoundComposite = normMethod.startsWith("r2scan-3c");
+      const fixedBasis = boundCompositeBasis(stage2Job.method);
+      const isBoundComposite = Boolean(fixedBasis);
       const normBasis = String(stage2Job.basis ?? "").trim().toLowerCase();
       if (!isBoundComposite && extendedBuiltinBases.has(normBasis)) {
         const extBasis = await loadExtendedOrbitalBasis(normBasis);
@@ -1058,7 +1059,7 @@ self.onmessage = async event => {
       } else {
         const coverageErr = validateBasisElementCoverage({
           methodId: stage2Job.method,
-          methodFixedBasis: isBoundComposite ? "def2-mTZVPP" : "",
+          methodFixedBasis: fixedBasis,
           basisId: normBasis,
           numbers: stage2Job.numbers,
           lang: stage2Job.lang || "zh",
