@@ -1379,11 +1379,14 @@ function calculationProgress({phase, count, detail}) {
     return;
   }
   if (phase === "ts-hessian") {
-    const total = Number.isFinite(Number(detail)) && Number(detail) > 0
-      ? Number(detail)
+    const rawDetail = String(detail ?? "");
+    const [totalStr, hessKind] = rawDetail.includes("|") ? rawDetail.split("|") : [rawDetail, ""];
+    const total = Number.isFinite(Number(totalStr)) && Number(totalStr) > 0
+      ? Number(totalStr)
       : Math.max(1, 3 * (active.job.numbers.length - 1));
     const methodName = active.job.method.toUpperCase();
-    messageRender(() => `${tr("progTsHessian", {count, total})} · ${methodName}…`);
+    const key = hessKind === "central-fd" ? "progTsHessianFd" : "progTsHessian";
+    messageRender(() => `${tr(key, {count, total})} · ${methodName}…`);
     return;
   }
   if (phase === "geometry") active.evaluation = count;

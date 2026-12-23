@@ -1057,6 +1057,7 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
     backend: "webgpu",
     adapterLabel,
     isAsync: true,
+    isMobile: profile.isMobile,
     maxArenaBytes: profile.maxArenaBytes,
     cacheHit: Boolean(bundle.cacheHit),
     sourceUrl: bundle.sourceUrl,

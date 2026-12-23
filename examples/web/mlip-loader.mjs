@@ -199,6 +199,31 @@ export function canUseMlipWasmMt() {
   return Boolean(globalThis.crossOriginIsolated && typeof Worker === "function");
 }
 
+/** Return true on mobile/tablet browsers (iOS, iPadOS, Android) where compiling large
+ * multi-thousand-shader HVP WGSL bundles or downloading ~42 MB extra HVP binaries hurts UX. */
+export function isMobileWebEnvironment(env = globalThis.navigator ?? {}) {
+  const ua = String(env?.userAgent ?? "");
+  return (
+    /iPhone|iPad|iPod|Android|Mobile/i.test(ua) ||
+    (/Macintosh/i.test(ua) && Number(env?.maxTouchPoints ?? 0) > 1)
+  );
+}
+
+/** Decide whether to use analytic HVP by default for Hessian / TS / vibrations.
+ *
+ * Analytic HVP (3*(N-1) calls) excels on desktop WebGPU, whereas on mobile WebGPU
+ * (where compiling 10k+ HVP WGSL shaders stalls 30-90s and hits 384 MiB limits) and
+ * on CPU WASM (where 6*(N-1) central-FD is ~1.5x faster on TS and 10-20x faster with
+ * symmetry-reduced FD on vibrations at 3x-4x lower RAM), central-FD is faster and leaner.
+ * Callers can always override explicitly with ``allowAnalyticHessian: true/false``. */
+export function shouldUseAnalyticHvpByDefault({
+  backend = "",
+  isMobile = false,
+  hasAnalyticHessian = false,
+} = {}) {
+  return Boolean(hasAnalyticHessian && backend === "webgpu" && !isMobile);
+}
+
 /** Strictly validate a ``gqc-mlip-wasm-v1`` manifest before fetching or executing bytes. */
 export function validateMlipManifest(manifest) {
   if (!manifest || typeof manifest !== "object") {
@@ -688,24 +713,31 @@ export async function loadMlipBundleFromUrl(baseUrl, options = {}) {
 
   const cache = await openMlipCache(cacheStorage, cacheName);
   const cacheWrites = [];
+  const isMobileEnv = options.isMobile ?? isMobileWebEnvironment(options.navigator);
+  const hasWebGpuEnv = Boolean(
+    options.forceFetchWebGpu || options.device || options.gpu || globalThis.navigator?.gpu,
+  );
   const shouldFetchWasmMt = Boolean(
     manifest.wasm_mt && (options.preferThreads ?? canUseMlipWasmMt()),
   );
   const shouldFetchWebGpu = Boolean(
-    manifest.webgpu &&
-    options.preferWebGpu !== false &&
-    (options.forceFetchWebGpu || options.device || options.gpu || globalThis.navigator?.gpu),
+    manifest.webgpu && options.preferWebGpu !== false && hasWebGpuEnv,
   );
-  const includeHvp = options.includeHvp !== false;
-  const shouldFetchHvpWasm = Boolean(includeHvp && manifest.hvp?.wasm);
+  // Only fetch heavy HVP bundles (~42 MB for HARP) automatically on desktop WebGPU where
+  // analytic HVP is used by default (and only its WebGPU plan+WGSL unless includeHvp=true).
+  // Mobile and CPU-only browsers skip downloading unused HVP blobs and use fast central-FD.
+  const includeHvpExplicit = options.includeHvp === true;
+  const includeHvpAuto =
+    options.includeHvp === undefined && options.preferWebGpu !== false && hasWebGpuEnv && !isMobileEnv;
+  const shouldFetchHvpWasm = Boolean(includeHvpExplicit && manifest.hvp?.wasm);
   const shouldFetchHvpWasmMt = Boolean(
-    includeHvp && manifest.hvp?.wasm_mt && (options.preferThreads ?? canUseMlipWasmMt()),
+    includeHvpExplicit && manifest.hvp?.wasm_mt && (options.preferThreads ?? canUseMlipWasmMt()),
   );
   const shouldFetchHvpWebGpu = Boolean(
-    includeHvp &&
+    (includeHvpExplicit || includeHvpAuto) &&
     manifest.hvp?.webgpu &&
     options.preferWebGpu !== false &&
-    (options.forceFetchWebGpu || options.device || options.gpu || globalThis.navigator?.gpu),
+    hasWebGpuEnv,
   );
   const totalBytes =
     manifest.wasm.bytes + (manifest.wasm.js_bytes ?? 0) + manifest.weights.total_bytes +
@@ -2285,6 +2317,7 @@ export async function computeAnalyticHvpHessianAsync(nAtoms, hvpFn, options = {}
   }
   const nCols = (nAtoms - 1) * 3;
   const tangent = new Float64Array(dof);
+  options.onProgress?.(0, nCols, "analytic-hvp");
   for (let col = 0; col < nCols; col++) {
     tangent[col] = 1.0;
     const hvp = await hvpFn(tangent);
@@ -2299,7 +2332,7 @@ export async function computeAnalyticHvpHessianAsync(nAtoms, hvpFn, options = {}
       }
       hessian[row * dof + col] = v;
     }
-    options.onProgress?.(col + 1, nCols);
+    options.onProgress?.(col + 1, nCols, "analytic-hvp");
   }
   const lastBase = (nAtoms - 1) * 3;
   for (let row = 0; row < dof; row++) {
@@ -2460,6 +2493,7 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
       // motions are projected: 6*(N-1) force calls instead of 6*N.
       const useTransSumRule = projectRigid && nAtoms >= 2 && dof === nAtoms * 3;
       const nCols = useTransSumRule ? (nAtoms - 1) * 3 : dof;
+      options.onHessianProgress?.(0, nCols, "central-fd");
       for (let j = 0; j < nCols; j++) {
         const base = work[j];
         work[j] = base + stepBohr;
@@ -2470,7 +2504,7 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
         for (let i = 0; i < dof; i++) {
           raw[i * dof + j] = (fm[i] - fp[i]) / (2 * stepBohr);
         }
-        options.onHessianProgress?.(j + 1, nCols);
+        options.onHessianProgress?.(j + 1, nCols, "central-fd");
       }
       if (useTransSumRule) {
         const lastBase = (nAtoms - 1) * 3;
@@ -3810,7 +3844,16 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
             });
           },
           async optimizeTs(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-            const useAnalytic = hvpCtrl.hasAnalyticHessian && opts.allowAnalyticHessian !== false;
+            const useAnalytic =
+              hvpCtrl.hasAnalyticHessian &&
+              (opts.allowAnalyticHessian === true ||
+                opts.requireAnalyticHessian === true ||
+                (opts.allowAnalyticHessian !== false &&
+                  shouldUseAnalyticHvpByDefault({
+                    backend: activeBackend,
+                    isMobile: Boolean(gpuRt.isMobile),
+                    hasAnalyticHessian: hvpCtrl.hasAnalyticHessian,
+                  })));
             try {
               return await runSaddleOptimizationAsync(
                 coordsBohr,
@@ -3847,7 +3890,17 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
           },
           async vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
             const evalFn = pos => evalWithFallback(numbers, pos, charge, multiplicity);
-            if (hvpCtrl.hasAnalyticHessian && opts.allowAnalyticHessian !== false) {
+            const useAnalytic =
+              hvpCtrl.hasAnalyticHessian &&
+              (opts.allowAnalyticHessian === true ||
+                opts.requireAnalyticHessian === true ||
+                (opts.allowAnalyticHessian !== false &&
+                  shouldUseAnalyticHvpByDefault({
+                    backend: activeBackend,
+                    isMobile: Boolean(gpuRt.isMobile),
+                    hasAnalyticHessian: hvpCtrl.hasAnalyticHessian,
+                  })));
+            if (useAnalytic) {
               try {
                 return await runAnalyticVibrationsAsync(
                   numbers,
@@ -4032,7 +4085,18 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
       });
     },
     async optimizeTs(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-      const useAnalytic = hvpCtrl.hasAnalyticHessian && opts.allowAnalyticHessian !== false;
+      // On CPU WASM, 6*(N-1) central-FD is faster and uses 3x-4x less RAM than 3*(N-1)
+      // analytic HVP; still honor explicit allowAnalyticHessian: true / requireAnalyticHessian.
+      const useAnalytic =
+        hvpCtrl.hasAnalyticHessian &&
+        (opts.allowAnalyticHessian === true ||
+          opts.requireAnalyticHessian === true ||
+          (opts.allowAnalyticHessian !== false &&
+            shouldUseAnalyticHvpByDefault({
+              backend: activeWasmRt?.backend ?? "wasm-st",
+              isMobile: false,
+              hasAnalyticHessian: hvpCtrl.hasAnalyticHessian,
+            })));
       return runSaddleOptimizationAsync(
         coordsBohr,
         pos => evaluateWasmWithFailover(numbers, pos, charge, multiplicity),
@@ -4063,7 +4127,17 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
     },
     async vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
       const evalFn = pos => evaluateWasmWithFailover(numbers, pos, charge, multiplicity);
-      if (hvpCtrl.hasAnalyticHessian && opts.allowAnalyticHessian !== false) {
+      const useAnalytic =
+        hvpCtrl.hasAnalyticHessian &&
+        (opts.allowAnalyticHessian === true ||
+          opts.requireAnalyticHessian === true ||
+          (opts.allowAnalyticHessian !== false &&
+            shouldUseAnalyticHvpByDefault({
+              backend: activeWasmRt?.backend ?? "wasm-st",
+              isMobile: false,
+              hasAnalyticHessian: hvpCtrl.hasAnalyticHessian,
+            })));
+      if (useAnalytic) {
         try {
           return await runAnalyticVibrationsAsync(
             numbers,
@@ -4130,7 +4204,8 @@ export async function runMlipJob(runtime, job, onProgress = () => {}) {
       optForceTol: solver.optForceTolerance,
       temperatureK: job.vibrationTemperature ?? 298.15,
       onStep: step => onProgress("geometry", step + 1),
-      onHessianProgress: (col, total) => onProgress("ts-hessian", col, total),
+      onHessianProgress: (col, total, kind) =>
+        onProgress("ts-hessian", col, kind ? `${total}|${kind}` : total),
     });
     energy = tsRes.energy;
     iterations = tsRes.iterations;
