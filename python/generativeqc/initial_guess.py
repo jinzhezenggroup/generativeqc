@@ -159,7 +159,7 @@ def _initial_guess_precision(calculator: typing.Any) -> int:
         and (
             getattr(calculator, "_application_precision_budget", None) is not None
             or (options is not None and options._precision_budget is not None)
-            or getattr(calculator, "_fitted_gqc_rxn3c_auto", False)
+            or getattr(calculator, "_fitted_rsh_auto", False)
         )
     ):
         return _native.PRECISION_FP64

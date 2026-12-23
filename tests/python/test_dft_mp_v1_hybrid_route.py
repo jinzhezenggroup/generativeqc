@@ -219,7 +219,7 @@ def _promoted(
         # These force-route probes request no application error budget. Resolve
         # its admission through the real helper; AUTO alone must not grant it.
         "fitted_budget": fitted_scf_budget_admitted(owner, None),
-        "fitted_gqc_rxn3c_auto": False,
+        "fitted_rsh_auto": False,
         "cpu_composed_all_electron_force": False,
         "cuda_nonlocal_force": False,
         "qualified_basis": lambda basis: blocked == "ecp",

@@ -700,10 +700,12 @@ def mixed_density_fitted_force_eligible(method_ir: MethodIR, *, backend: str) ->
         )
     short, long, omega = parameters
     if execution.nonlocal_correlation is None:
-        if record.get("name") == "GQC-RXN-3C":
+        if (
+            bool(record["native_range_exchange"])
+            and Fraction(record["range_omega"]) > 0
+        ):
             return (
-                bool(record["native_range_exchange"])
-                and bool(
+                bool(
                     record["cuda_ks"]
                     if backend == "cuda"
                     else record["stationary_ecp_gradient"]
@@ -875,9 +877,12 @@ def cpu_stationary_all_electron_force_eligible(
     nonlocal_range = plan.nonlocal_correlation is not None and {
         term.operator for term in plan.exchange
     } == {"short-range", "long-range"}
-    canonical_rsh = record.get("name") == "GQC-RXN-3C" and {
-        term.operator for term in plan.exchange
-    } == {"short-range", "long-range"}
+    canonical_rsh = (
+        plan.nonlocal_correlation is None
+        and bool(record["native_range_exchange"])
+        and Fraction(record["range_omega"]) > 0
+        and {term.operator for term in plan.exchange} == {"short-range", "long-range"}
+    )
     host_range_only = (
         plan.nonlocal_correlation is None
         and any(

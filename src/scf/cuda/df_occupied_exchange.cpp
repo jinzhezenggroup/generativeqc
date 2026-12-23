@@ -208,7 +208,9 @@ generativeqc_status build_shared_coulomb_occupied_exchange(
 generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std::size_t system,
                                             const double* coefficients, std::size_t rank,
                                             bool column_major, double weight, double* exchange,
-                                            std::string& detail, bool mixed_fp32) {
+                                            std::string& detail, bool mixed_fp32,
+                                            bool* executed_mixed_fp32) {
+  if (executed_mixed_fp32) *executed_mixed_fp32 = false;
   if (plan.resident_raw_coulomb) {
     detail = "pure-J raw storage cannot supply occupied exchange";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -337,6 +339,7 @@ generativeqc_status build_occupied_exchange(CudaDensityFittingJkPlan& plan, std:
       trace_counter("occupied_projection_flops", 2 * a * plan.nbf * plan.nbf * rank);
       trace_counter("occupied_exchange_products", 1);
       trace_counter("occupied_exchange_flops", 2 * a * rank * plan.nbf * plan.nbf);
+      if (executed_mixed_fp32) *executed_mixed_fp32 = true;
       return GENERATIVEQC_STATUS_SUCCESS;
     }
     if (packed) {

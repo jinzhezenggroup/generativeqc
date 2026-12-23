@@ -775,23 +775,21 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
                            execution_plan.spin_channels == 1 && !execution_plan.range_exchange &&
                            !execution_plan.nonlocal_correlation && !scaled_or_hybrid;
     const bool pbe = functional == dft::semilocal_family_code(dft::SemilocalFamily::Pbe);
-    const bool gqc_rxn3c_rks_df =
-        backend == GENERATIVEQC_BACKEND_CUDA &&
-        functional == dft::semilocal_family_code(dft::SemilocalFamily::GqcRxn3c) &&
-        fock.spin == scf::FockSpin::Restricted && execution_plan.range_exchange &&
-        !execution_plan.nonlocal_correlation && options.semilocal_exchange_scale == 1.0 &&
-        options.semilocal_correlation_scale == 1.0 &&
+    const bool fitted_rsh_rks =
+        backend == GENERATIVEQC_BACKEND_CUDA && fock.spin == scf::FockSpin::Restricted &&
+        execution_plan.range_exchange && !execution_plan.nonlocal_correlation &&
+        options.semilocal_exchange_scale == 1.0 && options.semilocal_correlation_scale == 1.0 &&
         (!ks_input || ks_input->xc_execution_schedule == GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED);
     const bool ordinary_auto =
         (local_rks && pbe && options.application_precision_budget[0] == 0.0 &&
          (!ks_input ||
           ks_input->xc_execution_schedule == GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED)) ||
-        (gqc_rxn3c_rks_df && options.application_precision_budget[0] == 0.0);
+        (fitted_rsh_rks && options.application_precision_budget[0] == 0.0);
     const bool df_xc_budget = dft::admit_application_df_xc_budget(
         options.application_precision_budget,
         (local_rks &&
          (pbe || functional == dft::semilocal_family_code(dft::SemilocalFamily::R2scan))) ||
-            gqc_rxn3c_rks_df);
+            fitted_rsh_rks);
     if (options.precision_mode == GENERATIVEQC_PRECISION_AUTO && !df_xc_budget && !ordinary_auto)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "DFT density fitting requires FP64 execution");

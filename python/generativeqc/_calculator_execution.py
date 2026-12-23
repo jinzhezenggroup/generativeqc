@@ -333,7 +333,14 @@ class _CalculatorExecutionMixin:
         if (
             (self._automatic_libxc_name is not None or self._cuda_libxc_recipe)
             and self._device_name == "cuda"
-            and self._precision_mode == _native.PRECISION_FP64
+            and (
+                self._precision_mode == _native.PRECISION_FP64
+                or (
+                    wb97x_df
+                    and self._precision_mode == _native.PRECISION_AUTO
+                    and self._application_precision_budget is None
+                )
+            )
             and (
                 density_fitting_mode == _native.DENSITY_FITTING_NONE
                 or wb97x_df
@@ -502,7 +509,7 @@ class _CalculatorExecutionMixin:
                 self._ks_options.method_ir.identity
                 == resolve_method("PBE", spin="unpolarized").identity
             )
-        fitted_gqc_rxn3c_auto = False
+        fitted_rsh_auto = False
         if (
             self._device_name == "cuda"
             and self._precision_mode == _native.PRECISION_AUTO
@@ -513,23 +520,26 @@ class _CalculatorExecutionMixin:
             and self._automatic_libxc_name is None
             and self._ks_options is not None
             and not self._ks_options.uses_host_xc_schedule
+            and self._ks_options.method_ir.spin == "unpolarized"
         ):
-            _gqc_ir = (
-                getattr(self, "_dispersion_method_ir", None)
-                or self._ks_options.method_ir
+            _plan = self._ks_options.execution_plan
+            fitted_rsh_auto = (
+                _plan.nonlocal_correlation is None
+                and {term.operator for term in _plan.exchange}
+                == {"short-range", "long-range"}
+                and (
+                    cuda_mixed_density_fitted_force_eligible(self._ks_options.method_ir)
+                    or wb97x_df
+                )
             )
-            fitted_gqc_rxn3c_auto = (
-                getattr(_gqc_ir, "identifier", None) == "GQC-RXN-3C"
-                and self._ks_options.method_ir.spin == "unpolarized"
-            )
-        self._fitted_gqc_rxn3c_auto = fitted_gqc_rxn3c_auto
+        self._fitted_rsh_auto = fitted_rsh_auto
         density_fitted_force = (
             self._compiled_user_xc is None
             and density_fitting_mode != _native.DENSITY_FITTING_NONE
             and (
                 self._precision_mode == _native.PRECISION_FP64
                 or fitted_budget
-                or fitted_gqc_rxn3c_auto
+                or fitted_rsh_auto
             )
             and (
                 not basis_has_ecp
@@ -571,7 +581,7 @@ class _CalculatorExecutionMixin:
                         or (
                             (
                                 self._precision_mode == _native.PRECISION_FP64
-                                or fitted_gqc_rxn3c_auto
+                                or fitted_rsh_auto
                                 or fitted_budget
                             )
                             and cuda_range_only_force_basis_eligible(self._basis)
@@ -1163,7 +1173,7 @@ class _CalculatorExecutionMixin:
                 # stationary force consumer is admitted only through the
                 # token-bound auxiliary/metric-response provider above.
                 if self._precision_mode != _native.PRECISION_FP64 and not (
-                    fitted_budget or fitted_pbe_auto or self._fitted_gqc_rxn3c_auto
+                    fitted_budget or fitted_pbe_auto or self._fitted_rsh_auto
                 ):
                     raise NotImplementedError(
                         "DFT density fitting requires precision='fp64'"

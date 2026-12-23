@@ -62,6 +62,8 @@
       "references": {
         "cublasDgemm": 2,
         "cublasDgemmStridedBatched": 1,
+        "cublasSgemm": 1,
+        "cublasSgemmStridedBatched": 1,
         "cublasCreate": 1,
         "cublasDestroy": 1,
         "cublasSetStream": 1,

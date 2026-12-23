@@ -475,7 +475,9 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
        (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && !fitted_wb97x_rks &&
         !automatic_fitted) ||
        maximum_angular > (catalog_recipe ? catalog_angular_limit : point_angular_limit) ||
-       options.precision_mode != GENERATIVEQC_PRECISION_FP64 ||
+       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 &&
+        !(fitted_wb97x_rks && options.precision_mode == GENERATIVEQC_PRECISION_AUTO &&
+          options.application_precision_budget[0] <= 0.0)) ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused))
     return {};
   const bool application =
@@ -495,13 +497,13 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
           scf::cuda_fock_precision_capabilities(*options.resolved_fock_build).coulomb) &&
       dft::admit_native_stationary_gradient_shape(aos, atoms, maximum_angular,
                                                   execution_plan.spin_channels == 1);
-  // Canonical DF gqc-rxn-3c-rks in Fast/application-budget mode closes in
-  // strict FP64 with strict DF J/K and therefore retains the native CUDA
+  // Restricted non-VV10 DF RSHs in Fast/application-budget mode close in
+  // strict FP64 with strict DF J/K and therefore retain the native CUDA
   // stationary force consumer without falling back to Python gradient setup.
-  const bool fitted_gqc_rxn3c_budget_force =
+  const bool fitted_rsh_budget_force =
       options.precision_mode == GENERATIVEQC_PRECISION_AUTO &&
       options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
-      execution_plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c &&
+      execution_plan.range_exchange && !execution_plan.nonlocal_correlation &&
       execution_plan.spin_channels == 1 && all_electron &&
       options.xc_execution_schedule == scf::ScfOptions::XcExecutionSchedule::DeviceFused &&
       dft::admit_stationary_force_controls(options.energy_tolerance, options.density_tolerance,
@@ -560,16 +562,18 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   if ((!r2scan_variational && maximum_angular > maximum_direct_angular) ||
       grid.partition_iterations != 3 ||
       (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict && !application &&
-       !budget_force && !fitted_gqc_rxn3c_budget_force) ||
+       !budget_force && !fitted_rsh_budget_force) ||
       !options.resolved_fock_build ||
       options.resolved_fock_build->backend != scf::FockBackend::Cuda)
     return {};
-  const bool gqc_rxn3c = execution_plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c;
+  const bool native_range_only =
+      execution_plan.range_exchange && !execution_plan.nonlocal_correlation &&
+      dft::semilocal_family_metadata(execution_plan.semilocal_family).range_omega > 0.0;
   if (composite &&
       ((!catalog_recipe && ((!execution_plan.range_exchange && !revised_nonlocal) ||
-                            (!execution_plan.nonlocal_correlation && !gqc_rxn3c))) ||
+                            (!execution_plan.nonlocal_correlation && !native_range_only))) ||
        (options.precision_mode != GENERATIVEQC_PRECISION_FP64 && !auto_strict &&
-        !fitted_gqc_rxn3c_budget_force) ||
+        !fitted_rsh_budget_force) ||
        options.xc_execution_schedule != scf::ScfOptions::XcExecutionSchedule::DeviceFused ||
        (options.nonlocal_grid_spec && options.nonlocal_grid_spec->partition_iterations != 3)))
     return {};
@@ -1199,7 +1203,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
         (composite && !host_range && !cpu_pbe_nonlocal && !cpu_r2scan_rvv10 &&
          !(execution_plan_.semilocal_family == dft::SemilocalFamily::Wb97mv &&
            execution_plan_.range_exchange && execution_plan_.nonlocal_correlation) &&
-         !(execution_plan_.semilocal_family == dft::SemilocalFamily::GqcRxn3c &&
+         !(dft::semilocal_family_metadata(execution_plan_.semilocal_family).range_omega > 0.0 &&
            execution_plan_.range_exchange && !execution_plan_.nonlocal_correlation)))
       return false;
     // Auto is not itself a derivative provider. Match the actual CPU fit and
@@ -5463,12 +5467,12 @@ std::size_t cuda_ks_radial_fock_host_capacity(const core::System& orbital,
   const auto bytes = wb97x ? options.density_fitting_memory_budget_bytes
                            : ks_fitted_provider_budget(options, plan, false);
   if (wb97x && bytes == 1) throw std::bad_alloc();
-  const auto policy = wb97x ? KsRangeExchangePolicy::Automatic
-                            : ks_range_exchange_policy(
-                                  true, (plan.semilocal_family == dft::SemilocalFamily::Wb97mv ||
-                                         plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c)
-                                            ? KsRangeExchangePolicy::Automatic
-                                            : KsRangeExchangePolicy::Exact);
+  const auto policy =
+      wb97x ? KsRangeExchangePolicy::Automatic
+            : ks_range_exchange_policy(
+                  true, dft::semilocal_family_metadata(plan.semilocal_family).range_omega > 0.0
+                            ? KsRangeExchangePolicy::Automatic
+                            : KsRangeExchangePolicy::Exact);
   std::size_t host_bytes = 0;
   if (policy != KsRangeExchangePolicy::Fitted)
     host_bytes = runtime::size_add(full_df_host(bytes), exact_host());
@@ -5905,8 +5909,7 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
             ? true
             : (auxiliary && !has_ecp(*auxiliary));
     if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
-        execution_plan.semilocal_family != dft::SemilocalFamily::Wb97mv &&
-        execution_plan.semilocal_family != dft::SemilocalFamily::GqcRxn3c &&
+        !(dft::semilocal_family_metadata(execution_plan.semilocal_family).range_omega > 0.0) &&
         !(cuda_canonical_df_ecp && cuda_df_ecp_aux_ok) && !cuda_range_pbe_df_ecp &&
         !revised_nonlocal && !split_hybrid_df_ecp &&
         !(cpu_qualified_df_ecp && supports_fitted_angular(system)))

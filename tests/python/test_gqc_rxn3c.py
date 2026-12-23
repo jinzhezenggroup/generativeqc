@@ -31,22 +31,43 @@ H2O_BOHR = (
     ("H", (0.0, 1.4309006215, -0.8866594976)),
     ("H", (0.0, -1.4309006215, -0.8866594976)),
 )
-OH_BOHR = (
-    ("O", (0.0, 0.0, 0.0)),
-    ("H", (0.0, 0.0, 1.8330343409)),
+# Non-degenerate bent 2B1 doublet radical (avoids linear 2Pi orbital-orientation
+# degeneracy on coarse angular grids while exercising UKS energy and forces).
+NH2_BOHR = (
+    ("N", (0.0, 0.0, 0.20)),
+    ("H", (0.0, 1.50, -0.95)),
+    ("H", (0.0, -1.50, -0.95)),
 )
 
 
 @functools.lru_cache(maxsize=1)
 def _cuda_available() -> bool:
-    """Probe actual CUDA runtime execution independently of GENERATIVEQC_LIBRARY."""
+    """Return True when a CUDA device is visible and the native library supports CUDA."""
+    # Query cudaGetDeviceCount directly first so a missing GPU skips cleanly on
+    # CPU-only runners while driver/runtime failures on GPU runners surface loudly.
+    for lib_name in ("libcudart.so", "libcudart.so.12", "libcudart.so.11.0"):
+        try:
+            cudart = ctypes.CDLL(lib_name)
+        except OSError:
+            continue
+        count = ctypes.c_int(0)
+        err = int(cudart.cudaGetDeviceCount(ctypes.byref(count)))
+        if err == 100 or (err == 0 and count.value <= 0):  # cudaErrorNoDevice
+            return False
+        if err != 0:
+            if not Path("/dev/nvidiactl").exists():
+                return False
+            raise RuntimeError(f"cudaGetDeviceCount failed with CUDA error {err}")
+        break
+    else:
+        return False
     try:
         calc = Calculator("rhf", basis="sto-3g", device="cuda")
         calc.singlepoint(
             (("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4))),
             properties=("energy",),
         )
-    except (OSError, RuntimeError, NotImplementedError, ValueError):
+    except NotImplementedError:
         return False
     return True
 
@@ -274,7 +295,7 @@ def test_gqc_rxn3c_rejects_4f_lanthanides_end_to_end() -> None:
     ("method_name", "atoms", "multiplicity"),
     (
         ("gqc-rxn-3c-rks", H2O_BOHR, 1),
-        ("gqc-rxn-3c-uks", OH_BOHR, 2),
+        ("gqc-rxn-3c-uks", NH2_BOHR, 2),
     ),
 )
 def test_gqc_rxn3c_cpu_analytic_forces_match_finite_difference(
@@ -362,7 +383,7 @@ def test_gqc_rxn3c_prepared_batch_matches_singlepoint() -> None:
     ("method_name", "atoms", "multiplicity"),
     (
         ("gqc-rxn-3c-rks", H2O_BOHR, 1),
-        ("gqc-rxn-3c-uks", OH_BOHR, 2),
+        ("gqc-rxn-3c-uks", NH2_BOHR, 2),
     ),
 )
 def test_gqc_rxn3c_cpu_cuda_energy_and_force_parity(

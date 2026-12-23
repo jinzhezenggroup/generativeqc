@@ -203,7 +203,6 @@ bool valid_model(const KsFinalStateIdentity& identity) {
     const auto primary = fock.spec.coulomb.approximation;
     const auto range = correction.spec.exchange.approximation;
     const bool fitted_range =
-        (family == SemilocalFamily::Pbe || family == SemilocalFamily::GqcRxn3c) &&
         primary == scf::FockApproximation::DensityFitted &&
         range == scf::FockApproximation::DensityFitted &&
         correction.metric_relative_threshold == fock.metric_relative_threshold;
