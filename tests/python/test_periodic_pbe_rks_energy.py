@@ -321,8 +321,8 @@ def test_periodic_pbe_rks_fail_closed_guards() -> None:
     with pytest.raises(NotImplementedError, match="even-electron"):
         calc.singlepoint(odd_cell, properties=("energy",))
 
-    # Non-admitted DFT variants must NOT inherit periodic PBE admission.
-    for method in ("b3lyp-rks", "lda-rks", "pbe-d4-rks"):
+    # Non-admitted DFT variants must NOT inherit periodic admission.
+    for method in ("cam-b3lyp-rks", "wb97m-v-rks", "wb97x-v-rks"):
         other = Calculator(method, basis="sto-3g", device="cpu")
         assert other.capabilities.periodic.supported is False
         with pytest.raises(NotImplementedError):
@@ -346,7 +346,7 @@ def test_periodic_pbe_rks_fail_closed_guards() -> None:
     with pytest.raises(NotImplementedError, match="ResourceBudget"):
         budgeted.singlepoint(cell, properties=("energy",))
 
-    # ECP basis fails closed cleanly before periodic SCF.
+    # Scalar ECP basis executes cleanly on periodic cells (Slice 4 / Phase P3.1).
     ecp_basis = BasisSet(
         "synthetic-periodic-ecp",
         (
@@ -374,5 +374,5 @@ def test_periodic_pbe_rks_fail_closed_guards() -> None:
         lattice=np.eye(3) * 10.0,
     )
     ecp_calc = Calculator("pbe-rks", basis=ecp_basis, device="cpu")
-    with pytest.raises(NotImplementedError, match="effective core potentials"):
-        ecp_calc.singlepoint(ecp_cell, properties=("energy",))
+    ecp_res = ecp_calc.singlepoint(ecp_cell, properties=("energy",))
+    assert ecp_res.converged and np.isfinite(ecp_res.energy)

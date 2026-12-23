@@ -68,6 +68,46 @@
       ]
     },
     {
+      "path": "src/integrals/periodic_ecp.hpp",
+      "classification": "reusable-runtime",
+      "role": "Native periodic residual effective core potential (ECP) Bloch matrix element and analytic nuclear/strain derivative contract.",
+      "cpu": "source-present",
+      "cuda": "not-applicable",
+      "evidence": [
+        "src/integrals/periodic_ecp.hpp"
+      ]
+    },
+    {
+      "path": "src/integrals/periodic_ecp.cpp",
+      "classification": "reusable-runtime",
+      "role": "CPU implementation of periodic local and semilocal nonlocal ECP projector Bloch integrals and exact analytic nuclear forces and Cauchy stress using shared generated ECP quadrature kernels.",
+      "cpu": "source-present",
+      "cuda": "not-applicable",
+      "evidence": [
+        "src/integrals/periodic_ecp.cpp"
+      ]
+    },
+    {
+      "path": "src/dft/dispersion/periodic_dispersion.hpp",
+      "classification": "reusable-runtime",
+      "role": "Native periodic lattice-summed DFT-D3(BJ), DFT-D3(0), and 3-D Ewald DFT-D4-EEQ dispersion energy, analytic force, and Cauchy stress contract.",
+      "cpu": "source-present",
+      "cuda": "not-applicable",
+      "evidence": [
+        "src/dft/dispersion/periodic_dispersion.hpp"
+      ]
+    },
+    {
+      "path": "src/dft/dispersion/periodic_dispersion.cpp",
+      "classification": "reusable-runtime",
+      "role": "CPU implementation of periodic lattice-summed DFT-D3(BJ)/D3(0) (two-body + ATM) and 3-D Ewald DFT-D4-EEQ dispersion with exact adjoint CN/EEQ nuclear forces and virial Cauchy stress.",
+      "cpu": "source-present",
+      "cuda": "not-applicable",
+      "evidence": [
+        "src/dft/dispersion/periodic_dispersion.cpp"
+      ]
+    },
+    {
       "path": "src/integrals/periodic_gaussian.hpp",
       "classification": "reusable-runtime",
       "role": "Native periodic Gamma-point and general k-point Gaussian one-electron operators and analytic nuclear/strain derivatives (overlap, kinetic, Ewald-split nuclear attraction, ion Ewald) and bounded Range-Separated Periodic Gaussian Density Fitting (RS-GDF) Coulomb and derivative contract.",

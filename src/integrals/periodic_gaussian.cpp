@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "integrals/periodic_ecp.hpp"
 #include "integrals/range_moments.hpp"
 #include "integrals/s_integrals_internal.hpp"
 #include "molecule/basis.hpp"
@@ -1267,6 +1268,10 @@ bool build_periodic_one_electron_gamma(const core::PeriodicCell& cell,
       out.nuclear[mu * nbf + nu] = val;
       out.nuclear[nu * nbf + mu] = val;
     }
+  }
+  if (!add_periodic_ecp_gamma(cell, orbital_system, options.screening_tolerance, out.nuclear,
+                              error)) {
+    return false;
   }
   return true;
 }
@@ -3156,6 +3161,19 @@ bool evaluate_periodic_one_electron_derivatives_impl(
       }
     }
   }
+  if (k_density == nullptr) {
+    if (!add_periodic_ecp_gamma_derivatives(cell, orbital_system, density,
+                                            options.screening_tolerance, grad_out, strain_grad_out,
+                                            error)) {
+      return false;
+    }
+  } else {
+    if (!add_periodic_ecp_kpoints_derivatives(cell, orbital_system, *k_density->kpoints,
+                                              *k_density->matrices, options.screening_tolerance,
+                                              grad_out, strain_grad_out, error)) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -4449,6 +4467,10 @@ bool build_periodic_one_electron_kpoints(const core::PeriodicCell& cell,
         }
       }
     }
+  }
+  if (!add_periodic_ecp_kpoints(cell, orbital_system, kpoints, options.screening_tolerance,
+                                out.nuclear_k, error)) {
+    return false;
   }
   return true;
 }

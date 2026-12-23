@@ -10,6 +10,7 @@
 #include "core/periodic_cell.hpp"
 #include "core/types.hpp"
 #include "dft/grid.hpp"
+#include "dft/xc.hpp"
 #include "integrals/periodic_gaussian.hpp"
 #include "molecule/basis.hpp"
 
@@ -21,6 +22,7 @@ enum class PeriodicXcFunctional : std::uint8_t {
   R2scan = 1,
   Pbe0 = 2,
   Hse06 = 3,
+  Program = 4,
 };
 
 /** Options controlling CPU/CUDA Gamma-point periodic RKS (PBE / r2SCAN) execution. */
@@ -56,6 +58,13 @@ struct PeriodicRksOptions {
   bool unrestricted{false};
   /** Short-range screening parameter omega (Bohr^-1) for screened hybrids (HSE06 default 0.11). */
   double exchange_sr_omega{0.11};
+  /** Optional compiler-generated semilocal point program (used when xc_functional == Program). */
+  const SemilocalPointProgram* semilocal_program{nullptr};
+  /** Optional automatic LibXC CUDA functional code (used when xc_functional == Program). */
+  std::uint32_t cuda_functional_code{0};
+  /** Exact full-range exchange fraction (for Program global hybrids; Pbe0/Hse06 default to 0.25).
+   */
+  double exact_exchange_fraction{0.0};
 };
 
 /** Decomposed result and diagnostics from Gamma-point periodic RKS PBE. */

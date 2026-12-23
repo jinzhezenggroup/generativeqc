@@ -1990,6 +1990,100 @@ class Calculator(
                         )
                     ),
                 )
+
+        if not hasattr(self, "_capabilities"):
+            return
+
+        def _periodic_dft_admitted() -> bool:
+            if (
+                self._capabilities.family != "density_functional"
+                or self._precision_mode != _native.PRECISION_FP64
+                or self._ks_options is None
+                or getattr(self._ks_options, "user_expression", None) is not None
+            ):
+                return False
+            if (
+                self._device_name == "cuda"
+                and not self._native_periodic_dft_cuda_available()
+            ):
+                return False
+            if self._device_name not in {"cpu", "cuda"}:
+                return False
+            expected_spin = (
+                "polarized"
+                if self._method
+                in (
+                    _native.METHOD_LDA_UKS,
+                    _native.METHOD_PBE_UKS,
+                    _native.METHOD_R2SCAN_UKS,
+                )
+                else "unpolarized"
+            )
+            if self._ks_options.method_ir.spin != expected_spin:
+                return False
+            if self._ks_options.scf_domain not in (
+                "semilocal-scaled-v1/pbe-spin-c2-1e-18",
+                "b3lyp-vwn-rpa-tail-v1/density-vacuum-1e-18",
+                "libxc-7.0/work-semilocal-v1",
+                "libxc-7.0/work-density-only-v1",
+            ):
+                return False
+            plan = self._ks_options.execution_plan
+            if plan.nonlocal_correlation is not None:
+                return False
+            semilocal_omega = float(plan.semilocal.functional.range_omega or 0.0)
+            if len(plan.exchange) == 0:
+                if semilocal_omega != 0.0:
+                    return False
+            elif len(plan.exchange) == 1:
+                ex = plan.exchange[0]
+                if not (
+                    _canonical_periodic_hse06_ir(self._ks_options.method_ir)
+                    or (
+                        ex.operator == "full-range"
+                        and semilocal_omega == 0.0
+                        and 0.0 < float(ex.coefficient) <= 1.0
+                    )
+                ):
+                    return False
+            else:
+                return False
+            if self._dispersion_method_ir is not None:
+                from generativeqc_compiler.method import (
+                    D3Spec,
+                    D4Spec,
+                    DispersionCorrectionPrimitive,
+                )
+
+                from ._named_ks import select_named_program
+
+                prims = self._dispersion_method_ir.primitives
+                disp_prims = [
+                    p for p in prims if isinstance(p, DispersionCorrectionPrimitive)
+                ]
+                # Admit only a single D3/D4 dispersion correction on top of the
+                # electronic MethodIR (excluding gCP, SRB, PT2, or composite 3c).
+                if (
+                    len(disp_prims) != 1
+                    or len(prims) != len(self._ks_options.method_ir.primitives) + 1
+                    or not isinstance(disp_prims[0].specification, (D3Spec, D4Spec))
+                ):
+                    return False
+                backend_id = (
+                    _native.BACKEND_CUDA
+                    if self._device_name == "cuda"
+                    else _native.BACKEND_CPU_REFERENCE
+                )
+                if (
+                    select_named_program(
+                        self._library, self._dispersion_method_ir, backend_id
+                    )
+                    is None
+                ):
+                    return False
+            return True
+
+        _is_periodic_dft = _periodic_dft_admitted()
         if (
             self._method == _native.METHOD_GFN2_XTB
             and (
@@ -1999,60 +2093,13 @@ class Calculator(
                     and self._native_periodic_gfn2_cuda_available()
                 )
             )
-        ) or (
-            self._method
-            in (
-                _native.METHOD_PBE_RKS,
-                _native.METHOD_R2SCAN_RKS,
-                _native.METHOD_PBE_UKS,
-                _native.METHOD_R2SCAN_UKS,
-            )
-            and (
-                self._device_name == "cpu"
-                or (
-                    self._device_name == "cuda"
-                    and self._native_periodic_dft_cuda_available()
-                )
-            )
-            and self._precision_mode == _native.PRECISION_FP64
-            and self._dispersion_method_ir is None
-            and self._automatic_libxc_name is None
-            and self._ks_options is not None
-            and self._ks_options.method_ir.spin
-            == (
-                "polarized"
-                if self._method in (_native.METHOD_PBE_UKS, _native.METHOD_R2SCAN_UKS)
-                else "unpolarized"
-            )
-            and (
-                (
-                    self._ks_options.method_ir.identifier in ("PBE", "R2SCAN")
-                    and len(self._ks_options.method_ir.primitives) == 1
-                )
-                or (
-                    self._method in (_native.METHOD_PBE_RKS, _native.METHOD_PBE_UKS)
-                    and (
-                        _canonical_periodic_pbe0_ir(self._ks_options.method_ir)
-                        or _canonical_periodic_hse06_ir(self._ks_options.method_ir)
-                    )
-                )
-            )
-        ):
+        ) or _is_periodic_dft:
             from .periodic import PeriodicCapabilities
 
-            _is_periodic_dft = self._method in (
-                _native.METHOD_PBE_RKS,
-                _native.METHOD_R2SCAN_RKS,
-                _native.METHOD_PBE_UKS,
-                _native.METHOD_R2SCAN_UKS,
-            )
             _is_periodic_hybrid = (
-                self._method in (_native.METHOD_PBE_RKS, _native.METHOD_PBE_UKS)
+                _is_periodic_dft
                 and self._ks_options is not None
-                and (
-                    _canonical_periodic_pbe0_ir(self._ks_options.method_ir)
-                    or _canonical_periodic_hse06_ir(self._ks_options.method_ir)
-                )
+                and bool(self._ks_options.execution_plan.exchange)
             )
             self._capabilities = replace(
                 self._capabilities,

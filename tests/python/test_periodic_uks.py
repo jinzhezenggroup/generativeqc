@@ -111,7 +111,7 @@ def test_periodic_uks_capabilities_and_validation() -> None:
         assert pcaps.supports_exact_exchange is has_exx
 
     # Non-admitted UKS variants do not inherit periodic admission.
-    for method in ("lda-uks", "b3lyp-uks"):
+    for method in ("cam-b3lyp-uks", "wb97m-v-uks"):
         other = Calculator(method, basis="sto-3g", device="cpu")
         assert other.capabilities.periodic.supported is False
         with pytest.raises(NotImplementedError):

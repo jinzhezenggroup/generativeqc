@@ -4684,6 +4684,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_system_create_periodic_ecp_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/system_hf.h",
+      "signature_sha256": "5beb5cbc873db4f699e12cd41f6b37007ebfd109f5acddcc17016372f6443b8f",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_system_create_periodic_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/c_api/system_hf.h",

@@ -1796,42 +1796,51 @@ class _CalculatorExecutionMixin:
                         "smeared occupation scheme requires a strictly positive "
                         "smearing_width_eh or electronic_temperature_k"
                     )
-        if self._method in (_native.METHOD_PBE_RKS, _native.METHOD_R2SCAN_RKS):
+        if self._capabilities.family == "density_functional":
+            by_element = getattr(self._basis, "by_element", None)
+            ecp_core_total = sum(
+                int(getattr(by_element[atom.atomic_number], "ecp_core_electrons", 0))
+                if by_element is not None and atom.atomic_number in by_element
+                else 0
+                for atom in periodic_cell.atoms
+            )
             electron_count = (
                 sum(atom.atomic_number for atom in periodic_cell.atoms)
+                - ecp_core_total
                 - resolved_charge
             )
-            if is_smeared_request:
-                if resolved_multiplicity != 1 or electron_count <= 0:
+            is_uks_periodic = (
+                self._ks_options is not None
+                and self._ks_options.method_ir.spin == "polarized"
+            )
+            if not is_uks_periodic:
+                if is_smeared_request:
+                    if resolved_multiplicity != 1 or electron_count <= 0:
+                        raise NotImplementedError(
+                            f"smeared periodic {self._method_name!r} requires a spin-paired "
+                            "cell (multiplicity == 1) with at least one electron"
+                        )
+                elif (
+                    resolved_multiplicity != 1
+                    or electron_count <= 0
+                    or (electron_count % 2) != 0
+                ):
                     raise NotImplementedError(
-                        f"smeared periodic {self._method_name!r} requires a spin-paired "
-                        "cell (multiplicity == 1) with at least one electron"
+                        f"periodic {self._method_name!r} requires a closed-shell "
+                        "even-electron singlet cell"
                     )
-            elif (
-                resolved_multiplicity != 1
-                or electron_count <= 0
-                or (electron_count % 2) != 0
-            ):
-                raise NotImplementedError(
-                    f"periodic {self._method_name!r} requires a closed-shell "
-                    "even-electron singlet cell"
-                )
-        elif self._method in (_native.METHOD_PBE_UKS, _native.METHOD_R2SCAN_UKS):
-            electron_count = (
-                sum(atom.atomic_number for atom in periodic_cell.atoms)
-                - resolved_charge
-            )
-            spin_excess = resolved_multiplicity - 1
-            if (
-                resolved_multiplicity < 1
-                or electron_count <= 0
-                or spin_excess > electron_count
-                or ((electron_count + spin_excess) % 2) != 0
-            ):
-                raise ValueError(
-                    f"periodic {self._method_name!r} requires multiplicity={resolved_multiplicity} "
-                    f"compatible with unit-cell electron count {electron_count}"
-                )
+            else:
+                spin_excess = resolved_multiplicity - 1
+                if (
+                    resolved_multiplicity < 1
+                    or electron_count <= 0
+                    or spin_excess > electron_count
+                    or ((electron_count + spin_excess) % 2) != 0
+                ):
+                    raise ValueError(
+                        f"periodic {self._method_name!r} requires multiplicity={resolved_multiplicity} "
+                        f"compatible with unit-cell electron count {electron_count}"
+                    )
         is_non_gamma_kpoints = len(resolved_kpoints.kpoints_fractional) != 1 or any(
             abs(coord) > 1e-12 for coord in resolved_kpoints.kpoints_fractional[0]
         )
@@ -2277,6 +2286,66 @@ class _CalculatorExecutionMixin:
                         system,
                         ctypes.byref(method_descriptor),
                         ledger.handle,
+                        ctypes.byref(calculation),
+                    )
+                periodic_named_ir = (
+                    self._dispersion_method_ir
+                    if self._dispersion_method_ir is not None
+                    else (
+                        self._ks_options.method_ir
+                        if self._method == _native.METHOD_PBE_D4_RKS
+                        and self._ks_options is not None
+                        else None
+                    )
+                )
+                if periodic_cell is not None and periodic_named_ir is not None:
+                    from ._named_ks import select_named_program
+
+                    backend_id = (
+                        _native.BACKEND_CUDA
+                        if self._device_name == "cuda"
+                        else _native.BACKEND_CPU_REFERENCE
+                    )
+                    selected_name = select_named_program(
+                        self._library, periodic_named_ir, backend_id
+                    )
+                    if selected_name is None:
+                        raise NotImplementedError(
+                            f"periodic dispersion method {self._method_name!r} is not "
+                            f"available in the native KS catalog for {self._device_name!r}"
+                        )
+                    named_desc = _native.NamedKsDescriptor(
+                        ctypes.sizeof(_native.NamedKsDescriptor),
+                        _native.ABI_VERSION,
+                        selected_name,
+                        periodic_named_ir.identity.encode("ascii"),
+                        self._dispersion_memory_budget_bytes,
+                        0,
+                    )
+                    named_method_desc = _native.MethodDescriptor.from_buffer_copy(
+                        method_descriptor
+                    )
+                    named_method_desc.method = (
+                        _native.METHOD_PBE_RKS
+                        if periodic_named_ir.spin == "unpolarized"
+                        else _native.METHOD_PBE_UKS
+                    )
+                    prep_named = (
+                        self._library.generativeqc_calculation_prepare_named_ks_v1
+                    )
+                    prep_named.argtypes = [
+                        ctypes.c_void_p,
+                        ctypes.c_void_p,
+                        ctypes.POINTER(_native.MethodDescriptor),
+                        ctypes.POINTER(_native.NamedKsDescriptor),
+                        ctypes.POINTER(ctypes.c_void_p),
+                    ]
+                    prep_named.restype = ctypes.c_int
+                    return prep_named(
+                        context,
+                        system,
+                        ctypes.byref(named_method_desc),
+                        ctypes.byref(named_desc),
                         ctypes.byref(calculation),
                     )
                 return self._library.generativeqc_calculation_prepare(

@@ -1256,10 +1256,55 @@ class _CalculatorNativeMixin:
 
         cores, ecp_terms = resolve_ecp(selected_basis, atoms)
         if ecp_terms:
+            core_array = (ctypes.c_int32 * len(cores))(*cores)
+            term_array = (_native.EcpTermDescriptor * len(ecp_terms))(
+                *(_native.EcpTermDescriptor(*t) for t in ecp_terms)
+            )
             if cell is not None:
-                raise NotImplementedError(
-                    "periodic Gaussian DFT does not yet admit effective core potentials"
+                create_periodic_ecp = getattr(
+                    self._library, "generativeqc_system_create_periodic_ecp_v1", None
                 )
+                if create_periodic_ecp is None:
+                    raise NotImplementedError(
+                        "loaded native library does not support periodic ECP systems"
+                    )
+                create_periodic_ecp.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.POINTER(_native.PeriodicSystemDescriptorV1),
+                    ctypes.POINTER(ctypes.c_int32),
+                    ctypes.POINTER(_native.EcpTermDescriptor),
+                    ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_void_p),
+                ]
+                create_periodic_ecp.restype = ctypes.c_int
+                flat_lattice = [float(entry) for row in cell.lattice for entry in row]
+                periodic_descriptor = _native.PeriodicSystemDescriptorV1(
+                    ctypes.sizeof(_native.PeriodicSystemDescriptorV1),
+                    _native.ABI_VERSION,
+                    ctypes.pointer(descriptor),
+                    (ctypes.c_double * 9)(*flat_lattice),
+                    (ctypes.c_uint8 * 3)(*(1 if flag else 0 for flag in cell.pbc)),
+                    (ctypes.c_uint8 * 5)(0, 0, 0, 0, 0),
+                )
+                _native.check(
+                    self._library,
+                    create_periodic_ecp(
+                        context,
+                        ctypes.byref(periodic_descriptor),
+                        core_array,
+                        term_array,
+                        len(term_array),
+                        ctypes.byref(system),
+                    ),
+                    context=context,
+                )
+                try:
+                    self._attach_periodic_kpoints(context, system, kpoints)
+                    self._attach_periodic_smearing(context, system, occupations)
+                except BaseException:
+                    self._library.generativeqc_system_destroy(system)
+                    raise
+                return system
             if (
                 self._density_fitting_mode != _native.DENSITY_FITTING_NONE
                 and not self._supports_fitted_ecp_basis()
@@ -1268,10 +1313,6 @@ class _CalculatorNativeMixin:
                 raise NotImplementedError(
                     "ECP density-fitting execution is not yet validated"
                 )
-            core_array = (ctypes.c_int32 * len(cores))(*cores)
-            term_array = (_native.EcpTermDescriptor * len(ecp_terms))(
-                *(_native.EcpTermDescriptor(*t) for t in ecp_terms)
-            )
             _native.check(
                 self._library,
                 self._library.generativeqc_system_create_ecp(

@@ -476,6 +476,23 @@ GENERATIVEQC_API generativeqc_status generativeqc_system_create_ecp(
     generativeqc_context* context, const generativeqc_system_descriptor* descriptor,
     const int32_t* core_electrons, const generativeqc_ecp_term* terms, size_t term_count,
     generativeqc_system** system);
+/** @native-contract generativeqc_system_create_periodic_ecp_v1
+ * @behavior Create a 3-D periodic system with scalar Gaussian residual ECP terms.
+ * @inputs Initialize descriptor with sizeof(generativeqc_periodic_system_descriptor_v1) and
+ * GENERATIVEQC_ABI_VERSION, with 3-D pbc={1,1,1} and right-handed direct lattice in Bohr;
+ * core_electrons has atom_count entries and terms has term_count entries matching
+ * generativeqc_system_create_ecp.
+ * @outputs Returns a new owning periodic system handle on success with copied/validated ECP data.
+ * @lifetime Copies atoms, basis, lattice, core counts, and ECP terms; no caller array is retained.
+ * @errors INVALID_ARGUMENT denotes invalid pointers/counts/lattice or ECP parameters; ABI_MISMATCH
+ * denotes incompatible versioned descriptors; NOT_IMPLEMENTED denotes non-3-D periodicity.
+ * @execution Synchronous; serialize calls involving the same context.
+ * @units Coordinates, lattice vectors, and ECP radial expressions use atomic units (Bohr).
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_system_create_periodic_ecp_v1(
+    generativeqc_context* context, const generativeqc_periodic_system_descriptor_v1* descriptor,
+    const int32_t* core_electrons, const generativeqc_ecp_term* terms, size_t term_count,
+    generativeqc_system** system);
 /** Part-major [local, nonlocal], each containing value then atom/xyz derivatives.
  * Derivatives are positive energy derivatives, not forces. Output is owned by caller. */
 /** @native-contract generativeqc_system_ecp_integrals

@@ -88,8 +88,16 @@ void run_ecp_workers(unsigned nthreads, Fn&& fn) {
   };
   std::vector<std::thread> workers;
   workers.reserve(nthreads - 1U);
-  for (unsigned tid = 1U; tid < nthreads; ++tid) {
-    workers.emplace_back(invoke, tid);
+  try {
+    for (unsigned tid = 1U; tid < nthreads; ++tid) {
+      workers.emplace_back(invoke, tid);
+    }
+  } catch (...) {
+    cancelled.store(true, std::memory_order_release);
+    for (auto& worker : workers) {
+      worker.join();
+    }
+    throw;
   }
   invoke(0U);
   for (auto& worker : workers) {
