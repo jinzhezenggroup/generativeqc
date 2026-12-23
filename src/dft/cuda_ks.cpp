@@ -1085,9 +1085,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
             (!has_range_correction && !nonlocal_correlation)) &&
            (!precision_schedule.any_lower_precision() ||
             (standard_rsh_model && fitted_rsh_xc_warmup)) &&
-           configured_chunk_width() == 1 &&
-           final_validation_partial && matrix_products.library_enabled() &&
-           provider.system().ecp_terms.empty() &&
+           configured_chunk_width() == 1 && final_validation_partial &&
+           matrix_products.library_enabled() && provider.system().ecp_terms.empty() &&
            std::none_of(provider.system().atoms.begin(), provider.system().atoms.end(),
                         [](const auto& atom) { return atom.ecp_core != 0; });
   }
@@ -1402,9 +1401,9 @@ struct CudaKsPlan::Impl : KsStateStorage {
     const auto binding = scf::prepared_cuda_occupied_fock_binding(provider);
     return warm_ready && warm_factor_storage && fitted_exchange && spins == 1 &&
            (!precision_schedule.any_lower_precision() || fitted_rsh_xc_warmup) &&
-           warm_factor_owner == owner &&
-           warm_density_generation && warm_factor_generation == warm_density_generation &&
-           warm_factor_epoch && warm_factor_epoch < solve_epoch && warm_factor_rank &&
+           warm_factor_owner == owner && warm_density_generation &&
+           warm_factor_generation == warm_density_generation && warm_factor_epoch &&
+           warm_factor_epoch < solve_epoch && warm_factor_rank &&
            warm_factor_rank == occupations[0] && warm_factor_rank <= n && binding &&
            !binding.unrestricted && binding.nbf == n && binding.device_id == device &&
            binding.stream == stream &&
@@ -2160,8 +2159,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
       if (experimental_mixed_point || budget_fock) {
         if (!std::getenv("GENERATIVEQC_KS_MIXED_SWITCH_RESIDUAL"))
           mixed_warmup.switch_residual = 1e-4;
-        if (!std::getenv("GENERATIVEQC_KS_MIXED_MAX_ITERATIONS"))
-          mixed_warmup.max_iterations = 12;
+        if (!std::getenv("GENERATIVEQC_KS_MIXED_MAX_ITERATIONS")) mixed_warmup.max_iterations = 12;
       }
       // Early-handoff evidence currently covers restricted owners only. Keep
       // the incumbent UKS schedule until independent open-shell qualification.
@@ -2260,21 +2258,21 @@ struct CudaKsPlan::Impl : KsStateStorage {
         options.semilocal_exchange_scale == 1.0 && options.semilocal_correlation_scale == 1.0 &&
         !nonlocal_correlation && range_correction) {
       const auto terms = methods::named_ks::exchanges(*standard_rsh);
-      standard_rsh_model =
-          terms.size() == 2 && strategy.spec.coulomb.present &&
-          strategy.spec.coulomb.coefficient == 1.0 &&
-          strategy.spec.coulomb.op == scf::FockOperator::FullRange &&
-          strategy.spec.coulomb.omega == 0.0 && strategy.spec.exchange.present &&
-          strategy.spec.exchange.op == scf::FockOperator::FullRange &&
-          strategy.spec.exchange.omega == 0.0 && !range_correction->spec.coulomb.present &&
-          range_correction->backend == scf::FockBackend::Cuda &&
-          range_correction->spec.exchange.present &&
-          range_correction->spec.exchange.op == scf::FockOperator::LongRange;
+      standard_rsh_model = terms.size() == 2 && strategy.spec.coulomb.present &&
+                           strategy.spec.coulomb.coefficient == 1.0 &&
+                           strategy.spec.coulomb.op == scf::FockOperator::FullRange &&
+                           strategy.spec.coulomb.omega == 0.0 && strategy.spec.exchange.present &&
+                           strategy.spec.exchange.op == scf::FockOperator::FullRange &&
+                           strategy.spec.exchange.omega == 0.0 &&
+                           !range_correction->spec.coulomb.present &&
+                           range_correction->backend == scf::FockBackend::Cuda &&
+                           range_correction->spec.exchange.present &&
+                           range_correction->spec.exchange.op == scf::FockOperator::LongRange;
       for (const auto& term :
            {strategy.spec.coulomb, strategy.spec.exchange, range_correction->spec.exchange})
-        standard_rsh_model = standard_rsh_model &&
-                             (term.approximation == scf::FockApproximation::Exact ||
-                              term.approximation == scf::FockApproximation::DensityFitted);
+        standard_rsh_model =
+            standard_rsh_model && (term.approximation == scf::FockApproximation::Exact ||
+                                   term.approximation == scf::FockApproximation::DensityFitted);
       const auto short_range = std::find_if(terms.begin(), terms.end(), [](const auto& term) {
         return term.operator_kind == GENERATIVEQC_KS_EXCHANGE_SHORT_RANGE;
       });
@@ -2294,9 +2292,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
             range_correction->spec.exchange.omega == correction.exchange.omega;
       }
     }
-    standard_convergence_model =
-        standard_convergence_model || standard_nonlocal_model || standard_wb97x_model ||
-        standard_rsh_model;
+    standard_convergence_model = standard_convergence_model || standard_nonlocal_model ||
+                                 standard_wb97x_model || standard_rsh_model;
     strict_convergence =
         strict_ks_convergence_requested(std::getenv("GENERATIVEQC_CUDA_KS_CONVERGENCE"));
     if (const char* setting = std::getenv("GENERATIVEQC_KS_EARLY_FINAL_PROBE")) {
@@ -2715,8 +2712,7 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                                : xc_layout.nao,
                         gqc_rxn3c_bisect_shape ? std::max<std::size_t>(xc_layout.npoint, 1U << 19)
                                                : xc_layout.npoint,
-                        spatial_hardware.major,
-                        spatial_hardware.singleToDoublePrecisionPerfRatio);
+                        spatial_hardware.major, spatial_hardware.singleToDoublePrecisionPerfRatio);
           const auto spatial_bytes = product(xc_layout.npoint, 4 * sizeof(double));
           const auto host_bytes =
               sum(spatial_bytes, product(sum(product(2, xc_layout.npoint), product(4, basis.natom)),
@@ -3151,9 +3147,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // strongly on diffuse reaction bases (e.g. ma-def2-svp-pol). Keeping F[D_0]
     // in DIIS lets Pulay extrapolate on iteration 2 while Hcore (!input) keeps
     // its skip-cold-seed guard unchanged.
-    skip_cold_seed_diis =
-        cuda_ks_skip_cold_seed_diis(spins, native_cold_seed, use_warm) && !nonlocal_seed_stage &&
-        !(standard_rsh_model && input != nullptr);
+    skip_cold_seed_diis = cuda_ks_skip_cold_seed_diis(spins, native_cold_seed, use_warm) &&
+                          !nonlocal_seed_stage && !(standard_rsh_model && input != nullptr);
     nonlocal_inner_residual_tolerance =
         nonlocal_proposal_model && standard_stopping ? physical_stationarity_tolerance() : 1e-9;
     nonlocal_frozen_stage = pending_nonlocal_frozen = false;
@@ -5710,10 +5705,10 @@ struct CudaKsPlan::Impl : KsStateStorage {
     // the exact rotated occupied orbital frame C_occ(angle) (differing from
     // final_coefficients only in the HOMO column) so the stability probe uses
     // O(N_occ * N^2 * N_aux) occupied RI-K instead of dense O(N^3 * N_aux) RI-K.
-    const bool use_occupied_probe =
-        fitted_exchange && occupied_fock_binding && !occupied_fock_binding.unrestricted &&
-        storage.orbitals != nullptr && !resident_primary && occupations[0] > 0 &&
-        occupations[0] <= n;
+    const bool use_occupied_probe = fitted_exchange && occupied_fock_binding &&
+                                    !occupied_fock_binding.unrestricted &&
+                                    storage.orbitals != nullptr && !resident_primary &&
+                                    occupations[0] > 0 && occupations[0] <= n;
     if (use_occupied_probe && occupations[0] > 1) {
       check(cudaMemcpyAsync(storage.orbitals, final_coefficients,
                             (occupations[0] - 1) * n * sizeof(double), cudaMemcpyDeviceToDevice,
@@ -5740,8 +5735,8 @@ struct CudaKsPlan::Impl : KsStateStorage {
         // device-fused XC body. Nothing here publishes a density generation.
         std::string detail;
         if (use_occupied_probe) {
-          const scf::PreparedCudaOccupiedFockInput occupied{
-              storage.orbitals, nullptr, occupations[0], 0};
+          const scf::PreparedCudaOccupiedFockInput occupied{storage.orbitals, nullptr,
+                                                            occupations[0], 0};
           const auto jk_status = scf::enqueue_prepared_cuda_occupied_fock(
               provider, storage.density, nullptr, matrix, occupied, j, exchange, nullptr, jk_error,
               detail);

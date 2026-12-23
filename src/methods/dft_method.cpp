@@ -5463,12 +5463,12 @@ std::size_t cuda_ks_radial_fock_host_capacity(const core::System& orbital,
   const auto bytes = wb97x ? options.density_fitting_memory_budget_bytes
                            : ks_fitted_provider_budget(options, plan, false);
   if (wb97x && bytes == 1) throw std::bad_alloc();
-  const auto policy =
-      wb97x ? KsRangeExchangePolicy::Automatic
-            : ks_range_exchange_policy(true, (plan.semilocal_family == dft::SemilocalFamily::Wb97mv ||
-                                              plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c)
-                                                 ? KsRangeExchangePolicy::Automatic
-                                                 : KsRangeExchangePolicy::Exact);
+  const auto policy = wb97x ? KsRangeExchangePolicy::Automatic
+                            : ks_range_exchange_policy(
+                                  true, (plan.semilocal_family == dft::SemilocalFamily::Wb97mv ||
+                                         plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c)
+                                            ? KsRangeExchangePolicy::Automatic
+                                            : KsRangeExchangePolicy::Exact);
   std::size_t host_bytes = 0;
   if (policy != KsRangeExchangePolicy::Fitted)
     host_bytes = runtime::size_add(full_df_host(bytes), exact_host());

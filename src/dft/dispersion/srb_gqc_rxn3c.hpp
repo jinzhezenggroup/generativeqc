@@ -45,7 +45,7 @@ inline constexpr double kSrbAngstromToBohr = 1.8897261246257702;
 // for H-Rn (Z = 1..86). 4f lanthanides Ce-Lu (Z = 58..71) are rejected by
 // gqc_rxn3c_supports_element below.
 inline constexpr double kGqcRxn3cCovalentRadiusAng[87] = {
-    -1.0,  // 0 (invalid)
+    -1.0,                                                        // 0 (invalid)
     0.32, 0.46,                                                  // H, He (1..2)
     1.33, 1.02, 0.85, 0.75, 0.71, 0.63, 0.64, 0.67,              // Li..Ne (3..10)
     1.55, 1.39, 1.26, 1.16, 1.11, 1.03, 0.99, 0.96,              // Na..Ar (11..18)
@@ -99,13 +99,10 @@ inline constexpr double gqc_rxn3c_valence_electron_count(std::int32_t atomic_num
  *  nuclear gradient (dE/dR in Eh/bohr, length 3*n_atoms), and optional
  *  symmetric nuclear Hessian (d^2E/dR_p dR_q in Eh/bohr^2, row-major length
  *  (3*n_atoms)^2). Coordinates are in Bohr. */
-inline SRBStatus evaluate_gqc_rxn3c_srb(
-    std::size_t n_atoms,
-    const std::int32_t* atomic_numbers,
-    const double* coords_bohr,
-    double* energy_out,
-    double* gradient_out = nullptr,
-    double* hessian_out = nullptr) noexcept {
+inline SRBStatus evaluate_gqc_rxn3c_srb(std::size_t n_atoms, const std::int32_t* atomic_numbers,
+                                        const double* coords_bohr, double* energy_out,
+                                        double* gradient_out = nullptr,
+                                        double* hessian_out = nullptr) noexcept {
   if (!energy_out || (n_atoms > 0 && (!atomic_numbers || !coords_bohr)))
     return SRBStatus::invalid_argument;
 

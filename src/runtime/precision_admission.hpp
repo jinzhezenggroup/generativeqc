@@ -84,11 +84,11 @@ inline generativeqc_precision_admission_v1 precision_admission(
       ((!c.full_range_exchange && !c.range_exchange) || (has_k && strict_k)) && mixed_proposal;
   const bool complete = c.census_presence == 1 && p.operator_work_counters_valid &&
                         detail.complete && detail.operator_inventory_complete;
-  const bool budget_fock =
-      c.ks_model && complete &&
-      ((mixed_work & required_mixed) == required_mixed || pure_strict_j ||
-       fitted_strict_jk_mixed_xc) &&
-      p.strict_stage_fock_builds >= 2 && p.strict_refinement_applied && p.final_residual_audits > 0;
+  const bool budget_fock = c.ks_model && complete &&
+                           ((mixed_work & required_mixed) == required_mixed || pure_strict_j ||
+                            fitted_strict_jk_mixed_xc) &&
+                           p.strict_stage_fock_builds >= 2 && p.strict_refinement_applied &&
+                           p.final_residual_audits > 0;
 
   auto required_strict = bit(GENERATIVEQC_PRECISION_OPERATOR_COULOMB_J) |
                          bit(GENERATIVEQC_PRECISION_OPERATOR_XC) |

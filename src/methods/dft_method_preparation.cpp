@@ -784,7 +784,8 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
         (!ks_input || ks_input->xc_execution_schedule == GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED);
     const bool ordinary_auto =
         (local_rks && pbe && options.application_precision_budget[0] == 0.0 &&
-         (!ks_input || ks_input->xc_execution_schedule == GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED)) ||
+         (!ks_input ||
+          ks_input->xc_execution_schedule == GENERATIVEQC_XC_EXECUTION_DEVICE_FUSED)) ||
         (gqc_rxn3c_rks_df && options.application_precision_budget[0] == 0.0);
     const bool df_xc_budget = dft::admit_application_df_xc_budget(
         options.application_precision_budget,

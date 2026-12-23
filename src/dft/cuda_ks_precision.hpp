@@ -54,9 +54,8 @@ inline runtime::ExecutionPrecisionSchedule resolve_cuda_ks_precision_schedule(
     throw std::invalid_argument("CUDA KS received an unknown precision mode");
   if (automatic && fitted_coulomb && !fitted_xc_budget)
     throw std::invalid_argument("CUDA fitted KS requires strict FP64");
-  if (fitted_xc_budget &&
-      (!automatic || !fitted_coulomb || nonlocal_correlation ||
-       experimental_point || budget_fock.any_lower_precision()))
+  if (fitted_xc_budget && (!automatic || !fitted_coulomb || nonlocal_correlation ||
+                           experimental_point || budget_fock.any_lower_precision()))
     throw std::invalid_argument("fitted XC budget requires strict DF Coulomb");
   if (experimental_point && (!automatic || nonlocal_correlation))
     throw std::invalid_argument("experimental point precision requires local CUDA AUTO KS");
