@@ -9,7 +9,12 @@
  * (100% offline).
  */
 
-import {createWebGpuMlipHvpRuntime, createWebGpuMlipRuntime} from "./mlip-webgpu.mjs";
+import {
+  buildDpa3SparseNeaInputs,
+  createWebGpuMlipHvpRuntime,
+  createWebGpuMlipRuntime,
+  estimateWebGpuWorkArenaBytes,
+} from "./mlip-webgpu.mjs";
 import {
   computeSymmetryReducedFdHessian,
   computeSymmetryReducedFdHessianAsync,
@@ -110,9 +115,9 @@ export const MLIP_REGISTRY = Object.freeze([
     recommendedForTs: true,
     sourceRepo: "jinzhezenggroup/HARP-WASM",
     mirrors: Object.freeze({
-      huggingface: "https://huggingface.co/jinzhezenggroup/HARP-WASM/resolve/main/harp",
-      modelscope: "https://modelscope.cn/models/jzzeng/HARP-WASM/resolve/master/harp",
-      "hf-mirror": "https://hf-mirror.com/jinzhezenggroup/HARP-WASM/resolve/main/harp",
+      huggingface: "https://huggingface.co/jinzhezenggroup/HARP-WASM/resolve/main/harp-v2",
+      modelscope: "https://modelscope.cn/models/jzzeng/HARP-WASM/resolve/master/harp-v2",
+      "hf-mirror": "https://hf-mirror.com/jinzhezenggroup/HARP-WASM/resolve/main/harp-v2",
     }),
   }),
 ]);
@@ -317,13 +322,100 @@ export function validateMlipManifest(manifest) {
   }
   if (
     manifest.architecture === "dpa3" ||
-    manifest.neighbor_layout === "dpa3_nlist"
+    manifest.neighbor_layout === "dpa3_nlist" ||
+    manifest.neighbor_layout === "dpa3_sparse_nea"
   ) {
     if (!Number.isSafeInteger(manifest.e_sel) || manifest.e_sel <= 0) {
       throw new Error("Invalid DPA3 MLIP manifest: e_sel must be a positive integer.");
     }
+    if (
+      manifest.a_sel !== undefined &&
+      (!Number.isSafeInteger(manifest.a_sel) || manifest.a_sel <= 0)
+    ) {
+      throw new Error("Invalid DPA3 MLIP manifest: a_sel must be a positive integer.");
+    }
   }
   return manifest;
+}
+
+/** Return true when an MLIP runtime error indicates GPU/WASM memory exhaustion,
+ * buffer-limit overflow, or WebGPU device loss (eligible for automatic tier fallback).
+ * Non-memory errors such as unsupported elements or invalid inputs return false. */
+export function isMlipMemoryOrDeviceError(err) {
+  if (!err) return false;
+  const msg = String(err?.message ?? err);
+  if (/not supported by|runtime code -10\b|Empty molecule|tangent vector|SHA-256/i.test(msg)) {
+    return false;
+  }
+  if (err?.name === "RangeError") return true;
+  return /exceeds device limit|device (?:was )?lost|out of memory|\bOOM\b|runtime code -(?:3|4)\b|Memory\.grow|memory access out of bounds|Failed to allocate WASM|Aborted\(OOM\)|Array buffer allocation failed|createBuffer|maxStorageBufferBindingSize|maxBufferSize|allocation failed/i.test(
+    msg,
+  );
+}
+
+/** Estimate runtime dynamic workspace byte requirements (E+F and HVP) for a molecule
+ * against a loaded MLIP bundle's compiled WebGPU plans (also predictive of WASM arena). */
+export function estimateMlipMemoryProfile(bundle, coordsBohr) {
+  const manifest = bundle?.manifest;
+  const nAtoms = Math.floor((coordsBohr?.length ?? 0) / 3);
+  if (!manifest || nAtoms <= 0) {
+    return {
+      nAtoms: 0,
+      symExtents: [],
+      efArenaBytes: 0,
+      hvpArenaBytes: 0,
+      weightsBytes: bundle?.weightsBytes?.byteLength ?? 0,
+    };
+  }
+  const coordsAng = new Float64Array(nAtoms * 3);
+  for (let i = 0; i < nAtoms * 3; i++) coordsAng[i] = coordsBohr[i] * ANGSTROM_PER_BOHR;
+
+  const plan = bundle?.webgpuPlan ?? bundle?.hvpWebgpuPlan ?? null;
+  const rcut = Number(manifest.rcut_angstrom ?? 6.0);
+  const aRcut = Number(manifest.a_rcut_angstrom ?? 4.5);
+  const isSparseNea =
+    manifest.neighbor_layout === "dpa3_sparse_nea" || Boolean(plan?.inputs?.edge_i);
+  const isDpa3Nlist =
+    !isSparseNea &&
+    (manifest.neighbor_layout === "dpa3_nlist" ||
+      Boolean(plan?.inputs?.nlist) ||
+      manifest.architecture === "dpa3");
+
+  let symExtents;
+  if (isSparseNea) {
+    const eSel = Number(manifest.e_sel ?? 30);
+    const aSel = Number(manifest.a_sel ?? 15);
+    const sparse = buildDpa3SparseNeaInputs(coordsAng, nAtoms, rcut, aRcut, eSel, aSel);
+    symExtents = [nAtoms, sparse.nEdges, sparse.nAngles];
+  } else if (isDpa3Nlist) {
+    symExtents = [nAtoms];
+  } else {
+    const rcut2 = rcut * rcut;
+    let nEdges = 0;
+    for (let i = 0; i < nAtoms; i++) {
+      const xi = coordsAng[i * 3 + 0];
+      const yi = coordsAng[i * 3 + 1];
+      const zi = coordsAng[i * 3 + 2];
+      for (let j = 0; j < nAtoms; j++) {
+        if (i === j) continue;
+        const dx = coordsAng[j * 3 + 0] - xi;
+        const dy = coordsAng[j * 3 + 1] - yi;
+        const dz = coordsAng[j * 3 + 2] - zi;
+        if (dx * dx + dy * dy + dz * dz < rcut2) nEdges += 1;
+      }
+    }
+    symExtents = [nAtoms, nEdges];
+  }
+
+  return {
+    nAtoms,
+    symExtents,
+    efArenaBytes: bundle?.webgpuPlan ? estimateWebGpuWorkArenaBytes(bundle.webgpuPlan, symExtents) : 0,
+    hvpArenaBytes: bundle?.hvpWebgpuPlan
+      ? estimateWebGpuWorkArenaBytes(bundle.hvpWebgpuPlan, symExtents)
+      : 0,
+    weightsBytes: bundle?.weightsBytes?.byteLength ?? 0,
+  };
 }
 
 /** Resolve and validate a mirror base URL for Hugging Face, ModelScope, or custom host. */
@@ -2324,6 +2416,8 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
 
   let energyGradCalls = 0;
   let hessianCalls = 0;
+  let hvpUnavailable = false;
+  let hessianFallbackReason = "";
   let lastHessianMethod = typeof options.hessianFn === "function"
     ? (options.hessianMethod || "analytic-hvp")
     : "central-fd";
@@ -2342,12 +2436,18 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
   const evalHessian = async pos => {
     hessianCalls += 1;
     let raw = null;
-    if (typeof options.hessianFn === "function") {
+    if (typeof options.hessianFn === "function" && !hvpUnavailable) {
       try {
         const res = await options.hessianFn(pos);
         raw = Float64Array.from(res?.hessian ?? res);
         lastHessianMethod = res?.hessianMethod || options.hessianMethod || "analytic-hvp";
-      } catch {
+      } catch (err) {
+        if (options.requireAnalyticHessian) throw err;
+        // Latch analytic HVP unavailable so subsequent TS steps do not repeatedly
+        // trigger doomed OOM/device-limit allocations before falling back to FD.
+        hvpUnavailable = true;
+        hessianFallbackReason = err?.message || String(err);
+        options.onHessianFallback?.(hessianFallbackReason);
         raw = null;
       }
     }
@@ -2355,7 +2455,12 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
       lastHessianMethod = "central-fd";
       raw = new Float64Array(dof * dof);
       const work = Float64Array.from(pos);
-      for (let j = 0; j < dof; j++) {
+      const nAtoms = Math.floor(dof / 3);
+      // Exploit exact translational invariance (sum_b H_{i, 3b+c} = 0) when rigid
+      // motions are projected: 6*(N-1) force calls instead of 6*N.
+      const useTransSumRule = projectRigid && nAtoms >= 2 && dof === nAtoms * 3;
+      const nCols = useTransSumRule ? (nAtoms - 1) * 3 : dof;
+      for (let j = 0; j < nCols; j++) {
         const base = work[j];
         work[j] = base + stepBohr;
         const fp = (await evaluateFn(work)).forces;
@@ -2364,6 +2469,19 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
         work[j] = base;
         for (let i = 0; i < dof; i++) {
           raw[i * dof + j] = (fm[i] - fp[i]) / (2 * stepBohr);
+        }
+        options.onHessianProgress?.(j + 1, nCols);
+      }
+      if (useTransSumRule) {
+        const lastBase = (nAtoms - 1) * 3;
+        for (let i = 0; i < dof; i++) {
+          for (let axis = 0; axis < 3; axis++) {
+            let s = 0;
+            for (let b = 0; b < nAtoms - 1; b++) {
+              s += raw[i * dof + b * 3 + axis];
+            }
+            raw[i * dof + lastBase + axis] = -s;
+          }
         }
       }
     }
@@ -2779,6 +2897,7 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
       rigidCount,
       asymmetry: 0,
       hessianMethod: lastHessianMethod,
+      ...(hessianFallbackReason ? {hessianFallbackReason} : {}),
       stationary: maxForceAtom <= 5e-3,
       maxForceEhBohr: maxForceAtom,
       forceToleranceEhBohr: 5e-3,
@@ -2811,6 +2930,7 @@ export async function runSaddleOptimizationAsync(coordsBohr, evaluateFn, options
       attempts,
       hessianCalls,
       hessianMethod: lastHessianMethod,
+      ...(hessianFallbackReason ? {hessianFallbackReason} : {}),
       energyGradientCalls: energyGradCalls,
       imaginaryCount,
       imaginaryModeIndex,
@@ -2906,16 +3026,21 @@ export async function runNumericalVibrationsAsync(numbers, coordsBohr, evaluateF
   return finalizeNumericalVibrations(numbers, coordsBohr, fd, maxForceEhBohr, stepBohr, masses, options);
 }
 
-export function formatMlipRuntimeError(rc, {displayName = "MLIP", nAtoms = 0} = {}) {
+export function formatMlipRuntimeError(
+  rc,
+  {displayName = "MLIP", nAtoms = 0, backend = "", arenaBytes = 0} = {},
+) {
   const atomsNote = nAtoms > 0 ? ` for ${nAtoms} atoms` : "";
+  const backendNote = backend ? ` on ${backend}` : "";
+  const sizeNote = arenaBytes > 0 ? ` (~${(arenaBytes / (1024 * 1024)).toFixed(0)} MiB workspace)` : "";
   if (rc === -4) {
     return (
-      `MLIP evaluation failed with runtime code -4 (WASM dynamic workspace out of memory${atomsNote} in ${displayName}). ` +
-      "Large or densely folded molecules can exceed browser WASM memory; try connecting the local native engine (generativeqc-serve) or using a WebGPU-enabled model bundle."
+      `MLIP evaluation failed with runtime code -4 (WASM dynamic workspace out of memory${atomsNote}${backendNote}${sizeNote} in ${displayName}). ` +
+      "Large or densely folded molecules can exceed browser WASM memory (2 GiB MT / 4 GiB ST); try connecting the local native engine (generativeqc-serve) or using a WebGPU-enabled desktop browser."
     );
   }
   if (rc === -3) {
-    return `MLIP evaluation failed with runtime code -3 (workspace byte-size overflow${atomsNote} in ${displayName}).`;
+    return `MLIP evaluation failed with runtime code -3 (workspace byte-size overflow${atomsNote}${backendNote} in ${displayName}).`;
   }
   if (rc === -10) {
     return `MLIP evaluation failed with runtime code -10 (unsupported atomic number in ${displayName}).`;
@@ -3015,13 +3140,21 @@ export function createWasmMlipRuntimeFromModule(manifest, mod, weightsBytes, met
         try {
           ctx = createAndLoadContext();
         } catch {
-          throw new Error(formatMlipRuntimeError(-4, {displayName: manifest.display_name, nAtoms}));
+          throw new Error(formatMlipRuntimeError(-4, {
+            displayName: manifest.display_name,
+            nAtoms,
+            backend: threaded ? "wasm-mt" : "wasm-st",
+          }));
         }
         rc = mod._mlip_eval(ctx, nAtoms, cPtr, zPtr, Number(charge), Number(multiplicity), ePtr, fPtr);
       }
       const elapsedMs = performance.now() - t0;
       if (rc !== 0) {
-        throw new Error(formatMlipRuntimeError(rc, {displayName: manifest.display_name, nAtoms}));
+        throw new Error(formatMlipRuntimeError(rc, {
+          displayName: manifest.display_name,
+          nAtoms,
+          backend: threaded ? "wasm-mt" : "wasm-st",
+        }));
       }
       const energyEv = mod.HEAPF64[ePtr >> 3];
       const fBase = fPtr >> 3;
@@ -3261,12 +3394,20 @@ export function createWasmMlipHvpRuntimeFromModule(manifest, mod, weightsBytes, 
         try {
           ctx = createAndLoadContext();
         } catch {
-          throw new Error(formatMlipRuntimeError(-4, {displayName: manifest.display_name, nAtoms}));
+          throw new Error(formatMlipRuntimeError(-4, {
+            displayName: manifest.display_name,
+            nAtoms,
+            backend: threaded ? "wasm-mt" : "wasm-st",
+          }));
         }
         rc = mod._mlip_hvp_eval(ctx, nAtoms, cPtr, zPtr, Number(charge), Number(multiplicity), vPtr, hPtr);
       }
       if (rc !== 0) {
-        throw new Error(formatMlipRuntimeError(rc, {displayName: manifest.display_name, nAtoms}));
+        throw new Error(formatMlipRuntimeError(rc, {
+          displayName: manifest.display_name,
+          nAtoms,
+          backend: threaded ? "wasm-mt" : "wasm-st",
+        }));
       }
       const hBase = hPtr >> 3;
       const out = new Float64Array(dof);
@@ -3377,7 +3518,14 @@ async function instantiateWasmMlipHvpRuntime(manifest, wasmBytes, glueSource, we
   });
 }
 
-function createLazyBundleHvpController(bundle, options = {}, deviceHandleProvider = null) {
+function createLazyBundleHvpController(
+  bundle,
+  options = {},
+  deviceHandleProvider = null,
+  onFallback = null,
+) {
+  const createGpuHvp = options._createWebGpuHvpRuntime ?? createWebGpuMlipHvpRuntime;
+  const createWasmHvp = options._createWasmHvpRuntime ?? instantiateWasmMlipHvpRuntime;
   const hasHvpWasm = Boolean(bundle?.hvpWasmBytes && bundle?.hvpGlueSource);
   const hasHvpWasmMt = Boolean(bundle?.hvpWasmMtBytes && bundle?.hvpGlueMtSource);
   const hasHvpWebGpu = Boolean(bundle?.hvpWebgpuPlan && bundle?.hvpWebgpuWgsl);
@@ -3385,49 +3533,17 @@ function createLazyBundleHvpController(bundle, options = {}, deviceHandleProvide
 
   let gpuHvpPromise = null;
   let gpuHvpRt = null;
-  let cpuHvpPromise = null;
-  let cpuHvpRt = null;
+  let gpuHvpDisabled = false;
+  let mtHvpPromise = null;
+  let mtHvpRt = null;
+  let mtHvpDisabled = false;
+  let stHvpPromise = null;
+  let stHvpRt = null;
+  let activeBackend = "";
   let destroyed = false;
 
-  const getCpuHvp = async () => {
-    if (destroyed) return null;
-    if (cpuHvpRt) return cpuHvpRt;
-    if (!cpuHvpPromise) {
-      cpuHvpPromise = (async () => {
-        const allowMt = options.forceBackend === "wasm-mt" ||
-          (options.forceBackend == null && (options.preferThreads ?? canUseMlipWasmMt()));
-        if (allowMt && hasHvpWasmMt) {
-          try {
-            cpuHvpRt = await instantiateWasmMlipHvpRuntime(
-              bundle.manifest,
-              bundle.hvpWasmMtBytes,
-              bundle.hvpGlueMtSource,
-              bundle.weightsBytes,
-              {threaded: true},
-            );
-            return cpuHvpRt;
-          } catch {
-            // Fail closed to WASM-ST HVP if pthread spawn fails.
-          }
-        }
-        if (hasHvpWasm) {
-          cpuHvpRt = await instantiateWasmMlipHvpRuntime(
-            bundle.manifest,
-            bundle.hvpWasmBytes,
-            bundle.hvpGlueSource,
-            bundle.weightsBytes,
-            {threaded: false},
-          );
-          return cpuHvpRt;
-        }
-        return null;
-      })();
-    }
-    return cpuHvpPromise;
-  };
-
   const getGpuHvp = async () => {
-    if (destroyed || !hasHvpWebGpu) return null;
+    if (destroyed || !hasHvpWebGpu || gpuHvpDisabled) return null;
     const allowWebGpu =
       options.forceBackend === "webgpu" ||
       (options.forceBackend == null && options.preferWebGpu !== false);
@@ -3437,7 +3553,7 @@ function createLazyBundleHvpController(bundle, options = {}, deviceHandleProvide
       gpuHvpPromise = (async () => {
         try {
           const sharedHandle = typeof deviceHandleProvider === "function" ? deviceHandleProvider() : null;
-          gpuHvpRt = await createWebGpuMlipHvpRuntime(bundle, {
+          gpuHvpRt = await createGpuHvp(bundle, {
             ...options,
             ...(sharedHandle ? {deviceHandle: sharedHandle} : {}),
           });
@@ -3450,54 +3566,166 @@ function createLazyBundleHvpController(bundle, options = {}, deviceHandleProvide
     return gpuHvpPromise;
   };
 
+  const getMtHvp = async () => {
+    if (destroyed || !hasHvpWasmMt || mtHvpDisabled) return null;
+    const allowMt =
+      options.forceBackend === "wasm-mt" ||
+      (options.forceBackend == null && (options.preferThreads ?? canUseMlipWasmMt()));
+    if (!allowMt) return null;
+    if (mtHvpRt) return mtHvpRt;
+    if (!mtHvpPromise) {
+      mtHvpPromise = (async () => {
+        try {
+          mtHvpRt = await createWasmHvp(
+            bundle.manifest,
+            bundle.hvpWasmMtBytes,
+            bundle.hvpGlueMtSource,
+            bundle.weightsBytes,
+            {threaded: true},
+          );
+          return mtHvpRt;
+        } catch {
+          mtHvpDisabled = true;
+          return null;
+        }
+      })();
+    }
+    return mtHvpPromise;
+  };
+
+  const getStHvp = async () => {
+    if (destroyed || !hasHvpWasm) return null;
+    if (options.forceBackend === "webgpu" || options.forceBackend === "wasm-mt") return null;
+    if (stHvpRt) return stHvpRt;
+    if (!stHvpPromise) {
+      stHvpPromise = (async () => {
+        stHvpRt = await createWasmHvp(
+          bundle.manifest,
+          bundle.hvpWasmBytes,
+          bundle.hvpGlueSource,
+          bundle.weightsBytes,
+          {threaded: false},
+        );
+        return stHvpRt;
+      })();
+    }
+    return stHvpPromise;
+  };
+
   async function evaluateHvp(numbers, coordsBohr, tangentUnit, charge = 0, multiplicity = 1) {
     if (!hasAny) throw new Error("MLIP bundle does not include analytic HVP artifacts.");
+    // Tier 1: WebGPU HVP (releases VRAM arena immediately if device limit / OOM is hit).
     const gpuRt = await getGpuHvp();
     if (gpuRt) {
       try {
-        return await gpuRt.evaluateHvp(numbers, coordsBohr, tangentUnit, charge, multiplicity);
+        const res = await gpuRt.evaluateHvp(numbers, coordsBohr, tangentUnit, charge, multiplicity);
+        activeBackend = "webgpu";
+        return res;
       } catch (err) {
-        if (options.forceBackend === "webgpu") throw err;
-        const msg = String(err?.message ?? err);
-        if (!/exceeds device limit|device was lost|out of memory/i.test(msg)) throw err;
+        if (options.forceBackend === "webgpu" || !isMlipMemoryOrDeviceError(err)) throw err;
+        gpuRt.releaseWorkArena?.();
+        gpuHvpDisabled = true;
+        onFallback?.({
+          stage: "hvp",
+          from: "webgpu",
+          to: hasHvpWasmMt && (options.preferThreads ?? canUseMlipWasmMt()) ? "wasm-mt" : "wasm-st",
+          reason: err?.message || String(err),
+        });
       }
     }
-    const cpuRt = await getCpuHvp();
-    if (!cpuRt) throw new Error("Analytic HVP runtime unavailable.");
-    return cpuRt.evaluateHvp(numbers, coordsBohr, tangentUnit, charge, multiplicity);
+    // Tier 2: 2 GiB WASM-MT HVP (destroys 2 GiB SharedArrayBuffer heap immediately on OOM
+    // so Tier 3 4 GiB WASM-ST HVP has clean headroom).
+    const mtRt = await getMtHvp();
+    if (mtRt) {
+      try {
+        const res = mtRt.evaluateHvp(numbers, coordsBohr, tangentUnit, charge, multiplicity);
+        activeBackend = "wasm-mt";
+        return res;
+      } catch (err) {
+        if (options.forceBackend === "wasm-mt" || !isMlipMemoryOrDeviceError(err)) throw err;
+        mtRt.destroy?.();
+        mtHvpRt = null;
+        mtHvpPromise = null;
+        mtHvpDisabled = true;
+        onFallback?.({
+          stage: "hvp",
+          from: "wasm-mt",
+          to: "wasm-st",
+          reason: err?.message || String(err),
+        });
+      }
+    }
+    // Tier 3: 4 GiB WASM-ST HVP (destroys heap cleanly on OOM before falling back to Central-FD).
+    const stRt = await getStHvp();
+    if (!stRt) throw new Error("Analytic HVP runtime unavailable.");
+    try {
+      const res = stRt.evaluateHvp(numbers, coordsBohr, tangentUnit, charge, multiplicity);
+      activeBackend = "wasm-st";
+      return res;
+    } catch (err) {
+      if (isMlipMemoryOrDeviceError(err)) {
+        stRt.destroy?.();
+        stHvpRt = null;
+        stHvpPromise = null;
+      }
+      throw err;
+    }
   }
 
   return {
     hasAnalyticHessian: hasAny,
+    getActiveBackend: () => activeBackend,
+    releaseGpuArena() {
+      gpuHvpRt?.releaseWorkArena?.();
+    },
     evaluateHvp,
     destroy() {
       destroyed = true;
       gpuHvpRt?.destroy?.();
-      cpuHvpRt?.destroy?.();
+      mtHvpRt?.destroy?.();
+      stHvpRt?.destroy?.();
       gpuHvpRt = null;
-      cpuHvpRt = null;
+      mtHvpRt = null;
+      stHvpRt = null;
     },
   };
 }
 
-/** Instantiate a verified MLIP bundle with automatic fail-closed priority:
- *  WebGPU WGSL -> WASM-MT (pthreads) -> WASM-ST (SIMD128). */
+/** Instantiate a verified MLIP bundle with automatic fail-closed multi-tier priority:
+ *  E+F:     WebGPU WGSL -> WASM-MT (2 GiB pthreads) -> WASM-ST (4 GiB SIMD128)
+ *  Hessian: Analytic HVP (WebGPU -> WASM-MT -> WASM-ST) -> Central-FD (WebGPU -> WASM-MT -> WASM-ST). */
 export async function instantiateMlipRuntime(bundle, options = {}) {
   const forceBackend = options.forceBackend ?? null;
+  const createGpuRt = options._createWebGpuRuntime ?? createWebGpuMlipRuntime;
+  const createWasmRt = options._createWasmRuntime ?? instantiateWasmMlipRuntime;
   const allowWebGpu =
     forceBackend === "webgpu" ||
     (forceBackend === null && options.preferWebGpu !== false);
 
+  const fallbackHistory = [];
+  const recordFallback = evt => {
+    if (!evt) return;
+    const prev = fallbackHistory[fallbackHistory.length - 1];
+    if (prev && prev.stage === evt.stage && prev.from === evt.from && prev.to === evt.to) return;
+    fallbackHistory.push(evt);
+    options.onFallback?.(evt);
+  };
+
   if (allowWebGpu && bundle.webgpuPlan && bundle.webgpuWgsl) {
     try {
-      const gpuRt = await createWebGpuMlipRuntime(bundle, options);
+      const gpuRt = await createGpuRt(bundle, options);
       if (gpuRt) {
         let cpuFallbackPromise = null;
         let cpuFallbackRt = null;
+        let gpuEvalLatchedOff = false;
+        let activeBackend = "webgpu";
+        let activeThreads = 0;
+
         const hvpCtrl = createLazyBundleHvpController(
           bundle,
           options,
           () => gpuRt.getDeviceHandle?.() ?? null,
+          recordFallback,
         );
         const getCpuFallback = async () => {
           if (cpuFallbackRt) return cpuFallbackRt;
@@ -3506,6 +3734,7 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
               ...options,
               preferWebGpu: false,
               forceBackend: null,
+              onFallback: recordFallback,
             }).then(rt => {
               cpuFallbackRt = rt;
               return rt;
@@ -3514,26 +3743,62 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
           return cpuFallbackPromise;
         };
         const evalWithFallback = async (numbers, pos, charge, multiplicity) => {
-          try {
-            return await gpuRt.evaluate(numbers, pos, charge, multiplicity);
-          } catch (err) {
-            if (forceBackend === "webgpu") throw err;
-            const msg = String(err?.message ?? err);
-            // Fail closed to 2 GiB WASM-MT/ST if a large molecule exceeds the GPU's
-            // storage-buffer limit (e.g. mobile 128 MiB cap) or the GPU device is lost.
-            if (/exceeds device limit|device was lost|out of memory/i.test(msg)) {
+          if (!gpuEvalLatchedOff) {
+            try {
+              const res = await gpuRt.evaluate(numbers, pos, charge, multiplicity);
+              activeBackend = "webgpu";
+              activeThreads = 0;
+              return res;
+            } catch (err) {
+              if (forceBackend === "webgpu" || !isMlipMemoryOrDeviceError(err)) throw err;
+              // Free VRAM work_arena immediately before allocating CPU WASM heap.
+              gpuRt.releaseWorkArena?.();
+              const msg = String(err?.message ?? err);
+              if (/device (?:was )?lost/i.test(msg)) gpuEvalLatchedOff = true;
               const fb = await getCpuFallback();
-              return fb.evaluate(numbers, pos, charge, multiplicity);
+              const fbTel = fb.getRuntimeTelemetry?.();
+              const targetBackend = fbTel?.backend || fb.backend || "wasm-st";
+              recordFallback({stage: "eval", from: "webgpu", to: targetBackend, reason: msg});
+              const out = await fb.evaluate(numbers, pos, charge, multiplicity);
+              const postTel = fb.getRuntimeTelemetry?.();
+              activeBackend = postTel?.backend || fb.backend || targetBackend;
+              activeThreads = postTel?.threads ?? fb.threads ?? 1;
+              return out;
             }
-            throw err;
           }
+          const fb = await getCpuFallback();
+          const out = await fb.evaluate(numbers, pos, charge, multiplicity);
+          const postTel = fb.getRuntimeTelemetry?.();
+          activeBackend = postTel?.backend || fb.backend || "wasm-st";
+          activeThreads = postTel?.threads ?? fb.threads ?? 1;
+          return out;
+        };
+        const evalHvpWithVramGuard = async (numbers, pos, tangent, charge, multiplicity) => {
+          // Release E+F GPU work_arena before running HVP so VRAM does not hold both
+          // E+F and HVP arenas simultaneously on memory-constrained GPUs.
+          gpuRt.releaseWorkArena?.();
+          return hvpCtrl.evaluateHvp(numbers, pos, tangent, charge, multiplicity);
+        };
+        const getRuntimeTelemetry = () => {
+          const fbTel = cpuFallbackRt?.getRuntimeTelemetry?.();
+          return {
+            backend: activeBackend,
+            threads: activeThreads,
+            hvpBackend: hvpCtrl.getActiveBackend() || fbTel?.hvpBackend || "",
+            lastArenaBytes: gpuRt.getLastArenaBytes?.() ?? 0,
+            fallbackHistory: fallbackHistory.slice(),
+            fallbackReason: fallbackHistory.length
+              ? fallbackHistory.map(f => `${f.stage}: ${f.from} -> ${f.to} (${f.reason})`).join("; ")
+              : "",
+          };
         };
         return {
           ...gpuRt,
           threads: 0,
           hasAnalyticHessian: hvpCtrl.hasAnalyticHessian,
+          getRuntimeTelemetry,
           evaluate: evalWithFallback,
-          ...(hvpCtrl.hasAnalyticHessian ? {evaluateHvp: hvpCtrl.evaluateHvp} : {}),
+          ...(hvpCtrl.hasAnalyticHessian ? {evaluateHvp: evalHvpWithVramGuard} : {}),
           optimize(numbers, coordsBohr, charge, multiplicity, opts = {}) {
             const evalFn = pos => evalWithFallback(numbers, pos, charge, multiplicity);
             if (opts.optimizer === "lbfgs") {
@@ -3545,37 +3810,39 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
             });
           },
           async optimizeTs(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-            if (hvpCtrl.hasAnalyticHessian && opts.allowAnalyticHessian !== false) {
-              return runSaddleOptimizationAsync(
+            const useAnalytic = hvpCtrl.hasAnalyticHessian && opts.allowAnalyticHessian !== false;
+            try {
+              return await runSaddleOptimizationAsync(
                 coordsBohr,
                 pos => evalWithFallback(numbers, pos, charge, multiplicity),
                 {
                   ...opts,
                   numbers,
                   projectRigidMotions: true,
-                  hessianMethod: "analytic-hvp",
-                  hessianFn: pos =>
-                    computeAnalyticHvpHessianAsync(
-                      numbers.length,
-                      tangent => hvpCtrl.evaluateHvp(numbers, pos, tangent, charge, multiplicity),
-                      {onProgress: opts.onHessianProgress},
-                    ),
+                  ...(useAnalytic
+                    ? {
+                        hessianMethod: "analytic-hvp",
+                        hessianFn: pos =>
+                          computeAnalyticHvpHessianAsync(
+                            numbers.length,
+                            tangent => evalHvpWithVramGuard(numbers, pos, tangent, charge, multiplicity),
+                            {onProgress: opts.onHessianProgress},
+                          ),
+                        onHessianFallback: reason => {
+                          hvpCtrl.releaseGpuArena();
+                          recordFallback({
+                            stage: "hessian",
+                            from: "analytic-hvp",
+                            to: "central-fd",
+                            reason,
+                          });
+                        },
+                      }
+                    : {}),
                 },
               );
-            }
-            // P-RFO saddle optimization without HVP uses synchronous central-difference Hessians;
-            // delegate cleanly to the bundled WASM runtime so WebGPU users still get TS Opt.
-            const wasmRt = await instantiateWasmMlipRuntime(
-              bundle.manifest,
-              bundle.wasmBytes,
-              bundle.glueSource,
-              bundle.weightsBytes,
-              {threaded: false, cacheHit: bundle.cacheHit, sourceUrl: bundle.sourceUrl},
-            );
-            try {
-              return wasmRt.optimizeTs(numbers, coordsBohr, charge, multiplicity, opts);
             } finally {
-              wasmRt.destroy();
+              hvpCtrl.releaseGpuArena();
             }
           },
           async vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
@@ -3586,12 +3853,20 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
                   numbers,
                   coordsBohr,
                   evalFn,
-                  tangent => hvpCtrl.evaluateHvp(numbers, coordsBohr, tangent, charge, multiplicity),
+                  tangent => evalHvpWithVramGuard(numbers, coordsBohr, tangent, charge, multiplicity),
                   opts,
                 );
               } catch (err) {
                 if (opts.requireAnalyticHessian) throw err;
-                // Fail closed to symmetry-reduced central FD if HVP exceeds memory limits.
+                hvpCtrl.releaseGpuArena();
+                recordFallback({
+                  stage: "hessian",
+                  from: "analytic-hvp",
+                  to: "central-fd",
+                  reason: err?.message || String(err),
+                });
+              } finally {
+                hvpCtrl.releaseGpuArena();
               }
             }
             return runNumericalVibrationsAsync(numbers, coordsBohr, evalFn, opts);
@@ -3608,93 +3883,213 @@ export async function instantiateMlipRuntime(bundle, options = {}) {
       }
     } catch (err) {
       if (forceBackend === "webgpu") throw err;
-      // Fail closed to WASM-MT / WASM-ST on any WebGPU init or shader error.
+      recordFallback({
+        stage: "init",
+        from: "webgpu",
+        to: "wasm",
+        reason: err?.message || String(err),
+      });
     }
   } else if (forceBackend === "webgpu") {
     throw new Error("MLIP bundle does not include WebGPU WGSL artifacts.");
   }
 
-  const attachLazyHvpToWasmRuntime = baseRt => {
-    const hvpCtrl = createLazyBundleHvpController(bundle, {...options, preferWebGpu: false});
-    if (!hvpCtrl.hasAnalyticHessian) return baseRt;
-    return {
-      ...baseRt,
-      hasAnalyticHessian: true,
-      evaluateHvp: hvpCtrl.evaluateHvp,
-      async optimizeTs(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-        if (opts.allowAnalyticHessian === false) {
-          return baseRt.optimizeTs(numbers, coordsBohr, charge, multiplicity, opts);
-        }
-        return runSaddleOptimizationAsync(
-          coordsBohr,
-          pos => baseRt.evaluate(numbers, pos, charge, multiplicity),
-          {
-            ...opts,
-            numbers,
-            projectRigidMotions: true,
-            hessianMethod: "analytic-hvp",
-            hessianFn: pos =>
-              computeAnalyticHvpHessianAsync(
-                numbers.length,
-                tangent => hvpCtrl.evaluateHvp(numbers, pos, tangent, charge, multiplicity),
-                {onProgress: opts.onHessianProgress},
-              ),
-          },
-        );
-      },
-      async vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
-        if (opts.allowAnalyticHessian !== false) {
-          try {
-            return await runAnalyticVibrationsAsync(
-              numbers,
-              coordsBohr,
-              pos => baseRt.evaluate(numbers, pos, charge, multiplicity),
-              tangent => hvpCtrl.evaluateHvp(numbers, coordsBohr, tangent, charge, multiplicity),
-              opts,
-            );
-          } catch (err) {
-            if (opts.requireAnalyticHessian) throw err;
-            // Fail closed to symmetry-reduced central FD if HVP exceeds WASM memory limits.
-          }
-        }
-        return baseRt.vibrations(numbers, coordsBohr, charge, multiplicity, opts);
-      },
-      destroy() {
-        hvpCtrl.destroy();
-        baseRt.destroy();
-      },
-    };
-  };
+  // Build WASM runtime with automatic 2 GiB WASM-MT -> 4 GiB WASM-ST OOM failover.
+  const instantiateSt = () =>
+    createWasmRt(
+      bundle.manifest,
+      bundle.wasmBytes,
+      bundle.glueSource,
+      bundle.weightsBytes,
+      {threaded: false, cacheHit: bundle.cacheHit, sourceUrl: bundle.sourceUrl},
+    );
+
+  let activeWasmRt = null;
+  let isMtActive = false;
+  let stFallbackPromise = null;
 
   const allowMt =
     forceBackend === "wasm-mt" ||
     (forceBackend === null && (options.preferThreads ?? canUseMlipWasmMt()));
   if (allowMt && bundle.wasmMtBytes && bundle.glueMtSource) {
     try {
-      const mtRt = await instantiateWasmMlipRuntime(
+      activeWasmRt = await createWasmRt(
         bundle.manifest,
         bundle.wasmMtBytes,
         bundle.glueMtSource,
         bundle.weightsBytes,
         {threaded: true, cacheHit: bundle.cacheHit, sourceUrl: bundle.sourceUrl},
       );
-      return attachLazyHvpToWasmRuntime(mtRt);
+      isMtActive = true;
     } catch (err) {
       if (forceBackend === "wasm-mt") throw err;
-      // Fail closed to single-threaded WASM if pthread spawn fails.
+      recordFallback({
+        stage: "init",
+        from: "wasm-mt",
+        to: "wasm-st",
+        reason: err?.message || String(err),
+      });
     }
   } else if (forceBackend === "wasm-mt") {
     throw new Error("MLIP bundle does not include WASM-MT artifacts.");
   }
 
-  const stRt = await instantiateWasmMlipRuntime(
-    bundle.manifest,
-    bundle.wasmBytes,
-    bundle.glueSource,
-    bundle.weightsBytes,
-    {threaded: false, cacheHit: bundle.cacheHit, sourceUrl: bundle.sourceUrl},
+  if (!activeWasmRt) {
+    activeWasmRt = await instantiateSt();
+    isMtActive = false;
+  }
+
+  const failoverMtToSt = async reason => {
+    if (!isMtActive) return activeWasmRt;
+    if (!stFallbackPromise) {
+      stFallbackPromise = (async () => {
+        // Destroy the 2 GiB SharedArrayBuffer MT instance first so the browser
+        // reclaims its heap before allocating the 4 GiB WASM-ST instance.
+        const oldRt = activeWasmRt;
+        activeWasmRt = null;
+        isMtActive = false;
+        oldRt?.destroy?.();
+        const stRt = await instantiateSt();
+        activeWasmRt = stRt;
+        recordFallback({stage: "eval", from: "wasm-mt", to: "wasm-st", reason});
+        return stRt;
+      })();
+    }
+    return stFallbackPromise;
+  };
+
+  const evaluateWasmWithFailover = async (numbers, coordsBohr, charge = 0, multiplicity = 1) => {
+    if (!activeWasmRt && stFallbackPromise) await stFallbackPromise;
+    if (!activeWasmRt) throw new Error("MLIP WASM runtime has been destroyed.");
+    try {
+      return activeWasmRt.evaluate(numbers, coordsBohr, charge, multiplicity);
+    } catch (err) {
+      if (isMtActive && forceBackend !== "wasm-mt" && isMlipMemoryOrDeviceError(err)) {
+        const stRt = await failoverMtToSt(err?.message || String(err));
+        return stRt.evaluate(numbers, coordsBohr, charge, multiplicity);
+      }
+      throw err;
+    }
+  };
+
+  const hvpCtrl = createLazyBundleHvpController(
+    bundle,
+    {...options, preferWebGpu: false},
+    null,
+    recordFallback,
   );
-  return attachLazyHvpToWasmRuntime(stRt);
+  const getRuntimeTelemetry = () => ({
+    backend: activeWasmRt?.backend ?? (isMtActive ? "wasm-mt" : "wasm-st"),
+    threads: activeWasmRt?.threads ?? (isMtActive ? 4 : 1),
+    hvpBackend: hvpCtrl.getActiveBackend(),
+    lastArenaBytes: 0,
+    fallbackHistory: fallbackHistory.slice(),
+    fallbackReason: fallbackHistory.length
+      ? fallbackHistory.map(f => `${f.stage}: ${f.from} -> ${f.to} (${f.reason})`).join("; ")
+      : "",
+  });
+
+  // Preserve synchronous fast path when already on WASM-ST without HVP, while using
+  // async failover wrappers whenever MT -> ST failover or analytic HVP is possible.
+  const needsAsyncWrapper = isMtActive || hvpCtrl.hasAnalyticHessian;
+  if (!needsAsyncWrapper) {
+    return {
+      ...activeWasmRt,
+      hasAnalyticHessian: false,
+      getRuntimeTelemetry,
+      destroy() {
+        hvpCtrl.destroy();
+        activeWasmRt?.destroy?.();
+        activeWasmRt = null;
+      },
+    };
+  }
+
+  return {
+    manifest: activeWasmRt.manifest,
+    get backend() {
+      return activeWasmRt?.backend ?? (isMtActive ? "wasm-mt" : "wasm-st");
+    },
+    get threads() {
+      return activeWasmRt?.threads ?? 1;
+    },
+    adapterLabel: "",
+    isAsync: true,
+    cacheHit: Boolean(bundle.cacheHit),
+    sourceUrl: bundle.sourceUrl,
+    hasAnalyticHessian: hvpCtrl.hasAnalyticHessian,
+    getRuntimeTelemetry,
+    evaluate: evaluateWasmWithFailover,
+    ...(hvpCtrl.hasAnalyticHessian ? {evaluateHvp: hvpCtrl.evaluateHvp} : {}),
+    optimize(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+      const evalFn = pos => evaluateWasmWithFailover(numbers, pos, charge, multiplicity);
+      if (opts.optimizer === "lbfgs") {
+        return runLbfgsOptimizationAsync(coordsBohr, evalFn, opts);
+      }
+      return runInternalCoordRfoOptimizationAsync(numbers, coordsBohr, evalFn, {
+        ...opts,
+        fallbackOptimizer: runLbfgsOptimizationAsync,
+      });
+    },
+    async optimizeTs(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+      const useAnalytic = hvpCtrl.hasAnalyticHessian && opts.allowAnalyticHessian !== false;
+      return runSaddleOptimizationAsync(
+        coordsBohr,
+        pos => evaluateWasmWithFailover(numbers, pos, charge, multiplicity),
+        {
+          ...opts,
+          numbers,
+          projectRigidMotions: true,
+          ...(useAnalytic
+            ? {
+                hessianMethod: "analytic-hvp",
+                hessianFn: pos =>
+                  computeAnalyticHvpHessianAsync(
+                    numbers.length,
+                    tangent => hvpCtrl.evaluateHvp(numbers, pos, tangent, charge, multiplicity),
+                    {onProgress: opts.onHessianProgress},
+                  ),
+                onHessianFallback: reason =>
+                  recordFallback({
+                    stage: "hessian",
+                    from: "analytic-hvp",
+                    to: "central-fd",
+                    reason,
+                  }),
+              }
+            : {}),
+        },
+      );
+    },
+    async vibrations(numbers, coordsBohr, charge, multiplicity, opts = {}) {
+      const evalFn = pos => evaluateWasmWithFailover(numbers, pos, charge, multiplicity);
+      if (hvpCtrl.hasAnalyticHessian && opts.allowAnalyticHessian !== false) {
+        try {
+          return await runAnalyticVibrationsAsync(
+            numbers,
+            coordsBohr,
+            evalFn,
+            tangent => hvpCtrl.evaluateHvp(numbers, coordsBohr, tangent, charge, multiplicity),
+            opts,
+          );
+        } catch (err) {
+          if (opts.requireAnalyticHessian) throw err;
+          recordFallback({
+            stage: "hessian",
+            from: "analytic-hvp",
+            to: "central-fd",
+            reason: err?.message || String(err),
+          });
+        }
+      }
+      return runNumericalVibrationsAsync(numbers, coordsBohr, evalFn, opts);
+    },
+    destroy() {
+      hvpCtrl.destroy();
+      activeWasmRt?.destroy?.();
+      activeWasmRt = null;
+    },
+  };
 }
 
 /** Execute a full workbench job (single point, forces, optimization, vibrations) on an MLIP runtime.
@@ -3784,6 +4179,20 @@ export async function runMlipJob(runtime, job, onProgress = () => {}) {
     finalForces = ev.forces;
   }
 
+  const refreshTelemetry = () => {
+    const tel = runtime.getRuntimeTelemetry?.();
+    if (!tel) return;
+    if (tel.backend) mlipDiagnostics.backend = tel.backend;
+    if (Number.isFinite(tel.threads)) mlipDiagnostics.threads = tel.threads;
+    if (tel.hvpBackend) mlipDiagnostics.hvpBackend = tel.hvpBackend;
+    if (tel.lastArenaBytes > 0) mlipDiagnostics.lastArenaBytes = tel.lastArenaBytes;
+    if (Array.isArray(tel.fallbackHistory) && tel.fallbackHistory.length) {
+      mlipDiagnostics.fallbackHistory = tel.fallbackHistory;
+    }
+    if (tel.fallbackReason) mlipDiagnostics.fallbackReason = tel.fallbackReason;
+  };
+  refreshTelemetry();
+
   const finalCoordsAng = finalCoordsBohr.map(v => v * ANGSTROM_PER_BOHR);
   const isOpt = Boolean(job.optimize) || job.task === "ts";
   const result = {
@@ -3825,6 +4234,8 @@ export async function runMlipJob(runtime, job, onProgress = () => {}) {
       );
     } catch (error) {
       result.vibrationError = error?.message || String(error);
+    } finally {
+      refreshTelemetry();
     }
   }
 

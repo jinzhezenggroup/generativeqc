@@ -16,10 +16,12 @@ import {
   createMlipRuntimeRegistry,
   createWasmMlipHvpRuntimeFromModule,
   createWasmMlipRuntimeFromModule,
+  estimateMlipMemoryProfile,
   findCachedMlipModelId,
   formatMlipRuntimeError,
   getMlipPreset,
   instantiateMlipRuntime,
+  isMlipMemoryOrDeviceError,
   isMlipMethod,
   loadCachedMlipBundle,
   loadMlipBundleFromFiles,
@@ -41,7 +43,9 @@ import {
   validateMlipManifest,
 } from "./mlip-loader.mjs";
 import {
+  buildDpa3SparseNeaInputs,
   createWebGpuMlipRuntime,
+  estimateWebGpuWorkArenaBytes,
   fp16BitsToF32,
   packWorkArenaSlots,
   partitionWgslModuleForEntryPoints,
@@ -1504,6 +1508,242 @@ if (wasmSiteDir && existsSync(path.join(wasmSiteDir, "generativeqc_web_mt.mjs"))
   // Sanity check that exported helpers are wired up.
   assert.equal(typeof computeAnalyticHvpHessianAsync, "function");
   assert.equal(typeof createWasmMlipHvpRuntimeFromModule, "function");
+}
+
+// 15. Sparse DPA3 (N, E, A) neighbor/angle builder, memory estimator, error classifier,
+//     3-tier E+F failover (WebGPU -> WASM-MT -> WASM-ST), and latched 6*(N-1) FD TS fallback.
+{
+  // (a) buildDpa3SparseNeaInputs: bonded H2O (3 atoms, all within 6.0 A & 4.5 A -> 6 edges, 6 angles).
+  const h2oAng = new Float64Array([0, 0, 0, 0.96, 0, 0, -0.24, 0.93, 0]);
+  const sparseH2o = buildDpa3SparseNeaInputs(h2oAng, 3, 6.0, 4.5, 30, 15);
+  assert.equal(sparseH2o.nEdges, 6);
+  assert.equal(sparseH2o.nAngles, 6);
+  assert.ok(Array.from(sparseH2o.edgeMask).every(v => v === 1.0));
+  assert.ok(Array.from(sparseH2o.angleMask).every(v => v === 1.0));
+
+  // Isolated distant pair (10 A apart > 6.0 A cutoff) must produce 1-element zero-masked sentinels.
+  const isoAng = new Float64Array([0, 0, 0, 10.0, 0, 0]);
+  const sparseIso = buildDpa3SparseNeaInputs(isoAng, 2, 6.0, 4.5, 30, 15);
+  assert.equal(sparseIso.nEdges, 1);
+  assert.equal(sparseIso.nAngles, 1);
+  assert.equal(sparseIso.edgeMask[0], 0.0);
+  assert.equal(sparseIso.angleMask[0], 0.0);
+
+  // estimateMlipMemoryProfile + estimateWebGpuWorkArenaBytes for dpa3_sparse_nea.
+  const fakeSparseBundle = {
+    manifest: {
+      model_id: "harp",
+      architecture: "dpa3",
+      neighbor_layout: "dpa3_sparse_nea",
+      rcut_angstrom: 6.0,
+      a_rcut_angstrom: 4.5,
+      e_sel: 30,
+      a_sel: 15,
+    },
+    weightsBytes: new Uint8Array(1024),
+    webgpuPlan: {
+      work_slots: [
+        {sym_id: 0, words_per_unit: 64, first_step: 0, last_step: 2},
+        {sym_id: 1, words_per_unit: 32, first_step: 0, last_step: 1},
+        {sym_id: 2, words_per_unit: 16, first_step: 1, last_step: 2},
+      ],
+    },
+    hvpWebgpuPlan: {
+      work_slots: [
+        {sym_id: 0, words_per_unit: 128, first_step: 0, last_step: 2},
+        {sym_id: 2, words_per_unit: 64, first_step: 0, last_step: 2},
+      ],
+    },
+  };
+  const h2oBohr = Array.from(h2oAng, v => v / ANGSTROM_PER_BOHR);
+  const memProf = estimateMlipMemoryProfile(fakeSparseBundle, h2oBohr);
+  assert.deepEqual(memProf.symExtents, [3, 6, 6]);
+  assert.ok(memProf.efArenaBytes > 0);
+  assert.ok(memProf.hvpArenaBytes > memProf.efArenaBytes);
+  assert.equal(memProf.efArenaBytes, estimateWebGpuWorkArenaBytes(fakeSparseBundle.webgpuPlan, [3, 6, 6]));
+
+  // (b) isMlipMemoryOrDeviceError classification.
+  assert.equal(isMlipMemoryOrDeviceError(new Error("WebGPU MLIP work_arena (3000000000 B) exceeds device limit")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("WebGPU device lost during MLIP evaluation.")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("MLIP evaluation failed with runtime code -4 (out of memory)")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("MLIP evaluation failed with runtime code -3 (overflow)")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new RangeError("WebAssembly.Memory.grow(): Unable to grow")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("Aborted(OOM)")), true);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("Atomic number Z=99 is not supported by HARP.")), false);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("MLIP evaluation failed with runtime code -10")), false);
+  assert.equal(isMlipMemoryOrDeviceError(new Error("SHA-256 verification failed")), false);
+
+  // (c) Full 3-tier E+F failover (WebGPU -> WASM-MT -> WASM-ST) + live telemetry + job log.
+  const events = [];
+  let gpuArenaReleased = 0;
+  let mtDestroyed = 0;
+  let stEvaluations = 0;
+  const mockBundle = {
+    manifest: {
+      model_id: "harp",
+      display_name: "HARP (DPA3-EFH)",
+      architecture: "dpa3",
+      neighbor_layout: "dpa3_sparse_nea",
+      weight_storage_dtype: "float16",
+      e_sel: 30,
+      a_sel: 15,
+    },
+    wasmBytes: new Uint8Array([1]),
+    glueSource: "// st",
+    wasmMtBytes: new Uint8Array([2]),
+    glueMtSource: "// mt",
+    webgpuPlan: {format: "gqc-webgpu-tensorir-v1"},
+    webgpuWgsl: "// wgsl",
+    hvpWasmBytes: new Uint8Array([3]),
+    hvpGlueSource: "// hvp st",
+    hvpWasmMtBytes: new Uint8Array([4]),
+    hvpGlueMtSource: "// hvp mt",
+    hvpWebgpuPlan: {format: "gqc-webgpu-tensorir-v1"},
+    hvpWebgpuWgsl: "// hvp wgsl",
+    weightsBytes: new Uint8Array(16),
+    cacheHit: true,
+    sourceUrl: "cache",
+  };
+  let hvpGpuArenaReleased = 0;
+  let hvpMtDestroyed = 0;
+  let hvpStCalls = 0;
+  const rtFallback = await instantiateMlipRuntime(mockBundle, {
+    preferWebGpu: true,
+    preferThreads: true,
+    onFallback: evt => events.push(evt),
+    _createWebGpuRuntime: async () => ({
+      manifest: mockBundle.manifest,
+      backend: "webgpu",
+      adapterLabel: "Mock GPU",
+      isAsync: true,
+      getDeviceHandle: () => ({device: {}}),
+      getLastArenaBytes: () => 2500 * 1024 * 1024,
+      releaseWorkArena() { gpuArenaReleased += 1; },
+      async evaluate() {
+        throw new Error("WebGPU MLIP work_arena (2621440000 B) exceeds device limit (2147483648 B).");
+      },
+      destroy() {},
+    }),
+    _createWasmRuntime: async (_manifest, _wb, _gs, _w, meta) => {
+      if (meta.threaded) {
+        return {
+          manifest: mockBundle.manifest,
+          backend: "wasm-mt",
+          threads: 4,
+          isAsync: false,
+          evaluate() {
+            throw new Error(formatMlipRuntimeError(-4, {displayName: "HARP", nAtoms: 200, backend: "wasm-mt"}));
+          },
+          destroy() { mtDestroyed += 1; },
+        };
+      }
+      return {
+        manifest: mockBundle.manifest,
+        backend: "wasm-st",
+        threads: 1,
+        isAsync: false,
+        evaluate(_nums, pos) {
+          stEvaluations += 1;
+          return {energy: -76.4, energyEv: -2078.9, forces: new Array(pos.length).fill(0), elapsedMs: 1.5};
+        },
+        destroy() {},
+      };
+    },
+    _createWebGpuHvpRuntime: async () => ({
+      manifest: mockBundle.manifest,
+      backend: "webgpu",
+      releaseWorkArena() { hvpGpuArenaReleased += 1; },
+      async evaluateHvp() {
+        throw new Error("WebGPU MLIP HVP work_arena exceeds device limit");
+      },
+      destroy() {},
+    }),
+    _createWasmHvpRuntime: async (_manifest, _wb, _gs, _w, meta) => {
+      if (meta.threaded) {
+        return {
+          manifest: mockBundle.manifest,
+          backend: "wasm-mt",
+          threads: 4,
+          evaluateHvp() {
+            throw new Error(formatMlipRuntimeError(-4, {displayName: "HARP", nAtoms: 80, backend: "wasm-mt"}));
+          },
+          destroy() { hvpMtDestroyed += 1; },
+        };
+      }
+      return {
+        manifest: mockBundle.manifest,
+        backend: "wasm-st",
+        threads: 1,
+        evaluateHvp(_n, _p, v) {
+          hvpStCalls += 1;
+          return new Float64Array(v.length);
+        },
+        destroy() {},
+      };
+    },
+  });
+
+  const jobRes = await runMlipJob(rtFallback, {
+    numbers: [8, 1, 1],
+    coordinates: [0, 0, 0, 0.96, 0, 0, -0.24, 0.93, 0],
+    charge: 0,
+    multiplicity: 1,
+    optimize: false,
+    withForces: true,
+  });
+  assert.equal(stEvaluations, 1, "must fall through WebGPU -> WASM-MT -> WASM-ST");
+  assert.ok(gpuArenaReleased >= 1, "must release WebGPU arena before CPU failover");
+  assert.equal(mtDestroyed, 1, "must destroy 2 GiB WASM-MT instance before allocating 4 GiB WASM-ST");
+  assert.equal(jobRes.diagnostics.mlip.backend, "wasm-st", "telemetry must report executed backend");
+  assert.ok(jobRes.diagnostics.mlip.fallbackReason.includes("webgpu -> wasm-mt"));
+  assert.ok(jobRes.diagnostics.mlip.fallbackReason.includes("wasm-mt -> wasm-st"));
+  const logText = makeJobLog(
+    {numbers: [8, 1, 1], coordinates: [0, 0, 0, 0.96, 0, 0, -0.24, 0.93, 0], charge: 0, multiplicity: 1, method: "harp", basis: ""},
+    {result: jobRes, duration: 0.1, state: "done"},
+  );
+  assert.ok(logText.includes("backend: wasm-st"), "job log must show actual executed backend");
+  assert.ok(logText.includes("automatic runtime fallback"), "job log must record runtime fallback");
+
+  // Exercise 3-tier HVP failover (WebGPU HVP -> WASM-MT HVP -> WASM-ST HVP).
+  const hvpVec = await rtFallback.evaluateHvp(
+    [8, 1, 1],
+    h2oBohr,
+    new Float64Array([1, 0, 0, 0, 0, 0, 0, 0, 0]),
+    0,
+    1,
+  );
+  assert.equal(hvpVec.length, 9);
+  assert.equal(hvpGpuArenaReleased, 1, "must release WebGPU HVP arena on limit error");
+  assert.equal(hvpMtDestroyed, 1, "must destroy 2 GiB WASM-MT HVP before allocating 4 GiB WASM-ST HVP");
+  assert.equal(hvpStCalls, 1, "must succeed on 4 GiB WASM-ST HVP");
+  assert.equal(rtFallback.getRuntimeTelemetry().hvpBackend, "wasm-st");
+  rtFallback.destroy();
+
+  // (d) Latched HVP -> 6*(N-1) Central-FD fallback in runSaddleOptimizationAsync.
+  let hvpAttempts = 0;
+  const progressCalls = [];
+  const fallbackReasons = [];
+  const evalSaddle2D = async pos => ({
+    energy: -0.5 * pos[0] * pos[0] + 0.5 * pos[1] * pos[1],
+    forces: [pos[0], -pos[1]],
+  });
+  const fdFallbackSaddle = await runSaddleOptimizationAsync([0.12, -0.15], evalSaddle2D, {
+    projectRigidMotions: false,
+    hessianMethod: "analytic-hvp",
+    hessianFn: async () => {
+      hvpAttempts += 1;
+      throw new Error("MLIP evaluation failed with runtime code -4 (WASM OOM)");
+    },
+    onHessianFallback: reason => fallbackReasons.push(reason),
+    onHessianProgress: (col, total) => progressCalls.push([col, total]),
+  });
+  assert.equal(fdFallbackSaddle.ts.status, "first_order_saddle");
+  assert.equal(fdFallbackSaddle.ts.stationaryVerified, true);
+  assert.equal(fdFallbackSaddle.ts.hessianMethod, "central-fd");
+  assert.equal(hvpAttempts, 1, "HVP OOM must be latched so subsequent TS steps skip doomed HVP retries");
+  assert.equal(fallbackReasons.length, 1);
+  assert.ok(fdFallbackSaddle.ts.hessianFallbackReason.includes("runtime code -4"));
+  assert.ok(progressCalls.length >= 2, "FD fallback must emit onHessianProgress updates");
 }
 
 console.log("mlip-loader-unit-test passed");

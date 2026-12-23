@@ -8739,7 +8739,9 @@ function renderTsBanner() {
       : tr("tsNoImagFreqText", {count: ts.imaginaryCount ?? 0});
   }
   if (tsSummaryDetailEl) {
-    const hessTag = ts.hessianMethod === "analytic-hvp" ? tr("tsHessianAnalyticTag") : "";
+    const hessTag = ts.hessianMethod === "analytic-hvp"
+      ? tr("tsHessianAnalyticTag")
+      : (ts.hessianFallbackReason ? tr("tsHessianFdFallbackTag") : "");
     tsSummaryDetailEl.textContent = tr("tsBannerMetrics", {
       rms: Number.isFinite(ts.gradientRms) ? ts.gradientRms.toExponential(2) : "—",
       max: Number.isFinite(ts.gradientMax) ? ts.gradientMax.toExponential(2) : "—",
@@ -10062,8 +10064,19 @@ function summarizeActiveResult(res) {
         attempts: res.ts.attempts ?? null,
         hessianCalls: res.ts.hessianCalls ?? null,
         hessianMethod: res.ts.hessianMethod ?? res.vibrations?.hessianMethod ?? null,
+        ...(res.ts.hessianFallbackReason ? {hessianFallbackReason: res.ts.hessianFallbackReason} : {}),
       }
       : null,
+    ...(res.diagnostics?.mlip
+      ? {
+          mlip: {
+            modelId: res.diagnostics.mlip.modelId ?? null,
+            backend: res.diagnostics.mlip.backend ?? null,
+            hvpBackend: res.diagnostics.mlip.hvpBackend ?? null,
+            fallbackReason: res.diagnostics.mlip.fallbackReason ?? null,
+          },
+        }
+      : {}),
     vibrations: res.vibrations
       ? {
         modeCount: res.vibrations.modeCount,

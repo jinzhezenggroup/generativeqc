@@ -231,6 +231,114 @@ export function packWorkArenaSlots(plan, symExtents) {
   return {offsets, wordCounts, peakWords: Math.max(4, peak)};
 }
 
+/** Estimate the exact mutable GPU work_arena byte requirement for a compiled plan
+ * at given runtime symbol extents (e.g. [N, E, A] for sparse DPA3 or [N, E] for DPA4). */
+export function estimateWebGpuWorkArenaBytes(plan, symExtents) {
+  if (!plan || !Array.isArray(plan.work_slots)) return 0;
+  const {peakWords} = packWorkArenaSlots(plan, symExtents);
+  return Math.max(16, peakWords) * 4;
+}
+
+/** Build compact sparse (N, E, A) edge and angle triplet index arrays for DPA3/HARP,
+ * matching the C++ ``_build_molecular_bridge_cpp`` layout bit-for-bit:
+ *   - Distance-sorted top ``eSel`` neighbors per atom within ``rcut`` (Å).
+ *   - Ordered distinct pairs ``(e_ij, e_ik)`` among top ``aSel`` neighbors within ``aRcut`` (Å).
+ *   - Zero-masked 1-element sentinel whenever ``E == 0`` or ``A == 0`` so symbolic axes stay >= 1. */
+export function buildDpa3SparseNeaInputs(coordsAng, nAtoms, rcut, aRcut, eSel, aSel) {
+  const rcut2 = rcut * rcut;
+  const aRcut2 = aRcut * aRcut;
+  const edgeIList = [];
+  const edgeJList = [];
+  const angleNList = [];
+  const angleEijList = [];
+  const angleEikList = [];
+  const rowNbors = [];
+  const aEdges = [];
+
+  for (let i = 0; i < nAtoms; i++) {
+    rowNbors.length = 0;
+    const xi = coordsAng[i * 3 + 0];
+    const yi = coordsAng[i * 3 + 1];
+    const zi = coordsAng[i * 3 + 2];
+    for (let j = 0; j < nAtoms; j++) {
+      if (i === j) continue;
+      const dx = coordsAng[j * 3 + 0] - xi;
+      const dy = coordsAng[j * 3 + 1] - yi;
+      const dz = coordsAng[j * 3 + 2] - zi;
+      const r2 = dx * dx + dy * dy + dz * dz;
+      if (r2 < rcut2) rowNbors.push([r2, j]);
+    }
+    rowNbors.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+    const keepE = Math.min(rowNbors.length, eSel);
+    aEdges.length = 0;
+    for (let k = 0; k < keepE; k++) {
+      const eid = edgeIList.length;
+      edgeIList.push(i);
+      edgeJList.push(rowNbors[k][1]);
+      if (rowNbors[k][0] < aRcut2 && aEdges.length < aSel) {
+        aEdges.push(eid);
+      }
+    }
+    const na = aEdges.length;
+    for (let p = 0; p < na; p++) {
+      const ep = aEdges[p];
+      for (let q = 0; q < na; q++) {
+        if (p === q) continue;
+        angleNList.push(i);
+        angleEijList.push(ep);
+        angleEikList.push(aEdges[q]);
+      }
+    }
+  }
+
+  let nEdges = edgeIList.length;
+  let edgeI;
+  let edgeJ;
+  let edgeMask;
+  if (nEdges === 0) {
+    nEdges = 1;
+    edgeI = new Int32Array([0]);
+    edgeJ = new Int32Array([0]);
+    edgeMask = new Float32Array([0.0]);
+  } else {
+    edgeI = Int32Array.from(edgeIList);
+    edgeJ = Int32Array.from(edgeJList);
+    edgeMask = new Float32Array(nEdges);
+    edgeMask.fill(1.0);
+  }
+
+  let nAngles = angleNList.length;
+  let angleN;
+  let angleEij;
+  let angleEik;
+  let angleMask;
+  if (nAngles === 0) {
+    nAngles = 1;
+    angleN = new Int32Array([0]);
+    angleEij = new Int32Array([0]);
+    angleEik = new Int32Array([0]);
+    angleMask = new Float32Array([0.0]);
+  } else {
+    angleN = Int32Array.from(angleNList);
+    angleEij = Int32Array.from(angleEijList);
+    angleEik = Int32Array.from(angleEikList);
+    angleMask = new Float32Array(nAngles);
+    angleMask.fill(1.0);
+  }
+
+  return {
+    nEdges,
+    nAngles,
+    edgeI,
+    edgeJ,
+    edgeMask,
+    angleN,
+    angleEij,
+    angleEik,
+    angleMask,
+  };
+}
+
 function evalSymDim(desc, symExtents) {
   return desc.sym_id < 0 ? desc.factor : desc.factor * symExtents[desc.sym_id];
 }
@@ -557,42 +665,58 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
 
   let workBuf = null;
   let workCapWords = 0;
+  let lastArenaBytes = 0;
   let bindGroup = null;
   let readbackBuf = null;
   let readbackCapBytes = 0;
   let destroyed = false;
 
+  const releaseWorkArena = () => {
+    workBuf?.destroy?.();
+    workBuf = null;
+    workCapWords = 0;
+    bindGroup = null;
+  };
+
   const ensureWorkArena = neededWords => {
     const targetWords = Math.max(16, neededWords);
     const neededBytes = targetWords * 4;
+    lastArenaBytes = neededBytes;
     if (neededBytes > profile.maxArenaBytes) {
+      // Release any previous arena immediately before failing over to WASM.
+      releaseWorkArena();
       throw new Error(
         `WebGPU MLIP work_arena (${neededBytes} B) exceeds device limit (${profile.maxArenaBytes} B).`,
       );
     }
     if (workBuf && workCapWords >= targetWords) return;
-    workBuf?.destroy?.();
+    releaseWorkArena();
     // Round up capacity cleanly to avoid reallocating on minor neighbor-count changes.
     const allocWords = Math.min(
       profile.maxArenaBytes >>> 2,
       Math.max(targetWords, Math.ceil(targetWords * 1.25)),
     );
-    workBuf = device.createBuffer({
-      label: "gqc-mlip-work",
-      size: allocWords * 4,
-      usage: BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST | BUF_USAGE.COPY_SRC,
-    });
-    workCapWords = allocWords;
-    bindGroup = device.createBindGroup({
-      label: "gqc-mlip-bg",
-      layout: bindGroupLayout,
-      entries: [
-        {binding: 0, resource: {buffer: stepParamsBuf, offset: 0, size: 48}},
-        {binding: 1, resource: {buffer: weightsBuf}},
-        {binding: 2, resource: {buffer: workBuf}},
-        {binding: 3, resource: {buffer: slotMetaBuf}},
-      ],
-    });
+    try {
+      workBuf = device.createBuffer({
+        label: "gqc-mlip-work",
+        size: allocWords * 4,
+        usage: BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST | BUF_USAGE.COPY_SRC,
+      });
+      workCapWords = allocWords;
+      bindGroup = device.createBindGroup({
+        label: "gqc-mlip-bg",
+        layout: bindGroupLayout,
+        entries: [
+          {binding: 0, resource: {buffer: stepParamsBuf, offset: 0, size: 48}},
+          {binding: 1, resource: {buffer: weightsBuf}},
+          {binding: 2, resource: {buffer: workBuf}},
+          {binding: 3, resource: {buffer: slotMetaBuf}},
+        ],
+      });
+    } catch (err) {
+      releaseWorkArena();
+      throw err;
+    }
   };
 
   const ensureReadback = neededBytes => {
@@ -610,17 +734,22 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
   const zToType = buildZToTypeTable(manifest.elements);
   const rcut = Number(manifest.rcut_angstrom ?? 6.0);
   const rcut2 = rcut * rcut;
+  const aRcut = Number(manifest.a_rcut_angstrom ?? 4.5);
   const chargeOffset = Number(manifest.charge_offset ?? 0);
   const maxChargeBin = Number(manifest.max_charge_bin ?? 0);
   const maxSpinBin = Number(manifest.max_spin_bin ?? 0);
+  const isDpa3SparseNea =
+    Boolean(plan.inputs?.edge_i) || manifest.neighbor_layout === "dpa3_sparse_nea";
   const isDpa3Nlist =
-    Boolean(plan.inputs?.nlist) ||
-    manifest.neighbor_layout === "dpa3_nlist" ||
-    manifest.architecture === "dpa3";
+    !isDpa3SparseNea &&
+    (Boolean(plan.inputs?.nlist) ||
+      manifest.neighbor_layout === "dpa3_nlist" ||
+      manifest.architecture === "dpa3");
   const eSel = Number(
     manifest.e_sel ?? plan.inputs?.nlist?.elements_per_unit ?? 0,
   );
-  if (isDpa3Nlist && (!Number.isSafeInteger(eSel) || eSel <= 0)) {
+  const aSel = Number(manifest.a_sel ?? 15);
+  if ((isDpa3SparseNea || isDpa3Nlist) && (!Number.isSafeInteger(eSel) || eSel <= 0)) {
     weightsBuf.destroy();
     slotMetaBuf.destroy();
     stepParamsBuf.destroy();
@@ -673,8 +802,12 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
     let nEdges = 0;
     let dpa3Nlist = null;
     let dpa3Mask = null;
+    let sparseNea = null;
 
-    if (isDpa3Nlist) {
+    if (isDpa3SparseNea) {
+      sparseNea = buildDpa3SparseNeaInputs(coordsAng, nAtoms, rcut, aRcut, eSel, aSel);
+      symExtents = [nAtoms, sparseNea.nEdges, sparseNea.nAngles];
+    } else if (isDpa3Nlist) {
       // Build distance-sorted padded neighbor list (N x eSel), matching C++ mlip_eval().
       const totalSlots = nAtoms * eSel;
       dpa3Nlist = new Int32Array(totalSlots);
@@ -743,7 +876,15 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
     };
     writeInput("coords", coordsF32);
     writeInput("atype", atype);
-    if (isDpa3Nlist) {
+    if (isDpa3SparseNea) {
+      writeInput("edge_i", sparseNea.edgeI);
+      writeInput("edge_j", sparseNea.edgeJ);
+      writeInput("edge_mask", sparseNea.edgeMask);
+      writeInput("angle_n", sparseNea.angleN);
+      writeInput("angle_eij", sparseNea.angleEij);
+      writeInput("angle_eik", sparseNea.angleEik);
+      writeInput("angle_mask", sparseNea.angleMask);
+    } else if (isDpa3Nlist) {
       writeInput("nlist", dpa3Nlist);
       writeInput("nlist_mask", dpa3Mask);
     } else if (nEdges > 0) {
@@ -916,9 +1057,12 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
     backend: "webgpu",
     adapterLabel,
     isAsync: true,
+    maxArenaBytes: profile.maxArenaBytes,
     cacheHit: Boolean(bundle.cacheHit),
     sourceUrl: bundle.sourceUrl,
     getDeviceHandle: () => handle,
+    getLastArenaBytes: () => lastArenaBytes,
+    releaseWorkArena,
     evaluate: evaluateBohr,
     destroy() {
       if (destroyed) return;
@@ -926,7 +1070,7 @@ export async function createWebGpuMlipRuntime(bundle, options = {}) {
       weightsBuf.destroy();
       slotMetaBuf.destroy();
       stepParamsBuf.destroy();
-      workBuf?.destroy?.();
+      releaseWorkArena();
       readbackBuf?.destroy?.();
       if (ownsDevice) handle.destroy();
     },
@@ -1081,41 +1225,56 @@ export async function createWebGpuMlipHvpRuntime(bundle, options = {}) {
 
   let workBuf = null;
   let workCapWords = 0;
+  let lastArenaBytes = 0;
   let bindGroup = null;
   let readbackBuf = null;
   let readbackCapBytes = 0;
   let destroyed = false;
 
+  const releaseWorkArena = () => {
+    workBuf?.destroy?.();
+    workBuf = null;
+    workCapWords = 0;
+    bindGroup = null;
+  };
+
   const ensureWorkArena = neededWords => {
     const targetWords = Math.max(16, neededWords);
     const neededBytes = targetWords * 4;
+    lastArenaBytes = neededBytes;
     if (neededBytes > profile.maxArenaBytes) {
+      releaseWorkArena();
       throw new Error(
         `WebGPU MLIP HVP work_arena (${neededBytes} B) exceeds device limit (${profile.maxArenaBytes} B).`,
       );
     }
     if (workBuf && workCapWords >= targetWords) return;
-    workBuf?.destroy?.();
+    releaseWorkArena();
     const allocWords = Math.min(
       profile.maxArenaBytes >>> 2,
       Math.max(targetWords, Math.ceil(targetWords * 1.25)),
     );
-    workBuf = device.createBuffer({
-      label: "gqc-mlip-hvp-work",
-      size: allocWords * 4,
-      usage: BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST | BUF_USAGE.COPY_SRC,
-    });
-    workCapWords = allocWords;
-    bindGroup = device.createBindGroup({
-      label: "gqc-mlip-hvp-bg",
-      layout: bindGroupLayout,
-      entries: [
-        {binding: 0, resource: {buffer: stepParamsBuf, offset: 0, size: 48}},
-        {binding: 1, resource: {buffer: weightsBuf}},
-        {binding: 2, resource: {buffer: workBuf}},
-        {binding: 3, resource: {buffer: slotMetaBuf}},
-      ],
-    });
+    try {
+      workBuf = device.createBuffer({
+        label: "gqc-mlip-hvp-work",
+        size: allocWords * 4,
+        usage: BUF_USAGE.STORAGE | BUF_USAGE.COPY_DST | BUF_USAGE.COPY_SRC,
+      });
+      workCapWords = allocWords;
+      bindGroup = device.createBindGroup({
+        label: "gqc-mlip-hvp-bg",
+        layout: bindGroupLayout,
+        entries: [
+          {binding: 0, resource: {buffer: stepParamsBuf, offset: 0, size: 48}},
+          {binding: 1, resource: {buffer: weightsBuf}},
+          {binding: 2, resource: {buffer: workBuf}},
+          {binding: 3, resource: {buffer: slotMetaBuf}},
+        ],
+      });
+    } catch (err) {
+      releaseWorkArena();
+      throw err;
+    }
   };
 
   const ensureReadback = neededBytes => {
@@ -1133,14 +1292,19 @@ export async function createWebGpuMlipHvpRuntime(bundle, options = {}) {
   const zToType = buildZToTypeTable(manifest.elements);
   const rcut = Number(manifest.rcut_angstrom ?? 6.0);
   const rcut2 = rcut * rcut;
+  const aRcut = Number(manifest.a_rcut_angstrom ?? 4.5);
   const chargeOffset = Number(manifest.charge_offset ?? 0);
   const maxChargeBin = Number(manifest.max_charge_bin ?? 0);
   const maxSpinBin = Number(manifest.max_spin_bin ?? 0);
+  const isDpa3SparseNea =
+    Boolean(plan.inputs?.edge_i) || manifest.neighbor_layout === "dpa3_sparse_nea";
   const isDpa3Nlist =
-    Boolean(plan.inputs?.nlist) ||
-    manifest.neighbor_layout === "dpa3_nlist" ||
-    manifest.architecture === "dpa3";
+    !isDpa3SparseNea &&
+    (Boolean(plan.inputs?.nlist) ||
+      manifest.neighbor_layout === "dpa3_nlist" ||
+      manifest.architecture === "dpa3");
   const eSel = Number(manifest.e_sel ?? plan.inputs?.nlist?.elements_per_unit ?? 0);
+  const aSel = Number(manifest.a_sel ?? 15);
   const hvpOut = plan.outputs.hvp;
 
   async function evaluateHvpBohr(numbers, coordsBohr, tangentUnit, charge = 0, multiplicity = 1) {
@@ -1182,8 +1346,12 @@ export async function createWebGpuMlipHvpRuntime(bundle, options = {}) {
     let nEdges = 0;
     let dpa3Nlist = null;
     let dpa3Mask = null;
+    let sparseNea = null;
 
-    if (isDpa3Nlist) {
+    if (isDpa3SparseNea) {
+      sparseNea = buildDpa3SparseNeaInputs(coordsAng, nAtoms, rcut, aRcut, eSel, aSel);
+      symExtents = [nAtoms, sparseNea.nEdges, sparseNea.nAngles];
+    } else if (isDpa3Nlist) {
       const totalSlots = nAtoms * eSel;
       dpa3Nlist = new Int32Array(totalSlots);
       dpa3Mask = new Uint32Array(totalSlots);
@@ -1249,7 +1417,15 @@ export async function createWebGpuMlipHvpRuntime(bundle, options = {}) {
     writeInput("coords", coordsF32);
     writeInput("d_coords", tangentF32);
     writeInput("atype", atype);
-    if (isDpa3Nlist) {
+    if (isDpa3SparseNea) {
+      writeInput("edge_i", sparseNea.edgeI);
+      writeInput("edge_j", sparseNea.edgeJ);
+      writeInput("edge_mask", sparseNea.edgeMask);
+      writeInput("angle_n", sparseNea.angleN);
+      writeInput("angle_eij", sparseNea.angleEij);
+      writeInput("angle_eik", sparseNea.angleEik);
+      writeInput("angle_mask", sparseNea.angleMask);
+    } else if (isDpa3Nlist) {
       writeInput("nlist", dpa3Nlist);
       writeInput("nlist_mask", dpa3Mask);
     } else if (nEdges > 0) {
@@ -1399,6 +1575,9 @@ export async function createWebGpuMlipHvpRuntime(bundle, options = {}) {
     backend: "webgpu",
     adapterLabel: formatWebGpuAdapterLabel(handle.info),
     isAsync: true,
+    maxArenaBytes: profile.maxArenaBytes,
+    getLastArenaBytes: () => lastArenaBytes,
+    releaseWorkArena,
     evaluateHvp: evaluateHvpBohr,
     destroy() {
       if (destroyed) return;
@@ -1406,7 +1585,7 @@ export async function createWebGpuMlipHvpRuntime(bundle, options = {}) {
       weightsBuf.destroy();
       slotMetaBuf.destroy();
       stepParamsBuf.destroy();
-      workBuf?.destroy?.();
+      releaseWorkArena();
       readbackBuf?.destroy?.();
       if (ownsDevice) handle.destroy();
     },

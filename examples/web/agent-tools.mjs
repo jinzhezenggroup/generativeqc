@@ -371,10 +371,17 @@ export function formatMarkdownReport(snapshot, citationText = "", lang = "zh") {
         : "—";
       const hTag = res.ts.hessianMethod === "analytic-hvp"
         ? (isZh ? "，解析 HVP Hessian" : ", analytic HVP Hessian")
-        : "";
+        : (res.ts.hessianFallbackReason
+          ? (isZh ? "，已自动回退中心差分 Hessian" : ", auto-fell back to central-FD Hessian")
+          : "");
       lines.push(isZh
         ? `- **过渡态 (TS)**: ${tsStatus}（虚频 \`${imagStr}\`${hTag}）`
         : `- **Transition state (TS)**: ${tsStatus} (imaginary mode \`${imagStr}\`${hTag})`);
+    }
+    if (res.mlip?.fallbackReason) {
+      lines.push(isZh
+        ? `- **MLIP 运行回退**: \`${res.mlip.backend || "wasm"}\`（${res.mlip.fallbackReason}）`
+        : `- **MLIP runtime fallback**: \`${res.mlip.backend || "wasm"}\` (${res.mlip.fallbackReason})`);
     }
     if (res.vibrations) {
       lines.push(isZh
