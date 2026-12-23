@@ -69,6 +69,7 @@ import {
   isBuiltinBasisMethod,
   isMlipMethod,
   formatReferenceName,
+  buildReactionMethodChoices,
 } from "./methods.mjs";
 import {
   MLIP_PREOPT_PRIORITY,
@@ -8815,39 +8816,37 @@ function populateReactionMethodSelect(selectEl, preferredGroupId = null) {
   if (!selectEl) return;
   const prev = selectEl.value;
   const spin = Math.max(1, Number(multiplicity.value) || 1);
-  const choices = [];
-  const tryAdd = (groupId, labelOverride) => {
-    const grp = catalog.get(groupId);
-    const sel = chooseMethod(grp, spin);
-    if (sel?.cpu && sel?.forces && !choices.some(c => c.value === groupId)) {
-      choices.push({value: groupId, label: labelOverride || grp.label});
-    }
+  const {sections, flat, selectedValue} = buildReactionMethodChoices(catalog, spin, {
+    activeMethodId: method.value,
+    preferredMethodId: preferredGroupId || "",
+    previousMethodId: prev,
+    formatActiveLabel: label => tr("confMethodActive", {method: label}),
+    lang: currentLang,
+  });
+  const sectionLabels = {
+    recommended: tr("catReactionQuick"),
+    original: tr("catOriginalMethods"),
+    mlip: tr("catMlip"),
+    common: tr("catCommonMethods"),
+    research: tr("catResearchMethods"),
   };
-  // Always surface HARP (DPA3-EFH) in Reaction Path (CI-NEB / IRC) alongside fast xTB.
-  tryAdd("harp", "HARP (DPA3-EFH)");
-  tryAdd("gfn2-xtb", "GFN2-xTB");
-  tryAdd("gfn1-xtb", "GFN1-xTB");
-  if (method.value && !choices.some(c => c.value === method.value)) {
-    const grp = catalog.get(method.value);
-    const sel = chooseMethod(grp, spin);
-    if (sel?.cpu && sel?.forces) {
-      choices.push({value: method.value, label: tr("confMethodActive", {method: grp.label})});
-    }
+  if (sections.length > 1) {
+    const groups = sections.map(sec => {
+      const optgroup = document.createElement("optgroup");
+      optgroup.label = sectionLabels[sec.key] || sec.key;
+      for (const item of sec.items) optgroup.append(new Option(item.label, item.value));
+      return optgroup;
+    });
+    selectEl.replaceChildren(...groups);
+  } else if (flat.length) {
+    selectEl.replaceChildren(...flat.map(c => new Option(c.label, c.value)));
+  } else if (method.value) {
+    selectEl.replaceChildren(new Option(method.value.toUpperCase(), method.value));
+  } else {
+    selectEl.replaceChildren();
   }
-  if (!choices.length && method.value) {
-    choices.push({value: method.value, label: method.value.toUpperCase()});
-  }
-  selectEl.replaceChildren(...choices.map(c => new Option(c.label, c.value)));
-  if (preferredGroupId && choices.some(c => c.value === preferredGroupId)) {
-    selectEl.value = preferredGroupId;
-  } else if (prev && choices.some(c => c.value === prev)) {
-    selectEl.value = prev;
-  } else if (method.value && choices.some(c => c.value === method.value)) {
-    selectEl.value = method.value;
-  } else if (choices.some(c => c.value === "gfn2-xtb")) {
-    selectEl.value = "gfn2-xtb";
-  } else if (choices.length) {
-    selectEl.value = choices[0].value;
+  if (selectedValue) {
+    selectEl.value = selectedValue;
   }
 }
 
