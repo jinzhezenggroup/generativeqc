@@ -141,7 +141,9 @@ struct Owner {
     std::size_t natoms{};
     std::uint32_t* ao_atom{};
     double *ionic_charges{}, *b_shift{}, *a_response{}, *scratch_q{}, *scratch_v{}, *energy{};
+    double *s_half{}, *scratch_mat{}, *scratch_mat2{};
   } periodic_mulliken;
+  template<class... T> void apply_periodic_embedding(T&&...) {}
   double exchange_coefficient = -0.5, range_exchange_coefficient = -0.2;
   double *nonlocal_raw_density = &buffer, *nonlocal_raw_gradient = &buffer;
   double *nonlocal_effective_weights = &buffer, *nonlocal_effective_density = &buffer;

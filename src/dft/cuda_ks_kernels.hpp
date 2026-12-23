@@ -53,16 +53,26 @@ void assemble_fock(cudaStream_t stream, std::size_t n, unsigned spins, const dou
                    const double* coulomb, const double* exchange, double exchange_coefficient,
                    const double* range_exchange, double range_exchange_coefficient,
                    const double* potential, const std::uint8_t* enabled, double* fock);
-/** Evaluate periodic Mulliken charges q_I = Z_I^ion - sum_{mu in I}(DS)_{mu,mu},
- * periodic energy E_per = q^T b + 0.5 * q^T A q, and (when fock != nullptr)
- * add -0.5 * (V_{atom(mu)} + V_{atom(nu)}) * S_{mu,nu} to fock on device. */
-void add_periodic_mulliken_fock(cudaStream_t stream, std::size_t n, unsigned spins,
-                                std::size_t natoms, const std::uint32_t* ao_atom,
-                                const double* ionic_charges, const double* b_shift,
-                                const double* a_response, const double* density,
-                                const double* overlap, const std::uint8_t* enabled,
-                                double* scratch_q, double* scratch_v, double* periodic_energy_out,
-                                double* fock);
+/** Sum alpha and beta spin densities into a single total-density matrix on device. */
+void sum_spin_density(cudaStream_t stream, std::size_t matrix, const double* density,
+                      const std::uint8_t* enabled, double* total_density_out);
+/** Evaluate periodic Lowdin charges q_I = Z_I^ion - sum_{mu in I} (S^{1/2} D S^{1/2})_{mu,mu}
+ * from precomputed sh_d = S^{1/2} D_tot and symmetric s_half = S^{1/2}, along with
+ * V_I = b_I + (A q)_I and E_per = q^T b + 0.5 * q^T A q. */
+void periodic_lowdin_charges_and_potential(cudaStream_t stream, std::size_t n, std::size_t natoms,
+                                           const std::uint32_t* ao_atom,
+                                           const double* ionic_charges, const double* b_shift,
+                                           const double* a_response, const double* sh_d,
+                                           const double* s_half, const std::uint8_t* enabled,
+                                           double* scratch_q, double* scratch_v,
+                                           double* periodic_energy_out);
+/** Compute out[mu, nu] = v_atom[ao_atom[mu]] * s_half[mu, nu] on device. */
+void periodic_lowdin_scale_rows(cudaStream_t stream, std::size_t n, const std::uint32_t* ao_atom,
+                                const double* v_atom, const double* s_half,
+                                const std::uint8_t* enabled, double* out);
+/** Subtract symmetrized S^{1/2} diag(V) S^{1/2} from every spin block of fock on device. */
+void periodic_lowdin_sub_fock(cudaStream_t stream, std::size_t n, unsigned spins,
+                              const double* df_mat, const std::uint8_t* enabled, double* fock);
 /** Closed-shell D(angle) = D + 2(c'c'^T - hh^T), c' = cos(angle) h + sin(angle) l.
  * homo/lumo are contiguous S-orthonormal AO columns of one canonical frame.
  * D(0) is D bit for bit; the S-weighted electron count is unchanged. */

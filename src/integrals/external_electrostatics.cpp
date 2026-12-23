@@ -13,6 +13,7 @@
 #include "integrals/s_integrals.hpp"
 #include "integrals/s_integrals_internal.hpp"
 #include "molecule/basis.hpp"
+#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::integrals {
 namespace {
@@ -464,17 +465,97 @@ std::vector<double> compute_mulliken_charges(const core::System& system,
   return charges;
 }
 
+namespace {
+
+struct OverlapSqrtDecomposition {
+  std::size_t n{};
+  std::vector<double> sqrt_eigs;
+  std::vector<double> eigenvectors;  // row-major U[mu * n + a]
+  std::vector<double> s_half;        // row-major symmetric S^{1/2}
+};
+
+OverlapSqrtDecomposition decompose_overlap_sqrt(std::span<const double> overlap, std::size_t n) {
+  if (overlap.size() != n * n) {
+    throw std::invalid_argument("overlap square-root shape mismatch");
+  }
+  std::vector<double> sym(n * n, 0.0);
+  for (std::size_t i = 0; i < n; ++i) {
+    sym[i * n + i] = overlap[i * n + i];
+    for (std::size_t j = i + 1; j < n; ++j) {
+      const double v = 0.5 * (overlap[i * n + j] + overlap[j * n + i]);
+      sym[i * n + j] = v;
+      sym[j * n + i] = v;
+    }
+  }
+  const auto eig = tensor::cpu_symmetric_eigen(std::move(sym), n);
+  OverlapSqrtDecomposition out;
+  out.n = n;
+  out.sqrt_eigs.resize(n, 0.0);
+  out.eigenvectors = eig.vectors;
+  std::vector<double> u_scaled(n * n, 0.0);
+  for (std::size_t a = 0; a < n; ++a) {
+    const double s = (eig.values[a] > 0.0) ? std::sqrt(eig.values[a]) : 0.0;
+    out.sqrt_eigs[a] = s;
+    for (std::size_t mu = 0; mu < n; ++mu) {
+      u_scaled[mu * n + a] = eig.vectors[mu * n + a] * s;
+    }
+  }
+  out.s_half.assign(n * n, 0.0);
+  tensor::cpu_gemm('N', 'T', n, n, n, u_scaled.data(), eig.vectors.data(), out.s_half.data());
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t j = i + 1; j < n; ++j) {
+      const double v = 0.5 * (out.s_half[i * n + j] + out.s_half[j * n + i]);
+      out.s_half[i * n + j] = v;
+      out.s_half[j * n + i] = v;
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+std::vector<double> compute_overlap_sqrt(std::span<const double> overlap, std::size_t n) {
+  return decompose_overlap_sqrt(overlap, n).s_half;
+}
+
 PeriodicMullikenEvaluation evaluate_periodic_mulliken(const core::System& system,
                                                       std::span<const double> total_density,
                                                       std::span<const double> overlap,
                                                       std::span<double> fock_add_alpha,
                                                       std::span<double> fock_add_beta) {
   PeriodicMullikenEvaluation out;
-  out.mulliken_charges = compute_mulliken_charges(system, total_density, overlap);
   const auto& ext = system.external_electrostatics;
   const std::size_t natoms = system.atoms.size();
   out.atom_potential.assign(natoms, 0.0);
-  if (!ext.has_periodic_mulliken()) return out;
+  if (!ext.has_periodic_mulliken()) {
+    out.mulliken_charges = compute_mulliken_charges(system, total_density, overlap);
+    return out;
+  }
+
+  // Use strictly bounded variational Lowdin charges q_I = Z_I^ion - sum_{mu in I} (S^{1/2} D
+  // S^{1/2})_{mu,mu} for periodic Ewald embedding. Unlike raw Mulliken populations, every AO
+  // diagonal (S^{1/2} D S^{1/2})_{mu,mu} is strictly bounded in [0, 2] for any S > 0, preventing
+  // variational charge collapse on diffuse basis sets (e.g., ma-def2-svp-pol).
+  const auto ao_atoms = public_ao_atom_indices(system);
+  const std::size_t n = ao_atoms.size();
+  if (total_density.size() != n * n || overlap.size() != n * n) {
+    throw std::invalid_argument("periodic Lowdin charge density/overlap shape mismatch");
+  }
+  const auto s_half = compute_overlap_sqrt(overlap, n);
+  std::vector<double> sh_d(n * n, 0.0);
+  tensor::cpu_gemm('N', 'N', n, n, n, s_half.data(), total_density.data(), sh_d.data());
+
+  out.mulliken_charges.assign(natoms, 0.0);
+  for (std::size_t i = 0; i < natoms; ++i) {
+    out.mulliken_charges[i] = static_cast<double>(system.atoms[i].ionic_charge());
+  }
+  for (std::size_t mu = 0; mu < n; ++mu) {
+    const double* shd_row = sh_d.data() + mu * n;
+    const double* sh_row = s_half.data() + mu * n;
+    double pop = 0.0;
+    for (std::size_t nu = 0; nu < n; ++nu) pop += shd_row[nu] * sh_row[nu];
+    out.mulliken_charges[ao_atoms[mu]] -= pop;
+  }
 
   const bool has_b = !ext.periodic_mm_shift.empty();
   const bool has_a = !ext.periodic_image_response.empty();
@@ -493,7 +574,7 @@ PeriodicMullikenEvaluation evaluate_periodic_mulliken(const core::System& system
   }
   out.energy = e_linear + 0.5 * e_quad;
 
-  // Tr(D * dF_per) = -sum_I (Z_I^ion - q_I) * V_I.
+  // Tr(D * dF_per) = -Tr(D S^{1/2} diag(V) S^{1/2}) = -sum_I (Z_I^ion - q_I) * V_I.
   double fock_dot = 0.0;
   for (std::size_t i = 0; i < natoms; ++i) {
     const double n_elec_i =
@@ -503,17 +584,23 @@ PeriodicMullikenEvaluation evaluate_periodic_mulliken(const core::System& system
   out.fock_density_dot = fock_dot;
 
   if (!fock_add_alpha.empty() || !fock_add_beta.empty()) {
-    const auto ao_atoms = public_ao_atom_indices(system);
-    const std::size_t n = ao_atoms.size();
     if ((!fock_add_alpha.empty() && fock_add_alpha.size() != n * n) ||
         (!fock_add_beta.empty() && fock_add_beta.size() != n * n)) {
-      throw std::invalid_argument("periodic Mulliken Fock matrix shape mismatch");
+      throw std::invalid_argument("periodic Lowdin Fock matrix shape mismatch");
     }
+    std::vector<double> v_sh(n * n, 0.0);
     for (std::size_t mu = 0; mu < n; ++mu) {
       const double v_mu = out.atom_potential[ao_atoms[mu]];
       for (std::size_t nu = 0; nu < n; ++nu) {
+        v_sh[mu * n + nu] = v_mu * s_half[mu * n + nu];
+      }
+    }
+    std::vector<double> df_mat(n * n, 0.0);
+    tensor::cpu_gemm('N', 'N', n, n, n, s_half.data(), v_sh.data(), df_mat.data());
+    for (std::size_t mu = 0; mu < n; ++mu) {
+      for (std::size_t nu = 0; nu < n; ++nu) {
+        const double df = -0.5 * (df_mat[mu * n + nu] + df_mat[nu * n + mu]);
         const std::size_t idx = mu * n + nu;
-        const double df = -0.5 * (v_mu + out.atom_potential[ao_atoms[nu]]) * overlap[idx];
         if (!fock_add_alpha.empty()) fock_add_alpha[idx] += df;
         if (!fock_add_beta.empty()) fock_add_beta[idx] += df;
       }
@@ -524,22 +611,54 @@ PeriodicMullikenEvaluation evaluate_periodic_mulliken(const core::System& system
 
 void add_periodic_mulliken_nuclear_gradient(const core::System& system,
                                             std::span<const double> total_density,
+                                            std::span<const double> overlap,
                                             std::span<const double> atom_potential,
                                             std::vector<double>& qm_gradient_add) {
   if (!system.external_electrostatics.has_periodic_mulliken()) return;
   const auto ao_atoms = public_ao_atom_indices(system);
   const std::size_t n = ao_atoms.size();
   const std::size_t ncoord = 3 * system.atoms.size();
-  if (total_density.size() != n * n || atom_potential.size() != system.atoms.size() ||
-      qm_gradient_add.size() != ncoord) {
-    throw std::invalid_argument("periodic Mulliken gradient input shape mismatch");
+  if (total_density.size() != n * n || overlap.size() != n * n ||
+      atom_potential.size() != system.atoms.size() || qm_gradient_add.size() != ncoord) {
+    throw std::invalid_argument("periodic Lowdin gradient input shape mismatch");
   }
-  std::vector<double> overlap_weights(n * n, 0.0);
+  // Exact Daleckii-Krein Frechet derivative of f(S) = -Tr(D S^{1/2} diag(V) S^{1/2}):
+  //   df = Tr(W_S dS), where B = V S^{1/2} D + D S^{1/2} V,
+  //   W_S = -U [ (U^T B U)_{ab} / (sqrt(lambda_a) + sqrt(lambda_b)) ] U^T.
+  const auto spec = decompose_overlap_sqrt(overlap, n);
+  std::vector<double> sh_d(n * n, 0.0);
+  tensor::cpu_gemm('N', 'N', n, n, n, spec.s_half.data(), total_density.data(), sh_d.data());
+
+  std::vector<double> b_mat(n * n, 0.0);
   for (std::size_t mu = 0; mu < n; ++mu) {
     const double v_mu = atom_potential[ao_atoms[mu]];
     for (std::size_t nu = 0; nu < n; ++nu) {
-      const std::size_t idx = mu * n + nu;
-      overlap_weights[idx] = -0.5 * (v_mu + atom_potential[ao_atoms[nu]]) * total_density[idx];
+      const double v_nu = atom_potential[ao_atoms[nu]];
+      // Since D and S^{1/2} are symmetric, (D S^{1/2})_{mu,nu} = (S^{1/2} D)_{nu,mu}.
+      b_mat[mu * n + nu] = v_mu * sh_d[mu * n + nu] + sh_d[nu * n + mu] * v_nu;
+    }
+  }
+
+  std::vector<double> b_tilde(n * n, 0.0);
+  std::vector<double> ws(n * n, 0.0);
+  tensor::cpu_congruence('T', n, spec.eigenvectors.data(), b_mat.data(), b_tilde.data(), ws.data());
+
+  std::vector<double> w_tilde(n * n, 0.0);
+  for (std::size_t a = 0; a < n; ++a) {
+    for (std::size_t b = 0; b < n; ++b) {
+      const double denom = spec.sqrt_eigs[a] + spec.sqrt_eigs[b];
+      w_tilde[a * n + b] = (denom > 1.0e-15) ? (-b_tilde[a * n + b] / denom) : 0.0;
+    }
+  }
+
+  std::vector<double> overlap_weights(n * n, 0.0);
+  tensor::cpu_congruence('N', n, spec.eigenvectors.data(), w_tilde.data(), overlap_weights.data(),
+                         ws.data());
+  for (std::size_t mu = 0; mu < n; ++mu) {
+    for (std::size_t nu = mu + 1; nu < n; ++nu) {
+      const double w = 0.5 * (overlap_weights[mu * n + nu] + overlap_weights[nu * n + mu]);
+      overlap_weights[mu * n + nu] = w;
+      overlap_weights[nu * n + mu] = w;
     }
   }
   const std::vector<double> zeros(n * n, 0.0);

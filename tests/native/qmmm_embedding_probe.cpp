@@ -489,6 +489,11 @@ int main(int argc, char** argv) {
     verify_case(ctx, "PBE/def2-tzvp (f-shell) per+pc", h2o, "def2-tzvp",
                 GENERATIVEQC_BASIS_SPHERICAL, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q,
                 b_h2o, a_h2o, 1e-5);
+    // Diffuse-basis periodic Lowdin regression: verifies strictly bounded atomic charges
+    // and exact Daleckii-Krein S^{1/2} overlap-derivative nuclear gradients on aug-cc-pvdz.
+    verify_case(ctx, "PBE/aug-cc-pvdz diffuse per+pc", h2o, "aug-cc-pvdz",
+                GENERATIVEQC_BASIS_SPHERICAL, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q,
+                b_h2o, a_h2o, 1e-5);
     generativeqc_context_destroy(ctx);
     std::printf("ALL CPU QM/MM EMBEDDING GATES PASSED.\n");
     return 0;
@@ -557,17 +562,35 @@ int main(int argc, char** argv) {
                GENERATIVEQC_METHOD_PBE_D4_RKS, mm_xyz, mm_q, b_h2o, a_h2o);
   check_parity("PBE/def2-tzvp (f-shell) per+pc", h2o, "def2-tzvp", GENERATIVEQC_BASIS_SPHERICAL, 0,
                1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q, b_h2o, a_h2o);
+  check_parity("PBE/aug-cc-pvdz diffuse per+pc", h2o, "aug-cc-pvdz", GENERATIVEQC_BASIS_SPHERICAL,
+               0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q, b_h2o, a_h2o);
   check_parity("PBE/def2-svp 512-MM periodic+pc", h2o, "def2-svp", GENERATIVEQC_BASIS_SPHERICAL, 0,
                1, GENERATIVEQC_METHOD_PBE_RKS, many_xyz, many_q, b_h2o, a_h2o);
   check_parity("r2SCAN/6-31g* cart periodic+pc", h2o, "6-31g*", GENERATIVEQC_BASIS_CARTESIAN, 0, 1,
                GENERATIVEQC_METHOD_R2SCAN_RKS, mm_xyz, mm_q, b_h2o, a_h2o);
   check_parity("PBE-UKS/sto-3g H2O+ per+pc", h2o, "sto-3g", GENERATIVEQC_BASIS_CARTESIAN, 1, 2,
                GENERATIVEQC_METHOD_PBE_UKS, mm_xyz, mm_q, b_h2o, a_h2o);
+  // Well-separated dimer (25 Bohr apart) so even the most diffuse STO-3G H
+  // primitive pair (alpha ~ 0.1689, mu ~ 0.0845 => mu * R^2 ~ 52.8 > 45.0)
+  // triggers host/device Gaussian overlap screening and exercises d_vext
+  // zero-initialization on CUDA.
+  const std::vector<generativeqc_atom> separated_h2_dimer = {
+      {1, 0.0, 0.0, 0.0},
+      {1, 0.0, 0.0, 1.4},
+      {1, 25.0, 0.0, 0.0},
+      {1, 25.0, 0.0, 1.4},
+  };
+  check_parity("PBE/sto-3g separated-dimer screened", separated_h2_dimer, "sto-3g",
+               GENERATIVEQC_BASIS_CARTESIAN, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q, {},
+               {});
   if (!cuda_parity_only) {
     verify_case(gpu_ctx, "CUDA PBE/def2-svp periodic+pc", h2o, "def2-svp",
                 GENERATIVEQC_BASIS_SPHERICAL, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q,
                 b_h2o, a_h2o, 1e-5);
     verify_case(gpu_ctx, "CUDA PBE/def2-tzvp f-shell", h2o, "def2-tzvp",
+                GENERATIVEQC_BASIS_SPHERICAL, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q,
+                b_h2o, a_h2o, 1e-5);
+    verify_case(gpu_ctx, "CUDA PBE/aug-cc-pvdz diffuse", h2o, "aug-cc-pvdz",
                 GENERATIVEQC_BASIS_SPHERICAL, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q,
                 b_h2o, a_h2o, 1e-5);
   }

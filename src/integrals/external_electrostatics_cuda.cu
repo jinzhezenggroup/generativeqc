@@ -127,11 +127,18 @@ __global__ void vext_bucket_kernel(std::size_t nbf, std::size_t npairs,
   __shared__ double s_red[kBlockThreads];
 
   double thread_sum = 0.0;
+  const double dx_ab = ca.x - cb.x;
+  const double dy_ab = ca.y - cb.y;
+  const double dz_ab = ca.z - cb.z;
+  const double r2_ab = dx_ab * dx_ab + dy_ab * dy_ab + dz_ab * dz_ab;
   for (std::uint32_t pa_i = 0; pa_i < a.prim_count; ++pa_i) {
     const DevicePrimitive pa = prims[a.prim_offset + pa_i];
     for (std::uint32_t pb_i = 0; pb_i < b.prim_count; ++pb_i) {
       const DevicePrimitive pb = prims[b.prim_offset + pb_i];
       const double p = pa.exponent + pb.exponent;
+      // Exact Gaussian product overlap bound: exp(-mu * R_AB^2) < 3e-20 when mu*R^2 > 45.
+      const double mu_r2 = (pa.exponent * pb.exponent / p) * r2_ab;
+      if (mu_r2 > 45.0) continue;
       const ce::Vec3<double> prod = ce::product_center(pa.exponent, ca, pb.exponent, cb);
       if (threadIdx.x == 0) {
         ce::fill_hermite(a.ax, b.ax, prod.x, ca.x, cb.x, pa.exponent, pb.exponent, shx);
@@ -264,12 +271,18 @@ __global__ void ext_grad_bucket_kernel(std::size_t npairs, const DeviceActivePai
 
   double acc_a[3] = {0.0, 0.0, 0.0};
   double acc_b[3] = {0.0, 0.0, 0.0};
+  const double dx_ab = ca.x - cb.x;
+  const double dy_ab = ca.y - cb.y;
+  const double dz_ab = ca.z - cb.z;
+  const double r2_ab = dx_ab * dx_ab + dy_ab * dy_ab + dz_ab * dz_ab;
 
   for (std::uint32_t pa_i = 0; pa_i < a.prim_count; ++pa_i) {
     const DevicePrimitive pa = prims[a.prim_offset + pa_i];
     for (std::uint32_t pb_i = 0; pb_i < b.prim_count; ++pb_i) {
       const DevicePrimitive pb = prims[b.prim_offset + pb_i];
       const double p = pa.exponent + pb.exponent;
+      const double mu_r2 = (pa.exponent * pb.exponent / p) * r2_ab;
+      if (mu_r2 > 45.0) continue;
       const ce::Vec3<double> prod = ce::product_center(pa.exponent, ca, pb.exponent, cb);
       if (threadIdx.x == 0) {
         // Fill Hermite up to b + 1 (fits kHermiteJDimension = 6 for all l <= 3).
@@ -280,6 +293,7 @@ __global__ void ext_grad_bucket_kernel(std::size_t npairs, const DeviceActivePai
       __syncthreads();
 
       const double coeff = pair_pref * pa.coefficient * pb.coefficient;
+
       for (std::size_t m = threadIdx.x; m < n_mm; m += kBlockThreads) {
         const DevicePointCharge pc = pcs[m];
         if (pc.q == 0.0) continue;
@@ -414,10 +428,32 @@ bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
   }
   nuclear_repulsion += external_point_charge_nuclear_energy(system);
 
+  // Precompute minimum exponent per AO for O(1) host-side Gaussian overlap screening.
+  std::vector<double> min_exp(n, 1.0e30);
+  for (std::size_t i = 0; i < n; ++i) {
+    const auto& ao = packed.aos[i];
+    for (std::uint32_t k = 0; k < ao.prim_count; ++k) {
+      min_exp[i] = std::min(min_exp[i], packed.primitives[ao.prim_offset + k].exponent);
+    }
+  }
   std::vector<DeviceActivePair> raw_pairs;
   raw_pairs.reserve(n * (n + 1) / 2);
   for (std::size_t i = 0; i < n; ++i) {
+    const auto ai = packed.aos[i].atom_index;
+    const double ax = packed.atom_xyz[3 * ai + 0];
+    const double ay = packed.atom_xyz[3 * ai + 1];
+    const double az = packed.atom_xyz[3 * ai + 2];
+    const double ei = min_exp[i];
     for (std::size_t j = 0; j <= i; ++j) {
+      const auto aj = packed.aos[j].atom_index;
+      if (ai != aj) {
+        const double dx = ax - packed.atom_xyz[3 * aj + 0];
+        const double dy = ay - packed.atom_xyz[3 * aj + 1];
+        const double dz = az - packed.atom_xyz[3 * aj + 2];
+        const double ej = min_exp[j];
+        const double mu_min_r2 = (ei * ej / (ei + ej)) * (dx * dx + dy * dy + dz * dz);
+        if (mu_min_r2 > 45.0) continue;
+      }
       raw_pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j), 1.0});
     }
   }
@@ -461,6 +497,8 @@ bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
   if (err == cudaSuccess) err = alloc_tracked(d_atom_xyz, packed.atom_xyz.size());
   if (err == cudaSuccess) err = alloc_tracked(d_pcs, host_pcs.size());
   if (err == cudaSuccess) err = alloc_tracked(d_vext, n * n);
+  // Zero d_vext so AO pairs omitted by host overlap screening contribute exact zero.
+  if (err == cudaSuccess) err = cudaMemset(d_vext, 0, n * n * sizeof(double));
   if (err == cudaSuccess)
     err = cudaMemcpy(d_pairs, ordered_pairs.data(), ordered_pairs.size() * sizeof(DeviceActivePair),
                      cudaMemcpyHostToDevice);
@@ -559,13 +597,34 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
   // 2. Electronic-to-MM point-charge gradient (+d/dR Tr(D V_ext)) on CUDA.
   const std::size_t n = packed.aos.size();
   const auto d_cart = pullback_public_density_to_cartesian(system, total_density);
+  std::vector<double> min_exp(n, 1.0e30);
+  for (std::size_t i = 0; i < n; ++i) {
+    const auto& ao = packed.aos[i];
+    for (std::uint32_t k = 0; k < ao.prim_count; ++k) {
+      min_exp[i] = std::min(min_exp[i], packed.primitives[ao.prim_offset + k].exponent);
+    }
+  }
   std::vector<DeviceActivePair> raw_pairs;
   raw_pairs.reserve(n * (n + 1) / 2);
   for (std::size_t i = 0; i < n; ++i) {
+    const auto ai = packed.aos[i].atom_index;
+    const double ax = packed.atom_xyz[3 * ai + 0];
+    const double ay = packed.atom_xyz[3 * ai + 1];
+    const double az = packed.atom_xyz[3 * ai + 2];
+    const double ei = min_exp[i];
     for (std::size_t j = 0; j <= i; ++j) {
       const double dij = 0.5 * (d_cart[i * n + j] + d_cart[j * n + i]);
       const double w = (i == j) ? dij : (2.0 * dij);
       if (w == 0.0) continue;
+      const auto aj = packed.aos[j].atom_index;
+      if (ai != aj) {
+        const double dx = ax - packed.atom_xyz[3 * aj + 0];
+        const double dy = ay - packed.atom_xyz[3 * aj + 1];
+        const double dz = az - packed.atom_xyz[3 * aj + 2];
+        const double ej = min_exp[j];
+        const double mu_min_r2 = (ei * ej / (ei + ej)) * (dx * dx + dy * dy + dz * dz);
+        if (mu_min_r2 > 45.0) continue;
+      }
       raw_pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j), w});
     }
   }
