@@ -1816,6 +1816,22 @@ class _CalculatorExecutionMixin:
                     f"periodic {self._method_name!r} requires a closed-shell "
                     "even-electron singlet cell"
                 )
+        elif self._method in (_native.METHOD_PBE_UKS, _native.METHOD_R2SCAN_UKS):
+            electron_count = (
+                sum(atom.atomic_number for atom in periodic_cell.atoms)
+                - resolved_charge
+            )
+            spin_excess = resolved_multiplicity - 1
+            if (
+                resolved_multiplicity < 1
+                or electron_count <= 0
+                or spin_excess > electron_count
+                or ((electron_count + spin_excess) % 2) != 0
+            ):
+                raise ValueError(
+                    f"periodic {self._method_name!r} requires multiplicity={resolved_multiplicity} "
+                    f"compatible with unit-cell electron count {electron_count}"
+                )
         is_non_gamma_kpoints = len(resolved_kpoints.kpoints_fractional) != 1 or any(
             abs(coord) > 1e-12 for coord in resolved_kpoints.kpoints_fractional[0]
         )

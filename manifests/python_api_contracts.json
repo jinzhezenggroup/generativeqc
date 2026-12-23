@@ -5075,6 +5075,20 @@
         "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
       }
     },
+    "generativeqc/periodic.py:BandStructureResult.eigenvalues_alpha_eh": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:BandStructureResult.eigenvalues_beta_eh": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
     "generativeqc/periodic.py:BandStructureResult.n_bands": {
       "kind": "function",
       "profile": "accessor",
@@ -5655,6 +5669,13 @@
       }
     },
     "generativeqc/periodic.py:PeriodicState.result": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/periodic.py:PeriodicState.spin_polarized": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
