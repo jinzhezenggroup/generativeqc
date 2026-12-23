@@ -5900,6 +5900,10 @@ for (const control of [method, basis, basisRepresentation, charge, multiplicity,
     methodInteractedWhileFiltered = false;
     userLockedLowVibGrid = false;
     vibAutoUpgradedGrid = false;
+    // Let the Reaction Path dialog follow the newly chosen workbench method until the user
+    // explicitly picks a different method inside `#neb-method` or `#irc-method`.
+    if (nebMethodSelect) delete nebMethodSelect.dataset.userSelected;
+    if (ircMethodSelect) delete ircMethodSelect.dataset.userSelected;
     setCustomAccuracyPreset();
   }
   if (control === basis) {
@@ -8812,9 +8816,19 @@ for (const btn of rxnTabButtons) {
   btn.addEventListener("click", () => selectReactionTab(btn.dataset.rxnTab));
 }
 
+for (const selectEl of [nebMethodSelect, ircMethodSelect]) {
+  selectEl?.addEventListener("change", () => {
+    selectEl.dataset.userSelected = "true";
+  });
+}
+
 function populateReactionMethodSelect(selectEl, preferredGroupId = null) {
   if (!selectEl) return;
-  const prev = selectEl.value;
+  // Only preserve `selectEl.value` across repopulations when the user explicitly selected it
+  // in the Reaction Path dialog; otherwise a background `applyLanguage()` call while the dialog
+  // is closed would pin a stale previous workbench method (e.g. an MLIP) instead of following
+  // the current `#method`.
+  const prev = selectEl.dataset.userSelected === "true" ? selectEl.value : "";
   const spin = Math.max(1, Number(multiplicity.value) || 1);
   const {sections, flat, selectedValue} = buildReactionMethodChoices(catalog, spin, {
     activeMethodId: method.value,
@@ -8981,9 +8995,11 @@ function renderIrcChart() {
 
 function refreshReactionDialogLabels() {
   if (!reactionDialog) return;
-  const activeMethodPref = isMlipMethod(method.value) ? method.value : null;
-  const ircPref = result?.method && catalog.has(result.method) ? result.method : activeMethodPref;
-  populateReactionMethodSelect(nebMethodSelect, activeMethodPref);
+  const ircPref =
+    ircMethodSelect?.dataset.userSelected === "true"
+      ? null
+      : (result?.method && catalog.has(result.method) ? result.method : null);
+  populateReactionMethodSelect(nebMethodSelect, null);
   populateReactionMethodSelect(ircMethodSelect, ircPref);
   refreshIrcSourceInfo();
   if (nebState.images.length) renderNebChart();
