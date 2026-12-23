@@ -526,9 +526,9 @@ void periodic_lowdin_charges_and_potential(cudaStream_t stream, std::size_t n, s
                                            const double* s_half, const std::uint8_t* enabled,
                                            double* scratch_q, double* scratch_v,
                                            double* periodic_energy_out) {
-  periodic_lowdin_charges_kernel<<<1, 256, 0, stream>>>(
-      n, natoms, ao_atom, ionic_charges, b_shift, a_response, sh_d, s_half, enabled, scratch_q,
-      scratch_v, periodic_energy_out);
+  periodic_lowdin_charges_kernel<<<1, 256, 0, stream>>>(n, natoms, ao_atom, ionic_charges, b_shift,
+                                                        a_response, sh_d, s_half, enabled,
+                                                        scratch_q, scratch_v, periodic_energy_out);
 }
 
 void periodic_lowdin_scale_rows(cudaStream_t stream, std::size_t n, const std::uint32_t* ao_atom,

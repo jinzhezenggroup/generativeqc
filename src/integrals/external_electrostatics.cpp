@@ -532,9 +532,9 @@ PeriodicMullikenEvaluation evaluate_periodic_mulliken(const core::System& system
     return out;
   }
 
-  // Use strictly bounded variational Lowdin charges q_I = Z_I^ion - sum_{mu in I} (S^{1/2} D S^{1/2})_{mu,mu}
-  // for periodic Ewald embedding. Unlike raw Mulliken populations, every AO diagonal
-  // (S^{1/2} D S^{1/2})_{mu,mu} is strictly bounded in [0, 2] for any S > 0, preventing
+  // Use strictly bounded variational Lowdin charges q_I = Z_I^ion - sum_{mu in I} (S^{1/2} D
+  // S^{1/2})_{mu,mu} for periodic Ewald embedding. Unlike raw Mulliken populations, every AO
+  // diagonal (S^{1/2} D S^{1/2})_{mu,mu} is strictly bounded in [0, 2] for any S > 0, preventing
   // variational charge collapse on diffuse basis sets (e.g., ma-def2-svp-pol).
   const auto ao_atoms = public_ao_atom_indices(system);
   const std::size_t n = ao_atoms.size();
