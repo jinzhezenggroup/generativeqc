@@ -417,6 +417,26 @@ def test_periodic_cell_optimization_validation_and_fail_closed() -> None:
     assert failed.status == "evaluation_failed"
     assert failed.has_valid_state is False
 
+    # Overflowing external_pressure * volume fails closed with evaluation_failed.
+    def _zero_eval(_c: Cell) -> tuple[float, np.ndarray, np.ndarray]:
+        return (
+            0.0,
+            np.zeros((2, 3), dtype=np.float64),
+            np.zeros((3, 3), dtype=np.float64),
+        )
+
+    overflowed = _minimize_cell(
+        cell,
+        _zero_eval,
+        options=CellOptimizationOptions(
+            external_pressure_eh_bohr3=1e308,
+            strain_mask=(False, False, False, False, False, False),
+        ),
+    )
+    assert overflowed.converged is False
+    assert overflowed.status == "evaluation_failed"
+    assert overflowed.has_valid_state is False
+
 
 @pytest.mark.parametrize("method", ["gfn2-xtb", "pbe-rks"])
 def test_periodic_cell_optimization_cuda_matches_cpu(method: str) -> None:

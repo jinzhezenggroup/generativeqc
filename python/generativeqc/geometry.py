@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import periodic as _periodic
 from ._api_types import Atom
 from .constants import ANGSTROM_TO_BOHR
 
@@ -26,7 +27,7 @@ if typing.TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
     from .calculator import Calculator
-    from .periodic import Cell, KPointSampling, OccupationMetadata
+    from .periodic import KPointSampling, OccupationMetadata
 
 _SQRT2 = math.sqrt(2.0)
 _CELL_OPT_PAYLOAD_SCHEMA = "generativeqc.periodic-cell-optimization.v1"
@@ -337,7 +338,7 @@ class GeometryOptimizationResult:
     jacobian_min_singular_value: float | None
     steps: int
     evaluations: int
-    cell: Cell | None = None
+    cell: _periodic.Cell | None = None
 
 
 @dataclass(frozen=True)
@@ -429,7 +430,7 @@ class CellOptimizationResult:
     status: str
     detail: str
     has_valid_state: bool
-    cell: Cell
+    cell: _periodic.Cell
     energy: float | None
     enthalpy: float | None
     forces: np.ndarray | None
@@ -1383,7 +1384,7 @@ def minimize_geometry(
 
 def optimize_geometry(
     calculator: Calculator,
-    atoms: Cell | Iterable[Atom | tuple[str | int, Sequence[float]]],
+    atoms: _periodic.Cell | Iterable[Atom | tuple[str | int, Sequence[float]]],
     *,
     constraints: Sequence[InternalConstraint] = (),
     options: OptimizationOptions | None = None,
@@ -1403,9 +1404,7 @@ def optimize_geometry(
     and returns the relaxed periodic structure in ``result.cell`` (internal
     constraints, if provided, act on the unwrapped Cartesian coordinates).
     """
-    from .periodic import Cell as PeriodicCellType
-
-    if isinstance(atoms, PeriodicCellType):
+    if isinstance(atoms, _periodic.Cell):
         periodic_cell = atoms
         val_kwargs: dict[str, typing.Any] = {
             "requested_properties": frozenset({"energy", "forces"}),
@@ -1563,21 +1562,6 @@ def _voigt6_to_sym3(vec: np.ndarray) -> np.ndarray:
     )
 
 
-def _project_effective_stress(
-    effective_stress: np.ndarray,
-    opts: CellOptimizationOptions,
-) -> np.ndarray:
-    """Project the effective Cauchy stress onto the admitted cell-strain subspace."""
-    if opts.hydrostatic_strain:
-        iso = float(np.trace(effective_stress)) / 3.0
-        return np.eye(3, dtype=np.float64) * iso
-    if opts.constant_volume:
-        iso = float(np.trace(effective_stress)) / 3.0
-        return effective_stress - np.eye(3, dtype=np.float64) * iso
-    mask = np.asarray(opts.strain_mask, dtype=np.float64)
-    return _voigt6_to_sym3(_sym3_to_voigt6(effective_stress) * mask)
-
-
 def _cell_deformation_from_voigt(
     e_voigt: np.ndarray,
     opts: CellOptimizationOptions,
@@ -1616,9 +1600,12 @@ def _cell_gradient_in_packed_coords(
     - ``dH / dE = 0.5 * V * (F_raw^{-1} @ sigma_drive + sigma_drive @ F_raw^{-1})``
       where ``sigma_drive = sigma + P_ext * I`` (or its traceless deviatoric
       part when ``constant_volume=True``).
+
+    Returns ``(grad_packed, eff_stress, proj_stress)`` where ``proj_stress`` is
+    the projected pulled-back effective stress tensor matching the exact
+    stationarity condition ``grad_strain == 0`` on the active strain subspace.
     """
     eff_stress = stress + np.eye(3, dtype=np.float64) * opts.external_pressure_eh_bohr3
-    proj_stress = _project_effective_stress(eff_stress, opts)
 
     if opts.relax_atoms:
         grad_atoms = (-forces @ f_phys).reshape(-1)
@@ -1629,10 +1616,8 @@ def _cell_gradient_in_packed_coords(
     if opts.hydrostatic_strain:
         # F_raw = (1 + alpha) * I, so dH/d(e_xx) = dH/d(e_yy) = dH/d(e_zz) = (V/3) * tr(sigma_eff)/(1+alpha).
         iso_drive = float(np.trace(eff_stress)) / 3.0
-        g_e = np.eye(3, dtype=np.float64) * (
-            volume * iso_drive * float(f_raw_inv[0, 0])
-        )
-        grad_strain_voigt = _sym3_to_voigt6(g_e) / cell_scale
+        proj_stress = np.eye(3, dtype=np.float64) * (iso_drive * float(f_raw_inv[0, 0]))
+        grad_strain_voigt = _sym3_to_voigt6(volume * proj_stress) / cell_scale
     else:
         sigma_drive = (
             eff_stress
@@ -1640,25 +1625,25 @@ def _cell_gradient_in_packed_coords(
             if opts.constant_volume
             else eff_stress
         )
-        g_e = 0.5 * volume * (f_raw_inv @ sigma_drive + sigma_drive @ f_raw_inv.T)
+        pulled_back = 0.5 * (f_raw_inv @ sigma_drive + sigma_drive @ f_raw_inv.T)
         mask = np.asarray(opts.strain_mask, dtype=np.float64)
-        grad_strain_voigt = (_sym3_to_voigt6(g_e) * mask) / cell_scale
+        proj_voigt = _sym3_to_voigt6(pulled_back) * mask
+        proj_stress = _voigt6_to_sym3(proj_voigt)
+        grad_strain_voigt = (volume * proj_voigt) / cell_scale
 
     return np.concatenate((grad_atoms, grad_strain_voigt)), eff_stress, proj_stress
 
 
 def _minimize_cell(
-    cell: Cell,
-    evaluator: Callable[[Cell], tuple[float, np.ndarray, np.ndarray]],
+    cell: _periodic.Cell,
+    evaluator: Callable[[_periodic.Cell], tuple[float, np.ndarray, np.ndarray]],
     *,
     options: CellOptimizationOptions | None = None,
     periodic_backend: str = "cpu",
     method: str = "custom",
 ) -> CellOptimizationResult:
     """Minimize periodic enthalpy ``E + P_ext * V`` over atomic and lattice degrees of freedom."""
-    from .periodic import Cell as PeriodicCellType
-
-    if not isinstance(cell, PeriodicCellType):
+    if not isinstance(cell, _periodic.Cell):
         raise TypeError("cell must be a Cell instance")
     if not callable(evaluator):
         raise TypeError("evaluator must be callable")
@@ -1675,7 +1660,9 @@ def _minimize_cell(
 
     evaluations = 0
 
-    def _build_cell_from_z(z: np.ndarray) -> tuple[Cell, np.ndarray, np.ndarray] | None:
+    def _build_cell_from_z(
+        z: np.ndarray,
+    ) -> tuple[_periodic.Cell, np.ndarray, np.ndarray] | None:
         x_a = z[:n_atom_dof].reshape(natoms, 3)
         e_voigt = z[n_atom_dof:] / cell_scale
         f_raw, f_phys, det_raw = _cell_deformation_from_voigt(e_voigt, opts)
@@ -1692,7 +1679,7 @@ def _minimize_cell(
         return trial_cell, f_raw, f_phys
 
     def _checked_eval(
-        trial_cell: Cell,
+        trial_cell: _periodic.Cell,
     ) -> tuple[float, float, np.ndarray, np.ndarray]:
         nonlocal evaluations
         e_raw, f_raw_arr, s_raw_arr = evaluator(trial_cell)
@@ -1712,6 +1699,8 @@ def _minimize_cell(
             )
         stress_sym = 0.5 * (stress + stress.T)
         enthalpy = energy + opts.external_pressure_eh_bohr3 * float(trial_cell.volume)
+        if not math.isfinite(enthalpy):
+            raise ValueError("periodic cell enthalpy is nonfinite")
         return energy, enthalpy, forces.copy(), stress_sym
 
     def _make_result(
@@ -1719,7 +1708,7 @@ def _minimize_cell(
         converged: bool,
         status: str,
         detail: str,
-        cur_cell: Cell,
+        cur_cell: _periodic.Cell,
         energy: float,
         enthalpy: float,
         forces: np.ndarray,
@@ -1986,7 +1975,7 @@ def _minimize_cell(
 
 def optimize_cell(
     calculator: Calculator,
-    cell: Cell,
+    cell: _periodic.Cell,
     *,
     options: CellOptimizationOptions | None = None,
     kpoints: KPointSampling | None = None,
@@ -2004,9 +1993,7 @@ def optimize_cell(
     constant-volume shape-only, and Voigt ``strain_mask`` constraints via
     :class:`CellOptimizationOptions`.
     """
-    from .periodic import Cell as PeriodicCellType
-
-    if not isinstance(cell, PeriodicCellType):
+    if not isinstance(cell, _periodic.Cell):
         raise TypeError("cell must be a Cell instance")
     opts = CellOptimizationOptions() if options is None else options
     if not isinstance(opts, CellOptimizationOptions):
@@ -2026,7 +2013,7 @@ def optimize_cell(
 
     executed_backend = str(calculator._device_name)
 
-    def _evaluate(trial_cell: Cell) -> tuple[float, np.ndarray, np.ndarray]:
+    def _evaluate(trial_cell: _periodic.Cell) -> tuple[float, np.ndarray, np.ndarray]:
         nonlocal executed_backend
         sp = calculator.singlepoint(
             trial_cell,
