@@ -41,6 +41,7 @@
 #include "dft/ks_tile_policy.hpp"
 #include "dft/mixed_rsh_df_sources.hpp"
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
+#include "dft/periodic_response.hpp"
 #include "dft/periodic_rks.hpp"
 #include "libxc_semilocal_cpu/generated_libxc_semilocal_registry.hpp"
 #if GENERATIVEQC_HAS_CUDA
@@ -6485,6 +6486,105 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     out.n_atoms = native_bands.n_atoms;
     out.eigenvalues = std::move(native_bands.eigenvalues);
     out.atom_projections = std::move(native_bands.atom_projections);
+    return out;
+  }
+  [[nodiscard]] PeriodicCpksHvpEvaluation evaluate_periodic_cpks_hvp(
+      const std::vector<double>& direction, double tolerance,
+      unsigned max_iterations) const override {
+    if (!last_converged_state_ || !last_converged_state_->converged) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic CPKS HVP requires a converged periodic SCF state");
+    }
+    dft::PeriodicRksOptions options;
+    options.xc_functional = xc_functional_;
+    options.unrestricted = unrestricted_;
+    options.exchange_sr_omega = exchange_sr_omega_;
+    options.semilocal_program = semilocal_program_;
+    options.cuda_functional_code = cuda_functional_code_;
+    options.exact_exchange_fraction = exact_exchange_fraction_;
+    options.max_iterations = max_iterations_;
+    options.diis_history = diis_history_;
+    options.energy_tolerance = energy_tolerance_;
+    options.density_tolerance = density_tolerance_;
+    options.screening_tolerance = screening_tolerance_;
+    options.grid_spec = grid_spec_;
+    options.grid_level = grid_level_;
+    options.df_metric_threshold = df_metric_threshold_;
+    options.occupation_scheme = system_.periodic.occupation_scheme;
+    options.smearing_width_eh = system_.periodic.smearing_width_eh;
+    if (df_memory_budget_bytes_ > 0u) {
+      options.df_memory_budget_bytes = static_cast<std::size_t>(df_memory_budget_bytes_);
+    }
+
+    dft::PeriodicResponseOptions resp_opts;
+    resp_opts.tolerance = tolerance;
+    resp_opts.max_iterations = max_iterations;
+    dft::PeriodicCpksHvpResult native_res;
+    std::string detail;
+    if (!dft::solve_periodic_cpks_hvp(system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr,
+                                      options, *last_converged_state_, dispersion_, direction,
+                                      resp_opts, native_res, detail)) {
+      throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                        detail.empty() ? "periodic CPKS HVP failed" : detail);
+    }
+    PeriodicCpksHvpEvaluation out;
+    out.converged = native_res.converged;
+    out.iterations = native_res.iterations;
+    out.residual = native_res.residual;
+    out.hvp = std::move(native_res.hvp);
+    return out;
+  }
+  [[nodiscard]] PeriodicDfptQPointEvaluation evaluate_periodic_dfpt_qpoint(
+      const std::array<double, 3>& q_fractional, double tolerance,
+      unsigned max_iterations) const override {
+    if (!last_converged_state_ || !last_converged_state_->converged) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic q-point DFPT requires a converged periodic SCF state");
+    }
+    dft::PeriodicRksOptions options;
+    options.xc_functional = xc_functional_;
+    options.unrestricted = unrestricted_;
+    options.exchange_sr_omega = exchange_sr_omega_;
+    options.semilocal_program = semilocal_program_;
+    options.cuda_functional_code = cuda_functional_code_;
+    options.exact_exchange_fraction = exact_exchange_fraction_;
+    options.max_iterations = max_iterations_;
+    options.diis_history = diis_history_;
+    options.energy_tolerance = energy_tolerance_;
+    options.density_tolerance = density_tolerance_;
+    options.screening_tolerance = screening_tolerance_;
+    options.grid_spec = grid_spec_;
+    options.grid_level = grid_level_;
+    options.df_metric_threshold = df_metric_threshold_;
+    options.occupation_scheme = system_.periodic.occupation_scheme;
+    options.smearing_width_eh = system_.periodic.smearing_width_eh;
+    if (df_memory_budget_bytes_ > 0u) {
+      options.df_memory_budget_bytes = static_cast<std::size_t>(df_memory_budget_bytes_);
+    }
+
+    dft::PeriodicResponseOptions resp_opts;
+    resp_opts.tolerance = tolerance;
+    resp_opts.max_iterations = max_iterations;
+    dft::PeriodicDfptQPointResult native_res;
+    std::string detail;
+    if (!dft::solve_periodic_dfpt_qpoint(system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr,
+                                         options, *last_converged_state_, dispersion_, q_fractional,
+                                         resp_opts, native_res, detail)) {
+      throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+                        detail.empty() ? "periodic q-point DFPT failed" : detail);
+    }
+    PeriodicDfptQPointEvaluation out;
+    out.converged = native_res.converged;
+    out.total_iterations = native_res.total_iterations;
+    out.max_residual = native_res.max_residual;
+    out.natoms = native_res.natoms;
+    const std::size_t n2 = native_res.force_constants_q.size();
+    out.fc_re.resize(n2);
+    out.fc_im.resize(n2);
+    for (std::size_t i = 0; i < n2; ++i) {
+      out.fc_re[i] = native_res.force_constants_q[i].real();
+      out.fc_im[i] = native_res.force_constants_q[i].imag();
+    }
     return out;
   }
 

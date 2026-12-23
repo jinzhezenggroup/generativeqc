@@ -176,6 +176,7 @@ slow_paths=(
   tests/python/test_periodic_hse06.py
   tests/python/test_periodic_ecp_dispersion_xc.py
   tests/python/test_periodic_resources.py
+  tests/python/test_periodic_cpks_dfpt.py
   # Run 43221290971: the new 181-case emitted-g oracle used 133 worker
   # seconds in core-b. Keep its module fixture on the existing compiler
   # loadfile lane, without inserting a slot into ordinary core ownership.
@@ -744,7 +745,8 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_periodic_uks.py \
       tests/python/test_periodic_hse06.py \
       tests/python/test_periodic_ecp_dispersion_xc.py \
-      tests/python/test_periodic_resources.py; do
+      tests/python/test_periodic_resources.py \
+      tests/python/test_periodic_cpks_dfpt.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi

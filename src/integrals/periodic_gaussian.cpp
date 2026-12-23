@@ -9853,4 +9853,2477 @@ bool evaluate_periodic_rs_gdf_kpoints_exchange_derivatives(
   return true;
 }
 
+namespace {
+
+inline double wrap_q_mhalf_half(double x) noexcept {
+  double w = x - std::round(x);
+  if (std::abs(w - 0.5) <= 1.0e-11) w = -0.5;
+  if (std::abs(w) <= 1.0e-12) w = 0.0;
+  return w;
+}
+
+inline double da1_e(const Hermite1D& e, unsigned i, unsigned j, double alpha, unsigned t) noexcept {
+  double v = 2.0 * alpha * e.at(i + 1u, j, t);
+  if (i > 0u) v -= static_cast<double>(i) * e.at(i - 1u, j, t);
+  return v;
+}
+
+inline double db1_e(const Hermite1D& e, unsigned i, unsigned j, double beta, unsigned t) noexcept {
+  double v = 2.0 * beta * e.at(i, j + 1u, t);
+  if (j > 0u) v -= static_cast<double>(j) * e.at(i, j - 1u, t);
+  return v;
+}
+
+inline double da2_e(const Hermite1D& e, unsigned i, unsigned j, double alpha, unsigned t) noexcept {
+  double v = 4.0 * alpha * alpha * e.at(i + 2u, j, t) -
+             2.0 * alpha * static_cast<double>(2u * i + 1u) * e.at(i, j, t);
+  if (i >= 2u) v += static_cast<double>(i * (i - 1u)) * e.at(i - 2u, j, t);
+  return v;
+}
+
+inline double db2_e(const Hermite1D& e, unsigned i, unsigned j, double beta, unsigned t) noexcept {
+  double v = 4.0 * beta * beta * e.at(i, j + 2u, t) -
+             2.0 * beta * static_cast<double>(2u * j + 1u) * e.at(i, j, t);
+  if (j >= 2u) v += static_cast<double>(j * (j - 1u)) * e.at(i, j - 2u, t);
+  return v;
+}
+
+inline double dab_e(const Hermite1D& e, unsigned i, unsigned j, double alpha, double beta,
+                    unsigned t) noexcept {
+  double v = 4.0 * alpha * beta * e.at(i + 1u, j + 1u, t);
+  if (j > 0u) v -= 2.0 * alpha * static_cast<double>(j) * e.at(i + 1u, j - 1u, t);
+  if (i > 0u) v -= 2.0 * beta * static_cast<double>(i) * e.at(i - 1u, j + 1u, t);
+  if (i > 0u && j > 0u) v += static_cast<double>(i * j) * e.at(i - 1u, j - 1u, t);
+  return v;
+}
+
+inline double kin_1d_val(const Hermite1D& e, unsigned i, unsigned j, double beta) noexcept {
+  double val = beta * static_cast<double>(2u * j + 1u) * e.at(i, j, 0) -
+               2.0 * beta * beta * e.at(i, j + 2u, 0);
+  if (j >= 2u) val -= 0.5 * static_cast<double>(j * (j - 1u)) * e.at(i, j - 2u, 0);
+  return val;
+}
+
+inline double da1_kin(const Hermite1D& e, unsigned i, unsigned j, double alpha,
+                      double beta) noexcept {
+  double v = 2.0 * alpha * kin_1d_val(e, i + 1u, j, beta);
+  if (i > 0u) v -= static_cast<double>(i) * kin_1d_val(e, i - 1u, j, beta);
+  return v;
+}
+
+inline double db1_kin(const Hermite1D& e, unsigned i, unsigned j, double beta) noexcept {
+  double v = 2.0 * beta * kin_1d_val(e, i, j + 1u, beta);
+  if (j > 0u) v -= static_cast<double>(j) * kin_1d_val(e, i, j - 1u, beta);
+  return v;
+}
+
+inline double da2_kin(const Hermite1D& e, unsigned i, unsigned j, double alpha,
+                      double beta) noexcept {
+  double v = 4.0 * alpha * alpha * kin_1d_val(e, i + 2u, j, beta) -
+             2.0 * alpha * static_cast<double>(2u * i + 1u) * kin_1d_val(e, i, j, beta);
+  if (i >= 2u) v += static_cast<double>(i * (i - 1u)) * kin_1d_val(e, i - 2u, j, beta);
+  return v;
+}
+
+inline double db2_kin(const Hermite1D& e, unsigned i, unsigned j, double beta) noexcept {
+  double v = 4.0 * beta * beta * kin_1d_val(e, i, j + 2u, beta) -
+             2.0 * beta * static_cast<double>(2u * j + 1u) * kin_1d_val(e, i, j, beta);
+  if (j >= 2u) v += static_cast<double>(j * (j - 1u)) * kin_1d_val(e, i, j - 2u, beta);
+  return v;
+}
+
+inline double dab_kin(const Hermite1D& e, unsigned i, unsigned j, double alpha,
+                      double beta) noexcept {
+  double v = 4.0 * alpha * beta * kin_1d_val(e, i + 1u, j + 1u, beta);
+  if (j > 0u) v -= 2.0 * alpha * static_cast<double>(j) * kin_1d_val(e, i + 1u, j - 1u, beta);
+  if (i > 0u) v -= 2.0 * beta * static_cast<double>(i) * kin_1d_val(e, i - 1u, j + 1u, beta);
+  if (i > 0u && j > 0u) v += static_cast<double>(i * j) * kin_1d_val(e, i - 1u, j - 1u, beta);
+  return v;
+}
+
+inline std::complex<double> hermite_ft_1d_c(const Hermite1D& e, unsigned i, unsigned j,
+                                            double g) noexcept {
+  double re = 0.0, im = 0.0;
+  hermite_fourier_1d(e, i, j, g, re, im);
+  return {re, im};
+}
+
+inline std::complex<double> da1_ft(const Hermite1D& e, unsigned i, unsigned j, double alpha,
+                                   double g) noexcept {
+  auto v = 2.0 * alpha * hermite_ft_1d_c(e, i + 1u, j, g);
+  if (i > 0u) v -= static_cast<double>(i) * hermite_ft_1d_c(e, i - 1u, j, g);
+  return v;
+}
+
+inline std::complex<double> db1_ft(const Hermite1D& e, unsigned i, unsigned j, double beta,
+                                   double g) noexcept {
+  auto v = 2.0 * beta * hermite_ft_1d_c(e, i, j + 1u, g);
+  if (j > 0u) v -= static_cast<double>(j) * hermite_ft_1d_c(e, i, j - 1u, g);
+  return v;
+}
+
+inline std::complex<double> da2_ft(const Hermite1D& e, unsigned i, unsigned j, double alpha,
+                                   double g) noexcept {
+  auto v = 4.0 * alpha * alpha * hermite_ft_1d_c(e, i + 2u, j, g) -
+           2.0 * alpha * static_cast<double>(2u * i + 1u) * hermite_ft_1d_c(e, i, j, g);
+  if (i >= 2u) v += static_cast<double>(i * (i - 1u)) * hermite_ft_1d_c(e, i - 2u, j, g);
+  return v;
+}
+
+inline std::complex<double> db2_ft(const Hermite1D& e, unsigned i, unsigned j, double beta,
+                                   double g) noexcept {
+  auto v = 4.0 * beta * beta * hermite_ft_1d_c(e, i, j + 2u, g) -
+           2.0 * beta * static_cast<double>(2u * j + 1u) * hermite_ft_1d_c(e, i, j, g);
+  if (j >= 2u) v += static_cast<double>(j * (j - 1u)) * hermite_ft_1d_c(e, i, j - 2u, g);
+  return v;
+}
+
+inline std::complex<double> dab_ft(const Hermite1D& e, unsigned i, unsigned j, double alpha,
+                                   double beta, double g) noexcept {
+  auto v = 4.0 * alpha * beta * hermite_ft_1d_c(e, i + 1u, j + 1u, g);
+  if (j > 0u) v -= 2.0 * alpha * static_cast<double>(j) * hermite_ft_1d_c(e, i + 1u, j - 1u, g);
+  if (i > 0u) v -= 2.0 * beta * static_cast<double>(i) * hermite_ft_1d_c(e, i - 1u, j + 1u, g);
+  if (i > 0u && j > 0u) v += static_cast<double>(i * j) * hermite_ft_1d_c(e, i - 1u, j - 1u, g);
+  return v;
+}
+
+/** 1-D Hermite derivative table for one axis (unperturbed, dA, dB, dAA, dBB, dAB). */
+struct AxisHermiteDerivs {
+  std::array<double, 16> e0{};
+  std::array<double, 16> da{};
+  std::array<double, 16> db{};
+  std::array<double, 16> daa{};
+  std::array<double, 16> dbb{};
+  std::array<double, 16> dab{};
+  unsigned t0{};
+  unsigned t1{};
+  unsigned t2{};
+};
+
+inline AxisHermiteDerivs build_axis_hermite_derivs(const Hermite1D& e, unsigned i, unsigned j,
+                                                   double alpha, double beta) noexcept {
+  AxisHermiteDerivs out{};
+  out.t0 = i + j;
+  out.t1 = i + j + 1u;
+  out.t2 = i + j + 2u;
+  for (unsigned t = 0; t <= out.t0; ++t) out.e0[t] = e.at(i, j, t);
+  for (unsigned t = 0; t <= out.t1; ++t) {
+    out.da[t] = da1_e(e, i, j, alpha, t);
+    out.db[t] = db1_e(e, i, j, beta, t);
+  }
+  for (unsigned t = 0; t <= out.t2; ++t) {
+    out.daa[t] = da2_e(e, i, j, alpha, t);
+    out.dbb[t] = db2_e(e, i, j, beta, t);
+    out.dab[t] = dab_e(e, i, j, alpha, beta, t);
+  }
+  return out;
+}
+
+/** Contract 1-D Hermite vectors (fx, fy, fz) against an R_{t,u,v} table (stride rdim). */
+inline double contract_r_xyz(const double* fx, unsigned tx_max, const double* fy, unsigned ty_max,
+                             const double* fz, unsigned tz_max, const double* r_arr,
+                             unsigned rdim) noexcept {
+  double acc = 0.0;
+  for (unsigned tx = 0; tx <= tx_max; ++tx) {
+    const double wx = fx[tx];
+    if (wx == 0.0) continue;
+    for (unsigned ty = 0; ty <= ty_max; ++ty) {
+      const double wxy = wx * fy[ty];
+      if (wxy == 0.0) continue;
+      const std::size_t off = (static_cast<std::size_t>(tx) * rdim + ty) * rdim;
+      for (unsigned tz = 0; tz <= tz_max; ++tz) {
+        const double w = wxy * fz[tz];
+        if (w != 0.0) acc += w * r_arr[off + tz];
+      }
+    }
+  }
+  return acc;
+}
+
+inline std::complex<double> contract_r_xyz_c(const double* fx, unsigned tx_max, const double* fy,
+                                             unsigned ty_max, const double* fz, unsigned tz_max,
+                                             const std::complex<double>* r_arr,
+                                             unsigned rdim) noexcept {
+  std::complex<double> acc{0.0, 0.0};
+  for (unsigned tx = 0; tx <= tx_max; ++tx) {
+    const double wx = fx[tx];
+    if (wx == 0.0) continue;
+    for (unsigned ty = 0; ty <= ty_max; ++ty) {
+      const double wxy = wx * fy[ty];
+      if (wxy == 0.0) continue;
+      const std::size_t off = (static_cast<std::size_t>(tx) * rdim + ty) * rdim;
+      for (unsigned tz = 0; tz <= tz_max; ++tz) {
+        const double w = wxy * fz[tz];
+        if (w != 0.0) acc += w * r_arr[off + tz];
+      }
+    }
+  }
+  return acc;
+}
+
+/** Accumulate all 9 second-order center pairs (X, Y in {A, B, C}) for a translationally
+ * invariant 3-center integral (A^0, B^{T_B}, C^{T_C}) with given (I_AA, I_BB, I_AB)
+ * and complex Bloch weights:
+ *   w0 = w_k * D_{nu,mu} * exp(+i k . T_B)
+ *   ph_b_pos = exp(+i q . T_B), ph_c_pos = exp(+i q . T_C). */
+inline void accumulate_3c_hessian_9pairs(std::size_t at_a, std::size_t at_b, std::size_t at_c,
+                                         const double iaa[3][3], const double ibb[3][3],
+                                         const double iab[3][3], std::complex<double> w0,
+                                         std::complex<double> ph_b_pos,
+                                         std::complex<double> ph_c_pos, std::size_t nmodes,
+                                         std::vector<std::complex<double>>& phi) noexcept {
+  const std::complex<double> ph_b_neg = std::conj(ph_b_pos);
+  const std::complex<double> ph_c_neg = std::conj(ph_c_pos);
+
+  const std::complex<double> w_aa = w0;
+  const std::complex<double> w_bb = w0;
+  const std::complex<double> w_cc = w0;
+  const std::complex<double> w_ab = w0 * ph_b_pos;
+  const std::complex<double> w_ba = w0 * ph_b_neg;
+  const std::complex<double> w_ac = w0 * ph_c_pos;
+  const std::complex<double> w_ca = w0 * ph_c_neg;
+  const std::complex<double> w_bc = w0 * ph_b_neg * ph_c_pos;
+  const std::complex<double> w_cb = w0 * ph_b_pos * ph_c_neg;
+
+  for (int a = 0; a < 3; ++a) {
+    const std::size_t ma_a = 3u * at_a + static_cast<std::size_t>(a);
+    const std::size_t ma_b = 3u * at_b + static_cast<std::size_t>(a);
+    const std::size_t ma_c = 3u * at_c + static_cast<std::size_t>(a);
+    for (int b = 0; b < 3; ++b) {
+      const std::size_t mb_a = 3u * at_a + static_cast<std::size_t>(b);
+      const std::size_t mb_b = 3u * at_b + static_cast<std::size_t>(b);
+      const std::size_t mb_c = 3u * at_c + static_cast<std::size_t>(b);
+
+      const double v_aa = iaa[a][b];
+      const double v_bb = ibb[a][b];
+      const double v_ab = iab[a][b];
+      const double v_ba = iab[b][a];
+      const double v_ac = -(v_aa + v_ab);
+      const double v_bc = -(v_ba + v_bb);
+      const double v_ca = -(v_aa + v_ba);
+      const double v_cb = -(v_ab + v_bb);
+      const double v_cc = v_aa + v_ab + v_ba + v_bb;
+
+      phi[ma_a * nmodes + mb_a] += w_aa * v_aa;
+      phi[ma_b * nmodes + mb_b] += w_bb * v_bb;
+      phi[ma_c * nmodes + mb_c] += w_cc * v_cc;
+      phi[ma_a * nmodes + mb_b] += w_ab * v_ab;
+      phi[ma_b * nmodes + mb_a] += w_ba * v_ba;
+      phi[ma_a * nmodes + mb_c] += w_ac * v_ac;
+      phi[ma_c * nmodes + mb_a] += w_ca * v_ca;
+      phi[ma_b * nmodes + mb_c] += w_bc * v_bc;
+      phi[ma_c * nmodes + mb_b] += w_cb * v_cb;
+    }
+  }
+}
+
+/** Compute 3-D center derivatives (val, dA[3], dB[3], dAA[3][3], dBB[3][3], dAB[3][3])
+ * of a scalar contracted R_{t,u,v} integral from axis Hermite derivative tables. */
+inline void eval_3d_r_derivs(const AxisHermiteDerivs& hx, const AxisHermiteDerivs& hy,
+                             const AxisHermiteDerivs& hz, const double* r_arr, unsigned rdim,
+                             double& val, double da[3], double db[3], double daa[3][3],
+                             double dbb[3][3], double dab[3][3]) noexcept {
+  val = contract_r_xyz(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0, hz.e0.data(), hz.t0, r_arr, rdim);
+
+  da[0] =
+      contract_r_xyz(hx.da.data(), hx.t1, hy.e0.data(), hy.t0, hz.e0.data(), hz.t0, r_arr, rdim);
+  da[1] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.da.data(), hy.t1, hz.e0.data(), hz.t0, r_arr, rdim);
+  da[2] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0, hz.da.data(), hz.t1, r_arr, rdim);
+
+  db[0] =
+      contract_r_xyz(hx.db.data(), hx.t1, hy.e0.data(), hy.t0, hz.e0.data(), hz.t0, r_arr, rdim);
+  db[1] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.db.data(), hy.t1, hz.e0.data(), hz.t0, r_arr, rdim);
+  db[2] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0, hz.db.data(), hz.t1, r_arr, rdim);
+
+  daa[0][0] =
+      contract_r_xyz(hx.daa.data(), hx.t2, hy.e0.data(), hy.t0, hz.e0.data(), hz.t0, r_arr, rdim);
+  daa[1][1] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.daa.data(), hy.t2, hz.e0.data(), hz.t0, r_arr, rdim);
+  daa[2][2] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0, hz.daa.data(), hz.t2, r_arr, rdim);
+  daa[0][1] = daa[1][0] =
+      contract_r_xyz(hx.da.data(), hx.t1, hy.da.data(), hy.t1, hz.e0.data(), hz.t0, r_arr, rdim);
+  daa[0][2] = daa[2][0] =
+      contract_r_xyz(hx.da.data(), hx.t1, hy.e0.data(), hy.t0, hz.da.data(), hz.t1, r_arr, rdim);
+  daa[1][2] = daa[2][1] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.da.data(), hy.t1, hz.da.data(), hz.t1, r_arr, rdim);
+
+  dbb[0][0] =
+      contract_r_xyz(hx.dbb.data(), hx.t2, hy.e0.data(), hy.t0, hz.e0.data(), hz.t0, r_arr, rdim);
+  dbb[1][1] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.dbb.data(), hy.t2, hz.e0.data(), hz.t0, r_arr, rdim);
+  dbb[2][2] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0, hz.dbb.data(), hz.t2, r_arr, rdim);
+  dbb[0][1] = dbb[1][0] =
+      contract_r_xyz(hx.db.data(), hx.t1, hy.db.data(), hy.t1, hz.e0.data(), hz.t0, r_arr, rdim);
+  dbb[0][2] = dbb[2][0] =
+      contract_r_xyz(hx.db.data(), hx.t1, hy.e0.data(), hy.t0, hz.db.data(), hz.t1, r_arr, rdim);
+  dbb[1][2] = dbb[2][1] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.db.data(), hy.t1, hz.db.data(), hz.t1, r_arr, rdim);
+
+  dab[0][0] =
+      contract_r_xyz(hx.dab.data(), hx.t2, hy.e0.data(), hy.t0, hz.e0.data(), hz.t0, r_arr, rdim);
+  dab[1][1] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.dab.data(), hy.t2, hz.e0.data(), hz.t0, r_arr, rdim);
+  dab[2][2] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0, hz.dab.data(), hz.t2, r_arr, rdim);
+  dab[0][1] =
+      contract_r_xyz(hx.da.data(), hx.t1, hy.db.data(), hy.t1, hz.e0.data(), hz.t0, r_arr, rdim);
+  dab[1][0] =
+      contract_r_xyz(hx.db.data(), hx.t1, hy.da.data(), hy.t1, hz.e0.data(), hz.t0, r_arr, rdim);
+  dab[0][2] =
+      contract_r_xyz(hx.da.data(), hx.t1, hy.e0.data(), hy.t0, hz.db.data(), hz.t1, r_arr, rdim);
+  dab[2][0] =
+      contract_r_xyz(hx.db.data(), hx.t1, hy.e0.data(), hy.t0, hz.da.data(), hz.t1, r_arr, rdim);
+  dab[1][2] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.da.data(), hy.t1, hz.db.data(), hz.t1, r_arr, rdim);
+  dab[2][1] =
+      contract_r_xyz(hx.e0.data(), hx.t0, hy.db.data(), hy.t1, hz.da.data(), hz.t1, r_arr, rdim);
+}
+
+/** Contract a shell-pair complex AO matrix [nbf x nbf] into Cartesian [na_cart x nb_cart]
+ * for (sha, shb), optionally transposing (D_{nu, mu} for Tr[D O] = sum_{mu,nu} D_{nu,mu}
+ * O_{mu,nu}). */
+void extract_shell_pair_cart_matrix(const ShellBasisInfo& sha, const ShellBasisInfo& shb,
+                                    const std::vector<std::complex<double>>& mat, std::size_t nbf,
+                                    bool transpose, std::vector<std::complex<double>>& cart_out) {
+  const std::size_t na_cart = sha.cart_components.size();
+  const std::size_t nb_cart = shb.cart_components.size();
+  cart_out.assign(na_cart * nb_cart, {0.0, 0.0});
+  std::vector<std::complex<double>> tmp(sha.ao_count * nb_cart, {0.0, 0.0});
+  for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+    const std::size_t mu = sha.ao_begin + aa;
+    for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+      const std::size_t nu = shb.ao_begin + ab;
+      const auto val = transpose ? mat[nu * nbf + mu] : mat[mu * nbf + nu];
+      if (val == std::complex<double>{0.0, 0.0}) continue;
+      for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+        const double wb = shb.cart_to_ao[ab * nb_cart + cb];
+        if (wb != 0.0) tmp[aa * nb_cart + cb] += wb * val;
+      }
+    }
+  }
+  for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+    for (std::size_t ca = 0; ca < na_cart; ++ca) {
+      const double wa = sha.cart_to_ao[aa * na_cart + ca];
+      if (wa == 0.0) continue;
+      for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+        cart_out[ca * nb_cart + cb] += wa * tmp[aa * nb_cart + cb];
+      }
+    }
+  }
+}
+
+/** Scatter a Cartesian shell-pair block [na_cart x nb_cart] into AO matrix [nbf x nbf]. */
+inline void scatter_cart_to_ao_c(const ShellBasisInfo& sha, const ShellBasisInfo& shb,
+                                 const std::complex<double>* cart, std::size_t nbf,
+                                 std::vector<std::complex<double>>& ao_mat) {
+  const std::size_t na_cart = sha.cart_components.size();
+  const std::size_t nb_cart = shb.cart_components.size();
+  for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+    const std::size_t mu = sha.ao_begin + aa;
+    for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+      const std::size_t nu = shb.ao_begin + ab;
+      std::complex<double> acc{0.0, 0.0};
+      for (std::size_t ca = 0; ca < na_cart; ++ca) {
+        const double wa = sha.cart_to_ao[aa * na_cart + ca];
+        if (wa == 0.0) continue;
+        for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+          const double w = wa * shb.cart_to_ao[ab * nb_cart + cb];
+          if (w != 0.0) acc += w * cart[ca * nb_cart + cb];
+        }
+      }
+      ao_mat[mu * nbf + nu] += acc;
+    }
+  }
+}
+
+/** Symmetrize a complex matrix H <- 0.5 * (H + H^dagger). */
+inline void symmetrize_hermitian_inplace(std::vector<std::complex<double>>& mat,
+                                         std::size_t n) noexcept {
+  for (std::size_t i = 0; i < n; ++i) {
+    mat[i * n + i] = {mat[i * n + i].real(), 0.0};
+    for (std::size_t j = 0; j < i; ++j) {
+      const auto sym = 0.5 * (mat[i * n + j] + std::conj(mat[j * n + i]));
+      mat[i * n + j] = sym;
+      mat[j * n + i] = std::conj(sym);
+    }
+  }
+}
+
+}  // namespace
+
+bool evaluate_periodic_ion_ewald_qpoint_hessian(const core::PeriodicCell& cell,
+                                                const std::vector<core::Atom>& atoms,
+                                                const std::array<double, 3>& q_fractional,
+                                                double eta_override, double tolerance,
+                                                std::vector<std::complex<double>>& hessian_q_out,
+                                                std::string& error) {
+  const std::size_t nat = atoms.size();
+  if (nat == 0u) {
+    error = "periodic ion Ewald q-point Hessian requires at least one atom";
+    return false;
+  }
+  const std::size_t n3 = 3u * nat;
+  hessian_q_out.assign(n3 * n3, {0.0, 0.0});
+
+  const std::array<double, 3> q_frac{
+      wrap_q_mhalf_half(q_fractional[0]),
+      wrap_q_mhalf_half(q_fractional[1]),
+      wrap_q_mhalf_half(q_fractional[2]),
+  };
+  const bool q_is_zero = (std::abs(q_frac[0]) <= 1.0e-12 && std::abs(q_frac[1]) <= 1.0e-12 &&
+                          std::abs(q_frac[2]) <= 1.0e-12);
+  const auto& recip = cell.reciprocal_lattice();
+  const std::array<double, 3> q_cart{
+      q_frac[0] * recip[0] + q_frac[1] * recip[3] + q_frac[2] * recip[6],
+      q_frac[0] * recip[1] + q_frac[1] * recip[4] + q_frac[2] * recip[7],
+      q_frac[0] * recip[2] + q_frac[1] * recip[5] + q_frac[2] * recip[8],
+  };
+
+  const double eta = (eta_override > 0.0 && std::isfinite(eta_override))
+                         ? eta_override
+                         : select_default_ewald_eta(cell);
+  const double vol = cell.volume();
+  const double tol = std::clamp(tolerance, 1.0e-15, 1.0e-8);
+
+  double max_z = 0.0;
+  for (const auto& atom : atoms) {
+    max_z = std::max(max_z, std::abs(static_cast<double>(atom.ionic_charge())));
+  }
+  const double z2_scale = std::max(1.0, max_z * max_z);
+
+  const double dir_cut = search_erfc_cutoff(eta, tol / z2_scale, 2u);
+  const double rec_cut = search_recip_ewald_cutoff(eta, vol, tol / z2_scale, 2u);
+
+  std::vector<core::LatticeTranslation> dtrans;
+  std::vector<core::ReciprocalVector> gvecs_q, gvecs_0;
+  if (!collect_direct_translations(cell, dir_cut, dtrans, error)) return false;
+  if (!collect_full_sphere_shifted_g_vectors(cell, q_cart, q_is_zero, rec_cut, gvecs_q, error)) {
+    return false;
+  }
+  if (!collect_full_sphere_shifted_g_vectors(cell, {0.0, 0.0, 0.0}, true, rec_cut, gvecs_0,
+                                             error)) {
+    return false;
+  }
+
+  const auto& dnorms = cell.direct_norms();
+  const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
+  const double tr_break_sq = (dir_cut + half_diag) * (dir_cut + half_diag);
+  const double two_eta_over_sqrtpi = 2.0 * eta / kSqrtPi;
+
+  // 1. Direct-space harmonic force constants.
+  for (std::size_t i = 0; i < nat; ++i) {
+    const double zi = static_cast<double>(atoms[i].ionic_charge());
+    if (zi == 0.0) continue;
+    for (std::size_t j = 0; j < nat; ++j) {
+      const double zj = static_cast<double>(atoms[j].ionic_charge());
+      if (zj == 0.0) continue;
+      const double zij = zi * zj;
+      std::array<double, 3> shift_j0{};
+      std::array<double, 3> n_j0{};
+      min_image_shift_b0(cell, atoms[j].position, atoms[i].position, shift_j0, n_j0);
+      const std::array<double, 3> base{
+          atoms[i].position[0] - (atoms[j].position[0] + shift_j0[0]),
+          atoms[i].position[1] - (atoms[j].position[1] + shift_j0[1]),
+          atoms[i].position[2] - (atoms[j].position[2] + shift_j0[2]),
+      };
+
+      for (const auto& tr : dtrans) {
+        if (tr.norm_squared > tr_break_sq) break;
+        const double dx = base[0] - tr.vector[0];
+        const double dy = base[1] - tr.vector[1];
+        const double dz = base[2] - tr.vector[2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        const double r = std::sqrt(r2);
+        if (r < kZeroDistEps || r > dir_cut) continue;
+
+        const double erfc_er = std::erfc(eta * r);
+        const double exp_er = std::exp(-eta * eta * r2);
+        const double inv_r = 1.0 / r;
+        const double inv_r2 = inv_r * inv_r;
+        const double f = -(erfc_er * inv_r + two_eta_over_sqrtpi * exp_er) * inv_r2;
+        const double g =
+            (3.0 * erfc_er * inv_r + two_eta_over_sqrtpi * exp_er * (3.0 + 2.0 * eta * eta * r2)) *
+            inv_r2 * inv_r2;
+
+        double cq = 1.0, sq = 0.0;
+        if (!q_is_zero) {
+          bloch_phase_from_shifts(q_frac, n_j0, tr.shift, cq, sq);
+        }
+        const std::complex<double> ph_q{cq, sq};
+        const double d[3]{dx, dy, dz};
+        for (int a = 0; a < 3; ++a) {
+          const std::size_t row = 3u * i + static_cast<std::size_t>(a);
+          for (int b = 0; b < 3; ++b) {
+            const double hab = zij * ((a == b ? f : 0.0) + g * d[a] * d[b]);
+            hessian_q_out[row * n3 + (3u * j + static_cast<std::size_t>(b))] -= hab * ph_q;
+            hessian_q_out[row * n3 + (3u * i + static_cast<std::size_t>(b))] += hab;
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Reciprocal-space inter-atomic term at K = G + q != 0.
+  const double inv_4eta2 = 0.25 / (eta * eta);
+  for (const auto& gv : gvecs_q) {
+    const double k2 = gv.norm_squared;
+    if (k2 < 1.0e-24) continue;
+    const double w = (4.0 * kPi / vol) * std::exp(-k2 * inv_4eta2) / k2;
+    for (std::size_t i = 0; i < nat; ++i) {
+      const double zi = static_cast<double>(atoms[i].ionic_charge());
+      if (zi == 0.0) continue;
+      for (std::size_t j = 0; j < nat; ++j) {
+        const double zj = static_cast<double>(atoms[j].ionic_charge());
+        if (zj == 0.0) continue;
+        const double kr = gv.vector[0] * (atoms[i].position[0] - atoms[j].position[0]) +
+                          gv.vector[1] * (atoms[i].position[1] - atoms[j].position[1]) +
+                          gv.vector[2] * (atoms[i].position[2] - atoms[j].position[2]);
+        const std::complex<double> pref =
+            (w * zi * zj) * std::complex<double>{std::cos(kr), std::sin(kr)};
+        for (int a = 0; a < 3; ++a) {
+          const std::size_t row = 3u * i + static_cast<std::size_t>(a);
+          for (int b = 0; b < 3; ++b) {
+            hessian_q_out[row * n3 + (3u * j + static_cast<std::size_t>(b))] +=
+                pref * (gv.vector[a] * gv.vector[b]);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Reciprocal-space on-site term at G != 0 (acoustic sum rule counterterm).
+  for (const auto& gv : gvecs_0) {
+    const double g2 = gv.norm_squared;
+    if (g2 < 1.0e-24) continue;
+    const double w = (4.0 * kPi / vol) * std::exp(-g2 * inv_4eta2) / g2;
+    double s_re = 0.0, s_im = 0.0;
+    for (const auto& atom : atoms) {
+      const double z = static_cast<double>(atom.ionic_charge());
+      const double gr = gv.vector[0] * atom.position[0] + gv.vector[1] * atom.position[1] +
+                        gv.vector[2] * atom.position[2];
+      s_re += z * std::cos(gr);
+      s_im += z * std::sin(gr);
+    }
+    for (std::size_t i = 0; i < nat; ++i) {
+      const double zi = static_cast<double>(atoms[i].ionic_charge());
+      if (zi == 0.0) continue;
+      const double gr = gv.vector[0] * atoms[i].position[0] + gv.vector[1] * atoms[i].position[1] +
+                        gv.vector[2] * atoms[i].position[2];
+      const double re_dot = std::cos(gr) * s_re + std::sin(gr) * s_im;
+      const double fac = -w * zi * re_dot;
+      for (int a = 0; a < 3; ++a) {
+        const std::size_t row = 3u * i + static_cast<std::size_t>(a);
+        for (int b = 0; b < 3; ++b) {
+          hessian_q_out[row * n3 + (3u * i + static_cast<std::size_t>(b))] +=
+              fac * gv.vector[a] * gv.vector[b];
+        }
+      }
+    }
+  }
+
+  symmetrize_hermitian_inplace(hessian_q_out, n3);
+  return true;
+}
+
+bool PeriodicRsGdfQPoint::apply_coulomb_j_q(
+    const std::vector<std::vector<std::complex<double>>>& delta_d_kq,
+    std::vector<std::vector<std::complex<double>>>& delta_j_kq, std::string& error) const {
+  const std::size_t nk = kpoints.size();
+  const std::size_t nbf2 = nbf * nbf;
+  if (nk == 0u || delta_d_kq.size() != nk || l_kq.size() != nk) {
+    error = "PeriodicRsGdfQPoint::apply_coulomb_j_q k-point count mismatch";
+    return false;
+  }
+  std::vector<std::complex<double>> z(rank, {0.0, 0.0});
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (delta_d_kq[m].size() != nbf2) {
+      error = "PeriodicRsGdfQPoint::apply_coulomb_j_q density block size mismatch";
+      return false;
+    }
+    const double wk = kpoints[m].weight;
+    const auto* dm = delta_d_kq[m].data();
+    const auto* lm = l_kq[m].data();
+    for (std::size_t r = 0; r < rank; ++r) {
+      const auto* lr = lm + r * nbf2;
+      std::complex<double> acc{0.0, 0.0};
+      for (std::size_t idx = 0; idx < nbf2; ++idx) {
+        acc += std::conj(lr[idx]) * dm[idx];
+      }
+      z[r] += wk * acc;
+    }
+  }
+
+  delta_j_kq.assign(nk, std::vector<std::complex<double>>(nbf2, {0.0, 0.0}));
+  for (std::size_t m = 0; m < nk; ++m) {
+    auto* jm = delta_j_kq[m].data();
+    const auto* lm = l_kq[m].data();
+    for (std::size_t r = 0; r < rank; ++r) {
+      const auto zr = z[r];
+      if (zr == std::complex<double>{0.0, 0.0}) continue;
+      const auto* lr = lm + r * nbf2;
+      for (std::size_t idx = 0; idx < nbf2; ++idx) {
+        jm[idx] += lr[idx] * zr;
+      }
+    }
+  }
+  return true;
+}
+
+bool build_periodic_qpoint_dfpt_integrals(
+    const core::PeriodicCell& cell, const core::System& orbital_system,
+    const core::System& auxiliary_system, const std::vector<core::PeriodicKPoint>& kpoints,
+    const std::array<double, 3>& q_fractional,
+    const std::vector<std::vector<std::complex<double>>>& densities_k,
+    const std::vector<std::vector<std::complex<double>>>& energy_weighted_densities_k,
+    const std::vector<double>& fitted_coeffs_q0, const PeriodicGaussianOptions& options,
+    PeriodicQPointDfptIntegrals& out, std::string& error) {
+  const std::size_t nat = orbital_system.atoms.size();
+  const std::size_t nk = kpoints.size();
+  if (nat == 0u || nk == 0u) {
+    error = "periodic q-point DFPT integrals require non-empty atoms and k-points";
+    return false;
+  }
+  std::size_t nbf = 0;
+  std::size_t naux = 0;
+  const auto orb_shells = prepare_shell_info(orbital_system, nbf);
+  const auto aux_shells = prepare_shell_info(auxiliary_system, naux);
+  if (nbf == 0u || naux == 0u) {
+    error = "periodic q-point DFPT integrals require non-empty orbital and auxiliary bases";
+    return false;
+  }
+  if (densities_k.size() != nk || energy_weighted_densities_k.size() != nk ||
+      fitted_coeffs_q0.size() != naux) {
+    error = "periodic q-point DFPT integral input size mismatch";
+    return false;
+  }
+
+  const std::size_t nmodes = 3u * nat;
+  const std::size_t nbf2 = nbf * nbf;
+
+  const std::array<double, 3> q_frac{
+      wrap_q_mhalf_half(q_fractional[0]),
+      wrap_q_mhalf_half(q_fractional[1]),
+      wrap_q_mhalf_half(q_fractional[2]),
+  };
+  const bool q_is_zero = (std::abs(q_frac[0]) <= 1.0e-12 && std::abs(q_frac[1]) <= 1.0e-12 &&
+                          std::abs(q_frac[2]) <= 1.0e-12);
+  const auto& recip = cell.reciprocal_lattice();
+  const std::array<double, 3> q_cart{
+      q_frac[0] * recip[0] + q_frac[1] * recip[3] + q_frac[2] * recip[6],
+      q_frac[0] * recip[1] + q_frac[1] * recip[4] + q_frac[2] * recip[7],
+      q_frac[0] * recip[2] + q_frac[1] * recip[5] + q_frac[2] * recip[8],
+  };
+
+  out = {};
+  out.q_gdf.nbf = nbf;
+  out.q_gdf.naux = naux;
+  out.q_gdf.q_frac = q_frac;
+  out.q_gdf.q_cart = q_cart;
+  out.q_gdf.q_is_zero = q_is_zero;
+  out.q_gdf.kpoints = kpoints;
+
+  out.s1_kq.assign(nmodes, std::vector<std::vector<std::complex<double>>>(
+                               nk, std::vector<std::complex<double>>(nbf2, {0.0, 0.0})));
+  out.h1_kq.assign(nmodes, std::vector<std::vector<std::complex<double>>>(
+                               nk, std::vector<std::complex<double>>(nbf2, {0.0, 0.0})));
+  out.j1_skel_kq.assign(nmodes, std::vector<std::vector<std::complex<double>>>(
+                                    nk, std::vector<std::complex<double>>(nbf2, {0.0, 0.0})));
+  out.phi_1e_q.assign(nmodes * nmodes, {0.0, 0.0});
+  out.phi_df_skel_q.assign(nmodes * nmodes, {0.0, 0.0});
+
+  const double tol = std::clamp(options.screening_tolerance, 1.0e-15, 1.0e-8);
+  const double vol = cell.volume();
+  const double eta = (options.ewald_eta_override > 0.0 && std::isfinite(options.ewald_eta_override))
+                         ? options.ewald_eta_override
+                         : select_default_ewald_eta(cell);
+  const double omega = (options.df_omega_override > 0.0 && std::isfinite(options.df_omega_override))
+                           ? options.df_omega_override
+                           : select_default_df_omega(cell);
+  out.q_gdf.omega = omega;
+
+  double max_z = 0.0;
+  double sum_z = 0.0;
+  for (const auto& atom : orbital_system.atoms) {
+    const double z = static_cast<double>(atom.ionic_charge());
+    max_z = std::max(max_z, std::abs(z));
+    sum_z += z;
+  }
+  double min_orb_exp = std::numeric_limits<double>::infinity();
+  unsigned max_orb_l = 0u;
+  for (const auto& s : orb_shells) {
+    min_orb_exp = std::min(min_orb_exp, s.min_exponent);
+    max_orb_l = std::max(max_orb_l, s.l);
+  }
+  double min_aux_exp = std::numeric_limits<double>::infinity();
+  unsigned max_aux_l = 0u;
+  for (const auto& s : aux_shells) {
+    min_aux_exp = std::min(min_aux_exp, s.min_exponent);
+    max_aux_l = std::max(max_aux_l, s.l);
+  }
+  if (2u * max_orb_l + max_aux_l + 2u > kMaxRangeOrder || 2u * max_aux_l + 2u > kMaxRangeOrder) {
+    error = "periodic q-point DFPT angular momentum exceeds kMaxRangeOrder bound";
+    return false;
+  }
+
+  const double log_tol = std::max(1.0, -std::log(tol) + 3.0);
+  const double max_orb_pair_r = std::sqrt(2.0 * log_tol / std::max(min_orb_exp, 1.0e-6));
+  const auto& dnorms = cell.direct_norms();
+  const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
+
+  std::vector<core::LatticeTranslation> orb_pair_trans;
+  if (!collect_direct_translations(cell, max_orb_pair_r, orb_pair_trans, error)) return false;
+
+  const double eff_w_nuc =
+      1.0 / std::sqrt(1.0 / (eta * eta) + 1.0 / std::max(2.0 * min_orb_exp, 1.0e-6));
+  const double sr_cut_nuc =
+      search_erfc_cutoff(eff_w_nuc, tol / std::max(1.0, max_z), 2u * max_orb_l + 2u);
+  std::vector<core::LatticeTranslation> nuc_trans;
+  if (!collect_direct_translations(cell, sr_cut_nuc, nuc_trans, error)) return false;
+
+  const double min_rho_2c = 0.5 * min_aux_exp;
+  const double eff_w_2c =
+      1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / std::max(min_rho_2c, 1.0e-6));
+  const double sr_cut_2c = search_erfc_cutoff(eff_w_2c, tol, 2u * max_aux_l + 2u);
+  std::vector<core::LatticeTranslation> trans_2c;
+  if (!collect_direct_translations(cell, sr_cut_2c, trans_2c, error)) return false;
+
+  const double min_rho_3c = (2.0 * min_orb_exp * min_aux_exp) / (2.0 * min_orb_exp + min_aux_exp);
+  const double eff_w_3c =
+      1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / std::max(min_rho_3c, 1.0e-6));
+  const double sr_cut_3c = search_erfc_cutoff(eff_w_3c, tol, 2u * max_orb_l + max_aux_l + 2u);
+  std::vector<core::LatticeTranslation> trans_3c;
+  if (!collect_direct_translations(cell, sr_cut_3c, trans_3c, error)) return false;
+
+  const double rec_cut_nuc =
+      search_recip_ewald_cutoff(eta, vol, tol / std::max(1.0, max_z), 2u * max_orb_l + 2u);
+  const double rec_cut_df = search_recip_ewald_cutoff(
+      omega, vol, tol, std::max(2u * max_aux_l, 2u * max_orb_l + max_aux_l) + 2u);
+  const double rec_cut_all = std::max(rec_cut_nuc, rec_cut_df);
+
+  std::vector<core::ReciprocalVector> gvecs_0, gvecs_q;
+  if (!collect_full_sphere_shifted_g_vectors(cell, {0.0, 0.0, 0.0}, true, rec_cut_all, gvecs_0,
+                                             error)) {
+    return false;
+  }
+  if (!collect_full_sphere_shifted_g_vectors(cell, q_cart, q_is_zero, rec_cut_all, gvecs_q,
+                                             error)) {
+    return false;
+  }
+  const std::size_t ng0 = gvecs_0.size();
+  const std::size_t ngq = gvecs_q.size();
+
+  // Auxiliary FTs at G != 0 and K = G + q != 0, plus monopoles Q_P.
+  std::vector<double> ft_aux0_re, ft_aux0_im, aux_monopoles;
+  std::vector<double> ft_auxq_re, ft_auxq_im, aux_monopoles_dummy;
+  evaluate_ft_aux_gamma(aux_shells, naux, gvecs_0, ft_aux0_re, ft_aux0_im, aux_monopoles);
+  evaluate_ft_aux_gamma(aux_shells, naux, gvecs_q, ft_auxq_re, ft_auxq_im, aux_monopoles_dummy);
+
+  double c0_monopole_sum = 0.0;
+  for (std::size_t p = 0; p < naux; ++p) c0_monopole_sum += fitted_coeffs_q0[p] * aux_monopoles[p];
+
+  // Precompute Cartesian-space unperturbed auxiliary coefficients c0_cart[sp][cp].
+  std::vector<std::vector<double>> c0_cart(aux_shells.size());
+  for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+    const auto& shp = aux_shells[sp];
+    const std::size_t np_cart = shp.cart_components.size();
+    c0_cart[sp].assign(np_cart, 0.0);
+    for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+      const double cval = fitted_coeffs_q0[shp.ao_begin + ap];
+      if (cval == 0.0) continue;
+      for (std::size_t cp = 0; cp < np_cart; ++cp) {
+        c0_cart[sp][cp] += cval * shp.cart_to_ao[ap * np_cart + cp];
+      }
+    }
+  }
+
+  std::vector<std::vector<Hermite1D>> aux_hermites(aux_shells.size());
+  for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+    aux_hermites[sp].reserve(aux_shells[sp].primitives.size());
+    for (const auto& pr : aux_shells[sp].primitives) {
+      aux_hermites[sp].push_back(build_single_hermite_1d(aux_shells[sp].l, pr.exponent));
+    }
+  }
+
+  const double inv_4eta2 = 0.25 / (eta * eta);
+  const double inv_4w2 = 0.25 / (omega * omega);
+  const double bg_nuc = (kPi / (vol * eta * eta)) * sum_z;
+  const double bg_df = -(kPi / (vol * omega * omega)) * c0_monopole_sum;
+  const double bg_df_2c = -(kPi / (vol * omega * omega));
+
+  // Precompute k+q and k-q fractional coordinates per k-point.
+  std::vector<std::array<double, 3>> k_plus_q(nk), k_minus_q(nk);
+  for (std::size_t m = 0; m < nk; ++m) {
+    for (int d = 0; d < 3; ++d) {
+      k_plus_q[m][d] = kpoints[m].fractional[d] + q_frac[d];
+      k_minus_q[m][d] = kpoints[m].fractional[d] - q_frac[d];
+    }
+  }
+
+  // ============================================================================
+  // PART 1: 2-center auxiliary metric M(q), V(q), M^(1)(q) c0, and c0^T M^(2)(q) c0
+  // ============================================================================
+  std::vector<double> m_re(naux * naux, 0.0), m_im(naux * naux, 0.0);
+  std::vector<std::vector<std::complex<double>>> m1_c0(
+      nmodes, std::vector<std::complex<double>>(naux, {0.0, 0.0}));
+  std::vector<std::complex<double>> c0_m2_c0(nmodes * nmodes, {0.0, 0.0});
+
+  {
+    std::vector<double> r_scratch, r0;
+    for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+      const auto& shp = aux_shells[sp];
+      const std::size_t np_cart = shp.cart_components.size();
+      for (std::size_t sq = 0; sq < aux_shells.size(); ++sq) {
+        const auto& shq = aux_shells[sq];
+        const std::size_t nq_cart = shq.cart_components.size();
+        const unsigned lmax = shp.l + shq.l + 2u;
+        const unsigned rdim = lmax + 1u;
+        const std::size_t r_size = static_cast<std::size_t>(rdim) * rdim * rdim;
+
+        std::array<double, 3> shift_q0{}, n_q0{};
+        min_image_shift_b0(cell, shq.center, shp.center, shift_q0, n_q0);
+        const std::array<double, 3> base_pq{
+            shp.center[0] - (shq.center[0] + shift_q0[0]),
+            shp.center[1] - (shq.center[1] + shift_q0[1]),
+            shp.center[2] - (shq.center[2] + shift_q0[2]),
+        };
+
+        std::vector<std::complex<double>> cart_m(np_cart * nq_cart, {0.0, 0.0});
+        std::vector<std::complex<double>> cart_dp(3u * np_cart * nq_cart, {0.0, 0.0});
+        std::vector<std::complex<double>> cart_dq(3u * np_cart * nq_cart, {0.0, 0.0});
+        double c0_dpp[3][3]{};
+        std::complex<double> c0_dpq[3][3]{};
+
+        for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+          const double gp = shp.primitives[ip].exponent;
+          const double cp = shp.primitives[ip].coefficient;
+          const auto& ep = aux_hermites[sp][ip];
+          for (std::size_t iq = 0; iq < shq.primitives.size(); ++iq) {
+            const double gq = shq.primitives[iq].exponent;
+            const double cq = shq.primitives[iq].coefficient;
+            const auto& eq = aux_hermites[sq][iq];
+            const double rho = (gp * gq) / (gp + gq);
+            const double eff_w = 1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / rho);
+            const double pcut = search_erfc_cutoff(eff_w, tol, lmax);
+            const double pcut_sq = pcut * pcut;
+            const double tr_break_sq = (pcut + half_diag) * (pcut + half_diag);
+            const double pre =
+                cp * cq * (2.0 * std::pow(kPi, 2.5)) / (gp * gq * std::sqrt(gp + gq));
+
+            std::vector<double> r_sum0(r_size, 0.0);
+            std::vector<std::complex<double>> r_sumq(r_size, {0.0, 0.0});
+            bool any = false;
+            for (const auto& tr : trans_2c) {
+              if (tr.norm_squared > tr_break_sq) break;
+              const double rx = base_pq[0] - tr.vector[0];
+              const double ry = base_pq[1] - tr.vector[1];
+              const double rz = base_pq[2] - tr.vector[2];
+              if (rx * rx + ry * ry + rz * rz > pcut_sq) continue;
+              if (!build_sr_coulomb_r(lmax, rho, rx, ry, rz, omega, r_scratch, r0)) {
+                error = "periodic q-point DFPT 2c SR moment failed";
+                return false;
+              }
+              double cq_ph = 1.0, sq_ph = 0.0;
+              if (!q_is_zero) bloch_phase_from_shifts(q_frac, n_q0, tr.shift, cq_ph, sq_ph);
+              const std::complex<double> ph{cq_ph, sq_ph};
+              for (std::size_t k = 0; k < r_size; ++k) {
+                r_sum0[k] += r0[k];
+                r_sumq[k] += ph * r0[k];
+              }
+              any = true;
+            }
+            if (!any) continue;
+
+            for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+              const auto& lp = shp.cart_components[cp_i];
+              const double c0p = c0_cart[sp][cp_i];
+              for (std::size_t cq_i = 0; cq_i < nq_cart; ++cq_i) {
+                const auto& lq = shq.cart_components[cq_i];
+                const double c0pq = c0p * c0_cart[sq][cq_i];
+                std::complex<double> val_q{0.0, 0.0};
+                double dp_0[3]{0.0, 0.0, 0.0};
+                std::complex<double> dq_q[3]{};
+                double d2_0[3][3]{};
+                std::complex<double> d2_q[3][3]{};
+
+                for (unsigned tx = 0; tx <= lp[0]; ++tx) {
+                  const double etx = ep.at(lp[0], 0, tx);
+                  if (etx == 0.0) continue;
+                  for (unsigned ty = 0; ty <= lp[1]; ++ty) {
+                    const double ety = etx * ep.at(lp[1], 0, ty);
+                    if (ety == 0.0) continue;
+                    for (unsigned tz = 0; tz <= lp[2]; ++tz) {
+                      const double etz = ety * ep.at(lp[2], 0, tz);
+                      if (etz == 0.0) continue;
+                      for (unsigned gx = 0; gx <= lq[0]; ++gx) {
+                        const double egx = etz * eq.at(lq[0], 0, gx) * ((gx & 1u) ? -1.0 : 1.0);
+                        if (egx == 0.0) continue;
+                        for (unsigned gy = 0; gy <= lq[1]; ++gy) {
+                          const double egy = egx * eq.at(lq[1], 0, gy) * ((gy & 1u) ? -1.0 : 1.0);
+                          if (egy == 0.0) continue;
+                          for (unsigned gz = 0; gz <= lq[2]; ++gz) {
+                            const double w = egy * eq.at(lq[2], 0, gz) * ((gz & 1u) ? -1.0 : 1.0);
+                            if (w == 0.0) continue;
+                            const unsigned T = tx + gx;
+                            const unsigned U = ty + gy;
+                            const unsigned V = tz + gz;
+                            auto ridx = [rdim](unsigned t, unsigned u, unsigned v) -> std::size_t {
+                              return (static_cast<std::size_t>(t) * rdim + u) * rdim + v;
+                            };
+                            val_q += w * r_sumq[ridx(T, U, V)];
+                            dp_0[0] += w * r_sum0[ridx(T + 1u, U, V)];
+                            dp_0[1] += w * r_sum0[ridx(T, U + 1u, V)];
+                            dp_0[2] += w * r_sum0[ridx(T, U, V + 1u)];
+                            dq_q[0] -= w * r_sumq[ridx(T + 1u, U, V)];
+                            dq_q[1] -= w * r_sumq[ridx(T, U + 1u, V)];
+                            dq_q[2] -= w * r_sumq[ridx(T, U, V + 1u)];
+                            if (c0pq != 0.0) {
+                              for (int a = 0; a < 3; ++a) {
+                                const unsigned ta = T + (a == 0 ? 1u : 0u);
+                                const unsigned ua = U + (a == 1 ? 1u : 0u);
+                                const unsigned va = V + (a == 2 ? 1u : 0u);
+                                for (int b = 0; b < 3; ++b) {
+                                  const std::size_t idx2 =
+                                      ridx(ta + (b == 0 ? 1u : 0u), ua + (b == 1 ? 1u : 0u),
+                                           va + (b == 2 ? 1u : 0u));
+                                  d2_0[a][b] += w * r_sum0[idx2];
+                                  d2_q[a][b] -= w * r_sumq[idx2];
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                const std::size_t pq_c = cp_i * nq_cart + cq_i;
+                cart_m[pq_c] += pre * val_q;
+                for (int a = 0; a < 3; ++a) {
+                  cart_dp[static_cast<std::size_t>(a) * np_cart * nq_cart + pq_c] += pre * dp_0[a];
+                  cart_dq[static_cast<std::size_t>(a) * np_cart * nq_cart + pq_c] += pre * dq_q[a];
+                }
+                if (c0pq != 0.0) {
+                  const double w2 = pre * c0pq;
+                  for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) {
+                      c0_dpp[a][b] += w2 * d2_0[a][b];
+                      c0_dpq[a][b] += w2 * d2_q[a][b];
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Scatter 2c M(q) and M^(1)(q) c0 into AO basis.
+        for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+          const std::size_t p_idx = shp.ao_begin + ap;
+          for (std::size_t aq = 0; aq < shq.ao_count; ++aq) {
+            const std::size_t q_idx = shq.ao_begin + aq;
+            std::complex<double> mv{0.0, 0.0};
+            std::complex<double> dpv[3]{}, dqv[3]{};
+            for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+              const double wp = shp.cart_to_ao[ap * np_cart + cp_i];
+              if (wp == 0.0) continue;
+              for (std::size_t cq_i = 0; cq_i < nq_cart; ++cq_i) {
+                const double w = wp * shq.cart_to_ao[aq * nq_cart + cq_i];
+                if (w == 0.0) continue;
+                const std::size_t pq_c = cp_i * nq_cart + cq_i;
+                mv += w * cart_m[pq_c];
+                for (int a = 0; a < 3; ++a) {
+                  dpv[a] += w * cart_dp[static_cast<std::size_t>(a) * np_cart * nq_cart + pq_c];
+                  dqv[a] += w * cart_dq[static_cast<std::size_t>(a) * np_cart * nq_cart + pq_c];
+                }
+              }
+            }
+            m_re[p_idx * naux + q_idx] += mv.real();
+            m_im[p_idx * naux + q_idx] += mv.imag();
+            const double c0q = fitted_coeffs_q0[q_idx];
+            if (c0q != 0.0) {
+              for (int a = 0; a < 3; ++a) {
+                m1_c0[3u * shp.atom_index + static_cast<std::size_t>(a)][p_idx] += c0q * dpv[a];
+                m1_c0[3u * shq.atom_index + static_cast<std::size_t>(a)][p_idx] += c0q * dqv[a];
+              }
+            }
+          }
+        }
+        // Accumulate c0^T M^(2,SR)(q) c0: (P,P) + (Q,Q) + (P,Q) + (Q,P).
+        for (int a = 0; a < 3; ++a) {
+          const std::size_t mp_a = 3u * shp.atom_index + static_cast<std::size_t>(a);
+          const std::size_t mq_a = 3u * shq.atom_index + static_cast<std::size_t>(a);
+          for (int b = 0; b < 3; ++b) {
+            const std::size_t mp_b = 3u * shp.atom_index + static_cast<std::size_t>(b);
+            const std::size_t mq_b = 3u * shq.atom_index + static_cast<std::size_t>(b);
+            // Since (sp, sq) loops over all ordered pairs, (P,P) and (Q,Q) each appear once
+            // with the same d2_0 value, while (P,Q) has exp(+iq.T_Q) and (Q,P) has exp(-iq.T_Q).
+            c0_m2_c0[mp_a * nmodes + mp_b] += c0_dpp[a][b];
+            c0_m2_c0[mq_a * nmodes + mq_b] += c0_dpp[a][b];
+            c0_m2_c0[mp_a * nmodes + mq_b] += c0_dpq[a][b];
+            c0_m2_c0[mq_a * nmodes + mp_b] += std::conj(c0_dpq[b][a]);
+          }
+        }
+      }
+    }
+  }
+
+  // Add LR reciprocal-space 2c M(q), M^(1)(q) c0, and c0^T M^(2)(q) c0.
+  std::vector<std::size_t> aux_atom(naux, 0u);
+  for (const auto& sh : aux_shells) {
+    for (std::size_t a = 0; a < sh.ao_count; ++a) aux_atom[sh.ao_begin + a] = sh.atom_index;
+  }
+
+  // Unperturbed aux density FT: rho_aux0(G) = sum_Q c0_Q chi_Q(G) [ng0].
+  std::vector<std::complex<double>> rho_aux0_g(ng0, {0.0, 0.0});
+  for (std::size_t ig = 0; ig < ng0; ++ig) {
+    std::complex<double> acc{0.0, 0.0};
+    for (std::size_t q_i = 0; q_i < naux; ++q_i) {
+      const double c0q = fitted_coeffs_q0[q_i];
+      if (c0q != 0.0) {
+        acc += c0q * std::complex<double>{ft_aux0_re[q_i * ng0 + ig], ft_aux0_im[q_i * ng0 + ig]};
+      }
+    }
+    rho_aux0_g[ig] = acc;
+  }
+
+  // Per-atom unperturbed aux FT at K = G + q: rho_aux_at(atom, K) = sum_{Q in atom} c0_Q chi_Q(K).
+  std::vector<std::vector<std::complex<double>>> rho_aux_atom_q(
+      nat, std::vector<std::complex<double>>(ngq, {0.0, 0.0}));
+  for (std::size_t q_i = 0; q_i < naux; ++q_i) {
+    const double c0q = fitted_coeffs_q0[q_i];
+    if (c0q == 0.0) continue;
+    auto& dst = rho_aux_atom_q[aux_atom[q_i]];
+    for (std::size_t ig = 0; ig < ngq; ++ig) {
+      dst[ig] += c0q * std::complex<double>{ft_auxq_re[q_i * ngq + ig], ft_auxq_im[q_i * ngq + ig]};
+    }
+  }
+
+  // LR M(q) and M^(1,LR)(q) c0 + c0^T M^(2,LR)(q) c0.
+  for (std::size_t ig = 0; ig < ngq; ++ig) {
+    const double k2 = gvecs_q[ig].norm_squared;
+    if (k2 < 1.0e-24) continue;
+    const double wg = (4.0 * kPi / vol) * std::exp(-k2 * inv_4w2) / k2;
+    const auto& kv = gvecs_q[ig].vector;
+    for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+      const std::complex<double> cp{ft_auxq_re[p_i * ngq + ig], ft_auxq_im[p_i * ngq + ig]};
+      const std::complex<double> wcp = wg * cp;
+      for (std::size_t q_i = 0; q_i < naux; ++q_i) {
+        const std::complex<double> cq_conj{ft_auxq_re[q_i * ngq + ig], -ft_auxq_im[q_i * ngq + ig]};
+        const auto term = wcp * cq_conj;
+        m_re[p_i * naux + q_i] += term.real();
+        m_im[p_i * naux + q_i] += term.imag();
+      }
+      // Moving Q at K = G + q: factor (-i K_a) on conj(chi_Q(K)).
+      for (std::size_t at = 0; at < nat; ++at) {
+        const auto term = wcp * std::conj(rho_aux_atom_q[at][ig]);
+        const std::complex<double> neg_i_term{term.imag(), -term.real()};
+        for (int a = 0; a < 3; ++a) {
+          m1_c0[3u * at + static_cast<std::size_t>(a)][p_i] += neg_i_term * kv[a];
+        }
+      }
+    }
+    // Cross-atom (P, Q) and (Q, P) in c0^T M^(2,LR)(q) c0:
+    // d/dR_P (+i K_a) and d/dR_Q (-i K_b) -> +K_a K_b * chi_P(K) * conj(chi_Q(K)).
+    // Both (P_a, Q_b) and (Q_a, P_b) are included when we sum over all (at1, at2) pairs with
+    // factor 2 * Re[...]? No: for complex c0^T M^(2) c0,
+    // (P=a, Q=b) gives +K_a K_b * rho_a(K) * conj(rho_b(K)), and
+    // (Q=a, P=b) gives +K_a K_b * conj(rho_a(K)) * rho_b(K) = conj of the (b, a) term!
+    // Wait: check at K = G + q! Moving P has phase exp(-iq.T_P) and Q has exp(+iq.T_Q) -> K=G+q.
+    // Moving Q has exp(-iq.T_Q) and P has exp(+iq.T_P) -> K=G-q, which by K -> -K equals
+    // (+K_a K_b) * conj(rho_b(-K)) * rho_a(-K) = +K_a K_b * rho_a(K) * conj(rho_b(K))!
+    // So BOTH (P=a, Q=b) AND (Q=a, P=b) equal +K_a K_b * rho_a(K) * conj(rho_b(K)), giving factor
+    // 2!
+    for (std::size_t at1 = 0; at1 < nat; ++at1) {
+      const auto r1 = rho_aux_atom_q[at1][ig];
+      for (std::size_t at2 = 0; at2 < nat; ++at2) {
+        const auto prod = (2.0 * wg) * r1 * std::conj(rho_aux_atom_q[at2][ig]);
+        for (int a = 0; a < 3; ++a) {
+          const std::size_t ma = 3u * at1 + static_cast<std::size_t>(a);
+          for (int b = 0; b < 3; ++b) {
+            c0_m2_c0[ma * nmodes + (3u * at2 + static_cast<std::size_t>(b))] +=
+                prod * kv[a] * kv[b];
+          }
+        }
+      }
+    }
+  }
+
+  // LR G != 0 terms: moving P in M^(1,LR)(q) c0, and on-site (P,P)+(Q,Q) in c0^T M^(2,LR)(q) c0.
+  for (std::size_t ig = 0; ig < ng0; ++ig) {
+    const double g2 = gvecs_0[ig].norm_squared;
+    if (g2 < 1.0e-24) continue;
+    const double wg = (4.0 * kPi / vol) * std::exp(-g2 * inv_4w2) / g2;
+    const auto& gv = gvecs_0[ig].vector;
+    const auto r0_conj = std::conj(rho_aux0_g[ig]);
+    for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+      const std::complex<double> cp{ft_aux0_re[p_i * ng0 + ig], ft_aux0_im[p_i * ng0 + ig]};
+      const auto term = wg * cp * r0_conj;
+      // Moving P: (+i G_a) on chi_P(G).
+      const std::complex<double> pos_i_term{-term.imag(), term.real()};
+      const std::size_t at = aux_atom[p_i];
+      for (int a = 0; a < 3; ++a) {
+        m1_c0[3u * at + static_cast<std::size_t>(a)][p_i] += pos_i_term * gv[a];
+      }
+      // On-site (P,P) + (Q,Q): each gets (-G_a G_b) * c0_P * Re[chi_P(G) * conj(rho_aux0(G))].
+      const double c0p = fitted_coeffs_q0[p_i];
+      if (c0p != 0.0) {
+        const double diag_fac = -2.0 * c0p * term.real();
+        for (int a = 0; a < 3; ++a) {
+          const std::size_t ma = 3u * at + static_cast<std::size_t>(a);
+          for (int b = 0; b < 3; ++b) {
+            c0_m2_c0[ma * nmodes + (3u * at + static_cast<std::size_t>(b))] +=
+                diag_fac * gv[a] * gv[b];
+          }
+        }
+      }
+    }
+  }
+
+  if (q_is_zero) {
+    for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+      for (std::size_t q_i = 0; q_i < naux; ++q_i) {
+        m_re[p_i * naux + q_i] += bg_df_2c * aux_monopoles[p_i] * aux_monopoles[q_i];
+      }
+    }
+  }
+
+  // Symmetrize Hermitian M(q), store raw metric_q, and compute inverse square root V(q).
+  out.q_gdf.metric_q.assign(naux * naux, {0.0, 0.0});
+  for (std::size_t i = 0; i < naux; ++i) {
+    m_im[i * naux + i] = 0.0;
+    out.q_gdf.metric_q[i * naux + i] = {m_re[i * naux + i], 0.0};
+    for (std::size_t j = 0; j < i; ++j) {
+      const double sr = 0.5 * (m_re[i * naux + j] + m_re[j * naux + i]);
+      const double si = 0.5 * (m_im[i * naux + j] - m_im[j * naux + i]);
+      m_re[i * naux + j] = sr;
+      m_im[i * naux + j] = si;
+      m_re[j * naux + i] = sr;
+      m_im[j * naux + i] = -si;
+      out.q_gdf.metric_q[i * naux + j] = {sr, si};
+      out.q_gdf.metric_q[j * naux + i] = {sr, -si};
+    }
+  }
+
+  std::vector<double> inv_sqrt_diag(naux, 0.0);
+  for (std::size_t i = 0; i < naux; ++i) {
+    const double d = m_re[i * naux + i];
+    if (!(d > 0.0) || !std::isfinite(d)) {
+      error = "periodic q-point DFPT auxiliary metric has non-positive diagonal";
+      return false;
+    }
+    inv_sqrt_diag[i] = 1.0 / std::sqrt(d);
+  }
+  std::vector<double> eq_re(naux * naux, 0.0), eq_im(naux * naux, 0.0);
+  for (std::size_t i = 0; i < naux; ++i) {
+    for (std::size_t j = 0; j < naux; ++j) {
+      const double s = inv_sqrt_diag[i] * inv_sqrt_diag[j];
+      eq_re[i * naux + j] = m_re[i * naux + j] * s;
+      eq_im[i * naux + j] = m_im[i * naux + j] * s;
+    }
+  }
+  std::vector<double> evals, vecs_re, vecs_im;
+  if (!hermitian_eigen_real_embed(eq_re, eq_im, naux, evals, vecs_re, vecs_im, error)) return false;
+  const double eig_cut = std::max(options.df_metric_threshold, 1.0e-14);
+  std::vector<std::size_t> kept;
+  for (std::size_t k = 0; k < naux; ++k) {
+    if (evals[k] > eig_cut) kept.push_back(k);
+  }
+  const std::size_t rank = kept.size();
+  if (rank == 0u) {
+    error = "periodic q-point DFPT auxiliary metric has zero positive eigenvalues";
+    return false;
+  }
+  out.q_gdf.rank = rank;
+  out.q_gdf.v_scaled.assign(naux * rank, {0.0, 0.0});
+  for (std::size_t r = 0; r < rank; ++r) {
+    const std::size_t k = kept[r];
+    const double inv_sqrt_ev = 1.0 / std::sqrt(evals[k]);
+    for (std::size_t i = 0; i < naux; ++i) {
+      const double fac = inv_sqrt_diag[i] * inv_sqrt_ev;
+      out.q_gdf.v_scaled[i * rank + r] = {fac * vecs_re[i * naux + k], fac * vecs_im[i * naux + k]};
+    }
+  }
+
+  // ============================================================================
+  // PART 2: 1-electron (S, T, V_nuc) and 3-center RS-GDF (B, B^(1), b^(1), c0^T b^(2))
+  // ============================================================================
+  // Unperturbed B_{P, mu nu}(k_m + q, k_m) [nk][naux * nbf2].
+  std::vector<std::vector<std::complex<double>>> b_kq(
+      nk, std::vector<std::complex<double>>(naux * nbf2, {0.0, 0.0}));
+  // First-order b^(1)_b(q)_P [nmodes][naux].
+  std::vector<std::vector<std::complex<double>>> b1_q(
+      nmodes, std::vector<std::complex<double>>(naux, {0.0, 0.0}));
+  // Second-order S^(2) contracted with D_0 for G=0 background contributions (V_nuc & DF).
+  std::vector<std::complex<double>> phi_s2_d0(nmodes * nmodes, {0.0, 0.0});
+
+  // Precompute nuclear structure factors at G != 0: S_nuc^*(G) = sum_c Z_c exp(-i G . r_c).
+  std::vector<std::complex<double>> nuc_sf0_conj(ng0, {0.0, 0.0});
+  for (std::size_t ig = 0; ig < ng0; ++ig) {
+    const auto& gv = gvecs_0[ig].vector;
+    std::complex<double> acc{0.0, 0.0};
+    for (const auto& atom : orbital_system.atoms) {
+      const double z = static_cast<double>(atom.ionic_charge());
+      const double gr =
+          gv[0] * atom.position[0] + gv[1] * atom.position[1] + gv[2] * atom.position[2];
+      acc += z * std::complex<double>{std::cos(gr), -std::sin(gr)};
+    }
+    nuc_sf0_conj[ig] = acc;
+  }
+
+  // Precompute weighted unperturbed LR potentials at G != 0 for V_nuc and J_0:
+  //   pot_nuc0(G) = -(4pi/V) exp(-G^2/(4 eta^2))/G^2 * S_nuc^*(G)
+  //   pot_df0(G)  = +(4pi/V) exp(-G^2/(4 omega^2))/G^2 * conj(rho_aux0(G))
+  std::vector<std::complex<double>> pot_nuc0_g(ng0, {0.0, 0.0});
+  std::vector<std::complex<double>> pot_df0_g(ng0, {0.0, 0.0});
+  for (std::size_t ig = 0; ig < ng0; ++ig) {
+    const double g2 = gvecs_0[ig].norm_squared;
+    if (g2 < 1.0e-24) continue;
+    const double wn = -(4.0 * kPi / vol) * std::exp(-g2 * inv_4eta2) / g2;
+    const double wd = (4.0 * kPi / vol) * std::exp(-g2 * inv_4w2) / g2;
+    pot_nuc0_g[ig] = wn * nuc_sf0_conj[ig];
+    pot_df0_g[ig] = wd * std::conj(rho_aux0_g[ig]);
+  }
+
+  // Precompute shifted K = G + q nuclear weights per atom and aux weights per atom.
+  std::vector<std::vector<std::complex<double>>> nuc_w_atom_q(
+      nat, std::vector<std::complex<double>>(ngq, {0.0, 0.0}));
+  std::vector<double> wg_nuc_q(ngq, 0.0), wg_df_q(ngq, 0.0);
+  for (std::size_t ig = 0; ig < ngq; ++ig) {
+    const double k2 = gvecs_q[ig].norm_squared;
+    if (k2 < 1.0e-24) continue;
+    wg_nuc_q[ig] = -(4.0 * kPi / vol) * std::exp(-k2 * inv_4eta2) / k2;
+    wg_df_q[ig] = (4.0 * kPi / vol) * std::exp(-k2 * inv_4w2) / k2;
+    const auto& kv = gvecs_q[ig].vector;
+    for (std::size_t at = 0; at < nat; ++at) {
+      const double z = static_cast<double>(orbital_system.atoms[at].ionic_charge());
+      const double kr = kv[0] * orbital_system.atoms[at].position[0] +
+                        kv[1] * orbital_system.atoms[at].position[1] +
+                        kv[2] * orbital_system.atoms[at].position[2];
+      nuc_w_atom_q[at][ig] = wg_nuc_q[ig] * z * std::complex<double>{std::cos(kr), -std::sin(kr)};
+    }
+  }
+
+  // Accumulators for LR unperturbed electron pair density at G != 0 and K = G + q != 0:
+  //   rho_el0(G) = sum_k w_k sum_{mu,nu} D_{nu,mu}(k) rho_{mu,nu}(k, k; G)
+  //   rho_el_da_q(mode, K) = d(rho_el)/d(lambda_mode) at K = G + q (moving A or B).
+  std::vector<std::complex<double>> rho_el0_g(ng0, {0.0, 0.0});
+  std::vector<std::vector<std::complex<double>>> rho_el1_q(
+      nmodes, std::vector<std::complex<double>>(ngq, {0.0, 0.0}));
+
+  std::vector<double> r_scratch, r0;
+  std::vector<std::vector<std::complex<double>>> d_cart_k(nk), w_cart_k(nk);
+
+  for (std::size_t si = 0; si < orb_shells.size(); ++si) {
+    const auto& sha = orb_shells[si];
+    const std::size_t na_cart = sha.cart_components.size();
+    for (std::size_t sj = 0; sj < orb_shells.size(); ++sj) {
+      const auto& shb = orb_shells[sj];
+      const std::size_t nb_cart = shb.cart_components.size();
+      const std::size_t nab_cart = na_cart * nb_cart;
+
+      // Extract Cartesian density blocks D^T_cart(k) and W^T_cart(k) for Tr[D O] = sum D_{nu,mu}
+      // O_{mu,nu}.
+      for (std::size_t m = 0; m < nk; ++m) {
+        extract_shell_pair_cart_matrix(sha, shb, densities_k[m], nbf, true, d_cart_k[m]);
+        extract_shell_pair_cart_matrix(sha, shb, energy_weighted_densities_k[m], nbf, true,
+                                       w_cart_k[m]);
+      }
+
+      std::array<double, 3> shift_b0{}, n_b0{};
+      min_image_shift_b0(cell, shb.center, sha.center, shift_b0, n_b0);
+
+      for (const auto& pa : sha.primitives) {
+        for (const auto& pb : shb.primitives) {
+          const double p = pa.exponent + pb.exponent;
+          const double mu_exp = (pa.exponent * pb.exponent) / p;
+          const double cab = pa.coefficient * pb.coefficient;
+          const double prim_ab_cut_sq = (log_tol + 4.0) / std::max(mu_exp, 1.0e-12);
+          const double prim_tr_b_break_sq =
+              (std::sqrt(prim_ab_cut_sq) + half_diag) * (std::sqrt(prim_ab_cut_sq) + half_diag);
+          const double sqrt_pi_p = std::sqrt(kPi / p);
+          const double ov_pre = cab * sqrt_pi_p * sqrt_pi_p * sqrt_pi_p;
+          const double nuc_pre = -cab * (2.0 * kPi / p);
+          const double inv_4p = 0.25 / p;
+
+          const unsigned lmax_nuc = sha.l + shb.l + 2u;
+          const unsigned rdim_nuc = lmax_nuc + 1u;
+          const std::size_t rsize_nuc = static_cast<std::size_t>(rdim_nuc) * rdim_nuc * rdim_nuc;
+          const double eff_w_n = 1.0 / std::sqrt(1.0 / (eta * eta) + 1.0 / p);
+          const double pcut_n = search_erfc_cutoff(eff_w_n, tol / std::max(1.0, max_z), lmax_nuc);
+          const double pcut_n_sq = pcut_n * pcut_n;
+          const double tr_n_break_sq = (pcut_n + half_diag) * (pcut_n + half_diag);
+
+          for (const auto& tr_b : orb_pair_trans) {
+            if (tr_b.norm_squared > prim_tr_b_break_sq) break;
+            const std::array<double, 3> bpos{
+                shb.center[0] + shift_b0[0] + tr_b.vector[0],
+                shb.center[1] + shift_b0[1] + tr_b.vector[1],
+                shb.center[2] + shift_b0[2] + tr_b.vector[2],
+            };
+            const double dx_ab = sha.center[0] - bpos[0];
+            const double dy_ab = sha.center[1] - bpos[1];
+            const double dz_ab = sha.center[2] - bpos[2];
+            if (dx_ab * dx_ab + dy_ab * dy_ab + dz_ab * dz_ab > prim_ab_cut_sq) continue;
+
+            // Bloch phases exp(+i k.T_B), exp(+i (k+q).T_B), exp(+i q.T_B).
+            std::vector<std::complex<double>> ph_k(nk), ph_kpq(nk);
+            double cq_b = 1.0, sq_b = 0.0;
+            if (!q_is_zero) bloch_phase_from_shifts(q_frac, n_b0, tr_b.shift, cq_b, sq_b);
+            const std::complex<double> ph_qb{cq_b, sq_b};
+            for (std::size_t m = 0; m < nk; ++m) {
+              double ck = 1.0, sk = 0.0;
+              bloch_phase_from_shifts(kpoints[m].fractional, n_b0, tr_b.shift, ck, sk);
+              ph_k[m] = {ck, sk};
+              ph_kpq[m] = ph_k[m] * ph_qb;
+            }
+
+            // Contracted scalar weights per Cartesian pair (ca, cb) summed over k-points:
+            //   d_wt[cidx] = sum_k w_k D_{nu,mu}(k) exp(+i k . T_B)
+            //   w_wt[cidx] = sum_k w_k W_{nu,mu}(k) exp(+i k . T_B)
+            std::vector<std::complex<double>> d_wt(nab_cart, {0.0, 0.0});
+            std::vector<std::complex<double>> w_wt(nab_cart, {0.0, 0.0});
+            for (std::size_t m = 0; m < nk; ++m) {
+              const std::complex<double> wph = kpoints[m].weight * ph_k[m];
+              const auto* dk = d_cart_k[m].data();
+              const auto* wk = w_cart_k[m].data();
+              for (std::size_t c = 0; c < nab_cart; ++c) {
+                d_wt[c] += wph * dk[c];
+                w_wt[c] += wph * wk[c];
+              }
+            }
+
+            const std::array<double, 3> p_center{
+                (pa.exponent * sha.center[0] + pb.exponent * bpos[0]) / p,
+                (pa.exponent * sha.center[1] + pb.exponent * bpos[1]) / p,
+                (pa.exponent * sha.center[2] + pb.exponent * bpos[2]) / p,
+            };
+
+            const Hermite1D ex = build_hermite_1d(sha.l + 2u, shb.l + 4u, pa.exponent, pb.exponent,
+                                                  sha.center[0], bpos[0]);
+            const Hermite1D ey = build_hermite_1d(sha.l + 2u, shb.l + 4u, pa.exponent, pb.exponent,
+                                                  sha.center[1], bpos[1]);
+            const Hermite1D ez = build_hermite_1d(sha.l + 2u, shb.l + 4u, pa.exponent, pb.exponent,
+                                                  sha.center[2], bpos[2]);
+
+            // ---- 2a. Overlap S and Kinetic T first & second derivatives ----
+            std::vector<std::complex<double>> s1_da_c(3u * nab_cart, {0.0, 0.0});
+            std::vector<std::complex<double>> s1_db_c(3u * nab_cart, {0.0, 0.0});
+            std::vector<std::complex<double>> t1_da_c(3u * nab_cart, {0.0, 0.0});
+            std::vector<std::complex<double>> t1_db_c(3u * nab_cart, {0.0, 0.0});
+
+            for (std::size_t ca = 0; ca < na_cart; ++ca) {
+              const auto& la = sha.cart_components[ca];
+              for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                const auto& lb = shb.cart_components[cb];
+                const std::size_t cidx = ca * nb_cart + cb;
+
+                const double sx = ex.at(la[0], lb[0], 0);
+                const double sy = ey.at(la[1], lb[1], 0);
+                const double sz = ez.at(la[2], lb[2], 0);
+                const double dsx_a = da1_e(ex, la[0], lb[0], pa.exponent, 0);
+                const double dsy_a = da1_e(ey, la[1], lb[1], pa.exponent, 0);
+                const double dsz_a = da1_e(ez, la[2], lb[2], pa.exponent, 0);
+                const double dsx_b = db1_e(ex, la[0], lb[0], pb.exponent, 0);
+                const double dsy_b = db1_e(ey, la[1], lb[1], pb.exponent, 0);
+                const double dsz_b = db1_e(ez, la[2], lb[2], pb.exponent, 0);
+
+                const double tx = kin_1d_val(ex, la[0], lb[0], pb.exponent);
+                const double ty = kin_1d_val(ey, la[1], lb[1], pb.exponent);
+                const double tz = kin_1d_val(ez, la[2], lb[2], pb.exponent);
+                const double dtx_a = da1_kin(ex, la[0], lb[0], pa.exponent, pb.exponent);
+                const double dty_a = da1_kin(ey, la[1], lb[1], pa.exponent, pb.exponent);
+                const double dtz_a = da1_kin(ez, la[2], lb[2], pa.exponent, pb.exponent);
+                const double dtx_b = db1_kin(ex, la[0], lb[0], pb.exponent);
+                const double dty_b = db1_kin(ey, la[1], lb[1], pb.exponent);
+                const double dtz_b = db1_kin(ez, la[2], lb[2], pb.exponent);
+
+                // First derivatives of S and T.
+                s1_da_c[0u * nab_cart + cidx] = ov_pre * dsx_a * sy * sz;
+                s1_da_c[1u * nab_cart + cidx] = ov_pre * sx * dsy_a * sz;
+                s1_da_c[2u * nab_cart + cidx] = ov_pre * sx * sy * dsz_a;
+                s1_db_c[0u * nab_cart + cidx] = ov_pre * dsx_b * sy * sz;
+                s1_db_c[1u * nab_cart + cidx] = ov_pre * sx * dsy_b * sz;
+                s1_db_c[2u * nab_cart + cidx] = ov_pre * sx * sy * dsz_b;
+
+                t1_da_c[0u * nab_cart + cidx] =
+                    ov_pre * (dtx_a * sy * sz + dsx_a * ty * sz + dsx_a * sy * tz);
+                t1_da_c[1u * nab_cart + cidx] =
+                    ov_pre * (tx * dsy_a * sz + sx * dty_a * sz + sx * dsy_a * tz);
+                t1_da_c[2u * nab_cart + cidx] =
+                    ov_pre * (tx * sy * dsz_a + sx * ty * dsz_a + sx * sy * dtz_a);
+                t1_db_c[0u * nab_cart + cidx] =
+                    ov_pre * (dtx_b * sy * sz + dsx_b * ty * sz + dsx_b * sy * tz);
+                t1_db_c[1u * nab_cart + cidx] =
+                    ov_pre * (tx * dsy_b * sz + sx * dty_b * sz + sx * dsy_b * tz);
+                t1_db_c[2u * nab_cart + cidx] =
+                    ov_pre * (tx * sy * dsz_b + sx * ty * dsz_b + sx * sy * dtz_b);
+
+                // Second derivatives of S and T (translationally invariant 2-center: A, B only).
+                const double s_aa_1d[3]{da2_e(ex, la[0], lb[0], pa.exponent, 0),
+                                        da2_e(ey, la[1], lb[1], pa.exponent, 0),
+                                        da2_e(ez, la[2], lb[2], pa.exponent, 0)};
+                const double s_bb_1d[3]{db2_e(ex, la[0], lb[0], pb.exponent, 0),
+                                        db2_e(ey, la[1], lb[1], pb.exponent, 0),
+                                        db2_e(ez, la[2], lb[2], pb.exponent, 0)};
+                const double s_ab_1d[3]{dab_e(ex, la[0], lb[0], pa.exponent, pb.exponent, 0),
+                                        dab_e(ey, la[1], lb[1], pa.exponent, pb.exponent, 0),
+                                        dab_e(ez, la[2], lb[2], pa.exponent, pb.exponent, 0)};
+                const double t_aa_1d[3]{da2_kin(ex, la[0], lb[0], pa.exponent, pb.exponent),
+                                        da2_kin(ey, la[1], lb[1], pa.exponent, pb.exponent),
+                                        da2_kin(ez, la[2], lb[2], pa.exponent, pb.exponent)};
+                const double t_bb_1d[3]{db2_kin(ex, la[0], lb[0], pb.exponent),
+                                        db2_kin(ey, la[1], lb[1], pb.exponent),
+                                        db2_kin(ez, la[2], lb[2], pb.exponent)};
+                const double t_ab_1d[3]{dab_kin(ex, la[0], lb[0], pa.exponent, pb.exponent),
+                                        dab_kin(ey, la[1], lb[1], pa.exponent, pb.exponent),
+                                        dab_kin(ez, la[2], lb[2], pa.exponent, pb.exponent)};
+
+                const double s0_1d[3]{sx, sy, sz};
+                const double sa_1d[3]{dsx_a, dsy_a, dsz_a};
+                const double sb_1d[3]{dsx_b, dsy_b, dsz_b};
+                const double t0_1d[3]{tx, ty, tz};
+                const double ta_1d[3]{dtx_a, dty_a, dtz_a};
+                const double tb_1d[3]{dtx_b, dty_b, dtz_b};
+
+                double saa[3][3]{}, sbb[3][3]{}, sab[3][3]{};
+                double taa[3][3]{}, tbb[3][3]{}, tab[3][3]{};
+                for (int a = 0; a < 3; ++a) {
+                  for (int b = 0; b < 3; ++b) {
+                    if (a == b) {
+                      const int c1 = (a + 1) % 3, c2 = (a + 2) % 3;
+                      saa[a][a] = ov_pre * s_aa_1d[a] * s0_1d[c1] * s0_1d[c2];
+                      sbb[a][a] = ov_pre * s_bb_1d[a] * s0_1d[c1] * s0_1d[c2];
+                      sab[a][a] = ov_pre * s_ab_1d[a] * s0_1d[c1] * s0_1d[c2];
+                      taa[a][a] =
+                          ov_pre * (t_aa_1d[a] * s0_1d[c1] * s0_1d[c2] +
+                                    s_aa_1d[a] * (t0_1d[c1] * s0_1d[c2] + s0_1d[c1] * t0_1d[c2]));
+                      tbb[a][a] =
+                          ov_pre * (t_bb_1d[a] * s0_1d[c1] * s0_1d[c2] +
+                                    s_bb_1d[a] * (t0_1d[c1] * s0_1d[c2] + s0_1d[c1] * t0_1d[c2]));
+                      tab[a][a] =
+                          ov_pre * (t_ab_1d[a] * s0_1d[c1] * s0_1d[c2] +
+                                    s_ab_1d[a] * (t0_1d[c1] * s0_1d[c2] + s0_1d[c1] * t0_1d[c2]));
+                    } else {
+                      const int c = 3 - a - b;
+                      saa[a][b] = ov_pre * sa_1d[a] * sa_1d[b] * s0_1d[c];
+                      sbb[a][b] = ov_pre * sb_1d[a] * sb_1d[b] * s0_1d[c];
+                      sab[a][b] = ov_pre * sa_1d[a] * sb_1d[b] * s0_1d[c];
+                      taa[a][b] = ov_pre *
+                                  (ta_1d[a] * sa_1d[b] * s0_1d[c] + sa_1d[a] * ta_1d[b] * s0_1d[c] +
+                                   sa_1d[a] * sa_1d[b] * t0_1d[c]);
+                      tbb[a][b] = ov_pre *
+                                  (tb_1d[a] * sb_1d[b] * s0_1d[c] + sb_1d[a] * tb_1d[b] * s0_1d[c] +
+                                   sb_1d[a] * sb_1d[b] * t0_1d[c]);
+                      tab[a][b] = ov_pre *
+                                  (ta_1d[a] * sb_1d[b] * s0_1d[c] + sa_1d[a] * tb_1d[b] * s0_1d[c] +
+                                   sa_1d[a] * sb_1d[b] * t0_1d[c]);
+                    }
+                  }
+                }
+
+                const auto dw = d_wt[cidx];
+                const auto ww = w_wt[cidx];
+                const auto ph_b_neg = std::conj(ph_qb);
+                for (int a = 0; a < 3; ++a) {
+                  const std::size_t ma_a = 3u * sha.atom_index + static_cast<std::size_t>(a);
+                  const std::size_t ma_b = 3u * shb.atom_index + static_cast<std::size_t>(a);
+                  for (int b = 0; b < 3; ++b) {
+                    const std::size_t mb_a = 3u * sha.atom_index + static_cast<std::size_t>(b);
+                    const std::size_t mb_b = 3u * shb.atom_index + static_cast<std::size_t>(b);
+
+                    out.phi_1e_q[ma_a * nmodes + mb_a] += dw * taa[a][b] - ww * saa[a][b];
+                    out.phi_1e_q[ma_b * nmodes + mb_b] += dw * tbb[a][b] - ww * sbb[a][b];
+                    out.phi_1e_q[ma_a * nmodes + mb_b] += (dw * tab[a][b] - ww * sab[a][b]) * ph_qb;
+                    out.phi_1e_q[ma_b * nmodes + mb_a] +=
+                        (dw * tab[b][a] - ww * sab[b][a]) * ph_b_neg;
+
+                    phi_s2_d0[ma_a * nmodes + mb_a] += dw * saa[a][b];
+                    phi_s2_d0[ma_b * nmodes + mb_b] += dw * sbb[a][b];
+                    phi_s2_d0[ma_a * nmodes + mb_b] += dw * sab[a][b] * ph_qb;
+                    phi_s2_d0[ma_b * nmodes + mb_a] += dw * sab[b][a] * ph_b_neg;
+                  }
+                }
+              }
+            }
+
+            // Scatter S^(1) and T^(1) into s1_kq and h1_kq (bra A gets exp(+i k.T_B),
+            // ket B gets exp(+i (k+q).T_B)).
+            std::vector<std::complex<double>> scaled(nab_cart);
+            for (std::size_t m = 0; m < nk; ++m) {
+              for (int a = 0; a < 3; ++a) {
+                const std::size_t ma = 3u * sha.atom_index + static_cast<std::size_t>(a);
+                const std::size_t mb = 3u * shb.atom_index + static_cast<std::size_t>(a);
+                for (std::size_t c = 0; c < nab_cart; ++c) {
+                  scaled[c] = ph_k[m] * s1_da_c[static_cast<std::size_t>(a) * nab_cart + c];
+                }
+                scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.s1_kq[ma][m]);
+                for (std::size_t c = 0; c < nab_cart; ++c) {
+                  scaled[c] = ph_kpq[m] * s1_db_c[static_cast<std::size_t>(a) * nab_cart + c];
+                }
+                scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.s1_kq[mb][m]);
+                for (std::size_t c = 0; c < nab_cart; ++c) {
+                  scaled[c] = ph_k[m] * t1_da_c[static_cast<std::size_t>(a) * nab_cart + c];
+                }
+                scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.h1_kq[ma][m]);
+                for (std::size_t c = 0; c < nab_cart; ++c) {
+                  scaled[c] = ph_kpq[m] * t1_db_c[static_cast<std::size_t>(a) * nab_cart + c];
+                }
+                scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.h1_kq[mb][m]);
+              }
+            }
+
+            // Precompute axis Hermite derivative tables for this primitive pair (ca, cb).
+            std::vector<AxisHermiteDerivs> h_axis_x(na_cart * nb_cart);
+            std::vector<AxisHermiteDerivs> h_axis_y(na_cart * nb_cart);
+            std::vector<AxisHermiteDerivs> h_axis_z(na_cart * nb_cart);
+            for (std::size_t ca = 0; ca < na_cart; ++ca) {
+              const auto& la = sha.cart_components[ca];
+              for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                const auto& lb = shb.cart_components[cb];
+                const std::size_t cidx = ca * nb_cart + cb;
+                h_axis_x[cidx] =
+                    build_axis_hermite_derivs(ex, la[0], lb[0], pa.exponent, pb.exponent);
+                h_axis_y[cidx] =
+                    build_axis_hermite_derivs(ey, la[1], lb[1], pa.exponent, pb.exponent);
+                h_axis_z[cidx] =
+                    build_axis_hermite_derivs(ez, la[2], lb[2], pa.exponent, pb.exponent);
+              }
+            }
+
+            // ---- 2b. Short-range nuclear attraction V_nuc^(1,SR) and Phi_Vnuc^(2,SR) ----
+            for (std::size_t at_c = 0; at_c < nat; ++at_c) {
+              const double zc = static_cast<double>(orbital_system.atoms[at_c].ionic_charge());
+              if (zc == 0.0) continue;
+              const double z_pre = nuc_pre * zc;
+              std::array<double, 3> shift_c0{}, n_c0{};
+              min_image_shift_b0(cell, orbital_system.atoms[at_c].position, p_center, shift_c0,
+                                 n_c0);
+              const std::array<double, 3> base_pc{
+                  p_center[0] - (orbital_system.atoms[at_c].position[0] + shift_c0[0]),
+                  p_center[1] - (orbital_system.atoms[at_c].position[1] + shift_c0[1]),
+                  p_center[2] - (orbital_system.atoms[at_c].position[2] + shift_c0[2]),
+              };
+
+              std::vector<double> r_sum0(rsize_nuc, 0.0);
+              std::vector<std::complex<double>> r_sumq(rsize_nuc, {0.0, 0.0});
+              bool any_nuc = false;
+
+              for (const auto& tr_c : nuc_trans) {
+                if (tr_c.norm_squared > tr_n_break_sq) break;
+                const double rx = base_pc[0] - tr_c.vector[0];
+                const double ry = base_pc[1] - tr_c.vector[1];
+                const double rz = base_pc[2] - tr_c.vector[2];
+                if (rx * rx + ry * ry + rz * rz > pcut_n_sq) continue;
+                if (!build_sr_coulomb_r(lmax_nuc, p, rx, ry, rz, eta, r_scratch, r0)) {
+                  error = "periodic q-point DFPT nuclear SR moment failed";
+                  return false;
+                }
+                double cqc = 1.0, sqc = 0.0;
+                if (!q_is_zero) bloch_phase_from_shifts(q_frac, n_c0, tr_c.shift, cqc, sqc);
+                const std::complex<double> ph_qc{cqc, sqc};
+                for (std::size_t k = 0; k < rsize_nuc; ++k) {
+                  r_sum0[k] += r0[k];
+                  r_sumq[k] += ph_qc * r0[k];
+                }
+                any_nuc = true;
+              }
+              if (!any_nuc) continue;
+
+              // Evaluate V_nuc^(1,SR):
+              //   moving A: uses r_sum0 with exp(+i k.T_B)
+              //   moving B: uses r_sum0 with exp(+i (k+q).T_B)
+              //   moving C: -(dA + dB) using r_sumq with exp(+i k.T_B)
+              std::vector<std::complex<double>> vn_da(3u * nab_cart, {0.0, 0.0});
+              std::vector<std::complex<double>> vn_db(3u * nab_cart, {0.0, 0.0});
+              std::vector<std::complex<double>> vn_dc(3u * nab_cart, {0.0, 0.0});
+              for (std::size_t cidx = 0; cidx < nab_cart; ++cidx) {
+                const auto& hx = h_axis_x[cidx];
+                const auto& hy = h_axis_y[cidx];
+                const auto& hz = h_axis_z[cidx];
+                double v0_tmp = 0.0;
+                double da0[3]{}, db0[3]{}, daa0[3][3]{}, dbb0[3][3]{}, dab0[3][3]{};
+                eval_3d_r_derivs(hx, hy, hz, r_sum0.data(), rdim_nuc, v0_tmp, da0, db0, daa0, dbb0,
+                                 dab0);
+                for (int a = 0; a < 3; ++a) {
+                  vn_da[static_cast<std::size_t>(a) * nab_cart + cidx] = z_pre * da0[a];
+                  vn_db[static_cast<std::size_t>(a) * nab_cart + cidx] = z_pre * db0[a];
+                }
+                // Moving C: -(dA + dB) contracted against r_sumq.
+                const std::complex<double> dca_x =
+                    contract_r_xyz_c(hx.da.data(), hx.t1, hy.e0.data(), hy.t0, hz.e0.data(), hz.t0,
+                                     r_sumq.data(), rdim_nuc);
+                const std::complex<double> dca_y =
+                    contract_r_xyz_c(hx.e0.data(), hx.t0, hy.da.data(), hy.t1, hz.e0.data(), hz.t0,
+                                     r_sumq.data(), rdim_nuc);
+                const std::complex<double> dca_z =
+                    contract_r_xyz_c(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0, hz.da.data(), hz.t1,
+                                     r_sumq.data(), rdim_nuc);
+                const std::complex<double> dcb_x =
+                    contract_r_xyz_c(hx.db.data(), hx.t1, hy.e0.data(), hy.t0, hz.e0.data(), hz.t0,
+                                     r_sumq.data(), rdim_nuc);
+                const std::complex<double> dcb_y =
+                    contract_r_xyz_c(hx.e0.data(), hx.t0, hy.db.data(), hy.t1, hz.e0.data(), hz.t0,
+                                     r_sumq.data(), rdim_nuc);
+                const std::complex<double> dcb_z =
+                    contract_r_xyz_c(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0, hz.db.data(), hz.t1,
+                                     r_sumq.data(), rdim_nuc);
+                vn_dc[0u * nab_cart + cidx] = -z_pre * (dca_x + dcb_x);
+                vn_dc[1u * nab_cart + cidx] = -z_pre * (dca_y + dcb_y);
+                vn_dc[2u * nab_cart + cidx] = -z_pre * (dca_z + dcb_z);
+
+                // Second derivatives for Phi_Vnuc^(2,SR): need both r_sum0 (for AA, BB, CC, AB, BA)
+                // and r_sumq (for AC, BC -> and CA, CB by conjugation of r_sumq!).
+                const auto dw = d_wt[cidx] * z_pre;
+                if (std::abs(dw) > 1.0e-18) {
+                  // AA, BB, CC, AB, BA from r_sum0:
+                  const auto ph_b_neg = std::conj(ph_qb);
+                  for (int a = 0; a < 3; ++a) {
+                    const std::size_t ma_a = 3u * sha.atom_index + static_cast<std::size_t>(a);
+                    const std::size_t ma_b = 3u * shb.atom_index + static_cast<std::size_t>(a);
+                    const std::size_t ma_c = 3u * at_c + static_cast<std::size_t>(a);
+                    for (int b = 0; b < 3; ++b) {
+                      const std::size_t mb_a = 3u * sha.atom_index + static_cast<std::size_t>(b);
+                      const std::size_t mb_b = 3u * shb.atom_index + static_cast<std::size_t>(b);
+                      const std::size_t mb_c = 3u * at_c + static_cast<std::size_t>(b);
+                      const double v_aa = daa0[a][b];
+                      const double v_bb = dbb0[a][b];
+                      const double v_ab = dab0[a][b];
+                      const double v_ba = dab0[b][a];
+                      out.phi_1e_q[ma_a * nmodes + mb_a] += dw * v_aa;
+                      out.phi_1e_q[ma_b * nmodes + mb_b] += dw * v_bb;
+                      out.phi_1e_q[ma_c * nmodes + mb_c] += dw * (v_aa + v_ab + v_ba + v_bb);
+                      out.phi_1e_q[ma_a * nmodes + mb_b] += dw * ph_qb * v_ab;
+                      out.phi_1e_q[ma_b * nmodes + mb_a] += dw * ph_b_neg * v_ba;
+                    }
+                  }
+                  // AC, BC (using r_sumq) and CA, CB (using conj(r_sumq)):
+                  std::vector<double> rq_re(rsize_nuc), rq_im(rsize_nuc);
+                  for (std::size_t k = 0; k < rsize_nuc; ++k) {
+                    rq_re[k] = r_sumq[k].real();
+                    rq_im[k] = r_sumq[k].imag();
+                  }
+                  double vt_r = 0.0, vt_i = 0.0;
+                  double da_r[3]{}, db_r[3]{}, daa_r[3][3]{}, dbb_r[3][3]{}, dab_r[3][3]{};
+                  double da_i[3]{}, db_i[3]{}, daa_i[3][3]{}, dbb_i[3][3]{}, dab_i[3][3]{};
+                  eval_3d_r_derivs(hx, hy, hz, rq_re.data(), rdim_nuc, vt_r, da_r, db_r, daa_r,
+                                   dbb_r, dab_r);
+                  eval_3d_r_derivs(hx, hy, hz, rq_im.data(), rdim_nuc, vt_i, da_i, db_i, daa_i,
+                                   dbb_i, dab_i);
+                  for (int a = 0; a < 3; ++a) {
+                    const std::size_t ma_a = 3u * sha.atom_index + static_cast<std::size_t>(a);
+                    const std::size_t ma_b = 3u * shb.atom_index + static_cast<std::size_t>(a);
+                    const std::size_t ma_c = 3u * at_c + static_cast<std::size_t>(a);
+                    for (int b = 0; b < 3; ++b) {
+                      const std::size_t mb_a = 3u * sha.atom_index + static_cast<std::size_t>(b);
+                      const std::size_t mb_b = 3u * shb.atom_index + static_cast<std::size_t>(b);
+                      const std::size_t mb_c = 3u * at_c + static_cast<std::size_t>(b);
+                      const std::complex<double> v_aa_q{daa_r[a][b], daa_i[a][b]};
+                      const std::complex<double> v_bb_q{dbb_r[a][b], dbb_i[a][b]};
+                      const std::complex<double> v_ab_q{dab_r[a][b], dab_i[a][b]};
+                      const std::complex<double> v_ba_q{dab_r[b][a], dab_i[b][a]};
+                      // AC: -(AA + AB) with +q on C
+                      out.phi_1e_q[ma_a * nmodes + mb_c] += dw * (-(v_aa_q + v_ab_q));
+                      // BC: -(BA + BB) with -q on B and +q on C
+                      out.phi_1e_q[ma_b * nmodes + mb_c] += dw * ph_b_neg * (-(v_ba_q + v_bb_q));
+                      // CA: -(AA + BA) with -q on C -> conj of r_sumq
+                      const std::complex<double> v_aa_nq{daa_r[a][b], -daa_i[a][b]};
+                      const std::complex<double> v_bb_nq{dbb_r[a][b], -dbb_i[a][b]};
+                      const std::complex<double> v_ab_nq{dab_r[a][b], -dab_i[a][b]};
+                      const std::complex<double> v_ba_nq{dab_r[b][a], -dab_i[b][a]};
+                      out.phi_1e_q[ma_c * nmodes + mb_a] += dw * (-(v_aa_nq + v_ba_nq));
+                      // CB: -(AB + BB) with +q on B and -q on C
+                      out.phi_1e_q[ma_c * nmodes + mb_b] += dw * ph_qb * (-(v_ab_nq + v_bb_nq));
+                    }
+                  }
+                }
+              }
+
+              for (std::size_t m = 0; m < nk; ++m) {
+                for (int a = 0; a < 3; ++a) {
+                  const std::size_t ma = 3u * sha.atom_index + static_cast<std::size_t>(a);
+                  const std::size_t mb = 3u * shb.atom_index + static_cast<std::size_t>(a);
+                  const std::size_t mc = 3u * at_c + static_cast<std::size_t>(a);
+                  for (std::size_t c = 0; c < nab_cart; ++c) {
+                    scaled[c] = ph_k[m] * vn_da[static_cast<std::size_t>(a) * nab_cart + c];
+                  }
+                  scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.h1_kq[ma][m]);
+                  for (std::size_t c = 0; c < nab_cart; ++c) {
+                    scaled[c] = ph_kpq[m] * vn_db[static_cast<std::size_t>(a) * nab_cart + c];
+                  }
+                  scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.h1_kq[mb][m]);
+                  for (std::size_t c = 0; c < nab_cart; ++c) {
+                    scaled[c] = ph_k[m] * vn_dc[static_cast<std::size_t>(a) * nab_cart + c];
+                  }
+                  scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.h1_kq[mc][m]);
+                }
+              }
+            }
+
+            // ---- 2c. Short-range 3-center RS-GDF: B(k+q, k), b^(1), c0^T B^(1), c0^T b^(2) ----
+            for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+              const auto& shp = aux_shells[sp];
+              const std::size_t np_cart = shp.cart_components.size();
+              const unsigned lmax_3c = sha.l + shb.l + shp.l + 2u;
+              const unsigned rdim_3c = lmax_3c + 1u;
+              const std::size_t rsize_3c = static_cast<std::size_t>(rdim_3c) * rdim_3c * rdim_3c;
+              const unsigned lmax_ab = sha.l + shb.l + 2u;
+              const unsigned rdim_ab = lmax_ab + 1u;
+              const std::size_t rsize_ab = static_cast<std::size_t>(rdim_ab) * rdim_ab * rdim_ab;
+
+              std::array<double, 3> shift_c0{}, n_c0{};
+              min_image_shift_b0(cell, shp.center, p_center, shift_c0, n_c0);
+              const std::array<double, 3> base_pc{
+                  p_center[0] - (shp.center[0] + shift_c0[0]),
+                  p_center[1] - (shp.center[1] + shift_c0[1]),
+                  p_center[2] - (shp.center[2] + shift_c0[2]),
+              };
+
+              // Accumulate contracted R tables over auxiliary primitives ip:
+              //   r_aux_q[cp][ridx_ab] : for unperturbed B(k+q, k) and b^(1)_A, b^(1)_B
+              //   r_aux_0[cp][ridx_ab] : for b^(1)_P (moving P has exp(0))
+              //   r_c0_0[ridx_ab]      : c0_P-contracted at q=0 (moving A,B in c0 B^(1) and
+              //   AA/BB/CC/AB/BA) r_c0_q[ridx_ab]      : c0_P-contracted with exp(+i q.T_P) (moving
+              //   P in c0 B^(1) and AC/BC/CA/CB)
+              std::vector<std::vector<std::complex<double>>> r_aux_q(
+                  np_cart, std::vector<std::complex<double>>(rsize_ab, {0.0, 0.0}));
+              std::vector<std::vector<double>> r_aux_0(np_cart, std::vector<double>(rsize_ab, 0.0));
+              std::vector<double> r_c0_0(rsize_ab, 0.0);
+              std::vector<std::complex<double>> r_c0_q(rsize_ab, {0.0, 0.0});
+              bool any_sp = false;
+
+              for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+                const double gp = shp.primitives[ip].exponent;
+                const double cp_coeff = shp.primitives[ip].coefficient;
+                const double rho = (p * gp) / (p + gp);
+                const double eff_w = 1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / rho);
+                const double pcut = search_erfc_cutoff(eff_w, tol, lmax_3c);
+                const double pcut_sq = pcut * pcut;
+                const double tr_c_break_sq = (pcut + half_diag) * (pcut + half_diag);
+                const double pre =
+                    cab * cp_coeff * (2.0 * std::pow(kPi, 2.5)) / (p * gp * std::sqrt(p + gp));
+                const auto& ep = aux_hermites[sp][ip];
+
+                std::vector<double> r_ip_0(rsize_3c, 0.0);
+                std::vector<std::complex<double>> r_ip_q(rsize_3c, {0.0, 0.0});
+                bool any_ip = false;
+                for (const auto& tr_c : trans_3c) {
+                  if (tr_c.norm_squared > tr_c_break_sq) break;
+                  const double rx = base_pc[0] - tr_c.vector[0];
+                  const double ry = base_pc[1] - tr_c.vector[1];
+                  const double rz = base_pc[2] - tr_c.vector[2];
+                  if (rx * rx + ry * ry + rz * rz > pcut_sq) continue;
+                  if (!build_sr_coulomb_r(lmax_3c, rho, rx, ry, rz, omega, r_scratch, r0)) {
+                    error = "periodic q-point DFPT 3c SR moment failed";
+                    return false;
+                  }
+                  double cqc = 1.0, sqc = 0.0;
+                  if (!q_is_zero) bloch_phase_from_shifts(q_frac, n_c0, tr_c.shift, cqc, sqc);
+                  const std::complex<double> ph_qc{cqc, sqc};
+                  for (std::size_t k = 0; k < rsize_3c; ++k) {
+                    r_ip_0[k] += r0[k];
+                    r_ip_q[k] += ph_qc * r0[k];
+                  }
+                  any_ip = true;
+                }
+                if (!any_ip) continue;
+                any_sp = true;
+
+                // Contract auxiliary Hermite coefficients E_P(l_P; gx, gy, gz) * (-1)^{gx+gy+gz}
+                // into effective AB-only R tables [rsize_ab] for each Cartesian component cp_i.
+                for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+                  const auto& lc = shp.cart_components[cp_i];
+                  const double c0_val = c0_cart[sp][cp_i];
+                  auto* dst_q = r_aux_q[cp_i].data();
+                  auto* dst_0 = r_aux_0[cp_i].data();
+                  for (unsigned gx = 0; gx <= lc[0]; ++gx) {
+                    const double egx = pre * ep.at(lc[0], 0, gx) * ((gx & 1u) ? -1.0 : 1.0);
+                    if (egx == 0.0) continue;
+                    for (unsigned gy = 0; gy <= lc[1]; ++gy) {
+                      const double egy = egx * ep.at(lc[1], 0, gy) * ((gy & 1u) ? -1.0 : 1.0);
+                      if (egy == 0.0) continue;
+                      for (unsigned gz = 0; gz <= lc[2]; ++gz) {
+                        const double w = egy * ep.at(lc[2], 0, gz) * ((gz & 1u) ? -1.0 : 1.0);
+                        if (w == 0.0) continue;
+                        for (unsigned tx = 0; tx <= lmax_ab; ++tx) {
+                          for (unsigned ty = 0; ty <= lmax_ab - tx; ++ty) {
+                            const std::size_t ab_off =
+                                (static_cast<std::size_t>(tx) * rdim_ab + ty) * rdim_ab;
+                            const std::size_t full_off =
+                                (static_cast<std::size_t>(tx + gx) * rdim_3c + (ty + gy)) *
+                                    rdim_3c +
+                                gz;
+                            for (unsigned tz = 0; tz <= lmax_ab - tx - ty; ++tz) {
+                              const double v0 = w * r_ip_0[full_off + tz];
+                              const auto vq = w * r_ip_q[full_off + tz];
+                              dst_0[ab_off + tz] += v0;
+                              dst_q[ab_off + tz] += vq;
+                              if (c0_val != 0.0) {
+                                r_c0_0[ab_off + tz] += c0_val * v0;
+                                r_c0_q[ab_off + tz] += c0_val * vq;
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              if (!any_sp) continue;
+
+              // 1) Unperturbed B_{P, mu nu}^{SR}(k+q, k) and b^(1,SR)_b(q)_P per aux component
+              // cp_i.
+              std::vector<std::complex<double>> b_cart_sub(np_cart * nab_cart, {0.0, 0.0});
+              std::vector<std::complex<double>> b1_da_p(3u * np_cart, {0.0, 0.0});
+              std::vector<std::complex<double>> b1_db_p(3u * np_cart, {0.0, 0.0});
+              std::vector<std::complex<double>> b1_dp_p(3u * np_cart, {0.0, 0.0});
+
+              for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+                const auto* rq = r_aux_q[cp_i].data();
+                const auto* r0p = r_aux_0[cp_i].data();
+                for (std::size_t cidx = 0; cidx < nab_cart; ++cidx) {
+                  const auto& hx = h_axis_x[cidx];
+                  const auto& hy = h_axis_y[cidx];
+                  const auto& hz = h_axis_z[cidx];
+                  // Unperturbed B^{SR}(k+q, k) has phase exp(+i k.T_B) * exp(+i q.T_P) -> rq!
+                  b_cart_sub[cp_i * nab_cart + cidx] = contract_r_xyz_c(
+                      hx.e0.data(), hx.t0, hy.e0.data(), hy.t0, hz.e0.data(), hz.t0, rq, rdim_ab);
+
+                  // b^(1,SR)_b(q)_P has unperturbed phase exp(+i k.T_B) * exp(-i q.T_P):
+                  //   moving A: exp(+i k.T_B) * exp(-i q.T_P) -> conj(rq)
+                  //   moving B: exp(+i (k+q).T_B) * exp(-i q.T_P) -> ph_qb * conj(rq)
+                  //   moving P: exp(+i k.T_B) * 1 -> r0p, and d_P = -(d_A + d_B)!
+                  const auto dw = d_wt[cidx];
+                  if (std::abs(dw) > 1.0e-18) {
+                    const auto dax_q = contract_r_xyz_c(hx.da.data(), hx.t1, hy.e0.data(), hy.t0,
+                                                        hz.e0.data(), hz.t0, rq, rdim_ab);
+                    const auto day_q = contract_r_xyz_c(hx.e0.data(), hx.t0, hy.da.data(), hy.t1,
+                                                        hz.e0.data(), hz.t0, rq, rdim_ab);
+                    const auto daz_q = contract_r_xyz_c(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0,
+                                                        hz.da.data(), hz.t1, rq, rdim_ab);
+                    const auto dbx_q = contract_r_xyz_c(hx.db.data(), hx.t1, hy.e0.data(), hy.t0,
+                                                        hz.e0.data(), hz.t0, rq, rdim_ab);
+                    const auto dby_q = contract_r_xyz_c(hx.e0.data(), hx.t0, hy.db.data(), hy.t1,
+                                                        hz.e0.data(), hz.t0, rq, rdim_ab);
+                    const auto dbz_q = contract_r_xyz_c(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0,
+                                                        hz.db.data(), hz.t1, rq, rdim_ab);
+                    b1_da_p[0u * np_cart + cp_i] += dw * std::conj(dax_q);
+                    b1_da_p[1u * np_cart + cp_i] += dw * std::conj(day_q);
+                    b1_da_p[2u * np_cart + cp_i] += dw * std::conj(daz_q);
+                    const auto dw_b = dw * ph_qb;
+                    b1_db_p[0u * np_cart + cp_i] += dw_b * std::conj(dbx_q);
+                    b1_db_p[1u * np_cart + cp_i] += dw_b * std::conj(dby_q);
+                    b1_db_p[2u * np_cart + cp_i] += dw_b * std::conj(dbz_q);
+
+                    const double dax_0 = contract_r_xyz(hx.da.data(), hx.t1, hy.e0.data(), hy.t0,
+                                                        hz.e0.data(), hz.t0, r0p, rdim_ab);
+                    const double day_0 = contract_r_xyz(hx.e0.data(), hx.t0, hy.da.data(), hy.t1,
+                                                        hz.e0.data(), hz.t0, r0p, rdim_ab);
+                    const double daz_0 = contract_r_xyz(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0,
+                                                        hz.da.data(), hz.t1, r0p, rdim_ab);
+                    const double dbx_0 = contract_r_xyz(hx.db.data(), hx.t1, hy.e0.data(), hy.t0,
+                                                        hz.e0.data(), hz.t0, r0p, rdim_ab);
+                    const double dby_0 = contract_r_xyz(hx.e0.data(), hx.t0, hy.db.data(), hy.t1,
+                                                        hz.e0.data(), hz.t0, r0p, rdim_ab);
+                    const double dbz_0 = contract_r_xyz(hx.e0.data(), hx.t0, hy.e0.data(), hy.t0,
+                                                        hz.db.data(), hz.t1, r0p, rdim_ab);
+                    b1_dp_p[0u * np_cart + cp_i] -= dw * (dax_0 + dbx_0);
+                    b1_dp_p[1u * np_cart + cp_i] -= dw * (day_0 + dby_0);
+                    b1_dp_p[2u * np_cart + cp_i] -= dw * (daz_0 + dbz_0);
+                  }
+                }
+              }
+
+              // Scatter B^{SR}(k+q, k) and b^(1,SR)(q)_P to AO basis.
+              std::vector<std::complex<double>> b_ao_p(nab_cart);
+              for (std::size_t ap = 0; ap < shp.ao_count; ++ap) {
+                const std::size_t p_idx = shp.ao_begin + ap;
+                std::fill(b_ao_p.begin(), b_ao_p.end(), std::complex<double>{0.0, 0.0});
+                std::complex<double> gda[3]{}, gdb[3]{}, gdp[3]{};
+                for (std::size_t cp_i = 0; cp_i < np_cart; ++cp_i) {
+                  const double wp = shp.cart_to_ao[ap * np_cart + cp_i];
+                  if (wp == 0.0) continue;
+                  const auto* src = b_cart_sub.data() + cp_i * nab_cart;
+                  for (std::size_t c = 0; c < nab_cart; ++c) b_ao_p[c] += wp * src[c];
+                  for (int a = 0; a < 3; ++a) {
+                    gda[a] += wp * b1_da_p[static_cast<std::size_t>(a) * np_cart + cp_i];
+                    gdb[a] += wp * b1_db_p[static_cast<std::size_t>(a) * np_cart + cp_i];
+                    gdp[a] += wp * b1_dp_p[static_cast<std::size_t>(a) * np_cart + cp_i];
+                  }
+                }
+                for (int a = 0; a < 3; ++a) {
+                  b1_q[3u * sha.atom_index + static_cast<std::size_t>(a)][p_idx] += gda[a];
+                  b1_q[3u * shb.atom_index + static_cast<std::size_t>(a)][p_idx] += gdb[a];
+                  b1_q[3u * shp.atom_index + static_cast<std::size_t>(a)][p_idx] += gdp[a];
+                }
+                for (std::size_t m = 0; m < nk; ++m) {
+                  auto* dst_p = b_kq[m].data() + p_idx * nbf2;
+                  for (std::size_t c = 0; c < nab_cart; ++c) scaled[c] = ph_k[m] * b_ao_p[c];
+                  // Scatter into slice [nbf x nbf] of b_kq[m] for auxiliary function p_idx.
+                  for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+                    const std::size_t mu = sha.ao_begin + aa;
+                    for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+                      const std::size_t nu = shb.ao_begin + ab;
+                      std::complex<double> acc{0.0, 0.0};
+                      for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                        const double wa = sha.cart_to_ao[aa * na_cart + ca];
+                        if (wa == 0.0) continue;
+                        for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                          const double w = wa * shb.cart_to_ao[ab * nb_cart + cb];
+                          if (w != 0.0) acc += w * scaled[ca * nb_cart + cb];
+                        }
+                      }
+                      dst_p[mu * nbf + nu] += acc;
+                    }
+                  }
+                }
+              }
+
+              // 2) c0^T B^(1,SR)(k+q, k) into j1_skel_kq and c0^T b^(2,SR)(q) into phi_df_skel_q.
+              std::vector<std::complex<double>> j_da(3u * nab_cart, {0.0, 0.0});
+              std::vector<std::complex<double>> j_db(3u * nab_cart, {0.0, 0.0});
+              std::vector<std::complex<double>> j_dp(3u * nab_cart, {0.0, 0.0});
+              std::vector<double> rc0q_re(rsize_ab), rc0q_im(rsize_ab);
+              for (std::size_t k = 0; k < rsize_ab; ++k) {
+                rc0q_re[k] = r_c0_q[k].real();
+                rc0q_im[k] = r_c0_q[k].imag();
+              }
+              for (std::size_t cidx = 0; cidx < nab_cart; ++cidx) {
+                const auto& hx = h_axis_x[cidx];
+                const auto& hy = h_axis_y[cidx];
+                const auto& hz = h_axis_z[cidx];
+                double vt0 = 0.0;
+                double da0[3]{}, db0[3]{}, daa0[3][3]{}, dbb0[3][3]{}, dab0[3][3]{};
+                eval_3d_r_derivs(hx, hy, hz, r_c0_0.data(), rdim_ab, vt0, da0, db0, daa0, dbb0,
+                                 dab0);
+                double vtr = 0.0, vti = 0.0;
+                double dar[3]{}, dbr[3]{}, daar[3][3]{}, dbbr[3][3]{}, dabr[3][3]{};
+                double dai[3]{}, dbi[3]{}, daai[3][3]{}, dbbi[3][3]{}, dabi[3][3]{};
+                eval_3d_r_derivs(hx, hy, hz, rc0q_re.data(), rdim_ab, vtr, dar, dbr, daar, dbbr,
+                                 dabr);
+                eval_3d_r_derivs(hx, hy, hz, rc0q_im.data(), rdim_ab, vti, dai, dbi, daai, dbbi,
+                                 dabi);
+                for (int a = 0; a < 3; ++a) {
+                  j_da[static_cast<std::size_t>(a) * nab_cart + cidx] = da0[a];
+                  j_db[static_cast<std::size_t>(a) * nab_cart + cidx] = db0[a];
+                  j_dp[static_cast<std::size_t>(a) * nab_cart + cidx] =
+                      -std::complex<double>{dar[a] + dbr[a], dai[a] + dbi[a]};
+                }
+
+                const auto dw = d_wt[cidx];
+                if (std::abs(dw) > 1.0e-18) {
+                  const auto ph_b_neg = std::conj(ph_qb);
+                  for (int a = 0; a < 3; ++a) {
+                    const std::size_t ma_a = 3u * sha.atom_index + static_cast<std::size_t>(a);
+                    const std::size_t ma_b = 3u * shb.atom_index + static_cast<std::size_t>(a);
+                    const std::size_t ma_p = 3u * shp.atom_index + static_cast<std::size_t>(a);
+                    for (int b = 0; b < 3; ++b) {
+                      const std::size_t mb_a = 3u * sha.atom_index + static_cast<std::size_t>(b);
+                      const std::size_t mb_b = 3u * shb.atom_index + static_cast<std::size_t>(b);
+                      const std::size_t mb_p = 3u * shp.atom_index + static_cast<std::size_t>(b);
+                      const double v_aa = daa0[a][b];
+                      const double v_bb = dbb0[a][b];
+                      const double v_ab = dab0[a][b];
+                      const double v_ba = dab0[b][a];
+                      out.phi_df_skel_q[ma_a * nmodes + mb_a] += dw * v_aa;
+                      out.phi_df_skel_q[ma_b * nmodes + mb_b] += dw * v_bb;
+                      out.phi_df_skel_q[ma_p * nmodes + mb_p] += dw * (v_aa + v_ab + v_ba + v_bb);
+                      out.phi_df_skel_q[ma_a * nmodes + mb_b] += dw * ph_qb * v_ab;
+                      out.phi_df_skel_q[ma_b * nmodes + mb_a] += dw * ph_b_neg * v_ba;
+
+                      const std::complex<double> v_aa_q{daar[a][b], daai[a][b]};
+                      const std::complex<double> v_bb_q{dbbr[a][b], dbbi[a][b]};
+                      const std::complex<double> v_ab_q{dabr[a][b], dabi[a][b]};
+                      const std::complex<double> v_ba_q{dabr[b][a], dabi[b][a]};
+                      out.phi_df_skel_q[ma_a * nmodes + mb_p] += dw * (-(v_aa_q + v_ab_q));
+                      out.phi_df_skel_q[ma_b * nmodes + mb_p] +=
+                          dw * ph_b_neg * (-(v_ba_q + v_bb_q));
+
+                      const std::complex<double> v_aa_nq{daar[a][b], -daai[a][b]};
+                      const std::complex<double> v_bb_nq{dbbr[a][b], -dbbi[a][b]};
+                      const std::complex<double> v_ab_nq{dabr[a][b], -dabi[a][b]};
+                      const std::complex<double> v_ba_nq{dabr[b][a], -dabi[b][a]};
+                      out.phi_df_skel_q[ma_p * nmodes + mb_a] += dw * (-(v_aa_nq + v_ba_nq));
+                      out.phi_df_skel_q[ma_p * nmodes + mb_b] +=
+                          dw * ph_qb * (-(v_ab_nq + v_bb_nq));
+                    }
+                  }
+                }
+              }
+
+              for (std::size_t m = 0; m < nk; ++m) {
+                for (int a = 0; a < 3; ++a) {
+                  const std::size_t ma = 3u * sha.atom_index + static_cast<std::size_t>(a);
+                  const std::size_t mb = 3u * shb.atom_index + static_cast<std::size_t>(a);
+                  const std::size_t mp = 3u * shp.atom_index + static_cast<std::size_t>(a);
+                  for (std::size_t c = 0; c < nab_cart; ++c) {
+                    scaled[c] = ph_k[m] * j_da[static_cast<std::size_t>(a) * nab_cart + c];
+                  }
+                  scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.j1_skel_kq[ma][m]);
+                  for (std::size_t c = 0; c < nab_cart; ++c) {
+                    scaled[c] = ph_kpq[m] * j_db[static_cast<std::size_t>(a) * nab_cart + c];
+                  }
+                  scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.j1_skel_kq[mb][m]);
+                  for (std::size_t c = 0; c < nab_cart; ++c) {
+                    scaled[c] = ph_k[m] * j_dp[static_cast<std::size_t>(a) * nab_cart + c];
+                  }
+                  scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.j1_skel_kq[mp][m]);
+                }
+              }
+            }
+
+            // ---- 2d. Long-range reciprocal-space V_nuc^(LR) and RS-GDF B^(LR) ----
+            // 2d-i: Unshifted G != 0 (moving A or B against unperturbed V_nuc0 & J0;
+            //       and AA/BB/AB/BA second derivatives; and rho_el0(G) for CC & b^(1)_P).
+            std::vector<std::complex<double>> lr_vn_da(3u * nab_cart, {0.0, 0.0});
+            std::vector<std::complex<double>> lr_vn_db(3u * nab_cart, {0.0, 0.0});
+            std::vector<std::complex<double>> lr_j_da(3u * nab_cart, {0.0, 0.0});
+            std::vector<std::complex<double>> lr_j_db(3u * nab_cart, {0.0, 0.0});
+
+            for (std::size_t ig = 0; ig < ng0; ++ig) {
+              const double g2 = gvecs_0[ig].norm_squared;
+              const double g_decay = std::exp(-g2 * inv_4p);
+              if (g_decay < 1.0e-18) continue;
+              const auto& gv = gvecs_0[ig].vector;
+              const double gp_dot = gv[0] * p_center[0] + gv[1] * p_center[1] + gv[2] * p_center[2];
+              const std::complex<double> g_pref =
+                  (ov_pre * g_decay) * std::complex<double>{std::cos(gp_dot), std::sin(gp_dot)};
+              const auto vn_w = pot_nuc0_g[ig];
+              const auto df_w = pot_df0_g[ig];
+              const auto ph_b_neg = std::conj(ph_qb);
+
+              for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                const auto& la = sha.cart_components[ca];
+                for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                  const auto& lb = shb.cart_components[cb];
+                  const std::size_t cidx = ca * nb_cart + cb;
+
+                  const auto fx = hermite_ft_1d_c(ex, la[0], lb[0], gv[0]);
+                  const auto fy = hermite_ft_1d_c(ey, la[1], lb[1], gv[1]);
+                  const auto fz = hermite_ft_1d_c(ez, la[2], lb[2], gv[2]);
+                  const auto f0 = g_pref * fx * fy * fz;
+
+                  const auto fxa = da1_ft(ex, la[0], lb[0], pa.exponent, gv[0]);
+                  const auto fya = da1_ft(ey, la[1], lb[1], pa.exponent, gv[1]);
+                  const auto fza = da1_ft(ez, la[2], lb[2], pa.exponent, gv[2]);
+                  const auto fxb = db1_ft(ex, la[0], lb[0], pb.exponent, gv[0]);
+                  const auto fyb = db1_ft(ey, la[1], lb[1], pb.exponent, gv[1]);
+                  const auto fzb = db1_ft(ez, la[2], lb[2], pb.exponent, gv[2]);
+
+                  const std::complex<double> f_da[3]{g_pref * fxa * fy * fz, g_pref * fx * fya * fz,
+                                                     g_pref * fx * fy * fza};
+                  const std::complex<double> f_db[3]{g_pref * fxb * fy * fz, g_pref * fx * fyb * fz,
+                                                     g_pref * fx * fy * fzb};
+
+                  for (int a = 0; a < 3; ++a) {
+                    lr_vn_da[static_cast<std::size_t>(a) * nab_cart + cidx] += vn_w * f_da[a];
+                    lr_vn_db[static_cast<std::size_t>(a) * nab_cart + cidx] += vn_w * f_db[a];
+                    lr_j_da[static_cast<std::size_t>(a) * nab_cart + cidx] += df_w * f_da[a];
+                    lr_j_db[static_cast<std::size_t>(a) * nab_cart + cidx] += df_w * f_db[a];
+                  }
+
+                  const auto dw = d_wt[cidx];
+                  if (std::abs(dw) > 1.0e-18) {
+                    rho_el0_g[ig] += dw * f0;
+
+                    const std::complex<double> f_aa_1d[3]{
+                        da2_ft(ex, la[0], lb[0], pa.exponent, gv[0]),
+                        da2_ft(ey, la[1], lb[1], pa.exponent, gv[1]),
+                        da2_ft(ez, la[2], lb[2], pa.exponent, gv[2])};
+                    const std::complex<double> f_bb_1d[3]{
+                        db2_ft(ex, la[0], lb[0], pb.exponent, gv[0]),
+                        db2_ft(ey, la[1], lb[1], pb.exponent, gv[1]),
+                        db2_ft(ez, la[2], lb[2], pb.exponent, gv[2])};
+                    const std::complex<double> f_ab_1d[3]{
+                        dab_ft(ex, la[0], lb[0], pa.exponent, pb.exponent, gv[0]),
+                        dab_ft(ey, la[1], lb[1], pa.exponent, pb.exponent, gv[1]),
+                        dab_ft(ez, la[2], lb[2], pa.exponent, pb.exponent, gv[2])};
+                    const std::complex<double> f0_1d[3]{fx, fy, fz};
+                    const std::complex<double> fa_1d[3]{fxa, fya, fza};
+                    const std::complex<double> fb_1d[3]{fxb, fyb, fzb};
+
+                    const auto dw_vn = dw * vn_w;
+                    const auto dw_df = dw * df_w;
+                    for (int a = 0; a < 3; ++a) {
+                      const std::size_t ma_a = 3u * sha.atom_index + static_cast<std::size_t>(a);
+                      const std::size_t ma_b = 3u * shb.atom_index + static_cast<std::size_t>(a);
+                      for (int b = 0; b < 3; ++b) {
+                        const std::size_t mb_a = 3u * sha.atom_index + static_cast<std::size_t>(b);
+                        const std::size_t mb_b = 3u * shb.atom_index + static_cast<std::size_t>(b);
+                        std::complex<double> faa{}, fbb{}, fab{}, fba{};
+                        if (a == b) {
+                          const int c1 = (a + 1) % 3, c2 = (a + 2) % 3;
+                          faa = g_pref * f_aa_1d[a] * f0_1d[c1] * f0_1d[c2];
+                          fbb = g_pref * f_bb_1d[a] * f0_1d[c1] * f0_1d[c2];
+                          fab = g_pref * f_ab_1d[a] * f0_1d[c1] * f0_1d[c2];
+                          fba = fab;
+                        } else {
+                          const int c = 3 - a - b;
+                          faa = g_pref * fa_1d[a] * fa_1d[b] * f0_1d[c];
+                          fbb = g_pref * fb_1d[a] * fb_1d[b] * f0_1d[c];
+                          fab = g_pref * fa_1d[a] * fb_1d[b] * f0_1d[c];
+                          fba = g_pref * fb_1d[a] * fa_1d[b] * f0_1d[c];
+                        }
+                        out.phi_1e_q[ma_a * nmodes + mb_a] += dw_vn * faa;
+                        out.phi_1e_q[ma_b * nmodes + mb_b] += dw_vn * fbb;
+                        out.phi_1e_q[ma_a * nmodes + mb_b] += dw_vn * ph_qb * fab;
+                        out.phi_1e_q[ma_b * nmodes + mb_a] += dw_vn * ph_b_neg * fba;
+
+                        out.phi_df_skel_q[ma_a * nmodes + mb_a] += dw_df * faa;
+                        out.phi_df_skel_q[ma_b * nmodes + mb_b] += dw_df * fbb;
+                        out.phi_df_skel_q[ma_a * nmodes + mb_b] += dw_df * ph_qb * fab;
+                        out.phi_df_skel_q[ma_b * nmodes + mb_a] += dw_df * ph_b_neg * fba;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            for (std::size_t m = 0; m < nk; ++m) {
+              for (int a = 0; a < 3; ++a) {
+                const std::size_t ma = 3u * sha.atom_index + static_cast<std::size_t>(a);
+                const std::size_t mb = 3u * shb.atom_index + static_cast<std::size_t>(a);
+                for (std::size_t c = 0; c < nab_cart; ++c) {
+                  scaled[c] = ph_k[m] * lr_vn_da[static_cast<std::size_t>(a) * nab_cart + c];
+                }
+                scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.h1_kq[ma][m]);
+                for (std::size_t c = 0; c < nab_cart; ++c) {
+                  scaled[c] = ph_kpq[m] * lr_vn_db[static_cast<std::size_t>(a) * nab_cart + c];
+                }
+                scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.h1_kq[mb][m]);
+                for (std::size_t c = 0; c < nab_cart; ++c) {
+                  scaled[c] = ph_k[m] * lr_j_da[static_cast<std::size_t>(a) * nab_cart + c];
+                }
+                scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.j1_skel_kq[ma][m]);
+                for (std::size_t c = 0; c < nab_cart; ++c) {
+                  scaled[c] = ph_kpq[m] * lr_j_db[static_cast<std::size_t>(a) * nab_cart + c];
+                }
+                scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.j1_skel_kq[mb][m]);
+              }
+            }
+
+            // 2d-ii: Shifted K = G + q != 0:
+            //   - Unperturbed B^{LR}_{P, mu nu}(k+q, k) = sum_K wg_df(K) rho_{mu nu}(K)
+            //   conj(chi_P(K))
+            //   - Moving nucleus C in V_nuc^(1,LR)(k+q, k)
+            //   - Moving aux P in c0^T B^(1,LR)(k+q, k)
+            //   - rho_el1_q(mode, K) for b^(1,LR)(q) and cross-terms (A,C), (B,C), (C,A), (C,B)!
+            std::vector<std::complex<double>> lr_vn_dc(nmodes * nab_cart, {0.0, 0.0});
+            std::vector<std::complex<double>> lr_j_dp(nmodes * nab_cart, {0.0, 0.0});
+            std::vector<std::complex<double>> b_lr_cart(naux * nab_cart, {0.0, 0.0});
+
+            for (std::size_t ig = 0; ig < ngq; ++ig) {
+              const double k2 = gvecs_q[ig].norm_squared;
+              const double g_decay = std::exp(-k2 * inv_4p);
+              if (g_decay < 1.0e-18) continue;
+              const auto& kv = gvecs_q[ig].vector;
+              const double kp_dot = kv[0] * p_center[0] + kv[1] * p_center[1] + kv[2] * p_center[2];
+              const std::complex<double> k_pref =
+                  (ov_pre * g_decay) * std::complex<double>{std::cos(kp_dot), std::sin(kp_dot)};
+              const double wdf = wg_df_q[ig];
+              const auto ph_b_neg = std::conj(ph_qb);
+
+              for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                const auto& la = sha.cart_components[ca];
+                for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                  const auto& lb = shb.cart_components[cb];
+                  const std::size_t cidx = ca * nb_cart + cb;
+
+                  const auto fx = hermite_ft_1d_c(ex, la[0], lb[0], kv[0]);
+                  const auto fy = hermite_ft_1d_c(ey, la[1], lb[1], kv[1]);
+                  const auto fz = hermite_ft_1d_c(ez, la[2], lb[2], kv[2]);
+                  const auto f0 = k_pref * fx * fy * fz;
+
+                  // Unperturbed B^{LR}_{P, mu nu}(k+q, k):
+                  if (wdf != 0.0) {
+                    const auto wf0 = wdf * f0;
+                    for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+                      const std::complex<double> cp_conj{ft_auxq_re[p_i * ngq + ig],
+                                                         -ft_auxq_im[p_i * ngq + ig]};
+                      b_lr_cart[p_i * nab_cart + cidx] += wf0 * cp_conj;
+                    }
+                  }
+
+                  // Moving nucleus C (-i K_a on nuc_w_atom_q[at][ig]) and aux P (-i K_a on
+                  // conj(rho_aux_atom_q[at][ig])).
+                  const std::complex<double> neg_i_f0{f0.imag(), -f0.real()};
+                  for (std::size_t at = 0; at < nat; ++at) {
+                    const auto vn_c = neg_i_f0 * nuc_w_atom_q[at][ig];
+                    const auto df_p = (wdf * neg_i_f0) * std::conj(rho_aux_atom_q[at][ig]);
+                    for (int a = 0; a < 3; ++a) {
+                      const std::size_t mc = 3u * at + static_cast<std::size_t>(a);
+                      lr_vn_dc[mc * nab_cart + cidx] += vn_c * kv[a];
+                      lr_j_dp[mc * nab_cart + cidx] += df_p * kv[a];
+                    }
+                  }
+
+                  // rho_el1_q(mode, K) = sum_k w_k D_{nu,mu}(k) [ d_A (exp(+i k.T_B)) + d_B
+                  // (exp(+i(k-q).T_B)) ] Wait: check phase on B! For moving B with lambda_a^*
+                  // (phase -q on B) contracted with K = G + q (which has +q on C), the (B, C) pair
+                  // has exp(+i(k-q).T_B)! Check b^(1,LR)(q)_P (which moves A or B with +q and P
+                  // with -q):
+                  //   moving A: exp(+i k.T_B) * conj(int dA chi_A chi_B exp(+i K.r))?
+                  //   Let's check directly: int (d_A chi_A^0 chi_B^{T_B}) exp(-i K.r) dr =
+                  //   conj(f_da(K))! WAIT: let's store BOTH rho_el1_pos_q (for b^(1)_q: +q on A/B,
+                  //   -q on K -> exp(-i K.r)) and verify! Since chi_A, chi_B are REAL, conj(int
+                  //   f(r) exp(+i K.r)) = int f(r) exp(-i K.r)! Check phase on B for
+                  //   rho_el1_neg_q(a, K) = sum D_{nu,mu} e^{i k.T_B} (dA + e^{-i q.T_B} dB) e^{+i
+                  //   K.r}: Take complex conjugate and swap mu <-> nu (D_{nu,mu}^* = D_{mu,nu}) and
+                  //   T_B -> -T_B: conj(rho_el1_neg_q(a, K)) = sum D_{mu,nu} e^{-i k.T_B} (dA +
+                  //   e^{+i q.T_B} dB) e^{-i K.r} Shift B to 0 and A to -T_B: = sum D_{nu,mu} e^{+i
+                  //   k.T_B} (dA + e^{+i q.T_B} dB) e^{-i K.r} WHICH IS IDENTICALLY the exact +q
+                  //   electron density FT at -K needed for b^(1,LR)(q)_P!!
+                  const auto dw = d_wt[cidx];
+                  if (std::abs(dw) > 1.0e-18) {
+                    const auto fxa = da1_ft(ex, la[0], lb[0], pa.exponent, kv[0]);
+                    const auto fya = da1_ft(ey, la[1], lb[1], pa.exponent, kv[1]);
+                    const auto fza = da1_ft(ez, la[2], lb[2], pa.exponent, kv[2]);
+                    const auto fxb = db1_ft(ex, la[0], lb[0], pb.exponent, kv[0]);
+                    const auto fyb = db1_ft(ey, la[1], lb[1], pb.exponent, kv[1]);
+                    const auto fzb = db1_ft(ez, la[2], lb[2], pb.exponent, kv[2]);
+
+                    const std::complex<double> f_da[3]{
+                        k_pref * fxa * fy * fz, k_pref * fx * fya * fz, k_pref * fx * fy * fza};
+                    const std::complex<double> f_db[3]{
+                        k_pref * fxb * fy * fz, k_pref * fx * fyb * fz, k_pref * fx * fy * fzb};
+                    const auto dw_b = dw * ph_b_neg;
+                    for (int a = 0; a < 3; ++a) {
+                      rho_el1_q[3u * sha.atom_index + static_cast<std::size_t>(a)][ig] +=
+                          dw * f_da[a];
+                      rho_el1_q[3u * shb.atom_index + static_cast<std::size_t>(a)][ig] +=
+                          dw_b * f_db[a];
+                    }
+                  }
+                }
+              }
+            }
+
+            // Scatter B^{LR}(k+q, k), V_nuc^(1,LR)_C, and J_skel^(1,LR)_P.
+            for (std::size_t m = 0; m < nk; ++m) {
+              for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+                auto* dst_p = b_kq[m].data() + p_i * nbf2;
+                const auto* src = b_lr_cart.data() + p_i * nab_cart;
+                for (std::size_t c = 0; c < nab_cart; ++c) scaled[c] = ph_k[m] * src[c];
+                for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
+                  const std::size_t mu = sha.ao_begin + aa;
+                  for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
+                    const std::size_t nu = shb.ao_begin + ab;
+                    std::complex<double> acc{0.0, 0.0};
+                    for (std::size_t ca = 0; ca < na_cart; ++ca) {
+                      const double wa = sha.cart_to_ao[aa * na_cart + ca];
+                      if (wa == 0.0) continue;
+                      for (std::size_t cb = 0; cb < nb_cart; ++cb) {
+                        const double w = wa * shb.cart_to_ao[ab * nb_cart + cb];
+                        if (w != 0.0) acc += w * scaled[ca * nb_cart + cb];
+                      }
+                    }
+                    dst_p[mu * nbf + nu] += acc;
+                  }
+                }
+              }
+              for (std::size_t mode = 0; mode < nmodes; ++mode) {
+                for (std::size_t c = 0; c < nab_cart; ++c) {
+                  scaled[c] = ph_k[m] * lr_vn_dc[mode * nab_cart + c];
+                }
+                scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.h1_kq[mode][m]);
+                for (std::size_t c = 0; c < nab_cart; ++c) {
+                  scaled[c] = ph_k[m] * lr_j_dp[mode * nab_cart + c];
+                }
+                scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, out.j1_skel_kq[mode][m]);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ---- Finish LR reciprocal-space contractions for b^(1), Phi_1e (CC, AC/BC/CA/CB), Phi_DF ----
+  // 1) G != 0: on-site (C, C) in V_nuc and (P, P) in c0^T b^(2), plus moving P in b^(1,LR)(q)_P.
+  for (std::size_t ig = 0; ig < ng0; ++ig) {
+    const double g2 = gvecs_0[ig].norm_squared;
+    if (g2 < 1.0e-24) continue;
+    const auto& gv = gvecs_0[ig].vector;
+    const double wn = -(4.0 * kPi / vol) * std::exp(-g2 * inv_4eta2) / g2;
+    const double wd = (4.0 * kPi / vol) * std::exp(-g2 * inv_4w2) / g2;
+    const auto r_el = rho_el0_g[ig];
+
+    // On-site nuclear (C, C): d^2/dR_C^2 exp(-i G.R_C) = -G_a G_b exp(-i G.R_C).
+    for (std::size_t at = 0; at < nat; ++at) {
+      const double z = static_cast<double>(orbital_system.atoms[at].ionic_charge());
+      if (z == 0.0) continue;
+      const double gr = gv[0] * orbital_system.atoms[at].position[0] +
+                        gv[1] * orbital_system.atoms[at].position[1] +
+                        gv[2] * orbital_system.atoms[at].position[2];
+      const auto z_exp = z * std::complex<double>{std::cos(gr), -std::sin(gr)};
+      const auto prod = -(wn * r_el * z_exp);
+      for (int a = 0; a < 3; ++a) {
+        const std::size_t ma = 3u * at + static_cast<std::size_t>(a);
+        for (int b = 0; b < 3; ++b) {
+          out.phi_1e_q[ma * nmodes + (3u * at + static_cast<std::size_t>(b))] +=
+              prod * gv[a] * gv[b];
+        }
+      }
+    }
+
+    // Auxiliary P:
+    //   - Moving P in b^(1,LR)(q)_P: (+i G_a) * wg_df(G) * chi_P(G) * conj(rho_el0(G))
+    //   - On-site (P, P) in c0^T b^(2,LR): (-G_a G_b) * wg_df(G) * c0_P * conj(chi_P(G)) *
+    //   rho_el0(G).
+    for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+      const std::complex<double> cp{ft_aux0_re[p_i * ng0 + ig], ft_aux0_im[p_i * ng0 + ig]};
+      const std::size_t at = aux_atom[p_i];
+      const auto term_b1 = (wd * cp) * std::conj(r_el);
+      const std::complex<double> pos_i_b1{-term_b1.imag(), term_b1.real()};
+      for (int a = 0; a < 3; ++a) {
+        b1_q[3u * at + static_cast<std::size_t>(a)][p_i] += pos_i_b1 * gv[a];
+      }
+      const double c0p = fitted_coeffs_q0[p_i];
+      if (c0p != 0.0) {
+        const auto prod = -(wd * c0p) * std::conj(cp) * r_el;
+        for (int a = 0; a < 3; ++a) {
+          const std::size_t ma = 3u * at + static_cast<std::size_t>(a);
+          for (int b = 0; b < 3; ++b) {
+            out.phi_df_skel_q[ma * nmodes + (3u * at + static_cast<std::size_t>(b))] +=
+                prod * gv[a] * gv[b];
+          }
+        }
+      }
+    }
+  }
+
+  // 2) K = G + q != 0:
+  //   - Moving A/B in b^(1,LR)(q)_P = sum_K wg_df(K) * chi_P(K) * conj(rho_el1_q[mode][K])
+  //   - Cross-terms (A/B, C) and (C, A/B) in Phi_1e and Phi_DF!
+  for (std::size_t ig = 0; ig < ngq; ++ig) {
+    const double k2 = gvecs_q[ig].norm_squared;
+    if (k2 < 1.0e-24) continue;
+    const auto& kv = gvecs_q[ig].vector;
+    const double wdf = wg_df_q[ig];
+
+    for (std::size_t mode = 0; mode < nmodes; ++mode) {
+      const auto r1 = rho_el1_q[mode][ig];
+      if (r1 == std::complex<double>{0.0, 0.0}) continue;
+      // b^(1,LR)(q)_P from moving A or B:
+      const auto wr1_conj = wdf * std::conj(r1);
+      for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+        const std::complex<double> cp{ft_auxq_re[p_i * ngq + ig], ft_auxq_im[p_i * ngq + ig]};
+        b1_q[mode][p_i] += cp * wr1_conj;
+      }
+
+      // Cross-terms (mode_a in {A,B}, mode_b in C/P) and Hermitian conjugate (mode_b, mode_a):
+      const std::complex<double> neg_i_r1{r1.imag(), -r1.real()};
+      for (std::size_t at = 0; at < nat; ++at) {
+        const auto vn_term = neg_i_r1 * nuc_w_atom_q[at][ig];
+        const auto df_term = (wdf * neg_i_r1) * std::conj(rho_aux_atom_q[at][ig]);
+        for (int b = 0; b < 3; ++b) {
+          const std::size_t mc = 3u * at + static_cast<std::size_t>(b);
+          const auto v_ab = vn_term * kv[b];
+          const auto d_ab = df_term * kv[b];
+          out.phi_1e_q[mode * nmodes + mc] += v_ab;
+          out.phi_1e_q[mc * nmodes + mode] += std::conj(v_ab);
+          out.phi_df_skel_q[mode * nmodes + mc] += d_ab;
+          out.phi_df_skel_q[mc * nmodes + mode] += std::conj(d_ab);
+        }
+      }
+    }
+  }
+
+  // Add G = 0 neutralizing background terms to H_core^(1), J_skel^(1), Phi_1e, Phi_DF.
+  for (std::size_t mode = 0; mode < nmodes; ++mode) {
+    for (std::size_t m = 0; m < nk; ++m) {
+      for (std::size_t idx = 0; idx < nbf2; ++idx) {
+        out.h1_kq[mode][m][idx] += bg_nuc * out.s1_kq[mode][m][idx];
+        out.j1_skel_kq[mode][m][idx] += bg_df * out.s1_kq[mode][m][idx];
+      }
+    }
+  }
+  for (std::size_t idx = 0; idx < nmodes * nmodes; ++idx) {
+    out.phi_1e_q[idx] += bg_nuc * phi_s2_d0[idx];
+    out.phi_df_skel_q[idx] += bg_df * phi_s2_d0[idx];
+  }
+
+  // ============================================================================
+  // PART 3: Half-transform L(k_m + q, k_m), solve c^(1)(q), finish J_skel^(1) & Phi_DF
+  // ============================================================================
+  out.q_gdf.l_kq.assign(nk, std::vector<std::complex<double>>(rank * nbf2, {0.0, 0.0}));
+  for (std::size_t m = 0; m < nk; ++m) {
+    // L_{r, mu nu} = sum_P V_{P, r}(q) * B_{P, mu nu}(k_m + q, k_m).
+    // Wait: verify! We proved earlier:
+    //   delta J = sum_{P, Q} B_P (V V^H)_{P, Q} delta b_Q
+    //   with delta b_Q = sum_k w_k sum_{lam, sig} delta D_{lam, sig} conj(B_{Q, lam sig}).
+    //   Let L_{r, mu nu} = sum_P V_{P, r} B_{P, mu nu} -> NO! Check V^H vs V^T:
+    //   sum_Q V_{Q, r}^* B_{Q, lam sig}^* = (sum_Q V_{Q, r} B_{Q, lam sig})^* = L_{r, lam sig}^*!
+    //   YES! L_{r, mu nu} = sum_P V_{P, r} B_{P, mu nu}!
+    auto* lm = out.q_gdf.l_kq[m].data();
+    const auto* bm = b_kq[m].data();
+    for (std::size_t r = 0; r < rank; ++r) {
+      auto* lr = lm + r * nbf2;
+      for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+        const auto vpr = out.q_gdf.v_scaled[p_i * rank + r];
+        if (vpr == std::complex<double>{0.0, 0.0}) continue;
+        const auto* bp = bm + p_i * nbf2;
+        for (std::size_t idx = 0; idx < nbf2; ++idx) {
+          lr[idx] += vpr * bp[idx];
+        }
+      }
+    }
+  }
+
+  // Compute y_b = V(q)^H (b^(1)_b(q) - M^(1)_b(q) c0) [rank] and c^(1)_b(q) = V(q) y_b [naux].
+  // Note: (c^(1)_a)^H M(q) c^(1)_b == y_a^H y_b!
+  std::vector<std::vector<std::complex<double>>> y_q(
+      nmodes, std::vector<std::complex<double>>(rank, {0.0, 0.0}));
+  for (std::size_t mode = 0; mode < nmodes; ++mode) {
+    std::vector<std::complex<double>> rhs(naux, {0.0, 0.0});
+    for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+      rhs[p_i] = b1_q[mode][p_i] - m1_c0[mode][p_i];
+    }
+    for (std::size_t r = 0; r < rank; ++r) {
+      std::complex<double> acc{0.0, 0.0};
+      for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+        acc += std::conj(out.q_gdf.v_scaled[p_i * rank + r]) * rhs[p_i];
+      }
+      y_q[mode][r] = acc;
+    }
+    // Add sum_P c^(1)_{mode, P} B_P(k_m + q, k_m) = sum_r y_{mode, r} L_r(k_m + q, k_m)
+    // directly into j1_skel_kq[mode][m]!
+    for (std::size_t m = 0; m < nk; ++m) {
+      auto* jm = out.j1_skel_kq[mode][m].data();
+      const auto* lm = out.q_gdf.l_kq[m].data();
+      for (std::size_t r = 0; r < rank; ++r) {
+        const auto yr = y_q[mode][r];
+        if (yr == std::complex<double>{0.0, 0.0}) continue;
+        const auto* lr = lm + r * nbf2;
+        for (std::size_t idx = 0; idx < nbf2; ++idx) {
+          jm[idx] += yr * lr[idx];
+        }
+      }
+    }
+  }
+
+  // Finalize Dunlap variational 2nd derivative:
+  //   Phi^(DF,skel)_{a,b}(q) = c0^T b^(2)_{a,b}(q) - 0.5 c0^T M^(2)_{a,b}(q) c0 + y_a^H y_b.
+  for (std::size_t ma = 0; ma < nmodes; ++ma) {
+    for (std::size_t mb = 0; mb < nmodes; ++mb) {
+      std::complex<double> c1_term{0.0, 0.0};
+      for (std::size_t r = 0; r < rank; ++r) {
+        c1_term += std::conj(y_q[ma][r]) * y_q[mb][r];
+      }
+      out.phi_df_skel_q[ma * nmodes + mb] += -0.5 * c0_m2_c0[ma * nmodes + mb] + c1_term;
+    }
+  }
+
+  symmetrize_hermitian_inplace(out.phi_1e_q, nmodes);
+  symmetrize_hermitian_inplace(out.phi_df_skel_q, nmodes);
+  return true;
+}
+
 }  // namespace generativeqc::integrals

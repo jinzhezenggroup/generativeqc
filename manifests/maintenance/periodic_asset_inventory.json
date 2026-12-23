@@ -138,6 +138,46 @@
       ]
     },
     {
+      "path": "include/generativeqc/periodic_response.h",
+      "classification": "reusable-runtime",
+      "role": "Versioned C ABI declarations for analytic periodic CPKS HVP and primitive-cell q-point DFPT linear response.",
+      "cpu": "source-present",
+      "cuda": "not-applicable",
+      "evidence": [
+        "include/generativeqc/periodic_response.h"
+      ]
+    },
+    {
+      "path": "src/api/c_api_periodic_response.cpp",
+      "classification": "reusable-runtime",
+      "role": "C API glue exposing analytic periodic CPKS HVP and primitive-cell q-point DFPT on converged periodic calculations.",
+      "cpu": "source-present",
+      "cuda": "not-applicable",
+      "evidence": [
+        "src/api/c_api_periodic_response.cpp"
+      ]
+    },
+    {
+      "path": "src/dft/periodic_response.hpp",
+      "classification": "reusable-runtime",
+      "role": "Native analytic periodic CPKS Sternheimer HVP and primitive-cell q-point DFPT linear-response solver contract.",
+      "cpu": "source-present",
+      "cuda": "not-applicable",
+      "evidence": [
+        "src/dft/periodic_response.hpp"
+      ]
+    },
+    {
+      "path": "src/dft/periodic_response.cpp",
+      "classification": "reusable-runtime",
+      "role": "Native matrix-free Sternheimer CPKS HVP solver (all periodic RKS functionals) and primitive-cell q-point DFPT solver with exact q-modulated 1e, RS-GDF, ion Ewald, and Becke XC kernels.",
+      "cpu": "source-present",
+      "cuda": "not-applicable",
+      "evidence": [
+        "src/dft/periodic_response.cpp"
+      ]
+    },
+    {
       "path": "src/dft/periodic_rks.hpp",
       "classification": "reusable-runtime",
       "role": "Native CPU/CUDA Gamma-point and general k-point periodic all-electron RKS/UKS (PBE, r2SCAN, global hybrid PBE0, and screened hybrid HSE06) energy, analytic force, analytic Cauchy stress, and immutable non-SCF band-structure solver contract (with fixed and Fermi-Dirac/Gaussian/Methfessel-Paxton metallic smearing) and shared periodic Becke grid/orthogonalizer/occupation helpers.",

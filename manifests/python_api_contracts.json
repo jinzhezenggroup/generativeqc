@@ -349,10 +349,13 @@
     "generativeqc.periodic.PeriodicMetadata": "generativeqc/periodic.py:PeriodicMetadata",
     "generativeqc.periodic.PeriodicState": "generativeqc/periodic.py:PeriodicState",
     "generativeqc.periodic.StressConvention": "generativeqc/periodic.py:StressConvention",
+    "generativeqc.phonons.PeriodicCpksHvpResult": "generativeqc/phonons.py:PeriodicCpksHvpResult",
+    "generativeqc.phonons.PeriodicDfptQPointResult": "generativeqc/phonons.py:PeriodicDfptQPointResult",
     "generativeqc.phonons.PeriodicForceConstants": "generativeqc/phonons.py:PeriodicForceConstants",
     "generativeqc.phonons.PeriodicHessianVectorProductResult": "generativeqc/phonons.py:PeriodicHessianVectorProductResult",
     "generativeqc.phonons.PeriodicPhononResult": "generativeqc/phonons.py:PeriodicPhononResult",
     "generativeqc.phonons.PhononDosResult": "generativeqc/phonons.py:PhononDosResult",
+    "generativeqc.phonons.cell_origin_fc_to_dynamical_matrix": "generativeqc/phonons.py:cell_origin_fc_to_dynamical_matrix",
     "generativeqc.phonons.compute_periodic_force_constants": "generativeqc/phonons.py:compute_periodic_force_constants",
     "generativeqc.phonons.compute_periodic_hvp": "generativeqc/phonons.py:compute_periodic_hvp",
     "generativeqc.resources_planning.ResourceCandidate": "generativeqc_compiler/common/resources.py:ResourceCandidate",
@@ -1266,6 +1269,39 @@
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
+      }
+    },
+    "generativeqc/calculator.py:Calculator.periodic_cpks_hvp": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "backends": "docs/reference/python_execution_contracts.md#python-calculation-backends",
+        "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-calculation-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-calculation-values"
+      }
+    },
+    "generativeqc/calculator.py:Calculator.periodic_dfpt_dynamical_matrix": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "backends": "docs/reference/python_execution_contracts.md#python-calculation-backends",
+        "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-calculation-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-calculation-values"
+      }
+    },
+    "generativeqc/calculator.py:Calculator.periodic_dfpt_phonons": {
+      "kind": "function",
+      "profile": "execution",
+      "facets": {
+        "behavior": "docstring",
+        "backends": "docs/reference/python_execution_contracts.md#python-calculation-backends",
+        "errors": "docs/reference/python_execution_contracts.md#python-calculation-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-calculation-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-calculation-values"
       }
     },
     "generativeqc/calculator.py:Calculator.periodic_force_constants": {
@@ -5609,7 +5645,47 @@
         "behavior": "docstring"
       }
     },
+    "generativeqc/periodic.py:PeriodicState.cpks_hvp": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
     "generativeqc/periodic.py:PeriodicState.density_of_states": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:PeriodicState.dfpt_dynamical_matrix": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:PeriodicState.dfpt_phonons": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/periodic.py:PeriodicState.dfpt_qpoint": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -5715,6 +5791,38 @@
       }
     },
     "generativeqc/periodic.py:StressConvention.to_payload": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/phonons.py:PeriodicCpksHvpResult": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/phonons.py:PeriodicCpksHvpResult.to_payload": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
+    "generativeqc/phonons.py:PeriodicDfptQPointResult": {
+      "kind": "class",
+      "profile": "record",
+      "facets": {
+        "behavior": "docstring",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
+      }
+    },
+    "generativeqc/phonons.py:PeriodicDfptQPointResult.to_payload": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
@@ -5844,6 +5952,16 @@
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
+      }
+    },
+    "generativeqc/phonons.py:cell_origin_fc_to_dynamical_matrix": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_execution_contracts.md#python-periodic-errors",
+        "ownership": "docs/reference/python_execution_contracts.md#python-periodic-ownership",
+        "values": "docs/reference/python_execution_contracts.md#python-periodic-values"
       }
     },
     "generativeqc/phonons.py:compute_periodic_force_constants": {

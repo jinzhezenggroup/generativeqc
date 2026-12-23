@@ -2483,6 +2483,38 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_calculation_periodic_cpks_hvp_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/periodic_response.h",
+      "signature_sha256": "def608731158806266d0e557696cc3d21d6c18e4d22b382510e7280435665ae0",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_calculation_periodic_dfpt_qpoint_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/periodic_response.h",
+      "signature_sha256": "fa05558efaa20086c145f7e2bbd290f84fbc8ee8c0ec3056c80d9b1cd7e85ef8",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_calculation_prepare": {
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",
