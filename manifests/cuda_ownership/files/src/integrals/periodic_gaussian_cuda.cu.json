@@ -1,0 +1,7 @@
+{
+  "path": "src/integrals/periodic_gaussian_cuda.cu",
+  "reason": "Device-native CUDA periodic ion-ion Ewald nuclear force and Cauchy strain derivative kernels (Issue #805).",
+  "regions": [],
+  "role": "scientific",
+  "subsystem": "one_electron_derivatives"
+}

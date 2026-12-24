@@ -1,0 +1,7 @@
+{
+  "path": "src/dft/dispersion/periodic_dispersion_cuda.cu",
+  "reason": "Device-native CUDA periodic DFT-D3(BJ), D3(0), and D4-EEQ dispersion energy, analytic forces, and analytic Cauchy stress (Issue #805).",
+  "regions": [],
+  "role": "scientific",
+  "subsystem": "d4_dispersion"
+}

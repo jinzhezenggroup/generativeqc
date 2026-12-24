@@ -6553,6 +6553,10 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     resp_opts.tolerance = tolerance;
     resp_opts.max_iterations = max_iterations;
     resp_opts.dispersion_maximum_bytes = dispersion_maximum_bytes_;
+#if GENERATIVEQC_HAS_CUDA
+    resp_opts.use_cuda = (backend_ == GENERATIVEQC_BACKEND_CUDA);
+    resp_opts.device_id = device_id_;
+#endif
     dft::PeriodicCpksHvpResult native_res;
     std::string detail;
     if (!dft::solve_periodic_cpks_hvp(system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr,
@@ -6602,6 +6606,10 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     resp_opts.tolerance = tolerance;
     resp_opts.max_iterations = max_iterations;
     resp_opts.dispersion_maximum_bytes = dispersion_maximum_bytes_;
+#if GENERATIVEQC_HAS_CUDA
+    resp_opts.use_cuda = (backend_ == GENERATIVEQC_BACKEND_CUDA);
+    resp_opts.device_id = device_id_;
+#endif
     dft::PeriodicDfptQPointResult native_res;
     std::string detail;
     if (!dft::solve_periodic_dfpt_qpoint(system_, auxiliary_basis_ ? &(*auxiliary_basis_) : nullptr,
@@ -6695,9 +6703,20 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
       }
       dft::dispersion::PeriodicDispersionResult disp_res;
       bool budget_exceeded = false;
-      if (!dft::dispersion::evaluate_periodic_dispersion(
-              cell, system_, *dispersion_, compute_forces, compute_stress, disp_res, disp_err,
-              dispersion_maximum_bytes_, &budget_exceeded)) {
+      bool disp_ok = false;
+#if GENERATIVEQC_HAS_CUDA
+      if (backend_ == GENERATIVEQC_BACKEND_CUDA) {
+        disp_ok = dft::dispersion::evaluate_periodic_dispersion_cuda(
+            cell, system_, *dispersion_, device_id_, compute_forces, compute_stress, disp_res,
+            disp_err, dispersion_maximum_bytes_, &budget_exceeded);
+      } else
+#endif
+      {
+        disp_ok = dft::dispersion::evaluate_periodic_dispersion(
+            cell, system_, *dispersion_, compute_forces, compute_stress, disp_res, disp_err,
+            dispersion_maximum_bytes_, &budget_exceeded);
+      }
+      if (!disp_ok) {
         throw MethodError(budget_exceeded ? GENERATIVEQC_STATUS_OUT_OF_MEMORY
                                           : GENERATIVEQC_STATUS_INTERNAL_ERROR,
                           disp_err.empty() ? "periodic dispersion evaluation failed" : disp_err);

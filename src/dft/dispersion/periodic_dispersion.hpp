@@ -47,6 +47,23 @@ bool evaluate_periodic_dispersion(const core::PeriodicCell& cell, const core::Sy
                                   PeriodicDispersionResult& out, std::string& error,
                                   std::uint64_t maximum_bytes = 0, bool* budget_exceeded = nullptr);
 
+#if GENERATIVEQC_HAS_CUDA
+/** Evaluate periodic lattice-summed DFT-D3(BJ), DFT-D3(0), or DFT-D4-EEQ
+ * dispersion energy, exact analytic nuclear forces, and exact analytic Cauchy
+ * stress on the requested CUDA device.
+ *
+ * Uses the shared host/device D3/D4/EEQ point kernels over CSR
+ * periodic neighbor lists and reciprocal Ewald vectors on device, honoring
+ * `maximum_bytes` across both host staging and device allocations.
+ */
+bool evaluate_periodic_dispersion_cuda(const core::PeriodicCell& cell, const core::System& system,
+                                       const methods::named_ks::Dispersion& dispersion,
+                                       int device_id, bool compute_forces, bool compute_stress,
+                                       PeriodicDispersionResult& out, std::string& error,
+                                       std::uint64_t maximum_bytes = 0,
+                                       bool* budget_exceeded = nullptr);
+#endif
+
 }  // namespace generativeqc::dft::dispersion
 
 #endif  // GENERATIVEQC_DFT_DISPERSION_PERIODIC_DISPERSION_HPP

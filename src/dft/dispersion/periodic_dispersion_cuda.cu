@@ -1,0 +1,1536 @@
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include "dft/dispersion/d3_atm.hpp"
+#include "dft/dispersion/d3_bj.hpp"
+#include "dft/dispersion/d3_zero.hpp"
+#include "dft/dispersion/d4_eeq.hpp"
+#include "dft/dispersion/d4_math.hpp"
+#include "dft/dispersion/d4_reference.hpp"
+#include "dft/dispersion/periodic_dispersion.hpp"
+#include "runtime/resource_cuda.cuh"
+
+namespace generativeqc::dft::dispersion {
+namespace {
+
+constexpr double kPi = 3.1415926535897932384626433832795;
+constexpr double kTwoPi = 2.0 * kPi;
+constexpr double kTwoOverSqrtPi = 1.1283791670955125738961589031215;
+
+constexpr double kDefaultPeriodicCnCutoff = 40.0;
+constexpr double kDefaultPeriodicPairCutoff = 60.0;
+constexpr double kDefaultPeriodicAtmCutoff = 40.0;
+constexpr int kThreadsPerBlock = 256;
+
+struct DevicePeriodicNeighbor {
+  std::uint32_t owner;
+  std::uint32_t atom;
+  double dx;
+  double dy;
+  double dz;
+  double r2;
+  double r;
+};
+
+struct DeviceRecipVec {
+  double gx;
+  double gy;
+  double gz;
+  double g2;
+};
+
+class DeviceScope {
+ public:
+  explicit DeviceScope(int requested) {
+    error_ = cudaGetDevice(&previous_);
+    if (error_ == cudaSuccess && previous_ != requested) {
+      error_ = cudaSetDevice(requested);
+      restore_ = error_ == cudaSuccess;
+    }
+  }
+  ~DeviceScope() {
+    if (restore_) cudaSetDevice(previous_);
+  }
+  [[nodiscard]] cudaError_t error() const noexcept { return error_; }
+
+ private:
+  int previous_{-1};
+  bool restore_{false};
+  cudaError_t error_{cudaSuccess};
+};
+
+class ScopedStream {
+ public:
+  ScopedStream() = default;
+  ~ScopedStream() {
+    if (stream_) {
+      (void)cudaStreamSynchronize(stream_);
+      (void)cudaStreamDestroy(stream_);
+    }
+  }
+  bool create(std::string& error) {
+    const auto st = cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking);
+    if (st != cudaSuccess) {
+      error =
+          std::string("periodic dispersion CUDA stream create failed: ") + cudaGetErrorString(st);
+      return false;
+    }
+    return true;
+  }
+  [[nodiscard]] cudaStream_t get() const noexcept { return stream_; }
+
+ private:
+  cudaStream_t stream_{nullptr};
+};
+
+class DispersionMemoryTracker {
+ public:
+  DispersionMemoryTracker(std::uint64_t limit_bytes, bool* budget_exceeded,
+                          std::string& error) noexcept
+      : limit_(limit_bytes), budget_exceeded_(budget_exceeded), error_(error) {}
+
+  bool reserve_bytes(std::uint64_t bytes) {
+    if (limit_ == 0u) {
+      used_ += bytes;
+      return true;
+    }
+    if (bytes > limit_ || used_ > limit_ - bytes) {
+      if (budget_exceeded_ != nullptr) *budget_exceeded_ = true;
+      error_ = "periodic dispersion CUDA workspace exceeds configured maximum_bytes";
+      return false;
+    }
+    used_ += bytes;
+    return true;
+  }
+
+  bool reserve_array(std::size_t count, std::size_t elem_bytes, std::uint64_t* charged = nullptr) {
+    if (count == 0u || elem_bytes == 0u) {
+      if (charged != nullptr) *charged = 0u;
+      return true;
+    }
+    if (count > std::numeric_limits<std::uint64_t>::max() / elem_bytes) {
+      if (budget_exceeded_ != nullptr) *budget_exceeded_ = true;
+      error_ = "periodic dispersion CUDA workspace byte count overflowed";
+      return false;
+    }
+    const std::uint64_t bytes =
+        static_cast<std::uint64_t>(count) * static_cast<std::uint64_t>(elem_bytes);
+    if (!reserve_bytes(bytes)) return false;
+    if (charged != nullptr) *charged = bytes;
+    return true;
+  }
+
+  void release(std::uint64_t bytes) noexcept { used_ = (bytes >= used_) ? 0u : (used_ - bytes); }
+
+ private:
+  std::uint64_t limit_{0u};
+  std::uint64_t used_{0u};
+  bool* budget_exceeded_{nullptr};
+  std::string& error_;
+};
+
+template <typename T>
+class DeviceBuffer {
+ public:
+  DeviceBuffer() = default;
+  ~DeviceBuffer() { reset(); }
+  DeviceBuffer(const DeviceBuffer&) = delete;
+  DeviceBuffer& operator=(const DeviceBuffer&) = delete;
+
+  bool allocate(std::size_t count, DispersionMemoryTracker& tracker, std::string& error) {
+    reset();
+    if (count == 0u) return true;
+    std::uint64_t bytes = 0u;
+    if (!tracker.reserve_array(count, sizeof(T), &bytes)) return false;
+    const auto st = runtime::resource_cuda_malloc(&ptr_, static_cast<std::size_t>(bytes));
+    if (st != cudaSuccess) {
+      tracker.release(bytes);
+      ptr_ = nullptr;
+      error = std::string("periodic dispersion CUDA allocation failed: ") + cudaGetErrorString(st);
+      return false;
+    }
+    tracker_ = &tracker;
+    charged_ = bytes;
+    count_ = count;
+    return true;
+  }
+
+  bool upload(const T* src, std::size_t count, cudaStream_t stream,
+              DispersionMemoryTracker& tracker, std::string& error) {
+    if (!allocate(count, tracker, error)) return false;
+    if (count == 0u) return true;
+    const auto st = cudaMemcpyAsync(ptr_, src, count * sizeof(T), cudaMemcpyHostToDevice, stream);
+    if (st != cudaSuccess) {
+      reset();
+      error = std::string("periodic dispersion CUDA H2D copy failed: ") + cudaGetErrorString(st);
+      return false;
+    }
+    return true;
+  }
+
+  bool zero(cudaStream_t stream, std::string& error) {
+    if (count_ == 0u || ptr_ == nullptr) return true;
+    const auto st = cudaMemsetAsync(ptr_, 0, count_ * sizeof(T), stream);
+    if (st != cudaSuccess) {
+      error = std::string("periodic dispersion CUDA memset failed: ") + cudaGetErrorString(st);
+      return false;
+    }
+    return true;
+  }
+
+  bool download(T* dst, std::size_t count, cudaStream_t stream, std::string& error) const {
+    if (count == 0u) return true;
+    const auto st = cudaMemcpyAsync(dst, ptr_, count * sizeof(T), cudaMemcpyDeviceToHost, stream);
+    if (st != cudaSuccess) {
+      error = std::string("periodic dispersion CUDA D2H copy failed: ") + cudaGetErrorString(st);
+      return false;
+    }
+    return true;
+  }
+
+  void reset() noexcept {
+    if (ptr_ != nullptr) {
+      runtime::resource_cuda_free(ptr_);
+      ptr_ = nullptr;
+    }
+    if (tracker_ != nullptr && charged_ > 0u) {
+      tracker_->release(charged_);
+    }
+    tracker_ = nullptr;
+    charged_ = 0u;
+    count_ = 0u;
+  }
+
+  [[nodiscard]] T* get() const noexcept { return ptr_; }
+  [[nodiscard]] std::size_t size() const noexcept { return count_; }
+
+ private:
+  T* ptr_{nullptr};
+  std::size_t count_{0u};
+  DispersionMemoryTracker* tracker_{nullptr};
+  std::uint64_t charged_{0u};
+};
+
+__device__ inline double atomic_add_f64(double* addr, double val) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 600
+  return atomicAdd(addr, val);
+#else
+  auto* bits = reinterpret_cast<unsigned long long*>(addr);
+  unsigned long long old = *bits;
+  while (true) {
+    const unsigned long long assumed = old;
+    const double cur = __longlong_as_double(static_cast<long long>(assumed));
+    old =
+        atomicCAS(bits, assumed, static_cast<unsigned long long>(__double_as_longlong(cur + val)));
+    if (old == assumed) return cur;
+  }
+#endif
+}
+
+__device__ inline void accumulate_pair_deriv_dev(std::uint32_t i, std::uint32_t j, double dx,
+                                                 double dy, double dz, double scale, double* grad,
+                                                 double* virial) {
+  if (grad != nullptr) {
+    atomic_add_f64(grad + 3u * i + 0u, scale * dx);
+    atomic_add_f64(grad + 3u * i + 1u, scale * dy);
+    atomic_add_f64(grad + 3u * i + 2u, scale * dz);
+    atomic_add_f64(grad + 3u * j + 0u, -scale * dx);
+    atomic_add_f64(grad + 3u * j + 1u, -scale * dy);
+    atomic_add_f64(grad + 3u * j + 2u, -scale * dz);
+  }
+  if (virial != nullptr) {
+    const double d[3]{dx, dy, dz};
+    for (int a = 0; a < 3; ++a) {
+      for (int b = 0; b < 3; ++b) {
+        atomic_add_f64(virial + 3 * a + b, scale * d[a] * d[b]);
+      }
+    }
+  }
+}
+
+std::array<int, 3> lattice_bounds_for_cutoff(const core::PeriodicCell& cell, double cutoff) {
+  std::array<int, 3> n_max{0, 0, 0};
+  const auto& b_norms = cell.reciprocal_norms();
+  for (int axis = 0; axis < 3; ++axis) {
+    n_max[axis] = static_cast<int>(std::ceil(cutoff * b_norms[axis] / kTwoPi)) + 2;
+  }
+  return n_max;
+}
+
+bool build_csr_neighbors(const core::PeriodicCell& cell, const std::vector<double>& xyz,
+                         std::size_t nat, double cutoff, DispersionMemoryTracker& tracker,
+                         std::vector<std::uint32_t>& offsets,
+                         std::vector<DevicePeriodicNeighbor>& nbrs, std::uint64_t& tracked_bytes,
+                         std::string& error) {
+  tracked_bytes = 0u;
+  offsets.clear();
+  nbrs.clear();
+  std::uint64_t off_bytes = 0u;
+  if (!tracker.reserve_array(nat + 1u, sizeof(std::uint32_t), &off_bytes)) return false;
+  tracked_bytes += off_bytes;
+  offsets.resize(nat + 1u, 0u);
+  if (!(cutoff > 0.0)) return true;
+
+  const double cutoff_sq = cutoff * cutoff;
+  const auto n_max = lattice_bounds_for_cutoff(cell, cutoff);
+  const auto& lat = cell.lattice();
+
+  for (std::size_t i = 0; i < nat; ++i) {
+    offsets[i] = static_cast<std::uint32_t>(nbrs.size());
+    const double xi = xyz[3u * i + 0u];
+    const double yi = xyz[3u * i + 1u];
+    const double zi = xyz[3u * i + 2u];
+    for (std::size_t j = 0; j < nat; ++j) {
+      const double xj = xyz[3u * j + 0u];
+      const double yj = xyz[3u * j + 1u];
+      const double zj = xyz[3u * j + 2u];
+      const auto frac_d = cell.cartesian_to_fractional({xi - xj, yi - yj, zi - zj});
+      const int c0 = static_cast<int>(std::llround(frac_d[0]));
+      const int c1 = static_cast<int>(std::llround(frac_d[1]));
+      const int c2 = static_cast<int>(std::llround(frac_d[2]));
+      for (int n0 = c0 - n_max[0]; n0 <= c0 + n_max[0]; ++n0) {
+        for (int n1 = c1 - n_max[1]; n1 <= c1 + n_max[1]; ++n1) {
+          for (int n2 = c2 - n_max[2]; n2 <= c2 + n_max[2]; ++n2) {
+            if (i == j && n0 == 0 && n1 == 0 && n2 == 0) continue;
+            const double tx = n0 * lat[0] + n1 * lat[3] + n2 * lat[6];
+            const double ty = n0 * lat[1] + n1 * lat[4] + n2 * lat[7];
+            const double tz = n0 * lat[2] + n1 * lat[5] + n2 * lat[8];
+            const double dx = xi - (xj + tx);
+            const double dy = yi - (yj + ty);
+            const double dz = zi - (zj + tz);
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (!std::isfinite(r2) || r2 < 1.0e-12) {
+              error = "periodic dispersion encountered coincident atomic images";
+              return false;
+            }
+            if (r2 > cutoff_sq) continue;
+            if (nbrs.size() == nbrs.capacity()) {
+              const std::size_t old_cap = nbrs.capacity();
+              const std::size_t new_cap = (old_cap == 0u) ? 32u : (old_cap * 2u);
+              const std::uint64_t old_bytes =
+                  static_cast<std::uint64_t>(old_cap) * sizeof(DevicePeriodicNeighbor);
+              std::uint64_t new_bytes = 0u;
+              if (!tracker.reserve_array(new_cap, sizeof(DevicePeriodicNeighbor), &new_bytes)) {
+                return false;
+              }
+              nbrs.reserve(new_cap);
+              tracker.release(old_bytes);
+              tracked_bytes += (new_bytes - old_bytes);
+            }
+            nbrs.push_back(DevicePeriodicNeighbor{static_cast<std::uint32_t>(i),
+                                                  static_cast<std::uint32_t>(j), dx, dy, dz, r2,
+                                                  std::sqrt(r2)});
+          }
+        }
+      }
+    }
+  }
+  offsets[nat] = static_cast<std::uint32_t>(nbrs.size());
+  return true;
+}
+
+bool build_recip_vectors(const core::PeriodicCell& cell, double g_cut,
+                         DispersionMemoryTracker& tracker, std::vector<DeviceRecipVec>& gvecs,
+                         std::uint64_t& tracked_bytes) {
+  gvecs.clear();
+  tracked_bytes = 0u;
+  const auto& a_norms = cell.direct_norms();
+  const auto& recip = cell.reciprocal_lattice();
+  std::array<int, 3> m_max{0, 0, 0};
+  for (int axis = 0; axis < 3; ++axis) {
+    m_max[axis] = static_cast<int>(std::ceil(g_cut * a_norms[axis] / kTwoPi)) + 1;
+  }
+  const double g_cut2 = g_cut * g_cut;
+  for (int m0 = -m_max[0]; m0 <= m_max[0]; ++m0) {
+    for (int m1 = -m_max[1]; m1 <= m_max[1]; ++m1) {
+      for (int m2 = -m_max[2]; m2 <= m_max[2]; ++m2) {
+        if (m0 == 0 && m1 == 0 && m2 == 0) continue;
+        const double gx = m0 * recip[0] + m1 * recip[3] + m2 * recip[6];
+        const double gy = m0 * recip[1] + m1 * recip[4] + m2 * recip[7];
+        const double gz = m0 * recip[2] + m1 * recip[5] + m2 * recip[8];
+        const double g2 = gx * gx + gy * gy + gz * gz;
+        if (g2 <= g_cut2) {
+          if (gvecs.size() == gvecs.capacity()) {
+            const std::size_t old_cap = gvecs.capacity();
+            const std::size_t new_cap = (old_cap == 0u) ? 32u : (old_cap * 2u);
+            const std::uint64_t old_bytes =
+                static_cast<std::uint64_t>(old_cap) * sizeof(DeviceRecipVec);
+            std::uint64_t new_bytes = 0u;
+            if (!tracker.reserve_array(new_cap, sizeof(DeviceRecipVec), &new_bytes)) return false;
+            gvecs.reserve(new_cap);
+            tracker.release(old_bytes);
+            tracked_bytes += (new_bytes - old_bytes);
+          }
+          gvecs.push_back(DeviceRecipVec{gx, gy, gz, g2});
+        }
+      }
+    }
+  }
+  return true;
+}
+
+void finalize_result(double energy, double volume, std::size_t nat, bool compute_forces,
+                     bool compute_stress, const std::vector<double>& grad,
+                     const std::array<double, 9>& virial, PeriodicDispersionResult& out) {
+  out.energy = energy;
+  out.has_forces = compute_forces;
+  out.has_stress = compute_stress;
+  if (compute_forces) {
+    out.forces.resize(3u * nat);
+    for (std::size_t i = 0; i < 3u * nat; ++i) out.forces[i] = -grad[i];
+  } else {
+    out.forces.clear();
+  }
+  if (compute_stress) {
+    const double inv_vol = 1.0 / volume;
+    for (int a = 0; a < 3; ++a) {
+      for (int b = 0; b < 3; ++b) {
+        const double sym = 0.5 * (virial[static_cast<std::size_t>(3 * a + b)] +
+                                  virial[static_cast<std::size_t>(3 * b + a)]);
+        out.stress[static_cast<std::size_t>(3 * a + b)] = sym * inv_vol;
+      }
+    }
+  } else {
+    out.stress.fill(0.0);
+  }
+}
+
+// ============================================================================
+// Periodic D3(BJ) / D3(0) CUDA kernels
+// ============================================================================
+
+__global__ void periodic_d3_cn_kernel(std::size_t nnz, const DevicePeriodicNeighbor* nbrs,
+                                      const std::int32_t* z, D3Tables tables, double* cn) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nnz) return;
+  const DevicePeriodicNeighbor nbr = nbrs[idx];
+  const double radius = tables.elements[z[nbr.owner] - 1].covalent_radius +
+                        tables.elements[z[nbr.atom] - 1].covalent_radius;
+  const double arg = 16.0 * (radius / nbr.r - 1.0);
+  atomic_add_f64(cn + nbr.owner, d3_detail::logistic(arg));
+}
+
+__global__ void periodic_d3_weights_kernel(std::size_t nat, const std::int32_t* z, const double* cn,
+                                           D3Tables tables, double* weights, double* dweights,
+                                           int* fail_flag) {
+  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= nat) return;
+  if (!d3_detail::prepare_atom_weights(i, z, cn, tables, weights, dweights)) {
+    atomicExch(fail_flag, 1);
+  }
+}
+
+__global__ void periodic_d3_pair_kernel(std::size_t nnz, const DevicePeriodicNeighbor* nbrs,
+                                        const std::int32_t* z, D3Tables tables,
+                                        const double* weights, const double* dweights, bool is_bj,
+                                        double s6, double s8, double a1, double a2, double rs6,
+                                        double rs8, double alpha6, double alpha8,
+                                        double pair_cutoff, double pair_switch, bool need_deriv,
+                                        double* energy_out, double* adjoints, double* grad,
+                                        double* virial, int* fail_flag) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nnz) return;
+  const DevicePeriodicNeighbor nbr = nbrs[idx];
+  const std::uint32_t i = nbr.owner;
+  const std::uint32_t j = nbr.atom;
+  const auto c = d3_detail::coefficient(i, j, z, tables, weights, dweights);
+  if (!d3_detail::finite(c.c6) || !d3_detail::finite(c.first_cn) ||
+      !d3_detail::finite(c.second_cn)) {
+    atomicExch(fail_flag, 2);
+    return;
+  }
+  const double rr = 3.0 * tables.elements[z[i] - 1].r4r2 * tables.elements[z[j] - 1].r4r2;
+  double phi = 0.0;
+  double dphi_over_r = 0.0;
+  if (is_bj) {
+    const double rd = a1 * sqrt(rr) + a2;
+    if (!(rr > 0.0) || !(rd > 0.0)) {
+      atomicExch(fail_flag, 3);
+      return;
+    }
+    double pair_val[2];
+    ::generativeqc::generated::dispersion::bj_damping(nbr.r2, rr, rd, s6, s8, pair_val);
+    phi = pair_val[0];
+    dphi_over_r = pair_val[1];
+  } else {
+    const double r0 = tables.pairs[d3_detail::pair_index(z[i], z[j])].vdw_radius;
+    if (!(rr > 0.0) || !(r0 > 0.0) || !(rs6 > 0.0) || !(rs8 > 0.0)) {
+      atomicExch(fail_flag, 3);
+      return;
+    }
+    const auto t6 = d3_zero_detail::damped_inverse_power<6>(nbr.r, rs6 * r0, alpha6);
+    const auto t8 = d3_zero_detail::damped_inverse_power<8>(nbr.r, rs8 * r0, alpha8);
+    phi = s6 * t6.value + s8 * rr * t8.value;
+    dphi_over_r = s6 * t6.derivative_over_distance + s8 * rr * t8.derivative_over_distance;
+  }
+  double dcut = 0.0;
+  const double cut = d3_detail::smooth_cutoff(nbr.r, pair_cutoff, pair_switch, dcut);
+  double projected[1];
+  ::generativeqc::generated::dispersion::radial_scatter(nbr.r, dcut, projected);
+  double damped[2];
+  ::generativeqc::generated::dispersion::product_response(phi, cut, dphi_over_r, projected[0],
+                                                          damped);
+  atomic_add_f64(energy_out, -0.5 * c.c6 * damped[0]);
+  if (need_deriv) {
+    atomic_add_f64(adjoints + i, -0.5 * c.first_cn * damped[0]);
+    atomic_add_f64(adjoints + j, -0.5 * c.second_cn * damped[0]);
+    accumulate_pair_deriv_dev(i, j, nbr.dx, nbr.dy, nbr.dz, -0.5 * c.c6 * damped[1], grad, virial);
+  }
+}
+
+__global__ void periodic_d3_atm_kernel(std::size_t nnz, const std::uint32_t* offsets,
+                                       const DevicePeriodicNeighbor* nbrs, const std::int32_t* z,
+                                       D3Tables tables, const double* weights,
+                                       const double* dweights, double s9, double atm_cutoff,
+                                       double atm_switch, bool need_deriv, double* energy_out,
+                                       double* adjoints, double* grad, double* virial) {
+  const std::size_t p_global = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (p_global >= nnz) return;
+  const DevicePeriodicNeighbor nj = nbrs[p_global];
+  const std::uint32_t i = nj.owner;
+  const std::uint32_t j = nj.atom;
+  const std::size_t end_i = offsets[i + 1u];
+  const double atm_cut2 = atm_cutoff * atm_cutoff;
+  constexpr double kOneThird = 1.0 / 3.0;
+
+  double dsij = 0.0;
+  const double sij = d3_detail::smooth_cutoff(nj.r, atm_cutoff, atm_switch, dsij);
+  const auto cij = d3_detail::coefficient(i, j, z, tables, weights, dweights);
+  const double r0ij = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[i], z[j])].vdw_radius;
+
+  double local_e = 0.0;
+  for (std::size_t q_global = p_global + 1u; q_global < end_i; ++q_global) {
+    const DevicePeriodicNeighbor nk = nbrs[q_global];
+    const std::uint32_t k = nk.atom;
+    const double djk_x = nk.dx - nj.dx;
+    const double djk_y = nk.dy - nj.dy;
+    const double djk_z = nk.dz - nj.dz;
+    const double c2 = djk_x * djk_x + djk_y * djk_y + djk_z * djk_z;
+    if (c2 < 1.0e-12 || c2 > atm_cut2) continue;
+
+    const auto cik = d3_detail::coefficient(i, k, z, tables, weights, dweights);
+    const auto cjk = d3_detail::coefficient(j, k, z, tables, weights, dweights);
+    if (!(cij.c6 > 0.0 && cik.c6 > 0.0 && cjk.c6 > 0.0)) continue;
+
+    const double rjk = sqrt(c2);
+    double dsik = 0.0;
+    double dsjk = 0.0;
+    const double sik = d3_detail::smooth_cutoff(nk.r, atm_cutoff, atm_switch, dsik);
+    const double sjk = d3_detail::smooth_cutoff(rjk, atm_cutoff, atm_switch, dsjk);
+    const double sw = sij * sik * sjk;
+
+    const double r0ik = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[i], z[k])].vdw_radius;
+    const double r0jk = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[j], z[k])].vdw_radius;
+    const double r0 = r0ij * r0ik * r0jk;
+
+    double atm_val[7]{};
+    if (need_deriv) {
+      ::generativeqc::generated::dispersion::atm(nj.r2, nk.r2, c2, r0, cij.c6, cik.c6, cjk.c6, s9,
+                                                 kD3BjAtmAlpha, atm_val);
+    } else {
+      ::generativeqc::generated::dispersion::atm<false>(nj.r2, nk.r2, c2, r0, cij.c6, cik.c6,
+                                                        cjk.c6, s9, kD3BjAtmAlpha, atm_val);
+    }
+    local_e += kOneThird * atm_val[0] * sw;
+    if (need_deriv) {
+      atomic_add_f64(adjoints + i,
+                     kOneThird * sw * (atm_val[4] * cij.first_cn + atm_val[5] * cik.first_cn));
+      atomic_add_f64(adjoints + j,
+                     kOneThird * sw * (atm_val[4] * cij.second_cn + atm_val[6] * cjk.first_cn));
+      atomic_add_f64(adjoints + k,
+                     kOneThird * sw * (atm_val[5] * cik.second_cn + atm_val[6] * cjk.second_cn));
+      double switched[4];
+      ::generativeqc::generated::dispersion::atm_switch(atm_val[0], atm_val[1], atm_val[2],
+                                                        atm_val[3], sij, sik, sjk, dsij, dsik, dsjk,
+                                                        nj.r, nk.r, rjk, switched);
+      accumulate_pair_deriv_dev(i, j, nj.dx, nj.dy, nj.dz, kOneThird * switched[1], grad, virial);
+      accumulate_pair_deriv_dev(i, k, nk.dx, nk.dy, nk.dz, kOneThird * switched[2], grad, virial);
+      accumulate_pair_deriv_dev(j, k, djk_x, djk_y, djk_z, kOneThird * switched[3], grad, virial);
+    }
+  }
+  if (local_e != 0.0) atomic_add_f64(energy_out, local_e);
+}
+
+__global__ void periodic_d3_cn_backprop_kernel(std::size_t nnz, const DevicePeriodicNeighbor* nbrs,
+                                               const std::int32_t* z, D3Tables tables,
+                                               const double* adjoints, double* grad,
+                                               double* virial) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nnz) return;
+  const DevicePeriodicNeighbor nbr = nbrs[idx];
+  const double adj = adjoints[nbr.owner];
+  if (adj == 0.0) return;
+  const double radius = tables.elements[z[nbr.owner] - 1].covalent_radius +
+                        tables.elements[z[nbr.atom] - 1].covalent_radius;
+  double coord[2];
+  ::generativeqc::generated::dispersion::d3_coordination(nbr.r, radius, coord);
+  accumulate_pair_deriv_dev(nbr.owner, nbr.atom, nbr.dx, nbr.dy, nbr.dz, adj * coord[1], grad,
+                            virial);
+}
+
+// ============================================================================
+// Periodic D4-EEQ CUDA kernels
+// ============================================================================
+
+__global__ void periodic_d4_eeq_cn_kernel(std::size_t nnz, const DevicePeriodicNeighbor* nbrs,
+                                          const std::int32_t* z, EEQTables eeq_tables,
+                                          double* eeq_raw_cn) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nnz) return;
+  const DevicePeriodicNeighbor nbr = nbrs[idx];
+  double count = 0.0;
+  double dcount = 0.0;
+  eeq_detail::eeq_cn_pair(eeq_tables.elements[z[nbr.owner] - 1],
+                          eeq_tables.elements[z[nbr.atom] - 1], nbr.r, count, dcount);
+  atomic_add_f64(eeq_raw_cn + nbr.owner, count);
+}
+
+__global__ void periodic_d4_eeq_init_kernel(std::size_t nat, const std::int32_t* z,
+                                            const double* eeq_raw_cn, EEQTables eeq_tables,
+                                            double eta_ew, double bg_const, double total_charge,
+                                            double* a_mat, double* rhs_vec, double* rhs_cn_slope) {
+  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t m = nat + 1u;
+  if (i > nat) return;
+  if (i == nat) {
+    rhs_vec[nat] = total_charge;
+    a_mat[nat * m + nat] = 0.0;
+    return;
+  }
+  const auto qpar = eeq_tables.charge_elements[z[i] - 1];
+  double rhs_pair[2];
+  ::generativeqc::generated::dispersion::eeq_rhs(eeq_raw_cn[i], qpar.chi, qpar.kcnchi, rhs_pair);
+  rhs_vec[i] = rhs_pair[0];
+  rhs_cn_slope[i] = rhs_pair[1];
+  for (std::size_t j = 0; j < nat; ++j) {
+    a_mat[i * m + j] =
+        (i == j) ? (qpar.eta + kSqrtTwoOverPi / qpar.radius - kTwoOverSqrtPi * eta_ew + bg_const)
+                 : bg_const;
+  }
+  a_mat[i * m + nat] = 1.0;
+  a_mat[nat * m + i] = 1.0;
+}
+
+__global__ void periodic_d4_eeq_real_kernel(std::size_t nnz, const DevicePeriodicNeighbor* nbrs,
+                                            const std::int32_t* z, EEQTables eeq_tables,
+                                            std::size_t m, double eta_ew, double* a_mat) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nnz) return;
+  const DevicePeriodicNeighbor nbr = nbrs[idx];
+  const double ri = eeq_tables.charge_elements[z[nbr.owner] - 1].radius;
+  const double rj = eeq_tables.charge_elements[z[nbr.atom] - 1].radius;
+  const double gamma = 1.0 / sqrt(ri * ri + rj * rj);
+  const double val = (erfc(eta_ew * nbr.r) - erfc(gamma * nbr.r)) / nbr.r;
+  atomic_add_f64(a_mat + static_cast<std::size_t>(nbr.owner) * m + nbr.atom, val);
+}
+
+__global__ void periodic_d4_eeq_recip_kernel(std::size_t ng, const DeviceRecipVec* gvecs,
+                                             std::size_t nat, const double* xyz, double vol,
+                                             double inv_4eta2, double* a_mat) {
+  const std::size_t g_idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (g_idx >= ng) return;
+  const DeviceRecipVec gv = gvecs[g_idx];
+  const double coeff = (4.0 * kPi / vol) * exp(-gv.g2 * inv_4eta2) / gv.g2;
+  const std::size_t m = nat + 1u;
+  for (std::size_t i = 0; i < nat; ++i) {
+    const double gri =
+        gv.gx * xyz[3u * i + 0u] + gv.gy * xyz[3u * i + 1u] + gv.gz * xyz[3u * i + 2u];
+    const double ci = cos(gri);
+    const double si = sin(gri);
+    for (std::size_t j = 0; j < nat; ++j) {
+      const double grj =
+          gv.gx * xyz[3u * j + 0u] + gv.gy * xyz[3u * j + 1u] + gv.gz * xyz[3u * j + 2u];
+      const double cj = cos(grj);
+      const double sj = sin(grj);
+      atomic_add_f64(a_mat + i * m + j, coeff * (ci * cj + si * sj));
+    }
+  }
+}
+
+__global__ void periodic_d4_eeq_lu_solve_kernel(int m, double* a_mat, int* pivots, double* rhs_sol,
+                                                bool do_factor, int* fail_flag) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  if (do_factor) {
+    if (!eeq_detail::lu_factor(a_mat, m, pivots)) {
+      *fail_flag = 1;
+      return;
+    }
+  }
+  if (!eeq_detail::lu_solve(a_mat, m, pivots, rhs_sol)) {
+    *fail_flag = 2;
+  }
+}
+
+__global__ void periodic_d4_cn_kernel(std::size_t nnz, const DevicePeriodicNeighbor* nbrs,
+                                      const std::int32_t* z, D4Tables d4_tables, double* d4_cn) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nnz) return;
+  const DevicePeriodicNeighbor nbr = nbrs[idx];
+  double cv = 0.0;
+  double dc = 0.0;
+  d4_detail::cn_pair(static_cast<int>(nbr.owner), static_cast<int>(nbr.atom), z, d4_tables, nbr.r,
+                     cv, dc);
+  atomic_add_f64(d4_cn + nbr.owner, cv);
+}
+
+__global__ void periodic_d4_weights_kernel(std::size_t nat, const std::int32_t* z,
+                                           const double* d4_cn, const double* charges,
+                                           bool zero_charge, D4Parameters p, D4Tables d4_tables,
+                                           double* w, double* wc, double* wq) {
+  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= nat) return;
+  math::atom_weights(d4_tables.elements[z[i] - 1], d4_tables.references, d4_cn[i],
+                     zero_charge ? 0.0 : charges[i], zero_charge, p.ga, p.gc, w + 7u * i,
+                     wc + 7u * i, wq + 7u * i);
+}
+
+__global__ void periodic_d4_pair_kernel(std::size_t nnz, const DevicePeriodicNeighbor* nbrs,
+                                        const std::int32_t* z, D4Tables d4_tables, const double* w,
+                                        const double* wc, const double* wq, D4Parameters p,
+                                        bool need_deriv, double* energy_out, double* q_adj,
+                                        double* cn_adj, double* grad, double* virial) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nnz) return;
+  const DevicePeriodicNeighbor nbr = nbrs[idx];
+  const std::uint32_t i = nbr.owner;
+  const std::uint32_t j = nbr.atom;
+  const auto c =
+      d4_detail::coefficient(static_cast<int>(i), static_cast<int>(j), z, d4_tables, w, wc, wq);
+  const auto damping = math::pair_damping(
+      d4_tables.elements[z[i] - 1], d4_tables.elements[z[j] - 1], nbr.r2, p.s6, p.s8, p.a1, p.a2);
+  atomic_add_f64(energy_out, -0.5 * c.c6 * damping.value);
+  if (need_deriv) {
+    atomic_add_f64(q_adj + i, -0.5 * c.qi * damping.value);
+    atomic_add_f64(q_adj + j, -0.5 * c.qj * damping.value);
+    atomic_add_f64(cn_adj + i, -0.5 * c.ci * damping.value);
+    atomic_add_f64(cn_adj + j, -0.5 * c.cj * damping.value);
+    accumulate_pair_deriv_dev(i, j, nbr.dx, nbr.dy, nbr.dz, -0.5 * c.c6 * damping.derivative, grad,
+                              virial);
+  }
+}
+
+__global__ void periodic_d4_atm_kernel(std::size_t nnz, const std::uint32_t* offsets,
+                                       const DevicePeriodicNeighbor* nbrs, const std::int32_t* z,
+                                       D4Tables d4_tables, const double* w0, const double* wc0,
+                                       const double* wq0, D4Parameters p, bool need_deriv,
+                                       double* energy_out, double* cn_adj, double* grad,
+                                       double* virial) {
+  const std::size_t p_global = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (p_global >= nnz) return;
+  const DevicePeriodicNeighbor nj = nbrs[p_global];
+  const std::uint32_t i = nj.owner;
+  const std::uint32_t j = nj.atom;
+  const std::size_t end_i = offsets[i + 1u];
+  const double atm_cut2 = p.atm_cutoff * p.atm_cutoff;
+  constexpr double kOneThird = 1.0 / 3.0;
+
+  const auto cij =
+      d4_detail::coefficient(static_cast<int>(i), static_cast<int>(j), z, d4_tables, w0, wc0, wq0);
+  const double rij_rad =
+      d4_detail::radius(static_cast<int>(i), static_cast<int>(j), z, d4_tables, p);
+  double local_e = 0.0;
+  for (std::size_t q_global = p_global + 1u; q_global < end_i; ++q_global) {
+    const DevicePeriodicNeighbor nk = nbrs[q_global];
+    const std::uint32_t k = nk.atom;
+    const double djk_x = nk.dx - nj.dx;
+    const double djk_y = nk.dy - nj.dy;
+    const double djk_z = nk.dz - nj.dz;
+    const double c2 = djk_x * djk_x + djk_y * djk_y + djk_z * djk_z;
+    if (c2 < 1.0e-12 || c2 > atm_cut2) continue;
+
+    const auto cik = d4_detail::coefficient(static_cast<int>(i), static_cast<int>(k), z, d4_tables,
+                                            w0, wc0, wq0);
+    const auto cjk = d4_detail::coefficient(static_cast<int>(j), static_cast<int>(k), z, d4_tables,
+                                            w0, wc0, wq0);
+    if (!(cij.c6 > 0.0 && cik.c6 > 0.0 && cjk.c6 > 0.0)) continue;
+    const double rik_rad =
+        d4_detail::radius(static_cast<int>(i), static_cast<int>(k), z, d4_tables, p);
+    const double rjk_rad =
+        d4_detail::radius(static_cast<int>(j), static_cast<int>(k), z, d4_tables, p);
+    const auto atm = math::atm_response(nj.r2, nk.r2, c2, rij_rad, rik_rad, rjk_rad, cij.c6, cik.c6,
+                                        cjk.c6, p.s9);
+    local_e += kOneThird * atm.energy;
+    if (need_deriv) {
+      accumulate_pair_deriv_dev(i, j, nj.dx, nj.dy, nj.dz, kOneThird * atm.radial[0], grad, virial);
+      accumulate_pair_deriv_dev(i, k, nk.dx, nk.dy, nk.dz, kOneThird * atm.radial[1], grad, virial);
+      accumulate_pair_deriv_dev(j, k, djk_x, djk_y, djk_z, kOneThird * atm.radial[2], grad, virial);
+      atomic_add_f64(cn_adj + i,
+                     kOneThird * (atm.coefficient[0] * cij.ci + atm.coefficient[1] * cik.ci));
+      atomic_add_f64(cn_adj + j,
+                     kOneThird * (atm.coefficient[0] * cij.cj + atm.coefficient[2] * cjk.ci));
+      atomic_add_f64(cn_adj + k,
+                     kOneThird * (atm.coefficient[1] * cik.cj + atm.coefficient[2] * cjk.cj));
+    }
+  }
+  if (local_e != 0.0) atomic_add_f64(energy_out, local_e);
+}
+
+__global__ void periodic_d4_cn_backprop_kernel(std::size_t nnz, const DevicePeriodicNeighbor* nbrs,
+                                               const std::int32_t* z, D4Tables d4_tables,
+                                               const double* cn_adj, double* grad, double* virial) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nnz) return;
+  const DevicePeriodicNeighbor nbr = nbrs[idx];
+  const double adj = cn_adj[nbr.owner];
+  if (adj == 0.0) return;
+  double cv = 0.0;
+  double dc = 0.0;
+  d4_detail::cn_pair(static_cast<int>(nbr.owner), static_cast<int>(nbr.atom), z, d4_tables, nbr.r,
+                     cv, dc);
+  double projected[1];
+  ::generativeqc::generated::dispersion::radial_scatter(nbr.r, dc * adj, projected);
+  accumulate_pair_deriv_dev(nbr.owner, nbr.atom, nbr.dx, nbr.dy, nbr.dz, projected[0], grad,
+                            virial);
+}
+
+__global__ void periodic_d4_eeq_cn_backprop_kernel(std::size_t nnz,
+                                                   const DevicePeriodicNeighbor* nbrs,
+                                                   const std::int32_t* z, EEQTables eeq_tables,
+                                                   const double* u_sol, const double* rhs_cn_slope,
+                                                   double* grad, double* virial) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nnz) return;
+  const DevicePeriodicNeighbor nbr = nbrs[idx];
+  const double u_slope = u_sol[nbr.owner] * rhs_cn_slope[nbr.owner];
+  if (u_slope == 0.0) return;
+  double count = 0.0;
+  double dcount = 0.0;
+  eeq_detail::eeq_cn_pair(eeq_tables.elements[z[nbr.owner] - 1],
+                          eeq_tables.elements[z[nbr.atom] - 1], nbr.r, count, dcount);
+  double projected[1];
+  ::generativeqc::generated::dispersion::radial_scatter(nbr.r, u_slope * dcount, projected);
+  accumulate_pair_deriv_dev(nbr.owner, nbr.atom, nbr.dx, nbr.dy, nbr.dz, projected[0], grad,
+                            virial);
+}
+
+__global__ void periodic_d4_eeq_real_deriv_kernel(std::size_t nnz,
+                                                  const DevicePeriodicNeighbor* nbrs,
+                                                  const std::int32_t* z, EEQTables eeq_tables,
+                                                  const double* u_sol, const double* q_sol,
+                                                  double eta_ew, double* grad, double* virial) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= nnz) return;
+  const DevicePeriodicNeighbor nbr = nbrs[idx];
+  const std::uint32_t i = nbr.owner;
+  const std::uint32_t j = nbr.atom;
+  const double ri = eeq_tables.charge_elements[z[i] - 1].radius;
+  const double rj = eeq_tables.charge_elements[z[j] - 1].radius;
+  const double gamma = 1.0 / sqrt(ri * ri + rj * rj);
+  const double er = eta_ew * nbr.r;
+  const double gr = gamma * nbr.r;
+  const double d_eta = -(erfc(er) + kTwoOverSqrtPi * er * exp(-er * er));
+  const double d_gam = -(erfc(gr) + kTwoOverSqrtPi * gr * exp(-gr * gr));
+  const double dA_over_r = (d_eta - d_gam) / (nbr.r2 * nbr.r);
+  accumulate_pair_deriv_dev(i, j, nbr.dx, nbr.dy, nbr.dz, -u_sol[i] * q_sol[j] * dA_over_r, grad,
+                            virial);
+}
+
+__global__ void periodic_d4_eeq_recip_deriv_kernel(std::size_t ng, const DeviceRecipVec* gvecs,
+                                                   std::size_t nat, const double* xyz,
+                                                   const double* q_sol, const double* u_sol,
+                                                   double vol, double inv_4eta2, double* grad,
+                                                   double* virial) {
+  const std::size_t g_idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (g_idx >= ng) return;
+  const DeviceRecipVec gv = gvecs[g_idx];
+  const double coeff = (4.0 * kPi / vol) * exp(-gv.g2 * inv_4eta2) / gv.g2;
+  double sq_re = 0.0;
+  double sq_im = 0.0;
+  double su_re = 0.0;
+  double su_im = 0.0;
+  for (std::size_t i = 0; i < nat; ++i) {
+    const double gr =
+        gv.gx * xyz[3u * i + 0u] + gv.gy * xyz[3u * i + 1u] + gv.gz * xyz[3u * i + 2u];
+    const double c = cos(gr);
+    const double s = sin(gr);
+    sq_re += q_sol[i] * c;
+    sq_im += q_sol[i] * s;
+    su_re += u_sol[i] * c;
+    su_im += u_sol[i] * s;
+  }
+  if (grad != nullptr) {
+    for (std::size_t k = 0; k < nat; ++k) {
+      const double gr =
+          gv.gx * xyz[3u * k + 0u] + gv.gy * xyz[3u * k + 1u] + gv.gz * xyz[3u * k + 2u];
+      const double c = cos(gr);
+      const double s = sin(gr);
+      const double dphi = q_sol[k] * (-su_re * s + su_im * c) + u_sol[k] * (-sq_re * s + sq_im * c);
+      const double fac = -coeff * dphi;
+      atomic_add_f64(grad + 3u * k + 0u, fac * gv.gx);
+      atomic_add_f64(grad + 3u * k + 1u, fac * gv.gy);
+      atomic_add_f64(grad + 3u * k + 2u, fac * gv.gz);
+    }
+  }
+  if (virial != nullptr) {
+    const double e_g = -coeff * (su_re * sq_re + su_im * sq_im);
+    const double k_g = 2.0 * (1.0 / gv.g2 + inv_4eta2);
+    const double g[3]{gv.gx, gv.gy, gv.gz};
+    for (int a = 0; a < 3; ++a) {
+      atomic_add_f64(virial + 3 * a + a, -e_g);
+      for (int b = 0; b < 3; ++b) {
+        atomic_add_f64(virial + 3 * a + b, e_g * k_g * g[a] * g[b]);
+      }
+    }
+  }
+}
+
+__global__ void periodic_d4_eeq_bg_virial_kernel(std::size_t nat, const double* u_sol,
+                                                 double bg_const, double total_charge,
+                                                 double* virial) {
+  if (blockIdx.x != 0 || threadIdx.x != 0 || virial == nullptr || total_charge == 0.0) return;
+  double sum_u = 0.0;
+  for (std::size_t i = 0; i < nat; ++i) sum_u += u_sol[i];
+  const double diag_bg = bg_const * sum_u * total_charge;
+  virial[0] += diag_bg;
+  virial[4] += diag_bg;
+  virial[8] += diag_bg;
+}
+
+inline unsigned grid_blocks(std::size_t count) {
+  return static_cast<unsigned>((count + kThreadsPerBlock - 1u) / kThreadsPerBlock);
+}
+
+bool check_cuda_status(cudaError_t st, const char* action, std::string& error) {
+  if (st == cudaSuccess) return true;
+  error = std::string(action) + ": " + cudaGetErrorString(st);
+  return false;
+}
+
+bool evaluate_periodic_d3_cuda(const core::PeriodicCell& cell, const std::vector<std::int32_t>& z,
+                               const std::vector<double>& xyz,
+                               const methods::named_ks::Dispersion& disp, cudaStream_t stream,
+                               bool compute_forces, bool compute_stress,
+                               DispersionMemoryTracker& tracker, PeriodicDispersionResult& out,
+                               std::string& error) {
+  const std::size_t nat = z.size();
+  const bool is_bj = (disp.kind == 1u);
+  for (std::size_t i = 0; i < nat; ++i) {
+    if (z[i] < 1 || z[i] > 86) {
+      error = "periodic D3 CUDA supports elements Z = 1..86";
+      return false;
+    }
+  }
+
+  const double cn_cutoff = (disp.cn_cutoff > 0.0) ? disp.cn_cutoff : kDefaultPeriodicCnCutoff;
+  const double pair_cutoff =
+      (disp.pair_cutoff > 0.0) ? disp.pair_cutoff : kDefaultPeriodicPairCutoff;
+  const double atm_cutoff = (disp.atm_cutoff > 0.0) ? disp.atm_cutoff : kDefaultPeriodicAtmCutoff;
+  const double pair_switch = (disp.pair_cutoff > 0.0) ? disp.pair_switch_width : 0.0;
+  const double atm_switch = (disp.atm_cutoff > 0.0) ? disp.atm_switch_width : 0.0;
+  const double alpha6 = (disp.alp > 0.0) ? disp.alp : 14.0;
+  const double alpha8 = alpha6 + 2.0;
+  const bool need_deriv = compute_forces || compute_stress;
+
+  // Upload immutable D3 element/pair/reference tables and atomic numbers.
+  DeviceBuffer<std::int32_t> d_z;
+  DeviceBuffer<d3_data::ElementData> d_elements;
+  DeviceBuffer<d3_data::PairData> d_pairs;
+  DeviceBuffer<double> d_ref_cn;
+  DeviceBuffer<double> d_ref_c6;
+  if (!d_z.upload(z.data(), nat, stream, tracker, error) ||
+      !d_elements.upload(d3_data::kElements.data(), d3_data::kElements.size(), stream, tracker,
+                         error) ||
+      !d_pairs.upload(d3_data::kPairs.data(), d3_data::kPairs.size(), stream, tracker, error) ||
+      !d_ref_cn.upload(d3_data::kReferenceCn.data(), d3_data::kReferenceCn.size(), stream, tracker,
+                       error) ||
+      !d_ref_c6.upload(d3_data::kReferenceC6.data(), d3_data::kReferenceC6.size(), stream, tracker,
+                       error)) {
+    return false;
+  }
+  const D3Tables dev_tables{d_elements.get(), d_pairs.get(), d_ref_cn.get(), d_ref_c6.get()};
+
+  DeviceBuffer<double> d_cn, d_weights, d_dweights, d_adjoints, d_energy, d_grad, d_virial;
+  DeviceBuffer<int> d_fail;
+  if (!d_cn.allocate(nat, tracker, error) || !d_weights.allocate(7u * nat, tracker, error) ||
+      !d_dweights.allocate(7u * nat, tracker, error) || !d_adjoints.allocate(nat, tracker, error) ||
+      !d_energy.allocate(1u, tracker, error) || !d_fail.allocate(1u, tracker, error) ||
+      !d_cn.zero(stream, error) || !d_adjoints.zero(stream, error) ||
+      !d_energy.zero(stream, error) || !d_fail.zero(stream, error)) {
+    return false;
+  }
+  if (compute_forces) {
+    if (!d_grad.allocate(3u * nat, tracker, error) || !d_grad.zero(stream, error)) return false;
+  }
+  if (compute_stress) {
+    if (!d_virial.allocate(9u, tracker, error) || !d_virial.zero(stream, error)) return false;
+  }
+
+  // 1. CN neighbors -> GPU CN & Gaussian weights.
+  std::vector<std::uint32_t> h_cn_offsets;
+  std::vector<DevicePeriodicNeighbor> h_cn_nbrs;
+  std::uint64_t h_cn_bytes = 0u;
+  if (!build_csr_neighbors(cell, xyz, nat, cn_cutoff, tracker, h_cn_offsets, h_cn_nbrs, h_cn_bytes,
+                           error)) {
+    return false;
+  }
+  DeviceBuffer<DevicePeriodicNeighbor> d_cn_nbrs;
+  if (!h_cn_nbrs.empty()) {
+    if (!d_cn_nbrs.upload(h_cn_nbrs.data(), h_cn_nbrs.size(), stream, tracker, error)) return false;
+    periodic_d3_cn_kernel<<<grid_blocks(h_cn_nbrs.size()), kThreadsPerBlock, 0, stream>>>(
+        h_cn_nbrs.size(), d_cn_nbrs.get(), d_z.get(), dev_tables, d_cn.get());
+    if (!check_cuda_status(cudaGetLastError(), "periodic D3 CN kernel", error) ||
+        !check_cuda_status(cudaStreamSynchronize(stream), "periodic D3 CN sync", error)) {
+      return false;
+    }
+  }
+  if (!need_deriv) {
+    d_cn_nbrs.reset();
+  }
+  h_cn_offsets.clear();
+  h_cn_offsets.shrink_to_fit();
+  h_cn_nbrs.clear();
+  h_cn_nbrs.shrink_to_fit();
+  tracker.release(h_cn_bytes);
+
+  periodic_d3_weights_kernel<<<grid_blocks(nat), kThreadsPerBlock, 0, stream>>>(
+      nat, d_z.get(), d_cn.get(), dev_tables, d_weights.get(), d_dweights.get(), d_fail.get());
+  if (!check_cuda_status(cudaGetLastError(), "periodic D3 weights kernel", error)) return false;
+
+  // 2. Two-body lattice sum on GPU.
+  {
+    std::vector<std::uint32_t> h_pair_offsets;
+    std::vector<DevicePeriodicNeighbor> h_pair_nbrs;
+    std::uint64_t h_pair_bytes = 0u;
+    if (!build_csr_neighbors(cell, xyz, nat, pair_cutoff, tracker, h_pair_offsets, h_pair_nbrs,
+                             h_pair_bytes, error)) {
+      return false;
+    }
+    if (!h_pair_nbrs.empty()) {
+      DeviceBuffer<DevicePeriodicNeighbor> d_pair_nbrs;
+      if (!d_pair_nbrs.upload(h_pair_nbrs.data(), h_pair_nbrs.size(), stream, tracker, error)) {
+        return false;
+      }
+      periodic_d3_pair_kernel<<<grid_blocks(h_pair_nbrs.size()), kThreadsPerBlock, 0, stream>>>(
+          h_pair_nbrs.size(), d_pair_nbrs.get(), d_z.get(), dev_tables, d_weights.get(),
+          d_dweights.get(), is_bj, disp.s6, disp.s8, disp.a1, disp.a2, disp.rs6, disp.rs8, alpha6,
+          alpha8, pair_cutoff, pair_switch, need_deriv, d_energy.get(), d_adjoints.get(),
+          compute_forces ? d_grad.get() : nullptr, compute_stress ? d_virial.get() : nullptr,
+          d_fail.get());
+      if (!check_cuda_status(cudaGetLastError(), "periodic D3 pair kernel", error) ||
+          !check_cuda_status(cudaStreamSynchronize(stream), "periodic D3 pair sync", error)) {
+        return false;
+      }
+    }
+    h_pair_offsets.clear();
+    h_pair_offsets.shrink_to_fit();
+    h_pair_nbrs.clear();
+    h_pair_nbrs.shrink_to_fit();
+    tracker.release(h_pair_bytes);
+  }
+
+  // 3. Optional three-body ATM sum on GPU.
+  if (disp.s9 != 0.0) {
+    std::vector<std::uint32_t> h_atm_offsets;
+    std::vector<DevicePeriodicNeighbor> h_atm_nbrs;
+    std::uint64_t h_atm_bytes = 0u;
+    if (!build_csr_neighbors(cell, xyz, nat, atm_cutoff, tracker, h_atm_offsets, h_atm_nbrs,
+                             h_atm_bytes, error)) {
+      return false;
+    }
+    if (!h_atm_nbrs.empty()) {
+      DeviceBuffer<std::uint32_t> d_atm_offsets;
+      DeviceBuffer<DevicePeriodicNeighbor> d_atm_nbrs;
+      if (!d_atm_offsets.upload(h_atm_offsets.data(), h_atm_offsets.size(), stream, tracker,
+                                error) ||
+          !d_atm_nbrs.upload(h_atm_nbrs.data(), h_atm_nbrs.size(), stream, tracker, error)) {
+        return false;
+      }
+      periodic_d3_atm_kernel<<<grid_blocks(h_atm_nbrs.size()), kThreadsPerBlock, 0, stream>>>(
+          h_atm_nbrs.size(), d_atm_offsets.get(), d_atm_nbrs.get(), d_z.get(), dev_tables,
+          d_weights.get(), d_dweights.get(), disp.s9, atm_cutoff, atm_switch, need_deriv,
+          d_energy.get(), d_adjoints.get(), compute_forces ? d_grad.get() : nullptr,
+          compute_stress ? d_virial.get() : nullptr);
+      if (!check_cuda_status(cudaGetLastError(), "periodic D3 ATM kernel", error) ||
+          !check_cuda_status(cudaStreamSynchronize(stream), "periodic D3 ATM sync", error)) {
+        return false;
+      }
+    }
+    h_atm_offsets.clear();
+    h_atm_offsets.shrink_to_fit();
+    h_atm_nbrs.clear();
+    h_atm_nbrs.shrink_to_fit();
+    tracker.release(h_atm_bytes);
+  }
+
+  // 4. Backpropagate CN adjoints into forces and virial on GPU.
+  if (need_deriv && d_cn_nbrs.size() > 0u) {
+    periodic_d3_cn_backprop_kernel<<<grid_blocks(d_cn_nbrs.size()), kThreadsPerBlock, 0, stream>>>(
+        d_cn_nbrs.size(), d_cn_nbrs.get(), d_z.get(), dev_tables, d_adjoints.get(),
+        compute_forces ? d_grad.get() : nullptr, compute_stress ? d_virial.get() : nullptr);
+    if (!check_cuda_status(cudaGetLastError(), "periodic D3 CN backprop kernel", error)) {
+      return false;
+    }
+  }
+
+  double total_energy = 0.0;
+  int fail_code = 0;
+  std::vector<double> grad(compute_forces ? 3u * nat : 0u, 0.0);
+  std::array<double, 9> virial{};
+  if (!d_energy.download(&total_energy, 1u, stream, error) ||
+      !d_fail.download(&fail_code, 1u, stream, error) ||
+      (compute_forces && !d_grad.download(grad.data(), 3u * nat, stream, error)) ||
+      (compute_stress && !d_virial.download(virial.data(), 9u, stream, error)) ||
+      !check_cuda_status(cudaStreamSynchronize(stream), "periodic D3 finalize sync", error)) {
+    return false;
+  }
+  if (fail_code != 0) {
+    error = (fail_code == 1)   ? "periodic D3 CUDA weight preparation failed"
+            : (fail_code == 2) ? "periodic D3 CUDA encountered non-finite C6 coefficient"
+                               : "periodic D3 CUDA invalid damping parameters";
+    return false;
+  }
+  if (!std::isfinite(total_energy)) {
+    error = "periodic D3 CUDA produced non-finite energy";
+    return false;
+  }
+  finalize_result(total_energy, cell.volume(), nat, compute_forces, compute_stress, grad, virial,
+                  out);
+  return true;
+}
+
+bool evaluate_periodic_d4_eeq_cuda(const core::PeriodicCell& cell,
+                                   const std::vector<std::int32_t>& z,
+                                   const std::vector<double>& xyz, double total_charge,
+                                   const methods::named_ks::Dispersion& disp, cudaStream_t stream,
+                                   bool compute_forces, bool compute_stress,
+                                   DispersionMemoryTracker& tracker, PeriodicDispersionResult& out,
+                                   std::string& error) {
+  if (disp.composite_profile != 0u) {
+    error = "periodic composite D4+gCP profiles are not yet admitted";
+    return false;
+  }
+  const std::size_t nat = z.size();
+  const auto host_eeq_tables = eeq2019_host_tables();
+  const auto host_d4_tables = eeq_d4_host_tables(D4EEQProfile::standard);
+  for (std::size_t i = 0; i < nat; ++i) {
+    if (z[i] < 1 || z[i] > static_cast<int>(kD4TableElementCount)) {
+      error = "periodic D4-EEQ CUDA supports elements Z = 1..86";
+      return false;
+    }
+  }
+
+  D4Parameters p{};
+  p.reference_model = D4ReferenceModel::eeq;
+  p.s6 = disp.s6;
+  p.s8 = disp.s8;
+  p.s9 = disp.s9;
+  p.a1 = disp.a1;
+  p.a2 = disp.a2;
+  p.cn_cutoff = (disp.cn_cutoff > 0.0) ? disp.cn_cutoff : kDefaultPeriodicCnCutoff;
+  p.pair_cutoff = (disp.pair_cutoff > 0.0) ? disp.pair_cutoff : kDefaultPeriodicPairCutoff;
+  p.atm_cutoff = (disp.atm_cutoff > 0.0) ? disp.atm_cutoff : kDefaultPeriodicAtmCutoff;
+  p.ga = (disp.ga > 0.0) ? disp.ga : 3.0;
+  p.gc = (disp.gc > 0.0) ? disp.gc : 2.0;
+  const double charge_cn_cutoff =
+      (disp.charge_cn_cutoff > 0.0) ? disp.charge_cn_cutoff : kEEQCutoff;
+
+  const bool need_deriv = compute_forces || compute_stress;
+  const std::size_t m_sz = nat + 1u;
+  if (m_sz > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+      m_sz > std::numeric_limits<std::size_t>::max() / m_sz) {
+    error = "periodic D4-EEQ CUDA matrix dimensions overflowed";
+    return false;
+  }
+  const int m = static_cast<int>(m_sz);
+
+  // Upload immutable D4/EEQ tables, atomic numbers, and atom coordinates.
+  DeviceBuffer<std::int32_t> d_z;
+  DeviceBuffer<double> d_xyz;
+  DeviceBuffer<data::D4ElementData> d_elements;
+  DeviceBuffer<data::D4ReferenceData> d_references;
+  DeviceBuffer<double> d_ref_c6;
+  DeviceBuffer<D4EEQChargeElementData> d_charge_elements;
+  if (!d_z.upload(z.data(), nat, stream, tracker, error) ||
+      !d_xyz.upload(xyz.data(), 3u * nat, stream, tracker, error) ||
+      !d_elements.upload(host_d4_tables.elements, host_d4_tables.element_count, stream, tracker,
+                         error) ||
+      !d_references.upload(host_d4_tables.references, host_d4_tables.reference_count, stream,
+                           tracker, error) ||
+      !d_ref_c6.upload(host_d4_tables.reference_c6, host_d4_tables.reference_c6_count, stream,
+                       tracker, error) ||
+      !d_charge_elements.upload(host_eeq_tables.charge_elements, host_eeq_tables.element_count,
+                                stream, tracker, error)) {
+    return false;
+  }
+  const EEQTables dev_eeq_tables{d_elements.get(), d_charge_elements.get(),
+                                 host_eeq_tables.element_count};
+  D4Tables dev_d4_tables = host_d4_tables;
+  dev_d4_tables.elements = d_elements.get();
+  dev_d4_tables.references = d_references.get();
+  dev_d4_tables.reference_c6 = d_ref_c6.get();
+
+  DeviceBuffer<double> d_eeq_raw_cn, d_a_mat, d_q_sol, d_rhs_cn_slope, d_u_sol;
+  DeviceBuffer<int> d_pivots, d_fail;
+  DeviceBuffer<double> d_d4_cn, d_w, d_wc, d_wq, d_cn_adj, d_q_adj, d_energy, d_grad, d_virial;
+  if (!d_eeq_raw_cn.allocate(nat, tracker, error) ||
+      !d_a_mat.allocate(m_sz * m_sz, tracker, error) || !d_q_sol.allocate(m_sz, tracker, error) ||
+      !d_rhs_cn_slope.allocate(nat, tracker, error) || !d_pivots.allocate(m_sz, tracker, error) ||
+      !d_fail.allocate(1u, tracker, error) || !d_d4_cn.allocate(nat, tracker, error) ||
+      !d_w.allocate(7u * nat, tracker, error) || !d_wc.allocate(7u * nat, tracker, error) ||
+      !d_wq.allocate(7u * nat, tracker, error) || !d_cn_adj.allocate(nat, tracker, error) ||
+      !d_q_adj.allocate(nat, tracker, error) || !d_energy.allocate(1u, tracker, error) ||
+      !d_eeq_raw_cn.zero(stream, error) || !d_fail.zero(stream, error) ||
+      !d_d4_cn.zero(stream, error) || !d_cn_adj.zero(stream, error) ||
+      !d_q_adj.zero(stream, error) || !d_energy.zero(stream, error)) {
+    return false;
+  }
+  if (need_deriv) {
+    if (!d_u_sol.allocate(m_sz, tracker, error) || !d_u_sol.zero(stream, error)) return false;
+  }
+  if (compute_forces) {
+    if (!d_grad.allocate(3u * nat, tracker, error) || !d_grad.zero(stream, error)) return false;
+  }
+  if (compute_stress) {
+    if (!d_virial.allocate(9u, tracker, error) || !d_virial.zero(stream, error)) return false;
+  }
+
+  // 1. Periodic EEQ2019 charges via 3-D Ewald summation on GPU.
+  std::vector<std::uint32_t> h_eeq_cn_offsets;
+  std::vector<DevicePeriodicNeighbor> h_eeq_cn_nbrs;
+  std::uint64_t h_eeq_cn_bytes = 0u;
+  if (!build_csr_neighbors(cell, xyz, nat, charge_cn_cutoff, tracker, h_eeq_cn_offsets,
+                           h_eeq_cn_nbrs, h_eeq_cn_bytes, error)) {
+    return false;
+  }
+  DeviceBuffer<DevicePeriodicNeighbor> d_eeq_cn_nbrs;
+  if (!h_eeq_cn_nbrs.empty()) {
+    if (!d_eeq_cn_nbrs.upload(h_eeq_cn_nbrs.data(), h_eeq_cn_nbrs.size(), stream, tracker, error)) {
+      return false;
+    }
+    periodic_d4_eeq_cn_kernel<<<grid_blocks(h_eeq_cn_nbrs.size()), kThreadsPerBlock, 0, stream>>>(
+        h_eeq_cn_nbrs.size(), d_eeq_cn_nbrs.get(), d_z.get(), dev_eeq_tables, d_eeq_raw_cn.get());
+    if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ CN kernel", error) ||
+        !check_cuda_status(cudaStreamSynchronize(stream), "periodic D4 EEQ CN sync", error)) {
+      return false;
+    }
+  }
+  if (!need_deriv) d_eeq_cn_nbrs.reset();
+  h_eeq_cn_offsets.clear();
+  h_eeq_cn_offsets.shrink_to_fit();
+  h_eeq_cn_nbrs.clear();
+  h_eeq_cn_nbrs.shrink_to_fit();
+  tracker.release(h_eeq_cn_bytes);
+
+  const double vol = cell.volume();
+  const double eta_ew = std::clamp(std::sqrt(kPi) / std::cbrt(vol), 0.1, 1.5);
+  const double inv_4eta2 = 1.0 / (4.0 * eta_ew * eta_ew);
+  double min_gamma = std::numeric_limits<double>::infinity();
+  for (std::size_t i = 0; i < nat; ++i) {
+    const double rad = host_eeq_tables.charge_elements[z[i] - 1].radius;
+    const double gii = 1.0 / std::sqrt(2.0 * rad * rad);
+    min_gamma = std::min(min_gamma, gii);
+  }
+  const double real_kappa = std::min(eta_ew, min_gamma);
+  const double ewald_r_cut = 6.0 / real_kappa;
+  const double ewald_g_cut = 2.0 * eta_ew * 6.0;
+  const double bg_const = -kPi / (vol * eta_ew * eta_ew);
+
+  periodic_d4_eeq_init_kernel<<<grid_blocks(m_sz), kThreadsPerBlock, 0, stream>>>(
+      nat, d_z.get(), d_eeq_raw_cn.get(), dev_eeq_tables, eta_ew, bg_const, total_charge,
+      d_a_mat.get(), d_q_sol.get(), d_rhs_cn_slope.get());
+  if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ init kernel", error)) return false;
+
+  std::vector<std::uint32_t> h_ewald_offsets;
+  std::vector<DevicePeriodicNeighbor> h_ewald_nbrs;
+  std::uint64_t h_ewald_bytes = 0u;
+  if (!build_csr_neighbors(cell, xyz, nat, ewald_r_cut, tracker, h_ewald_offsets, h_ewald_nbrs,
+                           h_ewald_bytes, error)) {
+    return false;
+  }
+  DeviceBuffer<DevicePeriodicNeighbor> d_ewald_nbrs;
+  if (!h_ewald_nbrs.empty()) {
+    if (!d_ewald_nbrs.upload(h_ewald_nbrs.data(), h_ewald_nbrs.size(), stream, tracker, error)) {
+      return false;
+    }
+    periodic_d4_eeq_real_kernel<<<grid_blocks(h_ewald_nbrs.size()), kThreadsPerBlock, 0, stream>>>(
+        h_ewald_nbrs.size(), d_ewald_nbrs.get(), d_z.get(), dev_eeq_tables, m_sz, eta_ew,
+        d_a_mat.get());
+    if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ real kernel", error) ||
+        !check_cuda_status(cudaStreamSynchronize(stream), "periodic D4 EEQ real sync", error)) {
+      return false;
+    }
+  }
+  if (!need_deriv) d_ewald_nbrs.reset();
+  h_ewald_offsets.clear();
+  h_ewald_offsets.shrink_to_fit();
+  h_ewald_nbrs.clear();
+  h_ewald_nbrs.shrink_to_fit();
+  tracker.release(h_ewald_bytes);
+
+  std::vector<DeviceRecipVec> h_gvecs;
+  std::uint64_t h_gvecs_bytes = 0u;
+  if (!build_recip_vectors(cell, ewald_g_cut, tracker, h_gvecs, h_gvecs_bytes)) return false;
+  DeviceBuffer<DeviceRecipVec> d_gvecs;
+  if (!h_gvecs.empty()) {
+    if (!d_gvecs.upload(h_gvecs.data(), h_gvecs.size(), stream, tracker, error)) return false;
+    periodic_d4_eeq_recip_kernel<<<grid_blocks(h_gvecs.size()), kThreadsPerBlock, 0, stream>>>(
+        h_gvecs.size(), d_gvecs.get(), nat, d_xyz.get(), vol, inv_4eta2, d_a_mat.get());
+    if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ recip kernel", error) ||
+        !check_cuda_status(cudaStreamSynchronize(stream), "periodic D4 EEQ recip sync", error)) {
+      return false;
+    }
+  }
+  if (!need_deriv) d_gvecs.reset();
+  h_gvecs.clear();
+  h_gvecs.shrink_to_fit();
+  tracker.release(h_gvecs_bytes);
+
+  periodic_d4_eeq_lu_solve_kernel<<<1, 1, 0, stream>>>(m, d_a_mat.get(), d_pivots.get(),
+                                                       d_q_sol.get(), true, d_fail.get());
+  if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ LU solve kernel", error)) {
+    return false;
+  }
+
+  // 2. Periodic D4 coordination numbers & weights on GPU.
+  std::vector<std::uint32_t> h_d4_cn_offsets;
+  std::vector<DevicePeriodicNeighbor> h_d4_cn_nbrs;
+  std::uint64_t h_d4_cn_bytes = 0u;
+  if (!build_csr_neighbors(cell, xyz, nat, p.cn_cutoff, tracker, h_d4_cn_offsets, h_d4_cn_nbrs,
+                           h_d4_cn_bytes, error)) {
+    return false;
+  }
+  DeviceBuffer<DevicePeriodicNeighbor> d_d4_cn_nbrs;
+  if (!h_d4_cn_nbrs.empty()) {
+    if (!d_d4_cn_nbrs.upload(h_d4_cn_nbrs.data(), h_d4_cn_nbrs.size(), stream, tracker, error)) {
+      return false;
+    }
+    periodic_d4_cn_kernel<<<grid_blocks(h_d4_cn_nbrs.size()), kThreadsPerBlock, 0, stream>>>(
+        h_d4_cn_nbrs.size(), d_d4_cn_nbrs.get(), d_z.get(), dev_d4_tables, d_d4_cn.get());
+    if (!check_cuda_status(cudaGetLastError(), "periodic D4 CN kernel", error) ||
+        !check_cuda_status(cudaStreamSynchronize(stream), "periodic D4 CN sync", error)) {
+      return false;
+    }
+  }
+  if (!need_deriv) d_d4_cn_nbrs.reset();
+  h_d4_cn_offsets.clear();
+  h_d4_cn_offsets.shrink_to_fit();
+  h_d4_cn_nbrs.clear();
+  h_d4_cn_nbrs.shrink_to_fit();
+  tracker.release(h_d4_cn_bytes);
+
+  periodic_d4_weights_kernel<<<grid_blocks(nat), kThreadsPerBlock, 0, stream>>>(
+      nat, d_z.get(), d_d4_cn.get(), d_q_sol.get(), false, p, dev_d4_tables, d_w.get(), d_wc.get(),
+      d_wq.get());
+  if (!check_cuda_status(cudaGetLastError(), "periodic D4 weights kernel", error)) return false;
+
+  // 3. Periodic D4 two-body lattice sum on GPU.
+  {
+    std::vector<std::uint32_t> h_pair_offsets;
+    std::vector<DevicePeriodicNeighbor> h_pair_nbrs;
+    std::uint64_t h_pair_bytes = 0u;
+    if (!build_csr_neighbors(cell, xyz, nat, p.pair_cutoff, tracker, h_pair_offsets, h_pair_nbrs,
+                             h_pair_bytes, error)) {
+      return false;
+    }
+    if (!h_pair_nbrs.empty()) {
+      DeviceBuffer<DevicePeriodicNeighbor> d_pair_nbrs;
+      if (!d_pair_nbrs.upload(h_pair_nbrs.data(), h_pair_nbrs.size(), stream, tracker, error)) {
+        return false;
+      }
+      periodic_d4_pair_kernel<<<grid_blocks(h_pair_nbrs.size()), kThreadsPerBlock, 0, stream>>>(
+          h_pair_nbrs.size(), d_pair_nbrs.get(), d_z.get(), dev_d4_tables, d_w.get(), d_wc.get(),
+          d_wq.get(), p, need_deriv, d_energy.get(), d_q_adj.get(), d_cn_adj.get(),
+          compute_forces ? d_grad.get() : nullptr, compute_stress ? d_virial.get() : nullptr);
+      if (!check_cuda_status(cudaGetLastError(), "periodic D4 pair kernel", error) ||
+          !check_cuda_status(cudaStreamSynchronize(stream), "periodic D4 pair sync", error)) {
+        return false;
+      }
+    }
+    h_pair_offsets.clear();
+    h_pair_offsets.shrink_to_fit();
+    h_pair_nbrs.clear();
+    h_pair_nbrs.shrink_to_fit();
+    tracker.release(h_pair_bytes);
+  }
+
+  // 4. Periodic D4 zero-charge ATM three-body sum on GPU.
+  if (p.s9 != 0.0) {
+    DeviceBuffer<double> d_w0, d_wc0, d_wq0;
+    if (!d_w0.allocate(7u * nat, tracker, error) || !d_wc0.allocate(7u * nat, tracker, error) ||
+        !d_wq0.allocate(7u * nat, tracker, error)) {
+      return false;
+    }
+    periodic_d4_weights_kernel<<<grid_blocks(nat), kThreadsPerBlock, 0, stream>>>(
+        nat, d_z.get(), d_d4_cn.get(), nullptr, true, p, dev_d4_tables, d_w0.get(), d_wc0.get(),
+        d_wq0.get());
+    if (!check_cuda_status(cudaGetLastError(), "periodic D4 ATM weights kernel", error)) {
+      return false;
+    }
+
+    std::vector<std::uint32_t> h_atm_offsets;
+    std::vector<DevicePeriodicNeighbor> h_atm_nbrs;
+    std::uint64_t h_atm_bytes = 0u;
+    if (!build_csr_neighbors(cell, xyz, nat, p.atm_cutoff, tracker, h_atm_offsets, h_atm_nbrs,
+                             h_atm_bytes, error)) {
+      return false;
+    }
+    if (!h_atm_nbrs.empty()) {
+      DeviceBuffer<std::uint32_t> d_atm_offsets;
+      DeviceBuffer<DevicePeriodicNeighbor> d_atm_nbrs;
+      if (!d_atm_offsets.upload(h_atm_offsets.data(), h_atm_offsets.size(), stream, tracker,
+                                error) ||
+          !d_atm_nbrs.upload(h_atm_nbrs.data(), h_atm_nbrs.size(), stream, tracker, error)) {
+        return false;
+      }
+      periodic_d4_atm_kernel<<<grid_blocks(h_atm_nbrs.size()), kThreadsPerBlock, 0, stream>>>(
+          h_atm_nbrs.size(), d_atm_offsets.get(), d_atm_nbrs.get(), d_z.get(), dev_d4_tables,
+          d_w0.get(), d_wc0.get(), d_wq0.get(), p, need_deriv, d_energy.get(), d_cn_adj.get(),
+          compute_forces ? d_grad.get() : nullptr, compute_stress ? d_virial.get() : nullptr);
+      if (!check_cuda_status(cudaGetLastError(), "periodic D4 ATM kernel", error) ||
+          !check_cuda_status(cudaStreamSynchronize(stream), "periodic D4 ATM sync", error)) {
+        return false;
+      }
+    }
+    h_atm_offsets.clear();
+    h_atm_offsets.shrink_to_fit();
+    h_atm_nbrs.clear();
+    h_atm_nbrs.shrink_to_fit();
+    tracker.release(h_atm_bytes);
+  }
+
+  // 5. Backpropagate D4 CN and EEQ charge-response adjoints on GPU.
+  if (need_deriv) {
+    if (d_d4_cn_nbrs.size() > 0u) {
+      periodic_d4_cn_backprop_kernel<<<grid_blocks(d_d4_cn_nbrs.size()), kThreadsPerBlock, 0,
+                                       stream>>>(
+          d_d4_cn_nbrs.size(), d_d4_cn_nbrs.get(), d_z.get(), dev_d4_tables, d_cn_adj.get(),
+          compute_forces ? d_grad.get() : nullptr, compute_stress ? d_virial.get() : nullptr);
+      if (!check_cuda_status(cudaGetLastError(), "periodic D4 CN backprop kernel", error)) {
+        return false;
+      }
+    }
+    // Copy q_adj[0..nat-1] into u_sol[0..nat-1] (u_sol[nat] is already 0) and solve A^T u = q_adj.
+    if (!check_cuda_status(cudaMemcpyAsync(d_u_sol.get(), d_q_adj.get(), nat * sizeof(double),
+                                           cudaMemcpyDeviceToDevice, stream),
+                           "periodic D4 adjoint copy", error)) {
+      return false;
+    }
+    periodic_d4_eeq_lu_solve_kernel<<<1, 1, 0, stream>>>(m, d_a_mat.get(), d_pivots.get(),
+                                                         d_u_sol.get(), false, d_fail.get());
+    if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ adjoint solve kernel", error)) {
+      return false;
+    }
+    if (d_eeq_cn_nbrs.size() > 0u) {
+      periodic_d4_eeq_cn_backprop_kernel<<<grid_blocks(d_eeq_cn_nbrs.size()), kThreadsPerBlock, 0,
+                                           stream>>>(
+          d_eeq_cn_nbrs.size(), d_eeq_cn_nbrs.get(), d_z.get(), dev_eeq_tables, d_u_sol.get(),
+          d_rhs_cn_slope.get(), compute_forces ? d_grad.get() : nullptr,
+          compute_stress ? d_virial.get() : nullptr);
+      if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ CN backprop kernel", error)) {
+        return false;
+      }
+    }
+    if (d_ewald_nbrs.size() > 0u) {
+      periodic_d4_eeq_real_deriv_kernel<<<grid_blocks(d_ewald_nbrs.size()), kThreadsPerBlock, 0,
+                                          stream>>>(
+          d_ewald_nbrs.size(), d_ewald_nbrs.get(), d_z.get(), dev_eeq_tables, d_u_sol.get(),
+          d_q_sol.get(), eta_ew, compute_forces ? d_grad.get() : nullptr,
+          compute_stress ? d_virial.get() : nullptr);
+      if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ real deriv kernel", error)) {
+        return false;
+      }
+    }
+    if (d_gvecs.size() > 0u) {
+      periodic_d4_eeq_recip_deriv_kernel<<<grid_blocks(d_gvecs.size()), kThreadsPerBlock, 0,
+                                           stream>>>(
+          d_gvecs.size(), d_gvecs.get(), nat, d_xyz.get(), d_q_sol.get(), d_u_sol.get(), vol,
+          inv_4eta2, compute_forces ? d_grad.get() : nullptr,
+          compute_stress ? d_virial.get() : nullptr);
+      if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ recip deriv kernel", error)) {
+        return false;
+      }
+    }
+    if (compute_stress && total_charge != 0.0) {
+      periodic_d4_eeq_bg_virial_kernel<<<1, 1, 0, stream>>>(nat, d_u_sol.get(), bg_const,
+                                                            total_charge, d_virial.get());
+      if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ bg virial kernel", error)) {
+        return false;
+      }
+    }
+  }
+
+  double total_energy = 0.0;
+  int fail_code = 0;
+  std::vector<double> grad(compute_forces ? 3u * nat : 0u, 0.0);
+  std::array<double, 9> virial{};
+  if (!d_energy.download(&total_energy, 1u, stream, error) ||
+      !d_fail.download(&fail_code, 1u, stream, error) ||
+      (compute_forces && !d_grad.download(grad.data(), 3u * nat, stream, error)) ||
+      (compute_stress && !d_virial.download(virial.data(), 9u, stream, error)) ||
+      !check_cuda_status(cudaStreamSynchronize(stream), "periodic D4 finalize sync", error)) {
+    return false;
+  }
+  if (fail_code != 0) {
+    error = (fail_code == 1) ? "periodic D4-EEQ CUDA linear system failed to solve"
+                             : "periodic D4-EEQ CUDA adjoint solve failed";
+    return false;
+  }
+  if (!std::isfinite(total_energy)) {
+    error = "periodic D4-EEQ CUDA produced non-finite energy";
+    return false;
+  }
+  finalize_result(total_energy, vol, nat, compute_forces, compute_stress, grad, virial, out);
+  return true;
+}
+
+}  // namespace
+
+bool evaluate_periodic_dispersion_cuda(const core::PeriodicCell& cell, const core::System& system,
+                                       const methods::named_ks::Dispersion& dispersion,
+                                       int device_id, bool compute_forces, bool compute_stress,
+                                       PeriodicDispersionResult& out, std::string& error,
+                                       std::uint64_t maximum_bytes, bool* budget_exceeded) {
+  if (budget_exceeded != nullptr) *budget_exceeded = false;
+  if (dispersion.kind == 0u) {
+    out = PeriodicDispersionResult{};
+    out.has_forces = compute_forces;
+    out.has_stress = compute_stress;
+    if (compute_forces) out.forces.assign(3u * system.atoms.size(), 0.0);
+    return true;
+  }
+
+  DeviceScope scope(device_id);
+  if (scope.error() != cudaSuccess) {
+    error = std::string("select periodic dispersion CUDA device failed: ") +
+            cudaGetErrorString(scope.error());
+    return false;
+  }
+  ScopedStream stream;
+  if (!stream.create(error)) return false;
+
+  const std::size_t nat = system.atoms.size();
+  DispersionMemoryTracker tracker(maximum_bytes, budget_exceeded, error);
+  if (!tracker.reserve_array(nat, sizeof(std::int32_t)) ||
+      !tracker.reserve_array(3u * nat, sizeof(double))) {
+    return false;
+  }
+  std::vector<std::int32_t> z(nat);
+  std::vector<double> xyz(3u * nat);
+  for (std::size_t i = 0; i < nat; ++i) {
+    z[i] = system.atoms[i].atomic_number;
+    xyz[3u * i + 0u] = system.atoms[i].position[0];
+    xyz[3u * i + 1u] = system.atoms[i].position[1];
+    xyz[3u * i + 2u] = system.atoms[i].position[2];
+  }
+  if (dispersion.kind == 1u || dispersion.kind == 2u) {
+    return evaluate_periodic_d3_cuda(cell, z, xyz, dispersion, stream.get(), compute_forces,
+                                     compute_stress, tracker, out, error);
+  }
+  if (dispersion.kind == 3u) {
+    return evaluate_periodic_d4_eeq_cuda(cell, z, xyz, static_cast<double>(system.charge),
+                                         dispersion, stream.get(), compute_forces, compute_stress,
+                                         tracker, out, error);
+  }
+  error = "periodic dispersion CUDA currently admits only D3(BJ), D3(0), and D4-EEQ";
+  return false;
+}
+
+}  // namespace generativeqc::dft::dispersion
