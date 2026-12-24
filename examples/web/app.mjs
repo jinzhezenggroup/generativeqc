@@ -5682,7 +5682,8 @@ function submit(geometry, {task = null} = {}) {
     messageKey("mlipWasmRequired", undefined, true);
     return;
   }
-  const brokenSymmetry = spinMode === "unrestricted" && spinVal === 1;
+  const isUnrestrictedMeanField = selected.name === "uhf" || selected.name.endsWith("-uks") || selected.name.startsWith("libxc-uks:");
+  const brokenSymmetry = spinMode === "unrestricted" && spinVal === 1 && isUnrestrictedMeanField;
   const restrictedOpen = spinMode === "restricted_open" && spinVal > 1;
   if (executeRemotely && (brokenSymmetry || restrictedOpen || selected.name === "casscf")) {
     const en = currentLang === "en";
@@ -8559,7 +8560,8 @@ function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false, 
   if (isRemote && mlipSelected && !worker) {
     throw new Error(tr("mlipWasmRequired"));
   }
-  const brokenSymmetry = spinMode === "unrestricted" && spinVal === 1;
+  const isUnrestrictedMeanField = selected.name === "uhf" || selected.name.endsWith("-uks") || selected.name.startsWith("libxc-uks:");
+  const brokenSymmetry = spinMode === "unrestricted" && spinVal === 1 && isUnrestrictedMeanField;
   const restrictedOpen = spinMode === "restricted_open" && spinVal > 1;
   const hasConstraints = Array.isArray(constraints) && constraints.length > 0;
   if (executeRemotely && (brokenSymmetry || restrictedOpen || selected.name === "casscf" || hasConstraints)) {

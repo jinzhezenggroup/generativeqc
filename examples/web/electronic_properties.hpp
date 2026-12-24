@@ -266,25 +266,29 @@ inline std::optional<ElectronicProperties> compute_electronic_properties(
 
   // Mayer bond orders: B_AB = 2 * sum_{mu in A, nu in B} [(P_a S)_mn (P_a S)_nm + (P_b S)_mn (P_b
   // S)_nm]. For closed-shell P_a = P_b = P/2, this identically equals sum (P S)_mn (P S)_nm.
-  std::vector<std::vector<Eigen::Index>> atom_aos(natom);
-  for (std::size_t mu = 0; mu < nao; ++mu)
-    atom_aos[owners[mu]].push_back(static_cast<Eigen::Index>(mu));
-  for (std::size_t a = 0; a < natom; ++a) {
-    for (std::size_t b = a + 1; b < natom; ++b) {
-      double bo = 0.0;
-      for (const Eigen::Index mu : atom_aos[a]) {
-        for (const Eigen::Index nu : atom_aos[b]) {
-          bo += 2.0 * (ps_alpha(mu, nu) * ps_alpha(nu, mu) + ps_beta(mu, nu) * ps_beta(nu, mu));
+  // For open-shell CASSCF natural orbitals we only retain the spin-traced 1-RDM P_total, so omit
+  // spin-dependent Mayer bond orders rather than assuming an equal P_a = P_b split.
+  if (!(use_fractional && system.multiplicity > 1)) {
+    std::vector<std::vector<Eigen::Index>> atom_aos(natom);
+    for (std::size_t mu = 0; mu < nao; ++mu)
+      atom_aos[owners[mu]].push_back(static_cast<Eigen::Index>(mu));
+    for (std::size_t a = 0; a < natom; ++a) {
+      for (std::size_t b = a + 1; b < natom; ++b) {
+        double bo = 0.0;
+        for (const Eigen::Index mu : atom_aos[a]) {
+          for (const Eigen::Index nu : atom_aos[b]) {
+            bo += 2.0 * (ps_alpha(mu, nu) * ps_alpha(nu, mu) + ps_beta(mu, nu) * ps_beta(nu, mu));
+          }
         }
+        if (std::isfinite(bo) && bo >= 0.05) props.mayer_bond_orders.push_back({a, b, bo});
       }
-      if (std::isfinite(bo) && bo >= 0.05) props.mayer_bond_orders.push_back({a, b, bo});
     }
+    std::ranges::sort(props.mayer_bond_orders,
+                      [](const BondOrderEntry& lhs, const BondOrderEntry& rhs) {
+                        if (lhs.order != rhs.order) return lhs.order > rhs.order;
+                        return std::tie(lhs.a, lhs.b) < std::tie(rhs.a, rhs.b);
+                      });
   }
-  std::ranges::sort(props.mayer_bond_orders,
-                    [](const BondOrderEntry& lhs, const BondOrderEntry& rhs) {
-                      if (lhs.order != rhs.order) return lhs.order > rhs.order;
-                      return std::tie(lhs.a, lhs.b) < std::tie(rhs.a, rhs.b);
-                    });
   return props;
 }
 

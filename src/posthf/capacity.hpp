@@ -75,8 +75,8 @@ inline std::size_t rhf_reference_capacity(const core::System& system, unsigned d
     const auto cart = molecule::cartesian_ao_count(system);
 #ifdef __EMSCRIPTEN__
     // On WebAssembly, PreparedFockPlan automatically builds 8-fold symmetric
-    // PackedSphericalEri via shell-quartet streaming for spherical value-only
-    // plans whenever the dense Cartesian tensor exceeds 64 MiB and fits within
+    // PackedSphericalEri via shell-quartet streaming for value-only CPU plans
+    // whenever the dense Cartesian tensor exceeds 64 MiB and fits within
     // 320 MiB packed. Derivative plans disable packing and keep dense storage.
     constexpr std::size_t dense_elements = (64U << 20) / sizeof(double);
     constexpr std::size_t packed_budget = 320U << 20;
@@ -84,8 +84,7 @@ inline std::size_t rhf_reference_capacity(const core::System& system, unsigned d
     const bool packable_angular =
         std::all_of(system.shells.begin(), system.shells.end(),
                     [](const core::Shell& shell) { return shell.angular_momentum <= 4; });
-    if (allow_packed_eri && system.basis_representation == core::kSphericalBasis &&
-        large_cartesian && packable_angular) {
+    if (allow_packed_eri && large_cartesian && packable_angular) {
       bool fits_packed = false;
       std::size_t packed_bytes = 0;
       try {

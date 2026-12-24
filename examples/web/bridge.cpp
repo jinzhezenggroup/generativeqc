@@ -4562,22 +4562,41 @@ extern "C" int gqc_web_sample_nci_grid(const double* origin, const double* step,
 
         const auto& basis = *last_orbitals->basis;
         const std::size_t nao = basis.nao;
-        const bool restricted = last_orbitals->channels.size() == 1;
-        const std::size_t nocc_a = last_orbitals->occupied[0];
-        const std::size_t nocc_b = restricted ? 0 : last_orbitals->occupied[1];
-
-        Eigen::MatrixXd c_a(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_a));
-        for (std::size_t ao = 0; ao < nao; ++ao)
-          for (std::size_t mo = 0; mo < nocc_a; ++mo)
-            c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
-                last_orbitals->channels[0].vectors[ao * nao + mo];
+        const bool use_fractional = last_orbitals->fractional_occupations.size() == nao;
+        const bool restricted = use_fractional || last_orbitals->channels.size() == 1;
+        std::size_t nocc_a = 0;
+        std::size_t nocc_b = 0;
+        Eigen::MatrixXd c_a;
         Eigen::MatrixXd c_b;
-        if (!restricted) {
-          c_b.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_b));
+        if (use_fractional) {
+          std::vector<std::pair<std::size_t, double>> weighted;
+          for (std::size_t mo = 0; mo < nao; ++mo) {
+            const double occ = last_orbitals->fractional_occupations[mo];
+            if (occ > 1e-12) weighted.emplace_back(mo, std::sqrt(0.5 * occ));
+          }
+          nocc_a = weighted.size();
+          c_a.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_a));
+          for (std::size_t col = 0; col < nocc_a; ++col) {
+            const auto [mo, scale] = weighted[col];
+            for (std::size_t ao = 0; ao < nao; ++ao)
+              c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(col)) =
+                  scale * last_orbitals->channels[0].vectors[ao * nao + mo];
+          }
+        } else {
+          nocc_a = last_orbitals->occupied[0];
+          nocc_b = restricted ? 0 : last_orbitals->occupied[1];
+          c_a.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_a));
           for (std::size_t ao = 0; ao < nao; ++ao)
-            for (std::size_t mo = 0; mo < nocc_b; ++mo)
-              c_b(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
-                  last_orbitals->channels[1].vectors[ao * nao + mo];
+            for (std::size_t mo = 0; mo < nocc_a; ++mo)
+              c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
+                  last_orbitals->channels[0].vectors[ao * nao + mo];
+          if (!restricted) {
+            c_b.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_b));
+            for (std::size_t ao = 0; ao < nao; ++ao)
+              for (std::size_t mo = 0; mo < nocc_b; ++mo)
+                c_b(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
+                    last_orbitals->channels[1].vectors[ao * nao + mo];
+          }
         }
 
         const double k_rdg_denom = 2.0 * std::cbrt(3.0 * std::numbers::pi * std::numbers::pi);
