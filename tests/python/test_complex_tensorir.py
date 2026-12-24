@@ -1,0 +1,193 @@
+"""Tests for P4.2 complex TensorIR types, Hermitian symmetries, Bloch k-spaces, and real-split lowering."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from generativeqc_compiler.tensor import (
+    Index,
+    IndexSpace,
+    Program,
+    Symmetry,
+    TensorSpec,
+    add,
+    broadcast,
+    cast,
+    combine_complex_outputs,
+    compare,
+    complex_compose,
+    conjugate,
+    divide,
+    einsum,
+    execute,
+    exp,
+    imag_part,
+    input_tensor,
+    lower_complex_to_real,
+    multiply,
+    real_part,
+    reduce_sum,
+    split_complex_feeds,
+    transpose,
+)
+from generativeqc_compiler.tensor.cpu_emit import emit_cpu
+
+
+def test_complex_tensor_spec_hermitian_symmetry_and_kpoint_spaces() -> None:
+    k_space = IndexSpace("kmesh", "kpoint", 4)
+    q_space = IndexSpace("qmesh", "qpoint", 2)
+    ao_space = IndexSpace("ao", "ao", 3)
+
+    k_idx = Index("k", k_space)
+    mu_idx = Index("mu", ao_space)
+    nu_idx = Index("nu", ao_space)
+
+    herm_sym = Symmetry((0, 2, 1), sign=1, conjugate=True)
+    spec_128 = TensorSpec(
+        (k_idx, mu_idx, nu_idx),
+        dtype="complex128",
+        symmetries=(herm_sym,),
+        role="input",
+    )
+    assert spec_128.is_complex
+    assert spec_128.real_dtype == "float64"
+    assert spec_128.itemsize == 16
+
+    spec_64 = TensorSpec((Index("q", q_space),), dtype="complex64", role="input")
+    assert spec_64.is_complex
+    assert spec_64.real_dtype == "float32"
+    assert spec_64.itemsize == 8
+
+    # Conjugated symmetry is rejected on real tensors.
+    with pytest.raises(ValueError, match="complex dtype"):
+        TensorSpec(
+            (mu_idx, nu_idx),
+            dtype="float64",
+            symmetries=(Symmetry((1, 0), sign=1, conjugate=True),),
+        )
+
+
+def test_complex_bloch_fock_contraction_and_real_split_lowering_parity() -> None:
+    """Bloch phase Fourier transform + Hermitian Tr[D(k)^H F(k)] executes identically directly and real-lowered."""
+    rng = np.random.default_rng(42)
+    nk, nr, nbf = 4, 3, 5
+    k_space = IndexSpace("k", "kpoint", nk)
+    r_space = IndexSpace("r", "pair", nr)
+    ao_space = IndexSpace("ao", "ao", nbf)
+
+    k = Index("k", k_space)
+    r = Index("r", r_space)
+    mu = Index("mu", ao_space)
+    nu = Index("nu", ao_space)
+
+    # Inputs: real lattice Fock F(R, mu, nu), real phase angle theta(k, R), Hermitian density D(k, mu, nu), k weights w(k).
+    f_r = input_tensor("f_r", TensorSpec((r, mu, nu), dtype="float64", role="input"))
+    theta = input_tensor("theta", TensorSpec((k, r), dtype="float64", role="input"))
+    zero_kr = add(theta, theta, coefficients=(1, -1))
+    d_k = input_tensor(
+        "d_k",
+        TensorSpec(
+            (k, mu, nu),
+            dtype="complex128",
+            symmetries=(Symmetry((0, 2, 1), sign=1, conjugate=True),),
+            role="input",
+        ),
+    )
+    w_k = input_tensor("w_k", TensorSpec((k,), dtype="float64", role="input"))
+
+    # Bloch phase exp(i * theta(k, R)) via complex_compose + exp.
+    phase_kr = exp(complex_compose(zero_kr, theta))
+    f_r_c = cast(f_r, "complex128")
+    f_k = einsum("kr,rmn->kmn", phase_kr, f_r_c)
+    # Hermitian Fock symmetrization: 0.5 * (F_k + F_k^H).
+    f_k_herm = add(
+        f_k,
+        conjugate(transpose(f_k, (0, 2, 1))),
+        coefficients=("1/2", "1/2"),
+    )
+    # Per-k trace Tr[D(k)^H F(k)] = sum_{mu, nu} conj(D_{mu,nu}) * F_{mu,nu}.
+    tr_k = einsum("kmn,kmn->k", conjugate(d_k), f_k_herm)
+    energy = reduce_sum(multiply(w_k, real_part(tr_k)), (0,))
+    imag_res = reduce_sum(imag_part(tr_k), (0,))
+
+    prog = Program({"f_k": f_k_herm, "energy": energy, "imag_res": imag_res})
+
+    # Verify JSON payload round-trip preserves complex dtype, kpoint space, and Hermitian symmetry.
+    reloaded = Program.from_payload(prog.to_payload())
+    assert reloaded.logical_hash == prog.logical_hash
+
+    # Build Hermitian random density D(k) and lattice matrices F(R).
+    raw_d = rng.standard_normal((nk, nbf, nbf)) + 1j * rng.standard_normal((nk, nbf, nbf))
+    d_herm = 0.5 * (raw_d + np.conj(np.swapaxes(raw_d, 1, 2)))
+    feeds = {
+        "f_r": rng.standard_normal((nr, nbf, nbf)),
+        "theta": rng.uniform(-np.pi, np.pi, size=(nk, nr)),
+        "d_k": d_herm,
+        "w_k": np.full((nk,), 1.0 / nk, dtype=np.float64),
+    }
+
+    # 1. Direct complex interpreter execution.
+    direct = execute(prog, feeds)
+    assert direct.outputs["f_k"].dtype == np.complex128
+    assert direct.outputs["energy"].dtype == np.float64
+    assert abs(float(direct.outputs["imag_res"])) < 1.0e-12
+
+    # Independent NumPy reference check.
+    ref_phase = np.exp(1j * feeds["theta"])
+    ref_fk = np.einsum("kr,rmn->kmn", ref_phase, feeds["f_r"])
+    ref_fk = 0.5 * (ref_fk + np.conj(np.swapaxes(ref_fk, 1, 2)))
+    ref_e = float(np.sum(feeds["w_k"] * np.real(np.einsum("kmn,kmn->k", np.conj(d_herm), ref_fk))))
+    np.testing.assert_allclose(direct.outputs["f_k"], ref_fk, atol=1e-13, rtol=1e-13)
+    np.testing.assert_allclose(direct.outputs["energy"], ref_e, atol=1e-13, rtol=1e-13)
+
+    # 2. Lower complex TensorIR -> real TensorIR and execute through real interpreter.
+    real_prog = lower_complex_to_real(prog)
+    assert all(not node.spec.is_complex for node in real_prog.live_nodes)
+    real_res = execute(real_prog, split_complex_feeds(prog, feeds))
+    recombined = combine_complex_outputs(prog, real_res.outputs)
+    np.testing.assert_allclose(recombined["f_k"], direct.outputs["f_k"], atol=1e-13, rtol=1e-13)
+    np.testing.assert_allclose(recombined["energy"], direct.outputs["energy"], atol=1e-13, rtol=1e-13)
+
+    # 3. Non-Hermitian feed for Hermitian-declared input fails closed.
+    bad_feeds = dict(feeds, d_k=raw_d)
+    with pytest.raises(ValueError, match="declared symmetry"):
+        execute(prog, bad_feeds)
+
+
+def test_complex_elementwise_lowering_to_native_cpu_code_and_fail_closed_guards() -> None:
+    k = Index("k", IndexSpace("k", "kpoint", 3))
+    a = input_tensor("a", TensorSpec((k,), dtype="complex128", role="input"))
+    b = input_tensor("b", TensorSpec((k,), dtype="complex128", role="input"))
+    q = divide(multiply(a, conjugate(b)), b)
+    s = reduce_sum(real_part(q), (0,))
+    prog = Program({"s": s, "q": q})
+
+    lowered = lower_complex_to_real(prog)
+    cpp_src = emit_cpu(lowered, function_name="eval_complex_elem")
+    assert "inline void eval_complex_elem(" in cpp_src
+
+    feeds = {
+        "a": np.array([1.0 + 2.0j, -0.5 + 1.5j, 3.0 - 0.25j], dtype=np.complex128),
+        "b": np.array([2.0 - 1.0j, 1.0 + 0.5j, -0.5 + 2.0j], dtype=np.complex128),
+    }
+    direct = execute(prog, feeds)
+    recombined = combine_complex_outputs(
+        prog, execute(lowered, split_complex_feeds(prog, feeds)).outputs
+    )
+    np.testing.assert_allclose(recombined["q"], direct.outputs["q"], atol=1e-13)
+    np.testing.assert_allclose(recombined["s"], direct.outputs["s"], atol=1e-13)
+
+    # Fail-closed guards: complex->real cast and ordering comparisons are rejected.
+    with pytest.raises(ValueError, match="real_part"):
+        cast(a, "float64")
+    with pytest.raises(ValueError, match="real float"):
+        compare("less", a, b)
+    # Broadcast on complex tensors works and preserves real-split lowering parity.
+    m = Index("m", IndexSpace("m", "ao", 2))
+    bcast = broadcast(a, (k, m), (0,))
+    bp = Program({"bcast": bcast})
+    br_direct = execute(bp, {"a": feeds["a"]}).outputs["bcast"]
+    br_real = combine_complex_outputs(
+        bp, execute(lower_complex_to_real(bp), split_complex_feeds(bp, {"a": feeds["a"]})).outputs
+    )["bcast"]
+    np.testing.assert_allclose(br_real, br_direct, atol=1e-14)

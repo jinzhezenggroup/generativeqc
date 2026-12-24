@@ -17,6 +17,7 @@ from functools import cache, lru_cache
 from typing import TYPE_CHECKING, cast
 
 from generativeqc_compiler.common.compiler_work import charge_symbolic_intern
+from generativeqc_compiler.common.special_functions import eval_e1_scaled, eval_erfcx
 from generativeqc_compiler.common.value_numbering import (
     ValueNumberingDiagnostics,
     ValueNumberTable,
@@ -28,6 +29,15 @@ if TYPE_CHECKING:
 Coefficient = Fraction | float
 Scalar = int | float | Fraction
 _TOPOLOGICAL_ORDER_CACHE_LIMIT = 8
+_TRANSCENDENTAL_UNARY_OPS = ("atan", "asinh", "erf", "erfcx", "e1_scaled")
+
+
+def _eval_transcendental_unary(operation: str, value: float) -> float:
+    if operation == "erfcx":
+        return eval_erfcx(value)
+    if operation == "e1_scaled":
+        return eval_e1_scaled(value)
+    return float(getattr(math, operation)(value))
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +141,8 @@ class RematerializationPolicy:
         ("atan", 12.0),
         ("asinh", 12.0),
         ("erf", 12.0),
+        ("erfcx", 16.0),
+        ("e1_scaled", 20.0),
     )
     live_range_weight: float = 1.0
     recomputation_weight: float = 1.0
@@ -724,7 +736,7 @@ class Graph:
                 result = target.stable_unary(node.operation, visit(node.arguments[0]))
             elif node.operation == "select_le":
                 result = target.select_le(*(visit(item) for item in node.arguments))
-            elif node.operation in ("atan", "asinh", "erf"):
+            elif node.operation in _TRANSCENDENTAL_UNARY_OPS:
                 result = target.transcendental_unary(
                     node.operation, visit(node.arguments[0])
                 )
@@ -859,6 +871,11 @@ class Graph:
                 result = ScalarDomain.UNKNOWN
             elif node.operation in ("atan", "asinh", "erf"):
                 result = ScalarDomain.UNKNOWN
+            elif node.operation == "erfcx":
+                result = ScalarDomain.POSITIVE
+            elif node.operation == "e1_scaled":
+                require(identifier, node.arguments[0], "positive")
+                result = ScalarDomain.POSITIVE
             elif node.operation == "select_le":
                 left_branch, right_branch = children[2], children[3]
                 if left_branch == right_branch:
@@ -1045,7 +1062,7 @@ class Graph:
                 result = target.exponential(arguments[0])
             elif node.operation in ("log", "log1p", "expm1"):
                 result = target.stable_unary(node.operation, arguments[0])
-            elif node.operation in ("atan", "asinh", "erf"):
+            elif node.operation in _TRANSCENDENTAL_UNARY_OPS:
                 result = target.transcendental_unary(node.operation, arguments[0])
             elif node.operation == "power":
                 exponent = _numeric_payload(node)
@@ -1147,13 +1164,13 @@ class Graph:
         domain policy remains with the XC consumer; this layer only owns exact
         chain rules and native scalar lowering.
         """
-        if operation not in ("atan", "asinh", "erf"):
+        if operation not in _TRANSCENDENTAL_UNARY_OPS:
             raise ValueError(f"unsupported transcendental operation {operation!r}")
         self._require_graph(value)
         node = self.node(value)
         if node.operation == "constant":
             return self.approximate_constant(
-                getattr(math, operation)(float(self._constant_value(node)))
+                _eval_transcendental_unary(operation, float(self._constant_value(node)))
             )
         return self._intern(Node(operation, (value.identifier,)))
 
@@ -1275,13 +1292,17 @@ class Graph:
                 else:
                     denominator = operand + 1 if node.operation == "log1p" else operand
                     derivative = inner / denominator
-            elif node.operation in ("atan", "asinh", "erf"):
+            elif node.operation in _TRANSCENDENTAL_UNARY_OPS:
                 operand = Expr(self, node.arguments[0])
                 inner = visit(operand.identifier)
                 if node.operation == "atan":
                     derivative = inner / (1 + operand.pow(2))
                 elif node.operation == "asinh":
                     derivative = inner / (1 + operand.pow(2)).pow(0.5)
+                elif node.operation == "erfcx":
+                    derivative = inner * (2 * operand * current - 2 / math.sqrt(math.pi))
+                elif node.operation == "e1_scaled":
+                    derivative = inner * (current - self.reciprocal(operand))
                 else:
                     derivative = (
                         2
@@ -1885,6 +1906,10 @@ class Graph:
                     "erf",
                 ):
                     result = getattr(math, node.operation)(values[node.arguments[0]])
+                elif node.operation in ("erfcx", "e1_scaled"):
+                    result = _eval_transcendental_unary(
+                        node.operation, values[node.arguments[0]]
+                    )
                 elif node.operation == "power":
                     result = values[node.arguments[0]] ** _numeric_payload(node)
                 else:
@@ -1912,6 +1937,10 @@ class Graph:
                 result = math.exp(visit(node.arguments[0]))
             elif node.operation in ("log", "log1p", "expm1", "atan", "asinh", "erf"):
                 result = getattr(math, node.operation)(visit(node.arguments[0]))
+            elif node.operation in ("erfcx", "e1_scaled"):
+                result = _eval_transcendental_unary(
+                    node.operation, visit(node.arguments[0])
+                )
             elif node.operation == "select_le":
                 left, right, if_true, if_false = node.arguments
                 branch = if_true if visit(left) <= visit(right) else if_false

@@ -487,7 +487,8 @@ def _is_screened_short_range_hse06_plan(plan: typing.Any) -> bool:
     if func.range_omega != term.omega:
         return False
     return dict(func.components) == {
-        "GGA_X_PBE": Fraction(1),
+        "GGA_X_WPBEH_0": Fraction(1),
+        "GGA_X_WPBEH": Fraction(-1, 4),
         "GGA_C_PBE": Fraction(1),
     }
 

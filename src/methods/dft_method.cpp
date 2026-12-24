@@ -6271,13 +6271,20 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
           xc_functional_ = dft::PeriodicXcFunctional::Pbe0;
           exact_exchange_fraction_ = 0.25;
           matched_curated = true;
-        } else if (ex.operator_kind == GENERATIVEQC_KS_EXCHANGE_SHORT_RANGE &&
-                   std::isfinite(ex.coefficient) && std::abs(ex.coefficient - 0.25) <= 1.0e-12 &&
-                   std::isfinite(ex.fock_coefficient) &&
-                   std::abs(ex.fock_coefficient - expected_fock_coeff) <= 1.0e-12 &&
-                   std::isfinite(ex.omega) && ex.omega > 0.0 &&
-                   std::abs(ks.semilocal_range_omega - ex.omega) <= 1.0e-12 &&
-                   matches_comp("GGA_X_PBE", 1.0) && matches_comp("GGA_C_PBE", 1.0)) {
+        }
+      } else if (ks.semilocal_component_count == 3u && ks.exchange_term_count == 1u &&
+                 ks.exchange_terms != nullptr) {
+        const auto& ex = ks.exchange_terms[0];
+        const double expected_fock_coeff =
+            unrestricted_ ? -ex.coefficient : (-0.5 * ex.coefficient);
+        if (ex.operator_kind == GENERATIVEQC_KS_EXCHANGE_SHORT_RANGE &&
+            std::isfinite(ex.coefficient) && std::abs(ex.coefficient - 0.25) <= 1.0e-12 &&
+            std::isfinite(ex.fock_coefficient) &&
+            std::abs(ex.fock_coefficient - expected_fock_coeff) <= 1.0e-12 &&
+            std::isfinite(ex.omega) && ex.omega > 0.0 &&
+            std::abs(ks.semilocal_range_omega - ex.omega) <= 1.0e-12 &&
+            matches_comp("GGA_X_WPBEH_0", 1.0) && matches_comp("GGA_X_WPBEH", -0.25) &&
+            matches_comp("GGA_C_PBE", 1.0)) {
           xc_functional_ = dft::PeriodicXcFunctional::Hse06;
           exchange_sr_omega_ = ex.omega;
           exact_exchange_fraction_ = 0.25;

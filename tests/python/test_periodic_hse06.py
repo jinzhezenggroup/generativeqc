@@ -83,7 +83,11 @@ def test_periodic_hse06_capabilities_and_omega_identity() -> None:
     ir_011 = resolve_method("HSE06", spin="unpolarized")
     spec_020 = MethodSpec(
         "HSE-OMEGA-020",
-        (("GGA_X_PBE", Fraction(1)), ("GGA_C_PBE", Fraction(1))),
+        (
+            ("GGA_X_WPBEH_0", Fraction(1)),
+            ("GGA_X_WPBEH", Fraction(-1, 4)),
+            ("GGA_C_PBE", Fraction(1)),
+        ),
         short_range_exchange=Fraction(1, 4),
         range_omega=Fraction(1, 5),
     )
