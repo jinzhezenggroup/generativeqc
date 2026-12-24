@@ -10,7 +10,8 @@ analytic forces; it rejects external charge/response/field attachments and
 unsupported property flags before staging any input bytes. Three-dimensional
 periodic `Cell` execution (energy, analytic forces, and Cauchy stress on CPU and
 CUDA, including `PreparedBatch`) is served by the dedicated native periodic GFN2
-executor (`src/xtb/native/src/periodic_gfn2*.{cpp,cu}`) rather than the molecular
+executor (`src/xtb/native/src/runtime/gfn2_periodic_cpu_execution.cpp` and
+`src/xtb/native/src/runtime/gfn2_periodic_cuda_execution.cu`) rather than the molecular
 adapter. The unsupported ALPB model, standalone CUDA request/plan API, diagnostic
 snapshots, DLPack/result-arena API and CPU batch worker/checkpoint infrastructure
 are removed. The internal SCC graph and its bounded fallback remain part of CUDA

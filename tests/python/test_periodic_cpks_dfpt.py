@@ -318,10 +318,11 @@ def test_periodic_dfpt_r2scan_moving_grid_and_cpks_ecp_d4_oom() -> None:
     # 4. Native DF memory budget overflow during CPKS HVP raises typed OUT_OF_MEMORY (status 7).
     #    Use a tight budget after convergence by passing an explicit tiny DF budget on a second
     #    calculator; SCF itself already fails closed with status 7 before CPKS.
-    with pytest.raises(RuntimeError, match=r"GENERATIVEQC error 7|memory budget"):
+    with pytest.raises(RuntimeError, match=r"GENERATIVEQC error 7:") as exc_info:
         Calculator(
             "pbe-rks",
             basis="sto-3g",
             device="cpu",
             density_fitting_memory_budget_bytes=1,
         ).periodic_cpks_hvp(cell_d4, direction, kpoints=KPointSampling.gamma())
+    assert "memory budget" in str(exc_info.value).lower()

@@ -364,27 +364,30 @@ def _periodic_gfn2_request(
     compute_stress = "stress" in requested_properties
     diis_history = max(2, int(getattr(calculator, "_diis_history", 8)))
 
-    max_nat = max(len(cell.atoms) for cell in cells)
-    max_nbf = max(
-        sum(_gfn2_valence_ao_count(atom.atomic_number) for atom in cell.atoms)
-        for cell in cells
-    )
-    total_nat = sum(len(cell.atoms) for cell in cells)
-
-    # Phase 0..2: persistent one-electron overlap/H0/Hamiltonian (4 matrices) +
-    # retained dipole (3) and quadrupole (6) integral matrices + lattice pair tables.
-    one_e_bytes = (
-        byte_product(4, max_nbf, max_nbf, 8)
-        + byte_product(9, max_nbf, max_nbf, 8)
-        + byte_product(max_nat, max_nat, 16)
-    )
-    # Phase 1..2: SCF density/Fock/eigenvectors/DIIS scratch.
-    scf_bytes = byte_product(4 + diis_history, max_nbf, max_nbf, 8)
-    # Phase 1..2: Ewald multipole electrostatics (amat_sd=3, amat_dd=9, amat_sq=6 -> 18 doubles/pair).
-    ewald_bytes = byte_product(max_nat, 64) + byte_product(
-        max(8, max_nat), max(8, max_nat), 18, 8
-    )
-    # Phase 2..2: analytic nuclear/stress derivative scratch.
+    one_e_bytes = 0
+    scf_bytes = 0
+    ewald_bytes = 0
+    max_nat = 0
+    max_nbf = 0
+    total_nat = 0
+    for cell in cells:
+        nat = len(cell.atoms)
+        nbf = sum(_gfn2_valence_ao_count(atom.atomic_number) for atom in cell.atoms)
+        max_nat = max(max_nat, nat)
+        max_nbf = max(max_nbf, nbf)
+        total_nat += nat
+        # Native periodic GFN2 batch execution retains a dedicated PeriodicSystemExecution
+        # (1e + multipole matrices, SCF/DIIS workspace, and Ewald tables) per cell item.
+        one_e_bytes += (
+            byte_product(4, nbf, nbf, 8)
+            + byte_product(9, nbf, nbf, 8)
+            + byte_product(nat, nat, 16)
+        )
+        scf_bytes += byte_product(4 + diis_history, nbf, nbf, 8)
+        ewald_bytes += byte_product(nat, 64) + byte_product(
+            max(8, nat), max(8, nat), 18, 8
+        )
+    # Phase 2..2: analytic nuclear/stress derivative scratch (one active cell at a time).
     deriv_bytes = (
         byte_product(max_nbf, max_nbf, 8) + byte_product(3 * max_nat + 9, 8)
         if (compute_forces or compute_stress)
@@ -658,9 +661,14 @@ def _periodic_dft_request(
     coulomb_3c_bytes = byte_product(2, nk, nbf_pair, max_naux, 8)
     if has_exx:
         q_diffs: set[tuple[int, int, int]] = set()
-        kpts = resolved_kpoints.kpoints_fractional
-        for km in kpts:
-            for kn in kpts:
+        # Reduce each coordinate modulo 1 before differencing (matching native
+        # periodic_gaussian.cpp) so extreme finite coordinates like +/-1e308 cannot overflow.
+        kpts_mod = tuple(
+            (math.fmod(k[0], 1.0), math.fmod(k[1], 1.0), math.fmod(k[2], 1.0))
+            for k in resolved_kpoints.kpoints_fractional
+        )
+        for km in kpts_mod:
+            for kn in kpts_mod:
                 dq = tuple(
                     round(((km[d] - kn[d]) - math.floor(km[d] - kn[d] + 0.5)) * 1e9)
                     for d in range(3)

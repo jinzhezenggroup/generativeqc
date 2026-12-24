@@ -2436,6 +2436,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_calculation_get_qmmm_result_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "d35676c661f407042a33235f2c7d63016f7cc559e3b2c37babcf0eeba5280979",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_calculation_get_scf_diagnostic": {
       "kind": "c-function",
       "header": "include/generativeqc/c_api/calculation_batch.h",
@@ -2499,10 +2515,10 @@
       "fields": [],
       "field_declarations": []
     },
-    "generativeqc_calculation_periodic_dfpt_qpoint_v1": {
+    "generativeqc_calculation_periodic_dfpt_qpoint_v2": {
       "kind": "c-function",
       "header": "include/generativeqc/periodic_response.h",
-      "signature_sha256": "8b473b3e9ab309aac2e7f861bef170cb6e94bf9a317d393f25ebed82bd502555",
+      "signature_sha256": "8bd369a0ac3662b2a27cdeee001325e1c6db0fd012836bd0b533a909fa0c0024",
       "required_facets": [
         "behavior",
         "errors",
@@ -4842,6 +4858,22 @@
       "fields": [],
       "field_declarations": []
     },
+    "generativeqc_system_set_external_electrostatics_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/system_hf.h",
+      "signature_sha256": "65b9ebc4d0fcdb2e8a63daddd576cad035fc2a932461c5f6e3b4bb8153ad20d1",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
     "generativeqc_system_set_periodic_kpoints_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/c_api/system_hf.h",
@@ -4894,38 +4926,6 @@
       "kind": "c-function",
       "header": "include/generativeqc/warm_seed.h",
       "signature_sha256": "e272c0c0d56a293d5d8d39f758a69452c0ac4fe8b8a3495ceb5d483775546d29",
-      "required_facets": [
-        "behavior",
-        "errors",
-        "execution",
-        "inputs",
-        "lifetime",
-        "outputs",
-        "units"
-      ],
-      "fields": [],
-      "field_declarations": []
-    },
-    "generativeqc_calculation_get_qmmm_result_v1": {
-      "kind": "c-function",
-      "header": "include/generativeqc/c_api/calculation_batch.h",
-      "signature_sha256": "d35676c661f407042a33235f2c7d63016f7cc559e3b2c37babcf0eeba5280979",
-      "required_facets": [
-        "behavior",
-        "errors",
-        "execution",
-        "inputs",
-        "lifetime",
-        "outputs",
-        "units"
-      ],
-      "fields": [],
-      "field_declarations": []
-    },
-    "generativeqc_system_set_external_electrostatics_v1": {
-      "kind": "c-function",
-      "header": "include/generativeqc/c_api/system_hf.h",
-      "signature_sha256": "65b9ebc4d0fcdb2e8a63daddd576cad035fc2a932461c5f6e3b4bb8153ad20d1",
       "required_facets": [
         "behavior",
         "errors",

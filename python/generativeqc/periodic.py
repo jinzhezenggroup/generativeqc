@@ -2048,7 +2048,7 @@ class PeriodicState:
                 raise RuntimeError("PeriodicState has been closed")
             fn = getattr(
                 self._library,
-                "generativeqc_calculation_periodic_dfpt_qpoint_v1",
+                "generativeqc_calculation_periodic_dfpt_qpoint_v2",
                 None,
             )
             if fn is None:

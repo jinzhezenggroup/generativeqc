@@ -45,7 +45,7 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_cpks_hvp_
     double tolerance, uint32_t max_iterations, double* hvp_out, uint32_t* iterations_out,
     double* residual_out);
 
-/** @native-contract generativeqc_calculation_periodic_dfpt_qpoint_v1
+/** @native-contract generativeqc_calculation_periodic_dfpt_qpoint_v2
  * @behavior Compute the primitive-cell harmonic force-constant matrix Phi(q) at
  * an arbitrary fractional phonon wavevector q_fractional[3] via Density-Functional
  * Perturbation Theory (DFPT) directly on the primitive unit cell on the CPU host
@@ -76,7 +76,7 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_cpks_hvp_
  * @units q_fractional is in dimensionless fractional reciprocal-lattice units;
  * fc_re_out and fc_im_out are in Hartree / Bohr^2.
  */
-GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_dfpt_qpoint_v1(
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_dfpt_qpoint_v2(
     const generativeqc_calculation* calculation, const double* q_fractional, double tolerance,
     uint32_t max_iterations, double* fc_re_out, double* fc_im_out, uint32_t* iterations_out,
     double* residual_out, double* raw_symmetry_error_out);

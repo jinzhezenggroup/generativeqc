@@ -49,7 +49,7 @@ generativeqc_status generativeqc_calculation_periodic_cpks_hvp_v1(
   }
 }
 
-generativeqc_status generativeqc_calculation_periodic_dfpt_qpoint_v1(
+generativeqc_status generativeqc_calculation_periodic_dfpt_qpoint_v2(
     const generativeqc_calculation* calculation, const double* q_fractional, double tolerance,
     uint32_t max_iterations, double* fc_re_out, double* fc_im_out, uint32_t* iterations_out,
     double* residual_out, double* raw_symmetry_error_out) {

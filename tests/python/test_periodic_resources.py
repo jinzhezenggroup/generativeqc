@@ -412,10 +412,37 @@ def test_periodic_resource_hardening_batches_gamma_rsgdf_and_typed_oom() -> None
         )
 
     # 4. Native DF memory budget violation raises typed OUT_OF_MEMORY (status 7), not INTERNAL_ERROR (8).
-    with pytest.raises(RuntimeError, match=r"GENERATIVEQC error 7|memory budget"):
+    with pytest.raises(RuntimeError, match=r"GENERATIVEQC error 7:") as exc_info:
         gqc.Calculator(
             "pbe-rks",
             basis="sto-3g",
             device="cpu",
             density_fitting_memory_budget_bytes=1,
         ).singlepoint(cell)
+    assert "memory budget" in str(exc_info.value).lower()
+
+    # 5. Extreme finite explicit k-points (e.g. +/-1e308) do not overflow HSE06 q-difference estimation.
+    extreme_kpts = KPointSampling.explicit(((1.0e308, 0.0, 0.0), (-1.0e308, 0.0, 0.0)))
+    hse_plan = gqc.Calculator(
+        "hse06-rks", basis="sto-3g", device="cpu"
+    ).estimate_resources(cell, kpoints=extreme_kpts)
+    hse_plan.require_feasible()
+
+    # 6. Periodic GFN2 batch resource estimation scales retained state across cells, and stress replay
+    #    on a batch budgeted only for energy+forces is rejected before native stress execution.
+    p1 = probe_gfn2.estimate_resources(
+        [cell], properties=("energy", "forces")
+    ).require_feasible()
+    p2 = probe_gfn2.estimate_resources(
+        [cell, cell], properties=("energy", "forces")
+    ).require_feasible()
+    assert p2.peak_bytes["host"] > p1.peak_bytes["host"]
+    with gqc.Calculator(
+        "gfn2-xtb",
+        device="cpu",
+        resource_budget=ResourceBudget(host_bytes=p2.peak_bytes["host"]),
+    ).prepare_batch([cell, cell]) as batch:
+        res_ef = batch.execute(properties=("energy", "forces"))
+        assert len(res_ef.items) == 2
+        with pytest.raises(MemoryError):
+            batch.execute(properties=("energy", "forces", "stress"))

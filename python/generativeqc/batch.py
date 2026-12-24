@@ -2773,15 +2773,37 @@ class PreparedBatch:
                 raise NotImplementedError(
                     "native library does not support periodic batch stress execution"
                 )
-            status = exec_periodic_batch(
-                self._batch,
-                inputs_pointer,
-                input_count,
-                output_array,
-                count,
-                stress_array,
-                count,
-            )
+            if execution_plan is None:
+                status = exec_periodic_batch(
+                    self._batch,
+                    inputs_pointer,
+                    input_count,
+                    output_array,
+                    count,
+                    stress_array,
+                    count,
+                )
+            else:
+                from .resources_native import observe_method_call
+
+                current, execution_plan = self._execution_resource_request(requested)
+                status, self.resource_diagnostics = observe_method_call(
+                    self._library,
+                    execution_plan,
+                    self._resource_ledger,
+                    lambda: exec_periodic_batch(
+                        self._batch,
+                        inputs_pointer,
+                        input_count,
+                        output_array,
+                        count,
+                        stress_array,
+                        count,
+                    ),
+                    owner=current.name,
+                    previous=self.resource_diagnostics,
+                    native_managed=self._resource_prepare is not None,
+                )
         elif execution_plan is None:
             status = execute_native(
                 self._batch,

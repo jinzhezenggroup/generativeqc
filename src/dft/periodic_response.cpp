@@ -534,9 +534,10 @@ bool integrate_vxc0_at_kpoints(const PeriodicXcKernelCache& cache,
   const std::size_t npts = cache.npts;
   const bool needs_tau = cache.needs_tau;
   vxc_k_out.assign(nk, CMat(nbf * nbf, {0.0, 0.0}));
+  const std::size_t tile_step = std::max<std::size_t>(1u, ao_k.max_tile_points);
   std::vector<CMat> t_val, t_gx, t_gy, t_gz;
-  for (std::size_t g0 = 0; g0 < npts; g0 += kResponseAoTilePoints) {
-    const std::size_t tile_n = std::min(kResponseAoTilePoints, npts - g0);
+  for (std::size_t g0 = 0; g0 < npts; g0 += tile_step) {
+    const std::size_t tile_n = std::min(tile_step, npts - g0);
     const std::vector<CMat>* p_val = nullptr;
     const std::vector<CMat>* p_gx = nullptr;
     const std::vector<CMat>* p_gy = nullptr;
