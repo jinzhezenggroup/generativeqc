@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "api/handles.hpp"
+#include "casscf.hpp"
 #include "cpcm.hpp"
 #include "dft/ao_grid.hpp"
 #include "dft/grid.hpp"
@@ -32,12 +33,15 @@
 #include "integrals/s_integrals.hpp"
 #include "methods/generated_method_manifest.hpp"
 #include "methods/named_ks_catalog.hpp"
+#include "molecule/basis.hpp"
+#include "roscf.hpp"
 #include "runtime/web_job_progress.hpp"
 #include "runtime/web_phase_profile.hpp"
 #include "runtime/web_solvation_hook.hpp"
 #include "runtime/web_threads.hpp"
 #include "scf/density_fitting.hpp"
 #include "scf/fock_build.hpp"
+#include "scf/initial_guess/broken_symmetry.hpp"
 #include "scf/solver/orbital_preview.hpp"
 #include "solver/orbital_stability.hpp"
 #include "tddft.hpp"
@@ -76,6 +80,18 @@ struct SolvationConfig {
   std::string solvent = "none";
 };
 SolvationConfig solvation_config;
+
+struct SpinModeConfig {
+  bool broken_symmetry = false;
+  bool restricted_open = false;
+};
+SpinModeConfig spin_mode_config;
+struct CasscfConfig {
+  unsigned active_electrons = 0;
+  unsigned active_orbitals = 0;
+};
+CasscfConfig casscf_config;
+std::vector<generativeqc::geometry::Constraint> pending_constraints;
 
 struct CentralForceSnapshot {
   std::string method;
@@ -2333,6 +2349,89 @@ class Model {
       }
       return generativeqc::System(local_context, local_atoms, basis_, charge_, multiplicity_);
     }();
+    if (method_ == "casscf") {
+      std::optional<generativeqc::System> auxiliary_system;
+      if (auxiliary_) {
+        auxiliary_system.emplace(local_context, local_atoms, auxiliary_->descriptor(), charge_,
+                                 multiplicity_, auxiliary_->representation);
+      }
+      const auto& sys_data = system.get()->data;
+      const std::size_t nao = generativeqc::molecule::ao_count(sys_data);
+      const std::size_t nelec = static_cast<std::size_t>(sys_data.electron_count);
+      std::size_t n_act_elec = casscf_config.active_electrons;
+      std::size_t n_act_orb = casscf_config.active_orbitals;
+      if (n_act_elec == 0 || n_act_orb == 0) {
+        const std::size_t n_unpaired =
+            sys_data.multiplicity > 1 ? static_cast<std::size_t>(sys_data.multiplicity - 1) : 0;
+        n_act_elec = std::min(nelec, std::max<std::size_t>(n_unpaired + 2, 4));
+        if ((n_act_elec - n_unpaired) % 2 != 0) n_act_elec = std::max(n_unpaired, n_act_elec - 1);
+        n_act_orb = std::min(nao, std::max<std::size_t>(n_act_elec, 4));
+      }
+      if (capture_outputs) last_orbitals.reset();
+      if (capture_outputs) job_progress::report(job_progress::Phase::Electronic);
+      const auto cas = web_casscf::evaluate_casscf(
+          sys_data, n_act_elec, n_act_orb,
+          auxiliary_system ? &auxiliary_system->get()->data : nullptr, forces,
+          solver_overrides.max_scf_iterations, solver_overrides.energy_tolerance,
+          solver_overrides.density_tolerance, capture_outputs);
+      if (capture_outputs) {
+        job_progress::report(job_progress::Phase::Results);
+        if (multiplicity_ == 1) {
+          std::array<std::size_t, 1> cas_occ{cas.core_orbitals + cas.active_electrons / 2};
+          std::array<generativeqc::scf::reference::EigenResult, 1> cas_ch{cas.orbitals};
+          save_orbitals(sys_data, cas_occ, cas_ch);
+        } else {
+          const std::size_t na = (nelec + multiplicity_ - 1) / 2;
+          const std::size_t nb = nelec - na;
+          std::array<std::size_t, 2> cas_occ{na, nb};
+          std::array<generativeqc::scf::reference::EigenResult, 2> cas_ch{cas.orbitals,
+                                                                          cas.orbitals};
+          save_orbitals(sys_data, cas_occ, cas_ch);
+        }
+        if (last_orbitals) {
+          last_orbitals->method_name = method_;
+          last_orbitals->grid_level = grid_level_;
+          last_orbitals->solvation_dielectric = solvation_config.dielectric;
+          last_orbitals->solvation_solvent = solvation_config.solvent;
+          if (auxiliary_system) last_orbitals->auxiliary_system = auxiliary_system->get()->data;
+        }
+        std::ostringstream diagnostic;
+        diagnostic << std::setprecision(17) << "{\"electronicIterations\":" << cas.macro_iterations
+                   << ",\"reference\":\"casscf\",\"scfPhysicalRms\":";
+        number(diagnostic, cas.orbital_gradient_rms);
+        diagnostic << ",\"casscf\":{\"activeElectrons\":" << cas.active_electrons
+                   << ",\"activeOrbitals\":" << cas.active_orbitals
+                   << ",\"coreOrbitals\":" << cas.core_orbitals
+                   << ",\"determinants\":" << cas.determinants
+                   << ",\"converged\":" << (cas.converged ? "true" : "false") << ",\"rhfEnergy\":";
+        number(diagnostic, cas.rhf_energy);
+        diagnostic << ",\"spinSquared\":";
+        number(diagnostic, cas.spin_squared);
+        diagnostic << ",\"naturalOccupations\":[";
+        for (std::size_t i = 0; i < cas.natural_occupations.size(); ++i) {
+          if (i) diagnostic << ',';
+          number(diagnostic, cas.natural_occupations[i]);
+        }
+        diagnostic << "],\"fullOccupations\":[";
+        for (std::size_t i = 0; i < cas.full_occupations.size(); ++i) {
+          if (i) diagnostic << ',';
+          number(diagnostic, cas.full_occupations[i]);
+        }
+        diagnostic << "]}";
+        if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
+        diagnostic << '}';
+        last_diagnostics = diagnostic.str();
+      }
+      CalculationResult out;
+      out.energy = cas.energy;
+      out.iterations = static_cast<unsigned>(cas.macro_iterations);
+      out.density_rms = cas.orbital_gradient_rms;
+      out.reference_residual = cas.orbital_gradient_rms;
+      out.physical_residual_rms = cas.orbital_gradient_rms;
+      out.executed_backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+      if (forces) out.forces = cas.forces;
+      return out;
+    }
     auto options = generativeqc::default_method_descriptor(
         named ? (named->spin == 2 ? "pbe-uks" : "pbe-rks") : method_);
     if (xtb) {
@@ -2354,6 +2453,25 @@ class Model {
     const auto family = generativeqc::method_capabilities(options.method).family;
     const bool mean_field = family == GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK ||
                             family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL;
+    const bool correlated_method = family == GENERATIVEQC_METHOD_FAMILY_COUPLED_CLUSTER ||
+                                   family == GENERATIVEQC_METHOD_FAMILY_PERTURBATION;
+    if (correlated_method && options.correlation_memory_budget_bytes == 0) {
+      // Allow single-atom aug-cc-pVQZ (nao=80 with 40 MiB PackedSphericalEri) and correlated jobs.
+#ifdef __EMSCRIPTEN_PTHREADS__
+      options.correlation_memory_budget_bytes = 1536ULL << 20;
+#else
+      options.correlation_memory_budget_bytes = 768ULL << 20;
+#endif
+    }
+    if (correlated_method && options.ccsd_max_iterations == 0) {
+      // Keep default CC iteration ceiling practical for very large bases (e.g. aug-cc-pVQZ,
+      // nao >= 64) so DF-CCSD stays inside the 1e11 scalar-work policy cap, while retaining
+      // 100 iterations for smaller bases and diffuse anions like F-.
+      const std::size_t nao = generativeqc::molecule::ao_count(system.get()->data);
+      options.ccsd_max_iterations = solver_overrides.max_scf_iterations > 0
+                                        ? solver_overrides.max_scf_iterations
+                                        : (nao >= 64 ? 40u : 100u);
+    }
     // Use native automatic Modified Huckel initial guess for restricted CPU HF/KS
     // cold starts (zero 4c ERIs, automatically falls back to Hcore for ineligible
     // open-shell/ECP/heavy-element systems while preserving final target convergence).
@@ -2374,9 +2492,9 @@ class Model {
       options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
       options.density_fitting_auxiliary_basis = auxiliary_system->get();
     } else if (auxiliary_) {
-      if (!mean_field || xtb)
+      if ((!mean_field && !correlated_method) || xtb)
         throw std::invalid_argument(
-            "Auxiliary basis data is only used for DF-CCSD(T), HF, or KS-DFT.");
+            "Auxiliary basis data is only used for correlated post-HF, HF, or KS-DFT.");
       auxiliary_system.emplace(local_context, local_atoms, auxiliary_->descriptor(), charge_,
                                multiplicity_, auxiliary_->representation);
       options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
@@ -2398,6 +2516,51 @@ class Model {
         options.density_fitting_auxiliary_basis = nullptr;
       }
     }
+    const bool use_roscf =
+        spin_mode_config.restricted_open && multiplicity_ > 1 && mean_field && !xtb;
+    if (use_roscf) {
+      if (capture_outputs) last_orbitals.reset();
+      if (capture_outputs) job_progress::report(job_progress::Phase::Electronic);
+      const auto ro = web_roscf::evaluate_roscf(
+          system.get()->data, method_, grid_level_,
+          auxiliary_system ? &auxiliary_system->get()->data : nullptr, forces,
+          solver_overrides.max_scf_iterations, solver_overrides.energy_tolerance,
+          solver_overrides.density_tolerance, capture_outputs);
+      if (capture_outputs) {
+        job_progress::report(job_progress::Phase::Results);
+        std::array<std::size_t, 2> ro_occ{ro.n_alpha, ro.n_beta};
+        std::array<generativeqc::scf::reference::EigenResult, 2> ro_ch{ro.orbitals, ro.orbitals};
+        save_orbitals(system.get()->data, ro_occ, ro_ch);
+        if (last_orbitals) {
+          last_orbitals->method_name = method_;
+          last_orbitals->grid_level = grid_level_;
+          last_orbitals->solvation_dielectric = solvation_config.dielectric;
+          last_orbitals->solvation_solvent = solvation_config.solvent;
+          if (auxiliary_system) last_orbitals->auxiliary_system = auxiliary_system->get()->data;
+        }
+        std::ostringstream diagnostic;
+        diagnostic << std::setprecision(17) << "{\"electronicIterations\":" << ro.iterations
+                   << ",\"reference\":\"restricted-open\",\"scfPhysicalRms\":";
+        number(diagnostic, ro.orbital_gradient_rms);
+        if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
+        diagnostic << '}';
+        last_diagnostics = diagnostic.str();
+      }
+      CalculationResult out;
+      out.energy = ro.energy;
+      out.iterations = static_cast<unsigned>(ro.iterations);
+      out.density_rms = ro.orbital_gradient_rms;
+      out.reference_residual = ro.orbital_gradient_rms;
+      out.physical_residual_rms = ro.orbital_gradient_rms;
+      out.executed_backend = GENERATIVEQC_BACKEND_CPU_REFERENCE;
+      if (forces) out.forces = ro.forces;
+      return out;
+    }
+
+    const bool use_broken_sym =
+        spin_mode_config.broken_symmetry && multiplicity_ == 1 && mean_field && !xtb &&
+        (named ? named->spin == 2 : options.method == GENERATIVEQC_METHOD_UHF);
+    generativeqc::scf::initial_guess::BrokenSymmetryScope broken_sym_scope(use_broken_sym);
     const auto properties =
         GENERATIVEQC_PROPERTY_ENERGY | (forces ? GENERATIVEQC_PROPERTY_FORCES : 0);
 
@@ -2465,19 +2628,38 @@ class Model {
     auto calculation = [&] {
       generativeqc::runtime::web_phase_profile::ScopedTimer prep_timer(
           generativeqc::runtime::web_phase_profile::active().prep_seconds);
-      return named ? generativeqc::prepare_named_ks(local_context, system, options,
-                                                    std::string(named->name), grid)
-                   : generativeqc::Calculation(local_context, system, options);
+      try {
+        return named ? generativeqc::prepare_named_ks(local_context, system, options,
+                                                      std::string(named->name), grid)
+                     : generativeqc::Calculation(local_context, system, options);
+      } catch (const generativeqc::Error& err) {
+        const char* detail = generativeqc_context_last_error(local_context.get());
+        if (detail && detail[0]) {
+          throw generativeqc::Error(err.status(), std::string(err.what()) + ": " + detail);
+        }
+        throw;
+      }
     }();
     if (forces && !(calculation.supported_properties() & GENERATIVEQC_PROPERTY_FORCES))
       throw std::invalid_argument(
           "Analytic forces are unavailable for this method, basis and geometry. Try an energy-only "
           "calculation.");
-    if (!capture_outputs) return calculation.execute(properties);
+    auto run_exec = [&]() {
+      try {
+        return calculation.execute(properties);
+      } catch (const generativeqc::Error& err) {
+        const char* detail = generativeqc_context_last_error(local_context.get());
+        if (detail && detail[0]) {
+          throw generativeqc::Error(err.status(), std::string(err.what()) + ": " + detail);
+        }
+        throw;
+      }
+    };
+    if (!capture_outputs) return run_exec();
     last_orbitals.reset();
     orbital_preview::Capture capture(mean_field ? save_orbitals : nullptr);
     job_progress::report(job_progress::Phase::Electronic);
-    auto result = calculation.execute(properties);
+    auto result = run_exec();
     job_progress::report(job_progress::Phase::Results);
     if (last_orbitals) {
       last_orbitals->method_name = method_;
@@ -2750,9 +2932,12 @@ class Model {
         : context_({sizeof(generativeqc_context_descriptor), GENERATIVEQC_ABI_VERSION, 0,
                     GENERATIVEQC_BACKEND_CPU_REFERENCE}),
           atom_count_(model.atoms_.size()),
+          multiplicity_(model.multiplicity_),
           method_name_(model.method_),
           grid_level_(model.grid_level_) {
       const bool xtb = is_xtb_method(model.method_);
+      if (model.method_ == "casscf") return;
+      if (spin_mode_config.restricted_open && model.multiplicity_ > 1 && !xtb) return;
       is_xtb_ = xtb;
       const auto* named = web_ks_method(model.method_);
       std::vector<generativeqc_atom> local_atoms = model.atoms_;
@@ -3010,6 +3195,9 @@ class Model {
                                        : (capture_outputs && mean_field_ ? save_orbitals : nullptr);
       orbital_preview::Capture capture(sink);
       if (capture_outputs) job_progress::report(job_progress::Phase::Electronic);
+      const bool use_broken_sym =
+          spin_mode_config.broken_symmetry && multiplicity_ == 1 && mean_field_ && !is_xtb_;
+      generativeqc::scf::initial_guess::BrokenSymmetryScope broken_sym_scope(use_broken_sym);
       const auto exec_status = generativeqc_batch_execute(batch_, &input, 1, &item, 1);
       if (exec_status != GENERATIVEQC_STATUS_SUCCESS) {
         const char* detail = generativeqc_context_get_last_detail(context_.get());
@@ -3093,6 +3281,7 @@ class Model {
     generativeqc::Context context_;
     generativeqc_batch* batch_{nullptr};
     std::size_t atom_count_{0};
+    unsigned multiplicity_{1};
     std::string method_name_;
     unsigned grid_level_{3};
     std::optional<generativeqc::core::System> aux_template_;
@@ -3211,6 +3400,7 @@ extern "C" const char* gqc_web_catalog() {
              caps.supported_properties & GENERATIVEQC_PROPERTY_FORCES,
              entry.provider == native_methods::PublicProvider::DfRccsdt);
     }
+    append("casscf", true, false, {}, {}, false, true);
     json += "],\"bases\":[";
     bool basis_comma = false;
     for (unsigned index = 0; index < generativeqc_builtin_basis_count_v1(); ++index) {
@@ -3261,6 +3451,55 @@ static bool vib_acceleration_enabled = true;
  * symmetry and translational invariance reduction in vibrations & TS Hessians. */
 extern "C" void gqc_web_set_vib_acceleration(int enabled) {
   vib_acceleration_enabled = (enabled != 0);
+}
+
+/** Configure optional per-job spin reference overrides (broken-symmetry singlet UHF/UKS
+ * frontier orbital mixing, and restricted open-shell ROHF/ROKS). */
+extern "C" void gqc_web_set_spin_mode(int broken_symmetry, int restricted_open) {
+  spin_mode_config.broken_symmetry = broken_symmetry != 0;
+  spin_mode_config.restricted_open = restricted_open != 0;
+}
+
+/** Configure the CASSCF(active_electrons, active_orbitals) active space (0, 0 selects default). */
+extern "C" void gqc_web_set_casscf_space(unsigned active_electrons, unsigned active_orbitals) {
+  casscf_config.active_electrons = active_electrons;
+  casscf_config.active_orbitals = active_orbitals;
+}
+
+/** Configure optional per-job internal-coordinate constraints for relaxed PES scans
+ * and constrained geometry optimization (kind: 0=distance in Å, 1=angle in deg, 2=dihedral in deg;
+ * atoms: 4 int32 indices per constraint, 0-based; targets: finite value or NaN for initial value).
+ */
+extern "C" void gqc_web_set_constraints(const int* kinds, const int* atoms, const double* targets,
+                                        unsigned count) {
+  pending_constraints.clear();
+  if (!count || !kinds || !atoms || !targets) return;
+  constexpr double rad_per_deg = std::numbers::pi / 180.0;
+  pending_constraints.reserve(count);
+  for (unsigned i = 0; i < count; ++i) {
+    const int k = kinds[i];
+    const int a0 = atoms[4 * i + 0];
+    const int a1 = atoms[4 * i + 1];
+    const int a2 = atoms[4 * i + 2];
+    const int a3 = atoms[4 * i + 3];
+    const double raw = targets[i];
+    if (k == 0) {
+      std::optional<double> t =
+          std::isfinite(raw) ? std::optional<double>(raw * bohr_per_angstrom) : std::nullopt;
+      pending_constraints.push_back(generativeqc::geometry::Constraint::distance(a0, a1, t));
+    } else if (k == 1) {
+      std::optional<double> t =
+          std::isfinite(raw) ? std::optional<double>(raw * rad_per_deg) : std::nullopt;
+      pending_constraints.push_back(generativeqc::geometry::Constraint::angle(a0, a1, a2, t));
+    } else if (k == 2) {
+      // Negate to align standard IUPAC dihedral sign (builder.mjs / measureDihedral)
+      // with geometry_optimizer.hpp's atan2(|w| u.(v x w), (u x w).(v x w)) convention.
+      std::optional<double> t =
+          std::isfinite(raw) ? std::optional<double>(-raw * rad_per_deg) : std::nullopt;
+      pending_constraints.push_back(
+          generativeqc::geometry::Constraint::dihedral(a0, a1, a2, a3, t));
+    }
+  }
 }
 
 /** Configure optional per-job C-PCM implicit solvation (dielectric <= 1.0 selects gas phase). */
@@ -3315,9 +3554,32 @@ extern "C" int gqc_web_optimize(const int* numbers, const double* xyz, unsigned 
     job_progress::Capture progress(forward_job_progress);
     Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                 {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
+    if (count == 1u) {
+      // Isolated atom has identically zero nuclear force by translational invariance;
+      // evaluate energy only so monatomic Opt+freq (e.g. CCSD/aug-cc-pVQZ) succeeds cleanly.
+      const auto eval = model.evaluate(model.coordinates, false);
+      summary[0] = eval.energy;
+      summary[1] = 0.0;
+      summary[2] = 0.0;
+      for (unsigned i = 0; i < 3; ++i) {
+        optimized_xyz[i] = xyz[i];
+        optimized_xyz[3 + i] = 0.0;
+      }
+      last_central_forces = CentralForceSnapshot{method,
+                                                 basis,
+                                                 charge,
+                                                 multiplicity,
+                                                 grid_level,
+                                                 solvation_config.dielectric,
+                                                 {numbers, numbers + count},
+                                                 model.coordinates,
+                                                 {0.0, 0.0, 0.0}};
+      return;
+    }
     Model::WarmOptimizeSession warm_session(model);
     generativeqc::geometry::Options options;
     options.max_steps = solver_overrides.max_opt_steps;
+    if (!pending_constraints.empty()) options.constraints = pending_constraints;
     std::vector<double> final_forces;
     std::ostringstream evaluations;
     evaluations << std::setprecision(17);
@@ -4647,7 +4909,21 @@ extern "C" const char* gqc_web_orbital_basis_json() {
       }
       out << "]}";
     }
-    out << "]}";
+    out << ']';
+    if (nao <= 256) {
+      std::vector<double> s_buf(nao * nao, 0.0);
+      generativeqc::integrals::cross_overlap(last_orbitals->system, last_orbitals->system, s_buf);
+      out << ",\"overlap\":[";
+      for (std::size_t i = 0; i < nao; ++i) {
+        for (std::size_t j = 0; j < nao; ++j) {
+          if (i || j) out << ',';
+          const double v = 0.5 * (s_buf[i * nao + j] + s_buf[j * nao + i]);
+          number(out, std::abs(v) < 1e-14 ? 0.0 : v);
+        }
+      }
+      out << ']';
+    }
+    out << '}';
     last_orbital_basis = out.str();
   } catch (...) {
     last_orbital_basis = "null";
@@ -5282,6 +5558,8 @@ extern "C" const char* gqc_web_check_stability() {
 
     std::ostringstream out;
     out << std::setprecision(12);
+    const bool is_pure_hf =
+        last_orbitals->method_name == "rhf" || last_orbitals->method_name == "uhf";
     if (last_orbitals->channels.size() == 1) {
       const auto& ch = last_orbitals->channels[0];
       const std::size_t nocc = last_orbitals->occupied[0];
@@ -5299,41 +5577,70 @@ extern "C" const char* gqc_web_check_stability() {
             diag[i * nvir + a] = ch.values[nocc + a] - ch.values[i];
           }
         }
-        auto spec_int = generativeqc::scf::make_hf_fock_spec(
-            generativeqc::scf::FockSpin::Restricted, generativeqc::scf::FockApproximation::Exact);
-        spec_int.derivative_order = 0;
-        const auto strat_int =
-            generativeqc::scf::resolve_fock_build(spec_int, generativeqc::scf::FockBackend::Cpu);
-        auto spec_ext = spec_int;
-        spec_ext.coulomb.present = false;
-        const auto strat_ext =
-            generativeqc::scf::resolve_fock_build(spec_ext, generativeqc::scf::FockBackend::Cpu);
+        if (is_pure_hf) {
+          auto spec_int = generativeqc::scf::make_hf_fock_spec(
+              generativeqc::scf::FockSpin::Restricted, generativeqc::scf::FockApproximation::Exact);
+          spec_int.derivative_order = 0;
+          const auto strat_int =
+              generativeqc::scf::resolve_fock_build(spec_int, generativeqc::scf::FockBackend::Cpu);
+          auto spec_ext = spec_int;
+          spec_ext.coulomb.present = false;
+          const auto strat_ext =
+              generativeqc::scf::resolve_fock_build(spec_ext, generativeqc::scf::FockBackend::Cpu);
 
-        const auto int_action = [&](std::span<const double> x) {
-          const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
-          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_int, stream, d_trial);
-          const auto j_ov = project_ov(ch.vectors, jk.coulomb, nocc, nvir);
-          const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
-          std::vector<double> y(x.size(), 0.0);
-          for (std::size_t p = 0; p < x.size(); ++p) {
-            y[p] = diag[p] * x[p] + 2.0 * j_ov[p] - k_ov[p];
-          }
-          return y;
-        };
-        const auto ext_action = [&](std::span<const double> x) {
-          const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
-          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_ext, stream, d_trial);
-          const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
-          std::vector<double> y(x.size(), 0.0);
-          for (std::size_t p = 0; p < x.size(); ++p) {
-            y[p] = diag[p] * x[p] - k_ov[p];
-          }
-          return y;
-        };
-        internal_res = generativeqc::scf::check_internal_stability_operator(diag, int_action, opts);
-        external_res = generativeqc::scf::check_internal_stability_operator(diag, ext_action, opts);
+          const auto int_action = [&](std::span<const double> x) {
+            const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
+            const auto jk = generativeqc::scf::build_shell_direct_jk(strat_int, stream, d_trial);
+            const auto j_ov = project_ov(ch.vectors, jk.coulomb, nocc, nvir);
+            const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
+            std::vector<double> y(x.size(), 0.0);
+            for (std::size_t p = 0; p < x.size(); ++p) {
+              y[p] = diag[p] * x[p] + 2.0 * j_ov[p] - k_ov[p];
+            }
+            return y;
+          };
+          const auto ext_action = [&](std::span<const double> x) {
+            const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
+            const auto jk = generativeqc::scf::build_shell_direct_jk(strat_ext, stream, d_trial);
+            const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
+            std::vector<double> y(x.size(), 0.0);
+            for (std::size_t p = 0; p < x.size(); ++p) {
+              y[p] = diag[p] * x[p] - k_ov[p];
+            }
+            return y;
+          };
+          internal_res =
+              generativeqc::scf::check_internal_stability_operator(diag, int_action, opts);
+          external_res =
+              generativeqc::scf::check_internal_stability_operator(diag, ext_action, opts);
+        } else {
+          // Exact KS-DFT (RKS) orbital Hessian: (A + B)_singlet (internal) and (A + B)_triplet
+          // (external RKS->UKS), including hybrid/range-separated exact exchange and f_xc kernel.
+          const auto spec = web_spectra::resolve_response_method(last_orbitals->method_name,
+                                                                 last_orbitals->grid_level, false);
+          const generativeqc::core::System* aux =
+              last_orbitals->auxiliary_system ? &(*last_orbitals->auxiliary_system) : nullptr;
+          web_spectra::ResponseOperator resp_op(last_orbitals->system, *last_orbitals->basis, nocc,
+                                                ch, spec, aux, true);
+          const auto to_std = [](const Eigen::VectorXd& v) {
+            return std::vector<double>(v.data(), v.data() + v.size());
+          };
+          const auto int_action = [&](std::span<const double> x) {
+            Eigen::Map<const Eigen::VectorXd> xv(x.data(), static_cast<Eigen::Index>(x.size()));
+            return to_std(resp_op.apply_a_plus_b(xv, false));
+          };
+          const auto ext_action = [&](std::span<const double> x) {
+            Eigen::Map<const Eigen::VectorXd> xv(x.data(), static_cast<Eigen::Index>(x.size()));
+            return to_std(resp_op.apply_a_plus_b(xv, true));
+          };
+          internal_res =
+              generativeqc::scf::check_internal_stability_operator(diag, int_action, opts);
+          external_res =
+              generativeqc::scf::check_internal_stability_operator(diag, ext_action, opts);
+        }
       }
-      out << "{\"kind\":\"rhf\",\"nbf\":" << n << ",\"internal\":";
+      out << "{\"kind\":\"" << (is_pure_hf ? "rhf" : "rks") << "\",\"nbf\":" << n
+          << ",\"internal\":";
       write_result(out, internal_res);
       out << ",\"external\":";
       write_result(out, external_res);
@@ -5359,9 +5666,21 @@ extern "C" const char* gqc_web_check_stability() {
         for (std::size_t i = 0; i < noccb; ++i)
           for (std::size_t a = 0; a < nvirb; ++a)
             diag[dima + i * nvirb + a] = cb.values[noccb + a] - cb.values[i];
+        double c_hf = 1.0;
+        std::optional<web_spectra::UksXcKernel> uks_xc;
+        if (!is_pure_hf) {
+          const auto spec = web_spectra::resolve_response_method(last_orbitals->method_name,
+                                                                 last_orbitals->grid_level, true);
+          c_hf = spec.c_hf_full;
+          if (spec.is_dft) {
+            uks_xc.emplace(last_orbitals->system, *last_orbitals->basis, nocca, ca, noccb, cb,
+                           spec);
+          }
+        }
         auto spec_uhf = generativeqc::scf::make_hf_fock_spec(
             generativeqc::scf::FockSpin::Unrestricted, generativeqc::scf::FockApproximation::Exact);
         spec_uhf.derivative_order = 0;
+        if (std::abs(c_hf) <= 1e-14) spec_uhf.exchange.present = false;
         const auto strat_uhf =
             generativeqc::scf::resolve_fock_build(spec_uhf, generativeqc::scf::FockBackend::Cpu);
         const auto uhf_action = [&](std::span<const double> x) {
@@ -5371,24 +5690,48 @@ extern "C" const char* gqc_web_check_stability() {
               dimb ? build_sym_transition(cb.vectors, noccb, nvirb, x.subspan(dima, dimb))
                    : std::vector<double>(n * n, 0.0);
           const auto jk = generativeqc::scf::build_shell_direct_jk(strat_uhf, stream, da, db);
+          std::vector<double> vxc_a_vec, vxc_b_vec;
+          if (uks_xc) {
+            const auto nn = static_cast<Eigen::Index>(n);
+            Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+                da_m(da.data(), nn, nn);
+            Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+                db_m(db.data(), nn, nn);
+            auto [va, vb] = uks_xc->contract(da_m, db_m);
+            vxc_a_vec.resize(n * n);
+            vxc_b_vec.resize(n * n);
+            Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(
+                vxc_a_vec.data(), nn, nn) = va;
+            Eigen::Map<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(
+                vxc_b_vec.data(), nn, nn) = vb;
+          }
           std::vector<double> y(x.size(), 0.0);
           if (dima) {
             const auto ja = project_ov(ca.vectors, jk.coulomb, nocca, nvira);
-            const auto ka = project_ov(ca.vectors, jk.exchange_alpha, nocca, nvira);
-            for (std::size_t p = 0; p < dima; ++p) y[p] = diag[p] * x[p] + ja[p] - ka[p];
+            const auto ka = std::abs(c_hf) > 1e-14
+                                ? project_ov(ca.vectors, jk.exchange_alpha, nocca, nvira)
+                                : std::vector<double>(dima, 0.0);
+            const auto xa = uks_xc ? project_ov(ca.vectors, vxc_a_vec, nocca, nvira)
+                                   : std::vector<double>(dima, 0.0);
+            for (std::size_t p = 0; p < dima; ++p)
+              y[p] = diag[p] * x[p] + ja[p] - c_hf * ka[p] + xa[p];
           }
           if (dimb) {
             const auto jb = project_ov(cb.vectors, jk.coulomb, noccb, nvirb);
-            const auto kb = project_ov(cb.vectors, jk.exchange_beta, noccb, nvirb);
-            for (std::size_t p = 0; p < dimb; ++p) {
-              y[dima + p] = diag[dima + p] * x[dima + p] + jb[p] - kb[p];
-            }
+            const auto kb = std::abs(c_hf) > 1e-14
+                                ? project_ov(cb.vectors, jk.exchange_beta, noccb, nvirb)
+                                : std::vector<double>(dimb, 0.0);
+            const auto xb = uks_xc ? project_ov(cb.vectors, vxc_b_vec, noccb, nvirb)
+                                   : std::vector<double>(dimb, 0.0);
+            for (std::size_t p = 0; p < dimb; ++p)
+              y[dima + p] = diag[dima + p] * x[dima + p] + jb[p] - c_hf * kb[p] + xb[p];
           }
           return y;
         };
         internal_res = generativeqc::scf::check_internal_stability_operator(diag, uhf_action, opts);
       }
-      out << "{\"kind\":\"uhf\",\"nbf\":" << n << ",\"internal\":";
+      out << "{\"kind\":\"" << (is_pure_hf ? "uhf" : "uks") << "\",\"nbf\":" << n
+          << ",\"internal\":";
       write_result(out, internal_res);
       out << '}';
     }

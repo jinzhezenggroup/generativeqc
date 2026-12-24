@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "core/work_budget.hpp"
 #include "df_mo_source_generated.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
@@ -419,8 +420,8 @@ std::vector<std::vector<double>> NativeBlockProvider::get_many_impl(
         device, nbf_, states.size(), batch_shapes.data(), prefix_leaders.data(), tile_.data(),
         panels.data(), maximum_allocation_bytes, &device_batch.pointer, error, sizeof(error)));
     if (work)
-      work->h2d_bytes =
-          checked_add(work->h2d_bytes, checked_mul(coefficient_elements, sizeof(double)));
+      work->h2d_bytes = core::checked_work_add(
+          work->h2d_bytes, core::checked_work_mul(coefficient_elements, sizeof(double)));
 #else
     (void)device;
     throw std::runtime_error("CUDA MO provider is not compiled");
@@ -437,8 +438,8 @@ std::vector<std::vector<double>> NativeBlockProvider::get_many_impl(
         "native MO provider has no readable AO ERI source for this backend");
   std::vector<double> raw(device_source ? 0 : raw_elements);
   if (work) {
-    work->source_scans = checked_add(work->source_scans, 1);
-    work->mo_blocks = checked_add(work->mo_blocks, requests.size());
+    work->source_scans = core::checked_work_add(work->source_scans, 1);
+    work->mo_blocks = core::checked_work_add(work->mo_blocks, requests.size());
   }
   for (std::size_t u = 0; u < nbf_; u += tile_[0])
     for (std::size_t v = 0; v < nbf_; v += tile_[1])
@@ -475,10 +476,10 @@ std::vector<std::vector<double>> NativeBlockProvider::get_many_impl(
             work->source_seconds +=
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - source_started)
                     .count();
-            work->source_reads = checked_add(work->source_reads, 1);
+            work->source_reads = core::checked_work_add(work->source_reads, 1);
             if (device_source)
-              work->device_source_reads = checked_add(work->device_source_reads, 1);
-            work->source_values = checked_add(work->source_values, elements);
+              work->device_source_reads = core::checked_work_add(work->device_source_reads, 1);
+            work->source_values = core::checked_work_add(work->source_values, elements);
             for (std::size_t request = 0; request < states.size(); ++request) {
               const auto& state = states[request];
               auto work_shape = current;
@@ -488,9 +489,10 @@ std::vector<std::vector<double>> NativeBlockProvider::get_many_impl(
                 const auto rest = work_elements / ao;
                 const auto columns = state.shape[k];
                 if (!cuda || prefix_reuse.leaders[request][k] == request) {
-                  work->transform_fmas = checked_add(work->transform_fmas,
-                                                     checked_mul(checked_mul(rest, ao), columns));
-                  work->transform_stages = checked_add(work->transform_stages, 1);
+                  work->transform_fmas = core::checked_work_add(
+                      work->transform_fmas,
+                      core::checked_work_mul(core::checked_work_mul(rest, ao), columns));
+                  work->transform_stages = core::checked_work_add(work->transform_stages, 1);
                 }
                 work_elements = checked_mul(rest, columns);
                 for (unsigned j = 0; j < 3; ++j) work_shape[j] = work_shape[j + 1];
@@ -501,11 +503,12 @@ std::vector<std::vector<double>> NativeBlockProvider::get_many_impl(
           if (cuda) {
 #if GENERATIVEQC_HAS_CUDA
             if (work) {
-              work->cuda_transform_calls = checked_add(work->cuda_transform_calls, states.size());
-              work->cuda_batch_calls = checked_add(work->cuda_batch_calls, 1);
+              work->cuda_transform_calls =
+                  core::checked_work_add(work->cuda_transform_calls, states.size());
+              work->cuda_batch_calls = core::checked_work_add(work->cuda_batch_calls, 1);
               if (!device_source)
-                work->h2d_bytes =
-                    checked_add(work->h2d_bytes, checked_mul(elements, sizeof(double)));
+                work->h2d_bytes = core::checked_work_add(
+                    work->h2d_bytes, core::checked_work_mul(elements, sizeof(double)));
             }
             if (device_source)
               check(posthf_cuda_batch_add_device_v1(device_batch.pointer, begin.data(),
@@ -559,8 +562,8 @@ std::vector<std::vector<double>> NativeBlockProvider::get_many_impl(
       output_pointers.push_back(state.output.data());
       output_sizes.push_back(state.output.size());
       if (work)
-        work->d2h_bytes =
-            checked_add(work->d2h_bytes, checked_mul(state.output.size(), sizeof(double)));
+        work->d2h_bytes = core::checked_work_add(
+            work->d2h_bytes, core::checked_work_mul(state.output.size(), sizeof(double)));
     }
     check(posthf_cuda_batch_download_v1(device_batch.pointer, output_pointers.data(),
                                         output_sizes.data(), output_sizes.size(), error,
@@ -653,7 +656,7 @@ std::vector<double> NativeBlockProvider::get(const MOSlots& slots, bool cuda, in
       }
       output[element] = route.values[offset];
     }
-    if (work) work->mo_blocks = checked_add(work->mo_blocks, 1);
+    if (work) work->mo_blocks = core::checked_work_add(work->mo_blocks, 1);
     if (metrics)
       metrics->provider_retained_bytes =
           std::max(metrics->provider_retained_bytes, static_cast<std::uint64_t>(provider_bytes()));

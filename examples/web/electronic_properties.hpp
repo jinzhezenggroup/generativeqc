@@ -47,6 +47,10 @@ struct ElectronicProperties {
   std::vector<double> lowdin_charges;
   std::optional<std::vector<double>> mulliken_spin;
   std::vector<BondOrderEntry> mayer_bond_orders;
+  double s_squared{0.0};
+  double s_squared_exact{0.0};
+  double spin_contamination{0.0};
+  bool has_spin_expectation{false};
 };
 
 struct HermiteTerm {
@@ -204,6 +208,23 @@ inline std::optional<ElectronicProperties> compute_electronic_properties(
     props.mulliken_spin = std::move(spin_pop);
   }
 
+  // Exact single-determinant spin expectation value:
+  //   <S^2> = S_z(S_z + 1) + N_beta - Tr(P_alpha S P_beta S)
+  // where S_z = (N_alpha - N_beta) / 2. For restricted references P_a = P_b so
+  // Tr(P_a S P_b S) = N_beta and spin contamination is identically zero.
+  const double n_alpha = static_cast<double>(occupied[0]);
+  const double n_beta = static_cast<double>(channels.size() == 1 ? occupied[0] : occupied[1]);
+  const double sz = 0.5 * (n_alpha - n_beta);
+  props.s_squared_exact = sz * (sz + 1.0);
+  if (channels.size() == 1) {
+    props.s_squared = props.s_squared_exact;
+  } else {
+    const double overlap_ab = ps_alpha.cwiseProduct(ps_beta.transpose()).sum();
+    props.s_squared = props.s_squared_exact + n_beta - overlap_ab;
+  }
+  props.spin_contamination = props.s_squared - props.s_squared_exact;
+  props.has_spin_expectation = std::isfinite(props.s_squared);
+
   // Lowdin symmetric orthogonalization S^(1/2) P S^(1/2).
   Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> s_eigen(s_mat);
   if (s_eigen.info() == Eigen::Success) {
@@ -289,7 +310,17 @@ inline void append_electronic_properties(std::ostream& out, const ElectronicProp
     write_json_number(out, bo.order);
     out << '}';
   }
-  out << "],\"canSampleDensity\":" << (can_sample_density ? "true" : "false")
+  out << "],\"sSquared\":";
+  if (props.has_spin_expectation) {
+    write_json_number(out, props.s_squared);
+    out << ",\"sSquaredExact\":";
+    write_json_number(out, props.s_squared_exact);
+    out << ",\"spinContamination\":";
+    write_json_number(out, props.spin_contamination);
+  } else {
+    out << "null,\"sSquaredExact\":null,\"spinContamination\":null";
+  }
+  out << ",\"canSampleDensity\":" << (can_sample_density ? "true" : "false")
       << ",\"canSampleSpinDensity\":" << (can_sample_spin_density ? "true" : "false")
       << ",\"canSampleEsp\":" << (can_sample_esp ? "true" : "false") << '}';
 }

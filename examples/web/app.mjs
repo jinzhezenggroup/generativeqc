@@ -212,7 +212,13 @@ const SHELL_CACHE_PREFIX = "generativeqc-shell-";
 const DEFAULT_SHELL_CACHE_NAME = "generativeqc-shell-dev";
 const byId = id => document.getElementById(id);
 const xyz = byId("xyz"), method = byId("method"), basis = byId("basis"), charge = byId("charge");
-const multiplicity = byId("multiplicity"), checkbox = byId("with-forces"), status = byId("job-status");
+const multiplicity = byId("multiplicity"), spinReference = byId("spin-reference"), checkbox = byId("with-forces"), status = byId("job-status");
+const casscfRow = byId("casscf-row"), casscfElectrons = byId("casscf-electrons"), casscfOrbitals = byId("casscf-orbitals");
+const activeSpinMode = () => spinReference?.value || "auto";
+const activeCasscfSpace = () => ({
+  activeElectrons: Math.max(0, Math.round(Number(casscfElectrons?.value) || 0)),
+  activeOrbitals: Math.max(0, Math.round(Number(casscfOrbitals?.value) || 0)),
+});
 const solventRow = byId("solvent-row"), solventSelect = byId("solvent-select");
 const solventEpsilonField = byId("solvent-epsilon-field"), solventEpsilon = byId("solvent-epsilon");
 const solvationNote = byId("solvation-note");
@@ -262,6 +268,7 @@ const scanAtomsInput = byId("scan-atoms");
 const scanStartInput = byId("scan-start");
 const scanEndInput = byId("scan-end");
 const scanStepsInput = byId("scan-steps");
+const scanModeSelect = byId("scan-mode");
 const scanUnitSelect = byId("scan-unit");
 const scanCoordHint = byId("scan-coord-hint");
 const scanRunButton = byId("scan-run");
@@ -1452,7 +1459,7 @@ function buttons() {
   const spin = Number(multiplicity.value);
   const validSpin = Number.isInteger(spin) && spin >= 1;
   const group = catalog.get(method.value);
-  const selected = validSpin ? chooseMethod(group, spin) : undefined;
+  const selected = validSpin ? chooseMethod(group, spin, activeSpinMode()) : undefined;
   run.disabled = !model || !ready || busy || !selected?.cpu || (usesExternalBasis() && !pickedBasis());
   optimize.disabled = run.disabled || !selected?.forces;
   if (optimizeTs) optimizeTs.disabled = optimize.disabled || (model?.numbers?.length ?? 0) < 2;
@@ -1466,7 +1473,7 @@ function buttons() {
     elapsed.textContent = "";
   }
   syncProgressChrome();
-  for (const control of [xyz, charge, multiplicity, file, grid, smiles,
+  for (const control of [xyz, charge, multiplicity, spinReference, file, grid, smiles,
     maxScfIter, maxOptSteps, energyTol, densityTol, optForceTol, computeBackend, remoteUrl, remoteToken, remoteConnect, detectLocalEngine,
     byId("sample-cube"), byId("import-smiles"), byId("open-sketcher"), byId("open-sketcher-view"), openBuilderStudioButton,
     ...document.querySelectorAll("[data-preset]")]) if (control) control.disabled = busy;
@@ -1501,6 +1508,12 @@ function buttons() {
   basisFile.disabled = basisRepresentation.disabled = basis.disabled;
   const canScfDf = supportsScfDf(group, selected);
   useScfDf.disabled = busy || !ready || !canScfDf;
+  if (casscfRow) {
+    const isCasscf = method.value === "casscf";
+    casscfRow.hidden = !isCasscf;
+    if (casscfElectrons) casscfElectrons.disabled = busy || !ready || !isCasscf;
+    if (casscfOrbitals) casscfOrbitals.disabled = busy || !ready || !isCasscf;
+  }
   auxiliaryBasis.disabled = busy || !ready || !(selected?.auxiliary || (canScfDf && useScfDf.checked));
   const elementDisabled = editDisabled || !["add", "replace"].includes(activeEditMode);
   element.disabled = elementDisabled;
@@ -1699,9 +1712,12 @@ function renderMlipControls() {
 
 function syncMethod() {
   const spin = Number(multiplicity.value);
-  const mode = !Number.isInteger(spin) || spin < 1 ? "invalid" : spin === 1 ? "restricted" : "unrestricted";
+  const spinMode = activeSpinMode();
+  const mode = !Number.isInteger(spin) || spin < 1 ? "invalid"
+    : spinMode === "unrestricted" ? "unrestricted"
+    : spin === 1 ? "restricted" : "unrestricted";
   const filter = methodFilter.value.trim();
-  const menuKey = `${mode}\0${filter.toLowerCase()}\0${currentLang}`;
+  const menuKey = `${mode}\0${spinMode}\0${filter.toLowerCase()}\0${currentLang}`;
   if (catalog.size && mode !== "invalid" && menuKey !== lastMenuKey) {
     lastMenuKey = menuKey;
     const commonMethodOrder = [
@@ -1711,7 +1727,7 @@ function syncMethod() {
       "hf", "mp2", "ccsd", "ccsd(t)", "df-ccsd(t)",
     ];
     const commonMethodRank = new Map(commonMethodOrder.map((id, idx) => [id, idx]));
-    const {buckets, matchCount, totalRunnable, unavailable} = organizeMethods(catalog, spin, filter, currentLang);
+    const {buckets, matchCount, totalRunnable, unavailable} = organizeMethods(catalog, spin, filter, currentLang, spinMode);
     const originalItems = [...buckets.original];
     const mlipItems = [...buckets.mlip];
     const allOrdered = [
@@ -1764,7 +1780,7 @@ function syncMethod() {
       `${reason} (${names.length})\n${names.join(" · ")}`).join("\n\n");
   }
   const group = catalog.get(method.value);
-  const selected = mode === "invalid" ? undefined : chooseMethod(group, spin);
+  const selected = mode === "invalid" ? undefined : chooseMethod(group, spin, spinMode);
   byId("dft-options").hidden = !group?.dft;
   const basisChoices = !catalog.size ? [] : isBuiltinBasisMethod(method.value) ? [""] : selected?.basis ? [selected.basis] :
     buildBasisChoices(bases, Boolean(customBasis));
@@ -1877,6 +1893,9 @@ async function showBasisStatus() {
   retryBasis.hidden = !hasError;
   detail.dataset.error = hasError;
   if (data) {
+    if (!basisRepresentation.value && !data.representation && choice !== "local-bse") {
+      basisRepresentation.value = "spherical";
+    }
     const rep = basisRepresentation.value || data.representation;
     const repLabel = rep === "spherical" ? tr("basisRepSpherical")
       : rep === "cartesian" ? tr("basisRepCartesian") : tr("basisRepSelect");
@@ -2570,7 +2589,7 @@ function renderMoComposition() {
   title.textContent = tr("moCompTitle", {label: sel.label});
   const note = document.createElement("span");
   note.className = "mo-comp-note";
-  note.textContent = tr("moCompMethodNote");
+  note.textContent = tr(comp.method === "mulliken" ? "moCompMethodNoteMulliken" : "moCompMethodNote");
   head.append(title, note);
 
   const shells = document.createElement("div");
@@ -2581,21 +2600,26 @@ function renderMoComposition() {
   shells.append(shellCaption);
   for (const shellName of ["s", "p", "d", "f"]) {
     const pct = comp.byShell?.[shellName] ?? 0;
-    if (pct < 0.05) continue;
+    if (Math.abs(pct) < 0.05) continue;
     const chip = document.createElement("span");
     chip.className = "mo-shell-chip";
-    chip.textContent = `${shellName} ${pct.toFixed(1)}%`;
+    chip.textContent = `${shellName} ${pct.toFixed(2)}%`;
     shells.append(chip);
   }
 
   const bars = document.createElement("div");
   bars.className = "mo-atom-bars";
-  for (const atom of comp.byAtom.slice(0, 8)) {
-    if (atom.percent < 0.1) continue;
+  for (const atom of comp.byAtom.slice(0, 12)) {
+    if (Math.abs(atom.percent) < 0.1) continue;
     const row = document.createElement("div");
     row.className = "mo-atom-row";
     const lbl = document.createElement("span");
+    const topSub = ["s", "p", "d", "f"]
+      .filter(s => Math.abs(atom.byShell?.[s] ?? 0) >= 0.5)
+      .map(s => `${s} ${atom.byShell[s].toFixed(1)}%`)
+      .join(", ");
     lbl.textContent = `${atom.symbol}${atom.atomIndex + 1}`;
+    if (topSub) lbl.title = topSub;
     const track = document.createElement("div");
     track.className = "mo-atom-track";
     const fill = document.createElement("div");
@@ -2604,11 +2628,36 @@ function renderMoComposition() {
     track.append(fill);
     const pct = document.createElement("span");
     pct.style.textAlign = "right";
-    pct.textContent = `${atom.percent.toFixed(1)}%`;
+    pct.textContent = `${atom.percent.toFixed(2)}%`;
     row.append(lbl, track, pct);
     bars.append(row);
   }
-  moCompositionBox.replaceChildren(head, shells, bars);
+  const nodes = [head, shells, bars];
+  if (Array.isArray(comp.byBasisShell) && comp.byBasisShell.length) {
+    const details = document.createElement("details");
+    details.className = "mo-shell-details";
+    const summary = document.createElement("summary");
+    summary.textContent = tr("moCompBasisShellSummary");
+    const tbl = document.createElement("table");
+    const thead = tbl.createTHead().insertRow();
+    for (const h of [tr("moCompColShell"), tr("moCompColType"), tr("moCompColAtom"), tr("moCompColPct")]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = h;
+      thead.append(th);
+    }
+    const tbody = tbl.createTBody();
+    for (const sh of comp.byBasisShell.slice(0, 24)) {
+      const r = tbody.insertRow();
+      r.insertCell().textContent = String(sh.shellIndex);
+      r.insertCell().textContent = sh.shell.toUpperCase();
+      r.insertCell().textContent = sh.label;
+      r.insertCell().textContent = `${sh.percent.toFixed(2)}%`;
+    }
+    details.append(summary, tbl);
+    nodes.push(details);
+  }
+  moCompositionBox.replaceChildren(...nodes);
   moCompositionBox.hidden = false;
 }
 
@@ -3094,6 +3143,22 @@ function renderMetrics() {
   if (gap) data.push([tr("metricGap"), gap.gapEv.toFixed(3), null]);
   if (Number.isFinite(result.properties?.dipoleNormDebye)) {
     data.push([tr("metricDipole"), result.properties.dipoleNormDebye.toFixed(3), null]);
+  }
+  if (Number.isFinite(result.properties?.sSquared) && (result.orbitals?.channels?.length === 2 || Math.abs(result.properties.spinContamination ?? 0) > 1e-4)) {
+    const s2 = result.properties.sSquared;
+    const exact = result.properties.sSquaredExact;
+    const contam = result.properties.spinContamination ?? (s2 - exact);
+    data.push([tr("metricSpinSquared"), s2.toFixed(4), `S(S+1)=${exact.toFixed(2)} (Δ${contam >= 0 ? "+" : ""}${contam.toFixed(4)})`]);
+  }
+  if (result.diagnostics?.casscf) {
+    const cas = result.diagnostics.casscf;
+    data.push([tr("metricCasscfSpace"), `(${cas.activeElectrons},${cas.activeOrbitals})`,
+      `${cas.determinants} det · <S²>=${Number(cas.spinSquared ?? 0).toFixed(4)}`]);
+    if (Array.isArray(cas.naturalOccupations) && cas.naturalOccupations.length) {
+      data.push([tr("metricCasscfNo"),
+        cas.naturalOccupations.map(v => Number(v).toFixed(2)).join(", "),
+        cas.naturalOccupations.map((v, i) => `NO${i + 1}=${Number(v).toFixed(3)}`).join(" ")]);
+    }
   }
   for (const [label, value, sub] of data) {
     const card = document.createElement("div"), key = document.createElement("small"), number = document.createElement("strong");
@@ -3820,7 +3885,14 @@ function renderProperties() {
     norm: (props.dipoleNormDebye ?? 0).toFixed(4),
     x: dx.toFixed(3), y: dy.toFixed(3), z: dz.toFixed(3),
     ax: ax.toFixed(4), ay: ay.toFixed(4), az: az.toFixed(4),
-  }) + (props.originDependent ? tr("dipoleOriginNote") : "");
+  }) + (props.originDependent ? tr("dipoleOriginNote") : "")
+    + (Number.isFinite(props.sSquared) && (result?.orbitals?.channels?.length === 2 || Math.abs(props.spinContamination ?? 0) > 1e-4)
+      ? " · " + tr("spinExpectationSummary", {
+        s2: props.sSquared.toFixed(4),
+        exact: props.sSquaredExact.toFixed(2),
+        contam: `${(props.spinContamination ?? 0) >= 0 ? "+" : ""}${(props.spinContamination ?? 0).toFixed(4)}`,
+      }) + (Math.abs(props.spinContamination ?? 0) > 0.05 ? tr("spinContamWarning") : "")
+      : "");
 
   tablesEl.replaceChildren();
   const hasSpin = Array.isArray(props.mullikenSpin) && props.mullikenSpin.length === result.numbers.length;
@@ -5587,7 +5659,9 @@ function submit(geometry, {task = null} = {}) {
   }
   const isTs = task === "ts";
   const group = catalog.get(method.value);
-  const selected = chooseMethod(group, Number(multiplicity.value));
+  const spinVal = Number(multiplicity.value);
+  const spinMode = activeSpinMode();
+  const selected = chooseMethod(group, spinVal, spinMode);
   if (!selected?.cpu || ((geometry || isTs) && !selected.forces)) return;
   if (method.value && preferredMethod !== method.value) {
     preferredMethod = method.value;
@@ -5612,7 +5686,10 @@ function submit(geometry, {task = null} = {}) {
   }
   const canScfDf = supportsScfDf(group, selected);
   const job = {...model, method: selected.name, basis: isBuiltinBasisMethod(selected.name) ? "" : (selected.basis || basis.value), charge: Number(charge.value),
-    multiplicity: Number(multiplicity.value), withForces: selected.forces && checkbox.checked,
+    multiplicity: spinVal, withForces: selected.forces && checkbox.checked,
+    brokenSymmetry: spinMode === "unrestricted" && spinVal === 1,
+    restrictedOpen: spinMode === "restricted_open" && spinVal > 1,
+    ...(selected.name === "casscf" ? {casscf: activeCasscfSpace()} : {}),
     optimize: Boolean(geometry) || isTs,
     ...(isTs ? {task: "ts"} : {}),
     accuracyPreset: activeAccuracyPreset,
@@ -5967,7 +6044,7 @@ function commitFilteredMethod({clearFilter = false, focusSelect = false} = {}) {
   if (focusSelect) method.focus();
 }
 
-for (const control of [method, basis, basisRepresentation, charge, multiplicity, grid]) control.addEventListener("change", () => {
+for (const control of [method, basis, basisRepresentation, charge, multiplicity, spinReference, grid]) if (control) control.addEventListener("change", () => {
   if (control === method && method.value) {
     preferredMethod = method.value;
     methodInteractedWhileFiltered = false;
@@ -8456,12 +8533,13 @@ function refreshScanDialogLabels() {
   refreshReactionDialogLabels();
 }
 
-function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false} = {}) {
+function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false, constraints = null} = {}) {
   const chargeVal = Number(charge.value) || 0;
   const spinVal = Number(multiplicity.value) || 1;
+  const spinMode = activeSpinMode();
   const targetGroupId = methodGroupId || method.value;
   const group = catalog.get(targetGroupId);
-  const selected = chooseMethod(group, spinVal);
+  const selected = chooseMethod(group, spinVal, spinMode);
   if (!selected?.cpu) throw new Error(`Method ${targetGroupId} is not available for spin ${spinVal}.`);
   const isRemote = backendMode === "remote";
   const mlipSelected = isMlipMethod(selected.name);
@@ -8482,8 +8560,12 @@ function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false} 
     basis: isBuiltinBasisMethod(targetGroupId) ? "" : (selected.basis || basis.value),
     charge: chargeVal,
     multiplicity: spinVal,
+    brokenSymmetry: spinMode === "unrestricted" && spinVal === 1,
+    restrictedOpen: spinMode === "restricted_open" && spinVal > 1,
+    ...(selected.name === "casscf" ? {casscf: activeCasscfSpace()} : {}),
     withForces: Boolean(optimizeStep),
     optimize: Boolean(optimizeStep),
+    ...(Array.isArray(constraints) && constraints.length ? {constraints} : {}),
     wasmThreads,
     scfDensityFittingAvailable: canScfDf,
     remoteBackend: executeRemotely,
@@ -8579,9 +8661,12 @@ async function runPesScan() {
   }
 
   const baseModel = {numbers: model.numbers.slice(), coordinates: model.coordinates.slice()};
+  const scanMode = scanModeSelect?.value === "relaxed" ? "relaxed" : "rigid";
+  const constraintKind = atoms.length === 2 ? "distance" : atoms.length === 3 ? "angle" : "dihedral";
   const methodLabel = (catalog.get(method.value)?.label || method.value || "").toUpperCase();
   scanState = {
     atoms,
+    mode: scanMode,
     points: coordValues.map(coordinate => ({coordinate, energy: null, coordinates: null})),
     activeIndex: -1,
     unit: scanUnitSelect?.value || "kcal",
@@ -8597,6 +8682,7 @@ async function runPesScan() {
   buttons();
 
   let completed = 0;
+  let currentModel = baseModel;
   try {
     for (let i = 0; i < coordValues.length; ++i) {
       if (task.cancelled) break;
@@ -8608,11 +8694,20 @@ async function runPesScan() {
         method: methodLabel,
       });
       syncProgressChrome();
-      const stepGeom = buildScanGeometry(baseModel, atoms, coordVal);
-      const stepJob = buildStepJobPayload(stepGeom, {optimizeStep: false});
+      const stepGeom = buildScanGeometry(scanMode === "relaxed" ? currentModel : baseModel, atoms, coordVal);
+      const stepJob = buildStepJobPayload(stepGeom, {
+        optimizeStep: scanMode === "relaxed",
+        constraints: scanMode === "relaxed" ? [{kind: constraintKind, atoms, target: coordVal}] : null,
+      });
       const res = await executeBatchStep(stepJob, task);
       if (task.cancelled) break;
-      scanState.points[i] = {coordinate: coordVal, energy: res.energy, coordinates: stepGeom.coordinates};
+      const outCoords = (scanMode === "relaxed" && Array.isArray(res.coordinates) && res.coordinates.length === stepGeom.coordinates.length)
+        ? res.coordinates
+        : stepGeom.coordinates;
+      scanState.points[i] = {coordinate: coordVal, energy: res.energy, coordinates: outCoords};
+      if (scanMode === "relaxed") {
+        currentModel = {numbers: baseModel.numbers, coordinates: outCoords.slice()};
+      }
       completed += 1;
       scanProgressBar.value = completed;
       syncProgressChrome();
@@ -9571,12 +9666,12 @@ function renderStabilityBar() {
     return;
   }
   const ms = Number.isFinite(stabilityResult.elapsedMs) ? stabilityResult.elapsedMs.toFixed(1) : "0.0";
-  if (stabilityResult.kind === "rhf") {
+  if (stabilityResult.kind === "rhf" || stabilityResult.kind === "rks") {
     const intS = stabilityResult.internal;
     const extS = stabilityResult.external;
     const isUnstable = intS?.status === "unstable" || extS?.status === "unstable";
     stabilityStatus.dataset.unstable = String(isUnstable);
-    stabilityStatus.textContent = tr("stabilityRhfSummary", {
+    stabilityStatus.textContent = tr(stabilityResult.kind === "rks" ? "stabilityRksSummary" : "stabilityRhfSummary", {
       intStatus: formatStabilityStatusLabel(intS?.status),
       intVal: Number(intS?.lowestEigenvalue ?? 0).toFixed(4),
       extStatus: formatStabilityStatusLabel(extS?.status),
@@ -9586,7 +9681,7 @@ function renderStabilityBar() {
   } else {
     const intS = stabilityResult.internal;
     stabilityStatus.dataset.unstable = String(intS?.status === "unstable");
-    stabilityStatus.textContent = tr("stabilityUhfSummary", {
+    stabilityStatus.textContent = tr(stabilityResult.kind === "uks" ? "stabilityUksSummary" : "stabilityUhfSummary", {
       intStatus: formatStabilityStatusLabel(intS?.status),
       intVal: Number(intS?.lowestEigenvalue ?? 0).toFixed(4),
       ms,

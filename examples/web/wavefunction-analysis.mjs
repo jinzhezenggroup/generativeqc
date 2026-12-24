@@ -321,11 +321,12 @@ function buildAoMap(basisSnapshot) {
 }
 
 /**
- * Compute per-MO atomic and angular-momentum (s/p/d/f) composition.
+ * Compute per-MO atomic, angular-momentum (s/p/d/f), atom-shell, and contracted-shell
+ * composition.
  *
- * Uses Mulliken weights w_μ = C_μi (S C_i)_μ when an AO overlap matrix `overlap`
- * (nao x nao row-major) is provided, or SCPA (Ros-Schuit normalized c_μi²,
- * strictly nonnegative and summing to 100%) otherwise.
+ * Uses exact Mulliken weights w_μ = C_μi (S C_i)_μ when an AO overlap matrix `overlap`
+ * (or `basisSnapshot.overlap`, nao x nao row-major) is available, falling back to SCPA
+ * (Ros-Schuit normalized c_μi²) otherwise.
  */
 export function computeMoComposition(basisSnapshot, numbers, {
   spin = 0,
@@ -341,8 +342,9 @@ export function computeMoComposition(basisSnapshot, numbers, {
 
   const {aoAtom, aoL} = buildAoMap(basisSnapshot);
   const offset = moIndex * nao;
+  const resolvedOverlap = overlap ?? basisSnapshot?.overlap ?? null;
   const useMulliken = (method === "mulliken" || method === "auto") &&
-    overlap && overlap.length === nao * nao;
+    resolvedOverlap && resolvedOverlap.length === nao * nao;
 
   const weights = new Float64Array(nao);
   let totalWeight = 0;
@@ -351,7 +353,7 @@ export function computeMoComposition(basisSnapshot, numbers, {
       const cMu = channel.moVectors[offset + mu];
       let sc = 0;
       const row = mu * nao;
-      for (let nu = 0; nu < nao; ++nu) sc += overlap[row + nu] * channel.moVectors[offset + nu];
+      for (let nu = 0; nu < nao; ++nu) sc += resolvedOverlap[row + nu] * channel.moVectors[offset + nu];
       const w = cMu * sc;
       weights[mu] = w;
       totalWeight += w;
@@ -368,21 +370,46 @@ export function computeMoComposition(basisSnapshot, numbers, {
 
   const atomPct = new Float64Array(natom);
   const shellPct = [0, 0, 0, 0];
+  const atomShellPct = Array.from({length: natom}, () => [0, 0, 0, 0]);
   for (let mu = 0; mu < nao; ++mu) {
     const pct = weights[mu] * invTotal;
     const atom = aoAtom[mu];
-    if (atom >= 0 && atom < natom) atomPct[atom] += pct;
     const l = aoL[mu];
+    if (atom >= 0 && atom < natom) {
+      atomPct[atom] += pct;
+      if (l >= 0 && l < 4) atomShellPct[atom][l] += pct;
+    }
     if (l >= 0 && l < 4) shellPct[l] += pct;
   }
 
   const byAtom = [];
+  const byAtomShell = [];
   const elementTotals = new Map();
   for (let a = 0; a < natom; ++a) {
     const z = numbers?.[a] ?? 0;
     const symbol = elements[z] || `X${a + 1}`;
+    const label = `${symbol}${a + 1}`;
     const pct = atomPct[a];
-    byAtom.push({atomIndex: a, atomicNumber: z, symbol, label: `${symbol}${a + 1}`, percent: pct});
+    const shellsObj = {
+      s: atomShellPct[a][0],
+      p: atomShellPct[a][1],
+      d: atomShellPct[a][2],
+      f: atomShellPct[a][3],
+    };
+    byAtom.push({atomIndex: a, atomicNumber: z, symbol, label, percent: pct, byShell: shellsObj});
+    for (let l = 0; l < 4; ++l) {
+      if (Math.abs(atomShellPct[a][l]) >= 0.05) {
+        byAtomShell.push({
+          atomIndex: a,
+          atomicNumber: z,
+          symbol,
+          label,
+          angularMomentum: l,
+          shell: SHELL_NAMES[l],
+          percent: atomShellPct[a][l],
+        });
+      }
+    }
     elementTotals.set(symbol, {
       symbol,
       atomicNumber: z,
@@ -390,7 +417,34 @@ export function computeMoComposition(basisSnapshot, numbers, {
     });
   }
   byAtom.sort((a, b) => b.percent - a.percent);
+  byAtomShell.sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent));
   const byElement = [...elementTotals.values()].sort((a, b) => b.percent - a.percent);
+
+  const byBasisShell = [];
+  if (Array.isArray(basisSnapshot?.shells) && basisSnapshot.shells.length) {
+    basisSnapshot.shells.forEach((sh, idx) => {
+      const begin = sh.aoBegin ?? 0;
+      const count = sh.aoCount ?? 0;
+      let pct = 0;
+      for (let i = 0; i < count && begin + i < nao; ++i) pct += weights[begin + i] * invTotal;
+      if (Math.abs(pct) >= 0.05) {
+        const a = sh.atom ?? 0;
+        const z = numbers?.[a] ?? 0;
+        const symbol = elements[z] || `X${a + 1}`;
+        const l = sh.angularMomentum ?? 0;
+        byBasisShell.push({
+          shellIndex: idx + 1,
+          atomIndex: a,
+          symbol,
+          label: `${symbol}${a + 1}`,
+          angularMomentum: l,
+          shell: SHELL_NAMES[l] ?? `l${l}`,
+          percent: pct,
+        });
+      }
+    });
+    byBasisShell.sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent));
+  }
 
   const energyEh = channel.energies?.[moIndex] ?? NaN;
   const occupied = moIndex < (channel.occupied ?? 0);
@@ -402,6 +456,8 @@ export function computeMoComposition(basisSnapshot, numbers, {
     energyEh,
     energyEv: energyEh * EV_PER_EH,
     byAtom,
+    byAtomShell,
+    byBasisShell,
     byElement,
     byShell: {
       s: shellPct[0],
@@ -475,9 +531,10 @@ export function computeDosCurves(source, numbers, {
   // Precompute element weights [elemIdx][moIdx] summing to 1.0 per MO.
   const nElem = uniqueElements.length;
   const elemWeights = Array.from({length: nElem}, () => new Float64Array(nmo));
+  const resolvedOverlap = overlap ?? source?.overlap ?? null;
   if (hasVectors && nElem > 0) {
     for (let mo = 0; mo < nmo; ++mo) {
-      const comp = computeMoComposition(source, numbers, {spin, moIndex: mo, overlap});
+      const comp = computeMoComposition(source, numbers, {spin, moIndex: mo, overlap: resolvedOverlap});
       if (!comp) continue;
       for (const item of comp.byElement) {
         const idx = elementToIdx.get(item.symbol);

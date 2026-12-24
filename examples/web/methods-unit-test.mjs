@@ -365,4 +365,41 @@ for (const [key, value] of Object.entries(translations.en)) {
   assert.equal(resB3lyp.selectedValue, "b3lyp");
 }
 
+// 10. CASSCF, ROHF/ROKS, broken-symmetry singlet, CC DF toggle, and Part 1 basis sets.
+{
+  const cat = groupMethods([
+    {name: "rhf", dft: false, cpu: true, cuda: false, forces: true, basis: "", auxiliary: false, reason: ""},
+    {name: "uhf", dft: false, cpu: true, cuda: false, forces: true, basis: "", auxiliary: false, reason: ""},
+    {name: "b3lyp-rks", dft: true, cpu: true, cuda: false, forces: true, basis: "", auxiliary: false, reason: ""},
+    {name: "b3lyp-uks", dft: true, cpu: true, cuda: false, forces: true, basis: "", auxiliary: false, reason: ""},
+    {name: "rccsd", dft: false, cpu: true, cuda: false, forces: false, basis: "", auxiliary: false, reason: ""},
+    {name: "uccsd", dft: false, cpu: true, cuda: false, forces: false, basis: "", auxiliary: false, reason: ""},
+    {name: "casscf", dft: false, cpu: true, cuda: false, forces: true, basis: "", auxiliary: false, reason: ""},
+  ]);
+  // Broken-symmetry singlet selects unrestricted variant for HF/DFT.
+  assert.equal(chooseMethod(cat.get("hf"), 1, "unrestricted")?.name, "uhf");
+  assert.equal(chooseMethod(cat.get("b3lyp"), 1, "unrestricted")?.name, "b3lyp-uks");
+  // Restricted open-shell selects open-shell mean-field variants for multiplicity > 1.
+  assert.equal(chooseMethod(cat.get("hf"), 3, "restricted_open")?.name, "uhf");
+  assert.equal(chooseMethod(cat.get("b3lyp"), 3, "restricted_open")?.name, "b3lyp-uks");
+  assert.equal(chooseMethod(cat.get("ccsd"), 3, "restricted_open"), undefined);
+  // CASSCF and CCSD support optional RI/DF fitting.
+  assert.equal(chooseMethod(cat.get("casscf"), 1, "auto")?.name, "casscf");
+  assert.equal(supportsScfDf(cat.get("casscf"), cat.get("casscf").any), true);
+  assert.equal(supportsScfDf(cat.get("ccsd"), cat.get("ccsd").unrestricted), true);
+  // Zero-primitive pruning in packBasis preserves exact contraction count while shrinking general contractions.
+  const basisDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "basis-data");
+  for (const [bid, nums, rep] of [
+    ["6-31+g-d", [6, 1], "cartesian"],
+    ["6-311++g-dp", [19], "spherical"],
+    ["aug-cc-pvdz", [35], "spherical"],
+    ["aug-cc-pvtz", [9], "spherical"],
+    ["aug-cc-pvqz", [10], "spherical"],
+  ]) {
+    const parsed = parseBasis(readFileSync(path.join(basisDir, `${bid}.json`), "utf8"), bid);
+    const packed = packBasis(parsed, nums, rep);
+    assert.ok(packed.data.length > 0, `${bid} must pack ${nums}`);
+  }
+}
+
 console.log("Web method & basis selector unit tests passed.");

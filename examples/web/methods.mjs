@@ -16,6 +16,7 @@ const labels = {
   ccsd: "CCSD",
   "ccsd(t)": "CCSD(T)",
   "df-ccsd(t)": "DF-CCSD(T)",
+  casscf: "CASSCF",
   "gfn2-xtb": "GFN2-xTB",
   "gfn1-xtb": "GFN1-xTB",
   "wb97m-v": "ωB97M-V",
@@ -32,7 +33,7 @@ const originalRank = new Map(originalOrder.map((id, index) => [id, index]));
 // Curated display order for the Featured optgroup (DFT -> HF -> correlated -> xTB).
 const featuredOrder = [
   "pbe", "pbe-d4(bj-eeq-atm)", "b3lyp", "pbe0", "r2scan", "wb97m-v", "r2scan-3c",
-  "hf", "mp2", "ccsd", "ccsd(t)", "df-ccsd(t)", "gfn2-xtb", "gfn1-xtb",
+  "hf", "mp2", "ccsd", "ccsd(t)", "df-ccsd(t)", "casscf", "gfn2-xtb", "gfn1-xtb",
 ];
 const featuredRank = new Map(featuredOrder.map((id, index) => [id, index]));
 
@@ -109,13 +110,14 @@ export function supportsScfDf(group, entry) {
   if (!group || !entry?.cpu || entry.auxiliary) return false;
   if (isBuiltinBasisMethod(group)) return false;
   if (entry.basis && !group.dft) return false;
-  return group.dft || group.id === "hf";
+  return group.dft || group.id === "hf" || group.id === "casscf" ||
+         group.id === "ccsd" || group.id === "ccsd(t)";
 }
 
 const minimalBases = new Set(["", "sto-3g", "3-21g"]);
 const wavefunctionMethodIds = new Set([
   "hf", "rhf", "uhf", "mp2", "ump2", "ccsd", "rccsd", "uccsd",
-  "ccsd(t)", "rccsd(t)", "uccsd(t)", "df-ccsd(t)", "df-rccsd(t)",
+  "ccsd(t)", "rccsd(t)", "uccsd(t)", "df-ccsd(t)", "df-rccsd(t)", "casscf",
   "gfn1-xtb", "gfn2-xtb",
 ]);
 const hybridDftPattern = /^(?:hyb_|gqc-rxn-3c|b3|b1|b97-[123k]|bhandh|cam-|lc-|wb97|hse|pbe0|pbeh|scan0|r2scan0|r2scan50|tpss0|tpssh|o3lyp|x3lyp|pw6b95|mpw1|mpwb1|sogga11-x|b2plyp|b2gpplyp|b2gp-plyp|dsd|revdsd|xyg)/i;
@@ -193,8 +195,8 @@ export function groupMethods(entries) {
   return groups;
 }
 
-/** Organize catalog groups for the active spin multiplicity and filter query. */
-export function organizeMethods(catalog, multiplicity, query = "", lang = "zh") {
+/** Organize catalog groups for the active spin multiplicity, reference mode, and filter query. */
+export function organizeMethods(catalog, multiplicity, query = "", lang = "zh", spinMode = "auto") {
   const buckets = {
     original: [],
     featured: [],
@@ -208,7 +210,7 @@ export function organizeMethods(catalog, multiplicity, query = "", lang = "zh") 
   let totalRunnable = 0;
   let matchCount = 0;
   for (const group of catalog.values()) {
-    const entry = chooseMethod(group, multiplicity);
+    const entry = chooseMethod(group, multiplicity, spinMode);
     if (entry?.cpu) {
       totalRunnable += 1;
       if (matchesMethodFilter(group, entry, query)) {
@@ -233,9 +235,18 @@ export function organizeMethods(catalog, multiplicity, query = "", lang = "zh") 
   return {buckets, matchCount, totalRunnable, unavailable};
 }
 
-/** Singlets use restricted references; all higher multiplicities use unrestricted references. */
-export function chooseMethod(group, multiplicity) {
+/** Resolve spin-specific selector: auto uses restricted for singlets and unrestricted for
+ * higher multiplicities; "unrestricted" forces UHF/UKS even for singlets (broken symmetry);
+ * "restricted_open" selects ROHF/ROKS for open-shell mean-field HF/DFT methods. */
+export function chooseMethod(group, multiplicity, spinMode = "auto") {
   if (!group || !Number.isInteger(multiplicity) || multiplicity < 1) return undefined;
+  if (spinMode === "unrestricted") {
+    return group.unrestricted ?? group.any ?? group.restricted;
+  }
+  if (spinMode === "restricted_open" && multiplicity > 1) {
+    if (group.dft || group.id === "hf") return group.unrestricted;
+    return undefined;
+  }
   return group.any ?? group[multiplicity === 1 ? "restricted" : "unrestricted"];
 }
 

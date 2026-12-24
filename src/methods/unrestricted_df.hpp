@@ -75,8 +75,8 @@ struct UnrestrictedFitting {
       throw std::length_error("unrestricted DF reference exceeds fitting memory budget");
     const auto alpha =
         static_cast<std::size_t>((system.electron_count + system.multiplicity - 1) / 2);
-    core::admit_correlation_work("df_reference_metric", posthf::checked_mul(metric, naux), fitted,
-                                 nbf, alpha,
+    core::admit_correlation_work("df_reference_metric", core::checked_work_mul(metric, naux),
+                                 fitted, nbf, alpha,
                                  static_cast<std::size_t>(system.electron_count) - alpha);
     return posthf::checked_add(result, fitted);
   }

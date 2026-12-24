@@ -282,6 +282,15 @@
           <div class="fields charge-spin-row">
             <label><span data-i18n="chargeLabel">电荷</span><input id="charge" type="number" value="0" step="1" required></label>
             <label><span data-i18n="multiplicityLabel">自旋多重度</span><input id="multiplicity" type="number" value="1" min="1" step="1" required></label>
+            <label><span data-i18n="spinRefLabel">参考态</span><select id="spin-reference">
+              <option value="auto" data-i18n="spinRefAuto">自动 (R/U)</option>
+              <option value="unrestricted" data-i18n="spinRefUnrestricted">非限制性 / 破缺对称 (U)</option>
+              <option value="restricted_open" data-i18n="spinRefRestrictedOpen">限制性开壳层 (ROHF/ROKS)</option>
+            </select></label>
+          </div>
+          <div id="casscf-row" class="fields casscf-row" hidden>
+            <label><span data-i18n="casscfElecLabel">活性电子数 (nₑ)</span><input id="casscf-electrons" type="number" min="2" max="14" step="1" value="8"></label>
+            <label><span data-i18n="casscfOrbLabel">活性轨道数 (nₒ)</span><input id="casscf-orbitals" type="number" min="2" max="12" step="1" value="8"></label>
           </div>
           <div id="solvent-row" class="fields solvent-row">
             <label class="field-solvent"><span data-i18n="solventLabel">隐式溶剂 (C-PCM)</span><select id="solvent-select"></select></label>
@@ -1023,6 +1032,13 @@
         <label>
           <span data-i18n="scanStepsLabel">步数</span>
           <input id="scan-steps" type="number" min="2" max="61" step="1" value="13">
+        </label>
+        <label>
+          <span data-i18n="scanModeLabel">扫描方式</span>
+          <select id="scan-mode">
+            <option value="rigid" data-i18n="scanModeRigid">刚性扫描（单点）</option>
+            <option value="relaxed" data-i18n="scanModeRelaxed">柔性扫描（约束优化）</option>
+          </select>
         </label>
         <label>
           <span data-i18n="scanUnitLabel">能量单位</span>

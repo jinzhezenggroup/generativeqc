@@ -139,6 +139,19 @@ function assertClose(actual, expected, tol = 1e-9, label = "") {
   const compMull = computeMoComposition(basisSnapshot, numbers, {spin: 0, moIndex: 1, overlap: identity});
   assert.equal(compMull.method, "mulliken");
   assertClose(compMull.byShell.p, 50.0, 1e-9, "Mulliken identity overlap matches SCPA");
+  assert.ok(compMull.byAtomShell.some(e => e.label === "O1" && e.shell === "p" && Math.abs(e.percent - 50.0) < 1e-6));
+  assert.ok(compMull.byBasisShell.some(e => e.shellIndex === 3 && e.shell === "p" && Math.abs(e.percent - 50.0) < 1e-6));
+
+  // Mulliken composition auto-uses basisSnapshot.overlap and accounts for non-zero off-diagonal S.
+  const nonOrth = new Float64Array(identity);
+  // Couple O 2p_z (index 4) with H1 1s (index 10) by S = 0.4; check sum = 100% and differs from SCPA.
+  nonOrth[4 * nao + 10] = 0.4;
+  nonOrth[10 * nao + 4] = 0.4;
+  const compNonOrth = computeMoComposition({...basisSnapshot, overlap: nonOrth}, numbers, {spin: 0, moIndex: 1});
+  assert.equal(compNonOrth.method, "mulliken");
+  const sumAtom = compNonOrth.byAtom.reduce((acc, a) => acc + a.percent, 0);
+  assertClose(sumAtom, 100.0, 1e-9, "non-orthogonal Mulliken atom sum = 100%");
+  assert.ok(Math.abs(compNonOrth.byAtom.find(a => a.label === "H2").percent - 25.0) > 1.0, "non-orthogonal S shifts H2 Mulliken population");
 
   // TDOS / Element PDOS sum rule: sum_elem PDOS_elem(E) === TDOS(E) at every grid point!
   const dos = computeDosCurves(basisSnapshot, numbers, {spin: 0, fwhmEv: 1.0, points: 120});

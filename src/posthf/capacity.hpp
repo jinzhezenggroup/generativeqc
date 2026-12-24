@@ -1,12 +1,14 @@
 #ifndef GENERATIVEQC_POSTHF_CAPACITY_HPP
 #define GENERATIVEQC_POSTHF_CAPACITY_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 
 #include "core/types.hpp"
 #include "integrals/ecp.hpp"
+#include "integrals/packed_spherical_eri.hpp"
 #include "molecule/basis.hpp"
 #include "molecule/scalar_hamiltonian_identity.hpp"
 
@@ -70,6 +72,27 @@ inline std::size_t rhf_reference_capacity(const core::System& system, unsigned d
   // allocator rounding remain outside the documented numeric-buffer budget.
   if (include_dense_eri) {
     const auto cart = molecule::cartesian_ao_count(system);
+#ifdef __EMSCRIPTEN__
+    // On WebAssembly, PreparedFockPlan automatically builds 8-fold symmetric
+    // PackedSphericalEri via shell-quartet streaming whenever the dense
+    // Cartesian tensor exceeds 64 MiB and fits within 320 MiB packed.
+    constexpr std::size_t dense_elements = (64U << 20) / sizeof(double);
+    constexpr std::size_t packed_budget = 320U << 20;
+    const bool large_cartesian = cart && cart > dense_elements / cart / cart / cart;
+    const bool packable_angular =
+        std::all_of(system.shells.begin(), system.shells.end(),
+                    [](const core::Shell& shell) { return shell.angular_momentum <= 4; });
+    if (large_cartesian && packable_angular) {
+      bool fits_packed = false;
+      std::size_t packed_bytes = 0;
+      try {
+        packed_bytes = integrals::PackedSphericalEri::required_bytes(n);
+        fits_packed = packed_bytes <= packed_budget;
+      } catch (const std::overflow_error&) {
+      }
+      if (fits_packed) return checked_add(bytes, packed_bytes);
+    }
+#endif
     const auto cart2 = checked_mul(cart, cart);
     auto eri_elements = checked_mul(2, checked_mul(cart2, cart2));
     if (system.basis_representation == core::kSphericalBasis)

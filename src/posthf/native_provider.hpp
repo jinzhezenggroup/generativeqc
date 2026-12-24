@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -34,17 +35,17 @@ struct BorrowedMOBlock {
 enum class AOTileDomain { Shell, Basis };
 
 struct ProviderWork {
-  std::size_t source_scans{};
-  std::size_t source_reads{};
-  std::size_t device_source_reads{};
-  std::size_t source_values{};
-  std::size_t transform_fmas{};
-  std::size_t transform_stages{};
-  std::size_t mo_blocks{};
-  std::size_t cuda_transform_calls{};
-  std::size_t cuda_batch_calls{};
-  std::size_t h2d_bytes{};
-  std::size_t d2h_bytes{};
+  std::uint64_t source_scans{};
+  std::uint64_t source_reads{};
+  std::uint64_t device_source_reads{};
+  std::uint64_t source_values{};
+  std::uint64_t transform_fmas{};
+  std::uint64_t transform_stages{};
+  std::uint64_t mo_blocks{};
+  std::uint64_t cuda_transform_calls{};
+  std::uint64_t cuda_batch_calls{};
+  std::uint64_t h2d_bytes{};
+  std::uint64_t d2h_bytes{};
   double source_seconds{};
   double provider_seconds{};
 };

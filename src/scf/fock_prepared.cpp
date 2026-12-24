@@ -87,8 +87,8 @@ void validate_packed_eri_request(const ResolvedFockBuild& strategy,
 std::size_t packed_eri_extent(const core::System& system) {
   if (system.basis_representation != GENERATIVEQC_BASIS_SPHERICAL ||
       std::any_of(system.shells.begin(), system.shells.end(),
-                  [](const core::Shell& shell) { return shell.angular_momentum > 3; }))
-    throw std::invalid_argument("packed Coulomb ERIs require a real spherical s/p/d/f basis");
+                  [](const core::Shell& shell) { return shell.angular_momentum > 4; }))
+    throw std::invalid_argument("packed Coulomb ERIs require a real spherical s/p/d/f/g basis");
   return integrals::PackedSphericalEri::required_bytes(molecule::ao_count(system));
 }
 void checked(generativeqc_status status, const std::string& detail) {
@@ -417,7 +417,7 @@ struct PreparedFockPlan::Impl {
       if (!packed_request && !shell_request && !derivatives && !retained_direct_derivative_order &&
           is_full_range_exact_cpu_values(strategy) &&
           std::all_of(system.shells.begin(), system.shells.end(),
-                      [](const core::Shell& shell) { return shell.angular_momentum <= 3; })) {
+                      [](const core::Shell& shell) { return shell.angular_momentum <= 4; })) {
         constexpr std::size_t dense_elements = (64U << 20) / sizeof(double);
         const auto cartesian = molecule::cartesian_ao_count(system);
         if (cartesian && cartesian > dense_elements / cartesian / cartesian / cartesian) {
@@ -1131,6 +1131,9 @@ std::vector<double> PreparedFockPlan::overlap_orthogonalizer(
 }
 const DensityFittingScfData* PreparedFockPlan::cpu_fitted_data() const noexcept {
   return impl_->cpu_view && impl_->fitted ? &*impl_->fitted : nullptr;
+}
+const integrals::PackedSphericalEri* PreparedFockPlan::cpu_packed_eri() const noexcept {
+  return impl_->packed_eri ? &*impl_->packed_eri : nullptr;
 }
 std::size_t PreparedFockPlan::cpu_observation_capacity() const noexcept {
   const auto* fitted = cpu_fitted_data();

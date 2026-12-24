@@ -8,6 +8,10 @@
 #include "scf/cuda_fock_provider.hpp"
 #include "scf/initial_guess/eigen_operation.hpp"
 
+namespace generativeqc::integrals {
+class PackedSphericalEri;
+}
+
 namespace generativeqc::scf {
 namespace initial_guess {
 class OverlapOrthogonalizer;
@@ -159,6 +163,8 @@ class PreparedFockPlan {
       initial_guess::OverlapOrthogonalizer* external_cache = nullptr) const;
   /** CPU accounting borrows the actual DF owner, including its AO data. */
   const DensityFittingScfData* cpu_fitted_data() const noexcept;
+  /** Immutable eightfold-packed CPU Coulomb ERI when prepared on the packed path. */
+  const integrals::PackedSphericalEri* cpu_packed_eri() const noexcept;
   /** Host numerical bytes counted by the CPU SCF observer. Shared AO data is
    * charged once; metadata, CUDA buffers and opaque libraries have other owners.
    * This preserves the reference observer's capacity (not logical-size) contract.

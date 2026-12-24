@@ -66,6 +66,44 @@ export function execute(module, job) {
         module._gqc_web_set_solvation(1.0, 0);
       }
     }
+    if (typeof module._gqc_web_set_spin_mode === "function") {
+      module._gqc_web_set_spin_mode(job.brokenSymmetry ? 1 : 0, job.restrictedOpen ? 1 : 0);
+    }
+    if (typeof module._gqc_web_set_casscf_space === "function") {
+      const ne = Number.isInteger(job.casscf?.activeElectrons) ? job.casscf.activeElectrons : 0;
+      const no = Number.isInteger(job.casscf?.activeOrbitals) ? job.casscf.activeOrbitals : 0;
+      module._gqc_web_set_casscf_space(Math.max(0, ne), Math.max(0, no));
+    }
+    if (typeof module._gqc_web_set_constraints === "function") {
+      const cList = Array.isArray(job.constraints) ? job.constraints : [];
+      if (cList.length) {
+        const cCount = cList.length;
+        const kindsPtr = allocate(cCount * 4);
+        const atomsPtr = allocate(cCount * 4 * 4);
+        const targetsPtr = allocate(cCount * 8);
+        const kindCodes = new Int32Array(cCount);
+        const atomBuf = new Int32Array(cCount * 4);
+        const targetBuf = new Float64Array(cCount);
+        const kindMap = {distance: 0, bond: 0, angle: 1, dihedral: 2, torsion: 2};
+        for (let i = 0; i < cCount; ++i) {
+          const c = cList[i];
+          const code = typeof c.kind === "number" ? c.kind : (kindMap[String(c.kind || "").toLowerCase()] ?? 0);
+          kindCodes[i] = code;
+          const a = Array.isArray(c.atoms) ? c.atoms : [];
+          atomBuf[4 * i + 0] = a[0] ?? 0;
+          atomBuf[4 * i + 1] = a[1] ?? 0;
+          atomBuf[4 * i + 2] = a[2] ?? 0;
+          atomBuf[4 * i + 3] = a[3] ?? 0;
+          targetBuf[i] = Number.isFinite(c.target) ? c.target : NaN;
+        }
+        module.HEAP32.set(kindCodes, kindsPtr / 4);
+        module.HEAP32.set(atomBuf, atomsPtr / 4);
+        module.HEAPF64.set(targetBuf, targetsPtr / 8);
+        module._gqc_web_set_constraints(kindsPtr, atomsPtr, targetsPtr, cCount);
+      } else {
+        module._gqc_web_set_constraints(0, 0, 0, 0);
+      }
+    }
     const args = [numbers, xyz, count, job.charge, job.multiplicity, method, basis, grid,
       template, basisData?.length ?? 0, auxiliary, job.auxiliaryData?.length ?? 0];
     let status;
@@ -108,6 +146,9 @@ export function execute(module, job) {
     }
     return {...result, wasmSeconds: (performance.now() - started) / 1000};
   } finally {
+    if (typeof module._gqc_web_set_constraints === "function") module._gqc_web_set_constraints(0, 0, 0, 0);
+    if (typeof module._gqc_web_set_casscf_space === "function") module._gqc_web_set_casscf_space(0, 0);
+    if (typeof module._gqc_web_set_spin_mode === "function") module._gqc_web_set_spin_mode(0, 0);
     if (typeof module._gqc_web_set_solvation === "function") module._gqc_web_set_solvation(1.0, 0);
     if (typeof module._gqc_web_set_options === "function") module._gqc_web_set_options(0, 0, 0, 0);
     for (const pointer of pointers.reverse()) module._free(pointer);
