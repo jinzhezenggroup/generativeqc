@@ -71,6 +71,7 @@ def test_periodic_hse06_capabilities_and_omega_identity() -> None:
     """HSE06 advertises full periodic capabilities, includes omega in MethodIR identity, and fails closed on molecules."""
     for method in ("hse06-rks", "hse06-uks"):
         calc = Calculator(method, basis="sto-3g", device="cpu")
+        assert calc.capabilities.supported_properties == frozenset()
         pc = calc.capabilities.periodic
         assert pc is not None
         assert pc.supported is True

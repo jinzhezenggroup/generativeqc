@@ -1797,7 +1797,23 @@ class _CalculatorExecutionMixin:
                         "smearing_width_eh or electronic_temperature_k"
                     )
         if self._capabilities.family == "density_functional":
-            by_element = getattr(self._basis, "by_element", None)
+            basis_obj = self._basis
+            if isinstance(basis_obj, str):
+                from .resources_hf import _resource_basis_snapshot
+
+                try:
+                    basis_obj = _resource_basis_snapshot(
+                        basis_obj, self._representation_name, self._library
+                    )
+                except (
+                    FileNotFoundError,
+                    KeyError,
+                    LookupError,
+                    TypeError,
+                    ValueError,
+                ):
+                    basis_obj = None
+            by_element = getattr(basis_obj, "by_element", None)
             ecp_core_total = sum(
                 int(getattr(by_element[atom.atomic_number], "ecp_core_electrons", 0))
                 if by_element is not None and atom.atomic_number in by_element
@@ -1935,6 +1951,10 @@ class _CalculatorExecutionMixin:
             from ._provider_initialization_lifetime import require_no_pending_owner
 
             require_no_pending_owner()
+        if periodic_cell is None and not self._capabilities.supported_properties:
+            raise NotImplementedError(
+                f"method {self._method_name!r} is only admitted for periodic Cell calculations"
+            )
         default_properties = properties is None
         if default_properties:
             if periodic_cell is not None:

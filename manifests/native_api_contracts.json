@@ -2502,7 +2502,7 @@
     "generativeqc_calculation_periodic_dfpt_qpoint_v1": {
       "kind": "c-function",
       "header": "include/generativeqc/periodic_response.h",
-      "signature_sha256": "fa05558efaa20086c145f7e2bbd290f84fbc8ee8c0ec3056c80d9b1cd7e85ef8",
+      "signature_sha256": "8b473b3e9ab309aac2e7f861bef170cb6e94bf9a317d393f25ebed82bd502555",
       "required_facets": [
         "behavior",
         "errors",

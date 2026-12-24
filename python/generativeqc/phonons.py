@@ -1,8 +1,9 @@
 """Periodic atomic Hessian-vector products, supercell force constants, and phonons.
 
 Builds exact harmonic second derivatives at fixed direct lattice from
-GenerativeQC's native CPU and CUDA analytic periodic force engines (``gfn2-xtb``,
-``pbe-rks``, ``r2scan-rks``, and ``pbe0-rks``), using primitive-cell
+GenerativeQC's native CPU and CUDA analytic periodic force engines (all
+admitted periodic methods including ``gfn2-xtb``, semilocal/meta-GGA RKS/UKS,
+global and screened hybrids, ECPs, and D3/D4 dispersion), using primitive-cell
 translational invariance for supercell force-constant assembly, exact symmetric
 acoustic sum-rule projection, Wigner-Seitz minimum-image dynamical matrices
 ``D(q)``, phonon dispersion, phonon DOS, and harmonic vibrational
@@ -958,6 +959,7 @@ class PeriodicDfptQPointResult:
     cell_identity: str
     periodic_backend: str
     method: str
+    raw_symmetry_error: float = 0.0
 
     def to_payload(self) -> dict[str, object]:
         """Return a detached, JSON-serializable primitive-cell DFPT q-point record."""
@@ -973,6 +975,7 @@ class PeriodicDfptQPointResult:
             "eigenvalues_eh_bohr2_da": self.eigenvalues_eh_bohr2_da.tolist(),
             "iterations": self.iterations,
             "max_residual": self.max_residual,
+            "raw_symmetry_error": self.raw_symmetry_error,
             "cell_identity": self.cell_identity,
             "periodic_backend": self.periodic_backend,
             "method": self.method,

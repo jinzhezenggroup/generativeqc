@@ -52,7 +52,7 @@ generativeqc_status generativeqc_calculation_periodic_cpks_hvp_v1(
 generativeqc_status generativeqc_calculation_periodic_dfpt_qpoint_v1(
     const generativeqc_calculation* calculation, const double* q_fractional, double tolerance,
     uint32_t max_iterations, double* fc_re_out, double* fc_im_out, uint32_t* iterations_out,
-    double* residual_out) {
+    double* residual_out, double* raw_symmetry_error_out) {
   if (!calculation || !q_fractional || !fc_re_out || !fc_im_out || !(tolerance > 0.0) ||
       !std::isfinite(tolerance) || max_iterations == 0u) {
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -80,6 +80,7 @@ generativeqc_status generativeqc_calculation_periodic_dfpt_qpoint_v1(
     std::copy(eval.fc_im.begin(), eval.fc_im.end(), fc_im_out);
     if (iterations_out) *iterations_out = static_cast<uint32_t>(eval.total_iterations);
     if (residual_out) *residual_out = eval.max_residual;
+    if (raw_symmetry_error_out) *raw_symmetry_error_out = eval.raw_symmetry_error;
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
     return generativeqc::api::map_exception(&calculation->context->last_detail);

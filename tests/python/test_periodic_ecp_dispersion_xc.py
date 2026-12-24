@@ -521,3 +521,69 @@ def test_periodic_dispersion_and_general_xc_cuda_parity(method: str) -> None:
     assert abs(cpu.energy - cuda.energy) < 1e-8
     assert np.allclose(cpu.forces, cuda.forces, atol=1e-6)
     assert np.allclose(cpu.stress, cuda.stress, atol=1e-6)
+
+
+def test_periodic_lda_uks_state_string_ecp_and_d3_reference_oracle() -> None:
+    """Verify libxc-uks:LDA state spin_polarized, string-named ECP core count, and periodic D3(BJ) lattice sum."""
+    # 1. libxc-uks:LDA_X sets spin_polarized=True on converged PeriodicState.
+    cell_doublet = _he_h_doublet_cell(a=6.4)
+    calc_lda_uks = gqc.Calculator("libxc-uks:LDA_X", basis="sto-3g", device="cpu")
+    with calc_lda_uks.converge_periodic_state(
+        cell_doublet, kpoints=KPointSampling.gamma()
+    ) as st:
+        assert st.spin_polarized is True
+
+    # 2. ECP basis resolves ecp_core_electrons during Python multiplicity validation.
+    #    Si (Z=14) with lanl2dz has 10 ECP core electrons -> only 4 valence electrons, so
+    #    multiplicity=7 (spin_excess=6 > 4) must be rejected with ValueError even though 6 <= 14.
+    si_bad_mult = Cell(
+        atoms=(gqc.Atom(14, (0.0, 0.0, 0.0)),),
+        lattice=((10.0, 0.0, 0.0), (0.0, 10.0, 0.0), (0.0, 0.0, 10.0)),
+        charge=0,
+        multiplicity=7,
+    )
+    with pytest.raises(ValueError, match=r"multiplicity|electron count"):
+        gqc.Calculator(
+            "pbe-uks", basis=load_ecp_basis("lanl2dz"), device="cpu"
+        ).singlepoint(si_bad_mult)
+
+    # 3. Independent direct periodic lattice-sum D3(BJ) oracle on simple-cubic He (a=7.0 Bohr).
+    #    At a=7.0 Bohr, CN(He) ~ 0, so Grimme D3(BJ) 2-body energy is exact closed-form over T != 0
+    #    with published Grimme PBE parameters (s6=1.0, s8=0.7875, a1=0.4289, a2=4.4407)
+    #    and Grimme DFT-D3 He reference constants (C6=1.5583, r4r2=1.56637132).
+    a_he = 7.0
+    he_cell = Cell(
+        atoms=(gqc.Atom(2, (0.0, 0.0, 0.0)),),
+        lattice=((a_he, 0.0, 0.0), (0.0, a_he, 0.0), (0.0, 0.0, a_he)),
+    )
+    e_pbe = (
+        gqc.Calculator("pbe-rks", basis="sto-3g", device="cpu")
+        .singlepoint(he_cell, properties=("energy",))
+        .energy
+    )
+    e_d3 = (
+        gqc.Calculator("pbe-d3(bj)-rks", basis="sto-3g", device="cpu")
+        .singlepoint(he_cell, properties=("energy",))
+        .energy
+    )
+    e_disp_native = e_d3 - e_pbe
+
+    c6 = 1.5583
+    r4r2 = 1.56637132
+    c8 = 3.0 * c6 * r4r2 * r4r2
+    r0_bj = (c8 / c6) ** 0.5
+    f_bj = 0.4289 * r0_bj + 4.4407
+    e_disp_ref = 0.0
+    n_lim = int(60.0 // a_he) + 2
+    for ix in range(-n_lim, n_lim + 1):
+        for iy in range(-n_lim, n_lim + 1):
+            for iz in range(-n_lim, n_lim + 1):
+                if ix == 0 and iy == 0 and iz == 0:
+                    continue
+                r = a_he * float((ix * ix + iy * iy + iz * iz) ** 0.5)
+                if r > 60.0:
+                    continue
+                e_disp_ref += -0.5 * (
+                    1.0 * c6 / (r**6 + f_bj**6) + 0.7875 * c8 / (r**8 + f_bj**8)
+                )
+    assert abs(e_disp_native - e_disp_ref) < 1.0e-11

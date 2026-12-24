@@ -39,6 +39,8 @@ struct PeriodicDfptQPointResult {
   generativeqc_status failure_status{GENERATIVEQC_STATUS_SUCCESS};
   unsigned total_iterations{0};
   double max_residual{0.0};
+  /** Pre-symmetrization Hermiticity residual max |Phi_raw(q) - Phi_raw(q)^H| (Hartree / Bohr^2). */
+  double raw_symmetry_error{0.0};
   std::size_t natoms{0};
   /** Row-major (3 * nat) x (3 * nat) Hermitian cell-origin force-constant matrix
    * Phi(q) = sum_R Phi(0 k1 alpha, R k2 beta) exp(+i q.R) (Hartree / Bohr^2). */

@@ -480,3 +480,29 @@ def test_periodic_uks_cuda_smeared_bcc_li_matches_cpu() -> None:
     assert rc.stress is not None and rg.stress is not None
     assert abs(rg.energy - rc.energy) < 1e-8
     assert np.max(np.abs(rg.stress - rc.stress)) < 1e-6
+
+
+def test_periodic_uks_make_supercell_multiplicity_scaling_and_force_constants() -> None:
+    """Cell.make_supercell scales spin excess by supercell volume for magnetic UKS phonons."""
+    cell_singlet = _h2_cell(a=6.0, bond=1.55, multiplicity=1)
+    assert cell_singlet.make_supercell((2, 1, 1)).multiplicity == 1
+
+    cell_doublet = _heh_doublet_cell(a=6.4, sep=1.9)
+    sc_doublet = cell_doublet.make_supercell((2, 1, 1))
+    assert sc_doublet.multiplicity == 3  # 1 + (2 - 1) * 2
+
+    cell_triplet = _h2_cell(a=6.0, bond=1.65, multiplicity=3)
+    sc_triplet = cell_triplet.make_supercell((2, 2, 1))
+    assert sc_triplet.multiplicity == 9  # 1 + (3 - 1) * 4
+
+    # Magnetic UKS supercell force constants succeed without spin-parity errors.
+    calc = Calculator("pbe-uks", basis="sto-3g", device="cpu")
+    fc = calc.periodic_force_constants(
+        cell_doublet,
+        supercell=(2, 1, 1),
+        kpoints=KPointSampling.gamma(),
+        step_bohr=1.0e-3,
+    )
+    assert fc.supercell.multiplicity == 3
+    assert fc.force_constants.shape == (2, 4, 3, 3)
+    assert np.all(np.isfinite(fc.force_constants))

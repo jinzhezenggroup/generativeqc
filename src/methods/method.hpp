@@ -97,6 +97,7 @@ struct PeriodicDfptQPointEvaluation {
   bool converged{false};
   unsigned total_iterations{0};
   double max_residual{0.0};
+  double raw_symmetry_error{0.0};
   std::size_t natoms{0};
   std::vector<double> fc_re;
   std::vector<double> fc_im;

@@ -158,13 +158,15 @@ Jacobian $\hat{J}$.
   is intentionally out of scope; build scans externally on top of single-point
   constrained optimizations.
 
+(python-periodic-geometry)=
 ## Periodic fixed-cell and variable-cell optimization
 
-`optimize_geometry(calc, cell, ...)` accepts a periodic `Cell` on admitted
-periodic methods with analytic forces (`gfn2-xtb`, `pbe-rks`, `r2scan-rks`,
-`pbe0-rks`), relaxing atomic coordinates at fixed direct lattice vectors while
-forwarding `kpoints` and `occupations` and returning the relaxed `Cell` in
-`result.cell`.
+`optimize_geometry(calc, cell, ...)` accepts a periodic `Cell` on any admitted
+periodic method with analytic forces (including `gfn2-xtb`, semilocal/meta-GGA
+RKS/UKS, global and screened hybrids, ECPs, and D3/D4 dispersion; see the
+[periodic execution contract](../reference/python_execution_contracts.md#python-periodic-admission)),
+relaxing atomic coordinates at fixed direct lattice vectors while forwarding
+`kpoints` and `occupations` and returning the relaxed `Cell` in `result.cell`.
 
 `optimize_cell(calc, cell, options=CellOptimizationOptions(...))` performs
 joint atomic and lattice-vector enthalpy optimization

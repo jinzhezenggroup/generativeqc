@@ -4652,8 +4652,8 @@
       "profile": "record",
       "facets": {
         "behavior": "docstring",
-        "ownership": "docs/user/geometry_optimization.md#python-geometry-constraints",
-        "values": "docs/user/geometry_optimization.md#python-geometry-diagnostics"
+        "ownership": "docs/user/geometry_optimization.md#python-periodic-geometry",
+        "values": "docs/user/geometry_optimization.md#python-periodic-geometry"
       }
     },
     "generativeqc/geometry.py:CellOptimizationOptions.__post_init__": {
@@ -4661,8 +4661,8 @@
       "profile": "validation",
       "facets": {
         "behavior": "docstring",
-        "errors": "docs/user/geometry_optimization.md#python-geometry-diagnostics",
-        "values": "docs/user/geometry_optimization.md#python-geometry-diagnostics"
+        "errors": "docs/user/geometry_optimization.md#python-periodic-geometry",
+        "values": "docs/user/geometry_optimization.md#python-periodic-geometry"
       }
     },
     "generativeqc/geometry.py:CellOptimizationResult": {
@@ -4670,8 +4670,8 @@
       "profile": "record",
       "facets": {
         "behavior": "docstring",
-        "ownership": "docs/user/geometry_optimization.md#python-geometry-diagnostics",
-        "values": "docs/user/geometry_optimization.md#python-geometry-diagnostics"
+        "ownership": "docs/user/geometry_optimization.md#python-periodic-geometry",
+        "values": "docs/user/geometry_optimization.md#python-periodic-geometry"
       }
     },
     "generativeqc/geometry.py:CellOptimizationResult.to_payload": {
@@ -4820,11 +4820,11 @@
       "kind": "function",
       "profile": "execution",
       "facets": {
-        "backends": "docs/user/geometry_optimization.md#python-geometry-constraints",
+        "backends": "docs/user/geometry_optimization.md#python-periodic-geometry",
         "behavior": "docstring",
-        "errors": "docs/user/geometry_optimization.md#python-geometry-diagnostics",
-        "ownership": "docs/user/geometry_optimization.md#python-geometry-diagnostics",
-        "values": "docs/user/geometry_optimization.md#python-geometry-diagnostics"
+        "errors": "docs/user/geometry_optimization.md#python-periodic-geometry",
+        "ownership": "docs/user/geometry_optimization.md#python-periodic-geometry",
+        "values": "docs/user/geometry_optimization.md#python-periodic-geometry"
       }
     },
     "generativeqc/geometry.py:optimize_geometry": {

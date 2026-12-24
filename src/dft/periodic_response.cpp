@@ -140,9 +140,29 @@ struct PeriodicXcKernelCache {
 constexpr std::size_t kMaxResponseAoCacheBytes = 128ull * 1024ull * 1024ull;
 constexpr std::size_t kResponseAoTilePoints = 2048u;
 
+generativeqc_status classify_response_error_status(const std::string& detail) noexcept {
+  if (detail.find("memory budget") != std::string::npos ||
+      detail.find("maximum_bytes") != std::string::npos ||
+      detail.find("overflows size_t") != std::string::npos ||
+      detail.find("byte count overflowed") != std::string::npos) {
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  }
+  if (detail.find("not implemented") != std::string::npos ||
+      detail.find("not supported") != std::string::npos ||
+      detail.find("currently supports") != std::string::npos ||
+      detail.find("currently requires") != std::string::npos) {
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
+  if (detail.find("did not converge") != std::string::npos) {
+    return GENERATIVEQC_STATUS_NOT_CONVERGED;
+  }
+  return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+}
+
 /** Bounded Bloch AO grid provider: caches full-grid arrays when within
- * `cache_budget_bytes` (matching SCF's 128 MiB cap), and streams 2048-point
- * tiles on demand otherwise so response never performs unbounded AO allocation. */
+ * `cache_budget_bytes` (matching SCF's 128 MiB cap), and otherwise streams
+ * byte-capped tiles whose point count is bounded by `cache_budget_bytes` so
+ * response never exceeds its AO memory allowance regardless of nk and nbf. */
 struct ResponseBlochAoProvider {
   const core::PeriodicCell* cell{nullptr};
   const core::System* orbital_system{nullptr};
@@ -150,6 +170,7 @@ struct ResponseBlochAoProvider {
   const std::vector<core::PeriodicKPoint>* kpoints{nullptr};
   double screening_tolerance{1.0e-13};
   bool cached{false};
+  std::size_t max_tile_points{kResponseAoTilePoints};
   std::vector<CMat> val_k, gx_k, gy_k, gz_k;
 
   bool init(const core::PeriodicCell& cell_in, const core::System& sys_in,
@@ -164,9 +185,16 @@ struct ResponseBlochAoProvider {
     const std::size_t nk = kpts_in.size();
     const std::size_t npts = grid_in.size();
     constexpr std::size_t kPerPoint = 4u * sizeof(Cplx);
-    cached = (nk > 0u && npts > 0u && nbf > 0u && nbf <= cache_budget_bytes / kPerPoint &&
-              nk <= (cache_budget_bytes / kPerPoint) / nbf &&
-              npts <= ((cache_budget_bytes / kPerPoint) / nbf) / nk);
+    if (nk > 0u && nbf > 0u && nbf <= cache_budget_bytes / kPerPoint &&
+        nk <= (cache_budget_bytes / kPerPoint) / nbf) {
+      const std::size_t max_pts_in_budget = ((cache_budget_bytes / kPerPoint) / nbf) / nk;
+      max_tile_points =
+          std::max<std::size_t>(1u, std::min(kResponseAoTilePoints, max_pts_in_budget));
+      cached = (npts > 0u && npts <= max_pts_in_budget);
+    } else {
+      max_tile_points = 1u;
+      cached = false;
+    }
     if (cached) {
       return detail::evaluate_periodic_bloch_ao_grid_cpu(
           cell_in, sys_in, grid_in, kpts_in, screening_tol, val_k, gx_k, gy_k, gz_k, error);
@@ -224,9 +252,10 @@ bool build_periodic_xc_kernel_cache(const detail::PeriodicUnitCellGrid& grid,
   out.hess_w.assign(npts * 25u, 0.0);
 
   const int ndim = needs_tau ? 5 : 4;
+  const std::size_t tile_step = std::max<std::size_t>(1u, ao_k.max_tile_points);
   std::vector<CMat> t_val, t_gx, t_gy, t_gz;
-  for (std::size_t g0 = 0; g0 < npts; g0 += kResponseAoTilePoints) {
-    const std::size_t tile_n = std::min(kResponseAoTilePoints, npts - g0);
+  for (std::size_t g0 = 0; g0 < npts; g0 += tile_step) {
+    const std::size_t tile_n = std::min(tile_step, npts - g0);
     const std::vector<CMat>* p_val = nullptr;
     const std::vector<CMat>* p_gx = nullptr;
     const std::vector<CMat>* p_gy = nullptr;
@@ -366,10 +395,13 @@ bool apply_periodic_xc_kernel_kq(const PeriodicXcKernelCache& cache,
   const bool same_provider = (&ao_bra == &ao_ket);
 
   delta_vxc_kq.assign(nk, CMat(nbf2, {0.0, 0.0}));
+  const std::size_t tile_step = std::max<std::size_t>(
+      1u, same_provider ? ao_bra.max_tile_points
+                        : std::min(ao_bra.max_tile_points, ao_ket.max_tile_points));
   std::vector<CMat> tb_val, tb_gx, tb_gy, tb_gz;
   std::vector<CMat> tk_val, tk_gx, tk_gy, tk_gz;
-  for (std::size_t g0 = 0; g0 < npts; g0 += kResponseAoTilePoints) {
-    const std::size_t tile_n = std::min(kResponseAoTilePoints, npts - g0);
+  for (std::size_t g0 = 0; g0 < npts; g0 += tile_step) {
+    const std::size_t tile_n = std::min(tile_step, npts - g0);
     const std::vector<CMat>* pb_val = nullptr;
     const std::vector<CMat>* pb_gx = nullptr;
     const std::vector<CMat>* pb_gy = nullptr;
@@ -577,6 +609,193 @@ core::System displace_system_atoms(const core::System& base, const std::vector<d
   return moved;
 }
 
+struct CpksGroundStateContext {
+  core::PeriodicCell cell;
+  std::vector<core::PeriodicKPoint> kpoints;
+  std::size_t nk{};
+  std::size_t nbf{};
+  std::size_t nbf2{};
+  std::size_t nocc{};
+  core::System generated_aux0;
+  const core::System* aux0_ptr{nullptr};
+  const std::vector<CMat>* d0_k{nullptr};
+  std::vector<CMat> s0_k, f0_k;
+  std::vector<CMat> c_occ_k, c_virt_k, w0_k;
+  std::vector<std::vector<double>> eps_occ_k, eps_virt_k;
+  std::vector<std::size_t> nvirt_k;
+  bool is_pbe0{false};
+  bool is_hse06{false};
+  bool has_exx{false};
+  double ax{0.0};
+  double madelung_const{0.0};
+  integrals::PeriodicRsGdfKPoints df0;
+  integrals::PeriodicRsGdfKPointsExchange exx_df0;
+  detail::PeriodicUnitCellGrid grid;
+  ResponseBlochAoProvider ao_k;
+  PeriodicXcKernelCache xc_cache;
+};
+
+// Build the reusable unperturbed CPKS ground-state & linear-response kernel context once
+// (shared across all 3 * nat Cartesian modes during Gamma-point DFPT).
+bool build_cpks_ground_state_context(const core::System& orbital_system,
+                                     const core::System* auxiliary_basis,
+                                     const PeriodicRksOptions& rks_options,
+                                     const PeriodicRksResult& converged_scf,
+                                     CpksGroundStateContext& ctx,
+                                     generativeqc_status& failure_status, std::string& error) {
+  ctx = {};
+  failure_status = GENERATIVEQC_STATUS_SUCCESS;
+  if (!core::PeriodicCell::create(orbital_system.periodic.lattice, orbital_system.periodic.pbc,
+                                  ctx.cell, error)) {
+    failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    return false;
+  }
+  ctx.kpoints = converged_scf.scf_kpoints;
+  ctx.nk = ctx.kpoints.size();
+  double wsum = 0.0;
+  for (const auto& kp : ctx.kpoints) wsum += kp.weight;
+  if (!(wsum > 0.0) || !std::isfinite(wsum)) {
+    failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    error = "periodic CPKS HVP k-point weights must have a positive finite sum";
+    return false;
+  }
+  for (auto& kp : ctx.kpoints) kp.weight /= wsum;
+
+  ctx.nbf = converged_scf.nbf;
+  ctx.nbf2 = ctx.nbf * ctx.nbf;
+  if (orbital_system.electron_count <= 0 || (orbital_system.electron_count % 2) != 0) {
+    failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    error = "periodic CPKS HVP requires an even positive electron count";
+    return false;
+  }
+  ctx.nocc = static_cast<std::size_t>(orbital_system.electron_count / 2);
+
+  // Resolve auxiliary basis (auto-generated even-tempered when not explicitly supplied).
+  ctx.aux0_ptr = auxiliary_basis;
+  if (ctx.aux0_ptr == nullptr) {
+    if (!integrals::make_even_tempered_auxiliary_basis(orbital_system, ctx.generated_aux0, error)) {
+      failure_status = classify_response_error_status(error);
+      return false;
+    }
+    ctx.aux0_ptr = &ctx.generated_aux0;
+  }
+
+  // 1. Reconstruct converged unperturbed S_0(k), F_0(k), C_0(k), eps_0(k), D_0(k), W_0(k).
+  ctx.d0_k = &converged_scf.scf_densities_k;
+  if (!detail::evaluate_periodic_rks_fixed_density_fock_and_forces_cpu(
+          orbital_system, ctx.aux0_ptr, ctx.kpoints, *ctx.d0_k, nullptr, rks_options, &ctx.s0_k,
+          &ctx.f0_k, nullptr, error)) {
+    failure_status = classify_response_error_status(error);
+    return false;
+  }
+
+  ctx.c_occ_k.resize(ctx.nk);
+  ctx.c_virt_k.resize(ctx.nk);
+  ctx.w0_k.resize(ctx.nk);
+  ctx.eps_occ_k.resize(ctx.nk);
+  ctx.eps_virt_k.resize(ctx.nk);
+  ctx.nvirt_k.assign(ctx.nk, 0u);
+  for (std::size_t m = 0; m < ctx.nk; ++m) {
+    CMat x_m;
+    std::size_t nmo = 0;
+    if (!detail::build_periodic_canonical_orthogonalizer_complex_pub(
+            ctx.s0_k[m], ctx.nbf, rks_options.overlap_lindep_threshold, x_m, nmo, error)) {
+      failure_status = classify_response_error_status(error);
+      return false;
+    }
+    if (ctx.nocc > nmo) {
+      failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      error = "periodic CPKS HVP basis has fewer independent orbitals than occupied pairs";
+      return false;
+    }
+    std::vector<double> eps_m;
+    CMat coeff_m;
+    detail::solve_canonical_roothaan_complex_pub(ctx.f0_k[m], x_m, ctx.nbf, nmo, eps_m, coeff_m);
+    const std::size_t nvirt = nmo - ctx.nocc;
+    ctx.nvirt_k[m] = nvirt;
+    ctx.c_occ_k[m] = extract_mo_block(coeff_m, ctx.nbf, nmo, 0u, ctx.nocc);
+    ctx.c_virt_k[m] = extract_mo_block(coeff_m, ctx.nbf, nmo, ctx.nocc, nvirt);
+    ctx.eps_occ_k[m].assign(eps_m.begin(), eps_m.begin() + static_cast<std::ptrdiff_t>(ctx.nocc));
+    ctx.eps_virt_k[m].assign(eps_m.begin() + static_cast<std::ptrdiff_t>(ctx.nocc), eps_m.end());
+    if (nvirt > 0u && (ctx.eps_virt_k[m][0] - ctx.eps_occ_k[m][ctx.nocc - 1u]) <= 1.0e-6) {
+      failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+      error = "periodic CPKS HVP requires a strictly positive HOMO-LUMO gap";
+      return false;
+    }
+    ctx.w0_k[m] = build_rks_ewd(ctx.c_occ_k[m], ctx.eps_occ_k[m], ctx.nbf, ctx.nocc);
+  }
+
+  // 2. Build linear-response Fock operator K[delta_D] = dJ[dD] - (ax/2) dK[dD] + dV_xc[dD].
+  const bool is_program = (rks_options.xc_functional == PeriodicXcFunctional::Program);
+  ctx.is_pbe0 = (rks_options.xc_functional == PeriodicXcFunctional::Pbe0) ||
+                (is_program && rks_options.exact_exchange_fraction > 0.0);
+  ctx.is_hse06 = (rks_options.xc_functional == PeriodicXcFunctional::Hse06);
+  ctx.has_exx = ctx.is_pbe0 || ctx.is_hse06;
+  ctx.ax = is_program ? rks_options.exact_exchange_fraction : (ctx.has_exx ? 0.25 : 0.0);
+
+  integrals::PeriodicGaussianOptions gopt;
+  gopt.screening_tolerance = rks_options.screening_tolerance;
+  gopt.ewald_eta_override = rks_options.ewald_eta_override;
+  gopt.df_omega_override = rks_options.df_omega_override;
+  gopt.df_metric_threshold = rks_options.df_metric_threshold;
+  gopt.df_memory_budget_bytes = rks_options.df_memory_budget_bytes;
+
+  if (!integrals::build_periodic_rs_gdf_kpoints(ctx.cell, orbital_system, *ctx.aux0_ptr,
+                                                ctx.kpoints, ctx.s0_k, gopt, ctx.df0, error)) {
+    failure_status = classify_response_error_status(error);
+    return false;
+  }
+
+  if (ctx.has_exx) {
+    integrals::PeriodicGaussianOptions gopt_exx = gopt;
+    if (ctx.is_hse06) gopt_exx.exchange_sr_omega = rks_options.exchange_sr_omega;
+    if (ctx.is_pbe0) {
+      std::array<std::size_t, 3> kmesh{1u, 1u, 1u};
+      if (!integrals::infer_uniform_kpoint_mesh(ctx.kpoints, kmesh, error)) {
+        failure_status = classify_response_error_status(error);
+        return false;
+      }
+      if (!integrals::evaluate_periodic_madelung_constant(
+              ctx.cell, kmesh, rks_options.ewald_eta_override, rks_options.screening_tolerance,
+              ctx.madelung_const, nullptr, error)) {
+        failure_status = classify_response_error_status(error);
+        return false;
+      }
+    }
+    if (!integrals::build_periodic_rs_gdf_kpoints_exchange(ctx.cell, orbital_system, *ctx.aux0_ptr,
+                                                           ctx.kpoints, ctx.s0_k, gopt_exx,
+                                                           ctx.exx_df0, error)) {
+      failure_status = classify_response_error_status(error);
+      return false;
+    }
+  }
+
+  if (!detail::build_periodic_becke_grid(ctx.cell, orbital_system, rks_options.grid_spec,
+                                         rks_options.grid_level, ctx.grid, error)) {
+    failure_status = classify_response_error_status(error);
+    return false;
+  }
+  if (!ctx.ao_k.init(ctx.cell, orbital_system, ctx.grid, ctx.kpoints, ctx.nbf,
+                     rks_options.screening_tolerance, kMaxResponseAoCacheBytes, error)) {
+    failure_status = classify_response_error_status(error);
+    return false;
+  }
+  if (!build_periodic_xc_kernel_cache(ctx.grid, ctx.kpoints, ctx.nbf, ctx.ao_k, *ctx.d0_k,
+                                      rks_options, ctx.xc_cache, error)) {
+    failure_status = classify_response_error_status(error);
+    return false;
+  }
+  return true;
+}
+
+bool solve_periodic_cpks_hvp_with_context(
+    const core::System& orbital_system, const core::System* auxiliary_basis,
+    const PeriodicRksOptions& rks_options,
+    const std::optional<methods::named_ks::Dispersion>& dispersion,
+    const std::vector<double>& unit_dir, double dir_norm,
+    const PeriodicResponseOptions& response_options, const CpksGroundStateContext& ctx,
+    PeriodicCpksHvpResult& result, std::string& error);
+
 }  // namespace
 
 bool solve_periodic_cpks_hvp(const core::System& orbital_system,
@@ -657,79 +876,46 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
   std::vector<double> unit_dir(n3);
   for (std::size_t i = 0; i < n3; ++i) unit_dir[i] = (direction[i] / dir_max_abs) / scaled_norm;
 
-  core::PeriodicCell cell;
-  if (!core::PeriodicCell::create(orbital_system.periodic.lattice, orbital_system.periodic.pbc,
-                                  cell, error)) {
+  CpksGroundStateContext ctx;
+  generativeqc_status ctx_status = GENERATIVEQC_STATUS_SUCCESS;
+  if (!build_cpks_ground_state_context(orbital_system, auxiliary_basis, rks_options, converged_scf,
+                                       ctx, ctx_status, error)) {
+    result.failure_status = ctx_status;
     return false;
   }
-  std::vector<core::PeriodicKPoint> kpoints = converged_scf.scf_kpoints;
-  const std::size_t nk = kpoints.size();
-  double wsum = 0.0;
-  for (const auto& kp : kpoints) wsum += kp.weight;
-  if (!(wsum > 0.0) || !std::isfinite(wsum)) {
-    error = "periodic CPKS HVP k-point weights must have a positive finite sum";
-    return false;
-  }
-  for (auto& kp : kpoints) kp.weight /= wsum;
+  return solve_periodic_cpks_hvp_with_context(orbital_system, auxiliary_basis, rks_options,
+                                              dispersion, unit_dir, dir_norm, response_options, ctx,
+                                              result, error);
+}
 
-  const std::size_t nbf = converged_scf.nbf;
-  const std::size_t nbf2 = nbf * nbf;
-  if (orbital_system.electron_count <= 0 || (orbital_system.electron_count % 2) != 0) {
-    error = "periodic CPKS HVP requires an even positive electron count";
-    return false;
-  }
-  const std::size_t nocc = static_cast<std::size_t>(orbital_system.electron_count / 2);
+namespace {
 
-  // Resolve auxiliary basis (auto-generated even-tempered when not explicitly supplied).
-  core::System generated_aux0;
-  const core::System* aux0_ptr = auxiliary_basis;
-  if (aux0_ptr == nullptr) {
-    if (!integrals::make_even_tempered_auxiliary_basis(orbital_system, generated_aux0, error)) {
-      return false;
-    }
-    aux0_ptr = &generated_aux0;
-  }
+bool solve_periodic_cpks_hvp_with_context(
+    const core::System& orbital_system, const core::System* auxiliary_basis,
+    const PeriodicRksOptions& rks_options,
+    const std::optional<methods::named_ks::Dispersion>& dispersion,
+    const std::vector<double>& unit_dir, double dir_norm,
+    const PeriodicResponseOptions& response_options, const CpksGroundStateContext& ctx,
+    PeriodicCpksHvpResult& result, std::string& error) {
+  result = {};
+  const std::size_t n3 = unit_dir.size();
+  result.hvp.assign(n3, 0.0);
+  const std::size_t nk = ctx.nk;
+  const std::size_t nbf = ctx.nbf;
+  const std::size_t nbf2 = ctx.nbf2;
+  const std::size_t nocc = ctx.nocc;
+  const auto& kpoints = ctx.kpoints;
+  const auto& d0_k = *ctx.d0_k;
+  const auto& s0_k = ctx.s0_k;
+  const auto& f0_k = ctx.f0_k;
+  const auto& c_occ_k = ctx.c_occ_k;
+  const auto& c_virt_k = ctx.c_virt_k;
+  const auto& eps_occ_k = ctx.eps_occ_k;
+  const auto& eps_virt_k = ctx.eps_virt_k;
+  const auto& nvirt_k = ctx.nvirt_k;
+  const auto& w0_k = ctx.w0_k;
 
-  // 1. Reconstruct converged unperturbed S_0(k), F_0(k), C_0(k), eps_0(k), D_0(k), W_0(k).
-  const auto& d0_k = converged_scf.scf_densities_k;
-  std::vector<CMat> s0_k, f0_k;
-  if (!detail::evaluate_periodic_rks_fixed_density_fock_and_forces_cpu(
-          orbital_system, aux0_ptr, kpoints, d0_k, nullptr, rks_options, &s0_k, &f0_k, nullptr,
-          error)) {
-    return false;
-  }
-
-  std::vector<CMat> c_occ_k(nk), c_virt_k(nk), w0_k(nk);
-  std::vector<std::vector<double>> eps_occ_k(nk), eps_virt_k(nk);
-  std::vector<std::size_t> nvirt_k(nk, 0u);
-  for (std::size_t m = 0; m < nk; ++m) {
-    CMat x_m;
-    std::size_t nmo = 0;
-    if (!detail::build_periodic_canonical_orthogonalizer_complex_pub(
-            s0_k[m], nbf, rks_options.overlap_lindep_threshold, x_m, nmo, error)) {
-      return false;
-    }
-    if (nocc > nmo) {
-      error = "periodic CPKS HVP basis has fewer independent orbitals than occupied pairs";
-      return false;
-    }
-    std::vector<double> eps_m;
-    CMat coeff_m;
-    detail::solve_canonical_roothaan_complex_pub(f0_k[m], x_m, nbf, nmo, eps_m, coeff_m);
-    const std::size_t nvirt = nmo - nocc;
-    nvirt_k[m] = nvirt;
-    c_occ_k[m] = extract_mo_block(coeff_m, nbf, nmo, 0u, nocc);
-    c_virt_k[m] = extract_mo_block(coeff_m, nbf, nmo, nocc, nvirt);
-    eps_occ_k[m].assign(eps_m.begin(), eps_m.begin() + static_cast<std::ptrdiff_t>(nocc));
-    eps_virt_k[m].assign(eps_m.begin() + static_cast<std::ptrdiff_t>(nocc), eps_m.end());
-    if (nvirt > 0u && (eps_virt_k[m][0] - eps_occ_k[m][nocc - 1u]) <= 1.0e-6) {
-      error = "periodic CPKS HVP requires a strictly positive HOMO-LUMO gap";
-      return false;
-    }
-    w0_k[m] = build_rks_ewd(c_occ_k[m], eps_occ_k[m], nbf, nocc);
-  }
-
-  // 2. Fixed-density skeleton directional derivatives at R0 +/- h * unit_dir (ZERO SCF!).
+  // Fixed-density skeleton directional derivatives at R0 +/- h * unit_dir (ZERO SCF!).
   constexpr double kGeomStep = 1.0e-4;
   const core::System orb_p = displace_system_atoms(orbital_system, unit_dir, +kGeomStep);
   const core::System orb_m = displace_system_atoms(orbital_system, unit_dir, -kGeomStep);
@@ -749,19 +935,21 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
           orb_p, aux_p_ptr, kpoints, d0_k, &w0_k, rks_options, &sp_k, &fp_k, &forces_p, error) ||
       !detail::evaluate_periodic_rks_fixed_density_fock_and_forces_cpu(
           orb_m, aux_m_ptr, kpoints, d0_k, &w0_k, rks_options, &sm_k, &fm_k, &forces_m, error)) {
+    result.failure_status = classify_response_error_status(error);
     return false;
   }
 
   if (dispersion.has_value()) {
     dispersion::PeriodicDispersionResult disp_p, disp_m;
     bool disp_oom = false;
-    if (!dispersion::evaluate_periodic_dispersion(cell, orb_p, *dispersion, true, false, disp_p,
+    if (!dispersion::evaluate_periodic_dispersion(ctx.cell, orb_p, *dispersion, true, false, disp_p,
                                                   error, response_options.dispersion_maximum_bytes,
                                                   &disp_oom) ||
-        !dispersion::evaluate_periodic_dispersion(cell, orb_m, *dispersion, true, false, disp_m,
+        !dispersion::evaluate_periodic_dispersion(ctx.cell, orb_m, *dispersion, true, false, disp_m,
                                                   error, response_options.dispersion_maximum_bytes,
                                                   &disp_oom)) {
-      if (disp_oom) result.failure_status = GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+      result.failure_status =
+          disp_oom ? GENERATIVEQC_STATUS_OUT_OF_MEMORY : classify_response_error_status(error);
       return false;
     }
     for (std::size_t i = 0; i < n3; ++i) {
@@ -784,84 +972,28 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
     hvp_skel[i] = -(forces_p[i] - forces_m[i]) * inv_2h;
   }
 
-  // 3. Build linear-response Fock operator K[delta_D] = dJ[dD] - (ax/2) dK[dD] + dV_xc[dD].
-  const bool is_program = (rks_options.xc_functional == PeriodicXcFunctional::Program);
-  const bool is_pbe0 = (rks_options.xc_functional == PeriodicXcFunctional::Pbe0) ||
-                       (is_program && rks_options.exact_exchange_fraction > 0.0);
-  const bool is_hse06 = (rks_options.xc_functional == PeriodicXcFunctional::Hse06);
-  const bool has_exx = is_pbe0 || is_hse06;
-  const double ax = is_program ? rks_options.exact_exchange_fraction : (has_exx ? 0.25 : 0.0);
-
-  integrals::PeriodicGaussianOptions gopt;
-  gopt.screening_tolerance = rks_options.screening_tolerance;
-  gopt.ewald_eta_override = rks_options.ewald_eta_override;
-  gopt.df_omega_override = rks_options.df_omega_override;
-  gopt.df_metric_threshold = rks_options.df_metric_threshold;
-  gopt.df_memory_budget_bytes = rks_options.df_memory_budget_bytes;
-
-  integrals::PeriodicRsGdfKPoints df0;
-  if (!integrals::build_periodic_rs_gdf_kpoints(cell, orbital_system, *aux0_ptr, kpoints, s0_k,
-                                                gopt, df0, error)) {
-    return false;
-  }
-
-  double madelung_const = 0.0;
-  integrals::PeriodicRsGdfKPointsExchange exx_df0;
-  if (has_exx) {
-    integrals::PeriodicGaussianOptions gopt_exx = gopt;
-    if (is_hse06) gopt_exx.exchange_sr_omega = rks_options.exchange_sr_omega;
-    if (is_pbe0) {
-      std::array<std::size_t, 3> kmesh{1u, 1u, 1u};
-      if (!integrals::infer_uniform_kpoint_mesh(kpoints, kmesh, error)) return false;
-      if (!integrals::evaluate_periodic_madelung_constant(
-              cell, kmesh, rks_options.ewald_eta_override, rks_options.screening_tolerance,
-              madelung_const, nullptr, error)) {
-        return false;
-      }
-    }
-    if (!integrals::build_periodic_rs_gdf_kpoints_exchange(cell, orbital_system, *aux0_ptr, kpoints,
-                                                           s0_k, gopt_exx, exx_df0, error)) {
-      return false;
-    }
-  }
-
-  detail::PeriodicUnitCellGrid grid;
-  if (!detail::build_periodic_becke_grid(cell, orbital_system, rks_options.grid_spec,
-                                         rks_options.grid_level, grid, error)) {
-    return false;
-  }
-  ResponseBlochAoProvider ao_k;
-  if (!ao_k.init(cell, orbital_system, grid, kpoints, nbf, rks_options.screening_tolerance,
-                 kMaxResponseAoCacheBytes, error)) {
-    return false;
-  }
-  PeriodicXcKernelCache xc_cache;
-  if (!build_periodic_xc_kernel_cache(grid, kpoints, nbf, ao_k, d0_k, rks_options, xc_cache,
-                                      error)) {
-    return false;
-  }
-
   auto apply_kernel_k = [&](const std::vector<CMat>& delta_d_k,
                             std::vector<CMat>& delta_f_resp_k) -> bool {
     std::vector<CMat> dj_k, dk_k, dvxc_k;
-    if (!df0.build_coulomb_j(delta_d_k, dj_k, error)) return false;
-    if (has_exx && !exx_df0.build_exchange_k(delta_d_k, dk_k, error)) return false;
-    if (!apply_periodic_xc_kernel_kq(xc_cache, kpoints, ao_k, ao_k, delta_d_k, dvxc_k, error)) {
+    if (!ctx.df0.build_coulomb_j(delta_d_k, dj_k, error)) return false;
+    if (ctx.has_exx && !ctx.exx_df0.build_exchange_k(delta_d_k, dk_k, error)) return false;
+    if (!apply_periodic_xc_kernel_kq(ctx.xc_cache, kpoints, ctx.ao_k, ctx.ao_k, delta_d_k, dvxc_k,
+                                     error)) {
       return false;
     }
     delta_f_resp_k.assign(nk, CMat(nbf2, {0.0, 0.0}));
     for (std::size_t m = 0; m < nk; ++m) {
       CMat s_dd_s;
-      if (has_exx && is_pbe0 && madelung_const != 0.0) {
+      if (ctx.has_exx && ctx.is_pbe0 && ctx.madelung_const != 0.0) {
         const auto s_dd = matmul_nn(s0_k[m], nbf, nbf, delta_d_k[m], nbf);
         s_dd_s = matmul_nn(s_dd, nbf, nbf, s0_k[m], nbf);
       }
       for (std::size_t i = 0; i < nbf2; ++i) {
         Cplx v = dj_k[m][i] + dvxc_k[m][i];
-        if (has_exx) {
-          v -= 0.5 * ax * dk_k[m][i];
-          if (is_pbe0 && madelung_const != 0.0) {
-            v -= 0.5 * ax * madelung_const * s_dd_s[i];
+        if (ctx.has_exx) {
+          v -= 0.5 * ctx.ax * dk_k[m][i];
+          if (ctx.is_pbe0 && ctx.madelung_const != 0.0) {
+            v -= 0.5 * ctx.ax * ctx.madelung_const * s_dd_s[i];
           }
         }
         delta_f_resp_k[m][i] = v;
@@ -1026,6 +1158,7 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
     }
   }
   if (!converged) {
+    result.failure_status = GENERATIVEQC_STATUS_NOT_CONVERGED;
     error = "periodic CPKS Sternheimer linear solver did not converge within max_iterations";
     return false;
   }
@@ -1077,11 +1210,12 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
     }
     std::vector<double> fp_resp, fm_resp;
     if (!detail::evaluate_periodic_rks_fixed_density_fock_and_forces_cpu(
-            orbital_system, aux0_ptr, kpoints, dp_k, &wp_k, rks_options, nullptr, nullptr, &fp_resp,
-            error) ||
+            orbital_system, ctx.aux0_ptr, kpoints, dp_k, &wp_k, rks_options, nullptr, nullptr,
+            &fp_resp, error) ||
         !detail::evaluate_periodic_rks_fixed_density_fock_and_forces_cpu(
-            orbital_system, aux0_ptr, kpoints, dm_k, &wm_k, rks_options, nullptr, nullptr, &fm_resp,
-            error)) {
+            orbital_system, ctx.aux0_ptr, kpoints, dm_k, &wm_k, rks_options, nullptr, nullptr,
+            &fm_resp, error)) {
+      result.failure_status = classify_response_error_status(error);
       return false;
     }
     const double inv_2eta = 0.5 / eta_step;
@@ -1103,6 +1237,8 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
   result.residual = res_norm;
   return true;
 }
+
+}  // namespace
 
 bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
                                 const core::System* auxiliary_basis,
@@ -1162,8 +1298,16 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
                           std::abs(q_frac[2]) <= 1.0e-12);
 
   // Case 1: Gamma-point (q = 0) via exact CPKS HVP across all 3 * nat modes (supports all RKS
-  // functionals including hybrids, ECPs, and D3/D4 dispersion).
+  // functionals including hybrids, ECPs, and D3/D4 dispersion), hoisting shared ground-state
+  // DF, Becke grid, Bloch AO, and XC kernel setup once outside the 3 * nat mode loop.
   if (q_is_zero) {
+    CpksGroundStateContext ctx;
+    generativeqc_status ctx_status = GENERATIVEQC_STATUS_SUCCESS;
+    if (!build_cpks_ground_state_context(orbital_system, auxiliary_basis, rks_options,
+                                         converged_scf, ctx, ctx_status, error)) {
+      result.failure_status = ctx_status;
+      return false;
+    }
     unsigned total_iters = 0;
     double max_res = 0.0;
     std::vector<double> unit(nmodes, 0.0);
@@ -1171,8 +1315,9 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
       std::fill(unit.begin(), unit.end(), 0.0);
       unit[b] = 1.0;
       PeriodicCpksHvpResult hvp_res;
-      if (!solve_periodic_cpks_hvp(orbital_system, auxiliary_basis, rks_options, converged_scf,
-                                   dispersion, unit, response_options, hvp_res, error)) {
+      if (!solve_periodic_cpks_hvp_with_context(orbital_system, auxiliary_basis, rks_options,
+                                                dispersion, unit, 1.0, response_options, ctx,
+                                                hvp_res, error)) {
         result.failure_status = hvp_res.failure_status;
         return false;
       }
@@ -1182,8 +1327,13 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
         result.force_constants_q[a * nmodes + b] = {hvp_res.hvp[a], 0.0};
       }
     }
+    // Record pre-symmetrization asymmetry max |Phi_raw - Phi_raw^T| before symmetrizing.
+    double raw_sym_err = 0.0;
     for (std::size_t a = 0; a < nmodes; ++a) {
       for (std::size_t b = 0; b < a; ++b) {
+        const double diff = std::abs(result.force_constants_q[a * nmodes + b].real() -
+                                     result.force_constants_q[b * nmodes + a].real());
+        raw_sym_err = std::max(raw_sym_err, diff);
         const double sym = 0.5 * (result.force_constants_q[a * nmodes + b].real() +
                                   result.force_constants_q[b * nmodes + a].real());
         result.force_constants_q[a * nmodes + b] = {sym, 0.0};
@@ -1193,6 +1343,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
     result.converged = true;
     result.total_iterations = total_iters;
     result.max_residual = max_res;
+    result.raw_symmetry_error = raw_sym_err;
     return true;
   }
 
@@ -1693,11 +1844,18 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
     }
   }
 
-  // Enforce exact Hermiticity Phi(q) = 0.5 * (Phi(q) + Phi(q)^H).
+  // Record pre-symmetrization Hermiticity residual max |Phi_raw - Phi_raw^H|
+  // before enforcing exact Hermiticity Phi(q) = 0.5 * (Phi(q) + Phi(q)^H).
+  double raw_sym_err = 0.0;
   for (std::size_t a = 0; a < nmodes; ++a) {
+    raw_sym_err =
+        std::max(raw_sym_err, 2.0 * std::abs(result.force_constants_q[a * nmodes + a].imag()));
     result.force_constants_q[a * nmodes + a] = {result.force_constants_q[a * nmodes + a].real(),
                                                 0.0};
     for (std::size_t b = 0; b < a; ++b) {
+      const double diff = std::abs(result.force_constants_q[a * nmodes + b] -
+                                   std::conj(result.force_constants_q[b * nmodes + a]));
+      raw_sym_err = std::max(raw_sym_err, diff);
       const auto sym = 0.5 * (result.force_constants_q[a * nmodes + b] +
                               std::conj(result.force_constants_q[b * nmodes + a]));
       result.force_constants_q[a * nmodes + b] = sym;
@@ -1708,6 +1866,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   result.converged = true;
   result.total_iterations = total_iters;
   result.max_residual = max_res;
+  result.raw_symmetry_error = raw_sym_err;
   return true;
 }
 

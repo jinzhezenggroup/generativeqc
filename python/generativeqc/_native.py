@@ -2249,6 +2249,7 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.POINTER(ctypes.c_double),
             ctypes.POINTER(ctypes.c_uint32),
             ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
         ]
         library.generativeqc_calculation_periodic_dfpt_qpoint_v1.restype = ctypes.c_int
     if hasattr(library, "generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1"):

@@ -141,13 +141,17 @@ bool build_periodic_neighbors(const core::PeriodicCell& cell, const std::vector<
             if (list.size() == list.capacity()) {
               const std::size_t old_cap = list.capacity();
               const std::size_t new_cap = (old_cap == 0u) ? 8u : (old_cap * 2u);
-              std::uint64_t growth_bytes = 0u;
-              if (!tracker.reserve_array(new_cap - old_cap, sizeof(PeriodicNeighbor),
-                                         &growth_bytes)) {
+              const std::uint64_t old_bytes = static_cast<std::uint64_t>(old_cap) *
+                                              static_cast<std::uint64_t>(sizeof(PeriodicNeighbor));
+              std::uint64_t new_bytes = 0u;
+              // Account for the transient coexistence of old + new buffers during
+              // std::vector::reserve() reallocation so peak heap usage never exceeds limit_.
+              if (!tracker.reserve_array(new_cap, sizeof(PeriodicNeighbor), &new_bytes)) {
                 return false;
               }
-              tracked_bytes += growth_bytes;
               list.reserve(new_cap);
+              tracker.release(old_bytes);
+              tracked_bytes += (new_bytes - old_bytes);
             }
             list.push_back(PeriodicNeighbor{j, {dx, dy, dz}, r2, std::sqrt(r2)});
           }
