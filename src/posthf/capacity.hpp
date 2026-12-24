@@ -109,9 +109,17 @@ inline std::size_t rhf_reference_capacity(const core::System& system, unsigned d
         const std::size_t nshells = system.shells.size();
         const std::size_t npairs = (nshells % 2 == 0) ? checked_mul(nshells / 2, nshells + 1)
                                                       : checked_mul(nshells, (nshells + 1) / 2);
-        const std::size_t worker_scratch =
-            checked_add(checked_mul(wasm_worker_cap, checked_mul(quartet_comps, 64U)),
-                        checked_mul(npairs, 2U * sizeof(std::size_t)));
+        // Each worker also allocates a (4*max_l + 1)^4 Coulomb recurrence box
+        // of integrals::detail::Jet elements (112 bytes each; checked next to
+        // Jet in src/integrals/s_integrals_internal.hpp).
+        constexpr std::size_t kCoulombJetBytes = 112U;
+        const std::size_t jet_dim = 4U * max_l + 1U;
+        const std::size_t jet_box =
+            checked_mul(checked_mul(jet_dim, jet_dim), checked_mul(jet_dim, jet_dim));
+        const std::size_t worker_scratch = checked_add(
+            checked_mul(wasm_worker_cap, checked_add(checked_mul(quartet_comps, 64U),
+                                                     checked_mul(jet_box, kCoulombJetBytes))),
+            checked_mul(npairs, 2U * sizeof(std::size_t)));
         return checked_add(checked_add(bytes, packed_bytes), worker_scratch);
       }
     }

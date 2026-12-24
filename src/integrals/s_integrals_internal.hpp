@@ -257,6 +257,8 @@ struct Jet {
     return result;
   }
 };
+static_assert(sizeof(Jet) <= 112U,
+              "Keep posthf/capacity.hpp kCoulombJetBytes aligned with sizeof(Jet)");
 
 template <class Operation>
 Jet binary_operation(const Jet& a, const Jet& b) {
