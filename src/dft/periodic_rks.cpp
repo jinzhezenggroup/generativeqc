@@ -19,6 +19,7 @@
 #include "dft/hse06_point.hpp"
 #include "dft/xc.hpp"
 #include "dft/xc_point.hpp"
+#include "dft/xc_point_response.hpp"
 #include "integrals/periodic_gaussian.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/web_threads.hpp"
@@ -6025,68 +6026,6 @@ inline void gauss_1d_derivs_0123(unsigned l, double a, double x, double exp_ax2,
            exp_ax2;
 }
 
-/** Symmetric 5x5 local XC Hessian wrt (rho, gx, gy, gz, tk=2*tau) via centered FD of first
- * derivatives (vr, vgx, vgy, vgz, vt). */
-void compute_local_xc_hessian_5x5(PeriodicXcFunctional functional, double exchange_sr_omega,
-                                  const SemilocalPointProgram* semilocal_program, bool needs_tau,
-                                  double rho, double gx, double gy, double gz, double tk,
-                                  double h5[5][5]) noexcept {
-  for (int i = 0; i < 5; ++i) {
-    for (int j = 0; j < 5; ++j) h5[i][j] = 0.0;
-  }
-  if (!(rho > 1.0e-12)) return;
-  const int ndim = needs_tau ? 5 : 4;
-  const double base[5]{rho, gx, gy, gz, tk};
-  const double gnorm = std::sqrt(gx * gx + gy * gy + gz * gz);
-  const double steps[5]{
-      std::max(1.0e-7, 1.0e-5 * rho),
-      std::max(1.0e-7, 1.0e-5 * std::max(gnorm, rho)),
-      std::max(1.0e-7, 1.0e-5 * std::max(gnorm, rho)),
-      std::max(1.0e-7, 1.0e-5 * std::max(gnorm, rho)),
-      std::max(1.0e-7, 1.0e-5 * std::max(tk, rho)),
-  };
-  double raw[5][5]{};
-  for (int j = 0; j < ndim; ++j) {
-    double h = steps[j];
-    if (j == 0 && h >= 0.25 * rho) h = 0.1 * rho;
-    if (j == 4 && tk > 0.0 && h >= 0.25 * tk) h = 0.1 * tk;
-    double xp[5]{base[0], base[1], base[2], base[3], base[4]};
-    double xm[5]{base[0], base[1], base[2], base[3], base[4]};
-    xp[j] += h;
-    xm[j] -= h;
-    if (j == 4 && xm[4] < 0.0) {
-      // Forward difference near tau = 0.
-      double e0, vp[5]{}, v0[5]{};
-      const bool ok0 = evaluate_periodic_xc_point_rks_pub(
-          functional, exchange_sr_omega, semilocal_program, base[0], base[1], base[2], base[3],
-          0.5 * base[4], e0, v0[0], v0[1], v0[2], v0[3], v0[4]);
-      const bool okp = evaluate_periodic_xc_point_rks_pub(
-          functional, exchange_sr_omega, semilocal_program, xp[0], xp[1], xp[2], xp[3], 0.5 * xp[4],
-          e0, vp[0], vp[1], vp[2], vp[3], vp[4]);
-      if (ok0 && okp) {
-        for (int i = 0; i < ndim; ++i) raw[i][j] = (vp[i] - v0[i]) / h;
-      }
-      continue;
-    }
-    double ep, em, vp[5]{}, vm[5]{};
-    const bool okp = evaluate_periodic_xc_point_rks_pub(
-        functional, exchange_sr_omega, semilocal_program, xp[0], xp[1], xp[2], xp[3], 0.5 * xp[4],
-        ep, vp[0], vp[1], vp[2], vp[3], vp[4]);
-    const bool okm = evaluate_periodic_xc_point_rks_pub(
-        functional, exchange_sr_omega, semilocal_program, xm[0], xm[1], xm[2], xm[3], 0.5 * xm[4],
-        em, vm[0], vm[1], vm[2], vm[3], vm[4]);
-    if (okp && okm) {
-      const double inv_2h = 0.5 / h;
-      for (int i = 0; i < ndim; ++i) raw[i][j] = (vp[i] - vm[i]) * inv_2h;
-    }
-  }
-  for (int i = 0; i < ndim; ++i) {
-    for (int j = 0; j < ndim; ++j) {
-      h5[i][j] = 0.5 * (raw[i][j] + raw[j][i]);
-    }
-  }
-}
-
 /** Symmetric 3x3 index map (a, b) -> 0..5: (0,0)=0, (0,1)=1, (0,2)=2, (1,1)=3, (1,2)=4, (2,2)=5. */
 inline int sym2_idx(int a, int b) noexcept {
   if (a > b) std::swap(a, b);
@@ -6113,6 +6052,174 @@ inline int sym3_idx(int a, int b, int c) noexcept {
 }
 
 }  // namespace
+
+void compute_periodic_xc_hessian_5x5_rks_cpu(PeriodicXcFunctional functional,
+                                             double exchange_sr_omega,
+                                             const SemilocalPointProgram* semilocal_program,
+                                             bool needs_tau, double rho, double gx, double gy,
+                                             double gz, double tk, double h5[5][5]) noexcept {
+  for (int i = 0; i < 5; ++i) {
+    for (int j = 0; j < 5; ++j) h5[i][j] = 0.0;
+  }
+  if (!(rho > 1.0e-12) || !std::isfinite(rho)) return;
+
+  const double grad[3]{gx, gy, gz};
+
+  // Path 1: Exact analytic second-order AD for PBE and PBE0 via compiler-owned ResponseJet.
+  if (functional == PeriodicXcFunctional::Pbe || functional == PeriodicXcFunctional::Pbe0) {
+    const double x_scale = (functional == PeriodicXcFunctional::Pbe0) ? 0.75 : 1.0;
+    double raw[4][4]{};
+    bool all_ok = true;
+    for (int j = 0; j < 4; ++j) {
+      const double dr = (j == 0) ? 1.0 : 0.0;
+      const double dg[3]{(j == 1) ? 1.0 : 0.0, (j == 2) ? 1.0 : 0.0, (j == 3) ? 1.0 : 0.0};
+      const auto resp = point::restricted_response(true, rho, grad, dr, dg, x_scale, 1.0);
+      if (!resp.valid) {
+        all_ok = false;
+        break;
+      }
+      raw[0][j] = resp.rho[0];
+      raw[1][j] = resp.gradient[0][0];
+      raw[2][j] = resp.gradient[0][1];
+      raw[3][j] = resp.gradient[0][2];
+    }
+    if (all_ok) {
+      for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+          h5[i][j] = 0.5 * (raw[i][j] + raw[j][i]);
+        }
+      }
+      return;
+    }
+  }
+
+  // Path 2: Exact analytic second-order AD for HSE06:
+  //   PBE correlation via ResponseJet + WPBEH screened exchange via Dual2Second.
+  //   Note: e_x^RKS(rho, g) = 2 * e_x^spin(rho/2, g/2) => d^2 e_x^RKS = 0.5 * d^2 e_x^spin.
+  if (functional == PeriodicXcFunctional::Hse06 && std::isfinite(exchange_sr_omega) &&
+      exchange_sr_omega > 0.0) {
+    double raw[4][4]{};
+    bool all_ok = true;
+    for (int j = 0; j < 4; ++j) {
+      const double dr = (j == 0) ? 1.0 : 0.0;
+      const double dg[3]{(j == 1) ? 1.0 : 0.0, (j == 2) ? 1.0 : 0.0, (j == 3) ? 1.0 : 0.0};
+      const auto resp = point::restricted_response(true, rho, grad, dr, dg, 0.0, 1.0);
+      if (!resp.valid) {
+        all_ok = false;
+        break;
+      }
+      raw[0][j] = resp.rho[0];
+      raw[1][j] = resp.gradient[0][0];
+      raw[2][j] = resp.gradient[0][1];
+      raw[3][j] = resp.gradient[0][2];
+    }
+    if (all_ok) {
+      const double grad_spin[3]{0.5 * gx, 0.5 * gy, 0.5 * gz};
+      double h4_ex[4][4]{};
+      point::hse06_detail::eval_hse06_exchange_spin_hessian(0.5 * rho, grad_spin, exchange_sr_omega,
+                                                            0.25, h4_ex);
+      for (int i = 0; i < 4 && all_ok; ++i) {
+        for (int j = 0; j < 4; ++j) {
+          if (!std::isfinite(h4_ex[i][j])) {
+            all_ok = false;
+            break;
+          }
+          raw[i][j] += 0.5 * h4_ex[i][j];
+        }
+      }
+      if (all_ok) {
+        for (int i = 0; i < 4; ++i) {
+          for (int j = 0; j < 4; ++j) {
+            h5[i][j] = 0.5 * (raw[i][j] + raw[j][i]);
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  // Path 3: High-order 4th-order Richardson extrapolation (interior) and 2nd-order 3-point
+  // forward stencil near tau = 0 for r2SCAN, arbitrary compiled SemilocalPointPrograms, and
+  // any rare tail-underflow fallback.
+  const int ndim = needs_tau ? 5 : 4;
+  const double base[5]{rho, gx, gy, gz, tk};
+  const double gnorm = std::sqrt(gx * gx + gy * gy + gz * gz);
+  const double g_scale = std::max(gnorm, 1.0e-3 * rho);
+  const double tk_scale = std::max(tk, 1.0e-3 * rho);
+  const double steps[5]{
+      std::max(1.0e-12, 1.0e-4 * rho),      std::max(1.0e-12, 1.0e-4 * g_scale),
+      std::max(1.0e-12, 1.0e-4 * g_scale),  std::max(1.0e-12, 1.0e-4 * g_scale),
+      std::max(1.0e-12, 1.0e-4 * tk_scale),
+  };
+  auto eval_v = [&](const double x[5], double v_out[5]) -> bool {
+    double e_dummy = 0.0;
+    return evaluate_periodic_xc_point_rks_pub(functional, exchange_sr_omega, semilocal_program,
+                                              x[0], x[1], x[2], x[3], 0.5 * x[4], e_dummy, v_out[0],
+                                              v_out[1], v_out[2], v_out[3], v_out[4]);
+  };
+
+  double raw[5][5]{};
+  for (int j = 0; j < ndim; ++j) {
+    double h = steps[j];
+    if (j == 0 && h >= 0.2 * rho) h = 0.1 * rho;
+    if (j == 4 && tk > 0.0 && h >= 0.2 * tk) h = 0.1 * tk;
+    if (j == 4 && tk < 2.0 * h) {
+      // 2nd-order 3-point forward difference at/near the tau = 0 boundary.
+      double x1[5]{base[0], base[1], base[2], base[3], base[4] + h};
+      double x2[5]{base[0], base[1], base[2], base[3], base[4] + 2.0 * h};
+      double v0[5]{}, v1[5]{}, v2[5]{};
+      const bool ok0 = eval_v(base, v0);
+      const bool ok1 = eval_v(x1, v1);
+      const bool ok2 = eval_v(x2, v2);
+      if (ok0 && ok1 && ok2) {
+        const double inv_2h = 0.5 / h;
+        for (int i = 0; i < ndim; ++i) {
+          raw[i][j] = (-3.0 * v0[i] + 4.0 * v1[i] - v2[i]) * inv_2h;
+        }
+      } else if (ok0 && ok1) {
+        for (int i = 0; i < ndim; ++i) raw[i][j] = (v1[i] - v0[i]) / h;
+      }
+      continue;
+    }
+
+    double xp1[5]{base[0], base[1], base[2], base[3], base[4]};
+    double xm1[5]{base[0], base[1], base[2], base[3], base[4]};
+    double xp2[5]{base[0], base[1], base[2], base[3], base[4]};
+    double xm2[5]{base[0], base[1], base[2], base[3], base[4]};
+    const double h2 = 0.5 * h;
+    xp1[j] += h;
+    xm1[j] -= h;
+    xp2[j] += h2;
+    xm2[j] -= h2;
+
+    double vp1[5]{}, vm1[5]{}, vp2[5]{}, vm2[5]{};
+    const bool okp1 = eval_v(xp1, vp1);
+    const bool okm1 = eval_v(xm1, vm1);
+    const bool okp2 = eval_v(xp2, vp2);
+    const bool okm2 = eval_v(xm2, vm2);
+    if (okp1 && okm1 && okp2 && okm2) {
+      const double inv_2h = 0.5 / h;
+      const double inv_h = 1.0 / h;
+      for (int i = 0; i < ndim; ++i) {
+        const double d_h = (vp1[i] - vm1[i]) * inv_2h;
+        const double d_h2 = (vp2[i] - vm2[i]) * inv_h;
+        raw[i][j] = (4.0 * d_h2 - d_h) / 3.0;
+      }
+    } else if (okp2 && okm2) {
+      const double inv_h = 1.0 / h;
+      for (int i = 0; i < ndim; ++i) raw[i][j] = (vp2[i] - vm2[i]) * inv_h;
+    } else if (okp1 && okm1) {
+      const double inv_2h = 0.5 / h;
+      for (int i = 0; i < ndim; ++i) raw[i][j] = (vp1[i] - vm1[i]) * inv_2h;
+    }
+  }
+
+  for (int i = 0; i < ndim; ++i) {
+    for (int j = 0; j < ndim; ++j) {
+      h5[i][j] = 0.5 * (raw[i][j] + raw[j][i]);
+    }
+  }
+}
 
 bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
     const core::PeriodicCell& cell, const core::System& orbital_system,
@@ -6402,9 +6509,9 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
       return false;
     }
     double h5[5][5];
-    compute_local_xc_hessian_5x5(options.xc_functional, options.exchange_sr_omega,
-                                 options.semilocal_program, needs_tau, rho0, gx0, gy0, gz0, tk0,
-                                 h5);
+    compute_periodic_xc_hessian_5x5_rks_cpu(options.xc_functional, options.exchange_sr_omega,
+                                            options.semilocal_program, needs_tau, rho0, gx0, gy0,
+                                            gz0, tk0, h5);
 
     const double wvr = wg * vr;
     const double wvg[3]{wg * vgx, wg * vgy, wg * vgz};

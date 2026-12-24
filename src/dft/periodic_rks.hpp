@@ -263,6 +263,16 @@ bool evaluate_periodic_xc_point_rks_pub(PeriodicXcFunctional functional, double 
                                         double& exc_out, double& vr_out, double& vgx_out,
                                         double& vgy_out, double& vgz_out, double& vt_out);
 
+/** Compute the symmetric 5x5 local XC kernel Hessian wrt (rho, gx, gy, gz, tk = 2*tau).
+ * Uses exact analytic second-order AD for PBE, PBE0, HSE06, and LDA (via ResponseJet
+ * and Dual2Second), and 4th-order Richardson-extrapolated derivatives for r2SCAN and
+ * general compiled semilocal point programs. */
+void compute_periodic_xc_hessian_5x5_rks_cpu(PeriodicXcFunctional functional,
+                                             double exchange_sr_omega,
+                                             const SemilocalPointProgram* semilocal_program,
+                                             bool needs_tau, double rho, double gx, double gy,
+                                             double gz, double tk, double h5[5][5]) noexcept;
+
 /** Evaluate Bloch AO values and Cartesian gradients on a contiguous slice
  * `[point_offset, point_offset + point_count)` of the periodic unit-cell Becke
  * grid for arbitrary k-points `{k_m}` without materializing the full grid. */

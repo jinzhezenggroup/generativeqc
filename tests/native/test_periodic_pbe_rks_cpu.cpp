@@ -533,6 +533,113 @@ void test_periodic_kpoints_parity_and_invariances() {
   check(max_jk_diff < 1.0e-7, "H2O kpt RS-GDF J(k) omega invariance < 1e-7");
 }
 
+void test_periodic_xc_hessian_analytic_parity() {
+  using dft::PeriodicXcFunctional;
+  using dft::detail::compute_periodic_xc_hessian_5x5_rks_cpu;
+  using dft::detail::evaluate_periodic_xc_point_rks_pub;
+
+  struct Sample {
+    const char* label;
+    PeriodicXcFunctional func;
+    bool needs_tau;
+    double omega;
+    double rho, gx, gy, gz, tk;
+    double tol;
+  };
+  const Sample samples[] = {
+      {"PBE interior", PeriodicXcFunctional::Pbe, false, 0.11, 0.35, 0.12, -0.07, 0.05, 0.0,
+       1.0e-9},
+      {"PBE zero-grad", PeriodicXcFunctional::Pbe, false, 0.11, 0.42, 0.0, 0.0, 0.0, 0.0, 1.0e-9},
+      {"PBE0 interior", PeriodicXcFunctional::Pbe0, false, 0.11, 0.28, -0.09, 0.14, 0.06, 0.0,
+       1.0e-9},
+      {"HSE06 small-w small-s", PeriodicXcFunctional::Hse06, false, 0.11, 0.50, 0.08, -0.05, 0.03,
+       0.0, 1.0e-9},
+      {"HSE06 mid-w small-s", PeriodicXcFunctional::Hse06, false, 0.11, 1.0e-4, 2.0e-6, -1.0e-6,
+       1.5e-6, 0.0, 1.0e-9},
+      {"HSE06 large-w (w>14)", PeriodicXcFunctional::Hse06, false, 0.11, 1.0e-8, 2.0e-11, -1.0e-11,
+       1.5e-11, 0.0, 1.0e-8},
+      {"HSE06 ramp-s (1<s<15)", PeriodicXcFunctional::Hse06, false, 0.11, 0.15, 0.85, -0.45, 0.30,
+       0.0, 1.0e-9},
+      {"HSE06 sat-s (s>15)", PeriodicXcFunctional::Hse06, false, 0.11, 0.02, 1.20, -0.80, 0.60, 0.0,
+       1.0e-9},
+      {"HSE06 zero-grad", PeriodicXcFunctional::Hse06, false, 0.11, 0.30, 0.0, 0.0, 0.0, 0.0,
+       1.0e-9},
+      {"r2SCAN interior", PeriodicXcFunctional::R2scan, true, 0.11, 0.32, 0.11, -0.06, 0.04, 0.45,
+       1.0e-8},
+  };
+
+  for (const auto& s : samples) {
+    double h5[5][5]{};
+    compute_periodic_xc_hessian_5x5_rks_cpu(s.func, s.omega, nullptr, s.needs_tau, s.rho, s.gx,
+                                            s.gy, s.gz, s.tk, h5);
+    const int ndim = s.needs_tau ? 5 : 4;
+    for (int i = 0; i < ndim; ++i) {
+      for (int j = 0; j < ndim; ++j) {
+        check(std::isfinite(h5[i][j]), std::string(s.label) + " finite Hessian");
+        check(std::abs(h5[i][j] - h5[j][i]) == 0.0, std::string(s.label) + " symmetric Hessian");
+      }
+    }
+
+    // Independent 4th-order Richardson centered finite difference reference of first derivatives.
+    const double base[5]{s.rho, s.gx, s.gy, s.gz, s.tk};
+    const double gnorm = std::sqrt(s.gx * s.gx + s.gy * s.gy + s.gz * s.gz);
+    const double g_scale = std::max(gnorm, 1.0e-3 * s.rho);
+    const double steps[5]{
+        std::max(1.0e-16, 1.0e-3 * s.rho),
+        std::max(1.0e-16, 1.0e-3 * g_scale),
+        std::max(1.0e-16, 1.0e-3 * g_scale),
+        std::max(1.0e-16, 1.0e-3 * g_scale),
+        std::max(1.0e-16, 1.0e-3 * std::max(s.tk, 1.0e-3 * s.rho)),
+    };
+    double fd[5][5]{};
+    for (int j = 0; j < ndim; ++j) {
+      const double h = steps[j];
+      double xp1[5]{base[0], base[1], base[2], base[3], base[4]};
+      double xm1[5]{base[0], base[1], base[2], base[3], base[4]};
+      double xp2[5]{base[0], base[1], base[2], base[3], base[4]};
+      double xm2[5]{base[0], base[1], base[2], base[3], base[4]};
+      xp1[j] += h;
+      xm1[j] -= h;
+      xp2[j] += 0.5 * h;
+      xm2[j] -= 0.5 * h;
+      double e0 = 0.0, vp1[5]{}, vm1[5]{}, vp2[5]{}, vm2[5]{};
+      check(evaluate_periodic_xc_point_rks_pub(s.func, s.omega, nullptr, xp1[0], xp1[1], xp1[2],
+                                               xp1[3], 0.5 * xp1[4], e0, vp1[0], vp1[1], vp1[2],
+                                               vp1[3], vp1[4]),
+            std::string(s.label) + " FD +h eval");
+      check(evaluate_periodic_xc_point_rks_pub(s.func, s.omega, nullptr, xm1[0], xm1[1], xm1[2],
+                                               xm1[3], 0.5 * xm1[4], e0, vm1[0], vm1[1], vm1[2],
+                                               vm1[3], vm1[4]),
+            std::string(s.label) + " FD -h eval");
+      check(evaluate_periodic_xc_point_rks_pub(s.func, s.omega, nullptr, xp2[0], xp2[1], xp2[2],
+                                               xp2[3], 0.5 * xp2[4], e0, vp2[0], vp2[1], vp2[2],
+                                               vp2[3], vp2[4]),
+            std::string(s.label) + " FD +h/2 eval");
+      check(evaluate_periodic_xc_point_rks_pub(s.func, s.omega, nullptr, xm2[0], xm2[1], xm2[2],
+                                               xm2[3], 0.5 * xm2[4], e0, vm2[0], vm2[1], vm2[2],
+                                               vm2[3], vm2[4]),
+            std::string(s.label) + " FD -h/2 eval");
+      for (int i = 0; i < ndim; ++i) {
+        const double d1 = (vp1[i] - vm1[i]) / (2.0 * h);
+        const double d2 = (vp2[i] - vm2[i]) / h;
+        fd[i][j] = (4.0 * d2 - d1) / 3.0;
+      }
+    }
+    double max_rel_err = 0.0;
+    for (int i = 0; i < ndim; ++i) {
+      for (int j = 0; j < ndim; ++j) {
+        const double ref = 0.5 * (fd[i][j] + fd[j][i]);
+        const double scale = std::max(1.0, std::abs(ref));
+        max_rel_err = std::max(max_rel_err, std::abs(h5[i][j] - ref) / scale);
+      }
+    }
+    char err_buf[64];
+    std::snprintf(err_buf, sizeof(err_buf), "%.3e", max_rel_err);
+    check(max_rel_err < s.tol,
+          std::string(s.label) + " analytic f_xc Hessian vs FD err=" + err_buf);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -541,6 +648,7 @@ int main() {
   test_periodic_pbe_rks_convergence_and_guards();
   test_periodic_pbe_rks_gradient_invariances_and_forces();
   test_periodic_kpoints_parity_and_invariances();
+  test_periodic_xc_hessian_analytic_parity();
   if (g_failures != 0) {
     std::cerr << g_failures << " periodic PBE RKS CPU native test check(s) failed\n";
     return 1;
