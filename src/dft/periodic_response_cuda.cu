@@ -1,5 +1,4 @@
 #include <cuComplex.h>
-#include <cublas_v2.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -16,6 +15,14 @@ namespace generativeqc::dft {
 namespace {
 
 constexpr int kThreadsPerBlock = 256;
+
+// Portable host+device cuDoubleComplex constructor (NVIDIA nvcc and CuMetal).
+__host__ __device__ inline cuDoubleComplex make_z64(double re, double im) noexcept {
+  cuDoubleComplex z;
+  z.x = re;
+  z.y = im;
+  return z;
+}
 
 class DeviceScope {
  public:
@@ -120,26 +127,66 @@ inline bool check_cuda(cudaError_t st, const char* what, std::string& error) {
   return false;
 }
 
-inline bool check_cublas(cublasStatus_t st, const char* what, std::string& error) {
-  if (st == CUBLAS_STATUS_SUCCESS) return true;
-  error = std::string(what) + ": cuBLAS error " + std::to_string(static_cast<int>(st));
-  return false;
+inline unsigned grid_blocks(std::size_t count) noexcept {
+  return static_cast<unsigned>((count + static_cast<std::size_t>(kThreadsPerBlock) - 1u) /
+                               static_cast<std::size_t>(kThreadsPerBlock));
 }
 
 __device__ inline cuDoubleComplex c_add(cuDoubleComplex a, cuDoubleComplex b) {
-  return make_cuDoubleComplex(a.x + b.x, a.y + b.y);
+  return make_z64(a.x + b.x, a.y + b.y);
 }
 
 __device__ inline cuDoubleComplex c_mul(cuDoubleComplex a, cuDoubleComplex b) {
-  return make_cuDoubleComplex(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+  return make_z64(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+__device__ inline cuDoubleComplex c_mul_conj_a(cuDoubleComplex a, cuDoubleComplex b) {
+  return make_z64(a.x * b.x + a.y * b.y, a.x * b.y - a.y * b.x);
 }
 
 __device__ inline cuDoubleComplex c_mul_conj_b(cuDoubleComplex a, cuDoubleComplex b) {
-  return make_cuDoubleComplex(a.x * b.x + a.y * b.y, a.y * b.x - a.x * b.y);
+  return make_z64(a.x * b.x + a.y * b.y, a.y * b.x - a.x * b.y);
 }
 
 __device__ inline cuDoubleComplex c_scale(double s, cuDoubleComplex a) {
-  return make_cuDoubleComplex(s * a.x, s * a.y);
+  return make_z64(s * a.x, s * a.y);
+}
+
+// z[p] = sum_{m=0}^{nk-1} w_m * sum_{idx=0}^{nbf2-1} conj(L_m[p * nbf2 + idx]) * dD_m[idx].
+__global__ void q_gdf_contract_kernel(std::size_t nk, std::size_t nbf2, std::size_t rank,
+                                      const double* k_weights, const cuDoubleComplex* l_kq,
+                                      const cuDoubleComplex* dd_q, cuDoubleComplex* z_q) {
+  const std::size_t p = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (p >= rank) return;
+  const std::size_t block = rank * nbf2;
+  cuDoubleComplex acc = make_z64(0.0, 0.0);
+  for (std::size_t m = 0; m < nk; ++m) {
+    const double wk = k_weights[m];
+    const cuDoubleComplex* l_col = l_kq + m * block + p * nbf2;
+    const cuDoubleComplex* dd_m = dd_q + m * nbf2;
+    cuDoubleComplex loc = make_z64(0.0, 0.0);
+    for (std::size_t idx = 0; idx < nbf2; ++idx) {
+      loc = c_add(loc, c_mul_conj_a(l_col[idx], dd_m[idx]));
+    }
+    acc = c_add(acc, c_scale(wk, loc));
+  }
+  z_q[p] = acc;
+}
+
+// dJ_m[idx] = sum_{p=0}^{rank-1} L_m[p * nbf2 + idx] * z[p].
+__global__ void q_gdf_scatter_kernel(std::size_t nk, std::size_t nbf2, std::size_t rank,
+                                     const cuDoubleComplex* l_kq, const cuDoubleComplex* z_q,
+                                     cuDoubleComplex* dj_q) {
+  const std::size_t gid = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (gid >= nk * nbf2) return;
+  const std::size_t m = gid / nbf2;
+  const std::size_t idx = gid - m * nbf2;
+  const cuDoubleComplex* l_m = l_kq + m * rank * nbf2 + idx;
+  cuDoubleComplex acc = make_z64(0.0, 0.0);
+  for (std::size_t p = 0; p < rank; ++p) {
+    acc = c_add(acc, c_mul(l_m[p * nbf2], z_q[p]));
+  }
+  dj_q[gid] = acc;
 }
 
 // Pack Hermitian nbf x nbf complex matrix D_k into lower-triangular real/imag vectors:
@@ -168,6 +215,40 @@ __global__ void pack_hermitian_k0_density_kernel(const cuDoubleComplex* d_mat, s
   }
 }
 
+// q[p] += sum_{pair=0}^{nbf_pair-1} (L_re[pair * rank + p] * d_re[pair]
+//                                  + L_im[pair * rank + p] * d_im[pair]).
+__global__ void k0_gdf_contract_kernel(std::size_t nbf_pair, std::size_t rank, const double* l_re,
+                                       const double* l_im, const double* d_re, const double* d_im,
+                                       double* q_vec) {
+  const std::size_t p = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (p >= rank) return;
+  double acc = 0.0;
+  for (std::size_t pair = 0; pair < nbf_pair; ++pair) {
+    const std::size_t off = pair * rank + p;
+    acc += l_re[off] * d_re[pair] + l_im[off] * d_im[pair];
+  }
+  q_vec[p] += acc;
+}
+
+// j_re[pair] = sum_p L_re[pair * rank + p] * q[p], j_im[pair] = sum_p L_im[pair * rank + p] * q[p].
+__global__ void k0_gdf_scatter_kernel(std::size_t nbf_pair, std::size_t rank, const double* l_re,
+                                      const double* l_im, const double* q_vec, double* j_re,
+                                      double* j_im) {
+  const std::size_t pair = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (pair >= nbf_pair) return;
+  const double* lr = l_re + pair * rank;
+  const double* li = l_im + pair * rank;
+  double re = 0.0;
+  double im = 0.0;
+  for (std::size_t p = 0; p < rank; ++p) {
+    const double qp = q_vec[p];
+    re += lr[p] * qp;
+    im += li[p] * qp;
+  }
+  j_re[pair] = re;
+  j_im[pair] = im;
+}
+
 __global__ void unpack_hermitian_k0_j_kernel(const double* j_re_packed, const double* j_im_packed,
                                              std::size_t nbf, cuDoubleComplex* j_mat) {
   const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -181,11 +262,51 @@ __global__ void unpack_hermitian_k0_j_kernel(const double* j_re_packed, const do
   const double re = j_re_packed[idx];
   const double im = j_im_packed[idx];
   if (mu == nu) {
-    j_mat[mu * nbf + mu] = make_cuDoubleComplex(re, 0.0);
+    j_mat[mu * nbf + mu] = make_z64(re, 0.0);
   } else {
-    j_mat[mu * nbf + nu] = make_cuDoubleComplex(re, im);
-    j_mat[nu * nbf + mu] = make_cuDoubleComplex(re, -im);
+    j_mat[mu * nbf + nu] = make_z64(re, im);
+    j_mat[nu * nbf + mu] = make_z64(re, -im);
   }
+}
+
+// Fused T_c[m, g, row] = sum_{k=0}^{nbf-1} conj(D_m[row * nbf + k]) * ket_c[m, g, k]
+// for c in {val, gx, gy, gz}, matching column-major D_m^H * ket_c[m].
+__global__ void xc_t_contract_kernel(std::size_t nk, std::size_t nbf, std::size_t tile_n,
+                                     const cuDoubleComplex* dd_all, const cuDoubleComplex* val_ket,
+                                     const cuDoubleComplex* gx_ket, const cuDoubleComplex* gy_ket,
+                                     const cuDoubleComplex* gz_ket, cuDoubleComplex* t0_all,
+                                     cuDoubleComplex* tx_all, cuDoubleComplex* ty_all,
+                                     cuDoubleComplex* tz_all) {
+  const std::size_t gid = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t total = nk * tile_n * nbf;
+  if (gid >= total) return;
+  const std::size_t row = gid % nbf;
+  const std::size_t tmp = gid / nbf;
+  const std::size_t lg = tmp % tile_n;
+  const std::size_t m = tmp / tile_n;
+
+  const cuDoubleComplex* d_row = dd_all + (m * nbf + row) * nbf;
+  const std::size_t ket_base = (m * tile_n + lg) * nbf;
+  const cuDoubleComplex* pk = val_ket + ket_base;
+  const cuDoubleComplex* gxk = gx_ket + ket_base;
+  const cuDoubleComplex* gyk = gy_ket + ket_base;
+  const cuDoubleComplex* gzk = gz_ket + ket_base;
+
+  cuDoubleComplex a0 = make_z64(0.0, 0.0);
+  cuDoubleComplex ax = make_z64(0.0, 0.0);
+  cuDoubleComplex ay = make_z64(0.0, 0.0);
+  cuDoubleComplex az = make_z64(0.0, 0.0);
+  for (std::size_t k = 0; k < nbf; ++k) {
+    const cuDoubleComplex dk = d_row[k];
+    a0 = c_add(a0, c_mul_conj_a(dk, pk[k]));
+    ax = c_add(ax, c_mul_conj_a(dk, gxk[k]));
+    ay = c_add(ay, c_mul_conj_a(dk, gyk[k]));
+    az = c_add(az, c_mul_conj_a(dk, gzk[k]));
+  }
+  t0_all[gid] = a0;
+  tx_all[gid] = ax;
+  ty_all[gid] = ay;
+  tz_all[gid] = az;
 }
 
 // Compute per-grid-point density perturbation dx[0..4] from pre-multiplied
@@ -215,7 +336,7 @@ __global__ void periodic_xc_kernel_point_and_weight_kernel(
   }
   const std::size_t k_stride = tile_n * nbf;
   if (!any_nz) {
-    const cuDoubleComplex zero = make_cuDoubleComplex(0.0, 0.0);
+    const cuDoubleComplex zero = make_z64(0.0, 0.0);
     for (std::size_t m = 0; m < nk; ++m) {
       const std::size_t base = m * k_stride + lg * nbf;
       for (std::size_t nu = 0; nu < nbf; ++nu) {
@@ -229,7 +350,7 @@ __global__ void periodic_xc_kernel_point_and_weight_kernel(
   }
 
   cuDoubleComplex dx[5];
-  for (int i = 0; i < 5; ++i) dx[i] = make_cuDoubleComplex(0.0, 0.0);
+  for (int i = 0; i < 5; ++i) dx[i] = make_z64(0.0, 0.0);
 
   for (std::size_t m = 0; m < nk; ++m) {
     const double wk = k_weights[m];
@@ -243,13 +364,12 @@ __global__ void periodic_xc_kernel_point_and_weight_kernel(
     const cuDoubleComplex* ty = ty_all + base;
     const cuDoubleComplex* tz = tz_all + base;
 
-    cuDoubleComplex r_k = make_cuDoubleComplex(0.0, 0.0);
-    cuDoubleComplex gx_k = make_cuDoubleComplex(0.0, 0.0);
-    cuDoubleComplex gy_k = make_cuDoubleComplex(0.0, 0.0);
-    cuDoubleComplex gz_k = make_cuDoubleComplex(0.0, 0.0);
-    cuDoubleComplex t_k = make_cuDoubleComplex(0.0, 0.0);
+    cuDoubleComplex r_k = make_z64(0.0, 0.0);
+    cuDoubleComplex gx_k = make_z64(0.0, 0.0);
+    cuDoubleComplex gy_k = make_z64(0.0, 0.0);
+    cuDoubleComplex gz_k = make_z64(0.0, 0.0);
+    cuDoubleComplex t_k = make_z64(0.0, 0.0);
     for (std::size_t mu = 0; mu < nbf; ++mu) {
-      // s0 = conj(t0[mu]), sx = conj(tx[mu]), ...
       r_k = c_add(r_k, c_mul_conj_b(pb[mu], t0[mu]));
       gx_k = c_add(gx_k, c_add(c_mul_conj_b(gxb[mu], t0[mu]), c_mul_conj_b(pb[mu], tx[mu])));
       gy_k = c_add(gy_k, c_add(c_mul_conj_b(gyb[mu], t0[mu]), c_mul_conj_b(pb[mu], ty[mu])));
@@ -268,9 +388,9 @@ __global__ void periodic_xc_kernel_point_and_weight_kernel(
   }
 
   cuDoubleComplex dv[5];
-  for (int i = 0; i < 5; ++i) dv[i] = make_cuDoubleComplex(0.0, 0.0);
+  for (int i = 0; i < 5; ++i) dv[i] = make_z64(0.0, 0.0);
   for (int i = 0; i < ndim; ++i) {
-    cuDoubleComplex acc = make_cuDoubleComplex(0.0, 0.0);
+    cuDoubleComplex acc = make_z64(0.0, 0.0);
     for (int j = 0; j < ndim; ++j) {
       acc = c_add(acc, c_scale(h5[5 * i + j], dx[j]));
     }
@@ -304,19 +424,56 @@ __global__ void periodic_xc_kernel_point_and_weight_kernel(
   }
 }
 
+// Fused dV_xc[m, col * nbf + row] += sum_{g=0}^{tile_n-1} (W0*pb^H + Wx*gxb^H + Wy*gyb^H +
+// Wz*gzb^H) matching column-major W * bra^H accumulation into row-major dV_xc[m, col, row].
+__global__ void xc_v_accum_kernel(std::size_t nk, std::size_t nbf, std::size_t tile_n,
+                                  const cuDoubleComplex* w0_all, const cuDoubleComplex* wx_all,
+                                  const cuDoubleComplex* wy_all, const cuDoubleComplex* wz_all,
+                                  const cuDoubleComplex* val_bra, const cuDoubleComplex* gx_bra,
+                                  const cuDoubleComplex* gy_bra, const cuDoubleComplex* gz_bra,
+                                  cuDoubleComplex* dvxc_all) {
+  const std::size_t gid = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t nbf2 = nbf * nbf;
+  if (gid >= nk * nbf2) return;
+  const std::size_t m = gid / nbf2;
+  const std::size_t rem = gid - m * nbf2;
+  const std::size_t col = rem / nbf;
+  const std::size_t row = rem - col * nbf;
+
+  const std::size_t k_base = m * tile_n * nbf;
+  const cuDoubleComplex* w0_m = w0_all + k_base;
+  const cuDoubleComplex* wx_m = wx_all + k_base;
+  const cuDoubleComplex* wy_m = wy_all + k_base;
+  const cuDoubleComplex* wz_m = wz_all + k_base;
+  const cuDoubleComplex* pb_m = val_bra + k_base;
+  const cuDoubleComplex* gxb_m = gx_bra + k_base;
+  const cuDoubleComplex* gyb_m = gy_bra + k_base;
+  const cuDoubleComplex* gzb_m = gz_bra + k_base;
+
+  cuDoubleComplex acc = dvxc_all[gid];
+  for (std::size_t lg = 0; lg < tile_n; ++lg) {
+    const std::size_t r_idx = lg * nbf + row;
+    const std::size_t c_idx = lg * nbf + col;
+    acc = c_add(acc, c_mul_conj_b(w0_m[r_idx], pb_m[c_idx]));
+    acc = c_add(acc, c_mul_conj_b(wx_m[r_idx], gxb_m[c_idx]));
+    acc = c_add(acc, c_mul_conj_b(wy_m[r_idx], gyb_m[c_idx]));
+    acc = c_add(acc, c_mul_conj_b(wz_m[r_idx], gzb_m[c_idx]));
+  }
+  dvxc_all[gid] = acc;
+}
+
 }  // namespace
 
 struct PeriodicResponseCudaEngine::Impl {
   int device_id{0};
   bool initialized{false};
   cudaStream_t stream{nullptr};
-  cublasHandle_t cublas{nullptr};
 
   // Single-q RS-GDF state
   std::size_t q_nk{0u};
   std::size_t q_nbf{0u};
   std::size_t q_rank{0u};
-  std::vector<double> q_kweights;
+  DeviceArray<double> d_q_kweights;
   DeviceArray<cuDoubleComplex> d_l_kq;
   DeviceArray<cuDoubleComplex> d_dd_q;
   DeviceArray<cuDoubleComplex> d_dj_q;
@@ -356,9 +513,10 @@ struct PeriodicResponseCudaEngine::Impl {
   DeviceArray<cuDoubleComplex> d_w0, d_wx, d_wy, d_wz;
 
   ~Impl() {
-    if (!initialized && stream == nullptr && cublas == nullptr) return;
+    if (!initialized && stream == nullptr) return;
     DeviceScope scope(device_id);
     if (stream != nullptr) (void)cudaStreamSynchronize(stream);
+    d_q_kweights.reset();
     d_l_kq.reset();
     d_dd_q.reset();
     d_dj_q.reset();
@@ -392,10 +550,6 @@ struct PeriodicResponseCudaEngine::Impl {
     d_wx.reset();
     d_wy.reset();
     d_wz.reset();
-    if (cublas != nullptr) {
-      (void)cublasDestroy(cublas);
-      cublas = nullptr;
-    }
     if (stream != nullptr) {
       (void)cudaStreamDestroy(stream);
       stream = nullptr;
@@ -408,72 +562,33 @@ struct PeriodicResponseCudaEngine::Impl {
                           const cuDoubleComplex* val_ket_ptr, const cuDoubleComplex* gx_ket_ptr,
                           const cuDoubleComplex* gy_ket_ptr, const cuDoubleComplex* gz_ket_ptr,
                           std::string& error) {
-    const int nbf_i = static_cast<int>(xc_nbf);
-    const int tile_i = static_cast<int>(tile_n);
-    const std::size_t nbf2 = xc_nbf * xc_nbf;
-    const std::size_t k_stride = tile_n * xc_nbf;
-    const cuDoubleComplex one = make_cuDoubleComplex(1.0, 0.0);
-    const cuDoubleComplex zero = make_cuDoubleComplex(0.0, 0.0);
+    (void)same_bra_ket;
+    const std::size_t t_total = xc_nk * tile_n * xc_nbf;
+    if (t_total == 0u) return true;
 
-    // 1. T_c[m] = D[m]^H * ket_c[m] via cublasZgemm (column-major nbf x tile_n).
-    for (std::size_t m = 0; m < xc_nk; ++m) {
-      const cuDoubleComplex* d_m = d_xc_dd.get() + m * nbf2;
-      const std::size_t off = m * k_stride;
-      if (!check_cublas(
-              cublasZgemm(cublas, CUBLAS_OP_C, CUBLAS_OP_N, nbf_i, tile_i, nbf_i, &one, d_m, nbf_i,
-                          val_ket_ptr + off, nbf_i, &zero, d_t0.get() + off, nbf_i),
-              "periodic XC response ZGEMM T0", error) ||
-          !check_cublas(
-              cublasZgemm(cublas, CUBLAS_OP_C, CUBLAS_OP_N, nbf_i, tile_i, nbf_i, &one, d_m, nbf_i,
-                          gx_ket_ptr + off, nbf_i, &zero, d_tx.get() + off, nbf_i),
-              "periodic XC response ZGEMM Tx", error) ||
-          !check_cublas(
-              cublasZgemm(cublas, CUBLAS_OP_C, CUBLAS_OP_N, nbf_i, tile_i, nbf_i, &one, d_m, nbf_i,
-                          gy_ket_ptr + off, nbf_i, &zero, d_ty.get() + off, nbf_i),
-              "periodic XC response ZGEMM Ty", error) ||
-          !check_cublas(
-              cublasZgemm(cublas, CUBLAS_OP_C, CUBLAS_OP_N, nbf_i, tile_i, nbf_i, &one, d_m, nbf_i,
-                          gz_ket_ptr + off, nbf_i, &zero, d_tz.get() + off, nbf_i),
-              "periodic XC response ZGEMM Tz", error)) {
-        return false;
-      }
+    // 1. T_c[m] = D[m]^H * ket_c[m] (fused across val, gx, gy, gz).
+    xc_t_contract_kernel<<<grid_blocks(t_total), kThreadsPerBlock, 0, stream>>>(
+        xc_nk, xc_nbf, tile_n, d_xc_dd.get(), val_ket_ptr, gx_ket_ptr, gy_ket_ptr, gz_ket_ptr,
+        d_t0.get(), d_tx.get(), d_ty.get(), d_tz.get());
+    if (!check_cuda(cudaGetLastError(), "periodic XC response T contract kernel", error)) {
+      return false;
     }
 
     // 2. Pointwise dx[5] -> h5 * dx -> dv[5] -> weighted ket vectors W0, Wx, Wy, Wz.
-    const unsigned blocks =
-        static_cast<unsigned>((tile_n + kThreadsPerBlock - 1u) / kThreadsPerBlock);
-    periodic_xc_kernel_point_and_weight_kernel<<<blocks, kThreadsPerBlock, 0, stream>>>(
+    periodic_xc_kernel_point_and_weight_kernel<<<grid_blocks(tile_n), kThreadsPerBlock, 0,
+                                                 stream>>>(
         xc_nk, xc_nbf, tile_n, g0, xc_needs_tau, d_xc_kweights.get(), d_hess_w.get(), val_bra_ptr,
         gx_bra_ptr, gy_bra_ptr, gz_bra_ptr, val_ket_ptr, gx_ket_ptr, gy_ket_ptr, gz_ket_ptr,
         d_t0.get(), d_tx.get(), d_ty.get(), d_tz.get(), d_w0.get(), d_wx.get(), d_wy.get(),
         d_wz.get());
     if (!check_cuda(cudaGetLastError(), "periodic XC response point kernel", error)) return false;
 
-    // 3. Accumulate dV_xc[m] += W0 * pb^H + Wx * gxb^H + Wy * gyb^H + Wz * gzb^H via cublasZgemm.
-    (void)same_bra_ket;
-    for (std::size_t m = 0; m < xc_nk; ++m) {
-      cuDoubleComplex* v_m = d_xc_dvxc.get() + m * nbf2;
-      const std::size_t off = m * k_stride;
-      if (!check_cublas(
-              cublasZgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, tile_i, &one,
-                          d_w0.get() + off, nbf_i, val_bra_ptr + off, nbf_i, &one, v_m, nbf_i),
-              "periodic XC response ZGEMM V0", error) ||
-          !check_cublas(
-              cublasZgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, tile_i, &one,
-                          d_wx.get() + off, nbf_i, gx_bra_ptr + off, nbf_i, &one, v_m, nbf_i),
-              "periodic XC response ZGEMM Vx", error) ||
-          !check_cublas(
-              cublasZgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, tile_i, &one,
-                          d_wy.get() + off, nbf_i, gy_bra_ptr + off, nbf_i, &one, v_m, nbf_i),
-              "periodic XC response ZGEMM Vy", error) ||
-          !check_cublas(
-              cublasZgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_C, nbf_i, nbf_i, tile_i, &one,
-                          d_wz.get() + off, nbf_i, gz_bra_ptr + off, nbf_i, &one, v_m, nbf_i),
-              "periodic XC response ZGEMM Vz", error)) {
-        return false;
-      }
-    }
-    return true;
+    // 3. Accumulate dV_xc[m] += W0 * pb^H + Wx * gxb^H + Wy * gyb^H + Wz * gzb^H.
+    const std::size_t v_total = xc_nk * xc_nbf * xc_nbf;
+    xc_v_accum_kernel<<<grid_blocks(v_total), kThreadsPerBlock, 0, stream>>>(
+        xc_nk, xc_nbf, tile_n, d_w0.get(), d_wx.get(), d_wy.get(), d_wz.get(), val_bra_ptr,
+        gx_bra_ptr, gy_bra_ptr, gz_bra_ptr, d_xc_dvxc.get());
+    return check_cuda(cudaGetLastError(), "periodic XC response V accum kernel", error);
   }
 };
 
@@ -489,20 +604,6 @@ bool PeriodicResponseCudaEngine::init(int device_id, std::string& error) {
     impl_->stream = nullptr;
     return false;
   }
-  if (!check_cublas(cublasCreate(&impl_->cublas), "create periodic response cuBLAS handle",
-                    error) ||
-      !check_cublas(cublasSetStream(impl_->cublas, impl_->stream),
-                    "bind periodic response cuBLAS stream", error)) {
-    if (impl_->cublas != nullptr) {
-      (void)cublasDestroy(impl_->cublas);
-      impl_->cublas = nullptr;
-    }
-    if (impl_->stream != nullptr) {
-      (void)cudaStreamDestroy(impl_->stream);
-      impl_->stream = nullptr;
-    }
-    return false;
-  }
   impl_->initialized = true;
   return true;
 }
@@ -512,7 +613,6 @@ bool PeriodicResponseCudaEngine::upload_q_gdf(
     const std::vector<std::vector<std::complex<double>>>& l_kq, std::string& error) {
   DeviceScope scope(impl_->device_id);
   if (!check_cuda(scope.error(), "select CUDA device for q-GDF upload", error)) return false;
-  StreamSyncGuard sync_guard(impl_->stream);
   const std::size_t nk = kpoints.size();
   const std::size_t nbf2 = nbf * nbf;
   const std::size_t block = rank * nbf2;
@@ -529,10 +629,12 @@ bool PeriodicResponseCudaEngine::upload_q_gdf(
   impl_->q_nk = nk;
   impl_->q_nbf = nbf;
   impl_->q_rank = rank;
-  impl_->q_kweights.resize(nk);
-  for (std::size_t m = 0; m < nk; ++m) impl_->q_kweights[m] = kpoints[m].weight;
+  std::vector<double> kw(nk);
+  for (std::size_t m = 0; m < nk; ++m) kw[m] = kpoints[m].weight;
+  StreamSyncGuard sync_guard(impl_->stream);
 
-  if (!impl_->d_l_kq.allocate(nk * block, error) || !impl_->d_dd_q.allocate(nk * nbf2, error) ||
+  if (!impl_->d_q_kweights.upload(kw.data(), nk, impl_->stream, error) ||
+      !impl_->d_l_kq.allocate(nk * block, error) || !impl_->d_dd_q.allocate(nk * nbf2, error) ||
       !impl_->d_dj_q.allocate(nk * nbf2, error) || !impl_->d_z_q.allocate(rank, error)) {
     return false;
   }
@@ -573,7 +675,7 @@ bool PeriodicResponseCudaEngine::apply_coulomb_j_q(
     }
   }
   delta_j_kq.assign(nk, std::vector<std::complex<double>>(nbf2, {0.0, 0.0}));
-  if (rank == 0u || nbf2 == 0u) {
+  if (rank == 0u || nbf2 == 0u || nk == 0u) {
     sync_guard.dismiss();
     return true;
   }
@@ -586,32 +688,17 @@ bool PeriodicResponseCudaEngine::apply_coulomb_j_q(
       return false;
     }
   }
-  if (!impl_->d_z_q.zero(impl_->stream, error)) return false;
 
-  const int m_rows = static_cast<int>(nbf2);
-  const int n_cols = static_cast<int>(rank);
-  const std::size_t block = rank * nbf2;
-  const cuDoubleComplex one = make_cuDoubleComplex(1.0, 0.0);
-  const cuDoubleComplex zero = make_cuDoubleComplex(0.0, 0.0);
+  q_gdf_contract_kernel<<<grid_blocks(rank), kThreadsPerBlock, 0, impl_->stream>>>(
+      nk, nbf2, rank, impl_->d_q_kweights.get(), impl_->d_l_kq.get(), impl_->d_dd_q.get(),
+      impl_->d_z_q.get());
+  if (!check_cuda(cudaGetLastError(), "periodic q-GDF contract kernel", error)) return false;
 
-  // z = sum_m w_m * L_m^H * dD_m
+  q_gdf_scatter_kernel<<<grid_blocks(nk * nbf2), kThreadsPerBlock, 0, impl_->stream>>>(
+      nk, nbf2, rank, impl_->d_l_kq.get(), impl_->d_z_q.get(), impl_->d_dj_q.get());
+  if (!check_cuda(cudaGetLastError(), "periodic q-GDF scatter kernel", error)) return false;
+
   for (std::size_t m = 0; m < nk; ++m) {
-    const cuDoubleComplex alpha = make_cuDoubleComplex(impl_->q_kweights[m], 0.0);
-    if (!check_cublas(cublasZgemv(impl_->cublas, CUBLAS_OP_C, m_rows, n_cols, &alpha,
-                                  impl_->d_l_kq.get() + m * block, m_rows,
-                                  impl_->d_dd_q.get() + m * nbf2, 1, &one, impl_->d_z_q.get(), 1),
-                      "periodic q-GDF ZGEMV contraction", error)) {
-      return false;
-    }
-  }
-  // dJ_m = L_m * z
-  for (std::size_t m = 0; m < nk; ++m) {
-    if (!check_cublas(cublasZgemv(impl_->cublas, CUBLAS_OP_N, m_rows, n_cols, &one,
-                                  impl_->d_l_kq.get() + m * block, m_rows, impl_->d_z_q.get(), 1,
-                                  &zero, impl_->d_dj_q.get() + m * nbf2, 1),
-                      "periodic q-GDF ZGEMV scatter", error)) {
-      return false;
-    }
     if (!check_cuda(
             cudaMemcpyAsync(delta_j_kq[m].data(), impl_->d_dj_q.get() + m * nbf2,
                             nbf2 * sizeof(cuDoubleComplex), cudaMemcpyDeviceToHost, impl_->stream),
@@ -706,7 +793,7 @@ bool PeriodicResponseCudaEngine::apply_coulomb_j_k0(
     }
   }
   delta_j_k.assign(nk, std::vector<std::complex<double>>(nbf2, {0.0, 0.0}));
-  if (rank == 0u || nbf_pair == 0u) {
+  if (rank == 0u || nbf_pair == 0u || nk == 0u) {
     sync_guard.dismiss();
     return true;
   }
@@ -721,45 +808,28 @@ bool PeriodicResponseCudaEngine::apply_coulomb_j_k0(
   }
   if (!impl_->d_q_k0.zero(impl_->stream, error)) return false;
 
-  const unsigned blocks =
-      static_cast<unsigned>((nbf_pair + kThreadsPerBlock - 1u) / kThreadsPerBlock);
-  const int rank_i = static_cast<int>(rank);
-  const int pair_i = static_cast<int>(nbf_pair);
+  const unsigned pair_blocks = grid_blocks(nbf_pair);
+  const unsigned rank_blocks = grid_blocks(rank);
   const std::size_t block = nbf_pair * rank;
-  const double one = 1.0;
-  const double zero = 0.0;
 
-  // L_re/L_im are row-major [nbf_pair x rank] => column-major [rank x nbf_pair].
-  // q = sum_m (L_re_m^T * d_re_m + L_im_m^T * d_im_m) => col-major A * d (CUBLAS_OP_N).
+  // q = sum_m (L_re_m^T * d_re_m + L_im_m^T * d_im_m)
   for (std::size_t m = 0; m < nk; ++m) {
-    pack_hermitian_k0_density_kernel<<<blocks, kThreadsPerBlock, 0, impl_->stream>>>(
+    pack_hermitian_k0_density_kernel<<<pair_blocks, kThreadsPerBlock, 0, impl_->stream>>>(
         impl_->d_dd_k0.get() + m * nbf2, nbf, impl_->k0_kweights[m], impl_->d_d_re_pack.get(),
         impl_->d_d_im_pack.get());
-    if (!check_cuda(cudaGetLastError(), "pack k0-GDF density kernel", error) ||
-        !check_cublas(cublasDgemv(impl_->cublas, CUBLAS_OP_N, rank_i, pair_i, &one,
-                                  impl_->d_l_re_k0.get() + m * block, rank_i,
-                                  impl_->d_d_re_pack.get(), 1, &one, impl_->d_q_k0.get(), 1),
-                      "k0-GDF DGEMV re contract", error) ||
-        !check_cublas(cublasDgemv(impl_->cublas, CUBLAS_OP_N, rank_i, pair_i, &one,
-                                  impl_->d_l_im_k0.get() + m * block, rank_i,
-                                  impl_->d_d_im_pack.get(), 1, &one, impl_->d_q_k0.get(), 1),
-                      "k0-GDF DGEMV im contract", error)) {
-      return false;
-    }
+    if (!check_cuda(cudaGetLastError(), "pack k0-GDF density kernel", error)) return false;
+    k0_gdf_contract_kernel<<<rank_blocks, kThreadsPerBlock, 0, impl_->stream>>>(
+        nbf_pair, rank, impl_->d_l_re_k0.get() + m * block, impl_->d_l_im_k0.get() + m * block,
+        impl_->d_d_re_pack.get(), impl_->d_d_im_pack.get(), impl_->d_q_k0.get());
+    if (!check_cuda(cudaGetLastError(), "k0-GDF contract kernel", error)) return false;
   }
-  // j_re_m = L_re_m * q, j_im_m = L_im_m * q => col-major A^T * q (CUBLAS_OP_T).
+  // j_re_m = L_re_m * q, j_im_m = L_im_m * q
   for (std::size_t m = 0; m < nk; ++m) {
-    if (!check_cublas(cublasDgemv(impl_->cublas, CUBLAS_OP_T, rank_i, pair_i, &one,
-                                  impl_->d_l_re_k0.get() + m * block, rank_i, impl_->d_q_k0.get(),
-                                  1, &zero, impl_->d_j_re_pack.get(), 1),
-                      "k0-GDF DGEMV re scatter", error) ||
-        !check_cublas(cublasDgemv(impl_->cublas, CUBLAS_OP_T, rank_i, pair_i, &one,
-                                  impl_->d_l_im_k0.get() + m * block, rank_i, impl_->d_q_k0.get(),
-                                  1, &zero, impl_->d_j_im_pack.get(), 1),
-                      "k0-GDF DGEMV im scatter", error)) {
-      return false;
-    }
-    unpack_hermitian_k0_j_kernel<<<blocks, kThreadsPerBlock, 0, impl_->stream>>>(
+    k0_gdf_scatter_kernel<<<pair_blocks, kThreadsPerBlock, 0, impl_->stream>>>(
+        nbf_pair, rank, impl_->d_l_re_k0.get() + m * block, impl_->d_l_im_k0.get() + m * block,
+        impl_->d_q_k0.get(), impl_->d_j_re_pack.get(), impl_->d_j_im_pack.get());
+    if (!check_cuda(cudaGetLastError(), "k0-GDF scatter kernel", error)) return false;
+    unpack_hermitian_k0_j_kernel<<<pair_blocks, kThreadsPerBlock, 0, impl_->stream>>>(
         impl_->d_j_re_pack.get(), impl_->d_j_im_pack.get(), nbf, impl_->d_dj_k0.get() + m * nbf2);
     if (!check_cuda(cudaGetLastError(), "unpack k0-GDF J kernel", error) ||
         !check_cuda(

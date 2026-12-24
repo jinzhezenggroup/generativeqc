@@ -19,9 +19,9 @@ After periodic Gaussian DFT SCF (`periodic_rks_cuda.cu`), periodic classical dis
 2. **GPU-native periodic ion-ion Ewald derivatives (`src/integrals/periodic_gaussian_cuda.cu`)**:
    - Implement `evaluate_periodic_ion_ewald_derivatives_cuda` executing direct-space Ewald pair forces/virial and reciprocal-space $G$-vector structure factors, nuclear forces, and strain virial on GPU, and dispatch from all Gamma and $k$-point RKS/UKS derivative paths in `src/dft/periodic_rks_cuda.cu`.
 3. **GPU-resident periodic CPKS/DFPT kernel engine (`src/dft/periodic_response_cuda.cu`)**:
-   - Implement `PeriodicResponseCudaEngine` accelerating both Sternheimer PCG operators on GPU:
-     - Linearized RS-GDF Coulomb $J$ response via `cublasZgemv` (single-$q$ DFPT `L_kq`) and `cublasDgemv` + Hermitian pack/unpack kernels ($q = 0$ CPKS `L_k`).
-     - Linearized periodic $f_{\mathrm{xc}}$ kernel contraction via `cublasZgemm` ($T = D^H \phi_{\mathrm{ket}}$ and $\delta V_{\mathrm{xc}} = \sum W \phi_{\mathrm{bra}}^H$) around a fused pointwise 5x5 XC Hessian kernel, retaining full Bloch AO tables on GPU when cached and streaming bounded tiles otherwise.
+   - Implement `PeriodicResponseCudaEngine` accelerating both Sternheimer PCG operators on GPU with portable pure-CUDA kernels (using `make_z64` and zero vendor cuBLAS calls, keeping `check_vendor_boundaries.py`, NVIDIA wheel host ABI closure, and Apple CuMetal compatibility clean):
+     - Linearized RS-GDF Coulomb $J$ response via `q_gdf_contract_kernel`/`q_gdf_scatter_kernel` (single-$q$ DFPT `L_kq`) and `pack_hermitian_k0_density_kernel`/`k0_gdf_contract_kernel`/`k0_gdf_scatter_kernel`/`unpack_hermitian_k0_j_kernel` ($q = 0$ CPKS `L_k`).
+     - Linearized periodic $f_{\mathrm{xc}}$ kernel contraction via fused `xc_t_contract_kernel` ($T = D^H \phi_{\mathrm{ket}}$) and `xc_v_accum_kernel` ($\delta V_{\mathrm{xc}} = \sum W \phi_{\mathrm{bra}}^H$) around a fused pointwise 5x5 XC Hessian kernel, retaining full Bloch AO tables on GPU when cached and streaming bounded tiles otherwise.
    - Report `periodic_backend=self._periodic_backend` (`"cuda"` on CUDA `PeriodicState`, `"cpu"` on CPU `PeriodicState`) across `cpks_hvp`, `dfpt_qpoint`, and `dfpt_phonons`.
 4. **Honest CUDA ownership & contract documentation**:
    - Register all three new `.cu` files under `manifests/cuda_ownership/files/` and update `docs/reference/python_execution_contracts.md` to reflect exactly which periodic stages run on CUDA versus host setup.
@@ -29,7 +29,7 @@ After periodic Gaussian DFT SCF (`periodic_rks_cuda.cu`), periodic classical dis
 ## Rejected alternatives
 
 - **Duplicating D3/D4/EEQ dispersion math inside a separate periodic CUDA implementation**: Rejected because the existing `d3_bj.hpp`, `d3_zero.hpp`, `d3_atm.hpp`, `d4_eeq.hpp`, and `generated_dispersion_scalar.hpp` headers already carry host/device point evaluators with verified parity.
-- **Using atomicAdd-heavy element-by-element loops for periodic $f_{\mathrm{xc}}$ response matrix assembly**: Rejected in favor of rewriting $\delta V_{\mathrm{xc}}$ as four `cublasZgemm` matrix multiplies over weighted ket AO blocks, eliminating atomic contention while staying bit-for-bit algebraically equivalent across LDA, GGA, and meta-GGA (`needs_tau`).
+- **Calling `cublasZgemv`/`cublasZgemm`/`cublasDgemv` directly inside `periodic_response_cuda.cu`**: Rejected because `cublasZgemv`/`cublasZgemm` are outside the minimal NVIDIA wheel host ABI and vendor-boundary inventory, and `make_cuDoubleComplex` is unavailable on Apple CuMetal; fused pure-CUDA contraction kernels (`xc_t_contract_kernel`, `xc_v_accum_kernel`, `q_gdf_*`, `k0_gdf_*`) avoid atomic contention, keep vendor boundaries clean, and compile identically on both NVIDIA CUDA and CuMetal.
 
 ## Invariants
 
