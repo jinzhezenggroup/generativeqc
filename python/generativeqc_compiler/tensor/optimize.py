@@ -291,7 +291,7 @@ def _is_representable_fraction(value: Fraction, dtype: str) -> bool:
         return False
     if not math.isfinite(as_float):
         return False
-    if dtype == "float32":
+    if dtype in ("float32", "complex64"):
         try:
             packed = struct.pack("!f", as_float)
         except OverflowError:

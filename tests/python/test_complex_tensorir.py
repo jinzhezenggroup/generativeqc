@@ -487,3 +487,68 @@ def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> 
             re_only_prog,
             {"a": np.array([1.0 + 1j * np.inf, 2.0 + 0.0j], dtype=np.complex128)},
         )
+
+
+def test_complex_tensorir_real_ad_fails_closed_and_lowered_ad_works() -> None:
+    """Real AD entry points must fail closed on unlowered complex TensorIR programs."""
+    from fractions import Fraction
+
+    from generativeqc_compiler.tensor.ad_program import linearize, transpose_program
+    from generativeqc_compiler.tensor.autodiff import dot_test, jvp, vjp
+    from generativeqc_compiler.tensor.ir import cast, multiply
+    from generativeqc_compiler.tensor.optimize import _is_representable_fraction
+
+    k = Index("k", IndexSpace("k", "kpoint", 2))
+    r_f64 = input_tensor(
+        "r", TensorSpec((k,), dtype="float64", role="input", differentiable=True)
+    )
+    a_c128 = input_tensor(
+        "a", TensorSpec((k,), dtype="complex128", role="input", differentiable=True)
+    )
+    b_c128 = input_tensor(
+        "b", TensorSpec((k,), dtype="complex128", role="input", differentiable=True)
+    )
+
+    cast_prog = Program({"z": cast(r_f64, "complex128")})
+    mul_prog = Program({"m": multiply(a_c128, b_c128)})
+
+    r_val = np.array([1.0, -2.0], dtype=np.float64)
+    dr_val = np.array([0.5, 0.25], dtype=np.float64)
+    dz_val = np.array([1.0 + 2.0j, -0.5 + 1.5j], dtype=np.complex128)
+    a_val = np.array([1.0 + 0.5j, -0.5 + 1.0j], dtype=np.complex128)
+    b_val = np.array([2.0 - 1.0j, 0.25 + 0.75j], dtype=np.complex128)
+    da_val = np.array([0.1 - 0.2j, 0.3 + 0.4j], dtype=np.complex128)
+
+    for prog, feeds, tangents, cotangents in (
+        (cast_prog, {"r": r_val}, {"r": dr_val}, {"z": dz_val}),
+        (mul_prog, {"a": a_val, "b": b_val}, {"a": da_val}, {"m": dz_val}),
+    ):
+        with pytest.raises(ValueError, match="lower_complex_to_real"):
+            jvp(prog, feeds, tangents)
+        with pytest.raises(ValueError, match="lower_complex_to_real"):
+            vjp(prog, feeds, cotangents)
+        with pytest.raises(ValueError, match="lower_complex_to_real"):
+            dot_test(prog, feeds, tangents, cotangents)
+        with pytest.raises(ValueError, match="lower_complex_to_real"):
+            linearize(prog, tuple(tangents))
+        with pytest.raises(ValueError, match="lower_complex_to_real"):
+            transpose_program(prog, tuple(cotangents))
+
+    # Lowering to real pairs makes all real AD entry points succeed cleanly.
+    mul_lowered = lower_complex_to_real(mul_prog)
+    low_feeds = split_complex_feeds(mul_prog, {"a": a_val, "b": b_val})
+    low_tangents = {"a__re": da_val.real, "a__im": da_val.imag}
+    low_cotangents = {"m__re": dz_val.real, "m__im": dz_val.imag}
+    assert dot_test(mul_lowered, low_feeds, low_tangents, low_cotangents).passed
+    assert (
+        linearize(mul_lowered, tuple(low_tangents)).primal_logical_hash
+        == mul_lowered.logical_hash
+    )
+    assert (
+        transpose_program(mul_lowered, tuple(low_cotangents)).primal_logical_hash
+        == mul_lowered.logical_hash
+    )
+
+    # complex64 rational lifting uses single-precision range checks like float32.
+    assert not _is_representable_fraction(Fraction(10**40), "complex64")
+    assert _is_representable_fraction(Fraction(1, 4), "complex64")

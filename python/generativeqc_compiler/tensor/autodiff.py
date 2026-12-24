@@ -240,6 +240,11 @@ def _validate_reference_context(
     if type(allow_comparison_where) is not bool:
         raise TypeError("allow_comparison_where must be Boolean")
     live = program.live_nodes
+    if any(node.spec.is_complex for node in live):
+        raise ValueError(
+            "complex TensorIR programs are not directly differentiable in real AD; "
+            "lower with lower_complex_to_real() first"
+        )
     if not any(node.spec.dtype == "bool" for node in live):
         return
     error = "Boolean TensorIR data and comparisons are non-differentiable"

@@ -1345,6 +1345,11 @@ def linearize(
     )
     selected_outputs = _select_names(program.outputs, outputs, "output")
     needed = _ancestors(selected_outputs.values())
+    if any(node.spec.is_complex for node in program.live_nodes):
+        raise ValueError(
+            "complex TensorIR programs are not directly differentiable in real AD; "
+            "lower with lower_complex_to_real() first"
+        )
     external_where = (allow_external_mask_where or allow_comparison_where) and any(
         node.op == "where" for node in program.live_nodes
     )
@@ -1584,6 +1589,11 @@ def transpose_program(
         program.outputs, cotangent_outputs, "cotangent output"
     )
     needed = _ancestors(selected_outputs.values())
+    if any(node.spec.is_complex for node in program.live_nodes):
+        raise ValueError(
+            "complex TensorIR programs are not directly differentiable in real AD; "
+            "lower with lower_complex_to_real() first"
+        )
     external_where = (allow_external_mask_where or allow_comparison_where) and any(
         node.op == "where" for node in program.live_nodes
     )
