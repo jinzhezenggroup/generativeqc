@@ -543,7 +543,7 @@ class Cell:
             pbc=self.pbc,
             units=self.units,
             charge=self.charge * nx * ny * nz,
-            multiplicity=1 if self.multiplicity == 1 else self.multiplicity,
+            multiplicity=1 + (self.multiplicity - 1) * nx * ny * nz,
         )
 
     def to_payload(self) -> dict[str, object]:
@@ -2048,7 +2048,7 @@ class PeriodicState:
                 raise RuntimeError("PeriodicState has been closed")
             fn = getattr(
                 self._library,
-                "generativeqc_calculation_periodic_dfpt_qpoint_v1",
+                "generativeqc_calculation_periodic_dfpt_qpoint_v2",
                 None,
             )
             if fn is None:
@@ -2060,6 +2060,7 @@ class PeriodicState:
             im_buf = (ctypes.c_double * (n3 * n3))()
             iters_c = ctypes.c_uint32(0)
             res_c = ctypes.c_double(0.0)
+            raw_sym_c = ctypes.c_double(0.0)
             _native.check(
                 self._library,
                 fn(
@@ -2071,6 +2072,7 @@ class PeriodicState:
                     im_buf,
                     ctypes.byref(iters_c),
                     ctypes.byref(res_c),
+                    ctypes.byref(raw_sym_c),
                 ),
                 context=self._context,
             )
@@ -2094,6 +2096,7 @@ class PeriodicState:
             eigenvectors=evecs.T,
             iterations=int(iters_c.value),
             max_residual=float(res_c.value),
+            raw_symmetry_error=float(raw_sym_c.value),
             cell_identity=self._cell.identity,
             periodic_backend="cpu",
             method=self._method,
@@ -2157,10 +2160,7 @@ class PeriodicState:
             evals[iq] = qres.eigenvalues_eh_bohr2_da
             evecs[iq] = qres.eigenvectors
             fc_q = qres.force_constants_q
-            measured_sym_err = max(
-                measured_sym_err,
-                float(np.max(np.abs(fc_q - fc_q.conj().T))),
-            )
+            measured_sym_err = max(measured_sym_err, float(qres.raw_symmetry_error))
             if all(abs(c - round(c)) <= 1.0e-12 for c in qf):
                 blocks = fc_q.real.reshape(n_prim, 3, n_prim, 3)
                 asr_val = float(np.max(np.abs(np.sum(blocks, axis=2))))

@@ -364,27 +364,30 @@ def _periodic_gfn2_request(
     compute_stress = "stress" in requested_properties
     diis_history = max(2, int(getattr(calculator, "_diis_history", 8)))
 
-    max_nat = max(len(cell.atoms) for cell in cells)
-    max_nbf = max(
-        sum(_gfn2_valence_ao_count(atom.atomic_number) for atom in cell.atoms)
-        for cell in cells
-    )
-    total_nat = sum(len(cell.atoms) for cell in cells)
-
-    # Phase 0..2: persistent one-electron overlap/H0/Hamiltonian (4 matrices) +
-    # retained dipole (3) and quadrupole (6) integral matrices + lattice pair tables.
-    one_e_bytes = (
-        byte_product(4, max_nbf, max_nbf, 8)
-        + byte_product(9, max_nbf, max_nbf, 8)
-        + byte_product(max_nat, max_nat, 16)
-    )
-    # Phase 1..2: SCF density/Fock/eigenvectors/DIIS scratch.
-    scf_bytes = byte_product(4 + diis_history, max_nbf, max_nbf, 8)
-    # Phase 1..2: Ewald multipole electrostatics (amat_sd=3, amat_dd=9, amat_sq=6 -> 18 doubles/pair).
-    ewald_bytes = byte_product(max_nat, 64) + byte_product(
-        max(8, max_nat), max(8, max_nat), 18, 8
-    )
-    # Phase 2..2: analytic nuclear/stress derivative scratch.
+    one_e_bytes = 0
+    scf_bytes = 0
+    ewald_bytes = 0
+    max_nat = 0
+    max_nbf = 0
+    total_nat = 0
+    for cell in cells:
+        nat = len(cell.atoms)
+        nbf = sum(_gfn2_valence_ao_count(atom.atomic_number) for atom in cell.atoms)
+        max_nat = max(max_nat, nat)
+        max_nbf = max(max_nbf, nbf)
+        total_nat += nat
+        # Native periodic GFN2 batch execution retains a dedicated PeriodicSystemExecution
+        # (1e + multipole matrices, SCF/DIIS workspace, and Ewald tables) per cell item.
+        one_e_bytes += (
+            byte_product(4, nbf, nbf, 8)
+            + byte_product(9, nbf, nbf, 8)
+            + byte_product(nat, nat, 16)
+        )
+        scf_bytes += byte_product(4 + diis_history, nbf, nbf, 8)
+        ewald_bytes += byte_product(nat, 64) + byte_product(
+            max(8, nat), max(8, nat), 18, 8
+        )
+    # Phase 2..2: analytic nuclear/stress derivative scratch (one active cell at a time).
     deriv_bytes = (
         byte_product(max_nbf, max_nbf, 8) + byte_product(3 * max_nat + 9, 8)
         if (compute_forces or compute_stress)
@@ -506,17 +509,54 @@ def _periodic_dft_request(
 
     nk = len(resolved_kpoints.kpoints_fractional)
     gamma_only = _is_gamma_only(resolved_kpoints)
-    scalar_bytes = 8 if gamma_only else 16
-    is_uks = str(calculator._method_name).endswith("-uks")
+    ks_options = getattr(calculator, "_ks_options", None)
+    method_ir = None if ks_options is None else getattr(ks_options, "method_ir", None)
+    method_str = str(calculator._method_name)
+    is_uks = (
+        method_ir is not None and getattr(method_ir, "spin", None) == "polarized"
+    ) or method_str.endswith(("-uks", ":uks"))
     spin_channels = 2 if is_uks else 1
     has_exx = bool(periodic_caps.supports_exact_exchange)
+    is_hse06 = False
+    is_program_xc = False
+    if ks_options is not None:
+        from .ks import _is_screened_short_range_hse06_plan
+
+        plan = getattr(ks_options, "execution_plan", None)
+        if plan is not None:
+            is_hse06 = bool(_is_screened_short_range_hse06_plan(plan))
+            semilocal = getattr(plan, "semilocal", None)
+            if semilocal is not None:
+                comps = dict(getattr(semilocal.functional, "components", ()))
+                is_curated = (
+                    not is_hse06
+                    and len(comps) == 2
+                    and (
+                        (comps.get("GGA_X_PBE") == 1 and comps.get("GGA_C_PBE") == 1)
+                        or (
+                            comps.get("MGGA_X_R2SCAN") == 1
+                            and comps.get("MGGA_C_R2SCAN") == 1
+                        )
+                        or (
+                            has_exx
+                            and comps.get("GGA_X_PBE") == 3 / 4
+                            and comps.get("GGA_C_PBE") == 1
+                        )
+                    )
+                )
+                is_program_xc = not is_hse06 and not is_curated
+    # Native periodic DFT routes Gamma UKS, HSE06, and Program functionals through
+    # the complex Bloch k-point path (scalar_bytes=16, no real Gamma AO cache).
+    uses_real_gamma_path = (
+        gamma_only and not is_uks and not is_hse06 and not is_program_xc
+    )
+    scalar_bytes = 8 if uses_real_gamma_path else 16
     diis_history = max(2, int(getattr(calculator, "_diis_history", 8)))
     df_budget = int(getattr(calculator, "_density_fitting_memory_budget_bytes", 0))
 
-    ks_options = getattr(calculator, "_ks_options", None)
     has_meta_gga = False
     has_dispersion = getattr(calculator, "_dispersion_method_ir", None) is not None or (
-        "-d3" in str(calculator._method_name) or "-d4" in str(calculator._method_name)
+        "-d3" in method_str or "-d4" in method_str
     )
     if ks_options is not None:
         semilocal = getattr(ks_options.execution_plan, "semilocal", None)
@@ -540,6 +580,7 @@ def _periodic_dft_request(
     max_grid_points = 1
     any_ecp = False
     total_nat = 0
+    cell_grid_nbf: list[tuple[int, int]] = []
     for cell in cells:
         nat = len(cell.atoms)
         total_nat += nat
@@ -596,10 +637,12 @@ def _periodic_dft_request(
                     "for periodic resource estimation"
                 ),
             )
+        cell_grid_pts = _cell_grid_point_count(calculator, cell)
         max_nat = max(max_nat, nat)
         max_nbf = max(max_nbf, nbf)
         max_naux = max(max_naux, naux)
-        max_grid_points = max(max_grid_points, _cell_grid_point_count(calculator, cell))
+        max_grid_points = max(max_grid_points, cell_grid_pts)
+        cell_grid_nbf.append((cell_grid_pts, nbf))
         any_ecp = any_ecp or cell_ecp
 
     grid_points = max_grid_points
@@ -610,13 +653,33 @@ def _periodic_dft_request(
     one_e_bytes = byte_product(5, nk, max_nbf, max_nbf, scalar_bytes)
 
     # Phase 0..2: RS-GDF auxiliary metric + 3-center L tensors (Coulomb + optional EXX).
-    # Native periodic RS-GDF retains these tensors and rejects calls when their size
-    # exceeds density_fitting_memory_budget_bytes; never understate by faking streaming.
-    aux_metric_bytes = byte_product(nk, max_naux, max_naux, 16)
-    coulomb_3c_bytes = byte_product(nk, max_naux, max_nbf, max_nbf, scalar_bytes)
-    exx_3c_bytes = (
-        byte_product(nk, nk, max_naux, max_nbf, max_nbf, scalar_bytes) if has_exx else 0
-    )
+    # Match native periodic_gaussian.cpp retained byte checks exactly:
+    #   Coulomb (Gamma and k-points): 3*naux^2*8 + 2*nk*(nbf*(nbf+1)/2)*naux*8
+    #   EXX: (2*nk^2*nbf^2*naux + 2*nq*naux^2)*8 where nq = distinct wrapped (k_m - k_n).
+    nbf_pair = max_nbf * (max_nbf + 1) // 2
+    aux_metric_bytes = byte_product(3, max_naux, max_naux, 8)
+    coulomb_3c_bytes = byte_product(2, nk, nbf_pair, max_naux, 8)
+    if has_exx:
+        q_diffs: set[tuple[int, int, int]] = set()
+        # Reduce each coordinate modulo 1 before differencing (matching native
+        # periodic_gaussian.cpp) so extreme finite coordinates like +/-1e308 cannot overflow.
+        kpts_mod = tuple(
+            (math.fmod(k[0], 1.0), math.fmod(k[1], 1.0), math.fmod(k[2], 1.0))
+            for k in resolved_kpoints.kpoints_fractional
+        )
+        for km in kpts_mod:
+            for kn in kpts_mod:
+                dq = tuple(
+                    round(((km[d] - kn[d]) - math.floor(km[d] - kn[d] + 0.5)) * 1e9)
+                    for d in range(3)
+                )
+                q_diffs.add((dq[0], dq[1], dq[2]))
+        nq_exx = max(1, len(q_diffs))
+        exx_3c_bytes = byte_product(
+            2, nk, nk, max_nbf, max_nbf, max_naux, 8
+        ) + byte_product(2, nq_exx, max_naux, max_naux, 8)
+    else:
+        exx_3c_bytes = 0
     rsgdf_bytes = aux_metric_bytes + coulomb_3c_bytes + exx_3c_bytes
     df_infeasible_reason: str | None = None
     if df_budget > 0 and rsgdf_bytes > df_budget:
@@ -626,8 +689,10 @@ def _periodic_dft_request(
         )
 
     # Phase 1..2: periodic Becke grid coordinates/weights + AO/XC workspace.
-    # On CUDA Gamma execution, native code attempts four full-grid AO buffers when
-    # they fit kMaxDeviceAoCacheBytes (256 MiB) and otherwise tiles at 4096 points.
+    # On CUDA real-Gamma execution, native code caches four full-grid AO buffers per
+    # cell when that cell's cache fits kMaxDeviceAoCacheBytes (256 MiB) and otherwise
+    # tiles at 4096 points. Evaluate per cell so a smaller cached cell in a batch with
+    # a larger tiled cell is never underestimated.
     ao_deriv_channels = 10 if compute_derivs else 4
     xc_field_channels = 20 if has_meta_gga else 12
     xc_grid_host_bytes = (
@@ -636,22 +701,18 @@ def _periodic_dft_request(
         + byte_product(host_tile_points, xc_field_channels, spin_channels, 8)
     )
     if is_cuda:
-        cuda_full_ao_cache_bytes = byte_product(grid_points, max_nbf, 4, 8)
-        cuda_caches_full_ao = (
-            gamma_only and cuda_full_ao_cache_bytes <= _CUDA_MAX_DEVICE_AO_CACHE_BYTES
-        )
-        cuda_ao_bytes = (
-            max(
-                cuda_full_ao_cache_bytes,
-                byte_product(
-                    cuda_tile_points, max_nbf, ao_deriv_channels, scalar_bytes
-                ),
+        cuda_ao_bytes = 0
+        for c_pts, c_nbf in cell_grid_nbf:
+            c_tile_pts = min(c_pts, _CUDA_PERIODIC_XC_TILE_POINTS)
+            c_tiled_bytes = byte_product(
+                c_tile_pts, c_nbf, ao_deriv_channels, scalar_bytes
             )
-            if cuda_caches_full_ao
-            else byte_product(
-                cuda_tile_points, max_nbf, ao_deriv_channels, scalar_bytes
-            )
-        )
+            c_full_ao = byte_product(c_pts, c_nbf, 4, 8)
+            if uses_real_gamma_path and c_full_ao <= _CUDA_MAX_DEVICE_AO_CACHE_BYTES:
+                c_ao_bytes = max(c_full_ao, c_tiled_bytes)
+            else:
+                c_ao_bytes = c_tiled_bytes
+            cuda_ao_bytes = max(cuda_ao_bytes, c_ao_bytes)
         xc_grid_device_bytes = (
             byte_product(grid_points, 4, 8)
             + cuda_ao_bytes

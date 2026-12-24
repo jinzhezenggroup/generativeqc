@@ -45,7 +45,7 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_cpks_hvp_
     double tolerance, uint32_t max_iterations, double* hvp_out, uint32_t* iterations_out,
     double* residual_out);
 
-/** @native-contract generativeqc_calculation_periodic_dfpt_qpoint_v1
+/** @native-contract generativeqc_calculation_periodic_dfpt_qpoint_v2
  * @behavior Compute the primitive-cell harmonic force-constant matrix Phi(q) at
  * an arbitrary fractional phonon wavevector q_fractional[3] via Density-Functional
  * Perturbation Theory (DFPT) directly on the primitive unit cell on the CPU host
@@ -58,11 +58,12 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_cpks_hvp_
  * converged primitive-cell SCF state (CPU or CUDA); q_fractional points to 3
  * finite FP64 fractional reciprocal coordinates; tolerance > 0 and
  * max_iterations >= 1 bound the coupled Sternheimer PCG solve; fc_re_out and
- * fc_im_out each point to (3 * natoms)^2 FP64 slots; iterations_out and
- * residual_out are optional.
+ * fc_im_out each point to (3 * natoms)^2 FP64 slots; iterations_out,
+ * residual_out, and raw_symmetry_error_out are optional.
  * @outputs Writes the row-major complex Hermitian cell-origin force-constant matrix
  * Phi_{k1 alpha, k2 beta}(q) = sum_R Phi(0 k1 alpha, R k2 beta) exp(+i q.R) into
- * fc_re_out and fc_im_out, plus optional iteration count and residual norm.
+ * fc_re_out and fc_im_out, plus optional iteration count, residual norm, and
+ * pre-symmetrization Hermiticity residual max |Phi_raw - Phi_raw^H|.
  * @lifetime Borrows calculation without mutating its retained converged SCF state;
  * writes strictly into caller-owned output buffers.
  * @errors INVALID_ARGUMENT for null required pointers, non-finite q_fractional,
@@ -75,10 +76,10 @@ GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_cpks_hvp_
  * @units q_fractional is in dimensionless fractional reciprocal-lattice units;
  * fc_re_out and fc_im_out are in Hartree / Bohr^2.
  */
-GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_dfpt_qpoint_v1(
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_dfpt_qpoint_v2(
     const generativeqc_calculation* calculation, const double* q_fractional, double tolerance,
     uint32_t max_iterations, double* fc_re_out, double* fc_im_out, uint32_t* iterations_out,
-    double* residual_out);
+    double* residual_out, double* raw_symmetry_error_out);
 
 #ifdef __cplusplus
 }

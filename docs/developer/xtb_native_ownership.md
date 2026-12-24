@@ -5,13 +5,17 @@
 GenerativeQC identity. The imported xTBloom C entry-point declarations, version header
 and `include/xtbloom/` interface are retired. The public GenerativeQC ABI is unchanged.
 
-The private execution adapter accepts one molecule, fresh SCC, energy and
-analytic forces. It rejects periodic cells, external charge/response/field
-attachments and other property flags before staging any input bytes. The
-unsupported ALPB model, native periodic topology/integrals/Ewald/multipole
-owners, standalone CUDA request/plan API, diagnostic snapshots, DLPack/result-arena API and CPU batch
-worker/checkpoint infrastructure are removed. The internal SCC graph and its
-bounded fallback remain part of CUDA execution.
+The private molecular execution adapter accepts one molecule, fresh SCC, energy and
+analytic forces; it rejects external charge/response/field attachments and
+unsupported property flags before staging any input bytes. Three-dimensional
+periodic `Cell` execution (energy, analytic forces, and Cauchy stress on CPU and
+CUDA, including `PreparedBatch`) is served by the dedicated native periodic GFN2
+executor (`src/xtb/native/src/runtime/gfn2_periodic_cpu_execution.cpp` and
+`src/xtb/native/src/runtime/gfn2_periodic_cuda_execution.cu`) rather than the molecular
+adapter. The unsupported ALPB model, standalone CUDA request/plan API, diagnostic
+snapshots, DLPack/result-arena API and CPU batch worker/checkpoint infrastructure
+are removed. The internal SCC graph and its bounded fallback remain part of CUDA
+execution.
 
 ## Admitted molecular contract
 
@@ -35,8 +39,8 @@ or admission of arbitrary occupation modes.
 Python singlepoints return detached host results from host molecular inputs.
 The private CUDA descriptor executor additionally validates host/device
 coordinate ingress; that does not create a public DLPack/device-output API.
-Gaussian bases, ECPs, Gaussian density fitting, non-FP64 execution, periodic
-cells, attachments, ragged batches and non-FRESH SCC are not inferred from
+Gaussian bases, ECPs, Gaussian density fitting, non-FP64 execution,
+attachments, ragged molecular batches and non-FRESH SCC are not inferred from
 nearby methods. Rejected descriptor features fail before input staging.
 `clear_cache()` releases retained runtime state without invalidating published
 host results. Nonconvergence raises instead of returning finite-looking science.

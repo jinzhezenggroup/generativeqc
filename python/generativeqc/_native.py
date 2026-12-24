@@ -2239,8 +2239,8 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.POINTER(ctypes.c_double),
         ]
         library.generativeqc_calculation_periodic_cpks_hvp_v1.restype = ctypes.c_int
-    if hasattr(library, "generativeqc_calculation_periodic_dfpt_qpoint_v1"):
-        library.generativeqc_calculation_periodic_dfpt_qpoint_v1.argtypes = [
+    if hasattr(library, "generativeqc_calculation_periodic_dfpt_qpoint_v2"):
+        library.generativeqc_calculation_periodic_dfpt_qpoint_v2.argtypes = [
             ctypes.c_void_p,
             ctypes.POINTER(ctypes.c_double),
             ctypes.c_double,
@@ -2249,8 +2249,9 @@ def load_library(*, device: str | None = None, device_id: int = 0) -> ctypes.CDL
             ctypes.POINTER(ctypes.c_double),
             ctypes.POINTER(ctypes.c_uint32),
             ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
         ]
-        library.generativeqc_calculation_periodic_dfpt_qpoint_v1.restype = ctypes.c_int
+        library.generativeqc_calculation_periodic_dfpt_qpoint_v2.restype = ctypes.c_int
     if hasattr(library, "generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1"):
         library.generativeqc_batch_get_gfn2_periodic_energy_diagnostic_v1.argtypes = [
             ctypes.c_void_p,

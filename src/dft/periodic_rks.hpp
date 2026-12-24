@@ -217,9 +217,11 @@ bool solve_periodic_smeared_occupations(core::PeriodicOccupationScheme scheme,
                                         const std::vector<double>& weights_k,
                                         PeriodicSmearedOccupationResult& out, std::string& error);
 
-/** Solve single-spin UKS smeared occupations f_{m,i}^sigma in [0, 1] so that
- * sum_{m, i} w_m * f_{m, i}^sigma == n_spin, handling empty (n_spin == 0) and
- * completely filled (n_spin == n_mo) channels exactly with variational entropy. */
+/** Solve single-spin UKS smeared occupations f_{m,i}^sigma (bounded in [0, 1] for
+ * Fermi-Dirac and Gaussian, and allowing the small standard Methfessel-Paxton order-1
+ * overshoot) so that sum_{m, i} w_m * f_{m, i}^sigma == n_spin, handling empty
+ * (n_spin == 0) and completely filled (n_spin == n_mo) channels exactly with
+ * variational entropy. */
 bool solve_periodic_smeared_spin_occupations(core::PeriodicOccupationScheme scheme,
                                              double smearing_width_eh, double n_spin,
                                              const std::vector<std::vector<double>>& eps_k,

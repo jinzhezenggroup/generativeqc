@@ -355,3 +355,94 @@ def test_periodic_resource_budget_cuda_admission(
     assert np.isclose(res_ok.energy, res_ref.energy, atol=1e-11)
     assert res_ok.forces is not None and res_ref.forces is not None
     assert np.allclose(res_ok.forces, res_ref.forces, atol=1e-10)
+
+
+def test_periodic_resource_hardening_batches_gamma_rsgdf_and_typed_oom() -> None:
+    """Verify budgeted periodic GFN2 PreparedBatch, exact RS-GDF/complex-Gamma accounting, and typed OOM."""
+    import json
+
+    cell = _h2_cell()
+    cell2 = Cell(
+        atoms=(Atom(1, (0.0, 0.0, 0.0)), Atom(1, (0.0, 0.0, 1.5))),
+        lattice=((6.0, 0.0, 0.0), (0.0, 6.0, 0.0), (0.0, 0.0, 6.0)),
+    )
+
+    # 1. Budgeted periodic gfn2-xtb PreparedBatch routes through periodic resource planning.
+    probe_gfn2 = gqc.Calculator("gfn2-xtb", device="cpu")
+    batch_plan = probe_gfn2.estimate_resources(
+        [cell, cell2], properties=("energy", "forces")
+    ).require_feasible()
+    host_peak = batch_plan.peak_bytes["host"]
+    with pytest.raises(MemoryError):
+        gqc.Calculator(
+            "gfn2-xtb",
+            device="cpu",
+            resource_budget=ResourceBudget(host_bytes=host_peak - 1),
+        ).prepare_batch([cell, cell2])
+    with gqc.Calculator(
+        "gfn2-xtb",
+        device="cpu",
+        resource_budget=ResourceBudget(host_bytes=host_peak),
+    ).prepare_batch([cell, cell2]) as batch:
+        batch_res = batch.execute(properties=("energy", "forces"))
+        assert len(batch_res.items) == 2
+        assert all(
+            item.succeeded and item.converged and item.forces is not None
+            for item in batch_res.items
+        )
+
+    # 2. Gamma RS-GDF estimate matches native 24*naux^2 + 8*naux*nbf*(nbf+1).
+    calc_pbe = gqc.Calculator("pbe-rks", basis="sto-3g", device="cpu")
+    pbe_plan = calc_pbe.estimate_resources(cell).require_feasible()
+    topo = json.loads(pbe_plan.requests[0].identity.topology)
+    nbf, naux = int(topo["max_nbf"]), int(topo["max_naux"])
+    expected_rsgdf = 24 * naux * naux + 8 * naux * nbf * (nbf + 1)
+    est_map = {e.name: e.bytes for e in pbe_plan.requests[0].candidates[0].estimates}
+    assert est_map["periodic_dft_rsgdf_tensors"] == expected_rsgdf
+
+    # 3. Gamma UKS, HSE06, and Program (LDA) route through complex path (scalar_bytes=16).
+    for complex_method in ("pbe-uks", "hse06-rks", "lda-rks"):
+        c_plan = gqc.Calculator(
+            complex_method, basis="sto-3g", device="cpu"
+        ).estimate_resources(cell)
+        c_est = {e.name: e.bytes for e in c_plan.requests[0].candidates[0].estimates}
+        assert (
+            c_est["periodic_dft_one_electron"]
+            == 2 * est_map["periodic_dft_one_electron"]
+        )
+
+    # 4. Native DF memory budget violation raises typed OUT_OF_MEMORY (status 7), not INTERNAL_ERROR (8).
+    with pytest.raises(RuntimeError, match=r"GENERATIVEQC error 7:") as exc_info:
+        gqc.Calculator(
+            "pbe-rks",
+            basis="sto-3g",
+            device="cpu",
+            density_fitting_memory_budget_bytes=1,
+        ).singlepoint(cell)
+    assert "memory budget" in str(exc_info.value).lower()
+
+    # 5. Extreme finite explicit k-points (e.g. +/-1e308) do not overflow HSE06 q-difference estimation.
+    extreme_kpts = KPointSampling.explicit(((1.0e308, 0.0, 0.0), (-1.0e308, 0.0, 0.0)))
+    hse_plan = gqc.Calculator(
+        "hse06-rks", basis="sto-3g", device="cpu"
+    ).estimate_resources(cell, kpoints=extreme_kpts)
+    hse_plan.require_feasible()
+
+    # 6. Periodic GFN2 batch resource estimation scales retained state across cells, and stress replay
+    #    on a batch budgeted only for energy+forces is rejected before native stress execution.
+    p1 = probe_gfn2.estimate_resources(
+        [cell], properties=("energy", "forces")
+    ).require_feasible()
+    p2 = probe_gfn2.estimate_resources(
+        [cell, cell], properties=("energy", "forces")
+    ).require_feasible()
+    assert p2.peak_bytes["host"] > p1.peak_bytes["host"]
+    with gqc.Calculator(
+        "gfn2-xtb",
+        device="cpu",
+        resource_budget=ResourceBudget(host_bytes=p2.peak_bytes["host"]),
+    ).prepare_batch([cell, cell]) as batch:
+        res_ef = batch.execute(properties=("energy", "forces"))
+        assert len(res_ef.items) == 2
+        with pytest.raises(MemoryError):
+            batch.execute(properties=("energy", "forces", "stress"))

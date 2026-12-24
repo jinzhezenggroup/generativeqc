@@ -251,3 +251,78 @@ def test_periodic_cpks_dfpt_fail_closed_contracts() -> None:
         st.cpks_hvp(direction)
     with pytest.raises(RuntimeError):
         st.dfpt_qpoint([0.0, 0.0, 0.0])
+
+
+def test_periodic_dfpt_r2scan_moving_grid_and_cpks_ecp_d4_oom() -> None:
+    """Verify nonzero-q DFPT on meta-GGA r2scan-rks, q=0 CPKS on ECP & D4, true raw_symmetry_error, and typed DF OOM."""
+    # 1. Nonzero-q DFPT for meta-GGA r2scan-rks (with moving Becke grid & weight derivatives)
+    #    matches Gamma-centered (2,1,1) supercell finite differences tightly.
+    cell = _h2_interacting_chain_cell()
+    kpts_gc = KPointSampling.gamma_centered((2, 1, 1))
+    calc_r2 = Calculator("r2scan-rks", basis="sto-3g", device="cpu")
+    fc_sc = calc_r2.periodic_force_constants(
+        cell,
+        supercell=(2, 1, 1),
+        kpoints=KPointSampling.gamma(),
+        step_bohr=5.0e-4,
+        symmetrize=False,
+        project_acoustic_sum_rule=False,
+    )
+    with calc_r2.converge_periodic_state(cell, kpoints=kpts_gc) as st:
+        qres = st.dfpt_qpoint([0.5, 0.0, 0.0], tolerance=1.0e-10, max_iterations=64)
+        np.testing.assert_allclose(
+            qres.dynamical_matrix_q,
+            fc_sc.dynamical_matrix([0.5, 0.0, 0.0]),
+            atol=1.5e-4,
+            rtol=5.0e-4,
+        )
+        assert np.isfinite(qres.raw_symmetry_error)
+        assert 0.0 <= qres.raw_symmetry_error < 1.0e-9
+        assert "raw_symmetry_error" in qres.to_payload()
+
+    # 2. q=0 CPKS HVP with periodic D4 dispersion matches centered force FD.
+    cell_d4 = _h2_cubic_cell(7.0)
+    direction = np.array([[0.3, -0.2, 0.1], [-0.25, 0.15, -0.05]], dtype=np.float64)
+    calc_d4 = Calculator("pbe-d4-rks", basis="sto-3g", device="cpu")
+    hvp_d4_cpks = calc_d4.periodic_cpks_hvp(
+        cell_d4, direction, kpoints=KPointSampling.gamma(), tolerance=1.0e-10
+    )
+    hvp_d4_fd = calc_d4.hessian_vector_product(cell_d4, direction)
+    np.testing.assert_allclose(
+        hvp_d4_cpks.value, hvp_d4_fd.value, atol=2.0e-4, rtol=5.0e-4
+    )
+
+    # 3. q=0 CPKS HVP with periodic scalar ECP (lanl2dz on SiH2) matches centered force FD.
+    from generativeqc.ecp import load_ecp_basis
+
+    sih2 = Cell(
+        atoms=(
+            ("Si", (0.0, 0.0, 0.0)),
+            ("H", (2.1, 1.8, 0.0)),
+            ("H", (-2.1, 1.8, 0.0)),
+        ),
+        lattice=((11.0, 0.0, 0.0), (0.0, 11.0, 0.0), (0.0, 0.0, 11.0)),
+    )
+    dir_sih2 = np.array(
+        [[0.2, -0.1, 0.05], [-0.15, 0.2, -0.1], [0.1, 0.05, -0.15]], dtype=np.float64
+    )
+    calc_ecp = Calculator("pbe-rks", basis=load_ecp_basis("lanl2dz"), device="cpu")
+    hvp_ecp_cpks = calc_ecp.periodic_cpks_hvp(
+        sih2, dir_sih2, kpoints=KPointSampling.gamma(), tolerance=1.0e-10
+    )
+    hvp_ecp_fd = calc_ecp.hessian_vector_product(sih2, dir_sih2)
+    np.testing.assert_allclose(
+        hvp_ecp_cpks.value, hvp_ecp_fd.value, atol=3.0e-4, rtol=1.0e-3
+    )
+
+    # 4. Native DF memory budget overflow during CPKS HVP raises typed OUT_OF_MEMORY (status 7).
+    #    Use a tight budget after convergence by passing an explicit tiny DF budget on a second
+    #    calculator; SCF itself already fails closed with status 7 before CPKS.
+    with pytest.raises(RuntimeError, match=r"GENERATIVEQC error 7:") as exc_info:
+        Calculator(
+            "pbe-rks",
+            basis="sto-3g",
+            device="cpu",
+            density_fitting_memory_budget_bytes=1,
+        ).periodic_cpks_hvp(cell_d4, direction, kpoints=KPointSampling.gamma())
+    assert "memory budget" in str(exc_info.value).lower()

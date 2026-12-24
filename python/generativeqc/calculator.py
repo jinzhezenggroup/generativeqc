@@ -2101,9 +2101,13 @@ class Calculator(
                 and self._ks_options is not None
                 and bool(self._ks_options.execution_plan.exchange)
             )
-            self._capabilities = replace(
-                self._capabilities,
-                periodic=PeriodicCapabilities(
+            _is_periodic_only_hse06 = (
+                _is_periodic_dft
+                and self._ks_options is not None
+                and _canonical_periodic_hse06_ir(self._ks_options.method_ir)
+            )
+            cap_updates: dict[str, typing.Any] = {
+                "periodic": PeriodicCapabilities(
                     supported=True,
                     supported_dimensionalities=frozenset({3}),
                     supported_properties=frozenset({"energy", "forces", "stress"}),
@@ -2129,7 +2133,13 @@ class Calculator(
                     ),
                     supports_exact_exchange=_is_periodic_hybrid,
                 ),
-            )
+            }
+            if _is_periodic_only_hse06:
+                # Screened HSE06 is currently admitted for periodic Cells only; do not
+                # falsely advertise molecular energy/forces on capabilities.
+                cap_updates["supported_properties"] = frozenset()
+                cap_updates["supported_second_order"] = frozenset()
+            self._capabilities = replace(self._capabilities, **cap_updates)
 
     def _native_periodic_dft_cuda_available(self) -> bool:
         """Query the loaded native library for CUDA runtime support before advertising periodic CUDA DFT."""
@@ -3509,9 +3519,17 @@ class Calculator(
             ks_payload=ks_payload,
             density_fitting_payload=df_payload,
             spin_polarized=(
-                self._method in (_native.METHOD_PBE_UKS, _native.METHOD_R2SCAN_UKS)
-                or self._method_name.endswith("-uks")
-                or self._method_name.endswith(":uks")
+                (
+                    self._ks_options is not None
+                    and self._ks_options.method_ir.spin == "polarized"
+                )
+                or self._method
+                in (
+                    _native.METHOD_LDA_UKS,
+                    _native.METHOD_PBE_UKS,
+                    _native.METHOD_R2SCAN_UKS,
+                )
+                or self._method_name.endswith(("-uks", ":uks"))
             ),
         )
 
@@ -3531,8 +3549,9 @@ class Calculator(
 
         Uses crystal lattice translational invariance across ``supercell`` so only
         the primitive-cell atoms are displaced (``6 * n_prim`` analytic force
-        evaluations), supporting both CPU and CUDA for periodic ``gfn2-xtb``,
-        ``pbe-rks``, ``r2scan-rks``, and ``pbe0-rks``.
+        evaluations), supporting both CPU and CUDA for all admitted periodic
+        methods with analytic forces (including ``gfn2-xtb``, semilocal/meta-GGA
+        RKS/UKS, global and screened hybrids, ECPs, and D3/D4 dispersion).
         """
         from .periodic import Cell as PeriodicCellType
         from .periodic import _reject_unadmitted_periodic_system

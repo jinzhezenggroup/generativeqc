@@ -562,104 +562,126 @@ class PreparedBatch:
             or calculator._resource_budget is not None
             or host_hessian_workspace_bytes is not None
         ):
-            from ._named_ks import select_resource_program
-            from .resources_ks import native_cpu_df_program, native_dense_force_request
+            if self._periodic_cells is not None:
+                from ._resources_periodic import periodic_resource_request
 
-            native_graph = calculator._resource_dispersion_graph()
-            share_native_program = (
-                calculator._device_name == "cuda" and native_graph is not None
-            )
-            request = calculator._resource_request(
-                self._systems,
-                charges=self._charges,
-                multiplicities=self._multiplicities,
-                ks_options=self._effective_ks_options,
-                properties=self._planned_properties,
-                **({"_include_native_program": True} if share_native_program else {}),
-            )
-            if share_native_program:
-                request, resource_native_name = request
+                request = periodic_resource_request(
+                    calculator,
+                    self._periodic_cells,
+                    properties=self._planned_properties,
+                )
+                requests = (request,)
             else:
-                resource_native_name = native_cpu_df_program(request)
-                self._cpu_df_plan = resource_native_name is not None
-                self._cpu_df_force_plan = (
-                    self._cpu_df_plan and "forces" in request.identity.observables
+                from ._named_ks import select_resource_program
+                from .resources_ks import (
+                    native_cpu_df_program,
+                    native_dense_force_request,
                 )
-                if self._cpu_df_force_plan and not ks_export:
-                    raise ValueError("CPU DF force plans require ks_export=True")
-                if not self._cpu_df_plan:
-                    resource_native_name = select_resource_program(calculator, request)
-            # Both supplied and internally planned packed requests must bind
-            # the force promise before native preparation and replay setup.
-            self._packed_force_plan = bool(
-                calculator._cpu_packed_eri_maximum_bytes
-                and "forces" in request.identity.observables
-            )
-            if self._packed_force_plan and not ks_export:
-                raise ValueError("packed force plans require ks_export=True")
-            # Implicit calculator budgets also create a plan here; its force
-            # authority has the same preparation and replay requirements.
-            self._dense_force_plan = native_dense_force_request(request)
-            private_host_budget_requested = host_resources is None and (
-                (
-                    resource_plan is not None
-                    and resource_plan.budget.host_bytes is not None
-                )
-                or (
-                    calculator._resource_budget is not None
-                    and calculator._resource_budget.host_bytes is not None
-                )
-            )
-            if (
-                (host_resources is not None or private_host_budget_requested)
-                and host_hessian_workspace_bytes is None
-                and not self._cpu_df_plan
-                and calculator._device_name == "cpu"
-                and request.name == "ks"
-                and request.identity.backend == "cpu"
-                and calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE
-                and calculator._precision_mode == _native.PRECISION_FP64
-                and calculator._compiled_user_xc is None
-                and (
-                    calculator._ks_options is None
-                    or not calculator._ks_options.has_nonlocal_correlation
-                )
-            ):
-                if host_resources is not None:
-                    from ._named_ks import select_named_program
 
-                    native_graph = calculator.method_ir
-                    resource_native_name = resource_native_name or select_named_program(
-                        self._library,
-                        native_graph,
-                        _native.BACKEND_CPU_REFERENCE,
+                native_graph = calculator._resource_dispersion_graph()
+                share_native_program = (
+                    calculator._device_name == "cuda" and native_graph is not None
+                )
+                request = calculator._resource_request(
+                    self._systems,
+                    charges=self._charges,
+                    multiplicities=self._multiplicities,
+                    ks_options=self._effective_ks_options,
+                    properties=self._planned_properties,
+                    **(
+                        {"_include_native_program": True}
+                        if share_native_program
+                        else {}
+                    ),
+                )
+                if share_native_program:
+                    request, resource_native_name = request
+                else:
+                    resource_native_name = native_cpu_df_program(request)
+                    self._cpu_df_plan = resource_native_name is not None
+                    self._cpu_df_force_plan = (
+                        self._cpu_df_plan and "forces" in request.identity.observables
                     )
-                elif resource_native_name is None:
-                    # Private host budgets only opt into the native lease for
-                    # qualified graphs; unqualified graphs keep the base route.
-                    from ._named_ks import direct_cpu_host_program
+                    if self._cpu_df_force_plan and not ks_export:
+                        raise ValueError("CPU DF force plans require ks_export=True")
+                    if not self._cpu_df_plan:
+                        resource_native_name = select_resource_program(
+                            calculator, request
+                        )
+                # Both supplied and internally planned packed requests must bind
+                # the force promise before native preparation and replay setup.
+                self._packed_force_plan = bool(
+                    calculator._cpu_packed_eri_maximum_bytes
+                    and "forces" in request.identity.observables
+                )
+                if self._packed_force_plan and not ks_export:
+                    raise ValueError("packed force plans require ks_export=True")
+                # Implicit calculator budgets also create a plan here; its force
+                # authority has the same preparation and replay requirements.
+                self._dense_force_plan = native_dense_force_request(request)
+                private_host_budget_requested = host_resources is None and (
+                    (
+                        resource_plan is not None
+                        and resource_plan.budget.host_bytes is not None
+                    )
+                    or (
+                        calculator._resource_budget is not None
+                        and calculator._resource_budget.host_bytes is not None
+                    )
+                )
+                if (
+                    (host_resources is not None or private_host_budget_requested)
+                    and host_hessian_workspace_bytes is None
+                    and not self._cpu_df_plan
+                    and calculator._device_name == "cpu"
+                    and request.name == "ks"
+                    and request.identity.backend == "cpu"
+                    and calculator._density_fitting_mode == _native.DENSITY_FITTING_NONE
+                    and calculator._precision_mode == _native.PRECISION_FP64
+                    and calculator._compiled_user_xc is None
+                    and (
+                        calculator._ks_options is None
+                        or not calculator._ks_options.has_nonlocal_correlation
+                    )
+                ):
+                    if host_resources is not None:
+                        from ._named_ks import select_named_program
 
-                    candidate_graph = calculator.method_ir
-                    qualified_name = direct_cpu_host_program(
-                        self._library, candidate_graph
-                    )
-                    if qualified_name is not None:
-                        native_graph = candidate_graph
-                        resource_native_name = qualified_name
-            dispersion_request = calculator._dispersion_resource_request(
-                self._systems,
-                request,
-                **(
-                    {"_native_ks": resource_native_name is not None}
-                    if share_native_program
-                    else {}
-                ),
-            )
-            requests = (
-                (request,)
-                if dispersion_request is None
-                else (request, dispersion_request)
-            )
+                        native_graph = calculator.method_ir
+                        resource_native_name = (
+                            resource_native_name
+                            or select_named_program(
+                                self._library,
+                                native_graph,
+                                _native.BACKEND_CPU_REFERENCE,
+                            )
+                        )
+                    elif resource_native_name is None:
+                        # Private host budgets only opt into the native lease for
+                        # qualified graphs; unqualified graphs keep the base route.
+                        from ._named_ks import direct_cpu_host_program
+
+                        candidate_graph = calculator.method_ir
+                        qualified_name = direct_cpu_host_program(
+                            self._library, candidate_graph
+                        )
+                        if qualified_name is not None:
+                            native_graph = candidate_graph
+                            resource_native_name = qualified_name
+                dispersion_request = calculator._dispersion_resource_request(
+                    self._systems,
+                    request,
+                    **(
+                        {"_native_ks": resource_native_name is not None}
+                        if share_native_program
+                        else {}
+                    ),
+                )
+                requests = (
+                    (request,)
+                    if dispersion_request is None
+                    else (request, dispersion_request)
+                )
             if resource_plan is None:
                 from generativeqc_compiler.common.resources import ResourceBudget
 
@@ -699,7 +721,7 @@ class PreparedBatch:
                     for component in self.resource_plan.requests
                 ):
                     raise ValueError("Hessian request does not match its resource plan")
-            if request.identity.backend == "cuda":
+            if request.identity.backend == "cuda" and self._periodic_cells is None:
                 from .resources_native import NativeDeviceLedger
 
                 components = (
@@ -2212,6 +2234,38 @@ class PreparedBatch:
         External plans still undergo full validation before native preparation.
         """
         calculator = self._calculator
+        if self._periodic_cells is not None:
+            from ._resources_periodic import periodic_resource_request
+
+            expected = periodic_resource_request(
+                calculator,
+                self._periodic_cells,
+                properties=self._planned_properties,
+            )
+            if expected != next(
+                request
+                for request in self.resource_plan.requests
+                if request.name == expected.name
+            ):
+                raise ValueError(
+                    f"{expected.name.upper()} resource inputs or execution schedule changed after preparation"
+                )
+            if properties <= frozenset(expected.identity.observables):
+                return expected, self.resource_plan
+            from .resources_planning import plan_resources
+
+            current = periodic_resource_request(
+                calculator,
+                self._periodic_cells,
+                properties=properties,
+            )
+            execution_plan = plan_resources(
+                (current,),
+                self.resource_plan.budget,
+                library=self._library,
+            )
+            execution_plan.require_feasible()
+            return current, execution_plan
         options = {
             "charges": self._charges,
             "multiplicities": self._multiplicities,
@@ -2719,15 +2773,37 @@ class PreparedBatch:
                 raise NotImplementedError(
                     "native library does not support periodic batch stress execution"
                 )
-            status = exec_periodic_batch(
-                self._batch,
-                inputs_pointer,
-                input_count,
-                output_array,
-                count,
-                stress_array,
-                count,
-            )
+            if execution_plan is None:
+                status = exec_periodic_batch(
+                    self._batch,
+                    inputs_pointer,
+                    input_count,
+                    output_array,
+                    count,
+                    stress_array,
+                    count,
+                )
+            else:
+                from .resources_native import observe_method_call
+
+                current, execution_plan = self._execution_resource_request(requested)
+                status, self.resource_diagnostics = observe_method_call(
+                    self._library,
+                    execution_plan,
+                    self._resource_ledger,
+                    lambda: exec_periodic_batch(
+                        self._batch,
+                        inputs_pointer,
+                        input_count,
+                        output_array,
+                        count,
+                        stress_array,
+                        count,
+                    ),
+                    owner=current.name,
+                    previous=self.resource_diagnostics,
+                    native_managed=self._resource_prepare is not None,
+                )
         elif execution_plan is None:
             status = execute_native(
                 self._batch,

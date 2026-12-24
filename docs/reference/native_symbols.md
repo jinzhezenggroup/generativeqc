@@ -297,7 +297,7 @@ capability authorities, serialization, and status handling.
 - [generativeqc_ks_hvp_cpu_batch_minimum_bytes_v1](#native-c-generativeqc-ks-hvp-cpu-batch-minimum-bytes-v1)
 - [generativeqc_ks_hvp_cpu_prepared_minimum_bytes_v1](#native-c-generativeqc-ks-hvp-cpu-prepared-minimum-bytes-v1)
 - [generativeqc_calculation_periodic_cpks_hvp_v1](#native-c-generativeqc-calculation-periodic-cpks-hvp-v1)
-- [generativeqc_calculation_periodic_dfpt_qpoint_v1](#native-c-generativeqc-calculation-periodic-dfpt-qpoint-v1)
+- [generativeqc_calculation_periodic_dfpt_qpoint_v2](#native-c-generativeqc-calculation-periodic-dfpt-qpoint-v2)
 - [generativeqc_precision_admission_query_v1](#native-c-generativeqc-precision-admission-query-v1)
 - [generativeqc_precision_candidate_query_v1](#native-c-generativeqc-precision-candidate-query-v1)
 - [generativeqc_precision_controls_query_v1](#native-c-generativeqc-precision-controls-query-v1)
@@ -8024,13 +8024,13 @@ converged on CUDA); serialize calls involving the same calculation/context.
 is in Hartree / Bohr^2 (scaling linearly to Hartree / Bohr if direction carries
 Bohr displacement units); tolerance and residual_out are atomic-unit norms.
 
-(native-c-generativeqc-calculation-periodic-dfpt-qpoint-v1)=
-## generativeqc_calculation_periodic_dfpt_qpoint_v1
+(native-c-generativeqc-calculation-periodic-dfpt-qpoint-v2)=
+## generativeqc_calculation_periodic_dfpt_qpoint_v2
 
 Source: [periodic_response.h](../../include/generativeqc/periodic_response.h)
 
 ```cpp
-GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_dfpt_qpoint_v1 ( const generativeqc_calculation * calculation , const double * q_fractional , double tolerance , uint32_t max_iterations , double * fc_re_out , double * fc_im_out , uint32_t * iterations_out , double * residual_out ) ;
+GENERATIVEQC_API generativeqc_status generativeqc_calculation_periodic_dfpt_qpoint_v2 ( const generativeqc_calculation * calculation , const double * q_fractional , double tolerance , uint32_t max_iterations , double * fc_re_out , double * fc_im_out , uint32_t * iterations_out , double * residual_out , double * raw_symmetry_error_out ) ;
 ```
 
 **Behavior.** Compute the primitive-cell harmonic force-constant matrix Phi(q) at
@@ -8046,12 +8046,13 @@ semilocal periodic RKS without dispersion.
 converged primitive-cell SCF state (CPU or CUDA); q_fractional points to 3
 finite FP64 fractional reciprocal coordinates; tolerance > 0 and
 max_iterations >= 1 bound the coupled Sternheimer PCG solve; fc_re_out and
-fc_im_out each point to (3 * natoms)^2 FP64 slots; iterations_out and
-residual_out are optional.
+fc_im_out each point to (3 * natoms)^2 FP64 slots; iterations_out,
+residual_out, and raw_symmetry_error_out are optional.
 
 **Outputs.** Writes the row-major complex Hermitian cell-origin force-constant matrix
 Phi_{k1 alpha, k2 beta}(q) = sum_R Phi(0 k1 alpha, R k2 beta) exp(+i q.R) into
-fc_re_out and fc_im_out, plus optional iteration count and residual norm.
+fc_re_out and fc_im_out, plus optional iteration count, residual norm, and
+pre-symmetrization Hermiticity residual max |Phi_raw - Phi_raw^H|.
 
 **Lifetime.** Borrows calculation without mutating its retained converged SCF state;
 writes strictly into caller-owned output buffers.

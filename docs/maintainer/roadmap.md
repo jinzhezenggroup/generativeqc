@@ -34,7 +34,8 @@ scheduling, precision and residency choices explicit.
 ## Broader chemistry
 
 Topics for longer-term work include excited states, multireference methods,
-embedding, periodic systems, and relativistic Hamiltonians.
+embedding, further GPU-native periodic integral/response coverage, and
+relativistic Hamiltonians.
 
 ## Promotion gates
 

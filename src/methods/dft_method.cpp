@@ -6110,6 +6110,40 @@ class KsPreparedCalculation final : public PreparedCalculation, public KsSingleO
   std::size_t atoms_;
   std::unique_ptr<KsPreparedBatch> owner_;
 };
+// Classify native periodic DFT/band error strings into their semantic C API status
+// so budget, admission, and convergence errors are not collapsed to INTERNAL_ERROR.
+generativeqc_status classify_periodic_dft_error_status(const std::string& detail) noexcept {
+  if (detail.find("memory budget") != std::string::npos ||
+      detail.find("maximum_bytes") != std::string::npos ||
+      detail.find("overflows size_t") != std::string::npos ||
+      detail.find("byte count overflowed") != std::string::npos) {
+    return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+  }
+  if (detail.find("not implemented") != std::string::npos ||
+      detail.find("not yet admitted") != std::string::npos ||
+      detail.find("not supported") != std::string::npos ||
+      detail.find("currently supports") != std::string::npos ||
+      detail.find("currently requires") != std::string::npos ||
+      detail.find("has no qualified") != std::string::npos ||
+      detail.find("has no compiled") != std::string::npos ||
+      detail.find("only supported") != std::string::npos) {
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
+  if (detail.find("must be finite") != std::string::npos ||
+      detail.find("strictly positive") != std::string::npos ||
+      detail.find("invalid") != std::string::npos ||
+      detail.find("incompatible") != std::string::npos ||
+      detail.find("requires at least") != std::string::npos ||
+      detail.find("fewer linearly independent") != std::string::npos) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (detail.find("did not converge") != std::string::npos ||
+      detail.find("failed to converge") != std::string::npos) {
+    return GENERATIVEQC_STATUS_NOT_CONVERGED;
+  }
+  return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+}
+
 class PeriodicPbePreparedCalculation final : public PreparedCalculation {
  public:
   PeriodicPbePreparedCalculation(const Capabilities& capabilities, core::ContextState& context,
@@ -6381,16 +6415,15 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
 #endif
     ) {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic PBE RKS is currently qualified on CPU and CUDA only");
+                        "periodic DFT is currently qualified on CPU and CUDA only");
     }
     if (descriptor.precision_mode != GENERATIVEQC_PRECISION_FP64) {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic PBE RKS currently requires FP64 precision");
+                        "periodic DFT currently requires FP64 precision");
     }
     if (system_.charge != 0) {
-      throw MethodError(
-          GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-          "periodic PBE RKS currently requires electrically neutral cells (charge == 0)");
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "periodic DFT currently requires electrically neutral cells (charge == 0)");
     }
     if (unrestricted_) {
       if (system_.multiplicity < 1u || system_.electron_count <= 0) {
@@ -6414,7 +6447,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     } else if (system_.multiplicity != 1u || system_.electron_count <= 0 ||
                (system_.electron_count % 2) != 0) {
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "periodic PBE RKS requires a closed-shell even-electron singlet cell");
+                        "periodic RKS requires a closed-shell even-electron singlet cell");
     }
     if (auxiliary_basis != nullptr) {
       auxiliary_basis_ = *auxiliary_basis;
@@ -6477,7 +6510,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     }
 #endif
     if (!ok) {
-      throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
+      throw MethodError(classify_periodic_dft_error_status(detail),
                         detail.empty() ? "periodic band evaluation failed" : detail);
     }
     PeriodicBandEvaluation out;
@@ -6583,6 +6616,7 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     out.converged = native_res.converged;
     out.total_iterations = native_res.total_iterations;
     out.max_residual = native_res.max_residual;
+    out.raw_symmetry_error = native_res.raw_symmetry_error;
     out.natoms = native_res.natoms;
     const std::size_t n2 = native_res.force_constants_q.size();
     out.fc_re.resize(n2);
@@ -6639,8 +6673,8 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
     }
 #endif
     if (!ok) {
-      throw MethodError(GENERATIVEQC_STATUS_INTERNAL_ERROR,
-                        detail.empty() ? "periodic PBE RKS execution failed" : detail);
+      throw MethodError(classify_periodic_dft_error_status(detail),
+                        detail.empty() ? "periodic DFT execution failed" : detail);
     }
 
     Result result;
@@ -6761,7 +6795,7 @@ std::unique_ptr<PreparedBatch> prepare_dft_batch(const Capabilities& capabilitie
   if (std::any_of(systems.begin(), systems.end(),
                   [](const core::System& s) { return s.periodic.enabled; })) {
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "periodic PBE RKS prepared batches are not yet admitted");
+                      "periodic Gaussian DFT prepared batches are not yet admitted");
   }
   return prepare_ks_batch(capabilities, context, std::move(systems), descriptor, flags,
                           auxiliary_basis);
@@ -6802,7 +6836,7 @@ std::unique_ptr<PreparedBatch> prepare_composed_dft_batch(
   if (std::any_of(systems.begin(), systems.end(),
                   [](const core::System& s) { return s.periodic.enabled; })) {
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "periodic PBE RKS prepared batches are not yet admitted");
+                      "periodic Gaussian DFT prepared batches are not yet admitted");
   }
   return prepare_ks_batch(capabilities, context, std::move(systems), descriptor, flags,
                           auxiliary_basis, dispersion, maximum_bytes, cpu_packed_eri_bytes,

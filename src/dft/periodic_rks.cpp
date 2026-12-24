@@ -103,6 +103,35 @@ inline void becke_step_and_deriv(double mu, unsigned iterations, double& s_out,
   ds_dmu_out = -0.5 * dx;
 }
 
+inline void becke_step_deriv12(double mu, unsigned iterations, double& s_out, double& ds_dmu_out,
+                               double& d2s_dmu2_out) noexcept {
+  if (mu <= -1.0) {
+    s_out = 1.0;
+    ds_dmu_out = 0.0;
+    d2s_dmu2_out = 0.0;
+    return;
+  }
+  if (mu >= 1.0) {
+    s_out = 0.0;
+    ds_dmu_out = 0.0;
+    d2s_dmu2_out = 0.0;
+    return;
+  }
+  double x = mu;
+  double dx = 1.0;
+  double d2x = 0.0;
+  for (unsigned it = 0; it < iterations; ++it) {
+    const double p1 = 1.5 * (1.0 - x * x);
+    const double p2 = -3.0 * x;
+    d2x = p1 * d2x + p2 * dx * dx;
+    dx = p1 * dx;
+    x = 0.5 * x * (3.0 - x * x);
+  }
+  s_out = 0.5 * (1.0 - x);
+  ds_dmu_out = -0.5 * dx;
+  d2s_dmu2_out = -0.5 * d2x;
+}
+
 }  // namespace
 
 namespace detail {
@@ -6150,16 +6179,56 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
   }
 
   const std::size_t kn = nk * nbf;
-  // Per grid point workspace.
+  // Per grid point workspace (including 3rd derivatives at k, k+q, k-q for moving-grid
+  // GGA/meta-GGA).
   std::vector<std::complex<double>> phi0(kn), g0(3u * kn), h0(6u * kn), t0(10u * kn);
-  std::vector<std::complex<double>> phip(kn), gp(3u * kn), hp(6u * kn);
-  std::vector<std::complex<double>> phim(kn), gm(3u * kn), hm(6u * kn);
+  std::vector<std::complex<double>> phip(kn), gp(3u * kn), hp(6u * kn), tp(10u * kn);
+  std::vector<std::complex<double>> phim(kn), gm(3u * kn), hm(6u * kn), tm(10u * kn);
   std::vector<std::complex<double>> ph_0(nk), ph_p(nk), ph_m(nk);
   std::vector<double> c_0, c_1, c_2, c_3;
 
+  // Periodic Becke cluster and +q Bloch phases per image for exact moving-grid and
+  // Becke partition-weight nuclear derivatives (1st and 2nd order).
+  const bool has_owner_meta =
+      (grid.owner_atom.size() == npts && grid.owner_shifted.size() == 3u * npts);
+  PeriodicBeckeCluster cluster;
+  std::vector<std::complex<double>> img_phase_q;
+  std::size_t m_base = 0u;
+  const unsigned becke_iters =
+      options.grid_spec.partition_iterations == 0u ? 3u : options.grid_spec.partition_iterations;
+  if (has_owner_meta) {
+    if (!build_periodic_becke_cluster(cell, orbital_system, options.grid_spec, cluster, error)) {
+      return false;
+    }
+    m_base = cluster.images.size();
+    img_phase_q.resize(m_base);
+    for (std::size_t a = 0; a < m_base; ++a) {
+      const auto& im = cluster.images[a];
+      const auto& ref_pos = orbital_system.atoms[im.atom].position;
+      const auto f_img = cell.cartesian_to_fractional(
+          {im.pos[0] - ref_pos[0], im.pos[1] - ref_pos[1], im.pos[2] - ref_pos[2]});
+      const std::array<int, 3> sh_img{
+          static_cast<int>(std::llround(f_img[0])),
+          static_cast<int>(std::llround(f_img[1])),
+          static_cast<int>(std::llround(f_img[2])),
+      };
+      img_phase_q[a] = bloch_phase_cpu(q_fractional, sh_img, {0, 0, 0});
+    }
+  }
+  std::vector<double> dists(m_base + 1u, 0.0);
+  std::vector<double> cell_p(m_base + 1u, 0.0);
+  std::vector<double> cell_w(m_base + 1u, 0.0);
+  std::vector<int> active_slot(m_base + 1u, -1);
+  std::vector<std::size_t> active_images;
+  std::vector<std::complex<double>> dl_active;
+  std::vector<std::complex<double>> w_lambda(nmodes);
+  std::vector<std::complex<double>> w_Lambda(nmodes * nmodes);
+  std::vector<std::complex<double>> mean_dl(nmodes);
+
   // Per-mode skeleton density derivative vector dx_skel[mode][5] = (drho, dgx, dgy, dgz, dtk).
   std::vector<std::array<std::complex<double>, 5>> dx_skel(nmodes);
-  std::vector<std::array<std::complex<double>, 5>> dv_skel(nmodes);
+  std::vector<std::array<std::complex<double>, 5>> dv_kern(nmodes);
+  std::vector<std::array<std::complex<double>, 5>> dv_vxc(nmodes);
 
   for (std::size_t g = 0; g < npts; ++g) {
     const double wg = grid.weights[g];
@@ -6174,9 +6243,11 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
     std::fill(phip.begin(), phip.end(), std::complex<double>{0.0, 0.0});
     std::fill(gp.begin(), gp.end(), std::complex<double>{0.0, 0.0});
     std::fill(hp.begin(), hp.end(), std::complex<double>{0.0, 0.0});
+    std::fill(tp.begin(), tp.end(), std::complex<double>{0.0, 0.0});
     std::fill(phim.begin(), phim.end(), std::complex<double>{0.0, 0.0});
     std::fill(gm.begin(), gm.end(), std::complex<double>{0.0, 0.0});
     std::fill(hm.begin(), hm.end(), std::complex<double>{0.0, 0.0});
+    std::fill(tm.begin(), tm.end(), std::complex<double>{0.0, 0.0});
 
     for (const auto& sh : shells) {
       const std::size_t ncart = sh.cart_components.size();
@@ -6277,6 +6348,8 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
             }
             for (int d = 0; d < 10; ++d) {
               t0[static_cast<std::size_t>(d) * kn + km] += v3[d] * ph_0[m];
+              tp[static_cast<std::size_t>(d) * kn + km] += v3[d] * ph_p[m];
+              tm[static_cast<std::size_t>(d) * kn + km] += v3[d] * ph_m[m];
             }
           }
         }
@@ -6336,13 +6409,306 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
     const double wvr = wg * vr;
     const double wvg[3]{wg * vgx, wg * vgy, wg * vgz};
     const double wvt = needs_tau ? (wg * vt) : 0.0;
+    const double wv_arr[5]{wvr, wvg[0], wvg[1], wvg[2], wvt};
 
-    // 1. Skeleton first-order density features dx_skel[mode] (wavevector +q):
-    //   d_b(phi_mu^k) = -delta(at_mu, at_b) d_a(phi_mu^{k+q})
-    //   d_b((phi_nu^k)^*) = -delta(at_nu, at_b) (d_a(phi_nu^{k-q}))^*
+    // 0. Owner atom phase and exact 1st & 2nd periodic Becke partition-weight derivatives
+    //    w_lambda[b] = d_b^(+q)(ln W_o), w_Lambda[a,b] = (1/W_o) d_a^(-q) d_b^(+q) W_o.
+    std::size_t owner = 0u;
+    std::complex<double> e_o{1.0, 0.0};
+    std::fill(w_lambda.begin(), w_lambda.end(), std::complex<double>{0.0, 0.0});
+    std::fill(w_Lambda.begin(), w_Lambda.end(), std::complex<double>{0.0, 0.0});
+    if (has_owner_meta) {
+      owner = static_cast<std::size_t>(grid.owner_atom[g]);
+      const std::array<double, 3> owner_shifted{grid.owner_shifted[3u * g],
+                                                grid.owner_shifted[3u * g + 1u],
+                                                grid.owner_shifted[3u * g + 2u]};
+      const auto& owner_ref = orbital_system.atoms[owner].position;
+      const auto f_own = cell.cartesian_to_fractional({owner_shifted[0] - owner_ref[0],
+                                                       owner_shifted[1] - owner_ref[1],
+                                                       owner_shifted[2] - owner_ref[2]});
+      const std::array<int, 3> sh_own{
+          static_cast<int>(std::llround(f_own[0])),
+          static_cast<int>(std::llround(f_own[1])),
+          static_cast<int>(std::llround(f_own[2])),
+      };
+      e_o = bloch_phase_cpu(q_fractional, sh_own, {0, 0, 0});
+
+      const std::array<double, 3> pt_off{r[0] - owner_shifted[0], r[1] - owner_shifted[1],
+                                         r[2] - owner_shifted[2]};
+      const double r_owner =
+          std::sqrt(pt_off[0] * pt_off[0] + pt_off[1] * pt_off[1] + pt_off[2] * pt_off[2]);
+      std::size_t owner_local_idx = std::numeric_limits<std::size_t>::max();
+      for (std::size_t a = 0; a < m_base; ++a) {
+        const auto& im = cluster.images[a];
+        const double dx = r[0] - im.pos[0];
+        const double dy = r[1] - im.pos[1];
+        const double dz = r[2] - im.pos[2];
+        dists[a] = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (owner_local_idx == std::numeric_limits<std::size_t>::max() && im.atom == owner) {
+          const double odx = im.pos[0] - owner_shifted[0];
+          const double ody = im.pos[1] - owner_shifted[1];
+          const double odz = im.pos[2] - owner_shifted[2];
+          if (odx * odx + ody * ody + odz * odz < 1.0e-18) owner_local_idx = a;
+        }
+      }
+      const bool extra_owner = (owner_local_idx == std::numeric_limits<std::size_t>::max());
+      const std::size_t m_tot = extra_owner ? (m_base + 1u) : m_base;
+      if (extra_owner) {
+        owner_local_idx = m_base;
+        dists[m_base] = r_owner;
+      }
+      if (m_tot > 1u) {
+        std::fill(cell_p.begin(), cell_p.begin() + static_cast<std::ptrdiff_t>(m_tot), 0.0);
+        for (std::size_t a = 0; a < m_base; ++a) {
+          const double ra = dists[a];
+          const double* inv_row = cluster.inv_rab.data() + a * m_base;
+          const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
+          for (std::size_t b = 0; b < a; ++b) {
+            const double inv_rab = inv_row[b];
+            if (inv_rab == 0.0) continue;
+            const double mu = std::clamp((ra - dists[b]) * inv_rab, -1.0, 1.0);
+            const double nu = mu + adj_row[b] * (1.0 - mu * mu);
+            const double s_ab = std::clamp(becke_step(nu, becke_iters), 0.0, 1.0);
+            cell_p[a] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
+            cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
+          }
+        }
+        if (extra_owner) {
+          const double ra = dists[m_base];
+          for (std::size_t b = 0; b < m_base; ++b) {
+            const auto& imb = cluster.images[b];
+            const double dx = owner_shifted[0] - imb.pos[0];
+            const double dy = owner_shifted[1] - imb.pos[1];
+            const double dz = owner_shifted[2] - imb.pos[2];
+            const double rab = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (rab < kZeroDistEps) continue;
+            const double mu = std::clamp((ra - dists[b]) / rab, -1.0, 1.0);
+            const double nu = mu + cluster.a_adj_atom[owner * nat + imb.atom] * (1.0 - mu * mu);
+            const double s_ab = std::clamp(becke_step(nu, becke_iters), 0.0, 1.0);
+            cell_p[m_base] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
+            cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
+          }
+        }
+        double max_logp = -std::numeric_limits<double>::infinity();
+        for (std::size_t a = 0; a < m_tot; ++a) max_logp = std::max(max_logp, cell_p[a]);
+        if (std::isfinite(max_logp) && max_logp > -1.0e200) {
+          double sum_p = 0.0;
+          for (std::size_t a = 0; a < m_tot; ++a) {
+            const double shift = cell_p[a] - max_logp;
+            cell_w[a] = (shift > -700.0) ? std::exp(shift) : 0.0;
+            sum_p += cell_w[a];
+          }
+          if (sum_p > 0.0) {
+            const double inv_sum_p = 1.0 / sum_p;
+            for (std::size_t a = 0; a < m_tot; ++a) cell_w[a] *= inv_sum_p;
+            if (cell_w[owner_local_idx] > kBeckeWeightFloor) {
+              active_images.clear();
+              std::fill(active_slot.begin(),
+                        active_slot.begin() + static_cast<std::ptrdiff_t>(m_tot), -1);
+              for (std::size_t a = 0; a < m_tot; ++a) {
+                if (a == owner_local_idx || cell_w[a] > 1.0e-14) {
+                  active_slot[a] = static_cast<int>(active_images.size());
+                  active_images.push_back(a);
+                }
+              }
+              const std::size_t n_act = active_images.size();
+              dl_active.assign(n_act * nmodes, {0.0, 0.0});
+
+              auto accum_becke_pair =
+                  [&](std::size_t a, std::size_t b, std::size_t atom_a, std::size_t atom_b,
+                      const std::array<double, 3>& pos_a, const std::array<double, 3>& pos_b,
+                      const std::complex<double>& ea, const std::complex<double>& eb, double rab_x,
+                      double rab_y, double rab_z, double inv_rab, double a_adj) {
+                    if (inv_rab == 0.0) return;
+                    const int sa = active_slot[a];
+                    const int sb = active_slot[b];
+                    if (sa < 0 && sb < 0) return;
+                    const double coef_a = ((a == owner_local_idx) ? 1.0 : 0.0) - cell_w[a];
+                    const double coef_b = ((b == owner_local_idx) ? 1.0 : 0.0) - cell_w[b];
+                    const double ra = dists[a];
+                    const double rb = dists[b];
+                    const double mu = std::clamp((ra - rb) * inv_rab, -1.0, 1.0);
+                    const double nu = mu + a_adj * (1.0 - mu * mu);
+                    double s_ab = 0.0, ds_dnu = 0.0, d2s_dnu2 = 0.0;
+                    becke_step_deriv12(nu, becke_iters, s_ab, ds_dnu, d2s_dnu2);
+                    if (ds_dnu == 0.0 && d2s_dnu2 == 0.0) return;
+                    const double dnu_dmu = 1.0 - 2.0 * a_adj * mu;
+                    const double s1 = ds_dnu * dnu_dmu;
+                    const double s2 = d2s_dnu2 * dnu_dmu * dnu_dmu + ds_dnu * (-2.0 * a_adj);
+                    double fa1 = 0.0, fa2 = 0.0, fb1 = 0.0, fb2 = 0.0;
+                    if (s_ab > 1.0e-15) {
+                      fa1 = s1 / s_ab;
+                      fa2 = s2 / s_ab - fa1 * fa1;
+                    }
+                    if (1.0 - s_ab > 1.0e-15) {
+                      fb1 = -s1 / (1.0 - s_ab);
+                      fb2 = -s2 / (1.0 - s_ab) - fb1 * fb1;
+                    }
+                    const double c1 = coef_a * fa1 + coef_b * fb1;
+                    const double c2 = coef_a * fa2 + coef_b * fb2;
+
+                    // Collect up to 3 distinct atoms in {atom_a, atom_b, owner} with deduplicated
+                    // relative-displacement +q phase weights cu (P_a - P_o), cv (P_b - P_o), cR
+                    // (P_a - P_b).
+                    std::size_t inv_at[3]{};
+                    std::size_t n_inv = 0u;
+                    auto add_at = [&](std::size_t at) {
+                      for (std::size_t k = 0; k < n_inv; ++k) {
+                        if (inv_at[k] == at) return;
+                      }
+                      inv_at[n_inv++] = at;
+                    };
+                    add_at(atom_a);
+                    add_at(atom_b);
+                    add_at(owner);
+
+                    std::complex<double> cu[3]{}, cv[3]{}, cR[3]{};
+                    for (std::size_t k = 0; k < n_inv; ++k) {
+                      const std::size_t at = inv_at[k];
+                      if (at == atom_a) cu[k] += ea;
+                      if (at == owner) cu[k] -= e_o;
+                      if (at == atom_b) cv[k] += eb;
+                      if (at == owner) cv[k] -= e_o;
+                      cR[k] = cu[k] - cv[k];
+                    }
+                    // Note: if a == owner_local_idx then pos_a == owner_shifted and ea == e_o, so
+                    // cu == 0.
+                    const double ua[3]{
+                        (ra > kZeroDistEps) ? (r[0] - pos_a[0]) / ra : 0.0,
+                        (ra > kZeroDistEps) ? (r[1] - pos_a[1]) / ra : 0.0,
+                        (ra > kZeroDistEps) ? (r[2] - pos_a[2]) / ra : 0.0,
+                    };
+                    const double ub[3]{
+                        (rb > kZeroDistEps) ? (r[0] - pos_b[0]) / rb : 0.0,
+                        (rb > kZeroDistEps) ? (r[1] - pos_b[1]) / rb : 0.0,
+                        (rb > kZeroDistEps) ? (r[2] - pos_b[2]) / rb : 0.0,
+                    };
+                    const double eab[3]{rab_x * inv_rab, rab_y * inv_rab, rab_z * inv_rab};
+
+                    std::size_t modes_loc[9]{};
+                    std::complex<double> dmu_loc[9]{}, dR_loc[9]{};
+                    std::size_t k_of[9]{};
+                    int ax_of[9]{};
+                    std::size_t n_loc = 0u;
+                    for (std::size_t k = 0; k < n_inv; ++k) {
+                      for (int ax = 0; ax < 3; ++ax) {
+                        const std::size_t mode = 3u * inv_at[k] + static_cast<std::size_t>(ax);
+                        const auto dra = -cu[k] * ua[ax];
+                        const auto drb = -cv[k] * ub[ax];
+                        const auto dR = cR[k] * eab[ax];
+                        const auto dmu = (dra - drb - mu * dR) * inv_rab;
+                        modes_loc[n_loc] = mode;
+                        dmu_loc[n_loc] = dmu;
+                        dR_loc[n_loc] = dR;
+                        k_of[n_loc] = k;
+                        ax_of[n_loc] = ax;
+                        ++n_loc;
+                        if (c1 != 0.0) w_lambda[mode] += c1 * dmu;
+                        if (sa >= 0 && fa1 != 0.0) {
+                          dl_active[static_cast<std::size_t>(sa) * nmodes + mode] += fa1 * dmu;
+                        }
+                        if (sb >= 0 && fb1 != 0.0) {
+                          dl_active[static_cast<std::size_t>(sb) * nmodes + mode] += fb1 * dmu;
+                        }
+                      }
+                    }
+                    if (c1 == 0.0 && c2 == 0.0) return;
+                    const double inv_ra = (ra > kZeroDistEps) ? (1.0 / ra) : 0.0;
+                    const double inv_rb = (rb > kZeroDistEps) ? (1.0 / rb) : 0.0;
+                    for (std::size_t p = 0; p < n_loc; ++p) {
+                      const std::size_t mp = modes_loc[p];
+                      const std::size_t k1 = k_of[p];
+                      const int ax1 = ax_of[p];
+                      const auto cu1_c = std::conj(cu[k1]);
+                      const auto cv1_c = std::conj(cv[k1]);
+                      const auto cR1_c = std::conj(cR[k1]);
+                      const auto dmu1_c = std::conj(dmu_loc[p]);
+                      const auto dR1_c = std::conj(dR_loc[p]);
+                      for (std::size_t q = 0; q < n_loc; ++q) {
+                        const std::size_t mq = modes_loc[q];
+                        const std::size_t k2 = k_of[q];
+                        const int ax2 = ax_of[q];
+                        const double delta_ax = (ax1 == ax2) ? 1.0 : 0.0;
+                        const double hra = (delta_ax - ua[ax1] * ua[ax2]) * inv_ra;
+                        const double hrb = (delta_ax - ub[ax1] * ub[ax2]) * inv_rb;
+                        const double hR = (delta_ax - eab[ax1] * eab[ax2]) * inv_rab;
+                        const auto d2ra = cu1_c * cu[k2] * hra;
+                        const auto d2rb = cv1_c * cv[k2] * hrb;
+                        const auto d2R = cR1_c * cR[k2] * hR;
+                        const auto d2mu =
+                            (d2ra - d2rb - mu * d2R - dmu1_c * dR_loc[q] - dR1_c * dmu_loc[q]) *
+                            inv_rab;
+                        w_Lambda[mp * nmodes + mq] += c2 * dmu1_c * dmu_loc[q] + c1 * d2mu;
+                      }
+                    }
+                  };
+
+              for (std::size_t a = 0; a < m_base; ++a) {
+                const auto& ima = cluster.images[a];
+                const double* inv_row = cluster.inv_rab.data() + a * m_base;
+                const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
+                const double* vec_row = cluster.rab_vec.data() + 3u * a * m_base;
+                for (std::size_t b = 0; b < a; ++b) {
+                  const auto& imb = cluster.images[b];
+                  accum_becke_pair(a, b, ima.atom, imb.atom, ima.pos, imb.pos, img_phase_q[a],
+                                   img_phase_q[b], vec_row[3u * b], vec_row[3u * b + 1u],
+                                   vec_row[3u * b + 2u], inv_row[b], adj_row[b]);
+                }
+              }
+              if (extra_owner) {
+                for (std::size_t b = 0; b < m_base; ++b) {
+                  const auto& imb = cluster.images[b];
+                  const double dx = owner_shifted[0] - imb.pos[0];
+                  const double dy = owner_shifted[1] - imb.pos[1];
+                  const double dz = owner_shifted[2] - imb.pos[2];
+                  const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                  if (d < kZeroDistEps) continue;
+                  accum_becke_pair(m_base, b, owner, imb.atom, owner_shifted, imb.pos, e_o,
+                                   img_phase_q[b], dx, dy, dz, 1.0 / d,
+                                   cluster.a_adj_atom[owner * nat + imb.atom]);
+                }
+              }
+
+              // Complete softmax 2nd derivative:
+              //   Lambda_{pq} += lambda_p^* lambda_q - Cov_W(dl_p, dl_q).
+              std::fill(mean_dl.begin(), mean_dl.end(), std::complex<double>{0.0, 0.0});
+              for (std::size_t ci = 0; ci < n_act; ++ci) {
+                const double wc = cell_w[active_images[ci]];
+                if (wc == 0.0) continue;
+                const auto* dl_row = dl_active.data() + ci * nmodes;
+                for (std::size_t p = 0; p < nmodes; ++p) mean_dl[p] += wc * dl_row[p];
+              }
+              for (std::size_t p = 0; p < nmodes; ++p) {
+                const auto lp_c = std::conj(w_lambda[p]);
+                const auto mp_c = std::conj(mean_dl[p]);
+                for (std::size_t q = 0; q < nmodes; ++q) {
+                  std::complex<double> e_pq{0.0, 0.0};
+                  for (std::size_t ci = 0; ci < n_act; ++ci) {
+                    const double wc = cell_w[active_images[ci]];
+                    if (wc == 0.0) continue;
+                    e_pq += wc * std::conj(dl_active[ci * nmodes + p]) * dl_active[ci * nmodes + q];
+                  }
+                  const auto cov_pq = e_pq - mp_c * mean_dl[q];
+                  w_Lambda[p * nmodes + q] += lp_c * w_lambda[q] - cov_pq;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 1. Skeleton first-order density features dx_skel[mode] (wavevector +q), including
+    //    both orbital-center motion and rigid grid-point translation with owner atom:
+    //   D_b(phi_mu^k) = -delta(at_mu, at_b) d_a(phi_mu^{k+q}) + delta(owner, at_b) e_o
+    //   d_a(phi_mu^k)
     for (std::size_t mode = 0; mode < nmodes; ++mode) {
       dx_skel[mode].fill({0.0, 0.0});
     }
+    double dx0_spatial[3][5]{};
+    dx0_spatial[0][0] = gx0;
+    dx0_spatial[1][0] = gy0;
+    dx0_spatial[2][0] = gz0;
     for (std::size_t m = 0; m < nk; ++m) {
       const double wk = kpoints[m].weight;
       const auto* dm = densities_k[m].data();
@@ -6359,6 +6725,18 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
           z0 += dmn * std::conj(phi0[knu]);
           for (int gdir = 0; gdir < 3; ++gdir) {
             zg[gdir] += dmn * std::conj(g0[static_cast<std::size_t>(gdir) * kn + knu]);
+          }
+        }
+        if (has_owner_meta) {
+          for (int a = 0; a < 3; ++a) {
+            for (int gdir = 0; gdir < 3; ++gdir) {
+              const auto h_ag = h0[static_cast<std::size_t>(sym2_idx(a, gdir)) * kn + km];
+              const auto g_g = g0[static_cast<std::size_t>(gdir) * kn + km];
+              dx0_spatial[a][1 + gdir] += 2.0 * wk * (h_ag * z0 + g_g * zg[a]).real();
+              if (needs_tau) {
+                dx0_spatial[a][4] += 2.0 * wk * (h_ag * zg[gdir]).real();
+              }
+            }
           }
         }
         for (int a = 0; a < 3; ++a) {
@@ -6397,29 +6775,52 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
         }
       }
     }
-
-    // Apply local XC Hessian H5 to dx_skel -> dv_skel = wg * H5 * dx_skel.
-    const int ndim = needs_tau ? 5 : 4;
-    for (std::size_t mode = 0; mode < nmodes; ++mode) {
-      dv_skel[mode].fill({0.0, 0.0});
-      for (int i = 0; i < ndim; ++i) {
-        std::complex<double> acc{0.0, 0.0};
-        for (int j = 0; j < ndim; ++j) acc += h5[i][j] * dx_skel[mode][j];
-        dv_skel[mode][i] = wg * acc;
+    if (has_owner_meta) {
+      for (int a = 0; a < 3; ++a) {
+        const std::size_t mode = 3u * owner + static_cast<std::size_t>(a);
+        for (int i = 0; i < 5; ++i) dx_skel[mode][i] += e_o * dx0_spatial[a][i];
       }
     }
 
-    // 2. Kernel contribution to Phi^(xc,skel): sum_g wg * dx_skel[a]^H H5 dx_skel[b].
-    for (std::size_t ma = 0; ma < nmodes; ++ma) {
-      for (std::size_t mb = 0; mb < nmodes; ++mb) {
+    // Apply local XC Hessian H5 to dx_skel -> dv_kern = wg * H5 * dx_skel,
+    // and add Becke weight derivative -> dv_vxc = dv_kern + (wg * lambda) * vxc0.
+    const int ndim = needs_tau ? 5 : 4;
+    for (std::size_t mode = 0; mode < nmodes; ++mode) {
+      dv_kern[mode].fill({0.0, 0.0});
+      dv_vxc[mode].fill({0.0, 0.0});
+      for (int i = 0; i < ndim; ++i) {
         std::complex<double> acc{0.0, 0.0};
-        for (int i = 0; i < ndim; ++i) acc += std::conj(dx_skel[ma][i]) * dv_skel[mb][i];
+        for (int j = 0; j < ndim; ++j) acc += h5[i][j] * dx_skel[mode][j];
+        dv_kern[mode][i] = wg * acc;
+        dv_vxc[mode][i] = dv_kern[mode][i] + w_lambda[mode] * wv_arr[i];
+      }
+    }
+
+    // 2. Weight Hessian, Weight x Density-Gradient, and Kernel contributions to Phi^(xc,skel):
+    //    sum_g [ wg * exc * Lambda_{ab}
+    //          + lambda_a^* (w_vxc0 . dx_b) + lambda_b (w_vxc0 . dx_a)^*
+    //          + dx_a^H (wg * H5) dx_b ].
+    std::vector<std::complex<double>> s_dot(nmodes, {0.0, 0.0});
+    for (std::size_t mode = 0; mode < nmodes; ++mode) {
+      std::complex<double> acc{0.0, 0.0};
+      for (int i = 0; i < ndim; ++i) acc += wv_arr[i] * dx_skel[mode][i];
+      s_dot[mode] = acc;
+    }
+    const double wg_exc = wg * exc_pt;
+    for (std::size_t ma = 0; ma < nmodes; ++ma) {
+      const auto la_c = std::conj(w_lambda[ma]);
+      const auto sda_c = std::conj(s_dot[ma]);
+      for (std::size_t mb = 0; mb < nmodes; ++mb) {
+        std::complex<double> acc =
+            wg_exc * w_Lambda[ma * nmodes + mb] + la_c * s_dot[mb] + w_lambda[mb] * sda_c;
+        for (int i = 0; i < ndim; ++i) acc += std::conj(dx_skel[ma][i]) * dv_kern[mb][i];
         phi_xc_skel_q_out[ma * nmodes + mb] += acc;
       }
     }
 
-    // 3. Second-order skeleton density contribution to Phi^(xc,skel):
-    //    sum_g w_g [ vr rho^(2) + vg . grad rho^(2) + vt tk^(2) ].
+    // 3. Second-order total skeleton density contribution to Phi^(xc,skel):
+    //    sum_g w_g [ vr rho^(2) + vg . grad rho^(2) + vt tk^(2) ], including moving-grid terms.
+    const auto eo_c = std::conj(e_o);
     for (std::size_t m = 0; m < nk; ++m) {
       const double wk = kpoints[m].weight;
       const auto* dm = densities_k[m].data();
@@ -6429,7 +6830,7 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
         const std::size_t at_mu = ao_atom[mu];
         const auto* drow = dm + mu * nbf;
 
-        // 3a. Same-orbital (a, b both on mu -> plus conjugate from same-orbital on nu = 2*Re).
+        // 3a. Same-orbital 2nd derivatives (center-center, grid-grid, center-grid, grid-center).
         std::complex<double> z0{0.0, 0.0}, zg[3]{};
         for (std::size_t nu = 0; nu < nbf; ++nu) {
           const std::size_t knu = off + nu;
@@ -6443,21 +6844,54 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
         const std::complex<double> c_g[3]{wvg[0] * z0 + wvt * zg[0], wvg[1] * z0 + wvt * zg[1],
                                           wvg[2] * z0 + wvt * zg[2]};
         for (int a = 0; a < 3; ++a) {
-          const std::size_t ma = 3u * at_mu + static_cast<std::size_t>(a);
+          const std::size_t ma_mu = 3u * at_mu + static_cast<std::size_t>(a);
+          const std::size_t ma_own = 3u * owner + static_cast<std::size_t>(a);
           for (int b = 0; b < 3; ++b) {
-            const std::size_t mb = 3u * at_mu + static_cast<std::size_t>(b);
-            // d^2/(dR_a dR_b) phi_mu = +h0[sym2(a,b)]
-            // d_gdir d^2/(dR_a dR_b) phi_mu = +t0[sym3(a,b,gdir)]
-            const auto d2phi = h0[static_cast<std::size_t>(sym2_idx(a, b)) * kn + km];
-            std::complex<double> term = c_phi * d2phi;
+            const std::size_t mb_mu = 3u * at_mu + static_cast<std::size_t>(b);
+            const std::size_t mb_own = 3u * owner + static_cast<std::size_t>(b);
+            const std::size_t s2 = static_cast<std::size_t>(sym2_idx(a, b));
+            std::complex<double> term0 = c_phi * h0[s2 * kn + km];
             for (int gdir = 0; gdir < 3; ++gdir) {
-              term += c_g[gdir] * t0[static_cast<std::size_t>(sym3_idx(a, b, gdir)) * kn + km];
+              term0 += c_g[gdir] * t0[static_cast<std::size_t>(sym3_idx(a, b, gdir)) * kn + km];
             }
-            phi_xc_skel_q_out[ma * nmodes + mb] += 2.0 * wk * term.real();
+            const double val0 = 2.0 * wk * term0.real();
+            phi_xc_skel_q_out[ma_mu * nmodes + mb_mu] += val0;
+            if (has_owner_meta) {
+              // Grid-grid: (+e_o^* e_o) * d_a d_b phi0 = +d_a d_b phi0.
+              phi_xc_skel_q_out[ma_own * nmodes + mb_own] += val0;
+              // Grid(a) x Center(b): -e_o^* * d_a d_b phi^{k+q} (plus conjugate from nu at (mb,
+              // ma)).
+              std::complex<double> term_p = c_phi * hp[s2 * kn + km];
+              for (int gdir = 0; gdir < 3; ++gdir) {
+                term_p += c_g[gdir] * tp[static_cast<std::size_t>(sym3_idx(a, b, gdir)) * kn + km];
+              }
+              const auto contrib_p = -wk * eo_c * term_p;
+              phi_xc_skel_q_out[ma_own * nmodes + mb_mu] += contrib_p;
+              phi_xc_skel_q_out[mb_mu * nmodes + ma_own] += std::conj(contrib_p);
+              // Center(a) x Grid(b): -e_o * d_a d_b phi^{k-q} (plus conjugate from nu at (mb, ma)).
+              std::complex<double> term_m = c_phi * hm[s2 * kn + km];
+              for (int gdir = 0; gdir < 3; ++gdir) {
+                term_m += c_g[gdir] * tm[static_cast<std::size_t>(sym3_idx(a, b, gdir)) * kn + km];
+              }
+              const auto contrib_m = -wk * e_o * term_m;
+              phi_xc_skel_q_out[ma_mu * nmodes + mb_own] += contrib_m;
+              phi_xc_skel_q_out[mb_own * nmodes + ma_mu] += std::conj(contrib_m);
+            }
           }
         }
 
-        // 3b. Cross-orbital: (mu = b, nu = a) at k+q AND (mu = a, nu = b) at k-q.
+        // 3b. Cross-orbital: (D_b phi_mu)(D_a^* phi_nu^*) at k+q and (D_a^* phi_mu)(D_b phi_nu^*)
+        // at k-q.
+        auto contract_pair =
+            [&](const std::complex<double>& dphi1, const std::complex<double> dg1[3],
+                const std::complex<double>& dphi2, const std::complex<double> dg2[3]) {
+              std::complex<double> acc = wvr * dphi1 * dphi2;
+              for (int gdir = 0; gdir < 3; ++gdir) {
+                acc += wvg[gdir] * (dg1[gdir] * dphi2 + dphi1 * dg2[gdir]);
+                if (needs_tau) acc += wvt * dg1[gdir] * dg2[gdir];
+              }
+              return acc;
+            };
         for (std::size_t nu = 0; nu < nbf; ++nu) {
           const std::size_t knu = off + nu;
           const std::size_t at_nu = ao_atom[nu];
@@ -6467,37 +6901,60 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
           for (int a = 0; a < 3; ++a) {
             const auto dphi_nu_p = std::conj(gp[static_cast<std::size_t>(a) * kn + knu]);
             const auto dphi_mu_m = gm[static_cast<std::size_t>(a) * kn + km];
-            std::complex<double> dg_nu_p[3], dg_mu_m[3];
+            const auto dphi_nu_0c = std::conj(g0[static_cast<std::size_t>(a) * kn + knu]);
+            const auto dphi_mu_0 = g0[static_cast<std::size_t>(a) * kn + km];
+            std::complex<double> dg_nu_p[3], dg_mu_m[3], dg_nu_0c[3], dg_mu_0[3];
             for (int gdir = 0; gdir < 3; ++gdir) {
-              dg_nu_p[gdir] = std::conj(hp[static_cast<std::size_t>(sym2_idx(a, gdir)) * kn + knu]);
-              dg_mu_m[gdir] = hm[static_cast<std::size_t>(sym2_idx(a, gdir)) * kn + km];
+              const std::size_t s2 = static_cast<std::size_t>(sym2_idx(a, gdir));
+              dg_nu_p[gdir] = std::conj(hp[s2 * kn + knu]);
+              dg_mu_m[gdir] = hm[s2 * kn + km];
+              dg_nu_0c[gdir] = std::conj(h0[s2 * kn + knu]);
+              dg_mu_0[gdir] = h0[s2 * kn + km];
             }
             const std::size_t ma_nu = 3u * at_nu + static_cast<std::size_t>(a);
             const std::size_t ma_mu = 3u * at_mu + static_cast<std::size_t>(a);
+            const std::size_t ma_own = 3u * owner + static_cast<std::size_t>(a);
 
             for (int b = 0; b < 3; ++b) {
-              // (mu = b, nu = a) at k+q: (-d_b phi_mu^{k+q}) * (-d_a phi_nu^{k+q})^*
               const auto dphi_mu_p = gp[static_cast<std::size_t>(b) * kn + km];
-              std::complex<double> acc_p = wvr * dphi_mu_p * dphi_nu_p;
-              for (int gdir = 0; gdir < 3; ++gdir) {
-                const auto dg_mu_p = hp[static_cast<std::size_t>(sym2_idx(b, gdir)) * kn + km];
-                acc_p += wvg[gdir] * (dg_mu_p * dphi_nu_p + dphi_mu_p * dg_nu_p[gdir]);
-                if (needs_tau) acc_p += wvt * dg_mu_p * dg_nu_p[gdir];
-              }
-              phi_xc_skel_q_out[ma_nu * nmodes + (3u * at_mu + static_cast<std::size_t>(b))] +=
-                  dmn * acc_p;
-
-              // (mu = a, nu = b) at k-q: (-d_a phi_mu^{k-q}) * (-d_b phi_nu^{k-q})^*
               const auto dphi_nu_m = std::conj(gm[static_cast<std::size_t>(b) * kn + knu]);
-              std::complex<double> acc_m = wvr * dphi_mu_m * dphi_nu_m;
+              const auto dphi_mu_0b = g0[static_cast<std::size_t>(b) * kn + km];
+              const auto dphi_nu_0bc = std::conj(g0[static_cast<std::size_t>(b) * kn + knu]);
+              std::complex<double> dg_mu_p[3], dg_nu_m[3], dg_mu_0b[3], dg_nu_0bc[3];
               for (int gdir = 0; gdir < 3; ++gdir) {
-                const auto dg_nu_m =
-                    std::conj(hm[static_cast<std::size_t>(sym2_idx(b, gdir)) * kn + knu]);
-                acc_m += wvg[gdir] * (dg_mu_m[gdir] * dphi_nu_m + dphi_mu_m * dg_nu_m);
-                if (needs_tau) acc_m += wvt * dg_mu_m[gdir] * dg_nu_m;
+                const std::size_t s2 = static_cast<std::size_t>(sym2_idx(b, gdir));
+                dg_mu_p[gdir] = hp[s2 * kn + km];
+                dg_nu_m[gdir] = std::conj(hm[s2 * kn + knu]);
+                dg_mu_0b[gdir] = h0[s2 * kn + km];
+                dg_nu_0bc[gdir] = std::conj(h0[s2 * kn + knu]);
               }
-              phi_xc_skel_q_out[ma_mu * nmodes + (3u * at_nu + static_cast<std::size_t>(b))] +=
-                  dmn * acc_m;
+              const std::size_t mb_mu = 3u * at_mu + static_cast<std::size_t>(b);
+              const std::size_t mb_nu = 3u * at_nu + static_cast<std::size_t>(b);
+              const std::size_t mb_own = 3u * owner + static_cast<std::size_t>(b);
+
+              // Center-center (k+q and k-q).
+              phi_xc_skel_q_out[ma_nu * nmodes + mb_mu] +=
+                  dmn * contract_pair(dphi_mu_p, dg_mu_p, dphi_nu_p, dg_nu_p);
+              phi_xc_skel_q_out[ma_mu * nmodes + mb_nu] +=
+                  dmn * contract_pair(dphi_mu_m, dg_mu_m, dphi_nu_m, dg_nu_m);
+
+              if (has_owner_meta) {
+                // k+q moving-grid cross terms:
+                phi_xc_skel_q_out[ma_own * nmodes + mb_mu] -=
+                    dmn * eo_c * contract_pair(dphi_mu_p, dg_mu_p, dphi_nu_0c, dg_nu_0c);
+                phi_xc_skel_q_out[ma_nu * nmodes + mb_own] -=
+                    dmn * e_o * contract_pair(dphi_mu_0b, dg_mu_0b, dphi_nu_p, dg_nu_p);
+                phi_xc_skel_q_out[ma_own * nmodes + mb_own] +=
+                    dmn * contract_pair(dphi_mu_0b, dg_mu_0b, dphi_nu_0c, dg_nu_0c);
+
+                // k-q moving-grid cross terms:
+                phi_xc_skel_q_out[ma_mu * nmodes + mb_own] -=
+                    dmn * e_o * contract_pair(dphi_mu_m, dg_mu_m, dphi_nu_0bc, dg_nu_0bc);
+                phi_xc_skel_q_out[ma_own * nmodes + mb_nu] -=
+                    dmn * eo_c * contract_pair(dphi_mu_0, dg_mu_0, dphi_nu_m, dg_nu_m);
+                phi_xc_skel_q_out[ma_own * nmodes + mb_own] +=
+                    dmn * contract_pair(dphi_mu_0, dg_mu_0, dphi_nu_0bc, dg_nu_0bc);
+              }
             }
           }
         }
@@ -6505,9 +6962,10 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
     }
 
     // 4. First-order skeleton XC potential V_xc,skel^(1)(k_m + q, k_m; mode):
-    //    (i)  kernel term: <phi_mu^{k+q} | dv_skel[mode] | phi_nu^k>
-    //    (ii) bra deriv (at_mu == at_mode): <(-d_a phi_mu^k) | v_xc0 | phi_nu^k>
-    //    (iii) ket deriv (at_nu == at_mode): <phi_mu^{k+q} | v_xc0 | (-d_a phi_nu^{k+q})>
+    //    (i)   kernel + weight-deriv term: <phi_mu^{k+q} | dv_vxc[mode] | phi_nu^k>
+    //    (ii)  bra center deriv (at_mu == at_mode): <(-d_a phi_mu^k) | v_xc0 | phi_nu^k>
+    //    (iii) ket center deriv (at_nu == at_mode): <phi_mu^{k+q} | v_xc0 | (-d_a phi_nu^{k+q})>
+    //    (iv)  moving-grid deriv (owner == at_mode): +e_o d_a <phi_mu^{k+q} | v_xc0 | phi_nu^k>
     for (std::size_t m = 0; m < nk; ++m) {
       const std::size_t off = m * nbf;
       for (std::size_t mu = 0; mu < nbf; ++mu) {
@@ -6518,13 +6976,13 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
         const auto gym_p_c = std::conj(gp[1u * kn + km]);
         const auto gzm_p_c = std::conj(gp[2u * kn + km]);
 
-        // (i) Kernel term for every mode.
+        // (i) Kernel + Becke weight-derivative term for every mode.
         for (std::size_t mode = 0; mode < nmodes; ++mode) {
-          const auto dvr = dv_skel[mode][0];
-          const auto dvgx = dv_skel[mode][1];
-          const auto dvgy = dv_skel[mode][2];
-          const auto dvgz = dv_skel[mode][3];
-          const auto dvt = needs_tau ? dv_skel[mode][4] : std::complex<double>{0.0, 0.0};
+          const auto dvr = dv_vxc[mode][0];
+          const auto dvgx = dv_vxc[mode][1];
+          const auto dvgy = dv_vxc[mode][2];
+          const auto dvgz = dv_vxc[mode][3];
+          const auto dvt = needs_tau ? dv_vxc[mode][4] : std::complex<double>{0.0, 0.0};
           const auto c_phi = dvr * pm_p_c + dvgx * gxm_p_c + dvgy * gym_p_c + dvgz * gzm_p_c;
           auto* vrow = vxc1_skel_kq_out[mode][m].data() + mu * nbf;
           for (std::size_t nu = 0; nu < nbf; ++nu) {
@@ -6579,6 +7037,45 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
               val += wvt * (gxm_p_c * dgxn + gym_p_c * dgyn + gzm_p_c * dgzn);
             }
             vxc1_skel_kq_out[mode][m][mu * nbf + nu] += val;
+          }
+        }
+
+        // (iv) Moving-grid derivative (mode on owner): +e_o * d_a [ (phi_mu^{k+q})^* v_xc0 phi_nu^k
+        // ].
+        if (has_owner_meta) {
+          for (int a = 0; a < 3; ++a) {
+            const std::size_t mode = 3u * owner + static_cast<std::size_t>(a);
+            const auto dpm_p_c = e_o * std::conj(gp[static_cast<std::size_t>(a) * kn + km]);
+            const auto dgxm_p_c =
+                e_o * std::conj(hp[static_cast<std::size_t>(sym2_idx(a, 0)) * kn + km]);
+            const auto dgym_p_c =
+                e_o * std::conj(hp[static_cast<std::size_t>(sym2_idx(a, 1)) * kn + km]);
+            const auto dgzm_p_c =
+                e_o * std::conj(hp[static_cast<std::size_t>(sym2_idx(a, 2)) * kn + km]);
+            const auto c_bra_mv =
+                wvr * dpm_p_c + wvg[0] * dgxm_p_c + wvg[1] * dgym_p_c + wvg[2] * dgzm_p_c;
+            auto* vrow = vxc1_skel_kq_out[mode][m].data() + mu * nbf;
+            for (std::size_t nu = 0; nu < nbf; ++nu) {
+              const std::size_t knu = off + nu;
+              // Moving bra against unperturbed ket:
+              const auto gn0 = wvg[0] * g0[0u * kn + knu] + wvg[1] * g0[1u * kn + knu] +
+                               wvg[2] * g0[2u * kn + knu];
+              auto val = c_bra_mv * phi0[knu] + dpm_p_c * gn0;
+              if (needs_tau && wvt != 0.0) {
+                val += wvt * (dgxm_p_c * g0[0u * kn + knu] + dgym_p_c * g0[1u * kn + knu] +
+                              dgzm_p_c * g0[2u * kn + knu]);
+              }
+              // Unperturbed bra against moving ket:
+              const auto dpn0 = e_o * g0[static_cast<std::size_t>(a) * kn + knu];
+              const auto dgxn0 = e_o * h0[static_cast<std::size_t>(sym2_idx(a, 0)) * kn + knu];
+              const auto dgyn0 = e_o * h0[static_cast<std::size_t>(sym2_idx(a, 1)) * kn + knu];
+              const auto dgzn0 = e_o * h0[static_cast<std::size_t>(sym2_idx(a, 2)) * kn + knu];
+              val += c_phi_ket * dpn0 + pm_p_c * (wvg[0] * dgxn0 + wvg[1] * dgyn0 + wvg[2] * dgzn0);
+              if (needs_tau && wvt != 0.0) {
+                val += wvt * (gxm_p_c * dgxn0 + gym_p_c * dgyn0 + gzm_p_c * dgzn0);
+              }
+              vrow[nu] += val;
+            }
           }
         }
       }
