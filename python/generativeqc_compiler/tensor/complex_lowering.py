@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import typing
+from dataclasses import replace
 from fractions import Fraction
 
 if typing.TYPE_CHECKING:
@@ -19,6 +20,7 @@ if typing.TYPE_CHECKING:
 from .ir import (
     Node,
     add,
+    atan2,
     broadcast,
     cast,
     concat,
@@ -68,6 +70,24 @@ def _zero_like(node: Node) -> Node:
     return add(node, node, coefficients=(1, -1))
 
 
+MAX_COMPLEX_EINSUM_OPERANDS = 10
+
+
+def _validate_split_names(
+    names_and_complex: typing.Iterable[tuple[str, bool]], kind: str
+) -> None:
+    """Reject collisions between explicit names and generated ``__re``/``__im`` names."""
+    seen: set[str] = set()
+    for name, is_complex in names_and_complex:
+        targets = (f"{name}__re", f"{name}__im") if is_complex else (name,)
+        for target in targets:
+            if target in seen:
+                raise ValueError(
+                    f"complex-to-real lowering {kind} name collision on {target!r}"
+                )
+            seen.add(target)
+
+
 def lower_complex_to_real(program: Program) -> Program:
     """Lower a complex-valued TensorIR Program into an equivalent real-only Program.
 
@@ -75,6 +95,29 @@ def lower_complex_to_real(program: Program) -> Program:
     Each complex output ``y`` is split into ``y__re`` and ``y__im``; real outputs
     retain their exact original output name.
     """
+    has_complex = any(node.spec.is_complex for node in program.live_nodes)
+    if (
+        isinstance(program.provenance, dict)
+        and "precision_execution" in program.provenance
+        and has_complex
+    ):
+        raise ValueError(
+            "lower_complex_to_real does not support precision_execution provenance "
+            "on programs containing complex nodes"
+        )
+    _validate_split_names(
+        (
+            (node.attrs["name"], node.spec.is_complex)
+            for node in program.live_nodes
+            if node.op == "input"
+        ),
+        "input",
+    )
+    _validate_split_names(
+        ((name, node.spec.is_complex) for name, node in program.outputs.items()),
+        "output",
+    )
+
     real_map: dict[Node, Node] = {}
     complex_map: dict[Node, tuple[Node, Node]] = {}
 
@@ -98,7 +141,13 @@ def lower_complex_to_real(program: Program) -> Program:
             if rebuilt_inputs == node.inputs:
                 real_map[node] = node
             else:
-                real_map[node] = Node(op, rebuilt_inputs, node.spec, node.attributes)
+                rebuilt_diff = (
+                    False
+                    if op == "stop_gradient" or node.spec.dtype in ("bool", "int64")
+                    else any(inp.spec.differentiable for inp in rebuilt_inputs)
+                )
+                rebuilt_spec = replace(node.spec, differentiable=rebuilt_diff)
+                real_map[node] = Node(op, rebuilt_inputs, rebuilt_spec, node.attributes)
             continue
 
         # Complex node -> (re_node, im_node) pair in real_dtype.
@@ -161,20 +210,37 @@ def lower_complex_to_real(program: Program) -> Program:
         elif op == "divide":
             ar, ai = complex_map[node.inputs[0]]
             br, bi = complex_map[node.inputs[1]]
-            denom = add(multiply(br, br), multiply(bi, bi), coefficients=(1, 1))
-            re_num = add(multiply(ar, br), multiply(ai, bi), coefficients=(1, 1))
-            im_num = add(multiply(ai, br), multiply(ar, bi), coefficients=(1, -1))
-            complex_map[node] = (divide(re_num, denom), divide(im_num, denom))
+            # Polar-angle scaling avoids br^2 + bi^2 overflow/underflow across full FP32/FP64 range.
+            theta = atan2(bi, br)
+            c = cos(theta)
+            s = sin(theta)
+            r = add(multiply(br, c), multiply(bi, s), coefficients=(1, 1))
+            ar_s = divide(ar, r)
+            ai_s = divide(ai, r)
+            re_out = add(multiply(ar_s, c), multiply(ai_s, s), coefficients=(1, 1))
+            im_out = add(multiply(ai_s, c), multiply(ar_s, s), coefficients=(1, -1))
+            complex_map[node] = (re_out, im_out)
         elif op == "exp":
             ar, ai = complex_map[node.inputs[0]]
-            mag = exp(ar)
-            complex_map[node] = (multiply(mag, cos(ai)), multiply(mag, sin(ai)))
+            # Split exp(ar) = exp(ar/2) * exp(ar/2) so representable results near
+            # the real-exp overflow boundary (e.g. 710 + i*pi/4) stay finite.
+            half_ar = add(ar, coefficients=(Fraction(1, 2),))
+            half_mag = exp(half_ar)
+            complex_map[node] = (
+                multiply(half_mag, multiply(half_mag, cos(ai))),
+                multiply(half_mag, multiply(half_mag, sin(ai))),
+            )
         elif op == "einsum":
             coeff = Fraction(*a["coefficient"])
             labels = a["labels"]
             out_labels = a["output"]
             real_out_spec = _real_spec(node.spec, imag_part=False)
             pairs = [complex_map[inp] for inp in node.inputs]
+            if len(pairs) > MAX_COMPLEX_EINSUM_OPERANDS:
+                raise ValueError(
+                    f"complex einsum lowering supports at most {MAX_COMPLEX_EINSUM_OPERANDS} "
+                    f"operands (got {len(pairs)}); factor the contraction into smaller steps first"
+                )
             re_terms: list[Node] = []
             re_coeffs: list[Fraction] = []
             im_terms: list[Node] = []
@@ -183,10 +249,14 @@ def lower_complex_to_real(program: Program) -> Program:
                 n_im = sum(bits)
                 sign = -1 if ((n_im // 2) % 2 == 1) else 1
                 chosen = tuple(pairs[k][bit] for k, bit in enumerate(bits))
+                term_spec = replace(
+                    real_out_spec,
+                    differentiable=any(inp.spec.differentiable for inp in chosen),
+                )
                 term = Node(
                     "einsum",
                     chosen,
-                    real_out_spec,
+                    term_spec,
                     (
                         ("labels", labels),
                         ("output", out_labels),
@@ -282,7 +352,10 @@ def lower_complex_to_real(program: Program) -> Program:
             lowered_outputs[f"{out_name}__im"] = im_out
         else:
             lowered_outputs[out_name] = real_map[out_node]
-    return Program(lowered_outputs)
+    return Program(
+        lowered_outputs,
+        provenance=program.provenance if not has_complex else None,
+    )
 
 
 def split_complex_feeds(
@@ -291,6 +364,14 @@ def split_complex_feeds(
     """Split complex feed tensors into ``name__re`` and ``name__im`` arrays for a real-lowered program."""
     import numpy as np
 
+    _validate_split_names(
+        (
+            (node.attrs["name"], node.spec.is_complex)
+            for node in program.live_nodes
+            if node.op == "input"
+        ),
+        "input",
+    )
     out: dict[str, np.ndarray] = {}
     for node in program.live_nodes:
         if node.op != "input":
@@ -312,6 +393,10 @@ def combine_complex_outputs(
     program: Program, real_outputs: Mapping[str, np.ndarray]
 ) -> dict[str, np.ndarray]:
     """Recombine ``name__re`` and ``name__im`` real-lowered outputs into complex arrays."""
+    _validate_split_names(
+        ((name, node.spec.is_complex) for name, node in program.outputs.items()),
+        "output",
+    )
     out: dict[str, np.ndarray] = {}
     for name, node in program.outputs.items():
         if node.spec.is_complex:

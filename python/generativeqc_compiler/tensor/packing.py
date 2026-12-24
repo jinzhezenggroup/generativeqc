@@ -31,6 +31,10 @@ class PackedLayout:
     def __init__(self, spec: TensorSpec, *, max_elements: int = 1_000_000) -> None:
         """Build signed orbits using declared generators, including zero orbits."""
         checked_size(max_elements, "packing element budget")
+        if any(symmetry.conjugate for symmetry in spec.symmetries):
+            raise ValueError(
+                "PackedLayout does not support conjugated (Hermitian) symmetries"
+            )
         if spec.size > max_elements:
             raise ValueError("packing reference element budget exceeded")
         coordinates = list(product(*(range(n) for n in spec.shape)))

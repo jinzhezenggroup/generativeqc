@@ -54,6 +54,10 @@ def emit_cpu(program: typing.Any, *, function_name: typing.Any) -> typing.Any:
                         f'for (size_t z=0;z<{size};++z) if ({operands[1]}[z]==0) throw std::runtime_error("zero tensor denominator");'
                     )
                 expr = f"{operands[0]}[z]{'*' if op == 'multiply' else '/'}{operands[1]}[z]"
+            elif op in ("cos", "sin", "exp"):
+                expr = f"std::{op}({operands[0]}[z])"
+            elif op == "atan2":
+                expr = f"std::atan2({operands[0]}[z], {operands[1]}[z])"
             elif op == "broadcast":
                 source_shape = node.inputs[0].spec.shape
                 terms = [

@@ -228,3 +228,112 @@ def test_complex_constant_indexed_gather_and_concat_lowering() -> None:
         prog, execute(lowered, split_complex_feeds(prog, feeds)).outputs
     )["joined"]
     np.testing.assert_allclose(recombined, direct, atol=1e-14)
+
+
+def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> None:
+    """Verify overflow-safe complex division/exp, mixed differentiability, and guardrails."""
+    from generativeqc_compiler.tensor.optimize import optimize
+    from generativeqc_compiler.tensor.packing import PackedLayout
+
+    k = Index("k", IndexSpace("k", "kpoint", 2))
+    # 1. Mixed differentiability: differentiable real part + non-differentiable imag part.
+    r_in = input_tensor(
+        "r", TensorSpec((k,), dtype="float64", role="input", differentiable=True)
+    )
+    i_in = input_tensor(
+        "i", TensorSpec((k,), dtype="float64", role="input", differentiable=False)
+    )
+    z = complex_compose(r_in, i_in)
+    c_const = constant((1, 2), TensorSpec((k,), dtype="complex128", role="constant"))
+    imag_doubled = add(imag_part(z), imag_part(z))
+    prod_z = einsum("k,k->k", z, c_const)
+    mixed_prog = Program({"imag_doubled": imag_doubled, "prod_z": prod_z})
+    lowered_mixed = lower_complex_to_real(mixed_prog)
+    mixed_feeds = {
+        "r": np.array([1.5, -2.0], dtype=np.float64),
+        "i": np.array([0.25, 3.0], dtype=np.float64),
+    }
+    direct_m = execute(mixed_prog, mixed_feeds).outputs
+    recomb_m = combine_complex_outputs(
+        mixed_prog,
+        execute(lowered_mixed, split_complex_feeds(mixed_prog, mixed_feeds)).outputs,
+    )
+    np.testing.assert_allclose(
+        recomb_m["imag_doubled"], direct_m["imag_doubled"], atol=1e-14
+    )
+    np.testing.assert_allclose(recomb_m["prod_z"], direct_m["prod_z"], atol=1e-14)
+
+    # 2. Overflow/underflow-safe complex division in both complex128 and complex64.
+    for dt, huge, tiny in (
+        ("complex128", 1.0e200, 1.0e-200),
+        ("complex64", 1.0e30, 1.0e-30),
+    ):
+        a = input_tensor("a", TensorSpec((k,), dtype=dt, role="input"))
+        b = input_tensor("b", TensorSpec((k,), dtype=dt, role="input"))
+        div_prog = Program({"q": divide(a, b)})
+        vals = np.array([huge + 0j, tiny + 0j], dtype=dt)
+        div_low = lower_complex_to_real(div_prog)
+        res = combine_complex_outputs(
+            div_prog,
+            execute(
+                div_low, split_complex_feeds(div_prog, {"a": vals, "b": vals})
+            ).outputs,
+        )["q"]
+        np.testing.assert_allclose(
+            res, np.array([1.0 + 0j, 1.0 + 0j], dtype=dt), rtol=1e-6
+        )
+
+    # 3. Overflow-safe complex exp near real-exp overflow boundary (710 + i*pi/4).
+    z_in = input_tensor("z", TensorSpec((k,), dtype="complex128", role="input"))
+    exp_prog = Program({"e": exp(z_in)})
+    z_val = np.array([710.0 + 1j * (np.pi / 4.0), -1.0 + 2.0j], dtype=np.complex128)
+    exp_low = lower_complex_to_real(exp_prog)
+    exp_res = combine_complex_outputs(
+        exp_prog, execute(exp_low, split_complex_feeds(exp_prog, {"z": z_val})).outputs
+    )["e"]
+    np.testing.assert_allclose(exp_res, np.exp(z_val), rtol=1e-12, atol=1e-12)
+
+    # 4. Bounded complex einsum operand expansion guard.
+    s = Index("s", IndexSpace("s", "kpoint", 1))
+    xs = [
+        input_tensor(f"x{idx}", TensorSpec((s,), dtype="complex128", role="input"))
+        for idx in range(12)
+    ]
+    big_ein = einsum(",".join(["s"] * 12) + "->s", *xs)
+    with pytest.raises(ValueError, match="at most"):
+        lower_complex_to_real(Program({"out": big_ein}))
+
+    # 5. Name collision checks on both inputs and outputs.
+    c_in = input_tensor("y", TensorSpec((k,), dtype="complex128", role="input"))
+    r_col = input_tensor("y__re", TensorSpec((k,), dtype="float64", role="input"))
+    with pytest.raises(ValueError, match="input name collision"):
+        lower_complex_to_real(Program({"a": c_in, "b": r_col}))
+    with pytest.raises(ValueError, match="output name collision"):
+        lower_complex_to_real(Program({"y": c_in, "y__re": real_part(c_in)}))
+
+    # 6. precision_execution provenance: preserved on real-only, rejected on complex.
+    p_real = Program(
+        {"r": r_in}, provenance={"precision_execution": {"policy": "fp64"}}
+    )
+    assert lower_complex_to_real(p_real).provenance == p_real.provenance
+    p_cplx = Program({"z": z}, provenance={"precision_execution": {"policy": "fp64"}})
+    with pytest.raises(ValueError, match="precision_execution"):
+        lower_complex_to_real(p_cplx)
+
+    # 7. Optimizer must NOT replace transpose(H) with H for Hermitian (conjugating) symmetry.
+    ao = IndexSpace("ao", "ao", 2)
+    h_spec = TensorSpec(
+        (Index("p", ao), Index("q", ao)),
+        dtype="complex128",
+        symmetries=(Symmetry((1, 0), 1, conjugate=True),),
+        role="input",
+    )
+    h_in = input_tensor("h", h_spec)
+    h_prog = Program({"ht": transpose(h_in, (1, 0))})
+    opt_prog = optimize(h_prog, allow_algebraic_contraction_rewrites=True)
+    h_mat = np.array([[1.0 + 0j, 1.0j], [-1.0j, 2.0 + 0j]], dtype=np.complex128)
+    np.testing.assert_allclose(execute(opt_prog, {"h": h_mat}).outputs["ht"], h_mat.T)
+
+    # 8. PackedLayout fails closed on conjugated (Hermitian) symmetries.
+    with pytest.raises(ValueError, match="conjugated"):
+        PackedLayout(h_spec)

@@ -217,6 +217,11 @@ def _symmetry_group(
         current = queue.pop()
         current_sign = seen[current]
         for symmetry in symmetries:
+            # Conjugating (Hermitian/anti-Hermitian) generators do not satisfy
+            # T = sign * transpose(T, perm) without conjugation; skip them here
+            # so transpose elimination and einsum canonicalization stay exact.
+            if symmetry.conjugate:
+                continue
             nxt = tuple(current[index] for index in symmetry.permutation)
             nxt_sign = current_sign * symmetry.sign
             existing = seen.get(nxt)
