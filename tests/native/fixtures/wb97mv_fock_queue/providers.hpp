@@ -150,7 +150,8 @@ void queue_kernel(unsigned blocks, unsigned threads, Function function, Args... 
 using generativeqc_status = int;
 constexpr int GENERATIVEQC_STATUS_SUCCESS = 0, GENERATIVEQC_STATUS_INVALID_ARGUMENT = 1,
               GENERATIVEQC_STATUS_NUMERICAL_FAILURE = 2, GENERATIVEQC_STATUS_OUT_OF_MEMORY = 3,
-              GENERATIVEQC_STATUS_NOT_IMPLEMENTED = 4, GENERATIVEQC_STATUS_CUDA_ERROR = 5;
+              GENERATIVEQC_STATUS_NOT_IMPLEMENTED = 4, GENERATIVEQC_STATUS_CUDA_ERROR = 5,
+              GENERATIVEQC_STATUS_INTERNAL_ERROR = 6;
 namespace generativeqc {
 namespace molecule {
 inline std::size_t cartesian_ao_count(const core::System&) { return 2; }
@@ -397,7 +398,7 @@ inline generativeqc_status enqueue_cuda_direct_jk_compensated_device(
 }
 }  // namespace scf
 namespace dft {
-enum class SemilocalFamily { Wb97mv, Pbe, R2scan, B3lyp, Lda };
+enum class SemilocalFamily { Wb97mv, Pbe, R2scan, B3lyp, Lda, GqcRxn3c };
 struct Family {
   SemilocalFamily family;
   unsigned domain_version;
@@ -591,7 +592,8 @@ namespace tensor {
 constexpr int CUBLAS_STATUS_SUCCESS = 0;
 struct CudaContractionContext {
   static constexpr std::size_t kProviderAllowance = 96ULL << 20;
-  bool prepare(cudaStream_t) { return false; }
+  static constexpr std::size_t kOptionalWorkspaceBytes = 4ULL << 20;
+  bool prepare(cudaStream_t, std::size_t = 0) { return false; }
   void* handle() const { return nullptr; }
 };
 struct CudaDenseOperations {
@@ -658,4 +660,21 @@ struct ColumnGemm {
   int output_stride;
 };
 inline int submit_column_gemm(ColumnGemm) { std::abort(); }
+struct ColumnBatchedGemmView {
+  void* handle{};
+  bool transpose_left{}, transpose_right{};
+  int rows{}, columns{}, reduction{};
+  const double *alpha{}, *left{};
+  int left_ld{};
+  long long left_batch_stride{};
+  const double* right{};
+  int right_ld{};
+  long long right_batch_stride{};
+  const double* beta{};
+  double* output{};
+  int output_ld{};
+  long long output_batch_stride{};
+  int batches{};
+};
+inline int submit_column_batched_gemm(const ColumnBatchedGemmView&) { std::abort(); }
 }  // namespace generativeqc_tensor

@@ -498,7 +498,7 @@ def emit_gqc_rxn3c_stationary_header(*, qualifier: str = "__device__ inline") ->
             )
         )
 
-    sigma_floor = SIGMA_THRESHOLD * SIGMA_THRESHOLD
+    sigma_floor = float(SIGMA_THRESHOLD * SIGMA_THRESHOLD)
     count = len(_PHYSICAL_FEATURES)
 
     # Value wrapper (10 physical Cartesian inputs)
