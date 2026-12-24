@@ -1300,7 +1300,9 @@ class Graph:
                 elif node.operation == "asinh":
                     derivative = inner / (1 + operand.pow(2)).pow(0.5)
                 elif node.operation == "erfcx":
-                    derivative = inner * (2 * operand * current - 2 / math.sqrt(math.pi))
+                    derivative = inner * (
+                        2 * operand * current - 2 / math.sqrt(math.pi)
+                    )
                 elif node.operation == "e1_scaled":
                     derivative = inner * (current - self.reciprocal(operand))
                 else:

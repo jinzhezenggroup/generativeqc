@@ -104,7 +104,9 @@ def lower_complex_to_real(program: Program) -> Program:
         # Complex node -> (re_node, im_node) pair in real_dtype.
         if op == "input":
             name = a["name"]
-            re_node = input_tensor(f"{name}__re", _real_spec(node.spec, imag_part=False))
+            re_node = input_tensor(
+                f"{name}__re", _real_spec(node.spec, imag_part=False)
+            )
             im_node = input_tensor(f"{name}__im", _real_spec(node.spec, imag_part=True))
             complex_map[node] = (re_node, im_node)
         elif op == "constant":
@@ -140,8 +142,16 @@ def lower_complex_to_real(program: Program) -> Program:
             src = node.inputs[0]
             if src.spec.is_complex:
                 re_in, im_in = complex_map[src]
-                re_out = re_in if re_in.spec.dtype == target_real else cast(re_in, target_real)
-                im_out = im_in if im_in.spec.dtype == target_real else cast(im_in, target_real)
+                re_out = (
+                    re_in
+                    if re_in.spec.dtype == target_real
+                    else cast(re_in, target_real)
+                )
+                im_out = (
+                    im_in
+                    if im_in.spec.dtype == target_real
+                    else cast(im_in, target_real)
+                )
             else:
                 r = real_map[src]
                 re_out = r if r.spec.dtype == target_real else cast(r, target_real)
@@ -190,7 +200,11 @@ def lower_complex_to_real(program: Program) -> Program:
                     "einsum",
                     chosen,
                     real_out_spec,
-                    (("labels", labels), ("output", out_labels), ("coefficient", (1, 1))),
+                    (
+                        ("labels", labels),
+                        ("output", out_labels),
+                        ("coefficient", (1, 1)),
+                    ),
                 )
                 if n_im % 2 == 0:
                     re_terms.append(term)

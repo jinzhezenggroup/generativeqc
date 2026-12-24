@@ -370,7 +370,9 @@ def _infer(
         )
     if op == "complex_compose":
         if len(inputs) != 2:
-            raise ValueError("complex_compose requires exactly two real operands (re, im)")
+            raise ValueError(
+                "complex_compose requires exactly two real operands (re, im)"
+            )
         re_spec, im_spec = inputs[0].spec, inputs[1].spec
         if re_spec.dtype not in ("float32", "float64") or (
             re_spec.dtype,
@@ -382,7 +384,9 @@ def _infer(
         if tuple(i.domain for i in re_spec.indices) != tuple(
             i.domain for i in im_spec.indices
         ):
-            raise ValueError("complex_compose operands must have identical index domains")
+            raise ValueError(
+                "complex_compose operands must have identical index domains"
+            )
         c_dtype = "complex64" if re_spec.dtype == "float32" else "complex128"
         return TensorSpec(
             re_spec.indices,
@@ -394,7 +398,12 @@ def _infer(
     if op == "stop_gradient":
         if len(inputs) != 1:
             raise ValueError("stop_gradient requires exactly one operand")
-        if inputs[0].spec.dtype not in ("float32", "float64", "complex64", "complex128"):
+        if inputs[0].spec.dtype not in (
+            "float32",
+            "float64",
+            "complex64",
+            "complex128",
+        ):
             raise ValueError(
                 "stop_gradient requires float32, float64, complex64, or complex128 data"
             )

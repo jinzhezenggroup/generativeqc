@@ -1537,7 +1537,9 @@ class _Evaluator:
             rs_factor = self.graph.approximate_constant(
                 (3.0 / (4.0 * math.pi)) ** (1.0 / 3.0)
             )
-            pref = self.graph.approximate_constant((3.0 * math.pi * math.pi) ** (1.0 / 3.0))
+            pref = self.graph.approximate_constant(
+                (3.0 * math.pi * math.pi) ** (1.0 / 3.0)
+            )
             opz = self._as_expr(self._intrinsic("opz_pow_n", (z_expr, Fraction(1, 3))))
             return pref * opz * rs_factor / rs_expr
         if name == "nu":

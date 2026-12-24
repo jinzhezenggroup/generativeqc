@@ -226,7 +226,9 @@ class TensorSpec:
             ):
                 raise ValueError("symmetry cannot exchange different index domains")
             if symmetry.conjugate and self.dtype not in ("complex64", "complex128"):
-                raise ValueError("conjugated (Hermitian) symmetry requires a complex dtype")
+                raise ValueError(
+                    "conjugated (Hermitian) symmetry requires a complex dtype"
+                )
         checked_shape(self.shape, self.itemsize)
 
     @property

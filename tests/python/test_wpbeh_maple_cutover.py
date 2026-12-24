@@ -99,11 +99,21 @@ def test_hse06_method_spec_uses_wpbeh_and_exact_order2_derivatives(
     v_sp = prog.evaluate(np.array([[rho], [sigma + hs], [0.0]]))[:, 0]
     v_sm = prog.evaluate(np.array([[rho], [sigma - hs], [0.0]]))[:, 0]
 
-    np.testing.assert_allclose(vals[1], (v_rp[0] - v_rm[0]) / (2.0 * hr), rtol=1e-6, atol=1e-8)
-    np.testing.assert_allclose(vals[2], (v_sp[0] - v_sm[0]) / (2.0 * hs), rtol=1e-6, atol=1e-8)
-    np.testing.assert_allclose(vals[4], (v_rp[1] - v_rm[1]) / (2.0 * hr), rtol=1e-5, atol=1e-7)
-    np.testing.assert_allclose(vals[5], (v_sp[1] - v_sm[1]) / (2.0 * hs), rtol=1e-5, atol=1e-7)
-    np.testing.assert_allclose(vals[7], (v_sp[2] - v_sm[2]) / (2.0 * hs), rtol=1e-5, atol=1e-7)
+    np.testing.assert_allclose(
+        vals[1], (v_rp[0] - v_rm[0]) / (2.0 * hr), rtol=1e-6, atol=1e-8
+    )
+    np.testing.assert_allclose(
+        vals[2], (v_sp[0] - v_sm[0]) / (2.0 * hs), rtol=1e-6, atol=1e-8
+    )
+    np.testing.assert_allclose(
+        vals[4], (v_rp[1] - v_rm[1]) / (2.0 * hr), rtol=1e-5, atol=1e-7
+    )
+    np.testing.assert_allclose(
+        vals[5], (v_sp[1] - v_sm[1]) / (2.0 * hs), rtol=1e-5, atol=1e-7
+    )
+    np.testing.assert_allclose(
+        vals[7], (v_sp[2] - v_sm[2]) / (2.0 * hs), rtol=1e-5, atol=1e-7
+    )
 
 
 def test_wpbeh_dispatch_calls_maple_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,10 +146,14 @@ def test_wpbeh_identity_records_maple_provenance_and_manifest_pin() -> None:
     assert direct is not None
     assert provenance["kind"] == "libxc-maple"
     assert set(provenance["components"]) == {"GGA_X_WPBEH"}
-    assert provenance["components"]["GGA_X_WPBEH"] == direct["components"]["GGA_X_WPBEH"]
+    assert (
+        provenance["components"]["GGA_X_WPBEH"] == direct["components"]["GGA_X_WPBEH"]
+    )
 
     root = Path(__file__).resolve().parents[2]
     registry = json.loads((root / "upstream/manifest.json").read_text())
     inputs = registry["products"]["libxc-xc-admission"]["canonical_inputs"]
     relative = "python/generativeqc_compiler/xc/wpbeh_maple.py"
-    assert inputs[relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest()
+    assert (
+        inputs[relative] == hashlib.sha256((root / relative).read_bytes()).hexdigest()
+    )

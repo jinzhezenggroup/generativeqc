@@ -117,7 +117,9 @@ def test_complex_bloch_fock_contraction_and_real_split_lowering_parity() -> None
     assert reloaded.logical_hash == prog.logical_hash
 
     # Build Hermitian random density D(k) and lattice matrices F(R).
-    raw_d = rng.standard_normal((nk, nbf, nbf)) + 1j * rng.standard_normal((nk, nbf, nbf))
+    raw_d = rng.standard_normal((nk, nbf, nbf)) + 1j * rng.standard_normal(
+        (nk, nbf, nbf)
+    )
     d_herm = 0.5 * (raw_d + np.conj(np.swapaxes(raw_d, 1, 2)))
     feeds = {
         "f_r": rng.standard_normal((nr, nbf, nbf)),
@@ -136,7 +138,9 @@ def test_complex_bloch_fock_contraction_and_real_split_lowering_parity() -> None
     ref_phase = np.exp(1j * feeds["theta"])
     ref_fk = np.einsum("kr,rmn->kmn", ref_phase, feeds["f_r"])
     ref_fk = 0.5 * (ref_fk + np.conj(np.swapaxes(ref_fk, 1, 2)))
-    ref_e = float(np.sum(feeds["w_k"] * np.real(np.einsum("kmn,kmn->k", np.conj(d_herm), ref_fk))))
+    ref_e = float(
+        np.sum(feeds["w_k"] * np.real(np.einsum("kmn,kmn->k", np.conj(d_herm), ref_fk)))
+    )
     np.testing.assert_allclose(direct.outputs["f_k"], ref_fk, atol=1e-13, rtol=1e-13)
     np.testing.assert_allclose(direct.outputs["energy"], ref_e, atol=1e-13, rtol=1e-13)
 
@@ -145,8 +149,12 @@ def test_complex_bloch_fock_contraction_and_real_split_lowering_parity() -> None
     assert all(not node.spec.is_complex for node in real_prog.live_nodes)
     real_res = execute(real_prog, split_complex_feeds(prog, feeds))
     recombined = combine_complex_outputs(prog, real_res.outputs)
-    np.testing.assert_allclose(recombined["f_k"], direct.outputs["f_k"], atol=1e-13, rtol=1e-13)
-    np.testing.assert_allclose(recombined["energy"], direct.outputs["energy"], atol=1e-13, rtol=1e-13)
+    np.testing.assert_allclose(
+        recombined["f_k"], direct.outputs["f_k"], atol=1e-13, rtol=1e-13
+    )
+    np.testing.assert_allclose(
+        recombined["energy"], direct.outputs["energy"], atol=1e-13, rtol=1e-13
+    )
 
     # 3. Non-Hermitian feed for Hermitian-declared input fails closed.
     bad_feeds = dict(feeds, d_k=raw_d)
@@ -154,7 +162,9 @@ def test_complex_bloch_fock_contraction_and_real_split_lowering_parity() -> None
         execute(prog, bad_feeds)
 
 
-def test_complex_elementwise_lowering_to_native_cpu_code_and_fail_closed_guards() -> None:
+def test_complex_elementwise_lowering_to_native_cpu_code_and_fail_closed_guards() -> (
+    None
+):
     k = Index("k", IndexSpace("k", "kpoint", 3))
     a = input_tensor("a", TensorSpec((k,), dtype="complex128", role="input"))
     b = input_tensor("b", TensorSpec((k,), dtype="complex128", role="input"))
@@ -188,6 +198,9 @@ def test_complex_elementwise_lowering_to_native_cpu_code_and_fail_closed_guards(
     bp = Program({"bcast": bcast})
     br_direct = execute(bp, {"a": feeds["a"]}).outputs["bcast"]
     br_real = combine_complex_outputs(
-        bp, execute(lower_complex_to_real(bp), split_complex_feeds(bp, {"a": feeds["a"]})).outputs
+        bp,
+        execute(
+            lower_complex_to_real(bp), split_complex_feeds(bp, {"a": feeds["a"]})
+        ).outputs,
     )["bcast"]
     np.testing.assert_allclose(br_real, br_direct, atol=1e-14)
