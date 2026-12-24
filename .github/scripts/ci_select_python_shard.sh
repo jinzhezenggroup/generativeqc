@@ -743,10 +743,7 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_uccsd_t_owner.py \
       tests/python/test_host_gga_ordered.py \
       tests/python/test_periodic_uks.py \
-      tests/python/test_periodic_hse06.py \
-      tests/python/test_periodic_ecp_dispersion_xc.py \
-      tests/python/test_periodic_resources.py \
-      tests/python/test_periodic_cpks_dfpt.py; do
+      tests/python/test_periodic_resources.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi
@@ -765,6 +762,8 @@ case "${GENERATIVEQC_CI_SHARD}" in
     )
     for path in \
       tests/python/test_periodic_kpoints_rks.py \
+      tests/python/test_periodic_hse06.py \
+      tests/python/test_periodic_cpks_dfpt.py \
       tests/python/test_treutler_endpoints.py \
       tests/python/test_uccsd_lambda.py \
       tests/python/test_uccsd_physical_response.py \
@@ -813,7 +812,8 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_pbe_subnormal_ratio.py \
       tests/python/test_df_rys_shell.py \
       tests/python/test_native_uks_forces.py \
-      tests/python/test_wb97mv_df_hessian.py; do
+      tests/python/test_wb97mv_df_hessian.py \
+      tests/python/test_periodic_ecp_dispersion_xc.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi
