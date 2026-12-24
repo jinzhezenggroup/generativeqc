@@ -11090,6 +11090,11 @@ bool build_periodic_qpoint_dfpt_integrals(
   // Unperturbed B_{P, mu nu}(k_m + q, k_m) [nk][naux * nbf2].
   std::vector<std::vector<std::complex<double>>> b_kq(
       nk, std::vector<std::complex<double>>(naux * nbf2, {0.0, 0.0}));
+  // Unperturbed overlap S_0(k_m) [nk][nbf2] (needed only for the q = 0, G = 0 RS-GDF background).
+  std::vector<std::vector<std::complex<double>>> s0_k_bg;
+  if (q_is_zero) {
+    s0_k_bg.assign(nk, std::vector<std::complex<double>>(nbf2, {0.0, 0.0}));
+  }
   // First-order b^(1)_b(q)_P [nmodes][naux].
   std::vector<std::vector<std::complex<double>>> b1_q(
       nmodes, std::vector<std::complex<double>>(naux, {0.0, 0.0}));
@@ -11246,6 +11251,8 @@ bool build_periodic_qpoint_dfpt_integrals(
                                                   sha.center[2], bpos[2]);
 
             // ---- 2a. Overlap S and Kinetic T first & second derivatives ----
+            std::vector<std::complex<double>> s0_c;
+            if (q_is_zero) s0_c.assign(nab_cart, {0.0, 0.0});
             std::vector<std::complex<double>> s1_da_c(3u * nab_cart, {0.0, 0.0});
             std::vector<std::complex<double>> s1_db_c(3u * nab_cart, {0.0, 0.0});
             std::vector<std::complex<double>> t1_da_c(3u * nab_cart, {0.0, 0.0});
@@ -11278,6 +11285,7 @@ bool build_periodic_qpoint_dfpt_integrals(
                 const double dtz_b = db1_kin(ez, la[2], lb[2], pb.exponent);
 
                 // First derivatives of S and T.
+                if (q_is_zero) s0_c[cidx] = ov_pre * sx * sy * sz;
                 s1_da_c[0u * nab_cart + cidx] = ov_pre * dsx_a * sy * sz;
                 s1_da_c[1u * nab_cart + cidx] = ov_pre * sx * dsy_a * sz;
                 s1_da_c[2u * nab_cart + cidx] = ov_pre * sx * sy * dsz_a;
@@ -11390,6 +11398,10 @@ bool build_periodic_qpoint_dfpt_integrals(
             // ket B gets exp(+i (k+q).T_B)).
             std::vector<std::complex<double>> scaled(nab_cart);
             for (std::size_t m = 0; m < nk; ++m) {
+              if (q_is_zero) {
+                for (std::size_t c = 0; c < nab_cart; ++c) scaled[c] = ph_k[m] * s0_c[c];
+                scatter_cart_to_ao_c(sha, shb, scaled.data(), nbf, s0_k_bg[m]);
+              }
               for (int a = 0; a < 3; ++a) {
                 const std::size_t ma = 3u * sha.atom_index + static_cast<std::size_t>(a);
                 const std::size_t mb = 3u * shb.atom_index + static_cast<std::size_t>(a);
@@ -12270,7 +12282,39 @@ bool build_periodic_qpoint_dfpt_integrals(
     }
   }
 
-  // Add G = 0 neutralizing background terms to H_core^(1), J_skel^(1), Phi_1e, Phi_DF.
+  // Add G = 0 neutralizing background terms to H_core^(1), J_skel^(1), Phi_1e, Phi_DF,
+  // and at q = 0 also to B(k, k) and b^(1)(q=0)_P so RS-GDF response matches PeriodicRsGdfKPoints.
+  if (q_is_zero) {
+    for (std::size_t m = 0; m < nk; ++m) {
+      const auto* s0m = s0_k_bg[m].data();
+      for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+        const double pref = bg_df_2c * aux_monopoles[p_i];
+        if (pref == 0.0) continue;
+        auto* dst_p = b_kq[m].data() + p_i * nbf2;
+        for (std::size_t idx = 0; idx < nbf2; ++idx) {
+          dst_p[idx] += pref * s0m[idx];
+        }
+      }
+    }
+    for (std::size_t mode = 0; mode < nmodes; ++mode) {
+      std::complex<double> tr_d0_s1{0.0, 0.0};
+      for (std::size_t m = 0; m < nk; ++m) {
+        const double wk = kpoints[m].weight;
+        const auto* dm = densities_k[m].data();
+        const auto* s1m = out.s1_kq[mode][m].data();
+        std::complex<double> loc{0.0, 0.0};
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            loc += dm[nu * nbf + mu] * s1m[mu * nbf + nu];
+          }
+        }
+        tr_d0_s1 += wk * loc;
+      }
+      for (std::size_t p_i = 0; p_i < naux; ++p_i) {
+        b1_q[mode][p_i] += (bg_df_2c * aux_monopoles[p_i]) * tr_d0_s1;
+      }
+    }
+  }
   for (std::size_t mode = 0; mode < nmodes; ++mode) {
     for (std::size_t m = 0; m < nk; ++m) {
       for (std::size_t idx = 0; idx < nbf2; ++idx) {

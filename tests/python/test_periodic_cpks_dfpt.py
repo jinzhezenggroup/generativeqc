@@ -326,3 +326,23 @@ def test_periodic_dfpt_r2scan_moving_grid_and_cpks_ecp_d4_oom() -> None:
             density_fitting_memory_budget_bytes=1,
         ).periodic_cpks_hvp(cell_d4, direction, kpoints=KPointSampling.gamma())
     assert "memory budget" in str(exc_info.value).lower()
+
+
+@pytest.mark.parametrize("method", ["pbe-rks", "lda-rks", "r2scan-rks"])
+def test_periodic_zero_fd_cpks_and_q0_dfpt_tight_parity_cpu(method: str) -> None:
+    """Zero-FD analytic CPKS HVP and q=0 DFPT match tight force FD to < 1e-7 Eh/Bohr^2."""
+    cell = _h2_cubic_cell(8.0)
+    calc = Calculator(method, basis="sto-3g", device="cpu")
+    direction = np.array([[0.30, -0.15, 0.20], [-0.25, 0.35, -0.10]], dtype=np.float64)
+    kpts = KPointSampling.gamma()
+
+    fd = compute_periodic_hvp(calc, cell, direction, kpoints=kpts, step_bohr=1.0e-4)
+    with calc.converge_periodic_state(cell, kpoints=kpts) as st:
+        cpks = st.cpks_hvp(direction, tolerance=1.0e-10)
+        dfpt = st.dfpt_qpoint((0.0, 0.0, 0.0), tolerance=1.0e-10)
+
+    np.testing.assert_allclose(cpks.value, fd.value, atol=1.0e-7, rtol=1.0e-6)
+    hvp_from_dfpt = (dfpt.force_constants_q.real @ direction.reshape(-1)).reshape(2, 3)
+    np.testing.assert_allclose(hvp_from_dfpt, cpks.value, atol=1.0e-10, rtol=1.0e-10)
+    assert float(np.max(np.abs(dfpt.force_constants_q.imag))) == 0.0
+    assert dfpt.raw_symmetry_error < 1.0e-11
