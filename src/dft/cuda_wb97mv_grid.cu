@@ -454,9 +454,8 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       !nonlocal && options.component == CudaWb97mvGridComponent::combined &&
       options.supports_wide_cartesian_grid()) {
     const unsigned axes =
-        (code == semilocal_family_code(SemilocalFamily::R2scan) || gqc_rxn3c || split_hybrid)
-            ? 5
-            : 4;
+        (code == semilocal_family_code(SemilocalFamily::R2scan) || gqc_rxn3c || split_hybrid) ? 5
+                                                                                              : 4;
     const auto before = elements;
     std::size_t coefficients{};
     if (product(axes + 1, plan.fields, coefficients) &&

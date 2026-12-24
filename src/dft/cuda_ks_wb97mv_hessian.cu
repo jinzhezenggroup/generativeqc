@@ -1797,9 +1797,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       induced_options.max_device_bytes =
           std::max<std::size_t>(induced_options.max_device_bytes, 4ULL << 30);
     }
-    const bool wide_df_budget =
-        owner->options.grid.wide_cartesian_grid ||
-        has_wide_dense_cuda_hessian_lease(owner->options) || wide_action;
+    const bool wide_df_budget = owner->options.grid.wide_cartesian_grid ||
+                                has_wide_dense_cuda_hessian_lease(owner->options) || wide_action;
     if (wide_df_budget && owner->has_df) {
       induced_options.max_affine_term_visits = 1ULL << 29;
       induced_options.max_matrix_terms = 1ULL << 34;

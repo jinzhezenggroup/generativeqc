@@ -476,10 +476,9 @@ cudaError_t schedule(const CudaDfNuclearShape& shape, std::span<const Shell> orb
     return cudaSuccess;
   }
   if (try_general_batch) {
-    const bool all_batchable = std::all_of(result.tiles.begin(), result.tiles.end(),
-                                           [](const Tile& tile) {
-                                             return tile.program->integral_batch != nullptr;
-                                           });
+    const bool all_batchable =
+        std::all_of(result.tiles.begin(), result.tiles.end(),
+                    [](const Tile& tile) { return tile.program->integral_batch != nullptr; });
     if (!all_batchable) return cudaErrorNotSupported;
     const std::size_t min_cache = plan.max_components * plan.max_fields;
     // Allow up to 2048 groups per window and 128 MiB cache (stepping down cleanly
@@ -862,8 +861,8 @@ __global__ void build_general_batch(const DeviceGroup* groups, const std::uint32
 __global__ void accumulate_general_batch(const DeviceGroup* groups,
                                          const std::uint32_t* active_groups, const DeviceTile* tile,
                                          const aot::FactorizedIntegralBatch* batches,
-                                         const double* raw, double* cache,
-                                         std::size_t cache_stride, int* status) {
+                                         const double* raw, double* cache, std::size_t cache_stride,
+                                         int* status) {
   if (*status) return;
   const auto slot = blockIdx.x;
   if (!batches[slot].count) return;
@@ -913,8 +912,7 @@ __global__ void project_general_batch(CudaDfNuclearShape shape, const DeviceGrou
       aos[s] = shell.ao_begin + remaining % shell.ao_count;
       remaining /= shell.ao_count;
       const auto auxiliary = group->metric || s == 2;
-      expansions[s] =
-          (auxiliary ? basis.auxiliary_expansions : basis.orbital_expansions) + aos[s];
+      expansions[s] = (auxiliary ? basis.auxiliary_expansions : basis.orbital_expansions) + aos[s];
     }
     const auto output_index = group->metric ? aos[0] * shape.naux + aos[1]
                                             : (aos[0] * shape.nao + aos[1]) * shape.naux + aos[2];
@@ -1376,7 +1374,8 @@ struct CudaDfNuclearResponse::Impl {
         error = cudaMemcpyAsync(direction_audit, flag, sizeof(int), cudaMemcpyDeviceToHost, stream);
     }
     if (check_unit && error == cudaSuccess) {
-      auto* audit = plan.batch_general ? at<int>(plan.unit_audit) : tape_at<int>(tape.direction_mismatch);
+      auto* audit =
+          plan.batch_general ? at<int>(plan.unit_audit) : tape_at<int>(tape.direction_mismatch);
       error = cudaMemsetAsync(audit, 0, sizeof(direction_audit), stream);
       if (error == cudaSuccess) {
         identify_unit_direction<<<blocks(3 * shape.atoms), 128, 0, stream>>>(
@@ -1404,7 +1403,8 @@ struct CudaDfNuclearResponse::Impl {
     const auto first_output = FixedWeights     ? 3 * shape.atoms
                               : direction_only ? plan.raw_elements + plan.metric_elements
                                                : 0;
-    const auto clear_begin = direction_only && (plan.batch_sp || plan.batch_general) ? first_output : 0;
+    const auto clear_begin =
+        direction_only && (plan.batch_sp || plan.batch_general) ? first_output : 0;
     error = cudaMemsetAsync(candidate + clear_begin, 0,
                             (plan.candidate_count - clear_begin) * sizeof(double), stream);
     if (plan.batch_sp) {

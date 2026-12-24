@@ -475,8 +475,7 @@ __global__ void symmetric_total_panel(const double* density, double* output, std
        index += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
     const auto transpose = (index % nao) * nao + index / nao;
     double value = 0.5 * (density[index] + density[transpose]);
-    if (spins == 2)
-      value += 0.5 * (density[matrix + index] + density[matrix + transpose]);
+    if (spins == 2) value += 0.5 * (density[matrix + index] + density[matrix + transpose]);
     output[index] = value;
   }
 }
@@ -904,8 +903,7 @@ struct CudaKsWb97mvResponse::Impl {
     for (unsigned spin = 0; spin < source.spins; ++spin) {
       const auto* d_spin = density + spin * matrix;
       auto* out_spin = output + spin * matrix;
-      symmetric_coulomb_panel<<<maps::blocks(matrix), 128, 0, stream>>>(d_spin, coulomb,
-                                                                        shape.nao);
+      symmetric_coulomb_panel<<<maps::blocks(matrix), 128, 0, stream>>>(d_spin, coulomb, shape.nao);
       if (const auto err = cudaGetLastError(); err != cudaSuccess) return err;
       if (generativeqc_tensor::submit_column_batched_gemm(
               {fitted_coulomb_blas.handle(), false, false, nao, nao, nao, &one, whitened_pij, nao,
@@ -932,12 +930,12 @@ struct CudaKsWb97mvResponse::Impl {
                                                                     source.spins);
     if (const auto err = cudaGetLastError(); err != cudaSuccess) return err;
     // W_pij is column-major [matrix, naux]: charge = W_pij^T @ D_tot_sym, J = W_pij @ charge.
-    if (generativeqc_tensor::submit_column_gemm(
-            {fitted_coulomb_blas.handle(), true, false, aux, 1, pairs, &one, fitted_panel, pairs,
-             coulomb, pairs, &zero, charge, aux}) != CUBLAS_STATUS_SUCCESS ||
-        generativeqc_tensor::submit_column_gemm(
-            {fitted_coulomb_blas.handle(), false, false, pairs, 1, aux, &one, fitted_panel, pairs,
-             charge, aux, &zero, primary, pairs}) != CUBLAS_STATUS_SUCCESS)
+    if (generativeqc_tensor::submit_column_gemm({fitted_coulomb_blas.handle(), true, false, aux, 1,
+                                                 pairs, &one, fitted_panel, pairs, coulomb, pairs,
+                                                 &zero, charge, aux}) != CUBLAS_STATUS_SUCCESS ||
+        generativeqc_tensor::submit_column_gemm({fitted_coulomb_blas.handle(), false, false, pairs,
+                                                 1, aux, &one, fitted_panel, pairs, charge, aux,
+                                                 &zero, primary, pairs}) != CUBLAS_STATUS_SUCCESS)
       return cudaErrorNotSupported;
     if (source.spins == 2) {
       if (const auto err = cudaMemcpyAsync(primary + matrix, primary, matrix * sizeof(double),
@@ -963,8 +961,7 @@ struct CudaKsWb97mvResponse::Impl {
           check(project_fitted_hybrid(density));
           failure_check = "induced Fock assembly and finite symmetric audit";
         } else {
-          const auto launch =
-              source.spins == 1 ? maps::launch_rks_fitted : maps::launch_uks_fitted;
+          const auto launch = source.spins == 1 ? maps::launch_rks_fitted : maps::launch_uks_fitted;
           check(launch(shape, seed, density, exchange_coefficient, fitted_panel, primary,
                        map_workspace, map_bytes, status, stream));
         }
@@ -1194,8 +1191,8 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
         owner->matrix <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
         grid_shape.nao <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
         max_whiten_naux > 0 &&
-        max_whiten_naux <= static_cast<std::size_t>(std::numeric_limits<int>::max()) /
-                               grid_shape.nao;
+        max_whiten_naux <=
+            static_cast<std::size_t>(std::numeric_limits<int>::max()) / grid_shape.nao;
     bool require_fitted_coulomb_blas = false;
     bool require_fitted_hybrid_blas = false;
     const auto try_admit_or_require_blas = [&](const maps::Extents& extent, auto workspace,
@@ -1307,10 +1304,10 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
     const auto zero_offset = layout.add(owner->matrix);
     const auto fitted_offset =
         layout.add(owner->fitted ? product(owner->matrix, owner->fitted.naux) : 0);
-    const auto fitted_coulomb_aux_offset = layout.add(
-        try_fitted_coulomb_blas
-            ? product(2, owner->fitted.naux)
-            : (try_fitted_hybrid_blas && whiten_primary ? owner->fitted.naux : 0));
+    const auto fitted_coulomb_aux_offset =
+        layout.add(try_fitted_coulomb_blas
+                       ? product(2, owner->fitted.naux)
+                       : (try_fitted_hybrid_blas && whiten_primary ? owner->fitted.naux : 0));
     const auto range_whitened_offset =
         layout.add(owner->fitted_range ? product(owner->matrix, owner->fitted_range.naux) : 0);
     // Only exchange needs staging for prewhitening. Pure J retains raw values.
