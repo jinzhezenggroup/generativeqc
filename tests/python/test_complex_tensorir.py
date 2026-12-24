@@ -264,10 +264,10 @@ def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> 
     np.testing.assert_allclose(recomb_m["prod_z"], direct_m["prod_z"], atol=1e-14)
 
     # 2. Overflow/underflow-safe complex division in both complex128 and complex64,
-    #    including near-limit numerators divided by |b| < 1.
-    for dt, huge, tiny, near_lim in (
-        ("complex128", 1.0e200, 1.0e-200, 1.6e308),
-        ("complex64", 1.0e30, 1.0e-30, 3.0e38),
+    #    including near-limit numerators divided by |b| < 1 and |b| > dtype max.
+    for dt, huge, tiny, near_lim, b_over in (
+        ("complex128", 1.0e200, 1.0e-200, 1.79e308, 1.5e308),
+        ("complex64", 1.0e30, 1.0e-30, 3.4e38, 3.0e38),
     ):
         a = input_tensor("a", TensorSpec((k,), dtype=dt, role="input"))
         b = input_tensor("b", TensorSpec((k,), dtype=dt, role="input"))
@@ -292,7 +292,34 @@ def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> 
             ).outputs,
         )["q"]
         assert np.all(np.isfinite(res_lim))
-        np.testing.assert_allclose(res_lim, a_lim / b_small, rtol=1e-5)
+        np.testing.assert_allclose(
+            res_lim.real, (a_lim / b_small).real, rtol=1e-5, atol=0.0
+        )
+        np.testing.assert_allclose(
+            res_lim.imag, (a_lim / b_small).imag, rtol=1e-5, atol=0.0
+        )
+        a_unit = np.array([1.0 + 0j, b_over + 1j * b_over], dtype=dt)
+        b_big = np.array([b_over + 1j * b_over, b_over + 1j * b_over], dtype=dt)
+        res_big = combine_complex_outputs(
+            div_prog,
+            execute(
+                div_low, split_complex_feeds(div_prog, {"a": a_unit, "b": b_big})
+            ).outputs,
+        )["q"]
+        assert np.all(np.isfinite(res_big))
+        exp_small = 0.5 / b_over
+        np.testing.assert_allclose(
+            res_big.real,
+            np.array([exp_small, 1.0], dtype=res_big.real.dtype),
+            rtol=1e-5,
+            atol=0.0,
+        )
+        np.testing.assert_allclose(
+            res_big.imag,
+            np.array([-exp_small, 0.0], dtype=res_big.imag.dtype),
+            rtol=1e-5,
+            atol=1e-6,
+        )
 
     # 3. Overflow-safe complex exp near real-exp overflow boundary (710 + i*pi/4).
     z_in = input_tensor("z", TensorSpec((k,), dtype="complex128", role="input"))
@@ -399,7 +426,9 @@ def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> 
             split_complex_feeds(edge_div_prog, {"a": a_edge, "b": b_edge}),
         ).outputs,
     )["q"]
-    np.testing.assert_allclose(edge_res, a_edge / b_edge, rtol=1e-13, atol=0.0)
+    edge_ref = a_edge / b_edge
+    np.testing.assert_allclose(edge_res.real, edge_ref.real, rtol=1e-13, atol=0.0)
+    np.testing.assert_allclose(edge_res.imag, edge_ref.imag, rtol=1e-13, atol=0.0)
 
     for rep in ("spin_orbital", "restricted_spatial"):
         p_idx = Index("p", IndexSpace("p", "ao", 2))

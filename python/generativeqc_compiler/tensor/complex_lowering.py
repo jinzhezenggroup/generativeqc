@@ -220,19 +220,24 @@ def lower_complex_to_real(program: Program) -> Program:
         elif op == "divide":
             ar, ai = complex_map[node.inputs[0]]
             br, bi = complex_map[node.inputs[1]]
-            # Compute |b| = br*cos(theta) + bi*sin(theta) without br^2+bi^2 overflow,
-            # derive unit components directly via br/|b|, bi/|b| (avoiding sin(pi)
-            # cancellation near the negative real axis), and split |b| = |b|^(1/8) * |b|^(7/8)
-            # so near-limit numerators and subnormal numerators both remain finite/accurate
-            # without creating any representation-specific constant.
+            # Work with half_r = |b|/2 via (0.5*br)*cos(theta) + (0.5*bi)*sin(theta) so
+            # even |b| > FLT_MAX/DBL_MAX (e.g. 1.5e308 + 1.5e308j) never overflows half_r.
+            # Derive unit components directly via br_h/half_r, bi_h/half_r (eliminating
+            # sin(pi) cancellation near the negative real axis), then factor
+            # |b| = q * r_rem with q = 2 * half_r^(1/8) and r_rem = half_r / half_r^(1/8)
+            # = half_r^(7/8) so ar/q neither overflows for near-limit numerators nor
+            # underflows subnormal numerators, with zero constant tensors created.
             theta = atan2(bi, br)
             c = cos(theta)
             s = sin(theta)
-            r = add(multiply(br, c), multiply(bi, s), coefficients=(1, 1))
-            ur = divide(br, r)
-            ui = divide(bi, r)
-            q = sqrt(sqrt(sqrt(r)))
-            r_rem = divide(r, q)
+            br_h = add(br, coefficients=(Fraction(1, 2),))
+            bi_h = add(bi, coefficients=(Fraction(1, 2),))
+            half_r = add(multiply(br_h, c), multiply(bi_h, s), coefficients=(1, 1))
+            ur = divide(br_h, half_r)
+            ui = divide(bi_h, half_r)
+            q8 = sqrt(sqrt(sqrt(half_r)))
+            q = add(q8, coefficients=(2,))
+            r_rem = divide(half_r, q8)
             ar_s = divide(ar, q)
             ai_s = divide(ai, q)
             re_out = add(
