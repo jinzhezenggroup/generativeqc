@@ -9094,11 +9094,27 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
+    "generativeqc_compiler/tensor/types.py:TensorSpec.is_complex": {
+      "kind": "function",
+      "profile": "accessor",
+      "facets": {
+        "behavior": "docstring"
+      }
+    },
     "generativeqc_compiler/tensor/types.py:TensorSpec.itemsize": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
+      }
+    },
+    "generativeqc_compiler/tensor/types.py:TensorSpec.real_dtype": {
+      "kind": "function",
+      "profile": "validation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/python_contracts.md#python-tensor-errors",
+        "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
     "generativeqc_compiler/tensor/types.py:TensorSpec.result": {

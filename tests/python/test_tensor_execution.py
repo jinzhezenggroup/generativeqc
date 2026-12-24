@@ -362,7 +362,16 @@ def test_primitive_contracts_separate_real_ad_from_boolean_data() -> None:
 
     real_ad_contracts = set(AD_PRIMITIVES)
     assert set(PRIMITIVES) - real_ad_contracts == (
-        COMPARISONS | LOGICAL_OPS | {"where", "runtime_indexed_max"}
+        COMPARISONS
+        | LOGICAL_OPS
+        | {
+            "where",
+            "runtime_indexed_max",
+            "conjugate",
+            "real",
+            "imag",
+            "complex_compose",
+        }
     )
     assert set(BOOLEAN_VIEWS) <= real_ad_contracts
     assert set(COMPARISONS).isdisjoint(BOOLEAN_VIEWS)

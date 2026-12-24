@@ -12,7 +12,7 @@ from fractions import Fraction as F
 
 from generativeqc_compiler.integral.expr import Expr, Graph
 
-from . import ityh_maple
+from . import ityh_maple, wpbeh_maple
 from .b3lyp_production_policy import b88_exchange as production_b88_exchange
 from .b3lyp_production_policy import lyp_correlation as production_lyp_correlation
 from .b88_vwn_maple import b88_exchange as maple_b88_exchange
@@ -20,6 +20,7 @@ from .b88_vwn_maple import vwn_correlation as maple_vwn_correlation
 from .gqc_rxn3c import GQC_RXN3C_COMPONENTS
 from .gqc_rxn3c import energy_expression as gqc_rxn3c_energy_expression
 from .p86_pz_maple import p86_correlation, pz_correlation
+from .pbe_maple import pbe_correlation, pbe_exchange
 from .pw91_maple import pw91_correlation as imported_pw91_correlation
 from .pw91_maple import pw91_exchange as imported_pw91_exchange
 from .pw_maple import pw_correlation
@@ -61,6 +62,12 @@ def _build_special_energy_expression(
             else maple_b88_exchange(graph, spec, variables)
         ),
         "GGA_X_ITYH": lambda: ityh_maple.ityh_exchange(graph, spec, variables),
+        "GGA_X_WPBEH": lambda: wpbeh_maple.wpbeh_exchange(graph, spec, variables),
+        "GGA_X_WPBEH_0": lambda: wpbeh_maple.wpbeh_exchange(
+            graph, spec, variables, zero_omega=True
+        ),
+        "GGA_X_PBE": lambda: pbe_exchange(graph, spec, variables),
+        "GGA_C_PBE": lambda: pbe_correlation(graph, spec, variables),
         "GGA_X_PW91": lambda: imported_pw91_exchange(graph, spec, variables),
         "LDA_C_PW": lambda: pw_correlation(graph, spec, variables, modified=False),
         "GGA_C_PW91": lambda: imported_pw91_correlation(graph, spec, variables),

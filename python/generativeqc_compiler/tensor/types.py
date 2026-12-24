@@ -28,6 +28,8 @@ SPACE_KINDS = frozenset(
         "pair",
         "triplet",
         "cartesian",
+        "kpoint",
+        "qpoint",
     }
 )
 
@@ -124,18 +126,20 @@ class Index:
 
 @dataclass(frozen=True, order=True)
 class Symmetry:
-    """Declare ``T = sign * transpose(T, permutation)``.
+    """Declare ``T = sign * transpose(T, permutation)`` (or conjugated when ``conjugate=True``).
 
     Simultaneous pair exchange for restricted spatial t2 is (1,0,3,2), +1.
+    Hermitian Bloch matrices declare ``Symmetry((1, 0), +1, conjugate=True)``.
     Separate occupied/virtual antisymmetries must be declared separately for
     spin-orbital amplitudes; they are never inferred from a rank-four shape.
     """
 
     permutation: tuple[int, ...]
     sign: int = 1
+    conjugate: bool = False
 
     def __post_init__(self) -> None:
-        """Freeze a valid axis permutation and require a sign of plus or minus one."""
+        """Freeze a valid axis permutation, sign (+/-1), and conjugation flag."""
         object.__setattr__(self, "permutation", tuple(self.permutation))
         if any(type(i) is not int for i in self.permutation) or sorted(
             self.permutation
@@ -143,6 +147,8 @@ class Symmetry:
             raise ValueError("symmetry must be a permutation")
         if type(self.sign) is not int or self.sign not in (-1, 1):
             raise ValueError("symmetry sign must be +1 or -1")
+        if type(self.conjugate) is not bool:
+            raise ValueError("symmetry conjugate must be a Boolean")
 
 
 @dataclass(frozen=True)
@@ -168,9 +174,16 @@ class TensorSpec:
             raise TypeError("tensor axes must be Index objects")
         if len({i.name for i in self.indices}) != len(self.indices):
             raise ValueError("tensor axis names must be unique; use einsum for traces")
-        if self.dtype not in ("float32", "float64", "int64", "bool"):
+        if self.dtype not in (
+            "float32",
+            "float64",
+            "complex64",
+            "complex128",
+            "int64",
+            "bool",
+        ):
             raise ValueError(
-                "only real float32/float64, bool data, and int64 controls are supported"
+                "only float32/float64, complex64/complex128, bool data, and int64 controls are supported"
             )
         if self.representation not in ("general", "restricted_spatial", "spin_orbital"):
             raise ValueError("unsupported orbital representation")
@@ -212,6 +225,10 @@ class TensorSpec:
                 for i, j in enumerate(symmetry.permutation)
             ):
                 raise ValueError("symmetry cannot exchange different index domains")
+            if symmetry.conjugate and self.dtype not in ("complex64", "complex128"):
+                raise ValueError(
+                    "conjugated (Hermitian) symmetry requires a complex dtype"
+                )
         checked_shape(self.shape, self.itemsize)
 
     @property
@@ -220,13 +237,29 @@ class TensorSpec:
         return tuple(i.extent for i in self.indices)
 
     @property
+    def is_complex(self) -> bool:
+        """Return True when this tensor carries complex64 or complex128 scalars."""
+        return self.dtype in ("complex64", "complex128")
+
+    @property
+    def real_dtype(self) -> str:
+        """Return the underlying real floating dtype for float or complex tensors."""
+        if self.dtype in ("float32", "complex64"):
+            return "float32"
+        if self.dtype in ("float64", "complex128"):
+            return "float64"
+        raise ValueError(f"dtype {self.dtype!r} has no real floating counterpart")
+
+    @property
     def itemsize(self) -> int:
         """Return the tensor dtype size in bytes."""
         return (
             1
             if self.dtype == "bool"
+            else 16
+            if self.dtype == "complex128"
             else 8
-            if self.dtype in ("float64", "int64")
+            if self.dtype in ("float64", "complex64", "int64")
             else 4
         )
 
@@ -284,7 +317,11 @@ def spec_to_payload(spec: TensorSpec, *, logical: bool = False) -> dict:
         ],
         "dtype": spec.dtype,
         "symmetries": [
-            {"permutation": list(s.permutation), "sign": s.sign}
+            {
+                "permutation": list(s.permutation),
+                "sign": s.sign,
+                **({"conjugate": True} if s.conjugate else {}),
+            }
             for s in spec.symmetries
         ],
         "representation": spec.representation,
