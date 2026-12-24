@@ -39,6 +39,7 @@ from .ir import (
     segment_sum,
     sin,
     slice_tensor,
+    sqrt,
     stop_gradient,
     transpose,
 )
@@ -219,29 +220,31 @@ def lower_complex_to_real(program: Program) -> Program:
         elif op == "divide":
             ar, ai = complex_map[node.inputs[0]]
             br, bi = complex_map[node.inputs[1]]
-            # Polar-angle scaling with sp = sin(atan2(1, r)) = 1/sqrt(1+r^2) avoids
-            # both br^2+bi^2 overflow/underflow and numerator ar/r overflow when r < 1.
+            # Compute |b| = br*cos(theta) + bi*sin(theta) without br^2+bi^2 overflow,
+            # derive unit components directly via br/|b|, bi/|b| (avoiding sin(pi)
+            # cancellation near the negative real axis), and split |b| = |b|^(1/8) * |b|^(7/8)
+            # so near-limit numerators and subnormal numerators both remain finite/accurate
+            # without creating any representation-specific constant.
             theta = atan2(bi, br)
             c = cos(theta)
             s = sin(theta)
             r = add(multiply(br, c), multiply(bi, s), coefficients=(1, 1))
-            one_scalar = constant(
-                (1,),
-                TensorSpec(dtype=r.spec.dtype, role="constant", differentiable=False),
+            ur = divide(br, r)
+            ui = divide(bi, r)
+            q = sqrt(sqrt(sqrt(r)))
+            r_rem = divide(r, q)
+            ar_s = divide(ar, q)
+            ai_s = divide(ai, q)
+            re_out = add(
+                divide(multiply(ar_s, ur), r_rem),
+                divide(multiply(ai_s, ui), r_rem),
+                coefficients=(1, 1),
             )
-            one = (
-                broadcast(one_scalar, r.spec.indices, axes=())
-                if r.spec.indices
-                else one_scalar
+            im_out = add(
+                divide(multiply(ai_s, ur), r_rem),
+                divide(multiply(ar_s, ui), r_rem),
+                coefficients=(1, -1),
             )
-            sp = sin(atan2(one, r))
-            den = multiply(r, sp)
-            ar_s = multiply(ar, sp)
-            ai_s = multiply(ai, sp)
-            re_num = add(multiply(ar_s, c), multiply(ai_s, s), coefficients=(1, 1))
-            im_num = add(multiply(ai_s, c), multiply(ar_s, s), coefficients=(1, -1))
-            re_out = divide(re_num, den)
-            im_out = divide(im_num, den)
             complex_map[node] = (re_out, im_out)
         elif op == "exp":
             ar, ai = complex_map[node.inputs[0]]
@@ -404,6 +407,11 @@ def split_complex_feeds(
             raise ValueError(f"missing tensor input: {name}")
         arr = np.asarray(feeds[name])
         if node.spec.is_complex:
+            expected_dt = np.dtype(node.spec.dtype)
+            if arr.dtype != expected_dt:
+                raise ValueError(
+                    f"tensor input {name!r} expects dtype {node.spec.dtype}, got {arr.dtype}"
+                )
             real_dt = np.dtype(node.spec.real_dtype)
             out[f"{name}__re"] = np.real(arr).astype(real_dt, copy=True)
             out[f"{name}__im"] = np.imag(arr).astype(real_dt, copy=True)

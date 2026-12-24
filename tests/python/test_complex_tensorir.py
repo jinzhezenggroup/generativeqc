@@ -383,3 +383,53 @@ def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> 
     )
     rmax_lowered = lower_complex_to_real(rmax_prog)
     assert rmax_lowered.outputs["m"].spec.differentiable is False
+
+    # 10. Complex division edge cases: subnormal numerators, negative real axis cancellation,
+    #     and scientific orbital representations (spin_orbital, restricted_spatial).
+    a_c128 = input_tensor("a", TensorSpec((k,), dtype="complex128", role="input"))
+    b_c128 = input_tensor("b", TensorSpec((k,), dtype="complex128", role="input"))
+    edge_div_prog = Program({"q": divide(a_c128, b_c128)})
+    edge_div_low = lower_complex_to_real(edge_div_prog)
+    a_edge = np.array([5.0e-324 + 0.0j, 1.0e20 + 0.0j], dtype=np.complex128)
+    b_edge = np.array([1.0e-200 + 1.0e-200j, -1.0 + 1.0e-20j], dtype=np.complex128)
+    edge_res = combine_complex_outputs(
+        edge_div_prog,
+        execute(
+            edge_div_low,
+            split_complex_feeds(edge_div_prog, {"a": a_edge, "b": b_edge}),
+        ).outputs,
+    )["q"]
+    np.testing.assert_allclose(edge_res, a_edge / b_edge, rtol=1e-13, atol=0.0)
+
+    for rep in ("spin_orbital", "restricted_spatial"):
+        p_idx = Index("p", IndexSpace("p", "ao", 2))
+        a_rep = input_tensor(
+            "a",
+            TensorSpec((p_idx,), dtype="complex128", representation=rep, role="input"),
+        )
+        b_rep = input_tensor(
+            "b",
+            TensorSpec((p_idx,), dtype="complex128", representation=rep, role="input"),
+        )
+        rep_prog = Program({"q": divide(a_rep, b_rep)})
+        rep_low = lower_complex_to_real(rep_prog)
+        av = np.array([1.0 + 2.0j, -3.0 + 0.5j], dtype=np.complex128)
+        bv = np.array([2.0 - 1.0j, 0.5 + 1.5j], dtype=np.complex128)
+        rep_res = combine_complex_outputs(
+            rep_prog,
+            execute(rep_low, split_complex_feeds(rep_prog, {"a": av, "b": bv})).outputs,
+        )["q"]
+        np.testing.assert_allclose(rep_res, av / bv, rtol=1e-13, atol=1e-13)
+
+    # 11. split_complex_feeds rejects complex dtype mismatches fail-closed.
+    a_c64 = input_tensor("a", TensorSpec((k,), dtype="complex64", role="input"))
+    with pytest.raises(ValueError, match="expects dtype complex64"):
+        split_complex_feeds(
+            Program({"a": a_c64}),
+            {"a": np.array([1.0 + 2.0j, 3.0 + 4.0j], dtype=np.complex128)},
+        )
+    with pytest.raises(ValueError, match="expects dtype complex128"):
+        split_complex_feeds(
+            Program({"a": a_c128}),
+            {"a": np.array([1.0, 2.0], dtype=np.float64)},
+        )
