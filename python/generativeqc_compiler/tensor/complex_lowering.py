@@ -11,10 +11,10 @@ import itertools
 import typing
 from fractions import Fraction
 
-import numpy as np
-
 if typing.TYPE_CHECKING:
     from collections.abc import Mapping
+
+    import numpy as np
 
 from .ir import (
     Node,
@@ -289,6 +289,8 @@ def split_complex_feeds(
     program: Program, feeds: Mapping[str, typing.Any]
 ) -> dict[str, np.ndarray]:
     """Split complex feed tensors into ``name__re`` and ``name__im`` arrays for a real-lowered program."""
+    import numpy as np
+
     out: dict[str, np.ndarray] = {}
     for node in program.live_nodes:
         if node.op != "input":
