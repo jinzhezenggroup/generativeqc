@@ -220,13 +220,15 @@ def lower_complex_to_real(program: Program) -> Program:
         elif op == "divide":
             ar, ai = complex_map[node.inputs[0]]
             br, bi = complex_map[node.inputs[1]]
-            # Work with half_r = |b|/2 via (0.5*br)*cos(theta) + (0.5*bi)*sin(theta) so
-            # even |b| > FLT_MAX/DBL_MAX (e.g. 1.5e308 + 1.5e308j) never overflows half_r.
-            # Derive unit components directly via br_h/half_r, bi_h/half_r (eliminating
-            # sin(pi) cancellation near the negative real axis), then factor
-            # |b| = q * r_rem with q = 2 * half_r^(1/8) and r_rem = half_r / half_r^(1/8)
-            # = half_r^(7/8) so ar/q neither overflows for near-limit numerators nor
-            # underflows subnormal numerators, with zero constant tensors created.
+            # Work with half_r = |b|/2 so |b| > dtype max (e.g. 1.5e308+1.5e308j) never
+            # overflows, derive unit direction via br_h/half_r, bi_h/half_r (avoiding
+            # sin(pi) cancellation near the negative real axis), and factor
+            # |b| = q * r_rem with u4 = ur^4 + ui^4 in [0.5, 1.0]:
+            #   q8_r = |b|^(1/8) = 2^(1/8) * half_r^(1/8)
+            #   q    = q8_r / u4        (== 1 on axes at |b|=1, ~2 on diagonal at |b|~1)
+            #   r_rem = (half_r / q8_r) * (2 * u4) = |b|^(7/8) * u4
+            # This preserves smallest subnormals divided by 1/i, lifts subnormals
+            # divided by tiny b, and keeps near-limit numerators finite with zero constants.
             theta = atan2(bi, br)
             c = cos(theta)
             s = sin(theta)
@@ -235,9 +237,15 @@ def lower_complex_to_real(program: Program) -> Program:
             half_r = add(multiply(br_h, c), multiply(bi_h, s), coefficients=(1, 1))
             ur = divide(br_h, half_r)
             ui = divide(bi_h, half_r)
-            q8 = sqrt(sqrt(sqrt(half_r)))
-            q = add(q8, coefficients=(2,))
-            r_rem = divide(half_r, q8)
+            ur2 = multiply(ur, ur)
+            ui2 = multiply(ui, ui)
+            u4 = add(multiply(ur2, ur2), multiply(ui2, ui2), coefficients=(1, 1))
+            q8_r = add(
+                sqrt(sqrt(sqrt(half_r))),
+                coefficients=(Fraction(2.0**0.125),),
+            )
+            q = divide(q8_r, u4)
+            r_rem = multiply(divide(half_r, q8_r), add(u4, coefficients=(2,)))
             ar_s = divide(ar, q)
             ai_s = divide(ai, q)
             re_out = add(
@@ -417,6 +425,8 @@ def split_complex_feeds(
                 raise ValueError(
                     f"tensor input {name!r} expects dtype {node.spec.dtype}, got {arr.dtype}"
                 )
+            if not np.isfinite(arr).all():
+                raise ValueError(f"non-finite tensor input: {name}")
             real_dt = np.dtype(node.spec.real_dtype)
             out[f"{name}__re"] = np.real(arr).astype(real_dt, copy=True)
             out[f"{name}__im"] = np.imag(arr).astype(real_dt, copy=True)

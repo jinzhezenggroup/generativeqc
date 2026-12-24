@@ -320,6 +320,20 @@ def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> 
             rtol=1e-5,
             atol=1e-6,
         )
+        # Smallest positive subnormal divided by 1 and i stays exact.
+        sub_val = np.nextafter(
+            res_big.real.dtype.type(0.0), res_big.real.dtype.type(1.0)
+        )
+        a_sub = np.array([sub_val + 0j, sub_val + 0j], dtype=dt)
+        b_one = np.array([1.0 + 0j, 1.0j], dtype=dt)
+        res_sub = combine_complex_outputs(
+            div_prog,
+            execute(
+                div_low, split_complex_feeds(div_prog, {"a": a_sub, "b": b_one})
+            ).outputs,
+        )["q"]
+        np.testing.assert_array_equal(res_sub.real, (a_sub / b_one).real)
+        np.testing.assert_array_equal(res_sub.imag, (a_sub / b_one).imag)
 
     # 3. Overflow-safe complex exp near real-exp overflow boundary (710 + i*pi/4).
     z_in = input_tensor("z", TensorSpec((k,), dtype="complex128", role="input"))
@@ -450,7 +464,7 @@ def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> 
         )["q"]
         np.testing.assert_allclose(rep_res, av / bv, rtol=1e-13, atol=1e-13)
 
-    # 11. split_complex_feeds rejects complex dtype mismatches fail-closed.
+    # 11. split_complex_feeds rejects complex dtype mismatches and non-finite feeds fail-closed.
     a_c64 = input_tensor("a", TensorSpec((k,), dtype="complex64", role="input"))
     with pytest.raises(ValueError, match="expects dtype complex64"):
         split_complex_feeds(
@@ -461,4 +475,15 @@ def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> 
         split_complex_feeds(
             Program({"a": a_c128}),
             {"a": np.array([1.0, 2.0], dtype=np.float64)},
+        )
+    re_only_prog = Program({"re": real_part(a_c128)})
+    with pytest.raises(ValueError, match="non-finite"):
+        split_complex_feeds(
+            re_only_prog,
+            {"a": np.array([1.0 + 1j * np.nan, 2.0 + 0.0j], dtype=np.complex128)},
+        )
+    with pytest.raises(ValueError, match="non-finite"):
+        split_complex_feeds(
+            re_only_prog,
+            {"a": np.array([1.0 + 1j * np.inf, 2.0 + 0.0j], dtype=np.complex128)},
         )
