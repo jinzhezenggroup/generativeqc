@@ -70,6 +70,7 @@ from .fock import FockBuildSpec, FockPlan, FockTerm
 from .hessian_basis import HessianBasis
 from .ks import (
     composite_stationary_second_order_eligible,
+    gqc_rxn3c_stationary_second_order_eligible,
     wb97x_stationary_second_order_eligible,
 )
 from .profiles import canonical_hash
@@ -1307,7 +1308,10 @@ class CompositeRKSResponse(CPKSResponseOperator):
                 or (
                     state._source.backend == "cpu"
                     and hamiltonian_supported
-                    and wb97x_stationary_second_order_eligible(method)
+                    and (
+                        wb97x_stationary_second_order_eligible(method)
+                        or gqc_rxn3c_stationary_second_order_eligible(method)
+                    )
                 )
                 or full_range_candidate
             ):

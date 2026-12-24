@@ -1485,6 +1485,7 @@ class Calculator(
             from ._named_ks import (
                 CorrectionRole,
                 cpu_r2scan3c_host_program,
+                cuda_gqc_rxn3c_resource_graph,
                 cuda_r2scan3c_resource_graph,
             )
 
@@ -1492,6 +1493,10 @@ class Calculator(
                 """Authenticate the backend-specific native composite owner."""
                 nonlocal selected_library
                 graph = self._dispersion_method_ir
+                if graph.identifier == "GQC-RXN-3C":
+                    return device == "cuda" and cuda_gqc_rxn3c_resource_graph(
+                        graph, device
+                    )
                 if graph.identifier != "R2SCAN-3c":
                     return False
                 if device == "cuda":

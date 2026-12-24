@@ -7,35 +7,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
-from generativeqc_compiler.method.spec import SemilocalXCPrimitive, resolve_method
 from generativeqc_compiler.xc.gqc_rxn3c import (
     DENSITY_THRESHOLD,
     SIGMA_THRESHOLD,
     TAU_THRESHOLD,
 )
-from generativeqc_compiler.xc.semilocal_codegen import emit_polarized_semilocal
+from generativeqc_compiler.xc.gqc_rxn3c_stationary import (
+    emit_gqc_rxn3c_fast_polarized,
+)
 
 
 def emit_gqc_rxn3c_device() -> str:
-    """Emit the exact rational GQC-Rxn-3c CUDA device point evaluator."""
-    method = resolve_method("GQC-RXN-3C", spin="polarized")
-    semilocal = next(
-        primitive.functional
-        for primitive in method.primitives
-        if isinstance(primitive, SemilocalXCPrimitive)
-    )
-    body = emit_polarized_semilocal(
-        semilocal,
+    """Emit the fast spin-decomposed, zero-pow GQC-Rxn-3c CUDA device point evaluator."""
+    body = emit_gqc_rxn3c_fast_polarized(
         value_type="GqcRxn3cDeviceValue",
         function_name="gqc_rxn3c_device",
         identity_constant="kGqcRxn3cDeviceExpressionIdentity",
-        production=True,
         function_qualifier="__device__ inline",
+        helper_prefix="gqc_rxn3c_dev",
         declarations=(
             f"inline constexpr double kGqcRxn3cDeviceDensityThreshold = {DENSITY_THRESHOLD.hex()};",
             f"inline constexpr double kGqcRxn3cDeviceSigmaThreshold = {SIGMA_THRESHOLD.hex()};",
             f"inline constexpr double kGqcRxn3cDeviceTauThreshold = {TAU_THRESHOLD.hex()};",
         ),
+        emit_equal_spin_entrypoint=True,
     )
     return "\n".join(
         [

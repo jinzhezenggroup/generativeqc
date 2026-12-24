@@ -558,6 +558,7 @@ macro(generativeqc_register_host_generated_sources target)
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/semilocal_codegen.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/gqc_rxn3c.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/gqc_rxn3c_stationary.py"
     ARGS --output "${GENERATIVEQC_XC_CPU_HEADER}")
 
   set(GENERATIVEQC_LIBXC_SEMILOCAL_CPU_DIRECTORY
@@ -1689,6 +1690,7 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/manifests/libxc/7.0.0/wb97mv-manifest.json"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/semilocal_codegen.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/gqc_rxn3c.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/gqc_rxn3c_stationary.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/wb97mv_maple.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/xc/libxc_maple.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/spec.py"

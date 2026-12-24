@@ -2305,6 +2305,7 @@ class PreparedBatch:
             or calculator._cuda_split_hybrid_stationary is not None
             or calculator._cuda_direct_hybrid_energy_plan
             or calculator._cuda_pbe_range_stationary
+            or calculator._cuda_gqc_rxn3c_stationary
         ):
             raise NotImplementedError(
                 "CUDA KS energy-only resource plans cannot replay forces; "

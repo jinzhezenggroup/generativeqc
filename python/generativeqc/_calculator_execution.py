@@ -703,6 +703,7 @@ class _CalculatorExecutionMixin:
             cuda_pbe_range_stationary_second_order_eligible,
             cuda_semilocal_stationary_second_order_eligible,
             full_range_stationary_second_order_eligible,
+            gqc_rxn3c_stationary_second_order_eligible,
             stationary_second_order_eligible,
             wb97x_stationary_second_order_eligible,
         )
@@ -790,6 +791,13 @@ class _CalculatorExecutionMixin:
             )
             or (
                 self._device_name == "cpu"
+                and density_fitting_mode == _native.DENSITY_FITTING_NONE
+                and gqc_rxn3c_stationary_second_order_eligible(
+                    self._ks_options.method_ir
+                )
+            )
+            or (
+                self._device_name == "cpu"
                 and (
                     (
                         density_fitting_mode == _native.DENSITY_FITTING_NONE
@@ -811,10 +819,46 @@ class _CalculatorExecutionMixin:
         self._cuda_r2scan_stationary = False
         self._cuda_pbe_range_stationary = False
         self._cuda_wb97x_stationary = False
+        self._cuda_gqc_rxn3c_stationary = False
         self._cuda_split_hybrid_stationary: tuple[str, str] | None = None
         self._cuda_direct_hybrid_energy_plan = False
         cuda_named_correction = False
         cuda_intrinsic_pbe_d4 = False
+        if (
+            self._device_name == "cuda"
+            and self._precision_mode in (_native.PRECISION_FP64, _native.PRECISION_AUTO)
+            and self._ks_options is not None
+            and not self._ks_options.uses_host_xc_schedule
+            and self._application_precision_budget is None
+            and self._automatic_libxc_name is None
+            and (
+                self._ks_options.grid is None
+                or self._ks_options.grid.partition_iterations == 3
+            )
+        ):
+            from ._named_ks import select_named_program
+            from ._native_hessian import (
+                canonical_cuda_split_hybrid_domain,
+                has_cuda_r2scan_stationary_domain,
+            )
+            from .ks import is_canonical_r2scan_rvv10
+
+            graph = self.method_ir
+            electronic = self._ks_options.method_ir
+            self._cuda_gqc_rxn3c_stationary = (
+                density_fitting_mode
+                in (
+                    _native.DENSITY_FITTING_NONE,
+                    _native.DENSITY_FITTING_CUDA,
+                    _native.DENSITY_FITTING_AUTO,
+                )
+                and gqc_rxn3c_stationary_second_order_eligible(electronic)
+                and (
+                    self._dispersion_method_ir is None
+                    or select_named_program(self._library, graph, _native.BACKEND_CUDA)
+                    is not None
+                )
+            )
         if (
             self._device_name == "cuda"
             and self._precision_mode == _native.PRECISION_FP64
@@ -885,6 +929,7 @@ class _CalculatorExecutionMixin:
             )
             if self._dispersion_method_ir is not None and (
                 canonical_r2scan
+                or self._cuda_gqc_rxn3c_stationary
                 or cuda_semilocal_stationary_second_order_eligible(electronic)
                 or split_domain is not None
             ):
@@ -916,6 +961,8 @@ class _CalculatorExecutionMixin:
                     )
                 )
             )
+        if self._cuda_gqc_rxn3c_stationary and self._dispersion_method_ir is not None:
+            cuda_named_correction = True
         self._cuda_intrinsic_pbe_d4 = cuda_intrinsic_pbe_d4
         self._cuda_named_correction = cuda_named_correction
         self._cuda_rks_second_order = (
@@ -934,6 +981,7 @@ class _CalculatorExecutionMixin:
                         self._cuda_r2scan_stationary
                         or self._cuda_pbe_range_stationary
                         or self._cuda_wb97x_stationary
+                        or self._cuda_gqc_rxn3c_stationary
                         or self._cuda_split_hybrid_stationary is not None
                         or cuda_intrinsic_pbe_d4
                         or cuda_semilocal_stationary_second_order_eligible(
@@ -950,13 +998,19 @@ class _CalculatorExecutionMixin:
             and self._cuda_rks_second_order
             and self._precision_mode == _native.PRECISION_AUTO
             and (
-                density_fitting_mode == _native.DENSITY_FITTING_NONE or fitted_pbe_auto
+                self._cuda_gqc_rxn3c_stationary
+                or (
+                    (
+                        density_fitting_mode == _native.DENSITY_FITTING_NONE
+                        or fitted_pbe_auto
+                    )
+                    and not basis_has_ecp
+                    and self._dispersion_method_ir is None
+                    and not cuda_intrinsic_pbe_d4
+                    and self._method != _native.METHOD_PBE_D4_RKS
+                )
             )
-            and not basis_has_ecp
             and self._application_precision_budget is None
-            and self._dispersion_method_ir is None
-            and not cuda_intrinsic_pbe_d4
-            and self._method != _native.METHOD_PBE_D4_RKS
             and not self._ks_options.uses_host_xc_schedule
         )
         stationary_semilocal = self._ks_options is not None and (
@@ -1003,7 +1057,12 @@ class _CalculatorExecutionMixin:
                 or canonical_cpu_ecp_linked
                 or (
                     self._composite_rks_second_order
-                    and self._ks_options.has_nonlocal_correlation
+                    and (
+                        self._ks_options.has_nonlocal_correlation
+                        or gqc_rxn3c_stationary_second_order_eligible(
+                            self._ks_options.method_ir
+                        )
+                    )
                 )
                 or self._cuda_rks_second_order
             )
@@ -1102,6 +1161,9 @@ class _CalculatorExecutionMixin:
                     self._ks_options.method_ir, include_lda_pbe=cpu_df_explicit
                 )
                 or wb97x_stationary_second_order_eligible(self._ks_options.method_ir)
+                or gqc_rxn3c_stationary_second_order_eligible(
+                    self._ks_options.method_ir
+                )
                 or self._method == _native.METHOD_PBE_D4_RKS
                 or self._native_cpu_second_order
             )

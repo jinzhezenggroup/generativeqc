@@ -1,0 +1,7 @@
+{
+  "path": "src/dft/dispersion/srb_gqc_rxn3c.hpp",
+  "role": "scientific",
+  "subsystem": "gcp",
+  "reason": "Shared CPU/CUDA exact valence-count single-scale Short-Range Basis (1-SRB) pairwise energy, nuclear gradient, and analytic nuclear Hessian contract for GQC-Rxn-3c (v1.3). Pair distances, Pyykko radii, valence counts, and radial derivatives are shared bit-for-bit across host and device execution.",
+  "regions": []
+}

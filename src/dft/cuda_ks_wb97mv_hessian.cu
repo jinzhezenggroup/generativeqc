@@ -17,6 +17,7 @@
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/dispersion/d4_second_order.hpp"
 #include "dft/dispersion/gcp_cuda.hpp"
+#include "dft/dispersion/srb_gqc_rxn3c.hpp"
 #include "dft/hessian_aot.hpp"
 #include "integrals/coulomb_derivative_envelope.hpp"
 #include "response/cuda_ks_cpks_reference.hpp"
@@ -115,6 +116,78 @@ __global__ void d4_correction_direction(int atoms, const std::int32_t* numbers, 
       atoms, numbers, xyz, direction, total_charge, parameters, tables, charge, scratch,
       dispersion::d4_eeq_direction_workspace_elements(atoms), gradient, action);
   *status = static_cast<int>(result);
+}
+
+/** Exact analytic 1-SRB directional HVP (H_srb @ direction) for GQC-Rxn-3c (v1.3).
+ * One thread per atom sums H_aa_pair * (v_a - v_b) across all b != a with zero atomics. */
+__global__ void srb_correction_direction(int atoms, const std::int32_t* numbers, const double* xyz,
+                                         const double* direction, double* action, int* statuses) {
+  const int a = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (a >= atoms) return;
+  const std::int32_t za_num = numbers[a];
+  if (!dispersion::gqc_rxn3c_supports_element(za_num)) {
+    statuses[a] = 1;
+    return;
+  }
+  const double rcov_a = dispersion::gqc_rxn3c_covalent_radius_bohr(za_num);
+  const double za = dispersion::gqc_rxn3c_valence_electron_count(za_num);
+  const double ax = xyz[3 * a + 0], ay = xyz[3 * a + 1], az = xyz[3 * a + 2];
+  const double vax = direction[3 * a + 0], vay = direction[3 * a + 1], vaz = direction[3 * a + 2];
+  double fx = 0.0, fy = 0.0, fz = 0.0;
+  for (int b = 0; b < atoms; ++b) {
+    if (b == a) continue;
+    const std::int32_t zb_num = numbers[b];
+    if (!dispersion::gqc_rxn3c_supports_element(zb_num)) {
+      statuses[a] = 1;
+      return;
+    }
+    const double r0 = rcov_a + dispersion::gqc_rxn3c_covalent_radius_bohr(zb_num);
+    const double z_pref = za * dispersion::gqc_rxn3c_valence_electron_count(zb_num);
+    const double dx = ax - xyz[3 * b + 0];
+    const double dy = ay - xyz[3 * b + 1];
+    const double dz = az - xyz[3 * b + 2];
+    const double r2 = dx * dx + dy * dy + dz * dz;
+    if (!(r2 >= 1.0e-18)) {
+      statuses[a] = 1;
+      return;
+    }
+    const double r = sqrt(r2);
+    const double inv_r = 1.0 / r;
+    const double u = r / r0;
+    const double sqrt_u = sqrt(u);
+    const double u_32 = u * sqrt_u;
+    double pair_de_dr = 0.0;
+    double pair_d2e_dr2 = 0.0;
+    {
+      constexpr double eta = dispersion::kGqcRxn3cSrbEta;
+      constexpr double weight = dispersion::kGqcRxn3cSrbWeight;
+      const double arg = -eta * u_32;
+      if (arg >= -700.0) {
+        const double e_m = -weight * z_pref * exp(arg);
+        const double k_m = (1.5 * eta * sqrt_u) / r0;
+        const double de_m = -e_m * k_m;
+        const double d2e_m = de_m * (0.5 * inv_r - k_m);
+        pair_de_dr += de_m;
+        pair_d2e_dr2 += d2e_m;
+      }
+    }
+    const double c1 = pair_de_dr * inv_r;
+    const double c2 = (pair_d2e_dr2 - c1) * inv_r * inv_r;
+    const double dvx = vax - direction[3 * b + 0];
+    const double dvy = vay - direction[3 * b + 1];
+    const double dvz = vaz - direction[3 * b + 2];
+    const double d_dot_dv = dx * dvx + dy * dvy + dz * dvz;
+    fx += c1 * dvx + c2 * d_dot_dv * dx;
+    fy += c1 * dvy + c2 * d_dot_dv * dy;
+    fz += c1 * dvz + c2 * d_dot_dv * dz;
+  }
+  const bool ok = isfinite(fx) && isfinite(fy) && isfinite(fz);
+  statuses[a] = ok ? 0 : 1;
+  if (ok) {
+    action[3 * a + 0] = fx;
+    action[3 * a + 1] = fy;
+    action[3 * a + 2] = fz;
+  }
 }
 
 __global__ void add_correction_direction(std::size_t coordinates, const double* d4,
@@ -628,15 +701,22 @@ struct CudaKsWb97mvHessian::Impl {
         eeq_tables, at(d4_scratch), at(d4_gradient), at(correction_action), at<int>(d4_status));
     auto error = cudaGetLastError();
     if (error != cudaSuccess) return error;
-    double* gcp = nullptr;
+    double* extra = nullptr;
     if (corrections.gcp) {
-      gcp = at(gcp_action);
-      error = corrections.gcp->launch_hessian_device(centers, at(direction), gcp,
+      extra = at(gcp_action);
+      error = corrections.gcp->launch_hessian_device(centers, at(direction), extra,
                                                      at<int>(d4_status) + 1, stream);
+      if (error != cudaSuccess) return error;
+    } else if (corrections.gqc_rxn3c_srb) {
+      extra = at(gcp_action);
+      srb_correction_direction<<<maps::blocks(static_cast<std::size_t>(atoms)), 128, 0, stream>>>(
+          atoms, at<std::int32_t>(d4_numbers), centers, at(direction), extra,
+          at<int>(d4_status) + 1);
+      error = cudaGetLastError();
       if (error != cudaSuccess) return error;
     }
     add_correction_direction<<<maps::blocks(coordinates), 128, 0, stream>>>(
-        coordinates, at(correction_action), gcp, at<int>(d4_status), at(candidate),
+        coordinates, at(correction_action), extra, at<int>(d4_status), at(candidate),
         at<int>(status_offset));
     error = cudaGetLastError();
     if (error == cudaSuccess) ++receipt.correction_directions;
@@ -988,10 +1068,20 @@ struct CudaKsWb97mvHessian::Impl {
       const integrals::CudaDfNuclearValues output{nullptr, nullptr, values + raw + metric,
                                                   values + 2 * raw + metric};
       result.failure_check = "fitted nuclear values";
-      if ((error = source->nuclear.values(at(direction), output, stream)) != cudaSuccess ||
-          (error = fitted_action(*source, at(zero), CudaWb97mvDfAction::fock_direction,
-                                 result.failure_check, factor_df, column)) != cudaSuccess)
-        return error;
+      {
+        trace::TraceRegion df_val_trace(
+            source == &full_df ? "hessian_df_full_values" : "hessian_df_range_values", stream);
+        error = source->nuclear.values(at(direction), output, stream);
+      }
+      if (error != cudaSuccess) return error;
+      {
+        trace::TraceRegion df_rhs_trace(
+            source == &full_df ? "hessian_df_full_rhs_action" : "hessian_df_range_rhs_action",
+            stream);
+        error = fitted_action(*source, at(zero), CudaWb97mvDfAction::fock_direction,
+                              result.failure_check, factor_df, column);
+      }
+      if (error != cudaSuccess) return error;
     }
     fitted_rhs_trace.finish();
     if (range_df.raw) {
@@ -1177,14 +1267,24 @@ struct CudaKsWb97mvHessian::Impl {
         if (error != cudaSuccess) return error;
         continue;
       }
-      if ((error = fitted_action(*source, at(delta_density), CudaWb97mvDfAction::source_weights,
-                                 result.failure_check)) != cudaSuccess)
-        return error;
+      {
+        trace::TraceRegion df_hvp_act_trace(
+            source == &full_df ? "hessian_df_full_hvp_action" : "hessian_df_range_hvp_action",
+            stream);
+        error = fitted_action(*source, at(delta_density), CudaWb97mvDfAction::source_weights,
+                              result.failure_check);
+      }
+      if (error != cudaSuccess) return error;
       const auto raw = source->raw, metric = source->metric;
       const integrals::CudaDfNuclearWeights weights{weight, weight + raw, weight + raw + metric,
                                                     weight + 2 * raw + metric};
-      if ((error = source->nuclear.contract(at(direction), weights, {at(scratch_gradient), output},
-                                            stream)) != cudaSuccess) {
+      {
+        trace::TraceRegion df_con_trace(
+            source == &full_df ? "hessian_df_full_contract" : "hessian_df_range_contract", stream);
+        error = source->nuclear.contract(at(direction), weights, {at(scratch_gradient), output},
+                                         stream);
+      }
+      if (error != cudaSuccess) {
         result.failure_check = "fitted nuclear cotangent contraction";
         return error;
       }
@@ -1661,10 +1761,10 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
                                              sizeof(dispersion::D4EEQChargeElementData));
       owner->d4_scratch = layout.reserve(d4_workspace);
       owner->d4_gradient = layout.reserve(coordinates);
-      // Standard D4 needs only its single status; gCP reports one per atom.
-      if (owner->corrections.gcp) owner->gcp_action = layout.reserve(coordinates);
-      owner->d4_status =
-          layout.reserve(1 + (owner->corrections.gcp ? shape.atoms : 0), sizeof(int));
+      // Standard D4 needs only its single status; gCP and GQC-Rxn-3c 1-SRB report one per atom.
+      const bool has_extra = owner->corrections.gcp != nullptr || owner->corrections.gqc_rxn3c_srb;
+      if (has_extra) owner->gcp_action = layout.reserve(coordinates);
+      owner->d4_status = layout.reserve(1 + (has_extra ? shape.atoms : 0), sizeof(int));
     }
     owner->geometry_offset = layout.reserve(owner->geometry_bytes, 1);
     if (separate) {
@@ -1697,7 +1797,9 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       induced_options.max_device_bytes =
           std::max<std::size_t>(induced_options.max_device_bytes, 4ULL << 30);
     }
-    if (owner->options.grid.wide_cartesian_grid && owner->has_df && shape.spins == 1) {
+    const bool wide_df_budget = owner->options.grid.wide_cartesian_grid ||
+                                has_wide_dense_cuda_hessian_lease(owner->options) || wide_action;
+    if (wide_df_budget && owner->has_df) {
       induced_options.max_affine_term_visits = 1ULL << 29;
       induced_options.max_matrix_terms = 1ULL << 34;
     }
@@ -1737,8 +1839,9 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       const bool range = source == &owner->range_df;
       auto fitted_options = options.fitted;
       fitted_options.coulomb = !range;
-      if (owner->options.grid.wide_cartesian_grid && shape.spins == 1) {
-        if (!range && !owner->fock.primary->strategy().spec.exchange.present) {
+      if (wide_df_budget) {
+        if (owner->options.grid.wide_cartesian_grid && shape.spins == 1 && !range &&
+            !owner->fock.primary->strategy().spec.exchange.present) {
           // J-only maps stream a fixed number of cubic AO/aux panels. Keep the
           // generated term census and the independent arena/matrix limits;
           // split Coulomb remains pure-J only.
@@ -1746,8 +1849,9 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
           fitted_options.max_matrix_terms = 1ULL << 34;
           fitted_options.split_coulomb_action = dense;
         } else {
-          // Wide DF hybrids (B3LYP, PBE0, wB97X, including range-separated LR DF)
-          // need elevated affine/matrix term bounds while remaining strictly
+          // Wide DF hybrids (B3LYP, PBE0, wB97X, GQC-Rxn-3c, including
+          // range-separated LR DF and 65-96 AO factored wide leases) need
+          // elevated affine/matrix term bounds while remaining strictly
           // governed by workspace caps.
           fitted_options.max_affine_term_visits = 1ULL << 30;
           fitted_options.max_matrix_terms = 1ULL << 34;
@@ -1770,22 +1874,24 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
       auto raw_options = options.raw_df;
       raw_options.range_omega = range ? owner->fock.correction->spec.exchange.omega : 0;
       raw_options.retain_directional_source = false;
-      if (owner->options.grid.wide_cartesian_grid) {
-        const auto& provider = range ? *owner->fock.fitted_range : *owner->fock.primary;
-        const auto& orbital = provider.system();
-        const auto* auxiliary = provider.auxiliary_system();
-        const auto is_cartesian_sp = [](const core::System& system) {
-          return system.basis_representation == core::kCartesianBasis &&
-                 std::all_of(system.shells.begin(), system.shells.end(),
-                             [](const auto& shell) { return shell.angular_momentum <= 1; });
-        };
-        if (!range && auxiliary && is_cartesian_sp(orbital) && is_cartesian_sp(*auxiliary)) {
-          // Subordinate to the measured arena and the complete s/p AOT closure.
-          // Do not admit millions of groups via the ordered host launch loop.
-          raw_options.batch_cartesian_sp = true;
-          // Unlike the optional all-s tape, this tape is a required part of the
-          // bounded s/p provider's schedule and included in its mandatory arena.
-          raw_options.retain_directional_source = true;
+      if (wide_df_budget) {
+        if (owner->options.grid.wide_cartesian_grid) {
+          const auto& provider = range ? *owner->fock.fitted_range : *owner->fock.primary;
+          const auto& orbital = provider.system();
+          const auto* auxiliary = provider.auxiliary_system();
+          const auto is_cartesian_sp = [](const core::System& system) {
+            return system.basis_representation == core::kCartesianBasis &&
+                   std::all_of(system.shells.begin(), system.shells.end(),
+                               [](const auto& shell) { return shell.angular_momentum <= 1; });
+          };
+          if (!range && auxiliary && is_cartesian_sp(orbital) && is_cartesian_sp(*auxiliary)) {
+            // Subordinate to the measured arena and the complete s/p AOT closure.
+            // Do not admit millions of groups via the ordered host launch loop.
+            raw_options.batch_cartesian_sp = true;
+            // Unlike the optional all-s tape, this tape is a required part of the
+            // bounded s/p provider's schedule and included in its mandatory arena.
+            raw_options.retain_directional_source = true;
+          }
         }
         raw_options.max_component_evaluations = 1ULL << 29;
         raw_options.max_projection_terms = 1ULL << 30;
@@ -2295,10 +2401,13 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
     const bool direct_relaxation = mode == CudaKsWb97mvHessianMode::dense_only &&
                                    owner->has_exact && !owner->has_ecp && !owner->fock.correction &&
                                    !owner->fock.primary->strategy().spec.exchange.present;
-    if (dense && (owner->has_df || direct_relaxation) && !separate &&
+    // Local/semilocal XC relaxation (partial F_xc/partial R_L) : D'_R holds for
+    // every non-VV10 wide-grid functional (including GQC-Rxn-3c, r2SCAN, wB97X,
+    // B3LYP, PBE0, PBE, LDA), replacing 3N moving-grid covector sweeps with one GEMM.
+    if (dense && (owner->has_df || direct_relaxation || owner->has_exact) && !separate &&
         owner->options.grid.wide_cartesian_grid &&
-        owner->options.grid.functional_code == semilocal_family_code(SemilocalFamily::R2scan) &&
-        coordinates <= INT_MAX && owner->panels <= INT_MAX) {
+        owner->options.grid.supports_wide_cartesian_grid() && coordinates <= INT_MAX &&
+        owner->panels <= INT_MAX) {
       const auto table_bytes = product(product(coordinates, owner->panels), 2 * sizeof(double));
       const auto provider_bytes = owner->xc_relaxation_blas.handle()
                                       ? 0

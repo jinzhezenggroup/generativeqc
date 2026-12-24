@@ -207,6 +207,16 @@ function(generativeqc_add_hessian_aot target inventory)
     DEPENDS "${PROJECT_SOURCE_DIR}/python/generativeqc_compiler/xc/host_range_point.py"
     ARGS --output "${_wb97x_response}"
     COMMENT "Generating variational WB97X point value and f_xc action")
+  set(_gqc_rxn3c_response "${CMAKE_CURRENT_BINARY_DIR}/generated/response/gqc_rxn3c_stationary.cuh")
+  generativeqc_register_generated_sources(
+    OUTPUTS "${_gqc_rxn3c_response}"
+    GENERATOR "${PROJECT_SOURCE_DIR}/tools/generate_xc_gqc_rxn3c_stationary.py"
+    DEPENDS
+      "${PROJECT_SOURCE_DIR}/python/generativeqc_compiler/xc/gqc_rxn3c.py"
+      "${PROJECT_SOURCE_DIR}/python/generativeqc_compiler/xc/gqc_rxn3c_stationary.py"
+      "${PROJECT_SOURCE_DIR}/python/generativeqc_compiler/xc/wb97mv_maple.py"
+    ARGS --output "${_gqc_rxn3c_response}"
+    COMMENT "Generating GQC-Rxn-3c stationary point value and f_xc action")
   set(_split_hybrid_responses)
   foreach(_key IN ITEMS M062X MN15)
     if(GENERATIVEQC_ENABLE_${_key}_STATIONARY_POINT)
@@ -226,7 +236,7 @@ function(generativeqc_add_hessian_aot target inventory)
       list(APPEND _split_hybrid_responses "${_split_response}")
     endif()
   endforeach()
-  add_library(${target} STATIC ${_sources} "${_registry}" "${_gmres}" "${_cpks}" "${_grid}" "${_fock}" "${_geometry}" "${_nuclear}" "${_one_electron}" "${_nuclear_jk}" "${_df}" "${_ecp}" "${_ecp_quadrature}" "${_ecp_density}" "${_b3lyp_response}" "${_r2scan_response}" "${_wb97x_response}"
+  add_library(${target} STATIC ${_sources} "${_registry}" "${_gmres}" "${_cpks}" "${_grid}" "${_fock}" "${_geometry}" "${_nuclear}" "${_one_electron}" "${_nuclear_jk}" "${_df}" "${_ecp}" "${_ecp_quadrature}" "${_ecp_density}" "${_b3lyp_response}" "${_r2scan_response}" "${_wb97x_response}" "${_gqc_rxn3c_response}"
     ${_split_hybrid_responses} "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_split_hybrid_registry.cuh"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_symmetric_matrix_function.cuh"
     "${_stationary}" "${_stationary_model}" "${PROJECT_SOURCE_DIR}/src/dft/cuda_ks_wb97mv_hessian.cu"

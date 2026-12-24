@@ -170,6 +170,7 @@
     "tools/generate_stationary_integral_weights.py",
     "tools/generate_xc_b3lyp_cuda.py",
     "tools/generate_xc_gqc_rxn3c_cuda.py",
+    "tools/generate_xc_gqc_rxn3c_stationary.py",
     "tools/generate_xc_r2scan_cuda.py",
     "tools/generate_xc_split_hybrid_registry.py",
     "tools/generate_xc_split_hybrid_stationary.py",

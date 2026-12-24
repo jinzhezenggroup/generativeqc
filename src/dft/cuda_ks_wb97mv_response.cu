@@ -147,6 +147,51 @@ bool cuda_ks_hessian_model_matches(const CudaKsFinalStateToken& expected,
   bool revised = false;
   if (family && family->family == SemilocalFamily::Wb97mv) {
     if (!cuda_ks_wb97mv_model_matches(expected, source)) return false;
+  } else if (family && family->family == SemilocalFamily::GqcRxn3c) {
+    // Authenticate canonical GQC-Rxn-3c (v1.3): exact rational RSH meta-GGA
+    // (omega = 3/10, c_x_sr = 1/10, c_x_lr = 1 -> c_x_range = 9/10), strict
+    // FP64, Becke-3 grid, zero VV10 nonlocal correlation, Direct or DF.
+    const auto& strategy = source.primary->strategy();
+    const auto& spec = strategy.spec;
+    const auto approximation = spec.coulomb.approximation;
+    const double occupation = source.spins == 1 ? 2.0 : 1.0;
+    constexpr double kGqcRxn3cOmega = 3.0 / 10.0;
+    constexpr double kGqcRxn3cShortExchange = 1.0 / 10.0;
+    constexpr double kGqcRxn3cRangeCorrection = 9.0 / 10.0;
+    if (!expected.strict_physical_fock || expected.relaxed_stationarity || model.version != 1 ||
+        model.scf_domain_version != semilocal_family_domain_version(SemilocalFamily::GqcRxn3c) ||
+        model.spins != source.spins || (source.spins != 1 && source.spins != 2) ||
+        model.device != source.device_id || model.semilocal_exchange_scale != 1 ||
+        model.semilocal_correlation_scale != 1 || model.nonlocal_correlation ||
+        model.nonlocal_grid || model.grid.partition_iterations != 3 ||
+        strategy != expected.identity.determinant.model ||
+        strategy.backend != scf::FockBackend::Cuda ||
+        strategy.precision != scf::FockPrecision::Float64 || spec.version != 1 ||
+        spec.derivative_order != 0 ||
+        spec.spin !=
+            (source.spins == 1 ? scf::FockSpin::Restricted : scf::FockSpin::Unrestricted) ||
+        !spec.coulomb.present || spec.coulomb.coefficient != 1 ||
+        spec.coulomb.op != scf::FockOperator::FullRange || spec.coulomb.omega != 0 ||
+        !spec.exchange.present || spec.exchange.op != scf::FockOperator::FullRange ||
+        spec.exchange.omega != 0 ||
+        spec.exchange.coefficient != -kGqcRxn3cShortExchange / occupation ||
+        spec.coulomb.approximation != spec.exchange.approximation ||
+        (approximation != scf::FockApproximation::Exact &&
+         approximation != scf::FockApproximation::DensityFitted) ||
+        !source.correction || !model.range_correction ||
+        *source.correction != *model.range_correction)
+      return false;
+    const auto& correction = source.correction->spec;
+    if (!(source.correction->backend == scf::FockBackend::Cuda &&
+          source.correction->precision == scf::FockPrecision::Float64 && correction.version == 1 &&
+          correction.derivative_order == 0 && correction.spin == spec.spin &&
+          !correction.coulomb.present && correction.exchange.present &&
+          correction.exchange.op == scf::FockOperator::LongRange &&
+          correction.exchange.omega == kGqcRxn3cOmega &&
+          correction.exchange.coefficient == -kGqcRxn3cRangeCorrection / occupation &&
+          source.correction->screening_tolerance == strategy.screening_tolerance &&
+          range_provider_matches(source)))
+      return false;
   } else if (wb97x) {
     // Authenticate the complete WB97X range-separated hybrid GGA model:
     // compiler-owned SR/LR fractions and omega, strict FP64, Becke-3 grid,
@@ -422,6 +467,34 @@ __global__ void symmetric_coulomb_panel(const double* input, double* output, std
   }
 }
 
+/** Sum all spin density panels and project onto symmetric AO coordinates. */
+__global__ void symmetric_total_panel(const double* density, double* output, std::size_t nao,
+                                      unsigned spins) {
+  const auto matrix = nao * nao;
+  for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < matrix;
+       index += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
+    const auto transpose = (index % nao) * nao + index / nao;
+    double value = 0.5 * (density[index] + density[transpose]);
+    if (spins == 2) value += 0.5 * (density[matrix + index] + density[matrix + transpose]);
+    output[index] = value;
+  }
+}
+
+/** Enforce exact bitwise symmetry on an AO matrix produced by cuBLAS GEMM. */
+__global__ void symmetrize_inplace(double* panel, std::size_t nao) {
+  const auto matrix = nao * nao;
+  for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < matrix;
+       index += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
+    const auto row = index / nao, col = index % nao;
+    if (row < col) {
+      const auto transpose = col * nao + row;
+      const double avg = 0.5 * (panel[index] + panel[transpose]);
+      panel[index] = avg;
+      panel[transpose] = avg;
+    }
+  }
+}
+
 __global__ void gather_fitted_slice(const double* raw, double* slice, std::size_t pairs,
                                     std::size_t auxiliary, std::size_t naux) {
   for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < pairs;
@@ -554,7 +627,7 @@ struct CudaKsWb97mvResponse::Impl {
   ActionCounts* action_counts{};
   std::uint64_t grid_actions{};
   std::size_t pair_product_bound{};
-  bool ready{}, used{}, reference_audit_pending{}, direct_pair_rows_only{};
+  bool ready{}, used{}, reference_audit_pending{}, direct_pair_rows_only{}, fitted_hybrid_blas{};
   const char* failure_check{};
 
   Impl(methods::PreparedBatch& owner, std::size_t index, CudaKsFinalStateToken token,
@@ -814,6 +887,66 @@ struct CudaKsWb97mvResponse::Impl {
     return cudaGetLastError();
   }
 
+  /** Compute exact symmetric DF exchange K_s = k_coeff * sum_p W_p D_s W_p + beta * out_s
+   * using cuBLAS strided-batched GEMM (strideB=0 broadcasts D_sym) + single GEMM on
+   * whitened panels stored in [naux, nao, nao] layout. Supports both RKS and UKS,
+   * full-range hybrid and long-range RSH operators. */
+  cudaError_t project_fitted_exchange(const double* density, const double* whitened_pij,
+                                      std::size_t naux, double k_coeff, double beta,
+                                      double* output) {
+    const auto nao = static_cast<int>(shape.nao);
+    const auto mat = static_cast<int>(matrix);
+    const auto aux = static_cast<int>(naux);
+    const auto nao_aux = nao * aux;
+    auto* scratch = static_cast<double*>(map_workspace);
+    constexpr double one = 1.0, zero = 0.0;
+    for (unsigned spin = 0; spin < source.spins; ++spin) {
+      const auto* d_spin = density + spin * matrix;
+      auto* out_spin = output + spin * matrix;
+      symmetric_coulomb_panel<<<maps::blocks(matrix), 128, 0, stream>>>(d_spin, coulomb, shape.nao);
+      if (const auto err = cudaGetLastError(); err != cudaSuccess) return err;
+      if (generativeqc_tensor::submit_column_batched_gemm(
+              {fitted_coulomb_blas.handle(), false, false, nao, nao, nao, &one, whitened_pij, nao,
+               static_cast<long long>(mat), coulomb, nao, 0LL, &zero, scratch, nao,
+               static_cast<long long>(mat), aux}) != CUBLAS_STATUS_SUCCESS)
+        return cudaErrorNotSupported;
+      if (generativeqc_tensor::submit_column_gemm(
+              {fitted_coulomb_blas.handle(), false, true, nao, nao, nao_aux, &k_coeff, scratch, nao,
+               whitened_pij, nao, &beta, out_spin, nao}) != CUBLAS_STATUS_SUCCESS)
+        return cudaErrorNotSupported;
+      symmetrize_inplace<<<maps::blocks(matrix), 128, 0, stream>>>(out_spin, shape.nao);
+      if (const auto err = cudaGetLastError(); err != cudaSuccess) return err;
+    }
+    return cudaSuccess;
+  }
+
+  /** Compute primary hybrid DF Fock (J + c_x * K) via cuBLAS on [naux, nao, nao] whitened_pij. */
+  cudaError_t project_fitted_hybrid(const double* density) {
+    const auto pairs = static_cast<int>(matrix);
+    const auto aux = static_cast<int>(fitted.naux);
+    auto* charge = fitted_coulomb_aux;
+    constexpr double one = 1.0, zero = 0.0;
+    symmetric_total_panel<<<maps::blocks(matrix), 128, 0, stream>>>(density, coulomb, shape.nao,
+                                                                    source.spins);
+    if (const auto err = cudaGetLastError(); err != cudaSuccess) return err;
+    // W_pij is column-major [matrix, naux]: charge = W_pij^T @ D_tot_sym, J = W_pij @ charge.
+    if (generativeqc_tensor::submit_column_gemm({fitted_coulomb_blas.handle(), true, false, aux, 1,
+                                                 pairs, &one, fitted_panel, pairs, coulomb, pairs,
+                                                 &zero, charge, aux}) != CUBLAS_STATUS_SUCCESS ||
+        generativeqc_tensor::submit_column_gemm({fitted_coulomb_blas.handle(), false, false, pairs,
+                                                 1, aux, &one, fitted_panel, pairs, charge, aux,
+                                                 &zero, primary, pairs}) != CUBLAS_STATUS_SUCCESS)
+      return cudaErrorNotSupported;
+    if (source.spins == 2) {
+      if (const auto err = cudaMemcpyAsync(primary + matrix, primary, matrix * sizeof(double),
+                                           cudaMemcpyDeviceToDevice, stream);
+          err != cudaSuccess)
+        return err;
+    }
+    const double k_coeff = source.primary->strategy().spec.exchange.coefficient;
+    return project_fitted_exchange(density, fitted_panel, fitted.naux, k_coeff, 1.0, primary);
+  }
+
   cudaError_t evaluate(const double* density, const double* grid_potential, const double* hcore,
                        bool response, bool grid_action = true) {
     check(cudaMemsetAsync(status, 0, status_count * sizeof(int), stream));
@@ -823,10 +956,16 @@ struct CudaKsWb97mvResponse::Impl {
     std::string detail;
     if (fitted) {
       if (spec.exchange.present) {
-        const auto launch = source.spins == 1 ? maps::launch_rks_fitted : maps::launch_uks_fitted;
-        check(launch(shape, seed, density, exchange_coefficient, fitted_panel, primary,
-                     map_workspace, map_bytes, status, stream));
-      } else if (fitted_coulomb_blas.handle()) {
+        if (fitted_hybrid_blas) {
+          failure_check = "resident fitted hybrid response contraction";
+          check(project_fitted_hybrid(density));
+          failure_check = "induced Fock assembly and finite symmetric audit";
+        } else {
+          const auto launch = source.spins == 1 ? maps::launch_rks_fitted : maps::launch_uks_fitted;
+          check(launch(shape, seed, density, exchange_coefficient, fitted_panel, primary,
+                       map_workspace, map_bytes, status, stream));
+        }
+      } else if (!fitted_hybrid_blas && fitted_coulomb_blas.handle()) {
         failure_check = "resident fitted Coulomb response contraction";
         check(project_fitted_coulomb(density));
         failure_check = "induced Fock assembly and finite symmetric audit";
@@ -860,10 +999,17 @@ struct CudaKsWb97mvResponse::Impl {
     // Absent exchange panels stay zero for the linear assembly maps. In a
     // pure model no exchange or LR integral action is enqueued.
     if (fitted_range) {
-      const auto launch =
-          source.spins == 1 ? maps::launch_rks_fitted_range : maps::launch_uks_fitted_range;
-      check(launch(range_shape, seed, density, range_whitened, long_range, map_workspace, map_bytes,
-                   status, stream));
+      if (fitted_hybrid_blas) {
+        failure_check = "resident fitted range-separated response contraction";
+        check(project_fitted_exchange(density, range_whitened, fitted_range.naux, 1.0, 0.0,
+                                      long_range));
+        failure_check = "induced Fock assembly and finite symmetric audit";
+      } else {
+        const auto launch =
+            source.spins == 1 ? maps::launch_rks_fitted_range : maps::launch_uks_fitted_range;
+        check(launch(range_shape, seed, density, range_whitened, long_range, map_workspace,
+                     map_bytes, status, stream));
+      }
     } else if (source.correction) {
       const auto result = scf::enqueue_cuda_direct_jk_compensated_device(
           range_direct ? range_direct : direct, source.correction->spec, density, matrix, nullptr,
@@ -1035,13 +1181,46 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
         quote_fitted_coulomb_work(owner->matrix, owner->fitted.naux, blas_work) &&
         blas_work.affine_terms <= options.max_affine_term_visits - shared_affine_terms &&
         blas_work.matrix_products <= options.max_matrix_terms - shared_matrix_terms;
+    // Hybrid and RSH DF CPKS operators contract W[naux, nao, nao] with D_sym
+    // using cuBLAS strided-batched GEMM + GEMM (1 scratch panel, 0 extra copies).
+    const std::size_t max_whiten_naux =
+        std::max(whiten_primary ? owner->fitted.naux : 0,
+                 owner->fitted_range ? owner->fitted_range.naux : 0);
+    const bool try_fitted_hybrid_blas =
+        (whiten_primary || owner->fitted_range) &&
+        owner->matrix <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
+        grid_shape.nao <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
+        max_whiten_naux > 0 &&
+        max_whiten_naux <=
+            static_cast<std::size_t>(std::numeric_limits<int>::max()) / grid_shape.nao;
     bool require_fitted_coulomb_blas = false;
+    bool require_fitted_hybrid_blas = false;
+    const auto try_admit_or_require_blas = [&](const maps::Extents& extent, auto workspace,
+                                               auto work) {
+      if (workspace(extent, bytes) == cudaSuccess && work(extent, terms, matrix_terms) &&
+          terms <= options.max_affine_term_visits - total_terms &&
+          matrix_terms <= options.max_matrix_terms - total_matrix_terms) {
+        total_terms += terms;
+        total_matrix_terms += matrix_terms;
+        owner->map_bytes = std::max(owner->map_bytes, bytes);
+      } else {
+        require_fitted_hybrid_blas = true;
+      }
+    };
     if (owner->fitted) {
       if (whiten_primary) {
-        if (grid_shape.spins == 1)
+        if (try_fitted_hybrid_blas) {
+          if (grid_shape.spins == 1)
+            try_admit_or_require_blas(owner->shape, maps::workspace_rks_fitted,
+                                      maps::work_rks_fitted);
+          else
+            try_admit_or_require_blas(owner->shape, maps::workspace_uks_fitted,
+                                      maps::work_uks_fitted);
+        } else if (grid_shape.spins == 1) {
           admit_map(maps::workspace_rks_fitted, maps::work_rks_fitted);
-        else
+        } else {
           admit_map(maps::workspace_uks_fitted, maps::work_uks_fitted);
+        }
       } else if (grid_shape.spins == 1) {
         if (try_fitted_coulomb_blas) {
           // Keep the generated fallback only if its own work and layout fit.
@@ -1069,15 +1248,38 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
         admit_map(maps::workspace_uks_exact, maps::work_uks_exact);
     }
     if (owner->fitted_range) {
-      if (grid_shape.spins == 1)
+      if (try_fitted_hybrid_blas) {
+        if (grid_shape.spins == 1)
+          try_admit_or_require_blas(owner->range_shape, maps::workspace_rks_fitted_range,
+                                    maps::work_rks_fitted_range);
+        else
+          try_admit_or_require_blas(owner->range_shape, maps::workspace_uks_fitted_range,
+                                    maps::work_uks_fitted_range);
+      } else if (grid_shape.spins == 1) {
         admit(owner->range_shape, maps::workspace_rks_fitted_range, maps::work_rks_fitted_range);
-      else
+      } else {
         admit(owner->range_shape, maps::workspace_uks_fitted_range, maps::work_uks_fitted_range);
+      }
     }
     owner->receipt.affine_action_terms = total_terms;
     owner->receipt.matrix_action_terms = total_matrix_terms;
-    if (whiten_primary) admit_map(maps::workspace_whiten, maps::work_whiten);
-    if (owner->fitted_range) admit(owner->range_shape, maps::workspace_whiten, maps::work_whiten);
+    if (whiten_primary) {
+      if (try_fitted_hybrid_blas)
+        try_admit_or_require_blas(owner->shape, maps::workspace_whiten, maps::work_whiten);
+      else
+        admit_map(maps::workspace_whiten, maps::work_whiten);
+    }
+    if (owner->fitted_range) {
+      if (try_fitted_hybrid_blas)
+        try_admit_or_require_blas(owner->range_shape, maps::workspace_whiten, maps::work_whiten);
+      else
+        admit(owner->range_shape, maps::workspace_whiten, maps::work_whiten);
+    }
+    if (try_fitted_hybrid_blas) {
+      const auto blas_scratch_bytes =
+          product(product(owner->matrix, max_whiten_naux), sizeof(double));
+      owner->map_bytes = std::max(owner->map_bytes, blas_scratch_bytes);
+    }
     owner->receipt.affine_reference_terms = total_terms;
     owner->receipt.matrix_reference_terms = total_matrix_terms;
     check(cuda_wb97mv_grid_workspace(grid_shape, owner->options.grid, owner->grid_bytes));
@@ -1103,7 +1305,9 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
     const auto fitted_offset =
         layout.add(owner->fitted ? product(owner->matrix, owner->fitted.naux) : 0);
     const auto fitted_coulomb_aux_offset =
-        layout.add(try_fitted_coulomb_blas ? product(2, owner->fitted.naux) : 0);
+        layout.add(try_fitted_coulomb_blas
+                       ? product(2, owner->fitted.naux)
+                       : (try_fitted_hybrid_blas && whiten_primary ? owner->fitted.naux : 0));
     const auto range_whitened_offset =
         layout.add(owner->fitted_range ? product(owner->matrix, owner->fitted_range.naux) : 0);
     // Only exchange needs staging for prewhitening. Pure J retains raw values.
@@ -1176,6 +1380,19 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
         owner->source.correction ? owner->source.correction->spec.exchange.coefficient : 0.0;
     check(cudaMemcpyAsync(owner->range_coefficient, &signed_range, sizeof(double),
                           cudaMemcpyHostToDevice, lease.stream));
+    constexpr auto fitted_provider_bytes = tensor::CudaContractionContext::kProviderAllowance;
+    if (try_fitted_hybrid_blas &&
+        fitted_provider_bytes <= options.max_device_bytes - owner->receipt.device_bytes &&
+        owner->fitted_coulomb_blas.prepare(
+            owner->stream, tensor::CudaContractionContext::kOptionalWorkspaceBytes)) {
+      owner->receipt.device_bytes += fitted_provider_bytes;
+      owner->fitted_hybrid_blas = true;
+    } else if (require_fitted_hybrid_blas) {
+      detail =
+          "physical fitted hybrid/range response requires the leased BLAS provider "
+          "because generated replay exceeds its work or layout bound";
+      return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    }
     const auto whiten = [&](const scf::CudaDfReadonlySource& source, const maps::Extents& extent,
                             double* output) -> generativeqc_status {
       if (!source) return GENERATIVEQC_STATUS_SUCCESS;
@@ -1183,6 +1400,20 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
       const auto status = scf::enqueue_cuda_density_fitting_raw_values(
           source.integrals, 0, owner->matrix, reinterpret_cast<void*>(lease.stream), raw, detail);
       if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+      if (owner->fitted_hybrid_blas) {
+        // Compute W_pij[p, pair] = sum_q raw[pair, q] * whitening[p, q] in one cuBLAS GEMM.
+        // Column-major view: raw is [naux, matrix] (transpose=true -> [matrix, naux]),
+        // whitening is [naux, naux] (col-major (q,p) = whitening[p,q], transpose=false),
+        // output is [matrix, naux] (= row-major [naux, nao, nao]).
+        constexpr double one = 1.0, zero = 0.0;
+        const auto pairs = static_cast<int>(owner->matrix);
+        const auto aux = static_cast<int>(source.naux);
+        if (generativeqc_tensor::submit_column_gemm(
+                {owner->fitted_coulomb_blas.handle(), true, false, pairs, aux, aux, &one, raw, aux,
+                 source.whitening, aux, &zero, output, pairs}) != CUBLAS_STATUS_SUCCESS)
+          return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+        return GENERATIVEQC_STATUS_SUCCESS;
+      }
       check(maps::launch_whiten(extent, raw, source.whitening, output, owner->map_workspace,
                                 owner->map_bytes, owner->status, lease.stream));
       check(owner->gate());
@@ -1211,7 +1442,6 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
     };
     prepare_grid(owner->grid, grid_shape, owner->options.grid, lease, owner->grid_workspace,
                  owner->grid_bytes);
-    constexpr auto fitted_provider_bytes = tensor::CudaContractionContext::kProviderAllowance;
     // A conditional graph cannot own implicit BLAS allocation nodes. Prepare
     // the provider's bounded workspace before any CPKS action is captured.
     if (try_fitted_coulomb_blas &&
@@ -1510,6 +1740,7 @@ bool CudaKsWb97mvResponse::can_seed_fitted_operator(
   // validates the actual cached axes and can refuse without publishing a seed.
   const auto code = impl_->options.grid.functional_code;
   const auto axes = (code == semilocal_family_code(SemilocalFamily::R2scan) ||
+                     code == semilocal_family_code(SemilocalFamily::GqcRxn3c) ||
                      cuda_split_hybrid_variational_domain(code) != 0)
                         ? 5
                         : 4;
@@ -1537,6 +1768,7 @@ bool CudaKsWb97mvResponse::can_seed_direct_operator(
   const auto tiles = 1 + (occupied - 1) / direct_occupied_tile;
   const auto points = impl_->reference.shape().points;
   const auto axes = (code == semilocal_family_code(SemilocalFamily::R2scan) ||
+                     code == semilocal_family_code(SemilocalFamily::GqcRxn3c) ||
                      cuda_split_hybrid_variational_domain(code) != 0)
                         ? 5
                         : 4;

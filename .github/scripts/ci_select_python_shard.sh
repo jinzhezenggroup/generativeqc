@@ -666,6 +666,9 @@ case "${GENERATIVEQC_CI_SHARD}" in
     dist_mode=worksteal
     test_targets=()
     force_priorities=()
+    # Start test_periodic_r2scan_rks first so its ~13-26m distorted_diamond_c_etb
+    # case begins at t=0 on one worksteal worker instead of queuing behind the
+    # molecular Hessian/force suites and exceeding the 35-minute shard budget.
     for path in \
       tests/python/test_periodic_r2scan_rks.py \
       tests/python/test_wb97x_hessian.py \

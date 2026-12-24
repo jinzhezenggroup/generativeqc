@@ -462,6 +462,7 @@ struct KsHessianCorrections {
   const dft::dispersion::D3Plan* d3{};
   const dft::dispersion::D4Plan* d4{};
   const dft::dispersion::GcpCudaPlan* gcp{};
+  bool gqc_rxn3c_srb{};
 };
 inline generativeqc_status borrow_dft_hessian_corrections(PreparedBatch&, std::size_t,
                                                           const dft::CudaKsFinalStateToken&,

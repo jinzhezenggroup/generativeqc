@@ -1786,7 +1786,8 @@ class KsPreparedState final : public KsSingleOwnerPort {
         execution_plan_.dispersion.composite_profile == 0 &&
         d4_->profile() == dft::dispersion::D4EEQProfile::standard &&
         (execution_plan_.d4_correction || execution_plan_.dispersion.kind == 3)) {
-      output = {d4_.get(), nullptr};
+      const bool srb = execution_plan_.semilocal_family == dft::SemilocalFamily::GqcRxn3c;
+      output = {d4_.get(), nullptr, nullptr, srb};
       return GENERATIVEQC_STATUS_SUCCESS;
     }
     if (dft::kCudaR2scanVariational &&
