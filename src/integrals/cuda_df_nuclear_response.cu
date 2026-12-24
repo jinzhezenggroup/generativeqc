@@ -50,6 +50,9 @@ __host__ __device__ bool includes_atom(const DeviceGroup& group, long long atom)
   return atom < 0 || group.atoms[0] == atom || group.atoms[1] == atom ||
          (!group.metric && group.atoms[2] == atom);
 }
+__host__ __device__ bool is_one_center(const DeviceGroup& group) {
+  return group.atoms[0] == group.atoms[1] && (group.metric || group.atoms[0] == group.atoms[2]);
+}
 struct DeviceTile {
   std::uint32_t components[16]{}, count{};
 };
@@ -68,7 +71,8 @@ struct Layout {
       batch_inputs{}, atom_offsets{}, atom_incidence{}, retained_raw{}, retained_direction{},
       direction_mismatch{};
   std::size_t active_sp_groups{};
-  bool batch_sp{};
+  std::size_t batch_cache{}, batch_cache_doubles{}, unit_audit{};
+  bool batch_sp{}, batch_general{};
   CudaDfNuclearWork work{};
   bool reserve(std::size_t count, std::size_t size, std::size_t& offset) {
     offset = bytes;
@@ -99,6 +103,21 @@ struct SpWindow {
     return entry != active.end() && entry->atom == atom ? &*entry : nullptr;
   }
 };
+struct GeneralWindow {
+  std::size_t first{}, stop{}, closure{}, max_radials{}, max_multi_radials{}, components{},
+      fields{}, win_cap{};
+  std::size_t projections{}, projection_reductions{};
+  bool has_multi_center{};
+  // Per-atom multi-center group spans; SpWindow::ActiveSpan::radials holds
+  // max_radials among active groups for that atom in this window.
+  std::vector<SpWindow::ActiveSpan> active;
+
+  const SpWindow::ActiveSpan* span(std::uint32_t atom) const {
+    const auto entry = std::lower_bound(active.begin(), active.end(), atom,
+                                        [](const auto& s, auto id) { return s.atom < id; });
+    return entry != active.end() && entry->atom == atom ? &*entry : nullptr;
+  }
+};
 struct Schedule {
   Layout layout;
   std::vector<Group> groups;
@@ -108,6 +127,7 @@ struct Schedule {
   std::vector<Tile> tiles;
   std::array<std::vector<std::size_t>, 150> closure;
   std::vector<SpWindow> sp_windows;
+  std::vector<GeneralWindow> general_windows;
   std::uint32_t active_sp_count{};
 };
 cudaError_t schedule(const CudaDfNuclearShape& shape, std::span<const Shell> orbital,
@@ -153,9 +173,17 @@ cudaError_t schedule(const CudaDfNuclearShape& shape, std::span<const Shell> orb
                    !std::all_of(orbital.begin(), orbital.end(), small_angular) ||
                    !std::all_of(auxiliary.begin(), auxiliary.end(), small_angular)))
     return cudaErrorNotSupported;
-  const auto pairs = [batch_sp](std::size_t shells, std::size_t& result) {
-    if (!multiply(shells, shells + batch_sp, result)) return false;
-    if (batch_sp) result /= 2;
+  const bool all_s =
+      std::all_of(orbital.begin(), orbital.end(), [](const Shell& s) { return s.angular == 0; }) &&
+      std::all_of(auxiliary.begin(), auxiliary.end(),
+                  [](const Shell& s) { return s.angular == 0; });
+  // General multi-SM batching for spherical / higher-angular / range-separated
+  // bases deduplicates symmetric (i, j) pairs and groups by angular closure.
+  bool try_general_batch = !batch_sp && !all_s;
+  const bool symmetric_pairs = batch_sp || try_general_batch;
+  const auto pairs = [symmetric_pairs](std::size_t shells, std::size_t& result) {
+    if (!multiply(shells, shells + symmetric_pairs, result)) return false;
+    if (symmetric_pairs) result /= 2;
     return true;
   };
   std::size_t groups{}, extra{}, count{};
@@ -164,6 +192,7 @@ cudaError_t schedule(const CudaDfNuclearShape& shape, std::span<const Shell> orb
       !multiply(shape.nao, shape.nao, count) || !multiply(count, shape.naux, plan.raw_elements) ||
       !multiply(shape.naux, shape.naux, plan.metric_elements))
     return cudaErrorInvalidValue;
+  if (try_general_batch && groups > UINT32_MAX / 8) try_general_batch = false;
   // Reject impossible descriptor storage before growing host metadata or
   // traversing the ordered product. Remaining workspace is checked below.
   if (groups > options.max_workspace_bytes / sizeof(DeviceGroup)) return cudaErrorInvalidValue;
@@ -293,6 +322,38 @@ cudaError_t schedule(const CudaDfNuclearShape& shape, std::span<const Shell> orb
             if (const auto error = append_group(*first, *second, nullptr); error != cudaSuccess)
               return error;
           }
+  } else if (try_general_batch) {
+    // Emit upper-triangular (i <= j) shell pairs grouped by angular closure and
+    // separated into multi-center vs 1-center buckets so derivative passes
+    // (Contract / direction_only) skip all 1-center windows with zero dilution.
+    std::array<std::vector<std::array<std::size_t, 3>>, 125> three_multi, three_one;
+    for (std::size_t i = 0; i < orbital.size(); ++i)
+      for (std::size_t j = i; j < orbital.size(); ++j)
+        for (std::size_t k = 0; k < auxiliary.size(); ++k) {
+          const auto key = (orbital[i].angular * 5 + orbital[j].angular) * 5 + auxiliary[k].angular;
+          const bool one_c =
+              orbital[i].atom == orbital[j].atom && orbital[i].atom == auxiliary[k].atom;
+          (one_c ? three_one : three_multi)[key].push_back({i, j, k});
+        }
+    for (const auto* group_set : {&three_multi, &three_one})
+      for (const auto& bucket : *group_set)
+        for (const auto& ids : bucket)
+          if (const auto error = append_group(orbital[ids[0]], orbital[ids[1]], &auxiliary[ids[2]]);
+              error != cudaSuccess)
+            return error;
+    std::array<std::vector<std::array<std::size_t, 2>>, 25> metric_multi, metric_one;
+    for (std::size_t p = 0; p < auxiliary.size(); ++p)
+      for (std::size_t q = p; q < auxiliary.size(); ++q) {
+        const auto key = auxiliary[p].angular * 5 + auxiliary[q].angular;
+        const bool one_c = auxiliary[p].atom == auxiliary[q].atom;
+        (one_c ? metric_one : metric_multi)[key].push_back({p, q});
+      }
+    for (const auto* group_set : {&metric_multi, &metric_one})
+      for (const auto& bucket : *group_set)
+        for (const auto& ids : bucket)
+          if (const auto error = append_group(auxiliary[ids[0]], auxiliary[ids[1]], nullptr);
+              error != cudaSuccess)
+            return error;
   } else {
     for (const auto& first : orbital)
       for (const auto& second : orbital)
@@ -408,6 +469,120 @@ cudaError_t schedule(const CudaDfNuclearShape& shape, std::span<const Shell> orb
         for (auto& span : window.active) {
           span.offset = offsets[span.atom];
           offsets[span.atom] += span.count;
+        }
+    }
+    plan.work.workspace_bytes = plan.bytes;
+    plan.work.groups = groups;
+    return cudaSuccess;
+  }
+  if (try_general_batch) {
+    const bool all_batchable = std::all_of(result.tiles.begin(), result.tiles.end(),
+                                           [](const Tile& tile) {
+                                             return tile.program->integral_batch != nullptr;
+                                           });
+    if (!all_batchable) return cudaErrorNotSupported;
+    const std::size_t min_cache = plan.max_components * plan.max_fields;
+    // Allow up to 2048 groups per window and 128 MiB cache (stepping down cleanly
+    // when options.max_workspace_bytes is smaller) to saturate wide GPUs (170 SMs).
+    const std::size_t target_cache = std::max(min_cache, std::size_t{16ULL << 20});
+    for (auto width = std::min<std::size_t>(2048, groups); width >= 1;
+         width = width > 1 ? width / 2 : 0) {
+      for (std::size_t cache_doubles = std::min(width * min_cache, target_cache);
+           cache_doubles >= min_cache;) {
+        Layout trial = plan;
+        if (trial.reserve(width * options.radial_tile * 13, sizeof(double), trial.batch_records) &&
+            trial.reserve(width * 16 * 19, sizeof(double), trial.batch_raw) &&
+            trial.reserve(cache_doubles, sizeof(double), trial.batch_cache) &&
+            trial.reserve(width * 18, sizeof(double), trial.batch_projected) &&
+            trial.reserve(width, sizeof(aot::FactorizedIntegralBatch), trial.batch_inputs) &&
+            trial.reserve(shape.atoms + 1, sizeof(std::uint32_t), trial.atom_offsets) &&
+            trial.reserve(3 * groups, sizeof(std::uint32_t), trial.atom_incidence) &&
+            trial.reserve(2, sizeof(int), trial.unit_audit) &&
+            trial.bytes <= options.max_workspace_bytes) {
+          trial.batch_width = width;
+          trial.batch_radials = options.radial_tile;
+          trial.batch_cache_doubles = cache_doubles;
+          trial.batch_general = true;
+          plan = trial;
+          break;
+        }
+        if (cache_doubles == min_cache) break;
+        cache_doubles = std::max(min_cache, cache_doubles / 2);
+      }
+      if (plan.batch_general) break;
+    }
+    if (!plan.batch_general) return cudaErrorMemoryAllocation;
+    // Optional sparse per-atom index for forward direction_only compaction.
+    {
+      auto indexed = plan;
+      if (indexed.reserve(3 * groups, sizeof(std::uint32_t), indexed.active_sp_groups) &&
+          indexed.bytes <= options.max_workspace_bytes)
+        plan = indexed;
+    }
+    std::vector<int> slot(shape.atoms, -1);
+    std::vector<std::uint32_t> offsets(plan.active_sp_groups ? shape.atoms : 0);
+    for (std::size_t first = 0; first < groups;) {
+      const auto closure = result.groups[first].closure;
+      const auto comp = result.descriptors[first].components;
+      const auto flds = 1 + 6 * result.descriptors[first].centers;
+      const auto win_cap = std::max<std::size_t>(
+          1, std::min(plan.batch_width, plan.batch_cache_doubles / (comp * flds)));
+      GeneralWindow win{};
+      win.first = first;
+      win.closure = closure;
+      win.components = comp;
+      win.fields = flds;
+      win.win_cap = win_cap;
+      auto stop = first;
+      while (stop < groups && stop - first < win_cap && result.groups[stop].closure == closure &&
+             is_one_center(result.descriptors[stop]) == is_one_center(result.descriptors[first])) {
+        const auto& grp = result.groups[stop];
+        const auto& dev = result.descriptors[stop];
+        win.max_radials = std::max(win.max_radials, grp.radials);
+        const auto coords = 3 * dev.centers;
+        win.projections += coords * grp.projection_bound * dev.public_components;
+        win.projection_reductions +=
+            (1 + 3 * coords) * grp.projection_bound * dev.public_components +
+            2 * coords * (dev.public_components + 1);
+        if (!is_one_center(dev)) {
+          win.has_multi_center = true;
+          win.max_multi_radials = std::max(win.max_multi_radials, grp.radials);
+          for (unsigned c = 0; c < dev.centers; ++c) {
+            const auto atom = dev.atoms[c];
+            if (std::find(dev.atoms, dev.atoms + c, atom) == dev.atoms + c) {
+              auto& local = slot[atom];
+              if (local < 0) {
+                local = static_cast<int>(win.active.size());
+                win.active.push_back({static_cast<std::uint32_t>(atom)});
+              }
+              auto& sp = win.active[local];
+              sp.radials = std::max(sp.radials, grp.radials);
+              ++sp.count;
+            }
+          }
+        }
+        ++stop;
+      }
+      win.stop = stop;
+      for (const auto& sp : win.active) {
+        slot[sp.atom] = -1;
+        if (plan.active_sp_groups) offsets[sp.atom] += sp.count;
+      }
+      std::sort(win.active.begin(), win.active.end(),
+                [](const auto& lhs, const auto& rhs) { return lhs.atom < rhs.atom; });
+      result.general_windows.push_back(std::move(win));
+      first = stop;
+    }
+    if (plan.active_sp_groups) {
+      for (auto& offset : offsets) {
+        const auto count = offset;
+        offset = result.active_sp_count;
+        result.active_sp_count += count;
+      }
+      for (auto& win : result.general_windows)
+        for (auto& sp : win.active) {
+          sp.offset = offsets[sp.atom];
+          offsets[sp.atom] += sp.count;
         }
     }
     plan.work.workspace_bytes = plan.bytes;
@@ -659,6 +834,179 @@ __global__ void store_sp_batch(const DeviceGroup* groups, const std::uint32_t* a
   auto* target = tape + group.tape_offset;
   for (unsigned index = threadIdx.x; index < tile->count * fields; index += blockDim.x)
     target[(index % fields) * group.components + tile->components[index / fields]] = source[index];
+}
+
+__global__ void build_general_batch(const DeviceGroup* groups, const std::uint32_t* active_groups,
+                                    Basis basis, std::size_t begin, std::size_t radial_tile,
+                                    std::size_t stride, double* records, double* raw,
+                                    aot::FactorizedIntegralBatch* batches, long long atom,
+                                    bool skip_one_center, bool filter_atom, int* status) {
+  const auto slot = blockIdx.x;
+  const auto* group = groups + (active_groups ? active_groups[slot] : slot);
+  std::size_t total_radials = 1;
+  for (unsigned center = 0; center < group->centers; ++center)
+    total_radials *= group->shells[center].primitive_count;
+  const bool active = (!skip_one_center || !is_one_center(*group)) &&
+                      (!filter_atom || includes_atom(*group, atom)) && begin < total_radials;
+  const std::size_t chunk = active ? min(radial_tile, total_radials - begin) : 0;
+  records += slot * stride;
+  if (threadIdx.x == 0)
+    batches[slot] = {records,
+                     chunk,
+                     {group->atoms[0], group->atoms[1], group->atoms[2], 0},
+                     raw + slot * sp_raw_stride,
+                     nullptr};
+  if (chunk) fill_records(group, basis, begin, chunk, records, status);
+}
+
+__global__ void accumulate_general_batch(const DeviceGroup* groups,
+                                         const std::uint32_t* active_groups, const DeviceTile* tile,
+                                         const aot::FactorizedIntegralBatch* batches,
+                                         const double* raw, double* cache,
+                                         std::size_t cache_stride, int* status) {
+  if (*status) return;
+  const auto slot = blockIdx.x;
+  if (!batches[slot].count) return;
+  const auto& group = groups[active_groups ? active_groups[slot] : slot];
+  const auto fields = 1 + 6 * group.centers;
+  const auto* source = raw + slot * sp_raw_stride;
+  auto* target = cache + slot * cache_stride;
+  for (unsigned index = threadIdx.x; index < tile->count * fields; index += blockDim.x)
+    target[(index % fields) * group.components + tile->components[index / fields]] += source[index];
+}
+
+/** Multi-SM batched projection for general spherical/Cartesian d/f/g/RSH DF groups.
+ * One 128-thread block owns one group, supports symmetric upper-triangular mirroring,
+ * and reduces per-component gradient/HVP into [slot, 18] for ordered scatter_batch. */
+template <bool Contract, bool FixedWeights = false>
+__global__ void project_general_batch(CudaDfNuclearShape shape, const DeviceGroup* groups,
+                                      const std::uint32_t* active_groups, Basis basis,
+                                      const double* direction, CudaDfNuclearWeights weights,
+                                      const double* cache, std::size_t cache_stride,
+                                      double* candidate, double* projected, int* status,
+                                      long long atom, bool direction_only) {
+  if (*status) return;
+  const auto slot = blockIdx.x;
+  const auto* group = groups + (active_groups ? active_groups[slot] : slot);
+  const auto centers = group->centers, coordinates = 3 * centers;
+  const bool one_center = is_one_center(*group);
+  const bool moving = includes_atom(*group, atom);
+  if constexpr (Contract) {
+    projected += 18 * slot;
+    if (one_center || (FixedWeights && !moving)) {
+      if (threadIdx.x < 18) projected[threadIdx.x] = 0.0;
+      return;
+    }
+  } else {
+    if (direction_only && (one_center || !moving)) return;
+  }
+  cache += slot * cache_stride;
+  const bool mirror = group->shells[0].ao_begin != group->shells[1].ao_begin;
+  double g_acc[9]{};
+  double h_acc[9]{};
+  for (std::size_t index = threadIdx.x; index < group->public_components; index += blockDim.x) {
+    const Expansion* expansions[3]{};
+    std::size_t aos[3]{};
+    auto remaining = index;
+    for (unsigned s = centers; s-- > 0;) {
+      const auto shell = group->shells[s];
+      aos[s] = shell.ao_begin + remaining % shell.ao_count;
+      remaining /= shell.ao_count;
+      const auto auxiliary = group->metric || s == 2;
+      expansions[s] =
+          (auxiliary ? basis.auxiliary_expansions : basis.orbital_expansions) + aos[s];
+    }
+    const auto output_index = group->metric ? aos[0] * shape.naux + aos[1]
+                                            : (aos[0] * shape.nao + aos[1]) * shape.naux + aos[2];
+    const auto transpose = group->metric ? aos[1] * shape.naux + aos[0]
+                                         : (aos[1] * shape.nao + aos[0]) * shape.naux + aos[2];
+    double weight{}, delta_weight{};
+    if constexpr (Contract) {
+      const auto* stationary = group->metric ? weights.metric : weights.three_center;
+      const auto* tangent =
+          group->metric ? weights.direction_metric : weights.direction_three_center;
+      weight = stationary[output_index];
+      if constexpr (!FixedWeights) delta_weight = tangent[output_index];
+      if (mirror) {
+        weight += stationary[transpose];
+        if constexpr (!FixedWeights) delta_weight += tangent[transpose];
+      }
+    }
+    double value{}, motion{}, gradient[9]{}, hvp[9]{};
+    for (unsigned first = 0; first < expansions[0]->count; ++first)
+      for (unsigned second = 0; second < expansions[1]->count; ++second)
+        for (unsigned third = 0; third < (centers == 3 ? expansions[2]->count : 1); ++third) {
+          const unsigned terms[3]{first, second, third};
+          std::size_t component{};
+          double projection = 1.0;
+          for (unsigned s = 0; s < centers; ++s) {
+            const auto absolute = expansions[s]->cartesian[terms[s]];
+            const auto auxiliary = group->metric || s == 2;
+            const auto cartesian_base = auxiliary ? shape.cartesian_nao : 0;
+            const auto shell = group->shells[s];
+            const auto extent = (shell.angular + 1) * (shell.angular + 2) / 2;
+            component = component * extent + absolute - shell.cartesian_begin;
+            projection *= expansions[s]->coefficients[terms[s]] *
+                          basis.component_coefficients[cartesian_base + absolute];
+          }
+          for (unsigned coordinate = 0; coordinate < coordinates; ++coordinate) {
+            double result[4];
+            if (!ad::contract(
+                    cache[component], cache[(1 + coordinate) * group->components + component],
+                    moving ? cache[(1 + coordinates + coordinate) * group->components + component]
+                           : 0.0,
+                    weight, delta_weight, projection,
+                    direction[3 * group->atoms[coordinate / 3] + coordinate % 3], result))
+              atomicExch(status, 1);
+            if (!coordinate) value += result[0];
+            motion += result[1];
+            if constexpr (Contract) {
+              if constexpr (!FixedWeights) gradient[coordinate] += result[2];
+              hvp[coordinate] += result[3];
+            }
+          }
+        }
+    if constexpr (Contract) {
+      for (unsigned coordinate = 0; coordinate < coordinates; ++coordinate) {
+        g_acc[coordinate] += gradient[coordinate];
+        h_acc[coordinate] += hvp[coordinate];
+      }
+    } else {
+      const auto raw_count = shape.nao * shape.nao * shape.naux,
+                 metric_count = shape.naux * shape.naux;
+      const auto offset = group->metric ? raw_count : 0;
+      if (!direction_only) candidate[offset + output_index] = value;
+      candidate[raw_count + metric_count + offset + output_index] = motion;
+      if (mirror) {
+        if (!direction_only) candidate[offset + transpose] = value;
+        candidate[raw_count + metric_count + offset + transpose] = motion;
+      }
+    }
+  }
+  if constexpr (Contract) {
+    // 128 threads = 4 warps. Warp-reduce then fold 4 warps in shared memory.
+    __shared__ double warp_sums[4][18];
+    const unsigned lane = threadIdx.x & 31U;
+    const unsigned warp = threadIdx.x >> 5;
+    for (unsigned c = 0; c < coordinates; ++c) {
+      double g = g_acc[c], h = h_acc[c];
+      for (unsigned stride = 16; stride; stride >>= 1) {
+        g += __shfl_down_sync(0xffffffffU, g, stride);
+        h += __shfl_down_sync(0xffffffffU, h, stride);
+      }
+      if (!lane) {
+        warp_sums[warp][c] = g;
+        warp_sums[warp][coordinates + c] = h;
+      }
+    }
+    __syncthreads();
+    if (threadIdx.x < 2 * coordinates) {
+      const unsigned f = threadIdx.x;
+      projected[f] = warp_sums[0][f] + warp_sums[1][f] + warp_sums[2][f] + warp_sums[3][f];
+    } else if (threadIdx.x < 18) {
+      projected[threadIdx.x] = 0.0;
+    }
+  }
 }
 
 template <bool Contract, bool SpBatch = false, bool FixedWeights = false>
@@ -975,7 +1323,9 @@ struct CudaDfNuclearResponse::Impl {
       if (!plan.batch_sp) return cudaErrorNotSupported;
     const auto& tape = tape_arena ? tape_layout : plan;
     const bool retain = !Contract && plan.batch_width && (tape_arena || plan.retained_raw);
-    const bool check_unit = retain && stationary_ready && shape.atoms <= INT_MAX / 3;
+    const bool check_unit =
+        ((retain && stationary_ready) || (plan.batch_general && direction_only)) &&
+        shape.atoms <= INT_MAX / 3;
     if constexpr (!Contract) stationary_ready = false;
     if (receipt.attempted_passes == UINT64_MAX) return cudaErrorInvalidValue;
     ++receipt.attempted_passes;
@@ -1026,7 +1376,7 @@ struct CudaDfNuclearResponse::Impl {
         error = cudaMemcpyAsync(direction_audit, flag, sizeof(int), cudaMemcpyDeviceToHost, stream);
     }
     if (check_unit && error == cudaSuccess) {
-      auto* audit = tape_at<int>(tape.direction_mismatch);
+      auto* audit = plan.batch_general ? at<int>(plan.unit_audit) : tape_at<int>(tape.direction_mismatch);
       error = cudaMemsetAsync(audit, 0, sizeof(direction_audit), stream);
       if (error == cudaSuccess) {
         identify_unit_direction<<<blocks(3 * shape.atoms), 128, 0, stream>>>(
@@ -1054,7 +1404,7 @@ struct CudaDfNuclearResponse::Impl {
     const auto first_output = FixedWeights     ? 3 * shape.atoms
                               : direction_only ? plan.raw_elements + plan.metric_elements
                                                : 0;
-    const auto clear_begin = direction_only && plan.batch_sp ? first_output : 0;
+    const auto clear_begin = direction_only && (plan.batch_sp || plan.batch_general) ? first_output : 0;
     error = cudaMemsetAsync(candidate + clear_begin, 0,
                             (plan.candidate_count - clear_begin) * sizeof(double), stream);
     if (plan.batch_sp) {
@@ -1148,6 +1498,89 @@ struct CudaDfNuclearResponse::Impl {
         if constexpr (Contract) {
           scatter_batch<<<blocks(32 * 3 * shape.atoms), 128, 0, stream>>>(
               shape.atoms, first, stop, at<std::uint32_t>(plan.atom_offsets),
+              at<std::uint32_t>(plan.atom_incidence), compact, candidate, status);
+          error = cudaGetLastError();
+        }
+      }
+    } else if (plan.batch_general) {
+      auto* batches = at<aot::FactorizedIntegralBatch>(plan.batch_inputs);
+      auto* raw_batch = at<double>(plan.batch_raw);
+      auto* cache_batch = at<double>(plan.batch_cache);
+      auto* compact = at<double>(plan.batch_projected);
+      const bool skip_one_center = Contract || direction_only;
+      const bool filter_atom = (!Contract && direction_only && atom >= 0);
+      const bool compact_forward = filter_atom && plan.active_sp_groups != 0;
+      for (std::size_t pos = 0; pos < schedule.general_windows.size();) {
+        if (error != cudaSuccess) break;
+        const auto& win = schedule.general_windows[pos++];
+        if (skip_one_center && !win.has_multi_center) continue;
+        if ((filter_atom || (Contract && FixedWeights && atom >= 0)) &&
+            !win.span(static_cast<std::uint32_t>(atom)))
+          continue;
+        const auto cache_stride = win.components * win.fields;
+        std::size_t exec_count = win.stop - win.first;
+        std::size_t exec_max_radials = skip_one_center ? win.max_multi_radials : win.max_radials;
+        std::size_t projections = win.projections;
+        std::size_t projection_reductions = win.projection_reductions;
+        const DeviceGroup* exec_groups = groups + win.first;
+        const std::uint32_t* active_idx = nullptr;
+        if (compact_forward) {
+          const auto* act = win.span(static_cast<std::uint32_t>(atom));
+          exec_count = act->count;
+          exec_max_radials = act->radials;
+          active_idx = at<std::uint32_t>(plan.active_sp_groups) + act->offset;
+          exec_groups = groups;
+          // Forward direction_only slots have unique output owners, so coalesce
+          // adjacent same-closure windows for this atom up to win.win_cap.
+          while (pos < schedule.general_windows.size()) {
+            const auto& next = schedule.general_windows[pos];
+            if (next.closure != win.closure) break;
+            const auto* next_act = next.span(static_cast<std::uint32_t>(atom));
+            const auto additional = next_act ? next_act->count : 0;
+            if (additional > win.win_cap - exec_count) break;
+            if (next_act) {
+              exec_count += additional;
+              exec_max_radials = std::max(exec_max_radials, next_act->radials);
+            }
+            projections += next.projections;
+            projection_reductions += next.projection_reductions;
+            ++pos;
+          }
+        }
+        error = cudaMemsetAsync(cache_batch, 0, exec_count * cache_stride * sizeof(double), stream);
+        if (error != cudaSuccess) break;
+        for (std::size_t begin = 0; begin < exec_max_radials && error == cudaSuccess;
+             begin += options.radial_tile) {
+          build_general_batch<<<static_cast<unsigned>(exec_count), 32, 0, stream>>>(
+              exec_groups, active_idx, reference.basis, begin, options.radial_tile,
+              options.radial_tile * 13, at<double>(plan.batch_records), raw_batch, batches, atom,
+              skip_one_center, filter_atom, status);
+          error = cudaGetLastError();
+          for (const auto tile_index : schedule.closure[win.closure]) {
+            if (error != cudaSuccess) break;
+            const auto& tile = schedule.tiles[tile_index];
+            error = static_cast<cudaError_t>(tile.program->integral_batch(
+                options.range_omega, batches, exec_count, direction, -1, status, stream));
+            if (error != cudaSuccess) break;
+            accumulate_general_batch<<<static_cast<unsigned>(exec_count), 128, 0, stream>>>(
+                exec_groups, active_idx, tiles + tile_index, batches, raw_batch, cache_batch,
+                cache_stride, status);
+            error = cudaGetLastError();
+          }
+        }
+        if (error != cudaSuccess) break;
+        project_general_batch<Contract, FixedWeights>
+            <<<static_cast<unsigned>(exec_count), 128, 0, stream>>>(
+                shape, exec_groups, active_idx, reference.basis, direction, weights, cache_batch,
+                cache_stride, candidate, compact, status, atom, direction_only);
+        error = cudaGetLastError();
+        if (error != cudaSuccess) break;
+        receipt.projection_terms_bound += projections;
+        receipt.reduction_terms_bound += projection_reductions;
+        if constexpr (Contract) {
+          scatter_batch<<<blocks(32 * 3 * shape.atoms), 128, 0, stream>>>(
+              shape.atoms, static_cast<std::uint32_t>(win.first),
+              static_cast<std::uint32_t>(win.stop), at<std::uint32_t>(plan.atom_offsets),
               at<std::uint32_t>(plan.atom_incidence), compact, candidate, status);
           error = cudaGetLastError();
         }
@@ -1382,14 +1815,29 @@ cudaError_t CudaDfNuclearResponse::prepare(const CudaDfNuclearShape& shape,
       try {
         active_groups.resize(state->schedule.active_sp_count);
         std::vector<std::uint32_t> cursor(shape.atoms);
-        for (const auto& window : state->schedule.sp_windows) {
-          for (const auto& span : window.active) cursor[span.atom] = span.offset;
-          for (auto index = window.first; index < window.stop; ++index) {
-            const auto& group = state->schedule.descriptors[index];
-            for (unsigned center = 0; center < group.centers; ++center) {
-              const auto atom = group.atoms[center];
-              if (std::find(group.atoms, group.atoms + center, atom) == group.atoms + center)
-                active_groups[cursor[atom]++] = index;
+        if (plan.batch_general) {
+          for (const auto& window : state->schedule.general_windows) {
+            for (const auto& span : window.active) cursor[span.atom] = span.offset;
+            for (auto index = window.first; index < window.stop; ++index) {
+              const auto& group = state->schedule.descriptors[index];
+              if (is_one_center(group)) continue;
+              for (unsigned center = 0; center < group.centers; ++center) {
+                const auto atom = group.atoms[center];
+                if (std::find(group.atoms, group.atoms + center, atom) == group.atoms + center)
+                  active_groups[cursor[atom]++] = static_cast<std::uint32_t>(index);
+              }
+            }
+          }
+        } else {
+          for (const auto& window : state->schedule.sp_windows) {
+            for (const auto& span : window.active) cursor[span.atom] = span.offset;
+            for (auto index = window.first; index < window.stop; ++index) {
+              const auto& group = state->schedule.descriptors[index];
+              for (unsigned center = 0; center < group.centers; ++center) {
+                const auto atom = group.atoms[center];
+                if (std::find(group.atoms, group.atoms + center, atom) == group.atoms + center)
+                  active_groups[cursor[atom]++] = static_cast<std::uint32_t>(index);
+              }
             }
           }
         }

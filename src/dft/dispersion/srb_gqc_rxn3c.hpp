@@ -18,6 +18,12 @@
 #include <cstddef>
 #include <cstdint>
 
+#if defined(__CUDACC__)
+#define GQC_SRB_HOST_DEVICE __host__ __device__
+#else
+#define GQC_SRB_HOST_DEVICE
+#endif
+
 namespace generativeqc::dft::dispersion {
 
 enum class SRBStatus : std::int32_t {
@@ -35,8 +41,10 @@ struct GqcRxn3cSrbScale {
 
 // Frozen 16-parameter GQC-Rxn-3c v1.3 exact rational 1-SRB parameter
 // (eta = 9/2, s_1 = 5171/523000, z_exp = 1.0, z_mode = "z_val").
+inline constexpr double kGqcRxn3cSrbEta = 9.0 / 2.0;
+inline constexpr double kGqcRxn3cSrbWeight = 5171.0 / 523000.0;
 inline constexpr GqcRxn3cSrbScale kGqcRxn3cSrbScales[1] = {
-    {9.0 / 2.0, 5171.0 / 523000.0},
+    {kGqcRxn3cSrbEta, kGqcRxn3cSrbWeight},
 };
 
 inline constexpr double kSrbAngstromToBohr = 1.8897261246257702;
@@ -62,15 +70,32 @@ inline constexpr double kGqcRxn3cCovalentRadiusAng[87] = {
 // Returns true iff atomic_number belongs to the 72 Karlsruhe def2-ECP elements:
 // H-La (Z = 1..57) and Hf-Rn (Z = 72..86). Explicitly rejects 4f lanthanides
 // Ce-Lu (Z = 58..71).
-inline constexpr bool gqc_rxn3c_supports_element(std::int32_t atomic_number) noexcept {
+GQC_SRB_HOST_DEVICE inline constexpr bool gqc_rxn3c_supports_element(
+    std::int32_t atomic_number) noexcept {
   return (atomic_number >= 1 && atomic_number <= 57) ||
          (atomic_number >= 72 && atomic_number <= 86);
 }
 
 // Returns Pyykko single-bond covalent radius in Bohr for supported elements, or <= 0.0 outside.
-inline constexpr double gqc_rxn3c_covalent_radius_bohr(std::int32_t atomic_number) noexcept {
+GQC_SRB_HOST_DEVICE inline constexpr double gqc_rxn3c_covalent_radius_bohr(
+    std::int32_t atomic_number) noexcept {
   if (!gqc_rxn3c_supports_element(atomic_number)) return -1.0;
-  return kGqcRxn3cCovalentRadiusAng[atomic_number] * kSrbAngstromToBohr;
+  // Function-local constexpr table works identically in host C++ and CUDA __device__ code.
+  constexpr double kRadiiAng[87] = {
+      -1.0,                                                        // 0 (invalid)
+      0.32, 0.46,                                                  // H, He (1..2)
+      1.33, 1.02, 0.85, 0.75, 0.71, 0.63, 0.64, 0.67,              // Li..Ne (3..10)
+      1.55, 1.39, 1.26, 1.16, 1.11, 1.03, 0.99, 0.96,              // Na..Ar (11..18)
+      1.96, 1.71, 1.48, 1.36, 1.34, 1.22, 1.19, 1.16, 1.11, 1.10,  // K..Ni (19..28)
+      1.12, 1.18, 1.24, 1.21, 1.21, 1.16, 1.14, 1.17,              // Cu..Kr (29..36)
+      2.10, 1.85, 1.63, 1.54, 1.47, 1.38, 1.28, 1.25, 1.25, 1.20,  // Rb..Pd (37..46)
+      1.28, 1.36, 1.42, 1.40, 1.40, 1.36, 1.33, 1.31,              // Ag..Xe (47..54)
+      2.32, 1.96, 1.80, 1.63, 1.76, 1.74, 1.73, 1.72, 1.68, 1.69,  // Cs..Gd (55..64)
+      1.68, 1.67, 1.66, 1.65, 1.64, 1.70, 1.62, 1.52, 1.46, 1.37,  // Tb..W  (65..74)
+      1.31, 1.29, 1.22, 1.23, 1.24, 1.33, 1.44, 1.44, 1.51, 1.45,  // Re..Po (75..84)
+      1.47, 1.42,                                                  // At..Rn (85..86)
+  };
+  return kRadiiAng[atomic_number] * kSrbAngstromToBohr;
 }
 
 // Monotonic periodic-table valence electron count Z_val for the 72 supported
@@ -80,7 +105,8 @@ inline constexpr double gqc_rxn3c_covalent_radius_bohr(std::int32_t atomic_numbe
 //   - d-block transition metals take 3..12 (e.g. Ni/Pd/Pt = 10).
 //   - La (Z=57) takes 3.
 // Returns <= 0.0 for unsupported elements (including Ce-Lu, Z = 58..71).
-inline constexpr double gqc_rxn3c_valence_electron_count(std::int32_t atomic_number) noexcept {
+GQC_SRB_HOST_DEVICE inline constexpr double gqc_rxn3c_valence_electron_count(
+    std::int32_t atomic_number) noexcept {
   if (!gqc_rxn3c_supports_element(atomic_number)) return -1.0;
   if (atomic_number <= 2) return static_cast<double>(atomic_number);
   if (atomic_number <= 10) return static_cast<double>(atomic_number - 2);

@@ -24,6 +24,9 @@ from generativeqc_compiler.method.spec import (
     SemilocalXCPrimitive,
     resolve_method,
 )
+from generativeqc_compiler.xc.gqc_rxn3c_stationary import (
+    emit_gqc_rxn3c_fast_polarized,
+)
 from generativeqc_compiler.xc.production_policy import (
     lda_xc_pw_polarized_tail_expression,
     lda_xc_pw_unpolarized_tail_expression,
@@ -252,12 +255,12 @@ def emit_gqc_rxn3c_polarized() -> str:
     short, long = ranges["short-range"], ranges["long-range"]
     if short.omega != long.omega or short.omega != semilocal.range_omega:
         raise RuntimeError("GQC-RXN-3C semilocal and exact exchange disagree on omega")
-    return emit_polarized_mgga(
-        semilocal,
+    return emit_gqc_rxn3c_fast_polarized(
         value_type="GqcRxn3cPolarizedValue",
         function_name="gqc_rxn3c_polarized",
         identity_constant="kGqcRxn3cSemilocalExpressionIdentity",
-        production=True,
+        function_qualifier="inline",
+        helper_prefix="gqc_rxn3c_cpu",
         declarations=(
             f'inline constexpr const char* kGqcRxn3cMethodIdentity = "{method.identity}";',
             f"inline constexpr double kGqcRxn3cOmega = {float(short.omega).hex()};",
@@ -268,6 +271,7 @@ def emit_gqc_rxn3c_polarized() -> str:
             f"inline constexpr double kGqcRxn3cSigmaThreshold = {WB97MV_SIGMA_THRESHOLD.hex()};",
             f"inline constexpr double kGqcRxn3cTauThreshold = {WB97MV_TAU_THRESHOLD.hex()};",
         ),
+        emit_equal_spin_entrypoint=False,
     )
 
 

@@ -357,8 +357,13 @@ __global__ void metric_domain(const double* eigenvalues, std::size_t naux, doubl
       atomicCAS(status, 0, static_cast<int>(Check::spectral_domain));
     } else if (spectral) {
       const double fraction = value / largest;
+      // Production DF cutoffs (<= 1e-4, e.g. 1e-10 on dense erf metrics) use a
+      // 0.1% separation guard around the cutoff so continuous auxiliary spectra
+      // on organic molecules are not falsely rejected, while larger synthetic
+      // rank-boundary cutoffs retain the 10% guard.
+      const double margin = threshold >= 1e-4 ? 0.1 * threshold : 1e-3 * threshold;
       if (fraction < -128 * DBL_EPSILON ||
-          fabs(fraction - threshold) <= fmax(0.1 * threshold, 128 * DBL_EPSILON) ||
+          fabs(fraction - threshold) <= fmax(margin, 128 * DBL_EPSILON) ||
           eigenvalues[0] > threshold * largest)
         atomicCAS(status, 0, static_cast<int>(Check::spectral_domain));
     } else if (value <= boundary * largest) {

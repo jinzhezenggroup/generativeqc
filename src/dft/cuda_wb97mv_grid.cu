@@ -21,6 +21,7 @@
 #if GENERATIVEQC_ENABLE_MN15_STATIONARY_POINT
 #include "response/mn15_stationary.cuh"
 #endif
+#include "response/gqc_rxn3c_stationary.cuh"
 #include "response/r2scan_stationary.cuh"
 #include "response/wb97mv_grid_response.cuh"
 #include "response/wb97mv_nuclear_grid.cuh"
@@ -130,15 +131,16 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
                  Layout& plan, bool factored) noexcept {
   const auto code = options.functional_code;
   const bool wb97mv = code == semilocal_family_code(SemilocalFamily::Wb97mv);
+  const bool gqc_rxn3c = code == semilocal_family_code(SemilocalFamily::GqcRxn3c);
   const bool wb97x = code == generated::kWb97xFunctionalCode;
   const bool split_hybrid = cuda_split_hybrid_variational_domain(code) != 0;
   const bool nonlocal = options.includes_nonlocal();
-  const bool unscaled = split_hybrid || wb97x ||
+  const bool unscaled = split_hybrid || wb97x || gqc_rxn3c ||
                         code == semilocal_family_code(SemilocalFamily::B3lyp) ||
                         code == semilocal_family_code(SemilocalFamily::R2scan);
   if ((!wb97mv && !options.revised_nonlocal &&
        options.component != CudaWb97mvGridComponent::combined) ||
-      ((split_hybrid || wb97x) && nonlocal) ||
+      ((split_hybrid || wb97x || gqc_rxn3c) && nonlocal) ||
       (!wb97mv && !unscaled && code != semilocal_family_code(SemilocalFamily::Lda) &&
        code != semilocal_family_code(SemilocalFamily::Pbe)) ||
       ((wb97mv || unscaled) && (options.exchange_scale != 1 || options.correlation_scale != 1)) ||
@@ -439,7 +441,7 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
     elements = retained_elements;
   if (options.nuclear_response && plan.adjoint_bytes && shape.spins == 1 && !nonlocal &&
       shape.atoms > cuda_grid_cartesian_atoms && cartesian_tiles &&
-      (code == semilocal_family_code(SemilocalFamily::R2scan) || split_hybrid)) {
+      (code == semilocal_family_code(SemilocalFamily::R2scan) || gqc_rxn3c || split_hybrid)) {
     // Keep the lightweight geometry mask ahead of the optional XC Jacobian.
     const auto before = elements;
     if (!reserve(shape.points, plan.becke_activity) ||
@@ -452,7 +454,9 @@ bool layout_impl(const CudaWb97mvGridShape& shape, const CudaWb97mvGridOptions& 
       !nonlocal && options.component == CudaWb97mvGridComponent::combined &&
       options.supports_wide_cartesian_grid()) {
     const unsigned axes =
-        (code == semilocal_family_code(SemilocalFamily::R2scan) || split_hybrid) ? 5 : 4;
+        (code == semilocal_family_code(SemilocalFamily::R2scan) || gqc_rxn3c || split_hybrid)
+            ? 5
+            : 4;
     const auto before = elements;
     std::size_t coefficients{};
     if (product(axes + 1, plan.fields, coefficients) &&
@@ -866,6 +870,11 @@ __global__ void stationary_points(const double* fields, const double* direction,
           return generated::wb97x_stationary_action(point, delta);
         else
           return generated::wb97x_stationary_value(point);
+      } else if constexpr (domain == generated::kGqcRxn3cStationaryTag) {
+        if constexpr (response)
+          return generated::gqc_rxn3c_stationary_action(point, delta);
+        else
+          return generated::gqc_rxn3c_stationary_value(point);
       } else {
         if constexpr (response)
           return generated::r2scan_stationary_action(point, delta);
@@ -942,12 +951,15 @@ void launch_stationary_points(const double* fields, const double* direction, con
 #endif
   if (code == generated::kWb97xFunctionalCode)
     return launch.template operator()<generated::kHostRangeDomainVersion>();
+  if (code == semilocal_family_code(SemilocalFamily::GqcRxn3c))
+    return launch.template operator()<generated::kGqcRxn3cStationaryTag>();
   (void)code;
   launch.template operator()<kCudaR2scanVariationalDomain>();
 }
 
 bool uses_stationary_point(std::uint32_t code) noexcept {
   return code == semilocal_family_code(SemilocalFamily::R2scan) ||
+         code == semilocal_family_code(SemilocalFamily::GqcRxn3c) ||
          code == generated::kWb97xFunctionalCode || cuda_split_hybrid_variational_domain(code) != 0;
 }
 
@@ -1148,6 +1160,9 @@ __global__ void correct_stationary_transition_tile(std::size_t points, unsigned 
           return generated::mn15_stationary_action(input, direction);
         else
 #endif
+            if constexpr (domain == generated::kGqcRxn3cStationaryTag)
+          return generated::gqc_rxn3c_stationary_action(input, direction);
+        else
           return generated::r2scan_stationary_action(input, direction);
       }();
       for (unsigned field = 0; field < 5; ++field) {
@@ -2359,6 +2374,7 @@ bool CudaWb97mvGridOptions::supports_wide_cartesian_grid() const noexcept {
           functional_code == semilocal_family_code(SemilocalFamily::Pbe) ||
           functional_code == semilocal_family_code(SemilocalFamily::R2scan) ||
           functional_code == semilocal_family_code(SemilocalFamily::B3lyp) ||
+          functional_code == semilocal_family_code(SemilocalFamily::GqcRxn3c) ||
           functional_code == generated::kWb97xFunctionalCode ||
           cuda_split_hybrid_variational_domain(functional_code) != 0);
 }
@@ -2367,6 +2383,7 @@ unsigned CudaWb97mvGridResponse::transition_axes() const noexcept {
   if (options_.includes_nonlocal()) return 0;
   const auto code = options_.functional_code;
   if (code == semilocal_family_code(SemilocalFamily::R2scan) ||
+      code == semilocal_family_code(SemilocalFamily::GqcRxn3c) ||
       cuda_split_hybrid_variational_domain(code) != 0)
     return fixed_point_axes_ == 5 ? 5 : 0;
   if (code == semilocal_family_code(SemilocalFamily::Lda) ||
@@ -2483,6 +2500,10 @@ cudaError_t CudaWb97mvGridResponse::enqueue_transition_tile(
       return cudaGetLastError();
     }
 #endif
+    if (options_.functional_code == semilocal_family_code(SemilocalFamily::GqcRxn3c)) {
+      launch_stationary.template operator()<generated::kGqcRxn3cStationaryTag>();
+      return cudaGetLastError();
+    }
     launch_stationary.template operator()<kCudaR2scanVariationalDomain>();
     return cudaGetLastError();
   }

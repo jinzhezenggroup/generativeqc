@@ -643,6 +643,17 @@ def cuda_r2scan3c_resource_graph(graph: Any, backend: str) -> bool:
     )
 
 
+def cuda_gqc_rxn3c_resource_graph(graph: Any, backend: str) -> bool:
+    """Match the canonical GQC-Rxn-3c CUDA composite identity."""
+    from generativeqc_compiler.method import resolve_method
+
+    return (
+        backend == "cuda"
+        and graph.identifier == "GQC-RXN-3C"
+        and graph.identity == resolve_method("GQC-RXN-3C", spin=graph.spin).identity
+    )
+
+
 def cpu_r2scan3c_host_program(library: Any, graph: Any) -> bytes | None:
     """Select CPU 3c only from the exact native bound catalog manifest.
 

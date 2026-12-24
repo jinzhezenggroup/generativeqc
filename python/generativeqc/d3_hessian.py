@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import time
 import typing
 from contextlib import suppress
@@ -679,6 +680,240 @@ class NativeGcpSecondOrder:
         )
 
 
+class NativeGqcRxn3cSrbSecondOrder:
+    """Exact analytic 1-SRB second-order HVP/Hessian for GQC-Rxn-3c (v1.3).
+
+    Matches ``src/dft/dispersion/srb_gqc_rxn3c.hpp`` bit-for-bit using the
+    exact frozen rational parameters (eta=9/2, s1=5171/523000, z_mode=z_val)
+    and Pyykko single-bond covalent radii over the 72 Karlsruhe def2 elements.
+    """
+
+    # Pyykko & Atsumi (2009) single-bond covalent radii (Angstrom), Z = 0..86.
+    _COVALENT_RADIUS_ANG = (
+        -1.0,
+        0.32,
+        0.46,
+        1.33,
+        1.02,
+        0.85,
+        0.75,
+        0.71,
+        0.63,
+        0.64,
+        0.67,
+        1.55,
+        1.39,
+        1.26,
+        1.16,
+        1.11,
+        1.03,
+        0.99,
+        0.96,
+        1.96,
+        1.71,
+        1.48,
+        1.36,
+        1.34,
+        1.22,
+        1.19,
+        1.16,
+        1.11,
+        1.10,
+        1.12,
+        1.18,
+        1.24,
+        1.21,
+        1.21,
+        1.16,
+        1.14,
+        1.17,
+        2.10,
+        1.85,
+        1.63,
+        1.54,
+        1.47,
+        1.38,
+        1.28,
+        1.25,
+        1.25,
+        1.20,
+        1.28,
+        1.36,
+        1.42,
+        1.40,
+        1.40,
+        1.36,
+        1.33,
+        1.31,
+        2.32,
+        1.96,
+        1.80,
+        1.63,
+        1.76,
+        1.74,
+        1.73,
+        1.72,
+        1.68,
+        1.69,
+        1.68,
+        1.67,
+        1.66,
+        1.65,
+        1.64,
+        1.70,
+        1.62,
+        1.52,
+        1.46,
+        1.37,
+        1.31,
+        1.29,
+        1.22,
+        1.23,
+        1.24,
+        1.33,
+        1.44,
+        1.44,
+        1.51,
+        1.45,
+        1.47,
+        1.42,
+    )
+    _ANG_TO_BOHR = 1.8897261246257702
+    _ETA = 9.0 / 2.0
+    _WEIGHT = 5171.0 / 523000.0
+
+    @staticmethod
+    def _valence_electron_count(z: int) -> float:
+        if not ((1 <= z <= 57) or (72 <= z <= 86)):
+            raise ValueError(
+                f"GQC-Rxn-3c 1-SRB supports H-La (Z=1..57) and Hf-Rn (Z=72..86), got Z={z}"
+            )
+        if z <= 2:
+            return float(z)
+        if z <= 10:
+            return float(z - 2)
+        if z <= 18:
+            return float(z - 10)
+        if z <= 30:
+            return float(z - 18)
+        if z <= 36:
+            return float(z - 28)
+        if z <= 48:
+            return float(z - 36)
+        if z <= 54:
+            return float(z - 46)
+        if z <= 56:
+            return float(z - 54)
+        if z == 57:
+            return 3.0
+        if z <= 80:
+            return float(z - 68)
+        return float(z - 78)
+
+    def __init__(
+        self,
+        elements: typing.Iterable[int],
+        coordinates: object,
+        *,
+        max_workspace_bytes: int = 64 << 20,
+    ) -> None:
+        started = time.perf_counter()
+        checked_size(max_workspace_bytes, "GQC-Rxn-3c 1-SRB workspace budget")
+        numbers = np.asarray(tuple(elements), dtype=np.int32)
+        if numbers.ndim != 1 or numbers.size == 0:
+            raise ValueError("1-SRB elements must be a nonempty 1D integer sequence")
+        positions_raw = np.asarray(coordinates, dtype=np.float64)
+        if (
+            positions_raw.ndim != 2
+            or positions_raw.shape != (numbers.size, 3)
+            or not np.isfinite(positions_raw).all()
+        ):
+            raise ValueError("1-SRB coordinates must be finite real [atom,3] data")
+        positions = immutable(np.ascontiguousarray(positions_raw, dtype=np.float64))
+        self._numbers = numbers
+        self._positions = positions
+        self._z_val = np.asarray(
+            [self._valence_electron_count(int(z)) for z in numbers], dtype=np.float64
+        )
+        self._rcov = np.asarray(
+            [self._COVALENT_RADIUS_ANG[int(z)] * self._ANG_TO_BOHR for z in numbers],
+            dtype=np.float64,
+        )
+        self._pair_count = int(numbers.size * (numbers.size - 1) // 2)
+        self._reserved_bytes = 4 * positions.nbytes
+        self._scalar_work_per_hvp = max(1, int(numbers.size * numbers.size))
+        self.identity = canonical_hash(
+            {
+                "kind": "gqc-rxn3c-srb-second-order/v1.3",
+                "elements": numbers.tolist(),
+                "coordinates": positions.tolist(),
+            }
+        )
+        self.preparation_seconds = time.perf_counter() - started
+
+    def hvp(self, direction: object) -> D3HVPResult:
+        started = time.perf_counter()
+        vec = np.asarray(direction, dtype=np.float64)
+        if vec.shape != self._positions.shape or not np.isfinite(vec).all():
+            raise ValueError("1-SRB direction must be finite real [atom,3] data")
+        n = int(self._numbers.size)
+        out = np.zeros((n, 3), dtype=np.float64)
+        for a in range(n):
+            rcov_a = self._rcov[a]
+            za = self._z_val[a]
+            for b in range(a + 1, n):
+                d = self._positions[a] - self._positions[b]
+                r2 = float(np.dot(d, d))
+                if r2 < 1.0e-18:
+                    raise ValueError("1-SRB encountered coincident atoms")
+                r = math.sqrt(r2)
+                inv_r = 1.0 / r
+                r0 = rcov_a + self._rcov[b]
+                u = r / r0
+                sqrt_u = math.sqrt(u)
+                arg = -self._ETA * u * sqrt_u
+                if arg < -700.0:
+                    continue
+                e_m = -self._WEIGHT * (za * self._z_val[b]) * math.exp(arg)
+                k_m = (1.5 * self._ETA * sqrt_u) / r0
+                de_m = -e_m * k_m
+                d2e_m = de_m * (0.5 * inv_r - k_m)
+                c1 = de_m * inv_r
+                c2 = (d2e_m - c1) * inv_r * inv_r
+                dv = vec[a] - vec[b]
+                contrib = c1 * dv + (c2 * float(np.dot(d, dv))) * d
+                out[a] += contrib
+                out[b] -= contrib
+        return D3HVPResult(
+            immutable(np.ascontiguousarray(vec, dtype=np.float64)),
+            immutable(out),
+            canonical_hash({"source": self.identity, "kind": "hvp"}),
+            MappingProxyType(
+                {
+                    "workspace_bytes": self._reserved_bytes,
+                    "scalar_work_per_hvp": self._scalar_work_per_hvp,
+                    "pair_count": self._pair_count,
+                    "seconds": time.perf_counter() - started,
+                }
+            ),
+        )
+
+
+def _method_has_gqc_rxn3c_srb(method: MethodIR) -> bool:
+    """Return True when ``method`` is canonical GQC-Rxn-3c carrying D4 + 1-SRB."""
+    from generativeqc_compiler.method.spec import SemilocalXCPrimitive
+
+    has_rxn3c_xc = any(
+        isinstance(p, SemilocalXCPrimitive)
+        and any(name == "MGGA_X_GQC_RXN_3C" for name, _ in p.functional.components)
+        for p in method.primitives
+    )
+    has_disp = any(
+        isinstance(p, DispersionCorrectionPrimitive) for p in method.primitives
+    )
+    return has_rxn3c_xc and has_disp
+
+
 def compose_second_order(
     electronic: typing.Any,
     method: MethodIR,
@@ -707,6 +942,9 @@ def compose_second_order(
         planned_sources.append("d4_bj_eeq")
     if gcp_spec is not None:
         planned_sources.append("gcp_r2scan3c")
+    has_gqc_rxn3c_srb = _method_has_gqc_rxn3c_srb(method)
+    if has_gqc_rxn3c_srb:
+        planned_sources.append("srb_gqc_rxn3c")
     diagnostics = dict(electronic.diagnostics)
     sources = tuple(diagnostics["source_names"])
     for source_name in planned_sources:
@@ -821,6 +1059,17 @@ def compose_second_order(
                 "gcp_r2scan3c",
                 NativeGcpSecondOrder(
                     gcp_spec,
+                    atomic_numbers,
+                    positions,
+                    max_workspace_bytes=available,
+                ),
+            )
+        )
+    if has_gqc_rxn3c_srb:
+        owners.append(
+            (
+                "srb_gqc_rxn3c",
+                NativeGqcRxn3cSrbSecondOrder(
                     atomic_numbers,
                     positions,
                     max_workspace_bytes=available,

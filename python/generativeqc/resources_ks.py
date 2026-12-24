@@ -41,6 +41,7 @@ from .ks import (
     composite_stationary_second_order_eligible,
     cuda_pbe_range_stationary_second_order_eligible,
     find_host_range_point,
+    gqc_rxn3c_stationary_second_order_eligible,
     is_canonical_r2scan_rvv10,
     resolve_ks_method,
     resolve_ks_options,
@@ -1568,6 +1569,7 @@ class _KsRequestPolicy:
     automatic_cuda: bool
     rvv10: bool
     wb97mv: bool
+    gqc_rxn3c: bool
     range_pbe: bool
     cuda_nonlocal: bool
     split_hybrid_energy: bool
@@ -1759,6 +1761,11 @@ def _resolve_ks_request_policy(
         and model.has_range_exchange
         and composite_stationary_second_order_eligible(model.method_ir)
     )
+    gqc_rxn3c = (
+        backend == "cuda"
+        and model.has_range_exchange
+        and gqc_rxn3c_stationary_second_order_eligible(model.method_ir)
+    )
     range_pbe = backend == "cuda" and cuda_pbe_range_stationary_second_order_eligible(
         model.method_ir
     )
@@ -1810,7 +1817,7 @@ def _resolve_ks_request_policy(
     if (
         backend == "cuda"
         and model.has_range_exchange
-        and not (wb97mv or libxc_recipe)
+        and not (wb97mv or libxc_recipe or gqc_rxn3c)
         and (
             not range_pbe
             or include_forces
@@ -1822,6 +1829,17 @@ def _resolve_ks_request_policy(
     ):
         raise NotImplementedError(
             "CUDA range-only KS capacity requires strict FP64 PBE with fused "
+            "order-3 grids and energy-only SCF preparation"
+        )
+    if gqc_rxn3c and (
+        include_forces
+        or precision != "fp64"
+        or model.xc_schedule != "device_fused"
+        or model.grid.partition_iterations != 3
+        or application_precision_budget is not None
+    ):
+        raise NotImplementedError(
+            "CUDA GQC-Rxn-3c KS capacity requires strict FP64 with fused "
             "order-3 grids and energy-only SCF preparation"
         )
     if automatic_cuda and (precision != "fp64" or model.xc_schedule != "device_fused"):
@@ -1884,6 +1902,7 @@ def _resolve_ks_request_policy(
                 or canonical_fitted
                 or split_hybrid_energy
                 or range_pbe
+                or gqc_rxn3c
                 or wb97x_df
                 or automatic_df
             )
@@ -1947,6 +1966,7 @@ def _resolve_ks_request_policy(
         automatic_cuda=automatic_cuda,
         rvv10=rvv10,
         wb97mv=wb97mv,
+        gqc_rxn3c=gqc_rxn3c,
         range_pbe=range_pbe,
         cuda_nonlocal=cuda_nonlocal,
         split_hybrid_energy=split_hybrid_energy,
@@ -2104,7 +2124,7 @@ def _build_ks_request_items(
         )
         if fitted is not None:
             if (
-                policy.range_pbe
+                (policy.range_pbe or policy.gqc_rxn3c)
                 and orbital.get("ecp_terms")
                 and auxiliary_basis is None
             ):
@@ -2296,6 +2316,7 @@ def _build_ks_controls_and_identity(
         backend == "cuda"
         and not policy.cuda_nonlocal
         and not policy.range_pbe
+        and not (policy.gqc_rxn3c and not policy.include_forces)
         and (
             policy.include_forces
             or (not policy.automatic_cuda and fitted is None and not cuda_energy_only)
@@ -2863,6 +2884,7 @@ def _resolve_ks_cuda_device_inventory(
             )
             radial_fock = (
                 policy.wb97mv
+                or policy.gqc_rxn3c
                 or policy.range_pbe
                 or policy.libxc_recipe
                 or (policy.rvv10 and fitted is None)
@@ -2878,7 +2900,7 @@ def _resolve_ks_cuda_device_inventory(
                             if fitted is not None
                             else 0,
                             radial_model=1
-                            if policy.wb97mv
+                            if (policy.wb97mv or policy.gqc_rxn3c)
                             else 2
                             if policy.range_pbe
                             else 3
@@ -2902,6 +2924,8 @@ def _resolve_ks_cuda_device_inventory(
                     )
                 if policy.wb97mv:
                     ctrl_ctx.controls["wb97mv_range_exchange"] = modes[0]
+                if policy.gqc_rxn3c:
+                    ctrl_ctx.controls["gqc_rxn3c_range_exchange"] = modes[0]
                 if policy.range_pbe:
                     ctrl_ctx.controls["pbe_range_exchange"] = modes[0]
                 if policy.wb97x_rks:
@@ -2970,6 +2994,7 @@ def _resolve_ks_cuda_device_inventory(
             if (
                 (fitted is not None and not policy.include_forces)
                 or policy.range_pbe
+                or (policy.gqc_rxn3c and not policy.include_forces)
                 or (policy.cuda_nonlocal and not policy.include_forces)
                 or (policy.automatic_cuda and not item_ctx.automatic_cuda_force_model)
             ):
@@ -3049,12 +3074,13 @@ def _resolve_ks_cuda_device_inventory(
                 "tile": model.tile_points or 256,
                 "rebuild_exchange": (
                     bool(model.coefficients[2])
-                    if policy.range_pbe or policy.libxc_recipe
+                    if policy.range_pbe or policy.gqc_rxn3c or policy.libxc_recipe
                     else True
                     if direct_hybrid_energy
                     else policy.fitted_exchange
                 ),
                 "rebuild_range": policy.range_pbe
+                or policy.gqc_rxn3c
                 or (policy.libxc_recipe and model.has_range_exchange),
                 "nonlocal_limit": model.nonlocal_memory_budget_bytes
                 if policy.cuda_nonlocal

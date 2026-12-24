@@ -382,6 +382,7 @@ class _CalculatorResourcesMixin:
                 or self._cuda_split_hybrid_stationary is not None
                 or self._cuda_direct_hybrid_energy_plan
                 or self._cuda_pbe_range_stationary
+                or self._cuda_gqc_rxn3c_stationary
                 or (
                     properties is not None
                     and requested == {"energy"}
