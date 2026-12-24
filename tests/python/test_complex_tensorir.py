@@ -263,16 +263,17 @@ def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> 
     )
     np.testing.assert_allclose(recomb_m["prod_z"], direct_m["prod_z"], atol=1e-14)
 
-    # 2. Overflow/underflow-safe complex division in both complex128 and complex64.
-    for dt, huge, tiny in (
-        ("complex128", 1.0e200, 1.0e-200),
-        ("complex64", 1.0e30, 1.0e-30),
+    # 2. Overflow/underflow-safe complex division in both complex128 and complex64,
+    #    including near-limit numerators divided by |b| < 1.
+    for dt, huge, tiny, near_lim in (
+        ("complex128", 1.0e200, 1.0e-200, 1.6e308),
+        ("complex64", 1.0e30, 1.0e-30, 3.0e38),
     ):
         a = input_tensor("a", TensorSpec((k,), dtype=dt, role="input"))
         b = input_tensor("b", TensorSpec((k,), dtype=dt, role="input"))
         div_prog = Program({"q": divide(a, b)})
-        vals = np.array([huge + 0j, tiny + 0j], dtype=dt)
         div_low = lower_complex_to_real(div_prog)
+        vals = np.array([huge + 0j, tiny + 0j], dtype=dt)
         res = combine_complex_outputs(
             div_prog,
             execute(
@@ -282,6 +283,16 @@ def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> 
         np.testing.assert_allclose(
             res, np.array([1.0 + 0j, 1.0 + 0j], dtype=dt), rtol=1e-6
         )
+        a_lim = np.array([near_lim + 0j, -near_lim + 0j], dtype=dt)
+        b_small = np.array([0.6 + 0.6j, 0.6 - 0.6j], dtype=dt)
+        res_lim = combine_complex_outputs(
+            div_prog,
+            execute(
+                div_low, split_complex_feeds(div_prog, {"a": a_lim, "b": b_small})
+            ).outputs,
+        )["q"]
+        assert np.all(np.isfinite(res_lim))
+        np.testing.assert_allclose(res_lim, a_lim / b_small, rtol=1e-5)
 
     # 3. Overflow-safe complex exp near real-exp overflow boundary (710 + i*pi/4).
     z_in = input_tensor("z", TensorSpec((k,), dtype="complex128", role="input"))
@@ -334,6 +345,41 @@ def test_complex_lowering_overflow_safe_division_exp_and_differentiability() -> 
     h_mat = np.array([[1.0 + 0j, 1.0j], [-1.0j, 2.0 + 0j]], dtype=np.complex128)
     np.testing.assert_allclose(execute(opt_prog, {"h": h_mat}).outputs["ht"], h_mat.T)
 
-    # 8. PackedLayout fails closed on conjugated (Hermitian) symmetries.
+    # 8. PackedLayout fails closed on conjugated (Hermitian) symmetries and complex dtypes.
     with pytest.raises(ValueError, match="conjugated"):
         PackedLayout(h_spec)
+    with pytest.raises(ValueError, match="complex dtypes"):
+        PackedLayout(TensorSpec((k,), dtype="complex128", role="input"))
+
+    # 9. Repeated logical inputs and non-differentiable real ops (runtime_indexed_max).
+    from generativeqc_compiler.tensor.ir import runtime_indexed_max
+
+    x1 = input_tensor("dup", TensorSpec((k,), dtype="complex128", role="input"))
+    x2 = input_tensor("dup", TensorSpec((k,), dtype="complex128", role="input"))
+    dup_prog = Program({"sum": add(x1, x2)})
+    dup_feed = {"dup": np.array([1.0 + 2.0j, -3.0 + 0.5j], dtype=np.complex128)}
+    dup_res = combine_complex_outputs(
+        dup_prog,
+        execute(
+            lower_complex_to_real(dup_prog), split_complex_feeds(dup_prog, dup_feed)
+        ).outputs,
+    )["sum"]
+    np.testing.assert_allclose(dup_res, 2.0 * dup_feed["dup"], atol=1e-14)
+
+    g = Index("g", IndexSpace("_array_extent_2", "matrix", 2))
+    out_idx = Index("o", IndexSpace("_array_extent_2", "matrix", 2))
+    idx_in = input_tensor(
+        "idx", TensorSpec((g,), dtype="int64", role="input", differentiable=False)
+    )
+    init_in = input_tensor(
+        "init",
+        TensorSpec((out_idx,), dtype="float64", role="input", differentiable=True),
+    )
+    z_g = input_tensor(
+        "zg", TensorSpec((g,), dtype="complex128", role="input", differentiable=True)
+    )
+    rmax_prog = Program(
+        {"m": runtime_indexed_max(init_in, real_part(z_g), [(0, idx_in)])}
+    )
+    rmax_lowered = lower_complex_to_real(rmax_prog)
+    assert rmax_lowered.outputs["m"].spec.differentiable is False

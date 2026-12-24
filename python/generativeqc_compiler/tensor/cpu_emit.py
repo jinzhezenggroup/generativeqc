@@ -42,7 +42,13 @@ def emit_cpu(program: typing.Any, *, function_name: typing.Any) -> typing.Any:
                 f"std::vector<double> storage{k}({size}); double* v{k}=storage{k}.data();"
             )
             operands = [f"v{ids[n]}" for n in node.inputs]
-            if op == "add":
+            if op == "constant":
+                vals = ", ".join(
+                    float(Fraction(*pair)).hex() for pair in node.attrs["values"]
+                )
+                lines.append(f"static constexpr double c{k}[{size}] = {{{vals}}};")
+                expr = f"c{k}[z]"
+            elif op == "add":
                 terms = [
                     f"({float(Fraction(*c)).hex()}*{v}[z])"
                     for v, c in zip(operands, node.attrs["coefficients"], strict=True)

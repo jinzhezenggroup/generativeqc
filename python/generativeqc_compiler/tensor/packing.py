@@ -35,6 +35,8 @@ class PackedLayout:
             raise ValueError(
                 "PackedLayout does not support conjugated (Hermitian) symmetries"
             )
+        if spec.is_complex:
+            raise ValueError("PackedLayout does not support complex dtypes")
         if spec.size > max_elements:
             raise ValueError("packing reference element budget exceeded")
         coordinates = list(product(*(range(n) for n in spec.shape)))

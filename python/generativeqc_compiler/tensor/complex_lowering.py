@@ -19,6 +19,7 @@ if typing.TYPE_CHECKING:
 
 from .ir import (
     Node,
+    _infer,
     add,
     atan2,
     broadcast,
@@ -76,9 +77,22 @@ MAX_COMPLEX_EINSUM_OPERANDS = 10
 def _validate_split_names(
     names_and_complex: typing.Iterable[tuple[str, bool]], kind: str
 ) -> None:
-    """Reject collisions between explicit names and generated ``__re``/``__im`` names."""
-    seen: set[str] = set()
+    """Reject collisions between explicit names and generated ``__re``/``__im`` names.
+
+    Repeated occurrences of the same logical input with matching real/complex
+    kind are permitted (matching ``Program``'s logical input grouping).
+    """
+    logical: dict[str, bool] = {}
     for name, is_complex in names_and_complex:
+        if name in logical:
+            if logical[name] != is_complex:
+                raise ValueError(
+                    f"complex-to-real lowering {kind} kind mismatch on {name!r}"
+                )
+            continue
+        logical[name] = is_complex
+    seen: set[str] = set()
+    for name, is_complex in logical.items():
         targets = (f"{name}__re", f"{name}__im") if is_complex else (name,)
         for target in targets:
             if target in seen:
@@ -141,12 +155,7 @@ def lower_complex_to_real(program: Program) -> Program:
             if rebuilt_inputs == node.inputs:
                 real_map[node] = node
             else:
-                rebuilt_diff = (
-                    False
-                    if op == "stop_gradient" or node.spec.dtype in ("bool", "int64")
-                    else any(inp.spec.differentiable for inp in rebuilt_inputs)
-                )
-                rebuilt_spec = replace(node.spec, differentiable=rebuilt_diff)
+                rebuilt_spec = _infer(op, rebuilt_inputs, a, node.spec)
                 real_map[node] = Node(op, rebuilt_inputs, rebuilt_spec, node.attributes)
             continue
 
@@ -210,15 +219,29 @@ def lower_complex_to_real(program: Program) -> Program:
         elif op == "divide":
             ar, ai = complex_map[node.inputs[0]]
             br, bi = complex_map[node.inputs[1]]
-            # Polar-angle scaling avoids br^2 + bi^2 overflow/underflow across full FP32/FP64 range.
+            # Polar-angle scaling with sp = sin(atan2(1, r)) = 1/sqrt(1+r^2) avoids
+            # both br^2+bi^2 overflow/underflow and numerator ar/r overflow when r < 1.
             theta = atan2(bi, br)
             c = cos(theta)
             s = sin(theta)
             r = add(multiply(br, c), multiply(bi, s), coefficients=(1, 1))
-            ar_s = divide(ar, r)
-            ai_s = divide(ai, r)
-            re_out = add(multiply(ar_s, c), multiply(ai_s, s), coefficients=(1, 1))
-            im_out = add(multiply(ai_s, c), multiply(ar_s, s), coefficients=(1, -1))
+            one_scalar = constant(
+                (1,),
+                TensorSpec(dtype=r.spec.dtype, role="constant", differentiable=False),
+            )
+            one = (
+                broadcast(one_scalar, r.spec.indices, axes=())
+                if r.spec.indices
+                else one_scalar
+            )
+            sp = sin(atan2(one, r))
+            den = multiply(r, sp)
+            ar_s = multiply(ar, sp)
+            ai_s = multiply(ai, sp)
+            re_num = add(multiply(ar_s, c), multiply(ai_s, s), coefficients=(1, 1))
+            im_num = add(multiply(ai_s, c), multiply(ar_s, s), coefficients=(1, -1))
+            re_out = divide(re_num, den)
+            im_out = divide(im_num, den)
             complex_map[node] = (re_out, im_out)
         elif op == "exp":
             ar, ai = complex_map[node.inputs[0]]
