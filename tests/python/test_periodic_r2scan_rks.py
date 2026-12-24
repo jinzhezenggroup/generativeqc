@@ -195,6 +195,29 @@ def test_periodic_r2scan_cpu_matches_pyscf_pbc_oracle(
 @pytest.mark.parametrize(
     ("name", "cell_fn", "basis", "aux", "force_tol", "stress_tol"),
     [
+        # Place the heaviest FD cases first so pytest-xdist worksteal launches
+        # them immediately on dedicated workers instead of tail-queuing them.
+        (
+            # Dense covalent distorted diamond uses full-rank ETB auxiliary
+            # fitting for strict finite-strain FD verification; diffuse
+            # def2-universal-jkfit modes cross the RS-GDF metric rank cutoff
+            # under strain in this 76 Bohr^3 cell and are covered separately by
+            # the PySCF energy and CUDA-vs-CPU analytic parity tests.
+            "distorted_diamond_c_etb",
+            _distorted_diamond_cell,
+            "sto-3g",
+            None,
+            3.0e-5,
+            2.0e-7,
+        ),
+        (
+            "lih_sto3g_jkfit",
+            _lih_cubic_cell,
+            "sto-3g",
+            "def2-universal-jkfit",
+            2.5e-5,
+            5.0e-7,
+        ),
         ("h2_sto3g_etb", _h2_cubic_cell, "sto-3g", None, 1.5e-5, 1.0e-7),
         (
             "h2_sto3g_jkfit",
@@ -226,27 +249,6 @@ def test_periodic_r2scan_cpu_matches_pyscf_pbc_oracle(
             "sto-3g",
             "def2-universal-jkfit",
             2.0e-5,
-            2.0e-7,
-        ),
-        (
-            "lih_sto3g_jkfit",
-            _lih_cubic_cell,
-            "sto-3g",
-            "def2-universal-jkfit",
-            2.5e-5,
-            5.0e-7,
-        ),
-        (
-            # Dense covalent distorted diamond uses full-rank ETB auxiliary
-            # fitting for strict finite-strain FD verification; diffuse
-            # def2-universal-jkfit modes cross the RS-GDF metric rank cutoff
-            # under strain in this 76 Bohr^3 cell and are covered separately by
-            # the PySCF energy and CUDA-vs-CPU analytic parity tests.
-            "distorted_diamond_c_etb",
-            _distorted_diamond_cell,
-            "sto-3g",
-            None,
-            3.0e-5,
             2.0e-7,
         ),
     ],

@@ -758,6 +758,7 @@ def test_complete_forces_and_rks_hessian_share_prioritized_worksteal_owner(
 ) -> None:
     distribution, targets, arguments = _selection(event, "uccsd-forces")
     expected = [
+        "tests/python/test_periodic_r2scan_rks.py",
         "tests/python/test_wb97x_hessian.py",
         "tests/python/test_wb97mv_hessian.py",
         "tests/python/test_global_hybrid_molecular_hessian.py",
@@ -767,7 +768,6 @@ def test_complete_forces_and_rks_hessian_share_prioritized_worksteal_owner(
         "tests/python/test_uccsd_t_gradient.py",
         "tests/python/test_uccsd_t_lambda.py",
         "tests/python/test_periodic_cpks_dfpt.py",
-        "tests/python/test_periodic_r2scan_rks.py",
     ]
     assert distribution == "worksteal"
     assert targets == expected
