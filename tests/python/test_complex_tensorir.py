@@ -31,6 +31,7 @@ from generativeqc_compiler.tensor import (
     transpose,
 )
 from generativeqc_compiler.tensor.cpu_emit import emit_cpu
+from generativeqc_compiler.tensor.ir import concat, constant, indexed_gather
 
 
 def test_complex_tensor_spec_hermitian_symmetry_and_kpoint_spaces() -> None:
@@ -204,3 +205,26 @@ def test_complex_elementwise_lowering_to_native_cpu_code_and_fail_closed_guards(
         ).outputs,
     )["bcast"]
     np.testing.assert_allclose(br_real, br_direct, atol=1e-14)
+
+
+def test_complex_constant_indexed_gather_and_concat_lowering() -> None:
+    g = Index("g", IndexSpace("_array_extent_3", "matrix", 3))
+    g_sub = Index("g_sub", IndexSpace("_array_extent_2", "matrix", 2))
+    g_cat = Index("g_cat", IndexSpace("_array_extent_5", "matrix", 5))
+    a = input_tensor("a", TensorSpec((g,), dtype="complex128", role="input"))
+    c = constant(
+        (1, 2, 3),
+        TensorSpec((g,), dtype="complex128", role="constant"),
+    )
+    shifted = add(a, c)
+    gathered = indexed_gather(shifted, 0, (2, 0), g_sub)
+    joined = concat((shifted, gathered), 0, g_cat)
+    prog = Program({"joined": joined})
+
+    feeds = {"a": np.array([1.0 + 0.5j, -2.0 + 1.5j, 0.25 - 3.0j], dtype=np.complex128)}
+    direct = execute(prog, feeds).outputs["joined"]
+    lowered = lower_complex_to_real(prog)
+    recombined = combine_complex_outputs(
+        prog, execute(lowered, split_complex_feeds(prog, feeds)).outputs
+    )["joined"]
+    np.testing.assert_allclose(recombined, direct, atol=1e-14)

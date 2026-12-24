@@ -113,21 +113,8 @@ def lower_complex_to_real(program: Program) -> Program:
             re_spec = _real_spec(node.spec, imag_part=False)
             im_spec = _real_spec(node.spec, imag_part=True)
             vals = tuple(Fraction(*pair) for pair in a["values"])
-            re_node = constant(
-                vals,
-                indices=re_spec.indices,
-                dtype=re_spec.dtype,
-                symmetries=re_spec.symmetries,
-                representation=re_spec.representation,
-                structure=a.get("structure"),
-            )
-            im_node = constant(
-                tuple(0 for _ in vals),
-                indices=im_spec.indices,
-                dtype=im_spec.dtype,
-                symmetries=im_spec.symmetries,
-                representation=im_spec.representation,
-            )
+            re_node = constant(vals, re_spec, structure=a.get("structure"))
+            im_node = constant(tuple(0 for _ in vals), im_spec)
             complex_map[node] = (re_node, im_node)
         elif op == "complex_compose":
             complex_map[node] = (real_map[node.inputs[0]], real_map[node.inputs[1]])
@@ -245,9 +232,10 @@ def lower_complex_to_real(program: Program) -> Program:
             )
         elif op == "indexed_gather":
             re_in, im_in = complex_map[node.inputs[0]]
+            target_idx = node.spec.indices[a["axis"]]
             complex_map[node] = (
-                indexed_gather(re_in, a["axis"], a["positions"]),
-                indexed_gather(im_in, a["axis"], a["positions"]),
+                indexed_gather(re_in, a["axis"], a["positions"], target_idx),
+                indexed_gather(im_in, a["axis"], a["positions"], target_idx),
             )
         elif op == "scatter_add":
             re_in, im_in = complex_map[node.inputs[0]]
@@ -276,11 +264,12 @@ def lower_complex_to_real(program: Program) -> Program:
                 broadcast(im_in, node.spec.indices, a["axes"]),
             )
         elif op == "concat":
-            re_parts = [complex_map[inp][0] for inp in node.inputs]
-            im_parts = [complex_map[inp][1] for inp in node.inputs]
+            re_parts = tuple(complex_map[inp][0] for inp in node.inputs)
+            im_parts = tuple(complex_map[inp][1] for inp in node.inputs)
+            target_idx = node.spec.indices[a["axis"]]
             complex_map[node] = (
-                concat(*re_parts, axis=a["axis"]),
-                concat(*im_parts, axis=a["axis"]),
+                concat(re_parts, a["axis"], target_idx),
+                concat(im_parts, a["axis"], target_idx),
             )
         else:
             raise ValueError(f"complex-to-real lowering does not support op {op!r}")
