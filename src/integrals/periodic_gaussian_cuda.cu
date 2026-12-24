@@ -80,6 +80,23 @@ class ScopedStream {
   cudaStream_t stream_{nullptr};
 };
 
+// Synchronizes the CUDA stream before local host/device buffers are destroyed on early returns.
+class StreamSyncGuard {
+ public:
+  explicit StreamSyncGuard(cudaStream_t stream) noexcept : stream_(stream) {}
+  ~StreamSyncGuard() {
+    if (stream_ != nullptr) {
+      (void)cudaStreamSynchronize(stream_);
+    }
+  }
+  StreamSyncGuard(const StreamSyncGuard&) = delete;
+  StreamSyncGuard& operator=(const StreamSyncGuard&) = delete;
+  void dismiss() noexcept { stream_ = nullptr; }
+
+ private:
+  cudaStream_t stream_{nullptr};
+};
+
 template <typename T>
 class DeviceBuf {
  public:
@@ -388,6 +405,7 @@ bool evaluate_periodic_ion_ewald_derivatives_cuda(const core::PeriodicCell& cell
   DeviceBuf<double> d_grad, d_strain, d_xyz, d_charges;
   DeviceBuf<DevicePairBase> d_pairs;
   DeviceBuf<DeviceVec3> d_dtrans, d_gvecs;
+  StreamSyncGuard sync_guard(stream.get());
   if (grad_out != nullptr) {
     if (!d_grad.allocate(3u * nat, error) || !d_grad.zero(stream.get(), error)) return false;
   }
@@ -445,6 +463,7 @@ bool evaluate_periodic_ion_ewald_derivatives_cuda(const core::PeriodicCell& cell
     error = std::string("periodic Ewald CUDA sync failed: ") + cudaGetErrorString(sync_st);
     return false;
   }
+  sync_guard.dismiss();
 
   // G = 0 neutralizing background -pi/(2 V eta^2) (sum Z)^2 strain derivative.
   if (strain_grad_out != nullptr) {

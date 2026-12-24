@@ -203,6 +203,26 @@ def test_periodic_cpks_dfpt_cuda_parity() -> None:
             rtol=1.0e-4,
         )
 
+    # Non-TRIM shifted k-point mesh on a non-centrosymmetric cell exercises nonzero
+    # imaginary off-diagonal density blocks in GPU k=0 RS-GDF Coulomb packing.
+    asym_cell = Cell(
+        atoms=(
+            ("H", (0.0, 0.0, 0.0)),
+            ("H", (1.42, 0.35, 0.20)),
+        ),
+        lattice=((4.6, 0.0, 0.0), (0.0, 8.0, 0.0), (0.0, 0.0, 8.0)),
+    )
+    shifted_kpts = KPointSampling.monkhorst_pack((2, 1, 1))
+    for method in ("pbe0-rks", "pbe-d4-rks"):
+        calc_cpu = Calculator(method, basis="sto-3g", device="cpu")
+        calc_gpu = Calculator(method, basis="sto-3g", device="cuda")
+        hvp_cpu = calc_cpu.periodic_cpks_hvp(asym_cell, direction, kpoints=shifted_kpts)
+        hvp_gpu = calc_gpu.periodic_cpks_hvp(asym_cell, direction, kpoints=shifted_kpts)
+        assert hvp_gpu.periodic_backend == "cuda"
+        np.testing.assert_allclose(
+            hvp_gpu.value, hvp_cpu.value, atol=2.0e-5, rtol=1.0e-4
+        )
+
 
 def test_periodic_cpks_dfpt_fail_closed_contracts() -> None:
     """Unsupported configurations fail closed with informative diagnostics."""

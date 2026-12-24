@@ -144,6 +144,7 @@ constexpr std::size_t kResponseAoTilePoints = 2048u;
 generativeqc_status classify_response_error_status(const std::string& detail) noexcept {
   if (detail.find("memory budget") != std::string::npos ||
       detail.find("maximum_bytes") != std::string::npos ||
+      detail.find("out of memory") != std::string::npos ||
       detail.find("overflows size_t") != std::string::npos ||
       detail.find("byte count overflowed") != std::string::npos) {
     return GENERATIVEQC_STATUS_OUT_OF_MEMORY;

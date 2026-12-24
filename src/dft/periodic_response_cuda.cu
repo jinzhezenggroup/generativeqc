@@ -37,6 +37,25 @@ class DeviceScope {
   cudaError_t error_{cudaSuccess};
 };
 
+// Synchronizes a CUDA stream before scope exit unless explicitly dismissed after a verified sync,
+// preventing asynchronous GPU reads/writes from racing with host/device buffer destruction on
+// early error returns.
+class StreamSyncGuard {
+ public:
+  explicit StreamSyncGuard(cudaStream_t stream) noexcept : stream_(stream) {}
+  ~StreamSyncGuard() {
+    if (stream_ != nullptr) {
+      (void)cudaStreamSynchronize(stream_);
+    }
+  }
+  StreamSyncGuard(const StreamSyncGuard&) = delete;
+  StreamSyncGuard& operator=(const StreamSyncGuard&) = delete;
+  void dismiss() noexcept { stream_ = nullptr; }
+
+ private:
+  cudaStream_t stream_{nullptr};
+};
+
 template <typename T>
 class DeviceArray {
  public:
@@ -125,8 +144,9 @@ __device__ inline cuDoubleComplex c_scale(double s, cuDoubleComplex a) {
 
 // Pack Hermitian nbf x nbf complex matrix D_k into lower-triangular real/imag vectors:
 //   d_re_packed[mu*(mu+1)/2 + nu] = wk * (mu == nu ? Re(D[mu,mu]) : 2 * Re(D[mu,nu]))
-//   d_im_packed[mu*(mu+1)/2 + nu] = wk * (mu == nu ? 0.0          : -2 * Im(D[mu,nu]))
-// matching PeriodicRsGdfKPoints::build_coulomb_j convention.
+//   d_im_packed[mu*(mu+1)/2 + nu] = wk * (mu == nu ? 0.0          : +2 * Im(D[mu,nu]))
+// matching PeriodicRsGdfKPoints::build_coulomb_j convention
+// (Re(D_{mu,nu}^* B_{P,mu,nu}) = Re(D)*Re(B) + Im(D)*Im(B)).
 __global__ void pack_hermitian_k0_density_kernel(const cuDoubleComplex* d_mat, std::size_t nbf,
                                                  double wk, double* d_re_packed,
                                                  double* d_im_packed) {
@@ -144,7 +164,7 @@ __global__ void pack_hermitian_k0_density_kernel(const cuDoubleComplex* d_mat, s
     d_im_packed[idx] = 0.0;
   } else {
     d_re_packed[idx] = 2.0 * wk * val.x;
-    d_im_packed[idx] = -2.0 * wk * val.y;
+    d_im_packed[idx] = 2.0 * wk * val.y;
   }
 }
 
@@ -336,9 +356,9 @@ struct PeriodicResponseCudaEngine::Impl {
   DeviceArray<cuDoubleComplex> d_w0, d_wx, d_wy, d_wz;
 
   ~Impl() {
-    if (!initialized) return;
+    if (!initialized && stream == nullptr && cublas == nullptr) return;
     DeviceScope scope(device_id);
-    if (stream) (void)cudaStreamSynchronize(stream);
+    if (stream != nullptr) (void)cudaStreamSynchronize(stream);
     d_l_kq.reset();
     d_dd_q.reset();
     d_dj_q.reset();
@@ -372,8 +392,14 @@ struct PeriodicResponseCudaEngine::Impl {
     d_wx.reset();
     d_wy.reset();
     d_wz.reset();
-    if (cublas) (void)cublasDestroy(cublas);
-    if (stream) (void)cudaStreamDestroy(stream);
+    if (cublas != nullptr) {
+      (void)cublasDestroy(cublas);
+      cublas = nullptr;
+    }
+    if (stream != nullptr) {
+      (void)cudaStreamDestroy(stream);
+      stream = nullptr;
+    }
   }
 
   bool run_xc_tile_device(std::size_t g0, std::size_t tile_n, bool same_bra_ket,
@@ -460,12 +486,21 @@ bool PeriodicResponseCudaEngine::init(int device_id, std::string& error) {
   if (!check_cuda(scope.error(), "select periodic response CUDA device", error)) return false;
   if (!check_cuda(cudaStreamCreateWithFlags(&impl_->stream, cudaStreamNonBlocking),
                   "create periodic response CUDA stream", error)) {
+    impl_->stream = nullptr;
     return false;
   }
   if (!check_cublas(cublasCreate(&impl_->cublas), "create periodic response cuBLAS handle",
                     error) ||
       !check_cublas(cublasSetStream(impl_->cublas, impl_->stream),
                     "bind periodic response cuBLAS stream", error)) {
+    if (impl_->cublas != nullptr) {
+      (void)cublasDestroy(impl_->cublas);
+      impl_->cublas = nullptr;
+    }
+    if (impl_->stream != nullptr) {
+      (void)cudaStreamDestroy(impl_->stream);
+      impl_->stream = nullptr;
+    }
     return false;
   }
   impl_->initialized = true;
@@ -477,17 +512,12 @@ bool PeriodicResponseCudaEngine::upload_q_gdf(
     const std::vector<std::vector<std::complex<double>>>& l_kq, std::string& error) {
   DeviceScope scope(impl_->device_id);
   if (!check_cuda(scope.error(), "select CUDA device for q-GDF upload", error)) return false;
+  StreamSyncGuard sync_guard(impl_->stream);
   const std::size_t nk = kpoints.size();
   const std::size_t nbf2 = nbf * nbf;
-  impl_->q_nk = nk;
-  impl_->q_nbf = nbf;
-  impl_->q_rank = rank;
-  impl_->q_kweights.resize(nk);
-  for (std::size_t m = 0; m < nk; ++m) impl_->q_kweights[m] = kpoints[m].weight;
-
   const std::size_t block = rank * nbf2;
-  if (!impl_->d_l_kq.allocate(nk * block, error) || !impl_->d_dd_q.allocate(nk * nbf2, error) ||
-      !impl_->d_dj_q.allocate(nk * nbf2, error) || !impl_->d_z_q.allocate(rank, error)) {
+  if (l_kq.size() != nk) {
+    error = "periodic response CUDA q-GDF k-point count mismatch";
     return false;
   }
   for (std::size_t m = 0; m < nk; ++m) {
@@ -495,6 +525,18 @@ bool PeriodicResponseCudaEngine::upload_q_gdf(
       error = "periodic response CUDA q-GDF L_kq block size mismatch";
       return false;
     }
+  }
+  impl_->q_nk = nk;
+  impl_->q_nbf = nbf;
+  impl_->q_rank = rank;
+  impl_->q_kweights.resize(nk);
+  for (std::size_t m = 0; m < nk; ++m) impl_->q_kweights[m] = kpoints[m].weight;
+
+  if (!impl_->d_l_kq.allocate(nk * block, error) || !impl_->d_dd_q.allocate(nk * nbf2, error) ||
+      !impl_->d_dj_q.allocate(nk * nbf2, error) || !impl_->d_z_q.allocate(rank, error)) {
+    return false;
+  }
+  for (std::size_t m = 0; m < nk; ++m) {
     if (block > 0u) {
       if (!check_cuda(cudaMemcpyAsync(impl_->d_l_kq.get() + m * block, l_kq[m].data(),
                                       block * sizeof(cuDoubleComplex), cudaMemcpyHostToDevice,
@@ -504,7 +546,11 @@ bool PeriodicResponseCudaEngine::upload_q_gdf(
       }
     }
   }
-  return check_cuda(cudaStreamSynchronize(impl_->stream), "sync periodic q-GDF upload", error);
+  if (!check_cuda(cudaStreamSynchronize(impl_->stream), "sync periodic q-GDF upload", error)) {
+    return false;
+  }
+  sync_guard.dismiss();
+  return true;
 }
 
 bool PeriodicResponseCudaEngine::apply_coulomb_j_q(
@@ -512,6 +558,7 @@ bool PeriodicResponseCudaEngine::apply_coulomb_j_q(
     std::vector<std::vector<std::complex<double>>>& delta_j_kq, std::string& error) {
   DeviceScope scope(impl_->device_id);
   if (!check_cuda(scope.error(), "select CUDA device for q-GDF apply", error)) return false;
+  StreamSyncGuard sync_guard(impl_->stream);
   const std::size_t nk = impl_->q_nk;
   const std::size_t nbf2 = impl_->q_nbf * impl_->q_nbf;
   const std::size_t rank = impl_->q_rank;
@@ -519,8 +566,17 @@ bool PeriodicResponseCudaEngine::apply_coulomb_j_q(
     error = "periodic response CUDA q-GDF k-point count mismatch";
     return false;
   }
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (delta_d_kq[m].size() != nbf2) {
+      error = "periodic response CUDA q-GDF delta_d block size mismatch";
+      return false;
+    }
+  }
   delta_j_kq.assign(nk, std::vector<std::complex<double>>(nbf2, {0.0, 0.0}));
-  if (rank == 0u || nbf2 == 0u) return true;
+  if (rank == 0u || nbf2 == 0u) {
+    sync_guard.dismiss();
+    return true;
+  }
 
   for (std::size_t m = 0; m < nk; ++m) {
     if (!check_cuda(
@@ -563,7 +619,11 @@ bool PeriodicResponseCudaEngine::apply_coulomb_j_q(
       return false;
     }
   }
-  return check_cuda(cudaStreamSynchronize(impl_->stream), "sync q-GDF apply", error);
+  if (!check_cuda(cudaStreamSynchronize(impl_->stream), "sync q-GDF apply", error)) {
+    return false;
+  }
+  sync_guard.dismiss();
+  return true;
 }
 
 bool PeriodicResponseCudaEngine::upload_k0_gdf(std::size_t nbf, std::size_t nbf_pair,
@@ -574,8 +634,20 @@ bool PeriodicResponseCudaEngine::upload_k0_gdf(std::size_t nbf, std::size_t nbf_
                                                std::string& error) {
   DeviceScope scope(impl_->device_id);
   if (!check_cuda(scope.error(), "select CUDA device for k0-GDF upload", error)) return false;
+  StreamSyncGuard sync_guard(impl_->stream);
   const std::size_t nk = kpoints.size();
   const std::size_t nbf2 = nbf * nbf;
+  const std::size_t block = nbf_pair * rank;
+  if (l_re_k.size() != nk || l_im_k.size() != nk) {
+    error = "periodic response CUDA k0-GDF k-point count mismatch";
+    return false;
+  }
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (l_re_k[m].size() != block || l_im_k[m].size() != block) {
+      error = "periodic response CUDA k0-GDF L block size mismatch";
+      return false;
+    }
+  }
   impl_->k0_nk = nk;
   impl_->k0_nbf = nbf;
   impl_->k0_nbf_pair = nbf_pair;
@@ -583,7 +655,6 @@ bool PeriodicResponseCudaEngine::upload_k0_gdf(std::size_t nbf, std::size_t nbf_
   impl_->k0_kweights.resize(nk);
   for (std::size_t m = 0; m < nk; ++m) impl_->k0_kweights[m] = kpoints[m].weight;
 
-  const std::size_t block = nbf_pair * rank;
   if (!impl_->d_l_re_k0.allocate(nk * block, error) ||
       !impl_->d_l_im_k0.allocate(nk * block, error) || !impl_->d_dd_k0.allocate(nk * nbf2, error) ||
       !impl_->d_dj_k0.allocate(nk * nbf2, error) || !impl_->d_d_re_pack.allocate(nbf_pair, error) ||
@@ -606,7 +677,11 @@ bool PeriodicResponseCudaEngine::upload_k0_gdf(std::size_t nbf, std::size_t nbf_
       }
     }
   }
-  return check_cuda(cudaStreamSynchronize(impl_->stream), "sync k0-GDF upload", error);
+  if (!check_cuda(cudaStreamSynchronize(impl_->stream), "sync k0-GDF upload", error)) {
+    return false;
+  }
+  sync_guard.dismiss();
+  return true;
 }
 
 bool PeriodicResponseCudaEngine::apply_coulomb_j_k0(
@@ -614,13 +689,27 @@ bool PeriodicResponseCudaEngine::apply_coulomb_j_k0(
     std::vector<std::vector<std::complex<double>>>& delta_j_k, std::string& error) {
   DeviceScope scope(impl_->device_id);
   if (!check_cuda(scope.error(), "select CUDA device for k0-GDF apply", error)) return false;
+  StreamSyncGuard sync_guard(impl_->stream);
   const std::size_t nk = impl_->k0_nk;
   const std::size_t nbf = impl_->k0_nbf;
   const std::size_t nbf2 = nbf * nbf;
   const std::size_t nbf_pair = impl_->k0_nbf_pair;
   const std::size_t rank = impl_->k0_rank;
+  if (delta_d_k.size() != nk) {
+    error = "periodic response CUDA k0-GDF k-point count mismatch";
+    return false;
+  }
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (delta_d_k[m].size() != nbf2) {
+      error = "periodic response CUDA k0-GDF delta_d block size mismatch";
+      return false;
+    }
+  }
   delta_j_k.assign(nk, std::vector<std::complex<double>>(nbf2, {0.0, 0.0}));
-  if (rank == 0u || nbf_pair == 0u) return true;
+  if (rank == 0u || nbf_pair == 0u) {
+    sync_guard.dismiss();
+    return true;
+  }
 
   for (std::size_t m = 0; m < nk; ++m) {
     if (!check_cuda(
@@ -680,7 +769,11 @@ bool PeriodicResponseCudaEngine::apply_coulomb_j_k0(
       return false;
     }
   }
-  return check_cuda(cudaStreamSynchronize(impl_->stream), "sync k0-GDF apply", error);
+  if (!check_cuda(cudaStreamSynchronize(impl_->stream), "sync k0-GDF apply", error)) {
+    return false;
+  }
+  sync_guard.dismiss();
+  return true;
 }
 
 bool PeriodicResponseCudaEngine::init_xc_kernel(std::size_t nk, std::size_t nbf, std::size_t npts,
@@ -690,15 +783,25 @@ bool PeriodicResponseCudaEngine::init_xc_kernel(std::size_t nk, std::size_t nbf,
                                                 std::string& error) {
   DeviceScope scope(impl_->device_id);
   if (!check_cuda(scope.error(), "select CUDA device for XC response init", error)) return false;
+  if (kpoints.size() != nk) {
+    error = "periodic response CUDA XC init k-point count mismatch";
+    return false;
+  }
+  if (hess_w.size() != 25u * npts) {
+    error = "periodic response CUDA XC init Hessian size mismatch";
+    return false;
+  }
   impl_->xc_nk = nk;
   impl_->xc_nbf = nbf;
   impl_->xc_npts = npts;
-  impl_->xc_max_tile = std::max<std::size_t>(1u, std::min(npts, max_tile_points));
+  impl_->xc_max_tile =
+      (npts == 0u) ? 0u : std::max<std::size_t>(1u, std::min(npts, max_tile_points));
   impl_->xc_needs_tau = needs_tau;
   impl_->xc_ao_cached = false;
 
   std::vector<double> kw(nk);
   for (std::size_t m = 0; m < nk; ++m) kw[m] = kpoints[m].weight;
+  StreamSyncGuard sync_guard(impl_->stream);
   const std::size_t tile_elems = nk * impl_->xc_max_tile * nbf;
   const std::size_t nbf2 = nbf * nbf;
 
@@ -711,7 +814,11 @@ bool PeriodicResponseCudaEngine::init_xc_kernel(std::size_t nk, std::size_t nbf,
       !impl_->d_wy.allocate(tile_elems, error) || !impl_->d_wz.allocate(tile_elems, error)) {
     return false;
   }
-  return check_cuda(cudaStreamSynchronize(impl_->stream), "sync XC response init", error);
+  if (!check_cuda(cudaStreamSynchronize(impl_->stream), "sync XC response init", error)) {
+    return false;
+  }
+  sync_guard.dismiss();
+  return true;
 }
 
 bool PeriodicResponseCudaEngine::upload_xc_ao_cached(
@@ -725,12 +832,24 @@ bool PeriodicResponseCudaEngine::upload_xc_ao_cached(
     const std::vector<std::vector<std::complex<double>>>& gz_ket, std::string& error) {
   DeviceScope scope(impl_->device_id);
   if (!check_cuda(scope.error(), "select CUDA device for XC AO upload", error)) return false;
+  StreamSyncGuard sync_guard(impl_->stream);
   const std::size_t nk = impl_->xc_nk;
   const std::size_t k_stride = impl_->xc_npts * impl_->xc_nbf;
   const std::size_t total = nk * k_stride;
   auto upload_bank = [&](const std::vector<std::vector<std::complex<double>>>& src,
                          DeviceArray<cuDoubleComplex>& dst, const char* label) -> bool {
+    if (src.size() != nk) {
+      error = "periodic response CUDA XC AO k-point count mismatch";
+      return false;
+    }
+    for (std::size_t m = 0; m < nk; ++m) {
+      if (src[m].size() != k_stride) {
+        error = "periodic response CUDA XC AO block size mismatch";
+        return false;
+      }
+    }
     if (!dst.allocate(total, error)) return false;
+    if (k_stride == 0u) return true;
     for (std::size_t m = 0; m < nk; ++m) {
       if (!check_cuda(cudaMemcpyAsync(dst.get() + m * k_stride, src[m].data(),
                                       k_stride * sizeof(cuDoubleComplex), cudaMemcpyHostToDevice,
@@ -756,8 +875,12 @@ bool PeriodicResponseCudaEngine::upload_xc_ao_cached(
       return false;
     }
   }
+  if (!check_cuda(cudaStreamSynchronize(impl_->stream), "sync XC AO upload", error)) {
+    return false;
+  }
+  sync_guard.dismiss();
   impl_->xc_ao_cached = true;
-  return check_cuda(cudaStreamSynchronize(impl_->stream), "sync XC AO upload", error);
+  return true;
 }
 
 bool PeriodicResponseCudaEngine::apply_xc_kernel_kq_cached(
@@ -768,8 +891,12 @@ bool PeriodicResponseCudaEngine::apply_xc_kernel_kq_cached(
     return false;
   }
   if (!begin_xc_tiles(delta_d_kq, error)) return false;
+  if (impl_->xc_npts == 0u || impl_->xc_nbf == 0u) {
+    return finish_xc_tiles(delta_vxc_kq, error);
+  }
   DeviceScope scope(impl_->device_id);
   if (!check_cuda(scope.error(), "select CUDA device for cached XC apply", error)) return false;
+  StreamSyncGuard sync_guard(impl_->stream);
 
   const cuDoubleComplex* val_ket_ptr =
       impl_->xc_same_bra_ket ? impl_->d_val_bra.get() : impl_->d_val_ket.get();
@@ -794,6 +921,7 @@ bool PeriodicResponseCudaEngine::apply_xc_kernel_kq_cached(
     const std::size_t nbf = impl_->xc_nbf;
     const std::size_t full_k_stride = impl_->xc_npts * nbf;
     DeviceArray<cuDoubleComplex> tvb, tgxb, tgyb, tgzb, tvk, tgxk, tgyk, tgzk;
+    StreamSyncGuard tile_sync_guard(impl_->stream);
     const std::size_t max_elems = nk * impl_->xc_max_tile * nbf;
     if (!tvb.allocate(max_elems, error) || !tgxb.allocate(max_elems, error) ||
         !tgyb.allocate(max_elems, error) || !tgzb.allocate(max_elems, error)) {
@@ -844,7 +972,9 @@ bool PeriodicResponseCudaEngine::apply_xc_kernel_kq_cached(
     if (!check_cuda(cudaStreamSynchronize(impl_->stream), "sync cached XC sub-tile", error)) {
       return false;
     }
+    tile_sync_guard.dismiss();
   }
+  sync_guard.dismiss();
   return finish_xc_tiles(delta_vxc_kq, error);
 }
 
@@ -852,6 +982,7 @@ bool PeriodicResponseCudaEngine::begin_xc_tiles(
     const std::vector<std::vector<std::complex<double>>>& delta_d_kq, std::string& error) {
   DeviceScope scope(impl_->device_id);
   if (!check_cuda(scope.error(), "select CUDA device for XC begin", error)) return false;
+  StreamSyncGuard sync_guard(impl_->stream);
   const std::size_t nk = impl_->xc_nk;
   const std::size_t nbf2 = impl_->xc_nbf * impl_->xc_nbf;
   if (delta_d_kq.size() != nk) {
@@ -859,14 +990,25 @@ bool PeriodicResponseCudaEngine::begin_xc_tiles(
     return false;
   }
   for (std::size_t m = 0; m < nk; ++m) {
-    if (!check_cuda(
-            cudaMemcpyAsync(impl_->d_xc_dd.get() + m * nbf2, delta_d_kq[m].data(),
-                            nbf2 * sizeof(cuDoubleComplex), cudaMemcpyHostToDevice, impl_->stream),
-            "upload XC delta_d_kq", error)) {
+    if (delta_d_kq[m].size() != nbf2) {
+      error = "periodic response CUDA XC delta_d block size mismatch";
       return false;
     }
   }
-  return impl_->d_xc_dvxc.zero(impl_->stream, error);
+  for (std::size_t m = 0; m < nk; ++m) {
+    if (nbf2 > 0u) {
+      if (!check_cuda(cudaMemcpyAsync(impl_->d_xc_dd.get() + m * nbf2, delta_d_kq[m].data(),
+                                      nbf2 * sizeof(cuDoubleComplex), cudaMemcpyHostToDevice,
+                                      impl_->stream),
+                      "upload XC delta_d_kq", error)) {
+        return false;
+      }
+    }
+  }
+  if (!impl_->d_xc_dvxc.zero(impl_->stream, error)) return false;
+  if (!check_cuda(cudaStreamSynchronize(impl_->stream), "sync XC begin", error)) return false;
+  sync_guard.dismiss();
+  return true;
 }
 
 bool PeriodicResponseCudaEngine::accumulate_xc_tile(
@@ -879,13 +1021,29 @@ bool PeriodicResponseCudaEngine::accumulate_xc_tile(
     const std::vector<std::vector<std::complex<double>>>& gx_ket,
     const std::vector<std::vector<std::complex<double>>>& gy_ket,
     const std::vector<std::vector<std::complex<double>>>& gz_ket, std::string& error) {
+  if (tile_n == 0u || impl_->xc_nbf == 0u) return true;
+  if (tile_n > impl_->xc_max_tile || g0 > impl_->xc_npts || tile_n > impl_->xc_npts - g0) {
+    error = "periodic response CUDA XC tile exceeds initialized grid/tile bounds";
+    return false;
+  }
   DeviceScope scope(impl_->device_id);
   if (!check_cuda(scope.error(), "select CUDA device for XC tile", error)) return false;
+  StreamSyncGuard sync_guard(impl_->stream);
   const std::size_t nk = impl_->xc_nk;
   const std::size_t k_stride = tile_n * impl_->xc_nbf;
   const std::size_t total = nk * k_stride;
   auto upload_tile = [&](const std::vector<std::vector<std::complex<double>>>& src,
                          DeviceArray<cuDoubleComplex>& dst, const char* label) -> bool {
+    if (src.size() != nk) {
+      error = "periodic response CUDA XC tile k-point count mismatch";
+      return false;
+    }
+    for (std::size_t m = 0; m < nk; ++m) {
+      if (src[m].size() != k_stride) {
+        error = "periodic response CUDA XC tile block size mismatch";
+        return false;
+      }
+    }
     if (dst.size() < total && !dst.allocate(total, error)) return false;
     for (std::size_t m = 0; m < nk; ++m) {
       if (!check_cuda(cudaMemcpyAsync(dst.get() + m * k_stride, src[m].data(),
@@ -923,25 +1081,32 @@ bool PeriodicResponseCudaEngine::accumulate_xc_tile(
     return false;
   }
   // Sync before returning because host tile buffers may be overwritten by the caller's next tile.
-  return check_cuda(cudaStreamSynchronize(impl_->stream), "sync XC tile", error);
+  if (!check_cuda(cudaStreamSynchronize(impl_->stream), "sync XC tile", error)) return false;
+  sync_guard.dismiss();
+  return true;
 }
 
 bool PeriodicResponseCudaEngine::finish_xc_tiles(
     std::vector<std::vector<std::complex<double>>>& delta_vxc_kq, std::string& error) {
   DeviceScope scope(impl_->device_id);
   if (!check_cuda(scope.error(), "select CUDA device for XC finish", error)) return false;
+  StreamSyncGuard sync_guard(impl_->stream);
   const std::size_t nk = impl_->xc_nk;
   const std::size_t nbf2 = impl_->xc_nbf * impl_->xc_nbf;
   delta_vxc_kq.assign(nk, std::vector<std::complex<double>>(nbf2, {0.0, 0.0}));
   for (std::size_t m = 0; m < nk; ++m) {
-    if (!check_cuda(
-            cudaMemcpyAsync(delta_vxc_kq[m].data(), impl_->d_xc_dvxc.get() + m * nbf2,
-                            nbf2 * sizeof(cuDoubleComplex), cudaMemcpyDeviceToHost, impl_->stream),
-            "download XC delta_vxc_kq", error)) {
-      return false;
+    if (nbf2 > 0u) {
+      if (!check_cuda(cudaMemcpyAsync(delta_vxc_kq[m].data(), impl_->d_xc_dvxc.get() + m * nbf2,
+                                      nbf2 * sizeof(cuDoubleComplex), cudaMemcpyDeviceToHost,
+                                      impl_->stream),
+                      "download XC delta_vxc_kq", error)) {
+        return false;
+      }
     }
   }
-  return check_cuda(cudaStreamSynchronize(impl_->stream), "sync XC finish", error);
+  if (!check_cuda(cudaStreamSynchronize(impl_->stream), "sync XC finish", error)) return false;
+  sync_guard.dismiss();
+  return true;
 }
 
 }  // namespace generativeqc::dft
