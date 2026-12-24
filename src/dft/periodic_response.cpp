@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/periodic_cell.hpp"
+#include "dft/periodic_response_cuda.hpp"
 #include "integrals/periodic_gaussian.hpp"
 
 namespace generativeqc::dft {
@@ -143,6 +144,7 @@ constexpr std::size_t kResponseAoTilePoints = 2048u;
 generativeqc_status classify_response_error_status(const std::string& detail) noexcept {
   if (detail.find("memory budget") != std::string::npos ||
       detail.find("maximum_bytes") != std::string::npos ||
+      detail.find("out of memory") != std::string::npos ||
       detail.find("overflows size_t") != std::string::npos ||
       detail.find("byte count overflowed") != std::string::npos) {
     return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
@@ -488,6 +490,79 @@ bool apply_periodic_xc_kernel_kq(const PeriodicXcKernelCache& cache,
   }
   return true;
 }
+
+#if GENERATIVEQC_HAS_CUDA
+/** Apply linearized XC kernel f_xc on CUDA (using device-resident AO tables when cached,
+ * or bounded streamed tiles otherwise). */
+bool apply_periodic_xc_kernel_kq_cuda(PeriodicResponseCudaEngine& cuda_engine,
+                                      const PeriodicXcKernelCache& cache,
+                                      const ResponseBlochAoProvider& ao_bra,
+                                      const ResponseBlochAoProvider& ao_ket,
+                                      const std::vector<CMat>& delta_d_kq,
+                                      std::vector<CMat>& delta_vxc_kq, std::string& error) {
+  const bool same_provider = (&ao_bra == &ao_ket);
+  if (ao_bra.cached && ao_ket.cached) {
+    return cuda_engine.apply_xc_kernel_kq_cached(delta_d_kq, delta_vxc_kq, error);
+  }
+  if (!cuda_engine.begin_xc_tiles(delta_d_kq, error)) return false;
+  const std::size_t npts = cache.npts;
+  const std::size_t tile_step = std::max<std::size_t>(
+      1u, same_provider ? ao_bra.max_tile_points
+                        : std::min(ao_bra.max_tile_points, ao_ket.max_tile_points));
+  std::vector<CMat> tb_val, tb_gx, tb_gy, tb_gz;
+  std::vector<CMat> tk_val, tk_gx, tk_gy, tk_gz;
+  for (std::size_t g0 = 0; g0 < npts; g0 += tile_step) {
+    const std::size_t tile_n = std::min(tile_step, npts - g0);
+    const std::vector<CMat>* pb_val = nullptr;
+    const std::vector<CMat>* pb_gx = nullptr;
+    const std::vector<CMat>* pb_gy = nullptr;
+    const std::vector<CMat>* pb_gz = nullptr;
+    std::size_t base_b = 0u;
+    if (!ao_bra.get_tile(g0, tile_n, tb_val, tb_gx, tb_gy, tb_gz, pb_val, pb_gx, pb_gy, pb_gz,
+                         base_b, error)) {
+      return false;
+    }
+    const std::vector<CMat>* pk_val = pb_val;
+    const std::vector<CMat>* pk_gx = pb_gx;
+    const std::vector<CMat>* pk_gy = pb_gy;
+    const std::vector<CMat>* pk_gz = pb_gz;
+    std::size_t base_k = base_b;
+    if (!same_provider) {
+      if (!ao_ket.get_tile(g0, tile_n, tk_val, tk_gx, tk_gy, tk_gz, pk_val, pk_gx, pk_gy, pk_gz,
+                           base_k, error)) {
+        return false;
+      }
+    }
+    // Extract contiguous [0..tile_n) slice views if a provider returned a full cached buffer.
+    auto slice_if_needed = [&](const std::vector<CMat>* src, std::size_t base,
+                               std::vector<CMat>& tmp) -> const std::vector<CMat>& {
+      if (base == 0u && (*src)[0].size() == tile_n * cache.nbf) return *src;
+      tmp.resize(src->size());
+      const std::size_t stride = tile_n * cache.nbf;
+      const std::size_t off = base * cache.nbf;
+      for (std::size_t m = 0; m < src->size(); ++m) {
+        tmp[m].assign((*src)[m].begin() + static_cast<std::ptrdiff_t>(off),
+                      (*src)[m].begin() + static_cast<std::ptrdiff_t>(off + stride));
+      }
+      return tmp;
+    };
+    std::vector<CMat> sb_v, sb_x, sb_y, sb_z, sk_v, sk_x, sk_y, sk_z;
+    const auto& vb = slice_if_needed(pb_val, base_b, sb_v);
+    const auto& xb = slice_if_needed(pb_gx, base_b, sb_x);
+    const auto& yb = slice_if_needed(pb_gy, base_b, sb_y);
+    const auto& zb = slice_if_needed(pb_gz, base_b, sb_z);
+    const auto& vk = same_provider ? vb : slice_if_needed(pk_val, base_k, sk_v);
+    const auto& xk = same_provider ? xb : slice_if_needed(pk_gx, base_k, sk_x);
+    const auto& yk = same_provider ? yb : slice_if_needed(pk_gy, base_k, sk_y);
+    const auto& zk = same_provider ? zb : slice_if_needed(pk_gz, base_k, sk_z);
+    if (!cuda_engine.accumulate_xc_tile(g0, tile_n, same_provider, vb, xb, yb, zb, vk, xk, yk, zk,
+                                        error)) {
+      return false;
+    }
+  }
+  return cuda_engine.finish_xc_tiles(delta_vxc_kq, error);
+}
+#endif
 
 /** Integrate ground-state unperturbed V_xc(k_m + q) on the fixed Becke grid using cached vxc0_w. */
 bool integrate_vxc0_at_kpoints(const PeriodicXcKernelCache& cache,
@@ -996,12 +1071,26 @@ bool solve_periodic_cpks_hvp_with_context(
     if (dispersion.has_value()) {
       dispersion::PeriodicDispersionResult disp_p, disp_m;
       bool disp_oom = false;
-      if (!dispersion::evaluate_periodic_dispersion(
-              ctx.cell, orb_p, *dispersion, true, false, disp_p, error,
-              response_options.dispersion_maximum_bytes, &disp_oom) ||
-          !dispersion::evaluate_periodic_dispersion(
-              ctx.cell, orb_m, *dispersion, true, false, disp_m, error,
-              response_options.dispersion_maximum_bytes, &disp_oom)) {
+      bool disp_ok = false;
+#if GENERATIVEQC_HAS_CUDA
+      if (response_options.use_cuda) {
+        disp_ok = dispersion::evaluate_periodic_dispersion_cuda(
+                      ctx.cell, orb_p, *dispersion, response_options.device_id, true, false, disp_p,
+                      error, response_options.dispersion_maximum_bytes, &disp_oom) &&
+                  dispersion::evaluate_periodic_dispersion_cuda(
+                      ctx.cell, orb_m, *dispersion, response_options.device_id, true, false, disp_m,
+                      error, response_options.dispersion_maximum_bytes, &disp_oom);
+      } else
+#endif
+      {
+        disp_ok = dispersion::evaluate_periodic_dispersion(
+                      ctx.cell, orb_p, *dispersion, true, false, disp_p, error,
+                      response_options.dispersion_maximum_bytes, &disp_oom) &&
+                  dispersion::evaluate_periodic_dispersion(
+                      ctx.cell, orb_m, *dispersion, true, false, disp_m, error,
+                      response_options.dispersion_maximum_bytes, &disp_oom);
+      }
+      if (!disp_ok) {
         result.failure_status =
             disp_oom ? GENERATIVEQC_STATUS_OUT_OF_MEMORY : classify_response_error_status(error);
         return false;
@@ -1024,14 +1113,53 @@ bool solve_periodic_cpks_hvp_with_context(
     }
   }
 
+#if GENERATIVEQC_HAS_CUDA
+  PeriodicResponseCudaEngine cuda_engine;
+  bool use_cuda_kernel = false;
+  if (response_options.use_cuda) {
+    const std::size_t cuda_tile =
+        ctx.ao_k.cached ? ctx.xc_cache.npts : std::max<std::size_t>(1u, ctx.ao_k.max_tile_points);
+    if (!cuda_engine.init(response_options.device_id, error) ||
+        !cuda_engine.upload_k0_gdf(nbf, ctx.df0.nbf_pair, ctx.df0.metric_rank, kpoints,
+                                   ctx.df0.three_center_fit_re, ctx.df0.three_center_fit_im,
+                                   error) ||
+        !cuda_engine.init_xc_kernel(nk, nbf, ctx.xc_cache.npts, cuda_tile, ctx.xc_cache.needs_tau,
+                                    kpoints, ctx.xc_cache.hess_w, error)) {
+      result.failure_status = classify_response_error_status(error);
+      return false;
+    }
+    if (ctx.ao_k.cached) {
+      if (!cuda_engine.upload_xc_ao_cached(true, ctx.ao_k.val_k, ctx.ao_k.gx_k, ctx.ao_k.gy_k,
+                                           ctx.ao_k.gz_k, ctx.ao_k.val_k, ctx.ao_k.gx_k,
+                                           ctx.ao_k.gy_k, ctx.ao_k.gz_k, error)) {
+        result.failure_status = classify_response_error_status(error);
+        return false;
+      }
+    }
+    use_cuda_kernel = true;
+  }
+#endif
+
   auto apply_kernel_k = [&](const std::vector<CMat>& delta_d_k,
                             std::vector<CMat>& delta_f_resp_k) -> bool {
     std::vector<CMat> dj_k, dk_k, dvxc_k;
-    if (!ctx.df0.build_coulomb_j(delta_d_k, dj_k, error)) return false;
-    if (ctx.has_exx && !ctx.exx_df0.build_exchange_k(delta_d_k, dk_k, error)) return false;
-    if (!apply_periodic_xc_kernel_kq(ctx.xc_cache, kpoints, ctx.ao_k, ctx.ao_k, delta_d_k, dvxc_k,
-                                     error)) {
-      return false;
+#if GENERATIVEQC_HAS_CUDA
+    if (use_cuda_kernel) {
+      if (!cuda_engine.apply_coulomb_j_k0(delta_d_k, dj_k, error)) return false;
+      if (ctx.has_exx && !ctx.exx_df0.build_exchange_k(delta_d_k, dk_k, error)) return false;
+      if (!apply_periodic_xc_kernel_kq_cuda(cuda_engine, ctx.xc_cache, ctx.ao_k, ctx.ao_k,
+                                            delta_d_k, dvxc_k, error)) {
+        return false;
+      }
+    } else
+#endif
+    {
+      if (!ctx.df0.build_coulomb_j(delta_d_k, dj_k, error)) return false;
+      if (ctx.has_exx && !ctx.exx_df0.build_exchange_k(delta_d_k, dk_k, error)) return false;
+      if (!apply_periodic_xc_kernel_kq(ctx.xc_cache, kpoints, ctx.ao_k, ctx.ao_k, delta_d_k, dvxc_k,
+                                       error)) {
+        return false;
+      }
     }
     delta_f_resp_k.assign(nk, CMat(nbf2, {0.0, 0.0}));
     for (std::size_t m = 0; m < nk; ++m) {
@@ -1455,6 +1583,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   core::PeriodicCell cell;
   if (!core::PeriodicCell::create(orbital_system.periodic.lattice, orbital_system.periodic.pbc,
                                   cell, error)) {
+    result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     return false;
   }
   std::vector<core::PeriodicKPoint> kpoints = converged_scf.scf_kpoints;
@@ -1462,6 +1591,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   double wsum = 0.0;
   for (const auto& kp : kpoints) wsum += kp.weight;
   if (!(wsum > 0.0) || !std::isfinite(wsum)) {
+    result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     error = "periodic DFPT k-point weights must have a positive finite sum";
     return false;
   }
@@ -1475,6 +1605,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   const std::size_t nbf = converged_scf.nbf;
   const std::size_t nbf2 = nbf * nbf;
   if (orbital_system.electron_count <= 0 || (orbital_system.electron_count % 2) != 0) {
+    result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     error = "periodic q-point DFPT requires an even positive electron count";
     return false;
   }
@@ -1484,6 +1615,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   const core::System* aux_ptr = auxiliary_basis;
   if (aux_ptr == nullptr) {
     if (!integrals::make_even_tempered_auxiliary_basis(orbital_system, generated_aux, error)) {
+      result.failure_status = classify_response_error_status(error);
       return false;
     }
     aux_ptr = &generated_aux;
@@ -1502,6 +1634,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   if (!detail::evaluate_periodic_rks_fixed_density_fock_and_forces_cpu(
           orbital_system, aux_ptr, kpoints, d0_k, nullptr, rks_options, &s0_k, &f0_k, nullptr,
           error)) {
+    result.failure_status = classify_response_error_status(error);
     return false;
   }
 
@@ -1512,6 +1645,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
     if (!integrals::build_periodic_rs_gdf_kpoints(cell, orbital_system, *aux_ptr, kpoints, s0_k,
                                                   gopt, df0, error) ||
         !df0.build_fitted_coefficients(d0_k, c0, error)) {
+      result.failure_status = classify_response_error_status(error);
       return false;
     }
   }
@@ -1520,6 +1654,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   detail::PeriodicUnitCellGrid grid;
   if (!detail::build_periodic_becke_grid(cell, orbital_system, rks_options.grid_spec,
                                          rks_options.grid_level, grid, error)) {
+    result.failure_status = classify_response_error_status(error);
     return false;
   }
   ResponseBlochAoProvider ao_k, ao_kpq_storage;
@@ -1527,16 +1662,19 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
       q_is_zero ? kMaxResponseAoCacheBytes : kMaxResponseAoCacheBytes / 2u;
   if (!ao_k.init(cell, orbital_system, grid, kpoints, nbf, rks_options.screening_tolerance,
                  ao_budget, error)) {
+    result.failure_status = classify_response_error_status(error);
     return false;
   }
   if (!q_is_zero && !ao_kpq_storage.init(cell, orbital_system, grid, kpoints_plus_q, nbf,
                                          rks_options.screening_tolerance, ao_budget, error)) {
+    result.failure_status = classify_response_error_status(error);
     return false;
   }
   const ResponseBlochAoProvider& ao_kpq = q_is_zero ? ao_k : ao_kpq_storage;
   PeriodicXcKernelCache xc_cache;
   if (!build_periodic_xc_kernel_cache(grid, kpoints, nbf, ao_k, d0_k, rks_options, xc_cache,
                                       error)) {
+    result.failure_status = classify_response_error_status(error);
     return false;
   }
 
@@ -1550,6 +1688,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
     integrals::PeriodicOneElectronKPoints one_e_kpq;
     if (!integrals::build_periodic_one_electron_kpoints(cell, orbital_system, kpoints_plus_q, gopt,
                                                         one_e_kpq, error)) {
+      result.failure_status = classify_response_error_status(error);
       return false;
     }
     integrals::PeriodicRsGdfKPoints df_kpq;
@@ -1558,6 +1697,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
                                                   one_e_kpq.overlap_k, gopt, df_kpq, error) ||
         !df_kpq.build_coulomb_j_from_fitted_coefficients(c0, j0_kpq, error) ||
         !integrate_vxc0_at_kpoints(xc_cache, ao_kpq, vxc0_kpq, error)) {
+      result.failure_status = classify_response_error_status(error);
       return false;
     }
     s0_kpq = std::move(one_e_kpq.overlap_k);
@@ -1592,9 +1732,11 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
             s0_k[m], nbf, rks_options.overlap_lindep_threshold, x_k, nmo_k, error) ||
         !detail::build_periodic_canonical_orthogonalizer_complex_pub(
             s0_kpq[m], nbf, rks_options.overlap_lindep_threshold, x_kpq, nmo_kpq, error)) {
+      result.failure_status = GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
       return false;
     }
     if (nocc > nmo_k || nocc > nmo_kpq) {
+      result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
       error = "periodic q-point DFPT basis has fewer independent orbitals than occupied pairs";
       return false;
     }
@@ -1619,6 +1761,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
 
     if ((nvirt_kpq[m] > 0u && (eps_virt_kpq[m][0] - eps_occ_k[m][nocc - 1u]) <= 1.0e-6) ||
         (nvirt_k[m] > 0u && (eps_virt_k[m][0] - eps_occ_kpq[m][nocc - 1u]) <= 1.0e-6)) {
+      result.failure_status = GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
       error = "periodic q-point DFPT requires a strictly positive indirect band gap at k and k+q";
       return false;
     }
@@ -1629,6 +1772,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   if (!integrals::evaluate_periodic_ion_ewald_qpoint_hessian(
           cell, orbital_system.atoms, q_frac, rks_options.ewald_eta_override,
           rks_options.screening_tolerance, phi_ion_q, error)) {
+    result.failure_status = classify_response_error_status(error);
     return false;
   }
 
@@ -1637,7 +1781,8 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   if (!integrals::build_periodic_qpoint_dfpt_integrals(cell, orbital_system, *aux_ptr, kpoints,
                                                        q_frac, d0_k, w0_k, c0, gopt, dfpt_ints,
                                                        error, &df_budget_exceeded)) {
-    if (df_budget_exceeded) result.failure_status = GENERATIVEQC_STATUS_OUT_OF_MEMORY;
+    result.failure_status = df_budget_exceeded ? GENERATIVEQC_STATUS_OUT_OF_MEMORY
+                                               : classify_response_error_status(error);
     return false;
   }
 
@@ -1646,6 +1791,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   if (!detail::evaluate_periodic_becke_xc_qpoint_skeleton_cpu(cell, orbital_system, grid, kpoints,
                                                               q_frac, d0_k, rks_options,
                                                               vxc1_skel_kq, phi_xc_skel_q, error)) {
+    result.failure_status = classify_response_error_status(error);
     return false;
   }
 
@@ -1661,11 +1807,52 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   }
 
   // Linearized q-kernel K^q[dD^q] = dJ^q[dD^q] + dV_xc^q[dD^q].
+#if GENERATIVEQC_HAS_CUDA
+  PeriodicResponseCudaEngine cuda_engine_q;
+  bool use_cuda_kernel_q = false;
+  if (response_options.use_cuda) {
+    const bool both_cached = ao_kpq.cached && ao_k.cached;
+    const std::size_t cuda_tile =
+        both_cached
+            ? xc_cache.npts
+            : std::max<std::size_t>(1u, std::min(ao_kpq.max_tile_points, ao_k.max_tile_points));
+    if (!cuda_engine_q.init(response_options.device_id, error) ||
+        !cuda_engine_q.upload_q_gdf(nbf, dfpt_ints.q_gdf.rank, kpoints, dfpt_ints.q_gdf.l_kq,
+                                    error) ||
+        !cuda_engine_q.init_xc_kernel(nk, nbf, xc_cache.npts, cuda_tile, xc_cache.needs_tau,
+                                      kpoints, xc_cache.hess_w, error)) {
+      result.failure_status = classify_response_error_status(error);
+      return false;
+    }
+    if (both_cached) {
+      const bool same_ao = (&ao_kpq == &ao_k) || q_is_zero;
+      if (!cuda_engine_q.upload_xc_ao_cached(same_ao, ao_kpq.val_k, ao_kpq.gx_k, ao_kpq.gy_k,
+                                             ao_kpq.gz_k, ao_k.val_k, ao_k.gx_k, ao_k.gy_k,
+                                             ao_k.gz_k, error)) {
+        result.failure_status = classify_response_error_status(error);
+        return false;
+      }
+    }
+    use_cuda_kernel_q = true;
+  }
+#endif
+
   auto apply_kernel_q = [&](const std::vector<CMat>& dd_kq, std::vector<CMat>& df_resp_kq) -> bool {
     std::vector<CMat> dj_kq, dvxc_kq;
-    if (!dfpt_ints.q_gdf.apply_coulomb_j_q(dd_kq, dj_kq, error)) return false;
-    if (!apply_periodic_xc_kernel_kq(xc_cache, kpoints, ao_kpq, ao_k, dd_kq, dvxc_kq, error)) {
-      return false;
+#if GENERATIVEQC_HAS_CUDA
+    if (use_cuda_kernel_q) {
+      if (!cuda_engine_q.apply_coulomb_j_q(dd_kq, dj_kq, error)) return false;
+      if (!apply_periodic_xc_kernel_kq_cuda(cuda_engine_q, xc_cache, ao_kpq, ao_k, dd_kq, dvxc_kq,
+                                            error)) {
+        return false;
+      }
+    } else
+#endif
+    {
+      if (!dfpt_ints.q_gdf.apply_coulomb_j_q(dd_kq, dj_kq, error)) return false;
+      if (!apply_periodic_xc_kernel_kq(xc_cache, kpoints, ao_kpq, ao_k, dd_kq, dvxc_kq, error)) {
+        return false;
+      }
     }
     df_resp_kq.assign(nk, CMat(nbf2, {0.0, 0.0}));
     for (std::size_t m = 0; m < nk; ++m) {
@@ -1791,7 +1978,10 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
     }
 
     std::vector<CMat> k_oo;
-    if (!apply_kernel_q(dd_oo, k_oo)) return false;
+    if (!apply_kernel_q(dd_oo, k_oo)) {
+      result.failure_status = classify_response_error_status(error);
+      return false;
+    }
 
     CoupledUV rhs = make_zero_uv();
     for (std::size_t m = 0; m < nk; ++m) {
@@ -1836,9 +2026,13 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
       CoupledUV ap;
       for (unsigned it = 1u; it <= response_options.max_iterations; ++it) {
         mode_iters = it;
-        if (!apply_sternheimer_q(p, ap)) return false;
+        if (!apply_sternheimer_q(p, ap)) {
+          result.failure_status = classify_response_error_status(error);
+          return false;
+        }
         const double pap = dot_uv(p, ap).real();
         if (!(pap > 1.0e-30) || !std::isfinite(pap)) {
+          result.failure_status = GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
           error = "periodic q-point DFPT Sternheimer PCG encountered non-positive curvature";
           return false;
         }
@@ -1873,6 +2067,7 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
       }
     }
     if (!mode_conv) {
+      result.failure_status = GENERATIVEQC_STATUS_NOT_CONVERGED;
       error = "periodic q-point DFPT Sternheimer solver did not converge within max_iterations";
       return false;
     }
@@ -1887,7 +2082,10 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
       }
     }
     std::vector<CMat> k_tot;
-    if (!apply_kernel_q(delta_d_modes[mode], k_tot)) return false;
+    if (!apply_kernel_q(delta_d_modes[mode], k_tot)) {
+      result.failure_status = classify_response_error_status(error);
+      return false;
+    }
 
     // Exact gauge-invariant energy-weighted density response delta_W^q(k_m + q, k_m).
     delta_w_modes[mode].assign(nk, CMat(nbf2, {0.0, 0.0}));
