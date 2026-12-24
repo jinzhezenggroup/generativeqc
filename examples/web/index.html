@@ -25,7 +25,7 @@
       if (meta) meta.setAttribute("content", theme === "dark" ? "#0d1411" : "#eef2ec");
     }
   </script>
-  <link rel="stylesheet" href="style.css?v=20261217-studio">
+  <link rel="stylesheet" href="style.css?v=20261224-mobile">
 </head>
 <body>
   <div id="global-progress-bar" class="global-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-hidden="true" hidden>
@@ -1142,7 +1142,7 @@
         <h2 id="rxn-dialog-title" data-i18n="rxnDialogTitle">反应路径工作台 (CI-NEB &amp; IRC)</h2>
         <p class="input-detail" data-i18n="rxnDialogSubtitle">在浏览器或原生引擎中用 IDPP + CI-NEB 搜索过渡态能垒，并从收敛的 TS 运行质量加权 IRC 验证反应物与产物。</p>
       </div>
-      <button type="button" id="rxn-dialog-close" class="quiet" data-i18n="close">关闭</button>
+      <button type="button" id="rxn-dialog-close" class="quiet" data-i18n="rxnMinimizeButton" data-i18n-title="rxnMinimizeTitle" title="收起窗口（不中断后台下载或计算）">收起</button>
     </div>
     <div class="result-tabs scan-tabs" role="tablist" aria-label="反应路径模式" data-i18n-aria="rxnTabsAria">
       <button type="button" role="tab" aria-selected="true" data-rxn-tab="neb" data-i18n="rxnTabNeb">CI-NEB 过渡态搜索</button>
@@ -1551,6 +1551,10 @@
     <div id="command-palette-list" class="cmd-palette-list" role="listbox"></div>
     <p id="command-palette-empty" class="input-detail cmd-palette-empty" hidden data-i18n="cmdPaletteEmpty">未找到匹配命令。</p>
   </dialog>
+  <button type="button" id="mobile-agent-fab" class="mobile-agent-fab" aria-controls="agent-drawer" aria-expanded="false" title="打开 AI 助手" data-i18n-title="agentToggleTitle">
+    <svg class="ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l1.2 3.1L12.3 6.5 9.2 7.7 8 10.8 6.8 7.7 3.7 6.5l3.1-1.2L8 2.2z"/><path d="M12.5 10.5l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5z"/></svg>
+    <span data-i18n="agentToggleLabel">AI 助手</span>
+  </button>
   <script>
     {
       const engine = document.getElementById("engine");

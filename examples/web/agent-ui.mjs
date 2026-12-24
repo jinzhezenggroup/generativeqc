@@ -222,6 +222,7 @@ function triggerMarkdownDownload(filename, text) {
 /** Initialize and bind the AI Copilot drawer, persistent chat history, QC skills modal & BYOK settings. */
 export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
   const toggleBtn = byId("toggle-agent");
+  const mobileFabBtn = byId("mobile-agent-fab");
   const drawer = byId("agent-drawer");
   const backdrop = byId("agent-backdrop");
   const closeBtn = byId("agent-close");
@@ -718,6 +719,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
     if (backdrop) backdrop.hidden = !drawerOpen;
     document.body.dataset.agentOpen = drawerOpen ? "true" : "false";
     toggleBtn.setAttribute("aria-expanded", drawerOpen ? "true" : "false");
+    mobileFabBtn?.setAttribute("aria-expanded", drawerOpen ? "true" : "false");
     if (persist) {
       try {
         localStorage.setItem(AGENT_DRAWER_PREF_KEY, drawerOpen ? "open" : "closed");
@@ -1221,6 +1223,7 @@ export function initAgentUi({tools, getSnapshot, getLang, tr, getFormula}) {
 
   // Event bindings
   toggleBtn.addEventListener("click", () => setOpen(!drawerOpen, {persist: true}));
+  mobileFabBtn?.addEventListener("click", () => setOpen(true, {persist: true}));
   closeBtn?.addEventListener("click", () => setOpen(false, {persist: true}));
   backdrop?.addEventListener("click", () => setOpen(false, {persist: true}));
   threadsBtn?.addEventListener("click", () => setThreadsPanelOpen(!threadsPanelOpen));

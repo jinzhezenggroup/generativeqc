@@ -1276,6 +1276,8 @@ function syncProgressChrome() {
   const mlipDownloading = Boolean(mlipProgress && !mlipProgress.hidden);
   const scanRunning = Boolean(batchTask?.kind === "scan" && scanProgressBar && !scanProgressBar.hidden);
   const confRunning = Boolean(batchTask?.kind === "conformers" && confProgressBar && !confProgressBar.hidden);
+  const nebRunning = Boolean(batchTask?.kind === "neb" && nebProgressBar && !nebProgressBar.hidden);
+  const ircRunning = Boolean(batchTask?.kind === "irc" && ircProgressBar && !ircProgressBar.hidden);
 
   if (setupFooter) setupFooter.dataset.running = String(runningCalc);
   if (status) status.dataset.running = String(runningCalc);
@@ -1283,15 +1285,25 @@ function syncProgressChrome() {
   if (globalProgressBar) {
     let showGlobal = false;
     let percent = null;
-    if (scanRunning) {
+    if (mlipDownloading) {
+      showGlobal = true;
+      if (mlipProgress.hasAttribute("value")) percent = Number(mlipProgress.value || 0);
+    } else if (nebRunning) {
+      showGlobal = true;
+      if (nebProgressBar.hasAttribute("value")) {
+        percent = (100 * Number(nebProgressBar.value || 0)) / Math.max(1, Number(nebProgressBar.max || 1));
+      }
+    } else if (ircRunning) {
+      showGlobal = true;
+      if (ircProgressBar.hasAttribute("value")) {
+        percent = (100 * Number(ircProgressBar.value || 0)) / Math.max(1, Number(ircProgressBar.max || 1));
+      }
+    } else if (scanRunning) {
       showGlobal = true;
       percent = (100 * Number(scanProgressBar.value || 0)) / Math.max(1, Number(scanProgressBar.max || 1));
     } else if (confRunning) {
       showGlobal = true;
       percent = (100 * Number(confProgressBar.value || 0)) / Math.max(1, Number(confProgressBar.max || 1));
-    } else if (mlipDownloading) {
-      showGlobal = true;
-      if (mlipProgress.hasAttribute("value")) percent = Number(mlipProgress.value || 0);
     } else if (wasmDownloading) {
       showGlobal = true;
       if (wasmProgress.hasAttribute("value")) percent = Number(wasmProgress.value || 0);
@@ -1325,16 +1337,27 @@ function syncProgressChrome() {
 
   if (viewportActivityPill) {
     viewportActivityPill.hidden = !runningCalc;
+    viewportActivityPill.dataset.clickable = String(Boolean(batchTask?.kind === "neb" || batchTask?.kind === "irc"));
     if (runningCalc) {
       if (viewportActivityText) {
         let liveText = status?.textContent || "";
-        if (batchTask?.kind === "scan" && scanStatusEl?.textContent) liveText = scanStatusEl.textContent;
+        if (batchTask?.kind === "neb" && nebStatusEl?.textContent) liveText = nebStatusEl.textContent;
+        else if (batchTask?.kind === "irc" && ircStatusEl?.textContent) liveText = ircStatusEl.textContent;
+        else if (batchTask?.kind === "scan" && scanStatusEl?.textContent) liveText = scanStatusEl.textContent;
         else if (batchTask?.kind === "conformers" && confStatusEl?.textContent) liveText = confStatusEl.textContent;
         viewportActivityText.textContent = liveText;
       }
       if (viewportActivityElapsed) {
         if (mainActive) {
           viewportActivityElapsed.textContent = elapsed?.textContent || "";
+        } else if (nebRunning && nebProgressBar.hasAttribute("value")) {
+          viewportActivityElapsed.textContent = nebProgressBar.max === 100 && mlipDownloading
+            ? `${nebProgressBar.value}%`
+            : `${nebProgressBar.value}/${nebProgressBar.max}`;
+        } else if (ircRunning && ircProgressBar.hasAttribute("value")) {
+          viewportActivityElapsed.textContent = ircProgressBar.max === 100 && mlipDownloading
+            ? `${ircProgressBar.value}%`
+            : `${ircProgressBar.value}/${ircProgressBar.max}`;
         } else if (scanRunning) {
           viewportActivityElapsed.textContent = `${scanProgressBar.value}/${scanProgressBar.max}`;
         } else if (confRunning) {
@@ -1488,8 +1511,9 @@ function buttons() {
   if (symmetrizeButton) symmetrizeButton.disabled = busy || !model || model.numbers.length < 2;
   if (addHydrogensButton) addHydrogensButton.disabled = busy || !model;
   if (removeHydrogensButton) removeHydrogensButton.disabled = busy || !model || !model.numbers.includes(1);
+  const rxnRunning = Boolean(batchTask?.kind === "neb" || batchTask?.kind === "irc");
   if (openScanDialogButton) openScanDialogButton.disabled = busy || !model || model.numbers.length < 2;
-  if (openReactionDialogButton) openReactionDialogButton.disabled = busy || !ready;
+  if (openReactionDialogButton) openReactionDialogButton.disabled = (!rxnRunning && busy) || !ready;
   syncScanDialogButtons();
   syncReactionDialogButtons();
   byId("undo").disabled = busy || !undo.length;
@@ -1558,6 +1582,62 @@ async function refreshCachedMlipState() {
   }
 }
 
+function formatMlipProgressText(modelId, p) {
+  const preset = getMlipPreset(modelId);
+  const label = preset?.label || String(modelId || "MLIP");
+  const mirrorLabel = formatMlipMirrorLabel(p?.mirror);
+  if (p?.stage === "manifest") {
+    return tr("mlipLoadingManifest", {label, mirror: mirrorLabel});
+  }
+  if (p?.stage === "verify" || p?.stage === "instantiate") {
+    return tr("mlipVerifying", {label});
+  }
+  const totalMb = (Math.max(1, p?.total || 0) / 1048576).toFixed(2);
+  const loadedMb = ((p?.loaded || 0) / 1048576).toFixed(2);
+  const pct = p?.total > 0 ? Math.min(99, Math.floor((100 * p.loaded) / p.total)) : 0;
+  return tr("mlipDownloading", {
+    label, mirror: mirrorLabel, loaded: loadedMb, total: totalMb, percent: pct,
+  });
+}
+
+function mirrorMlipProgressIntoBatchDialog(kind, modelId, payload) {
+  if (!batchTask) return;
+  const target =
+    batchTask.kind === "neb" ? {bar: nebProgressBar, status: nebStatusEl}
+    : batchTask.kind === "irc" ? {bar: ircProgressBar, status: ircStatusEl}
+    : batchTask.kind === "scan" ? {bar: scanProgressBar, status: scanStatusEl}
+    : batchTask.kind === "conformers" ? {bar: confProgressBar, status: confStatusEl}
+    : null;
+  if (!target?.status) return;
+  if (kind === "progress") {
+    target.status.dataset.error = "false";
+    target.status.textContent = formatMlipProgressText(modelId, payload);
+    if (target.bar) {
+      target.bar.hidden = false;
+      if (payload?.stage === "download" && payload?.total > 0) {
+        target.bar.max = 100;
+        target.bar.value = Math.min(99, Math.floor((100 * payload.loaded) / payload.total));
+      } else {
+        target.bar.removeAttribute("value");
+      }
+    }
+  } else if (kind === "loaded") {
+    target.status.dataset.error = "false";
+    const label = getMlipPreset(modelId)?.label || String(modelId || "MLIP");
+    target.status.textContent = tr(
+      batchTask.kind === "irc" ? "ircModelReadyComputing" : "nebModelReadyComputing",
+      {method: label},
+    );
+    if (target.bar) {
+      target.bar.hidden = false;
+      target.bar.removeAttribute("value");
+    }
+  } else if (kind === "error") {
+    target.status.dataset.error = "true";
+    target.status.textContent = tr("mlipError", {message: payload?.message || "unknown error"});
+  }
+}
+
 function renderMlipControls() {
   if (!mlipControls) return;
   const modelId = method.value;
@@ -1583,20 +1663,7 @@ function renderMlipControls() {
       return;
     }
     if (mlipStatusSpec.progress) {
-      const p = mlipStatusSpec.progress;
-      const mirrorLabel = formatMlipMirrorLabel(p.mirror);
-      if (p.stage === "manifest") {
-        mlipStatus.textContent = tr("mlipLoadingManifest", {label: preset.label, mirror: mirrorLabel});
-      } else if (p.stage === "verify" || p.stage === "instantiate") {
-        mlipStatus.textContent = tr("mlipVerifying", {label: preset.label});
-      } else {
-        const totalMb = (Math.max(1, p.total || 0) / 1048576).toFixed(2);
-        const loadedMb = ((p.loaded || 0) / 1048576).toFixed(2);
-        const pct = p.total > 0 ? Math.min(99, Math.floor((100 * p.loaded) / p.total)) : 0;
-        mlipStatus.textContent = tr("mlipDownloading", {
-          label: preset.label, mirror: mirrorLabel, loaded: loadedMb, total: totalMb, percent: pct,
-        });
-      }
+      mlipStatus.textContent = formatMlipProgressText(modelId, mlipStatusSpec.progress);
       return;
     }
   }
@@ -5237,6 +5304,7 @@ function initialize(reuseCompiled = false) {
           mlipProgress.removeAttribute("value");
         }
       }
+      mirrorMlipProgressIntoBatchDialog("progress", data.modelId, data);
       renderMlipControls();
       syncProgressChrome();
       return;
@@ -5246,6 +5314,7 @@ function initialize(reuseCompiled = false) {
       if (mlipProgress) mlipProgress.hidden = true;
       mlipLoaded.set(data.modelId, {manifest: data.manifest, source: data.source, cacheHit: data.cacheHit});
       mlipStatusSpec = null;
+      mirrorMlipProgressIntoBatchDialog("loaded", data.modelId, data);
       renderMlipControls();
       syncPreOptControls();
       if (activeAccuracyPreset !== "custom" && catalog.size) applyAccuracyPreset(activeAccuracyPreset);
@@ -5257,6 +5326,7 @@ function initialize(reuseCompiled = false) {
       mlipBusy = false;
       if (mlipProgress) mlipProgress.hidden = true;
       mlipStatusSpec = {modelId: data.modelId, error: true, message: data.message};
+      mirrorMlipProgressIntoBatchDialog("error", data.modelId, data);
       renderMlipControls();
       buttons();
       return;
@@ -6923,9 +6993,15 @@ cancel.addEventListener("click", () => {
   messageKey("cancellingRestart");
   initialize(true);
 });
-viewportActivityStop?.addEventListener("click", () => {
+viewportActivityStop?.addEventListener("click", event => {
+  event.stopPropagation();
   if (batchTask) stopBatchTask();
   else if (active && !active.isBatchStep) cancel.click();
+});
+viewportActivityPill?.addEventListener("click", () => {
+  if (batchTask?.kind === "neb" || batchTask?.kind === "irc") {
+    openReactionDialog(batchTask.kind);
+  }
 });
 byId("reset-view").addEventListener("click", view.reset);
 renderModeButton.addEventListener("click", () => {
@@ -8995,14 +9071,15 @@ function refreshReactionDialogLabels() {
 }
 
 function openReactionDialog(initialTab = "neb") {
-  if (!reactionDialog || !ready || active || importing) return;
-  selectReactionTab(initialTab);
-  if (nebReactantXyz && !nebReactantXyz.value.trim()) {
+  const rxnRunning = Boolean(batchTask?.kind === "neb" || batchTask?.kind === "irc");
+  if (!reactionDialog || !ready || importing || (!rxnRunning && active)) return;
+  selectReactionTab(rxnRunning ? batchTask.kind : initialTab);
+  if (!rxnRunning && nebReactantXyz && !nebReactantXyz.value.trim()) {
     const preset = loadReactionPreset("hcn-hnc");
     nebReactantXyz.value = preset.reactantXyz;
     nebProductXyz.value = preset.productXyz;
   }
-  refreshReactionDialogLabels();
+  if (!rxnRunning) refreshReactionDialogLabels();
   syncReactionDialogButtons();
   if (!reactionDialog.open) reactionDialog.showModal();
 }
@@ -9063,11 +9140,13 @@ async function runNebWorkflow() {
   }
   const maxIter = Math.max(5, Math.min(80, Math.round(Number(nebMaxIterInput.value) || 20)));
   const task = {kind: "neb", cancelled: false, abortController: null};
+  const chosenLabel = catalog.get(chosenMethodId)?.label || chosenMethodId;
   batchTask = task;
   nebProgressBar.hidden = false;
   nebProgressBar.max = maxIter;
-  nebProgressBar.value = 0;
+  nebProgressBar.removeAttribute("value");
   nebStatusEl.dataset.error = "false";
+  nebStatusEl.textContent = tr("nebInitializingStatus", {method: chosenLabel});
   nebState = {
     numbers: reactant.numbers.slice(),
     images: [],
@@ -9100,6 +9179,7 @@ async function runNebWorkflow() {
         maxIter,
         isCancelled: () => task.cancelled,
         onProgress: prog => {
+          nebProgressBar.max = maxIter;
           nebProgressBar.value = prog.iteration;
           const peakE = prog.energies[prog.climbingIndex];
           const barrier = (peakE - prog.energies[0]) * 627.5094740631;
@@ -9119,6 +9199,7 @@ async function runNebWorkflow() {
             force: prog.maxNebForce.toExponential(2),
             barrier: barrier.toFixed(2),
           });
+          syncProgressChrome();
           renderNebChart();
           syncReactionDialogButtons();
         },
@@ -9183,11 +9264,13 @@ async function runIrcWorkflow() {
   const tsNumbers = result.numbers.slice();
   const tsCoords = result.coordinates.slice();
   const task = {kind: "irc", cancelled: false, abortController: null};
+  const chosenLabel = catalog.get(chosenMethodId)?.label || chosenMethodId;
   batchTask = task;
   ircProgressBar.hidden = false;
   ircProgressBar.max = maxSteps * 2;
-  ircProgressBar.value = 0;
+  ircProgressBar.removeAttribute("value");
   ircStatusEl.dataset.error = "false";
+  ircStatusEl.textContent = tr("ircInitializingStatus", {method: chosenLabel});
   ircState = {numbers: tsNumbers, points: [], tsIndex: -1, activeIndex: -1, forwardDeltaKcal: 0, backwardDeltaKcal: 0, playTimer: null};
   buttons();
 
@@ -9210,6 +9293,7 @@ async function runIrcWorkflow() {
         isCancelled: () => task.cancelled,
         onProgress: prog => {
           tracedCount += 1;
+          ircProgressBar.max = maxSteps * 2;
           ircProgressBar.value = Math.min(maxSteps * 2, tracedCount);
           ircStatusEl.textContent = tr("ircRunningBranch", {
             branch: tr(prog.branch === "forward" ? "ircBranchForward" : "ircBranchBackward"),
@@ -9217,6 +9301,7 @@ async function runIrcWorkflow() {
             maxSteps: prog.maxSteps,
             delta: prog.point.deltaKcal.toFixed(2),
           });
+          syncProgressChrome();
         },
       },
     );
@@ -9252,14 +9337,15 @@ async function runIrcWorkflow() {
 }
 
 openReactionDialogButton?.addEventListener("click", () => openReactionDialog("neb"));
+// Minimizing / closing the Reaction Path dialog keeps any active MLIP download or
+// NEB/IRC run alive in the background; users stop explicitly via the Stop button
+// or the 3D viewport activity pill.
 reactionDialogClose?.addEventListener("click", () => {
   stopIrcPlayback();
-  if (batchTask) stopBatchTask();
   reactionDialog.close();
 });
 reactionDialog?.addEventListener("cancel", () => {
   stopIrcPlayback();
-  if (batchTask) stopBatchTask();
 });
 nebRunButton?.addEventListener("click", runNebWorkflow);
 nebStopButton?.addEventListener("click", stopBatchTask);

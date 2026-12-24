@@ -2133,14 +2133,15 @@ pre {
   }
   .brand .slash, .brand .brand-sub, .history-toggle .btn-label, .agent-label-full { display: none; }
   .agent-label-compact { display: inline; }
-  .agent-toggle { padding: 0 0.5rem; font-size: 0.74rem; gap: 0.24rem; }
+  .agent-toggle { padding: 0 0.5rem; font-size: 0.74rem; gap: 0.24rem; flex-shrink: 0; }
   .brand { min-width: 0; overflow: hidden; }
   .brand-title { font-size: 0.82rem; overflow: hidden; text-overflow: ellipsis; }
-  .history-toggle { padding: 0 0.4rem; }
-  .top-right { gap: 0.24rem; }
-  .top-right .quiet { padding: 0 0.38rem; font-size: 0.72rem; }
+  .history-toggle { padding: 0 0.4rem; flex-shrink: 0; }
+  .top-right { gap: 0.22rem; min-width: 0; }
+  .top-right .quiet { padding: 0 0.36rem; font-size: 0.72rem; flex-shrink: 0; }
   #open-citation, #open-command-palette { display: none; }
-  .engine { padding: 0 0.46rem; font-size: 0.65rem; }
+  .engine { padding: 0 0.44rem; font-size: 0.65rem; max-width: 6.8rem; overflow: hidden; }
+  #engine-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .result-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.14rem; overflow-x: visible; }
   .result-tabs button { justify-content: center; padding: 0.3rem 0.15rem; font-size: 0.7rem; gap: 0.18rem; min-width: 0; }
   main { padding: 0.55rem 0.55rem calc(2rem + env(safe-area-inset-bottom)); }
@@ -2789,6 +2790,43 @@ pre {
 }
 @media (max-width: 440px) {
   .brand-title { display: none; }
+  .engine { max-width: 5.8rem; }
+}
+@media (max-width: 375px) {
+  .brand { display: none; }
+}
+
+/* Always-reachable floating AI Copilot pill on mobile viewports (<= 740px). */
+.mobile-agent-fab {
+  display: none;
+}
+@media (max-width: 740px) {
+  .mobile-agent-fab {
+    position: fixed;
+    right: max(0.8rem, env(safe-area-inset-right));
+    bottom: max(0.85rem, env(safe-area-inset-bottom));
+    z-index: 36;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.34rem;
+    height: 40px;
+    padding: 0 0.88rem;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    background: var(--accent-solid);
+    color: #ffffff;
+    font-size: 0.82rem;
+    font-weight: 700;
+    box-shadow: var(--shadow-md), 0 2px 12px var(--accent-ring);
+  }
+  .mobile-agent-fab:active { transform: scale(0.97); }
+  body[data-agent-open="true"] .mobile-agent-fab { display: none; }
+}
+.viewport-activity-pill[data-clickable="true"] .viewport-activity-text,
+.viewport-activity-pill[data-clickable="true"] .viewport-activity-elapsed {
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
 }
 
 /* ---- AI Copilot Drawer & BYOK Settings ---- */
