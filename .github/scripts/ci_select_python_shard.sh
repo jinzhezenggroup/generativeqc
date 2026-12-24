@@ -673,7 +673,8 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_global_hybrid_public_hessian.py \
       tests/python/test_uccsd_gradient.py \
       tests/python/test_uccsd_t_gradient.py \
-      tests/python/test_uccsd_t_lambda.py; do
+      tests/python/test_uccsd_t_lambda.py \
+      tests/python/test_periodic_cpks_dfpt.py; do
       # Select tracked files even when missing on disk, to fail closed; avoid
       # inventing future files on pre-merge branches or synthetic inventories.
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
@@ -762,8 +763,6 @@ case "${GENERATIVEQC_CI_SHARD}" in
     )
     for path in \
       tests/python/test_periodic_kpoints_rks.py \
-      tests/python/test_periodic_hse06.py \
-      tests/python/test_periodic_cpks_dfpt.py \
       tests/python/test_treutler_endpoints.py \
       tests/python/test_uccsd_lambda.py \
       tests/python/test_uccsd_physical_response.py \
@@ -848,7 +847,8 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_native_stationary_shared_kernels.py \
       tests/python/test_uccsd_native.py \
       tests/python/test_cli_method_catalog_codegen.py \
-      tests/python/test_periodic_phonons.py; do
+      tests/python/test_periodic_phonons.py \
+      tests/python/test_periodic_hse06.py; do
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
         test_targets+=("$path")
       fi

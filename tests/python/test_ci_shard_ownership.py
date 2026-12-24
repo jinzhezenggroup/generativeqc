@@ -766,6 +766,7 @@ def test_complete_forces_and_rks_hessian_share_prioritized_worksteal_owner(
         "tests/python/test_uccsd_gradient.py",
         "tests/python/test_uccsd_t_gradient.py",
         "tests/python/test_uccsd_t_lambda.py",
+        "tests/python/test_periodic_cpks_dfpt.py",
     ]
     assert distribution == "worksteal"
     assert targets == expected
