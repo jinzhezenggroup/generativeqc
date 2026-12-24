@@ -233,7 +233,7 @@
       "name": "GGA_C_FT97",
       "owner": "src/gga_c_ft97.c",
       "parameter_setter": "NULL",
-      "reason": "MapleImportError: unknown Maple symbol 'xc_E1_scaled'"
+      "reason": "MapleImportError: kss0 expects 2 arguments, got 1"
     },
     {
       "binding_semantics": "libxc-c-copy-parameters/v1",

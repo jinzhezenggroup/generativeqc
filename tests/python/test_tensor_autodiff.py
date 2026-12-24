@@ -590,6 +590,10 @@ def test_capabilities_cover_every_primitive_and_claim_only_slice_a() -> None:
         "logical_or",
         "logical_not",
         "runtime_indexed_max",
+        "conjugate",
+        "real",
+        "imag",
+        "complex_compose",
     }
     assert (
         set(report["primitives"])

@@ -139,8 +139,8 @@
         "libxc-7.0.0-fulltree"
       ],
       "outputs": {
-        "docs/libxc_bulk_import.md": "a2998fe219f93d9392ec5284cfda6c3c8e13c435c60bc45b0ac6ac288307f7ce",
-        "python/generativeqc_compiler/xc/libxc_bulk_catalog.json": "55130d982ce05f6c6f6b788ef89b20636e84d0fb298a968ee2df49927c02ba19"
+        "docs/libxc_bulk_import.md": "26a02382ea928b1ba4b66a56991e54d89eec2a86b0febfb3a3630c9cc300ea4b",
+        "python/generativeqc_compiler/xc/libxc_bulk_catalog.json": "2c4ea6674c23520b4d8770368833820e5aa1be6f1ad795739390e84b03d73578"
       }
     },
     "libxc-method-metadata": {
