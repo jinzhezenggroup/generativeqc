@@ -124,6 +124,18 @@ def emit_native(program: typing.Any) -> typing.Any:
     ]
     layouts = {}
     for name, (graph, roots) in graphs.items():
+        unsupported_ops = sorted(
+            {
+                node.operation
+                for node in graph.nodes
+                if node.operation in ("erfcx", "e1_scaled")
+            }
+        )
+        if unsupported_ops:
+            raise ValueError(
+                f"emit_native does not yet support range-separated scalar ops {unsupported_ops} "
+                f"in {name} ({program.spec.identifier}); evaluate via array_graph or the native HSE06 runtime"
+            )
         variables = _variables(graph, roots)
         emitter = ScalarCEmitter(
             graph,

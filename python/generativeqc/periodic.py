@@ -2009,7 +2009,7 @@ class PeriodicState:
             iterations=int(iters_c.value),
             residual=float(res_c.value),
             cell_identity=self._cell.identity,
-            periodic_backend="cpu",
+            periodic_backend=self._periodic_backend,
             method=self._method,
         )
 
@@ -2098,7 +2098,7 @@ class PeriodicState:
             max_residual=float(res_c.value),
             raw_symmetry_error=float(raw_sym_c.value),
             cell_identity=self._cell.identity,
-            periodic_backend="cpu",
+            periodic_backend=self._periodic_backend,
             method=self._method,
         )
 
@@ -2201,7 +2201,7 @@ class PeriodicState:
             raw_symmetry_error=measured_sym_err,
             raw_asr_residual=measured_asr_res,
             asr_projected=False,
-            periodic_backend="cpu",
+            periodic_backend=self._periodic_backend,
             method=self._method,
             labels=cleaned_labels,
         )

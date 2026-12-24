@@ -85,10 +85,14 @@ _RESERVED = frozenset(
         "f_zeta",
         "mphi",
         "tt",
+        "kF",
+        "nu",
         "sqrt",
         "arcsinh",
         "arctan",
         "erf",
+        "xc_erfcx",
+        "xc_E1_scaled",
         "exp",
         "log",
         "log1p",
@@ -903,10 +907,14 @@ class _Evaluator:
             "f_zeta",
             "mphi",
             "tt",
+            "kF",
+            "nu",
             "sqrt",
             "arcsinh",
             "arctan",
             "erf",
+            "xc_erfcx",
+            "xc_E1_scaled",
             "exp",
             "log",
             "log1p",
@@ -1254,7 +1262,7 @@ class _Evaluator:
                     result = self.graph.stable_unary(node.operation, arguments[0])
                 elif node.operation == "select_le":
                     result = self.graph.select_le(*arguments)
-                elif node.operation in ("atan", "asinh", "erf"):
+                elif node.operation in ("atan", "asinh", "erf", "erfcx", "e1_scaled"):
                     result = self.graph.transcendental_unary(
                         node.operation, arguments[0]
                     )
@@ -1522,6 +1530,24 @@ class _Evaluator:
                 series = series + coefficient * power
                 power = power * inv2
             return self.graph.select_le(cutoff, a, series, direct)
+        if name == "kF":
+            if len(arguments) != 2:
+                raise MapleImportError("kF requires rs and z")
+            rs_expr, z_expr = (self._as_expr(value) for value in arguments)
+            rs_factor = self.graph.approximate_constant(
+                (3.0 / (4.0 * math.pi)) ** (1.0 / 3.0)
+            )
+            pref = self.graph.approximate_constant(
+                (3.0 * math.pi * math.pi) ** (1.0 / 3.0)
+            )
+            opz = self._as_expr(self._intrinsic("opz_pow_n", (z_expr, Fraction(1, 3))))
+            return pref * opz * rs_factor / rs_expr
+        if name == "nu":
+            if len(arguments) != 2:
+                raise MapleImportError("nu requires rs and z")
+            omega = self._as_expr(self._scalar_binding("p_a_cam_omega"))
+            kf_val = self._as_expr(self._intrinsic("kF", arguments))
+            return omega / kf_val
         if name == "gga_exchange_nsp":
             if len(arguments) != 5 or not isinstance(arguments[0], _FunctionRef):
                 raise MapleImportError(
@@ -1697,6 +1723,10 @@ class _Evaluator:
             return self.graph.transcendental_unary("atan", value)
         if name == "erf":
             return self.graph.transcendental_unary("erf", value)
+        if name == "xc_erfcx":
+            return self.graph.transcendental_unary("erfcx", value)
+        if name == "xc_E1_scaled":
+            return self.graph.transcendental_unary("e1_scaled", value)
         if name == "exp":
             return self.graph.exponential(value)
         if name in ("log", "log1p", "expm1"):

@@ -26,6 +26,14 @@
       "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/maple/gga_exc/gga_c_p86.mpl",
       "sha256": "48d9fe8f34ac880755d26ca1ec8528d8ac43eb34afe0146a1b8263124764f118"
     },
+    "gga_c_pw91.c": {
+      "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/src/gga_c_pw91.c",
+      "sha256": "003761f8740b4bb3b8fe25a0007127c5743bf9f8a4660ae1bbda116feae15db7"
+    },
+    "gga_c_pw91.mpl": {
+      "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/maple/gga_exc/gga_c_pw91.mpl",
+      "sha256": "f44994a89e2ade89756db9000e798eb20b280454ffbe9c05f431cc6c319f55ca"
+    },
     "gga_x_b88.mpl": {
       "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/maple/gga_exc/gga_x_b88.mpl",
       "sha256": "5ae2ac54b4cd3fec2cb59f777c3b445999d59b3f7e40e11ed078ec3328a00a4e"
@@ -42,13 +50,9 @@
       "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/maple/gga_exc/gga_x_pw91.mpl",
       "sha256": "26544e586680abd3a174c2932f85ef047f1920073dfbfe98ef4b87c6c8ea5aa6"
     },
-    "gga_c_pw91.c": {
-      "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/src/gga_c_pw91.c",
-      "sha256": "003761f8740b4bb3b8fe25a0007127c5743bf9f8a4660ae1bbda116feae15db7"
-    },
-    "gga_c_pw91.mpl": {
-      "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/maple/gga_exc/gga_c_pw91.mpl",
-      "sha256": "f44994a89e2ade89756db9000e798eb20b280454ffbe9c05f431cc6c319f55ca"
+    "gga_x_wpbeh.mpl": {
+      "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/maple/gga_exc/gga_x_wpbeh.mpl",
+      "sha256": "429835517c3382aeb890b98245f3961e2c6b022c09ce5e5456afdaa5a724385b"
     },
     "hyb_gga_xc_b3lyp.c": {
       "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/src/hyb_gga_xc_b3lyp.c",
@@ -81,6 +85,10 @@
     "lda_x_erf.mpl": {
       "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/maple/lda_exc/lda_x_erf.mpl",
       "sha256": "b1593bceea88e8bcc82cc33b266f7de17e8eb9b4c9220ee87eb10bed60f33c80"
+    },
+    "scaling.mpl": {
+      "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/maple/scaling.mpl",
+      "sha256": "f31206a129f9fb65120f3d35eb1f7da418a4e506eb60af7af59430fafa96c34a"
     },
     "util.mpl": {
       "url": "https://gitlab.com/libxc/libxc/-/raw/7.0.0/maple/util.mpl",

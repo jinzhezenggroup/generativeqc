@@ -103,9 +103,12 @@ function(generativeqc_add_dft_sources target)
       src/integrals/external_electrostatics_cuda.cu
       src/dft/electronic_properties_cuda.cu
       src/dft/periodic_rks_cuda.cu
+      src/dft/periodic_response_cuda.cu
       src/dft/cuda_quadrature.cu
       src/dft/dispersion/d3_cuda.cu
       src/dft/dispersion/d4_cuda.cu
+      src/dft/dispersion/periodic_dispersion_cuda.cu
+      src/integrals/periodic_gaussian_cuda.cu
       src/dft/dispersion/gcp_cuda.cu
       src/dft/dispersion/d4_runtime_cuda.cu
       src/dft/nonlocal_correlation/vv10_runtime_cuda.cu)

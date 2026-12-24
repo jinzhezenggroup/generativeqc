@@ -1,0 +1,7 @@
+{
+  "path": "src/dft/periodic_response_cuda.cu",
+  "reason": "Device-resident cuBLAS and CUDA kernel engine for periodic CPKS HVP and primitive-cell q-point DFPT linearized Coulomb and f_xc response (Issue #805).",
+  "regions": [],
+  "role": "scientific",
+  "subsystem": "xc"
+}

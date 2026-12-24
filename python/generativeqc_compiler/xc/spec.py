@@ -24,6 +24,7 @@ from .pw_maple import pw_maple_provenance
 from .rsh_maple import rsh_maple_provenance
 from .scan_maple import scan_maple_provenance
 from .wb97mv_maple import wb97mv_maple_provenance
+from .wpbeh_maple import wpbeh_maple_provenance
 
 VERSION = "libxc-7.0.0/interior-v1"
 POLARIZED = ("rho_a", "rho_b", "sigma_aa", "sigma_ab", "sigma_bb", "tau_a", "tau_b")
@@ -42,6 +43,8 @@ PUBLIC_COMPONENTS = (
 RSH_COMPONENTS = (
     "GGA_X_B88",
     "GGA_X_ITYH",
+    "GGA_X_WPBEH",
+    "GGA_X_WPBEH_0",
     "LDA_C_VWN",
     "LDA_C_VWN_RPA",
     "GGA_C_LYP",
@@ -179,7 +182,7 @@ class FunctionalSpec:
                     "exchange metadata requires nonnegative exact fractions"
                 )
         has_range_semilocal = any(
-            name in ("GGA_X_ITYH", "MGGA_X_WB97M_V", "MGGA_X_GQC_RXN_3C")
+            name in ("GGA_X_ITYH", "GGA_X_WPBEH", "MGGA_X_WB97M_V", "MGGA_X_GQC_RXN_3C")
             and coefficient
             for name, coefficient in self.components
         )
@@ -362,6 +365,7 @@ class FunctionalSpec:
             for record in (
                 pbe_maple_provenance(self.components),
                 ityh_maple_provenance(self.components, self.range_omega),
+                wpbeh_maple_provenance(self.components, self.range_omega),
                 pw_maple_provenance(self.components),
                 pw91_maple_provenance(self.components),
                 p86_pz_maple_provenance(self.components),

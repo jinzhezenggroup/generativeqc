@@ -204,15 +204,15 @@ def test_illegal_primitives_fail_at_construction(factory: typing.Any) -> None:
         factory(tensor())
 
 
-def test_complex_conjugation_and_mutable_destinations_are_explicitly_unsupported() -> (
-    None
-):
-    with pytest.raises(ValueError, match="real"):
-        TensorSpec(dtype="complex128")
+def test_unsupported_dtypes_and_mutable_destinations_fail_closed() -> None:
+    with pytest.raises(ValueError, match="supported"):
+        TensorSpec(dtype="int32")
     x = tensor()
-    for op in ("conjugate", "scatter_assign", "update", "while", "__import__"):
+    for op in ("scatter_assign", "update", "while", "__import__"):
         with pytest.raises(ValueError, match="unsupported tensor primitive"):
             Node(op, (x,), x.spec.result())
+    with pytest.raises(ValueError, match="complex64 or complex128"):
+        Node("conjugate", (x,), x.spec.result())
     with pytest.raises(ValueError, match="attributes"):
         Node("multiply", (x, x), x.spec.result(), (("out", "x"),))
 

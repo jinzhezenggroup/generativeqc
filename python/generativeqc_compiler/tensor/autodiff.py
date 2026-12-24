@@ -189,7 +189,16 @@ def capabilities() -> dict:
         "rule_version": AD_RULE_VERSION,
         "primitives": sorted(AD_PRIMITIVES),
         "non_differentiable_primitives": sorted(
-            COMPARISONS | LOGICAL_OPS | {"where", "runtime_indexed_max"}
+            COMPARISONS
+            | LOGICAL_OPS
+            | {
+                "where",
+                "runtime_indexed_max",
+                "conjugate",
+                "real",
+                "imag",
+                "complex_compose",
+            }
         ),
         "reference_comparison_where": {
             "version": 1,

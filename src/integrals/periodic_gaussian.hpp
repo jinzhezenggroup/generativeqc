@@ -136,6 +136,18 @@ bool evaluate_periodic_ion_ewald_derivatives(const core::PeriodicCell& cell,
                                              std::array<double, 9>* strain_grad_out,
                                              std::string& error);
 
+#if GENERATIVEQC_HAS_CUDA
+/** CUDA-accelerated exact analytic nuclear gradient dE_ion/dR_I [3 * nat]
+ * and/or homogeneous strain derivative dE_ion/d(eps_{a,b}) [9, row-major] of
+ * the 3-D neutral-cell ion-ion Ewald energy. */
+bool evaluate_periodic_ion_ewald_derivatives_cuda(const core::PeriodicCell& cell,
+                                                  const std::vector<core::Atom>& atoms,
+                                                  int device_id, double eta_override,
+                                                  double tolerance, std::vector<double>* grad_out,
+                                                  std::array<double, 9>* strain_grad_out,
+                                                  std::string& error);
+#endif
+
 /** Evaluate exact analytic nuclear gradient dE_ion/dR_I [3 * nat] (Hartree/Bohr)
  * of the 3-D neutral-cell ion-ion Ewald energy. */
 bool evaluate_periodic_ion_ewald_gradient(const core::PeriodicCell& cell,
