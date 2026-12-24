@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -19,6 +20,7 @@
 #include "dft/ao_grid.hpp"
 #include "dft/grid.hpp"
 #include "integrals/s_integrals.hpp"
+#include "molecule/basis.hpp"
 #include "runtime/web_job_progress.hpp"
 #include "runtime/web_threads.hpp"
 #include "scf/density_fitting.hpp"
@@ -67,9 +69,41 @@ inline Eigen::MatrixXd symmetric_orthogonalizer(const Eigen::MatrixXd& s_mat) {
   const Eigen::MatrixXd& evecs = eig.eigenvectors();
   Eigen::VectorXd inv_sqrt(evals.size());
   for (Eigen::Index i = 0; i < evals.size(); ++i) {
-    inv_sqrt[i] = (evals[i] > 1e-10) ? (1.0 / std::sqrt(evals[i])) : 0.0;
+    if (evals[i] <= 1e-10) {
+      throw std::invalid_argument(
+          "ROHF/ROKS overlap matrix is rank-deficient or linearly dependent.");
+    }
+    inv_sqrt[i] = 1.0 / std::sqrt(evals[i]);
   }
   return evecs * inv_sqrt.asDiagonal() * evecs.transpose();
+}
+
+/** Overflow-safe check that a dense Cartesian ERI tensor (plus spherical output
+ * when basis_representation is spherical) fits within `budget_bytes`. */
+inline bool dense_eri_fits_budget(const generativeqc::core::System& system, std::size_t nao,
+                                  std::uint64_t budget_bytes) {
+  const std::uint64_t cart =
+      static_cast<std::uint64_t>(generativeqc::molecule::cartesian_ao_count(system));
+  if (cart == 0) return false;
+  constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+  if (cart > kMaxU64 / cart) return false;
+  const std::uint64_t cart2 = cart * cart;
+  if (cart2 > kMaxU64 / cart2) return false;
+  const std::uint64_t cart4 = cart2 * cart2;
+  if (cart4 > kMaxU64 / sizeof(double)) return false;
+  std::uint64_t total = cart4 * sizeof(double);
+  if (system.basis_representation == generativeqc::core::kSphericalBasis) {
+    const std::uint64_t n = static_cast<std::uint64_t>(nao);
+    if (n > kMaxU64 / n) return false;
+    const std::uint64_t n2 = n * n;
+    if (n2 > kMaxU64 / n2) return false;
+    const std::uint64_t n4 = n2 * n2;
+    if (n4 > kMaxU64 / sizeof(double)) return false;
+    const std::uint64_t sph_bytes = n4 * sizeof(double);
+    if (total > kMaxU64 - sph_bytes) return false;
+    total += sph_bytes;
+  }
+  return total <= budget_bytes;
 }
 
 /** Re-orthonormalize a warm-start MO matrix C in metric S via Lowdin S_mo^(-1/2). */
@@ -400,11 +434,19 @@ inline RoscfResult solve_roscf_single(const generativeqc::core::System& system,
         "ROKS currently supports semilocal, global-hybrid, and range-separated functionals "
         "without nonlocal VV10 correlation.");
   }
+  if (spec.has_dispersion) {
+    throw std::invalid_argument(
+        "ROKS currently supports pure electronic functionals without dispersion (D3/D4) or "
+        "composite 3c corrections; use unrestricted UKS for dispersion-corrected methods.");
+  }
+  if (spec.has_pt2) {
+    throw std::invalid_argument(
+        "ROKS does not support double-hybrid (PT2) functionals; use unrestricted UKS instead.");
+  }
 
   unsigned max_l = 0;
   for (const auto& sh : system.shells) max_l = std::max(max_l, sh.angular_momentum);
-  const bool use_dense_eri = (auxiliary == nullptr && max_l > 3);
-  const auto ints = generativeqc::integrals::build_integrals(system, false, use_dense_eri);
+  auto ints = generativeqc::integrals::build_integrals(system, false, false);
   const std::size_t nao = ints.nbf;
   const auto n = static_cast<Eigen::Index>(nao);
   if (n_alpha > nao) throw std::invalid_argument("ROHF/ROKS electrons exceed basis size.");
@@ -416,7 +458,7 @@ inline RoscfResult solve_roscf_single(const generativeqc::core::System& system,
       0.5 * (to_eigen_rm(ints.hcore, n) + to_eigen_rm(ints.hcore, n).transpose());
   const Eigen::MatrixXd x_mat = symmetric_orthogonalizer(s_mat);
 
-  // Prepare native J/K provider (DF -> Packed -> Direct -> Dense).
+  // Prepare native J/K provider (DF -> Packed -> Direct -> bounded Dense).
   std::optional<generativeqc::scf::DensityFittingThreeCenter> df_b;
   std::optional<generativeqc::integrals::PackedSphericalEri> packed_eri;
   std::unique_ptr<generativeqc::integrals::CoulombShellStream> stream;
@@ -432,24 +474,44 @@ inline RoscfResult solve_roscf_single(const generativeqc::core::System& system,
   const auto fock_strat =
       generativeqc::scf::resolve_fock_build(fock_spec, generativeqc::scf::FockBackend::Cpu);
 
+  constexpr std::uint64_t kEriBudgetBytes =
+#ifdef __EMSCRIPTEN_PTHREADS__
+      256ULL << 20;
+#else
+      128ULL << 20;
+#endif
   if (auxiliary && max_l <= 3) {
     auto raw_df =
         generativeqc::integrals::build_density_fitting_integrals(system, *auxiliary, false, 0.0);
     auto metric = generativeqc::scf::factor_density_fitting_metric(raw_df.metric, raw_df.naux);
     df_b = generativeqc::scf::orthonormalize_density_fitting_three_center(raw_df.three_center,
                                                                           raw_df.nbf, metric, true);
-  } else if (!use_dense_eri) {
-    const std::size_t packed_bytes =
-        generativeqc::integrals::PackedSphericalEri::required_bytes(nao);
-    if (packed_bytes <= (128ULL << 20)) {
-      packed_eri.emplace(generativeqc::integrals::build_packed_coulomb_eri(system, 128ULL << 20));
-    } else {
+  } else {
+    bool fits_packed = false;
+    if (system.basis_representation == generativeqc::core::kSphericalBasis && max_l <= 4) {
+      try {
+        fits_packed =
+            generativeqc::integrals::PackedSphericalEri::required_bytes(nao) <= kEriBudgetBytes;
+      } catch (const std::overflow_error&) {
+        fits_packed = false;
+      }
+    }
+    if (fits_packed) {
+      packed_eri.emplace(generativeqc::integrals::build_packed_coulomb_eri(
+          system, static_cast<std::size_t>(kEriBudgetBytes)));
+    } else if (max_l <= 3) {
       stream =
           std::make_unique<generativeqc::integrals::CoulombShellStream>(system, 1e-12, 64ULL << 20);
+    } else if (dense_eri_fits_budget(system, nao, 128ULL << 20)) {
+      ints = generativeqc::integrals::build_integrals(system, false, true);
+    } else {
+      throw std::length_error(
+          "ROHF/ROKS high-angular-momentum (g-shell) ERI storage exceeds browser memory budget; "
+          "use a smaller basis or spherical shells.");
     }
   }
   if (need_lr_k) {
-    if (nao * nao * nao * nao * sizeof(double) > (128ULL << 20))
+    if (!dense_eri_fits_budget(system, nao, 128ULL << 20))
       throw std::length_error("Range-separated ROKS exceeds browser ERI memory budget.");
     lr_eri = generativeqc::integrals::build_range_eri(
         system, generativeqc::integrals::CoulombRange::Long, spec.range_omega);

@@ -340,6 +340,8 @@ struct ResponseMethodSpec {
   double c_hf_lr{0.0};
   double range_omega{0.0};
   bool has_nonlocal_correlation{false};
+  bool has_dispersion{false};
+  bool has_pt2{false};
   unsigned ingredient_mask{0};  // 1=LDA, 7=GGA, 15=mGGA
   generativeqc::dft::GridSpec grid_spec{generativeqc::dft::default_grid_spec()};
   std::function<generativeqc::dft::SemilocalPointValue(const double[2], const double (&)[2][3],
@@ -406,6 +408,8 @@ inline ResponseMethodSpec resolve_response_method(std::string_view method_name, 
       generativeqc::methods::detail::dft_options(desc, GENERATIVEQC_BACKEND_CPU_REFERENCE, plan);
   spec.is_dft = true;
   spec.has_nonlocal_correlation = plan.nonlocal_correlation;
+  spec.has_dispersion = named->dispersion.kind != 0 || named->dispersion.composite_profile != 0;
+  spec.has_pt2 = named->pt2.active();
   spec.grid_spec = generativeqc::dft::default_grid_spec();
   spec.grid_spec.radial_points = default_grid.radial_points;
 

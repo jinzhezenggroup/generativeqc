@@ -111,7 +111,7 @@ export function supportsScfDf(group, entry) {
   if (isBuiltinBasisMethod(group)) return false;
   if (entry.basis && !group.dft) return false;
   return group.dft || group.id === "hf" || group.id === "casscf" ||
-         group.id === "ccsd" || group.id === "ccsd(t)";
+         entry.name === "uccsd" || entry.name === "uccsd(t)";
 }
 
 const minimalBases = new Set(["", "sto-3g", "3-21g"]);
@@ -241,7 +241,7 @@ export function organizeMethods(catalog, multiplicity, query = "", lang = "zh", 
 export function chooseMethod(group, multiplicity, spinMode = "auto") {
   if (!group || !Number.isInteger(multiplicity) || multiplicity < 1) return undefined;
   if (spinMode === "unrestricted") {
-    return group.unrestricted ?? group.any ?? group.restricted;
+    return group.unrestricted ?? group.any ?? (multiplicity === 1 ? group.restricted : undefined);
   }
   if (spinMode === "restricted_open" && multiplicity > 1) {
     if (group.dft || group.id === "hf") return group.unrestricted;

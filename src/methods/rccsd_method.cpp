@@ -1037,8 +1037,9 @@ RccsdNativeState run_rccsd_native_state(
       df_reference ? (reference_auxiliary ? reference_auxiliary : correlation_auxiliary) : nullptr;
   scf::cuda_execution::CudaDfSourcePolicy correlation_policy;
 #if GENERATIVEQC_HAS_CUDA
-  if (!df_reference && std::any_of(system.shells.begin(), system.shells.end(),
-                                   [](const auto& shell) { return shell.angular_momentum > 3; }))
+  if (execution.cuda_requested() && !df_reference &&
+      std::any_of(system.shells.begin(), system.shells.end(),
+                  [](const auto& shell) { return shell.angular_momentum > 3; }))
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "CUDA orbital g correlation requires a full-DF reference");
   const auto validate_df_auxiliary = [&](const core::System& aux) {

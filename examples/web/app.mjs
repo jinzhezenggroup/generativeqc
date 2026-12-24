@@ -112,6 +112,7 @@ import {
   extraBases,
   extendedBuiltinBases,
   buildBasisChoices,
+  inferBasisRepresentation,
   isAuxiliaryBasis,
   isExternalBasisChoice,
   packBasis,
@@ -1893,10 +1894,7 @@ async function showBasisStatus() {
   retryBasis.hidden = !hasError;
   detail.dataset.error = hasError;
   if (data) {
-    if (!basisRepresentation.value && !data.representation && choice !== "local-bse") {
-      basisRepresentation.value = "spherical";
-    }
-    const rep = basisRepresentation.value || data.representation;
+    const rep = inferBasisRepresentation(data, model?.numbers ?? [], basisRepresentation.value);
     const repLabel = rep === "spherical" ? tr("basisRepSpherical")
       : rep === "cartesian" ? tr("basisRepCartesian") : tr("basisRepSelect");
     const coverage = choice === "local-bse"
@@ -5684,11 +5682,23 @@ function submit(geometry, {task = null} = {}) {
     messageKey("mlipWasmRequired", undefined, true);
     return;
   }
+  const brokenSymmetry = spinMode === "unrestricted" && spinVal === 1;
+  const restrictedOpen = spinMode === "restricted_open" && spinVal > 1;
+  if (executeRemotely && (brokenSymmetry || restrictedOpen || selected.name === "casscf")) {
+    const en = currentLang === "en";
+    message(
+      en
+        ? "CASSCF, ROHF/ROKS, and broken-symmetry singlet UHF/UKS currently run on the local WebAssembly engine. Switch Engine to Local WASM."
+        : "CASSCF、ROHF/ROKS 与破缺对称单重态 UHF/UKS 目前仅支持本地 WebAssembly 引擎，请将计算引擎切换为本地 WASM。",
+      true,
+    );
+    return;
+  }
   const canScfDf = supportsScfDf(group, selected);
   const job = {...model, method: selected.name, basis: isBuiltinBasisMethod(selected.name) ? "" : (selected.basis || basis.value), charge: Number(charge.value),
     multiplicity: spinVal, withForces: selected.forces && checkbox.checked,
-    brokenSymmetry: spinMode === "unrestricted" && spinVal === 1,
-    restrictedOpen: spinMode === "restricted_open" && spinVal > 1,
+    brokenSymmetry,
+    restrictedOpen,
     ...(selected.name === "casscf" ? {casscf: activeCasscfSpace()} : {}),
     optimize: Boolean(geometry) || isTs,
     ...(isTs ? {task: "ts"} : {}),
@@ -6044,7 +6054,7 @@ function commitFilteredMethod({clearFilter = false, focusSelect = false} = {}) {
   if (focusSelect) method.focus();
 }
 
-for (const control of [method, basis, basisRepresentation, charge, multiplicity, spinReference, grid]) if (control) control.addEventListener("change", () => {
+for (const control of [method, basis, basisRepresentation, charge, multiplicity, spinReference, casscfElectrons, casscfOrbitals, grid]) if (control) control.addEventListener("change", () => {
   if (control === method && method.value) {
     preferredMethod = method.value;
     methodInteractedWhileFiltered = false;
@@ -6079,7 +6089,7 @@ for (const control of [method, basis, basisRepresentation, charge, multiplicity,
   }
   persistSession();
 });
-for (const control of [charge, multiplicity, grid]) control.addEventListener("input", () => {
+for (const control of [charge, multiplicity, casscfElectrons, casscfOrbitals, grid]) if (control) control.addEventListener("input", () => {
   if (control === grid) {
     setCustomAccuracyPreset();
     const val = Number(grid.value);
@@ -7970,7 +7980,9 @@ async function downloadOfflinePack() {
       "./webgpu-compute.mjs", "./webgpu-orbitals.mjs", "./webgpu-rij.mjs", "./webgpu-xc.mjs",
       "./webgpu-xc-worker.mjs", "./worker.mjs",
       "./basis-data/6-31g.json", "./basis-data/6-31g-d.json", "./basis-data/6-31g-dp.json",
+      "./basis-data/6-31+g-d.json", "./basis-data/6-311++g-dp.json",
       "./basis-data/cc-pvdz.json", "./basis-data/cc-pvtz.json", "./basis-data/aug-cc-pvdz.json",
+      "./basis-data/aug-cc-pvtz.json", "./basis-data/aug-cc-pvqz.json",
       "./basis-data/def2-svp.json", "./basis-data/def2-tzvp.json", "./basis-data/def2-tzvpp.json", "./basis-data/sto-3g.json",
       "./basis-data/cc-pvdz-rifit.json",
       "./basis-data/def2-svp-rifit.json", "./basis-data/def2-tzvp-rifit.json",
@@ -8547,6 +8559,23 @@ function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false, 
   if (isRemote && mlipSelected && !worker) {
     throw new Error(tr("mlipWasmRequired"));
   }
+  const brokenSymmetry = spinMode === "unrestricted" && spinVal === 1;
+  const restrictedOpen = spinMode === "restricted_open" && spinVal > 1;
+  const hasConstraints = Array.isArray(constraints) && constraints.length > 0;
+  if (executeRemotely && (brokenSymmetry || restrictedOpen || selected.name === "casscf" || hasConstraints)) {
+    throw new Error(
+      currentLang === "en"
+        ? "CASSCF, ROHF/ROKS, broken-symmetry singlet UHF/UKS, and constrained relaxed scans currently require the local WebAssembly engine."
+        : "CASSCF、ROHF/ROKS、破缺对称单重态与受约束柔性扫描目前仅支持本地 WebAssembly 引擎。",
+    );
+  }
+  if (mlipSelected && optimizeStep && hasConstraints) {
+    throw new Error(
+      currentLang === "en"
+        ? "Relaxed PES scans with geometry constraints are not yet supported for MLIP methods; use Rigid scan or a quantum chemistry method."
+        : "MLIP 暂不支持带几何约束的柔性扫描；请改用刚性扫描或量子化学方法。",
+    );
+  }
   const useActiveBasis = !methodGroupId || methodGroupId === method.value;
   const canScfDf = supportsScfDf(group, selected);
   let solvationConfig = {active: false, id: "none", dielectric: 1.0};
@@ -8560,12 +8589,12 @@ function buildStepJobPayload(geom, {methodGroupId = null, optimizeStep = false, 
     basis: isBuiltinBasisMethod(targetGroupId) ? "" : (selected.basis || basis.value),
     charge: chargeVal,
     multiplicity: spinVal,
-    brokenSymmetry: spinMode === "unrestricted" && spinVal === 1,
-    restrictedOpen: spinMode === "restricted_open" && spinVal > 1,
+    brokenSymmetry,
+    restrictedOpen,
     ...(selected.name === "casscf" ? {casscf: activeCasscfSpace()} : {}),
     withForces: Boolean(optimizeStep),
     optimize: Boolean(optimizeStep),
-    ...(Array.isArray(constraints) && constraints.length ? {constraints} : {}),
+    ...(hasConstraints ? {constraints} : {}),
     wasmThreads,
     scfDensityFittingAvailable: canScfDf,
     remoteBackend: executeRemotely,
@@ -8662,6 +8691,32 @@ async function runPesScan() {
 
   const baseModel = {numbers: model.numbers.slice(), coordinates: model.coordinates.slice()};
   const scanMode = scanModeSelect?.value === "relaxed" ? "relaxed" : "rigid";
+  const activeGroup = catalog.get(method.value);
+  const activeSelected = chooseMethod(activeGroup, Number(multiplicity.value), activeSpinMode());
+  if (scanMode === "relaxed") {
+    const en = currentLang === "en";
+    if (!activeSelected?.forces) {
+      scanStatusEl.textContent = en
+        ? "The selected method does not support forces required for relaxed PES scans; use Rigid scan."
+        : "当前方法不支持柔性扫描所需的解析/数值力；请改用刚性扫描。";
+      scanStatusEl.dataset.error = "true";
+      return;
+    }
+    if (isMlipMethod(activeSelected.name)) {
+      scanStatusEl.textContent = en
+        ? "Relaxed PES scans with geometry constraints are not yet supported for MLIP methods; use Rigid scan or a quantum chemistry method."
+        : "MLIP 暂不支持带几何约束的柔性扫描；请改用刚性扫描或量子化学方法。";
+      scanStatusEl.dataset.error = "true";
+      return;
+    }
+    if (backendMode === "remote") {
+      scanStatusEl.textContent = en
+        ? "Relaxed PES scans with geometry constraints currently require the local WebAssembly engine; switch Engine to Local or use Rigid scan."
+        : "带约束的柔性扫描目前仅支持本地 WebAssembly 引擎；请切换为本地引擎或改用刚性扫描。";
+      scanStatusEl.dataset.error = "true";
+      return;
+    }
+  }
   const constraintKind = atoms.length === 2 ? "distance" : atoms.length === 3 ? "angle" : "dihedral";
   const methodLabel = (catalog.get(method.value)?.label || method.value || "").toUpperCase();
   scanState = {

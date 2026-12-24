@@ -28,7 +28,8 @@ struct UnrestrictedFitting {
    * separately once constructed. */
   std::size_t reference_capacity(const core::System& system, unsigned history,
                                  bool include_derivatives = true, bool cuda = false) const {
-    auto result = posthf::uhf_reference_capacity(system, history, !full_reference && !cuda);
+    auto result = posthf::uhf_reference_capacity(system, history, !full_reference && !cuda,
+                                                 !include_derivatives);
     const auto nbf = molecule::ao_count(system);
     if (include_derivatives) {
       // PreparedFockPlan materializes coordinate-indexed one-electron overlap

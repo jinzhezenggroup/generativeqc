@@ -54,6 +54,7 @@ def test_provider_schedule_checks_attempt_deltas(tmp_path: Path) -> None:
         tmp_path,
         r"""
 #include <vector>
+#include "core/work_budget.hpp"
 #include "posthf/native_provider.hpp"
 using namespace generativeqc;
 void validate(const posthf::ProviderWork& initial_work, const posthf::ProviderWork& provider_work) {

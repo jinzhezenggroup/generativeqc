@@ -793,7 +793,7 @@ class HessianCli(unittest.TestCase):
                 "--cpu-packed-eri-budget-bytes",
                 str(1 << 20),
             ),
-            "packed Coulomb ERIs require a real spherical s/p/d/f/g basis",
+            "packed Coulomb ERIs require a real spherical s/p/d/f basis",
         )
 
     def test_cpu_work_refusal_publishes_no_prefix_or_electronic_only_result(

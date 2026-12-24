@@ -223,7 +223,7 @@ def test_native_unrestricted_explicit_work_policy(
     with pytest.raises(RuntimeError, match="budget"):
         _calculator("uccsd", correlation_memory_budget_bytes=1024).singlepoint(atoms)
     monkeypatch.setenv("GENERATIVEQC_CORRELATION_MAX_SCALAR_WORK", "0")
-    with pytest.raises(RuntimeError, match="error 1:.*positive size_t decimal integer"):
+    with pytest.raises(RuntimeError, match="error 1:.*positive uint64 decimal integer"):
         _calculator("uccsd").singlepoint(atoms)
 
 

@@ -166,6 +166,39 @@ function assertClose(actual, expected, tol = 1e-9, label = "") {
   assert.match(svg, /Gap 14\.97 eV/);
   assert.match(svg, /— O</);
   assert.match(svg, /— H</);
+
+  // Signed Mulliken PDOS (weights 11/7 > 1 and -4/7 < 0) must stay inside SVG vertical bounds.
+  const norm = 1 / Math.sqrt(0.35);
+  const signedSource = {
+    natom: 2,
+    nao: 2,
+    shells: [
+      {atom: 0, angularMomentum: 0, aoBegin: 0, aoCount: 1},
+      {atom: 1, angularMomentum: 0, aoBegin: 1, aoCount: 1},
+    ],
+    overlap: new Float64Array([1.0, 0.9, 0.9, 1.0]),
+    channels: [{
+      occupied: 1,
+      energies: [-0.2, 0.4],
+      moVectors: [
+        1.0 * norm, -0.5 * norm,
+        0.0, 1.0,
+      ],
+    }],
+  };
+  const signedDos = computeDosCurves(signedSource, [8, 1], {spin: 0, fwhmEv: 0.6, points: 100});
+  assert.ok(signedDos.minDos < -0.1, "negative Mulliken PDOS recorded in minDos");
+  const tdosMax = Math.max(...signedDos.tdos);
+  assert.ok(signedDos.maxDos > tdosMax * 1.4, "exceeding >100% Mulliken PDOS recorded in maxDos");
+  const signedSvg = renderDosSvg(signedDos, {tdosLabel: "TDOS"});
+  const polylines = [...signedSvg.matchAll(/points="([^"]+)"/g)];
+  assert.ok(polylines.length >= 3);
+  for (const m of polylines) {
+    for (const pair of m[1].trim().split(/\s+/)) {
+      const y = Number(pair.split(",")[1]);
+      assert.ok(y >= 21.9 && y <= 124.1, `DOS polyline y=${y} must stay inside plot bounds [22, 124]`);
+    }
+  }
 }
 
 // Regression: mixed-sign ESP triangle [-1, +1, +1] must split along V=0 zero crossing

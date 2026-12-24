@@ -314,6 +314,7 @@ struct OrbitalSnapshot {
   std::optional<generativeqc::dft::AoBasis> basis;
   bool cartesian = false;
   std::vector<std::size_t> occupied;
+  std::vector<double> fractional_occupations;
   std::vector<generativeqc::scf::reference::EigenResult> channels;
   Eigen::MatrixXd p_total;
   std::optional<web_properties::ElectronicProperties> properties;
@@ -374,10 +375,13 @@ void capture_vibration_dipole(const generativeqc::core::System& system,
   }
 }
 
-/** Retain only the basis evaluator, canonical orbitals, and electronic properties, not a prepared
- * SCF plan. */
-void save_orbitals(const generativeqc::core::System& system, std::span<const std::size_t> occupied,
-                   std::span<generativeqc::scf::reference::EigenResult> channels) {
+/** Retain only the basis evaluator, canonical/natural orbitals, and electronic properties, not a
+ * prepared SCF plan. Optional `fractional_occupations` preserves exact CASSCF 1-RDM weights. */
+void save_orbitals_with_occupations(const generativeqc::core::System& system,
+                                    std::span<const std::size_t> occupied,
+                                    std::span<generativeqc::scf::reference::EigenResult> channels,
+                                    std::span<const double> fractional_occupations,
+                                    std::optional<double> spin_squared_override) {
   OrbitalSnapshot snapshot;
   for (std::size_t spin = 0; spin < channels.size(); ++spin) {
     const auto& channel = channels[spin];
@@ -395,11 +399,14 @@ void save_orbitals(const generativeqc::core::System& system, std::span<const std
     snapshot.basis.emplace(system);
   snapshot.cartesian = system.basis_representation == GENERATIVEQC_BASIS_CARTESIAN;
   snapshot.occupied.assign(occupied.begin(), occupied.end());
+  snapshot.fractional_occupations.assign(fractional_occupations.begin(),
+                                         fractional_occupations.end());
   snapshot.channels.assign(std::make_move_iterator(channels.begin()),
                            std::make_move_iterator(channels.end()));
   try {
     snapshot.properties = web_properties::compute_electronic_properties(
-        snapshot.system, snapshot.occupied, snapshot.channels, snapshot.p_total);
+        snapshot.system, snapshot.occupied, snapshot.channels, snapshot.p_total,
+        snapshot.fractional_occupations, spin_squared_override);
   } catch (...) {
     // Property post-processing is optional and must never fail the SCF result.
     snapshot.properties.reset();
@@ -407,6 +414,11 @@ void save_orbitals(const generativeqc::core::System& system, std::span<const std
   snapshot.solvation_dielectric = solvation_config.dielectric;
   snapshot.solvation_solvent = solvation_config.solvent;
   last_orbitals.emplace(std::move(snapshot));
+}
+
+void save_orbitals(const generativeqc::core::System& system, std::span<const std::size_t> occupied,
+                   std::span<generativeqc::scf::reference::EigenResult> channels) {
+  save_orbitals_with_occupations(system, occupied, channels, {}, std::nullopt);
 }
 
 /** Make nonfinite native sentinels explicit rather than emitting invalid JSON. */
@@ -433,7 +445,8 @@ void append_orbitals(std::ostream& out, const OrbitalSnapshot& snapshot) {
   out << "]}";
   if (snapshot.properties) {
     const bool can_density = snapshot.basis.has_value();
-    const bool can_spin_density = can_density && snapshot.channels.size() == 2;
+    const bool can_spin_density =
+        can_density && snapshot.channels.size() == 2 && snapshot.fractional_occupations.empty();
     const bool can_esp = snapshot.p_total.size() > 0 && can_density;
     web_properties::append_electronic_properties(out, *snapshot.properties, can_density,
                                                  can_spin_density, can_esp);
@@ -2350,6 +2363,10 @@ class Model {
       return generativeqc::System(local_context, local_atoms, basis_, charge_, multiplicity_);
     }();
     if (method_ == "casscf") {
+      if (solvation_config.dielectric > 1.0) {
+        throw std::invalid_argument(
+            "Implicit C-PCM solvation is not yet supported for CASSCF; switch solvent to Vacuum.");
+      }
       std::optional<generativeqc::System> auxiliary_system;
       if (auxiliary_) {
         auxiliary_system.emplace(local_context, local_atoms, auxiliary_->descriptor(), charge_,
@@ -2374,20 +2391,24 @@ class Model {
           auxiliary_system ? &auxiliary_system->get()->data : nullptr, forces,
           solver_overrides.max_scf_iterations, solver_overrides.energy_tolerance,
           solver_overrides.density_tolerance, capture_outputs);
+      if (!cas.converged) {
+        throw std::runtime_error(
+            "CASSCF(" + std::to_string(cas.active_electrons) + "," +
+            std::to_string(cas.active_orbitals) + ") did not converge within " +
+            std::to_string(cas.macro_iterations) + " macro-iterations (orbital gradient RMS = " +
+            std::to_string(cas.orbital_gradient_rms) + ").");
+      }
       if (capture_outputs) {
         job_progress::report(job_progress::Phase::Results);
-        if (multiplicity_ == 1) {
-          std::array<std::size_t, 1> cas_occ{cas.core_orbitals + cas.active_electrons / 2};
-          std::array<generativeqc::scf::reference::EigenResult, 1> cas_ch{cas.orbitals};
-          save_orbitals(sys_data, cas_occ, cas_ch);
-        } else {
-          const std::size_t na = (nelec + multiplicity_ - 1) / 2;
-          const std::size_t nb = nelec - na;
-          std::array<std::size_t, 2> cas_occ{na, nb};
-          std::array<generativeqc::scf::reference::EigenResult, 2> cas_ch{cas.orbitals,
-                                                                          cas.orbitals};
-          save_orbitals(sys_data, cas_occ, cas_ch);
-        }
+        // Natural orbitals are spin-averaged and carry exact fractional occupations
+        // in `cas.full_occupations`; retain them explicitly so dipole, charges,
+        // ESP, and real-space density sampling use the true CASSCF 1-RDM.
+        const std::size_t nominal_occ =
+            std::min(nao, cas.core_orbitals + (cas.active_electrons + 1) / 2);
+        std::array<std::size_t, 1> cas_occ{nominal_occ};
+        std::array<generativeqc::scf::reference::EigenResult, 1> cas_ch{cas.orbitals};
+        save_orbitals_with_occupations(sys_data, cas_occ, cas_ch, cas.full_occupations,
+                                       cas.spin_squared);
         if (last_orbitals) {
           last_orbitals->method_name = method_;
           last_orbitals->grid_level = grid_level_;
@@ -2519,6 +2540,11 @@ class Model {
     const bool use_roscf =
         spin_mode_config.restricted_open && multiplicity_ > 1 && mean_field && !xtb;
     if (use_roscf) {
+      if (solvation_config.dielectric > 1.0) {
+        throw std::invalid_argument(
+            "Implicit C-PCM solvation is not yet supported for ROHF/ROKS; switch solvent to "
+            "Vacuum or use unrestricted UHF/UKS.");
+      }
       if (capture_outputs) last_orbitals.reset();
       if (capture_outputs) job_progress::report(job_progress::Phase::Electronic);
       const auto ro = web_roscf::evaluate_roscf(
@@ -3001,6 +3027,8 @@ class Model {
       const auto family = generativeqc::method_capabilities(options.method).family;
       mean_field_ = family == GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK ||
                     family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL;
+      const bool correlated_method = family == GENERATIVEQC_METHOD_FAMILY_COUPLED_CLUSTER ||
+                                     family == GENERATIVEQC_METHOD_FAMILY_PERTURBATION;
       generativeqc_initial_guess_options auto_guess{};
       auto_guess.struct_size = sizeof(auto_guess);
       auto_guess.abi_version = GENERATIVEQC_ABI_VERSION;
@@ -3018,9 +3046,9 @@ class Model {
         options.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE;
         options.density_fitting_auxiliary_basis = auxiliary_system->get();
       } else if (model.auxiliary_) {
-        if (!mean_field_ || xtb)
+        if ((!mean_field_ && !correlated_method) || xtb)
           throw std::invalid_argument(
-              "Auxiliary basis data is only used for DF-CCSD(T), HF, or KS-DFT.");
+              "Auxiliary basis data is only used for correlated post-HF, HF, or KS-DFT.");
         auxiliary_system.emplace(context_, local_atoms, model.auxiliary_->descriptor(),
                                  model.charge_, model.multiplicity_,
                                  model.auxiliary_->representation);
@@ -4220,7 +4248,7 @@ extern "C" int gqc_web_sample_density(unsigned mode, unsigned nx, unsigned ny, u
           throw std::invalid_argument("Invalid density grid.");
         web_properties::sample_density_grid(*last_orbitals->basis, last_orbitals->occupied,
                                             last_orbitals->channels, mode, nx, ny, nz, grid, output,
-                                            capacity);
+                                            capacity, last_orbitals->fractional_occupations);
       },
       false);
 }
@@ -4351,20 +4379,42 @@ extern "C" int gqc_web_sample_plane(const double* origin, const double* u_vec, c
         }
 
         // Pack occupied MO matrices [nao x nocc] for vectorized Eigen contractions.
-        const std::size_t nocc_a = last_orbitals->occupied[0];
-        const std::size_t nocc_b = restricted ? 0 : last_orbitals->occupied[1];
-        Eigen::MatrixXd c_a(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_a));
-        for (std::size_t ao = 0; ao < nao; ++ao)
-          for (std::size_t mo = 0; mo < nocc_a; ++mo)
-            c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
-                last_orbitals->channels[0].vectors[ao * nao + mo];
+        // For CASSCF fractional natural occupations, weight each occupied natural orbital
+        // by sqrt(n_k / 2) in the restricted branch so 2 * ||phi * C_w||^2 = sum_k n_k psi_k^2.
+        const bool use_fractional = last_orbitals->fractional_occupations.size() == nao;
+        std::size_t nocc_a = 0;
+        std::size_t nocc_b = 0;
+        Eigen::MatrixXd c_a;
         Eigen::MatrixXd c_b;
-        if (!restricted) {
-          c_b.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_b));
+        if (use_fractional) {
+          std::vector<std::pair<std::size_t, double>> weighted;
+          for (std::size_t mo = 0; mo < nao; ++mo) {
+            const double occ = last_orbitals->fractional_occupations[mo];
+            if (occ > 1e-12) weighted.emplace_back(mo, std::sqrt(0.5 * occ));
+          }
+          nocc_a = weighted.size();
+          c_a.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_a));
+          for (std::size_t col = 0; col < nocc_a; ++col) {
+            const auto [mo, scale] = weighted[col];
+            for (std::size_t ao = 0; ao < nao; ++ao)
+              c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(col)) =
+                  scale * last_orbitals->channels[0].vectors[ao * nao + mo];
+          }
+        } else {
+          nocc_a = last_orbitals->occupied[0];
+          nocc_b = restricted ? 0 : last_orbitals->occupied[1];
+          c_a.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_a));
           for (std::size_t ao = 0; ao < nao; ++ao)
-            for (std::size_t mo = 0; mo < nocc_b; ++mo)
-              c_b(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
-                  last_orbitals->channels[1].vectors[ao * nao + mo];
+            for (std::size_t mo = 0; mo < nocc_a; ++mo)
+              c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
+                  last_orbitals->channels[0].vectors[ao * nao + mo];
+          if (!restricted) {
+            c_b.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_b));
+            for (std::size_t ao = 0; ao < nao; ++ao)
+              for (std::size_t mo = 0; mo < nocc_b; ++mo)
+                c_b(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
+                    last_orbitals->channels[1].vectors[ao * nao + mo];
+          }
         }
 
         const unsigned order = (field_kind == 0) ? 0u : ((field_kind == 5) ? 2u : 1u);
@@ -5618,6 +5668,10 @@ extern "C" const char* gqc_web_check_stability() {
           // (external RKS->UKS), including hybrid/range-separated exact exchange and f_xc kernel.
           const auto spec = web_spectra::resolve_response_method(last_orbitals->method_name,
                                                                  last_orbitals->grid_level, false);
+          if (spec.has_nonlocal_correlation)
+            throw std::invalid_argument(
+                "Stability analysis is not yet supported for nonlocal-correlation (VV10) "
+                "functionals because the nonlocal response kernel is omitted.");
           const generativeqc::core::System* aux =
               last_orbitals->auxiliary_system ? &(*last_orbitals->auxiliary_system) : nullptr;
           web_spectra::ResponseOperator resp_op(last_orbitals->system, *last_orbitals->basis, nocc,
@@ -5667,11 +5721,34 @@ extern "C" const char* gqc_web_check_stability() {
           for (std::size_t a = 0; a < nvirb; ++a)
             diag[dima + i * nvirb + a] = cb.values[noccb + a] - cb.values[i];
         double c_hf = 1.0;
+        double c_hf_lr = 0.0;
+        std::vector<double> lr_eri;
+        std::optional<generativeqc::scf::ResolvedFockBuild> strat_lr;
         std::optional<web_spectra::UksXcKernel> uks_xc;
         if (!is_pure_hf) {
           const auto spec = web_spectra::resolve_response_method(last_orbitals->method_name,
                                                                  last_orbitals->grid_level, true);
+          if (spec.has_nonlocal_correlation)
+            throw std::invalid_argument(
+                "Stability analysis is not yet supported for nonlocal-correlation (VV10) "
+                "functionals because the nonlocal response kernel is omitted.");
           c_hf = spec.c_hf_full;
+          c_hf_lr = spec.c_hf_lr;
+          if (std::abs(c_hf_lr) > 1e-14 && spec.range_omega > 0.0) {
+            if (!web_roscf::detail::dense_eri_fits_budget(last_orbitals->system, n, 128ULL << 20))
+              throw std::length_error(
+                  "Range-separated UKS stability analysis exceeds browser ERI memory budget.");
+            lr_eri = generativeqc::integrals::build_range_eri(
+                last_orbitals->system, generativeqc::integrals::CoulombRange::Long,
+                spec.range_omega);
+            auto spec_lr =
+                generativeqc::scf::make_hf_fock_spec(generativeqc::scf::FockSpin::Unrestricted,
+                                                     generativeqc::scf::FockApproximation::Exact);
+            spec_lr.derivative_order = 0;
+            spec_lr.coulomb.present = false;
+            strat_lr.emplace(generativeqc::scf::resolve_fock_build(
+                spec_lr, generativeqc::scf::FockBackend::Cpu));
+          }
           if (spec.is_dft) {
             uks_xc.emplace(last_orbitals->system, *last_orbitals->basis, nocca, ca, noccb, cb,
                            spec);
@@ -5690,6 +5767,10 @@ extern "C" const char* gqc_web_check_stability() {
               dimb ? build_sym_transition(cb.vectors, noccb, nvirb, x.subspan(dima, dimb))
                    : std::vector<double>(n * n, 0.0);
           const auto jk = generativeqc::scf::build_shell_direct_jk(strat_uhf, stream, da, db);
+          std::optional<generativeqc::scf::DirectJkMatrices> jk_lr;
+          if (strat_lr) {
+            jk_lr = generativeqc::scf::build_exact_direct_jk(*strat_lr, n, lr_eri, da, db);
+          }
           std::vector<double> vxc_a_vec, vxc_b_vec;
           if (uks_xc) {
             const auto nn = static_cast<Eigen::Index>(n);
@@ -5711,20 +5792,25 @@ extern "C" const char* gqc_web_check_stability() {
             const auto ka = std::abs(c_hf) > 1e-14
                                 ? project_ov(ca.vectors, jk.exchange_alpha, nocca, nvira)
                                 : std::vector<double>(dima, 0.0);
+            const auto klra = jk_lr ? project_ov(ca.vectors, jk_lr->exchange_alpha, nocca, nvira)
+                                    : std::vector<double>(dima, 0.0);
             const auto xa = uks_xc ? project_ov(ca.vectors, vxc_a_vec, nocca, nvira)
                                    : std::vector<double>(dima, 0.0);
             for (std::size_t p = 0; p < dima; ++p)
-              y[p] = diag[p] * x[p] + ja[p] - c_hf * ka[p] + xa[p];
+              y[p] = diag[p] * x[p] + ja[p] - c_hf * ka[p] - c_hf_lr * klra[p] + xa[p];
           }
           if (dimb) {
             const auto jb = project_ov(cb.vectors, jk.coulomb, noccb, nvirb);
             const auto kb = std::abs(c_hf) > 1e-14
                                 ? project_ov(cb.vectors, jk.exchange_beta, noccb, nvirb)
                                 : std::vector<double>(dimb, 0.0);
+            const auto klrb = jk_lr ? project_ov(cb.vectors, jk_lr->exchange_beta, noccb, nvirb)
+                                    : std::vector<double>(dimb, 0.0);
             const auto xb = uks_xc ? project_ov(cb.vectors, vxc_b_vec, noccb, nvirb)
                                    : std::vector<double>(dimb, 0.0);
             for (std::size_t p = 0; p < dimb; ++p)
-              y[dima + p] = diag[dima + p] * x[dima + p] + jb[p] - c_hf * kb[p] + xb[p];
+              y[dima + p] =
+                  diag[dima + p] * x[dima + p] + jb[p] - c_hf * kb[p] - c_hf_lr * klrb[p] + xb[p];
           }
           return y;
         };

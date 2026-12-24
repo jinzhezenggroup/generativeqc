@@ -57,7 +57,8 @@ inline std::size_t one_electron_response_capacity(const core::System& system) {
 }
 
 inline std::size_t rhf_reference_capacity(const core::System& system, unsigned diis_history,
-                                          bool include_dense_eri = false) {
+                                          bool include_dense_eri = false,
+                                          bool allow_packed_eri = true) {
   const auto n = molecule::ao_count(system);
   const auto matrix_elements = checked_mul(n, n);
   // Original and canonical states, eigensolver/matrix temporaries, all DIIS
@@ -74,15 +75,17 @@ inline std::size_t rhf_reference_capacity(const core::System& system, unsigned d
     const auto cart = molecule::cartesian_ao_count(system);
 #ifdef __EMSCRIPTEN__
     // On WebAssembly, PreparedFockPlan automatically builds 8-fold symmetric
-    // PackedSphericalEri via shell-quartet streaming whenever the dense
-    // Cartesian tensor exceeds 64 MiB and fits within 320 MiB packed.
+    // PackedSphericalEri via shell-quartet streaming for spherical value-only
+    // plans whenever the dense Cartesian tensor exceeds 64 MiB and fits within
+    // 320 MiB packed. Derivative plans disable packing and keep dense storage.
     constexpr std::size_t dense_elements = (64U << 20) / sizeof(double);
     constexpr std::size_t packed_budget = 320U << 20;
     const bool large_cartesian = cart && cart > dense_elements / cart / cart / cart;
     const bool packable_angular =
         std::all_of(system.shells.begin(), system.shells.end(),
                     [](const core::Shell& shell) { return shell.angular_momentum <= 4; });
-    if (large_cartesian && packable_angular) {
+    if (allow_packed_eri && system.basis_representation == core::kSphericalBasis &&
+        large_cartesian && packable_angular) {
       bool fits_packed = false;
       std::size_t packed_bytes = 0;
       try {
@@ -92,6 +95,8 @@ inline std::size_t rhf_reference_capacity(const core::System& system, unsigned d
       }
       if (fits_packed) return checked_add(bytes, packed_bytes);
     }
+#else
+    (void)allow_packed_eri;
 #endif
     const auto cart2 = checked_mul(cart, cart);
     auto eri_elements = checked_mul(2, checked_mul(cart2, cart2));
@@ -105,14 +110,16 @@ inline std::size_t rhf_reference_capacity(const core::System& system, unsigned d
 /** Conservative two-spin CPU reference admission, including both final
  * physical Fock/canonical frames and the existing direct-source allowance. */
 inline std::size_t uhf_reference_capacity(const core::System& system, unsigned diis_history,
-                                          bool include_dense_eri = false) {
+                                          bool include_dense_eri = false,
+                                          bool allow_packed_eri = true) {
   const auto n = molecule::ao_count(system);
   const auto matrix_elements = checked_mul(n, n);
   const auto additional_spin = checked_mul(
       8, checked_add(checked_mul(matrix_elements, checked_add(64, checked_mul(2, diis_history))),
                      checked_mul(2, n)));
   return checked_add(
-      checked_add(rhf_reference_capacity(system, diis_history, include_dense_eri), additional_spin),
+      checked_add(rhf_reference_capacity(system, diis_history, include_dense_eri, allow_packed_eri),
+                  additional_spin),
       molecule::ScalarHamiltonianIdentity::required_storage_bytes(system));
 }
 

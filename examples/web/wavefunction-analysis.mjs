@@ -562,6 +562,7 @@ export function computeDosCurves(source, numbers, {
   }));
 
   let maxDos = 0;
+  let minDos = 0;
   for (let p = 0; p < points; ++p) {
     const e = xMin + (p / Math.max(1, points - 1)) * (xMax - xMin);
     xs[p] = e;
@@ -579,6 +580,11 @@ export function computeDosCurves(source, numbers, {
     }
     tdos[p] = total;
     if (total > maxDos) maxDos = total;
+    for (let el = 0; el < nElem; ++el) {
+      const v = pdos[el].ys[p];
+      if (v > maxDos) maxDos = v;
+      if (v < minDos) minDos = v;
+    }
   }
 
   return {
@@ -587,6 +593,7 @@ export function computeDosCurves(source, numbers, {
     lineShape: useLorentz ? "lorentzian" : "gaussian",
     xMin,
     xMax,
+    minDos,
     maxDos,
     homoEv,
     lumoEv,
@@ -602,7 +609,20 @@ export function computeDosCurves(source, numbers, {
 
 /** Render a publication-quality TDOS + Element PDOS SVG spectrum with HOMO/LUMO markers. */
 export function renderDosSvg(dos, labels = {}) {
-  if (!dos?.xs?.length || !(dos.maxDos > 0)) return "";
+  if (!dos?.xs?.length) return "";
+  let rawMax = Number.isFinite(dos.maxDos) ? dos.maxDos : 0;
+  let rawMin = Number.isFinite(dos.minDos) ? dos.minDos : 0;
+  for (let i = 0; i < dos.tdos.length; ++i) {
+    if (dos.tdos[i] > rawMax) rawMax = dos.tdos[i];
+    if (dos.tdos[i] < rawMin) rawMin = dos.tdos[i];
+  }
+  for (const series of dos.pdos ?? []) {
+    for (let i = 0; i < series.ys.length; ++i) {
+      if (series.ys[i] > rawMax) rawMax = series.ys[i];
+      if (series.ys[i] < rawMin) rawMin = series.ys[i];
+    }
+  }
+  if (!(rawMax > 0 || rawMin < 0)) return "";
   const width = 460;
   const height = 148;
   const padL = 38;
@@ -612,9 +632,11 @@ export function renderDosSvg(dos, labels = {}) {
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
   const span = Math.max(dos.xMax - dos.xMin, 1e-6);
-  const yScale = dos.maxDos * 1.08;
+  const yMax = Math.max(0, rawMax) * 1.08;
+  const yMin = Math.min(0, rawMin) * 1.08;
+  const ySpan = Math.max(yMax - yMin, 1e-12);
   const xAt = e => padL + ((e - dos.xMin) / span) * plotW;
-  const yAt = v => padT + plotH - (v / yScale) * plotH;
+  const yAt = v => padT + plotH - ((v - yMin) / ySpan) * plotH;
 
   const toPolyline = ys => {
     const pts = [];
@@ -626,9 +648,11 @@ export function renderDosSvg(dos, labels = {}) {
 
   const tdosPts = toPolyline(dos.tdos);
   const baseY = (padT + plotH).toFixed(1);
-  const areaPts = `${xAt(dos.xMin).toFixed(1)},${baseY} ${tdosPts} ${xAt(dos.xMax).toFixed(1)},${baseY}`;
+  const zeroYVal = yAt(0);
+  const zeroY = zeroYVal.toFixed(1);
+  const areaPts = `${xAt(dos.xMin).toFixed(1)},${zeroY} ${tdosPts} ${xAt(dos.xMax).toFixed(1)},${zeroY}`;
 
-  // Stick ticks along the baseline for occupied (teal) and virtual (slate) MO levels.
+  // Stick ticks along the zero baseline for occupied (teal) and virtual (slate) MO levels.
   const sticks = [];
   for (let i = 0; i < dos.energiesEv.length; ++i) {
     const e = dos.energiesEv[i];
@@ -636,7 +660,7 @@ export function renderDosSvg(dos, labels = {}) {
     const x = xAt(e).toFixed(1);
     const isOcc = i < dos.occupied;
     const stroke = isOcc ? "var(--chart-primary, #1d5b47)" : "var(--chart-muted, #8a9b94)";
-    sticks.push(`<line x1="${x}" y1="${(padT + plotH - 6).toFixed(1)}" x2="${x}" y2="${baseY}" stroke="${stroke}" stroke-width="1.2" opacity="0.75"/>`);
+    sticks.push(`<line x1="${x}" y1="${Math.max(padT, zeroYVal - 6).toFixed(1)}" x2="${x}" y2="${zeroY}" stroke="${stroke}" stroke-width="1.2" opacity="0.75"/>`);
   }
 
   const pdosPaths = dos.pdos.map(series =>
@@ -675,17 +699,26 @@ export function renderDosSvg(dos, labels = {}) {
 
   const aria = escapeXml(labels.dosAria ?? "Electronic density of states (TDOS / PDOS)");
   const xAxisTitle = escapeXml(labels.xAxisLabel ?? "Energy (eV)");
+  const hasNegative = yMin < -1e-9;
+  const zeroGuide = hasNegative
+    ? `<line x1="${padL}" y1="${zeroY}" x2="${padL + plotW}" y2="${zeroY}" stroke="var(--chart-axis, #c8d3cb)" stroke-width="0.9" stroke-dasharray="3 2"/>`
+    : "";
+  const yTicks = [
+    `<text x="${padL - 5}" y="${padT + 4}" text-anchor="end" font-size="8.5" fill="var(--chart-muted, #52645e)">${rawMax.toFixed(1)}</text>`,
+    `<text x="${padL - 5}" y="${zeroY}" text-anchor="end" font-size="8.5" fill="var(--chart-muted, #52645e)">0</text>`,
+    ...(hasNegative ? [`<text x="${padL - 5}" y="${baseY}" text-anchor="end" font-size="8.5" fill="var(--chart-muted, #52645e)">${rawMin.toFixed(1)}</text>`] : []),
+  ].join("");
   return [
     `<svg class="dos-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${aria}">`,
     `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${baseY}" stroke="var(--chart-axis, #c8d3cb)" stroke-width="1"/>`,
     `<line x1="${padL}" y1="${baseY}" x2="${padL + plotW}" y2="${baseY}" stroke="var(--chart-axis, #c8d3cb)" stroke-width="1"/>`,
+    zeroGuide,
     markers,
     `<polygon fill="var(--chart-fill, #23634f1e)" points="${areaPts}"/>`,
     `<polyline fill="none" stroke="var(--chart-primary, #1d5b47)" stroke-width="1.9" stroke-linejoin="round" points="${tdosPts}"/>`,
     pdosPaths,
     sticks.join(""),
-    `<text x="${padL - 5}" y="${padT + 4}" text-anchor="end" font-size="8.5" fill="var(--chart-muted, #52645e)">${dos.maxDos.toFixed(1)}</text>`,
-    `<text x="${padL - 5}" y="${baseY}" text-anchor="end" font-size="8.5" fill="var(--chart-muted, #52645e)">0</text>`,
+    yTicks,
     `<text x="${padL}" y="${height - 6}" font-size="9" fill="var(--chart-muted, #52645e)">${dos.xMin.toFixed(1)} eV</text>`,
     `<text x="${padL + plotW / 2}" y="${height - 6}" text-anchor="middle" font-size="9" fill="var(--chart-muted, #52645e)">${xAxisTitle}</text>`,
     `<text x="${padL + plotW}" y="${height - 6}" text-anchor="end" font-size="9" fill="var(--chart-muted, #52645e)">${dos.xMax.toFixed(1)} eV</text>`,

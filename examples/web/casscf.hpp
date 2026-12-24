@@ -3,6 +3,7 @@
 #include <Eigen/Dense>
 #include <Eigen/Eigenvalues>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,7 @@
 
 #include "core/types.hpp"
 #include "integrals/s_integrals.hpp"
+#include "molecule/basis.hpp"
 #include "runtime/web_job_progress.hpp"
 #include "runtime/web_threads.hpp"
 #include "scf/density_fitting.hpp"
@@ -521,6 +523,34 @@ inline Eigen::MatrixXd skew_matrix_exp(const Eigen::MatrixXd& k_mat) {
   return svd.matrixU() * svd.matrixV().transpose();
 }
 
+/** Overflow-safe check that a dense Cartesian ERI tensor (plus spherical output
+ * when basis_representation is spherical) fits within `budget_bytes`. */
+inline bool dense_eri_fits_budget(const generativeqc::core::System& system, std::size_t nao,
+                                  std::uint64_t budget_bytes) {
+  const std::uint64_t cart =
+      static_cast<std::uint64_t>(generativeqc::molecule::cartesian_ao_count(system));
+  if (cart == 0) return false;
+  constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+  if (cart > kMaxU64 / cart) return false;
+  const std::uint64_t cart2 = cart * cart;
+  if (cart2 > kMaxU64 / cart2) return false;
+  const std::uint64_t cart4 = cart2 * cart2;
+  if (cart4 > kMaxU64 / sizeof(double)) return false;
+  std::uint64_t total = cart4 * sizeof(double);
+  if (system.basis_representation == generativeqc::core::kSphericalBasis) {
+    const std::uint64_t n = static_cast<std::uint64_t>(nao);
+    if (n > kMaxU64 / n) return false;
+    const std::uint64_t n2 = n * n;
+    if (n2 > kMaxU64 / n2) return false;
+    const std::uint64_t n4 = n2 * n2;
+    if (n4 > kMaxU64 / sizeof(double)) return false;
+    const std::uint64_t sph_bytes = n4 * sizeof(double);
+    if (total > kMaxU64 - sph_bytes) return false;
+    total += sph_bytes;
+  }
+  return total <= budget_bytes;
+}
+
 /** Integral helper supporting exact PackedSphericalEri (fast for small/medium systems)
  * and DF three-center B-tensor, providing AO J/K builds and active-space MO integrals
  * (p u | v w) where p in [0, nao) and u, v, w in active space [0, m). */
@@ -531,8 +561,7 @@ class CasscfIntegralProvider {
       : nao_(0) {
     unsigned max_l = 0;
     for (const auto& sh : system.shells) max_l = std::max(max_l, sh.angular_momentum);
-    const bool use_dense = (auxiliary == nullptr && max_l > 3);
-    const auto ints = generativeqc::integrals::build_integrals(system, false, use_dense);
+    const auto ints = generativeqc::integrals::build_integrals(system, false, false);
     nao_ = ints.nbf;
     const auto n = static_cast<Eigen::Index>(nao_);
     s_ = 0.5 * (to_eigen_rm(ints.overlap, n) + to_eigen_rm(ints.overlap, n).transpose());
@@ -544,22 +573,42 @@ class CasscfIntegralProvider {
     fspec.derivative_order = 0;
     fstrat_ = generativeqc::scf::resolve_fock_build(fspec, generativeqc::scf::FockBackend::Cpu);
 
+    constexpr std::uint64_t kEriBudgetBytes =
+#ifdef __EMSCRIPTEN_PTHREADS__
+        256ULL << 20;
+#else
+        128ULL << 20;
+#endif
     if (auxiliary && max_l <= 3) {
       auto raw_df =
           generativeqc::integrals::build_density_fitting_integrals(system, *auxiliary, false, 0.0);
       auto metric = generativeqc::scf::factor_density_fitting_metric(raw_df.metric, raw_df.naux);
       df_b_ = generativeqc::scf::orthonormalize_density_fitting_three_center(
           raw_df.three_center, raw_df.nbf, metric, true);
-    } else if (!use_dense) {
-      const std::size_t req = generativeqc::integrals::PackedSphericalEri::required_bytes(nao_);
-      if (req <= (128ULL << 20)) {
-        packed_.emplace(generativeqc::integrals::build_packed_coulomb_eri(system, 128ULL << 20));
-      } else {
+    } else {
+      bool fits_packed = false;
+      if (system.basis_representation == generativeqc::core::kSphericalBasis && max_l <= 4) {
+        try {
+          fits_packed =
+              generativeqc::integrals::PackedSphericalEri::required_bytes(nao_) <= kEriBudgetBytes;
+        } catch (const std::overflow_error&) {
+          fits_packed = false;
+        }
+      }
+      if (fits_packed) {
+        packed_.emplace(generativeqc::integrals::build_packed_coulomb_eri(
+            system, static_cast<std::size_t>(kEriBudgetBytes)));
+      } else if (max_l <= 3) {
         stream_ = std::make_unique<generativeqc::integrals::CoulombShellStream>(system, 1e-12,
                                                                                 64ULL << 20);
+      } else if (dense_eri_fits_budget(system, nao_, 128ULL << 20)) {
+        auto dense_ints = generativeqc::integrals::build_integrals(system, false, true);
+        dense_eri_ = std::move(dense_ints.eri);
+      } else {
+        throw std::length_error(
+            "CASSCF high-angular-momentum (g-shell) ERI storage exceeds browser memory budget; "
+            "use a smaller basis or spherical shells.");
       }
-    } else {
-      dense_eri_ = ints.eri;
     }
   }
 
@@ -685,14 +734,17 @@ class CasscfIntegralProvider {
   std::vector<double> dense_eri_;
 };
 
-/** Symmetric orthogonalizer X = S^(-1/2). */
+/** Symmetric orthogonalizer X = S^(-1/2), rejecting rank-deficient overlap. */
 inline Eigen::MatrixXd sym_ortho(const Eigen::MatrixXd& s_mat) {
   Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> eig(s_mat);
   if (eig.info() != Eigen::Success)
     throw std::runtime_error("CASSCF overlap diagonalization failed.");
   Eigen::VectorXd inv(eig.eigenvalues().size());
-  for (Eigen::Index i = 0; i < inv.size(); ++i)
-    inv[i] = eig.eigenvalues()[i] > 1e-10 ? 1.0 / std::sqrt(eig.eigenvalues()[i]) : 0.0;
+  for (Eigen::Index i = 0; i < inv.size(); ++i) {
+    if (eig.eigenvalues()[i] <= 1e-10)
+      throw std::invalid_argument("CASSCF overlap matrix is rank-deficient or linearly dependent.");
+    inv[i] = 1.0 / std::sqrt(eig.eigenvalues()[i]);
+  }
   return eig.eigenvectors() * inv.asDiagonal() * eig.eigenvectors().transpose();
 }
 
@@ -711,33 +763,50 @@ inline Eigen::MatrixXd reorthonormalize_c(const Eigen::MatrixXd& c_in,
   return c_in * eig.eigenvectors() * inv.asDiagonal() * eig.eigenvectors().transpose();
 }
 
-/** Quick RHF/ROHF-averaged initial MO guess for CASSCF cold starts. */
+/** Quick RHF/ROHF initial MO guess for CASSCF cold starts with exact spin-resolved
+ * exchange energy (no open-shell self-interaction). */
 inline std::pair<Eigen::MatrixXd, double> initial_hf_orbitals(const CasscfIntegralProvider& ints,
-                                                              std::size_t n_elec) {
+                                                              std::size_t n_elec,
+                                                              int multiplicity) {
   const auto n = static_cast<Eigen::Index>(ints.nao());
   const Eigen::MatrixXd x = sym_ortho(ints.overlap());
   Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> heig(x.transpose() * ints.hcore() * x);
   Eigen::MatrixXd c = x * heig.eigenvectors();
-  const std::size_t n_full = n_elec / 2;
-  const bool has_half = (n_elec % 2) != 0;
+  const std::size_t spin_excess = multiplicity > 1 ? static_cast<std::size_t>(multiplicity - 1) : 0;
+  const std::size_t n_alpha = std::min(ints.nao(), (n_elec + spin_excess) / 2);
+  const std::size_t n_beta = std::min(ints.nao(), n_elec - n_alpha);
+  const bool open_shell = (n_alpha != n_beta);
 
   double e_prev = 0.0;
   double e_tot = 0.0;
-  // Simple damped / DIIS-free fast HF (typically converges in 12-25 iterations).
+  // Simple damped fast HF (typically converges in 12-25 iterations).
   Eigen::MatrixXd f_prev;
   for (int it = 0; it < 60; ++it) {
-    Eigen::MatrixXd d = Eigen::MatrixXd::Zero(n, n);
-    if (n_full > 0) {
-      const auto co = c.leftCols(static_cast<Eigen::Index>(n_full));
-      d.noalias() += 2.0 * co * co.transpose();
+    Eigen::MatrixXd pa = Eigen::MatrixXd::Zero(n, n);
+    Eigen::MatrixXd pb = Eigen::MatrixXd::Zero(n, n);
+    if (n_alpha > 0) {
+      const auto ca = c.leftCols(static_cast<Eigen::Index>(n_alpha));
+      pa.noalias() = ca * ca.transpose();
     }
-    if (has_half && n_full < ints.nao()) {
-      const auto ch = c.col(static_cast<Eigen::Index>(n_full));
-      d.noalias() += ch * ch.transpose();
+    if (n_beta > 0) {
+      const auto cb = c.leftCols(static_cast<Eigen::Index>(n_beta));
+      pb.noalias() = cb * cb.transpose();
     }
-    const auto [j, k] = ints.build_jk(d);
-    const Eigen::MatrixXd f = ints.hcore() + j - 0.5 * k;
-    e_tot = ints.nuclear_repulsion() + 0.5 * d.cwiseProduct(ints.hcore() + f).sum();
+    const Eigen::MatrixXd d = pa + pb;
+    Eigen::MatrixXd f;
+    if (!open_shell) {
+      const auto [j, k] = ints.build_jk(d);
+      f = ints.hcore() + j - 0.5 * k;
+      e_tot = ints.nuclear_repulsion() + 0.5 * d.cwiseProduct(ints.hcore() + f).sum();
+    } else {
+      const auto [ja, ka] = ints.build_jk(pa);
+      const auto [jb, kb] = ints.build_jk(pb);
+      const Eigen::MatrixXd j_tot = ja + jb;
+      f = ints.hcore() + j_tot - 0.5 * (ka + kb);
+      e_tot = ints.nuclear_repulsion() + d.cwiseProduct(ints.hcore()).sum() +
+              0.5 * d.cwiseProduct(j_tot).sum() -
+              0.5 * (pa.cwiseProduct(ka).sum() + pb.cwiseProduct(kb).sum());
+    }
     if (it > 0 && std::abs(e_tot - e_prev) < 1e-10) break;
     e_prev = e_tot;
     const Eigen::MatrixXd f_mix = (it > 0) ? (0.7 * f + 0.3 * f_prev).eval() : f;
@@ -942,7 +1011,7 @@ inline CasscfResult solve_casscf_single(
     c_mat = reorthonormalize_c(*warm_c, ints.overlap());
   }
   if (c_mat.rows() != n) {
-    auto [c0, e0] = initial_hf_orbitals(ints, n_elec);
+    auto [c0, e0] = initial_hf_orbitals(ints, n_elec, system.multiplicity);
     c_mat = std::move(c0);
     rhf_energy = e0;
   }
@@ -1035,7 +1104,8 @@ inline CasscfResult solve_casscf_single(
         step = sd;
         accepted = true;
       } else {
-        converged = (g_rms < 5e-4);
+        // Line search stalled without reaching the requested gradient tolerance.
+        converged = (g_rms < g_tol);
         break;
       }
     }
@@ -1155,7 +1225,7 @@ inline CasscfResult evaluate_casscf(const generativeqc::core::System& system,
   auto res =
       detail::solve_casscf_single(system, n_act_elec, n_act_orb, auxiliary, max_iter, e_tol, g_tol,
                                   nullptr, nullptr, report_progress, &ci_ref, &c_raw_ref);
-  if (!compute_forces) return res;
+  if (!compute_forces || !res.converged) return res;
 
   const std::size_t natom = system.atoms.size();
   res.forces.assign(3 * natom, 0.0);
@@ -1174,6 +1244,7 @@ inline CasscfResult evaluate_casscf(const generativeqc::core::System& system,
     if (r > 1e-10) {
       const double ux = dx / r, uy = dy / r, uz = dz / r;
       double e_pm[2]{0.0, 0.0};
+      std::atomic<bool> disp_failed{false};
       auto eval_bond = [&](std::size_t idx) {
         const double delta = (idx == 0) ? step : -step;
         auto moved = system;
@@ -1188,8 +1259,12 @@ inline CasscfResult evaluate_casscf(const generativeqc::core::System& system,
           moved_aux->atoms[1].position[2] += delta * uz;
         }
         const auto d_res = detail::solve_casscf_single(
-            moved, n_act_elec, n_act_orb, moved_aux ? &(*moved_aux) : nullptr, max_iter, 1e-10,
-            1e-5, &c_raw_ref, &ci_ref, false, nullptr, nullptr);
+            moved, n_act_elec, n_act_orb, moved_aux ? &(*moved_aux) : nullptr, max_iter, e_tol,
+            g_tol, &c_raw_ref, &ci_ref, false, nullptr, nullptr);
+        if (!d_res.converged) {
+          disp_failed.store(true, std::memory_order_relaxed);
+          return;
+        }
         e_pm[idx] = d_res.energy;
       };
       const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(2);
@@ -1201,6 +1276,10 @@ inline CasscfResult evaluate_casscf(const generativeqc::core::System& system,
             nthreads, [&](unsigned tid, unsigned workers) {
               for (std::size_t idx = tid; idx < 2; idx += workers) eval_bond(idx);
             });
+      }
+      if (disp_failed.load(std::memory_order_relaxed)) {
+        throw std::runtime_error(
+            "CASSCF finite-difference force evaluation failed: displaced solve did not converge.");
       }
       const double f_bond = -(e_pm[0] - e_pm[1]) / (2.0 * step);
       res.forces[3] = f_bond * ux;
@@ -1218,6 +1297,7 @@ inline CasscfResult evaluate_casscf(const generativeqc::core::System& system,
   const std::size_t active_coords = 3 * (natom - 1);
   const std::size_t total_disp = 2 * active_coords;
   std::vector<double> energies(total_disp, 0.0);
+  std::atomic<bool> disp_failed{false};
 
   auto eval_disp = [&](std::size_t task) {
     const std::size_t coord = 3 + (task / 2);  // skip atom 0
@@ -1230,8 +1310,12 @@ inline CasscfResult evaluate_casscf(const generativeqc::core::System& system,
       moved_aux->atoms[coord / 3].position[coord % 3] += delta;
     }
     const auto d_res = detail::solve_casscf_single(
-        moved, n_act_elec, n_act_orb, moved_aux ? &(*moved_aux) : nullptr, max_iter, 1e-10, 1e-5,
+        moved, n_act_elec, n_act_orb, moved_aux ? &(*moved_aux) : nullptr, max_iter, e_tol, g_tol,
         &c_raw_ref, &ci_ref, false, nullptr, nullptr);
+    if (!d_res.converged) {
+      disp_failed.store(true, std::memory_order_relaxed);
+      return;
+    }
     energies[task] = d_res.energy;
   };
 
@@ -1242,6 +1326,10 @@ inline CasscfResult evaluate_casscf(const generativeqc::core::System& system,
     generativeqc::runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned workers) {
       for (std::size_t task = tid; task < total_disp; task += workers) eval_disp(task);
     });
+  }
+  if (disp_failed.load(std::memory_order_relaxed)) {
+    throw std::runtime_error(
+        "CASSCF finite-difference force evaluation failed: displaced solve did not converge.");
   }
 
   double sum_f[3]{0.0, 0.0, 0.0};

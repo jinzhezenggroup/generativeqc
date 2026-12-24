@@ -264,27 +264,38 @@ export function parseBasis(text, fallbackName = "Custom basis") {
   return {name: name || fallbackName, version: source.version, representation, elements};
 }
 
+/** Resolve spherical vs Cartesian representation from an explicit override, a
+ * uniform basis-file declaration, or the selected elements' actual shells.
+ * Returns null if the selected elements themselves declare conflicting shell types. */
+export function inferBasisRepresentation(basis, numbers = [], representationOverride = "") {
+  if (representationOverride === "cartesian" || representationOverride === "spherical") {
+    return representationOverride;
+  }
+  if (basis?.representation === "cartesian" || basis?.representation === "spherical") {
+    return basis.representation;
+  }
+  const selected = [...new Set(numbers ?? [])];
+  if (!selected.length || !(basis?.elements instanceof Map)) return null;
+  let hasSph = false, hasCart = false;
+  for (const number of selected) {
+    const entry = basis.elements.get(number);
+    if (!entry) continue;
+    for (const shell of entry.shells) {
+      if (shell.functionType === "gto_spherical") hasSph = true;
+      else if (shell.functionType === "gto_cartesian") hasCart = true;
+    }
+  }
+  if (hasSph && !hasCart) return "spherical";
+  if (hasCart && !hasSph) return "cartesian";
+  if (!hasSph && !hasCart) return "spherical";
+  return null;
+}
+
 /** Serialize only the elements in this job, pruning exact-zero primitives from
  * general-contraction rows (mathematically identical, 10-80x faster for cc-pVXZ/aug-cc-pVXZ). */
 export function packBasis(basis, numbers, representationOverride = "") {
   const selected = [...new Set(numbers)];
-  let representation = representationOverride || basis.representation;
-  if (!['cartesian', 'spherical'].includes(representation)) {
-    // Mixed-file BSE sets (such as 6-311++G**) may tag 1st/2nd-row elements spherical
-    // and 3rd-row elements Cartesian; resolve unambiguously from the selected elements' shells.
-    let hasSph = false, hasCart = false;
-    for (const number of selected) {
-      const entry = basis.elements.get(number);
-      if (!entry) continue;
-      for (const shell of entry.shells) {
-        if (shell.functionType === "gto_spherical") hasSph = true;
-        else if (shell.functionType === "gto_cartesian") hasCart = true;
-      }
-    }
-    if (hasSph && !hasCart) representation = "spherical";
-    else if (hasCart && !hasSph) representation = "cartesian";
-    else if (!hasSph && !hasCart) representation = "spherical";
-  }
+  const representation = inferBasisRepresentation(basis, selected, representationOverride);
   if (!['cartesian', 'spherical'].includes(representation)) throw new Error("该基组同时声明了球谐和笛卡尔函数，请显式选择表示。");
   const data = [Number(representation === "spherical"), selected.length];
   for (const number of selected) {
