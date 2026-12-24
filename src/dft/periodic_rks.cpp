@@ -6142,10 +6142,11 @@ void compute_periodic_xc_hessian_5x5_rks_cpu(PeriodicXcFunctional functional,
   // forward stencil near tau = 0 for r2SCAN, arbitrary compiled SemilocalPointPrograms, and
   // any rare tail-underflow fallback.
   const int ndim = needs_tau ? 5 : 4;
-  const double base[5]{rho, gx, gy, gz, tk};
+  const double tk_safe = std::max(0.0, tk);
+  const double base[5]{rho, gx, gy, gz, tk_safe};
   const double gnorm = std::sqrt(gx * gx + gy * gy + gz * gz);
   const double g_scale = std::max(gnorm, 1.0e-3 * rho);
-  const double tk_scale = std::max(tk, 1.0e-3 * rho);
+  const double tk_scale = std::max(tk_safe, 1.0e-3 * rho);
   const double steps[5]{
       std::max(1.0e-12, 1.0e-4 * rho),      std::max(1.0e-12, 1.0e-4 * g_scale),
       std::max(1.0e-12, 1.0e-4 * g_scale),  std::max(1.0e-12, 1.0e-4 * g_scale),
@@ -6162,9 +6163,9 @@ void compute_periodic_xc_hessian_5x5_rks_cpu(PeriodicXcFunctional functional,
   for (int j = 0; j < ndim; ++j) {
     double h = steps[j];
     if (j == 0 && h >= 0.2 * rho) h = 0.1 * rho;
-    if (j == 4 && tk > 0.0 && h >= 0.2 * tk) h = 0.1 * tk;
-    if (j == 4 && tk < 2.0 * h) {
-      // 2nd-order 3-point forward difference at/near the tau = 0 boundary.
+    if (j == 4 && tk_safe < 2.0 * h) {
+      // 2nd-order 3-point forward difference at/near the tau = 0 boundary so small tk
+      // does not shrink h into ULP roundoff cancellation.
       double x1[5]{base[0], base[1], base[2], base[3], base[4] + h};
       double x2[5]{base[0], base[1], base[2], base[3], base[4] + 2.0 * h};
       double v0[5]{}, v1[5]{}, v2[5]{};
