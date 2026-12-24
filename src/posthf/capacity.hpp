@@ -81,9 +81,9 @@ inline std::size_t rhf_reference_capacity(const core::System& system, unsigned d
     constexpr std::size_t dense_elements = (64U << 20) / sizeof(double);
     constexpr std::size_t packed_budget = 320U << 20;
     const bool large_cartesian = cart && cart > dense_elements / cart / cart / cart;
-    const bool packable_angular =
-        std::all_of(system.shells.begin(), system.shells.end(),
-                    [](const core::Shell& shell) { return shell.angular_momentum <= 4; });
+    unsigned max_l = 0U;
+    for (const core::Shell& shell : system.shells) max_l = std::max(max_l, shell.angular_momentum);
+    const bool packable_angular = max_l <= 4U;
     if (allow_packed_eri && large_cartesian && packable_angular) {
       bool fits_packed = false;
       std::size_t packed_bytes = 0;
@@ -92,7 +92,28 @@ inline std::size_t rhf_reference_capacity(const core::System& system, unsigned d
         fits_packed = packed_bytes <= packed_budget;
       } catch (const std::overflow_error&) {
       }
-      if (fits_packed) return checked_add(bytes, packed_bytes);
+      if (fits_packed) {
+        // Reserve concurrent WASM worker quartet scratch (up to 12 pthreads
+        // workers on MT builds, 1 on ST) and the shell-pair index table built
+        // during build_packed_coulomb_eri.
+        const std::size_t max_shell_cart =
+            static_cast<std::size_t>((max_l + 1U) * (max_l + 2U) / 2U);
+        const std::size_t quartet_comps = checked_mul(checked_mul(max_shell_cart, max_shell_cart),
+                                                      checked_mul(max_shell_cart, max_shell_cart));
+        constexpr std::size_t wasm_worker_cap =
+#ifdef __EMSCRIPTEN_PTHREADS__
+            12U;
+#else
+            1U;
+#endif
+        const std::size_t nshells = system.shells.size();
+        const std::size_t npairs = (nshells % 2 == 0) ? checked_mul(nshells / 2, nshells + 1)
+                                                      : checked_mul(nshells, (nshells + 1) / 2);
+        const std::size_t worker_scratch =
+            checked_add(checked_mul(wasm_worker_cap, checked_mul(quartet_comps, 64U)),
+                        checked_mul(npairs, 2U * sizeof(std::size_t)));
+        return checked_add(checked_add(bytes, packed_bytes), worker_scratch);
+      }
     }
 #else
     (void)allow_packed_eri;
