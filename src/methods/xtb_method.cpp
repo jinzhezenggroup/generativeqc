@@ -760,18 +760,22 @@ generativeqc_status validate_xtb_system(generativeqc_method method, const core::
   }
   const std::int64_t spin_excess = static_cast<std::int64_t>(system.multiplicity) - 1;
   std::int64_t electron_count = static_cast<std::int64_t>(system.electron_count);
-  if (method == GENERATIVEQC_METHOD_GFN1_XTB) {
-    // GFN1-xTB counts valence/reference electrons from its intrinsic element
-    // shell occupations (e.g. Ce has 3 reference electrons rather than 58
-    // all-electron Z). Validate spin parity against that exact model count so
-    // preparation and wavefunction layout admission agree for all Z=1..86.
+  {
+    // Both GFN1-xTB and GFN2-xTB count valence/reference electrons from their
+    // intrinsic element shell occupations (for example, even-Z lanthanides such
+    // as Ce/Gd contribute 3 reference electrons rather than all-electron Z).
+    // Validate spin parity against the active model's exact electron count so
+    // preparation and wavefunction admission agree for all Z=1..86.
     std::vector<std::int32_t> numbers;
     numbers.reserve(system.atoms.size());
     for (const core::Atom& atom : system.atoms) {
       numbers.push_back(atom.atomic_number);
     }
-    if (!gfn1_runtime_model_electron_count(numbers, system.charge, electron_count)) {
-      detail = "GFN1-xTB could not determine model electron count";
+    const bool ok = method == GENERATIVEQC_METHOD_GFN1_XTB
+                        ? gfn1_runtime_model_electron_count(numbers, system.charge, electron_count)
+                        : gfn2_runtime_model_electron_count(numbers, system.charge, electron_count);
+    if (!ok) {
+      detail = std::string(label) + " could not determine model electron count";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
   }

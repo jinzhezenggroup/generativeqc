@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "data/parameters/gfn2.hpp"
 #include "runtime/gfn2_cpu_execution.hpp"
 #include "runtime/gfn2_periodic_cpu_execution.hpp"
 #if defined(GENERATIVEQC_HAS_GFN2_CUDA)
@@ -796,6 +797,31 @@ const char* gfn2_scc_state_disposition_name(Gfn2SccStateDisposition disposition)
       return "fresh_invalidated_state";
   }
   return "fresh_invalidated_state";
+}
+
+bool gfn2_runtime_model_electron_count(std::span<const std::int32_t> atomic_numbers, int charge,
+                                       std::int64_t& out_electrons) noexcept {
+  double total_ref = 0.0;
+  for (std::int32_t z : atomic_numbers) {
+    if (z <= 0) return false;
+    const auto* element =
+        generativeqc::xtb::parameters::gfn2::find_element(static_cast<std::uint32_t>(z));
+    if (element == nullptr || element->atomic_number != z ||
+        element->shell_offset > generativeqc::xtb::parameters::gfn2::kShells.size() ||
+        element->shell_count >
+            generativeqc::xtb::parameters::gfn2::kShells.size() - element->shell_offset) {
+      return false;
+    }
+    const auto* shells =
+        generativeqc::xtb::parameters::gfn2::kShells.data() + element->shell_offset;
+    for (std::size_t ls = 0; ls < element->shell_count; ++ls) {
+      total_ref += shells[ls].reference_occupation;
+    }
+  }
+  const double net = total_ref - static_cast<double>(charge);
+  if (!std::isfinite(net) || net < -1.0e15 || net > 1.0e15) return false;
+  out_electrons = static_cast<std::int64_t>(std::llround(net));
+  return true;
 }
 
 const char* gfn2_runtime_status_name(Gfn2RuntimeStatus status) noexcept {

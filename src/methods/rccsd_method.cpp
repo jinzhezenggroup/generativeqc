@@ -64,13 +64,13 @@ cc::SolverOptions cc_options(const generativeqc_method_descriptor& d, std::size_
   if (d.ccsd_energy_tolerance) options.energy_tolerance = d.ccsd_energy_tolerance;
   if (d.ccsd_residual_tolerance) options.residual_tolerance = d.ccsd_residual_tolerance;
   if (d.ccsd_denominator_threshold) options.denominator_threshold = d.ccsd_denominator_threshold;
+  options.damping = d.ccsd_damping;
+  options.level_shift = d.ccsd_level_shift;
   if (d.method == GENERATIVEQC_METHOD_MP2) {
     options.denominator_threshold =
         d.mp2_denominator_threshold ? d.mp2_denominator_threshold : 1e-10;
     options.level_shift = 0;
   }
-  options.damping = d.ccsd_damping;
-  options.level_shift = d.ccsd_level_shift;
   cc::validate_options(options);
   return options;
 }
@@ -84,10 +84,12 @@ scf::ScfOptions reference_options(const generativeqc_method_descriptor& d, std::
   scf::ScfOptions options;
   options.max_iterations = d.max_iterations ? d.max_iterations : 100;
   options.diis_history = d.diis_history ? d.diis_history : 8;
-  options.energy_tolerance =
-      d.energy_tolerance > 0 ? std::min(d.energy_tolerance, convergence.scf_energy()) : 1e-11;
-  options.density_tolerance =
-      d.density_tolerance > 0 ? std::min(d.density_tolerance, convergence.scf_density()) : 1e-11;
+  options.energy_tolerance = d.energy_tolerance > 0
+                                 ? std::min(d.energy_tolerance, convergence.scf_energy())
+                                 : convergence.scf_energy();
+  options.density_tolerance = d.density_tolerance > 0
+                                  ? std::min(d.density_tolerance, convergence.scf_density())
+                                  : convergence.scf_density();
   options.screening_tolerance = 0;
   options.compute_forces = false;
   options.export_physical_reference = true;

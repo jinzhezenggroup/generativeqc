@@ -169,6 +169,10 @@ class Gfn2RuntimeBridge : public core::ContextWorkspace {
   std::unique_ptr<Impl> impl_;
 };
 
+[[nodiscard]] bool gfn2_runtime_model_electron_count(std::span<const std::int32_t> atomic_numbers,
+                                                     int charge,
+                                                     std::int64_t& out_electrons) noexcept;
+
 [[nodiscard]] const char* gfn2_runtime_status_name(Gfn2RuntimeStatus status) noexcept;
 [[nodiscard]] const char* gfn2_scc_state_disposition_name(
     Gfn2SccStateDisposition disposition) noexcept;
