@@ -96,19 +96,27 @@ def plan_indexed_reduction(
     roots = tuple(dict.fromkeys(program.outputs.values()))
     frontiers = []
 
+    seen_producers: set[Node] = set()
+
     def producer(node: Node) -> None:
-        if node.op == "input":
+        if node.op == "input" or node in seen_producers:
             return
         if node.op != "add":
             raise ValueError("indexed reduction requires pointwise linear producers")
+        seen_producers.add(node)
         for child in node.inputs:
             if child.spec.shape != node.spec.shape:
                 raise ValueError("indexed reduction producer shape mismatch")
             producer(child)
 
-    def output(node: Node, frontier: list[Node], root: Node) -> None:
+    def output(
+        node: Node, frontier: list[Node], root: Node, seen_outputs: set[Node]
+    ) -> None:
+        if node in seen_outputs:
+            return
         if node.spec.shape != root.spec.shape:
             raise ValueError("indexed reduction requires compatible output frontiers")
+        seen_outputs.add(node)
         if node.op == "reduce":
             if not node.attrs["axes"]:
                 raise ValueError("indexed reduction requires a nonempty reduction")
@@ -119,11 +127,11 @@ def plan_indexed_reduction(
         if node.op != "add":
             raise ValueError("indexed reduction output must compose reductions")
         for child in node.inputs:
-            output(child, frontier, root)
+            output(child, frontier, root, seen_outputs)
 
     for root in roots:
         frontier: list[Node] = []
-        output(root, frontier, root)
+        output(root, frontier, root, set())
         if not root.spec.indices and root.op != "reduce":
             raise ValueError("scalar partials require a single reduction root")
         frontiers.append(tuple(frontier))
@@ -392,13 +400,18 @@ def emit_indexed_reduction_cuda(
         writes.append(checked_size(root.spec))
         for reduction in frontier:
             summands.append(checked_size(reduction.inputs[0].spec))
+            # Match _linear_stmts() CSE: each shared interior add node is
+            # evaluated once, while each direct leaf input occurrence emits one
+            # indexed load.
+            seen_interior: set[Node] = set()
 
-            def input_count(node: Node) -> int:
-                return (
-                    1
-                    if node.op == "input"
-                    else sum(input_count(child) for child in node.inputs)
-                )
+            def input_count(node: Node, _seen: set[Node] = seen_interior) -> int:
+                if node.op == "input":
+                    return 1
+                if node in _seen:
+                    return 0
+                _seen.add(node)
+                return sum(input_count(child, _seen) for child in node.inputs)
 
             reads.extend(
                 [checked_size(reduction.inputs[0].spec)]
