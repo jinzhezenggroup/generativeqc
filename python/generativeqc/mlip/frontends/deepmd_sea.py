@@ -21,6 +21,7 @@ import json
 import math
 import typing
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -72,14 +73,13 @@ def _eval_mlp_tanh_torch(
     h = x
     for idx, (w_mat, b_vec, idt) in enumerate(layers):
         z = torch.tanh(h @ w_mat + b_vec)
-        if idt is not None:
-            h = h + z * idt
-        elif idx > 0 and z.shape[-1] == h.shape[-1]:
-            h = h + z
-        elif idx > 0 and z.shape[-1] == 2 * h.shape[-1]:
-            h = torch.cat([h, h], dim=-1) + z
+        z_scaled = z * idt if idt is not None else z
+        if (idx > 0 or idt is not None) and z.shape[-1] == h.shape[-1]:
+            h = h + z_scaled
+        elif (idx > 0 or idt is not None) and z.shape[-1] == 2 * h.shape[-1]:
+            h = torch.cat([h, h], dim=-1) + z_scaled
         else:
-            h = z
+            h = z_scaled
     return h
 
 
@@ -127,6 +127,15 @@ def load_sea_pth_model(
     if str(desc.get("type", "")).lower() != "se_e2_a":
         raise ValueError(
             f"expected DeePMD descriptor type 'se_e2_a', got {desc.get('type')!r}"
+        )
+    desc_act = str(desc.get("activation_function", "tanh")).lower()
+    fit_act = str(
+        model_def.get("fitting_net", {}).get("activation_function", "tanh")
+    ).lower()
+    if desc_act != "tanh" or fit_act != "tanh":
+        raise ValueError(
+            "se_e2_a frontend currently supports only 'tanh' activations, "
+            f"got descriptor={desc_act!r}, fitting_net={fit_act!r}"
         )
 
     sd = m.state_dict()
@@ -299,7 +308,7 @@ def trace_sea_model(
     ntypes = len(loaded.type_map)
     m_ch = loaded.m_channels
     m_lt = loaded.axis_neuron
-    inv_step_int = round(1.0 / loaded.spline_step)
+    inv_step_exact = Fraction(1) / Fraction(str(loaded.spline_step))
 
     spline_packed_np = loaded.spline_packed.astype(edge_dtype)
     gr_base_np = loaded.gr_base.astype(edge_dtype)
@@ -325,7 +334,7 @@ def trace_sea_model(
                 r_pair,
                 tr.asarray(spline_packed_np, dtype=edge_dtype),
                 lower=0,
-                inv_step=inv_step_int,
+                inv_step=inv_step_exact,
             ),
             (n_e, 2, m_ch),
         )
@@ -365,11 +374,18 @@ def trace_sea_model(
                 ) + tr.asarray(b_np.astype(edge_dtype), dtype=edge_dtype)
                 if li < len(layers) - 1:
                     z = tr.tanh(z)
-                    h = (
-                        h + z * tr.asarray(idt_np.astype(edge_dtype), dtype=edge_dtype)
+                    z_s = (
+                        z * tr.asarray(idt_np.astype(edge_dtype), dtype=edge_dtype)
                         if idt_np is not None
                         else z
                     )
+                    in_dim, out_dim = int(w_np.shape[0]), int(w_np.shape[1])
+                    if li > 0 and out_dim == in_dim:
+                        h = h + z_s
+                    elif li > 0 and out_dim == 2 * in_dim:
+                        h = tr.concat([h, h], axis=-1) + z_s
+                    else:
+                        h = z_s
                 else:
                     h = z
             e_ti = (tr.reshape(h, (n_a,)) + float(loaded.bias_atom_e[ti])) * float(
@@ -396,12 +412,18 @@ def trace_sea_model(
 def _load_and_trace_sea(
     source: str | Path,
     *,
+    species: typing.Sequence[str] | None = None,
     edge_dtype: str = "float32",
     spline_step: float = 0.01,
     trace_n_atoms: int = 4,
     trace_n_edges: int = 12,
 ) -> tuple[TracedMlipProgram, MlipModelSpec]:
     loaded = load_sea_pth_model(source, spline_step=spline_step)
+    if species is not None and tuple(species) != loaded.type_map:
+        raise ValueError(
+            f"se_e2_a frontend does not support species subsetting/reordering: "
+            f"requested {tuple(species)!r}, checkpoint has {loaded.type_map!r}"
+        )
     return trace_sea_model(
         loaded,
         edge_dtype=edge_dtype,

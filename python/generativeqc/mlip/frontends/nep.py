@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 import typing
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -431,7 +432,13 @@ def load_nep_model(
     act_elems = tuple(species) if species is not None else full_elems
     sel_idx = [full_elems.index(s) for s in act_elems]
     has_zbl = zbl_cfg is not None
-    rc_max = float(max(np.max(rc_radial[sel_idx]), np.max(rc_angular[sel_idx])))
+    rc_max = float(
+        max(
+            np.max(rc_radial[sel_idx]),
+            np.max(rc_angular[sel_idx]),
+            zbl_cfg[1] if zbl_cfg is not None else 0.0,
+        )
+    )
 
     channels = max(nr + 1 + (1 if has_zbl else 0), na + 1)
     n_int_pair = math.ceil(rc_max / spline_step) + 2
@@ -503,7 +510,7 @@ def trace_nep_model(
     """Trace a loaded NEP4 model through pure Array API into dynamic ``(N, E)`` TensorIR."""
     nt = len(loaded.type_map)
     nr, na, channels = loaded.n_max_radial, loaded.n_max_angular, loaded.channels
-    inv_step_int = round(1.0 / loaded.spline_step)
+    inv_step_exact = Fraction(1) / Fraction(str(loaded.spline_step))
 
     spline_packed_np = loaded.spline_packed.astype(edge_dtype)
     off_d_np = (np.arange(nt, dtype=np.float64) * (nt * loaded.r_stride)).astype(
@@ -540,7 +547,7 @@ def trace_nep_model(
                 r_pair,
                 tr.asarray(spline_packed_np, dtype=edge_dtype),
                 lower=0,
-                inv_step=inv_step_int,
+                inv_step=inv_step_exact,
             ),
             (n_e, 2, channels),
         )

@@ -457,8 +457,14 @@ def propagate_symbolic_shapes(
             "segment_sum",
         ):
             if ax == step_obj.node.attrs["axis"]:
-                return False
-            if not _upgrade_broadcast_axis(step_obj.inputs[0], ax, target):
+                positions = step_obj.node.attrs.get("positions", ())
+                if not (
+                    step_obj.node.op in ("gather", "indexed_gather")
+                    and positions
+                    and all(p == positions[0] for p in positions)
+                ):
+                    return False
+            elif not _upgrade_broadcast_axis(step_obj.inputs[0], ax, target):
                 return False
         elif step_obj.node.op == "reduce":
             kept_axes = [
@@ -705,6 +711,9 @@ def propagate_symbolic_shapes(
             broadcast_created[i] = {
                 ax for ax in broadcast_created[args[0]] if ax != axis
             }
+            positions = a.get("positions", ())
+            if positions and all(p == positions[0] for p in positions):
+                broadcast_created[i].add(axis)
         elif node.op in ("scatter_add", "segment_sum"):
             src_s = sym_shapes[args[0]]
             axis = a["axis"]
@@ -1310,10 +1319,19 @@ def _dyn_eval_body(
         elif node.op == "broadcast":
             index = _sym_flat([c[ax] for ax in a["axes"]], src_sym, sym_ids)
         else:
-            table = table_offsets[i]
-            c[a["axis"]] = (
-                f"load_elem<std::int64_t>(ctx->static_arena, {table}ULL, static_cast<std::size_t>({c[a['axis']]}))"
-            )
+            positions = a.get("positions", ())
+            if not positions:
+                c[a["axis"]] = "0LL"
+            elif all(p == positions[0] for p in positions):
+                # Uniform-position gather can be promoted to a symbolic extent
+                # along its gather axis; fold directly to the constant index so
+                # we never index past the static trace-time positions table.
+                c[a["axis"]] = f"{int(positions[0])}LL"
+            else:
+                table = table_offsets[i]
+                c[a["axis"]] = (
+                    f"load_elem<std::int64_t>(ctx->static_arena, {table}ULL, static_cast<std::size_t>({c[a['axis']]}))"
+                )
             index = _sym_flat(c, src_sym, sym_ids)
         return f"return {_dyn_read(child, index)};"
     if node.op == "cast":
@@ -1504,9 +1522,9 @@ def _dyn_eval_body(
             return f"return {_zero(dtype)};"
         positions = a["positions"]
         target = c[axis]
-        if positions and positions == tuple(
-            range(positions[0], positions[0] + len(positions))
-        ):
+        if not positions:
+            return f"return {_zero(dtype)};"
+        if positions == tuple(range(positions[0], positions[0] + len(positions))):
             start, stop = positions[0], positions[0] + len(positions)
             src = list(c)
             src[axis] = f"(t - {start}LL)"

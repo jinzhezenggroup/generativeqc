@@ -422,3 +422,64 @@ def test_nep_frontend_v1_load_trace_compile_and_fd_parity(tmp_path: Path) -> Non
             )
             fd = (ep - em) / (2.0 * eps)
             assert abs(e_grad[e_i, ax] - fd) < 1e-6 * max(1.0, abs(fd))
+
+
+@pytest.mark.parametrize("edge_dtype", ["float32", "float64"])
+def test_uniform_gather_and_runtime_indexed_max_cuda_and_cpu(edge_dtype: str) -> None:
+    """Uniform-position gather promotion and runtime_indexed_max emit valid CPU & CUDA code."""
+    from generativeqc_compiler.tensor.cpu_resident_emit import CpuResidentBundle
+
+    def _softmax_edge_model(g: EdgeGraphInputs) -> tuple[typing.Any, typing.Any]:
+        tr: typing.Any = g.tracer
+        n_a, n_e = g.n_atoms, g.n_edges
+        # Simulate broadcast-via-uniform-gather (e.g. global charge/spin embedding repeated to N atoms).
+        global_feat = tr.asarray(
+            np.array([[0.25, -0.5]], dtype=edge_dtype), dtype=edge_dtype
+        )
+        atom_bias = tr.take(
+            global_feat,
+            tr.asarray(np.zeros((n_a,), dtype=np.int64), dtype="int64"),
+            axis=0,
+        )
+        r2 = tr.sum(g.edge_vec * g.edge_vec, axis=-1)
+        scores = tr.reshape(r2, (n_e, 1))
+        init_max = tr.full((n_a, 1), -1e9, dtype=edge_dtype)
+        m_atom = tr.stop_gradient(tr.scatter_max(init_max, g.dst_idx, scores, axis=0))
+        m_edge = tr.take(m_atom, g.dst_idx, axis=0)
+        w = tr.exp(scores - m_edge)
+        w_sum = tr.scatter_add(
+            tr.zeros((n_a, 1), dtype=edge_dtype), g.dst_idx, w, axis=0
+        )
+        e_atom = tr.sum(atom_bias * w_sum, axis=-1)
+        return tr.sum(e_atom), e_atom
+
+    traced, _ = trace_edge_mlip(
+        _softmax_edge_model,
+        rcut=4.5,
+        species=("O", "H"),
+        architecture="test_softmax_rmax",
+        edge_dtype=edge_dtype,
+    )
+    cuda_bundle = compile_dynamic_program(
+        traced.program,
+        dynamic_axes=traced.dynamic_axes,
+        symbol_order=traced.symbol_order,
+        weight_feeds=traced.weight_feeds,
+        index_target_symbols=traced.index_target_symbols,
+        target="sm_80",
+        enable_node_local_fusion=False,
+    )
+    assert isinstance(cuda_bundle, CudaResidentDynamicBundle)
+    assert "gqc_atomic_max(" in cuda_bundle.cuda_source
+    assert "_rmax_init" in cuda_bundle.cuda_source
+
+    cpu_bundle = compile_dynamic_program(
+        traced.program,
+        backend="cpu",
+        dynamic_axes=traced.dynamic_axes,
+        symbol_order=traced.symbol_order,
+        weight_feeds=traced.weight_feeds,
+        index_target_symbols=traced.index_target_symbols,
+    )
+    assert isinstance(cpu_bundle, CpuResidentBundle)
+    assert "runtime_indexed_max" not in cpu_bundle.cpp_source

@@ -264,7 +264,7 @@ def match_bilinear_spline_scatter_regions(
     """Match all non-overlapping fused bilinear-spline scatter/gather regions in ``plan``."""
     uniform_set = uniform_constants or {}
     consumers = _collect_consumers(plan)
-    output_steps = set(plan.outputs)
+    output_steps = {idx for _, idx in plan.outputs}
     claimed_steps: set[int] = set(excluded_steps)
     matches: list[BilinearSplineScatterMatch] = []
 
@@ -358,7 +358,9 @@ def match_bilinear_spline_scatter_regions(
             h_select_step, h_table_step, h_idx_step, h_is_dyn, h_static_rows, h_vis = (
                 h_info
             )
-            if _step_depends_on(plan, h_table_step, spl_fwd_step):
+            if h_table_step in uniform_set or _step_depends_on(
+                plan, h_table_step, spl_fwd_step
+            ):
                 continue
 
         spl_attrs = plan.steps[spl_fwd_step].node.attrs

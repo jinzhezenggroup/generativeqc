@@ -893,13 +893,19 @@ def _emit_device_read_expr(
     if node.op in ("gather", "indexed_gather"):
         c = [_coord(ax, z_var) for ax in range(len(eff_shape))]
         ax_g = a["axis"]
-        t_off = table_offsets[step_idx]
-        pos_v = f"gp_{tid}"
-        preamble.append(
-            f"const {idx_ty} {pos_v} = static_cast<{idx_ty}>(__ldg(reinterpret_cast<const int64_t*>(static_arena + {t_off}ULL) + ({c[ax_g]})));"
-        )
+        positions = a.get("positions", ())
         src_c = list(c)
-        src_c[ax_g] = pos_v
+        if not positions:
+            src_c[ax_g] = "0" if use_i32 else "0LL"
+        elif all(p == positions[0] for p in positions):
+            src_c[ax_g] = f"{positions[0]}" if use_i32 else f"{positions[0]}LL"
+        else:
+            t_off = table_offsets[step_idx]
+            pos_v = f"gp_{tid}"
+            preamble.append(
+                f"const {idx_ty} {pos_v} = static_cast<{idx_ty}>(__ldg(reinterpret_cast<const int64_t*>(static_arena + {t_off}ULL) + ({c[ax_g]})));"
+            )
+            src_c[ax_g] = pos_v
         return _rd(args[0], _child_flat(src_c, args[0]))
     if node.op == "concat":
         c = [_coord(ax, z_var) for ax in range(len(eff_shape))]
@@ -907,10 +913,14 @@ def _emit_device_read_expr(
         out_v = f"cc_{tid}"
         preamble.append(f"{ty} {out_v} = {_zero(dtype)};")
         cursor_c = 0
+        emitted_ch = 0
         suf = "" if use_i32 else "LL"
-        for idx_ch, ch in enumerate(args):
+        for ch in args:
             ext = int(sym_shapes[ch][ax_c].factor)
-            kw = "if" if idx_ch == 0 else "else if"
+            if ext == 0 and sym_shapes[ch][ax_c].sym is None:
+                continue
+            kw = "if" if emitted_ch == 0 else "else if"
+            emitted_ch += 1
             sub_pre: list[str] = []
             src_c = list(c)
             src_c[ax_c] = f"(({c[ax_c]}) - {cursor_c}{suf})" if cursor_c else c[ax_c]
@@ -943,6 +953,8 @@ def _emit_device_read_expr(
     if node.op == "scatter_add":
         ax_s = a["axis"]
         positions = a["positions"]
+        if not positions:
+            return _zero(dtype)
         start, stop = int(positions[0]), int(positions[0] + len(positions))
         c = [_coord(ax, z_var) for ax in range(len(eff_shape))]
         suf = "" if use_i32 else "LL"
@@ -1188,20 +1200,30 @@ def _emit_step_compute_stmt(
             val = _rd(args[0], _child_flat([c[ax] for ax in a["axes"]], args[0]))
         elif node.op in ("gather", "indexed_gather"):
             ax_g = a["axis"]
-            t_off = table_offsets[step_idx]
-            preamble.append(
-                f"const {idx_ty} gp_root = static_cast<{idx_ty}>(__ldg(reinterpret_cast<const int64_t*>(static_arena + {t_off}ULL) + ({c[ax_g]})));"
-            )
+            positions = a.get("positions", ())
             src_c = list(c)
-            src_c[ax_g] = "gp_root"
+            if not positions:
+                src_c[ax_g] = "0" if use_i32 else "0LL"
+            elif all(p == positions[0] for p in positions):
+                src_c[ax_g] = f"{positions[0]}" if use_i32 else f"{positions[0]}LL"
+            else:
+                t_off = table_offsets[step_idx]
+                preamble.append(
+                    f"const {idx_ty} gp_root = static_cast<{idx_ty}>(__ldg(reinterpret_cast<const int64_t*>(static_arena + {t_off}ULL) + ({c[ax_g]})));"
+                )
+                src_c[ax_g] = "gp_root"
             val = _rd(args[0], _child_flat(src_c, args[0]))
         elif node.op == "concat":
             ax_c = a["axis"]
             preamble.append(f"{ty} cc_root = {_zero(dtype)};")
             cursor_c = 0
-            for idx_ch, ch in enumerate(args):
+            emitted_ch = 0
+            for ch in args:
                 ext = int(sym_shapes[ch][ax_c].factor)
-                kw = "if" if idx_ch == 0 else "else if"
+                if ext == 0 and sym_shapes[ch][ax_c].sym is None:
+                    continue
+                kw = "if" if emitted_ch == 0 else "else if"
+                emitted_ch += 1
                 sub_pre: list[str] = []
                 src_c = list(c)
                 src_c[ax_c] = (
@@ -1390,9 +1412,9 @@ def _emit_step_compute_stmt(
         child = args[0]
         ax_s = a["axis"]
         positions = a["positions"]
-        if positions and positions == tuple(
-            range(positions[0], positions[0] + len(positions))
-        ):
+        if not positions:
+            return preamble, _zero(dtype)
+        if positions == tuple(range(positions[0], positions[0] + len(positions))):
             start, stop = int(positions[0]), int(positions[0] + len(positions))
             src_c = list(c)
             src_c[ax_s] = f"(sc_t - {start}{suf})" if start else "sc_t"
@@ -1781,8 +1803,8 @@ def emit_cuda_resident_dynamic_source(
             )
             if s is not None
         )
-        for s_req in (bm.x_step, bm.b_step, bm.dacc_step):
-            if plan.steps[s_req].virtual:
+        for s_req in (bm.x_step, bm.b_step, bm.dacc_step, bm.h_table_step):
+            if s_req is not None and plan.steps[s_req].virtual:
                 force_materialize_steps.add(s_req)
         for s_out in (bm.dx_step, bm.db_step, bm.dh_table_step):
             if s_out is not None and s_out != bm.bwd_trigger_step:
@@ -1863,6 +1885,8 @@ def emit_cuda_resident_dynamic_source(
             for l, d in zip(in_lbls[w_pos], w_sh, strict=True)
             if d.is_static and d.factor == w_len
         ]
+        if w_s not in static_offsets:
+            continue
         if (
             len(n_lbls) == 1
             and len(k_lbls_x) == 1
@@ -3727,11 +3751,15 @@ __global__ void __launch_bounds__(256) {kname}(
   }}""")
             continue
 
-        # General standalone CUDA kernel for runtime_indexed_scatter_add (supports any
-        # non-CSR-fused edge graph or reverse-mode AD of runtime_indexed_select).
-        if node.op == "runtime_indexed_scatter_add":
-            src_step = step.inputs[0]
-            maps = step.inputs[1:]
+        # General standalone CUDA kernel for runtime_indexed_scatter_add and
+        # runtime_indexed_max (supports any non-CSR-fused edge graph, softmax
+        # max-reduction over runtime neighborhoods, or reverse-mode AD of
+        # runtime_indexed_select).
+        if node.op in ("runtime_indexed_scatter_add", "runtime_indexed_max"):
+            is_max = node.op == "runtime_indexed_max"
+            init_step = step.inputs[0] if is_max else None
+            src_step = step.inputs[1] if is_max else step.inputs[0]
+            maps = step.inputs[2:] if is_max else step.inputs[1:]
             src_sym = sym_shapes[src_step]
             dst_sym = sym_shapes[i]
             src_total = _sym_product(src_sym)
@@ -3739,7 +3767,12 @@ __global__ void __launch_bounds__(256) {kname}(
             ext_slots_sc: set[int] = set()
             if i in dyn_slot_id:
                 ext_slots_sc.add(dyn_slot_id[i])
-            for dep_root in (src_step, *maps):
+            dep_roots = (
+                (init_step, src_step, *maps)
+                if init_step is not None
+                else (src_step, *maps)
+            )
+            for dep_root in dep_roots:
                 if not plan.steps[dep_root].virtual and dep_root in dyn_slot_id:
                     ext_slots_sc.add(dyn_slot_id[dep_root])
                 for d in (dep_root, *_collect_virtual_deps(plan, dep_root)):
@@ -3811,7 +3844,7 @@ __global__ void __launch_bounds__(256) {kname}(
                 tmp_counter=tmp_sc,
                 preamble=pre_sc,
             )
-            kname = f"{prefix}step_{i}_rscatter"
+            kname = f"{prefix}step_{i}_{'rmax' if is_max else 'rscatter'}"
             dst_ptr_host = (
                 f"reinterpret_cast<{ty}*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[i]}])"
                 if i in dyn_slot_id
@@ -3821,6 +3854,11 @@ __global__ void __launch_bounds__(256) {kname}(
                 f"reinterpret_cast<{ty}*>(dyn_arena + dyn_off_{dyn_slot_id[i]})"
                 if i in dyn_slot_id
                 else f"reinterpret_cast<{ty}*>(static_arena_mut + {static_offsets[i]}ULL)"
+            )
+            atomic_stmt = (
+                f"gqc_atomic_max({dst_ptr_dev} + dst_flat, {val_sc});"
+                if is_max
+                else f"atomicAdd({dst_ptr_dev} + dst_flat, {val_sc});"
             )
             kernel_defs.append(f"""
 __global__ void __launch_bounds__(256) {kname}(
@@ -3833,9 +3871,45 @@ __global__ void __launch_bounds__(256) {kname}(
   {chr(10).join("  " + p for p in pre_sc)}
   {chr(10).join("  " + b for b in bounds_checks)}
   const int64_t dst_flat = {dst_flat};
-  atomicAdd({dst_ptr_dev} + dst_flat, {val_sc});
+  {atomic_stmt}
 }}
 """)
+            if is_max and init_step is not None:
+                pre_init: list[str] = []
+                tmp_init = [0]
+                init_val = _emit_device_read_expr(
+                    init_step,
+                    "idx",
+                    plan=plan,
+                    sym_shapes=sym_shapes,
+                    sym_ids=sym_ids,
+                    uniform_constants=uniform_constants,
+                    static_offsets=static_offsets,
+                    table_offsets=table_offsets,
+                    dyn_slot_id=dyn_slot_id,
+                    smem_offsets=None,
+                    node_var=None,
+                    node_sym=None,
+                    tmp_counter=tmp_init,
+                    preamble=pre_init,
+                )
+                init_kname = f"{prefix}step_{i}_rmax_init"
+                kernel_defs.append(f"""
+__global__ void __launch_bounds__(256) {init_kname}(
+    int64_t dst_count,
+    const uint8_t* __restrict__ static_arena,
+    uint8_t* __restrict__ static_arena_mut,
+    uint8_t* __restrict__ dyn_arena{sl_params}{sym_params}) {{
+  const int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= dst_count) return;
+  {chr(10).join("  " + p for p in pre_init)}
+  ({dst_ptr_dev})[idx] = {init_val};
+}}
+""")
+                init_launch = f"""const int init_blks = static_cast<int>((dst_cnt + 255LL) / 256LL);
+      {init_kname}<<<init_blks, 256, 0, stream>>>(dst_cnt, ctx->static_arena, ctx->static_arena, ctx->dynamic_arena{sl_args}{sym_args});"""
+            else:
+                init_launch = f"cudaMemsetAsync({dst_ptr_host}, 0, static_cast<size_t>(dst_cnt) * sizeof({ty}), stream);"
             src_cnt_expr = (
                 f"{src_total.factor}LL"
                 if src_total.sym is None
@@ -3849,7 +3923,7 @@ __global__ void __launch_bounds__(256) {kname}(
             eval_stmts.append(f"""  {{
     const int64_t dst_cnt = {dst_cnt_expr};
     if (dst_cnt > 0) {{
-      cudaMemsetAsync({dst_ptr_host}, 0, static_cast<size_t>(dst_cnt) * sizeof({ty}), stream);
+      {init_launch}
     }}
     const int64_t src_cnt = {src_cnt_expr};
     if (src_cnt > 0 && dst_cnt > 0) {{
@@ -4044,6 +4118,45 @@ __device__ __forceinline__ double gqc_scaled_bilinear(
     double a, double b, double c, double d, double e, double f) {{
   int err = 0;
   return gqc_sb_f64_scaled_bilinear(a, b, c, d, e, f, &err, 0);
+}}
+__device__ __forceinline__ float gqc_atomic_max(float* addr, float val) {{
+  int* addr_i = reinterpret_cast<int*>(addr);
+  int old_i = *addr_i;
+  int assumed_i;
+  do {{
+    assumed_i = old_i;
+    const float old_f = __int_as_float(assumed_i);
+    if (!(val > old_f)) break;
+    old_i = atomicCAS(addr_i, assumed_i, __float_as_int(val));
+  }} while (assumed_i != old_i);
+  return __int_as_float(old_i);
+}}
+__device__ __forceinline__ double gqc_atomic_max(double* addr, double val) {{
+  unsigned long long* addr_ull = reinterpret_cast<unsigned long long*>(addr);
+  unsigned long long old_ull = *addr_ull;
+  unsigned long long assumed_ull;
+  do {{
+    assumed_ull = old_ull;
+    const double old_d = __longlong_as_double(static_cast<long long>(assumed_ull));
+    if (!(val > old_d)) break;
+    old_ull = atomicCAS(
+        addr_ull,
+        assumed_ull,
+        static_cast<unsigned long long>(__double_as_longlong(val)));
+  }} while (assumed_ull != old_ull);
+  return __longlong_as_double(static_cast<long long>(old_ull));
+}}
+__device__ __forceinline__ int64_t gqc_atomic_max(int64_t* addr, int64_t val) {{
+  unsigned long long* addr_ull = reinterpret_cast<unsigned long long*>(addr);
+  unsigned long long old_ull = *addr_ull;
+  unsigned long long assumed_ull;
+  do {{
+    assumed_ull = old_ull;
+    const int64_t old_v = static_cast<int64_t>(assumed_ull);
+    if (!(val > old_v)) break;
+    old_ull = atomicCAS(addr_ull, assumed_ull, static_cast<unsigned long long>(val));
+  }} while (assumed_ull != old_ull);
+  return static_cast<int64_t>(old_ull);
 }}
 
 __global__ void __launch_bounds__(256) {prefix}cast_f32_to_f16_vec(

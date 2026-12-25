@@ -22,6 +22,7 @@ import math
 import pickle
 import typing
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -306,7 +307,7 @@ def _fit_hermite_spline_torch(
 ) -> np.ndarray:
     """Fit exact C1 Hermite cubic spline coefficients ``(M, W, 4)`` in physical ``dt``."""
     torch = importlib.import_module("torch")
-    n_int = round(r_max / step)
+    n_int = max(1, round(r_max / step))
     grid = np.linspace(0.0, r_max, n_int + 1, dtype=np.float64)
     r_t = torch.tensor(grid, dtype=torch.float64, requires_grad=True)
     y_t = fn(r_t)
@@ -413,9 +414,10 @@ def extract_mace_weights_from_torch(
     w_prod0 = m.products[0].linear(eye_c).detach().numpy()
     w_prod1 = m.products[1].linear(eye_c).detach().numpy()
 
+    effective_step = r_max / max(1, round(r_max / spline_step))
     out_dict: dict[str, np.ndarray] = {
         "r_max": np.array(r_max, dtype=np.float64),
-        "spline_step": np.array(float(spline_step), dtype=np.float64),
+        "spline_step": np.array(float(effective_step), dtype=np.float64),
         "z_table": z_table,
         "lmax": np.array(lmax, dtype=np.int64),
         "atomic_energies": atomic_energies,
@@ -562,7 +564,7 @@ def trace_mace_model(
     l_idx_arr = np.array(
         [l_i for l_i, d_m in enumerate(l_dims) for _ in range(d_m)], dtype=np.int64
     )
-    inv_step_int = round(1.0 / loaded.spline_step)
+    inv_step_exact = Fraction(1) / Fraction(str(loaded.spline_step))
 
     # Convert physical dt Hermite coeffs to normalized interval coordinate u_frac in [0, 1).
     h_scale = np.array(
@@ -608,7 +610,7 @@ def trace_mace_model(
                 r,
                 tr.asarray(spline_r0_np, dtype=edge_dtype),
                 lower=0,
-                inv_step=inv_step_int,
+                inv_step=inv_step_exact,
             ),
             (n_e, n_l, channels),
         )
@@ -694,7 +696,7 @@ def trace_mace_model(
                 r,
                 tr.asarray(spline_r1_np, dtype=edge_dtype),
                 lower=0,
-                inv_step=inv_step_int,
+                inv_step=inv_step_exact,
             ),
             (n_e, n_l, channels),
         )
