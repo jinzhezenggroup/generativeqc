@@ -194,8 +194,10 @@ generativeqc_status Vv10Plan::execute(
   if (backend_ == GENERATIVEQC_BACKEND_CUDA) {
     try {
       execute_vv10_cuda(coordinates.data(), weights.data(), density.data(), density_gradient.data(),
-                        n, resources_.tile_points, parameters_, device_id_, energy, vrho.data(),
-                        vsigma.data(), want_geometry ? point_derivative.data() : nullptr,
+                        n, resources_.tile_points, parameters_, device_id_, energy,
+                        want_features ? vrho.data() : nullptr,
+                        want_features ? vsigma.data() : nullptr,
+                        want_geometry ? point_derivative.data() : nullptr,
                         want_geometry ? weight_derivative.data() : nullptr);
       return GENERATIVEQC_STATUS_SUCCESS;
     } catch (const std::bad_alloc&) {
