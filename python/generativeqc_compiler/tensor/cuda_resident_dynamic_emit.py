@@ -64,6 +64,11 @@ from .cuda_dynamic_bilinear_scatter import (
     emit_bilinear_spline_scatter_kernels,
     match_bilinear_spline_scatter_regions,
 )
+from .cuda_dynamic_bss_inline_edge import (
+    BssInlineEdgeMatch,
+    emit_bss_inline_edge_kernels,
+    match_bss_inline_edge_csr,
+)
 from .cuda_dynamic_edge_fusion import (
     FactorizedCsrEdgeMatch,
     emit_factorized_csr_edge_kernels,
@@ -1642,6 +1647,7 @@ def emit_cuda_resident_dynamic_source(
     dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
     symbol_order: typing.Sequence[str],
     static_input_names: typing.Iterable[str] = (),
+    weight_feeds: typing.Mapping[str, typing.Any] | None = None,
     index_target_symbols: typing.Mapping[str, str] | None = None,
     gemm_precision: str = "fp32",
     weight_storage_dtype: str = "float32",
@@ -1780,35 +1786,54 @@ def emit_cuda_resident_dynamic_source(
             excluded_steps=csr_absorbed,
             uniform_constants=uniform_constants,
         )
-    bss_absorbed: frozenset[int] = frozenset().union(
-        *(m.absorbed_steps for m in bss_matches)
+    bss_inline_match: BssInlineEdgeMatch | None = None
+    if csr_match is None and len(bss_matches) == 1:
+        bss_inline_match = match_bss_inline_edge_csr(
+            plan,
+            sym_shapes,
+            bss_matches[0],
+            weight_feeds=weight_feeds or {},
+            uniform_constants=uniform_constants,
+            static_offsets=static_offsets,
+        )
+
+    bss_absorbed: frozenset[int] = (
+        bss_inline_match.all_absorbed_e_steps
+        if bss_inline_match is not None
+        else frozenset().union(*(m.absorbed_steps for m in bss_matches))
     )
     bss_bwd_skip_steps: set[int] = set()
     bss_hbm_keep: set[int] = set()
     force_materialize_steps: set[int] = set()
-    for bm in bss_matches:
-        bss_hbm_keep.update(
-            s
-            for s in (
-                bm.fwd_scatter_step,
-                bm.dacc_step,
-                bm.x_step,
-                bm.b_step,
-                bm.dst_idx_step,
-                bm.h_table_step,
-                bm.h_idx_step,
-                bm.dx_step,
-                bm.db_step,
-                bm.dh_table_step,
+    if bss_inline_match is not None:
+        bm0 = bss_inline_match.bss
+        bss_hbm_keep.update((bm0.fwd_scatter_step, bm0.dacc_step))
+        if plan.steps[bm0.dacc_step].virtual:
+            force_materialize_steps.add(bm0.dacc_step)
+    else:
+        for bm in bss_matches:
+            bss_hbm_keep.update(
+                s
+                for s in (
+                    bm.fwd_scatter_step,
+                    bm.dacc_step,
+                    bm.x_step,
+                    bm.b_step,
+                    bm.dst_idx_step,
+                    bm.h_table_step,
+                    bm.h_idx_step,
+                    bm.dx_step,
+                    bm.db_step,
+                    bm.dh_table_step,
+                )
+                if s is not None
             )
-            if s is not None
-        )
-        for s_req in (bm.x_step, bm.b_step, bm.dacc_step, bm.h_table_step):
-            if s_req is not None and plan.steps[s_req].virtual:
-                force_materialize_steps.add(s_req)
-        for s_out in (bm.dx_step, bm.db_step, bm.dh_table_step):
-            if s_out is not None and s_out != bm.bwd_trigger_step:
-                bss_bwd_skip_steps.add(s_out)
+            for s_req in (bm.x_step, bm.b_step, bm.dacc_step, bm.h_table_step):
+                if s_req is not None and plan.steps[s_req].virtual:
+                    force_materialize_steps.add(s_req)
+            for s_out in (bm.dx_step, bm.db_step, bm.dh_table_step):
+                if s_out is not None and s_out != bm.bwd_trigger_step:
+                    bss_bwd_skip_steps.add(s_out)
     csr_absorbed = csr_absorbed | bss_absorbed | frozenset(bss_bwd_skip_steps)
 
     # 2. Identify large cuBLAS GEMMs and row-wise (N, W) @ (W,) -> (N,) dot-product
@@ -2576,22 +2601,29 @@ def emit_cuda_resident_dynamic_source(
         bwd_in = plan.steps[csr_match.bwd_select_step].inputs[0]
         if bwd_in in slot_last:
             slot_last[bwd_in] = max(slot_last[bwd_in], csr_match.bwd_grad_output_step)
-    for bm in bss_matches:
-        for s_in in (
-            bm.x_step,
-            bm.b_step,
-            bm.dst_idx_step,
-            bm.dacc_step,
-            bm.h_table_step,
-            bm.h_idx_step,
-        ):
-            if s_in is not None and s_in in slot_last:
-                slot_last[s_in] = max(
-                    slot_last[s_in], bm.fwd_scatter_step, bm.bwd_trigger_step
-                )
-        for s_out in (bm.dx_step, bm.db_step, bm.dh_table_step):
-            if s_out is not None and s_out in slot_first:
-                slot_first[s_out] = min(slot_first[s_out], bm.bwd_trigger_step)
+    if bss_inline_match is not None:
+        bm0 = bss_inline_match.bss
+        if bm0.dacc_step in slot_last:
+            slot_last[bm0.dacc_step] = max(
+                slot_last[bm0.dacc_step], bss_inline_match.edge_grad_step
+            )
+    else:
+        for bm in bss_matches:
+            for s_in in (
+                bm.x_step,
+                bm.b_step,
+                bm.dst_idx_step,
+                bm.dacc_step,
+                bm.h_table_step,
+                bm.h_idx_step,
+            ):
+                if s_in is not None and s_in in slot_last:
+                    slot_last[s_in] = max(
+                        slot_last[s_in], bm.fwd_scatter_step, bm.bwd_trigger_step
+                    )
+            for s_out in (bm.dx_step, bm.db_step, bm.dh_table_step):
+                if s_out is not None and s_out in slot_first:
+                    slot_first[s_out] = min(slot_first[s_out], bm.bwd_trigger_step)
     if mlp_match is not None:
         if mlp_match.x_step in slot_last:
             slot_last[mlp_match.x_step] = max(
@@ -2828,63 +2860,86 @@ def emit_cuda_resident_dynamic_source(
 
     bss_fwd_launch_by_step: dict[int, str] = {}
     bss_bwd_launch_by_step: dict[int, str] = {}
-    for bm in bss_matches:
-        h_tab_dyn = (
-            dyn_slot_id[bm.h_table_step]
-            if bm.h_table_step is not None and bm.h_table_step in dyn_slot_id
-            else None
+    if bss_inline_match is not None:
+        bm0 = bss_inline_match.bss
+        in_code, in_fwd, in_bwd = emit_bss_inline_edge_kernels(
+            bss_inline_match,
+            plan=plan,
+            sym_shapes=sym_shapes,
+            prefix=prefix,
+            coeffs_static_off=static_offsets[bm0.coeffs_step],
+            uniform_constants=uniform_constants,
+            static_offsets=static_offsets,
+            fwd_out_dyn_slot=dyn_slot_id[bm0.fwd_scatter_step],
+            bwd_in_dyn_slot=dyn_slot_id[bm0.dacc_step],
         )
-        h_tab_stat = (
-            static_offsets[bm.h_table_step]
-            if bm.h_table_step is not None and bm.h_table_step not in dyn_slot_id
-            else None
-        )
-        h_idx_dyn = dyn_slot_id[bm.h_idx_step] if bm.h_idx_step is not None else None
-        kernel_defs.append(
-            emit_bilinear_spline_scatter_kernels(
-                bm,
-                prefix=prefix,
-                coeffs_static_off=static_offsets[bm.coeffs_step],
-                h_table_static_off=h_tab_stat,
+        kernel_defs.append(in_code)
+        bss_fwd_launch_by_step[bm0.fwd_scatter_step] = in_fwd
+        bss_bwd_launch_by_step[bss_inline_match.edge_grad_step] = in_bwd
+    else:
+        for bm in bss_matches:
+            h_tab_dyn = (
+                dyn_slot_id[bm.h_table_step]
+                if bm.h_table_step is not None and bm.h_table_step in dyn_slot_id
+                else None
             )
-        )
-        bss_fwd_launch_by_step[bm.fwd_scatter_step] = (
-            emit_bilinear_spline_scatter_fwd_call(
-                bm,
-                prefix=prefix,
-                sym_n_id=sym_ids["N"],
-                sym_e_id=sym_ids["E"],
-                x_dyn_slot=dyn_slot_id[bm.x_step],
-                b_dyn_slot=dyn_slot_id[bm.b_step],
-                dst_idx_dyn_slot=dyn_slot_id[bm.dst_idx_step],
-                acc_dyn_slot=dyn_slot_id[bm.fwd_scatter_step],
-                h_table_dyn_slot=h_tab_dyn,
-                h_table_static_off=h_tab_stat,
-                h_idx_dyn_slot=h_idx_dyn,
+            h_tab_stat = (
+                static_offsets[bm.h_table_step]
+                if bm.h_table_step is not None and bm.h_table_step not in dyn_slot_id
+                else None
             )
-        )
-        bss_bwd_launch_by_step[bm.bwd_trigger_step] = (
-            emit_bilinear_spline_scatter_bwd_call(
-                bm,
-                prefix=prefix,
-                sym_n_id=sym_ids["N"],
-                sym_e_id=sym_ids["E"],
-                dacc_dyn_slot=dyn_slot_id[bm.dacc_step],
-                x_dyn_slot=dyn_slot_id[bm.x_step],
-                b_dyn_slot=dyn_slot_id[bm.b_step],
-                dst_idx_dyn_slot=dyn_slot_id[bm.dst_idx_step],
-                h_table_dyn_slot=h_tab_dyn,
-                h_table_static_off=h_tab_stat,
-                h_idx_dyn_slot=h_idx_dyn,
-                dx_dyn_slot=dyn_slot_id[bm.dx_step] if bm.dx_step is not None else None,
-                db_dyn_slot=dyn_slot_id[bm.db_step] if bm.db_step is not None else None,
-                dh_table_dyn_slot=(
-                    dyn_slot_id[bm.dh_table_step]
-                    if bm.dh_table_step is not None
-                    else None
-                ),
+            h_idx_dyn = (
+                dyn_slot_id[bm.h_idx_step] if bm.h_idx_step is not None else None
             )
-        )
+            kernel_defs.append(
+                emit_bilinear_spline_scatter_kernels(
+                    bm,
+                    prefix=prefix,
+                    coeffs_static_off=static_offsets[bm.coeffs_step],
+                    h_table_static_off=h_tab_stat,
+                )
+            )
+            bss_fwd_launch_by_step[bm.fwd_scatter_step] = (
+                emit_bilinear_spline_scatter_fwd_call(
+                    bm,
+                    prefix=prefix,
+                    sym_n_id=sym_ids["N"],
+                    sym_e_id=sym_ids["E"],
+                    x_dyn_slot=dyn_slot_id[bm.x_step],
+                    b_dyn_slot=dyn_slot_id[bm.b_step],
+                    dst_idx_dyn_slot=dyn_slot_id[bm.dst_idx_step],
+                    acc_dyn_slot=dyn_slot_id[bm.fwd_scatter_step],
+                    h_table_dyn_slot=h_tab_dyn,
+                    h_table_static_off=h_tab_stat,
+                    h_idx_dyn_slot=h_idx_dyn,
+                )
+            )
+            bss_bwd_launch_by_step[bm.bwd_trigger_step] = (
+                emit_bilinear_spline_scatter_bwd_call(
+                    bm,
+                    prefix=prefix,
+                    sym_n_id=sym_ids["N"],
+                    sym_e_id=sym_ids["E"],
+                    dacc_dyn_slot=dyn_slot_id[bm.dacc_step],
+                    x_dyn_slot=dyn_slot_id[bm.x_step],
+                    b_dyn_slot=dyn_slot_id[bm.b_step],
+                    dst_idx_dyn_slot=dyn_slot_id[bm.dst_idx_step],
+                    h_table_dyn_slot=h_tab_dyn,
+                    h_table_static_off=h_tab_stat,
+                    h_idx_dyn_slot=h_idx_dyn,
+                    dx_dyn_slot=(
+                        dyn_slot_id[bm.dx_step] if bm.dx_step is not None else None
+                    ),
+                    db_dyn_slot=(
+                        dyn_slot_id[bm.db_step] if bm.db_step is not None else None
+                    ),
+                    dh_table_dyn_slot=(
+                        dyn_slot_id[bm.dh_table_step]
+                        if bm.dh_table_step is not None
+                        else None
+                    ),
+                )
+            )
 
     mlp_create_setup = ""
     mlp_eval_launch = ""
@@ -4479,8 +4534,9 @@ static int {prefix}cuda_eval({prefix}CudaContext* ctx, cudaStream_t stream, bool
         "dyn_slot_count": len(dyn_slot_specs),
         "cublas_gemm_count": len(gemm_steps),
         "node_local_region_count": len(node_regions),
-        "csr_edge_fused": csr_match is not None,
+        "csr_edge_fused": (csr_match is not None) or (bss_inline_match is not None),
         "bilinear_spline_scatter_count": len(bss_matches),
+        "bss_inline_edge_fused": bss_inline_match is not None,
         "fused_fp32_mlp": mlp_match is not None,
         "dynamic_inputs": dynamic_inputs,
         "outputs": outputs_meta,
@@ -4515,6 +4571,7 @@ def pack_cuda_resident_dynamic_bundle(
         dynamic_axes=dynamic_axes,
         symbol_order=symbol_order,
         static_input_names=weight_feeds.keys(),
+        weight_feeds=weight_feeds,
         index_target_symbols=index_target_symbols,
         gemm_precision=gemm_precision,
         weight_storage_dtype=weight_storage_dtype,

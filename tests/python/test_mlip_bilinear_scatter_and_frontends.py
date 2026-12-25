@@ -225,6 +225,9 @@ def test_sea_frontend_and_transitive_smem_remat_compile_and_fd_parity() -> None:
     )
     assert isinstance(bundle, CudaResidentDynamicBundle)
     assert bundle.manifest["bilinear_spline_scatter_count"] == 1
+    assert bundle.manifest["bss_inline_edge_fused"] is True
+    assert bundle.manifest["csr_edge_fused"] is True
+    assert "smem_dacc[" in bundle.cuda_source
     assert bundle.manifest["cublas_gemm_count"] >= 4
 
     # Exact FP64 analytical vs central finite-difference gradient check via TensorIR interpreter.
@@ -384,6 +387,13 @@ def test_nep_frontend_v1_load_trace_compile_and_fd_parity(tmp_path: Path) -> Non
     )
     assert isinstance(bundle, CudaResidentDynamicBundle)
     assert bundle.manifest["bilinear_spline_scatter_count"] == 1
+    assert bundle.manifest["bss_inline_edge_fused"] is True
+    assert bundle.manifest["csr_edge_fused"] is True
+    assert "bss_inline_fwd_csr" in bundle.cuda_source
+    assert "bss_inline_bwd_csr" in bundle.cuda_source
+    assert "smem_dacc[" in bundle.cuda_source
+    assert "bss_inline_edge_x_only" in bundle.cuda_source
+    assert "rsqrtf(" in bundle.cuda_source
 
     # Exact FP64 analytical vs central finite-difference gradient check via TensorIR interpreter.
     traced_f64, _ = trace_nep_model(
