@@ -310,9 +310,9 @@ __global__ void __launch_bounds__(256) count_edges_binned_kernel(
   for (int32_t jj = j_beg; jj < j_end; ++jj) {{
     int32_t raw_j;
     if (neigh_layout == GQC_MLIP_NLIST_LAYOUT_COL_MAJOR) {{
-      raw_j = d_neighbors[static_cast<size_t>(jj) * neigh_stride + ii];
+      raw_j = d_neighbors[static_cast<size_t>(jj) * neigh_stride + i];
     }} else if (neigh_layout == GQC_MLIP_NLIST_LAYOUT_ROW_MAJOR) {{
-      raw_j = d_neighbors[static_cast<size_t>(ii) * neigh_stride + jj];
+      raw_j = d_neighbors[static_cast<size_t>(i) * neigh_stride + jj];
     }} else {{
       raw_j = d_neighbors[jj];
     }}
@@ -406,9 +406,9 @@ __global__ void __launch_bounds__(256) fill_edges_binned_kernel(
   for (int32_t jj = j_beg; jj < j_end; ++jj) {{
     int32_t raw_j;
     if (neigh_layout == GQC_MLIP_NLIST_LAYOUT_COL_MAJOR) {{
-      raw_j = d_neighbors[static_cast<size_t>(jj) * neigh_stride + ii];
+      raw_j = d_neighbors[static_cast<size_t>(jj) * neigh_stride + i];
     }} else if (neigh_layout == GQC_MLIP_NLIST_LAYOUT_ROW_MAJOR) {{
-      raw_j = d_neighbors[static_cast<size_t>(ii) * neigh_stride + jj];
+      raw_j = d_neighbors[static_cast<size_t>(i) * neigh_stride + jj];
     }} else {{
       raw_j = d_neighbors[jj];
     }}
@@ -450,11 +450,39 @@ __global__ void __launch_bounds__(256) copy_i32_to_i64_kernel(
   if (i < nlocal) dst[i] = static_cast<int64_t>(src[i]);
 }}
 
-// Fold FP32 accumulated forces into double* d_f (+=), optionally folding single-rank periodic ghosts.
+// Validate that every ghost edge endpoint in d_col_idx maps to a valid local owner in [0, nlocal).
+__global__ void __launch_bounds__(256) validate_ghost_owners_kernel(
+    int32_t n_edges,
+    int32_t nlocal,
+    const int32_t* __restrict__ d_col_idx,
+    const void* __restrict__ d_tag,
+    const int32_t* __restrict__ d_map_array,
+    int32_t tag_size,
+    int32_t map_tag_max,
+    int32_t* __restrict__ d_bad_ghost) {{
+  const int32_t e = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (e >= n_edges) return;
+  const int32_t j = d_col_idx[e];
+  if (j < nlocal) return;
+  bool ok = false;
+  if (d_map_array && d_tag) {{
+    const int64_t t = (tag_size == 8)
+                          ? reinterpret_cast<const int64_t*>(d_tag)[j]
+                          : static_cast<int64_t>(reinterpret_cast<const int32_t*>(d_tag)[j]);
+    if (t >= 0 && t <= map_tag_max) {{
+      const int32_t owner = d_map_array[t];
+      if (owner >= 0 && owner < nlocal) ok = true;
+    }}
+  }}
+  if (!ok) atomicExch(d_bad_ghost, 1);
+}}
+
+// Fold accumulated forces (FP32 or FP64) into double* d_f (+=), optionally folding periodic ghosts.
+template <typename TForce>
 __global__ void __launch_bounds__(256) finalize_forces_kernel(
     int32_t nlocal,
     int32_t nall,
-    const float* __restrict__ d_f_f32,
+    const TForce* __restrict__ d_f_buf,
     const void* __restrict__ d_tag,
     const int32_t* __restrict__ d_map_array,
     int32_t tag_size,
@@ -463,10 +491,18 @@ __global__ void __launch_bounds__(256) finalize_forces_kernel(
     double* __restrict__ d_f) {{
   const int32_t idx = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (idx >= nall) return;
-  const float4 fv = reinterpret_cast<const float4*>(d_f_f32)[idx];
-  const double fx = static_cast<double>(fv.x) * force_scale;
-  const double fy = static_cast<double>(fv.y) * force_scale;
-  const double fz = static_cast<double>(fv.z) * force_scale;
+  double fx, fy, fz;
+  if constexpr (sizeof(TForce) == 4) {{
+    const float4 fv = reinterpret_cast<const float4*>(d_f_buf)[idx];
+    fx = static_cast<double>(fv.x) * force_scale;
+    fy = static_cast<double>(fv.y) * force_scale;
+    fz = static_cast<double>(fv.z) * force_scale;
+  }} else {{
+    const size_t base = static_cast<size_t>(idx) * 4ULL;
+    fx = static_cast<double>(d_f_buf[base + 0ULL]) * force_scale;
+    fy = static_cast<double>(d_f_buf[base + 1ULL]) * force_scale;
+    fz = static_cast<double>(d_f_buf[base + 2ULL]) * force_scale;
+  }}
   if (idx < nlocal) {{
     atomicAdd(d_f + static_cast<size_t>(idx) * 3 + 0, fx);
     atomicAdd(d_f + static_cast<size_t>(idx) * 3 + 1, fy);
@@ -475,13 +511,18 @@ __global__ void __launch_bounds__(256) finalize_forces_kernel(
     int64_t t = (tag_size == 8)
                     ? reinterpret_cast<const int64_t*>(d_tag)[idx]
                     : static_cast<int64_t>(reinterpret_cast<const int32_t*>(d_tag)[idx]);
+    int32_t owner = -1;
     if (t >= 0 && t <= map_tag_max) {{
-      const int32_t owner = d_map_array[t];
-      if (owner >= 0 && owner < nlocal) {{
-        atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 0, fx);
-        atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 1, fy);
-        atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 2, fz);
-      }}
+      owner = d_map_array[t];
+    }}
+    if (owner >= 0 && owner < nlocal) {{
+      atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 0, fx);
+      atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 1, fy);
+      atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 2, fz);
+    }} else {{
+      d_f[static_cast<size_t>(idx) * 3 + 0] += fx;
+      d_f[static_cast<size_t>(idx) * 3 + 1] += fy;
+      d_f[static_cast<size_t>(idx) * 3 + 2] += fz;
     }}
   }} else {{
     d_f[static_cast<size_t>(idx) * 3 + 0] += fx;
@@ -560,6 +601,7 @@ __global__ void __launch_bounds__(256) fill_generic_edges_kernel(
 
 // Generic non-CSR-fused edge gradient -> force & virial scatter kernel.
 // edge_vec_e = x_j - x_i and edge_grad_e = dE/d(x_j - x_i), so F_i += +g and F_j += -g.
+// Preserves full FP64 force precision when TGrad is double.
 template <typename TGrad>
 __global__ void __launch_bounds__(256) scatter_edge_grad_kernel(
     int32_t nlocal,
@@ -570,7 +612,7 @@ __global__ void __launch_bounds__(256) scatter_edge_grad_kernel(
     double coord_scale,
     const float4* __restrict__ d_x4,
     const TGrad* __restrict__ d_edge_grad,
-    float* __restrict__ d_f_f32,
+    TGrad* __restrict__ d_f_buf,
     double* __restrict__ d_virial6,
     int32_t compute_virial) {{
   const int32_t i = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -582,22 +624,22 @@ __global__ void __launch_bounds__(256) scatter_edge_grad_kernel(
   if (compute_virial && kEdgeVecIsF64 != 0) {{
     load_pos_angstrom(d_x, x_is_f32, i, coord_scale, xi_d, yi_d, zi_d);
   }}
-  float fx_i = 0.0f, fy_i = 0.0f, fz_i = 0.0f;
+  TGrad fx_i = static_cast<TGrad>(0), fy_i = static_cast<TGrad>(0), fz_i = static_cast<TGrad>(0);
   double v0 = 0.0, v1 = 0.0, v2 = 0.0, v3 = 0.0, v4 = 0.0, v5 = 0.0;
   for (int32_t e = e_beg; e < e_end; ++e) {{
     const int32_t j = d_col_idx[e];
-    const double gxd = static_cast<double>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 0ULL]);
-    const double gyd = static_cast<double>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 1ULL]);
-    const double gzd = static_cast<double>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 2ULL]);
-    const float gx = static_cast<float>(gxd);
-    const float gy = static_cast<float>(gyd);
-    const float gz = static_cast<float>(gzd);
+    const TGrad gx = d_edge_grad[static_cast<size_t>(e) * 3ULL + 0ULL];
+    const TGrad gy = d_edge_grad[static_cast<size_t>(e) * 3ULL + 1ULL];
+    const TGrad gz = d_edge_grad[static_cast<size_t>(e) * 3ULL + 2ULL];
+    const double gxd = static_cast<double>(gx);
+    const double gyd = static_cast<double>(gy);
+    const double gzd = static_cast<double>(gz);
     fx_i += gx;
     fy_i += gy;
     fz_i += gz;
-    atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + 0ULL, -gx);
-    atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + 1ULL, -gy);
-    atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + 2ULL, -gz);
+    atomicAdd(d_f_buf + static_cast<size_t>(j) * 4ULL + 0ULL, -gx);
+    atomicAdd(d_f_buf + static_cast<size_t>(j) * 4ULL + 1ULL, -gy);
+    atomicAdd(d_f_buf + static_cast<size_t>(j) * 4ULL + 2ULL, -gz);
     if (compute_virial) {{
       double dx, dy, dz;
       if constexpr (kEdgeVecIsF64 != 0) {{
@@ -619,9 +661,9 @@ __global__ void __launch_bounds__(256) scatter_edge_grad_kernel(
     }}
   }}
   if (e_end > e_beg) {{
-    atomicAdd(d_f_f32 + static_cast<size_t>(i) * 4ULL + 0ULL, fx_i);
-    atomicAdd(d_f_f32 + static_cast<size_t>(i) * 4ULL + 1ULL, fy_i);
-    atomicAdd(d_f_f32 + static_cast<size_t>(i) * 4ULL + 2ULL, fz_i);
+    atomicAdd(d_f_buf + static_cast<size_t>(i) * 4ULL + 0ULL, fx_i);
+    atomicAdd(d_f_buf + static_cast<size_t>(i) * 4ULL + 1ULL, fy_i);
+    atomicAdd(d_f_buf + static_cast<size_t>(i) * 4ULL + 2ULL, fz_i);
     if (compute_virial) {{
       atomicAdd(d_virial6 + 0, v0);
       atomicAdd(d_virial6 + 1, v1);
@@ -690,6 +732,8 @@ struct gqc_mlip_cuda_context_t {{
   int32_t* d_col_idx = nullptr;
   float4* d_x4 = nullptr;
   float* d_f_f32 = nullptr;
+  double* d_f_f64 = nullptr;
+  int32_t* d_bad_ghost = nullptr;
   double* d_virial6 = nullptr;
   double* d_ev7 = nullptr;
   double* h_ev7_pinned = nullptr;
@@ -699,6 +743,8 @@ struct gqc_mlip_cuda_context_t {{
   // Host eval staging buffers (used only by eval_host).
   double* d_host_x = nullptr;
   int32_t* d_host_type = nullptr;
+  int32_t* d_host_tag = nullptr;
+  int32_t* d_host_map = nullptr;
   double* d_host_f = nullptr;
   double* d_host_eatom = nullptr;
   int32_t* d_host_row_ptr = nullptr;
@@ -787,8 +833,17 @@ struct gqc_mlip_cuda_context_t {{
       const int32_t cap = nall + (nall >> 3) + 64;
       float4* new_x4 = nullptr;
       float* new_f = nullptr;
-      if (cudaMalloc(&new_x4, static_cast<size_t>(cap) * sizeof(float4)) != cudaSuccess ||
-          cudaMalloc(&new_f, static_cast<size_t>(cap) * 4 * sizeof(float)) != cudaSuccess) {{
+      double* new_f64 = nullptr;
+      constexpr bool kNeedF64Force =
+          (!{prefix}bridge::kCsrFused && sizeof({edge_grad_ctype}) == 8);
+      bool ok =
+          cudaMalloc(&new_x4, static_cast<size_t>(cap) * sizeof(float4)) == cudaSuccess &&
+          cudaMalloc(&new_f, static_cast<size_t>(cap) * 4 * sizeof(float)) == cudaSuccess;
+      if (ok && kNeedF64Force) {{
+        ok = (cudaMalloc(&new_f64, static_cast<size_t>(cap) * 4 * sizeof(double)) == cudaSuccess);
+      }}
+      if (!ok) {{
+        if (new_f64) cudaFree(new_f64);
         if (new_f) cudaFree(new_f);
         if (new_x4) cudaFree(new_x4);
         return false;
@@ -796,8 +851,10 @@ struct gqc_mlip_cuda_context_t {{
       invalidate_graph();
       if (d_x4) cudaFree(d_x4);
       if (d_f_f32) cudaFree(d_f_f32);
+      if (d_f_f64) cudaFree(d_f_f64);
       d_x4 = new_x4;
       d_f_f32 = new_f;
+      d_f_f64 = new_f64;
       cap_nall = cap;
     }}
     return true;
@@ -869,6 +926,7 @@ int32_t gqc_mlip_cuda_create(
   }}
   if (cudaMalloc(&h->d_virial6, 6 * sizeof(double)) != cudaSuccess ||
       cudaMalloc(&h->d_ev7, 7 * sizeof(double)) != cudaSuccess ||
+      cudaMalloc(&h->d_bad_ghost, sizeof(int32_t)) != cudaSuccess ||
       cudaHostAlloc(&h->h_ev7_pinned, 7 * sizeof(double), cudaHostAllocDefault) != cudaSuccess) {{
     gqc_mlip_cuda_destroy(h);
     g_{prefix}last_error = "failed to allocate scalar output buffers";
@@ -888,12 +946,16 @@ void gqc_mlip_cuda_destroy(gqc_mlip_cuda_handle_t h) {{
   if (h->d_col_idx) cudaFree(h->d_col_idx);
   if (h->d_x4) cudaFree(h->d_x4);
   if (h->d_f_f32) cudaFree(h->d_f_f32);
+  if (h->d_f_f64) cudaFree(h->d_f_f64);
+  if (h->d_bad_ghost) cudaFree(h->d_bad_ghost);
   if (h->d_virial6) cudaFree(h->d_virial6);
   if (h->d_ev7) cudaFree(h->d_ev7);
   if (h->h_ev7_pinned) cudaFreeHost(h->h_ev7_pinned);
   if (h->d_cub_tmp) cudaFree(h->d_cub_tmp);
   if (h->d_host_x) cudaFree(h->d_host_x);
   if (h->d_host_type) cudaFree(h->d_host_type);
+  if (h->d_host_tag) cudaFree(h->d_host_tag);
+  if (h->d_host_map) cudaFree(h->d_host_map);
   if (h->d_host_f) cudaFree(h->d_host_f);
   if (h->d_host_eatom) cudaFree(h->d_host_eatom);
   if (h->d_host_row_ptr) cudaFree(h->d_host_row_ptr);
@@ -921,7 +983,13 @@ static void {prefix}run_core_pipeline(
         nall, view->d_x, view->x_is_f32, coord_scale,
         view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4);
   }}
-  cudaMemsetAsync(h->d_f_f32, 0, static_cast<size_t>(nall) * 4 * sizeof(float), stream);
+  constexpr bool kUseF64Force =
+      (!{prefix}bridge::kCsrFused && sizeof({edge_grad_ctype}) == 8);
+  if constexpr (kUseF64Force) {{
+    cudaMemsetAsync(h->d_f_f64, 0, static_cast<size_t>(nall) * 4 * sizeof(double), stream);
+  }} else {{
+    cudaMemsetAsync(h->d_f_f32, 0, static_cast<size_t>(nall) * 4 * sizeof(float), stream);
+  }}
   if (view->compute_virial) {{
     cudaMemsetAsync(h->d_virial6, 0, 6 * sizeof(double), stream);
   }}
@@ -973,18 +1041,31 @@ static void {prefix}run_core_pipeline(
       const int blk_n = (nlocal + 255) / 256;
       const {edge_grad_ctype}* p_egrad = reinterpret_cast<const {edge_grad_ctype}*>(
           {prefix}cuda_slot_ptr(h->core, {prefix}bridge::kEdgeGradSlot));
-      {prefix}bridge::scatter_edge_grad_kernel<{edge_grad_ctype}><<<blk_n, 256, 0, stream>>>(
-          nlocal, h->d_row_ptr, h->d_col_idx,
-          view->d_x, view->x_is_f32, coord_scale, h->d_x4,
-          p_egrad, h->d_f_f32, h->d_virial6, view->compute_virial);
+      if constexpr (kUseF64Force) {{
+        {prefix}bridge::scatter_edge_grad_kernel<double><<<blk_n, 256, 0, stream>>>(
+            nlocal, h->d_row_ptr, h->d_col_idx,
+            view->d_x, view->x_is_f32, coord_scale, h->d_x4,
+            reinterpret_cast<const double*>(p_egrad), h->d_f_f64, h->d_virial6, view->compute_virial);
+      }} else {{
+        {prefix}bridge::scatter_edge_grad_kernel<float><<<blk_n, 256, 0, stream>>>(
+            nlocal, h->d_row_ptr, h->d_col_idx,
+            view->d_x, view->x_is_f32, coord_scale, h->d_x4,
+            reinterpret_cast<const float*>(p_egrad), h->d_f_f32, h->d_virial6, view->compute_virial);
+      }}
     }}
   }}
 
   if (d_f && nall > 0) {{
     const int blk = (nall + 255) / 256;
-    {prefix}bridge::finalize_forces_kernel<<<blk, 256, 0, stream>>>(
-        nlocal, nall, h->d_f_f32, view->d_tag, view->d_map_array,
-        view->tag_size, view->map_tag_max, force_scale, d_f);
+    if constexpr (kUseF64Force) {{
+      {prefix}bridge::finalize_forces_kernel<double><<<blk, 256, 0, stream>>>(
+          nlocal, nall, h->d_f_f64, view->d_tag, view->d_map_array,
+          view->tag_size, view->map_tag_max, force_scale, d_f);
+    }} else {{
+      {prefix}bridge::finalize_forces_kernel<float><<<blk, 256, 0, stream>>>(
+          nlocal, nall, h->d_f_f32, view->d_tag, view->d_map_array,
+          view->tag_size, view->map_tag_max, force_scale, d_f);
+    }}
   }}
   if (d_e_atom && {prefix}bridge::kAtomEnergySlot >= 0 && nlocal > 0) {{
     const {atom_energy_ctype}* src_ea = reinterpret_cast<const {atom_energy_ctype}*>(
@@ -1121,6 +1202,23 @@ int32_t gqc_mlip_cuda_eval_device(
           view->d_row_ptr, view->neigh_stride, view->neigh_layout, view->neigh_mask,
           view->d_x, view->x_is_f32, coord_scale,
           h->d_x4, h->d_row_ptr, h->d_bcounts, h->d_col_idx);
+      if constexpr ({prefix}bridge::kSrcIdxSlot >= 0) {{
+        if (nall > nlocal) {{
+          cudaMemsetAsync(h->d_bad_ghost, 0, sizeof(int32_t), stream);
+          const int blk_e = (total_edges + 255) / 256;
+          {prefix}bridge::validate_ghost_owners_kernel<<<blk_e, 256, 0, stream>>>(
+              total_edges, nlocal, h->d_col_idx, view->d_tag, view->d_map_array,
+              view->tag_size, view->map_tag_max, h->d_bad_ghost);
+          int32_t bad_ghost = 0;
+          cudaMemcpyAsync(&bad_ghost, h->d_bad_ghost, sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
+          cudaStreamSynchronize(stream);
+          if (bad_ghost != 0) {{
+            h->invalidate_graph();
+            h->last_error = "unmapped periodic ghost encountered for generic model src_idx";
+            return -8;
+          }}
+        }}
+      }}
     }}
     // Compute topology-invariant dst_type lookups ONCE per neighbor rebuild (skipped on ago>0!).
     if ({prefix}cuda_topo_eval(h->core, stream) != 0) {{
@@ -1256,17 +1354,23 @@ int32_t gqc_mlip_cuda_eval_host(
     const int32_t cap = nall + 64;
     double* new_hx = nullptr;
     int32_t* new_htype = nullptr;
+    int32_t* new_htag = nullptr;
+    int32_t* new_hmap = nullptr;
     double* new_hf = nullptr;
     double* new_hea = nullptr;
     int32_t* new_hrow = nullptr;
     if (cudaMalloc(&new_hx, static_cast<size_t>(cap) * 3 * sizeof(double)) != cudaSuccess ||
         cudaMalloc(&new_htype, static_cast<size_t>(cap) * sizeof(int32_t)) != cudaSuccess ||
+        cudaMalloc(&new_htag, static_cast<size_t>(cap) * sizeof(int32_t)) != cudaSuccess ||
+        cudaMalloc(&new_hmap, static_cast<size_t>(cap) * sizeof(int32_t)) != cudaSuccess ||
         cudaMalloc(&new_hf, static_cast<size_t>(cap) * 3 * sizeof(double)) != cudaSuccess ||
         cudaMalloc(&new_hea, static_cast<size_t>(cap) * sizeof(double)) != cudaSuccess ||
         cudaMalloc(&new_hrow, static_cast<size_t>(cap + 1) * sizeof(int32_t)) != cudaSuccess) {{
       if (new_hrow) cudaFree(new_hrow);
       if (new_hea) cudaFree(new_hea);
       if (new_hf) cudaFree(new_hf);
+      if (new_hmap) cudaFree(new_hmap);
+      if (new_htag) cudaFree(new_htag);
       if (new_htype) cudaFree(new_htype);
       if (new_hx) cudaFree(new_hx);
       h->last_error = "failed to allocate host-bridge GPU buffers";
@@ -1274,11 +1378,15 @@ int32_t gqc_mlip_cuda_eval_host(
     }}
     if (h->d_host_x) cudaFree(h->d_host_x);
     if (h->d_host_type) cudaFree(h->d_host_type);
+    if (h->d_host_tag) cudaFree(h->d_host_tag);
+    if (h->d_host_map) cudaFree(h->d_host_map);
     if (h->d_host_f) cudaFree(h->d_host_f);
     if (h->d_host_eatom) cudaFree(h->d_host_eatom);
     if (h->d_host_row_ptr) cudaFree(h->d_host_row_ptr);
     h->d_host_x = new_hx;
     h->d_host_type = new_htype;
+    h->d_host_tag = new_htag;
+    h->d_host_map = new_hmap;
     h->d_host_f = new_hf;
     h->d_host_eatom = new_hea;
     h->d_host_row_ptr = new_hrow;
@@ -1304,6 +1412,18 @@ int32_t gqc_mlip_cuda_eval_host(
   }}
   cudaMemset(h->d_host_f, 0, static_cast<size_t>(nall) * 3 * sizeof(double));
 
+  const bool has_ghost_owner = (view->ghost_owner != nullptr && nall > nlocal);
+  if (has_ghost_owner) {{
+    std::vector<int32_t> h_tag(static_cast<size_t>(nall));
+    std::vector<int32_t> h_map(static_cast<size_t>(nall));
+    for (int32_t idx = 0; idx < nall; ++idx) {{
+      h_tag[static_cast<size_t>(idx)] = idx;
+      h_map[static_cast<size_t>(idx)] = (idx < nlocal) ? idx : view->ghost_owner[idx];
+    }}
+    cudaMemcpy(h->d_host_tag, h_tag.data(), static_cast<size_t>(nall) * sizeof(int32_t), cudaMemcpyHostToDevice);
+    cudaMemcpy(h->d_host_map, h_map.data(), static_cast<size_t>(nall) * sizeof(int32_t), cudaMemcpyHostToDevice);
+  }}
+
   gqc_mlip_cuda_nlist_view_t dview = {{}};
   dview.nlocal = nlocal;
   dview.nall = nall;
@@ -1318,6 +1438,12 @@ int32_t gqc_mlip_cuda_eval_host(
   dview.d_x = h->d_host_x;
   dview.x_is_f32 = 0;
   dview.d_type = h->d_host_type;
+  if (has_ghost_owner) {{
+    dview.d_tag = h->d_host_tag;
+    dview.d_map_array = h->d_host_map;
+    dview.tag_size = static_cast<int32_t>(sizeof(int32_t));
+    dview.map_tag_max = nall - 1;
+  }}
   dview.coord_to_angstrom = view->coord_to_angstrom;
   dview.energy_from_ev = view->energy_from_ev;
   dview.force_from_ev_ang = view->force_from_ev_ang;
@@ -1338,13 +1464,9 @@ int32_t gqc_mlip_cuda_eval_host(
     std::vector<double> f_tmp(static_cast<size_t>(nall) * 3);
     cudaMemcpy(f_tmp.data(), h->d_host_f, f_tmp.size() * sizeof(double), cudaMemcpyDeviceToHost);
     for (int32_t idx = 0; idx < nall; ++idx) {{
-      int32_t dst = idx;
-      if (idx >= nlocal && view->ghost_owner && view->ghost_owner[idx] >= 0) {{
-        dst = view->ghost_owner[idx];
-      }}
-      h_f[static_cast<size_t>(dst) * 3 + 0] += f_tmp[static_cast<size_t>(idx) * 3 + 0];
-      h_f[static_cast<size_t>(dst) * 3 + 1] += f_tmp[static_cast<size_t>(idx) * 3 + 1];
-      h_f[static_cast<size_t>(dst) * 3 + 2] += f_tmp[static_cast<size_t>(idx) * 3 + 2];
+      h_f[static_cast<size_t>(idx) * 3 + 0] += f_tmp[static_cast<size_t>(idx) * 3 + 0];
+      h_f[static_cast<size_t>(idx) * 3 + 1] += f_tmp[static_cast<size_t>(idx) * 3 + 1];
+      h_f[static_cast<size_t>(idx) * 3 + 2] += f_tmp[static_cast<size_t>(idx) * 3 + 2];
     }}
   }}
   if (h_e_atom) {{

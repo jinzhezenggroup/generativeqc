@@ -32,9 +32,11 @@ enum {
 
 /** Neighbor-list memory layout selector for gqc_mlip_cuda_nlist_view_t. */
 enum {
-  /** 2D row-major matrix: neighbors[ii * neigh_stride + jj]. */
+  /** 2D row-major matrix indexed by atom i = d_ilist ? d_ilist[ii] : ii: neighbors[i * neigh_stride
+     + jj]. */
   GQC_MLIP_NLIST_LAYOUT_ROW_MAJOR = 0,
-  /** 2D column-major matrix (Kokkos LayoutLeft): neighbors[jj * neigh_stride + ii]. */
+  /** 2D column-major matrix (Kokkos LayoutLeft) indexed by atom i: neighbors[jj * neigh_stride +
+     i]. */
   GQC_MLIP_NLIST_LAYOUT_COL_MAJOR = 1,
   /** Pre-built CSR arrays: d_row_ptr[inum + 1] and d_col_idx[n_edges]. */
   GQC_MLIP_NLIST_LAYOUT_CSR = 2

@@ -739,6 +739,7 @@ def match_factorized_csr_edge_regions(
         plan.steps[edge_vec_step].node.spec.dtype != "float32"
         or plan.steps[spline_coeffs_step].node.spec.dtype != "float32"
         or sc_step.node.spec.dtype != "float32"
+        or plan.steps[bwd_sel_step].node.spec.dtype != "float32"
         or plan.steps[bwd_grad_step].node.spec.dtype != "float32"
     ):
         return None
