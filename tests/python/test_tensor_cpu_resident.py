@@ -1127,8 +1127,8 @@ def test_virtual_zero_sized_reductions_and_add_signed_zero_parity(
     red0 = reduce_sum(a, (2,))
     prog = Program(
         {
-            "ein0_out": add(ein0, ein0),
-            "red0_out": add(red0, red0),
+            "ein0_out": reduce_sum(ein0, (0,)),
+            "red0_out": reduce_sum(red0, (0,)),
             "add_neg0": atan2(add(v, v), neg1),
             "neg_pos0": atan2(add(v, coefficients=(-1,)), neg1),
             "neg_pair": atan2(add(v, v, coefficients=(-1, -1)), neg1),
@@ -1139,6 +1139,8 @@ def test_virtual_zero_sized_reductions_and_add_signed_zero_parity(
         TARGET,
         schedule=TensorSchedule(stream_reductions=True, direct_gemm=False),
     )
+    assert any(s.virtual and s.node.op == "einsum" for s in plan.steps)
+    assert any(s.virtual and s.node.op == "reduce" for s in plan.steps)
     bundle = pack_cpu_resident_bundle(plan, prefix="edge_")
     src = tmp_path / "edge.cpp"
     src.write_text(bundle.cpp_source, encoding="utf-8")
