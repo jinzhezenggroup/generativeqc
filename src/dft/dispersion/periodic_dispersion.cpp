@@ -13,6 +13,7 @@
 #include "dft/dispersion/d3_zero.hpp"
 #include "dft/dispersion/d4_eeq.hpp"
 #include "dft/dispersion/d4_reference.hpp"
+#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::dft::dispersion {
 namespace {
@@ -74,6 +75,10 @@ class DispersionMemoryTracker {
   }
 
   void release(std::uint64_t bytes) noexcept { used_ = (bytes >= used_) ? 0u : (used_ - bytes); }
+  std::uint64_t remaining_bytes() const noexcept {
+    if (limit_ == 0u) return std::numeric_limits<std::uint64_t>::max();
+    return (used_ >= limit_) ? 0u : (limit_ - used_);
+  }
 
  private:
   std::uint64_t limit_{0u};
@@ -460,10 +465,14 @@ bool build_recip_vectors(const core::PeriodicCell& cell, double g_cut,
     m_max[axis] = static_cast<int>(std::ceil(g_cut * a_norms[axis] / kTwoPi)) + 1;
   }
   const double g_cut2 = g_cut * g_cut;
-  for (int m0 = -m_max[0]; m0 <= m_max[0]; ++m0) {
-    for (int m1 = -m_max[1]; m1 <= m_max[1]; ++m1) {
-      for (int m2 = -m_max[2]; m2 <= m_max[2]; ++m2) {
-        if (m0 == 0 && m1 == 0 && m2 == 0) continue;
+  // Exploit inversion symmetry (G and -G yield identical even contributions to both the
+  // reciprocal EEQ matrix and its coordinate/strain derivatives) by enumerating only the
+  // canonical positive half-space and doubling the reciprocal prefactor.
+  for (int m0 = 0; m0 <= m_max[0]; ++m0) {
+    const int m1_min = (m0 == 0) ? 0 : -m_max[1];
+    for (int m1 = m1_min; m1 <= m_max[1]; ++m1) {
+      const int m2_min = (m0 == 0 && m1 == 0) ? 1 : -m_max[2];
+      for (int m2 = m2_min; m2 <= m_max[2]; ++m2) {
         const double gx = m0 * recip[0] + m1 * recip[3] + m2 * recip[6];
         const double gy = m0 * recip[1] + m1 * recip[4] + m2 * recip[7];
         const double gz = m0 * recip[2] + m1 * recip[5] + m2 * recip[8];
@@ -621,20 +630,69 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
     }
   }
 
-  // Reciprocal-space Ewald contribution to A_{ij}.
-  const double four_pi_over_v = 4.0 * kPi / vol;
+  // Reciprocal-space Ewald contribution to A_{ij} over canonical half-space (+/-G factor 2).
+  const double eight_pi_over_v = 8.0 * kPi / vol;
   std::vector<double> cos_gr(nat), sin_gr(nat);
-  for (const auto& gv : gvecs) {
-    const double coeff = four_pi_over_v * std::exp(-gv.g2 * inv_4eta2) / gv.g2;
-    for (std::size_t i = 0; i < nat; ++i) {
-      const double gr =
-          gv.g[0] * xyz[3u * i] + gv.g[1] * xyz[3u * i + 1u] + gv.g[2] * xyz[3u * i + 2u];
-      cos_gr[i] = std::cos(gr);
-      sin_gr[i] = std::sin(gr);
-    }
-    for (std::size_t i = 0; i < nat; ++i) {
-      for (std::size_t j = 0; j < nat; ++j) {
-        a_mat[i * m + j] += coeff * (cos_gr[i] * cos_gr[j] + sin_gr[i] * sin_gr[j]);
+  if (!gvecs.empty()) {
+    constexpr std::uint64_t kTargetRecipTileBytes = 4u * 1024u * 1024u;
+    const std::uint64_t per_g_bytes =
+        2u * static_cast<std::uint64_t>(m_sz) * static_cast<std::uint64_t>(sizeof(double));
+    const std::uint64_t avail_bytes = std::min(tracker.remaining_bytes(), kTargetRecipTileBytes);
+    const std::size_t g_tile =
+        (per_g_bytes > 0u) ? std::min<std::size_t>(
+                                 gvecs.size(), static_cast<std::size_t>(avail_bytes / per_g_bytes))
+                           : 0u;
+    if (g_tile >= 4u && nat >= 8u) {
+      std::uint64_t tile_bytes = 0u;
+      if (!tracker.reserve_array(2u * g_tile * m_sz, sizeof(double), &tile_bytes)) return false;
+      std::vector<double> c_tile(g_tile * m_sz, 0.0);
+      std::vector<double> s_tile(g_tile * m_sz, 0.0);
+      for (std::size_t g_off = 0; g_off < gvecs.size(); g_off += g_tile) {
+        const std::size_t tile_len = std::min(g_tile, gvecs.size() - g_off);
+        for (std::size_t lt = 0; lt < tile_len; ++lt) {
+          const auto& gv = gvecs[g_off + lt];
+          const double coeff = eight_pi_over_v * std::exp(-gv.g2 * inv_4eta2) / gv.g2;
+          const double w = std::sqrt(coeff);
+          double* c_row = c_tile.data() + lt * m_sz;
+          double* s_row = s_tile.data() + lt * m_sz;
+          for (std::size_t i = 0; i < nat; ++i) {
+            const double gr =
+                gv.g[0] * xyz[3u * i] + gv.g[1] * xyz[3u * i + 1u] + gv.g[2] * xyz[3u * i + 2u];
+            c_row[i] = w * std::cos(gr);
+            s_row[i] = w * std::sin(gr);
+          }
+          c_row[nat] = 0.0;
+          s_row[nat] = 0.0;
+        }
+        tensor::cpu_gemm('T', 'N', m_sz, m_sz, tile_len, c_tile.data(), c_tile.data(), a_mat.data(),
+                         1.0, 1.0);
+        tensor::cpu_gemm('T', 'N', m_sz, m_sz, tile_len, s_tile.data(), s_tile.data(), a_mat.data(),
+                         1.0, 1.0);
+      }
+      c_tile.clear();
+      c_tile.shrink_to_fit();
+      s_tile.clear();
+      s_tile.shrink_to_fit();
+      tracker.release(tile_bytes);
+    } else {
+      for (const auto& gv : gvecs) {
+        const double coeff = eight_pi_over_v * std::exp(-gv.g2 * inv_4eta2) / gv.g2;
+        for (std::size_t i = 0; i < nat; ++i) {
+          const double gr =
+              gv.g[0] * xyz[3u * i] + gv.g[1] * xyz[3u * i + 1u] + gv.g[2] * xyz[3u * i + 2u];
+          cos_gr[i] = std::cos(gr);
+          sin_gr[i] = std::sin(gr);
+        }
+        for (std::size_t i = 0; i < nat; ++i) {
+          const double ci = coeff * cos_gr[i];
+          const double si = coeff * sin_gr[i];
+          a_mat[i * m + i] += ci * cos_gr[i] + si * sin_gr[i];
+          for (std::size_t j = i + 1u; j < nat; ++j) {
+            const double v = ci * cos_gr[j] + si * sin_gr[j];
+            a_mat[i * m + j] += v;
+            a_mat[j * m + i] += v;
+          }
+        }
       }
     }
   }
@@ -841,15 +899,17 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
       }
     }
 
-    // -u^T (dA_recip/dlambda) q.
+    // -u^T (dA_recip/dlambda) q over canonical half-space (+/-G factor 2).
     for (const auto& gv : gvecs) {
-      const double coeff = four_pi_over_v * std::exp(-gv.g2 * inv_4eta2) / gv.g2;
+      const double coeff = eight_pi_over_v * std::exp(-gv.g2 * inv_4eta2) / gv.g2;
       double sq_re = 0.0, sq_im = 0.0, su_re = 0.0, su_im = 0.0;
       for (std::size_t i = 0; i < nat; ++i) {
         const double gr =
             gv.g[0] * xyz[3u * i] + gv.g[1] * xyz[3u * i + 1u] + gv.g[2] * xyz[3u * i + 2u];
         const double c = std::cos(gr);
         const double s = std::sin(gr);
+        cos_gr[i] = c;
+        sin_gr[i] = s;
         sq_re += q_sol[i] * c;
         sq_im += q_sol[i] * s;
         su_re += u_sol[i] * c;
@@ -857,10 +917,8 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
       }
       if (grad_ptr) {
         for (std::size_t k = 0; k < nat; ++k) {
-          const double gr =
-              gv.g[0] * xyz[3u * k] + gv.g[1] * xyz[3u * k + 1u] + gv.g[2] * xyz[3u * k + 2u];
-          const double c = std::cos(gr);
-          const double s = std::sin(gr);
+          const double c = cos_gr[k];
+          const double s = sin_gr[k];
           const double dphi =
               q_sol[k] * (-su_re * s + su_im * c) + u_sol[k] * (-sq_re * s + sq_im * c);
           const double fac = -coeff * dphi;

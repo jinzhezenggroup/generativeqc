@@ -147,6 +147,10 @@ class DispersionMemoryTracker {
   }
 
   void release(std::uint64_t bytes) noexcept { used_ = (bytes >= used_) ? 0u : (used_ - bytes); }
+  std::uint64_t remaining_bytes() const noexcept {
+    if (limit_ == 0u) return std::numeric_limits<std::uint64_t>::max();
+    return (used_ >= limit_) ? 0u : (limit_ - used_);
+  }
   void mark_budget_exceeded() noexcept {
     if (budget_exceeded_ != nullptr) *budget_exceeded_ = true;
   }
@@ -380,10 +384,14 @@ bool build_recip_vectors(const core::PeriodicCell& cell, double g_cut,
     m_max[axis] = static_cast<int>(std::ceil(g_cut * a_norms[axis] / kTwoPi)) + 1;
   }
   const double g_cut2 = g_cut * g_cut;
-  for (int m0 = -m_max[0]; m0 <= m_max[0]; ++m0) {
-    for (int m1 = -m_max[1]; m1 <= m_max[1]; ++m1) {
-      for (int m2 = -m_max[2]; m2 <= m_max[2]; ++m2) {
-        if (m0 == 0 && m1 == 0 && m2 == 0) continue;
+  // Exploit inversion symmetry (G and -G give identical even contributions to both the
+  // reciprocal EEQ matrix and its coordinate/strain derivatives) by enumerating only the
+  // canonical positive half-space and doubling the reciprocal prefactor in the kernels.
+  for (int m0 = 0; m0 <= m_max[0]; ++m0) {
+    const int m1_min = (m0 == 0) ? 0 : -m_max[1];
+    for (int m1 = m1_min; m1 <= m_max[1]; ++m1) {
+      const int m2_min = (m0 == 0 && m1 == 0) ? 1 : -m_max[2];
+      for (int m2 = m2_min; m2 <= m_max[2]; ++m2) {
         const double gx = m0 * recip[0] + m1 * recip[3] + m2 * recip[6];
         const double gy = m0 * recip[1] + m1 * recip[4] + m2 * recip[7];
         const double gz = m0 * recip[2] + m1 * recip[5] + m2 * recip[8];
@@ -524,70 +532,163 @@ __global__ void periodic_d3_atm_kernel(std::size_t nnz, const std::uint32_t* off
                                        double atm_switch, bool need_deriv, double* energy_out,
                                        double* adjoints, double* grad, double* virial) {
   const std::size_t p_global = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (p_global >= nnz) return;
-  const DevicePeriodicNeighbor nj = nbrs[p_global];
-  const std::uint32_t i = nj.owner;
-  const std::uint32_t j = nj.atom;
-  const std::size_t end_i = offsets[i + 1u];
-  const double atm_cut2 = atm_cutoff * atm_cutoff;
-  constexpr double kOneThird = 1.0 / 3.0;
-
-  double dsij = 0.0;
-  const double sij = d3_detail::smooth_cutoff(nj.r, atm_cutoff, atm_switch, dsij);
-  const auto cij = d3_detail::coefficient(i, j, z, tables, weights, dweights);
-  const double r0ij = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[i], z[j])].vdw_radius;
-
   double local_e = 0.0;
-  for (std::size_t q_global = p_global + 1u; q_global < end_i; ++q_global) {
-    const DevicePeriodicNeighbor nk = nbrs[q_global];
-    const std::uint32_t k = nk.atom;
-    const double djk_x = nk.dx - nj.dx;
-    const double djk_y = nk.dy - nj.dy;
-    const double djk_z = nk.dz - nj.dz;
-    const double c2 = djk_x * djk_x + djk_y * djk_y + djk_z * djk_z;
-    if (c2 < 1.0e-12 || c2 > atm_cut2) continue;
+  double local_vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
-    const auto cik = d3_detail::coefficient(i, k, z, tables, weights, dweights);
-    const auto cjk = d3_detail::coefficient(j, k, z, tables, weights, dweights);
-    if (!(cij.c6 > 0.0 && cik.c6 > 0.0 && cjk.c6 > 0.0)) continue;
+  if (p_global < nnz) {
+    const DevicePeriodicNeighbor nj = nbrs[p_global];
+    const std::uint32_t i = nj.owner;
+    const std::uint32_t j = nj.atom;
+    const std::size_t end_i = offsets[i + 1u];
+    const double atm_cut2 = atm_cutoff * atm_cutoff;
+    constexpr double kOneThird = 1.0 / 3.0;
 
-    const double rjk = sqrt(c2);
-    double dsik = 0.0;
-    double dsjk = 0.0;
-    const double sik = d3_detail::smooth_cutoff(nk.r, atm_cutoff, atm_switch, dsik);
-    const double sjk = d3_detail::smooth_cutoff(rjk, atm_cutoff, atm_switch, dsjk);
-    const double sw = sij * sik * sjk;
+    double dsij = 0.0;
+    const double sij = d3_detail::smooth_cutoff(nj.r, atm_cutoff, atm_switch, dsij);
+    const auto cij = d3_detail::coefficient(i, j, z, tables, weights, dweights);
+    const double r0ij = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[i], z[j])].vdw_radius;
 
-    const double r0ik = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[i], z[k])].vdw_radius;
-    const double r0jk = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[j], z[k])].vdw_radius;
-    const double r0 = r0ij * r0ik * r0jk;
+    // Accumulate i/j CN adjoints, gradients, and symmetric virial in registers across the
+    // inner q_global loop to eliminate O(N_nbr) contended global FP64 atomics per triple.
+    double local_adj_i = 0.0;
+    double local_adj_j = 0.0;
+    double sum_s0 = 0.0;
+    double local_gi_x = 0.0, local_gi_y = 0.0, local_gi_z = 0.0;
+    double local_gj_x = 0.0, local_gj_y = 0.0, local_gj_z = 0.0;
 
-    double atm_val[7]{};
-    if (need_deriv) {
-      ::generativeqc::generated::dispersion::atm(nj.r2, nk.r2, c2, r0, cij.c6, cik.c6, cjk.c6, s9,
-                                                 kD3BjAtmAlpha, atm_val);
-    } else {
-      ::generativeqc::generated::dispersion::atm<false>(nj.r2, nk.r2, c2, r0, cij.c6, cik.c6,
-                                                        cjk.c6, s9, kD3BjAtmAlpha, atm_val);
+    for (std::size_t q_global = p_global + 1u; q_global < end_i; ++q_global) {
+      const DevicePeriodicNeighbor nk = nbrs[q_global];
+      const std::uint32_t k = nk.atom;
+      const double djk_x = nk.dx - nj.dx;
+      const double djk_y = nk.dy - nj.dy;
+      const double djk_z = nk.dz - nj.dz;
+      const double c2 = djk_x * djk_x + djk_y * djk_y + djk_z * djk_z;
+      if (c2 < 1.0e-12 || c2 > atm_cut2) continue;
+
+      const auto cik = d3_detail::coefficient(i, k, z, tables, weights, dweights);
+      const auto cjk = d3_detail::coefficient(j, k, z, tables, weights, dweights);
+      if (!(cij.c6 > 0.0 && cik.c6 > 0.0 && cjk.c6 > 0.0)) continue;
+
+      const double rjk = sqrt(c2);
+      double dsik = 0.0;
+      double dsjk = 0.0;
+      const double sik = d3_detail::smooth_cutoff(nk.r, atm_cutoff, atm_switch, dsik);
+      const double sjk = d3_detail::smooth_cutoff(rjk, atm_cutoff, atm_switch, dsjk);
+      const double sw = sij * sik * sjk;
+
+      const double r0ik = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[i], z[k])].vdw_radius;
+      const double r0jk = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[j], z[k])].vdw_radius;
+      const double r0 = r0ij * r0ik * r0jk;
+
+      double atm_val[7]{};
+      if (need_deriv) {
+        ::generativeqc::generated::dispersion::atm(nj.r2, nk.r2, c2, r0, cij.c6, cik.c6, cjk.c6, s9,
+                                                   kD3BjAtmAlpha, atm_val);
+      } else {
+        ::generativeqc::generated::dispersion::atm<false>(nj.r2, nk.r2, c2, r0, cij.c6, cik.c6,
+                                                          cjk.c6, s9, kD3BjAtmAlpha, atm_val);
+      }
+      local_e += kOneThird * atm_val[0] * sw;
+      if (need_deriv) {
+        local_adj_i += kOneThird * sw * (atm_val[4] * cij.first_cn + atm_val[5] * cik.first_cn);
+        local_adj_j += kOneThird * sw * (atm_val[4] * cij.second_cn + atm_val[6] * cjk.first_cn);
+        atomic_add_f64(adjoints + k,
+                       kOneThird * sw * (atm_val[5] * cik.second_cn + atm_val[6] * cjk.second_cn));
+        double switched[4];
+        ::generativeqc::generated::dispersion::atm_switch(atm_val[0], atm_val[1], atm_val[2],
+                                                          atm_val[3], sij, sik, sjk, dsij, dsik,
+                                                          dsjk, nj.r, nk.r, rjk, switched);
+        const double s0 = kOneThird * switched[1];
+        const double s1 = kOneThird * switched[2];
+        const double s2 = kOneThird * switched[3];
+        sum_s0 += s0;
+        if (grad != nullptr) {
+          local_gi_x += s1 * nk.dx;
+          local_gi_y += s1 * nk.dy;
+          local_gi_z += s1 * nk.dz;
+          local_gj_x += s2 * djk_x;
+          local_gj_y += s2 * djk_y;
+          local_gj_z += s2 * djk_z;
+          atomic_add_f64(grad + 3u * k + 0u, -s1 * nk.dx - s2 * djk_x);
+          atomic_add_f64(grad + 3u * k + 1u, -s1 * nk.dy - s2 * djk_y);
+          atomic_add_f64(grad + 3u * k + 2u, -s1 * nk.dz - s2 * djk_z);
+        }
+        if (virial != nullptr) {
+          local_vir[0] += s1 * nk.dx * nk.dx + s2 * djk_x * djk_x;
+          local_vir[1] += s1 * nk.dx * nk.dy + s2 * djk_x * djk_y;
+          local_vir[2] += s1 * nk.dx * nk.dz + s2 * djk_x * djk_z;
+          local_vir[3] += s1 * nk.dy * nk.dy + s2 * djk_y * djk_y;
+          local_vir[4] += s1 * nk.dy * nk.dz + s2 * djk_y * djk_z;
+          local_vir[5] += s1 * nk.dz * nk.dz + s2 * djk_z * djk_z;
+        }
+      }
     }
-    local_e += kOneThird * atm_val[0] * sw;
     if (need_deriv) {
-      atomic_add_f64(adjoints + i,
-                     kOneThird * sw * (atm_val[4] * cij.first_cn + atm_val[5] * cik.first_cn));
-      atomic_add_f64(adjoints + j,
-                     kOneThird * sw * (atm_val[4] * cij.second_cn + atm_val[6] * cjk.first_cn));
-      atomic_add_f64(adjoints + k,
-                     kOneThird * sw * (atm_val[5] * cik.second_cn + atm_val[6] * cjk.second_cn));
-      double switched[4];
-      ::generativeqc::generated::dispersion::atm_switch(atm_val[0], atm_val[1], atm_val[2],
-                                                        atm_val[3], sij, sik, sjk, dsij, dsik, dsjk,
-                                                        nj.r, nk.r, rjk, switched);
-      accumulate_pair_deriv_dev(i, j, nj.dx, nj.dy, nj.dz, kOneThird * switched[1], grad, virial);
-      accumulate_pair_deriv_dev(i, k, nk.dx, nk.dy, nk.dz, kOneThird * switched[2], grad, virial);
-      accumulate_pair_deriv_dev(j, k, djk_x, djk_y, djk_z, kOneThird * switched[3], grad, virial);
+      if (local_adj_i != 0.0) atomic_add_f64(adjoints + i, local_adj_i);
+      if (local_adj_j != 0.0) atomic_add_f64(adjoints + j, local_adj_j);
+      if (grad != nullptr) {
+        const double gi_x = local_gi_x + sum_s0 * nj.dx;
+        const double gi_y = local_gi_y + sum_s0 * nj.dy;
+        const double gi_z = local_gi_z + sum_s0 * nj.dz;
+        const double gj_x = local_gj_x - sum_s0 * nj.dx;
+        const double gj_y = local_gj_y - sum_s0 * nj.dy;
+        const double gj_z = local_gj_z - sum_s0 * nj.dz;
+        if (gi_x != 0.0) atomic_add_f64(grad + 3u * i + 0u, gi_x);
+        if (gi_y != 0.0) atomic_add_f64(grad + 3u * i + 1u, gi_y);
+        if (gi_z != 0.0) atomic_add_f64(grad + 3u * i + 2u, gi_z);
+        if (gj_x != 0.0) atomic_add_f64(grad + 3u * j + 0u, gj_x);
+        if (gj_y != 0.0) atomic_add_f64(grad + 3u * j + 1u, gj_y);
+        if (gj_z != 0.0) atomic_add_f64(grad + 3u * j + 2u, gj_z);
+      }
+      if (virial != nullptr && sum_s0 != 0.0) {
+        local_vir[0] += sum_s0 * nj.dx * nj.dx;
+        local_vir[1] += sum_s0 * nj.dx * nj.dy;
+        local_vir[2] += sum_s0 * nj.dx * nj.dz;
+        local_vir[3] += sum_s0 * nj.dy * nj.dy;
+        local_vir[4] += sum_s0 * nj.dy * nj.dz;
+        local_vir[5] += sum_s0 * nj.dz * nj.dz;
+      }
     }
   }
-  if (local_e != 0.0) atomic_add_f64(energy_out, local_e);
+
+  // Block-level reduction for scalar energy and symmetric 3x3 virial.
+  __shared__ double s_e[kThreadsPerBlock];
+  s_e[threadIdx.x] = local_e;
+  __syncthreads();
+  for (unsigned stride = blockDim.x / 2u; stride > 0u; stride >>= 1u) {
+    if (threadIdx.x < stride) s_e[threadIdx.x] += s_e[threadIdx.x + stride];
+    __syncthreads();
+  }
+  if (threadIdx.x == 0u && s_e[0] != 0.0) atomic_add_f64(energy_out, s_e[0]);
+
+  if (need_deriv && virial != nullptr) {
+    __shared__ double s_vir[kThreadsPerBlock][6];
+    for (int c = 0; c < 6; ++c) s_vir[threadIdx.x][c] = local_vir[c];
+    __syncthreads();
+    for (unsigned stride = blockDim.x / 2u; stride > 0u; stride >>= 1u) {
+      if (threadIdx.x < stride) {
+        for (int c = 0; c < 6; ++c) s_vir[threadIdx.x][c] += s_vir[threadIdx.x + stride][c];
+      }
+      __syncthreads();
+    }
+    if (threadIdx.x == 0u) {
+      if (s_vir[0][0] != 0.0) atomic_add_f64(virial + 0, s_vir[0][0]);
+      if (s_vir[0][1] != 0.0) {
+        atomic_add_f64(virial + 1, s_vir[0][1]);
+        atomic_add_f64(virial + 3, s_vir[0][1]);
+      }
+      if (s_vir[0][2] != 0.0) {
+        atomic_add_f64(virial + 2, s_vir[0][2]);
+        atomic_add_f64(virial + 6, s_vir[0][2]);
+      }
+      if (s_vir[0][3] != 0.0) atomic_add_f64(virial + 4, s_vir[0][3]);
+      if (s_vir[0][4] != 0.0) {
+        atomic_add_f64(virial + 5, s_vir[0][4]);
+        atomic_add_f64(virial + 7, s_vir[0][4]);
+      }
+      if (s_vir[0][5] != 0.0) atomic_add_f64(virial + 8, s_vir[0][5]);
+    }
+  }
 }
 
 __global__ void periodic_d3_cn_backprop_kernel(std::size_t nnz, const DevicePeriodicNeighbor* nbrs,
@@ -663,41 +764,146 @@ __global__ void periodic_d4_eeq_real_kernel(std::size_t nnz, const DevicePeriodi
   atomic_add_f64(a_mat + static_cast<std::size_t>(nbr.owner) * m + nbr.atom, val);
 }
 
-__global__ void periodic_d4_eeq_recip_kernel(std::size_t ng, const DeviceRecipVec* gvecs,
-                                             std::size_t nat, const double* xyz, double vol,
-                                             double inv_4eta2, double* a_mat) {
-  const std::size_t g_idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (g_idx >= ng) return;
-  const DeviceRecipVec gv = gvecs[g_idx];
-  const double coeff = (4.0 * kPi / vol) * exp(-gv.g2 * inv_4eta2) / gv.g2;
-  const std::size_t m = nat + 1u;
-  for (std::size_t i = 0; i < nat; ++i) {
-    const double gri =
-        gv.gx * xyz[3u * i + 0u] + gv.gy * xyz[3u * i + 1u] + gv.gz * xyz[3u * i + 2u];
-    const double ci = cos(gri);
-    const double si = sin(gri);
-    for (std::size_t j = 0; j < nat; ++j) {
-      const double grj =
-          gv.gx * xyz[3u * j + 0u] + gv.gy * xyz[3u * j + 1u] + gv.gz * xyz[3u * j + 2u];
-      const double cj = cos(grj);
-      const double sj = sin(grj);
-      atomic_add_f64(a_mat + i * m + j, coeff * (ci * cj + si * sj));
-    }
+// Precompute weighted trig factors sqrt(2*coeff(G)) * {cos(G.r_i), sin(G.r_i)} for a tile
+// of half-space reciprocal vectors, reducing trig evaluations from O(N_G * N^2) to O(N_G * N).
+__global__ void periodic_d4_eeq_recip_cs_kernel(std::size_t tile_len, std::size_t g_offset,
+                                                const DeviceRecipVec* gvecs, std::size_t nat,
+                                                const double* xyz, double vol, double inv_4eta2,
+                                                double* cos_buf, double* sin_buf) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t total = tile_len * nat;
+  if (idx >= total) return;
+  const std::size_t lt = idx / nat;
+  const std::size_t i = idx - lt * nat;
+  const DeviceRecipVec gv = gvecs[g_offset + lt];
+  // Factor 2 accounts for the canonical half-space (+/-G inversion symmetry).
+  const double coeff = (8.0 * kPi / vol) * exp(-gv.g2 * inv_4eta2) / gv.g2;
+  const double w = sqrt(coeff);
+  const double gr = gv.gx * xyz[3u * i + 0u] + gv.gy * xyz[3u * i + 1u] + gv.gz * xyz[3u * i + 2u];
+  double s = 0.0;
+  double c = 0.0;
+  sincos(gr, &s, &c);
+  cos_buf[idx] = w * c;
+  sin_buf[idx] = w * s;
+}
+
+// Accumulate C^T C + S^T S into the symmetric EEQ matrix without FP64 atomics.
+// Each thread owns one upper-triangular pair (i <= j) and writes both (i, j) and (j, i).
+__global__ void periodic_d4_eeq_recip_accum_kernel(std::size_t tile_len, std::size_t nat,
+                                                   std::size_t m, const double* cos_buf,
+                                                   const double* sin_buf, double* a_mat) {
+  const std::size_t j = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t i = static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
+  if (i >= nat || j >= nat || j < i) return;
+  double sum = 0.0;
+  for (std::size_t lt = 0; lt < tile_len; ++lt) {
+    const std::size_t row = lt * nat;
+    sum += cos_buf[row + i] * cos_buf[row + j] + sin_buf[row + i] * sin_buf[row + j];
+  }
+  a_mat[i * m + j] += sum;
+  if (i != j) {
+    a_mat[j * m + i] += sum;
   }
 }
 
+// Zero-extra-memory atomic-free fallback when the configured memory budget cannot hold even
+// a single-G trig tile (2 * nat doubles). Uses cos(G . (r_i - r_j)) over half-space G.
+__global__ void periodic_d4_eeq_recip_direct_kernel(std::size_t ng, const DeviceRecipVec* gvecs,
+                                                    std::size_t nat, std::size_t m,
+                                                    const double* xyz, double vol, double inv_4eta2,
+                                                    double* a_mat) {
+  const std::size_t j = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t i = static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
+  if (i >= nat || j >= nat || j < i) return;
+  const double dx = xyz[3u * i + 0u] - xyz[3u * j + 0u];
+  const double dy = xyz[3u * i + 1u] - xyz[3u * j + 1u];
+  const double dz = xyz[3u * i + 2u] - xyz[3u * j + 2u];
+  const double prefac = 8.0 * kPi / vol;
+  double sum = 0.0;
+  for (std::size_t g_idx = 0; g_idx < ng; ++g_idx) {
+    const DeviceRecipVec gv = gvecs[g_idx];
+    const double coeff = prefac * exp(-gv.g2 * inv_4eta2) / gv.g2;
+    const double gr = gv.gx * dx + gv.gy * dy + gv.gz * dz;
+    sum += coeff * cos(gr);
+  }
+  a_mat[i * m + j] += sum;
+  if (i != j) {
+    a_mat[j * m + i] += sum;
+  }
+}
+
+// Cooperative single-block partial-pivot LU factorization + solve matching eeq_detail::lu_factor's
+// exact pivot choice and singularity threshold (1.0e-15).
 __global__ void periodic_d4_eeq_lu_solve_kernel(int m, double* a_mat, int* pivots, double* rhs_sol,
                                                 bool do_factor, int* fail_flag) {
-  if (blockIdx.x != 0 || threadIdx.x != 0) return;
-  if (*fail_flag != 0) return;
+  if (blockIdx.x != 0) return;
+  const unsigned lane = threadIdx.x;
+  const unsigned width = blockDim.x;
+  __shared__ int s_stop;
+  __shared__ int s_pivot;
+
+  if (lane == 0u) {
+    s_stop = (*fail_flag != 0) ? 1 : 0;
+  }
+  __syncthreads();
+  if (s_stop != 0) return;
+
   if (do_factor) {
-    if (!eeq_detail::lu_factor(a_mat, m, pivots)) {
-      *fail_flag = 1;
-      return;
+    for (int k = 0; k < m; ++k) {
+      if (lane == 0u) {
+        int pivot = k;
+        double maximum = fabs(a_mat[static_cast<std::size_t>(k) * m + k]);
+        for (int i = k + 1; i < m; ++i) {
+          const double value = fabs(a_mat[static_cast<std::size_t>(i) * m + k]);
+          if (value > maximum) {
+            maximum = value;
+            pivot = i;
+          }
+        }
+        if (!(maximum > 1.0e-15) || !eeq_detail::finite(maximum)) {
+          *fail_flag = 1;
+          s_stop = 1;
+        } else {
+          pivots[k] = pivot;
+          s_pivot = pivot;
+          s_stop = 0;
+        }
+      }
+      __syncthreads();
+      if (s_stop != 0) return;
+
+      const int pivot = s_pivot;
+      if (pivot != k) {
+        for (int j = static_cast<int>(lane); j < m; j += static_cast<int>(width)) {
+          const std::size_t p = static_cast<std::size_t>(pivot) * m + j;
+          const std::size_t q = static_cast<std::size_t>(k) * m + j;
+          const double tmp = a_mat[p];
+          a_mat[p] = a_mat[q];
+          a_mat[q] = tmp;
+        }
+        __syncthreads();
+      }
+      const double diagonal = a_mat[static_cast<std::size_t>(k) * m + k];
+      for (int i = k + 1 + static_cast<int>(lane); i < m; i += static_cast<int>(width)) {
+        a_mat[static_cast<std::size_t>(i) * m + k] /= diagonal;
+      }
+      __syncthreads();
+      const std::size_t extent = static_cast<std::size_t>(m - k - 1);
+      const std::size_t total = extent * extent;
+      for (std::size_t e = lane; e < total; e += width) {
+        const int i = k + 1 + static_cast<int>(e / extent);
+        const int j = k + 1 + static_cast<int>(e % extent);
+        const double factor = a_mat[static_cast<std::size_t>(i) * m + k];
+        a_mat[static_cast<std::size_t>(i) * m + j] -=
+            factor * a_mat[static_cast<std::size_t>(k) * m + j];
+      }
+      __syncthreads();
     }
   }
-  if (!eeq_detail::lu_solve(a_mat, m, pivots, rhs_sol)) {
-    *fail_flag = do_factor ? 1 : 2;
+  if (lane == 0u) {
+    if (!eeq_detail::lu_solve(a_mat, m, pivots, rhs_sol)) {
+      *fail_flag = do_factor ? 1 : 2;
+    }
   }
 }
 
@@ -756,53 +962,147 @@ __global__ void periodic_d4_atm_kernel(std::size_t nnz, const std::uint32_t* off
                                        double* energy_out, double* cn_adj, double* grad,
                                        double* virial) {
   const std::size_t p_global = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (p_global >= nnz) return;
-  const DevicePeriodicNeighbor nj = nbrs[p_global];
-  const std::uint32_t i = nj.owner;
-  const std::uint32_t j = nj.atom;
-  const std::size_t end_i = offsets[i + 1u];
-  const double atm_cut2 = p.atm_cutoff * p.atm_cutoff;
-  constexpr double kOneThird = 1.0 / 3.0;
-
-  const auto cij =
-      d4_detail::coefficient(static_cast<int>(i), static_cast<int>(j), z, d4_tables, w0, wc0, wq0);
-  const double rij_rad =
-      d4_detail::radius(static_cast<int>(i), static_cast<int>(j), z, d4_tables, p);
   double local_e = 0.0;
-  for (std::size_t q_global = p_global + 1u; q_global < end_i; ++q_global) {
-    const DevicePeriodicNeighbor nk = nbrs[q_global];
-    const std::uint32_t k = nk.atom;
-    const double djk_x = nk.dx - nj.dx;
-    const double djk_y = nk.dy - nj.dy;
-    const double djk_z = nk.dz - nj.dz;
-    const double c2 = djk_x * djk_x + djk_y * djk_y + djk_z * djk_z;
-    if (c2 < 1.0e-12 || c2 > atm_cut2) continue;
+  double local_vir[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
-    const auto cik = d4_detail::coefficient(static_cast<int>(i), static_cast<int>(k), z, d4_tables,
+  if (p_global < nnz) {
+    const DevicePeriodicNeighbor nj = nbrs[p_global];
+    const std::uint32_t i = nj.owner;
+    const std::uint32_t j = nj.atom;
+    const std::size_t end_i = offsets[i + 1u];
+    const double atm_cut2 = p.atm_cutoff * p.atm_cutoff;
+    constexpr double kOneThird = 1.0 / 3.0;
+
+    const auto cij = d4_detail::coefficient(static_cast<int>(i), static_cast<int>(j), z, d4_tables,
                                             w0, wc0, wq0);
-    const auto cjk = d4_detail::coefficient(static_cast<int>(j), static_cast<int>(k), z, d4_tables,
-                                            w0, wc0, wq0);
-    if (!(cij.c6 > 0.0 && cik.c6 > 0.0 && cjk.c6 > 0.0)) continue;
-    const double rik_rad =
-        d4_detail::radius(static_cast<int>(i), static_cast<int>(k), z, d4_tables, p);
-    const double rjk_rad =
-        d4_detail::radius(static_cast<int>(j), static_cast<int>(k), z, d4_tables, p);
-    const auto atm = math::atm_response(nj.r2, nk.r2, c2, rij_rad, rik_rad, rjk_rad, cij.c6, cik.c6,
-                                        cjk.c6, p.s9);
-    local_e += kOneThird * atm.energy;
+    const double rij_rad =
+        d4_detail::radius(static_cast<int>(i), static_cast<int>(j), z, d4_tables, p);
+
+    // Accumulate i/j CN adjoints, gradients, and symmetric virial in registers across the
+    // inner q_global loop to eliminate O(N_nbr) contended global FP64 atomics per triple.
+    double local_cn_i = 0.0;
+    double local_cn_j = 0.0;
+    double sum_s0 = 0.0;
+    double local_gi_x = 0.0, local_gi_y = 0.0, local_gi_z = 0.0;
+    double local_gj_x = 0.0, local_gj_y = 0.0, local_gj_z = 0.0;
+
+    for (std::size_t q_global = p_global + 1u; q_global < end_i; ++q_global) {
+      const DevicePeriodicNeighbor nk = nbrs[q_global];
+      const std::uint32_t k = nk.atom;
+      const double djk_x = nk.dx - nj.dx;
+      const double djk_y = nk.dy - nj.dy;
+      const double djk_z = nk.dz - nj.dz;
+      const double c2 = djk_x * djk_x + djk_y * djk_y + djk_z * djk_z;
+      if (c2 < 1.0e-12 || c2 > atm_cut2) continue;
+
+      const auto cik = d4_detail::coefficient(static_cast<int>(i), static_cast<int>(k), z,
+                                              d4_tables, w0, wc0, wq0);
+      const auto cjk = d4_detail::coefficient(static_cast<int>(j), static_cast<int>(k), z,
+                                              d4_tables, w0, wc0, wq0);
+      if (!(cij.c6 > 0.0 && cik.c6 > 0.0 && cjk.c6 > 0.0)) continue;
+      const double rik_rad =
+          d4_detail::radius(static_cast<int>(i), static_cast<int>(k), z, d4_tables, p);
+      const double rjk_rad =
+          d4_detail::radius(static_cast<int>(j), static_cast<int>(k), z, d4_tables, p);
+      const auto atm = math::atm_response(nj.r2, nk.r2, c2, rij_rad, rik_rad, rjk_rad, cij.c6,
+                                          cik.c6, cjk.c6, p.s9);
+      local_e += kOneThird * atm.energy;
+      if (need_deriv) {
+        const double s0 = kOneThird * atm.radial[0];
+        const double s1 = kOneThird * atm.radial[1];
+        const double s2 = kOneThird * atm.radial[2];
+        sum_s0 += s0;
+        if (grad != nullptr) {
+          local_gi_x += s1 * nk.dx;
+          local_gi_y += s1 * nk.dy;
+          local_gi_z += s1 * nk.dz;
+          local_gj_x += s2 * djk_x;
+          local_gj_y += s2 * djk_y;
+          local_gj_z += s2 * djk_z;
+          atomic_add_f64(grad + 3u * k + 0u, -s1 * nk.dx - s2 * djk_x);
+          atomic_add_f64(grad + 3u * k + 1u, -s1 * nk.dy - s2 * djk_y);
+          atomic_add_f64(grad + 3u * k + 2u, -s1 * nk.dz - s2 * djk_z);
+        }
+        if (virial != nullptr) {
+          local_vir[0] += s1 * nk.dx * nk.dx + s2 * djk_x * djk_x;
+          local_vir[1] += s1 * nk.dx * nk.dy + s2 * djk_x * djk_y;
+          local_vir[2] += s1 * nk.dx * nk.dz + s2 * djk_x * djk_z;
+          local_vir[3] += s1 * nk.dy * nk.dy + s2 * djk_y * djk_y;
+          local_vir[4] += s1 * nk.dy * nk.dz + s2 * djk_y * djk_z;
+          local_vir[5] += s1 * nk.dz * nk.dz + s2 * djk_z * djk_z;
+        }
+        local_cn_i += kOneThird * (atm.coefficient[0] * cij.ci + atm.coefficient[1] * cik.ci);
+        local_cn_j += kOneThird * (atm.coefficient[0] * cij.cj + atm.coefficient[2] * cjk.ci);
+        atomic_add_f64(cn_adj + k,
+                       kOneThird * (atm.coefficient[1] * cik.cj + atm.coefficient[2] * cjk.cj));
+      }
+    }
     if (need_deriv) {
-      accumulate_pair_deriv_dev(i, j, nj.dx, nj.dy, nj.dz, kOneThird * atm.radial[0], grad, virial);
-      accumulate_pair_deriv_dev(i, k, nk.dx, nk.dy, nk.dz, kOneThird * atm.radial[1], grad, virial);
-      accumulate_pair_deriv_dev(j, k, djk_x, djk_y, djk_z, kOneThird * atm.radial[2], grad, virial);
-      atomic_add_f64(cn_adj + i,
-                     kOneThird * (atm.coefficient[0] * cij.ci + atm.coefficient[1] * cik.ci));
-      atomic_add_f64(cn_adj + j,
-                     kOneThird * (atm.coefficient[0] * cij.cj + atm.coefficient[2] * cjk.ci));
-      atomic_add_f64(cn_adj + k,
-                     kOneThird * (atm.coefficient[1] * cik.cj + atm.coefficient[2] * cjk.cj));
+      if (local_cn_i != 0.0) atomic_add_f64(cn_adj + i, local_cn_i);
+      if (local_cn_j != 0.0) atomic_add_f64(cn_adj + j, local_cn_j);
+      if (grad != nullptr) {
+        const double gi_x = local_gi_x + sum_s0 * nj.dx;
+        const double gi_y = local_gi_y + sum_s0 * nj.dy;
+        const double gi_z = local_gi_z + sum_s0 * nj.dz;
+        const double gj_x = local_gj_x - sum_s0 * nj.dx;
+        const double gj_y = local_gj_y - sum_s0 * nj.dy;
+        const double gj_z = local_gj_z - sum_s0 * nj.dz;
+        if (gi_x != 0.0) atomic_add_f64(grad + 3u * i + 0u, gi_x);
+        if (gi_y != 0.0) atomic_add_f64(grad + 3u * i + 1u, gi_y);
+        if (gi_z != 0.0) atomic_add_f64(grad + 3u * i + 2u, gi_z);
+        if (gj_x != 0.0) atomic_add_f64(grad + 3u * j + 0u, gj_x);
+        if (gj_y != 0.0) atomic_add_f64(grad + 3u * j + 1u, gj_y);
+        if (gj_z != 0.0) atomic_add_f64(grad + 3u * j + 2u, gj_z);
+      }
+      if (virial != nullptr && sum_s0 != 0.0) {
+        local_vir[0] += sum_s0 * nj.dx * nj.dx;
+        local_vir[1] += sum_s0 * nj.dx * nj.dy;
+        local_vir[2] += sum_s0 * nj.dx * nj.dz;
+        local_vir[3] += sum_s0 * nj.dy * nj.dy;
+        local_vir[4] += sum_s0 * nj.dy * nj.dz;
+        local_vir[5] += sum_s0 * nj.dz * nj.dz;
+      }
     }
   }
-  if (local_e != 0.0) atomic_add_f64(energy_out, local_e);
+
+  // Block-level reduction for scalar energy and symmetric 3x3 virial.
+  __shared__ double s_e[kThreadsPerBlock];
+  s_e[threadIdx.x] = local_e;
+  __syncthreads();
+  for (unsigned stride = blockDim.x / 2u; stride > 0u; stride >>= 1u) {
+    if (threadIdx.x < stride) s_e[threadIdx.x] += s_e[threadIdx.x + stride];
+    __syncthreads();
+  }
+  if (threadIdx.x == 0u && s_e[0] != 0.0) atomic_add_f64(energy_out, s_e[0]);
+
+  if (need_deriv && virial != nullptr) {
+    __shared__ double s_vir[kThreadsPerBlock][6];
+    for (int c = 0; c < 6; ++c) s_vir[threadIdx.x][c] = local_vir[c];
+    __syncthreads();
+    for (unsigned stride = blockDim.x / 2u; stride > 0u; stride >>= 1u) {
+      if (threadIdx.x < stride) {
+        for (int c = 0; c < 6; ++c) s_vir[threadIdx.x][c] += s_vir[threadIdx.x + stride][c];
+      }
+      __syncthreads();
+    }
+    if (threadIdx.x == 0u) {
+      if (s_vir[0][0] != 0.0) atomic_add_f64(virial + 0, s_vir[0][0]);
+      if (s_vir[0][1] != 0.0) {
+        atomic_add_f64(virial + 1, s_vir[0][1]);
+        atomic_add_f64(virial + 3, s_vir[0][1]);
+      }
+      if (s_vir[0][2] != 0.0) {
+        atomic_add_f64(virial + 2, s_vir[0][2]);
+        atomic_add_f64(virial + 6, s_vir[0][2]);
+      }
+      if (s_vir[0][3] != 0.0) atomic_add_f64(virial + 4, s_vir[0][3]);
+      if (s_vir[0][4] != 0.0) {
+        atomic_add_f64(virial + 5, s_vir[0][4]);
+        atomic_add_f64(virial + 7, s_vir[0][4]);
+      }
+      if (s_vir[0][5] != 0.0) atomic_add_f64(virial + 8, s_vir[0][5]);
+    }
+  }
 }
 
 __global__ void periodic_d4_cn_backprop_kernel(std::size_t nnz, const DevicePeriodicNeighbor* nbrs,
@@ -871,44 +1171,71 @@ __global__ void periodic_d4_eeq_recip_deriv_kernel(std::size_t ng, const DeviceR
                                                    double vol, double inv_4eta2, double* grad,
                                                    double* virial) {
   const std::size_t g_idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (g_idx >= ng) return;
-  const DeviceRecipVec gv = gvecs[g_idx];
-  const double coeff = (4.0 * kPi / vol) * exp(-gv.g2 * inv_4eta2) / gv.g2;
-  double sq_re = 0.0;
-  double sq_im = 0.0;
-  double su_re = 0.0;
-  double su_im = 0.0;
-  for (std::size_t i = 0; i < nat; ++i) {
-    const double gr =
-        gv.gx * xyz[3u * i + 0u] + gv.gy * xyz[3u * i + 1u] + gv.gz * xyz[3u * i + 2u];
-    const double c = cos(gr);
-    const double s = sin(gr);
-    sq_re += q_sol[i] * c;
-    sq_im += q_sol[i] * s;
-    su_re += u_sol[i] * c;
-    su_im += u_sol[i] * s;
-  }
-  if (grad != nullptr) {
-    for (std::size_t k = 0; k < nat; ++k) {
+  double local_vir[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  if (g_idx < ng) {
+    const DeviceRecipVec gv = gvecs[g_idx];
+    // Factor 2 accounts for canonical half-space (+/-G inversion symmetry).
+    const double coeff = (8.0 * kPi / vol) * exp(-gv.g2 * inv_4eta2) / gv.g2;
+    double sq_re = 0.0;
+    double sq_im = 0.0;
+    double su_re = 0.0;
+    double su_im = 0.0;
+    for (std::size_t i = 0; i < nat; ++i) {
       const double gr =
-          gv.gx * xyz[3u * k + 0u] + gv.gy * xyz[3u * k + 1u] + gv.gz * xyz[3u * k + 2u];
-      const double c = cos(gr);
-      const double s = sin(gr);
-      const double dphi = q_sol[k] * (-su_re * s + su_im * c) + u_sol[k] * (-sq_re * s + sq_im * c);
-      const double fac = -coeff * dphi;
-      atomic_add_f64(grad + 3u * k + 0u, fac * gv.gx);
-      atomic_add_f64(grad + 3u * k + 1u, fac * gv.gy);
-      atomic_add_f64(grad + 3u * k + 2u, fac * gv.gz);
+          gv.gx * xyz[3u * i + 0u] + gv.gy * xyz[3u * i + 1u] + gv.gz * xyz[3u * i + 2u];
+      double s = 0.0;
+      double c = 0.0;
+      sincos(gr, &s, &c);
+      sq_re += q_sol[i] * c;
+      sq_im += q_sol[i] * s;
+      su_re += u_sol[i] * c;
+      su_im += u_sol[i] * s;
+    }
+    if (grad != nullptr) {
+      for (std::size_t k = 0; k < nat; ++k) {
+        const double gr =
+            gv.gx * xyz[3u * k + 0u] + gv.gy * xyz[3u * k + 1u] + gv.gz * xyz[3u * k + 2u];
+        double s = 0.0;
+        double c = 0.0;
+        sincos(gr, &s, &c);
+        const double dphi =
+            q_sol[k] * (-su_re * s + su_im * c) + u_sol[k] * (-sq_re * s + sq_im * c);
+        const double fac = -coeff * dphi;
+        atomic_add_f64(grad + 3u * k + 0u, fac * gv.gx);
+        atomic_add_f64(grad + 3u * k + 1u, fac * gv.gy);
+        atomic_add_f64(grad + 3u * k + 2u, fac * gv.gz);
+      }
+    }
+    if (virial != nullptr) {
+      const double e_g = -coeff * (su_re * sq_re + su_im * sq_im);
+      const double k_g = 2.0 * (1.0 / gv.g2 + inv_4eta2);
+      const double g[3]{gv.gx, gv.gy, gv.gz};
+      for (int a = 0; a < 3; ++a) {
+        local_vir[3 * a + a] -= e_g;
+        for (int b = 0; b < 3; ++b) {
+          local_vir[3 * a + b] += e_g * k_g * g[a] * g[b];
+        }
+      }
     }
   }
   if (virial != nullptr) {
-    const double e_g = -coeff * (su_re * sq_re + su_im * sq_im);
-    const double k_g = 2.0 * (1.0 / gv.g2 + inv_4eta2);
-    const double g[3]{gv.gx, gv.gy, gv.gz};
-    for (int a = 0; a < 3; ++a) {
-      atomic_add_f64(virial + 3 * a + a, -e_g);
-      for (int b = 0; b < 3; ++b) {
-        atomic_add_f64(virial + 3 * a + b, e_g * k_g * g[a] * g[b]);
+    // Reduce per-G virial across the block before a single 9-element global atomic update.
+    __shared__ double s_vir[kThreadsPerBlock][9];
+    for (int c = 0; c < 9; ++c) {
+      s_vir[threadIdx.x][c] = local_vir[c];
+    }
+    __syncthreads();
+    for (unsigned stride = blockDim.x / 2u; stride > 0u; stride >>= 1u) {
+      if (threadIdx.x < stride) {
+        for (int c = 0; c < 9; ++c) {
+          s_vir[threadIdx.x][c] += s_vir[threadIdx.x + stride][c];
+        }
+      }
+      __syncthreads();
+    }
+    if (threadIdx.x == 0u) {
+      for (int c = 0; c < 9; ++c) {
+        atomic_add_f64(virial + c, s_vir[0][c]);
       }
     }
   }
@@ -1323,11 +1650,50 @@ bool evaluate_periodic_d4_eeq_cuda(const core::PeriodicCell& cell,
   if (!h_gvecs.empty()) {
     StreamSyncGuard recip_sync(stream);
     if (!d_gvecs.upload(h_gvecs.data(), h_gvecs.size(), stream, tracker, error)) return false;
-    periodic_d4_eeq_recip_kernel<<<grid_blocks(h_gvecs.size()), kThreadsPerBlock, 0, stream>>>(
-        h_gvecs.size(), d_gvecs.get(), nat, d_xyz.get(), vol, inv_4eta2, d_a_mat.get());
-    if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ recip kernel", error) ||
-        !check_cuda_status(cudaStreamSynchronize(stream), "periodic D4 EEQ recip sync", error)) {
-      return false;
+    const dim3 pair_block(16u, 16u);
+    const dim3 pair_grid(static_cast<unsigned>((nat + 15u) / 16u),
+                         static_cast<unsigned>((nat + 15u) / 16u));
+    // Bound the trig tile workspace to <= 4 MiB and strictly within any remaining memory budget.
+    constexpr std::uint64_t kTargetRecipTileBytes = 4u * 1024u * 1024u;
+    const std::uint64_t per_g_bytes =
+        2u * static_cast<std::uint64_t>(nat) * static_cast<std::uint64_t>(sizeof(double));
+    const std::uint64_t avail_bytes = std::min(tracker.remaining_bytes(), kTargetRecipTileBytes);
+    const std::size_t g_tile =
+        (per_g_bytes > 0u)
+            ? std::min<std::size_t>(h_gvecs.size(),
+                                    static_cast<std::size_t>(avail_bytes / per_g_bytes))
+            : 0u;
+    if (g_tile >= 1u) {
+      DeviceBuffer<double> d_cs;
+      StreamSyncGuard cs_sync(stream);
+      if (!d_cs.allocate(2u * g_tile * nat, tracker, error)) return false;
+      for (std::size_t g_off = 0; g_off < h_gvecs.size(); g_off += g_tile) {
+        const std::size_t tile_len = std::min(g_tile, h_gvecs.size() - g_off);
+        double* d_cos = d_cs.get();
+        double* d_sin = d_cs.get() + tile_len * nat;
+        periodic_d4_eeq_recip_cs_kernel<<<grid_blocks(tile_len * nat), kThreadsPerBlock, 0,
+                                          stream>>>(tile_len, g_off, d_gvecs.get(), nat,
+                                                    d_xyz.get(), vol, inv_4eta2, d_cos, d_sin);
+        if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ recip cs kernel", error)) {
+          return false;
+        }
+        periodic_d4_eeq_recip_accum_kernel<<<pair_grid, pair_block, 0, stream>>>(
+            tile_len, nat, m_sz, d_cos, d_sin, d_a_mat.get());
+        if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ recip accum kernel", error)) {
+          return false;
+        }
+      }
+      if (!check_cuda_status(cudaStreamSynchronize(stream), "periodic D4 EEQ recip sync", error)) {
+        return false;
+      }
+      cs_sync.dismiss();
+    } else {
+      periodic_d4_eeq_recip_direct_kernel<<<pair_grid, pair_block, 0, stream>>>(
+          h_gvecs.size(), d_gvecs.get(), nat, m_sz, d_xyz.get(), vol, inv_4eta2, d_a_mat.get());
+      if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ recip direct kernel", error) ||
+          !check_cuda_status(cudaStreamSynchronize(stream), "periodic D4 EEQ recip sync", error)) {
+        return false;
+      }
     }
     recip_sync.dismiss();
   }
@@ -1336,8 +1702,8 @@ bool evaluate_periodic_d4_eeq_cuda(const core::PeriodicCell& cell,
   h_gvecs.shrink_to_fit();
   tracker.release(h_gvecs_bytes);
 
-  periodic_d4_eeq_lu_solve_kernel<<<1, 1, 0, stream>>>(m, d_a_mat.get(), d_pivots.get(),
-                                                       d_q_sol.get(), true, d_fail.get());
+  periodic_d4_eeq_lu_solve_kernel<<<1, kThreadsPerBlock, 0, stream>>>(
+      m, d_a_mat.get(), d_pivots.get(), d_q_sol.get(), true, d_fail.get());
   if (!check_cuda_status(cudaGetLastError(), "periodic D4 EEQ LU solve kernel", error)) {
     return false;
   }
