@@ -219,7 +219,8 @@ void validate_sources(generativeqc_batch& batch, std::size_t index,
           detail);
   if (current.system != source.system || current.fock != source.fock ||
       current.basis != source.basis || current.grid != source.grid ||
-      current.dispersion != source.dispersion || current.user_point != source.user_point)
+      current.dispersion != source.dispersion || current.user_point != source.user_point ||
+      current.has_unlinked_post_scf_correction != source.has_unlinked_post_scf_correction)
     throw std::invalid_argument("CPU Hessian native source owner changed");
   if (source.system->atoms.size() != options.expected_atom_count ||
       source.system->charge != options.expected_charge ||
@@ -238,6 +239,9 @@ void validate_sources(generativeqc_batch& batch, std::size_t index,
 dft::host_hessian_aot::MethodBinding live_binding(
     const dft::CudaKsFinalStateToken& token,
     const methods::detail::KsHostDerivativeSources& source) {
+  if (source.has_unlinked_post_scf_correction)
+    throw methods::MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                               "CPU Hessian does not support D4 or post-SCF PT2 corrections");
   const auto& model = token.identity.model;
   if (model.functional == dft::user_expression::kFunctionalCode) {
     const auto* point = source.user_point;

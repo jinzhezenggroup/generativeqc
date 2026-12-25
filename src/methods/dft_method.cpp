@@ -1750,7 +1750,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
               &basis_,
               &grid_,
               &execution_plan_.dispersion,
-              execution_plan_.user_point.get()};
+              execution_plan_.user_point.get(),
+              execution_plan_.d4_correction || d4_ != nullptr ||
+                  execution_plan_.pt2_correlation.active()};
     detail.clear();
     return GENERATIVEQC_STATUS_SUCCESS;
   }
@@ -1776,6 +1778,10 @@ class KsPreparedState final : public KsSingleOwnerPort {
     const core::System* system{};
     const auto status = borrow_integral_system(expected, system, detail);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    if (execution_plan_.pt2_correlation.active()) {
+      detail = "no complete native Hessian provider for post-SCF PT2 correlation";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
     if (!d3_ && !d4_) return GENERATIVEQC_STATUS_SUCCESS;
 #if GENERATIVEQC_HAS_CUDA
     if (d3_ && !d4_ && !gcp_cuda_ && backend_ == GENERATIVEQC_BACKEND_CUDA) {
@@ -6016,22 +6022,37 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
         throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                           "r2SCAN+rVV10 ECP requires the linked CUDA variational domain");
     }
+    // An explicit auxiliary basis must never carry ECP terms on any DF path.
+    if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && auxiliary &&
+        has_ecp(*auxiliary))
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "DFT ECP density fitting requires an ECP-free auxiliary basis");
     // Require an explicit ECP-free auxiliary for non-canonical CUDA DF ECP
     // models (automatic Libxc, incumbent split hybrids, incumbent r2SCAN).
     const bool cuda_df_ecp_aux_ok =
-        !execution_plan.automatic_program && !execution_plan.generated_split_hybrid
+        (!execution_plan.automatic_program && !execution_plan.generated_split_hybrid &&
+         execution_plan.semilocal_family != dft::SemilocalFamily::R2scan)
             ? true
             : (auxiliary && !has_ecp(*auxiliary));
-    if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE &&
-        !(dft::semilocal_family_metadata(execution_plan.semilocal_family).range_omega > 0.0) &&
+    const bool revised_nonlocal_df_ecp = revised_nonlocal && auxiliary && !has_ecp(*auxiliary);
+    const bool range_df_ecp =
+        dft::semilocal_family_metadata(execution_plan.semilocal_family).range_omega > 0.0;
+    if (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && !range_df_ecp &&
         !(cuda_canonical_df_ecp && cuda_df_ecp_aux_ok) && !cuda_range_pbe_df_ecp &&
-        !revised_nonlocal && !split_hybrid_df_ecp &&
+        !revised_nonlocal_df_ecp && !split_hybrid_df_ecp &&
         !(cpu_qualified_df_ecp && supports_fitted_angular(system)))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "DFT ECP density fitting is not qualified");
     // Check the incremental ECP builder before constructing any prepared Fock
     // providers. This is the ECP setup bound, not an aggregate host lease.
-    if (cpu_qualified_df_ecp &&
+    const bool cpu_range_df_ecp =
+        range_df_ecp && context.requested_backend == GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+        (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CPU_REFERENCE ||
+         (options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_AUTO &&
+          options.resolved_fock_build &&
+          options.resolved_fock_build->spec.coulomb.approximation ==
+              scf::FockApproximation::DensityFitted));
+    if ((cpu_qualified_df_ecp || cpu_range_df_ecp) &&
         integrals::ecp_workspace_capacity(system) > dft::cpu_stationary_force_source_bytes)
       throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                         "CPU DF KS ECP preparation exceeds its source budget");
