@@ -427,6 +427,41 @@ bool build_periodic_becke_cluster(const core::PeriodicCell& cell, const core::Sy
   return true;
 }
 
+/** Compute Cartesian monomial powers dx^k, dy^k, dz^k for k = 0..l without
+ * fixed-size stack overflow for high angular momentum (l >= 6). Uses inline
+ * storage for l < kInlineCapacity and falls back to heap storage beyond that.
+ */
+struct CartesianPowers {
+  static constexpr unsigned kInlineCapacity = 16u;
+  double inline_buf[3u * kInlineCapacity];
+  std::vector<double> heap_buf;
+  double* px{nullptr};
+  double* py{nullptr};
+  double* pz{nullptr};
+
+  void compute(unsigned l, double dx, double dy, double dz) {
+    const std::size_t stride = static_cast<std::size_t>(l) + 1u;
+    if (stride <= kInlineCapacity) {
+      px = inline_buf;
+      py = inline_buf + kInlineCapacity;
+      pz = inline_buf + 2u * kInlineCapacity;
+    } else {
+      if (heap_buf.size() < 3u * stride) heap_buf.resize(3u * stride);
+      px = heap_buf.data();
+      py = heap_buf.data() + stride;
+      pz = heap_buf.data() + 2u * stride;
+    }
+    px[0] = 1.0;
+    py[0] = 1.0;
+    pz[0] = 1.0;
+    for (unsigned k = 1u; k <= l; ++k) {
+      px[k] = px[k - 1u] * dx;
+      py[k] = py[k - 1u] * dy;
+      pz[k] = pz[k - 1u] * dz;
+    }
+  }
+};
+
 std::vector<PeriodicGridShell> prepare_periodic_grid_shells(const core::System& system,
                                                             double screening,
                                                             std::size_t& total_ao) {
@@ -999,14 +1034,11 @@ void evaluate_periodic_ao_tile(const core::PeriodicCell& cell,
           if (rad == 0.0 && drad_factor == 0.0) continue;
           any_hit = true;
 
-          double px[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-          double py[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-          double pz[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-          for (unsigned k = 1; k <= sh.l; ++k) {
-            px[k] = px[k - 1u] * dx;
-            py[k] = py[k - 1u] * dy;
-            pz[k] = pz[k - 1u] * dz;
-          }
+          detail::CartesianPowers powers;
+          powers.compute(sh.l, dx, dy, dz);
+          const double* px = powers.px;
+          const double* py = powers.py;
+          const double* pz = powers.pz;
 
           for (std::size_t c = 0; c < ncart; ++c) {
             const auto& lc = sh.cart_components[c];
@@ -1549,14 +1581,11 @@ bool evaluate_periodic_pbe_xc_derivatives(
           if (r0 == 0.0 && r1 == 0.0 && r2d == 0.0) continue;
           any_hit = true;
 
-          double px[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-          double py[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-          double pz[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-          for (unsigned k = 1u; k <= sh.l; ++k) {
-            px[k] = px[k - 1u] * dx;
-            py[k] = py[k - 1u] * dy;
-            pz[k] = pz[k - 1u] * dz;
-          }
+          detail::CartesianPowers powers;
+          powers.compute(sh.l, dx, dy, dz);
+          const double* px = powers.px;
+          const double* py = powers.py;
+          const double* pz = powers.pz;
 
           for (std::size_t c = 0; c < ncart; ++c) {
             const auto& lc = sh.cart_components[c];
@@ -2395,14 +2424,11 @@ void evaluate_periodic_ao_tile_kpoints(const core::PeriodicCell& cell,
         }
         if (rad == 0.0 && drad_dr2 == 0.0) continue;
 
-        double px[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-        double py[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-        double pz[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-        for (unsigned k = 1u; k <= sh.l; ++k) {
-          px[k] = px[k - 1u] * dx;
-          py[k] = py[k - 1u] * dy;
-          pz[k] = pz[k - 1u] * dz;
-        }
+        detail::CartesianPowers powers;
+        powers.compute(sh.l, dx, dy, dz);
+        const double* px = powers.px;
+        const double* py = powers.py;
+        const double* pz = powers.pz;
 
         c_val.resize(ncart);
         c_gx.resize(ncart);
@@ -3082,14 +3108,11 @@ bool evaluate_periodic_kpoints_xc_derivatives(
           }
           if (r0 == 0.0 && r1 == 0.0 && r2d == 0.0) continue;
 
-          double px[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-          double py[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-          double pz[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-          for (unsigned k = 1u; k <= sh.l; ++k) {
-            px[k] = px[k - 1u] * dx;
-            py[k] = py[k - 1u] * dy;
-            pz[k] = pz[k - 1u] * dz;
-          }
+          detail::CartesianPowers powers;
+          powers.compute(sh.l, dx, dy, dz);
+          const double* px = powers.px;
+          const double* py = powers.py;
+          const double* pz = powers.pz;
 
           c_val.resize(ncart);
           c_gx.resize(ncart);
