@@ -29,6 +29,33 @@ generativeqc_status solver_failure(cusolverStatus_t status, const char* operatio
 generativeqc_status allocate_device(void** pointer, std::size_t bytes, const char* description,
                                     std::string& detail);
 
+/** Drain a CUDA stream on scope exit unless disarmed after a successful sync.
+ *
+ * Declare after every local host buffer (stack scalars or std::vector targets)
+ * passed to cudaMemcpyAsync so early error returns or exception unwinds never
+ * destroy host memory while an asynchronous DMA transfer is still in flight.
+ */
+class StreamDrainGuard {
+ public:
+  explicit StreamDrainGuard(cudaStream_t stream, bool active = false) noexcept
+      : stream_(stream), active_(active) {}
+  ~StreamDrainGuard() noexcept {
+    if (active_ && stream_ != nullptr) {
+      (void)cudaStreamSynchronize(stream_);
+    }
+  }
+  StreamDrainGuard(const StreamDrainGuard&) = delete;
+  StreamDrainGuard& operator=(const StreamDrainGuard&) = delete;
+
+  void arm() noexcept { active_ = true; }
+  void disarm() noexcept { active_ = false; }
+  [[nodiscard]] bool active() const noexcept { return active_; }
+
+ private:
+  cudaStream_t stream_{nullptr};
+  bool active_{false};
+};
+
 /** Count capacity, including allocator slack, without wrapping diagnostics. */
 template <typename T>
 std::size_t vector_capacity_bytes(const std::vector<T>& values) {

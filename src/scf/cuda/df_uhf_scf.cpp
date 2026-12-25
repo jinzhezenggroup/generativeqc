@@ -270,11 +270,20 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
   status = reset_scf_diis(*plan, *state, overlap, detail);
   if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
   const std::size_t matrix_bytes = expected * sizeof(double);
+  std::vector<double> initial_previous(batch_size, std::numeric_limits<double>::infinity());
+  std::vector<double> host_energy(batch_size), host_energy_change(batch_size),
+      host_density_rms(batch_size);
+  std::vector<std::uint8_t> host_converged(batch_size);
+  std::vector<std::uint32_t> host_iterations(batch_size);
+  std::vector<int> host_alpha_info(batch_size), host_beta_info(batch_size);
+  StreamDrainGuard host_dma_drain(plan->stream);
   cuda_error =
       cudaMemcpyAsync(d_hcore, hcore.data(), matrix_bytes, cudaMemcpyHostToDevice, plan->stream);
-  if (cuda_error == cudaSuccess)
+  if (cuda_error == cudaSuccess) {
+    host_dma_drain.arm();
     cuda_error = cudaMemcpyAsync(d_orthogonalizer, orthogonalizer.data(), matrix_bytes,
                                  cudaMemcpyHostToDevice, plan->stream);
+  }
   if (cuda_error == cudaSuccess)
     cuda_error = cudaMemcpyAsync(d_alpha_density, initial_alpha_density.data(), matrix_bytes,
                                  cudaMemcpyHostToDevice, plan->stream);
@@ -302,16 +311,10 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
     cuda_error = cudaMemsetAsync(d_active, 1, batch_size * sizeof(std::uint8_t), plan->stream);
   if (cuda_error != cudaSuccess)
     return cuda_failure(cuda_error, "upload CUDA DF device UHF SCF state", detail);
-  std::vector<double> initial_previous(batch_size, std::numeric_limits<double>::infinity());
   cuda_error = cudaMemcpyAsync(d_previous_energy, initial_previous.data(),
                                batch_size * sizeof(double), cudaMemcpyHostToDevice, plan->stream);
   if (cuda_error != cudaSuccess)
     return cuda_failure(cuda_error, "initialize CUDA DF device UHF energy state", detail);
-  std::vector<double> host_energy(batch_size), host_energy_change(batch_size),
-      host_density_rms(batch_size);
-  std::vector<std::uint8_t> host_converged(batch_size);
-  std::vector<std::uint32_t> host_iterations(batch_size);
-  std::vector<int> host_alpha_info(batch_size), host_beta_info(batch_size);
   const bool options_changed = state->max_iterations != max_iterations ||
                                state->energy_tolerance != energy_tolerance ||
                                state->density_tolerance != density_tolerance;
@@ -407,6 +410,7 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
     iteration_graph.reset();
     cuda_error = cudaStreamSynchronize(plan->stream);
     if (cuda_error == cudaSuccess) {
+      host_dma_drain.disarm();
       cuda_error = cudaStreamBeginCapture(plan->stream, cudaStreamCaptureModeThreadLocal);
     }
     if (cuda_error == cudaSuccess) {
@@ -469,10 +473,12 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
     }
     cuda_error = cudaMemcpyAsync(host_energy.data(), d_energy, batch_size * sizeof(double),
                                  cudaMemcpyDeviceToHost, plan->stream);
-    if (cuda_error == cudaSuccess)
+    if (cuda_error == cudaSuccess) {
+      host_dma_drain.arm();
       cuda_error =
           cudaMemcpyAsync(host_energy_change.data(), d_energy_change, batch_size * sizeof(double),
                           cudaMemcpyDeviceToHost, plan->stream);
+    }
     if (cuda_error == cudaSuccess)
       cuda_error =
           cudaMemcpyAsync(host_density_rms.data(), d_density_rms, batch_size * sizeof(double),
@@ -494,6 +500,7 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
     if (cuda_error == cudaSuccess) cuda_error = cudaStreamSynchronize(plan->stream);
     if (cuda_error != cudaSuccess)
       return cuda_failure(cuda_error, "read CUDA DF device UHF SCF records", detail);
+    host_dma_drain.disarm();
     for (std::size_t system = 0; system < batch_size; ++system) {
       runtime::df_progress::Scope readback("compact_iteration_readback");
       runtime::df_progress::number("system", system);
@@ -512,11 +519,14 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
   final_alpha_density.resize(expected);
   final_beta_density.resize(expected);
   std::uint64_t completed_fock_builds{};
+  StreamDrainGuard final_dma_drain(plan->stream);
   cuda_error = cudaMemcpyAsync(final_alpha_density.data(), d_alpha_density, matrix_bytes,
                                cudaMemcpyDeviceToHost, plan->stream);
-  if (cuda_error == cudaSuccess)
+  if (cuda_error == cudaSuccess) {
+    final_dma_drain.arm();
     cuda_error = cudaMemcpyAsync(final_beta_density.data(), d_beta_density, matrix_bytes,
                                  cudaMemcpyDeviceToHost, plan->stream);
+  }
   if (cuda_error == cudaSuccess)
     cuda_error =
         cudaMemcpyAsync(&completed_fock_builds, state->d_fock_builds, sizeof(completed_fock_builds),
@@ -524,6 +534,7 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
   if (cuda_error == cudaSuccess) cuda_error = cudaStreamSynchronize(plan->stream);
   if (cuda_error != cudaSuccess)
     return cuda_failure(cuda_error, "read CUDA DF device UHF density", detail);
+  final_dma_drain.disarm();
   if (!finite_values(final_alpha_density) || !finite_values(final_beta_density)) {
     detail = "CUDA DF device UHF SCF produced non-finite density";
     return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;

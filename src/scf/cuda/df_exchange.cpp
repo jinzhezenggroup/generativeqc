@@ -17,6 +17,7 @@
 #include "scf/cuda/df_plan_internal.hpp"
 #include "scf/cuda/df_runtime.hpp"
 #include "scf/cuda/df_scf_library.hpp"
+#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::scf::cuda_df {
 using runtime::cuda_trace::trace_call;
@@ -194,6 +195,16 @@ generativeqc_status build_exchange(CudaDensityFittingJkPlan& plan, const double*
       detail = "host allocation for streamed CUDA DF exchange tile failed";
       return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
     }
+    StreamDrainGuard host_tile_drain(plan.stream);
+    auto sync_host_tile_if_busy = [&](const char* op) -> generativeqc_status {
+      if (!host_tile_drain.active()) return GENERATIVEQC_STATUS_SUCCESS;
+      const cudaError_t sync_error = cudaStreamSynchronize(plan.stream);
+      if (sync_error != cudaSuccess) {
+        return cuda_failure(sync_error, op, detail);
+      }
+      host_tile_drain.disarm();
+      return GENERATIVEQC_STATUS_SUCCESS;
+    };
 
     // cuBLAS consumes column-major matrices while public host densities and
     // streamed raw tensors are row-major.  Transpose host inputs explicitly;
@@ -232,28 +243,26 @@ generativeqc_status build_exchange(CudaDensityFittingJkPlan& plan, const double*
           // between auxiliary tiles and truncate the later tiles on device.
           const std::size_t row_stride = pair_count;
 
-          // Transform this AO-row block for the active auxiliary tile.  The
-          // host staging layout is [auxiliary][row][column] row-major; cuBLAS
-          // interprets each block as the column-major transpose B_A^T.
-          for (std::size_t auxiliary = 0; auxiliary < auxiliary_count; ++auxiliary) {
-            for (std::size_t row = 0; row < row_count; ++row) {
-              for (std::size_t column = 0; column < plan.nbf; ++column) {
-                const std::size_t pair = (row_begin + row) * plan.nbf + column;
-                double value = 0.0;
-                for (std::size_t source = 0; source < plan.naux; ++source) {
-                  value += raw[pair * plan.naux + source] *
-                           inverse[(auxiliary_begin + auxiliary) * plan.naux + source];
-                }
-                host_tile[auxiliary * row_stride + row * plan.nbf + column] = value;
-              }
-            }
-          }
+          // Ensure any prior async H2D from host_tile has completed before
+          // overwriting host_tile for this row block.
+          generativeqc_status sync_status =
+              sync_host_tile_if_busy("drain streamed DF exchange host tile before row transform");
+          if (sync_status != GENERATIVEQC_STATUS_SUCCESS) return sync_status;
+
+          // Transform this AO-row block for the active auxiliary tile via BLAS:
+          // host_tile[a, p] = sum_s inverse[aux_begin + a, s] * raw[row_pair + p, s].
+          // The host staging layout is [auxiliary][row][column] row-major;
+          // cuBLAS interprets each block as the column-major transpose B_A^T.
+          tensor::cpu_gemm('N', 'T', auxiliary_count, pair_count, plan.naux,
+                           inverse + auxiliary_begin * plan.naux,
+                           raw + row_begin * plan.nbf * plan.naux, host_tile.data());
           cuda_error = cudaMemcpyAsync(plan.auxiliary_tile_values, host_tile.data(),
                                        auxiliary_count * row_stride * sizeof(double),
                                        cudaMemcpyHostToDevice, plan.stream);
           if (cuda_error != cudaSuccess) {
             return cuda_failure(cuda_error, "upload streamed DF exchange row tile", detail);
           }
+          host_tile_drain.arm();
 
           // T_A = D^T * B_A^T, stored as nbf x row_count column-major.  The
           // transpose is B_A * D, which is the left factor of K_AB.
@@ -283,24 +292,28 @@ generativeqc_status build_exchange(CudaDensityFittingJkPlan& plan, const double*
             const std::size_t column_pair_count = column_count * plan.nbf;
             const std::size_t column_stride = column_pair_count;
 
-            for (std::size_t auxiliary = 0; auxiliary < auxiliary_count; ++auxiliary) {
-              for (std::size_t row = 0; row < column_count; ++row) {
-                for (std::size_t column = 0; column < plan.nbf; ++column) {
-                  const std::size_t pair = (column_begin + row) * plan.nbf + column;
-                  double value = 0.0;
-                  for (std::size_t source = 0; source < plan.naux; ++source) {
-                    value += raw[pair * plan.naux + source] *
-                             inverse[(auxiliary_begin + auxiliary) * plan.naux + source];
-                  }
-                  host_tile[auxiliary * column_stride + row * plan.nbf + column] = value;
-                }
+            // When column_begin == row_begin, plan.auxiliary_tile_values already
+            // holds the exact transformed tile B_A; reuse it directly on device
+            // without recomputing host_tile or issuing a redundant H2D upload.
+            const double* column_device_tile = plan.auxiliary_tile_values;
+            if (column_begin != row_begin) {
+              // Synchronize before overwriting host_tile so the prior async H2D
+              // (either the row tile or the previous column tile) cannot race
+              // with host writes into host_tile.
+              sync_status = sync_host_tile_if_busy(
+                  "drain streamed DF exchange host tile before column transform");
+              if (sync_status != GENERATIVEQC_STATUS_SUCCESS) return sync_status;
+              tensor::cpu_gemm('N', 'T', auxiliary_count, column_pair_count, plan.naux,
+                               inverse + auxiliary_begin * plan.naux,
+                               raw + column_begin * plan.nbf * plan.naux, host_tile.data());
+              cuda_error = cudaMemcpyAsync(plan.exchange_intermediate, host_tile.data(),
+                                           auxiliary_count * column_stride * sizeof(double),
+                                           cudaMemcpyHostToDevice, plan.stream);
+              if (cuda_error != cudaSuccess) {
+                return cuda_failure(cuda_error, "upload streamed DF exchange column tile", detail);
               }
-            }
-            cuda_error = cudaMemcpyAsync(plan.exchange_intermediate, host_tile.data(),
-                                         auxiliary_count * column_stride * sizeof(double),
-                                         cudaMemcpyHostToDevice, plan.stream);
-            if (cuda_error != cudaSuccess) {
-              return cuda_failure(cuda_error, "upload streamed DF exchange column tile", detail);
+              host_tile_drain.arm();
+              column_device_tile = plan.exchange_intermediate;
             }
 
             // K_AB = (B_A D) B_B^T.  T_A is stored as D^T B_A^T, so OP_T on
@@ -312,7 +325,7 @@ generativeqc_status build_exchange(CudaDensityFittingJkPlan& plan, const double*
               return scf_matrix_product_batched_view(
                   plan,
                   {{plan.exchange_contributions, plan.nbf, row_stride},
-                   {plan.exchange_intermediate, plan.nbf, column_stride},
+                   {column_device_tile, plan.nbf, column_stride},
                    {plan.exchange_tile_output, row_count, output_stride},
                    row_count,
                    column_count,
@@ -335,20 +348,12 @@ generativeqc_status build_exchange(CudaDensityFittingJkPlan& plan, const double*
             if (cuda_error != cudaSuccess) {
               return cuda_failure(cuda_error, "reduce streamed DF exchange tile", detail);
             }
-
-            // Host staging and the two reusable device input buffers are
-            // overwritten on the next column block; fence this block before
-            // reusing them.  This is intentionally conservative and keeps
-            // correctness independent of pageable-host-copy behavior.
-            cuda_error = cudaStreamSynchronize(plan.stream);
-            if (cuda_error != cudaSuccess) {
-              return cuda_failure(cuda_error, "finish streamed DF exchange tile", detail);
-            }
           }
         }
       }
     }
-    return GENERATIVEQC_STATUS_SUCCESS;
+    // Drain any final async H2D from host_tile before host_tile is destroyed.
+    return sync_host_tile_if_busy("finish streamed DF exchange tiles");
   }
 
   const auto nbf = plan.nbf;
