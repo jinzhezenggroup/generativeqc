@@ -397,3 +397,27 @@ def test_retained_native_density_drift_cannot_publish(
     monkeypatch.setattr(_spin_root_native, "_read_density", drifted_density)
     with pytest.raises(SpinRootUnqualified, match="actual model"):
         execute(calc, h2(1.4), monkeypatch, properties=properties)
+
+
+def test_spherical_spin_root_preflight_uses_spherical_ao_count() -> None:
+    """Spherical d/f bases must use 2l+1 AO counts in spin-root preflight."""
+    from generativeqc import Atom
+    from generativeqc._spin_root_workflow import _preflight
+
+    norm_atoms = (
+        Atom(8, (0.0, 0.0, 0.0)),
+        Atom(1, (0.0, 1.43, 1.11)),
+        Atom(1, (0.0, -1.43, 1.11)),
+    )
+    calc = Calculator(
+        method="uhf",
+        basis="def2-svp",
+        basis_representation="spherical",
+        screening_tolerance=1e-12,
+    )
+    # H2O / def2-svp has 24 spherical AOs (vs 25 Cartesian AOs because O has one d shell).
+    shells, occupied, _identity = _preflight(
+        calc, norm_atoms, 0, 3, SpinRootPolicy(maximum_ao=24)
+    )
+    assert occupied == (6, 4)
+    assert sum(2 * s.angular_momentum + 1 for s in shells) == 24
