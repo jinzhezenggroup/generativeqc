@@ -12,6 +12,7 @@
 #include "hf/df_reference_status.hpp"
 #include "hf/reference.hpp"
 #include "methods/unrestricted_df.hpp"
+#include "molecule/scalar_hamiltonian_identity.hpp"
 #include "scf/fock_symmetry.hpp"
 
 namespace {
@@ -182,6 +183,64 @@ void unrestricted_df_energy_capacity() {
   require(energy_bytes < force_bytes,
           "energy-only unrestricted DF reference_capacity was not smaller than force capacity");
 }
+
+void scalar_hamiltonian_identity_binds_embedding_and_periodic() {
+  generativeqc::core::System base;
+  base.atoms = {{8, {0.0, 0.0, 0.0}, 0}, {1, {0.0, 0.0, 1.8}, 0}};
+  base.shells = {{0, 0, {{1.0, 1.0}}}, {1, 0, {{0.5, 1.0}}}};
+  base.charge = 0;
+  base.multiplicity = 1;
+  base.electron_count = 9;
+  base.basis_representation = generativeqc::core::kSphericalBasis;
+
+  const generativeqc::molecule::ScalarHamiltonianIdentity base_id(base);
+  require(base_id.matches(base), "ScalarHamiltonianIdentity must match identical system");
+  require(base_id.storage_bytes() >=
+              generativeqc::molecule::ScalarHamiltonianIdentity::required_storage_bytes(base),
+          "ScalarHamiltonianIdentity storage accounting must cover required bytes");
+
+  auto with_mm = base;
+  with_mm.external_electrostatics.point_charges.push_back({{3.0, 0.0, 0.0}, 0.5});
+  require(!base_id.matches(with_mm), "ScalarHamiltonianIdentity must distinguish MM point charges");
+  const generativeqc::molecule::ScalarHamiltonianIdentity mm_id(with_mm);
+  require(mm_id.matches(with_mm), "ScalarHamiltonianIdentity must match identical MM system");
+  auto with_shifted_mm = with_mm;
+  with_shifted_mm.external_electrostatics.point_charges[0].charge = -0.5;
+  require(!mm_id.matches(with_shifted_mm),
+          "ScalarHamiltonianIdentity must distinguish changed MM point-charge magnitude");
+
+  auto with_mm_shift = base;
+  with_mm_shift.external_electrostatics.periodic_mm_shift = {0.1, -0.1};
+  require(!base_id.matches(with_mm_shift),
+          "ScalarHamiltonianIdentity must distinguish periodic_mm_shift");
+
+  auto with_mm_resp = base;
+  with_mm_resp.external_electrostatics.periodic_image_response = {1.0, 0.0, 0.0, 1.0};
+  require(!base_id.matches(with_mm_resp),
+          "ScalarHamiltonianIdentity must distinguish periodic_image_response");
+
+  auto periodic = base;
+  periodic.periodic.enabled = true;
+  periodic.periodic.pbc = {true, true, true};
+  periodic.periodic.lattice = {10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0};
+  require(!base_id.matches(periodic),
+          "ScalarHamiltonianIdentity must distinguish periodic from molecular");
+  const generativeqc::molecule::ScalarHamiltonianIdentity periodic_id(periodic);
+  require(periodic_id.matches(periodic),
+          "ScalarHamiltonianIdentity must match identical periodic system");
+
+  auto periodic_diff_k = periodic;
+  periodic_diff_k.periodic.kpoints.push_back({{0.25, 0.25, 0.25}, 1.0});
+  require(!periodic_id.matches(periodic_diff_k),
+          "ScalarHamiltonianIdentity must distinguish periodic k-point meshes");
+
+  auto periodic_smeared = periodic;
+  periodic_smeared.periodic.occupation_scheme =
+      generativeqc::core::PeriodicOccupationScheme::FermiDirac;
+  periodic_smeared.periodic.smearing_width_eh = 0.01;
+  require(!periodic_id.matches(periodic_smeared),
+          "ScalarHamiltonianIdentity must distinguish periodic smearing");
+}
 }  // namespace
 
 int main() {
@@ -190,6 +249,7 @@ int main() {
     reference_status();
     fock_symmetry();
     unrestricted_df_energy_capacity();
+    scalar_hamiltonian_identity_binds_embedding_and_periodic();
     std::cout << "correlation admission/status contracts passed\n";
     return 0;
   } catch (const std::exception& error) {
