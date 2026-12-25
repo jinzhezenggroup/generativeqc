@@ -603,7 +603,15 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
       // A retained context may still hold an earlier, unrelated failure.
       // This completed nonconverged run is a new failure and replaces it;
       // successful calls continue to preserve borrowed diagnostic strings.
-      calculation->context->last_detail = "SCF did not converge";
+      // Use a method-accurate label so post-HF/CC nonconvergence is not
+      // misreported as an SCF failure (including CBS component executes).
+      calculation->context->last_detail =
+          ccsdt ? "CCSD(T) did not converge"
+          : (method == GENERATIVEQC_METHOD_RCCSD || method == GENERATIVEQC_METHOD_UCCSD)
+              ? "CCSD did not converge"
+          : (method == GENERATIVEQC_METHOD_MP2 || method == GENERATIVEQC_METHOD_UMP2)
+              ? "MP2 did not converge"
+              : "SCF did not converge";
       publication.commit();
       return GENERATIVEQC_STATUS_NOT_CONVERGED;
     }
