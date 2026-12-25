@@ -42,6 +42,7 @@ from .fusion import (
 from .ir import Node, _infer, einsum, transpose
 from .native_arena import SymbolicArenaPlan, plan_symbolic_arena
 from .optimize import prepare_for_backend, rewrite
+from .precision import precision_execution_contracts, remap_precision_execution
 from .program import Program, hash_node
 from .scaled_arithmetic import emit_scaled_bilinear
 from .types import spec_to_payload
@@ -377,6 +378,7 @@ def _peak_safe_post_pack_cse(program: Program) -> Program:
     nodes = cur.dependency_order
     if not nodes:
         return cur
+    contracts = precision_execution_contracts(cur)
     pos = {node: idx for idx, node in enumerate(nodes)}
     outputs = frozenset(cur.outputs.values())
     n_nodes = len(nodes)
@@ -428,10 +430,25 @@ def _peak_safe_post_pack_cse(program: Program) -> Program:
             curve[step] += 1
     peaks = {sk: (max(curve) if curve else 0) for sk, curve in live_curves.items()}
 
+    def _extend_live_curve(
+        sk: tuple[tuple[str, int, int], ...],
+        rep_last: int,
+        curr_def: int,
+        curr_last: int,
+    ) -> None:
+        curve = live_curves.get(sk)
+        if curve is None:
+            return
+        for step in range(rep_last + 1, curr_def):
+            curve[step] += 1
+        overlap_end = min(rep_last, curr_last)
+        for step in range(curr_def, overlap_end + 1):
+            curve[step] -= 1
+
     replacements: dict[Node, Node] = {}
     hashes: dict[Node, str] = {}
-    by_digest: dict[str, list[Node]] = defaultdict(list)
-    trans_reps: dict[str, list[tuple[Node, int]]] = defaultdict(list)
+    by_digest: dict[tuple[str, object], list[tuple[Node, int]]] = defaultdict(list)
+    trans_reps: dict[tuple[str, object], list[tuple[Node, int]]] = defaultdict(list)
     changed = False
 
     for idx, node in enumerate(nodes):
@@ -446,17 +463,20 @@ def _peak_safe_post_pack_cse(program: Program) -> Program:
             )
             changed = True
         digest = hash_node(updated, hashes)
-        if (
-            updated.op == "transpose"
-            and len(updated.spec.indices) >= 3
-            and node not in absorbed
-        ):
+        bucket_key = (digest, contracts.get(node))
+        # Keep single-consumer elementwise nodes absorbed by fusion untouched:
+        # deduplicating two absorbed producers raises use count to >=2, breaking
+        # elementwise fusion and materializing a new arena buffer.
+        if node in absorbed:
+            hashes[updated] = digest
+            replacements[node] = updated
+        elif updated.op == "transpose" and len(updated.spec.indices) >= 3:
             sk = _shape_key(updated)
             curve = live_curves.get(sk)
             peak = peaks.get(sk, 0)
             curr_last = last_use[node]
             chosen: Node | None = None
-            reps = trans_reps[digest]
+            reps = trans_reps[bucket_key]
             # Prefer the most recent semantically identical representative to
             # minimize live-range extension.
             for r_idx in range(len(reps) - 1, -1, -1):
@@ -472,12 +492,7 @@ def _peak_safe_post_pack_cse(program: Program) -> Program:
                         curve[step] + 1 <= peak for step in range(gap_start, gap_end)
                     )
                 ):
-                    if curve is not None:
-                        for step in range(gap_start, gap_end):
-                            curve[step] += 1
-                        overlap_end = min(rep_last, curr_last)
-                        for step in range(idx, overlap_end + 1):
-                            curve[step] -= 1
+                    _extend_live_curve(sk, rep_last, idx, curr_last)
                     reps[r_idx] = (rep, max(rep_last, curr_last))
                     chosen = rep
                     break
@@ -489,27 +504,34 @@ def _peak_safe_post_pack_cse(program: Program) -> Program:
                 reps.append((updated, curr_last))
                 replacements[node] = updated
         else:
-            existing = next(
+            curr_last = last_use[node]
+            reps = by_digest[bucket_key]
+            chosen_idx = next(
                 (
-                    cand
-                    for cand in by_digest[digest]
+                    r_idx
+                    for r_idx, (cand, _) in enumerate(reps)
                     if _same_post_pack_node(cand, updated)
                 ),
                 None,
             )
-            if existing is not None:
-                replacements[node] = existing
+            if chosen_idx is not None:
+                rep, rep_last = reps[chosen_idx]
+                if updated.op != "input":
+                    _extend_live_curve(_shape_key(updated), rep_last, idx, curr_last)
+                reps[chosen_idx] = (rep, max(rep_last, curr_last))
+                replacements[node] = rep
                 changed = True
             else:
                 hashes[updated] = digest
-                by_digest[digest].append(updated)
+                reps.append((updated, curr_last))
                 replacements[node] = updated
 
     if not changed:
         return rewrite(cur, "dead_nodes")
+    rebuilt_outputs = {name: replacements[out] for name, out in cur.outputs.items()}
     rebuilt = Program(
-        {name: replacements[out] for name, out in cur.outputs.items()},
-        provenance=dict(cur.provenance),
+        rebuilt_outputs,
+        provenance=remap_precision_execution(cur, replacements, rebuilt_outputs, ()),
     )
     return rewrite(rebuilt, "dead_nodes")
 
@@ -1302,9 +1324,12 @@ def _common_preamble(namespace: str, *, include_scaled_bilinear: bool) -> list[s
         "  return a + b;",
         "}",
         "inline std::size_t checked_product(std::initializer_list<std::size_t> values) {",
+        "  for (auto v : values) {",
+        "    if (v == 0) return 0;",
+        "  }",
         "  std::size_t result = 1;",
         "  for (auto v : values) {",
-        '    if (v && result > std::numeric_limits<std::size_t>::max() / v) throw std::length_error("AOT tensor size overflow");',
+        '    if (result > std::numeric_limits<std::size_t>::max() / v) throw std::length_error("AOT tensor size overflow");',
         "    result *= v;",
         "  }",
         "  return result;",
@@ -1454,15 +1479,17 @@ def _emit_nested_loops(
         lines = [
             f"{base_indent}{{",
             f"{base_indent}  const std::size_t aot_n = {total_expr};",
+            f"{base_indent}  if (aot_n) {{",
         ]
         if len(dims) == 1:
             lines += [
                 "#ifdef _OPENMP",
                 "#pragma omp parallel for schedule(static) if(aot_n >= 16384)",
                 "#endif",
-                f"{base_indent}  for (std::size_t {vars_[0]} = 0; {vars_[0]} < ({dims[0]}); ++{vars_[0]}) {{",
-                f"{base_indent}    const std::size_t flat = {vars_[0]};",
-                *(f"{base_indent}    {line}" for line in body_lines),
+                f"{base_indent}    for (std::size_t {vars_[0]} = 0; {vars_[0]} < ({dims[0]}); ++{vars_[0]}) {{",
+                f"{base_indent}      const std::size_t flat = {vars_[0]};",
+                *(f"{base_indent}      {line}" for line in body_lines),
+                f"{base_indent}    }}",
                 f"{base_indent}  }}",
                 f"{base_indent}}}",
             ]
@@ -1470,26 +1497,26 @@ def _emit_nested_loops(
         inner_stride = _product_expr(dims[2:])
         if len(dims) > 2:
             lines.append(
-                f"{base_indent}  const std::size_t aot_stride = {inner_stride};"
+                f"{base_indent}    const std::size_t aot_stride = {inner_stride};"
             )
         lines += [
             "#ifdef _OPENMP",
             "#pragma omp parallel for collapse(2) schedule(static) if(aot_n >= 16384)",
             "#endif",
-            f"{base_indent}  for (std::size_t {vars_[0]} = 0; {vars_[0]} < ({dims[0]}); ++{vars_[0]}) {{",
-            f"{base_indent}    for (std::size_t {vars_[1]} = 0; {vars_[1]} < ({dims[1]}); ++{vars_[1]}) {{",
+            f"{base_indent}    for (std::size_t {vars_[0]} = 0; {vars_[0]} < ({dims[0]}); ++{vars_[0]}) {{",
+            f"{base_indent}      for (std::size_t {vars_[1]} = 0; {vars_[1]} < ({dims[1]}); ++{vars_[1]}) {{",
         ]
         if len(dims) == 2:
             lines.append(
-                f"{base_indent}      const std::size_t flat = {vars_[0]} * ({dims[1]}) + {vars_[1]};"
+                f"{base_indent}        const std::size_t flat = {vars_[0]} * ({dims[1]}) + {vars_[1]};"
             )
             for line in body_lines:
-                lines.append(f"{base_indent}      {line}")
+                lines.append(f"{base_indent}        {line}")
         else:
             lines.append(
-                f"{base_indent}      std::size_t flat = ({vars_[0]} * ({dims[1]}) + {vars_[1]}) * aot_stride;"
+                f"{base_indent}        std::size_t flat = ({vars_[0]} * ({dims[1]}) + {vars_[1]}) * aot_stride;"
             )
-            indent = f"{base_indent}      "
+            indent = f"{base_indent}        "
             for var, dim in zip(vars_[2:], dims[2:], strict=True):
                 lines.append(
                     f"{indent}for (std::size_t {var} = 0; {var} < ({dim}); ++{var}) {{"
@@ -1502,6 +1529,7 @@ def _emit_nested_loops(
                 indent = indent[:-2]
                 lines.append(f"{indent}}}")
         lines += [
+            f"{base_indent}      }}",
             f"{base_indent}    }}",
             f"{base_indent}  }}",
             f"{base_indent}}}",
@@ -3619,7 +3647,10 @@ def _emit_cublas_scope_decls() -> list[str]:
         "  CublasExecutionScope() : lock(cublas_handle_mutex(), std::defer_lock) {}",
         "  void acquire(cublasHandle_t handle, cudaStream_t stream) {",
         "    if (validated) return;",
-        "    lock.lock();",
+        "    // Hold the handle mutex from the first non-trivial GEMM through function",
+        "    // exit so concurrent threads sharing one handle cannot mutate its stream",
+        "    // or pointer mode mid-call; AOT bodies never synchronize or invoke callbacks.",
+        "    if (!lock.owns_lock()) lock.lock();",
         "    cublasPointerMode_t pointer_mode = CUBLAS_POINTER_MODE_HOST;",
         "    if (cublasGetPointerMode(handle, &pointer_mode) != CUBLAS_STATUS_SUCCESS) {",
         '      throw std::runtime_error("cuBLAS get pointer mode");',

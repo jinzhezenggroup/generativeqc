@@ -989,3 +989,276 @@ extern "C" int run_opt(
         np.testing.assert_allclose(out_log_out, ref_out_log, rtol=1e-12, atol=1e-12)
         np.testing.assert_allclose(g2d_out, ref_g2d, rtol=1e-12, atol=1e-12)
         np.testing.assert_allclose(out_2d_out, ref_out_2d, rtol=1e-12, atol=1e-12)
+
+
+def test_runtime_aot_review_edge_cases_warnings_zero_extent_precision_and_fusion(
+    tmp_path: Path,
+) -> None:
+    """Verify -Wall -Wextra -Wpedantic -Werror without OpenMP, zero-extent inner-stride safety,
+    OpenMP fail-closed error paths at >=16384, peak-safe CSE guards (absorbed fusion + precision
+    contracts), multi-axis k_labels direct-swap, and CUDA split stage0/stage1 scope."""
+    from generativeqc_compiler.common.precision import PrecisionDirective
+    from generativeqc_compiler.tensor import exp, log, sqrt, transpose
+    from generativeqc_compiler.tensor.precision import lower_precision
+    from generativeqc_compiler.tensor.runtime_aot import (
+        _peak_safe_post_pack_cse,
+        _plan_runtime_program,
+        emit_runtime_aot_cuda_split,
+        pack_gemm_contractions,
+    )
+
+    # 1. Direct-swap with multi-axis k_labels and non-unit rational coefficient.
+    sm = IndexSpace("m_sp", "orbital", 3)
+    sn = IndexSpace("n_sp", "orbital", 4)
+    sk1 = IndexSpace("k1_sp", "auxiliary", 2)
+    sk2 = IndexSpace("k2_sp", "auxiliary", 5)
+    im, in_, ik1, ik2 = (
+        Index("m", sm),
+        Index("n", sn),
+        Index("k1", sk1),
+        Index("k2", sk2),
+    )
+    a3 = input_tensor("a3", TensorSpec((im, ik1, ik2), role="input"))
+    b3 = input_tensor("b3", TensorSpec((in_, ik1, ik2), role="input"))
+    ds = einsum("mij,nij->nm", a3, b3, coefficient=Fraction(3, 4))
+    ds_prog = Program({"out": ds})
+    ds_packed = pack_gemm_contractions(ds_prog)
+    assert ds_packed.outputs["out"].op == "einsum"
+    rng = np.random.default_rng(123)
+    a3_val = rng.normal(size=(3, 2, 5))
+    b3_val = rng.normal(size=(4, 2, 5))
+    np.testing.assert_allclose(
+        execute(ds_packed, {"a3": a3_val, "b3": b3_val}).outputs["out"],
+        execute(ds_prog, {"a3": a3_val, "b3": b3_val}).outputs["out"],
+        rtol=1e-14,
+        atol=1e-14,
+    )
+
+    # 2. _peak_safe_post_pack_cse preserves precision_execution contracts.
+    p_a = input_tensor("a", TensorSpec((im, ik1), dtype="float64", role="input"))
+    p_b = input_tensor("b", TensorSpec((ik1, in_), dtype="float64", role="input"))
+    c1 = einsum("mk,kn->mn", p_a, p_b)
+    c2 = einsum("mk,kn->mn", p_a, p_b)
+    p_base = Program({"o1": c1, "o2": c2})
+    p_prec = lower_precision(
+        p_base,
+        {
+            p_base.debug_names[c1]: PrecisionDirective(
+                storage_dtype="float32",
+                compute_dtype="float32",
+                accumulation_dtype="float64",
+                qualification="test_mixed",
+            ),
+            p_base.debug_names[c2]: PrecisionDirective(
+                storage_dtype="float32",
+                compute_dtype="float32",
+                accumulation_dtype="float32",
+                qualification="test_fp32",
+            ),
+        },
+    )
+    p_cse = _peak_safe_post_pack_cse(p_prec)
+    assert p_cse.outputs["o1"] is not p_cse.outputs["o2"]
+
+    # 3. _peak_safe_post_pack_cse must not merge absorbed single-use elementwise
+    #    producers (which would break fusion and increase peak 3D arena slots).
+    s0 = IndexSpace("d0", "orbital", 2)
+    s1 = IndexSpace("d1", "orbital", 3)
+    s2 = IndexSpace("d2", "orbital", 4)
+    i0, i1, i2 = Index("i0", s0), Index("i1", s1), Index("i2", s2)
+    x3 = input_tensor("x3", TensorSpec((i0, i1, i2), role="input"))
+    y3 = input_tensor("y3", TensorSpec((i1, i0, i2), role="input"))
+    z3 = input_tensor("z3", TensorSpec((i1, i0, i2), role="input"))
+    t1 = transpose(x3, (1, 0, 2))
+    t2 = transpose(x3, (1, 0, 2))
+    e1 = add(t1, y3)
+    e2 = add(t2, y3)
+    o1 = multiply(e1, z3)
+    o2 = add(e2, z3)
+    fus_prog = Program(
+        {"o1": o1, "o2": o2}, provenance={"native_execution_order": "dependencies"}
+    )
+    fus_spec = RuntimeShapeSpec.from_spaces(
+        ("d0", "d1", "d2"), simple_spaces={"d0": "d0", "d1": "d1", "d2": "d2"}
+    )
+    before_plan = _plan_runtime_program(fus_prog, fus_spec, cross_size_reuse=True)
+    after_prog = Program(
+        _peak_safe_post_pack_cse(fus_prog).outputs,
+        provenance={"native_execution_order": "dependencies"},
+    )
+    after_plan = _plan_runtime_program(after_prog, fus_spec, cross_size_reuse=True)
+    assert len(after_plan.arena.slots) <= len(before_plan.arena.slots)
+    assert after_plan.fusion is not None and before_plan.fusion is not None
+    assert after_plan.fusion.absorbed_count >= before_plan.fusion.absorbed_count
+
+    # 4. Strict -Wall -Wextra -Wpedantic -Werror compile WITHOUT -fopenmp, plus
+    #    zero-extent outer dim with huge inner dims (must not throw overflow) and
+    #    OpenMP fail-closed domain guards at n >= 16384.
+    t_in = input_tensor("t_in", TensorSpec((i0, i1, i2), role="input"))
+    v_in = input_tensor("v_in", TensorSpec((i0,), role="input"))
+    d_in = input_tensor("d_in", TensorSpec((i0,), role="input"))
+    t_out = transpose(t_in, (2, 1, 0))
+    err_prog = Program(
+        {
+            "t_out": t_out,
+            "q_div": divide(v_in, d_in),
+            "q_pow": power(v_in, Fraction(3, 2)),
+            "q_sqrt": sqrt(v_in),
+            "q_log": log(v_in),
+            "q_exp": exp(v_in),
+        }
+    )
+    err_prep = prepare_runtime_program(err_prog, backend="cpu")
+    err_hdr = emit_runtime_aot_cpu(
+        (RuntimeAotFunction("edge_fn", err_prep),),
+        fus_spec,
+        namespace="edge_aot",
+        fuse_elementwise=False,
+    )
+    (tmp_path / "edge_aot.hpp").write_text(err_hdr)
+    driver = tmp_path / "edge_driver.cpp"
+    driver.write_text(
+        r"""
+#include "edge_aot.hpp"
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+extern "C" int run_zero_outer_huge_inner() {
+  try {
+    // d0 = 0, d1 = d2 = 5e9: total size is 0 so arena_elements == 0 and
+    // transpose must skip cleanly without overflowing d1 * d2 or aot_stride.
+    const std::size_t huge = 5000000000ULL;
+    edge_aot::edge_fn_Inputs inp{};
+    const std::size_t req = edge_aot::edge_fn_arena_elements(0, huge, huge);
+    if (req != 0) return 10;
+    (void)edge_aot::run_edge_fn_cpu(0, huge, huge, inp, nullptr, 0);
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+
+extern "C" int run_domain_case(int mode) {
+  const std::size_t n = 20000;
+  std::vector<double> t(n, 1.0);
+  std::vector<double> v(n, 1.0);
+  std::vector<double> d(n, 2.0);
+  if (mode == 1) d[n - 1] = 0.0;       // zero AOT denominator
+  if (mode == 2) v[n - 1] = -1.0;      // negative power/sqrt/log base
+  if (mode == 3) v[n - 1] = 0.0;       // nonpositive power/log base
+  edge_aot::edge_fn_Inputs inp{d.data(), t.data(), v.data()};
+  std::vector<double> arena(edge_aot::edge_fn_arena_elements(n, 1, 1));
+  try {
+    (void)edge_aot::run_edge_fn_cpu(n, 1, 1, inp, arena.data(), arena.size());
+    return 0;
+  } catch (const std::runtime_error& e) {
+    const std::string msg = e.what();
+    if (msg.find("zero AOT denominator") != std::string::npos) return 11;
+    if (msg.find("nonpositive AOT power base") != std::string::npos) return 12;
+    if (msg.find("negative AOT sqrt") != std::string::npos) return 13;
+    if (msg.find("nonpositive AOT log") != std::string::npos) return 14;
+    return 99;
+  } catch (...) {
+    return 98;
+  }
+}
+"""
+    )
+    compiler = shutil.which("c++")
+    if compiler is None:
+        pytest.skip("host C++ compiler unavailable")
+    launcher = resolve_compiler_cache()
+    # Compile WITHOUT -fopenmp under -Wall -Wextra -Wpedantic -Werror.
+    strict_obj = tmp_path / "edge_strict.o"
+    strict_res = run_cached_compiler(
+        [
+            compiler,
+            "-std=c++17",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Wpedantic",
+            "-Werror",
+            "-fPIC",
+            "-c",
+            str(driver),
+            "-o",
+            str(strict_obj),
+        ],
+        300.0,
+        label="runtime_aot strict no-omp compile",
+        launcher=launcher,
+    )
+    if strict_res.returncode or strict_res.timed_out:
+        raise RuntimeError(
+            strict_res.stderr or strict_res.stdout or "strict compile failed"
+        )
+
+    # Compile WITH -fopenmp and execute zero-extent + domain-guard cases at n=20000.
+    omp_obj = tmp_path / "edge_omp.o"
+    omp_so = tmp_path / "edge_omp.so"
+    omp_res = run_cached_compiler(
+        [
+            compiler,
+            "-std=c++17",
+            "-O2",
+            "-fopenmp",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fPIC",
+            "-c",
+            str(driver),
+            "-o",
+            str(omp_obj),
+        ],
+        300.0,
+        label="runtime_aot strict omp compile",
+        launcher=launcher,
+    )
+    if omp_res.returncode or omp_res.timed_out:
+        raise RuntimeError(omp_res.stderr or omp_res.stdout or "omp compile failed")
+    link_res = run_cached_compiler(
+        [compiler, "-shared", "-fopenmp", str(omp_obj), "-o", str(omp_so)],
+        300.0,
+        label="runtime_aot strict omp link",
+        launcher=launcher,
+    )
+    if link_res.returncode or link_res.timed_out:
+        raise RuntimeError(link_res.stderr or link_res.stdout or "omp link failed")
+    lib = ctypes.CDLL(str(omp_so))
+    lib.run_zero_outer_huge_inner.restype = ctypes.c_int
+    lib.run_domain_case.argtypes = [ctypes.c_int]
+    lib.run_domain_case.restype = ctypes.c_int
+    assert lib.run_zero_outer_huge_inner() == 0
+    assert lib.run_domain_case(0) == 0
+    assert lib.run_domain_case(1) == 11
+    assert lib.run_domain_case(2) in (12, 13, 14)
+    assert lib.run_domain_case(3) in (12, 14)
+
+    # 5. CUDA split stage0/stage1 with >600 compute nodes and shard_count=2.
+    s_n = IndexSpace("n_sp", "orbital", 3)
+    ix = Index("ix", s_n)
+    iy = Index("iy", s_n)
+    mat_a = input_tensor("mat_a", TensorSpec((ix, iy), role="input"))
+    cur_node = mat_a
+    for _ in range(320):
+        cur_node = add(einsum("ij,jk->ik", cur_node, mat_a), mat_a)
+    big_prog = prepare_runtime_program(Program({"out": cur_node}), backend="cuda")
+    big_spec = RuntimeShapeSpec.from_spaces(("n",), simple_spaces={"n_sp": "n"})
+    big_hdr, big_shards = emit_runtime_aot_cuda_split(
+        (RuntimeAotFunction("big_fn", big_prog),),
+        big_spec,
+        namespace="big_split_cuda",
+        header_include="big_split.cuh",
+        shard_count=2,
+        fuse_elementwise=False,
+    )
+    assert len(big_shards) == 2
+    assert "CublasExecutionScope" in big_hdr
+    assert any("void _run_big_fn_stage0_cuda(" in s for s in big_shards)
+    assert any(
+        "_run_big_fn_stage0_cuda(n, inputs, arena, handle, stream, cublas_scope);" in s
+        for s in big_shards
+    )
