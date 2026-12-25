@@ -72,6 +72,7 @@ class ResolvedModel:
     schema_version: int = SCHEMA_VERSION
     reference_approximation: str | None = None
     frozen_core: int = 0
+    correlation_auxiliary_basis_hash: str | None = None
 
     def __post_init__(self) -> None:
         """Validate model identity, spin populations, and conventional/fitted metadata."""
@@ -87,6 +88,7 @@ class ResolvedModel:
             "ump2",
             "rccsd",
             "rccsd(t)",
+            "df-rccsd(t)",
             "uccsd",
             "uccsd(t)",
         ):
@@ -120,14 +122,22 @@ class ResolvedModel:
             and self.approximation != "conventional"
         ):
             raise ValueError("canonical CC models require conventional integrals")
+        if self.method == "df-rccsd(t)" and self.approximation != "density_fitting":
+            raise ValueError("df-rccsd(t) requires density_fitting approximation")
         if self.approximation == "conventional":
             if (
                 self.auxiliary_basis_hash is not None
+                or self.correlation_auxiliary_basis_hash is not None
                 or self.metric_relative_threshold is not None
             ):
                 raise ValueError("a conventional model cannot carry a fitted operator")
         elif self.approximation == "density_fitting":
             _identity(self.auxiliary_basis_hash, "auxiliary_basis_hash")
+            if self.correlation_auxiliary_basis_hash is not None:
+                _identity(
+                    self.correlation_auxiliary_basis_hash,
+                    "correlation_auxiliary_basis_hash",
+                )
             threshold = _number(
                 self.metric_relative_threshold, "metric threshold", positive=True
             )
@@ -137,11 +147,11 @@ class ResolvedModel:
         else:
             raise ValueError("unsupported approximation identity")
         if self.reference_approximation is not None and (
-            self.method not in ("ump2", "uccsd", "uccsd(t)")
+            self.method not in ("mp2", "df-rccsd(t)", "ump2", "uccsd", "uccsd(t)")
             or self.approximation != "density_fitting"
             or self.reference_approximation not in ("conventional", "density_fitting")
         ):
-            raise ValueError("invalid unrestricted reference approximation")
+            raise ValueError("invalid density-fitted reference approximation")
         object.__setattr__(
             self,
             "frozen_core",
@@ -161,6 +171,8 @@ class ResolvedModel:
             payload.pop("reference_approximation")
         if self.frozen_core == 0:
             payload.pop("frozen_core")
+        if self.correlation_auxiliary_basis_hash is None:
+            payload.pop("correlation_auxiliary_basis_hash")
         return payload
 
     @property
