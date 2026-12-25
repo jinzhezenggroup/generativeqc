@@ -228,52 +228,6 @@ Values raw_inputs(Runtime& runtime, const hf::UnrestrictedPhysicalReference& ref
   return inputs;
 }
 
-template <class Bindings, class Consume>
-Values tile_inputs(const Bindings& bindings, const std::array<std::size_t, 6>& selected,
-                   const std::array<unsigned, 3>& spins, const Runtime& runtime,
-                   const hf::UnrestrictedPhysicalReference& reference, const Values& feeds,
-                   Consume consume) {
-  constexpr std::string_view kExternalLabels = "ijkabc";
-  Values result;
-  for (const auto& binding : bindings) {
-    auto& buffer = result[binding.name];
-    if (std::string_view(binding.source).starts_with("eps_")) {
-      const auto position = kExternalLabels.find(binding.labels[0]);
-      if (position >= selected.size())
-        throw std::invalid_argument("unknown unrestricted triples orbital label");
-      const auto spin = spins[position % 3];
-      buffer = {reference.orbital_energies[spin][selected[position] +
-                                                 (position < 3 ? 0 : reference.nocc[spin])]};
-      continue;
-    }
-    const auto spec = std::find_if(
-        graph::kFeeds.begin(), graph::kFeeds.end(),
-        [&](const auto& item) { return std::string_view(item.name) == binding.source; });
-    if (spec == graph::kFeeds.end())
-      throw std::invalid_argument("unknown unrestricted triples source");
-    const auto dimensions = shape(*spec, runtime.sizes);
-    Shape tile_shape{1, 1, 1, 1};
-    for (unsigned axis = 0; axis < binding.rank; ++axis)
-      if (binding.labels[axis] == 'm' || binding.labels[axis] == 'e')
-        tile_shape[axis] = dimensions[binding.axes[axis]];
-    buffer.resize(
-        graph::checked_product({tile_shape[0], tile_shape[1], tile_shape[2], tile_shape[3]}));
-    for (std::size_t flat = 0; flat < buffer.size(); ++flat) {
-      const auto indices = coordinates(flat, tile_shape, binding.rank);
-      Shape source_indices{};
-      for (unsigned axis = 0; axis < binding.rank; ++axis) {
-        const auto external = kExternalLabels.find(binding.labels[axis]);
-        source_indices[binding.axes[axis]] =
-            external < selected.size() ? selected[external] : indices[axis];
-      }
-      const auto source_offset = offset(source_indices, dimensions, binding.rank);
-      buffer[flat] = feeds.at(binding.source)[source_offset];
-      consume(binding, flat, source_offset);
-    }
-  }
-  return result;
-}
-
 bool repeated(const std::array<std::size_t, 6>& selected, const std::array<unsigned, 3>& spins) {
   for (unsigned first = 0; first < 3; ++first)
     for (unsigned second = first + 1; second < 3; ++second)
@@ -308,26 +262,122 @@ double triples_response(const std::string& channel, const std::array<unsigned, 3
     }
     return selected;
   };
-  const auto gather = [&](const auto& selected) {
-    return tile_inputs(bindings, selected, spins, runtime, reference, feeds,
-                       [](const auto&, auto, auto) {});
+  // Pre-resolve feed metadata, target pointers, and reusable input buffers once per channel
+  // instead of repeating linear FeedSpec lookups and map allocations on every 6-tuple.
+  constexpr std::string_view kExternalLabels = "ijkabc";
+  struct ResolvedBinding {
+    bool is_eps{};
+    std::size_t eps_pos{};
+    unsigned eps_spin{};
+    unsigned rank{};
+    std::array<unsigned, 4> axes{};
+    std::array<std::size_t, 4> ext_pos{};
+    Shape dimensions{};
+    Shape tile_shape{1, 1, 1, 1};
+    std::size_t tile_size{1};
+    const std::vector<double>* feed{};
+    std::vector<double>* bar_target{};
+    std::vector<double>* input_buf{};
+    std::string bar_name;
   };
+  Values reusable_inputs;
+  std::vector<ResolvedBinding> resolved;
+  resolved.reserve(std::size(bindings));
+  for (const auto& binding : bindings) {
+    ResolvedBinding rb;
+    rb.bar_name = "bar_" + std::string(binding.name);
+    rb.input_buf = &reusable_inputs[binding.name];
+    if (std::string_view(binding.source).starts_with("eps_")) {
+      rb.is_eps = true;
+      rb.eps_pos = kExternalLabels.find(binding.labels[0]);
+      if (rb.eps_pos >= 6)
+        throw std::invalid_argument("unknown unrestricted triples orbital label");
+      rb.eps_spin = spins[rb.eps_pos % 3];
+      rb.input_buf->resize(1);
+    } else {
+      const auto spec = std::find_if(
+          graph::kFeeds.begin(), graph::kFeeds.end(),
+          [&](const auto& item) { return std::string_view(item.name) == binding.source; });
+      if (spec == graph::kFeeds.end())
+        throw std::invalid_argument("unknown unrestricted triples source");
+      rb.rank = binding.rank;
+      rb.dimensions = shape(*spec, runtime.sizes);
+      for (unsigned axis = 0; axis < binding.rank; ++axis) {
+        rb.axes[axis] = binding.axes[axis];
+        rb.ext_pos[axis] = kExternalLabels.find(binding.labels[axis]);
+        if (binding.labels[axis] == 'm' || binding.labels[axis] == 'e')
+          rb.tile_shape[axis] = rb.dimensions[binding.axes[axis]];
+      }
+      rb.tile_size = graph::checked_product(
+          {rb.tile_shape[0], rb.tile_shape[1], rb.tile_shape[2], rb.tile_shape[3]});
+      rb.input_buf->resize(rb.tile_size);
+      rb.feed = &feeds.at(binding.source);
+      const std::string src_name(binding.source);
+      rb.bar_target = src_name.starts_with('t') ? &amplitude_bars.at("bar_" + src_name)
+                                                : &parameter_seeds.at("bar_" + src_name);
+    }
+    resolved.push_back(std::move(rb));
+  }
+  auto fill_inputs = [&](const std::array<std::size_t, 6>& selected) {
+    for (auto& rb : resolved) {
+      if (rb.is_eps) {
+        (*rb.input_buf)[0] =
+            reference
+                .orbital_energies[rb.eps_spin][selected[rb.eps_pos] +
+                                               (rb.eps_pos < 3 ? 0 : reference.nocc[rb.eps_spin])];
+        continue;
+      }
+      for (std::size_t flat = 0; flat < rb.tile_size; ++flat) {
+        const auto indices = coordinates(flat, rb.tile_shape, rb.rank);
+        Shape source_indices{};
+        for (unsigned axis = 0; axis < rb.rank; ++axis) {
+          source_indices[rb.axes[axis]] =
+              rb.ext_pos[axis] < 6 ? selected[rb.ext_pos[axis]] : indices[axis];
+        }
+        (*rb.input_buf)[flat] = (*rb.feed)[offset(source_indices, rb.dimensions, rb.rank)];
+      }
+    }
+  };
+  // Cache (x, y) from Loop 1 (<= 32 MiB) so the 6 off-diagonal Fock moment passes reuse
+  // them directly instead of re-evaluating "vectors_<channel>" 6 extra times per 6-tuple.
+  constexpr std::size_t kMaxXyCacheTuples = 2u * 1024u * 1024u;
+  const bool cache_xy = count <= kMaxXyCacheTuples;
+  std::vector<double> x_cache(cache_xy ? count : 0, 0.0);
+  std::vector<double> y_cache(cache_xy ? count : 0, 0.0);
+  std::array<std::size_t, 6> strides{};
+  strides[5] = 1;
+  for (unsigned axis = 5; axis > 0; --axis) strides[axis - 1] = strides[axis] * dimensions[axis];
+
+  const std::string vec_prog = "vectors_" + channel;
+  const std::string bar_prog = "bars_" + channel;
   double energy = 0.0;
   for (std::size_t flat = 0; flat < count; ++flat) {
     const auto selected = select(flat, dimensions);
     if (repeated(selected, spins)) continue;
-    auto inputs = gather(selected);
-    energy += runtime.run("vectors_" + channel, inputs).at("triples_energy")[0];
-    inputs["bar_triples_energy"] = {1.0};
-    const auto bars = runtime.run("bars_" + channel, inputs);
-    tile_inputs(bindings, selected, spins, runtime, reference, feeds,
-                [&](const auto& binding, auto tile_offset, auto source_offset) {
-                  const auto& source = std::string(binding.source);
-                  const auto value = bars.at("bar_" + std::string(binding.name))[tile_offset];
-                  auto& target = source.starts_with('t') ? amplitude_bars.at("bar_" + source)
-                                                         : parameter_seeds.at("bar_" + source);
-                  target[source_offset] += value;
-                });
+    fill_inputs(selected);
+    const auto vecs = runtime.run(vec_prog, reusable_inputs);
+    energy += vecs.at("triples_energy")[0];
+    if (cache_xy) {
+      x_cache[flat] = vecs.at("x")[0];
+      y_cache[flat] = vecs.at("y")[0];
+    }
+    reusable_inputs["bar_triples_energy"] = {1.0};
+    const auto bars = runtime.run(bar_prog, reusable_inputs);
+    reusable_inputs.erase("bar_triples_energy");
+    for (const auto& rb : resolved) {
+      if (rb.is_eps) continue;
+      const auto& bar_vals = bars.at(rb.bar_name);
+      auto& target = *rb.bar_target;
+      for (std::size_t tflat = 0; tflat < rb.tile_size; ++tflat) {
+        const auto indices = coordinates(tflat, rb.tile_shape, rb.rank);
+        Shape source_indices{};
+        for (unsigned axis = 0; axis < rb.rank; ++axis) {
+          source_indices[rb.axes[axis]] =
+              rb.ext_pos[axis] < 6 ? selected[rb.ext_pos[axis]] : indices[axis];
+        }
+        target[offset(source_indices, rb.dimensions, rb.rank)] += bar_vals[tflat];
+      }
+    }
   }
   for (unsigned axis = 0; axis < 6; ++axis) {
     auto extents = dimensions;
@@ -338,22 +388,36 @@ double triples_response(const std::string& channel, const std::array<unsigned, 3
     const auto spin = spins[axis % 3];
     const std::string name = std::string(axis < 3 ? "foo_" : "fvv_") + (spin ? "bb" : "aa");
     auto& target = parameter_seeds.at("bar_" + name);
+    Values moment_inputs{
+        {"x_left", {0.0}}, {"y_left", {0.0}}, {"x_right", {0.0}}, {"y_right", {0.0}}};
     for (std::size_t flat = 0; flat < others; ++flat) {
       auto selected = select(flat, extents);
+      std::size_t base_flat = 0;
+      if (cache_xy) {
+        for (unsigned a = 0; a < 6; ++a) base_flat += selected[a] * strides[a];
+      }
       for (std::size_t orbital = 0; orbital < dimensions[axis]; ++orbital) {
-        selected[axis] = orbital;
-        numerators[orbital] = resolvents[orbital] = 0.0;
-        if (repeated(selected, spins)) continue;
-        const auto vectors = runtime.run("vectors_" + channel, gather(selected));
-        numerators[orbital] = vectors.at("x")[0];
-        resolvents[orbital] = vectors.at("y")[0];
+        if (cache_xy) {
+          const std::size_t full_flat = base_flat + orbital * strides[axis];
+          numerators[orbital] = x_cache[full_flat];
+          resolvents[orbital] = y_cache[full_flat];
+        } else {
+          selected[axis] = orbital;
+          numerators[orbital] = resolvents[orbital] = 0.0;
+          if (repeated(selected, spins)) continue;
+          fill_inputs(selected);
+          const auto vectors = runtime.run(vec_prog, reusable_inputs);
+          numerators[orbital] = vectors.at("x")[0];
+          resolvents[orbital] = vectors.at("y")[0];
+        }
       }
       for (std::size_t left = 0; left < dimensions[axis]; ++left)
         for (std::size_t right = left; right < dimensions[axis]; ++right) {
-          const auto moment = runtime.run(program, {{"x_left", {numerators[left]}},
-                                                    {"y_left", {resolvents[left]}},
-                                                    {"x_right", {numerators[right]}},
-                                                    {"y_right", {resolvents[right]}}});
+          moment_inputs["x_left"][0] = numerators[left];
+          moment_inputs["y_left"][0] = resolvents[left];
+          moment_inputs["x_right"][0] = numerators[right];
+          moment_inputs["y_right"][0] = resolvents[right];
+          const auto moment = runtime.run(program, moment_inputs);
           const auto value = moment.at(name)[0];
           target[left * dimensions[axis] + right] += value;
           if (left != right) target[right * dimensions[axis] + left] += value;
@@ -439,13 +503,10 @@ std::vector<double> derivative(const hf::UnrestrictedPhysicalReference& referenc
         const auto spin = pair[axis / 2] == 'a' ? 0U : 1U;
         const auto& coefficients = reference.coefficients[spin];
         const auto rest = n4 / nbf;
-        for (std::size_t flat = 0; flat < rest; ++flat)
-          for (std::size_t row = 0; row < nbf; ++row) {
-            double value = 0.0;
-            for (std::size_t orbital = 0; orbital < nbf; ++orbital)
-              value += coefficients[row * nbf + orbital] * first[orbital * rest + flat];
-            second[flat * nbf + row] = value;
-          }
+        // second[flat * nbf + row] = sum_orb first[orb * rest + flat] * coefficients[row * nbf +
+        // orb] i.e. second = first^T * coefficients^T.
+        tensor::cpu_gemm('T', 'T', rest, nbf, nbf, first.data(), coefficients.data(),
+                         second.data());
         first.swap(second);
       }
       for (std::size_t flat = 0; flat < n4; ++flat) ao[flat] += first[flat];
@@ -652,8 +713,33 @@ UnrestrictedForce unrestricted_force(
   };
   result.lambda.status = response::GmresStatus::initial_residual;
   if (!entries.empty()) {
-    result.lambda =
-        response::solve_gmres(response::prepare_gmres(entries.size(), controls), action, rhs);
+    std::vector<double> lambda_diagonal;
+    lambda_diagonal.reserve(entries.size());
+    const auto& eps_a = reference.orbital_energies[0];
+    const auto& eps_b = reference.orbital_energies[1];
+    const auto na = reference.nocc[0];
+    const auto nb = reference.nocc[1];
+    for (const auto& entry : entries) {
+      double d = 1.0;
+      if (entry.block == 0) {
+        d = eps_a[na + entry.indices[1]] - eps_a[entry.indices[0]];
+      } else if (entry.block == 1) {
+        d = eps_b[nb + entry.indices[1]] - eps_b[entry.indices[0]];
+      } else if (entry.block == 2) {
+        d = eps_a[na + entry.indices[2]] + eps_a[na + entry.indices[3]] - eps_a[entry.indices[0]] -
+            eps_a[entry.indices[1]];
+      } else if (entry.block == 3) {
+        d = eps_a[na + entry.indices[2]] + eps_b[nb + entry.indices[3]] - eps_a[entry.indices[0]] -
+            eps_b[entry.indices[1]];
+      } else {
+        d = eps_b[nb + entry.indices[2]] + eps_b[nb + entry.indices[3]] - eps_b[entry.indices[0]] -
+            eps_b[entry.indices[1]];
+      }
+      lambda_diagonal.push_back(d);
+    }
+    const response::LinearResponseProblem lambda_problem(entries.size(), action);
+    const auto lambda_plan = response::prepare_response(lambda_problem, controls);
+    result.lambda = response::solve_response(lambda_plan, lambda_problem, rhs, {}, lambda_diagonal);
     if (!result.lambda.converged())
       throw std::runtime_error("unrestricted corrected Lambda did not converge");
   }
