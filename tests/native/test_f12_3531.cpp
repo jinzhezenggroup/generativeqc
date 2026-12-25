@@ -510,6 +510,81 @@ void test_minres_and_delta_cv_sr() {
     const auto bad_res = generativeqc::response::solve_minres_resident(bad_backend, rhs);
     require(bad_res.status == generativeqc::response::MinresStatus::IndefinitePreconditioner,
             "indefinite preconditioner must return IndefinitePreconditioner status");
+
+    // Regression 1: Large RHS norm (||b|| >> ||A||) must not pollute anorm on iteration 1.
+    {
+      const std::vector<double> a_diag{
+          1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 4.0,
+      };
+      const std::vector<double> big_b{1.0e13, 1.0e13, 1.0e13, 1.0e13};
+      DenseMinresBackend big_backend(a_diag, {}, 4);
+      const auto big_res = generativeqc::response::solve_minres_resident(big_backend, big_b);
+      const double true_r = generativeqc::response::minres_true_residual(big_backend, 2);
+      const double b_norm = big_backend.norm(1);
+      require(
+          big_res.converged() && true_r / b_norm < 1.0e-12,
+          "MINRES large-RHS scale invariance failed: rel_res=" + std::to_string(true_r / b_norm));
+      require(big_res.anorm < 100.0,
+              "MINRES anorm was polluted by beta1: anorm=" + std::to_string(big_res.anorm));
+    }
+
+    // Regression 2: ynorm update must not freeze after iteration 1 on ill-conditioned systems.
+    // With ynorm tracking ||x_k|| (~1e6 vs |z_1| ~ 1), test1 reaches 1e-11 in ~33 iterations;
+    // with frozen ynorm it stalls past 45 iterations.
+    {
+      constexpr std::size_t n_ill = 16;
+      std::vector<double> a_ill(n_ill * n_ill, 0.0);
+      std::vector<double> b_ill(n_ill, 0.0);
+      for (std::size_t i = 0; i < n_ill; ++i) {
+        const double lam = std::pow(10.0, -8.0 * static_cast<double>(i) / (n_ill - 1));
+        a_ill[i * n_ill + i] = lam;
+        b_ill[i] = (i == 0) ? 1.0 : ((i == n_ill - 1) ? 1.0e-2 : 1.0e-4 / (i + 1));
+      }
+      DenseMinresBackend ill_backend(a_ill, {}, n_ill);
+      generativeqc::response::MinresOptions ill_opts{};
+      ill_opts.rtol = 1.0e-11;
+      ill_opts.max_iterations = 45;
+      const auto ill_res =
+          generativeqc::response::solve_minres_resident(ill_backend, b_ill, ill_opts);
+      const double true_r = generativeqc::response::minres_true_residual(ill_backend, 2);
+      std::vector<double> x_ill(n_ill, 0.0);
+      ill_backend.download(0, x_ill);
+      double x_norm = 0.0;
+      for (double v : x_ill) x_norm += v * v;
+      x_norm = std::sqrt(x_norm);
+      require(ill_res.converged() && true_r <= 1.0e-10 * x_norm,
+              "MINRES failed to track ynorm on ill-conditioned system: status=" +
+                  std::string(generativeqc::response::minres_status_name(ill_res.status)));
+    }
+
+    // Regression 3: Nullspace RHS (A b = 0, b != 0) must preserve estimated_residual == ||b||
+    // and must not report ConvergedExactFirstStep with zero residual.
+    {
+      const std::vector<double> a_sing{0.0, 0.0, 0.0, 1.0};
+      const std::vector<double> b_null{1.0, 0.0};
+      DenseMinresBackend sing_backend(a_sing, {}, 2);
+      const auto sing_res = generativeqc::response::solve_minres_resident(sing_backend, b_null);
+      const double true_r = generativeqc::response::minres_true_residual(sing_backend, 2);
+      require(sing_res.status == generativeqc::response::MinresStatus::ConvergedLeastSquares,
+              "nullspace RHS must report ConvergedLeastSquares, got " +
+                  std::string(generativeqc::response::minres_status_name(sing_res.status)));
+      require(
+          std::abs(sing_res.estimated_residual - 1.0) < 1.0e-12 && std::abs(true_r - 1.0) < 1.0e-12,
+          "nullspace RHS must preserve residual norm 1.0");
+    }
+
+    // Regression 4: Indefinite preconditioner detected on itn >= 1 must return
+    // IndefinitePreconditioner rather than NonSymmetricOperator.
+    {
+      const std::vector<double> a_2x2{1.0, 1.0, 1.0, 2.0};
+      const std::vector<double> indef_m{1.0, -1.0};
+      const std::vector<double> b_2x2{1.0, 0.0};
+      DenseMinresBackend indef_backend(a_2x2, indef_m, 2);
+      const auto indef_res = generativeqc::response::solve_minres_resident(indef_backend, b_2x2);
+      require(indef_res.status == generativeqc::response::MinresStatus::IndefinitePreconditioner,
+              "later-step indefinite preconditioner must return IndefinitePreconditioner, got " +
+                  std::string(generativeqc::response::minres_status_name(indef_res.status)));
+    }
   }
 
   // 4b. CPU MINRES vs GMRES parity + retained X2c1eState + NR->SR warm-start on H2O & HBr.
