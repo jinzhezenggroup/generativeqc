@@ -732,6 +732,42 @@ int main() {
   } catch (const std::invalid_argument&) {
   }
 
+#ifdef GENERATIVEQC_CPU_RESIDENT_THREADS
+  // Verify concurrent host callers to ResidentThreadPool::parallel_for never
+  // clobber task_/remaining_/generation_ (stack UAF, dropped ranges, or deadlock).
+  {
+    auto& pool = generativeqc_tensor_cpu_resident::ResidentThreadPool::instance();
+    constexpr int kCallers = 4;
+    constexpr int kRounds = 100;
+    constexpr std::int64_t kItems = 4096;
+    std::atomic<bool> mismatch{false};
+    std::vector<std::thread> callers;
+    callers.reserve(kCallers);
+    for (int t = 0; t < kCallers; ++t) {
+      callers.emplace_back([&, t] {
+        std::vector<int> counts(static_cast<std::size_t>(kItems), 0);
+        for (int r = 0; r < kRounds; ++r) {
+          std::fill(counts.begin(), counts.end(), 0);
+          pool.parallel_for(kItems, 64, [&](std::int64_t begin, std::int64_t end) {
+            for (std::int64_t i = begin; i < end; ++i) counts[static_cast<std::size_t>(i)] += t + 1;
+          });
+          for (std::int64_t i = 0; i < kItems; ++i) {
+            if (counts[static_cast<std::size_t>(i)] != t + 1) {
+              mismatch.store(true, std::memory_order_relaxed);
+              return;
+            }
+          }
+        }
+      });
+    }
+    for (auto& th : callers) th.join();
+    if (mismatch.load(std::memory_order_relaxed)) {
+      std::cerr << "ResidentThreadPool::parallel_for concurrent range corruption\n";
+      return 8;
+    }
+  }
+#endif
+
   std::cout << "CPU linear algebra provider tests passed ("
             << generativeqc::tensor::cpu_linalg_provider_name(automatic.provider) << ")\n";
 }

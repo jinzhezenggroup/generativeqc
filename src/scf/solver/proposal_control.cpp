@@ -5,8 +5,7 @@
 
 #include "scf/reference/observation.hpp"
 #include "scf/solver/validation_products.hpp"
-#ifdef __EMSCRIPTEN__
-#include "scf/solver/cpu_target_eigen.hpp"
+#if defined(__EMSCRIPTEN__) || (defined(GENERATIVEQC_HAS_OPENBLAS) && GENERATIVEQC_HAS_OPENBLAS)
 #include "tensor/cpu_linalg.hpp"
 #endif
 
@@ -39,12 +38,14 @@ std::string invalid_proposal(const ScfSnapshot& state, const ScfProposal& propos
   if (!std::all_of(candidate.begin(), candidate.end(), [](double x) { return std::isfinite(x); }))
     return "nonfinite";
   const auto n = state.nbf;
-#ifdef __EMSCRIPTEN__
-  // On Emscripten WASM-MT, avoid O(N^3) single-threaded scalar Jacobi (~38s per
-  // call at N=532) and scalar triple-loop matrix multiplies during seed/proposal
-  // validation when no explicit backend callback was injected. Uses the exact
-  // same physical eigenframe validation gates and 1e-12 symmetry acceptance check.
+  // Avoid O(N^4) single-threaded scalar Jacobi and scalar triple-loop matrix
+  // multiplies during seed/proposal validation on both native CPU (when built
+  // with OpenBLAS) and WASM-MT when no explicit backend callback was injected.
+  // Preserves the exact same 1e-12 symmetry boundary, physical eigenframe
+  // gates, and host observation accounting, while allowing standalone probes
+  // compiled without OpenBLAS/cpu_linalg to link cleanly.
   initial_guess::MatrixProductOperation effective_products = products;
+#if defined(__EMSCRIPTEN__) || (defined(GENERATIVEQC_HAS_OPENBLAS) && GENERATIVEQC_HAS_OPENBLAS)
   if (!effective_products && n >= 16 && tensor::cpu_dense_provider_available()) {
     effective_products = [](const Matrix& a, const Matrix& b, std::size_t order, bool trans_a,
                             bool trans_b) {
@@ -56,10 +57,8 @@ std::string invalid_proposal(const ScfSnapshot& state, const ScfProposal& propos
       return out;
     };
   }
-  const ValidationProducts multiply(effective_products);
-#else
-  const ValidationProducts multiply(products);
 #endif
+  const ValidationProducts multiply(effective_products, /*prefer_provider=*/n >= 16);
   const auto diagonalize = [&](const Matrix& matrix) {
     // The legacy seed contract permits 1e-7 asymmetry; the ordinary device
     // frame requires 1e-12 relative symmetry. Keep that acceptance boundary
@@ -72,9 +71,21 @@ std::string invalid_proposal(const ScfSnapshot& state, const ScfProposal& propos
                 std::max({1.0, std::abs(matrix[index(i, j, n)]), std::abs(matrix[index(j, i, n)])}))
           device_symmetric = false;
     if (eigen && device_symmetric) return eigen(matrix, nullptr, nullptr, n);
-#ifdef __EMSCRIPTEN__
-    if (!eigen && device_symmetric && n >= 16 && tensor::cpu_dense_provider_available()) {
-      return cpu_preliminary_eigen(matrix, nullptr, nullptr, n);
+#if defined(__EMSCRIPTEN__) || (defined(GENERATIVEQC_HAS_OPENBLAS) && GENERATIVEQC_HAS_OPENBLAS)
+#if defined(__EMSCRIPTEN__)
+    const bool fast_eigen_available = tensor::cpu_dense_provider_available();
+#else
+    const bool fast_eigen_available = tensor::cpu_openblas_lapack_built();
+#endif
+    if (!eigen && device_symmetric && n >= 16 && fast_eigen_available) {
+      // Preserve reference_eigensolve host observation accounting (e.g. seed_validation)
+      // while using only cpu_linalg symbols so standalone probes linking cpu_linalg.cpp
+      // without cpu_target_eigen.cpp link cleanly.
+      reference::observation::Scope trace("reference_eigensolve", n);
+      const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
+                                       tensor::CpuLinalgThreadOwnership::provider_parallel, 1};
+      auto eig = tensor::cpu_symmetric_eigen(matrix, n, plan);
+      return reference::EigenResult{std::move(eig.values), std::move(eig.vectors)};
     }
 #endif
     reference::observation::Reason reason(eigen ? reference::observation::EigenReason::fallback

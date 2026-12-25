@@ -157,6 +157,7 @@ static bool validate_final_state_impl(
         return false;
       }
     }
+    const ValidationProducts multiply({}, /*prefer_provider=*/n >= 16);
     for (std::size_t spin = 0; spin < density.size(); ++spin) {
       const auto& frame = orbitals.spins[spin];
       const bool valid =
@@ -170,10 +171,11 @@ static bool validate_final_state_impl(
       if (!valid) return false;
       const auto reconstructed =
           reference::density_from_orbitals(frame.vectors, n, current.occupied[spin], weight);
-      const auto ds = reference::multiply(density[spin], overlap, n);
-      const auto dsd = reference::multiply(ds, density[spin], n);
+      const auto ds = multiply(density[spin], overlap, n);
+      const auto dsd = multiply(ds, density[spin], n);
       const auto residual =
-          reference::commutator_residual(fock.spins[spin], density[spin], overlap, n);
+          n >= 16 ? cpu_commutator_residual(fock.spins[spin], density[spin], overlap, n)
+                  : reference::commutator_residual(fock.spins[spin], density[spin], overlap, n);
       if (!finite(reconstructed) || !finite(ds) || !finite(dsd) || !finite(residual)) {
         detail = "nonfinite final-state validation products";
         return false;
@@ -200,8 +202,8 @@ static bool validate_final_state_impl(
         // Export's absolute canonicality gate can be stricter than the scaled
         // eigen residual in an ill-conditioned AO metric. Include it in state
         // selection so rejection enters correction before W/reference output.
-        const auto fc = reference::multiply(fock.spins[spin], frame.vectors, n);
-        const auto cfc = reference::multiply(reference::transpose(frame.vectors, n), fc, n);
+        const auto fc = multiply(fock.spins[spin], frame.vectors, n);
+        const auto cfc = multiply(frame.vectors, fc, n, true, false);
         if (!finite(cfc)) {
           detail = "nonfinite final-state canonicality products";
           return false;

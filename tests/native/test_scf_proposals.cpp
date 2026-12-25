@@ -2,11 +2,13 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 #include "core/types.hpp"
 #include "molecule/basis.hpp"
 #include "scf/mean_field.hpp"
 #include "scf/proposals.hpp"
+#include "scf/reference/observation.hpp"
 #include "scf/solver/proposal_control.hpp"
 
 namespace {
@@ -74,6 +76,51 @@ int main() {
         rejected = std::string(error.what()) == "qualified provider failure";
       }
       require(rejected, "strict seed retried a failed qualified provider");
+
+      // N >= 16 native CPU fast path (LAPACKE dsyevd + OpenBLAS dgemm) must preserve
+      // exact physical acceptance/rejection gates and host observation accounting.
+      constexpr std::size_t n_large = 24;
+      Matrix s_large(n_large * n_large, 0.0);
+      Matrix p_large(n_large * n_large, 0.0);
+      for (std::size_t i = 0; i < n_large; ++i) {
+        s_large[i * n_large + i] = 1.0;
+        if (i < 8) p_large[i * n_large + i] = 2.0;
+      }
+      static thread_local std::size_t observed_eigensolves = 0;
+      observed_eigensolves = 0;
+      const reference::observation::Observer obs{
+          [](const char* name, std::size_t) noexcept -> std::size_t {
+            if (std::string_view(name) == "reference_eigensolve" &&
+                reference::observation::active_reason ==
+                    reference::observation::EigenReason::seed_validation) {
+              ++observed_eigensolves;
+            }
+            return 0;
+          },
+          [](std::size_t, int) noexcept {},
+      };
+      const auto* prev_obs = reference::observation::active;
+      reference::observation::active = &obs;
+      try {
+        solver::validate_seed(s_large, p_large, n_large, {16}, 2.0);
+      } catch (...) {
+        reference::observation::active = prev_obs;
+        throw;
+      }
+      reference::observation::active = prev_obs;
+      require(observed_eigensolves == 2,
+              "N >= 16 native CPU validate_seed must preserve seed_validation observation counts");
+      Matrix p_bad = p_large;
+      p_bad[0] = 2.5;
+      p_bad[n_large + 1] = 1.5;
+      bool rejected_large = false;
+      try {
+        solver::validate_seed(s_large, p_bad, n_large, {16}, 2.0);
+      } catch (const std::invalid_argument&) {
+        rejected_large = true;
+      }
+      require(rejected_large,
+              "N >= 16 native CPU validate_seed failed to reject out-of-bounds occ");
     }
     for (bool uhf : {false, true}) {
       for (bool df : {false, true}) {
