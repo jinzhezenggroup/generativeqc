@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -258,6 +259,7 @@ def _double_factorial(n: int) -> float:
 
 def _gto_radial_norm(angular: int, exponent: float) -> float:
     """Return libcint/PySCF radial primitive normalization ``gto_norm(l, alpha)``."""
+    # From int_0^inf r^(2l+2) exp(-2*alpha*r^2) dr = sqrt(pi)*(2l+1)!! / (2^(l+2)*(2*alpha)^(l+3/2)).
     return math.sqrt(
         (2.0 ** (angular + 2))
         * ((2.0 * exponent) ** (angular + 1.5))
@@ -774,6 +776,36 @@ def _hermite_r_batch(
     return r_level[0]
 
 
+def _evaluate_esp_from_hermite(
+    atom_coords: np.ndarray,
+    atom_charges: np.ndarray,
+    hermite_pairs: list[
+        tuple[np.ndarray, float, int, list[tuple[int, int, int, float]]]
+    ],
+    pts: np.ndarray,
+    block_size: int,
+) -> np.ndarray:
+    """Evaluate ESP on validated ``pts`` using precomputed Hermite density pairs."""
+    npts = len(pts)
+    esp = np.zeros(npts, dtype=np.float64)
+    for begin in range(0, npts, block_size):
+        end = min(begin + block_size, npts)
+        chunk = pts[begin:end]
+        # Nuclear attraction term: sum_A Z_A / |r - R_A|.
+        diff = chunk[:, None, :] - atom_coords[None, :, :]
+        dist = np.linalg.norm(diff, axis=2)
+        with np.errstate(divide="ignore"):
+            v_nuc = np.sum(atom_charges[None, :] / dist, axis=1)
+        v_el = np.zeros(end - begin, dtype=np.float64)
+        for center_p, p_exp, max_l, terms in hermite_pairs:
+            rpc = center_p[None, :] - chunk
+            r_vals = _hermite_r_batch(max_l, p_exp, rpc)
+            for t, u, v, d_coeff in terms:
+                v_el += d_coeff * r_vals[(t, u, v)]
+        esp[begin:end] = v_nuc - v_el
+    return esp
+
+
 def evaluate_esp(
     density: ElectronicDensity,
     points: Any,
@@ -795,8 +827,7 @@ def evaluate_esp(
     pts = _validate_points(points)
     if type(block_size) is not int or block_size < 1:
         raise ValueError("block_size must be a positive integer")
-    npts = len(pts)
-    if npts == 0:
+    if len(pts) == 0:
         return np.empty(0, dtype=np.float64)
 
     atom_coords = np.array([atom.position for atom in density._atoms], dtype=np.float64)
@@ -804,24 +835,9 @@ def evaluate_esp(
         [atom.atomic_number for atom in density._atoms], dtype=np.float64
     )
     hermite_pairs = _build_hermite_density(density)
-
-    esp = np.zeros(npts, dtype=np.float64)
-    for begin in range(0, npts, block_size):
-        end = min(begin + block_size, npts)
-        chunk = pts[begin:end]
-        # Nuclear attraction term: sum_A Z_A / |r - R_A|.
-        diff = chunk[:, None, :] - atom_coords[None, :, :]
-        dist = np.linalg.norm(diff, axis=2)
-        with np.errstate(divide="ignore"):
-            v_nuc = np.sum(atom_charges[None, :] / dist, axis=1)
-        v_el = np.zeros(end - begin, dtype=np.float64)
-        for center_p, p_exp, max_l, terms in hermite_pairs:
-            rpc = center_p[None, :] - chunk
-            r_vals = _hermite_r_batch(max_l, p_exp, rpc)
-            for t, u, v, d_coeff in terms:
-                v_el += d_coeff * r_vals[(t, u, v)]
-        esp[begin:end] = v_nuc - v_el
-    return esp
+    return _evaluate_esp_from_hermite(
+        atom_coords, atom_charges, hermite_pairs, pts, block_size
+    )
 
 
 @dataclass(frozen=True)
@@ -887,7 +903,24 @@ def evaluate_real_space_fields(
     unknown = requested - REAL_SPACE_FIELDS
     if unknown:
         raise ValueError(f"unsupported real-space fields: {sorted(unknown)}")
+    return _evaluate_real_space_fields_impl(density, pts, requested, block_size)
 
+
+def _evaluate_real_space_fields_impl(
+    density: ElectronicDensity,
+    pts: np.ndarray,
+    requested: frozenset[str],
+    block_size: int,
+    *,
+    ao_basis: Any = None,
+    esp_cache: tuple[
+        np.ndarray,
+        np.ndarray,
+        list[tuple[np.ndarray, float, int, list[tuple[int, int, int, float]]]],
+    ]
+    | None = None,
+) -> RealSpaceFields:
+    """Evaluate validated real-space fields, optionally reusing AO/ESP resources."""
     npts = len(pts)
     need_order2 = bool(
         requested & {"laplacian", "hessian_eigenvalues", "sign_lambda2_rho"}
@@ -921,7 +954,8 @@ def evaluate_real_space_fields(
     c_f_spin = 0.3 * ((6.0 * math.pi * math.pi) ** (2.0 / 3.0))
 
     if need_order0 and npts > 0:
-        with density._ao() as basis:
+        basis_cm = nullcontext(ao_basis) if ao_basis is not None else density._ao()
+        with basis_cm as basis:
             for begin in range(0, npts, block_size):
                 end = min(begin + block_size, npts)
                 jets = basis.evaluate(pts[begin:end], order=ao_order)
@@ -1079,11 +1113,18 @@ def evaluate_real_space_fields(
                             sign_l2 = np.where(eigs[:, 1] >= 0.0, 1.0, -1.0)
                             out_sl2r[begin:end] = sign_l2 * rho
 
-    out_esp = (
-        evaluate_esp(density, pts, block_size=min(block_size, 2048))
-        if "esp" in requested
-        else None
-    )
+    if "esp" in requested:
+        if npts == 0:
+            out_esp = np.empty(0, dtype=np.float64)
+        elif esp_cache is not None:
+            atom_coords, atom_charges, hermite_pairs = esp_cache
+            out_esp = _evaluate_esp_from_hermite(
+                atom_coords, atom_charges, hermite_pairs, pts, min(block_size, 2048)
+            )
+        else:
+            out_esp = evaluate_esp(density, pts, block_size=min(block_size, 2048))
+    else:
+        out_esp = None
 
     return RealSpaceFields(
         points=_freeze(pts),
@@ -1628,20 +1669,41 @@ def write_field_cube(
             for atom in density._atoms
         )
         written = 0
-        for begin in range(0, total, block_size):
-            indices = np.arange(begin, min(begin + block_size, total), dtype=np.int64)
-            ijk = np.column_stack(np.unravel_index(indices, counts))
-            values = getattr(
-                evaluate_real_space_fields(
-                    density, orig + ijk * step, fields=(field,), block_size=block_size
-                ),
-                field,
+        # Hold one NativeAO context or precomputed Hermite density across all
+        # cube chunks instead of rebuilding native/Hermite tables per block.
+        esp_cache = None
+        if field == "esp" and total > 0:
+            atom_coords = np.array(
+                [atom.position for atom in density._atoms], dtype=np.float64
             )
-            for val in values:
-                out.write(f" {float(val): .10e}")
-                written += 1
-                if written % 6 == 0:
-                    out.write("\n")
+            atom_charges = np.array(
+                [atom.atomic_number for atom in density._atoms], dtype=np.float64
+            )
+            esp_cache = (atom_coords, atom_charges, _build_hermite_density(density))
+        ao_cm = density._ao() if field != "esp" and total > 0 else nullcontext(None)
+        requested_field = frozenset((field,))
+        with ao_cm as ao_basis:
+            for begin in range(0, total, block_size):
+                indices = np.arange(
+                    begin, min(begin + block_size, total), dtype=np.int64
+                )
+                ijk = np.column_stack(np.unravel_index(indices, counts))
+                values = getattr(
+                    _evaluate_real_space_fields_impl(
+                        density,
+                        orig + ijk * step,
+                        requested_field,
+                        block_size,
+                        ao_basis=ao_basis,
+                        esp_cache=esp_cache,
+                    ),
+                    field,
+                )
+                for val in values:
+                    out.write(f" {float(val): .10e}")
+                    written += 1
+                    if written % 6 == 0:
+                        out.write("\n")
         if written % 6:
             out.write("\n")
 
@@ -1722,8 +1784,6 @@ def write_molden(
 
     # Build AO permutation and per-AO Cartesian normalization conversion to Molden convention.
     # Molden expects primitives to be unnormalized (contraction coefficients as stored in basis),
-    # and Cartesian d/f AOs scaled by 1/sqrt((2lx-1)!!(2ly-1)!!(2lz-1)!!) relative to x^l shells
-    # (which matches PySCF's molden convention).
     # Group shells by ascending atom_index (matching the [GTO] block layout)
     # while recording each shell's original AO offset in density._shells so
     # [MO] rows remain aligned even for non-atom-grouped custom Shell lists.
