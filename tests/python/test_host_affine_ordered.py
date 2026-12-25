@@ -325,3 +325,133 @@ def test_ordered_schedule_requires_an_explicit_boolean(policy: object) -> None:
             extents=EXTENTS,
             ordered_binary_contractions=policy,
         )
+
+
+def test_batched_scaled_and_multi_axis_host_contractions_preserve_exact_bits(
+    tmp_path: Path, required_native_cxx: Any
+) -> None:
+    """Batched 4D contractions and hoisted multi-axis reductions preserve exact uint64 bits."""
+    b = IndexSpace("batch", "batch", 2)
+    m = IndexSpace("row", "orbital", 3)
+    n = IndexSpace("col", "orbital", 3)
+    k = IndexSpace("red", "auxiliary", 3)
+    p = IndexSpace("pt", "batch", 3)
+
+    def idx(name: str, space: IndexSpace) -> Index:
+        return Index(name, space)
+
+    lhs_b = input_tensor(
+        "lhs", TensorSpec((idx("b", b), idx("i", m), idx("k", k)), role="input")
+    )
+    rhs_b = input_tensor(
+        "rhs", TensorSpec((idx("b", b), idx("k", k), idx("j", n)), role="input")
+    )
+    phi = input_tensor("phi", TensorSpec((idx("p", p), idx("i", m)), role="input"))
+    dens = input_tensor("dens", TensorSpec((idx("i", m), idx("j", m)), role="input"))
+    progs = {
+        "batched_scaled": Program(
+            {"out": einsum("bik,bkj->bij", lhs_b, rhs_b, coefficient=Fraction(-2, 3))}
+        ),
+        "bilinear": Program({"out": einsum("pi,ij,pj->p", phi, dens, phi)}),
+    }
+    ext = {"batch": "nb", "row": "nm", "col": "nn", "red": "nk", "pt": "np"}
+    sources = []
+    for variant, ordered in (("standalone", False), ("ordered", True)):
+        (tmp_path / f"{variant}.hpp").write_text(
+            emit_affine_host(
+                progs,
+                namespace=variant,
+                extents=ext,
+                ordered_binary_contractions=ordered,
+            )
+        )
+        src = tmp_path / f"{variant}.cpp"
+        src.write_text(f'''
+#include "{variant}.hpp"
+namespace ns = {variant};
+extern "C" int {variant}_batched(std::size_t nb, std::size_t nm, std::size_t nn, std::size_t nk,
+    const double* lhs, const double* rhs, double* out) {{
+  const ns::Extents shape{{nb, nk, nm, nn, 0}};
+  std::size_t bytes = 0;
+  if (!ns::workspace_batched_scaled(shape, bytes)) return -1;
+  std::vector<double> arena(bytes / 8 + 1);
+  ns::Input ins[2] = {{{{lhs, nb * nm * nk}}, {{rhs, nb * nk * nn}}}};
+  ns::Output outs[1] = {{{{out, nb * nm * nn}}}};
+  return static_cast<int>(ns::evaluate_batched_scaled(shape, ins, outs, arena));
+}}
+extern "C" int {variant}_bilinear(std::size_t np, std::size_t nm,
+    const double* dens, const double* phi, double* out) {{
+  const ns::Extents shape{{0, 0, nm, 0, np}};
+  std::size_t bytes = 0;
+  if (!ns::workspace_bilinear(shape, bytes)) return -1;
+  std::vector<double> arena(bytes / 8 + 1);
+  ns::Input ins[2] = {{{{dens, nm * nm}}, {{phi, np * nm}}}};
+  ns::Output outs[1] = {{{{out, np}}}};
+  return static_cast<int>(ns::evaluate_bilinear(shape, ins, outs, arena));
+}}
+''')
+        sources.append(src)
+    # Include <vector> cleanly in both probe sources.
+    for src in sources:
+        src.write_text("#include <vector>\n" + src.read_text())
+    lib_path = required_native_cxx.build_shared(
+        sources,
+        tmp_path / "batched.so",
+        compile_args=[
+            "-std=c++20",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fno-fast-math",
+            "-ffp-contract=off",
+            "-I" + str(ROOT / "src"),
+        ],
+    )
+    lib = ct.CDLL(str(lib_path))
+    for variant in ("standalone", "ordered"):
+        getattr(lib, f"{variant}_batched").argtypes = [
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.c_size_t,
+            ct.c_size_t,
+            POINTER,
+            POINTER,
+            POINTER,
+        ]
+        getattr(lib, f"{variant}_bilinear").argtypes = [
+            ct.c_size_t,
+            ct.c_size_t,
+            POINTER,
+            POINTER,
+            POINTER,
+        ]
+    rng = np.random.default_rng(99)
+    for nb, nm, nn, nk in ((0, 5, 7, 3), (3, 5, 9, 0), (3, 9, 13, 11)):
+        lhs = np.ascontiguousarray(rng.normal(size=(nb, nm, nk)))
+        rhs = np.ascontiguousarray(rng.normal(size=(nb, nk, nn)))
+        out_s = np.full((nb, nm, nn), -1.0)
+        out_o = np.full((nb, nm, nn), -1.0)
+        lp = lhs.ctypes.data_as(POINTER) if lhs.size else POINTER()
+        rp = rhs.ctypes.data_as(POINTER) if rhs.size else POINTER()
+        osp = out_s.ctypes.data_as(POINTER) if out_s.size else POINTER()
+        oop = out_o.ctypes.data_as(POINTER) if out_o.size else POINTER()
+        assert lib.standalone_batched(nb, nm, nn, nk, lp, rp, osp) == 0
+        assert lib.ordered_batched(nb, nm, nn, nk, lp, rp, oop) == 0
+        np.testing.assert_array_equal(out_s.view(np.uint64), out_o.view(np.uint64))
+        expected = np.einsum("bik,bkj->bij", (-2.0 / 3.0) * lhs, rhs)
+        np.testing.assert_allclose(out_s, expected, atol=1e-12, rtol=1e-12)
+    for np_, nm in ((0, 5), (7, 0), (11, 9)):
+        dens = np.ascontiguousarray(rng.normal(size=(nm, nm)))
+        phi_a = np.ascontiguousarray(rng.normal(size=(np_, nm)))
+        out_s = np.full(np_, -1.0)
+        out_o = np.full(np_, -1.0)
+        dp = dens.ctypes.data_as(POINTER) if dens.size else POINTER()
+        pp = phi_a.ctypes.data_as(POINTER) if phi_a.size else POINTER()
+        osp = out_s.ctypes.data_as(POINTER) if out_s.size else POINTER()
+        oop = out_o.ctypes.data_as(POINTER) if out_o.size else POINTER()
+        assert lib.standalone_bilinear(np_, nm, dp, pp, osp) == 0
+        assert lib.ordered_bilinear(np_, nm, dp, pp, oop) == 0
+        np.testing.assert_array_equal(out_s.view(np.uint64), out_o.view(np.uint64))
+        expected = np.einsum("pi,ij,pj->p", phi_a, dens, phi_a)
+        np.testing.assert_allclose(out_s, expected, atol=1e-12, rtol=1e-12)

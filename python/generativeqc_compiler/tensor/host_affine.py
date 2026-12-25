@@ -10,7 +10,7 @@ and optional SIMD-ordered binary contractions.
 from __future__ import annotations
 
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from math import isfinite
 from typing import TYPE_CHECKING
@@ -18,15 +18,434 @@ from typing import TYPE_CHECKING
 from .affine_passes import (
     AFFINE_BASELINE_POLICY,
     AffineSchedulePolicy,
+    matrix_axes,
     plan_affine_schedule,
 )
 from .cuda_affine import emit_affine_work
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from .ir import Node
     from .program import Program
+
+
+def _product(values: Sequence[str]) -> str:
+    """Return a multiplicative C++ extent expression, or ``1`` when empty."""
+    return " * ".join(values) or "1"
+
+
+def _address(coordinates: Sequence[str], shape: Sequence[str]) -> str:
+    """Emit a row-major flat offset expression without leading zero terms."""
+    if not coordinates:
+        return "0"
+    expression = coordinates[0]
+    for coordinate, extent in zip(coordinates[1:], shape[1:], strict=True):
+        expression = f"({expression} * {extent} + {coordinate})"
+    return expression
+
+
+def _format_scaled_term(coord: str, stride: str) -> str:
+    """Format ``coord * stride`` cleanly, omitting unit strides."""
+    if stride == "1":
+        return coord
+    if " " in stride:
+        return f"{coord} * ({stride})"
+    return f"{coord} * {stride}"
+
+
+def _sum_weighted_terms(terms: Sequence[tuple[str, str]]) -> str:
+    """Format a sum of ``(coord, stride)`` products, or ``0`` if empty."""
+    if not terms:
+        return "0"
+    return " + ".join(_format_scaled_term(coord, stride) for coord, stride in terms)
+
+
+def _decompose_linear_offset(
+    coord_exprs: Sequence[str],
+    dim_exprs: Sequence[str],
+    var: str,
+) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
+    """Split a flat tensor offset into invariant base terms and ``var`` strides."""
+    base_terms: list[tuple[str, str]] = []
+    var_strides: list[str] = []
+    for axis, coord in enumerate(coord_exprs):
+        stride = _product(dim_exprs[axis + 1 :])
+        if coord == var:
+            var_strides.append(stride)
+        else:
+            base_terms.append((coord, stride))
+    return tuple(base_terms), tuple(var_strides)
+
+
+def _contiguous_group_stride(
+    operand_labels: tuple[int, ...],
+    operand_dims: tuple[str, ...],
+    group: tuple[int, ...],
+) -> str | None:
+    """Return the trailing stride of a contiguous label group, or ``None`` if split."""
+    if not group:
+        return "0"
+    m = len(group)
+    for pos in range(len(operand_labels) - m + 1):
+        if operand_labels[pos : pos + m] == group:
+            return _product(operand_dims[pos + m :])
+    return None
+
+
+@dataclass(frozen=True)
+class _BinaryContractionSpec:
+    """Typed descriptor for a contiguous (optionally batched/scaled) 2-panel contraction."""
+
+    has_batch: bool
+    batch: str
+    rows: str
+    columns: str
+    reductions: str
+    left_ptr: str
+    left_batch: str
+    left_row: str
+    left_col: str
+    left_red: str
+    right_ptr: str
+    right_batch: str
+    right_row: str
+    right_col: str
+    right_red: str
+    unit_scale: bool
+    coeff_pair: tuple[int, int]
+
+
+def _binary_contraction_spec(
+    node: Node,
+    positions: Mapping[Node, int],
+    node_dims: Mapping[Node, tuple[str, ...]],
+) -> _BinaryContractionSpec | None:
+    """Classify a contiguous 2-panel (optionally batched/scaled) contraction for SIMD/blocked lowering."""
+    if node.op != "einsum" or len(node.inputs) != 2:
+        return None
+    axes = matrix_axes(node)
+    if axes is None:
+        return None
+    batch_group, lhs_free, rhs_free, inner_group = axes
+    labels = node.attrs["labels"]
+    output = node.attrs["output"]
+    if output == batch_group + lhs_free + rhs_free:
+        row_group, col_group = lhs_free, rhs_free
+    elif output == batch_group + rhs_free + lhs_free:
+        row_group, col_group = rhs_free, lhs_free
+    else:
+        return None
+    label_extents: dict[int, str] = {}
+    for source, source_labels in zip(node.inputs, labels, strict=True):
+        for label, extent in zip(source_labels, node_dims[source], strict=True):
+            if label in label_extents and label_extents[label] != extent:
+                raise ValueError(
+                    "host affine contraction binds one label to different runtime spaces"
+                )
+            label_extents[label] = extent
+    lhs_node, rhs_node = node.inputs
+    lhs_labels, rhs_labels = labels
+    lhs_dims, rhs_dims = node_dims[lhs_node], node_dims[rhs_node]
+
+    def operand_strides(
+        op_labels: tuple[int, ...], op_dims: tuple[str, ...]
+    ) -> tuple[str, str, str, str] | None:
+        op_set = set(op_labels)
+        out: list[str] = []
+        for grp in (batch_group, row_group, col_group, inner_group):
+            if not grp or not (set(grp) & op_set):
+                out.append("0")
+            else:
+                stride = _contiguous_group_stride(op_labels, op_dims, grp)
+                if stride is None:
+                    return None
+                out.append(stride)
+        return out[0], out[1], out[2], out[3]
+
+    lhs_strides = operand_strides(lhs_labels, lhs_dims)
+    rhs_strides = operand_strides(rhs_labels, rhs_dims)
+    if lhs_strides is None or rhs_strides is None:
+        return None
+    coeff_pair = node.attrs["coefficient"]
+    return _BinaryContractionSpec(
+        has_batch=bool(batch_group),
+        batch=_product([label_extents[lbl] for lbl in batch_group]),
+        rows=_product([label_extents[lbl] for lbl in row_group]),
+        columns=_product([label_extents[lbl] for lbl in col_group]),
+        reductions=_product([label_extents[lbl] for lbl in inner_group]),
+        left_ptr=f"value_{positions[lhs_node]}",
+        left_batch=lhs_strides[0],
+        left_row=lhs_strides[1],
+        left_col=lhs_strides[2],
+        left_red=lhs_strides[3],
+        right_ptr=f"value_{positions[rhs_node]}",
+        right_batch=rhs_strides[0],
+        right_row=rhs_strides[1],
+        right_col=rhs_strides[2],
+        right_red=rhs_strides[3],
+        unit_scale=Fraction(*coeff_pair) == 1,
+        coeff_pair=coeff_pair,
+    )
+
+
+def _emit_host_reduction_nest(
+    *,
+    indent: str,
+    loop_vars: tuple[str, ...],
+    loop_extents: tuple[str, ...],
+    coeff_pair: tuple[int, int],
+    coeff_literal: str,
+    operands: Sequence[tuple[str, tuple[str, ...], tuple[str, ...]]],
+    prefix: str,
+) -> list[str]:
+    """Emit a hoisted, bit-exact host reduction loop nest without inner address re-computation."""
+    depth = len(loop_vars)
+    loop_index = {var: idx for idx, var in enumerate(loop_vars)}
+    base_decls: list[list[str]] = [[] for _ in range(depth + 1)]
+    load_decls: list[list[str]] = [[] for _ in range(depth + 1)]
+    base_cache: dict[tuple[int, str], str] = {}
+    stride_cache: dict[str, str] = {}
+    operand_exprs: list[str] = []
+    base_counter = 0
+    stride_counter = 0
+    load_counter = 0
+
+    def get_base_ref(level: int, terms: tuple[tuple[str, str], ...]) -> str:
+        nonlocal base_counter
+        if len(terms) == 1 and terms[0][1] == "1":
+            return terms[0][0]
+        expr = _sum_weighted_terms(terms)
+        key = (level, expr)
+        if key not in base_cache:
+            var_name = f"{prefix}_b{base_counter}"
+            base_counter += 1
+            base_cache[key] = var_name
+            base_decls[level].append(f"const std::size_t {var_name} = {expr};")
+        return base_cache[key]
+
+    def get_stride_ref(strides: tuple[str, ...]) -> str:
+        nonlocal stride_counter
+        expr = " + ".join(strides)
+        if expr == "1" or (len(strides) == 1 and " " not in expr):
+            return expr
+        if expr not in stride_cache:
+            var_name = f"{prefix}_s{stride_counter}"
+            stride_counter += 1
+            stride_cache[expr] = var_name
+            base_decls[0].append(f"const std::size_t {var_name} = {expr};")
+        return stride_cache[expr]
+
+    for ptr, coord_exprs, dim_exprs in operands:
+        level = max(
+            (loop_index[c] + 1 for c in coord_exprs if c in loop_index), default=0
+        )
+        if level == 0:
+            index_expr = _address(coord_exprs, dim_exprs)
+        else:
+            active_var = loop_vars[level - 1]
+            base_terms, var_strides = _decompose_linear_offset(
+                coord_exprs, dim_exprs, active_var
+            )
+            stride_ref = get_stride_ref(var_strides)
+            step_expr = (
+                active_var if stride_ref == "1" else f"{active_var} * {stride_ref}"
+            )
+            if base_terms:
+                base_level = max(
+                    (loop_index[c] + 1 for c, _ in base_terms if c in loop_index),
+                    default=0,
+                )
+                base_ref = get_base_ref(base_level, base_terms)
+                index_expr = f"{base_ref} + {step_expr}"
+            else:
+                index_expr = step_expr
+        raw_load = f"{ptr}[{index_expr}]"
+        if level < depth:
+            load_var = f"{prefix}_v{load_counter}"
+            load_counter += 1
+            load_decls[level].append(f"const double {load_var} = {raw_load};")
+            operand_exprs.append(load_var)
+        else:
+            operand_exprs.append(raw_load)
+
+    lines: list[str] = [f"{indent}double sum = 0.0;"]
+    for decl in base_decls[0]:
+        lines.append(f"{indent}{decl}")
+    for decl in load_decls[0]:
+        lines.append(f"{indent}{decl}")
+    for d in range(depth):
+        cur = indent + " " * d
+        lines.append(
+            f"{cur}for (std::size_t {loop_vars[d]} = 0; {loop_vars[d]} < {loop_extents[d]}; ++{loop_vars[d]}) {{"
+        )
+        body_ind = cur + " "
+        for decl in base_decls[d + 1]:
+            lines.append(f"{body_ind}{decl}")
+        for decl in load_decls[d + 1]:
+            lines.append(f"{body_ind}{decl}")
+    inner_ind = indent + " " * depth
+    if not operand_exprs:
+        rhs = coeff_literal
+    elif Fraction(*coeff_pair) == 1:
+        rhs = " * ".join(operand_exprs)
+    else:
+        rhs = " * ".join((coeff_literal, *operand_exprs))
+    lines.append(f"{inner_ind}sum += {rhs};")
+    for d in range(depth - 1, -1, -1):
+        lines.append(f"{indent + ' ' * d}}}")
+    return lines
+
+
+_CONTRACT_2D_HELPER = r"""
+inline bool contract_parallel(std::size_t rows, std::size_t columns,
+                              std::size_t reductions) noexcept {
+  if (rows < 4 || !columns || !reductions) return false;
+  constexpr std::size_t kThreshold = 32768;
+  if (rows >= kThreshold || columns >= kThreshold || reductions >= kThreshold) return true;
+  const std::size_t rc = rows * columns;
+  return rc >= kThreshold || rc * reductions >= kThreshold;
+}
+
+template <bool UnitScale>
+inline void contract_2d(std::size_t rows, std::size_t columns, std::size_t reductions,
+                        double scale, const double* left, std::size_t left_row,
+                        std::size_t left_col, std::size_t left_red, const double* right,
+                        std::size_t right_row, std::size_t right_col, std::size_t right_red,
+                        double* output) noexcept {
+  if (!rows || !columns) return;
+  if (!reductions) {
+    std::fill_n(output, rows * columns, 0.0);
+    return;
+  }
+  const auto mul = [scale](double a, double b) noexcept -> double {
+    if constexpr (UnitScale) return a * b;
+    else return (scale * a) * b;
+  };
+  if (rows >= 4 && columns >= 4 && ((!left_col && !right_row) || (!left_row && !right_col))) {
+    const std::size_t row_blocks = rows / 4;
+    if (!left_col && !right_row) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (contract_parallel(rows, columns, reductions))
+#endif
+      for (std::size_t block = 0; block < row_blocks; ++block) {
+        const std::size_t r = block * 4;
+        std::size_t c = 0;
+        for (; columns - c >= 4; c += 4) {
+          double s00 = 0.0, s01 = 0.0, s02 = 0.0, s03 = 0.0;
+          double s10 = 0.0, s11 = 0.0, s12 = 0.0, s13 = 0.0;
+          double s20 = 0.0, s21 = 0.0, s22 = 0.0, s23 = 0.0;
+          double s30 = 0.0, s31 = 0.0, s32 = 0.0, s33 = 0.0;
+          const std::size_t lb0 = r * left_row, lb1 = (r + 1) * left_row;
+          const std::size_t lb2 = (r + 2) * left_row, lb3 = (r + 3) * left_row;
+          const std::size_t rb0 = c * right_col, rb1 = (c + 1) * right_col;
+          const std::size_t rb2 = (c + 2) * right_col, rb3 = (c + 3) * right_col;
+          for (std::size_t k = 0; k < reductions; ++k) {
+            const std::size_t lk = k * left_red, rk = k * right_red;
+            const double a0 = UnitScale ? left[lb0 + lk] : scale * left[lb0 + lk];
+            const double a1 = UnitScale ? left[lb1 + lk] : scale * left[lb1 + lk];
+            const double a2 = UnitScale ? left[lb2 + lk] : scale * left[lb2 + lk];
+            const double a3 = UnitScale ? left[lb3 + lk] : scale * left[lb3 + lk];
+            const double b0 = right[rb0 + rk], b1 = right[rb1 + rk];
+            const double b2 = right[rb2 + rk], b3 = right[rb3 + rk];
+            s00 += a0 * b0; s01 += a0 * b1; s02 += a0 * b2; s03 += a0 * b3;
+            s10 += a1 * b0; s11 += a1 * b1; s12 += a1 * b2; s13 += a1 * b3;
+            s20 += a2 * b0; s21 += a2 * b1; s22 += a2 * b2; s23 += a2 * b3;
+            s30 += a3 * b0; s31 += a3 * b1; s32 += a3 * b2; s33 += a3 * b3;
+          }
+          output[r * columns + c] = s00; output[r * columns + c + 1] = s01;
+          output[r * columns + c + 2] = s02; output[r * columns + c + 3] = s03;
+          output[(r + 1) * columns + c] = s10; output[(r + 1) * columns + c + 1] = s11;
+          output[(r + 1) * columns + c + 2] = s12; output[(r + 1) * columns + c + 3] = s13;
+          output[(r + 2) * columns + c] = s20; output[(r + 2) * columns + c + 1] = s21;
+          output[(r + 2) * columns + c + 2] = s22; output[(r + 2) * columns + c + 3] = s23;
+          output[(r + 3) * columns + c] = s30; output[(r + 3) * columns + c + 1] = s31;
+          output[(r + 3) * columns + c + 2] = s32; output[(r + 3) * columns + c + 3] = s33;
+        }
+        for (std::size_t off = 0; off < 4; ++off)
+          for (std::size_t tc = c; tc < columns; ++tc) {
+            double sum = 0.0;
+            const std::size_t lb = (r + off) * left_row;
+            const std::size_t rb = tc * right_col;
+            for (std::size_t k = 0; k < reductions; ++k)
+              sum += mul(left[lb + k * left_red], right[rb + k * right_red]);
+            output[(r + off) * columns + tc] = sum;
+          }
+      }
+    } else {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (contract_parallel(rows, columns, reductions))
+#endif
+      for (std::size_t block = 0; block < row_blocks; ++block) {
+        const std::size_t r = block * 4;
+        std::size_t c = 0;
+        for (; columns - c >= 4; c += 4) {
+          double s00 = 0.0, s01 = 0.0, s02 = 0.0, s03 = 0.0;
+          double s10 = 0.0, s11 = 0.0, s12 = 0.0, s13 = 0.0;
+          double s20 = 0.0, s21 = 0.0, s22 = 0.0, s23 = 0.0;
+          double s30 = 0.0, s31 = 0.0, s32 = 0.0, s33 = 0.0;
+          const std::size_t lb0 = c * left_col, lb1 = (c + 1) * left_col;
+          const std::size_t lb2 = (c + 2) * left_col, lb3 = (c + 3) * left_col;
+          const std::size_t rb0 = r * right_row, rb1 = (r + 1) * right_row;
+          const std::size_t rb2 = (r + 2) * right_row, rb3 = (r + 3) * right_row;
+          for (std::size_t k = 0; k < reductions; ++k) {
+            const std::size_t lk = k * left_red, rk = k * right_red;
+            const double a0 = UnitScale ? left[lb0 + lk] : scale * left[lb0 + lk];
+            const double a1 = UnitScale ? left[lb1 + lk] : scale * left[lb1 + lk];
+            const double a2 = UnitScale ? left[lb2 + lk] : scale * left[lb2 + lk];
+            const double a3 = UnitScale ? left[lb3 + lk] : scale * left[lb3 + lk];
+            const double b0 = right[rb0 + rk], b1 = right[rb1 + rk];
+            const double b2 = right[rb2 + rk], b3 = right[rb3 + rk];
+            s00 += a0 * b0; s01 += a1 * b0; s02 += a2 * b0; s03 += a3 * b0;
+            s10 += a0 * b1; s11 += a1 * b1; s12 += a2 * b1; s13 += a3 * b1;
+            s20 += a0 * b2; s21 += a1 * b2; s22 += a2 * b2; s23 += a3 * b2;
+            s30 += a0 * b3; s31 += a1 * b3; s32 += a2 * b3; s33 += a3 * b3;
+          }
+          output[r * columns + c] = s00; output[r * columns + c + 1] = s01;
+          output[r * columns + c + 2] = s02; output[r * columns + c + 3] = s03;
+          output[(r + 1) * columns + c] = s10; output[(r + 1) * columns + c + 1] = s11;
+          output[(r + 1) * columns + c + 2] = s12; output[(r + 1) * columns + c + 3] = s13;
+          output[(r + 2) * columns + c] = s20; output[(r + 2) * columns + c + 1] = s21;
+          output[(r + 2) * columns + c + 2] = s22; output[(r + 2) * columns + c + 3] = s23;
+          output[(r + 3) * columns + c] = s30; output[(r + 3) * columns + c + 1] = s31;
+          output[(r + 3) * columns + c + 2] = s32; output[(r + 3) * columns + c + 3] = s33;
+        }
+        for (std::size_t off = 0; off < 4; ++off)
+          for (std::size_t tc = c; tc < columns; ++tc) {
+            double sum = 0.0;
+            const std::size_t lb = tc * left_col;
+            const std::size_t rb = (r + off) * right_row;
+            for (std::size_t k = 0; k < reductions; ++k)
+              sum += mul(left[lb + k * left_red], right[rb + k * right_red]);
+            output[(r + off) * columns + tc] = sum;
+          }
+      }
+    }
+    for (std::size_t r = row_blocks * 4; r < rows; ++r)
+      for (std::size_t c = 0; c < columns; ++c) {
+        double sum = 0.0;
+        const std::size_t lb = r * left_row + c * left_col;
+        const std::size_t rb = r * right_row + c * right_col;
+        for (std::size_t k = 0; k < reductions; ++k)
+          sum += mul(left[lb + k * left_red], right[rb + k * right_red]);
+        output[r * columns + c] = sum;
+      }
+    return;
+  }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (contract_parallel(rows, columns, reductions))
+#endif
+  for (std::size_t r = 0; r < rows; ++r)
+    for (std::size_t c = 0; c < columns; ++c) {
+      double sum = 0.0;
+      const std::size_t lb = r * left_row + c * left_col;
+      const std::size_t rb = r * right_row + c * right_col;
+      for (std::size_t k = 0; k < reductions; ++k)
+        sum += mul(left[lb + k * left_red], right[rb + k * right_red]);
+      output[r * columns + c] = sum;
+    }
+}
+"""
 
 
 def emit_affine_host(
@@ -89,15 +508,6 @@ def emit_affine_host(
         interleave_epilogue_reductions=False,
     )
 
-    def product(values: list[str] | tuple[str, ...]) -> str:
-        return " * ".join(values) or "1"
-
-    def address(coordinates: list[str], shape: list[str] | tuple[str, ...]) -> str:
-        expression = "0"
-        for coordinate, extent in zip(coordinates, shape, strict=True):
-            expression = f"({expression} * {extent} + {coordinate})"
-        return expression
-
     def coefficient(pair: tuple[int, int]) -> str:
         value = Fraction(*pair)
         literal = float(value)
@@ -105,63 +515,27 @@ def emit_affine_host(
             raise ValueError("host affine coefficient is not finite FP64")
         return literal.hex()
 
-    def ordered_call(
-        node: Node,
-        index: int,
-        positions: Mapping[Node, int],
-        node_dims: Mapping[Node, tuple[str, ...]],
-    ) -> str:
-        if (
-            not ordered_binary_contractions
-            or node.op != "einsum"
-            or len(node.inputs) != 2
-            or len(node.spec.indices) != 2
-            or node.attrs["coefficient"] != (1, 1)
-        ):
-            return ""
-        labels, output = node.attrs["labels"], node.attrs["output"]
-        reduced = set().union(*map(set, labels)) - set(output)
-        if (
-            len(set(output)) != 2
-            or len(reduced) != 1
-            or any(len(source) != 2 or len(set(source)) != 2 for source in labels)
-        ):
-            return ""
-        reduction = next(iter(reduced))
-        if any(
-            reduction not in source or len(set(source) & set(output)) != 1
-            for source in labels
-        ):
-            return ""
-        label_extents: dict[int, str] = {}
-        for source, source_labels in zip(node.inputs, labels, strict=True):
-            for label, extent in zip(source_labels, node_dims[source], strict=True):
-                if label in label_extents and label_extents[label] != extent:
-                    raise ValueError(
-                        "host affine contraction binds one label to different runtime spaces"
-                    )
-                label_extents[label] = extent
-        arguments = [label_extents[label] for label in (*output, reduction)]
-        for source, source_labels in zip(node.inputs, labels, strict=True):
-            shape = node_dims[source]
-            strides = {
-                label: product(shape[axis + 1 :])
-                for axis, label in enumerate(source_labels)
-            }
-            arguments.extend(
-                (
-                    f"value_{positions[source]}",
-                    strides.get(output[0], "0"),
-                    strides.get(output[1], "0"),
-                    strides[reduction],
-                )
-            )
-        arguments.append(f"value_{index}")
-        return (
-            "::generativeqc::tensor::ordered_binary_contraction::apply("
-            + ", ".join(arguments)
-            + ");"
+    # Pre-plan all programs so header-level helpers (like contract_2d) are
+    # emitted only when referenced, keeping generated headers warning-free.
+    plans = {
+        name: plan_affine_schedule(
+            original_program,
+            name=name,
+            extents=extents,
+            backend="host",
+            policy=policy,
+            allow_symmetries=False,
         )
+        for name, original_program in sorted(programs.items())
+    }
+    binary_specs: dict[tuple[str, int], _BinaryContractionSpec] = {}
+    for name, plan in plans.items():
+        for index, node in enumerate(plan.nodes):
+            if node.op == "input" or node in plan.absorbed:
+                continue
+            spec = _binary_contraction_spec(node, plan.positions, plan.node_dims)
+            if spec is not None:
+                binary_specs[(name, index)] = spec
 
     text = [
         "#pragma once",
@@ -226,17 +600,10 @@ inline bool aligned(const double* values) noexcept {
   return reinterpret_cast<std::uintptr_t>(values) % alignof(double) == 0;
 }
 """,
+        *([_CONTRACT_2D_HELPER] if binary_specs else []),
     ]
     metadata = []
-    for name, original_program in sorted(programs.items()):
-        plan = plan_affine_schedule(
-            original_program,
-            name=name,
-            extents=extents,
-            backend="host",
-            policy=policy,
-            allow_symmetries=False,
-        )
+    for name, plan in plans.items():
         program = plan.program
         nodes = plan.nodes
         positions = plan.positions
@@ -315,29 +682,101 @@ inline bool aligned(const double* values) noexcept {
             if node.op == "input" or node in absorbed:
                 continue
             text.append(f" double* value_{index} = arena.data() + offsets[{index}];")
-            ordered = ordered_call(node, index, positions, node_dims)
-            if ordered:
-                text.extend(
-                    [
-                        " if (::generativeqc::tensor::ordered_binary_contraction::available()) {",
-                        ordered,
-                        f" if (!finite(value_{index}, sizes[{index}])) return Status::nonfinite;",
-                        " } else {",
-                    ]
+            spec = binary_specs.get((name, index))
+            if spec is not None:
+                unit_scale = spec.unit_scale
+                scale_lit = coefficient(spec.coeff_pair)
+                has_batch = spec.has_batch
+                batch_ext = spec.batch
+                rows_ext = spec.rows
+                cols_ext = spec.columns
+                red_ext = spec.reductions
+                l_ptr = spec.left_ptr
+                r_ptr = spec.right_ptr
+                l_b, l_r, l_c, l_k = (
+                    spec.left_batch,
+                    spec.left_row,
+                    spec.left_col,
+                    spec.left_red,
                 )
-            text.append(
-                f" for (std::size_t position = 0; position < sizes[{index}]; ++position) {{"
-            )
+                r_b, r_r, r_c, r_k = (
+                    spec.right_batch,
+                    spec.right_row,
+                    spec.right_col,
+                    spec.right_red,
+                )
+                unit_flag = "true" if unit_scale else "false"
+                if has_batch:
+                    lhs_arg = (
+                        f"({red_ext} ? {l_ptr} + batch * ({l_b}) : {l_ptr})"
+                        if l_b != "0"
+                        else l_ptr
+                    )
+                    rhs_arg = (
+                        f"({red_ext} ? {r_ptr} + batch * ({r_b}) : {r_ptr})"
+                        if r_b != "0"
+                        else r_ptr
+                    )
+                    out_arg = f"value_{index} + batch * (({rows_ext}) * ({cols_ext}))"
+                    loop_open = [
+                        f" if (sizes[{index}]) for (std::size_t batch = 0; batch < {batch_ext}; ++batch) {{"
+                    ]
+                    loop_close = [" }"]
+                else:
+                    lhs_arg, rhs_arg, out_arg = l_ptr, r_ptr, f"value_{index}"
+                    loop_open, loop_close = [], []
+                fallback_call = (
+                    f"  contract_2d<{unit_flag}>({rows_ext}, {cols_ext}, {red_ext}, "
+                    f"{scale_lit}, {lhs_arg}, {l_r}, {l_c}, {l_k}, "
+                    f"{rhs_arg}, {r_r}, {r_c}, {r_k}, {out_arg});"
+                )
+                if ordered_binary_contractions:
+                    if unit_scale:
+                        simd_call = (
+                            f"  ::generativeqc::tensor::ordered_binary_contraction::apply("
+                            f"{rows_ext}, {cols_ext}, {red_ext}, "
+                            f"{lhs_arg}, {l_r}, {l_c}, {l_k}, "
+                            f"{rhs_arg}, {r_r}, {r_c}, {r_k}, {out_arg});"
+                        )
+                    else:
+                        simd_call = (
+                            f"  ::generativeqc::tensor::ordered_binary_contraction::apply_scaled("
+                            f"{rows_ext}, {cols_ext}, {red_ext}, {scale_lit}, "
+                            f"{lhs_arg}, {l_r}, {l_c}, {l_k}, "
+                            f"{rhs_arg}, {r_r}, {r_c}, {r_k}, {out_arg});"
+                        )
+                    text.extend(
+                        [
+                            " if (::generativeqc::tensor::ordered_binary_contraction::available()) {",
+                            *loop_open,
+                            simd_call,
+                            *loop_close,
+                            " } else {",
+                            *loop_open,
+                            fallback_call,
+                            *loop_close,
+                            " }",
+                            f" if (!finite(value_{index}, sizes[{index}])) return Status::nonfinite;",
+                        ]
+                    )
+                else:
+                    text.extend(
+                        [
+                            *loop_open,
+                            fallback_call,
+                            *loop_close,
+                            f" if (!finite(value_{index}, sizes[{index}])) return Status::nonfinite;",
+                        ]
+                    )
+                continue
+
             shape = node_dims[node]
             coordinates = [f"coordinate_{axis}" for axis in range(len(shape))]
-            need_coords = node.op in ("einsum", "reduce", "transpose", "broadcast")
-            if need_coords:
-                for axis, extent in enumerate(shape):
-                    text.append(
-                        f" [[maybe_unused]] const auto {coordinates[axis]} = "
-                        f"(position / ({product(shape[axis + 1 :])})) % {extent};"
-                    )
             if node.op in ("constant", "add", "multiply"):
+                has_absorbed_children = any(child in absorbed for child in node.inputs)
+                text.append(
+                    f" for (std::size_t position = 0; position < sizes[{index}]; ++position) {{"
+                )
                 local_values = {
                     source: f"value_{positions[source]}[position]"
                     for source in kernel_inputs[node]
@@ -367,7 +806,9 @@ inline bool aligned(const double* values) noexcept {
                         expr = " * ".join(args)
                     else:
                         expr = "0.0 + " + " + ".join(
-                            f"{coefficient(weight)} * {arg}"
+                            arg
+                            if Fraction(*weight) == 1
+                            else f"{coefficient(weight)} * {arg}"
                             for weight, arg in zip(
                                 source.attrs["coefficients"], args, strict=True
                             )
@@ -382,16 +823,52 @@ inline bool aligned(const double* values) noexcept {
                     return identifier
 
                 expression = emit_elementwise(node, node, local_values, positions)
-            elif node.op == "transpose":
+                if has_absorbed_children:
+                    text.extend(
+                        [
+                            f" value_{index}[position] = {expression};",
+                            f" if (!std::isfinite(value_{index}[position])) return Status::nonfinite;",
+                            " }",
+                        ]
+                    )
+                else:
+                    text.extend(
+                        [
+                            f" value_{index}[position] = {expression};",
+                            " }",
+                            f" if (!finite(value_{index}, sizes[{index}])) return Status::nonfinite;",
+                        ]
+                    )
+                continue
+
+            # Division-free nested coordinate loops for transpose, broadcast,
+            # reduce, and general multi-operand/higher-rank einsum nodes.
+            rank = len(shape)
+            if rank > 0:
+                text.append(f" if (sizes[{index}]) {{")
+            for axis, extent in enumerate(shape):
+                indent_n = "  " + " " * axis
+                if axis == 0 and node.op in ("einsum", "reduce"):
+                    text.append("#ifdef _OPENMP")
+                    text.append(
+                        f"#pragma omp parallel for schedule(static) if ({extent} >= 4 && sizes[{index}] >= 256)"
+                    )
+                    text.append("#endif")
+                text.append(
+                    f"{indent_n}for (std::size_t {coordinates[axis]} = 0; {coordinates[axis]} < {extent}; ++{coordinates[axis]}) {{"
+                )
+            body_indent = "  " + " " * rank
+            out_pos = _address(coordinates, shape)
+            if node.op == "transpose":
                 operands = [f"value_{positions[source]}" for source in node.inputs]
                 source_coordinates = [""] * len(shape)
                 for axis, source_axis in enumerate(node.attrs["axes"]):
                     source_coordinates[source_axis] = coordinates[axis]
-                expression = f"{operands[0]}[{address(source_coordinates, node_dims[node.inputs[0]])}]"
+                expression = f"{operands[0]}[{_address(source_coordinates, node_dims[node.inputs[0]])}]"
             elif node.op == "broadcast":
                 operands = [f"value_{positions[source]}" for source in node.inputs]
                 source_coordinates = [coordinates[axis] for axis in node.attrs["axes"]]
-                expression = f"{operands[0]}[{address(source_coordinates, node_dims[node.inputs[0]])}]"
+                expression = f"{operands[0]}[{_address(source_coordinates, node_dims[node.inputs[0]])}]"
             else:
                 operands = [f"value_{positions[source]}" for source in node.inputs]
                 if node.op == "reduce":
@@ -416,36 +893,62 @@ inline bool aligned(const double* values) noexcept {
                         label_dimensions[label] = extent
                 label_coordinates = dict(zip(output_labels, coordinates, strict=True))
                 reduced = sorted(label_dimensions.keys() - label_coordinates.keys())
-                text.append(" double sum = 0.0;")
-                for ordinal, label in enumerate(reduced):
-                    coordinate = f"reduction_{ordinal}"
-                    label_coordinates[label] = coordinate
-                    text.append(
-                        f" for (std::size_t {coordinate} = 0; {coordinate} < {label_dimensions[label]}; ++{coordinate}) {{"
-                    )
-                terms = [
-                    coefficient(
-                        (1, 1) if node.op == "reduce" else node.attrs["coefficient"]
-                    )
-                ]
-                terms.extend(
-                    f"{operand}[{address([label_coordinates[label] for label in source_labels], node_dims[source])}]"
-                    for operand, source, source_labels in zip(
-                        operands, node.inputs, labels, strict=True
-                    )
+                coeff_pair = (
+                    (1, 1) if node.op == "reduce" else node.attrs["coefficient"]
                 )
-                text.append(" sum += " + " * ".join(terms) + ";")
-                text.extend(" }" for _ in reduced)
+                coeff_lit = coefficient(coeff_pair)
+                if reduced:
+                    loop_vars = tuple(
+                        f"reduction_{ordinal}" for ordinal in range(len(reduced))
+                    )
+                    loop_extents = tuple(label_dimensions[lbl] for lbl in reduced)
+                    for lbl, lvar in zip(reduced, loop_vars, strict=True):
+                        label_coordinates[lbl] = lvar
+                    operand_accesses = tuple(
+                        (
+                            operand,
+                            tuple(label_coordinates[lbl] for lbl in source_labels),
+                            node_dims[source],
+                        )
+                        for operand, source, source_labels in zip(
+                            operands, node.inputs, labels, strict=True
+                        )
+                    )
+                    text.extend(
+                        _emit_host_reduction_nest(
+                            indent=body_indent,
+                            loop_vars=loop_vars,
+                            loop_extents=loop_extents,
+                            coeff_pair=coeff_pair,
+                            coeff_literal=coeff_lit,
+                            operands=operand_accesses,
+                            prefix=f"n{index}",
+                        )
+                    )
+                else:
+                    raw_terms = [
+                        f"{operand}[{_address([label_coordinates[lbl] for lbl in source_labels], node_dims[source])}]"
+                        for operand, source, source_labels in zip(
+                            operands, node.inputs, labels, strict=True
+                        )
+                    ]
+                    if not raw_terms:
+                        rhs = coeff_lit
+                    elif Fraction(*coeff_pair) == 1:
+                        rhs = " * ".join(raw_terms)
+                    else:
+                        rhs = " * ".join((coeff_lit, *raw_terms))
+                    text.append(f"{body_indent}double sum = 0.0;")
+                    text.append(f"{body_indent}sum += {rhs};")
                 expression = "sum"
-            text.extend(
-                [
-                    f" value_{index}[position] = {expression};",
-                    f" if (!std::isfinite(value_{index}[position])) return Status::nonfinite;",
-                    " }",
-                ]
-            )
-            if ordered:
+            text.append(f"{body_indent}value_{index}[{out_pos}] = {expression};")
+            for axis in range(rank - 1, -1, -1):
+                text.append(f"{'  ' + ' ' * axis}}}")
+            if rank > 0:
                 text.append(" }")
+            text.append(
+                f" if (!finite(value_{index}, sizes[{index}])) return Status::nonfinite;"
+            )
         for slot_index, (_, node) in enumerate(outputs):
             text.append(
                 f" if (sizes[{positions[node]}]) std::copy_n(value_{positions[node]}, sizes[{positions[node]}], outputs[{slot_index}].data);"
