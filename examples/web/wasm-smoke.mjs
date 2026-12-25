@@ -4,7 +4,16 @@ import {existsSync} from "node:fs";
 import {readFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
-import {evaluateEspPoints, execute, readCatalog, sampleDensity, sampleOrbital} from "./engine.mjs";
+import {
+  checkWavefunctionStability,
+  evaluateEspPoints,
+  execute,
+  readCatalog,
+  runPolarizability,
+  runTddft,
+  sampleDensity,
+  sampleOrbital,
+} from "./engine.mjs";
 import {formatXYZ, parseXYZ} from "./molecule.mjs";
 import {exampleOrbital, parseCube, surfacePoints, writeOrbitalCube} from "./cube.mjs";
 import {extractIsosurface} from "./marching-cubes.mjs";
@@ -189,6 +198,19 @@ for (const [method, basis, grid] of [["wb97m-v-rks", "sto-3g", 0], ["r2scan-3c-r
   const result = execute(wasm, {...h2, method, basis, grid});
   assert.ok(Number.isFinite(result.energy), `${method}/${basis} did not return an energy`);
 }
+// Regression check: GQC-Rxn-3c uses SemilocalFamily::GqcRxn3c and must resolve
+// its semilocal point evaluator cleanly for TD-DFT, polarizability, and stability.
+const rxnH2 = execute(wasm, {...h2, method: "gqc-rxn-3c-rks", basis: "ma-def2-SVP-pol", grid: 1});
+assert.ok(Number.isFinite(rxnH2.energy), `gqc-rxn-3c-rks energy: ${rxnH2.energy}`);
+const rxnAlpha = runPolarizability(wasm);
+assert.ok(Number.isFinite(rxnAlpha.isotropicBohr3) && rxnAlpha.isotropicBohr3 > 0,
+  `gqc-rxn-3c-rks polarizability: ${rxnAlpha.isotropicBohr3}`);
+const rxnTddft = runTddft(wasm, {nRoots: 2, rpa: false, triplet: false});
+assert.ok(rxnTddft.states.length >= 1 && Number.isFinite(rxnTddft.states[0].energyEv) && rxnTddft.states[0].energyEv > 0,
+  `gqc-rxn-3c-rks TDA state 1: ${JSON.stringify(rxnTddft.states[0])}`);
+const rxnStab = checkWavefunctionStability(wasm);
+assert.equal(rxnStab.kind, "rks");
+assert.ok(Number.isFinite(rxnStab.internal.lowestEigenvalue) && Number.isFinite(rxnStab.external.lowestEigenvalue));
 const initial = execute(wasm, initialH2);
 const optimized = execute(wasm, {...initialH2, optimize: true});
 assert.ok(optimized.energy < initial.energy && optimized.iterations > 0 && optimized.residual <= 3e-4);
