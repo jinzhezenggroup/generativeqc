@@ -737,3 +737,184 @@ def test_multi_method_df_and_triples_distributive_factoring_parity() -> None:
         got = execute(optimized, feeds).outputs
         for key in ref:
             np.testing.assert_allclose(got[key], ref[key], atol=1e-12, rtol=1e-11)
+
+
+def test_algebraic_passes_preserve_precision_domain_symmetry_definitions_and_packed_gemm() -> (
+    None
+):
+    """Regression suite covering adversarial precision, domain, symmetry, definition, overflow, and GEMM cases."""
+    from generativeqc_compiler.tensor import divide, exp, multiply
+    from generativeqc_compiler.tensor.native_dynamic import packed_matrix_gemm
+
+    o = IndexSpace("o", "occupied", 2)
+    v = IndexSpace("v", "virtual", 3)
+    i, j, k = Index("i", o), Index("j", o), Index("k", o)
+    a, b, c = Index("a", v), Index("b", v), Index("c", v)
+
+    m1 = input_tensor("m1", TensorSpec((i, j), role="input"))
+    m2 = input_tensor("m2", TensorSpec((j, k), role="input"))
+    m3 = input_tensor("m3", TensorSpec((j, k), role="input"))
+    sym_m = input_tensor(
+        "sym_m", TensorSpec((i, k), symmetries=(Symmetry((1, 0), 1),), role="input")
+    )
+
+    # 1. Exact cancellation must retain precision-bound and domain-erroring subgraphs.
+    e_bound = einsum("ij,jk->ik", m1, m2)
+    e_other = einsum("ij,jk->ik", m1, m3)
+    prec_prog = Program(
+        {"out": add(e_bound, e_bound, e_other, coefficients=(1, -1, 1))}
+    )
+    mixed = lower_precision(
+        prec_prog,
+        {
+            prec_prog.debug_names[e_bound]: PrecisionDirective(
+                "float32", "float32", "float64", qualification="test-cancel-prec"
+            )
+        },
+    )
+    mixed_opt = optimize(mixed, allow_algebraic_contraction_rewrites=True)
+    feeds_m = _random_symmetric_feeds(prec_prog, seed=211)
+    np.testing.assert_allclose(
+        execute(mixed_opt, feeds_m).outputs["out"],
+        execute(mixed, feeds_m).outputs["out"],
+        atol=1e-6,
+        rtol=1e-6,
+    )
+
+    # Cancellation with indirect precision-bound ancestor via transpose & factoring.
+    t_bound = transpose(e_bound, (1, 0))
+    prec_t_prog = Program(
+        {"out": add(t_bound, t_bound, e_other, coefficients=(1, -1, 1))}
+    )
+    mixed_t = lower_precision(
+        prec_t_prog,
+        {
+            prec_t_prog.debug_names[e_bound]: PrecisionDirective(
+                "float32", "float32", "float64", qualification="test-cancel-prec-t"
+            )
+        },
+    )
+    optimize(mixed_t, allow_algebraic_contraction_rewrites=True)
+
+    # Domain error (divide by zero) must NOT be silently dropped by cancellation.
+    zero = input_tensor("zero", TensorSpec((i, k), role="input"))
+    bad = divide(e_bound, zero)
+    div_prog = Program({"out": add(bad, bad, e_other, coefficients=(1, -1, 1))})
+    div_opt = optimize(div_prog, reassociate_contractions=True)
+    with pytest.raises(ValueError, match="zero"):
+        execute(
+            div_opt,
+            {**feeds_m, "zero": np.zeros((2, 2), dtype=np.float64)},
+        )
+
+    # 2. Cancellation alongside symmetric operand must satisfy Node spec validation.
+    sym_cancel_prog = Program(
+        {"out": add(e_bound, e_bound, sym_m, coefficients=(1, -1, 1))}
+    )
+    sym_cancel_opt = optimize(sym_cancel_prog, reassociate_contractions=True)
+    feeds_sc = _random_symmetric_feeds(sym_cancel_prog, seed=223)
+    np.testing.assert_allclose(
+        execute(sym_cancel_opt, feeds_sc).outputs["out"],
+        execute(sym_cancel_prog, feeds_sc).outputs["out"],
+        atol=1e-13,
+        rtol=1e-13,
+    )
+
+    # 3. Retained definitions & dead consumers must keep exact scaled values under bisection.
+    e_scaled = einsum("ij,jk->ik", m1, m2, coefficient=Fraction(2, 1))
+    e_unit = einsum("ij,jk->ik", m1, m2, coefficient=Fraction(1, 1))
+    dead_mul = multiply(e_scaled, m3)
+    def_prog = Program(
+        {"out": add(e_scaled, e_unit)},
+        definitions=(e_scaled, dead_mul),
+    )
+    bisected = optimize(
+        def_prog,
+        reassociate_contractions=True,
+        disabled_passes=("dead_nodes",),
+        stop_after="contraction_canonicalization",
+    )
+    feeds_def = {**_random_symmetric_feeds(def_prog, seed=227), "m3": feeds_m["m3"]}
+    np.testing.assert_allclose(
+        execute(Program({"d": bisected.definitions[0]}), feeds_def).outputs["d"],
+        execute(Program({"d": e_scaled}), feeds_def).outputs["d"],
+        atol=1e-13,
+        rtol=1e-13,
+    )
+    np.testing.assert_allclose(
+        execute(Program({"d": bisected.definitions[1]}), feeds_def).outputs["d"],
+        execute(Program({"d": dead_mul}), feeds_def).outputs["d"],
+        atol=1e-13,
+        rtol=1e-13,
+    )
+
+    # 4. Non-combinable overflowing duplicates must stay in original order without overflow.
+    d1 = einsum("ij,jk->ik", m1, m2)
+    d2 = einsum("ij,jk->ik", m1, m3)
+    sub_ovf = add(d1, d2, coefficients=(Fraction(10**308, 1), Fraction(-(10**308), 1)))
+    outer_ovf = add(sub_ovf, d1, coefficients=(Fraction(1, 1), Fraction(10**308, 1)))
+    ovf_order_prog = Program({"out": outer_ovf})
+    ovf_order_opt = optimize(ovf_order_prog, reassociate_contractions=True)
+    ones_feeds = {
+        "m1": np.array([[0.5, 0.5], [0.5, 0.5]]),
+        "m2": np.array([[1.0, 1.0], [1.0, 1.0]]),
+        "m3": np.array([[1.0, 1.0], [1.0, 1.0]]),
+    }
+    got_ovf = execute(ovf_order_opt, ones_feeds).outputs["out"]
+    assert np.isfinite(got_ovf).all()
+    np.testing.assert_allclose(
+        got_ovf, execute(ovf_order_prog, ones_feeds).outputs["out"], rtol=1e-12
+    )
+
+    # 5. Identical distinct einsums merge before factoring; disabled exact_cse preserves exp(m1).
+    e_dup_a = einsum("ij,jk->ik", m1, m2)
+    e_dup_b = einsum("ij,jk->ik", m1, m2)
+    exp_a = exp(m1)
+    exp_b = exp(m1)
+    dedup_prog = Program({"sum": add(e_dup_a, e_dup_b), "exps": add(exp_a, exp_b)})
+    dedup_opt = optimize(
+        dedup_prog,
+        reassociate_contractions=True,
+        disabled_passes=("exact_cse", "post_fold_exact_cse"),
+    )
+    assert _count_op(dedup_opt, "einsum") == 1
+    assert _count_op(dedup_opt, "exp") == 2
+
+    # 6. Materialized packed-GEMM transpose shared operand factors cleanly at tier 0
+    #    (both homogeneous packed and mixed packed+unpacked groups).
+    t4 = input_tensor("t4", TensorSpec((i, a, j, b), role="input"))
+    x3 = input_tensor("x3", TensorSpec((i, j, c), role="input"))
+    y3 = input_tensor("y3", TensorSpec((i, j, c), role="input"))
+    packed_t4 = transpose(t4, (1, 3, 0, 2))
+    hom_packed = Program(
+        {
+            "out": add(
+                einsum("abij,ijc->abc", packed_t4, x3),
+                einsum("abij,ijc->abc", packed_t4, y3),
+            )
+        }
+    )
+    hom_opt = optimize(hom_packed, reassociate_contractions=True)
+    hom_eins = [n for n in hom_opt.live_nodes if n.op == "einsum"]
+    assert len(hom_eins) == 1
+    assert packed_matrix_gemm(hom_eins[0]) is not None
+
+    mix_packed = Program(
+        {
+            "out": add(
+                einsum("abij,ijc->abc", packed_t4, x3),
+                einsum("iajb,ijc->abc", t4, y3),
+            )
+        }
+    )
+    mix_opt = optimize(mix_packed, reassociate_contractions=True)
+    mix_eins = [n for n in mix_opt.live_nodes if n.op == "einsum"]
+    assert len(mix_eins) == 1
+    assert packed_matrix_gemm(mix_eins[0]) is not None
+    feeds_p4 = _random_symmetric_feeds(mix_packed, seed=233)
+    np.testing.assert_allclose(
+        execute(mix_opt, feeds_p4).outputs["out"],
+        execute(mix_packed, feeds_p4).outputs["out"],
+        atol=1e-13,
+        rtol=1e-13,
+    )
