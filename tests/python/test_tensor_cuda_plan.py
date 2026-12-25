@@ -846,7 +846,7 @@ def test_cuda_emit_optimized_kernels_device_parity(tmp_path: typing.Any) -> None
 
     nvcc = find_nvcc()
     assert nvcc is not None, "CUDA hardware test requires NVCC"
-    target = cuda_target_info("sm_120")
+    target = cuda_target_info(os.environ.get("GENERATIVEQC_TENSOR_ARCH", "sm_120"))
     compiler = CudaCompilerAdapter(nvcc, target)
 
     rng = np.random.default_rng(1042)

@@ -49,16 +49,6 @@ def _coord_u32(linear: str, shape: tuple[int, ...], axis: int) -> str:
     return f"((({linear}) / {_uint(stride)}) % {_uint(extent)})"
 
 
-def _flat_u32(coordinates: typing.Sequence[str], shape: tuple[int, ...]) -> str:
-    terms = []
-    for coord, stride in zip(coordinates, strides(shape), strict=True):
-        if stride == 1:
-            terms.append(f"({coord})")
-        else:
-            terms.append(f"({coord}) * {_uint(stride)}")
-    return " + ".join(terms) or "0u"
-
-
 def _coalesce_transpose(
     shape: tuple[int, ...], axes: tuple[int, ...]
 ) -> tuple[tuple[int, ...], tuple[int, ...]]:
@@ -938,24 +928,6 @@ def _arithmetic_error_expression(plan: typing.Any, legacy: typing.Any) -> typing
             f"std::to_string(-arithmetic_error - {2 * n} - 1) : ({expression}))"
         )
     return expression
-
-
-def _group_map(g: typing.Any, labels: typing.Any) -> typing.Any:
-    coordinates = {}
-    for group, value in (
-        (g.batch_labels, "batch"),
-        (g.m_labels, "row"),
-        (g.n_labels, "column"),
-        (g.k_labels, "reduction"),
-    ):
-        shape = tuple(g.extents[label] for label in group)
-        coordinates.update(
-            (label, _coordinate(value, shape, axis)) for axis, label in enumerate(group)
-        )
-    return _flat(
-        [coordinates[label] for label in labels],
-        tuple(g.extents[label] for label in labels),
-    )
 
 
 def _group_map_split(g: typing.Any, labels: typing.Any) -> tuple[str, str]:
