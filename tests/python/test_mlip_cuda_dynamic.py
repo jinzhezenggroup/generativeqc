@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import typing
 from pathlib import Path
 
@@ -283,9 +284,12 @@ def test_cubic_spline_1d_dynamic_cpu_webgpu_and_cuda_emit(
 def test_cuda_dynamic_remat_fused_dot_and_fp16_fusion() -> None:
     """Verify generic vec_ew rematerialization, fused row-dot, and FP16 cast fusion on an MLP."""
     rng = np.random.default_rng(42)
-    w0 = rng.normal(0.0, 0.1, size=(64, 128)).astype(np.float32)
-    b0 = rng.normal(0.0, 0.1, size=(128,)).astype(np.float32)
-    w1 = rng.normal(0.0, 0.1, size=(128, 128)).astype(np.float32)
+    # Use non-uniform hidden widths (96 -> 128) so the generic cuBLAS + vec_ew remat +
+    # fused row-dot + FP16 cast-fusion path is exercised rather than the uniform-width
+    # single-kernel fused FP16 MMA residual-MLP pass.
+    w0 = rng.normal(0.0, 0.1, size=(64, 96)).astype(np.float32)
+    b0 = rng.normal(0.0, 0.1, size=(96,)).astype(np.float32)
+    w1 = rng.normal(0.0, 0.1, size=(96, 128)).astype(np.float32)
     b1 = rng.normal(0.0, 0.1, size=(128,)).astype(np.float32)
     w_out = rng.normal(0.0, 0.1, size=(128, 1)).astype(np.float32)
 
@@ -305,14 +309,9 @@ def test_cuda_dynamic_remat_fused_dot_and_fp16_fusion() -> None:
             tracer.divide(1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z0, -1.0)))),
         )
         z1 = tracer.add(tracer.matmul(h0, tw1), tb1)
-        h1 = tracer.add(
-            h0,
-            tracer.multiply(
-                z1,
-                tracer.divide(
-                    1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z1, -1.0)))
-                ),
-            ),
+        h1 = tracer.multiply(
+            z1,
+            tracer.divide(1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z1, -1.0)))),
         )
         e_atom = tracer.reshape(tracer.matmul(h1, tw_out), (n_tr,))
         energy = tracer.sum(tracer.astype(e_atom, "float64"), axis=0)
@@ -346,18 +345,25 @@ def test_cuda_dynamic_remat_fused_dot_and_fp16_fusion() -> None:
 
 
 def test_cuda_dynamic_fused_fp32_mlp_and_smem_remat() -> None:
-    """Verify strict FP32 fused MLP lowering (split-K, large fused, V6 tiled) and SMEM NodeLocal remat."""
+    """Verify strict FP32 + FP16 TC fused MLP lowering (split-K, large fused, V6 tiled, MMA) and SMEM NodeLocal remat."""
     rng = np.random.default_rng(7)
-    for width, expected_large in (
-        (128, "gqc_fused_mlp_fp32_large"),
-        (256, "gqc_mlp_v6_layer"),
+    low_smem_target = dataclasses.replace(TARGET, shared_memory_per_block_optin=49152)
+    for width, tgt, expected_large in (
+        (128, TARGET, "gqc_fused_mlp_fp32_large"),
+        (256, TARGET, "gqc_fused_mlp_fp32_large"),
+        (256, low_smem_target, "gqc_mlp_v6_layer"),
     ):
+        n_layers = 3
         w0 = rng.normal(0.0, 0.1, size=(128, width)).astype(np.float32)
         b0 = rng.normal(0.0, 0.1, size=(width,)).astype(np.float32)
-        w1 = rng.normal(0.0, 0.1, size=(width, width)).astype(np.float32)
-        b1 = rng.normal(0.0, 0.1, size=(width,)).astype(np.float32)
-        w2 = rng.normal(0.0, 0.1, size=(width, width)).astype(np.float32)
-        b2 = rng.normal(0.0, 0.1, size=(width,)).astype(np.float32)
+        ws = [
+            rng.normal(0.0, 0.1, size=(width, width)).astype(np.float32)
+            for _ in range(n_layers - 1)
+        ]
+        bs = [
+            rng.normal(0.0, 0.1, size=(width,)).astype(np.float32)
+            for _ in range(n_layers - 1)
+        ]
         w_out = rng.normal(0.0, 0.1, size=(width, 1)).astype(np.float32)
 
         tracer = ArrayApiTracer(weight_min_elements=1)
@@ -368,40 +374,29 @@ def test_cuda_dynamic_fused_fp32_mlp_and_smem_remat() -> None:
         with tracer.activate():
             tw0 = tracer.asarray(w0, dtype="float32")
             tb0 = tracer.asarray(b0, dtype="float32")
-            tw1 = tracer.asarray(w1, dtype="float32")
-            tb1 = tracer.asarray(b1, dtype="float32")
-            tw2 = tracer.asarray(w2, dtype="float32")
-            tb2 = tracer.asarray(b2, dtype="float32")
             tw_out = tracer.asarray(w_out, dtype="float32")
 
-            z0 = tracer.add(tracer.matmul(x, tw0), tb0)
-            h0 = tracer.multiply(
-                z0,
+            z = tracer.add(tracer.matmul(x, tw0), tb0)
+            h = tracer.multiply(
+                z,
                 tracer.divide(
-                    1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z0, -1.0)))
+                    1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z, -1.0)))
                 ),
             )
-            z1 = tracer.add(tracer.matmul(h0, tw1), tb1)
-            h1 = tracer.add(
-                h0,
-                tracer.multiply(
-                    z1,
-                    tracer.divide(
-                        1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z1, -1.0)))
+            for wl, bl in zip(ws, bs, strict=True):
+                twl = tracer.asarray(wl, dtype="float32")
+                tbl = tracer.asarray(bl, dtype="float32")
+                z = tracer.add(tracer.matmul(h, twl), tbl)
+                h = tracer.add(
+                    h,
+                    tracer.multiply(
+                        z,
+                        tracer.divide(
+                            1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z, -1.0)))
+                        ),
                     ),
-                ),
-            )
-            z2 = tracer.add(tracer.matmul(h1, tw2), tb2)
-            h2 = tracer.add(
-                h1,
-                tracer.multiply(
-                    z2,
-                    tracer.divide(
-                        1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z2, -1.0)))
-                    ),
-                ),
-            )
-            e_atom = tracer.reshape(tracer.matmul(h2, tw_out), (n_tr,))
+                )
+            e_atom = tracer.reshape(tracer.matmul(h, tw_out), (n_tr,))
             energy = tracer.sum(tracer.astype(e_atom, "float64"), axis=0)
 
         traced = build_energy_and_forces_program(
@@ -411,7 +406,7 @@ def test_cuda_dynamic_fused_fp32_mlp_and_smem_remat() -> None:
             dynamic_axes={"x": {0: "N"}},
             symbol_order=("N",),
         )
-        plan = plan_cuda(traced.program, TARGET, schedule=SCHED)
+        plan = plan_cuda(traced.program, tgt, schedule=SCHED)
         bundle = pack_cuda_resident_dynamic_bundle(
             plan,
             dynamic_axes=traced.dynamic_axes,
@@ -425,6 +420,20 @@ def test_cuda_dynamic_fused_fp32_mlp_and_smem_remat() -> None:
         assert expected_large in src
         assert "gqc_mlp_transpose_wt" in src
         assert "cublasGemmEx" not in src.split("static int gqc_cuda_eval")[1]
+
+        if tgt is TARGET and width in (128, 256):
+            bundle_f16 = pack_cuda_resident_dynamic_bundle(
+                plan,
+                dynamic_axes=traced.dynamic_axes,
+                symbol_order=traced.symbol_order,
+                weight_feeds=traced.weight_feeds,
+                gemm_precision="fp16",
+            )
+            src_f16 = bundle_f16.cuda_source
+            assert bundle_f16.manifest["cublas_gemm_count"] == 0
+            assert "gqc_fused_mlp_fp16_mma" in src_f16
+            assert "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" in src_f16
+            assert "cublasGemmEx" not in src_f16.split("static int gqc_cuda_eval")[1]
 
     # Verify cross-region SMEM NodeLocal rematerialization eliminates intermediate HBM slots
     # between a non-uniform per-node forward chain and its reverse-AD consumer.
