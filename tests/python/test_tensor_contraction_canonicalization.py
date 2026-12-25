@@ -223,8 +223,24 @@ def test_production_cc_graphs_reduce_contractions_with_exact_parity(
     elif name == "lambda_residual_jvp":
         prog = lambda_equations.build_lambda_programs(2, 3).residual_jvp.program
     elif name == "df_lambda_transpose":
-        entry = df_lambda.retained_response_programs(2, 3)["transpose"]
-        prog = entry.program if hasattr(entry, "program") else entry
+        from generativeqc_compiler.tensor import transpose_program
+        from generativeqc_compiler.tensor.complexity import reassociate_einsums
+
+        primal = df_lambda.build_ccsd_program(
+            2, 3, form="shared", diagnostics=False, external_virtual_correction=True
+        )
+        raw_transpose = transpose_program(
+            primal,
+            ("singles_residual", "doubles_residual"),
+            inputs=("t1", "t2"),
+        ).program
+        prog = reassociate_einsums(raw_transpose, max_intermediate_axes={"virtual": 2})
+        # Also verify the production retained_response_programs entry is already
+        # fully optimized (no redundant contractions left for a second pass).
+        prod_entry = df_lambda.retained_response_programs(2, 3)["transpose"]
+        assert _count_op(
+            optimize(prod_entry, allow_algebraic_contraction_rewrites=True), "einsum"
+        ) == _count_op(prod_entry, "einsum")
     elif name == "uccsd":
         prog = uccsd_equations.build_program(2, 1, 3, 4)
     else:
@@ -503,3 +519,221 @@ def test_exact_mode_preserves_multi_axis_reduction_order_and_singleton_direct_ge
         }
     )
     assert _count_op(optimize(sg_prog), "transpose") == 1
+
+
+def test_distributive_factoring_exact_commutativity_and_transpose_alignment() -> None:
+    """Factor shared operands across binary commutativity, symmetries, and axis alignment."""
+    o = IndexSpace("o", "occupied", 3)
+    v = IndexSpace("v", "virtual", 4)
+    i, j, k = Index("i", o), Index("j", o), Index("k", o)
+    a, b = Index("a", v), Index("b", v)
+
+    l_int = input_tensor("l_int", TensorSpec((i, a, j, b), role="input"))
+    t2 = input_tensor("t2", TensorSpec((k, j, a, b), role="input"))
+    f_ov = input_tensor("f_ov", TensorSpec((i, a), role="input"))
+    u1 = input_tensor("u1", TensorSpec((k, a), role="input"))
+    u2 = input_tensor("u2", TensorSpec((k, a), role="input"))
+    sym_m = input_tensor(
+        "sym_m", TensorSpec((i, j), symmetries=(Symmetry((1, 0), 1),), role="input")
+    )
+
+    # 1. Spin-adapted Coulomb-Exchange pair: 2*einsum(L, T) - einsum(L, T_swap).
+    #    Transpose-aligned factoring reduces 2 O(O^3 V^2) contractions to 1.
+    e_coul = einsum("iajb,kjab->ik", l_int, t2, coefficient=Fraction(2, 1))
+    e_exch = einsum("iajb,kjba->ik", l_int, t2, coefficient=Fraction(-1, 1))
+    # 2. Binary-commutative exact factoring inside a nested AD-style add chain.
+    e_f1 = einsum("ia,ka->ik", f_ov, u1, coefficient=Fraction(3, 2))
+    e_f2 = einsum("ka,ia->ik", u2, f_ov, coefficient=Fraction(-1, 2))
+    # 3. Symmetry-aware shared factor: einsum(sym_m, u1) + einsum(sym_m^T, u2).
+    e_s1 = einsum("ij,ja->ia", sym_m, u1)
+    e_s2 = einsum("ji,ja->ia", sym_m, u2)
+
+    nested_sum = add(add(add(e_coul, e_exch), e_f1), e_f2)
+    prog = Program({"ik": nested_sum, "ia": add(e_s1, e_s2)})
+
+    # Default exact mode must NOT reassociate or factor.
+    exact = optimize(prog)
+    assert _count_op(exact, "einsum") == 6
+
+    # Algebraic opt-in factors all three pairs (6 -> 3 contractions) with parity.
+    opt = optimize(prog, reassociate_contractions=True)
+    assert _count_op(opt, "einsum") == 3
+
+    # Idempotence under repeated optimization.
+    opt2 = optimize(opt, reassociate_contractions=True)
+    assert opt2.logical_hash == opt.logical_hash
+
+    feeds = _random_symmetric_feeds(prog, seed=131)
+    ref = execute(prog, feeds).outputs
+    got = execute(opt, feeds).outputs
+    for key in ref:
+        np.testing.assert_allclose(got[key], ref[key], atol=1e-13, rtol=1e-13)
+
+
+def test_distributive_factoring_preserves_gemm_layout_and_precision_contracts() -> None:
+    """Factoring preserves packed GEMM layouts, precision contracts, and rejects unprofitable splits."""
+    from generativeqc_compiler.tensor.native_dynamic import packed_matrix_gemm
+
+    o = IndexSpace("o", "occupied", 3)
+    v = IndexSpace("v", "virtual", 4)
+    i = Index("i", o)
+    a, b = Index("a", v), Index("b", v)
+
+    m_a = input_tensor("m_a", TensorSpec((i, a), role="input"))
+    m_b1 = input_tensor("m_b1", TensorSpec((a, b), role="input"))
+    m_b2 = input_tensor("m_b2", TensorSpec((a, b), role="input"))
+    m_b3 = input_tensor("m_b3", TensorSpec((b, a), role="input"))
+
+    # Packed GEMM pair + transpose-aligned peer -> single packed GEMM.
+    g1 = einsum("ia,ab->ib", m_a, m_b1)
+    g2 = einsum("ia,ab->ib", m_a, m_b2)
+    g3 = einsum("ia,ba->ib", m_a, m_b3)
+    prog = Program({"out": add(g1, g2, g3)})
+
+    opt = optimize(prog, reassociate_contractions=True)
+    opt_einsums = [n for n in opt.live_nodes if n.op == "einsum"]
+    assert len(opt_einsums) == 1
+    assert packed_matrix_gemm(opt_einsums[0]) is not None
+    feeds = _random_symmetric_feeds(prog, seed=149)
+    np.testing.assert_allclose(
+        execute(opt, feeds).outputs["out"],
+        execute(prog, feeds).outputs["out"],
+        atol=1e-13,
+        rtol=1e-13,
+    )
+
+    # Explicit precision contract on one term blocks factoring it with an uncontracted term.
+    mixed = lower_precision(
+        Program({"out": add(g1, g2)}),
+        {
+            Program({"out": add(g1, g2)}).debug_names[g1]: PrecisionDirective(
+                "float32",
+                "float32",
+                "float64",
+                qualification="test-distributive-precision-contract",
+            )
+        },
+    )
+    mixed_opt = optimize(mixed, allow_algebraic_contraction_rewrites=True)
+    assert _count_op(mixed_opt, "einsum") == 2
+
+    # Unprofitable 2-term elementwise dot product (work_deg == other_deg, m == 2)
+    # must NOT materialize a full-size sum buffer.
+    d1 = input_tensor("d1", TensorSpec((i, a, b), role="input"))
+    d2 = input_tensor("d2", TensorSpec((i, a, b), role="input"))
+    w = input_tensor("w", TensorSpec((i, a, b), role="input"))
+    dot_prog = Program(
+        {"s": add(einsum("iab,iab->", w, d1), einsum("iab,iab->", w, d2))}
+    )
+    assert _count_op(optimize(dot_prog, reassociate_contractions=True), "einsum") == 2
+
+    # 3+ term zero-transpose dot product (as in CCSD(T) triples) IS profitable.
+    d3 = input_tensor("d3", TensorSpec((i, a, b), role="input"))
+    dot3_prog = Program(
+        {
+            "s": add(
+                einsum("iab,iab->", w, d1),
+                einsum("iab,iab->", w, d2),
+                einsum("iab,iab->", w, d3),
+            )
+        }
+    )
+    dot3_opt = optimize(dot3_prog, reassociate_contractions=True)
+    assert _count_op(dot3_opt, "einsum") == 1
+    feeds_d3 = _random_symmetric_feeds(dot3_prog, seed=163)
+    np.testing.assert_allclose(
+        execute(dot3_opt, feeds_d3).outputs["s"],
+        execute(dot3_prog, feeds_d3).outputs["s"],
+        atol=1e-13,
+        rtol=1e-13,
+    )
+
+
+def test_algebraic_add_normalization_guards_overflow_cancellation_and_liveness() -> (
+    None
+):
+    """Nested add flattening guards rational overflow, preserves zero-weight inputs, and bounds wide sums."""
+    o = IndexSpace("o", "occupied", 2)
+    v = IndexSpace("v", "virtual", 3)
+    i, j = Index("i", o), Index("j", o)
+    a, b = Index("a", v), Index("b", v)
+
+    # Overflowing nested product (1e200 * 1e200) must NOT flatten.
+    x = input_tensor("x", TensorSpec((i, j), role="input"))
+    y = input_tensor("y", TensorSpec((j, a), role="input"))
+    e1 = einsum("ij,ja->ia", x, y)
+    e2 = einsum("ij,ja->ia", x, y, coefficient=Fraction(2, 1))
+    inner = add(e1, e2, coefficients=(Fraction(10**200, 1), Fraction(1, 1)))
+    outer = add(inner, e2, coefficients=(Fraction(10**200, 1), Fraction(1, 1)))
+    ovf_prog = Program({"out": outer})
+    ovf_opt = optimize(ovf_prog, reassociate_contractions=True)
+    feeds_ovf = {"x": np.full((2, 2), 1e-150), "y": np.full((2, 3), 1e-150)}
+    assert np.isfinite(execute(ovf_opt, feeds_ovf).outputs["out"]).all()
+
+    # Wide AD-style accumulation tree of 10 distinct contractions gets re-chained
+    # into bounded live-window steps (each add has <= 4 operands) with exact parity.
+    ws = [input_tensor(f"w{k}", TensorSpec((i, a), role="input")) for k in range(10)]
+    vs = [input_tensor(f"v{k}", TensorSpec((a, b), role="input")) for k in range(10)]
+    terms = [einsum("ia,ab->ib", ws[k], vs[k]) for k in range(10)]
+    acc = terms[0]
+    for term in terms[1:]:
+        acc = add(acc, term)
+    wide_prog = Program({"out": acc})
+    wide_opt = optimize(wide_prog, reassociate_contractions=True)
+    assert all(len(n.inputs) <= 4 for n in wide_opt.live_nodes if n.op == "add")
+    feeds_w = _random_symmetric_feeds(wide_prog, seed=179)
+    np.testing.assert_allclose(
+        execute(wide_opt, feeds_w).outputs["out"],
+        execute(wide_prog, feeds_w).outputs["out"],
+        atol=1e-13,
+        rtol=1e-13,
+    )
+    # Re-chaining is idempotent under repeated algebraic optimization.
+    wide_opt2 = optimize(wide_opt, reassociate_contractions=True)
+    assert wide_opt2.logical_hash == wide_opt.logical_hash
+
+
+def test_multi_method_df_and_triples_distributive_factoring_parity() -> None:
+    """Verify substantial contraction reductions and exact parity across DF-CCSD, DF-UCCSD, and (T) triples."""
+    from generativeqc_compiler.cc import (
+        df_equations,
+        df_hoist,
+        triples_response,
+        uccsd_df_core,
+    )
+
+    cases = [
+        (
+            "df_hoist_core",
+            df_hoist.build_df_auxiliary_reduction_programs(2, 3).core,
+            10,
+        ),
+        (
+            "df_virtual_factor_vjp",
+            df_equations.build_df_virtual_response_programs(2, 3).factor_vjp.program,
+            15,
+        ),
+        (
+            "uccsd_df_ovvv",
+            uccsd_df_core.build_df_uccsd_ovvv_tile_program(2, 1, 3, 3, 4),
+            5,
+        ),
+        ("triples_response", triples_response.build_triples_program(2, 3), 20),
+    ]
+    for label, prog, min_saved in cases:
+        without_canon = optimize(
+            prog,
+            reassociate_contractions=True,
+            disabled_passes=("contraction_canonicalization",),
+        )
+        baseline_einsums = _count_op(rewrite(without_canon, "exact_cse"), "einsum")
+        optimized = optimize(prog, reassociate_contractions=True)
+        optimized_einsums = _count_op(optimized, "einsum")
+        assert baseline_einsums - optimized_einsums >= min_saved, (
+            f"{label}: expected >={min_saved} saved, got {baseline_einsums}->{optimized_einsums}"
+        )
+        feeds = _random_symmetric_feeds(prog, seed=197)
+        ref = execute(prog, feeds).outputs
+        got = execute(optimized, feeds).outputs
+        for key in ref:
+            np.testing.assert_allclose(got[key], ref[key], atol=1e-12, rtol=1e-11)

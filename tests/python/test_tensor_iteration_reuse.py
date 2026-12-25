@@ -220,13 +220,16 @@ def test_portable_reference_transform_traffic_is_not_contraction_flops() -> None
     """Qualify logical traffic, without claiming DRAM bytes or device timing."""
     from generativeqc_compiler.cc.native_support import iteration_program
 
-    program = prepare_for_backend(iteration_program(8, 16), "cuda")
+    # Strict reduction order preserves the exact 9 reference transform nodes.
+    strict_program = prepare_for_backend(
+        iteration_program(8, 16), "cuda", preserve_reduction_order=True
+    )
     immutable = tuple(
         n.attrs["name"]
-        for n in program.live_nodes
+        for n in strict_program.live_nodes
         if n.op == "input" and n.attrs["name"] not in {"t1", "t2"}
     )
-    plan = analyze_iteration_reuse(program, invariant_inputs=immutable)
+    plan = analyze_iteration_reuse(strict_program, invariant_inputs=immutable)
     assert len(plan.invariant_nodes) == 9
     assert plan.retained_bytes == 1_084_928
     reads = 0
@@ -241,3 +244,16 @@ def test_portable_reference_transform_traffic_is_not_contraction_flops() -> None
         reads += node.inputs[0].spec.size * node.inputs[0].spec.itemsize
     assert reads == plan.retained_bytes
     assert 8 * (reads + plan.retained_bytes) == 17_358_848
+
+    # Algebraic preparation may hoist additional loop-invariant view transforms
+    # (e.g. transpose views factored out of contractions), still with zero
+    # contraction FLOPs inside the invariant prefix.
+    opt_program = prepare_for_backend(iteration_program(8, 16), "cuda")
+    opt_plan = analyze_iteration_reuse(opt_program, invariant_inputs=immutable)
+    for node in opt_plan.invariant_nodes:
+        assert len(node.inputs) == 1
+        if node.op == "einsum":
+            assert node.attrs["coefficient"] == (1, 1)
+            assert set(node.attrs["labels"][0]) == set(node.attrs["output"])
+        else:
+            assert node.op in ("add", "transpose")
