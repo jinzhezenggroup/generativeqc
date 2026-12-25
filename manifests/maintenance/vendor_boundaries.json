@@ -42,6 +42,7 @@
         "cublasCreate": 1,
         "cublasDestroy": 1,
         "cublasGemmEx": 2,
+        "cublasGemmStridedBatchedEx": 4,
         "cublasSetStream": 1
       }
     },

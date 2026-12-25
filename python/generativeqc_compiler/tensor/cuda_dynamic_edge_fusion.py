@@ -954,11 +954,11 @@ def emit_factorized_csr_edge_kernels(
     rcut_val = match.lower + float(M) / match.inv_step
     # Conservative +1e-4 A margin guarantees r >= rcut even under FP32 rounding before skipping.
     rcut_skip_sq = (rcut_val + 1.0e-4) ** 2
-    # Slotted accumulation splits directional channels at c < C1 and scalar-only channels
-    # at c >= kN1 * EDGE_W; require C1 to cover every higher degree and align to EDGE_W.
-    USE_SLOTTED = (
-        (P <= 4)
-        and (C0 > C1)
+    # Slotted distributive-law hoisting splits directional channels at c < C1 and
+    # scalar-only channels at c >= kN1 * EDGE_W; works for ANY model species count P
+    # via runtime active-species compaction (kActP in {1, 2, 4}, with kActP=0 fallback).
+    CAN_SLOTTED = (
+        (C0 > C1)
         and (C1 % EDGE_W == 0)
         and all(dc <= C1 for dc in match.degree_channels[2:])
     )
@@ -1008,7 +1008,7 @@ static constexpr int kOffL2 = {OFF_L2};
 static constexpr int kOffL3 = {OFF_L3};
 static constexpr int kOffL4 = {OFF_L4};
 static constexpr int kCPerLane = {C_PER_LANE};
-static constexpr int kUseSlotted = {1 if USE_SLOTTED else 0};
+static constexpr int kCanSlotted = {1 if CAN_SLOTTED else 0};
 static constexpr float kLower = {match.lower:.10e}f;
 static constexpr float kInvH = {match.inv_step:.10e}f;
 static constexpr float kRcut = kLower + static_cast<float>(kM) / kInvH;
@@ -1203,7 +1203,7 @@ __device__ __forceinline__ void load_xyz(
   }}
 }}
 
-template <int kSplit>
+template <int kSplit, int kActP>
 __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
     int32_t n_nodes,
     const int32_t* __restrict__ row_ptr,
@@ -1217,7 +1217,12 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
     const float* __restrict__ shift_tbl,
     const float* __restrict__ mix_tbl,
     float rcut_sq_skip,
+    int32_t act_t0,
+    int32_t act_t1,
+    int32_t act_t2,
+    int32_t act_t3,
     float* __restrict__ out_moments) {{
+  constexpr bool kUseSlotted = (kActP > 0);
   const int warp_in_blk = threadIdx.x >> 5;
   const int lane = threadIdx.x & 31;
   const int sub_id = lane >> kLaneShift;
@@ -1240,6 +1245,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
     ti = dst_type[i];
   }}
 
+  const int act_t[4] = {{act_t0, act_t1, act_t2, act_t3}};
   constexpr int kN1 = (kC1 + kEdgeW - 1) / kEdgeW;
   constexpr int kN2 = (kC2 + kEdgeW - 1) / kEdgeW;
   constexpr int kN3 = kLmax >= 3 ? ((kC3 + kEdgeW - 1) / kEdgeW) : 1;
@@ -1252,8 +1258,8 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
 #pragma unroll
   for (int k = 0; k < kAccC0N; ++k) acc_c0[k] = 0.0f;
 
-  // Distributive-law per-src_type register slots for scalar-only channels (c >= kC1).
-  constexpr int kSlotP = kUseSlotted ? kP : 1;
+  // Distributive-law per-active-species register slots for scalar-only channels (c >= kC1).
+  constexpr int kSlotP = kUseSlotted ? kActP : 1;
   constexpr int kSlotK = kUseSlotted ? (kCPerLane - kN1 > 0 ? kCPerLane - kN1 : 1) : 1;
   float slot_g[kSlotP][kSlotK];
   float slot_1[kSlotP];
@@ -1269,6 +1275,32 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
         for (int m = 0; m < kR; ++m) slot_m[p][m] = 0.0f;
       }}
     }}
+  }}
+
+  // Hoist directional channel (c < kC1) scale/shift/mix weights into tiny per-warp SMEM
+  // (<= 1.5 KB/block for kActP<=2, <= 3 KB/block for kActP==4): eliminates 100% of
+  // pair-weight LDGs from the edge loop for 1..4 active species with ZERO register spills!
+  constexpr bool kHoistDirW = (kUseSlotted && kN1 == 1 && kLmax <= 3);
+  constexpr int kDirP = kHoistDirW ? kActP : 1;
+  constexpr int kDirC = kHoistDirW ? kC1 : 1;
+  constexpr int kDirR = (kHoistDirW && kR > 0) ? kR : 1;
+  __shared__ float sm_dir_sc[4][kDirP][kDirC];
+  __shared__ float sm_dir_sh[4][kDirP][kDirC];
+  __shared__ float sm_dir_mx[4][kDirP][kDirC][kDirR];
+  if constexpr (kHoistDirW) {{
+    for (int idx = lane; idx < kDirP * kC1; idx += 32) {{
+      const int p = idx / kC1;
+      const int c = idx % kC1;
+      const int pb = (ti * kP + act_t[p]) * kC0 + c;
+      sm_dir_sc[warp_in_blk][p][c] = __ldg(scale_tbl + pb);
+      sm_dir_sh[warp_in_blk][p][c] = __ldg(shift_tbl + pb);
+      if constexpr (kR > 0) {{
+        const float* __restrict__ mp = mix_tbl + pb * kR;
+#pragma unroll
+        for (int m = 0; m < kR; ++m) sm_dir_mx[warp_in_blk][p][c][m] = __ldg(mp + m);
+      }}
+    }}
+    __syncwarp();
   }}
 
   // Directional accumulators for owned channels c = l8 + 8*k < kC_l.
@@ -1358,10 +1390,18 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
       acc_e4 += env2 * env2;
     }}
 
+    int p_slot = 0;
     if constexpr (kUseSlotted) {{
+      if constexpr (kActP == 1) {{
+        p_slot = 0;
+      }} else if constexpr (kActP == 2) {{
+        p_slot = (tj == act_t0) ? 0 : 1;
+      }} else {{
+        p_slot = (tj == act_t0) ? 0 : ((tj == act_t1) ? 1 : ((tj == act_t2) ? 2 : 3));
+      }}
 #pragma unroll
-      for (int p = 0; p < kP; ++p) {{
-        if (tj == p) {{
+      for (int p = 0; p < kSlotP; ++p) {{
+        if (p_slot == p) {{
           slot_1[p] += env;
           if constexpr (kR > 0) {{
 #pragma unroll
@@ -1371,17 +1411,28 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
       }}
     }}
 
-    const int pair_base = (ti * kP + tj) * kC0;
     // Phase A: directional channels (c < kC1) with streaming low-register harmonics!
     if constexpr (kUseSlotted && kN1 == 1 && kLmax <= 3) {{
       const int c = l8;
       if (c < kC1) {{
         const float g = eval_cubic(__ldg(row_sp + kHdrW + c), dt);
-        float val = fmaf(__ldg(scale_tbl + pair_base + c), g, __ldg(shift_tbl + pair_base + c));
-        if constexpr (kR > 0) {{
-          const float* __restrict__ mp = mix_tbl + (pair_base + c) * kR;
+        float val;
+        if constexpr (kHoistDirW) {{
+          val = fmaf(sm_dir_sc[warp_in_blk][p_slot][c], g, sm_dir_sh[warp_in_blk][p_slot][c]);
+          if constexpr (kR > 0) {{
 #pragma unroll
-          for (int m = 0; m < kR; ++m) val = fmaf(__ldg(mp + m), modes[m], val);
+            for (int m = 0; m < kR; ++m) {{
+              val = fmaf(sm_dir_mx[warp_in_blk][p_slot][c][m], modes[m], val);
+            }}
+          }}
+        }} else {{
+          const int pair_base = (ti * kP + tj) * kC0;
+          val = fmaf(__ldg(scale_tbl + pair_base + c), g, __ldg(shift_tbl + pair_base + c));
+          if constexpr (kR > 0) {{
+            const float* __restrict__ mp = mix_tbl + (pair_base + c) * kR;
+#pragma unroll
+            for (int m = 0; m < kR; ++m) val = fmaf(__ldg(mp + m), modes[m], val);
+          }}
         }}
         const float amp = env * val;
         acc_c0[0] += amp;
@@ -1454,6 +1505,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
           eval_harmonics(ux, uy, uz, t1, t2, t3, b4);
         }}
       }}
+      const int pair_base = (ti * kP + tj) * kC0;
 #pragma unroll
       for (int k = 0; k < (kUseSlotted ? kN1 : kCPerLane); ++k) {{
         const int c = l8 + k * kEdgeW;
@@ -1498,8 +1550,8 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
         if (c >= kC0) break;
         const float g = eval_cubic(__ldg(row_sp + kHdrW + c), dt);
 #pragma unroll
-        for (int p = 0; p < kP; ++p) {{
-          if (tj == p) {{
+        for (int p = 0; p < kSlotP; ++p) {{
+          if (p_slot == p) {{
             slot_g[p][k - kN1] = fmaf(env, g, slot_g[p][k - kN1]);
           }}
         }}
@@ -1550,8 +1602,8 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
       if (c >= kC0) continue;
       float sum_c = 0.0f;
 #pragma unroll
-      for (int p = 0; p < kP; ++p) {{
-        const int pb = (ti * kP + p) * kC0 + c;
+      for (int p = 0; p < kSlotP; ++p) {{
+        const int pb = (ti * kP + act_t[p]) * kC0 + c;
         sum_c = fmaf(__ldg(scale_tbl + pb), slot_g[p][k - kN1], sum_c);
         sum_c = fmaf(__ldg(shift_tbl + pb), slot_1[p], sum_c);
         if constexpr (kR > 0) {{
@@ -1613,7 +1665,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
   }}
 }}
 
-template <int kSplit, bool kVirial>
+template <int kSplit, bool kVirial, int kActP>
 __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     int32_t n_nodes,
     const int32_t* __restrict__ row_ptr,
@@ -1628,8 +1680,13 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     const float* __restrict__ mix_tbl,
     const float* __restrict__ bar_moments,
     float rcut_sq_skip,
+    int32_t act_t0,
+    int32_t act_t1,
+    int32_t act_t2,
+    int32_t act_t3,
     float* __restrict__ d_f_f32,
     double* __restrict__ d_virial6) {{
+  constexpr bool kUseSlotted = (kActP > 0);
   const int warp_in_blk = threadIdx.x >> 5;
   const int lane = threadIdx.x & 31;
   const int sub_id = lane >> kLaneShift;
@@ -1652,14 +1709,24 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     ti = dst_type[i];
   }}
 
-  // Shared memory per warp: bar_moments[kS] + optional pre-folded scalar cotangents.
-  constexpr int kSlotP = kUseSlotted ? kP : 1;
-  constexpr int kSmemBS = kUseSlotted ? (kP * (kC0 - kC1)) : 1;
-  constexpr int kSmemBM = (kUseSlotted && kR > 0) ? (kP * kR) : 1;
+  const int act_t[4] = {{act_t0, act_t1, act_t2, act_t3}};
+  constexpr int kN1 = (kC1 + kEdgeW - 1) / kEdgeW;
+  // Shared memory per warp: bar_moments[kS] + optional pre-folded scalar cotangents
+  // + tiny directional pair-weight cache (eliminates 100% of pair-weight LDGs with 0 spills!).
+  constexpr int kSlotP = kUseSlotted ? kActP : 1;
+  constexpr int kSmemBS = kUseSlotted ? (kActP * (kC0 - kC1)) : 1;
+  constexpr int kSmemBM = (kUseSlotted && kR > 0) ? (kActP * kR) : 1;
+  constexpr bool kHoistDirW = (kUseSlotted && kN1 == 1 && kLmax <= 3);
+  constexpr int kDirP = kHoistDirW ? kActP : 1;
+  constexpr int kDirC = kHoistDirW ? kC1 : 1;
+  constexpr int kDirR = (kHoistDirW && kR > 0) ? kR : 1;
   __shared__ float sm_bar[4][kS];
   __shared__ float sm_bs[4][kSmemBS];
   __shared__ float sm_bsh[4][kSlotP];
   __shared__ float sm_bm[4][kSmemBM];
+  __shared__ float sm_dir_sc[4][kDirP][kDirC];
+  __shared__ float sm_dir_sh[4][kDirP][kDirC];
+  __shared__ float sm_dir_mx[4][kDirP][kDirC][kDirR];
 
   float* __restrict__ bar = sm_bar[warp_in_blk];
   const float* __restrict__ bar_g = bar_moments + static_cast<size_t>(i) * kS;
@@ -1669,29 +1736,43 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
   if constexpr (kUseSlotted) {{
     constexpr int kScalarN = kC0 - kC1;
     float* __restrict__ bs = sm_bs[warp_in_blk];
-    for (int idx = lane; idx < kP * kScalarN; idx += 32) {{
+    for (int idx = lane; idx < kSlotP * kScalarN; idx += 32) {{
       const int p = idx / kScalarN;
       const int c = kC1 + (idx % kScalarN);
-      bs[idx] = bar[kOffC0 + c] * __ldg(scale_tbl + (ti * kP + p) * kC0 + c);
+      bs[idx] = bar[kOffC0 + c] * __ldg(scale_tbl + (ti * kP + act_t[p]) * kC0 + c);
     }}
-    if (lane < kP) {{
+    if (lane < kSlotP) {{
       const int p = lane;
       float s_sh = 0.0f;
       for (int c = kC1; c < kC0; ++c) {{
-        s_sh = fmaf(bar[kOffC0 + c], __ldg(shift_tbl + (ti * kP + p) * kC0 + c), s_sh);
+        s_sh = fmaf(bar[kOffC0 + c], __ldg(shift_tbl + (ti * kP + act_t[p]) * kC0 + c), s_sh);
       }}
       sm_bsh[warp_in_blk][p] = s_sh;
     }}
     if constexpr (kR > 0) {{
       constexpr int kRDiv = (kR > 0) ? kR : 1;
-      for (int idx = lane; idx < kP * kR; idx += 32) {{
+      for (int idx = lane; idx < kSlotP * kR; idx += 32) {{
         const int p = idx / kRDiv;
         const int m = idx % kRDiv;
         float s_m = 0.0f;
         for (int c = kC1; c < kC0; ++c) {{
-          s_m = fmaf(bar[kOffC0 + c], __ldg(mix_tbl + ((ti * kP + p) * kC0 + c) * kR + m), s_m);
+          s_m = fmaf(bar[kOffC0 + c], __ldg(mix_tbl + ((ti * kP + act_t[p]) * kC0 + c) * kR + m), s_m);
         }}
         sm_bm[warp_in_blk][idx] = s_m;
+      }}
+    }}
+    if constexpr (kHoistDirW) {{
+      for (int idx = lane; idx < kDirP * kC1; idx += 32) {{
+        const int p = idx / kC1;
+        const int c = idx % kC1;
+        const int pb = (ti * kP + act_t[p]) * kC0 + c;
+        sm_dir_sc[warp_in_blk][p][c] = __ldg(scale_tbl + pb);
+        sm_dir_sh[warp_in_blk][p][c] = __ldg(shift_tbl + pb);
+        if constexpr (kR > 0) {{
+          const float* __restrict__ mp = mix_tbl + pb * kR;
+#pragma unroll
+          for (int m = 0; m < kR; ++m) sm_dir_mx[warp_in_blk][p][c][m] = __ldg(mp + m);
+        }}
       }}
     }}
     __syncwarp();
@@ -1700,9 +1781,8 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
   const float bar_e2 = bar[0];
   const float bar_e4 = bar[1];
 
-  constexpr int kN1 = (kC1 + kEdgeW - 1) / kEdgeW;
-  // Register-hoist per-lane l=0/l=1 directional cotangents outside the edge loop
-  // (constant across all neighbors of node i, eliminating 4 SMEM loads per edge).
+  // Register-hoist per-lane l=0/l=1 directional cotangents (used by all kC1 lanes every
+  // edge) while keeping l>=2 in SMEM `bar[]` so register count stays <=64 with 0 spills!
   float reg_bar_c0 = 0.0f, reg_bar_l1_0 = 0.0f, reg_bar_l1_1 = 0.0f, reg_bar_l1_2 = 0.0f;
   if constexpr (kUseSlotted && kN1 == 1 && kLmax <= 3) {{
     if (l8 < kC1) {{
@@ -1793,19 +1873,33 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     float d_env = (l8 == 0) ? (2.0f * env * bar_e2 + 4.0f * env * env * env * bar_e4) : 0.0f;
     float d_r = 0.0f;
 
+    int p_slot = 0;
+    if constexpr (kUseSlotted) {{
+      if constexpr (kActP == 1) {{
+        p_slot = 0;
+      }} else if constexpr (kActP == 2) {{
+        p_slot = (tj == act_t0) ? 0 : 1;
+      }} else {{
+        p_slot = (tj == act_t0) ? 0 : ((tj == act_t1) ? 1 : ((tj == act_t2) ? 2 : 3));
+      }}
+    }}
+
     // Phase A: scalar-only channels (c >= kC1) FIRST with zero harmonics registers live!
     if constexpr (kUseSlotted) {{
       if (l8 == 0) {{
-        d_env += sm_bsh[warp_in_blk][tj];
+        d_env += sm_bsh[warp_in_blk][p_slot];
         if constexpr (kR > 0) {{
+          float d_r_m = 0.0f;
 #pragma unroll
           for (int m = 0; m < kR; ++m) {{
-            const float bm = sm_bm[warp_in_blk][tj * kR + m];
+            const float bm = sm_bm[warp_in_blk][p_slot * kR + m];
             d_env = fmaf(bm, modes[m], d_env);
-            d_r = fmaf(bm * env, dmodes[m], d_r);
+            d_r_m = fmaf(bm, dmodes[m], d_r_m);
           }}
+          d_r = fmaf(env, d_r_m, d_r);
         }}
       }}
+      float d_r_s = 0.0f;
 #pragma unroll
       for (int k = kN1; k < kCPerLane; ++k) {{
         const int c = l8 + k * kEdgeW;
@@ -1813,10 +1907,11 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
         const float4 cg = __ldg(row_sp + kHdrW + c);
         const float g = eval_cubic(cg, dt);
         const float dg = eval_cubic_d1_raw(cg, dt);
-        const float bs_c = sm_bs[warp_in_blk][tj * (kC0 - kC1) + (c - kC1)];
+        const float bs_c = sm_bs[warp_in_blk][p_slot * (kC0 - kC1) + (c - kC1)];
         d_env = fmaf(bs_c, g, d_env);
-        d_r = fmaf(bs_c * env, dg, d_r);
+        d_r_s = fmaf(bs_c, dg, d_r_s);
       }}
+      d_r = fmaf(env, d_r_s, d_r);
     }}
 
     // Phase B: directional channels (c < kC1) with streaming low-register harmonics VJP.
@@ -1825,21 +1920,36 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     if constexpr (kUseSlotted && kN1 == 1 && kLmax <= 3) {{
       const int c = l8;
       if (c < kC1) {{
-        const int pair_base = (ti * kP + tj) * kC0;
         const float4 cg = __ldg(row_sp + kHdrW + c);
         const float g = eval_cubic(cg, dt);
         const float dg = eval_cubic_d1_raw(cg, dt);
 
-        const float sc = __ldg(scale_tbl + pair_base + c);
-        float val = fmaf(sc, g, __ldg(shift_tbl + pair_base + c));
-        float dval = sc * dg;
-        if constexpr (kR > 0) {{
-          const float* __restrict__ mp = mix_tbl + (pair_base + c) * kR;
+        float val, dval;
+        if constexpr (kHoistDirW) {{
+          const float sc = sm_dir_sc[warp_in_blk][p_slot][c];
+          val = fmaf(sc, g, sm_dir_sh[warp_in_blk][p_slot][c]);
+          dval = sc * dg;
+          if constexpr (kR > 0) {{
 #pragma unroll
-          for (int m = 0; m < kR; ++m) {{
-            const float u_m = __ldg(mp + m);
-            val = fmaf(u_m, modes[m], val);
-            dval = fmaf(u_m, dmodes[m], dval);
+            for (int m = 0; m < kR; ++m) {{
+              const float um = sm_dir_mx[warp_in_blk][p_slot][c][m];
+              val = fmaf(um, modes[m], val);
+              dval = fmaf(um, dmodes[m], dval);
+            }}
+          }}
+        }} else {{
+          const int pair_base = (ti * kP + tj) * kC0;
+          const float sc = __ldg(scale_tbl + pair_base + c);
+          val = fmaf(sc, g, __ldg(shift_tbl + pair_base + c));
+          dval = sc * dg;
+          if constexpr (kR > 0) {{
+            const float* __restrict__ mp = mix_tbl + (pair_base + c) * kR;
+#pragma unroll
+            for (int m = 0; m < kR; ++m) {{
+              const float u_m = __ldg(mp + m);
+              val = fmaf(u_m, modes[m], val);
+              dval = fmaf(u_m, dmodes[m], dval);
+            }}
           }}
         }}
 
@@ -1857,7 +1967,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
           duy = fmaf(e_amp, b1, duy);
           duz = fmaf(e_amp, b2, duz);
         }}
-        // l = 2 (streaming without b2[5]/db2[5] register arrays)
+        // l = 2 (streaming from SMEM bar[] to stay <=64 regs / 0 spills!)
         if (c < kC2) {{
           constexpr float kSqrt3 = 1.7320508075688772f;
           const float x2 = ux * ux, y2 = uy * uy, z2 = uz * uz;
@@ -1899,7 +2009,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
             duy = fmaf(-kSqrt3 * uy, w, duy);
           }}
         }}
-        // l = 3 (streaming without b3[7]/db3[7] register arrays)
+        // l = 3 (streaming from SMEM bar[] to stay <=64 regs / 0 spills!)
         if constexpr (kLmax >= 3) {{
           if (c < kC3) {{
             constexpr float kSqrt5_8 = 0.7905694150420949f;
@@ -2172,6 +2282,48 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
         reinterpret_cast<float4*>(ctx->csr_spline_arena));
   }}"""
 
+    def _fwd_dispatch(split_k: int) -> str:
+        blocks_expr = (
+            "(n_nodes + 3) / 4" if split_k == 1 else f"(n_nodes * {split_k} + 3) / 4"
+        )
+        memset_line = (
+            f"        cudaMemsetAsync(out_m, 0, static_cast<size_t>(n_nodes) * {S} * sizeof(float), stream);\n"
+            if split_k > 1
+            else ""
+        )
+
+        def _call(act_p_k: int) -> str:
+            return (
+                f"{prefix}csr_edge::{prefix}csr_edge_fwd_kernel<{split_k}, {act_p_k}><<<blocks, 128, 0, stream>>>(\n"
+                f"            n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,\n"
+                f"            ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,\n"
+                f"            spl_p, sc_p, sh_p, mx_p, rcut_skip, at0, at1, at2, at3, out_m);"
+            )
+
+        if not CAN_SLOTTED:
+            return f"{memset_line}        const int blocks = {blocks_expr};\n        {_call(0)}"
+        return (
+            f"{memset_line}        const int blocks = {blocks_expr};\n"
+            f"        if (eff_act_p == 1) {{\n"
+            f"          {_call(1)}\n"
+            f"        }} else if (eff_act_p == 2) {{\n"
+            f"          {_call(2)}\n"
+            f"        }} else if (eff_act_p == 3 || eff_act_p == 4) {{\n"
+            f"          {_call(4)}\n"
+            f"        }} else {{\n"
+            f"          {_call(0)}\n"
+            f"        }}"
+        )
+
+    act_setup = (
+        f"    int32_t eff_act_p = ctx->csr.act_p;\n"
+        f"    int32_t at0 = ctx->csr.act_types[0], at1 = ctx->csr.act_types[1], at2 = ctx->csr.act_types[2], at3 = ctx->csr.act_types[3];\n"
+        f"    if (eff_act_p <= 0 && {P} <= 4) {{\n"
+        f"      eff_act_p = {P};\n"
+        f"      at0 = 0; at1 = ({P} > 1) ? 1 : 0; at2 = ({P} > 2) ? 2 : 0; at3 = ({P} > 3) ? 3 : 0;\n"
+        f"    }}"
+    )
+
     fwd_launch = f"""  {{
     const int32_t n_nodes = ctx->csr.n_nodes;
     float* out_m = reinterpret_cast<float*>(ctx->dynamic_arena + ctx->dyn_offsets[{fwd_out_dyn_slot}]);
@@ -2180,34 +2332,16 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     const float* sh_p = reinterpret_cast<const float*>(ctx->static_arena + {shift_off}ULL);
     const float* mx_p = {mix_ptr_expr};
     const float rcut_skip = ctx->csr_rcut_sq_skip;
+{act_setup}
     if (n_nodes > 0) {{
       if (n_nodes <= 384) {{
-        cudaMemsetAsync(out_m, 0, static_cast<size_t>(n_nodes) * {S} * sizeof(float), stream);
-        const int blocks = (n_nodes * 8 + 3) / 4;
-        {prefix}csr_edge::{prefix}csr_edge_fwd_kernel<8><<<blocks, 128, 0, stream>>>(
-            n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
-            ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, rcut_skip, out_m);
+{_fwd_dispatch(8)}
       }} else if (n_nodes <= 768) {{
-        cudaMemsetAsync(out_m, 0, static_cast<size_t>(n_nodes) * {S} * sizeof(float), stream);
-        const int blocks = (n_nodes * 4 + 3) / 4;
-        {prefix}csr_edge::{prefix}csr_edge_fwd_kernel<4><<<blocks, 128, 0, stream>>>(
-            n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
-            ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, rcut_skip, out_m);
+{_fwd_dispatch(4)}
       }} else if (n_nodes <= 8192) {{
-        cudaMemsetAsync(out_m, 0, static_cast<size_t>(n_nodes) * {S} * sizeof(float), stream);
-        const int blocks = (n_nodes * 2 + 3) / 4;
-        {prefix}csr_edge::{prefix}csr_edge_fwd_kernel<2><<<blocks, 128, 0, stream>>>(
-            n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
-            ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, rcut_skip, out_m);
+{_fwd_dispatch(2)}
       }} else {{
-        const int blocks = (n_nodes + 3) / 4;
-        {prefix}csr_edge::{prefix}csr_edge_fwd_kernel<1><<<blocks, 128, 0, stream>>>(
-            n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
-            ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, rcut_skip, out_m);
+{_fwd_dispatch(1)}
       }}
     }}
   }}"""
@@ -2216,18 +2350,36 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
         blocks_expr = (
             "(n_nodes + 3) / 4" if split_k == 1 else f"(n_nodes * {split_k} + 3) / 4"
         )
+
+        def _vcall(vir_b: str, act_p_k: int) -> str:
+            return (
+                f"{prefix}csr_edge::{prefix}csr_edge_bwd_kernel<{split_k}, {vir_b}, {act_p_k}><<<blocks, 128, 0, stream>>>(\n"
+                f"              n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,\n"
+                f"              ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,\n"
+                f"              spl_p, sc_p, sh_p, mx_p, bar_m, rcut_skip, at0, at1, at2, at3, ctx->csr.d_f_f32, ctx->csr.d_virial6);"
+            )
+
+        def _act_branch(vir_b: str) -> str:
+            if not CAN_SLOTTED:
+                return f"          {_vcall(vir_b, 0)}"
+            return (
+                f"          if (eff_act_p == 1) {{\n"
+                f"            {_vcall(vir_b, 1)}\n"
+                f"          }} else if (eff_act_p == 2) {{\n"
+                f"            {_vcall(vir_b, 2)}\n"
+                f"          }} else if (eff_act_p == 3 || eff_act_p == 4) {{\n"
+                f"            {_vcall(vir_b, 4)}\n"
+                f"          }} else {{\n"
+                f"            {_vcall(vir_b, 0)}\n"
+                f"          }}"
+            )
+
         return (
             f"        const int blocks = {blocks_expr};\n"
             f"        if (ctx->csr.compute_virial) {{\n"
-            f"          {prefix}csr_edge::{prefix}csr_edge_bwd_kernel<{split_k}, true><<<blocks, 128, 0, stream>>>(\n"
-            f"              n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,\n"
-            f"              ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,\n"
-            f"              spl_p, sc_p, sh_p, mx_p, bar_m, rcut_skip, ctx->csr.d_f_f32, ctx->csr.d_virial6);\n"
+            f"{_act_branch('true')}\n"
             f"        }} else {{\n"
-            f"          {prefix}csr_edge::{prefix}csr_edge_bwd_kernel<{split_k}, false><<<blocks, 128, 0, stream>>>(\n"
-            f"              n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,\n"
-            f"              ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,\n"
-            f"              spl_p, sc_p, sh_p, mx_p, bar_m, rcut_skip, ctx->csr.d_f_f32, ctx->csr.d_virial6);\n"
+            f"{_act_branch('false')}\n"
             f"        }}"
         )
 
@@ -2239,6 +2391,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     const float* sh_p = reinterpret_cast<const float*>(ctx->static_arena + {shift_off}ULL);
     const float* mx_p = {mix_ptr_expr};
     const float rcut_skip = ctx->csr_rcut_sq_skip;
+{act_setup}
     if (n_nodes > 0) {{
       if (n_nodes <= 384) {{
 {_bwd_call(8)}

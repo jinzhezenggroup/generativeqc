@@ -56,6 +56,7 @@ from .cpu_resident_emit import (
     _ctype,
     _zero,
 )
+from .cuda_dag_schedule import DagOp, schedule_cuda_dag_lanes
 from .cuda_dtype import scalar_type
 from .cuda_dynamic_bilinear_scatter import (
     BilinearSplineScatterMatch,
@@ -101,13 +102,38 @@ class _NodeLocalRegion:
     region_id: int
     steps: tuple[int, ...]
     external_outputs: frozenset[int]
-    smem_offsets: dict[int, int]  # step_idx -> float offset inside per-node SMEM
+    smem_offsets: dict[int, int]  # step_idx -> float offset inside per-row SMEM
     smem_floats: int
     is_vec_ew: bool
     vec_width: int
+    sym_name: str = "N"
     remat_steps: tuple[int, ...] = ()
     smem_aliases: frozenset[int] = frozenset()
     smem_inlines: frozenset[int] = frozenset()
+
+
+def _leading_sym_axis(shape: tuple[SymDim, ...], node_sym: str) -> int | None:
+    """Return axis index of ``node_sym`` if all preceding axes are static size 1
+    and all following axes are static, else ``None``."""
+    for ax, d in enumerate(shape):
+        if d.sym == node_sym:
+            return ax if all(x.is_static for x in shape[ax + 1 :]) else None
+        if not (d.is_static and d.factor == 1):
+            return None
+    return None
+
+
+def _local_eff_shape(
+    shape: tuple[SymDim, ...], node_sym: str | None
+) -> tuple[bool, tuple[SymDim, ...]]:
+    """Return ``(is_local, eff_shape)`` replacing the leading ``node_sym`` axis
+    (even after leading static size-1 axes) with its static factor."""
+    if node_sym is None or not shape:
+        return False, shape
+    ax = _leading_sym_axis(shape, node_sym)
+    if ax is None:
+        return False, shape
+    return True, (*shape[:ax], SymDim(None, shape[ax].factor), *shape[ax + 1 :])
 
 
 def _cuda_lit(dtype: str, value: typing.Any) -> str:
@@ -212,14 +238,47 @@ def _is_cublas_gemm_step(
     if g is None:
         return False
     b_dim, m_dim, n_dim, k_dim = _gemm_sym_dims(plan, i, sym_shapes)
-    if not (b_dim.is_static and b_dim.factor == 1):
-        return False
-    # Dynamic row count M linear in a symbol, static K and N_out.
-    if kind.startswith("direct-swap-"):
+    swapped = kind.startswith("direct-swap-")
+    a_step, b_step = (
+        (step.inputs[1], step.inputs[0])
+        if swapped
+        else (step.inputs[0], step.inputs[1])
+    )
+    if swapped:
         m_dim, n_dim = n_dim, m_dim
-    if m_dim.is_static or not n_dim.is_static or not k_dim.is_static:
-        return False
-    return (n_dim.factor * k_dim.factor) >= 2048
+    # Case 1: unbatched (B=1), dynamic M, static N & K -> cublasGemmEx.
+    if b_dim.is_static and b_dim.factor == 1:
+        if m_dim.is_static or not n_dim.is_static or not k_dim.is_static:
+            return False
+        if _sym_product(sym_shapes[a_step]) != SymDim(
+            m_dim.sym, m_dim.factor * k_dim.factor
+        ) or _sym_product(sym_shapes[b_step]) != SymDim(
+            None, k_dim.factor * n_dim.factor
+        ):
+            return False
+        return (n_dim.factor * k_dim.factor) >= 2048
+    # Case 2: static batch B > 1, dynamic M, static N & K -> cublasGemmStridedBatchedEx.
+    if b_dim.is_static and b_dim.factor > 1:
+        if m_dim.is_static or not n_dim.is_static or not k_dim.is_static:
+            return False
+        if _sym_product(sym_shapes[a_step]) != SymDim(
+            m_dim.sym, b_dim.factor * m_dim.factor * k_dim.factor
+        ) or _sym_product(sym_shapes[b_step]) != SymDim(
+            None, b_dim.factor * k_dim.factor * n_dim.factor
+        ):
+            return False
+        return (b_dim.factor * n_dim.factor * k_dim.factor) >= 4096
+    # Case 3: dynamic batch B, static M, N, K (e.g. Lebedev / multi-head / SO(2) contractions)
+    # -> cublasGemmStridedBatchedEx (supports dynamic x dynamic operands on Tensor Cores!).
+    if not b_dim.is_static and m_dim.is_static and n_dim.is_static and k_dim.is_static:
+        if _sym_product(sym_shapes[a_step]) != SymDim(
+            b_dim.sym, b_dim.factor * m_dim.factor * k_dim.factor
+        ) or _sym_product(sym_shapes[b_step]) != SymDim(
+            b_dim.sym, b_dim.factor * k_dim.factor * n_dim.factor
+        ):
+            return False
+        return (m_dim.factor * n_dim.factor * k_dim.factor) >= 4096
+    return False
 
 
 def _collect_virtual_deps(plan: typing.Any, root: int) -> list[int]:
@@ -268,7 +327,8 @@ def _is_node_local_step(
     if node.spec.dtype != "float32":
         return False
     ss = sym_shapes[i]
-    if not ss or ss[0].sym != node_sym or not all(d.is_static for d in ss[1:]):
+    out_sym_ax = _leading_sym_axis(ss, node_sym)
+    if out_sym_ax is None:
         return False
     # Check transitive virtual inputs & materialized operands.
     all_to_check = [i, *_collect_virtual_deps(plan, i)]
@@ -285,51 +345,67 @@ def _is_node_local_step(
         ):
             return False
         if nd.op == "runtime_indexed_select":
-            # Allowed only when gathering from a static table by a 1D node-axis index.
-            src_s = sym_shapes[plan.steps[idx].inputs[0]]
+            # Allowed when gathering from a static table OR a materialized dynamic
+            # table on another symbol (e.g. (N, W) indexed by (E,) dst_idx/src_idx),
+            # provided every dynamic axis of the table is covered by 1D node_sym maps.
+            src_step_sel = plan.steps[idx].inputs[0]
+            src_s = sym_shapes[src_step_sel]
+            sel_axes = set(nd.attrs["axes"])
             if not all(d.is_static for d in src_s):
-                return False
+                if plan.steps[src_step_sel].virtual:
+                    return False
+                if any(
+                    not d.is_static and ax not in sel_axes for ax, d in enumerate(src_s)
+                ):
+                    return False
+                if any(d.sym == node_sym for d in src_s):
+                    return False
             if any(
                 sym_shapes[m] != (SymDim(node_sym, 1),)
                 for m in plan.steps[idx].inputs[1:]
             ):
                 return False
         if nd.op == "reduce":
-            # Axis 0 (node_sym) must NOT be reduced.
+            # Dynamic symbol axis must NOT be reduced.
             src_s = sym_shapes[plan.steps[idx].inputs[0]]
             if any(not src_s[ax].is_static for ax in nd.attrs["axes"]):
                 return False
         if nd.op == "einsum":
-            # Ensure node_sym appears in output axis 0 and is NEVER contracted.
+            # Avoid trapping wide contractions (>2560 outputs/row) inside 1-warp/row kernels.
+            if int(_sym_product(sym_shapes[idx]).factor) > 2560:
+                return False
+            # Ensure node_sym appears at a leading axis of output and is NEVER contracted.
             out_lbls = nd.attrs["output"]
             in_lbls_list = nd.attrs["labels"]
-            if not out_lbls:
+            idx_ax = _leading_sym_axis(sym_shapes[idx], node_sym)
+            if not out_lbls or idx_ax is None:
                 return False
             out_lbl_set = set(out_lbls)
-            out_ax0_lbl = out_lbls[0]
-            saw_out_ax0_node = False
+            out_ax_lbl = out_lbls[idx_ax]
+            saw_out_ax_node = False
             for ch, lbls in zip(plan.steps[idx].inputs, in_lbls_list, strict=True):
                 cs = sym_shapes[ch]
                 if not all(d.is_static for d in cs) and (
-                    not cs
-                    or cs[0].sym != node_sym
-                    or not all(d.is_static for d in cs[1:])
+                    _leading_sym_axis(cs, node_sym) is None
                 ):
                     return False
                 for lbl, dim in zip(lbls, cs, strict=True):
-                    if lbl == out_ax0_lbl and dim.sym == node_sym:
-                        saw_out_ax0_node = True
+                    if lbl == out_ax_lbl and dim.sym == node_sym:
+                        saw_out_ax_node = True
                     if lbl not in out_lbl_set and not dim.is_static:
                         return False
-            if not saw_out_ax0_node:
+            if not saw_out_ax_node:
                 return False
-        # Verify every non-virtual input is either static or node_sym on axis 0.
-        for ch in plan.steps[idx].inputs:
+        # Verify every non-virtual input is either static or leading node_sym
+        # (except the indexed source table of runtime_indexed_select, validated above).
+        for inp_pos, ch in enumerate(plan.steps[idx].inputs):
+            if inp_pos == 0 and nd.op == "runtime_indexed_select":
+                continue
             if plan.steps[ch].virtual:
                 continue
             cs = sym_shapes[ch]
             if not all(d.is_static for d in cs) and (
-                not cs or cs[0].sym != node_sym or not all(d.is_static for d in cs[1:])
+                _leading_sym_axis(cs, node_sym) is None
             ):
                 return False
     return True
@@ -342,7 +418,7 @@ def _is_pure_vec_ew_step(
     width: int,
     node_sym: str,
 ) -> bool:
-    """Return True if step ``i`` (and its virtual tree) is pure elementwise on ``(N, width)``."""
+    """Return True if step ``i`` (and its virtual tree) is pure elementwise on ``(node_sym, width)``."""
     allowed_ops = (
         "add",
         "multiply",
@@ -376,10 +452,8 @@ def _is_pure_vec_ew_step(
             cs = sym_shapes[ch]
             p = _sym_product(cs)
             if p.is_static:
-                # Static scalar (1) or per-channel bias (width) is broadcast-safe.
-                if p.factor not in (1, width):
-                    return False
-            elif p != SymDim(node_sym, width):
+                continue
+            if p not in (SymDim(node_sym, width), SymDim(node_sym, 1)):
                 return False
     return True
 
@@ -413,27 +487,45 @@ def _pack_smem_intervals(
                     use_count[ch] += 1
 
     # Identify zero-copy reshape/stop_gradient aliases and inlineable pure index-view
-    # (transpose/reshape/slice/broadcast/stop_gradient) or single-use contiguous-slice
-    # scatter_add steps within SMEM.
+    # (transpose/reshape/slice/broadcast/stop_gradient), single-use contiguous-slice
+    # scatter_add, or tiny cheap elementwise steps within SMEM.
+    # (Note: intentionally exclude `concat` because inlining concat into contraction loops
+    # extends both inputs' SMEM lifetimes and duplicates branches inside inner loops.)
     pure_view_ops = frozenset(
         ("reshape", "transpose", "slice", "broadcast", "stop_gradient")
     )
+    cheap_ew_ops = frozenset(("add", "subtract", "multiply", "neg", "scale"))
 
-    def _is_pure_smem_view(step_i: int) -> bool:
-        """Return True if step_i is a pure index-view chain rooted inside `last_pos`."""
-        cur = step_i
-        seen: set[int] = set()
-        while True:
-            if cur in seen:
+    def _is_pure_smem_view(step_i: int, depth: int = 0) -> bool:
+        """Return True if step_i is a pure single-input index-view chain rooted inside `last_pos`."""
+        if depth > 6:
+            return False
+        st_c = plan.steps[step_i]
+        op_c = st_c.node.op
+        if op_c not in pure_view_ops or len(st_c.inputs) != 1:
+            return False
+        src_c = st_c.inputs[0]
+        if not plan.steps[src_c].virtual:
+            return src_c in last_pos
+        return _is_pure_smem_view(src_c, depth + 1)
+
+    def _is_tiny_inline_ew(step_i: int) -> bool:
+        """Return True for tiny (<=4 floats, <=2 uses) cheap EW ops on SMEM/const inputs."""
+        st_c = plan.steps[step_i]
+        if st_c.node.op not in cheap_ew_ops or use_count.get(step_i, 0) > 2:
+            return False
+        sz_c = int(_sym_product(sym_shapes[step_i]).factor)
+        if sz_c > 4:
+            return False
+        for ch_c in st_c.inputs:
+            if plan.steps[ch_c].node.op == "constant":
+                continue
+            if plan.steps[ch_c].virtual:
+                if not _is_pure_smem_view(ch_c):
+                    return False
+            elif ch_c not in last_pos or ch_c in inline_steps:
                 return False
-            seen.add(cur)
-            st_c = plan.steps[cur]
-            if st_c.node.op not in pure_view_ops or len(st_c.inputs) != 1:
-                return False
-            src_c = st_c.inputs[0]
-            if not plan.steps[src_c].virtual:
-                return src_c in last_pos
-            cur = src_c
+        return True
 
     alias_root: dict[int, int] = {}
     inline_steps: set[int] = set()
@@ -452,7 +544,7 @@ def _pack_smem_intervals(
                 alias_root[s] = alias_root.get(src, src)
             elif _is_pure_smem_view(s):
                 inline_steps.add(s)
-        elif op in pure_view_ops and len(st.inputs) == 1:
+        elif op in pure_view_ops:
             if _is_pure_smem_view(s):
                 inline_steps.add(s)
         elif op == "scatter_add" and use_count.get(s, 0) == 1:
@@ -461,6 +553,8 @@ def _pack_smem_intervals(
                 range(positions[0], positions[0] + len(positions))
             ):
                 inline_steps.add(s)
+        elif _is_tiny_inline_ew(s):
+            inline_steps.add(s)
 
     # Compute internal last use index within `steps`, transitively propagating
     # consumer positions back through virtuals, alias_root, and inline_steps so
@@ -563,6 +657,7 @@ def _plan_node_local_regions(
     node_sym: str,
     *,
     barriers: frozenset[int] = frozenset(),
+    force_materialize: frozenset[int] = frozenset(),
     max_smem_floats: int = 2560,
 ) -> list[_NodeLocalRegion]:
     """Partition maximal contiguous node-local step chains into fused GPU regions."""
@@ -574,10 +669,15 @@ def _plan_node_local_regions(
     ]
     output_steps = {idx for _, idx in plan.outputs}
 
-    # Precompute consumers of every materialized step (through virtual wrappers).
+    # Precompute consumers of every materialized step (through virtual wrappers),
+    # including virtual steps forced to materialize for BSS / external bindings.
     consumers: dict[int, set[int]] = {i: set() for i in range(len(plan.steps))}
     for i, st in enumerate(plan.steps):
-        if st.virtual or i in absorbed or i in uniform_constants:
+        if (
+            (st.virtual and i not in force_materialize)
+            or i in absorbed
+            or i in uniform_constants
+        ):
             continue
         for d in (i, *_collect_virtual_deps(plan, i)):
             for ch in plan.steps[d].inputs:
@@ -585,12 +685,13 @@ def _plan_node_local_regions(
                     consumers[ch].add(i)
 
     # Also mark any step consumed by an absorbed step (e.g. bar_moments read by csr_edge_bwd)
-    # as externally consumed.
-    external_forced: set[int] = set(output_steps)
-    for i in absorbed:
-        for ch in plan.steps[i].inputs:
-            if not plan.steps[ch].virtual and ch not in absorbed:
-                external_forced.add(ch)
+    # or a forced-materialized step as externally consumed.
+    external_forced: set[int] = set(output_steps) | set(force_materialize)
+    for i in absorbed | force_materialize:
+        for d in (i, *_collect_virtual_deps(plan, i)):
+            for ch in plan.steps[d].inputs:
+                if not plan.steps[ch].virtual and ch not in absorbed:
+                    external_forced.add(ch)
 
     regions: list[_NodeLocalRegion] = []
     cur_chain: list[int] = []
@@ -693,6 +794,7 @@ def _plan_node_local_regions(
                         smem_floats=0,
                         is_vec_ew=True,
                         vec_width=w0,
+                        sym_name=node_sym,
                     )
                 )
             else:
@@ -708,6 +810,7 @@ def _plan_node_local_regions(
                         smem_floats=smem_floats,
                         is_vec_ew=False,
                         vec_width=0,
+                        sym_name=node_sym,
                         smem_aliases=smem_aliases,
                         smem_inlines=smem_inlines,
                     )
@@ -749,6 +852,7 @@ def _emit_device_read_expr(
     node_invariant_widths: typing.Mapping[int, int] | None = None,
     use_dyn_offs_ptr: bool = False,
     smem_inlines: frozenset[int] = frozenset(),
+    mutable_static_steps: frozenset[int] = frozenset(),
     tmp_counter: list[int],
     preamble: list[str],
 ) -> str:
@@ -791,7 +895,9 @@ def _emit_device_read_expr(
             and node_var is None
         ):
             idx_e = f"(({flat_expr}) % {node_invariant_widths[step_idx]}LL)"
-        if dtype in ("float32", "float64", "int64"):
+        if dtype in ("float32", "float64", "int64") and (
+            step_idx not in mutable_static_steps
+        ):
             return f"__ldg(reinterpret_cast<const {ty}*>(static_arena + {off}ULL) + ({idx_e}))"
         return f"reinterpret_cast<const {ty}*>(static_arena + {off}ULL)[{idx_e}]"
 
@@ -808,6 +914,7 @@ def _emit_device_read_expr(
             uniform_constants=uniform_constants,
             static_offsets=static_offsets,
             table_offsets=table_offsets,
+            mutable_static_steps=mutable_static_steps,
             dyn_slot_id=dyn_slot_id,
             smem_offsets=smem_offsets,
             node_var=node_var,
@@ -820,30 +927,19 @@ def _emit_device_read_expr(
             preamble=preamble,
         )
     shape = sym_shapes[step_idx]
-    # In NodeLocal mode, axis 0 is `node_sym`; flat_expr is the per-node local linear index
-    # across shape[0].factor * prod(shape[1:]), so we build local shape (factor0, d1, ...).
-    local_mode = (
-        node_var is not None
-        and node_sym is not None
-        and bool(shape)
-        and shape[0].sym == node_sym
+    local_mode, eff_shape = _local_eff_shape(
+        shape, node_sym if node_var is not None else None
     )
-    eff_shape = (SymDim(None, shape[0].factor), *shape[1:]) if local_mode else shape
     use_i32 = local_mode and all(d.is_static for d in eff_shape)
-    idx_ty = "int" if use_i32 else "int64_t"
+    idx_ty = "unsigned int" if use_i32 else "int64_t"
 
     def _coord(ax: int, lin_var: str) -> str:
         return _cuda_sym_coord(lin_var, eff_shape, ax, sym_ids, use_i32=use_i32)
 
     def _child_flat(coords: list[str], ch_idx: int) -> str:
-        ch_s = sym_shapes[ch_idx]
-        ch_local = (
-            node_var is not None
-            and node_sym is not None
-            and bool(ch_s)
-            and ch_s[0].sym == node_sym
+        _, eff_ch = _local_eff_shape(
+            sym_shapes[ch_idx], node_sym if node_var is not None else None
         )
-        eff_ch = (SymDim(None, ch_s[0].factor), *ch_s[1:]) if ch_local else ch_s
         ch_i32 = use_i32 and all(d.is_static for d in eff_ch)
         return _cuda_sym_flat(coords, eff_ch, sym_ids, use_i32=ch_i32)
 
@@ -879,6 +975,7 @@ def _emit_device_read_expr(
             uniform_constants=uniform_constants,
             static_offsets=static_offsets,
             table_offsets=table_offsets,
+            mutable_static_steps=mutable_static_steps,
             dyn_slot_id=dyn_slot_id,
             smem_offsets=smem_offsets,
             node_var=node_var,
@@ -962,6 +1059,7 @@ def _emit_device_read_expr(
                 uniform_constants=uniform_constants,
                 static_offsets=static_offsets,
                 table_offsets=table_offsets,
+                mutable_static_steps=mutable_static_steps,
                 dyn_slot_id=dyn_slot_id,
                 smem_offsets=smem_offsets,
                 node_var=node_var,
@@ -1001,6 +1099,7 @@ def _emit_device_read_expr(
             uniform_constants=uniform_constants,
             static_offsets=static_offsets,
             table_offsets=table_offsets,
+            mutable_static_steps=mutable_static_steps,
             dyn_slot_id=dyn_slot_id,
             smem_offsets=smem_offsets,
             node_var=node_var,
@@ -1132,6 +1231,7 @@ def _emit_step_compute_stmt(
     node_invariant_widths: typing.Mapping[int, int] | None = None,
     use_dyn_offs_ptr: bool = False,
     smem_inlines: frozenset[int] = frozenset(),
+    mutable_static_steps: frozenset[int] = frozenset(),
     tmp_counter: list[int] | None = None,
 ) -> tuple[list[str], str]:
     """Emit statements + value expression for a single materialized step at ``local_idx_var``."""
@@ -1140,15 +1240,11 @@ def _emit_step_compute_stmt(
     dtype = node.spec.dtype
     ty = _ctype(dtype)
     shape = sym_shapes[step_idx]
-    local_mode = (
-        node_var is not None
-        and node_sym is not None
-        and bool(shape)
-        and shape[0].sym == node_sym
+    local_mode, eff_shape = _local_eff_shape(
+        shape, node_sym if node_var is not None else None
     )
-    eff_shape = (SymDim(None, shape[0].factor), *shape[1:]) if local_mode else shape
     use_i32 = local_mode and all(d.is_static for d in eff_shape)
-    idx_ty = "int" if use_i32 else "int64_t"
+    idx_ty = "unsigned int" if use_i32 else "int64_t"
     suf = "" if use_i32 else "LL"
     a = node.attrs
     args = step.inputs
@@ -1166,6 +1262,7 @@ def _emit_step_compute_stmt(
             uniform_constants=uniform_constants,
             static_offsets=static_offsets,
             table_offsets=table_offsets,
+            mutable_static_steps=mutable_static_steps,
             dyn_slot_id=dyn_slot_id,
             smem_offsets=smem_offsets,
             node_var=node_var,
@@ -1179,14 +1276,9 @@ def _emit_step_compute_stmt(
         )
 
     def _child_flat(coords: list[str], ch_idx: int) -> str:
-        ch_s = sym_shapes[ch_idx]
-        ch_local = (
-            node_var is not None
-            and node_sym is not None
-            and bool(ch_s)
-            and ch_s[0].sym == node_sym
+        _, eff_ch = _local_eff_shape(
+            sym_shapes[ch_idx], node_sym if node_var is not None else None
         )
-        eff_ch = (SymDim(None, ch_s[0].factor), *ch_s[1:]) if ch_local else ch_s
         ch_i32 = use_i32 and all(d.is_static for d in eff_ch)
         return _cuda_sym_flat(coords, eff_ch, sym_ids, use_i32=ch_i32)
 
@@ -1282,6 +1374,7 @@ def _emit_step_compute_stmt(
                     uniform_constants=uniform_constants,
                     static_offsets=static_offsets,
                     table_offsets=table_offsets,
+                    mutable_static_steps=mutable_static_steps,
                     dyn_slot_id=dyn_slot_id,
                     smem_offsets=smem_offsets,
                     node_var=node_var,
@@ -1486,6 +1579,7 @@ def _emit_step_compute_stmt(
                 uniform_constants=uniform_constants,
                 static_offsets=static_offsets,
                 table_offsets=table_offsets,
+                mutable_static_steps=mutable_static_steps,
                 dyn_slot_id=dyn_slot_id,
                 smem_offsets=smem_offsets,
                 node_var=node_var,
@@ -1518,6 +1612,7 @@ def _emit_step_compute_stmt(
             uniform_constants=uniform_constants,
             static_offsets=static_offsets,
             table_offsets=table_offsets,
+            mutable_static_steps=mutable_static_steps,
             dyn_slot_id=dyn_slot_id,
             smem_offsets=smem_offsets,
             node_var=node_var,
@@ -1552,11 +1647,7 @@ def _emit_step_compute_stmt(
     if node.op == "reduce":
         child = args[0]
         src_s = sym_shapes[child]
-        eff_src = (
-            (SymDim(None, src_s[0].factor), *src_s[1:])
-            if (local_mode and src_s and src_s[0].sym == node_sym)
-            else src_s
-        )
+        _, eff_src = _local_eff_shape(src_s, node_sym if node_var is not None else None)
         red_axes = tuple(a["axes"])
         red_set = set(red_axes)
         red_shape = tuple(eff_src[ax] for ax in red_axes)
@@ -1584,6 +1675,7 @@ def _emit_step_compute_stmt(
             uniform_constants=uniform_constants,
             static_offsets=static_offsets,
             table_offsets=table_offsets,
+            mutable_static_steps=mutable_static_steps,
             dyn_slot_id=dyn_slot_id,
             smem_offsets=smem_offsets,
             node_var=node_var,
@@ -1613,19 +1705,27 @@ def _emit_step_compute_stmt(
         return preamble, _cuda_cast("red_acc", acc_dt, dtype)
 
     if node.op == "einsum":
-        # Map every label to its domain SymDim (using local factor on axis 0 in local_mode).
+        # Map every label to its domain SymDim (using local factor on leading node_sym in local_mode).
         domains: dict[int, SymDim] = {}
         for ch, lbls in zip(args, a["labels"], strict=True):
             cs = sym_shapes[ch]
-            eff_c = (
-                (SymDim(None, cs[0].factor), *cs[1:])
-                if (local_mode and cs and cs[0].sym == node_sym)
-                else cs
-            )
+            _, eff_c = _local_eff_shape(cs, node_sym if node_var is not None else None)
             for lbl, dim in zip(lbls, eff_c, strict=True):
                 domains[lbl] = dim
         out_lbls = tuple(a["output"])
-        out_map = {lbl: c[ax] for ax, lbl in enumerate(out_lbls)}
+        # Hoist output coordinate expressions out of the inner contraction loop so
+        # non-power-of-2 integer divisions/modulos are evaluated once per output element!
+        out_map: dict[int, str] = {}
+        for ax, lbl in enumerate(out_lbls):
+            ce = c[ax]
+            if "/" in ce or "%" in ce:
+                oc_var = f"oc_{ax}"
+                preamble.append(
+                    f"const {idx_ty} {oc_var} = static_cast<{idx_ty}>({ce});"
+                )
+                out_map[lbl] = oc_var
+            else:
+                out_map[lbl] = ce
         red_lbls = sorted(lbl for lbl in domains if lbl not in out_map)
         red_shape = tuple(domains[lbl] for lbl in red_lbls)
         red_dim = _sym_product(red_shape)
@@ -1648,6 +1748,7 @@ def _emit_step_compute_stmt(
                     uniform_constants=uniform_constants,
                     static_offsets=static_offsets,
                     table_offsets=table_offsets,
+                    mutable_static_steps=mutable_static_steps,
                     dyn_slot_id=dyn_slot_id,
                     smem_offsets=smem_offsets,
                     node_var=node_var,
@@ -1740,29 +1841,54 @@ def emit_cuda_resident_dynamic_source(
     # Keep public output steps materialized in static/dynamic arenas rather than
     # folding them into scalar literals, so callers always read valid storage.
     uniform_constants: dict[int, typing.Any] = {}
+
+    def _is_unif_zero(ch: int) -> bool:
+        if ch not in uniform_constants:
+            return False
+        uv = uniform_constants[ch]
+        return uv == (0, 1) or uv == 0 or uv == 0.0
+
     for i, step in enumerate(plan.steps):
         if i in output_step_set:
             continue
-        if step.node.op == "constant":
+        op_i = step.node.op
+        if op_i == "constant":
             is_unif, val = _uniform_constant_value(step.node)
             if is_unif:
                 uniform_constants[i] = val
-        elif step.node.op == "add":
+        elif op_i in (
+            "reshape",
+            "broadcast",
+            "transpose",
+            "slice",
+            "stop_gradient",
+            "gather",
+            "indexed_gather",
+        ):
+            if step.inputs and step.inputs[0] in uniform_constants:
+                uniform_constants[i] = uniform_constants[step.inputs[0]]
+        elif op_i == "add":
             # Fold dead all-zero linear combinations (e.g. 0*x + 0*y emitted by AD) into scalar 0!
             coeffs = step.node.attrs["coefficients"]
             if all(
-                cf == (0, 1)
-                or (
-                    ch in uniform_constants
-                    and (
-                        uniform_constants[ch] == (0, 1)
-                        or uniform_constants[ch] == 0
-                        or uniform_constants[ch] == 0.0
-                    )
-                )
+                cf == (0, 1) or _is_unif_zero(ch)
                 for ch, cf in zip(step.inputs, coeffs, strict=True)
             ):
                 uniform_constants[i] = (0, 1)
+        elif op_i == "multiply":
+            if any(_is_unif_zero(ch) for ch in step.inputs):
+                uniform_constants[i] = (0, 1)
+        elif op_i == "einsum":
+            if step.node.attrs.get("coefficient") == (0, 1) or any(
+                _is_unif_zero(ch) for ch in step.inputs
+            ):
+                uniform_constants[i] = (0, 1)
+        elif (
+            op_i in ("reduce", "runtime_indexed_scatter_add")
+            and step.inputs
+            and _is_unif_zero(step.inputs[0])
+        ):
+            uniform_constants[i] = (0, 1)
 
     # Identify dynamic N-axis steps that do NOT depend on any dynamic input
     # (e.g. broadcast(1.0) @ W_out = identical [W] vector for every atom) and hoist
@@ -1822,6 +1948,15 @@ def emit_cuda_resident_dynamic_source(
             static_offsets[i] = static_arena_bytes
             static_arena_bytes += w_inv * int(plan.steps[i].node.spec.itemsize)
     static_arena_bytes = (static_arena_bytes + 15) & ~15
+    # Static-shape buffers written at runtime during cuda_eval (e.g. global
+    # pooled graph heads, scalar reductions, and their reverse-AD gradients).
+    # They must never use non-coherent __ldg() reads and must participate in
+    # 4-stream CUDA DAG RAW/WAR/WAW hazard tracking.
+    mutable_static_steps: frozenset[int] = frozenset(
+        i
+        for i in static_offsets
+        if i not in pinned_load_time_static and depends_on_dyn_input[i]
+    )
 
     # 1. Detect factorized CSR edge fusion (E->N forward + N->E backward).
     csr_match: FactorizedCsrEdgeMatch | None = None
@@ -1975,6 +2110,16 @@ def emit_cuda_resident_dynamic_source(
             alpha_f = float(Fraction(*st.node.attrs["coefficient"]))
             row_dot_info[i] = (x_s, w_s, w_len, alpha_f)
 
+    # Separate unbatched (B=1) GEMMs for fused MLP / FP16-dyn / beta=1 passes.
+    unbatched_gemm_steps = frozenset(
+        g_s
+        for g_s in gemm_steps
+        if (
+            (bd := _gemm_sym_dims(plan, g_s, sym_shapes)[0]).is_static
+            and bd.factor == 1
+        )
+    )
+
     # 2b. Fully-fused residual-MLP forward+head+backward pass (strict FP32 and sm_80+ FP16 TC):
     #     Collapses 2L cuBLAS GEMMs + 2L-1 elementwise/head/reduction steps into
     #     ONE tiled kernel with zero intermediate HBM allocation/traffic!
@@ -1989,7 +2134,7 @@ def emit_cuda_resident_dynamic_source(
         cand_mlp = match_fused_fp32_mlp_chain(
             plan,
             sym_shapes,
-            gemm_steps,
+            unbatched_gemm_steps,
             row_dot_info,
             static_offsets,
             uniform_constants,
@@ -2008,11 +2153,13 @@ def emit_cuda_resident_dynamic_source(
     mlp_hbm_keep = mlp_match.hbm_keep_steps if mlp_match is not None else frozenset()
     if mlp_match is not None:
         gemm_steps = gemm_steps - mlp_absorbed
+        unbatched_gemm_steps = unbatched_gemm_steps - mlp_absorbed
         for k_rd in list(row_dot_info):
             if k_rd in mlp_absorbed:
                 row_dot_info.pop(k_rd, None)
 
-    # 3. Partition per-node fused NodeLocal regions (vectorized float4 EW + SMEM NodeWidth=8/16/32).
+    # 3. Partition per-row fused SymAxisLocal regions (both N-axis NodeLocal and
+    #    E-axis EdgeLocal, or any dynamic symbol in sym_order: float4 EW + SMEM!).
     #    Break chains at CSR kernel launch barriers so no fused region ever spans
     #    across csr_edge_fwd or csr_edge_bwd.
     csr_barriers = (
@@ -2036,19 +2183,45 @@ def emit_cuda_resident_dynamic_source(
     node_regions: list[_NodeLocalRegion] = []
     step_to_region: dict[int, _NodeLocalRegion] = {}
     internal_smem_only: set[int] = set()
-    if enable_node_local_fusion and "N" in sym_ids:
-        node_regions = _plan_node_local_regions(
-            plan,
-            sym_shapes,
-            uniform_constants,
+    if enable_node_local_fusion:
+        raw_regions: list[_NodeLocalRegion] = []
+        region_absorbed = (
             csr_absorbed
             | mlp_absorbed
             | frozenset(node_invariant_widths)
-            | frozenset(row_dot_info),
-            gemm_steps,
-            "N",
-            barriers=csr_barriers,
+            | frozenset(row_dot_info)
         )
+        for axis_sym in sym_order:
+            raw_regions.extend(
+                _plan_node_local_regions(
+                    plan,
+                    sym_shapes,
+                    uniform_constants,
+                    region_absorbed,
+                    gemm_steps,
+                    axis_sym,
+                    barriers=csr_barriers,
+                    force_materialize=frozenset(csr_hbm_keep),
+                )
+            )
+        # Sort by first step and assign contiguous region_ids across all symbols.
+        raw_regions.sort(key=lambda r: r.steps[0])
+        node_regions = [
+            _NodeLocalRegion(
+                region_id=idx_r,
+                steps=r.steps,
+                external_outputs=r.external_outputs,
+                smem_offsets=r.smem_offsets,
+                smem_floats=r.smem_floats,
+                is_vec_ew=r.is_vec_ew,
+                vec_width=r.vec_width,
+                sym_name=r.sym_name,
+                remat_steps=r.remat_steps,
+                smem_aliases=r.smem_aliases,
+                smem_inlines=r.smem_inlines,
+            )
+            for idx_r, r in enumerate(raw_regions)
+        ]
 
     # 3b. Generic cheap-elementwise rematerialization across vec_ew regions:
     #     If a vec_ew region writes an activation intermediate (e.g. exp(-z), sigmoid(z))
@@ -2058,7 +2231,7 @@ def emit_cuda_resident_dynamic_source(
     all_consumers: dict[int, set[int]] = {i: set() for i in range(len(plan.steps))}
     for i, st in enumerate(plan.steps):
         if (
-            st.virtual
+            (st.virtual and i not in csr_hbm_keep)
             or i in csr_absorbed
             or i in mlp_absorbed
             or i in uniform_constants
@@ -2076,6 +2249,101 @@ def emit_cuda_resident_dynamic_source(
         all_consumers[out_s].add(-1)
     for k_s in csr_hbm_keep:
         all_consumers[k_s].add(-2)
+
+    # 3a-merge. Dependency-safe hoist-merge of pure vec_ew regions on the same
+    #           (sym_name, vec_width) separated by unrelated steps on other branches
+    #           (e.g. z = X@W + b and SiLU(z) split by an interleaved reduction/gather).
+    #           Hoisting reg_c into reg_p is sound whenever every non-virtual input of
+    #           reg_c outside (reg_p | reg_c) is already produced before reg_p.steps[0].
+    if node_regions:
+        merged_regs: list[_NodeLocalRegion] = list(node_regions)
+        changed = True
+        while changed:
+            changed = False
+            s2idx = {s: idx for idx, r in enumerate(merged_regs) for s in r.steps}
+            for p_idx in range(len(merged_regs)):
+                reg_p = merged_regs[p_idx]
+                if not reg_p.is_vec_ew:
+                    continue
+                p_set = set(reg_p.steps)
+                p_first = reg_p.steps[0]
+                cand_c_indices: set[int] = set()
+                for s_out in reg_p.external_outputs:
+                    for c_step in all_consumers[s_out]:
+                        c_idx = s2idx.get(c_step)
+                        if c_idx is not None and c_idx > p_idx:
+                            cand_c_indices.add(c_idx)
+                for c_idx in sorted(cand_c_indices):
+                    reg_c = merged_regs[c_idx]
+                    if (
+                        not reg_c.is_vec_ew
+                        or reg_c.sym_name != reg_p.sym_name
+                        or reg_c.vec_width != reg_p.vec_width
+                    ):
+                        continue
+                    c_first = reg_c.steps[0]
+                    if any(g_s > p_first and g_s < c_first for g_s in gemm_steps):
+                        continue
+                    c_set = set(reg_c.steps)
+                    union_set = p_set | c_set
+                    hoist_ok = True
+                    for sc in reg_c.steps:
+                        for d in (sc, *_collect_virtual_deps(plan, sc)):
+                            for ch in plan.steps[d].inputs:
+                                if plan.steps[ch].virtual or ch in union_set:
+                                    continue
+                                if (
+                                    is_dynamic_step[ch] or ch in mutable_static_steps
+                                ) and ch >= p_first:
+                                    hoist_ok = False
+                                    break
+                            if not hoist_ok:
+                                break
+                        if not hoist_ok:
+                            break
+                    if not hoist_ok:
+                        continue
+                    new_steps = tuple(sorted(union_set))
+                    new_ext = frozenset(
+                        s
+                        for s in new_steps
+                        if s in output_step_set
+                        or s in csr_hbm_keep
+                        or s in force_materialize_steps
+                        or any(u not in union_set for u in all_consumers[s])
+                    )
+                    merged_regs[p_idx] = _NodeLocalRegion(
+                        region_id=reg_p.region_id,
+                        steps=new_steps,
+                        external_outputs=new_ext,
+                        smem_offsets={},
+                        smem_floats=0,
+                        is_vec_ew=True,
+                        vec_width=reg_p.vec_width,
+                        sym_name=reg_p.sym_name,
+                    )
+                    merged_regs.pop(c_idx)
+                    changed = True
+                    break
+                if changed:
+                    break
+        node_regions = [
+            _NodeLocalRegion(
+                region_id=new_id,
+                steps=r.steps,
+                external_outputs=r.external_outputs,
+                smem_offsets=r.smem_offsets,
+                smem_floats=r.smem_floats,
+                is_vec_ew=r.is_vec_ew,
+                vec_width=r.vec_width,
+                sym_name=r.sym_name,
+                remat_steps=r.remat_steps,
+                smem_aliases=r.smem_aliases,
+                smem_inlines=r.smem_inlines,
+            )
+            for new_id, r in enumerate(merged_regs)
+        ]
+        step_to_region = {s: r for r in node_regions for s in r.steps}
 
     if node_regions:
         tmp_s2r = {s: reg for reg in node_regions for s in reg.steps}
@@ -2113,13 +2381,19 @@ def emit_cuda_resident_dynamic_source(
             )
         )
         remat_drop_by_prod: dict[int, set[int]] = {}
+        remat_pinned_by_prod: dict[int, set[int]] = {}
         remat_add_by_cons: dict[int, set[int]] = {}
         for reg_p in node_regions:
             if not reg_p.is_vec_ew:
                 continue
             p_set = set(reg_p.steps)
             for s in sorted(reg_p.external_outputs):
-                if s in output_step_set or s in csr_hbm_keep or s in csr_absorbed:
+                if (
+                    s in output_step_set
+                    or s in csr_hbm_keep
+                    or s in csr_absorbed
+                    or s in remat_pinned_by_prod.get(reg_p.region_id, set())
+                ):
                     continue
                 cons = all_consumers[s] - p_set
                 if not cons:
@@ -2133,6 +2407,7 @@ def emit_cuda_resident_dynamic_source(
                         or not rc.is_vec_ew
                         or rc.region_id == reg_p.region_id
                         or rc.vec_width != reg_p.vec_width
+                        or rc.sym_name != reg_p.sym_name
                     ):
                         ok = False
                         break
@@ -2141,8 +2416,13 @@ def emit_cuda_resident_dynamic_source(
                     continue
                 # Collect intra-region closure of `s` and verify every op is cheap and
                 # all external dynamic inputs are already read by every consuming region.
+                # Stop recursing at any intra-region external output `ch` that is NOT
+                # dropped and is already read by every consuming region (e.g. remat
+                # `tanh(0.5*z)` from already-shared `z` without recursing past `z`!).
                 closure: set[int] = set()
                 ext_dyn: set[int] = set()
+                pinned_here: set[int] = set()
+                dropped_here = remat_drop_by_prod.get(reg_p.region_id, set())
                 stack = [s]
                 while stack:
                     cur = stack.pop()
@@ -2157,7 +2437,18 @@ def emit_cuda_resident_dynamic_source(
                             if plan.steps[ch].virtual:
                                 continue
                             if ch in p_set:
-                                stack.append(ch)
+                                if (
+                                    ch in reg_p.external_outputs
+                                    and ch not in dropped_here
+                                    and all(
+                                        ch in reg_ext_dyn_in[rc_id]
+                                        for rc_id in cons_regs
+                                    )
+                                ):
+                                    ext_dyn.add(ch)
+                                    pinned_here.add(ch)
+                                else:
+                                    stack.append(ch)
                             elif is_dynamic_step[ch]:
                                 ext_dyn.add(ch)
                     if not ok:
@@ -2166,6 +2457,10 @@ def emit_cuda_resident_dynamic_source(
                     continue
                 if all(ext_dyn.issubset(reg_ext_dyn_in[rc_id]) for rc_id in cons_regs):
                     remat_drop_by_prod.setdefault(reg_p.region_id, set()).add(s)
+                    if pinned_here:
+                        remat_pinned_by_prod.setdefault(reg_p.region_id, set()).update(
+                            pinned_here
+                        )
                     for rc_id in cons_regs:
                         remat_add_by_cons.setdefault(rc_id, set()).update(closure)
 
@@ -2184,6 +2479,7 @@ def emit_cuda_resident_dynamic_source(
                             smem_floats=reg.smem_floats,
                             is_vec_ew=reg.is_vec_ew,
                             vec_width=reg.vec_width,
+                            sym_name=reg.sym_name,
                             remat_steps=added,
                             smem_aliases=reg.smem_aliases,
                             smem_inlines=reg.smem_inlines,
@@ -2220,7 +2516,11 @@ def emit_cuda_resident_dynamic_source(
                 ok = True
                 for c in cons:
                     rc = smem_s2r.get(c)
-                    if rc is None or rc.region_id <= reg_p.region_id:
+                    if (
+                        rc is None
+                        or rc.region_id <= reg_p.region_id
+                        or rc.sym_name != reg_p.sym_name
+                    ):
                         ok = False
                         break
                     target_c_ids.add(rc.region_id)
@@ -2291,6 +2591,7 @@ def emit_cuda_resident_dynamic_source(
                     smem_floats=p_smem_f,
                     is_vec_ew=False,
                     vec_width=0,
+                    sym_name=reg_p.sym_name,
                     remat_steps=reg_p.remat_steps,
                     smem_aliases=p_aliases,
                     smem_inlines=p_inlines,
@@ -2303,6 +2604,7 @@ def emit_cuda_resident_dynamic_source(
                     smem_floats=c_smem_f,
                     is_vec_ew=False,
                     vec_width=0,
+                    sym_name=reg_c.sym_name,
                     remat_steps=(*reg_c.remat_steps, *remat_from_p),
                     smem_aliases=c_aliases,
                     smem_inlines=c_inlines,
@@ -2355,6 +2657,7 @@ def emit_cuda_resident_dynamic_source(
                     smem_floats=reg.smem_floats,
                     is_vec_ew=reg.is_vec_ew,
                     vec_width=reg.vec_width,
+                    sym_name=reg.sym_name,
                     remat_steps=reg.remat_steps,
                     smem_aliases=reg.smem_aliases,
                     smem_inlines=reg.smem_inlines,
@@ -2424,14 +2727,18 @@ def emit_cuda_resident_dynamic_source(
             fused_dot_absorbed.add(tot_step)
         internal_smem_only.add(d_step)
 
-    # 3d. Generic FP16 dynamic residual storage (fp16 mode only):
-    #     When a vec_ew output `a_step` feeds a non-transposed FP16 cuBLAS GEMM AND
-    #     all of its remaining consumers are vec_ew regions of the same width, store
-    #     `a_step` ONCE as __half2 in its own compact 2-byte/elem dynamic slot
-    #     (halving HBM write/read traffic and eliminating fp16_scratch copies!).
+    # 3d. Generic FP16 dynamic storage (fp16 mode only):
+    #     When a vec_ew float32 output feeds one or more FP16 cuBLAS GEMMs (unbatched
+    #     OR batched Case 2/3!) and all of its remaining consumers are same-width/symbol
+    #     vec_ew regions (or other FP16 GEMMs), store it ONCE as __half2 in its own
+    #     compact 2-byte/elem dynamic slot (halving HBM traffic and eliminating
+    #     standalone cast_f32_to_f16_vec launches!).
     fp16_dyn_steps: set[int] = set()
     fp16_dyn_gemms: set[int] = set()
     if gemm_precision == "fp16":
+        # Map every dynamic float32 candidate step to the set of GEMM steps that can
+        # consume it directly as __half without an extra cast.
+        fp16_gemm_eligible_uses: dict[int, set[int]] = {}
         for g_step in sorted(gemm_steps):
             st = plan.steps[g_step]
             kind = str(st.gemm)
@@ -2443,32 +2750,105 @@ def emit_cuda_resident_dynamic_source(
                 if swapped
                 else (st.inputs[0], st.inputs[1])
             )
+            b_dim_g, _, _, _ = _gemm_sym_dims(plan, g_step, sym_shapes)
+            if b_dim_g.is_static and b_dim_g.factor == 1:
+                if (
+                    not trans_a
+                    and not is_dynamic_step[b_step]
+                    and b_step in static_offsets
+                    and is_dynamic_step[a_step]
+                ):
+                    fp16_gemm_eligible_uses.setdefault(a_step, set()).add(g_step)
+            elif b_dim_g.is_static and b_dim_g.factor > 1:
+                if (
+                    not is_dynamic_step[b_step]
+                    and b_step in static_offsets
+                    and is_dynamic_step[a_step]
+                ):
+                    fp16_gemm_eligible_uses.setdefault(a_step, set()).add(g_step)
+            else:
+                if is_dynamic_step[a_step] and is_dynamic_step[b_step]:
+                    fp16_gemm_eligible_uses.setdefault(a_step, set()).add(g_step)
+                    fp16_gemm_eligible_uses.setdefault(b_step, set()).add(g_step)
+
+        for cand_step, g_uses in sorted(fp16_gemm_eligible_uses.items()):
             if (
-                trans_a
-                or is_dynamic_step[b_step]
-                or b_step not in static_offsets
-                or not is_dynamic_step[a_step]
-                or a_step in output_step_set
-                or a_step in csr_hbm_keep
-                or a_step in internal_smem_only
-                or a_step in fp16_dyn_steps
+                cand_step in output_step_set
+                or cand_step in csr_hbm_keep
+                or cand_step in internal_smem_only
+                or cand_step in fp16_dyn_steps
+                or plan.steps[cand_step].node.spec.dtype != "float32"
             ):
                 continue
-            reg_p = step_to_region.get(a_step)
-            if reg_p is None or not reg_p.is_vec_ew:
+            reg_p = step_to_region.get(cand_step)
+            is_vec_prod = reg_p is not None and reg_p.is_vec_ew
+            # Also allow FP16-mode cuBLAS GEMM outputs to write CUDA_R_16F directly
+            # (with CUBLAS_COMPUTE_32F accumulation!) when all consumers are FP16 GEMMs
+            # and/or same-width vec_ew regions.
+            is_gemm_prod = cand_step in gemm_steps
+            if not is_vec_prod and not is_gemm_prod:
                 continue
-            other_cons = all_consumers[a_step] - {g_step} - set(reg_p.steps)
-            if not other_cons:
+            ext_cons = all_consumers[cand_step] - (
+                set(reg_p.steps) if reg_p is not None else set()
+            )
+            if not ext_cons:
                 continue
+            other_cons = ext_cons - g_uses
+            # Keep single-consumer unbatched GEMM on fused_fp16_reg_step (zero HBM slot!)
+            # when no other consumer exists and it's eligible for fp16_scratch fusion.
+            if is_vec_prod and not other_cons and len(g_uses) == 1:
+                only_g = next(iter(g_uses))
+                if only_g in unbatched_gemm_steps:
+                    continue
+            if is_vec_prod:
+                assert reg_p is not None
+                prod_sym = reg_p.sym_name
+                prod_w = reg_p.vec_width
+            else:
+                sp_cand = _sym_product(sym_shapes[cand_step])
+                if sp_cand.sym is None:
+                    continue
+                prod_sym = sp_cand.sym
+                prod_w = int(sp_cand.factor)
+                # Ensure GEMM producer actually runs in FP16 Tensor Core mode.
+                st_p = plan.steps[cand_step]
+                kind_p = str(st_p.gemm)
+                sw_p = kind_p.startswith("direct-swap-")
+                fl_p = kind_p.removeprefix("direct-swap-").removeprefix("direct-")
+                ta_p = fl_p[0] == "T"
+                a_p, b_p = (
+                    (st_p.inputs[1], st_p.inputs[0])
+                    if sw_p
+                    else (st_p.inputs[0], st_p.inputs[1])
+                )
+                bd_p, _, _, _ = _gemm_sym_dims(plan, cand_step, sym_shapes)
+                if bd_p.is_static and bd_p.factor == 1:
+                    if (
+                        ta_p
+                        or is_dynamic_step[b_p]
+                        or b_p not in static_offsets
+                        or not is_dynamic_step[a_p]
+                    ):
+                        continue
+                elif bd_p.is_static and bd_p.factor > 1:
+                    if (
+                        is_dynamic_step[b_p]
+                        or b_p not in static_offsets
+                        or not is_dynamic_step[a_p]
+                    ):
+                        continue
+                else:
+                    if not (is_dynamic_step[a_p] and is_dynamic_step[b_p]):
+                        continue
             if all(
                 (rc := step_to_region.get(c)) is not None
                 and rc.is_vec_ew
-                and rc.vec_width == reg_p.vec_width
-                and plan.steps[a_step].node.spec.dtype == "float32"
+                and rc.sym_name == prod_sym
+                and rc.vec_width == prod_w
                 for c in other_cons
             ):
-                fp16_dyn_steps.add(a_step)
-                fp16_dyn_gemms.add(g_step)
+                fp16_dyn_steps.add(cand_step)
+                fp16_dyn_gemms.update(g_uses)
 
     # 3e. Generic cuBLAS beta=1.0 in-place residual gradient accumulation:
     #     When a GEMM output `g_step` is solely consumed by one vec_ew region `reg_c`
@@ -2525,8 +2905,12 @@ def emit_cuda_resident_dynamic_source(
     gemm_beta1_alias: dict[int, int] = {}  # g_step -> res_step
     reg_zero_inputs: dict[int, set[int]] = {}  # reg_id -> {res_step, ...}
     used_beta1_res: set[int] = set()
-    for g_step in sorted(gemm_steps):
-        if g_step in output_step_set or g_step in csr_hbm_keep:
+    for g_step in sorted(unbatched_gemm_steps):
+        if (
+            g_step in output_step_set
+            or g_step in csr_hbm_keep
+            or g_step in fp16_dyn_steps
+        ):
             continue
         cons_g = all_consumers[g_step]
         if not cons_g:
@@ -2555,7 +2939,8 @@ def emit_cuda_resident_dynamic_source(
                         and is_dynamic_step[ch_c]
                         and plan.steps[ch_c].node.op != "input"
                         and plan.steps[ch_c].node.spec.dtype == "float32"
-                        and _sym_product(sym_shapes[ch_c]) == SymDim("N", w_g)
+                        and _sym_product(sym_shapes[ch_c])
+                        == SymDim(reg_c.sym_name, w_g)
                         and ch_c not in output_step_set
                         and ch_c not in csr_hbm_keep
                         and ch_c not in fp16_dyn_steps
@@ -2575,6 +2960,105 @@ def emit_cuda_resident_dynamic_source(
                 used_beta1_res.add(res_s)
                 reg_zero_inputs.setdefault(reg_c.region_id, set()).add(res_s)
                 break
+
+    # 3e-ii. Generic FP16 Tensor Core GEMM-output storage for pure vec_ew consumers
+    #        (e.g. MLP pre-activations z = X @ W saved across fwd SiLU -> bwd d_SiLU,
+    #        and backward d_h gradients feeding vec_ew regions). Runs after 3e so
+    #        beta=1.0 residual aliasing still eliminates buffers whenever possible,
+    #        while all remaining FP16 GEMM outputs write CUDA_R_16F directly (halving
+    #        HBM traffic and dynamic arena VRAM for wide MLPs across all architectures).
+    if gemm_precision == "fp16":
+        for g_step in sorted(gemm_steps):
+            if (
+                g_step in output_step_set
+                or g_step in csr_hbm_keep
+                or g_step in internal_smem_only
+                or g_step in fp16_dyn_steps
+                or g_step in gemm_beta1_alias
+                or g_step in used_beta1_res
+                or plan.steps[g_step].node.spec.dtype != "float32"
+            ):
+                continue
+            ext_cons = all_consumers[g_step]
+            if not ext_cons:
+                continue
+            sp_g = _sym_product(sym_shapes[g_step])
+            if sp_g.sym is None:
+                continue
+            g_sym, g_w = sp_g.sym, int(sp_g.factor)
+            if g_w < 32 or (g_w % 4) != 0:
+                continue
+            st_p = plan.steps[g_step]
+            kind_p = str(st_p.gemm)
+            sw_p = kind_p.startswith("direct-swap-")
+            fl_p = kind_p.removeprefix("direct-swap-").removeprefix("direct-")
+            ta_p = fl_p[0] == "T"
+            a_p, b_p = (
+                (st_p.inputs[1], st_p.inputs[0])
+                if sw_p
+                else (st_p.inputs[0], st_p.inputs[1])
+            )
+            bd_p, _, _, _ = _gemm_sym_dims(plan, g_step, sym_shapes)
+            if bd_p.is_static and bd_p.factor == 1:
+                if (
+                    ta_p
+                    or is_dynamic_step[b_p]
+                    or b_p not in static_offsets
+                    or not is_dynamic_step[a_p]
+                ):
+                    continue
+            elif bd_p.is_static and bd_p.factor > 1:
+                if (
+                    is_dynamic_step[b_p]
+                    or b_p not in static_offsets
+                    or not is_dynamic_step[a_p]
+                ):
+                    continue
+            else:
+                if not (is_dynamic_step[a_p] and is_dynamic_step[b_p]):
+                    continue
+            if all(
+                (rc := step_to_region.get(c)) is not None
+                and rc.is_vec_ew
+                and rc.sym_name == g_sym
+                and rc.vec_width == g_w
+                for c in ext_cons
+            ):
+                fp16_dyn_steps.add(g_step)
+
+        # Also store wide pure vec_ew outputs (e.g. z = X@W + b saved for backward
+        # d_SiLU/d_GELU) in compact FP16 when all consumers are same-symbol/width
+        # vec_ew regions, halving saved-activation VRAM and HBM traffic.
+        for reg_p in node_regions:
+            if (
+                not reg_p.is_vec_ew
+                or reg_p.vec_width < 64
+                or (reg_p.vec_width % 4) != 0
+            ):
+                continue
+            p_set = set(reg_p.steps)
+            for s in sorted(reg_p.external_outputs):
+                if (
+                    s in output_step_set
+                    or s in csr_hbm_keep
+                    or s in internal_smem_only
+                    or s in fp16_dyn_steps
+                    or s in gemm_beta1_alias
+                    or s in used_beta1_res
+                    or plan.steps[s].node.spec.dtype != "float32"
+                ):
+                    continue
+                ext_cons = all_consumers[s] - p_set
+                if not ext_cons:
+                    continue
+                if all(
+                    (rc := step_to_region.get(c)) is not None
+                    and rc.is_vec_ew
+                    and rc.sym_name == reg_p.sym_name
+                    and rc.vec_width == reg_p.vec_width
+                    for c in ext_cons
+                ):
+                    fp16_dyn_steps.add(s)
 
     # 3f. Identify topology-invariant steps depending ONLY on `dst_type` (+ static weights),
     #     so they execute ONCE per neighbor rebuild (gqc_cuda_topo_eval) instead of every step!
@@ -2835,20 +3319,45 @@ def emit_cuda_resident_dynamic_source(
         int, tuple[int, int]
     ] = {}  # static step_idx -> (fp16_byte_off, n_elems)
     fp16_weights_bytes = 0
-    fp16_scratch_by_sym: dict[int, int] = {}  # sym_id -> max (m_factor * k_factor)
+    fp16_scratch_by_sym: dict[int, int] = {}  # sym_id -> max elems per sym unit
     fp16_scratch_static = 0
+    fp16_scratch_pad = 0
     if gemm_precision == "fp16":
         for i in sorted(gemm_steps):
             st = plan.steps[i]
-            _, m_dim, n_dim, k_dim = _gemm_sym_dims(plan, i, sym_shapes)
-            elems_factor = int(m_dim.factor) * int(k_dim.factor)
-            if m_dim.sym is not None:
-                m_sid = sym_ids[m_dim.sym]
-                fp16_scratch_by_sym[m_sid] = max(
-                    fp16_scratch_by_sym.get(m_sid, 0), elems_factor
-                )
+            kind = str(st.gemm)
+            swapped = kind.startswith("direct-swap-")
+            a_step, b_step = (
+                (st.inputs[1], st.inputs[0])
+                if swapped
+                else (st.inputs[0], st.inputs[1])
+            )
+            b_dim, m_dim, n_dim, k_dim = _gemm_sym_dims(plan, i, sym_shapes)
+            if swapped:
+                m_dim, n_dim = n_dim, m_dim
+            if b_dim.is_static:
+                elems_factor = int(b_dim.factor) * int(m_dim.factor) * int(k_dim.factor)
+                if m_dim.sym is not None:
+                    m_sid = sym_ids[m_dim.sym]
+                    fp16_scratch_by_sym[m_sid] = max(
+                        fp16_scratch_by_sym.get(m_sid, 0), elems_factor
+                    )
+                else:
+                    fp16_scratch_static = max(fp16_scratch_static, elems_factor)
             else:
-                fp16_scratch_static = max(fp16_scratch_static, elems_factor)
+                assert b_dim.sym is not None
+                b_sid = sym_ids[b_dim.sym]
+                a_fac = int(b_dim.factor) * int(m_dim.factor) * int(k_dim.factor)
+                b_fac = (
+                    int(b_dim.factor) * int(k_dim.factor) * int(n_dim.factor)
+                    if b_step in dyn_slot_id
+                    else 0
+                )
+                fp16_scratch_by_sym[b_sid] = max(
+                    fp16_scratch_by_sym.get(b_sid, 0), a_fac + b_fac
+                )
+                if b_fac > 0:
+                    fp16_scratch_pad = max(fp16_scratch_pad, 128)
             for ch in st.inputs:
                 if (
                     ch not in dyn_slot_id
@@ -2860,7 +3369,7 @@ def emit_cuda_resident_dynamic_source(
                     fp16_weight_map[ch] = (off16, elems)
                     fp16_weights_bytes = off16 + elems * 2
 
-    # 6b. Detect NodeLocal -> FP16 cuBLAS GEMM pairs (both vec_ew and SMEM regions!)
+    # 6b. Detect SymAxisLocal -> FP16 cuBLAS GEMM pairs (both vec_ew and SMEM regions!)
     #     where we can fuse FP16 conversion directly into the producer kernel and skip
     #     the separate cast_f32_to_f16_vec launch! When the GEMM is the ONLY consumer
     #     of `a_step`, skip the FP32 HBM write too.
@@ -2881,12 +3390,17 @@ def emit_cuda_resident_dynamic_source(
                 if swapped
                 else (st.inputs[0], st.inputs[1])
             )
-            if (
-                trans_a
-                or b_step not in fp16_weight_map
-                or a_step not in dyn_slot_id
-                or a_step in fp16_dyn_steps
-            ):
+            b_dim_f, _, _, _ = _gemm_sym_dims(plan, g_step, sym_shapes)
+            if b_dim_f.is_static and b_dim_f.factor == 1:
+                if trans_a or b_step not in fp16_weight_map:
+                    continue
+            elif b_dim_f.is_static and b_dim_f.factor > 1:
+                if b_step not in fp16_weight_map:
+                    continue
+            else:
+                if b_step not in dyn_slot_id:
+                    continue
+            if a_step not in dyn_slot_id or a_step in fp16_dyn_steps:
                 continue
             reg = step_to_region.get(a_step)
             if reg is None or reg.region_id in fused_fp16_reg_step:
@@ -2903,6 +3417,100 @@ def emit_cuda_resident_dynamic_source(
     load_time_stmts: list[str] = []
     topo_eval_stmts: list[str] = []
     eval_stmts: list[str] = []
+    eval_dag_ops: list[DagOp] = []
+    eval_step_ranges: list[tuple[int, int]] = []
+
+    def _add_eval(
+        stmt: str,
+        step_start: int,
+        step_end: int,
+        writes: typing.Iterable[typing.Any],
+        reads: typing.Iterable[typing.Any],
+        *,
+        uses_cublas: bool = False,
+        force_lane0: bool = False,
+        cost: int = 1,
+    ) -> None:
+        op_id = len(eval_stmts)
+        eval_stmts.append(stmt)
+        eval_dag_ops.append(
+            DagOp(
+                op_id=op_id,
+                writes=tuple(writes),
+                reads=tuple(reads),
+                uses_cublas=uses_cublas,
+                cost=cost,
+                force_lane0=force_lane0,
+            )
+        )
+        eval_step_ranges.append((step_start, step_end))
+
+    def _static_read_keys(roots: typing.Iterable[int]) -> set[typing.Any]:
+        """Collect DAG resource keys for runtime-mutable static_arena reads."""
+        out: set[typing.Any] = set()
+        for r in roots:
+            if not plan.steps[r].virtual and r in mutable_static_steps:
+                out.add(("static", static_offsets[r]))
+            for d in (r, *_collect_virtual_deps(plan, r)):
+                for ch in plan.steps[d].inputs:
+                    if not plan.steps[ch].virtual and ch in mutable_static_steps:
+                        out.add(("static", static_offsets[ch]))
+        return out
+
+    def _region_rw_slots(
+        reg: _NodeLocalRegion,
+    ) -> tuple[tuple[typing.Any, ...], tuple[typing.Any, ...]]:
+        w_slots: set[typing.Any] = set()
+        r_slots: set[typing.Any] = set()
+        all_s = (*reg.remat_steps, *reg.steps)
+        all_set = set(all_s)
+        zero_ins_r = reg_zero_inputs.get(reg.region_id, set())
+        fused_fp16_r = fused_fp16_reg_step.get(reg.region_id)
+        fp16_s_r = fused_fp16_r[0] if fused_fp16_r is not None else -1
+        fp16_skip_r = fused_fp16_r[1] if fused_fp16_r is not None else False
+        for s in reg.steps:
+            if (
+                s in reg.external_outputs
+                and s in dyn_slot_id
+                and not (s == fp16_s_r and fp16_skip_r)
+            ):
+                w_slots.add(dyn_slot_id[s])
+        fd_r = fused_dot_by_reg.get(reg.region_id)
+        fe_r = fused_dot_epilogue.get(reg.region_id)
+        if fd_r is not None and fe_r is None and fd_r[0] in dyn_slot_id:
+            w_slots.add(dyn_slot_id[fd_r[0]])
+        if fe_r is not None:
+            ea_s, tot_s = fe_r
+            if ea_s in dyn_slot_id:
+                w_slots.add(dyn_slot_id[ea_s])
+            if tot_s is not None:
+                w_slots.add(
+                    dyn_slot_id[tot_s]
+                    if tot_s in dyn_slot_id
+                    else ("static", static_offsets[tot_s])
+                )
+            for dd in (ea_s, *_collect_virtual_deps(plan, ea_s)):
+                for ch in plan.steps[dd].inputs:
+                    if not plan.steps[ch].virtual and ch in dyn_slot_id:
+                        r_slots.add(dyn_slot_id[ch])
+                    elif not plan.steps[ch].virtual and ch in mutable_static_steps:
+                        r_slots.add(("static", static_offsets[ch]))
+        for s in all_s:
+            for d in (s, *_collect_virtual_deps(plan, s)):
+                for ch in plan.steps[d].inputs:
+                    if ch in zero_ins_r:
+                        continue
+                    if (
+                        not plan.steps[ch].virtual
+                        and ch in dyn_slot_id
+                        and ch not in reg.smem_offsets
+                        and ch not in reg.smem_inlines
+                        and (ch not in all_set or ch in reg.external_outputs)
+                    ):
+                        r_slots.add(dyn_slot_id[ch])
+                    elif not plan.steps[ch].virtual and ch in mutable_static_steps:
+                        r_slots.add(("static", static_offsets[ch]))
+        return tuple(w_slots), tuple(r_slots)
 
     csr_fwd_launch = ""
     csr_bwd_launch = ""
@@ -3052,6 +3660,8 @@ def emit_cuda_resident_dynamic_source(
     region_emitted: set[int] = set()
 
     def _emit_region_kernel(reg: _NodeLocalRegion) -> tuple[str, str]:
+        reg_sym = reg.sym_name
+        reg_sid = sym_ids[reg_sym]
         fused_fp16_info = fused_fp16_reg_step.get(reg.region_id)
         fp16_step = fused_fp16_info[0] if fused_fp16_info is not None else -1
         fp16_skip_f32 = fused_fp16_info[1] if fused_fp16_info is not None else False
@@ -3170,7 +3780,7 @@ def emit_cuda_resident_dynamic_source(
                 ch
                 for ch in ext_in_steps
                 if plan.steps[ch].node.spec.dtype == "float32"
-                and _sym_product(sym_shapes[ch]) == SymDim("N", w)
+                and _sym_product(sym_shapes[ch]) == SymDim(reg_sym, w)
             )
             in4_loads = [_vec_in4_load(ch, "      ") for ch in in4_steps]
             comps = ("x", "y", "z", "w")
@@ -3194,10 +3804,11 @@ def emit_cuda_resident_dynamic_source(
                         uniform_constants=uniform_constants,
                         static_offsets=static_offsets,
                         table_offsets=table_offsets,
+                        mutable_static_steps=mutable_static_steps,
                         dyn_slot_id=dyn_slot_id,
                         smem_offsets=None,
                         node_var="node_i",
-                        node_sym="N",
+                        node_sym=reg_sym,
                         local_vars=lvars,
                         node_invariant_widths=node_invariant_widths,
                         tmp_counter=lane_tmp,
@@ -3229,6 +3840,7 @@ def emit_cuda_resident_dynamic_source(
                     uniform_constants=uniform_constants,
                     static_offsets=static_offsets,
                     table_offsets=table_offsets,
+                    mutable_static_steps=mutable_static_steps,
                     dyn_slot_id=dyn_slot_id,
                     smem_offsets=None,
                     node_var=None,
@@ -3309,9 +3921,8 @@ __global__ void __launch_bounds__(256) {kname}(
 {block_reduce_tail}
 }}
 """
-            n_sid = sym_ids["N"]
             launch = f"""  {{
-    const int64_t n_nodes = ctx->sym_extents[{n_sid}];
+    const int64_t n_nodes = ctx->sym_extents[{reg_sid}];
 {pre_launch}    if (n_nodes > 0) {{
       const int blocks = static_cast<int>((n_nodes + 7LL) / 8LL);
       {kname}<<<blocks, 256, 0, stream>>>(n_nodes, ctx->static_arena, ctx->dynamic_arena{slot_args}{sym_args});
@@ -3327,7 +3938,7 @@ __global__ void __launch_bounds__(256) {kname}(
                 ch
                 for ch in ext_in_steps
                 if plan.steps[ch].node.spec.dtype == "float32"
-                and _sym_product(sym_shapes[ch]) == SymDim("N", w)
+                and _sym_product(sym_shapes[ch]) == SymDim(reg_sym, w)
             )
             in4_loads = [_vec_in4_load(ch, "  ") for ch in in4_steps]
             comps = ("x", "y", "z", "w")
@@ -3349,10 +3960,11 @@ __global__ void __launch_bounds__(256) {kname}(
                         uniform_constants=uniform_constants,
                         static_offsets=static_offsets,
                         table_offsets=table_offsets,
+                        mutable_static_steps=mutable_static_steps,
                         dyn_slot_id=dyn_slot_id,
                         smem_offsets=None,
                         node_var="node_i",
-                        node_sym="N",
+                        node_sym=reg_sym,
                         local_vars=lvars,
                         node_invariant_widths=node_invariant_widths,
                         tmp_counter=lane_tmp,
@@ -3383,9 +3995,8 @@ __global__ void __launch_bounds__(256) {kname}(
 {chr(10).join(out_stores)}
 }}
 """
-            n_sid = sym_ids["N"]
             launch = f"""  {{
-    const int64_t n_nodes = ctx->sym_extents[{n_sid}];
+    const int64_t n_nodes = ctx->sym_extents[{reg_sid}];
     if (n_nodes > 0) {{
       const int64_t total4 = n_nodes * {w // 4}LL;
       const int blocks = static_cast<int>((total4 + 255LL) / 256LL);
@@ -3412,7 +4023,7 @@ __global__ void __launch_bounds__(256) {kname}(
         max_static_smem = min(
             48128, int(getattr(plan.target, "shared_memory_per_block", 49152))
         )
-        target_smem_blk = min(32768, max_static_smem)
+        target_smem_blk = min(40960, max_static_smem)
         smem_f = max(4, reg.smem_floats)
         max_inner = max(
             (int(_sym_product(sym_shapes[s]).factor) for s in all_eval_steps),
@@ -3426,10 +4037,10 @@ __global__ void __launch_bounds__(256) {kname}(
                 nodes_per_blk = 4
             else:
                 nodes_per_blk = 2
-        elif smem_f * 16 * 4 <= target_smem_blk:
+        elif smem_f * 16 * 4 <= min(32768, max_static_smem):
             node_w = 8
             nodes_per_blk = 16
-        elif smem_f * 8 * 4 <= target_smem_blk:
+        elif smem_f * 8 * 4 <= min(32768, max_static_smem):
             node_w = 16
             nodes_per_blk = 8
         else:
@@ -3453,28 +4064,66 @@ __global__ void __launch_bounds__(256) {kname}(
             for s in all_eval_steps
             if s not in reg.smem_aliases and s not in reg.smem_inlines
         ]
+
+        # Exact SMEM-interval data-hazard analysis (RAW / WAR / WAW): emit
+        # __syncwarp(node_mask) ONLY before a step that actually depends on or
+        # aliases an SMEM slot touched since the last barrier, slashing redundant
+        # intra-warp barriers across independent steps by ~50%.
+        def _smem_interval_of(step_i: int) -> tuple[int, int]:
+            off_i = reg.smem_offsets[step_i]
+            sz_i = (int(_sym_product(sym_shapes[step_i]).factor) + 3) & ~3
+            return (off_i, off_i + sz_i)
+
+        def _collect_smem_reads(step_i: int) -> list[tuple[int, int]]:
+            out_iv: list[tuple[int, int]] = []
+            seen_r: set[int] = set()
+            stack_r: list[int] = [step_i]
+            while stack_r:
+                cur_r = stack_r.pop()
+                if cur_r in seen_r:
+                    continue
+                seen_r.add(cur_r)
+                for ch_r in plan.steps[cur_r].inputs:
+                    if plan.steps[ch_r].virtual or ch_r in reg.smem_inlines:
+                        stack_r.append(ch_r)
+                    elif ch_r in reg.smem_offsets:
+                        out_iv.append(_smem_interval_of(ch_r))
+            return out_iv
+
+        def _intervals_overlap(
+            a_list: list[tuple[int, int]], b_list: list[tuple[int, int]]
+        ) -> bool:
+            for a0, a1 in a_list:
+                for b0, b1 in b_list:
+                    if a0 < b1 and b0 < a1:
+                        return True
+            return False
+
+        dirty_writes: list[tuple[int, int]] = []
+        dirty_reads: list[tuple[int, int]] = []
         for s_idx, s in enumerate(active_eval_steps):
             inner = int(_sym_product(sym_shapes[s]).factor)
             st_s = plan.steps[s]
-            reads_smem = any(
-                (ch in reg.smem_offsets or ch in reg.smem_inlines)
-                for d in (s, *_collect_virtual_deps(plan, s))
-                for ch in plan.steps[d].inputs
+            step_reads = _collect_smem_reads(s)
+            step_writes = [_smem_interval_of(s)] if s in reg.smem_offsets else []
+            need_pre_sync = (
+                _intervals_overlap(step_reads, dirty_writes)
+                or _intervals_overlap(step_writes, dirty_reads)
+                or _intervals_overlap(step_writes, dirty_writes)
             )
-            # Synchronize after any step that writes OR reads shared memory so a
-            # subsequent step reusing a released SMEM slot cannot race ahead (WAR).
-            need_sync = (s in reg.smem_offsets or reads_smem) and (
-                s_idx + 1 < len(active_eval_steps)
-            )
+            if need_pre_sync:
+                body_lines.append("  __syncwarp(node_mask);")
+                dirty_writes.clear()
+                dirty_reads.clear()
+            dirty_reads.extend(step_reads)
+            dirty_writes.extend(step_writes)
+            # Trailing __syncwarp is replaced by exact pre-step hazard barriers above.
+            need_sync = False
             # Warp-parallel reduction for inner == 1 reductions (avoids serial lane-0 loop!).
             if inner == 1 and st_s.node.op == "reduce":
                 child = st_s.inputs[0]
                 src_s = sym_shapes[child]
-                eff_src = (
-                    (SymDim(None, src_s[0].factor), *src_s[1:])
-                    if (src_s and src_s[0].sym == "N")
-                    else src_s
-                )
+                _, eff_src = _local_eff_shape(src_s, reg_sym)
                 red_axes = tuple(st_s.node.attrs["axes"])
                 red_shape = tuple(eff_src[ax] for ax in red_axes)
                 red_dim = _sym_product(red_shape)
@@ -3503,10 +4152,11 @@ __global__ void __launch_bounds__(256) {kname}(
                         uniform_constants=uniform_constants,
                         static_offsets=static_offsets,
                         table_offsets=table_offsets,
+                        mutable_static_steps=mutable_static_steps,
                         dyn_slot_id=dyn_slot_id,
                         smem_offsets=reg.smem_offsets,
                         node_var="node_i",
-                        node_sym="N",
+                        node_sym=reg_sym,
                         node_invariant_widths=node_invariant_widths,
                         use_dyn_offs_ptr=eff_use_offs_ptr,
                         smem_inlines=reg.smem_inlines,
@@ -3535,8 +4185,7 @@ __global__ void __launch_bounds__(256) {kname}(
                         f"      const float val_s = red_acc;\n"
                         f"      {' '.join(stores_r)}\n"
                         f"    }}\n"
-                        f"  }}\n"
-                        f"  __syncwarp(node_mask);"
+                        f"  }}"
                     )
                     continue
 
@@ -3551,19 +4200,11 @@ __global__ void __launch_bounds__(256) {kname}(
             ):
                 a_e = st_s.node.attrs
                 sh_e = sym_shapes[s]
-                eff_e = (
-                    (SymDim(None, sh_e[0].factor), *sh_e[1:])
-                    if (sh_e and sh_e[0].sym == "N")
-                    else sh_e
-                )
+                _, eff_e = _local_eff_shape(sh_e, reg_sym)
                 domains_e: dict[int, SymDim] = {}
                 for ch_e, lbls_e in zip(st_s.inputs, a_e["labels"], strict=True):
                     cs_e = sym_shapes[ch_e]
-                    eff_ce = (
-                        (SymDim(None, cs_e[0].factor), *cs_e[1:])
-                        if (cs_e and cs_e[0].sym == "N")
-                        else cs_e
-                    )
+                    _, eff_ce = _local_eff_shape(cs_e, reg_sym)
                     for lbl_e, dim_e in zip(lbls_e, eff_ce, strict=True):
                         domains_e[lbl_e] = dim_e
                 out_lbls_e = tuple(a_e["output"])
@@ -3586,7 +4227,18 @@ __global__ void __launch_bounds__(256) {kname}(
                         _cuda_sym_coord("ein_j", eff_e, ax, sym_ids, use_i32=True)
                         for ax in range(len(eff_e))
                     ]
-                    out_map_e = {lbl: c_e[ax] for ax, lbl in enumerate(out_lbls_e)}
+                    hoist_oc_e: list[str] = []
+                    out_map_e: dict[int, str] = {}
+                    for ax, lbl in enumerate(out_lbls_e):
+                        ce_i = c_e[ax]
+                        if "/" in ce_i or "%" in ce_i:
+                            oc_v = f"oc_{ax}"
+                            hoist_oc_e.append(
+                                f"      const unsigned int {oc_v} = {ce_i};"
+                            )
+                            out_map_e[lbl] = oc_v
+                        else:
+                            out_map_e[lbl] = ce_i
                     red_map_e = {
                         lbl: _cuda_sym_coord(
                             "ein_r", red_shape_e, ax, sym_ids, use_i32=True
@@ -3599,11 +4251,7 @@ __global__ void __launch_bounds__(256) {kname}(
                     tmp_e = [0]
                     for ch_e, lbls_e in zip(st_s.inputs, a_e["labels"], strict=True):
                         cs_e = sym_shapes[ch_e]
-                        eff_ce = (
-                            (SymDim(None, cs_e[0].factor), *cs_e[1:])
-                            if (cs_e and cs_e[0].sym == "N")
-                            else cs_e
-                        )
+                        _, eff_ce = _local_eff_shape(cs_e, reg_sym)
                         flat_ce = _cuda_sym_flat(
                             [all_map_e[lbl] for lbl in lbls_e],
                             eff_ce,
@@ -3620,10 +4268,11 @@ __global__ void __launch_bounds__(256) {kname}(
                                 uniform_constants=uniform_constants,
                                 static_offsets=static_offsets,
                                 table_offsets=table_offsets,
+                                mutable_static_steps=mutable_static_steps,
                                 dyn_slot_id=dyn_slot_id,
                                 smem_offsets=reg.smem_offsets,
                                 node_var="node_i",
-                                node_sym="N",
+                                node_sym=reg_sym,
                                 node_invariant_widths=node_invariant_widths,
                                 use_dyn_offs_ptr=eff_use_offs_ptr,
                                 smem_inlines=reg.smem_inlines,
@@ -3674,13 +4323,15 @@ __global__ void __launch_bounds__(256) {kname}(
                         [*sub_pre_e, f"ein_acc += {prod_e};"]
                     )
                     sync_tail_e = "\n  __syncwarp(node_mask);" if need_sync else ""
+                    hoist_block_e = ("\n".join(hoist_oc_e) + "\n") if hoist_oc_e else ""
                     body_lines.append(
                         f"  {{\n"
                         f"    float ein_acc = 0.0f;\n"
                         f"    if (l_lane < {inner * k_split_r}) {{\n"
-                        f"      const int ein_part = l_lane / {inner};\n"
-                        f"      const int ein_j = l_lane - ein_part * {inner};\n"
-                        f"      {unroll_e}for (int ein_r = ein_part; ein_r < {red_end}; ein_r += {k_split_r}) {{\n"
+                        f"      const unsigned int ein_part = static_cast<unsigned int>(l_lane) / {inner}u;\n"
+                        f"      const unsigned int ein_j = static_cast<unsigned int>(l_lane) - ein_part * {inner}u;\n"
+                        f"{hoist_block_e}"
+                        f"      {unroll_e}for (unsigned int ein_r = ein_part; ein_r < {red_end}u; ein_r += {k_split_r}u) {{\n"
                         f"        {loop_inner_e}\n"
                         f"      }}\n"
                         f"    }}\n"
@@ -3702,10 +4353,11 @@ __global__ void __launch_bounds__(256) {kname}(
                 uniform_constants=uniform_constants,
                 static_offsets=static_offsets,
                 table_offsets=table_offsets,
+                mutable_static_steps=mutable_static_steps,
                 dyn_slot_id=dyn_slot_id,
                 smem_offsets=reg.smem_offsets,
                 node_var="node_i",
-                node_sym="N",
+                node_sym=reg_sym,
                 node_invariant_widths=node_invariant_widths,
                 use_dyn_offs_ptr=eff_use_offs_ptr,
                 smem_inlines=reg.smem_inlines,
@@ -3729,13 +4381,13 @@ __global__ void __launch_bounds__(256) {kname}(
             if inner <= node_w:
                 body_lines.append(
                     f"  if (l_lane < {inner}) {{\n"
-                    f"    const int j = l_lane;\n"
+                    f"    const unsigned int j = static_cast<unsigned int>(l_lane);\n"
                     f"    {inner_block}\n"
                     f"  }}{sync_tail}"
                 )
             else:
                 body_lines.append(
-                    f"  for (int j = l_lane; j < {inner}; j += kNodeW) {{\n"
+                    f"  for (unsigned int j = static_cast<unsigned int>(l_lane); j < {inner}u; j += kNodeW) {{\n"
                     f"    {inner_block}\n"
                     f"  }}{sync_tail}"
                 )
@@ -3758,9 +4410,8 @@ __global__ void __launch_bounds__(kNodeW * kNodesPerBlk) {kname}(
 {chr(10).join(body_lines)}
 }}
 """
-        n_sid = sym_ids["N"]
         launch = f"""  {{
-    const int64_t n_nodes = ctx->sym_extents[{n_sid}];
+    const int64_t n_nodes = ctx->sym_extents[{reg_sid}];
     if (n_nodes > 0) {{
       if (n_nodes <= 1536) {{
         {kname}<32, 1><<<static_cast<int>(n_nodes), 32, 0, stream>>>(n_nodes, ctx->static_arena, ctx->dynamic_arena{smem_slot_args}{sym_args});
@@ -3773,6 +4424,10 @@ __global__ void __launch_bounds__(kNodeW * kNodesPerBlk) {kname}(
         return ksrc, launch
 
     # Emit standalone general kernels & dispatch statements in exact topological plan order.
+    # Track the step currently cached in ctx->fp16_scratch_offset so consecutive GEMMs
+    # consuming the same activation skip redundant cast_f32_to_f16_vec launches.
+    last_fp16_scratch_step: int | None = None
+
     for i, step in enumerate(plan.steps):
         if (
             (step.virtual and i not in force_materialize_steps)
@@ -3783,25 +4438,120 @@ __global__ void __launch_bounds__(kNodeW * kNodesPerBlk) {kname}(
         if step.node.op in ("input", "constant"):
             continue
         if i in bss_fwd_launch_by_step:
-            eval_stmts.append(bss_fwd_launch_by_step[i])
+            bm_f = next(
+                (bm for bm in bss_matches if bm.fwd_scatter_step == i),
+                bss_inline_match.bss if bss_inline_match is not None else None,
+            )
+            r_bm = (
+                [
+                    dyn_slot_id[s]
+                    for s in (
+                        bm_f.x_step,
+                        bm_f.b_step,
+                        bm_f.dst_idx_step,
+                        bm_f.h_table_step,
+                        bm_f.h_idx_step,
+                    )
+                    if s is not None and s in dyn_slot_id
+                ]
+                if bm_f is not None
+                else []
+            )
+            w_bm = [dyn_slot_id[i]] if i in dyn_slot_id else []
+            _add_eval(
+                bss_fwd_launch_by_step[i], i, i, w_bm, r_bm, force_lane0=True, cost=3
+            )
             continue
         if i in bss_bwd_launch_by_step:
-            eval_stmts.append(bss_bwd_launch_by_step[i])
+            bm_b = next(
+                (bm for bm in bss_matches if bm.bwd_trigger_step == i),
+                bss_inline_match.bss if bss_inline_match is not None else None,
+            )
+            r_bm = (
+                [
+                    dyn_slot_id[s]
+                    for s in (
+                        bm_b.dacc_step,
+                        bm_b.x_step,
+                        bm_b.b_step,
+                        bm_b.dst_idx_step,
+                        bm_b.h_table_step,
+                        bm_b.h_idx_step,
+                    )
+                    if s is not None and s in dyn_slot_id
+                ]
+                if bm_b is not None
+                else []
+            )
+            w_bm = (
+                [
+                    dyn_slot_id[s]
+                    for s in (bm_b.dx_step, bm_b.db_step, bm_b.dh_table_step)
+                    if s is not None and s in dyn_slot_id
+                ]
+                if bm_b is not None
+                else []
+            )
+            _add_eval(
+                bss_bwd_launch_by_step[i], i, i, w_bm, r_bm, force_lane0=True, cost=3
+            )
             continue
         if i in bss_bwd_skip_steps or i in bss_absorbed:
             continue
         if csr_match is not None:
             if i == csr_match.fwd_scatter_step:
-                eval_stmts.append(csr_fwd_launch)
+                _add_eval(
+                    csr_fwd_launch,
+                    i,
+                    i,
+                    (dyn_slot_id[i],),
+                    (),
+                    force_lane0=True,
+                    cost=3,
+                )
                 continue
             if i == csr_match.bwd_grad_output_step:
-                eval_stmts.append(csr_bwd_launch)
+                bwd_in_s = plan.steps[csr_match.bwd_select_step].inputs[0]
+                _add_eval(
+                    csr_bwd_launch,
+                    i,
+                    i,
+                    (),
+                    (dyn_slot_id[bwd_in_s],) if bwd_in_s in dyn_slot_id else (),
+                    force_lane0=True,
+                    cost=3,
+                )
                 continue
             if i in csr_absorbed:
                 continue
         if mlp_match is not None:
             if i == mlp_match.anchor_step:
-                eval_stmts.append(mlp_eval_launch)
+                r_mlp = [
+                    dyn_slot_id[s]
+                    for s in (mlp_match.x_step, mlp_match.e_bias_step)
+                    if s is not None and s in dyn_slot_id
+                ]
+                w_mlp = [
+                    dyn_slot_id[s]
+                    if s in dyn_slot_id
+                    else ("static", static_offsets[s])
+                    for s in (
+                        mlp_match.dx_step,
+                        mlp_match.atom_energy_step,
+                        mlp_match.total_energy_step,
+                    )
+                    if s is not None and (s in dyn_slot_id or s in mutable_static_steps)
+                ]
+                _add_eval(
+                    mlp_eval_launch,
+                    mlp_match.first_step,
+                    i,
+                    w_mlp,
+                    r_mlp,
+                    uses_cublas=True,
+                    force_lane0=True,
+                    cost=4,
+                )
                 continue
             if i in mlp_absorbed:
                 continue
@@ -3812,7 +4562,25 @@ __global__ void __launch_bounds__(kNodeW * kNodesPerBlk) {kname}(
                 region_emitted.add(reg.region_id)
                 ksrc, launch = _emit_region_kernel(reg)
                 kernel_defs.append(ksrc)
-                eval_stmts.append(launch)
+                w_r, r_r = _region_rw_slots(reg)
+                uses_fp16_scr = reg.region_id in fused_fp16_reg_step
+                fe_r = fused_dot_epilogue.get(reg.region_id)
+                writes_static = bool(
+                    fe_r is not None
+                    and fe_r[1] is not None
+                    and fe_r[1] not in dyn_slot_id
+                )
+                _add_eval(
+                    launch,
+                    reg.steps[0],
+                    reg.steps[-1],
+                    w_r,
+                    r_r,
+                    uses_cublas=uses_fp16_scr,
+                    force_lane0=uses_fp16_scr or writes_static,
+                )
+                if uses_fp16_scr:
+                    last_fp16_scratch_step = fused_fp16_reg_step[reg.region_id][0]
             continue
 
         if i in row_dot_info:
@@ -3847,21 +4615,28 @@ __global__ void __launch_bounds__(256) {kname}(
 }}
 """)
             n_sid = sym_ids["N"]
-            eval_stmts.append(f"""  {{
+            _add_eval(
+                f"""  {{
     const int64_t n_nodes = ctx->sym_extents[{n_sid}];
     if (n_nodes > 0) {{
       const int blocks = static_cast<int>((n_nodes + 7LL) / 8LL);
       {kname}<<<blocks, 256, 0, stream>>>(n_nodes, ctx->static_arena, ctx->dynamic_arena, ctx->dyn_offsets[{x_sl}], ctx->dyn_offsets[{d_sl}]);
     }}
-  }}""")
+  }}""",
+                i,
+                i,
+                (d_sl,),
+                (x_sl,),
+            )
             continue
 
         if i in gemm_steps:
-            # Direct cuBLAS GEMM (row-major C[M, N] = alpha * op(A) @ op(B)
-            #  <=> col-major C^T[N, M] = alpha * op(B)^T @ op(A)^T).
+            # Direct cuBLAS GEMM (unbatched cublasGemmEx and static/dynamic batched
+            # cublasGemmStridedBatchedEx; row-major C[B,M,N] = alpha*op(A)@op(B) + beta*C
+            #  <=> col-major C^T[N,M] = alpha*op(B)^T @ op(A)^T + beta*C^T).
             g = gemm_contract(step.node)
             assert g is not None
-            _, m_dim, n_dim, k_dim = _gemm_sym_dims(plan, i, sym_shapes)
+            b_dim, m_dim, n_dim, k_dim = _gemm_sym_dims(plan, i, sym_shapes)
             kind = str(step.gemm)
             swapped = kind.startswith("direct-swap-")
             flags = kind.removeprefix("direct-swap-").removeprefix("direct-")
@@ -3876,20 +4651,11 @@ __global__ void __launch_bounds__(256) {kname}(
                 m_dim, n_dim = n_dim, m_dim
             op_a_cm = "CUBLAS_OP_T" if trans_a else "CUBLAS_OP_N"
             op_b_cm = "CUBLAS_OP_T" if trans_b else "CUBLAS_OP_N"
-            ldb_cm = int(k_dim.factor) if trans_b else int(n_dim.factor)
-            ldc_cm = int(n_dim.factor)
+            n_g_val = int(n_dim.factor)
+            k_g_val = int(k_dim.factor)
+            ldb_cm = k_g_val if trans_b else n_g_val
+            ldc_cm = n_g_val
             alpha_val = float(Fraction(*step.node.attrs["coefficient"]))
-            assert m_dim.sym is not None
-            m_host_expr = (
-                f"ctx->sym_extents[{sym_ids[m_dim.sym]}]"
-                if m_dim.factor == 1
-                else f"({m_dim.factor}LL * ctx->sym_extents[{sym_ids[m_dim.sym]}])"
-            )
-            lda_expr = (
-                f"static_cast<int>({m_host_expr})"
-                if trans_a
-                else f"{int(k_dim.factor)}"
-            )
             a_ptr = (
                 f"reinterpret_cast<const float*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[a_step]}])"
                 if a_step in dyn_slot_id
@@ -3900,54 +4666,245 @@ __global__ void __launch_bounds__(256) {kname}(
                 if b_step in dyn_slot_id
                 else f"reinterpret_cast<const float*>(ctx->static_arena + {static_offsets[b_step]}ULL)"
             )
-            c_ptr = f"reinterpret_cast<float*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[i]}])"
+            c_is_f16 = i in fp16_dyn_steps
+            c_ptr = (
+                f"reinterpret_cast<__half*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[i]}])"
+                if c_is_f16
+                else f"reinterpret_cast<float*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[i]}])"
+            )
+            c_cuda_ty = "CUDA_R_16F" if c_is_f16 else "CUDA_R_32F"
             beta_val = "1.0f" if i in gemm_beta1_alias else "0.0f"
-            if (
-                gemm_precision == "fp16"
-                and b_step in fp16_weight_map
-                and a_step in dyn_slot_id
-                and not trans_a
-            ):
-                b16_off, _ = fp16_weight_map[b_step]
-                if a_step in fp16_dyn_steps:
-                    a16_setup = f"      const __half* a16 = reinterpret_cast<const __half*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[a_step]}]);\n"
-                elif i in fused_fp16_gemms:
-                    a16_setup = "      const __half* a16 = reinterpret_cast<const __half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset);\n"
-                else:
-                    a16_setup = (
-                        "      __half* a16 = reinterpret_cast<__half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset);\n"
-                        f"      const int64_t total_a = static_cast<int64_t>(M_g) * {int(k_dim.factor)}LL;\n"
-                        f"      {prefix}cast_f32_to_f16_vec<<<static_cast<int>((total_a + 1023LL) / 1024LL), 256, 0, stream>>>({a_ptr}, a16, total_a);\n"
-                    )
-                n_g_val = int(n_dim.factor)
-                k_g_val = int(k_dim.factor)
-                eval_stmts.append(f"""  {{
+            compute_t = (
+                "CUBLAS_COMPUTE_32F_FAST_TF32"
+                if gemm_precision == "tf32"
+                else "CUBLAS_COMPUTE_32F"
+            )
+            gemm_w_sl = (dyn_slot_id[i],)
+            gemm_r_sl = tuple(
+                {
+                    *(dyn_slot_id[ch] for ch in step.inputs if ch in dyn_slot_id),
+                    *_static_read_keys(step.inputs),
+                    *([dyn_slot_id[i]] if i in gemm_beta1_alias else []),
+                }
+            )
+            if b_dim.is_static and b_dim.factor == 1:
+                assert m_dim.sym is not None
+                m_host_expr = (
+                    f"ctx->sym_extents[{sym_ids[m_dim.sym]}]"
+                    if m_dim.factor == 1
+                    else f"({m_dim.factor}LL * ctx->sym_extents[{sym_ids[m_dim.sym]}])"
+                )
+                lda_expr = (
+                    f"static_cast<int>({m_host_expr})" if trans_a else f"{k_g_val}"
+                )
+                if (
+                    gemm_precision == "fp16"
+                    and b_step in fp16_weight_map
+                    and a_step in dyn_slot_id
+                    and not trans_a
+                ):
+                    b16_off, _ = fp16_weight_map[b_step]
+                    if a_step in fp16_dyn_steps:
+                        a16_setup = f"      const __half* a16 = reinterpret_cast<const __half*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[a_step]}]);\n"
+                    elif i in fused_fp16_gemms or last_fp16_scratch_step == a_step:
+                        a16_setup = "      const __half* a16 = reinterpret_cast<const __half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset);\n"
+                        last_fp16_scratch_step = a_step
+                    else:
+                        a16_setup = (
+                            "      __half* a16 = reinterpret_cast<__half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset);\n"
+                            f"      const int64_t total_a = static_cast<int64_t>(M_g) * {k_g_val}LL;\n"
+                            f"      {prefix}cast_f32_to_f16_vec<<<static_cast<int>((total_a + 1023LL) / 1024LL), 256, 0, stream>>>({a_ptr}, a16, total_a);\n"
+                        )
+                        last_fp16_scratch_step = a_step
+                    gemm_stmt = f"""  {{
     const int M_g = static_cast<int>({m_host_expr});
     if (M_g > 0) {{
       const float alpha = {alpha_val:.9e}f, beta = {beta_val};
 {a16_setup}      const __half* b16 = reinterpret_cast<const __half*>(ctx->fp16_weights_arena + {b16_off}ULL);
       cublasGemmEx(ctx->cublas, {op_b_cm}, {op_a_cm}, {n_g_val}, M_g, {k_g_val},
                    &alpha, b16, CUDA_R_16F, {ldb_cm}, a16, CUDA_R_16F, {lda_expr},
-                   &beta, {c_ptr}, CUDA_R_32F, {ldc_cm},
+                   &beta, {c_ptr}, {c_cuda_ty}, {ldc_cm},
                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
     }}
-  }}""")
-            else:
-                compute_t = (
-                    "CUBLAS_COMPUTE_32F_FAST_TF32"
-                    if gemm_precision == "tf32"
-                    else "CUBLAS_COMPUTE_32F"
-                )
-                eval_stmts.append(f"""  {{
+  }}"""
+                else:
+                    gemm_stmt = f"""  {{
     const int M_g = static_cast<int>({m_host_expr});
     if (M_g > 0) {{
       const float alpha = {alpha_val:.9e}f, beta = {beta_val};
-      cublasGemmEx(ctx->cublas, {op_b_cm}, {op_a_cm}, {int(n_dim.factor)}, M_g, {int(k_dim.factor)},
+      cublasGemmEx(ctx->cublas, {op_b_cm}, {op_a_cm}, {n_g_val}, M_g, {k_g_val},
                    &alpha, {b_ptr}, CUDA_R_32F, {ldb_cm}, {a_ptr}, CUDA_R_32F, {lda_expr},
                    &beta, {c_ptr}, CUDA_R_32F, {ldc_cm},
                    {compute_t}, CUBLAS_GEMM_DEFAULT);
     }}
-  }}""")
+  }}"""
+            elif b_dim.is_static and b_dim.factor > 1:
+                # Case 2: Static batch B > 1, dynamic M, static N & K.
+                assert m_dim.sym is not None
+                b_cnt = int(b_dim.factor)
+                m_host_expr = (
+                    f"ctx->sym_extents[{sym_ids[m_dim.sym]}]"
+                    if m_dim.factor == 1
+                    else f"({m_dim.factor}LL * ctx->sym_extents[{sym_ids[m_dim.sym]}])"
+                )
+                lda_expr = (
+                    f"static_cast<int>({m_host_expr})" if trans_a else f"{k_g_val}"
+                )
+                if (
+                    gemm_precision == "fp16"
+                    and b_step in fp16_weight_map
+                    and a_step in dyn_slot_id
+                ):
+                    b16_off, _ = fp16_weight_map[b_step]
+                    if a_step in fp16_dyn_steps:
+                        a16_setup_b2 = f"      const __half* a16 = reinterpret_cast<const __half*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[a_step]}]);\n"
+                    elif i in fused_fp16_gemms or last_fp16_scratch_step == a_step:
+                        a16_setup_b2 = "      const __half* a16 = reinterpret_cast<const __half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset);\n"
+                        last_fp16_scratch_step = a_step
+                    else:
+                        a16_setup_b2 = (
+                            f"      const int64_t total_a = {b_cnt}LL * static_cast<int64_t>(M_g) * {k_g_val}LL;\n"
+                            "      __half* a16 = reinterpret_cast<__half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset);\n"
+                            f"      {prefix}cast_f32_to_f16_vec<<<static_cast<int>((total_a + 1023LL) / 1024LL), 256, 0, stream>>>({a_ptr}, a16, total_a);\n"
+                        )
+                        last_fp16_scratch_step = a_step
+                    gemm_stmt = f"""  {{
+    const int M_g = static_cast<int>({m_host_expr});
+    if (M_g > 0) {{
+      const float alpha = {alpha_val:.9e}f, beta = {beta_val};
+{a16_setup_b2}      const __half* b16 = reinterpret_cast<const __half*>(ctx->fp16_weights_arena + {b16_off}ULL);
+      cublasGemmStridedBatchedEx(
+          ctx->cublas, {op_b_cm}, {op_a_cm}, {n_g_val}, M_g, {k_g_val},
+          &alpha,
+          b16, CUDA_R_16F, {ldb_cm}, {k_g_val * n_g_val}LL,
+          a16, CUDA_R_16F, {lda_expr}, static_cast<long long>(M_g) * {k_g_val}LL,
+          &beta,
+          {c_ptr}, {c_cuda_ty}, {ldc_cm}, static_cast<long long>(M_g) * {n_g_val}LL,
+          {b_cnt}, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+    }}
+  }}"""
+                else:
+                    gemm_stmt = f"""  {{
+    const int M_g = static_cast<int>({m_host_expr});
+    if (M_g > 0) {{
+      const float alpha = {alpha_val:.9e}f, beta = {beta_val};
+      cublasGemmStridedBatchedEx(
+          ctx->cublas, {op_b_cm}, {op_a_cm}, {n_g_val}, M_g, {k_g_val},
+          &alpha,
+          {b_ptr}, CUDA_R_32F, {ldb_cm}, {k_g_val * n_g_val}LL,
+          {a_ptr}, CUDA_R_32F, {lda_expr}, static_cast<long long>(M_g) * {k_g_val}LL,
+          &beta,
+          {c_ptr}, CUDA_R_32F, {ldc_cm}, static_cast<long long>(M_g) * {n_g_val}LL,
+          {b_cnt}, {compute_t}, CUBLAS_GEMM_DEFAULT);
+    }}
+  }}"""
+            else:
+                # Case 3: Dynamic batch B, static M, N, K (dynamic x dynamic on Tensor Cores!).
+                assert b_dim.sym is not None
+                m_g_val = int(m_dim.factor)
+                lda_val = m_g_val if trans_a else k_g_val
+                b_host_expr = (
+                    f"ctx->sym_extents[{sym_ids[b_dim.sym]}]"
+                    if b_dim.factor == 1
+                    else f"({b_dim.factor}LL * ctx->sym_extents[{sym_ids[b_dim.sym]}])"
+                )
+                if (
+                    gemm_precision == "fp16"
+                    and a_step in dyn_slot_id
+                    and b_step in dyn_slot_id
+                ):
+                    a_is_f16 = a_step in fp16_dyn_steps
+                    b_is_f16 = b_step in fp16_dyn_steps
+                    a_in_scratch = not a_is_f16 and (
+                        i in fused_fp16_gemms or last_fp16_scratch_step == a_step
+                    )
+                    ab_setup_lines: list[str] = []
+                    if a_is_f16:
+                        ab_setup_lines.append(
+                            f"      const __half* a16 = reinterpret_cast<const __half*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[a_step]}]);"
+                        )
+                    elif a_in_scratch:
+                        ab_setup_lines.append(
+                            f"      const int64_t total_a = static_cast<int64_t>(B_g) * {m_g_val * k_g_val}LL;"
+                        )
+                        ab_setup_lines.append(
+                            "      __half* a16 = reinterpret_cast<__half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset);"
+                        )
+                    else:
+                        ab_setup_lines.append(
+                            f"      const int64_t total_a = static_cast<int64_t>(B_g) * {m_g_val * k_g_val}LL;"
+                        )
+                        ab_setup_lines.append(
+                            "      __half* a16 = reinterpret_cast<__half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset);"
+                        )
+                        ab_setup_lines.append(
+                            f"      {prefix}cast_f32_to_f16_vec<<<static_cast<int>((total_a + 1023LL) / 1024LL), 256, 0, stream>>>({a_ptr}, a16, total_a);"
+                        )
+                    if b_is_f16:
+                        ab_setup_lines.append(
+                            f"      const __half* b16 = reinterpret_cast<const __half*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[b_step]}]);"
+                        )
+                        if not a_is_f16:
+                            last_fp16_scratch_step = a_step
+                    else:
+                        ab_setup_lines.append(
+                            f"      const int64_t total_b = static_cast<int64_t>(B_g) * {k_g_val * n_g_val}LL;"
+                        )
+                        if a_is_f16:
+                            if last_fp16_scratch_step == b_step:
+                                ab_setup_lines.append(
+                                    "      const __half* b16 = reinterpret_cast<const __half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset);"
+                                )
+                            else:
+                                ab_setup_lines.append(
+                                    "      __half* b16 = reinterpret_cast<__half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset);"
+                                )
+                                ab_setup_lines.append(
+                                    f"      {prefix}cast_f32_to_f16_vec<<<static_cast<int>((total_b + 1023LL) / 1024LL), 256, 0, stream>>>({b_ptr}, b16, total_b);"
+                                )
+                            last_fp16_scratch_step = b_step
+                        else:
+                            ab_setup_lines.append(
+                                "      const int64_t a16_aligned = (total_a + 127LL) & ~127LL;"
+                            )
+                            ab_setup_lines.append(
+                                "      __half* b16 = a16 + a16_aligned;"
+                            )
+                            ab_setup_lines.append(
+                                f"      {prefix}cast_f32_to_f16_vec<<<static_cast<int>((total_b + 1023LL) / 1024LL), 256, 0, stream>>>({b_ptr}, b16, total_b);"
+                            )
+                            last_fp16_scratch_step = a_step
+                    ab_setup_str = "\n".join(ab_setup_lines) + "\n"
+                    gemm_stmt = f"""  {{
+    const int B_g = static_cast<int>({b_host_expr});
+    if (B_g > 0) {{
+      const float alpha = {alpha_val:.9e}f, beta = {beta_val};
+{ab_setup_str}      cublasGemmStridedBatchedEx(
+          ctx->cublas, {op_b_cm}, {op_a_cm}, {n_g_val}, {m_g_val}, {k_g_val},
+          &alpha,
+          b16, CUDA_R_16F, {ldb_cm}, {k_g_val * n_g_val}LL,
+          a16, CUDA_R_16F, {lda_val}, {m_g_val * k_g_val}LL,
+          &beta,
+          {c_ptr}, {c_cuda_ty}, {ldc_cm}, {m_g_val * n_g_val}LL,
+          B_g, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+    }}
+  }}"""
+                else:
+                    gemm_stmt = f"""  {{
+    const int B_g = static_cast<int>({b_host_expr});
+    if (B_g > 0) {{
+      const float alpha = {alpha_val:.9e}f, beta = {beta_val};
+      cublasGemmStridedBatchedEx(
+          ctx->cublas, {op_b_cm}, {op_a_cm}, {n_g_val}, {m_g_val}, {k_g_val},
+          &alpha,
+          {b_ptr}, CUDA_R_32F, {ldb_cm}, {k_g_val * n_g_val}LL,
+          {a_ptr}, CUDA_R_32F, {lda_val}, {m_g_val * k_g_val}LL,
+          &beta,
+          {c_ptr}, CUDA_R_32F, {ldc_cm}, {m_g_val * n_g_val}LL,
+          B_g, {compute_t}, CUBLAS_GEMM_DEFAULT);
+    }}
+  }}"""
+            _add_eval(gemm_stmt, i, i, gemm_w_sl, gemm_r_sl, uses_cublas=True, cost=3)
             continue
 
         # Standalone step (including fast warp/block-parallel scalar FP64 reduce!).
@@ -3968,10 +4925,11 @@ __global__ void __launch_bounds__(256) {kname}(
             assert src_total.sym is not None
             sid = sym_ids[src_total.sym]
             ext_slots_s = {dyn_slot_id[src_idx]} if src_idx in dyn_slot_id else set()
-            for d in _collect_virtual_deps(plan, src_idx):
-                for ch in plan.steps[d].inputs:
-                    if not plan.steps[ch].virtual and ch in dyn_slot_id:
-                        ext_slots_s.add(dyn_slot_id[ch])
+            if plan.steps[src_idx].virtual:
+                for d in (src_idx, *_collect_virtual_deps(plan, src_idx)):
+                    for ch in plan.steps[d].inputs:
+                        if not plan.steps[ch].virtual and ch in dyn_slot_id:
+                            ext_slots_s.add(dyn_slot_id[ch])
             sorted_sl = sorted(ext_slots_s)
             sl_params = "".join(f", size_t dyn_off_{sl}" for sl in sorted_sl)
             sl_args = "".join(f", ctx->dyn_offsets[{sl}]" for sl in sorted_sl)
@@ -3989,6 +4947,7 @@ __global__ void __launch_bounds__(256) {kname}(
                 uniform_constants=uniform_constants,
                 static_offsets=static_offsets,
                 table_offsets=table_offsets,
+                mutable_static_steps=mutable_static_steps,
                 dyn_slot_id=dyn_slot_id,
                 smem_offsets=None,
                 node_var=None,
@@ -4025,7 +4984,19 @@ __global__ void __launch_bounds__(256) {kname}(
 }}
 """)
             cnt_expr = f"({src_total.factor}LL * ctx->sym_extents[{sid}])"
-            eval_stmts.append(f"""  {{
+            sr_w = (
+                (dyn_slot_id[i],)
+                if i in dyn_slot_id
+                else (("static", static_offsets[i]),)
+            )
+            sr_r = tuple(
+                {
+                    *(sl for sl in sorted_sl if sl != dyn_slot_id.get(i)),
+                    *_static_read_keys((src_idx,)),
+                }
+            )
+            _add_eval(
+                f"""  {{
     const int64_t cnt = {cnt_expr};
     {ty}* out_s = {out_ptr};
     cudaMemsetAsync(out_s, 0, sizeof({ty}), stream);
@@ -4034,13 +5005,21 @@ __global__ void __launch_bounds__(256) {kname}(
       if (blks > 256) blks = 256;
       {kname}<<<blks, 256, 0, stream>>>(cnt, ctx->static_arena, ctx->dynamic_arena, out_s{sl_args}{sym_args});
     }}
-  }}""")
+  }}""",
+                i,
+                i,
+                sr_w,
+                sr_r,
+                force_lane0=(i not in dyn_slot_id),
+            )
             continue
 
         # General standalone CUDA kernel for runtime_indexed_scatter_add and
         # runtime_indexed_max (supports any non-CSR-fused edge graph, softmax
         # max-reduction over runtime neighborhoods, or reverse-mode AD of
-        # runtime_indexed_select).
+        # runtime_indexed_select). When scattering E->N along the CSR-sorted
+        # `dst_idx` input, also emit a zero-atomic coalesced CSR segmented
+        # reduction kernel (used automatically whenever ctx->csr.d_row_ptr != nullptr).
         if node.op in ("runtime_indexed_scatter_add", "runtime_indexed_max"):
             is_max = node.op == "runtime_indexed_max"
             init_step = step.inputs[0] if is_max else None
@@ -4050,6 +5029,38 @@ __global__ void __launch_bounds__(256) {kname}(
             dst_sym = sym_shapes[i]
             src_total = _sym_product(src_sym)
             dst_total = _sym_product(dst_sym)
+            dst_idx_in_step = next(
+                (
+                    inp_i
+                    for inp_i in plan.inputs
+                    if plan.steps[inp_i].node.attrs.get("name") == "dst_idx"
+                ),
+                None,
+            )
+            can_csr_seg = False
+            if (
+                dst_idx_in_step is not None
+                and "N" in sym_ids
+                and "E" in sym_ids
+                and len(maps) == 1
+                and tuple(node.attrs["axes"]) == (0,)
+                and dtype in ("float32", "float64")
+                and src_sym
+                and src_sym[0] == SymDim("E", 1)
+                and all(d.is_static for d in src_sym[1:])
+                and dst_sym
+                and dst_sym[0] == SymDim("N", 1)
+                and all(d.is_static for d in dst_sym[1:])
+                and int(src_total.factor) == int(dst_total.factor)
+                and int(src_total.factor) >= 1
+            ):
+                m0_root = maps[0]
+                while (
+                    plan.steps[m0_root].node.op in ("reshape", "stop_gradient")
+                    and len(plan.steps[m0_root].inputs) == 1
+                ):
+                    m0_root = plan.steps[m0_root].inputs[0]
+                can_csr_seg = m0_root == dst_idx_in_step
             ext_slots_sc: set[int] = set()
             if i in dyn_slot_id:
                 ext_slots_sc.add(dyn_slot_id[i])
@@ -4094,10 +5105,12 @@ __global__ void __launch_bounds__(256) {kname}(
                     uniform_constants=uniform_constants,
                     static_offsets=static_offsets,
                     table_offsets=table_offsets,
+                    mutable_static_steps=mutable_static_steps,
                     dyn_slot_id=dyn_slot_id,
                     smem_offsets=None,
                     node_var=None,
                     node_sym=None,
+                    node_invariant_widths=node_invariant_widths,
                     tmp_counter=tmp_sc,
                     preamble=pre_sc,
                 )
@@ -4123,10 +5136,12 @@ __global__ void __launch_bounds__(256) {kname}(
                 uniform_constants=uniform_constants,
                 static_offsets=static_offsets,
                 table_offsets=table_offsets,
+                mutable_static_steps=mutable_static_steps,
                 dyn_slot_id=dyn_slot_id,
                 smem_offsets=None,
                 node_var=None,
                 node_sym=None,
+                node_invariant_widths=node_invariant_widths,
                 tmp_counter=tmp_sc,
                 preamble=pre_sc,
             )
@@ -4172,10 +5187,12 @@ __global__ void __launch_bounds__(256) {kname}(
                     uniform_constants=uniform_constants,
                     static_offsets=static_offsets,
                     table_offsets=table_offsets,
+                    mutable_static_steps=mutable_static_steps,
                     dyn_slot_id=dyn_slot_id,
                     smem_offsets=None,
                     node_var=None,
                     node_sym=None,
+                    node_invariant_widths=node_invariant_widths,
                     tmp_counter=tmp_init,
                     preamble=pre_init,
                 )
@@ -4206,7 +5223,134 @@ __global__ void __launch_bounds__(256) {init_kname}(
                 if dst_total.sym is None
                 else f"({dst_total.factor}LL * ctx->sym_extents[{sym_ids[dst_total.sym]}])"
             )
-            eval_stmts.append(f"""  {{
+            if can_csr_seg:
+                w_sc = int(src_total.factor)
+                pre_csr_val: list[str] = []
+                tmp_csr = [0]
+                val_csr = _emit_device_read_expr(
+                    src_step,
+                    "idx",
+                    plan=plan,
+                    sym_shapes=sym_shapes,
+                    sym_ids=sym_ids,
+                    uniform_constants=uniform_constants,
+                    static_offsets=static_offsets,
+                    table_offsets=table_offsets,
+                    mutable_static_steps=mutable_static_steps,
+                    dyn_slot_id=dyn_slot_id,
+                    smem_offsets=None,
+                    node_var=None,
+                    node_sym=None,
+                    node_invariant_widths=node_invariant_widths,
+                    tmp_counter=tmp_csr,
+                    preamble=pre_csr_val,
+                )
+                if is_max and init_step is not None:
+                    pre_csr_init: list[str] = []
+                    tmp_ci = [0]
+                    csr_init_val = _emit_device_read_expr(
+                        init_step,
+                        "tid",
+                        plan=plan,
+                        sym_shapes=sym_shapes,
+                        sym_ids=sym_ids,
+                        uniform_constants=uniform_constants,
+                        static_offsets=static_offsets,
+                        table_offsets=table_offsets,
+                        mutable_static_steps=mutable_static_steps,
+                        dyn_slot_id=dyn_slot_id,
+                        smem_offsets=None,
+                        node_var=None,
+                        node_sym=None,
+                        node_invariant_widths=node_invariant_widths,
+                        tmp_counter=tmp_ci,
+                        preamble=pre_csr_init,
+                    )
+                    csr_init_block = "\n  ".join(
+                        [*pre_csr_init, f"{ty} acc = {csr_init_val};"]
+                    )
+                    csr_upd = (
+                        f"const {ty} v_csr = {val_csr}; if (v_csr > acc) acc = v_csr;"
+                    )
+                else:
+                    csr_init_block = f"{ty} acc = {_zero(dtype)};"
+                    csr_upd = f"acc += ({val_csr});"
+                csr_kname = f"{kname}_csr"
+                kernel_defs.append(f"""
+__global__ void __launch_bounds__(256) {csr_kname}(
+    int32_t n_nodes,
+    const int32_t* __restrict__ d_row_ptr,
+    const uint8_t* __restrict__ static_arena,
+    uint8_t* __restrict__ static_arena_mut,
+    uint8_t* __restrict__ dyn_arena{sl_params}{sym_params}) {{
+  constexpr int64_t kW = {w_sc}LL;
+  const int64_t tid = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const int64_t total = static_cast<int64_t>(n_nodes) * kW;
+  if (tid >= total) return;
+  const int32_t row = static_cast<int32_t>(tid / kW);
+  const int64_t col = tid - static_cast<int64_t>(row) * kW;
+  const int32_t beg = __ldg(d_row_ptr + row);
+  const int32_t end = __ldg(d_row_ptr + row + 1);
+  {csr_init_block}
+  for (int32_t e = beg; e < end; ++e) {{
+    const int64_t idx = static_cast<int64_t>(e) * kW + col;
+    {chr(10).join("    " + p for p in pre_csr_val)}
+    {csr_upd}
+  }}
+  ({dst_ptr_dev})[tid] = acc;
+}}
+""")
+                n_sid_csr = sym_ids["N"]
+                sc_w = (
+                    (dyn_slot_id[i],)
+                    if i in dyn_slot_id
+                    else (("static", static_offsets[i]),)
+                )
+                sc_r = tuple(
+                    {
+                        *(sl for sl in sorted_sl if sl != dyn_slot_id.get(i)),
+                        *_static_read_keys(dep_roots),
+                    }
+                )
+                _add_eval(
+                    f"""  {{
+    const int64_t dst_cnt = {dst_cnt_expr};
+    if (ctx->csr.d_row_ptr != nullptr && ctx->csr.n_nodes == ctx->sym_extents[{n_sid_csr}]) {{
+      if (dst_cnt > 0) {{
+        const int blks_csr = static_cast<int>((dst_cnt + 255LL) / 256LL);
+        {csr_kname}<<<blks_csr, 256, 0, stream>>>(ctx->csr.n_nodes, ctx->csr.d_row_ptr, ctx->static_arena, ctx->static_arena, ctx->dynamic_arena{sl_args}{sym_args});
+      }}
+    }} else {{
+      if (dst_cnt > 0) {{
+        {init_launch}
+      }}
+      const int64_t src_cnt = {src_cnt_expr};
+      if (src_cnt > 0 && dst_cnt > 0) {{
+        const int blks = static_cast<int>((src_cnt + 255LL) / 256LL);
+        {kname}<<<blks, 256, 0, stream>>>(src_cnt, ctx->static_arena, ctx->static_arena, ctx->dynamic_arena{sl_args}{sym_args});
+      }}
+    }}
+  }}""",
+                    i,
+                    i,
+                    sc_w,
+                    sc_r,
+                    force_lane0=(i not in dyn_slot_id),
+                )
+            else:
+                sc_w = (
+                    (dyn_slot_id[i],)
+                    if i in dyn_slot_id
+                    else (("static", static_offsets[i]),)
+                )
+                sc_r = tuple(
+                    {
+                        *(sl for sl in sorted_sl if sl != dyn_slot_id.get(i)),
+                        *_static_read_keys(dep_roots),
+                    }
+                )
+                _add_eval(
+                    f"""  {{
     const int64_t dst_cnt = {dst_cnt_expr};
     if (dst_cnt > 0) {{
       {init_launch}
@@ -4216,8 +5360,181 @@ __global__ void __launch_bounds__(256) {init_kname}(
       const int blks = static_cast<int>((src_cnt + 255LL) / 256LL);
       {kname}<<<blks, 256, 0, stream>>>(src_cnt, ctx->static_arena, ctx->static_arena, ctx->dynamic_arena{sl_args}{sym_args});
     }}
-  }}""")
+  }}""",
+                    i,
+                    i,
+                    sc_w,
+                    sc_r,
+                    force_lane0=(i not in dyn_slot_id),
+                )
             continue
+
+        # DFT-style warp/block-cooperative reduction for standalone reduce steps with
+        # large static reduction extents (red_end >= 32), avoiding 1-thread serial loops
+        # that starve GPU SMs when output count is small (e.g. N=384, red_end=1024).
+        is_node_inv = i in node_invariant_widths
+        is_load_time = (not is_dynamic_step[i]) and (not depends_on_dyn_input[i])
+        if (
+            node.op == "reduce"
+            and dtype in ("float32", "float64")
+            and not is_node_inv
+            and not is_load_time
+        ):
+            child_r = step.inputs[0]
+            src_s_r = sym_shapes[child_r]
+            red_axes_r = tuple(node.attrs["axes"])
+            red_shape_r = tuple(src_s_r[ax] for ax in red_axes_r)
+            red_dim_r = _sym_product(red_shape_r)
+            if red_dim_r.is_static and int(red_dim_r.factor) >= 32:
+                ext_slots_r: set[int] = set()
+                if i in dyn_slot_id:
+                    ext_slots_r.add(dyn_slot_id[i])
+                for d in (i, *_collect_virtual_deps(plan, i)):
+                    for ch in plan.steps[d].inputs:
+                        if ch in dyn_slot_id:
+                            ext_slots_r.add(dyn_slot_id[ch])
+                sorted_sl = sorted(ext_slots_r)
+                sl_params = "".join(f", size_t dyn_off_{sl}" for sl in sorted_sl)
+                sl_args = "".join(f", ctx->dyn_offsets[{sl}]" for sl in sorted_sl)
+                sym_params = "".join(f", int64_t sym{k}" for k in range(len(sym_order)))
+                sym_args = "".join(
+                    f", ctx->sym_extents[{k}]" for k in range(len(sym_order))
+                )
+                out_c_r = [
+                    _cuda_sym_coord("idx", sym_shapes[i], ax, sym_ids)
+                    for ax in range(len(sym_shapes[i]))
+                ]
+                red_c_r = [
+                    _cuda_sym_coord("red_r", red_shape_r, ax, sym_ids)
+                    for ax in range(len(red_shape_r))
+                ]
+                red_set_r = set(red_axes_r)
+                src_c_r: list[str] = []
+                d_pos = r_pos = 0
+                for ax in range(len(src_s_r)):
+                    if ax in red_set_r:
+                        src_c_r.append(red_c_r[r_pos])
+                        r_pos += 1
+                    else:
+                        src_c_r.append(out_c_r[d_pos])
+                        d_pos += 1
+                sub_pre_r: list[str] = []
+                contrib_r = _emit_device_read_expr(
+                    child_r,
+                    _cuda_sym_flat(src_c_r, src_s_r, sym_ids),
+                    plan=plan,
+                    sym_shapes=sym_shapes,
+                    sym_ids=sym_ids,
+                    uniform_constants=uniform_constants,
+                    static_offsets=static_offsets,
+                    table_offsets=table_offsets,
+                    mutable_static_steps=mutable_static_steps,
+                    dyn_slot_id=dyn_slot_id,
+                    smem_offsets=None,
+                    node_var=None,
+                    node_sym=None,
+                    node_invariant_widths=node_invariant_widths,
+                    tmp_counter=[0],
+                    preamble=sub_pre_r,
+                )
+                acc_dt_r = _accumulation_dtype(plan, i)
+                acc_ty_r = _ctype(acc_dt_r)
+                red_end_val = int(red_dim_r.factor)
+                kname_r = f"{prefix}step_{i}_coop_red"
+                out_store_r = (
+                    f"reinterpret_cast<{ty}*>(dyn_arena + dyn_off_{dyn_slot_id[i]})[idx] = {_cuda_cast('acc', acc_dt_r, dtype)};"
+                    if i in dyn_slot_id
+                    else f"reinterpret_cast<{ty}*>(static_arena_mut + {static_offsets[i]}ULL)[idx] = {_cuda_cast('acc', acc_dt_r, dtype)};"
+                )
+                cnt_expr = (
+                    f"{total_sym.factor}LL"
+                    if total_sym.sym is None
+                    else f"({total_sym.factor}LL * ctx->sym_extents[{sym_ids[total_sym.sym]}])"
+                )
+                if red_end_val >= 512:
+                    # 1 block (128 threads = 4 warps) per output element.
+                    kernel_defs.append(f"""
+__global__ void __launch_bounds__(128) {kname_r}(
+    int64_t count,
+    const uint8_t* __restrict__ static_arena,
+    uint8_t* __restrict__ static_arena_mut,
+    uint8_t* __restrict__ dyn_arena{sl_params}{sym_params}) {{
+  const int64_t idx = static_cast<int64_t>(blockIdx.x);
+  if (idx >= count) return;
+  {acc_ty_r} acc = {_zero(acc_dt_r)};
+  for (int64_t red_r = threadIdx.x; red_r < {red_end_val}LL; red_r += 128LL) {{
+    {chr(10).join("    " + p for p in sub_pre_r)}
+    acc += {_cuda_cast(contrib_r, dtype, acc_dt_r)};
+  }}
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xffffffffu, acc, off);
+  __shared__ {acc_ty_r} sm_w[4];
+  if ((threadIdx.x & 31) == 0) sm_w[threadIdx.x >> 5] = acc;
+  __syncthreads();
+  if (threadIdx.x < 4) {{
+    acc = sm_w[threadIdx.x];
+#pragma unroll
+    for (int off = 2; off > 0; off >>= 1) acc += __shfl_down_sync(0xfu, acc, off);
+    if (threadIdx.x == 0) {{
+      {out_store_r}
+    }}
+  }}
+}}
+""")
+                    cr_stmt = f"""  {{
+    const int64_t cnt = {cnt_expr};
+    if (cnt > 0) {{
+      {kname_r}<<<static_cast<int>(cnt), 128, 0, stream>>>(cnt, ctx->static_arena, ctx->static_arena, ctx->dynamic_arena{sl_args}{sym_args});
+    }}
+  }}"""
+                else:
+                    # 1 warp (32 threads) per output element, 8 outputs per 256-thread block.
+                    kernel_defs.append(f"""
+__global__ void __launch_bounds__(256) {kname_r}(
+    int64_t count,
+    const uint8_t* __restrict__ static_arena,
+    uint8_t* __restrict__ static_arena_mut,
+    uint8_t* __restrict__ dyn_arena{sl_params}{sym_params}) {{
+  const int64_t idx = (static_cast<int64_t>(blockIdx.x) << 3) + (threadIdx.x >> 5);
+  if (idx >= count) return;
+  const int lane = threadIdx.x & 31;
+  {acc_ty_r} acc = {_zero(acc_dt_r)};
+  for (int64_t red_r = lane; red_r < {red_end_val}LL; red_r += 32LL) {{
+    {chr(10).join("    " + p for p in sub_pre_r)}
+    acc += {_cuda_cast(contrib_r, dtype, acc_dt_r)};
+  }}
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xffffffffu, acc, off);
+  if (lane == 0) {{
+    {out_store_r}
+  }}
+}}
+""")
+                    cr_stmt = f"""  {{
+    const int64_t cnt = {cnt_expr};
+    if (cnt > 0) {{
+      const int blks = static_cast<int>((cnt + 7LL) / 8LL);
+      {kname_r}<<<blks, 256, 0, stream>>>(cnt, ctx->static_arena, ctx->static_arena, ctx->dynamic_arena{sl_args}{sym_args});
+    }}
+  }}"""
+                if i in topo_invariant_steps:
+                    topo_eval_stmts.append(cr_stmt)
+                else:
+                    cr_w = (
+                        (dyn_slot_id[i],)
+                        if i in dyn_slot_id
+                        else (("static", static_offsets[i]),)
+                    )
+                    cr_r = tuple(
+                        {
+                            *(sl for sl in sorted_sl if sl != dyn_slot_id.get(i)),
+                            *_static_read_keys((i,)),
+                        }
+                    )
+                    _add_eval(
+                        cr_stmt, i, i, cr_w, cr_r, force_lane0=(i not in dyn_slot_id)
+                    )
+                continue
 
         # General standalone 1D kernel for any remaining TensorIR primitive.
         ext_slots_g: set[int] = set()
@@ -4242,6 +5559,7 @@ __global__ void __launch_bounds__(256) {init_kname}(
             uniform_constants=uniform_constants,
             static_offsets=static_offsets,
             table_offsets=table_offsets,
+            mutable_static_steps=mutable_static_steps,
             dyn_slot_id=dyn_slot_id,
             smem_offsets=None,
             node_var="0LL" if is_node_inv else None,
@@ -4286,14 +5604,126 @@ __global__ void __launch_bounds__(256) {kname}(
     }}
   }}""")
         else:
-            target_stmts = topo_eval_stmts if i in topo_invariant_steps else eval_stmts
-            target_stmts.append(f"""  {{
+            gen_stmt = f"""  {{
     const int64_t cnt = {cnt_expr};
     if (cnt > 0) {{
       const int blks = static_cast<int>((cnt + 255LL) / 256LL);
       {kname}<<<blks, 256, 0, stream>>>(cnt, ctx->static_arena, ctx->static_arena, ctx->dynamic_arena{sl_args}{sym_args});
     }}
-  }}""")
+  }}"""
+            if i in topo_invariant_steps:
+                topo_eval_stmts.append(gen_stmt)
+            else:
+                g_w = (
+                    (dyn_slot_id[i],)
+                    if i in dyn_slot_id
+                    else (("static", static_offsets[i]),)
+                )
+                g_r = tuple(
+                    {
+                        *(sl for sl in sorted_sl if sl != dyn_slot_id.get(i)),
+                        *_static_read_keys((i,)),
+                    }
+                )
+                _add_eval(gen_stmt, i, i, g_w, g_r, force_lane0=(i not in dyn_slot_id))
+
+    # 7b. Shared DFT+MLIP 4-Stream Parallel CUDA DAG scheduling (cuda_dag_schedule.py):
+    #     Fans out hazard-free dynamic ops onto 4 CUDA streams with exact RAW/WAR/WAW
+    #     event synchronization so both direct execution and CUDA Graph capture run as
+    #     a hardware-parallel DAG. Extends dynamic_arena lifetimes across concurrent
+    #     cross-lane ops so first-fit lifetime packing is 100% alias-free.
+    dag_sched = schedule_cuda_dag_lanes(
+        eval_dag_ops, n_lanes=4, n_events=256, min_ops=128
+    )
+    has_dag_lanes = dag_sched.has_parallel_lanes
+    if has_dag_lanes:
+        lane_ops_hist: list[list[int]] = [[] for _ in range(4)]
+        for op_item in eval_dag_ops:
+            op_id = op_item.op_id
+            lb = dag_sched.lane_of[op_id]
+            clk = dag_sched.step_clock[op_id]
+            b_end = eval_step_ranges[op_id][1]
+            for la in range(4):
+                if la == lb:
+                    continue
+                sync_ord = clk[la]
+                for prev_id in reversed(lane_ops_hist[la]):
+                    if dag_sched.ord_of[prev_id] <= sync_ord:
+                        break
+                    prev_op = eval_dag_ops[prev_id]
+                    for sl in (*prev_op.reads, *prev_op.writes):
+                        if isinstance(sl, int):
+                            sid_s, bpu_s, f_s, l_s = dyn_slot_specs[sl]
+                            if b_end > l_s:
+                                dyn_slot_specs[sl] = (sid_s, bpu_s, f_s, b_end)
+            lane_ops_hist[lb].append(op_id)
+
+        dag_eval_stmts: list[str] = [
+            "  cudaStream_t lanes[4] = {stream, ctx->dag_streams[0], ctx->dag_streams[1], ctx->dag_streams[2]};",
+            "  cudaEventRecord(ctx->dag_events[0], lanes[0]);",
+            "  for (int _s = 1; _s < 4; ++_s) cudaStreamWaitEvent(lanes[_s], ctx->dag_events[0], 0);",
+        ]
+        for op_id, stmt in enumerate(eval_stmts):
+            lane = dag_sched.lane_of[op_id]
+            for pred_id in dag_sched.waits_before[op_id]:
+                ev_idx = dag_sched.event_slot[pred_id]
+                dag_eval_stmts.append(
+                    f"  cudaStreamWaitEvent(lanes[{lane}], ctx->dag_events[{ev_idx}], 0);"
+                )
+            if lane > 0:
+                stmt_emit = stmt.replace(", stream>>>", f", lanes[{lane}]>>>").replace(
+                    ", stream);", f", lanes[{lane}]);"
+                )
+            else:
+                stmt_emit = stmt
+            dag_eval_stmts.append(stmt_emit)
+            if op_id in dag_sched.event_slot:
+                ev_idx = dag_sched.event_slot[op_id]
+                dag_eval_stmts.append(
+                    f"  cudaEventRecord(ctx->dag_events[{ev_idx}], lanes[{lane}]);"
+                )
+        dag_eval_stmts.append(
+            "  for (int _s = 1; _s < 4; ++_s) {\n"
+            "    cudaEventRecord(ctx->dag_events[_s], lanes[_s]);\n"
+            "    cudaStreamWaitEvent(lanes[0], ctx->dag_events[_s], 0);\n"
+            "  }"
+        )
+        final_eval_stmts = dag_eval_stmts
+    else:
+        final_eval_stmts = eval_stmts
+
+    dag_ctx_fields = (
+        "  cudaStream_t dag_streams[3] = {nullptr, nullptr, nullptr};\n"
+        "  cudaEvent_t dag_events[256] = {};\n"
+        if has_dag_lanes
+        else ""
+    )
+    dag_create_code = (
+        "  for (int _s = 0; _s < 3; ++_s) {\n"
+        "    if (cudaStreamCreateWithFlags(&ctx->dag_streams[_s], cudaStreamNonBlocking) != cudaSuccess) {\n"
+        f"      {prefix}cuda_destroy(ctx);\n"
+        "      return nullptr;\n"
+        "    }\n"
+        "  }\n"
+        "  for (int _e = 0; _e < 256; ++_e) {\n"
+        "    if (cudaEventCreateWithFlags(&ctx->dag_events[_e], cudaEventDisableTiming) != cudaSuccess) {\n"
+        f"      {prefix}cuda_destroy(ctx);\n"
+        "      return nullptr;\n"
+        "    }\n"
+        "  }\n"
+        if has_dag_lanes
+        else ""
+    )
+    dag_destroy_code = (
+        "  for (int _e = 0; _e < 256; ++_e) {\n"
+        "    if (ctx->dag_events[_e]) cudaEventDestroy(ctx->dag_events[_e]);\n"
+        "  }\n"
+        "  for (int _s = 0; _s < 3; ++_s) {\n"
+        "    if (ctx->dag_streams[_s]) cudaStreamDestroy(ctx->dag_streams[_s]);\n"
+        "  }\n"
+        if has_dag_lanes
+        else ""
+    )
 
     # 8. Assemble static/weight upload & FP16 conversion tables.
     static_copy_init = ",\n  ".join(
@@ -4330,7 +5760,7 @@ __global__ void __launch_bounds__(256) {kname}(
         ]
         for m_sid, factor in sorted(fp16_scratch_by_sym.items()):
             need_lines.append(
-                f"  fp16_need = std::max<size_t>(fp16_need, static_cast<size_t>(ctx->sym_extents[{m_sid}]) * static_cast<size_t>({factor}ULL) * sizeof(__half));"
+                f"  fp16_need = std::max<size_t>(fp16_need, (static_cast<size_t>(ctx->sym_extents[{m_sid}]) * static_cast<size_t>({factor}ULL) + {fp16_scratch_pad}ULL) * sizeof(__half));"
             )
         need_lines.extend(
             [
@@ -4557,6 +5987,8 @@ struct {prefix}CsrBinding {{
   float* d_f_f32 = nullptr;
   double* d_virial6 = nullptr;
   int32_t compute_virial = 0;
+  int32_t act_p = 0;
+  int32_t act_types[4] = {{0, 0, 0, 0}};
 }};
 
 struct {prefix}CudaContext {{
@@ -4577,8 +6009,10 @@ struct {prefix}CudaContext {{
   float mlp_b_out_host = 0.0f;
   float csr_rcut_sq_skip = 1.0e30f;
   {prefix}CsrBinding csr = {{}};
-  bool weights_loaded = false;
+{dag_ctx_fields}  bool weights_loaded = false;
 }};
+
+static void {prefix}cuda_destroy({prefix}CudaContext* ctx);
 
 static {prefix}CudaContext* {prefix}cuda_create() {{
   auto* ctx = new {prefix}CudaContext();
@@ -4622,20 +6056,15 @@ static {prefix}CudaContext* {prefix}cuda_create() {{
   }}
 {mlp_create_setup}
   if (cudaMalloc(&ctx->d_dyn_offsets, static_cast<size_t>({max(1, len(dyn_slot_specs))}) * sizeof(size_t)) != cudaSuccess) {{
-    if (ctx->csr_spline_arena) cudaFree(ctx->csr_spline_arena);
-    if (ctx->mlp_wt_arena) cudaFree(ctx->mlp_wt_arena);
-    if (ctx->fp16_weights_arena) cudaFree(ctx->fp16_weights_arena);
-    if (ctx->static_arena) cudaFree(ctx->static_arena);
-    cublasDestroy(ctx->cublas);
-    delete ctx;
+    {prefix}cuda_destroy(ctx);
     return nullptr;
   }}
-  return ctx;
+{dag_create_code}  return ctx;
 }}
 
 static void {prefix}cuda_destroy({prefix}CudaContext* ctx) {{
   if (!ctx) return;
-  if (ctx->d_dyn_offsets) cudaFree(ctx->d_dyn_offsets);
+{dag_destroy_code}  if (ctx->d_dyn_offsets) cudaFree(ctx->d_dyn_offsets);
   if (ctx->dynamic_arena) cudaFree(ctx->dynamic_arena);
   if (ctx->csr_spline_arena) cudaFree(ctx->csr_spline_arena);
   if (ctx->mlp_wt_arena) cudaFree(ctx->mlp_wt_arena);
@@ -4766,13 +6195,40 @@ static int {prefix}cuda_topo_eval({prefix}CudaContext* ctx, cudaStream_t stream)
   return 0;
 }}
 
+static void {prefix}cuda_pin_l2_cache({prefix}CudaContext* ctx, cudaStream_t stream) {{
+#if CUDART_VERSION >= 11000
+  if constexpr ({prefix}kCsrSplineArenaBytes > 0ULL) {{
+    if (!ctx || !ctx->csr_spline_arena) return;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) return;
+    int max_win = 0;
+    if (cudaDeviceGetAttribute(&max_win, cudaDevAttrMaxAccessPolicyWindowSize, dev) != cudaSuccess) return;
+    const size_t win_bytes = {prefix}kCsrSplineArenaBytes;
+    if (max_win <= 0 || win_bytes > static_cast<size_t>(max_win)) return;
+    cudaStreamAttrValue attr = {{}};
+    attr.accessPolicyWindow.base_ptr = ctx->csr_spline_arena;
+    attr.accessPolicyWindow.num_bytes = win_bytes;
+    attr.accessPolicyWindow.hitRatio = 1.0f;
+    attr.accessPolicyWindow.hitProp = cudaAccessPropertyPersisting;
+    attr.accessPolicyWindow.missProp = cudaAccessPropertyNormal;
+    cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &attr);
+  }} else {{
+    (void)ctx;
+    (void)stream;
+  }}
+#else
+  (void)ctx;
+  (void)stream;
+#endif
+}}
+
 static int {prefix}cuda_eval({prefix}CudaContext* ctx, cudaStream_t stream, bool run_topo = true) {{
   if (!ctx || !ctx->weights_loaded) return -1;
   if (run_topo) {{
     {prefix}cuda_topo_eval(ctx, stream);
   }}
   cublasSetStream(ctx->cublas, stream);
-{chr(10).join(eval_stmts)}
+{chr(10).join(final_eval_stmts)}
   return 0;
 }}
 
@@ -4790,6 +6246,9 @@ static int {prefix}cuda_eval({prefix}CudaContext* ctx, cudaStream_t stream, bool
         "dyn_slot_count": len(dyn_slot_specs),
         "cublas_gemm_count": len(gemm_steps),
         "node_local_region_count": len(node_regions),
+        "dag_parallel_lanes": int(
+            len(set(dag_sched.lane_of.values())) if has_dag_lanes else 1
+        ),
         "csr_edge_fused": (csr_match is not None) or (bss_inline_match is not None),
         "bilinear_spline_scatter_count": len(bss_matches),
         "bss_inline_edge_fused": bss_inline_match is not None,
