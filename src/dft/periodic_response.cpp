@@ -1392,12 +1392,22 @@ bool solve_periodic_cpks_hvp_with_context(
       hvp_resp[a] = acc;
     }
   } else {
+    // Gate on both delta_D and delta_W: even when delta_D == 0 (e.g. minimal basis
+    // with nvirt == 0 and S_v^(1) == 0), delta_W = 0.5 * D0 * F_skel,v^(1) * D0 is
+    // nonzero and contributes -Tr[delta_W^H S_a^(1)] to the response HVP.
     double dd_max = 0.0;
+    double dw_max = 0.0;
     for (std::size_t m = 0; m < nk; ++m) {
       for (const auto& v : delta_d_k[m]) dd_max = std::max(dd_max, std::abs(v));
+      for (const auto& v : delta_w_k[m]) dw_max = std::max(dw_max, std::abs(v));
     }
-    if (dd_max > 1.0e-15) {
-      const double eta_step = 1.0e-5 / std::max(1.0, dd_max);
+    const double resp_max = std::max(dd_max, dw_max);
+    if (resp_max > 1.0e-15) {
+      // Scale eta_step to keep nonlinear density perturbations |eta * dD| <= 1e-5 while
+      // avoiding FP64 cancellation when |dD| is tiny or zero (the Pulay term in W is linear).
+      const double eta_step = (dd_max > 1.0e-15)
+                                  ? std::min(1.0e-5 / dd_max, 1.0 / std::max(1.0, dw_max))
+                                  : (1.0 / dw_max);
       std::vector<CMat> dp_k(nk, CMat(nbf2)), dm_k(nk, CMat(nbf2));
       std::vector<CMat> wp_k(nk, CMat(nbf2)), wm_k(nk, CMat(nbf2));
       for (std::size_t m = 0; m < nk; ++m) {
