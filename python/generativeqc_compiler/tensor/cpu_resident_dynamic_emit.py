@@ -1084,15 +1084,26 @@ def _pack_static_arena(
         if table_vals:
             table_offsets[i] = alloc(len(table_vals) * 8, 0, full_life)
 
+    # Allocate all full-lifetime pinned tensors (inputs, constants, and
+    # load-time static steps) BEFORE reusable intermediates so earlier expired
+    # runtime tensors can never be evicted from `live` and overlapped by a
+    # later-numbered pinned tensor.
+    static_steps: list[tuple[int, int, bool]] = []
     for i, step in enumerate(plan.steps):
         if step.virtual or is_dynamic_step[i] or i in uniform_constants:
             continue
         node = step.node
         nbytes = int(node.spec.size * node.spec.itemsize)
         is_pinned = node.op in ("input", "constant") or i in pinned_static_steps
-        first = 0 if is_pinned else i
-        last = full_life if is_pinned else int(step.last_use)
-        step_offsets[i] = alloc(nbytes, first, last)
+        static_steps.append((i, nbytes, is_pinned))
+
+    for i, nbytes, is_pinned in static_steps:
+        if is_pinned:
+            step_offsets[i] = alloc(nbytes, 0, full_life)
+
+    for i, nbytes, is_pinned in static_steps:
+        if not is_pinned:
+            step_offsets[i] = alloc(nbytes, i, int(plan.steps[i].last_use))
 
     return step_offsets, table_offsets, peak
 

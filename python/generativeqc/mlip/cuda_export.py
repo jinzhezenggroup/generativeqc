@@ -507,27 +507,31 @@ __global__ void __launch_bounds__(256) finalize_forces_kernel(
     atomicAdd(d_f + static_cast<size_t>(idx) * 3 + 0, fx);
     atomicAdd(d_f + static_cast<size_t>(idx) * 3 + 1, fy);
     atomicAdd(d_f + static_cast<size_t>(idx) * 3 + 2, fz);
-  }} else if (d_map_array && d_tag) {{
-    int64_t t = (tag_size == 8)
-                    ? reinterpret_cast<const int64_t*>(d_tag)[idx]
-                    : static_cast<int64_t>(reinterpret_cast<const int32_t*>(d_tag)[idx]);
-    int32_t owner = -1;
-    if (t >= 0 && t <= map_tag_max) {{
-      owner = d_map_array[t];
-    }}
-    if (owner >= 0 && owner < nlocal) {{
-      atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 0, fx);
-      atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 1, fy);
-      atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 2, fz);
+  }} else {{
+    // Honor local-only d_f[nlocal, 3] buffers when unused ghosts carry zero force.
+    if (fx == 0.0 && fy == 0.0 && fz == 0.0) return;
+    if (d_map_array && d_tag) {{
+      int64_t t = (tag_size == 8)
+                      ? reinterpret_cast<const int64_t*>(d_tag)[idx]
+                      : static_cast<int64_t>(reinterpret_cast<const int32_t*>(d_tag)[idx]);
+      int32_t owner = -1;
+      if (t >= 0 && t <= map_tag_max) {{
+        owner = d_map_array[t];
+      }}
+      if (owner >= 0 && owner < nlocal) {{
+        atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 0, fx);
+        atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 1, fy);
+        atomicAdd(d_f + static_cast<size_t>(owner) * 3 + 2, fz);
+      }} else {{
+        d_f[static_cast<size_t>(idx) * 3 + 0] += fx;
+        d_f[static_cast<size_t>(idx) * 3 + 1] += fy;
+        d_f[static_cast<size_t>(idx) * 3 + 2] += fz;
+      }}
     }} else {{
       d_f[static_cast<size_t>(idx) * 3 + 0] += fx;
       d_f[static_cast<size_t>(idx) * 3 + 1] += fy;
       d_f[static_cast<size_t>(idx) * 3 + 2] += fz;
     }}
-  }} else {{
-    d_f[static_cast<size_t>(idx) * 3 + 0] += fx;
-    d_f[static_cast<size_t>(idx) * 3 + 1] += fy;
-    d_f[static_cast<size_t>(idx) * 3 + 2] += fz;
   }}
 }}
 
@@ -698,6 +702,78 @@ __global__ void __launch_bounds__(32) pack_ev_out_kernel(
       for (int k = 0; k < 6; ++k) d_ev7[1 + k] = 0.0;
     }}
   }}
+}}
+
+// Minimal self-contained FIPS 180-4 SHA-256 used at load time to verify that
+// the loaded sidecar weights file matches kModelInfo.weights_sha256.
+static std::string sha256_hex(const uint8_t* data, size_t len) {{
+  static constexpr uint32_t kK[64] = {{
+      0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+      0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+      0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+      0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+      0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+      0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+      0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+      0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+  }};
+  uint32_t h[8] = {{
+      0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+      0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+  }};
+  auto rotr = [](uint32_t x, uint32_t n) -> uint32_t {{ return (x >> n) | (x << (32u - n)); }};
+  auto process_block = [&](const uint8_t blk[64]) {{
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {{
+      w[i] = (static_cast<uint32_t>(blk[i * 4 + 0]) << 24) |
+             (static_cast<uint32_t>(blk[i * 4 + 1]) << 16) |
+             (static_cast<uint32_t>(blk[i * 4 + 2]) << 8) |
+             static_cast<uint32_t>(blk[i * 4 + 3]);
+    }}
+    for (int i = 16; i < 64; ++i) {{
+      const uint32_t s0 = rotr(w[i - 15], 7u) ^ rotr(w[i - 15], 18u) ^ (w[i - 15] >> 3);
+      const uint32_t s1 = rotr(w[i - 2], 17u) ^ rotr(w[i - 2], 19u) ^ (w[i - 2] >> 10);
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }}
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+    uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 64; ++i) {{
+      const uint32_t S1 = rotr(e, 6u) ^ rotr(e, 11u) ^ rotr(e, 25u);
+      const uint32_t ch = (e & f) ^ ((~e) & g);
+      const uint32_t t1 = hh + S1 + ch + kK[i] + w[i];
+      const uint32_t S0 = rotr(a, 2u) ^ rotr(a, 13u) ^ rotr(a, 22u);
+      const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+      const uint32_t t2 = S0 + maj;
+      hh = g; g = f; f = e; e = d + t1;
+      d = c; c = b; b = a; a = t1 + t2;
+    }}
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+  }};
+  size_t off = 0;
+  while (off + 64 <= len) {{
+    process_block(data + off);
+    off += 64;
+  }}
+  uint8_t tail[128] = {{}};
+  const size_t rem = len - off;
+  for (size_t i = 0; i < rem; ++i) tail[i] = data[off + i];
+  tail[rem] = 0x80u;
+  const size_t pad_len = (rem < 56) ? 64 : 128;
+  const uint64_t bit_len = static_cast<uint64_t>(len) * 8ULL;
+  for (int i = 0; i < 8; ++i) {{
+    tail[pad_len - 1 - i] = static_cast<uint8_t>((bit_len >> (i * 8)) & 0xffu);
+  }}
+  process_block(tail);
+  if (pad_len == 128) process_block(tail + 64);
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string out(64, '0');
+  for (int i = 0; i < 8; ++i) {{
+    for (int j = 0; j < 8; ++j) {{
+      out[static_cast<size_t>(i * 8 + j)] = kHex[(h[i] >> ((7 - j) * 4)) & 0xfu];
+    }}
+  }}
+  return out;
 }}
 
 static std::string default_weights_path() {{
@@ -909,6 +985,13 @@ int32_t gqc_mlip_cuda_create(
   std::vector<uint8_t> buf(static_cast<size_t>(fsize));
   if (!ifs.read(reinterpret_cast<char*>(buf.data()), fsize)) {{
     g_{prefix}last_error = "failed to read weights file: " + wpath;
+    return -4;
+  }}
+  if ({prefix}bridge::kModelInfo.weights_sha256 &&
+      {prefix}bridge::kModelInfo.weights_sha256[0] &&
+      {prefix}bridge::sha256_hex(buf.data(), buf.size()) !=
+          {prefix}bridge::kModelInfo.weights_sha256) {{
+    g_{prefix}last_error = "weights file SHA-256 mismatch: " + wpath;
     return -4;
   }}
   auto* h = new gqc_mlip_cuda_context_t();
@@ -1204,18 +1287,25 @@ int32_t gqc_mlip_cuda_eval_device(
           h->d_x4, h->d_row_ptr, h->d_bcounts, h->d_col_idx);
       if constexpr ({prefix}bridge::kSrcIdxSlot >= 0) {{
         if (nall > nlocal) {{
-          cudaMemsetAsync(h->d_bad_ghost, 0, sizeof(int32_t), stream);
-          const int blk_e = (total_edges + 255) / 256;
-          {prefix}bridge::validate_ghost_owners_kernel<<<blk_e, 256, 0, stream>>>(
-              total_edges, nlocal, h->d_col_idx, view->d_tag, view->d_map_array,
-              view->tag_size, view->map_tag_max, h->d_bad_ghost);
-          int32_t bad_ghost = 0;
-          cudaMemcpyAsync(&bad_ghost, h->d_bad_ghost, sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
-          cudaStreamSynchronize(stream);
-          if (bad_ghost != 0) {{
+          cudaError_t ghost_err = cudaMemsetAsync(h->d_bad_ghost, 0, sizeof(int32_t), stream);
+          if (ghost_err == cudaSuccess) {{
+            const int blk_e = (total_edges + 255) / 256;
+            {prefix}bridge::validate_ghost_owners_kernel<<<blk_e, 256, 0, stream>>>(
+                total_edges, nlocal, h->d_col_idx, view->d_tag, view->d_map_array,
+                view->tag_size, view->map_tag_max, h->d_bad_ghost);
+            int32_t bad_ghost = 0;
+            ghost_err = cudaMemcpyAsync(&bad_ghost, h->d_bad_ghost, sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
+            if (ghost_err == cudaSuccess) ghost_err = cudaStreamSynchronize(stream);
+            if (ghost_err == cudaSuccess && bad_ghost != 0) {{
+              h->invalidate_graph();
+              h->last_error = "unmapped periodic ghost encountered for generic model src_idx";
+              return -8;
+            }}
+          }}
+          if (ghost_err != cudaSuccess) {{
             h->invalidate_graph();
-            h->last_error = "unmapped periodic ghost encountered for generic model src_idx";
-            return -8;
+            h->last_error = std::string("CUDA error during ghost validation: ") + cudaGetErrorString(ghost_err);
+            return -10;
           }}
         }}
       }}
@@ -1248,8 +1338,9 @@ int32_t gqc_mlip_cuda_eval_device(
        h->g_map_tag_max == view->map_tag_max &&
        h->g_coord_scale == coord_scale && h->g_ener_scale == ener_scale &&
        h->g_force_scale == force_scale && h->g_vir_scale == vir_scale);
+  cudaError_t exec_err = cudaSuccess;
   if (graph_matches) {{
-    cudaGraphLaunch(h->graph_exec, stream);
+    exec_err = cudaGraphLaunch(h->graph_exec, stream);
   }} else if (stream != nullptr && can_reuse_topo) {{
     h->invalidate_graph();
     cudaGraph_t graph = nullptr;
@@ -1279,7 +1370,7 @@ int32_t gqc_mlip_cuda_eval_device(
           h->g_ener_scale = ener_scale;
           h->g_force_scale = force_scale;
           h->g_vir_scale = vir_scale;
-          cudaGraphLaunch(h->graph_exec, stream);
+          exec_err = cudaGraphLaunch(h->graph_exec, stream);
         }} else {{
           {prefix}run_core_pipeline(
               h, view, d_f, d_e_atom, coord_scale, ener_scale, force_scale, vir_scale, true, stream);
@@ -1297,10 +1388,24 @@ int32_t gqc_mlip_cuda_eval_device(
     {prefix}run_core_pipeline(
         h, view, d_f, d_e_atom, coord_scale, ener_scale, force_scale, vir_scale, can_reuse_topo, stream);
   }}
+  if (exec_err != cudaSuccess) {{
+    h->invalidate_graph();
+    h->last_error = std::string("CUDA graph launch error: ") + cudaGetErrorString(exec_err);
+    return -10;
+  }}
 
   if (view->compute_energy || view->compute_virial) {{
-    cudaMemcpyAsync(h->h_ev7_pinned, h->d_ev7, 7 * sizeof(double), cudaMemcpyDeviceToHost, stream);
-    cudaStreamSynchronize(stream);
+    const cudaError_t copy_err =
+        cudaMemcpyAsync(h->h_ev7_pinned, h->d_ev7, 7 * sizeof(double), cudaMemcpyDeviceToHost, stream);
+    if (copy_err != cudaSuccess) {{
+      h->last_error = std::string("CUDA memcpy(ev7) error: ") + cudaGetErrorString(copy_err);
+      return -10;
+    }}
+    const cudaError_t sync_err = cudaStreamSynchronize(stream);
+    if (sync_err != cudaSuccess) {{
+      h->last_error = std::string("CUDA stream sync error: ") + cudaGetErrorString(sync_err);
+      return -10;
+    }}
     if (h_etotal) *h_etotal = h->h_ev7_pinned[0];
     if (h_virial6 && view->compute_virial) {{
       for (int k = 0; k < 6; ++k) h_virial6[k] = h->h_ev7_pinned[1 + k];
@@ -1404,13 +1509,20 @@ int32_t gqc_mlip_cuda_eval_host(
     h->cap_host_edges = cap;
   }}
 
-  cudaMemcpy(h->d_host_x, view->x, static_cast<size_t>(nall) * 3 * sizeof(double), cudaMemcpyHostToDevice);
-  cudaMemcpy(h->d_host_type, view->type, static_cast<size_t>(nall) * sizeof(int32_t), cudaMemcpyHostToDevice);
-  cudaMemcpy(h->d_host_row_ptr, row_ptr.data(), static_cast<size_t>(nlocal + 1) * sizeof(int32_t), cudaMemcpyHostToDevice);
-  if (raw_edges > 0) {{
-    cudaMemcpy(h->d_host_col_idx, col_idx.data(), static_cast<size_t>(raw_edges) * sizeof(int32_t), cudaMemcpyHostToDevice);
+  auto check_host_cuda = [&](cudaError_t st, const char* what) -> bool {{
+    if (st != cudaSuccess) {{
+      h->last_error = std::string("CUDA error in eval_host (") + what + "): " + cudaGetErrorString(st);
+      return false;
+    }}
+    return true;
+  }};
+  if (!check_host_cuda(cudaMemcpy(h->d_host_x, view->x, static_cast<size_t>(nall) * 3 * sizeof(double), cudaMemcpyHostToDevice), "copy x") ||
+      !check_host_cuda(cudaMemcpy(h->d_host_type, view->type, static_cast<size_t>(nall) * sizeof(int32_t), cudaMemcpyHostToDevice), "copy type") ||
+      !check_host_cuda(cudaMemcpy(h->d_host_row_ptr, row_ptr.data(), static_cast<size_t>(nlocal + 1) * sizeof(int32_t), cudaMemcpyHostToDevice), "copy row_ptr") ||
+      (raw_edges > 0 && !check_host_cuda(cudaMemcpy(h->d_host_col_idx, col_idx.data(), static_cast<size_t>(raw_edges) * sizeof(int32_t), cudaMemcpyHostToDevice), "copy col_idx")) ||
+      !check_host_cuda(cudaMemset(h->d_host_f, 0, static_cast<size_t>(nall) * 3 * sizeof(double)), "zero f")) {{
+    return -10;
   }}
-  cudaMemset(h->d_host_f, 0, static_cast<size_t>(nall) * 3 * sizeof(double));
 
   const bool has_ghost_owner = (view->ghost_owner != nullptr && nall > nlocal);
   if (has_ghost_owner) {{
@@ -1420,8 +1532,10 @@ int32_t gqc_mlip_cuda_eval_host(
       h_tag[static_cast<size_t>(idx)] = idx;
       h_map[static_cast<size_t>(idx)] = (idx < nlocal) ? idx : view->ghost_owner[idx];
     }}
-    cudaMemcpy(h->d_host_tag, h_tag.data(), static_cast<size_t>(nall) * sizeof(int32_t), cudaMemcpyHostToDevice);
-    cudaMemcpy(h->d_host_map, h_map.data(), static_cast<size_t>(nall) * sizeof(int32_t), cudaMemcpyHostToDevice);
+    if (!check_host_cuda(cudaMemcpy(h->d_host_tag, h_tag.data(), static_cast<size_t>(nall) * sizeof(int32_t), cudaMemcpyHostToDevice), "copy tag") ||
+        !check_host_cuda(cudaMemcpy(h->d_host_map, h_map.data(), static_cast<size_t>(nall) * sizeof(int32_t), cudaMemcpyHostToDevice), "copy map")) {{
+      return -10;
+    }}
   }}
 
   gqc_mlip_cuda_nlist_view_t dview = {{}};
@@ -1458,11 +1572,13 @@ int32_t gqc_mlip_cuda_eval_host(
   const int32_t rc = gqc_mlip_cuda_eval_device(
       h, &dview, h->d_host_f, h_e_atom ? h->d_host_eatom : nullptr, h_etotal, h_virial6, nullptr);
   if (rc != 0) return rc;
-  cudaDeviceSynchronize();
+  if (!check_host_cuda(cudaDeviceSynchronize(), "sync")) return -10;
 
   if (h_f) {{
     std::vector<double> f_tmp(static_cast<size_t>(nall) * 3);
-    cudaMemcpy(f_tmp.data(), h->d_host_f, f_tmp.size() * sizeof(double), cudaMemcpyDeviceToHost);
+    if (!check_host_cuda(cudaMemcpy(f_tmp.data(), h->d_host_f, f_tmp.size() * sizeof(double), cudaMemcpyDeviceToHost), "copy f")) {{
+      return -10;
+    }}
     for (int32_t idx = 0; idx < nall; ++idx) {{
       h_f[static_cast<size_t>(idx) * 3 + 0] += f_tmp[static_cast<size_t>(idx) * 3 + 0];
       h_f[static_cast<size_t>(idx) * 3 + 1] += f_tmp[static_cast<size_t>(idx) * 3 + 1];
@@ -1470,7 +1586,9 @@ int32_t gqc_mlip_cuda_eval_host(
     }}
   }}
   if (h_e_atom) {{
-    cudaMemcpy(h_e_atom, h->d_host_eatom, static_cast<size_t>(nlocal) * sizeof(double), cudaMemcpyDeviceToHost);
+    if (!check_host_cuda(cudaMemcpy(h_e_atom, h->d_host_eatom, static_cast<size_t>(nlocal) * sizeof(double), cudaMemcpyDeviceToHost), "copy eatom")) {{
+      return -10;
+    }}
   }}
   return 0;
 }}
@@ -1502,7 +1620,38 @@ def compile_mlip_cuda_bundle(
     enable_csr_edge_fusion: bool = True,
     enable_node_local_fusion: bool = True,
 ) -> MlipCudaArtifact:
-    """Compile any Array-API traced MLIP into a standalone zero-LibTorch CUDA ``.so`` + ``.weights.bin``."""
+    """Compile any Array-API traced edge-graph MLIP into a standalone zero-LibTorch CUDA ``.so`` + ``.weights.bin``."""
+    # Validate complete edge-graph CUDA ABI contract before compiling or publishing.
+    input_names = {nd.attrs["name"] for nd in traced.program.nodes if nd.op == "input"}
+    runtime_inputs = input_names - set(traced.weight_feeds.keys()) - {"bar_energy"}
+    output_names = set(traced.program.outputs)
+    supported_inputs = {
+        "edge_vec",
+        "dst_idx",
+        "src_idx",
+        "dst_type",
+        "dst_type_e",
+        "src_type_e",
+        "edge_mask",
+    }
+    unsupported_inputs = sorted(runtime_inputs - supported_inputs)
+    if unsupported_inputs:
+        raise ValueError(
+            "compile_mlip_cuda_bundle requires an edge-graph trace whose runtime "
+            f"inputs are a subset of {sorted(supported_inputs)}; got unsupported "
+            f"inputs {unsupported_inputs}"
+        )
+    if (
+        "edge_vec" not in runtime_inputs
+        or "energy" not in output_names
+        or "edge_grad" not in output_names
+    ):
+        raise ValueError(
+            "compile_mlip_cuda_bundle requires an edge-graph trace with 'edge_vec' "
+            "input and 'energy' + 'edge_grad' outputs; got "
+            f"inputs={sorted(runtime_inputs)}, outputs={sorted(output_names)}"
+        )
+
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     active_species = tuple(species) if species is not None else tuple(spec.type_map)
@@ -1546,8 +1695,12 @@ def compile_mlip_cuda_bundle(
     so_path = target_dir / f"{model_id}.so"
     manifest_path = target_dir / f"{model_id}.manifest.json"
 
-    cu_path.write_text(full_cu, encoding="utf-8")
-    weights_path.write_bytes(core_bundle.weights_blob)
+    # Stage into temporary sibling files so an interrupted or failed re-export
+    # never corrupts an already-published .so / .weights.bin / manifest pair.
+    stage_tag = f".tmp.{id(core_bundle)}"
+    tmp_cu = target_dir / f"{model_id}{stage_tag}.cu"
+    tmp_weights = target_dir / f"{model_id}{stage_tag}.weights.bin"
+    tmp_so = target_dir / f"{model_id}{stage_tag}.so"
 
     abi_include_dir = _resolve_mlip_cuda_include_dir()
     nvcc_path = Path(shutil.which(nvcc) or nvcc).resolve()
@@ -1570,49 +1723,63 @@ def compile_mlip_cuda_bundle(
     if cuda_lib64.is_dir():
         extra_opts.extend(["-L", str(cuda_lib64), "-Xlinker", f"-rpath,{cuda_lib64}"])
 
-    adapter = CudaCompilerAdapter(nvcc=nvcc_path, target=primary_target)
-    compile_res = adapter.compile_shared(
-        cu_path,
-        so_path,
-        includes=(abi_include_dir,),
-        libraries=("cublas", "dl"),
-        options=tuple(extra_opts),
-        architecture_options=tuple(arch_opts) if arch_opts else None,
-    )
-    if compile_res.returncode != 0:
-        raise RuntimeError(
-            f"nvcc compilation failed for {model_id} (rc={compile_res.returncode}):\n"
-            f"{compile_res.stderr or compile_res.stdout}"
-        )
-    if strip_binary and shutil.which("strip"):
-        subprocess.run(["strip", "--strip-unneeded", str(so_path)], check=True)
+    try:
+        tmp_cu.write_text(full_cu, encoding="utf-8")
+        tmp_weights.write_bytes(core_bundle.weights_blob)
 
-    manifest = {
-        "format": "gqc-mlip-cuda-v1",
-        "model_id": model_id,
-        "architecture": spec.architecture,
-        "precision_mode": precision_mode,
-        "rcut_angstrom": spec.rcut,
-        "species": list(active_species),
-        "cuda_archs": list(canonical_archs),
-        "so_file": so_path.name,
-        "so_bytes": so_path.stat().st_size,
-        "so_sha256": file_hash(so_path),
-        "weights_file": weights_path.name,
-        "weights_bytes": len(core_bundle.weights_blob),
-        "weights_sha256": core_bundle.manifest["weights_bin"]["sha256"],
-        "compiler_plan": {
-            "cublas_gemm_count": core_bundle.manifest["cublas_gemm_count"],
-            "node_local_region_count": core_bundle.manifest["node_local_region_count"],
-            "csr_edge_fused": core_bundle.manifest["csr_edge_fused"],
-            "dyn_slot_count": core_bundle.manifest["dyn_slot_count"],
-            "static_arena_bytes": core_bundle.manifest["static_arena_bytes"],
-            "fp16_weights_bytes": core_bundle.manifest["fp16_weights_bytes"],
-        },
-    }
-    atomic_json(manifest_path, manifest)
-    if not keep_cu:
-        cu_path.unlink(missing_ok=True)
+        adapter = CudaCompilerAdapter(nvcc=nvcc_path, target=primary_target)
+        compile_res = adapter.compile_shared(
+            tmp_cu,
+            tmp_so,
+            includes=(abi_include_dir,),
+            libraries=("cublas", "dl"),
+            options=tuple(extra_opts),
+            architecture_options=tuple(arch_opts) if arch_opts else None,
+        )
+        if compile_res.returncode != 0:
+            raise RuntimeError(
+                f"nvcc compilation failed for {model_id} (rc={compile_res.returncode}):\n"
+                f"{compile_res.stderr or compile_res.stdout}"
+            )
+        if strip_binary and shutil.which("strip"):
+            subprocess.run(["strip", "--strip-unneeded", str(tmp_so)], check=True)
+
+        manifest = {
+            "format": "gqc-mlip-cuda-v1",
+            "model_id": model_id,
+            "architecture": spec.architecture,
+            "precision_mode": precision_mode,
+            "rcut_angstrom": spec.rcut,
+            "species": list(active_species),
+            "cuda_archs": list(canonical_archs),
+            "so_file": so_path.name,
+            "so_bytes": tmp_so.stat().st_size,
+            "so_sha256": file_hash(tmp_so),
+            "weights_file": weights_path.name,
+            "weights_bytes": len(core_bundle.weights_blob),
+            "weights_sha256": core_bundle.manifest["weights_bin"]["sha256"],
+            "compiler_plan": {
+                "cublas_gemm_count": core_bundle.manifest["cublas_gemm_count"],
+                "node_local_region_count": core_bundle.manifest[
+                    "node_local_region_count"
+                ],
+                "csr_edge_fused": core_bundle.manifest["csr_edge_fused"],
+                "dyn_slot_count": core_bundle.manifest["dyn_slot_count"],
+                "static_arena_bytes": core_bundle.manifest["static_arena_bytes"],
+                "fp16_weights_bytes": core_bundle.manifest["fp16_weights_bytes"],
+            },
+        }
+        tmp_weights.replace(weights_path)
+        tmp_so.replace(so_path)
+        atomic_json(manifest_path, manifest)
+        if keep_cu:
+            tmp_cu.replace(cu_path)
+        else:
+            tmp_cu.unlink(missing_ok=True)
+    finally:
+        tmp_cu.unlink(missing_ok=True)
+        tmp_weights.unlink(missing_ok=True)
+        tmp_so.unlink(missing_ok=True)
     return MlipCudaArtifact(
         out_dir=target_dir,
         so_path=so_path,
@@ -1639,10 +1806,10 @@ def export_mlip_cuda(
     enable_node_local_fusion: bool = True,
     **frontend_kwargs: typing.Any,
 ) -> MlipCudaArtifact:
-    """Model-agnostic MLIP -> Array API -> TensorIR -> Native CUDA ``.so`` compiler.
+    """Model-agnostic edge-graph MLIP -> Array API -> TensorIR -> Native CUDA ``.so`` compiler.
 
-    Supports any registered frontend (e.g. ``"dpa4c"``, ``"dpa4"``, ``"dpa3"``)
-    or a pure-Python Array-API callable specification ``"python:pkg.mod:fn"``.
+    Supports any edge-graph registered frontend (such as ``"dpa4c"``) or a
+    pure-Python Array-API callable specification ``"python:pkg.mod:fn"``.
     """
     traced, spec = load_and_trace_mlip(
         source, frontend=frontend, species=species, **frontend_kwargs

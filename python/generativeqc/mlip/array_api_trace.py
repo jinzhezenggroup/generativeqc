@@ -559,12 +559,31 @@ class ArrayApiTracer:
         if isinstance(x2, (int, np.integer)) and 0 <= int(x2) <= 16:
             n = int(x2)
             if n == 0:
-                # Preserve dynamic shape dependency on v with exact zero derivative.
-                zero_v = ns.multiply(
-                    SymbolicArray(tensor_ir.stop_gradient(v.node)),
-                    _to_exact_scalar(0, v.dtype),
+                # Preserve dynamic shape dependency (and any named axis_spaces)
+                # on v with exact zero derivative; integer/boolean inputs have no
+                # real gradient and cannot use stop_gradient or int64 constants.
+                if v.dtype not in ("float32", "float64", "complex64", "complex128"):
+                    return self.ones(v.shape, dtype=v.dtype)
+                zero_c = tensor_ir.broadcast(
+                    tensor_ir.constant(
+                        Fraction(0), TensorSpec(dtype=v.dtype, role="constant")
+                    ),
+                    v.node.spec.indices,
+                    (),
                 )
-                return ns.add(zero_v, _to_exact_scalar(1, v.dtype))
+                one_c = tensor_ir.broadcast(
+                    tensor_ir.constant(
+                        Fraction(1), TensorSpec(dtype=v.dtype, role="constant")
+                    ),
+                    v.node.spec.indices,
+                    (),
+                )
+                return SymbolicArray(
+                    tensor_ir.add(
+                        tensor_ir.multiply(tensor_ir.stop_gradient(v.node), zero_c),
+                        one_c,
+                    )
+                )
             if n == 1:
                 return v
             acc: SymbolicArray | None = None
