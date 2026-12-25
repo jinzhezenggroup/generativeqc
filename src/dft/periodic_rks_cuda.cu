@@ -3641,9 +3641,11 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     std::array<double, 9>* p_s_df = options.compute_stress ? &s_df : nullptr;
     std::array<double, 9>* p_s_exx = options.compute_stress ? &s_exx : nullptr;
 
-    if (!integrals::evaluate_periodic_ion_ewald_derivatives(
-            cell, orbital_system.atoms, options.ewald_eta_override, options.screening_tolerance,
-            p_g_ion, p_s_ion, error) ||
+    int ewald_device_id = 0;
+    (void)cudaGetDevice(&ewald_device_id);
+    if (!integrals::evaluate_periodic_ion_ewald_derivatives_cuda(
+            cell, orbital_system.atoms, ewald_device_id, options.ewald_eta_override,
+            options.screening_tolerance, p_g_ion, p_s_ion, error) ||
         !integrals::evaluate_periodic_one_electron_kpoints_derivatives(
             cell, orbital_system, kpoints, densities_row_k, w_row_k, gopt, p_g_1e, p_s_1e, error) ||
         !integrals::evaluate_periodic_rs_gdf_kpoints_derivatives(
@@ -5075,9 +5077,11 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
     std::array<double, 9>* p_s_df = options.compute_stress ? &s_df : nullptr;
     std::array<double, 9>* p_s_exx = options.compute_stress ? &s_exx : nullptr;
 
-    if (!integrals::evaluate_periodic_ion_ewald_derivatives(
-            cell, orbital_system.atoms, options.ewald_eta_override, options.screening_tolerance,
-            p_g_ion, p_s_ion, error) ||
+    int ewald_device_id = 0;
+    (void)cudaGetDevice(&ewald_device_id);
+    if (!integrals::evaluate_periodic_ion_ewald_derivatives_cuda(
+            cell, orbital_system.atoms, ewald_device_id, options.ewald_eta_override,
+            options.screening_tolerance, p_g_ion, p_s_ion, error) ||
         !integrals::evaluate_periodic_one_electron_kpoints_derivatives(
             cell, orbital_system, kpoints, densities_tot_row_k, w_row_k, gopt, p_g_1e, p_s_1e,
             error) ||
@@ -6111,9 +6115,9 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     std::array<double, 9>* p_s_df = options.compute_stress ? &s_df : nullptr;
     std::array<double, 9>* p_s_exx = options.compute_stress ? &s_exx : nullptr;
 
-    if (!integrals::evaluate_periodic_ion_ewald_derivatives(
-            cell, orbital_system.atoms, options.ewald_eta_override, options.screening_tolerance,
-            p_g_ion, p_s_ion, error) ||
+    if (!integrals::evaluate_periodic_ion_ewald_derivatives_cuda(
+            cell, orbital_system.atoms, device_id, options.ewald_eta_override,
+            options.screening_tolerance, p_g_ion, p_s_ion, error) ||
         !integrals::evaluate_periodic_one_electron_gamma_derivatives(
             cell, orbital_system, density, w_mat, gopt, p_g_1e, p_s_1e, error) ||
         !integrals::evaluate_periodic_rs_gdf_gamma_derivatives(

@@ -40,6 +40,7 @@ from generativeqc_compiler.tensor import (
     rewrite,
 )
 from generativeqc_compiler.xc.coefficients import coefficient_program
+from generativeqc_compiler.xc.gqc_rxn3c import GQC_RXN3C_COMPONENTS
 from generativeqc_compiler.xc.host_range_point import build_wb97x_stationary_graph
 from generativeqc_compiler.xc.program import XCProgram, build_program, output_set
 from generativeqc_compiler.xc.semilocal_codegen import build_roots
@@ -398,7 +399,10 @@ class StationaryGridSecondOrder:
         self.feature_count = 5 * self.spins
         self.field_count = self.feature_count + 4
         components = {name for name, value in functional.components if value}
-        self.libxc_work = components == set(WB97MV_COMPONENTS)
+        self.libxc_work = components in (
+            set(WB97MV_COMPONENTS),
+            set(GQC_RXN3C_COMPONENTS),
+        )
         self.wb97x_host_range = components == {"HYB_GGA_XC_WB97X"}
         production_family = {
             "LDA_X",

@@ -9,6 +9,7 @@
 
 #include "core/types.hpp"
 #include "integrals/s_integrals.hpp"
+#include "scf/initial_guess/broken_symmetry.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/reference/observation.hpp"
 
@@ -20,7 +21,9 @@ using reference::index;
 
 void mix_open_shell_frontier_orbitals(Matrix& beta_coefficients, std::size_t n,
                                       std::size_t alpha_occupied, std::size_t beta_occupied) {
-  if (alpha_occupied == beta_occupied || beta_occupied == 0 || beta_occupied >= n) {
+  const bool allow_singlet_mix = (alpha_occupied == beta_occupied) && broken_symmetry_singlet();
+  if ((alpha_occupied == beta_occupied && !allow_singlet_mix) || beta_occupied == 0 ||
+      beta_occupied >= n) {
     return;
   }
   // Exact molecular symmetry can make a core-Hamiltonian UHF guess an

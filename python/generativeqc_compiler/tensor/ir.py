@@ -200,6 +200,22 @@ PRIMITIVES["concat"] = PrimitiveContract(
     "all real operands; Boolean values are not differentiable",
     "copy disjoint spans in operand order; pull back by slicing each span",
 )
+PRIMITIVES["conjugate"] = PrimitiveContract(
+    "complex floating operand; explicit elementwise conjugation",
+    "fresh complex tensor with conjugated entries",
+)
+PRIMITIVES["real"] = PrimitiveContract(
+    "complex floating operand; extracts real component",
+    "fresh real tensor of matching precision",
+)
+PRIMITIVES["imag"] = PrimitiveContract(
+    "complex floating operand; extracts imaginary component",
+    "fresh real tensor of matching precision",
+)
+PRIMITIVES["complex_compose"] = PrimitiveContract(
+    "two real floating operands of identical domain/precision -> complex tensor",
+    "fresh complex tensor re + i * im",
+)
 
 
 def _common(inputs: tuple[Node, ...]) -> TensorSpec:
@@ -313,18 +329,88 @@ def _infer(
         if len(inputs) != 1:
             raise ValueError("cast requires exactly one operand")
         dtype = a["dtype"]
-        if dtype not in ("float32", "float64"):
-            raise ValueError("cast target must be float32 or float64")
-        if inputs[0].spec.dtype in ("int64", "bool"):
+        if dtype not in ("float32", "float64", "complex64", "complex128"):
+            raise ValueError(
+                "cast target must be float32, float64, complex64, or complex128"
+            )
+        src_dtype = inputs[0].spec.dtype
+        if src_dtype in ("int64", "bool"):
             raise ValueError(
                 "int64 controls and bool data cannot be cast into scientific arithmetic"
             )
+        if src_dtype in ("complex64", "complex128") and dtype in ("float32", "float64"):
+            raise ValueError(
+                "casting complex to real is disallowed; use explicit real_part or imag_part"
+            )
         return replace(inputs[0].spec, dtype=dtype, role="intermediate")
+    if op == "conjugate":
+        if len(inputs) != 1:
+            raise ValueError("conjugate requires exactly one operand")
+        src = inputs[0].spec
+        if src.dtype not in ("complex64", "complex128"):
+            raise ValueError("conjugate requires a complex64 or complex128 operand")
+        return src.result(symmetries=src.symmetries)
+    if op in ("real", "imag"):
+        if len(inputs) != 1:
+            raise ValueError(f"{op} requires exactly one operand")
+        src = inputs[0].spec
+        if src.dtype not in ("complex64", "complex128"):
+            raise ValueError(f"{op} requires a complex64 or complex128 operand")
+        real_syms = tuple(
+            replace(
+                s,
+                sign=s.sign if (op == "real" or not s.conjugate) else -s.sign,
+                conjugate=False,
+            )
+            for s in src.symmetries
+        )
+        return TensorSpec(
+            src.indices,
+            dtype=src.real_dtype,
+            symmetries=real_syms,
+            representation=src.representation,
+            role="intermediate",
+            differentiable=src.differentiable,
+        )
+    if op == "complex_compose":
+        if len(inputs) != 2:
+            raise ValueError(
+                "complex_compose requires exactly two real operands (re, im)"
+            )
+        re_spec, im_spec = inputs[0].spec, inputs[1].spec
+        if re_spec.dtype not in ("float32", "float64") or (
+            re_spec.dtype,
+            re_spec.representation,
+        ) != (im_spec.dtype, im_spec.representation):
+            raise ValueError(
+                "complex_compose requires two real operands with matching float dtype and representation"
+            )
+        if tuple(i.domain for i in re_spec.indices) != tuple(
+            i.domain for i in im_spec.indices
+        ):
+            raise ValueError(
+                "complex_compose operands must have identical index domains"
+            )
+        c_dtype = "complex64" if re_spec.dtype == "float32" else "complex128"
+        return TensorSpec(
+            re_spec.indices,
+            dtype=c_dtype,
+            representation=re_spec.representation,
+            role="intermediate",
+            differentiable=re_spec.differentiable or im_spec.differentiable,
+        )
     if op == "stop_gradient":
         if len(inputs) != 1:
             raise ValueError("stop_gradient requires exactly one operand")
-        if inputs[0].spec.dtype not in ("float32", "float64"):
-            raise ValueError("stop_gradient requires float32 or float64 data")
+        if inputs[0].spec.dtype not in (
+            "float32",
+            "float64",
+            "complex64",
+            "complex128",
+        ):
+            raise ValueError(
+                "stop_gradient requires float32, float64, complex64, or complex128 data"
+            )
         return inputs[0].spec.result(differentiable=False)
     if op in COMPARISONS:
         if len(inputs) != 2:
@@ -742,6 +828,8 @@ def _infer(
     if op in TRANSCENDENTALS:
         if len(inputs) != 1:
             raise ValueError(f"{op} requires exactly one operand")
+        if base.dtype in ("complex64", "complex128") and op != "exp":
+            raise ValueError(f"{op} is currently restricted to real floating tensors")
         if op == "power":
             _execution_power_exponent(a["exponent"], base.dtype)
         # Nonlinear scalar functions preserve permutation symmetry, not sign.
@@ -749,6 +837,11 @@ def _infer(
             inputs, symmetries=tuple(s for s in base.symmetries if s.sign == 1)
         )
     if op in ("add", "multiply", "divide", "scaled_bilinear", "atan2"):
+        if base.dtype in ("complex64", "complex128") and op in (
+            "scaled_bilinear",
+            "atan2",
+        ):
+            raise ValueError(f"{op} requires real floating tensors")
         if any(
             tuple(i.domain for i in n.spec.indices)
             != tuple(i.domain for i in base.indices)
@@ -925,6 +1018,10 @@ _ATTRS = {
     "reduce": {"axes"},
     "broadcast": {"axes"},
     "cast": {"dtype"},
+    "conjugate": set(),
+    "real": set(),
+    "imag": set(),
+    "complex_compose": set(),
     "stop_gradient": set(),
     "where": set(),
     **{op: set() for op in COMPARISONS},
@@ -939,9 +1036,7 @@ _OPTIONAL_ATTRS = {
 
 def _validate(node: Node) -> None:
     if node.op not in _ATTRS:
-        raise ValueError(
-            f"unsupported tensor primitive (complex/conjugation included): {node.op}"
-        )
+        raise ValueError(f"unsupported tensor primitive: {node.op}")
     a, spec = node.attrs, node.spec
     required = _ATTRS[node.op]
     allowed = required | _OPTIONAL_ATTRS.get(node.op, set())
@@ -1041,16 +1136,39 @@ def constant(
 
 
 def cast(value: Node, dtype: str) -> Node:
-    """Explicit real precision conversion with round-to-nearest semantics.
+    """Explicit floating/complex precision conversion with round-to-nearest semantics.
 
     Casts are first-class SSA values. They preserve logical axes, symmetry,
     representation, and differentiability while changing only dtype. No
-    arithmetic primitive performs implicit dtype conversion.
+    arithmetic primitive performs implicit dtype conversion; complex-to-real
+    conversion requires explicit ``real_part`` or ``imag_part``.
     """
-    if dtype not in ("float32", "float64"):
-        raise ValueError("cast target must be float32 or float64")
+    if dtype not in ("float32", "float64", "complex64", "complex128"):
+        raise ValueError(
+            "cast target must be float32, float64, complex64, or complex128"
+        )
     spec = replace(value.spec, dtype=dtype, role="intermediate")
     return Node("cast", (value,), spec, (("dtype", dtype),))
+
+
+def conjugate(value: Node) -> Node:
+    """Explicit elementwise complex conjugation on complex64/complex128 tensors."""
+    return _make("conjugate", (value,))
+
+
+def real_part(value: Node) -> Node:
+    """Extract the real component of a complex64/complex128 tensor."""
+    return _make("real", (value,))
+
+
+def imag_part(value: Node) -> Node:
+    """Extract the imaginary component of a complex64/complex128 tensor."""
+    return _make("imag", (value,))
+
+
+def complex_compose(real: Node, imag: Node) -> Node:
+    """Compose two matching-domain real tensors into a complex tensor ``real + 1j * imag``."""
+    return _make("complex_compose", (real, imag))
 
 
 def stop_gradient(value: Node) -> Node:

@@ -90,9 +90,9 @@
     {
       "path": "src/dft/dispersion/periodic_dispersion.hpp",
       "classification": "reusable-runtime",
-      "role": "Native periodic lattice-summed DFT-D3(BJ), DFT-D3(0), and 3-D Ewald DFT-D4-EEQ dispersion energy, analytic force, and Cauchy stress contract.",
+      "role": "Native periodic lattice-summed DFT-D3(BJ), DFT-D3(0), and 3-D Ewald DFT-D4-EEQ dispersion energy, analytic force, and Cauchy stress contract (CPU and CUDA).",
       "cpu": "source-present",
-      "cuda": "not-applicable",
+      "cuda": "source-present",
       "evidence": [
         "src/dft/dispersion/periodic_dispersion.hpp"
       ]
@@ -108,11 +108,21 @@
       ]
     },
     {
+      "path": "src/dft/dispersion/periodic_dispersion_cuda.cu",
+      "classification": "reusable-runtime",
+      "role": "GPU-native CUDA implementation of periodic lattice-summed DFT-D3(BJ)/D3(0) (two-body + ATM) and 3-D Ewald DFT-D4-EEQ dispersion energy, adjoint nuclear forces, and Cauchy stress.",
+      "cpu": "not-applicable",
+      "cuda": "source-present",
+      "evidence": [
+        "src/dft/dispersion/periodic_dispersion_cuda.cu"
+      ]
+    },
+    {
       "path": "src/integrals/periodic_gaussian.hpp",
       "classification": "reusable-runtime",
       "role": "Native periodic Gamma-point and general k-point Gaussian one-electron operators and analytic nuclear/strain derivatives (overlap, kinetic, Ewald-split nuclear attraction, ion Ewald) and bounded Range-Separated Periodic Gaussian Density Fitting (RS-GDF) Coulomb and derivative contract.",
       "cpu": "source-present",
-      "cuda": "unsupported",
+      "cuda": "source-present",
       "evidence": [
         "src/integrals/periodic_gaussian.hpp"
       ]
@@ -125,6 +135,16 @@
       "cuda": "not-applicable",
       "evidence": [
         "src/integrals/periodic_gaussian.cpp"
+      ]
+    },
+    {
+      "path": "src/integrals/periodic_gaussian_cuda.cu",
+      "classification": "reusable-runtime",
+      "role": "GPU-native CUDA implementation of periodic ion-ion Ewald energy, analytic nuclear forces, and Cauchy stress derivatives.",
+      "cpu": "not-applicable",
+      "cuda": "source-present",
+      "evidence": [
+        "src/integrals/periodic_gaussian_cuda.cu"
       ]
     },
     {
@@ -162,7 +182,7 @@
       "classification": "reusable-runtime",
       "role": "Native analytic periodic CPKS Sternheimer HVP and primitive-cell q-point DFPT linear-response solver contract.",
       "cpu": "source-present",
-      "cuda": "not-applicable",
+      "cuda": "source-present",
       "evidence": [
         "src/dft/periodic_response.hpp"
       ]
@@ -175,6 +195,26 @@
       "cuda": "not-applicable",
       "evidence": [
         "src/dft/periodic_response.cpp"
+      ]
+    },
+    {
+      "path": "src/dft/periodic_response_cuda.hpp",
+      "classification": "reusable-runtime",
+      "role": "Device-resident CUDA engine contract for periodic CPKS and primitive-cell q-point DFPT linearized Coulomb J and order-2 XC f_xc contractions.",
+      "cpu": "not-applicable",
+      "cuda": "source-present",
+      "evidence": [
+        "src/dft/periodic_response_cuda.hpp"
+      ]
+    },
+    {
+      "path": "src/dft/periodic_response_cuda.cu",
+      "classification": "reusable-runtime",
+      "role": "Portable pure-CUDA implementation of device-resident periodic CPKS and q-point DFPT RS-GDF Coulomb and order-2 XC f_xc contractions.",
+      "cpu": "not-applicable",
+      "cuda": "source-present",
+      "evidence": [
+        "src/dft/periodic_response_cuda.cu"
       ]
     },
     {

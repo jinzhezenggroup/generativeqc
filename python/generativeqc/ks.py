@@ -487,7 +487,8 @@ def _is_screened_short_range_hse06_plan(plan: typing.Any) -> bool:
     if func.range_omega != term.omega:
         return False
     return dict(func.components) == {
-        "GGA_X_PBE": Fraction(1),
+        "GGA_X_WPBEH_0": Fraction(1),
+        "GGA_X_WPBEH": Fraction(-1, 4),
         "GGA_C_PBE": Fraction(1),
     }
 
@@ -1008,6 +1009,30 @@ def wb97x_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
         and method_ir.semantic_payload()
         == resolve_method("WB97X", spin=method_ir.spin).semantic_payload()
     )
+
+
+def gqc_rxn3c_stationary_second_order_eligible(method_ir: MethodIR) -> bool:
+    """Admit canonical physical-spin GQC-Rxn-3c electronic graph (RKS/UKS).
+
+    Matches the exact resolved GQC-RXN-3C-ELEC MethodIR (MGGA_X_GQC_RXN_3C +
+    MGGA_C_GQC_RXN_3C + SR/LR exchange at omega=3/10, sr=1/10, lr=1, no VV10).
+    Composite D4 + 1-SRB corrections are authenticated separately by the native
+    CUDA Hessian owner or the CPU additive second-order composer.
+    """
+    if not isinstance(method_ir, MethodIR) or method_ir.spin not in (
+        "unpolarized",
+        "polarized",
+    ):
+        return False
+    expected = resolve_method("GQC-RXN-3C-ELEC", spin=method_ir.spin).semantic_payload()
+    if method_ir.semantic_payload() == expected:
+        return True
+    # Also accept the electronic projection that retains the bound ma-def2-SVP-pol basis.
+    from dataclasses import replace as _dc_replace
+
+    if method_ir.basis is not None:
+        return _dc_replace(method_ir, basis=None).semantic_payload() == expected
+    return False
 
 
 def is_canonical_r2scan_rvv10(method_ir: MethodIR) -> bool:

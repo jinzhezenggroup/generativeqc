@@ -21,6 +21,7 @@
 #include "cc/rccsdt_force.hpp"
 #include "cc/reference_input.hpp"
 #include "cc/solver.hpp"
+#include "core/work_budget.hpp"
 #include "generated_rccsd_cpu.hpp"
 #include "hf/df_reference.hpp"
 #include "methods/batch_capabilities.hpp"
@@ -355,9 +356,9 @@ cc::Problem build_problem(
     const auto source_values = provider_work.source_values - initial_work.source_values;
     if (source_scans != reuse.batches.size() || source_reads != source_tile_plan.source_reads)
       throw std::logic_error("RCCSD source-reuse execution disagrees with compiler schedule");
-    const auto ao2 = posthf::checked_mul(n, n);
-    const auto ao4 = posthf::checked_mul(ao2, ao2);
-    const auto expected_source_values = posthf::checked_mul(ao4, source_scans);
+    const auto ao2 = core::checked_work_mul(n, n);
+    const auto ao4 = core::checked_work_mul(ao2, ao2);
+    const auto expected_source_values = core::checked_work_mul(ao4, source_scans);
     if (source_values != expected_source_values)
       throw std::logic_error("RCCSD AO source value count disagrees with compiler schedule");
     p.provider_peak_bytes = reuse.peak_bytes;
@@ -1036,8 +1037,9 @@ RccsdNativeState run_rccsd_native_state(
       df_reference ? (reference_auxiliary ? reference_auxiliary : correlation_auxiliary) : nullptr;
   scf::cuda_execution::CudaDfSourcePolicy correlation_policy;
 #if GENERATIVEQC_HAS_CUDA
-  if (!df_reference && std::any_of(system.shells.begin(), system.shells.end(),
-                                   [](const auto& shell) { return shell.angular_momentum > 3; }))
+  if (execution.cuda_requested() && !df_reference &&
+      std::any_of(system.shells.begin(), system.shells.end(),
+                  [](const auto& shell) { return shell.angular_momentum > 3; }))
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "CUDA orbital g correlation requires a full-DF reference");
   const auto validate_df_auxiliary = [&](const core::System& aux) {
@@ -1130,9 +1132,9 @@ RccsdNativeState run_rccsd_native_state(
   return state;
 }
 
-generativeqc_status validate_rccsd_system(generativeqc_method method, const core::System& system,
+generativeqc_status validate_rccsd_system(generativeqc_method, const core::System& system,
                                           std::string& detail) {
-  const auto maximum_angular = method == GENERATIVEQC_METHOD_DF_RCCSD_T ? 4U : 3U;
+  constexpr unsigned maximum_angular = 4U;
   if (std::any_of(system.shells.begin(), system.shells.end(), [maximum_angular](const auto& shell) {
         return shell.angular_momentum > maximum_angular;
       })) {

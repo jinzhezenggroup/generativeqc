@@ -17,11 +17,16 @@ no backend server or Python runtime.
   files; add, drag, replace, or delete atoms, measure distances, undo edits,
   and export XYZ or `.log` reports.
 - **Methods and basis sets**: exports the native CPU method catalog (HF,
-  admitted KS-DFT functionals, closed-shell DF-CCSD(T), and GFN2-xTB) with
-  automatic RHF/UHF or RKS/UKS selection from spin multiplicity. Includes the
-  bundled native bases, offline Basis Set Exchange (BSE) presets for H–Ar
-  (`6-31G`, `6-31G(d)`, `6-31G(d,p)`, `cc-pVDZ`, `cc-pVTZ`, `aug-cc-pVDZ`,
-  `def2-TZVPP`), and custom BSE JSON 0.1 import (including scalar ECPs).
+  admitted KS-DFT functionals, ROHF/ROKS restricted open-shell, broken-symmetry
+  singlet UHF/UKS with exact $\langle S^2 \rangle$ spin contamination reporting,
+  MP2/UMP2, RCCSD/UCCSD through $g$ ($L \le 4$) shells with optional RI/DF,
+  closed-shell DF-CCSD(T), complete-active-space CASSCF($n_e, n_o$) with active
+  natural orbital occupations (NOON) and 3D natural orbital visualization, and
+  GFN2-xTB). Includes the bundled native bases, offline Basis Set Exchange (BSE)
+  presets (`6-31G`, `6-31G(d)`, `6-31+G(d)`, `6-31G(d,p)`, `6-311++G(d,p)`,
+  `cc-pVDZ`, `cc-pVTZ`, `aug-cc-pVDZ`, `aug-cc-pVTZ`, `aug-cc-pVQZ`,
+  `def2-SVP`, `def2-TZVP`, `def2-TZVPP`), and custom BSE JSON 0.1 import
+  (including scalar ECPs).
 - **Transparent accuracy presets & two-stage pre-optimization**: choose
   **Low** (`GFN2-xTB`), **Medium** (`r²SCAN-3c` for H–Ar with automatic
   `PBE-D3(BJ)/def2-SVP + RI-J` fallback for `Z > 18`), **High**
@@ -90,11 +95,18 @@ no backend server or Python runtime.
   You can also click the top-right engine pill and use **Detect Local Engine**
   or enter a custom server URL and token manually.
 - **Properties and visualization**:
-  - Single-point energies, optional analytic forces, geometry optimization, and
-    opt-in finite-difference harmonic vibrational frequencies / thermochemistry
-    with interactive mode playback.
-  - Canonical HF/KS orbital energies, HOMO/LUMO summaries, on-demand orbital
-    grid sampling (shells through f), and Cube export.
+  - Single-point energies, optional analytic forces, unconstrained and
+    internal-coordinate-constrained geometry optimization (supporting both rigid
+    and relaxed 1D bond/angle/dihedral PES scans), transition-state optimization
+    (P-RFO) with IRC, and opt-in finite-difference harmonic vibrational
+    frequencies / IR / Raman / thermochemistry (including monatomic translational
+    and TS imaginary-mode-excluded thermochemistry) with interactive mode
+    playback.
+  - Canonical HF/KS/ROHF/ROKS and CASSCF natural orbitals, HOMO/LUMO summaries,
+    exact AO-overlap Mulliken MO composition (total, per-element, per-atom-shell,
+    and per-basis-shell breakdown) with TDOS/PDOS curves, RHF/RKS/UHF/UKS
+    wavefunction stability analysis, LR-TDDFT excited states / UV-Vis / NTOs,
+    on-demand orbital grid sampling, Molden export, and Cube export.
   - Hardware-accelerated WebGL2 3D rendering of atoms, inferred bonds, force
     vectors, and signed translucent Marching-Tetrahedra isosurfaces, with
     automatic fallback and manual toggle to a 2D Canvas viewer.
@@ -202,14 +214,15 @@ no backend server or Python runtime.
 
 - **CPU-only WASM subset**: CUDA-only methods and methods without native CPU
   execution graphs are listed as unavailable in the UI rather than emulated.
-- **Memory budget**: the WASM linear memory maximum is 512 MiB in the
-  single-threaded build and 1 GiB in the `GENERATIVEQC_WEB_THREADS=ON` build
+- **Memory budget**: the WASM linear memory maximum is 1 GiB in the
+  single-threaded build and 2 GiB in the `GENERATIVEQC_WEB_THREADS=ON` build
   (the extra threaded ceiling provides allocator and worker headroom; the
   input job-size check in `examples/web/engine.mjs` stays at 512 MiB in both
-  builds). Full-range exact CPU Fock builds through f automatically step from
-  dense ERIs (64 MiB limit) to symmetry-packed FP64 storage (320 MiB) and
-  shell-direct Schwarz-screened J/K (with optional local OPFS spill up to
-  512 MiB and recomputation fallback).
+  builds). Full-range exact CPU Fock builds through $g$ ($L \le 4$)
+  automatically step from dense ERIs (64 MiB limit) to eightfold
+  symmetry-packed FP64 storage (320 MiB, shared with post-HF MO integral
+  providers) and shell-direct Schwarz-screened J/K (with optional local OPFS
+  spill up to 512 MiB and recomputation fallback).
 - **HTTP origin required**: open the site via an HTTP/HTTPS origin (such as
   `http://127.0.0.1:8765/`), not `file://`, because Web Workers and WASM
   streaming require a standard origin.

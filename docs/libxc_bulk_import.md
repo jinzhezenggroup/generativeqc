@@ -44,6 +44,7 @@ Archive SHA-256: `8d4e343041c9cd869833822f57744872076ae709a613c118d70605539fb13a
 | Reason | Registrations |
 | --- | ---: |
 | MapleImportError: Maple exponents must be compile-time scalars | 11 |
+| MapleImportError: kss0 expects 2 arguments, got 1 | 1 |
 | MapleImportError: only two-argument eval(diff(f(x1,x2), xi), substitutions) is supported | 4 |
 | MapleImportError: redefinition of 'params_a_c1' would change captured assignment 'scan_f_alpha_left_cutoff'; assignment-time rebinding is not supported | 1 |
 | MapleImportError: unknown Maple symbol 'Heaviside' | 2 |
@@ -67,7 +68,6 @@ Archive SHA-256: `8d4e343041c9cd869833822f57744872076ae709a613c118d70605539fb13a
 | MapleImportError: unknown Maple symbol 't_vw' | 3 |
 | MapleImportError: unknown Maple symbol 'tanh' | 3 |
 | MapleImportError: unknown Maple symbol 'u_total' | 1 |
-| MapleImportError: unknown Maple symbol 'xc_E1_scaled' | 1 |
 | MapleImportError: unsupported Maple definition name '`diff/br89_x`' | 8 |
 | MapleImportError: unsupported Maple definition name '`diff/fd_int0`' | 2 |
 | MapleImportError: unsupported Maple definition name '`diff/mbrxc_x`' | 2 |

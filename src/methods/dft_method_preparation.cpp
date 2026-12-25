@@ -305,6 +305,11 @@ bool cuda_ks_fitted_host_eligible(const generativeqc_method_descriptor& descript
       pbe_carrier && plan.semilocal_family == dft::SemilocalFamily::Wb97mv && plan.range_exchange &&
       plan.nonlocal_correlation && plan.full_range_exchange == 0.0 && plan.range_omega > 0.0 &&
       options.semilocal_exchange_scale == 1.0 && options.semilocal_correlation_scale == 1.0;
+  const bool canonical_gqc_rxn3c =
+      pbe_carrier && plan.semilocal_family == dft::SemilocalFamily::GqcRxn3c &&
+      plan.range_exchange && !plan.nonlocal_correlation && plan.full_range_exchange == 0.0 &&
+      plan.range_omega > 0.0 && options.semilocal_exchange_scale == 1.0 &&
+      options.semilocal_correlation_scale == 1.0;
   const bool canonical_range_pbe =
       pbe_carrier && plan.full_range_exchange == 0.0 && ks_is_range_pbe(plan, options);
   const bool canonical_semilocal =
@@ -325,7 +330,7 @@ bool cuda_ks_fitted_host_eligible(const generativeqc_method_descriptor& descript
       plan.spin_channels == 1;
   const bool guess_allowed = (!descriptor.initial_guess && !options.preliminary_guess) ||
                              (descriptor.initial_guess != nullptr && explicit_huckel_guess);
-  const bool radial_model = canonical_wb97mv || canonical_range_pbe;
+  const bool radial_model = canonical_wb97mv || canonical_gqc_rxn3c || canonical_range_pbe;
   const bool nonlocal_model = canonical_r2scan_rvv10 || canonical_wb97mv;
   if ((!canonical_semilocal && !canonical_global_hybrid && !canonical_r2scan_rvv10 &&
        !radial_model) ||

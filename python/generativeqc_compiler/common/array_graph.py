@@ -11,6 +11,7 @@ import typing
 import numpy as np
 
 from .array_execution import current_execution
+from .special_functions import eval_e1_scaled, eval_erfcx
 
 
 def _operation(node: typing.Any, args: typing.Any, variables: typing.Any) -> typing.Any:
@@ -37,6 +38,10 @@ def _operation(node: typing.Any, args: typing.Any, variables: typing.Any) -> typ
         return np.arcsinh(args[0])
     if node.operation == "erf":
         return np.vectorize(math.erf, otypes=[np.float64])(args[0])
+    if node.operation == "erfcx":
+        return np.vectorize(eval_erfcx, otypes=[np.float64])(args[0])
+    if node.operation == "e1_scaled":
+        return np.vectorize(eval_e1_scaled, otypes=[np.float64])(args[0])
     raise ValueError(f"unsupported scalar primitive {node.operation!r}")
 
 

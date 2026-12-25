@@ -41,7 +41,7 @@ target_link_options(generativeqc_web PRIVATE
   --no-entry -O3 -fwasm-exceptions -msimd128
   -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node
   -sSTACK_SIZE=8388608 -sALLOW_MEMORY_GROWTH=1
-  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_ts_opt','_gqc_web_vibrations','_gqc_web_set_options','_gqc_web_set_vib_acceleration','_gqc_web_set_solvation','_gqc_web_set_webgpu_xc_enabled','_gqc_web_thread_count','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital','_gqc_web_sample_density','_gqc_web_evaluate_esp_points','_gqc_web_sample_plane','_gqc_web_sample_nci_grid','_gqc_web_bond_orders','_gqc_web_advanced_charges','_gqc_web_qtaim','_gqc_web_igmh','_gqc_web_cdft','_gqc_web_sample_dual_descriptor','_gqc_web_orbital_basis_json','_gqc_web_check_stability','_gqc_web_xc_prepare','_gqc_web_xc_basis_json','_gqc_web_xc_grid_points_ptr','_gqc_web_xc_grid_weights_ptr','_gqc_web_xc_eval_ao_reference','_gqc_web_xc_eval_points','_gqc_web_xc_eval_points_f64','_gqc_web_xc_eval_cpu_reference','_gqc_web_run_tddft','_gqc_web_sample_nto','_gqc_web_run_polarizability','_gqc_web_run_nmr','_gqc_web_run_raman']"
+  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_gqc_web_run','_gqc_web_optimize','_gqc_web_ts_opt','_gqc_web_vibrations','_gqc_web_set_options','_gqc_web_set_spin_mode','_gqc_web_set_casscf_space','_gqc_web_set_constraints','_gqc_web_set_vib_acceleration','_gqc_web_set_solvation','_gqc_web_set_webgpu_xc_enabled','_gqc_web_thread_count','_gqc_web_catalog','_gqc_web_last_error','_gqc_web_last_diagnostics','_gqc_web_sample_orbital','_gqc_web_sample_density','_gqc_web_evaluate_esp_points','_gqc_web_sample_plane','_gqc_web_sample_nci_grid','_gqc_web_bond_orders','_gqc_web_advanced_charges','_gqc_web_qtaim','_gqc_web_igmh','_gqc_web_cdft','_gqc_web_sample_dual_descriptor','_gqc_web_orbital_basis_json','_gqc_web_check_stability','_gqc_web_xc_prepare','_gqc_web_xc_basis_json','_gqc_web_xc_grid_points_ptr','_gqc_web_xc_grid_weights_ptr','_gqc_web_xc_eval_ao_reference','_gqc_web_xc_eval_points','_gqc_web_xc_eval_points_f64','_gqc_web_xc_eval_cpu_reference','_gqc_web_run_tddft','_gqc_web_sample_nto','_gqc_web_run_polarizability','_gqc_web_run_nmr','_gqc_web_run_raman']"
   "-sEXPORTED_RUNTIME_METHODS=['UTF8ToString','HEAPU8','HEAP32','HEAPF32','HEAPF64']")
 if(GENERATIVEQC_WEB_THREADS)
   # Multithreaded builds use mimalloc (lock-free per-thread heaps) so concurrent
@@ -60,7 +60,7 @@ if(GENERATIVEQC_WEB_THREADS)
   set(_web_output_name "generativeqc_web_mt")
   set(_web_size_name "wasm-size-mt.json")
 else()
-  target_link_options(generativeqc_web PRIVATE -sMAXIMUM_MEMORY=536870912)
+  target_link_options(generativeqc_web PRIVATE -sMAXIMUM_MEMORY=1073741824)
   set(_web_output_name "generativeqc_web")
   set(_web_size_name "wasm-size.json")
 endif()
@@ -122,7 +122,7 @@ foreach(asset icon.svg icon-192.png icon-512.png)
   configure_file("icons/${asset}" "${GENERATIVEQC_WEB_SITE_DIR}/icons/${asset}" COPYONLY)
 endforeach()
 
-foreach(asset 6-31g 6-31g-d 6-31g-dp cc-pvdz cc-pvtz aug-cc-pvdz def2-svp def2-tzvp def2-tzvpp sto-3g
+foreach(asset 6-31g 6-31g-d 6-31g-dp 6-31+g-d 6-311++g-dp cc-pvdz cc-pvtz aug-cc-pvdz aug-cc-pvtz aug-cc-pvqz def2-svp def2-tzvp def2-tzvpp sto-3g
     cc-pvdz-rifit def2-svp-rifit def2-tzvp-rifit def2-universal-jfit def2-universal-jkfit provenance)
   configure_file("basis-data/${asset}.json" "${GENERATIVEQC_WEB_SITE_DIR}/basis-data/${asset}.json" COPYONLY)
 endforeach()

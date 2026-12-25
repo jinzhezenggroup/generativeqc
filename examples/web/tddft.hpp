@@ -340,6 +340,8 @@ struct ResponseMethodSpec {
   double c_hf_lr{0.0};
   double range_omega{0.0};
   bool has_nonlocal_correlation{false};
+  bool has_dispersion{false};
+  bool has_pt2{false};
   unsigned ingredient_mask{0};  // 1=LDA, 7=GGA, 15=mGGA
   generativeqc::dft::GridSpec grid_spec{generativeqc::dft::default_grid_spec()};
   std::function<generativeqc::dft::SemilocalPointValue(const double[2], const double (&)[2][3],
@@ -348,11 +350,11 @@ struct ResponseMethodSpec {
 };
 
 /** Resolve any closed-shell RHF or named RKS method name into its exact response kernel spec. */
-inline ResponseMethodSpec resolve_response_method(std::string_view method_name,
-                                                  unsigned grid_level) {
+inline ResponseMethodSpec resolve_response_method(std::string_view method_name, unsigned grid_level,
+                                                  bool allow_unrestricted = false) {
   ResponseMethodSpec spec;
   spec.method_name = std::string(method_name);
-  if (method_name == "rhf") {
+  if (method_name == "rhf" || (allow_unrestricted && method_name == "uhf")) {
     spec.is_dft = false;
     spec.c_hf_full = 1.0;
     spec.c_hf_lr = 0.0;
@@ -365,20 +367,24 @@ inline ResponseMethodSpec resolve_response_method(std::string_view method_name,
   std::string_view canonical = method_name;
   if (method_name == "lda-rks")
     canonical = "lda_xc_pw-rks";
+  else if (method_name == "lda-uks")
+    canonical = "lda_xc_pw-uks";
   else if (method_name == "pbe-d4-rks")
     canonical = "pbe-d4(bj-eeq-atm)-rks";
+  else if (method_name == "pbe-d4-uks")
+    canonical = "pbe-d4(bj-eeq-atm)-uks";
 
   const auto* named = generativeqc::methods::named_ks::find_method(canonical);
   if (!named) {
     throw std::invalid_argument(
-        "Excited-state / response properties require closed-shell RHF or a named RKS-DFT method.");
+        "Excited-state / response properties require closed-shell RHF or a named KS-DFT method.");
   }
-  if (named->spin != 1) {
+  if (!allow_unrestricted && named->spin != 1) {
     throw std::invalid_argument(
         "Closed-shell TD-DFT / polarizability / NMR requires a restricted (RHF / RKS) state.");
   }
 
-  auto desc = generativeqc::default_method_descriptor("pbe-rks");
+  auto desc = generativeqc::default_method_descriptor(named->spin == 2 ? "pbe-uks" : "pbe-rks");
   generativeqc::KsGrid default_grid;
   default_grid.radial_points = grid_level > 0 ? grid_level : 3u;
   generativeqc_ks_options ks_opts{};
@@ -402,6 +408,8 @@ inline ResponseMethodSpec resolve_response_method(std::string_view method_name,
       generativeqc::methods::detail::dft_options(desc, GENERATIVEQC_BACKEND_CPU_REFERENCE, plan);
   spec.is_dft = true;
   spec.has_nonlocal_correlation = plan.nonlocal_correlation;
+  spec.has_dispersion = named->dispersion.kind != 0 || named->dispersion.composite_profile != 0;
+  spec.has_pt2 = named->pt2.active();
   spec.grid_spec = generativeqc::dft::default_grid_spec();
   spec.grid_spec.radial_points = default_grid.radial_points;
 
@@ -1377,6 +1385,372 @@ class ResponseOperator {
   std::vector<double> rho0_;
   std::vector<double> grad0_;
   std::vector<double> tau0_;
+};
+
+/** Spin-polarized UKS XC second-derivative kernel contraction (dV_xc^alpha, dV_xc^beta)
+ * for unrestricted KS-DFT orbital stability analysis via central finite differences of
+ * method.eval_point(rho[2], grad[2][3], tau[2]) along symmetric AO perturbations (da, db). */
+class UksXcKernel {
+ public:
+  UksXcKernel(const generativeqc::core::System& system, const generativeqc::dft::AoBasis& basis,
+              std::size_t nocc_a, const generativeqc::scf::reference::EigenResult& ch_a,
+              std::size_t nocc_b, const generativeqc::scf::reference::EigenResult& ch_b,
+              ResponseMethodSpec method)
+      : basis_(basis), method_(std::move(method)), nao_(basis.nao) {
+    if (!method_.is_dft || !method_.eval_point) return;
+    const auto n = static_cast<Eigen::Index>(nao_);
+    auto density_from = [n](const generativeqc::scf::reference::EigenResult& ch, std::size_t nocc) {
+      Eigen::MatrixXd p = Eigen::MatrixXd::Zero(n, n);
+      if (!nocc) return p;
+      Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> c(
+          ch.vectors.data(), n, n);
+      const auto co = c.leftCols(static_cast<Eigen::Index>(nocc));
+      p.noalias() = co * co.transpose();
+      return p;
+    };
+    const Eigen::MatrixXd pa = density_from(ch_a, nocc_a);
+    const Eigen::MatrixXd pb = density_from(ch_b, nocc_b);
+
+    grid_.emplace(system, method_.grid_spec);
+    const std::size_t npts = grid_->point_count();
+    xc_order_ = (method_.ingredient_mask & 14U) ? 1U : 0U;
+    const std::size_t jets = (xc_order_ == 0U) ? 1U : 4U;
+    const bool need_tau = (method_.ingredient_mask & 8U) != 0U;
+
+    rho0_[0].assign(npts, 0.0);
+    rho0_[1].assign(npts, 0.0);
+    if (xc_order_ >= 1U) {
+      grad0_[0].assign(3 * npts, 0.0);
+      grad0_[1].assign(3 * npts, 0.0);
+    }
+    if (need_tau) {
+      tau0_[0].assign(npts, 0.0);
+      tau0_[1].assign(npts, 0.0);
+    }
+
+    const std::size_t ao_cache_bytes = jets * npts * nao_ * sizeof(double);
+    has_ao_cache_ = (ao_cache_bytes <= (32ULL << 20));
+    if (has_ao_cache_) ao_cache_.resize(jets * npts * nao_);
+
+    constexpr std::size_t tile = 256;
+    const std::size_t ntiles = (npts + tile - 1) / tile;
+    const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(ntiles);
+    generativeqc::runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned workers) {
+      std::vector<double> ao_buf(jets * tile * nao_);
+      Eigen::MatrixXd pa_phi(tile, n), pb_phi(tile, n);
+      Eigen::MatrixXd dpa[3], dpb[3];
+      if (need_tau) {
+        for (int k = 0; k < 3; ++k) {
+          dpa[k].resize(tile, n);
+          dpb[k].resize(tile, n);
+        }
+      }
+      for (std::size_t t = tid; t < ntiles; t += workers) {
+        const std::size_t begin = t * tile;
+        const std::size_t count = std::min(tile, npts - begin);
+        const auto c_idx = static_cast<Eigen::Index>(count);
+        basis_.evaluate(grid_->points().data() + 3 * begin, count, xc_order_, 0, nao_,
+                        ao_buf.data(), jets * count * nao_);
+        if (has_ao_cache_) {
+          for (std::size_t j = 0; j < jets; ++j) {
+            std::memcpy(ao_cache_.data() + (j * npts + begin) * nao_,
+                        ao_buf.data() + j * count * nao_, count * nao_ * sizeof(double));
+          }
+        }
+        Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+            phi(ao_buf.data(), c_idx, n);
+        pa_phi.topRows(c_idx).noalias() = phi * pa;
+        pb_phi.topRows(c_idx).noalias() = phi * pb;
+        if (need_tau) {
+          for (int k = 0; k < 3; ++k) {
+            Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+                dk(ao_buf.data() + static_cast<std::size_t>(k + 1) * count * nao_, c_idx, n);
+            dpa[k].topRows(c_idx).noalias() = dk * pa;
+            dpb[k].topRows(c_idx).noalias() = dk * pb;
+          }
+        }
+        for (Eigen::Index p = 0; p < c_idx; ++p) {
+          const std::size_t g = begin + static_cast<std::size_t>(p);
+          rho0_[0][g] = std::max(0.0, phi.row(p).dot(pa_phi.row(p)));
+          rho0_[1][g] = std::max(0.0, phi.row(p).dot(pb_phi.row(p)));
+          if (xc_order_ >= 1U) {
+            for (int k = 0; k < 3; ++k) {
+              Eigen::Map<const Eigen::RowVectorXd> dkp(
+                  ao_buf.data() +
+                      (static_cast<std::size_t>(k + 1) * count + static_cast<std::size_t>(p)) *
+                          nao_,
+                  n);
+              grad0_[0][3 * g + k] = 2.0 * dkp.dot(pa_phi.row(p));
+              grad0_[1][3 * g + k] = 2.0 * dkp.dot(pb_phi.row(p));
+            }
+          }
+          if (need_tau) {
+            double ta = 0.0, tb = 0.0;
+            for (int k = 0; k < 3; ++k) {
+              Eigen::Map<const Eigen::RowVectorXd> dkp(
+                  ao_buf.data() +
+                      (static_cast<std::size_t>(k + 1) * count + static_cast<std::size_t>(p)) *
+                          nao_,
+                  n);
+              ta += 0.5 * dkp.dot(dpa[k].row(p));
+              tb += 0.5 * dkp.dot(dpb[k].row(p));
+            }
+            tau0_[0][g] = std::max(0.0, ta);
+            tau0_[1][g] = std::max(0.0, tb);
+          }
+        }
+      }
+    });
+  }
+
+  /** Contract (da_sym, db_sym) through the spin-polarized XC kernel (f_aa, f_ab, f_ba, f_bb),
+   * returning exact symmetric AO matrices (dV_xc^alpha, dV_xc^beta). */
+  std::pair<Eigen::MatrixXd, Eigen::MatrixXd> contract(const Eigen::MatrixXd& da_sym,
+                                                       const Eigen::MatrixXd& db_sym) const {
+    const auto n = static_cast<Eigen::Index>(nao_);
+    if (!grid_ || !method_.is_dft || !method_.eval_point) {
+      return {Eigen::MatrixXd::Zero(n, n), Eigen::MatrixXd::Zero(n, n)};
+    }
+    const std::size_t npts = grid_->point_count();
+    const unsigned order = xc_order_;
+    const std::size_t jets = (order == 0U) ? 1U : 4U;
+    const bool need_tau = (method_.ingredient_mask & 8U) != 0U;
+    const double* weights = grid_->weights().data();
+
+    constexpr std::size_t tile = 256;
+    const std::size_t ntiles = (npts + tile - 1) / tile;
+    const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(ntiles);
+    std::vector<Eigen::MatrixXd> tva(nthreads, Eigen::MatrixXd::Zero(n, n));
+    std::vector<Eigen::MatrixXd> tvb(nthreads, Eigen::MatrixXd::Zero(n, n));
+
+    generativeqc::runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned workers) {
+      std::vector<double> ao_buf;
+      if (!has_ao_cache_) ao_buf.resize(jets * tile * nao_);
+      Eigen::MatrixXd pda(tile, n), pdb(tile, n);
+      Eigen::MatrixXd dpda[3], dpdb[3];
+      if (need_tau) {
+        for (int k = 0; k < 3; ++k) {
+          dpda[k].resize(tile, n);
+          dpdb[k].resize(tile, n);
+        }
+      }
+      Eigen::MatrixXd w0a(tile, n), w0b(tile, n);
+      Eigen::MatrixXd wka[3], wkb[3];
+      if (need_tau) {
+        for (int k = 0; k < 3; ++k) {
+          wka[k].resize(tile, n);
+          wkb[k].resize(tile, n);
+        }
+      }
+      Eigen::MatrixXd va_loc = Eigen::MatrixXd::Zero(n, n);
+      Eigen::MatrixXd vb_loc = Eigen::MatrixXd::Zero(n, n);
+      Eigen::MatrixXd vta_loc, vtb_loc;
+      if (need_tau) {
+        vta_loc = Eigen::MatrixXd::Zero(n, n);
+        vtb_loc = Eigen::MatrixXd::Zero(n, n);
+      }
+
+      for (std::size_t t = tid; t < ntiles; t += workers) {
+        const std::size_t begin = t * tile;
+        const std::size_t count = std::min(tile, npts - begin);
+        const auto c_idx = static_cast<Eigen::Index>(count);
+        const double* phi_ptr = nullptr;
+        const double* dphi_ptr[3]{nullptr, nullptr, nullptr};
+        if (has_ao_cache_) {
+          phi_ptr = ao_cache_.data() + begin * nao_;
+          if (order >= 1U) {
+            for (int k = 0; k < 3; ++k)
+              dphi_ptr[k] =
+                  ao_cache_.data() + ((static_cast<std::size_t>(k) + 1) * npts + begin) * nao_;
+          }
+        } else {
+          basis_.evaluate(grid_->points().data() + 3 * begin, count, order, 0, nao_, ao_buf.data(),
+                          jets * count * nao_);
+          phi_ptr = ao_buf.data();
+          if (order >= 1U) {
+            for (int k = 0; k < 3; ++k)
+              dphi_ptr[k] = ao_buf.data() + (static_cast<std::size_t>(k) + 1) * count * nao_;
+          }
+        }
+
+        Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+            phi(phi_ptr, c_idx, n);
+        pda.topRows(c_idx).noalias() = phi * da_sym;
+        pdb.topRows(c_idx).noalias() = phi * db_sym;
+        if (need_tau) {
+          for (int k = 0; k < 3; ++k) {
+            Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+                dk(dphi_ptr[k], c_idx, n);
+            dpda[k].topRows(c_idx).noalias() = dk * da_sym;
+            dpdb[k].topRows(c_idx).noalias() = dk * db_sym;
+          }
+        }
+
+        bool tile_nonzero = false;
+        for (Eigen::Index p = 0; p < c_idx; ++p) {
+          const std::size_t g = begin + static_cast<std::size_t>(p);
+          const double r0[2] = {rho0_[0][g], rho0_[1][g]};
+          const double wt = weights[g];
+          if (r0[0] + r0[1] <= 1e-13 || wt == 0.0) {
+            w0a.row(p).setZero();
+            w0b.row(p).setZero();
+            if (need_tau) {
+              for (int k = 0; k < 3; ++k) {
+                wka[k].row(p).setZero();
+                wkb[k].row(p).setZero();
+              }
+            }
+            continue;
+          }
+          const double dr[2] = {phi.row(p).dot(pda.row(p)), phi.row(p).dot(pdb.row(p))};
+          double dg[2][3]{{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+          if (order >= 1U) {
+            for (int k = 0; k < 3; ++k) {
+              Eigen::Map<const Eigen::RowVectorXd> dkp(
+                  dphi_ptr[k] + static_cast<std::size_t>(p) * nao_, n);
+              dg[0][k] = 2.0 * dkp.dot(pda.row(p));
+              dg[1][k] = 2.0 * dkp.dot(pdb.row(p));
+            }
+          }
+          double dt[2]{0.0, 0.0};
+          if (need_tau) {
+            for (int k = 0; k < 3; ++k) {
+              Eigen::Map<const Eigen::RowVectorXd> dkp(
+                  dphi_ptr[k] + static_cast<std::size_t>(p) * nao_, n);
+              dt[0] += 0.5 * dkp.dot(dpda[k].row(p));
+              dt[1] += 0.5 * dkp.dot(dpdb[k].row(p));
+            }
+          }
+          double h = 1e-6;
+          for (int s = 0; s < 2; ++s) {
+            if (r0[s] > 1e-13 && std::abs(dr[s]) > 0.0)
+              h = std::min(h, 0.1 * r0[s] / std::abs(dr[s]));
+            if (need_tau && tau0_[s][g] > 1e-14 && std::abs(dt[s]) > 0.0)
+              h = std::min(h, 0.1 * tau0_[s][g] / std::abs(dt[s]));
+          }
+          if (h < 1e-13) {
+            w0a.row(p).setZero();
+            w0b.row(p).setZero();
+            if (need_tau) {
+              for (int k = 0; k < 3; ++k) {
+                wka[k].row(p).setZero();
+                wkb[k].row(p).setZero();
+              }
+            }
+            continue;
+          }
+          const double g0[2][3] = {
+              {order >= 1U ? grad0_[0][3 * g + 0] : 0.0, order >= 1U ? grad0_[0][3 * g + 1] : 0.0,
+               order >= 1U ? grad0_[0][3 * g + 2] : 0.0},
+              {order >= 1U ? grad0_[1][3 * g + 0] : 0.0, order >= 1U ? grad0_[1][3 * g + 1] : 0.0,
+               order >= 1U ? grad0_[1][3 * g + 2] : 0.0}};
+          const double t0[2] = {need_tau ? tau0_[0][g] : 0.0, need_tau ? tau0_[1][g] : 0.0};
+          const double rho_p[2] = {std::max(0.0, r0[0] + h * dr[0]),
+                                   std::max(0.0, r0[1] + h * dr[1])};
+          const double rho_m[2] = {std::max(0.0, r0[0] - h * dr[0]),
+                                   std::max(0.0, r0[1] - h * dr[1])};
+          const double grad_p[2][3] = {
+              {g0[0][0] + h * dg[0][0], g0[0][1] + h * dg[0][1], g0[0][2] + h * dg[0][2]},
+              {g0[1][0] + h * dg[1][0], g0[1][1] + h * dg[1][1], g0[1][2] + h * dg[1][2]}};
+          const double grad_m[2][3] = {
+              {g0[0][0] - h * dg[0][0], g0[0][1] - h * dg[0][1], g0[0][2] - h * dg[0][2]},
+              {g0[1][0] - h * dg[1][0], g0[1][1] - h * dg[1][1], g0[1][2] - h * dg[1][2]}};
+          const double tau_p[2] = {std::max(0.0, t0[0] + h * dt[0]),
+                                   std::max(0.0, t0[1] + h * dt[1])};
+          const double tau_m[2] = {std::max(0.0, t0[0] - h * dt[0]),
+                                   std::max(0.0, t0[1] - h * dt[1])};
+
+          const auto vp = method_.eval_point(rho_p, grad_p, tau_p);
+          const auto vm = method_.eval_point(rho_m, grad_m, tau_m);
+          const double inv_2h = 0.5 / h;
+          const double dvra = (vp.rho[0] - vm.rho[0]) * inv_2h;
+          const double dvrb = (vp.rho[1] - vm.rho[1]) * inv_2h;
+          double dvga[3]{0.0, 0.0, 0.0}, dvgb[3]{0.0, 0.0, 0.0};
+          if (order >= 1U) {
+            for (int k = 0; k < 3; ++k) {
+              dvga[k] = (vp.gradient[0][k] - vm.gradient[0][k]) * inv_2h;
+              dvgb[k] = (vp.gradient[1][k] - vm.gradient[1][k]) * inv_2h;
+            }
+          }
+          const double dvka = need_tau ? (vp.kinetic[0] - vm.kinetic[0]) * inv_2h : 0.0;
+          const double dvkb = need_tau ? (vp.kinetic[1] - vm.kinetic[1]) * inv_2h : 0.0;
+          if (!std::isfinite(dvra) || !std::isfinite(dvrb) || !std::isfinite(dvga[0]) ||
+              !std::isfinite(dvga[1]) || !std::isfinite(dvga[2]) || !std::isfinite(dvgb[0]) ||
+              !std::isfinite(dvgb[1]) || !std::isfinite(dvgb[2]) || !std::isfinite(dvka) ||
+              !std::isfinite(dvkb)) {
+            w0a.row(p).setZero();
+            w0b.row(p).setZero();
+            if (need_tau) {
+              for (int k = 0; k < 3; ++k) {
+                wka[k].row(p).setZero();
+                wkb[k].row(p).setZero();
+              }
+            }
+            continue;
+          }
+
+          tile_nonzero = true;
+          w0a.row(p) = (0.5 * wt * dvra) * phi.row(p);
+          w0b.row(p) = (0.5 * wt * dvrb) * phi.row(p);
+          if (order >= 1U) {
+            for (int k = 0; k < 3; ++k) {
+              Eigen::Map<const Eigen::RowVectorXd> dkp(
+                  dphi_ptr[k] + static_cast<std::size_t>(p) * nao_, n);
+              w0a.row(p).noalias() += (wt * dvga[k]) * dkp;
+              w0b.row(p).noalias() += (wt * dvgb[k]) * dkp;
+            }
+          }
+          if (need_tau) {
+            for (int k = 0; k < 3; ++k) {
+              Eigen::Map<const Eigen::RowVectorXd> dkp(
+                  dphi_ptr[k] + static_cast<std::size_t>(p) * nao_, n);
+              wka[k].row(p) = (wt * dvka) * dkp;
+              wkb[k].row(p) = (wt * dvkb) * dkp;
+            }
+          }
+        }
+        if (tile_nonzero) {
+          va_loc.noalias() += phi.transpose() * w0a.topRows(c_idx);
+          vb_loc.noalias() += phi.transpose() * w0b.topRows(c_idx);
+          if (need_tau) {
+            for (int k = 0; k < 3; ++k) {
+              Eigen::Map<
+                  const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+                  dk(dphi_ptr[k], c_idx, n);
+              vta_loc.noalias() += dk.transpose() * wka[k].topRows(c_idx);
+              vtb_loc.noalias() += dk.transpose() * wkb[k].topRows(c_idx);
+            }
+          }
+        }
+      }
+      tva[tid] = va_loc + va_loc.transpose();
+      tvb[tid] = vb_loc + vb_loc.transpose();
+      if (need_tau) {
+        tva[tid].noalias() += vta_loc;
+        tvb[tid].noalias() += vtb_loc;
+      }
+    });
+
+    Eigen::MatrixXd va = Eigen::MatrixXd::Zero(n, n);
+    Eigen::MatrixXd vb = Eigen::MatrixXd::Zero(n, n);
+    for (unsigned t = 0; t < nthreads; ++t) {
+      va.noalias() += tva[t];
+      vb.noalias() += tvb[t];
+    }
+    return {(0.5 * (va + va.transpose())).eval(), (0.5 * (vb + vb.transpose())).eval()};
+  }
+
+ private:
+  const generativeqc::dft::AoBasis& basis_;
+  ResponseMethodSpec method_;
+  std::size_t nao_{};
+  std::optional<generativeqc::dft::MolecularGrid> grid_;
+  unsigned xc_order_{0};
+  bool has_ao_cache_{false};
+  std::vector<double> ao_cache_;
+  std::vector<double> rho0_[2];
+  std::vector<double> grad0_[2];
+  std::vector<double> tau0_[2];
 };
 
 /** Compute Multiwfn-style Hole-Electron spatial overlap/CT indices on the molecular grid

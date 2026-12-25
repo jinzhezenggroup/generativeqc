@@ -72,7 +72,7 @@ def test_mixed_basis_keeps_low_l_geometry_reuse_and_disjoint_fallback() -> None:
         assert f"{name}.eri_component_index < 10" in build
     assert "if (!include_derivatives && ao_i.eri_component_index < 10" in build
     assert "build_f_value_eri_shell_quartets(system, aos, out.eri)" in build
-    assert "if (!include_derivatives && ao_i.shell->angular_momentum <= 3" in build
+    assert "if (!include_derivatives && ao_i.shell->angular_momentum <= 4" in build
 
 
 def test_only_integral_producers_assert_eightfold_projection() -> None:

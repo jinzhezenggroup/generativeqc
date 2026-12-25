@@ -30,6 +30,8 @@ _SENSITIVE_OPS = frozenset(
         "atan",
         "asinh",
         "erf",
+        "erfcx",
+        "e1_scaled",
         "select_le",
     )
 )

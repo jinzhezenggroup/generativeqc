@@ -92,13 +92,16 @@ def _evaluate(
             raise ValueError(
                 f"input {name} must have {label} {node.spec.dtype} and shape {node.spec.shape}"
             )
-        tolerance = 1e-11 if node.spec.dtype == "float64" else 1e-6
+        tolerance = 1e-11 if node.spec.dtype in ("float64", "complex128") else 1e-6
         for symmetry in node.spec.symmetries:
             if node.spec.dtype == "int64":
                 raise ValueError("int64 TensorIR controls cannot declare symmetry")
+            transformed = value.transpose(symmetry.permutation)
+            if symmetry.conjugate:
+                transformed = np.conj(transformed)
             if not np.allclose(
                 value,
-                symmetry.sign * value.transpose(symmetry.permutation),
+                symmetry.sign * transformed,
                 atol=tolerance,
                 rtol=10 * tolerance,
             ):
@@ -113,6 +116,14 @@ def _evaluate(
         ).reshape(node.spec.shape)
     if op == "cast":
         return operands[0].astype(node.spec.dtype, copy=True)
+    if op == "conjugate":
+        return np.conj(operands[0])
+    if op == "real":
+        return np.real(operands[0]).astype(node.spec.dtype, copy=True)
+    if op == "imag":
+        return np.imag(operands[0]).astype(node.spec.dtype, copy=True)
+    if op == "complex_compose":
+        return (operands[0] + 1j * operands[1]).astype(node.spec.dtype, copy=False)
     if op == "stop_gradient":
         return operands[0].copy()
     if op == "where":

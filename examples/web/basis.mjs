@@ -19,8 +19,11 @@ export function boundCompositeBasis(methodId) {
 }
 
 export const extraBases = new Map([
-  ["6-31g", "6-31G"], ["6-31g-d", "6-31G(d)"], ["6-31g-dp", "6-31G(d,p)"], ["cc-pvdz", "cc-pVDZ"],
-  ["cc-pvtz", "cc-pVTZ"], ["aug-cc-pvdz", "aug-cc-pVDZ"], ["def2-tzvpp", "def2-TZVPP"],
+  ["6-31g", "6-31G"], ["6-31g-d", "6-31G(d)"], ["6-31g-dp", "6-31G(d,p)"],
+  ["6-31+g-d", "6-31+G(d)"], ["6-311++g-dp", "6-311++G(d,p)"],
+  ["cc-pvdz", "cc-pVDZ"], ["cc-pvtz", "cc-pVTZ"],
+  ["aug-cc-pvdz", "aug-cc-pVDZ"], ["aug-cc-pvtz", "aug-cc-pVTZ"], ["aug-cc-pvqz", "aug-cc-pVQZ"],
+  ["def2-tzvpp", "def2-TZVPP"],
 ]);
 
 /** Built-in WASM orbital bases that only embed H–Ar (Z=1..18) in the binary, paired with
@@ -231,10 +234,10 @@ export function parseBasis(text, fallbackName = "Custom basis") {
         if (!coefficients.some(Boolean)) throw new Error("收缩行不能全为零。");
         return coefficients;
       });
-      if (angular.length === 1) shells.push({angular: angular[0], exponents, rows});
+      if (angular.length === 1) shells.push({angular: angular[0], functionType: shell.function_type, exponents, rows});
       else {
         if (angular.length !== rows.length || new Set(angular).size !== angular.length) throw new Error("无法无歧义地拆分组合壳层。");
-        angular.forEach((value, index) => shells.push({angular: value, exponents, rows: [rows[index]]}));
+        angular.forEach((value, index) => shells.push({angular: value, functionType: shell.function_type, exponents, rows: [rows[index]]}));
       }
     }
     const core = integer(element.ecp_electrons ?? 0, number - 1, "ECP 芯电子数");
@@ -261,17 +264,66 @@ export function parseBasis(text, fallbackName = "Custom basis") {
   return {name: name || fallbackName, version: source.version, representation, elements};
 }
 
-/** Serialize only the elements in this job, preserving general contraction rows. */
+/** Resolve spherical vs Cartesian representation from an explicit override, a
+ * uniform basis-file declaration, or the selected elements' actual shells.
+ * Returns null if the selected elements themselves declare conflicting shell types. */
+export function inferBasisRepresentation(basis, numbers = [], representationOverride = "") {
+  if (representationOverride === "cartesian" || representationOverride === "spherical") {
+    return representationOverride;
+  }
+  if (basis?.representation === "cartesian" || basis?.representation === "spherical") {
+    return basis.representation;
+  }
+  const selected = [...new Set(numbers ?? [])];
+  if (!selected.length || !(basis?.elements instanceof Map)) return null;
+  let hasSph = false, hasCart = false;
+  for (const number of selected) {
+    const entry = basis.elements.get(number);
+    if (!entry) continue;
+    for (const shell of entry.shells) {
+      if (shell.functionType === "gto_spherical") hasSph = true;
+      else if (shell.functionType === "gto_cartesian") hasCart = true;
+    }
+  }
+  if (hasSph && !hasCart) return "spherical";
+  if (hasCart && !hasSph) return "cartesian";
+  if (!hasSph && !hasCart) return "spherical";
+  return null;
+}
+
+/** Serialize only the elements in this job, pruning exact-zero primitives from
+ * general-contraction rows (mathematically identical, 10-80x faster for cc-pVXZ/aug-cc-pVXZ). */
 export function packBasis(basis, numbers, representationOverride = "") {
-  const representation = representationOverride || basis.representation;
-  if (!['cartesian', 'spherical'].includes(representation)) throw new Error("该基组同时声明了球谐和笛卡尔函数，请显式选择表示。");
   const selected = [...new Set(numbers)];
+  const representation = inferBasisRepresentation(basis, selected, representationOverride);
+  if (!['cartesian', 'spherical'].includes(representation)) throw new Error("该基组同时声明了球谐和笛卡尔函数，请显式选择表示。");
   const data = [Number(representation === "spherical"), selected.length];
   for (const number of selected) {
     const entry = basis.elements.get(number);
     if (!entry) throw new Error(`基组 ${basis.name} 未包含 Z=${number} 的轨道壳层。`);
-    data.push(number, entry.core, entry.shells.length, entry.terms.length);
+    const prunedShells = [];
     for (const shell of entry.shells) {
+      // Split general-contraction rows when any row has exact-zero coefficients so
+      // uncontracted valence/polarization primitives are not evaluated against zeros.
+      const hasZero = shell.rows.some(row => row.some(c => c === 0));
+      if (!hasZero) {
+        prunedShells.push(shell);
+      } else {
+        for (const row of shell.rows) {
+          const exps = [];
+          const coefs = [];
+          for (let i = 0; i < row.length; ++i) {
+            if (row[i] !== 0) {
+              exps.push(shell.exponents[i]);
+              coefs.push(row[i]);
+            }
+          }
+          if (exps.length) prunedShells.push({angular: shell.angular, exponents: exps, rows: [coefs]});
+        }
+      }
+    }
+    data.push(number, entry.core, prunedShells.length, entry.terms.length);
+    for (const shell of prunedShells) {
       data.push(shell.angular, shell.exponents.length, shell.rows.length);
       for (const exponent of shell.exponents) data.push(exponent);
       for (const row of shell.rows) for (const coefficient of row) data.push(coefficient);

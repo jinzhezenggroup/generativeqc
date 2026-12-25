@@ -912,8 +912,8 @@ void build_f_value_eri_shell_quartet(const core::System& system, const std::vect
     const auto& position = system.atoms[shells[slot]->atom_index].position;
     for (unsigned axis = 0; axis < 3; ++axis) centers[slot][axis] = Jet(position[axis], 0);
   }
-  // This invocation-local buffer holds at most 10^4 Cartesian components.
-  // Only values use it; derivatives and g+ retain the scalar oracle schedule.
+  // This invocation-local buffer holds at most 15^4 Cartesian components (through g).
+  // Only values use it; derivatives and h+ retain the scalar oracle schedule.
   components.clear();
   std::size_t component_bound = 1;
   for (unsigned slot = 0; slot < 4; ++slot)
@@ -927,10 +927,14 @@ void build_f_value_eri_shell_quartet(const core::System& system, const std::vect
                               aos[fourth].component_normalization,
                           0.0});
   });
-  for (const auto& bra_first : shells[0]->primitives)
-    for (const auto& bra_second : shells[1]->primitives)
-      for (const auto& ket_first : shells[2]->primitives)
+  for (const auto& bra_first : shells[0]->primitives) {
+    if (bra_first.coefficient == 0.0) continue;
+    for (const auto& bra_second : shells[1]->primitives) {
+      if (bra_second.coefficient == 0.0) continue;
+      for (const auto& ket_first : shells[2]->primitives) {
+        if (ket_first.coefficient == 0.0) continue;
         for (const auto& ket_second : shells[3]->primitives) {
+          if (ket_second.coefficient == 0.0) continue;
           // The existing recurrence is the scientific owner. Its full
           // Coulomb box and all Hermite prefixes are component-independent.
           const auto prepared = prepare_eri_cartesian(
@@ -949,6 +953,9 @@ void build_f_value_eri_shell_quartet(const core::System& system, const std::vect
                                              aos[selected[2]].angular, aos[selected[3]].angular));
           }
         }
+      }
+    }
+  }
 }
 
 template <typename Consumer>
@@ -960,7 +967,7 @@ void for_each_f_value_eri_shell_quartet(const core::System& system, const std::v
     const auto maximum = std::max(
         {system.shells[indices[0]].angular_momentum, system.shells[indices[1]].angular_momentum,
          system.shells[indices[2]].angular_momentum, system.shells[indices[3]].angular_momentum});
-    if (maximum != 3) return;
+    if (maximum < 3 || maximum > 4) return;
     build_f_value_eri_shell_quartet(system, aos, offsets, indices, components);
     consume(indices, std::span<const ValueEriComponent>(components), components.size());
   });
@@ -1003,7 +1010,7 @@ std::size_t eri_block_index(const std::array<std::size_t, 4>& indices,
 void assemble_value_eri_cartesian_block(std::span<const ValueEriComponent> components,
                                         std::size_t count, const std::array<std::size_t, 4>& begins,
                                         const std::array<std::size_t, 4>& extents,
-                                        ValueEriCartesianBlock& block) {
+                                        std::span<double> block) {
   const std::size_t size = extents[0] * extents[1] * extents[2] * extents[3];
   std::fill_n(block.begin(), size, 0.0);
   for (std::size_t item = 0; item < count; ++item) {
@@ -1025,7 +1032,7 @@ void project_value_eri_shell_quartet(const std::array<std::size_t, 4>& shells,
                                      const std::vector<GlobalAoExpansion>& target_aos,
                                      const std::array<std::size_t, 4>& begins,
                                      const std::array<std::size_t, 4>& extents,
-                                     const ValueEriCartesianBlock& block, const Publish& publish) {
+                                     std::span<const double> block, const Publish& publish) {
   const auto [si, sj, sk, sl] = shells;
   const bool same_pair = si == sk && sj == sl;
   for (std::size_t p = public_offsets[si]; p < public_offsets[si + 1]; ++p) {
@@ -1067,14 +1074,17 @@ void build_spherical_value_eri_shell_quartets(const core::System& system,
                                               const std::vector<std::size_t>& public_offsets,
                                               const Publish& publish) {
   const auto offsets = cartesian_shell_offsets(system);
-  ValueEriCartesianBlock block;
+  std::vector<double> block(10 * 10 * 10 * 10, 0.0);
   const auto project = [&](const std::array<std::size_t, 4>& shells,
                            std::span<const ValueEriComponent> components, std::size_t count) {
     std::array<std::size_t, 4> begins, extents;
+    std::size_t block_size = 1;
     for (unsigned slot = 0; slot < 4; ++slot) {
       begins[slot] = offsets[shells[slot]];
       extents[slot] = offsets[shells[slot] + 1] - begins[slot];
+      block_size *= extents[slot];
     }
+    if (block.size() < block_size) block.resize(block_size);
     assemble_value_eri_cartesian_block(components, count, begins, extents, block);
     project_value_eri_shell_quartet(shells, public_offsets, target_aos, begins, extents, block,
                                     publish);
@@ -1624,8 +1634,8 @@ PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::siz
   const bool spherical_output = system.basis_representation == GENERATIVEQC_BASIS_SPHERICAL;
   if ((!spherical_output && system.basis_representation != GENERATIVEQC_BASIS_CARTESIAN) ||
       std::any_of(system.shells.begin(), system.shells.end(),
-                  [](const core::Shell& shell) { return shell.angular_momentum > 3; }))
-    throw std::invalid_argument("packed Coulomb ERIs require a real s/p/d/f basis");
+                  [](const core::Shell& shell) { return shell.angular_momentum > 4; }))
+    throw std::invalid_argument("packed Coulomb ERIs require a real s/p/d/f/g basis");
   PackedSphericalEri packed(molecule::ao_count(system), maximum_bytes);
   const auto cartesian = expand_cartesian_aos(system);
   const auto store = [&](const auto& orbit, double value) {
@@ -1664,7 +1674,7 @@ PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::siz
               const auto [third, fourth] = shell_pairs[q];
               const std::array<std::size_t, 4> shells{first, second, third, fourth};
               if (std::any_of(shells.begin(), shells.end(), [&](auto shell) {
-                    return system.shells[shell].angular_momentum == 3;
+                    return system.shells[shell].angular_momentum >= 3;
                   })) {
                 build_f_value_eri_shell_quartet(system, cartesian, offsets, shells, f);
                 for (const auto& item : f) store(item.indices, item.value);
@@ -1718,7 +1728,7 @@ PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::siz
         runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned total_workers) {
           ValueEriComponents spd;
           std::vector<ValueEriComponent> f;
-          ValueEriCartesianBlock projection;
+          std::vector<double> projection(10 * 10 * 10 * 10, 0.0);
           for (std::size_t p = tid; p < num_pairs; p += total_workers) {
             const auto [first, second] = shell_pairs[p];
             for (std::size_t q = 0; q <= p; ++q) {
@@ -1726,7 +1736,7 @@ PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::siz
               const std::array<std::size_t, 4> shells{first, second, third, fourth};
               std::span<const ValueEriComponent> components;
               if (std::any_of(shells.begin(), shells.end(), [&](auto shell) {
-                    return system.shells[shell].angular_momentum == 3;
+                    return system.shells[shell].angular_momentum >= 3;
                   })) {
                 build_f_value_eri_shell_quartet(system, cartesian, cart_offsets, shells, f);
                 components = f;
@@ -1736,10 +1746,13 @@ PackedSphericalEri build_packed_coulomb_eri(const core::System& system, std::siz
                 components = {spd.data(), count};
               }
               std::array<std::size_t, 4> begins{}, extents{};
+              std::size_t block_size = 1;
               for (unsigned slot = 0; slot < 4; ++slot) {
                 begins[slot] = cart_offsets[shells[slot]];
                 extents[slot] = cart_offsets[shells[slot] + 1] - begins[slot];
+                block_size *= extents[slot];
               }
+              if (projection.size() < block_size) projection.resize(block_size);
               assemble_value_eri_cartesian_block(components, components.size(), begins, extents,
                                                  projection);
               project_value_eri_shell_quartet(shells, public_offsets, spherical, begins, extents,
@@ -2676,9 +2689,9 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
       if (!include_derivatives && ao_i.eri_component_index < 10 && ao_j.eri_component_index < 10 &&
           ao_k.eri_component_index < 10 && ao_l.eri_component_index < 10)
         return;
-      if (!include_derivatives && ao_i.shell->angular_momentum <= 3 &&
-          ao_j.shell->angular_momentum <= 3 && ao_k.shell->angular_momentum <= 3 &&
-          ao_l.shell->angular_momentum <= 3)
+      if (!include_derivatives && ao_i.shell->angular_momentum <= 4 &&
+          ao_j.shell->angular_momentum <= 4 && ao_k.shell->angular_momentum <= 4 &&
+          ao_l.shell->angular_momentum <= 4)
         return;
       const Vec3& a = atom_coordinates[ao_i.shell->atom_index];
       const Vec3& b = atom_coordinates[ao_j.shell->atom_index];

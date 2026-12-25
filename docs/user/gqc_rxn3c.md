@@ -69,12 +69,37 @@ fixed `ma-def2-SVP-pol` basis.
 
 ## Supported calculations
 
-| Calculation | Energy | Analytic forces | Prepared batches |
-| --- | --- | --- | --- |
-| CPU RKS/UKS, direct | Yes | Yes | Yes |
-| CPU RKS/UKS, density-fitted | Yes | Yes | Yes |
-| CUDA RKS/UKS, direct | Yes | Yes | Yes |
-| CUDA RKS/UKS, density-fitted | Yes | Yes | Yes |
+| Calculation | Energy | Analytic forces | Analytic Hessian / HVP | Prepared batches |
+| --- | --- | --- | --- | --- |
+| CPU RKS/UKS, direct | Yes | Yes | Yes | Yes |
+| CPU RKS/UKS, density-fitted | Yes | Yes | No | Yes |
+| CUDA RKS/UKS, direct | Yes | Yes | Yes | Yes |
+| CUDA RKS/UKS, density-fitted | Yes | Yes | Yes | Yes |
+
+### Analytic Hessian and HVP
+
+`Calculator.hessian(...)` and `Calculator.hessian_vector_product(...)` compute
+exact analytic second derivatives of the full `GQC-Rxn-3c` composite energy (including the
+RSH meta-GGA XC response, exact/DF J+K+LR exchange, scalar `def2-ECP`,
+D4(BJ-EEQ-ATM), and 1-SRB pairwise correction):
+
+```python
+from generativeqc import Calculator
+
+calc = Calculator(
+    method="gqc-rxn-3c",
+    auxiliary_basis="def2-svp-rifit",
+    density_fitting="cuda",
+    device="cuda",
+)
+hess = calc.hessian(water)
+print(hess.matrix.shape)  # (3 * natoms, 3 * natoms), Hartree/Bohr^2
+```
+
+For larger molecules (`nao > 96`) on CUDA, supply a `ResourceBudget` with
+explicit wide-grid capacities (`grid_budget_bytes=4 << 30`,
+`integral_budget_bytes=3 << 30`, `device_bytes >= 8 << 30`). The native CLI
+also exposes `generativeqc hessian INPUT.xyz --backend cuda --method gqc-rxn-3c`.
 
 Query `Calculator.capabilities` for the resolved execution context. The
 [method table](../public_methods.md) lists all registered selectors.

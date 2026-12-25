@@ -42,7 +42,13 @@ def emit_cpu(program: typing.Any, *, function_name: typing.Any) -> typing.Any:
                 f"std::vector<double> storage{k}({size}); double* v{k}=storage{k}.data();"
             )
             operands = [f"v{ids[n]}" for n in node.inputs]
-            if op == "add":
+            if op == "constant":
+                vals = ", ".join(
+                    float(Fraction(*pair)).hex() for pair in node.attrs["values"]
+                )
+                lines.append(f"static constexpr double c{k}[{size}] = {{{vals}}};")
+                expr = f"c{k}[z]"
+            elif op == "add":
                 terms = [
                     f"({float(Fraction(*c)).hex()}*{v}[z])"
                     for v, c in zip(operands, node.attrs["coefficients"], strict=True)
@@ -54,6 +60,10 @@ def emit_cpu(program: typing.Any, *, function_name: typing.Any) -> typing.Any:
                         f'for (size_t z=0;z<{size};++z) if ({operands[1]}[z]==0) throw std::runtime_error("zero tensor denominator");'
                     )
                 expr = f"{operands[0]}[z]{'*' if op == 'multiply' else '/'}{operands[1]}[z]"
+            elif op in ("cos", "sin", "exp", "sqrt"):
+                expr = f"std::{op}({operands[0]}[z])"
+            elif op == "atan2":
+                expr = f"std::atan2({operands[0]}[z], {operands[1]}[z])"
             elif op == "broadcast":
                 source_shape = node.inputs[0].spec.shape
                 terms = [

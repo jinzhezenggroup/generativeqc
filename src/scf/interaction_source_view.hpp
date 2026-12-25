@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "integrals/electron_interaction_source.hpp"
+#include "integrals/packed_spherical_eri.hpp"
 #include "scf/fock_prepared.hpp"
 #if GENERATIVEQC_HAS_CUDA
 #include "scf/cuda_direct_jk_device.hpp"
@@ -64,7 +65,8 @@ class PreparedFockInteractionSourceView final : public integrals::ElectronIntera
       case Operator::hcore:
         return matches_size(one.hcore, n, n);
       case Operator::eri:
-        return matches_size(one.eri, n, n, n, n) || plan_.cuda_direct_source() != nullptr;
+        return matches_size(one.eri, n, n, n, n) || plan_.cpu_packed_eri() != nullptr ||
+               plan_.cuda_direct_source() != nullptr;
       case Operator::metric: {
         const auto* fitted = plan_.cpu_fitted_data();
         return fitted && matches_size(fitted->raw.metric, fitted->raw.naux, fitted->raw.naux);
@@ -81,7 +83,7 @@ class PreparedFockInteractionSourceView final : public integrals::ElectronIntera
   bool supports_host_read(Operator op) const noexcept override {
     if (op != Operator::eri) return supports(op);
     const auto n = nbf();
-    return matches_size(plan_.one_electron().eri, n, n, n, n);
+    return matches_size(plan_.one_electron().eri, n, n, n, n) || plan_.cpu_packed_eri() != nullptr;
   }
 
   bool supports_device_read(Operator op, int device) const noexcept override {
@@ -99,6 +101,33 @@ class PreparedFockInteractionSourceView final : public integrals::ElectronIntera
   void read(Operator op, const std::array<std::size_t, 4>& begin,
             const std::array<std::size_t, 4>& count, double* out,
             std::size_t elements) const override {
+    if (op == Operator::eri && plan_.cpu_packed_eri() != nullptr) {
+      const auto* packed = plan_.cpu_packed_eri();
+      const auto n = nbf();
+      std::size_t requested = 1;
+      for (std::size_t axis = 0; axis < 4; ++axis) {
+        if (begin[axis] > n || count[axis] > n - begin[axis])
+          throw std::invalid_argument("prepared interaction tile out of bounds");
+        requested = checked_mul(requested, count[axis]);
+      }
+      if (requested != elements)
+        throw std::invalid_argument("prepared interaction tile element count mismatch");
+      if (elements && !out) throw std::invalid_argument("null prepared interaction tile output");
+      std::size_t cursor = 0;
+      for (std::size_t i = 0; i < count[0]; ++i) {
+        const auto gi = begin[0] + i;
+        for (std::size_t j = 0; j < count[1]; ++j) {
+          const auto gj = begin[1] + j;
+          for (std::size_t k = 0; k < count[2]; ++k) {
+            const auto gk = begin[2] + k;
+            for (std::size_t l = 0; l < count[3]; ++l) {
+              out[cursor++] = packed->value(gi, gj, gk, begin[3] + l);
+            }
+          }
+        }
+      }
+      return;
+    }
     std::array<std::size_t, 4> extent{1, 1, 1, 1};
     std::size_t rank = 0;
     const auto& values = values_for(op, extent, rank);

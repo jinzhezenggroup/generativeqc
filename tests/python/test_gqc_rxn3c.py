@@ -16,6 +16,7 @@ from generativeqc import (
     Calculator,
     GridSpec,
     KsOptions,
+    ResourceBudget,
     _native,
     load_gqc_rxn3c_basis,
     method_capabilities,
@@ -602,4 +603,342 @@ def test_gqc_rxn3c_cuda_precision_calculator_fast_matches_standard() -> None:
     )
     assert max_force_diff < 1.0e-4, (
         f"PrecisionCalculator fast vs standard force diff {max_force_diff:.3e} Eh/bohr"
+    )
+
+
+def _central_fd_hessian(
+    calc: Calculator,
+    atoms: tuple[tuple[str, tuple[float, float, float]], ...],
+    *,
+    charge: int = 0,
+    multiplicity: int = 1,
+    step_bohr: float = 1.0e-4,
+) -> np.ndarray:
+    """Compute central finite-difference Hessian from analytic nuclear forces."""
+    n_atoms = len(atoms)
+    hess = np.zeros((3 * n_atoms, 3 * n_atoms), dtype=np.float64)
+    for atom_idx in range(n_atoms):
+        for axis in range(3):
+            plus = [list(coord) for _, coord in atoms]
+            minus = [list(coord) for _, coord in atoms]
+            plus[atom_idx][axis] += step_bohr
+            minus[atom_idx][axis] -= step_bohr
+            f_plus = np.asarray(
+                calc.singlepoint(
+                    tuple(
+                        (sym, (c[0], c[1], c[2]))
+                        for (sym, _), c in zip(atoms, plus, strict=True)
+                    ),
+                    charge=charge,
+                    multiplicity=multiplicity,
+                    properties=("energy", "forces"),
+                ).forces,
+                dtype=np.float64,
+            )
+            f_minus = np.asarray(
+                calc.singlepoint(
+                    tuple(
+                        (sym, (c[0], c[1], c[2]))
+                        for (sym, _), c in zip(atoms, minus, strict=True)
+                    ),
+                    charge=charge,
+                    multiplicity=multiplicity,
+                    properties=("energy", "forces"),
+                ).forces,
+                dtype=np.float64,
+            )
+            hess[:, 3 * atom_idx + axis] = -(f_plus.ravel() - f_minus.ravel()) / (
+                2.0 * step_bohr
+            )
+    return hess
+
+
+def test_gqc_rxn3c_srb_second_order_hvp_matches_fd() -> None:
+    """Verify Python 1-SRB analytic second-order HVP against central finite differences."""
+    from generativeqc.d3_hessian import NativeGqcRxn3cSrbSecondOrder
+
+    elements = (53, 8, 1)  # Exercises def2-ECP valence Z_val(I)=7, O=6, H=1
+    coords = np.array(
+        [[0.0, 0.0, 0.0], [3.6, 0.4, -0.2], [4.2, 1.8, 0.5]], dtype=np.float64
+    )
+    owner = NativeGqcRxn3cSrbSecondOrder(elements, coords)
+
+    def srb_energy(xyz: np.ndarray) -> float:
+        total = 0.0
+        for a in range(len(elements)):
+            for b in range(a + 1, len(elements)):
+                r = float(np.linalg.norm(xyz[a] - xyz[b]))
+                r0 = owner._rcov[a] + owner._rcov[b]
+                u = r / r0
+                total -= (
+                    owner._WEIGHT
+                    * owner._z_val[a]
+                    * owner._z_val[b]
+                    * math.exp(-owner._ETA * u * math.sqrt(u))
+                )
+        return total
+
+    hess = np.column_stack(
+        [owner.hvp(np.eye(9)[col].reshape(3, 3)).value.ravel() for col in range(9)]
+    )
+    np.testing.assert_allclose(hess, hess.T, atol=1.0e-14, rtol=0.0)
+    rng = np.random.default_rng(7)
+    direction = rng.normal(size=(3, 3))
+    np.testing.assert_allclose(
+        owner.hvp(direction).value.ravel(),
+        hess @ direction.ravel(),
+        atol=1.0e-14,
+        rtol=0.0,
+    )
+    step = 1.0e-4
+    fd_grad_dir = np.zeros((3, 3), dtype=np.float64)
+    for i in range(3):
+        for ax in range(3):
+            p = coords.copy()
+            m = coords.copy()
+            p[i, ax] += step
+            m[i, ax] -= step
+            # Second directional derivative along `direction` via 4-point stencil
+            e_pp = srb_energy(p + step * direction)
+            e_pm = srb_energy(p - step * direction)
+            e_mp = srb_energy(m + step * direction)
+            e_mm = srb_energy(m - step * direction)
+            fd_grad_dir[i, ax] = (e_pp - e_pm - e_mp + e_mm) / (4.0 * step * step)
+    np.testing.assert_allclose(
+        owner.hvp(direction).value, fd_grad_dir, atol=1.0e-8, rtol=1.0e-6
+    )
+
+
+def test_gqc_rxn3c_fast_xc_expression_identity_matches_method_ir() -> None:
+    """Fast spin-decomposed GQC-Rxn-3c XC emitter preserves the canonical identity."""
+    from generativeqc_compiler.method.spec import SemilocalXCPrimitive
+    from generativeqc_compiler.xc.gqc_rxn3c_stationary import (
+        _canonical_gqc_rxn3c_expression_identity,
+    )
+    from generativeqc_compiler.xc.semilocal_codegen import build_roots
+
+    method_ir = resolve_method("GQC-RXN-3C", spin="polarized")
+    semilocal = next(
+        p.functional
+        for p in method_ir.primitives
+        if isinstance(p, SemilocalXCPrimitive)
+    )
+    _, _, expected = build_roots(
+        semilocal, ((), *((i,) for i in range(7))), production=True
+    )
+    assert _canonical_gqc_rxn3c_expression_identity() == expected
+
+
+def test_gqc_rxn3c_cpu_hessian_elec_rks_and_uks_matches_fd(tmp_path: Path) -> None:
+    """Verify CPU direct analytic Hessian for GQC-Rxn-3c-ELEC RKS and UKS against FD."""
+    h2 = (("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4)))
+    h2_plus = (("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 2.0)))
+    grid = GridSpec(radial_points=12, angular_polar=6, angular_azimuth=12)
+    for selector, atoms, chg, mult in (
+        ("gqc-rxn-3c-elec-rks", h2, 0, 1),
+        ("gqc-rxn-3c-elec-uks", h2_plus, 1, 2),
+    ):
+        calc = Calculator(
+            method=selector,
+            basis="sto-3g",
+            device="cpu",
+            precision="fp64",
+            density_fitting="none",
+            ks_options=KsOptions(grid=grid),
+            energy_tolerance=1.0e-12,
+            density_tolerance=1.0e-9,
+        )
+        res = calc.hessian(atoms, charge=chg, multiplicity=mult, cache=tmp_path)
+        np.testing.assert_allclose(res.matrix, res.matrix.T, atol=1.0e-8, rtol=0.0)
+        h_fd = _central_fd_hessian(calc, atoms, charge=chg, multiplicity=mult)
+        np.testing.assert_allclose(res.matrix, h_fd, atol=5.0e-6, rtol=1.0e-4)
+
+
+def test_gqc_rxn3c_cuda_hessian_and_hvp_df_rks_matches_fd() -> None:
+    """Verify CUDA DF RKS GQC-Rxn-3c analytic Hessian/HVP (FP64, AUTO, ELEC) vs FD."""
+    if not _cuda_available():
+        pytest.skip("CUDA native library is not available")
+
+    calc_fp64 = Calculator(
+        method="gqc-rxn-3c",
+        device="cuda",
+        precision="fp64",
+        density_fitting="cuda",
+        auxiliary_basis="def2-svp-rifit",
+        density_fitting_relative_threshold=1.0e-8,
+        energy_tolerance=1.0e-13,
+        density_tolerance=1.0e-11,
+    )
+    hess = calc_fp64.hessian(H2O_BOHR)
+    np.testing.assert_allclose(hess.matrix, hess.matrix.T, atol=1.0e-7, rtol=0.0)
+    h_fd = _central_fd_hessian(calc_fp64, H2O_BOHR)
+    np.testing.assert_allclose(hess.matrix, h_fd, atol=5.0e-5, rtol=1.0e-4)
+    assert hess.diagnostics["df_workspace_bytes"] > 0
+    assert not hess.diagnostics["numerical_host_fallbacks"]
+
+    direction = np.array(
+        [[0.15, -0.25, 0.3], [-0.4, 0.2, 0.1], [0.25, 0.05, -0.4]],
+        dtype=np.float64,
+    )
+    hvp = calc_fp64.hessian_vector_product(H2O_BOHR, direction)
+    np.testing.assert_allclose(
+        hvp.value.ravel(), hess.matrix @ direction.ravel(), atol=1.0e-7, rtol=1.0e-6
+    )
+
+    # Also verify default def2-universal-jkfit auxiliary basis at default threshold.
+    calc_jkfit = Calculator(
+        method="gqc-rxn-3c",
+        device="cuda",
+        precision="fp64",
+        density_fitting="cuda",
+        auxiliary_basis="def2-universal-jkfit",
+        energy_tolerance=1.0e-12,
+        density_tolerance=1.0e-10,
+    )
+    hess_jkfit = calc_jkfit.hessian(H2O_BOHR)
+    np.testing.assert_allclose(
+        hess_jkfit.matrix, hess_jkfit.matrix.T, atol=1.0e-6, rtol=0.0
+    )
+
+    calc_auto = Calculator(
+        method="gqc-rxn-3c",
+        device="cuda",
+        precision="auto",
+        density_fitting="cuda",
+        auxiliary_basis="def2-svp-rifit",
+        energy_tolerance=1.0e-12,
+        density_tolerance=1.0e-9,
+    )
+    hess_auto = calc_auto.hessian(H2O_BOHR)
+    np.testing.assert_allclose(hess_auto.matrix, hess.matrix, atol=5.0e-5, rtol=1.0e-4)
+
+    calc_elec = Calculator(
+        method="gqc-rxn-3c-elec-rks",
+        basis="def2-svp",
+        device="cuda",
+        precision="fp64",
+        density_fitting="cuda",
+        auxiliary_basis="def2-svp-rifit",
+        energy_tolerance=1.0e-12,
+        density_tolerance=1.0e-9,
+    )
+    hess_elec = calc_elec.hessian(H2O_BOHR)
+    np.testing.assert_allclose(
+        hess_elec.matrix, hess_elec.matrix.T, atol=1.0e-6, rtol=0.0
+    )
+
+
+def test_gqc_rxn3c_cuda_hessian_direct_rks_and_ecp() -> None:
+    """Verify CUDA Direct RKS GQC-Rxn-3c Hessian (H2O and heavy scalar def2-ECP HI)."""
+    if not _cuda_available():
+        pytest.skip("CUDA native library is not available")
+
+    calc = Calculator(
+        method="gqc-rxn-3c-rks",
+        device="cuda",
+        precision="fp64",
+        density_fitting="none",
+        energy_tolerance=1.0e-12,
+        density_tolerance=1.0e-9,
+    )
+    hess = calc.hessian(H2O_BOHR)
+    np.testing.assert_allclose(hess.matrix, hess.matrix.T, atol=1.0e-7, rtol=0.0)
+    h_fd = _central_fd_hessian(calc, H2O_BOHR)
+    np.testing.assert_allclose(hess.matrix, h_fd, atol=5.0e-5, rtol=1.0e-4)
+
+    hi_bohr = (("I", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 3.04)))
+    hess_hi = calc.hessian(hi_bohr)
+    np.testing.assert_allclose(hess_hi.matrix, hess_hi.matrix.T, atol=1.0e-8, rtol=0.0)
+    # Verify H-z column against central-FD forces (diatomic bond-stretch mode).
+    step = 1.0e-4
+    f_plus = np.asarray(
+        calc.singlepoint(
+            (("I", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 3.04 + step))),
+            properties=("energy", "forces"),
+        ).forces,
+        dtype=np.float64,
+    )
+    f_minus = np.asarray(
+        calc.singlepoint(
+            (("I", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 3.04 - step))),
+            properties=("energy", "forces"),
+        ).forces,
+        dtype=np.float64,
+    )
+    col_fd = -(f_plus.ravel() - f_minus.ravel()) / (2.0 * step)
+    np.testing.assert_allclose(hess_hi.matrix[:, 5], col_fd, atol=5.0e-5, rtol=1.0e-4)
+
+
+def test_gqc_rxn3c_cuda_hessian_uks_df_matches_fd() -> None:
+    """Verify CUDA DF UKS GQC-Rxn-3c analytic Hessian for open-shell NH2 against FD."""
+    if not _cuda_available():
+        pytest.skip("CUDA native library is not available")
+
+    calc = Calculator(
+        method="gqc-rxn-3c-uks",
+        device="cuda",
+        precision="fp64",
+        density_fitting="cuda",
+        auxiliary_basis="def2-svp-rifit",
+        energy_tolerance=1.0e-12,
+        density_tolerance=1.0e-9,
+    )
+    hess = calc.hessian(NH2_BOHR, multiplicity=2)
+    np.testing.assert_allclose(hess.matrix, hess.matrix.T, atol=1.0e-6, rtol=0.0)
+    h_fd = _central_fd_hessian(calc, NH2_BOHR, multiplicity=2)
+    np.testing.assert_allclose(hess.matrix, h_fd, atol=5.0e-5, rtol=1.0e-4)
+
+
+def test_gqc_rxn3c_cuda_hessian_wide_grid_ethanol() -> None:
+    """Verify wide-grid (nao > 96) CUDA DF GQC-Rxn-3c Hessian and HVP on ethanol."""
+    if not _cuda_available():
+        pytest.skip("CUDA native library is not available")
+
+    bohr = 1.0 / 0.529177210903
+    ethanol = tuple(
+        (sym, (x * bohr, y * bohr, z * bohr))
+        for sym, (x, y, z) in (
+            ("C", (-0.0011, 1.0831, 0.0080)),
+            ("C", (0.0020, -0.4220, 0.0020)),
+            ("O", (1.3510, -0.8710, -0.0010)),
+            ("H", (-1.0310, 1.4540, 0.0090)),
+            ("H", (0.5110, 1.4710, 0.8920)),
+            ("H", (0.5110, 1.4640, -0.8790)),
+            ("H", (-0.5160, -0.8080, -0.8830)),
+            ("H", (-0.5160, -0.8010, 0.8890)),
+            ("H", (1.3840, -1.8320, -0.0050)),
+        )
+    )
+    calc = Calculator(
+        method="gqc-rxn-3c",
+        device="cuda",
+        precision="fp64",
+        density_fitting="cuda",
+        auxiliary_basis="def2-svp-rifit",
+        density_fitting_relative_threshold=1.0e-8,
+        energy_tolerance=1.0e-13,
+        density_tolerance=1.0e-11,
+        resource_budget=ResourceBudget(
+            device_bytes=16 << 30, device_reserve_bytes=1 << 30
+        ),
+    )
+    hess = calc.hessian(
+        ethanol,
+        grid_budget_bytes=4 << 30,
+        integral_budget_bytes=3 << 30,
+    )
+    np.testing.assert_allclose(hess.matrix, hess.matrix.T, atol=2.0e-6, rtol=0.0)
+    assert hess.diagnostics["df_workspace_bytes"] > 0
+    assert not hess.diagnostics["numerical_host_fallbacks"]
+
+    rng = np.random.default_rng(13)
+    direction = rng.normal(size=(len(ethanol), 3))
+    hvp = calc.hessian_vector_product(
+        ethanol,
+        direction,
+        grid_budget_bytes=4 << 30,
+        integral_budget_bytes=3 << 30,
+    )
+    np.testing.assert_allclose(
+        hvp.value.ravel(), hess.matrix @ direction.ravel(), atol=2.0e-7, rtol=1.0e-6
     )

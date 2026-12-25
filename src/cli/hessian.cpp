@@ -37,6 +37,11 @@ bool is_wb97mv(std::string_view method) {
 
 bool is_wb97x(std::string_view method) { return method == "wb97x-rks" || method == "wb97x-uks"; }
 
+bool is_gqc_rxn3c(std::string_view method) {
+  return method == "gqc-rxn-3c" || method == "gqc-rxn-3c-rks" || method == "gqc-rxn-3c-uks" ||
+         method == "gqc-rxn-3c-elec-rks" || method == "gqc-rxn-3c-elec-uks";
+}
+
 bool is_split_hybrid(std::string_view method) {
   return method == "m06-2x-rks" || method == "m06-2x-uks" || method == "mn15-rks" ||
          method == "mn15-uks";
@@ -45,9 +50,9 @@ bool is_split_hybrid(std::string_view method) {
 /** AUTO is an SCF proposal schedule, not a lower-precision Hessian. Only the
  * admitted electronic models with an unchanged point domain may select it. */
 bool auto_hessian_scf_model(std::string_view method) {
-  return is_wb97mv(method) || method == "lda-rks" || method == "lda-uks" || method == "pbe-rks" ||
-         method == "pbe-uks" || method == "pbe0-rks" || method == "pbe0-uks" ||
-         method == "b3lyp-rks" || method == "b3lyp-uks";
+  return is_wb97mv(method) || is_gqc_rxn3c(method) || method == "lda-rks" || method == "lda-uks" ||
+         method == "pbe-rks" || method == "pbe-uks" || method == "pbe0-rks" ||
+         method == "pbe0-uks" || method == "b3lyp-rks" || method == "b3lyp-uks";
 }
 
 bool is_r2scan_rvv10(std::string_view method) {
@@ -71,7 +76,8 @@ bool qualified_standard_d4(const method_generated::Method& entry) {
   };
   if (matches("pbe-d4(bj-eeq-atm)-rks", "pbe-d4(bj-eeq-atm)-uks") ||
       matches("pbe0-d4(bj-eeq-atm)-rks", "pbe0-d4(bj-eeq-atm)-uks") ||
-      matches("b3lyp-d4(bj-eeq-atm)-rks", "b3lyp-d4(bj-eeq-atm)-uks"))
+      matches("b3lyp-d4(bj-eeq-atm)-rks", "b3lyp-d4(bj-eeq-atm)-uks") ||
+      matches("gqc-rxn-3c-rks", "gqc-rxn-3c-uks"))
     return true;
 #if GENERATIVEQC_CLI_NATIVE_HESSIAN
   return dft::kCudaR2scanVariational &&
@@ -103,7 +109,8 @@ std::string_view semilocal_catalog_selector(std::string_view method) {
   if (dft::kCudaR2scanVariational && (method == "r2scan-rks" || method == "r2scan-uks" ||
                                       method == "r2scan-3c-rks" || method == "r2scan-3c-uks"))
     return method;
-  if (is_wb97x(method)) return method;
+  if (is_wb97x(method) || is_gqc_rxn3c(method))
+    return method == "gqc-rxn-3c" ? "gqc-rxn-3c-rks" : method;
 #endif
   return {};
 }
@@ -577,7 +584,8 @@ Json execute_native(const RunOptions& options, const std::vector<generativeqc_at
       identity = supplied.identity;
     }
     method_generated::validate_bound_basis(*entry, system);
-    if (split_hybrid || is_wb97x(options.method_name)) method = entry->carrier;
+    if (split_hybrid || is_wb97x(options.method_name) || is_gqc_rxn3c(options.method_name))
+      method = entry->carrier;
     if (entry->dispersion.kind) {
       // Use the catalog's bare electronic carrier; the legacy PBE-D4 enum
       // would otherwise create a second D4 owner alongside the descriptor.
@@ -1102,10 +1110,12 @@ int hessian_command(const RunOptions& options, const std::vector<generativeqc_at
     const bool auto_fitted_pbe = options.method_name == "pbe-rks" &&
                                  (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_CUDA ||
                                   options.density_fitting == GENERATIVEQC_DENSITY_FITTING_AUTO);
+    const bool auto_gqc_rxn3c = is_gqc_rxn3c(options.method_name);
     if (options.precision != GENERATIVEQC_PRECISION_FP64 &&
         !(options.precision == GENERATIVEQC_PRECISION_AUTO &&
-          (auto_fitted_pbe || (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_NONE &&
-                               auto_hessian_scf_model(options.method_name)))))
+          (auto_fitted_pbe || auto_gqc_rxn3c ||
+           (options.density_fitting == GENERATIVEQC_DENSITY_FITTING_NONE &&
+            auto_hessian_scf_model(options.method_name)))))
       throw UsageError(
           "native hessian/hvp requires FP64 or an AUTO-qualified electronic method and provider");
   }

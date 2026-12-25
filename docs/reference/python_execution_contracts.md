@@ -539,14 +539,17 @@ dispersion). Nonzero-$\mathbf{q}$ primitive-cell DFPT (`PeriodicState.dfpt_qpoin
 expansion) currently requires all-electron semilocal periodic RKS without
 dispersion (hybrids, ECPs, and dispersion-corrected methods fail closed with
 `NotImplementedError`). Both periodic CPKS HVP and primitive-cell DFPT execute
-linear response on the CPU host (reporting `periodic_backend="cpu"`) from either
-a CPU- or CUDA-converged `PeriodicState`. Nonzero-$\mathbf{q}$ primitive-cell
+linearized Coulomb ($J$) and periodic $f_{\text{xc}}$ kernel applications on
+CUDA when invoked from a CUDA `PeriodicState` (reporting
+`periodic_backend="cuda"`) and on CPU when invoked from a CPU `PeriodicState`
+(reporting `periodic_backend="cpu"`). Nonzero-$\mathbf{q}$ primitive-cell
 DFPT includes analytic moving-grid and Becke partition-weight nuclear
 derivatives alongside analytic one-electron and RS-GDF skeleton derivatives.
-Under `device="cuda"`, periodic Gaussian DFT currently executes SCF Fock builds,
-DIIS, eigensolves, and XC integration/derivatives on CUDA while one-electron,
-RS-GDF, and ECP integral setup, non-XC nuclear/strain derivatives, and periodic
-D3/D4 dispersion execute on the CPU host. Periodic DFT `PreparedBatch`, charged cells, spin-polarized
+Under `device="cuda"`, periodic Gaussian DFT executes SCF Fock builds, DIIS,
+eigensolves, XC integration/derivatives, periodic D3(BJ)/D3(0)/D4-EEQ
+dispersion, ion-ion Ewald force/stress derivatives, and linearized CPKS/DFPT
+kernel contractions on CUDA while one-electron, RS-GDF, and ECP integral setup
+and non-Ewald/non-XC nuclear/strain derivative assembly execute on the CPU host. Periodic DFT `PreparedBatch`, charged cells, spin-polarized
 (`multiplicity > 1`) cells on RKS methods, unsmeared odd-electron cells on RKS
 methods, non-uniform k-point meshes for full-range global hybrids, nonlocal
 VV10 correlation, composite 3c/gCP dispersion profiles, double-hybrid PT2,

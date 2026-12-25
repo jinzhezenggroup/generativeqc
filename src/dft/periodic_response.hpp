@@ -21,6 +21,8 @@ struct PeriodicResponseOptions {
   double tolerance{1.0e-9};
   unsigned max_iterations{64};
   std::uint64_t dispersion_maximum_bytes{0};
+  bool use_cuda{false};
+  int device_id{0};
 };
 
 /** Output from native matrix-free periodic CPKS HVP (P8.1). */

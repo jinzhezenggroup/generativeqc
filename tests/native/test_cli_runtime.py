@@ -214,7 +214,10 @@ class RuntimeTests(unittest.TestCase):
                 ("--cpu-packed-eri-budget-bytes", "47"),
                 "packed spherical ERI capacity exceeded",
             ),
-            ((*flags, "--representation", "cartesian"), "real spherical s/p/d/f basis"),
+            (
+                (*flags, "--representation", "cartesian"),
+                "real spherical s/p/d/f/g basis",
+            ),
             ((*flags, "--density-fitting", "cpu"), "linked direct FP64 CPU KS"),
             ((*flags, "--backend", "cuda"), "linked direct FP64 CPU KS"),
             ((*flags, "--max-iterations", "1"), "converge"),
