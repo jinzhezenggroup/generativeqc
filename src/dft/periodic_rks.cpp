@@ -26,6 +26,7 @@
 #include "scf/reference/linalg.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/diis.hpp"
+#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::dft {
 namespace {
@@ -2489,6 +2490,274 @@ struct PeriodicAoGridCacheKPoints {
   std::vector<std::vector<std::complex<double>>> gz_k;
 };
 
+/** Reusable workspace for BLAS3 (OpenBLAS DGEMM) k-point periodic XC density
+ * and potential contractions over a grid tile of up to kXcTilePoints points.
+ * Deinterleaves complex AO/density matrices into contiguous real/imag panels
+ * so density evaluation and Hermitian V_xc accumulation run via tensor::cpu_gemm
+ * instead of scalar O(npts * nk * nbf^2) nested complex loops. */
+struct KPointXcBlasWorkspace {
+  std::size_t max_count{0};
+  std::size_t nbf{0};
+  bool ao_is_real{false};
+  std::vector<double> phi_r, phi_i;
+  std::vector<double> gx_r, gx_i, gy_r, gy_i, gz_r, gz_i;
+  std::vector<double> tmp_r, tmp_i;
+  std::vector<double> h_r, h_i;
+
+  void ensure(std::size_t count, std::size_t n) {
+    if (count > max_count || n != nbf) {
+      max_count = std::max(max_count, count);
+      nbf = n;
+      const std::size_t cn = max_count * nbf;
+      const std::size_t nn = nbf * nbf;
+      phi_r.resize(cn);
+      phi_i.resize(cn);
+      gx_r.resize(cn);
+      gx_i.resize(cn);
+      gy_r.resize(cn);
+      gy_i.resize(cn);
+      gz_r.resize(cn);
+      gz_i.resize(cn);
+      tmp_r.resize(cn);
+      tmp_i.resize(cn);
+      h_r.resize(nn);
+      h_i.resize(nn);
+    }
+  }
+
+  void load_ao_tile(const std::complex<double>* phi, const std::complex<double>* gx,
+                    const std::complex<double>* gy, const std::complex<double>* gz,
+                    std::size_t count, std::size_t n) {
+    if (count == 0u || n == 0u) {
+      ao_is_real = true;
+      return;
+    }
+    ensure(count, n);
+    const std::size_t cn = count * n;
+    bool any_imag = false;
+    for (std::size_t idx = 0; idx < cn; ++idx) {
+      const double pi = phi[idx].imag();
+      const double xi = gx[idx].imag();
+      const double yi = gy[idx].imag();
+      const double zi = gz[idx].imag();
+      phi_r[idx] = phi[idx].real();
+      phi_i[idx] = pi;
+      gx_r[idx] = gx[idx].real();
+      gx_i[idx] = xi;
+      gy_r[idx] = gy[idx].real();
+      gy_i[idx] = yi;
+      gz_r[idx] = gz[idx].real();
+      gz_i[idx] = zi;
+      if (pi != 0.0 || xi != 0.0 || yi != 0.0 || zi != 0.0) any_imag = true;
+    }
+    // Time-reversal-invariant k-points (2*k in Z^3, e.g. Gamma and zone faces)
+    // have purely real Bloch orbitals, so imaginary GEMM panels are skipped.
+    ao_is_real = !any_imag;
+  }
+
+  void accumulate_density(const double* d_r, const double* d_i, std::size_t count, std::size_t n,
+                          double wk, bool needs_tau, double* rho, double* grx, double* gry,
+                          double* grz, double* tau) {
+    if (count == 0u || n == 0u) return;
+    if (ao_is_real) {
+      tensor::cpu_gemm('N', 'T', count, n, n, phi_r.data(), d_r, tmp_r.data(), 1.0, 0.0);
+      for (std::size_t g = 0; g < count; ++g) {
+        const std::size_t off = g * n;
+        double rk = 0.0, gxk = 0.0, gyk = 0.0, gzk = 0.0;
+        for (std::size_t mu = 0; mu < n; ++mu) {
+          const double sr = tmp_r[off + mu];
+          rk += phi_r[off + mu] * sr;
+          gxk += gx_r[off + mu] * sr;
+          gyk += gy_r[off + mu] * sr;
+          gzk += gz_r[off + mu] * sr;
+        }
+        rho[g] += wk * rk;
+        grx[g] += 2.0 * wk * gxk;
+        gry[g] += 2.0 * wk * gyk;
+        grz[g] += 2.0 * wk * gzk;
+      }
+      if (needs_tau) {
+        const double* gr_ptrs[3]{gx_r.data(), gy_r.data(), gz_r.data()};
+        for (int dir = 0; dir < 3; ++dir) {
+          tensor::cpu_gemm('N', 'T', count, n, n, gr_ptrs[dir], d_r, tmp_r.data(), 1.0, 0.0);
+          for (std::size_t g = 0; g < count; ++g) {
+            const std::size_t off = g * n;
+            double tk = 0.0;
+            for (std::size_t mu = 0; mu < n; ++mu) {
+              tk += gr_ptrs[dir][off + mu] * tmp_r[off + mu];
+            }
+            tau[g] += 0.5 * wk * tk;
+          }
+        }
+      }
+      return;
+    }
+    // sz[g, mu] = sum_nu D[mu, nu] * conj(Phi[g, nu]):
+    //   sz_r = phi_r * D_r^T + phi_i * D_i^T
+    //   sz_i = phi_r * D_i^T - phi_i * D_r^T
+    tensor::cpu_gemm('N', 'T', count, n, n, phi_r.data(), d_r, tmp_r.data(), 1.0, 0.0);
+    tensor::cpu_gemm('N', 'T', count, n, n, phi_i.data(), d_i, tmp_r.data(), 1.0, 1.0);
+    tensor::cpu_gemm('N', 'T', count, n, n, phi_r.data(), d_i, tmp_i.data(), 1.0, 0.0);
+    tensor::cpu_gemm('N', 'T', count, n, n, phi_i.data(), d_r, tmp_i.data(), -1.0, 1.0);
+    for (std::size_t g = 0; g < count; ++g) {
+      const std::size_t off = g * n;
+      double rk = 0.0, gxk = 0.0, gyk = 0.0, gzk = 0.0;
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        const double sr = tmp_r[off + mu];
+        const double si = tmp_i[off + mu];
+        rk += phi_r[off + mu] * sr - phi_i[off + mu] * si;
+        gxk += gx_r[off + mu] * sr - gx_i[off + mu] * si;
+        gyk += gy_r[off + mu] * sr - gy_i[off + mu] * si;
+        gzk += gz_r[off + mu] * sr - gz_i[off + mu] * si;
+      }
+      rho[g] += wk * rk;
+      grx[g] += 2.0 * wk * gxk;
+      gry[g] += 2.0 * wk * gyk;
+      grz[g] += 2.0 * wk * gzk;
+    }
+    if (needs_tau) {
+      const double* gr_ptrs[3]{gx_r.data(), gy_r.data(), gz_r.data()};
+      const double* gi_ptrs[3]{gx_i.data(), gy_i.data(), gz_i.data()};
+      for (int dir = 0; dir < 3; ++dir) {
+        tensor::cpu_gemm('N', 'T', count, n, n, gr_ptrs[dir], d_r, tmp_r.data(), 1.0, 0.0);
+        tensor::cpu_gemm('N', 'T', count, n, n, gi_ptrs[dir], d_i, tmp_r.data(), 1.0, 1.0);
+        tensor::cpu_gemm('N', 'T', count, n, n, gr_ptrs[dir], d_i, tmp_i.data(), 1.0, 0.0);
+        tensor::cpu_gemm('N', 'T', count, n, n, gi_ptrs[dir], d_r, tmp_i.data(), -1.0, 1.0);
+        for (std::size_t g = 0; g < count; ++g) {
+          const std::size_t off = g * n;
+          double tk = 0.0;
+          for (std::size_t mu = 0; mu < n; ++mu) {
+            tk +=
+                gr_ptrs[dir][off + mu] * tmp_r[off + mu] - gi_ptrs[dir][off + mu] * tmp_i[off + mu];
+          }
+          tau[g] += 0.5 * wk * tk;
+        }
+      }
+    }
+  }
+
+  void accumulate_vxc(std::size_t count, std::size_t n, const double* vr, const double* vgx,
+                      const double* vgy, const double* vgz, const double* vt, bool needs_tau,
+                      double* vxc_r, double* vxc_i) {
+    if (count == 0u || n == 0u) return;
+    bool any_nonzero_vt = false;
+    if (ao_is_real) {
+      for (std::size_t g = 0; g < count; ++g) {
+        const double r05 = 0.5 * vr[g];
+        const double gx_w = vgx[g];
+        const double gy_w = vgy[g];
+        const double gz_w = vgz[g];
+        if (needs_tau && vt[g] != 0.0) any_nonzero_vt = true;
+        const std::size_t off = g * n;
+        for (std::size_t mu = 0; mu < n; ++mu) {
+          tmp_r[off + mu] = r05 * phi_r[off + mu] + gx_w * gx_r[off + mu] + gy_w * gy_r[off + mu] +
+                            gz_w * gz_r[off + mu];
+        }
+      }
+      tensor::cpu_gemm('T', 'N', n, n, count, tmp_r.data(), phi_r.data(), h_r.data(), 1.0, 0.0);
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        for (std::size_t nu = 0; nu < n; ++nu) {
+          vxc_r[mu * n + nu] += h_r[mu * n + nu] + h_r[nu * n + mu];
+        }
+      }
+      if (any_nonzero_vt) {
+        const double* gr_ptrs[3]{gx_r.data(), gy_r.data(), gz_r.data()};
+        for (int dir = 0; dir < 3; ++dir) {
+          for (std::size_t g = 0; g < count; ++g) {
+            const double w = vt[g];
+            const std::size_t off = g * n;
+            for (std::size_t mu = 0; mu < n; ++mu) {
+              tmp_r[off + mu] = w * gr_ptrs[dir][off + mu];
+            }
+          }
+          tensor::cpu_gemm('T', 'N', n, n, count, tmp_r.data(), gr_ptrs[dir], vxc_r, 1.0, 1.0);
+        }
+      }
+      return;
+    }
+    for (std::size_t g = 0; g < count; ++g) {
+      const double r05 = 0.5 * vr[g];
+      const double gx_w = vgx[g];
+      const double gy_w = vgy[g];
+      const double gz_w = vgz[g];
+      if (needs_tau && vt[g] != 0.0) any_nonzero_vt = true;
+      const std::size_t off = g * n;
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        tmp_r[off + mu] = r05 * phi_r[off + mu] + gx_w * gx_r[off + mu] + gy_w * gy_r[off + mu] +
+                          gz_w * gz_r[off + mu];
+        tmp_i[off + mu] = r05 * phi_i[off + mu] + gx_w * gx_i[off + mu] + gy_w * gy_i[off + mu] +
+                          gz_w * gz_i[off + mu];
+      }
+    }
+    // H = W^H * Phi; V_xc_lda_gga += H + H^H.
+    tensor::cpu_gemm('T', 'N', n, n, count, tmp_r.data(), phi_r.data(), h_r.data(), 1.0, 0.0);
+    tensor::cpu_gemm('T', 'N', n, n, count, tmp_i.data(), phi_i.data(), h_r.data(), 1.0, 1.0);
+    tensor::cpu_gemm('T', 'N', n, n, count, tmp_r.data(), phi_i.data(), h_i.data(), 1.0, 0.0);
+    tensor::cpu_gemm('T', 'N', n, n, count, tmp_i.data(), phi_r.data(), h_i.data(), -1.0, 1.0);
+    for (std::size_t mu = 0; mu < n; ++mu) {
+      for (std::size_t nu = 0; nu < n; ++nu) {
+        vxc_r[mu * n + nu] += h_r[mu * n + nu] + h_r[nu * n + mu];
+        vxc_i[mu * n + nu] += h_i[mu * n + nu] - h_i[nu * n + mu];
+      }
+    }
+    if (any_nonzero_vt) {
+      const double* gr_ptrs[3]{gx_r.data(), gy_r.data(), gz_r.data()};
+      const double* gi_ptrs[3]{gx_i.data(), gy_i.data(), gz_i.data()};
+      for (int dir = 0; dir < 3; ++dir) {
+        for (std::size_t g = 0; g < count; ++g) {
+          const double w = vt[g];
+          const std::size_t off = g * n;
+          for (std::size_t mu = 0; mu < n; ++mu) {
+            tmp_r[off + mu] = w * gr_ptrs[dir][off + mu];
+            tmp_i[off + mu] = w * gi_ptrs[dir][off + mu];
+          }
+        }
+        tensor::cpu_gemm('T', 'N', n, n, count, tmp_r.data(), gr_ptrs[dir], vxc_r, 1.0, 1.0);
+        tensor::cpu_gemm('T', 'N', n, n, count, tmp_i.data(), gi_ptrs[dir], vxc_r, 1.0, 1.0);
+        tensor::cpu_gemm('T', 'N', n, n, count, tmp_r.data(), gi_ptrs[dir], vxc_i, 1.0, 1.0);
+        tensor::cpu_gemm('T', 'N', n, n, count, tmp_i.data(), gr_ptrs[dir], vxc_i, -1.0, 1.0);
+      }
+    }
+  }
+};
+
+void deinterleave_complex_matrices(const std::vector<std::vector<std::complex<double>>>& src,
+                                   std::vector<std::vector<double>>& re,
+                                   std::vector<std::vector<double>>& im) {
+  re.resize(src.size());
+  im.resize(src.size());
+  for (std::size_t m = 0; m < src.size(); ++m) {
+    const std::size_t len = src[m].size();
+    re[m].resize(len);
+    im[m].resize(len);
+    for (std::size_t i = 0; i < len; ++i) {
+      re[m][i] = src[m][i].real();
+      im[m][i] = src[m][i].imag();
+    }
+  }
+}
+
+void finalize_hermitian_vxc(std::size_t nbf, const std::vector<std::vector<double>>& vxc_r,
+                            const std::vector<std::vector<double>>& vxc_i,
+                            std::vector<std::vector<std::complex<double>>>& out) {
+  const std::size_t nk = vxc_r.size();
+  out.assign(nk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
+  for (std::size_t m = 0; m < nk; ++m) {
+    auto& vm = out[m];
+    const auto& vr = vxc_r[m];
+    const auto& vi = vxc_i[m];
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      vm[mu * nbf + mu] = {vr[mu * nbf + mu], 0.0};
+      for (std::size_t nu = 0; nu < mu; ++nu) {
+        const double sr = 0.5 * (vr[mu * nbf + nu] + vr[nu * nbf + mu]);
+        const double si = 0.5 * (vi[mu * nbf + nu] - vi[nu * nbf + mu]);
+        vm[mu * nbf + nu] = {sr, si};
+        vm[nu * nbf + mu] = {sr, -si};
+      }
+    }
+  }
+}
+
 /** Integrate periodic k-point semilocal XC (PBE or r2SCAN) energy and complex
  * Hermitian matrices V_xc(k_m) over periodic Bloch AO grids. */
 bool integrate_periodic_kpoints_rks(
@@ -2512,13 +2781,17 @@ bool integrate_periodic_kpoints_rks(
       is_r2scan || (is_program && (semilocal_program->ingredient_mask & 8u) != 0u);
   exc_out = 0.0;
   electrons_out = 0.0;
-  vxc_k_out.assign(nk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
+  std::vector<std::vector<double>> d_re, d_im;
+  deinterleave_complex_matrices(densities_k, d_re, d_im);
+  std::vector<std::vector<double>> vxc_r(nk, std::vector<double>(nbf * nbf, 0.0));
+  std::vector<std::vector<double>> vxc_i(nk, std::vector<double>(nbf * nbf, 0.0));
 
   std::vector<std::vector<std::complex<double>>> phi_tile, gx_tile, gy_tile, gz_tile;
-  std::vector<std::complex<double>> z_phi(nbf);
-  std::vector<std::complex<double>> y_gx(needs_tau ? nbf : 0u);
-  std::vector<std::complex<double>> y_gy(needs_tau ? nbf : 0u);
-  std::vector<std::complex<double>> y_gz(needs_tau ? nbf : 0u);
+  KPointXcBlasWorkspace ws;
+  std::vector<double> rho_t(kXcTilePoints), grx_t(kXcTilePoints), gry_t(kXcTilePoints),
+      grz_t(kXcTilePoints), tau_t(kXcTilePoints);
+  std::vector<double> vr_t(kXcTilePoints), vgx_t(kXcTilePoints), vgy_t(kXcTilePoints),
+      vgz_t(kXcTilePoints), vt_t(kXcTilePoints);
 
   const std::size_t npts = grid.size();
   for (std::size_t offset = 0; offset < npts; offset += kXcTilePoints) {
@@ -2540,52 +2813,27 @@ bool integrate_periodic_kpoints_rks(
                                         gx_tile, gy_tile, gz_tile);
     }
 
+    std::fill_n(rho_t.begin(), count, 0.0);
+    std::fill_n(grx_t.begin(), count, 0.0);
+    std::fill_n(gry_t.begin(), count, 0.0);
+    std::fill_n(grz_t.begin(), count, 0.0);
+    std::fill_n(tau_t.begin(), count, 0.0);
+    const std::size_t tile_off = base_offset * nbf;
+    for (std::size_t m = 0; m < nk; ++m) {
+      ws.load_ao_tile((*src_val)[m].data() + tile_off, (*src_gx)[m].data() + tile_off,
+                      (*src_gy)[m].data() + tile_off, (*src_gz)[m].data() + tile_off, count, nbf);
+      ws.accumulate_density(d_re[m].data(), d_im[m].data(), count, nbf, kpoints[m].weight,
+                            needs_tau, rho_t.data(), grx_t.data(), gry_t.data(), grz_t.data(),
+                            tau_t.data());
+    }
+
+    bool any_active = false;
     for (std::size_t g = 0; g < count; ++g) {
       const double wg = grid.weights[offset + g];
-      const std::size_t pt_off = (base_offset + g) * nbf;
-
-      double rho = 0.0;
-      double grx = 0.0, gry = 0.0, grz = 0.0;
-      double tau_tot = 0.0;
-      for (std::size_t m = 0; m < nk; ++m) {
-        const double wk = kpoints[m].weight;
-        const auto* dm = densities_k[m].data();
-        const auto* pg = (*src_val)[m].data() + pt_off;
-        const auto* gxg = (*src_gx)[m].data() + pt_off;
-        const auto* gyg = (*src_gy)[m].data() + pt_off;
-        const auto* gzg = (*src_gz)[m].data() + pt_off;
-        double rk = 0.0, gx_k = 0.0, gy_k = 0.0, gz_k = 0.0, tk = 0.0;
-        for (std::size_t mu = 0; mu < nbf; ++mu) {
-          const auto* drow = dm + mu * nbf;
-          std::complex<double> sz{0.0, 0.0};
-          if (needs_tau) {
-            std::complex<double> syx{0.0, 0.0}, syy{0.0, 0.0}, syz{0.0, 0.0};
-            for (std::size_t nu = 0; nu < nbf; ++nu) {
-              const auto dmn = drow[nu];
-              sz += dmn * std::conj(pg[nu]);
-              syx += dmn * std::conj(gxg[nu]);
-              syy += dmn * std::conj(gyg[nu]);
-              syz += dmn * std::conj(gzg[nu]);
-            }
-            rk += (pg[mu] * sz).real();
-            gx_k += (gxg[mu] * sz).real();
-            gy_k += (gyg[mu] * sz).real();
-            gz_k += (gzg[mu] * sz).real();
-            tk += (gxg[mu] * syx + gyg[mu] * syy + gzg[mu] * syz).real();
-          } else {
-            for (std::size_t nu = 0; nu < nbf; ++nu) sz += drow[nu] * std::conj(pg[nu]);
-            rk += (pg[mu] * sz).real();
-            gx_k += (gxg[mu] * sz).real();
-            gy_k += (gyg[mu] * sz).real();
-            gz_k += (gzg[mu] * sz).real();
-          }
-        }
-        rho += wk * rk;
-        grx += 2.0 * wk * gx_k;
-        gry += 2.0 * wk * gy_k;
-        grz += 2.0 * wk * gz_k;
-        tau_tot += 0.5 * wk * tk;
-      }
+      double rho = rho_t[g];
+      double grx = grx_t[g], gry = gry_t[g], grz = grz_t[g];
+      double tau_tot = tau_t[g];
+      vr_t[g] = vgx_t[g] = vgy_t[g] = vgz_t[g] = vt_t[g] = 0.0;
 
       if (rho < 0.0 && rho > -1.0e-12) {
         rho = 0.0;
@@ -2612,17 +2860,16 @@ bool integrate_periodic_kpoints_rks(
       const double grad_spin[2][3]{{0.5 * grx, 0.5 * gry, 0.5 * grz},
                                    {0.5 * grx, 0.5 * gry, 0.5 * grz}};
       double exc_pt = 0.0;
-      double v_r = 0.0, v_gx = 0.0, v_gy = 0.0, v_gz = 0.0, v_t = 0.0;
       if (is_r2scan) {
         const double tau_spin[2]{0.5 * tau_tot, 0.5 * tau_tot};
         try {
           const auto val = evaluate_r2scan_point(rho_spin, grad_spin, tau_spin);
           exc_pt = val.energy;
-          v_r = wg * val.rho[0];
-          v_gx = wg * val.gradient[0][0];
-          v_gy = wg * val.gradient[0][1];
-          v_gz = wg * val.gradient[0][2];
-          v_t = wg * val.kinetic[0];
+          vr_t[g] = wg * val.rho[0];
+          vgx_t[g] = wg * val.gradient[0][0];
+          vgy_t[g] = wg * val.gradient[0][1];
+          vgz_t[g] = wg * val.gradient[0][2];
+          vt_t[g] = wg * val.kinetic[0];
         } catch (const std::exception& exc) {
           error = std::string("shared r2SCAN XC evaluator failed: ") + exc.what();
           return false;
@@ -2632,11 +2879,11 @@ bool integrate_periodic_kpoints_rks(
         try {
           const auto val = semilocal_program->evaluate(rho_spin, grad_spin, tau_spin);
           exc_pt = val.energy;
-          v_r = wg * val.rho[0];
-          v_gx = wg * val.gradient[0][0];
-          v_gy = wg * val.gradient[0][1];
-          v_gz = wg * val.gradient[0][2];
-          v_t = wg * val.kinetic[0];
+          vr_t[g] = wg * val.rho[0];
+          vgx_t[g] = wg * val.gradient[0][0];
+          vgy_t[g] = wg * val.gradient[0][1];
+          vgz_t[g] = wg * val.gradient[0][2];
+          vt_t[g] = wg * val.kinetic[0];
         } catch (const std::exception& exc) {
           error = std::string("periodic SemilocalPointProgram XC evaluator failed: ") + exc.what();
           return false;
@@ -2648,10 +2895,10 @@ bool integrate_periodic_kpoints_rks(
           return false;
         }
         exc_pt = val.energy;
-        v_r = wg * val.rho[0];
-        v_gx = wg * val.gradient[0][0];
-        v_gy = wg * val.gradient[0][1];
-        v_gz = wg * val.gradient[0][2];
+        vr_t[g] = wg * val.rho[0];
+        vgx_t[g] = wg * val.gradient[0][0];
+        vgy_t[g] = wg * val.gradient[0][1];
+        vgz_t[g] = wg * val.gradient[0][2];
       } else {
         const double x_scale = (functional == PeriodicXcFunctional::Pbe0) ? 0.75 : 1.0;
         const auto val = point::evaluate(true, rho_spin, grad_spin, x_scale, 1.0);
@@ -2660,55 +2907,29 @@ bool integrate_periodic_kpoints_rks(
           return false;
         }
         exc_pt = val.energy;
-        v_r = wg * val.rho[0];
-        v_gx = wg * val.gradient[0][0];
-        v_gy = wg * val.gradient[0][1];
-        v_gz = wg * val.gradient[0][2];
+        vr_t[g] = wg * val.rho[0];
+        vgx_t[g] = wg * val.gradient[0][0];
+        vgy_t[g] = wg * val.gradient[0][1];
+        vgz_t[g] = wg * val.gradient[0][2];
       }
       exc_out += wg * exc_pt;
+      any_active = true;
+    }
 
-      // Accumulate Hermitian V_xc(k_m)[mu, nu] = sum_p [ v_r phi_mu^* phi_nu
-      //   + v_g . (phi_mu^* grad_nu + grad_mu^* phi_nu) + v_t (grad_mu^* . grad_nu) ].
+    if (any_active) {
       for (std::size_t m = 0; m < nk; ++m) {
-        const auto* pg = (*src_val)[m].data() + pt_off;
-        const auto* gxg = (*src_gx)[m].data() + pt_off;
-        const auto* gyg = (*src_gy)[m].data() + pt_off;
-        const auto* gzg = (*src_gz)[m].data() + pt_off;
-        auto* vmat = vxc_k_out[m].data();
-        for (std::size_t mu = 0; mu < nbf; ++mu) {
-          const auto pm_c = std::conj(pg[mu]);
-          const auto gxm_c = std::conj(gxg[mu]);
-          const auto gym_c = std::conj(gyg[mu]);
-          const auto gzm_c = std::conj(gzg[mu]);
-          const auto gm_c = v_gx * gxm_c + v_gy * gym_c + v_gz * gzm_c;
-          const auto c_phi = v_r * pm_c + gm_c;
-          auto* vrow = vmat + mu * nbf;
-          if (needs_tau && v_t != 0.0) {
-            for (std::size_t nu = 0; nu <= mu; ++nu) {
-              const auto gn = v_gx * gxg[nu] + v_gy * gyg[nu] + v_gz * gzg[nu];
-              vrow[nu] += c_phi * pg[nu] + pm_c * gn +
-                          v_t * (gxm_c * gxg[nu] + gym_c * gyg[nu] + gzm_c * gzg[nu]);
-            }
-          } else {
-            for (std::size_t nu = 0; nu <= mu; ++nu) {
-              const auto gn = v_gx * gxg[nu] + v_gy * gyg[nu] + v_gz * gzg[nu];
-              vrow[nu] += c_phi * pg[nu] + pm_c * gn;
-            }
-          }
+        if (nk > 1u) {
+          ws.load_ao_tile((*src_val)[m].data() + tile_off, (*src_gx)[m].data() + tile_off,
+                          (*src_gy)[m].data() + tile_off, (*src_gz)[m].data() + tile_off, count,
+                          nbf);
         }
+        ws.accumulate_vxc(count, nbf, vr_t.data(), vgx_t.data(), vgy_t.data(), vgz_t.data(),
+                          vt_t.data(), needs_tau, vxc_r[m].data(), vxc_i[m].data());
       }
     }
   }
 
-  for (std::size_t m = 0; m < nk; ++m) {
-    auto& vm = vxc_k_out[m];
-    for (std::size_t mu = 0; mu < nbf; ++mu) {
-      vm[mu * nbf + mu] = {vm[mu * nbf + mu].real(), 0.0};
-      for (std::size_t nu = 0; nu < mu; ++nu) {
-        vm[nu * nbf + mu] = std::conj(vm[mu * nbf + nu]);
-      }
-    }
-  }
+  finalize_hermitian_vxc(nbf, vxc_r, vxc_i, vxc_k_out);
   return true;
 }
 
@@ -2738,9 +2959,25 @@ bool integrate_periodic_kpoints_uks(
   exc_out = 0.0;
   electrons_out = 0.0;
   vxc_alpha_k_out.assign(nk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
-  vxc_beta_k_out.assign(nk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
+  std::vector<std::vector<double>> da_re, da_im, db_re, db_im;
+  deinterleave_complex_matrices(densities_alpha_k, da_re, da_im);
+  deinterleave_complex_matrices(densities_beta_k, db_re, db_im);
+  std::vector<std::vector<double>> vxc_a_r(nk, std::vector<double>(nbf * nbf, 0.0));
+  std::vector<std::vector<double>> vxc_a_i(nk, std::vector<double>(nbf * nbf, 0.0));
+  std::vector<std::vector<double>> vxc_b_r(nk, std::vector<double>(nbf * nbf, 0.0));
+  std::vector<std::vector<double>> vxc_b_i(nk, std::vector<double>(nbf * nbf, 0.0));
 
   std::vector<std::vector<std::complex<double>>> phi_tile, gx_tile, gy_tile, gz_tile;
+  KPointXcBlasWorkspace ws;
+  std::vector<double> rho_a(kXcTilePoints), rho_b(kXcTilePoints);
+  std::vector<double> grx_a(kXcTilePoints), gry_a(kXcTilePoints), grz_a(kXcTilePoints);
+  std::vector<double> grx_b(kXcTilePoints), gry_b(kXcTilePoints), grz_b(kXcTilePoints);
+  std::vector<double> tau_a(kXcTilePoints), tau_b(kXcTilePoints);
+  std::vector<double> vr_a(kXcTilePoints), vgx_a(kXcTilePoints), vgy_a(kXcTilePoints),
+      vgz_a(kXcTilePoints), vt_a(kXcTilePoints);
+  std::vector<double> vr_b(kXcTilePoints), vgx_b(kXcTilePoints), vgy_b(kXcTilePoints),
+      vgz_b(kXcTilePoints), vt_b(kXcTilePoints);
+
   const std::size_t npts = grid.size();
   for (std::size_t offset = 0; offset < npts; offset += kXcTilePoints) {
     const std::size_t count = std::min(kXcTilePoints, npts - offset);
@@ -2761,80 +2998,36 @@ bool integrate_periodic_kpoints_uks(
                                         gx_tile, gy_tile, gz_tile);
     }
 
+    std::fill_n(rho_a.begin(), count, 0.0);
+    std::fill_n(rho_b.begin(), count, 0.0);
+    std::fill_n(grx_a.begin(), count, 0.0);
+    std::fill_n(gry_a.begin(), count, 0.0);
+    std::fill_n(grz_a.begin(), count, 0.0);
+    std::fill_n(grx_b.begin(), count, 0.0);
+    std::fill_n(gry_b.begin(), count, 0.0);
+    std::fill_n(grz_b.begin(), count, 0.0);
+    std::fill_n(tau_a.begin(), count, 0.0);
+    std::fill_n(tau_b.begin(), count, 0.0);
+    const std::size_t tile_off = base_offset * nbf;
+    for (std::size_t m = 0; m < nk; ++m) {
+      ws.load_ao_tile((*src_val)[m].data() + tile_off, (*src_gx)[m].data() + tile_off,
+                      (*src_gy)[m].data() + tile_off, (*src_gz)[m].data() + tile_off, count, nbf);
+      ws.accumulate_density(da_re[m].data(), da_im[m].data(), count, nbf, kpoints[m].weight,
+                            needs_tau, rho_a.data(), grx_a.data(), gry_a.data(), grz_a.data(),
+                            tau_a.data());
+      ws.accumulate_density(db_re[m].data(), db_im[m].data(), count, nbf, kpoints[m].weight,
+                            needs_tau, rho_b.data(), grx_b.data(), gry_b.data(), grz_b.data(),
+                            tau_b.data());
+    }
+
+    bool any_active = false;
     for (std::size_t g = 0; g < count; ++g) {
       const double wg = grid.weights[offset + g];
-      const std::size_t pt_off = (base_offset + g) * nbf;
-
-      double rho_spin[2]{0.0, 0.0};
-      double grad_spin[2][3]{{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
-      double tau_spin[2]{0.0, 0.0};
-      for (std::size_t m = 0; m < nk; ++m) {
-        const double wk = kpoints[m].weight;
-        const auto* da = densities_alpha_k[m].data();
-        const auto* db = densities_beta_k[m].data();
-        const auto* pg = (*src_val)[m].data() + pt_off;
-        const auto* gxg = (*src_gx)[m].data() + pt_off;
-        const auto* gyg = (*src_gy)[m].data() + pt_off;
-        const auto* gzg = (*src_gz)[m].data() + pt_off;
-        double rk[2]{0.0, 0.0}, gxk[2]{0.0, 0.0}, gyk[2]{0.0, 0.0}, gzk[2]{0.0, 0.0},
-            tk[2]{0.0, 0.0};
-        for (std::size_t mu = 0; mu < nbf; ++mu) {
-          const auto* drow_a = da + mu * nbf;
-          const auto* drow_b = db + mu * nbf;
-          std::complex<double> sza{0.0, 0.0}, szb{0.0, 0.0};
-          if (needs_tau) {
-            std::complex<double> syxa{0.0, 0.0}, syya{0.0, 0.0}, syza{0.0, 0.0};
-            std::complex<double> syxb{0.0, 0.0}, syyb{0.0, 0.0}, syzb{0.0, 0.0};
-            for (std::size_t nu = 0; nu < nbf; ++nu) {
-              const auto pnc = std::conj(pg[nu]);
-              const auto gxc = std::conj(gxg[nu]);
-              const auto gyc = std::conj(gyg[nu]);
-              const auto gzc = std::conj(gzg[nu]);
-              const auto dma = drow_a[nu];
-              const auto dmb = drow_b[nu];
-              sza += dma * pnc;
-              szb += dmb * pnc;
-              syxa += dma * gxc;
-              syya += dma * gyc;
-              syza += dma * gzc;
-              syxb += dmb * gxc;
-              syyb += dmb * gyc;
-              syzb += dmb * gzc;
-            }
-            rk[0] += (pg[mu] * sza).real();
-            rk[1] += (pg[mu] * szb).real();
-            gxk[0] += (gxg[mu] * sza).real();
-            gxk[1] += (gxg[mu] * szb).real();
-            gyk[0] += (gyg[mu] * sza).real();
-            gyk[1] += (gyg[mu] * szb).real();
-            gzk[0] += (gzg[mu] * sza).real();
-            gzk[1] += (gzg[mu] * szb).real();
-            tk[0] += (gxg[mu] * syxa + gyg[mu] * syya + gzg[mu] * syza).real();
-            tk[1] += (gxg[mu] * syxb + gyg[mu] * syyb + gzg[mu] * syzb).real();
-          } else {
-            for (std::size_t nu = 0; nu < nbf; ++nu) {
-              const auto pnc = std::conj(pg[nu]);
-              sza += drow_a[nu] * pnc;
-              szb += drow_b[nu] * pnc;
-            }
-            rk[0] += (pg[mu] * sza).real();
-            rk[1] += (pg[mu] * szb).real();
-            gxk[0] += (gxg[mu] * sza).real();
-            gxk[1] += (gxg[mu] * szb).real();
-            gyk[0] += (gyg[mu] * sza).real();
-            gyk[1] += (gyg[mu] * szb).real();
-            gzk[0] += (gzg[mu] * sza).real();
-            gzk[1] += (gzg[mu] * szb).real();
-          }
-        }
-        for (int s = 0; s < 2; ++s) {
-          rho_spin[s] += wk * rk[s];
-          grad_spin[s][0] += 2.0 * wk * gxk[s];
-          grad_spin[s][1] += 2.0 * wk * gyk[s];
-          grad_spin[s][2] += 2.0 * wk * gzk[s];
-          tau_spin[s] += 0.5 * wk * tk[s];
-        }
-      }
+      double rho_spin[2]{rho_a[g], rho_b[g]};
+      double grad_spin[2][3]{{grx_a[g], gry_a[g], grz_a[g]}, {grx_b[g], gry_b[g], grz_b[g]}};
+      double tau_spin[2]{tau_a[g], tau_b[g]};
+      vr_a[g] = vgx_a[g] = vgy_a[g] = vgz_a[g] = vt_a[g] = 0.0;
+      vr_b[g] = vgx_b[g] = vgy_b[g] = vgz_b[g] = vt_b[g] = 0.0;
 
       for (int s = 0; s < 2; ++s) {
         if (rho_spin[s] < 0.0 && rho_spin[s] > -1.0e-12) {
@@ -2859,19 +3052,20 @@ bool integrate_periodic_kpoints_uks(
       if (rho_tot == 0.0) continue;
 
       double exc_pt = 0.0;
-      double v_r[2]{0.0, 0.0}, v_gx[2]{0.0, 0.0}, v_gy[2]{0.0, 0.0}, v_gz[2]{0.0, 0.0},
-          v_t[2]{0.0, 0.0};
       if (is_r2scan) {
         try {
           const auto val = evaluate_r2scan_point(rho_spin, grad_spin, tau_spin);
           exc_pt = val.energy;
-          for (int s = 0; s < 2; ++s) {
-            v_r[s] = wg * val.rho[s];
-            v_gx[s] = wg * val.gradient[s][0];
-            v_gy[s] = wg * val.gradient[s][1];
-            v_gz[s] = wg * val.gradient[s][2];
-            v_t[s] = wg * val.kinetic[s];
-          }
+          vr_a[g] = wg * val.rho[0];
+          vgx_a[g] = wg * val.gradient[0][0];
+          vgy_a[g] = wg * val.gradient[0][1];
+          vgz_a[g] = wg * val.gradient[0][2];
+          vt_a[g] = wg * val.kinetic[0];
+          vr_b[g] = wg * val.rho[1];
+          vgx_b[g] = wg * val.gradient[1][0];
+          vgy_b[g] = wg * val.gradient[1][1];
+          vgz_b[g] = wg * val.gradient[1][2];
+          vt_b[g] = wg * val.kinetic[1];
         } catch (const std::exception& exc) {
           error = std::string("shared r2SCAN UKS XC evaluator failed: ") + exc.what();
           return false;
@@ -2880,13 +3074,16 @@ bool integrate_periodic_kpoints_uks(
         try {
           const auto val = semilocal_program->evaluate(rho_spin, grad_spin, tau_spin);
           exc_pt = val.energy;
-          for (int s = 0; s < 2; ++s) {
-            v_r[s] = wg * val.rho[s];
-            v_gx[s] = wg * val.gradient[s][0];
-            v_gy[s] = wg * val.gradient[s][1];
-            v_gz[s] = wg * val.gradient[s][2];
-            v_t[s] = wg * val.kinetic[s];
-          }
+          vr_a[g] = wg * val.rho[0];
+          vgx_a[g] = wg * val.gradient[0][0];
+          vgy_a[g] = wg * val.gradient[0][1];
+          vgz_a[g] = wg * val.gradient[0][2];
+          vt_a[g] = wg * val.kinetic[0];
+          vr_b[g] = wg * val.rho[1];
+          vgx_b[g] = wg * val.gradient[1][0];
+          vgy_b[g] = wg * val.gradient[1][1];
+          vgz_b[g] = wg * val.gradient[1][2];
+          vt_b[g] = wg * val.kinetic[1];
         } catch (const std::exception& exc) {
           error =
               std::string("periodic SemilocalPointProgram UKS XC evaluator failed: ") + exc.what();
@@ -2899,12 +3096,14 @@ bool integrate_periodic_kpoints_uks(
           return false;
         }
         exc_pt = val.energy;
-        for (int s = 0; s < 2; ++s) {
-          v_r[s] = wg * val.rho[s];
-          v_gx[s] = wg * val.gradient[s][0];
-          v_gy[s] = wg * val.gradient[s][1];
-          v_gz[s] = wg * val.gradient[s][2];
-        }
+        vr_a[g] = wg * val.rho[0];
+        vgx_a[g] = wg * val.gradient[0][0];
+        vgy_a[g] = wg * val.gradient[0][1];
+        vgz_a[g] = wg * val.gradient[0][2];
+        vr_b[g] = wg * val.rho[1];
+        vgx_b[g] = wg * val.gradient[1][0];
+        vgy_b[g] = wg * val.gradient[1][1];
+        vgz_b[g] = wg * val.gradient[1][2];
       } else {
         const double x_scale = (functional == PeriodicXcFunctional::Pbe0) ? 0.75 : 1.0;
         const auto val = point::evaluate(true, rho_spin, grad_spin, x_scale, 1.0);
@@ -2913,59 +3112,36 @@ bool integrate_periodic_kpoints_uks(
           return false;
         }
         exc_pt = val.energy;
-        for (int s = 0; s < 2; ++s) {
-          v_r[s] = wg * val.rho[s];
-          v_gx[s] = wg * val.gradient[s][0];
-          v_gy[s] = wg * val.gradient[s][1];
-          v_gz[s] = wg * val.gradient[s][2];
-        }
+        vr_a[g] = wg * val.rho[0];
+        vgx_a[g] = wg * val.gradient[0][0];
+        vgy_a[g] = wg * val.gradient[0][1];
+        vgz_a[g] = wg * val.gradient[0][2];
+        vr_b[g] = wg * val.rho[1];
+        vgx_b[g] = wg * val.gradient[1][0];
+        vgy_b[g] = wg * val.gradient[1][1];
+        vgz_b[g] = wg * val.gradient[1][2];
       }
       exc_out += wg * exc_pt;
+      any_active = true;
+    }
 
+    if (any_active) {
       for (std::size_t m = 0; m < nk; ++m) {
-        const auto* pg = (*src_val)[m].data() + pt_off;
-        const auto* gxg = (*src_gx)[m].data() + pt_off;
-        const auto* gyg = (*src_gy)[m].data() + pt_off;
-        const auto* gzg = (*src_gz)[m].data() + pt_off;
-        std::complex<double>* vmats[2]{vxc_alpha_k_out[m].data(), vxc_beta_k_out[m].data()};
-        for (std::size_t mu = 0; mu < nbf; ++mu) {
-          const auto pm_c = std::conj(pg[mu]);
-          const auto gxm_c = std::conj(gxg[mu]);
-          const auto gym_c = std::conj(gyg[mu]);
-          const auto gzm_c = std::conj(gzg[mu]);
-          for (int s = 0; s < 2; ++s) {
-            const auto gm_c = v_gx[s] * gxm_c + v_gy[s] * gym_c + v_gz[s] * gzm_c;
-            const auto c_phi = v_r[s] * pm_c + gm_c;
-            auto* vrow = vmats[s] + mu * nbf;
-            if (needs_tau && v_t[s] != 0.0) {
-              for (std::size_t nu = 0; nu <= mu; ++nu) {
-                const auto gn = v_gx[s] * gxg[nu] + v_gy[s] * gyg[nu] + v_gz[s] * gzg[nu];
-                vrow[nu] += c_phi * pg[nu] + pm_c * gn +
-                            v_t[s] * (gxm_c * gxg[nu] + gym_c * gyg[nu] + gzm_c * gzg[nu]);
-              }
-            } else {
-              for (std::size_t nu = 0; nu <= mu; ++nu) {
-                const auto gn = v_gx[s] * gxg[nu] + v_gy[s] * gyg[nu] + v_gz[s] * gzg[nu];
-                vrow[nu] += c_phi * pg[nu] + pm_c * gn;
-              }
-            }
-          }
+        if (nk > 1u) {
+          ws.load_ao_tile((*src_val)[m].data() + tile_off, (*src_gx)[m].data() + tile_off,
+                          (*src_gy)[m].data() + tile_off, (*src_gz)[m].data() + tile_off, count,
+                          nbf);
         }
+        ws.accumulate_vxc(count, nbf, vr_a.data(), vgx_a.data(), vgy_a.data(), vgz_a.data(),
+                          vt_a.data(), needs_tau, vxc_a_r[m].data(), vxc_a_i[m].data());
+        ws.accumulate_vxc(count, nbf, vr_b.data(), vgx_b.data(), vgy_b.data(), vgz_b.data(),
+                          vt_b.data(), needs_tau, vxc_b_r[m].data(), vxc_b_i[m].data());
       }
     }
   }
 
-  for (std::size_t m = 0; m < nk; ++m) {
-    for (auto* vp : {&vxc_alpha_k_out[m], &vxc_beta_k_out[m]}) {
-      auto& vm = *vp;
-      for (std::size_t mu = 0; mu < nbf; ++mu) {
-        vm[mu * nbf + mu] = {vm[mu * nbf + mu].real(), 0.0};
-        for (std::size_t nu = 0; nu < mu; ++nu) {
-          vm[nu * nbf + mu] = std::conj(vm[mu * nbf + nu]);
-        }
-      }
-    }
-  }
+  finalize_hermitian_vxc(nbf, vxc_a_r, vxc_a_i, vxc_alpha_k_out);
+  finalize_hermitian_vxc(nbf, vxc_b_r, vxc_b_i, vxc_beta_k_out);
   return true;
 }
 
@@ -5359,12 +5535,25 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
               return a.norm_squared < b.norm_squared;
             });
 
-  std::vector<std::vector<std::complex<double>>> vxc_band_k(
-      nbk, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
-  std::vector<std::vector<std::complex<double>>> vxc_band_beta_k(
-      is_uks ? nbk : 0u, std::vector<std::complex<double>>(nbf * nbf, {0.0, 0.0}));
+  std::vector<std::vector<double>> scf_da_re, scf_da_im, scf_db_re, scf_db_im;
+  deinterleave_complex_matrices(scf_state.scf_densities_k, scf_da_re, scf_da_im);
+  if (is_uks) {
+    deinterleave_complex_matrices(scf_state.scf_densities_beta_k, scf_db_re, scf_db_im);
+  }
+  std::vector<std::vector<double>> vxc_band_r(nbk, std::vector<double>(nbf * nbf, 0.0));
+  std::vector<std::vector<double>> vxc_band_i(nbk, std::vector<double>(nbf * nbf, 0.0));
+  std::vector<std::vector<double>> vxc_band_beta_r(is_uks ? nbk : 0u,
+                                                   std::vector<double>(nbf * nbf, 0.0));
+  std::vector<std::vector<double>> vxc_band_beta_i(is_uks ? nbk : 0u,
+                                                   std::vector<double>(nbf * nbf, 0.0));
   std::vector<std::vector<std::complex<double>>> scf_phi, scf_gx, scf_gy, scf_gz;
   std::vector<std::vector<std::complex<double>>> band_phi, band_gx, band_gy, band_gz;
+  KPointXcBlasWorkspace ws;
+  std::vector<double> rho_a_t(kXcTilePoints), rho_b_t(is_uks ? kXcTilePoints : 0u);
+  std::vector<double> grx_a_t(kXcTilePoints), gry_a_t(kXcTilePoints), grz_a_t(kXcTilePoints);
+  std::vector<double> grx_b_t(is_uks ? kXcTilePoints : 0u), gry_b_t(is_uks ? kXcTilePoints : 0u),
+      grz_b_t(is_uks ? kXcTilePoints : 0u);
+  std::vector<double> tau_a_t(kXcTilePoints), tau_b_t(is_uks ? kXcTilePoints : 0u);
   std::vector<double> vr_tile(kXcTilePoints, 0.0);
   std::vector<double> vgx_tile(kXcTilePoints, 0.0);
   std::vector<double> vgy_tile(kXcTilePoints, 0.0);
@@ -5375,7 +5564,6 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
   std::vector<double> vgy_beta_tile(is_uks ? kXcTilePoints : 0u, 0.0);
   std::vector<double> vgz_beta_tile(is_uks ? kXcTilePoints : 0u, 0.0);
   std::vector<double> vt_beta_tile(is_uks ? kXcTilePoints : 0u, 0.0);
-  std::vector<bool> active_tile(kXcTilePoints, false);
 
   const std::size_t npts = grid.size();
   for (std::size_t offset = 0; offset < npts; offset += kXcTilePoints) {
@@ -5384,80 +5572,52 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
     evaluate_periodic_ao_tile_kpoints(cell, grid_shells, ao_trans, scf_state.scf_kpoints,
                                       grid.points.data() + 3u * offset, count, nbf, scf_phi, scf_gx,
                                       scf_gy, scf_gz);
+    std::fill_n(rho_a_t.begin(), count, 0.0);
+    std::fill_n(grx_a_t.begin(), count, 0.0);
+    std::fill_n(gry_a_t.begin(), count, 0.0);
+    std::fill_n(grz_a_t.begin(), count, 0.0);
+    std::fill_n(tau_a_t.begin(), count, 0.0);
+    if (is_uks) {
+      std::fill_n(rho_b_t.begin(), count, 0.0);
+      std::fill_n(grx_b_t.begin(), count, 0.0);
+      std::fill_n(gry_b_t.begin(), count, 0.0);
+      std::fill_n(grz_b_t.begin(), count, 0.0);
+      std::fill_n(tau_b_t.begin(), count, 0.0);
+    }
+    for (std::size_t m = 0; m < nsk; ++m) {
+      ws.load_ao_tile(scf_phi[m].data(), scf_gx[m].data(), scf_gy[m].data(), scf_gz[m].data(),
+                      count, nbf);
+      ws.accumulate_density(scf_da_re[m].data(), scf_da_im[m].data(), count, nbf,
+                            scf_state.scf_kpoints[m].weight, needs_tau, rho_a_t.data(),
+                            grx_a_t.data(), gry_a_t.data(), grz_a_t.data(), tau_a_t.data());
+      if (is_uks) {
+        ws.accumulate_density(scf_db_re[m].data(), scf_db_im[m].data(), count, nbf,
+                              scf_state.scf_kpoints[m].weight, needs_tau, rho_b_t.data(),
+                              grx_b_t.data(), gry_b_t.data(), grz_b_t.data(), tau_b_t.data());
+      }
+    }
+    bool any_active = false;
     for (std::size_t g = 0; g < count; ++g) {
       const double wg = grid.weights[offset + g];
-      const std::size_t pt_off = g * nbf;
+      vr_tile[g] = vgx_tile[g] = vgy_tile[g] = vgz_tile[g] = vt_tile[g] = 0.0;
+      if (is_uks) {
+        vr_beta_tile[g] = vgx_beta_tile[g] = vgy_beta_tile[g] = vgz_beta_tile[g] = vt_beta_tile[g] =
+            0.0;
+      }
       double rho_spin[2]{0.0, 0.0};
       double grad_spin[2][3]{{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
       double tau_spin[2]{0.0, 0.0};
       if (is_uks) {
-        for (std::size_t m = 0; m < nsk; ++m) {
-          const double wk = scf_state.scf_kpoints[m].weight;
-          const auto* da = scf_state.scf_densities_k[m].data();
-          const auto* db = scf_state.scf_densities_beta_k[m].data();
-          const auto* pg = scf_phi[m].data() + pt_off;
-          const auto* gxg = scf_gx[m].data() + pt_off;
-          const auto* gyg = scf_gy[m].data() + pt_off;
-          const auto* gzg = scf_gz[m].data() + pt_off;
-          double rk[2]{0.0, 0.0}, gxk[2]{0.0, 0.0}, gyk[2]{0.0, 0.0}, gzk[2]{0.0, 0.0},
-              tk[2]{0.0, 0.0};
-          for (std::size_t mu = 0; mu < nbf; ++mu) {
-            const auto* drow_a = da + mu * nbf;
-            const auto* drow_b = db + mu * nbf;
-            std::complex<double> sza{0.0, 0.0}, szb{0.0, 0.0};
-            if (needs_tau) {
-              std::complex<double> syxa{0.0, 0.0}, syya{0.0, 0.0}, syza{0.0, 0.0};
-              std::complex<double> syxb{0.0, 0.0}, syyb{0.0, 0.0}, syzb{0.0, 0.0};
-              for (std::size_t nu = 0; nu < nbf; ++nu) {
-                const auto pnc = std::conj(pg[nu]);
-                const auto gxc = std::conj(gxg[nu]);
-                const auto gyc = std::conj(gyg[nu]);
-                const auto gzc = std::conj(gzg[nu]);
-                const auto dma = drow_a[nu];
-                const auto dmb = drow_b[nu];
-                sza += dma * pnc;
-                szb += dmb * pnc;
-                syxa += dma * gxc;
-                syya += dma * gyc;
-                syza += dma * gzc;
-                syxb += dmb * gxc;
-                syyb += dmb * gyc;
-                syzb += dmb * gzc;
-              }
-              rk[0] += (pg[mu] * sza).real();
-              rk[1] += (pg[mu] * szb).real();
-              gxk[0] += (gxg[mu] * sza).real();
-              gxk[1] += (gxg[mu] * szb).real();
-              gyk[0] += (gyg[mu] * sza).real();
-              gyk[1] += (gyg[mu] * szb).real();
-              gzk[0] += (gzg[mu] * sza).real();
-              gzk[1] += (gzg[mu] * szb).real();
-              tk[0] += (gxg[mu] * syxa + gyg[mu] * syya + gzg[mu] * syza).real();
-              tk[1] += (gxg[mu] * syxb + gyg[mu] * syyb + gzg[mu] * syzb).real();
-            } else {
-              for (std::size_t nu = 0; nu < nbf; ++nu) {
-                const auto pnc = std::conj(pg[nu]);
-                sza += drow_a[nu] * pnc;
-                szb += drow_b[nu] * pnc;
-              }
-              rk[0] += (pg[mu] * sza).real();
-              rk[1] += (pg[mu] * szb).real();
-              gxk[0] += (gxg[mu] * sza).real();
-              gxk[1] += (gxg[mu] * szb).real();
-              gyk[0] += (gyg[mu] * sza).real();
-              gyk[1] += (gyg[mu] * szb).real();
-              gzk[0] += (gzg[mu] * sza).real();
-              gzk[1] += (gzg[mu] * szb).real();
-            }
-          }
-          for (int s = 0; s < 2; ++s) {
-            rho_spin[s] += wk * rk[s];
-            grad_spin[s][0] += 2.0 * wk * gxk[s];
-            grad_spin[s][1] += 2.0 * wk * gyk[s];
-            grad_spin[s][2] += 2.0 * wk * gzk[s];
-            tau_spin[s] += 0.5 * wk * tk[s];
-          }
-        }
+        rho_spin[0] = rho_a_t[g];
+        rho_spin[1] = rho_b_t[g];
+        grad_spin[0][0] = grx_a_t[g];
+        grad_spin[0][1] = gry_a_t[g];
+        grad_spin[0][2] = grz_a_t[g];
+        grad_spin[1][0] = grx_b_t[g];
+        grad_spin[1][1] = gry_b_t[g];
+        grad_spin[1][2] = grz_b_t[g];
+        tau_spin[0] = tau_a_t[g];
+        tau_spin[1] = tau_b_t[g];
         for (int s = 0; s < 2; ++s) {
           if (rho_spin[s] < 0.0 && rho_spin[s] > -1.0e-12) {
             rho_spin[s] = 0.0;
@@ -5477,46 +5637,9 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
           }
         }
       } else {
-        double rho = 0.0, grx = 0.0, gry = 0.0, grz = 0.0, tau_tot = 0.0;
-        for (std::size_t m = 0; m < nsk; ++m) {
-          const double wk = scf_state.scf_kpoints[m].weight;
-          const auto* dm = scf_state.scf_densities_k[m].data();
-          const auto* pg = scf_phi[m].data() + pt_off;
-          const auto* gxg = scf_gx[m].data() + pt_off;
-          const auto* gyg = scf_gy[m].data() + pt_off;
-          const auto* gzg = scf_gz[m].data() + pt_off;
-          double rk = 0.0, gx_k = 0.0, gy_k = 0.0, gz_k = 0.0, tk = 0.0;
-          for (std::size_t mu = 0; mu < nbf; ++mu) {
-            const auto* drow = dm + mu * nbf;
-            std::complex<double> sz{0.0, 0.0};
-            if (needs_tau) {
-              std::complex<double> syx{0.0, 0.0}, syy{0.0, 0.0}, syz{0.0, 0.0};
-              for (std::size_t nu = 0; nu < nbf; ++nu) {
-                const auto dmn = drow[nu];
-                sz += dmn * std::conj(pg[nu]);
-                syx += dmn * std::conj(gxg[nu]);
-                syy += dmn * std::conj(gyg[nu]);
-                syz += dmn * std::conj(gzg[nu]);
-              }
-              rk += (pg[mu] * sz).real();
-              gx_k += (gxg[mu] * sz).real();
-              gy_k += (gyg[mu] * sz).real();
-              gz_k += (gzg[mu] * sz).real();
-              tk += (gxg[mu] * syx + gyg[mu] * syy + gzg[mu] * syz).real();
-            } else {
-              for (std::size_t nu = 0; nu < nbf; ++nu) sz += drow[nu] * std::conj(pg[nu]);
-              rk += (pg[mu] * sz).real();
-              gx_k += (gxg[mu] * sz).real();
-              gy_k += (gyg[mu] * sz).real();
-              gz_k += (gzg[mu] * sz).real();
-            }
-          }
-          rho += wk * rk;
-          grx += 2.0 * wk * gx_k;
-          gry += 2.0 * wk * gy_k;
-          grz += 2.0 * wk * gz_k;
-          tau_tot += 0.5 * wk * tk;
-        }
+        double rho = rho_a_t[g];
+        double grx = grx_a_t[g], gry = gry_a_t[g], grz = grz_a_t[g];
+        double tau_tot = tau_a_t[g];
         if (rho < 0.0 && rho > -1.0e-12) {
           rho = 0.0;
           grx = gry = grz = 0.0;
@@ -5539,11 +5662,8 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
         grad_spin[0][2] = grad_spin[1][2] = 0.5 * grz;
         tau_spin[0] = tau_spin[1] = 0.5 * tau_tot;
       }
-      if (rho_spin[0] + rho_spin[1] == 0.0) {
-        active_tile[g] = false;
-        continue;
-      }
-      active_tile[g] = true;
+      if (rho_spin[0] + rho_spin[1] == 0.0) continue;
+      any_active = true;
       if (is_r2scan) {
         try {
           const auto val = evaluate_r2scan_point(rho_spin, grad_spin, tau_spin);
@@ -5625,50 +5745,29 @@ bool evaluate_periodic_rks_bands_cpu(const core::System& orbital_system,
       }
     }
 
+    if (!any_active) continue;
     // Pass 2: Contract V_xc(k_b) at all requested band k-points using the converged XC potentials.
     evaluate_periodic_ao_tile_kpoints(cell, grid_shells, ao_trans, band_kpoints,
                                       grid.points.data() + 3u * offset, count, nbf, band_phi,
                                       band_gx, band_gy, band_gz);
-    auto contract_vxc_spin = [&](const std::vector<double>& vr_t, const std::vector<double>& vgx_t,
-                                 const std::vector<double>& vgy_t, const std::vector<double>& vgz_t,
-                                 const std::vector<double>& vt_t,
-                                 std::vector<std::vector<std::complex<double>>>& vxc_out) {
-      for (std::size_t g = 0; g < count; ++g) {
-        if (!active_tile[g]) continue;
-        const double v_r = vr_t[g];
-        const double v_gx = vgx_t[g];
-        const double v_gy = vgy_t[g];
-        const double v_gz = vgz_t[g];
-        const double v_t = vt_t[g];
-        const std::size_t pt_off = g * nbf;
-        for (std::size_t b = 0; b < nbk; ++b) {
-          const auto* pg = band_phi[b].data() + pt_off;
-          const auto* gxg = band_gx[b].data() + pt_off;
-          const auto* gyg = band_gy[b].data() + pt_off;
-          const auto* gzg = band_gz[b].data() + pt_off;
-          auto* vmat = vxc_out[b].data();
-          for (std::size_t mu = 0; mu < nbf; ++mu) {
-            const auto pmu_c = std::conj(pg[mu]);
-            const auto gxmu_c = std::conj(gxg[mu]);
-            const auto gymu_c = std::conj(gyg[mu]);
-            const auto gzmu_c = std::conj(gzg[mu]);
-            const auto a_mu = v_r * pmu_c + v_gx * gxmu_c + v_gy * gymu_c + v_gz * gzmu_c;
-            const auto bx_mu = v_gx * pmu_c + v_t * gxmu_c;
-            const auto by_mu = v_gy * pmu_c + v_t * gymu_c;
-            const auto bz_mu = v_gz * pmu_c + v_t * gzmu_c;
-            auto* vrow = vmat + mu * nbf;
-            for (std::size_t nu = 0; nu < nbf; ++nu) {
-              vrow[nu] += a_mu * pg[nu] + bx_mu * gxg[nu] + by_mu * gyg[nu] + bz_mu * gzg[nu];
-            }
-          }
-        }
+    for (std::size_t b = 0; b < nbk; ++b) {
+      ws.load_ao_tile(band_phi[b].data(), band_gx[b].data(), band_gy[b].data(), band_gz[b].data(),
+                      count, nbf);
+      ws.accumulate_vxc(count, nbf, vr_tile.data(), vgx_tile.data(), vgy_tile.data(),
+                        vgz_tile.data(), vt_tile.data(), needs_tau, vxc_band_r[b].data(),
+                        vxc_band_i[b].data());
+      if (is_uks) {
+        ws.accumulate_vxc(count, nbf, vr_beta_tile.data(), vgx_beta_tile.data(),
+                          vgy_beta_tile.data(), vgz_beta_tile.data(), vt_beta_tile.data(),
+                          needs_tau, vxc_band_beta_r[b].data(), vxc_band_beta_i[b].data());
       }
-    };
-    contract_vxc_spin(vr_tile, vgx_tile, vgy_tile, vgz_tile, vt_tile, vxc_band_k);
-    if (is_uks) {
-      contract_vxc_spin(vr_beta_tile, vgx_beta_tile, vgy_beta_tile, vgz_beta_tile, vt_beta_tile,
-                        vxc_band_beta_k);
     }
+  }
+  std::vector<std::vector<std::complex<double>>> vxc_band_k;
+  finalize_hermitian_vxc(nbf, vxc_band_r, vxc_band_i, vxc_band_k);
+  std::vector<std::vector<std::complex<double>>> vxc_band_beta_k;
+  if (is_uks) {
+    finalize_hermitian_vxc(nbf, vxc_band_beta_r, vxc_band_beta_i, vxc_band_beta_k);
   }
 
   // 5. Assemble F(k_b), diagonalize in canonical orthogonal basis, and compute Mulliken PDOS.
