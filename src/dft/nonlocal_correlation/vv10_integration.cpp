@@ -13,6 +13,7 @@
 #include "dft/nonlocal_correlation/vv10_runtime.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/resource_usage.hpp"
+#include "tensor/cpu_linalg.hpp"
 #include "xc_cpu_generated.hpp"
 
 namespace generativeqc::dft::nlc {
@@ -58,9 +59,11 @@ void accumulate_features(const double* phi, const double* dx, const double* dy, 
   }
 }
 
-void add_potential_point(std::vector<double>& potential, const double* phi, const double* dx,
-                         const double* dy, const double* dz, std::size_t n, double weight,
-                         double vrho, double vsigma, const double* gradient) {
+// Exact un-factored fallback used only when extreme AO/feature magnitudes
+// could overflow `phi[mu] * phi[nu]` before multiplying by a zero weight.
+void add_potential_point_exact(std::vector<double>& potential, const double* phi, const double* dx,
+                               const double* dy, const double* dz, std::size_t n, double weight,
+                               double vrho, double vsigma, const double* gradient) {
   const double spatial[3]{2.0 * vsigma * gradient[0], 2.0 * vsigma * gradient[1],
                           2.0 * vsigma * gradient[2]};
   for (std::size_t mu = 0; mu < n; ++mu)
@@ -96,6 +99,7 @@ Vv10Integral integrate_vv10_rks(const AoBasis& basis, const MolecularGrid& grid,
 
   std::vector<double> rho(points), gradient(3 * points), vrho(points), vsigma(points);
   std::vector<double> ao;
+  std::vector<double> tile_scratch(std::min(tile_points, points) * n);
   bool weighted_potential_only = domain == Vv10DensityDomain::MolecularV1;
   const auto& xyz = grid.points();
   for (std::size_t begin = 0; begin < points; begin += tile_points) {
@@ -108,13 +112,28 @@ Vv10Integral integrate_vv10_rks(const AoBasis& basis, const MolecularGrid& grid,
     if (weighted_potential_only)
       weighted_potential_only =
           std::all_of(ao.begin(), ao.end(), [](double value) { return std::abs(value) <= 1e40; });
+    // Compute d_phi[p, mu] = sum_nu phi[p, nu] * D[nu, mu] for the whole tile via BLAS3.
+    // D is validated symmetric, so phi * D matches row-wise D * phi_p.
+    tensor::cpu_gemm('N', 'N', count, n, n, ao.data(), density.data(), tile_scratch.data(), 1.0,
+                     0.0);
     for (std::size_t p = 0; p < count; ++p) {
       const auto* phi = ao.data() + p * n;
       const auto* dx = ao.data() + (count + p) * n;
       const auto* dy = ao.data() + (2 * count + p) * n;
       const auto* dz = ao.data() + (3 * count + p) * n;
-      accumulate_features(phi, dx, dy, dz, n, density, rho[begin + p],
-                          gradient.data() + 3 * (begin + p));
+      const auto* dp = tile_scratch.data() + p * n;
+      double r = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
+      for (std::size_t mu = 0; mu < n; ++mu) {
+        const double w = dp[mu];
+        r += phi[mu] * w;
+        gx += dx[mu] * w;
+        gy += dy[mu] * w;
+        gz += dz[mu] * w;
+      }
+      rho[begin + p] = r;
+      gradient[3 * (begin + p) + 0] = 2.0 * gx;
+      gradient[3 * (begin + p) + 1] = 2.0 * gy;
+      gradient[3 * (begin + p) + 2] = 2.0 * gz;
     }
   }
 
@@ -156,18 +175,74 @@ Vv10Integral integrate_vv10_rks(const AoBasis& basis, const MolecularGrid& grid,
   result.points = points;
   result.potential.assign(matrix_size(n), 0.0);
   const auto& weights = effective_weights;
+  // Factoring `weight` into B before `phi^T * B` is overflow-safe only when
+  // raw AO, gradient, and XC potential magnitudes cannot overflow `phi_mu * phi_nu`
+  // before zero-weight multiplication (`1e120 * 1e40 * 1e40 = 1e200 << DBL_MAX`).
+  bool blas_potential_safe =
+      std::all_of(gradient.begin(), gradient.end(),
+                  [](double value) { return std::isfinite(value) && std::abs(value) <= 1e40; }) &&
+      std::all_of(vrho.begin(), vrho.end(),
+                  [](double value) { return std::isfinite(value) && std::abs(value) <= 1e120; }) &&
+      std::all_of(vsigma.begin(), vsigma.end(),
+                  [](double value) { return std::isfinite(value) && std::abs(value) <= 1e120; });
+  std::vector<double> half_potential;
   for (std::size_t begin = 0; begin < points; begin += tile_points) {
     const auto count = std::min(tile_points, points - begin);
     ao.resize(4 * count * n);
     basis.evaluate(xyz.data() + 3 * begin, count, 1, 0, n, ao.data(), ao.size());
-    for (std::size_t p = 0; p < count; ++p) {
-      const auto global = begin + p;
-      const auto* phi = ao.data() + p * n;
-      const auto* dx = ao.data() + (count + p) * n;
-      const auto* dy = ao.data() + (2 * count + p) * n;
-      const auto* dz = ao.data() + (3 * count + p) * n;
-      add_potential_point(result.potential, phi, dx, dy, dz, n, weights[global], vrho[global],
-                          vsigma[global], gradient.data() + 3 * global);
+    const bool tile_blas_safe =
+        blas_potential_safe && std::all_of(ao.begin(), ao.end(), [](double value) {
+          return std::isfinite(value) && std::abs(value) <= 1e40;
+        });
+    if (tile_blas_safe) {
+      if (half_potential.empty()) half_potential.assign(matrix_size(n), 0.0);
+      // Form B[p, nu] = w[p] * (0.5 * vrho[p] * phi[p, nu] + 2 * vsigma[p] * (grad[p] . dphi[p,
+      // nu])) so that M = phi^T * B satisfies M + M^T == exact symmetric VV10 AO potential.
+      bool any_nonzero = false;
+      for (std::size_t p = 0; p < count; ++p) {
+        const auto global = begin + p;
+        const double w = weights[global];
+        double* b_row = tile_scratch.data() + p * n;
+        if (w == 0.0) {
+          std::fill_n(b_row, n, 0.0);
+          continue;
+        }
+        any_nonzero = true;
+        const double c_rho = 0.5 * w * vrho[global];
+        const double c_x = 2.0 * w * vsigma[global] * gradient[3 * global + 0];
+        const double c_y = 2.0 * w * vsigma[global] * gradient[3 * global + 1];
+        const double c_z = 2.0 * w * vsigma[global] * gradient[3 * global + 2];
+        const auto* phi = ao.data() + p * n;
+        const auto* dx = ao.data() + (count + p) * n;
+        const auto* dy = ao.data() + (2 * count + p) * n;
+        const auto* dz = ao.data() + (3 * count + p) * n;
+        for (std::size_t nu = 0; nu < n; ++nu)
+          b_row[nu] = c_rho * phi[nu] + c_x * dx[nu] + c_y * dy[nu] + c_z * dz[nu];
+      }
+      if (any_nonzero) {
+        tensor::cpu_gemm('T', 'N', n, n, count, ao.data(), tile_scratch.data(),
+                         half_potential.data(), 1.0, 1.0);
+      }
+    } else {
+      for (std::size_t p = 0; p < count; ++p) {
+        const auto global = begin + p;
+        const auto* phi = ao.data() + p * n;
+        const auto* dx = ao.data() + (count + p) * n;
+        const auto* dy = ao.data() + (2 * count + p) * n;
+        const auto* dz = ao.data() + (3 * count + p) * n;
+        add_potential_point_exact(result.potential, phi, dx, dy, dz, n, weights[global],
+                                  vrho[global], vsigma[global], gradient.data() + 3 * global);
+      }
+    }
+  }
+  if (!half_potential.empty()) {
+    for (std::size_t mu = 0; mu < n; ++mu) {
+      result.potential[mu * n + mu] += 2.0 * half_potential[mu * n + mu];
+      for (std::size_t nu = mu + 1; nu < n; ++nu) {
+        const auto sum = half_potential[mu * n + nu] + half_potential[nu * n + mu];
+        result.potential[mu * n + nu] += sum;
+        result.potential[nu * n + mu] += sum;
+      }
     }
   }
   for (std::size_t mu = 0; mu < n; ++mu)
@@ -180,8 +255,9 @@ Vv10Integral integrate_vv10_rks(const AoBasis& basis, const MolecularGrid& grid,
                    [](double value) { return std::isfinite(value); }))
     throw std::runtime_error("nonfinite self-consistent VV10 AO contribution");
 
-  result.owned_numeric_bytes = runtime::vector_capacities(rho, gradient, vrho, vsigma, ao,
-                                                          result.potential, screened_weights);
+  result.owned_numeric_bytes =
+      runtime::vector_capacities(rho, gradient, vrho, vsigma, ao, tile_scratch, half_potential,
+                                 result.potential, screened_weights);
   return result;
 }
 
@@ -230,24 +306,62 @@ static std::vector<double> vv10_stationary_derivative(
       component_capacity ? std::max(static_cast<std::size_t>(plan.resources().host_workspace_bytes),
                                     grid.weight_direction_workspace_bytes(1))
                          : 0;
-  if (size_add(size_mul(elements, sizeof(double)), transient) > maximum_bytes)
-    throw std::bad_alloc();
+  const auto base_budget = size_add(size_mul(elements, sizeof(double)), transient);
+  if (base_budget > maximum_bytes) throw std::bad_alloc();
+  // Bounded BLAS3 sub-tile scratch for batching D * [phi, dx, dy, dz]. Falls
+  // back cleanly to the zero-extra-memory scalar path when `maximum_bytes` is
+  // exact/tight.
+  const std::size_t row_bytes = size_mul(size_mul(std::size_t{4}, n), sizeof(double));
+  const std::size_t budget_slack = maximum_bytes - base_budget;
+  const std::size_t max_sub_rows =
+      row_bytes ? std::min<std::size_t>(
+                      {std::min(tile_points, points), std::size_t{64}, budget_slack / row_bytes})
+                : 0;
   std::vector<double> total = density[0];
   if (density.size() == 2)
     for (std::size_t k = 0; k < total.size(); ++k) total[k] += density[1][k];
   std::vector<double> rho(points), grad(3 * points), vrho(points), vsigma(points),
       point(3 * points), weight(points), effective = grid.weights(), ao, result(result_count),
-                                         dphi(n), djet(3 * n);
+                                         dphi(n), djet(3 * n), d_ao;
+  if (max_sub_rows > 0) d_ao.resize(4 * max_sub_rows * n);
   if (component_capacity) ao.reserve(ao_elements);
   const auto& xyz = grid.points();
   for (std::size_t begin = 0; begin < points; begin += tile_points) {
     const auto count = std::min(tile_points, points - begin);
     ao.resize(4 * count * n);
     basis.evaluate(xyz.data() + 3 * begin, count, 1, 0, n, ao.data(), ao.size());
-    for (std::size_t p = 0; p < count; ++p)
-      accumulate_features(ao.data() + p * n, ao.data() + (count + p) * n,
-                          ao.data() + (2 * count + p) * n, ao.data() + (3 * count + p) * n, n,
-                          total, rho[begin + p], grad.data() + 3 * (begin + p));
+    if (max_sub_rows > 0) {
+      for (std::size_t sub_begin = 0; sub_begin < count; sub_begin += max_sub_rows) {
+        const auto sub = std::min(max_sub_rows, count - sub_begin);
+        tensor::cpu_gemm('N', 'N', sub, n, n, ao.data() + sub_begin * n, total.data(), d_ao.data(),
+                         1.0, 0.0);
+        for (std::size_t s = 0; s < sub; ++s) {
+          const auto p = sub_begin + s;
+          const auto* phi = ao.data() + p * n;
+          const auto* dx = ao.data() + (count + p) * n;
+          const auto* dy = ao.data() + (2 * count + p) * n;
+          const auto* dz = ao.data() + (3 * count + p) * n;
+          const auto* dp = d_ao.data() + s * n;
+          double r = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
+          for (std::size_t mu = 0; mu < n; ++mu) {
+            const double w = dp[mu];
+            r += phi[mu] * w;
+            gx += dx[mu] * w;
+            gy += dy[mu] * w;
+            gz += dz[mu] * w;
+          }
+          rho[begin + p] = r;
+          grad[3 * (begin + p) + 0] = 2.0 * gx;
+          grad[3 * (begin + p) + 1] = 2.0 * gy;
+          grad[3 * (begin + p) + 2] = 2.0 * gz;
+        }
+      }
+    } else {
+      for (std::size_t p = 0; p < count; ++p)
+        accumulate_features(ao.data() + p * n, ao.data() + (count + p) * n,
+                            ao.data() + (2 * count + p) * n, ao.data() + (3 * count + p) * n, n,
+                            total, rho[begin + p], grad.data() + 3 * (begin + p));
+    }
   }
   // Preserve the original active-domain decision. A dummy density must never
   // re-enter the weight derivative when its quadrature weight was masked out.
@@ -279,38 +393,67 @@ static std::vector<double> vv10_stationary_derivative(
     const auto count = std::min(tile_points, points - begin);
     ao.resize(10 * count * n);
     basis.evaluate(xyz.data() + 3 * begin, count, 2, 0, n, ao.data(), ao.size());
-    for (std::size_t local = 0; local < count; ++local) {
-      const auto p = begin + local;
-      if (!active[p]) {
-        weight[p] = 0;
-        continue;
-      }
-      const auto owner = static_cast<std::size_t>(grid.owners()[p]);
-      std::array<const double*, 10> jet{};
-      for (unsigned k = 0; k < 10; ++k) jet[k] = ao.data() + (k * count + local) * n;
-      std::fill(dphi.begin(), dphi.end(), 0);
-      std::fill(djet.begin(), djet.end(), 0);
-      for (std::size_t mu = 0; mu < n; ++mu)
-        for (std::size_t nu = 0; nu < n; ++nu) {
-          dphi[mu] += total[mu * n + nu] * jet[0][nu];
-          for (unsigned k = 0; k < 3; ++k) djet[3 * mu + k] += total[mu * n + nu] * jet[k + 1][nu];
+    const auto step = max_sub_rows > 0 ? max_sub_rows : count;
+    for (std::size_t sub_begin = 0; sub_begin < count; sub_begin += step) {
+      const auto sub = std::min(step, count - sub_begin);
+      bool any_active = false;
+      for (std::size_t s = 0; s < sub; ++s) {
+        const auto p = begin + sub_begin + s;
+        if (!active[p]) {
+          weight[p] = 0;
+        } else {
+          any_active = true;
         }
-      const auto moving_offset = component_capacity ? nc : 0;
-      for (unsigned axis = 0; axis < 3; ++axis)
-        result[moving_offset + 3 * owner + axis] += point[3 * p + axis];
-      for (std::size_t mu = 0; mu < n; ++mu) {
-        const auto center = static_cast<std::size_t>(basis.packed[records + 16 * mu]);
-        // Keep on-owner contributions only for the separately published blocks.
-        // They cancel in the molecular gradient but belong to both pullbacks.
-        if (!component_capacity && center == owner) continue;
-        for (unsigned axis = 0; axis < 3; ++axis) {
-          double value = 2 * vrho[p] * jet[axis + 1][mu] * dphi[mu];
-          for (unsigned k = 0; k < 3; ++k)
-            value += 4 * vsigma[p] * grad[3 * p + k] *
-                     (jet[hessian[axis][k]][mu] * dphi[mu] + jet[axis + 1][mu] * djet[3 * mu + k]);
-          value *= effective[p];
-          result[moving_offset + 3 * owner + axis] += value;
-          result[3 * center + axis] -= value;
+      }
+      if (!any_active) continue;
+      if (max_sub_rows > 0) {
+        for (unsigned k = 0; k < 4; ++k) {
+          tensor::cpu_gemm('N', 'N', sub, n, n, ao.data() + (k * count + sub_begin) * n,
+                           total.data(), d_ao.data() + k * sub * n, 1.0, 0.0);
+        }
+      }
+      for (std::size_t s = 0; s < sub; ++s) {
+        const auto local = sub_begin + s;
+        const auto p = begin + local;
+        if (!active[p]) continue;
+        const auto owner = static_cast<std::size_t>(grid.owners()[p]);
+        std::array<const double*, 10> jet{};
+        for (unsigned k = 0; k < 10; ++k) jet[k] = ao.data() + (k * count + local) * n;
+        const double* dp_row = nullptr;
+        const double* dj_rows[3]{};
+        if (max_sub_rows > 0) {
+          dp_row = d_ao.data() + s * n;
+          for (unsigned k = 0; k < 3; ++k) dj_rows[k] = d_ao.data() + ((k + 1) * sub + s) * n;
+        } else {
+          std::fill(dphi.begin(), dphi.end(), 0);
+          std::fill(djet.begin(), djet.end(), 0);
+          for (std::size_t mu = 0; mu < n; ++mu)
+            for (std::size_t nu = 0; nu < n; ++nu) {
+              dphi[mu] += total[mu * n + nu] * jet[0][nu];
+              for (unsigned k = 0; k < 3; ++k)
+                djet[k * n + mu] += total[mu * n + nu] * jet[k + 1][nu];
+            }
+          dp_row = dphi.data();
+          for (unsigned k = 0; k < 3; ++k) dj_rows[k] = djet.data() + k * n;
+        }
+        const auto moving_offset = component_capacity ? nc : 0;
+        for (unsigned axis = 0; axis < 3; ++axis)
+          result[moving_offset + 3 * owner + axis] += point[3 * p + axis];
+        for (std::size_t mu = 0; mu < n; ++mu) {
+          const auto center = static_cast<std::size_t>(basis.packed[records + 16 * mu]);
+          // Keep on-owner contributions only for the separately published blocks.
+          // They cancel in the molecular gradient but belong to both pullbacks.
+          if (!component_capacity && center == owner) continue;
+          const double dphi_mu = dp_row[mu];
+          for (unsigned axis = 0; axis < 3; ++axis) {
+            double value = 2 * vrho[p] * jet[axis + 1][mu] * dphi_mu;
+            for (unsigned k = 0; k < 3; ++k)
+              value += 4 * vsigma[p] * grad[3 * p + k] *
+                       (jet[hessian[axis][k]][mu] * dphi_mu + jet[axis + 1][mu] * dj_rows[k][mu]);
+            value *= effective[p];
+            result[moving_offset + 3 * owner + axis] += value;
+            result[3 * center + axis] -= value;
+          }
         }
       }
     }
@@ -318,7 +461,7 @@ static std::vector<double> vv10_stationary_derivative(
   const auto partition = grid.contract_weight_derivative(weight);
   const auto bytes =
       runtime::vector_capacities(total, rho, grad, vrho, vsigma, point, weight, effective, ao,
-                                 result, dphi, djet, active, partition);
+                                 result, dphi, djet, d_ao, active, partition);
   const auto capacity = size_add(bytes, transient);
   if (capacity > maximum_bytes) throw std::bad_alloc();
   runtime::sample_cpu_capacity(bytes);
