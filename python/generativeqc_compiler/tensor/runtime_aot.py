@@ -385,9 +385,17 @@ def _peak_safe_post_pack_cse(program: Program) -> Program:
     fusion = plan_elementwise_fusion(cur, nodes)
     absorbed = fusion.absorbed
 
-    def _shape_key(node: Node) -> tuple[tuple[str, int, int], ...]:
+    def _shape_key(node: Node) -> tuple[tuple[str, int, bool, int], ...]:
         return tuple(
-            sorted((idx.space.name, idx.start, idx.stop) for idx in node.spec.indices)
+            sorted(
+                (
+                    idx.space.name,
+                    idx.start,
+                    idx.stop is None,
+                    0 if idx.stop is None else idx.stop,
+                )
+                for idx in node.spec.indices
+            )
         )
 
     # Expand effective reads through absorbed elementwise nodes identically to
@@ -416,7 +424,7 @@ def _peak_safe_post_pack_cse(program: Program) -> Program:
     for out in outputs:
         last_use[out] = n_nodes - 1
 
-    live_curves: dict[tuple[tuple[str, int, int], ...], list[int]] = {}
+    live_curves: dict[tuple[tuple[str, int, bool, int], ...], list[int]] = {}
     for node in nodes:
         if node.op == "input" or node in absorbed:
             continue
@@ -431,7 +439,7 @@ def _peak_safe_post_pack_cse(program: Program) -> Program:
     peaks = {sk: (max(curve) if curve else 0) for sk, curve in live_curves.items()}
 
     def _extend_live_curve(
-        sk: tuple[tuple[str, int, int], ...],
+        sk: tuple[tuple[str, int, bool, int], ...],
         rep_last: int,
         curr_def: int,
         curr_last: int,
