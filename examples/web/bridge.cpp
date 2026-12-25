@@ -360,6 +360,9 @@ std::string cdft_method_for_multiplicity(std::string_view method, unsigned multi
   if (method.size() > 4 && method.ends_with("-rks")) {
     return std::string(method.substr(0, method.size() - 4)) + "-uks";
   }
+  if (method.starts_with("libxc:")) {
+    return "libxc-uks:" + std::string(method.substr(6));
+  }
   return std::string(method);
 }
 
@@ -2442,6 +2445,32 @@ class Model {
         if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
         diagnostic << '}';
         last_diagnostics = diagnostic.str();
+      } else {
+        // Publish displaced CASSCF 1-RDM dipole (for IR intensities) or orbitals
+        // (for preview captures such as 3-state CDFT) when !capture_outputs.
+        const std::size_t nominal_occ =
+            std::min(nao, cas.core_orbitals + (cas.active_electrons + 1) / 2);
+#ifdef __EMSCRIPTEN__
+        if (orbital_preview::Capture::current == capture_vibration_dipole &&
+            cas.full_occupations.size() == nao && cas.orbitals.vectors.size() == nao * nao) {
+          const auto n = static_cast<Eigen::Index>(nao);
+          Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+              c_mat(cas.orbitals.vectors.data(), n, n);
+          Eigen::VectorXd occ_vec(n);
+          for (Eigen::Index k = 0; k < n; ++k)
+            occ_vec[k] = cas.full_occupations[static_cast<std::size_t>(k)];
+          const Eigen::MatrixXd p_cas = c_mat * occ_vec.asDiagonal() * c_mat.transpose();
+          const auto dip = web_properties::compute_dipole_au(sys_data, p_cas);
+          if (std::ranges::all_of(dip, [](double v) { return std::isfinite(v); }))
+            tls_vibration_dipole = dip;
+        } else {
+          orbital_preview::record(sys_data, {nominal_occ}, [&] {
+            return std::array<generativeqc::scf::reference::EigenResult, 1>{cas.orbitals};
+          });
+        }
+#else
+        (void)nominal_occ;
+#endif
       }
       CalculationResult out;
       out.energy = cas.energy;
@@ -2571,6 +2600,11 @@ class Model {
         if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
         diagnostic << '}';
         last_diagnostics = diagnostic.str();
+      } else {
+        // Publish displaced ROHF/ROKS orbitals for vibration IR dipoles and 3-state CDFT.
+        orbital_preview::record(system.get()->data, {ro.n_alpha, ro.n_beta}, [&] {
+          return std::array<generativeqc::scf::reference::EigenResult, 2>{ro.orbitals, ro.orbitals};
+        });
       }
       CalculationResult out;
       out.energy = ro.energy;
@@ -4691,7 +4725,8 @@ extern "C" int gqc_web_bond_orders() {
         if (!last_orbitals || last_orbitals->channels.empty())
           throw std::invalid_argument("No wavefunction is available for bond-order analysis.");
         const auto res = web_multiwfn::compute_bond_orders(
-            last_orbitals->system, last_orbitals->occupied, last_orbitals->channels);
+            last_orbitals->system, last_orbitals->occupied, last_orbitals->channels,
+            last_orbitals->fractional_occupations);
         std::ostringstream out;
         out << std::setprecision(15);
         web_multiwfn::write_bond_orders_json(out, res);
@@ -4715,7 +4750,8 @@ extern "C" int gqc_web_advanced_charges() {
         }
         const auto res = web_multiwfn::compute_advanced_charges(
             last_orbitals->system, *last_orbitals->basis, last_orbitals->p_total,
-            last_orbitals->esp_pairs, last_orbitals->occupied, last_orbitals->channels);
+            last_orbitals->esp_pairs, last_orbitals->occupied, last_orbitals->channels,
+            last_orbitals->fractional_occupations);
         std::ostringstream out;
         out << std::setprecision(15);
         web_multiwfn::write_advanced_charges_json(out, res);
@@ -4731,9 +4767,9 @@ extern "C" int gqc_web_qtaim() {
       [&] {
         if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.empty())
           throw std::invalid_argument("No spatial wavefunction is available for QTAIM analysis.");
-        const auto res =
-            web_multiwfn::compute_qtaim(last_orbitals->system, *last_orbitals->basis,
-                                        last_orbitals->occupied, last_orbitals->channels);
+        const auto res = web_multiwfn::compute_qtaim(
+            last_orbitals->system, *last_orbitals->basis, last_orbitals->occupied,
+            last_orbitals->channels, last_orbitals->fractional_occupations);
         std::ostringstream out;
         out << std::setprecision(15);
         web_multiwfn::write_qtaim_json(out, res);
@@ -4766,7 +4802,7 @@ extern "C" int gqc_web_igmh(const int* frag_a_flags, unsigned atom_count, const 
         const auto stats = web_multiwfn::compute_igmh_grid(
             last_orbitals->system, *last_orbitals->basis, last_orbitals->occupied,
             last_orbitals->channels, std::span<const int>{frag_a_flags, atom_count}, origin, step,
-            nx, ny, nz, out_dg_inter, out_sign_lambda2_rho);
+            nx, ny, nz, out_dg_inter, out_sign_lambda2_rho, last_orbitals->fractional_occupations);
         std::ostringstream out;
         out << std::setprecision(15);
         web_multiwfn::write_igmh_stats_json(out, stats);
@@ -5479,6 +5515,10 @@ extern "C" int gqc_web_run_raman(const int* numbers, const double* xyz, unsigned
         if (multiplicity != 1)
           throw std::invalid_argument(
               "Raman activity currently requires closed-shell singlet SCF.");
+        if (solvation_config.dielectric > 1.0)
+          throw std::invalid_argument(
+              "Raman activity does not yet support implicit C-PCM solvation; switch solvent to "
+              "Vacuum.");
         const auto spec = web_spectra::resolve_response_method(method, grid_level);
         Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                     {basis_data, basis_size}, {auxiliary_data, auxiliary_size});

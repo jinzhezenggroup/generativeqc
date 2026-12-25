@@ -224,9 +224,59 @@ struct BondOrdersResult {
   std::vector<AtomValenceEntry> atoms;
 };
 
+struct WeightedMoFactors {
+  Eigen::MatrixXd c_a;  // columns pre-scaled by sqrt(occupation weight)
+  Eigen::MatrixXd c_b;  // non-empty only for unrestricted (2 spin channels)
+};
+
+/** Build occupation-weighted MO coefficient factors so sum_k |psi_k(r)|^2
+ * reproduces exact rho(r), grad rho(r), hess rho(r), and G(r) across closed-shell,
+ * unrestricted, and fractional-occupation natural-orbital (CASSCF 1-RDM) states. */
+inline WeightedMoFactors build_weighted_mo_factors(
+    std::size_t nao, std::span<const std::size_t> occupied,
+    std::span<const generativeqc::scf::reference::EigenResult> channels,
+    std::span<const double> fractional_occupations = {}) {
+  WeightedMoFactors out;
+  const auto n = static_cast<Eigen::Index>(nao);
+  if (channels.size() == 1 && fractional_occupations.size() == nao) {
+    std::vector<std::size_t> active;
+    active.reserve(nao);
+    for (std::size_t mo = 0; mo < nao; ++mo) {
+      if (fractional_occupations[mo] > 1e-14) active.push_back(mo);
+    }
+    out.c_a.resize(n, static_cast<Eigen::Index>(active.size()));
+    for (std::size_t idx = 0; idx < active.size(); ++idx) {
+      const std::size_t mo = active[idx];
+      const double scale = std::sqrt(fractional_occupations[mo]);
+      for (std::size_t ao = 0; ao < nao; ++ao)
+        out.c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(idx)) =
+            scale * channels[0].vectors[ao * nao + mo];
+    }
+    return out;
+  }
+  const bool restricted = channels.size() == 1;
+  const std::size_t nocc_a = occupied[0];
+  const double scale_a = restricted ? std::sqrt(2.0) : 1.0;
+  out.c_a.resize(n, static_cast<Eigen::Index>(nocc_a));
+  for (std::size_t ao = 0; ao < nao; ++ao)
+    for (std::size_t mo = 0; mo < nocc_a; ++mo)
+      out.c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
+          scale_a * channels[0].vectors[ao * nao + mo];
+  if (!restricted && channels.size() > 1 && occupied.size() > 1) {
+    const std::size_t nocc_b = occupied[1];
+    out.c_b.resize(n, static_cast<Eigen::Index>(nocc_b));
+    for (std::size_t ao = 0; ao < nao; ++ao)
+      for (std::size_t mo = 0; mo < nocc_b; ++mo)
+        out.c_b(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
+            channels[1].vectors[ao * nao + mo];
+  }
+  return out;
+}
+
 inline BondOrdersResult compute_bond_orders(
     const generativeqc::core::System& system, std::span<const std::size_t> occupied,
-    std::span<const generativeqc::scf::reference::EigenResult> channels) {
+    std::span<const generativeqc::scf::reference::EigenResult> channels,
+    std::span<const double> fractional_occupations = {}) {
   if (channels.empty() || occupied.size() != channels.size())
     throw std::invalid_argument("Invalid orbital channels for bond-order analysis.");
   const std::size_t nao = channels[0].values.size();
@@ -234,7 +284,20 @@ inline BondOrdersResult compute_bond_orders(
   if (!nao || owners.size() != nao) throw std::invalid_argument("AO basis map mismatch.");
 
   Eigen::MatrixXd p_alpha, p_beta, p_total, p_spin;
-  web_properties::build_density_matrices(occupied, channels, p_alpha, p_beta, p_total, p_spin);
+  if (channels.size() == 1 && fractional_occupations.size() == nao) {
+    const auto n = static_cast<Eigen::Index>(nao);
+    Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> c(
+        channels[0].vectors.data(), n, n);
+    Eigen::VectorXd occ_vec(n);
+    for (Eigen::Index k = 0; k < n; ++k)
+      occ_vec[k] = fractional_occupations[static_cast<std::size_t>(k)];
+    p_total.noalias() = c * occ_vec.asDiagonal() * c.transpose();
+    p_alpha = 0.5 * p_total;
+    p_beta = p_alpha;
+    p_spin = Eigen::MatrixXd::Zero(n, n);
+  } else {
+    web_properties::build_density_matrices(occupied, channels, p_alpha, p_beta, p_total, p_spin);
+  }
 
   std::vector<double> s_buf(nao * nao, 0.0);
   generativeqc::integrals::cross_overlap(system, system, s_buf);
@@ -324,27 +387,16 @@ struct HirshfeldPopResult {
 inline HirshfeldPopResult compute_hirshfeld_on_grid(
     const generativeqc::core::System& system, const generativeqc::dft::AoBasis& basis,
     const generativeqc::dft::MolecularGrid& grid, std::span<const std::size_t> occupied,
-    std::span<const generativeqc::scf::reference::EigenResult> channels) {
+    std::span<const generativeqc::scf::reference::EigenResult> channels,
+    std::span<const double> fractional_occupations = {}) {
   const std::size_t nao = basis.nao;
   const std::size_t natom = system.atoms.size();
   const std::size_t npts = grid.point_count();
-  const bool restricted = channels.size() == 1;
-  const std::size_t nocc_a = occupied[0];
-  const std::size_t nocc_b = restricted ? 0 : occupied[1];
-
-  Eigen::MatrixXd c_a(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_a));
-  for (std::size_t ao = 0; ao < nao; ++ao)
-    for (std::size_t mo = 0; mo < nocc_a; ++mo)
-      c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
-          channels[0].vectors[ao * nao + mo];
-  Eigen::MatrixXd c_b;
-  if (!restricted) {
-    c_b.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_b));
-    for (std::size_t ao = 0; ao < nao; ++ao)
-      for (std::size_t mo = 0; mo < nocc_b; ++mo)
-        c_b(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
-            channels[1].vectors[ao * nao + mo];
-  }
+  const auto factors = build_weighted_mo_factors(nao, occupied, channels, fractional_occupations);
+  const auto& c_a = factors.c_a;
+  const auto& c_b = factors.c_b;
+  const std::size_t ncol_a = static_cast<std::size_t>(c_a.cols());
+  const std::size_t ncol_b = static_cast<std::size_t>(c_b.cols());
 
   std::vector<AtomicPromolecularModel> pro_models(natom);
   std::vector<std::array<double, 3>> atom_pos(natom);
@@ -366,9 +418,9 @@ inline HirshfeldPopResult compute_hirshfeld_on_grid(
   generativeqc::runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned workers) {
     std::vector<double> aos(tile * nao);
     std::vector<double> pro(natom);
-    Eigen::MatrixXd mo_a(tile, static_cast<Eigen::Index>(nocc_a));
+    Eigen::MatrixXd mo_a(tile, static_cast<Eigen::Index>(ncol_a));
     Eigen::MatrixXd mo_b;
-    if (!restricted) mo_b.resize(tile, static_cast<Eigen::Index>(nocc_b));
+    if (ncol_b > 0) mo_b.resize(tile, static_cast<Eigen::Index>(ncol_b));
     auto& loc_pop = t_pop[tid];
     auto& loc_dip = t_dip[tid];
 
@@ -379,18 +431,15 @@ inline HirshfeldPopResult compute_hirshfeld_on_grid(
       basis.evaluate(pts + 3 * begin, count, 0, 0, nao, aos.data(), count * nao);
       Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> phi(
           aos.data(), c_idx, n);
-      if (nocc_a > 0) mo_a.topRows(c_idx).noalias() = phi * c_a;
-      if (!restricted && nocc_b > 0) mo_b.topRows(c_idx).noalias() = phi * c_b;
+      if (ncol_a > 0) mo_a.topRows(c_idx).noalias() = phi * c_a;
+      if (ncol_b > 0) mo_b.topRows(c_idx).noalias() = phi * c_b;
 
       for (Eigen::Index p = 0; p < c_idx; ++p) {
         const std::size_t g = begin + static_cast<std::size_t>(p);
         const double wt = wts[g];
         if (wt == 0.0) continue;
-        double rho = nocc_a > 0 ? mo_a.row(p).squaredNorm() : 0.0;
-        if (restricted)
-          rho *= 2.0;
-        else if (nocc_b > 0)
-          rho += mo_b.row(p).squaredNorm();
+        double rho = ncol_a > 0 ? mo_a.row(p).squaredNorm() : 0.0;
+        if (ncol_b > 0) rho += mo_b.row(p).squaredNorm();
         if (rho < 1e-16) continue;
 
         const double rx = pts[3 * g + 0];
@@ -461,13 +510,15 @@ inline AdvancedChargesResult compute_advanced_charges(
     const generativeqc::core::System& system, const generativeqc::dft::AoBasis& basis,
     const Eigen::MatrixXd& p_total, const std::vector<web_properties::HermitePair>& hermite_pairs,
     std::span<const std::size_t> occupied,
-    std::span<const generativeqc::scf::reference::EigenResult> channels) {
+    std::span<const generativeqc::scf::reference::EigenResult> channels,
+    std::span<const double> fractional_occupations = {}) {
   const std::size_t natom = system.atoms.size();
   auto grid_spec = generativeqc::dft::default_grid_spec();
   grid_spec.radial_points = 3;
   generativeqc::dft::MolecularGrid grid(system, grid_spec);
 
-  auto hirsh = compute_hirshfeld_on_grid(system, basis, grid, occupied, channels);
+  auto hirsh =
+      compute_hirshfeld_on_grid(system, basis, grid, occupied, channels, fractional_occupations);
   const auto exact_dip_au = web_properties::compute_dipole_au(system, p_total);
 
   // Align tiny grid-quadrature dipole residual (< 1e-4 a.u.) equally across atomic dipoles so
@@ -753,7 +804,7 @@ inline DensityJet2 eval_density_jet2(const generativeqc::dft::AoBasis& basis,
     out.kinetic_g += 0.5 * w * (dx.squaredNorm() + dy.squaredNorm() + dz.squaredNorm());
   };
   accum(c_a, restricted ? 2.0 : 1.0);
-  if (!restricted) accum(c_b, 1.0);
+  if (!restricted && c_b.cols() > 0) accum(c_b, 1.0);
   return out;
 }
 
@@ -783,26 +834,15 @@ struct QtaimResult {
 inline QtaimResult compute_qtaim(
     const generativeqc::core::System& system, const generativeqc::dft::AoBasis& basis,
     std::span<const std::size_t> occupied,
-    std::span<const generativeqc::scf::reference::EigenResult> channels) {
+    std::span<const generativeqc::scf::reference::EigenResult> channels,
+    std::span<const double> fractional_occupations = {}) {
   const std::size_t nao = basis.nao;
   const std::size_t natom = system.atoms.size();
-  const bool restricted = channels.size() == 1;
-  const std::size_t nocc_a = occupied[0];
-  const std::size_t nocc_b = restricted ? 0 : occupied[1];
-
-  Eigen::MatrixXd c_a(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_a));
-  for (std::size_t ao = 0; ao < nao; ++ao)
-    for (std::size_t mo = 0; mo < nocc_a; ++mo)
-      c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
-          channels[0].vectors[ao * nao + mo];
-  Eigen::MatrixXd c_b;
-  if (!restricted) {
-    c_b.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_b));
-    for (std::size_t ao = 0; ao < nao; ++ao)
-      for (std::size_t mo = 0; mo < nocc_b; ++mo)
-        c_b(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
-            channels[1].vectors[ao * nao + mo];
-  }
+  // Pre-weighted factors carry sqrt(occupation), so eval_density_jet2 uses weight 1.0.
+  const bool restricted = false;
+  const auto factors = build_weighted_mo_factors(nao, occupied, channels, fractional_occupations);
+  const auto& c_a = factors.c_a;
+  const auto& c_b = factors.c_b;
 
   std::vector<Eigen::Vector3d> atom_pos(natom);
   Eigen::Vector3d bmin(1e30, 1e30, 1e30), bmax(-1e30, -1e30, -1e30);
@@ -1070,7 +1110,8 @@ inline IgmhStats compute_igmh_grid(
     std::span<const std::size_t> occupied,
     std::span<const generativeqc::scf::reference::EigenResult> channels,
     std::span<const int> frag_a_flags, const double* origin, const double* step, unsigned nx,
-    unsigned ny, unsigned nz, double* out_dg_inter, double* out_sign_lambda2_rho) {
+    unsigned ny, unsigned nz, double* out_dg_inter, double* out_sign_lambda2_rho,
+    std::span<const double> fractional_occupations = {}) {
   const std::size_t nao = basis.nao;
   const std::size_t natom = system.atoms.size();
   if (frag_a_flags.size() != natom)
@@ -1085,22 +1126,11 @@ inline IgmhStats compute_igmh_grid(
   if (!has_a || !has_b)
     throw std::invalid_argument("IGMH requires both Fragment A and Fragment B to be non-empty.");
 
-  const bool restricted = channels.size() == 1;
-  const std::size_t nocc_a = occupied[0];
-  const std::size_t nocc_b = restricted ? 0 : occupied[1];
-  Eigen::MatrixXd c_a(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_a));
-  for (std::size_t ao = 0; ao < nao; ++ao)
-    for (std::size_t mo = 0; mo < nocc_a; ++mo)
-      c_a(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
-          channels[0].vectors[ao * nao + mo];
-  Eigen::MatrixXd c_b;
-  if (!restricted) {
-    c_b.resize(static_cast<Eigen::Index>(nao), static_cast<Eigen::Index>(nocc_b));
-    for (std::size_t ao = 0; ao < nao; ++ao)
-      for (std::size_t mo = 0; mo < nocc_b; ++mo)
-        c_b(static_cast<Eigen::Index>(ao), static_cast<Eigen::Index>(mo)) =
-            channels[1].vectors[ao * nao + mo];
-  }
+  const auto factors = build_weighted_mo_factors(nao, occupied, channels, fractional_occupations);
+  const auto& c_a = factors.c_a;
+  const auto& c_b = factors.c_b;
+  const std::size_t ncol_a = static_cast<std::size_t>(c_a.cols());
+  const std::size_t ncol_b = static_cast<std::size_t>(c_b.cols());
 
   std::vector<AtomicPromolecularModel> pro_models(natom);
   std::vector<std::array<double, 3>> atom_pos(natom);
@@ -1150,16 +1180,16 @@ inline IgmhStats compute_igmh_grid(
       basis.evaluate(points.data(), count, 2, 0, nao, aos.data(), 10 * count * nao);
       Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
           ao_mat(aos.data(), static_cast<Eigen::Index>(10 * count), static_cast<Eigen::Index>(nao));
-      if (nocc_a > 0) mo_a.noalias() = ao_mat * c_a;
-      if (!restricted && nocc_b > 0) mo_b.noalias() = ao_mat * c_b;
+      if (ncol_a > 0) mo_a.noalias() = ao_mat * c_a;
+      if (ncol_b > 0) mo_b.noalias() = ao_mat * c_b;
 
       const auto c_idx = static_cast<Eigen::Index>(count);
       for (std::size_t p = 0; p < count; ++p) {
         const auto pr = static_cast<Eigen::Index>(p);
         double rho = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
         double hxx = 0.0, hxy = 0.0, hxz = 0.0, hyy = 0.0, hyz = 0.0, hzz = 0.0;
-        auto accum = [&](const Eigen::MatrixXd& mo, std::size_t nocc, double w) {
-          if (nocc == 0) return;
+        auto accum = [&](const Eigen::MatrixXd& mo, std::size_t ncol) {
+          if (ncol == 0) return;
           const auto psi = mo.row(pr);
           const auto dx = mo.row(c_idx + pr);
           const auto dy = mo.row(2 * c_idx + pr);
@@ -1170,20 +1200,19 @@ inline IgmhStats compute_igmh_grid(
           const auto dyy = mo.row(7 * c_idx + pr);
           const auto dyz = mo.row(8 * c_idx + pr);
           const auto dzz = mo.row(9 * c_idx + pr);
-          const double two_w = 2.0 * w;
-          rho += w * psi.squaredNorm();
-          gx += two_w * psi.dot(dx);
-          gy += two_w * psi.dot(dy);
-          gz += two_w * psi.dot(dz);
-          hxx += two_w * (dx.squaredNorm() + psi.dot(dxx));
-          hxy += two_w * (dx.dot(dy) + psi.dot(dxy));
-          hxz += two_w * (dx.dot(dz) + psi.dot(dxz));
-          hyy += two_w * (dy.squaredNorm() + psi.dot(dyy));
-          hyz += two_w * (dy.dot(dz) + psi.dot(dyz));
-          hzz += two_w * (dz.squaredNorm() + psi.dot(dzz));
+          rho += psi.squaredNorm();
+          gx += 2.0 * psi.dot(dx);
+          gy += 2.0 * psi.dot(dy);
+          gz += 2.0 * psi.dot(dz);
+          hxx += 2.0 * (dx.squaredNorm() + psi.dot(dxx));
+          hxy += 2.0 * (dx.dot(dy) + psi.dot(dxy));
+          hxz += 2.0 * (dx.dot(dz) + psi.dot(dxz));
+          hyy += 2.0 * (dy.squaredNorm() + psi.dot(dyy));
+          hyz += 2.0 * (dy.dot(dz) + psi.dot(dyz));
+          hzz += 2.0 * (dz.squaredNorm() + psi.dot(dzz));
         };
-        accum(mo_a, nocc_a, restricted ? 2.0 : 1.0);
-        if (!restricted) accum(mo_b, nocc_b, 1.0);
+        accum(mo_a, ncol_a);
+        if (ncol_b > 0) accum(mo_b, ncol_b);
 
         if (rho < 1e-8 || !std::isfinite(rho)) {
           out_dg_inter[begin + p] = 0.0;
