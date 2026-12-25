@@ -83,6 +83,130 @@ response::LinearResponseProblem response_problem(const hf::PhysicalReference& re
                                                  const posthf::MOBlockProvider& provider, bool cuda,
                                                  int device_id) {
   const auto no = reference.nocc, n = reference.nbf, nv = n - no;
+  if (!cuda) {
+    if (const auto* df = dynamic_cast<const posthf::DensityFittedBlockProvider*>(&provider)) {
+      const auto na = df->auxiliary_count();
+      return {
+          posthf::checked_mul(no, nv),
+          [&reference, df, no, n, nv, na](std::span<const double> input, std::span<double> output) {
+            if (input.size() != no * nv || output.size() != input.size())
+              throw std::invalid_argument("RHF response vector has the wrong shape");
+            const auto& whitened = df->whitened_three_center();
+            const auto n_na = posthf::checked_mul(n, na);
+            for (std::size_t i = 0; i < no; ++i)
+              for (std::size_t a = 0; a < nv; ++a)
+                output[i * nv + a] =
+                    (reference.orbital_energies[no + a] - reference.orbital_energies[i]) *
+                    input[i * nv + a];
+
+            // Coulomb: +4 * sum_{j,b,P} B[i, occ+a, P] * B[j, occ+b, P] * X[j, b].
+            std::vector<double> c_aux(na, 0.0);
+            for (std::size_t j = 0; j < no; ++j) {
+              const double* b_jv = whitened.data() + (j * n + no) * na;
+              tensor::cpu_gemv('T', nv, na, b_jv, input.data() + j * nv, c_aux.data(), 1.0, 1.0);
+            }
+            for (std::size_t i = 0; i < no; ++i) {
+              const double* b_iv = whitened.data() + (i * n + no) * na;
+              tensor::cpu_gemv('N', nv, na, b_iv, c_aux.data(), output.data() + i * nv, 4.0, 1.0);
+            }
+
+            // Exchange 1: -sum_{j,b,P} B[occ+a, occ+b, P] * B[i, j, P] * X[j, b].
+            // Exchange 2: -sum_{j,b,P} B[j, occ+a, P] * B[i, occ+b, P] * X[j, b].
+            const auto v_na = posthf::checked_mul(nv, na);
+            std::vector<double> m1(v_na);
+            std::vector<double> w_ex(posthf::checked_mul(no, na));
+            for (std::size_t i = 0; i < no; ++i) {
+              const double* b_io = whitened.data() + i * n_na;
+              tensor::cpu_gemm('T', 'N', nv, na, no, input.data(), b_io, m1.data(), 1.0, 0.0);
+              double* out_i = output.data() + i * nv;
+              for (std::size_t a = 0; a < nv; ++a) {
+                const double* b_vv = whitened.data() + ((no + a) * n + no) * na;
+                double dot = 0.0;
+                for (std::size_t k = 0; k < v_na; ++k) dot += b_vv[k] * m1[k];
+                out_i[a] -= dot;
+              }
+              const double* b_iv = whitened.data() + (i * n + no) * na;
+              tensor::cpu_gemm('N', 'N', no, na, nv, input.data(), b_iv, w_ex.data(), 1.0, 0.0);
+              for (std::size_t j = 0; j < no; ++j) {
+                const double* b_jv = whitened.data() + (j * n + no) * na;
+                tensor::cpu_gemv('N', nv, na, b_jv, w_ex.data() + j * na, out_i, -1.0, 1.0);
+              }
+            }
+          },
+          response::LinearResponseSymmetry::Symmetric};
+    }
+    if (const auto* native = dynamic_cast<const posthf::NativeBlockProvider*>(&provider)) {
+      const auto& source = native->source();
+      if (source.supports_host_read(integrals::ElectronInteractionOperator::eri)) {
+        // Pack C_occ [n x no] and C_vir [n x nv] once so each GMRES iteration
+        // contracts one O(N^4) symmetric AO trial density P = C_v X^T C_o^T + h.c.
+        // instead of 3 * no * nv O(N^4) MO block transforms (O(N^6)).
+        std::vector<double> c_occ(posthf::checked_mul(n, no));
+        std::vector<double> c_vir(posthf::checked_mul(n, nv));
+        for (std::size_t mu = 0; mu < n; ++mu) {
+          std::copy(reference.coefficients.data() + mu * n,
+                    reference.coefficients.data() + mu * n + no, c_occ.data() + mu * no);
+          std::copy(reference.coefficients.data() + mu * n + no,
+                    reference.coefficients.data() + (mu + 1) * n, c_vir.data() + mu * nv);
+        }
+        return {posthf::checked_mul(no, nv),
+                [&reference, &source, c_occ = std::move(c_occ), c_vir = std::move(c_vir), no, n,
+                 nv](std::span<const double> input, std::span<double> output) {
+                  if (input.size() != no * nv || output.size() != input.size())
+                    throw std::invalid_argument("RHF response vector has the wrong shape");
+                  const auto n2 = square(n);
+                  // P = C_v * X^T * C_o^T + (C_v * X^T * C_o^T)^T
+                  std::vector<double> cx(posthf::checked_mul(n, no));
+                  tensor::cpu_gemm('N', 'T', n, no, nv, c_vir.data(), input.data(), cx.data(), 1.0,
+                                   0.0);
+                  std::vector<double> p_ao(n2);
+                  tensor::cpu_gemm('N', 'T', n, n, no, cx.data(), c_occ.data(), p_ao.data(), 1.0,
+                                   0.0);
+                  for (std::size_t mu = 0; mu < n; ++mu) {
+                    p_ao[mu * n + mu] *= 2.0;
+                    for (std::size_t nu = mu + 1; nu < n; ++nu) {
+                      const double s = p_ao[mu * n + nu] + p_ao[nu * n + mu];
+                      p_ao[mu * n + nu] = s;
+                      p_ao[nu * n + mu] = s;
+                    }
+                  }
+                  std::vector<double> j_ao(n2, 0.0);
+                  std::vector<double> k_ao(n2, 0.0);
+                  std::vector<double> slice(n2);
+                  for (std::size_t mu = 0; mu < n; ++mu) {
+                    for (std::size_t nu = 0; nu <= mu; ++nu) {
+                      source.read(integrals::ElectronInteractionOperator::eri, {mu, nu, 0, 0},
+                                  {1, 1, n, n}, slice.data(), n2);
+                      double j_val = 0.0;
+                      for (std::size_t idx = 0; idx < n2; ++idx) j_val += slice[idx] * p_ao[idx];
+                      j_ao[mu * n + nu] = j_val;
+                      j_ao[nu * n + mu] = j_val;
+                      tensor::cpu_gemv('N', n, n, slice.data(), p_ao.data() + nu * n,
+                                       k_ao.data() + mu * n, 1.0, 1.0);
+                      if (nu < mu) {
+                        tensor::cpu_gemv('N', n, n, slice.data(), p_ao.data() + mu * n,
+                                         k_ao.data() + nu * n, 1.0, 1.0);
+                      }
+                    }
+                  }
+                  for (std::size_t idx = 0; idx < n2; ++idx)
+                    j_ao[idx] = 2.0 * j_ao[idx] - k_ao[idx];
+                  // Project G_mo[i, a] = (C_o^T * G * C_v)[i, a].
+                  std::vector<double> g_cv(posthf::checked_mul(n, nv));
+                  tensor::cpu_gemm('N', 'N', n, nv, n, j_ao.data(), c_vir.data(), g_cv.data(), 1.0,
+                                   0.0);
+                  tensor::cpu_gemm('T', 'N', no, nv, n, c_occ.data(), g_cv.data(), output.data(),
+                                   1.0, 0.0);
+                  for (std::size_t i = 0; i < no; ++i)
+                    for (std::size_t a = 0; a < nv; ++a)
+                      output[i * nv + a] +=
+                          (reference.orbital_energies[no + a] - reference.orbital_energies[i]) *
+                          input[i * nv + a];
+                },
+                response::LinearResponseSymmetry::Symmetric};
+      }
+    }
+  }
   const auto occupied = range(0, no);
   const auto virtuals = range(no, n);
   return {posthf::checked_mul(no, nv),
