@@ -212,7 +212,7 @@ def emit_automatic_point(
     kinetic_lines = emit_physical_kinetic_side() if physical_kinetic else ()
     if physical_kinetic:
         variables[PREDICATE_VARIABLE] = PREDICATE_VARIABLE
-    emitter = ScalarCEmitter(program.graph, variables)
+    emitter = ScalarCEmitter(program.graph, variables, coalesce_branches=True)
     emitter.emit(roots)
     refs = [emitter.reference(root) for root in roots]
     expression_identity = (

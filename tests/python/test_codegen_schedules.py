@@ -1154,7 +1154,7 @@ def test_autotune_deduplicates_batch_schedule_family_filters() -> None:
 
 
 def test_execution_source_dedup_removes_only_byte_identical_cuda() -> None:
-    trials = supported_schedule_trials(PSSS_SPEC, target=TEST_CUDA_TARGET)[:16]
+    trials = supported_schedule_trials(PSSS_SPEC, target=TEST_CUDA_TARGET)[:24]
     identities = tuple(schedule_execution_source_identity(trial) for trial in trials)
 
     topological = next(
@@ -1181,18 +1181,18 @@ def test_execution_source_dedup_removes_only_byte_identical_cuda() -> None:
     changed_topological = next(
         trial
         for trial in trials
-        if trial.schedule.algebra_placement == AlgebraPlacement.MATERIALIZED_CSE
+        if trial.schedule.algebra_placement == AlgebraPlacement.INLINE_SINGLE_USE
         and trial.schedule.algebra_ordering == AlgebraOrdering.TOPOLOGICAL
         and trial.schedule.algebra_fusion == AlgebraFusion.FMA
-        and trial.schedule.algebra_form == AlgebraForm.CANONICAL_NARY
+        and trial.schedule.algebra_form == AlgebraForm.FACTORED_NARY
     )
     changed_pressure = next(
         trial
         for trial in trials
-        if trial.schedule.algebra_placement == AlgebraPlacement.MATERIALIZED_CSE
+        if trial.schedule.algebra_placement == AlgebraPlacement.INLINE_SINGLE_USE
         and trial.schedule.algebra_ordering == AlgebraOrdering.PRESSURE_AWARE
         and trial.schedule.algebra_fusion == AlgebraFusion.FMA
-        and trial.schedule.algebra_form == AlgebraForm.CANONICAL_NARY
+        and trial.schedule.algebra_form == AlgebraForm.FACTORED_NARY
     )
     assert (
         identity_by_key[changed_topological.key]
@@ -1207,6 +1207,8 @@ def test_execution_source_dedup_removes_only_byte_identical_cuda() -> None:
     kept_keys = {trial.key for trial in kept}
     assert topological.key in kept_keys
     assert pressure.key not in kept_keys
+    assert changed_topological.key in kept_keys
+    assert changed_pressure.key in kept_keys
     assert deduplicated
     row = next(record for record in deduplicated if record["trial_key"] == pressure.key)
     assert row["equivalent_to"] == topological.key

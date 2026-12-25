@@ -61,6 +61,28 @@ def _is_integral_exponent(value: float) -> bool:
     return math.isfinite(value) and math.modf(value)[0] == 0.0
 
 
+def _exact_small_rational_exponent(
+    value: float,
+    *,
+    denominators: tuple[int, ...] = (1, 2, 3, 4, 6),
+    tolerance: float = 1.0e-15,
+) -> Fraction | None:
+    """Match a finite float exponent to a small-denominator exact rational.
+
+    Used by symbolic differentiation to prevent 1-ULP IEEE drift (such as
+    ``4.0/3.0 - 1.0 != 1.0/3.0``) from breaking structural CSE, and by
+    rational power lowering to factor shared ``sqrt``/``cbrt`` root bases.
+    """
+    if not math.isfinite(value):
+        return None
+    for denominator in denominators:
+        scaled = value * denominator
+        numerator = round(scaled)
+        if abs(value - numerator / denominator) <= tolerance * max(1.0, abs(value)):
+            return Fraction(numerator, denominator)
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class SsaValueLifetime:
     """Definition and final-consumption events for one materialized value."""
@@ -133,6 +155,7 @@ class RematerializationPolicy:
         ("add", 1.0),
         ("multiply", 1.0),
         ("reciprocal", 4.0),
+        ("cbrt", 6.0),
         ("power", 8.0),
         ("exp", 12.0),
         ("expm1", 12.0),
@@ -214,10 +237,11 @@ class AlgebraForm(str, Enum):
 
 
 class PowerLowering(str, Enum):
-    """Compile-time representation of small integral powers."""
+    """Compile-time representation of small integral and rational powers."""
 
     NATIVE = "native"
     SMALL_INTEGER = "small_integer"
+    RATIONAL = "rational"
 
 
 class ScalarDomain(str, Enum):
@@ -732,6 +756,8 @@ class Graph:
                 result = target.reciprocal(visit(node.arguments[0]))
             elif node.operation == "exp":
                 result = target.exponential(visit(node.arguments[0]))
+            elif node.operation == "cbrt":
+                result = target.cbrt(visit(node.arguments[0]))
             elif node.operation in ("log", "log1p", "expm1"):
                 result = target.stable_unary(node.operation, visit(node.arguments[0]))
             elif node.operation == "select_le":
@@ -861,6 +887,18 @@ class Graph:
                 )
             elif node.operation == "exp":
                 result = ScalarDomain.POSITIVE
+            elif node.operation == "cbrt":
+                source = children[0]
+                result = (
+                    source
+                    if source
+                    in (
+                        ScalarDomain.POSITIVE,
+                        ScalarDomain.NONNEGATIVE,
+                        ScalarDomain.NONZERO,
+                    )
+                    else ScalarDomain.UNKNOWN
+                )
             elif node.operation == "expm1":
                 result = ScalarDomain.UNKNOWN
             elif node.operation == "log":
@@ -969,6 +1007,8 @@ class Graph:
         graph = self
         if power_lowering == PowerLowering.SMALL_INTEGER:
             graph, normalized_roots = self.lower_small_integer_powers(normalized_roots)
+        elif power_lowering == PowerLowering.RATIONAL:
+            graph, normalized_roots = self.lower_rational_powers(normalized_roots)
         elif power_lowering != PowerLowering.NATIVE:
             raise ValueError(f"unsupported power lowering {power_lowering!r}")
         if form == AlgebraForm.BINARY:
@@ -1060,6 +1100,8 @@ class Graph:
                 result = target.reciprocal(arguments[0])
             elif node.operation == "exp":
                 result = target.exponential(arguments[0])
+            elif node.operation == "cbrt":
+                result = target.cbrt(arguments[0])
             elif node.operation in ("log", "log1p", "expm1"):
                 result = target.stable_unary(node.operation, arguments[0])
             elif node.operation in _TRANSCENDENTAL_UNARY_OPS:
@@ -1076,6 +1118,189 @@ class Graph:
                         result = target.reciprocal(result)
                 else:
                     result = target.power(arguments[0], exponent)
+            else:
+                raise ValueError(f"unsupported operation {node.operation!r}")
+            rebuilt[identifier] = result
+            return result
+
+        return target, tuple(visit(root.identifier) for root in normalized_roots)
+
+    def lower_rational_powers(
+        self,
+        roots: Sequence[Expr],
+        *,
+        maximum_absolute_power: int = 12,
+        maximum_fractional_numerator: int = 16,
+        include_cube_roots: bool = True,
+        include_sixth_roots: bool = True,
+    ) -> tuple[Graph, tuple[Expr, ...]]:
+        """Rebuild roots with bounded integer and fractional powers lowered to shared roots.
+
+        Extends :meth:`lower_small_integer_powers` by factoring half-, third-,
+        quarter-, and sixth-integer powers (such as ``±1/2, ±3/2, ±1/4, ±3/4,
+        ±1/3, ±2/3, ±4/3, ±5/3, ±7/3, ±8/3, ±1/6`` ubiquitous across
+        LDA/GGA/mGGA/hybrid/VV10 XC functionals) over one shared
+        ``sqrt`` / ``cbrt`` / ``reciprocal`` basis per base expression.
+        Structural CSE inside the rebuilt graph ensures every distinct power of
+        the same base reuses the same root evaluation without calling slow
+        library ``pow()``.
+
+        When ``include_cube_roots`` is enabled, third-integer powers lower via
+        real ``cbrt(base)``, which matches IEEE ``pow(base, p/3)`` for all
+        non-negative bases (as enforced when calling through
+        :meth:`apply_algebra_form` with ``variable_domains``). Pass
+        ``include_cube_roots=False`` if negative bases must return ``NaN``.
+        """
+        if maximum_absolute_power < 1:
+            raise ValueError("maximum absolute power must be positive")
+        if maximum_fractional_numerator < 1:
+            raise ValueError("maximum fractional numerator must be positive")
+        normalized_roots = tuple(roots)
+        for root in normalized_roots:
+            self._require_graph(root)
+        target = Graph()
+        rebuilt: dict[int, Expr] = {}
+        powers: dict[tuple[int, int], Expr] = {}
+
+        allowed_denominators: tuple[int, ...] = (1, 2, 4)
+        if include_cube_roots:
+            allowed_denominators = (
+                (1, 2, 3, 4, 6) if include_sixth_roots else (1, 2, 3, 4)
+            )
+
+        def positive_power(base: Expr, exponent: int) -> Expr:
+            key = (base.identifier, exponent)
+            cached = powers.get(key)
+            if cached is not None:
+                return cached
+            if exponent == 1:
+                result = base
+            else:
+                half = positive_power(base, exponent // 2)
+                result = target.multiply(half, half)
+                if exponent & 1:
+                    result = target.multiply(result, base)
+            powers[key] = result
+            return result
+
+        def lower_power_node(base: Expr, exponent: float) -> Expr:
+            rat = _exact_small_rational_exponent(
+                exponent, denominators=allowed_denominators
+            )
+            if rat is None:
+                return target.power(base, exponent)
+            p, q = rat.numerator, rat.denominator
+            if p == 0:
+                return target.constant(1)
+            if q == 1:
+                if abs(p) > maximum_absolute_power:
+                    return target.power(base, exponent)
+                if p > 0:
+                    return positive_power(base, p)
+                return target.reciprocal(positive_power(base, -p))
+            if abs(p) > maximum_fractional_numerator:
+                return target.power(base, exponent)
+            abs_p = abs(p)
+            whole, rem = divmod(abs_p, q)
+            if p > 0:
+                if q == 2:
+                    root_pos = target.power(base, 0.5)
+                elif q == 4:
+                    s2 = target.power(base, 0.5)
+                    s4 = target.power(s2, 0.5)
+                    root_pos = s4 if rem == 1 else target.multiply(s2, s4)
+                elif q == 3:
+                    c = target.cbrt(base)
+                    root_pos = c if rem == 1 else target.multiply(c, c)
+                elif q == 6:
+                    c = target.cbrt(base)
+                    s6 = target.power(c, 0.5)
+                    if rem == 1:
+                        root_pos = s6
+                    else:
+                        root_pos = target.multiply(target.multiply(c, c), s6)
+                else:
+                    return target.power(base, exponent)
+                if whole == 0:
+                    return root_pos
+                return target.multiply(positive_power(base, whole), root_pos)
+
+            if q == 2:
+                root_neg = target.reciprocal(target.power(base, 0.5))
+            elif q == 4:
+                s2 = target.power(base, 0.5)
+                inv_s4 = target.reciprocal(target.power(s2, 0.5))
+                root_neg = (
+                    inv_s4
+                    if rem == 1
+                    else target.multiply(target.reciprocal(s2), inv_s4)
+                )
+            elif q == 3:
+                inv_c = target.reciprocal(target.cbrt(base))
+                root_neg = inv_c if rem == 1 else target.multiply(inv_c, inv_c)
+            elif q == 6:
+                c = target.cbrt(base)
+                inv_s6 = target.reciprocal(target.power(c, 0.5))
+                if rem == 1:
+                    root_neg = inv_s6
+                else:
+                    inv_c = target.reciprocal(c)
+                    root_neg = target.multiply(target.multiply(inv_c, inv_c), inv_s6)
+            else:
+                return target.power(base, exponent)
+            if whole == 0:
+                return root_neg
+            inv_base = target.reciprocal(base)
+            return target.multiply(positive_power(inv_base, whole), root_neg)
+
+        def visit(identifier: int) -> Expr:
+            cached = rebuilt.get(identifier)
+            if cached is not None:
+                return cached
+            node = self.nodes[identifier]
+            if node.operation == "select_le":
+                left, right, if_true, if_false = node.arguments
+                test_left, test_right = visit(left), visit(right)
+                if target.is_constant(test_left) and target.is_constant(test_right):
+                    selected = target.select_le(test_left, test_right, 1, 0)
+                    result = visit(
+                        if_true if target.is_constant(selected, 1) else if_false
+                    )
+                else:
+                    result = target.select_le(
+                        test_left, test_right, visit(if_true), visit(if_false)
+                    )
+                rebuilt[identifier] = result
+                return result
+            arguments = tuple(visit(item) for item in node.arguments)
+            if node.operation == "constant":
+                result = target.clone_constant(node)
+            elif node.operation == "variable":
+                result = target.variable(str(node.payload))
+            elif node.operation == "add":
+                result = (
+                    target.add(arguments[0], arguments[1])
+                    if len(arguments) == 2
+                    else target.add_many(arguments)
+                )
+            elif node.operation == "multiply":
+                result = (
+                    target.multiply(arguments[0], arguments[1])
+                    if len(arguments) == 2
+                    else target.multiply_many(arguments)
+                )
+            elif node.operation == "reciprocal":
+                result = target.reciprocal(arguments[0])
+            elif node.operation == "exp":
+                result = target.exponential(arguments[0])
+            elif node.operation == "cbrt":
+                result = target.cbrt(arguments[0])
+            elif node.operation in ("log", "log1p", "expm1"):
+                result = target.stable_unary(node.operation, arguments[0])
+            elif node.operation in _TRANSCENDENTAL_UNARY_OPS:
+                result = target.transcendental_unary(node.operation, arguments[0])
+            elif node.operation == "power":
+                result = lower_power_node(arguments[0], _numeric_payload(node))
             else:
                 raise ValueError(f"unsupported operation {node.operation!r}")
             rebuilt[identifier] = result
@@ -1140,6 +1365,16 @@ class Graph:
                 math.exp(float(self._constant_value(node)))
             )
         return self._intern(Node("exp", (value.identifier,)))
+
+    def cbrt(self, value: Expr) -> Expr:
+        """Build a real cube-root primitive ``cbrt(value)``."""
+        self._require_graph(value)
+        node = self.node(value)
+        if node.operation == "constant":
+            return self.approximate_constant(
+                math.cbrt(float(self._constant_value(node)))
+            )
+        return self._intern(Node("cbrt", (value.identifier,)))
 
     def stable_unary(self, operation: str, value: Expr) -> Expr:
         """Build a domain-preserving log/log1p/expm1 primitive.
@@ -1284,6 +1519,13 @@ class Graph:
             elif node.operation == "exp":
                 operand = Expr(self, node.arguments[0])
                 derivative = visit(operand.identifier) * current
+            elif node.operation == "cbrt":
+                operand = Expr(self, node.arguments[0])
+                derivative = (
+                    Fraction(1, 3)
+                    * visit(operand.identifier)
+                    * self.reciprocal(current * current)
+                )
             elif node.operation in ("log", "log1p", "expm1"):
                 operand = Expr(self, node.arguments[0])
                 inner = visit(operand.identifier)
@@ -1315,8 +1557,10 @@ class Graph:
             elif node.operation == "power":
                 operand = Expr(self, node.arguments[0])
                 exponent = _numeric_payload(node)
+                rat = _exact_small_rational_exponent(exponent)
+                reduced_exponent = float(rat - 1) if rat is not None else exponent - 1.0
                 derivative = (
-                    exponent * operand.pow(exponent - 1.0) * visit(operand.identifier)
+                    exponent * operand.pow(reduced_exponent) * visit(operand.identifier)
                 )
             else:
                 raise ValueError(f"unsupported operation {node.operation!r}")
@@ -1487,24 +1731,32 @@ class Graph:
                     reasons[lifetime.identifier] = "single_use"
 
         if fusion == AlgebraFusion.FMA:
-            # A direct multiply consumed only by one add can be contracted
-            # without recomputation. Select at most one multiply per binary add
-            # so the lowering remains an ordinary three-operand FMA.
+            # Any single-use multiply directly consumed by an add can be
+            # contracted into a chained FMA without recomputation, as long as
+            # at least one addend remains to seed the accumulator (when every
+            # addend is a fusible multiply, leave the last one as the seed).
             for identifier in self._topological_order_tuple(normalized_roots):
                 node = self.nodes[identifier]
                 if node.operation != "add":
                     continue
+                fusible: list[int] = []
                 for argument in node.arguments:
                     lifetime = lifetimes.get(argument)
                     if (
                         lifetime is not None
                         and lifetime.operation == "multiply"
                         and lifetime.use_count == 1
-                        and len(self.nodes[argument].arguments) == 2
+                        and len(self.nodes[argument].arguments) >= 2
                     ):
-                        materialized.discard(argument)
-                        reasons[argument] = "fma_operand"
-                        break
+                        fusible.append(argument)
+                max_fused = (
+                    len(fusible) - 1
+                    if len(fusible) == len(node.arguments)
+                    else len(fusible)
+                )
+                for argument in fusible[:max_fused]:
+                    materialized.discard(argument)
+                    reasons[argument] = "fma_operand"
 
         if selected_policy.rematerialize_multi_use:
             operation_budget = int(
@@ -1665,7 +1917,9 @@ class Graph:
     ) -> Counter[str]:
         """Count arithmetic occurrences after selective expression expansion."""
 
-        fma_by_add = dict(self._fma_operations(roots, materialized, fusion))
+        fma_by_add: dict[int, list[int]] = {}
+        for add_id, mul_id in self._fma_operations(roots, materialized, fusion):
+            fma_by_add.setdefault(add_id, []).append(mul_id)
 
         @cache
         def expression_counts(
@@ -1677,15 +1931,22 @@ class Graph:
                 return ()
             if identifier in materialized and not emit_materialized_root:
                 return ()
-            fused_multiply = fma_by_add.get(identifier)
-            if fused_multiply is not None:
-                multiply = self.nodes[fused_multiply]
-                counts = Counter({"fma": 1})
+            fused_multiplies = fma_by_add.get(identifier)
+            if fused_multiplies:
+                counts = Counter({"fma": len(fused_multiplies)})
                 remaining = list(node.arguments)
-                remaining.remove(fused_multiply)
+                for fused_multiply in fused_multiplies:
+                    remaining.remove(fused_multiply)
                 if len(remaining) > 1:
                     counts["add"] += len(remaining) - 1
-                for argument in (*multiply.arguments, *remaining):
+                for fused_multiply in fused_multiplies:
+                    mul_node = self.nodes[fused_multiply]
+                    extra_muls = len(mul_node.arguments) - 2
+                    if extra_muls > 0:
+                        counts["multiply"] += extra_muls
+                    for argument in mul_node.arguments:
+                        counts.update(dict(expression_counts(argument)))
+                for argument in remaining:
                     counts.update(dict(expression_counts(argument)))
                 return tuple(sorted(counts.items()))
             counts = Counter(
@@ -1713,19 +1974,25 @@ class Graph:
 
         if fusion != AlgebraFusion.FMA:
             return ()
-        operations = []
+        operations: list[tuple[int, int]] = []
         for identifier in self._topological_order_tuple(roots):
             node = self.nodes[identifier]
             if node.operation != "add":
                 continue
-            for argument in node.arguments:
-                if (
-                    argument not in materialized
-                    and self.nodes[argument].operation == "multiply"
-                    and len(self.nodes[argument].arguments) == 2
-                ):
-                    operations.append((identifier, argument))
-                    break
+            fusible = [
+                argument
+                for argument in node.arguments
+                if argument not in materialized
+                and self.nodes[argument].operation == "multiply"
+                and len(self.nodes[argument].arguments) >= 2
+            ]
+            max_fused = (
+                len(fusible) - 1
+                if len(fusible) == len(node.arguments)
+                else len(fusible)
+            )
+            for argument in fusible[:max_fused]:
+                operations.append((identifier, argument))
         return tuple(operations)
 
     @staticmethod
@@ -1899,6 +2166,8 @@ class Graph:
                     result = 1.0 / values[node.arguments[0]]
                 elif node.operation == "exp":
                     result = math.exp(values[node.arguments[0]])
+                elif node.operation == "cbrt":
+                    result = math.cbrt(values[node.arguments[0]])
                 elif node.operation in (
                     "log",
                     "log1p",
@@ -1937,6 +2206,8 @@ class Graph:
                 result = 1.0 / visit(node.arguments[0])
             elif node.operation == "exp":
                 result = math.exp(visit(node.arguments[0]))
+            elif node.operation == "cbrt":
+                result = math.cbrt(visit(node.arguments[0]))
             elif node.operation in ("log", "log1p", "expm1", "atan", "asinh", "erf"):
                 result = getattr(math, node.operation)(visit(node.arguments[0]))
             elif node.operation in ("erfcx", "e1_scaled"):

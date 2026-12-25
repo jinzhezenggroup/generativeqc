@@ -6,7 +6,11 @@ import math
 import typing
 from fractions import Fraction
 
+import numpy as np
 import pytest
+
+if typing.TYPE_CHECKING:
+    from pathlib import Path
 from generativeqc_compiler.integral import (
     PSSS_SPEC,
     AlgebraForm,
@@ -756,3 +760,169 @@ def test_deep_parameter_ad_and_lowering_preserve_exact_derivative() -> None:
     emitter = ScalarCEmitter(graph, {"x": "x", "y": "y"})
     emitter.emit((root, derivative))
     assert emitter.reference(derivative)
+
+
+def test_cbrt_primitive_ad_cse_rational_power_lowering_and_chained_fma(
+    tmp_path: Path, native_cxx: typing.Any
+) -> None:
+    """Verify cbrt, exact rational AD CSE, shared-root PowerLowering.RATIONAL, and multi/signed FMA."""
+    import re
+    import subprocess
+
+    from generativeqc_compiler.common.array_graph import evaluate_array_graph
+    from generativeqc_compiler.integral.cpu_lane import CpuLaneEmitter
+    from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
+    from generativeqc_compiler.integral.scalar_python import scalar_callable
+
+    # 1. Graph.cbrt evaluation, AD, domain propagation, and multi-backend lowering.
+    g = Graph()
+    x = g.variable("x")
+    c = g.cbrt(x)
+    dc = g.differentiate(c, x)
+    for xv in (-8.0, 0.125, 1.0, 8.0, 27.0):
+        assert g.evaluate(c, {"x": xv}) == pytest.approx(math.cbrt(xv), rel=1e-14)
+        assert g.evaluate(dc, {"x": xv}) == pytest.approx(
+            1.0 / (3.0 * math.cbrt(xv) ** 2), rel=1e-14
+        )
+    assert g.domain_violations((c,), {"x": ScalarDomain.POSITIVE}) == ()
+    py_fn = scalar_callable(g, (c, dc), ("x",), math)
+    assert py_fn(8.0) == pytest.approx((2.0, 1.0 / 12.0), rel=1e-14)
+    arr_vals = evaluate_array_graph(g, (c, dc), {"x": np.array([1.0, 8.0, 27.0])})
+    np.testing.assert_allclose(arr_vals[0], [1.0, 2.0, 3.0], rtol=1e-14)
+    np.testing.assert_allclose(arr_vals[1], [1 / 3, 1 / 12, 1 / 27], rtol=1e-14)
+
+    # 2. AD rational-exponent CSE drift fix: d/drho (rho^(4/3)) must reuse rho^(1/3).
+    g_ad = Graph()
+    rho = g_ad.variable("rho")
+    e_lda = rho.pow(4.0 / 3.0) + rho.pow(1.0 / 3.0) + rho.pow(5.0 / 3.0)
+    de_lda = g_ad.differentiate(e_lda, rho)
+    # 4/3 - 1 == 1/3 (exact match with existing rho^(1/3)) and 5/3 - 1 == 2/3.
+    power_exps = sorted(
+        float(g_ad.nodes[i].payload)
+        for i in g_ad.topological_order((e_lda, de_lda))
+        if g_ad.nodes[i].operation == "power"
+    )
+    assert power_exps == [
+        -2.0 / 3.0,
+        1.0 / 3.0,
+        2.0 / 3.0,
+        4.0 / 3.0,
+        5.0 / 3.0,
+    ]  # zero 1-ULP duplicate nodes!
+
+    # 3. lower_rational_powers / PowerLowering.RATIONAL shares ONE cbrt & ONE sqrt
+    #    across q in {1, 2, 3, 4, 6} with zero pow() emitted, while preserving
+    #    empirical non-rational exponents and respecting domain guards.
+    g_rat = Graph()
+    r = g_rat.variable("r")
+    expr_rat = (
+        r.pow(5)
+        + r.pow(-3)
+        + r.pow(0.5)
+        + r.pow(-0.5)
+        + r.pow(1.5)
+        + r.pow(-1.5)
+        + r.pow(0.25)
+        + r.pow(-0.75)
+        + r.pow(1.0 / 3.0)
+        + r.pow(-1.0 / 3.0)
+        + r.pow(2.0 / 3.0)
+        + r.pow(4.0 / 3.0)
+        + r.pow(-8.0 / 3.0)
+        + r.pow(1.0 / 6.0)
+        + r.pow(-5.0 / 6.0)
+    )
+    g_low, (r_low,) = g_rat.apply_algebra_form(
+        (expr_rat,),
+        AlgebraForm.FACTORED_NARY,
+        power_lowering=PowerLowering.RATIONAL,
+        variable_domains={"r": ScalarDomain.POSITIVE},
+    )
+    em_rat = ScalarCEmitter(g_low, {"r": "r"})
+    em_rat.emit((r_low,))
+    src_rat = "\n".join(em_rat.lines)
+    assert not re.search(r"\bpow\(", src_rat)
+    assert src_rat.count("cbrt(") == 1
+    assert g_low.evaluate(r_low, {"r": 1.7}) == pytest.approx(
+        g_rat.evaluate(expr_rat, {"r": 1.7}), rel=1e-13
+    )
+    # Domain violations (e.g., NONNEGATIVE passed to negative powers) must refuse
+    # PowerLowering.RATIONAL via apply_algebra_form.
+    assert g_rat.domain_violations(
+        (expr_rat,), {"r": ScalarDomain.UNKNOWN}, require_proof=True
+    )
+    g_skipped, (r_skipped,) = g_rat.apply_algebra_form(
+        (expr_rat,),
+        AlgebraForm.FACTORED_NARY,
+        power_lowering=PowerLowering.RATIONAL,
+        variable_domains={"r": ScalarDomain.NONNEGATIVE},
+    )
+    assert g_skipped is g_rat
+    assert r_skipped.identifier == expr_rat.identifier
+    # Near-rational empirical exponents (beyond 1e-15 ULP drift) must stay pow().
+    g_emp = Graph()
+    z = g_emp.variable("z")
+    emp = z.pow(1.0 + 1.0e-12)
+    g_emp_low, (emp_low,) = g_emp.lower_rational_powers((emp,))
+    assert g_emp_low.nodes[emp_low.identifier].operation == "power"
+
+    # 4. Chained multi-term FMA and signed/n-ary product FMA on ScalarCEmitter & CpuLaneEmitter.
+    g_fma = Graph()
+    a, b, c_v, d, e = (g_fma.variable(k) for k in ("a", "b", "c", "d", "e"))
+    dot_sum = g_fma.add_many((a * b, c_v * d, e))
+    sub_fma = e - a * b
+    g_fma_f, (dot_f, sub_f) = g_fma.apply_algebra_form(
+        (dot_sum, sub_fma), AlgebraForm.FACTORED_NARY
+    )
+    plan_dot = g_fma_f.materialization_plan((dot_f,), fusion=AlgebraFusion.FMA)
+    assert plan_dot.fma_operation_count == 2
+    assert plan_dot.operation_counts == (("fma", 2),)
+    em_dot = ScalarCEmitter(g_fma_f, {}, materialization_plan=plan_dot)
+    em_dot.emit((dot_f,))
+    assert em_dot.lines[0].count("fma(") == 2
+
+    plan_sub = g_fma_f.materialization_plan((sub_f,), fusion=AlgebraFusion.FMA)
+    assert plan_sub.fma_operation_count == 1
+    em_sub = ScalarCEmitter(g_fma_f, {}, materialization_plan=plan_sub)
+    em_sub.emit((sub_f,))
+    assert "fma(" in em_sub.lines[0]
+
+    lane_dot = CpuLaneEmitter(g_fma_f, {}, materialization_plan=plan_dot)
+    lane_dot.emit((dot_f,))
+    assert lane_dot.lines[0].count("v_fma(") == 2
+
+    # Compile and execute the rational-power + chained-FMA C++ code to confirm exact parity.
+    cpp = tmp_path / "scalar_opt.cpp"
+    cpp.write_text(
+        "#include <cassert>\n#include <cmath>\n"
+        "double eval_rat(double r) {\n"
+        + src_rat
+        + f"\n  return {em_rat.reference(r_low)};\n}}\n"
+        "double eval_dot(double a, double b, double c, double d, double e) {\n"
+        + "\n".join(em_dot.lines)
+        + f"\n  return {em_dot.reference(dot_f)};\n}}\n"
+        "double eval_sub(double a, double b, double e) {\n"
+        + "\n".join(em_sub.lines)
+        + f"\n  return {em_sub.reference(sub_f)};\n}}\n"
+        r"""
+int main() {
+  const double r = 1.7;
+  const double ref_rat = std::pow(r, 5) + std::pow(r, -3) + std::pow(r, 0.5)
+      + std::pow(r, -0.5) + std::pow(r, 1.5) + std::pow(r, -1.5)
+      + std::pow(r, 0.25) + std::pow(r, -0.75) + std::pow(r, 1.0/3.0)
+      + std::pow(r, -1.0/3.0) + std::pow(r, 2.0/3.0) + std::pow(r, 4.0/3.0)
+      + std::pow(r, -8.0/3.0) + std::pow(r, 1.0/6.0) + std::pow(r, -5.0/6.0);
+  assert(std::abs(eval_rat(r) - ref_rat) <= 1e-13 * std::abs(ref_rat));
+  assert(std::abs(eval_dot(2.0, 3.0, 4.0, 5.0, 6.0) - 32.0) <= 1e-14);
+  assert(std::abs(eval_sub(2.0, 3.0, 10.0) - 4.0) <= 1e-14);
+  return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    exe = native_cxx.build_executable(
+        [cpp],
+        tmp_path / "scalar_opt",
+        compile_args=("-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror"),
+    )
+    subprocess.run([str(exe)], check=True, timeout=30)

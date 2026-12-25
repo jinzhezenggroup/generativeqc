@@ -92,7 +92,16 @@ def scalar_callable(
             expression = (
                 f"{operands[0]} ** {float(cast('Fraction | float', node.payload))!r}"
             )
-        elif node.operation in ("exp", "expm1", "log", "log1p", "atan", "asinh", "erf"):
+        elif node.operation in (
+            "exp",
+            "cbrt",
+            "expm1",
+            "log",
+            "log1p",
+            "atan",
+            "asinh",
+            "erf",
+        ):
             expression = f"_library.{node.operation}({operands[0]})"
         else:
             raise ValueError(f"unsupported Python scalar operation {node.operation!r}")

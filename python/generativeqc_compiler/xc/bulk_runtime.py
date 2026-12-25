@@ -13,7 +13,12 @@ from dataclasses import dataclass
 from itertools import combinations_with_replacement
 
 from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.integral.expr import AlgebraForm, Expr, Graph
+from generativeqc_compiler.integral.expr import (
+    AlgebraForm,
+    Expr,
+    Graph,
+    PowerLowering,
+)
 
 from . import libxc_bulk
 from .density_work import DENSITY_WORK_DOMAIN, apply_density_work, density_work_payload
@@ -416,12 +421,16 @@ def build_bulk_runtime_program(
                 )
     roots = tuple(derivatives[output] for output in requested)
     if optimization == "after":
-        graph, roots = graph.apply_algebra_form(roots, AlgebraForm.FACTORED_NARY)
+        graph, roots = graph.apply_algebra_form(
+            roots,
+            AlgebraForm.FACTORED_NARY,
+            power_lowering=PowerLowering.RATIONAL,
+        )
     if density_work_policy is not None:
         roots = apply_density_work(
             graph, roots, requested, spec.features, density_work_policy
         )
-    graph, roots = graph.lower_small_integer_powers(roots)
+    graph, roots = graph.lower_rational_powers(roots)
 
     reachable = graph.topological_order(roots)
     indices = {identifier: i for i, identifier in enumerate(reachable)}

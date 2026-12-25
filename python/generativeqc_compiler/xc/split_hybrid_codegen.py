@@ -195,10 +195,15 @@ def _emit_component(
     )
     graph = program.graph
     if lower_integer_powers:
-        graph, roots = graph.lower_small_integer_powers(roots)
+        graph, roots = graph.lower_rational_powers(roots)
     zero = "0.0f" if scalar_type == "float" else "0.0"
     variables = {name: name if name in selected else zero for name in program.features}
-    emitter = CudaEmitter(graph, variables, scalar_type=scalar_type)
+    emitter = CudaEmitter(
+        graph,
+        variables,
+        scalar_type=scalar_type,
+        coalesce_branches=(scalar_type == "double"),
+    )
     emitter.emit(roots)
     signature = ", ".join(f"{scalar_type} {name}" for name in selected)
     interior = "\n".join(
