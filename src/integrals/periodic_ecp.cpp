@@ -514,14 +514,17 @@ bool add_periodic_ecp_kpoints_derivatives(
       const auto part = detail::strided_radial_partition(radii.size(), nthreads, tid);
       if (part.empty()) return;
 
-      // Keep per-thread workspace O(nq) rather than O(nimg * nq) by storing only
-      // the indices of active shifted images per radial shell and re-evaluating
-      // their gradient jets during the contraction pass.
-      std::vector<double> one_img_vals(nq);
+      // Keep per-thread workspace O(nq) bounded rather than O(nimg * nq): cache
+      // evaluated gradient jets for up to kMaxCachedGradImages active shifted
+      // images per radial shell and re-evaluate overflow images during the
+      // contraction pass.
+      constexpr std::size_t kMaxCachedGradImages = 64u;
       std::vector<ecp_grid_cpu::Jet> one_img_jets(nq);
-      std::vector<std::size_t> active_images;
-      active_images.reserve(std::min<std::size_t>(nimg, 256u));
-      std::vector<std::uint8_t> ao_active(nbf);
+      std::vector<std::array<double, 3>> cached_grads;
+      std::vector<std::size_t> active_grad_images;
+      active_grad_images.reserve(std::min<std::size_t>(nimg, 256u));
+      std::vector<std::uint8_t> ao_val_active(nbf);
+      std::vector<std::uint8_t> ao_grad_active(nbf);
       std::vector<std::complex<double>> phi_k(nk * nbf * nq);
       std::vector<std::complex<double>> proj_k(nk * nbf * kProjectorCount);
       std::vector<std::complex<double>> psi_k(nk * nbf * nq);
@@ -544,35 +547,64 @@ bool add_periodic_ecp_kpoints_derivatives(
 
         const double r = radii[ridx].r;
         const double pot_weight_bound = std::max(1.0, pot_max);
-        active_images.clear();
-        std::fill(ao_active.begin(), ao_active.end(), 0u);
+        const double active_thresh = val_screen * 1.0e-3;
+        active_grad_images.clear();
+        bool any_val_active = false;
+        std::fill(ao_val_active.begin(), ao_val_active.end(), 0u);
+        std::fill(ao_grad_active.begin(), ao_grad_active.end(), 0u);
         if (has_local) std::fill(phi_k.begin(), phi_k.end(), std::complex<double>{0.0, 0.0});
         if (has_nonlocal) std::fill(proj_k.begin(), proj_k.end(), std::complex<double>{0.0, 0.0});
 
+        // Screen value and gradient contributions independently: on a radial
+        // shell near a contracted s/p radial node or at small r for l >= 1
+        // shells centered on the ECP atom, |chi| can vanish while |grad chi| is
+        // O(1), so value-only screening would silently drop nonzero gradient
+        // and strain virial terms <grad chi_mu | V_ecp | chi_nu>.
         for (std::size_t idx = 0; idx < nimg; ++idx) {
           const auto& img = images[idx];
           if (img.distance_to_c - r > img.ao_extent) continue;
           const double ub = shell_sphere_upper_bound(*img.ao.shell, img.distance_to_c, r, true);
           if (ub * pot_weight_bound <= val_screen) continue;
-          double max_abs = 0.0;
+          double max_val = 0.0;
+          double max_grad = 0.0;
           for (std::size_t q = 0; q < nq; ++q) {
             const auto jet = generated::ecp_evaluate_ao<ecp_grid_cpu::Jet>(
                 img.ao, img.ao.shell->primitives.data(), sphere[q], r, c_pos[0], c_pos[1], c_pos[2],
-                /*derivatives=*/false);
-            one_img_vals[q] = jet.v[0];
-            max_abs = std::max(max_abs, std::abs(jet.v[0]));
+                /*derivatives=*/true);
+            one_img_jets[q] = jet;
+            max_val = std::max(max_val, std::abs(jet.v[0]));
+            max_grad = std::max(
+                max_grad, std::max({std::abs(jet.v[1]), std::abs(jet.v[2]), std::abs(jet.v[3])}));
           }
-          if (max_abs * pot_weight_bound <= val_screen * 1.0e-3) continue;
-          active_images.push_back(idx);
-          ao_active[img.base_ao] = 1u;
+          const bool val_ok = (max_val * pot_weight_bound > active_thresh);
+          const bool grad_ok = (max_grad * pot_weight_bound > active_thresh);
+          if (!val_ok && !grad_ok) continue;
 
           const std::size_t mu = img.base_ao;
+          if (grad_ok) {
+            const std::size_t slot = active_grad_images.size();
+            active_grad_images.push_back(idx);
+            ao_grad_active[mu] = 1u;
+            if (slot < kMaxCachedGradImages) {
+              if (cached_grads.size() < (slot + 1u) * nq) {
+                cached_grads.resize((slot + 1u) * nq);
+              }
+              auto* gdst = cached_grads.data() + slot * nq;
+              for (std::size_t q = 0; q < nq; ++q) {
+                gdst[q] = {one_img_jets[q].v[1], one_img_jets[q].v[2], one_img_jets[q].v[3]};
+              }
+            }
+          }
+          if (!val_ok) continue;
+          any_val_active = true;
+          ao_val_active[mu] = 1u;
+
           if (has_local) {
             for (std::size_t m = 0; m < nk; ++m) {
               const auto ph = phases[m * nimg + idx];
               auto* dst = phi_k.data() + (m * nbf + mu) * nq;
               for (std::size_t q = 0; q < nq; ++q) {
-                dst[q] += ph * one_img_vals[q];
+                dst[q] += ph * one_img_jets[q].v[0];
               }
             }
           }
@@ -582,7 +614,7 @@ bool add_periodic_ecp_kpoints_derivatives(
               if (potentials[projector_channel_slot(pm)] == 0.0) continue;
               double acc = 0.0;
               for (std::size_t q = 0; q < nq; ++q) {
-                acc += sphere[q].weight * sphere[q].harmonics[pm] * one_img_vals[q];
+                acc += sphere[q].weight * sphere[q].harmonics[pm] * one_img_jets[q].v[0];
               }
               img_proj0[pm] = acc;
             }
@@ -596,19 +628,20 @@ bool add_periodic_ecp_kpoints_derivatives(
             }
           }
         }
-        if (active_images.empty()) continue;
+        if (active_grad_images.empty() || !any_val_active) continue;
 
         // Form density-contracted ket fields Psi_{mu,k} = sum_nu D_{nu,mu}(k) Phi_{nu,k}
-        // and Ptilde_{mu,k} = sum_nu D_{nu,mu}(k) P_{nu,k}.
+        // and Ptilde_{mu,k} = sum_nu D_{nu,mu}(k) P_{nu,k} for every AO mu with a
+        // nonzero gradient against every AO nu with a nonzero value.
         for (std::size_t m = 0; m < nk; ++m) {
           const auto& d_mat = densities_k[m];
           for (std::size_t mu = 0; mu < nbf; ++mu) {
-            if (!ao_active[mu]) continue;
+            if (!ao_grad_active[mu]) continue;
             if (has_local) {
               auto* psi_mu = psi_k.data() + (m * nbf + mu) * nq;
               std::fill(psi_mu, psi_mu + nq, std::complex<double>{0.0, 0.0});
               for (std::size_t nu = 0; nu < nbf; ++nu) {
-                if (!ao_active[nu]) continue;
+                if (!ao_val_active[nu]) continue;
                 const auto d_nu_mu = d_mat[nu * nbf + mu];
                 const auto* phi_nu = phi_k.data() + (m * nbf + nu) * nq;
                 for (std::size_t q = 0; q < nq; ++q) {
@@ -620,7 +653,7 @@ bool add_periodic_ecp_kpoints_derivatives(
               auto* pt_mu = ptilde_k.data() + (m * nbf + mu) * kProjectorCount;
               std::fill(pt_mu, pt_mu + kProjectorCount, std::complex<double>{0.0, 0.0});
               for (std::size_t nu = 0; nu < nbf; ++nu) {
-                if (!ao_active[nu]) continue;
+                if (!ao_val_active[nu]) continue;
                 const auto d_nu_mu = d_mat[nu * nbf + mu];
                 const auto* pr_nu = proj_k.data() + (m * nbf + nu) * kProjectorCount;
                 for (int pm = 0; pm < kProjectorCount; ++pm) {
@@ -634,15 +667,20 @@ bool add_periodic_ecp_kpoints_derivatives(
 
         // Contract each active shifted AO image's gradient jet against Psi and Ptilde
         // to obtain both atomic nuclear gradients and homogeneous strain virials.
-        for (const std::size_t idx : active_images) {
+        for (std::size_t slot = 0; slot < active_grad_images.size(); ++slot) {
+          const std::size_t idx = active_grad_images[slot];
           const auto& img = images[idx];
           const std::size_t mu = img.base_ao;
-          for (std::size_t q = 0; q < nq; ++q) {
-            one_img_jets[q] = generated::ecp_evaluate_ao<ecp_grid_cpu::Jet>(
-                img.ao, img.ao.shell->primitives.data(), sphere[q], r, c_pos[0], c_pos[1], c_pos[2],
-                /*derivatives=*/true);
+          const std::array<double, 3>* g_src = nullptr;
+          if (slot < kMaxCachedGradImages) {
+            g_src = cached_grads.data() + slot * nq;
+          } else {
+            for (std::size_t q = 0; q < nq; ++q) {
+              one_img_jets[q] = generated::ecp_evaluate_ao<ecp_grid_cpu::Jet>(
+                  img.ao, img.ao.shell->primitives.data(), sphere[q], r, c_pos[0], c_pos[1],
+                  c_pos[2], /*derivatives=*/true);
+            }
           }
-          const auto* src_jets = one_img_jets.data();
           std::array<double, 3> g_vec{0.0, 0.0, 0.0};
 
           if (has_local) {
@@ -654,9 +692,12 @@ bool add_periodic_ecp_kpoints_derivatives(
                 weight_re += kpoints[m].weight * prod.real();
               }
               const double scale = 2.0 * potentials[0] * sphere[q].weight * weight_re;
-              g_vec[0] += scale * src_jets[q].v[1];
-              g_vec[1] += scale * src_jets[q].v[2];
-              g_vec[2] += scale * src_jets[q].v[3];
+              const double gx = g_src ? g_src[q][0] : one_img_jets[q].v[1];
+              const double gy = g_src ? g_src[q][1] : one_img_jets[q].v[2];
+              const double gz = g_src ? g_src[q][2] : one_img_jets[q].v[3];
+              g_vec[0] += scale * gx;
+              g_vec[1] += scale * gy;
+              g_vec[2] += scale * gz;
             }
           }
 
@@ -667,9 +708,12 @@ bool add_periodic_ecp_kpoints_derivatives(
               double pg[3]{0.0, 0.0, 0.0};
               for (std::size_t q = 0; q < nq; ++q) {
                 const double wh = sphere[q].weight * sphere[q].harmonics[pm];
-                pg[0] += wh * src_jets[q].v[1];
-                pg[1] += wh * src_jets[q].v[2];
-                pg[2] += wh * src_jets[q].v[3];
+                const double gx = g_src ? g_src[q][0] : one_img_jets[q].v[1];
+                const double gy = g_src ? g_src[q][1] : one_img_jets[q].v[2];
+                const double gz = g_src ? g_src[q][2] : one_img_jets[q].v[3];
+                pg[0] += wh * gx;
+                pg[1] += wh * gy;
+                pg[2] += wh * gz;
               }
               double weight_re = 0.0;
               for (std::size_t m = 0; m < nk; ++m) {
