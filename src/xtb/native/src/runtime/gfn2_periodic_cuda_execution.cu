@@ -320,7 +320,7 @@ __global__ void periodic_cn_repulsion_kernel(
     if (r2 <= cn_cut_sq) {
       generated::Gfn2CoordinationPairResult cn_pair{};
       if (!generated::evaluate_gfn2_coordination_pair(r, rad_sum, cn_pair)) {
-        atomicExch(error_flag, 2);
+        atomicCAS(error_flag, 0, 2);
       } else {
         local_cn += cn_pair.value;
       }
@@ -329,7 +329,7 @@ __global__ void periodic_cn_repulsion_kernel(
       generated::Gfn2RepulsionPairResult rep_pair{};
       if (!generated::evaluate_gfn2_repulsion_pair(r, pair_alpha, pair_charge, light_pair,
                                                    rep_pair)) {
-        atomicExch(error_flag, 2);
+        atomicCAS(error_flag, 0, 2);
       } else {
         local_rep += rep_weight * rep_pair.energy;
       }
@@ -441,7 +441,7 @@ __global__ void periodic_one_electron_kernel(
               if (!generated::evaluate_gfn2_sdq_values_primitive(
                       static_cast<unsigned>(bra_l), static_cast<unsigned>(ket_l),
                       static_cast<unsigned>(bc), static_cast<unsigned>(kc), ba, ka, vec, prim)) {
-                atomicExch(error_flag, 2);
+                atomicCAS(error_flag, 0, 2);
                 continue;
               }
               const double w = prim_coeff[kp] * prim_coeff[bp];
@@ -460,7 +460,7 @@ __global__ void periodic_one_electron_kernel(
             ok = generated::evaluate_gfn2_h0_offsite_factor(h0_in, h0_fac);
           }
           if (!ok || !isfinite(h0_fac)) {
-            atomicExch(error_flag, 2);
+            atomicCAS(error_flag, 0, 2);
             continue;
           }
           acc_s += s_img;
@@ -1539,7 +1539,7 @@ __global__ void periodic_repulsion_deriv_kernel(
     const double r = sqrt(r2);
     generated::Gfn2RepulsionPairResult pair{};
     if (!generated::evaluate_gfn2_repulsion_pair(r, pair_alpha, pair_charge, light_pair, pair)) {
-      atomicExch(error_flag, 2);
+      atomicCAS(error_flag, 0, 2);
       continue;
     }
     const double scale = pair.distance_derivative / r;
@@ -1676,7 +1676,7 @@ __global__ void periodic_one_electron_deriv_kernel(
           h0_ok = generated::evaluate_gfn2_h0_offsite_factor(h0_in, h0_fac);
         }
         if (!h0_ok || !isfinite(h0_fac)) {
-          if (tid == 0) atomicExch(error_flag, 2);
+          if (tid == 0) atomicCAS(error_flag, 0, 2);
           continue;
         }
 
@@ -1709,7 +1709,7 @@ __global__ void periodic_one_electron_deriv_kernel(
                             static_cast<unsigned>(bc), static_cast<unsigned>(kc), ba, ka, vec,
                             prim);
               if (!ok) {
-                atomicExch(error_flag, 2);
+                atomicCAS(error_flag, 0, 2);
                 continue;
               }
               s_val += w * prim.values[0];
@@ -1751,7 +1751,7 @@ __global__ void periodic_one_electron_deriv_kernel(
               is_onsite ? generated::evaluate_gfn2_h0_onsite_vjp(block_weight, h0_in, h0_adj)
                         : generated::evaluate_gfn2_h0_offsite_vjp(block_weight, h0_in, h0_adj);
           if (!adj_ok) {
-            atomicExch(error_flag, 2);
+            atomicCAS(error_flag, 0, 2);
           } else {
             local_dcn_bra += h0_adj.first_cn;
             local_dcn_ket += h0_adj.second_cn;
@@ -2245,7 +2245,7 @@ __global__ void periodic_cn_chain_deriv_kernel(std::int32_t nat, const double* p
     const double r = sqrt(r2);
     generated::Gfn2CoordinationPairResult pair{};
     if (!generated::evaluate_gfn2_coordination_pair(r, rad_sum, pair)) {
-      atomicExch(error_flag, 2);
+      atomicCAS(error_flag, 0, 2);
       continue;
     }
     const double scale = cn_weight * pair.distance_derivative / r;
@@ -3297,6 +3297,10 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
       const double one = 1.0, zero = 0.0;
       const int max_it = std::max<std::int32_t>(1, batch_req.maximum_iterations);
       iters_done = 0;
+      if (!check_cuda(cudaMemsetAsync(st.d_error_flag.ptr, 0, sizeof(std::int32_t), stream),
+                      "zero scc error flag")) {
+        return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+      }
       for (int iter = 0; iter < max_it; ++iter) {
         iters_done = iter + 1;
         scc_potentials_kernel<<<1, 1, 0, stream>>>(
@@ -3373,12 +3377,19 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
             st.d_scc_status.ptr);
 
         std::int32_t eig_info = 0;
+        std::int32_t scc_err = 0;
         if (cudaMemcpyAsync(&final_status, st.d_scc_status.ptr, sizeof(final_status),
                             cudaMemcpyDeviceToHost, stream) != cudaSuccess ||
             cudaMemcpyAsync(&eig_info, st.d_cusolver_info.ptr, sizeof(eig_info),
                             cudaMemcpyDeviceToHost, stream) != cudaSuccess ||
+            cudaMemcpyAsync(&scc_err, st.d_error_flag.ptr, sizeof(scc_err), cudaMemcpyDeviceToHost,
+                            stream) != cudaSuccess ||
             cudaStreamSynchronize(stream) != cudaSuccess) {
           error = "periodic CUDA GFN2 SCC synchronization failed";
+          return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+        }
+        if (scc_err != 0) {
+          error = "periodic CUDA GFN2 SCC potential evaluation overflowed";
           return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
         }
         if (eig_info != 0) {
