@@ -50,6 +50,8 @@ def test_package_cuda_backend_and_roundtrip_install(tmp_path: Path) -> None:
             {
                 "symbol_prefix": "generativeqc_aot_pbe_rks_",
                 "binary_sha256": "0" * 64,
+                "binary_bytes": 1,
+                "manifest_integrity_sha256": "f" * 64,
             }
         ),
         encoding="utf-8",
@@ -99,6 +101,14 @@ def test_package_cuda_backend_and_roundtrip_install(tmp_path: Path) -> None:
     )
     expected_force_sha = hashlib.sha256(force_path.read_bytes()).hexdigest()
     assert staged_manifest["binary_sha256"] == expected_force_sha
+    assert staged_manifest["binary_bytes"] == force_path.stat().st_size
+    from generativeqc_compiler.method.stationary_cuda import (
+        stationary_aot_manifest_integrity,
+    )
+
+    assert staged_manifest["manifest_integrity_sha256"] == (
+        stationary_aot_manifest_integrity(staged_manifest)
+    )
 
 
 def test_generate_pep503_index(tmp_path: Path) -> None:

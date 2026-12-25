@@ -791,10 +791,12 @@ std::unique_ptr<PreparedCalculation> prepare_mp2_calculation_impl(
   const auto convergence = correlation_convergence(d);
   options.max_iterations = d.max_iterations ? d.max_iterations : 100;
   options.diis_history = d.diis_history ? d.diis_history : 8;
-  options.energy_tolerance =
-      d.energy_tolerance > 0 ? std::min(d.energy_tolerance, convergence.scf_energy()) : 1e-11;
-  options.density_tolerance =
-      d.density_tolerance > 0 ? std::min(d.density_tolerance, convergence.scf_density()) : 1e-11;
+  options.energy_tolerance = d.energy_tolerance > 0
+                                 ? std::min(d.energy_tolerance, convergence.scf_energy())
+                                 : convergence.scf_energy();
+  options.density_tolerance = d.density_tolerance > 0
+                                  ? std::min(d.density_tolerance, convergence.scf_density())
+                                  : convergence.scf_density();
   options.screening_tolerance = 0;
   options.compute_forces = false;
   options.export_physical_reference = true;
