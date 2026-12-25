@@ -26,6 +26,9 @@ from generativeqc_compiler.common.cuda_target import (
     normalize_cuda_compile_architecture,
 )
 from generativeqc_compiler.common.provenance import atomic_json, file_hash
+from generativeqc_compiler.tensor.cuda_resident_dynamic_emit import (
+    CudaResidentDynamicBundle,
+)
 from generativeqc_compiler.tensor.dynamic_compile import (
     DEFAULT_DYNAMIC_SCHEDULE,
     compile_dynamic_program,
@@ -1289,6 +1292,7 @@ def compile_mlip_cuda_bundle(
         enable_csr_edge_fusion=enable_csr_edge_fusion,
         enable_node_local_fusion=enable_node_local_fusion,
     )
+    assert isinstance(core_bundle, CudaResidentDynamicBundle)
     bridge_cu = _build_mlip_cuda_bridge(
         spec,
         core_bundle.manifest,

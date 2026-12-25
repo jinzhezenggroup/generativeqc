@@ -3661,12 +3661,12 @@ __global__ void __launch_bounds__(256) {kname}(
 """)
             src_cnt_expr = (
                 f"{src_total.factor}LL"
-                if src_total.is_static
+                if src_total.sym is None
                 else f"({src_total.factor}LL * ctx->sym_extents[{sym_ids[src_total.sym]}])"
             )
             dst_cnt_expr = (
                 f"{dst_total.factor}LL"
-                if dst_total.is_static
+                if dst_total.sym is None
                 else f"({dst_total.factor}LL * ctx->sym_extents[{sym_ids[dst_total.sym]}])"
             )
             eval_stmts.append(f"""  {{
@@ -3734,7 +3734,7 @@ __global__ void __launch_bounds__(256) {kname}(
             if is_node_inv
             else (
                 f"{total_sym.factor}LL"
-                if total_sym.is_static
+                if total_sym.sym is None
                 else f"({total_sym.factor}LL * ctx->sym_extents[{sym_ids[total_sym.sym]}])"
             )
         )

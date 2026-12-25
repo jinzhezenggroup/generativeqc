@@ -2283,7 +2283,7 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
                     f"{out_buf}, buf_ds{l_idx}, nullptr, 0.0f, nullptr, nullptr, nullptr);"
                 )
             else:
-                if has_eatom:
+                if has_eatom and match.atom_energy_step is not None:
                     lines.append(
                         f"        cudaMemsetAsync(reinterpret_cast<{ea_ctype}*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[match.atom_energy_step]}]), "
                         f"0, static_cast<size_t>(n_nodes) * sizeof({ea_ctype}), stream);"
@@ -2301,7 +2301,7 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
                 )
                 ea_arg = (
                     f"reinterpret_cast<{ea_ctype}*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[match.atom_energy_step]}])"
-                    if has_eatom
+                    if (has_eatom and match.atom_energy_step is not None)
                     else "nullptr"
                 )
                 et_arg = etot_ptr if has_etot else "nullptr"

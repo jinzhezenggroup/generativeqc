@@ -430,8 +430,10 @@ def trace_dpa4c_model(
             f"differentiate_wrt must be 'edge_vec' or 'coords', got {differentiate_wrt!r}"
         )
 
-    dp_aa = importlib.import_module("deepmd.dpmodel.array_api")
-    ng_seg = importlib.import_module("deepmd.dpmodel.utils.neighbor_graph.segment")
+    dp_aa: typing.Any = importlib.import_module("deepmd.dpmodel.array_api")
+    ng_seg: typing.Any = importlib.import_module(
+        "deepmd.dpmodel.utils.neighbor_graph.segment"
+    )
 
     desc = loaded.dp_model.atomic_model.descriptor
     fitting = loaded.dp_model.atomic_model.fitting_net

@@ -1463,7 +1463,7 @@ def cubic_spline_1d(
         "inv_step": rational(inv_step),
         "deriv": int(deriv),
     }
-    spec = _infer("cubic_spline_1d", (x, coeffs), attrs, None)
+    spec = _infer("cubic_spline_1d", (x, coeffs), attrs, x.spec)
     return Node("cubic_spline_1d", (x, coeffs), spec, tuple(sorted(attrs.items())))
 
 
