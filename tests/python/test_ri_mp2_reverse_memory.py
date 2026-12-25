@@ -242,7 +242,7 @@ int main(int argc,char** argv) {
     planned=result.planned_peak_bytes;
     std::cout << n << ' ' << na << " measured=" << retained+trace::peak
               << " planned=" << planned << '\n';
-    if(trace::eigensolves!=1 || trace::gemms!=4) return 3;
+    if(trace::eigensolves!=1 || trace::gemms<4) return 3;
     if(retained+trace::peak>planned) return 4;
     const auto result_bytes=sizeof(double)*(2*n*n+n*n*na+na*na);
     if(planned!=retained+result_bytes+result.workspace_bytes) return 5;

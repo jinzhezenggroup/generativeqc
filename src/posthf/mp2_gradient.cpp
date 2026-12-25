@@ -836,9 +836,60 @@ DensityFittedLagrangianWeights density_fitted_lagrangian_weights(
     tensor::cpu_gemm('T', 'N', n2, na, n2, weights.two_electron.data(), whitened.data(),
                      bar_whitened.data(), 1.0, 1.0);
   } else {
-    accumulate_df_bar_whitened(whitened, weights.two_electron_factors.fock,
-                               weights.two_electron_factors.correlation_iajb, n, occupied, na,
-                               bar_whitened);
+    const auto& factors = weights.two_electron_factors;
+    const auto virtuals = n - occupied;
+    const auto n_na_local = posthf::checked_mul(n, na);
+    if (!factors.fock.empty()) {
+      std::vector<double> v_occ(na, 0.0);
+      for (std::size_t i = 0; i < occupied; ++i) {
+        const double* bii = whitened.data() + (i * n + i) * na;
+        for (std::size_t aux = 0; aux < na; ++aux) v_occ[aux] += bii[aux];
+      }
+      for (std::size_t pq = 0; pq < n2; ++pq) {
+        const double scale = 2.0 * factors.fock[pq];
+        if (scale == 0.0) continue;
+        double* dst = bar_whitened.data() + pq * na;
+        for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += scale * v_occ[aux];
+      }
+      std::vector<double> fock_dot_b(na, 0.0);
+      tensor::cpu_gemm('N', 'N', 1, na, n2, factors.fock.data(), whitened.data(), fock_dot_b.data(),
+                       2.0, 0.0);
+      for (std::size_t i = 0; i < occupied; ++i) {
+        double* dst = bar_whitened.data() + (i * n + i) * na;
+        for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += fock_dot_b[aux];
+      }
+
+      std::vector<double> tmp_ex(n_na_local);
+      for (std::size_t i = 0; i < occupied; ++i) {
+        const double* b_row = whitened.data() + i * n_na_local;
+        tensor::cpu_gemm('N', 'N', n, na, n, factors.fock.data(), b_row, tmp_ex.data(), -1.0, 0.0);
+        for (std::size_t p = 0; p < n; ++p) {
+          double* dst = bar_whitened.data() + (p * n + i) * na;
+          const double* src = tmp_ex.data() + p * na;
+          for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += src[aux];
+        }
+        for (std::size_t p = 0; p < n; ++p) {
+          const double* src = whitened.data() + (p * n + i) * na;
+          std::copy(src, src + na, tmp_ex.data() + p * na);
+        }
+        tensor::cpu_gemm('T', 'N', n, na, n, factors.fock.data(), tmp_ex.data(),
+                         bar_whitened.data() + i * n_na_local, -1.0, 1.0);
+      }
+    }
+    if (!factors.correlation_iajb.empty()) {
+      const auto vv = square(virtuals);
+      for (std::size_t i = 0; i < occupied; ++i) {
+        const double* b_i = whitened.data() + (i * n + occupied) * na;
+        double* bar_i = bar_whitened.data() + (i * n + occupied) * na;
+        for (std::size_t j = 0; j < occupied; ++j) {
+          const double* g_ij = factors.correlation_iajb.data() + (i * occupied + j) * vv;
+          const double* b_j = whitened.data() + (j * n + occupied) * na;
+          double* bar_j = bar_whitened.data() + (j * n + occupied) * na;
+          tensor::cpu_gemm('N', 'N', virtuals, na, virtuals, g_ij, b_j, bar_i, 1.0, 1.0);
+          tensor::cpu_gemm('T', 'N', virtuals, na, virtuals, g_ij, b_i, bar_j, 1.0, 1.0);
+        }
+      }
+    }
   }
 
   // Compute bar_inverse_root[P, Q] = sum_{p,q} transformed[pq, P] * bar_whitened[pq, Q]
@@ -859,12 +910,14 @@ DensityFittedLagrangianWeights density_fitted_lagrangian_weights(
   result.one_electron.assign(n2, 0.0);
   result.three_center.assign(three, 0.0);
 
-  // Transform overlap and 1e weights in O(N^3) via congruence C * W * C^T.
+  // Transform overlap and 1e weights in O(N^3) via C * W * C^T.
   std::vector<double> tmp_n2(n2);
-  tensor::cpu_congruence('N', n, c.data(), weights.overlap.data(), result.overlap.data(),
-                         tmp_n2.data());
-  tensor::cpu_congruence('N', n, c.data(), weights.one_electron.data(), result.one_electron.data(),
-                         tmp_n2.data());
+  tensor::cpu_gemm('N', 'N', n, n, n, c.data(), weights.overlap.data(), tmp_n2.data(), 1.0, 0.0);
+  tensor::cpu_gemm('N', 'T', n, n, n, tmp_n2.data(), c.data(), result.overlap.data(), 1.0, 0.0);
+  tensor::cpu_gemm('N', 'N', n, n, n, c.data(), weights.one_electron.data(), tmp_n2.data(), 1.0,
+                   0.0);
+  tensor::cpu_gemm('N', 'T', n, n, n, tmp_n2.data(), c.data(), result.one_electron.data(), 1.0,
+                   0.0);
 
   // Transform 3-center weights in O(N^3 * N_aux) via two sequential GEMMs,
   // reusing bar_whitened (now dead) as the [n, n * na] half-transform buffer.
