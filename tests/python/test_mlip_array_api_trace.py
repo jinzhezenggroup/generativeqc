@@ -13,8 +13,8 @@ from generativeqc.mlip.array_api_trace import (
     ArrayApiTracer,
     build_energy_and_forces_program,
 )
-from generativeqc.mlip.dpa4_wasm import (
-    LoadedDpa4Model,
+from generativeqc.mlip.frontends.deepmd import LoadedDpa4Model
+from generativeqc.mlip.wasm_export import (
     _build_molecular_bridge_cpp,
     _write_weight_shards,
 )
@@ -582,7 +582,7 @@ def test_load_dpa4_dpmodel_restricted_by_default_and_explicit_trust(
     import pickle
     import types
 
-    from generativeqc.mlip.dpa4_wasm import load_dpa4_dpmodel
+    from generativeqc.mlip.frontends.deepmd import load_dpa4_dpmodel
 
     ckpt_path = tmp_path / "dummy.pt"
     ckpt_path.write_bytes(b"fake")

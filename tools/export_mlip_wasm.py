@@ -27,7 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "python") not in sys.path:
     sys.path.insert(0, str(ROOT / "python"))
 
-from generativeqc.mlip.dpa4_wasm import export_dpa3_checkpoint, export_dpa4_checkpoint
+from generativeqc.mlip.frontends.deepmd import (
+    export_dpa3_checkpoint,
+    export_dpa4_checkpoint,
+)
 
 
 def main(argv: list[str] | None = None) -> int:

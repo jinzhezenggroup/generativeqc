@@ -14,7 +14,7 @@ from generativeqc.mlip import (
     load_dpa3_dpmodel,
     trace_dpa3_model,
 )
-from generativeqc.mlip.dpa4_wasm import export_traced_mlip_bundle
+from generativeqc.mlip.wasm_export import export_traced_mlip_bundle
 
 ROOT = Path(__file__).resolve().parents[2]
 

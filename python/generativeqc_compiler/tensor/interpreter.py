@@ -165,6 +165,44 @@ def _evaluate(
         }[op](value)
     if op == "atan2":
         return np.arctan2(operands[0], operands[1])
+    if op == "cubic_spline_1d":
+        x_val, coeffs = operands
+        dtype = np.dtype(node.spec.dtype)
+        m_intervals = coeffs.shape[0]
+        lower = float(Fraction(*a["lower"]))
+        inv_step = float(Fraction(*a["inv_step"]))
+        deriv = int(a["deriv"])
+        u_raw = (x_val.astype(np.float64) - lower) * inv_step
+        if deriv == 0:
+            u = np.clip(u_raw, 0.0, float(m_intervals))
+            idx = np.minimum(np.floor(u).astype(np.intp), m_intervals - 1)
+            dt = (u - idx).astype(dtype)[..., None]
+            c = coeffs[idx]  # (*lead, W, 4)
+            a0, a1, a2, a3 = c[..., 0], c[..., 1], c[..., 2], c[..., 3]
+            out = a0 + dt * (a1 + dt * (a2 + dt * a3))
+        else:
+            ib = (u_raw >= 0.0) & (u_raw < float(m_intervals))
+            out = np.zeros((*x_val.shape, coeffs.shape[1]), dtype=dtype)
+            if np.any(ib):
+                u_ib = u_raw[ib]
+                idx_ib = np.minimum(np.floor(u_ib).astype(np.intp), m_intervals - 1)
+                dt_ib = (u_ib - idx_ib).astype(dtype)[..., None]
+                c_ib = coeffs[idx_ib]
+                a1, a2, a3 = c_ib[..., 1], c_ib[..., 2], c_ib[..., 3]
+                inv_s = dtype.type(inv_step)
+                if deriv == 1:
+                    raw_d = (
+                        a1
+                        + dt_ib * (dtype.type(2.0) * a2 + dtype.type(3.0) * a3 * dt_ib)
+                    ) * inv_s
+                elif deriv == 2:
+                    raw_d = (dtype.type(2.0) * a2 + dtype.type(6.0) * a3 * dt_ib) * (
+                        inv_s * inv_s
+                    )
+                else:
+                    raw_d = (dtype.type(6.0) * a3) * (inv_s * inv_s * inv_s)
+                out[ib] = raw_d
+        return np.asarray(out, dtype=dtype)
     if op == "einsum":
         if accumulation_dtype != node.spec.dtype:
             return _mixed_einsum(node, operands, accumulation_dtype)

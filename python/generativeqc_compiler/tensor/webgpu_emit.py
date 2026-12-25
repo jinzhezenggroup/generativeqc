@@ -946,6 +946,141 @@ def _emit_wgsl_eval_body(
             "  return acc;"
         )
 
+    if node.op == "cubic_spline_1d":
+        x_step, c_step = args[0], args[1]
+        x_sym = sym_shapes[x_step]
+        c_sym = sym_shapes[c_step]
+        m_intervals = c_sym[0].factor
+        width = c_sym[1].factor
+        deriv = int(a["deriv"])
+        x_flat = _sym_wgsl_flat(c[:-1], x_sym, sym_ids)
+        w_coord = c[-1]
+        lower_val = float(Fraction(*a["lower"]))
+        inv_h_val = float(Fraction(*a["inv_step"]))
+        if dtype == "float64":
+            lines = [
+                f"  let x_ds: vec2<f32> = read_{x_step}({x_flat});",
+                f"  let lower_ds: vec2<f32> = {_wgsl_ds_lit(lower_val)};",
+                f"  let inv_h_ds: vec2<f32> = {_wgsl_ds_lit(inv_h_val)};",
+                "  let u_raw_ds: vec2<f32> = ds_mul(ds_add(x_ds, vec2<f32>(-lower_ds.x, -lower_ds.y), 0u), inv_h_ds, 0u);",
+                "  let u_raw: f32 = u_raw_ds.x + u_raw_ds.y;",
+            ]
+            if deriv >= 1:
+                lines.append(
+                    f"  if (u_raw < 0.0 || u_raw >= {float(m_intervals):.1f}) {{ return {_wgsl_zero(dtype)}; }}"
+                )
+            lines.extend(
+                [
+                    f"  let u_clamped: f32 = clamp(u_raw, 0.0, {float(m_intervals):.1f});",
+                    f"  let s_idx: u32 = min(u32(floor(u_clamped)), {m_intervals - 1}u);",
+                    "  let u_c_ds: vec2<f32> = select(u_raw_ds, vec2<f32>(u_clamped, 0.0), u_raw < 0.0 || u_raw > "
+                    + f"{float(m_intervals):.1f});",
+                    "  let dt_ds: vec2<f32> = ds_add(u_c_ds, vec2<f32>(-f32(s_idx), 0.0), 0u);",
+                    f"  let base: u32 = ((s_idx * {width}u) + ({w_coord})) * 4u;",
+                ]
+            )
+            if deriv == 0:
+                lines.extend(
+                    [
+                        f"  let a0: vec2<f32> = read_{c_step}(base);",
+                        f"  let a1: vec2<f32> = read_{c_step}(base + 1u);",
+                        f"  let a2: vec2<f32> = read_{c_step}(base + 2u);",
+                        f"  let a3: vec2<f32> = read_{c_step}(base + 3u);",
+                        "  let t2: vec2<f32> = ds_add(a2, ds_mul(dt_ds, a3, 0u), 0u);",
+                        "  let t1: vec2<f32> = ds_add(a1, ds_mul(dt_ds, t2, 0u), 0u);",
+                        "  return ds_add(a0, ds_mul(dt_ds, t1, 0u), 0u);",
+                    ]
+                )
+            elif deriv == 1:
+                lines.extend(
+                    [
+                        f"  let a1: vec2<f32> = read_{c_step}(base + 1u);",
+                        f"  let a2: vec2<f32> = read_{c_step}(base + 2u);",
+                        f"  let a3: vec2<f32> = read_{c_step}(base + 3u);",
+                        "  let c2: vec2<f32> = ds_mul(vec2<f32>(2.0, 0.0), a2, 0u);",
+                        "  let c3: vec2<f32> = ds_mul(vec2<f32>(3.0, 0.0), a3, 0u);",
+                        "  let p1: vec2<f32> = ds_add(a1, ds_mul(dt_ds, ds_add(c2, ds_mul(dt_ds, c3, 0u), 0u), 0u), 0u);",
+                        "  return ds_mul(p1, inv_h_ds, 0u);",
+                    ]
+                )
+            elif deriv == 2:
+                lines.extend(
+                    [
+                        f"  let a2: vec2<f32> = read_{c_step}(base + 2u);",
+                        f"  let a3: vec2<f32> = read_{c_step}(base + 3u);",
+                        "  let c2: vec2<f32> = ds_mul(vec2<f32>(2.0, 0.0), a2, 0u);",
+                        "  let c3: vec2<f32> = ds_mul(vec2<f32>(6.0, 0.0), a3, 0u);",
+                        "  let p2: vec2<f32> = ds_add(c2, ds_mul(dt_ds, c3, 0u), 0u);",
+                        "  let ih2: vec2<f32> = ds_mul(inv_h_ds, inv_h_ds, 0u);",
+                        "  return ds_mul(p2, ih2, 0u);",
+                    ]
+                )
+            else:
+                lines.extend(
+                    [
+                        f"  let a3: vec2<f32> = read_{c_step}(base + 3u);",
+                        "  let ih2: vec2<f32> = ds_mul(inv_h_ds, inv_h_ds, 0u);",
+                        "  let ih3: vec2<f32> = ds_mul(ih2, inv_h_ds, 0u);",
+                        "  return ds_mul(ds_mul(vec2<f32>(6.0, 0.0), a3, 0u), ih3, 0u);",
+                    ]
+                )
+            return "\n".join(lines)
+
+        lower_f = _wgsl_f32_lit(lower_val)
+        inv_h_f = _wgsl_f32_lit(inv_h_val)
+        lines = [
+            f"  let x_val: f32 = read_{x_step}({x_flat});",
+            f"  let u_raw: f32 = (x_val - {lower_f}) * {inv_h_f};",
+        ]
+        if deriv >= 1:
+            lines.append(
+                f"  if (u_raw < 0.0 || u_raw >= {float(m_intervals):.1f}) {{ return {_wgsl_zero(dtype)}; }}"
+            )
+        lines.extend(
+            [
+                f"  let u_clamped: f32 = clamp(u_raw, 0.0, {float(m_intervals):.1f});",
+                f"  let s_idx: u32 = min(u32(floor(u_clamped)), {m_intervals - 1}u);",
+                "  let dt: f32 = u_clamped - f32(s_idx);",
+                f"  let base: u32 = ((s_idx * {width}u) + ({w_coord})) * 4u;",
+            ]
+        )
+        if deriv == 0:
+            lines.extend(
+                [
+                    f"  let a0: f32 = read_{c_step}(base);",
+                    f"  let a1: f32 = read_{c_step}(base + 1u);",
+                    f"  let a2: f32 = read_{c_step}(base + 2u);",
+                    f"  let a3: f32 = read_{c_step}(base + 3u);",
+                    "  let res_f: f32 = a0 + dt * (a1 + dt * (a2 + dt * a3));",
+                ]
+            )
+        elif deriv == 1:
+            lines.extend(
+                [
+                    f"  let a1: f32 = read_{c_step}(base + 1u);",
+                    f"  let a2: f32 = read_{c_step}(base + 2u);",
+                    f"  let a3: f32 = read_{c_step}(base + 3u);",
+                    f"  let res_f: f32 = (a1 + dt * (2.0 * a2 + 3.0 * a3 * dt)) * {inv_h_f};",
+                ]
+            )
+        elif deriv == 2:
+            lines.extend(
+                [
+                    f"  let a2: f32 = read_{c_step}(base + 2u);",
+                    f"  let a3: f32 = read_{c_step}(base + 3u);",
+                    f"  let res_f: f32 = (2.0 * a2 + 6.0 * a3 * dt) * ({inv_h_f} * {inv_h_f});",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    f"  let a3: f32 = read_{c_step}(base + 3u);",
+                    f"  let res_f: f32 = (6.0 * a3) * ({inv_h_f} * {inv_h_f} * {inv_h_f});",
+                ]
+            )
+        lines.append("  return res_f;")
+        return "\n".join(lines)
+
     if node.op == "reduce":
         child = args[0]
         src_sym = sym_shapes[child]
@@ -1019,6 +1154,7 @@ def emit_webgpu_dynamic_bundle(
     dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
     symbol_order: typing.Sequence[str],
     static_input_names: typing.Iterable[str] = (),
+    index_target_symbols: typing.Mapping[str, str] | None = None,
     weight_storage_dtype: str = "float32",
     shared_weights_layout: typing.Mapping[str, typing.Any] | None = None,
 ) -> WebGpuDynamicBundle:
@@ -1045,10 +1181,18 @@ def emit_webgpu_dynamic_bundle(
     sym_order = tuple(symbol_order)
     sym_ids = {s: idx for idx, s in enumerate(sym_order)}
     n_syms = len(sym_order)
-    sym_shapes, trace_extents = propagate_symbolic_shapes(plan, dynamic_axes, sym_order)
+    sym_shapes, trace_extents = propagate_symbolic_shapes(
+        plan,
+        dynamic_axes,
+        sym_order,
+        index_target_symbols=index_target_symbols,
+    )
 
+    output_step_set = {idx for _, idx in plan.outputs}
     uniform_constants: dict[int, typing.Any] = {}
     for i, step in enumerate(plan.steps):
+        if i in output_step_set:
+            continue
         if step.node.op == "constant":
             is_unif, val = _uniform_constant_value(step.node)
             if is_unif:
@@ -1652,6 +1796,7 @@ def pack_webgpu_dynamic_bundle(
     dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
     symbol_order: typing.Sequence[str],
     weight_feeds: typing.Mapping[str, typing.Any] | None = None,
+    index_target_symbols: typing.Mapping[str, str] | None = None,
     weight_storage_dtype: str = "float32",
     shared_weights_layout: typing.Mapping[str, typing.Any] | None = None,
     out_dir: str | Path | None = None,
@@ -1665,6 +1810,7 @@ def pack_webgpu_dynamic_bundle(
         dynamic_axes=dynamic_axes,
         symbol_order=symbol_order,
         static_input_names=weights.keys(),
+        index_target_symbols=index_target_symbols,
         weight_storage_dtype=weight_storage_dtype,
         shared_weights_layout=shared_weights_layout,
     )

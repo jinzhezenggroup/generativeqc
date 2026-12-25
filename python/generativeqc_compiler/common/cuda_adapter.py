@@ -67,17 +67,19 @@ class CudaCompilerAdapter:
         includes: tuple[Path, ...] = (),
         libraries: tuple[str, ...] = (),
         options: tuple[str, ...] = (),
+        architecture_options: tuple[str, ...] | None = None,
     ) -> CudaCompileResult:
         """Build a prepared native executor with the same finite process lifetime.
 
         Options are explicit argv entries, never shell text. Callers control
         scientific flags and libraries without changing legacy shell kernels.
         """
+        target_options = architecture_options or (f"-arch={self.target.architecture}",)
         return self._run_compiler(
             [
                 str(self.nvcc),
                 "-std=c++17",
-                f"-arch={self.target.architecture}",
+                *target_options,
                 "-O3",
                 "-Xptxas=-v",
                 "--shared",

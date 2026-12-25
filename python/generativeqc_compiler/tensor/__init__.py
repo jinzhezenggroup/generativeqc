@@ -83,6 +83,7 @@ from .ir import (
     conjugate,
     constant,
     cos,
+    cubic_spline_1d,
     divide,
     einsum,
     exp,
@@ -183,6 +184,7 @@ _LAZY_EXPORTS = {
     "Execution": ("interpreter", "Execution"),
     "execute": ("interpreter", "execute"),
     "PackedLayout": ("packing", "PackedLayout"),
+    "compile_dynamic_program": ("dynamic_compile", "compile_dynamic_program"),
 }
 
 
@@ -264,12 +266,14 @@ __all__ = [
     "cast",
     "combine_complex_outputs",
     "compare",
+    "compile_dynamic_program",
     "complex_compose",
     "conjugate",
     "conservative_precision_variants",
     "constant",
     "cos",
     "csr_offsets_from_sorted_groups",
+    "cubic_spline_1d",
     "density_program",
     "describe_precision",
     "diis_extrapolation_program",

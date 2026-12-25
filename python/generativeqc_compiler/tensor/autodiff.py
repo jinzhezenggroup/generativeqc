@@ -498,6 +498,54 @@ def _atan2_normalized(
     return u, v, scale, norm_sq
 
 
+def _cubic_spline_1d_slope(node: Node, values: typing.Any) -> np.ndarray:
+    x_val, coeffs = values
+    dtype = np.dtype(node.spec.dtype)
+    deriv = int(node.attrs["deriv"])
+    if deriv >= 3:
+        return np.zeros(node.spec.shape, dtype=dtype)
+    m_intervals = coeffs.shape[0]
+    lower = float(Fraction(*node.attrs["lower"]))
+    inv_step = float(Fraction(*node.attrs["inv_step"]))
+    u_raw = (x_val.astype(np.float64) - lower) * inv_step
+    ib = (u_raw >= 0.0) & (u_raw < float(m_intervals))
+    out = np.zeros(node.spec.shape, dtype=dtype)
+    if np.any(ib):
+        u_ib = u_raw[ib]
+        idx_ib = np.minimum(np.floor(u_ib).astype(np.intp), m_intervals - 1)
+        dt_ib = (u_ib - idx_ib).astype(dtype)[..., None]
+        c_ib = coeffs[idx_ib]
+        a1, a2, a3 = c_ib[..., 1], c_ib[..., 2], c_ib[..., 3]
+        inv_s = dtype.type(inv_step)
+        next_d = deriv + 1
+        if next_d == 1:
+            raw_d = (
+                a1 + dt_ib * (dtype.type(2.0) * a2 + dtype.type(3.0) * a3 * dt_ib)
+            ) * inv_s
+        elif next_d == 2:
+            raw_d = (dtype.type(2.0) * a2 + dtype.type(6.0) * a3 * dt_ib) * (
+                inv_s * inv_s
+            )
+        else:
+            raw_d = (dtype.type(6.0) * a3) * (inv_s * inv_s * inv_s)
+        out[ib] = raw_d
+    return out
+
+
+def _jvp_cubic_spline_1d(
+    node: Node, values: typing.Any, tangents: typing.Any
+) -> np.ndarray:
+    return tangents[0][..., None] * _cubic_spline_1d_slope(node, values)
+
+
+def _vjp_cubic_spline_1d(
+    node: Node, values: typing.Any, bar: typing.Any
+) -> list[np.ndarray]:
+    slope = _cubic_spline_1d_slope(node, values)
+    bar_x = np.sum(bar * slope, axis=-1, dtype=np.dtype(node.inputs[0].spec.dtype))
+    return [bar_x, np.zeros_like(values[1])]
+
+
 def _jvp_atan2(node: Node, values: typing.Any, tangents: typing.Any) -> np.ndarray:
     y, x = values
     dy, dx = tangents
@@ -791,6 +839,7 @@ _JVP_RULES = {
         ("exp", "log", "sqrt", "power", "sin", "cos", "tanh"), _jvp_transcendental
     ),
     "atan2": _jvp_atan2,
+    "cubic_spline_1d": _jvp_cubic_spline_1d,
     "einsum": _jvp_einsum,
     "transpose": _jvp_transpose,
     "reshape": _jvp_reshape,
@@ -1147,6 +1196,7 @@ _VJP_RULES = {
         ("exp", "log", "sqrt", "power", "sin", "cos", "tanh"), _vjp_transcendental
     ),
     "atan2": _vjp_atan2,
+    "cubic_spline_1d": _vjp_cubic_spline_1d,
     "einsum": _vjp_einsum,
     "transpose": _vjp_transpose,
     "reshape": _vjp_reshape,

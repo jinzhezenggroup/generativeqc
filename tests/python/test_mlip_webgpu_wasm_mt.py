@@ -16,8 +16,8 @@ from generativeqc.mlip.array_api_trace import (
     TracedMlipProgram,
     build_energy_and_forces_program,
 )
-from generativeqc.mlip.dpa4_wasm import (
-    LoadedDpa4Model,
+from generativeqc.mlip.frontends.deepmd import LoadedDpa4Model
+from generativeqc.mlip.wasm_export import (
     _build_molecular_bridge_cpp,
     export_traced_mlip_bundle,
 )
