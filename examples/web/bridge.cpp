@@ -325,6 +325,7 @@ struct OrbitalSnapshot {
   std::optional<generativeqc::core::System> auxiliary_system;
   double solvation_dielectric = 1.0;
   std::string solvation_solvent = "none";
+  bool restricted_open = false;
 };
 std::optional<OrbitalSnapshot> last_orbitals;
 std::optional<web_spectra::TddftResult> last_tddft;
@@ -2562,6 +2563,7 @@ class Model {
           last_orbitals->grid_level = grid_level_;
           last_orbitals->solvation_dielectric = solvation_config.dielectric;
           last_orbitals->solvation_solvent = solvation_config.solvent;
+          last_orbitals->restricted_open = true;
           if (auxiliary_system) last_orbitals->auxiliary_system = auxiliary_system->get()->data;
         }
         std::ostringstream diagnostic;
@@ -5549,6 +5551,21 @@ extern "C" const char* gqc_web_check_stability() {
     if (!last_orbitals || last_orbitals->channels.empty()) {
       throw std::invalid_argument("No converged wavefunction is available for stability analysis.");
     }
+    if (last_orbitals->restricted_open) {
+      throw std::invalid_argument(
+          "Wavefunction stability analysis is currently supported for canonical RHF/UHF/RKS/UKS "
+          "references (not ROHF/ROKS).");
+    }
+    if (!last_orbitals->fractional_occupations.empty()) {
+      throw std::invalid_argument(
+          "Wavefunction stability analysis requires a single-determinant RHF/UHF/RKS/UKS "
+          "reference (not CASSCF).");
+    }
+    if (last_orbitals->solvation_dielectric > 1.0) {
+      throw std::invalid_argument(
+          "Wavefunction stability analysis is currently supported for gas-phase calculations only "
+          "(C-PCM solvent linear-response operator is not yet implemented).");
+    }
     const std::size_t n = last_orbitals->channels[0].values.size();
     if (n == 0 || n > 160) {
       throw std::invalid_argument(
@@ -5619,8 +5636,17 @@ extern "C" const char* gqc_web_check_stability() {
           << ",\"fullSpaceCertified\":" << (r.full_space_certified ? "true" : "false") << '}';
     };
 
-    generativeqc::integrals::CoulombShellStream stream(last_orbitals->system, 1.0e-12,
-                                                       16u * 1024u * 1024u);
+    // Construct shell-direct ERI stream lazily only for pure-RHF and UHF/UKS paths; closed-shell
+    // RKS stability uses ResponseOperator (which supports DF and g-shell packed ERIs) and never
+    // touches CoulombShellStream.
+    std::unique_ptr<generativeqc::integrals::CoulombShellStream> stream;
+    const auto ensure_stream = [&]() -> generativeqc::integrals::CoulombShellStream& {
+      if (!stream) {
+        stream = std::make_unique<generativeqc::integrals::CoulombShellStream>(
+            last_orbitals->system, 1.0e-12, 16u * 1024u * 1024u);
+      }
+      return *stream;
+    };
     generativeqc::scf::UhfStabilityOptions opts{};
     opts.max_subspace_directions = 48;
     opts.max_davidson_iterations = 40;
@@ -5657,9 +5683,11 @@ extern "C" const char* gqc_web_check_stability() {
           const auto strat_ext =
               generativeqc::scf::resolve_fock_build(spec_ext, generativeqc::scf::FockBackend::Cpu);
 
+          auto& shell_stream = ensure_stream();
           const auto int_action = [&](std::span<const double> x) {
             const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
-            const auto jk = generativeqc::scf::build_shell_direct_jk(strat_int, stream, d_trial);
+            const auto jk =
+                generativeqc::scf::build_shell_direct_jk(strat_int, shell_stream, d_trial);
             const auto j_ov = project_ov(ch.vectors, jk.coulomb, nocc, nvir);
             const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
             std::vector<double> y(x.size(), 0.0);
@@ -5670,7 +5698,8 @@ extern "C" const char* gqc_web_check_stability() {
           };
           const auto ext_action = [&](std::span<const double> x) {
             const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
-            const auto jk = generativeqc::scf::build_shell_direct_jk(strat_ext, stream, d_trial);
+            const auto jk =
+                generativeqc::scf::build_shell_direct_jk(strat_ext, shell_stream, d_trial);
             const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
             std::vector<double> y(x.size(), 0.0);
             for (std::size_t p = 0; p < x.size(); ++p) {
@@ -5779,13 +5808,14 @@ extern "C" const char* gqc_web_check_stability() {
         if (std::abs(c_hf) <= 1e-14) spec_uhf.exchange.present = false;
         const auto strat_uhf =
             generativeqc::scf::resolve_fock_build(spec_uhf, generativeqc::scf::FockBackend::Cpu);
+        auto& shell_stream = ensure_stream();
         const auto uhf_action = [&](std::span<const double> x) {
           const auto da = dima ? build_sym_transition(ca.vectors, nocca, nvira, x.subspan(0, dima))
                                : std::vector<double>(n * n, 0.0);
           const auto db =
               dimb ? build_sym_transition(cb.vectors, noccb, nvirb, x.subspan(dima, dimb))
                    : std::vector<double>(n * n, 0.0);
-          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_uhf, stream, da, db);
+          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_uhf, shell_stream, da, db);
           std::optional<generativeqc::scf::DirectJkMatrices> jk_lr;
           if (strat_lr) {
             jk_lr = generativeqc::scf::build_exact_direct_jk(*strat_lr, n, lr_eri, da, db);

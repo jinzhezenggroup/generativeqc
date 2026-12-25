@@ -400,6 +400,21 @@ assert.equal(uks.properties.canSampleSpinDensity, true);
 const spinGrid = sampleDensity(wasm, lihUKS, 1, probeGrid);
 assert.ok(spinGrid.maximum > 0 || spinGrid.minimum < 0, "open-shell spin density must be nonzero");
 
+// Verify stability guards fail closed on unsupported ROHF/ROKS and C-PCM references
+// while canonical gas-phase RKS/UKS stability remains operational.
+const uksStab = checkWavefunctionStability(wasm);
+assert.equal(uksStab.kind, "uks");
+assert.ok(Number.isFinite(uksStab.internal?.lowestEigenvalue));
+execute(wasm, {...lih, method: "uhf", restrictedOpen: true, withForces: false});
+assert.throws(() => checkWavefunctionStability(wasm), /ROHF\/ROKS/);
+execute(wasm, {...dihydrogen, method: "pbe-rks", withForces: false,
+  solvation: {active: true, id: "water", dielectric: 78.3553}});
+assert.throws(() => checkWavefunctionStability(wasm), /gas-phase|C-PCM/);
+execute(wasm, {...dihydrogen, method: "pbe-rks", withForces: false});
+const rksStab = checkWavefunctionStability(wasm);
+assert.equal(rksStab.kind, "rks");
+assert.equal(rksStab.internal?.status, "stable");
+
 // Restricted open-shell (ROKS) exact 1-electron parity (H2+, n_alpha=1, n_beta=0):
 // For a 1-electron doublet, ROKS and UKS share the exact same spatial orbital and must
 // match to tight precision for both GGA (pbe) and meta-GGA (r2scan, verifying V_tau).
