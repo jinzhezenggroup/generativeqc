@@ -13,6 +13,7 @@
 #include "core/periodic_cell.hpp"
 #include "dft/periodic_response_cuda.hpp"
 #include "integrals/periodic_gaussian.hpp"
+#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::dft {
 namespace {
@@ -29,52 +30,216 @@ inline double wrap_q_mhalf_half(double x) noexcept {
   return w;
 }
 
-/** Complex matrix multiply C[m x n] = A[m x k] * B[k x n]. */
+/** Complex matrix multiply C[m x n] = A[m x k] * B[k x n] via OpenBLAS DGEMM
+ * on deinterleaved real/imag panels (with scalar fast path for tiny matrices). */
 CMat matmul_nn(const CMat& a, std::size_t m, std::size_t k, const CMat& b, std::size_t n) {
   CMat out(m * n, {0.0, 0.0});
-  for (std::size_t i = 0; i < m; ++i) {
-    const Cplx* arow = a.data() + i * k;
-    Cplx* orow = out.data() + i * n;
-    for (std::size_t p = 0; p < k; ++p) {
-      const Cplx aip = arow[p];
-      if (aip == Cplx{0.0, 0.0}) continue;
-      const Cplx* brow = b.data() + p * n;
-      for (std::size_t j = 0; j < n; ++j) orow[j] += aip * brow[j];
+  if (m == 0 || k == 0 || n == 0) return out;
+  if (m * k * n < 512u) {
+    for (std::size_t i = 0; i < m; ++i) {
+      const Cplx* arow = a.data() + i * k;
+      Cplx* orow = out.data() + i * n;
+      for (std::size_t p = 0; p < k; ++p) {
+        const Cplx aip = arow[p];
+        if (aip == Cplx{0.0, 0.0}) continue;
+        const Cplx* brow = b.data() + p * n;
+        for (std::size_t j = 0; j < n; ++j) orow[j] += aip * brow[j];
+      }
     }
+    return out;
   }
+  const std::size_t mk = m * k;
+  const std::size_t kn = k * n;
+  const std::size_t mn = m * n;
+  std::vector<double> ar(mk), ai(mk), br(kn), bi(kn), cr(mn, 0.0), ci(mn, 0.0);
+  bool a_has_im = false;
+  bool b_has_im = false;
+  for (std::size_t i = 0; i < mk; ++i) {
+    ar[i] = a[i].real();
+    ai[i] = a[i].imag();
+    if (ai[i] != 0.0) a_has_im = true;
+  }
+  for (std::size_t i = 0; i < kn; ++i) {
+    br[i] = b[i].real();
+    bi[i] = b[i].imag();
+    if (bi[i] != 0.0) b_has_im = true;
+  }
+  tensor::cpu_gemm('N', 'N', m, n, k, ar.data(), br.data(), cr.data(), 1.0, 0.0);
+  if (a_has_im && b_has_im) {
+    tensor::cpu_gemm('N', 'N', m, n, k, ai.data(), bi.data(), cr.data(), -1.0, 1.0);
+  }
+  if (b_has_im) {
+    tensor::cpu_gemm('N', 'N', m, n, k, ar.data(), bi.data(), ci.data(), 1.0, 0.0);
+  }
+  if (a_has_im) {
+    tensor::cpu_gemm('N', 'N', m, n, k, ai.data(), br.data(), ci.data(), 1.0, b_has_im ? 1.0 : 0.0);
+  }
+  for (std::size_t i = 0; i < mn; ++i) out[i] = {cr[i], ci[i]};
   return out;
 }
 
 /** Complex matrix multiply C[m x n] = A^H[m x k] * B[k x n] where A is [k x m]. */
 CMat matmul_hn(const CMat& a, std::size_t k, std::size_t m, const CMat& b, std::size_t n) {
   CMat out(m * n, {0.0, 0.0});
-  for (std::size_t p = 0; p < k; ++p) {
-    const Cplx* arow = a.data() + p * m;
-    const Cplx* brow = b.data() + p * n;
-    for (std::size_t i = 0; i < m; ++i) {
-      const Cplx a_conj = std::conj(arow[i]);
-      if (a_conj == Cplx{0.0, 0.0}) continue;
-      Cplx* orow = out.data() + i * n;
-      for (std::size_t j = 0; j < n; ++j) orow[j] += a_conj * brow[j];
+  if (m == 0 || k == 0 || n == 0) return out;
+  if (m * k * n < 512u) {
+    for (std::size_t p = 0; p < k; ++p) {
+      const Cplx* arow = a.data() + p * m;
+      const Cplx* brow = b.data() + p * n;
+      for (std::size_t i = 0; i < m; ++i) {
+        const Cplx a_conj = std::conj(arow[i]);
+        if (a_conj == Cplx{0.0, 0.0}) continue;
+        Cplx* orow = out.data() + i * n;
+        for (std::size_t j = 0; j < n; ++j) orow[j] += a_conj * brow[j];
+      }
     }
+    return out;
   }
+  const std::size_t km = k * m;
+  const std::size_t kn = k * n;
+  const std::size_t mn = m * n;
+  std::vector<double> ar(km), ai(km), br(kn), bi(kn), cr(mn, 0.0), ci(mn, 0.0);
+  bool a_has_im = false;
+  bool b_has_im = false;
+  for (std::size_t i = 0; i < km; ++i) {
+    ar[i] = a[i].real();
+    ai[i] = a[i].imag();
+    if (ai[i] != 0.0) a_has_im = true;
+  }
+  for (std::size_t i = 0; i < kn; ++i) {
+    br[i] = b[i].real();
+    bi[i] = b[i].imag();
+    if (bi[i] != 0.0) b_has_im = true;
+  }
+  tensor::cpu_gemm('T', 'N', m, n, k, ar.data(), br.data(), cr.data(), 1.0, 0.0);
+  if (a_has_im && b_has_im) {
+    tensor::cpu_gemm('T', 'N', m, n, k, ai.data(), bi.data(), cr.data(), 1.0, 1.0);
+  }
+  if (b_has_im) {
+    tensor::cpu_gemm('T', 'N', m, n, k, ar.data(), bi.data(), ci.data(), 1.0, 0.0);
+  }
+  if (a_has_im) {
+    tensor::cpu_gemm('T', 'N', m, n, k, ai.data(), br.data(), ci.data(), -1.0,
+                     b_has_im ? 1.0 : 0.0);
+  }
+  for (std::size_t i = 0; i < mn; ++i) out[i] = {cr[i], ci[i]};
   return out;
 }
 
 /** Complex matrix multiply C[m x n] = A[m x k] * B^H[k x n] where B is [n x k]. */
 CMat matmul_nh(const CMat& a, std::size_t m, std::size_t k, const CMat& b, std::size_t n) {
   CMat out(m * n, {0.0, 0.0});
-  for (std::size_t i = 0; i < m; ++i) {
-    const Cplx* arow = a.data() + i * k;
-    Cplx* orow = out.data() + i * n;
-    for (std::size_t j = 0; j < n; ++j) {
-      const Cplx* brow = b.data() + j * k;
-      Cplx acc{0.0, 0.0};
-      for (std::size_t p = 0; p < k; ++p) acc += arow[p] * std::conj(brow[p]);
-      orow[j] = acc;
+  if (m == 0 || k == 0 || n == 0) return out;
+  if (m * k * n < 512u) {
+    for (std::size_t i = 0; i < m; ++i) {
+      const Cplx* arow = a.data() + i * k;
+      Cplx* orow = out.data() + i * n;
+      for (std::size_t j = 0; j < n; ++j) {
+        const Cplx* brow = b.data() + j * k;
+        Cplx acc{0.0, 0.0};
+        for (std::size_t p = 0; p < k; ++p) acc += arow[p] * std::conj(brow[p]);
+        orow[j] = acc;
+      }
     }
+    return out;
   }
+  const std::size_t mk = m * k;
+  const std::size_t nk = n * k;
+  const std::size_t mn = m * n;
+  std::vector<double> ar(mk), ai(mk), br(nk), bi(nk), cr(mn, 0.0), ci(mn, 0.0);
+  bool a_has_im = false;
+  bool b_has_im = false;
+  for (std::size_t i = 0; i < mk; ++i) {
+    ar[i] = a[i].real();
+    ai[i] = a[i].imag();
+    if (ai[i] != 0.0) a_has_im = true;
+  }
+  for (std::size_t i = 0; i < nk; ++i) {
+    br[i] = b[i].real();
+    bi[i] = b[i].imag();
+    if (bi[i] != 0.0) b_has_im = true;
+  }
+  tensor::cpu_gemm('N', 'T', m, n, k, ar.data(), br.data(), cr.data(), 1.0, 0.0);
+  if (a_has_im && b_has_im) {
+    tensor::cpu_gemm('N', 'T', m, n, k, ai.data(), bi.data(), cr.data(), 1.0, 1.0);
+  }
+  if (a_has_im) {
+    tensor::cpu_gemm('N', 'T', m, n, k, ai.data(), br.data(), ci.data(), 1.0, 0.0);
+  }
+  if (b_has_im) {
+    tensor::cpu_gemm('N', 'T', m, n, k, ar.data(), bi.data(), ci.data(), -1.0,
+                     a_has_im ? 1.0 : 0.0);
+  }
+  for (std::size_t i = 0; i < mn; ++i) out[i] = {cr[i], ci[i]};
   return out;
+}
+
+/** Deinterleaved real/imag tile buffers for BLAS3 periodic response XC contractions. */
+struct ResponseAoTilePanels {
+  std::size_t max_count{0};
+  std::size_t nbf{0};
+  bool is_real{false};
+  std::vector<double> phi_r, phi_i;
+  std::vector<double> gx_r, gx_i, gy_r, gy_i, gz_r, gz_i;
+
+  void load(const Cplx* phi, const Cplx* gx, const Cplx* gy, const Cplx* gz, std::size_t count,
+            std::size_t n) {
+    if (count == 0u || n == 0u) {
+      is_real = true;
+      return;
+    }
+    if (count > max_count || n != nbf) {
+      max_count = std::max(max_count, count);
+      nbf = n;
+      const std::size_t cn = max_count * nbf;
+      phi_r.resize(cn);
+      phi_i.resize(cn);
+      gx_r.resize(cn);
+      gx_i.resize(cn);
+      gy_r.resize(cn);
+      gy_i.resize(cn);
+      gz_r.resize(cn);
+      gz_i.resize(cn);
+    }
+    const std::size_t cn = count * n;
+    bool any_imag = false;
+    for (std::size_t idx = 0; idx < cn; ++idx) {
+      const double pi = phi[idx].imag();
+      const double xi = gx[idx].imag();
+      const double yi = gy[idx].imag();
+      const double zi = gz[idx].imag();
+      phi_r[idx] = phi[idx].real();
+      phi_i[idx] = pi;
+      gx_r[idx] = gx[idx].real();
+      gx_i[idx] = xi;
+      gy_r[idx] = gy[idx].real();
+      gy_i[idx] = yi;
+      gz_r[idx] = gz[idx].real();
+      gz_i[idx] = zi;
+      if (pi != 0.0 || xi != 0.0 || yi != 0.0 || zi != 0.0) any_imag = true;
+    }
+    is_real = !any_imag;
+  }
+};
+
+void deinterleave_cmat_list(const std::vector<CMat>& src, std::vector<std::vector<double>>& re,
+                            std::vector<std::vector<double>>& im,
+                            std::vector<std::uint8_t>& is_real) {
+  re.resize(src.size());
+  im.resize(src.size());
+  is_real.assign(src.size(), 1u);
+  for (std::size_t m = 0; m < src.size(); ++m) {
+    const std::size_t len = src[m].size();
+    re[m].resize(len);
+    im[m].resize(len);
+    bool any_im = false;
+    for (std::size_t i = 0; i < len; ++i) {
+      re[m][i] = src[m][i].real();
+      im[m][i] = src[m][i].imag();
+      if (im[m][i] != 0.0) any_im = true;
+    }
+    is_real[m] = any_im ? 0u : 1u;
+  }
 }
 
 /** Extract column slice [col_begin, col_begin + ncols) of C[nbf x nmo]. */
@@ -255,6 +420,12 @@ bool build_periodic_xc_kernel_cache(const detail::PeriodicUnitCellGrid& grid,
 
   const int ndim = needs_tau ? 5 : 4;
   const std::size_t tile_step = std::max<std::size_t>(1u, ao_k.max_tile_points);
+  std::vector<std::vector<double>> d_re, d_im;
+  std::vector<std::uint8_t> d_is_real;
+  deinterleave_cmat_list(densities_k, d_re, d_im, d_is_real);
+  ResponseAoTilePanels ao_buf;
+  std::vector<double> tmp_r, tmp_i;
+  std::vector<double> tile_rho, tile_grx, tile_gry, tile_grz, tile_tk;
   std::vector<CMat> t_val, t_gx, t_gy, t_gz;
   for (std::size_t g0 = 0; g0 < npts; g0 += tile_step) {
     const std::size_t tile_n = std::min(tile_step, npts - g0);
@@ -271,49 +442,127 @@ bool build_periodic_xc_kernel_cache(const detail::PeriodicUnitCellGrid& grid,
     const auto& gx_k = *p_gx;
     const auto& gy_k = *p_gy;
     const auto& gz_k = *p_gz;
+
+    tile_rho.assign(tile_n, 0.0);
+    tile_grx.assign(tile_n, 0.0);
+    tile_gry.assign(tile_n, 0.0);
+    tile_grz.assign(tile_n, 0.0);
+    tile_tk.assign(tile_n, 0.0);
+    const std::size_t tn = tile_n * nbf;
+    if (tmp_r.size() < tn) {
+      tmp_r.resize(tn);
+      tmp_i.resize(tn);
+    }
+
+    const std::size_t tile_off = base_g * nbf;
+    for (std::size_t m = 0; m < nk; ++m) {
+      const double wk = kpoints[m].weight;
+      ao_buf.load(val_k[m].data() + tile_off, gx_k[m].data() + tile_off, gy_k[m].data() + tile_off,
+                  gz_k[m].data() + tile_off, tile_n, nbf);
+      if (ao_buf.is_real) {
+        tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, ao_buf.phi_r.data(), d_re[m].data(),
+                         tmp_r.data(), 1.0, 0.0);
+        for (std::size_t lg = 0; lg < tile_n; ++lg) {
+          const std::size_t off = lg * nbf;
+          double rk = 0.0, gxk = 0.0, gyk = 0.0, gzk = 0.0;
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            const double sr = tmp_r[off + mu];
+            rk += ao_buf.phi_r[off + mu] * sr;
+            gxk += ao_buf.gx_r[off + mu] * sr;
+            gyk += ao_buf.gy_r[off + mu] * sr;
+            gzk += ao_buf.gz_r[off + mu] * sr;
+          }
+          tile_rho[lg] += wk * rk;
+          tile_grx[lg] += 2.0 * wk * gxk;
+          tile_gry[lg] += 2.0 * wk * gyk;
+          tile_grz[lg] += 2.0 * wk * gzk;
+        }
+        if (needs_tau) {
+          const double* gr_ptrs[3]{ao_buf.gx_r.data(), ao_buf.gy_r.data(), ao_buf.gz_r.data()};
+          for (int dir = 0; dir < 3; ++dir) {
+            tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, gr_ptrs[dir], d_re[m].data(), tmp_r.data(),
+                             1.0, 0.0);
+            for (std::size_t lg = 0; lg < tile_n; ++lg) {
+              const std::size_t off = lg * nbf;
+              double tkk = 0.0;
+              for (std::size_t mu = 0; mu < nbf; ++mu) {
+                tkk += gr_ptrs[dir][off + mu] * tmp_r[off + mu];
+              }
+              tile_tk[lg] += wk * tkk;
+            }
+          }
+        }
+      } else {
+        tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, ao_buf.phi_r.data(), d_re[m].data(),
+                         tmp_r.data(), 1.0, 0.0);
+        if (!d_is_real[m]) {
+          tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, ao_buf.phi_i.data(), d_im[m].data(),
+                           tmp_r.data(), 1.0, 1.0);
+          tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, ao_buf.phi_r.data(), d_im[m].data(),
+                           tmp_i.data(), 1.0, 0.0);
+          tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, ao_buf.phi_i.data(), d_re[m].data(),
+                           tmp_i.data(), -1.0, 1.0);
+        } else {
+          tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, ao_buf.phi_i.data(), d_re[m].data(),
+                           tmp_i.data(), -1.0, 0.0);
+        }
+        for (std::size_t lg = 0; lg < tile_n; ++lg) {
+          const std::size_t off = lg * nbf;
+          double rk = 0.0, gxk = 0.0, gyk = 0.0, gzk = 0.0;
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            const double sr = tmp_r[off + mu];
+            const double si = tmp_i[off + mu];
+            rk += ao_buf.phi_r[off + mu] * sr - ao_buf.phi_i[off + mu] * si;
+            gxk += ao_buf.gx_r[off + mu] * sr - ao_buf.gx_i[off + mu] * si;
+            gyk += ao_buf.gy_r[off + mu] * sr - ao_buf.gy_i[off + mu] * si;
+            gzk += ao_buf.gz_r[off + mu] * sr - ao_buf.gz_i[off + mu] * si;
+          }
+          tile_rho[lg] += wk * rk;
+          tile_grx[lg] += 2.0 * wk * gxk;
+          tile_gry[lg] += 2.0 * wk * gyk;
+          tile_grz[lg] += 2.0 * wk * gzk;
+        }
+        if (needs_tau) {
+          const double* gr_ptrs[3]{ao_buf.gx_r.data(), ao_buf.gy_r.data(), ao_buf.gz_r.data()};
+          const double* gi_ptrs[3]{ao_buf.gx_i.data(), ao_buf.gy_i.data(), ao_buf.gz_i.data()};
+          for (int dir = 0; dir < 3; ++dir) {
+            tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, gr_ptrs[dir], d_re[m].data(), tmp_r.data(),
+                             1.0, 0.0);
+            if (!d_is_real[m]) {
+              tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, gi_ptrs[dir], d_im[m].data(),
+                               tmp_r.data(), 1.0, 1.0);
+              tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, gr_ptrs[dir], d_im[m].data(),
+                               tmp_i.data(), 1.0, 0.0);
+              tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, gi_ptrs[dir], d_re[m].data(),
+                               tmp_i.data(), -1.0, 1.0);
+            } else {
+              tensor::cpu_gemm('N', 'T', tile_n, nbf, nbf, gi_ptrs[dir], d_re[m].data(),
+                               tmp_i.data(), -1.0, 0.0);
+            }
+            for (std::size_t lg = 0; lg < tile_n; ++lg) {
+              const std::size_t off = lg * nbf;
+              double tkk = 0.0;
+              for (std::size_t mu = 0; mu < nbf; ++mu) {
+                tkk += gr_ptrs[dir][off + mu] * tmp_r[off + mu] -
+                       gi_ptrs[dir][off + mu] * tmp_i[off + mu];
+              }
+              tile_tk[lg] += wk * tkk;
+            }
+          }
+        }
+      }
+    }
+
     for (std::size_t lg = 0; lg < tile_n; ++lg) {
       const std::size_t g = g0 + lg;
       const double wg = grid.weights[g];
       if (wg == 0.0) continue;
-      const std::size_t pt_off = (base_g + lg) * nbf;
-
-      double rho = 0.0, grx = 0.0, gry = 0.0, grz = 0.0, tk = 0.0;
-      for (std::size_t m = 0; m < nk; ++m) {
-        const double wk = kpoints[m].weight;
-        const auto* dm = densities_k[m].data();
-        const auto* pg = val_k[m].data() + pt_off;
-        const auto* gxg = gx_k[m].data() + pt_off;
-        const auto* gyg = gy_k[m].data() + pt_off;
-        const auto* gzg = gz_k[m].data() + pt_off;
-        double rk = 0.0, gxk = 0.0, gyk = 0.0, gzk = 0.0, tkk = 0.0;
-        for (std::size_t mu = 0; mu < nbf; ++mu) {
-          const auto* drow = dm + mu * nbf;
-          Cplx sz{0.0, 0.0}, syx{0.0, 0.0}, syy{0.0, 0.0}, syz{0.0, 0.0};
-          for (std::size_t nu = 0; nu < nbf; ++nu) {
-            const auto dmn = drow[nu];
-            sz += dmn * std::conj(pg[nu]);
-            if (needs_tau) {
-              syx += dmn * std::conj(gxg[nu]);
-              syy += dmn * std::conj(gyg[nu]);
-              syz += dmn * std::conj(gzg[nu]);
-            }
-          }
-          rk += (pg[mu] * sz).real();
-          gxk += (gxg[mu] * sz).real();
-          gyk += (gyg[mu] * sz).real();
-          gzk += (gzg[mu] * sz).real();
-          if (needs_tau) {
-            tkk += (gxg[mu] * syx + gyg[mu] * syy + gzg[mu] * syz).real();
-          }
-        }
-        rho += wk * rk;
-        grx += 2.0 * wk * gxk;
-        gry += 2.0 * wk * gyk;
-        grz += 2.0 * wk * gzk;
-        tk += wk * tkk;
-      }
+      const double rho = tile_rho[lg];
       if (!(rho > 1.0e-12)) continue;
-      if (tk < 0.0) tk = 0.0;
+      const double grx = tile_grx[lg];
+      const double gry = tile_gry[lg];
+      const double grz = tile_grz[lg];
+      const double tk = (tile_tk[lg] < 0.0) ? 0.0 : tile_tk[lg];
 
       double exc_pt = 0.0, vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vt = 0.0;
       if (!detail::evaluate_periodic_xc_point_rks_pub(
@@ -361,13 +610,57 @@ bool apply_periodic_xc_kernel_kq(const PeriodicXcKernelCache& cache,
   const bool same_provider = (&ao_bra == &ao_ket);
 
   delta_vxc_kq.assign(nk, CMat(nbf2, {0.0, 0.0}));
+  if (npts == 0u || nbf == 0u || nk == 0u) return true;
+  std::vector<std::vector<double>> dd_re, dd_im;
+  std::vector<std::uint8_t> dd_is_real;
+  deinterleave_cmat_list(delta_d_kq, dd_re, dd_im, dd_is_real);
+  std::vector<std::vector<double>> vxc_re(nk, std::vector<double>(nbf2, 0.0));
+  std::vector<std::vector<double>> vxc_im(nk, std::vector<double>(nbf2, 0.0));
+
   const std::size_t tile_step = std::max<std::size_t>(
       1u, same_provider ? ao_bra.max_tile_points
                         : std::min(ao_bra.max_tile_points, ao_ket.max_tile_points));
+  ResponseAoTilePanels bra_buf, ket_buf_storage;
+  std::vector<double> s_r, s_i, b_r, b_i;
+  std::vector<double> dx_r, dx_i, dv_r, dv_i;
   std::vector<CMat> tb_val, tb_gx, tb_gy, tb_gz;
   std::vector<CMat> tk_val, tk_gx, tk_gy, tk_gz;
+
+  auto compute_ket_dd = [&](const double* kr, const double* ki, bool ket_real, const double* dr,
+                            const double* di, bool dd_real, std::size_t count) {
+    // S[lg, mu] = sum_nu dd[mu, nu] * conj(ket[lg, nu]):
+    //   s_r = kr * dr^T + ki * di^T
+    //   s_i = kr * di^T - ki * dr^T
+    tensor::cpu_gemm('N', 'T', count, nbf, nbf, kr, dr, s_r.data(), 1.0, 0.0);
+    if (!ket_real && !dd_real) {
+      tensor::cpu_gemm('N', 'T', count, nbf, nbf, ki, di, s_r.data(), 1.0, 1.0);
+    }
+    if (!dd_real) {
+      tensor::cpu_gemm('N', 'T', count, nbf, nbf, kr, di, s_i.data(), 1.0, 0.0);
+      if (!ket_real) {
+        tensor::cpu_gemm('N', 'T', count, nbf, nbf, ki, dr, s_i.data(), -1.0, 1.0);
+      }
+    } else if (!ket_real) {
+      tensor::cpu_gemm('N', 'T', count, nbf, nbf, ki, dr, s_i.data(), -1.0, 0.0);
+    } else {
+      std::fill(s_i.begin(), s_i.begin() + static_cast<std::ptrdiff_t>(count * nbf), 0.0);
+    }
+  };
+
   for (std::size_t g0 = 0; g0 < npts; g0 += tile_step) {
     const std::size_t tile_n = std::min(tile_step, npts - g0);
+    bool any_active = false;
+    for (std::size_t lg = 0; lg < tile_n; ++lg) {
+      const std::size_t g = g0 + lg;
+      if (cache.weights[g] == 0.0) continue;
+      const double* h5 = cache.hess_w.data() + 25u * g;
+      if (h5[0] != 0.0 || h5[6] != 0.0 || h5[12] != 0.0 || h5[18] != 0.0) {
+        any_active = true;
+        break;
+      }
+    }
+    if (!any_active) continue;
+
     const std::vector<CMat>* pb_val = nullptr;
     const std::vector<CMat>* pb_gx = nullptr;
     const std::vector<CMat>* pb_gy = nullptr;
@@ -397,95 +690,245 @@ bool apply_periodic_xc_kernel_kq(const PeriodicXcKernelCache& cache,
     const auto& gy_ket_k = *pk_gy;
     const auto& gz_ket_k = *pk_gz;
 
+    const std::size_t tn = tile_n * nbf;
+    if (s_r.size() < tn) {
+      s_r.resize(tn);
+      s_i.resize(tn);
+      b_r.resize(tn);
+      b_i.resize(tn);
+    }
+    dx_r.assign(5u * tile_n, 0.0);
+    dx_i.assign(5u * tile_n, 0.0);
+    dv_r.assign(5u * tile_n, 0.0);
+    dv_i.assign(5u * tile_n, 0.0);
+
+    const std::size_t off_b = base_b * nbf;
+    const std::size_t off_k = base_k * nbf;
+
+    // 1. Evaluate complex density perturbations (drho, dgx, dgy, dgz, dtk) on the tile.
+    for (std::size_t m = 0; m < nk; ++m) {
+      const double wk = kpoints[m].weight;
+      bra_buf.load(val_bra_k[m].data() + off_b, gx_bra_k[m].data() + off_b,
+                   gy_bra_k[m].data() + off_b, gz_bra_k[m].data() + off_b, tile_n, nbf);
+      const ResponseAoTilePanels* ket_buf = &bra_buf;
+      if (!same_provider) {
+        ket_buf_storage.load(val_ket_k[m].data() + off_k, gx_ket_k[m].data() + off_k,
+                             gy_ket_k[m].data() + off_k, gz_ket_k[m].data() + off_k, tile_n, nbf);
+        ket_buf = &ket_buf_storage;
+      }
+      const bool dd_real = (dd_is_real[m] != 0u);
+      // s0 = ket_val * conj(dd)^H -> S_0[lg, mu] = sum_nu dd[mu, nu] * conj(pk[lg, nu]).
+      compute_ket_dd(ket_buf->phi_r.data(), ket_buf->phi_i.data(), ket_buf->is_real,
+                     dd_re[m].data(), dd_im[m].data(), dd_real, tile_n);
+      for (std::size_t lg = 0; lg < tile_n; ++lg) {
+        const std::size_t off = lg * nbf;
+        double rr = 0.0, ri = 0.0, gxr = 0.0, gxi = 0.0, gyr = 0.0, gyi = 0.0, gzr = 0.0, gzi = 0.0;
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          const double sr = s_r[off + mu];
+          const double si = s_i[off + mu];
+          rr += bra_buf.phi_r[off + mu] * sr - bra_buf.phi_i[off + mu] * si;
+          ri += bra_buf.phi_r[off + mu] * si + bra_buf.phi_i[off + mu] * sr;
+          gxr += bra_buf.gx_r[off + mu] * sr - bra_buf.gx_i[off + mu] * si;
+          gxi += bra_buf.gx_r[off + mu] * si + bra_buf.gx_i[off + mu] * sr;
+          gyr += bra_buf.gy_r[off + mu] * sr - bra_buf.gy_i[off + mu] * si;
+          gyi += bra_buf.gy_r[off + mu] * si + bra_buf.gy_i[off + mu] * sr;
+          gzr += bra_buf.gz_r[off + mu] * sr - bra_buf.gz_i[off + mu] * si;
+          gzi += bra_buf.gz_r[off + mu] * si + bra_buf.gz_i[off + mu] * sr;
+        }
+        dx_r[5u * lg + 0u] += wk * rr;
+        dx_i[5u * lg + 0u] += wk * ri;
+        dx_r[5u * lg + 1u] += wk * gxr;
+        dx_i[5u * lg + 1u] += wk * gxi;
+        dx_r[5u * lg + 2u] += wk * gyr;
+        dx_i[5u * lg + 2u] += wk * gyi;
+        dx_r[5u * lg + 3u] += wk * gzr;
+        dx_i[5u * lg + 3u] += wk * gzi;
+      }
+
+      // s_dir for x, y, z gradient contractions.
+      const double* kgr[3]{ket_buf->gx_r.data(), ket_buf->gy_r.data(), ket_buf->gz_r.data()};
+      const double* kgi[3]{ket_buf->gx_i.data(), ket_buf->gy_i.data(), ket_buf->gz_i.data()};
+      const double* bgr[3]{bra_buf.gx_r.data(), bra_buf.gy_r.data(), bra_buf.gz_r.data()};
+      const double* bgi[3]{bra_buf.gx_i.data(), bra_buf.gy_i.data(), bra_buf.gz_i.data()};
+      for (int dir = 0; dir < 3; ++dir) {
+        compute_ket_dd(kgr[dir], kgi[dir], ket_buf->is_real, dd_re[m].data(), dd_im[m].data(),
+                       dd_real, tile_n);
+        for (std::size_t lg = 0; lg < tile_n; ++lg) {
+          const std::size_t off = lg * nbf;
+          double gr = 0.0, gi = 0.0, tr = 0.0, ti = 0.0;
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            const double sr = s_r[off + mu];
+            const double si = s_i[off + mu];
+            gr += bra_buf.phi_r[off + mu] * sr - bra_buf.phi_i[off + mu] * si;
+            gi += bra_buf.phi_r[off + mu] * si + bra_buf.phi_i[off + mu] * sr;
+            if (needs_tau) {
+              tr += bgr[dir][off + mu] * sr - bgi[dir][off + mu] * si;
+              ti += bgr[dir][off + mu] * si + bgi[dir][off + mu] * sr;
+            }
+          }
+          dx_r[5u * lg + static_cast<std::size_t>(1 + dir)] += wk * gr;
+          dx_i[5u * lg + static_cast<std::size_t>(1 + dir)] += wk * gi;
+          if (needs_tau) {
+            dx_r[5u * lg + 4u] += wk * tr;
+            dx_i[5u * lg + 4u] += wk * ti;
+          }
+        }
+      }
+    }
+
+    // 2. Contract pointwise real 5x5 XC kernel Hessian with complex dx -> dv.
+    bool any_nonzero_dv4 = false;
+    bool any_imag_dv = false;
     for (std::size_t lg = 0; lg < tile_n; ++lg) {
       const std::size_t g = g0 + lg;
       if (cache.weights[g] == 0.0) continue;
       const double* h5 = cache.hess_w.data() + 25u * g;
-      // Quick skip when density was below threshold (hess_w is identically zero).
       if (h5[0] == 0.0 && h5[6] == 0.0 && h5[12] == 0.0 && h5[18] == 0.0) continue;
-      const std::size_t pt_off_b = (base_b + lg) * nbf;
-      const std::size_t pt_off_k = (base_k + lg) * nbf;
-
-      // Evaluate complex (drho, dgx, dgy, dgz, dtk) at grid point g:
-      //   drho(r) = sum_m w_m sum_{mu, nu} dD_{mu,nu} phi_mu^{bra}(r) conj(phi_nu^{ket}(r)).
-      Cplx dx[5]{};
-      for (std::size_t m = 0; m < nk; ++m) {
-        const double wk = kpoints[m].weight;
-        const Cplx* dm = delta_d_kq[m].data();
-        const Cplx* pb = val_bra_k[m].data() + pt_off_b;
-        const Cplx* gxb = gx_bra_k[m].data() + pt_off_b;
-        const Cplx* gyb = gy_bra_k[m].data() + pt_off_b;
-        const Cplx* gzb = gz_bra_k[m].data() + pt_off_b;
-        const Cplx* pk = val_ket_k[m].data() + pt_off_k;
-        const Cplx* gxk = gx_ket_k[m].data() + pt_off_k;
-        const Cplx* gyk = gy_ket_k[m].data() + pt_off_k;
-        const Cplx* gzk = gz_ket_k[m].data() + pt_off_k;
-
-        Cplx r_k{0.0, 0.0}, gx_k{0.0, 0.0}, gy_k{0.0, 0.0}, gz_k{0.0, 0.0}, t_k{0.0, 0.0};
-        for (std::size_t mu = 0; mu < nbf; ++mu) {
-          const Cplx* drow = dm + mu * nbf;
-          Cplx s0{0.0, 0.0}, sx{0.0, 0.0}, sy{0.0, 0.0}, sz{0.0, 0.0};
-          for (std::size_t nu = 0; nu < nbf; ++nu) {
-            const Cplx dmn = drow[nu];
-            s0 += dmn * std::conj(pk[nu]);
-            sx += dmn * std::conj(gxk[nu]);
-            sy += dmn * std::conj(gyk[nu]);
-            sz += dmn * std::conj(gzk[nu]);
-          }
-          r_k += pb[mu] * s0;
-          gx_k += gxb[mu] * s0 + pb[mu] * sx;
-          gy_k += gyb[mu] * s0 + pb[mu] * sy;
-          gz_k += gzb[mu] * s0 + pb[mu] * sz;
-          if (needs_tau) {
-            t_k += gxb[mu] * sx + gyb[mu] * sy + gzb[mu] * sz;
-          }
-        }
-        dx[0] += wk * r_k;
-        dx[1] += wk * gx_k;
-        dx[2] += wk * gy_k;
-        dx[3] += wk * gz_k;
-        if (needs_tau) dx[4] += wk * t_k;
-      }
-
-      Cplx dv[5]{};
       for (int i = 0; i < ndim; ++i) {
-        Cplx acc{0.0, 0.0};
-        for (int j = 0; j < ndim; ++j) acc += h5[5 * i + j] * dx[j];
-        dv[i] = acc;
+        double acc_r = 0.0;
+        double acc_i = 0.0;
+        for (int j = 0; j < ndim; ++j) {
+          const double hij = h5[5 * i + j];
+          acc_r += hij * dx_r[5u * lg + static_cast<std::size_t>(j)];
+          acc_i += hij * dx_i[5u * lg + static_cast<std::size_t>(j)];
+        }
+        dv_r[5u * lg + static_cast<std::size_t>(i)] = acc_r;
+        dv_i[5u * lg + static_cast<std::size_t>(i)] = acc_i;
+        if (acc_i != 0.0) any_imag_dv = true;
       }
+      if (needs_tau && (dv_r[5u * lg + 4u] != 0.0 || dv_i[5u * lg + 4u] != 0.0)) {
+        any_nonzero_dv4 = true;
+      }
+    }
 
-      // Accumulate dV_xc[m][mu, nu] = <phi_mu^{bra} | dv | phi_nu^{ket}>.
-      for (std::size_t m = 0; m < nk; ++m) {
-        const Cplx* pb = val_bra_k[m].data() + pt_off_b;
-        const Cplx* gxb = gx_bra_k[m].data() + pt_off_b;
-        const Cplx* gyb = gy_bra_k[m].data() + pt_off_b;
-        const Cplx* gzb = gz_bra_k[m].data() + pt_off_b;
-        const Cplx* pk = val_ket_k[m].data() + pt_off_k;
-        const Cplx* gxk = gx_ket_k[m].data() + pt_off_k;
-        const Cplx* gyk = gy_ket_k[m].data() + pt_off_k;
-        const Cplx* gzk = gz_ket_k[m].data() + pt_off_k;
-        Cplx* vmat = delta_vxc_kq[m].data();
-        for (std::size_t mu = 0; mu < nbf; ++mu) {
-          const Cplx pm_c = std::conj(pb[mu]);
-          const Cplx gxm_c = std::conj(gxb[mu]);
-          const Cplx gym_c = std::conj(gyb[mu]);
-          const Cplx gzm_c = std::conj(gzb[mu]);
-          const Cplx c_phi = dv[0] * pm_c + dv[1] * gxm_c + dv[2] * gym_c + dv[3] * gzm_c;
-          Cplx* vrow = vmat + mu * nbf;
-          if (needs_tau && dv[4] != Cplx{0.0, 0.0}) {
-            for (std::size_t nu = 0; nu < nbf; ++nu) {
-              const Cplx gn = dv[1] * gxk[nu] + dv[2] * gyk[nu] + dv[3] * gzk[nu];
-              vrow[nu] += c_phi * pk[nu] + pm_c * gn +
-                          dv[4] * (gxm_c * gxk[nu] + gym_c * gyk[nu] + gzm_c * gzk[nu]);
+    // 3. Accumulate dV_xc[m] = A^T * Phi_ket + Phi_bra^H * B (+ tau terms) via BLAS3 GEMM.
+    for (std::size_t m = 0; m < nk; ++m) {
+      if (nk > 1u) {
+        bra_buf.load(val_bra_k[m].data() + off_b, gx_bra_k[m].data() + off_b,
+                     gy_bra_k[m].data() + off_b, gz_bra_k[m].data() + off_b, tile_n, nbf);
+        if (!same_provider) {
+          ket_buf_storage.load(val_ket_k[m].data() + off_k, gx_ket_k[m].data() + off_k,
+                               gy_ket_k[m].data() + off_k, gz_ket_k[m].data() + off_k, tile_n, nbf);
+        }
+      }
+      const ResponseAoTilePanels* ket_buf = same_provider ? &bra_buf : &ket_buf_storage;
+      const bool bra_real = bra_buf.is_real;
+      const bool ket_real = ket_buf->is_real;
+      const bool all_real = bra_real && ket_real && !any_imag_dv;
+
+      if (all_real) {
+        for (std::size_t lg = 0; lg < tile_n; ++lg) {
+          const double d0 = dv_r[5u * lg + 0u];
+          const double d1 = dv_r[5u * lg + 1u];
+          const double d2 = dv_r[5u * lg + 2u];
+          const double d3 = dv_r[5u * lg + 3u];
+          const std::size_t off = lg * nbf;
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            s_r[off + mu] = d0 * bra_buf.phi_r[off + mu] + d1 * bra_buf.gx_r[off + mu] +
+                            d2 * bra_buf.gy_r[off + mu] + d3 * bra_buf.gz_r[off + mu];
+            b_r[off + mu] = d1 * ket_buf->gx_r[off + mu] + d2 * ket_buf->gy_r[off + mu] +
+                            d3 * ket_buf->gz_r[off + mu];
+          }
+        }
+        tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, s_r.data(), ket_buf->phi_r.data(),
+                         vxc_re[m].data(), 1.0, 1.0);
+        tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, bra_buf.phi_r.data(), b_r.data(),
+                         vxc_re[m].data(), 1.0, 1.0);
+        if (any_nonzero_dv4) {
+          const double* bgr[3]{bra_buf.gx_r.data(), bra_buf.gy_r.data(), bra_buf.gz_r.data()};
+          const double* kgr[3]{ket_buf->gx_r.data(), ket_buf->gy_r.data(), ket_buf->gz_r.data()};
+          for (int dir = 0; dir < 3; ++dir) {
+            for (std::size_t lg = 0; lg < tile_n; ++lg) {
+              const double d4 = dv_r[5u * lg + 4u];
+              const std::size_t off = lg * nbf;
+              for (std::size_t nu = 0; nu < nbf; ++nu) b_r[off + nu] = d4 * kgr[dir][off + nu];
             }
-          } else {
-            for (std::size_t nu = 0; nu < nbf; ++nu) {
-              const Cplx gn = dv[1] * gxk[nu] + dv[2] * gyk[nu] + dv[3] * gzk[nu];
-              vrow[nu] += c_phi * pk[nu] + pm_c * gn;
+            tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, bgr[dir], b_r.data(), vxc_re[m].data(),
+                             1.0, 1.0);
+          }
+        }
+      } else {
+        for (std::size_t lg = 0; lg < tile_n; ++lg) {
+          const double d0r = dv_r[5u * lg + 0u], d0i = dv_i[5u * lg + 0u];
+          const double d1r = dv_r[5u * lg + 1u], d1i = dv_i[5u * lg + 1u];
+          const double d2r = dv_r[5u * lg + 2u], d2i = dv_i[5u * lg + 2u];
+          const double d3r = dv_r[5u * lg + 3u], d3i = dv_i[5u * lg + 3u];
+          const std::size_t off = lg * nbf;
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            // A = dv0*conj(pb) + dv1*conj(gxb) + dv2*conj(gyb) + dv3*conj(gzb)
+            s_r[off + mu] = (d0r * bra_buf.phi_r[off + mu] + d0i * bra_buf.phi_i[off + mu]) +
+                            (d1r * bra_buf.gx_r[off + mu] + d1i * bra_buf.gx_i[off + mu]) +
+                            (d2r * bra_buf.gy_r[off + mu] + d2i * bra_buf.gy_i[off + mu]) +
+                            (d3r * bra_buf.gz_r[off + mu] + d3i * bra_buf.gz_i[off + mu]);
+            s_i[off + mu] = (d0i * bra_buf.phi_r[off + mu] - d0r * bra_buf.phi_i[off + mu]) +
+                            (d1i * bra_buf.gx_r[off + mu] - d1r * bra_buf.gx_i[off + mu]) +
+                            (d2i * bra_buf.gy_r[off + mu] - d2r * bra_buf.gy_i[off + mu]) +
+                            (d3i * bra_buf.gz_r[off + mu] - d3r * bra_buf.gz_i[off + mu]);
+            // B = dv1*gxk + dv2*gyk + dv3*gzk
+            b_r[off + mu] = (d1r * ket_buf->gx_r[off + mu] - d1i * ket_buf->gx_i[off + mu]) +
+                            (d2r * ket_buf->gy_r[off + mu] - d2i * ket_buf->gy_i[off + mu]) +
+                            (d3r * ket_buf->gz_r[off + mu] - d3i * ket_buf->gz_i[off + mu]);
+            b_i[off + mu] = (d1r * ket_buf->gx_i[off + mu] + d1i * ket_buf->gx_r[off + mu]) +
+                            (d2r * ket_buf->gy_i[off + mu] + d2i * ket_buf->gy_r[off + mu]) +
+                            (d3r * ket_buf->gz_i[off + mu] + d3i * ket_buf->gz_r[off + mu]);
+          }
+        }
+        // V += A^T * Phi_ket
+        tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, s_r.data(), ket_buf->phi_r.data(),
+                         vxc_re[m].data(), 1.0, 1.0);
+        if (!ket_real) {
+          tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, s_i.data(), ket_buf->phi_i.data(),
+                           vxc_re[m].data(), -1.0, 1.0);
+          tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, s_r.data(), ket_buf->phi_i.data(),
+                           vxc_im[m].data(), 1.0, 1.0);
+        }
+        tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, s_i.data(), ket_buf->phi_r.data(),
+                         vxc_im[m].data(), 1.0, 1.0);
+        // V += Phi_bra^H * B
+        tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, bra_buf.phi_r.data(), b_r.data(),
+                         vxc_re[m].data(), 1.0, 1.0);
+        if (!bra_real) {
+          tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, bra_buf.phi_i.data(), b_i.data(),
+                           vxc_re[m].data(), 1.0, 1.0);
+          tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, bra_buf.phi_i.data(), b_r.data(),
+                           vxc_im[m].data(), -1.0, 1.0);
+        }
+        tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, bra_buf.phi_r.data(), b_i.data(),
+                         vxc_im[m].data(), 1.0, 1.0);
+
+        if (any_nonzero_dv4) {
+          const double* bgr[3]{bra_buf.gx_r.data(), bra_buf.gy_r.data(), bra_buf.gz_r.data()};
+          const double* bgi[3]{bra_buf.gx_i.data(), bra_buf.gy_i.data(), bra_buf.gz_i.data()};
+          const double* kgr[3]{ket_buf->gx_r.data(), ket_buf->gy_r.data(), ket_buf->gz_r.data()};
+          const double* kgi[3]{ket_buf->gx_i.data(), ket_buf->gy_i.data(), ket_buf->gz_i.data()};
+          for (int dir = 0; dir < 3; ++dir) {
+            for (std::size_t lg = 0; lg < tile_n; ++lg) {
+              const double d4r = dv_r[5u * lg + 4u];
+              const double d4i = dv_i[5u * lg + 4u];
+              const std::size_t off = lg * nbf;
+              for (std::size_t nu = 0; nu < nbf; ++nu) {
+                b_r[off + nu] = d4r * kgr[dir][off + nu] - d4i * kgi[dir][off + nu];
+                b_i[off + nu] = d4r * kgi[dir][off + nu] + d4i * kgr[dir][off + nu];
+              }
             }
+            tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, bgr[dir], b_r.data(), vxc_re[m].data(),
+                             1.0, 1.0);
+            if (!bra_real) {
+              tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, bgi[dir], b_i.data(), vxc_re[m].data(),
+                               1.0, 1.0);
+              tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, bgi[dir], b_r.data(), vxc_im[m].data(),
+                               -1.0, 1.0);
+            }
+            tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, bgr[dir], b_i.data(), vxc_im[m].data(),
+                             1.0, 1.0);
           }
         }
       }
+    }
+  }
+  for (std::size_t m = 0; m < nk; ++m) {
+    for (std::size_t idx = 0; idx < nbf2; ++idx) {
+      delta_vxc_kq[m][idx] = {vxc_re[m][idx], vxc_im[m][idx]};
     }
   }
   return true;
@@ -573,10 +1016,31 @@ bool integrate_vxc0_at_kpoints(const PeriodicXcKernelCache& cache,
   const std::size_t npts = cache.npts;
   const bool needs_tau = cache.needs_tau;
   vxc_k_out.assign(nk, CMat(nbf * nbf, {0.0, 0.0}));
+  if (npts == 0u || nbf == 0u || nk == 0u) return true;
+  const std::size_t nbf2 = nbf * nbf;
+  std::vector<std::vector<double>> vxc_re(nk, std::vector<double>(nbf2, 0.0));
+  std::vector<std::vector<double>> vxc_im(nk, std::vector<double>(nbf2, 0.0));
+  ResponseAoTilePanels ao_buf;
+  std::vector<double> tmp_r, tmp_i;
+  std::vector<double> h_r(nbf2, 0.0), h_i(nbf2, 0.0);
+
   const std::size_t tile_step = std::max<std::size_t>(1u, ao_k.max_tile_points);
   std::vector<CMat> t_val, t_gx, t_gy, t_gz;
   for (std::size_t g0 = 0; g0 < npts; g0 += tile_step) {
     const std::size_t tile_n = std::min(tile_step, npts - g0);
+    bool any_nonzero = false;
+    bool any_nonzero_vt = false;
+    for (std::size_t lg = 0; lg < tile_n; ++lg) {
+      const std::size_t g = g0 + lg;
+      if (cache.vxc0_w[5u * g + 0u] != 0.0 || cache.vxc0_w[5u * g + 1u] != 0.0 ||
+          cache.vxc0_w[5u * g + 2u] != 0.0 || cache.vxc0_w[5u * g + 3u] != 0.0 ||
+          cache.vxc0_w[5u * g + 4u] != 0.0) {
+        any_nonzero = true;
+      }
+      if (needs_tau && cache.vxc0_w[5u * g + 4u] != 0.0) any_nonzero_vt = true;
+    }
+    if (!any_nonzero) continue;
+
     const std::vector<CMat>* p_val = nullptr;
     const std::vector<CMat>* p_gx = nullptr;
     const std::vector<CMat>* p_gy = nullptr;
@@ -590,35 +1054,99 @@ bool integrate_vxc0_at_kpoints(const PeriodicXcKernelCache& cache,
     const auto& gx_k = *p_gx;
     const auto& gy_k = *p_gy;
     const auto& gz_k = *p_gz;
-    for (std::size_t lg = 0; lg < tile_n; ++lg) {
-      const std::size_t g = g0 + lg;
-      const double vr = cache.vxc0_w[5u * g + 0u];
-      const double vgx = cache.vxc0_w[5u * g + 1u];
-      const double vgy = cache.vxc0_w[5u * g + 2u];
-      const double vgz = cache.vxc0_w[5u * g + 3u];
-      const double vt = cache.vxc0_w[5u * g + 4u];
-      if (vr == 0.0 && vgx == 0.0 && vgy == 0.0 && vgz == 0.0 && vt == 0.0) continue;
-      const std::size_t pt_off = (base_g + lg) * nbf;
-      for (std::size_t m = 0; m < nk; ++m) {
-        const Cplx* pg = val_k[m].data() + pt_off;
-        const Cplx* gxg = gx_k[m].data() + pt_off;
-        const Cplx* gyg = gy_k[m].data() + pt_off;
-        const Cplx* gzg = gz_k[m].data() + pt_off;
-        Cplx* vmat = vxc_k_out[m].data();
+
+    const std::size_t tn = tile_n * nbf;
+    if (tmp_r.size() < tn) {
+      tmp_r.resize(tn);
+      tmp_i.resize(tn);
+    }
+    const std::size_t tile_off = base_g * nbf;
+
+    for (std::size_t m = 0; m < nk; ++m) {
+      ao_buf.load(val_k[m].data() + tile_off, gx_k[m].data() + tile_off, gy_k[m].data() + tile_off,
+                  gz_k[m].data() + tile_off, tile_n, nbf);
+      if (ao_buf.is_real) {
+        for (std::size_t lg = 0; lg < tile_n; ++lg) {
+          const std::size_t g = g0 + lg;
+          const double r05 = 0.5 * cache.vxc0_w[5u * g + 0u];
+          const double vgx = cache.vxc0_w[5u * g + 1u];
+          const double vgy = cache.vxc0_w[5u * g + 2u];
+          const double vgz = cache.vxc0_w[5u * g + 3u];
+          const std::size_t off = lg * nbf;
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            tmp_r[off + mu] = r05 * ao_buf.phi_r[off + mu] + vgx * ao_buf.gx_r[off + mu] +
+                              vgy * ao_buf.gy_r[off + mu] + vgz * ao_buf.gz_r[off + mu];
+          }
+        }
+        tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, tmp_r.data(), ao_buf.phi_r.data(), h_r.data(),
+                         1.0, 0.0);
         for (std::size_t mu = 0; mu < nbf; ++mu) {
-          const Cplx pm_c = std::conj(pg[mu]);
-          const Cplx gxm_c = std::conj(gxg[mu]);
-          const Cplx gym_c = std::conj(gyg[mu]);
-          const Cplx gzm_c = std::conj(gzg[mu]);
-          const Cplx c_phi = vr * pm_c + vgx * gxm_c + vgy * gym_c + vgz * gzm_c;
-          Cplx* vrow = vmat + mu * nbf;
-          for (std::size_t nu = 0; nu <= mu; ++nu) {
-            const Cplx gn = vgx * gxg[nu] + vgy * gyg[nu] + vgz * gzg[nu];
-            Cplx val = c_phi * pg[nu] + pm_c * gn;
-            if (needs_tau && vt != 0.0) {
-              val += vt * (gxm_c * gxg[nu] + gym_c * gyg[nu] + gzm_c * gzg[nu]);
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            vxc_re[m][mu * nbf + nu] += h_r[mu * nbf + nu] + h_r[nu * nbf + mu];
+          }
+        }
+        if (any_nonzero_vt) {
+          const double* gr_ptrs[3]{ao_buf.gx_r.data(), ao_buf.gy_r.data(), ao_buf.gz_r.data()};
+          for (int dir = 0; dir < 3; ++dir) {
+            for (std::size_t lg = 0; lg < tile_n; ++lg) {
+              const double vt = cache.vxc0_w[5u * (g0 + lg) + 4u];
+              const std::size_t off = lg * nbf;
+              for (std::size_t mu = 0; mu < nbf; ++mu)
+                tmp_r[off + mu] = vt * gr_ptrs[dir][off + mu];
             }
-            vrow[nu] += val;
+            tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, tmp_r.data(), gr_ptrs[dir],
+                             vxc_re[m].data(), 1.0, 1.0);
+          }
+        }
+      } else {
+        for (std::size_t lg = 0; lg < tile_n; ++lg) {
+          const std::size_t g = g0 + lg;
+          const double r05 = 0.5 * cache.vxc0_w[5u * g + 0u];
+          const double vgx = cache.vxc0_w[5u * g + 1u];
+          const double vgy = cache.vxc0_w[5u * g + 2u];
+          const double vgz = cache.vxc0_w[5u * g + 3u];
+          const std::size_t off = lg * nbf;
+          for (std::size_t mu = 0; mu < nbf; ++mu) {
+            tmp_r[off + mu] = r05 * ao_buf.phi_r[off + mu] + vgx * ao_buf.gx_r[off + mu] +
+                              vgy * ao_buf.gy_r[off + mu] + vgz * ao_buf.gz_r[off + mu];
+            tmp_i[off + mu] = r05 * ao_buf.phi_i[off + mu] + vgx * ao_buf.gx_i[off + mu] +
+                              vgy * ao_buf.gy_i[off + mu] + vgz * ao_buf.gz_i[off + mu];
+          }
+        }
+        tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, tmp_r.data(), ao_buf.phi_r.data(), h_r.data(),
+                         1.0, 0.0);
+        tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, tmp_i.data(), ao_buf.phi_i.data(), h_r.data(),
+                         1.0, 1.0);
+        tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, tmp_r.data(), ao_buf.phi_i.data(), h_i.data(),
+                         1.0, 0.0);
+        tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, tmp_i.data(), ao_buf.phi_r.data(), h_i.data(),
+                         -1.0, 1.0);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          for (std::size_t nu = 0; nu < nbf; ++nu) {
+            vxc_re[m][mu * nbf + nu] += h_r[mu * nbf + nu] + h_r[nu * nbf + mu];
+            vxc_im[m][mu * nbf + nu] += h_i[mu * nbf + nu] - h_i[nu * nbf + mu];
+          }
+        }
+        if (any_nonzero_vt) {
+          const double* gr_ptrs[3]{ao_buf.gx_r.data(), ao_buf.gy_r.data(), ao_buf.gz_r.data()};
+          const double* gi_ptrs[3]{ao_buf.gx_i.data(), ao_buf.gy_i.data(), ao_buf.gz_i.data()};
+          for (int dir = 0; dir < 3; ++dir) {
+            for (std::size_t lg = 0; lg < tile_n; ++lg) {
+              const double vt = cache.vxc0_w[5u * (g0 + lg) + 4u];
+              const std::size_t off = lg * nbf;
+              for (std::size_t mu = 0; mu < nbf; ++mu) {
+                tmp_r[off + mu] = vt * gr_ptrs[dir][off + mu];
+                tmp_i[off + mu] = vt * gi_ptrs[dir][off + mu];
+              }
+            }
+            tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, tmp_r.data(), gr_ptrs[dir],
+                             vxc_re[m].data(), 1.0, 1.0);
+            tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, tmp_i.data(), gi_ptrs[dir],
+                             vxc_re[m].data(), 1.0, 1.0);
+            tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, tmp_r.data(), gi_ptrs[dir],
+                             vxc_im[m].data(), 1.0, 1.0);
+            tensor::cpu_gemm('T', 'N', nbf, nbf, tile_n, tmp_i.data(), gr_ptrs[dir],
+                             vxc_im[m].data(), -1.0, 1.0);
           }
         }
       }
@@ -627,9 +1155,12 @@ bool integrate_vxc0_at_kpoints(const PeriodicXcKernelCache& cache,
   for (std::size_t m = 0; m < nk; ++m) {
     auto& vm = vxc_k_out[m];
     for (std::size_t mu = 0; mu < nbf; ++mu) {
-      vm[mu * nbf + mu] = {vm[mu * nbf + mu].real(), 0.0};
+      vm[mu * nbf + mu] = {vxc_re[m][mu * nbf + mu], 0.0};
       for (std::size_t nu = 0; nu < mu; ++nu) {
-        vm[nu * nbf + mu] = std::conj(vm[mu * nbf + nu]);
+        const Cplx avg{0.5 * (vxc_re[m][mu * nbf + nu] + vxc_re[m][nu * nbf + mu]),
+                       0.5 * (vxc_im[m][mu * nbf + nu] - vxc_im[m][nu * nbf + mu])};
+        vm[mu * nbf + nu] = avg;
+        vm[nu * nbf + mu] = std::conj(avg);
       }
     }
   }
