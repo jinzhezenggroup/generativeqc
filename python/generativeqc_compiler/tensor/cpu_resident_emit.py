@@ -148,11 +148,11 @@ def _classify_tiled_perm_einsum(
     plan: typing.Any, i: int
 ) -> (
     tuple[
-        tuple[str, ...],
-        tuple[str, ...],
-        tuple[str, ...],
-        tuple[str, ...],
-        dict[str, int],
+        tuple[int, ...],
+        tuple[int, ...],
+        tuple[int, ...],
+        tuple[int, ...],
+        dict[int, int],
     ]
     | None
 ):
@@ -172,7 +172,7 @@ def _classify_tiled_perm_einsum(
         or len(set(out_lbl)) != len(out_lbl)
     ):
         return None
-    domains: dict[str, int] = {}
+    domains: dict[int, int] = {}
     for child, labels in zip(node.inputs, node.attrs["labels"], strict=True):
         domains.update(zip(labels, child.spec.shape, strict=True))
     a_set, b_set, out_set = set(a_lbl), set(b_lbl), set(out_lbl)
@@ -206,6 +206,8 @@ def _hoisted_einsum_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
     step = plan.steps[i]
     node = step.node
     dtype = node.spec.dtype
+    if node.spec.size == 0:
+        return f"return {_zero(dtype)};"
     acc_dtype = _accumulation_dtype(plan, i)
     acc_ty = _ctype(acc_dtype)
     domains: dict[str, int] = {}
@@ -328,6 +330,8 @@ def _hoisted_reduce_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
     node = step.node
     child = step.inputs[0]
     dtype = node.spec.dtype
+    if node.spec.size == 0:
+        return f"return {_zero(dtype)};"
     acc_dtype = _accumulation_dtype(plan, i)
     acc_ty = _ctype(acc_dtype)
     src_shape = plan.steps[child].node.spec.shape
@@ -557,12 +561,10 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
                 terms.append(f"(-({val_expr}))")
             else:
                 terms.append(f"({_literal(dtype, factor)} * {val_expr})")
-        if not terms:
-            return f"return {_zero(dtype)};"
-        if len(terms) == 1:
-            return f"return check_finite({terms[0]}, error, {i});"
-        lines = [f"{ty} value = {terms[0]};"]
-        for term in terms[1:]:
+        # Accumulate from +0.0 to preserve IEEE-754 signed-zero parity with the
+        # reference interpreter (e.g. add(-0.0, -0.0) -> +0.0, add(+0.0, (-1,)) -> +0.0).
+        lines = [f"{ty} value = {_zero(dtype)};"]
+        for term in terms:
             lines.append(f"value = value + {term};")
         lines.append(f"return check_finite(value, error, {i});")
         return "\n".join(lines)

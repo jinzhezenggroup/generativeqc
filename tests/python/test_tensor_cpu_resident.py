@@ -1110,3 +1110,91 @@ def test_cpu_resident_tiled_gemm_permuted_einsum_transpose_and_strict_warnings(
         assert lib.opt_model_run(ctx) > 0
     finally:
         lib.opt_model_destroy(ctx)
+
+
+def test_virtual_zero_sized_reductions_and_add_signed_zero_parity(
+    tmp_path: Path, required_native_cxx: typing.Any
+) -> None:
+    """Cover virtual zero-sized einsum/reduce (-Werror=div-by-zero) and add signed-zero parity."""
+    from generativeqc_compiler.tensor.ir import atan2, constant
+
+    i4, j0, k3, l5 = _idx("i", 4), _idx("j", 0), _idx("k", 3), _idx("l", 5)
+    a = input_tensor("a", _spec((i4, j0, k3), dtype="float64"))
+    b = input_tensor("b", _spec((k3, l5), dtype="float64"))
+    v = input_tensor("v", _spec((i4,), dtype="float64"))
+    neg1 = constant((-1,) * 4, TensorSpec((i4,), role="constant", dtype="float64"))
+    ein0 = einsum("ijk,kl->ijl", a, b)
+    red0 = reduce_sum(a, (2,))
+    prog = Program(
+        {
+            "ein0_out": add(ein0, ein0),
+            "red0_out": add(red0, red0),
+            "add_neg0": atan2(add(v, v), neg1),
+            "neg_pos0": atan2(add(v, coefficients=(-1,)), neg1),
+            "neg_pair": atan2(add(v, v, coefficients=(-1, -1)), neg1),
+        }
+    )
+    plan = plan_cuda(
+        prog,
+        TARGET,
+        schedule=TensorSchedule(stream_reductions=True, direct_gemm=False),
+    )
+    bundle = pack_cpu_resident_bundle(plan, prefix="edge_")
+    src = tmp_path / "edge.cpp"
+    src.write_text(bundle.cpp_source, encoding="utf-8")
+    so = required_native_cxx.build_shared(
+        [src],
+        tmp_path / "edge.so",
+        compile_args=[
+            "-std=c++17",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wshadow",
+            "-ffp-contract=off",
+            "-I",
+            str(ROOT / "src" / "tensor"),
+        ],
+    )
+    lib = ctypes.CDLL(str(so))
+    lib.edge_model_create.restype = ctypes.c_void_p
+    lib.edge_model_destroy.argtypes = [ctypes.c_void_p]
+    lib.edge_model_load_weights.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    ]
+    lib.edge_model_load_weights.restype = ctypes.c_int
+    lib.edge_model_arena_ptr.argtypes = [ctypes.c_void_p]
+    lib.edge_model_arena_ptr.restype = ctypes.c_void_p
+    lib.edge_model_run.argtypes = [ctypes.c_void_p]
+    lib.edge_model_run.restype = ctypes.c_int
+
+    feeds = {
+        "a": np.empty((4, 0, 3), dtype=np.float64),
+        "b": np.ones((3, 5), dtype=np.float64),
+        "v": np.array([-0.0, +0.0, -0.0, +0.0], dtype=np.float64),
+    }
+    ctx = lib.edge_model_create()
+    try:
+        if bundle.weights_blob:
+            blob_buf = (ctypes.c_ubyte * len(bundle.weights_blob)).from_buffer_copy(
+                bundle.weights_blob
+            )
+            assert (
+                lib.edge_model_load_weights(ctx, blob_buf, len(bundle.weights_blob))
+                == 0
+            )
+        arena = lib.edge_model_arena_ptr(ctx)
+        for name, arr in feeds.items():
+            if name in bundle.manifest["dynamic_inputs"]:
+                _write_arena(arena, bundle.manifest["dynamic_inputs"][name], arr)
+        assert lib.edge_model_run(ctx) == 0
+        ref = execute(prog, feeds).outputs
+        for name, exp_val in ref.items():
+            got = _read_arena(arena, bundle.manifest["outputs"][name])
+            np.testing.assert_array_equal(got, exp_val)
+            np.testing.assert_array_equal(np.signbit(got), np.signbit(exp_val))
+    finally:
+        lib.edge_model_destroy(ctx)
