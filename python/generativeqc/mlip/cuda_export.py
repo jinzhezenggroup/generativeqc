@@ -1212,17 +1212,26 @@ int32_t gqc_mlip_cuda_eval_device(
     h->cached_nlocal = 0;
     h->cached_edges = -1;
 
-    // Prepare dynamic arena with current N first so dst_type slot is valid for Pass 1.
+    // Prepare dynamic arena with current N first for CSR-fused models (where
+    // zero E-axis slots exist, so offsets are invariant across total_edges).
+    // Non-CSR-fused models prepare once after counting total_edges and then
+    // always populate d_dst_type_i64 unconditionally from h->d_dst_type_i32,
+    // avoiding both a redundant prepare and CUDA allocator ABA pointer reuse.
     const void* prev_arena = h->core->dynamic_arena;
-    int64_t sym_pre[{prefix}kNumSyms] = {{}};
-    sym_pre[{prefix}bridge::kNSymId] = nlocal;
-    sym_pre[{prefix}bridge::kESymId] = 0;
-    if ({prefix}cuda_prepare(h->core, sym_pre, {prefix}kNumSyms) != 0) {{
-      h->invalidate_graph();
-      h->last_error = "cuda_prepare failed";
-      return -3;
+    const uint64_t prev_ver = h->core->dyn_offsets_ver;
+    if constexpr ({prefix}bridge::kCsrFused) {{
+      int64_t sym_pre[{prefix}kNumSyms] = {{}};
+      sym_pre[{prefix}bridge::kNSymId] = nlocal;
+      sym_pre[{prefix}bridge::kESymId] = 0;
+      if ({prefix}cuda_prepare(h->core, sym_pre, {prefix}kNumSyms) != 0) {{
+        h->invalidate_graph();
+        h->last_error = "cuda_prepare failed";
+        return -3;
+      }}
+      if (h->core->dynamic_arena != prev_arena || h->core->dyn_offsets_ver != prev_ver) {{
+        h->invalidate_graph();
+      }}
     }}
-    if (h->core->dynamic_arena != prev_arena) h->invalidate_graph();
 
     if (nall > 0) {{
       const int blk_all = (nall + 255) / 256;
@@ -1230,7 +1239,7 @@ int32_t gqc_mlip_cuda_eval_device(
           nall, view->d_x, view->x_is_f32, coord_scale,
           view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4);
     }}
-    int64_t* d_dst_type_i64 = ({prefix}bridge::kDstTypeSlot >= 0)
+    int64_t* d_dst_type_i64 = ({prefix}bridge::kCsrFused && {prefix}bridge::kDstTypeSlot >= 0)
         ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kDstTypeSlot))
         : nullptr;
     cudaMemsetAsync(h->d_counts, 0, static_cast<size_t>(nlocal + 1) * sizeof(int32_t), stream);
@@ -1258,10 +1267,8 @@ int32_t gqc_mlip_cuda_eval_device(
       return -4;
     }}
 
-    // Re-prepare only when CSR edge fusion is disabled (when CSR fused, zero E-axis
-    // tensors live in dynamic_arena so offsets & dynamic_arena remain invariant!).
+    // Prepare dynamic arena with (N, E) for non-CSR-fused models and populate dst_type unconditionally.
     if constexpr (!{prefix}bridge::kCsrFused) {{
-      const void* mid_arena = h->core->dynamic_arena;
       int64_t sym_full[{prefix}kNumSyms] = {{}};
       sym_full[{prefix}bridge::kNSymId] = nlocal;
       sym_full[{prefix}bridge::kESymId] = total_edges;
@@ -1270,13 +1277,13 @@ int32_t gqc_mlip_cuda_eval_device(
         h->last_error = "cuda_prepare(full) failed";
         return -5;
       }}
-      if (h->core->dynamic_arena != mid_arena) h->invalidate_graph();
-      if ({prefix}bridge::kDstTypeSlot >= 0) {{
+      if (h->core->dynamic_arena != prev_arena || h->core->dyn_offsets_ver != prev_ver) {{
+        h->invalidate_graph();
+      }}
+      if ({prefix}bridge::kDstTypeSlot >= 0 && nlocal > 0) {{
         int64_t* new_dst_i64 = reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kDstTypeSlot));
-        if (new_dst_i64 != d_dst_type_i64 && nlocal > 0) {{
-          const int blk_n = (nlocal + 255) / 256;
-          {prefix}bridge::copy_i32_to_i64_kernel<<<blk_n, 256, 0, stream>>>(nlocal, h->d_dst_type_i32, new_dst_i64);
-        }}
+        const int blk_n = (nlocal + 255) / 256;
+        {prefix}bridge::copy_i32_to_i64_kernel<<<blk_n, 256, 0, stream>>>(nlocal, h->d_dst_type_i32, new_dst_i64);
       }}
     }}
     if (blk_in > 0 && total_edges > 0) {{
