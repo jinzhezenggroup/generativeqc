@@ -430,7 +430,8 @@ def build_bulk_runtime_program(
         roots = apply_density_work(
             graph, roots, requested, spec.features, density_work_policy
         )
-    graph, roots = graph.lower_rational_powers(roots)
+    if optimization != "after":
+        graph, roots = graph.lower_rational_powers(roots)
 
     reachable = graph.topological_order(roots)
     indices = {identifier: i for i, identifier in enumerate(reachable)}

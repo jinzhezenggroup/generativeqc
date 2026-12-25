@@ -124,13 +124,15 @@ class CpuLaneEmitter:
                 "v_add", [self._reference(item) for item in remaining]
             )
             for fused in reversed(fused_multiplies):
-                multiply = self.graph.nodes[fused]
-                mul_args = [self._reference(item) for item in multiply.arguments]
+                negated, factors = self.graph.split_fma_multiply(fused)
+                mul_args = [self._reference(item) for item in factors]
                 lhs = (
                     mul_args[0]
                     if len(mul_args) == 2
                     else self._fold("v_mul", mul_args[:-1])
                 )
+                if negated:
+                    lhs = f"v_neg({lhs})"
                 accumulator = f"v_fma({lhs}, {mul_args[-1]}, {accumulator})"
             return accumulator
         arguments = [self._reference(item) for item in node.arguments]
@@ -188,6 +190,7 @@ static inline Vec v_load(const double* p) { return *p; }
 static inline void v_store(double* p, Vec x) { *p = x; }
 static inline Vec v_set1(double x) { return x; }
 static inline Vec v_add(Vec a, Vec b) { return a + b; }
+static inline Vec v_neg(Vec x) { return -x; }
 static inline Vec v_mul(Vec a, Vec b) { return a * b; }
 static inline Vec v_div(Vec a, Vec b) { return a / b; }
 static inline Vec v_sqrt(Vec x) { return std::sqrt(x); }
@@ -209,6 +212,7 @@ static inline Vec v_fma(Vec a, Vec b, Vec c) { return std::fma(a, b, c); }
     store = f"_mm{intrinsic}_storeu_pd"
     set1 = f"_mm{intrinsic}_set1_pd"
     add = f"_mm{intrinsic}_add_pd"
+    xor = f"_mm{intrinsic}_xor_pd"
     mul = f"_mm{intrinsic}_mul_pd"
     div = f"_mm{intrinsic}_div_pd"
     sqrt = f"_mm{intrinsic}_sqrt_pd"
@@ -245,6 +249,7 @@ static inline Vec v_load(const double* p) {{ return {load}(p); }}
 static inline void v_store(double* p, Vec x) {{ {store}(p, x); }}
 static inline Vec v_set1(double x) {{ return {set1}(x); }}
 static inline Vec v_add(Vec a, Vec b) {{ return {add}(a, b); }}
+static inline Vec v_neg(Vec x) {{ return {xor}(x, {set1}(-0.0)); }}
 static inline Vec v_mul(Vec a, Vec b) {{ return {mul}(a, b); }}
 static inline Vec v_div(Vec a, Vec b) {{ return {div}(a, b); }}
 static inline Vec v_sqrt(Vec x) {{ return {sqrt}(x); }}

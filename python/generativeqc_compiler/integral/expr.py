@@ -61,6 +61,15 @@ def _is_integral_exponent(value: float) -> bool:
     return math.isfinite(value) and math.modf(value)[0] == 0.0
 
 
+def _real_cbrt(value: float) -> float:
+    """Return the real cube root, compatible with Python 3.10+ (``math.cbrt`` is 3.11+)."""
+    if hasattr(math, "cbrt"):
+        return math.cbrt(value)
+    if not math.isfinite(value) or value == 0.0:
+        return value
+    return math.copysign(abs(value) ** (1.0 / 3.0), value)
+
+
 def _exact_small_rational_exponent(
     value: float,
     *,
@@ -75,9 +84,13 @@ def _exact_small_rational_exponent(
     """
     if not math.isfinite(value):
         return None
+    if value == 0.0:
+        return Fraction(0, 1)
     for denominator in denominators:
         scaled = value * denominator
         numerator = round(scaled)
+        if numerator == 0:
+            continue
         if abs(value - numerator / denominator) <= tolerance * max(1.0, abs(value)):
             return Fraction(numerator, denominator)
     return None
@@ -1147,9 +1160,12 @@ class Graph:
 
         When ``include_cube_roots`` is enabled, third-integer powers lower via
         real ``cbrt(base)``, which matches IEEE ``pow(base, p/3)`` for all
-        non-negative bases (as enforced when calling through
-        :meth:`apply_algebra_form` with ``variable_domains``). Pass
-        ``include_cube_roots=False`` if negative bases must return ``NaN``.
+        non-negative bases. Note that :meth:`apply_algebra_form` runs
+        ``domain_violations(..., require_proof=False)`` (rejecting proven-unsafe
+        domains while permitting ``ScalarDomain.UNKNOWN`` derived intermediates);
+        callers that require static proof of non-negativity for every derived
+        third-root base should check ``domain_violations(..., require_proof=True)``
+        or pass ``include_cube_roots=False``.
         """
         if maximum_absolute_power < 1:
             raise ValueError("maximum absolute power must be positive")
@@ -1372,7 +1388,7 @@ class Graph:
         node = self.node(value)
         if node.operation == "constant":
             return self.approximate_constant(
-                math.cbrt(float(self._constant_value(node)))
+                _real_cbrt(float(self._constant_value(node)))
             )
         return self._intern(Node("cbrt", (value.identifier,)))
 
@@ -1940,11 +1956,11 @@ class Graph:
                 if len(remaining) > 1:
                     counts["add"] += len(remaining) - 1
                 for fused_multiply in fused_multiplies:
-                    mul_node = self.nodes[fused_multiply]
-                    extra_muls = len(mul_node.arguments) - 2
+                    _, factors = self.split_fma_multiply(fused_multiply)
+                    extra_muls = len(factors) - 2
                     if extra_muls > 0:
                         counts["multiply"] += extra_muls
-                    for argument in mul_node.arguments:
+                    for argument in self.nodes[fused_multiply].arguments:
                         counts.update(dict(expression_counts(argument)))
                 for argument in remaining:
                     counts.update(dict(expression_counts(argument)))
@@ -1994,6 +2010,28 @@ class Graph:
             for argument in fusible[:max_fused]:
                 operations.append((identifier, argument))
         return tuple(operations)
+
+    def split_fma_multiply(self, multiply_id: int) -> tuple[bool, tuple[int, ...]]:
+        """Split a fused ``multiply`` node into ``(negated, factor_identifiers)``.
+
+        When a 3+-operand product contains a literal ``-1.0`` factor at any
+        operand position (e.g., ``e - a * b`` or ``e - a * b * c``), strip one
+        ``-1.0`` factor and flag ``negated=True`` so scalar and SIMD emitters
+        lower it via unary negation inside ``fma``/``v_fma`` with zero extra
+        multiplication.
+        """
+        arguments = self.nodes[multiply_id].arguments
+        if len(arguments) >= 3:
+            for index, argument in enumerate(arguments):
+                operand = self.nodes[argument]
+                if (
+                    operand.operation == "constant"
+                    and isinstance(operand.payload, (Fraction, float))
+                    and float(operand.payload) == -1.0
+                ):
+                    factors = (*arguments[:index], *arguments[index + 1 :])
+                    return True, factors
+        return False, arguments
 
     @staticmethod
     def _node_arithmetic_operation_count(node: Node) -> int:
@@ -2167,7 +2205,7 @@ class Graph:
                 elif node.operation == "exp":
                     result = math.exp(values[node.arguments[0]])
                 elif node.operation == "cbrt":
-                    result = math.cbrt(values[node.arguments[0]])
+                    result = _real_cbrt(values[node.arguments[0]])
                 elif node.operation in (
                     "log",
                     "log1p",
@@ -2207,7 +2245,7 @@ class Graph:
             elif node.operation == "exp":
                 result = math.exp(visit(node.arguments[0]))
             elif node.operation == "cbrt":
-                result = math.cbrt(visit(node.arguments[0]))
+                result = _real_cbrt(visit(node.arguments[0]))
             elif node.operation in ("log", "log1p", "expm1", "atan", "asinh", "erf"):
                 result = getattr(math, node.operation)(visit(node.arguments[0]))
             elif node.operation in ("erfcx", "e1_scaled"):

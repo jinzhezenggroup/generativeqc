@@ -92,9 +92,10 @@ def scalar_callable(
             expression = (
                 f"{operands[0]} ** {float(cast('Fraction | float', node.payload))!r}"
             )
+        elif node.operation == "cbrt":
+            expression = f"_cbrt({operands[0]})"
         elif node.operation in (
             "exp",
-            "cbrt",
             "expm1",
             "log",
             "log1p",
@@ -111,6 +112,13 @@ def scalar_callable(
     lines.append(
         "    return (" + ", ".join(references[root.identifier] for root in roots) + ",)"
     )
-    namespace: dict[str, Any] = {"_library": library, "__builtins__": {}}
+    from .expr import _real_cbrt
+
+    cbrt_fn = getattr(library, "cbrt", _real_cbrt)
+    namespace: dict[str, Any] = {
+        "_library": library,
+        "_cbrt": cbrt_fn,
+        "__builtins__": {},
+    }
     exec(compile("\n".join(lines), "<generated-scalar-dag>", "exec"), namespace)  # noqa: S102 -- only validated DAG operations and float literals
     return namespace["_evaluate"]

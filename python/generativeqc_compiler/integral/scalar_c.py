@@ -416,22 +416,16 @@ class ScalarCEmitter:
                 else "(" + " + ".join(self._reference(item) for item in remaining) + ")"
             )
             for fused_multiply in reversed(fused_multiplies):
-                multiply = self.graph.nodes[fused_multiply]
-                mul_args = [self._reference(item) for item in multiply.arguments]
-                if len(mul_args) == 2:
-                    lhs, rhs = mul_args[0], mul_args[1]
-                else:
-                    first_node = self.graph.nodes[multiply.arguments[0]]
-                    if (
-                        len(mul_args) == 3
-                        and first_node.operation == "constant"
-                        and isinstance(first_node.payload, (Fraction, float))
-                        and float(first_node.payload) == -1.0
-                    ):
-                        lhs, rhs = f"(-({mul_args[1]}))", mul_args[2]
-                    else:
-                        lhs = "(" + " * ".join(mul_args[:-1]) + ")"
-                        rhs = mul_args[-1]
+                negated, factors = self.graph.split_fma_multiply(fused_multiply)
+                factor_refs = [self._reference(item) for item in factors]
+                lhs = (
+                    factor_refs[0]
+                    if len(factor_refs) == 2
+                    else "(" + " * ".join(factor_refs[:-1]) + ")"
+                )
+                if negated:
+                    lhs = f"(-({lhs}))"
+                rhs = factor_refs[-1]
                 accumulator = f"fma{math_suffix}({lhs}, {rhs}, {accumulator})"
             return accumulator
         arguments = [self._reference(item) for item in node.arguments]

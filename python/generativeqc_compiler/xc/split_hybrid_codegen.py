@@ -175,11 +175,11 @@ def _emit_component(
     scalar_type: str = "double",
     lower_integer_powers: bool = False,
 ) -> str:
-    """Lower integer powers after AD without changing polarized work policies.
+    """Lower bounded integer and rational powers after AD without changing work policies.
 
     Split Libxc programs retain power nodes in their imported graph. Reuse the
-    existing bounded scalar lowering used by curated semilocal programs, rather
-    than invoking general pow for squares, cubes and reciprocal squares.
+    universal rational-power lowering used by curated semilocal programs, rather
+    than invoking general ``pow`` for bounded integer and fractional powers.
     Differentiating first preserves independent spin partials and lazy screens.
     Keep float emission unchanged until its separate precision gates qualify
     the new operation ordering; the README endpoint comparison is FP64.
@@ -266,7 +266,8 @@ def emit_split_hybrid_device_body(
     Domain conditioning and physical-density energy rescaling stay FP64; the
     caller still owns interior qualification and a strict numerical fallback.
     No rounding policy changes the mathematical expression identity.
-    FP64 force consumers may opt into bounded integer-power lowering after AD.
+    FP64 force consumers may opt into bounded integer/rational power lowering
+    after AD (via ``lower_integer_powers=True``).
     The default preserves SCF operation ordering: changing a converged replay's
     point arithmetic can increase work even when numerical gates still pass.
     Endpoint qualification belongs to the consumer, not this generic emitter.
@@ -274,9 +275,9 @@ def emit_split_hybrid_device_body(
     if scalar_type not in ("double", "float"):
         raise ValueError("scalar type must be double or float")
     if type(lower_integer_powers) is not bool:
-        raise TypeError("integer-power lowering must be a boolean")
+        raise TypeError("power lowering flag must be a boolean")
     if lower_integer_powers and scalar_type != "double":
-        raise ValueError("integer-power lowering requires FP64 qualification")
+        raise ValueError("rational-power lowering requires FP64 qualification")
     method = build_split_global_hybrid(identifier)
     if method.exchange.family != method.correlation.family:
         raise MapleImportError("split hybrid CUDA components use different families")

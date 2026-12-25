@@ -127,7 +127,7 @@
     },
     "libxc-bulk-graph-catalog": {
       "canonical_inputs": {
-        "python/generativeqc_compiler/integral/expr.py": "3857c42ecfbf3ad3147904cdf91cb77e8fe5414abd976ad0d84683fc8335e8ec",
+        "python/generativeqc_compiler/integral/expr.py": "3d41f716e4509eb81218c95fadffa4970e83abbcb64f2fa6368f731b9add96b4",
         "python/generativeqc_compiler/xc/libxc_bulk.py": "e65667fc519567f080c3640e6cdd02bc27e3184cc6e989127556dd51277d7639",
         "python/generativeqc_compiler/xc/libxc_c_metadata.py": "800759c59daa9e1a514ca87e502654c8df1f353bd5cf61e62e42545ed5651738",
         "python/generativeqc_compiler/xc/libxc_maple.py": "a10f6226bb90f1347dbe321ff3b3f417533669cf142d4387994e76dc608f7755"

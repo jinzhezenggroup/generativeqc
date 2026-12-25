@@ -768,25 +768,34 @@ def test_cbrt_primitive_ad_cse_rational_power_lowering_and_chained_fma(
     """Verify cbrt, exact rational AD CSE, shared-root PowerLowering.RATIONAL, and multi/signed FMA."""
     import re
     import subprocess
+    from types import SimpleNamespace
 
     from generativeqc_compiler.common.array_graph import evaluate_array_graph
     from generativeqc_compiler.integral.cpu_lane import CpuLaneEmitter
+    from generativeqc_compiler.integral.expr import _real_cbrt
     from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
     from generativeqc_compiler.integral.scalar_python import scalar_callable
 
-    # 1. Graph.cbrt evaluation, AD, domain propagation, and multi-backend lowering.
+    # 1. Graph.cbrt evaluation, AD, domain propagation, Python 3.10 fallback, and backends.
     g = Graph()
     x = g.variable("x")
     c = g.cbrt(x)
     dc = g.differentiate(c, x)
     for xv in (-8.0, 0.125, 1.0, 8.0, 27.0):
-        assert g.evaluate(c, {"x": xv}) == pytest.approx(math.cbrt(xv), rel=1e-14)
+        assert g.evaluate(c, {"x": xv}) == pytest.approx(_real_cbrt(xv), rel=1e-14)
         assert g.evaluate(dc, {"x": xv}) == pytest.approx(
-            1.0 / (3.0 * math.cbrt(xv) ** 2), rel=1e-14
+            1.0 / (3.0 * _real_cbrt(xv) ** 2), rel=1e-14
         )
+    assert _real_cbrt(0.0) == 0.0
+    assert math.isnan(_real_cbrt(float("nan")))
+    assert math.isinf(_real_cbrt(float("inf")))
     assert g.domain_violations((c,), {"x": ScalarDomain.POSITIVE}) == ()
     py_fn = scalar_callable(g, (c, dc), ("x",), math)
     assert py_fn(8.0) == pytest.approx((2.0, 1.0 / 12.0), rel=1e-14)
+    # Simulate Python 3.10 math module without math.cbrt attribute.
+    py310_math = SimpleNamespace(exp=math.exp)
+    py310_fn = scalar_callable(g, (c, dc), ("x",), py310_math)  # type: ignore[arg-type]
+    assert py310_fn(-8.0) == pytest.approx((-2.0, 1.0 / 12.0), rel=1e-14)
     arr_vals = evaluate_array_graph(g, (c, dc), {"x": np.array([1.0, 8.0, 27.0])})
     np.testing.assert_allclose(arr_vals[0], [1.0, 2.0, 3.0], rtol=1e-14)
     np.testing.assert_allclose(arr_vals[1], [1 / 3, 1 / 12, 1 / 27], rtol=1e-14)
@@ -859,20 +868,31 @@ def test_cbrt_primitive_ad_cse_rational_power_lowering_and_chained_fma(
     )
     assert g_skipped is g_rat
     assert r_skipped.identifier == expr_rat.identifier
-    # Near-rational empirical exponents (beyond 1e-15 ULP drift) must stay pow().
+    # Near-rational empirical exponents and tiny nonzero exponents (e.g., ±1e-16)
+    # must stay pow() rather than collapsing to constant(1), while exact 0.0 -> 1.
     g_emp = Graph()
     z = g_emp.variable("z")
     emp = z.pow(1.0 + 1.0e-12)
-    g_emp_low, (emp_low,) = g_emp.lower_rational_powers((emp,))
+    tiny_pos = z.pow(1.0e-16)
+    tiny_neg = z.pow(-1.0e-16)
+    exact_zero = z.pow(0.0)
+    g_emp_low, (emp_low, tp_low, tn_low, z0_low) = g_emp.lower_rational_powers(
+        (emp, tiny_pos, tiny_neg, exact_zero)
+    )
     assert g_emp_low.nodes[emp_low.identifier].operation == "power"
+    assert g_emp_low.nodes[tp_low.identifier].operation == "power"
+    assert g_emp_low.nodes[tn_low.identifier].operation == "power"
+    assert g_emp_low.evaluate(tp_low, {"z": 0.0}) == 0.0
+    assert g_emp_low.is_constant(z0_low, 1)
 
     # 4. Chained multi-term FMA and signed/n-ary product FMA on ScalarCEmitter & CpuLaneEmitter.
     g_fma = Graph()
     a, b, c_v, d, e = (g_fma.variable(k) for k in ("a", "b", "c", "d", "e"))
     dot_sum = g_fma.add_many((a * b, c_v * d, e))
     sub_fma = e - a * b
-    g_fma_f, (dot_f, sub_f) = g_fma.apply_algebra_form(
-        (dot_sum, sub_fma), AlgebraForm.FACTORED_NARY
+    sub4_fma = e - a * b * c_v
+    g_fma_f, (dot_f, sub_f, sub4_f) = g_fma.apply_algebra_form(
+        (dot_sum, sub_fma, sub4_fma), AlgebraForm.FACTORED_NARY
     )
     plan_dot = g_fma_f.materialization_plan((dot_f,), fusion=AlgebraFusion.FMA)
     assert plan_dot.fma_operation_count == 2
@@ -883,13 +903,29 @@ def test_cbrt_primitive_ad_cse_rational_power_lowering_and_chained_fma(
 
     plan_sub = g_fma_f.materialization_plan((sub_f,), fusion=AlgebraFusion.FMA)
     assert plan_sub.fma_operation_count == 1
+    assert plan_sub.operation_counts == (("fma", 1),)
     em_sub = ScalarCEmitter(g_fma_f, {}, materialization_plan=plan_sub)
     em_sub.emit((sub_f,))
-    assert "fma(" in em_sub.lines[0]
+    assert "fma((-(a)), b, e)" in em_sub.lines[0]
+    assert "-1.0" not in em_sub.lines[0]
+
+    plan_sub4 = g_fma_f.materialization_plan((sub4_f,), fusion=AlgebraFusion.FMA)
+    assert plan_sub4.fma_operation_count == 1
+    assert plan_sub4.operation_counts == (("fma", 1), ("multiply", 1))
+    em_sub4 = ScalarCEmitter(g_fma_f, {}, materialization_plan=plan_sub4)
+    em_sub4.emit((sub4_f,))
+    assert "fma((-((a * b))), c, e)" in em_sub4.lines[0]
+    assert "-1.0" not in em_sub4.lines[0]
 
     lane_dot = CpuLaneEmitter(g_fma_f, {}, materialization_plan=plan_dot)
     lane_dot.emit((dot_f,))
     assert lane_dot.lines[0].count("v_fma(") == 2
+    lane_sub = CpuLaneEmitter(g_fma_f, {}, materialization_plan=plan_sub)
+    lane_sub.emit((sub_f,))
+    assert "v_fma(v_neg(a), b, e)" in lane_sub.lines[0]
+    lane_sub4 = CpuLaneEmitter(g_fma_f, {}, materialization_plan=plan_sub4)
+    lane_sub4.emit((sub4_f,))
+    assert "v_fma(v_neg(v_mul(a, b)), c, e)" in lane_sub4.lines[0]
 
     # Compile and execute the rational-power + chained-FMA C++ code to confirm exact parity.
     cpp = tmp_path / "scalar_opt.cpp"
@@ -904,6 +940,9 @@ def test_cbrt_primitive_ad_cse_rational_power_lowering_and_chained_fma(
         "double eval_sub(double a, double b, double e) {\n"
         + "\n".join(em_sub.lines)
         + f"\n  return {em_sub.reference(sub_f)};\n}}\n"
+        "double eval_sub4(double a, double b, double c, double e) {\n"
+        + "\n".join(em_sub4.lines)
+        + f"\n  return {em_sub4.reference(sub4_f)};\n}}\n"
         r"""
 int main() {
   const double r = 1.7;
@@ -915,6 +954,7 @@ int main() {
   assert(std::abs(eval_rat(r) - ref_rat) <= 1e-13 * std::abs(ref_rat));
   assert(std::abs(eval_dot(2.0, 3.0, 4.0, 5.0, 6.0) - 32.0) <= 1e-14);
   assert(std::abs(eval_sub(2.0, 3.0, 10.0) - 4.0) <= 1e-14);
+  assert(std::abs(eval_sub4(2.0, 3.0, 4.0, 30.0) - 6.0) <= 1e-14);
   return 0;
 }
 """,

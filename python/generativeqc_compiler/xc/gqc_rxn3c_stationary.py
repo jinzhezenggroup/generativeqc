@@ -187,7 +187,6 @@ def _emit_subkernel(
     *,
     with_action: bool,
     qualifier: str,
-    prefix: str,
 ) -> str:
     """Differentiate and emit one compact sub-kernel (value or value+action)."""
     n_var = len(variables)
@@ -213,7 +212,6 @@ def _emit_subkernel(
         AlgebraForm.FACTORED_NARY,
         power_lowering=PowerLowering.RATIONAL,
     )
-    del prefix
     emitter = ScalarCEmitter(graph, bindings, coalesce_branches=True)
     emitter.emit(roots)
     refs = [emitter.reference(root) for root in roots]
@@ -295,7 +293,6 @@ def emit_gqc_rxn3c_fast_polarized(
             v_spin,
             with_action=False,
             qualifier=function_qualifier,
-            prefix=helper_prefix,
         ),
         _emit_subkernel(
             f"{helper_prefix}_os_value",
@@ -304,7 +301,6 @@ def emit_gqc_rxn3c_fast_polarized(
             v_os,
             with_action=False,
             qualifier=function_qualifier,
-            prefix=helper_prefix,
         ),
         _emit_subkernel(
             f"{helper_prefix}_os_equal_value",
@@ -313,7 +309,6 @@ def emit_gqc_rxn3c_fast_polarized(
             v_os_eq,
             with_action=False,
             qualifier=function_qualifier,
-            prefix=helper_prefix,
         ),
         f"{function_qualifier} {value_type} {function_name}(",
         "    double rho_a, double rho_b, double sigma_aa, double sigma_ab,",
@@ -399,7 +394,6 @@ def emit_gqc_rxn3c_stationary_header(*, qualifier: str = "__device__ inline") ->
                 v_spin,
                 with_action=with_action,
                 qualifier=qualifier,
-                prefix=prefix,
             )
         )
         g_os, e_os, v_os = _build_opposite_spin_graph(equal_spin=False)
@@ -411,7 +405,6 @@ def emit_gqc_rxn3c_stationary_header(*, qualifier: str = "__device__ inline") ->
                 v_os,
                 with_action=with_action,
                 qualifier=qualifier,
-                prefix=prefix,
             )
         )
         g_os_eq, e_os_eq, v_os_eq = _build_opposite_spin_graph(equal_spin=True)
@@ -423,7 +416,6 @@ def emit_gqc_rxn3c_stationary_header(*, qualifier: str = "__device__ inline") ->
                 v_os_eq,
                 with_action=with_action,
                 qualifier=qualifier,
-                prefix=prefix,
             )
         )
 
