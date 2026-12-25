@@ -550,6 +550,21 @@ def test_gqc_rxn3c_heavy_ecp_cpu_and_cuda_parity() -> None:
         < 1.0e-9
     )
 
+    # An explicit ECP-bearing auxiliary basis must be rejected fail-closed on DF paths.
+    ecp_aux_calc = Calculator(
+        method="gqc-rxn-3c-rks",
+        auxiliary_basis=ecp_basis,
+        device="cpu",
+        density_fitting="cpu",
+        precision="fp64",
+        ks_options=KsOptions(grid=SMALL_GRID),
+    )
+    with pytest.raises(
+        NotImplementedError,
+        match="ECP-free auxiliary|ECP density-fitting",
+    ):
+        ecp_aux_calc.prepare_batch([hi_bohr])
+
     if _cuda_available():
         cuda_res = Calculator(
             device="cuda", density_fitting="cuda", **common
