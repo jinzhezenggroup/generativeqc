@@ -768,3 +768,224 @@ extern "C" int run_gemv_test(
         ctypes.byref(gemm_calls),
     )
     assert rc_neg == 3
+
+
+def test_runtime_aot_direct_swap_post_pack_cse_cross_size_and_openmp(
+    tmp_path: Path,
+) -> None:
+    """Verify direct-swap GEMM packing, post-pack transpose CSE, cross-size arena reuse, and OpenMP unfused CPU loops."""
+    from generativeqc_compiler.tensor import exp, log, sqrt, transpose
+    from generativeqc_compiler.tensor.runtime_aot import (
+        _plan_runtime_program,
+        emit_runtime_aot_cuda_split,
+        pack_gemm_contractions,
+    )
+
+    s_b = IndexSpace("batch_sp", "batch", 2)
+    s_m = IndexSpace("m_sp", "orbital", 3)
+    s_n = IndexSpace("n_sp", "orbital", 4)
+    s_k = IndexSpace("k_sp", "auxiliary", 5)
+    b, m, n, k = Index("b", s_b), Index("m", s_m), Index("n", s_n), Index("k", s_k)
+
+    # 1. Direct-swap GEMM: output is (b, n, m) instead of (b, m, n).
+    #    Also share an operand that requires identical packing transpose across
+    #    two distinct GEMMs so post-pack CSE must deduplicate the transpose.
+    a_mkb = input_tensor("a_mkb", TensorSpec((m, k, b), role="input"))
+    b_bnk = input_tensor("b_bnk", TensorSpec((b, n, k), role="input"))
+    c_bnk = input_tensor("c_bnk", TensorSpec((b, n, k), role="input"))
+    vec_k = input_tensor("vec_k", TensorSpec((k,), role="input"))
+
+    # Both contractions need a_mkb packed as (b, k, m) or (b, m, k) — identical
+    # transpose! Both output (b, n, m) directly via direct-swap without any
+    # post-GEMM output transpose.
+    g1 = einsum("mkb,bnk->bnm", a_mkb, b_bnk)
+    g2 = einsum("mkb,bnk->bnm", a_mkb, c_bnk)
+    # Also test 2D direct-swap: (m, k) x (n, k) -> (n, m)
+    a2 = input_tensor("a2", TensorSpec((m, k), role="input"))
+    b2 = input_tensor("b2", TensorSpec((n, k), role="input"))
+    g2d = einsum("mk,nk->nm", a2, b2)
+    # Multi-space dead intermediate (k-sized) before a disjoint (n, m)-sized output
+    # to exercise cross-size symbolic arena slot merging.
+    k_tmp = exp(vec_k)
+    k_scalar = reduce_sum(k_tmp, (0,))
+    comb = add(g1, g2)
+    # Multi-use intermediate so unfused CPU OpenMP paths run on add/multiply/transpose/log/sqrt.
+    t_comb = transpose(comb, (0, 2, 1))
+    sq = multiply(t_comb, t_comb)
+    pos = add(sq, broadcast(constant(1), t_comb.spec.indices, ()))
+    out_log = log(sqrt(pos))
+    out_2d = add(g2d, broadcast(k_scalar, g2d.spec.indices, ()))
+
+    prog = Program({"t_comb": t_comb, "out_log": out_log, "out_2d": out_2d, "g2d": g2d})
+
+    packed_only = pack_gemm_contractions(prog, allow_batch=True)
+    # Direct-swap must not insert any output transpose after g1, g2, or g2d.
+    assert packed_only.outputs["g2d"].op == "einsum"
+    # Post-pack CSE must deduplicate the shared packing transpose of a_mkb.
+    prepped = prepare_runtime_program(prog, backend="cpu")
+    packed_transposes = sum(
+        1 for node in packed_only.live_nodes if node.op == "transpose"
+    )
+    prepped_transposes = sum(1 for node in prepped.live_nodes if node.op == "transpose")
+    assert prepped_transposes < packed_transposes
+
+    spec = RuntimeShapeSpec.from_spaces(
+        ("nb", "nm", "nn", "nk"),
+        simple_spaces={
+            "batch_sp": "nb",
+            "m_sp": "nm",
+            "n_sp": "nn",
+            "k_sp": "nk",
+        },
+    )
+    plan_no_reuse = _plan_runtime_program(prepped, spec, cross_size_reuse=False)
+    plan_reuse = _plan_runtime_program(prepped, spec, cross_size_reuse=True)
+    assert len(plan_reuse.arena.slots) < len(plan_no_reuse.arena.slots)
+
+    # Emit CPU (with OpenMP pragmas) and CUDA (single + split) headers.
+    cpu_hdr = emit_runtime_aot_cpu(
+        (RuntimeAotFunction("opt_fn", prepped),),
+        spec,
+        namespace="opt_aot_cpu",
+        fuse_elementwise=False,
+    )
+    assert "#pragma omp parallel for" in cpu_hdr
+    assert "std::max(" in cpu_hdr
+
+    cuda_hdr = emit_runtime_aot_cuda(
+        (RuntimeAotFunction("opt_fn", prepped),),
+        spec,
+        namespace="opt_aot_cuda",
+    )
+    assert "CublasExecutionScope" in cuda_hdr
+    assert "cublas_scope.acquire(handle, stream);" in cuda_hdr
+    assert "std::max(" in cuda_hdr
+
+    split_hdr, split_shards = emit_runtime_aot_cuda_split(
+        (RuntimeAotFunction("opt_fn", prepped),),
+        spec,
+        namespace="opt_aot_cuda_split",
+        header_include="opt_split.cuh",
+        shard_count=1,
+    )
+    assert "CublasExecutionScope" in split_hdr
+    assert len(split_shards) == 1
+
+    # Compile CPU header with -fopenmp and execute at a size > 16384 to exercise
+    # the parallel OpenMP unfused paths as well as direct-swap GEMM and cross-size arena.
+    (tmp_path / "opt_aot.hpp").write_text(cpu_hdr)
+    driver = tmp_path / "opt_driver.cpp"
+    driver.write_text(
+        r"""
+#include "opt_aot.hpp"
+#include <cstring>
+#include <vector>
+
+extern "C" int run_opt(
+    std::size_t nb, std::size_t nm, std::size_t nn, std::size_t nk,
+    const double* a_mkb, const double* b_bnk, const double* c_bnk,
+    const double* a2, const double* b2, const double* vec_k,
+    double* t_comb_out, double* out_log_out, double* out_2d_out, double* g2d_out) {
+  try {
+    opt_aot_cpu::opt_fn_Inputs inp{};
+    inp.a2 = a2;
+    inp.a_mkb = a_mkb;
+    inp.b2 = b2;
+    inp.b_bnk = b_bnk;
+    inp.c_bnk = c_bnk;
+    inp.vec_k = vec_k;
+    const std::size_t req = opt_aot_cpu::opt_fn_arena_elements(nb, nm, nn, nk);
+    std::vector<double> arena(req);
+    auto out = opt_aot_cpu::run_opt_fn_cpu(nb, nm, nn, nk, inp, arena.data(), arena.size());
+    std::memcpy(t_comb_out, out.t_comb, nb * nm * nn * sizeof(double));
+    std::memcpy(out_log_out, out.out_log, nb * nm * nn * sizeof(double));
+    std::memcpy(out_2d_out, out.out_2d, nn * nm * sizeof(double));
+    std::memcpy(g2d_out, out.g2d, nn * nm * sizeof(double));
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+"""
+    )
+    compiler = shutil.which("c++")
+    if compiler is None:
+        pytest.skip("host C++ compiler unavailable")
+    launcher = resolve_compiler_cache()
+    obj_path = tmp_path / "opt_driver.o"
+    so_path = tmp_path / "opt_driver.so"
+    res = run_cached_compiler(
+        [
+            compiler,
+            "-std=c++17",
+            "-O2",
+            "-fopenmp",
+            "-fPIC",
+            "-c",
+            str(driver),
+            "-o",
+            str(obj_path),
+        ],
+        300.0,
+        label="runtime_aot omp test",
+        launcher=launcher,
+    )
+    if res.returncode or res.timed_out:
+        raise RuntimeError(res.stderr or res.stdout or "omp compile failed")
+    link = run_cached_compiler(
+        [compiler, "-shared", "-fopenmp", str(obj_path), "-o", str(so_path)],
+        300.0,
+        label="runtime_aot omp link",
+        launcher=launcher,
+    )
+    if link.returncode or link.timed_out:
+        raise RuntimeError(link.stderr or link.stdout or "omp link failed")
+
+    lib = ctypes.CDLL(str(so_path))
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.run_opt.argtypes = [ctypes.c_size_t] * 4 + [dp] * 10
+    lib.run_opt.restype = ctypes.c_int
+
+    rng = np.random.default_rng(20261225)
+    # Test both a small shape and a large (>16384 elements) OpenMP-active shape.
+    for nb, nm, nn, nk in ((3, 5, 4, 6), (4, 64, 72, 16)):
+        a_mkb_arr = rng.normal(scale=0.1, size=(nm, nk, nb))
+        b_bnk_arr = rng.normal(scale=0.1, size=(nb, nn, nk))
+        c_bnk_arr = rng.normal(scale=0.1, size=(nb, nn, nk))
+        a2_arr = rng.normal(scale=0.1, size=(nm, nk))
+        b2_arr = rng.normal(scale=0.1, size=(nn, nk))
+        vec_k_arr = rng.uniform(-0.5, 0.5, size=(nk,))
+
+        t_comb_out = np.zeros((nb, nm, nn))
+        out_log_out = np.zeros((nb, nm, nn))
+        out_2d_out = np.zeros((nn, nm))
+        g2d_out = np.zeros((nn, nm))
+        rc = lib.run_opt(
+            nb,
+            nm,
+            nn,
+            nk,
+            a_mkb_arr.ctypes.data_as(dp),
+            b_bnk_arr.ctypes.data_as(dp),
+            c_bnk_arr.ctypes.data_as(dp),
+            a2_arr.ctypes.data_as(dp),
+            b2_arr.ctypes.data_as(dp),
+            vec_k_arr.ctypes.data_as(dp),
+            t_comb_out.ctypes.data_as(dp),
+            out_log_out.ctypes.data_as(dp),
+            out_2d_out.ctypes.data_as(dp),
+            g2d_out.ctypes.data_as(dp),
+        )
+        assert rc == 0
+
+        ref_g1 = np.einsum("mkb,bnk->bnm", a_mkb_arr, b_bnk_arr)
+        ref_g2 = np.einsum("mkb,bnk->bnm", a_mkb_arr, c_bnk_arr)
+        ref_t_comb = np.transpose(ref_g1 + ref_g2, (0, 2, 1))
+        ref_out_log = np.log(np.sqrt(ref_t_comb * ref_t_comb + 1.0))
+        ref_g2d = np.einsum("mk,nk->nm", a2_arr, b2_arr)
+        ref_out_2d = ref_g2d + float(np.sum(np.exp(vec_k_arr)))
+
+        np.testing.assert_allclose(t_comb_out, ref_t_comb, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(out_log_out, ref_out_log, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(g2d_out, ref_g2d, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(out_2d_out, ref_out_2d, rtol=1e-12, atol=1e-12)

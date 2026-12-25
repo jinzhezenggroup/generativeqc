@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from fractions import Fraction
 from string import ascii_letters
@@ -41,9 +41,10 @@ from .fusion import (
 )
 from .ir import Node, _infer, einsum, transpose
 from .native_arena import SymbolicArenaPlan, plan_symbolic_arena
-from .optimize import prepare_for_backend
-from .program import Program
+from .optimize import prepare_for_backend, rewrite
+from .program import Program, hash_node
 from .scaled_arithmetic import emit_scaled_bilinear
+from .types import spec_to_payload
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -277,21 +278,49 @@ def pack_gemm_contractions(program: Program, *, allow_batch: bool = True) -> Pro
         ):
             mapped[node] = current
             continue
-        left, a_labels = _matrix_operand(
-            current.inputs[0],
-            contract.a_labels,
-            contract.batch_labels,
-            contract.m_labels,
-            contract.k_labels,
+        # When the target output order is (batch, n, m) rather than
+        # (batch, m, n), swap the two operands so the GEMM writes directly into
+        # (batch, n, m) with zero post-GEMM output transpose.  Because scalar
+        # multiplication is commutative and k_labels order is preserved, this
+        # rewrite is bit-exact.
+        swap_operands = (
+            bool(contract.m_labels)
+            and bool(contract.n_labels)
+            and contract.output_labels
+            == contract.batch_labels + contract.n_labels + contract.m_labels
         )
-        right, b_labels = _matrix_operand(
-            current.inputs[1],
-            contract.b_labels,
-            contract.batch_labels,
-            contract.k_labels,
-            contract.n_labels,
-        )
-        out_order = contract.c_order
+        if swap_operands:
+            left, a_labels = _matrix_operand(
+                current.inputs[1],
+                contract.b_labels,
+                contract.batch_labels,
+                contract.n_labels,
+                contract.k_labels,
+            )
+            right, b_labels = _matrix_operand(
+                current.inputs[0],
+                contract.a_labels,
+                contract.batch_labels,
+                contract.k_labels,
+                contract.m_labels,
+            )
+            out_order = contract.output_labels
+        else:
+            left, a_labels = _matrix_operand(
+                current.inputs[0],
+                contract.a_labels,
+                contract.batch_labels,
+                contract.m_labels,
+                contract.k_labels,
+            )
+            right, b_labels = _matrix_operand(
+                current.inputs[1],
+                contract.b_labels,
+                contract.batch_labels,
+                contract.k_labels,
+                contract.n_labels,
+            )
+            out_order = contract.c_order
         used = sorted({*a_labels, *b_labels, *out_order})
         if len(used) > len(ascii_letters):
             mapped[node] = current
@@ -315,6 +344,176 @@ def pack_gemm_contractions(program: Program, *, allow_batch: bool = True) -> Pro
     )
 
 
+def _same_post_pack_node(left: Node, right: Node) -> bool:
+    """Exact semantic equivalence guard for post-pack value numbering."""
+    return (
+        left.op == right.op
+        and spec_to_payload(left.spec, logical=True)
+        == spec_to_payload(right.spec, logical=True)
+        and left.attributes == right.attributes
+        and len(left.inputs) == len(right.inputs)
+        and all(a is b for a, b in zip(left.inputs, right.inputs, strict=True))
+    )
+
+
+def _peak_safe_post_pack_cse(program: Program) -> Program:
+    """Deduplicate post-packing nodes without inflating symbolic peak arena memory.
+
+    Unbounded CSE on high-rank (rank >= 3) operand-packing transposes can extend
+    a transposed buffer's live range across hundreds of intervening operations
+    and increase peak arena memory on large VJP/Lambda graphs.  This pass:
+
+    1. Collapses view chains (``transpose(transpose(...))`` and identity
+       transposes) unconditionally.
+    2. Computes the fusion-aware per-symbolic-shape live-count curve and peak
+       along ``program.dependency_order``.
+    3. Deduplicates non-transpose nodes (including duplicate GEMMs) and
+       low-rank (rank <= 2) transposes unconditionally.
+    4. Deduplicates identical high-rank (rank >= 3) transposes only when
+       extending the earlier representative's live range across the intervening
+       gap stays within the existing symbolic peak live count for that shape.
+    """
+    cur = rewrite(rewrite(program, "view_canonicalization"), "identity_transposes")
+    nodes = cur.dependency_order
+    if not nodes:
+        return cur
+    pos = {node: idx for idx, node in enumerate(nodes)}
+    outputs = frozenset(cur.outputs.values())
+    n_nodes = len(nodes)
+    fusion = plan_elementwise_fusion(cur, nodes)
+    absorbed = fusion.absorbed
+
+    def _shape_key(node: Node) -> tuple[tuple[str, int, int], ...]:
+        return tuple(
+            sorted((idx.space.name, idx.start, idx.stop) for idx in node.spec.indices)
+        )
+
+    # Expand effective reads through absorbed elementwise nodes identically to
+    # plan_symbolic_arena so live curves reflect true materialized arena slots.
+    expanded_reads: dict[Node, tuple[Node, ...]] = {}
+    for node in nodes:
+        reads: list[Node] = []
+        seen_reads: set[Node] = set()
+        for src in node.inputs:
+            if src in absorbed:
+                for transitive in expanded_reads[src]:
+                    if transitive not in seen_reads:
+                        seen_reads.add(transitive)
+                        reads.append(transitive)
+            elif src not in seen_reads:
+                seen_reads.add(src)
+                reads.append(src)
+        expanded_reads[node] = tuple(reads)
+
+    last_use: dict[Node, int] = {node: pos[node] for node in nodes}
+    for idx, node in enumerate(nodes):
+        if node in absorbed:
+            continue
+        for src in expanded_reads[node]:
+            last_use[src] = max(last_use[src], idx)
+    for out in outputs:
+        last_use[out] = n_nodes - 1
+
+    live_curves: dict[tuple[tuple[str, int, int], ...], list[int]] = {}
+    for node in nodes:
+        if node.op == "input" or node in absorbed:
+            continue
+        sk = _shape_key(node)
+        curve = live_curves.get(sk)
+        if curve is None:
+            curve = [0] * n_nodes
+            live_curves[sk] = curve
+        start, stop = pos[node], last_use[node]
+        for step in range(start, stop + 1):
+            curve[step] += 1
+    peaks = {sk: (max(curve) if curve else 0) for sk, curve in live_curves.items()}
+
+    replacements: dict[Node, Node] = {}
+    hashes: dict[Node, str] = {}
+    by_digest: dict[str, list[Node]] = defaultdict(list)
+    trans_reps: dict[str, list[tuple[Node, int]]] = defaultdict(list)
+    changed = False
+
+    for idx, node in enumerate(nodes):
+        new_inputs = tuple(replacements[src] for src in node.inputs)
+        updated = node
+        if new_inputs != node.inputs:
+            updated = Node(
+                node.op,
+                new_inputs,
+                _infer(node.op, new_inputs, node.attrs, node.spec),
+                node.attributes,
+            )
+            changed = True
+        digest = hash_node(updated, hashes)
+        if (
+            updated.op == "transpose"
+            and len(updated.spec.indices) >= 3
+            and node not in absorbed
+        ):
+            sk = _shape_key(updated)
+            curve = live_curves.get(sk)
+            peak = peaks.get(sk, 0)
+            curr_last = last_use[node]
+            chosen: Node | None = None
+            reps = trans_reps[digest]
+            # Prefer the most recent semantically identical representative to
+            # minimize live-range extension.
+            for r_idx in range(len(reps) - 1, -1, -1):
+                rep, rep_last = reps[r_idx]
+                if not _same_post_pack_node(rep, updated):
+                    continue
+                gap_start = rep_last + 1
+                gap_end = idx
+                if (
+                    curve is None
+                    or gap_start >= gap_end
+                    or all(
+                        curve[step] + 1 <= peak for step in range(gap_start, gap_end)
+                    )
+                ):
+                    if curve is not None:
+                        for step in range(gap_start, gap_end):
+                            curve[step] += 1
+                        overlap_end = min(rep_last, curr_last)
+                        for step in range(idx, overlap_end + 1):
+                            curve[step] -= 1
+                    reps[r_idx] = (rep, max(rep_last, curr_last))
+                    chosen = rep
+                    break
+            if chosen is not None:
+                replacements[node] = chosen
+                changed = True
+            else:
+                hashes[updated] = digest
+                reps.append((updated, curr_last))
+                replacements[node] = updated
+        else:
+            existing = next(
+                (
+                    cand
+                    for cand in by_digest[digest]
+                    if _same_post_pack_node(cand, updated)
+                ),
+                None,
+            )
+            if existing is not None:
+                replacements[node] = existing
+                changed = True
+            else:
+                hashes[updated] = digest
+                by_digest[digest].append(updated)
+                replacements[node] = updated
+
+    if not changed:
+        return rewrite(cur, "dead_nodes")
+    rebuilt = Program(
+        {name: replacements[out] for name, out in cur.outputs.items()},
+        provenance=dict(cur.provenance),
+    )
+    return rewrite(rebuilt, "dead_nodes")
+
+
 def prepare_runtime_program(
     program: Program,
     *,
@@ -328,7 +527,16 @@ def prepare_runtime_program(
         program, backend, preserve_reduction_order=preserve_reduction_order
     )
     if pack_gemm:
-        prepared = pack_gemm_contractions(prepared, allow_batch=allow_batch_gemm)
+        packed = pack_gemm_contractions(prepared, allow_batch=allow_batch_gemm)
+        # Deduplicate identical operand-packing transposes (guarded so high-rank
+        # live ranges never raise symbolic peak arena memory) and collapse
+        # chained transposes across GEMM boundaries.  These exact passes
+        # preserve every packed GEMM layout and reduction order bit-for-bit.
+        packed = _peak_safe_post_pack_cse(packed)
+        prepared = Program(
+            packed.outputs,
+            provenance={**prepared.provenance, **packed.provenance},
+        )
     return Program(
         prepared.outputs,
         provenance={
@@ -601,6 +809,7 @@ def _plan_runtime_program(
     shape_spec: RuntimeShapeSpec,
     *,
     fuse_elementwise: bool = True,
+    cross_size_reuse: bool = True,
 ) -> _PreparedProgramPlan:
     """Plan execution order, optional elementwise fusion, and symbolic arena together."""
     nodes = _execution_nodes(program)
@@ -610,6 +819,7 @@ def _plan_runtime_program(
         dimension_symbol=shape_spec.dimension_for_index,
         execution_nodes=nodes,
         absorbed_nodes=() if fusion is None else fusion.absorbed,
+        cross_size_reuse=cross_size_reuse,
     )
     return _PreparedProgramPlan(nodes=nodes, fusion=fusion, arena=arena)
 
@@ -1221,8 +1431,15 @@ def _emit_nested_loops(
     *,
     base_indent: str = "  ",
     track_flat: bool = False,
+    omp_parallel: bool = False,
+    size_expr: str | None = None,
 ) -> list[str]:
-    """Emit division-free nested loops over symbolic extents (no flat % /)."""
+    """Emit division-free nested loops over symbolic extents (no flat % /).
+
+    When ``omp_parallel=True`` and ``track_flat=True``, each outer iteration
+    computes its starting flat offset directly from outer loop coordinates so
+    OpenMP parallel execution is completely race-free and division-free.
+    """
     if not dims:
         if track_flat:
             return [
@@ -1232,7 +1449,65 @@ def _emit_nested_loops(
                 f"{base_indent}}}",
             ]
         return [f"{base_indent}{line}" for line in body_lines]
-    lines: list[str] = []
+    if omp_parallel and track_flat:
+        total_expr = size_expr if size_expr is not None else _product_expr(dims)
+        lines = [
+            f"{base_indent}{{",
+            f"{base_indent}  const std::size_t aot_n = {total_expr};",
+        ]
+        if len(dims) == 1:
+            lines += [
+                "#ifdef _OPENMP",
+                "#pragma omp parallel for schedule(static) if(aot_n >= 16384)",
+                "#endif",
+                f"{base_indent}  for (std::size_t {vars_[0]} = 0; {vars_[0]} < ({dims[0]}); ++{vars_[0]}) {{",
+                f"{base_indent}    const std::size_t flat = {vars_[0]};",
+                *(f"{base_indent}    {line}" for line in body_lines),
+                f"{base_indent}  }}",
+                f"{base_indent}}}",
+            ]
+            return lines
+        inner_stride = _product_expr(dims[2:])
+        if len(dims) > 2:
+            lines.append(
+                f"{base_indent}  const std::size_t aot_stride = {inner_stride};"
+            )
+        lines += [
+            "#ifdef _OPENMP",
+            "#pragma omp parallel for collapse(2) schedule(static) if(aot_n >= 16384)",
+            "#endif",
+            f"{base_indent}  for (std::size_t {vars_[0]} = 0; {vars_[0]} < ({dims[0]}); ++{vars_[0]}) {{",
+            f"{base_indent}    for (std::size_t {vars_[1]} = 0; {vars_[1]} < ({dims[1]}); ++{vars_[1]}) {{",
+        ]
+        if len(dims) == 2:
+            lines.append(
+                f"{base_indent}      const std::size_t flat = {vars_[0]} * ({dims[1]}) + {vars_[1]};"
+            )
+            for line in body_lines:
+                lines.append(f"{base_indent}      {line}")
+        else:
+            lines.append(
+                f"{base_indent}      std::size_t flat = ({vars_[0]} * ({dims[1]}) + {vars_[1]}) * aot_stride;"
+            )
+            indent = f"{base_indent}      "
+            for var, dim in zip(vars_[2:], dims[2:], strict=True):
+                lines.append(
+                    f"{indent}for (std::size_t {var} = 0; {var} < ({dim}); ++{var}) {{"
+                )
+                indent += "  "
+            for line in body_lines:
+                lines.append(f"{indent}{line}")
+            lines.append(f"{indent}++flat;")
+            for _ in dims[2:]:
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
+        lines += [
+            f"{base_indent}    }}",
+            f"{base_indent}  }}",
+            f"{base_indent}}}",
+        ]
+        return lines
+    lines = []
     indent = base_indent
     if track_flat:
         lines.append(f"{indent}{{")
@@ -1284,37 +1559,62 @@ def _emit_cpu_node(
             f"{_fraction_hex(coeff)} * {names[src]}[i]"
             for src, coeff in zip(node.inputs, node.attrs["coefficients"], strict=True)
         ]
-        # Keep the arithmetic loop exception-free so GCC/Clang auto-vectorize it,
-        # then audit finiteness in a separate pass preserving fail-closed semantics.
+        # Single-pass exception-free loop enables GCC/Clang auto-vectorization
+        # and OpenMP scaling while preserving fail-closed finiteness checks.
         lines += [
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f"    {out_ptr}[i] = {' + '.join(terms)};",
-            "  }",
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT add");',
+            "  {",
+            f"    const std::size_t aot_n = {size};",
+            "    int aot_err = 0;",
+            "#ifdef _OPENMP",
+            "#pragma omp parallel for reduction(|:aot_err) if(aot_n >= 16384)",
+            "#endif",
+            "    for (std::size_t i = 0; i < aot_n; ++i) {",
+            f"      const double aot_v = {' + '.join(terms)};",
+            f"      {out_ptr}[i] = aot_v;",
+            "      if (!std::isfinite(aot_v)) aot_err = 1;",
+            "    }",
+            '    if (aot_err) throw std::runtime_error("nonfinite AOT add");',
             "  }",
         ]
     elif op == "multiply":
         a, b = names[node.inputs[0]], names[node.inputs[1]]
         lines += [
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f"    {out_ptr}[i] = {a}[i] * {b}[i];",
-            "  }",
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT multiply");',
+            "  {",
+            f"    const std::size_t aot_n = {size};",
+            "    int aot_err = 0;",
+            "#ifdef _OPENMP",
+            "#pragma omp parallel for reduction(|:aot_err) if(aot_n >= 16384)",
+            "#endif",
+            "    for (std::size_t i = 0; i < aot_n; ++i) {",
+            f"      const double aot_v = {a}[i] * {b}[i];",
+            f"      {out_ptr}[i] = aot_v;",
+            "      if (!std::isfinite(aot_v)) aot_err = 1;",
+            "    }",
+            '    if (aot_err) throw std::runtime_error("nonfinite AOT multiply");',
             "  }",
         ]
     elif op == "divide":
         a, b = names[node.inputs[0]], names[node.inputs[1]]
         lines += [
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f'    if ({b}[i] == 0.0) throw std::runtime_error("zero AOT denominator");',
-            "  }",
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f"    {out_ptr}[i] = {a}[i] / {b}[i];",
-            "  }",
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT divide");',
+            "  {",
+            f"    const std::size_t aot_n = {size};",
+            "    int aot_err_zero = 0;",
+            "    int aot_err_nf = 0;",
+            "#ifdef _OPENMP",
+            "#pragma omp parallel for reduction(|:aot_err_zero, aot_err_nf) if(aot_n >= 16384)",
+            "#endif",
+            "    for (std::size_t i = 0; i < aot_n; ++i) {",
+            f"      const double aot_den = {b}[i];",
+            "      if (aot_den == 0.0) {",
+            "        aot_err_zero = 1;",
+            "      } else {",
+            f"        const double aot_v = {a}[i] / aot_den;",
+            f"        {out_ptr}[i] = aot_v;",
+            "        if (!std::isfinite(aot_v)) aot_err_nf = 1;",
+            "      }",
+            "    }",
+            '    if (aot_err_zero) throw std::runtime_error("zero AOT denominator");',
+            '    if (aot_err_nf) throw std::runtime_error("nonfinite AOT divide");',
             "  }",
         ]
     elif op == "power":
@@ -1322,46 +1622,83 @@ def _emit_cpu_node(
         exp_frac = Fraction(*node.attrs["exponent"])
         exp_hex = float(exp_frac).hex()
         if exp_frac == 2:
-            expr = f"{a}[i] * {a}[i]"
+            expr = "aot_base * aot_base"
         elif exp_frac == -1:
-            expr = f"1.0 / {a}[i]"
+            expr = "1.0 / aot_base"
         elif exp_frac == Fraction(1, 2):
-            expr = f"std::sqrt({a}[i])"
+            expr = "std::sqrt(aot_base)"
         elif exp_frac == Fraction(-1, 2):
-            expr = f"1.0 / std::sqrt({a}[i])"
+            expr = "1.0 / std::sqrt(aot_base)"
         else:
-            expr = f"std::pow({a}[i], {exp_hex})"
+            expr = f"std::pow(aot_base, {exp_hex})"
         lines += [
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f'    if (!({a}[i] > 0.0) || !std::isfinite({a}[i])) throw std::runtime_error("nonpositive AOT power base");',
-            "  }",
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f"    {out_ptr}[i] = {expr};",
-            "  }",
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT power");',
+            "  {",
+            f"    const std::size_t aot_n = {size};",
+            "    int aot_err_dom = 0;",
+            "    int aot_err_nf = 0;",
+            "#ifdef _OPENMP",
+            "#pragma omp parallel for reduction(|:aot_err_dom, aot_err_nf) if(aot_n >= 16384)",
+            "#endif",
+            "    for (std::size_t i = 0; i < aot_n; ++i) {",
+            f"      const double aot_base = {a}[i];",
+            "      if (!(aot_base > 0.0) || !std::isfinite(aot_base)) {",
+            "        aot_err_dom = 1;",
+            "      } else {",
+            f"        const double aot_v = {expr};",
+            f"        {out_ptr}[i] = aot_v;",
+            "        if (!std::isfinite(aot_v)) aot_err_nf = 1;",
+            "      }",
+            "    }",
+            '    if (aot_err_dom) throw std::runtime_error("nonpositive AOT power base");',
+            '    if (aot_err_nf) throw std::runtime_error("nonfinite AOT power");',
             "  }",
         ]
     elif op in ("sqrt", "exp", "log"):
         a = names[node.inputs[0]]
         if op == "sqrt":
-            lines += [
-                f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-                f'    if (!({a}[i] >= 0.0)) throw std::runtime_error("negative AOT sqrt");',
-                "  }",
-            ]
+            dom_cond = "!(aot_arg >= 0.0)"
+            dom_msg = "negative AOT sqrt"
         elif op == "log":
+            dom_cond = "!(aot_arg > 0.0)"
+            dom_msg = "nonpositive AOT log"
+        else:
+            dom_cond = None
+            dom_msg = ""
+        lines += [
+            "  {",
+            f"    const std::size_t aot_n = {size};",
+            *(["    int aot_err_dom = 0;"] if dom_cond is not None else []),
+            "    int aot_err_nf = 0;",
+            "#ifdef _OPENMP",
+            f"#pragma omp parallel for reduction(|:{'aot_err_dom, aot_err_nf' if dom_cond is not None else 'aot_err_nf'}) if(aot_n >= 16384)",
+            "#endif",
+            "    for (std::size_t i = 0; i < aot_n; ++i) {",
+            f"      const double aot_arg = {a}[i];",
+        ]
+        if dom_cond is not None:
             lines += [
-                f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-                f'    if (!({a}[i] > 0.0)) throw std::runtime_error("nonpositive AOT log");',
-                "  }",
+                f"      if ({dom_cond}) {{",
+                "        aot_err_dom = 1;",
+                "      } else {",
+                f"        const double aot_v = std::{op}(aot_arg);",
+                f"        {out_ptr}[i] = aot_v;",
+                "        if (!std::isfinite(aot_v)) aot_err_nf = 1;",
+                "      }",
+            ]
+        else:
+            lines += [
+                f"      const double aot_v = std::{op}(aot_arg);",
+                f"      {out_ptr}[i] = aot_v;",
+                "      if (!std::isfinite(aot_v)) aot_err_nf = 1;",
             ]
         lines += [
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f"    {out_ptr}[i] = std::{op}({a}[i]);",
-            "  }",
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT {op}");',
+            "    }",
+            *(
+                [f'    if (aot_err_dom) throw std::runtime_error("{dom_msg}");']
+                if dom_cond is not None
+                else []
+            ),
+            f'    if (aot_err_nf) throw std::runtime_error("nonfinite AOT {op}");',
             "  }",
         ]
     elif op == "scaled_bilinear":
@@ -1395,6 +1732,8 @@ def _emit_cpu_node(
             out_coords,
             [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
             track_flat=True,
+            omp_parallel=True,
+            size_expr=size,
         )
     elif op == "broadcast":
         src = node.inputs[0]
@@ -1408,6 +1747,8 @@ def _emit_cpu_node(
             coords,
             [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
             track_flat=True,
+            omp_parallel=True,
+            size_expr=size,
         )
     elif op == "reduce":
         src = node.inputs[0]
@@ -1453,6 +1794,8 @@ def _emit_cpu_node(
             vars_,
             [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
             track_flat=True,
+            omp_parallel=True,
+            size_expr=size,
         )
     elif op == "scatter_add":
         src = node.inputs[0]
@@ -1524,6 +1867,8 @@ def _emit_cpu_node(
             vars_,
             [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
             track_flat=True,
+            omp_parallel=True,
+            size_expr=size,
         )
     elif op == "concat":
         axis = node.attrs["axis"]
@@ -1582,7 +1927,14 @@ def _emit_cpu_node(
             body.append(
                 f"{out_ptr}[flat] = {_fraction_hex(node.attrs['coefficient'])} * sum;"
             )
-            lines += _emit_nested_loops(out_dims, out_vars, body, track_flat=True)
+            lines += _emit_nested_loops(
+                out_dims,
+                out_vars,
+                body,
+                track_flat=True,
+                omp_parallel=bool(out_dims),
+                size_expr=size,
+            )
             lines += [
                 f"  for (std::size_t i = 0; i < {size}; ++i) {{",
                 f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT einsum");',
@@ -1903,6 +2255,7 @@ def _emit_cpu_bundle_declarations(
     banner: str,
     inline_bodies: bool,
     fuse_elementwise: bool = True,
+    cross_size_reuse: bool = True,
 ) -> tuple[
     list[str],
     list[
@@ -1920,9 +2273,10 @@ def _emit_cpu_bundle_declarations(
     header_lines = [
         f"// {banner}",
         "#pragma once",
+        "#include <algorithm>",
     ]
     if inline_bodies:
-        header_lines += ["#include <algorithm>", "#include <cmath>"]
+        header_lines.append("#include <cmath>")
     header_lines += [
         "#include <cstddef>",
         "#include <cstdint>",
@@ -1975,14 +2329,20 @@ def _emit_cpu_bundle_declarations(
                 "};",
             ]
         main_plan = _plan_runtime_program(
-            fn.program, shape_spec, fuse_elementwise=fuse_elementwise
+            fn.program,
+            shape_spec,
+            fuse_elementwise=fuse_elementwise,
+            cross_size_reuse=cross_size_reuse,
         )
         arena = main_plan.arena
         spec_plans: dict[str, _PreparedProgramPlan] = {}
         spec_arenas: dict[str, SymbolicArenaPlan] = {}
         for spec in fn.specializations:
             s_plan = _plan_runtime_program(
-                spec.program, shape_spec, fuse_elementwise=fuse_elementwise
+                spec.program,
+                shape_spec,
+                fuse_elementwise=fuse_elementwise,
+                cross_size_reuse=cross_size_reuse,
             )
             spec_plans[spec.suffix] = s_plan
             spec_arenas[spec.suffix] = s_plan.arena
@@ -2065,6 +2425,7 @@ def emit_runtime_aot_cpu_split(
     shard_count: int,
     banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
     fuse_elementwise: bool = True,
+    cross_size_reuse: bool = True,
 ) -> tuple[str, tuple[str, ...]]:
     """Emit a compact declaration header plus ``shard_count`` parallel CPU ``.cpp`` TUs."""
     fn_list = tuple(functions)
@@ -2078,6 +2439,7 @@ def emit_runtime_aot_cpu_split(
         banner=banner,
         inline_bodies=False,
         fuse_elementwise=fuse_elementwise,
+        cross_size_reuse=cross_size_reuse,
     )
     header_lines.append(f"}}  // namespace {namespace}")
     prepared_by_name = {entry[0].name: entry for entry in prepared}
@@ -2127,6 +2489,7 @@ def emit_runtime_aot_cpu(
     namespace: str,
     banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
     fuse_elementwise: bool = True,
+    cross_size_reuse: bool = True,
 ) -> str:
     """Emit a self-contained dynamic-dimension FP64 C++ header with host BLAS GEMM."""
     fn_list = tuple(functions)
@@ -2172,14 +2535,20 @@ def emit_runtime_aot_cpu(
                 "};",
             ]
         main_plan = _plan_runtime_program(
-            fn.program, shape_spec, fuse_elementwise=fuse_elementwise
+            fn.program,
+            shape_spec,
+            fuse_elementwise=fuse_elementwise,
+            cross_size_reuse=cross_size_reuse,
         )
         arena = main_plan.arena
         spec_plans: dict[str, _PreparedProgramPlan] = {}
         spec_arenas: dict[str, SymbolicArenaPlan] = {}
         for spec in fn.specializations:
             s_plan = _plan_runtime_program(
-                spec.program, shape_spec, fuse_elementwise=fuse_elementwise
+                spec.program,
+                shape_spec,
+                fuse_elementwise=fuse_elementwise,
+                cross_size_reuse=cross_size_reuse,
             )
             spec_plans[spec.suffix] = s_plan
             spec_arenas[spec.suffix] = s_plan.arena
@@ -2271,6 +2640,7 @@ def _emit_cuda_helpers(*, include_scaled_bilinear: bool) -> list[str]:
         "  if (status != CUBLAS_STATUS_SUCCESS) throw std::runtime_error(msg);",
         "}",
         "inline void run_cuda_row_major_gemm(cublasHandle_t handle, cudaStream_t stream,",
+        "                                    generativeqc::tensor::detail::CublasExecutionScope& cublas_scope,",
         "                                    bool trans_a, bool trans_b,",
         "                                    std::size_t batch, std::size_t m, std::size_t n, std::size_t k,",
         "                                    double alpha, const double* a, const double* b, double* c) {",
@@ -2290,20 +2660,9 @@ def _emit_cuda_helpers(*, include_scaled_bilinear: bool) -> list[str]:
         "  const int lda = cuda_checked_int(trans_a ? m : k);",
         "  const int ldc = cu_m;",
         "  const double beta = 0.0;",
-        "  // Serialize stream binding and cuBLAS GEMM submission across host threads",
-        "  // that share one cuBLAS handle, verify host pointer mode without mutating",
-        "  // caller state, and restore any prior handle stream on scope exit.",
-        "  std::lock_guard<std::mutex> cublas_lock(generativeqc::tensor::detail::cublas_handle_mutex());",
-        "  cublasPointerMode_t pointer_mode = CUBLAS_POINTER_MODE_HOST;",
-        '  check_cublas_call(cublasGetPointerMode(handle, &pointer_mode), "cuBLAS get pointer mode");',
-        "  if (pointer_mode != CUBLAS_POINTER_MODE_HOST) {",
-        '    throw std::invalid_argument("cuBLAS handle must use CUBLAS_POINTER_MODE_HOST");',
-        "  }",
-        "  cudaStream_t bound_stream = nullptr;",
-        '  check_cublas_call(cublasGetStream(handle, &bound_stream), "cuBLAS get stream");',
-        "  if (bound_stream != stream) {",
-        '    throw std::invalid_argument("cuBLAS handle must already be bound to the requested CUDA stream");',
-        "  }",
+        "  // Acquire the handle mutex and validate host pointer mode / stream binding",
+        "  // at most once per AOT function invocation instead of per-GEMM.",
+        "  cublas_scope.acquire(handle, stream);",
         "  if (batch == 1) {",
         "    check_cublas_call(cublasDgemm(handle, op_b, op_a, cu_m, cu_n, cu_k,",
         '                                  &alpha, b, ldb, a, lda, &beta, c, ldc), "cuBLAS Dgemm");',
@@ -2374,7 +2733,7 @@ def _emit_cuda_node(
             a, b = names[node.inputs[0]], names[node.inputs[1]]
             return [
                 (
-                    f"  run_cuda_row_major_gemm(handle, stream, {'true' if recipe.a_trans else 'false'}, "
+                    f"  run_cuda_row_major_gemm(handle, stream, cublas_scope, {'true' if recipe.a_trans else 'false'}, "
                     f"{'true' if recipe.b_trans else 'false'}, {recipe.batch_expr}, "
                     f"{recipe.m_expr}, {recipe.n_expr}, {recipe.k_expr}, "
                     f"{recipe.alpha_hex}, {a}, {b}, {out_ptr});"
@@ -3239,6 +3598,50 @@ def _emit_cuda_program_body(
     return body_lines
 
 
+def _emit_cublas_scope_decls() -> list[str]:
+    """Emit shared process-wide cuBLAS mutex and once-per-call validation guard."""
+    return [
+        "#ifndef GENERATIVEQC_TENSOR_AOT_CUBLAS_MUTEX_DEFINED",
+        "#define GENERATIVEQC_TENSOR_AOT_CUBLAS_MUTEX_DEFINED",
+        "namespace generativeqc::tensor::detail {",
+        "inline std::mutex& cublas_handle_mutex() {",
+        "  static std::mutex mutex;",
+        "  return mutex;",
+        "}",
+        "}  // namespace generativeqc::tensor::detail",
+        "#endif",
+        "#ifndef GENERATIVEQC_TENSOR_AOT_CUBLAS_SCOPE_DEFINED",
+        "#define GENERATIVEQC_TENSOR_AOT_CUBLAS_SCOPE_DEFINED",
+        "namespace generativeqc::tensor::detail {",
+        "struct CublasExecutionScope {",
+        "  std::unique_lock<std::mutex> lock;",
+        "  bool validated = false;",
+        "  CublasExecutionScope() : lock(cublas_handle_mutex(), std::defer_lock) {}",
+        "  void acquire(cublasHandle_t handle, cudaStream_t stream) {",
+        "    if (validated) return;",
+        "    lock.lock();",
+        "    cublasPointerMode_t pointer_mode = CUBLAS_POINTER_MODE_HOST;",
+        "    if (cublasGetPointerMode(handle, &pointer_mode) != CUBLAS_STATUS_SUCCESS) {",
+        '      throw std::runtime_error("cuBLAS get pointer mode");',
+        "    }",
+        "    if (pointer_mode != CUBLAS_POINTER_MODE_HOST) {",
+        '      throw std::invalid_argument("cuBLAS handle must use CUBLAS_POINTER_MODE_HOST");',
+        "    }",
+        "    cudaStream_t bound_stream = nullptr;",
+        "    if (cublasGetStream(handle, &bound_stream) != CUBLAS_STATUS_SUCCESS) {",
+        '      throw std::runtime_error("cuBLAS get stream");',
+        "    }",
+        "    if (bound_stream != stream) {",
+        '      throw std::invalid_argument("cuBLAS handle must already be bound to the requested CUDA stream");',
+        "    }",
+        "    validated = true;",
+        "  }",
+        "};",
+        "}  // namespace generativeqc::tensor::detail",
+        "#endif",
+    ]
+
+
 def emit_runtime_aot_cuda(
     functions: Iterable[RuntimeAotFunction],
     shape_spec: RuntimeShapeSpec,
@@ -3246,6 +3649,7 @@ def emit_runtime_aot_cuda(
     namespace: str,
     banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
     fuse_elementwise: bool = True,
+    cross_size_reuse: bool = True,
 ) -> str:
     """Emit a self-contained dynamic-dimension FP64 CUDA/cuBLAS header."""
     fn_list = tuple(functions)
@@ -3280,14 +3684,20 @@ def emit_runtime_aot_cuda(
                 "};",
             ]
         main_plan = _plan_runtime_program(
-            fn.program, shape_spec, fuse_elementwise=fuse_elementwise
+            fn.program,
+            shape_spec,
+            fuse_elementwise=fuse_elementwise,
+            cross_size_reuse=cross_size_reuse,
         )
         arena = main_plan.arena
         spec_plans: dict[str, _PreparedProgramPlan] = {}
         spec_arenas: dict[str, SymbolicArenaPlan] = {}
         for spec in fn.specializations:
             s_plan = _plan_runtime_program(
-                spec.program, shape_spec, fuse_elementwise=fuse_elementwise
+                spec.program,
+                shape_spec,
+                fuse_elementwise=fuse_elementwise,
+                cross_size_reuse=cross_size_reuse,
             )
             spec_plans[spec.suffix] = s_plan
             spec_arenas[spec.suffix] = s_plan.arena
@@ -3318,6 +3728,8 @@ def emit_runtime_aot_cuda(
             '  if (required && !arena) throw std::invalid_argument("null AOT CUDA arena");',
             '  if (arena_elements < required) throw std::length_error("AOT CUDA arena too small");',
             '  if (!handle) throw std::invalid_argument("null cuBLAS handle");',
+            "  generativeqc::tensor::detail::CublasExecutionScope cublas_scope;",
+            "  (void)cublas_scope;",
         ]
         for spec in fn.specializations:
             s_plan = spec_plans[spec.suffix]
@@ -3346,6 +3758,7 @@ def emit_runtime_aot_cuda(
     lines = [
         f"// {banner}",
         "#pragma once",
+        "#include <algorithm>",
         "#include <cmath>",
         "#include <cstddef>",
         "#include <cstdint>",
@@ -3355,15 +3768,7 @@ def emit_runtime_aot_cuda(
         "#include <limits>",
         "#include <mutex>",
         "#include <stdexcept>",
-        "#ifndef GENERATIVEQC_TENSOR_AOT_CUBLAS_MUTEX_DEFINED",
-        "#define GENERATIVEQC_TENSOR_AOT_CUBLAS_MUTEX_DEFINED",
-        "namespace generativeqc::tensor::detail {",
-        "inline std::mutex& cublas_handle_mutex() {",
-        "  static std::mutex mutex;",
-        "  return mutex;",
-        "}",
-        "}  // namespace generativeqc::tensor::detail",
-        "#endif",
+        *_emit_cublas_scope_decls(),
         *_common_preamble(namespace, include_scaled_bilinear=False),
         *_emit_cuda_helpers(include_scaled_bilinear=has_scaled),
         *kernels,
@@ -3435,6 +3840,7 @@ def emit_runtime_aot_cuda_split(
     shard_count: int,
     banner: str = "Generated by generativeqc_compiler.tensor.runtime_aot; do not edit.",
     fuse_elementwise: bool = True,
+    cross_size_reuse: bool = True,
 ) -> tuple[str, tuple[str, ...]]:
     """Emit a compact declaration header plus ``shard_count`` parallel CUDA ``.cu`` TUs.
 
@@ -3454,13 +3860,16 @@ def emit_runtime_aot_cuda_split(
     header_lines = [
         f"// {banner}",
         "#pragma once",
+        "#include <algorithm>",
         "#include <cstddef>",
         "#include <cstdint>",
         "#include <cublas_v2.h>",
         "#include <cuda_runtime.h>",
         "#include <initializer_list>",
         "#include <limits>",
+        "#include <mutex>",
         "#include <stdexcept>",
+        *_emit_cublas_scope_decls(),
         *_common_preamble(namespace, include_scaled_bilinear=False),
     ]
     emitted_structs: set[str] = set()
@@ -3494,14 +3903,20 @@ def emit_runtime_aot_cuda_split(
                 "};",
             ]
         main_plan = _plan_runtime_program(
-            fn.program, shape_spec, fuse_elementwise=fuse_elementwise
+            fn.program,
+            shape_spec,
+            fuse_elementwise=fuse_elementwise,
+            cross_size_reuse=cross_size_reuse,
         )
         arena = main_plan.arena
         spec_plans: dict[str, _PreparedProgramPlan] = {}
         spec_arenas: dict[str, SymbolicArenaPlan] = {}
         for spec in fn.specializations:
             s_plan = _plan_runtime_program(
-                spec.program, shape_spec, fuse_elementwise=fuse_elementwise
+                spec.program,
+                shape_spec,
+                fuse_elementwise=fuse_elementwise,
+                cross_size_reuse=cross_size_reuse,
             )
             spec_plans[spec.suffix] = s_plan
             spec_arenas[spec.suffix] = s_plan.arena
@@ -3618,9 +4033,10 @@ def emit_runtime_aot_cuda_split(
                 body_lines += [
                     f"void _run_{fn.name}_stage0_cuda({shape_spec.dim_params()},",
                     f"    const {in_struct}& inputs, double* arena,",
-                    "    cublasHandle_t handle, cudaStream_t stream) {",
+                    "    cublasHandle_t handle, cudaStream_t stream, generativeqc::tensor::detail::CublasExecutionScope& cublas_scope) {",
                     "  (void)handle;",
                     "  (void)stream;",
+                    "  (void)cublas_scope;",
                     *shape_spec.derived_decls(),
                     *slice_lines,
                     "}",
@@ -3643,7 +4059,7 @@ def emit_runtime_aot_cuda_split(
                 body_lines += [
                     f"void _run_{fn.name}_stage0_cuda({shape_spec.dim_params()},",
                     f"    const {in_struct}& inputs, double* arena,",
-                    "    cublasHandle_t handle, cudaStream_t stream);",
+                    "    cublasHandle_t handle, cudaStream_t stream, generativeqc::tensor::detail::CublasExecutionScope& cublas_scope);",
                     f"{out_struct} run_{fn.name}_cuda({shape_spec.dim_params()},",
                     f"    const {in_struct}& inputs, double* arena, std::size_t arena_elements,",
                     "    cublasHandle_t handle, cudaStream_t stream, int* device_nonfinite_flag) {",
@@ -3654,8 +4070,10 @@ def emit_runtime_aot_cuda_split(
                     '  if (required && !arena) throw std::invalid_argument("null AOT CUDA arena");',
                     '  if (arena_elements < required) throw std::length_error("AOT CUDA arena too small");',
                     '  if (!handle) throw std::invalid_argument("null cuBLAS handle");',
+                    "  generativeqc::tensor::detail::CublasExecutionScope cublas_scope;",
+                    "  (void)cublas_scope;",
                     *input_checks,
-                    f"  _run_{fn.name}_stage0_cuda({dim_args}, inputs, arena, handle, stream);",
+                    f"  _run_{fn.name}_stage0_cuda({dim_args}, inputs, arena, handle, stream, cublas_scope);",
                     *slice_lines,
                     "  if (device_nonfinite_flag) {",
                 ]
@@ -3694,6 +4112,8 @@ def emit_runtime_aot_cuda_split(
                 '  if (required && !arena) throw std::invalid_argument("null AOT CUDA arena");',
                 '  if (arena_elements < required) throw std::length_error("AOT CUDA arena too small");',
                 '  if (!handle) throw std::invalid_argument("null cuBLAS handle");',
+                "  generativeqc::tensor::detail::CublasExecutionScope cublas_scope;",
+                "  (void)cublas_scope;",
             ]
             for spec in fn.specializations:
                 s_plan = spec_plans[spec.suffix]
@@ -3724,15 +4144,6 @@ def emit_runtime_aot_cuda_split(
             "#include <cmath>",
             "#include <mutex>",
             f'#include "{header_include}"',
-            "#ifndef GENERATIVEQC_TENSOR_AOT_CUBLAS_MUTEX_DEFINED",
-            "#define GENERATIVEQC_TENSOR_AOT_CUBLAS_MUTEX_DEFINED",
-            "namespace generativeqc::tensor::detail {",
-            "inline std::mutex& cublas_handle_mutex() {",
-            "  static std::mutex mutex;",
-            "  return mutex;",
-            "}",
-            "}  // namespace generativeqc::tensor::detail",
-            "#endif",
             f"namespace {namespace} {{",
             *_emit_cuda_helpers(include_scaled_bilinear=shard_has_scaled),
             *kernels,
