@@ -92,6 +92,24 @@ class CorrDeviceBuffer {
   std::size_t count_{0};
 };
 
+__global__ void k_fill_constant(double* dst, std::size_t n, double val) {
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx < n) dst[idx] = val;
+}
+
+// Allocate and fill a device vector of 1.0s directly on-device, avoiding async
+// H2D DMA from temporary host std::vector rvalues.
+CorrDeviceBuffer<double> make_device_ones(std::size_t n, cudaStream_t stream) {
+  CorrDeviceBuffer<double> dev(n);
+  if (n > 0) {
+    const unsigned threads = 256u;
+    const unsigned blocks = static_cast<unsigned>((n + threads - 1u) / threads);
+    k_fill_constant<<<blocks, threads, 0, stream>>>(dev.data(), n, 1.0);
+    check_cuda_corr(cudaGetLastError(), "k_fill_constant launch");
+  }
+  return dev;
+}
+
 CorrDeviceBuffer<double> upload_host_vec(std::span<const double> host, cudaStream_t stream) {
   CorrDeviceBuffer<double> dev(host.size());
   if (!host.empty()) {
@@ -256,7 +274,7 @@ class CudaCphfMinresBackend final : public response::ResidentKrylovBackend {
         d_b_oo_(upload_host_vec(b_oo_host, stream)),
         d_b_ov_(upload_host_vec(b_ov_host, stream)),
         d_b_vv_(upload_host_vec(b_vv_host, stream)),
-        d_ones_(upload_host_vec(std::vector<double>(naux, 1.0), stream)),
+        d_ones_(make_device_ones(naux, stream)),
         d_q_(naux),
         d_u_ov_(naux * dim_),
         d_v_ov_(naux * dim_),
@@ -492,7 +510,7 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
     // Compute K_0 = sum_p B_p D_0 B_p on device via batched GEMM.
     CorrDeviceBuffer<double> d_tmp_bd(naux * nbf_sq);
     CorrDeviceBuffer<double> d_tmp_bdb(naux * nbf_sq);
-    CorrDeviceBuffer<double> d_ones(upload_host_vec(std::vector<double>(naux, 1.0), stream));
+    CorrDeviceBuffer<double> d_ones(make_device_ones(naux, stream));
     const long long sq_stride = static_cast<long long>(nbf_sq);
     gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_b_ao.data(), sq_stride,
                         d_dens.data(), 0, 0.0, d_tmp_bd.data(), sq_stride, naux);
@@ -947,34 +965,26 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_mp2_cuda(
   copy_d2h_sync(gamma_ov, d_gamma_ov.data(), stream);
 
   std::vector<double> p2(n_mo * n_mo, 0.0);
-  for (std::size_t i = 0; i < n_act; ++i) {
-    const std::size_t oi = active_occ[i];
-    for (std::size_t j = 0; j < n_act; ++j) {
-      const std::size_t oj = active_occ[j];
-      double acc = 0.0;
-      for (std::size_t k = 0; k < n_act; ++k) {
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          for (std::size_t b = 0; b < n_vir; ++b) {
-            acc += t2_full[(i * n_act + k) * vv + a * n_vir + b] *
-                   l2_full[(j * n_act + k) * vv + a * n_vir + b];
-          }
-        }
+  if (n_act > 0 && n_vir > 0) {
+    std::vector<double> p2_oo(n_act * n_act, 0.0);
+    tensor::cpu_gemm('N', 'T', n_act, n_act, n_act * vv, t2_full.data(), l2_full.data(),
+                     p2_oo.data(), -2.0, 0.0, plan);
+    for (std::size_t i = 0; i < n_act; ++i) {
+      const std::size_t oi = active_occ[i];
+      for (std::size_t j = 0; j < n_act; ++j) {
+        p2[oi * n_mo + active_occ[j]] = p2_oo[i * n_act + j];
       }
-      p2[oi * n_mo + oj] = -2.0 * acc;
     }
-  }
-  for (std::size_t a = 0; a < n_vir; ++a) {
-    for (std::size_t b = 0; b < n_vir; ++b) {
-      double acc = 0.0;
-      for (std::size_t i = 0; i < n_act; ++i) {
-        for (std::size_t j = 0; j < n_act; ++j) {
-          for (std::size_t c = 0; c < n_vir; ++c) {
-            acc += t2_full[(i * n_act + j) * vv + a * n_vir + c] *
-                   l2_full[(i * n_act + j) * vv + b * n_vir + c];
-          }
-        }
+    std::vector<double> p2_vv(n_vir * n_vir, 0.0);
+    const std::size_t n_pairs = n_act * n_act;
+    for (std::size_t ij = 0; ij < n_pairs; ++ij) {
+      tensor::cpu_gemm('N', 'T', n_vir, n_vir, n_vir, t2_full.data() + ij * vv,
+                       l2_full.data() + ij * vv, p2_vv.data(), 2.0, (ij == 0 ? 0.0 : 1.0), plan);
+    }
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        p2[(n_occ + a) * n_mo + (n_occ + b)] = p2_vv[a * n_vir + b];
       }
-      p2[(n_occ + a) * n_mo + (n_occ + b)] = 2.0 * acc;
     }
   }
 
@@ -1012,7 +1022,7 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_mp2_cuda(
 
   // Batched MO-space Fock response G_mo(d_mo) on GPU using JK auxiliary basis (`ref.b_mo`).
   const auto d_b_mo = upload_host_vec(ref.b_mo, stream);
-  const auto d_ones = upload_host_vec(std::vector<double>(naux_jk, 1.0), stream);
+  const auto d_ones = make_device_ones(naux_jk, stream);
   auto build_fock_response_mo_gpu = [&](const std::vector<double>& d_mo) {
     const auto d_dmo = upload_host_vec(d_mo, stream);
     const std::size_t mo_sq = n_mo * n_mo;
@@ -1384,7 +1394,7 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
 
     const auto d_da0 = upload_host_vec(options.initial_density_alpha, stream);
     const auto d_db0 = upload_host_vec(options.initial_density_beta, stream);
-    const auto d_ones = upload_host_vec(std::vector<double>(naux, 1.0), stream);
+    const auto d_ones = make_device_ones(naux, stream);
     CorrDeviceBuffer<double> d_tmp1(naux * nbf_sq);
     CorrDeviceBuffer<double> d_tmp2(naux * nbf_sq);
     gpu_rm_gemm_batched(handle, false, false, nbf, nbf, nbf, 1.0, d_b_ao.data(), sq_stride,
@@ -1943,22 +1953,22 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
     const std::size_t act_s = act_idx.size();
     const std::size_t av_s = act_s * v_s;
     if (av_s == 0) return m;
+    std::vector<double> b_ra(n_mo * v_s, 0.0), b_ri(n_mo * act_s, 0.0);
+    std::vector<double> m_r_act(n_mo * act_s, 0.0), m_r_vir(n_mo * v_s, 0.0);
     for (std::size_t p = 0; p < naux_corr; ++p) {
       const double* bp = b_mo.data() + p * n_mo_sq;
       const double* gp = gamma.data() + p * av_s;
       for (std::size_t r = 0; r < n_mo; ++r) {
-        for (std::size_t i = 0; i < act_s; ++i) {
-          double acc = 0.0;
-          for (std::size_t a = 0; a < v_s; ++a) acc += gp[i * v_s + a] * bp[r * n_mo + (o_s + a)];
-          m[r * n_mo + act_idx[i]] += acc;
-        }
-        for (std::size_t a = 0; a < v_s; ++a) {
-          double acc = 0.0;
-          for (std::size_t i = 0; i < act_s; ++i)
-            acc += gp[i * v_s + a] * bp[r * n_mo + act_idx[i]];
-          m[r * n_mo + (o_s + a)] += acc;
-        }
+        const double* bpr = bp + r * n_mo;
+        std::copy(bpr + o_s, bpr + o_s + v_s, b_ra.data() + r * v_s);
+        for (std::size_t i = 0; i < act_s; ++i) b_ri[r * act_s + i] = bpr[act_idx[i]];
       }
+      tensor::cpu_gemm('N', 'T', n_mo, act_s, v_s, b_ra.data(), gp, m_r_act.data(), 1.0, 1.0, plan);
+      tensor::cpu_gemm('N', 'N', n_mo, v_s, act_s, b_ri.data(), gp, m_r_vir.data(), 1.0, 1.0, plan);
+    }
+    for (std::size_t r = 0; r < n_mo; ++r) {
+      for (std::size_t i = 0; i < act_s; ++i) m[r * n_mo + act_idx[i]] += m_r_act[r * act_s + i];
+      for (std::size_t a = 0; a < v_s; ++a) m[r * n_mo + (o_s + a)] += m_r_vir[r * v_s + a];
     }
     return m;
   };
@@ -1991,7 +2001,7 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
   // Batched GPU UHF Fock response on JK auxiliary basis (`ref.b_mo_alpha/beta`).
   const auto d_bmo_a = upload_host_vec(ref.b_mo_alpha, stream);
   const auto d_bmo_b = upload_host_vec(ref.b_mo_beta, stream);
-  const auto d_ones = upload_host_vec(std::vector<double>(naux_jk, 1.0), stream);
+  const auto d_ones = make_device_ones(naux_jk, stream);
   CorrDeviceBuffer<double> d_xa(n_mo_sq), d_xb(n_mo_sq);
   CorrDeviceBuffer<double> d_q(naux_jk), d_ga(n_mo_sq), d_gb(n_mo_sq);
   CorrDeviceBuffer<double> d_t1(naux_jk * n_mo_sq), d_t2(naux_jk * n_mo_sq);

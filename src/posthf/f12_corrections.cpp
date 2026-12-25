@@ -881,30 +881,28 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(
     return res;
   }
 
-  // 1. Unrelaxed MP2 one-particle density P^(2) [n_mo, n_mo].
+  // 1. Unrelaxed MP2 one-particle density P^(2) [n_mo, n_mo] via BLAS3 GEMM.
   std::vector<double> p2(n_mo * n_mo, 0.0);
-  for (std::size_t i = 0; i < n_act; ++i) {
-    const std::size_t oi = active_occ[i];
-    for (std::size_t j = 0; j < n_act; ++j) {
-      const std::size_t oj = active_occ[j];
-      double acc = 0.0;
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        for (std::size_t kb = 0; kb < av; ++kb) {
-          acc += t2_tilde[(i * n_vir + a) * av + kb] * t2[(j * n_vir + a) * av + kb];
-        }
+  if (n_act > 0 && n_vir > 0) {
+    std::vector<double> p2_oo(n_act * n_act, 0.0);
+    tensor::cpu_gemm('N', 'T', n_act, n_act, n_vir * av, t2_tilde.data(), t2.data(), p2_oo.data(),
+                     -2.0, 0.0, plan);
+    for (std::size_t i = 0; i < n_act; ++i) {
+      const std::size_t oi = active_occ[i];
+      for (std::size_t j = 0; j < n_act; ++j) {
+        p2[oi * n_mo + active_occ[j]] = p2_oo[i * n_act + j];
       }
-      p2[oi * n_mo + oj] = -2.0 * acc;
     }
-  }
-  for (std::size_t a = 0; a < n_vir; ++a) {
-    for (std::size_t b = 0; b < n_vir; ++b) {
-      double acc = 0.0;
-      for (std::size_t i = 0; i < n_act; ++i) {
-        for (std::size_t jc = 0; jc < av; ++jc) {
-          acc += t2_tilde[(i * n_vir + a) * av + jc] * t2[(i * n_vir + b) * av + jc];
-        }
+    std::vector<double> p2_vv(n_vir * n_vir, 0.0);
+    const std::size_t v_av = n_vir * av;
+    for (std::size_t i = 0; i < n_act; ++i) {
+      tensor::cpu_gemm('N', 'T', n_vir, n_vir, av, t2_tilde.data() + i * v_av, t2.data() + i * v_av,
+                       p2_vv.data(), 2.0, (i == 0 ? 0.0 : 1.0), plan);
+    }
+    for (std::size_t a = 0; a < n_vir; ++a) {
+      for (std::size_t b = 0; b < n_vir; ++b) {
+        p2[(n_occ + a) * n_mo + (n_occ + b)] = p2_vv[a * n_vir + b];
       }
-      p2[(n_occ + a) * n_mo + (n_occ + b)] = 2.0 * acc;
     }
   }
 
@@ -913,26 +911,30 @@ DfMp2StateResult evaluate_frozen_core_df_mp2_corr(
   tensor::cpu_gemm('N', 'T', naux_corr, av, av, b_ov.data(), t2_tilde.data(), gamma_ov.data(), 2.0,
                    0.0, plan);
 
-  // Build M[r, q] (orbital rotation gradient contributions from 2e MP2 correlation integrals):
+  // Build M[r, q] (orbital rotation gradient contributions from 2e MP2 correlation integrals)
+  // via BLAS3 GEMMs accumulated across auxiliary shells.
   std::vector<double> m_mat(n_mo * n_mo, 0.0);
-  for (std::size_t p = 0; p < naux_corr; ++p) {
-    const double* bp = b_mo_corr.data() + p * n_mo * n_mo;
-    const double* gp = gamma_ov.data() + p * av;
+  if (n_act > 0 && n_vir > 0) {
+    std::vector<double> b_ra(n_mo * n_vir, 0.0), b_ri(n_mo * n_act, 0.0);
+    std::vector<double> m_r_act(n_mo * n_act, 0.0), m_r_vir(n_mo * n_vir, 0.0);
+    for (std::size_t p = 0; p < naux_corr; ++p) {
+      const double* bp = b_mo_corr.data() + p * n_mo * n_mo;
+      const double* gp = gamma_ov.data() + p * av;
+      for (std::size_t r = 0; r < n_mo; ++r) {
+        const double* bpr = bp + r * n_mo;
+        std::copy(bpr + n_occ, bpr + n_occ + n_vir, b_ra.data() + r * n_vir);
+        for (std::size_t i = 0; i < n_act; ++i) b_ri[r * n_act + i] = bpr[active_occ[i]];
+      }
+      tensor::cpu_gemm('N', 'T', n_mo, n_act, n_vir, b_ra.data(), gp, m_r_act.data(), 1.0, 1.0,
+                       plan);
+      tensor::cpu_gemm('N', 'N', n_mo, n_vir, n_act, b_ri.data(), gp, m_r_vir.data(), 1.0, 1.0,
+                       plan);
+    }
     for (std::size_t r = 0; r < n_mo; ++r) {
-      for (std::size_t i = 0; i < n_act; ++i) {
-        double acc = 0.0;
-        for (std::size_t a = 0; a < n_vir; ++a) {
-          acc += gp[i * n_vir + a] * bp[r * n_mo + (n_occ + a)];
-        }
-        m_mat[r * n_mo + active_occ[i]] += acc;
-      }
-      for (std::size_t a = 0; a < n_vir; ++a) {
-        double acc = 0.0;
-        for (std::size_t i = 0; i < n_act; ++i) {
-          acc += gp[i * n_vir + a] * bp[r * n_mo + active_occ[i]];
-        }
-        m_mat[r * n_mo + (n_occ + a)] += acc;
-      }
+      for (std::size_t i = 0; i < n_act; ++i)
+        m_mat[r * n_mo + active_occ[i]] += m_r_act[r * n_act + i];
+      for (std::size_t a = 0; a < n_vir; ++a)
+        m_mat[r * n_mo + (n_occ + a)] += m_r_vir[r * n_vir + a];
     }
   }
 
@@ -1862,7 +1864,8 @@ DfMp2StateResult evaluate_frozen_core_df_ump2_corr(
     return res;
   }
 
-  // Orbital rotation gradient contributions m_a, m_b [n_mo, n_mo] from correlation DF integrals.
+  // Orbital rotation gradient contributions m_a, m_b [n_mo, n_mo] from correlation DF integrals
+  // via BLAS3 GEMMs accumulated across auxiliary shells.
   auto build_m_spin = [&](const std::vector<double>& b_mo, const std::vector<double>& gamma,
                           std::size_t o_s, const std::vector<std::size_t>& act_idx,
                           std::size_t v_s) {
@@ -1870,22 +1873,22 @@ DfMp2StateResult evaluate_frozen_core_df_ump2_corr(
     const std::size_t act_s = act_idx.size();
     const std::size_t av_s = act_s * v_s;
     if (av_s == 0) return m;
+    std::vector<double> b_ra(n_mo * v_s, 0.0), b_ri(n_mo * act_s, 0.0);
+    std::vector<double> m_r_act(n_mo * act_s, 0.0), m_r_vir(n_mo * v_s, 0.0);
     for (std::size_t p = 0; p < naux_corr; ++p) {
       const double* bp = b_mo.data() + p * n_mo * n_mo;
       const double* gp = gamma.data() + p * av_s;
       for (std::size_t r = 0; r < n_mo; ++r) {
-        for (std::size_t i = 0; i < act_s; ++i) {
-          double acc = 0.0;
-          for (std::size_t a = 0; a < v_s; ++a) acc += gp[i * v_s + a] * bp[r * n_mo + (o_s + a)];
-          m[r * n_mo + act_idx[i]] += acc;
-        }
-        for (std::size_t a = 0; a < v_s; ++a) {
-          double acc = 0.0;
-          for (std::size_t i = 0; i < act_s; ++i)
-            acc += gp[i * v_s + a] * bp[r * n_mo + act_idx[i]];
-          m[r * n_mo + (o_s + a)] += acc;
-        }
+        const double* bpr = bp + r * n_mo;
+        std::copy(bpr + o_s, bpr + o_s + v_s, b_ra.data() + r * v_s);
+        for (std::size_t i = 0; i < act_s; ++i) b_ri[r * act_s + i] = bpr[act_idx[i]];
       }
+      tensor::cpu_gemm('N', 'T', n_mo, act_s, v_s, b_ra.data(), gp, m_r_act.data(), 1.0, 1.0, plan);
+      tensor::cpu_gemm('N', 'N', n_mo, v_s, act_s, b_ri.data(), gp, m_r_vir.data(), 1.0, 1.0, plan);
+    }
+    for (std::size_t r = 0; r < n_mo; ++r) {
+      for (std::size_t i = 0; i < act_s; ++i) m[r * n_mo + act_idx[i]] += m_r_act[r * act_s + i];
+      for (std::size_t a = 0; a < v_s; ++a) m[r * n_mo + (o_s + a)] += m_r_vir[r * v_s + a];
     }
     return m;
   };
