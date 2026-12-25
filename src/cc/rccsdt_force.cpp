@@ -1075,18 +1075,18 @@ static RccsdtForceResult relaxed_rccsd_force_impl(
                                                           derivative_stage_budget)
                       : mp2::conventional_derivative_cpu(system, reference, weights);
   if (fitted_correlation_source) {
-    const auto factor_count = fitted_correlation_source->spin_factors(0).size();
-    std::array<std::vector<double>, 2> seeds{std::vector<double>(factor_count, 0.0),
-                                             std::vector<double>(factor_count, 0.0)};
-    for (std::size_t p = 0; p < n; ++p)
-      for (std::size_t q = 0; q < n; ++q)
-        for (std::size_t r = 0; r < n; ++r)
-          for (std::size_t s = 0; s < n; ++s) {
-            const double w = df_eri[((p * n + q) * n + r) * n + s];
-            if (w != 0.0)
-              fitted_correlation_source->add_pair_cotangent(seeds, 0, 0, {p, q, r, s}, w);
-          }
-    const auto bars = fitted_correlation_source->pullback_factors(0, seeds[0]);
+    if (!finite(df_eri)) throw std::runtime_error("nonfinite CPU DF-RCCSD(T) ERI weights");
+    const auto& spin_factors = fitted_correlation_source->spin_factors(0);
+    const auto n2 = square(n);
+    const auto naux = fitted_correlation_source->naux();
+    std::vector<double> seed0(spin_factors.size(), 0.0);
+    // Exact BLAS3 contraction for the DF Gram pair cotangent:
+    // seed0[pq, P] = sum_{rs} (df_eri[pq, rs] + df_eri[rs, pq]) * B[rs, P].
+    tensor::cpu_gemm('N', 'N', n2, naux, n2, df_eri.data(), spin_factors.data(), seed0.data(), 1.0,
+                     0.0);
+    tensor::cpu_gemm('T', 'N', n2, naux, n2, df_eri.data(), spin_factors.data(), seed0.data(), 1.0,
+                     1.0);
+    const auto bars = fitted_correlation_source->pullback_factors(0, seed0);
     const auto df_gradient =
         fitted_correlation_source->nuclear_derivative(bars.three_center, bars.inverse_root);
     if (df_gradient.size() != gradient.size())
