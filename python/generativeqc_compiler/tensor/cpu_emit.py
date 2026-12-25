@@ -131,11 +131,6 @@ def _plan_workspace_slots(
     output_set: set[typing.Any],
 ) -> tuple[dict[typing.Any, int], int]:
     """First-fit liveness interval packer for materialized multi-element buffers."""
-    group_of: dict[typing.Any, int] = {}
-    for g_idx, group in enumerate(groups):
-        for m in group.members:
-            group_of[m] = g_idx
-
     last_use: dict[typing.Any, int] = {}
     sentinel = len(groups)
     for g_idx, group in enumerate(groups):
@@ -376,14 +371,16 @@ def emit_cpu(program: typing.Any, *, function_name: typing.Any) -> typing.Any:
         orig_to_active = {orig_ax: lvl for lvl, (orig_ax, _) in enumerate(active_axes)}
         active_strides = _shape_strides(active_dims)
 
-        # Assign one bit per distinct non-finite error message in this group
-        # (at most 9 distinct ops -> always fits in unsigned int).
-        msg_bits: dict[str, int] = {}
+        # Assign one topological bit per error check across chunked 64-bit
+        # words so repeated op kinds and divide-by-zero checks preserve exact
+        # unfused sequential exception priority without in-loop throws.
+        checks: list[str] = []
+        check_pos: dict[tuple[typing.Any, str], tuple[int, int]] = {}
 
-        def _msg_bit(msg: str) -> int:
-            if msg not in msg_bits:
-                msg_bits[msg] = len(msg_bits)
-            return msg_bits[msg]
+        def _reg_check(node_obj: typing.Any, kind: str, msg: str) -> None:
+            pos = len(checks)
+            checks.append(msg)
+            check_pos[(node_obj, kind)] = (pos // 64, pos % 64)
 
         # Classify broadcasts in this group: hoist scalar and outer-axis loads
         # to the shallowest loop level where all referenced axes are invariant.
@@ -422,16 +419,20 @@ def emit_cpu(program: typing.Any, *, function_name: typing.Any) -> typing.Any:
             for m in members
         )
 
-        # Pre-register error message bits in topological order so throw order is deterministic.
+        # Register every check in exact topological order.
         for m in members:
             if m.op == "reduce":
-                _msg_bit("nonfinite tensor reduction")
+                _reg_check(m, "nf", "nonfinite tensor reduction")
+            elif m.op == "divide":
+                _reg_check(m, "zero", "zero tensor denominator")
+                _reg_check(m, "nf", "nonfinite TensorIR divide")
             elif m.op in _ELEMENTWISE_OPS:
-                _msg_bit(f"nonfinite TensorIR {m.op}")
+                _reg_check(m, "nf", f"nonfinite TensorIR {m.op}")
 
+        num_bad_words = (len(checks) + 63) // 64
         lines.append("  {")
-        if msg_bits:
-            lines.append("    unsigned bad = 0u;")
+        for w_idx in range(num_bad_words):
+            lines.append(f"    unsigned long long bad_{w_idx} = 0ULL;")
 
         # Emit loop-invariant scalar broadcasts (hoisted above all loops).
         hoisted_bcast_names: dict[typing.Any, str] = {}
@@ -472,10 +473,10 @@ def emit_cpu(program: typing.Any, *, function_name: typing.Any) -> typing.Any:
                         body.append(f"{indent}s{k} = {local_val[m]};")
                     continue
                 if m.op == "reduce":
-                    bit = msg_bits["nonfinite tensor reduction"]
+                    rw, rb = check_pos[(m, "nf")]
                     body.append(f"{indent}s{k} += {_val(m.inputs[0])};")
                     body.append(
-                        f"{indent}bad |= static_cast<unsigned>(!std::isfinite(s{k})) << {bit}u;"
+                        f"{indent}bad_{rw} |= static_cast<unsigned long long>(!std::isfinite(s{k})) << {rb}u;"
                     )
                     continue
                 vname = f"fv{k}"
@@ -491,12 +492,14 @@ def emit_cpu(program: typing.Any, *, function_name: typing.Any) -> typing.Any:
                     )
                 elif m.op == "divide":
                     den = f"den{k}"
+                    zw, zb = check_pos[(m, "zero")]
                     body.append(f"{indent}const double {den} = {_val(m.inputs[1])};")
+                    body.append(f"{indent}const int zden{k} = ({den} == 0.0);")
                     body.append(
-                        f'{indent}if ({den} == 0.0) throw std::runtime_error("zero tensor denominator");'
+                        f"{indent}bad_{zw} |= static_cast<unsigned long long>(zden{k}) << {zb}u;"
                     )
                     body.append(
-                        f"{indent}const double {vname} = {_val(m.inputs[0])} / {den};"
+                        f"{indent}const double {vname} = {_val(m.inputs[0])} / (zden{k} ? 1.0 : {den});"
                     )
                 elif m.op in ("cos", "sin", "exp", "sqrt"):
                     body.append(
@@ -508,9 +511,9 @@ def emit_cpu(program: typing.Any, *, function_name: typing.Any) -> typing.Any:
                     )
                 else:
                     raise ValueError(f"native CPU lowering does not support {m.op}")
-                bit = msg_bits[f"nonfinite TensorIR {m.op}"]
+                nw, nb = check_pos[(m, "nf")]
                 body.append(
-                    f"{indent}bad |= static_cast<unsigned>(!std::isfinite({vname})) << {bit}u;"
+                    f"{indent}bad_{nw} |= static_cast<unsigned long long>(!std::isfinite({vname})) << {nb}u;"
                 )
                 local_val[m] = vname
                 if m in materialized_buf:
@@ -580,11 +583,13 @@ def emit_cpu(program: typing.Any, *, function_name: typing.Any) -> typing.Any:
 
             lines.extend(_emit_loops(0, "    ", {}))
 
-        if msg_bits:
-            lines.append("    if (bad) {")
-            for msg, bit in msg_bits.items():
+        if checks:
+            any_bad = " | ".join(f"bad_{w_idx}" for w_idx in range(num_bad_words))
+            lines.append(f"    if ({any_bad}) {{")
+            for pos, msg in enumerate(checks):
+                w_idx, b_idx = pos // 64, pos % 64
                 lines.append(
-                    f'      if (bad & (1u << {bit}u)) throw std::runtime_error("{msg}");'
+                    f'      if (bad_{w_idx} & (1ULL << {b_idx}u)) throw std::runtime_error("{msg}");'
                 )
             lines.append("    }")
         lines.append("  }")

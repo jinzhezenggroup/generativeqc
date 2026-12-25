@@ -295,3 +295,45 @@ def test_transactional_error_handling_preserves_outputs(tmp_path: Path) -> None:
     # 5. Unsupported ops still fail cleanly at emit time.
     with pytest.raises(ValueError, match="invalid native CPU function name"):
         emit_cpu(prog, function_name="bad-name")
+
+    # 6. Exact topological exception priority across repeated ops and exp -> divide(..., 0.0).
+    a2 = input_tensor("a2", TensorSpec((n4,), role="input"))
+    b2 = input_tensor("b2", TensorSpec((n4,), role="input"))
+    # add -> multiply(overflow) -> add must report multiply, not add.
+    p_rep_mul = Program({"out": add(multiply(add(a2, b2), add(a2, b2)), a2)})
+    _, lib_rm = _compile_and_load(tmp_path, "rep_mul", p_rep_mul)
+    rc, msg, _ = _run_lib(
+        lib_rm, p_rep_mul, {"a2": np.full(4, 1e200), "b2": np.zeros(4)}
+    )
+    assert rc == 2 and msg == "nonfinite TensorIR multiply"
+
+    # add -> sqrt(<0) -> add must report sqrt, not add.
+    p_rep_sqrt = Program({"out": add(sqrt(add(a2, b2)), b2)})
+    _, lib_rs = _compile_and_load(tmp_path, "rep_sqrt", p_rep_sqrt)
+    rc, msg, _ = _run_lib(
+        lib_rs, p_rep_sqrt, {"a2": np.array([1.0, -2.0, 1.0, 1.0]), "b2": np.zeros(4)}
+    )
+    assert rc == 2 and msg == "nonfinite TensorIR sqrt"
+
+    # exp(overflow) -> divide(..., 0.0) (both same-index and cross-index) must report exp, not zero denom.
+    p_exp_div = Program({"out": divide(exp(a2), b2)})
+    _, lib_ed = _compile_and_load(tmp_path, "exp_div", p_exp_div)
+    rc, msg, _ = _run_lib(
+        lib_ed,
+        p_exp_div,
+        {"a2": np.array([1.0, 1000.0, 1.0, 1.0]), "b2": np.array([0.0, 1.0, 1.0, 1.0])},
+    )
+    assert rc == 2 and msg == "nonfinite TensorIR exp"
+
+    # >64 checks in a single fused group must spill cleanly into bad_0, bad_1.
+    cur = a2
+    for _ in range(70):
+        cur = add(cur, b2)
+    p_deep = Program({"out": cur})
+    deep_src, lib_deep = _compile_and_load(tmp_path, "deep_checks", p_deep)
+    assert "bad_1" in deep_src
+    rc, msg, got_d = _run_lib(
+        lib_deep, p_deep, {"a2": np.ones(4), "b2": np.full(4, 0.5)}
+    )
+    assert rc == 0, msg
+    np.testing.assert_allclose(got_d["out"], np.full(4, 36.0))

@@ -38,7 +38,7 @@ inline void tile_1(const double* const* inputs, double* const* outputs) {
   double s15 = 0.0;
   double s16 = 0.0;
   {
-    unsigned bad = 0u;
+    unsigned long long bad_0 = 0ULL;
     const double b6 = v2[0];
     const double b8 = v3[0];
     const double b9 = v0[0];
@@ -46,30 +46,35 @@ inline void tile_1(const double* const* inputs, double* const* outputs) {
     double fv7 = 0.0;
     fv7 += v5[0];
     fv7 += (-(v1[0]));
-    bad |= static_cast<unsigned>(!std::isfinite(fv7)) << 0u;
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv7)) << 0u;
     double fv11 = 0.0;
     fv11 += b8;
     fv11 += b10;
     fv11 += (-(b9));
     fv11 += (-(b6));
-    bad |= static_cast<unsigned>(!std::isfinite(fv11)) << 0u;
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv11)) << 1u;
     const double den12 = fv11;
-    if (den12 == 0.0) throw std::runtime_error("zero tensor denominator");
-    const double fv12 = v5[0] / den12;
-    bad |= static_cast<unsigned>(!std::isfinite(fv12)) << 1u;
+    const int zden12 = (den12 == 0.0);
+    bad_0 |= static_cast<unsigned long long>(zden12) << 2u;
+    const double fv12 = v5[0] / (zden12 ? 1.0 : den12);
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv12)) << 3u;
     const double fv13 = fv12 * fv7;
-    bad |= static_cast<unsigned>(!std::isfinite(fv13)) << 2u;
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv13)) << 4u;
     const double fv14 = fv12 * v5[0];
-    bad |= static_cast<unsigned>(!std::isfinite(fv14)) << 2u;
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv14)) << 5u;
     s15 += fv14;
-    bad |= static_cast<unsigned>(!std::isfinite(s15)) << 3u;
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(s15)) << 6u;
     s16 += fv13;
-    bad |= static_cast<unsigned>(!std::isfinite(s16)) << 3u;
-    if (bad) {
-      if (bad & (1u << 0u)) throw std::runtime_error("nonfinite TensorIR add");
-      if (bad & (1u << 1u)) throw std::runtime_error("nonfinite TensorIR divide");
-      if (bad & (1u << 2u)) throw std::runtime_error("nonfinite TensorIR multiply");
-      if (bad & (1u << 3u)) throw std::runtime_error("nonfinite tensor reduction");
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(s16)) << 7u;
+    if (bad_0) {
+      if (bad_0 & (1ULL << 0u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 1u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 2u)) throw std::runtime_error("zero tensor denominator");
+      if (bad_0 & (1ULL << 3u)) throw std::runtime_error("nonfinite TensorIR divide");
+      if (bad_0 & (1ULL << 4u)) throw std::runtime_error("nonfinite TensorIR multiply");
+      if (bad_0 & (1ULL << 5u)) throw std::runtime_error("nonfinite TensorIR multiply");
+      if (bad_0 & (1ULL << 6u)) throw std::runtime_error("nonfinite tensor reduction");
+      if (bad_0 & (1ULL << 7u)) throw std::runtime_error("nonfinite tensor reduction");
     }
   }
   outputs[0][0] = s15;
@@ -123,7 +128,7 @@ inline void tile_2(const double* const* inputs, double* const* outputs) {
   double s15 = 0.0;
   double s16 = 0.0;
   {
-    unsigned bad = 0u;
+    unsigned long long bad_0 = 0ULL;
     const double b9 = v2[0];
     const double b10 = v3[0];
     for (size_t c0 = 0; c0 < 2ULL; ++c0) {
@@ -133,32 +138,37 @@ inline void tile_2(const double* const* inputs, double* const* outputs) {
         double fv7 = 0.0;
         fv7 += v1[z_l0 + c1];
         fv7 += (-(v0[z_l0 + c1]));
-        bad |= static_cast<unsigned>(!std::isfinite(fv7)) << 0u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv7)) << 0u;
         double fv11 = 0.0;
         fv11 += b9;
         fv11 += b10;
         fv11 += (-(b6));
         fv11 += (-(v5[c1]));
-        bad |= static_cast<unsigned>(!std::isfinite(fv11)) << 0u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv11)) << 1u;
         const double den12 = fv11;
-        if (den12 == 0.0) throw std::runtime_error("zero tensor denominator");
-        const double fv12 = v1[z_l0 + c1] / den12;
-        bad |= static_cast<unsigned>(!std::isfinite(fv12)) << 1u;
+        const int zden12 = (den12 == 0.0);
+        bad_0 |= static_cast<unsigned long long>(zden12) << 2u;
+        const double fv12 = v1[z_l0 + c1] / (zden12 ? 1.0 : den12);
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv12)) << 3u;
         const double fv13 = fv12 * v1[z_l0 + c1];
-        bad |= static_cast<unsigned>(!std::isfinite(fv13)) << 2u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv13)) << 4u;
         const double fv14 = fv12 * fv7;
-        bad |= static_cast<unsigned>(!std::isfinite(fv14)) << 2u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv14)) << 5u;
         s15 += fv13;
-        bad |= static_cast<unsigned>(!std::isfinite(s15)) << 3u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(s15)) << 6u;
         s16 += fv14;
-        bad |= static_cast<unsigned>(!std::isfinite(s16)) << 3u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(s16)) << 7u;
       }
     }
-    if (bad) {
-      if (bad & (1u << 0u)) throw std::runtime_error("nonfinite TensorIR add");
-      if (bad & (1u << 1u)) throw std::runtime_error("nonfinite TensorIR divide");
-      if (bad & (1u << 2u)) throw std::runtime_error("nonfinite TensorIR multiply");
-      if (bad & (1u << 3u)) throw std::runtime_error("nonfinite tensor reduction");
+    if (bad_0) {
+      if (bad_0 & (1ULL << 0u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 1u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 2u)) throw std::runtime_error("zero tensor denominator");
+      if (bad_0 & (1ULL << 3u)) throw std::runtime_error("nonfinite TensorIR divide");
+      if (bad_0 & (1ULL << 4u)) throw std::runtime_error("nonfinite TensorIR multiply");
+      if (bad_0 & (1ULL << 5u)) throw std::runtime_error("nonfinite TensorIR multiply");
+      if (bad_0 & (1ULL << 6u)) throw std::runtime_error("nonfinite tensor reduction");
+      if (bad_0 & (1ULL << 7u)) throw std::runtime_error("nonfinite tensor reduction");
     }
   }
   outputs[0][0] = s15;
@@ -212,7 +222,7 @@ inline void tile_4(const double* const* inputs, double* const* outputs) {
   double s15 = 0.0;
   double s16 = 0.0;
   {
-    unsigned bad = 0u;
+    unsigned long long bad_0 = 0ULL;
     const double b7 = v0[0];
     const double b9 = v1[0];
     for (size_t c0 = 0; c0 < 4ULL; ++c0) {
@@ -222,32 +232,37 @@ inline void tile_4(const double* const* inputs, double* const* outputs) {
         double fv8 = 0.0;
         fv8 += v2[z_l0 + c1];
         fv8 += (-(v3[z_l0 + c1]));
-        bad |= static_cast<unsigned>(!std::isfinite(fv8)) << 0u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv8)) << 0u;
         double fv11 = 0.0;
         fv11 += b7;
         fv11 += b9;
         fv11 += (-(b10));
         fv11 += (-(v5[c1]));
-        bad |= static_cast<unsigned>(!std::isfinite(fv11)) << 0u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv11)) << 1u;
         const double den12 = fv11;
-        if (den12 == 0.0) throw std::runtime_error("zero tensor denominator");
-        const double fv12 = v2[z_l0 + c1] / den12;
-        bad |= static_cast<unsigned>(!std::isfinite(fv12)) << 1u;
+        const int zden12 = (den12 == 0.0);
+        bad_0 |= static_cast<unsigned long long>(zden12) << 2u;
+        const double fv12 = v2[z_l0 + c1] / (zden12 ? 1.0 : den12);
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv12)) << 3u;
         const double fv13 = fv12 * fv8;
-        bad |= static_cast<unsigned>(!std::isfinite(fv13)) << 2u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv13)) << 4u;
         const double fv14 = fv12 * v2[z_l0 + c1];
-        bad |= static_cast<unsigned>(!std::isfinite(fv14)) << 2u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv14)) << 5u;
         s15 += fv13;
-        bad |= static_cast<unsigned>(!std::isfinite(s15)) << 3u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(s15)) << 6u;
         s16 += fv14;
-        bad |= static_cast<unsigned>(!std::isfinite(s16)) << 3u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(s16)) << 7u;
       }
     }
-    if (bad) {
-      if (bad & (1u << 0u)) throw std::runtime_error("nonfinite TensorIR add");
-      if (bad & (1u << 1u)) throw std::runtime_error("nonfinite TensorIR divide");
-      if (bad & (1u << 2u)) throw std::runtime_error("nonfinite TensorIR multiply");
-      if (bad & (1u << 3u)) throw std::runtime_error("nonfinite tensor reduction");
+    if (bad_0) {
+      if (bad_0 & (1ULL << 0u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 1u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 2u)) throw std::runtime_error("zero tensor denominator");
+      if (bad_0 & (1ULL << 3u)) throw std::runtime_error("nonfinite TensorIR divide");
+      if (bad_0 & (1ULL << 4u)) throw std::runtime_error("nonfinite TensorIR multiply");
+      if (bad_0 & (1ULL << 5u)) throw std::runtime_error("nonfinite TensorIR multiply");
+      if (bad_0 & (1ULL << 6u)) throw std::runtime_error("nonfinite tensor reduction");
+      if (bad_0 & (1ULL << 7u)) throw std::runtime_error("nonfinite tensor reduction");
     }
   }
   outputs[0][0] = s16;
@@ -301,7 +316,7 @@ inline void tile_8(const double* const* inputs, double* const* outputs) {
   double s15 = 0.0;
   double s16 = 0.0;
   {
-    unsigned bad = 0u;
+    unsigned long long bad_0 = 0ULL;
     const double b6 = v0[0];
     const double b10 = v2[0];
     for (size_t c0 = 0; c0 < 8ULL; ++c0) {
@@ -311,32 +326,37 @@ inline void tile_8(const double* const* inputs, double* const* outputs) {
         double fv9 = 0.0;
         fv9 += v1[z_l0 + c1];
         fv9 += (-(v5[z_l0 + c1]));
-        bad |= static_cast<unsigned>(!std::isfinite(fv9)) << 0u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv9)) << 0u;
         double fv11 = 0.0;
         fv11 += b6;
         fv11 += b10;
         fv11 += (-(b7));
         fv11 += (-(v3[c1]));
-        bad |= static_cast<unsigned>(!std::isfinite(fv11)) << 0u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv11)) << 1u;
         const double den12 = fv11;
-        if (den12 == 0.0) throw std::runtime_error("zero tensor denominator");
-        const double fv12 = v1[z_l0 + c1] / den12;
-        bad |= static_cast<unsigned>(!std::isfinite(fv12)) << 1u;
+        const int zden12 = (den12 == 0.0);
+        bad_0 |= static_cast<unsigned long long>(zden12) << 2u;
+        const double fv12 = v1[z_l0 + c1] / (zden12 ? 1.0 : den12);
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv12)) << 3u;
         const double fv13 = fv12 * v1[z_l0 + c1];
-        bad |= static_cast<unsigned>(!std::isfinite(fv13)) << 2u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv13)) << 4u;
         const double fv14 = fv12 * fv9;
-        bad |= static_cast<unsigned>(!std::isfinite(fv14)) << 2u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv14)) << 5u;
         s15 += fv14;
-        bad |= static_cast<unsigned>(!std::isfinite(s15)) << 3u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(s15)) << 6u;
         s16 += fv13;
-        bad |= static_cast<unsigned>(!std::isfinite(s16)) << 3u;
+        bad_0 |= static_cast<unsigned long long>(!std::isfinite(s16)) << 7u;
       }
     }
-    if (bad) {
-      if (bad & (1u << 0u)) throw std::runtime_error("nonfinite TensorIR add");
-      if (bad & (1u << 1u)) throw std::runtime_error("nonfinite TensorIR divide");
-      if (bad & (1u << 2u)) throw std::runtime_error("nonfinite TensorIR multiply");
-      if (bad & (1u << 3u)) throw std::runtime_error("nonfinite tensor reduction");
+    if (bad_0) {
+      if (bad_0 & (1ULL << 0u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 1u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 2u)) throw std::runtime_error("zero tensor denominator");
+      if (bad_0 & (1ULL << 3u)) throw std::runtime_error("nonfinite TensorIR divide");
+      if (bad_0 & (1ULL << 4u)) throw std::runtime_error("nonfinite TensorIR multiply");
+      if (bad_0 & (1ULL << 5u)) throw std::runtime_error("nonfinite TensorIR multiply");
+      if (bad_0 & (1ULL << 6u)) throw std::runtime_error("nonfinite tensor reduction");
+      if (bad_0 & (1ULL << 7u)) throw std::runtime_error("nonfinite tensor reduction");
     }
   }
   outputs[0][0] = s16;
