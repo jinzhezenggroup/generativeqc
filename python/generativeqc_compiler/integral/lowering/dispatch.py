@@ -902,9 +902,18 @@ __device__ __forceinline__ void generated_dppp_make_primitive_geometry(
     GeneratedDpppPrimitiveGeometry& geometry) {{
   const double p = first_pair.exponent_sum;
   const double q = second_pair.exponent_sum;
-  geometry.rho = p * q / (p + q);
-  geometry.inverse_two_p = 0.5 / p;
-  geometry.inverse_two_q = 0.5 / q;
+  const double inv_2p = 0.5 / p;
+  const double inv_2q = 0.5 / q;
+#ifdef __CUDA_ARCH__
+  const double inv_sqrt_sum = rsqrt(p + q);
+  const double inv_sum = inv_sqrt_sum * inv_sqrt_sum;
+#else
+  const double inv_sum = 1.0 / (p + q);
+  const double inv_sqrt_sum = sqrt(inv_sum);
+#endif
+  geometry.rho = p * q * inv_sum;
+  geometry.inverse_two_p = inv_2p;
+  geometry.inverse_two_q = inv_2q;
   geometry.product_scales[0] = first_pair_reversed
       ? first_pair.second_product_scale : first_pair.first_product_scale;
   geometry.product_scales[1] = first_pair_reversed
@@ -957,7 +966,7 @@ __device__ __forceinline__ void generated_dppp_make_primitive_geometry(
         (-2.0 * geometry.rho);
   }}
   geometry.prefactor =
-      34.986836655249725 / (p * q * sqrt(p + q));
+      (34.986836655249725 * 4.0) * inv_2p * inv_2q * inv_sqrt_sum;
   geometry.primitive_coefficient =
       first_pair.weighted_coefficient * second_pair.weighted_coefficient;
 }}
@@ -975,9 +984,18 @@ __device__ __forceinline__ void generated_dppp_make_fock_primitive_geometry(
     GeneratedDpppPrimitiveGeometry& geometry) {{
   const double p = first_pair.exponent_sum;
   const double q = second_pair.exponent_sum;
-  geometry.rho = p * q / (p + q);
-  geometry.inverse_two_p = 0.5 / p;
-  geometry.inverse_two_q = 0.5 / q;
+  const double inv_2p = 0.5 / p;
+  const double inv_2q = 0.5 / q;
+#ifdef __CUDA_ARCH__
+  const double inv_sqrt_sum = rsqrt(p + q);
+  const double inv_sum = inv_sqrt_sum * inv_sqrt_sum;
+#else
+  const double inv_sum = 1.0 / (p + q);
+  const double inv_sqrt_sum = sqrt(inv_sum);
+#endif
+  geometry.rho = p * q * inv_sum;
+  geometry.inverse_two_p = inv_2p;
+  geometry.inverse_two_q = inv_2q;
   double argument_squared_distance = 0.0;
 #pragma unroll
   for (unsigned axis = 0; axis < 3U; ++axis) {{
@@ -1002,7 +1020,7 @@ __device__ __forceinline__ void generated_dppp_make_fock_primitive_geometry(
       geometry.rho * argument_squared_distance, geometry.boys);
   geometry.negative_two_rho_powers[0] = 1.0;
 {fock_negative_rho_loop}  geometry.prefactor =
-      34.986836655249725 / (p * q * sqrt(p + q));
+      (34.986836655249725 * 4.0) * inv_2p * inv_2q * inv_sqrt_sum;
   geometry.primitive_coefficient =
       first_pair.weighted_coefficient * second_pair.weighted_coefficient;
 }}
