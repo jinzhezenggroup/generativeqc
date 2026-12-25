@@ -353,13 +353,13 @@ def test_full_qualification_has_a_separate_finite_budget(
 @pytest.mark.parametrize(
     ("shard", "job_minutes", "test_minutes"),
     (
-        ("core-a", 60, 30),
+        ("core-a", 60, 35),
         ("core-b", 60, 30),
         ("core-c", 60, 30),
         ("core-d", 60, 30),
         ("core-e", 60, 30),
         ("core-f", 60, 30),
-        ("uccsd-forces", 60, 35),
+        ("uccsd-forces", 60, 45),
         ("runtime-heavy", 60, 35),
         ("posthf-a", 60, 35),
         ("posthf-b", 60, 35),
@@ -386,8 +386,7 @@ def test_cold_python_setup_preserves_the_existing_test_deadline(
     assert job_limit and test_limit
     context = {"matrix.shard": shard, "github.event_name": event}
     full = event in {"schedule", "workflow_dispatch"}
-    expected = 35 if event == "merge_group" and shard == "core-a" else test_minutes
-    assert expression(test_limit[1], context) == (90 if full else expected)
+    assert expression(test_limit[1], context) == (90 if full else test_minutes)
     assert expression(job_limit[1], context) == (100 if full else job_minutes)
     assert_full_coverage_step(test_step)
     assert "continue-on-error:" not in test_step

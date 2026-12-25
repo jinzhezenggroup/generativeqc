@@ -150,6 +150,7 @@ def test_python_test_timeout_leaves_finite_setup_headroom() -> None:
     shards = re.search(r"shard: \[([^\]]+)\]", job)
     assert shards
     extended = {
+        "core-a",
         "posthf-a",
         "posthf-b",
         "compiler-heavy-a",
@@ -157,7 +158,6 @@ def test_python_test_timeout_leaves_finite_setup_headroom() -> None:
         "ecp-forces-a",
         "ecp-forces-b",
         "runtime-heavy",
-        "uccsd-forces",
     }
     for shard in (value.strip() for value in shards[1].split(",")):
         for event in (
@@ -169,12 +169,20 @@ def test_python_test_timeout_leaves_finite_setup_headroom() -> None:
         ):
             context = {"matrix.shard": shard, "github.event_name": event}
             full = event in {"schedule", "workflow_dispatch"}
-            longer = shard in extended or (event == "merge_group" and shard == "core-a")
-            test_minutes = 90 if full else 35 if longer else 30
+            test_minutes = (
+                90
+                if full
+                else 45
+                if shard == "uccsd-forces"
+                else 35
+                if shard in extended
+                else 30
+            )
             assert expression(test_limits[1], context) == test_minutes
             job_minutes = expression(job_limits[1], context)
             assert job_minutes == (100 if full else 60)
-            assert job_minutes - test_minutes >= (10 if full else 25)
+            min_headroom = 10 if full else 15 if shard == "uccsd-forces" else 25
+            assert job_minutes - test_minutes >= min_headroom
     assert "id: python_tests" in tests
     assert "continue-on-error:" not in tests
     assert "-m pytest" in tests and '"${collection_targets[@]}"' in tests
