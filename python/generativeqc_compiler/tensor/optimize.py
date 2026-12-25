@@ -1742,48 +1742,49 @@ def _canonicalize_contraction_sharing(
                 spec = _infer("add", new_inputs, dict(attrs), updated.spec)
                 updated = Node("add", new_inputs, spec, attrs)
                 changed = True
-        elif updated.op == "einsum" and contracts.get(node) is None:
-            if node in canonicalize_nodes:
-                _, new_inputs, new_labels, new_output, total_sign = (
-                    _canonical_einsum_signature(
-                        updated,
-                        hashes,
-                        contracts,
-                        allow_symmetry_rewrites=allow_algebraic_rewrites,
-                    )
+        elif (
+            updated.op == "einsum"
+            and contracts.get(node) is None
+            and node in canonicalize_nodes
+        ):
+            _, new_inputs, new_labels, new_output, total_sign = (
+                _canonical_einsum_signature(
+                    updated,
+                    hashes,
+                    contracts,
+                    allow_symmetry_rewrites=allow_algebraic_rewrites,
                 )
-                signed_coeff = Fraction(*updated.attrs["coefficient"]) * total_sign
-                if node in lift_unit_nodes and signed_coeff != 1 and signed_coeff != 0:
-                    unit_attrs = (
-                        ("coefficient", (1, 1)),
+            )
+            signed_coeff = Fraction(*updated.attrs["coefficient"]) * total_sign
+            if node in lift_unit_nodes and signed_coeff != 1 and signed_coeff != 0:
+                unit_attrs = (
+                    ("coefficient", (1, 1)),
+                    ("labels", new_labels),
+                    ("output", new_output),
+                )
+                unit_spec = _infer("einsum", new_inputs, dict(unit_attrs), updated.spec)
+                unit_einsum = Node("einsum", new_inputs, unit_spec, unit_attrs)
+                lifted_node[node] = unit_einsum
+                lifted_factor[node] = signed_coeff
+                if unit_einsum not in hashes:
+                    hashes[unit_einsum] = hash_node(unit_einsum, hashes)
+                changed = True
+            else:
+                emitted_coeff = _fraction_pair(signed_coeff)
+                if (
+                    new_inputs != updated.inputs
+                    or new_labels != updated.attrs["labels"]
+                    or new_output != updated.attrs["output"]
+                    or emitted_coeff != updated.attrs["coefficient"]
+                ):
+                    attrs = (
+                        ("coefficient", emitted_coeff),
                         ("labels", new_labels),
                         ("output", new_output),
                     )
-                    unit_spec = _infer(
-                        "einsum", new_inputs, dict(unit_attrs), updated.spec
-                    )
-                    unit_einsum = Node("einsum", new_inputs, unit_spec, unit_attrs)
-                    lifted_node[node] = unit_einsum
-                    lifted_factor[node] = signed_coeff
-                    if unit_einsum not in hashes:
-                        hashes[unit_einsum] = hash_node(unit_einsum, hashes)
+                    spec = _infer("einsum", new_inputs, dict(attrs), updated.spec)
+                    updated = Node("einsum", new_inputs, spec, attrs)
                     changed = True
-                else:
-                    emitted_coeff = _fraction_pair(signed_coeff)
-                    if (
-                        new_inputs != updated.inputs
-                        or new_labels != updated.attrs["labels"]
-                        or new_output != updated.attrs["output"]
-                        or emitted_coeff != updated.attrs["coefficient"]
-                    ):
-                        attrs = (
-                            ("coefficient", emitted_coeff),
-                            ("labels", new_labels),
-                            ("output", new_output),
-                        )
-                        spec = _infer("einsum", new_inputs, dict(attrs), updated.spec)
-                        updated = Node("einsum", new_inputs, spec, attrs)
-                        changed = True
 
         replacements[node] = updated
         if updated not in hashes:
