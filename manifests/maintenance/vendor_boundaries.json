@@ -34,6 +34,17 @@
         "cublasSetMathMode": 1
       }
     },
+    "python/generativeqc_compiler/tensor/cuda_resident_dynamic_emit.py": {
+      "classification": "provider",
+      "contract": "python/generativeqc_compiler/tensor/ir.py",
+      "reason": "Dynamic-extent TensorIR AOT CUDA provider lowers large symbolic-row contractions via an owned cuBLAS handle and stream; scientific DFT/MLIP frontends consume backend-neutral TensorIR operations.",
+      "references": {
+        "cublasCreate": 1,
+        "cublasDestroy": 1,
+        "cublasGemmEx": 2,
+        "cublasSetStream": 1
+      }
+    },
     "python/generativeqc_compiler/tensor/runtime_aot.py": {
       "classification": "provider",
       "contract": "python/generativeqc_compiler/tensor/ir.py",
