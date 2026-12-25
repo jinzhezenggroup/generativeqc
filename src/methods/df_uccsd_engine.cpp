@@ -614,37 +614,37 @@ std::size_t df_uccsd_triples_workspace_bytes(std::size_t oa, std::size_t ob, std
 }
 
 /** Semantic contraction work for the DF-UCCSD / spin-blocked (T) schedule. */
-std::size_t df_uccsd_contraction_work(std::size_t oa, std::size_t ob, std::size_t va,
-                                      std::size_t vb, std::size_t naux,
-                                      const cc::SolverOptions& options, bool triples,
-                                      bool compute_forces) {
-  auto add = [](std::size_t a, std::size_t b) { return posthf::checked_add(a, b); };
-  auto mul = [](std::size_t a, std::size_t b) { return posthf::checked_mul(a, b); };
-  const std::size_t oa2 = mul(oa, oa), ob2 = mul(ob, ob), oab = mul(oa, ob);
-  const std::size_t va2 = mul(va, va), vb2 = mul(vb, vb), vab = mul(va, vb);
+std::uint64_t df_uccsd_contraction_work(std::size_t oa, std::size_t ob, std::size_t va,
+                                        std::size_t vb, std::size_t naux,
+                                        const cc::SolverOptions& options, bool triples,
+                                        bool compute_forces) {
+  auto add = [](std::uint64_t a, std::uint64_t b) { return core::checked_work_add(a, b); };
+  auto mul = [](std::uint64_t a, std::uint64_t b) { return core::checked_work_mul(a, b); };
+  const std::uint64_t oa2 = mul(oa, oa), ob2 = mul(ob, ob), oab = mul(oa, ob);
+  const std::uint64_t va2 = mul(va, va), vb2 = mul(vb, vb), vab = mul(va, vb);
   // Per-iteration DF-UCCSD work: factorized PPL + ring/ladder contractions.
-  std::size_t per_iter =
+  std::uint64_t per_iter =
       add(add(mul(oa2, mul(va2, va2)), mul(ob2, mul(vb2, vb2))), mul(oab, mul(va2, vb2)));
   per_iter = add(per_iter, mul(naux, add(add(mul(oa2, va2), mul(ob2, vb2)), mul(oab, vab))));
-  const std::size_t eval_ceiling = add(options.max_iterations, 1U);
-  std::size_t work = mul(per_iter, compute_forces ? mul(2U, eval_ceiling) : eval_ceiling);
+  const std::uint64_t eval_ceiling = add(options.max_iterations, 1U);
+  std::uint64_t work = mul(per_iter, compute_forces ? mul(2U, eval_ceiling) : eval_ceiling);
   if (triples) {
-    std::size_t triples_work = 0;
+    std::uint64_t triples_work = 0;
     if (oa >= 3 && va >= 3) {
-      const std::size_t n_aaa = (oa * (oa - 1) * (oa - 2)) / 6;
+      const std::uint64_t n_aaa = (static_cast<std::uint64_t>(oa) * (oa - 1) * (oa - 2)) / 6;
       triples_work = add(triples_work, mul(mul(n_aaa, mul(va2, va)), add(oa, va)));
     }
     if (ob >= 3 && vb >= 3) {
-      const std::size_t n_bbb = (ob * (ob - 1) * (ob - 2)) / 6;
+      const std::uint64_t n_bbb = (static_cast<std::uint64_t>(ob) * (ob - 1) * (ob - 2)) / 6;
       triples_work = add(triples_work, mul(mul(n_bbb, mul(vb2, vb)), add(ob, vb)));
     }
     if (oa >= 2 && ob >= 1 && va >= 2 && vb >= 1) {
-      const std::size_t n_aab = mul((oa * (oa - 1)) / 2, ob);
+      const std::uint64_t n_aab = mul((static_cast<std::uint64_t>(oa) * (oa - 1)) / 2, ob);
       triples_work =
           add(triples_work, mul(mul(n_aab, mul(va2, vb)), add(add(oa, ob), add(va, vb))));
     }
     if (oa >= 1 && ob >= 2 && va >= 1 && vb >= 2) {
-      const std::size_t n_abb = mul(oa, (ob * (ob - 1)) / 2);
+      const std::uint64_t n_abb = mul(oa, (static_cast<std::uint64_t>(ob) * (ob - 1)) / 2);
       triples_work =
           add(triples_work, mul(mul(n_abb, mul(va, vb2)), add(add(oa, ob), add(va, vb))));
     }
@@ -698,7 +698,7 @@ std::size_t estimate_df_uccsd_capacity(std::size_t nbf, std::size_t naux, std::s
       posthf::checked_add(reference_capacity, posthf::checked_mul(sizeof(double), total_elems));
   if (capacity > options.max_bytes)
     throw std::length_error("DF-UCCSD endpoint exceeds numeric memory budget");
-  const std::size_t estimated_work =
+  const std::uint64_t estimated_work =
       df_uccsd_contraction_work(oa, ob, va, vb, naux, options, triples, compute_forces);
   core::admit_correlation_work(triples ? "df_uccsd_t" : "df_uccsd", estimated_work, capacity, nbf,
                                alpha, beta, options.max_iterations);

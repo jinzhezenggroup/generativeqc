@@ -1,12 +1,14 @@
 #ifndef GENERATIVEQC_POSTHF_CAPACITY_HPP
 #define GENERATIVEQC_POSTHF_CAPACITY_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 
 #include "core/types.hpp"
 #include "integrals/ecp.hpp"
+#include "integrals/packed_spherical_eri.hpp"
 #include "molecule/basis.hpp"
 #include "molecule/scalar_hamiltonian_identity.hpp"
 
@@ -55,7 +57,8 @@ inline std::size_t one_electron_response_capacity(const core::System& system) {
 }
 
 inline std::size_t rhf_reference_capacity(const core::System& system, unsigned diis_history,
-                                          bool include_dense_eri = false) {
+                                          bool include_dense_eri = false,
+                                          bool allow_packed_eri = true) {
   const auto n = molecule::ao_count(system);
   const auto matrix_elements = checked_mul(n, n);
   // Original and canonical states, eigensolver/matrix temporaries, all DIIS
@@ -70,6 +73,59 @@ inline std::size_t rhf_reference_capacity(const core::System& system, unsigned d
   // allocator rounding remain outside the documented numeric-buffer budget.
   if (include_dense_eri) {
     const auto cart = molecule::cartesian_ao_count(system);
+#ifdef __EMSCRIPTEN__
+    // On WebAssembly, PreparedFockPlan automatically builds 8-fold symmetric
+    // PackedSphericalEri via shell-quartet streaming for value-only CPU plans
+    // whenever the dense Cartesian tensor exceeds 64 MiB and fits within
+    // 320 MiB packed. Derivative plans disable packing and keep dense storage.
+    constexpr std::size_t dense_elements = (64U << 20) / sizeof(double);
+    constexpr std::size_t packed_budget = 320U << 20;
+    const bool large_cartesian = cart && cart > dense_elements / cart / cart / cart;
+    unsigned max_l = 0U;
+    for (const core::Shell& shell : system.shells) max_l = std::max(max_l, shell.angular_momentum);
+    const bool packable_angular = max_l <= 4U;
+    if (allow_packed_eri && large_cartesian && packable_angular) {
+      bool fits_packed = false;
+      std::size_t packed_bytes = 0;
+      try {
+        packed_bytes = integrals::PackedSphericalEri::required_bytes(n);
+        fits_packed = packed_bytes <= packed_budget;
+      } catch (const std::overflow_error&) {
+      }
+      if (fits_packed) {
+        // Reserve concurrent WASM worker quartet scratch (up to 12 pthreads
+        // workers on MT builds, 1 on ST) and the shell-pair index table built
+        // during build_packed_coulomb_eri.
+        const std::size_t max_shell_cart =
+            static_cast<std::size_t>((max_l + 1U) * (max_l + 2U) / 2U);
+        const std::size_t quartet_comps = checked_mul(checked_mul(max_shell_cart, max_shell_cart),
+                                                      checked_mul(max_shell_cart, max_shell_cart));
+        constexpr std::size_t wasm_worker_cap =
+#ifdef __EMSCRIPTEN_PTHREADS__
+            12U;
+#else
+            1U;
+#endif
+        const std::size_t nshells = system.shells.size();
+        const std::size_t npairs = (nshells % 2 == 0) ? checked_mul(nshells / 2, nshells + 1)
+                                                      : checked_mul(nshells, (nshells + 1) / 2);
+        // Each worker also allocates a (4*max_l + 1)^4 Coulomb recurrence box
+        // of integrals::detail::Jet elements (112 bytes each; checked next to
+        // Jet in src/integrals/s_integrals_internal.hpp).
+        constexpr std::size_t kCoulombJetBytes = 112U;
+        const std::size_t jet_dim = 4U * max_l + 1U;
+        const std::size_t jet_box =
+            checked_mul(checked_mul(jet_dim, jet_dim), checked_mul(jet_dim, jet_dim));
+        const std::size_t worker_scratch = checked_add(
+            checked_mul(wasm_worker_cap, checked_add(checked_mul(quartet_comps, 64U),
+                                                     checked_mul(jet_box, kCoulombJetBytes))),
+            checked_mul(npairs, 2U * sizeof(std::size_t)));
+        return checked_add(checked_add(bytes, packed_bytes), worker_scratch);
+      }
+    }
+#else
+    (void)allow_packed_eri;
+#endif
     const auto cart2 = checked_mul(cart, cart);
     auto eri_elements = checked_mul(2, checked_mul(cart2, cart2));
     if (system.basis_representation == core::kSphericalBasis)
@@ -82,14 +138,16 @@ inline std::size_t rhf_reference_capacity(const core::System& system, unsigned d
 /** Conservative two-spin CPU reference admission, including both final
  * physical Fock/canonical frames and the existing direct-source allowance. */
 inline std::size_t uhf_reference_capacity(const core::System& system, unsigned diis_history,
-                                          bool include_dense_eri = false) {
+                                          bool include_dense_eri = false,
+                                          bool allow_packed_eri = true) {
   const auto n = molecule::ao_count(system);
   const auto matrix_elements = checked_mul(n, n);
   const auto additional_spin = checked_mul(
       8, checked_add(checked_mul(matrix_elements, checked_add(64, checked_mul(2, diis_history))),
                      checked_mul(2, n)));
   return checked_add(
-      checked_add(rhf_reference_capacity(system, diis_history, include_dense_eri), additional_spin),
+      checked_add(rhf_reference_capacity(system, diis_history, include_dense_eri, allow_packed_eri),
+                  additional_spin),
       molecule::ScalarHamiltonianIdentity::required_storage_bytes(system));
 }
 

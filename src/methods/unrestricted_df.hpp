@@ -28,7 +28,8 @@ struct UnrestrictedFitting {
    * separately once constructed. */
   std::size_t reference_capacity(const core::System& system, unsigned history,
                                  bool include_derivatives = true, bool cuda = false) const {
-    auto result = posthf::uhf_reference_capacity(system, history, !full_reference && !cuda);
+    auto result = posthf::uhf_reference_capacity(system, history, !full_reference && !cuda,
+                                                 !include_derivatives);
     const auto nbf = molecule::ao_count(system);
     if (include_derivatives) {
       // PreparedFockPlan materializes coordinate-indexed one-electron overlap
@@ -75,8 +76,8 @@ struct UnrestrictedFitting {
       throw std::length_error("unrestricted DF reference exceeds fitting memory budget");
     const auto alpha =
         static_cast<std::size_t>((system.electron_count + system.multiplicity - 1) / 2);
-    core::admit_correlation_work("df_reference_metric", posthf::checked_mul(metric, naux), fitted,
-                                 nbf, alpha,
+    core::admit_correlation_work("df_reference_metric", core::checked_work_mul(metric, naux),
+                                 fitted, nbf, alpha,
                                  static_cast<std::size_t>(system.electron_count) - alpha);
     return posthf::checked_add(result, fitted);
   }

@@ -84,7 +84,7 @@ export function makeJobLog(job, {result, duration, state, error}) {
     } else lines.push(stationary ? "Full harmonic vibrational thermochemistry is unavailable for this spectrum or temperature." :
       "Harmonic vibrational thermochemistry withheld: central forces exceed the stationarity threshold.");
   }
-  const {ks, correlation, geometryEvaluations, warmStartSteps, scfPhysicalRms, electronicIterations, integralScratch, xtbPreOpt, mlip} = result.diagnostics;
+  const {ks, correlation, casscf, geometryEvaluations, warmStartSteps, scfPhysicalRms, electronicIterations, integralScratch, xtbPreOpt, mlip} = result.diagnostics;
   if (mlip) {
     const backendTag = mlip.backend
       ? `, backend: ${mlip.backend}${mlip.hvpBackend ? ` (HVP: ${mlip.hvpBackend})` : ""}`
@@ -124,6 +124,12 @@ export function makeJobLog(job, {result, duration, state, error}) {
       `Cavity area: ${solv.areaAng2.toFixed(2)} A^2   Cavity volume: ${solv.volumeAng3.toFixed(2)} A^3   Surface charge Q_surf: ${solv.surfaceCharge.toFixed(5)} e (${solv.tesseraCount} tesserae)`,
     );
   }
+  if (result.properties && Number.isFinite(result.properties.sSquared)) {
+    const s2 = result.properties.sSquared;
+    const s2Exact = result.properties.sSquaredExact;
+    const contam = result.properties.spinContamination ?? (s2 - s2Exact);
+    lines.push(`Spin expectation <S^2>: ${s2.toFixed(6)}   Exact S(S+1): ${s2Exact.toFixed(6)}   Contamination: ${contam >= 0 ? "+" : ""}${contam.toFixed(6)}`);
+  }
   if (!result.optimized) lines.push(`Method convergence RMS: ${sci(result.residual)}`);
   if (scfPhysicalRms != null) lines.push(`Physical SCF residual RMS (FDS-SDF): ${sci(scfPhysicalRms)}`);
   if (ks) {
@@ -145,6 +151,15 @@ export function makeJobLog(job, {result, duration, state, error}) {
         `Singles residual max: ${sci(correlation.singlesResidual)}   Doubles residual max: ${sci(correlation.doublesResidual)}`);
       if (correlation.triples != null) lines.push(`(T) correction (Eh): ${fixed(correlation.triples)}`);
     } else lines.push(`Opposite-spin (Eh): ${fixed(correlation.oppositeSpin)}   Same-spin (Eh): ${fixed(correlation.sameSpin)}`);
+  }
+  if (casscf) {
+    lines.push("", `CASSCF(${casscf.activeElectrons},${casscf.activeOrbitals}) diagnostics`,
+      `Core orbitals: ${casscf.coreOrbitals}   Determinants: ${casscf.determinants}   <S^2>: ${Number(casscf.spinSquared ?? 0).toFixed(6)}`,
+      `Reference RHF/ROHF energy (Eh): ${fixed(casscf.rhfEnergy)}   Static+dynamic correlation (Eh): ${fixed(result.energy - casscf.rhfEnergy)}`);
+    if (Array.isArray(casscf.naturalOccupations) && casscf.naturalOccupations.length) {
+      lines.push("Active Natural Orbital Occupation Numbers (NOON):");
+      lines.push("  " + casscf.naturalOccupations.map((occ, idx) => `NO${idx + 1}=${Number(occ).toFixed(4)}`).join("  "));
+    }
   }
   if (result.orbitals) {
     lines.push("", "Canonical molecular orbitals (Eh)");

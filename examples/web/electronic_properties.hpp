@@ -47,6 +47,10 @@ struct ElectronicProperties {
   std::vector<double> lowdin_charges;
   std::optional<std::vector<double>> mulliken_spin;
   std::vector<BondOrderEntry> mayer_bond_orders;
+  double s_squared{0.0};
+  double s_squared_exact{0.0};
+  double spin_contamination{0.0};
+  bool has_spin_expectation{false};
 };
 
 struct HermiteTerm {
@@ -155,19 +159,36 @@ inline std::optional<std::array<double, 3>> compute_dipole_from_orbitals(
   return dipole;
 }
 
-/** Compute dipole, Mulliken/Lowdin atomic charges, spin populations, and Mayer bond orders. */
+/** Compute dipole, Mulliken/Lowdin atomic charges, spin populations, and Mayer bond orders.
+ * When `fractional_occupations` is non-empty (length nao, e.g. CASSCF natural orbitals),
+ * assembles the exact 1-RDM P_total = C diag(n) C^T instead of integer occupied projectors. */
 inline std::optional<ElectronicProperties> compute_electronic_properties(
     const generativeqc::core::System& system, std::span<const std::size_t> occupied,
     std::span<const generativeqc::scf::reference::EigenResult> channels,
-    Eigen::MatrixXd& out_p_total) {
+    Eigen::MatrixXd& out_p_total, std::span<const double> fractional_occupations = {},
+    std::optional<double> spin_squared_override = std::nullopt) {
   if (channels.empty() || occupied.size() != channels.size()) return std::nullopt;
   const std::size_t nao = channels[0].values.size();
   if (!nao || nao > 512) return std::nullopt;
   const auto owners = ao_atom_map(system);
   if (owners.size() != nao) return std::nullopt;
 
+  const bool use_fractional = fractional_occupations.size() == nao;
   Eigen::MatrixXd p_alpha, p_beta, p_spin;
-  build_density_matrices(occupied, channels, p_alpha, p_beta, out_p_total, p_spin);
+  if (use_fractional) {
+    const auto n = static_cast<Eigen::Index>(nao);
+    Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> c(
+        channels[0].vectors.data(), n, n);
+    Eigen::VectorXd occ_vec(n);
+    for (Eigen::Index k = 0; k < n; ++k)
+      occ_vec[k] = fractional_occupations[static_cast<std::size_t>(k)];
+    out_p_total.noalias() = c * occ_vec.asDiagonal() * c.transpose();
+    p_alpha = 0.5 * out_p_total;
+    p_beta = p_alpha;
+    p_spin = Eigen::MatrixXd::Zero(n, n);
+  } else {
+    build_density_matrices(occupied, channels, p_alpha, p_beta, out_p_total, p_spin);
+  }
 
   const std::size_t natom = system.atoms.size();
   ElectronicProperties props;
@@ -196,13 +217,36 @@ inline std::optional<ElectronicProperties> compute_electronic_properties(
   for (std::size_t mu = 0; mu < nao; ++mu)
     props.mulliken_charges[owners[mu]] -=
         ps_total(static_cast<Eigen::Index>(mu), static_cast<Eigen::Index>(mu));
-  if (channels.size() == 2) {
+  if (!use_fractional && channels.size() == 2) {
     std::vector<double> spin_pop(natom, 0.0);
     const Eigen::MatrixXd ps_spin = ps_alpha - ps_beta;
     for (std::size_t mu = 0; mu < nao; ++mu)
       spin_pop[owners[mu]] += ps_spin(static_cast<Eigen::Index>(mu), static_cast<Eigen::Index>(mu));
     props.mulliken_spin = std::move(spin_pop);
   }
+
+  // Exact single-determinant spin expectation value:
+  //   <S^2> = S_z(S_z + 1) + N_beta - Tr(P_alpha S P_beta S)
+  // where S_z = (N_alpha - N_beta) / 2. For restricted references P_a = P_b so
+  // Tr(P_a S P_b S) = N_beta and spin contamination is identically zero.
+  // For multiconfigurational CASSCF wavefunctions, use the exact CI <S^2>.
+  const double sz =
+      use_fractional
+          ? 0.5 * static_cast<double>(system.multiplicity > 0 ? system.multiplicity - 1 : 0)
+          : 0.5 * (static_cast<double>(occupied[0]) -
+                   static_cast<double>(channels.size() == 1 ? occupied[0] : occupied[1]));
+  props.s_squared_exact = sz * (sz + 1.0);
+  if (spin_squared_override) {
+    props.s_squared = *spin_squared_override;
+  } else if (use_fractional || channels.size() == 1) {
+    props.s_squared = props.s_squared_exact;
+  } else {
+    const double n_beta = static_cast<double>(occupied[1]);
+    const double overlap_ab = ps_alpha.cwiseProduct(ps_beta.transpose()).sum();
+    props.s_squared = props.s_squared_exact + n_beta - overlap_ab;
+  }
+  props.spin_contamination = props.s_squared - props.s_squared_exact;
+  props.has_spin_expectation = std::isfinite(props.s_squared);
 
   // Lowdin symmetric orthogonalization S^(1/2) P S^(1/2).
   Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> s_eigen(s_mat);
@@ -222,25 +266,29 @@ inline std::optional<ElectronicProperties> compute_electronic_properties(
 
   // Mayer bond orders: B_AB = 2 * sum_{mu in A, nu in B} [(P_a S)_mn (P_a S)_nm + (P_b S)_mn (P_b
   // S)_nm]. For closed-shell P_a = P_b = P/2, this identically equals sum (P S)_mn (P S)_nm.
-  std::vector<std::vector<Eigen::Index>> atom_aos(natom);
-  for (std::size_t mu = 0; mu < nao; ++mu)
-    atom_aos[owners[mu]].push_back(static_cast<Eigen::Index>(mu));
-  for (std::size_t a = 0; a < natom; ++a) {
-    for (std::size_t b = a + 1; b < natom; ++b) {
-      double bo = 0.0;
-      for (const Eigen::Index mu : atom_aos[a]) {
-        for (const Eigen::Index nu : atom_aos[b]) {
-          bo += 2.0 * (ps_alpha(mu, nu) * ps_alpha(nu, mu) + ps_beta(mu, nu) * ps_beta(nu, mu));
+  // For open-shell CASSCF natural orbitals we only retain the spin-traced 1-RDM P_total, so omit
+  // spin-dependent Mayer bond orders rather than assuming an equal P_a = P_b split.
+  if (!(use_fractional && system.multiplicity > 1)) {
+    std::vector<std::vector<Eigen::Index>> atom_aos(natom);
+    for (std::size_t mu = 0; mu < nao; ++mu)
+      atom_aos[owners[mu]].push_back(static_cast<Eigen::Index>(mu));
+    for (std::size_t a = 0; a < natom; ++a) {
+      for (std::size_t b = a + 1; b < natom; ++b) {
+        double bo = 0.0;
+        for (const Eigen::Index mu : atom_aos[a]) {
+          for (const Eigen::Index nu : atom_aos[b]) {
+            bo += 2.0 * (ps_alpha(mu, nu) * ps_alpha(nu, mu) + ps_beta(mu, nu) * ps_beta(nu, mu));
+          }
         }
+        if (std::isfinite(bo) && bo >= 0.05) props.mayer_bond_orders.push_back({a, b, bo});
       }
-      if (std::isfinite(bo) && bo >= 0.05) props.mayer_bond_orders.push_back({a, b, bo});
     }
+    std::ranges::sort(props.mayer_bond_orders,
+                      [](const BondOrderEntry& lhs, const BondOrderEntry& rhs) {
+                        if (lhs.order != rhs.order) return lhs.order > rhs.order;
+                        return std::tie(lhs.a, lhs.b) < std::tie(rhs.a, rhs.b);
+                      });
   }
-  std::ranges::sort(props.mayer_bond_orders,
-                    [](const BondOrderEntry& lhs, const BondOrderEntry& rhs) {
-                      if (lhs.order != rhs.order) return lhs.order > rhs.order;
-                      return std::tie(lhs.a, lhs.b) < std::tie(rhs.a, rhs.b);
-                    });
   return props;
 }
 
@@ -289,7 +337,17 @@ inline void append_electronic_properties(std::ostream& out, const ElectronicProp
     write_json_number(out, bo.order);
     out << '}';
   }
-  out << "],\"canSampleDensity\":" << (can_sample_density ? "true" : "false")
+  out << "],\"sSquared\":";
+  if (props.has_spin_expectation) {
+    write_json_number(out, props.s_squared);
+    out << ",\"sSquaredExact\":";
+    write_json_number(out, props.s_squared_exact);
+    out << ",\"spinContamination\":";
+    write_json_number(out, props.spin_contamination);
+  } else {
+    out << "null,\"sSquaredExact\":null,\"spinContamination\":null";
+  }
+  out << ",\"canSampleDensity\":" << (can_sample_density ? "true" : "false")
       << ",\"canSampleSpinDensity\":" << (can_sample_spin_density ? "true" : "false")
       << ",\"canSampleEsp\":" << (can_sample_esp ? "true" : "false") << '}';
 }
@@ -628,11 +686,59 @@ inline void sample_density_grid(const generativeqc::dft::AoBasis& basis,
                                 std::span<const std::size_t> occupied,
                                 std::span<const generativeqc::scf::reference::EigenResult> channels,
                                 unsigned mode, unsigned nx, unsigned ny, unsigned nz,
-                                const double* grid, double* output, unsigned capacity) {
+                                const double* grid, double* output, unsigned capacity,
+                                std::span<const double> fractional_occupations = {}) {
   if (mode > 1) throw std::invalid_argument("Unsupported density sampling mode.");
+  const std::size_t nao = basis.nao;
+  const bool use_fractional = fractional_occupations.size() == nao;
+  if (use_fractional) {
+    if (mode == 1)
+      throw std::invalid_argument(
+          "Spin density sampling is not available for CASSCF natural orbitals.");
+    std::vector<double> weights;
+    std::vector<double> c_nat;
+    for (std::size_t mo = 0; mo < nao; ++mo) {
+      const double w = fractional_occupations[mo];
+      if (w <= 1e-12) continue;
+      weights.push_back(w);
+      const std::size_t off = c_nat.size();
+      c_nat.resize(off + nao);
+      for (std::size_t ao = 0; ao < nao; ++ao) c_nat[off + ao] = channels[0].vectors[ao * nao + mo];
+    }
+    const std::size_t n_act = weights.size();
+    constexpr std::size_t tile = 64;
+    const std::size_t tile_count = (capacity + tile - 1) / tile;
+    const unsigned nthreads = generativeqc::runtime::web_threads::worker_count(tile_count);
+    generativeqc::runtime::web_threads::run_parallel(
+        nthreads, [&](unsigned tid, unsigned total_workers) {
+          std::array<double, 3 * tile> points;
+          std::vector<double> aos(tile * nao);
+          for (std::size_t tile_idx = tid; tile_idx < tile_count; tile_idx += total_workers) {
+            const std::size_t begin = tile_idx * tile;
+            const auto count = std::min<std::size_t>(tile, capacity - begin);
+            for (std::size_t point = 0; point < count; ++point) {
+              const auto index = begin + point;
+              points[point * 3] = grid[0] + (index / (ny * nz)) * grid[3];
+              points[point * 3 + 1] = grid[1] + ((index / nz) % ny) * grid[3];
+              points[point * 3 + 2] = grid[2] + (index % nz) * grid[3];
+            }
+            basis.evaluate(points.data(), count, 0, 0, nao, aos.data(), count * nao);
+            for (std::size_t point = 0; point < count; ++point) {
+              const double* phi = aos.data() + point * nao;
+              double rho = 0.0;
+              for (std::size_t mo = 0; mo < n_act; ++mo) {
+                const double psi = std::inner_product(c_nat.data() + mo * nao,
+                                                      c_nat.data() + (mo + 1) * nao, phi, 0.0);
+                rho += weights[mo] * psi * psi;
+              }
+              output[begin + point] = rho;
+            }
+          }
+        });
+    return;
+  }
   if (mode == 1 && channels.size() < 2)
     throw std::invalid_argument("Spin density requires an unrestricted (open-shell) calculation.");
-  const std::size_t nao = basis.nao;
   const bool restricted = channels.size() == 1;
   const std::size_t nocc_a = occupied[0];
   const std::size_t nocc_b = restricted ? 0 : occupied[1];

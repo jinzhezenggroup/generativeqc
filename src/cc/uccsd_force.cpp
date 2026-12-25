@@ -85,7 +85,7 @@ class Runtime {
              unsigned phase_iteration_ceiling = 0) {
     const auto phase = "uccsd_graph/" + program;
     runtime::df_progress::Scope trace(phase.c_str(), cuda ? "cuda" : "host");
-    executed_work = add(executed_work, work(program));
+    executed_work = core::checked_work_add(executed_work, work(program));
     core::admit_correlation_work(
         "uccsd_response/" + program, executed_work, numeric_capacity_bytes, nbf, sizes[0], sizes[1],
         phase_iteration_ceiling ? phase_iteration_ceiling : iteration_ceiling);
@@ -108,7 +108,8 @@ class Runtime {
   }
 
   Shape sizes;
-  std::size_t nbf, executed_work{};
+  std::size_t nbf{};
+  std::uint64_t executed_work{};
   std::size_t numeric_capacity_bytes{};
   unsigned iteration_ceiling{};
   std::vector<double> arena;
@@ -714,7 +715,9 @@ UnrestrictedForce unrestricted_force(
     }
     // Each Gram seed updates both factor legs with one FMA per auxiliary.
     // Admit cumulatively before derivative() can start traversing the seeds.
-    runtime.executed_work = add(runtime.executed_work, mul(mul(2, fitted->naux()), nonzero_seeds));
+    runtime.executed_work = core::checked_work_add(
+        runtime.executed_work,
+        core::checked_work_mul(core::checked_work_mul(2, fitted->naux()), nonzero_seeds));
     core::admit_correlation_work("uccsd_response/df_pair_cotangent", runtime.executed_work,
                                  result.numeric_capacity_bytes, reference.nbf, reference.nocc[0],
                                  reference.nocc[1], options.max_iterations);

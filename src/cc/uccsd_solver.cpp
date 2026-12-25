@@ -337,19 +337,26 @@ std::size_t unrestricted_capacity(std::size_t nbf, std::size_t alpha, std::size_
       posthf::checked_mul(sizeof(double), graph::checked_product({diis_extent, diis_extent})));
   if (capacity > options.max_bytes)
     throw std::length_error("complete native UCCSD endpoint exceeds numeric memory budget");
-  auto work =
-      posthf::checked_mul(graph::work(sizes[0], sizes[1], sizes[2], sizes[3]),
-                          posthf::checked_add(posthf::checked_mul(2, options.max_iterations), 3));
-  work = posthf::checked_add(work, graph::checked_product({8, n4, nbf, graph::kFeeds.size()}));
+  // Evaluate scalar work in 64-bit integers so 32-bit WASM hosts do not
+  // truncate or overflow valid contraction counts below the 1e11 policy cap.
+  const auto nbf64 = static_cast<std::uint64_t>(nbf);
+  const auto n4_work = core::checked_work_mul(core::checked_work_mul(nbf64, nbf64),
+                                              core::checked_work_mul(nbf64, nbf64));
+  auto work = core::checked_work_mul(
+      graph::work(sizes[0], sizes[1], sizes[2], sizes[3]),
+      core::checked_work_add(core::checked_work_mul(2, options.max_iterations), 3));
+  work = core::checked_work_add(
+      work, core::checked_work_mul(core::checked_work_mul(8, n4_work),
+                                   core::checked_work_mul(nbf64, graph::kFeeds.size())));
   if (triples) {
-    const std::array<std::size_t, 4> tile_work{
+    const std::array<std::uint64_t, 4> tile_work{
         graph::work_bbb(sizes[0], sizes[1], sizes[2], sizes[3], 1),
         graph::work_abb(sizes[0], sizes[1], sizes[2], sizes[3], 1),
         graph::work_aab(sizes[0], sizes[1], sizes[2], sizes[3], 1),
         graph::work_aaa(sizes[0], sizes[1], sizes[2], sizes[3], 1)};
     for (unsigned alpha_count = 0; alpha_count <= 3; ++alpha_count)
-      work = posthf::checked_add(
-          work, posthf::checked_mul(triple_count(sizes, alpha_count), tile_work[alpha_count]));
+      work = core::checked_work_add(
+          work, core::checked_work_mul(triple_count(sizes, alpha_count), tile_work[alpha_count]));
   }
   core::admit_correlation_work("uccsd_primal", work, capacity, nbf, alpha, beta,
                                options.max_iterations);

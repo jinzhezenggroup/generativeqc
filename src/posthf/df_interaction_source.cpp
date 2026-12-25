@@ -87,10 +87,11 @@ DensityFittedInteractionSource::DensityFittedInteractionSource(
       capacity_, checked_add(source_capacity(reference.orbital()), source_capacity(auxiliary_)));
   if (capacity_ > budget)
     throw std::length_error("unrestricted DF source/response exceeds numeric memory budget");
-  auto work = checked_mul(3, graph::work_factors(orbital_count, auxiliary_count));
+  auto work = core::checked_work_mul(3, graph::work_factors(orbital_count, auxiliary_count));
   if (forces)
-    work = checked_add(work,
-                       checked_mul(4, graph::work_factor_pullback(orbital_count, auxiliary_count)));
+    work = core::checked_work_add(
+        work,
+        core::checked_work_mul(4, graph::work_factor_pullback(orbital_count, auxiliary_count)));
   const auto alpha = static_cast<std::size_t>(
       (reference.orbital().electron_count + reference.orbital().multiplicity - 1) / 2);
   const auto beta = static_cast<std::size_t>(reference.orbital().electron_count) - alpha;
@@ -228,7 +229,7 @@ std::vector<double> DensityFittedInteractionSource::factor_block(const SpinMOSlo
     throw std::length_error("DF factor block exceeds numeric memory budget");
   if (work) {
     ++work->mo_blocks;
-    work->transform_fmas = checked_add(
+    work->transform_fmas = core::checked_work_add(
         work->transform_fmas, graph::work_factor_block(checked_mul(shape[0], shape[1]),
                                                        checked_mul(shape[2], shape[3]), naux()));
   }

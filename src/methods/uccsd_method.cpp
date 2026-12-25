@@ -577,8 +577,8 @@ generativeqc_status validate_uccsd_system(generativeqc_method method, const core
     return status;
   }
   if (std::any_of(system.shells.begin(), system.shells.end(),
-                  [](const auto& shell) { return shell.angular_momentum > 3; })) {
-    detail = "native unrestricted CC is qualified for s/p/d/f references";
+                  [](const auto& shell) { return shell.angular_momentum > 4; })) {
+    detail = "native unrestricted CC is qualified for s/p/d/f/g references";
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
   }
   return GENERATIVEQC_STATUS_SUCCESS;
@@ -637,12 +637,14 @@ std::unique_ptr<PreparedCalculation> prepare_uccsd_calculation_with_correlation_
   if (!fitting.auxiliary && descriptor.ccsd_frozen_core)
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                       "non-DF unrestricted CC frozen-core references are not implemented");
+  const bool cuda = context.requested_backend == GENERATIVEQC_BACKEND_CUDA;
   if (!fitting.auxiliary &&
       std::any_of(system.shells.begin(), system.shells.end(),
-                  [](const auto& shell) { return shell.angular_momentum > 2; }))
-    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                      "native non-DF unrestricted CC is qualified for s/p/d references");
-  const bool cuda = context.requested_backend == GENERATIVEQC_BACKEND_CUDA;
+                  [cuda](const auto& shell) { return shell.angular_momentum > (cuda ? 2U : 4U); }))
+    throw MethodError(
+        GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+        cuda ? "native non-DF CUDA unrestricted CC is qualified for s/p/d references"
+             : "native non-DF CPU unrestricted CC is qualified for s/p/d/f/g references");
   const bool triples = capabilities.method == GENERATIVEQC_METHOD_UCCSD_T ||
                        capabilities.method == GENERATIVEQC_METHOD_DF_RCCSD_T;
   const auto reference_capacity =

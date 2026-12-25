@@ -37,9 +37,9 @@
   {
     "id": "aug-cc-pvdz",
     "version": "1",
-    "source": "https://www.basissetexchange.org/api/basis/aug-cc-pvdz/format/json/?elements=1-18",
-    "sourceSha256": "2cd7257a6f6d55fab4f90aeb2e8ecabbff389b32d33c9d0e4ff9d2591fb5a4da",
-    "assetSha256": "b9608c71bbfbc17c85fbedb75edfeb3875d0aff86f8a5fe55c8a92d22155776b"
+    "source": "https://www.basissetexchange.org/api/basis/aug-cc-pvdz/format/json/",
+    "sourceSha256": "27bdc390dfc38d7f86819b097b0266ae0141c783db7a9819272c41f8bef08936",
+    "assetSha256": "fbce65ff6254033f62f04cbb24649b8616240d425ca152b860b7837eebd541cc"
   },
   {
     "id": "def2-tzvpp",
@@ -103,5 +103,33 @@
     "source": "https://www.basissetexchange.org/api/basis/sto-3g/format/json/?elements=1-36",
     "sourceSha256": "22ce59b9ec993c5b47b4349bb74f5efd372dab99afa4f427b374b8cdc3c0778b",
     "assetSha256": "3c49d610a111780e09b1cac51f63f2c160d0537f7430816e852c5d48abb266ed"
+  },
+  {
+    "id": "6-31+g-d",
+    "version": "1",
+    "source": "https://www.basissetexchange.org/api/basis/6-31%2Bg%2A/format/json/?elements=1-18",
+    "sourceSha256": "b38353af756b7b3ab156b3e5c182ccfdb45985911939154d76628eabd05ab149",
+    "assetSha256": "111aa93cebd5ae63856a947bf4ea1e65ce868ae0de087ab2e92429a61fe2109a"
+  },
+  {
+    "id": "6-311++g-dp",
+    "version": "0",
+    "source": "https://www.basissetexchange.org/api/basis/6-311%2B%2Bg%2A%2A/format/json/",
+    "sourceSha256": "0abd00e23b0f1eb61d3dcf1da9d3bb9cacc7af202356f8f3b92bd1143339652a",
+    "assetSha256": "0e602cb022366df02b0d3ea4556565a8fcc6392859f8b9ab2fc9488182cd188d"
+  },
+  {
+    "id": "aug-cc-pvtz",
+    "version": "1",
+    "source": "https://www.basissetexchange.org/api/basis/aug-cc-pvtz/format/json/",
+    "sourceSha256": "fb06b5df1a68479d60f9d945a50b2f921c23390b3f9b36223433ff3728bb891a",
+    "assetSha256": "53e0fd9b036df145eb977fa66357f061c79dce0a21df6bca9c8468aedc4af02e"
+  },
+  {
+    "id": "aug-cc-pvqz",
+    "version": "1",
+    "source": "https://www.basissetexchange.org/api/basis/aug-cc-pvqz/format/json/",
+    "sourceSha256": "b1e7a03ea5fe95d25122f5c5ec410b2780124cce01082609c9237106632b01dc",
+    "assetSha256": "010c633e1f750e23ad6e6d32891037d13bc3612916ed36b713830e32e04929e7"
   }
 ]
