@@ -46,7 +46,9 @@ extern "C" generativeqc_status generativeqc_precision_candidate_query_v1(
   };
   auto interpreted = generativeqc::runtime::candidate_gradient(copied, composite_rules);
   model.gradient_qualified = interpreted.qualified_gradient;
-  generativeqc_precision_admission_v1 admitted{sizeof(admitted), GENERATIVEQC_ABI_VERSION};
+  generativeqc_precision_admission_v1 admitted{};
+  admitted.struct_size = sizeof(admitted);
+  admitted.abi_version = GENERATIVEQC_ABI_VERSION;
   const auto status = generativeqc_precision_admission_query_v1(&model, provenance, detail, events,
                                                                 operators, &admitted);
   if (status != GENERATIVEQC_STATUS_SUCCESS) return status;

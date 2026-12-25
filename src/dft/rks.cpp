@@ -354,9 +354,9 @@ struct IncrementalPbeRksState {
   dft::IncrementalXcDiagnostic& diagnostic;
   bool retain_anchor_features{};
   const dft::RksAoCache* ao_cache{};
-  dft::RksGgaFeatureCache anchor_features;
-  Matrix anchor_density;
-  std::optional<IncrementalPbeRksAnchorIdentity> anchor_identity;
+  dft::RksGgaFeatureCache anchor_features{};
+  Matrix anchor_density{};
+  std::optional<IncrementalPbeRksAnchorIdentity> anchor_identity{};
   std::size_t updates_since_rebuild{};
   std::size_t stagnation_count{};
   double best_residual{std::numeric_limits<double>::infinity()};

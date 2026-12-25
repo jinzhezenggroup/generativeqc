@@ -23,7 +23,7 @@ struct DFIterationPlan {
   struct ContractionLayout {
     std::size_t occupied, virtuals, auxiliary;
   };
-  std::optional<ContractionLayout> contractions;
+  std::optional<ContractionLayout> contractions{};
   std::size_t auxiliary_batch_size{1};
   bool mixed_auxiliary{};
   std::size_t strict_auxiliary_batch_size{1};

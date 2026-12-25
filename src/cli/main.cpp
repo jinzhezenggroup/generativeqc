@@ -1246,7 +1246,9 @@ int run(RunOptions options) {
     resources.reset(owner);
   }
   const generativeqc_property_flags requested =
-      GENERATIVEQC_PROPERTY_ENERGY | (options.forces ? GENERATIVEQC_PROPERTY_FORCES : 0u);
+      GENERATIVEQC_PROPERTY_ENERGY |
+      (options.forces ? static_cast<generativeqc_property_flags>(GENERATIVEQC_PROPERTY_FORCES)
+                      : generativeqc_property_flags{0});
   std::optional<generativeqc_initial_guess_diagnostic> guess;
   const bool leased_cpu_hf = host_admission && (options.method == GENERATIVEQC_METHOD_RHF ||
                                                 options.method == GENERATIVEQC_METHOD_UHF);
