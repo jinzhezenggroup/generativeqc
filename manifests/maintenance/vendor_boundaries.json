@@ -577,6 +577,17 @@
         "cusolverDnXsyevd_bufferSize": 1
       }
     },
+    "src/dft/periodic_response_cuda.cu": {
+      "classification": "provider",
+      "contract": "src/dft/periodic_response_cuda.hpp",
+      "reason": "Device-resident periodic CPKS/DFPT CUDA engine owns its stream-bound cuBLAS handle for RS-GDF Coulomb and XC matrix contractions; scientific admission, integral construction, and CPU fallback remain in periodic_response.",
+      "references": {
+        "cublasCreate": 1,
+        "cublasDestroy": 2,
+        "cublasGemmEx": 2,
+        "cublasSetStream": 1
+      }
+    },
     "src/dft/periodic_rks_cuda.cu": {
       "classification": "provider",
       "contract": "src/dft/periodic_rks_cuda.hpp",
