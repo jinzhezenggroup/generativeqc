@@ -927,6 +927,9 @@ try {
   await page.locator('[data-rxn-preset="hcn-hnc"]').click();
   await page.locator("#neb-images").fill("5");
   await page.locator("#neb-max-iter").fill("10");
+  // Regression check: background language toggle while an MLIP was selected must
+  // not pin #neb-method after switching the main #method to gfn2-xtb.
+  assert.equal(await page.locator("#neb-method").inputValue(), "gfn2-xtb");
   await page.locator("#neb-run").click();
   await page.waitForSelector("#neb-chart-box svg [data-rxn-index='4']", {timeout: 30_000});
   await page.waitForFunction(() => !document.querySelector("#neb-run").disabled, undefined, {timeout: 30_000});

@@ -1990,6 +1990,7 @@ function applyAccuracyPreset(presetId, {persist = false, collapseDrawer = false}
     syncMethod();
     if (resolved.method && method.querySelector(`option[value="${CSS.escape(resolved.method)}"]`)) {
       method.value = resolved.method;
+      clearReactionMethodUserSelection();
     }
     if (resolved.basis && basis.querySelector(`option[value="${CSS.escape(resolved.basis)}"]`)) {
       basis.value = resolved.basis;
@@ -6046,6 +6047,7 @@ function commitFilteredMethod({clearFilter = false, focusSelect = false} = {}) {
   if (changed) {
     userLockedLowVibGrid = false;
     vibAutoUpgradedGrid = false;
+    clearReactionMethodUserSelection();
     setCustomAccuracyPreset();
     markInputsStale({clearResult: false});
   }
@@ -6061,6 +6063,7 @@ for (const control of [method, basis, basisRepresentation, charge, multiplicity,
     methodInteractedWhileFiltered = false;
     userLockedLowVibGrid = false;
     vibAutoUpgradedGrid = false;
+    clearReactionMethodUserSelection();
     setCustomAccuracyPreset();
   }
   if (control === basis) {
@@ -9043,9 +9046,23 @@ for (const btn of rxnTabButtons) {
   btn.addEventListener("click", () => selectReactionTab(btn.dataset.rxnTab));
 }
 
+// Track explicit user overrides on #neb-method / #irc-method separately from
+// background repopulations (e.g. applyLanguage() while the dialog is closed) so
+// switching the main #method later does not leave a stale reaction method pinned.
+function clearReactionMethodUserSelection() {
+  if (nebMethodSelect) delete nebMethodSelect.dataset.userSelected;
+  if (ircMethodSelect) delete ircMethodSelect.dataset.userSelected;
+}
+
+for (const selectEl of [nebMethodSelect, ircMethodSelect]) {
+  selectEl?.addEventListener("change", () => {
+    selectEl.dataset.userSelected = "true";
+  });
+}
+
 function populateReactionMethodSelect(selectEl, preferredGroupId = null) {
   if (!selectEl) return;
-  const prev = selectEl.value;
+  const prev = selectEl.dataset.userSelected === "true" ? selectEl.value : "";
   const spin = Math.max(1, Number(multiplicity.value) || 1);
   const {sections, flat, selectedValue} = buildReactionMethodChoices(catalog, spin, {
     activeMethodId: method.value,
@@ -9212,10 +9229,12 @@ function renderIrcChart() {
 
 function refreshReactionDialogLabels() {
   if (!reactionDialog) return;
+  const nebUserSelected = nebMethodSelect?.dataset.userSelected === "true";
+  const ircUserSelected = ircMethodSelect?.dataset.userSelected === "true";
   const activeMethodPref = isMlipMethod(method.value) ? method.value : null;
   const ircPref = result?.method && catalog.has(result.method) ? result.method : activeMethodPref;
-  populateReactionMethodSelect(nebMethodSelect, activeMethodPref);
-  populateReactionMethodSelect(ircMethodSelect, ircPref);
+  populateReactionMethodSelect(nebMethodSelect, nebUserSelected ? null : activeMethodPref);
+  populateReactionMethodSelect(ircMethodSelect, ircUserSelected ? null : ircPref);
   refreshIrcSourceInfo();
   if (nebState.images.length) renderNebChart();
   if (ircState.points.length) renderIrcChart();
