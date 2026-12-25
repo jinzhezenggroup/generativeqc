@@ -92,20 +92,25 @@ class CorrDeviceBuffer {
   std::size_t count_{0};
 };
 
-__global__ void k_fill_constant(double* dst, std::size_t n, double val) {
-  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (idx < n) dst[idx] = val;
-}
-
-// Allocate and fill a device vector of 1.0s directly on-device, avoiding async
-// H2D DMA from temporary host std::vector rvalues.
+// Allocate and upload a device vector of 1.0s, draining the stream before the
+// temporary host buffer goes out of scope (avoids async H2D DMA use-after-free
+// while remaining valid when this file is compiled as host C++ with `-x c++`).
 CorrDeviceBuffer<double> make_device_ones(std::size_t n, cudaStream_t stream) {
   CorrDeviceBuffer<double> dev(n);
   if (n > 0) {
-    const unsigned threads = 256u;
-    const unsigned blocks = static_cast<unsigned>((n + threads - 1u) / threads);
-    k_fill_constant<<<blocks, threads, 0, stream>>>(dev.data(), n, 1.0);
-    check_cuda_corr(cudaGetLastError(), "k_fill_constant launch");
+    std::vector<double> ones(n, 1.0);
+    struct StreamDrain {
+      cudaStream_t s;
+      bool armed{true};
+      ~StreamDrain() {
+        if (armed) (void)cudaStreamSynchronize(s);
+      }
+    } drain{stream};
+    check_cuda_corr(cudaMemcpyAsync(dev.data(), ones.data(), n * sizeof(double),
+                                    cudaMemcpyHostToDevice, stream),
+                    "make_device_ones H2D");
+    check_cuda_corr(cudaStreamSynchronize(stream), "make_device_ones sync");
+    drain.armed = false;
   }
   return dev;
 }
