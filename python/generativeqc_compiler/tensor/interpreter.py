@@ -184,9 +184,13 @@ def _evaluate(
             in_bounds = ((u_raw >= 0.0) & (u_raw < float(m_intervals)))[..., None]
             inv_s = dtype.type(inv_step)
             if deriv == 1:
-                raw_d = (a1 + dt * (dtype.type(2.0) * a2 + dtype.type(3.0) * a3 * dt)) * inv_s
+                raw_d = (
+                    a1 + dt * (dtype.type(2.0) * a2 + dtype.type(3.0) * a3 * dt)
+                ) * inv_s
             elif deriv == 2:
-                raw_d = (dtype.type(2.0) * a2 + dtype.type(6.0) * a3 * dt) * (inv_s * inv_s)
+                raw_d = (dtype.type(2.0) * a2 + dtype.type(6.0) * a3 * dt) * (
+                    inv_s * inv_s
+                )
             else:
                 raw_d = (dtype.type(6.0) * a3) * (inv_s * inv_s * inv_s)
             out = np.where(in_bounds, raw_d, dtype.type(0.0))
