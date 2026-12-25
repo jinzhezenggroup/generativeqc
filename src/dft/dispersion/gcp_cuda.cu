@@ -17,6 +17,21 @@ void check(cudaError_t status) {
     throw Error(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
 }
 
+// Drains an active CUDA stream before unwinding host locals or caller spans on exception.
+class StreamSyncGuard {
+ public:
+  explicit StreamSyncGuard(cudaStream_t stream) noexcept : stream_(stream) {}
+  ~StreamSyncGuard() noexcept {
+    if (stream_ != nullptr) (void)cudaStreamSynchronize(stream_);
+  }
+  StreamSyncGuard(const StreamSyncGuard&) = delete;
+  StreamSyncGuard& operator=(const StreamSyncGuard&) = delete;
+  void dismiss() noexcept { stream_ = nullptr; }
+
+ private:
+  cudaStream_t stream_{nullptr};
+};
+
 // Each lane owns an atom and visits the other atoms in a fixed order. Both
 // directed pair legs are evaluated, avoiding floating-point atomics or O(N^2)
 // scratch. The half-energy reduction counts each unordered pair exactly once.
@@ -160,6 +175,7 @@ GcpCudaPlan::GcpCudaPlan(int device, std::span<const std::int32_t> numbers,
   if (second_order) owner->direction.allocate(device, 3 * numbers.size(), stream);
   owner->radii.allocate(device, gcp_data::kVdwAngstrom.size(), stream);
   owner->elements.allocate(device, gcp_data::kElements.size(), stream);
+  StreamSyncGuard sync_guard(stream);
   check(cudaMemcpyAsync(owner->numbers.get(), numbers.data(), numbers.size_bytes(),
                         cudaMemcpyHostToDevice, stream));
   check(cudaMemcpyAsync(owner->radii.get(), gcp_data::kVdwAngstrom.data(),
@@ -167,6 +183,7 @@ GcpCudaPlan::GcpCudaPlan(int device, std::span<const std::int32_t> numbers,
   check(cudaMemcpyAsync(owner->elements.get(), gcp_data::kElements.data(),
                         sizeof(gcp_data::kElements), cudaMemcpyHostToDevice, stream));
   check(cudaStreamSynchronize(stream));
+  sync_guard.dismiss();
   impl_ = std::move(owner);
 }
 GcpCudaPlan::~GcpCudaPlan() = default;
@@ -178,6 +195,11 @@ void GcpCudaPlan::execute(std::span<const double> xyz, double& energy, std::span
     throw std::invalid_argument("invalid CUDA gCP geometry/output shape");
   runtime::CudaDeviceScope guard(owner.device, check);
   const auto stream = owner.stream.get();
+  // Declare stack D2H targets before StreamSyncGuard so stack unwinding synchronizes
+  // the stream prior to destroying `status` and `candidate`.
+  int status = 0;
+  double candidate = 0;
+  StreamSyncGuard sync_guard(stream);
   check(cudaMemcpyAsync(owner.coordinates.get(), xyz.data(), xyz.size_bytes(),
                         cudaMemcpyHostToDevice, stream));
   pairs<<<(owner.atoms + 127) / 128, 128, 0, stream>>>(
@@ -187,8 +209,6 @@ void GcpCudaPlan::execute(std::span<const double> xyz, double& energy, std::span
   check(cudaGetLastError());
   reduce<<<1, 1, 0, stream>>>(owner.atoms, owner.energies.get(), owner.statuses.get());
   check(cudaGetLastError());
-  int status = 0;
-  double candidate = 0;
   // Status is checked before publishing any numerical output. Every invocation
   // rewrites all device inputs/results, so a failed replay cannot leak a receipt.
   check(cudaMemcpyAsync(&status, owner.statuses.get(), sizeof(status), cudaMemcpyDeviceToHost,
@@ -196,12 +216,16 @@ void GcpCudaPlan::execute(std::span<const double> xyz, double& energy, std::span
   check(cudaMemcpyAsync(&candidate, owner.energies.get(), sizeof(candidate), cudaMemcpyDeviceToHost,
                         stream));
   check(cudaStreamSynchronize(stream));
-  if (status) throw Error(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, "CUDA r2SCAN-3c gCP pair failed");
+  if (status) {
+    sync_guard.dismiss();
+    throw Error(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, "CUDA r2SCAN-3c gCP pair failed");
+  }
   if (!gradient.empty()) {
     check(cudaMemcpyAsync(gradient.data(), owner.gradients.get(), gradient.size_bytes(),
                           cudaMemcpyDeviceToHost, stream));
     check(cudaStreamSynchronize(stream));
   }
+  sync_guard.dismiss();
   energy = candidate;
 }
 
@@ -215,6 +239,9 @@ void GcpCudaPlan::apply_hessian(std::span<const double> xyz, std::span<const dou
     throw std::invalid_argument("invalid CUDA gCP Hessian lease, geometry or direction");
   runtime::CudaDeviceScope guard(owner.device, check);
   const auto stream = owner.stream.get();
+  // Declare stack D2H target before StreamSyncGuard so unwinding drains the stream first.
+  int status{};
+  StreamSyncGuard sync_guard(stream);
   check(cudaMemcpyAsync(owner.coordinates.get(), xyz.data(), xyz.size_bytes(),
                         cudaMemcpyHostToDevice, stream));
   check(cudaMemcpyAsync(owner.direction.get(), direction.data(), direction.size_bytes(),
@@ -223,15 +250,17 @@ void GcpCudaPlan::apply_hessian(std::span<const double> xyz, std::span<const dou
                               owner.statuses.get(), stream));
   reduce<<<1, 1, 0, stream>>>(owner.atoms, nullptr, owner.statuses.get());
   check(cudaGetLastError());
-  int status{};
   check(cudaMemcpyAsync(&status, owner.statuses.get(), sizeof(status), cudaMemcpyDeviceToHost,
                         stream));
   check(cudaStreamSynchronize(stream));
-  if (status)
+  if (status) {
+    sync_guard.dismiss();
     throw Error(GENERATIVEQC_STATUS_NUMERICAL_FAILURE, "CUDA r2SCAN-3c gCP Hessian pair failed");
+  }
   check(cudaMemcpyAsync(output.data(), owner.gradients.get(), output.size_bytes(),
                         cudaMemcpyDeviceToHost, stream));
   check(cudaStreamSynchronize(stream));
+  sync_guard.dismiss();
 }
 
 cudaError_t GcpCudaPlan::launch_hessian_device(const double* xyz, const double* direction,
