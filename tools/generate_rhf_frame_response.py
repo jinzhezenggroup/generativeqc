@@ -81,6 +81,7 @@ def cpu_header() -> str:
         "#pragma once",
         "#include <algorithm>",
         "#include <cmath>",
+        "#include <cstddef>",
         "#include <cstdint>",
         "#include <initializer_list>",
         cpu_linalg_include_guard(),
