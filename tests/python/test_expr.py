@@ -966,3 +966,35 @@ int main() {
         compile_args=("-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror"),
     )
     subprocess.run([str(exe)], check=True, timeout=30)
+
+    # Verify AVX-512F prelude (strict -mavx512f -mfma without -mavx512dq) compiles
+    # v_neg and v_cbrt cleanly with zero warnings.
+    from generativeqc_compiler.common.cpu_target import (
+        AVX2_FMA_TARGET,
+        AVX512F_FMA_TARGET,
+    )
+    from generativeqc_compiler.integral.cpu_lane import _lane_prelude
+
+    for label, target in (("avx2", AVX2_FMA_TARGET), ("avx512f", AVX512F_FMA_TARGET)):
+        lane_cpp = tmp_path / f"lane_{label}.cpp"
+        lane_cpp.write_text(
+            _lane_prelude(target)
+            + "void test_lane(const double* a, const double* b, const double* e, double* out) {\n"
+            "  const Vec va = v_load(a), vb = v_load(b), ve = v_load(e);\n"
+            "  v_store(out, v_fma(v_neg(v_cbrt(va)), vb, ve));\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        proc = native_cxx.compile_object(
+            lane_cpp,
+            tmp_path / f"lane_{label}.o",
+            args=(
+                "-std=c++17",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                *target.compiler_options,
+            ),
+        )
+        assert proc.returncode == 0, proc.stderr

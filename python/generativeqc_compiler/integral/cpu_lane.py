@@ -212,11 +212,22 @@ static inline Vec v_fma(Vec a, Vec b, Vec c) { return std::fma(a, b, c); }
     store = f"_mm{intrinsic}_storeu_pd"
     set1 = f"_mm{intrinsic}_set1_pd"
     add = f"_mm{intrinsic}_add_pd"
-    xor = f"_mm{intrinsic}_xor_pd"
     mul = f"_mm{intrinsic}_mul_pd"
     div = f"_mm{intrinsic}_div_pd"
     sqrt = f"_mm{intrinsic}_sqrt_pd"
     fma = f"_mm{intrinsic}_fmadd_pd"
+    # _mm512_xor_pd requires AVX-512DQ, whereas AVX512F_FMA_TARGET compiles
+    # strictly with -mavx512f -mfma; cast through integer XOR on AVX-512F.
+    neg_body = (
+        f"_mm256_xor_pd(x, {set1}(-0.0))"
+        if lanes == 4
+        else (
+            "_mm512_castsi512_pd("
+            "_mm512_xor_epi64("
+            "_mm512_castpd_si512(x), "
+            f"_mm512_castpd_si512({set1}(-0.0))))"
+        )
+    )
     helpers = []
     for name, function in (
         ("exp", "std::exp"),
@@ -249,7 +260,7 @@ static inline Vec v_load(const double* p) {{ return {load}(p); }}
 static inline void v_store(double* p, Vec x) {{ {store}(p, x); }}
 static inline Vec v_set1(double x) {{ return {set1}(x); }}
 static inline Vec v_add(Vec a, Vec b) {{ return {add}(a, b); }}
-static inline Vec v_neg(Vec x) {{ return {xor}(x, {set1}(-0.0)); }}
+static inline Vec v_neg(Vec x) {{ return {neg_body}; }}
 static inline Vec v_mul(Vec a, Vec b) {{ return {mul}(a, b); }}
 static inline Vec v_div(Vec a, Vec b) {{ return {div}(a, b); }}
 static inline Vec v_sqrt(Vec x) {{ return {sqrt}(x); }}
