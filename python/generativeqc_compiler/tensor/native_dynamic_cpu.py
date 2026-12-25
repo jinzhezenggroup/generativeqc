@@ -221,6 +221,10 @@ def cpu_linalg_include_guard() -> str:
     """
     return "\n".join(
         [
+            "#include <algorithm>",
+            "#include <cstddef>",
+            "#include <limits>",
+            "#include <stdexcept>",
             "#if defined(GENERATIVEQC_BUILDING_LIBRARY) && !defined(__CUDACC__)",
             '#include "tensor/cpu_linalg.hpp"',
             "#endif",
