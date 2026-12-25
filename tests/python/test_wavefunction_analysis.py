@@ -513,28 +513,144 @@ def test_molden_export_roundtrips_through_pyscf_loader(
     np.testing.assert_allclose(rho_loaded, rho_expected, atol=2e-6, rtol=1e-5)
 
 
+def test_gto_radial_norm_matches_pyscf_and_molden_raw_contractions(
+    tmp_path: Path,
+) -> None:
+    """Verify _gto_radial_norm matches PySCF gto_norm and Molden [GTO] keeps unit radial norm."""
+    gto = pytest.importorskip("pyscf.gto")
+    from generativeqc.wavefunction import _double_factorial, _gto_radial_norm
+
+    for ang in (0, 1, 2, 3):
+        for alpha in (0.15, 1.3, 12.7):
+            assert _gto_radial_norm(ang, alpha) == pytest.approx(
+                float(gto.gto_norm(ang, alpha)), rel=1e-13, abs=1e-15
+            )
+
+    res = Calculator(
+        method="rhf",
+        basis="def2-svp",
+        basis_representation="spherical",
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    ).singlepoint(WATER, properties=("energy", "density"))
+    out_path = tmp_path / "water_norm.molden"
+    write_molden(out_path, res.density)
+
+    # Parse raw [GTO] primitives without PySCF renormalization and confirm every
+    # exported contracted shell has unit radial norm (not inflated by 2^((l+1)/2)).
+    letter_to_l = {"s": 0, "p": 1, "d": 2, "f": 3}
+    lines = out_path.read_text(encoding="ascii").splitlines()
+    idx = lines.index("[GTO]") + 1
+    checked_shells = 0
+    while idx < len(lines) and not lines[idx].startswith("["):
+        header = lines[idx].split()
+        idx += 1
+        if not header:
+            continue
+        if len(header) == 2 and header[1] == "0":
+            continue
+        if header[0] in letter_to_l:
+            ang = letter_to_l[header[0]]
+            nprim = int(header[1])
+            exps = []
+            coeffs = []
+            for _ in range(nprim):
+                e_str, c_str = lines[idx].split()
+                exps.append(float(e_str))
+                coeffs.append(float(c_str))
+                idx += 1
+            exps_arr = np.array(exps, dtype=np.float64)
+            rad_c = np.array(
+                [
+                    c * float(gto.gto_norm(ang, a))
+                    for a, c in zip(exps, coeffs, strict=True)
+                ],
+                dtype=np.float64,
+            )
+            alpha_sum = exps_arr[:, None] + exps_arr[None, :]
+            rad_ovlp = (
+                math.sqrt(math.pi)
+                * _double_factorial(2 * ang + 1)
+                / ((2.0 ** (ang + 2)) * (alpha_sum ** (ang + 1.5)))
+            )
+            assert math.sqrt(float(rad_c @ rad_ovlp @ rad_c)) == pytest.approx(
+                1.0, abs=1e-8
+            )
+            if nprim == 1:
+                assert abs(coeffs[0]) == pytest.approx(1.0, abs=1e-8)
+            checked_shells += 1
+    assert checked_shells == len(res.density._shells)
+
+
+def test_molden_export_preserves_density_with_interleaved_atom_shells(
+    tmp_path: Path,
+) -> None:
+    """Interleaved shell ordering across atoms must not scramble exported [MO] coefficients."""
+    molden = pytest.importorskip("pyscf.tools.molden")
+
+    base_res = Calculator(
+        method="rhf",
+        basis="sto-3g",
+        basis_representation="spherical",
+    ).singlepoint(WATER, properties=("energy", "density"))
+    grouped_shells = list(base_res.density._shells)
+    # Interleave shells across atoms so atom_index is non-monotonic: [atom 0, atom 1, atom 2, atom 0, ...]
+    by_atom: dict[int, list] = {}
+    for sh in grouped_shells:
+        by_atom.setdefault(sh.atom_index, []).append(sh)
+    interleaved = []
+    max_len = max(len(v) for v in by_atom.values())
+    for k in range(max_len):
+        for atom_idx in sorted(by_atom):
+            if k < len(by_atom[atom_idx]):
+                interleaved.append(by_atom[atom_idx][k])
+    assert [sh.atom_index for sh in interleaved] != [
+        sh.atom_index for sh in grouped_shells
+    ]
+
+    interleaved_res = Calculator(
+        method="rhf",
+        basis=interleaved,
+        basis_representation="spherical",
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    ).singlepoint(WATER, properties=("energy", "density"))
+    out_path = tmp_path / "water_interleaved.molden"
+    write_molden(out_path, interleaved_res.density)
+    mol_loaded, _ene, mo_coeff, mo_occ, _irrep, _spins = molden.load(str(out_path))
+    pts = np.array([[0.15, 0.25, 0.35], [0.0, -0.7, 0.55], [1.2, -0.3, 0.8]])
+    dm_loaded = (mo_coeff * mo_occ[None, :]) @ mo_coeff.T
+    ao_loaded = mol_loaded.eval_gto("GTOval_sph", pts)
+    rho_loaded = np.einsum("pi,ij,pj->p", ao_loaded, dm_loaded, ao_loaded)
+    rho_expected = interleaved_res.density.evaluate(pts)
+    np.testing.assert_allclose(rho_loaded, rho_expected, atol=2e-6, rtol=1e-5)
+
+
 def test_write_field_cube_exports_esp_and_elf(tmp_path: Path) -> None:
     """write_field_cube exports valid Gaussian Cube files matching evaluate_real_space_fields."""
     res = Calculator(method="rhf", basis="sto-3g").singlepoint(
         WATER, properties=("energy", "density")
     )
-    cube_path = tmp_path / "water_elf.cube"
-    write_field_cube(
-        cube_path,
-        res.density,
-        "elf",
-        origin=(-0.5, -0.5, -0.5),
-        shape=(2, 2, 2),
-        spacing=0.5,
-    )
-    lines = cube_path.read_text(encoding="ascii").splitlines()
-    assert "elf" in lines[0]
-    values = np.fromstring(" ".join(lines[6 + len(WATER) :]), sep=" ")
     indices = np.column_stack(np.unravel_index(np.arange(8), (2, 2, 2)))
-    expected = evaluate_real_space_fields(
-        res.density, np.array([-0.5, -0.5, -0.5]) + indices * 0.5, fields=("elf",)
-    ).elf
-    np.testing.assert_allclose(values, expected, rtol=1e-8, atol=1e-10)
+    pts = np.array([-0.5, -0.5, -0.5]) + indices * 0.5
+    for field in ("elf", "esp"):
+        cube_path = tmp_path / f"water_{field}.cube"
+        write_field_cube(
+            cube_path,
+            res.density,
+            field,
+            origin=(-0.5, -0.5, -0.5),
+            shape=(2, 2, 2),
+            spacing=0.5,
+            block_size=3,
+        )
+        lines = cube_path.read_text(encoding="ascii").splitlines()
+        assert field in lines[0]
+        values = np.fromstring(" ".join(lines[6 + len(WATER) :]), sep=" ")
+        expected = getattr(
+            evaluate_real_space_fields(res.density, pts, fields=(field,)), field
+        )
+        np.testing.assert_allclose(values, expected, rtol=1e-8, atol=1e-10)
 
 
 def test_wavefunction_analysis_input_validation_and_edge_cases(tmp_path: Path) -> None:
