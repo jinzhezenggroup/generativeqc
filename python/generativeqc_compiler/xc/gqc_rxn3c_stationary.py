@@ -26,8 +26,13 @@ from __future__ import annotations
 import math
 from fractions import Fraction
 
-from generativeqc_compiler.integral.expr import AlgebraForm, Expr, Graph
-from generativeqc_compiler.integral.scalar_c import ScalarCEmitter, format_constant
+from generativeqc_compiler.integral.expr import (
+    AlgebraForm,
+    Expr,
+    Graph,
+    PowerLowering,
+)
+from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 
 from .gqc_rxn3c import (
     _K_FACTOR_C,
@@ -67,82 +72,6 @@ _PHYSICAL_FEATURES = (
 GQC_RXN3C_STATIONARY_TAG = 0x52584E33
 
 _RS_PREF = (3.0 / (4.0 * math.pi)) ** (1.0 / 3.0)
-
-# Map exact rational fractional exponents (matched within 1e-12) to tiny inline
-# sqrt/cbrt helper calls so NVCC/GCC never emit slow general double pow().
-_FAST_POWER_HELPERS: tuple[tuple[float, str], ...] = (
-    (0.5, "sqrt"),
-    (-0.5, "rsqrt"),
-    (1.5, "pow_3_2"),
-    (-1.5, "pow_m3_2"),
-    (1.0 / 3.0, "cbrt"),
-    (-1.0 / 3.0, "rcbrt"),
-    (2.0 / 3.0, "pow_2_3"),
-    (-2.0 / 3.0, "pow_m2_3"),
-    (4.0 / 3.0, "pow_4_3"),
-    (-4.0 / 3.0, "pow_m4_3"),
-    (5.0 / 3.0, "pow_5_3"),
-    (-5.0 / 3.0, "pow_m5_3"),
-    (-7.0 / 3.0, "pow_m7_3"),
-    (-8.0 / 3.0, "pow_m8_3"),
-    (-10.0 / 3.0, "pow_m10_3"),
-    (-11.0 / 3.0, "pow_m11_3"),
-    (-14.0 / 3.0, "pow_m14_3"),
-)
-
-
-def _fast_power_declarations(qualifier: str, prefix: str) -> list[str]:
-    """Emit tiny sqrt/cbrt-based power helpers replacing slow double pow()."""
-    return [
-        f"{qualifier} double {prefix}_sqrt(double x) {{ return sqrt(x); }}",
-        f"{qualifier} double {prefix}_rsqrt(double x) {{ return 1.0 / sqrt(x); }}",
-        f"{qualifier} double {prefix}_pow_3_2(double x) {{ return x * sqrt(x); }}",
-        f"{qualifier} double {prefix}_pow_m3_2(double x) {{ const double r = 1.0 / sqrt(x); return r * r * r; }}",
-        f"{qualifier} double {prefix}_cbrt(double x) {{ return cbrt(x); }}",
-        f"{qualifier} double {prefix}_rcbrt(double x) {{ return 1.0 / cbrt(x); }}",
-        f"{qualifier} double {prefix}_pow_2_3(double x) {{ const double r = cbrt(x); return r * r; }}",
-        f"{qualifier} double {prefix}_pow_m2_3(double x) {{ const double r = 1.0 / cbrt(x); return r * r; }}",
-        f"{qualifier} double {prefix}_pow_4_3(double x) {{ return x * cbrt(x); }}",
-        f"{qualifier} double {prefix}_pow_m4_3(double x) {{ return 1.0 / (x * cbrt(x)); }}",
-        f"{qualifier} double {prefix}_pow_5_3(double x) {{ const double r = cbrt(x); return x * r * r; }}",
-        f"{qualifier} double {prefix}_pow_m5_3(double x) {{ const double r = 1.0 / cbrt(x); return (r * r) / x; }}",
-        f"{qualifier} double {prefix}_pow_m7_3(double x) {{ const double r = 1.0 / cbrt(x); return r / (x * x); }}",
-        f"{qualifier} double {prefix}_pow_m8_3(double x) {{ const double r = 1.0 / cbrt(x); return (r * r) / (x * x); }}",
-        f"{qualifier} double {prefix}_pow_m10_3(double x) {{ const double r = 1.0 / cbrt(x); const double x3 = x * x * x; return r / x3; }}",
-        f"{qualifier} double {prefix}_pow_m11_3(double x) {{ const double r = 1.0 / cbrt(x); const double x3 = x * x * x; return (r * r) / x3; }}",
-        f"{qualifier} double {prefix}_pow_m14_3(double x) {{ const double r = 1.0 / cbrt(x); const double x2 = x * x; return (r * r) / (x2 * x2); }}",
-    ]
-
-
-class _FastPowerScalarCEmitter(ScalarCEmitter):
-    """ScalarCEmitter lowering exact half/third powers to sqrt/cbrt helpers."""
-
-    def __init__(
-        self,
-        graph: Graph,
-        bindings: dict[str, str],
-        *,
-        prefix: str,
-        coalesce_branches: bool = True,
-    ) -> None:
-        super().__init__(graph, bindings, coalesce_branches=coalesce_branches)
-        self._prefix = prefix
-
-    def _operation_code(self, identifier: int) -> str:
-        node = self.graph.nodes[identifier]
-        if node.operation == "power":
-            payload = node.payload
-            if payload is None:
-                raise ValueError("power node requires a numeric exponent")
-            exponent = float(payload)
-            arg = self._reference(node.arguments[0])
-            for target, suffix in _FAST_POWER_HELPERS:
-                if abs(exponent - target) <= 1.0e-12:
-                    return f"{self._prefix}_{suffix}({arg})"
-            return (
-                f"pow({arg}, {format_constant(exponent, scalar_type=self.scalar_type)})"
-            )
-        return super()._operation_code(identifier)
 
 
 def _build_spin_additive_graph() -> tuple[Graph, Expr, tuple[Expr, ...]]:
@@ -258,7 +187,6 @@ def _emit_subkernel(
     *,
     with_action: bool,
     qualifier: str,
-    prefix: str,
 ) -> str:
     """Differentiate and emit one compact sub-kernel (value or value+action)."""
     n_var = len(variables)
@@ -279,11 +207,12 @@ def _emit_subkernel(
         roots = (*roots, *dv)
         bindings.update({f"dw_{idx}": f"dw[{idx}]" for idx in range(n_var)})
 
-    graph, roots = graph.apply_algebra_form(roots, AlgebraForm.FACTORED_NARY)
-    graph, roots = graph.lower_small_integer_powers(roots)
-    emitter = _FastPowerScalarCEmitter(
-        graph, bindings, prefix=prefix, coalesce_branches=True
+    graph, roots = graph.apply_algebra_form(
+        roots,
+        AlgebraForm.FACTORED_NARY,
+        power_lowering=PowerLowering.RATIONAL,
     )
+    emitter = ScalarCEmitter(graph, bindings, coalesce_branches=True)
     emitter.emit(roots)
     refs = [emitter.reference(root) for root in roots]
 
@@ -357,7 +286,6 @@ def emit_gqc_rxn3c_fast_polarized(
         "};",
         f'inline constexpr const char* {identity_constant} = "{expression_identity}";',
         *declarations,
-        *_fast_power_declarations(function_qualifier, helper_prefix),
         _emit_subkernel(
             f"{helper_prefix}_spin_value",
             g_spin,
@@ -365,7 +293,6 @@ def emit_gqc_rxn3c_fast_polarized(
             v_spin,
             with_action=False,
             qualifier=function_qualifier,
-            prefix=helper_prefix,
         ),
         _emit_subkernel(
             f"{helper_prefix}_os_value",
@@ -374,7 +301,6 @@ def emit_gqc_rxn3c_fast_polarized(
             v_os,
             with_action=False,
             qualifier=function_qualifier,
-            prefix=helper_prefix,
         ),
         _emit_subkernel(
             f"{helper_prefix}_os_equal_value",
@@ -383,7 +309,6 @@ def emit_gqc_rxn3c_fast_polarized(
             v_os_eq,
             with_action=False,
             qualifier=function_qualifier,
-            prefix=helper_prefix,
         ),
         f"{function_qualifier} {value_type} {function_name}(",
         "    double rho_a, double rho_b, double sigma_aa, double sigma_ab,",
@@ -456,7 +381,6 @@ def emit_gqc_rxn3c_stationary_header(*, qualifier: str = "__device__ inline") ->
         "#include <cstdint>",
         "namespace generativeqc::dft::generated {",
         f"inline constexpr std::uint32_t kGqcRxn3cStationaryTag = 0x{GQC_RXN3C_STATIONARY_TAG:x}U;",
-        *_fast_power_declarations(qualifier, prefix),
     ]
 
     for with_action in (False, True):
@@ -470,7 +394,6 @@ def emit_gqc_rxn3c_stationary_header(*, qualifier: str = "__device__ inline") ->
                 v_spin,
                 with_action=with_action,
                 qualifier=qualifier,
-                prefix=prefix,
             )
         )
         g_os, e_os, v_os = _build_opposite_spin_graph(equal_spin=False)
@@ -482,7 +405,6 @@ def emit_gqc_rxn3c_stationary_header(*, qualifier: str = "__device__ inline") ->
                 v_os,
                 with_action=with_action,
                 qualifier=qualifier,
-                prefix=prefix,
             )
         )
         g_os_eq, e_os_eq, v_os_eq = _build_opposite_spin_graph(equal_spin=True)
@@ -494,7 +416,6 @@ def emit_gqc_rxn3c_stationary_header(*, qualifier: str = "__device__ inline") ->
                 v_os_eq,
                 with_action=with_action,
                 qualifier=qualifier,
-                prefix=prefix,
             )
         )
 

@@ -123,7 +123,7 @@ def emit_point(
         spec, direct_libxc=direct_libxc
     )
     roots = (energy, *(graph.differentiate(energy, value) for value in physical))
-    graph, roots = graph.lower_small_integer_powers(roots)
+    graph, roots = graph.lower_rational_powers(roots)
     bindings = dict(
         zip(
             (f"host_{name}" for name in _PHYSICAL_NAMES),
@@ -209,7 +209,7 @@ def build_wb97x_stationary_graph() -> tuple[Graph, tuple[Expr, ...], str]:
         for root in potential
     )
     roots = (energy, *potential, *action)
-    graph, roots = graph.lower_small_integer_powers(roots)
+    graph, roots = graph.lower_rational_powers(roots)
     identity = canonical_hash(
         {
             "schema": "generativeqc.wb97x-stationary-point/v1",

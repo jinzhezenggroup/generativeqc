@@ -56,7 +56,7 @@ class _Emitter(ScalarCEmitter):
                 f"point_power({self._reference(node.arguments[0])}, "
                 f"{format_constant(cast('Fraction | float', node.payload))})"
             )
-        if node.operation in ("exp", "log", "log1p", "expm1"):
+        if node.operation in ("exp", "cbrt", "log", "log1p", "expm1"):
             return f"point_{node.operation}({self._reference(node.arguments[0])})"
         return super()._operation_code(identifier)
 

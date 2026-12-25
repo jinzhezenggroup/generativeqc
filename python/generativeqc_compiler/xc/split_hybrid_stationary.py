@@ -169,7 +169,7 @@ def emit_split_hybrid_stationary_point(
                     for index, name in enumerate(_FEATURES)
                 }
             )
-        graph, roots = graph.lower_small_integer_powers(roots)
+        graph, roots = graph.lower_rational_powers(roots)
         emitter = ScalarCEmitter(graph, bindings, coalesce_branches=True)
         emitter.emit(roots)
         energy_ref, *partials = map(emitter.reference, roots)

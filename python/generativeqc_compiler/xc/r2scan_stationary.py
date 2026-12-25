@@ -137,7 +137,7 @@ def emit_r2scan_stationary_point(
                     for index, name in enumerate(_FEATURES)
                 }
             )
-        graph, roots = graph.lower_small_integer_powers(roots)
+        graph, roots = graph.lower_rational_powers(roots)
         unbound = {
             str(graph.nodes[index].payload)
             for index in graph.topological_order(roots)

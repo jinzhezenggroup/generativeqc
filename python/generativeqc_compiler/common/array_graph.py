@@ -30,7 +30,7 @@ def _operation(node: typing.Any, args: typing.Any, variables: typing.Any) -> typ
         return 1 / args[0]
     if node.operation == "power":
         return args[0] ** float(node.payload)
-    if node.operation in ("exp", "log", "log1p", "expm1"):
+    if node.operation in ("exp", "cbrt", "log", "log1p", "expm1"):
         return getattr(np, node.operation)(args[0])
     if node.operation == "atan":
         return np.arctan(args[0])

@@ -75,10 +75,10 @@ def _emit_runtime_source(program: BulkRuntimeProgram, backend: str) -> str:
     if backend == "cuda":
         from generativeqc_compiler.integral.cuda import CudaEmitter
 
-        emitter = CudaEmitter(program.graph, variables)
+        emitter = CudaEmitter(program.graph, variables, coalesce_branches=True)
         prefix = 'extern "C" __device__ '
     else:
-        emitter = ScalarCEmitter(program.graph, variables)
+        emitter = ScalarCEmitter(program.graph, variables, coalesce_branches=True)
         prefix = ""
     emitter.emit(program.roots)
     return "\n".join(

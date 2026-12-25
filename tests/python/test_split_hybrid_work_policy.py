@@ -57,12 +57,15 @@ def test_split_mgga_components_lower_bounded_integer_powers_only_when_requested(
         r"\bpowf?\([^,\n]+,\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)f?\)",
         source,
     )
-    assert exponents
-    has_bounded_integer_power = any(
-        float(exponent).is_integer() and 1 <= abs(float(exponent)) <= 4
-        for exponent in exponents
-    )
-    assert has_bounded_integer_power != lower_integer_powers
+    if lower_integer_powers:
+        assert not exponents
+        assert "cbrt(" in source
+    else:
+        assert exponents
+        assert any(
+            float(exponent).is_integer() and 1 <= abs(float(exponent)) <= 4
+            for exponent in exponents
+        )
 
 
 @pytest.mark.parametrize("identifier", ("M06-2X", "MN15"))

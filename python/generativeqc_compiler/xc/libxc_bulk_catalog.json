@@ -7680,7 +7680,7 @@
       "family": "mgga",
       "flags": "XC_FLAGS_3D | XC_FLAGS_NEEDS_TAU | MAPLE2C_FLAGS",
       "graph_nodes": {
-        "polarized": 1304,
+        "polarized": 1302,
         "unpolarized": 610
       },
       "graph_status": "imported",
@@ -7702,7 +7702,7 @@
       "family": "mgga",
       "flags": "XC_FLAGS_3D | XC_FLAGS_NEEDS_TAU | MAPLE2C_FLAGS",
       "graph_nodes": {
-        "polarized": 1304,
+        "polarized": 1302,
         "unpolarized": 610
       },
       "graph_status": "imported",

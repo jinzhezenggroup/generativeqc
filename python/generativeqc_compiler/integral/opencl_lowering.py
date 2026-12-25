@@ -75,6 +75,7 @@ _RESERVED = {
     "count",
     "item",
     "exp",
+    "cbrt",
     "log",
     "log1p",
     "expm1",
