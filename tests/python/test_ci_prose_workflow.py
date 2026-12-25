@@ -350,8 +350,15 @@ class ProseWorkflowTests(unittest.TestCase):
         admission = condition(upload_job, indent=4)
         upload_steps = steps("upload-coverage")
         artifacts = re.findall(r"- artifact: (coverage-report-[^\s]+)", upload_job)
-        self.assertEqual(len(artifacts), 15)
+        self.assertEqual(len(artifacts), 17)
         self.assertNotIn("test_scope", upload_job)
+        batches = re.split(r"^          - batch: ", upload_job, flags=re.MULTILINE)[1:]
+        slot_artifacts = [
+            (slot_index + 1, artifact, len(entries) == 3)
+            for batch in batches
+            for entries in [re.findall(r"- artifact: (coverage-report-[^\s]+)", batch)]
+            for slot_index, artifact in enumerate(entries)
+        ]
         # Model all-prose, GCC-only fallback, an independent Python fallback,
         # mixed full/prose producers, and ordinary complete source coverage.
         for available in (
@@ -376,8 +383,7 @@ class ProseWorkflowTests(unittest.TestCase):
                     "steps.prose_scope.outputs.scope": classifier_scope,
                 }
                 self.assertTrue(expression(admission, context))
-                for index, artifact in enumerate(artifacts):
-                    slot = index % 3 + 1
+                for slot, artifact, has_third in slot_artifacts:
                     download = upload_steps[f"Download coverage report {slot}"]
                     upload = upload_steps[f"Upload coverage report {slot} to Codecov"]
                     self.assertIn("        continue-on-error: true\n", download)
@@ -386,7 +392,11 @@ class ProseWorkflowTests(unittest.TestCase):
                         f"name: ${{{{ matrix.reports[{slot - 1}].artifact }}}}",
                         download,
                     )
-                    self.assertTrue(selected(download, context))
+                    batch_context = {
+                        **context,
+                        "matrix.has_third": "true" if has_third else "false",
+                    }
+                    self.assertTrue(selected(download, batch_context))
                     for outcome in (
                         "success" if artifact in available else "failure",
                         "cancelled",
@@ -400,7 +410,7 @@ class ProseWorkflowTests(unittest.TestCase):
                             classifier=(classifier_outcome, classifier_scope),
                         ):
                             specific = {
-                                **context,
+                                **batch_context,
                                 f"steps.download_{slot}.outcome": outcome,
                             }
                             self.assertEqual(
@@ -409,6 +419,13 @@ class ProseWorkflowTests(unittest.TestCase):
                             self.assertFalse(
                                 selected(upload, {**specific, "cancelled()": True})
                             )
+                # Two-report batches skip slot 3 download and upload cleanly.
+                self.assertFalse(
+                    selected(
+                        upload_steps["Download coverage report 3"],
+                        {**context, "matrix.has_third": "false"},
+                    )
+                )
 
     def test_coverage_job_requires_qualification_event_and_successful_producers(
         self,
