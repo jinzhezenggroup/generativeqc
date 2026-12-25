@@ -27,9 +27,160 @@ from .cuda_reduction import (
 from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
 from .scaled_arithmetic import emit_scaled_bilinear
 
+_U32_LIMIT = 0x7FFFFFFF
+
 
 def _integer(value: typing.Any) -> str:
     return f"{value}LL"
+
+
+def _uint(value: typing.Any) -> str:
+    return f"{int(value)}u"
+
+
+def _coord_u32(linear: str, shape: tuple[int, ...], axis: int) -> str:
+    """Compact 32-bit unsigned coordinate decode omitting redundant /1 and %dim."""
+    stride = max(1, prod(shape[axis + 1 :]))
+    extent = max(1, shape[axis])
+    if axis == 0:
+        return linear if stride == 1 else f"(({linear}) / {_uint(stride)})"
+    if stride == 1:
+        return f"(({linear}) % {_uint(extent)})"
+    return f"((({linear}) / {_uint(stride)}) % {_uint(extent)})"
+
+
+def _flat_u32(coordinates: typing.Sequence[str], shape: tuple[int, ...]) -> str:
+    terms = []
+    for coord, stride in zip(coordinates, strides(shape), strict=True):
+        if stride == 1:
+            terms.append(f"({coord})")
+        else:
+            terms.append(f"({coord}) * {_uint(stride)}")
+    return " + ".join(terms) or "0u"
+
+
+def _coalesce_transpose(
+    shape: tuple[int, ...], axes: tuple[int, ...]
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Coalesce adjacent output axes whose source axes are also contiguous."""
+    if not shape:
+        return (), ()
+    groups: list[list[int]] = [[axes[0]]]
+    for axis in axes[1:]:
+        if axis == groups[-1][-1] + 1:
+            groups[-1].append(axis)
+        else:
+            groups.append([axis])
+    src_order = sorted(range(len(groups)), key=lambda idx: groups[idx][0])
+    rank_of = {g_idx: src_pos for src_pos, g_idx in enumerate(src_order)}
+    out_dims: list[int] = []
+    pos = 0
+    for g in groups:
+        out_dims.append(prod(shape[pos : pos + len(g)]))
+        pos += len(g)
+    return tuple(out_dims), tuple(rank_of[g_idx] for g_idx in range(len(groups)))
+
+
+def _tiled_transpose_info(plan: typing.Any, i: int) -> tuple[int, int, int] | None:
+    """Return ``(batch, m, n)`` when step ``i`` qualifies for 16x16 shared-memory transpose."""
+    step = plan.steps[i]
+    node = step.node
+    if (
+        step.virtual
+        or step.gemm != "none"
+        or node.op != "transpose"
+        or not node.spec.size
+        or step.layout is None
+        or not step.layout.is_c_contiguous
+    ):
+        return None
+    src_step = plan.steps[step.inputs[0]]
+    if (
+        src_step.virtual
+        or src_step.layout is None
+        or not src_step.layout.is_c_contiguous
+    ):
+        return None
+    c_shape, c_axes = _coalesce_transpose(node.spec.shape, tuple(node.attrs["axes"]))
+    if len(c_shape) == 2 and c_axes == (1, 0) and c_shape[0] >= 16 and c_shape[1] >= 16:
+        return (1, int(c_shape[0]), int(c_shape[1]))
+    if (
+        len(c_shape) == 3
+        and c_axes == (0, 2, 1)
+        and c_shape[1] >= 16
+        and c_shape[2] >= 16
+    ):
+        return (int(c_shape[0]), int(c_shape[1]), int(c_shape[2]))
+    return None
+
+
+def _tiled_transpose_kernel(plan: typing.Any, i: int, prefix: typing.Any = "") -> str:
+    """Emit a bank-conflict-free 16x16 [16][17] shared-memory tiled transpose kernel."""
+    info = _tiled_transpose_info(plan, i)
+    if info is None:
+        raise ValueError("tiled transpose kernel requires a qualifying transpose step")
+    batch, m, n = info
+    step = plan.steps[i]
+    src_step = plan.steps[step.inputs[0]]
+    ty = storage_ctype(step.node.spec.dtype)
+    m_tiles = (m + 15) // 16
+    n_tiles = (n + 15) // 16
+    tiles_per_batch = m_tiles * n_tiles
+    total_tiles = batch * tiles_per_batch
+    mat_elems = m * n
+    use_u32 = total_tiles <= _U32_LIMIT
+    t_ty = "unsigned int" if use_u32 else "I"
+    tot_lit = _uint(total_tiles) if use_u32 else _integer(total_tiles)
+    tpb_lit = _uint(tiles_per_batch) if use_u32 else _integer(tiles_per_batch)
+    nt_lit = _uint(n_tiles) if use_u32 else _integer(n_tiles)
+    if batch == 1:
+        tile_decode = (
+            f"        const {t_ty} tm = tile / {nt_lit};\n"
+            f"        const {t_ty} tn = tile - tm * {nt_lit};\n"
+            "        const I b_off = 0LL;"
+        )
+    else:
+        tile_decode = (
+            f"        const {t_ty} bi = tile / {tpb_lit};\n"
+            f"        const {t_ty} rem = tile - bi * {tpb_lit};\n"
+            f"        const {t_ty} tm = rem / {nt_lit};\n"
+            f"        const {t_ty} tn = rem - tm * {nt_lit};\n"
+            f"        const I b_off = static_cast<I>(bi) * {_integer(mat_elems)};"
+        )
+    return f"""__global__ void {prefix}kernel_{i}(unsigned char* p, int*) {{
+    __shared__ {ty} tile_buf[16][17];
+    const {ty}* src = reinterpret_cast<const {ty}*>(p + {src_step.offset});
+    {ty}* dst = reinterpret_cast<{ty}*>(p + {step.offset});
+    const unsigned int lx = threadIdx.x & 15u;
+    const unsigned int ly = threadIdx.x >> 4;
+    for ({t_ty} tile = static_cast<{t_ty}>(blockIdx.x); tile < {tot_lit}; tile += static_cast<{t_ty}>(gridDim.x)) {{
+{tile_decode}
+        // Coalesced read from src[bi, j, i] (shape (batch, n, m)) into tile_buf[ly][lx].
+        const I src_i = static_cast<I>(tm) * 16LL + static_cast<I>(lx);
+        const I src_j = static_cast<I>(tn) * 16LL + static_cast<I>(ly);
+        if (src_j < {_integer(n)} && src_i < {_integer(m)}) {{
+            tile_buf[ly][lx] = src[b_off + src_j * {_integer(m)} + src_i];
+        }}
+        __syncthreads();
+        // Coalesced write to dst[bi, i, j] (shape (batch, m, n)) from tile_buf[lx][ly].
+        const I dst_i = static_cast<I>(tm) * 16LL + static_cast<I>(ly);
+        const I dst_j = static_cast<I>(tn) * 16LL + static_cast<I>(lx);
+        if (dst_i < {_integer(m)} && dst_j < {_integer(n)}) {{
+            dst[b_off + dst_i * {_integer(n)} + dst_j] = tile_buf[lx][ly];
+        }}
+        __syncthreads();
+    }}
+}}"""
+
+
+def _scale_expr(expr: str, coeff: tuple[int, int], scalar: typing.Any) -> str:
+    """Multiply by a rational coefficient, eliding unit and neg-unit FP multiplies."""
+    num, den = coeff
+    if num == den:
+        return expr
+    if num == -den:
+        return f"(-({expr}))"
+    return f"{scalar.intrinsic('mul')}({expr}, {scalar.literal(coeff)})"
 
 
 def _coordinate(linear: typing.Any, shape: typing.Any, axis: typing.Any) -> str:
@@ -273,26 +424,79 @@ def _value(
         "indexed_gather",
     ):
         child = args[0]
+        if node.spec.size == 0:
+            zero = (
+                "static_cast<unsigned char>(0)"
+                if node.spec.dtype == "bool"
+                else scalar_type(node.spec.dtype).zero
+            )
+            return f"return {zero};"
         source_shape = plan.steps[child].node.spec.shape
+        use_u32_view = node.spec.size <= _U32_LIMIT
         if node.op == "reshape":
             index = "z"
         elif node.op == "transpose":
-            source = [c[a["axes"].index(axis)] for axis in range(len(source_shape))]
-            index = _flat(source, source_shape)
+            c_shape, c_axes = _coalesce_transpose(shape, tuple(a["axes"]))
+            if len(c_shape) <= 1 or c_axes == tuple(range(len(c_shape))):
+                index = "z"
+            else:
+                src_c_shape = [0] * len(c_shape)
+                for out_ax, src_ax in enumerate(c_axes):
+                    src_c_shape[src_ax] = c_shape[out_ax]
+                if use_u32_view:
+                    c_tr = [
+                        f"static_cast<I>({_coord_u32('static_cast<unsigned int>(z)', c_shape, ax)})"
+                        for ax in range(len(c_shape))
+                    ]
+                else:
+                    c_tr = [_coordinate("z", c_shape, ax) for ax in range(len(c_shape))]
+                src_coords = [
+                    c_tr[c_axes.index(src_ax)] for src_ax in range(len(src_c_shape))
+                ]
+                index = _flat(src_coords, tuple(src_c_shape))
         elif node.op == "slice":
+            if use_u32_view:
+                c_sl = [
+                    f"static_cast<I>({_coord_u32('static_cast<unsigned int>(z)', shape, ax)})"
+                    for ax in range(len(shape))
+                ]
+            else:
+                c_sl = c
             index = _flat(
                 [
-                    f"({coord} + {_integer(start)})"
-                    for coord, (start, _) in zip(c, a["ranges"], strict=True)
+                    f"({coord} + {_integer(start)})" if start else coord
+                    for coord, (start, _) in zip(c_sl, a["ranges"], strict=True)
                 ],
                 source_shape,
             )
         elif node.op == "broadcast":
-            index = _flat([c[axis] for axis in a["axes"]], source_shape)
+            b_axes = tuple(a["axes"])
+            if not b_axes:
+                index = "0LL"
+            else:
+                src_st = strides(source_shape)
+                out_st = [0] * len(shape)
+                for src_ax, out_ax in enumerate(b_axes):
+                    out_st[out_ax] += src_st[src_ax]
+                index = (
+                    _coalesced_reduction_offset(
+                        "z", shape, tuple(out_st), use_u32_r=use_u32_view
+                    )
+                    or "0LL"
+                )
         else:
             table = dict(plan.index_tables)[i]
-            c[a["axis"]] = f"reinterpret_cast<const I*>(p + {table})[{c[a['axis']]}]"
-            index = _flat(c, source_shape)
+            if use_u32_view:
+                c_g = [
+                    f"static_cast<I>({_coord_u32('static_cast<unsigned int>(z)', shape, ax)})"
+                    for ax in range(len(shape))
+                ]
+            else:
+                c_g = list(c)
+            c_g[a["axis"]] = (
+                f"reinterpret_cast<const I*>(p + {table})[{c_g[a['axis']]}]"
+            )
+            index = _flat(c_g, source_shape)
         return f"return {read(child, index, prefix)};"
     scalar = scalar_type(node.spec.dtype)
     precision = _value_precision(plan, i)
@@ -313,12 +517,22 @@ def _value(
         converted = _convert(value, source, scalar)
         return f"return finite({converted}, error, {i});"
     if node.op == "add":
-        lines = [f"{ty} value = {scalar.zero};"]
+        terms = []
         for child, factor in zip(args, a["coefficients"], strict=True):
-            lines.append(
-                f"value = {add}(value, {mul}({scalar.literal(factor)}, {read(child, 'z', prefix)}));"
-            )
-        return "\n".join(lines + [f"return finite(value, error, {i});"])
+            num, den = factor
+            val = read(child, "z", prefix)
+            if num == den:
+                terms.append(val)
+            elif num == -den:
+                terms.append(f"(-({val}))")
+            else:
+                terms.append(f"{mul}({scalar.literal(factor)}, {val})")
+        # Accumulate from +0.0 to preserve IEEE-754 signed-zero parity with the
+        # reference interpreter while eliding 1*x / -1*x FP multiplies.
+        lines = [f"{ty} value = {scalar.zero};"]
+        for term in terms:
+            lines.append(f"value = {add}(value, {term});")
+        return "\n".join([*lines, f"return finite(value, error, {i});"])
     if node.op == "multiply":
         return f"return finite({mul}({read(args[0], 'z', prefix)}, {read(args[1], 'z', prefix)}), error, {i});"
     if node.op == "divide":
@@ -348,14 +562,138 @@ def _value(
             f"return finite(::{function}(y, x), error, {i});"
         )
     if node.op == "einsum":
-        term, reduction_size = _einsum_reduction_term(plan, i, prefix, read=read)
-        accumulated_term = _convert(term, scalar, accumulator)
+        if node.spec.size == 0:
+            return f"return {scalar.zero};"
+        domains_e: dict[str, int] = {}
+        for child_n, labels in zip(node.inputs, a["labels"], strict=True):
+            domains_e.update(zip(labels, child_n.spec.shape, strict=True))
+        out_lbls = tuple(a["output"])
+        reduced = tuple(lbl for lbl in sorted(domains_e) if lbl not in out_lbls)
+        red_size = int(prod(domains_e[lbl] for lbl in reduced))
+        if red_size == 0:
+            narrowed0 = _convert(accumulator.zero, accumulator, scalar)
+            return f"return finite({_scale_expr(narrowed0, tuple(a['coefficient']), scalar)}, error, {i});"
+        use_u32_z = node.spec.size <= _U32_LIMIT
+        lines_e: list[str] = []
+        coord_vars: dict[str, str] = {}
+        if len(out_lbls) == 1:
+            coord_vars[out_lbls[0]] = "z"
+        elif out_lbls:
+            if use_u32_z:
+                lines_e.append("unsigned int rem_z = static_cast<unsigned int>(z);")
+                for ax in range(len(out_lbls) - 1, 0, -1):
+                    d_lit = _uint(shape[ax])
+                    lines_e.append(f"const unsigned int qz_{ax} = rem_z / {d_lit};")
+                    lines_e.append(
+                        f"const I oz_{ax} = static_cast<I>(rem_z - qz_{ax} * {d_lit});"
+                    )
+                    lines_e.append(f"rem_z = qz_{ax};")
+                    coord_vars[out_lbls[ax]] = f"oz_{ax}"
+                lines_e.append("const I oz_0 = static_cast<I>(rem_z);")
+                coord_vars[out_lbls[0]] = "oz_0"
+            else:
+                lines_e.append("I rem_z = z;")
+                for ax in range(len(out_lbls) - 1, 0, -1):
+                    d_lit = _integer(shape[ax])
+                    lines_e.append(f"const I qz_{ax} = rem_z / {d_lit};")
+                    lines_e.append(f"const I oz_{ax} = rem_z - qz_{ax} * {d_lit};")
+                    lines_e.append(f"rem_z = qz_{ax};")
+                    coord_vars[out_lbls[ax]] = f"oz_{ax}"
+                lines_e.append("const I oz_0 = rem_z;")
+                coord_vars[out_lbls[0]] = "oz_0"
+        op_lstrides: list[dict[str, int]] = []
+        op_bases: list[str] = []
+        for op_idx, (child_s, labels) in enumerate(zip(args, a["labels"], strict=True)):
+            st = strides(plan.steps[child_s].node.spec.shape)
+            lmap: dict[str, int] = {}
+            for ax, lbl in enumerate(labels):
+                lmap[lbl] = lmap.get(lbl, 0) + st[ax]
+            op_lstrides.append(lmap)
+            b_terms = []
+            for lbl in out_lbls:
+                s = lmap.get(lbl, 0)
+                if s == 1:
+                    b_terms.append(coord_vars[lbl])
+                elif s > 1:
+                    b_terms.append(f"{coord_vars[lbl]} * {_integer(s)}")
+            if b_terms:
+                lines_e.append(f"const I ob_{op_idx} = {' + '.join(b_terms)};")
+                op_bases.append(f"ob_{op_idx}")
+            else:
+                op_bases.append("0LL")
+        # Coalesce adjacent reduced labels whose strides are contiguous across all operands.
+        red_groups: list[tuple[int, list[int]]] = []
+        r_idx = 0
+        while r_idx < len(reduced):
+            end = r_idx
+            while end + 1 < len(reduced):
+                l_cur, l_nxt = reduced[end], reduced[end + 1]
+                d_nxt = domains_e[l_nxt]
+                if all(
+                    op_lstrides[op_i].get(l_cur, 0)
+                    == op_lstrides[op_i].get(l_nxt, 0) * d_nxt
+                    for op_i in range(len(args))
+                ):
+                    end += 1
+                else:
+                    break
+            g_ext = int(prod(domains_e[reduced[k]] for k in range(r_idx, end + 1)))
+            g_strides = [
+                op_lstrides[op_i].get(reduced[end], 0) for op_i in range(len(args))
+            ]
+            red_groups.append((g_ext, g_strides))
+            r_idx = end + 1
+
+        lines_e.append(f"{acc_ty} value = {accumulator.zero};")
+        cur_offs = list(op_bases)
+
+        def _emit_ein_red(level: int, ind: str) -> None:
+            if level == len(red_groups):
+                vals = [
+                    read(child_s, cur_offs[op_idx], prefix)
+                    for op_idx, child_s in enumerate(args)
+                ]
+                term = vals[0]
+                for val in vals[1:]:
+                    term = f"{mul}({term}, {val})"
+                lines_e.append(
+                    f"{ind}value = {acc_add}(value, {_convert(term, scalar, accumulator)});"
+                )
+                return
+            g_ext, g_strides = red_groups[level]
+            rvar = "r" if len(red_groups) == 1 else f"r_{level}"
+            pragma = reduction_pragma.strip()
+            if pragma and level == len(red_groups) - 1:
+                lines_e.append(f"{ind}{pragma}")
+            lines_e.append(
+                f"{ind}for (I {rvar} = 0; {rvar} < {_integer(g_ext)}; ++{rvar}) {{"
+            )
+            saved = list(cur_offs)
+            inner = ind + "    "
+            for op_idx in range(len(args)):
+                s = g_strides[op_idx]
+                if s != 0:
+                    term_s = rvar if s == 1 else f"{rvar} * {_integer(s)}"
+                    expr_s = (
+                        term_s
+                        if cur_offs[op_idx] == "0LL"
+                        else f"{cur_offs[op_idx]} + {term_s}"
+                    )
+                    if level + 1 < len(red_groups):
+                        v = f"ro_{op_idx}_{level}"
+                        lines_e.append(f"{inner}const I {v} = {expr_s};")
+                        cur_offs[op_idx] = v
+                    else:
+                        cur_offs[op_idx] = expr_s
+            _emit_ein_red(level + 1, inner)
+            cur_offs[:] = saved
+            lines_e.append(f"{ind}}}")
+
+        _emit_ein_red(0, "")
         narrowed = _convert(f"finite(value, error, {i})", accumulator, scalar)
-        scaled = f"{mul}({narrowed}, {scalar.literal(a['coefficient'])})"
-        return f"""{acc_ty} value = {accumulator.zero};
-{reduction_pragma}for (I r = 0; r < {_integer(reduction_size)}; ++r)
-    value = {acc_add}(value, {accumulated_term});
-return finite({scaled}, error, {i});"""
+        scaled = _scale_expr(narrowed, tuple(a["coefficient"]), scalar)
+        lines_e.append(f"return finite({scaled}, error, {i});")
+        return "\n".join(lines_e)
     if node.op == "runtime_indexed_select":
         child, maps = args[0], args[1:]
         source_shape = plan.steps[child].node.spec.shape
@@ -460,13 +798,105 @@ const I end = reinterpret_cast<const I*>(p + {table})[{segment} + 1];
     value = {add}(value, {read(child, _flat(source, source_shape), prefix)});
 return finite(value, error, {i});"""
     elif node.op == "reduce":
-        source_index, reduction_size = _reduce_source_index(node)
-        contribution = _convert(read(child, source_index, prefix), scalar, accumulator)
+        if node.spec.size == 0:
+            return f"return {scalar.zero};"
+        red_axes = tuple(a["axes"])
+        red_size = int(prod(source_shape[ax] for ax in red_axes))
+        if red_size == 0:
+            return f"return finite({_convert(accumulator.zero, accumulator, scalar)}, error, {i});"
+        src_strides = strides(source_shape)
+        red_set = set(red_axes)
+        kept_axes = tuple(ax for ax in range(len(source_shape)) if ax not in red_set)
+        use_u32_z = node.spec.size <= _U32_LIMIT
+        lines_r: list[str] = []
+        base_terms: list[str] = []
+        if len(kept_axes) == 1:
+            s = src_strides[kept_axes[0]]
+            base_terms.append("z" if s == 1 else f"z * {_integer(s)}")
+        elif kept_axes:
+            coords_r = [""] * len(kept_axes)
+            if use_u32_z:
+                lines_r.append("unsigned int rem_z = static_cast<unsigned int>(z);")
+                for k_idx in range(len(kept_axes) - 1, 0, -1):
+                    d_lit = _uint(shape[k_idx])
+                    lines_r.append(f"const unsigned int qz_{k_idx} = rem_z / {d_lit};")
+                    lines_r.append(
+                        f"const I oz_{k_idx} = static_cast<I>(rem_z - qz_{k_idx} * {d_lit});"
+                    )
+                    lines_r.append(f"rem_z = qz_{k_idx};")
+                    coords_r[k_idx] = f"oz_{k_idx}"
+                lines_r.append("const I oz_0 = static_cast<I>(rem_z);")
+                coords_r[0] = "oz_0"
+            else:
+                lines_r.append("I rem_z = z;")
+                for k_idx in range(len(kept_axes) - 1, 0, -1):
+                    d_lit = _integer(shape[k_idx])
+                    lines_r.append(f"const I qz_{k_idx} = rem_z / {d_lit};")
+                    lines_r.append(
+                        f"const I oz_{k_idx} = rem_z - qz_{k_idx} * {d_lit};"
+                    )
+                    lines_r.append(f"rem_z = qz_{k_idx};")
+                    coords_r[k_idx] = f"oz_{k_idx}"
+                lines_r.append("const I oz_0 = rem_z;")
+                coords_r[0] = "oz_0"
+            for k_idx, src_ax in enumerate(kept_axes):
+                s = src_strides[src_ax]
+                base_terms.append(
+                    coords_r[k_idx] if s == 1 else f"{coords_r[k_idx]} * {_integer(s)}"
+                )
+        if base_terms:
+            lines_r.append(f"const I src_base = {' + '.join(base_terms)};")
+            cur_r_off = "src_base"
+        else:
+            cur_r_off = "0LL"
+        # Coalesce adjacent contiguous reduced axes into flat single-loop spans.
+        red_spans: list[tuple[int, int]] = []
+        r_idx = 0
+        while r_idx < len(red_axes):
+            end = r_idx
+            while (
+                end + 1 < len(red_axes)
+                and src_strides[red_axes[end]]
+                == src_strides[red_axes[end + 1]] * source_shape[red_axes[end + 1]]
+            ):
+                end += 1
+            span_ext = int(
+                prod(source_shape[red_axes[k]] for k in range(r_idx, end + 1))
+            )
+            span_st = src_strides[red_axes[end]]
+            red_spans.append((span_ext, span_st))
+            r_idx = end + 1
+
+        lines_r.append(f"{acc_ty} value = {accumulator.zero};")
+
+        def _emit_red_loop(level: int, off_expr: str, ind: str) -> None:
+            if level == len(red_spans):
+                contrib = _convert(read(child, off_expr, prefix), scalar, accumulator)
+                lines_r.append(f"{ind}value = {acc_add}(value, {contrib});")
+                return
+            span_ext, s = red_spans[level]
+            rvar = "r" if len(red_spans) == 1 else f"r_{level}"
+            pragma = reduction_pragma.strip()
+            if pragma and level == len(red_spans) - 1:
+                lines_r.append(f"{ind}{pragma}")
+            lines_r.append(
+                f"{ind}for (I {rvar} = 0; {rvar} < {_integer(span_ext)}; ++{rvar}) {{"
+            )
+            term_s = rvar if s == 1 else f"{rvar} * {_integer(s)}"
+            next_expr = term_s if off_expr == "0LL" else f"{off_expr} + {term_s}"
+            inner = ind + "    "
+            if level + 1 < len(red_spans):
+                v = f"ro_{level}"
+                lines_r.append(f"{inner}const I {v} = {next_expr};")
+                _emit_red_loop(level + 1, v, inner)
+            else:
+                _emit_red_loop(level + 1, next_expr, inner)
+            lines_r.append(f"{ind}}}")
+
+        _emit_red_loop(0, cur_r_off, "")
         result = _convert("value", accumulator, scalar)
-        return f"""{acc_ty} value = {accumulator.zero};
-{reduction_pragma}for (I r = 0; r < {_integer(reduction_size)}; ++r)
-    value = {acc_add}(value, {contribution});
-return finite({result}, error, {i});"""
+        lines_r.append(f"return finite({result}, error, {i});")
+        return "\n".join(lines_r)
     else:
         raise ValueError(f"unsupported CUDA primitive: {node.op}")
     return f"return {read(child, index, prefix)};"
@@ -528,6 +958,45 @@ def _group_map(g: typing.Any, labels: typing.Any) -> typing.Any:
     )
 
 
+def _group_map_split(g: typing.Any, labels: typing.Any) -> tuple[str, str]:
+    """Split a GEMM operand index into a loop-invariant batch offset and inner tile offset.
+
+    Coalesces contiguous axes within each label group and uses 32-bit unsigned
+    coordinate decodes whenever the group's flattened extent fits in ``_U32_LIMIT``.
+    """
+    shape = tuple(g.extents[label] for label in labels)
+    st = strides(shape)
+    lmap: dict[typing.Any, int] = {}
+    for label, stride in zip(labels, st, strict=True):
+        lmap[label] = lmap.get(label, 0) + stride
+
+    b_shape = tuple(g.extents[label] for label in g.batch_labels)
+    b_strides = tuple(lmap.get(label, 0) for label in g.batch_labels)
+    batch_expr = (
+        _coalesced_reduction_offset(
+            "batch", b_shape, b_strides, use_u32_r=prod(b_shape) <= _U32_LIMIT
+        )
+        or "0LL"
+    )
+
+    inner_terms: list[str] = []
+    for group, var_name in (
+        (g.m_labels, "row"),
+        (g.n_labels, "column"),
+        (g.k_labels, "reduction"),
+    ):
+        if not group:
+            continue
+        g_shape = tuple(g.extents[label] for label in group)
+        g_strides = tuple(lmap.get(label, 0) for label in group)
+        term = _coalesced_reduction_offset(
+            var_name, g_shape, g_strides, use_u32_r=prod(g_shape) <= _U32_LIMIT
+        )
+        if term:
+            inner_terms.append(term)
+    return batch_expr, " + ".join(inner_terms) or "0LL"
+
+
 def _packing_kernels(
     plan: typing.Any, i: typing.Any, prefix: typing.Any = ""
 ) -> typing.Any:
@@ -536,67 +1005,121 @@ def _packing_kernels(
     if g is None:
         raise ValueError("packing requires a GEMM contract")
     scalar = scalar_type(step.node.spec.dtype)
-    ty, mul = scalar.ctype, scalar.intrinsic("mul")
+    ty = scalar.ctype
     width = plan.schedule.staging_width
+    batch_a, inner_a = _group_map_split(g, g.a_labels)
+    batch_b, inner_b = _group_map_split(g, g.b_labels)
+    batch_c, inner_c = _group_map_split(g, g.output_labels)
+    idx_a = inner_a if batch_a == "0LL" else f"batch_a + ({inner_a})"
+    idx_b = inner_b if batch_b == "0LL" else f"batch_b + ({inner_b})"
+    idx_c = inner_c if batch_c == "0LL" else f"batch_c + ({inner_c})"
+    hoist_pack = "".join(
+        [
+            f"    const I batch_a = {batch_a};\n" if batch_a != "0LL" else "",
+            f"    const I batch_b = {batch_b};\n" if batch_b != "0LL" else "",
+        ]
+    )
+    hoist_scatter = f"    const I batch_c = {batch_c};\n" if batch_c != "0LL" else ""
+    mt = min(plan.schedule.tile_m, g.m)
+    nt = min(plan.schedule.tile_n, g.n)
+    kt = min(plan.schedule.tile_k, g.k)
+    use_u32_pack = (mt * kt + kt * nt) <= _U32_LIMIT
+    use_u32_scatter = (mt * nt) <= _U32_LIMIT
+    if use_u32_pack:
+        row_red = (
+            "const unsigned int zu = static_cast<unsigned int>(z);\n"
+            "            const unsigned int tku = static_cast<unsigned int>(tk);\n"
+            "            const unsigned int q_row = zu / tku;\n"
+            "            const I row = m0 + static_cast<I>(q_row), "
+            "reduction = k0 + static_cast<I>(zu - q_row * tku);"
+        )
+        col_red = (
+            "const unsigned int qu = static_cast<unsigned int>(q);\n"
+            "            const unsigned int tnu = static_cast<unsigned int>(tn);\n"
+            "            const unsigned int q_red = qu / tnu;\n"
+            "            const I column = n0 + static_cast<I>(qu - q_red * tnu), "
+            "reduction = k0 + static_cast<I>(q_red);"
+        )
+    else:
+        row_red = "I row = m0 + z/tk, reduction = k0 + z%tk;"
+        col_red = "I column = n0 + q%tn, reduction = k0 + q/tn;"
+    if use_u32_scatter:
+        row_col = (
+            "const unsigned int zu = static_cast<unsigned int>(z);\n"
+            "        const unsigned int tnu = static_cast<unsigned int>(tn);\n"
+            "        const unsigned int q_row = zu / tnu;\n"
+            "        const I row = m0 + static_cast<I>(q_row), "
+            "column = n0 + static_cast<I>(zu - q_row * tnu);"
+        )
+    else:
+        row_col = "I row = m0 + z/tn, column = n0 + z%tn;"
+    scaled_c = _scale_expr(
+        f"finite(c[z], error, {i})", tuple(step.node.attrs["coefficient"]), scalar
+    )
+    scatter_dst = _physical_index(step.layout, idx_c)
     if width == 1:
         return f"""
 __global__ void {_name(prefix, f"pack_{i}")}(const unsigned char* p, {ty}* a, {ty}* b, int* error,
                         I batch, I m0, I n0, I k0, I tm, I tn, I tk) {{
-    for (I z = I(blockIdx.x) * blockDim.x + threadIdx.x; z < tm*tk + tk*tn;
+{hoist_pack}    const I a_elems = tm*tk;
+    const I total = a_elems + tk*tn;
+    for (I z = I(blockIdx.x) * blockDim.x + threadIdx.x; z < total;
          z += I(blockDim.x) * gridDim.x) {{
-        if (z < tm*tk) {{
-            I row = m0 + z/tk, reduction = k0 + z%tk;
-            a[z] = {_read(step.inputs[0], _group_map(g, g.a_labels), prefix)};
+        if (z < a_elems) {{
+            {row_red}
+            a[z] = {_read(step.inputs[0], idx_a, prefix)};
         }} else {{
-            I q = z - tm*tk;
-            I column = n0 + q%tn, reduction = k0 + q/tn;
-            b[q] = {_read(step.inputs[1], _group_map(g, g.b_labels), prefix)};
+            I q = z - a_elems;
+            {col_red}
+            b[q] = {_read(step.inputs[1], idx_b, prefix)};
         }}
     }}
 }}
 __global__ void {_name(prefix, f"scatter_{i}")}(unsigned char* p, const {ty}* c, int* error,
                            I batch, I m0, I n0, I tm, I tn) {{
-    for (I z = I(blockIdx.x) * blockDim.x + threadIdx.x; z < tm*tn;
+{hoist_scatter}    const I total = tm*tn;
+    for (I z = I(blockIdx.x) * blockDim.x + threadIdx.x; z < total;
          z += I(blockDim.x) * gridDim.x) {{
-        I row = m0 + z/tn, column = n0 + z%tn;
-        reinterpret_cast<{ty}*>(p + {step.offset})[{_physical_index(step.layout, _group_map(g, g.output_labels))}] =
-            finite({mul}(finite(c[z], error, {i}), {scalar.literal(step.node.attrs["coefficient"])}), error, {i});
+        {row_col}
+        reinterpret_cast<{ty}*>(p + {step.offset})[{scatter_dst}] =
+            finite({scaled_c}, error, {i});
     }}
 }}
 """
     return f"""
 __global__ void {_name(prefix, f"pack_{i}")}(const unsigned char* p, {ty}* a, {ty}* b, int* error,
                         I batch, I m0, I n0, I k0, I tm, I tn, I tk) {{
-    const I total = tm*tk + tk*tn;
+{hoist_pack}    const I a_elems = tm*tk;
+    const I total = a_elems + tk*tn;
     for (I base = (I(blockIdx.x) * blockDim.x + threadIdx.x) * {width}LL;
          base < total; base += I(blockDim.x) * gridDim.x * {width}LL) {{
 #pragma unroll {width}
         for (int lane = 0; lane < {width}; ++lane) {{
             I z = base + lane;
             if (z >= total) break;
-            if (z < tm*tk) {{
-                I row = m0 + z/tk, reduction = k0 + z%tk;
-                a[z] = {_read(step.inputs[0], _group_map(g, g.a_labels), prefix)};
+            if (z < a_elems) {{
+                {row_red}
+                a[z] = {_read(step.inputs[0], idx_a, prefix)};
             }} else {{
-                I q = z - tm*tk;
-                I column = n0 + q%tn, reduction = k0 + q/tn;
-                b[q] = {_read(step.inputs[1], _group_map(g, g.b_labels), prefix)};
+                I q = z - a_elems;
+                {col_red}
+                b[q] = {_read(step.inputs[1], idx_b, prefix)};
             }}
         }}
     }}
 }}
 __global__ void {_name(prefix, f"scatter_{i}")}(unsigned char* p, const {ty}* c, int* error,
                            I batch, I m0, I n0, I tm, I tn) {{
-    const I total = tm*tn;
+{hoist_scatter}    const I total = tm*tn;
     for (I base = (I(blockIdx.x) * blockDim.x + threadIdx.x) * {width}LL;
          base < total; base += I(blockDim.x) * gridDim.x * {width}LL) {{
 #pragma unroll {width}
         for (int lane = 0; lane < {width}; ++lane) {{
             I z = base + lane;
             if (z >= total) break;
-            I row = m0 + z/tn, column = n0 + z%tn;
-            reinterpret_cast<{ty}*>(p + {step.offset})[{_physical_index(step.layout, _group_map(g, g.output_labels))}] =
-                finite({mul}(finite(c[z], error, {i}), {scalar.literal(step.node.attrs["coefficient"])}), error, {i});
+            {row_col}
+            reinterpret_cast<{ty}*>(p + {step.offset})[{scatter_dst}] =
+                finite({scaled_c}, error, {i});
         }}
     }}
 }}
@@ -641,6 +1164,278 @@ def _cooperative_reduction_expression(
     raise ValueError("cooperative reduction requires a reduce or einsum step")
 
 
+def _coalesced_reduction_offset(
+    r_expr: str,
+    red_shape: tuple[int, ...],
+    op_strides: tuple[int, ...],
+    *,
+    use_u32_r: bool,
+) -> str:
+    """Coalesce contiguous reduced axes so ``sum(c_m * S_m)`` uses minimal divisions.
+
+    For any contiguous span ``[a..b]`` where ``S_m == S_{m+1} * D_{m+1}`` across
+    the span, ``sum_{m=a}^b c_m * S_m == S_b * ((r / prod(D_{b+1:})) % prod(D_{a..b}))``.
+    When an entire reduction is contiguous in an operand (e.g. full reductions or
+    trailing-axis einsum contractions), this collapses to ``r`` or ``r * S_{k-1}``
+    with zero divisions and zero modulos.
+    """
+    k = len(red_shape)
+    if k == 0 or all(s == 0 for s in op_strides) or any(d <= 0 for d in red_shape):
+        return ""
+    # Group adjacent non-zero-stride axes that satisfy S_m == S_{m+1} * D_{m+1}.
+    terms: list[str] = []
+    idx = 0
+    r_var = f"static_cast<unsigned int>({r_expr})" if use_u32_r else f"({r_expr})"
+    while idx < k:
+        if op_strides[idx] == 0:
+            idx += 1
+            continue
+        end = idx
+        while (
+            end + 1 < k
+            and op_strides[end + 1] != 0
+            and op_strides[end] == op_strides[end + 1] * red_shape[end + 1]
+        ):
+            end += 1
+        span_extent = int(prod(red_shape[idx : end + 1]))
+        tail_stride = int(prod(red_shape[end + 1 :]))
+        base_stride = op_strides[end]
+        if idx == 0 and end == k - 1:
+            coord_expr = f"({r_expr})"
+        elif use_u32_r:
+            if idx == 0:
+                c_u32 = (
+                    r_var if tail_stride == 1 else f"({r_var} / {_uint(tail_stride)})"
+                )
+            elif tail_stride == 1:
+                c_u32 = f"({r_var} % {_uint(span_extent)})"
+            else:
+                c_u32 = f"(({r_var} / {_uint(tail_stride)}) % {_uint(span_extent)})"
+            coord_expr = f"static_cast<I>({c_u32})"
+        else:
+            if idx == 0:
+                coord_expr = (
+                    f"({r_expr})"
+                    if tail_stride == 1
+                    else f"(({r_expr}) / {_integer(tail_stride)})"
+                )
+            elif tail_stride == 1:
+                coord_expr = f"(({r_expr}) % {_integer(span_extent)})"
+            else:
+                coord_expr = f"((({r_expr}) / {_integer(tail_stride)}) % {_integer(span_extent)})"
+        terms.append(
+            coord_expr
+            if base_stride == 1
+            else f"{coord_expr} * {_integer(base_stride)}"
+        )
+        idx = end + 1
+    return " + ".join(terms)
+
+
+def _cooperative_hoisted_parts(
+    plan: typing.Any, i: int, prefix: typing.Any = ""
+) -> tuple[list[str], typing.Callable[[str], str], int, str]:
+    """Hoist z-dependent coordinate decodes and strides outside cooperative reduction loops.
+
+    Returns ``(hoist_lines, contrib_for_r, reduction_size, result_expr)`` where
+    ``contrib_for_r(r_expr)`` produces the scalar contribution in the
+    accumulation dtype for a given reduction index expression ``r_expr``.
+    """
+    step = plan.steps[i]
+    node = step.node
+    shape = node.spec.shape
+    scalar = scalar_type(node.spec.dtype)
+    accumulator = scalar_type(_value_precision(plan, i).accumulation_dtype)
+    use_u32_z = node.spec.size <= _U32_LIMIT
+    hoist: list[str] = []
+
+    if node.op == "reduce":
+        child = step.inputs[0]
+        src_shape = plan.steps[child].node.spec.shape
+        src_strides = strides(src_shape)
+        red_axes = tuple(node.attrs["axes"])
+        red_shape = tuple(src_shape[ax] for ax in red_axes)
+        red_size = int(prod(red_shape))
+        red_set = set(red_axes)
+        kept_axes = tuple(ax for ax in range(len(src_shape)) if ax not in red_set)
+        base_terms: list[str] = []
+        if len(kept_axes) == 1:
+            s = src_strides[kept_axes[0]]
+            base_terms.append("z" if s == 1 else f"z * {_integer(s)}")
+        elif kept_axes:
+            coords_k = [""] * len(kept_axes)
+            if use_u32_z:
+                hoist.append("unsigned int rem_z = static_cast<unsigned int>(z);")
+                for k_idx in range(len(kept_axes) - 1, 0, -1):
+                    d_lit = _uint(max(1, shape[k_idx]))
+                    hoist.append(f"const unsigned int qz_{k_idx} = rem_z / {d_lit};")
+                    hoist.append(
+                        f"const I oz_{k_idx} = static_cast<I>(rem_z - qz_{k_idx} * {d_lit});"
+                    )
+                    hoist.append(f"rem_z = qz_{k_idx};")
+                    coords_k[k_idx] = f"oz_{k_idx}"
+                hoist.append("const I oz_0 = static_cast<I>(rem_z);")
+                coords_k[0] = "oz_0"
+            else:
+                hoist.append("I rem_z = z;")
+                for k_idx in range(len(kept_axes) - 1, 0, -1):
+                    d_lit = _integer(max(1, shape[k_idx]))
+                    hoist.append(f"const I qz_{k_idx} = rem_z / {d_lit};")
+                    hoist.append(f"const I oz_{k_idx} = rem_z - qz_{k_idx} * {d_lit};")
+                    hoist.append(f"rem_z = qz_{k_idx};")
+                    coords_k[k_idx] = f"oz_{k_idx}"
+                hoist.append("const I oz_0 = rem_z;")
+                coords_k[0] = "oz_0"
+            for k_idx, src_ax in enumerate(kept_axes):
+                s = src_strides[src_ax]
+                base_terms.append(
+                    coords_k[k_idx] if s == 1 else f"{coords_k[k_idx]} * {_integer(s)}"
+                )
+        if base_terms:
+            hoist.append(f"const I src_base = {' + '.join(base_terms)};")
+            base_name = "src_base"
+        else:
+            base_name = "0LL"
+        use_u32_r = red_size <= _U32_LIMIT
+        red_op_strides = tuple(src_strides[ax] for ax in red_axes)
+
+        def _reduce_contrib(r_expr: str) -> str:
+            r_term = (
+                _coalesced_reduction_offset(
+                    r_expr, red_shape, red_op_strides, use_u32_r=use_u32_r
+                )
+                or "0LL"
+            )
+            idx = r_term if base_name == "0LL" else f"{base_name} + {r_term}"
+            return _convert(_read(child, idx, prefix), scalar, accumulator)
+
+        result = _convert("value", accumulator, scalar)
+        return hoist, _reduce_contrib, red_size, f"finite({result}, error, {i})"
+
+    if node.op == "einsum":
+        domains: dict[typing.Any, int] = {}
+        for child_n, labels in zip(node.inputs, node.attrs["labels"], strict=True):
+            domains.update(zip(labels, child_n.spec.shape, strict=True))
+        out_lbls = tuple(node.attrs["output"])
+        reduced = tuple(lbl for lbl in sorted(domains) if lbl not in out_lbls)
+        red_shape = tuple(domains[lbl] for lbl in reduced)
+        red_size = int(prod(red_shape))
+        coord_vars: dict[typing.Any, str] = {}
+        if len(out_lbls) == 1:
+            coord_vars[out_lbls[0]] = "z"
+        elif out_lbls:
+            if use_u32_z:
+                hoist.append("unsigned int rem_z = static_cast<unsigned int>(z);")
+                for ax in range(len(out_lbls) - 1, 0, -1):
+                    d_lit = _uint(max(1, shape[ax]))
+                    hoist.append(f"const unsigned int qz_{ax} = rem_z / {d_lit};")
+                    hoist.append(
+                        f"const I oz_{ax} = static_cast<I>(rem_z - qz_{ax} * {d_lit});"
+                    )
+                    hoist.append(f"rem_z = qz_{ax};")
+                    coord_vars[out_lbls[ax]] = f"oz_{ax}"
+                hoist.append("const I oz_0 = static_cast<I>(rem_z);")
+                coord_vars[out_lbls[0]] = "oz_0"
+            else:
+                hoist.append("I rem_z = z;")
+                for ax in range(len(out_lbls) - 1, 0, -1):
+                    d_lit = _integer(max(1, shape[ax]))
+                    hoist.append(f"const I qz_{ax} = rem_z / {d_lit};")
+                    hoist.append(f"const I oz_{ax} = rem_z - qz_{ax} * {d_lit};")
+                    hoist.append(f"rem_z = qz_{ax};")
+                    coord_vars[out_lbls[ax]] = f"oz_{ax}"
+                hoist.append("const I oz_0 = rem_z;")
+                coord_vars[out_lbls[0]] = "oz_0"
+        op_lstrides: list[dict[typing.Any, int]] = []
+        op_bases: list[str] = []
+        for op_idx, (child_s, labels) in enumerate(
+            zip(step.inputs, node.attrs["labels"], strict=True)
+        ):
+            st = strides(plan.steps[child_s].node.spec.shape)
+            lmap: dict[typing.Any, int] = {}
+            for ax, lbl in enumerate(labels):
+                lmap[lbl] = lmap.get(lbl, 0) + st[ax]
+            op_lstrides.append(lmap)
+            b_terms = []
+            for lbl in out_lbls:
+                s = lmap.get(lbl, 0)
+                if s == 1:
+                    b_terms.append(coord_vars[lbl])
+                elif s > 1:
+                    b_terms.append(f"{coord_vars[lbl]} * {_integer(s)}")
+            if b_terms:
+                hoist.append(f"const I ob_{op_idx} = {' + '.join(b_terms)};")
+                op_bases.append(f"ob_{op_idx}")
+            else:
+                op_bases.append("0LL")
+        mul = scalar.intrinsic("mul")
+        use_u32_r = red_size <= _U32_LIMIT
+        op_red_strides = [
+            tuple(op_lstrides[op_idx].get(lbl, 0) for lbl in reduced)
+            for op_idx in range(len(step.inputs))
+        ]
+
+        def _einsum_contrib(r_expr: str) -> str:
+            vals = []
+            for op_idx, child_s in enumerate(step.inputs):
+                r_part = _coalesced_reduction_offset(
+                    r_expr, red_shape, op_red_strides[op_idx], use_u32_r=use_u32_r
+                )
+                base_s = op_bases[op_idx]
+                if not r_part:
+                    idx = base_s
+                elif base_s == "0LL":
+                    idx = r_part
+                else:
+                    idx = f"{base_s} + {r_part}"
+                vals.append(_read(child_s, idx, prefix))
+            term = vals[0]
+            for val in vals[1:]:
+                term = f"{mul}({term}, {val})"
+            return _convert(term, scalar, accumulator)
+
+        narrowed = _convert(f"finite(value, error, {i})", accumulator, scalar)
+        scaled = _scale_expr(narrowed, tuple(node.attrs["coefficient"]), scalar)
+        return hoist, _einsum_contrib, red_size, f"finite({scaled}, error, {i})"
+
+    raise ValueError("cooperative reduction requires a reduce or einsum step")
+
+
+def _emit_coop_r_loop(
+    contrib_for_r: typing.Callable[[str], str],
+    reduction_size: int,
+    accumulator: typing.Any,
+    reduction_unroll: int,
+) -> str:
+    """Emit the per-thread reduction loop with bit-exact 4x MLP unrolling for large extents."""
+    acc_ty = accumulator.ctype
+    acc_add = accumulator.intrinsic("add")
+    if reduction_unroll == 1 and reduction_size >= 1024:
+        return (
+            "        I r = threadIdx.x;\n"
+            "        const I r_step = static_cast<I>(blockDim.x);\n"
+            "        const I r_step4 = r_step * 4LL;\n"
+            f"        const I r_limit4 = {_integer(reduction_size)} - r_step * 3LL;\n"
+            "        for (; r < r_limit4; r += r_step4) {\n"
+            f"            const {acc_ty} e0 = {contrib_for_r('r')};\n"
+            f"            const {acc_ty} e1 = {contrib_for_r('r + r_step')};\n"
+            f"            const {acc_ty} e2 = {contrib_for_r('r + r_step * 2LL')};\n"
+            f"            const {acc_ty} e3 = {contrib_for_r('r + r_step * 3LL')};\n"
+            f"            value = {acc_add}(value, e0);\n"
+            f"            value = {acc_add}(value, e1);\n"
+            f"            value = {acc_add}(value, e2);\n"
+            f"            value = {acc_add}(value, e3);\n"
+            "        }\n"
+            f"        for (; r < {_integer(reduction_size)}; r += r_step)\n"
+            f"            value = {acc_add}(value, {contrib_for_r('r')});"
+        )
+    pragma = "" if reduction_unroll == 1 else f"#pragma unroll {reduction_unroll}\n"
+    return (
+        f"{pragma}        for (I r = threadIdx.x; r < {_integer(reduction_size)}; r += blockDim.x)\n"
+        f"            value = {acc_add}(value, {contrib_for_r('r')});"
+    )
+
+
 def _generated_cooperative_reduce_kernel(
     plan: typing.Any, i: int, prefix: typing.Any = ""
 ) -> str:
@@ -649,23 +1444,26 @@ def _generated_cooperative_reduce_kernel(
     scalar = scalar_type(node.spec.dtype)
     accumulator = scalar_type(_value_precision(plan, i).accumulation_dtype)
     acc_add = accumulator.intrinsic("add")
-    contribution, reduction_size, result = _cooperative_reduction_expression(
+    hoist_lines, contrib_for_r, reduction_size, result = _cooperative_hoisted_parts(
         plan, i, prefix
     )
     threads = plan.schedule.threads
     warps = (threads + 31) // 32
-    reduction_pragma = (
-        ""
-        if plan.schedule.reduction_unroll == 1
-        else f"#pragma unroll {plan.schedule.reduction_unroll}\n"
-    )
     target = _physical_index(step.layout, "z")
+    hoist_block = (
+        "\n".join(f"        {line}" for line in hoist_lines) + "\n"
+        if hoist_lines
+        else ""
+    )
+    r_loop = _emit_coop_r_loop(
+        contrib_for_r, reduction_size, accumulator, plan.schedule.reduction_unroll
+    )
+    tail_sync = "" if node.spec.size == 1 else "\n        __syncthreads();"
     return f"""__global__ void {prefix}kernel_{i}(unsigned char* p, int* error) {{
     __shared__ {accumulator.ctype} partial[{warps}];
     for (I z = I(blockIdx.x); z < {node.spec.size}LL; z += I(gridDim.x)) {{
-        {accumulator.ctype} value = {accumulator.zero};
-{reduction_pragma}        for (I r = threadIdx.x; r < {_integer(reduction_size)}; r += blockDim.x)
-            value = {acc_add}(value, {contribution});
+{hoist_block}        {accumulator.ctype} value = {accumulator.zero};
+{r_loop}
         for (int offset = 16; offset > 0; offset >>= 1)
             value = {acc_add}(value, __shfl_down_sync(0xffffffffu, value, offset));
         const int lane = int(threadIdx.x) & 31;
@@ -678,8 +1476,7 @@ def _generated_cooperative_reduce_kernel(
                 value = {acc_add}(value, __shfl_down_sync(0xffffffffu, value, offset));
             if (lane == 0)
                 reinterpret_cast<{scalar.ctype}*>(p + {step.offset})[{target}] = {result};
-        }}
-        __syncthreads();
+        }}{tail_sync}
     }}
 }}"""
 
@@ -692,17 +1489,21 @@ def _cub_cooperative_reduce_kernel(
     scalar = scalar_type(node.spec.dtype)
     accumulator = scalar_type(_value_precision(plan, i).accumulation_dtype)
     acc_add = accumulator.intrinsic("add")
-    contribution, reduction_size, result = _cooperative_reduction_expression(
+    hoist_lines, contrib_for_r, reduction_size, result = _cooperative_hoisted_parts(
         plan, i, prefix
     )
     threads = plan.schedule.threads
-    reduction_pragma = (
-        ""
-        if plan.schedule.reduction_unroll == 1
-        else f"#pragma unroll {plan.schedule.reduction_unroll}\n"
-    )
     target = _physical_index(step.layout, "z")
     add_name = _name(prefix, f"cub_add_{i}")
+    hoist_block = (
+        "\n".join(f"        {line}" for line in hoist_lines) + "\n"
+        if hoist_lines
+        else ""
+    )
+    r_loop = _emit_coop_r_loop(
+        contrib_for_r, reduction_size, accumulator, plan.schedule.reduction_unroll
+    )
+    tail_sync = "" if node.spec.size == 1 else "\n        __syncthreads();"
     return f"""struct {add_name} {{
     __device__ __forceinline__ {accumulator.ctype} operator()(
         {accumulator.ctype} a, {accumulator.ctype} b) const {{
@@ -715,14 +1516,12 @@ __global__ void {prefix}kernel_{i}(unsigned char* p, int* error) {{
     using TempStorage = typename BlockReduce::TempStorage;
     __shared__ TempStorage temp_storage;
     for (I z = I(blockIdx.x); z < {node.spec.size}LL; z += I(gridDim.x)) {{
-        {accumulator.ctype} value = {accumulator.zero};
-{reduction_pragma}        for (I r = threadIdx.x; r < {_integer(reduction_size)}; r += blockDim.x)
-            value = {acc_add}(value, {contribution});
+{hoist_block}        {accumulator.ctype} value = {accumulator.zero};
+{r_loop}
         value = BlockReduce(temp_storage).Reduce(value, {add_name}{{}});
         if (threadIdx.x == 0)
             reinterpret_cast<{scalar.ctype}*>(p + {step.offset})[{target}] =
-                {result};
-        __syncthreads();
+                {result};{tail_sync}
     }}
 }}"""
 
@@ -958,6 +1757,11 @@ def _launch(
                     f"ctx.section(profile, metrics.kernel_ms, [&] {{ check_finite<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, {stream_expr}>>>({pointer}, {node.spec.size}LL, ctx.error, {i}); cuda_check(cudaGetLastError()); }});"
                 )
             return "\n".join(parts_launch)
+        tiled_tr = _tiled_transpose_info(plan, i)
+        if tiled_tr is not None:
+            tr_batch, tr_m, tr_n = tiled_tr
+            total_tiles = tr_batch * ((tr_m + 15) // 16) * ((tr_n + 15) // 16)
+            return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({total_tiles}LL, 1), 256, 0, {stream_expr}>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
         width = plan.schedule.elements_per_thread
         work_items = (node.spec.size + width - 1) // width
         return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({work_items}LL, {threads}), {threads}, 0, {stream_expr}>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
@@ -1125,6 +1929,9 @@ def emit_cuda(
                     continue
                 if _cooperative_reduce(plan, i):
                     parts.append(_cooperative_reduce_kernel(plan, i, prefix))
+                    continue
+                if _tiled_transpose_info(plan, i) is not None:
+                    parts.append(_tiled_transpose_kernel(plan, i, prefix))
                     continue
                 width = plan.schedule.elements_per_thread
                 if width == 1:

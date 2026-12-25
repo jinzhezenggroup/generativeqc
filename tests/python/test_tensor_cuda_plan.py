@@ -728,3 +728,246 @@ def test_views_schedule_preserves_direct_gemm_operands_and_fuses_bijective_views
     assert next(s for s in big_plan.steps if s.node is bb).virtual
     assert big_plan.steps[-1].gemm == "packed"
     assert big_plan.peak_bytes <= big_plan.max_bytes
+
+
+def test_cuda_emit_tiled_transpose_coalesced_reductions_and_zero_sized_edge_cases() -> (
+    None
+):
+    """Verify tiled transpose, coalesced reduction/pack lowering, and safe zero-sized codegen."""
+    from generativeqc_compiler.tensor.ir import atan2, constant
+
+    m37 = Index("m37", IndexSpace("m37", "batch", 37))
+    n41 = Index("n41", IndexSpace("n41", "batch", 41))
+    b3 = Index("b3", IndexSpace("b3", "batch", 3))
+    c2 = Index("c2", IndexSpace("c2", "batch", 2))
+    z0 = Index("z0", IndexSpace("z0", "batch", 0))
+    k1024 = Index("k1024", IndexSpace("k1024", "batch", 1024))
+    r32 = Index("r32", IndexSpace("r32", "batch", 32))
+
+    # 1. Materialized 2D, batched 3D, and coalesced 4D transposes use 16x16 shared-memory tiles.
+    x2 = input_tensor("x2", TensorSpec((m37, n41), role="input"))
+    x3 = input_tensor("x3", TensorSpec((b3, m37, n41), role="input"))
+    x4 = input_tensor("x4", TensorSpec((b3, c2, m37, n41), role="input"))
+    tr_plan = plan_cuda(
+        Program(
+            {
+                "tr2": transpose(x2, (1, 0)),
+                "tr3": transpose(x3, (0, 2, 1)),
+                "tr4": transpose(x4, (0, 1, 3, 2)),
+            }
+        ),
+        TARGET,
+        schedule=TensorSchedule(views=False, fuse=False),
+    )
+    tr_src = emit_cuda(tr_plan)
+    assert tr_src.count("__shared__ double tile_buf[16][17];") == 3
+    assert "<<<blocks(" in tr_src and ", 256, 0," in tr_src
+
+    # 2. Cooperative reduction with >= 1024 extent uses 4x MLP unrolling and elides trailing sync on scalar output.
+    big_mat = input_tensor("big_mat", TensorSpec((r32, k1024), role="input"))
+    coop_plan = plan_cuda(
+        Program(
+            {
+                "row_sum": reduce_sum(big_mat, (1,)),
+                "full_sum": reduce_sum(big_mat, (0, 1)),
+            }
+        ),
+        TARGET,
+        schedule=TensorSchedule(stream_reductions=True, fuse=True),
+    )
+    coop_src = emit_cuda(coop_plan)
+    assert "r_limit4" in coop_src
+    assert "src_base" in coop_src
+
+    # 3. Packed permuted 4D einsum coalesces contiguous (m) and (k) axes in pack_i and hoists batch.
+    o4a = Index("o4a", IndexSpace("o4a", "batch", 4))
+    o4b = Index("o4b", IndexSpace("o4b", "batch", 4))
+    o4c = Index("o4c", IndexSpace("o4c", "batch", 4))
+    v8a = Index("v8a", IndexSpace("v8a", "batch", 8))
+    v8b = Index("v8b", IndexSpace("v8b", "batch", 8))
+    v8c = Index("v8c", IndexSpace("v8c", "batch", 8))
+    p1 = input_tensor("p1", TensorSpec((b3, o4a, v8a, o4b, v8b), role="input"))
+    p2 = input_tensor("p2", TensorSpec((b3, o4b, v8b, o4c, v8c), role="input"))
+    pack_plan = plan_cuda(
+        Program({"out": einsum("qiajb,qjbkc->qikac", p1, p2, coefficient=-1)}),
+        TARGET,
+        schedule=TensorSchedule(direct_gemm=False),
+    )
+    pack_src = emit_cuda(pack_plan)
+    assert "const I batch_a =" in pack_src
+    assert "const I batch_b =" in pack_src
+    assert "const I batch_c =" in pack_src
+    # Contiguous (o4a, v8a) * 32 + (o4b, v8b) collapses to (row) * 32LL + (reduction) with zero divisions.
+    assert "a[z] = read_" in pack_src
+    assert "(row) * 32LL + (reduction)" in pack_src
+
+    # 4. Virtual zero-sized einsum/reduce must never emit / 0 or % 0; add must keep +0.0 init.
+    a_empty = input_tensor("a_empty", TensorSpec((r32, z0, b3), role="input"))
+    b_nonempty = input_tensor("b_nonempty", TensorSpec((b3, c2), role="input"))
+    v_in = input_tensor("v_in", TensorSpec((r32,), role="input"))
+    neg1 = constant((-1,) * 32, TensorSpec((r32,), role="constant"))
+    ein0 = einsum("ijk,kl->ijl", a_empty, b_nonempty)
+    red0 = reduce_sum(a_empty, (2,))
+    edge_plan = plan_cuda(
+        Program(
+            {
+                "ein0_out": reduce_sum(ein0, (0,)),
+                "red0_out": reduce_sum(red0, (0,)),
+                "sz_add": atan2(add(v_in, v_in), neg1),
+                "sz_neg": atan2(add(v_in, coefficients=(-1,)), neg1),
+            }
+        ),
+        TARGET,
+        schedule=TensorSchedule(stream_reductions=True, direct_gemm=False),
+    )
+    assert any(s.virtual and s.node.op == "einsum" for s in edge_plan.steps)
+    assert any(s.virtual and s.node.op == "reduce" for s in edge_plan.steps)
+    edge_src = emit_cuda(edge_plan)
+    assert "/ 0u" not in edge_src
+    assert "% 0u" not in edge_src
+    assert "/ 0LL" not in edge_src
+    assert "% 0LL" not in edge_src
+    assert "double value = 0.0;" in edge_src
+
+
+def test_cuda_emit_optimized_kernels_device_parity(tmp_path: typing.Any) -> None:
+    """Execute tiled transposes, coalesced reductions, packed GEMMs, and signed-zero parity on CUDA."""
+    import os
+
+    if os.environ.get("GENERATIVEQC_TENSOR_CUDA_TEST") != "1":
+        pytest.skip("requires an explicitly allocated CUDA device")
+
+    import numpy as np
+    from generativeqc.profiles import find_nvcc
+    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generativeqc_compiler.tensor import execute, slice_tensor
+    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generativeqc_compiler.tensor.ir import atan2, constant
+
+    nvcc = find_nvcc()
+    assert nvcc is not None, "CUDA hardware test requires NVCC"
+    target = cuda_target_info("sm_120")
+    compiler = CudaCompilerAdapter(nvcc, target)
+
+    rng = np.random.default_rng(1042)
+    m37 = Index("m37", IndexSpace("gm37", "batch", 37))
+    n41 = Index("n41", IndexSpace("gn41", "batch", 41))
+    b3 = Index("b3", IndexSpace("gb3", "batch", 3))
+    c2 = Index("c2", IndexSpace("gc2", "batch", 2))
+    z0 = Index("z0", IndexSpace("gz0", "batch", 0))
+    d16a = Index("d16a", IndexSpace("gd16a", "batch", 16))
+    d16b = Index("d16b", IndexSpace("gd16b", "batch", 16))
+    d16c = Index("d16c", IndexSpace("gd16c", "batch", 16))
+    d64 = Index("d64", IndexSpace("gd64", "batch", 64))
+    d1024 = Index("d1024", IndexSpace("gd1024", "batch", 1024))
+
+    x2 = input_tensor("x2", TensorSpec((m37, n41), role="input"))
+    x3 = input_tensor("x3", TensorSpec((b3, m37, n41), role="input"))
+    x3_f32 = input_tensor(
+        "x3_f32", TensorSpec((b3, m37, n41), dtype="float32", role="input")
+    )
+    x2_bool = input_tensor(
+        "x2_bool", TensorSpec((m37, n41), dtype="bool", role="input")
+    )
+    mat_big = input_tensor("mat_big", TensorSpec((d16a, d1024), role="input"))
+    t4 = input_tensor("t4", TensorSpec((d16a, d16b, d16c, c2), role="input"))
+    u3 = input_tensor("u3", TensorSpec((d16a, d16c, c2), role="input"))
+    v3 = input_tensor("v3", TensorSpec((d16b, d16c, c2), role="input"))
+    v_sz = input_tensor("v_sz", TensorSpec((d64,), role="input"))
+    neg1 = constant((-1,) * 64, TensorSpec((d64,), role="constant"))
+    a0 = input_tensor("a0", TensorSpec((d16a, z0, b3), role="input"))
+    b0 = input_tensor("b0", TensorSpec((b3, c2), role="input"))
+
+    # Program A: materialized tiled transposes (FP64, FP32, bool) + packed 4D batched einsum.
+    o4a, o4b, o4c = (
+        Index("o4a", IndexSpace("go4a", "batch", 4)),
+        Index("o4b", IndexSpace("go4b", "batch", 4)),
+        Index("o4c", IndexSpace("go4c", "batch", 4)),
+    )
+    v8a, v8b, v8c = (
+        Index("v8a", IndexSpace("gv8a", "batch", 8)),
+        Index("v8b", IndexSpace("gv8b", "batch", 8)),
+        Index("v8c", IndexSpace("gv8c", "batch", 8)),
+    )
+    p1 = input_tensor("p1", TensorSpec((b3, o4a, v8a, o4b, v8b), role="input"))
+    p2 = input_tensor("p2", TensorSpec((b3, o4b, v8b, o4c, v8c), role="input"))
+    prog_a = Program(
+        {
+            "tr2": transpose(x2, (1, 0)),
+            "tr3": transpose(x3, (0, 2, 1)),
+            "tr3_f32": transpose(x3_f32, (0, 2, 1)),
+            "tr2_bool": transpose(x2_bool, (1, 0)),
+            "pack_b4": einsum("qiajb,qjbkc->qikac", p1, p2, coefficient=-1),
+        }
+    )
+    feeds_a = {
+        "x2": rng.normal(size=(37, 41)),
+        "x3": rng.normal(size=(3, 37, 41)),
+        "x3_f32": rng.normal(size=(3, 37, 41)).astype(np.float32),
+        "x2_bool": rng.integers(0, 2, size=(37, 41), dtype=np.bool_),
+        "p1": rng.normal(size=(3, 4, 8, 4, 8)),
+        "p2": rng.normal(size=(3, 4, 8, 4, 8)),
+    }
+    plan_a = plan_cuda(
+        prog_a,
+        target,
+        schedule=TensorSchedule(views=False, fuse=False, direct_gemm=False),
+    )
+    with PreparedCuda(plan_a, compile_cuda(plan_a, compiler, tmp_path / "a")) as prep:
+        got_a = prep.execute(feeds_a).outputs
+    ref_a = execute(prog_a, feeds_a).outputs
+    for name, exp_val in ref_a.items():
+        if exp_val.dtype == np.bool_:
+            np.testing.assert_array_equal(got_a[name], exp_val)
+        else:
+            np.testing.assert_allclose(got_a[name], exp_val, rtol=1e-12, atol=1e-12)
+
+    # Program B: cooperative reductions (>=1024 & scalar size==1), 3-op einsum, virtual views,
+    # virtual zero-sized reductions, and IEEE-754 signed-zero parity via atan2.
+    tr_t4 = transpose(t4, (1, 0, 2, 3))
+    bc_u3 = broadcast(u3, (d16b, d16a, d16c, c2), (1, 2, 3))
+    sl_t4 = slice_tensor(tr_t4, ((2, 14), (1, 13), (0, 16), (0, 2)))
+    prog_b = Program(
+        {
+            "row_red": reduce_sum(mat_big, (1,)),
+            "full_red": reduce_sum(mat_big, (0, 1)),
+            "ein3": einsum("abcd,acd,bcd->ab", t4, u3, v3),
+            "view_chain": add(
+                multiply(
+                    sl_t4,
+                    slice_tensor(bc_u3, ((2, 14), (1, 13), (0, 16), (0, 2))),
+                ),
+                sl_t4,
+                coefficients=(1, -1),
+            ),
+            "ein0_out": reduce_sum(einsum("ijk,kl->ijl", a0, b0), (0,)),
+            "red0_out": reduce_sum(reduce_sum(a0, (2,)), (0,)),
+            "sz_add": atan2(add(v_sz, v_sz), neg1),
+            "sz_neg": atan2(add(v_sz, coefficients=(-1,)), neg1),
+        }
+    )
+    feeds_b = {
+        "mat_big": rng.normal(size=(16, 1024)),
+        "t4": rng.normal(size=(16, 16, 16, 2)),
+        "u3": rng.normal(size=(16, 16, 2)),
+        "v3": rng.normal(size=(16, 16, 2)),
+        "v_sz": np.tile(np.array([-0.0, +0.0], dtype=np.float64), 32),
+        "a0": np.empty((16, 0, 3), dtype=np.float64),
+        "b0": np.ones((3, 2), dtype=np.float64),
+    }
+    plan_b = plan_cuda(
+        prog_b,
+        target,
+        schedule=TensorSchedule(
+            views=True, fuse=True, stream_reductions=True, streamed_gemm_reduction=True
+        ),
+    )
+    with PreparedCuda(plan_b, compile_cuda(plan_b, compiler, tmp_path / "b")) as prep:
+        got_b = prep.execute(feeds_b).outputs
+    ref_b = execute(prog_b, feeds_b).outputs
+    for name, exp_val in ref_b.items():
+        if name.startswith("sz_") or exp_val.size == 0:
+            np.testing.assert_array_equal(got_b[name], exp_val)
+            np.testing.assert_array_equal(np.signbit(got_b[name]), np.signbit(exp_val))
+        else:
+            np.testing.assert_allclose(got_b[name], exp_val, rtol=1e-12, atol=1e-12)
