@@ -34,6 +34,7 @@ from generativeqc_compiler.tensor.cuda_plan import (
     aligned,
     plan_cuda,
 )
+from generativeqc_compiler.tensor.ir import concat
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = cuda_target_info("sm_80")
@@ -172,14 +173,16 @@ def test_alias_hazard_rejects_nonflat_donor_but_allows_flat_sibling(
     i, j = _idx("i", 32), _idx("j", 32)
     x = input_tensor("x", TensorSpec((i, j), role="input"))
     y = input_tensor("y", TensorSpec((i, j), role="input"))
-    # Force t and c to materialize (multiple users / deep chain) before the final add.
+    # Force t and c to materialize (each has a side reduction consumer) before
+    # mixed, while making mixed depend on both side reductions via broadcast so
+    # t and c both have last_use == mixed.
     t = exp(add(x, x))
     c = exp(add(y, y))
-    # Materialize a small side reduction of t so t cannot fuse into transpose,
-    # while ensuring t's final use is the add(t, multiply(transpose(t), c)).
     side_t = reduce_sum(t, (0, 1))
-    mixed = add(t, multiply(transpose(t, (1, 0)), c))
-    prog = Program({"mixed": mixed, "side_t": side_t})
+    side_c = reduce_sum(c, (0, 1))
+    side_bias = broadcast(add(side_t, side_c), (i, j), ())
+    mixed = add(add(t, multiply(transpose(t, (1, 0)), c)), side_bias)
+    prog = Program({"mixed": mixed, "side_t": side_t, "side_c": side_c})
 
     sched = TensorSchedule(views=True, fuse=True, inplace_donation=True)
     rng = np.random.default_rng(13)
@@ -193,20 +196,24 @@ def test_alias_hazard_rejects_nonflat_donor_but_allows_flat_sibling(
     _assert_live_buffers_disjoint(plan)
     out_idx = dict(plan.outputs)["mixed"]
     out_step = plan.steps[out_idx]
-    # Find step indices for materialized t and c: t is used by a virtual transpose,
-    # so out_step must never donate t, while c is read only flatly.
+    # t is read through a virtual transpose (non-flat) so it must never be
+    # donated; c is materialized and read only flatly so it IS donated!
     transpose_sources = {
         step.inputs[0]
         for step in plan.steps
         if step.virtual and step.node.op == "transpose"
     }
     assert transpose_sources, "expected virtual transpose in test program"
+    assert out_step.donated_from is not None
     assert out_step.donated_from not in transpose_sources
     np.testing.assert_allclose(
         actual["mixed"], expected["mixed"], rtol=1e-13, atol=1e-13
     )
     np.testing.assert_allclose(
         actual["side_t"], expected["side_t"], rtol=1e-13, atol=1e-13
+    )
+    np.testing.assert_allclose(
+        actual["side_c"], expected["side_c"], rtol=1e-13, atol=1e-13
     )
 
 
@@ -224,11 +231,14 @@ def test_alias_hazard_rejects_slice_and_reshape_self_reads(
     a2d_t = transpose(a2d, (1, 0))
     a_flat_perm = reshape(a2d_t, (m,))
     out_perm = add(a, a_flat_perm)
-    # Also test slice: slice(b) concatenated or added to a same-size slice.
+    # Also test same-shape self-read through virtual slice + concat (swapped halves):
+    # b and out_slice share identical shape (32,), so only nonflat_reads prevents
+    # donating b into out_slice.
     b = exp(add(x, x))
-    s_lo = reshape(slice_tensor(b, ((0, 16),)), (n,))
-    s_hi = reshape(slice_tensor(b, ((16, 32),)), (n,))
-    out_slice = add(s_lo, s_hi)
+    s_lo = slice_tensor(b, ((0, 16),))
+    s_hi = slice_tensor(b, ((16, 32),))
+    b_swapped = concat((s_hi, s_lo), 0, m)
+    out_slice = add(b, b_swapped)
     prog = Program({"out_perm": out_perm, "out_slice": out_slice})
 
     sched = TensorSchedule(views=True, fuse=True, inplace_donation=True)
@@ -239,7 +249,9 @@ def test_alias_hazard_rejects_slice_and_reshape_self_reads(
 
     _assert_live_buffers_disjoint(plan)
     out_perm_idx = dict(plan.outputs)["out_perm"]
+    out_slice_idx = dict(plan.outputs)["out_slice"]
     assert plan.steps[out_perm_idx].donated_from is None
+    assert plan.steps[out_slice_idx].donated_from is None
     np.testing.assert_allclose(
         actual["out_perm"], expected["out_perm"], rtol=1e-13, atol=1e-13
     )
@@ -307,13 +319,13 @@ def test_tail_block_extension_avoids_hole_below_capacity(
     expected = execute(prog, feeds).outputs
 
     _assert_live_buffers_disjoint(plan)
-    # Without tail extension, s1 (16 KiB) + s2 (32 KiB) + s3 (64 KiB) would
-    # leave an abandoned 16 KiB hole when s3 extends past s1+s2.
-    # Peak live at s3 is input(256) + s2(32768) + s3(65536) = 98560 bytes.
+    # Without tail extension, s1 (16 KiB) and s2 (32 KiB) leave abandoned holes
+    # below capacity (~115,712 B). With tail extension, s2 is already dead when
+    # s3 (64 KiB) is allocated, so arena_bytes stays tightly bounded near
+    # input(256) + s3(65536) + small 1D reductions (~66,304 B).
     input_bytes = aligned(32 * 8)
-    s2_bytes = aligned(64 * 64 * 8)
     s3_bytes = aligned(64 * 128 * 8)
-    assert plan.arena_bytes <= input_bytes + s2_bytes + s3_bytes + aligned(64 * 8) * 2
+    assert plan.arena_bytes <= input_bytes + s3_bytes + aligned(64 * 8) * 2
     np.testing.assert_allclose(actual["out"], expected["out"], rtol=1e-12, atol=1e-12)
 
 
