@@ -604,3 +604,40 @@ def test_layout_search_prioritizes_heaviest_packed_contractions_first() -> None:
     assert plan.layout_decision.truncated
     heavy_step = plan.steps[dict(plan.outputs)["heavy"]]
     assert heavy_step.gemm == "direct-NN"
+
+
+def test_exact_trial_budget_with_trailing_pinned_packed_is_not_truncated() -> None:
+    """Hitting MAX_LAYOUT_TRIALS exactly with only all-pinned steps left is not truncated."""
+    dims = {"i": 2, "b": 2, "k": 2, "j": 2}
+    right = operand("y", "bkj", dims)
+    outputs = {}
+    # Each contraction has 2 distinct unseen candidates; 128 * 2 == 256 == MAX_LAYOUT_TRIALS.
+    for idx in range(128):
+        x = operand(f"x{idx}", "ibk", dims)
+        outputs[f"c{idx}"] = einsum("ibk,bkj->bij", multiply(x, x), right)
+    # Add an extra packed contraction whose operands and output are all pinned.
+    pinned_x = operand("xp", "ibk", dims)
+    outputs["pinned_packed"] = einsum("ibk,bkj->bij", pinned_x, right)
+    program = Program(outputs)
+
+    plan = plan_cuda(program, TARGET, schedule=TensorSchedule(layouts=True))
+    assert plan.layout_decision.trials == 256
+    assert plan.layout_decision.truncated is False
+
+
+def test_mid_sweep_direct_unlock_skips_redundant_downstream_trials() -> None:
+    """Unlocking a shared operand for contraction 1 skips trials on contraction 2."""
+    dims = {"i": 3, "b": 2, "k": 5, "j": 4, "l": 7}
+    x = operand("x", "ibk", dims)
+    shared = multiply(x, x)
+    # Heavier contraction c1 runs first and permutes `shared` to (b, i, k),
+    # which simultaneously turns c2 into a direct GEMM.
+    c1 = einsum("ibk,bkl->bil", shared, operand("y1", "bkl", dims))
+    c2 = einsum("ibk,bkj->bij", shared, operand("y2", "bkj", dims))
+    plan = plan_cuda(
+        Program({"c1": c1, "c2": c2}), TARGET, schedule=TensorSchedule(layouts=True)
+    )
+    assert plan.steps[dict(plan.outputs)["c1"]].gemm == "direct-NN"
+    assert plan.steps[dict(plan.outputs)["c2"]].gemm == "direct-NN"
+    # Sweep 1 only evaluates c1's two candidates and skips c2 once unlocked.
+    assert plan.layout_decision.trials == 2

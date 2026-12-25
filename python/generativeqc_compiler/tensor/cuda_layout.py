@@ -175,21 +175,28 @@ def select_layouts(
         cur_layouts = list(layouts)
         for _ in range(MAX_LAYOUT_SWEEPS):
             changed = False
-            # Focus trials strictly on currently-packed contractions, ordered
-            # by descending conversion traffic so budget truncation protects
-            # the heaviest contractions first.
+            # Focus trials strictly on currently-packed contractions with at least
+            # one mutable materialized operand/output, ordered by descending
+            # conversion traffic so budget truncation protects the heaviest
+            # contractions first.
             packed_steps = [
                 i
                 for i, g in enumerate(contracts)
                 if g is not None
                 and min(g.batch, g.m, g.n, g.k) > 0
                 and step_kinds[i] == "packed"
+                and all(
+                    cur_layouts[s] is not None
+                    for s in (nodes[i][1][0], nodes[i][1][1], i)
+                )
+                and any(s not in pinned for s in (nodes[i][1][0], nodes[i][1][1], i))
             ]
             packed_steps.sort(key=lambda idx: (-conv_by_step[idx], -idx))
             for i in packed_steps:
-                if trials >= MAX_LAYOUT_TRIALS:
-                    truncated = True
-                    break
+                # Re-check because an earlier mutation in this sweep may have
+                # already unlocked a direct GEMM for this contraction.
+                if step_kinds[i] != "packed":
+                    continue
                 g = contracts[i]
                 assert g is not None
                 _, operands = nodes[i]
@@ -368,6 +375,8 @@ def select_layouts(
                     cur_penalty = best_pen
                     cur_total = best_total
                     changed = True
+                if truncated:
+                    break
             if not changed or truncated:
                 break
         layouts = tuple(cur_layouts)
