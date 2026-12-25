@@ -520,3 +520,127 @@ def test_dpa3_sparse_checkpoint_matches_dense_and_reduces_arena(
         es, fs = _eval_so(art_sparse, coords, z_arr)
         assert abs(es - ed) < 1e-5
         assert np.max(np.abs(fs - fd)) < 1e-5
+
+
+def test_dpa3_sparse_trace_handles_nonuniform_3d_davg_and_dstd(
+    tmp_path: Path,
+) -> None:
+    """Sparse DPA3 tracing must collapse 3D (ntypes, e_sel, 4) davg/dstd and match dense E/F."""
+    dpmodel_model = pytest.importorskip("deepmd.dpmodel.model.model")
+    dpmodel_ser = pytest.importorskip("deepmd.dpmodel.utils.serialization")
+    cxx = shutil.which("g++") or shutil.which("clang++")
+    if cxx is None:
+        pytest.skip("C++ compiler unavailable")
+
+    model = dpmodel_model.get_model(_make_tiny_dpa3_config())
+    repflows = model.atomic_model.descriptor.repflows
+    ntypes = len(repflows["davg"])
+    e_sel = int(repflows["davg"].shape[1])
+    # Populate per-type, per-channel non-uniform davg/dstd repeated across e_sel slots.
+    per_type_avg = np.linspace(0.05, 0.35, ntypes * 4, dtype=np.float64).reshape(
+        ntypes, 1, 4
+    )
+    per_type_std = np.linspace(0.7, 1.5, ntypes * 4, dtype=np.float64).reshape(
+        ntypes, 1, 4
+    )
+    repflows["davg"] = np.broadcast_to(per_type_avg, (ntypes, e_sel, 4)).copy()
+    repflows["dstd"] = np.broadcast_to(per_type_std, (ntypes, e_sel, 4)).copy()
+
+    dp_path = tmp_path / "tiny_nonuniform_stats.dp"
+    dpmodel_ser.save_dp_model(str(dp_path), {"model": model.serialize()})
+    loaded = load_dpa3_dpmodel(dp_path)
+
+    tr_dense = trace_dpa3_model(loaded, trace_n_atoms=5, sparse_checkpoint=False)
+    tr_sparse = trace_dpa3_model(loaded, trace_n_atoms=5, sparse_checkpoint=True)
+    art_dense = export_traced_mlip_bundle(
+        tr_dense,
+        loaded,
+        tmp_path / "dense_stats",
+        model_id="tiny_dense_stats",
+        weight_storage_dtype="float32",
+        export_webgpu=False,
+        export_hvp=False,
+    )
+    art_sparse = export_traced_mlip_bundle(
+        tr_sparse,
+        loaded,
+        tmp_path / "sparse_stats",
+        model_id="tiny_sparse_stats",
+        weight_storage_dtype="float32",
+        export_webgpu=False,
+        export_hvp=False,
+    )
+
+    def _eval(
+        art: object, coords: np.ndarray, z_arr: np.ndarray
+    ) -> tuple[float, np.ndarray]:
+        so_path = art.cpp_path.with_suffix(".so")  # type: ignore[attr-defined]
+        subprocess.run(
+            [
+                cxx,
+                "-O2",
+                "-std=c++17",
+                "-shared",
+                "-fPIC",
+                f"-I{ROOT / 'src' / 'tensor'}",
+                str(art.cpp_path),  # type: ignore[attr-defined]
+                "-o",
+                str(so_path),
+            ],
+            check=True,
+        )
+        lib = ctypes.CDLL(str(so_path))
+        lib.mlip_create.restype = ctypes.c_void_p
+        lib.mlip_destroy.argtypes = [ctypes.c_void_p]
+        lib.mlip_load_weights.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+        ]
+        lib.mlip_load_weights.restype = ctypes.c_int
+        lib.mlip_eval.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        lib.mlip_eval.restype = ctypes.c_int
+        ctx = lib.mlip_create()
+        try:
+            blob = b"".join(p.read_bytes() for p in art.weight_shard_paths)  # type: ignore[attr-defined]
+            assert lib.mlip_load_weights(ctx, blob, len(blob)) == 0
+            e_out = ctypes.c_double()
+            f_out = np.zeros_like(coords)
+            rc = lib.mlip_eval(
+                ctx,
+                len(z_arr),
+                coords.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                z_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+                0.0,
+                1.0,
+                ctypes.byref(e_out),
+                f_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            )
+            assert rc == 0
+            return float(e_out.value), f_out
+        finally:
+            lib.mlip_destroy(ctx)
+
+    coords = np.array(
+        [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0]],
+        dtype=np.float64,
+    )
+    z_arr = np.array([8, 1, 1], dtype=np.int32)
+    ed, fd = _eval(art_dense, coords, z_arr)
+    es, fs = _eval(art_sparse, coords, z_arr)
+    assert abs(es - ed) < 1e-5
+    assert np.max(np.abs(fs - fd)) < 1e-5
+
+    # Slot-varying davg must fail closed in sparse mode instead of silently slicing [:, 0, :].
+    loaded.dp_model.atomic_model.descriptor.repflows["davg"][0, 1, 0] += 1.0
+    with pytest.raises(ValueError, match="neighbor-slot-invariant"):
+        trace_dpa3_model(loaded, trace_n_atoms=5, sparse_checkpoint=True)
