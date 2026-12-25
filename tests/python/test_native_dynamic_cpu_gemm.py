@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import typing
 from fractions import Fraction
@@ -150,7 +151,7 @@ def test_native_dynamic_cpu_gemm_parity_zero_extents_exceptions_and_library_hook
         output_fields=output_names,
     )
     assert "dynamic_dgemm" in cpu_fn
-    assert "DynScratch" in cpu_fn
+    assert "new double" not in cpu_fn
 
     # Evaluate independent TensorIR reference at o=4, v=7, q=3 (exact fast reference)
     # and ALSO execute a large OpenMP-triggering shape (o=20, v=70, q=4 -> v>kTile=64,
@@ -180,11 +181,26 @@ def test_native_dynamic_cpu_gemm_parity_zero_extents_exceptions_and_library_hook
             "#include <cmath>",
             "#include <cstddef>",
             "#include <cstdint>",
+            "#include <cstdlib>",
             "#include <initializer_list>",
             "#include <limits>",
+            "#include <new>",
             "#include <stdexcept>",
             "#include <string>",
             "#include <vector>",
+            "static std::atomic<bool> g_track_heap{false};",
+            "static std::atomic<std::size_t> g_heap_allocs{0};",
+            "void* operator new(std::size_t bytes) {",
+            "  if (g_track_heap.load(std::memory_order_relaxed))",
+            "    g_heap_allocs.fetch_add(1, std::memory_order_relaxed);",
+            "  if (void* p = std::malloc(bytes ? bytes : 1)) return p;",
+            "  throw std::bad_alloc();",
+            "}",
+            "void operator delete(void* p) noexcept { std::free(p); }",
+            "void operator delete(void* p, std::size_t) noexcept { std::free(p); }",
+            "void* operator new[](std::size_t n) { return ::operator new(n); }",
+            "void operator delete[](void* p) noexcept { ::operator delete(p); }",
+            "void operator delete[](void* p, std::size_t) noexcept { ::operator delete(p); }",
             "#ifdef _OPENMP",
             "#include <omp.h>",
             "#endif",
@@ -197,13 +213,8 @@ def test_native_dynamic_cpu_gemm_parity_zero_extents_exceptions_and_library_hook
             "inline void cpu_gemm(char ta, char tb, std::size_t m, std::size_t n, std::size_t k,",
             "                     const double* a, const double* b, double* c, double alpha, double beta) {",
             "  g_mock_gemm_calls.fetch_add(1, std::memory_order_relaxed);",
-            "#ifdef _OPENMP",
-            "  if (g_mock_throw_in_batched_omp.load(std::memory_order_relaxed) && omp_in_parallel())",
-            '    throw std::length_error("mock cpu_gemm omp length error");',
-            "#else",
-            "  if (g_mock_throw_in_batched_omp.load(std::memory_order_relaxed) && m == 8 && n == 68 && k == 68)",
-            '    throw std::length_error("mock cpu_gemm seq length error");',
-            "#endif",
+            "  if (g_mock_throw_in_batched_omp.load(std::memory_order_relaxed) && std::abs(alpha - (2.0 / 3.0)) < 1e-12)",
+            '    throw std::length_error("mock cpu_gemm batched length error");',
             "  for (std::size_t i = 0; i < m; ++i) {",
             "    for (std::size_t j = 0; j < n; ++j) {",
             "      double acc = 0.0;",
@@ -282,7 +293,11 @@ def test_native_dynamic_cpu_gemm_parity_zero_extents_exceptions_and_library_hook
             "    Inputs big_in{ba.data(), bb.data(), bc.data(), bt1.data(), bt2.data(), bu.data(), bw.data(), bvec.data(), bden.data()};",
             "    const std::size_t big_n = probe_arena_elements(bo, bv, bq);",
             "    std::vector<double> big_arena(big_n, std::numeric_limits<double>::quiet_NaN());",
+            "    g_heap_allocs.store(0, std::memory_order_relaxed);",
+            "    g_track_heap.store(true, std::memory_order_relaxed);",
             "    auto big_out = run_probe_cpu(bo, bv, bq, big_in, big_arena.data(), big_n);",
+            "    g_track_heap.store(false, std::memory_order_relaxed);",
+            "    assert(g_heap_allocs.load(std::memory_order_relaxed) == 0);",
             "    const double exp_big_nn = 0.5 * static_cast<double>(bv) * 0.25;",
             "    const double exp_big_nt = -0.5 * static_cast<double>(bv) * 0.25;",
             "    const double exp_bat_swap = -0.5 * static_cast<double>(bv) * 0.125;",
@@ -348,7 +363,7 @@ def test_native_dynamic_cpu_gemm_parity_zero_extents_exceptions_and_library_hook
             "#ifdef _OPENMP",
             '    assert(caught_msg.find("CPU batched GEMM") != std::string::npos);',
             "#else",
-            '    assert(caught_msg.find("mock cpu_gemm seq") != std::string::npos);',
+            '    assert(caught_msg.find("mock cpu_gemm batched") != std::string::npos);',
             "#endif",
             "  }",
             "#endif",
@@ -378,7 +393,10 @@ def test_native_dynamic_cpu_gemm_parity_zero_extents_exceptions_and_library_hook
         compile_args=tuple(base_args),
         link_args=link_args,
     )
-    subprocess.run([str(exe_shared)], check=True, timeout=30)
+    run_env = (
+        {**os.environ, "OMP_NUM_THREADS": "2"} if with_openmp else dict(os.environ)
+    )
+    subprocess.run([str(exe_shared)], check=True, timeout=30, env=run_env)
     # 2. Standalone local helpers (no cpu_linalg_include_guard) under -Wshadow -Werror
     exe_local = native_cxx.build_executable(
         [cpp_path],
@@ -386,12 +404,20 @@ def test_native_dynamic_cpu_gemm_parity_zero_extents_exceptions_and_library_hook
         compile_args=(*base_args, "-DTEST_STANDALONE_LOCAL_HELPERS"),
         link_args=link_args,
     )
-    subprocess.run([str(exe_local)], check=True, timeout=30)
+    subprocess.run([str(exe_local)], check=True, timeout=30, env=run_env)
     # 3. Library-build cpu_gemm dispatch + OpenMP batched exception propagation
+    # Test under both multi-thread OpenMP and OMP_NUM_THREADS=1 (CI default).
     exe_lib = native_cxx.build_executable(
         [cpp_path],
         tmp_path / f"probe_lib_{tag}",
         compile_args=(*base_args, "-DTEST_MOCK_CPU_LINALG"),
         link_args=link_args,
     )
-    subprocess.run([str(exe_lib)], check=True, timeout=30)
+    subprocess.run([str(exe_lib)], check=True, timeout=30, env=run_env)
+    if with_openmp:
+        subprocess.run(
+            [str(exe_lib)],
+            check=True,
+            timeout=30,
+            env={**os.environ, "OMP_NUM_THREADS": "1"},
+        )

@@ -52,57 +52,65 @@ if typing.TYPE_CHECKING:
 
 
 def _shared_helper_definitions(indent: str = "") -> list[str]:
-    """Return shared ``DynScratch`` + DGEMM kernel definitions (header or local scope)."""
+    """Return zero-heap DGEMM kernel definitions (header or local scope).
+
+    Every scratch micro-panel is stack-allocated so generated CPU kernels perform
+    zero dynamic heap allocations (`operator new` is never invoked), preserving
+    strict endpoint memory caps (e.g., RCCSD(T) force budget tracing).
+    """
     return [
-        f"{indent}struct DynScratch {{",
-        f"{indent}  double* p = nullptr;",
-        f"{indent}  std::size_t cap = 0;",
-        f"{indent}  double* get(std::size_t count) {{",
-        f"{indent}    if (count > cap) {{",
-        f"{indent}      double* next = new double[count];",
-        f"{indent}      delete[] p;",
-        f"{indent}      p = next;",
-        f"{indent}      cap = count;",
-        f"{indent}    }}",
-        f"{indent}    return count ? p : nullptr;",
-        f"{indent}  }}",
-        f"{indent}  ~DynScratch() {{ delete[] p; }}",
-        f"{indent}  DynScratch() = default;",
-        f"{indent}  DynScratch(const DynScratch&) = delete;",
-        f"{indent}  DynScratch& operator=(const DynScratch&) = delete;",
-        f"{indent}}};",
         f"{indent}inline std::size_t dynamic_checked_mul(std::size_t lhs, std::size_t rhs) {{",
         f"{indent}  if (lhs && rhs > std::numeric_limits<std::size_t>::max() / lhs)",
         f'{indent}    throw std::length_error("CPU GEMM buffer extent overflow");',
         f"{indent}  return lhs * rhs;",
         f"{indent}}}",
-        f"{indent}inline void dynamic_dgemm_tile(char ta, std::size_t rows, std::size_t cols,",
-        f"{indent}                               std::size_t inner, double alpha, const double* a,",
-        f"{indent}                               const double* b_rm, double* c,",
+        f"{indent}inline void dynamic_dgemm_tile(char ta, char tb, std::size_t rows, std::size_t cols,",
+        f"{indent}                               std::size_t inner, double alpha, double beta,",
+        f"{indent}                               const double* a, const double* b, double* c,",
         f"{indent}                               std::size_t i0, std::size_t i1) {{",
         f"{indent}  constexpr std::size_t kTile = 64;",
-        f"{indent}  std::fill_n(c + i0 * cols, (i1 - i0) * cols, 0.0);",
+        f"{indent}  const std::size_t row_elems = (i1 - i0) * cols;",
+        f"{indent}  double* c_base = c + i0 * cols;",
+        f"{indent}  if (beta == 0.0) {{",
+        f"{indent}    std::fill_n(c_base, row_elems, 0.0);",
+        f"{indent}  }} else if (beta != 1.0) {{",
+        f"{indent}    for (std::size_t idx = 0; idx < row_elems; ++idx) c_base[idx] *= beta;",
+        f"{indent}  }}",
         f"{indent}  double acc[kTile];",
+        f"{indent}  double b_panel[kTile * kTile];",
         f"{indent}  for (std::size_t kk = 0; kk < inner; kk += kTile) {{",
         f"{indent}    const std::size_t kmax = kk + kTile < inner ? kk + kTile : inner;",
         f"{indent}    const std::size_t kb = kmax - kk;",
         f"{indent}    for (std::size_t jj = 0; jj < cols; jj += kTile) {{",
         f"{indent}      const std::size_t jmax = jj + kTile < cols ? jj + kTile : cols;",
         f"{indent}      const std::size_t jb = jmax - jj;",
+        f"{indent}      const double* b_tile = nullptr;",
+        f"{indent}      std::size_t b_ld = cols;",
+        f"{indent}      if (tb == 'T') {{",
+        f"{indent}        for (std::size_t j = 0; j < jb; ++j) {{",
+        f"{indent}          const double* bj = b + (jj + j) * inner + kk;",
+        f"{indent}          for (std::size_t p = 0; p < kb; ++p) b_panel[p * jb + j] = bj[p];",
+        f"{indent}        }}",
+        f"{indent}        b_tile = b_panel;",
+        f"{indent}        b_ld = jb;",
+        f"{indent}      }} else {{",
+        f"{indent}        b_tile = b + kk * cols + jj;",
+        f"{indent}      }}",
         f"{indent}      for (std::size_t i = i0; i < i1; ++i) {{",
         f"{indent}        double* ci = c + i * cols + jj;",
         f"{indent}        for (std::size_t j = 0; j < jb; ++j) acc[j] = ci[j];",
         f"{indent}        if (ta == 'N') {{",
         f"{indent}          const double* ai = a + i * inner + kk;",
         f"{indent}          for (std::size_t p = 0; p < kb; ++p) {{",
-        f"{indent}            const double av = ai[p];",
-        f"{indent}            const double* bp = b_rm + (kk + p) * cols + jj;",
+        f"{indent}            const double av = (alpha == 1.0) ? ai[p] : (alpha * ai[p]);",
+        f"{indent}            const double* bp = b_tile + p * b_ld;",
         f"{indent}            for (std::size_t j = 0; j < jb; ++j) acc[j] += av * bp[j];",
         f"{indent}          }}",
         f"{indent}        }} else {{",
         f"{indent}          for (std::size_t p = 0; p < kb; ++p) {{",
-        f"{indent}            const double av = a[(kk + p) * rows + i];",
-        f"{indent}            const double* bp = b_rm + (kk + p) * cols + jj;",
+        f"{indent}            const double raw = a[(kk + p) * rows + i];",
+        f"{indent}            const double av = (alpha == 1.0) ? raw : (alpha * raw);",
+        f"{indent}            const double* bp = b_tile + p * b_ld;",
         f"{indent}            for (std::size_t j = 0; j < jb; ++j) acc[j] += av * bp[j];",
         f"{indent}          }}",
         f"{indent}        }}",
@@ -110,98 +118,60 @@ def _shared_helper_definitions(indent: str = "") -> list[str]:
         f"{indent}      }}",
         f"{indent}    }}",
         f"{indent}  }}",
-        f"{indent}  if (alpha != 1.0) {{",
-        f"{indent}    const std::size_t count = (i1 - i0) * cols;",
-        f"{indent}    double* ci = c + i0 * cols;",
-        f"{indent}    for (std::size_t idx = 0; idx < count; ++idx) ci[idx] *= alpha;",
-        f"{indent}  }}",
         f"{indent}}}",
         f"{indent}inline void dynamic_dgemm_seq(char ta, char tb, std::size_t rows, std::size_t cols,",
         f"{indent}                              std::size_t inner, double alpha, const double* a,",
-        f"{indent}                              const double* b, double* c, DynScratch* bt_scratch = nullptr) {{",
+        f"{indent}                              const double* b, double* c, double beta = 0.0) {{",
         f"{indent}  if (!rows || !cols) return;",
         f"{indent}  const std::size_t c_elems = dynamic_checked_mul(rows, cols);",
-        f"{indent}  if (!inner) {{ std::fill_n(c, c_elems, 0.0); return; }}",
-        f"{indent}  (void)dynamic_checked_mul(rows, inner);",
-        f"{indent}  const std::size_t b_elems = dynamic_checked_mul(inner, cols);",
-        "#if defined(GENERATIVEQC_BUILDING_LIBRARY) && defined(GENERATIVEQC_TENSOR_CPU_LINALG_HPP)",
-        f"{indent}  (void)bt_scratch;",
-        f"{indent}  (void)b_elems;",
-        f"{indent}  ::generativeqc::tensor::cpu_gemm(ta, tb, rows, cols, inner, a, b, c, alpha, 0.0);",
-        "#else",
-        f"{indent}  DynScratch local_bt;",
-        f"{indent}  const double* b_rm = b;",
-        f"{indent}  if (tb == 'T') {{",
-        f"{indent}    double* bt = (bt_scratch ? bt_scratch : &local_bt)->get(b_elems);",
-        f"{indent}    constexpr std::size_t kT = 32;",
-        f"{indent}    for (std::size_t jj = 0; jj < cols; jj += kT) {{",
-        f"{indent}      const std::size_t jmax = jj + kT < cols ? jj + kT : cols;",
-        f"{indent}      for (std::size_t kk = 0; kk < inner; kk += kT) {{",
-        f"{indent}        const std::size_t kmax = kk + kT < inner ? kk + kT : inner;",
-        f"{indent}        for (std::size_t j = jj; j < jmax; ++j) {{",
-        f"{indent}          const double* bj = b + j * inner;",
-        f"{indent}          for (std::size_t p = kk; p < kmax; ++p) bt[p * cols + j] = bj[p];",
-        f"{indent}        }}",
-        f"{indent}      }}",
-        f"{indent}    }}",
-        f"{indent}    b_rm = bt;",
+        f"{indent}  if (!inner) {{",
+        f"{indent}    if (beta == 0.0) std::fill_n(c, c_elems, 0.0);",
+        f"{indent}    else if (beta != 1.0) for (std::size_t idx = 0; idx < c_elems; ++idx) c[idx] *= beta;",
+        f"{indent}    return;",
         f"{indent}  }}",
+        f"{indent}  (void)dynamic_checked_mul(rows, inner);",
+        f"{indent}  (void)dynamic_checked_mul(inner, cols);",
+        "#if defined(GENERATIVEQC_BUILDING_LIBRARY) && defined(GENERATIVEQC_TENSOR_CPU_LINALG_HPP)",
+        f"{indent}  ::generativeqc::tensor::cpu_gemm(ta, tb, rows, cols, inner, a, b, c, alpha, beta);",
+        "#else",
         f"{indent}  constexpr std::size_t kRowTile = 64;",
         f"{indent}  for (std::size_t ii = 0; ii < rows; ii += kRowTile) {{",
         f"{indent}    const std::size_t imax = ii + kRowTile < rows ? ii + kRowTile : rows;",
-        f"{indent}    dynamic_dgemm_tile(ta, rows, cols, inner, alpha, a, b_rm, c, ii, imax);",
+        f"{indent}    dynamic_dgemm_tile(ta, tb, rows, cols, inner, alpha, beta, a, b, c, ii, imax);",
         f"{indent}  }}",
         "#endif",
         f"{indent}}}",
         f"{indent}inline void dynamic_dgemm(char ta, char tb, std::size_t rows, std::size_t cols,",
         f"{indent}                          std::size_t inner, double alpha, const double* a,",
-        f"{indent}                          const double* b, double* c, DynScratch& bt_scratch) {{",
+        f"{indent}                          const double* b, double* c, double beta = 0.0) {{",
         f"{indent}  if (!rows || !cols) return;",
         f"{indent}  const std::size_t c_elems = dynamic_checked_mul(rows, cols);",
-        f"{indent}  if (!inner) {{ std::fill_n(c, c_elems, 0.0); return; }}",
+        f"{indent}  if (!inner) {{",
+        f"{indent}    if (beta == 0.0) std::fill_n(c, c_elems, 0.0);",
+        f"{indent}    else if (beta != 1.0) for (std::size_t idx = 0; idx < c_elems; ++idx) c[idx] *= beta;",
+        f"{indent}    return;",
+        f"{indent}  }}",
         f"{indent}  (void)dynamic_checked_mul(rows, inner);",
-        f"{indent}  const std::size_t b_elems = dynamic_checked_mul(inner, cols);",
+        f"{indent}  (void)dynamic_checked_mul(inner, cols);",
         "#if defined(GENERATIVEQC_BUILDING_LIBRARY) && defined(GENERATIVEQC_TENSOR_CPU_LINALG_HPP)",
-        f"{indent}  (void)bt_scratch;",
-        f"{indent}  (void)b_elems;",
-        f"{indent}  ::generativeqc::tensor::cpu_gemm(ta, tb, rows, cols, inner, a, b, c, alpha, 0.0);",
+        f"{indent}  ::generativeqc::tensor::cpu_gemm(ta, tb, rows, cols, inner, a, b, c, alpha, beta);",
         f"{indent}  return;",
         "#else",
         "#ifdef _OPENMP",
         f"{indent}  const double work = static_cast<double>(rows) * static_cast<double>(cols) * static_cast<double>(inner);",
         f"{indent}  if (rows >= 16 && work >= 262144.0) {{",
-        f"{indent}    const double* b_rm = b;",
-        f"{indent}    if (tb == 'T') {{",
-        f"{indent}      double* bt = bt_scratch.get(b_elems);",
-        f"{indent}      constexpr std::size_t kT = 32;",
-        f"{indent}      const std::size_t jblocks = (cols + kT - 1) / kT;",
-        "#pragma omp parallel for schedule(static) if (b_elems >= 32768)",
-        f"{indent}      for (std::size_t jb = 0; jb < jblocks; ++jb) {{",
-        f"{indent}        const std::size_t jj = jb * kT;",
-        f"{indent}        const std::size_t jmax = jj + kT < cols ? jj + kT : cols;",
-        f"{indent}        for (std::size_t kk = 0; kk < inner; kk += kT) {{",
-        f"{indent}          const std::size_t kmax = kk + kT < inner ? kk + kT : inner;",
-        f"{indent}          for (std::size_t j = jj; j < jmax; ++j) {{",
-        f"{indent}            const double* bj = b + j * inner;",
-        f"{indent}            for (std::size_t p = kk; p < kmax; ++p) bt[p * cols + j] = bj[p];",
-        f"{indent}          }}",
-        f"{indent}        }}",
-        f"{indent}      }}",
-        f"{indent}      b_rm = bt;",
-        f"{indent}    }}",
         f"{indent}    constexpr std::size_t kChunk = 16;",
         f"{indent}    const std::size_t blocks = (rows + kChunk - 1) / kChunk;",
         "#pragma omp parallel for schedule(static)",
         f"{indent}    for (std::size_t blk = 0; blk < blocks; ++blk) {{",
         f"{indent}      const std::size_t i0 = blk * kChunk;",
         f"{indent}      const std::size_t i1 = (i0 + kChunk < rows) ? (i0 + kChunk) : rows;",
-        f"{indent}      dynamic_dgemm_tile(ta, rows, cols, inner, alpha, a, b_rm, c, i0, i1);",
+        f"{indent}      dynamic_dgemm_tile(ta, tb, rows, cols, inner, alpha, beta, a, b, c, i0, i1);",
         f"{indent}    }}",
         f"{indent}    return;",
         f"{indent}  }}",
         "#endif",
-        f"{indent}  (void)b_elems;",
-        f"{indent}  dynamic_dgemm_seq(ta, tb, rows, cols, inner, alpha, a, b, c, &bt_scratch);",
+        f"{indent}  dynamic_dgemm_seq(ta, tb, rows, cols, inner, alpha, a, b, c, beta);",
         "#endif",
         f"{indent}}}",
     ]
@@ -245,16 +215,6 @@ def _group_extent(labels: tuple[int, ...], dims: dict[int, str]) -> str:
     if len(labels) == 1:
         return dims[labels[0]]
     return "checked_product({" + ",".join(dims[label] for label in labels) + "})"
-
-
-def _flat_index_for_order(order: tuple[int, ...], dims: dict[int, str]) -> str:
-    """Return a row-major flat offset expression for ``order`` using ``l{label}`` vars."""
-    if not order:
-        return "0"
-    index = f"l{order[0]}"
-    for label in order[1:]:
-        index = f"({index}*{dims[label]}+l{label})"
-    return index
 
 
 def _classify_cpu_gemm(
@@ -302,122 +262,121 @@ def _classify_cpu_gemm(
     return g, ta, tb, pack_a, pack_b, swap_output, unpack_c
 
 
-def _emit_label_permute_loop(
-    dst_ptr: str,
-    src_ptr: str,
-    dst_labels: tuple[int, ...],
-    src_labels: tuple[int, ...],
-    dims: dict[int, str],
-    total_size_var: str,
-    indent: str,
-) -> list[str]:
-    """Emit a division-free nested OpenMP loop copying ``src_labels`` into ``dst_labels``."""
-    if not dst_labels:
-        return [f"{indent}{dst_ptr}[0]={src_ptr}[0];"]
-    l0 = dst_labels[0]
-    d0 = dims[l0]
-    stride0 = (
-        "*".join(dims[lb] for lb in dst_labels[1:]) if len(dst_labels) > 1 else "1"
-    )
-    lines = [
-        f"{indent}#ifdef _OPENMP",
-        f"{indent}#pragma omp parallel for schedule(static) if ({total_size_var}>=32768)",
-        f"{indent}#endif",
-        f"{indent}for(std::size_t l{l0}=0;l{l0}<{d0};++l{l0}){{",
-        f"{indent}  std::size_t flat=l{l0}*({stride0});",
-    ]
-    cur = indent + "  "
-    for label in dst_labels[1:]:
-        lines.append(
-            f"{cur}for(std::size_t l{label}=0;l{label}<{dims[label]};++l{label}){{"
-        )
-        cur += "  "
-    src_idx = _flat_index_for_order(src_labels, dims)
-    lines.append(f"{cur}{dst_ptr}[flat++]={src_ptr}[{src_idx}];")
-    for _ in dst_labels[1:]:
-        cur = cur[:-2]
-        lines.append(f"{cur}}}")
-    lines.append(f"{indent}}}")
-    return lines
-
-
-def _local_helper_definitions(*, needs_gemm: bool, needs_buf: bool) -> list[str]:
-    """Derive local-scope ``DynScratch``/DGEMM lambdas from the single shared template."""
+def _local_helper_definitions(*, needs_gemm: bool) -> list[str]:
+    """Derive local-scope zero-heap DGEMM lambdas from the single shared template."""
     lines: list[str] = []
-    shared = _shared_helper_definitions("  ")
-    struct_end = shared.index("  };") + 1
-    if needs_buf or needs_gemm:
-        lines += shared[:struct_end]
-    if needs_gemm:
-        for line in shared[struct_end:]:
-            if line.startswith("  inline std::size_t dynamic_checked_mul("):
-                lines.append(
-                    line.replace(
-                        "  inline std::size_t dynamic_checked_mul(",
-                        "  auto dynamic_checked_mul = [](",
-                        1,
-                    )
+    if not needs_gemm:
+        return lines
+    for line in _shared_helper_definitions("  "):
+        if line.startswith("  inline std::size_t dynamic_checked_mul("):
+            lines.append(
+                line.replace(
+                    "  inline std::size_t dynamic_checked_mul(",
+                    "  auto dynamic_checked_mul = [](",
+                    1,
                 )
-            elif line.startswith("  inline void dynamic_dgemm_tile("):
-                lines.append(
-                    line.replace(
-                        "  inline void dynamic_dgemm_tile(",
-                        "  auto dynamic_dgemm_tile = [](",
-                        1,
-                    )
+            )
+        elif line.startswith("  inline void dynamic_dgemm_tile("):
+            lines.append(
+                line.replace(
+                    "  inline void dynamic_dgemm_tile(",
+                    "  auto dynamic_dgemm_tile = [](",
+                    1,
                 )
-            elif line.startswith("  inline void dynamic_dgemm_seq("):
-                lines.append(
-                    line.replace(
-                        "  inline void dynamic_dgemm_seq(",
-                        "  auto dynamic_dgemm_seq = [&](",
-                        1,
-                    )
+            )
+        elif line.startswith("  inline void dynamic_dgemm_seq("):
+            lines.append(
+                line.replace(
+                    "  inline void dynamic_dgemm_seq(",
+                    "  auto dynamic_dgemm_seq = [&](",
+                    1,
                 )
-            elif line.startswith("  inline void dynamic_dgemm("):
-                lines.append(
-                    line.replace(
-                        "  inline void dynamic_dgemm(",
-                        "  auto dynamic_dgemm = [&](",
-                        1,
-                    )
+            )
+        elif line.startswith("  inline void dynamic_dgemm("):
+            lines.append(
+                line.replace(
+                    "  inline void dynamic_dgemm(",
+                    "  auto dynamic_dgemm = [&](",
+                    1,
                 )
-            elif line == "  }":
-                lines.append("  };")
-            else:
-                lines.append(line)
-        lines += [
-            "  (void)dynamic_checked_mul;",
-            "  (void)dynamic_dgemm_tile;",
-            "  (void)dynamic_dgemm;",
-            "  (void)dynamic_dgemm_seq;",
-        ]
+            )
+        elif line == "  }":
+            lines.append("  };")
+        else:
+            lines.append(line)
+    lines += [
+        "  (void)dynamic_checked_mul;",
+        "  (void)dynamic_dgemm_tile;",
+        "  (void)dynamic_dgemm;",
+        "  (void)dynamic_dgemm_seq;",
+    ]
     return lines
 
 
-def _emit_cpu_helpers(*, needs_gemm: bool, needs_buf: bool) -> list[str]:
-    """Bind header-shared DGEMM/scratch helpers or emit local fallbacks for standalone snippets."""
-    if not needs_gemm and not needs_buf:
+def _emit_cpu_helpers(*, needs_gemm: bool) -> list[str]:
+    """Bind header-shared DGEMM helpers or emit local fallbacks for standalone snippets."""
+    if not needs_gemm:
         return []
     return [
         "#ifdef GENERATIVEQC_NATIVE_DYNAMIC_CPU_HELPERS_DEFINED",
-        "  using ::generativeqc::tensor::dynamic_cpu_detail::DynScratch;",
-        *(
-            [
-                "  using ::generativeqc::tensor::dynamic_cpu_detail::dynamic_dgemm;",
-                "  using ::generativeqc::tensor::dynamic_cpu_detail::dynamic_dgemm_seq;",
-            ]
-            if needs_gemm
-            else []
-        ),
+        "  using ::generativeqc::tensor::dynamic_cpu_detail::dynamic_dgemm;",
+        "  using ::generativeqc::tensor::dynamic_cpu_detail::dynamic_dgemm_seq;",
         "#else",
-        *_local_helper_definitions(needs_gemm=needs_gemm, needs_buf=needs_buf),
+        *_local_helper_definitions(needs_gemm=True),
         "#endif",
-        *(["  DynScratch dyn_a, dyn_b, dyn_c;"] if needs_buf else []),
-        *(["  DynScratch dyn_bt;"] if needs_gemm else []),
-        *(["  (void)dyn_a; (void)dyn_b; (void)dyn_c;"] if needs_buf else []),
-        *(["  (void)dyn_bt;"] if needs_gemm else []),
     ]
+
+
+def _label_stride_expr(
+    target_labels: tuple[int, ...], label: int, dims: dict[int, str]
+) -> str:
+    """Return the row-major stride of ``label`` within ``target_labels``."""
+    pos = target_labels.index(label)
+    tail = target_labels[pos + 1 :]
+    return "*".join(dims[lb] for lb in tail) if tail else "1"
+
+
+def _emit_group_offset_expr(
+    group_labels: tuple[int, ...],
+    flat_var: str,
+    targets: typing.Sequence[tuple[str, tuple[int, ...]]],
+    dims: dict[int, str],
+    indent: str,
+    tag: str,
+) -> list[str]:
+    """Decode ``flat_var`` over ``group_labels`` into linear offsets for ``targets``."""
+    if not group_labels:
+        return [f"{indent}{dst}=0;" for dst, _ in targets]
+    if len(group_labels) == 1:
+        lb = group_labels[0]
+        out_lines: list[str] = []
+        for dst, target_labels in targets:
+            s = _label_stride_expr(target_labels, lb, dims)
+            out_lines.append(
+                f"{indent}{dst}={flat_var};"
+                if s == "1"
+                else f"{indent}{dst}=({flat_var})*({s});"
+            )
+        return out_lines
+    out_lines = [f"{indent}std::size_t {tag}rem={flat_var};"]
+    for idx in reversed(range(len(group_labels))):
+        lb = group_labels[idx]
+        if idx == 0:
+            out_lines.append(f"{indent}const std::size_t {tag}c{lb}={tag}rem;")
+        else:
+            d = dims[lb]
+            out_lines.append(f"{indent}const std::size_t {tag}q{idx}={tag}rem/{d};")
+            out_lines.append(
+                f"{indent}const std::size_t {tag}c{lb}={tag}rem-{tag}q{idx}*{d};"
+            )
+            out_lines.append(f"{indent}{tag}rem={tag}q{idx};")
+    for dst, target_labels in targets:
+        terms = []
+        for lb in group_labels:
+            s = _label_stride_expr(target_labels, lb, dims)
+            terms.append(f"{tag}c{lb}" if s == "1" else f"{tag}c{lb}*({s})")
+        out_lines.append(f"{indent}{dst}={'+'.join(terms)};")
+    return out_lines
 
 
 def _emit_cpu_einsum_gemm(
@@ -427,7 +386,7 @@ def _emit_cpu_einsum_gemm(
     names: dict[int, str],
     classification: tuple[GemmContract, str, str, bool, bool, bool, bool],
 ) -> list[str]:
-    """Emit direct, direct-swap, batched, or pack-on-the-fly DGEMM for one einsum."""
+    """Emit zero-heap direct, direct-swap, batched, or stack-tiled DGEMM for one einsum."""
     g, ta, tb, pack_a, pack_b, swap_output, unpack_c = classification
     dims = label_dims(node)
     a_name = names[node.inputs[0]._emit_index]
@@ -437,9 +396,6 @@ def _emit_cpu_einsum_gemm(
     n_ext = _group_extent(g.n_labels, dims)
     k_ext = _group_extent(g.k_labels, dims)
     batch_ext = _group_extent(g.batch_labels, dims) if g.batch_labels else "1"
-    a_order = g.batch_labels + g.m_labels + g.k_labels
-    b_order = g.batch_labels + g.k_labels + g.n_labels
-    c_order = g.batch_labels + g.m_labels + g.n_labels
 
     lines = [
         "  {",
@@ -454,107 +410,210 @@ def _emit_cpu_einsum_gemm(
         "      }else{",
     ]
 
-    if pack_a:
+    if pack_a or pack_b or unpack_c:
+        # Stack-tiled 32x32x32 micro-panel packing into DGEMM: ~24 KB on stack,
+        # strictly zero dynamic heap allocations (`operator new` never called),
+        # L1d-cache-resident panels, and OpenMP parallel across (batch, m_tile, n_tile).
         lines += [
-            f"        const std::size_t a_sz={size_expr(node.inputs[0].spec)};",
-            "        double* a_pack=dyn_a.get(a_sz);",
-            *_emit_label_permute_loop(
-                "a_pack", a_name, a_order, g.a_labels, dims, "a_sz", "        "
+            "        constexpr std::size_t kPT=32;",
+            "        const std::size_t mt=(dm+kPT-1)/kPT;",
+            "        const std::size_t nt=(dn+kPT-1)/kPT;",
+            "        const std::size_t mnt=checked_product({mt,nt});",
+            *(
+                ["        const std::size_t total_tiles=checked_product({db,mnt});"]
+                if g.batch_labels
+                else ["        const std::size_t total_tiles=mnt;"]
             ),
-            "        const double* a_ptr=a_pack;",
-        ]
-    else:
-        lines.append(f"        const double* a_ptr={a_name};")
-
-    if pack_b:
-        lines += [
-            f"        const std::size_t b_sz={size_expr(node.inputs[1].spec)};",
-            "        double* b_pack=dyn_b.get(b_sz);",
-            *_emit_label_permute_loop(
-                "b_pack", b_name, b_order, g.b_labels, dims, "b_sz", "        "
-            ),
-            "        const double* b_ptr=b_pack;",
-        ]
-    else:
-        lines.append(f"        const double* b_ptr={b_name};")
-
-    if unpack_c:
-        lines += [
-            "        double* c_ptr=dyn_c.get(out_sz);",
-        ]
-    else:
-        lines.append(f"        double* c_ptr={out};")
-
-    if swap_output:
-        eff_ta = "T" if tb == "N" else "N"
-        eff_tb = "T" if ta == "N" else "N"
-        eff_m, eff_n = "dn", "dm"
-        eff_a, eff_b = "b_ptr", "a_ptr"
-        a_stride, b_stride = "checked_product({dk,dn})", "checked_product({dm,dk})"
-    else:
-        eff_ta, eff_tb = ta, tb
-        eff_m, eff_n = "dm", "dn"
-        eff_a, eff_b = "a_ptr", "b_ptr"
-        a_stride, b_stride = "checked_product({dm,dk})", "checked_product({dk,dn})"
-
-    if g.batch_labels:
-        lines += [
-            f"        const std::size_t sa={a_stride};",
-            f"        const std::size_t sb={b_stride};",
-            "        const std::size_t sc=checked_product({dm,dn});",
-            "        (void)checked_product({db,sa});",
-            "        (void)checked_product({db,sb});",
-            "        const double bwork=static_cast<double>(dm)*static_cast<double>(dn)*static_cast<double>(dk);",
+            "        const double twork=static_cast<double>(dm)*static_cast<double>(dn)*static_cast<double>(dk)"
+            + ("*static_cast<double>(db);" if g.batch_labels else ";"),
+            "        int tile_err=0;",
             "        #ifdef _OPENMP",
-            "        if(db>=2 && db*bwork>=65536.0){",
-            "          int batch_err=0;",
-            "          #pragma omp parallel",
-            "          {",
-            "            DynScratch thread_bt;",
-            "            #pragma omp for schedule(static)",
-            "            for(std::size_t bi=0;bi<db;++bi){",
-            "              int failed=0;",
-            "              #pragma omp atomic read",
-            "              failed=batch_err;",
-            "              if(failed) continue;",
-            "              try{",
-            f"                dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,c_ptr+bi*sc,&thread_bt);",
-            "              }catch(const std::length_error&){",
-            "                #pragma omp atomic write",
-            "                batch_err=1;",
-            "              }catch(const std::invalid_argument&){",
-            "                #pragma omp atomic write",
-            "                batch_err=2;",
-            "              }catch(...){",
-            "                #pragma omp atomic write",
-            "                batch_err=3;",
-            "              }",
-            "            }",
-            "          }",
-            '          if(batch_err==1) throw std::length_error("CPU batched GEMM extent overflow");',
-            '          if(batch_err==2) throw std::invalid_argument("CPU batched GEMM invalid argument");',
-            '          if(batch_err) throw std::runtime_error("CPU batched GEMM failed");',
-            "        }else{",
-            "          for(std::size_t bi=0;bi<db;++bi){",
-            f"            dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,c_ptr+bi*sc,&dyn_bt);",
-            "          }",
-            "        }",
-            "        #else",
-            "        (void)bwork;",
-            "        for(std::size_t bi=0;bi<db;++bi){",
-            f"          dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,c_ptr+bi*sc,&dyn_bt);",
-            "        }",
+            "        #pragma omp parallel for schedule(static) if (total_tiles>=2 && twork>=65536.0)",
             "        #endif",
+            "        for(std::size_t tile=0;tile<total_tiles;++tile){",
+            "          #ifdef _OPENMP",
+            "          int failed=0;",
+            "          #pragma omp atomic read",
+            "          failed=tile_err;",
+            "          if(failed) continue;",
+            "          #endif",
+            *(
+                [
+                    "          const std::size_t bi=tile/mnt;",
+                    "          const std::size_t tile_mn=tile-bi*mnt;",
+                ]
+                if g.batch_labels
+                else ["          const std::size_t tile_mn=tile;"]
+            ),
+            "          const std::size_t ti=tile_mn/nt;",
+            "          const std::size_t tj=tile_mn-ti*nt;",
+            "          const std::size_t tm0=ti*kPT;",
+            "          const std::size_t tn0=tj*kPT;",
+            "          const std::size_t bm=(tm0+kPT<dm)?kPT:(dm-tm0);",
+            "          const std::size_t bn=(tn0+kPT<dn)?kPT:(dn-tn0);",
+            "          std::size_t ab_off=0,bb_off=0,cb_off=0;",
+            *(
+                _emit_group_offset_expr(
+                    g.batch_labels,
+                    "bi",
+                    [
+                        ("ab_off", g.a_labels),
+                        ("bb_off", g.b_labels),
+                        ("cb_off", g.output_labels),
+                    ],
+                    dims,
+                    "          ",
+                    "pb_",
+                )
+                if g.batch_labels
+                else []
+            ),
+            "          std::size_t am_off[kPT],cm_off[kPT],bn_off[kPT],cn_off[kPT];",
+            "          for(std::size_t lm=0;lm<bm;++lm){",
+            *_emit_group_offset_expr(
+                g.m_labels,
+                "tm0+lm",
+                [("am_off[lm]", g.a_labels), ("cm_off[lm]", g.output_labels)],
+                dims,
+                "            ",
+                "pm_",
+            ),
+            "          }",
+            "          for(std::size_t ln=0;ln<bn;++ln){",
+            *_emit_group_offset_expr(
+                g.n_labels,
+                "tn0+ln",
+                [("bn_off[ln]", g.b_labels), ("cn_off[ln]", g.output_labels)],
+                dims,
+                "            ",
+                "pn_",
+            ),
+            "          }",
+            "          double a_tile[kPT*kPT],b_tile[kPT*kPT],c_tile[kPT*kPT];",
+            "          try{",
+            "            for(std::size_t tk0=0;tk0<dk;tk0+=kPT){",
+            "              const std::size_t bk=(tk0+kPT<dk)?kPT:(dk-tk0);",
+            "              std::size_t ak_off[kPT],bk_off[kPT];",
+            "              for(std::size_t lk=0;lk<bk;++lk){",
+            *_emit_group_offset_expr(
+                g.k_labels,
+                "tk0+lk",
+                [("ak_off[lk]", g.a_labels), ("bk_off[lk]", g.b_labels)],
+                dims,
+                "                ",
+                "pk_",
+            ),
+            "              }",
+            "              for(std::size_t lm=0;lm<bm;++lm){",
+            f"                const double* ap={a_name}+ab_off+am_off[lm];",
+            "                double* dst=a_tile+lm*bk;",
+            "                for(std::size_t lk=0;lk<bk;++lk) dst[lk]=ap[ak_off[lk]];",
+            "              }",
+            "              for(std::size_t lk=0;lk<bk;++lk){",
+            f"                const double* bp={b_name}+bb_off+bk_off[lk];",
+            "                double* dst=b_tile+lk*bn;",
+            "                for(std::size_t ln=0;ln<bn;++ln) dst[ln]=bp[bn_off[ln]];",
+            "              }",
+            "              dynamic_dgemm_seq('N','N',bm,bn,bk,1.0,a_tile,b_tile,c_tile,tk0==0?0.0:1.0);",
+            "            }",
+            "          }catch(const std::length_error&){",
+            "            #ifdef _OPENMP",
+            "            #pragma omp atomic write",
+            "            #endif",
+            "            tile_err=1;",
+            "            continue;",
+            "          }catch(const std::invalid_argument&){",
+            "            #ifdef _OPENMP",
+            "            #pragma omp atomic write",
+            "            #endif",
+            "            tile_err=2;",
+            "            continue;",
+            "          }catch(...){",
+            "            #ifdef _OPENMP",
+            "            #pragma omp atomic write",
+            "            #endif",
+            "            tile_err=3;",
+            "            continue;",
+            "          }",
+            "          for(std::size_t lm=0;lm<bm;++lm){",
+            f"            double* cp={out}+cb_off+cm_off[lm];",
+            "            const double* src=c_tile+lm*bn;",
+            f"            for(std::size_t ln=0;ln<bn;++ln) cp[cn_off[ln]]=({alpha})*src[ln];",
+            "          }",
+            "        }",
+            "        (void)twork;",
+            '        if(tile_err==1) throw std::length_error("CPU tiled GEMM extent overflow");',
+            '        if(tile_err==2) throw std::invalid_argument("CPU tiled GEMM invalid argument");',
+            '        if(tile_err) throw std::runtime_error("CPU tiled GEMM failed");',
         ]
     else:
-        lines.append(
-            f"        dynamic_dgemm('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a},{eff_b},c_ptr,dyn_bt);"
-        )
+        if swap_output:
+            eff_ta = "T" if tb == "N" else "N"
+            eff_tb = "T" if ta == "N" else "N"
+            eff_m, eff_n = "dn", "dm"
+            eff_a, eff_b = b_name, a_name
+            a_stride, b_stride = (
+                "checked_product({dk,dn})",
+                "checked_product({dm,dk})",
+            )
+        else:
+            eff_ta, eff_tb = ta, tb
+            eff_m, eff_n = "dm", "dn"
+            eff_a, eff_b = a_name, b_name
+            a_stride, b_stride = (
+                "checked_product({dm,dk})",
+                "checked_product({dk,dn})",
+            )
 
-    if unpack_c:
-        lines += _emit_label_permute_loop(
-            out, "c_ptr", g.output_labels, c_order, dims, "out_sz", "        "
-        )
+        if g.batch_labels:
+            lines += [
+                f"        const std::size_t sa={a_stride};",
+                f"        const std::size_t sb={b_stride};",
+                "        const std::size_t sc=checked_product({dm,dn});",
+                "        (void)checked_product({db,sa});",
+                "        (void)checked_product({db,sb});",
+                "        const double bwork=static_cast<double>(dm)*static_cast<double>(dn)*static_cast<double>(dk);",
+                "        #ifdef _OPENMP",
+                "        if(db>=2 && db*bwork>=65536.0){",
+                "          int batch_err=0;",
+                "          #pragma omp parallel for schedule(static)",
+                "          for(std::size_t bi=0;bi<db;++bi){",
+                "            int failed=0;",
+                "            #pragma omp atomic read",
+                "            failed=batch_err;",
+                "            if(failed) continue;",
+                "            try{",
+                f"              dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,{out}+bi*sc);",
+                "            }catch(const std::length_error&){",
+                "              #pragma omp atomic write",
+                "              batch_err=1;",
+                "            }catch(const std::invalid_argument&){",
+                "              #pragma omp atomic write",
+                "              batch_err=2;",
+                "            }catch(...){",
+                "              #pragma omp atomic write",
+                "              batch_err=3;",
+                "            }",
+                "          }",
+                '          if(batch_err==1) throw std::length_error("CPU batched GEMM extent overflow");',
+                '          if(batch_err==2) throw std::invalid_argument("CPU batched GEMM invalid argument");',
+                '          if(batch_err) throw std::runtime_error("CPU batched GEMM failed");',
+                "        }else{",
+                "          for(std::size_t bi=0;bi<db;++bi){",
+                f"            dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,{out}+bi*sc);",
+                "          }",
+                "        }",
+                "        #else",
+                "        (void)bwork;",
+                "        for(std::size_t bi=0;bi<db;++bi){",
+                f"          dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,{out}+bi*sc);",
+                "        }",
+                "        #endif",
+            ]
+        else:
+            lines.append(
+                f"        dynamic_dgemm('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a},{eff_b},{out});"
+            )
 
     lines += [
         "      }",
@@ -1105,7 +1164,6 @@ def emit_cpu_function(
     ]
     nodes = execution_nodes(program)
     needs_gemm = False
-    needs_buf = False
     for node in nodes:
         if node.op == "input":
             continue
@@ -1114,12 +1172,9 @@ def emit_cpu_function(
         )
         if not selected:
             continue
-        gemm_info = _classify_cpu_gemm(node)
-        if gemm_info is not None:
+        if _classify_cpu_gemm(node) is not None:
             needs_gemm = True
-            _, _, _, pack_a, pack_b, _, unpack_c = gemm_info
-            if pack_a or pack_b or unpack_c:
-                needs_buf = True
+            break
 
     lines = [
         f"inline {output_type} {function_name}({dimensions},{signature},double* arena,std::size_t arena_elements){{",
@@ -1136,7 +1191,7 @@ def emit_cpu_function(
             if uses_occupied_pairs(program)
             else []
         ),
-        *_emit_cpu_helpers(needs_gemm=needs_gemm, needs_buf=needs_buf),
+        *_emit_cpu_helpers(needs_gemm=needs_gemm),
         "  std::size_t cursor=0;",
         "  auto allocate=[&](std::size_t count)->double*{",
         "    const auto next=checked_add(cursor,count);",
