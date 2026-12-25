@@ -378,6 +378,19 @@ assert.equal(uks.properties.canSampleSpinDensity, true);
 const spinGrid = sampleDensity(wasm, lihUKS, 1, probeGrid);
 assert.ok(spinGrid.maximum > 0 || spinGrid.minimum < 0, "open-shell spin density must be nonzero");
 
+// Restricted open-shell (ROKS) exact 1-electron parity (H2+, n_alpha=1, n_beta=0):
+// For a 1-electron doublet, ROKS and UKS share the exact same spatial orbital and must
+// match to tight precision for both GGA (pbe) and meta-GGA (r2scan, verifying V_tau).
+const h2Plus = {...dihydrogen, basis: "def2-svp", charge: 1, multiplicity: 2, grid: 3, withForces: false};
+for (const method of ["pbe-uks", "r2scan-uks"]) {
+  const uksRef = execute(wasm, {...h2Plus, method, restrictedOpen: false});
+  const roksRun = execute(wasm, {...h2Plus, method, restrictedOpen: true});
+  assert.ok(Math.abs(roksRun.energy - uksRef.energy) < 1e-8,
+    `H2+ ${method} ROKS (${roksRun.energy}) must match UKS (${uksRef.energy})`);
+  assert.ok(roksRun.properties && Math.abs(roksRun.properties.spinContamination) < 1e-10,
+    `H2+ ${method} ROKS must be spin-pure`);
+}
+
 const waterPropsRun = execute(wasm, {...model, method: "rhf", basis: "6-31G(d,p)", withForces: false,
   basisData: packBasis(presets.get("6-31g-dp"), model.numbers).data});
 const wp = waterPropsRun.properties;
