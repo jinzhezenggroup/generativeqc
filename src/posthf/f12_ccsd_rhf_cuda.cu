@@ -343,6 +343,9 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   std::vector<double> h_foo(oo, 0.0), h_fov(ov, 0.0), h_fvv(vv, 0.0);
   std::vector<double> h_ovov(ov * ov, 0.0), h_ovvo(ov * ov, 0.0);
   std::vector<double> h_oovv(oo * vv, 0.0), h_ovoo(ov * oo, 0.0), h_oooo(oo * oo, 0.0);
+  std::vector<double> bar_b_oo, bar_b_ov, bar_b_vv;
+  // Synchronize st.ctx.stream before unwinding destroys host D2H buffers.
+  StreamSyncOnUnwind sync_guard(st.ctx.stream);
   auto d_bar_b_oo = make_zero_buf(n_aux * oo, st.ctx.stream);
   auto d_bar_b_ov = make_zero_buf(n_aux * ov, st.ctx.stream);
   auto d_bar_b_vv = make_zero_buf(n_aux * vv, st.ctx.stream);
@@ -498,13 +501,15 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   }
 
   const auto t_pd2h0 = Impl::Clock::now();
-  std::vector<double> bar_b_oo(n_aux * oo, 0.0), bar_b_ov(n_aux * ov, 0.0),
-      bar_b_vv(n_aux * vv, 0.0);
+  bar_b_oo.assign(n_aux * oo, 0.0);
+  bar_b_ov.assign(n_aux * ov, 0.0);
+  bar_b_vv.assign(n_aux * vv, 0.0);
   download_into(bar_b_oo, d_bar_b_oo.data(), st.ctx.stream);
   download_into(bar_b_ov, d_bar_b_ov.data(), st.ctx.stream);
   download_into(bar_b_vv, d_bar_b_vv.data(), st.ctx.stream);
   const auto t_ps0 = Impl::Clock::now();
   st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp(param)");
+  sync_guard.dismiss();
   const auto t_ps1 = Impl::Clock::now();
   st.rev_tel.kernel_sec += Impl::elapsed_sec(t_pk0, t_pd2h0);
   st.rev_tel.d2h_sec += Impl::elapsed_sec(t_pd2h0, t_ps0);

@@ -340,6 +340,7 @@ void UhfCcsdCudaEngine::eval_residuals(std::span<const double> t1a, std::span<co
   work_acc += core_aot::df_uccsd_core_primal_contraction_work(oa, ob, va, vb, 0);
 
   std::vector<double> e_host(1, 0.0);
+  StreamSyncOnUnwind sync_guard(st.ctx.stream);
   download_into(e_host, cout.correlation_energy, st.ctx.stream);
   launch_axpy(d_r1a.data(), cout.r1a, s1a, st.ctx.stream);
   launch_axpy(d_r1b.data(), cout.r1b, s1b, st.ctx.stream);
@@ -405,6 +406,7 @@ void UhfCcsdCudaEngine::eval_residuals(std::span<const double> t1a, std::span<co
   download_into(r2ab, d_r2ab.data(), st.ctx.stream);
   download_into(r2bb, d_r2bb.data(), st.ctx.stream);
   st.ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_residuals");
+  sync_guard.dismiss();
   e_conv_out = e_host[0];
 }
 
@@ -513,6 +515,11 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
   std::vector<double> h_gooov_aa, h_gooov_ab, h_gooov_ba, h_gooov_bb;
   std::vector<double> h_goovv_aa, h_goovv_ab, h_goovv_bb;
   std::vector<double> h_govov_aa, h_govov_ab, h_govov_ba, h_govov_bb;
+  std::vector<double> bar_tau_aa, bar_tau_ab, bar_tau_bb;
+  std::vector<double> h_bba_ov, h_bba_vv, h_bbb_ov, h_bbb_vv;
+  // Declared after all host D2H vectors so unwinding synchronizes st.ctx.stream
+  // before any host destination vector is destroyed.
+  StreamSyncOnUnwind sync_guard(st.ctx.stream);
   if (do_p) {
     core_aot::df_uccsd_core_param_vjp_Inputs pin{};
     pin.bar_correlation_energy = st.d_bar_e.data();
@@ -679,8 +686,9 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
   bar_t2aa.assign(s2aa, 0.0);
   bar_t2ab.assign(s2ab, 0.0);
   bar_t2bb.assign(s2bb, 0.0);
-  std::vector<double> bar_tau_aa(s2aa, 0.0), bar_tau_ab(s2ab, 0.0), bar_tau_bb(s2bb, 0.0);
-  std::vector<double> h_bba_ov, h_bba_vv, h_bbb_ov, h_bbb_vv;
+  bar_tau_aa.assign(s2aa, 0.0);
+  bar_tau_ab.assign(s2ab, 0.0);
+  bar_tau_bb.assign(s2bb, 0.0);
   download_into(bar_t1a, d_bt1a.data(), st.ctx.stream);
   download_into(bar_t1b, d_bt1b.data(), st.ctx.stream);
   download_into(bar_t2aa, d_bt2aa.data(), st.ctx.stream);
@@ -700,6 +708,7 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
     download_into(h_bbb_vv, d_bar_bb_vv.data(), st.ctx.stream);
   }
   st.ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_residual_vjp");
+  sync_guard.dismiss();
 
   // Pull back bar_tau -> (bar_t1, bar_t2).
   if (n_aux > 0) {
