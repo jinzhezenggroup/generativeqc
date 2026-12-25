@@ -220,6 +220,9 @@ __device__ __forceinline__ void load_pos_angstrom(
 
 // Pack origin-shifted Angstrom positions + mapped species type into aligned float4 (16B LDG.E.128)
 // once per step (O(nall) ~4 us), eliminating ALL FP64 instructions from edge loops!
+// Also populates d_dst_type_i32/i64 for every local atom [0, nlocal) so atoms absent from
+// d_ilist (e.g. inum == 0 isolated atoms or pair_style hybrid with inum < nlocal) never leave
+// uninitialized species indices for downstream runtime_indexed_select kernels.
 __global__ void __launch_bounds__(256) pack_x4_kernel(
     int32_t nall,
     int32_t nlocal,
@@ -230,7 +233,8 @@ __global__ void __launch_bounds__(256) pack_x4_kernel(
     const int32_t* __restrict__ d_type_remap,
     int32_t remap_len,
     float4* __restrict__ d_x4,
-    int32_t* __restrict__ d_dst_type_i32) {{
+    int32_t* __restrict__ d_dst_type_i32,
+    int64_t* __restrict__ d_dst_type_i64) {{
   const int32_t idx = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (idx >= nall) return;
   double x0, y0, z0, xi, yi, zi;
@@ -259,7 +263,10 @@ __global__ void __launch_bounds__(256) pack_x4_kernel(
   v.z = static_cast<float>((zi - z0) * coord_scale);
   v.w = __int_as_float(ti_c);
   d_x4[idx] = v;
-  if (d_dst_type_i32 && idx < nlocal) d_dst_type_i32[idx] = ti_c;
+  if (idx < nlocal) {{
+    if (d_dst_type_i32) d_dst_type_i32[idx] = ti_c;
+    if (d_dst_type_i64) d_dst_type_i64[idx] = static_cast<int64_t>(ti_c);
+  }}
 }}
 
 // Pass 1 of 8-bucket radial-binned GPU CSR builder (+ bucket 8 for skin shell when kIncludeSkin).
@@ -1067,7 +1074,8 @@ static void {prefix}run_core_pipeline(
     const int blk_all = (nall + 255) / 256;
     {prefix}bridge::pack_x4_kernel<<<blk_all, 256, 0, stream>>>(
         nall, nlocal, view->d_x, view->x_is_f32, coord_scale,
-        view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4, h->d_dst_type_i32);
+        view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4,
+        h->d_dst_type_i32, nullptr);
   }}
   constexpr bool kUseF64Force =
       (!{prefix}bridge::kCsrFused && sizeof({edge_grad_ctype}) == 8);
@@ -1192,6 +1200,10 @@ int32_t gqc_mlip_cuda_eval_device(
     if (h_virial6) for (int k = 0; k < 6; ++k) h_virial6[k] = 0.0;
     return 0;
   }}
+  if (nall < nlocal) {{
+    h->last_error = "nall must be >= nlocal";
+    return -1;
+  }}
   cudaStream_t stream = reinterpret_cast<cudaStream_t>(cuda_stream);
   const double coord_scale = (view->coord_to_angstrom > 0.0) ? view->coord_to_angstrom : 1.0;
   const double ener_scale  = (view->energy_from_ev > 0.0) ? view->energy_from_ev : 1.0;
@@ -1244,15 +1256,16 @@ int32_t gqc_mlip_cuda_eval_device(
       }}
     }}
 
+    int64_t* d_dst_type_i64 = ({prefix}bridge::kCsrFused && {prefix}bridge::kDstTypeSlot >= 0)
+        ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kDstTypeSlot))
+        : nullptr;
     if (nall > 0) {{
       const int blk_all = (nall + 255) / 256;
       {prefix}bridge::pack_x4_kernel<<<blk_all, 256, 0, stream>>>(
           nall, nlocal, view->d_x, view->x_is_f32, coord_scale,
-          view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4, h->d_dst_type_i32);
+          view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4,
+          h->d_dst_type_i32, d_dst_type_i64);
     }}
-    int64_t* d_dst_type_i64 = ({prefix}bridge::kCsrFused && {prefix}bridge::kDstTypeSlot >= 0)
-        ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kDstTypeSlot))
-        : nullptr;
     cudaMemsetAsync(h->d_counts, 0, static_cast<size_t>(nlocal + 1) * sizeof(int32_t), stream);
     const int blk_in = (view->inum + 255) / 256;
     if (blk_in > 0) {{
@@ -1451,6 +1464,10 @@ int32_t gqc_mlip_cuda_eval_host(
     if (h_etotal) *h_etotal = 0.0;
     if (h_virial6) for (int k = 0; k < 6; ++k) h_virial6[k] = 0.0;
     return 0;
+  }}
+  if (nall < nlocal) {{
+    h->last_error = "nall must be >= nlocal";
+    return -1;
   }}
 
   // Build flat host CSR from LAMMPS int** firstneigh.
