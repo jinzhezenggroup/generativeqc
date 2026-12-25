@@ -105,6 +105,7 @@ def compile_dynamic_program(
             dynamic_axes=dyn_axes,
             symbol_order=symbol_order,
             weight_feeds=weights,
+            index_target_symbols=index_target_symbols,
             weight_storage_dtype=weight_storage_dtype,
             prefix=prefix,
             extra_cpp=extra_source,

@@ -733,6 +733,15 @@ def match_factorized_csr_edge_regions(
     if sf.inputs[1] != sb.inputs[1]:
         return None
     spline_coeffs_step = sf.inputs[1]
+    # Specialized kernels use float4/float loads and stores; reject FP64 graphs so
+    # they lower cleanly through the general FP64 CUDA path.
+    if (
+        plan.steps[edge_vec_step].node.spec.dtype != "float32"
+        or plan.steps[spline_coeffs_step].node.spec.dtype != "float32"
+        or sc_step.node.spec.dtype != "float32"
+        or plan.steps[bwd_grad_step].node.spec.dtype != "float32"
+    ):
+        return None
     c_shape = plan.steps[spline_coeffs_step].node.spec.shape
     if len(c_shape) != 3 or c_shape[2] != 4:
         return None
@@ -776,6 +785,11 @@ def match_factorized_csr_edge_regions(
 
     scale_table_step = plan.steps[scale_sel].inputs[0]
     shift_table_step = plan.steps[shift_sel].inputs[0]
+    if (
+        plan.steps[scale_table_step].node.spec.dtype != "float32"
+        or plan.steps[shift_table_step].node.spec.dtype != "float32"
+    ):
+        return None
     sc_shape = plan.steps[scale_table_step].node.spec.shape
     sh_shape = plan.steps[shift_table_step].node.spec.shape
     if len(sc_shape) != 3 or sc_shape != sh_shape or sc_shape[0] != sc_shape[1]:
@@ -787,6 +801,8 @@ def match_factorized_csr_edge_regions(
     radial_modes = 0
     if sel_3d:
         mix_table_step = plan.steps[sel_3d[0]].inputs[0]
+        if plan.steps[mix_table_step].node.spec.dtype != "float32":
+            return None
         mx_shape = plan.steps[mix_table_step].node.spec.shape
         if (
             len(mx_shape) != 4
@@ -796,6 +812,9 @@ def match_factorized_csr_edge_regions(
         ):
             return None
         radial_modes = int(mx_shape[3])
+        # Warp-subgroup mode shuffle loads at most EdgeWidth (<= 8) modes in one pass.
+        if radial_modes > 8:
+            return None
 
     if spline_width != 1 + channels + radial_modes:
         return None
@@ -924,9 +943,14 @@ def emit_factorized_csr_edge_kernels(
     # Use EdgeWidth=4 (8 edges/warp) for compact models (e.g. DPA4C-Mini: C0=32, C1=4)
     # to achieve 100% Phase-A lane utilization and 2x parallel edges per warp.
     EDGE_W = 4 if (C1 <= 4 and C0 <= 32 and R <= 4) else 8
-    # Slotted accumulation splits channels cleanly at kN1 * kEdgeW == C1; require
-    # C1 to align to EDGE_W so no partial directional group skips scalar channels.
-    USE_SLOTTED = (P <= 4) and (C0 > C1) and (C1 % EDGE_W == 0)
+    # Slotted accumulation splits directional channels at c < C1 and scalar-only channels
+    # at c >= kN1 * EDGE_W; require C1 to cover every higher degree and align to EDGE_W.
+    USE_SLOTTED = (
+        (P <= 4)
+        and (C0 > C1)
+        and (C1 % EDGE_W == 0)
+        and all(dc <= C1 for dc in match.degree_channels[2:])
+    )
     SUB_PER_WARP = 32 // EDGE_W
     LANE_SHIFT = 2 if EDGE_W == 4 else 3
     LANE_MASK = EDGE_W - 1
@@ -1249,7 +1273,6 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
       tj = src_type_e[e];
     }}
     const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
-    if (r2 >= kRcutSq) continue;
     const float r = sqrtf(r2 + kEpsSq);
     const float inv_r = __frcp_rn(r);
 
@@ -1262,6 +1285,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
     const float4* __restrict__ row_sp = spline_tbl + static_cast<size_t>(s_idx) * kW;
 
     const float env = eval_cubic(__ldg(row_sp + 0), dt);
+    if (env == 0.0f) continue;
     const float env2 = env * env;
     if (l8 == 0) {{
       acc_e2 += env2;
@@ -1641,7 +1665,6 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
       dz = edge_vec[e * 3 + 2];
     }}
     const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
-    if (r2 >= kRcutSq) continue;
     const float r = sqrtf(r2 + kEpsSq);
     const float inv_r = __frcp_rn(r);
 
@@ -1657,6 +1680,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     const float4 c_env = __ldg(row_sp + 0);
     const float env = eval_cubic(c_env, dt);
     const float denv = eval_cubic_d1_raw(c_env, dt);
+    if (env == 0.0f && (!in_b || denv == 0.0f)) continue;
 
     float modes[kR > 0 ? kR : 1];
     float dmodes[kR > 0 ? kR : 1];

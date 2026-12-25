@@ -1207,6 +1207,7 @@ def _emit_step_compute_stmt(
                     local_vars=local_vars,
                     node_invariant_widths=node_invariant_widths,
                     use_dyn_offs_ptr=use_dyn_offs_ptr,
+                    smem_inlines=smem_inlines,
                     tmp_counter=tmp_counter,
                     preamble=sub_pre,
                 )
@@ -1702,8 +1703,19 @@ def emit_cuda_resident_dynamic_source(
         for i, s in enumerate(sym_shapes)
     ]
 
+    pinned_load_time_static = frozenset(
+        i
+        for i, st in enumerate(plan.steps)
+        if not st.virtual
+        and not is_dynamic_step[i]
+        and i not in uniform_constants
+        and not depends_on_dyn_input[i]
+    )
     static_offsets, table_offsets, static_arena_bytes = _pack_static_arena(
-        plan, is_dynamic_step, uniform_constants
+        plan,
+        is_dynamic_step,
+        uniform_constants,
+        pinned_static_steps=pinned_load_time_static,
     )
     # Allocate compact 1-node slots at the tail of static_arena for node-invariant tensors
     # without altering any constant/weight offsets or weights.bin bytes.
@@ -2350,7 +2362,8 @@ def emit_cuda_resident_dynamic_source(
                 for ch_c in plan.steps[d_c].inputs:
                     if (
                         not plan.steps[ch_c].virtual
-                        and ch_c != g_step
+                        and ch_c < g_step
+                        and ch_c not in gemm_beta1_alias
                         and is_dynamic_step[ch_c]
                         and plan.steps[ch_c].node.op != "input"
                         and plan.steps[ch_c].node.spec.dtype == "float32"

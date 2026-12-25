@@ -1533,7 +1533,25 @@ def export_traced_mlip_bundle(
     source_repo: str = "deepmodelingcommunity/DPA4-OMol",
     license_id: str = "CC-BY-NC-4.0",
 ) -> MlipWasmArtifact:
-    """Export any traced Array-API MLIP program to dynamic C++17, WASM (ST/MT), and WebGPU WGSL."""
+    """Export a coordinate-traced Array-API MLIP (``coords``/``atype`` -> ``energy``/``forces``) to dynamic C++17, WASM (ST/MT), and WebGPU WGSL.
+
+    Edge-graph traces produced by :func:`generativeqc.mlip.spec.trace_edge_mlip`
+    (``edge_vec`` -> ``energy``/``edge_grad``) target the CUDA bridge
+    (:func:`generativeqc.mlip.cuda_export.compile_mlip_cuda_bundle`) and are
+    explicitly rejected here.
+    """
+    input_names = {nd.attrs["name"] for nd in traced.program.nodes if nd.op == "input"}
+    output_names = set(traced.program.outputs)
+    if (
+        "coords" not in input_names
+        or "atype" not in input_names
+        or "forces" not in output_names
+    ):
+        raise ValueError(
+            "export_traced_mlip_bundle requires a coordinate-based trace with inputs "
+            "'coords' and 'atype' and output 'forces' (use compile_mlip_cuda_bundle "
+            "for edge_vec/edge_grad traces from trace_edge_mlip)"
+        )
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
 

@@ -559,7 +559,12 @@ class ArrayApiTracer:
         if isinstance(x2, (int, np.integer)) and 0 <= int(x2) <= 16:
             n = int(x2)
             if n == 0:
-                return self.ones(v.shape, dtype=v.dtype)
+                # Preserve dynamic shape dependency on v with exact zero derivative.
+                zero_v = ns.multiply(
+                    SymbolicArray(tensor_ir.stop_gradient(v.node)),
+                    _to_exact_scalar(0, v.dtype),
+                )
+                return ns.add(zero_v, _to_exact_scalar(1, v.dtype))
             if n == 1:
                 return v
             acc: SymbolicArray | None = None

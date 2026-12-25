@@ -2012,6 +2012,15 @@ __global__ void __launch_bounds__((BM / TM) * (BN / TN)) {v6_kname}(
             )
             lf_bwd_blocks.append("  }")
 
+        lf_x_pad_zero = (
+            f"""  for (int i = tid; i < 32 * {D_IN_PAD - D_IN}; i += {lf_threads}) {{
+    const int m = i / {D_IN_PAD - D_IN};
+    const int k = {D_IN} + (i - m * {D_IN_PAD - D_IN});
+    sm_act[k * 32 + swz_m(m, k)] = 0.0f;
+  }}"""
+            if D_IN_PAD > D_IN
+            else ""
+        )
         lf_x_load = (
             f"""  constexpr int X_F4 = (32 * {D_IN}) / 4;
   for (int i = tid; i < X_F4; i += {lf_threads}) {{
@@ -2025,13 +2034,15 @@ __global__ void __launch_bounds__((BM / TM) * (BN / TN)) {v6_kname}(
     sm_act[(k4 + 1) * 32 + sm_m] = v.y;
     sm_act[(k4 + 2) * 32 + sm_m] = v.z;
     sm_act[(k4 + 3) * 32 + sm_m] = v.w;
-  }}"""
+  }}
+{lf_x_pad_zero}"""
             if (D_IN % 4 == 0)
             else f"""  for (int i = tid; i < 32 * {D_IN}; i += {lf_threads}) {{
     const int m = i / {D_IN};
     const int k = i - m * {D_IN};
     sm_act[k * 32 + swz_m(m, k)] = (m < valid_m) ? __ldg(x_in + (blk_m0 + m) * {D_IN}LL + k) : 0.0f;
-  }}"""
+  }}
+{lf_x_pad_zero}"""
         )
         lf_dx_store = (
             f"""    constexpr int DX_F4 = (32 * {D_IN}) / 4;

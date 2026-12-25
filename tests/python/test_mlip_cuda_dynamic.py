@@ -870,64 +870,80 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
     )
     assert match_factorized_csr_edge_regions(plan_mut, syms_mut) is None
 
-    # 8. MLP fusion matcher rejects D_IN_PAD > H (e.g. D_IN=144, H=128) cleanly.
-    tr_rect = ArrayApiTracer(weight_min_elements=1)
-    xr = tr_rect.register_input("x", (4, 144), dtype="float32", differentiable=True)
-    with tr_rect.activate():
-        h1 = tr_rect.tanh(
-            tr_rect.add(
-                tr_rect.matmul(
-                    xr,
-                    tr_rect.asarray(
-                        np.ones((144, 128), dtype=np.float32) * 0.01, dtype="float32"
+    # 8. MLP fusion matcher admits D_IN_PAD <= H (D_IN=128, H=128) and rejects D_IN_PAD > H (D_IN=144, H=128).
+    def _compile_silu_mlp(d_in: int, h_dim: int) -> str:
+        tr_m = ArrayApiTracer(weight_min_elements=1)
+        xm = tr_m.register_input("x", (4, d_in), dtype="float32", differentiable=True)
+        with tr_m.activate():
+            z1 = tr_m.add(
+                tr_m.matmul(
+                    xm,
+                    tr_m.asarray(
+                        np.arange(d_in * h_dim, dtype=np.float32).reshape(d_in, h_dim)
+                        * 1e-4,
+                        dtype="float32",
                     ),
                 ),
-                tr_rect.asarray(np.zeros((128,), dtype=np.float32), dtype="float32"),
+                tr_m.asarray(np.zeros((h_dim,), dtype=np.float32), dtype="float32"),
             )
-        )
-        h2 = tr_rect.tanh(
-            tr_rect.add(
-                tr_rect.matmul(
+            h1 = tr_m.multiply(
+                z1,
+                tr_m.divide(1.0, tr_m.add(1.0, tr_m.exp(tr_m.multiply(z1, -1.0)))),
+            )
+            z2 = tr_m.add(
+                tr_m.matmul(
                     h1,
-                    tr_rect.asarray(
-                        np.ones((128, 128), dtype=np.float32) * 0.01, dtype="float32"
+                    tr_m.asarray(
+                        np.arange(h_dim * h_dim, dtype=np.float32).reshape(h_dim, h_dim)
+                        * 1e-4,
+                        dtype="float32",
                     ),
                 ),
-                tr_rect.asarray(np.zeros((128,), dtype=np.float32), dtype="float32"),
+                tr_m.asarray(np.zeros((h_dim,), dtype=np.float32), dtype="float32"),
             )
-        )
-        er = tr_rect.sum(
-            tr_rect.matmul(
-                h2,
-                tr_rect.asarray(
-                    np.ones((128, 1), dtype=np.float32) * 0.01, dtype="float32"
+            h2 = tr_m.add(
+                h1,
+                tr_m.multiply(
+                    z2,
+                    tr_m.divide(1.0, tr_m.add(1.0, tr_m.exp(tr_m.multiply(z2, -1.0)))),
                 ),
-            ),
-            axis=(0, 1),
+            )
+            e_atom = tr_m.astype(
+                tr_m.reshape(
+                    tr_m.matmul(
+                        h2,
+                        tr_m.asarray(
+                            np.ones((h_dim, 1), dtype=np.float32) * 0.01,
+                            dtype="float32",
+                        ),
+                    ),
+                    (4,),
+                ),
+                "float64",
+            )
+            e_tot = tr_m.sum(e_atom, axis=0)
+        traced_m = build_edge_energy_and_grad_program(
+            e_tot,
+            atom_energy_node=e_atom,
+            edge_vec_name="x",
+            weight_feeds=tr_m.weights,
+            dynamic_axes={"x": {0: "N"}},
+            symbol_order=("N",),
         )
-    traced_rect = build_edge_energy_and_grad_program(
-        er,
-        edge_vec_name="x",
-        weight_feeds=tr_rect.weights,
-        dynamic_axes={"x": {0: "N"}},
-        symbol_order=("N",),
-    )
-    plan_rect = plan_cuda(traced_rect.program, TARGET, schedule=SCHED)
-    syms_rect, _ = propagate_symbolic_shapes(plan_rect, {"x": {0: "N"}}, ("N",))
-    # Match should be None because D_IN_PAD=144 > H=128.
-    assert (
-        match_fused_fp32_mlp_chain(
-            plan_rect,
-            syms_rect,
-            {},
-            {},
-            frozenset(),
-            frozenset(),
-            {},
-            {idx for _, idx in plan_rect.outputs},
+        b_m = compile_dynamic_program(
+            traced_m.program,
+            backend="cuda",
+            dynamic_axes=traced_m.dynamic_axes,
+            symbol_order=traced_m.symbol_order,
+            weight_feeds=traced_m.weight_feeds,
+            gemm_precision="fp32",
+            target="sm_120",
         )
-        is None
-    )
+        return b_m.cuda_source
+
+    assert "fused_mlp_fp32" in _compile_silu_mlp(128, 128)
+    assert "fused_mlp_fp32" not in _compile_silu_mlp(144, 128)
+    assert match_fused_fp32_mlp_chain is not None
     assert emit_fused_fp32_mlp_kernels is not None
     # Verify execute() agrees on the uniform spline program too.
     sp_out = execute(

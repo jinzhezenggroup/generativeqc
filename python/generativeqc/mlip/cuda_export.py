@@ -178,6 +178,7 @@ static constexpr int kEdgeGradSlot = {edge_grad_slot};
 static constexpr int kNSymId = {n_sid};
 static constexpr int kESymId = {e_sid};
 static constexpr int kCsrFused = {1 if core_manifest.get("csr_edge_fused") else 0};
+static constexpr int kEdgeVecIsF64 = {1 if edge_vec_ctype == "double" else 0};
 static constexpr double kInvForceScale = 1.0 / 268435456.0; // 2^-28
 
 static const char* const kTypeNames[{max(1, n_types)}] = {{ {type_list_c or '""'} }};
@@ -258,8 +259,9 @@ __global__ void __launch_bounds__(256) pack_x4_kernel(
   d_x4[idx] = v;
 }}
 
-// Pass 1 of 8-bucket radial-binned GPU CSR builder (+ bucket 8 for skin shell).
+// Pass 1 of 8-bucket radial-binned GPU CSR builder (+ bucket 8 for skin shell when kIncludeSkin).
 // 8 radial buckets keep each bucket's spline working set (<83 KB for DPA4C-Air) 100% L1-resident!
+template <bool kIncludeSkin>
 __global__ void __launch_bounds__(256) count_edges_binned_kernel(
     int32_t inum,
     int32_t nlocal,
@@ -270,6 +272,9 @@ __global__ void __launch_bounds__(256) count_edges_binned_kernel(
     int32_t neigh_stride,
     int32_t neigh_layout,
     int32_t neigh_mask,
+    const void* __restrict__ d_x,
+    int32_t x_is_f32,
+    double coord_scale,
     const float4* __restrict__ d_x4,
     int32_t* __restrict__ d_counts,
     int32_t* __restrict__ d_bcounts,
@@ -284,6 +289,10 @@ __global__ void __launch_bounds__(256) count_edges_binned_kernel(
   const int32_t ti = __float_as_int(xi4.w);
   d_dst_type_i32[i] = ti;
   if (d_dst_type_i64) d_dst_type_i64[i] = static_cast<int64_t>(ti);
+  double xi_d = 0.0, yi_d = 0.0, zi_d = 0.0;
+  if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+    load_pos_angstrom(d_x, x_is_f32, i, coord_scale, xi_d, yi_d, zi_d);
+  }}
 
   int32_t bc[9] = {{0, 0, 0, 0, 0, 0, 0, 0, 0}};
   const int32_t j_beg = (neigh_layout == GQC_MLIP_NLIST_LAYOUT_CSR) ? d_in_row_ptr[ii] : 0;
@@ -308,17 +317,31 @@ __global__ void __launch_bounds__(256) count_edges_binned_kernel(
       raw_j = d_neighbors[jj];
     }}
     const int32_t j = neigh_mask ? (raw_j & neigh_mask) : raw_j;
-    const float4 xj4 = __ldg(d_x4 + j);
-    const float dx = xj4.x - xi4.x, dy = xj4.y - xi4.y, dz = xj4.z - xi4.z;
-    const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
-    if (r2 > 0.0f) {{
-      if (r2 < kRcutSqF) {{
-        int b = (r2 < kR4Sq)
-                    ? ((r2 < kR2Sq) ? ((r2 < kR1Sq) ? 0 : 1) : ((r2 < kR3Sq) ? 2 : 3))
-                    : ((r2 < kR6Sq) ? ((r2 < kR5Sq) ? 4 : 5) : ((r2 < kR7Sq) ? 6 : 7));
+    if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+      double xj_d, yj_d, zj_d;
+      load_pos_angstrom(d_x, x_is_f32, j, coord_scale, xj_d, yj_d, zj_d);
+      const double dx = xj_d - xi_d, dy = yj_d - yi_d, dz = zj_d - zi_d;
+      const double r2 = dx * dx + dy * dy + dz * dz;
+      if (r2 > 0.0 && r2 < kRcutSq) {{
+        const float r2f = static_cast<float>(r2);
+        int b = (r2f < kR4Sq)
+                    ? ((r2f < kR2Sq) ? ((r2f < kR1Sq) ? 0 : 1) : ((r2f < kR3Sq) ? 2 : 3))
+                    : ((r2f < kR6Sq) ? ((r2f < kR5Sq) ? 4 : 5) : ((r2f < kR7Sq) ? 6 : 7));
         bc[b]++;
-      }} else {{
-        bc[8]++;
+      }}
+    }} else {{
+      const float4 xj4 = __ldg(d_x4 + j);
+      const float dx = xj4.x - xi4.x, dy = xj4.y - xi4.y, dz = xj4.z - xi4.z;
+      const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
+      if (r2 > 0.0f) {{
+        if (r2 < kRcutSqF) {{
+          int b = (r2 < kR4Sq)
+                      ? ((r2 < kR2Sq) ? ((r2 < kR1Sq) ? 0 : 1) : ((r2 < kR3Sq) ? 2 : 3))
+                      : ((r2 < kR6Sq) ? ((r2 < kR5Sq) ? 4 : 5) : ((r2 < kR7Sq) ? 6 : 7));
+          bc[b]++;
+        }} else if constexpr (kIncludeSkin) {{
+          bc[8]++;
+        }}
       }}
     }}
   }}
@@ -328,10 +351,11 @@ __global__ void __launch_bounds__(256) count_edges_binned_kernel(
     d_bcounts[static_cast<size_t>(i) * 8 + b] = bc[b];
     tot += bc[b];
   }}
-  d_counts[i] = tot + bc[8];
+  d_counts[i] = kIncludeSkin ? (tot + bc[8]) : tot;
 }}
 
 // Pass 3 of 8-bucket radial-binned GPU CSR builder: pure 4B int32 col_idx write.
+template <bool kIncludeSkin>
 __global__ void __launch_bounds__(256) fill_edges_binned_kernel(
     int32_t inum,
     int32_t nlocal,
@@ -342,6 +366,9 @@ __global__ void __launch_bounds__(256) fill_edges_binned_kernel(
     int32_t neigh_stride,
     int32_t neigh_layout,
     int32_t neigh_mask,
+    const void* __restrict__ d_x,
+    int32_t x_is_f32,
+    double coord_scale,
     const float4* __restrict__ d_x4,
     const int32_t* __restrict__ d_row_ptr,
     const int32_t* __restrict__ d_bcounts,
@@ -352,6 +379,10 @@ __global__ void __launch_bounds__(256) fill_edges_binned_kernel(
   if (i < 0 || i >= nlocal) return;
 
   const float4 xi4 = __ldg(d_x4 + i);
+  double xi_d = 0.0, yi_d = 0.0, zi_d = 0.0;
+  if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+    load_pos_angstrom(d_x, x_is_f32, i, coord_scale, xi_d, yi_d, zi_d);
+  }}
 
   int32_t p[9];
   p[0] = d_row_ptr[i];
@@ -382,17 +413,32 @@ __global__ void __launch_bounds__(256) fill_edges_binned_kernel(
       raw_j = d_neighbors[jj];
     }}
     const int32_t j = neigh_mask ? (raw_j & neigh_mask) : raw_j;
-    const float4 xj4 = __ldg(d_x4 + j);
-    const float dx = xj4.x - xi4.x, dy = xj4.y - xi4.y, dz = xj4.z - xi4.z;
-    const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
-    if (r2 > 0.0f) {{
-      int b = 8;
-      if (r2 < kRcutSqF) {{
-        b = (r2 < kR4Sq)
-                ? ((r2 < kR2Sq) ? ((r2 < kR1Sq) ? 0 : 1) : ((r2 < kR3Sq) ? 2 : 3))
-                : ((r2 < kR6Sq) ? ((r2 < kR5Sq) ? 4 : 5) : ((r2 < kR7Sq) ? 6 : 7));
+    if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+      double xj_d, yj_d, zj_d;
+      load_pos_angstrom(d_x, x_is_f32, j, coord_scale, xj_d, yj_d, zj_d);
+      const double dx = xj_d - xi_d, dy = yj_d - yi_d, dz = zj_d - zi_d;
+      const double r2 = dx * dx + dy * dy + dz * dz;
+      if (r2 > 0.0 && r2 < kRcutSq) {{
+        const float r2f = static_cast<float>(r2);
+        int b = (r2f < kR4Sq)
+                    ? ((r2f < kR2Sq) ? ((r2f < kR1Sq) ? 0 : 1) : ((r2f < kR3Sq) ? 2 : 3))
+                    : ((r2f < kR6Sq) ? ((r2f < kR5Sq) ? 4 : 5) : ((r2f < kR7Sq) ? 6 : 7));
+        d_col_idx[p[b]++] = j;
       }}
-      d_col_idx[p[b]++] = j;
+    }} else {{
+      const float4 xj4 = __ldg(d_x4 + j);
+      const float dx = xj4.x - xi4.x, dy = xj4.y - xi4.y, dz = xj4.z - xi4.z;
+      const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
+      if (r2 > 0.0f) {{
+        if (r2 < kRcutSqF) {{
+          int b = (r2 < kR4Sq)
+                      ? ((r2 < kR2Sq) ? ((r2 < kR1Sq) ? 0 : 1) : ((r2 < kR3Sq) ? 2 : 3))
+                      : ((r2 < kR6Sq) ? ((r2 < kR5Sq) ? 4 : 5) : ((r2 < kR7Sq) ? 6 : 7));
+          d_col_idx[p[b]++] = j;
+        }} else if constexpr (kIncludeSkin) {{
+          d_col_idx[p[8]++] = j;
+        }}
+      }}
     }}
   }}
 }}
@@ -444,14 +490,22 @@ __global__ void __launch_bounds__(256) finalize_forces_kernel(
   }}
 }}
 
-// Generic non-CSR-fused edge input upload kernel: materializes (E, 3) edge_vec,
-// dst_idx, optional src_idx, dst_type_e, src_type_e, and edge_mask from CSR topology.
+// Generic non-CSR-fused edge input upload kernel: materializes (E, 3) edge_vec
+// (in full FP64 when TEdge=double), dst_idx, optional owner-mapped src_idx in [0, N),
+// dst_type_e, src_type_e, and edge_mask from the active r < rcut CSR topology.
 template <typename TEdge>
 __global__ void __launch_bounds__(256) fill_generic_edges_kernel(
     int32_t nlocal,
     const int32_t* __restrict__ d_row_ptr,
     const int32_t* __restrict__ d_col_idx,
+    const void* __restrict__ d_x,
+    int32_t x_is_f32,
+    double coord_scale,
     const float4* __restrict__ d_x4,
+    const void* __restrict__ d_tag,
+    const int32_t* __restrict__ d_map_array,
+    int32_t tag_size,
+    int32_t map_tag_max,
     TEdge* __restrict__ d_edge_vec,
     int64_t* __restrict__ d_dst_idx,
     int64_t* __restrict__ d_src_idx,
@@ -464,16 +518,40 @@ __global__ void __launch_bounds__(256) fill_generic_edges_kernel(
   const int32_t e_end = d_row_ptr[i + 1];
   const float4 xi4 = __ldg(d_x4 + i);
   const int64_t ti = static_cast<int64_t>(__float_as_int(xi4.w));
+  double xi_d = 0.0, yi_d = 0.0, zi_d = 0.0;
+  if constexpr (sizeof(TEdge) == 8) {{
+    load_pos_angstrom(d_x, x_is_f32, i, coord_scale, xi_d, yi_d, zi_d);
+  }}
   for (int32_t e = e_beg; e < e_end; ++e) {{
     const int32_t j = d_col_idx[e];
     const float4 xj4 = __ldg(d_x4 + j);
     if (d_edge_vec) {{
-      d_edge_vec[static_cast<size_t>(e) * 3ULL + 0ULL] = static_cast<TEdge>(xj4.x - xi4.x);
-      d_edge_vec[static_cast<size_t>(e) * 3ULL + 1ULL] = static_cast<TEdge>(xj4.y - xi4.y);
-      d_edge_vec[static_cast<size_t>(e) * 3ULL + 2ULL] = static_cast<TEdge>(xj4.z - xi4.z);
+      if constexpr (sizeof(TEdge) == 8) {{
+        double xj_d, yj_d, zj_d;
+        load_pos_angstrom(d_x, x_is_f32, j, coord_scale, xj_d, yj_d, zj_d);
+        d_edge_vec[static_cast<size_t>(e) * 3ULL + 0ULL] = static_cast<TEdge>(xj_d - xi_d);
+        d_edge_vec[static_cast<size_t>(e) * 3ULL + 1ULL] = static_cast<TEdge>(yj_d - yi_d);
+        d_edge_vec[static_cast<size_t>(e) * 3ULL + 2ULL] = static_cast<TEdge>(zj_d - zi_d);
+      }} else {{
+        d_edge_vec[static_cast<size_t>(e) * 3ULL + 0ULL] = static_cast<TEdge>(xj4.x - xi4.x);
+        d_edge_vec[static_cast<size_t>(e) * 3ULL + 1ULL] = static_cast<TEdge>(xj4.y - xi4.y);
+        d_edge_vec[static_cast<size_t>(e) * 3ULL + 2ULL] = static_cast<TEdge>(xj4.z - xi4.z);
+      }}
     }}
     if (d_dst_idx) d_dst_idx[e] = static_cast<int64_t>(i);
-    if (d_src_idx) d_src_idx[e] = static_cast<int64_t>(j);
+    if (d_src_idx) {{
+      int32_t owner = j;
+      if (j >= nlocal && d_map_array && d_tag) {{
+        const int64_t t = (tag_size == 8)
+                              ? reinterpret_cast<const int64_t*>(d_tag)[j]
+                              : static_cast<int64_t>(reinterpret_cast<const int32_t*>(d_tag)[j]);
+        if (t >= 0 && t <= map_tag_max) {{
+          const int32_t mapped = d_map_array[t];
+          if (mapped >= 0 && mapped < nlocal) owner = mapped;
+        }}
+      }}
+      d_src_idx[e] = static_cast<int64_t>((owner >= 0 && owner < nlocal) ? owner : 0);
+    }}
     if (d_dst_type_e) d_dst_type_e[e] = ti;
     if (d_src_type_e) d_src_type_e[e] = static_cast<int64_t>(__float_as_int(xj4.w));
     if (d_edge_mask) d_edge_mask[e] = 1u;
@@ -487,6 +565,9 @@ __global__ void __launch_bounds__(256) scatter_edge_grad_kernel(
     int32_t nlocal,
     const int32_t* __restrict__ d_row_ptr,
     const int32_t* __restrict__ d_col_idx,
+    const void* __restrict__ d_x,
+    int32_t x_is_f32,
+    double coord_scale,
     const float4* __restrict__ d_x4,
     const TGrad* __restrict__ d_edge_grad,
     float* __restrict__ d_f_f32,
@@ -497,13 +578,20 @@ __global__ void __launch_bounds__(256) scatter_edge_grad_kernel(
   const int32_t e_beg = d_row_ptr[i];
   const int32_t e_end = d_row_ptr[i + 1];
   const float4 xi4 = __ldg(d_x4 + i);
+  double xi_d = 0.0, yi_d = 0.0, zi_d = 0.0;
+  if (compute_virial && kEdgeVecIsF64 != 0) {{
+    load_pos_angstrom(d_x, x_is_f32, i, coord_scale, xi_d, yi_d, zi_d);
+  }}
   float fx_i = 0.0f, fy_i = 0.0f, fz_i = 0.0f;
   double v0 = 0.0, v1 = 0.0, v2 = 0.0, v3 = 0.0, v4 = 0.0, v5 = 0.0;
   for (int32_t e = e_beg; e < e_end; ++e) {{
     const int32_t j = d_col_idx[e];
-    const float gx = static_cast<float>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 0ULL]);
-    const float gy = static_cast<float>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 1ULL]);
-    const float gz = static_cast<float>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 2ULL]);
+    const double gxd = static_cast<double>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 0ULL]);
+    const double gyd = static_cast<double>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 1ULL]);
+    const double gzd = static_cast<double>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 2ULL]);
+    const float gx = static_cast<float>(gxd);
+    const float gy = static_cast<float>(gyd);
+    const float gz = static_cast<float>(gzd);
     fx_i += gx;
     fy_i += gy;
     fz_i += gz;
@@ -511,13 +599,17 @@ __global__ void __launch_bounds__(256) scatter_edge_grad_kernel(
     atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + 1ULL, -gy);
     atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + 2ULL, -gz);
     if (compute_virial) {{
-      const float4 xj4 = __ldg(d_x4 + j);
-      const double dx = static_cast<double>(xj4.x - xi4.x);
-      const double dy = static_cast<double>(xj4.y - xi4.y);
-      const double dz = static_cast<double>(xj4.z - xi4.z);
-      const double gxd = static_cast<double>(gx);
-      const double gyd = static_cast<double>(gy);
-      const double gzd = static_cast<double>(gz);
+      double dx, dy, dz;
+      if constexpr (kEdgeVecIsF64 != 0) {{
+        double xj_d, yj_d, zj_d;
+        load_pos_angstrom(d_x, x_is_f32, j, coord_scale, xj_d, yj_d, zj_d);
+        dx = xj_d - xi_d; dy = yj_d - yi_d; dz = zj_d - zi_d;
+      }} else {{
+        const float4 xj4 = __ldg(d_x4 + j);
+        dx = static_cast<double>(xj4.x - xi4.x);
+        dy = static_cast<double>(xj4.y - xi4.y);
+        dz = static_cast<double>(xj4.z - xi4.z);
+      }}
       v0 -= dx * gxd;
       v1 -= dy * gyd;
       v2 -= dz * gzd;
@@ -871,7 +963,9 @@ static void {prefix}run_core_pipeline(
           ? reinterpret_cast<uint8_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kEdgeMaskSlot))
           : nullptr;
       {prefix}bridge::fill_generic_edges_kernel<{edge_vec_ctype}><<<blk_n, 256, 0, stream>>>(
-          nlocal, h->d_row_ptr, h->d_col_idx, h->d_x4,
+          nlocal, h->d_row_ptr, h->d_col_idx,
+          view->d_x, view->x_is_f32, coord_scale, h->d_x4,
+          view->d_tag, view->d_map_array, view->tag_size, view->map_tag_max,
           p_evec, p_dst, p_src, p_dte, p_ste, p_msk);
     }}
     {prefix}cuda_eval(h->core, stream, false);
@@ -880,7 +974,8 @@ static void {prefix}run_core_pipeline(
       const {edge_grad_ctype}* p_egrad = reinterpret_cast<const {edge_grad_ctype}*>(
           {prefix}cuda_slot_ptr(h->core, {prefix}bridge::kEdgeGradSlot));
       {prefix}bridge::scatter_edge_grad_kernel<{edge_grad_ctype}><<<blk_n, 256, 0, stream>>>(
-          nlocal, h->d_row_ptr, h->d_col_idx, h->d_x4,
+          nlocal, h->d_row_ptr, h->d_col_idx,
+          view->d_x, view->x_is_f32, coord_scale, h->d_x4,
           p_egrad, h->d_f_f32, h->d_virial6, view->compute_virial);
     }}
   }}
@@ -933,15 +1028,33 @@ int32_t gqc_mlip_cuda_eval_device(
     return -2;
   }}
 
-  const bool can_reuse_topo = (view->ago > 0 && h->cached_nlocal == nlocal && h->cached_edges >= 0);
+  if constexpr ({prefix}bridge::kSrcIdxSlot >= 0) {{
+    if (nall > nlocal && (!view->d_map_array || !view->d_tag)) {{
+      h->last_error = "generic model using src_idx requires d_tag and d_map_array to map periodic ghosts into [0, nlocal)";
+      return -8;
+    }}
+  }}
+
+  // Non-CSR-fused generic models filter pairs strictly by r < rcut on every step
+  // so skin-shell candidates never enter edge_vec while pairs moving inside rcut
+  // during ago > 0 steps are always captured.
+  const bool can_reuse_topo =
+      ({prefix}bridge::kCsrFused != 0 && view->ago > 0 &&
+       h->cached_nlocal == nlocal && h->cached_edges >= 0);
 
   if (!can_reuse_topo) {{
+    // Invalidate cached topology before rebuilding; publish only after every
+    // preparation and CSR fill step succeeds.
+    h->cached_nlocal = 0;
+    h->cached_edges = -1;
+
     // Prepare dynamic arena with current N first so dst_type slot is valid for Pass 1.
     const void* prev_arena = h->core->dynamic_arena;
     int64_t sym_pre[{prefix}kNumSyms] = {{}};
     sym_pre[{prefix}bridge::kNSymId] = nlocal;
     sym_pre[{prefix}bridge::kESymId] = 0;
     if ({prefix}cuda_prepare(h->core, sym_pre, {prefix}kNumSyms) != 0) {{
+      h->invalidate_graph();
       h->last_error = "cuda_prepare failed";
       return -3;
     }}
@@ -959,9 +1072,10 @@ int32_t gqc_mlip_cuda_eval_device(
     cudaMemsetAsync(h->d_counts, 0, static_cast<size_t>(nlocal + 1) * sizeof(int32_t), stream);
     const int blk_in = (view->inum + 255) / 256;
     if (blk_in > 0) {{
-      {prefix}bridge::count_edges_binned_kernel<<<blk_in, 256, 0, stream>>>(
+      {prefix}bridge::count_edges_binned_kernel<{prefix}bridge::kCsrFused != 0><<<blk_in, 256, 0, stream>>>(
           view->inum, nlocal, view->d_ilist, view->d_numneigh, view->d_neighbors,
           view->d_row_ptr, view->neigh_stride, view->neigh_layout, view->neigh_mask,
+          view->d_x, view->x_is_f32, coord_scale,
           h->d_x4, h->d_counts, h->d_bcounts, h->d_dst_type_i32, d_dst_type_i64);
     }}
     size_t cub_bytes = h->cub_tmp_bytes;
@@ -970,21 +1084,15 @@ int32_t gqc_mlip_cuda_eval_device(
         cudaMemcpyAsync(&total_edges, h->d_row_ptr + nlocal, sizeof(int32_t), cudaMemcpyDeviceToHost, stream) != cudaSuccess ||
         cudaStreamSynchronize(stream) != cudaSuccess) {{
       h->invalidate_graph();
-      h->cached_nlocal = 0;
-      h->cached_edges = -1;
       h->last_error = "GPU topology build failed";
       return -10;
     }}
 
     if (!h->ensure_edge_caps(total_edges)) {{
       h->invalidate_graph();
-      h->cached_nlocal = 0;
-      h->cached_edges = -1;
       h->last_error = "failed to allocate GPU edge buffers";
       return -4;
     }}
-    h->cached_nlocal = nlocal;
-    h->cached_edges = total_edges;
 
     // Re-prepare only when CSR edge fusion is disabled (when CSR fused, zero E-axis
     // tensors live in dynamic_arena so offsets & dynamic_arena remain invariant!).
@@ -994,6 +1102,7 @@ int32_t gqc_mlip_cuda_eval_device(
       sym_full[{prefix}bridge::kNSymId] = nlocal;
       sym_full[{prefix}bridge::kESymId] = total_edges;
       if ({prefix}cuda_prepare(h->core, sym_full, {prefix}kNumSyms) != 0) {{
+        h->invalidate_graph();
         h->last_error = "cuda_prepare(full) failed";
         return -5;
       }}
@@ -1007,13 +1116,20 @@ int32_t gqc_mlip_cuda_eval_device(
       }}
     }}
     if (blk_in > 0 && total_edges > 0) {{
-      {prefix}bridge::fill_edges_binned_kernel<<<blk_in, 256, 0, stream>>>(
+      {prefix}bridge::fill_edges_binned_kernel<{prefix}bridge::kCsrFused != 0><<<blk_in, 256, 0, stream>>>(
           view->inum, nlocal, view->d_ilist, view->d_numneigh, view->d_neighbors,
           view->d_row_ptr, view->neigh_stride, view->neigh_layout, view->neigh_mask,
+          view->d_x, view->x_is_f32, coord_scale,
           h->d_x4, h->d_row_ptr, h->d_bcounts, h->d_col_idx);
     }}
     // Compute topology-invariant dst_type lookups ONCE per neighbor rebuild (skipped on ago>0!).
-    {prefix}cuda_topo_eval(h->core, stream);
+    if ({prefix}cuda_topo_eval(h->core, stream) != 0) {{
+      h->invalidate_graph();
+      h->last_error = "cuda_topo_eval failed";
+      return -9;
+    }}
+    h->cached_nlocal = nlocal;
+    h->cached_edges = total_edges;
   }}
 
   // Execute core pipeline via persistent whole-step CUDA Graph (replayed on BOTH ago==0

@@ -1048,6 +1048,8 @@ def _pack_static_arena(
     plan: typing.Any,
     is_dynamic_step: list[bool],
     uniform_constants: typing.Mapping[int, typing.Any],
+    *,
+    pinned_static_steps: typing.AbstractSet[int] = frozenset(),
 ) -> tuple[dict[int, int], dict[int, int], int]:
     """Assign 16-byte-aligned static-arena offsets for all static steps and index tables."""
     # Static steps (inputs, constants, and static-shape intermediates) + index tables.
@@ -1087,8 +1089,9 @@ def _pack_static_arena(
             continue
         node = step.node
         nbytes = int(node.spec.size * node.spec.itemsize)
-        first = 0 if node.op in ("input", "constant") else i
-        last = full_life if node.op in ("input", "constant") else int(step.last_use)
+        is_pinned = node.op in ("input", "constant") or i in pinned_static_steps
+        first = 0 if is_pinned else i
+        last = full_life if is_pinned else int(step.last_use)
         step_offsets[i] = alloc(nbytes, first, last)
 
     return step_offsets, table_offsets, peak
@@ -1590,6 +1593,7 @@ def emit_cpu_resident_dynamic_source(
     dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
     symbol_order: typing.Sequence[str],
     static_input_names: typing.Iterable[str] = (),
+    index_target_symbols: typing.Mapping[str, str] | None = None,
     weight_storage_dtype: str = "float32",
     prefix: str = "gqc_",
     extra_cpp: str = "",
@@ -1638,7 +1642,12 @@ def emit_cpu_resident_dynamic_source(
 
     sym_order = tuple(symbol_order)
     sym_ids = {s: idx for idx, s in enumerate(sym_order)}
-    sym_shapes, trace_extents = propagate_symbolic_shapes(plan, dynamic_axes, sym_order)
+    sym_shapes, trace_extents = propagate_symbolic_shapes(
+        plan,
+        dynamic_axes,
+        sym_order,
+        index_target_symbols=index_target_symbols,
+    )
 
     # Detect uniform constants (all elements identical) so they emit as inline
     # scalar literals instead of occupying arena/blob bytes or blocking dynamic shapes.
@@ -2352,6 +2361,7 @@ def pack_cpu_resident_dynamic_bundle(
     dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
     symbol_order: typing.Sequence[str],
     weight_feeds: typing.Mapping[str, typing.Any] | None = None,
+    index_target_symbols: typing.Mapping[str, str] | None = None,
     weight_storage_dtype: str = "float32",
     prefix: str = "gqc_",
     extra_cpp: str = "",
@@ -2364,6 +2374,7 @@ def pack_cpu_resident_dynamic_bundle(
         dynamic_axes=dynamic_axes,
         symbol_order=symbol_order,
         static_input_names=weights.keys(),
+        index_target_symbols=index_target_symbols,
         weight_storage_dtype=weight_storage_dtype,
         prefix=prefix,
         extra_cpp=extra_cpp,

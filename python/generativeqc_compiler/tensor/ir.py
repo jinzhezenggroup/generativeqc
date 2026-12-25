@@ -179,7 +179,7 @@ PRIMITIVES["grouped_einsum"] = PrimitiveContract(
     "bilinear per-group contraction over variable-size ragged segments; VJP broadcasts cotangent then contracts",
 )
 PRIMITIVES["cubic_spline_1d"] = PrimitiveContract(
-    "real floating query coordinates x (differentiable) and static (M, W, 4) spline table",
+    "all real operands (query coordinates x only); static (M, W, 4) spline table is non-differentiable",
     "uniform piecewise-cubic polynomial evaluation with exact analytic derivatives up to order 3",
 )
 for op in COMPARISONS:
@@ -708,8 +708,17 @@ def _infer(
         deriv = a["deriv"]
         if type(deriv) is not int or deriv not in (0, 1, 2, 3):
             raise ValueError("cubic_spline_1d deriv must be an int in {0, 1, 2, 3}")
+        ch_idx = coeffs_node.spec.indices[1]
+        used_names = {idx.name for idx in x_node.spec.indices}
+        if ch_idx.name in used_names:
+            suffix = len(x_node.spec.indices)
+            cand_name = f"spline_ch_{suffix}"
+            while cand_name in used_names:
+                suffix += 1
+                cand_name = f"spline_ch_{suffix}"
+            ch_idx = Index(cand_name, ch_idx.space)
         return TensorSpec(
-            (*x_node.spec.indices, coeffs_node.spec.indices[1]),
+            (*x_node.spec.indices, ch_idx),
             dtype=x_node.spec.dtype,
             representation=x_node.spec.representation,
             role="intermediate",

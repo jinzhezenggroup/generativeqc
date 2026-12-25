@@ -348,7 +348,7 @@ def _jvp_graph(node: Node, operand_tangents: typing.Any) -> Node | None:
             return None
         deriv = int(node.attrs["deriv"])
         if deriv >= 3:
-            return None
+            return _zero_like(node)
         slope = cubic_spline_1d(
             node.inputs[0],
             node.inputs[1],
