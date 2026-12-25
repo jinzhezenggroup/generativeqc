@@ -555,6 +555,32 @@ void test_minres_and_delta_cv_sr() {
       require(ill_res.converged() && true_r <= 1.0e-10 * x_norm,
               "MINRES failed to track ynorm on ill-conditioned system: status=" +
                   std::string(generativeqc::response::minres_status_name(ill_res.status)));
+
+      // Loose rtol (1e-6): exact iterate norm ||x_k|| must not overshoot and exit early.
+      DenseMinresBackend loose_backend(a_ill, {}, n_ill);
+      generativeqc::response::MinresOptions loose_opts{};
+      loose_opts.rtol = 1.0e-6;
+      loose_opts.max_iterations = 45;
+      const auto loose_res =
+          generativeqc::response::solve_minres_resident(loose_backend, b_ill, loose_opts);
+      const double loose_r = generativeqc::response::minres_true_residual(loose_backend, 2);
+      const double loose_x_norm = loose_backend.norm(0);
+      const double normwise_err = loose_r / (loose_res.anorm * loose_x_norm);
+      require(
+          loose_res.converged() && normwise_err <= 2.0 * loose_opts.rtol,
+          "MINRES loose-rtol backward error exceeded tolerance: " + std::to_string(normwise_err));
+    }
+
+    // Regression 2b: Subnormal gamma causing 1/gamma overflow must return NonFiniteScalar
+    // rather than reporting ConvergedExactFirstStep with an infinite iterate.
+    {
+      const std::vector<double> a_sub{1.0e-310};
+      const std::vector<double> b_sub{1.0e-160};
+      DenseMinresBackend sub_backend(a_sub, {}, 1);
+      const auto sub_res = generativeqc::response::solve_minres_resident(sub_backend, b_sub);
+      require(sub_res.status == generativeqc::response::MinresStatus::NonFiniteScalar,
+              "subnormal gamma reciprocal overflow must return NonFiniteScalar, got " +
+                  std::string(generativeqc::response::minres_status_name(sub_res.status)));
     }
 
     // Regression 3: Nullspace RHS (A b = 0, b != 0) must preserve estimated_residual == ||b||

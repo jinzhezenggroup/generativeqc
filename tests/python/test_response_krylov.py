@@ -934,12 +934,14 @@ def test_block_gmres_partial_step_monotonic_history_and_iterations(
             assert item.history[-1] < item.history[0]
         assert conv.results[0].history != conv.results[1].history
 
-        # 3. Single-step convergence (A = I) must report a positive iteration count.
+        # 3. Single-step convergence (A = I) must report a positive iteration count,
+        # including when max_iterations < nrhs so max_columns < dimension.
         id_res = solve_many(
-            _MatrixOperator(np.eye(4), 4),
-            np.eye(4)[:, :2],
+            _MatrixOperator(np.eye(10), 10),
+            np.eye(10)[:, :4],
             strategy="blocked",
-            options=GMRESOptions(rtol=1e-12, restart=4, max_iterations=4),
+            options=GMRESOptions(rtol=1e-12, restart=10, max_iterations=1),
         )
         assert id_res.converged
         assert all(item.iterations > 0 for item in id_res.results)
+        np.testing.assert_allclose(id_res.solution, np.eye(10)[:, :4], atol=1e-13)

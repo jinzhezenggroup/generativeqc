@@ -512,18 +512,11 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
   while (iterations < plan.options.max_iterations) {
     const std::size_t q = basis.size();
     const std::size_t pending = q - last_start;
+    if (pending == 0) break;
     const std::size_t capacity = max_columns - q;
-    // When max_columns < dimension, cap the expanded block to the remaining
-    // basis capacity so block_range_factor never drops orthogonal components
-    // and A V_{:q_active} = V_{:q_new} H_{:q_new, :q_active} stays exact.
-    // When max_columns == dimension, any residual orthogonal to V_q already
-    // has rank <= dimension - q == capacity.
-    const std::size_t block_size = (max_columns < n) ? std::min(pending, capacity) : pending;
-    if (block_size == 0) break;
-    const std::size_t q_active = last_start + block_size;
     std::vector<runtime::TrackedVector<double>> images;
-    images.reserve(block_size);
-    for (std::size_t idx = last_start; idx < q_active; ++idx) {
+    images.reserve(pending);
+    for (std::size_t idx = last_start; idx < q; ++idx) {
       runtime::TrackedVector<double> img(n, 0.0, alloc);
       if (!apply_operator(basis[idx], img)) {
         nonfinite_operator = true;
@@ -533,31 +526,51 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
     }
     if (nonfinite_operator) break;
 
-    // Row-major (q x block_size).
-    std::vector<double> h_top(q * block_size, 0.0);
+    // Row-major (q x pending).
+    std::vector<double> h_top(q * pending, 0.0);
     std::vector<runtime::TrackedVector<double>> work;
-    work.reserve(block_size);
+    work.reserve(pending);
     std::vector<double> coeffs(q, 0.0);
     const auto ortho_started = std::chrono::steady_clock::now();
-    for (std::size_t col = 0; col < block_size; ++col) {
+    for (std::size_t col = 0; col < pending; ++col) {
       (void)block_detail::orthogonalize_against(basis, images[col], coeffs,
                                                 plan.options.reorthogonalize,
                                                 plan.options.breakdown_tolerance);
-      for (std::size_t row = 0; row < q; ++row) h_top[row * block_size + col] = coeffs[row];
+      for (std::size_t row = 0; row < q; ++row) h_top[row * pending + col] = coeffs[row];
       work.push_back(std::move(images[col]));
     }
     images.clear();
 
+    // Factor all pending residuals without truncating orthogonal directions.
+    // Only when the untruncated factor exceeds remaining basis capacity do we
+    // restrict the active block to the first `capacity` pending directions so
+    // exact-in-span blocks (e.g. A = I with max_iterations = 1) still converge
+    // in full while partial-capacity steps preserve exact A V_{:q_active} = V_{:q_new} H.
+    std::size_t block_size = pending;
     auto [new_basis, h_bottom] = block_detail::block_range_factor(
-        n, work, plan.options.breakdown_tolerance, capacity, counter);
+        n, work, plan.options.breakdown_tolerance, pending, counter);
+    if (new_basis.size() > capacity) {
+      if (capacity == 0) {
+        if (plan.options.collect_timing)
+          ortho_seconds +=
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - ortho_started)
+                  .count();
+        break;
+      }
+      block_size = capacity;
+      work.erase(work.begin() + static_cast<std::ptrdiff_t>(block_size), work.end());
+      std::tie(new_basis, h_bottom) = block_detail::block_range_factor(
+          n, work, plan.options.breakdown_tolerance, capacity, counter);
+    }
     if (plan.options.collect_timing)
       ortho_seconds +=
           std::chrono::duration<double>(std::chrono::steady_clock::now() - ortho_started).count();
 
+    const std::size_t q_active = last_start + block_size;
     const std::size_t keep = new_basis.size();
     for (std::size_t row = 0; row < q; ++row) {
       for (std::size_t col = 0; col < block_size; ++col) {
-        hbar[row * max_columns + (last_start + col)] = h_top[row * block_size + col];
+        hbar[row * max_columns + (last_start + col)] = h_top[row * pending + col];
       }
     }
     if (keep > 0) {

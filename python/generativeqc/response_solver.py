@@ -1599,18 +1599,12 @@ def _block_solve(
     while iterations < options.max_iterations:
         q = len(basis)
         pending = q - last_start
-        capacity = max_columns - q
-        # Cap the expanded block to the remaining basis capacity when
-        # max_columns < n so _block_range_factor never drops orthogonal
-        # components and A V_{:q_active} = V_{:q_new} H_{:q_new, :q_active}
-        # stays exact.
-        block_size = min(pending, capacity) if max_columns < n else pending
-        if block_size == 0:
+        if pending == 0:
             break
-        q_active = last_start + block_size
-        block = basis[last_start:q_active]
+        capacity = max_columns - q
+        block = basis[last_start:q]
         images = [apply(vector) for vector in block]
-        h_top = h_top_workspace[:q, :block_size]
+        h_top = h_top_workspace[:q, :pending]
         h_top.fill(0.0)
         work = []
         ortho_started = time.perf_counter()
@@ -1625,15 +1619,32 @@ def _block_solve(
             work.append(residual)
         # Release image aliases before building the QR and replacement panel.
         images.clear()
+        # Factor all pending residuals without truncation first; only shrink the
+        # active block to `capacity` when the untruncated factor exceeds capacity
+        # so exact-in-span blocks converge in full while partial steps preserve
+        # exact A V_{:q_active} = V_{:q_new} H_{:q_new, :q_active}.
+        block_size = pending
         new_basis, h_bottom = _block_range_factor(
             engine,
             work,
             tolerance=options.breakdown_tolerance,
-            capacity=capacity,
+            capacity=pending,
         )
+        if len(new_basis) > capacity:
+            if capacity == 0:
+                ortho_seconds += time.perf_counter() - ortho_started
+                break
+            block_size = capacity
+            new_basis, h_bottom = _block_range_factor(
+                engine,
+                work[:block_size],
+                tolerance=options.breakdown_tolerance,
+                capacity=capacity,
+            )
         ortho_seconds += time.perf_counter() - ortho_started
+        q_active = last_start + block_size
         keep = len(new_basis)
-        hbar[:q, last_start:q_active] = h_top
+        hbar[:q, last_start:q_active] = h_top[:, :block_size]
         if keep:
             hbar[q : q + keep, last_start:q_active] = h_bottom
             basis.extend(new_basis)

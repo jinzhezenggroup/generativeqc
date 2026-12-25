@@ -163,8 +163,6 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
   double epsln = 0.0;
   double qrnorm = beta1;
   double phibar = beta1;
-  double rhs1 = beta1;
-  double rhs2 = 0.0;
   double tnorm2 = 0.0;
   double gmax = 0.0;
   double gmin = std::numeric_limits<double>::max();
@@ -172,8 +170,6 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
   double sn = 0.0;
   double anorm = 0.0;
   double ynorm = 0.0;
-  double ynorm2 = 0.0;
-  double z = 0.0;
   double acond = 1.0;
 
   backend.zero(slot_w);
@@ -247,8 +243,13 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
       sn = 1.0;
       gamma = eps;
     } else {
-      cs = gbar / gamma_raw;
-      sn = beta / gamma_raw;
+      const double inv_gamma = 1.0 / gamma_raw;
+      if (!std::isfinite(inv_gamma)) {
+        out.status = MinresStatus::NonFiniteScalar;
+        return out;
+      }
+      cs = gbar * inv_gamma;
+      sn = beta * inv_gamma;
       phi = cs * phibar;
       phibar = sn * phibar;
 
@@ -266,10 +267,10 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
       if (itn >= 2) {
         backend.axpy(slot_w, -delta, slot_w2);
       }
-      backend.scale(slot_w, 1.0 / gamma);
+      backend.scale(slot_w, inv_gamma);
       backend.axpy(kSlotX, phi, slot_w);
 
-      // Update norm and condition estimates.
+      // Update condition estimate.
       if (itn == 1) {
         gmax = gamma;
         gmin = gamma;
@@ -277,18 +278,17 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
         gmax = std::max(gmax, gamma);
         gmin = std::min(gmin, gamma);
       }
-      // Forward-solve R_k^T z = beta_1 e_1: row k has (epsln_{k-1}, delta_k, gamma_k),
-      // so update rhs1/rhs2 from z_{k-1} before computing z_k.
-      if (itn >= 2) {
-        rhs1 = rhs2 - delta * z;
-        rhs2 = -epsln * z;
-      }
-      z = rhs1 / gamma;
-      ynorm2 += z * z;
     }
 
     anorm = std::sqrt(tnorm2);
-    ynorm = std::sqrt(ynorm2);
+    // Measure exact iterate norm ||x_k||_2 (matching SciPy/Paige-Saunders
+    // MINRES) rather than the forward-solve SYMMLQ bound, which can overshoot
+    // ||x_k|| on ill-conditioned steps and trigger premature rtol exits.
+    ynorm = backend.norm(kSlotX);
+    if (!std::isfinite(ynorm)) {
+      out.status = MinresStatus::NonFiniteScalar;
+      return out;
+    }
     const double epsa = anorm * eps;
     const double epsx = epsa * ynorm;
     const double epsr = epsa * ynorm * options.rtol;
