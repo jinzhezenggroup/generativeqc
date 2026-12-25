@@ -6,7 +6,6 @@
 #include "scf/reference/observation.hpp"
 #include "scf/solver/validation_products.hpp"
 #if defined(__EMSCRIPTEN__) || (defined(GENERATIVEQC_HAS_OPENBLAS) && GENERATIVEQC_HAS_OPENBLAS)
-#include "scf/solver/cpu_target_eigen.hpp"
 #include "tensor/cpu_linalg.hpp"
 #endif
 
@@ -73,10 +72,20 @@ std::string invalid_proposal(const ScfSnapshot& state, const ScfProposal& propos
           device_symmetric = false;
     if (eigen && device_symmetric) return eigen(matrix, nullptr, nullptr, n);
 #if defined(__EMSCRIPTEN__) || (defined(GENERATIVEQC_HAS_OPENBLAS) && GENERATIVEQC_HAS_OPENBLAS)
-    if (!eigen && device_symmetric && n >= 16 && tensor::cpu_dense_provider_available()) {
-      // Preserve reference_eigensolve host observation accounting (e.g. seed_validation).
+#if defined(__EMSCRIPTEN__)
+    const bool fast_eigen_available = tensor::cpu_dense_provider_available();
+#else
+    const bool fast_eigen_available = tensor::cpu_openblas_lapack_built();
+#endif
+    if (!eigen && device_symmetric && n >= 16 && fast_eigen_available) {
+      // Preserve reference_eigensolve host observation accounting (e.g. seed_validation)
+      // while using only cpu_linalg symbols so standalone probes linking cpu_linalg.cpp
+      // without cpu_target_eigen.cpp link cleanly.
       reference::observation::Scope trace("reference_eigensolve", n);
-      return cpu_preliminary_eigen(matrix, nullptr, nullptr, n);
+      const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
+                                       tensor::CpuLinalgThreadOwnership::provider_parallel, 1};
+      auto eig = tensor::cpu_symmetric_eigen(matrix, n, plan);
+      return reference::EigenResult{std::move(eig.values), std::move(eig.vectors)};
     }
 #endif
     reference::observation::Reason reason(eigen ? reference::observation::EigenReason::fallback
