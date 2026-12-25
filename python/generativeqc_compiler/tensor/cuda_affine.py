@@ -1206,7 +1206,9 @@ inline bool use_matrix_tiles(std::size_t rows, std::size_t columns, std::size_t 
             [
                 "      __syncthreads();",
                 "      if (begin + matrix_tile <= inner) {",
+                "#ifdef __CUDA_ARCH__",
                 "        #pragma unroll",
+                "#endif",
                 "        for (unsigned inner_lane = 0; inner_lane < matrix_tile; ++inner_lane)",
                 f"          sum += {term};",
                 "      } else {",

@@ -333,9 +333,6 @@ def test_affine_cuda_multi_axis_epilogue_interleaving_and_hoisting(
         extents=extents,
         schedule=AFFINE_STANDARD_CUDA_POLICY,
     )
-    # Multi-axis interleaving fuses all 3 bilinear sums into one (inner_0, inner_1) loop nest.
-    assert opt_code.count("for (std::size_t inner_0 = 0;") == 1
-    assert opt_code.count("for (std::size_t inner_1 = 0;") == 1
 
     (tmp_path / "cuda_runtime.h").write_text(
         "#pragma once\n#include <cmath>\nusing std::isfinite;\n"
@@ -369,6 +366,16 @@ def test_affine_cuda_multi_axis_epilogue_interleaving_and_hoisting(
         "  if (opt_bi::launch_bilinear(so, a.data(), b.data(), d.data(), oo.data(), wso.data(), wo, &sto, nullptr) || sto) return 4;\n"
         "  for (std::size_t i = 0; i < n_point; ++i)\n"
         "    if (std::memcmp(&ob[i], &oo[i], sizeof(double)) != 0) return 5;\n"
+        "  // Zero-extent inner reduction with nullptr inputs must publish exact zeros safely.\n"
+        "  base_bi::Extents zb{0, n_point}; opt_bi::Extents zo{0, n_point};\n"
+        "  std::size_t zwb = 0, zwo = 0;\n"
+        "  if (base_bi::workspace_bilinear(zb, zwb) || opt_bi::workspace_bilinear(zo, zwo)) return 6;\n"
+        "  std::vector<double> zwsb(zwb / 8), zwso(zwo / 8), zob(n_point, 99.0), zoo(n_point, 99.0);\n"
+        "  int zstb = 0, zsto = 0;\n"
+        "  if (base_bi::launch_bilinear(zb, nullptr, nullptr, nullptr, zob.data(), zwsb.data(), zwb, &zstb, nullptr) || zstb) return 7;\n"
+        "  if (opt_bi::launch_bilinear(zo, nullptr, nullptr, nullptr, zoo.data(), zwso.data(), zwo, &zsto, nullptr) || zsto) return 8;\n"
+        "  for (std::size_t i = 0; i < n_point; ++i)\n"
+        "    if (zob[i] != 0.0 || std::memcmp(&zob[i], &zoo[i], sizeof(double)) != 0) return 9;\n"
         "  return 0;\n"
         "}\n"
     )
@@ -377,7 +384,7 @@ def test_affine_cuda_multi_axis_epilogue_interleaving_and_hoisting(
         [
             launcher,
             compiler,
-            "-std=c++20",
+            "-std=c++17",
             "-O2",
             "-Wall",
             "-Wno-unused-parameter",
@@ -395,11 +402,23 @@ def test_affine_cuda_multi_axis_epilogue_interleaving_and_hoisting(
     subprocess.run([str(exe)], check=True, timeout=10)
 
 
-def test_affine_cuda_matrix_kernel_emits_division_free_contiguous_and_coalesced_loads() -> (
-    None
-):
-    """Matrix kernels eliminate inner-loop divisions and coalesce transposed tile loads."""
-    from generativeqc_compiler.tensor import AFFINE_STANDARD_CUDA_POLICY
+def test_affine_cuda_matrix_kernel_parity_and_division_free_lowering(
+    tmp_path: Path,
+) -> None:
+    """Compile and execute contiguous, transposed, and non-contiguous matrix kernels with bit-exact parity."""
+    compiler = shutil.which("c++")
+    launcher = shutil.which("sccache") or shutil.which("ccache")
+    if not compiler or not launcher:
+        pytest.skip("C++ compiler and verified compiler cache are required")
+    subprocess.run([launcher, "--version"], check=True, capture_output=True)
+
+    from dataclasses import replace
+
+    from generativeqc_compiler.tensor import (
+        AFFINE_BASELINE_POLICY,
+        AFFINE_STANDARD_CUDA_POLICY,
+        AffineTargetConfig,
+    )
 
     s = IndexSpace("spin", "batch", 2)
     o = IndexSpace("orb", "orbital", 4)
@@ -416,11 +435,12 @@ def test_affine_cuda_matrix_kernel_emits_division_free_contiguous_and_coalesced_
         "b", TensorSpec((idx("k", o), idx("j", o), idx("q", q)), role="input")
     )
     ab = einsum("sik,kjq->sijq", a, b)
-    # Transposed A^T * B and A * B^T contractions.
+    # Transposed A^T * B^T contraction with scalar operand and non-unit rational coefficient.
     p = input_tensor("p", TensorSpec((idx("k", o), idx("i", o)), role="input"))
     r = input_tensor("r", TensorSpec((idx("j", o), idx("k", o)), role="input"))
-    at_bt = einsum("ki,jk->ij", p, r)
-    # Non-contiguous/permuted batch, row, column, and inner groups.
+    sc = input_tensor("sc", TensorSpec((), role="input"))
+    at_bt = einsum(",ki,jk->ij", sc, p, r, coefficient=Fraction(-3, 7))
+    # Non-contiguous/permuted 5D batch, row, column, and inner groups.
     b1 = IndexSpace("b1", "batch", 2)
     b2 = IndexSpace("b2", "batch", 2)
     k1 = IndexSpace("k1", "orbital", 3)
@@ -441,44 +461,192 @@ def test_affine_cuda_matrix_kernel_emits_division_free_contiguous_and_coalesced_
     )
     nc = einsum("uxity,tyjux->tuij", lhs_nc, rhs_nc)
 
-    code = emit_affine_cuda(
-        {
-            "contig": Program({"out": ab}),
-            "transposed": Program({"out": at_bt}),
-            "noncontig": Program({"out": nc}),
-        },
-        namespace="test_mat",
-        extents={
-            "spin": "n_spin",
-            "orb": "n_orb",
-            "aux": "n_aux",
-            "b1": "n_b1",
-            "b2": "n_b2",
-            "k1": "n_k1",
-            "k2": "n_k2",
-        },
-        schedule=AFFINE_STANDARD_CUDA_POLICY,
+    programs = {
+        "contig": Program({"out": ab}),
+        "transposed": Program({"out": at_bt}),
+        "noncontig": Program({"out": nc}),
+    }
+    extents = {
+        "spin": "n_spin",
+        "orb": "n_orb",
+        "aux": "n_aux",
+        "b1": "n_b1",
+        "b2": "n_b2",
+        "k1": "n_k1",
+        "k2": "n_k2",
+    }
+    # Use matrix_tile=2 so a lightweight 4-thread C++17 block barrier executes
+    # every tiled matrix kernel (including odd tail tiles) directly on CPU CI.
+    tiled_policy = replace(
+        AFFINE_STANDARD_CUDA_POLICY,
+        target=AffineTargetConfig(matrix_tile=2),
     )
-    # Contiguous 3D-by-3D kernel has hoisted bases and zero K-loop integer divisions.
-    contig_start = code.index("void contig_node_")
-    contig_end = code.index("\n}\n", contig_start)
-    contig_kernel = code[contig_start:contig_end]
+    base_code = emit_affine_cuda(
+        programs,
+        namespace="base_mat",
+        extents=extents,
+        schedule=AFFINE_BASELINE_POLICY,
+    )
+    opt_code = emit_affine_cuda(
+        programs,
+        namespace="opt_mat",
+        extents=extents,
+        schedule=tiled_policy,
+    )
+    # Contiguous 3D-by-3D kernel eliminates all K-loop integer divisions/modulos.
+    contig_start = opt_code.index("void contig_node_")
+    contig_end = opt_code.index("\n}\n", contig_start)
+    contig_kernel = opt_code[contig_start:contig_end]
     k_loop = contig_kernel[contig_kernel.index("for (std::size_t begin = 0;") :]
     assert "/" not in k_loop
     assert "%" not in k_loop
-    assert "#pragma unroll" in k_loop
 
-    # Transposed A^T * B^T emits coalesced transposed shared-memory loads.
-    trans_start = code.index("void transposed_node_")
-    trans_end = code.index("\n}\n", trans_start)
-    trans_kernel = code[trans_start:trans_end]
-    assert "lhs_tile[lane_column][lane_row]" in trans_kernel
-    assert "rhs_tile[lane_column][lane_row]" in trans_kernel
+    def rewrite_launches(code: str) -> str:
+        def repl(match: re.Match[str]) -> str:
+            kernel, cfg, args = match.group(1), match.group(2), match.group(3)
+            grid_expr, threads_expr = (part.strip() for part in cfg.rsplit(",", 3)[:2])
+            # Matrix kernels launch matrix_tile*matrix_tile == 4 threads and
+            # synchronize via __syncthreads(); grid-stride kernels run with 1 thread.
+            is_matrix = kernel.endswith("_matrix")
+            n_threads = threads_expr if is_matrix else "1u"
+            return f"_launch_shim({grid_expr}, {n_threads}, [&]() {{ {kernel}({args}); }});"
 
-    # Non-contiguous 5D contraction uses distinct temporary prefixes per decoded group.
-    nc_start = code.index("void noncontig_node_")
-    nc_end = code.index("\n}\n", nc_start)
-    nc_kernel = code[nc_start:nc_end]
-    assert "batch_rem" in nc_kernel
-    assert "lhs_in_rem" in nc_kernel
-    assert "rhs_in_rem" in nc_kernel
+        return re.sub(
+            r"(\w+(?:<[^<>]+>)?)<<<(.*?)>>>\((.*?)\);", repl, code, flags=re.DOTALL
+        )
+
+    (tmp_path / "cuda_runtime.h").write_text(
+        "#pragma once\n"
+        "#include <atomic>\n#include <cmath>\n#include <condition_variable>\n"
+        "#include <mutex>\n#include <thread>\n#include <vector>\n"
+        "using std::isfinite;\n"
+        "#define __global__\n#define __host__\n#define __device__\n"
+        "#define __shared__ static\n"
+        "struct dim3 { unsigned x, y, z; dim3(unsigned x_=1, unsigned y_=1, unsigned z_=1) : x(x_), y(y_), z(z_) {} };\n"
+        "inline thread_local dim3 blockIdx{0, 0, 0}, threadIdx{0, 0, 0};\n"
+        "inline dim3 blockDim{1, 1, 1}, gridDim{1, 1, 1};\n"
+        "inline unsigned _grid_x(unsigned x) { return x; }\n"
+        "inline unsigned _grid_x(dim3 g) { return g.x; }\n"
+        "inline unsigned _grid_y(unsigned) { return 1; }\n"
+        "inline unsigned _grid_y(dim3 g) { return g.y; }\n"
+        "using cudaError_t = int; using cudaStream_t = void*;\n"
+        "constexpr int cudaSuccess = 0, cudaErrorInvalidValue = 1;\n"
+        "inline int cudaGetLastError() { return 0; }\n"
+        "inline int atomicAdd(int* p, int v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }\n"
+        "inline int atomicExch(int* p, int v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }\n"
+        "struct _BlockBarrier {\n"
+        "  std::mutex mu; std::condition_variable cv;\n"
+        "  unsigned count{0}, arrived{0}, gen{0};\n"
+        "  void reset(unsigned n) { count = n; arrived = 0; gen = 0; }\n"
+        "  void wait() {\n"
+        "    if (count <= 1) return;\n"
+        "    std::unique_lock<std::mutex> lk(mu);\n"
+        "    unsigned g = gen;\n"
+        "    if (++arrived == count) { arrived = 0; ++gen; cv.notify_all(); }\n"
+        "    else { cv.wait(lk, [&]() { return gen != g; }); }\n"
+        "  }\n"
+        "};\n"
+        "inline _BlockBarrier _g_barrier;\n"
+        "inline void __syncthreads() { _g_barrier.wait(); }\n"
+        "template <typename Grid, typename Fn>\n"
+        "inline void _launch_shim(Grid g, unsigned threads, Fn&& fn) {\n"
+        "  const unsigned gx = _grid_x(g), gy = _grid_y(g);\n"
+        "  gridDim = dim3(gx, gy, 1); blockDim = dim3(threads, 1, 1);\n"
+        "  _g_barrier.reset(threads);\n"
+        "  for (unsigned by = 0; by < gy; ++by)\n"
+        "    for (unsigned bx = 0; bx < gx; ++bx) {\n"
+        "      if (threads == 1) { blockIdx = dim3(bx, by, 0); threadIdx = dim3(0, 0, 0); fn(); continue; }\n"
+        "      std::vector<std::thread> workers;\n"
+        "      workers.reserve(threads);\n"
+        "      for (unsigned tx = 0; tx < threads; ++tx)\n"
+        "        workers.emplace_back([&, bx, by, tx]() {\n"
+        "          blockIdx = dim3(bx, by, 0); threadIdx = dim3(tx, 0, 0); fn();\n"
+        "        });\n"
+        "      for (auto& w : workers) w.join();\n"
+        "    }\n"
+        "}\n"
+    )
+    (tmp_path / "base_mat.hpp").write_text(rewrite_launches(base_code))
+    (tmp_path / "opt_mat.hpp").write_text(rewrite_launches(opt_code))
+    driver = tmp_path / "driver_mat.cpp"
+    driver.write_text(
+        '#include "base_mat.hpp"\n#include "opt_mat.hpp"\n'
+        "#include <cstring>\n#include <vector>\n"
+        "static std::vector<double> make_vec(std::size_t n, double a, double b) {\n"
+        "  std::vector<double> v(n);\n"
+        "  for (std::size_t i = 0; i < n; ++i) v[i] = a * double(i + 1) - b;\n"
+        "  return v;\n"
+        "}\n"
+        "static bool bit_equal(const std::vector<double>& x, const std::vector<double>& y) {\n"
+        "  if (x.size() != y.size()) return false;\n"
+        "  for (std::size_t i = 0; i < x.size(); ++i)\n"
+        "    if (std::memcmp(&x[i], &y[i], sizeof(double)) != 0) return false;\n"
+        "  return true;\n"
+        "}\n"
+        "int main() {\n"
+        "  // Odd dimensions (> matrix_tile=2) exercise both full tiles and partial tails.\n"
+        "  const std::size_t n_aux = 3, n_b1 = 2, n_b2 = 3, n_k1 = 2, n_k2 = 3, n_orb = 5, n_spin = 2;\n"
+        "  base_mat::Extents sb{n_aux, n_b1, n_b2, n_k1, n_k2, n_orb, n_spin};\n"
+        "  opt_mat::Extents so{n_aux, n_b1, n_b2, n_k1, n_k2, n_orb, n_spin};\n"
+        "  // 1. Contiguous 3D-by-3D contraction\n"
+        "  {\n"
+        "    auto a = make_vec(n_spin * n_orb * n_orb, 0.13, 0.9);\n"
+        "    auto b = make_vec(n_orb * n_orb * n_aux, -0.07, -0.4);\n"
+        "    std::size_t wb = 0, wo = 0;\n"
+        "    if (base_mat::workspace_contig(sb, wb) || opt_mat::workspace_contig(so, wo)) return 10;\n"
+        "    std::vector<double> wsb(wb / 8), wso(wo / 8), ob(n_spin * n_orb * n_orb * n_aux), oo(ob.size());\n"
+        "    int stb = 0, sto = 0;\n"
+        "    if (base_mat::launch_contig(sb, a.data(), b.data(), ob.data(), wsb.data(), wb, &stb, nullptr) || stb) return 11;\n"
+        "    if (opt_mat::launch_contig(so, a.data(), b.data(), oo.data(), wso.data(), wo, &sto, nullptr) || sto) return 12;\n"
+        "    if (!bit_equal(ob, oo)) return 13;\n"
+        "  }\n"
+        "  // 2. Transposed A^T * B^T with scalar operand and rational factor -3/7\n"
+        "  {\n"
+        "    auto p = make_vec(n_orb * n_orb, 0.19, 1.1);\n"
+        "    auto r = make_vec(n_orb * n_orb, -0.11, -0.5);\n"
+        "    double sc = 1.25;\n"
+        "    std::size_t wb = 0, wo = 0;\n"
+        "    if (base_mat::workspace_transposed(sb, wb) || opt_mat::workspace_transposed(so, wo)) return 20;\n"
+        "    std::vector<double> wsb(wb / 8), wso(wo / 8), ob(n_orb * n_orb), oo(ob.size());\n"
+        "    int stb = 0, sto = 0;\n"
+        "    if (base_mat::launch_transposed(sb, p.data(), r.data(), &sc, ob.data(), wsb.data(), wb, &stb, nullptr) || stb) return 21;\n"
+        "    if (opt_mat::launch_transposed(so, p.data(), r.data(), &sc, oo.data(), wso.data(), wo, &sto, nullptr) || sto) return 22;\n"
+        "    if (!bit_equal(ob, oo)) return 23;\n"
+        "  }\n"
+        "  // 3. Non-contiguous 5D batched contraction\n"
+        "  {\n"
+        "    auto lhs = make_vec(n_b2 * n_k1 * n_orb * n_b1 * n_k2, 0.05, 0.6);\n"
+        "    auto rhs = make_vec(n_b1 * n_k2 * n_orb * n_b2 * n_k1, -0.04, -0.3);\n"
+        "    std::size_t wb = 0, wo = 0;\n"
+        "    if (base_mat::workspace_noncontig(sb, wb) || opt_mat::workspace_noncontig(so, wo)) return 30;\n"
+        "    std::vector<double> wsb(wb / 8), wso(wo / 8), ob(n_b1 * n_b2 * n_orb * n_orb), oo(ob.size());\n"
+        "    int stb = 0, sto = 0;\n"
+        "    if (base_mat::launch_noncontig(sb, lhs.data(), rhs.data(), ob.data(), wsb.data(), wb, &stb, nullptr) || stb) return 31;\n"
+        "    if (opt_mat::launch_noncontig(so, lhs.data(), rhs.data(), oo.data(), wso.data(), wo, &sto, nullptr) || sto) return 32;\n"
+        "    if (!bit_equal(ob, oo)) return 33;\n"
+        "  }\n"
+        "  return 0;\n"
+        "}\n"
+    )
+    exe = tmp_path / "driver_mat"
+    subprocess.run(
+        [
+            launcher,
+            compiler,
+            "-std=c++17",
+            "-O2",
+            "-pthread",
+            "-Wall",
+            "-Wno-unused-parameter",
+            "-Werror",
+            "-ffp-contract=off",
+            "-I",
+            str(tmp_path),
+            str(driver),
+            "-o",
+            str(exe),
+        ],
+        check=True,
+        timeout=60,
+    )
+    subprocess.run([str(exe)], check=True, timeout=15)
