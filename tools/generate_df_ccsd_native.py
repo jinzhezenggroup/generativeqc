@@ -25,6 +25,7 @@ from generativeqc_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
     CudaKernelPool,
     add_cross_size_arena_argument,
+    cpu_linalg_include_guard,
     cross_size_arena_candidate,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
@@ -145,6 +146,7 @@ def cpu_header() -> str:
         "#include <cmath>",
         "#include <initializer_list>",
         '#include "posthf/capacity.hpp"',
+        cpu_linalg_include_guard(),
         "namespace generativeqc::cc::generated::df {",
         "using posthf::checked_add;",
         "using posthf::checked_mul;",

@@ -2,12 +2,30 @@
 
 Lowers symbolic-extent TensorIR DAGs into checked C++ functions backed by a
 compiler-planned symbolic arena without specializing concrete orbital extents.
+
+Performance architecture (backend-neutral, universal across all TensorIR
+programs):
+- Binary contractions with a valid :class:`~generativeqc_compiler.tensor.cuda_gemm.GemmContract`
+  lower to direct, direct-swap (``C^T = B^T A^T``), batched, or pack-on-the-fly
+  DGEMM calls.  Inside ``libgenerativeqc`` (``GENERATIVEQC_BUILDING_LIBRARY``
+  with ``tensor/cpu_linalg.hpp`` visible), DGEMM dispatches directly to
+  ``::generativeqc::tensor::cpu_gemm`` (OpenBLAS / MKL / Eigen WASM SIMD128);
+  standalone header builds use a self-contained cache-blocked, OpenMP-parallel,
+  SIMD-auto-vectorizable DGEMM kernel with zero external link dependencies.
+- Multi-axis operations (``transpose``, ``broadcast``, ``slice``, ``reduce``,
+  ``scatter_add``, and general ``einsum``) emit division-free nested coordinate
+  loops instead of per-element 64-bit ``rem % dim`` integer divisions.
+- Finiteness and zero-denominator checks are hoisted out of inner loops via
+  OpenMP-reducible integer flags so GCC/Clang can auto-vectorize and
+  parallelize elementwise and tensor-movement kernels while preserving
+  fail-closed exception contracts.
 """
 
 from __future__ import annotations
 
 import typing
 
+from .cuda_gemm import gemm_contract
 from .native_dynamic_common import (
     arena_plan,
     canonical_d2_consumer,
@@ -28,21 +46,494 @@ from .native_dynamic_common import (
 )
 
 if typing.TYPE_CHECKING:
+    from .cuda_gemm import GemmContract
     from .iteration_reuse import IterationReusePlan
     from .program import Program
 
 
-def emit_cpu_node(
-    node: typing.Any, number: int, names: dict[int, str], *, storage: str
+def _shared_helper_definitions(indent: str = "") -> list[str]:
+    """Return shared ``DynScratch`` + DGEMM kernel definitions (header or local scope)."""
+    return [
+        f"{indent}struct DynScratch {{",
+        f"{indent}  double* p = nullptr;",
+        f"{indent}  std::size_t cap = 0;",
+        f"{indent}  double* get(std::size_t count) {{",
+        f"{indent}    if (count > cap) {{",
+        f"{indent}      double* next = new double[count];",
+        f"{indent}      delete[] p;",
+        f"{indent}      p = next;",
+        f"{indent}      cap = count;",
+        f"{indent}    }}",
+        f"{indent}    return count ? p : nullptr;",
+        f"{indent}  }}",
+        f"{indent}  ~DynScratch() {{ delete[] p; }}",
+        f"{indent}  DynScratch() = default;",
+        f"{indent}  DynScratch(const DynScratch&) = delete;",
+        f"{indent}  DynScratch& operator=(const DynScratch&) = delete;",
+        f"{indent}}};",
+        f"{indent}inline void dynamic_dgemm_tile(char ta, std::size_t m, std::size_t n,",
+        f"{indent}                               std::size_t k, double alpha, const double* a,",
+        f"{indent}                               const double* b_rm, double* c,",
+        f"{indent}                               std::size_t i0, std::size_t i1) {{",
+        f"{indent}  constexpr std::size_t kTile = 64;",
+        f"{indent}  std::fill_n(c + i0 * n, (i1 - i0) * n, 0.0);",
+        f"{indent}  double acc[kTile];",
+        f"{indent}  for (std::size_t kk = 0; kk < k; kk += kTile) {{",
+        f"{indent}    const std::size_t kmax = kk + kTile < k ? kk + kTile : k;",
+        f"{indent}    const std::size_t kb = kmax - kk;",
+        f"{indent}    for (std::size_t jj = 0; jj < n; jj += kTile) {{",
+        f"{indent}      const std::size_t jmax = jj + kTile < n ? jj + kTile : n;",
+        f"{indent}      const std::size_t jb = jmax - jj;",
+        f"{indent}      for (std::size_t i = i0; i < i1; ++i) {{",
+        f"{indent}        double* ci = c + i * n + jj;",
+        f"{indent}        for (std::size_t j = 0; j < jb; ++j) acc[j] = ci[j];",
+        f"{indent}        if (ta == 'N') {{",
+        f"{indent}          const double* ai = a + i * k + kk;",
+        f"{indent}          for (std::size_t p = 0; p < kb; ++p) {{",
+        f"{indent}            const double av = ai[p];",
+        f"{indent}            const double* bp = b_rm + (kk + p) * n + jj;",
+        f"{indent}            for (std::size_t j = 0; j < jb; ++j) acc[j] += av * bp[j];",
+        f"{indent}          }}",
+        f"{indent}        }} else {{",
+        f"{indent}          for (std::size_t p = 0; p < kb; ++p) {{",
+        f"{indent}            const double av = a[(kk + p) * m + i];",
+        f"{indent}            const double* bp = b_rm + (kk + p) * n + jj;",
+        f"{indent}            for (std::size_t j = 0; j < jb; ++j) acc[j] += av * bp[j];",
+        f"{indent}          }}",
+        f"{indent}        }}",
+        f"{indent}        for (std::size_t j = 0; j < jb; ++j) ci[j] = acc[j];",
+        f"{indent}      }}",
+        f"{indent}    }}",
+        f"{indent}  }}",
+        f"{indent}  if (alpha != 1.0) {{",
+        f"{indent}    const std::size_t count = (i1 - i0) * n;",
+        f"{indent}    double* ci = c + i0 * n;",
+        f"{indent}    for (std::size_t idx = 0; idx < count; ++idx) ci[idx] *= alpha;",
+        f"{indent}  }}",
+        f"{indent}}}",
+        f"{indent}inline void dynamic_dgemm_seq(char ta, char tb, std::size_t m, std::size_t n,",
+        f"{indent}                              std::size_t k, double alpha, const double* a,",
+        f"{indent}                              const double* b, double* c, DynScratch* bt_scratch = nullptr) {{",
+        f"{indent}  if (!m || !n) return;",
+        f"{indent}  if (!k) {{ std::fill_n(c, m * n, 0.0); return; }}",
+        "#if defined(GENERATIVEQC_BUILDING_LIBRARY) && defined(GENERATIVEQC_TENSOR_CPU_LINALG_HPP)",
+        f"{indent}  (void)bt_scratch;",
+        f"{indent}  ::generativeqc::tensor::cpu_gemm(ta, tb, m, n, k, a, b, c, alpha, 0.0);",
+        "#else",
+        f"{indent}  DynScratch local_bt;",
+        f"{indent}  const double* b_rm = b;",
+        f"{indent}  if (tb == 'T') {{",
+        f"{indent}    double* bt = (bt_scratch ? bt_scratch : &local_bt)->get(k * n);",
+        f"{indent}    constexpr std::size_t kT = 32;",
+        f"{indent}    for (std::size_t jj = 0; jj < n; jj += kT) {{",
+        f"{indent}      const std::size_t jmax = jj + kT < n ? jj + kT : n;",
+        f"{indent}      for (std::size_t kk = 0; kk < k; kk += kT) {{",
+        f"{indent}        const std::size_t kmax = kk + kT < k ? kk + kT : k;",
+        f"{indent}        for (std::size_t j = jj; j < jmax; ++j) {{",
+        f"{indent}          const double* bj = b + j * k;",
+        f"{indent}          for (std::size_t p = kk; p < kmax; ++p) bt[p * n + j] = bj[p];",
+        f"{indent}        }}",
+        f"{indent}      }}",
+        f"{indent}    }}",
+        f"{indent}    b_rm = bt;",
+        f"{indent}  }}",
+        f"{indent}  constexpr std::size_t kRowTile = 64;",
+        f"{indent}  for (std::size_t ii = 0; ii < m; ii += kRowTile) {{",
+        f"{indent}    const std::size_t imax = ii + kRowTile < m ? ii + kRowTile : m;",
+        f"{indent}    dynamic_dgemm_tile(ta, m, n, k, alpha, a, b_rm, c, ii, imax);",
+        f"{indent}  }}",
+        "#endif",
+        f"{indent}}}",
+        f"{indent}inline void dynamic_dgemm(char ta, char tb, std::size_t m, std::size_t n,",
+        f"{indent}                          std::size_t k, double alpha, const double* a,",
+        f"{indent}                          const double* b, double* c, DynScratch& bt_scratch) {{",
+        f"{indent}  if (!m || !n) return;",
+        f"{indent}  if (!k) {{ std::fill_n(c, m * n, 0.0); return; }}",
+        "#if defined(GENERATIVEQC_BUILDING_LIBRARY) && defined(GENERATIVEQC_TENSOR_CPU_LINALG_HPP)",
+        f"{indent}  (void)bt_scratch;",
+        f"{indent}  ::generativeqc::tensor::cpu_gemm(ta, tb, m, n, k, a, b, c, alpha, 0.0);",
+        f"{indent}  return;",
+        "#else",
+        "#ifdef _OPENMP",
+        f"{indent}  const double work = static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(k);",
+        f"{indent}  if (m >= 16 && work >= 262144.0) {{",
+        f"{indent}    const double* b_rm = b;",
+        f"{indent}    if (tb == 'T') {{",
+        f"{indent}      double* bt = bt_scratch.get(k * n);",
+        f"{indent}      constexpr std::size_t kT = 32;",
+        f"{indent}      const std::size_t jblocks = (n + kT - 1) / kT;",
+        "#pragma omp parallel for schedule(static) if (k * n >= 32768)",
+        f"{indent}      for (std::size_t jb = 0; jb < jblocks; ++jb) {{",
+        f"{indent}        const std::size_t jj = jb * kT;",
+        f"{indent}        const std::size_t jmax = jj + kT < n ? jj + kT : n;",
+        f"{indent}        for (std::size_t kk = 0; kk < k; kk += kT) {{",
+        f"{indent}          const std::size_t kmax = kk + kT < k ? kk + kT : k;",
+        f"{indent}          for (std::size_t j = jj; j < jmax; ++j) {{",
+        f"{indent}            const double* bj = b + j * k;",
+        f"{indent}            for (std::size_t p = kk; p < kmax; ++p) bt[p * n + j] = bj[p];",
+        f"{indent}          }}",
+        f"{indent}        }}",
+        f"{indent}      }}",
+        f"{indent}      b_rm = bt;",
+        f"{indent}    }}",
+        f"{indent}    constexpr std::size_t kChunk = 16;",
+        f"{indent}    const std::size_t blocks = (m + kChunk - 1) / kChunk;",
+        "#pragma omp parallel for schedule(static)",
+        f"{indent}    for (std::size_t blk = 0; blk < blocks; ++blk) {{",
+        f"{indent}      const std::size_t i0 = blk * kChunk;",
+        f"{indent}      const std::size_t i1 = (i0 + kChunk < m) ? (i0 + kChunk) : m;",
+        f"{indent}      dynamic_dgemm_tile(ta, m, n, k, alpha, a, b_rm, c, i0, i1);",
+        f"{indent}    }}",
+        f"{indent}    return;",
+        f"{indent}  }}",
+        "#endif",
+        f"{indent}  dynamic_dgemm_seq(ta, tb, m, n, k, alpha, a, b, c, &bt_scratch);",
+        "#endif",
+        f"{indent}}}",
+    ]
+
+
+def cpu_linalg_include_guard() -> str:
+    """Return header-scope prelude exposing ``cpu_gemm`` and shared DGEMM helpers once.
+
+    Standalone compiler probes and owner tests compile generated headers
+    without linking ``src/tensor/cpu_linalg.cpp`` (and without defining
+    ``GENERATIVEQC_BUILDING_LIBRARY``), so the BLAS include stays inactive there
+    while enabling OpenBLAS/MKL/Eigen dispatch across full ``libgenerativeqc``
+    builds.  The shared ``generativeqc::tensor::dynamic_cpu_detail`` helpers are
+    emitted once per translation unit so multi-function generated headers avoid
+    duplicating the blocked DGEMM kernel inside every evaluator function.
+    """
+    return "\n".join(
+        [
+            "#if defined(GENERATIVEQC_BUILDING_LIBRARY) && !defined(__CUDACC__)",
+            '#include "tensor/cpu_linalg.hpp"',
+            "#endif",
+            "#ifndef __CUDACC__",
+            "#ifndef GENERATIVEQC_NATIVE_DYNAMIC_CPU_HELPERS_DEFINED",
+            "#define GENERATIVEQC_NATIVE_DYNAMIC_CPU_HELPERS_DEFINED 1",
+            "namespace generativeqc::tensor::dynamic_cpu_detail {",
+            *_shared_helper_definitions(""),
+            "}  // namespace generativeqc::tensor::dynamic_cpu_detail",
+            "#endif",
+            "#endif",
+        ]
+    )
+
+
+def _group_extent(labels: tuple[int, ...], dims: dict[int, str]) -> str:
+    """Return a checked symbolic product expression for a label group."""
+    if not labels:
+        return "1"
+    if len(labels) == 1:
+        return dims[labels[0]]
+    return "checked_product({" + ",".join(dims[label] for label in labels) + "})"
+
+
+def _flat_index_for_order(order: tuple[int, ...], dims: dict[int, str]) -> str:
+    """Return a row-major flat offset expression for ``order`` using ``l{label}`` vars."""
+    if not order:
+        return "0"
+    index = f"l{order[0]}"
+    for label in order[1:]:
+        index = f"({index}*{dims[label]}+l{label})"
+    return index
+
+
+def _classify_cpu_gemm(
+    node: typing.Any,
+) -> tuple[GemmContract, str, str, bool, bool, bool, bool] | None:
+    """Classify a binary ``einsum`` for GEMM lowering.
+
+    Returns ``(contract, ta, tb, pack_a, pack_b, swap_output, unpack_c)`` when
+    ``node`` is a binary contraction with non-empty ``k_labels`` and at least
+    one output/matrix axis (covering GEMM, batched GEMM, and GEMV).
+    """
+    if node.op != "einsum" or len(node.inputs) != 2:
+        return None
+    g = gemm_contract(node)
+    if g is None or not g.k_labels or (not g.m_labels and not g.n_labels):
+        return None
+    a_n = g.batch_labels + g.m_labels + g.k_labels
+    a_t = g.batch_labels + g.k_labels + g.m_labels
+    b_n = g.batch_labels + g.k_labels + g.n_labels
+    b_t = g.batch_labels + g.n_labels + g.k_labels
+    c_dir = g.batch_labels + g.m_labels + g.n_labels
+    c_swap = g.batch_labels + g.n_labels + g.m_labels
+
+    if g.a_labels == a_n:
+        ta, pack_a = "N", False
+    elif g.a_labels == a_t:
+        ta, pack_a = "T", False
+    else:
+        ta, pack_a = "N", True
+
+    if g.b_labels == b_n:
+        tb, pack_b = "N", False
+    elif g.b_labels == b_t:
+        tb, pack_b = "T", False
+    else:
+        tb, pack_b = "N", True
+
+    if g.output_labels == c_dir:
+        swap_output, unpack_c = False, False
+    elif g.output_labels == c_swap:
+        swap_output, unpack_c = True, False
+    else:
+        swap_output, unpack_c = False, True
+
+    return g, ta, tb, pack_a, pack_b, swap_output, unpack_c
+
+
+def _emit_label_permute_loop(
+    dst_ptr: str,
+    src_ptr: str,
+    dst_labels: tuple[int, ...],
+    src_labels: tuple[int, ...],
+    dims: dict[int, str],
+    total_size_var: str,
+    indent: str,
 ) -> list[str]:
-    """Emit checked C++ loop code for one dynamic-shape TensorIR node."""
+    """Emit a division-free nested OpenMP loop copying ``src_labels`` into ``dst_labels``."""
+    if not dst_labels:
+        return [f"{indent}{dst_ptr}[0]={src_ptr}[0];"]
+    l0 = dst_labels[0]
+    d0 = dims[l0]
+    stride0 = (
+        "*".join(dims[lb] for lb in dst_labels[1:]) if len(dst_labels) > 1 else "1"
+    )
+    lines = [
+        f"{indent}#ifdef _OPENMP",
+        f"{indent}#pragma omp parallel for schedule(static) if ({total_size_var}>=32768)",
+        f"{indent}#endif",
+        f"{indent}for(std::size_t l{l0}=0;l{l0}<{d0};++l{l0}){{",
+        f"{indent}  std::size_t flat=l{l0}*({stride0});",
+    ]
+    cur = indent + "  "
+    for label in dst_labels[1:]:
+        lines.append(
+            f"{cur}for(std::size_t l{label}=0;l{label}<{dims[label]};++l{label}){{"
+        )
+        cur += "  "
+    src_idx = _flat_index_for_order(src_labels, dims)
+    lines.append(f"{cur}{dst_ptr}[flat++]={src_ptr}[{src_idx}];")
+    for _ in dst_labels[1:]:
+        cur = cur[:-2]
+        lines.append(f"{cur}}}")
+    lines.append(f"{indent}}}")
+    return lines
+
+
+def _local_helper_definitions(*, needs_gemm: bool, needs_buf: bool) -> list[str]:
+    """Derive local-scope ``DynScratch``/DGEMM lambdas from the single shared template."""
+    lines: list[str] = []
+    shared = _shared_helper_definitions("  ")
+    struct_end = shared.index("  };") + 1
+    if needs_buf or needs_gemm:
+        lines += shared[:struct_end]
+    if needs_gemm:
+        for line in shared[struct_end:]:
+            if line.startswith("  inline void dynamic_dgemm_tile("):
+                lines.append(
+                    line.replace(
+                        "  inline void dynamic_dgemm_tile(",
+                        "  auto dynamic_dgemm_tile = [](",
+                        1,
+                    )
+                )
+            elif line.startswith("  inline void dynamic_dgemm_seq("):
+                lines.append(
+                    line.replace(
+                        "  inline void dynamic_dgemm_seq(",
+                        "  auto dynamic_dgemm_seq = [&](",
+                        1,
+                    )
+                )
+            elif line.startswith("  inline void dynamic_dgemm("):
+                lines.append(
+                    line.replace(
+                        "  inline void dynamic_dgemm(",
+                        "  auto dynamic_dgemm = [&](",
+                        1,
+                    )
+                )
+            elif line == "  }":
+                lines.append("  };")
+            else:
+                lines.append(line)
+        lines += [
+            "  (void)dynamic_dgemm_tile;",
+            "  (void)dynamic_dgemm;",
+            "  (void)dynamic_dgemm_seq;",
+        ]
+    return lines
+
+
+def _emit_cpu_helpers(*, needs_gemm: bool, needs_buf: bool) -> list[str]:
+    """Bind header-shared DGEMM/scratch helpers or emit local fallbacks for standalone snippets."""
+    if not needs_gemm and not needs_buf:
+        return []
+    return [
+        "#ifdef GENERATIVEQC_NATIVE_DYNAMIC_CPU_HELPERS_DEFINED",
+        "  using ::generativeqc::tensor::dynamic_cpu_detail::DynScratch;",
+        *(
+            [
+                "  using ::generativeqc::tensor::dynamic_cpu_detail::dynamic_dgemm;",
+                "  using ::generativeqc::tensor::dynamic_cpu_detail::dynamic_dgemm_seq;",
+            ]
+            if needs_gemm
+            else []
+        ),
+        "#else",
+        *_local_helper_definitions(needs_gemm=needs_gemm, needs_buf=needs_buf),
+        "#endif",
+        *(["  DynScratch dyn_a, dyn_b, dyn_c;"] if needs_buf else []),
+        *(["  DynScratch dyn_bt;"] if needs_gemm else []),
+        *(["  (void)dyn_a; (void)dyn_b; (void)dyn_c;"] if needs_buf else []),
+        *(["  (void)dyn_bt;"] if needs_gemm else []),
+    ]
+
+
+def _emit_cpu_einsum_gemm(
+    node: typing.Any,
+    out: str,
+    size: str,
+    names: dict[int, str],
+    classification: tuple[GemmContract, str, str, bool, bool, bool, bool],
+) -> list[str]:
+    """Emit direct, direct-swap, batched, or pack-on-the-fly DGEMM for one einsum."""
+    g, ta, tb, pack_a, pack_b, swap_output, unpack_c = classification
+    dims = label_dims(node)
+    a_name = names[node.inputs[0]._emit_index]
+    b_name = names[node.inputs[1]._emit_index]
+    alpha = fraction_literal(node.attrs["coefficient"])
+    m_ext = _group_extent(g.m_labels, dims)
+    n_ext = _group_extent(g.n_labels, dims)
+    k_ext = _group_extent(g.k_labels, dims)
+    batch_ext = _group_extent(g.batch_labels, dims) if g.batch_labels else "1"
+    a_order = g.batch_labels + g.m_labels + g.k_labels
+    b_order = g.batch_labels + g.k_labels + g.n_labels
+    c_order = g.batch_labels + g.m_labels + g.n_labels
+
+    lines = [
+        "  {",
+        f"    const std::size_t out_sz={size};",
+        "    if(out_sz){",
+        f"      const std::size_t dm={m_ext};",
+        f"      const std::size_t dn={n_ext};",
+        f"      const std::size_t dk={k_ext};",
+        *([f"      const std::size_t db={batch_ext};"] if g.batch_labels else []),
+        "      if(!dk){",
+        f"        std::fill_n({out},out_sz,0.0);",
+        "      }else{",
+    ]
+
+    if pack_a:
+        lines += [
+            f"        const std::size_t a_sz={size_expr(node.inputs[0].spec)};",
+            "        double* a_pack=dyn_a.get(a_sz);",
+            *_emit_label_permute_loop(
+                "a_pack", a_name, a_order, g.a_labels, dims, "a_sz", "        "
+            ),
+            "        const double* a_ptr=a_pack;",
+        ]
+    else:
+        lines.append(f"        const double* a_ptr={a_name};")
+
+    if pack_b:
+        lines += [
+            f"        const std::size_t b_sz={size_expr(node.inputs[1].spec)};",
+            "        double* b_pack=dyn_b.get(b_sz);",
+            *_emit_label_permute_loop(
+                "b_pack", b_name, b_order, g.b_labels, dims, "b_sz", "        "
+            ),
+            "        const double* b_ptr=b_pack;",
+        ]
+    else:
+        lines.append(f"        const double* b_ptr={b_name};")
+
+    if unpack_c:
+        lines += [
+            "        double* c_ptr=dyn_c.get(out_sz);",
+        ]
+    else:
+        lines.append(f"        double* c_ptr={out};")
+
+    if swap_output:
+        eff_ta = "T" if tb == "N" else "N"
+        eff_tb = "T" if ta == "N" else "N"
+        eff_m, eff_n = "dn", "dm"
+        eff_a, eff_b = "b_ptr", "a_ptr"
+        a_stride, b_stride = "dk*dn", "dm*dk"
+    else:
+        eff_ta, eff_tb = ta, tb
+        eff_m, eff_n = "dm", "dn"
+        eff_a, eff_b = "a_ptr", "b_ptr"
+        a_stride, b_stride = "dm*dk", "dk*dn"
+
+    if g.batch_labels:
+        lines += [
+            f"        const std::size_t sa={a_stride};",
+            f"        const std::size_t sb={b_stride};",
+            "        const std::size_t sc=dm*dn;",
+            "        const double bwork=static_cast<double>(dm)*static_cast<double>(dn)*static_cast<double>(dk);",
+            "        #ifdef _OPENMP",
+            "        #pragma omp parallel for schedule(static) if (db>=2 && db*bwork>=65536.0)",
+            "        #endif",
+            "        for(std::size_t bi=0;bi<db;++bi){",
+            f"          dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,c_ptr+bi*sc);",
+            "        }",
+            "        (void)bwork;",
+        ]
+    else:
+        lines.append(
+            f"        dynamic_dgemm('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a},{eff_b},c_ptr,dyn_bt);"
+        )
+
+    if unpack_c:
+        lines += _emit_label_permute_loop(
+            out, "c_ptr", g.output_labels, c_order, dims, "out_sz", "        "
+        )
+
+    lines += [
+        "      }",
+        "      int nonfinite=0;",
+        "      #ifdef _OPENMP",
+        "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
+        "      #endif",
+        "      for(std::size_t i=0;i<out_sz;++i){",
+        f"        nonfinite|=!std::isfinite({out}[i])?1:0;",
+        "      }",
+        '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD einsum");',
+        "    }",
+        "  }",
+    ]
+    return lines
+
+
+def emit_cpu_node(
+    node: typing.Any,
+    number: int,
+    names: dict[int, str],
+    *,
+    storage: str,
+    use_gemm_helper: bool = False,
+) -> list[str]:
+    """Emit checked C++ loop/GEMM code for one dynamic-shape TensorIR node."""
     out = names[number]
     size = size_expr(node.spec)
     lines = [f"  double* {out}={storage};"]
     if node.op == "constant":
-        lines.append(
-            f"for(std::size_t flat=0;flat<{size};++flat){out}[flat]={runtime_constant(node)};"
-        )
+        val = runtime_constant(node)
+        lines += [
+            "  {",
+            f"    const std::size_t n_elem={size};",
+            "    #ifdef _OPENMP",
+            "    #pragma omp parallel for schedule(static) if (n_elem>=16384)",
+            "    #endif",
+            f"    for(std::size_t flat=0;flat<n_elem;++flat){out}[flat]={val};",
+            "  }",
+        ]
     elif node.op == "add":
         terms = []
         for source, coefficient in zip(
@@ -52,25 +543,41 @@ def emit_cpu_node(
                 f"{fraction_literal(coefficient)}*{names[source._emit_index]}[i]"
             )
         lines += [
-            f"  for(std::size_t i=0;i<{size};++i){{",
-            f"    const double value={' + '.join(terms)};",
-            '    if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD add");',
-            f"    {out}[i]=value;",
+            "  {",
+            f"    const std::size_t n_elem={size};",
+            "    int nonfinite=0;",
+            "    #ifdef _OPENMP",
+            "    #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (n_elem>=32768)",
+            "    #endif",
+            "    for(std::size_t i=0;i<n_elem;++i){",
+            f"      const double value={' + '.join(terms)};",
+            f"      {out}[i]=value;",
+            "      nonfinite|=!std::isfinite(value)?1:0;",
+            "    }",
+            '    if(nonfinite) throw std::runtime_error("nonfinite RCCSD add");',
             "  }",
         ]
     elif node.op == "reshape":
         source = node.inputs[0]
         lines += [
-            f'if({size_expr(source.spec)}!={size}) throw std::invalid_argument("runtime reshape size mismatch");',
-            f"if({size})std::copy_n({names[source._emit_index]},{size},{out});",
+            f'  if({size_expr(source.spec)}!={size}) throw std::invalid_argument("runtime reshape size mismatch");',
+            f"  if({size})std::copy_n({names[source._emit_index]},{size},{out});",
         ]
     elif node.op == "multiply":
         a, b = (names[x._emit_index] for x in node.inputs)
         lines += [
-            f"  for(std::size_t i=0;i<{size};++i){{",
-            f"    const double value={a}[i]*{b}[i];",
-            '    if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD multiply");',
-            f"    {out}[i]=value;",
+            "  {",
+            f"    const std::size_t n_elem={size};",
+            "    int nonfinite=0;",
+            "    #ifdef _OPENMP",
+            "    #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (n_elem>=32768)",
+            "    #endif",
+            "    for(std::size_t i=0;i<n_elem;++i){",
+            f"      const double value={a}[i]*{b}[i];",
+            f"      {out}[i]=value;",
+            "      nonfinite|=!std::isfinite(value)?1:0;",
+            "    }",
+            '    if(nonfinite) throw std::runtime_error("nonfinite RCCSD multiply");',
             "  }",
         ]
     elif node.op == "divide":
@@ -82,106 +589,218 @@ def emit_cpu_node(
                 f"i,o,v,inputs.canonical_eps,inputs.canonical_level_shift) : {denominator})"
             )
         lines += [
-            f"  for(std::size_t i=0;i<{size};++i){{",
-            f"    const double denominator={denominator};",
-            '    if(denominator==0.0) throw std::runtime_error("zero RCCSD denominator");',
-            f"    const double value={a}[i]/denominator;",
-            '    if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD divide");',
-            f"    {out}[i]=value;",
+            "  {",
+            f"    const std::size_t n_elem={size};",
+            "    int zero_denom=0;",
+            "    int nonfinite=0;",
+            "    #ifdef _OPENMP",
+            "    #pragma omp parallel for schedule(static) reduction(|:zero_denom,nonfinite) if (n_elem>=32768)",
+            "    #endif",
+            "    for(std::size_t i=0;i<n_elem;++i){",
+            f"      const double denominator={denominator};",
+            "      if(denominator==0.0){",
+            "        zero_denom=1;",
+            f"        {out}[i]=0.0;",
+            "      }else{",
+            f"        const double value={a}[i]/denominator;",
+            f"        {out}[i]=value;",
+            "        nonfinite|=!std::isfinite(value)?1:0;",
+            "      }",
+            "    }",
+            '    if(zero_denom) throw std::runtime_error("zero RCCSD denominator");',
+            '    if(nonfinite) throw std::runtime_error("nonfinite RCCSD divide");',
             "  }",
         ]
     elif node.op == "scaled_bilinear":
         args = [names[x._emit_index] for x in node.inputs]
         lines += [
-            f"  for(std::size_t i=0;i<{size};++i){{",
-            "    double value=0.0;",
-            (
-                f"    if(!generated_scaled_bilinear({','.join(f'{arg}[i]' for arg in args)},value)) "
-                'throw std::runtime_error("nonfinite RCCSD scaled_bilinear");'
-            ),
-            f"    {out}[i]=value;",
+            "  {",
+            f"    const std::size_t n_elem={size};",
+            "    int nonfinite=0;",
+            "    #ifdef _OPENMP",
+            "    #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (n_elem>=32768)",
+            "    #endif",
+            "    for(std::size_t i=0;i<n_elem;++i){",
+            "      double value=0.0;",
+            f"      if(!generated_scaled_bilinear({','.join(f'{arg}[i]' for arg in args)},value)) nonfinite=1;",
+            f"      {out}[i]=value;",
+            "    }",
+            '    if(nonfinite) throw std::runtime_error("nonfinite RCCSD scaled_bilinear");',
             "  }",
         ]
     elif node.op == "einsum":
+        if use_gemm_helper:
+            gemm_info = _classify_cpu_gemm(node)
+            if gemm_info is not None:
+                return lines + _emit_cpu_einsum_gemm(node, out, size, names, gemm_info)
         labels = node.attrs["labels"]
         output = tuple(node.attrs["output"])
         dims = label_dims(node)
         all_labels = sorted(dims)
         reduced = [label for label in all_labels if label not in output]
-        lines.append(f"  for(std::size_t flat=0;flat<{size};++flat){{")
-        if output:
-            lines.append("    std::size_t rem=flat;")
-        for label in reversed(output):
-            dim = dims[label]
-            lines += [f"    const std::size_t l{label}=rem%{dim};", f"    rem/={dim};"]
-        lines += ["    double sum=0.0;"]
-        indent = "    "
-        for label in reduced:
-            dim = dims[label]
-            lines.append(
-                f"{indent}for(std::size_t l{label}=0;l{label}<{dim};++l{label}){{"
-            )
-            indent += "  "
-        factors = []
-        for source, source_labels in zip(node.inputs, labels, strict=True):
-            factors.append(
-                f"{names[source._emit_index]}[{flat_index(tuple(source_labels), source.spec)}]"
-            )
-        lines.append(f"{indent}sum += {' * '.join(factors)};")
-        for _ in reduced:
-            indent = indent[:-2]
-            lines.append(f"{indent}}}")
-        lines += [
-            f"    const double value={fraction_literal(node.attrs['coefficient'])}*sum;",
-            '    if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD einsum");',
-            f"    {out}[flat]=value;",
-            "  }",
+        # Fast vectorizable path for flat two-input scalar dot products.
+        if (
+            not output
+            and len(node.inputs) == 2
+            and tuple(labels[0]) == tuple(labels[1])
+            and len(set(labels[0])) == len(labels[0])
+        ):
+            a_name = names[node.inputs[0]._emit_index]
+            b_name = names[node.inputs[1]._emit_index]
+            k_sz = size_expr(node.inputs[0].spec)
+            lines += [
+                "  {",
+                f"    const std::size_t k_sz={k_sz};",
+                "    double sum=0.0;",
+                "    #ifdef _OPENMP",
+                "    #pragma omp parallel for schedule(static) reduction(+:sum) if (k_sz>=32768)",
+                "    #endif",
+                f"    for(std::size_t i=0;i<k_sz;++i) sum+={a_name}[i]*{b_name}[i];",
+                f"    const double value={fraction_literal(node.attrs['coefficient'])}*sum;",
+                '    if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD einsum");',
+                f"    {out}[0]=value;",
+                "  }",
+            ]
+            return lines
+        # General division-free nested loops over output axes, then reduced axes.
+        factors = [
+            f"{names[source._emit_index]}[{flat_index(tuple(source_labels), source.spec)}]"
+            for source, source_labels in zip(node.inputs, labels, strict=True)
         ]
+        if not output:
+            lines += ["  {", "    double sum=0.0;"]
+            indent = "    "
+            for label in reduced:
+                lines.append(
+                    f"{indent}for(std::size_t l{label}=0;l{label}<{dims[label]};++l{label}){{"
+                )
+                indent += "  "
+            lines.append(f"{indent}sum+={'*'.join(factors)};")
+            for _ in reduced:
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
+            lines += [
+                f"    const double value={fraction_literal(node.attrs['coefficient'])}*sum;",
+                '    if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD einsum");',
+                f"    {out}[0]=value;",
+                "  }",
+            ]
+        else:
+            l0 = output[0]
+            stride0 = (
+                "*".join(dims[lb] for lb in output[1:]) if len(output) > 1 else "1"
+            )
+            lines += [
+                "  {",
+                f"    const std::size_t out_sz={size};",
+                "    if(out_sz){",
+                f"      const std::size_t stride0={stride0};",
+                "      int nonfinite=0;",
+                "      #ifdef _OPENMP",
+                "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=1024)",
+                "      #endif",
+                f"      for(std::size_t l{l0}=0;l{l0}<{dims[l0]};++l{l0}){{",
+                f"        std::size_t flat=l{l0}*stride0;",
+            ]
+            indent = "        "
+            for label in output[1:]:
+                lines.append(
+                    f"{indent}for(std::size_t l{label}=0;l{label}<{dims[label]};++l{label}){{"
+                )
+                indent += "  "
+            if reduced:
+                lines.append(f"{indent}double sum=0.0;")
+                red_indent = indent
+                for label in reduced:
+                    lines.append(
+                        f"{red_indent}for(std::size_t l{label}=0;l{label}<{dims[label]};++l{label}){{"
+                    )
+                    red_indent += "  "
+                lines.append(f"{red_indent}sum+={'*'.join(factors)};")
+                for _ in reduced:
+                    red_indent = red_indent[:-2]
+                    lines.append(f"{red_indent}}}")
+                val_expr = f"{fraction_literal(node.attrs['coefficient'])}*sum"
+            else:
+                val_expr = f"{fraction_literal(node.attrs['coefficient'])}*({'*'.join(factors)})"
+            lines += [
+                f"{indent}const double value={val_expr};",
+                f"{indent}{out}[flat++]=value;",
+                f"{indent}nonfinite|=!std::isfinite(value)?1:0;",
+            ]
+            for _ in output[1:]:
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
+            lines += [
+                "      }",
+                '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD einsum");',
+                "    }",
+                "  }",
+            ]
     elif node.op == "broadcast":
         source = node.inputs[0]
         axes = tuple(node.attrs["axes"])
-        used_axes = set(axes)
-        lines += [
-            f"  for(std::size_t flat=0;flat<{size};++flat){{",
-            "    std::size_t rem=flat;",
-        ]
-        coords = [""] * len(node.spec.indices)
-        for axis in reversed(range(len(node.spec.indices))):
-            dim = dim_expr(node.spec.indices[axis])
-            if axis in used_axes:
-                lines.append(f"    const std::size_t c{axis}=rem%{dim};")
-                coords[axis] = f"c{axis}"
-            lines.append(f"    rem/={dim};")
-        source_index = flat_coords([coords[axis] for axis in axes], source.spec)
-        lines += [
-            f"    const double value={names[source._emit_index]}[{source_index}];",
-            f"    {out}[flat]=value;",
-            "  }",
-        ]
+        rank = len(node.spec.indices)
+        if rank == 0:
+            lines.append(f"  {out}[0]={names[source._emit_index]}[0];")
+        else:
+            dims_list = [dim_expr(idx) for idx in node.spec.indices]
+            stride0 = "*".join(dims_list[1:]) if rank > 1 else "1"
+            coords = [f"c{axis}" for axis in range(rank)]
+            source_index = flat_coords([coords[axis] for axis in axes], source.spec)
+            lines += [
+                "  {",
+                f"    const std::size_t out_sz={size};",
+                "    if(out_sz){",
+                f"      const std::size_t stride0={stride0};",
+                "      #ifdef _OPENMP",
+                "      #pragma omp parallel for schedule(static) if (out_sz>=32768)",
+                "      #endif",
+                f"      for(std::size_t c0=0;c0<{dims_list[0]};++c0){{",
+                "        std::size_t flat=c0*stride0;",
+            ]
+            indent = "        "
+            for axis in range(1, rank):
+                lines.append(
+                    f"{indent}for(std::size_t c{axis}=0;c{axis}<{dims_list[axis]};++c{axis}){{"
+                )
+                indent += "  "
+            lines.append(
+                f"{indent}{out}[flat++]={names[source._emit_index]}[{source_index}];"
+            )
+            for _ in range(1, rank):
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
+            lines += [
+                "      }",
+                "    }",
+                "  }",
+            ]
     elif node.op == "reduce":
         source = node.inputs[0]
         reduced = set(node.attrs["axes"])
-        source_size = size_expr(source.spec)
+        rank = len(source.spec.indices)
         lines.append(f"  std::fill_n({out},{size},0.0);")
-        lines += [
-            f"  for(std::size_t flat=0;flat<{source_size};++flat){{",
-            "    std::size_t rem=flat;",
-        ]
-        source_coords = [""] * len(source.spec.indices)
-        for axis in reversed(range(len(source.spec.indices))):
-            dim = dim_expr(source.spec.indices[axis])
-            if axis not in reduced:
-                lines.append(f"    const std::size_t c{axis}=rem%{dim};")
-                source_coords[axis] = f"c{axis}"
-            lines.append(f"    rem/={dim};")
-        kept = [
-            coord for axis, coord in enumerate(source_coords) if axis not in reduced
-        ]
-        target_index = flat_coords(kept, node.spec)
-        lines += [
-            f"    {out}[{target_index}]+={names[source._emit_index]}[flat];",
-            "  }",
-        ]
+        if rank == 0:
+            lines.append(f"  {out}[0]+={names[source._emit_index]}[0];")
+        else:
+            dims_list = [dim_expr(idx) for idx in source.spec.indices]
+            kept = [f"c{axis}" for axis in range(rank) if axis not in reduced]
+            target_index = flat_coords(kept, node.spec)
+            lines += ["  {", "    std::size_t flat=0;"]
+            indent = "    "
+            for axis in range(rank):
+                lines.append(
+                    f"{indent}for(std::size_t c{axis}=0;c{axis}<{dims_list[axis]};++c{axis}){{"
+                )
+                indent += "  "
+            lines.append(
+                f"{indent}{out}[{target_index}]+={names[source._emit_index]}[flat++];"
+            )
+            for _ in range(rank):
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
+            lines.append("  }")
     elif node.op == "runtime_indexed_select":
         source = node.inputs[0]
         maps = node.inputs[1:]
@@ -252,24 +871,52 @@ def emit_cpu_node(
         source = node.inputs[0]
         ranges = tuple(node.attrs["ranges"])
         rank = len(node.spec.indices)
-        lines += [
-            f"  for(std::size_t flat=0;flat<{size};++flat){{",
-            "    std::size_t rem=flat;",
-        ]
-        coords = [""] * rank
-        for axis in reversed(range(rank)):
-            dim = dim_expr(node.spec.indices[axis])
-            lines += [f"    const std::size_t c{axis}=rem%{dim};", f"    rem/={dim};"]
-            coords[axis] = (
+        if rank == 0:
+            lines += [
+                f"  const double value={names[source._emit_index]}[0];",
+                '  if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD slice");',
+                f"  {out}[0]=value;",
+            ]
+        else:
+            dims_list = [dim_expr(idx) for idx in node.spec.indices]
+            stride0 = "*".join(dims_list[1:]) if rank > 1 else "1"
+            coords = [
                 f"(c{axis}+{runtime_bound(ranges[axis][0], source.spec.indices[axis])})"
-            )
-        source_index = flat_coords(coords, source.spec)
-        lines += [
-            f"    const double value={names[source._emit_index]}[{source_index}];",
-            '    if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD slice");',
-            f"    {out}[flat]=value;",
-            "  }",
-        ]
+                for axis in range(rank)
+            ]
+            source_index = flat_coords(coords, source.spec)
+            lines += [
+                "  {",
+                f"    const std::size_t out_sz={size};",
+                "    if(out_sz){",
+                f"      const std::size_t stride0={stride0};",
+                "      int nonfinite=0;",
+                "      #ifdef _OPENMP",
+                "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
+                "      #endif",
+                f"      for(std::size_t c0=0;c0<{dims_list[0]};++c0){{",
+                "        std::size_t flat=c0*stride0;",
+            ]
+            indent = "        "
+            for axis in range(1, rank):
+                lines.append(
+                    f"{indent}for(std::size_t c{axis}=0;c{axis}<{dims_list[axis]};++c{axis}){{"
+                )
+                indent += "  "
+            lines += [
+                f"{indent}const double value={names[source._emit_index]}[{source_index}];",
+                f"{indent}{out}[flat++]=value;",
+                f"{indent}nonfinite|=!std::isfinite(value)?1:0;",
+            ]
+            for _ in range(1, rank):
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
+            lines += [
+                "      }",
+                '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD slice");',
+                "    }",
+                "  }",
+            ]
     elif node.op == "scatter_add":
         source = node.inputs[0]
         axis = node.attrs["axis"]
@@ -277,61 +924,87 @@ def emit_cpu_node(
         if not positions or positions != tuple(range(positions[0], positions[-1] + 1)):
             raise ValueError("runtime RCCSD scatter requires contiguous positions")
         offset = runtime_bound(positions[0], node.spec.indices[axis])
-        source_size = size_expr(source.spec)
+        rank = len(source.spec.indices)
         lines.append(f"  std::fill_n({out},{size},0.0);")
-        lines += [
-            f"  for(std::size_t flat=0;flat<{source_size};++flat){{",
-            "    std::size_t rem=flat;",
-        ]
-        coords = [""] * len(source.spec.indices)
-        for source_axis in reversed(range(len(source.spec.indices))):
-            dim = dim_expr(source.spec.indices[source_axis])
-            lines += [
-                f"    const std::size_t c{source_axis}=rem%{dim};",
-                f"    rem/={dim};",
+        if rank == 0:
+            lines.append(f"  {out}[0]+={names[source._emit_index]}[0];")
+        else:
+            dims_list = [dim_expr(idx) for idx in source.spec.indices]
+            coords = [
+                f"(c{sa}+{offset})" if sa == axis else f"c{sa}" for sa in range(rank)
             ]
-            coords[source_axis] = (
-                f"(c{source_axis}+{offset})"
-                if source_axis == axis
-                else f"c{source_axis}"
+            target_index = flat_coords(coords, node.spec)
+            lines += ["  {", "    std::size_t flat=0;"]
+            indent = "    "
+            for sa in range(rank):
+                lines.append(
+                    f"{indent}for(std::size_t c{sa}=0;c{sa}<{dims_list[sa]};++c{sa}){{"
+                )
+                indent += "  "
+            lines.append(
+                f"{indent}{out}[{target_index}]+={names[source._emit_index]}[flat++];"
             )
-        target_index = flat_coords(coords, node.spec)
-        lines += [
-            f"    {out}[{target_index}]+={names[source._emit_index]}[flat];",
-            "  }",
-        ]
+            for _ in range(rank):
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
+            lines.append("  }")
     elif node.op == "transpose":
         source = node.inputs[0]
         rank = len(node.spec.indices)
         axes = tuple(node.attrs["axes"])
         if len(axes) != rank or sorted(axes) != list(range(rank)):
             raise ValueError("invalid native RCCSD transpose permutation")
-        source_coords: list[str | None] = [None] * rank
-        lines += [
-            f"  for(std::size_t flat=0;flat<{size};++flat){{",
-            "    std::size_t rem=flat;",
-        ]
-        for axis in reversed(range(rank)):
-            dim = dim_expr(node.spec.indices[axis])
+        if rank == 0:
             lines += [
-                f"    const std::size_t c{axis}=rem%{dim};",
-                f"    rem/={dim};",
+                f"  const double value={names[source._emit_index]}[0];",
+                '  if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD transpose");',
+                f"  {out}[0]=value;",
             ]
-        for out_axis, source_axis in enumerate(axes):
-            source_coords[source_axis] = f"c{out_axis}"
-        if any(coord is None for coord in source_coords):
-            raise ValueError("invalid native RCCSD transpose coordinate map")
-        index = typing.cast("list[str]", source_coords)[0] if source_coords else "0"
-        for coord, spec_index in zip(
-            source_coords[1:], source.spec.indices[1:], strict=True
-        ):
-            index = f"({index}*{dim_expr(spec_index)}+{coord})"
-        lines += [
-            f"    const double value={names[source._emit_index]}[{index}];",
-            '    if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD transpose");',
-            f"    {out}[flat]=value;",
-            "  }",
-        ]
+        else:
+            dims_list = [dim_expr(idx) for idx in node.spec.indices]
+            stride0 = "*".join(dims_list[1:]) if rank > 1 else "1"
+            source_coords: list[str | None] = [None] * rank
+            for out_axis, source_axis in enumerate(axes):
+                source_coords[source_axis] = f"c{out_axis}"
+            if any(coord is None for coord in source_coords):
+                raise ValueError("invalid native RCCSD transpose coordinate map")
+            index = typing.cast("list[str]", source_coords)[0]
+            for coord, spec_index in zip(
+                source_coords[1:], source.spec.indices[1:], strict=True
+            ):
+                index = f"({index}*{dim_expr(spec_index)}+{coord})"
+            lines += [
+                "  {",
+                f"    const std::size_t out_sz={size};",
+                "    if(out_sz){",
+                f"      const std::size_t stride0={stride0};",
+                "      int nonfinite=0;",
+                "      #ifdef _OPENMP",
+                "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
+                "      #endif",
+                f"      for(std::size_t c0=0;c0<{dims_list[0]};++c0){{",
+                "        std::size_t flat=c0*stride0;",
+            ]
+            indent = "        "
+            for axis in range(1, rank):
+                lines.append(
+                    f"{indent}for(std::size_t c{axis}=0;c{axis}<{dims_list[axis]};++c{axis}){{"
+                )
+                indent += "  "
+            lines += [
+                f"{indent}const double value={names[source._emit_index]}[{index}];",
+                f"{indent}{out}[flat++]=value;",
+                f"{indent}nonfinite|=!std::isfinite(value)?1:0;",
+            ]
+            for _ in range(1, rank):
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
+            lines += [
+                "      }",
+                '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD transpose");',
+                "    }",
+                "  }",
+            ]
     else:
         raise ValueError(f"unsupported native RCCSD CPU op {node.op}")
     return lines
@@ -369,6 +1042,24 @@ def emit_cpu_function(
         for part in signature.split(",")
         if part.strip()
     ]
+    nodes = execution_nodes(program)
+    needs_gemm = False
+    needs_buf = False
+    for node in nodes:
+        if node.op == "input":
+            continue
+        selected = reuse_phase is None or (
+            (id(node) in retained_ids) == (reuse_phase == "prepare")
+        )
+        if not selected:
+            continue
+        gemm_info = _classify_cpu_gemm(node)
+        if gemm_info is not None:
+            needs_gemm = True
+            _, _, _, pack_a, pack_b, _, unpack_c = gemm_info
+            if pack_a or pack_b or unpack_c:
+                needs_buf = True
+
     lines = [
         f"inline {output_type} {function_name}({dimensions},{signature},double* arena,std::size_t arena_elements){{",
         *(f"  (void){name};" for name in dimension_names),
@@ -384,6 +1075,7 @@ def emit_cpu_function(
             if uses_occupied_pairs(program)
             else []
         ),
+        *_emit_cpu_helpers(needs_gemm=needs_gemm, needs_buf=needs_buf),
         "  std::size_t cursor=0;",
         "  auto allocate=[&](std::size_t count)->double*{",
         "    const auto next=checked_add(cursor,count);",
@@ -395,7 +1087,7 @@ def emit_cpu_function(
             for slot, size in enumerate(plan.sizes)
         ],
     ]
-    for number, node in enumerate(execution_nodes(program)):
+    for number, node in enumerate(nodes):
         if node.op == "input":
             input_name = node.attrs["name"]
             access = input_overrides.get(input_name)
@@ -409,7 +1101,11 @@ def emit_cpu_function(
             )
             if selected:
                 lines += emit_cpu_node(
-                    node, number, names, storage=f"slot{plan.node_slots[number]}"
+                    node,
+                    number,
+                    names,
+                    storage=f"slot{plan.node_slots[number]}",
+                    use_gemm_helper=True,
                 )
             elif reuse_phase == "dynamic":
                 lines.append(
