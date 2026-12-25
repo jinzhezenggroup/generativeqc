@@ -727,7 +727,10 @@ ScfResult run_uks_impl(
             maximum_change = std::max(maximum_change, std::abs(projected_a[index] - alpha[index]));
             maximum_change = std::max(maximum_change, std::abs(projected_b[index] - beta[index]));
           }
-          if (n >= 16) {
+          if (ints.overlap.size() == n * n && x.size() == n * n) {
+            // Certify canonical density error in the S^{1/2}-orthonormal metric
+            // for all basis sizes (including n < 16) so small bases with
+            // lambda_max(S) > 1 cannot pass AO max-abs yet fail stationary export.
             Matrix root(n * n, 0.0);
             const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
                                              tensor::CpuLinalgThreadOwnership::task_parallel, 1};
@@ -767,7 +770,7 @@ ScfResult run_uks_impl(
     }
     if (result.converged) {
       orbital_preview::record(system, {na, nb}, [&] {
-        if (!evaluate_xc.program) {
+        if (!evaluate_xc.program && !options.certify_ks_export) {
           ca = solve_eigen(final.fock.alpha);
           cb = solve_eigen(final.fock.beta);
         }

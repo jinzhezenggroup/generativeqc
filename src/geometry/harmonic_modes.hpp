@@ -76,30 +76,54 @@ inline HarmonicModes harmonic_modes(std::span<const double> hessian,
       if (!std::isfinite(weighted[row * count + column]))
         throw std::invalid_argument("harmonic mass weighting exceeds finite precision");
     }
-  for (std::size_t row = 0; row < count; ++row)
-    for (std::size_t inner = 0; inner < count; ++inner)
-      for (std::size_t mode = 0; mode < active; ++mode)
-        product[row * active + mode] +=
-            weighted[row * count + inner] * subspace.basis[inner * active + mode];
-  for (std::size_t row = 0; row < active; ++row)
-    for (std::size_t column = 0; column < active; ++column) {
-      double value = 0;
-      for (std::size_t inner = 0; inner < count; ++inner)
-        value += subspace.basis[inner * active + row] * product[inner * active + column];
-      if (!std::isfinite(value)) throw std::overflow_error("harmonic projection overflow");
-      reduced[row * active + column] = value;
+  // Compute product = weighted * Q and reduced = Q^T * product using contiguous
+  // row-major inner loops (header-only; NO_GENERATIVEQC tests do not link cpu_linalg).
+  for (std::size_t row = 0; row < count; ++row) {
+    double* prod_row = product.data() + row * active;
+    const double* w_row = weighted.data() + row * count;
+    for (std::size_t inner = 0; inner < count; ++inner) {
+      const double w = w_row[inner];
+      if (w == 0.0) continue;
+      const double* q_row = subspace.basis.data() + inner * active;
+      for (std::size_t mode = 0; mode < active; ++mode) prod_row[mode] += w * q_row[mode];
     }
+  }
+  for (std::size_t inner = 0; inner < count; ++inner) {
+    const double* q_row = subspace.basis.data() + inner * active;
+    const double* prod_row = product.data() + inner * active;
+    for (std::size_t row = 0; row < active; ++row) {
+      const double q = q_row[row];
+      if (q == 0.0) continue;
+      double* red_row = reduced.data() + row * active;
+      for (std::size_t column = 0; column < active; ++column)
+        red_row[column] += q * prod_row[column];
+    }
+  }
+  for (double value : reduced) {
+    if (!std::isfinite(value)) throw std::overflow_error("harmonic projection overflow");
+  }
   const auto prepared = solver::cpu::prepare_owned_symmetric_eigen(
       active, solver::cpu::SymmetricEigenFamily::scalar_owned_row_major);
   const auto spectrum = solver::cpu::execute_symmetric_eigen(prepared, std::move(reduced));
   result.eigenvalues = spectrum.values;
-  result.mass_weighted_modes.resize(count * active);
+  result.mass_weighted_modes.assign(count * active, 0.0);
   result.cartesian_modes.resize(count * active);
   constexpr double hartree_joule = 4.3597447222060e-18;
   constexpr double bohr_metre = 5.29177210544e-11;
   constexpr double dalton_kilogram = 1.66053906892e-27;
   const double conversion = std::sqrt(hartree_joule / (dalton_kilogram * bohr_metre * bohr_metre)) /
                             (2 * std::numbers::pi * 299792458.0 * 100);
+  // Compute mass_weighted_modes = Q * U in cache-friendly row-major order.
+  for (std::size_t coordinate = 0; coordinate < count; ++coordinate) {
+    const double* q_row = subspace.basis.data() + coordinate * active;
+    double* mw_row = result.mass_weighted_modes.data() + coordinate * active;
+    for (std::size_t inner = 0; inner < active; ++inner) {
+      const double q = q_row[inner];
+      if (q == 0.0) continue;
+      const double* u_row = spectrum.vectors.data() + inner * active;
+      for (std::size_t mode = 0; mode < active; ++mode) mw_row[mode] += q * u_row[mode];
+    }
+  }
   for (std::size_t mode = 0; mode < active; ++mode) {
     const double value = spectrum.values[mode];
     const double frequency = std::copysign(std::sqrt(std::abs(value)) * conversion, value);
@@ -108,12 +132,8 @@ inline HarmonicModes harmonic_modes(std::span<const double> hessian,
     result.negative_modes += value < 0;
     std::size_t pivot = 0;
     for (std::size_t coordinate = 0; coordinate < count; ++coordinate) {
-      double component = 0;
-      for (std::size_t inner = 0; inner < active; ++inner)
-        component +=
-            subspace.basis[coordinate * active + inner] * spectrum.vectors[inner * active + mode];
-      result.mass_weighted_modes[coordinate * active + mode] = component;
-      if (std::abs(component) > std::abs(result.mass_weighted_modes[pivot * active + mode]))
+      if (std::abs(result.mass_weighted_modes[coordinate * active + mode]) >
+          std::abs(result.mass_weighted_modes[pivot * active + mode]))
         pivot = coordinate;
     }
     const double sign = result.mass_weighted_modes[pivot * active + mode] < 0 ? -1 : 1;

@@ -25,6 +25,7 @@
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "solver/cpu/symmetric_eigen.hpp"
+#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::cli {
 namespace molecular_detail {
@@ -462,26 +463,25 @@ class NativeMolecularEvaluator {
     for (std::size_t spin = 0; spin < shape.spins; ++spin) {
       const std::size_t occupied = spin == 0 ? shape.alpha_occupied : shape.beta_occupied;
       if (!occupied) continue;
-      std::vector<double> product(basis * occupied), overlaps(occupied * occupied),
-          gram(occupied * occupied);
+      // Pack the leading `occupied` orbital columns so all three O(N^3) contractions
+      // run through OpenBLAS DGEMM instead of unblocked scalar triple loops.
+      std::vector<double> prev_occ(basis * occupied), cur_occ(basis * occupied),
+          product(basis * occupied), overlaps(occupied * occupied), gram(occupied * occupied);
       const auto offset = spin * basis * basis;
-      for (std::size_t row = 0; row < basis; ++row)
-        for (std::size_t inner = 0; inner < basis; ++inner)
-          for (std::size_t orbital = 0; orbital < occupied; ++orbital)
-            product[row * occupied + orbital] +=
-                metric[row * basis + inner] *
-                previous.coefficients[offset + inner * basis + orbital];
-      for (std::size_t row = 0; row < occupied; ++row)
-        for (std::size_t column = 0; column < occupied; ++column)
-          for (std::size_t inner = 0; inner < basis; ++inner)
-            overlaps[row * occupied + column] +=
-                current.coefficients[offset + inner * basis + row] *
-                product[inner * occupied + column];
-      for (std::size_t row = 0; row < occupied; ++row)
-        for (std::size_t column = 0; column < occupied; ++column)
-          for (std::size_t inner = 0; inner < occupied; ++inner)
-            gram[row * occupied + column] +=
-                overlaps[inner * occupied + row] * overlaps[inner * occupied + column];
+      for (std::size_t row = 0; row < basis; ++row) {
+        std::copy_n(previous.coefficients.data() + offset + row * basis, occupied,
+                    prev_occ.data() + row * occupied);
+        std::copy_n(current.coefficients.data() + offset + row * basis, occupied,
+                    cur_occ.data() + row * occupied);
+      }
+      const tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::automatic,
+                                       tensor::CpuLinalgThreadOwnership::task_parallel, 1};
+      tensor::cpu_gemm('N', 'N', basis, occupied, basis, metric.data(), prev_occ.data(),
+                       product.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('T', 'N', occupied, occupied, basis, cur_occ.data(), product.data(),
+                       overlaps.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('T', 'N', occupied, occupied, occupied, overlaps.data(), overlaps.data(),
+                       gram.data(), 1.0, 0.0, plan);
       if (!std::all_of(gram.begin(), gram.end(), [](double value) { return std::isfinite(value); }))
         throw std::runtime_error("nonfinite occupied-root metric");
       const auto prepared = solver::cpu::prepare_owned_symmetric_eigen(
