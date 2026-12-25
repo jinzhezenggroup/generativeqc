@@ -106,15 +106,165 @@ __global__ void add_fitted_range(double* total, const double* range, std::size_t
     total[index] += range[index];
 }
 
+/** Cooperatively assemble and LU-factor the geometry-only EEQ system once per
+ * Hessian owner directly into `d4_scratch` (matching `eeq_direction_layout`).
+ * Reusing these factors across all 3N Hessian columns cuts EEQ LU from O(N^4)
+ * on one GPU thread to O(N^3) across one 128-thread CTA with zero extra memory. */
+__global__ void d4_eeq_factorize_cooperative(int atoms, const std::int32_t* numbers,
+                                             const double* xyz, double total_charge,
+                                             dispersion::EEQTables tables, double* scratch,
+                                             int* status) {
+  using namespace dispersion;
+  using namespace dispersion::eeq_detail;
+  __shared__ int shared_pivot;
+  __shared__ int shared_stop;
+  const int lane = static_cast<int>(threadIdx.x);
+  const int width = static_cast<int>(blockDim.x);
+
+  const auto capacity = eeq_direction_workspace_elements(atoms);
+  if (!capacity || !tables.elements || !tables.charge_elements ||
+      tables.element_count != kD4TableElementCount) {
+    if (lane == 0) *status = static_cast<int>(D4Status::unsupported);
+    return;
+  }
+  if (!eeq_detail::finite(total_charge) || !numbers || !xyz || !scratch) {
+    if (lane == 0) *status = static_cast<int>(D4Status::invalid_argument);
+    return;
+  }
+  bool unsupported_elem = false;
+  bool invalid_coord = false;
+  for (int atom = lane; atom < atoms; atom += width) {
+    if (numbers[atom] < 1 || numbers[atom] > static_cast<int>(tables.element_count)) {
+      unsupported_elem = true;
+    } else {
+      for (int axis = 0; axis < 3; ++axis)
+        if (!eeq_detail::finite(xyz[3 * atom + axis])) invalid_coord = true;
+    }
+  }
+  if (__syncthreads_or(unsupported_elem)) {
+    if (lane == 0) *status = static_cast<int>(D4Status::unsupported);
+    return;
+  }
+  if (__syncthreads_or(invalid_coord)) {
+    if (lane == 0) *status = static_cast<int>(D4Status::invalid_argument);
+    return;
+  }
+
+  const auto layout = eeq_direction_layout(atoms, scratch);
+  const int extent = layout.extent;
+  double* a = layout.lu;
+
+  // Single-pass atom-centric assembly: each lane owns rows i = lane, lane+width, ...
+  // with zero atomics and deterministic summation over j = 0..atoms-1.
+  bool bad_pair = false;
+  for (int i = lane; i < atoms; i += width) {
+    const auto ei = tables.elements[numbers[i] - 1];
+    const auto qi = tables.charge_elements[numbers[i] - 1];
+    double cn_i = 0.0;
+    for (int j = 0; j < atoms; ++j) {
+      if (j == i) continue;
+      double v[3];
+      const double r2 = d4_detail::distance2(xyz, i, j, v);
+      if (!eeq_detail::finite(r2) || r2 < 1.0e-12) {
+        bad_pair = true;
+        break;
+      }
+      const double r = sqrt(r2);
+      if (r <= kEEQCutoff) {
+        double count = 0.0, dcountdr = 0.0;
+        eeq_cn_pair(ei, tables.elements[numbers[j] - 1], r, count, dcountdr);
+        cn_i += count;
+      }
+      const auto qj = tables.charge_elements[numbers[j] - 1];
+      const double gamma = 1.0 / sqrt(qi.radius * qi.radius + qj.radius * qj.radius);
+      double coulomb[1];
+      ::generativeqc::generated::dispersion::eeq_coulomb<false>(r, gamma, coulomb);
+      a[static_cast<std::size_t>(i) * extent + j] = coulomb[0];
+    }
+    if (bad_pair) continue;
+    layout.raw_cn[i] = cn_i;
+    double rhs[2];
+    ::generativeqc::generated::dispersion::eeq_rhs(cn_i, qi.chi, qi.kcnchi, rhs);
+    layout.charges[i] = rhs[0];
+    layout.rhs_slope[i] = rhs[1];
+    a[static_cast<std::size_t>(i) * extent + i] = qi.eta + kSqrtTwoOverPi / qi.radius;
+    a[static_cast<std::size_t>(i) * extent + atoms] = 1.0;
+    a[static_cast<std::size_t>(atoms) * extent + i] = 1.0;
+  }
+  if (lane == 0) {
+    a[static_cast<std::size_t>(atoms) * extent + atoms] = 0.0;
+    layout.charges[atoms] = total_charge;
+  }
+  if (__syncthreads_or(bad_pair)) {
+    if (lane == 0) *status = static_cast<int>(D4Status::invalid_argument);
+    return;
+  }
+
+  // Exact partial-pivot LU matching `eeq_detail::lu_factor`, with parallel row swaps
+  // and trailing submatrix updates across the CTA.
+  for (int k = 0; k < extent; ++k) {
+    if (lane == 0) {
+      int pivot = k;
+      double maximum = fabs(a[static_cast<std::size_t>(k) * extent + k]);
+      for (int i = k + 1; i < extent; ++i) {
+        const double value = fabs(a[static_cast<std::size_t>(i) * extent + k]);
+        if (value > maximum) {
+          maximum = value;
+          pivot = i;
+        }
+      }
+      shared_stop = (!(maximum > 1.0e-15) || !eeq_detail::finite(maximum)) ? 1 : 0;
+      layout.pivots[k] = pivot;
+      shared_pivot = pivot;
+    }
+    __syncthreads();
+    const bool stop = shared_stop != 0;
+    const int pivot = shared_pivot;
+    __syncthreads();
+    if (stop) {
+      if (lane == 0) *status = static_cast<int>(D4Status::numerical_failure);
+      return;
+    }
+    if (pivot != k) {
+      for (int j = lane; j < extent; j += width) {
+        const auto p = static_cast<std::size_t>(pivot) * extent + j;
+        const auto q = static_cast<std::size_t>(k) * extent + j;
+        const double tmp = a[p];
+        a[p] = a[q];
+        a[q] = tmp;
+      }
+    }
+    __syncthreads();
+    const double diagonal = a[static_cast<std::size_t>(k) * extent + k];
+    for (int i = k + 1 + lane; i < extent; i += width)
+      a[static_cast<std::size_t>(i) * extent + k] /= diagonal;
+    __syncthreads();
+    const std::size_t rem = static_cast<std::size_t>(extent - k - 1);
+    for (std::size_t e = static_cast<std::size_t>(lane); e < rem * rem;
+         e += static_cast<std::size_t>(width)) {
+      const int i = k + 1 + static_cast<int>(e / rem);
+      const int j = k + 1 + static_cast<int>(e % rem);
+      const double factor = a[static_cast<std::size_t>(i) * extent + k];
+      a[static_cast<std::size_t>(i) * extent + j] -=
+          factor * a[static_cast<std::size_t>(k) * extent + j];
+    }
+    __syncthreads();
+  }
+  if (lane == 0) {
+    const bool ok = lu_solve(a, extent, layout.pivots, layout.charges);
+    *status = static_cast<int>(ok ? D4Status::success : D4Status::numerical_failure);
+  }
+}
+
 __global__ void d4_correction_direction(int atoms, const std::int32_t* numbers, const double* xyz,
                                         const double* direction, double total_charge,
                                         dispersion::D4Parameters parameters,
                                         dispersion::D4Tables tables, dispersion::EEQTables charge,
                                         double* scratch, double* gradient, double* action,
-                                        int* status) {
+                                        int* status, bool prefactored) {
   const auto result = dispersion::d4_eeq_direction(
       atoms, numbers, xyz, direction, total_charge, parameters, tables, charge, scratch,
-      dispersion::d4_eeq_direction_workspace_elements(atoms), gradient, action);
+      dispersion::d4_eeq_direction_workspace_elements(atoms), gradient, action, prefactored);
   *status = static_cast<int>(result);
 }
 
@@ -407,6 +557,7 @@ struct CudaKsWb97mvHessian::Impl {
   std::size_t correction_geometry{}, correction_action{}, d3_scratch{}, d4_numbers{}, d4_elements{},
       d4_references{}, d4_c6{}, eeq_parameters{}, d4_scratch{}, d4_gradient{}, gcp_action{},
       d4_status{};
+  bool d4_eeq_factored{};
   CudaKsWb97mvHessianWork receipt;
   const CudaKsWb97mvHessianMode mode;
   bool has_df{}, has_ecp{}, has_exact{};
@@ -698,7 +849,8 @@ struct CudaKsWb97mvHessian::Impl {
     d4_correction_direction<<<1, 1, 0, stream>>>(
         atoms, at<std::int32_t>(d4_numbers), centers, at(direction),
         static_cast<double>(fock.primary->system().charge), corrections.d4->parameters(), d4_tables,
-        eeq_tables, at(d4_scratch), at(d4_gradient), at(correction_action), at<int>(d4_status));
+        eeq_tables, at(d4_scratch), at(d4_gradient), at(correction_action), at<int>(d4_status),
+        d4_eeq_factored);
     auto error = cudaGetLastError();
     if (error != cudaSuccess) return error;
     double* extra = nullptr;
@@ -2154,8 +2306,23 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
             owner->d4_tables.elements,
             upload(owner->eeq_parameters, charge.charge_elements, charge.element_count),
             charge.element_count};
+        // Pre-factor the geometry-only EEQ system once per owner into `d4_scratch`.
+        // If factorization fails on a pathological geometry, leave `d4_eeq_factored`
+        // false so evaluation replays the exact deferred error path in `d4_correction_direction`.
+        int factor_status = static_cast<int>(dispersion::D4Status::numerical_failure);
+        d4_eeq_factorize_cooperative<<<1, 128, 0, owner->stream>>>(
+            static_cast<int>(shape.atoms), owner->at<std::int32_t>(owner->d4_numbers),
+            owner->at(owner->correction_geometry),
+            static_cast<double>(owner->fock.primary->system().charge), owner->eeq_tables,
+            owner->at(owner->d4_scratch), owner->at<int>(owner->d4_status));
+        check(cudaGetLastError());
+        check(cudaMemcpyAsync(&factor_status, owner->at<int>(owner->d4_status),
+                              sizeof(factor_status), cudaMemcpyDeviceToHost, owner->stream));
+        check(cudaStreamSynchronize(owner->stream));
+        owner->d4_eeq_factored = factor_status == static_cast<int>(dispersion::D4Status::success);
+      } else {
+        check(cudaStreamSynchronize(owner->stream));
       }
-      check(cudaStreamSynchronize(owner->stream));
       correction_upload.active = false;
     }
     check(cudaStreamSynchronize(owner->stream));

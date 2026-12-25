@@ -27,6 +27,46 @@ struct DirectionalPair {
   double separation[3], motion[3], distance, distance_dot, gamma;
 };
 
+/** Shared workspace partitioning for directional EEQ factorization and pullback.
+ * The geometry-only slices (`lu`, `charges`, `raw_cn`, `rhs_slope`, `pivots`)
+ * are untouched by the directional pass so callers (e.g. dense Hessians) may
+ * factor once per geometry and replay across all 3N directions. */
+struct EEQDirectionLayout {
+  int extent;
+  double* lu;
+  double* charges;
+  double* charge_dot;
+  double* adjoint;
+  double* adjoint_dot;
+  double* raw_cn;
+  double* rhs_slope;
+  double* cn_dot;
+  double* slope_dot;
+  double* candidate_gradient;
+  double* candidate_action;
+  // Signed int pivot indices are represented exactly in this double arena.
+  double* pivots;
+};
+
+GENERATIVEQC_EEQ_RESPONSE_HD inline EEQDirectionLayout eeq_direction_layout(int atoms,
+                                                                            double* workspace) {
+  const int extent = atoms + 1;
+  double* lu = workspace;
+  double* charges = lu + static_cast<std::size_t>(extent) * extent;
+  double* charge_dot = charges + extent;
+  double* adjoint = charge_dot + extent;
+  double* adjoint_dot = adjoint + extent;
+  double* raw_cn = adjoint_dot + extent;
+  double* rhs_slope = raw_cn + atoms;
+  double* cn_dot = rhs_slope + atoms;
+  double* slope_dot = cn_dot + atoms;
+  double* candidate_gradient = slope_dot + atoms;
+  double* candidate_action = candidate_gradient + 3 * atoms;
+  double* pivots = candidate_action + 3 * atoms;
+  return {extent,    lu,     charges,   charge_dot,         adjoint,          adjoint_dot, raw_cn,
+          rhs_slope, cn_dot, slope_dot, candidate_gradient, candidate_action, pivots};
+}
+
 GENERATIVEQC_EEQ_RESPONSE_HD inline DirectionalPair directional_pair(int first, int second,
                                                                      const std::int32_t* numbers,
                                                                      const double* xyz,
@@ -46,17 +86,45 @@ GENERATIVEQC_EEQ_RESPONSE_HD inline DirectionalPair directional_pair(int first, 
 }
 }  // namespace eeq_detail
 
+/** Factor the geometry-only EEQ system into the directional pullback workspace
+ * so repeated directional evaluations at fixed coordinates can pass
+ * `prefactored = true` and skip redundant O(N^3) LU factorizations. */
+GENERATIVEQC_EEQ_RESPONSE_HD inline D4Status eeq_direction_factorize(
+    int atoms, const std::int32_t* numbers, const double* xyz, double total_charge,
+    EEQTables tables, double* workspace, std::size_t workspace_elements) {
+  using namespace eeq_detail;
+  const auto capacity = eeq_direction_workspace_elements(atoms);
+  if (!capacity || !tables.elements || !tables.charge_elements ||
+      tables.element_count != kD4TableElementCount)
+    return D4Status::unsupported;
+  if (workspace_elements < capacity || !eeq_detail::finite(total_charge) || !numbers || !xyz ||
+      !workspace)
+    return D4Status::invalid_argument;
+  for (int atom = 0; atom < atoms; ++atom) {
+    if (numbers[atom] < 1 || numbers[atom] > static_cast<int>(tables.element_count))
+      return D4Status::unsupported;
+    for (int axis = 0; axis < 3; ++axis)
+      if (!eeq_detail::finite(xyz[3 * atom + axis])) return D4Status::invalid_argument;
+  }
+  const auto layout = eeq_direction_layout(atoms, workspace);
+  return factor_charge_system(atoms, numbers, xyz, total_charge, tables, layout.raw_cn,
+                              layout.rhs_slope, layout.lu, layout.charges, layout.pivots);
+}
+
 /** Differentiate only the charge-mediated pullback of E(R, q(R)).
  * SeedProvider(q, q_dot, seed, seed_dot) supplies dE/dq and its *total*
  * directional derivative using borrowed, atom-length arrays. The provider
  * must not retain these views. This function publishes only the geometry
  * terms J_q^T seed and their tangents; the fixed-charge D4 owner supplies
- * E_R and its tangent separately. All numeric arrays must be disjoint. */
+ * E_R and its tangent separately. All numeric arrays must be disjoint.
+ * When `prefactored` is true, `workspace` must already contain valid
+ * geometry-only EEQ factors from `eeq_direction_factorize` (or an equivalent
+ * cooperative CUDA factorization) for the same `(atoms, numbers, xyz, total_charge, tables)`. */
 template <typename SeedProvider>
 GENERATIVEQC_EEQ_RESPONSE_HD D4Status eeq_directional_pullback(
     int atoms, const std::int32_t* numbers, const double* xyz, double total_charge,
     EEQTables tables, const double* direction, double* workspace, std::size_t workspace_elements,
-    SeedProvider seeds, double* gradient, double* action) {
+    SeedProvider seeds, double* gradient, double* action, bool prefactored = false) {
   using namespace eeq_detail;
   namespace scalar = ::generativeqc::generated::dispersion;
   const auto capacity = eeq_direction_workspace_elements(atoms);
@@ -93,23 +161,26 @@ GENERATIVEQC_EEQ_RESPONSE_HD D4Status eeq_directional_pullback(
         return D4Status::invalid_argument;
   }
 
-  const int extent = atoms + 1;
-  double* lu = workspace;
-  double* charges = lu + static_cast<std::size_t>(extent) * extent;
-  double* charge_dot = charges + extent;
-  double* adjoint = charge_dot + extent;
-  double* adjoint_dot = adjoint + extent;
-  double* raw_cn = adjoint_dot + extent;
-  double* rhs_slope = raw_cn + atoms;
-  double* cn_dot = rhs_slope + atoms;
-  double* slope_dot = cn_dot + atoms;
-  double* candidate_gradient = slope_dot + atoms;
-  double* candidate_action = candidate_gradient + 3 * atoms;
-  // Signed int pivot indices are represented exactly in this double arena.
-  double* pivots = candidate_action + 3 * atoms;
-  auto status = factor_charge_system(atoms, numbers, xyz, total_charge, tables, raw_cn, rhs_slope,
-                                     lu, charges, pivots);
-  if (status != D4Status::success) return status;
+  const auto layout = eeq_direction_layout(atoms, workspace);
+  const int extent = layout.extent;
+  double* lu = layout.lu;
+  double* charges = layout.charges;
+  double* charge_dot = layout.charge_dot;
+  double* adjoint = layout.adjoint;
+  double* adjoint_dot = layout.adjoint_dot;
+  double* raw_cn = layout.raw_cn;
+  double* rhs_slope = layout.rhs_slope;
+  double* cn_dot = layout.cn_dot;
+  double* slope_dot = layout.slope_dot;
+  double* candidate_gradient = layout.candidate_gradient;
+  double* candidate_action = layout.candidate_action;
+  double* pivots = layout.pivots;
+  D4Status status = D4Status::success;
+  if (!prefactored) {
+    status = factor_charge_system(atoms, numbers, xyz, total_charge, tables, raw_cn, rhs_slope, lu,
+                                  charges, pivots);
+    if (status != D4Status::success) return status;
+  }
 
   for (int atom = 0; atom < atoms; ++atom) cn_dot[atom] = charge_dot[atom] = 0;
   charge_dot[atoms] = 0;

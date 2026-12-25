@@ -128,13 +128,11 @@ __device__ void zero_item(std::uint32_t system, const std::uint32_t* offsets, do
   }
 }
 
-// One CTA owns one EEQ system. Lane zero runs every order-dependent stage
-// (validation, CN/matrix assembly, the charge solve and response assembly)
-// through the same shared stage functions as the host provider. Only work
-// whose stored values do not depend on traversal order is distributed: the
-// row updates of one LU elimination step, independent response-column solves
-// and plain stores. Every published value is therefore bitwise identical to
-// the former single-thread provider.
+// One CTA owns one EEQ system. Validation runs on lane zero through the same
+// `eeq_stage::validate` contract as the host provider; CN + symmetric Coulomb
+// assembly, partial-pivot LU elimination, and the symmetric adjoint gradient
+// pullback run cooperatively across the CTA with zero atomics and deterministic
+// per-atom summation order.
 constexpr unsigned kEEQThreads = 128;
 
 struct EEQCooperativeShared {
@@ -153,10 +151,17 @@ __device__ bool cta_decision(const int& flag) {
   return value;
 }
 
-__device__ D4Status cooperative_eeq2019(int n, const std::int32_t* z, const double* xyz,
-                                        double total_charge, EEQTables t, double* workspace,
-                                        std::size_t workspace_size, double* charges, double* dqdr,
-                                        bool responses, EEQCooperativeShared& shared) {
+/** Cooperatively validate, assemble, LU-factor, and solve the EEQ charge system
+ * `A q = x` in place inside `workspace`, publishing `charges[0..n-1]` only on
+ * success. Leaves `w.lu`, `w.pivots`, `w.solution` (`q`), `w.raw_cn`, and
+ * `w.rhs_cn_response` intact in `workspace` so `eeq_compose_kernel` can reuse
+ * them directly when each system owns a dedicated workspace slot. */
+__device__ D4Status cooperative_eeq_factor_and_solve(int n, const std::int32_t* z,
+                                                     const double* xyz, double total_charge,
+                                                     EEQTables t, double* workspace,
+                                                     std::size_t workspace_size, double* charges,
+                                                     double* dqdr, bool publish_charges,
+                                                     EEQCooperativeShared& shared) {
   const unsigned lane = threadIdx.x, width = blockDim.x;
   if (lane == 0) {
     bool complete = false;
@@ -168,18 +173,53 @@ __device__ D4Status cooperative_eeq2019(int n, const std::int32_t* z, const doub
   if (cta_decision(shared.stop)) return shared.status;
   const auto w = eeq_stage::layout(n, workspace);
   const int m = w.m;
-  const std::size_t used = eeq2019_workspace_elements(n);
-  for (std::size_t i = lane; i < used; i += width) workspace[i] = 0.0;
-  __syncthreads();
-  if (lane == 0) {
-    shared.status = eeq_stage::assemble(n, z, xyz, total_charge, t, w);
-    shared.stop = shared.status != D4Status::success;
+
+  // Single-pass atom-centric assembly: each lane builds rows i = lane, lane+width, ...
+  // with one sqrt per (i, j) pair and zero atomics.
+  double* a = w.lu;
+  bool bad_pair = false;
+  for (int i = static_cast<int>(lane); i < n; i += static_cast<int>(width)) {
+    const auto ei = t.elements[z[i] - 1];
+    const auto qi = t.charge_elements[z[i] - 1];
+    double cn_i = 0.0;
+    for (int j = 0; j < n; ++j) {
+      if (j == i) continue;
+      double v[3];
+      const double r2 = d4_detail::distance2(xyz, i, j, v);
+      if (!eeq_detail::finite(r2) || r2 < 1.0e-12) {
+        bad_pair = true;
+        break;
+      }
+      const double r = sqrt(r2);
+      if (r <= kEEQCutoff) {
+        double count = 0.0, dcountdr = 0.0;
+        eeq_detail::eeq_cn_pair(ei, t.elements[z[j] - 1], r, count, dcountdr);
+        cn_i += count;
+      }
+      const auto qj = t.charge_elements[z[j] - 1];
+      const double gamma = 1.0 / sqrt(qi.radius * qi.radius + qj.radius * qj.radius);
+      double coulomb[1];
+      ::generativeqc::generated::dispersion::eeq_coulomb<false>(r, gamma, coulomb);
+      a[static_cast<std::size_t>(i) * m + j] = coulomb[0];
+    }
+    if (bad_pair) continue;
+    w.raw_cn[i] = cn_i;
+    double rhs[2];
+    ::generativeqc::generated::dispersion::eeq_rhs(cn_i, qi.chi, qi.kcnchi, rhs);
+    w.solution[i] = rhs[0];
+    w.rhs_cn_response[i] = rhs[1];
+    a[static_cast<std::size_t>(i) * m + i] = qi.eta + kSqrtTwoOverPi / qi.radius;
+    a[static_cast<std::size_t>(i) * m + n] = 1.0;
+    a[static_cast<std::size_t>(n) * m + i] = 1.0;
   }
-  if (cta_decision(shared.stop)) return shared.status;
+  if (lane == 0) {
+    a[static_cast<std::size_t>(n) * m + n] = 0.0;
+    w.solution[n] = total_charge;
+  }
+  if (__syncthreads_or(bad_pair)) return D4Status::invalid_argument;
 
   // Partial-pivot LU with the serial pivot choice; rows below the pivot are
   // independent within each step and use the provider's exact update form.
-  double* a = w.lu;
   for (int k = 0; k < m; ++k) {
     if (lane == 0) {
       int pivot = k;
@@ -219,26 +259,96 @@ __device__ D4Status cooperative_eeq2019(int n, const std::int32_t* z, const doub
     }
     __syncthreads();
   }
-  if (lane == 0) {
-    shared.stop = !eeq_detail::lu_solve(w.lu, m, w.pivots, w.solution);
-    if (!shared.stop && responses) eeq_stage::response_rhs(n, z, xyz, t, w);
-  }
+  if (lane == 0) shared.stop = !eeq_detail::lu_solve(w.lu, m, w.pivots, w.solution);
   if (cta_decision(shared.stop)) return D4Status::numerical_failure;
-  if (responses) {
-    bool response_failed = false;
-    for (int coordinate = static_cast<int>(lane); coordinate < 3 * n;
-         coordinate += static_cast<int>(width))
-      if (!eeq_stage::solve_response(n, w, coordinate)) response_failed = true;
-    if (__syncthreads_or(response_failed)) return D4Status::numerical_failure;
+  if (publish_charges) {
+    for (int i = static_cast<int>(lane); i < n; i += static_cast<int>(width))
+      charges[i] = w.solution[i];
+    __syncthreads();
   }
-  // Transactional publication after every requested solve has succeeded.
+  return D4Status::success;
+}
+
+/** Exact single-solve symmetric adjoint pullback `(dq/dR)^T (dE/dq)` into
+ * `gradients`. Because the bordered EEQ matrix A is symmetric, solving a
+ * single O(N^2) linear system `A lambda = [dE/dq; 0]` and contracting against
+ * `d(rhs)/dR - (dA/dR) q` in parallel across the CTA avoids all 3N forward
+ * response solves, the 3N^2 dq/dR buffer traffic, and the 1-thread VJP loop.
+ * Preserves transactional non-publication on any nonfinite input/output. */
+__device__ D4Status cooperative_eeq_adjoint_compose(
+    int n, const std::int32_t* z, const double* xyz, double total_charge, EEQTables t,
+    double* workspace, std::size_t workspace_size, double* charges, double* scratch_grad,
+    const double* dedq, double* gradients, bool reuse_factors, EEQCooperativeShared& shared) {
+  if (n == 0) return D4Status::success;
+  if (!reuse_factors) {
+    const auto status =
+        cooperative_eeq_factor_and_solve(n, z, xyz, total_charge, t, workspace, workspace_size,
+                                         charges, scratch_grad, false, shared);
+    if (status != D4Status::success) return status;
+  }
+  const unsigned lane = threadIdx.x, width = blockDim.x;
+  const auto w = eeq_stage::layout(n, workspace);
+  const int m = w.m;
+  // Borrow the leading m elements of `w.responses` as the adjoint vector `lambda`.
+  double* lambda = w.responses;
+  bool bad_input = false;
+  for (int i = static_cast<int>(lane); i < n; i += static_cast<int>(width)) {
+    const double v = dedq[i];
+    if (!eeq_detail::finite(v)) bad_input = true;
+    lambda[i] = v;
+  }
+  if (lane == 0) lambda[n] = 0.0;
+  if (__syncthreads_or(bad_input)) return D4Status::numerical_failure;
+
+  if (lane == 0) shared.stop = !eeq_detail::lu_solve(w.lu, m, w.pivots, lambda);
+  if (cta_decision(shared.stop)) return D4Status::numerical_failure;
+
+  bool bad_lambda = false;
   for (int i = static_cast<int>(lane); i < n; i += static_cast<int>(width))
-    charges[i] = w.solution[i];
-  if (responses)
-    for (std::size_t e = lane; e < 3 * static_cast<std::size_t>(n) * n; e += width) {
-      const auto coordinate = e / static_cast<std::size_t>(n), i = e % static_cast<std::size_t>(n);
-      dqdr[e] = w.responses[coordinate * m + i];
+    if (!eeq_detail::finite(lambda[i])) bad_lambda = true;
+  if (__syncthreads_or(bad_lambda)) return D4Status::numerical_failure;
+
+  // Atom-centric parallel pullback: each lane accumulates the complete charge-
+  // mediated gradient on its assigned atoms with zero atomics.
+  bool bad_output = false;
+  for (int i = static_cast<int>(lane); i < n; i += static_cast<int>(width)) {
+    const auto ei = t.elements[z[i] - 1];
+    const auto qi = t.charge_elements[z[i] - 1];
+    const double li = lambda[i];
+    const double si = w.rhs_cn_response[i];
+    const double ch_i = w.solution[i];
+    double gx = 0.0, gy = 0.0, gz = 0.0;
+    for (int j = 0; j < n; ++j) {
+      if (j == i) continue;
+      double v[3];
+      const double r2 = d4_detail::distance2(xyz, i, j, v);
+      const double r = sqrt(r2);
+      const auto qj = t.charge_elements[z[j] - 1];
+      const double gamma = 1.0 / sqrt(qi.radius * qi.radius + qj.radius * qj.radius);
+      double coulomb[2];
+      ::generativeqc::generated::dispersion::eeq_coulomb(r, gamma, coulomb);
+      double factor = -(li * w.solution[j] + lambda[j] * ch_i) * coulomb[1];
+      if (r <= kEEQCutoff) {
+        double count = 0.0, dcountdr = 0.0;
+        eeq_detail::eeq_cn_pair(ei, t.elements[z[j] - 1], r, count, dcountdr);
+        factor += (li * si + lambda[j] * w.rhs_cn_response[j]) * (dcountdr / r);
+      }
+      gx += factor * v[0];
+      gy += factor * v[1];
+      gz += factor * v[2];
     }
+    const double out_x = gradients[3 * i + 0] + gx;
+    const double out_y = gradients[3 * i + 1] + gy;
+    const double out_z = gradients[3 * i + 2] + gz;
+    if (!eeq_detail::finite(out_x) || !eeq_detail::finite(out_y) || !eeq_detail::finite(out_z))
+      bad_output = true;
+    scratch_grad[3 * i + 0] = out_x;
+    scratch_grad[3 * i + 1] = out_y;
+    scratch_grad[3 * i + 2] = out_z;
+  }
+  if (__syncthreads_or(bad_output)) return D4Status::numerical_failure;
+  for (int c = static_cast<int>(lane); c < 3 * n; c += static_cast<int>(width))
+    gradients[c] = scratch_grad[c];
   __syncthreads();
   return D4Status::success;
 }
@@ -263,27 +373,30 @@ __global__ void __launch_bounds__(kEEQThreads)
   const auto slot = static_cast<std::size_t>(blockIdx.x);
   double* workspace = eeq_workspace + slot * eeq_workspace_stride;
   double* dqdr = dqdr_workspace + slot * dqdr_stride;
-  while (next_eeq_system(systems, next_system, shared)) {
-    const std::uint32_t system = shared.system;
+  const bool dedicated_slots = systems <= gridDim.x;
+  bool has_system =
+      dedicated_slots ? (blockIdx.x < systems) : next_eeq_system(systems, next_system, shared);
+  while (has_system) {
+    const std::uint32_t system = dedicated_slots ? blockIdx.x : shared.system;
     if (!active[system]) {
       if (threadIdx.x == 0) {
         statuses[system] = D4Status::success;
         fixed_active[system] = 0;
         zero_item(system, offsets, energies, gradients, charges);
       }
-      continue;
+    } else {
+      const std::size_t begin = offsets[system];
+      const int n = static_cast<int>(offsets[system + 1] - offsets[system]);
+      const auto status = cooperative_eeq_factor_and_solve(
+          n, atomic_numbers + begin, coordinates + 3 * begin, total_charges[system], eeq_tables,
+          workspace, eeq2019_workspace_elements(n), charges + begin, dqdr, true, shared);
+      if (threadIdx.x == 0) {
+        statuses[system] = status;
+        fixed_active[system] = status == D4Status::success ? 1 : 0;
+        if (status != D4Status::success) zero_item(system, offsets, energies, gradients, charges);
+      }
     }
-    const std::size_t begin = offsets[system];
-    const int n = static_cast<int>(offsets[system + 1] - offsets[system]);
-    // Fixed-charge D4 consumes only q; the compose pass forms dq/dR itself.
-    const auto status = cooperative_eeq2019(
-        n, atomic_numbers + begin, coordinates + 3 * begin, total_charges[system], eeq_tables,
-        workspace, eeq2019_workspace_elements(n), charges + begin, dqdr, false, shared);
-    if (threadIdx.x == 0) {
-      statuses[system] = status;
-      fixed_active[system] = status == D4Status::success ? 1 : 0;
-      if (status != D4Status::success) zero_item(system, offsets, energies, gradients, charges);
-    }
+    has_system = dedicated_slots ? false : next_eeq_system(systems, next_system, shared);
   }
 }
 
@@ -300,41 +413,41 @@ __global__ void __launch_bounds__(kEEQThreads)
   const auto slot = static_cast<std::size_t>(blockIdx.x);
   double* workspace = eeq_workspace + slot * eeq_workspace_stride;
   double* dqdr = dqdr_workspace + slot * dqdr_stride;
-  while (next_eeq_system(systems, next_system, shared)) {
-    const std::uint32_t system = shared.system;
+  // When every system maps 1:1 to a CTA slot, `eeq_prepare_kernel` already left
+  // the factored EEQ matrix, pivots, charges, and CN slopes in `workspace`.
+  const bool dedicated_slots = systems <= gridDim.x;
+  bool has_system =
+      dedicated_slots ? (blockIdx.x < systems) : next_eeq_system(systems, next_system, shared);
+  while (has_system) {
+    const std::uint32_t system = dedicated_slots ? blockIdx.x : shared.system;
     if (!active[system]) {
       if (threadIdx.x == 0) statuses[system] = D4Status::success;
-      continue;
-    }
-    if (statuses[system] != D4Status::success) {
+    } else if (statuses[system] != D4Status::success) {
       if (threadIdx.x == 0) zero_item(system, offsets, energies, gradients, charges);
-      continue;
-    }
-    if (fixed_statuses[system] != D4Status::success) {
+    } else if (fixed_statuses[system] != D4Status::success) {
       if (threadIdx.x == 0) {
         statuses[system] = fixed_statuses[system];
         zero_item(system, offsets, energies, gradients, charges);
       }
-      continue;
+    } else {
+      const std::size_t begin = offsets[system];
+      const int n = static_cast<int>(offsets[system + 1] - offsets[system]);
+      if (!want_gradient[system]) {
+        for (int coordinate = static_cast<int>(threadIdx.x); coordinate < 3 * n;
+             coordinate += static_cast<int>(blockDim.x))
+          gradients[3 * begin + coordinate] = 0.0;
+      } else {
+        const auto status = cooperative_eeq_adjoint_compose(
+            n, atomic_numbers + begin, coordinates + 3 * begin, total_charges[system], eeq_tables,
+            workspace, eeq2019_workspace_elements(n), charges + begin, dqdr, dedq + begin,
+            gradients + 3 * begin, dedicated_slots, shared);
+        if (threadIdx.x == 0) {
+          statuses[system] = status;
+          if (status != D4Status::success) zero_item(system, offsets, energies, gradients, charges);
+        }
+      }
     }
-    const std::size_t begin = offsets[system];
-    const int n = static_cast<int>(offsets[system + 1] - offsets[system]);
-    if (!want_gradient[system]) {
-      for (int coordinate = static_cast<int>(threadIdx.x); coordinate < 3 * n;
-           coordinate += static_cast<int>(blockDim.x))
-        gradients[3 * begin + coordinate] = 0.0;
-      continue;
-    }
-    auto status = cooperative_eeq2019(
-        n, atomic_numbers + begin, coordinates + 3 * begin, total_charges[system], eeq_tables,
-        workspace, eeq2019_workspace_elements(n), charges + begin, dqdr, true, shared);
-    if (threadIdx.x == 0) {
-      if (status == D4Status::success)
-        status = ::generativeqc::generated::d4::compose_eeq_gradient(
-            n, dqdr, dedq + begin, gradients + 3 * begin, gradients + 3 * begin);
-      statuses[system] = status;
-      if (status != D4Status::success) zero_item(system, offsets, energies, gradients, charges);
-    }
+    has_system = dedicated_slots ? false : next_eeq_system(systems, next_system, shared);
   }
 }
 
