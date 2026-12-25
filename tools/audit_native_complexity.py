@@ -539,27 +539,40 @@ def audit_tensor_ir_contractions() -> list[dict[str, object]]:
         sys.path.insert(0, python_dir)
 
     from generativeqc_compiler.cc import (
-        df_lambda,
+        doubles,
         lambda_equations,
         uccsd_equations,
     )
     from generativeqc_compiler.cc import equations as rccsd_equations
+    from generativeqc_compiler.tensor import reassociate_einsums, transpose_program
     from generativeqc_compiler.tensor.complexity import analyze_complexity
     from generativeqc_compiler.tensor.optimize import optimize, rewrite
 
     lams = lambda_equations.build_lambda_programs(2, 3)
-    dfl_transpose = df_lambda.retained_response_programs(2, 3)["transpose"]
+    # Audit the pre-optimize DF-Lambda transpose IR (matching the other unoptimized
+    # inputs) rather than retained_response_programs()["transpose"], which already
+    # runs optimize(..., allow_algebraic_contraction_rewrites=True) to a fixed point.
+    dfl_primal = doubles.build_ccsd_program(
+        2,
+        3,
+        form="shared",
+        diagnostics=False,
+        external_virtual_correction=True,
+    )
+    dfl_transpose = reassociate_einsums(
+        transpose_program(
+            dfl_primal,
+            lambda_equations.RESIDUALS,
+            inputs=lambda_equations.AMPLITUDES,
+        ).program,
+        max_intermediate_axes={"virtual": 2},
+    )
     programs = (
         ("rccsd", rccsd_equations.build_program(2, 3)),
         ("lambda_primal", lams.primal),
         ("lambda_residual_vjp", lams.residual_vjp.program),
         ("lambda_residual_jvp", lams.residual_jvp.program),
-        (
-            "df_lambda_transpose",
-            dfl_transpose.program
-            if hasattr(dfl_transpose, "program")
-            else dfl_transpose,
-        ),
+        ("df_lambda_transpose", dfl_transpose),
         ("uccsd", uccsd_equations.build_program(2, 1, 3, 4)),
     )
     rows: list[dict[str, object]] = []
