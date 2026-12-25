@@ -145,7 +145,8 @@ def _build_mlip_cuda_bridge(
     weights_sha = str(core_manifest["weights_bin"].get("sha256", ""))
     caps = (
         "(GQC_MLIP_CUDA_CAP_DEVICE_EVAL | GQC_MLIP_CUDA_CAP_HOST_EVAL | "
-        "GQC_MLIP_CUDA_CAP_VIRIAL | GQC_MLIP_CUDA_CAP_CUDA_GRAPH"
+        "GQC_MLIP_CUDA_CAP_VIRIAL | GQC_MLIP_CUDA_CAP_CUDA_GRAPH | "
+        "GQC_MLIP_CUDA_CAP_CELL_AUTO"
         + (" | GQC_MLIP_CUDA_CAP_ATOM_ENERGY" if atom_energy_slot >= 0 else "")
         + ")"
     )
@@ -560,6 +561,280 @@ __global__ void __launch_bounds__(kWarpsPerBlk * 32) fill_edges_binned_warp_kern
     }}
     if (write_pos >= 0) {{
       d_col_idx[write_pos] = j;
+    }}
+  }}
+}}
+
+// --- One-shot GPU 3D Cell-List -> 32-bucket radial CSR (GQC_MLIP_NLIST_LAYOUT_CELL_AUTO) ---
+// Operates directly on origin-shifted Angstrom float4 d_x4[0..nall) produced by pack_x4_kernel,
+// eliminating the redundant external neighbor-list build + secondary scan on ago == 0 steps.
+__device__ __forceinline__ int32_t cell_float_to_ordered_i32(float f) {{
+  const int32_t i = __float_as_int(f);
+  return (i >= 0) ? i : (i ^ 0x7FFFFFFF);
+}}
+
+__device__ __forceinline__ float cell_ordered_i32_to_float(int32_t i) {{
+  return __int_as_float((i >= 0) ? i : (i ^ 0x7FFFFFFF));
+}}
+
+__global__ void __launch_bounds__(32) cell_init_bbox_kernel(int32_t* d_bbox_i) {{
+  if (threadIdx.x == 0) {{
+    d_bbox_i[0] = cell_float_to_ordered_i32(1e30f);
+    d_bbox_i[1] = cell_float_to_ordered_i32(1e30f);
+    d_bbox_i[2] = cell_float_to_ordered_i32(1e30f);
+    d_bbox_i[3] = cell_float_to_ordered_i32(-1e30f);
+    d_bbox_i[4] = cell_float_to_ordered_i32(-1e30f);
+    d_bbox_i[5] = cell_float_to_ordered_i32(-1e30f);
+  }}
+}}
+
+__global__ void __launch_bounds__(256) cell_compute_bbox_kernel(
+    int32_t nall, const float4* __restrict__ d_x4, int32_t* __restrict__ d_bbox_i) {{
+  float lo_x = 1e30f, lo_y = 1e30f, lo_z = 1e30f;
+  float hi_x = -1e30f, hi_y = -1e30f, hi_z = -1e30f;
+  const int32_t stride = static_cast<int32_t>(gridDim.x) * blockDim.x;
+  for (int32_t a = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x; a < nall; a += stride) {{
+    const float4 p = __ldg(d_x4 + a);
+    lo_x = fminf(lo_x, p.x); lo_y = fminf(lo_y, p.y); lo_z = fminf(lo_z, p.z);
+    hi_x = fmaxf(hi_x, p.x); hi_y = fmaxf(hi_y, p.y); hi_z = fmaxf(hi_z, p.z);
+  }}
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) {{
+    lo_x = fminf(lo_x, __shfl_down_sync(0xffffffffu, lo_x, off));
+    lo_y = fminf(lo_y, __shfl_down_sync(0xffffffffu, lo_y, off));
+    lo_z = fminf(lo_z, __shfl_down_sync(0xffffffffu, lo_z, off));
+    hi_x = fmaxf(hi_x, __shfl_down_sync(0xffffffffu, hi_x, off));
+    hi_y = fmaxf(hi_y, __shfl_down_sync(0xffffffffu, hi_y, off));
+    hi_z = fmaxf(hi_z, __shfl_down_sync(0xffffffffu, hi_z, off));
+  }}
+  if ((threadIdx.x & 31) == 0) {{
+    atomicMin(d_bbox_i + 0, cell_float_to_ordered_i32(lo_x));
+    atomicMin(d_bbox_i + 1, cell_float_to_ordered_i32(lo_y));
+    atomicMin(d_bbox_i + 2, cell_float_to_ordered_i32(lo_z));
+    atomicMax(d_bbox_i + 3, cell_float_to_ordered_i32(hi_x));
+    atomicMax(d_bbox_i + 4, cell_float_to_ordered_i32(hi_y));
+    atomicMax(d_bbox_i + 5, cell_float_to_ordered_i32(hi_z));
+  }}
+}}
+
+__global__ void __launch_bounds__(32) cell_finalize_bbox_kernel(
+    const int32_t* __restrict__ d_bbox_i, float* __restrict__ d_bbox_f) {{
+  if (threadIdx.x < 6) d_bbox_f[threadIdx.x] = cell_ordered_i32_to_float(d_bbox_i[threadIdx.x]);
+}}
+
+__global__ void __launch_bounds__(256) cell_count_atoms_kernel(
+    int32_t nall, float ox, float oy, float oz, float inv_hx, float inv_hy, float inv_hz,
+    int32_t ncx, int32_t ncy, int32_t ncz, const float4* __restrict__ d_x4,
+    int32_t* __restrict__ d_atom_cell, int32_t* __restrict__ d_cell_counts) {{
+  const int32_t a = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (a >= nall) return;
+  const float4 p = __ldg(d_x4 + a);
+  int32_t cx = max(0, min(ncx - 1, static_cast<int32_t>(floorf((p.x - ox) * inv_hx))));
+  int32_t cy = max(0, min(ncy - 1, static_cast<int32_t>(floorf((p.y - oy) * inv_hy))));
+  int32_t cz = max(0, min(ncz - 1, static_cast<int32_t>(floorf((p.z - oz) * inv_hz))));
+  const int32_t cid = (cz * ncy + cy) * ncx + cx;
+  d_atom_cell[a] = cid;
+  atomicAdd(d_cell_counts + cid, 1);
+}}
+
+__global__ void __launch_bounds__(256) cell_scatter_x4_kernel(
+    int32_t nall, const float4* __restrict__ d_x4, const int32_t* __restrict__ d_atom_cell,
+    int32_t* __restrict__ d_cell_write, float4* __restrict__ d_cell_x4) {{
+  const int32_t a = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (a >= nall) return;
+  const int32_t cid = d_atom_cell[a];
+  const int32_t pos = atomicAdd(d_cell_write + cid, 1);
+  const float4 p = __ldg(d_x4 + a);
+  d_cell_x4[pos] = make_float4(p.x, p.y, p.z, __int_as_float(a));
+}}
+
+template <bool kIncludeSkin, int kWarpsPerBlk>
+__global__ void __launch_bounds__(kWarpsPerBlk * 32) count_edges_cell_binned_warp_kernel(
+    int32_t nlocal, int32_t ncx, int32_t ncy, int32_t ncz, float r_search_sq_f,
+    const void* __restrict__ d_x, int32_t x_is_f32, double coord_scale,
+    const float4* __restrict__ d_x4, const int32_t* __restrict__ d_atom_cell,
+    const int32_t* __restrict__ d_cell_start, const float4* __restrict__ d_cell_x4,
+    int32_t* __restrict__ d_counts, int32_t* __restrict__ d_bcounts,
+    int32_t* __restrict__ d_dst_type_i32, int64_t* __restrict__ d_dst_type_i64) {{
+  const int lane = threadIdx.x & 31;
+  const int warp_in_blk = (kWarpsPerBlk == 1) ? 0 : (threadIdx.x >> 5);
+  const int32_t i = static_cast<int32_t>(blockIdx.x) * kWarpsPerBlk + warp_in_blk;
+  if (i >= nlocal) return;
+
+  const float4 xi4 = __ldg(d_x4 + i);
+  if (lane == 0) {{
+    const int32_t ti = __float_as_int(xi4.w);
+    d_dst_type_i32[i] = ti;
+    if (d_dst_type_i64) d_dst_type_i64[i] = static_cast<int64_t>(ti);
+  }}
+  double xi_d = 0.0, yi_d = 0.0, zi_d = 0.0;
+  if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+    load_pos_angstrom(d_x, x_is_f32, i, coord_scale, xi_d, yi_d, zi_d);
+  }}
+
+  const int32_t cid = d_atom_cell[i];
+  const int32_t cx0 = cid % ncx;
+  const int32_t tmp = cid / ncx;
+  const int32_t cy0 = tmp % ncy;
+  const int32_t cz0 = tmp / ncy;
+  const int32_t xlo = max(0, cx0 - 1), xhi = min(ncx - 1, cx0 + 1);
+  const int32_t ylo = max(0, cy0 - 1), yhi = min(ncy - 1, cy0 + 1);
+  const int32_t zlo = max(0, cz0 - 1), zhi = min(ncz - 1, cz0 + 1);
+
+  // Warp-distributed bucket counts: lane `b` owns bucket `b` (0..31), lane 0 owns skin bucket 32.
+  // Eliminates the 33-register array AND skips empty/inactive buckets via active-bitmask peeling!
+  int32_t my_bc = 0;
+  int32_t bc32 = 0;
+  constexpr float kRcutSqF = kRcutF * kRcutF;
+  constexpr float kInvRcutSq32 = 32.0f / kRcutSqF;
+
+  for (int32_t cz = zlo; cz <= zhi; ++cz) {{
+    for (int32_t cy = ylo; cy <= yhi; ++cy) {{
+      const int32_t base = (cz * ncy + cy) * ncx;
+      const int32_t beg = d_cell_start[base + xlo];
+      const int32_t end = d_cell_start[base + xhi + 1];
+      for (int32_t k0 = beg; k0 < end; k0 += 32) {{
+        const int32_t k = k0 + lane;
+        int b = -1;
+        if (k < end) {{
+          const float4 p = __ldg(d_cell_x4 + k);
+          const int32_t j = __float_as_int(p.w);
+          const float dx = p.x - xi4.x, dy = p.y - xi4.y, dz = p.z - xi4.z;
+          const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
+          if (j != i && r2 > 0.0f && r2 < r_search_sq_f) {{
+            if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+              double xj_d, yj_d, zj_d;
+              load_pos_angstrom(d_x, x_is_f32, j, coord_scale, xj_d, yj_d, zj_d);
+              const double dxd = xj_d - xi_d, dyd = yj_d - yi_d, dzd = zj_d - zi_d;
+              const double r2d = dxd * dxd + dyd * dyd + dzd * dzd;
+              if (r2d > 0.0 && r2d < kRcutSq) {{
+                b = min(31, max(0, static_cast<int>(static_cast<float>(r2d) * kInvRcutSq32)));
+              }}
+            }} else if (r2 < kRcutSqF) {{
+              b = min(31, max(0, static_cast<int>(r2 * kInvRcutSq32)));
+            }} else if constexpr (kIncludeSkin) {{
+              b = 32;
+            }}
+          }}
+        }}
+        uint32_t rem = __ballot_sync(0xffffffffu, b >= 0);
+        while (rem != 0u) {{
+          const int lead = __ffs(static_cast<int>(rem)) - 1;
+          const int bk = __shfl_sync(0xffffffffu, b, lead);
+          const uint32_t m = __ballot_sync(0xffffffffu, b == bk);
+          const int cnt = __popc(m);
+          if (lane == bk) my_bc += cnt;
+          if constexpr (kIncludeSkin) {{
+            if (bk == 32 && lane == 0) bc32 += cnt;
+          }}
+          rem &= ~m;
+        }}
+      }}
+    }}
+  }}
+  d_bcounts[static_cast<size_t>(i) * 32 + lane] = my_bc;
+  int32_t tot = my_bc;
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) {{
+    tot += __shfl_down_sync(0xffffffffu, tot, off);
+  }}
+  if (lane == 0) {{
+    d_counts[i] = kIncludeSkin ? (tot + bc32) : tot;
+  }}
+}}
+
+template <bool kIncludeSkin, int kWarpsPerBlk>
+__global__ void __launch_bounds__(kWarpsPerBlk * 32) fill_edges_cell_binned_warp_kernel(
+    int32_t nlocal, int32_t ncx, int32_t ncy, int32_t ncz, float r_search_sq_f,
+    const void* __restrict__ d_x, int32_t x_is_f32, double coord_scale,
+    const float4* __restrict__ d_x4, const int32_t* __restrict__ d_atom_cell,
+    const int32_t* __restrict__ d_cell_start, const float4* __restrict__ d_cell_x4,
+    const int32_t* __restrict__ d_row_ptr, const int32_t* __restrict__ d_bcounts,
+    int32_t* __restrict__ d_col_idx) {{
+  const int lane = threadIdx.x & 31;
+  const int warp_in_blk = (kWarpsPerBlk == 1) ? 0 : (threadIdx.x >> 5);
+  const int32_t i = static_cast<int32_t>(blockIdx.x) * kWarpsPerBlk + warp_in_blk;
+  if (i >= nlocal) return;
+
+  const float4 xi4 = __ldg(d_x4 + i);
+  double xi_d = 0.0, yi_d = 0.0, zi_d = 0.0;
+  if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+    load_pos_angstrom(d_x, x_is_f32, i, coord_scale, xi_d, yi_d, zi_d);
+  }}
+
+  // Warp-distributed exclusive prefix sum of the 32 bucket offsets (1 register per lane!).
+  const int32_t row_start = d_row_ptr[i];
+  const int32_t bc_lane = d_bcounts[static_cast<size_t>(i) * 32 + lane];
+  int32_t incl = bc_lane;
+#pragma unroll
+  for (int off = 1; off < 32; off <<= 1) {{
+    const int32_t nval = __shfl_up_sync(0xffffffffu, incl, off);
+    if (lane >= off) incl += nval;
+  }}
+  int32_t my_p = row_start + (incl - bc_lane);
+  int32_t p32 = row_start + __shfl_sync(0xffffffffu, incl, 31);
+
+  const int32_t cid = d_atom_cell[i];
+  const int32_t cx0 = cid % ncx;
+  const int32_t tmp = cid / ncx;
+  const int32_t cy0 = tmp % ncy;
+  const int32_t cz0 = tmp / ncy;
+  const int32_t xlo = max(0, cx0 - 1), xhi = min(ncx - 1, cx0 + 1);
+  const int32_t ylo = max(0, cy0 - 1), yhi = min(ncy - 1, cy0 + 1);
+  const int32_t zlo = max(0, cz0 - 1), zhi = min(ncz - 1, cz0 + 1);
+
+  constexpr float kRcutSqF = kRcutF * kRcutF;
+  constexpr float kInvRcutSq32 = 32.0f / kRcutSqF;
+  const unsigned lanemask_lt = (1u << lane) - 1u;
+
+  for (int32_t cz = zlo; cz <= zhi; ++cz) {{
+    for (int32_t cy = ylo; cy <= yhi; ++cy) {{
+      const int32_t base = (cz * ncy + cy) * ncx;
+      const int32_t beg = d_cell_start[base + xlo];
+      const int32_t end = d_cell_start[base + xhi + 1];
+      for (int32_t k0 = beg; k0 < end; k0 += 32) {{
+        const int32_t k = k0 + lane;
+        int b = -1;
+        int32_t j = 0;
+        if (k < end) {{
+          const float4 q = __ldg(d_cell_x4 + k);
+          j = __float_as_int(q.w);
+          const float dx = q.x - xi4.x, dy = q.y - xi4.y, dz = q.z - xi4.z;
+          const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
+          if (j != i && r2 > 0.0f && r2 < r_search_sq_f) {{
+            if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+              double xj_d, yj_d, zj_d;
+              load_pos_angstrom(d_x, x_is_f32, j, coord_scale, xj_d, yj_d, zj_d);
+              const double dxd = xj_d - xi_d, dyd = yj_d - yi_d, dzd = zj_d - zi_d;
+              const double r2d = dxd * dxd + dyd * dyd + dzd * dzd;
+              if (r2d > 0.0 && r2d < kRcutSq) {{
+                b = min(31, max(0, static_cast<int>(static_cast<float>(r2d) * kInvRcutSq32)));
+              }}
+            }} else if (r2 < kRcutSqF) {{
+              b = min(31, max(0, static_cast<int>(r2 * kInvRcutSq32)));
+            }} else if constexpr (kIncludeSkin) {{
+              b = 32;
+            }}
+          }}
+        }}
+        int32_t write_pos = -1;
+        uint32_t rem = __ballot_sync(0xffffffffu, b >= 0);
+        while (rem != 0u) {{
+          const int lead = __ffs(static_cast<int>(rem)) - 1;
+          const int bk = __shfl_sync(0xffffffffu, b, lead);
+          const uint32_t m = __ballot_sync(0xffffffffu, b == bk);
+          const int32_t base_p =
+              (bk < 32) ? __shfl_sync(0xffffffffu, my_p, bk) : __shfl_sync(0xffffffffu, p32, 0);
+          if (b == bk) write_pos = base_p + __popc(m & lanemask_lt);
+          const int cnt = __popc(m);
+          if (lane == bk) my_p += cnt;
+          if constexpr (kIncludeSkin) {{
+            if (bk == 32 && lane == 0) p32 += cnt;
+          }}
+          rem &= ~m;
+        }}
+        if (write_pos >= 0) d_col_idx[write_pos] = j;
+      }}
     }}
   }}
 }}
@@ -1046,6 +1321,17 @@ struct gqc_mlip_cuda_context_t {{
   void* d_cub_tmp = nullptr;
   size_t cub_tmp_bytes = 0;
 
+  // Optional one-shot GPU 3D cell-list scratch (allocated lazily only for CELL_AUTO).
+  int32_t cap_cell_nall = 0;
+  int32_t cap_cell_cells = 0;
+  int32_t* d_cell_atom = nullptr;
+  float4* d_cell_x4 = nullptr;
+  int32_t* d_cell_counts = nullptr;
+  int32_t* d_cell_start = nullptr;
+  int32_t* d_cell_write = nullptr;
+  float* d_cell_bbox = nullptr;
+  float* h_cell_bbox_pinned = nullptr;
+
   // Host eval staging buffers (used only by eval_host).
   double* d_host_x = nullptr;
   int32_t* d_host_type = nullptr;
@@ -1190,6 +1476,66 @@ struct gqc_mlip_cuda_context_t {{
     return true;
   }}
 
+  bool ensure_cell_caps(int32_t nall, int32_t ncells, int32_t nlocal) {{
+    if (!d_cell_bbox) {{
+      if (cudaMalloc(&d_cell_bbox, 12 * sizeof(float)) != cudaSuccess ||
+          cudaHostAlloc(&h_cell_bbox_pinned, 6 * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {{
+        return false;
+      }}
+    }}
+    if (nall > cap_cell_nall) {{
+      const int32_t cap = nall + (nall >> 2) + 256;
+      int32_t* na = nullptr;
+      float4* nx4 = nullptr;
+      if (cudaMalloc(&na, static_cast<size_t>(cap) * sizeof(int32_t)) != cudaSuccess ||
+          cudaMalloc(&nx4, static_cast<size_t>(cap) * sizeof(float4)) != cudaSuccess) {{
+        if (na) cudaFree(na);
+        if (nx4) cudaFree(nx4);
+        return false;
+      }}
+      if (d_cell_atom) cudaFree(d_cell_atom);
+      if (d_cell_x4) cudaFree(d_cell_x4);
+      d_cell_atom = na;
+      d_cell_x4 = nx4;
+      cap_cell_nall = cap;
+    }}
+    if (ncells > cap_cell_cells) {{
+      const int32_t cap = ncells + 64;
+      int32_t* ncc = nullptr;
+      int32_t* ncs = nullptr;
+      int32_t* ncw = nullptr;
+      if (cudaMalloc(&ncc, static_cast<size_t>(cap + 1) * sizeof(int32_t)) != cudaSuccess ||
+          cudaMalloc(&ncs, static_cast<size_t>(cap + 1) * sizeof(int32_t)) != cudaSuccess ||
+          cudaMalloc(&ncw, static_cast<size_t>(cap + 1) * sizeof(int32_t)) != cudaSuccess) {{
+        if (ncc) cudaFree(ncc);
+        if (ncs) cudaFree(ncs);
+        if (ncw) cudaFree(ncw);
+        return false;
+      }}
+      if (d_cell_counts) cudaFree(d_cell_counts);
+      if (d_cell_start) cudaFree(d_cell_start);
+      if (d_cell_write) cudaFree(d_cell_write);
+      d_cell_counts = ncc;
+      d_cell_start = ncs;
+      d_cell_write = ncw;
+      cap_cell_cells = cap;
+    }}
+    const int32_t max_scan = (ncells > nlocal ? ncells : nlocal) + 1;
+    size_t req_cub = 0;
+    if (cub::DeviceScan::ExclusiveSum(nullptr, req_cub, static_cast<int32_t*>(nullptr),
+                                      static_cast<int32_t*>(nullptr), max_scan) != cudaSuccess) {{
+      return false;
+    }}
+    if (req_cub > cub_tmp_bytes) {{
+      void* new_tmp = nullptr;
+      if (cudaMalloc(&new_tmp, req_cub) != cudaSuccess) return false;
+      if (d_cub_tmp) cudaFree(d_cub_tmp);
+      d_cub_tmp = new_tmp;
+      cub_tmp_bytes = req_cub;
+    }}
+    return true;
+  }}
+
   bool ensure_edge_caps(int32_t n_edges) {{
     if (n_edges > cap_edges) {{
       const int32_t cap = n_edges + (n_edges >> 3) + 256;
@@ -1291,6 +1637,13 @@ void gqc_mlip_cuda_destroy(gqc_mlip_cuda_handle_t h) {{
   if (h->d_ev7) cudaFree(h->d_ev7);
   if (h->h_ev7_pinned) cudaFreeHost(h->h_ev7_pinned);
   if (h->d_cub_tmp) cudaFree(h->d_cub_tmp);
+  if (h->d_cell_atom) cudaFree(h->d_cell_atom);
+  if (h->d_cell_x4) cudaFree(h->d_cell_x4);
+  if (h->d_cell_counts) cudaFree(h->d_cell_counts);
+  if (h->d_cell_start) cudaFree(h->d_cell_start);
+  if (h->d_cell_write) cudaFree(h->d_cell_write);
+  if (h->d_cell_bbox) cudaFree(h->d_cell_bbox);
+  if (h->h_cell_bbox_pinned) cudaFreeHost(h->h_cell_bbox_pinned);
   if (h->d_host_x) cudaFree(h->d_host_x);
   if (h->d_host_type) cudaFree(h->d_host_type);
   if (h->d_host_tag) cudaFree(h->d_host_tag);
@@ -1517,10 +1870,77 @@ int32_t gqc_mlip_cuda_eval_device(
         ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kDstTypeSlot))
         : nullptr;
     cudaMemsetAsync(h->d_counts, 0, static_cast<size_t>(nlocal + 1) * sizeof(int32_t), stream);
+    const bool is_cell_auto = (view->neigh_layout == GQC_MLIP_NLIST_LAYOUT_CELL_AUTO);
+    int32_t cell_nc[3] = {{1, 1, 1}};
+    float cell_r_search_sq_f = {prefix}bridge::kRcutF * {prefix}bridge::kRcutF;
     const bool use_warp_nlist =
         (view->inum <= 16384 || view->neigh_layout != GQC_MLIP_NLIST_LAYOUT_COL_MAJOR);
     const int blk_in = (view->inum + 255) / 256;
-    if (view->inum > 0) {{
+    if (is_cell_auto && nlocal > 0 && nall > 0) {{
+      if (!h->ensure_cell_caps(nall, 1, nlocal)) {{
+        h->invalidate_graph();
+        h->last_error = "failed to allocate GPU cell-list buffers";
+        return -2;
+      }}
+      int32_t* d_bbox_i = reinterpret_cast<int32_t*>(h->d_cell_bbox + 6);
+      {prefix}bridge::cell_init_bbox_kernel<<<1, 32, 0, stream>>>(d_bbox_i);
+      const int blk_bb = (nall + 255) / 256 < 256 ? (nall + 255) / 256 : 256;
+      {prefix}bridge::cell_compute_bbox_kernel<<<blk_bb, 256, 0, stream>>>(nall, h->d_x4, d_bbox_i);
+      {prefix}bridge::cell_finalize_bbox_kernel<<<1, 32, 0, stream>>>(d_bbox_i, h->d_cell_bbox);
+      if (cudaMemcpyAsync(h->h_cell_bbox_pinned, h->d_cell_bbox, 6 * sizeof(float),
+                          cudaMemcpyDeviceToHost, stream) != cudaSuccess ||
+          cudaStreamSynchronize(stream) != cudaSuccess) {{
+        h->invalidate_graph();
+        h->last_error = "GPU cell-list bbox reduction failed";
+        return -10;
+      }}
+      const float skin_f = (view->neigh_stride > 0) ? (static_cast<float>(view->neigh_stride) * 1e-3f) : 0.0f;
+      const float r_search_f = ({prefix}bridge::kCsrFused ? ({prefix}bridge::kRcutF + skin_f) : {prefix}bridge::kRcutF) + 2e-3f;
+      cell_r_search_sq_f = r_search_f * r_search_f;
+      const float pad_f = 1e-2f;
+      float cell_origin[3], cell_inv_h[3];
+      for (int a = 0; a < 3; ++a) {{
+        cell_origin[a] = h->h_cell_bbox_pinned[a] - pad_f;
+        const float span = fmaxf(h->h_cell_bbox_pinned[3 + a] - h->h_cell_bbox_pinned[a] + 2.0f * pad_f, r_search_f);
+        int32_t nca = static_cast<int32_t>(floorf(span / fmaxf(r_search_f, 1e-3f)));
+        if (nca < 1) nca = 1;
+        if (nca > 64) nca = 64;
+        cell_nc[a] = nca;
+        cell_inv_h[a] = static_cast<float>(nca) / span;
+      }}
+      const int32_t ncells = cell_nc[0] * cell_nc[1] * cell_nc[2];
+      if (!h->ensure_cell_caps(nall, ncells, nlocal)) {{
+        h->invalidate_graph();
+        h->last_error = "failed to allocate GPU cell-list grid";
+        return -2;
+      }}
+      const int blk_all = (nall + 255) / 256;
+      cudaMemsetAsync(h->d_cell_counts, 0, static_cast<size_t>(ncells + 1) * sizeof(int32_t), stream);
+      {prefix}bridge::cell_count_atoms_kernel<<<blk_all, 256, 0, stream>>>(
+          nall, cell_origin[0], cell_origin[1], cell_origin[2],
+          cell_inv_h[0], cell_inv_h[1], cell_inv_h[2],
+          cell_nc[0], cell_nc[1], cell_nc[2], h->d_x4, h->d_cell_atom, h->d_cell_counts);
+      size_t cb = h->cub_tmp_bytes;
+      cub::DeviceScan::ExclusiveSum(h->d_cub_tmp, cb, h->d_cell_counts, h->d_cell_start, ncells + 1, stream);
+      cudaMemcpyAsync(h->d_cell_write, h->d_cell_start, static_cast<size_t>(ncells) * sizeof(int32_t),
+                      cudaMemcpyDeviceToDevice, stream);
+      {prefix}bridge::cell_scatter_x4_kernel<<<blk_all, 256, 0, stream>>>(
+          nall, h->d_x4, h->d_cell_atom, h->d_cell_write, h->d_cell_x4);
+      if (nlocal <= 512) {{
+        {prefix}bridge::count_edges_cell_binned_warp_kernel<{prefix}bridge::kCsrFused != 0, 1><<<nlocal, 32, 0, stream>>>(
+            nlocal, cell_nc[0], cell_nc[1], cell_nc[2], cell_r_search_sq_f,
+            view->d_x, view->x_is_f32, coord_scale,
+            h->d_x4, h->d_cell_atom, h->d_cell_start, h->d_cell_x4,
+            h->d_counts, h->d_bcounts, h->d_dst_type_i32, d_dst_type_i64);
+      }} else {{
+        const int blk_w = (nlocal + 3) / 4;
+        {prefix}bridge::count_edges_cell_binned_warp_kernel<{prefix}bridge::kCsrFused != 0, 4><<<blk_w, 128, 0, stream>>>(
+            nlocal, cell_nc[0], cell_nc[1], cell_nc[2], cell_r_search_sq_f,
+            view->d_x, view->x_is_f32, coord_scale,
+            h->d_x4, h->d_cell_atom, h->d_cell_start, h->d_cell_x4,
+            h->d_counts, h->d_bcounts, h->d_dst_type_i32, d_dst_type_i64);
+      }}
+    }} else if (view->inum > 0) {{
       if (use_warp_nlist) {{
         if (view->inum <= 512) {{
           {prefix}bridge::count_edges_binned_warp_kernel<{prefix}bridge::kCsrFused != 0, 1><<<view->inum, 32, 0, stream>>>(
@@ -1608,8 +2028,23 @@ int32_t gqc_mlip_cuda_eval_device(
         {prefix}bridge::copy_i32_to_i64_kernel<<<blk_n, 256, 0, stream>>>(nlocal, h->d_dst_type_i32, new_dst_i64);
       }}
     }}
-    if (view->inum > 0 && total_edges > 0) {{
-      if (use_warp_nlist) {{
+    if ((is_cell_auto ? nlocal : view->inum) > 0 && total_edges > 0) {{
+      if (is_cell_auto) {{
+        if (nlocal <= 512) {{
+          {prefix}bridge::fill_edges_cell_binned_warp_kernel<{prefix}bridge::kCsrFused != 0, 1><<<nlocal, 32, 0, stream>>>(
+              nlocal, cell_nc[0], cell_nc[1], cell_nc[2], cell_r_search_sq_f,
+              view->d_x, view->x_is_f32, coord_scale,
+              h->d_x4, h->d_cell_atom, h->d_cell_start, h->d_cell_x4,
+              h->d_row_ptr, h->d_bcounts, h->d_col_idx);
+        }} else {{
+          const int blk_w = (nlocal + 3) / 4;
+          {prefix}bridge::fill_edges_cell_binned_warp_kernel<{prefix}bridge::kCsrFused != 0, 4><<<blk_w, 128, 0, stream>>>(
+              nlocal, cell_nc[0], cell_nc[1], cell_nc[2], cell_r_search_sq_f,
+              view->d_x, view->x_is_f32, coord_scale,
+              h->d_x4, h->d_cell_atom, h->d_cell_start, h->d_cell_x4,
+              h->d_row_ptr, h->d_bcounts, h->d_col_idx);
+        }}
+      }} else if (use_warp_nlist) {{
         if (view->inum <= 512) {{
           {prefix}bridge::fill_edges_binned_warp_kernel<{prefix}bridge::kCsrFused != 0, 1><<<view->inum, 32, 0, stream>>>(
               view->inum, nlocal, view->d_ilist, view->d_numneigh, view->d_neighbors,
