@@ -57,6 +57,13 @@ from .cpu_resident_emit import (
     _zero,
 )
 from .cuda_dtype import scalar_type
+from .cuda_dynamic_bilinear_scatter import (
+    BilinearSplineScatterMatch,
+    emit_bilinear_spline_scatter_bwd_call,
+    emit_bilinear_spline_scatter_fwd_call,
+    emit_bilinear_spline_scatter_kernels,
+    match_bilinear_spline_scatter_regions,
+)
 from .cuda_dynamic_edge_fusion import (
     FactorizedCsrEdgeMatch,
     emit_factorized_csr_edge_kernels,
@@ -176,12 +183,21 @@ def _is_cublas_gemm_step(
     i: int,
     sym_shapes: list[tuple[SymDim, ...]],
     absorbed: frozenset[int],
+    *,
+    uniform_constants: typing.Mapping[int, typing.Any]
+    | typing.AbstractSet[int] = frozenset(),
+    node_invariant_widths: typing.Mapping[int, int] | None = None,
 ) -> bool:
     step = plan.steps[i]
     if step.virtual or i in absorbed or step.node.op != "einsum":
         return False
     if step.node.spec.dtype != "float32":
         return False
+    for ch in step.inputs:
+        if plan.steps[ch].virtual or ch in uniform_constants:
+            return False
+        if node_invariant_widths is not None and ch in node_invariant_widths:
+            return False
     kind = str(getattr(step, "gemm", ""))
     if not kind.startswith("direct-"):
         return False
@@ -191,12 +207,12 @@ def _is_cublas_gemm_step(
     b_dim, m_dim, n_dim, k_dim = _gemm_sym_dims(plan, i, sym_shapes)
     if not (b_dim.is_static and b_dim.factor == 1):
         return False
-    # Dynamic row count M linear in a symbol, large static K and N_out.
+    # Dynamic row count M linear in a symbol, static K and N_out.
     if kind.startswith("direct-swap-"):
         m_dim, n_dim = n_dim, m_dim
     if m_dim.is_static or not n_dim.is_static or not k_dim.is_static:
         return False
-    return (n_dim.factor * k_dim.factor) >= 16384
+    return (n_dim.factor * k_dim.factor) >= 2048
 
 
 def _collect_virtual_deps(plan: typing.Any, root: int) -> list[int]:
@@ -1732,13 +1748,61 @@ def emit_cuda_resident_dynamic_source(
         csr_match = match_factorized_csr_edge_regions(plan, sym_shapes)
     csr_absorbed = csr_match.absorbed_steps if csr_match is not None else frozenset()
 
+    # 1b. Detect generic bilinear-spline edge scatter/gather regions (MACE, SeA,
+    #     NequIP, SevenNet, etc.) whenever full DPA4-style CSR fusion did not absorb them.
+    bss_matches: list[BilinearSplineScatterMatch] = []
+    if enable_csr_edge_fusion and "N" in sym_ids and "E" in sym_ids:
+        bss_matches = match_bilinear_spline_scatter_regions(
+            plan,
+            sym_shapes,
+            excluded_steps=csr_absorbed,
+            uniform_constants=uniform_constants,
+        )
+    bss_absorbed: frozenset[int] = frozenset().union(
+        *(m.absorbed_steps for m in bss_matches)
+    )
+    bss_bwd_skip_steps: set[int] = set()
+    bss_hbm_keep: set[int] = set()
+    force_materialize_steps: set[int] = set()
+    for bm in bss_matches:
+        bss_hbm_keep.update(
+            s
+            for s in (
+                bm.fwd_scatter_step,
+                bm.dacc_step,
+                bm.x_step,
+                bm.b_step,
+                bm.dst_idx_step,
+                bm.h_table_step,
+                bm.h_idx_step,
+                bm.dx_step,
+                bm.db_step,
+                bm.dh_table_step,
+            )
+            if s is not None
+        )
+        for s_req in (bm.x_step, bm.b_step, bm.dacc_step):
+            if plan.steps[s_req].virtual:
+                force_materialize_steps.add(s_req)
+        for s_out in (bm.dx_step, bm.db_step, bm.dh_table_step):
+            if s_out is not None and s_out != bm.bwd_trigger_step:
+                bss_bwd_skip_steps.add(s_out)
+    csr_absorbed = csr_absorbed | bss_absorbed | frozenset(bss_bwd_skip_steps)
+
     # 2. Identify large cuBLAS GEMMs and row-wise (N, W) @ (W,) -> (N,) dot-product
     #    einsums BEFORE node-local region planning so forward/backward vec_ew steps
     #    spanning a row_dot can fuse into ONE single warp-coalesced float4 kernel!
     gemm_steps = frozenset(
         i
         for i in range(len(plan.steps))
-        if _is_cublas_gemm_step(plan, i, sym_shapes, csr_absorbed)
+        if _is_cublas_gemm_step(
+            plan,
+            i,
+            sym_shapes,
+            csr_absorbed,
+            uniform_constants=uniform_constants,
+            node_invariant_widths=node_invariant_widths,
+        )
     )
 
     row_dot_info: dict[int, tuple[int, int, int, float]] = {}
@@ -1846,6 +1910,12 @@ def emit_cuda_resident_dynamic_source(
     if csr_match is not None:
         csr_hbm_keep.add(csr_match.fwd_scatter_step)
         csr_hbm_keep.add(plan.steps[csr_match.bwd_select_step].inputs[0])
+    csr_hbm_keep |= bss_hbm_keep
+    if bss_matches:
+        bss_barriers = {bm.fwd_scatter_step for bm in bss_matches} | {
+            bm.bwd_trigger_step for bm in bss_matches
+        }
+        csr_barriers = csr_barriers | frozenset(bss_barriers)
 
     node_regions: list[_NodeLocalRegion] = []
     step_to_region: dict[int, _NodeLocalRegion] = {}
@@ -2051,9 +2121,11 @@ def emit_cuda_resident_dynamic_source(
             for (p_id, c_id), drop_set in sorted(droppable_by_pair.items()):
                 reg_p = reg_by_id[p_id]
                 reg_c = reg_by_id[c_id]
-                p_set = set(reg_p.steps)
+                p_all_steps = (*reg_p.remat_steps, *reg_p.steps)
+                p_set = set(p_all_steps)
                 c_existing = set(reg_c.steps) | set(reg_c.remat_steps)
-                # Collect intra-reg_p transitive closure needed to recompute drop_set.
+                # Collect intra-reg_p transitive closure needed to recompute drop_set
+                # (including any previously rematerialized steps in reg_p.remat_steps).
                 closure: set[int] = set()
                 ext_dyn_in: set[int] = set()
                 stack = list(drop_set)
@@ -2072,7 +2144,7 @@ def emit_cuda_resident_dynamic_source(
                                 ext_dyn_in.add(ch)
                 if not closure or (closure & c_existing):
                     continue
-                remat_from_p = tuple(s for s in reg_p.steps if s in closure)
+                remat_from_p = tuple(s for s in p_all_steps if s in closure)
                 # Verify net HBM reduction: saved write+read (2 * dropped_floats) vs extra reads in reg_c.
                 dropped_floats = sum(
                     int(_sym_product(sym_shapes[s]).factor) for s in drop_set
@@ -2430,7 +2502,11 @@ def emit_cuda_resident_dynamic_source(
     slot_first: dict[int, int] = {}
     slot_last: dict[int, int] = {}
     for i, step in enumerate(plan.steps):
-        if step.virtual or not is_dynamic_step[i] or i in uniform_constants:
+        if (
+            (step.virtual and i not in force_materialize_steps)
+            or not is_dynamic_step[i]
+            or i in uniform_constants
+        ):
             continue
         if i in internal_smem_only or i in gemm_beta1_alias:
             continue
@@ -2476,6 +2552,22 @@ def emit_cuda_resident_dynamic_source(
         bwd_in = plan.steps[csr_match.bwd_select_step].inputs[0]
         if bwd_in in slot_last:
             slot_last[bwd_in] = max(slot_last[bwd_in], csr_match.bwd_grad_output_step)
+    for bm in bss_matches:
+        for s_in in (
+            bm.x_step,
+            bm.b_step,
+            bm.dst_idx_step,
+            bm.dacc_step,
+            bm.h_table_step,
+            bm.h_idx_step,
+        ):
+            if s_in is not None and s_in in slot_last:
+                slot_last[s_in] = max(
+                    slot_last[s_in], bm.fwd_scatter_step, bm.bwd_trigger_step
+                )
+        for s_out in (bm.dx_step, bm.db_step, bm.dh_table_step):
+            if s_out is not None and s_out in slot_first:
+                slot_first[s_out] = min(slot_first[s_out], bm.bwd_trigger_step)
     if mlp_match is not None:
         if mlp_match.x_step in slot_last:
             slot_last[mlp_match.x_step] = max(
@@ -2709,6 +2801,66 @@ def emit_cuda_resident_dynamic_source(
             ],
         )
         kernel_defs.append(csr_code)
+
+    bss_fwd_launch_by_step: dict[int, str] = {}
+    bss_bwd_launch_by_step: dict[int, str] = {}
+    for bm in bss_matches:
+        h_tab_dyn = (
+            dyn_slot_id[bm.h_table_step]
+            if bm.h_table_step is not None and bm.h_table_step in dyn_slot_id
+            else None
+        )
+        h_tab_stat = (
+            static_offsets[bm.h_table_step]
+            if bm.h_table_step is not None and bm.h_table_step not in dyn_slot_id
+            else None
+        )
+        h_idx_dyn = dyn_slot_id[bm.h_idx_step] if bm.h_idx_step is not None else None
+        kernel_defs.append(
+            emit_bilinear_spline_scatter_kernels(
+                bm,
+                prefix=prefix,
+                coeffs_static_off=static_offsets[bm.coeffs_step],
+                h_table_static_off=h_tab_stat,
+            )
+        )
+        bss_fwd_launch_by_step[bm.fwd_scatter_step] = (
+            emit_bilinear_spline_scatter_fwd_call(
+                bm,
+                prefix=prefix,
+                sym_n_id=sym_ids["N"],
+                sym_e_id=sym_ids["E"],
+                x_dyn_slot=dyn_slot_id[bm.x_step],
+                b_dyn_slot=dyn_slot_id[bm.b_step],
+                dst_idx_dyn_slot=dyn_slot_id[bm.dst_idx_step],
+                acc_dyn_slot=dyn_slot_id[bm.fwd_scatter_step],
+                h_table_dyn_slot=h_tab_dyn,
+                h_table_static_off=h_tab_stat,
+                h_idx_dyn_slot=h_idx_dyn,
+            )
+        )
+        bss_bwd_launch_by_step[bm.bwd_trigger_step] = (
+            emit_bilinear_spline_scatter_bwd_call(
+                bm,
+                prefix=prefix,
+                sym_n_id=sym_ids["N"],
+                sym_e_id=sym_ids["E"],
+                dacc_dyn_slot=dyn_slot_id[bm.dacc_step],
+                x_dyn_slot=dyn_slot_id[bm.x_step],
+                b_dyn_slot=dyn_slot_id[bm.b_step],
+                dst_idx_dyn_slot=dyn_slot_id[bm.dst_idx_step],
+                h_table_dyn_slot=h_tab_dyn,
+                h_table_static_off=h_tab_stat,
+                h_idx_dyn_slot=h_idx_dyn,
+                dx_dyn_slot=dyn_slot_id[bm.dx_step] if bm.dx_step is not None else None,
+                db_dyn_slot=dyn_slot_id[bm.db_step] if bm.db_step is not None else None,
+                dh_table_dyn_slot=(
+                    dyn_slot_id[bm.dh_table_step]
+                    if bm.dh_table_step is not None
+                    else None
+                ),
+            )
+        )
 
     mlp_create_setup = ""
     mlp_eval_launch = ""
@@ -3312,9 +3464,21 @@ __global__ void __launch_bounds__(kNodeW * kNodesPerBlk) {kname}(
 
     # Emit standalone general kernels & dispatch statements in exact topological plan order.
     for i, step in enumerate(plan.steps):
-        if step.virtual or i in uniform_constants or i in fused_dot_absorbed:
+        if (
+            (step.virtual and i not in force_materialize_steps)
+            or i in uniform_constants
+            or i in fused_dot_absorbed
+        ):
             continue
         if step.node.op in ("input", "constant"):
+            continue
+        if i in bss_fwd_launch_by_step:
+            eval_stmts.append(bss_fwd_launch_by_step[i])
+            continue
+        if i in bss_bwd_launch_by_step:
+            eval_stmts.append(bss_bwd_launch_by_step[i])
+            continue
+        if i in bss_bwd_skip_steps or i in bss_absorbed:
             continue
         if csr_match is not None:
             if i == csr_match.fwd_scatter_step:
@@ -3701,7 +3865,7 @@ __global__ void __launch_bounds__(256) {kname}(
             ext_slots_g.add(dyn_slot_id[i])
         for d in (i, *_collect_virtual_deps(plan, i)):
             for ch in plan.steps[d].inputs:
-                if not plan.steps[ch].virtual and ch in dyn_slot_id:
+                if ch in dyn_slot_id:
                     ext_slots_g.add(dyn_slot_id[ch])
         sorted_sl = sorted(ext_slots_g)
         sl_params = "".join(f", size_t dyn_off_{sl}" for sl in sorted_sl)
@@ -3806,7 +3970,7 @@ __global__ void __launch_bounds__(256) {kname}(
         ]
         for m_sid, factor in sorted(fp16_scratch_by_sym.items()):
             need_lines.append(
-                f"  fp16_need = std::max(fp16_need, static_cast<size_t>(ctx->sym_extents[{m_sid}]) * {factor}ULL * sizeof(__half));"
+                f"  fp16_need = std::max<size_t>(fp16_need, static_cast<size_t>(ctx->sym_extents[{m_sid}]) * static_cast<size_t>({factor}ULL) * sizeof(__half));"
             )
         need_lines.extend(
             [
@@ -4203,6 +4367,7 @@ static int {prefix}cuda_eval({prefix}CudaContext* ctx, cudaStream_t stream, bool
         "cublas_gemm_count": len(gemm_steps),
         "node_local_region_count": len(node_regions),
         "csr_edge_fused": csr_match is not None,
+        "bilinear_spline_scatter_count": len(bss_matches),
         "fused_fp32_mlp": mlp_match is not None,
         "dynamic_inputs": dynamic_inputs,
         "outputs": outputs_meta,

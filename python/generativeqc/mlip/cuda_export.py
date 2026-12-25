@@ -222,13 +222,15 @@ __device__ __forceinline__ void load_pos_angstrom(
 // once per step (O(nall) ~4 us), eliminating ALL FP64 instructions from edge loops!
 __global__ void __launch_bounds__(256) pack_x4_kernel(
     int32_t nall,
+    int32_t nlocal,
     const void* __restrict__ d_x,
     int32_t x_is_f32,
     double coord_scale,
     const int32_t* __restrict__ d_type,
     const int32_t* __restrict__ d_type_remap,
     int32_t remap_len,
-    float4* __restrict__ d_x4) {{
+    float4* __restrict__ d_x4,
+    int32_t* __restrict__ d_dst_type_i32) {{
   const int32_t idx = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (idx >= nall) return;
   double x0, y0, z0, xi, yi, zi;
@@ -257,6 +259,7 @@ __global__ void __launch_bounds__(256) pack_x4_kernel(
   v.z = static_cast<float>((zi - z0) * coord_scale);
   v.w = __int_as_float(ti_c);
   d_x4[idx] = v;
+  if (d_dst_type_i32 && idx < nlocal) d_dst_type_i32[idx] = ti_c;
 }}
 
 // Pass 1 of 8-bucket radial-binned GPU CSR builder (+ bucket 8 for skin shell when kIncludeSkin).
@@ -1063,8 +1066,8 @@ static void {prefix}run_core_pipeline(
   if (pack_x4_now && nall > 0) {{
     const int blk_all = (nall + 255) / 256;
     {prefix}bridge::pack_x4_kernel<<<blk_all, 256, 0, stream>>>(
-        nall, view->d_x, view->x_is_f32, coord_scale,
-        view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4);
+        nall, nlocal, view->d_x, view->x_is_f32, coord_scale,
+        view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4, h->d_dst_type_i32);
   }}
   constexpr bool kUseF64Force =
       (!{prefix}bridge::kCsrFused && sizeof({edge_grad_ctype}) == 8);
@@ -1118,6 +1121,14 @@ static void {prefix}run_core_pipeline(
           view->d_x, view->x_is_f32, coord_scale, h->d_x4,
           view->d_tag, view->d_map_array, view->tag_size, view->map_tag_max,
           p_evec, p_dst, p_src, p_dte, p_ste, p_msk);
+    }}
+    {{
+      {prefix}CsrBinding bind;
+      bind.d_row_ptr = h->d_row_ptr;
+      bind.d_col_idx = h->d_col_idx;
+      bind.n_nodes = nlocal;
+      bind.n_edges = h->cached_edges;
+      {prefix}cuda_set_csr_binding(h->core, bind);
     }}
     {prefix}cuda_eval(h->core, stream, false);
     if (nlocal > 0 && h->cached_edges > 0 && {prefix}bridge::kEdgeGradSlot >= 0) {{
@@ -1236,8 +1247,8 @@ int32_t gqc_mlip_cuda_eval_device(
     if (nall > 0) {{
       const int blk_all = (nall + 255) / 256;
       {prefix}bridge::pack_x4_kernel<<<blk_all, 256, 0, stream>>>(
-          nall, view->d_x, view->x_is_f32, coord_scale,
-          view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4);
+          nall, nlocal, view->d_x, view->x_is_f32, coord_scale,
+          view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4, h->d_dst_type_i32);
     }}
     int64_t* d_dst_type_i64 = ({prefix}bridge::kCsrFused && {prefix}bridge::kDstTypeSlot >= 0)
         ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kDstTypeSlot))
@@ -1771,6 +1782,9 @@ def compile_mlip_cuda_bundle(
                     "node_local_region_count"
                 ],
                 "csr_edge_fused": core_bundle.manifest["csr_edge_fused"],
+                "bilinear_spline_scatter_count": core_bundle.manifest.get(
+                    "bilinear_spline_scatter_count", 0
+                ),
                 "dyn_slot_count": core_bundle.manifest["dyn_slot_count"],
                 "static_arena_bytes": core_bundle.manifest["static_arena_bytes"],
                 "fp16_weights_bytes": core_bundle.manifest["fp16_weights_bytes"],
