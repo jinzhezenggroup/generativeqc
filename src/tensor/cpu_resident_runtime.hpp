@@ -55,6 +55,14 @@ class ResidentThreadPool {
       fn(0, total);
       return;
     }
+    // Serialize external host callers non-blockingly (mirroring PersistentPool::is_busy):
+    // if another host thread currently owns the singleton worker team, run inline
+    // instead of clobbering task_/remaining_/generation_ or oversubscribing threads.
+    std::unique_lock<std::mutex> dispatch_lock(dispatch_mu_, std::try_to_lock);
+    if (!dispatch_lock.owns_lock()) {
+      fn(0, total);
+      return;
+    }
     std::function<void(std::int64_t, std::int64_t)> task = [&fn](std::int64_t a, std::int64_t b) {
       fn(a, b);
     };
@@ -136,6 +144,7 @@ class ResidentThreadPool {
   }
 
   static inline thread_local bool in_worker_ = false;
+  std::mutex dispatch_mu_;
   std::mutex mu_;
   std::condition_variable cv_start_;
   std::condition_variable cv_done_;

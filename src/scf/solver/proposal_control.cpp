@@ -4,11 +4,9 @@
 #include <stdexcept>
 
 #include "scf/reference/observation.hpp"
-#include "scf/solver/validation_products.hpp"
-#ifdef __EMSCRIPTEN__
 #include "scf/solver/cpu_target_eigen.hpp"
+#include "scf/solver/validation_products.hpp"
 #include "tensor/cpu_linalg.hpp"
-#endif
 
 namespace generativeqc::scf::solver {
 using reference::index;
@@ -39,11 +37,11 @@ std::string invalid_proposal(const ScfSnapshot& state, const ScfProposal& propos
   if (!std::all_of(candidate.begin(), candidate.end(), [](double x) { return std::isfinite(x); }))
     return "nonfinite";
   const auto n = state.nbf;
-#ifdef __EMSCRIPTEN__
-  // On Emscripten WASM-MT, avoid O(N^3) single-threaded scalar Jacobi (~38s per
-  // call at N=532) and scalar triple-loop matrix multiplies during seed/proposal
-  // validation when no explicit backend callback was injected. Uses the exact
-  // same physical eigenframe validation gates and 1e-12 symmetry acceptance check.
+  // Avoid O(N^4) single-threaded scalar Jacobi and scalar triple-loop matrix
+  // multiplies during seed/proposal validation on both native CPU and WASM-MT
+  // when no explicit backend callback was injected. Preserves the exact same
+  // 1e-12 symmetry boundary, physical eigenframe gates, and host observation
+  // accounting.
   initial_guess::MatrixProductOperation effective_products = products;
   if (!effective_products && n >= 16 && tensor::cpu_dense_provider_available()) {
     effective_products = [](const Matrix& a, const Matrix& b, std::size_t order, bool trans_a,
@@ -56,10 +54,7 @@ std::string invalid_proposal(const ScfSnapshot& state, const ScfProposal& propos
       return out;
     };
   }
-  const ValidationProducts multiply(effective_products);
-#else
-  const ValidationProducts multiply(products);
-#endif
+  const ValidationProducts multiply(effective_products, /*prefer_provider=*/n >= 16);
   const auto diagonalize = [&](const Matrix& matrix) {
     // The legacy seed contract permits 1e-7 asymmetry; the ordinary device
     // frame requires 1e-12 relative symmetry. Keep that acceptance boundary
@@ -72,11 +67,11 @@ std::string invalid_proposal(const ScfSnapshot& state, const ScfProposal& propos
                 std::max({1.0, std::abs(matrix[index(i, j, n)]), std::abs(matrix[index(j, i, n)])}))
           device_symmetric = false;
     if (eigen && device_symmetric) return eigen(matrix, nullptr, nullptr, n);
-#ifdef __EMSCRIPTEN__
     if (!eigen && device_symmetric && n >= 16 && tensor::cpu_dense_provider_available()) {
+      // Preserve reference_eigensolve host observation accounting (e.g. seed_validation).
+      reference::observation::Scope trace("reference_eigensolve", n);
       return cpu_preliminary_eigen(matrix, nullptr, nullptr, n);
     }
-#endif
     reference::observation::Reason reason(eigen ? reference::observation::EigenReason::fallback
                                                 : reference::observation::active_reason);
     return symmetric_eigen(matrix, n);
