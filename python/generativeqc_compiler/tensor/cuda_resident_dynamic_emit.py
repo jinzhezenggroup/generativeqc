@@ -62,6 +62,11 @@ from .cuda_dynamic_edge_fusion import (
     emit_factorized_csr_edge_kernels,
     match_factorized_csr_edge_regions,
 )
+from .cuda_dynamic_mlp_fusion import (
+    FusedFp32MlpMatch,
+    emit_fused_fp32_mlp_kernels,
+    match_fused_fp32_mlp_chain,
+)
 from .cuda_gemm import gemm_contract
 from .cuda_plan import ALIGNMENT, ELEMENTWISE, _index_table_values, aligned
 from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
@@ -1601,6 +1606,29 @@ def emit_cuda_resident_dynamic_source(
             alpha_f = float(Fraction(*st.node.attrs["coefficient"]))
             row_dot_info[i] = (x_s, w_s, w_len, alpha_f)
 
+    # 2b. Fully-fused strict FP32 residual-MLP forward+head+backward pass:
+    #     Collapses 2L cuBLAS GEMMs + 2L-1 elementwise/head/reduction steps into
+    #     ONE tiled FP32 kernel with zero intermediate HBM allocation/traffic!
+    mlp_match: FusedFp32MlpMatch | None = None
+    if gemm_precision == "fp32" and enable_node_local_fusion and "N" in sym_ids:
+        mlp_match = match_fused_fp32_mlp_chain(
+            plan,
+            sym_shapes,
+            gemm_steps,
+            row_dot_info,
+            static_offsets,
+            uniform_constants,
+            output_step_set,
+            csr_absorbed,
+        )
+    mlp_absorbed = mlp_match.absorbed_steps if mlp_match is not None else frozenset()
+    mlp_hbm_keep = mlp_match.hbm_keep_steps if mlp_match is not None else frozenset()
+    if mlp_match is not None:
+        gemm_steps = gemm_steps - mlp_absorbed
+        for k_rd in list(row_dot_info):
+            if k_rd in mlp_absorbed:
+                row_dot_info.pop(k_rd, None)
+
     # 3. Partition per-node fused NodeLocal regions (vectorized float4 EW + SMEM NodeWidth=8/16/32).
     #    Break chains at CSR kernel launch barriers so no fused region ever spans
     #    across csr_edge_fwd or csr_edge_bwd.
@@ -1609,6 +1637,8 @@ def emit_cuda_resident_dynamic_source(
         if csr_match is not None
         else frozenset()
     )
+    if mlp_match is not None:
+        csr_barriers = csr_barriers | frozenset((mlp_match.anchor_step,))
     csr_hbm_keep: set[int] = set()
     if csr_match is not None:
         csr_hbm_keep.add(csr_match.fwd_scatter_step)
@@ -1622,7 +1652,7 @@ def emit_cuda_resident_dynamic_source(
             plan,
             sym_shapes,
             uniform_constants,
-            csr_absorbed | frozenset(node_invariant_widths) | frozenset(row_dot_info),
+            csr_absorbed | mlp_absorbed | frozenset(node_invariant_widths) | frozenset(row_dot_info),
             gemm_steps,
             "N",
             barriers=csr_barriers,
@@ -1635,12 +1665,16 @@ def emit_cuda_resident_dynamic_source(
     #     consumer and eliminate the intermediate's HBM write/read/slot entirely!
     all_consumers: dict[int, set[int]] = {i: set() for i in range(len(plan.steps))}
     for i, st in enumerate(plan.steps):
-        if st.virtual or i in csr_absorbed or i in uniform_constants:
+        if st.virtual or i in csr_absorbed or i in mlp_absorbed or i in uniform_constants:
             continue
         for d in (i, *_collect_virtual_deps(plan, i)):
             for ch in plan.steps[d].inputs:
                 if not plan.steps[ch].virtual:
                     all_consumers[ch].add(i)
+    if mlp_match is not None:
+        all_consumers[mlp_match.x_step].add(mlp_match.anchor_step)
+        if mlp_match.e_bias_step is not None:
+            all_consumers[mlp_match.e_bias_step].add(mlp_match.anchor_step)
     for out_s in output_step_set:
         all_consumers[out_s].add(-1)
     for k_s in csr_hbm_keep:
@@ -1738,6 +1772,115 @@ def emit_cuda_resident_dynamic_source(
                 else:
                     new_regions.append(reg)
             node_regions = new_regions
+
+        # 3b-ii. Generic Cross-Region SMEM NodeLocal Rematerialization:
+        #        When an earlier SMEM NodeLocal region `reg_p` (e.g. descriptor/moment
+        #        forward) writes intermediates solely consumed by a later SMEM
+        #        NodeLocal region `reg_c` (e.g. node-local reverse-AD), and recomputing
+        #        their intra-`reg_p` closure at the start of `reg_c` both reduces HBM
+        #        traffic and fits within per-node static SMEM budget, drop those
+        #        intermediates from `reg_p.external_outputs` (zero HBM write/read/slot)
+        #        and rematerialize them directly in `reg_c`'s SMEM workspace.
+        smem_s2r = {s: reg for reg in node_regions if not reg.is_vec_ew for s in reg.steps}
+        reg_by_id = {reg.region_id: reg for reg in node_regions}
+        droppable_by_pair: dict[tuple[int, int], set[int]] = {}
+        for reg_p in node_regions:
+            if reg_p.is_vec_ew:
+                continue
+            p_set = set(reg_p.steps)
+            for s in sorted(reg_p.external_outputs):
+                if s in output_step_set or s in csr_hbm_keep or s in csr_absorbed:
+                    continue
+                cons = all_consumers[s] - p_set
+                if not cons:
+                    continue
+                target_c_ids: set[int] = set()
+                ok = True
+                for c in cons:
+                    rc = smem_s2r.get(c)
+                    if rc is None or rc.region_id <= reg_p.region_id:
+                        ok = False
+                        break
+                    target_c_ids.add(rc.region_id)
+                if ok and len(target_c_ids) == 1:
+                    c_id = next(iter(target_c_ids))
+                    droppable_by_pair.setdefault((reg_p.region_id, c_id), set()).add(s)
+
+        if droppable_by_pair:
+            max_static_smem = min(48128, int(getattr(plan.target, "shared_memory_per_block", 49152)))
+            # Keep <32, 4> (4 nodes/block * 4 bytes/float = 16 bytes per smem float) within static SMEM.
+            max_remat_smem_floats = max_static_smem // 16
+            for (p_id, c_id), drop_set in sorted(droppable_by_pair.items()):
+                reg_p = reg_by_id[p_id]
+                reg_c = reg_by_id[c_id]
+                p_set = set(reg_p.steps)
+                c_existing = set(reg_c.steps) | set(reg_c.remat_steps)
+                # Collect intra-reg_p transitive closure needed to recompute drop_set.
+                closure: set[int] = set()
+                ext_dyn_in: set[int] = set()
+                stack = list(drop_set)
+                while stack:
+                    cur = stack.pop()
+                    if cur in closure:
+                        continue
+                    closure.add(cur)
+                    for d in (cur, *_collect_virtual_deps(plan, cur)):
+                        for ch in plan.steps[d].inputs:
+                            if plan.steps[ch].virtual:
+                                continue
+                            if ch in p_set:
+                                stack.append(ch)
+                            elif is_dynamic_step[ch]:
+                                ext_dyn_in.add(ch)
+                if not closure or (closure & c_existing):
+                    continue
+                remat_from_p = tuple(s for s in reg_p.steps if s in closure)
+                # Verify net HBM reduction: saved write+read (2 * dropped_floats) vs extra reads in reg_c.
+                dropped_floats = sum(int(_sym_product(sym_shapes[s]).factor) for s in drop_set)
+                c_ext_in = reg_ext_dyn_in.get(c_id, set())
+                extra_in_floats = sum(
+                    int(_sym_product(sym_shapes[ch]).factor)
+                    for ch in ext_dyn_in
+                    if ch not in c_ext_in
+                )
+                if 2 * dropped_floats <= extra_in_floats:
+                    continue
+                comb_steps = (*reg_c.remat_steps, *remat_from_p, *reg_c.steps)
+                c_offs, c_smem_f, c_aliases, c_inlines = _pack_smem_intervals(
+                    comb_steps, plan, sym_shapes, reg_c.external_outputs
+                )
+                if c_smem_f > max_remat_smem_floats:
+                    continue
+                new_ext_p = reg_p.external_outputs - drop_set
+                p_offs, p_smem_f, p_aliases, p_inlines = _pack_smem_intervals(
+                    (*reg_p.remat_steps, *reg_p.steps), plan, sym_shapes, new_ext_p
+                )
+                reg_by_id[p_id] = _NodeLocalRegion(
+                    region_id=reg_p.region_id,
+                    steps=reg_p.steps,
+                    external_outputs=new_ext_p,
+                    smem_offsets=p_offs,
+                    smem_floats=p_smem_f,
+                    is_vec_ew=False,
+                    vec_width=0,
+                    remat_steps=reg_p.remat_steps,
+                    smem_aliases=p_aliases,
+                    smem_inlines=p_inlines,
+                )
+                reg_by_id[c_id] = _NodeLocalRegion(
+                    region_id=reg_c.region_id,
+                    steps=reg_c.steps,
+                    external_outputs=reg_c.external_outputs,
+                    smem_offsets=c_offs,
+                    smem_floats=c_smem_f,
+                    is_vec_ew=False,
+                    vec_width=0,
+                    remat_steps=(*reg_c.remat_steps, *remat_from_p),
+                    smem_aliases=c_aliases,
+                    smem_inlines=c_inlines,
+                )
+                reg_ext_dyn_in[c_id] = c_ext_in | ext_dyn_in
+            node_regions = [reg_by_id[reg.region_id] for reg in node_regions]
 
         for reg in node_regions:
             for s in reg.steps:
@@ -2025,6 +2168,8 @@ def emit_cuda_resident_dynamic_source(
             continue
         if i in csr_absorbed and i not in csr_hbm_keep:
             continue
+        if i in mlp_absorbed and i not in mlp_hbm_keep:
+            continue
         if step.node.op == "input" or i in topo_invariant_steps:
             slot_first[i] = 0
             slot_last[i] = full_life
@@ -2050,8 +2195,9 @@ def emit_cuda_resident_dynamic_source(
                     ch_eff = gemm_beta1_alias.get(ch, ch)
                     if ch_eff in slot_last:
                         slot_last[ch_eff] = max(slot_last[ch_eff], r_last)
+        remat_set = set(reg.remat_steps)
         for s in (*reg.remat_steps, *reg.steps):
-            if s in slot_first:
+            if s not in remat_set and s in slot_first:
                 slot_first[s] = min(slot_first[s], r_first)
             for d in (s, *_collect_virtual_deps(plan, s)):
                 for ch in plan.steps[d].inputs:
@@ -2062,6 +2208,15 @@ def emit_cuda_resident_dynamic_source(
         bwd_in = plan.steps[csr_match.bwd_select_step].inputs[0]
         if bwd_in in slot_last:
             slot_last[bwd_in] = max(slot_last[bwd_in], csr_match.bwd_grad_output_step)
+    if mlp_match is not None:
+        if mlp_match.x_step in slot_last:
+            slot_last[mlp_match.x_step] = max(slot_last[mlp_match.x_step], mlp_match.anchor_step)
+        if mlp_match.e_bias_step is not None and mlp_match.e_bias_step in slot_last:
+            slot_last[mlp_match.e_bias_step] = max(slot_last[mlp_match.e_bias_step], mlp_match.anchor_step)
+        if mlp_match.dx_step in slot_first:
+            slot_first[mlp_match.dx_step] = min(slot_first[mlp_match.dx_step], mlp_match.first_step)
+        if mlp_match.atom_energy_step is not None and mlp_match.atom_energy_step in slot_first:
+            slot_first[mlp_match.atom_energy_step] = min(slot_first[mlp_match.atom_energy_step], mlp_match.first_step)
 
     for i in sorted(slot_first, key=lambda idx: (slot_first[idx], idx)):
         step = plan.steps[i]
@@ -2232,6 +2387,33 @@ def emit_cuda_resident_dynamic_source(
             bwd_in_dyn_slot=dyn_slot_id[plan.steps[csr_match.bwd_select_step].inputs[0]],
         )
         kernel_defs.append(csr_code)
+
+    mlp_create_setup = ""
+    mlp_eval_launch = ""
+    mlp_wt_bytes = 0
+    mlp_scratch_bufs = 0
+    mlp_scratch_width = 0
+    if mlp_match is not None:
+        max_smem_optin = int(getattr(plan.target, "shared_memory_per_block_optin", 101376))
+        (
+            mlp_code,
+            mlp_create_setup,
+            mlp_load_stmts,
+            mlp_eval_launch,
+            mlp_wt_bytes,
+            mlp_scratch_bufs,
+            mlp_scratch_width,
+        ) = emit_fused_fp32_mlp_kernels(
+            mlp_match,
+            prefix=prefix,
+            static_offsets=static_offsets,
+            dyn_slot_id=dyn_slot_id,
+            n_sym_id=sym_ids["N"],
+            max_smem_per_block=max_smem_optin,
+        )
+        kernel_defs.append(mlp_code)
+        if mlp_load_stmts:
+            load_time_stmts.append(mlp_load_stmts)
 
     # Emit kernels for each NodeLocalRegion.
     region_emitted: set[int] = set()
@@ -2583,11 +2765,25 @@ __global__ void __launch_bounds__(256) {kname}(
             smem_slot_args += ", reinterpret_cast<__half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset)"
 
         # Derive per-block SMEM occupancy thresholds from the shared DFT CudaTargetInfo.
-        # Keep large-N blocks <= 30 KB (3+ blocks/SM on 100 KB SMEM), while dispatching
-        # 1-warp-per-atom <32, 1> blocks on small N (<=1536) to saturate all SMs!
-        target_smem_blk = min(30720, int(getattr(plan.target, "shared_memory_per_block", 49152)))
+        # Prefer full 32-thread warp-per-atom (kNodeW=32) whenever any step has width>=32
+        # so HBM loads/stores achieve full 128-byte coalescing and inner<=32 steps execute
+        # in a single warp-parallel pass without looping!
+        max_static_smem = min(48128, int(getattr(plan.target, "shared_memory_per_block", 49152)))
+        target_smem_blk = min(32768, max_static_smem)
         smem_f = max(4, reg.smem_floats)
-        if smem_f * 16 * 4 <= target_smem_blk:
+        max_inner = max(
+            (int(_sym_product(sym_shapes[s]).factor) for s in all_eval_steps),
+            default=0,
+        )
+        if max_inner >= 32:
+            node_w = 32
+            if smem_f * 8 * 4 <= target_smem_blk:
+                nodes_per_blk = 8
+            elif smem_f * 4 * 4 <= max_static_smem:
+                nodes_per_blk = 4
+            else:
+                nodes_per_blk = 2
+        elif smem_f * 16 * 4 <= target_smem_blk:
             node_w = 8
             nodes_per_blk = 16
         elif smem_f * 8 * 4 <= target_smem_blk:
@@ -2597,12 +2793,22 @@ __global__ void __launch_bounds__(256) {kname}(
             node_w = 32
             nodes_per_blk = 4
         threads_per_blk = nodes_per_blk * node_w
+        # Hoist dyn_offs[] into uniform registers ONCE at kernel entry instead of
+        # re-reading __ldg(dyn_offs + sl) inside every inner loop!
+        hoisted_offs = (
+            "".join(f"  const size_t dyn_off_{sl} = __ldg(dyn_offs + {sl});\n" for sl in sorted_slots)
+            if use_offs_ptr
+            else ""
+        )
+        eff_use_offs_ptr = False
         body_lines: list[str] = []
-        for s in reg.steps:
-            if s in reg.smem_aliases or s in reg.smem_inlines:
-                continue
+        active_eval_steps = [
+            s for s in all_eval_steps if s not in reg.smem_aliases and s not in reg.smem_inlines
+        ]
+        for s_idx, s in enumerate(active_eval_steps):
             inner = int(_sym_product(sym_shapes[s]).factor)
             st_s = plan.steps[s]
+            need_sync = (s in reg.smem_offsets) and (s_idx + 1 < len(active_eval_steps))
             # Warp-parallel reduction for inner == 1 reductions (avoids serial lane-0 loop!).
             if inner == 1 and st_s.node.op == "reduce":
                 child = st_s.inputs[0]
@@ -2645,7 +2851,7 @@ __global__ void __launch_bounds__(256) {kname}(
                         node_var="node_i",
                         node_sym="N",
                         node_invariant_widths=node_invariant_widths,
-                        use_dyn_offs_ptr=use_offs_ptr,
+                        use_dyn_offs_ptr=eff_use_offs_ptr,
                         smem_inlines=reg.smem_inlines,
                         tmp_counter=[0],
                         preamble=sub_pre,
@@ -2655,7 +2861,7 @@ __global__ void __launch_bounds__(256) {kname}(
                         stores_r.append(f"sm_node[{reg.smem_offsets[s]}] = val_s;")
                     if s in reg.external_outputs and s in dyn_slot_id:
                         sl = dyn_slot_id[s]
-                        off_e = f"__ldg(dyn_offs + {sl})" if use_offs_ptr else f"dyn_off_{sl}"
+                        off_e = f"dyn_off_{sl}"
                         stores_r.append(
                             f"reinterpret_cast<float*>(dyn_arena + {off_e})[static_cast<size_t>(node_i)] = val_s;"
                         )
@@ -2691,7 +2897,7 @@ __global__ void __launch_bounds__(256) {kname}(
                 node_var="node_i",
                 node_sym="N",
                 node_invariant_widths=node_invariant_widths,
-                use_dyn_offs_ptr=use_offs_ptr,
+                use_dyn_offs_ptr=eff_use_offs_ptr,
                 smem_inlines=reg.smem_inlines,
             )
             stores: list[str] = []
@@ -2699,7 +2905,7 @@ __global__ void __launch_bounds__(256) {kname}(
                 stores.append(f"sm_node[{reg.smem_offsets[s]} + j] = val_s;")
             if s in reg.external_outputs and s in dyn_slot_id:
                 sl = dyn_slot_id[s]
-                off_e = f"__ldg(dyn_offs + {sl})" if use_offs_ptr else f"dyn_off_{sl}"
+                off_e = f"dyn_off_{sl}"
                 if not (s == fp16_step and fp16_skip_f32):
                     stores.append(
                         f"reinterpret_cast<float*>(dyn_arena + {off_e})[static_cast<size_t>(node_i) * {inner}ULL + j] = val_s;"
@@ -2709,12 +2915,20 @@ __global__ void __launch_bounds__(256) {kname}(
                         f"fp16_out[static_cast<size_t>(node_i) * {inner}ULL + j] = __float2half_rn(val_s);"
                     )
             inner_block = "\n    ".join([*pre, f"const float val_s = {val};", *stores])
-            body_lines.append(
-                f"  for (int j = l_lane; j < {inner}; j += kNodeW) {{\n"
-                f"    {inner_block}\n"
-                "  }\n"
-                "  __syncwarp(node_mask);"
-            )
+            sync_tail = "\n  __syncwarp(node_mask);" if need_sync else ""
+            if inner <= node_w:
+                body_lines.append(
+                    f"  if (l_lane < {inner}) {{\n"
+                    f"    const int j = l_lane;\n"
+                    f"    {inner_block}\n"
+                    f"  }}{sync_tail}"
+                )
+            else:
+                body_lines.append(
+                    f"  for (int j = l_lane; j < {inner}; j += kNodeW) {{\n"
+                    f"    {inner_block}\n"
+                    f"  }}{sync_tail}"
+                )
         ksrc = f"""
 template <int kNodeW, int kNodesPerBlk>
 __global__ void __launch_bounds__(kNodeW * kNodesPerBlk) {kname}(
@@ -2730,7 +2944,7 @@ __global__ void __launch_bounds__(kNodeW * kNodesPerBlk) {kname}(
       : ((kNodeW == 16) ? ((node_in_blk & 1) ? 0xffff0000u : 0x0000ffffu) : 0xffffffffu);
   const int64_t node_i = static_cast<int64_t>(blockIdx.x) * kNodesPerBlk + node_in_blk;
   if (node_i >= n_nodes) return;
-  float* __restrict__ sm_node = sm_all[node_in_blk];
+{hoisted_offs}  float* __restrict__ sm_node = sm_all[node_in_blk];
 {chr(10).join(body_lines)}
 }}
 """
@@ -2762,6 +2976,12 @@ __global__ void __launch_bounds__(kNodeW * kNodesPerBlk) {kname}(
                 eval_stmts.append(csr_bwd_launch)
                 continue
             if i in csr_absorbed:
+                continue
+        if mlp_match is not None:
+            if i == mlp_match.anchor_step:
+                eval_stmts.append(mlp_eval_launch)
+                continue
+            if i in mlp_absorbed:
                 continue
 
         if i in step_to_region:
@@ -3091,6 +3311,19 @@ __global__ void __launch_bounds__(256) {kname}(
         else "  ctx->fp16_scratch_offset = 0ULL;"
     )
 
+    mlp_scratch_code = (
+        f"  if (ctx->sym_extents[{n_sym_id}] > 1536) {{\n"
+        f"    const size_t bstr = ((static_cast<size_t>(ctx->sym_extents[{n_sym_id}]) * {mlp_scratch_width}ULL * sizeof(float)) + 255ULL) & ~255ULL;\n"
+        f"    peak = (peak + {ALIGNMENT - 1}ULL) & ~{ALIGNMENT - 1}ULL;\n"
+        f"    ctx->mlp_scratch_offset = peak;\n"
+        f"    peak += {mlp_scratch_bufs}ULL * bstr;\n"
+        f"  }} else {{\n"
+        f"    ctx->mlp_scratch_offset = 0ULL;\n"
+        f"  }}"
+        if (mlp_match is not None and mlp_scratch_bufs > 0 and n_sym_id >= 0)
+        else "  ctx->mlp_scratch_offset = 0ULL;"
+    )
+
     cuda_source = f"""// Auto-generated by GenerativeQC TensorIR Dynamic CUDA AOT Emitter.
 // Zero LibTorch dependencies; compiles with nvcc -lcublas.
 #include <cuda_runtime.h>
@@ -3189,6 +3422,7 @@ struct {prefix}PubSlot {{
 static constexpr size_t {prefix}kStaticArenaBytes = {static_arena_bytes}ULL;
 static constexpr size_t {prefix}kWeightsBlobBytes = {blob_cursor}ULL;
 static constexpr size_t {prefix}kFp16WeightsBytes = {fp16_weights_bytes}ULL;
+static constexpr size_t {prefix}kMlpWtArenaBytes = {mlp_wt_bytes}ULL;
 static constexpr int {prefix}kNumSyms = {len(sym_order)};
 static constexpr int {prefix}kNumDynSlots = {len(dyn_slot_specs)};
 static constexpr int {prefix}kNumPubSlots = {len(public_slots)};
@@ -3228,6 +3462,7 @@ struct {prefix}CudaContext {{
   cublasHandle_t cublas = nullptr;
   uint8_t* static_arena = nullptr;
   uint8_t* fp16_weights_arena = nullptr;
+  uint8_t* mlp_wt_arena = nullptr;
   uint8_t* dynamic_arena = nullptr;
   size_t dynamic_capacity = 0;
   int64_t sym_extents[{max(1, len(sym_order))}] = {{}};
@@ -3236,6 +3471,8 @@ struct {prefix}CudaContext {{
   bool dyn_offsets_synced = false;
   uint64_t dyn_offsets_ver = 0;
   size_t fp16_scratch_offset = 0;
+  size_t mlp_scratch_offset = 0;
+  float mlp_b_out_host = 0.0f;
   {prefix}CsrBinding csr = {{}};
   bool weights_loaded = false;
 }};
@@ -3261,7 +3498,18 @@ static {prefix}CudaContext* {prefix}cuda_create() {{
       return nullptr;
     }}
   }}
+  if ({prefix}kMlpWtArenaBytes > 0) {{
+    if (cudaMalloc(&ctx->mlp_wt_arena, {prefix}kMlpWtArenaBytes) != cudaSuccess) {{
+      if (ctx->fp16_weights_arena) cudaFree(ctx->fp16_weights_arena);
+      if (ctx->static_arena) cudaFree(ctx->static_arena);
+      cublasDestroy(ctx->cublas);
+      delete ctx;
+      return nullptr;
+    }}
+  }}
+{mlp_create_setup}
   if (cudaMalloc(&ctx->d_dyn_offsets, static_cast<size_t>({max(1, len(dyn_slot_specs))}) * sizeof(size_t)) != cudaSuccess) {{
+    if (ctx->mlp_wt_arena) cudaFree(ctx->mlp_wt_arena);
     if (ctx->fp16_weights_arena) cudaFree(ctx->fp16_weights_arena);
     if (ctx->static_arena) cudaFree(ctx->static_arena);
     cublasDestroy(ctx->cublas);
@@ -3275,6 +3523,7 @@ static void {prefix}cuda_destroy({prefix}CudaContext* ctx) {{
   if (!ctx) return;
   if (ctx->d_dyn_offsets) cudaFree(ctx->d_dyn_offsets);
   if (ctx->dynamic_arena) cudaFree(ctx->dynamic_arena);
+  if (ctx->mlp_wt_arena) cudaFree(ctx->mlp_wt_arena);
   if (ctx->fp16_weights_arena) cudaFree(ctx->fp16_weights_arena);
   if (ctx->static_arena) cudaFree(ctx->static_arena);
   if (ctx->cublas) cublasDestroy(ctx->cublas);
@@ -3368,6 +3617,7 @@ static int {prefix}cuda_prepare({prefix}CudaContext* ctx, const int64_t* sym_ext
     live.push_back({{sp.last_step, chosen, aligned}});
   }}
 {fp16_scratch_code}
+{mlp_scratch_code}
   if (peak > ctx->dynamic_capacity) {{
     if (ctx->dynamic_arena) cudaFree(ctx->dynamic_arena);
     ctx->dynamic_arena = nullptr;
@@ -3426,6 +3676,7 @@ static int {prefix}cuda_eval({prefix}CudaContext* ctx, cudaStream_t stream, bool
         "cublas_gemm_count": len(gemm_steps),
         "node_local_region_count": len(node_regions),
         "csr_edge_fused": csr_match is not None,
+        "fused_fp32_mlp": mlp_match is not None,
         "dynamic_inputs": dynamic_inputs,
         "outputs": outputs_meta,
         "weights_bin": {

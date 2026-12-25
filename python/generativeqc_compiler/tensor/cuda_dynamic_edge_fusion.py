@@ -1507,10 +1507,17 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
             n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
             ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
             spl_p, sc_p, sh_p, mx_p, out_m);
-      }} else if (n_nodes <= 1536) {{
+      }} else if (n_nodes <= 768) {{
         cudaMemsetAsync(out_m, 0, static_cast<size_t>(n_nodes) * {S} * sizeof(float), stream);
         const int blocks = (n_nodes * 4 + 3) / 4;
         {prefix}csr_edge::{prefix}csr_edge_fwd_kernel<4><<<blocks, 128, 0, stream>>>(
+            n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
+            ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
+            spl_p, sc_p, sh_p, mx_p, out_m);
+      }} else if (n_nodes <= 8192) {{
+        cudaMemsetAsync(out_m, 0, static_cast<size_t>(n_nodes) * {S} * sizeof(float), stream);
+        const int blocks = (n_nodes * 2 + 3) / 4;
+        {prefix}csr_edge::{prefix}csr_edge_fwd_kernel<2><<<blocks, 128, 0, stream>>>(
             n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
             ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
             spl_p, sc_p, sh_p, mx_p, out_m);
@@ -1538,9 +1545,15 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
             n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
             ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
             spl_p, sc_p, sh_p, mx_p, bar_m, ctx->csr.d_f_f32, ctx->csr.d_virial6, ctx->csr.compute_virial);
-      }} else if (n_nodes <= 1536) {{
+      }} else if (n_nodes <= 768) {{
         const int blocks = (n_nodes * 4 + 3) / 4;
         {prefix}csr_edge::{prefix}csr_edge_bwd_kernel<4><<<blocks, 128, 0, stream>>>(
+            n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
+            ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
+            spl_p, sc_p, sh_p, mx_p, bar_m, ctx->csr.d_f_f32, ctx->csr.d_virial6, ctx->csr.compute_virial);
+      }} else if (n_nodes <= 8192) {{
+        const int blocks = (n_nodes * 2 + 3) / 4;
+        {prefix}csr_edge::{prefix}csr_edge_bwd_kernel<2><<<blocks, 128, 0, stream>>>(
             n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
             ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
             spl_p, sc_p, sh_p, mx_p, bar_m, ctx->csr.d_f_f32, ctx->csr.d_virial6, ctx->csr.compute_virial);

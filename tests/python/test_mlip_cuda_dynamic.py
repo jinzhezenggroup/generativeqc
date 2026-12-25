@@ -286,6 +286,109 @@ def test_cuda_dynamic_remat_fused_dot_and_fp16_fusion() -> None:
     assert src.count("__expf(") >= 8
 
 
+def test_cuda_dynamic_fused_fp32_mlp_and_smem_remat() -> None:
+    """Verify strict FP32 fused MLP lowering (split-K, large fused, V6 tiled) and SMEM NodeLocal remat."""
+    rng = np.random.default_rng(7)
+    for width, expected_large in ((128, "gqc_fused_mlp_fp32_large"), (256, "gqc_mlp_v6_layer")):
+        w0 = rng.normal(0.0, 0.1, size=(128, width)).astype(np.float32)
+        b0 = rng.normal(0.0, 0.1, size=(width,)).astype(np.float32)
+        w1 = rng.normal(0.0, 0.1, size=(width, width)).astype(np.float32)
+        b1 = rng.normal(0.0, 0.1, size=(width,)).astype(np.float32)
+        w2 = rng.normal(0.0, 0.1, size=(width, width)).astype(np.float32)
+        b2 = rng.normal(0.0, 0.1, size=(width,)).astype(np.float32)
+        w_out = rng.normal(0.0, 0.1, size=(width, 1)).astype(np.float32)
+
+        tracer = ArrayApiTracer(weight_min_elements=1)
+        n_tr = 4
+        x = tracer.register_input("x", (n_tr, 128), dtype="float32", differentiable=True)
+        with tracer.activate():
+            tw0 = tracer.asarray(w0, dtype="float32")
+            tb0 = tracer.asarray(b0, dtype="float32")
+            tw1 = tracer.asarray(w1, dtype="float32")
+            tb1 = tracer.asarray(b1, dtype="float32")
+            tw2 = tracer.asarray(w2, dtype="float32")
+            tb2 = tracer.asarray(b2, dtype="float32")
+            tw_out = tracer.asarray(w_out, dtype="float32")
+
+            z0 = tracer.add(tracer.matmul(x, tw0), tb0)
+            h0 = tracer.multiply(z0, tracer.divide(1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z0, -1.0)))))
+            z1 = tracer.add(tracer.matmul(h0, tw1), tb1)
+            h1 = tracer.add(
+                h0,
+                tracer.multiply(z1, tracer.divide(1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z1, -1.0))))),
+            )
+            z2 = tracer.add(tracer.matmul(h1, tw2), tb2)
+            h2 = tracer.add(
+                h1,
+                tracer.multiply(z2, tracer.divide(1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z2, -1.0))))),
+            )
+            e_atom = tracer.reshape(tracer.matmul(h2, tw_out), (n_tr,))
+            energy = tracer.sum(tracer.astype(e_atom, "float64"), axis=0)
+
+        traced = build_energy_and_forces_program(
+            energy,
+            coords_name="x",
+            weight_feeds=tracer.weights,
+            dynamic_axes={"x": {0: "N"}},
+            symbol_order=("N",),
+        )
+        plan = plan_cuda(traced.program, TARGET, schedule=SCHED)
+        bundle = pack_cuda_resident_dynamic_bundle(
+            plan,
+            dynamic_axes=traced.dynamic_axes,
+            symbol_order=traced.symbol_order,
+            weight_feeds=traced.weight_feeds,
+            gemm_precision="fp32",
+        )
+        src = bundle.cuda_source
+        assert bundle.manifest["cublas_gemm_count"] == 0
+        assert "gqc_fused_mlp_fp32_splitk" in src
+        assert expected_large in src
+        assert "gqc_mlp_transpose_wt" in src
+        assert "cublasGemmEx" not in src.split("static int gqc_cuda_eval")[1]
+
+    # Verify cross-region SMEM NodeLocal rematerialization eliminates intermediate HBM slots
+    # between a non-uniform per-node forward chain and its reverse-AD consumer.
+    w_proj = rng.normal(0.0, 0.1, size=(16, 24)).astype(np.float32)
+    w_mlp = rng.normal(0.0, 0.1, size=(24, 64)).astype(np.float32)
+    b_mlp = rng.normal(0.0, 0.1, size=(64,)).astype(np.float32)
+    w_out2 = rng.normal(0.0, 0.1, size=(64, 1)).astype(np.float32)
+    tracer2 = ArrayApiTracer(weight_min_elements=1)
+    n_tr = 4
+    x2 = tracer2.register_input("x", (n_tr, 16), dtype="float32", differentiable=True)
+    with tracer2.activate():
+        tp = tracer2.asarray(w_proj, dtype="float32")
+        tw = tracer2.asarray(w_mlp, dtype="float32")
+        tb = tracer2.asarray(b_mlp, dtype="float32")
+        to = tracer2.asarray(w_out2, dtype="float32")
+        # Non-uniform per-node contractions (width 16 -> 24 -> 24) form an SMEM NodeLocal region
+        # separated from its reverse-AD SMEM region by a GEMM barrier (width 24 -> 64).
+        u = tracer2.matmul(x2, tp)
+        v = tracer2.multiply(u, tracer2.sqrt(tracer2.add(tracer2.multiply(u, u), 0.25)))
+        z = tracer2.add(tracer2.matmul(v, tw), tb)
+        h = tracer2.multiply(z, z)
+        e_atom2 = tracer2.reshape(tracer2.matmul(h, to), (n_tr,))
+        e2 = tracer2.sum(tracer2.astype(e_atom2, "float64"), axis=0)
+    traced2 = build_energy_and_forces_program(
+        e2,
+        coords_name="x",
+        weight_feeds=tracer2.weights,
+        dynamic_axes={"x": {0: "N"}},
+        symbol_order=("N",),
+    )
+    plan2 = plan_cuda(traced2.program, TARGET, schedule=SCHED)
+    bundle2 = pack_cuda_resident_dynamic_bundle(
+        plan2,
+        dynamic_axes=traced2.dynamic_axes,
+        symbol_order=traced2.symbol_order,
+        weight_feeds=traced2.weight_feeds,
+        gemm_precision="fp32",
+    )
+    assert "gqc_nodelocal_r0" in bundle2.cuda_source
+    # Forward SMEM region should only write its final descriptor `v` to HBM (u rematerialized in bwd).
+    assert bundle2.manifest["dyn_slot_count"] <= 9
+
+
 def test_unified_dynamic_compiler_handles_dft_scf_and_xc_ad() -> None:
     """Prove the SAME TensorIR dynamic compiler compiles DFT SCF, dynamic-grid XC+AD, and MLIPs."""
     from generativeqc_compiler.array_api import namespace as xp
