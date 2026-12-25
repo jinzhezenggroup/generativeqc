@@ -74,6 +74,15 @@ from .frontends.mace import (
 from .frontends.mace import (
     trace_mace_model as trace_mace_model,
 )
+from .frontends.nep import (
+    LoadedNepModel as LoadedNepModel,
+)
+from .frontends.nep import (
+    load_nep_model as load_nep_model,
+)
+from .frontends.nep import (
+    trace_nep_model as trace_nep_model,
+)
 from .spec import (
     EdgeGraphInputs as EdgeGraphInputs,
 )

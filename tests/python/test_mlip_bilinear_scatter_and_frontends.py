@@ -11,6 +11,7 @@ if typing.TYPE_CHECKING:
     from pathlib import Path
 from generativeqc.mlip.frontends.deepmd_sea import LoadedSeaModel, trace_sea_model
 from generativeqc.mlip.frontends.mace import load_mace_model, trace_mace_model
+from generativeqc.mlip.frontends.nep import load_nep_model, trace_nep_model
 from generativeqc.mlip.spec import (
     EdgeGraphInputs,
     list_mlip_frontends,
@@ -85,7 +86,7 @@ def _make_synthetic_mace_npz(path: Path, *, channels: int = 16, lmax: int = 2) -
 def test_mlip_frontend_registry_includes_mace_and_sea() -> None:
     """Builtin frontend registry exposes MACE, SeA, and DPA architectures."""
     frontends = set(list_mlip_frontends())
-    for expected in ("dpa3", "dpa4", "dpa4c", "mace", "sea", "se_e2_a"):
+    for expected in ("dpa3", "dpa4", "dpa4c", "mace", "nep", "nep4", "sea", "se_e2_a"):
         assert expected in frontends
 
 
@@ -314,6 +315,96 @@ def test_mace_frontend_npz_load_trace_compile_and_fd_parity(tmp_path: Path) -> N
     e_grad = np.asarray(out.outputs["edge_grad"])
     eps = 1e-6
     for e_i in (0, 4, 10):
+        for ax in range(3):
+            ev_p = evec.copy()
+            ev_p[e_i, ax] += eps
+            ev_m = evec.copy()
+            ev_m[e_i, ax] -= eps
+            ep = float(
+                execute(traced_f64.program, {**feeds, "edge_vec": ev_p}).outputs[
+                    "energy"
+                ]
+            )
+            em = float(
+                execute(traced_f64.program, {**feeds, "edge_vec": ev_m}).outputs[
+                    "energy"
+                ]
+            )
+            fd = (ep - em) / (2.0 * eps)
+            assert abs(e_grad[e_i, ax] - fd) < 1e-6 * max(1.0, abs(fd))
+
+
+def test_nep_frontend_v1_load_trace_compile_and_fd_parity(tmp_path: Path) -> None:
+    """Synthetic NEP4 (3-body + 4-body q_222 + 5-body q_1111 + ZBL) compiles with BSS=1 and matches FD."""
+    rng = np.random.default_rng(31)
+    nr, na, br, ba, h_neu = 2, 2, 3, 3, 12
+    dim = (nr + 1) + (na + 1) * (4 + 2)  # 3 + 3*6 = 21
+    n_types = 2
+    n_ann = n_types * (h_neu * dim + h_neu + h_neu) + 1
+    n_rad = n_types * n_types * (nr + 1) * (br + 1)
+    n_ang = n_types * n_types * (na + 1) * (ba + 1)
+    params = rng.standard_normal(n_ann + n_rad + n_ang) * 0.1
+    q_scaler = np.full(dim, 0.25, dtype=np.float64)
+
+    nep_txt = tmp_path / "tiny_nep4.txt"
+    lines = [
+        "nep 2 O H",
+        "format_version 1",
+        "model nep",
+        "zbl 1 2",
+        "cutoff 5 4 50 40",
+        f"n_max {nr} {na}",
+        f"basis_size {br} {ba}",
+        "l_max 4 2 1",
+        f"ann {h_neu} 0",
+        "energy_reference -1.5 -0.5",
+        f"@ parameters {len(params)}",
+        *[f"{v:.9e}" for v in params],
+        f"@ q_scaler {len(q_scaler)}",
+        *[f"{v:.9e}" for v in q_scaler],
+    ]
+    nep_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    loaded = load_nep_model(nep_txt, spline_step=0.05)
+    assert loaded.type_map == ("O", "H")
+    assert loaded.has_zbl and loaded.has_q_222 and loaded.has_q_1111
+
+    traced_f32, spec = load_and_trace_mlip(
+        nep_txt, frontend="auto", edge_dtype="float32", spline_step=0.05
+    )
+    assert spec.architecture == "nep4"
+    bundle = compile_dynamic_program(
+        traced_f32.program,
+        dynamic_axes=traced_f32.dynamic_axes,
+        symbol_order=traced_f32.symbol_order,
+        weight_feeds=traced_f32.weight_feeds,
+        index_target_symbols=traced_f32.index_target_symbols,
+        target="sm_80",
+        enable_node_local_fusion=True,
+    )
+    assert isinstance(bundle, CudaResidentDynamicBundle)
+    assert bundle.manifest["bilinear_spline_scatter_count"] == 1
+
+    # Exact FP64 analytical vs central finite-difference gradient check via TensorIR interpreter.
+    traced_f64, _ = trace_nep_model(
+        loaded, edge_dtype="float64", trace_n_atoms=4, trace_n_edges=12
+    )
+    evec = rng.uniform(0.7, 1.5, size=(12, 3)).astype(np.float64)
+    dst_idx = np.array([0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3], dtype=np.int64)
+    dst_type = np.array([0, 1, 0, 1], dtype=np.int64)
+    feeds = {
+        **traced_f64.weight_feeds,
+        "edge_vec": evec,
+        "dst_idx": dst_idx,
+        "dst_type": dst_type,
+        "dst_type_e": dst_type[dst_idx],
+        "src_type_e": np.array([1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0], dtype=np.int64),
+        "bar_energy": np.array(1.0, dtype=np.float64),
+    }
+    out = execute(traced_f64.program, feeds)
+    e_grad = np.asarray(out.outputs["edge_grad"])
+    eps = 1e-6
+    for e_i in (0, 5, 11):
         for ax in range(3):
             ev_p = evec.copy()
             ev_p[e_i, ax] += eps
