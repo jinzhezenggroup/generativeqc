@@ -212,6 +212,81 @@ UnrestrictedEnergy conventional_unrestricted_energy(
         b.occupied == n)
       continue;
     const auto program = generated::ump2_cpu_plan(channel);
+    const auto no_l = a.occupied - frozen_core;
+    const auto no_r = b.occupied - frozen_core;
+    const auto nv_l = n - a.occupied;
+    const auto nv_r = n - b.occupied;
+    const auto program_overhead = posthf::checked_add(program.numeric_bytes, 80);
+
+    // Tile occupied pairs with full virtual axes (O(N^5) instead of per-scalar
+    // O(N^8) AO scans), shrinking tiles to fit within budget and falling back
+    // to 1x1x1x1 only under extreme tight-budget limits.
+    auto tile_bytes = [&](std::size_t tl, std::size_t tr) -> std::size_t {
+      try {
+        return posthf::checked_add(provider.batch_bytes({tl, nv_l, tr, nv_r}, 1, false),
+                                   program_overhead);
+      } catch (const std::length_error&) {
+        return std::numeric_limits<std::size_t>::max();
+      }
+    };
+    std::size_t tile_l = no_l;
+    std::size_t tile_r = no_r;
+    while (tile_bytes(tile_l, tile_r) > budget && (tile_l > 1 || tile_r > 1)) {
+      if (tile_l >= tile_r && tile_l > 1) {
+        tile_l = std::max<std::size_t>(1, tile_l / 2);
+      } else {
+        tile_r = std::max<std::size_t>(1, tile_r / 2);
+      }
+    }
+    const auto chosen_bytes = tile_bytes(tile_l, tile_r);
+    if (chosen_bytes <= budget) {
+      result.numeric_capacity_bytes = std::max(result.numeric_capacity_bytes, chosen_bytes);
+      for (std::size_t i0 = 0; i0 < no_l; i0 += tile_l) {
+        const std::size_t ni = std::min(tile_l, no_l - i0);
+        for (std::size_t j0 = 0; j0 < no_r; j0 += tile_r) {
+          const std::size_t nj = std::min(tile_r, no_r - j0);
+          posthf::SpinMOSlots request;
+          request.spins = {left, left, right, right};
+          request.slots[0].resize(ni);
+          request.slots[1].resize(nv_l);
+          request.slots[2].resize(nj);
+          request.slots[3].resize(nv_r);
+          for (std::size_t k = 0; k < ni; ++k) request.slots[0][k] = frozen_core + i0 + k;
+          for (std::size_t k = 0; k < nv_l; ++k) request.slots[1][k] = a.occupied + k;
+          for (std::size_t k = 0; k < nj; ++k) request.slots[2][k] = frozen_core + j0 + k;
+          for (std::size_t k = 0; k < nv_r; ++k) request.slots[3][k] = b.occupied + k;
+          const auto block = provider.get_spin(request);
+          const auto idx = [&](std::size_t ii, std::size_t aa, std::size_t jj, std::size_t bb) {
+            return ((ii * nv_l + aa) * nj + jj) * nv_r + bb;
+          };
+          for (std::size_t ii = 0; ii < ni; ++ii) {
+            const double ei = a.orbital_energies[frozen_core + i0 + ii];
+            for (std::size_t jj = 0; jj < nj; ++jj) {
+              const double ej = b.orbital_energies[frozen_core + j0 + jj];
+              for (std::size_t aa = 0; aa < nv_l; ++aa) {
+                const double ea = a.orbital_energies[a.occupied + aa];
+                for (std::size_t bb = 0; bb < nv_r; ++bb) {
+                  const double g = block[idx(ii, aa, jj, bb)];
+                  const double x = (left == right) ? block[idx(ii, bb, jj, aa)] : 0.0;
+                  double value = 0.0;
+                  program.run(g, x, ei, ej, ea, b.orbital_energies[b.occupied + bb], &value);
+                  if (!std::isfinite(value)) throw std::runtime_error("nonfinite UMP2 tile energy");
+                  const auto adjusted = value - corrections[channel];
+                  const auto updated = result.channels[channel] + adjusted;
+                  corrections[channel] = (updated - result.channels[channel]) - adjusted;
+                  result.channels[channel] = updated;
+                  if (!std::isfinite(updated))
+                    throw std::runtime_error("nonfinite UMP2 accumulated energy");
+                  ++result.tiles;
+                }
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
+
     for (std::size_t i = frozen_core; i < a.occupied; ++i)
       for (std::size_t j = frozen_core; j < b.occupied; ++j)
         for (std::size_t av = a.occupied; av < n; ++av)
