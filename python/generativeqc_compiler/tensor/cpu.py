@@ -1212,6 +1212,15 @@ def _emit_prepared_cpu(
             return f"constant_{node_ids[root]}"
         return f"(p + {arena_offsets[root]}ULL)"
 
+    def _is_inline_const(node: typing.Any) -> bool:
+        """Return True when ``read(node, idx)`` inlines a scalar literal ignoring ``idx``."""
+        root = alias_of.get(node, node)
+        return (
+            root.op == "constant"
+            and root in constant_literals
+            and root not in pointer_constants
+        )
+
     def read(child: typing.Any, index: str = "z") -> str:
         """Return scalar read expression for ``child`` at flat element ``index``."""
         root = alias_of.get(child, child)
@@ -1330,6 +1339,8 @@ def _emit_prepared_cpu(
                 def _val(child: typing.Any) -> str:
                     if child in local_val:
                         return local_val[child]
+                    if _is_inline_const(child):
+                        return read(child, "0")
                     return read(child, var_map_offsets["z"])
 
                 for m_idx, member in enumerate(group.members):
@@ -1346,7 +1357,7 @@ def _emit_prepared_cpu(
                             local_val[member] = local_val[b_src]
                         else:
                             b_axes = member.attrs["axes"]
-                            if not b_axes:
+                            if not b_axes or _is_inline_const(b_src):
                                 local_val[member] = read(b_src, "0")
                             else:
                                 local_val[member] = read(
@@ -1357,12 +1368,11 @@ def _emit_prepared_cpu(
                         terms = _add_terms_expr(
                             member, [_val(c) for c in member.inputs]
                         )
-                        if not terms:
-                            body_lines.append(f"{indent}const double {vname} = 0.0;")
-                        else:
-                            body_lines.append(f"{indent}double {vname} = {terms[0]};")
-                            for t in terms[1:]:
-                                body_lines.append(f"{indent}{vname} += {t};")
+                        # Accumulate from +0.0 to preserve IEEE-754 signed-zero parity
+                        # with the reference (e.g. add(-0.0, -0.0) -> +0.0).
+                        body_lines.append(f"{indent}double {vname} = 0.0;")
+                        for t in terms:
+                            body_lines.append(f"{indent}{vname} += {t};")
                     elif member.op == "multiply":
                         body_lines.append(
                             f"{indent}const double {vname} = {_val(member.inputs[0])} * {_val(member.inputs[1])};"
@@ -1427,10 +1437,7 @@ def _emit_prepared_cpu(
                 if member.op != "broadcast" or not member.attrs["axes"]:
                     return False
                 b_src = member.inputs[0]
-                if b_src in group.absorbed:
-                    return False
-                root = alias_of.get(b_src, b_src)
-                return not (root in constant_literals and root not in pointer_constants)
+                return b_src not in group.absorbed and not _is_inline_const(b_src)
 
             tracked_broadcasts = [
                 (m_idx, member)
@@ -1442,15 +1449,10 @@ def _emit_prepared_cpu(
                 need_z = not is_full_red or any(
                     member.op not in ("broadcast", "constant")
                     and any(
-                        c not in group.absorbed
-                        and not (
-                            alias_of.get(c, c) in constant_literals
-                            and alias_of.get(c, c) not in pointer_constants
-                        )
+                        c not in group.absorbed and not _is_inline_const(c)
                         for c in member.inputs
                     )
                     for member in group.members
-                    if member is not node
                 )
                 tracked: list[tuple[str, str, Sequence[int]]] = (
                     [("z", "0", out_strides)] if need_z else []
@@ -1515,67 +1517,74 @@ def _emit_prepared_cpu(
             source_node = node.inputs[1] if is_max else node.inputs[0]
             maps = node.inputs[2:] if is_max else node.inputs[1:]
             source_shape = source_node.spec.shape
-            c_src = [
-                _coordinate("z", source_shape, axis)
-                for axis in range(len(source_shape))
-            ]
-            if is_max:
-                init_node = node.inputs[0]
-                if node.spec.size:
-                    lines.append(
-                        f"  std::copy_n({ptr_of(init_node)}, {node.spec.size * node.spec.itemsize}ULL, p + {arena_offsets[node]}ULL);"
-                    )
-            else:
-                if node.spec.size:
-                    lines.append(
-                        f"  std::fill_n(p + {arena_offsets[node]}ULL, {node.spec.size * node.spec.itemsize}ULL, static_cast<unsigned char>(0));"
-                    )
             for axis, mapping in zip(a["axes"], maps, strict=True):
+                if not mapping.spec.size:
+                    continue
                 lines += [
                     f"  for (I idx_pos = 0; idx_pos < {mapping.spec.size}LL; ++idx_pos) {{",
                     f"    const I runtime_check = {read(mapping, 'idx_pos')};",
                     f"    if (runtime_check < 0 || runtime_check >= {shape[axis]}LL) return false;",
                     "  }",
                 ]
-            selected: dict[int, str] = {}
-            loop_body: list[str] = []
-            for ordinal, (axis, mapping) in enumerate(
-                zip(a["axes"], maps, strict=True)
-            ):
-                var = f"runtime_index_{ordinal}"
-                loop_body.append(f"    const I {var} = {read(mapping, c_src[0])};")
-                loop_body.append(
-                    f"    if ({var} < 0 || {var} >= {shape[axis]}LL) return false;"
+            if not node.spec.size:
+                return
+            if is_max:
+                init_node = node.inputs[0]
+                lines.append(
+                    f"  std::copy_n({ptr_of(init_node)}, {node.spec.size * node.spec.itemsize}ULL, p + {arena_offsets[node]}ULL);"
                 )
-                selected[axis] = var
-            target_coords = []
-            src_axis = 1
-            for axis in range(len(shape)):
-                if axis in selected:
-                    target_coords.append(selected[axis])
-                else:
-                    target_coords.append(c_src[src_axis])
-                    src_axis += 1
-            dst_idx = _flat(target_coords, shape)
-            loop_body.append(f"    const I dst_idx = {dst_idx};")
-            loop_body.append(f"    const double src_val = {read(source_node, 'z')};")
-            loop_body.append(f"    const double cur_val = {read(node, 'dst_idx')};")
-            updated = "std::max(cur_val, src_val)" if is_max else "cur_val + src_val"
-            loop_body.append(
-                f"    generativeqc_tensor_cpu::store<double>(p + {arena_offsets[node]}ULL + static_cast<size_t>(dst_idx) * 8ULL, {updated});"
-            )
-            lines += [
-                "  {",
-                f"    for (I z = 0; z < {source_node.spec.size}LL; ++z) {{",
-                *loop_body,
-                "    }",
-                "    int bad = 0;",
-                f"    for (I z = 0; z < {node.spec.size}LL; ++z) {{",
-                f"      bad |= !std::isfinite({read(node, 'z')});",
-                "    }",
-                "    if (bad) return false;",
-                "  }",
-            ]
+            else:
+                lines.append(
+                    f"  std::fill_n(p + {arena_offsets[node]}ULL, {node.spec.size * node.spec.itemsize}ULL, static_cast<unsigned char>(0));"
+                )
+            if source_node.spec.size:
+                c_src = [
+                    _coordinate("z", source_shape, axis)
+                    for axis in range(len(source_shape))
+                ]
+                selected: dict[int, str] = {}
+                loop_body: list[str] = []
+                for ordinal, (axis, mapping) in enumerate(
+                    zip(a["axes"], maps, strict=True)
+                ):
+                    var = f"runtime_index_{ordinal}"
+                    loop_body.append(f"    const I {var} = {read(mapping, c_src[0])};")
+                    loop_body.append(
+                        f"    if ({var} < 0 || {var} >= {shape[axis]}LL) return false;"
+                    )
+                    selected[axis] = var
+                target_coords = []
+                src_axis = 1
+                for axis in range(len(shape)):
+                    if axis in selected:
+                        target_coords.append(selected[axis])
+                    else:
+                        target_coords.append(c_src[src_axis])
+                        src_axis += 1
+                dst_idx = _flat(target_coords, shape)
+                loop_body.append(f"    const I dst_idx = {dst_idx};")
+                loop_body.append(
+                    f"    const double src_val = {read(source_node, 'z')};"
+                )
+                loop_body.append(f"    const double cur_val = {read(node, 'dst_idx')};")
+                updated = (
+                    "std::max(cur_val, src_val)" if is_max else "cur_val + src_val"
+                )
+                loop_body.append(
+                    f"    generativeqc_tensor_cpu::store<double>(p + {arena_offsets[node]}ULL + static_cast<size_t>(dst_idx) * 8ULL, {updated});"
+                )
+                lines += [
+                    "  {",
+                    f"    for (I z = 0; z < {source_node.spec.size}LL; ++z) {{",
+                    *loop_body,
+                    "    }",
+                    "    int bad = 0;",
+                    f"    for (I z = 0; z < {node.spec.size}LL; ++z) {{",
+                    f"      bad |= !std::isfinite({read(node, 'z')});",
+                    "    }",
+                    "    if (bad) return false;",
+                    "  }",
+                ]
             return
 
         # 4. Runtime-indexed select (unconditional index validation).
@@ -1584,6 +1593,8 @@ def _emit_prepared_cpu(
             maps = node.inputs[1:]
             source_shape = source_node.spec.shape
             for axis, mapping in zip(a["axes"], maps, strict=True):
+                if not mapping.spec.size:
+                    continue
                 lines += [
                     f"  for (I idx_pos = 0; idx_pos < {mapping.spec.size}LL; ++idx_pos) {{",
                     f"    const I runtime_check = {read(mapping, 'idx_pos')};",
@@ -1639,8 +1650,10 @@ def _emit_prepared_cpu(
                 a_bs = mm * kk
                 b_bs = kk * nn
                 c_bs = mm * nn
+                lhs_ptr = "nullptr" if kk == 0 else ptr_of(lhs)
+                rhs_ptr = "nullptr" if kk == 0 else ptr_of(rhs)
                 lines.append(
-                    f"  if (!tensor_cpu_gemm_f64({ptr_of(lhs)}, {ptr_of(rhs)}, p + {arena_offsets[node]}ULL, "
+                    f"  if (!tensor_cpu_gemm_f64({lhs_ptr}, {rhs_ptr}, p + {arena_offsets[node]}ULL, "
                     f"{bsz}LL, {mm}LL, {nn}LL, {kk}LL, {a_bs}LL, {b_bs}LL, {c_bs}LL, "
                     f"{'true' if ta else 'false'}, {'true' if tb else 'false'}, {alpha_lit})) return false;"
                 )
@@ -1804,7 +1817,7 @@ def _emit_prepared_cpu(
         if node.op == "broadcast":
             child = node.inputs[0]
             b_axes = tuple(a["axes"])
-            if not b_axes:
+            if not b_axes or _is_inline_const(child):
                 val_expr = read(child, "0")
                 if not typed:
                     lines.append(
@@ -1892,6 +1905,20 @@ def _emit_prepared_cpu(
         # 9. Division-free nested gather / indexed_gather.
         if node.op in {"gather", "indexed_gather"}:
             child = node.inputs[0]
+            if _is_inline_const(child):
+                val_expr = read(child, "0")
+                if not typed:
+                    lines.append(
+                        f"  std::fill_n(p + {arena_offsets[node]}ULL, {node.spec.size}ULL, {val_expr});"
+                    )
+                else:
+                    lines += [
+                        "  {",
+                        f"    const {_ctype(node.spec)} gv = {val_expr};",
+                        f"    for (I z = 0; z < {node.spec.size}LL; ++z) {write(node, 'gv')}",
+                        "  }",
+                    ]
+                return
             axis = a["axis"]
             values = ", ".join(f"{value}LL" for value in a["positions"]) or "0LL"
             lines.append(f"  static const I index_{i}[] = {{{values}}};")
@@ -1931,28 +1958,48 @@ def _emit_prepared_cpu(
             kept_axes = tuple(
                 ax for ax in range(len(child.spec.shape)) if ax not in red_set
             )
+            red_dims = [child.spec.shape[ax] for ax in red_axes]
+            red_count = prod(red_dims)
+            if red_count == 0:
+                lines += [
+                    f"  for (I z = 0; z < {node.spec.size}LL; ++z) {{",
+                    f"    {write(node, '0.0')}",
+                    "  }",
+                ]
+                return
+            if _is_inline_const(child):
+                lit_expr = read(child, "0")
+                lines += [
+                    "  {",
+                    "    double value = 0.0;",
+                    f"    for (I r = 0; r < {red_count}LL; ++r) value += {lit_expr};",
+                    "    if (!std::isfinite(value)) return false;",
+                    f"    for (I z = 0; z < {node.spec.size}LL; ++z) {{",
+                    f"      {write(node, 'value')}",
+                    "    }",
+                    "  }",
+                ]
+                return
             src_strides = _shape_strides(child.spec.shape)
             dst_strides = _shape_strides(shape)
             kept_src_strides = [src_strides[ax] for ax in kept_axes]
-            red_dims = [child.spec.shape[ax] for ax in red_axes]
             red_src_strides = [src_strides[ax] for ax in red_axes]
 
             def _reduce_inner(
                 om: dict[str, str], _coords: Sequence[str], ind: str
             ) -> list[str]:
                 inner_lines: list[str] = [f"{ind}double value = 0.0;"]
-                if prod(red_dims) > 0:
-                    inner_lines.extend(
-                        _emit_strided_loops(
-                            red_dims,
-                            [("ro", om["so"], red_src_strides)],
-                            lambda rom, _rc, rind: [
-                                f"{rind}value += {read(child, rom['ro'])};"
-                            ],
-                            var_prefix="r",
-                            indent=ind,
-                        )
+                inner_lines.extend(
+                    _emit_strided_loops(
+                        red_dims,
+                        [("ro", om["so"], red_src_strides)],
+                        lambda rom, _rc, rind: [
+                            f"{rind}value += {read(child, rom['ro'])};"
+                        ],
+                        var_prefix="r",
+                        indent=ind,
                     )
+                )
                 inner_lines += [
                     f"{ind}if (!std::isfinite(value)) return false;",
                     f"{ind}{write(node, 'value', om['do'])}",
@@ -1986,6 +2033,18 @@ def _emit_prepared_cpu(
             red_dims_g = [domains_g[k] for k in reduced_g]
             dst_strides_g = _shape_strides(shape)
             factor_lit = _literal(a["coefficient"])
+            if prod(red_dims_g) == 0:
+                lines += [
+                    "  {",
+                    f"    const double scaled = 0.0 * {factor_lit};",
+                    "    if (!std::isfinite(scaled)) return false;",
+                    f"    for (I z = 0; z < {node.spec.size}LL; ++z) {{",
+                    f"      {write(node, 'scaled')}",
+                    "    }",
+                    "  }",
+                ]
+                return
+            inline_ops = [_is_inline_const(child) for child in node.inputs]
             # Precompute per-label summed stride for every operand (handles
             # repeated labels like trace `ii->` automatically with zero divisions).
             op_label_strides: list[dict[str, int]] = []
@@ -2000,38 +2059,42 @@ def _emit_prepared_cpu(
                 om: dict[str, str], _coords: Sequence[str], ind: str
             ) -> list[str]:
                 inner_lines: list[str] = [f"{ind}double value = 0.0;"]
-                if prod(red_dims_g) > 0:
-                    if reduced_g:
-                        r_tracked = [
-                            (
-                                f"op{idx}",
-                                om[f"op{idx}"],
-                                [op_label_strides[idx].get(k, 0) for k in reduced_g],
-                            )
-                            for idx in range(len(node.inputs))
-                        ]
-                        inner_lines.extend(
-                            _emit_strided_loops(
-                                red_dims_g,
-                                r_tracked,
-                                lambda rom, _rc, rind: [
-                                    f"{rind}value += "
-                                    + " * ".join(
-                                        read(child, rom[f"op{idx}"])
-                                        for idx, child in enumerate(node.inputs)
-                                    )
-                                    + ";"
-                                ],
-                                var_prefix="r",
-                                indent=ind,
-                            )
+                if reduced_g:
+                    r_tracked = [
+                        (
+                            f"op{idx}",
+                            om[f"op{idx}"],
+                            [op_label_strides[idx].get(k, 0) for k in reduced_g],
                         )
-                    else:
-                        term = " * ".join(
-                            read(child, om[f"op{idx}"])
-                            for idx, child in enumerate(node.inputs)
+                        for idx in range(len(node.inputs))
+                        if not inline_ops[idx]
+                    ]
+                    inner_lines.extend(
+                        _emit_strided_loops(
+                            red_dims_g,
+                            r_tracked,
+                            lambda rom, _rc, rind: [
+                                f"{rind}value += "
+                                + " * ".join(
+                                    read(child, "0")
+                                    if inline_ops[idx]
+                                    else read(child, rom[f"op{idx}"])
+                                    for idx, child in enumerate(node.inputs)
+                                )
+                                + ";"
+                            ],
+                            var_prefix="r",
+                            indent=ind,
                         )
-                        inner_lines.append(f"{ind}value += {term};")
+                    )
+                else:
+                    term = " * ".join(
+                        read(child, "0")
+                        if inline_ops[idx]
+                        else read(child, om[f"op{idx}"])
+                        for idx, child in enumerate(node.inputs)
+                    )
+                    inner_lines.append(f"{ind}value += {term};")
                 inner_lines += [
                     f"{ind}if (!std::isfinite(value)) return false;",
                     f"{ind}const double scaled = value * {factor_lit};",
@@ -2049,6 +2112,7 @@ def _emit_prepared_cpu(
                         [op_label_strides[idx].get(k, 0) for k in out_lbls_g],
                     )
                     for idx in range(len(node.inputs))
+                    if not inline_ops[idx]
                 ]
                 o_tracked.append(("do", "0", dst_strides_g))
                 lines.extend(
@@ -2057,7 +2121,11 @@ def _emit_prepared_cpu(
                     )
                 )
             else:
-                init_om = {f"op{idx}": "0" for idx in range(len(node.inputs))}
+                init_om = {
+                    f"op{idx}": "0"
+                    for idx in range(len(node.inputs))
+                    if not inline_ops[idx]
+                }
                 init_om["do"] = "0"
                 lines.extend(_einsum_inner(init_om, (), "    "))
             lines.append("  }")
@@ -2067,7 +2135,7 @@ def _emit_prepared_cpu(
         if node.op in {"scatter_add", "segment_sum"}:
             child = node.inputs[0]
             axis = a["axis"]
-            if node.op == "scatter_add" and not child.spec.shape[axis]:
+            if not child.spec.shape[axis]:
                 lines += [
                     f"  for (I z = 0; z < {node.spec.size}LL; ++z) {{",
                     f"    {write(node, '0.0')}",
@@ -2080,6 +2148,7 @@ def _emit_prepared_cpu(
             else:
                 values = ", ".join(f"{value}LL" for value in a["offsets"])
             lines.append(f"  static const I index_{i}[] = {{{values}}};")
+            src_inline = _is_inline_const(child)
             src_strides = _shape_strides(child.spec.shape)
             dst_strides = _shape_strides(shape)
             src_lvl = [0 if ax == axis else src_strides[ax] for ax in range(len(shape))]
@@ -2090,25 +2159,31 @@ def _emit_prepared_cpu(
                 om: dict[str, str], coords: Sequence[str], ind: str
             ) -> list[str]:
                 seg = coords[axis]
-                base_s = om["so"]
-                r_term = "r" if ax_stride == 1 else f"r * {ax_stride}LL"
-                s_expr = r_term if base_s == "0" else f"{base_s} + {r_term}"
                 bl = [
                     f"{ind}double value = 0.0;",
                     f"{ind}const I begin = index_{i}[{seg}];",
                     f"{ind}const I end = index_{i}[{seg} + 1];",
                 ]
-                if is_scatter:
-                    bl += [
-                        f"{ind}for (I q = begin; q < end; ++q) {{",
-                        f"{ind}  const I r = index_{i}[{shape[axis] + 1}LL + q];",
-                        f"{ind}  value += {read(child, s_expr)};",
-                        f"{ind}}}",
-                    ]
-                else:
+                if src_inline:
+                    lit_expr = read(child, "0")
                     bl.append(
-                        f"{ind}for (I r = begin; r < end; ++r) value += {read(child, s_expr)};"
+                        f"{ind}for (I q = begin; q < end; ++q) value += {lit_expr};"
                     )
+                else:
+                    base_s = om["so"]
+                    r_term = "r" if ax_stride == 1 else f"r * {ax_stride}LL"
+                    s_expr = r_term if base_s == "0" else f"{base_s} + {r_term}"
+                    if is_scatter:
+                        bl += [
+                            f"{ind}for (I q = begin; q < end; ++q) {{",
+                            f"{ind}  const I r = index_{i}[{shape[axis] + 1}LL + q];",
+                            f"{ind}  value += {read(child, s_expr)};",
+                            f"{ind}}}",
+                        ]
+                    else:
+                        bl.append(
+                            f"{ind}for (I r = begin; r < end; ++r) value += {read(child, s_expr)};"
+                        )
                 bl += [
                     f"{ind}if (!std::isfinite(value)) return false;",
                     f"{ind}{write(node, 'value', om['do'])}",
@@ -2116,10 +2191,15 @@ def _emit_prepared_cpu(
                 return bl
 
             lines.append("  {")
+            ragged_tracked: list[tuple[str, str, Sequence[int]]] = (
+                [("do", "0", dst_strides)]
+                if src_inline
+                else [("so", "0", src_lvl), ("do", "0", dst_strides)]
+            )
             lines.extend(
                 _emit_strided_loops(
                     shape,
-                    [("so", "0", src_lvl), ("do", "0", dst_strides)],
+                    ragged_tracked,
                     _ragged_body,
                     indent="    ",
                 )
@@ -2154,15 +2234,11 @@ def _emit_prepared_cpu(
             expression = f"({read(condition)} ? {read(left)} : {read(right)})"
         elif node.op == "add":
             terms = _add_terms_expr(node, [read(c) for c in node.inputs])
-            if not terms:
-                expression = "0.0"
-            elif len(terms) == 1:
-                expression = terms[0]
-            else:
-                body_ew.append(f"double value = {terms[0]};")
-                for t in terms[1:]:
-                    body_ew.append(f"value += {t};")
-                expression = "value"
+            # Accumulate from +0.0 to preserve IEEE-754 signed-zero parity.
+            body_ew.append("double value = 0.0;")
+            for t in terms:
+                body_ew.append(f"value += {t};")
+            expression = "value"
         elif node.op == "multiply":
             expression = f"({read(node.inputs[0])} * {read(node.inputs[1])})"
         elif node.op == "divide":

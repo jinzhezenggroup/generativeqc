@@ -662,3 +662,208 @@ def test_emitted_cpu_sources_compile_cleanly_under_strict_warnings(
             text=True,
             timeout=60,
         )
+
+
+def test_edge_cases_inline_constants_empty_dims_and_signed_zero(
+    tmp_path: Path,
+) -> None:
+    """Cover inline constants, empty dims, K=0 GEMM, and IEEE-754 signed-zero parity."""
+    import subprocess
+
+    from generativeqc_compiler.tensor.ir import (
+        atan2,
+        runtime_indexed_max,
+        runtime_indexed_scatter_add,
+    )
+
+    o = IndexSpace("o", "occupied", 3)
+    v = IndexSpace("v", "virtual", 4)
+    z = IndexSpace("z", "batch", 0)
+    i = Index("i", o)
+    a, b = Index("a", v), Index("b", v)
+    k0 = Index("k", z)
+
+    # 1. Fused full-reduce and broadcast consuming aliased / non-absorbed inline constants.
+    x = input_tensor("x", TensorSpec((i, a), role="input"))
+    v1 = input_tensor("v1", TensorSpec((a,), role="input"))
+    c_u2 = constant((3,) * 12, TensorSpec((i, a), role="constant"))
+    c_u1 = constant((5,) * 4, TensorSpec((a,), role="constant"))
+    c_u1_sg = stop_gradient(c_u1)
+    fused_inline_prog = Program(
+        {
+            "c_keep": c_u2,
+            "c1_keep": c_u1_sg,
+            "red": reduce_sum(
+                add(
+                    multiply(broadcast(v1, (i, a), (1,)), c_u2),
+                    broadcast(c_u1_sg, (i, a), (1,)),
+                ),
+                (0, 1),
+            ),
+            "ew": add(
+                multiply(broadcast(v1, (i, a), (1,)), c_u2),
+                broadcast(c_u1_sg, (i, a), (1,)),
+            ),
+        }
+    )
+    feeds_fi = {
+        "x": np.arange(12, dtype=np.float64).reshape(3, 4),
+        "v1": np.array([1.0, 2.0, 3.0, 4.0]),
+    }
+    fi_exec = native(fused_inline_prog, tmp_path / "fused_inline")
+    fi_got = fi_exec.execute({"v1": feeds_fi["v1"]})
+    fi_ref = execute(fused_inline_prog, {"v1": feeds_fi["v1"]})
+    for name, ref_val in fi_ref.outputs.items():
+        np.testing.assert_array_equal(fi_got[name], ref_val)
+
+    # 2. K == 0 GEMM (computed intermediate and empty constant operands) + general empty einsum.
+    a0 = input_tensor("a0", TensorSpec((i, k0), role="input"))
+    b0 = input_tensor("b0", TensorSpec((k0, a), role="input"))
+    a0_inter = add(a0, a0)
+    b0_const = constant((), TensorSpec((k0, a), role="constant"))
+    c0_3 = input_tensor("c0_3", TensorSpec((k0, b), role="input"))
+    empty_ein_prog = Program(
+        {
+            "gemm_k0_inter": einsum("ik,ka->ia", a0_inter, b0),
+            "gemm_k0_const": einsum("ik,ka->ia", a0, b0_const, coefficient=-2),
+            "gen_k0": einsum("ik,ka,kb->iab", a0, b0, c0_3, coefficient=-1),
+            "red_k0": reduce_sum(a0_inter, (1,)),
+            "seg_empty": segment_sum(
+                a0_inter, 1, (0, 0, 0), Index("s", IndexSpace("s", "batch", 2))
+            ),
+        }
+    )
+    empty_feeds = {
+        "a0": np.zeros((3, 0), dtype=np.float64),
+        "b0": np.zeros((0, 4), dtype=np.float64),
+        "c0_3": np.zeros((0, 4), dtype=np.float64),
+    }
+    ee_exec = native(empty_ein_prog, tmp_path / "empty_ein")
+    ee_got = ee_exec.execute(empty_feeds)
+    ee_ref = execute(empty_ein_prog, empty_feeds)
+    for name, ref_val in ee_ref.outputs.items():
+        np.testing.assert_array_equal(ee_got[name], ref_val)
+        np.testing.assert_array_equal(np.signbit(ee_got[name]), np.signbit(ref_val))
+
+    # 3. Runtime-indexed scatter_add / max with empty output or empty source.
+    idx_nonempty = input_tensor("idx", TensorSpec((i,), role="input", dtype="int64"))
+    idx_empty = input_tensor("idx0", TensorSpec((k0,), role="input", dtype="int64"))
+    src_empty = input_tensor("src0", TensorSpec((k0, a), role="input"))
+    src_nonempty = input_tensor("src1", TensorSpec((i, a), role="input"))
+    init_nonempty = input_tensor("init1", TensorSpec((i, a), role="input"))
+    init_empty = input_tensor("init0", TensorSpec((k0, a), role="input"))
+    rt_empty_src_prog = Program(
+        {
+            "scat0": runtime_indexed_scatter_add(src_empty, ((0, idx_empty),), (i, a)),
+            "max0": runtime_indexed_max(init_nonempty, src_empty, ((0, idx_empty),)),
+        }
+    )
+    rt_feeds = {
+        "idx0": np.zeros((0,), dtype=np.int64),
+        "src0": np.zeros((0, 4), dtype=np.float64),
+        "init1": np.arange(12, dtype=np.float64).reshape(3, 4),
+    }
+    rt_exec = native(rt_empty_src_prog, tmp_path / "rt_empty_src")
+    rt_got = rt_exec.execute(rt_feeds)
+    rt_ref = execute(rt_empty_src_prog, rt_feeds)
+    for name, ref_val in rt_ref.outputs.items():
+        np.testing.assert_array_equal(rt_got[name], ref_val)
+
+    # Empty target with non-empty out-of-bounds mapping must still reject!
+    rt_oob_prog = Program(
+        {
+            "scat_oob": runtime_indexed_scatter_add(
+                src_nonempty, ((0, idx_nonempty),), (k0, a)
+            ),
+            "max_oob": runtime_indexed_max(
+                init_empty, src_nonempty, ((0, idx_nonempty),)
+            ),
+        }
+    )
+    rt_oob_exec = native(rt_oob_prog, tmp_path / "rt_empty_dst_oob")
+    with pytest.raises(ValueError, match="native CPU tensor evaluation failed"):
+        rt_oob_exec.execute(
+            {
+                "idx": np.array([0, 0, 0], dtype=np.int64),
+                "src1": np.ones((3, 4)),
+                "init0": np.zeros((0, 4)),
+            }
+        )
+
+    # 4. IEEE-754 signed-zero parity in fused and unfused `add` amplified via `atan2`.
+    neg1 = constant((-1,) * 4, TensorSpec((a,), role="constant"))
+    sz_prog = Program(
+        {
+            "unfused_add_neg0": atan2(add(v1, v1), neg1),
+            "unfused_neg_pos0": atan2(add(v1, coefficients=(-1,)), neg1),
+            "fused_add_neg0": atan2(
+                add(
+                    multiply(v1, constant((1,) * 4, TensorSpec((a,), role="constant"))),
+                    v1,
+                ),
+                neg1,
+            ),
+            "fused_neg_pos0": atan2(
+                add(
+                    multiply(v1, constant((1,) * 4, TensorSpec((a,), role="constant"))),
+                    coefficients=(-1,),
+                ),
+                neg1,
+            ),
+        }
+    )
+    sz_in = {"v1": np.array([-0.0, +0.0, -0.0, +0.0], dtype=np.float64)}
+    sz_exec = native(sz_prog, tmp_path / "signed_zero")
+    sz_got = sz_exec.execute(sz_in)
+    sz_ref = execute(sz_prog, sz_in)
+    for name, ref_val in sz_ref.outputs.items():
+        np.testing.assert_array_equal(sz_got[name], ref_val)
+        np.testing.assert_array_equal(np.signbit(sz_got[name]), np.signbit(ref_val))
+
+    # 5. Inline uniform constants across all strided-loop ops must compile under -Werror.
+    c_mat = constant((7,) * 12, TensorSpec((i, a), role="constant"))
+    c_vec = constant((5,) * 4, TensorSpec((a,), role="constant"))
+    strided_const_prog = Program(
+        {
+            "bcast": broadcast(c_vec, (i, a), (1,)),
+            "gath": gather(c_mat, 1, (3, 1, 0)),
+            "red": reduce_sum(c_mat, (1,)),
+            "ein_gen": einsum("ia,ia,ia->i", c_mat, x, c_mat),
+            "scat": scatter_add(
+                c_mat, 1, (0, 0, 1, 2), Index("s", IndexSpace("s", "batch", 3))
+            ),
+            "seg": segment_sum(
+                c_mat, 1, (0, 2, 4), Index("g", IndexSpace("g", "batch", 2))
+            ),
+        }
+    )
+    src, _ = emit_cpu(strided_const_prog, max_bytes=32 << 20)
+    cpp_path = tmp_path / "strict_inline_const.cpp"
+    cpp_path.write_text(src)
+    header = asset_path("src/tensor/cpu_runtime.hpp")
+    subprocess.run(
+        [
+            "c++",
+            "-std=c++17",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wshadow",
+            "-ffp-contract=off",
+            f"-I{header.parent}",
+            "-c",
+            str(cpp_path),
+            "-o",
+            str(tmp_path / "strict_inline_const.o"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    sc_exec = native(strided_const_prog, tmp_path / "strided_const_run")
+    sc_got = sc_exec.execute({"x": feeds_fi["x"]})
+    sc_ref = execute(strided_const_prog, {"x": feeds_fi["x"]})
+    for name, ref_val in sc_ref.outputs.items():
+        np.testing.assert_array_equal(sc_got[name], ref_val)
