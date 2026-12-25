@@ -880,7 +880,7 @@ def _collect_interleaved_epilogue_reductions(
     root: Node,
     state: _ScheduleBuildState,
 ) -> dict[str, list[Node]]:
-    """Collect single-axis reductions inside a fused elementwise tree, by extent."""
+    """Collect single- and multi-axis reductions inside a fused elementwise tree, by extent tuple."""
     by_extent: dict[str, list[Node]] = {}
     seen: set[Node] = set()
 
@@ -907,8 +907,13 @@ def _collect_interleaved_epilogue_reductions(
                 )
             }
             reduced = sorted(dims_by_label.keys() - set(output_labels))
-            if len(reduced) == 1:
-                by_extent.setdefault(dims_by_label[reduced[0]], []).append(node)
+            if reduced:
+                # Single-axis reductions retain the bare extent string key (e.g.
+                # "shape.nao"); multi-axis reductions group by their ordered
+                # reduced-extent tuple so shared operands (e.g. AO density
+                # matrices in bilinear point-grid contractions) are read once.
+                extent_key = ", ".join(dims_by_label[label] for label in reduced)
+                by_extent.setdefault(extent_key, []).append(node)
             return
         for child in node.inputs:
             walk(child)

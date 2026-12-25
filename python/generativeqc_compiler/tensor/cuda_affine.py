@@ -24,7 +24,7 @@ from .affine_passes import (
 )
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from .ir import Node
     from .program import Program
@@ -34,6 +34,272 @@ _TILE = 16
 # Retain internal aliases for existing compiler/test callers.
 _matrix_axes = matrix_axes
 _matrix_extents = matrix_extents
+
+
+def _product(values: Sequence[str]) -> str:
+    """Return a multiplicative C++ extent expression, or ``1`` when empty."""
+    return " * ".join(values) or "1"
+
+
+def _address(coordinates: Sequence[str], dimensions: Sequence[str]) -> str:
+    """Emit a row-major flat offset expression without leading zero terms."""
+    if not coordinates:
+        return "0"
+    expression = coordinates[0]
+    for coordinate, extent in zip(coordinates[1:], dimensions[1:], strict=True):
+        expression = f"({expression} * {extent} + {coordinate})"
+    return expression
+
+
+def _factor(pair: tuple[int, int]) -> str:
+    """Emit an exact rational FP64 factor ``(num.0 / den.0)``."""
+    value = Fraction(*pair)
+    return f"({value.numerator}.0 / {value.denominator}.0)"
+
+
+def _is_unit_factor(pair: tuple[int, int]) -> bool:
+    """Return True when a rational coefficient equals 1 exactly."""
+    return Fraction(*pair) == 1
+
+
+def _scale_product(pair: tuple[int, int], operands: Sequence[str]) -> str:
+    """Emit ``coeff * op0 * ...``, eliding exact unit ``(1.0 / 1.0) *`` multipliers."""
+    if not operands:
+        return _factor(pair)
+    if _is_unit_factor(pair):
+        return " * ".join(operands)
+    return " * ".join((_factor(pair), *operands))
+
+
+def _emit_failed_guard(indent: str = "  ") -> list[str]:
+    """Emit a block-shared status check on GPU with a host-shim fallback.
+
+    Checking ``status`` once per thread block cuts global atomic traffic by
+    128x on CUDA devices while preserving single-thread host-shim compilation
+    (where ``__CUDA_ARCH__`` is undefined and ``__shared__``/``__syncthreads``
+    are absent).
+    """
+    return [
+        "#ifdef __CUDA_ARCH__",
+        f"{indent}__shared__ int failed;",
+        f"{indent}if (!threadIdx.x) failed = atomicAdd(status, 0);",
+        f"{indent}__syncthreads();",
+        f"{indent}if (failed) return;",
+        "#else",
+        f"{indent}if (atomicAdd(status, 0)) return;",
+        "#endif",
+    ]
+
+
+def _emit_incremental_coords(
+    dimensions: Sequence[str],
+    coord_names: Sequence[str],
+    indent: str,
+    *,
+    maybe_unused: bool = True,
+) -> list[str]:
+    """Decode row-major coordinates from ``position`` with ``rank - 1`` divisions.
+
+    For rank-1 tensors ``coordinate_0 = position`` requires zero divisions; for
+    higher ranks, quotient-remainder peeling computes each axis via
+    ``rem - q * dim`` without modulo instructions and skips the redundant outer
+    modulo (valid because ``position < prod(dimensions)``).
+    """
+    rank = len(dimensions)
+    if rank == 0:
+        return []
+    attr = "[[maybe_unused]] " if maybe_unused else ""
+    if rank == 1:
+        return [f"{indent}{attr}const std::size_t {coord_names[0]} = position;"]
+    lines = [f"{indent}std::size_t coord_rem = position;"]
+    for axis in range(rank - 1, 0, -1):
+        quot = f"coord_q_{axis}"
+        lines.append(
+            f"{indent}const std::size_t {quot} = coord_rem / {dimensions[axis]};"
+        )
+        lines.append(
+            f"{indent}{attr}const std::size_t {coord_names[axis]} = "
+            f"coord_rem - {quot} * {dimensions[axis]};"
+        )
+        lines.append(f"{indent}coord_rem = {quot};")
+    lines.append(f"{indent}{attr}const std::size_t {coord_names[0]} = coord_rem;")
+    return lines
+
+
+def _format_scaled_term(coord: str, stride: str) -> str:
+    """Format ``coord * stride`` cleanly, omitting unit strides."""
+    if stride == "1":
+        return coord
+    if " " in stride:
+        return f"{coord} * ({stride})"
+    return f"{coord} * {stride}"
+
+
+def _sum_weighted_terms(terms: Sequence[tuple[str, str]]) -> str:
+    """Format a sum of ``(coord, stride)`` products, or ``0`` if empty."""
+    if not terms:
+        return "0"
+    return " + ".join(_format_scaled_term(coord, stride) for coord, stride in terms)
+
+
+def _decompose_linear_offset(
+    coord_exprs: Sequence[str],
+    dim_exprs: Sequence[str],
+    var: str,
+) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
+    """Split a flat tensor offset into invariant base terms and ``var`` strides."""
+    base_terms: list[tuple[str, str]] = []
+    var_strides: list[str] = []
+    for axis, coord in enumerate(coord_exprs):
+        stride = _product(dim_exprs[axis + 1 :])
+        if coord == var:
+            var_strides.append(stride)
+        else:
+            base_terms.append((coord, stride))
+    return tuple(base_terms), tuple(var_strides)
+
+
+def _has_indexed_absorbed_child(root: Node, absorbed: frozenset[Node]) -> bool:
+    """Return True if an elementwise root absorbs any node needing coordinates."""
+    stack = list(root.inputs)
+    seen: set[Node] = set()
+    while stack:
+        current = stack.pop()
+        if current in seen or current not in absorbed:
+            continue
+        seen.add(current)
+        if current.op in ("einsum", "reduce", "transpose", "broadcast"):
+            return True
+        stack.extend(current.inputs)
+    return False
+
+
+_OperandAccess = tuple[str, tuple[str, ...], tuple[str, ...]]
+
+
+def _emit_reduction_loop_nest(
+    *,
+    indent: str,
+    loop_vars: tuple[str, ...],
+    loop_extents: tuple[str, ...],
+    accumulators: Sequence[tuple[str, tuple[int, int], tuple[_OperandAccess, ...]]],
+    prefix: str,
+    declare_accumulators: bool = True,
+) -> list[str]:
+    """Emit a hoisted, load-CSE'd reduction loop nest of depth ``len(loop_vars) >= 1``.
+
+    Preserves exact ascending reduction order and bit-exact IEEE-754 arithmetic
+    for every accumulator while:
+    1. Hoisting loop-invariant operand loads to the outermost valid loop level.
+    2. Deduplicating identical operand loads shared across interleaved
+       accumulators (e.g., density matrix reads in multi-term grid contractions).
+    3. Hoisting linear base offsets and compound strides outside the inner loop.
+    """
+    depth = len(loop_vars)
+    loop_index = {var: idx for idx, var in enumerate(loop_vars)}
+    counts: dict[_OperandAccess, int] = {}
+    ordered_keys: list[_OperandAccess] = []
+    for _, _, operands in accumulators:
+        for key in operands:
+            if key not in counts:
+                counts[key] = 0
+                ordered_keys.append(key)
+            counts[key] += 1
+
+    base_decls: list[list[str]] = [[] for _ in range(depth + 1)]
+    load_decls: list[list[str]] = [[] for _ in range(depth + 1)]
+    base_cache: dict[tuple[int, str], str] = {}
+    stride_cache: dict[str, str] = {}
+    operand_exprs: dict[_OperandAccess, str] = {}
+    base_counter = 0
+    stride_counter = 0
+    load_counter = 0
+
+    def get_base_ref(level: int, terms: tuple[tuple[str, str], ...]) -> str:
+        nonlocal base_counter
+        if len(terms) == 1 and terms[0][1] == "1":
+            return terms[0][0]
+        expr = _sum_weighted_terms(terms)
+        cache_key = (level, expr)
+        if cache_key not in base_cache:
+            var_name = f"{prefix}_base_{base_counter}"
+            base_counter += 1
+            base_cache[cache_key] = var_name
+            base_decls[level].append(f"const std::size_t {var_name} = {expr};")
+        return base_cache[cache_key]
+
+    def get_stride_ref(strides: tuple[str, ...]) -> str:
+        nonlocal stride_counter
+        expr = " + ".join(strides)
+        if expr == "1" or (len(strides) == 1 and " " not in expr):
+            return expr
+        if expr not in stride_cache:
+            var_name = f"{prefix}_stride_{stride_counter}"
+            stride_counter += 1
+            stride_cache[expr] = var_name
+            base_decls[0].append(f"const std::size_t {var_name} = {expr};")
+        return stride_cache[expr]
+
+    for key in ordered_keys:
+        ptr, coord_exprs, dim_exprs = key
+        level = max(
+            (loop_index[c] + 1 for c in coord_exprs if c in loop_index), default=0
+        )
+        if level == 0:
+            index_expr = _address(coord_exprs, dim_exprs)
+        else:
+            active_var = loop_vars[level - 1]
+            base_terms, var_strides = _decompose_linear_offset(
+                coord_exprs, dim_exprs, active_var
+            )
+            stride_ref = get_stride_ref(var_strides)
+            step_expr = (
+                active_var if stride_ref == "1" else f"{active_var} * {stride_ref}"
+            )
+            if base_terms:
+                base_level = max(
+                    (loop_index[c] + 1 for c, _ in base_terms if c in loop_index),
+                    default=0,
+                )
+                base_ref = get_base_ref(base_level, base_terms)
+                index_expr = f"{base_ref} + {step_expr}"
+            else:
+                index_expr = step_expr
+        raw_load = f"{ptr}[{index_expr}]"
+        if level < depth or counts[key] >= 2:
+            load_var = f"{prefix}_load_{load_counter}"
+            load_counter += 1
+            load_decls[level].append(f"const double {load_var} = {raw_load};")
+            operand_exprs[key] = load_var
+        else:
+            operand_exprs[key] = raw_load
+
+    lines: list[str] = []
+    if declare_accumulators:
+        for acc_name, _, _ in accumulators:
+            lines.append(f"{indent}double {acc_name} = 0.0;")
+    for decl in base_decls[0]:
+        lines.append(f"{indent}{decl}")
+    for decl in load_decls[0]:
+        lines.append(f"{indent}{decl}")
+    for d in range(depth):
+        cur_indent = indent + "  " * d
+        lines.append(
+            f"{cur_indent}for (std::size_t {loop_vars[d]} = 0; "
+            f"{loop_vars[d]} < {loop_extents[d]}; ++{loop_vars[d]}) {{"
+        )
+        body_indent = cur_indent + "  "
+        for decl in base_decls[d + 1]:
+            lines.append(f"{body_indent}{decl}")
+        for decl in load_decls[d + 1]:
+            lines.append(f"{body_indent}{decl}")
+    inner_indent = indent + "  " * depth
+    for acc_name, coeff_pair, operands in accumulators:
+        rhs = _scale_product(coeff_pair, [operand_exprs[key] for key in operands])
+        lines.append(f"{inner_indent}{acc_name} += {rhs};")
+    for d in range(depth - 1, -1, -1):
+        lines.append(f"{indent + '  ' * d}}}")
+    return lines
 
 
 def _authenticated_inputs(
@@ -410,7 +676,14 @@ __global__ void finite_input(const double* input, std::size_t size, int* status)
     if (!isfinite(input[position])) atomicExch(status, 1);
 }
 __global__ void publish(const double* input, double* output, std::size_t size, int* status) {
+#ifdef __CUDA_ARCH__
+  __shared__ int failed;
+  if (!threadIdx.x) failed = atomicAdd(status, 0);
+  __syncthreads();
+  if (failed) return;
+#else
   if (atomicAdd(status, 0)) return;
+#endif
   for (std::size_t position = blockIdx.x * blockDim.x + threadIdx.x; position < size;
        position += static_cast<std::size_t>(blockDim.x) * gridDim.x)
     output[position] = input[position];
@@ -421,10 +694,18 @@ __global__ void publish(const double* input, double* output, std::size_t size, i
         text.append("""
 __global__ void publish_symmetric(const double* input, double* output, std::size_t size,
                                   std::size_t extent, int* status) {
+#ifdef __CUDA_ARCH__
+  __shared__ int failed;
+  if (!threadIdx.x) failed = atomicAdd(status, 0);
+  __syncthreads();
+  if (failed) return;
+#else
   if (atomicAdd(status, 0)) return;
+#endif
   for (std::size_t position = blockIdx.x * blockDim.x + threadIdx.x; position < size;
        position += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
-    const auto row = position / extent, column = position % extent;
+    const auto row = position / extent;
+    const auto column = position - row * extent;
     output[position] = input[row <= column ? position : column * extent + row];
   }
 }
@@ -482,7 +763,16 @@ inline bool io_requires_serial(const IoPanels<Count>& set, unsigned rights) {
 
 template <bool Publish, unsigned Count>
 __global__ void panel_io(IoPanels<Count> set, int* status) {
-  if (Publish && atomicAdd(status, 0)) return;
+  if constexpr (Publish) {
+#ifdef __CUDA_ARCH__
+    __shared__ int failed;
+    if (!threadIdx.x) failed = atomicAdd(status, 0);
+    __syncthreads();
+    if (failed) return;
+#else
+    if (atomicAdd(status, 0)) return;
+#endif
+  }
   unsigned slot = 0, begin = 0;
   while (blockIdx.x >= set.panels[slot].block_end)
     begin = set.panels[slot++].block_end;
@@ -495,8 +785,12 @@ __global__ void panel_io(IoPanels<Count> set, int* status) {
   for (auto i = std::size_t(blockIdx.x - begin) * blockDim.x + threadIdx.x; i < panel.size;
        i += std::size_t(blockDim.x) * (panel.block_end - begin)) {
     if constexpr (Publish) {
-      const auto n = panel.square_extent;
-      const auto source = n && i / n > i % n ? (i % n) * n + i / n : i;
+      std::size_t source = i;
+      if (const auto n = panel.square_extent) {
+        const auto row = i / n;
+        const auto column = i - row * n;
+        if (row > column) source = column * n + row;
+      }
       output[i] = input[source];
     } else if (!isfinite(input[i])) {
       atomicExch(status, 1);
@@ -549,19 +843,6 @@ template <unsigned Inputs, unsigned Outputs> struct RightBatch {
     if any_ao_tiles:
         text.append(emit_ao_tile_support(target))
 
-    def product(values: list[str] | tuple[str, ...]) -> str:
-        return " * ".join(values) or "1"
-
-    def address(coordinates: list[str], dimensions: list[str] | tuple[str, ...]) -> str:
-        expression = "0"
-        for coordinate, extent in zip(coordinates, dimensions, strict=True):
-            expression = f"({expression} * {extent} + {coordinate})"
-        return expression
-
-    def factor(pair: tuple) -> str:
-        value = Fraction(*pair)
-        return f"({value.numerator}.0 / {value.denominator}.0)"
-
     if any_matrix_tiles:
         text.append(f"inline constexpr unsigned matrix_tile = {target.matrix_tile};")
         text.append("""
@@ -577,7 +858,7 @@ inline bool use_matrix_tiles(std::size_t rows, std::size_t columns, std::size_t 
         node: Node,
         symbol: str,
         parameters: str,
-        axes: tuple,
+        axes: tuple[tuple[int, ...], ...],
         node_dims: Mapping[Node, tuple[str, ...]],
         *,
         lane_parameters: str = "",
@@ -591,75 +872,359 @@ inline bool use_matrix_tiles(std::size_t rows, std::size_t columns, std::size_t 
             for operand, operand_labels in zip(node.inputs, labels, strict=True)
             for label, dimension in zip(operand_labels, node_dims[operand], strict=True)
         }
+        group_of_label = {
+            label: g_idx for g_idx, group in enumerate(axes) for label in group
+        }
+        group_coord_names = {0: "batch", 1: "row", 2: "column"}
 
-        def addresses(operand_labels: tuple, flattened: tuple[str, ...]) -> str:
-            coordinates = {
-                label: f"(({coordinate}) / ({product([extents_by_label[tail] for tail in group[index + 1 :]])})) % {extents_by_label[label]}"
-                for group, coordinate in zip(axes, flattened, strict=True)
-                for index, label in enumerate(group)
-            }
-            return address(
-                [coordinates[label] for label in operand_labels],
-                [extents_by_label[label] for label in operand_labels],
-            )
+        def plan_operand(
+            operand_labels: tuple[int, ...],
+            inner_coord_name: str,
+            inner_prefix: str,
+        ) -> tuple[
+            list[tuple[str, str]],
+            list[tuple[str, str]],
+            set[int],
+        ]:
+            """Decompose operand offsets into K-invariant base terms and K-varying terms.
 
-        lhs_address = addresses(
-            labels[lhs], ("batch", "row", "column_inner", "column_inner")
+            Contiguous occurrences of any flattened axis group (batch, row, column,
+            or inner) emit direct ``coord * tail_stride`` terms with zero integer
+            divisions or modulos.
+            """
+            base_terms: list[tuple[str, str]] = []
+            inner_terms: list[tuple[str, str]] = []
+            decoded_groups: set[int] = set()
+            pos = 0
+            n_labels = len(operand_labels)
+            while pos < n_labels:
+                matched = False
+                for g_idx, group in enumerate(axes):
+                    m = len(group)
+                    if m and operand_labels[pos : pos + m] == group:
+                        tail_stride = _product(
+                            [extents_by_label[lbl] for lbl in operand_labels[pos + m :]]
+                        )
+                        coord_var = (
+                            inner_coord_name if g_idx == 3 else group_coord_names[g_idx]
+                        )
+                        (inner_terms if g_idx == 3 else base_terms).append(
+                            (coord_var, tail_stride)
+                        )
+                        pos += m
+                        matched = True
+                        break
+                if matched:
+                    continue
+                lbl = operand_labels[pos]
+                g_idx = group_of_label[lbl]
+                decoded_groups.add(g_idx)
+                tail_stride = _product(
+                    [extents_by_label[tail] for tail in operand_labels[pos + 1 :]]
+                )
+                coord_var = f"{inner_prefix}_c_{lbl}" if g_idx == 3 else f"m_c_{lbl}"
+                (inner_terms if g_idx == 3 else base_terms).append(
+                    (coord_var, tail_stride)
+                )
+                pos += 1
+            return base_terms, inner_terms, decoded_groups
+
+        def emit_group_decode(
+            group: tuple[int, ...],
+            flat_var: str,
+            name_prefix: str,
+            temp_tag: str,
+            indent: str,
+            *,
+            declare: bool = True,
+        ) -> list[str]:
+            """Decode a non-contiguous flattened group with ``len(group) - 1`` divisions."""
+            decl = "const std::size_t " if declare else ""
+            if len(group) == 1:
+                return [f"{indent}{decl}{name_prefix}_{group[0]} = {flat_var};"]
+            rem_var = f"{temp_tag}_rem"
+            lines = [f"{indent}std::size_t {rem_var} = {flat_var};"]
+            for axis in range(len(group) - 1, 0, -1):
+                lbl = group[axis]
+                dim = extents_by_label[lbl]
+                q_var = f"{temp_tag}_q_{axis}"
+                lines.append(f"{indent}const std::size_t {q_var} = {rem_var} / {dim};")
+                lines.append(
+                    f"{indent}{decl}{name_prefix}_{lbl} = {rem_var} - {q_var} * {dim};"
+                )
+                lines.append(f"{indent}{rem_var} = {q_var};")
+            lines.append(f"{indent}{decl}{name_prefix}_{group[0]} = {rem_var};")
+            return lines
+
+        lhs_base_terms, lhs_inner_terms, lhs_dec = plan_operand(
+            labels[lhs], "column_inner", "lhs_in"
         )
-        rhs_address = addresses(
-            labels[rhs], ("batch", "row_inner", "column", "row_inner")
+        rhs_base_terms, rhs_inner_terms, rhs_dec = plan_operand(
+            labels[rhs], "row_inner", "rhs_in"
         )
-        output_address = addresses(
-            node.attrs["output"], ("batch", "row", "column", "0")
+        out_base_terms, _, out_dec = plan_operand(node.attrs["output"], "0", "out_in")
+
+        has_batch = bool(axes[0])
+        batch_decode = 0 in (lhs_dec | rhs_dec | out_dec)
+        row_decode = 1 in (lhs_dec | out_dec)
+        col_decode = 2 in (rhs_dec | out_dec)
+        lhs_inner_decode = 3 in lhs_dec
+        rhs_inner_decode = 3 in rhs_dec
+
+        hoisted_strides: list[str] = []
+        stride_vars: dict[str, str] = {}
+
+        def bind_stride(stride: str, hint: str) -> str:
+            if stride == "1" or " " not in stride:
+                return stride
+            if stride not in stride_vars:
+                var_name = f"{hint}_stride_{len(stride_vars)}"
+                stride_vars[stride] = var_name
+                hoisted_strides.append(f"  const std::size_t {var_name} = {stride};")
+            return stride_vars[stride]
+
+        def bind_terms(
+            terms: list[tuple[str, str]], hint: str
+        ) -> list[tuple[str, str]]:
+            return [(coord, bind_stride(stride, hint)) for coord, stride in terms]
+
+        lhs_base_terms = bind_terms(lhs_base_terms, "lhs")
+        lhs_inner_terms = bind_terms(lhs_inner_terms, "lhs_in")
+        rhs_base_terms = bind_terms(rhs_base_terms, "rhs")
+        rhs_inner_terms = bind_terms(rhs_inner_terms, "rhs_in")
+        out_base_terms = bind_terms(out_base_terms, "out")
+
+        scalar_decls = [
+            f"  const double scalar_{index} = operand_{index}[0];"
+            for index in range(len(labels))
+            if index not in (lhs, rhs)
+        ]
+        term = _scale_product(
+            node.attrs["coefficient"],
+            [
+                "lhs_tile[lane_row][inner_lane]"
+                if index == lhs
+                else "rhs_tile[inner_lane][lane_column]"
+                if index == rhs
+                else f"scalar_{index}"
+                for index in range(len(labels))
+            ],
         )
-        term = " * ".join(
-            (
-                factor(node.attrs["coefficient"]),
+
+        body: list[str] = [
+            f"__global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t rows,",
+            f"    std::size_t columns, std::size_t inner{parameters}, double* output, int* status{lane_parameters}) {{",
+            "  __shared__ double lhs_tile[matrix_tile][matrix_tile + 1];",
+            "  __shared__ double rhs_tile[matrix_tile][matrix_tile + 1];",
+            "  __shared__ int failed;",
+            "  if (!threadIdx.x) failed = atomicAdd(status, 0);",
+            "  __syncthreads();",
+            "  if (failed) return;",
+        ]
+        if lane_binding:
+            body.extend(lane_binding.splitlines())
+        body.extend(scalar_decls)
+        body.extend(hoisted_strides)
+        body.extend(
+            [
+                "  const auto lane_row = threadIdx.x / matrix_tile, lane_column = threadIdx.x % matrix_tile;",
+                "  const auto column_tiles = matrix_tile_count(columns);",
                 *(
-                    "lhs_tile[lane_row][inner_lane]"
-                    if index == lhs
-                    else "rhs_tile[inner_lane][lane_column]"
-                    if index == rhs
-                    else f"operand_{index}[0]"
-                    for index in range(len(labels))
+                    ["  const auto row_tiles = matrix_tile_count(rows);"]
+                    if has_batch
+                    else []
                 ),
-            )
+                "  for (std::size_t tile = blockIdx.x; tile < tiles; tile += gridDim.x) {",
+            ]
         )
-        text.append(f"""
-__global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t rows,
-    std::size_t columns, std::size_t inner{parameters}, double* output, int* status{lane_parameters}) {{
-  __shared__ double lhs_tile[matrix_tile][matrix_tile + 1];
-  __shared__ double rhs_tile[matrix_tile][matrix_tile + 1];
-  __shared__ int failed;
-  if (!threadIdx.x) failed = atomicAdd(status, 0);
-  __syncthreads();
-  if (failed) return;
-{lane_binding}  const auto lane_row = threadIdx.x / matrix_tile, lane_column = threadIdx.x % matrix_tile;
-  const auto row_tiles = matrix_tile_count(rows), column_tiles = matrix_tile_count(columns);
-  for (std::size_t tile = blockIdx.x; tile < tiles; tile += gridDim.x) {{
-    [[maybe_unused]] const auto batch = tile / row_tiles / column_tiles;
-    const auto row = (tile / column_tiles % row_tiles) * matrix_tile + lane_row;
-    const auto column = (tile % column_tiles) * matrix_tile + lane_column;
-    double sum = 0.0;
-    for (std::size_t begin = 0; begin < inner; begin += matrix_tile) {{
-      const auto row_inner = begin + lane_row, column_inner = begin + lane_column;
-      lhs_tile[lane_row][lane_column] = row < rows && column_inner < inner
-          ? operand_{lhs}[{lhs_address}] : 0.0;
-      rhs_tile[lane_row][lane_column] = row_inner < inner && column < columns
-          ? operand_{rhs}[{rhs_address}] : 0.0;
-      __syncthreads();
-      const auto valid = inner - begin < matrix_tile ? inner - begin : matrix_tile;
-      for (unsigned inner_lane = 0; inner_lane < valid; ++inner_lane)
-        sum += {term};
-      __syncthreads();
-    }}
-    if (row < rows && column < columns) {{
-      output[{output_address}] = sum;
-      if (!isfinite(sum)) atomicExch(status, 1);
-    }}
-  }}
-}}
-""")
+        if has_batch:
+            body.extend(
+                [
+                    "    const auto tile_rem = tile / column_tiles;",
+                    "    const auto tile_col = tile - tile_rem * column_tiles;",
+                    "    const auto batch = tile_rem / row_tiles;",
+                    "    const auto tile_row = tile_rem - batch * row_tiles;",
+                ]
+            )
+            if batch_decode:
+                body.extend(emit_group_decode(axes[0], "batch", "m_c", "batch", "    "))
+        else:
+            body.extend(
+                [
+                    "    const auto tile_row = tile / column_tiles;",
+                    "    const auto tile_col = tile - tile_row * column_tiles;",
+                ]
+            )
+        body.extend(
+            [
+                "    const auto row = tile_row * matrix_tile + lane_row;",
+                "    const auto column = tile_col * matrix_tile + lane_column;",
+                "    const bool valid_row = row < rows;",
+                "    const bool valid_column = column < columns;",
+            ]
+        )
+        lhs_transpose_load = (
+            not row_decode
+            and not lhs_inner_decode
+            and ("row", "1") in lhs_base_terms
+            and len(lhs_inner_terms) == 1
+            and lhs_inner_terms[0][1] != "1"
+        )
+        rhs_transpose_load = (
+            not col_decode
+            and not rhs_inner_decode
+            and ("column", "1") not in rhs_base_terms
+            and len(rhs_inner_terms) == 1
+            and rhs_inner_terms[0][1] == "1"
+        )
+
+        if row_decode:
+            body.extend(f"    std::size_t m_c_{lbl} = 0;" for lbl in axes[1])
+            body.append("    std::size_t lhs_base = 0;")
+            body.append("    if (valid_row) {")
+            body.extend(
+                emit_group_decode(axes[1], "row", "m_c", "row", "      ", declare=False)
+            )
+            body.append(f"      lhs_base = {_sum_weighted_terms(lhs_base_terms)};")
+            body.append("    }")
+        elif lhs_transpose_load:
+            # Row is the stride-1 axis in LHS (A^T * B): swap lane_row/lane_column
+            # during the shared-memory load so consecutive threads coalesce reads.
+            lhs_load_terms = [
+                ("lhs_load_row" if c == "row" else c, s) for c, s in lhs_base_terms
+            ]
+            body.extend(
+                [
+                    "    const auto lhs_load_row = tile_row * matrix_tile + lane_column;",
+                    "    const bool valid_lhs_load_row = lhs_load_row < rows;",
+                    f"    const std::size_t lhs_load_base = valid_lhs_load_row ? ({_sum_weighted_terms(lhs_load_terms)}) : 0;",
+                ]
+            )
+        else:
+            lhs_base_expr = _sum_weighted_terms(lhs_base_terms)
+            body.append(
+                f"    const std::size_t lhs_base = valid_row ? ({lhs_base_expr}) : 0;"
+            )
+        if col_decode:
+            body.extend(f"    std::size_t m_c_{lbl} = 0;" for lbl in axes[2])
+            body.append("    std::size_t rhs_base = 0;")
+            body.append("    if (valid_column) {")
+            body.extend(
+                emit_group_decode(
+                    axes[2], "column", "m_c", "col", "      ", declare=False
+                )
+            )
+            body.append(f"      rhs_base = {_sum_weighted_terms(rhs_base_terms)};")
+            body.append("    }")
+        elif rhs_transpose_load:
+            # Inner is the stride-1 axis in RHS (A * B^T): swap lane_row/lane_column
+            # during the shared-memory load so consecutive threads coalesce reads.
+            rhs_load_terms = [
+                ("rhs_load_column" if c == "column" else c, s)
+                for c, s in rhs_base_terms
+            ]
+            body.extend(
+                [
+                    "    const auto rhs_load_column = tile_col * matrix_tile + lane_row;",
+                    "    const bool valid_rhs_load_column = rhs_load_column < columns;",
+                    f"    const std::size_t rhs_load_base = valid_rhs_load_column ? ({_sum_weighted_terms(rhs_load_terms)}) : 0;",
+                ]
+            )
+        else:
+            rhs_base_expr = _sum_weighted_terms(rhs_base_terms)
+            body.append(
+                f"    const std::size_t rhs_base = valid_column ? ({rhs_base_expr}) : 0;"
+            )
+
+        needs_row_inner = lhs_transpose_load or not rhs_transpose_load
+        needs_col_inner = (not lhs_transpose_load) or rhs_transpose_load
+        inner_decls: list[str] = []
+        if needs_row_inner:
+            inner_decls.append("      const auto row_inner = begin + lane_row;")
+        if needs_col_inner:
+            inner_decls.append("      const auto column_inner = begin + lane_column;")
+
+        body.extend(
+            [
+                "    double sum = 0.0;",
+                "    for (std::size_t begin = 0; begin < inner; begin += matrix_tile) {",
+                *inner_decls,
+            ]
+        )
+        if lhs_inner_decode:
+            body.append("      if (valid_row && column_inner < inner) {")
+            body.extend(
+                emit_group_decode(
+                    axes[3], "column_inner", "lhs_in_c", "lhs_in", "        "
+                )
+            )
+            lhs_inner_expr = _sum_weighted_terms(lhs_inner_terms)
+            body.append(
+                f"        lhs_tile[lane_row][lane_column] = operand_{lhs}[lhs_base + {lhs_inner_expr}];"
+            )
+            body.append("      } else {")
+            body.append("        lhs_tile[lane_row][lane_column] = 0.0;")
+            body.append("      }")
+        elif lhs_transpose_load:
+            lhs_stride = lhs_inner_terms[0][1]
+            body.append(
+                "      lhs_tile[lane_column][lane_row] = valid_lhs_load_row && row_inner < inner\n"
+                f"          ? operand_{lhs}[lhs_load_base + {_format_scaled_term('row_inner', lhs_stride)}] : 0.0;"
+            )
+        else:
+            lhs_inner_expr = _sum_weighted_terms(lhs_inner_terms)
+            body.append(
+                "      lhs_tile[lane_row][lane_column] = valid_row && column_inner < inner\n"
+                f"          ? operand_{lhs}[lhs_base + {lhs_inner_expr}] : 0.0;"
+            )
+        if rhs_inner_decode:
+            body.append("      if (row_inner < inner && valid_column) {")
+            body.extend(
+                emit_group_decode(
+                    axes[3], "row_inner", "rhs_in_c", "rhs_in", "        "
+                )
+            )
+            rhs_inner_expr = _sum_weighted_terms(rhs_inner_terms)
+            body.append(
+                f"        rhs_tile[lane_row][lane_column] = operand_{rhs}[rhs_base + {rhs_inner_expr}];"
+            )
+            body.append("      } else {")
+            body.append("        rhs_tile[lane_row][lane_column] = 0.0;")
+            body.append("      }")
+        elif rhs_transpose_load:
+            body.append(
+                "      rhs_tile[lane_column][lane_row] = column_inner < inner && valid_rhs_load_column\n"
+                f"          ? operand_{rhs}[rhs_load_base + column_inner] : 0.0;"
+            )
+        else:
+            rhs_inner_expr = _sum_weighted_terms(rhs_inner_terms)
+            body.append(
+                "      rhs_tile[lane_row][lane_column] = row_inner < inner && valid_column\n"
+                f"          ? operand_{rhs}[rhs_base + {rhs_inner_expr}] : 0.0;"
+            )
+        body.extend(
+            [
+                "      __syncthreads();",
+                "      if (begin + matrix_tile <= inner) {",
+                "        #pragma unroll",
+                "        for (unsigned inner_lane = 0; inner_lane < matrix_tile; ++inner_lane)",
+                f"          sum += {term};",
+                "      } else {",
+                "        const auto valid = inner - begin;",
+                "        for (unsigned inner_lane = 0; inner_lane < valid; ++inner_lane)",
+                f"          sum += {term};",
+                "      }",
+                "      __syncthreads();",
+                "    }",
+                "    if (valid_row && valid_column) {",
+                f"      output[{_sum_weighted_terms(out_base_terms)}] = sum;",
+                "      if (!isfinite(sum)) atomicExch(status, 1);",
+                "    }",
+                "  }",
+                "}",
+            ]
+        )
+        text.append("\n" + "\n".join(body) + "\n")
 
     for name, plan in plans.items():
         program = plan.program
@@ -730,45 +1295,107 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                 )
                 dimensions = node_dims[node]
                 coordinates = [f"coordinate_{axis}" for axis in range(len(dimensions))]
-                for axis, dimension in enumerate(dimensions):
-                    text.append(
-                        f" const auto {coordinates[axis]} = (position / ({product(dimensions[axis + 1 :])})) % {dimension};"
-                    )
+                text.extend(_emit_incremental_coords(dimensions, coordinates, " "))
                 label_coordinates = dict(
                     zip(spec.output_labels, coordinates, strict=True)
                 )
                 label_coordinates[spec.reduced_label] = "radial"
+                # Hoist radial-invariant operand loads, base offsets, and radial
+                # strides outside the thread-strided reduction loop.
+                coop_exprs: list[str] = []
+                for operand, (source, source_labels) in enumerate(
+                    zip(node.inputs, spec.labels, strict=True)
+                ):
+                    coord_tuple = tuple(label_coordinates[lbl] for lbl in source_labels)
+                    dim_tuple = node_dims[source]
+                    if "radial" not in coord_tuple:
+                        text.append(
+                            f" const double inv_{operand} = operand_{operand}[{_address(coord_tuple, dim_tuple)}];"
+                        )
+                        coop_exprs.append(f"inv_{operand}")
+                    else:
+                        base_terms, radial_strides = _decompose_linear_offset(
+                            coord_tuple, dim_tuple, "radial"
+                        )
+                        stride_expr = " + ".join(radial_strides)
+                        if stride_expr == "1":
+                            step_expr = "radial"
+                        elif len(radial_strides) == 1 and " " not in stride_expr:
+                            step_expr = f"radial * {stride_expr}"
+                        else:
+                            text.append(
+                                f" const std::size_t stride_{operand} = {stride_expr};"
+                            )
+                            step_expr = f"radial * stride_{operand}"
+                        if base_terms:
+                            if len(base_terms) == 1 and base_terms[0][1] == "1":
+                                base_ref = base_terms[0][0]
+                            else:
+                                text.append(
+                                    f" const std::size_t base_{operand} = {_sum_weighted_terms(base_terms)};"
+                                )
+                                base_ref = f"base_{operand}"
+                            coop_exprs.append(
+                                f"operand_{operand}[{base_ref} + {step_expr}]"
+                            )
+                        else:
+                            coop_exprs.append(f"operand_{operand}[{step_expr}]")
+                coeff_pair = (
+                    (1, 1) if node.op == "reduce" else node.attrs["coefficient"]
+                )
+                term = _scale_product(coeff_pair, coop_exprs)
                 text.extend(
                     [
                         " double sum = 0.0;",
                         f" for (std::size_t radial = threadIdx.x; radial < {extent}; radial += {coop_threads}) {{",
-                    ]
-                )
-                term = " * ".join(
-                    [
-                        factor(
-                            (1, 1) if node.op == "reduce" else node.attrs["coefficient"]
-                        ),
-                        *(
-                            f"operand_{operand}[{address([label_coordinates[label] for label in source_labels], node_dims[source])}]"
-                            for operand, (source, source_labels) in enumerate(
-                                zip(node.inputs, spec.labels, strict=True)
-                            )
-                        ),
-                    ]
-                )
-                text.extend(
-                    [
                         f"  sum += {term};",
                         " }",
                         " if (!isfinite(sum)) atomicExch(status, 1);",
                         " partials[threadIdx.x] = sum; __syncthreads();",
-                        f" for (unsigned stride = {coop_threads // 2}; stride; stride /= 2) {{",
-                        "  if (threadIdx.x < stride) partials[threadIdx.x] += partials[threadIdx.x + stride];",
-                        "  __syncthreads();",
-                        " }",
-                        " if (!threadIdx.x) { output[position] = partials[0]; if (!isfinite(partials[0])) atomicExch(status, 1); }",
-                        " __syncthreads(); }",
+                    ]
+                )
+                if coop_threads >= 64:
+                    # Tree-reduce down to one warp in shared memory, then finish
+                    # the last 32 lanes via bit-exact warp shuffle (eliminating 5
+                    # block barriers per output element).
+                    text.extend(
+                        [
+                            "#ifdef __CUDA_ARCH__",
+                            f" for (unsigned stride = {coop_threads // 2}; stride >= 32; stride /= 2) {{",
+                            "  if (threadIdx.x < stride) partials[threadIdx.x] += partials[threadIdx.x + stride];",
+                            "  __syncthreads();",
+                            " }",
+                            " if (threadIdx.x < 32) {",
+                            "  double lane_sum = partials[threadIdx.x];",
+                            "  lane_sum += __shfl_down_sync(0xffffffffu, lane_sum, 16);",
+                            "  lane_sum += __shfl_down_sync(0xffffffffu, lane_sum, 8);",
+                            "  lane_sum += __shfl_down_sync(0xffffffffu, lane_sum, 4);",
+                            "  lane_sum += __shfl_down_sync(0xffffffffu, lane_sum, 2);",
+                            "  lane_sum += __shfl_down_sync(0xffffffffu, lane_sum, 1);",
+                            "  if (!threadIdx.x) { output[position] = lane_sum; if (!isfinite(lane_sum)) atomicExch(status, 1); }",
+                            " }",
+                            "#else",
+                            f" for (unsigned stride = {coop_threads // 2}; stride; stride /= 2) {{",
+                            "  if (threadIdx.x < stride) partials[threadIdx.x] += partials[threadIdx.x + stride];",
+                            "  __syncthreads();",
+                            " }",
+                            " if (!threadIdx.x) { output[position] = partials[0]; if (!isfinite(partials[0])) atomicExch(status, 1); }",
+                            "#endif",
+                        ]
+                    )
+                else:
+                    text.extend(
+                        [
+                            f" for (unsigned stride = {coop_threads // 2}; stride; stride /= 2) {{",
+                            "  if (threadIdx.x < stride) partials[threadIdx.x] += partials[threadIdx.x + stride];",
+                            "  __syncthreads();",
+                            " }",
+                            " if (!threadIdx.x) { output[position] = partials[0]; if (!isfinite(partials[0])) atomicExch(status, 1); }",
+                        ]
+                    )
+                text.extend(
+                    [
+                        " if (position + gridDim.x < size) __syncthreads(); }",
                         "}",
                     ]
                 )
@@ -776,25 +1403,24 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
 
             text.append(
                 f"__global__ void {name}_node_{index}(Extents shape, std::size_t size"
-                f"{parameters}, double* output, int* status{lane_parameters}) {{\n"
-                "  if (atomicAdd(status, 0)) return;\n"
-                f"{lane_binding}"
+                f"{parameters}, double* output, int* status{lane_parameters}) {{"
+            )
+            text.extend(_emit_failed_guard("  "))
+            if lane_binding:
+                text.extend(lane_binding.splitlines())
+            text.append(
                 "  for (std::size_t position = blockIdx.x * blockDim.x + threadIdx.x; position < size;\n"
                 "       position += static_cast<std::size_t>(blockDim.x) * gridDim.x) {"
             )
             dimensions = node_dims[node]
             coordinates = [f"coordinate_{axis}" for axis in range(len(dimensions))]
-            indexed_dimensions = (
-                dimensions
-                if node.op in ("einsum", "reduce", "transpose", "broadcast")
-                or program_policy.fuse_contraction_epilogues
-                else ()
+            needs_coords = (
+                node.op in ("einsum", "reduce", "transpose", "broadcast")
+                or node in ao_tile_specs
+                or _has_indexed_absorbed_child(node, absorbed)
             )
-            for axis, extent in enumerate(indexed_dimensions):
-                text.append(
-                    f"    [[maybe_unused]] const std::size_t {coordinates[axis]} = "
-                    f"(position / ({product(dimensions[axis + 1 :])})) % {extent};"
-                )
+            if needs_coords:
+                text.extend(_emit_incremental_coords(dimensions, coordinates, "    "))
             if node.op in ("constant", "add", "multiply"):
                 tile = None
                 if node in ao_tile_specs:
@@ -806,9 +1432,13 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     )
                 epilogue_begin = len(text)
                 split_spec = epilogue_splits.get(node)
-                ordered_sums: dict[str, list[tuple[str, str]]] | None = (
-                    {} if (split_spec is not None or tile is not None) else None
-                )
+                ordered_sums: (
+                    dict[
+                        tuple[str, ...],
+                        list[tuple[str, tuple[int, int], tuple[_OperandAccess, ...]]],
+                    ]
+                    | None
+                ) = {} if (split_spec is not None or tile is not None) else None
                 local_values = {
                     source: f"operand_{operand}[position]"
                     for operand, source in enumerate(kernel_inputs[node])
@@ -822,7 +1452,11 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     dims_map: Mapping[Node, tuple[str, ...]],
                     pointers: dict[Node, str],
                     coords: list[str],
-                    sums: dict[str, list[tuple[str, str]]] | None,
+                    sums: dict[
+                        tuple[str, ...],
+                        list[tuple[str, tuple[int, int], tuple[_OperandAccess, ...]]],
+                    ]
+                    | None,
                     tile_builder: typing.Any,
                 ) -> str:
                     if source in values:
@@ -860,55 +1494,77 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                         reduced = sorted(
                             dimensions_by_label.keys() - label_coordinates.keys()
                         )
-                        # Independent same-extent sums can reuse operand loads
-                        # while advancing every accumulator in its original
-                        # ascending radial order and checking every result.
-                        interleave = sums is not None and len(reduced) == 1
-                        if not interleave:
-                            text.append(f"    double {identifier} = 0.0;")
-                        for label in reduced:
-                            coordinate = (
-                                "inner"
-                                if interleave
-                                else f"{identifier}_reduction_{label}"
+                        reduced_extents = tuple(
+                            dimensions_by_label[label] for label in reduced
+                        )
+                        # Independent same-extent single- and multi-axis sums can
+                        # share loop nests and deduplicate operand loads while
+                        # advancing every accumulator in exact ascending order.
+                        interleave = sums is not None and bool(reduced)
+                        if interleave:
+                            loop_vars = (
+                                ("inner",)
+                                if len(reduced) == 1
+                                else tuple(f"inner_{k}" for k in range(len(reduced)))
                             )
+                        else:
+                            loop_vars = tuple(
+                                f"{identifier}_reduction_{label}" for label in reduced
+                            )
+                        for label, coordinate in zip(reduced, loop_vars, strict=True):
                             label_coordinates[label] = coordinate
-                            if not interleave:
-                                text.append(
-                                    f"    for (std::size_t {coordinate} = 0; {coordinate} < {dimensions_by_label[label]}; ++{coordinate}) {{"
-                                )
-                        terms = [
-                            factor(
-                                (1, 1)
-                                if source.op == "reduce"
-                                else source.attrs["coefficient"]
-                            )
-                        ]
-                        for operand, source_labels in zip(
-                            source.inputs, labels, strict=True
-                        ):
-                            offset = address(
-                                [label_coordinates[label] for label in source_labels],
+                        coeff_pair: tuple[int, int] = (
+                            (1, 1)
+                            if source.op == "reduce"
+                            else source.attrs["coefficient"]
+                        )
+                        operand_accesses = tuple(
+                            (
+                                pointers[operand],
+                                tuple(
+                                    label_coordinates[label] for label in source_labels
+                                ),
                                 dims_map[operand],
                             )
-                            terms.append(f"{pointers[operand]}[{offset}]")
-                        term = " * ".join(terms)
+                            for operand, source_labels in zip(
+                                source.inputs, labels, strict=True
+                            )
+                        )
                         if tile_builder is not None:
                             if (
                                 not interleave
+                                or len(reduced) != 1
                                 or dimensions_by_label[reduced[0]] != "shape.nao"
                             ):
                                 raise ValueError(
                                     "tiled AO adjoints require one ordered AO sum"
                                 )
-                            tile_builder.add(source, identifier, terms[0])
+                            tile_builder.add(source, identifier, _factor(coeff_pair))
                         if interleave and sums is not None:
-                            sums.setdefault(dimensions_by_label[reduced[0]], []).append(
-                                (identifier, term)
+                            sums.setdefault(reduced_extents, []).append(
+                                (identifier, coeff_pair, operand_accesses)
+                            )
+                        elif reduced:
+                            text.extend(
+                                _emit_reduction_loop_nest(
+                                    indent="    ",
+                                    loop_vars=loop_vars,
+                                    loop_extents=reduced_extents,
+                                    accumulators=[
+                                        (identifier, coeff_pair, operand_accesses)
+                                    ],
+                                    prefix=identifier,
+                                )
                             )
                         else:
-                            text.append(f"      {identifier} += {term};")
-                            text.extend("    }" for _ in reduced)
+                            raw_terms = [
+                                f"{ptr}[{_address(coord_tuple, dim_tuple)}]"
+                                for ptr, coord_tuple, dim_tuple in operand_accesses
+                            ]
+                            text.append(f"    double {identifier} = 0.0;")
+                            text.append(
+                                f"      {identifier} += {_scale_product(coeff_pair, raw_terms)};"
+                            )
                         text.append(
                             f"    if (!isfinite({identifier})) atomicExch(status, 1);"
                         )
@@ -934,12 +1590,14 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                             raise ValueError(
                                 "affine CUDA requires a uniform, nonempty witness literal"
                             )
-                        value = factor(literals[0])
+                        value = _factor(literals[0])
                     elif source.op == "multiply":
                         value = " * ".join(arguments)
                     else:
                         value = "0.0 + " + " + ".join(
-                            f"{factor(coefficient)} * {argument}"
+                            argument
+                            if _is_unit_factor(coefficient)
+                            else f"{_factor(coefficient)} * {argument}"
                             for coefficient, argument in zip(
                                 source.attrs["coefficients"], arguments, strict=True
                             )
@@ -976,22 +1634,29 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                         if split_spec is not None
                         else program_target.effective_accumulator_limit
                     )
-                    for extent, sums in ordered_sums.items():
+                    group_idx = 0
+                    for reduced_extents, sums in ordered_sums.items():
+                        loop_vars = (
+                            ("inner",)
+                            if len(reduced_extents) == 1
+                            else tuple(
+                                f"inner_{k}" for k in range(len(reduced_extents))
+                            )
+                        )
                         # Split interleaved accumulators according to the
                         # register-budget pass instead of holding all terms live.
                         for start in range(0, len(sums), acc_limit):
                             group = sums[start : start + acc_limit]
                             text.extend(
-                                f"    double {acc_name} = 0.0;" for acc_name, _ in group
+                                _emit_reduction_loop_nest(
+                                    indent="    ",
+                                    loop_vars=loop_vars,
+                                    loop_extents=reduced_extents,
+                                    accumulators=group,
+                                    prefix=f"g{group_idx}",
+                                )
                             )
-                            text.append(
-                                f"    for (std::size_t inner = 0; inner < {extent}; ++inner) {{"
-                            )
-                            text.extend(
-                                f"      {acc_name} += {acc_term};"
-                                for acc_name, acc_term in group
-                            )
-                            text.append("    }")
+                            group_idx += 1
                     text.extend(epilogue)
                 if tile is not None:
                     if not ordered_sums:
@@ -1009,10 +1674,10 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                 input_coordinates = [""] * len(coordinates)
                 for axis, source in enumerate(node.attrs["axes"]):
                     input_coordinates[source] = coordinates[axis]
-                expression = f"operand_0[{address(input_coordinates, node_dims[node.inputs[0]])}]"
+                expression = f"operand_0[{_address(input_coordinates, node_dims[node.inputs[0]])}]"
             elif node.op == "broadcast":
                 input_coordinates = [coordinates[axis] for axis in node.attrs["axes"]]
-                expression = f"operand_0[{address(input_coordinates, node_dims[node.inputs[0]])}]"
+                expression = f"operand_0[{_address(input_coordinates, node_dims[node.inputs[0]])}]"
             else:
                 if node.op == "reduce":
                     labels = (tuple(range(len(node.inputs[0].spec.indices))),)
@@ -1029,25 +1694,44 @@ __global__ void {symbol}_matrix(Extents shape, std::size_t tiles, std::size_t ro
                     )
                 label_coordinates = dict(zip(output_labels, coordinates, strict=True))
                 reduced = sorted(label_dimensions.keys() - label_coordinates.keys())
-                text.append("    double sum = 0.0;")
-                for label in reduced:
-                    coordinate = f"reduction_{label}"
-                    label_coordinates[label] = coordinate
+                coeff_pair = (
+                    (1, 1) if node.op == "reduce" else node.attrs["coefficient"]
+                )
+                if reduced:
+                    loop_vars = tuple(f"reduction_{label}" for label in reduced)
+                    loop_extents = tuple(label_dimensions[label] for label in reduced)
+                    for label, coordinate in zip(reduced, loop_vars, strict=True):
+                        label_coordinates[label] = coordinate
+                    operand_accesses = tuple(
+                        (
+                            f"operand_{operand}",
+                            tuple(label_coordinates[label] for label in source_labels),
+                            node_dims[source],
+                        )
+                        for operand, (source, source_labels) in enumerate(
+                            zip(node.inputs, labels, strict=True)
+                        )
+                    )
+                    text.extend(
+                        _emit_reduction_loop_nest(
+                            indent="    ",
+                            loop_vars=loop_vars,
+                            loop_extents=loop_extents,
+                            accumulators=[("sum", coeff_pair, operand_accesses)],
+                            prefix=f"r{index}",
+                        )
+                    )
+                else:
+                    raw_terms = [
+                        f"operand_{operand}[{_address([label_coordinates[label] for label in source_labels], node_dims[source])}]"
+                        for operand, (source, source_labels) in enumerate(
+                            zip(node.inputs, labels, strict=True)
+                        )
+                    ]
+                    text.append("    double sum = 0.0;")
                     text.append(
-                        f"    for (std::size_t {coordinate} = 0; {coordinate} < "
-                        f"{label_dimensions[label]}; ++{coordinate}) {{"
+                        f"      sum += {_scale_product(coeff_pair, raw_terms)};"
                     )
-                terms = [
-                    factor((1, 1) if node.op == "reduce" else node.attrs["coefficient"])
-                ]
-                for operand, (source, source_labels) in enumerate(
-                    zip(node.inputs, labels, strict=True)
-                ):
-                    terms.append(
-                        f"operand_{operand}[{address([label_coordinates[label] for label in source_labels], node_dims[source])}]"
-                    )
-                text.append("      sum += " + " * ".join(terms) + ";")
-                text.extend("    }" for _ in reduced)
                 expression = "sum"
             text.extend(
                 [

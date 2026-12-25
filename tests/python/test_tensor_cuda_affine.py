@@ -278,3 +278,207 @@ def test_affine_cuda_publication_overlap_covers_right_lanes(tmp_path: Path) -> N
         [str(executable)], text=True, capture_output=True, check=True
     )
     assert result.stdout.strip() == "01111001100"
+
+
+def test_affine_cuda_multi_axis_epilogue_interleaving_and_hoisting(
+    tmp_path: Path,
+) -> None:
+    """Interleave matching multi-axis epilogue sums, hoist invariant loads, and keep bit-exactness."""
+    compiler = shutil.which("c++")
+    launcher = shutil.which("sccache") or shutil.which("ccache")
+    if not compiler or not launcher:
+        pytest.skip("C++ compiler and verified compiler cache are required")
+    subprocess.run([launcher, "--version"], check=True, capture_output=True)
+
+    from generativeqc_compiler.tensor import (
+        AFFINE_BASELINE_POLICY,
+        AFFINE_STANDARD_CUDA_POLICY,
+        plan_affine_schedule,
+    )
+
+    pts = IndexSpace("point", "batch", 5)
+    ao = IndexSpace("ao", "ao", 4)
+    a = input_tensor("a", TensorSpec((Index("p", pts), Index("i", ao)), role="input"))
+    b = input_tensor("b", TensorSpec((Index("p", pts), Index("i", ao)), role="input"))
+    d = input_tensor("d", TensorSpec((Index("i", ao), Index("j", ao)), role="input"))
+    t0 = einsum("pi,ij,pj->p", a, d, b)
+    t1 = einsum("pi,ij,pj->p", b, d, a)
+    t2 = einsum("pi,ij,pj->p", a, d, a, coefficient=Fraction(1, 2))
+    total = add(add(t0, t1), t2, coefficients=(1, Fraction(-1, 3)))
+    program = Program({"bilinear": total})
+    extents = {"point": "n_point", "ao": "n_ao"}
+
+    plan = plan_affine_schedule(
+        program,
+        name="bilinear",
+        extents=extents,
+        backend="cuda",
+        policy=AFFINE_STANDARD_CUDA_POLICY,
+    )
+    root = plan.program.outputs["bilinear"]
+    assert root in plan.epilogue_splits
+    split = plan.epilogue_splits[root]
+    assert split.total_interleaved_sums == 3
+    assert split.chunk_counts_by_extent["shape.n_ao, shape.n_ao"] == (3,)
+
+    base_code = emit_affine_cuda(
+        {"bilinear": program},
+        namespace="base_bi",
+        extents=extents,
+        schedule=AFFINE_BASELINE_POLICY,
+    )
+    opt_code = emit_affine_cuda(
+        {"bilinear": program},
+        namespace="opt_bi",
+        extents=extents,
+        schedule=AFFINE_STANDARD_CUDA_POLICY,
+    )
+    # Multi-axis interleaving fuses all 3 bilinear sums into one (inner_0, inner_1) loop nest.
+    assert opt_code.count("for (std::size_t inner_0 = 0;") == 1
+    assert opt_code.count("for (std::size_t inner_1 = 0;") == 1
+
+    (tmp_path / "cuda_runtime.h").write_text(
+        "#pragma once\n#include <cmath>\nusing std::isfinite;\n"
+        "#define __global__\n#define __host__\n#define __device__\n"
+        "struct dim3 { unsigned x, y, z; dim3(unsigned x_=1, unsigned y_=1, unsigned z_=1) : x(x_), y(y_), z(z_) {} };\n"
+        "static dim3 blockIdx{0, 0, 0}, threadIdx{0, 0, 0}, blockDim{1, 1, 1}, gridDim{1, 1, 1};\n"
+        "using cudaError_t = int; using cudaStream_t = void*;\n"
+        "constexpr int cudaSuccess = 0, cudaErrorInvalidValue = 1;\n"
+        "inline int cudaGetLastError() { return 0; }\n"
+        "inline int atomicAdd(int* p, int v) { int old = *p; *p += v; return old; }\n"
+        "inline int atomicExch(int* p, int v) { int old = *p; *p = v; return old; }\n"
+    )
+    (tmp_path / "base.hpp").write_text(re.sub(r"<<<.*?>>>", "", base_code))
+    (tmp_path / "opt.hpp").write_text(re.sub(r"<<<.*?>>>", "", opt_code))
+    driver = tmp_path / "driver.cpp"
+    driver.write_text(
+        '#include "base.hpp"\n#include "opt.hpp"\n'
+        "#include <cstring>\n#include <vector>\n"
+        "int main() {\n"
+        "  const std::size_t n_ao = 4, n_point = 5;\n"
+        "  std::vector<double> a(n_point * n_ao), b(n_point * n_ao), d(n_ao * n_ao);\n"
+        "  for (std::size_t i = 0; i < a.size(); ++i) a[i] = 0.17 * (i + 1) - 1.1;\n"
+        "  for (std::size_t i = 0; i < b.size(); ++i) b[i] = -0.11 * (i + 2) + 0.7;\n"
+        "  for (std::size_t i = 0; i < d.size(); ++i) d[i] = 0.09 * (i + 1) - 0.4;\n"
+        "  base_bi::Extents sb{n_ao, n_point}; opt_bi::Extents so{n_ao, n_point};\n"
+        "  std::size_t wb = 0, wo = 0;\n"
+        "  if (base_bi::workspace_bilinear(sb, wb) || opt_bi::workspace_bilinear(so, wo)) return 2;\n"
+        "  std::vector<double> wsb(wb / 8), wso(wo / 8), ob(n_point), oo(n_point);\n"
+        "  int stb = 0, sto = 0;\n"
+        "  if (base_bi::launch_bilinear(sb, a.data(), b.data(), d.data(), ob.data(), wsb.data(), wb, &stb, nullptr) || stb) return 3;\n"
+        "  if (opt_bi::launch_bilinear(so, a.data(), b.data(), d.data(), oo.data(), wso.data(), wo, &sto, nullptr) || sto) return 4;\n"
+        "  for (std::size_t i = 0; i < n_point; ++i)\n"
+        "    if (std::memcmp(&ob[i], &oo[i], sizeof(double)) != 0) return 5;\n"
+        "  return 0;\n"
+        "}\n"
+    )
+    exe = tmp_path / "driver"
+    subprocess.run(
+        [
+            launcher,
+            compiler,
+            "-std=c++20",
+            "-O2",
+            "-Wall",
+            "-Wno-unused-parameter",
+            "-Werror",
+            "-ffp-contract=off",
+            "-I",
+            str(tmp_path),
+            str(driver),
+            "-o",
+            str(exe),
+        ],
+        check=True,
+        timeout=60,
+    )
+    subprocess.run([str(exe)], check=True, timeout=10)
+
+
+def test_affine_cuda_matrix_kernel_emits_division_free_contiguous_and_coalesced_loads() -> (
+    None
+):
+    """Matrix kernels eliminate inner-loop divisions and coalesce transposed tile loads."""
+    from generativeqc_compiler.tensor import AFFINE_STANDARD_CUDA_POLICY
+
+    s = IndexSpace("spin", "batch", 2)
+    o = IndexSpace("orb", "orbital", 4)
+    q = IndexSpace("aux", "auxiliary", 5)
+
+    def idx(name: str, space: IndexSpace) -> Index:
+        return Index(name, space)
+
+    # 3D-by-3D batched-row/column contraction (matches DF response pattern).
+    a = input_tensor(
+        "a", TensorSpec((idx("s", s), idx("i", o), idx("k", o)), role="input")
+    )
+    b = input_tensor(
+        "b", TensorSpec((idx("k", o), idx("j", o), idx("q", q)), role="input")
+    )
+    ab = einsum("sik,kjq->sijq", a, b)
+    # Transposed A^T * B and A * B^T contractions.
+    p = input_tensor("p", TensorSpec((idx("k", o), idx("i", o)), role="input"))
+    r = input_tensor("r", TensorSpec((idx("j", o), idx("k", o)), role="input"))
+    at_bt = einsum("ki,jk->ij", p, r)
+    # Non-contiguous/permuted batch, row, column, and inner groups.
+    b1 = IndexSpace("b1", "batch", 2)
+    b2 = IndexSpace("b2", "batch", 2)
+    k1 = IndexSpace("k1", "orbital", 3)
+    k2 = IndexSpace("k2", "auxiliary", 3)
+    lhs_nc = input_tensor(
+        "lhs_nc",
+        TensorSpec(
+            (idx("u", b2), idx("x", k1), idx("i", o), idx("t", b1), idx("y", k2)),
+            role="input",
+        ),
+    )
+    rhs_nc = input_tensor(
+        "rhs_nc",
+        TensorSpec(
+            (idx("t", b1), idx("y", k2), idx("j", o), idx("u", b2), idx("x", k1)),
+            role="input",
+        ),
+    )
+    nc = einsum("uxity,tyjux->tuij", lhs_nc, rhs_nc)
+
+    code = emit_affine_cuda(
+        {
+            "contig": Program({"out": ab}),
+            "transposed": Program({"out": at_bt}),
+            "noncontig": Program({"out": nc}),
+        },
+        namespace="test_mat",
+        extents={
+            "spin": "n_spin",
+            "orb": "n_orb",
+            "aux": "n_aux",
+            "b1": "n_b1",
+            "b2": "n_b2",
+            "k1": "n_k1",
+            "k2": "n_k2",
+        },
+        schedule=AFFINE_STANDARD_CUDA_POLICY,
+    )
+    # Contiguous 3D-by-3D kernel has hoisted bases and zero K-loop integer divisions.
+    contig_start = code.index("void contig_node_")
+    contig_end = code.index("\n}\n", contig_start)
+    contig_kernel = code[contig_start:contig_end]
+    k_loop = contig_kernel[contig_kernel.index("for (std::size_t begin = 0;") :]
+    assert "/" not in k_loop
+    assert "%" not in k_loop
+    assert "#pragma unroll" in k_loop
+
+    # Transposed A^T * B^T emits coalesced transposed shared-memory loads.
+    trans_start = code.index("void transposed_node_")
+    trans_end = code.index("\n}\n", trans_start)
+    trans_kernel = code[trans_start:trans_end]
+    assert "lhs_tile[lane_column][lane_row]" in trans_kernel
+    assert "rhs_tile[lane_column][lane_row]" in trans_kernel
+
+    # Non-contiguous 5D contraction uses distinct temporary prefixes per decoded group.
+    nc_start = code.index("void noncontig_node_")
+    nc_end = code.index("\n}\n", nc_start)
+    nc_kernel = code[nc_start:nc_end]
+    assert "batch_rem" in nc_kernel
+    assert "lhs_in_rem" in nc_kernel
+    assert "rhs_in_rem" in nc_kernel
