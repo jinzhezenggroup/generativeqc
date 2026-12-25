@@ -249,6 +249,9 @@ struct SparseCudaContext {
     int prev = 0;
     const bool ok = (cudaGetDevice(&prev) == cudaSuccess);
     if (ok && prev != device_id) (void)cudaSetDevice(device_id);
+    if (stream != nullptr) {
+      (void)cudaStreamSynchronize(stream);
+    }
     release_resident_ladder();
     release_resident_exch();
     h_stage_in0.release();
@@ -746,6 +749,14 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
     }
     if (use_resident) {
       std::vector<double> host_t(total_rr, 0.0), host_r(total_rr, 0.0);
+      // Drain persistent stream before unwinding host_t/host_r if an async transfer,
+      // GEMM, or transpose launch throws prior to cudaStreamSynchronize.
+      struct StreamDrainGuard {
+        cudaStream_t s;
+        ~StreamDrainGuard() noexcept {
+          if (s != nullptr) (void)cudaStreamSynchronize(s);
+        }
+      } drain_guard{stream};
       for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
         if (!buckets[bi].t2.empty()) {
           std::copy(buckets[bi].t2.begin(), buckets[bi].t2.end(), host_t.begin() + t_offsets[bi]);
@@ -801,6 +812,7 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
                       "cudaMemcpyAsync(resident r_pp D2H)");
       const auto t_sync0 = Clock::now();
       check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(resident ladder)");
+      drain_guard.s = nullptr;
       const auto t_sync1 = Clock::now();
 
       for (std::size_t bi = 0; bi < buckets.size(); ++bi) {

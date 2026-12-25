@@ -506,8 +506,12 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
   const auto d_metric_f12_sq = upload_vec(st.metric_f12_squared, stream);
   const auto d_metric_f12_over_r = upload_vec(st.metric_f12_over_coulomb, stream);
   const auto d_metric_comm = upload_vec(st.metric_double_commutator, stream);
-  const auto d_one = upload_vec(std::vector<double>{1.0}, stream);
-  const auto d_zero = upload_vec(std::vector<double>{0.0}, stream);
+  // Keep scalar upload sources alive until stream synchronization completes (avoid
+  // destroying temporary std::vector<double> while async H2D DMA is still in flight).
+  const std::vector<double> h_one{1.0};
+  const std::vector<double> h_zero{0.0};
+  const auto d_one = upload_vec(h_one, stream);
+  const auto d_zero = upload_vec(h_zero, stream);
 
   struct SpinDeviceSlices {
     std::vector<DeviceBuffer<double>> fit;
@@ -534,8 +538,11 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
     dev.raw_uf.reserve(n_occ_s);
     dev.sel_occ.reserve(n_occ_s);
     dev.sel_ri.reserve(n_occ_s);
-    std::vector<double> so(n_occ_s, 0.0);
-    std::vector<double> sr(n_ri, 0.0);
+    // Keep per-orbital selector vectors distinct and alive until stream sync so async H2D
+    // transfers never race with in-place overwrites or lambda-return destruction.
+    std::vector<std::vector<double>> sel_occ_host(n_occ_s, std::vector<double>(n_occ_s, 0.0));
+    std::vector<std::vector<double>> sel_ri_host(n_occ_s, std::vector<double>(n_ri, 0.0));
+    StreamSyncOnExit upload_sync(stream);
     for (std::size_t i = 0; i < n_occ_s; ++i) {
       dev.fit.push_back(upload_vec(fit_s[i], stream));
       dev.raw_coul.push_back(upload_vec(raw_coul_s[i], stream));
@@ -543,13 +550,13 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
       dev.raw_f12_sq.push_back(upload_vec(raw_f12_sq_s[i], stream));
       dev.raw_fg.push_back(upload_vec(raw_fg_s[i], stream));
       dev.raw_uf.push_back(upload_vec(raw_uf_s[i], stream));
-      std::fill(so.begin(), so.end(), 0.0);
-      so[i] = 1.0;
-      dev.sel_occ.push_back(upload_vec(so, stream));
-      std::fill(sr.begin(), sr.end(), 0.0);
-      sr[i] = 1.0;
-      dev.sel_ri.push_back(upload_vec(sr, stream));
+      sel_occ_host[i][i] = 1.0;
+      dev.sel_occ.push_back(upload_vec(sel_occ_host[i], stream));
+      sel_ri_host[i][i] = 1.0;
+      dev.sel_ri.push_back(upload_vec(sel_ri_host[i], stream));
     }
+    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize upload_spin");
+    upload_sync.disarm();
     return dev;
   };
   const auto dev_a =
@@ -1058,11 +1065,15 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
 
   // 3. Upload shared F12 metrics and per-occupied-orbital slices once, then run all i <= j pairs
   //    on device with ZERO per-pair D2H downloads or cudaStreamSynchronize stalls (#3602 §4).
+  // Declare host staging buffers before DeviceBuffers and guard with StreamSyncOnExit so
+  // async H2D transfers complete before host memory is ever freed (normal or exception path).
+  const std::vector<double> h_bar_one{1.0};
+  std::vector<std::vector<double>> select_host(n_occ, std::vector<double>(n_occ, 0.0));
   const auto d_metric_f12 = upload_vec(state.metric_f12, stream);
   const auto d_metric_f12_sq = upload_vec(state.metric_f12_squared, stream);
   const auto d_metric_f12_over_r = upload_vec(state.metric_f12_over_coulomb, stream);
   const auto d_metric_comm = upload_vec(state.metric_double_commutator, stream);
-  const auto d_bar_one = upload_vec(std::vector<double>{1.0}, stream);
+  const auto d_bar_one = upload_vec(h_bar_one, stream);
 
   std::vector<DeviceBuffer<double>> d_fit_by_occ;
   std::vector<DeviceBuffer<double>> d_raw_coul_by_occ;
@@ -1078,7 +1089,6 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   d_raw_f12_over_r_by_occ.reserve(n_occ);
   d_raw_comm_by_occ.reserve(n_occ);
   d_select.reserve(n_occ);
-  std::vector<std::vector<double>> select_host(n_occ, std::vector<double>(n_occ, 0.0));
   for (std::size_t i = 0; i < n_occ; ++i) {
     d_fit_by_occ.push_back(upload_vec(state.fit_by_occ[i], stream));
     d_raw_coul_by_occ.push_back(upload_vec(state.raw_coulomb_by_occ[i], stream));

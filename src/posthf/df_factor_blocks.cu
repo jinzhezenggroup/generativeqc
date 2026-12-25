@@ -71,11 +71,15 @@ class FactorBlocks final : public DFFactorCudaBlocks {
     const auto left = checked_mul(shape[0], shape[1]), right = checked_mul(shape[2], shape[3]);
     const auto panel_values = checked_mul(checked_add(left, right), naux_);
     const auto output_values = checked_mul(left, right);
+    // Host DMA sources/destinations must outlive every stream-dependent device
+    // buffer so unwinding drains `stream_` before any host storage is freed.
+    std::array<std::vector<double>, 2> panels;
+    std::vector<double> output(output_values);
+    int failed = 0;
     runtime::OwnedCudaBuffer<double> storage(device_, checked_add(panel_values, output_values),
                                              stream_.get());
     runtime::OwnedCudaBuffer<int> error(device_, 1, stream_.get());
     runtime::OwnedCudaBuffer<std::size_t> selected;
-    std::array<std::vector<double>, 2> panels;
     if (resident_) {
       selected.allocate(device_, indices.size(), stream_.get());
       runtime::cuda_resource_check(cudaMemcpyAsync(selected.get(), indices.data(),
@@ -84,8 +88,6 @@ class FactorBlocks final : public DFFactorCudaBlocks {
       if (work)
         work->h2d_bytes = checked_add(work->h2d_bytes, indices.size() * sizeof(std::size_t));
     }
-    std::vector<double> output(output_values);
-    int failed = 0;
     try {
       std::size_t start = 0;
       for (unsigned pair = 0; pair < 2; ++pair) {
@@ -127,7 +129,9 @@ class FactorBlocks final : public DFFactorCudaBlocks {
                                                    cudaMemcpyDeviceToHost, stream_.get()));
       stream_.synchronize();
     } catch (...) {
-      stream_.synchronize();
+      // Noexcept stream drain: a throwing synchronize inside catch(...) would
+      // mask the active exception or terminate on a prior async CUDA error.
+      (void)cudaStreamSynchronize(stream_.get());
       throw;
     }
     if (failed) throw std::runtime_error("nonfinite CUDA DF factor block");
