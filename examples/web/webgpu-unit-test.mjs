@@ -1774,4 +1774,30 @@ console.log("[6/6] Testing hybrid orbital-sampler.mjs (mock GPU cache reuse + de
   }
 }
 
+// Verify createWebGpuXcSyncClient continues reqId monotonically across a reused ctrlSab
+// (preventing stale reqId collisions after Worker cancel/restart).
+{
+  const ctrlSab = new SharedArrayBuffer(WEBGPU_XC_CTRL_BYTES);
+  const dataSab = new SharedArrayBuffer(1024);
+  const ctrlI32 = new Int32Array(ctrlSab);
+  Atomics.store(ctrlI32, 1, 17); // CTRL_REQ_ID = 17 left by previous Worker
+  const posted = [];
+  const fakePort = {
+    postMessage(msg) {
+      posted.push(msg);
+      Atomics.store(ctrlI32, 0, 2); // STATUS_OK
+      Atomics.notify(ctrlI32, 0, 1);
+    },
+    close() {},
+  };
+  const client = createWebGpuXcSyncClient(fakePort, ctrlSab, dataSab, {
+    getWasmModule: () => null,
+    timeoutMs: 1000,
+  });
+  client.reset();
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].reqId, 18, "sync client must advance past prior CTRL_REQ_ID on reused SAB");
+  client.close();
+}
+
 console.log("ALL WEBGPU UNIT, WGSL, DEKKER-DS, AND LIVE WASM ORBITAL PARITY TESTS PASSED.");

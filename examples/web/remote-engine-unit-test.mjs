@@ -240,4 +240,30 @@ const probeDown = await probeLocalEngine("http://127.0.0.1:8787", {
 });
 assert.equal(probeDown.status, "unreachable");
 
+// 9. Fail closed when unsupported C-PCM solvation or internal-coordinate constraints are requested.
+assert.throws(
+  () => serializeRemoteJob({
+    numbers: [1, 1], coordinates: [0, 0, 0, 0, 0, 0.74], charge: 0, multiplicity: 1,
+    method: "pbe-rks", basis: "def2-svp",
+    solvation: {active: true, id: "water", dielectric: 78.39},
+  }),
+  /C-PCM/,
+);
+assert.throws(
+  () => serializeRemoteJob({
+    numbers: [1, 1], coordinates: [0, 0, 0, 0, 0, 0.74], charge: 0, multiplicity: 1,
+    method: "pbe-rks", basis: "def2-svp", optimize: true,
+    constraints: [{kind: "distance", atoms: [0, 1], value: 0.74}],
+  }),
+  /约束/,
+);
+// Inactive solvation and empty constraint lists remain accepted.
+const noSolvNoConst = serializeRemoteJob({
+  numbers: [1, 1], coordinates: [0, 0, 0, 0, 0, 0.74], charge: 0, multiplicity: 1,
+  method: "pbe-rks", basis: "def2-svp",
+  solvation: {active: false, dielectric: 78.39},
+  constraints: [],
+});
+assert.equal(noSolvNoConst.method, "pbe-rks");
+
 console.log("Remote native engine unit tests passed.");

@@ -81,6 +81,72 @@ async function loadExtendedOrbitalBasis(name) {
   return extendedOrbitalData.get(key);
 }
 
+/** Resolve extended H–Kr orbital basis (for Z > 18 built-in bases) and
+ * density-fitting auxiliary basis (with heavy-element def2-svp-rifit fallback)
+ * so run, raman, and 3-state CDFT all pack identical basis assets into WASM. */
+async function resolveJobBasisAssets(job, {onAuxiliary} = {}) {
+  let out = job;
+  if (!out) return out;
+  if (
+    !out.basisData &&
+    !isBuiltinBasisMethod(out.method) &&
+    Array.isArray(out.numbers) &&
+    out.numbers.some(z => z > BUILTIN_BASIS_MAX_Z)
+  ) {
+    const fixedBasis = boundCompositeBasis(out.method);
+    const isBoundComposite = Boolean(fixedBasis);
+    const normBasis = String(out.basis ?? "").trim().toLowerCase();
+    if (!isBoundComposite && extendedBuiltinBases.has(normBasis)) {
+      const extBasis = await loadExtendedOrbitalBasis(normBasis);
+      const coverageErr = validateBasisElementCoverage({
+        methodId: out.method,
+        basisId: normBasis,
+        basisLabel: extendedBuiltinBases.get(normBasis),
+        numbers: out.numbers,
+        parsedBasis: extBasis,
+        lang: out.lang || "zh",
+      });
+      if (coverageErr) throw new Error(coverageErr);
+      const packed = packBasis(extBasis, out.numbers);
+      out = {
+        ...out,
+        basisData: packed.data,
+        basisRepresentation: packed.representation,
+        basisVersion: extBasis.version,
+      };
+    } else {
+      const coverageErr = validateBasisElementCoverage({
+        methodId: out.method,
+        methodFixedBasis: fixedBasis,
+        basisId: normBasis,
+        numbers: out.numbers,
+        lang: out.lang || "zh",
+      });
+      if (coverageErr) throw new Error(coverageErr);
+    }
+  }
+  if (out.auxiliaryBasis && !out.auxiliaryData) {
+    onAuxiliary?.();
+    let auxName = out.auxiliaryBasis;
+    let auxBasis = await loadFittingBasis(auxName);
+    const missingAux = Array.isArray(out.numbers) && out.numbers.some(z => !auxBasis.elements.has(z));
+    if (missingAux && auxName !== "def2-svp-rifit") {
+      // Fall back to Z=1..86 -rifit set when custom heavy-element (Z > 36) basis is used.
+      const fallbackAux = await loadFittingBasis("def2-svp-rifit");
+      if (!out.numbers.some(z => !fallbackAux.elements.has(z))) {
+        auxName = "def2-svp-rifit";
+        auxBasis = fallbackAux;
+      }
+    }
+    out = {
+      ...out,
+      auxiliaryBasis: auxName,
+      auxiliaryData: packBasis(auxBasis, out.numbers).data,
+    };
+  }
+  return out;
+}
+
 const progress = (stage, bytes = 0, total) => self.postMessage({type: "startup", stage, bytes, total});
 const validSize = size => Number.isSafeInteger(size) && size > 0 ? size : undefined;
 
@@ -671,11 +737,7 @@ self.onmessage = async event => {
   }
   if (data.type === "raman") {
     try {
-      let ramanJob = data.job;
-      if (ramanJob?.auxiliaryBasis && !ramanJob.auxiliaryData) {
-        const basis = await loadFittingBasis(ramanJob.auxiliaryBasis);
-        ramanJob = {...ramanJob, auxiliaryData: packBasis(basis, ramanJob.numbers).data};
-      }
+      let ramanJob = await resolveJobBasisAssets(data.job);
       // Forward the parent calculation's C-PCM solvation when not already carried on the request
       // so displaced Raman SCF evaluations match the solvated vibrational modes.
       const parentSolvation = ramanJob?.solvation ?? orbitalSource?.solvation ?? lastJobSolvation;
@@ -745,9 +807,8 @@ self.onmessage = async event => {
       if (orbitalSource?.id !== data.jobId) throw new Error("该计算的波函数已失效，请重新运行。");
       const started = performance.now();
       let job = data.job ?? null;
-      if (data.exact3State && job?.auxiliaryBasis && !job.auxiliaryData) {
-        const basis = await loadFittingBasis(job.auxiliaryBasis);
-        job = {...job, auxiliaryData: packBasis(basis, job.numbers).data};
+      if (data.exact3State && job) {
+        job = await resolveJobBasisAssets(job);
       }
       // Ensure E(N+1) and E(N-1) use the same C-PCM solvent model as E(N).
       if (data.exact3State && job && !job.solvation && orbitalSource?.solvation) {
@@ -1026,66 +1087,8 @@ self.onmessage = async event => {
       }
       publish("stage2-opt", 0);
     }
-    // Seamless Z > 18 orbital basis fallback: when a built-in H–Ar basis (def2-svp, def2-tzvp,
-    // sto-3g) is requested for 4th-row / 1st-row transition metals (Z=19..36, e.g. Fe), load its
-    // full H–Kr BSE JSON asset and pass packed basisData directly into WASM.
-    if (
-      !stage2Job.basisData &&
-      !isBuiltinBasisMethod(stage2Job.method) &&
-      Array.isArray(stage2Job.numbers) &&
-      stage2Job.numbers.some(z => z > BUILTIN_BASIS_MAX_Z)
-    ) {
-      const fixedBasis = boundCompositeBasis(stage2Job.method);
-      const isBoundComposite = Boolean(fixedBasis);
-      const normBasis = String(stage2Job.basis ?? "").trim().toLowerCase();
-      if (!isBoundComposite && extendedBuiltinBases.has(normBasis)) {
-        const extBasis = await loadExtendedOrbitalBasis(normBasis);
-        const coverageErr = validateBasisElementCoverage({
-          methodId: stage2Job.method,
-          basisId: normBasis,
-          basisLabel: extendedBuiltinBases.get(normBasis),
-          numbers: stage2Job.numbers,
-          parsedBasis: extBasis,
-          lang: stage2Job.lang || "zh",
-        });
-        if (coverageErr) throw new Error(coverageErr);
-        const packed = packBasis(extBasis, stage2Job.numbers);
-        stage2Job = {
-          ...stage2Job,
-          basisData: packed.data,
-          basisRepresentation: packed.representation,
-          basisVersion: extBasis.version,
-        };
-      } else {
-        const coverageErr = validateBasisElementCoverage({
-          methodId: stage2Job.method,
-          methodFixedBasis: fixedBasis,
-          basisId: normBasis,
-          numbers: stage2Job.numbers,
-          lang: stage2Job.lang || "zh",
-        });
-        if (coverageErr) throw new Error(coverageErr);
-      }
-    }
-    if (stage2Job.auxiliaryBasis) {
-      publish("auxiliary");
-      let auxName = stage2Job.auxiliaryBasis;
-      let auxBasis = await loadFittingBasis(auxName);
-      const missingAux = stage2Job.numbers.some(z => !auxBasis.elements.has(z));
-      if (missingAux && auxName !== "def2-svp-rifit") {
-        // Fall back to Z=1..86 -rifit set when custom heavy-element (Z > 36) basis is used.
-        const fallbackAux = await loadFittingBasis("def2-svp-rifit");
-        if (!stage2Job.numbers.some(z => !fallbackAux.elements.has(z))) {
-          auxName = "def2-svp-rifit";
-          auxBasis = fallbackAux;
-        }
-      }
-      stage2Job = {
-        ...stage2Job,
-        auxiliaryBasis: auxName,
-        auxiliaryData: packBasis(auxBasis, stage2Job.numbers).data,
-      };
-    }
+    // Seamless Z > 18 orbital basis fallback & auxiliary basis packing.
+    stage2Job = await resolveJobBasisAssets(stage2Job, {onAuxiliary: () => publish("auxiliary")});
     if (stage2Job.integralScratch !== false && !stage2Job.optimize && stage2Job.task !== "ts" && !stage2Job.auxiliaryBasis &&
         stage2Job.vibrationTemperature === undefined && !isBuiltinBasisMethod(stage2Job.method)) {
       scratch = await openEriScratch();

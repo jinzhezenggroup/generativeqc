@@ -1336,6 +1336,48 @@ struct CdftResult {
   std::vector<CdftAtomEntry> atoms;
 };
 
+struct FrontierOrbitalRef {
+  std::size_t channel{0};
+  std::size_t mo_index{0};
+  double energy_ha{0.0};
+};
+
+/** Select true frontier HOMO (highest occupied eigenvalue across all spin channels)
+ * and LUMO (lowest virtual eigenvalue across all spin channels). For closed-shell
+ * wavefunctions (1 channel) this reduces to (0, nocc - 1) and (0, nocc); for
+ * open-shell UHF/UKS/ROHF/ROKS it captures beta-spin frontier acceptors/donors. */
+inline std::pair<FrontierOrbitalRef, FrontierOrbitalRef> select_frontier_orbitals(
+    std::size_t nao, std::span<const std::size_t> occupied,
+    std::span<const generativeqc::scf::reference::EigenResult> channels) {
+  const std::size_t nch = std::min(channels.size(), occupied.size());
+  bool found_homo = false;
+  bool found_lumo = false;
+  FrontierOrbitalRef homo{};
+  FrontierOrbitalRef lumo{};
+  for (std::size_t c = 0; c < nch; ++c) {
+    const std::size_t nocc = occupied[c];
+    const auto& ch = channels[c];
+    if (nocc > 0 && nocc <= ch.values.size()) {
+      const double eh = ch.values[nocc - 1];
+      if (!found_homo || eh > homo.energy_ha) {
+        homo = {c, nocc - 1, eh};
+        found_homo = true;
+      }
+    }
+    if (nocc < nao && nocc < ch.values.size()) {
+      const double el = ch.values[nocc];
+      if (!found_lumo || el < lumo.energy_ha) {
+        lumo = {c, nocc, el};
+        found_lumo = true;
+      }
+    }
+  }
+  if (!found_homo || !found_lumo)
+    throw std::invalid_argument(
+        "CDFT FMO requires at least one occupied (HOMO) and one virtual (LUMO) MO.");
+  return {homo, lumo};
+}
+
 /** Compute Conceptual DFT indices in Instant FMO mode (f+ ~ |psi_LUMO|^2, f- ~ |psi_HOMO|^2)
  * using Hirshfeld atomic partitioning on the exact molecular quadrature grid. */
 inline CdftResult compute_cdft_fmo(
@@ -1345,16 +1387,9 @@ inline CdftResult compute_cdft_fmo(
   if (channels.empty() || occupied.empty())
     throw std::invalid_argument("No orbital snapshot available for CDFT.");
   const std::size_t nao = basis.nao;
-  const std::size_t nocc = occupied[0];
-  if (nocc == 0 || nocc >= nao)
-    throw std::invalid_argument(
-        "CDFT FMO requires at least one occupied (HOMO) and one virtual (LUMO) MO.");
-
-  const auto& ch = channels[0];
-  const std::size_t homo_idx = nocc - 1;
-  const std::size_t lumo_idx = nocc;
-  const double e_homo_ev = ch.values[homo_idx] * kHartreeToEv;
-  const double e_lumo_ev = ch.values[lumo_idx] * kHartreeToEv;
+  const auto [homo, lumo] = select_frontier_orbitals(nao, occupied, channels);
+  const double e_homo_ev = homo.energy_ha * kHartreeToEv;
+  const double e_lumo_ev = lumo.energy_ha * kHartreeToEv;
 
   auto grid_spec = generativeqc::dft::default_grid_spec();
   grid_spec.radial_points = 3;
@@ -1365,9 +1400,11 @@ inline CdftResult compute_cdft_fmo(
   const std::size_t npts = grid.point_count();
   Eigen::VectorXd c_homo(static_cast<Eigen::Index>(nao));
   Eigen::VectorXd c_lumo(static_cast<Eigen::Index>(nao));
+  const auto& ch_homo = channels[homo.channel];
+  const auto& ch_lumo = channels[lumo.channel];
   for (std::size_t ao = 0; ao < nao; ++ao) {
-    c_homo[static_cast<Eigen::Index>(ao)] = ch.vectors[ao * nao + homo_idx];
-    c_lumo[static_cast<Eigen::Index>(ao)] = ch.vectors[ao * nao + lumo_idx];
+    c_homo[static_cast<Eigen::Index>(ao)] = ch_homo.vectors[ao * nao + homo.mo_index];
+    c_lumo[static_cast<Eigen::Index>(ao)] = ch_lumo.vectors[ao * nao + lumo.mo_index];
   }
   std::vector<AtomicPromolecularModel> pro_models(natom);
   std::vector<std::array<double, 3>> atom_pos(natom);
@@ -1513,8 +1550,18 @@ inline CdftResult compute_cdft_3state(
   res.eta_ev = std::max(1e-6, res.ip_ev - res.ea_ev);
   res.softness_inv_ev = 1.0 / res.eta_ev;
   res.electrophilicity_ev = (res.mu_ev * res.mu_ev) / (2.0 * res.eta_ev);
-  const double e_homo_ev =
-      (occ_n[0] > 0) ? ch_n[0].values[occ_n[0] - 1] * kHartreeToEv : -res.ip_ev;
+  double e_homo_ev = -res.ip_ev;
+  bool found_homo = false;
+  const std::size_t nch_n = std::min(ch_n.size(), occ_n.size());
+  for (std::size_t c = 0; c < nch_n; ++c) {
+    if (occ_n[c] > 0 && occ_n[c] <= ch_n[c].values.size()) {
+      const double ev = ch_n[c].values[occ_n[c] - 1] * kHartreeToEv;
+      if (!found_homo || ev > e_homo_ev) {
+        e_homo_ev = ev;
+        found_homo = true;
+      }
+    }
+  }
   res.nucleophilicity_ev = e_homo_ev - (-9.12);
 
   const std::size_t natom = system.atoms.size();
@@ -1554,14 +1601,14 @@ inline void sample_dual_descriptor_fmo(
     std::span<const generativeqc::scf::reference::EigenResult> channels, unsigned nx, unsigned ny,
     unsigned nz, const double* grid, double* output, unsigned capacity) {
   const std::size_t nao = basis.nao;
-  const std::size_t nocc = occupied[0];
-  if (!nocc || nocc >= nao)
-    throw std::invalid_argument("Dual descriptor FMO requires HOMO and LUMO.");
+  const auto [homo, lumo] = select_frontier_orbitals(nao, occupied, channels);
   Eigen::VectorXd c_homo(static_cast<Eigen::Index>(nao));
   Eigen::VectorXd c_lumo(static_cast<Eigen::Index>(nao));
+  const auto& ch_homo = channels[homo.channel];
+  const auto& ch_lumo = channels[lumo.channel];
   for (std::size_t ao = 0; ao < nao; ++ao) {
-    c_homo[static_cast<Eigen::Index>(ao)] = channels[0].vectors[ao * nao + (nocc - 1)];
-    c_lumo[static_cast<Eigen::Index>(ao)] = channels[0].vectors[ao * nao + nocc];
+    c_homo[static_cast<Eigen::Index>(ao)] = ch_homo.vectors[ao * nao + homo.mo_index];
+    c_lumo[static_cast<Eigen::Index>(ao)] = ch_lumo.vectors[ao * nao + lumo.mo_index];
   }
   constexpr std::size_t tile = 64;
   const std::size_t tile_count = (capacity + tile - 1) / tile;
