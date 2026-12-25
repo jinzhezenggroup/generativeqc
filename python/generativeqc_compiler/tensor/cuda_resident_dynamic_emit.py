@@ -1902,6 +1902,23 @@ def emit_cuda_resident_dynamic_source(
                 depends_on_dyn_input[ch] for ch in step.inputs
             )
 
+    # Never compact a step (or its downstream consumers) into a 1-node static_arena
+    # slot or hoist it to load-time if any consumer gathers from it via
+    # runtime_indexed_select (whose generated code indexes axis 0 by [0, N)).
+    indexed_select_tables: set[int] = set()
+    for st in plan.steps:
+        if st.node.op == "runtime_indexed_select" and st.inputs:
+            tbl = st.inputs[0]
+            indexed_select_tables.add(tbl)
+            for v_dep in _collect_virtual_deps(plan, tbl):
+                indexed_select_tables.add(v_dep)
+    if indexed_select_tables:
+        for i, step in enumerate(plan.steps):
+            if i in indexed_select_tables or any(
+                depends_on_dyn_input[ch] for ch in step.inputs
+            ):
+                depends_on_dyn_input[i] = True
+
     node_invariant_widths: dict[int, int] = {}
     for i, step in enumerate(plan.steps):
         if (
