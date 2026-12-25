@@ -3915,7 +3915,11 @@ bool evaluate_periodic_rs_gdf_derivatives_impl(
       for (std::size_t ip = 0; ip < aux_shells[sp].primitives.size(); ++ip) {
         double max_hc = 0.0;
         for (double v : aux_h_contracted[sp][ip]) max_hc = std::max(max_hc, std::abs(v));
-        aux_prim_nonzero[base_off + ip] = (max_hc > 1.0e-18) ? 1u : 0u;
+        // Scale by |cp| (primitive normalization grows with exponent^((l+3/2)/2) while
+        // Hermite expansion entries shrink with (2*gp)^(-l)) so tight high-L auxiliary
+        // primitives are never falsely skipped before cp is multiplied in.
+        const double cp_abs = std::abs(aux_shells[sp].primitives[ip].coefficient);
+        aux_prim_nonzero[base_off + ip] = (max_hc * cp_abs > 1.0e-22) ? 1u : 0u;
       }
     }
 
