@@ -60,6 +60,9 @@ def emit_rys_value_support_cuda(spec: ShellClassSpec, integral: IntegralIR) -> s
         for field in (
             "p",
             "q",
+            "inv_2p",
+            "inv_2q",
+            "inverse_sum",
             "pax",
             "pay",
             "paz",
@@ -233,6 +236,8 @@ __device__ {task_qualifier} void generated_dppp_shell_class_fock_task(
     GeneratedDpppShellTask task;
     GeneratedDpppVec3 positions[4];
     GeneratedDppp{class_tag}Primitive primitive;
+    GeneratedDpppVec3 first_product_center;
+    double bra_prefactor;
     double roots_weights[{2 * nroots}];
   }};
   __shared__ Shared shared;
@@ -295,64 +300,80 @@ __device__ {task_qualifier} void generated_dppp_shell_class_fock_task(
       primitive_pair_offsets[shared.task.shell_pair[1]];
   const std::int64_t second_pair_end =
       primitive_pair_offsets[shared.task.shell_pair[1] + 1U];
+  if (lane == 0U) {{
+    shared.primitive.abx = shared.positions[1].x - shared.positions[0].x;
+    shared.primitive.aby = shared.positions[1].y - shared.positions[0].y;
+    shared.primitive.abz = shared.positions[1].z - shared.positions[0].z;
+    shared.primitive.cdx = shared.positions[3].x - shared.positions[2].x;
+    shared.primitive.cdy = shared.positions[3].y - shared.positions[2].y;
+    shared.primitive.cdz = shared.positions[3].z - shared.positions[2].z;
+  }}
   for (std::int64_t first_primitive = first_pair_begin;
        first_primitive < first_pair_end; ++first_primitive) {{
+    if (lane == 0U) {{
+      const GeneratedDpppPrimitivePairData first_pair =
+          primitive_pairs[first_primitive];
+      GeneratedDppp{class_tag}Primitive& primitive = shared.primitive;
+      const double p = first_pair.exponent_sum;
+      const double inv_2p = 0.5 / p;
+      primitive.p = p;
+      primitive.inv_2p = inv_2p;
+      primitive.pax = first_pair.product_center.x - shared.positions[0].x;
+      primitive.pay = first_pair.product_center.y - shared.positions[0].y;
+      primitive.paz = first_pair.product_center.z - shared.positions[0].z;
+      shared.first_product_center = first_pair.product_center;
+      shared.bra_prefactor =
+          (34.986836655249725 * 4.0) * first_pair.weighted_coefficient * inv_2p;
+    }}
     for (std::int64_t second_primitive = second_pair_begin;
          second_primitive < second_pair_end; ++second_primitive) {{
       if (lane == 0U) {{
-        const GeneratedDpppPrimitivePairData first_pair =
-            primitive_pairs[first_primitive];
         const GeneratedDpppPrimitivePairData second_pair =
             primitive_pairs[second_primitive];
         GeneratedDppp{class_tag}Primitive& primitive = shared.primitive;
-        primitive.p = first_pair.exponent_sum;
-        primitive.q = second_pair.exponent_sum;
-        primitive.pax = first_pair.product_center.x - shared.positions[0].x;
-        primitive.pay = first_pair.product_center.y - shared.positions[0].y;
-        primitive.paz = first_pair.product_center.z - shared.positions[0].z;
+        const double p = primitive.p;
+        const double q = second_pair.exponent_sum;
+        const double inv_2q = 0.5 / q;
+        const double inv_sqrt_sum = rsqrt(p + q);
+        const double inverse_sum = inv_sqrt_sum * inv_sqrt_sum;
+        primitive.q = q;
+        primitive.inv_2q = inv_2q;
+        primitive.inverse_sum = inverse_sum;
         primitive.qcx = second_pair.product_center.x - shared.positions[2].x;
         primitive.qcy = second_pair.product_center.y - shared.positions[2].y;
         primitive.qcz = second_pair.product_center.z - shared.positions[2].z;
-        primitive.abx = shared.positions[1].x - shared.positions[0].x;
-        primitive.aby = shared.positions[1].y - shared.positions[0].y;
-        primitive.abz = shared.positions[1].z - shared.positions[0].z;
-        primitive.cdx = shared.positions[3].x - shared.positions[2].x;
-        primitive.cdy = shared.positions[3].y - shared.positions[2].y;
-        primitive.cdz = shared.positions[3].z - shared.positions[2].z;
-        primitive.dx = first_pair.product_center.x -
+        primitive.dx = shared.first_product_center.x -
             second_pair.product_center.x;
-        primitive.dy = first_pair.product_center.y -
+        primitive.dy = shared.first_product_center.y -
             second_pair.product_center.y;
-        primitive.dz = first_pair.product_center.z -
+        primitive.dz = shared.first_product_center.z -
             second_pair.product_center.z;
-        const double rho =
-            primitive.p * primitive.q / (primitive.p + primitive.q);
+        const double rho = p * q * inverse_sum;
         generated_dppp_{symbol_tag}_roots(
             rho * (primitive.dx * primitive.dx +
                    primitive.dy * primitive.dy +
                    primitive.dz * primitive.dz),
             shared.roots_weights, 1U);
-        primitive.primitive_prefactor =
-            34.986836655249725 * first_pair.weighted_coefficient *
-            second_pair.weighted_coefficient /
-            (primitive.p * primitive.q * sqrt(primitive.p + primitive.q));
+        primitive.primitive_prefactor = shared.bra_prefactor *
+            second_pair.weighted_coefficient * inv_2q * inv_sqrt_sum;
       }}
       __syncthreads();
       if (retained_by_schwarz) {{
         const GeneratedDppp{class_tag}Primitive& primitive = shared.primitive;
+        const double scaled_prefactor =
+            primitive.primitive_prefactor * angular_coefficient;
 #pragma unroll 1
         for (unsigned root_index = 0U; root_index < {nroots}U;
              ++root_index) {{
           const double root = shared.roots_weights[2U * root_index];
           const double weighted_root =
-              shared.roots_weights[2U * root_index + 1U] *
-              primitive.primitive_prefactor * angular_coefficient;
-          const double root_over_sum = root / (primitive.p + primitive.q);
+              shared.roots_weights[2U * root_index + 1U] * scaled_prefactor;
+          const double root_over_sum = root * primitive.inverse_sum;
           const double root_bra = root_over_sum * primitive.q;
           const double root_ket = root_over_sum * primitive.p;
-          const double b10 = 0.5 / primitive.p * (1.0 - root_bra);
+          const double b10 = primitive.inv_2p * (1.0 - root_bra);
           const double b00 = 0.5 * root_over_sum;
-          const double b01 = 0.5 / primitive.q * (1.0 - root_ket);
+          const double b01 = primitive.inv_2q * (1.0 - root_ket);
           const double x = generated_dppp_{symbol_tag}_value_axis(
               ax, bx, cx, dx_order,
               primitive.pax - primitive.dx * root_bra,
@@ -557,12 +578,12 @@ def _with_shared_rys_xy_task(
         const unsigned axis = lane % 2U;
         const GeneratedDpppRys3Primitive& primitive = shared.primitive;
         const double root = shared.roots_weights[2U * root_index];
-        const double root_over_sum = root / (primitive.p + primitive.q);
+        const double root_over_sum = root * primitive.inverse_sum;
         const double root_bra = root_over_sum * primitive.q;
         const double root_ket = root_over_sum * primitive.p;
-        const double b10 = 0.5 / primitive.p * (1.0 - root_bra);
+        const double b10 = primitive.inv_2p * (1.0 - root_bra);
         const double b00 = 0.5 * root_over_sum;
-        const double b01 = 0.5 / primitive.q * (1.0 - root_ket);
+        const double b01 = primitive.inv_2q * (1.0 - root_ket);
         generated_dppp_rys3_fill_axis(
             shared.xy[root_index][axis],
             (axis == 0U ? primitive.pax : primitive.pay) -
@@ -734,12 +755,12 @@ def _with_shared_rys_weighted_z_task(
         const double weighted_root =
             shared.roots_weights[2U * root_index + 1U] *
             primitive.primitive_prefactor * shared.weighted_z_alpha[group];
-        const double root_over_sum = root / (primitive.p + primitive.q);
+        const double root_over_sum = root * primitive.inverse_sum;
         const double root_bra = root_over_sum * primitive.q;
         const double root_ket = root_over_sum * primitive.p;
-        const double b10 = 0.5 / primitive.p * (1.0 - root_bra);
+        const double b10 = primitive.inv_2p * (1.0 - root_bra);
         const double b00 = 0.5 * root_over_sum;
-        const double b01 = 0.5 / primitive.q * (1.0 - root_ket);
+        const double b01 = primitive.inv_2q * (1.0 - root_ket);
         generated_dppp_rys3_fill_axis(
             shared.weighted_z[root_index][group],
             primitive.paz - primitive.dz * root_bra,
