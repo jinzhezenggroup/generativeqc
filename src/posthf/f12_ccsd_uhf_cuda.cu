@@ -340,6 +340,7 @@ void UhfCcsdCudaEngine::eval_residuals(std::span<const double> t1a, std::span<co
   work_acc += core_aot::df_uccsd_core_primal_contraction_work(oa, ob, va, vb, 0);
 
   std::vector<double> e_host(1, 0.0);
+  std::vector<double> tau_aa, tau_ab, tau_bb;
   StreamSyncOnUnwind sync_guard(st.ctx.stream);
   download_into(e_host, cout.correlation_energy, st.ctx.stream);
   launch_axpy(d_r1a.data(), cout.r1a, s1a, st.ctx.stream);
@@ -349,7 +350,6 @@ void UhfCcsdCudaEngine::eval_residuals(std::span<const double> t1a, std::span<co
   launch_axpy(d_r2bb.data(), cout.r2bb, s2bb, st.ctx.stream);
 
   if (n_aux > 0) {
-    std::vector<double> tau_aa, tau_ab, tau_bb;
     build_uhf_tau_host(oa, ob, va, vb, t1a, t1b, t2aa, t2ab, t2bb, tau_aa, tau_ab, tau_bb);
     upload_into(st.d_tau_aa, tau_aa, st.ctx.stream);
     upload_into(st.d_tau_ab, tau_ab, st.ctx.stream);
@@ -426,6 +426,7 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
   const std::size_t s2aa = oa * oa * va * va, s2ab = oa * ob * va * vb, s2bb = ob * ob * vb * vb;
   const bool do_p = (bg != nullptr);
 
+  StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
   upload_into(st.d_t1a, t1a, st.ctx.stream);
   upload_into(st.d_t1b, t1b, st.ctx.stream);
   upload_into(st.d_t2aa, t2aa, st.ctx.stream);
@@ -515,11 +516,12 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
   std::vector<double> h_gooov_aa, h_gooov_ab, h_gooov_ba, h_gooov_bb;
   std::vector<double> h_goovv_aa, h_goovv_ab, h_goovv_bb;
   std::vector<double> h_govov_aa, h_govov_ab, h_govov_ba, h_govov_bb;
+  std::vector<double> tau_aa, tau_ab, tau_bb;
   std::vector<double> bar_tau_aa, bar_tau_ab, bar_tau_bb;
   std::vector<double> h_bba_ov, h_bba_vv, h_bbb_ov, h_bbb_vv;
-  // Declared after all host D2H vectors so unwinding synchronizes st.ctx.stream
-  // before any host destination vector is destroyed.
-  StreamSyncOnUnwind sync_guard(st.ctx.stream);
+  // Declared after all host H2D/D2H vectors so unwinding synchronizes st.ctx.stream
+  // before any host buffer is destroyed.
+  StreamSyncOnUnwind param_sync_guard(st.ctx.stream);
   if (do_p) {
     core_aot::df_uccsd_core_param_vjp_Inputs pin{};
     pin.bar_correlation_energy = st.d_bar_e.data();
@@ -572,7 +574,6 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
     d_bar_ba_vv = make_zero_buf(n_aux * va * va, st.ctx.stream);
     d_bar_bb_ov = make_zero_buf(n_aux * s1b, st.ctx.stream);
     d_bar_bb_vv = make_zero_buf(n_aux * vb * vb, st.ctx.stream);
-    std::vector<double> tau_aa, tau_ab, tau_bb;
     build_uhf_tau_host(oa, ob, va, vb, t1a, t1b, t2aa, t2ab, t2bb, tau_aa, tau_ab, tau_bb);
     upload_into(st.d_tau_aa, tau_aa, st.ctx.stream);
     upload_into(st.d_tau_ab, tau_ab, st.ctx.stream);
@@ -708,7 +709,8 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
     download_into(h_bbb_vv, d_bar_bb_vv.data(), st.ctx.stream);
   }
   st.ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_residual_vjp");
-  sync_guard.dismiss();
+  param_sync_guard.dismiss();
+  entry_sync_guard.dismiss();
 
   // Pull back bar_tau -> (bar_t1, bar_t2).
   if (n_aux > 0) {
@@ -811,6 +813,7 @@ void UhfCcsdCudaEngine::eval_triples(
   e_occ_a_out.assign(oa, 0.0);
   e_occ_b_out.assign(ob, 0.0);
 
+  StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
   upload_into(st.d_t1a, t1a, st.ctx.stream);
   upload_into(st.d_t1b, t1b, st.ctx.stream);
   upload_into(st.d_t2aa, t2aa, st.ctx.stream);
@@ -1315,13 +1318,21 @@ void UhfCcsdCudaEngine::eval_triples(
       d_bgooov_ba.data(), d_bba_ov.data(), d_bba_vv.data(), d_bbb_ov.data(), d_bbb_vv.data());
 
   // Channel 2: abb via exact alpha<->beta spin flip.
-  CcDeviceBuffer<double> d_bt2_ba, d_bgoovv_ba;
+  // Keep host/device spin-flipped buffers alive through final stream sync so
+  // async H2D transfers and eval_mixed_gpu kernels never outlive them.
+  CcDeviceBuffer<double> d_t2ba, d_goovv_ba, d_bt2_ba, d_bgoovv_ba;
+  std::vector<double> t2ba, goovv_ba;
+  StreamSyncOnUnwind abb_sync_guard(st.ctx.stream);
   if (ob >= 2 && oa >= 1 && vb >= 2 && va >= 1) {
-    std::vector<double> t2ba(ob * oa * vb * va, 0.0);
+    t2ba.assign(ob * oa * vb * va, 0.0);
     std::vector<double> goovv_ab_host(oa * ob * va * vb, 0.0);
-    download_into(goovv_ab_host, st.d_goovv_ab.data(), st.ctx.stream);
-    st.ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_triples(pre-abb)");
-    std::vector<double> goovv_ba(ob * oa * vb * va, 0.0);
+    {
+      StreamSyncOnUnwind pre_abb_guard(st.ctx.stream);
+      download_into(goovv_ab_host, st.d_goovv_ab.data(), st.ctx.stream);
+      st.ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_triples(pre-abb)");
+      pre_abb_guard.dismiss();
+    }
+    goovv_ba.assign(ob * oa * vb * va, 0.0);
     for (std::size_t i = 0; i < oa; ++i)
       for (std::size_t k = 0; k < ob; ++k)
         for (std::size_t a = 0; a < va; ++a)
@@ -1331,8 +1342,8 @@ void UhfCcsdCudaEngine::eval_triples(
             t2ba[ba_idx] = t2ab[ab_idx];
             goovv_ba[ba_idx] = goovv_ab_host[ab_idx];
           }
-    const auto d_t2ba = upload_span(t2ba, st.ctx.stream);
-    const auto d_goovv_ba = upload_span(goovv_ba, st.ctx.stream);
+    d_t2ba = upload_span(t2ba, st.ctx.stream);
+    d_goovv_ba = upload_span(goovv_ba, st.ctx.stream);
     if (do_rev) {
       d_bt2_ba = make_zero_buf(ob * oa * vb * va, st.ctx.stream);
       d_bgoovv_ba = make_zero_buf(ob * oa * vb * va, st.ctx.stream);
@@ -1350,15 +1361,15 @@ void UhfCcsdCudaEngine::eval_triples(
   }
 
   std::vector<double> sec_e_h(4, 0.0);
-  download_into(sec_e_h, d_sec_e.data(), st.ctx.stream);
-  download_into(e_occ_a_out, d_e_occ_a.data(), st.ctx.stream);
-  download_into(e_occ_b_out, d_e_occ_b.data(), st.ctx.stream);
-
   std::vector<double> h_bt1a, h_bt1b, h_bt2aa, h_bt2ab, h_bt2bb, h_bt2ba;
   std::vector<double> h_beoa, h_beob, h_beva, h_bevb, h_bfov_a, h_bfov_b;
   std::vector<double> h_bgoovv_aa, h_bgoovv_ab, h_bgoovv_bb, h_bgoovv_ba;
   std::vector<double> h_bgooov_aa, h_bgooov_ab, h_bgooov_ba, h_bgooov_bb;
   std::vector<double> h_bba_ov, h_bba_vv, h_bbb_ov, h_bbb_vv;
+  StreamSyncOnUnwind final_sync_guard(st.ctx.stream);
+  download_into(sec_e_h, d_sec_e.data(), st.ctx.stream);
+  download_into(e_occ_a_out, d_e_occ_a.data(), st.ctx.stream);
+  download_into(e_occ_b_out, d_e_occ_b.data(), st.ctx.stream);
   if (do_rev) {
     auto dl = [&](std::vector<double>& h, const CcDeviceBuffer<double>& d) {
       h.assign(d.size(), 0.0);
@@ -1390,6 +1401,9 @@ void UhfCcsdCudaEngine::eval_triples(
     dl(h_bbb_vv, d_bbb_vv);
   }
   st.ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_triples");
+  final_sync_guard.dismiss();
+  abb_sync_guard.dismiss();
+  entry_sync_guard.dismiss();
 
   for (std::size_t s = 0; s < 4; ++s) {
     sector_energies_out[s] = sec_e_h[s];

@@ -185,11 +185,13 @@ void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<con
   r1_out.assign(ov, 0.0);
   r2_out.assign(oovv_sz, 0.0);
   std::vector<double> e_host(1, 0.0);
+  StreamSyncOnUnwind sync_guard(st.ctx.stream);
   download_into(e_host, cout.correlation_energy, st.ctx.stream);
   download_into(r1_out, cout.singles_residual, st.ctx.stream);
   download_into(r2_out, cout.doubles_residual, st.ctx.stream);
   const auto t_sync0 = Impl::Clock::now();
   st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residuals");
+  sync_guard.dismiss();
   const auto t_sync1 = Impl::Clock::now();
   e_conv_out = e_host[0];
 
@@ -220,6 +222,7 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   const std::size_t work_start = work_acc;
   std::size_t rev_kernels = 0;
   const auto t_rh2d0 = Impl::Clock::now();
+  StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
   upload_into(st.d_t1, t1, st.ctx.stream);
   upload_into(st.d_t2, t2, st.ctx.stream);
   upload_into(st.d_bar_r1, bar_r1, st.ctx.stream);
@@ -329,6 +332,7 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   if (cot_out == nullptr) {
     const auto t_rs0 = Impl::Clock::now();
     st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp(amp)");
+    entry_sync_guard.dismiss();
     const auto t_rs1 = Impl::Clock::now();
     ++st.rev_tel.batches;
     st.rev_tel.kernels += rev_kernels;
@@ -345,7 +349,7 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   std::vector<double> h_oovv(oo * vv, 0.0), h_ovoo(ov * oo, 0.0), h_oooo(oo * oo, 0.0);
   std::vector<double> bar_b_oo, bar_b_ov, bar_b_vv;
   // Synchronize st.ctx.stream before unwinding destroys host D2H buffers.
-  StreamSyncOnUnwind sync_guard(st.ctx.stream);
+  StreamSyncOnUnwind param_sync_guard(st.ctx.stream);
   auto d_bar_b_oo = make_zero_buf(n_aux * oo, st.ctx.stream);
   auto d_bar_b_ov = make_zero_buf(n_aux * ov, st.ctx.stream);
   auto d_bar_b_vv = make_zero_buf(n_aux * vv, st.ctx.stream);
@@ -509,7 +513,8 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   download_into(bar_b_vv, d_bar_b_vv.data(), st.ctx.stream);
   const auto t_ps0 = Impl::Clock::now();
   st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp(param)");
-  sync_guard.dismiss();
+  param_sync_guard.dismiss();
+  entry_sync_guard.dismiss();
   const auto t_ps1 = Impl::Clock::now();
   st.rev_tel.kernel_sec += Impl::elapsed_sec(t_pk0, t_pd2h0);
   st.rev_tel.d2h_sec += Impl::elapsed_sec(t_pd2h0, t_ps0);
@@ -565,9 +570,11 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
                 d_bar_ov_add.data(), static_cast<int>(ov), "cc_col_gemm bar_b_ov from sym_ovov");
     const auto t_od2h0 = Impl::Clock::now();
     std::vector<double> bar_ov_add(n_aux * ov, 0.0);
+    StreamSyncOnUnwind ovov_sync_guard(st.ctx.stream);
     download_into(bar_ov_add, d_bar_ov_add.data(), st.ctx.stream);
     const auto t_os0 = Impl::Clock::now();
     st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp(ovov)");
+    ovov_sync_guard.dismiss();
     const auto t_os1 = Impl::Clock::now();
     st.rev_tel.h2d_bytes += sym_ovov.size() * sizeof(double);
     st.rev_tel.d2h_bytes += bar_ov_add.size() * sizeof(double);
@@ -700,9 +707,11 @@ void RhfCcsdCudaEngine::eval_triples_primal(
   }
 
   std::vector<double> e_tot_h(1, 0.0);
+  StreamSyncOnUnwind sync_guard(st.ctx.stream);
   download_into(e_tot_h, d_e_tot.data(), st.ctx.stream);
   download_into(e_t_occ_out, d_e_occ.data(), st.ctx.stream);
   st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_triples_primal");
+  sync_guard.dismiss();
   e_total_out = e_tot_h[0];
 }
 
@@ -877,6 +886,7 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
   std::vector<double> h_bovov(oo * vv, 0.0), h_bvo(oo * ov, 0.0);
   std::vector<double> h_bbov(n_aux * ov, 0.0), h_bbvv(n_aux * vv, 0.0);
   std::vector<double> h_beo(o, 0.0), h_bev(v, 0.0);
+  StreamSyncOnUnwind sync_guard(st.ctx.stream);
   download_into(h_gt1, d_gt1.data(), st.ctx.stream);
   download_into(h_gt2, d_gt2.data(), st.ctx.stream);
   download_into(h_bovov, d_bar_ovov.data(), st.ctx.stream);
@@ -886,6 +896,7 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
   download_into(h_beo, d_bar_eo.data(), st.ctx.stream);
   download_into(h_bev, d_bar_ev.data(), st.ctx.stream);
   st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_triples_vjp");
+  sync_guard.dismiss();
 
   for (std::size_t k = 0; k < ov; ++k) grad_t1_t[k] += h_gt1[k];
   for (std::size_t k = 0; k < oo * vv; ++k) grad_t2_t[k] += h_gt2[k];
@@ -1192,6 +1203,7 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
     std::vector<double> h_bfock(ri_sq), h_bexch(ri_sq), h_bfit(aux_occ_ri), h_brc(aux_occ_ri),
         h_brf(aux_occ_ri), h_brfsq(aux_occ_ri), h_brfr(aux_occ_ri), h_brcm(aux_occ_ri),
         h_bmf(aux_sq), h_bmfsq(aux_sq), h_bmfr(aux_sq), h_bmcm(aux_sq);
+    StreamSyncOnUnwind sync_guard(ctx.stream);
     download_into(h_bfock, d_bar_fock.data(), ctx.stream);
     download_into(h_bexch, d_bar_exchange.data(), ctx.stream);
     download_into(h_bfit, d_bar_fit_corr.data(), ctx.stream);
@@ -1205,6 +1217,7 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
     download_into(h_bmfr, d_bar_metric_f12_over_r.data(), ctx.stream);
     download_into(h_bmcm, d_bar_metric_comm.data(), ctx.stream);
     ctx.sync_and_check_finite("eval_rhf_mp2_f12_pairs_cuda(vjp)");
+    sync_guard.dismiss();
     auto accum = [](std::vector<double>& dst, const std::vector<double>& src) {
       for (std::size_t k = 0; k < dst.size(); ++k) dst[k] += src[k];
     };
