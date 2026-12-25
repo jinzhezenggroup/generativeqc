@@ -359,3 +359,58 @@ def test_fixed_tree_is_repeatable(cuda_probe: Any) -> None:
     assert first[0] == second[0] == 0
     np.testing.assert_array_equal(first[1], second[1])
     np.testing.assert_array_equal(first[2], second[2])
+
+
+def test_contiguous_reductions_avoid_divisions_and_cse_shared_linear_dags() -> None:
+    """Contiguous spans emit zero modulo/div; multi-use linear producers CSE cleanly."""
+    s0 = IndexSpace("s0", "occupied", 2)
+    s1 = IndexSpace("s1", "virtual", 3)
+    s2 = IndexSpace("s2", "virtual", 4)
+    s3 = IndexSpace("s3", "occupied", 5)
+    a = input_tensor(
+        "a",
+        TensorSpec(
+            (Index("i", s0), Index("a", s1), Index("b", s2), Index("j", s3)),
+            role="input",
+        ),
+    )
+    b = input_tensor(
+        "b",
+        TensorSpec(
+            (Index("i", s0), Index("a", s1), Index("b", s2), Index("j", s3)),
+            role="input",
+        ),
+    )
+    # Diamond linear DAG: shared = 2*a - b, combined = shared + 3*shared.
+    shared = add(a, b, coefficients=(2, -1))
+    combined = add(shared, shared, coefficients=(1, 3))
+    # Contiguous suffix reduction (2, 3), prefix reduction (0, 1), and interleaved (0, 2).
+    prog = Program(
+        {
+            "suffix": reduce_sum(combined, (2, 3)),
+            "prefix": reduce_sum(combined, (0, 1)),
+            "interleaved": reduce_sum(combined, (0, 2)),
+        }
+    )
+    source, _, _ = emit_indexed_reduction_cuda(
+        plan_indexed_reduction(prog),
+        "span_probe",
+        dimension=lambda idx: idx.space.name,
+        parameters=("s0", "s1", "s2", "s3"),
+        input_bindings={"a": "state.a", "b": "state.b"},
+        state_type="S",
+        output_type="O",
+    )
+    # Zero modulo operators anywhere in the emitted kernels.
+    assert "%" not in source
+    # Shared linear DAG interior node is CSE'd into a local temporary.
+    assert "const double lin_0_t0=" in source
+    # Program orders outputs lexicographically: interleaved (group 0), prefix (group 1), suffix (group 2).
+    group1 = source.split("__global__ void span_probe_group_1")[1].split(
+        "__global__ void span_probe_group_2"
+    )[0]
+    group2 = source.split("__global__ void span_probe_group_2")[1].split(
+        "__global__ void span_probe_drain"
+    )[0]
+    assert "/" not in group1
+    assert "/" not in group2

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from .cuda_dtype import scalar_type
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     from .ir import Node
     from .program import Program
@@ -184,48 +184,186 @@ def emit_indexed_reduction_cuda(
                 f"std::max<std::size_t>({partial_capacity},({blocks}>1?{blocks}:0))"
             )
 
-    def linear(node: Node, leaves: Mapping[Node, str]) -> str:
-        if node in leaves:
-            return leaves[node]
-        terms = []
-        for child, coefficient in zip(
-            node.inputs, node.attrs["coefficients"], strict=True
-        ):
-            factor = scalar_type("float64").literal(coefficient)
-            terms.append(f"__dmul_rn({factor},{linear(child, leaves)})")
-        expression = terms[0]
-        for term in terms[1:]:
-            expression = f"__dadd_rn({expression},{term})"
-        return f"generativeqc_tensor::finite({expression},error,{nodes.index(node)})"
+    def _prod_expr(dims: Sequence[str]) -> str:
+        return "*".join(f"({dim})" for dim in dims) if dims else "1"
 
-    def contribution(node: Node) -> tuple[str, str]:
+    def _coalesce_spans(
+        spec: TensorSpec, axes: tuple[int, ...]
+    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        """Group consecutive retained and reduction axes into contiguous spans.
+
+        Returns ``(retained_spans, reduction_spans)``, where each entry is
+        ``(span_extent_expr, trailing_stride_expr)`` ordered from outermost to
+        innermost span in row-major tensor layout.
+        """
+        axes_set = set(axes)
+        dim_exprs = [dimension(index) for index in spec.indices]
+        ndim = len(dim_exprs)
+        retained_spans: list[tuple[str, str]] = []
+        reduction_spans: list[tuple[str, str]] = []
+        pos = 0
+        while pos < ndim:
+            is_red = pos in axes_set
+            end = pos + 1
+            while end < ndim and (end in axes_set) == is_red:
+                end += 1
+            span_ext = _prod_expr(dim_exprs[pos:end])
+            trail_stride = _prod_expr(dim_exprs[end:])
+            target = reduction_spans if is_red else retained_spans
+            target.append((span_ext, trail_stride))
+            pos = end
+        return retained_spans, reduction_spans
+
+    def _emit_span_offset(
+        flat_var: str,
+        spans: list[tuple[str, str]],
+        var_prefix: str,
+        hoist_indent: str,
+        inner_indent: str,
+    ) -> tuple[list[str], list[str], str]:
+        """Decode a flat index across contiguous spans with minimal div/mul.
+
+        Returns ``(hoisted_stmts, inner_stmts, offset_expr)``. Span extents and
+        non-unit trailing strides are hoisted into ``hoisted_stmts`` so inner
+        reduction loops never recompute symbolic extent products. Uses
+        quotient-remainder subtraction (``rem = cur - q * ext``) so no modulo
+        instructions are emitted, and emits zero divisions for any single-span
+        (contiguous prefix/suffix/full) layout.
+        """
+        if not spans:
+            return [], [], "0"
+        if len(spans) == 1:
+            _, stride = spans[0]
+            if stride == "1":
+                return [], [], flat_var
+            st_var = f"{var_prefix}_s0"
+            return (
+                [f"{hoist_indent}const std::size_t {st_var}={stride};"],
+                [],
+                f"({flat_var}*{st_var})",
+            )
+        hoisted: list[str] = []
+        stmts: list[str] = []
+        terms: list[str] = []
+        cur = flat_var
+        for idx in range(len(spans) - 1, 0, -1):
+            span_ext, stride = spans[idx]
+            ext_var = f"{var_prefix}_e{idx}"
+            q_var = f"{var_prefix}_q{idx}"
+            r_var = f"{var_prefix}_r{idx}"
+            hoisted.append(f"{hoist_indent}const std::size_t {ext_var}={span_ext};")
+            stmts.append(f"{inner_indent}const std::size_t {q_var}={cur}/{ext_var};")
+            stmts.append(
+                f"{inner_indent}const std::size_t {r_var}={cur}-{q_var}*{ext_var};"
+            )
+            if stride == "1":
+                terms.append(r_var)
+            else:
+                st_var = f"{var_prefix}_s{idx}"
+                hoisted.append(f"{hoist_indent}const std::size_t {st_var}={stride};")
+                terms.append(f"({r_var}*{st_var})")
+            cur = q_var
+        _, outer_stride = spans[0]
+        if outer_stride == "1":
+            terms.append(cur)
+        else:
+            st0 = f"{var_prefix}_s0"
+            hoisted.append(f"{hoist_indent}const std::size_t {st0}={outer_stride};")
+            terms.append(f"({cur}*{st0})")
+        return hoisted, stmts, "+".join(reversed(terms))
+
+    def _linear_stmts(
+        node: Node,
+        leaves: Mapping[Node, str],
+        var_prefix: str,
+        indent: str,
+    ) -> tuple[list[str], str]:
+        """Emit linear DAG with shared-node CSE and exact ±1 coefficient elision."""
+        # Count local uses inside the linear DAG to CSE multi-use interior nodes.
+        dag_uses: dict[Node, int] = {}
+
+        def _count(cur: Node) -> None:
+            if cur in leaves:
+                return
+            dag_uses[cur] = dag_uses.get(cur, 0) + 1
+            if dag_uses[cur] == 1:
+                for child in cur.inputs:
+                    _count(child)
+
+        _count(node)
+        stmts: list[str] = []
+        memo: dict[Node, str] = {}
+
+        def _build(cur: Node) -> str:
+            if cur in leaves:
+                return leaves[cur]
+            if cur in memo:
+                return memo[cur]
+            terms = []
+            for child, coefficient in zip(
+                cur.inputs, cur.attrs["coefficients"], strict=True
+            ):
+                child_expr = _build(child)
+                if coefficient == (1, 1):
+                    terms.append(child_expr)
+                elif coefficient == (-1, 1):
+                    terms.append(f"(-({child_expr}))")
+                else:
+                    factor = scalar_type("float64").literal(coefficient)
+                    terms.append(f"__dmul_rn({factor},{child_expr})")
+            expression = terms[0]
+            for term in terms[1:]:
+                expression = f"__dadd_rn({expression},{term})"
+            checked = (
+                f"generativeqc_tensor::finite({expression},error,{nodes.index(cur)})"
+            )
+            if dag_uses.get(cur, 0) > 1:
+                tmp = f"{var_prefix}_t{len(memo)}"
+                stmts.append(f"{indent}const double {tmp}={checked};")
+                memo[cur] = tmp
+                return tmp
+            return checked
+
+        return stmts, _build(node)
+
+    def contribution(
+        node: Node, reduction_id: int
+    ) -> tuple[list[str], list[str], str, str]:
+        """Emit hoisted output-base setup, per-element body, value expr, and extent."""
         source = node.inputs[0]
         axes = tuple(sorted(node.attrs["axes"]))
-        retained = tuple(
-            axis for axis in range(len(source.spec.indices)) if axis not in axes
+        retained_spans, reduction_spans = _coalesce_spans(source.spec, axes)
+        outer_stmts: list[str] = []
+        out_hoist, out_stmts, out_expr = _emit_span_offset(
+            "output_index", retained_spans, f"ob_{reduction_id}", "    ", "    "
         )
-        coordinates = {}
-        for selected, flat in (
-            (axes, "reduction_index"),
-            (retained, "output_index"),
-        ):
-            for position, axis in enumerate(selected):
-                stride = "*".join(
-                    f"({dimension(source.spec.indices[following])})"
-                    for following in selected[position + 1 :]
-                )
-                quotient = f"({flat}/({stride}))" if stride else flat
-                coordinates[axis] = (
-                    f"({quotient}%({dimension(source.spec.indices[axis])}))"
-                )
-        address = "0"
-        for axis, index in enumerate(source.spec.indices):
-            address = f"({address}*({dimension(index)})+{coordinates[axis]})"
+        outer_stmts.extend(out_hoist)
+        outer_stmts.extend(out_stmts)
+        has_out_base = out_expr != "0"
+        if has_out_base:
+            outer_stmts.append(
+                f"    const std::size_t out_base_{reduction_id}={out_expr};"
+            )
+        red_hoist, inner_stmts, red_expr = _emit_span_offset(
+            "reduction_index", reduction_spans, f"rb_{reduction_id}", "    ", "      "
+        )
+        outer_stmts.extend(red_hoist)
+        if has_out_base and red_expr != "0":
+            addr_expr = f"out_base_{reduction_id}+{red_expr}"
+        elif has_out_base:
+            addr_expr = f"out_base_{reduction_id}"
+        else:
+            addr_expr = red_expr
+        addr_var = f"addr_{reduction_id}"
+        inner_stmts.append(f"      const std::size_t {addr_var}={addr_expr};")
         leaves = {
-            seed: f"input_{number}[{address}]" for seed, number in input_numbers.items()
+            seed: f"input_{number}[{addr_var}]"
+            for seed, number in input_numbers.items()
         }
-        extent = "*".join(f"({dimension(source.spec.indices[axis])})" for axis in axes)
-        return linear(source, leaves), extent
+        lin_stmts, expr = _linear_stmts(source, leaves, f"lin_{reduction_id}", "      ")
+        inner_stmts.extend(lin_stmts)
+        extent = _prod_expr([dimension(source.spec.indices[axis]) for axis in axes])
+        return outer_stmts, inner_stmts, expr, extent
 
     input_arguments = [
         f"const double* input_{number}" for number in range(len(plan.inputs))
@@ -277,8 +415,10 @@ def emit_indexed_reduction_cuda(
             lines.append(
                 f"  for(std::size_t output_index=blockIdx.x;output_index<{output_count};output_index+=gridDim.x){{"
             )
-        expressions = [contribution(node) for node in frontier]
-        for reduction, (expression, extent) in enumerate(expressions):
+        expressions = [contribution(node, idx) for idx, node in enumerate(frontier)]
+        for reduction, (outer_stmts, inner_stmts, expression, extent) in enumerate(
+            expressions
+        ):
             first = (
                 "std::size_t(blockIdx.x)*blockDim.x+threadIdx.x"
                 if scalar
@@ -286,9 +426,13 @@ def emit_indexed_reduction_cuda(
             )
             stride = "std::size_t(blockDim.x)*gridDim.x" if scalar else "blockDim.x"
             lines += [
+                *outer_stmts,
+                f"    const std::size_t extent_{reduction}={extent};",
                 f"    double value_{reduction}=0.0;",
-                f"    for(std::size_t reduction_index={first};reduction_index<{extent};reduction_index+={stride})",
+                f"    for(std::size_t reduction_index={first};reduction_index<extent_{reduction};reduction_index+={stride}){{",
+                *inner_stmts,
                 f"      value_{reduction}=__dadd_rn(value_{reduction},{expression});",
+                "    }",
                 "    for(unsigned offset=16;offset;offset>>=1)",
                 f"      value_{reduction}=__dadd_rn(value_{reduction},__shfl_down_sync(0xffffffffu,value_{reduction},offset));",
                 f"    if(lane==0) shared[{reduction}][warp]=value_{reduction};",
@@ -301,13 +445,23 @@ def emit_indexed_reduction_cuda(
                 f"        value_{reduction}=__dadd_rn(value_{reduction},__shfl_down_sync(0xffffffffu,value_{reduction},offset));",
                 f"      if(lane==0) value_{reduction}=generativeqc_tensor::finite(value_{reduction},error,{nodes.index(frontier[reduction])});",
             ]
-        result = linear(
+        out_lin_stmts, result = _linear_stmts(
             root,
             {node: f"value_{reduction}" for reduction, node in enumerate(frontier)},
+            "out_lin",
+            "        ",
         )
         address = "blockIdx.x" if scalar else "output_index"
+        if out_lin_stmts:
+            lines += [
+                "      if(lane==0){",
+                *out_lin_stmts,
+                f"        output[{address}]={result};",
+                "      }",
+            ]
+        else:
+            lines.append(f"      if(lane==0) output[{address}]={result};")
         lines += [
-            f"      if(lane==0) output[{address}]={result};",
             "    }",
             "    __syncthreads();",
             "  }",
@@ -315,7 +469,7 @@ def emit_indexed_reduction_cuda(
         ]
         kernels.append("\n".join(lines))
         if scalar:
-            extent = expressions[0][1]
+            extent = expressions[0][3]
             launches += [
                 f"  const auto blocks_{group}={prefix}_partial_blocks({extent});",
                 f"  {prefix}_group_{group}<<<blocks_{group},{schedule.threads},0,state.stream>>>({bound_inputs},blocks_{group}>1?partials:output_{group},{argument_names},state.error);",
