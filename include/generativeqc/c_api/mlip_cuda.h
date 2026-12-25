@@ -104,8 +104,8 @@ typedef struct gqc_mlip_cuda_nlist_view_t {
   double energy_from_ev;
   double force_from_ev_ang;
   double virial_from_ev;
-  /** >0 indicates neighbor-list topology is unchanged since the previous step (enables CUDA Graph
-   * replay). */
+  /** >0 indicates neighbor-list topology, atom types, and type remappings are unchanged since the
+   * previous rebuild (ago == 0), enabling CUDA Graph replay. */
   int32_t ago;
   /** Non-zero requests total potential energy readback into h_etotal. */
   int32_t compute_energy;

@@ -53,6 +53,36 @@ from .frontends.deepmd import (
 from .frontends.deepmd import (
     trace_dpa4c_model as trace_dpa4c_model,
 )
+from .frontends.deepmd_sea import (
+    LoadedSeaModel as LoadedSeaModel,
+)
+from .frontends.deepmd_sea import (
+    load_sea_pth_model as load_sea_pth_model,
+)
+from .frontends.deepmd_sea import (
+    trace_sea_model as trace_sea_model,
+)
+from .frontends.mace import (
+    LoadedMaceModel as LoadedMaceModel,
+)
+from .frontends.mace import (
+    extract_mace_weights_from_torch as extract_mace_weights_from_torch,
+)
+from .frontends.mace import (
+    load_mace_model as load_mace_model,
+)
+from .frontends.mace import (
+    trace_mace_model as trace_mace_model,
+)
+from .frontends.nep import (
+    LoadedNepModel as LoadedNepModel,
+)
+from .frontends.nep import (
+    load_nep_model as load_nep_model,
+)
+from .frontends.nep import (
+    trace_nep_model as trace_nep_model,
+)
 from .spec import (
     EdgeGraphInputs as EdgeGraphInputs,
 )
