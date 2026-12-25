@@ -367,3 +367,29 @@ def test_periodic_zero_fd_cpks_and_q0_dfpt_tight_parity_cpu(method: str) -> None
     np.testing.assert_allclose(hvp_from_dfpt, cpks.value, atol=1.0e-10, rtol=1.0e-10)
     assert float(np.max(np.abs(dfpt.force_constants_q.imag))) == 0.0
     assert dfpt.raw_symmetry_error < 1.0e-11
+
+
+def test_periodic_cpks_hvp_includes_delta_w_when_delta_d_vanishes_cpu() -> None:
+    """Non-analytic CPKS HVP must retain delta_W response even when delta_D == 0 (nvirt == 0)."""
+    # 3-atom He STO-3G (nvirt == 0) with a distant third atom whose displacement has
+    # S_v^(1) == 0 (so delta_D == 0) while delta_W = 0.5 D0 F_skel,v^(1) D0 != 0.
+    he3 = Cell(
+        atoms=(
+            ("He", (0.0, 0.0, 0.0)),
+            ("He", (1.8, 0.0, 0.0)),
+            ("He", (0.5, 11.0, 0.0)),
+        ),
+        lattice=((24.0, 0.0, 0.0), (0.0, 24.0, 0.0), (0.0, 0.0, 24.0)),
+    )
+    calc = Calculator("pbe0-rks", basis="sto-3g", device="cpu")
+    v1 = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=np.float64)
+    v2 = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float64)
+    kpts = KPointSampling.gamma()
+    with calc.converge_periodic_state(he3, kpoints=kpts) as st:
+        hv1 = st.cpks_hvp(v1, tolerance=1.0e-11).value
+        hv2 = st.cpks_hvp(v2, tolerance=1.0e-11).value
+    fd_v2 = compute_periodic_hvp(calc, he3, v2, kpoints=kpts, step_bohr=5.0e-4).value
+    # Cross-coupling H_{1x, 2x} == H_{2x, 1x} and agrees with centered FD (non-negligible signal).
+    assert abs(hv2[1, 0]) > 1.0e-8
+    assert hv2[1, 0] == pytest.approx(hv1[2, 0], abs=1.0e-10)
+    assert hv2[1, 0] == pytest.approx(fd_v2[1, 0], abs=1.0e-10)
