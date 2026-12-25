@@ -577,8 +577,51 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
                           : calculation->plan->execute(
                                 !omit_forces, (hf ? generativeqc::methods::kHfComponent : 0) |
                                                   (mp2 ? generativeqc::methods::kMp2Component : 0));
+    auto record_completed_state = [&]() {
+      // A normal return (converged or not) is a completed run: record what ran.
+      calculation->precision = native.precision;
+      calculation->incremental_direct_jk = native.incremental_direct_jk;
+      calculation->precision_available = true;
+      calculation->ks_diagnostic = std::move(native.ks_diagnostic);
+      if (native.preliminary_guess.requested_kind)
+        calculation->initial_guess = native.preliminary_guess;
+      if (native.physical_residual_rms) {
+        calculation->scf_diagnostic = generativeqc_scf_diagnostic{
+            sizeof(generativeqc_scf_diagnostic), GENERATIVEQC_ABI_VERSION,
+            native.convergence.residual_rms, *native.physical_residual_rms};
+      }
+      output->energy = native.energy;
+      output->iterations = native.convergence.iterations;
+      output->energy_change = native.convergence.energy_change;
+      output->density_rms = native.convergence.residual_rms;
+      output->converged = native.convergence.converged ? 1 : 0;
+      output->executed_backend = native.executed_backend;
+    };
+    if (!native.convergence.converged) {
+      // A retained context may still hold an earlier, unrelated failure.
+      // This completed nonconverged run is a new failure and replaces it;
+      // successful calls continue to preserve borrowed diagnostic strings.
+      // Use a method-accurate label so post-HF/CC nonconvergence is not
+      // misreported as an SCF failure (including CBS component executes).
+      calculation->context->last_detail =
+          ccsdt ? "CCSD(T) did not converge"
+          : (method == GENERATIVEQC_METHOD_RCCSD || method == GENERATIVEQC_METHOD_UCCSD)
+              ? "CCSD did not converge"
+          : (method == GENERATIVEQC_METHOD_MP2 || method == GENERATIVEQC_METHOD_UMP2)
+              ? "MP2 did not converge"
+              : "SCF did not converge";
+      if (hf || mp2) {
+        // Component-group execution is all-or-nothing: a nonconverged
+        // correlated run must not mutate caller output descriptors or expose
+        // partial companion state.
+        return GENERATIVEQC_STATUS_NOT_CONVERGED;
+      }
+      record_completed_state();
+      calculation->precision_work = std::move(native.precision_work);
+      publication.commit();
+      return GENERATIVEQC_STATUS_NOT_CONVERGED;
+    }
     if (density) {
-      if (!native.convergence.converged) return GENERATIVEQC_STATUS_NOT_CONVERGED;
       if (family == GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL) {
         generativeqc::dft::CudaKsFinalStateToken token;
         auto status = generativeqc::methods::detail::dft_final_state_token(
@@ -595,7 +638,6 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
       if (native.density.size() != density_count) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
       std::copy(native.density.begin(), native.density.end(), density);
     }
-    if ((hf || mp2) && !native.convergence.converged) return GENERATIVEQC_STATUS_NOT_CONVERGED;
     if ((hf || mp2) && !omit_forces && native.forces.size() != calculation->plan->atom_count() * 3)
       throw std::runtime_error("native endpoint returned incomplete primary forces");
     for (const auto& pair :
@@ -605,33 +647,7 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
            (!omit_forces && (*pair.second)->forces.size() != calculation->plan->atom_count() * 3)))
         throw std::runtime_error("native endpoint returned an incomplete companion");
     }
-    // A normal return (converged or not) is a completed run: record what ran.
-    calculation->precision = native.precision;
-    calculation->incremental_direct_jk = native.incremental_direct_jk;
-    calculation->precision_available = true;
-    calculation->ks_diagnostic = std::move(native.ks_diagnostic);
-    if (native.preliminary_guess.requested_kind)
-      calculation->initial_guess = native.preliminary_guess;
-    if (native.physical_residual_rms) {
-      calculation->scf_diagnostic = generativeqc_scf_diagnostic{
-          sizeof(generativeqc_scf_diagnostic), GENERATIVEQC_ABI_VERSION,
-          native.convergence.residual_rms, *native.physical_residual_rms};
-    }
-    output->energy = native.energy;
-    output->iterations = native.convergence.iterations;
-    output->energy_change = native.convergence.energy_change;
-    output->density_rms = native.convergence.residual_rms;
-    output->converged = native.convergence.converged ? 1 : 0;
-    output->executed_backend = native.executed_backend;
-    if (!native.convergence.converged) {
-      calculation->precision_work = std::move(native.precision_work);
-      // A retained context may still hold an earlier, unrelated failure.
-      // This completed nonconverged run is a new failure and replaces it;
-      // successful calls continue to preserve borrowed diagnostic strings.
-      calculation->context->last_detail = "SCF did not converge";
-      publication.commit();
-      return GENERATIVEQC_STATUS_NOT_CONVERGED;
-    }
+    record_completed_state();
     if (!omit_forces) {
       if (native.forces.size() > output->force_count) {
         return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
