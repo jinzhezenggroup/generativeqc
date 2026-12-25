@@ -29,11 +29,17 @@ double sample(std::size_t index, std::size_t pattern) {
  * controls, not a molecular oracle.
  */
 bool check(std::size_t rows, std::size_t columns, std::size_t reductions, std::size_t left_column,
-           std::size_t right_column, std::size_t pattern, bool share_left, bool share_right) {
+           std::size_t right_column, std::size_t pattern, bool share_left, bool share_right,
+           double scale = 1.0, bool use_scaled = false) {
   using generativeqc::tensor::ordered_binary_contraction::apply;
+  using generativeqc::tensor::ordered_binary_contraction::apply_scaled;
   if (!rows || !columns) {
-    apply(rows, columns, reductions, nullptr, 0, left_column, 0, nullptr, 0, right_column, 0,
-          nullptr);
+    if (use_scaled)
+      apply_scaled(rows, columns, reductions, scale, nullptr, 0, left_column, 0, nullptr, 0,
+                   right_column, 0, nullptr);
+    else
+      apply(rows, columns, reductions, nullptr, 0, left_column, 0, nullptr, 0, right_column, 0,
+            nullptr);
     return true;
   }
   const std::size_t left_reduction = 2, right_reduction = 5;
@@ -57,12 +63,17 @@ bool check(std::size_t rows, std::size_t columns, std::size_t reductions, std::s
     for (std::size_t column = 0; column < columns; ++column) {
       double sum{};
       for (std::size_t reduction = 0; reduction < reductions; ++reduction)
-        sum += 1.0 * left[row * left_row + column * left_column + reduction * left_reduction] *
+        sum += scale * left[row * left_row + column * left_column + reduction * left_reduction] *
                right[row * right_row + column * right_column + reduction * right_reduction];
       expected[4 + row * columns + column] = sum;
     }
-  apply(rows, columns, reductions, left.data(), left_row, left_column, left_reduction, right.data(),
-        right_row, right_column, right_reduction, actual.data() + 4);
+  if (use_scaled)
+    apply_scaled(rows, columns, reductions, scale, left.data(), left_row, left_column,
+                 left_reduction, right.data(), right_row, right_column, right_reduction,
+                 actual.data() + 4);
+  else
+    apply(rows, columns, reductions, left.data(), left_row, left_column, left_reduction,
+          right.data(), right_row, right_column, right_reduction, actual.data() + 4);
   for (std::size_t index = 0; index < actual.size(); ++index)
     if (std::bit_cast<std::uint64_t>(actual[index]) !=
         std::bit_cast<std::uint64_t>(expected[index]))
@@ -95,6 +106,10 @@ extern "C" int ordered_binary_qualification() {
               if (!check(shape[0], shape[1], shape[2], left_column, right_column, pattern,
                          share_left, share_right))
                 return -1;
+              ++cases;
+              if (!check(shape[0], shape[1], shape[2], left_column, right_column, pattern,
+                         share_left, share_right, -1.0 / 3.0, true))
+                return -2;
               ++cases;
             }
   return cases;
