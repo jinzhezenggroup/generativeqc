@@ -1309,7 +1309,9 @@ class KsPreparedState final : public KsSingleOwnerPort {
     if (has_energy_only_df_capacity_promise())
       return capabilities_.supported_properties & ~GENERATIVEQC_PROPERTY_FORCES;
     return capabilities_.supported_properties |
-           (supports_native_gga_force() ? GENERATIVEQC_PROPERTY_FORCES : 0u);
+           (supports_native_gga_force()
+                ? static_cast<generativeqc_property_flags>(GENERATIVEQC_PROPERTY_FORCES)
+                : generativeqc_property_flags{0});
   }
 
   const core::System& system() const noexcept { return system_; }
