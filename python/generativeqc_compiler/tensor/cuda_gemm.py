@@ -180,10 +180,15 @@ def direct_gemm_kind(g: GemmContract, layouts: typing.Any) -> str | None:
     operands deliberately keep generated packing until affine alias lowering is
     separately qualified. Singleton axes impose no addressing constraint.
 
+    Any consistent intra-group label permutation across ``(batch, m, n, k)``
+    flattens identically into dense contiguous matrix dimensions: ``batch``,
+    ``m``, and ``n`` must match the output's physical group order, and ``k``
+    must match between operands A and B.
+
     In addition to the canonical ``(batch, m, n)`` output order (``direct-NN``
     through ``direct-TT``), accept the swapped ``(batch, n, m)`` output order
     produced by reverse-mode contraction VJPs such as ``einsum("ngc,ngd->ndc",
-    dY, A)``. Scalar multiplication is commutative and the reduction order over
+    dY, A)``. Scalar multiplication is commutative and the reduction over
     ``k`` is unchanged, so evaluating ``op(B) op(A)`` directly avoids falling
     back to tiled host-loop packing.
     """
@@ -192,45 +197,65 @@ def direct_gemm_kind(g: GemmContract, layouts: typing.Any) -> str | None:
     if max(g.batch, g.m, g.n, g.k) > 2**31 - 1:
         return None
 
-    def norm(labels: typing.Any) -> typing.Any:
+    def norm(labels: typing.Any) -> tuple[int, ...]:
         return tuple(label for label in labels if g.extents[label] != 1)
 
-    physical = tuple(
+    pa, pb, pc = tuple(
         norm(tuple(labels[axis] for axis in layout.order))
         for labels, layout in zip(
             (g.a_labels, g.b_labels, g.output_labels), layouts, strict=True
         )
     )
-    if physical[2] == norm(g.c_order):
-        a = (
-            "N"
-            if physical[0] == norm(g.a_order)
-            else "T"
-            if physical[0] == norm(g.batch_labels + g.k_labels + g.m_labels)
-            else None
-        )
-        b = (
-            "N"
-            if physical[1] == norm(g.b_order)
-            else "T"
-            if physical[1] == norm(g.batch_labels + g.n_labels + g.k_labels)
-            else None
-        )
-        return None if a is None or b is None else "direct-" + a + b
-    if physical[2] == norm(g.batch_labels + g.n_labels + g.m_labels):
-        left = (
-            "N"
-            if physical[1] == norm(g.batch_labels + g.n_labels + g.k_labels)
-            else "T"
-            if physical[1] == norm(g.batch_labels + g.k_labels + g.n_labels)
-            else None
-        )
-        right = (
-            "N"
-            if physical[0] == norm(g.batch_labels + g.k_labels + g.m_labels)
-            else "T"
-            if physical[0] == norm(g.batch_labels + g.m_labels + g.k_labels)
-            else None
-        )
-        return None if left is None or right is None else "direct-swap-" + left + right
-    return None
+    b_set = frozenset(norm(g.batch_labels))
+    m_set = frozenset(norm(g.m_labels))
+    n_set = frozenset(norm(g.n_labels))
+    k_set = frozenset(norm(g.k_labels))
+    nb, nm, nn, nk = len(b_set), len(m_set), len(n_set), len(k_set)
+
+    # The output's physical layout fixes the required batch, m, and n orders.
+    b_ord = pc[:nb]
+    if frozenset(b_ord) != b_set:
+        return None
+    rem_c = pc[nb:]
+    if frozenset(rem_c[:nm]) == m_set and frozenset(rem_c[nm:]) == n_set:
+        m_ord, n_ord = rem_c[:nm], rem_c[nm:]
+        swapped = False
+    elif frozenset(rem_c[:nn]) == n_set and frozenset(rem_c[nn:]) == m_set:
+        n_ord, m_ord = rem_c[:nn], rem_c[nn:]
+        swapped = True
+    else:
+        return None
+
+    if pa[:nb] != b_ord or pb[:nb] != b_ord:
+        return None
+    rem_a, rem_b = pa[nb:], pb[nb:]
+
+    if not swapped:
+        if rem_a[:nm] == m_ord and frozenset(rem_a[nm:]) == k_set:
+            a_flag, k_ord = "N", rem_a[nm:]
+        elif frozenset(rem_a[:nk]) == k_set and rem_a[nk:] == m_ord:
+            a_flag, k_ord = "T", rem_a[:nk]
+        else:
+            return None
+        if rem_b[:nk] == k_ord and rem_b[nk:] == n_ord:
+            b_flag = "N"
+        elif rem_b[:nn] == n_ord and rem_b[nn:] == k_ord:
+            b_flag = "T"
+        else:
+            return None
+        return "direct-" + a_flag + b_flag
+
+    # Swapped output C[batch, n, m] = op(B) @ op(A).
+    if rem_b[:nn] == n_ord and frozenset(rem_b[nn:]) == k_set:
+        left, k_ord = "N", rem_b[nn:]
+    elif frozenset(rem_b[:nk]) == k_set and rem_b[nk:] == n_ord:
+        left, k_ord = "T", rem_b[:nk]
+    else:
+        return None
+    if rem_a[:nk] == k_ord and rem_a[nk:] == m_ord:
+        right = "N"
+    elif rem_a[:nm] == m_ord and rem_a[nm:] == k_ord:
+        right = "T"
+    else:
+        return None
+    return "direct-swap-" + left + right
