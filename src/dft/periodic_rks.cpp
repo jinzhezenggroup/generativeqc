@@ -133,6 +133,217 @@ inline void becke_step_deriv12(double mu, unsigned iterations, double& s_out, do
   d2s_dmu2_out = -0.5 * d2x;
 }
 
+/** Evaluate normalized Becke cell weights cell_w[0..m-1] for one periodic grid point.
+ *
+ * Uses a monotone linear-space pivot screen (every Becke factor s_ab lies in [0, 1], so
+ * an image whose partial product drops below 1e-30 cannot recover above 1e-30) with an
+ * automatic exact log-space fallback whenever max_a P_a < 1e-12. This preserves full
+ * double-precision parity (< 1e-15) against the full O(m^2) log-space product while
+ * reducing pair work from O(m^2) to O(k * m) with k << m in dense periodic cells.
+ */
+inline bool evaluate_periodic_becke_weights(const PeriodicBeckeCluster& cluster,
+                                            const std::vector<double>& dists, bool extra_owner,
+                                            std::size_t owner,
+                                            const std::array<double, 3>& owner_shifted,
+                                            unsigned iters, std::vector<double>& cell_w,
+                                            std::vector<double>& scratch_log) {
+  const std::size_t m_base = cluster.images.size();
+  const std::size_t m = extra_owner ? (m_base + 1u) : m_base;
+  if (m == 0u) return false;
+  if (m == 1u) {
+    cell_w[0] = 1.0;
+    return true;
+  }
+  const std::size_t nat = cluster.nat;
+  constexpr double kDeadThreshold = 1.0e-30;
+
+  auto pair_s_ab = [&](std::size_t a, std::size_t b) noexcept -> double {
+    if (a < m_base && b < m_base) {
+      const double inv_rab = cluster.inv_rab[a * m_base + b];
+      if (inv_rab == 0.0) return 1.0;
+      const double mu = std::clamp((dists[a] - dists[b]) * inv_rab, -1.0, 1.0);
+      if (mu <= -1.0) return 1.0;
+      if (mu >= 1.0) return 0.0;
+      const double aij = cluster.pair_a_adj[a * m_base + b];
+      const double nu = mu + aij * (1.0 - mu * mu);
+      return std::clamp(becke_step(nu, iters), 0.0, 1.0);
+    }
+    const bool a_is_extra = (a == m_base);
+    const std::size_t idx_b = a_is_extra ? b : a;
+    const auto& imb = cluster.images[idx_b];
+    const double dx = owner_shifted[0] - imb.pos[0];
+    const double dy = owner_shifted[1] - imb.pos[1];
+    const double dz = owner_shifted[2] - imb.pos[2];
+    const double rab = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (rab < kZeroDistEps) return 1.0;
+    const double ra = a_is_extra ? dists[m_base] : dists[idx_b];
+    const double rb = a_is_extra ? dists[idx_b] : dists[m_base];
+    const double mu = std::clamp((ra - rb) / rab, -1.0, 1.0);
+    if (mu <= -1.0) return 1.0;
+    if (mu >= 1.0) return 0.0;
+    const double aij = a_is_extra ? cluster.a_adj_atom[owner * nat + imb.atom]
+                                  : cluster.a_adj_atom[imb.atom * nat + owner];
+    const double nu = mu + aij * (1.0 - mu * mu);
+    return std::clamp(becke_step(nu, iters), 0.0, 1.0);
+  };
+
+  // Stage 1: select up to 4 nearest images as screening pivots in O(m).
+  constexpr std::size_t kMaxPivots = 4u;
+  std::size_t pivots[kMaxPivots]{};
+  double pivot_d[kMaxPivots]{};
+  std::size_t n_pivots = 0u;
+  const std::size_t target_pivots = std::min<std::size_t>(kMaxPivots, m);
+  for (std::size_t a = 0; a < m; ++a) {
+    const double da = dists[a];
+    if (n_pivots < target_pivots) {
+      std::size_t pos = n_pivots++;
+      while (pos > 0u && da < pivot_d[pos - 1u]) {
+        pivots[pos] = pivots[pos - 1u];
+        pivot_d[pos] = pivot_d[pos - 1u];
+        --pos;
+      }
+      pivots[pos] = a;
+      pivot_d[pos] = da;
+    } else if (da < pivot_d[target_pivots - 1u]) {
+      std::size_t pos = target_pivots - 1u;
+      while (pos > 0u && da < pivot_d[pos - 1u]) {
+        pivots[pos] = pivots[pos - 1u];
+        pivot_d[pos] = pivot_d[pos - 1u];
+        --pos;
+      }
+      pivots[pos] = a;
+      pivot_d[pos] = da;
+    }
+  }
+
+  std::fill(cell_w.begin(), cell_w.begin() + static_cast<std::ptrdiff_t>(m), 1.0);
+  for (std::size_t pi = 0; pi < n_pivots; ++pi) {
+    const std::size_t p = pivots[pi];
+    for (std::size_t a = 0; a < m; ++a) {
+      if (a == p || cell_w[a] <= kDeadThreshold) continue;
+      cell_w[a] *= pair_s_ab(a, p);
+    }
+  }
+
+  // Stage 2: finish exact products over non-pivot images only for surviving images.
+  double max_p = 0.0;
+  for (std::size_t a = 0; a < m; ++a) {
+    double pa = cell_w[a];
+    if (pa <= kDeadThreshold) {
+      cell_w[a] = 0.0;
+      continue;
+    }
+    if (a < m_base) {
+      const double ra = dists[a];
+      const double* inv_row = cluster.inv_rab.data() + a * m_base;
+      const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
+      for (std::size_t b = 0; b < m_base; ++b) {
+        if (b == a) continue;
+        bool is_piv = false;
+        for (std::size_t pi = 0; pi < n_pivots; ++pi) {
+          if (b == pivots[pi]) {
+            is_piv = true;
+            break;
+          }
+        }
+        if (is_piv) continue;
+        const double inv_rab = inv_row[b];
+        if (inv_rab == 0.0) continue;
+        const double mu = (ra - dists[b]) * inv_rab;
+        if (mu <= -1.0) continue;
+        if (mu >= 1.0) {
+          pa = 0.0;
+          break;
+        }
+        const double nu = mu + adj_row[b] * (1.0 - mu * mu);
+        pa *= std::clamp(becke_step(nu, iters), 0.0, 1.0);
+        if (pa <= kDeadThreshold) {
+          pa = 0.0;
+          break;
+        }
+      }
+      if (extra_owner && pa > kDeadThreshold) {
+        bool extra_is_piv = false;
+        for (std::size_t pi = 0; pi < n_pivots; ++pi) {
+          if (pivots[pi] == m_base) {
+            extra_is_piv = true;
+            break;
+          }
+        }
+        if (!extra_is_piv) {
+          pa *= pair_s_ab(a, m_base);
+          if (pa <= kDeadThreshold) pa = 0.0;
+        }
+      }
+    } else {
+      for (std::size_t b = 0; b < m_base; ++b) {
+        bool is_piv = false;
+        for (std::size_t pi = 0; pi < n_pivots; ++pi) {
+          if (b == pivots[pi]) {
+            is_piv = true;
+            break;
+          }
+        }
+        if (is_piv) continue;
+        pa *= pair_s_ab(m_base, b);
+        if (pa <= kDeadThreshold) {
+          pa = 0.0;
+          break;
+        }
+      }
+    }
+    cell_w[a] = pa;
+    if (pa > max_p) max_p = pa;
+  }
+
+  // Require max_p >= 1e-12 so kDeadThreshold / max_p <= 1e-18 (strictly below FP64 epsilon).
+  if (max_p >= 1.0e-12 && std::isfinite(max_p)) {
+    double p_sum = 0.0;
+    for (std::size_t a = 0; a < m; ++a) p_sum += cell_w[a];
+    if (!(p_sum > 0.0) || !std::isfinite(p_sum)) return false;
+    const double inv_p_sum = 1.0 / p_sum;
+    for (std::size_t a = 0; a < m; ++a) cell_w[a] *= inv_p_sum;
+    return true;
+  }
+
+  // Exact log-space fallback for extreme near-degenerate geometries where max_p < 1e-12.
+  std::fill(scratch_log.begin(), scratch_log.begin() + static_cast<std::ptrdiff_t>(m), 0.0);
+  for (std::size_t a = 0; a < m_base; ++a) {
+    const double ra = dists[a];
+    const double* inv_row = cluster.inv_rab.data() + a * m_base;
+    const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
+    for (std::size_t b = 0; b < a; ++b) {
+      const double inv_rab = inv_row[b];
+      if (inv_rab == 0.0) continue;
+      const double mu = std::clamp((ra - dists[b]) * inv_rab, -1.0, 1.0);
+      const double nu = mu + adj_row[b] * (1.0 - mu * mu);
+      const double s_ab = std::clamp(becke_step(nu, iters), 0.0, 1.0);
+      scratch_log[a] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
+      scratch_log[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
+    }
+  }
+  if (extra_owner) {
+    for (std::size_t b = 0; b < m_base; ++b) {
+      const double s_ab = pair_s_ab(m_base, b);
+      scratch_log[m_base] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
+      scratch_log[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
+    }
+  }
+  double max_logp = -std::numeric_limits<double>::infinity();
+  for (std::size_t a = 0; a < m; ++a) max_logp = std::max(max_logp, scratch_log[a]);
+  if (!std::isfinite(max_logp) || max_logp < -1.0e200) return false;
+  double p_sum = 0.0;
+  for (std::size_t a = 0; a < m; ++a) {
+    const double shift = scratch_log[a] - max_logp;
+    cell_w[a] = (shift > -700.0) ? std::exp(shift) : 0.0;
+    p_sum += cell_w[a];
+  }
+  if (!(p_sum > 0.0) || !std::isfinite(p_sum)) return false;
+  const double inv_p_sum = 1.0 / p_sum;
+  for (std::size_t a = 0; a < m; ++a) cell_w[a] *= inv_p_sum;
+  return true;
+}
+
 }  // namespace
 
 namespace detail {
@@ -320,6 +531,7 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
     out_osh.reserve(3u * (end - begin));
 
     std::vector<double> dists(m_base + 1u, 0.0);
+    std::vector<double> cell_w(m_base + 1u, 0.0);
     std::vector<double> cell_p(m_base + 1u, 0.0);
 
     for (std::size_t idx = begin; idx < end; ++idx) {
@@ -360,54 +572,16 @@ bool build_periodic_becke_grid(const core::PeriodicCell& cell, const core::Syste
         }
       }
       const bool extra_owner = (owner_local_idx == std::numeric_limits<std::size_t>::max());
-      const std::size_t m = extra_owner ? (m_base + 1u) : m_base;
       if (extra_owner) {
         owner_local_idx = m_base;
         dists[m_base] = r_owner;
       }
 
-      std::fill(cell_p.begin(), cell_p.begin() + static_cast<std::ptrdiff_t>(m), 0.0);
-      for (std::size_t a = 0; a < m_base; ++a) {
-        const double ra = dists[a];
-        const double* inv_row = cluster.inv_rab.data() + a * m_base;
-        const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
-        for (std::size_t b = 0; b < a; ++b) {
-          const double inv_rab = inv_row[b];
-          if (inv_rab == 0.0) continue;
-          const double mu = std::clamp((ra - dists[b]) * inv_rab, -1.0, 1.0);
-          const double nu = mu + adj_row[b] * (1.0 - mu * mu);
-          const double s_ab = std::clamp(becke_step(nu, iters), 0.0, 1.0);
-          cell_p[a] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
-          cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
-        }
+      if (!evaluate_periodic_becke_weights(cluster, dists, extra_owner, owner, owner_shifted, iters,
+                                           cell_w, cell_p)) {
+        continue;
       }
-      if (extra_owner) {
-        const double ra = dists[m_base];
-        for (std::size_t b = 0; b < m_base; ++b) {
-          const auto& imb = cluster.images[b];
-          const double dx = owner_shifted[0] - imb.pos[0];
-          const double dy = owner_shifted[1] - imb.pos[1];
-          const double dz = owner_shifted[2] - imb.pos[2];
-          const double rab = std::sqrt(dx * dx + dy * dy + dz * dz);
-          if (rab < kZeroDistEps) continue;
-          const double mu = std::clamp((ra - dists[b]) / rab, -1.0, 1.0);
-          const double aij = cluster.a_adj_atom[owner * nat + imb.atom];
-          const double nu = mu + aij * (1.0 - mu * mu);
-          const double s_ab = std::clamp(becke_step(nu, iters), 0.0, 1.0);
-          cell_p[m_base] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
-          cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
-        }
-      }
-
-      const double max_log =
-          *std::max_element(cell_p.begin(), cell_p.begin() + static_cast<std::ptrdiff_t>(m));
-      double p_sum = 0.0;
-      for (std::size_t a = 0; a < m; ++a) {
-        cell_p[a] = std::exp(cell_p[a] - max_log);
-        p_sum += cell_p[a];
-      }
-      if (!(p_sum > 0.0) || !std::isfinite(p_sum)) continue;
-      const double w_becke = cell_p[owner_local_idx] / p_sum;
+      const double w_becke = cell_w[owner_local_idx];
       const double w_tot = pt[3] * w_becke;
       // Preserve negative weights present in high-order Lebedev angular rules.
       if (std::abs(w_tot) <= kBeckeWeightFloor) continue;
@@ -1641,49 +1815,10 @@ bool evaluate_periodic_pbe_xc_derivatives(
         dists[m_base] = r_owner;
       }
       if (m <= 1u) continue;
-
-      std::fill(cell_p.begin(), cell_p.begin() + static_cast<std::ptrdiff_t>(m), 0.0);
-      for (std::size_t a = 0; a < m_base; ++a) {
-        const double ra = dists[a];
-        const double* inv_row = cluster.inv_rab.data() + a * m_base;
-        const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
-        for (std::size_t b = 0; b < a; ++b) {
-          const double inv_rab = inv_row[b];
-          if (inv_rab == 0.0) continue;
-          const double mu = std::clamp((ra - dists[b]) * inv_rab, -1.0, 1.0);
-          const double nu = mu + adj_row[b] * (1.0 - mu * mu);
-          const double s_ab = std::clamp(becke_step(nu, iters), 0.0, 1.0);
-          cell_p[a] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
-          cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
-        }
+      if (!evaluate_periodic_becke_weights(cluster, dists, extra_owner, owner, owner_shifted, iters,
+                                           cell_w, cell_p)) {
+        continue;
       }
-      if (extra_owner) {
-        const double ra = dists[m_base];
-        for (std::size_t b = 0; b < m_base; ++b) {
-          const auto& imb = cluster.images[b];
-          const double dx = owner_shifted[0] - imb.pos[0];
-          const double dy = owner_shifted[1] - imb.pos[1];
-          const double dz = owner_shifted[2] - imb.pos[2];
-          const double rab = std::sqrt(dx * dx + dy * dy + dz * dz);
-          if (rab < kZeroDistEps) continue;
-          const double mu = std::clamp((ra - dists[b]) / rab, -1.0, 1.0);
-          const double aij = cluster.a_adj_atom[owner * nat + imb.atom];
-          const double nu = mu + aij * (1.0 - mu * mu);
-          const double s_ab = std::clamp(becke_step(nu, iters), 0.0, 1.0);
-          cell_p[m_base] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
-          cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
-        }
-      }
-      const double max_log =
-          *std::max_element(cell_p.begin(), cell_p.begin() + static_cast<std::ptrdiff_t>(m));
-      double p_sum = 0.0;
-      for (std::size_t a = 0; a < m; ++a) {
-        cell_w[a] = std::exp(cell_p[a] - max_log);
-        p_sum += cell_w[a];
-      }
-      if (!(p_sum > 0.0) || !std::isfinite(p_sum)) continue;
-      const double inv_p_sum = 1.0 / p_sum;
-      for (std::size_t a = 0; a < m; ++a) cell_w[a] *= inv_p_sum;
 
       auto accumulate_pair = [&](std::size_t a, std::size_t b, std::size_t atom_a,
                                  std::size_t atom_b, const std::array<double, 3>& pos_a,
@@ -1762,13 +1897,18 @@ bool evaluate_periodic_pbe_xc_derivatives(
         }
       };
 
+      // Visit only pairs where at least one endpoint is active (owner or cell_w > 1e-18).
       for (std::size_t a = 0; a < m_base; ++a) {
+        if (a != owner_local_idx && cell_w[a] <= 1.0e-18) continue;
         const auto& ima = cluster.images[a];
         const double* inv_row = cluster.inv_rab.data() + a * m_base;
         const double* inv2_row = cluster.inv_rab2.data() + a * m_base;
         const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
         const double* vec_row = cluster.rab_vec.data() + 3u * a * m_base;
-        for (std::size_t b = 0; b < a; ++b) {
+        for (std::size_t b = 0; b < m_base; ++b) {
+          if (b == a) continue;
+          const bool b_active = (b == owner_local_idx || cell_w[b] > 1.0e-18);
+          if (b_active && b > a) continue;
           const auto& imb = cluster.images[b];
           accumulate_pair(a, b, ima.atom, imb.atom, ima.pos, imb.pos, vec_row[3u * b],
                           vec_row[3u * b + 1u], vec_row[3u * b + 2u], inv_row[b], inv2_row[b],
@@ -3364,51 +3504,10 @@ bool evaluate_periodic_kpoints_xc_derivatives(
         dists[m_base] = r_owner;
       }
       if (m_tot <= 1u) continue;
-
-      std::fill(cell_p.begin(), cell_p.begin() + static_cast<std::ptrdiff_t>(m_tot), 0.0);
-      for (std::size_t a = 0; a < m_base; ++a) {
-        const double ra = dists[a];
-        const double* inv_row = cluster.inv_rab.data() + a * m_base;
-        const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
-        for (std::size_t b = 0; b < a; ++b) {
-          const double inv_rab = inv_row[b];
-          if (inv_rab == 0.0) continue;
-          const double mu = std::clamp((ra - dists[b]) * inv_rab, -1.0, 1.0);
-          const double nu = mu + adj_row[b] * (1.0 - mu * mu);
-          const double s_ab = std::clamp(becke_step(nu, iters), 0.0, 1.0);
-          cell_p[a] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
-          cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
-        }
+      if (!evaluate_periodic_becke_weights(cluster, dists, extra_owner, owner, owner_shifted, iters,
+                                           cell_w, cell_p)) {
+        continue;
       }
-      if (extra_owner) {
-        const double ra = dists[m_base];
-        for (std::size_t b = 0; b < m_base; ++b) {
-          const auto& imb = cluster.images[b];
-          const double dx = owner_shifted[0] - imb.pos[0];
-          const double dy = owner_shifted[1] - imb.pos[1];
-          const double dz = owner_shifted[2] - imb.pos[2];
-          const double rab = std::sqrt(dx * dx + dy * dy + dz * dz);
-          if (rab < kZeroDistEps) continue;
-          const double mu = std::clamp((ra - dists[b]) / rab, -1.0, 1.0);
-          const double nu = mu + cluster.a_adj_atom[owner * nat + imb.atom] * (1.0 - mu * mu);
-          const double s_ab = std::clamp(becke_step(nu, iters), 0.0, 1.0);
-          cell_p[m_base] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
-          cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
-        }
-      }
-
-      double max_logp = -std::numeric_limits<double>::infinity();
-      for (std::size_t a = 0; a < m_tot; ++a) max_logp = std::max(max_logp, cell_p[a]);
-      if (!std::isfinite(max_logp) || max_logp < -1.0e200) continue;
-      double sum_p = 0.0;
-      for (std::size_t a = 0; a < m_tot; ++a) {
-        const double shift = cell_p[a] - max_logp;
-        cell_w[a] = (shift > -700.0) ? std::exp(shift) : 0.0;
-        sum_p += cell_w[a];
-      }
-      if (!(sum_p > 0.0)) continue;
-      const double inv_sum_p = 1.0 / sum_p;
-      for (std::size_t a = 0; a < m_tot; ++a) cell_w[a] *= inv_sum_p;
       if (cell_w[owner_local_idx] <= kBeckeWeightFloor) continue;
 
       auto accumulate_pair = [&](std::size_t a, std::size_t b, std::size_t atom_a,
@@ -3481,13 +3580,18 @@ bool evaluate_periodic_kpoints_xc_derivatives(
         }
       };
 
+      // Visit only pairs where at least one endpoint is active (owner or cell_w >= 1e-18).
       for (std::size_t a = 0; a < m_base; ++a) {
+        if (a != owner_local_idx && cell_w[a] < 1.0e-18) continue;
         const auto& ima = cluster.images[a];
         const double* inv_row = cluster.inv_rab.data() + a * m_base;
         const double* inv2_row = cluster.inv_rab2.data() + a * m_base;
         const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
         const double* vec_row = cluster.rab_vec.data() + 3u * a * m_base;
-        for (std::size_t b = 0; b < a; ++b) {
+        for (std::size_t b = 0; b < m_base; ++b) {
+          if (b == a) continue;
+          const bool b_active = (b == owner_local_idx || cell_w[b] >= 1.0e-18);
+          if (b_active && b > a) continue;
           const auto& imb = cluster.images[b];
           accumulate_pair(a, b, ima.atom, imb.atom, ima.pos, imb.pos, vec_row[3u * b],
                           vec_row[3u * b + 1u], vec_row[3u * b + 2u], inv_row[b], inv2_row[b],
@@ -6565,241 +6669,201 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
         owner_local_idx = m_base;
         dists[m_base] = r_owner;
       }
-      if (m_tot > 1u) {
-        std::fill(cell_p.begin(), cell_p.begin() + static_cast<std::ptrdiff_t>(m_tot), 0.0);
-        for (std::size_t a = 0; a < m_base; ++a) {
-          const double ra = dists[a];
-          const double* inv_row = cluster.inv_rab.data() + a * m_base;
-          const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
-          for (std::size_t b = 0; b < a; ++b) {
-            const double inv_rab = inv_row[b];
-            if (inv_rab == 0.0) continue;
-            const double mu = std::clamp((ra - dists[b]) * inv_rab, -1.0, 1.0);
-            const double nu = mu + adj_row[b] * (1.0 - mu * mu);
-            const double s_ab = std::clamp(becke_step(nu, becke_iters), 0.0, 1.0);
-            cell_p[a] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
-            cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
-          }
-        }
-        if (extra_owner) {
-          const double ra = dists[m_base];
-          for (std::size_t b = 0; b < m_base; ++b) {
-            const auto& imb = cluster.images[b];
-            const double dx = owner_shifted[0] - imb.pos[0];
-            const double dy = owner_shifted[1] - imb.pos[1];
-            const double dz = owner_shifted[2] - imb.pos[2];
-            const double rab = std::sqrt(dx * dx + dy * dy + dz * dz);
-            if (rab < kZeroDistEps) continue;
-            const double mu = std::clamp((ra - dists[b]) / rab, -1.0, 1.0);
-            const double nu = mu + cluster.a_adj_atom[owner * nat + imb.atom] * (1.0 - mu * mu);
-            const double s_ab = std::clamp(becke_step(nu, becke_iters), 0.0, 1.0);
-            cell_p[m_base] += (s_ab > 0.0) ? std::log(s_ab) : -1.0e300;
-            cell_p[b] += (s_ab < 1.0) ? std::log1p(-s_ab) : -1.0e300;
-          }
-        }
-        double max_logp = -std::numeric_limits<double>::infinity();
-        for (std::size_t a = 0; a < m_tot; ++a) max_logp = std::max(max_logp, cell_p[a]);
-        if (std::isfinite(max_logp) && max_logp > -1.0e200) {
-          double sum_p = 0.0;
+      if (m_tot > 1u &&
+          evaluate_periodic_becke_weights(cluster, dists, extra_owner, owner, owner_shifted,
+                                          becke_iters, cell_w, cell_p)) {
+        if (cell_w[owner_local_idx] > kBeckeWeightFloor) {
+          active_images.clear();
+          std::fill(active_slot.begin(), active_slot.begin() + static_cast<std::ptrdiff_t>(m_tot),
+                    -1);
           for (std::size_t a = 0; a < m_tot; ++a) {
-            const double shift = cell_p[a] - max_logp;
-            cell_w[a] = (shift > -700.0) ? std::exp(shift) : 0.0;
-            sum_p += cell_w[a];
+            if (a == owner_local_idx || cell_w[a] > 1.0e-14) {
+              active_slot[a] = static_cast<int>(active_images.size());
+              active_images.push_back(a);
+            }
           }
-          if (sum_p > 0.0) {
-            const double inv_sum_p = 1.0 / sum_p;
-            for (std::size_t a = 0; a < m_tot; ++a) cell_w[a] *= inv_sum_p;
-            if (cell_w[owner_local_idx] > kBeckeWeightFloor) {
-              active_images.clear();
-              std::fill(active_slot.begin(),
-                        active_slot.begin() + static_cast<std::ptrdiff_t>(m_tot), -1);
-              for (std::size_t a = 0; a < m_tot; ++a) {
-                if (a == owner_local_idx || cell_w[a] > 1.0e-14) {
-                  active_slot[a] = static_cast<int>(active_images.size());
-                  active_images.push_back(a);
+          const std::size_t n_act = active_images.size();
+          dl_active.assign(n_act * nmodes, {0.0, 0.0});
+
+          auto accum_becke_pair = [&](std::size_t a, std::size_t b, std::size_t atom_a,
+                                      std::size_t atom_b, const std::array<double, 3>& pos_a,
+                                      const std::array<double, 3>& pos_b,
+                                      const std::complex<double>& ea,
+                                      const std::complex<double>& eb, double rab_x, double rab_y,
+                                      double rab_z, double inv_rab, double a_adj) {
+            if (inv_rab == 0.0) return;
+            const int sa = active_slot[a];
+            const int sb = active_slot[b];
+            if (sa < 0 && sb < 0) return;
+            const double coef_a = ((a == owner_local_idx) ? 1.0 : 0.0) - cell_w[a];
+            const double coef_b = ((b == owner_local_idx) ? 1.0 : 0.0) - cell_w[b];
+            const double ra = dists[a];
+            const double rb = dists[b];
+            const double mu = std::clamp((ra - rb) * inv_rab, -1.0, 1.0);
+            const double nu = mu + a_adj * (1.0 - mu * mu);
+            double s_ab = 0.0, ds_dnu = 0.0, d2s_dnu2 = 0.0;
+            becke_step_deriv12(nu, becke_iters, s_ab, ds_dnu, d2s_dnu2);
+            if (ds_dnu == 0.0 && d2s_dnu2 == 0.0) return;
+            const double dnu_dmu = 1.0 - 2.0 * a_adj * mu;
+            const double s1 = ds_dnu * dnu_dmu;
+            const double s2 = d2s_dnu2 * dnu_dmu * dnu_dmu + ds_dnu * (-2.0 * a_adj);
+            double fa1 = 0.0, fa2 = 0.0, fb1 = 0.0, fb2 = 0.0;
+            if (s_ab > 1.0e-15) {
+              fa1 = s1 / s_ab;
+              fa2 = s2 / s_ab - fa1 * fa1;
+            }
+            if (1.0 - s_ab > 1.0e-15) {
+              fb1 = -s1 / (1.0 - s_ab);
+              fb2 = -s2 / (1.0 - s_ab) - fb1 * fb1;
+            }
+            const double c1 = coef_a * fa1 + coef_b * fb1;
+            const double c2 = coef_a * fa2 + coef_b * fb2;
+
+            // Collect up to 3 distinct atoms in {atom_a, atom_b, owner} with deduplicated
+            // relative-displacement +q phase weights cu (P_a - P_o), cv (P_b - P_o), cR
+            // (P_a - P_b).
+            std::size_t inv_at[3]{};
+            std::size_t n_inv = 0u;
+            auto add_at = [&](std::size_t at) {
+              for (std::size_t k = 0; k < n_inv; ++k) {
+                if (inv_at[k] == at) return;
+              }
+              inv_at[n_inv++] = at;
+            };
+            add_at(atom_a);
+            add_at(atom_b);
+            add_at(owner);
+
+            std::complex<double> cu[3]{}, cv[3]{}, cR[3]{};
+            for (std::size_t k = 0; k < n_inv; ++k) {
+              const std::size_t at = inv_at[k];
+              if (at == atom_a) cu[k] += ea;
+              if (at == owner) cu[k] -= e_o;
+              if (at == atom_b) cv[k] += eb;
+              if (at == owner) cv[k] -= e_o;
+              cR[k] = cu[k] - cv[k];
+            }
+            // Note: if a == owner_local_idx then pos_a == owner_shifted and ea == e_o, so
+            // cu == 0.
+            const double ua[3]{
+                (ra > kZeroDistEps) ? (r[0] - pos_a[0]) / ra : 0.0,
+                (ra > kZeroDistEps) ? (r[1] - pos_a[1]) / ra : 0.0,
+                (ra > kZeroDistEps) ? (r[2] - pos_a[2]) / ra : 0.0,
+            };
+            const double ub[3]{
+                (rb > kZeroDistEps) ? (r[0] - pos_b[0]) / rb : 0.0,
+                (rb > kZeroDistEps) ? (r[1] - pos_b[1]) / rb : 0.0,
+                (rb > kZeroDistEps) ? (r[2] - pos_b[2]) / rb : 0.0,
+            };
+            const double eab[3]{rab_x * inv_rab, rab_y * inv_rab, rab_z * inv_rab};
+
+            std::size_t modes_loc[9]{};
+            std::complex<double> dmu_loc[9]{}, dR_loc[9]{};
+            std::size_t k_of[9]{};
+            int ax_of[9]{};
+            std::size_t n_loc = 0u;
+            for (std::size_t k = 0; k < n_inv; ++k) {
+              for (int ax = 0; ax < 3; ++ax) {
+                const std::size_t mode = 3u * inv_at[k] + static_cast<std::size_t>(ax);
+                const auto dra = -cu[k] * ua[ax];
+                const auto drb = -cv[k] * ub[ax];
+                const auto dR = cR[k] * eab[ax];
+                const auto dmu = (dra - drb - mu * dR) * inv_rab;
+                modes_loc[n_loc] = mode;
+                dmu_loc[n_loc] = dmu;
+                dR_loc[n_loc] = dR;
+                k_of[n_loc] = k;
+                ax_of[n_loc] = ax;
+                ++n_loc;
+                if (c1 != 0.0) w_lambda[mode] += c1 * dmu;
+                if (sa >= 0 && fa1 != 0.0) {
+                  dl_active[static_cast<std::size_t>(sa) * nmodes + mode] += fa1 * dmu;
+                }
+                if (sb >= 0 && fb1 != 0.0) {
+                  dl_active[static_cast<std::size_t>(sb) * nmodes + mode] += fb1 * dmu;
                 }
               }
-              const std::size_t n_act = active_images.size();
-              dl_active.assign(n_act * nmodes, {0.0, 0.0});
-
-              auto accum_becke_pair =
-                  [&](std::size_t a, std::size_t b, std::size_t atom_a, std::size_t atom_b,
-                      const std::array<double, 3>& pos_a, const std::array<double, 3>& pos_b,
-                      const std::complex<double>& ea, const std::complex<double>& eb, double rab_x,
-                      double rab_y, double rab_z, double inv_rab, double a_adj) {
-                    if (inv_rab == 0.0) return;
-                    const int sa = active_slot[a];
-                    const int sb = active_slot[b];
-                    if (sa < 0 && sb < 0) return;
-                    const double coef_a = ((a == owner_local_idx) ? 1.0 : 0.0) - cell_w[a];
-                    const double coef_b = ((b == owner_local_idx) ? 1.0 : 0.0) - cell_w[b];
-                    const double ra = dists[a];
-                    const double rb = dists[b];
-                    const double mu = std::clamp((ra - rb) * inv_rab, -1.0, 1.0);
-                    const double nu = mu + a_adj * (1.0 - mu * mu);
-                    double s_ab = 0.0, ds_dnu = 0.0, d2s_dnu2 = 0.0;
-                    becke_step_deriv12(nu, becke_iters, s_ab, ds_dnu, d2s_dnu2);
-                    if (ds_dnu == 0.0 && d2s_dnu2 == 0.0) return;
-                    const double dnu_dmu = 1.0 - 2.0 * a_adj * mu;
-                    const double s1 = ds_dnu * dnu_dmu;
-                    const double s2 = d2s_dnu2 * dnu_dmu * dnu_dmu + ds_dnu * (-2.0 * a_adj);
-                    double fa1 = 0.0, fa2 = 0.0, fb1 = 0.0, fb2 = 0.0;
-                    if (s_ab > 1.0e-15) {
-                      fa1 = s1 / s_ab;
-                      fa2 = s2 / s_ab - fa1 * fa1;
-                    }
-                    if (1.0 - s_ab > 1.0e-15) {
-                      fb1 = -s1 / (1.0 - s_ab);
-                      fb2 = -s2 / (1.0 - s_ab) - fb1 * fb1;
-                    }
-                    const double c1 = coef_a * fa1 + coef_b * fb1;
-                    const double c2 = coef_a * fa2 + coef_b * fb2;
-
-                    // Collect up to 3 distinct atoms in {atom_a, atom_b, owner} with deduplicated
-                    // relative-displacement +q phase weights cu (P_a - P_o), cv (P_b - P_o), cR
-                    // (P_a - P_b).
-                    std::size_t inv_at[3]{};
-                    std::size_t n_inv = 0u;
-                    auto add_at = [&](std::size_t at) {
-                      for (std::size_t k = 0; k < n_inv; ++k) {
-                        if (inv_at[k] == at) return;
-                      }
-                      inv_at[n_inv++] = at;
-                    };
-                    add_at(atom_a);
-                    add_at(atom_b);
-                    add_at(owner);
-
-                    std::complex<double> cu[3]{}, cv[3]{}, cR[3]{};
-                    for (std::size_t k = 0; k < n_inv; ++k) {
-                      const std::size_t at = inv_at[k];
-                      if (at == atom_a) cu[k] += ea;
-                      if (at == owner) cu[k] -= e_o;
-                      if (at == atom_b) cv[k] += eb;
-                      if (at == owner) cv[k] -= e_o;
-                      cR[k] = cu[k] - cv[k];
-                    }
-                    // Note: if a == owner_local_idx then pos_a == owner_shifted and ea == e_o, so
-                    // cu == 0.
-                    const double ua[3]{
-                        (ra > kZeroDistEps) ? (r[0] - pos_a[0]) / ra : 0.0,
-                        (ra > kZeroDistEps) ? (r[1] - pos_a[1]) / ra : 0.0,
-                        (ra > kZeroDistEps) ? (r[2] - pos_a[2]) / ra : 0.0,
-                    };
-                    const double ub[3]{
-                        (rb > kZeroDistEps) ? (r[0] - pos_b[0]) / rb : 0.0,
-                        (rb > kZeroDistEps) ? (r[1] - pos_b[1]) / rb : 0.0,
-                        (rb > kZeroDistEps) ? (r[2] - pos_b[2]) / rb : 0.0,
-                    };
-                    const double eab[3]{rab_x * inv_rab, rab_y * inv_rab, rab_z * inv_rab};
-
-                    std::size_t modes_loc[9]{};
-                    std::complex<double> dmu_loc[9]{}, dR_loc[9]{};
-                    std::size_t k_of[9]{};
-                    int ax_of[9]{};
-                    std::size_t n_loc = 0u;
-                    for (std::size_t k = 0; k < n_inv; ++k) {
-                      for (int ax = 0; ax < 3; ++ax) {
-                        const std::size_t mode = 3u * inv_at[k] + static_cast<std::size_t>(ax);
-                        const auto dra = -cu[k] * ua[ax];
-                        const auto drb = -cv[k] * ub[ax];
-                        const auto dR = cR[k] * eab[ax];
-                        const auto dmu = (dra - drb - mu * dR) * inv_rab;
-                        modes_loc[n_loc] = mode;
-                        dmu_loc[n_loc] = dmu;
-                        dR_loc[n_loc] = dR;
-                        k_of[n_loc] = k;
-                        ax_of[n_loc] = ax;
-                        ++n_loc;
-                        if (c1 != 0.0) w_lambda[mode] += c1 * dmu;
-                        if (sa >= 0 && fa1 != 0.0) {
-                          dl_active[static_cast<std::size_t>(sa) * nmodes + mode] += fa1 * dmu;
-                        }
-                        if (sb >= 0 && fb1 != 0.0) {
-                          dl_active[static_cast<std::size_t>(sb) * nmodes + mode] += fb1 * dmu;
-                        }
-                      }
-                    }
-                    if (c1 == 0.0 && c2 == 0.0) return;
-                    const double inv_ra = (ra > kZeroDistEps) ? (1.0 / ra) : 0.0;
-                    const double inv_rb = (rb > kZeroDistEps) ? (1.0 / rb) : 0.0;
-                    for (std::size_t p = 0; p < n_loc; ++p) {
-                      const std::size_t mp = modes_loc[p];
-                      const std::size_t k1 = k_of[p];
-                      const int ax1 = ax_of[p];
-                      const auto cu1_c = std::conj(cu[k1]);
-                      const auto cv1_c = std::conj(cv[k1]);
-                      const auto cR1_c = std::conj(cR[k1]);
-                      const auto dmu1_c = std::conj(dmu_loc[p]);
-                      const auto dR1_c = std::conj(dR_loc[p]);
-                      for (std::size_t q = 0; q < n_loc; ++q) {
-                        const std::size_t mq = modes_loc[q];
-                        const std::size_t k2 = k_of[q];
-                        const int ax2 = ax_of[q];
-                        const double delta_ax = (ax1 == ax2) ? 1.0 : 0.0;
-                        const double hra = (delta_ax - ua[ax1] * ua[ax2]) * inv_ra;
-                        const double hrb = (delta_ax - ub[ax1] * ub[ax2]) * inv_rb;
-                        const double hR = (delta_ax - eab[ax1] * eab[ax2]) * inv_rab;
-                        const auto d2ra = cu1_c * cu[k2] * hra;
-                        const auto d2rb = cv1_c * cv[k2] * hrb;
-                        const auto d2R = cR1_c * cR[k2] * hR;
-                        const auto d2mu =
-                            (d2ra - d2rb - mu * d2R - dmu1_c * dR_loc[q] - dR1_c * dmu_loc[q]) *
-                            inv_rab;
-                        w_Lambda[mp * nmodes + mq] += c2 * dmu1_c * dmu_loc[q] + c1 * d2mu;
-                      }
-                    }
-                  };
-
-              for (std::size_t a = 0; a < m_base; ++a) {
-                const auto& ima = cluster.images[a];
-                const double* inv_row = cluster.inv_rab.data() + a * m_base;
-                const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
-                const double* vec_row = cluster.rab_vec.data() + 3u * a * m_base;
-                for (std::size_t b = 0; b < a; ++b) {
-                  const auto& imb = cluster.images[b];
-                  accum_becke_pair(a, b, ima.atom, imb.atom, ima.pos, imb.pos, img_phase_q[a],
-                                   img_phase_q[b], vec_row[3u * b], vec_row[3u * b + 1u],
-                                   vec_row[3u * b + 2u], inv_row[b], adj_row[b]);
-                }
+            }
+            if (c1 == 0.0 && c2 == 0.0) return;
+            const double inv_ra = (ra > kZeroDistEps) ? (1.0 / ra) : 0.0;
+            const double inv_rb = (rb > kZeroDistEps) ? (1.0 / rb) : 0.0;
+            for (std::size_t p = 0; p < n_loc; ++p) {
+              const std::size_t mp = modes_loc[p];
+              const std::size_t k1 = k_of[p];
+              const int ax1 = ax_of[p];
+              const auto cu1_c = std::conj(cu[k1]);
+              const auto cv1_c = std::conj(cv[k1]);
+              const auto cR1_c = std::conj(cR[k1]);
+              const auto dmu1_c = std::conj(dmu_loc[p]);
+              const auto dR1_c = std::conj(dR_loc[p]);
+              for (std::size_t q = 0; q < n_loc; ++q) {
+                const std::size_t mq = modes_loc[q];
+                const std::size_t k2 = k_of[q];
+                const int ax2 = ax_of[q];
+                const double delta_ax = (ax1 == ax2) ? 1.0 : 0.0;
+                const double hra = (delta_ax - ua[ax1] * ua[ax2]) * inv_ra;
+                const double hrb = (delta_ax - ub[ax1] * ub[ax2]) * inv_rb;
+                const double hR = (delta_ax - eab[ax1] * eab[ax2]) * inv_rab;
+                const auto d2ra = cu1_c * cu[k2] * hra;
+                const auto d2rb = cv1_c * cv[k2] * hrb;
+                const auto d2R = cR1_c * cR[k2] * hR;
+                const auto d2mu =
+                    (d2ra - d2rb - mu * d2R - dmu1_c * dR_loc[q] - dR1_c * dmu_loc[q]) * inv_rab;
+                w_Lambda[mp * nmodes + mq] += c2 * dmu1_c * dmu_loc[q] + c1 * d2mu;
               }
-              if (extra_owner) {
-                for (std::size_t b = 0; b < m_base; ++b) {
-                  const auto& imb = cluster.images[b];
-                  const double dx = owner_shifted[0] - imb.pos[0];
-                  const double dy = owner_shifted[1] - imb.pos[1];
-                  const double dz = owner_shifted[2] - imb.pos[2];
-                  const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
-                  if (d < kZeroDistEps) continue;
-                  accum_becke_pair(m_base, b, owner, imb.atom, owner_shifted, imb.pos, e_o,
-                                   img_phase_q[b], dx, dy, dz, 1.0 / d,
-                                   cluster.a_adj_atom[owner * nat + imb.atom]);
-                }
-              }
+            }
+          };
 
-              // Complete softmax 2nd derivative:
-              //   Lambda_{pq} += lambda_p^* lambda_q - Cov_W(dl_p, dl_q).
-              std::fill(mean_dl.begin(), mean_dl.end(), std::complex<double>{0.0, 0.0});
+          for (const std::size_t a : active_images) {
+            if (a >= m_base) continue;
+            const auto& ima = cluster.images[a];
+            const double* inv_row = cluster.inv_rab.data() + a * m_base;
+            const double* adj_row = cluster.pair_a_adj.data() + a * m_base;
+            const double* vec_row = cluster.rab_vec.data() + 3u * a * m_base;
+            for (std::size_t b = 0; b < m_base; ++b) {
+              if (b == a) continue;
+              if (active_slot[b] >= 0 && b > a) continue;
+              const auto& imb = cluster.images[b];
+              accum_becke_pair(a, b, ima.atom, imb.atom, ima.pos, imb.pos, img_phase_q[a],
+                               img_phase_q[b], vec_row[3u * b], vec_row[3u * b + 1u],
+                               vec_row[3u * b + 2u], inv_row[b], adj_row[b]);
+            }
+          }
+          if (extra_owner) {
+            for (std::size_t b = 0; b < m_base; ++b) {
+              const auto& imb = cluster.images[b];
+              const double dx = owner_shifted[0] - imb.pos[0];
+              const double dy = owner_shifted[1] - imb.pos[1];
+              const double dz = owner_shifted[2] - imb.pos[2];
+              const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+              if (d < kZeroDistEps) continue;
+              accum_becke_pair(m_base, b, owner, imb.atom, owner_shifted, imb.pos, e_o,
+                               img_phase_q[b], dx, dy, dz, 1.0 / d,
+                               cluster.a_adj_atom[owner * nat + imb.atom]);
+            }
+          }
+
+          // Complete softmax 2nd derivative:
+          //   Lambda_{pq} += lambda_p^* lambda_q - Cov_W(dl_p, dl_q).
+          std::fill(mean_dl.begin(), mean_dl.end(), std::complex<double>{0.0, 0.0});
+          for (std::size_t ci = 0; ci < n_act; ++ci) {
+            const double wc = cell_w[active_images[ci]];
+            if (wc == 0.0) continue;
+            const auto* dl_row = dl_active.data() + ci * nmodes;
+            for (std::size_t p = 0; p < nmodes; ++p) mean_dl[p] += wc * dl_row[p];
+          }
+          for (std::size_t p = 0; p < nmodes; ++p) {
+            const auto lp_c = std::conj(w_lambda[p]);
+            const auto mp_c = std::conj(mean_dl[p]);
+            for (std::size_t q = 0; q < nmodes; ++q) {
+              std::complex<double> e_pq{0.0, 0.0};
               for (std::size_t ci = 0; ci < n_act; ++ci) {
                 const double wc = cell_w[active_images[ci]];
                 if (wc == 0.0) continue;
-                const auto* dl_row = dl_active.data() + ci * nmodes;
-                for (std::size_t p = 0; p < nmodes; ++p) mean_dl[p] += wc * dl_row[p];
+                e_pq += wc * std::conj(dl_active[ci * nmodes + p]) * dl_active[ci * nmodes + q];
               }
-              for (std::size_t p = 0; p < nmodes; ++p) {
-                const auto lp_c = std::conj(w_lambda[p]);
-                const auto mp_c = std::conj(mean_dl[p]);
-                for (std::size_t q = 0; q < nmodes; ++q) {
-                  std::complex<double> e_pq{0.0, 0.0};
-                  for (std::size_t ci = 0; ci < n_act; ++ci) {
-                    const double wc = cell_w[active_images[ci]];
-                    if (wc == 0.0) continue;
-                    e_pq += wc * std::conj(dl_active[ci * nmodes + p]) * dl_active[ci * nmodes + q];
-                  }
-                  const auto cov_pq = e_pq - mp_c * mean_dl[q];
-                  w_Lambda[p * nmodes + q] += lp_c * w_lambda[q] - cov_pq;
-                }
-              }
+              const auto cov_pq = e_pq - mp_c * mean_dl[q];
+              w_Lambda[p * nmodes + q] += lp_c * w_lambda[q] - cov_pq;
             }
           }
         }
