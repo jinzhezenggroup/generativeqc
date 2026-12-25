@@ -598,8 +598,6 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
       output->executed_backend = native.executed_backend;
     };
     if (!native.convergence.converged) {
-      record_completed_state();
-      calculation->precision_work = std::move(native.precision_work);
       // A retained context may still hold an earlier, unrelated failure.
       // This completed nonconverged run is a new failure and replaces it;
       // successful calls continue to preserve borrowed diagnostic strings.
@@ -612,6 +610,14 @@ static generativeqc_status execute_calculation(generativeqc_calculation* calcula
           : (method == GENERATIVEQC_METHOD_MP2 || method == GENERATIVEQC_METHOD_UMP2)
               ? "MP2 did not converge"
               : "SCF did not converge";
+      if (hf || mp2) {
+        // Component-group execution is all-or-nothing: a nonconverged
+        // correlated run must not mutate caller output descriptors or expose
+        // partial companion state.
+        return GENERATIVEQC_STATUS_NOT_CONVERGED;
+      }
+      record_completed_state();
+      calculation->precision_work = std::move(native.precision_work);
       publication.commit();
       return GENERATIVEQC_STATUS_NOT_CONVERGED;
     }
