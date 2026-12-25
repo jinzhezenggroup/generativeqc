@@ -260,11 +260,12 @@ def _emit_coord_decode(
     hoisted: list[str] = []
 
     if first_used == last_used:
+        flat_arg = flat_expr if flat_expr.isidentifier() else f"({flat_expr})"
         axis = first_used
         tail = dims[axis + 1 :]
         if not tail:
             return [], [
-                f"{indent}const {index_type} {var_names[axis]}={flat_expr}%{dims[axis]};"
+                f"{indent}const {index_type} {var_names[axis]}={flat_arg}%{dims[axis]};"
             ]
         if len(tail) == 1:
             divisor = tail[0]
@@ -275,10 +276,10 @@ def _emit_coord_decode(
             )
         if axis == 0:
             return hoisted, [
-                f"{indent}const {index_type} {var_names[0]}={flat_expr}/{divisor};"
+                f"{indent}const {index_type} {var_names[0]}={flat_arg}/{divisor};"
             ]
         return hoisted, [
-            f"{indent}const {index_type} {var_names[axis]}=({flat_expr}/{divisor})%{dims[axis]};"
+            f"{indent}const {index_type} {var_names[axis]}=({flat_arg}/{divisor})%{dims[axis]};"
         ]
 
     rem_var = f"{tag}rem"
@@ -1095,6 +1096,7 @@ def emit_parallel_scalar_reduction_kernel(
         )
         hoisted.extend(dec_hoisted)
         factors: list[str] = []
+        strides64_maps: list[dict[int, str]] = []
         for i, (source, source_labels) in enumerate(
             zip(node.inputs, node.attrs["labels"], strict=True)
         ):
@@ -1103,6 +1105,7 @@ def emit_parallel_scalar_reduction_kernel(
                 spec_dims, f"ss{i}", range(len(source_labels))
             )
             hoisted.extend(s_decls)
+            strides64_maps.append(s_map)
             offset = _linear_offset_expr(
                 [(f"l{lbl}", s_map[axis]) for axis, lbl in enumerate(source_labels)]
             )
@@ -1113,8 +1116,11 @@ def emit_parallel_scalar_reduction_kernel(
 
         # Build 32-bit unsigned coordinate decode & 4x MLP unrolled parallel
         # path (used whenever reduction_count <= 0xffff0000u). All dims in
-        # `reduced` are bounded by `reduction_count`, so 32-bit arithmetic is
-        # overflow-free and ~4x faster than 64-bit GPU integer division.
+        # `reduced` are bounded by `reduction_count`, so 32-bit coordinate
+        # decoding is overflow-free. Operands with repeated reduced labels
+        # (e.g. trace `ii->` or diagonal `iii->`) can exceed `reduction_count`
+        # in total storage extent, so they reuse the hoisted 64-bit `std::size_t`
+        # strides from `strides64_maps` to guarantee overflow-free indexing.
         distinct_dims = sorted({dims[label] for label in reduced})
         dim32_map = {d: f"d32_{idx}" for idx, d in enumerate(distinct_dims)}
         red_dims32 = [dim32_map[dims[label]] for label in reduced]
@@ -1123,6 +1129,9 @@ def emit_parallel_scalar_reduction_kernel(
         for i, (source, source_labels) in enumerate(
             zip(node.inputs, node.attrs["labels"], strict=True)
         ):
+            if len(set(source_labels)) != len(source_labels):
+                strides32_maps.append(strides64_maps[i])
+                continue
             spec_dims32 = [dim32_map[dim_expr(idx)] for idx in source.spec.indices]
             s_decls32, s_map32 = _operand_strides(
                 spec_dims32,

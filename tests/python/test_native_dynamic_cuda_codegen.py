@@ -127,8 +127,8 @@ def test_tiled_transpose_and_contraction_cuda_arch_paths_match_oracle(
   }}"""
         )
 
-    # Also test zero-extent safety: count==0 (o=0) must not touch output, and
-    # K==0 (v=0 with M=N=5) must write exact zeros across all 25 output entries.
+    # Also test zero-extent safety, >16 multi-tile boundaries (m/n/k > 16), and
+    # non-finite (NaN/Inf) error propagation on tiled transpose & contraction.
     test_blocks.append(
         """  {
     std::vector<double> dummy(1, 7.0);
@@ -142,6 +142,68 @@ def test_tiled_transpose_and_contraction_cuda_arch_paths_match_oracle(
     });
     assert(error==0 && dummy[0]==7.0);
     for (double val : out_k0) assert(val==0.0);
+
+    // Multi-tile > 16 boundary checks for 2D transpose, 2D contraction, and
+    // batched contraction (o=17, v=19, q=2 -> m_tiles=2, n_tiles=2, k_tiles=2).
+    const std::size_t bo=17, bv=19, bq=2;
+    std::vector<double> big_a(bo*bv), big_b(bo*bv), big_tr(bv*bo, -999.0), big_c(bo*bo, -999.0);
+    for (std::size_t idx = 0; idx < bo*bv; ++idx) {
+      big_a[idx] = std::sin(double(idx) * 0.13) * 0.5;
+      big_b[idx] = std::cos(double(idx) * 0.19) * 0.5;
+    }
+    int err_tr = 0, err_gemm = 0;
+    launch_blocks(2, 256, [&](unsigned bx, unsigned gx, unsigned tx) {
+      blockIdx={bx}; gridDim={gx}; blockDim={256}; threadIdx={tx};
+      k_tr_2d_node_0(big_a.data(), big_tr.data(), bo, bv, &err_tr);
+      k_gemm_nt_node_5(big_a.data(), big_b.data(), big_c.data(), bo, bv, &err_gemm);
+    });
+    assert(err_tr == 0 && err_gemm == 0);
+    for (std::size_t i = 0; i < bo; ++i)
+      for (std::size_t j = 0; j < bv; ++j)
+        assert(big_tr[j * bo + i] == big_a[i * bv + j]);
+    for (std::size_t i = 0; i < bo; ++i) {
+      for (std::size_t j = 0; j < bo; ++j) {
+        double ref = 0.0;
+        for (std::size_t k = 0; k < bv; ++k) ref += big_a[i * bv + k] * big_b[j * bv + k];
+        assert(std::abs(big_c[i * bo + j] - ref) <= 1e-12 * (1.0 + std::abs(ref)));
+      }
+    }
+
+    std::vector<double> bat_a(bq*bo*bv), bat_b(bq*bv*bv), bat_c(bq*bo*bv, -999.0);
+    for (std::size_t idx = 0; idx < bat_a.size(); ++idx)
+      bat_a[idx] = std::sin(double(idx) * 0.11) * 0.25;
+    for (std::size_t idx = 0; idx < bat_b.size(); ++idx)
+      bat_b[idx] = std::cos(double(idx) * 0.07) * 0.25;
+    int err_bat = 0;
+    launch_blocks(3, 256, [&](unsigned bx, unsigned gx, unsigned tx) {
+      blockIdx={bx}; gridDim={gx}; blockDim={256}; threadIdx={tx};
+      k_bgemm_nn_node_12(bat_a.data(), bat_b.data(), bat_c.data(), bo, bv, bq, &err_bat);
+    });
+    assert(err_bat == 0);
+    for (std::size_t b = 0; b < bq; ++b) {
+      for (std::size_t i = 0; i < bo; ++i) {
+        for (std::size_t j = 0; j < bv; ++j) {
+          double ref = 0.0;
+          for (std::size_t k = 0; k < bv; ++k)
+            ref += bat_a[(b * bo + i) * bv + k] * bat_b[(b * bv + k) * bv + j];
+          assert(std::abs(bat_c[(b * bo + i) * bv + j] - ref) <= 1e-12 * (1.0 + std::abs(ref)));
+        }
+      }
+    }
+
+    // Non-finite error propagation on tiled transpose and tiled contraction.
+    std::vector<double> nan_a = big_a;
+    nan_a[bo * bv - 1] = std::numeric_limits<double>::quiet_NaN();
+    std::vector<double> inf_b = big_b;
+    inf_b[0] = std::numeric_limits<double>::infinity();
+    int err_nan_tr = 0, err_inf_gemm = 0;
+    launch_blocks(2, 256, [&](unsigned bx, unsigned gx, unsigned tx) {
+      blockIdx={bx}; gridDim={gx}; blockDim={256}; threadIdx={tx};
+      k_tr_2d_node_0(nan_a.data(), big_tr.data(), bo, bv, &err_nan_tr);
+      k_gemm_nt_node_5(big_a.data(), inf_b.data(), big_c.data(), bo, bv, &err_inf_gemm);
+    });
+    assert(err_nan_tr == 1);
+    assert(err_inf_gemm == 6);
   }"""
     )
 
@@ -155,6 +217,7 @@ def test_tiled_transpose_and_contraction_cuda_arch_paths_match_oracle(
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -336,15 +399,33 @@ def test_host_fallback_ops_and_parallel_scalar_reduction_unroll_parity(
         )
 
     # Also execute the 32-bit 4x-unrolled parallel scalar reduction path with a
-    # mock StrictFp64BlockReduce across > 32 and non-multiple-of-4*256 sizes!
+    # mock StrictFp64BlockReduce across all 256 lanes, non-multiple sizes,
+    # repeated-label traces (`ii->` at o=70000 and `iii->` at o=2000 proving
+    # 64-bit stride promotion prevents 32-bit wraparound), and non-finite errors.
     par_ein_node = einsum("iajb,ib,ja->", t4, a_ov, b_ov)
     par_sum_node = reduce_sum(t4, (0, 1, 2, 3))
+    o2 = Index("k", o_sp)
+    a_oo = input_tensor("a_oo", TensorSpec((o0, o1), role="input"))
+    a_ooo = input_tensor("a_ooo", TensorSpec((o0, o1, o2), role="input"))
+    par_trace2_src = dynamic.emit_cuda_kernel(
+        einsum("ii->", a_oo), 2, "par32_trace2", {}, parallel_scalar_reductions=True
+    )
+    par_trace3_src = dynamic.emit_cuda_kernel(
+        einsum("iii->", a_ooo), 3, "par32_trace3", {}, parallel_scalar_reductions=True
+    )
     par_defs = [
         dynamic.emit_cuda_kernel(
             par_ein_node, 0, "par32_ein", {}, parallel_scalar_reductions=True
         ),
         dynamic.emit_cuda_kernel(
             par_sum_node, 1, "par32_sum", {}, parallel_scalar_reductions=True
+        ),
+        par_trace2_src,
+        par_trace2_src.replace("par32_trace2_node_2", "par32_trace2_probe").replace(
+            "const double* a0", "const TraceIndexProbe& a0"
+        ),
+        par_trace3_src.replace("par32_trace3_node_3", "par32_trace3_probe").replace(
+            "const double* a0", "const TraceIndexProbe& a0"
         ),
     ]
 
@@ -355,6 +436,7 @@ def test_host_fallback_ops_and_parallel_scalar_reduction_unroll_parity(
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #define __global__
@@ -383,11 +465,24 @@ static double finite(double value, int* error, int node) {
         + r"""
 #undef GENERATIVEQC_TENSOR_HAS_STRICT_FP64_BLOCK_REDUCE
 #define GENERATIVEQC_TENSOR_HAS_STRICT_FP64_BLOCK_REDUCE 1
+static double g_last_lane_partial = 0.0;
+struct TraceIndexProbe {
+  std::size_t expected_stride{1};
+  mutable std::size_t max_seen_index{0};
+  double operator[](std::size_t idx) const {
+    assert(idx % expected_stride == 0);
+    if (idx > max_seen_index) max_seen_index = idx;
+    return 1.0;
+  }
+};
 namespace generativeqc::tensor {
 template <int Threads>
 struct StrictFp64BlockReduce {
   struct TempStorage {};
-  static double sum(double value, TempStorage&) { return value; }
+  static double sum(double value, TempStorage&) {
+    g_last_lane_partial = value;
+    return value;
+  }
 };
 }  // namespace generativeqc::tensor
 """
@@ -405,8 +500,10 @@ int main() {{
   const std::vector<double> in_n_vec={_array_literal(feeds["n_vec"])};
 {chr(10).join(checks)}
 
-  // Exercise 32-bit 4x-unrolled + tail parallel reduction path across multiple
-  // non-aligned sizes (o=3,v=5 -> 225; o=5,v=7 -> 1225 > 4*256).
+  // Exercise 32-bit 4x-unrolled + tail parallel reduction path across ALL 256
+  // lanes and multiple non-aligned sizes (o=3,v=5 -> 225 covering inactive tail
+  // lanes 225..255; o=5,v=7 -> 1225 > 4*256 covering the limit4=457 unroll-to-
+  // tail boundary lanes 200/201).
   blockDim={{256}};
   for (std::pair<std::size_t, std::size_t> shape : std::vector<std::pair<std::size_t, std::size_t>>{{{{3, 5}}, {{5, 7}}}}) {{
     const auto bo = shape.first, bv = shape.second;
@@ -417,34 +514,89 @@ int main() {{
       xa[k] = std::cos(double(k) * 0.23) * 0.5;
       xb[k] = std::sin(double(k) * 0.31) * 0.5;
     }}
-    // Compute exact per-lane sum across all 256 lanes via the unrolled kernel.
-    double par_ein_total = 0.0, par_sum_total = 0.0;
     for (unsigned lane = 0; lane < 256; ++lane) {{
       threadIdx={{lane}};
-      double out_e = 0.0, out_s = 0.0;
+      double out_e = -999.0, out_s = -999.0;
       int err = 0;
-      // Temporarily collect lane partial by running threadIdx.x=lane and reading
-      // when threadIdx.x==0; here test lane 0 directly vs manual lane-0 serial!
+      g_last_lane_partial = -999.0;
+      par32_ein_node_0(xt4.data(), xa.data(), xb.data(), &out_e, bo, bv, &err);
+      assert(err == 0);
+      const double lane_e = g_last_lane_partial;
+      g_last_lane_partial = -999.0;
+      par32_sum_node_1(xt4.data(), &out_s, bo, bv, &err);
+      assert(err == 0);
+      const double lane_s = g_last_lane_partial;
+
+      double ref_e = 0.0, ref_s = 0.0;
+      for (std::size_t r = lane; r < n4; r += 256) {{
+        std::size_t rem = r;
+        const std::size_t l3 = rem % bv; rem /= bv;
+        const std::size_t l2 = rem % bo; rem /= bo;
+        const std::size_t l1 = rem % bv; rem /= bv;
+        const std::size_t l0 = rem;
+        ref_e = __dadd_rn(ref_e, __dmul_rn(__dmul_rn(xt4[r], xa[l0 * bv + l3]), xb[l2 * bv + l1]));
+        ref_s = __dadd_rn(ref_s, xt4[r]);
+      }}
+      assert(lane_e == ref_e);
+      assert(lane_s == ref_s);
       if (lane == 0) {{
-        par32_ein_node_0(xt4.data(), xa.data(), xb.data(), &out_e, bo, bv, &err);
-        assert(err == 0);
-        par32_sum_node_1(xt4.data(), &out_s, bo, bv, &err);
-        assert(err == 0);
-        double ref_e = 0.0, ref_s = 0.0;
-        for (std::size_t r = 0; r < n4; r += 256) {{
-          std::size_t rem = r;
-          const std::size_t l3 = rem % bv; rem /= bv;
-          const std::size_t l2 = rem % bo; rem /= bo;
-          const std::size_t l1 = rem % bv; rem /= bv;
-          const std::size_t l0 = rem;
-          ref_e = __dadd_rn(ref_e, __dmul_rn(__dmul_rn(xt4[r], xa[l0 * bv + l3]), xb[l2 * bv + l1]));
-          ref_s = __dadd_rn(ref_s, xt4[r]);
-        }}
         assert(out_e == ref_e);
         assert(out_s == ref_s);
+      }} else {{
+        assert(out_e == -999.0);
+        assert(out_s == -999.0);
       }}
-      (void)par_ein_total;
-      (void)par_sum_total;
+    }}
+  }}
+
+  // Repeated-label trace `ii->` with o=40 across all 256 lanes + non-finite
+  // error propagation + 64-bit index overflow probes at o=70000 (`ii->`) and
+  // o=2000 (`iii->`) exceeding 2^32 in total storage extent.
+  {{
+    const std::size_t bo = 40;
+    std::vector<double> mat(bo * bo);
+    for (std::size_t idx = 0; idx < bo * bo; ++idx) mat[idx] = std::sin(double(idx) * 0.09);
+    for (unsigned lane = 0; lane < 256; ++lane) {{
+      threadIdx = {{lane}};
+      double out_t = -999.0;
+      int err = 0;
+      g_last_lane_partial = -999.0;
+      par32_trace2_node_2(mat.data(), &out_t, bo, 1, &err);
+      assert(err == 0);
+      double ref_t = 0.0;
+      for (std::size_t r = lane; r < bo; r += 256) ref_t = __dadd_rn(ref_t, mat[r * bo + r]);
+      assert(g_last_lane_partial == ref_t);
+    }}
+    mat[0] = std::numeric_limits<double>::quiet_NaN();
+    threadIdx = {{0}};
+    double out_bad = 0.0;
+    int err_bad = 0;
+    par32_trace2_node_2(mat.data(), &out_bad, bo, 1, &err_bad);
+    assert(err_bad == 3);
+
+    // 64-bit stride promotion probes: every diagonal index r*(o+1) or
+    // r*(o*o+o+1) must be exact in 64-bit size_t without 32-bit wraparound.
+    {{
+      const std::size_t big_o2 = 70000;
+      TraceIndexProbe probe2{{big_o2 + 1, 0}};
+      threadIdx = {{static_cast<unsigned>((big_o2 - 1) % 256)}};
+      double out_p2 = 0.0;
+      int err_p2 = 0;
+      par32_trace2_probe(probe2, &out_p2, big_o2, 1, &err_p2);
+      assert(err_p2 == 0);
+      assert(probe2.max_seen_index == (big_o2 - 1) * (big_o2 + 1));
+      assert(probe2.max_seen_index > 0xffffffffULL);
+    }}
+    {{
+      const std::size_t big_o3 = 2000;
+      TraceIndexProbe probe3{{big_o3 * big_o3 + big_o3 + 1, 0}};
+      threadIdx = {{static_cast<unsigned>((big_o3 - 1) % 256)}};
+      double out_p3 = 0.0;
+      int err_p3 = 0;
+      par32_trace3_probe(probe3, &out_p3, big_o3, 1, &err_p3);
+      assert(err_p3 == 0);
+      assert(probe3.max_seen_index == (big_o3 - 1) * (big_o3 * big_o3 + big_o3 + 1));
+      assert(probe3.max_seen_index > 0xffffffffULL);
     }}
   }}
   return 0;
@@ -461,6 +613,7 @@ int main() {{
             "-Wextra",
             "-Werror",
             "-Wshadow",
+            "-Wno-unused-parameter",
             "-ffp-contract=off",
         ),
     )
@@ -486,3 +639,51 @@ def test_fp32_tiled_transpose_contraction_and_add_stay_pure_float() -> None:
         assert "__dmul_rn" not in src
         assert "__dadd_rn" not in src
         assert "float" in src
+
+
+def test_emit_coord_decode_compound_flat_expr_precedence(
+    tmp_path: Path, required_native_cxx: NativeCxx
+) -> None:
+    """Compound flat index expressions must parenthesize cleanly in single-axis decode."""
+    from generativeqc_compiler.tensor import native_dynamic_cuda
+
+    blocks: list[str] = []
+    for axis in range(3):
+        hoisted, lines = native_dynamic_cuda._emit_coord_decode(
+            "r32+step",
+            ["d0", "d1", "d2"],
+            ["c0", "c1", "c2"],
+            [axis],
+            indent="    ",
+            tag=f"a{axis}_",
+            hoist_indent="  ",
+            index_type="unsigned int",
+        )
+        expected = [
+            "(r32 + step) / (d1 * d2)",
+            "((r32 + step) / d2) % d1",
+            "(r32 + step) % d2",
+        ][axis]
+        blocks.append(
+            "  {\n"
+            + "\n".join(hoisted)
+            + ("\n" if hoisted else "")
+            + "    for (unsigned int r32 = 0; r32 < 60; ++r32) {\n"
+            + "\n".join(lines)
+            + f"\n      assert(c{axis} == ({expected}));\n"
+            + "    }\n"
+            + "  }"
+        )
+    unit = tmp_path / "coord_decode_precedence.cpp"
+    unit.write_text(
+        "#include <cassert>\n"
+        "int main() {\n"
+        "  const unsigned int d0 = 3, d1 = 4, d2 = 5, step = 17;\n"
+        "  (void)d0;\n" + "\n".join(blocks) + "\n  return 0;\n}\n"
+    )
+    binary = required_native_cxx.build_executable(
+        [unit],
+        tmp_path / "coord_decode_precedence",
+        compile_args=("-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-Wshadow"),
+    )
+    subprocess.run([str(binary)], check=True, capture_output=True, timeout=60)
