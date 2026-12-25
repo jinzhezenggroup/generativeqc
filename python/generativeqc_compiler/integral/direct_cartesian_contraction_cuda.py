@@ -41,12 +41,21 @@ __device__ inline Scalar primitive_eri(double alpha, const Vec3<Scalar>& first, 
                                        const Vec3<Scalar>& fourth) {
   const double p = alpha + beta;
   const double q = gamma + delta;
-  const double mu = alpha * beta / p;
-  const double nu = gamma * delta / q;
+  const double inv_p = 1.0 / p;
+  const double inv_q = 1.0 / q;
+  const double mu = alpha * beta * inv_p;
+  const double nu = gamma * delta * inv_q;
   const Vec3<Scalar> center_p = product_center(alpha, first, beta, second);
   const Vec3<Scalar> center_q = product_center(gamma, third, delta, fourth);
-  const double rho = p * q / (p + q);
-  const double prefactor = 2.0 * pow(kPi, 2.5) / (p * q * sqrt(p + q));
+#ifdef __CUDA_ARCH__
+  const double inv_sqrt_sum = rsqrt(p + q);
+  const double inv_sum = inv_sqrt_sum * inv_sqrt_sum;
+#else
+  const double inv_sum = 1.0 / (p + q);
+  const double inv_sqrt_sum = sqrt(inv_sum);
+#endif
+  const double rho = p * q * inv_sum;
+  const double prefactor = 34.986836655249725694 * inv_p * inv_q * inv_sqrt_sum;
   return prefactor *
          qexp(-mu * distance_squared(first, second) - nu * distance_squared(third, fourth)) *
          boys0(rho * distance_squared(center_p, center_q));
@@ -138,7 +147,7 @@ __device__ inline Scalar consume_cartesian_coulomb_states(
     }
   }
   const EvaluationReal<Scalar> prefactor =
-      EvaluationReal<Scalar>{2.0 * pow(kPi, 2.5)} / (p * q * qsqrt(p + q));
+      EvaluationReal<Scalar>{34.986836655249725694} / (p * q * qsqrt(p + q));
   return prefactor * value;
 }
 
@@ -196,7 +205,7 @@ __device__ inline Scalar contract_prepared_cartesian_coulomb(
           angular_first, angular_second, angular_third, angular_fourth,
           first_coefficients, second_coefficients, auxiliary);
       const EvaluationReal<Scalar> prefactor =
-          EvaluationReal<Scalar>{2.0 * pow(kPi, 2.5)} / (p * q * qsqrt(p + q));
+          EvaluationReal<Scalar>{34.986836655249725694} / (p * q * qsqrt(p + q));
       return prefactor * value;
     }
   }
@@ -298,9 +307,18 @@ __device__ inline Scalar primitive_eri_psss(int axis, double alpha, const Vec3<S
                                             const Vec3<Scalar>& fourth) {
   const double p = alpha + beta;
   const double q = gamma + delta;
-  const double mu = alpha * beta / p;
-  const double nu = gamma * delta / q;
-  const double rho = p * q / (p + q);
+  const double inv_p = 1.0 / p;
+  const double inv_q = 1.0 / q;
+  const double mu = alpha * beta * inv_p;
+  const double nu = gamma * delta * inv_q;
+#ifdef __CUDA_ARCH__
+  const double inv_sqrt_sum = rsqrt(p + q);
+  const double inv_sum = inv_sqrt_sum * inv_sqrt_sum;
+#else
+  const double inv_sum = 1.0 / (p + q);
+  const double inv_sqrt_sum = sqrt(inv_sum);
+#endif
+  const double rho = p * q * inv_sum;
   const Vec3<Scalar> product_p = product_center(alpha, first, beta, second);
   const Vec3<Scalar> product_q = product_center(gamma, third, delta, fourth);
   Scalar boys[2];
@@ -309,8 +327,8 @@ __device__ inline Scalar primitive_eri_psss(int axis, double alpha, const Vec3<S
       qexp(-mu * distance_squared(first, second) - nu * distance_squared(third, fourth));
   const Scalar pa = vec_axis(product_p, axis) - vec_axis(first, axis);
   const Scalar pq = vec_axis(product_p, axis) - vec_axis(product_q, axis);
-  const Scalar value = pa * boys[0] - (rho / p) * pq * boys[1];
-  return 2.0 * pow(kPi, 2.5) / (p * q * sqrt(p + q)) * pair_decay * value;
+  const Scalar value = pa * boys[0] - (q * inv_sum) * pq * boys[1];
+  return (34.986836655249725694 * inv_p * inv_q * inv_sqrt_sum) * pair_decay * value;
 }
 
 }  // namespace generativeqc::scf::cuda_execution
