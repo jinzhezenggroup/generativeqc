@@ -334,188 +334,225 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
 
 // TensorIR 5dd17a7b38d64dafcfb158959d95d92753a4b2af9dcf8cd88cbd07f39758e245; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
-inline int ump2_reverse_alpha_alpha(const double* input, size_t ni, double* output, size_t no,
+inline int ump2_reverse_alpha_alpha(const double* in_buf, size_t ni, double* output, size_t no,
                                     size_t budget) noexcept {
   return generativeqc_tensor_cpu::run(
-      input, ni, output, no, budget, 7ULL, 6ULL, 36ULL, 544ULL, [](const double* input, double* p) {
-        for (I z = 0; z < 1LL; ++z) {
-          p[0ULL + (z)] = input[0ULL + z];
-          if (!std::isfinite(p[0ULL + (z)])) return false;
+      in_buf, ni, output, no, budget, 7ULL, 6ULL, 13ULL, 360ULL,
+      [](const double* input, double* p) {
+        (void)input;
+        (void)p;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += input[2ULL + (z)];
+            value += (-(input[5ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[1ULL + (z)] = input[1ULL + z];
-          if (!std::isfinite(p[1ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-2 * (input[3ULL + (z)]));
+            const double out_val = value;
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[2ULL + (z)] = input[2ULL + z];
-          if (!std::isfinite(p[2ULL + (z)])) return false;
+        std::fill_n(p + 2ULL, 1ULL, p[1ULL]);
+        {
+          int nonfinite = 0;
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            const I z_c0 = c0;
+            const I b_2_c0 = c0;
+            for (I c1 = 0; c1 < 1LL; ++c1) {
+              const I z_c1 = z_c0 + c1;
+              const I b_0_c1 = c1;
+              for (I c2 = 0; c2 < 1LL; ++c2) {
+                const I z_c2 = z_c1 + c2;
+                const I b_3_c2 = c2;
+                for (I c3 = 0; c3 < 1LL; ++c3) {
+                  double fv_4 = 0.0;
+                  fv_4 += input[0ULL + (b_2_c0)];
+                  fv_4 += input[6ULL + (b_0_c1)];
+                  fv_4 += (-(input[1ULL + (b_3_c2)]));
+                  fv_4 += (-(input[4ULL + (c3)]));
+                  nonfinite |= !std::isfinite(fv_4);
+                  p[1ULL + (z_c2 + c3)] = fv_4;
+                }
+              }
+            }
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[3ULL + (z)] = input[3ULL + z];
-          if (!std::isfinite(p[3ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            const double out_val = (p[2ULL + (z)] * p[0ULL + (z)]);
+            p[3ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[4ULL + (z)] = input[4ULL + z];
-          if (!std::isfinite(p[4ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[3ULL + (z)]));
+            value += (0x0.0p+0 * (p[3ULL + (z)]));
+            const double out_val = value;
+            p[4ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[5ULL + (z)] = input[5ULL + z];
-          if (!std::isfinite(p[5ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[6ULL + (z)] = input[6ULL + z];
-          if (!std::isfinite(p[6ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[2ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[5ULL + (z)];
-          p[7ULL + (z)] = value;
-          if (!std::isfinite(p[7ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[8ULL + (z)] = p[6ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[8ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-2 * p[3ULL + (z)];
-          p[9ULL + (z)] = value;
-          if (!std::isfinite(p[9ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[10ULL + (z)] = p[4ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[10ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[11ULL + (z)] = p[0ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[11ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[12ULL + (z)] = p[1ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[12ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[13ULL + (z)] = p[9ULL + (0LL)];
-          if (!std::isfinite(p[13ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[11ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[8ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[12ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[10ULL + (z)];
-          p[14ULL + (z)] = value;
-          if (!std::isfinite(p[14ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          const double denominator = p[14ULL + (z)];
-          if (denominator == 0.0) return false;
-          p[15ULL + (z)] = p[7ULL + (z)] / denominator;
-          if (!std::isfinite(p[15ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[16ULL + (z)] = p[13ULL + (z)] * p[7ULL + (z)];
-          if (!std::isfinite(p[16ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[16ULL + (z)];
-          value += 0x0.0p+0 * p[16ULL + (z)];
-          p[17ULL + (z)] = value;
-          if (!std::isfinite(p[17ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          const double denominator = p[14ULL + (z)];
-          if (denominator == 0.0) return false;
-          p[18ULL + (z)] = p[16ULL + (z)] / denominator;
-          if (!std::isfinite(p[18ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[19ULL + (z)] = p[13ULL + (z)] * p[15ULL + (z)];
-          if (!std::isfinite(p[19ULL + (z)])) return false;
+        {
+          for (I z = 0; z < 1LL; ++z) {
+            const double fd_0 = p[1ULL + (z)];
+            if (fd_0 == 0.0) return false;
+            const double fv_0 = p[0ULL + (z)] / fd_0;
+            if (!std::isfinite(fv_0)) return false;
+            const double fd_1 = p[1ULL + (z)];
+            if (fd_1 == 0.0) return false;
+            const double fv_1 = p[3ULL + (z)] / fd_1;
+            if (!std::isfinite(fv_1)) return false;
+            const double fv_2 = p[2ULL + (z)] * fv_0;
+            if (!std::isfinite(fv_2)) return false;
+            double fv_3 = 0.0;
+            fv_3 += fv_2;
+            fv_3 += fv_1;
+            if (!std::isfinite(fv_3)) return false;
+            p[5ULL + (z)] = fv_3;
+          }
         }
         for (I z = 0; z < 1LL; ++z) {
           double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[19ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[18ULL + (z)];
-          p[20ULL + (z)] = value;
-          if (!std::isfinite(p[20ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[17ULL + (z)], p[17ULL + (z)], p[16ULL + (z)], p[7ULL + (z)],
-                                      p[14ULL + (z)], p[14ULL + (z)], value))
+          if (!tensor_scaled_bilinear(p[4ULL + (z)], p[4ULL + (z)], p[3ULL + (z)], p[0ULL + (z)],
+                                      p[1ULL + (z)], p[1ULL + (z)], value))
             return false;
-          p[21ULL + (z)] = value;
-          if (!std::isfinite(p[21ULL + (z)])) return false;
+          const double out_val = value;
+          if (!std::isfinite(out_val)) return false;
+          p[2ULL + (z)] = out_val;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += -0x1.0000000000000p+0 * p[20ULL + (z)];
-          p[22ULL + (z)] = value;
-          if (!std::isfinite(p[22ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (-(p[5ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[21ULL + (z)];
-          p[23ULL + (z)] = value;
-          if (!std::isfinite(p[23ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += p[2ULL + (z)];
+            const double out_val = value;
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[20ULL + (z)];
-          p[24ULL + (z)] = value;
-          if (!std::isfinite(p[24ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += p[5ULL + (z)];
+            const double out_val = value;
+            p[3ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += -0x1.0000000000000p+0 * p[21ULL + (z)];
-          p[25ULL + (z)] = value;
-          if (!std::isfinite(p[25ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (-(p[2ULL + (z)]));
+            const double out_val = value;
+            p[4ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[23ULL + ((((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[26ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[26ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[1ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[2ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[23ULL + ((((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[27ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[27ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[1ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[5ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[25ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[28ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[28ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[4ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[1ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[25ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[29ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[29ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[4ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[6ULL + (c0)] = value;
+          }
         }
-        std::copy_n(p + 28, 1, p + 30);
-        std::copy_n(p + 29, 1, p + 31);
-        std::copy_n(p + 26, 1, p + 32);
-        std::copy_n(p + 27, 1, p + 33);
-        std::copy_n(p + 24, 1, p + 34);
-        std::copy_n(p + 22, 1, p + 35);
+        std::copy_n((p + 1ULL), 1ULL, p + 7ULL);
+        std::copy_n((p + 6ULL), 1ULL, p + 8ULL);
+        std::copy_n((p + 2ULL), 1ULL, p + 9ULL);
+        std::copy_n((p + 5ULL), 1ULL, p + 10ULL);
+        std::copy_n((p + 3ULL), 1ULL, p + 11ULL);
+        std::copy_n((p + 0ULL), 1ULL, p + 12ULL);
         return true;
       });
 }
@@ -527,7 +564,7 @@ inline void ump2_adjoint_alpha_alpha(double g, double x, double ei, double ej, d
   std::fill_n(out, 6, 0.0);
   const double inputs[] = {ei, ea, g, seed, eb, x, ej};
   double bars[6];
-  if (reverse_alpha_alpha::ump2_reverse_alpha_alpha(inputs, 7, bars, 6, 544ULL))
+  if (reverse_alpha_alpha::ump2_reverse_alpha_alpha(inputs, 7, bars, 6, 360ULL))
     throw std::runtime_error("nonfinite UMP2 adjoint");
   out[4] = bars[0];
   out[5] = bars[1];
@@ -577,188 +614,225 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
 
 // TensorIR 3dd08045cb27486d92839a085a176b9987ad5efdac4f9b70c42f08975d35202a; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
-inline int ump2_reverse_beta_beta(const double* input, size_t ni, double* output, size_t no,
+inline int ump2_reverse_beta_beta(const double* in_buf, size_t ni, double* output, size_t no,
                                   size_t budget) noexcept {
   return generativeqc_tensor_cpu::run(
-      input, ni, output, no, budget, 7ULL, 6ULL, 36ULL, 544ULL, [](const double* input, double* p) {
-        for (I z = 0; z < 1LL; ++z) {
-          p[0ULL + (z)] = input[0ULL + z];
-          if (!std::isfinite(p[0ULL + (z)])) return false;
+      in_buf, ni, output, no, budget, 7ULL, 6ULL, 13ULL, 360ULL,
+      [](const double* input, double* p) {
+        (void)input;
+        (void)p;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-2 * (input[4ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[1ULL + (z)] = input[1ULL + z];
-          if (!std::isfinite(p[1ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += input[0ULL + (z)];
+            value += (-(input[3ULL + (z)]));
+            const double out_val = value;
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[2ULL + (z)] = input[2ULL + z];
-          if (!std::isfinite(p[2ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            const I z_c0 = c0;
+            const I b_3_c0 = c0;
+            for (I c1 = 0; c1 < 1LL; ++c1) {
+              const I z_c1 = z_c0 + c1;
+              const I b_2_c1 = c1;
+              for (I c2 = 0; c2 < 1LL; ++c2) {
+                const I z_c2 = z_c1 + c2;
+                const I b_0_c2 = c2;
+                for (I c3 = 0; c3 < 1LL; ++c3) {
+                  double fv_4 = 0.0;
+                  fv_4 += input[5ULL + (b_3_c0)];
+                  fv_4 += input[6ULL + (b_2_c1)];
+                  fv_4 += (-(input[2ULL + (b_0_c2)]));
+                  fv_4 += (-(input[1ULL + (c3)]));
+                  nonfinite |= !std::isfinite(fv_4);
+                  p[2ULL + (z_c2 + c3)] = fv_4;
+                }
+              }
+            }
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[3ULL + (z)] = input[3ULL + z];
-          if (!std::isfinite(p[3ULL + (z)])) return false;
+        std::fill_n(p + 3ULL, 1ULL, p[0ULL]);
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            const double out_val = (p[3ULL + (z)] * p[1ULL + (z)]);
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[4ULL + (z)] = input[4ULL + z];
-          if (!std::isfinite(p[4ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[0ULL + (z)]));
+            value += (0x0.0p+0 * (p[0ULL + (z)]));
+            const double out_val = value;
+            p[4ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[5ULL + (z)] = input[5ULL + z];
-          if (!std::isfinite(p[5ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[6ULL + (z)] = input[6ULL + z];
-          if (!std::isfinite(p[6ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[7ULL + (z)] = p[2ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[7ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-2 * p[4ULL + (z)];
-          p[8ULL + (z)] = value;
-          if (!std::isfinite(p[8ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[9ULL + (z)] = p[1ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[9ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[10ULL + (z)] = p[6ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[10ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[11ULL + (z)] = p[5ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[11ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[0ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[3ULL + (z)];
-          p[12ULL + (z)] = value;
-          if (!std::isfinite(p[12ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[11ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[10ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[7ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[9ULL + (z)];
-          p[13ULL + (z)] = value;
-          if (!std::isfinite(p[13ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[14ULL + (z)] = p[8ULL + (0LL)];
-          if (!std::isfinite(p[14ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          const double denominator = p[13ULL + (z)];
-          if (denominator == 0.0) return false;
-          p[15ULL + (z)] = p[12ULL + (z)] / denominator;
-          if (!std::isfinite(p[15ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[16ULL + (z)] = p[14ULL + (z)] * p[12ULL + (z)];
-          if (!std::isfinite(p[16ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          const double denominator = p[13ULL + (z)];
-          if (denominator == 0.0) return false;
-          p[17ULL + (z)] = p[16ULL + (z)] / denominator;
-          if (!std::isfinite(p[17ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[18ULL + (z)] = p[14ULL + (z)] * p[15ULL + (z)];
-          if (!std::isfinite(p[18ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[16ULL + (z)];
-          value += 0x0.0p+0 * p[16ULL + (z)];
-          p[19ULL + (z)] = value;
-          if (!std::isfinite(p[19ULL + (z)])) return false;
+        {
+          for (I z = 0; z < 1LL; ++z) {
+            const double fd_0 = p[2ULL + (z)];
+            if (fd_0 == 0.0) return false;
+            const double fv_0 = p[1ULL + (z)] / fd_0;
+            if (!std::isfinite(fv_0)) return false;
+            const double fd_1 = p[2ULL + (z)];
+            if (fd_1 == 0.0) return false;
+            const double fv_1 = p[0ULL + (z)] / fd_1;
+            if (!std::isfinite(fv_1)) return false;
+            const double fv_2 = p[3ULL + (z)] * fv_0;
+            if (!std::isfinite(fv_2)) return false;
+            double fv_3 = 0.0;
+            fv_3 += fv_2;
+            fv_3 += fv_1;
+            if (!std::isfinite(fv_3)) return false;
+            p[5ULL + (z)] = fv_3;
+          }
         }
         for (I z = 0; z < 1LL; ++z) {
           double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[18ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[17ULL + (z)];
-          p[20ULL + (z)] = value;
-          if (!std::isfinite(p[20ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[19ULL + (z)], p[19ULL + (z)], p[16ULL + (z)],
-                                      p[12ULL + (z)], p[13ULL + (z)], p[13ULL + (z)], value))
+          if (!tensor_scaled_bilinear(p[4ULL + (z)], p[4ULL + (z)], p[0ULL + (z)], p[1ULL + (z)],
+                                      p[2ULL + (z)], p[2ULL + (z)], value))
             return false;
-          p[21ULL + (z)] = value;
-          if (!std::isfinite(p[21ULL + (z)])) return false;
+          const double out_val = value;
+          if (!std::isfinite(out_val)) return false;
+          p[3ULL + (z)] = out_val;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += -0x1.0000000000000p+0 * p[20ULL + (z)];
-          p[22ULL + (z)] = value;
-          if (!std::isfinite(p[22ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (-(p[5ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[21ULL + (z)];
-          p[23ULL + (z)] = value;
-          if (!std::isfinite(p[23ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += p[3ULL + (z)];
+            const double out_val = value;
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[20ULL + (z)];
-          p[24ULL + (z)] = value;
-          if (!std::isfinite(p[24ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += p[5ULL + (z)];
+            const double out_val = value;
+            p[2ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += -0x1.0000000000000p+0 * p[21ULL + (z)];
-          p[25ULL + (z)] = value;
-          if (!std::isfinite(p[25ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (-(p[3ULL + (z)]));
+            const double out_val = value;
+            p[4ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[25ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[26ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[26ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[4ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[3ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[25ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[27ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[27ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[4ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[5ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[23ULL + ((((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[28ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[28ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[1ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[4ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[23ULL + ((((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[29ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[29ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[1ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[6ULL + (c0)] = value;
+          }
         }
-        std::copy_n(p + 26, 1, p + 30);
-        std::copy_n(p + 27, 1, p + 31);
-        std::copy_n(p + 28, 1, p + 32);
-        std::copy_n(p + 29, 1, p + 33);
-        std::copy_n(p + 24, 1, p + 34);
-        std::copy_n(p + 22, 1, p + 35);
+        std::copy_n((p + 3ULL), 1ULL, p + 7ULL);
+        std::copy_n((p + 5ULL), 1ULL, p + 8ULL);
+        std::copy_n((p + 4ULL), 1ULL, p + 9ULL);
+        std::copy_n((p + 6ULL), 1ULL, p + 10ULL);
+        std::copy_n((p + 2ULL), 1ULL, p + 11ULL);
+        std::copy_n((p + 0ULL), 1ULL, p + 12ULL);
         return true;
       });
 }
@@ -770,7 +844,7 @@ inline void ump2_adjoint_beta_beta(double g, double x, double ei, double ej, dou
   std::fill_n(out, 6, 0.0);
   const double inputs[] = {g, eb, ea, x, seed, ei, ej};
   double bars[6];
-  if (reverse_beta_beta::ump2_reverse_beta_beta(inputs, 7, bars, 6, 544ULL))
+  if (reverse_beta_beta::ump2_reverse_beta_beta(inputs, 7, bars, 6, 360ULL))
     throw std::runtime_error("nonfinite UMP2 adjoint");
   out[4] = bars[0];
   out[5] = bars[1];
@@ -820,158 +894,179 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
 
 // TensorIR a8a92e46464e11c3d8cfb6d14cc5a2e2f7c50568ceb5bbce7cb898368d4b9010; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
-inline int ump2_reverse_alpha_beta(const double* input, size_t ni, double* output, size_t no,
+inline int ump2_reverse_alpha_beta(const double* in_buf, size_t ni, double* output, size_t no,
                                    size_t budget) noexcept {
   return generativeqc_tensor_cpu::run(
-      input, ni, output, no, budget, 6ULL, 5ULL, 30ULL, 456ULL, [](const double* input, double* p) {
-        for (I z = 0; z < 1LL; ++z) {
-          p[0ULL + (z)] = input[0ULL + z];
-          if (!std::isfinite(p[0ULL + (z)])) return false;
+      in_buf, ni, output, no, budget, 6ULL, 5ULL, 11ULL, 304ULL,
+      [](const double* input, double* p) {
+        (void)input;
+        (void)p;
+        std::fill_n(p + 0ULL, 1ULL, input[3ULL]);
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            const double out_val = (p[0ULL + (z)] * input[5ULL + (z)]);
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[1ULL + (z)] = input[1ULL + z];
-          if (!std::isfinite(p[1ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            const I z_c0 = c0;
+            const I b_2_c0 = c0;
+            for (I c1 = 0; c1 < 1LL; ++c1) {
+              const I z_c1 = z_c0 + c1;
+              const I b_1_c1 = c1;
+              for (I c2 = 0; c2 < 1LL; ++c2) {
+                const I z_c2 = z_c1 + c2;
+                const I b_3_c2 = c2;
+                for (I c3 = 0; c3 < 1LL; ++c3) {
+                  double fv_4 = 0.0;
+                  fv_4 += input[1ULL + (b_2_c0)];
+                  fv_4 += input[4ULL + (b_1_c1)];
+                  fv_4 += (-(input[2ULL + (b_3_c2)]));
+                  fv_4 += (-(input[0ULL + (c3)]));
+                  nonfinite |= !std::isfinite(fv_4);
+                  p[2ULL + (z_c2 + c3)] = fv_4;
+                }
+              }
+            }
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[2ULL + (z)] = input[2ULL + z];
-          if (!std::isfinite(p[2ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[3ULL + (z)] = input[3ULL + z];
-          if (!std::isfinite(p[3ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[4ULL + (z)] = input[4ULL + z];
-          if (!std::isfinite(p[4ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[5ULL + (z)] = input[5ULL + z];
-          if (!std::isfinite(p[5ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[6ULL + (z)] = p[0ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[6ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[7ULL + (z)] = p[3ULL + (0LL)];
-          if (!std::isfinite(p[7ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[8ULL + (z)] = p[4ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[8ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[9ULL + (z)] = p[1ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[9ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[10ULL + (z)] = p[2ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[10ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[11ULL + (z)] = p[7ULL + (z)] * p[5ULL + (z)];
-          if (!std::isfinite(p[11ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[9ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[8ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[10ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[6ULL + (z)];
-          p[12ULL + (z)] = value;
-          if (!std::isfinite(p[12ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          const double denominator = p[12ULL + (z)];
-          if (denominator == 0.0) return false;
-          p[13ULL + (z)] = p[5ULL + (z)] / denominator;
-          if (!std::isfinite(p[13ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[1ULL + (z)]));
+            value += (0x0.0p+0 * (p[1ULL + (z)]));
+            const double out_val = value;
+            p[3ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
         for (I z = 0; z < 1LL; ++z) {
           double value = 0.0;
-          value += 0x0.0p+0 * p[11ULL + (z)];
-          value += 0x0.0p+0 * p[11ULL + (z)];
-          p[14ULL + (z)] = value;
-          if (!std::isfinite(p[14ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          const double denominator = p[12ULL + (z)];
-          if (denominator == 0.0) return false;
-          p[15ULL + (z)] = p[11ULL + (z)] / denominator;
-          if (!std::isfinite(p[15ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          p[16ULL + (z)] = p[7ULL + (z)] * p[13ULL + (z)];
-          if (!std::isfinite(p[16ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[14ULL + (z)], p[14ULL + (z)], p[11ULL + (z)], p[5ULL + (z)],
-                                      p[12ULL + (z)], p[12ULL + (z)], value))
+          if (!tensor_scaled_bilinear(p[3ULL + (z)], p[3ULL + (z)], p[1ULL + (z)],
+                                      input[5ULL + (z)], p[2ULL + (z)], p[2ULL + (z)], value))
             return false;
-          p[17ULL + (z)] = value;
-          if (!std::isfinite(p[17ULL + (z)])) return false;
+          const double out_val = value;
+          if (!std::isfinite(out_val)) return false;
+          p[4ULL + (z)] = out_val;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += -0x1.0000000000000p+0 * p[17ULL + (z)];
-          p[18ULL + (z)] = value;
-          if (!std::isfinite(p[18ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (-(p[4ULL + (z)]));
+            const double out_val = value;
+            p[3ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[17ULL + (z)];
-          p[19ULL + (z)] = value;
-          if (!std::isfinite(p[19ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += p[4ULL + (z)];
+            const double out_val = value;
+            p[5ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[16ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[15ULL + (z)];
-          p[20ULL + (z)] = value;
-          if (!std::isfinite(p[20ULL + (z)])) return false;
+        {
+          for (I z = 0; z < 1LL; ++z) {
+            const double fd_0 = p[2ULL + (z)];
+            if (fd_0 == 0.0) return false;
+            const double fv_0 = input[5ULL + (z)] / fd_0;
+            if (!std::isfinite(fv_0)) return false;
+            const double fd_1 = p[2ULL + (z)];
+            if (fd_1 == 0.0) return false;
+            const double fv_1 = p[1ULL + (z)] / fd_1;
+            if (!std::isfinite(fv_1)) return false;
+            const double fv_2 = p[0ULL + (z)] * fv_0;
+            if (!std::isfinite(fv_2)) return false;
+            double fv_3 = 0.0;
+            fv_3 += fv_2;
+            fv_3 += fv_1;
+            if (!std::isfinite(fv_3)) return false;
+            p[4ULL + (z)] = fv_3;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[18ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[21ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[21ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[3ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[0ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[19ULL + ((((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[22ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[22ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[5ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[1ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[19ULL + ((((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[23ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[23ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[5ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[2ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[18ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[24ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[24ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[3ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[5ULL + (c0)] = value;
+          }
         }
-        std::copy_n(p + 24, 1, p + 25);
-        std::copy_n(p + 21, 1, p + 26);
-        std::copy_n(p + 23, 1, p + 27);
-        std::copy_n(p + 22, 1, p + 28);
-        std::copy_n(p + 20, 1, p + 29);
+        std::copy_n((p + 5ULL), 1ULL, p + 6ULL);
+        std::copy_n((p + 0ULL), 1ULL, p + 7ULL);
+        std::copy_n((p + 2ULL), 1ULL, p + 8ULL);
+        std::copy_n((p + 1ULL), 1ULL, p + 9ULL);
+        std::copy_n((p + 4ULL), 1ULL, p + 10ULL);
         return true;
       });
 }
@@ -983,7 +1078,7 @@ inline void ump2_adjoint_alpha_beta(double g, double x, double ei, double ej, do
   std::fill_n(out, 6, 0.0);
   const double inputs[] = {eb, ei, ea, seed, ej, g};
   double bars[5];
-  if (reverse_alpha_beta::ump2_reverse_alpha_beta(inputs, 6, bars, 5, 456ULL))
+  if (reverse_alpha_beta::ump2_reverse_alpha_beta(inputs, 6, bars, 5, 304ULL))
     throw std::runtime_error("nonfinite UMP2 adjoint");
   out[4] = bars[0];
   out[5] = bars[1];
@@ -994,13 +1089,13 @@ inline void ump2_adjoint_alpha_beta(double g, double x, double ei, double ej, do
 inline Ump2CpuPlan ump2_adjoint_cpu_plan(unsigned channel) {
   switch (channel) {
     case 0:
-      return {ump2_adjoint_alpha_alpha, 544ULL,
+      return {ump2_adjoint_alpha_alpha, 360ULL,
               "5dd17a7b38d64dafcfb158959d95d92753a4b2af9dcf8cd88cbd07f39758e245"};
     case 1:
-      return {ump2_adjoint_beta_beta, 544ULL,
+      return {ump2_adjoint_beta_beta, 360ULL,
               "3dd08045cb27486d92839a085a176b9987ad5efdac4f9b70c42f08975d35202a"};
     case 2:
-      return {ump2_adjoint_alpha_beta, 456ULL,
+      return {ump2_adjoint_alpha_beta, 304ULL,
               "a8a92e46464e11c3d8cfb6d14cc5a2e2f7c50568ceb5bbce7cb898368d4b9010"};
     default:
       throw std::invalid_argument("unknown UMP2 adjoint channel");
@@ -1053,265 +1148,325 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
 
 // TensorIR 4cf0836ceabc78863bffd6238e7bc2b72d56a5c5f0c2e2e070529131a012430b; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
-inline int ump2_density_tile_alpha_alpha(const double* input, size_t ni, double* output, size_t no,
+inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double* output, size_t no,
                                          size_t budget) noexcept {
   return generativeqc_tensor_cpu::run(
-      input, ni, output, no, budget, 9ULL, 4ULL, 46ULL, 608ULL, [](const double* input, double* p) {
-        for (I z = 0; z < 1LL; ++z) {
-          p[0ULL + (z)] = input[0ULL + z];
-          if (!std::isfinite(p[0ULL + (z)])) return false;
+      in_buf, ni, output, no, budget, 9ULL, 4ULL, 14ULL, 352ULL,
+      [](const double* input, double* p) {
+        (void)input;
+        (void)p;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += input[4ULL + (z)];
+            value += (-(input[7ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[1ULL + (z)] = input[1ULL + z];
-          if (!std::isfinite(p[1ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-2 * (input[5ULL + (z)]));
+            const double out_val = value;
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[2ULL + (z)] = input[2ULL + z];
-          if (!std::isfinite(p[2ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double fv_0 = 0.0;
+            fv_0 += (-(input[1ULL + (z)]));
+            nonfinite |= !std::isfinite(fv_0);
+            double fv_1 = 0.0;
+            fv_1 += input[0ULL + (z)];
+            nonfinite |= !std::isfinite(fv_1);
+            double fv_2 = 0.0;
+            fv_2 += fv_1;
+            fv_2 += fv_0;
+            nonfinite |= !std::isfinite(fv_2);
+            p[2ULL + (z)] = fv_2;
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[3ULL + (z)] = input[3ULL + z];
-          if (!std::isfinite(p[3ULL + (z)])) return false;
+        std::fill_n(p + 3ULL, 1ULL, p[1ULL]);
+        {
+          int nonfinite = 0;
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            const I z_c0 = c0;
+            const I b_2_c0 = c0;
+            for (I c1 = 0; c1 < 1LL; ++c1) {
+              const I z_c1 = z_c0 + c1;
+              const I b_0_c1 = c1;
+              for (I c2 = 0; c2 < 1LL; ++c2) {
+                const I z_c2 = z_c1 + c2;
+                const I b_3_c2 = c2;
+                for (I c3 = 0; c3 < 1LL; ++c3) {
+                  double fv_4 = 0.0;
+                  fv_4 += input[2ULL + (b_2_c0)];
+                  fv_4 += input[8ULL + (b_0_c1)];
+                  fv_4 += (-(input[3ULL + (b_3_c2)]));
+                  fv_4 += (-(input[6ULL + (c3)]));
+                  nonfinite |= !std::isfinite(fv_4);
+                  p[1ULL + (z_c2 + c3)] = fv_4;
+                }
+              }
+            }
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[4ULL + (z)] = input[4ULL + z];
-          if (!std::isfinite(p[4ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            const double out_val = (p[3ULL + (z)] * p[0ULL + (z)]);
+            p[4ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[5ULL + (z)] = input[5ULL + z];
-          if (!std::isfinite(p[5ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            const double out_val = (p[3ULL + (z)] * p[2ULL + (z)]);
+            p[5ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[6ULL + (z)] = input[6ULL + z];
-          if (!std::isfinite(p[6ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[2ULL + (z)]));
+            value += (0x0.0p+0 * (p[2ULL + (z)]));
+            const double out_val = value;
+            p[3ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[7ULL + (z)] = input[7ULL + z];
-          if (!std::isfinite(p[7ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[5ULL + (z)]));
+            value += (0x0.0p+0 * (p[5ULL + (z)]));
+            const double out_val = value;
+            p[6ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[8ULL + (z)] = input[8ULL + z];
-          if (!std::isfinite(p[8ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[5ULL + (z)]));
+            const double out_val = value;
+            p[7ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += -0x1.0000000000000p+0 * p[1ULL + (z)];
-          p[9ULL + (z)] = value;
-          if (!std::isfinite(p[9ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += p[7ULL + (z)];
+            value += p[7ULL + (z)];
+            const double out_val = value;
+            p[8ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[0ULL + (z)];
-          p[10ULL + (z)] = value;
-          if (!std::isfinite(p[10ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[8ULL + (z)]));
+            value += (0x0.0p+0 * (p[8ULL + (z)]));
+            const double out_val = value;
+            p[7ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[4ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[7ULL + (z)];
-          p[11ULL + (z)] = value;
-          if (!std::isfinite(p[11ULL + (z)])) return false;
+        {
+          for (I z = 0; z < 1LL; ++z) {
+            double fv_0 = 0.0;
+            fv_0 += (0x0.0p+0 * (p[4ULL + (z)]));
+            fv_0 += (0x0.0p+0 * (p[4ULL + (z)]));
+            if (!std::isfinite(fv_0)) return false;
+            double fv_1 = 0.0;
+            if (!tensor_scaled_bilinear(p[8ULL + (z)], fv_0, p[7ULL + (z)], p[7ULL + (z)],
+                                        p[1ULL + (z)], p[1ULL + (z)], fv_1))
+              return false;
+            if (!std::isfinite(fv_1)) return false;
+            p[9ULL + (z)] = fv_1;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[12ULL + (z)] = p[8ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[12ULL + (z)])) return false;
+        {
+          for (I z = 0; z < 1LL; ++z) {
+            double fv_0 = 0.0;
+            if (!tensor_scaled_bilinear(p[3ULL + (z)], p[3ULL + (z)], p[2ULL + (z)], p[4ULL + (z)],
+                                        p[1ULL + (z)], p[1ULL + (z)], fv_0))
+              return false;
+            if (!std::isfinite(fv_0)) return false;
+            double fv_1 = 0.0;
+            if (!tensor_scaled_bilinear(p[6ULL + (z)], p[6ULL + (z)], p[5ULL + (z)], p[0ULL + (z)],
+                                        p[1ULL + (z)], p[1ULL + (z)], fv_1))
+              return false;
+            if (!std::isfinite(fv_1)) return false;
+            double fv_2 = 0.0;
+            fv_2 += p[9ULL + (z)];
+            fv_2 += p[9ULL + (z)];
+            fv_2 += fv_1;
+            fv_2 += fv_0;
+            if (!std::isfinite(fv_2)) return false;
+            p[7ULL + (z)] = fv_2;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-2 * p[5ULL + (z)];
-          p[13ULL + (z)] = value;
-          if (!std::isfinite(p[13ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += p[7ULL + (z)];
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[14ULL + (z)] = p[6ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[14ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (-(p[7ULL + (z)]));
+            const double out_val = value;
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[15ULL + (z)] = p[2ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[15ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[0ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[2ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[16ULL + (z)] = p[3ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[16ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[1ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[3ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[10ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[9ULL + (z)];
-          p[17ULL + (z)] = value;
-          if (!std::isfinite(p[17ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[1ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[4ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[18ULL + (z)] = p[13ULL + (0LL)];
-          if (!std::isfinite(p[18ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[0ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[1ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[15ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[12ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[16ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[14ULL + (z)];
-          p[19ULL + (z)] = value;
-          if (!std::isfinite(p[19ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[2ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[20ULL + (z)] = p[18ULL + (z)] * p[11ULL + (z)];
-          if (!std::isfinite(p[20ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[3ULL + (z)]));
+            const double out_val = value;
+            p[2ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[21ULL + (z)] = p[18ULL + (z)] * p[17ULL + (z)];
-          if (!std::isfinite(p[21ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[4ULL + (z)]));
+            const double out_val = value;
+            p[3ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[17ULL + (z)];
-          value += 0x0.0p+0 * p[17ULL + (z)];
-          p[22ULL + (z)] = value;
-          if (!std::isfinite(p[22ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[1ULL + (z)]));
+            const double out_val = value;
+            p[4ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[21ULL + (z)];
-          value += 0x0.0p+0 * p[21ULL + (z)];
-          p[23ULL + (z)] = value;
-          if (!std::isfinite(p[23ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[22ULL + (z)], p[22ULL + (z)], p[17ULL + (z)],
-                                      p[20ULL + (z)], p[19ULL + (z)], p[19ULL + (z)], value))
-            return false;
-          p[24ULL + (z)] = value;
-          if (!std::isfinite(p[24ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[20ULL + (z)];
-          value += 0x0.0p+0 * p[20ULL + (z)];
-          p[25ULL + (z)] = value;
-          if (!std::isfinite(p[25ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[21ULL + (z)];
-          p[26ULL + (z)] = value;
-          if (!std::isfinite(p[26ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[26ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[26ULL + (z)];
-          p[27ULL + (z)] = value;
-          if (!std::isfinite(p[27ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[23ULL + (z)], p[23ULL + (z)], p[21ULL + (z)],
-                                      p[11ULL + (z)], p[19ULL + (z)], p[19ULL + (z)], value))
-            return false;
-          p[28ULL + (z)] = value;
-          if (!std::isfinite(p[28ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[27ULL + (z)];
-          value += 0x0.0p+0 * p[27ULL + (z)];
-          p[29ULL + (z)] = value;
-          if (!std::isfinite(p[29ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[27ULL + (z)], p[25ULL + (z)], p[29ULL + (z)],
-                                      p[29ULL + (z)], p[19ULL + (z)], p[19ULL + (z)], value))
-            return false;
-          p[30ULL + (z)] = value;
-          if (!std::isfinite(p[30ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[30ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[30ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[28ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[24ULL + (z)];
-          p[31ULL + (z)] = value;
-          if (!std::isfinite(p[31ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[31ULL + (z)];
-          p[32ULL + (z)] = value;
-          if (!std::isfinite(p[32ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += -0x1.0000000000000p+0 * p[31ULL + (z)];
-          p[33ULL + (z)] = value;
-          if (!std::isfinite(p[33ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[32ULL + ((((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[34ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[34ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[33ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[35ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[35ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[33ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[36ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[36ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[32ULL + ((((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[37ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[37ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[34ULL + (z)];
-          p[38ULL + (z)] = value;
-          if (!std::isfinite(p[38ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[35ULL + (z)];
-          p[39ULL + (z)] = value;
-          if (!std::isfinite(p[39ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[36ULL + (z)];
-          p[40ULL + (z)] = value;
-          if (!std::isfinite(p[40ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[37ULL + (z)];
-          p[41ULL + (z)] = value;
-          if (!std::isfinite(p[41ULL + (z)])) return false;
-        }
-        std::copy_n(p + 39, 1, p + 42);
-        std::copy_n(p + 40, 1, p + 43);
-        std::copy_n(p + 41, 1, p + 44);
-        std::copy_n(p + 38, 1, p + 45);
+        std::copy_n((p + 2ULL), 1ULL, p + 10ULL);
+        std::copy_n((p + 3ULL), 1ULL, p + 11ULL);
+        std::copy_n((p + 4ULL), 1ULL, p + 12ULL);
+        std::copy_n((p + 0ULL), 1ULL, p + 13ULL);
         return true;
       });
 }
@@ -1328,7 +1483,7 @@ inline void ump2_density_alpha_alpha(double left, double right, double* out) {
                            -left / (-0x1.0000000000000p+1),
                            0.0};
   double bars[4];
-  if (density_alpha_alpha::ump2_density_tile_alpha_alpha(inputs, 9, bars, 4, 608ULL))
+  if (density_alpha_alpha::ump2_density_tile_alpha_alpha(inputs, 9, bars, 4, 352ULL))
     throw std::runtime_error("nonfinite UMP2 density adjoint");
   out[2] = bars[0];
   out[3] = bars[1];
@@ -1376,265 +1531,325 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
 
 // TensorIR 84272dd85ce76c7b5d26d4f141f11948ba9e644d85e8327c402e132de74bbc59; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
-inline int ump2_density_tile_beta_beta(const double* input, size_t ni, double* output, size_t no,
+inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* output, size_t no,
                                        size_t budget) noexcept {
   return generativeqc_tensor_cpu::run(
-      input, ni, output, no, budget, 9ULL, 4ULL, 46ULL, 608ULL, [](const double* input, double* p) {
-        for (I z = 0; z < 1LL; ++z) {
-          p[0ULL + (z)] = input[0ULL + z];
-          if (!std::isfinite(p[0ULL + (z)])) return false;
+      in_buf, ni, output, no, budget, 9ULL, 4ULL, 14ULL, 352ULL,
+      [](const double* input, double* p) {
+        (void)input;
+        (void)p;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-2 * (input[6ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[1ULL + (z)] = input[1ULL + z];
-          if (!std::isfinite(p[1ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += input[0ULL + (z)];
+            value += (-(input[4ULL + (z)]));
+            const double out_val = value;
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[2ULL + (z)] = input[2ULL + z];
-          if (!std::isfinite(p[2ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            const I z_c0 = c0;
+            const I b_3_c0 = c0;
+            for (I c1 = 0; c1 < 1LL; ++c1) {
+              const I z_c1 = z_c0 + c1;
+              const I b_2_c1 = c1;
+              for (I c2 = 0; c2 < 1LL; ++c2) {
+                const I z_c2 = z_c1 + c2;
+                const I b_0_c2 = c2;
+                for (I c3 = 0; c3 < 1LL; ++c3) {
+                  double fv_4 = 0.0;
+                  fv_4 += input[7ULL + (b_3_c0)];
+                  fv_4 += input[8ULL + (b_2_c1)];
+                  fv_4 += (-(input[3ULL + (b_0_c2)]));
+                  fv_4 += (-(input[1ULL + (c3)]));
+                  nonfinite |= !std::isfinite(fv_4);
+                  p[2ULL + (z_c2 + c3)] = fv_4;
+                }
+              }
+            }
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[3ULL + (z)] = input[3ULL + z];
-          if (!std::isfinite(p[3ULL + (z)])) return false;
+        std::fill_n(p + 3ULL, 1ULL, p[0ULL]);
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double fv_0 = 0.0;
+            fv_0 += (-(input[2ULL + (z)]));
+            nonfinite |= !std::isfinite(fv_0);
+            double fv_1 = 0.0;
+            fv_1 += input[5ULL + (z)];
+            nonfinite |= !std::isfinite(fv_1);
+            double fv_2 = 0.0;
+            fv_2 += fv_1;
+            fv_2 += fv_0;
+            nonfinite |= !std::isfinite(fv_2);
+            p[0ULL + (z)] = fv_2;
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[4ULL + (z)] = input[4ULL + z];
-          if (!std::isfinite(p[4ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[0ULL + (z)]));
+            value += (0x0.0p+0 * (p[0ULL + (z)]));
+            const double out_val = value;
+            p[4ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[5ULL + (z)] = input[5ULL + z];
-          if (!std::isfinite(p[5ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            const double out_val = (p[3ULL + (z)] * p[0ULL + (z)]);
+            p[5ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[6ULL + (z)] = input[6ULL + z];
-          if (!std::isfinite(p[6ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            const double out_val = (p[3ULL + (z)] * p[1ULL + (z)]);
+            p[6ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[7ULL + (z)] = input[7ULL + z];
-          if (!std::isfinite(p[7ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[5ULL + (z)]));
+            value += (0x0.0p+0 * (p[5ULL + (z)]));
+            const double out_val = value;
+            p[3ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[8ULL + (z)] = input[8ULL + z];
-          if (!std::isfinite(p[8ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[5ULL + (z)]));
+            const double out_val = value;
+            p[7ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[9ULL + (z)] = p[3ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[9ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += p[7ULL + (z)];
+            value += p[7ULL + (z)];
+            const double out_val = value;
+            p[8ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += -0x1.0000000000000p+0 * p[2ULL + (z)];
-          p[10ULL + (z)] = value;
-          if (!std::isfinite(p[10ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[8ULL + (z)]));
+            value += (0x0.0p+0 * (p[8ULL + (z)]));
+            const double out_val = value;
+            p[7ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-2 * p[6ULL + (z)];
-          p[11ULL + (z)] = value;
-          if (!std::isfinite(p[11ULL + (z)])) return false;
+        {
+          for (I z = 0; z < 1LL; ++z) {
+            double fv_0 = 0.0;
+            fv_0 += (0x0.0p+0 * (p[6ULL + (z)]));
+            fv_0 += (0x0.0p+0 * (p[6ULL + (z)]));
+            if (!std::isfinite(fv_0)) return false;
+            double fv_1 = 0.0;
+            if (!tensor_scaled_bilinear(p[8ULL + (z)], fv_0, p[7ULL + (z)], p[7ULL + (z)],
+                                        p[2ULL + (z)], p[2ULL + (z)], fv_1))
+              return false;
+            if (!std::isfinite(fv_1)) return false;
+            p[9ULL + (z)] = fv_1;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[12ULL + (z)] = p[1ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[12ULL + (z)])) return false;
+        {
+          for (I z = 0; z < 1LL; ++z) {
+            double fv_0 = 0.0;
+            if (!tensor_scaled_bilinear(p[4ULL + (z)], p[4ULL + (z)], p[0ULL + (z)], p[6ULL + (z)],
+                                        p[2ULL + (z)], p[2ULL + (z)], fv_0))
+              return false;
+            if (!std::isfinite(fv_0)) return false;
+            double fv_1 = 0.0;
+            if (!tensor_scaled_bilinear(p[3ULL + (z)], p[3ULL + (z)], p[5ULL + (z)], p[1ULL + (z)],
+                                        p[2ULL + (z)], p[2ULL + (z)], fv_1))
+              return false;
+            if (!std::isfinite(fv_1)) return false;
+            double fv_2 = 0.0;
+            fv_2 += p[9ULL + (z)];
+            fv_2 += p[9ULL + (z)];
+            fv_2 += fv_1;
+            fv_2 += fv_0;
+            if (!std::isfinite(fv_2)) return false;
+            p[7ULL + (z)] = fv_2;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[5ULL + (z)];
-          p[13ULL + (z)] = value;
-          if (!std::isfinite(p[13ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (-(p[7ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[14ULL + (z)] = p[8ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[14ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += p[7ULL + (z)];
+            const double out_val = value;
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[15ULL + (z)] = p[7ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[15ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[0ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[2ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[0ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[4ULL + (z)];
-          p[16ULL + (z)] = value;
-          if (!std::isfinite(p[16ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[0ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[3ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[15ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[14ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[9ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[12ULL + (z)];
-          p[17ULL + (z)] = value;
-          if (!std::isfinite(p[17ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[1ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[0ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[18ULL + (z)] = p[11ULL + (0LL)];
-          if (!std::isfinite(p[18ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[1ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[4ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[13ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[10ULL + (z)];
-          p[19ULL + (z)] = value;
-          if (!std::isfinite(p[19ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[4ULL + (z)]));
+            const double out_val = value;
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[19ULL + (z)];
-          value += 0x0.0p+0 * p[19ULL + (z)];
-          p[20ULL + (z)] = value;
-          if (!std::isfinite(p[20ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[3ULL + (z)]));
+            const double out_val = value;
+            p[4ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[21ULL + (z)] = p[18ULL + (z)] * p[19ULL + (z)];
-          if (!std::isfinite(p[21ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[0ULL + (z)]));
+            const double out_val = value;
+            p[3ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[22ULL + (z)] = p[18ULL + (z)] * p[16ULL + (z)];
-          if (!std::isfinite(p[22ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[2ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[21ULL + (z)];
-          value += 0x0.0p+0 * p[21ULL + (z)];
-          p[23ULL + (z)] = value;
-          if (!std::isfinite(p[23ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[20ULL + (z)], p[20ULL + (z)], p[19ULL + (z)],
-                                      p[22ULL + (z)], p[17ULL + (z)], p[17ULL + (z)], value))
-            return false;
-          p[24ULL + (z)] = value;
-          if (!std::isfinite(p[24ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[21ULL + (z)];
-          p[25ULL + (z)] = value;
-          if (!std::isfinite(p[25ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[22ULL + (z)];
-          value += 0x0.0p+0 * p[22ULL + (z)];
-          p[26ULL + (z)] = value;
-          if (!std::isfinite(p[26ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[23ULL + (z)], p[23ULL + (z)], p[21ULL + (z)],
-                                      p[16ULL + (z)], p[17ULL + (z)], p[17ULL + (z)], value))
-            return false;
-          p[27ULL + (z)] = value;
-          if (!std::isfinite(p[27ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[25ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[25ULL + (z)];
-          p[28ULL + (z)] = value;
-          if (!std::isfinite(p[28ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[28ULL + (z)];
-          value += 0x0.0p+0 * p[28ULL + (z)];
-          p[29ULL + (z)] = value;
-          if (!std::isfinite(p[29ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[28ULL + (z)], p[26ULL + (z)], p[29ULL + (z)],
-                                      p[29ULL + (z)], p[17ULL + (z)], p[17ULL + (z)], value))
-            return false;
-          p[30ULL + (z)] = value;
-          if (!std::isfinite(p[30ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[30ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[30ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[27ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[24ULL + (z)];
-          p[31ULL + (z)] = value;
-          if (!std::isfinite(p[31ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += -0x1.0000000000000p+0 * p[31ULL + (z)];
-          p[32ULL + (z)] = value;
-          if (!std::isfinite(p[32ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[31ULL + (z)];
-          p[33ULL + (z)] = value;
-          if (!std::isfinite(p[33ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[32ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[34ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[34ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[32ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[35ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[35ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[33ULL + ((((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[36ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[36ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[33ULL + ((((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[37ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[37ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[37ULL + (z)];
-          p[38ULL + (z)] = value;
-          if (!std::isfinite(p[38ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[35ULL + (z)];
-          p[39ULL + (z)] = value;
-          if (!std::isfinite(p[39ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[36ULL + (z)];
-          p[40ULL + (z)] = value;
-          if (!std::isfinite(p[40ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[34ULL + (z)];
-          p[41ULL + (z)] = value;
-          if (!std::isfinite(p[41ULL + (z)])) return false;
-        }
-        std::copy_n(p + 41, 1, p + 42);
-        std::copy_n(p + 39, 1, p + 43);
-        std::copy_n(p + 38, 1, p + 44);
-        std::copy_n(p + 40, 1, p + 45);
+        std::copy_n((p + 0ULL), 1ULL, p + 10ULL);
+        std::copy_n((p + 4ULL), 1ULL, p + 11ULL);
+        std::copy_n((p + 1ULL), 1ULL, p + 12ULL);
+        std::copy_n((p + 3ULL), 1ULL, p + 13ULL);
         return true;
       });
 }
@@ -1651,7 +1866,7 @@ inline void ump2_density_beta_beta(double left, double right, double* out) {
                            -1.0,
                            0.0};
   double bars[4];
-  if (density_beta_beta::ump2_density_tile_beta_beta(inputs, 9, bars, 4, 608ULL))
+  if (density_beta_beta::ump2_density_tile_beta_beta(inputs, 9, bars, 4, 352ULL))
     throw std::runtime_error("nonfinite UMP2 density adjoint");
   out[2] = bars[0];
   out[3] = bars[1];
@@ -1699,225 +1914,285 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
 
 // TensorIR 9d5327bc146efe32ace5579bc54dab78175dc63e9c2ea56b713121594118d5f1; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
-inline int ump2_density_tile_alpha_beta(const double* input, size_t ni, double* output, size_t no,
+inline int ump2_density_tile_alpha_beta(const double* in_buf, size_t ni, double* output, size_t no,
                                         size_t budget) noexcept {
   return generativeqc_tensor_cpu::run(
-      input, ni, output, no, budget, 7ULL, 4ULL, 39ULL, 520ULL, [](const double* input, double* p) {
-        for (I z = 0; z < 1LL; ++z) {
-          p[0ULL + (z)] = input[0ULL + z];
-          if (!std::isfinite(p[0ULL + (z)])) return false;
+      in_buf, ni, output, no, budget, 7ULL, 4ULL, 12ULL, 304ULL,
+      [](const double* input, double* p) {
+        (void)input;
+        (void)p;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (input[0ULL + (z)]));
+            value += (0x0.0p+0 * (input[0ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[1ULL + (z)] = input[1ULL + z];
-          if (!std::isfinite(p[1ULL + (z)])) return false;
+        std::fill_n(p + 1ULL, 1ULL, input[4ULL]);
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            const double out_val = (p[1ULL + (z)] * input[6ULL + (z)]);
+            p[2ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[2ULL + (z)] = input[2ULL + z];
-          if (!std::isfinite(p[2ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            const double out_val = (p[1ULL + (z)] * input[0ULL + (z)]);
+            p[3ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[3ULL + (z)] = input[3ULL + z];
-          if (!std::isfinite(p[3ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            const I z_c0 = c0;
+            const I b_2_c0 = c0;
+            for (I c1 = 0; c1 < 1LL; ++c1) {
+              const I z_c1 = z_c0 + c1;
+              const I b_1_c1 = c1;
+              for (I c2 = 0; c2 < 1LL; ++c2) {
+                const I z_c2 = z_c1 + c2;
+                const I b_3_c2 = c2;
+                for (I c3 = 0; c3 < 1LL; ++c3) {
+                  double fv_4 = 0.0;
+                  fv_4 += input[2ULL + (b_2_c0)];
+                  fv_4 += input[5ULL + (b_1_c1)];
+                  fv_4 += (-(input[3ULL + (b_3_c2)]));
+                  fv_4 += (-(input[1ULL + (c3)]));
+                  nonfinite |= !std::isfinite(fv_4);
+                  p[1ULL + (z_c2 + c3)] = fv_4;
+                }
+              }
+            }
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[4ULL + (z)] = input[4ULL + z];
-          if (!std::isfinite(p[4ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[3ULL + (z)]));
+            value += (0x0.0p+0 * (p[3ULL + (z)]));
+            const double out_val = value;
+            p[4ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[5ULL + (z)] = input[5ULL + z];
-          if (!std::isfinite(p[5ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[3ULL + (z)]));
+            const double out_val = value;
+            p[5ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[6ULL + (z)] = input[6ULL + z];
-          if (!std::isfinite(p[6ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += p[5ULL + (z)];
+            value += p[5ULL + (z)];
+            const double out_val = value;
+            p[6ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[0ULL + (z)];
-          value += 0x0.0p+0 * p[0ULL + (z)];
-          p[7ULL + (z)] = value;
-          if (!std::isfinite(p[7ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[6ULL + (z)]));
+            value += (0x0.0p+0 * (p[6ULL + (z)]));
+            const double out_val = value;
+            p[5ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[8ULL + (z)] = p[1ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[8ULL + (z)])) return false;
+        {
+          for (I z = 0; z < 1LL; ++z) {
+            double fv_0 = 0.0;
+            fv_0 += (0x0.0p+0 * (p[2ULL + (z)]));
+            fv_0 += (0x0.0p+0 * (p[2ULL + (z)]));
+            if (!std::isfinite(fv_0)) return false;
+            double fv_1 = 0.0;
+            if (!tensor_scaled_bilinear(p[6ULL + (z)], fv_0, p[5ULL + (z)], p[5ULL + (z)],
+                                        p[1ULL + (z)], p[1ULL + (z)], fv_1))
+              return false;
+            if (!std::isfinite(fv_1)) return false;
+            p[7ULL + (z)] = fv_1;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[9ULL + (z)] = p[4ULL + (0LL)];
-          if (!std::isfinite(p[9ULL + (z)])) return false;
+        {
+          for (I z = 0; z < 1LL; ++z) {
+            double fv_0 = 0.0;
+            if (!tensor_scaled_bilinear(p[0ULL + (z)], p[0ULL + (z)], input[0ULL + (z)],
+                                        p[2ULL + (z)], p[1ULL + (z)], p[1ULL + (z)], fv_0))
+              return false;
+            if (!std::isfinite(fv_0)) return false;
+            double fv_1 = 0.0;
+            if (!tensor_scaled_bilinear(p[4ULL + (z)], p[4ULL + (z)], p[3ULL + (z)],
+                                        input[6ULL + (z)], p[1ULL + (z)], p[1ULL + (z)], fv_1))
+              return false;
+            if (!std::isfinite(fv_1)) return false;
+            double fv_2 = 0.0;
+            fv_2 += p[7ULL + (z)];
+            fv_2 += p[7ULL + (z)];
+            fv_2 += fv_1;
+            fv_2 += fv_0;
+            if (!std::isfinite(fv_2)) return false;
+            p[5ULL + (z)] = fv_2;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[10ULL + (z)] = p[5ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[10ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (-(p[5ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[11ULL + (z)] = p[2ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[11ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += p[5ULL + (z)];
+            const double out_val = value;
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[12ULL + (z)] = p[3ULL + ((((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(p[12ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[1ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[2ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[13ULL + (z)] = p[9ULL + (z)] * p[6ULL + (z)];
-          if (!std::isfinite(p[13ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[0ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[3ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          p[14ULL + (z)] = p[9ULL + (z)] * p[0ULL + (z)];
-          if (!std::isfinite(p[14ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[0ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[4ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[11ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[10ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[12ULL + (z)];
-          value += -0x1.0000000000000p+0 * p[8ULL + (z)];
-          p[15ULL + (z)] = value;
-          if (!std::isfinite(p[15ULL + (z)])) return false;
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[1ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[0ULL + (c0)] = value;
+          }
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[14ULL + (z)];
-          value += 0x0.0p+0 * p[14ULL + (z)];
-          p[16ULL + (z)] = value;
-          if (!std::isfinite(p[16ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[0ULL + (z)]));
+            const double out_val = value;
+            p[1ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[13ULL + (z)];
-          value += 0x0.0p+0 * p[13ULL + (z)];
-          p[17ULL + (z)] = value;
-          if (!std::isfinite(p[17ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[4ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[7ULL + (z)], p[7ULL + (z)], p[0ULL + (z)], p[13ULL + (z)],
-                                      p[15ULL + (z)], p[15ULL + (z)], value))
-            return false;
-          p[18ULL + (z)] = value;
-          if (!std::isfinite(p[18ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[2ULL + (z)]));
+            const double out_val = value;
+            p[4ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[14ULL + (z)];
-          p[19ULL + (z)] = value;
-          if (!std::isfinite(p[19ULL + (z)])) return false;
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[3ULL + (z)]));
+            const double out_val = value;
+            p[2ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[16ULL + (z)], p[16ULL + (z)], p[14ULL + (z)], p[6ULL + (z)],
-                                      p[15ULL + (z)], p[15ULL + (z)], value))
-            return false;
-          p[20ULL + (z)] = value;
-          if (!std::isfinite(p[20ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[19ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[19ULL + (z)];
-          p[21ULL + (z)] = value;
-          if (!std::isfinite(p[21ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x0.0p+0 * p[21ULL + (z)];
-          value += 0x0.0p+0 * p[21ULL + (z)];
-          p[22ULL + (z)] = value;
-          if (!std::isfinite(p[22ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          if (!tensor_scaled_bilinear(p[21ULL + (z)], p[17ULL + (z)], p[22ULL + (z)],
-                                      p[22ULL + (z)], p[15ULL + (z)], p[15ULL + (z)], value))
-            return false;
-          p[23ULL + (z)] = value;
-          if (!std::isfinite(p[23ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[23ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[23ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[20ULL + (z)];
-          value += 0x1.0000000000000p+0 * p[18ULL + (z)];
-          p[24ULL + (z)] = value;
-          if (!std::isfinite(p[24ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += -0x1.0000000000000p+0 * p[24ULL + (z)];
-          p[25ULL + (z)] = value;
-          if (!std::isfinite(p[25ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p+0 * p[24ULL + (z)];
-          p[26ULL + (z)] = value;
-          if (!std::isfinite(p[26ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[26ULL + ((((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[27ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[27ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[25ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[28ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[28ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[25ULL + ((((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((z) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[29ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[29ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          for (I r = 0; r < 1LL; ++r)
-            value += p[26ULL + ((((z) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL +
-                                (((r) / 1LL % 1LL)) * 1LL + (((r) / 1LL % 1LL)) * 1LL)];
-          if (!std::isfinite(value)) return false;
-          p[30ULL + (z)] = value * 1.0;
-          if (!std::isfinite(p[30ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[30ULL + (z)];
-          p[31ULL + (z)] = value;
-          if (!std::isfinite(p[31ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[29ULL + (z)];
-          p[32ULL + (z)] = value;
-          if (!std::isfinite(p[32ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[27ULL + (z)];
-          p[33ULL + (z)] = value;
-          if (!std::isfinite(p[33ULL + (z)])) return false;
-        }
-        for (I z = 0; z < 1LL; ++z) {
-          double value = 0.0;
-          value += 0x1.0000000000000p-1 * p[28ULL + (z)];
-          p[34ULL + (z)] = value;
-          if (!std::isfinite(p[34ULL + (z)])) return false;
-        }
-        std::copy_n(p + 34, 1, p + 35);
-        std::copy_n(p + 32, 1, p + 36);
-        std::copy_n(p + 31, 1, p + 37);
-        std::copy_n(p + 33, 1, p + 38);
+        std::copy_n((p + 2ULL), 1ULL, p + 8ULL);
+        std::copy_n((p + 0ULL), 1ULL, p + 9ULL);
+        std::copy_n((p + 1ULL), 1ULL, p + 10ULL);
+        std::copy_n((p + 4ULL), 1ULL, p + 11ULL);
         return true;
       });
 }
@@ -1927,7 +2202,7 @@ inline void ump2_density_alpha_beta(double left, double right, double* out) {
   const double inputs[] = {right / (-0x1.0000000000000p+1), 0.0, -1.0, 0.0, 1.0, 0.0,
                            left / (-0x1.0000000000000p+1)};
   double bars[4];
-  if (density_alpha_beta::ump2_density_tile_alpha_beta(inputs, 7, bars, 4, 520ULL))
+  if (density_alpha_beta::ump2_density_tile_alpha_beta(inputs, 7, bars, 4, 304ULL))
     throw std::runtime_error("nonfinite UMP2 density adjoint");
   out[2] = bars[0];
   out[3] = bars[1];
@@ -1937,13 +2212,13 @@ inline void ump2_density_alpha_beta(double left, double right, double* out) {
 inline Ump2DensityCpuPlan ump2_density_cpu_plan(unsigned channel) {
   switch (channel) {
     case 0:
-      return {ump2_density_alpha_alpha, 608ULL,
+      return {ump2_density_alpha_alpha, 352ULL,
               "4cf0836ceabc78863bffd6238e7bc2b72d56a5c5f0c2e2e070529131a012430b"};
     case 1:
-      return {ump2_density_beta_beta, 608ULL,
+      return {ump2_density_beta_beta, 352ULL,
               "84272dd85ce76c7b5d26d4f141f11948ba9e644d85e8327c402e132de74bbc59"};
     case 2:
-      return {ump2_density_alpha_beta, 520ULL,
+      return {ump2_density_alpha_beta, 304ULL,
               "9d5327bc146efe32ace5579bc54dab78175dc63e9c2ea56b713121594118d5f1"};
     default:
       throw std::invalid_argument("unknown UMP2 density channel");
