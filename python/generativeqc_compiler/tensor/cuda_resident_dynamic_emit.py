@@ -1043,11 +1043,15 @@ def _emit_device_read_expr(
             return uv == (0, 1) or uv == 0 or uv == 0.0
 
         # When either product in (a*b - c*d)/(e*f) is identically zero, there is
-        # zero cancellation; emit overflow-safe quotient directly instead of 6x frexpf/scalbnf.
-        if _is_zero_sb(args[0]) or _is_zero_sb(args[1]):
-            return f"(-(gqc_safe_div({_rd(args[2], z_var)}, {_rd(args[4], z_var)})) * gqc_safe_div({_rd(args[3], z_var)}, {_rd(args[5], z_var)}))"
-        if _is_zero_sb(args[2]) or _is_zero_sb(args[3]):
-            return f"(gqc_safe_div({_rd(args[0], z_var)}, {_rd(args[4], z_var)}) * gqc_safe_div({_rd(args[1], z_var)}, {_rd(args[5], z_var)}))"
+        # zero cancellation; use overflow-guarded single-product helper.
+        z01 = _is_zero_sb(args[0]) or _is_zero_sb(args[1])
+        z23 = _is_zero_sb(args[2]) or _is_zero_sb(args[3])
+        if z01 and z23:
+            return _zero(dtype)
+        if z01:
+            return f"(-gqc_sb_half({_rd(args[2], z_var)}, {_rd(args[3], z_var)}, {_rd(args[4], z_var)}, {_rd(args[5], z_var)}))"
+        if z23:
+            return f"gqc_sb_half({_rd(args[0], z_var)}, {_rd(args[1], z_var)}, {_rd(args[4], z_var)}, {_rd(args[5], z_var)})"
         ops = ", ".join(_rd(ch, z_var) for ch in args)
         return f"gqc_scaled_bilinear({ops})"
     if node.op in TRANSCENDENTALS:
@@ -1318,10 +1322,14 @@ def _emit_step_compute_stmt(
                 uv = uniform_constants.get(ch)
                 return uv == (0, 1) or uv == 0 or uv == 0.0
 
-            if _is_zero_sb_c(args[0]) or _is_zero_sb_c(args[1]):
-                val = f"(-(gqc_safe_div({_rd(args[2], local_idx_var)}, {_rd(args[4], local_idx_var)})) * gqc_safe_div({_rd(args[3], local_idx_var)}, {_rd(args[5], local_idx_var)}))"
-            elif _is_zero_sb_c(args[2]) or _is_zero_sb_c(args[3]):
-                val = f"(gqc_safe_div({_rd(args[0], local_idx_var)}, {_rd(args[4], local_idx_var)}) * gqc_safe_div({_rd(args[1], local_idx_var)}, {_rd(args[5], local_idx_var)}))"
+            z01 = _is_zero_sb_c(args[0]) or _is_zero_sb_c(args[1])
+            z23 = _is_zero_sb_c(args[2]) or _is_zero_sb_c(args[3])
+            if z01 and z23:
+                val = _zero(dtype)
+            elif z01:
+                val = f"(-gqc_sb_half({_rd(args[2], local_idx_var)}, {_rd(args[3], local_idx_var)}, {_rd(args[4], local_idx_var)}, {_rd(args[5], local_idx_var)}))"
+            elif z23:
+                val = f"gqc_sb_half({_rd(args[0], local_idx_var)}, {_rd(args[1], local_idx_var)}, {_rd(args[4], local_idx_var)}, {_rd(args[5], local_idx_var)})"
             else:
                 ops = ", ".join(_rd(ch, local_idx_var) for ch in args)
                 val = f"gqc_scaled_bilinear({ops})"
@@ -3538,6 +3546,7 @@ __global__ void __launch_bounds__(256) {kname}(
             if (
                 st_s.node.op == "einsum"
                 and st_s.node.spec.dtype == "float32"
+                and _accumulation_dtype(plan, s) == "float32"
                 and 1 <= inner <= min(node_w, 32) // 2
             ):
                 a_e = st_s.node.attrs
@@ -4395,6 +4404,16 @@ __device__ __forceinline__ double gqc_scaled_bilinear(
     double a, double b, double c, double d, double e, double f) {{
   int err = 0;
   return gqc_sb_f64_scaled_bilinear(a, b, c, d, e, f, &err, 0);
+}}
+__device__ __forceinline__ float gqc_sb_half(float a, float b, float e, float f) {{
+  if (a == 0.0f || b == 0.0f || e == 0.0f || f == 0.0f) return 0.0f;
+  const float q = gqc_safe_div(a, e) * gqc_safe_div(b, f);
+  return isfinite(q) ? q : gqc_scaled_bilinear(a, b, 0.0f, 0.0f, e, f);
+}}
+__device__ __forceinline__ double gqc_sb_half(double a, double b, double e, double f) {{
+  if (a == 0.0 || b == 0.0 || e == 0.0 || f == 0.0) return 0.0;
+  const double q = gqc_safe_div(a, e) * gqc_safe_div(b, f);
+  return isfinite(q) ? q : gqc_scaled_bilinear(a, b, 0.0, 0.0, e, f);
 }}
 __device__ __forceinline__ float gqc_atomic_max(float* addr, float val) {{
   int* addr_i = reinterpret_cast<int*>(addr);

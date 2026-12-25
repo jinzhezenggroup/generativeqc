@@ -202,7 +202,7 @@ def _analyze_x_and_spline_cutoffs(
     offset_tables: list[np.ndarray] = []
 
     def _unwrap_scalar(s: int) -> int:
-        while plan.steps[s].node.op in ("reshape", "broadcast", "stop_gradient"):
+        while plan.steps[s].node.op in ("reshape", "broadcast"):
             if len(plan.steps[s].inputs) != 1:
                 break
             s = plan.steps[s].inputs[0]
@@ -232,6 +232,8 @@ def _analyze_x_and_spline_cutoffs(
                 elif arr1 is not None and arr1.size == 1:
                     eps_val = float(arr1.reshape(-1)[0])
                     r2_s = a0
+        if eps_val < 0.0:
+            return False, 0.0
         r2_st = plan.steps[r2_s]
         if r2_st.node.op != "reduce" or len(r2_st.inputs) != 1:
             return False, 0.0
@@ -301,35 +303,41 @@ def _analyze_x_and_spline_cutoffs(
             {round((bv - bss.lower) * bss.inv_step) for bv in base_vals}
         )
         if base_indices and base_indices[0] >= 0:
-            if len(base_indices) == 1:
-                stride = bss.n_intervals - base_indices[0]
-            else:
-                diffs = [
-                    base_indices[k + 1] - base_indices[k]
-                    for k in range(len(base_indices) - 1)
-                    if base_indices[k + 1] > base_indices[k]
-                ]
-                stride = min(diffs) if diffs else bss.n_intervals
-            if stride > 0:
-                max_local_l = [-1] * n_l
-                for bi in base_indices:
-                    hi = min(bss.n_intervals, bi + stride)
-                    if hi <= bi:
+            max_local_l = [-1] * n_l
+            unbounded_l = [False] * n_l
+            for k_bi, bi in enumerate(base_indices):
+                hi = (
+                    base_indices[k_bi + 1]
+                    if k_bi + 1 < len(base_indices)
+                    else bss.n_intervals
+                )
+                hi = min(bss.n_intervals, hi)
+                if hi <= bi:
+                    unbounded_l = [True] * n_l
+                    break
+                for l_i in range(n_l):
+                    blk = coeffs[bi:hi, l_i * n_c : (l_i + 1) * n_c, :]
+                    # Verify right-boundary clamped value eval_cubic(coeffs[-1], dt=1.0) vanishes.
+                    end_vals = blk[-1].sum(axis=-1)
+                    if bool(np.any(end_vals != 0.0)):
+                        unbounded_l[l_i] = True
                         continue
-                    for l_i in range(n_l):
-                        blk = coeffs[bi:hi, l_i * n_c : (l_i + 1) * n_c, :]
-                        nz_rows = np.flatnonzero(np.any(blk != 0.0, axis=(1, 2)))
-                        if nz_rows.size > 0:
-                            max_local_l[l_i] = max(max_local_l[l_i], int(nz_rows[-1]))
-                step_h = 1.0 / bss.inv_step
-                # Add +1 spline interval safety margin so boundary derivatives are exact.
-                cut_l = [((ml + 2) * step_h) if ml >= 0 else 0.0 for ml in max_local_l]
-                if max(cut_l) > 0.0:
-                    r_cut_max = max(cut_l)
-                    if n_l > 1:
-                        r_cut_ang = max(cut_l[1:])
-                    else:
-                        r_cut_ang = r_cut_max
+                    nz_rows = np.flatnonzero(np.any(blk != 0.0, axis=(1, 2)))
+                    if nz_rows.size > 0:
+                        max_local_l[l_i] = max(max_local_l[l_i], int(nz_rows[-1]))
+            step_h = 1.0 / bss.inv_step
+            # Add +1 spline interval safety margin so boundary derivatives are exact.
+            cut_l = [
+                1e6
+                if unbounded_l[l_i]
+                else (
+                    ((max_local_l[l_i] + 2) * step_h) if max_local_l[l_i] >= 0 else 0.0
+                )
+                for l_i in range(n_l)
+            ]
+            if max(cut_l) > 0.0:
+                r_cut_max = max(cut_l)
+                r_cut_ang = max(cut_l[1:]) if n_l > 1 else r_cut_max
 
     return (
         tuple(active_c),
@@ -369,17 +377,26 @@ def match_bss_inline_edge_csr(
             continue
         name = plan.steps[inp_i].node.attrs.get("name")
         if name == "edge_vec":
-            if sym_shapes[inp_i] != (SymDim("E", 1), SymDim(None, 3)):
+            if (
+                sym_shapes[inp_i] != (SymDim("E", 1), SymDim(None, 3))
+                or plan.steps[inp_i].node.spec.dtype != "float32"
+            ):
                 return None
             edge_vec_step = inp_i
             allowed_e_inputs.add(inp_i)
         elif name == "dst_type_e":
-            if sym_shapes[inp_i] != (SymDim("E", 1),):
+            if (
+                sym_shapes[inp_i] != (SymDim("E", 1),)
+                or plan.steps[inp_i].node.spec.dtype != "int64"
+            ):
                 return None
             dst_type_e_step = inp_i
             allowed_e_inputs.add(inp_i)
         elif name == "src_type_e":
-            if sym_shapes[inp_i] != (SymDim("E", 1),):
+            if (
+                sym_shapes[inp_i] != (SymDim("E", 1),)
+                or plan.steps[inp_i].node.spec.dtype != "int64"
+            ):
                 return None
             src_type_e_step = inp_i
             allowed_e_inputs.add(inp_i)
@@ -424,6 +441,8 @@ def match_bss_inline_edge_csr(
         st = plan.steps[s]
         op = st.node.op
         if op not in _PURE_EDGE_OPS:
+            return False
+        if st.node.spec.dtype != "float32":
             return False
         if op == "runtime_indexed_select":
             if tuple(st.node.attrs.get("axes", ())) != (0,) or len(st.inputs) != 2:
@@ -515,8 +534,6 @@ def match_bss_inline_edge_csr(
             continue
         if s not in all_e_accounted:
             return None
-        if s in allowed_e_inputs:
-            continue
         for c_s in consumers[s]:
             if c_s == bss.fwd_scatter_step:
                 continue
@@ -542,6 +559,22 @@ def match_bss_inline_edge_csr(
             static_offsets=static_offsets,
             var_prefix="chk",
         )
+        # Dry-run backward edge emission so any unsupported static/op fails closed here.
+        _emit_scalar_edge_subgraph(
+            plan,
+            sym_shapes,
+            tuple(sorted(bwd_set)),
+            edge_vec_step=edge_vec_step,
+            dst_type_e_step=dst_type_e_step,
+            src_type_e_step=src_type_e_step,
+            extra_inputs={
+                bss.dx_step: ["g_x_in"],
+                bss.db_step: [f"g_b_in[{k}]" for k in range(bss.n_m)],
+            },
+            uniform_constants=uniform_constants,
+            static_offsets=static_offsets,
+            var_prefix="chkb",
+        )
         b0_e = exprs_chk[bss.b_step][0]
         if b0_e == "1.0f":
             b0_is_one = True
@@ -556,7 +589,8 @@ def match_bss_inline_edge_csr(
                 if st0.node.op == "power" and st0.node.attrs.get("exponent") == (0, 1):
                     b0_is_one = True
                 elif st0.node.op == "add" and len(st0.inputs) == 2:
-                    # e.g. x * 0 + 1
+                    # e.g. x * 0 + 1 (require +1 coefficient on the constant-1 operand)
+                    add_coeffs = st0.node.attrs.get("coefficients", ())
                     arrs = [
                         _extract_static_array(plan, ch, weight_feeds)
                         for ch in st0.inputs
@@ -564,7 +598,9 @@ def match_bss_inline_edge_csr(
                     for ch_i, arr in enumerate(arrs):
                         other = st0.inputs[1 - ch_i]
                         if (
-                            arr is not None
+                            len(add_coeffs) == 2
+                            and add_coeffs[ch_i] == (1, 1)
+                            and arr is not None
                             and np.all(arr == 1.0)
                             and other in uniform_constants
                             and _uniform_val_to_float(uniform_constants[other]) == 0.0
@@ -910,19 +946,27 @@ def _emit_scalar_edge_subgraph(
         if op == "divide":
             e0, e1 = _get_exprs(st.inputs[0]), _get_exprs(st.inputs[1])
             in1_st = plan.steps[st.inputs[1]]
-            sqrt_arg_e = (
-                _get_exprs(in1_st.inputs[0])
-                if in1_st.node.op == "sqrt" and len(in1_st.inputs) == 1
-                else None
-            )
+            sqrt_arg_e = None
+            if (
+                in1_st.node.op == "sqrt"
+                and len(in1_st.inputs) == 1
+                and (
+                    in1_st.inputs[0] in exprs
+                    or in1_st.inputs[0] in uniform_constants
+                    or in1_st.inputs[0] in static_offsets
+                )
+            ):
+                sqrt_arg_e = _get_exprs(in1_st.inputs[0])
             res = []
             for k in range(out_w):
                 if e0[k] == "0.0f":
                     res.append("0.0f")
                 elif e0[k] == "1.0f" and sqrt_arg_e is not None:
-                    # Fuse 1 / sqrt(x) -> rsqrtf(x) (1 SFU op instead of sqrtf + div).
+                    # Fuse 1 / sqrt(x) -> (x > 0) ? rsqrtf(x) : 0 (matches gqc_safe_div at 0).
                     vn = f"{var_prefix}_{s}_{k}"
-                    stmts.append(f"const float {vn} = rsqrtf({sqrt_arg_e[k]});")
+                    stmts.append(
+                        f"const float {vn} = (({sqrt_arg_e[k]}) > 0.0f) ? rsqrtf({sqrt_arg_e[k]}) : 0.0f;"
+                    )
                     res.append(vn)
                 else:
                     vn = f"{var_prefix}_{s}_{k}"
@@ -1159,6 +1203,26 @@ def emit_bss_inline_edge_kernels(
     )
     eg_exprs = bwd_exprs[im.edge_grad_step]
 
+    # Compiler-derived radial-only edge backward (g_b_in == 0): constant-zero
+    # propagation automatically folds out all angular ops while preserving exact AD
+    # semantics (including stop_gradient, scaling, or arbitrary x_step transforms).
+    bwd_xonly_stmts, bwd_xonly_exprs = _emit_scalar_edge_subgraph(
+        plan,
+        sym_shapes,
+        im.bwd_edge_steps,
+        edge_vec_step=im.edge_vec_step,
+        dst_type_e_step=im.dst_type_e_step,
+        src_type_e_step=im.src_type_e_step,
+        extra_inputs={
+            m.dx_step: ["g_x_in"],
+            m.db_step: ["0.0f"] * n_m,
+        },
+        uniform_constants=uniform_constants,
+        static_offsets=static_offsets,
+        var_prefix="ebx",
+    )
+    eg_xonly_exprs = bwd_xonly_exprs[im.edge_grad_step]
+
     can_ang_skip = (
         n_l > 1
         and im.r_cut_ang < im.r_cut_max - 1e-3
@@ -1290,9 +1354,12 @@ def emit_bss_inline_edge_kernels(
     shfl_db_ang_str = "\n".join(shfl_db_ang_lines)
 
     store_db_l0_lines = [
-        f"        smem_b[sw_id][k][{m_i}] = db_v[{m_i}];"
+        (
+            f"        smem_b[sw_id][k][{m_i}] = 0.0f;"
+            if (m_i == 0 and im.b0_is_one)
+            else f"        smem_b[sw_id][k][{m_i}] = db_v[{m_i}];"
+        )
         for m_i in l_groups[0]
-        if not (m_i == 0 and im.b0_is_one)
     ]
     store_db_ang_lines = [
         f"          smem_b[sw_id][k][{m_i}] = db_v[{m_i}];"
@@ -1302,31 +1369,23 @@ def emit_bss_inline_edge_kernels(
 
     b_out_assign = "\n".join(f"  out_b[{k}] = {b_exprs_fwd[k]};" for k in range(n_m))
     rad_only_bwd_fast = (
-        f"""        const float inv_r = rsqrtf(r2 + {_f32_lit(im.x_eps)});
-        gx = g_x_e * dx * inv_r;
-        gy = g_x_e * dy * inv_r;
-        gz = g_x_e * dz * inv_r;"""
-        if (can_ang_skip and im.x_is_r_plus_const)
-        else f"""        float g_b_loc[kM];
-        #pragma unroll
-        for (int m = 0; m < kM; ++m) g_b_loc[m] = 0.0f;
-        {prefix}bss_inline_edge_bwd(dx, dy, dz, ti, tj, static_arena, g_x_e, g_b_loc, gx, gy, gz);"""
+        f"        {prefix}bss_inline_edge_bwd_x_only("
+        f"dx, dy, dz, ti, tj, static_arena, g_x_e, gx, gy, gz);"
     )
 
-    # Use pure FP32 spline coordinate arithmetic when n_intervals <= 16384 so
-    # consumer GPUs (where FP64 throughput is 1/64 of FP32, e.g. RTX 5090) avoid
-    # FP64 pipeline stalls inside the innermost edge loop.
-    use_f32_idx = m.n_intervals <= 16384
+    # Use pure FP32 spline coordinate arithmetic when n_intervals <= 16384 and lower == 0
+    # so consumer GPUs (1/64 FP64 throughput) avoid FP64 pipeline stalls with zero
+    # lower-offset cancellation error.
+    use_f32_idx = m.n_intervals <= 16384 and float(m.lower) == 0.0
     if use_f32_idx:
-        lower_inv_f = float(m.lower * m.inv_step)
-        spl_idx_fwd = f"""        const float sp_u = fmaf(xv, {_f32_lit(float(m.inv_step))}, {_f32_lit(-lower_inv_f)});
+        spl_idx_fwd = f"""        const float sp_u = xv * {_f32_lit(float(m.inv_step))};
         const float sp_uc = fminf(fmaxf(sp_u, 0.0f), {float(m.n_intervals):.1f}f);
         int32_t sp_i = static_cast<int32_t>(floorf(sp_uc));
         if (sp_i >= {m.n_intervals}) sp_i = {m.n_intervals - 1};
         if (sp_i < 0) sp_i = 0;
         smem_spi[sw_id][l_sub] = sp_i;
         smem_spdt[sw_id][l_sub] = sp_uc - static_cast<float>(sp_i);"""
-        spl_idx_bwd = f"""        const float sp_u = fmaf(xv, {_f32_lit(float(m.inv_step))}, {_f32_lit(-lower_inv_f)});
+        spl_idx_bwd = f"""        const float sp_u = xv * {_f32_lit(float(m.inv_step))};
         const float sp_uc = fminf(fmaxf(sp_u, 0.0f), {float(m.n_intervals):.1f}f);
         int32_t sp_i = static_cast<int32_t>(floorf(sp_uc));
         if (sp_i >= {m.n_intervals}) sp_i = {m.n_intervals - 1};
@@ -1427,8 +1486,7 @@ def emit_bss_inline_edge_kernels(
             s for l_i in range(1, n_l) if (s := _emit_smem_dacc_l_loop(l_i))
         )
         if use_f32_idx:
-            lower_inv_f = float(m.lower * m.inv_step)
-            smem_spl_idx = f"""      const float sp_u = fmaf(xv, {_f32_lit(float(m.inv_step))}, {_f32_lit(-lower_inv_f)});
+            smem_spl_idx = f"""      const float sp_u = xv * {_f32_lit(float(m.inv_step))};
       const float sp_uc = fminf(fmaxf(sp_u, 0.0f), {float(m.n_intervals):.1f}f);
       int32_t sp_i = static_cast<int32_t>(floorf(sp_uc));
       if (sp_i >= {m.n_intervals}) sp_i = {m.n_intervals - 1};
@@ -1796,6 +1854,17 @@ __device__ __forceinline__ void {prefix}bss_inline_edge_bwd(
   out_gz = {eg_exprs[2]};
 }}
 
+__device__ __forceinline__ void {prefix}bss_inline_edge_bwd_x_only(
+    float dx, float dy, float dz, int64_t ti, int64_t tj,
+    const uint8_t* __restrict__ static_arena,
+    float g_x_in,
+    float& out_gx, float& out_gy, float& out_gz) {{
+  {chr(10).join("  " + s for s in bwd_xonly_stmts)}
+  out_gx = {eg_xonly_exprs[0]};
+  out_gy = {eg_xonly_exprs[1]};
+  out_gz = {eg_xonly_exprs[2]};
+}}
+
 template <int kSplit>
 __global__ void __launch_bounds__({block_threads}) {prefix}bss_inline_fwd_csr(
     int32_t n_nodes,
@@ -1903,7 +1972,8 @@ __global__ void __launch_bounds__({block_threads}) {prefix}bss_inline_fwd_csr(
     fwd_launch = f"""  {{
     const int32_t n_nodes = ctx->csr.n_nodes;
     float* out_acc = reinterpret_cast<float*>(ctx->dynamic_arena + ctx->dyn_offsets[{fwd_out_dyn_slot}]);
-    if (n_nodes > 0 && ctx->csr.d_x4 != nullptr && ctx->csr.d_row_ptr != nullptr) {{
+    if (n_nodes > 0) {{
+      if (ctx->csr.d_x4 == nullptr || ctx->csr.d_row_ptr == nullptr) return -4;
       if (ctx->csr.n_edges == 0) {{
         cudaMemsetAsync(out_acc, 0, static_cast<size_t>(n_nodes) * {n_m * n_c}ULL * sizeof(float), stream);
       }} else if (n_nodes <= 384) {{
@@ -1932,7 +2002,8 @@ __global__ void __launch_bounds__({block_threads}) {prefix}bss_inline_fwd_csr(
     bwd_launch = f"""  {{
     const int32_t n_nodes = ctx->csr.n_nodes;
     const float* in_dacc = reinterpret_cast<const float*>(ctx->dynamic_arena + ctx->dyn_offsets[{bwd_in_dyn_slot}]);
-    if (n_nodes > 0 && ctx->csr.n_edges > 0 && ctx->csr.d_x4 != nullptr && ctx->csr.d_row_ptr != nullptr && ctx->csr.d_f_f32 != nullptr) {{
+    if (n_nodes > 0 && ctx->csr.n_edges > 0) {{
+      if (ctx->csr.d_x4 == nullptr || ctx->csr.d_row_ptr == nullptr || ctx->csr.d_f_f32 == nullptr) return -4;
       const bool cv = (ctx->csr.compute_virial != 0);
       if (n_nodes <= 384) {{
         const int blocks = (n_nodes * 8 + {bwd_sw_per_blk - 1}) / {bwd_sw_per_blk};
