@@ -4,9 +4,11 @@
 #include <stdexcept>
 
 #include "scf/reference/observation.hpp"
-#include "scf/solver/cpu_target_eigen.hpp"
 #include "scf/solver/validation_products.hpp"
+#if defined(__EMSCRIPTEN__) || (defined(GENERATIVEQC_HAS_OPENBLAS) && GENERATIVEQC_HAS_OPENBLAS)
+#include "scf/solver/cpu_target_eigen.hpp"
 #include "tensor/cpu_linalg.hpp"
+#endif
 
 namespace generativeqc::scf::solver {
 using reference::index;
@@ -38,11 +40,13 @@ std::string invalid_proposal(const ScfSnapshot& state, const ScfProposal& propos
     return "nonfinite";
   const auto n = state.nbf;
   // Avoid O(N^4) single-threaded scalar Jacobi and scalar triple-loop matrix
-  // multiplies during seed/proposal validation on both native CPU and WASM-MT
-  // when no explicit backend callback was injected. Preserves the exact same
-  // 1e-12 symmetry boundary, physical eigenframe gates, and host observation
-  // accounting.
+  // multiplies during seed/proposal validation on both native CPU (when built
+  // with OpenBLAS) and WASM-MT when no explicit backend callback was injected.
+  // Preserves the exact same 1e-12 symmetry boundary, physical eigenframe
+  // gates, and host observation accounting, while allowing standalone probes
+  // compiled without OpenBLAS/cpu_linalg to link cleanly.
   initial_guess::MatrixProductOperation effective_products = products;
+#if defined(__EMSCRIPTEN__) || (defined(GENERATIVEQC_HAS_OPENBLAS) && GENERATIVEQC_HAS_OPENBLAS)
   if (!effective_products && n >= 16 && tensor::cpu_dense_provider_available()) {
     effective_products = [](const Matrix& a, const Matrix& b, std::size_t order, bool trans_a,
                             bool trans_b) {
@@ -54,6 +58,7 @@ std::string invalid_proposal(const ScfSnapshot& state, const ScfProposal& propos
       return out;
     };
   }
+#endif
   const ValidationProducts multiply(effective_products, /*prefer_provider=*/n >= 16);
   const auto diagonalize = [&](const Matrix& matrix) {
     // The legacy seed contract permits 1e-7 asymmetry; the ordinary device
@@ -67,11 +72,13 @@ std::string invalid_proposal(const ScfSnapshot& state, const ScfProposal& propos
                 std::max({1.0, std::abs(matrix[index(i, j, n)]), std::abs(matrix[index(j, i, n)])}))
           device_symmetric = false;
     if (eigen && device_symmetric) return eigen(matrix, nullptr, nullptr, n);
+#if defined(__EMSCRIPTEN__) || (defined(GENERATIVEQC_HAS_OPENBLAS) && GENERATIVEQC_HAS_OPENBLAS)
     if (!eigen && device_symmetric && n >= 16 && tensor::cpu_dense_provider_available()) {
       // Preserve reference_eigensolve host observation accounting (e.g. seed_validation).
       reference::observation::Scope trace("reference_eigensolve", n);
       return cpu_preliminary_eigen(matrix, nullptr, nullptr, n);
     }
+#endif
     reference::observation::Reason reason(eigen ? reference::observation::EigenReason::fallback
                                                 : reference::observation::active_reason);
     return symmetric_eigen(matrix, n);
