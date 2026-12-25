@@ -48,6 +48,7 @@ from .ir import (
     concat_ranges,
     constant,
     cos,
+    cubic_spline_1d,
     divide,
     einsum,
     exp,
@@ -341,6 +342,26 @@ def _jvp_graph(node: Node, operand_tangents: typing.Any) -> Node | None:
             denominator,
             denominator,
         )
+    if node.op == "cubic_spline_1d":
+        tx = operand_tangents[0]
+        if tx is None:
+            return None
+        deriv = int(node.attrs["deriv"])
+        if deriv >= 3:
+            return None
+        slope = cubic_spline_1d(
+            node.inputs[0],
+            node.inputs[1],
+            Fraction(*node.attrs["lower"]),
+            Fraction(*node.attrs["inv_step"]),
+            deriv=deriv + 1,
+        )
+        tx_bcast = broadcast(
+            tx,
+            node.spec.indices,
+            tuple(range(len(node.inputs[0].spec.indices))),
+        )
+        return multiply(tx_bcast, slope)
     if node.op == "atan2":
         y, x = node.inputs
         dy, dx = operand_tangents
@@ -648,6 +669,24 @@ def _vjp_graph(
             divide(bar, denominator) if active[0] else None,
             denominator_bar,
         ]
+    if node.op == "cubic_spline_1d":
+        if active[1]:
+            raise ValueError("cubic_spline_1d coeffs table is non-differentiable")
+        if not active[0]:
+            return [None, None]
+        deriv = int(node.attrs["deriv"])
+        if deriv >= 3:
+            return [None, None]
+        slope = cubic_spline_1d(
+            node.inputs[0],
+            node.inputs[1],
+            Fraction(*node.attrs["lower"]),
+            Fraction(*node.attrs["inv_step"]),
+            deriv=deriv + 1,
+        )
+        prod_node = multiply(bar, slope)
+        bar_x = reduce_sum(prod_node, (len(node.inputs[0].spec.indices),))
+        return [bar_x, None]
     if node.op == "atan2":
         y, x = node.inputs
         cos_t, sin_t = cos(node), sin(node)
@@ -978,6 +1017,14 @@ def _rebuild_node(node: Node, inputs: typing.Any) -> Node:
         }[node.op](*inputs)
     if node.op == "atan2":
         return atan2(*inputs)
+    if node.op == "cubic_spline_1d":
+        return cubic_spline_1d(
+            inputs[0],
+            inputs[1],
+            Fraction(*node.attrs["lower"]),
+            Fraction(*node.attrs["inv_step"]),
+            deriv=int(node.attrs["deriv"]),
+        )
     if node.op == "power":
         return power(inputs[0], _coefficient(node.attrs["exponent"]))
     if node.op == "scaled_bilinear":

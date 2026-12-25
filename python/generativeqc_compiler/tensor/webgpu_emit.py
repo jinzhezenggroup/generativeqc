@@ -946,6 +946,83 @@ def _emit_wgsl_eval_body(
             "  return acc;"
         )
 
+    if node.op == "cubic_spline_1d":
+        x_step, c_step = args[0], args[1]
+        x_sym = sym_shapes[x_step]
+        c_sym = sym_shapes[c_step]
+        m_intervals = c_sym[0].factor
+        width = c_sym[1].factor
+        deriv = int(a["deriv"])
+        x_flat = _sym_wgsl_flat(c[:-1], x_sym, sym_ids)
+        w_coord = c[-1]
+        lower_f = _wgsl_f32_lit(float(Fraction(*a["lower"])))
+        inv_h_f = _wgsl_f32_lit(float(Fraction(*a["inv_step"])))
+        x_expr = (
+            f"(read_{x_step}({x_flat}).x + read_{x_step}({x_flat}).y)"
+            if dtype == "float64"
+            else f"read_{x_step}({x_flat})"
+        )
+        lines = [
+            f"  let x_val: f32 = {x_expr};",
+            f"  let u_raw: f32 = (x_val - {lower_f}) * {inv_h_f};",
+        ]
+        if deriv >= 1:
+            lines.append(
+                f"  if (u_raw < 0.0 || u_raw >= {float(m_intervals):.1f}) {{ return {_wgsl_zero(dtype)}; }}"
+            )
+        lines.extend(
+            [
+                f"  let u_clamped: f32 = clamp(u_raw, 0.0, {float(m_intervals):.1f});",
+                f"  let s_idx: u32 = min(u32(floor(u_clamped)), {m_intervals - 1}u);",
+                "  let dt: f32 = u_clamped - f32(s_idx);",
+                f"  let base: u32 = ((s_idx * {width}u) + ({w_coord})) * 4u;",
+            ]
+        )
+        def _rd(off: str) -> str:
+            r = f"read_{c_step}({off})"
+            return f"({r}.x + {r}.y)" if dtype == "float64" else r
+
+        if deriv == 0:
+            lines.extend(
+                [
+                    f"  let a0: f32 = {_rd('base')};",
+                    f"  let a1: f32 = {_rd('base + 1u')};",
+                    f"  let a2: f32 = {_rd('base + 2u')};",
+                    f"  let a3: f32 = {_rd('base + 3u')};",
+                    "  let res_f: f32 = a0 + dt * (a1 + dt * (a2 + dt * a3));",
+                ]
+            )
+        elif deriv == 1:
+            lines.extend(
+                [
+                    f"  let a1: f32 = {_rd('base + 1u')};",
+                    f"  let a2: f32 = {_rd('base + 2u')};",
+                    f"  let a3: f32 = {_rd('base + 3u')};",
+                    f"  let res_f: f32 = (a1 + dt * (2.0 * a2 + 3.0 * a3 * dt)) * {inv_h_f};",
+                ]
+            )
+        elif deriv == 2:
+            lines.extend(
+                [
+                    f"  let a2: f32 = {_rd('base + 2u')};",
+                    f"  let a3: f32 = {_rd('base + 3u')};",
+                    f"  let res_f: f32 = (2.0 * a2 + 6.0 * a3 * dt) * ({inv_h_f} * {inv_h_f});",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    f"  let a3: f32 = {_rd('base + 3u')};",
+                    f"  let res_f: f32 = (6.0 * a3) * ({inv_h_f} * {inv_h_f} * {inv_h_f});",
+                ]
+            )
+        lines.append(
+            "  return vec2<f32>(res_f, 0.0);"
+            if dtype == "float64"
+            else "  return res_f;"
+        )
+        return "\n".join(lines)
+
     if node.op == "reduce":
         child = args[0]
         src_sym = sym_shapes[child]

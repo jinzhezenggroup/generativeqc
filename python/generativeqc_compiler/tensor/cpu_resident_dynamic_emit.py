@@ -260,6 +260,8 @@ def propagate_symbolic_shapes(
     plan: typing.Any,
     dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
     symbol_order: typing.Sequence[str],
+    *,
+    index_target_symbols: typing.Mapping[str, str] | None = None,
 ) -> tuple[list[tuple[SymDim, ...]], dict[str, int]]:
     """Infer exact linear symbolic shapes for every step in a TensorPlan."""
     symbol_set = set(symbol_order)
@@ -316,6 +318,16 @@ def propagate_symbolic_shapes(
     # explicitly/proven-bound scatters) rather than inferring axis identity
     # from trace extents alone.
     map_target_sym: dict[int, set[SymDim]] = {}
+    if index_target_symbols:
+        for idx in plan.inputs:
+            name = plan.steps[idx].node.attrs["name"]
+            if name in index_target_symbols:
+                target_sym = index_target_symbols[name]
+                if target_sym not in symbol_set:
+                    raise ValueError(
+                        f"index_target_symbols[{name!r}]={target_sym!r} not in symbol_order"
+                    )
+                map_target_sym.setdefault(idx, set()).add(SymDim(target_sym, 1))
 
     # Track which axes of each step carry no static per-index literal table
     # (broadcast-created axes, zero/uniform constants, and unbound scatter
@@ -741,6 +753,16 @@ def propagate_symbolic_shapes(
                     for ch, ch_ax in carriers
                 ):
                     broadcast_created[i].add(out_ax)
+        elif node.op == "cubic_spline_1d":
+            x_s = sym_shapes[args[0]]
+            c_s = sym_shapes[args[1]]
+            if not all(d.is_static for d in c_s):
+                raise ValueError(
+                    f"step {i} (cubic_spline_1d) requires a static (M, W, 4) coeffs table"
+                )
+            s = (*x_s, c_s[1])
+            for ax in broadcast_created[args[0]]:
+                broadcast_created[i].add(ax)
         elif node.op == "runtime_indexed_select":
             src_step = args[0]
             maps_sel = args[1:]
@@ -1280,6 +1302,72 @@ def _dyn_eval_body(
             f"    value = value + ({contrib});\n"
             f"return check_finite({narrowed} * {coeff}, error, {i});"
         )
+    if node.op == "cubic_spline_1d":
+        x_step, c_step = args[0], args[1]
+        x_sym = sym_shapes[x_step]
+        c_sym = sym_shapes[c_step]
+        m_intervals = c_sym[0].factor
+        width = c_sym[1].factor
+        deriv = int(a["deriv"])
+        lower_lit = _literal(dtype, a["lower"])
+        inv_step_lit = _literal(dtype, a["inv_step"])
+        x_flat = _sym_flat(c[:-1], x_sym, sym_ids)
+        w_coord = c[-1]
+        lines = [
+            f"const {ty} x_val = {_dyn_read(x_step, x_flat)};",
+            f"const {ty} lower_v = {lower_lit};",
+            f"const {ty} inv_h = {inv_step_lit};",
+            f"const {ty} u_raw = (x_val - lower_v) * inv_h;",
+        ]
+        if deriv >= 1:
+            lines.append(
+                f"if (u_raw < static_cast<{ty}>(0) || u_raw >= static_cast<{ty}>({m_intervals})) return {_zero(dtype)};"
+            )
+        lines.extend(
+            [
+                f"const {ty} u_clamped = u_raw < static_cast<{ty}>(0) ? static_cast<{ty}>(0) : (u_raw > static_cast<{ty}>({m_intervals}) ? static_cast<{ty}>({m_intervals}) : u_raw);",
+                "std::int64_t s_idx = static_cast<std::int64_t>(std::floor(u_clamped));",
+                f"if (s_idx >= {m_intervals}LL) s_idx = {m_intervals - 1}LL;",
+                "if (s_idx < 0LL) s_idx = 0LL;",
+                f"const {ty} dt = u_clamped - static_cast<{ty}>(s_idx);",
+                f"const std::int64_t base = ((s_idx * {width}LL) + ({w_coord})) * 4LL;",
+            ]
+        )
+        if deriv == 0:
+            lines.extend(
+                [
+                    f"const {ty} a0 = {_dyn_read(c_step, 'base')};",
+                    f"const {ty} a1 = {_dyn_read(c_step, 'base + 1LL')};",
+                    f"const {ty} a2 = {_dyn_read(c_step, 'base + 2LL')};",
+                    f"const {ty} a3 = {_dyn_read(c_step, 'base + 3LL')};",
+                    f"return check_finite(a0 + dt * (a1 + dt * (a2 + dt * a3)), error, {i});",
+                ]
+            )
+        elif deriv == 1:
+            lines.extend(
+                [
+                    f"const {ty} a1 = {_dyn_read(c_step, 'base + 1LL')};",
+                    f"const {ty} a2 = {_dyn_read(c_step, 'base + 2LL')};",
+                    f"const {ty} a3 = {_dyn_read(c_step, 'base + 3LL')};",
+                    f"return check_finite((a1 + dt * (static_cast<{ty}>(2) * a2 + static_cast<{ty}>(3) * a3 * dt)) * inv_h, error, {i});",
+                ]
+            )
+        elif deriv == 2:
+            lines.extend(
+                [
+                    f"const {ty} a2 = {_dyn_read(c_step, 'base + 2LL')};",
+                    f"const {ty} a3 = {_dyn_read(c_step, 'base + 3LL')};",
+                    f"return check_finite((static_cast<{ty}>(2) * a2 + static_cast<{ty}>(6) * a3 * dt) * (inv_h * inv_h), error, {i});",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    f"const {ty} a3 = {_dyn_read(c_step, 'base + 3LL')};",
+                    f"return check_finite((static_cast<{ty}>(6) * a3) * (inv_h * inv_h * inv_h), error, {i});",
+                ]
+            )
+        return "\n".join(lines)
     if node.op == "runtime_indexed_select":
         child, maps = args[0], args[1:]
         src_sym = sym_shapes[child]
@@ -2110,34 +2198,22 @@ int {prefix}model_run(void* ptr) {{
     return "".join(parts), manifest
 
 
-def pack_cpu_resident_dynamic_bundle(
+def pack_dynamic_weights_blob(
     plan: typing.Any,
-    *,
-    dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
-    symbol_order: typing.Sequence[str],
+    manifest: dict[str, typing.Any],
     weight_feeds: typing.Mapping[str, typing.Any] | None = None,
-    weight_storage_dtype: str = "float32",
-    prefix: str = "gqc_",
-    extra_cpp: str = "",
-    out_dir: str | Path | None = None,
-) -> CpuResidentBundle:
-    """Emit dynamic-extent C++17 source and pack static data + weights into blob + manifest."""
+) -> bytes:
+    """Serialize non-uniform constants, index tables, and external weights into a single blob.
+
+    Shared by the CPU/WASM, WebGPU, and CUDA dynamic-extent emitters so all backends
+    consume byte-identical ``weights.bin`` artifacts and SHA-256 digests.
+    """
     import struct
     from fractions import Fraction
 
     import numpy as np
 
     weights = dict(weight_feeds or {})
-    cpp_source, manifest = emit_cpu_resident_dynamic_source(
-        plan,
-        dynamic_axes=dynamic_axes,
-        symbol_order=symbol_order,
-        static_input_names=weights.keys(),
-        weight_storage_dtype=weight_storage_dtype,
-        prefix=prefix,
-        extra_cpp=extra_cpp,
-    )
-
     blob_parts: list[bytes] = []
     for step in plan.steps:
         node = step.node
@@ -2203,6 +2279,32 @@ def pack_cpu_resident_dynamic_bundle(
     if len(weights_blob) != manifest["weights_bin"]["nbytes"]:
         raise AssertionError("packed dynamic weights blob byte count mismatch")
     manifest["weights_bin"]["sha256"] = hashlib.sha256(weights_blob).hexdigest()
+    return weights_blob
+
+
+def pack_cpu_resident_dynamic_bundle(
+    plan: typing.Any,
+    *,
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]],
+    symbol_order: typing.Sequence[str],
+    weight_feeds: typing.Mapping[str, typing.Any] | None = None,
+    weight_storage_dtype: str = "float32",
+    prefix: str = "gqc_",
+    extra_cpp: str = "",
+    out_dir: str | Path | None = None,
+) -> CpuResidentBundle:
+    """Emit dynamic-extent C++17 source and pack static data + weights into blob + manifest."""
+    weights = dict(weight_feeds or {})
+    cpp_source, manifest = emit_cpu_resident_dynamic_source(
+        plan,
+        dynamic_axes=dynamic_axes,
+        symbol_order=symbol_order,
+        static_input_names=weights.keys(),
+        weight_storage_dtype=weight_storage_dtype,
+        prefix=prefix,
+        extra_cpp=extra_cpp,
+    )
+    weights_blob = pack_dynamic_weights_blob(plan, manifest, weights)
 
     if out_dir is not None:
         target_dir = Path(out_dir)

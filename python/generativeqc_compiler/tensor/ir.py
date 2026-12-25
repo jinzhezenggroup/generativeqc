@@ -178,6 +178,10 @@ PRIMITIVES["grouped_einsum"] = PrimitiveContract(
     "all real operands (lhs and rhs only); int64 runtime CSR offsets are non-differentiable",
     "bilinear per-group contraction over variable-size ragged segments; VJP broadcasts cotangent then contracts",
 )
+PRIMITIVES["cubic_spline_1d"] = PrimitiveContract(
+    "real floating query coordinates x (differentiable) and static (M, W, 4) spline table",
+    "uniform piecewise-cubic polynomial evaluation with exact analytic derivatives up to order 3",
+)
 for op in COMPARISONS:
     PRIMITIVES[op] = PrimitiveContract(
         "real floating operands only; Boolean result is non-differentiable",
@@ -593,6 +597,38 @@ def _infer(
             role="intermediate",
             differentiable=source.spec.differentiable,
         )
+    if op == "cubic_spline_1d":
+        if len(inputs) != 2:
+            raise ValueError("cubic_spline_1d requires (x, coeffs)")
+        x_node, coeffs_node = inputs
+        if x_node.spec.dtype not in ("float32", "float64"):
+            raise ValueError("cubic_spline_1d query x must be floating point")
+        if (coeffs_node.spec.dtype, coeffs_node.spec.representation) != (
+            x_node.spec.dtype,
+            x_node.spec.representation,
+        ):
+            raise ValueError(
+                "cubic_spline_1d coeffs must match query dtype and representation"
+            )
+        if len(coeffs_node.spec.indices) != 3 or coeffs_node.spec.shape[2] != 4:
+            raise ValueError("cubic_spline_1d coeffs must have shape (M, W, 4)")
+        if coeffs_node.spec.shape[0] < 1 or coeffs_node.spec.shape[1] < 1:
+            raise ValueError("cubic_spline_1d coeffs requires M >= 1 and W >= 1")
+        if coeffs_node.spec.differentiable:
+            raise ValueError("cubic_spline_1d coeffs table must be non-differentiable")
+        inv_step_frac = _fraction(a["inv_step"])
+        if inv_step_frac <= 0:
+            raise ValueError("cubic_spline_1d inv_step must be strictly positive")
+        deriv = a["deriv"]
+        if type(deriv) is not int or deriv not in (0, 1, 2, 3):
+            raise ValueError("cubic_spline_1d deriv must be an int in {0, 1, 2, 3}")
+        return TensorSpec(
+            (*x_node.spec.indices, coeffs_node.spec.indices[1]),
+            dtype=x_node.spec.dtype,
+            representation=x_node.spec.representation,
+            role="intermediate",
+            differentiable=x_node.spec.differentiable,
+        )
     if op == "grouped_einsum":
         if len(inputs) != 3:
             raise ValueError("grouped_einsum requires (lhs, rhs, offsets)")
@@ -880,6 +916,7 @@ _ATTRS = {
     "runtime_segment_sum": {"axis"},
     "runtime_segment_broadcast": {"axis"},
     "grouped_einsum": {"labels", "output", "coefficient"},
+    "cubic_spline_1d": {"lower", "inv_step", "deriv"},
     "runtime_indexed_select": {"axes"},
     "runtime_indexed_scatter_add": {"axes"},
     "runtime_indexed_max": {"axes"},
@@ -1276,6 +1313,40 @@ def runtime_segment_broadcast(
         spec,
         tuple(sorted(attrs.items())),
     )
+
+
+def cubic_spline_1d(
+    x: Node,
+    coeffs: Node,
+    lower: typing.Any,
+    inv_step: typing.Any,
+    *,
+    deriv: int = 0,
+) -> Node:
+    """Evaluate a uniform piecewise-cubic 1D spline (or its 1st/2nd/3rd derivative).
+
+    Parameters
+    ----------
+    x
+        Real floating query tensor of shape ``(*lead)``.
+    coeffs
+        Static real floating table of shape ``(M, W, 4)`` storing local interval
+        polynomial coefficients ``(a0, a1, a2, a3)`` for
+        ``P_m(dt) = a0 + dt * (a1 + dt * (a2 + dt * a3))`` with ``dt in [0, 1]``.
+    lower
+        Exact start coordinate ``x_0`` of interval 0.
+    inv_step
+        Exact strictly positive inverse grid spacing ``1 / h``.
+    deriv
+        Derivative order in ``{0, 1, 2, 3}`` with respect to ``x``.
+    """
+    attrs = {
+        "lower": rational(lower),
+        "inv_step": rational(inv_step),
+        "deriv": int(deriv),
+    }
+    spec = _infer("cubic_spline_1d", (x, coeffs), attrs, None)
+    return Node("cubic_spline_1d", (x, coeffs), spec, tuple(sorted(attrs.items())))
 
 
 def grouped_einsum(

@@ -17,7 +17,7 @@ import math
 import threading
 import typing
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 
 import numpy as np
@@ -29,6 +29,7 @@ from generativeqc_compiler.tensor import (
     Program,
     TensorSpec,
     ad_program,
+    execute,
     optimize,
     transpose_program,
 )
@@ -119,6 +120,7 @@ class TracedMlipProgram:
     dynamic_axes: dict[str, dict[int, str | tuple[str, int]]]
     symbol_order: tuple[str, ...]
     seed_input_name: str
+    index_target_symbols: dict[str, str] = field(default_factory=dict)
 
 
 class _TracerLinalg:
@@ -554,10 +556,22 @@ class ArrayApiTracer:
 
     def pow(self, x1: object, x2: object, /) -> SymbolicArray:
         v = self._as_vibe(x1)
-        if isinstance(x2, (int, np.integer)) and int(x2) == 2:
-            return ns.multiply(v, v)
-        if isinstance(x2, (int, np.integer)) and int(x2) == 3:
-            return ns.multiply(ns.multiply(v, v), v)
+        if isinstance(x2, (int, np.integer)) and 0 <= int(x2) <= 16:
+            n = int(x2)
+            if n == 0:
+                return self.ones(v.shape, dtype=v.dtype)
+            if n == 1:
+                return v
+            acc: SymbolicArray | None = None
+            base = v
+            while n > 0:
+                if n & 1:
+                    acc = base if acc is None else ns.multiply(acc, base)
+                n >>= 1
+                if n > 0:
+                    base = ns.multiply(base, base)
+            assert acc is not None
+            return acc
         return ns.pow(v, _to_exact_scalar(x2, v.dtype))
 
     def exp(self, x: object, /) -> SymbolicArray:
@@ -1046,6 +1060,51 @@ class ArrayApiTracer:
     def stop_gradient(self, x: object, /) -> SymbolicArray:
         return ns.stop_gradient(self._as_vibe(x))
 
+    def cubic_spline_1d(
+        self,
+        x: object,
+        coeffs: object,
+        *,
+        lower: float | Fraction,
+        inv_step: float | Fraction,
+        deriv: int = 0,
+    ) -> SymbolicArray:
+        """Evaluate a uniform 1D piecewise-cubic Hermite spline in TensorIR."""
+        x_arr = self._as_vibe(x)
+        c_arr = self._as_vibe(coeffs, dtype=x_arr.dtype)
+        return SymbolicArray(
+            tensor_ir.cubic_spline_1d(
+                x_arr.node,
+                c_arr.node,
+                lower,
+                inv_step,
+                deriv=deriv,
+            )
+        )
+
+    def indexed_select(
+        self,
+        table: object,
+        axes_and_indices: typing.Sequence[tuple[int, object]],
+    ) -> SymbolicArray:
+        """Multi-axis runtime gather ``table[idx0[e], idx1[e], ...]`` along one shared domain."""
+        tbl = self._as_vibe(table)
+        pairs: list[tuple[int, tensor_ir.Node]] = []
+        domain_index: Index | None = None
+        for ax, idx in axes_and_indices:
+            if isinstance(idx, _DeferredIntGather):
+                raise TypeError(
+                    "indexed_select requires materialized 1D int64 index inputs"
+                )
+            idx_arr = self._as_vibe(idx, dtype="int64")
+            if domain_index is None:
+                domain_index = idx_arr.node.spec.indices[0]
+            pairs.append((int(ax), idx_arr.node))
+        assert domain_index is not None
+        return SymbolicArray(
+            tensor_ir.runtime_indexed_select(tbl.node, tuple(pairs), domain_index)
+        )
+
     @contextmanager
     def activate(self) -> typing.Iterator[ArrayApiTracer]:
         """Temporarily bind ``__array_namespace__`` and ``device`` on ``SymbolicArray`` during tracing."""
@@ -1083,6 +1142,7 @@ class ArrayApiTracer:
                 ("__rmul__", lambda a, b: self.multiply(b, a)),
                 ("__truediv__", lambda a, b: self.divide(a, b)),
                 ("__rtruediv__", lambda a, b: self.divide(b, a)),
+                ("__pow__", lambda a, b: self.pow(a, b)),
             )
             previous = {
                 name: SymbolicArray.__dict__.get(name, _MISSING) for name, _ in patches
@@ -1295,4 +1355,173 @@ def build_hvp_program(
         dynamic_axes=hvp_dyn,
         symbol_order=traced.symbol_order,
         seed_input_name=traced.seed_input_name,
+    )
+
+
+def tabulate_1d_subprogram(
+    fn: typing.Callable[[ArrayApiTracer, SymbolicArray], SymbolicArray],
+    *,
+    lower: float,
+    upper: float,
+    step: float,
+    dtype: str = "float32",
+    lower_eval_eps: float = 0.0,
+) -> tuple[np.ndarray, Fraction, Fraction]:
+    """Tabulate a 1D Array-API function ``r -> y(r)`` into exact Cubic Hermite coefficients.
+
+    Traces ``fn`` through :class:`ArrayApiTracer` over the ``M + 1`` knot grid
+    ``r_k = lower + k * step`` and applies TensorIR forward-mode AD
+    (:func:`ad_program.linearize`) to obtain machine-exact ``(y(r_k), dy/dr(r_k))``
+    with zero external autodiff dependency and zero finite-difference noise.
+
+    Returns
+    -------
+    coeffs
+        Array of shape ``(M, W, 4)`` in ``dtype`` holding ``(a0, a1, a2, a3)``
+        for each interval ``[r_m, r_{m+1}]`` with local coordinate ``dt in [0, 1]``.
+    lower_frac
+        Exact rational ``lower`` coordinate.
+    inv_step_frac
+        Exact rational ``1 / step``.
+    """
+    if step <= 0.0 or upper <= lower:
+        raise ValueError(f"invalid 1D tabulation interval [{lower}, {upper}] step={step}")
+    n_intervals = round((upper - lower) / step)
+    if n_intervals < 1:
+        raise ValueError("tabulate_1d_subprogram requires at least 1 interval")
+    # Use exact rational spacing so lower + M / inv_step == upper exactly.
+    step_frac = Fraction(upper - lower).limit_denominator(10_000_000) / n_intervals
+    lower_frac = Fraction(lower).limit_denominator(10_000_000)
+    inv_step_frac = Fraction(1, 1) / step_frac
+    h = float(step_frac)
+    n_knots = n_intervals + 1
+    knots = np.linspace(float(lower_frac), float(lower_frac) + n_intervals * h, n_knots, dtype=np.float64)
+    if lower_eval_eps > 0.0:
+        knots = np.maximum(knots, float(lower_frac) + float(lower_eval_eps))
+
+    tracer = ArrayApiTracer(weight_min_elements=1)
+    r_sym = tracer.register_input("r", (n_knots,), dtype=dtype, differentiable=True)
+    with tracer.activate():
+        y_sym = fn(tracer, r_sym)
+    if y_sym.ndim != 2 or y_sym.shape[0] != n_knots:
+        raise ValueError(
+            f"tabulate_1d_subprogram expects output shape ({n_knots}, W), got {y_sym.shape}"
+        )
+
+    primal = optimize(Program({"y": y_sym.node}))
+    jvp = ad_program.linearize(
+        primal,
+        ("r",),
+        outputs=("y",),
+        allow_external_mask_where=True,
+        allow_comparison_where=True,
+    )
+    d_r_name = f"{ad_program.TANGENT_PREFIX}r"
+    d_y_name = f"{ad_program.TANGENT_PREFIX}y"
+    np_dt = np.dtype(dtype)
+    feeds: dict[str, np.ndarray] = {
+        "r": knots.astype(np_dt),
+        d_r_name: np.ones((n_knots,), dtype=np_dt),
+    }
+    live_inputs = {nd.attrs["name"] for nd in jvp.program.nodes if nd.op == "input"}
+    for name, arr in tracer.weights.items():
+        if name in live_inputs:
+            feeds[name] = arr
+    primal_feeds = {
+        k: v
+        for k, v in feeds.items()
+        if k in {nd.attrs["name"] for nd in primal.nodes if nd.op == "input"}
+    }
+    y_vals = np.asarray(execute(primal, primal_feeds).outputs["y"], dtype=np.float64)
+    dy_vals = np.asarray(execute(jvp.program, feeds).outputs[d_y_name], dtype=np.float64)
+
+    # Exact Cubic Hermite coefficients on dt = (r - r_m) / h in [0, 1].
+    y0 = y_vals[:-1]
+    y1 = y_vals[1:]
+    dy0 = dy_vals[:-1]
+    dy1 = dy_vals[1:]
+    a0 = y0
+    a1 = h * dy0
+    a2 = 3.0 * (y1 - y0) - h * (2.0 * dy0 + dy1)
+    a3 = 2.0 * (y0 - y1) + h * (dy0 + dy1)
+    coeffs = np.stack((a0, a1, a2, a3), axis=-1).astype(np_dt, copy=False)
+    return np.ascontiguousarray(coeffs), lower_frac, inv_step_frac
+
+
+def build_edge_energy_and_grad_program(
+    energy_node: SymbolicArray,
+    *,
+    atom_energy_node: SymbolicArray | None = None,
+    edge_vec_name: str = "edge_vec",
+    weight_feeds: typing.Mapping[str, np.ndarray],
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, str | tuple[str, int]]],
+    symbol_order: typing.Sequence[str],
+    index_target_symbols: typing.Mapping[str, str] | None = None,
+    allow_external_mask_where: builtins.bool = True,
+    allow_comparison_where: builtins.bool = True,
+) -> TracedMlipProgram:
+    """Apply TensorIR reverse-mode AD to derive exact ``dE/d(edge_vec)`` for periodic MD.
+
+    For any local graph potential whose energy is a function of directed edge
+    vectors ``r_ij = R_j - R_i``, ``edge_grad = dE/dr_ij`` directly yields:
+    - conservative forces ``F_i += +edge_grad[e]`` (dst) and ``F_j -= edge_grad[e]`` (src);
+    - exact periodic virial ``W_ab = -sum_e r_ij[e, a] * edge_grad[e, b]``.
+    """
+    primal_outs: dict[str, tensor_ir.Node] = {"energy": energy_node.node}
+    if atom_energy_node is not None:
+        primal_outs["atom_energy"] = atom_energy_node.node
+    primal = Program(primal_outs)
+    reverse = transpose_program(
+        primal,
+        ("energy",),
+        inputs=(edge_vec_name,),
+        allow_external_mask_where=allow_external_mask_where,
+        allow_comparison_where=allow_comparison_where,
+    )
+    rev_prog = reverse.program
+    rev_inputs = {nd.attrs["name"]: nd for nd in rev_prog.nodes if nd.op == "input"}
+    rebuilt_primal = ad_program._rebuild(
+        primal,
+        {
+            nd: rev_inputs[nd.attrs["name"]]
+            for nd in primal.nodes
+            if nd.op == "input" and nd.attrs["name"] in rev_inputs
+        },
+    )
+    grad_out_name = next(
+        gen for gen, orig in reverse.output_map.items() if orig == edge_vec_name
+    )
+    seed_name = next(iter(reverse.input_map))
+    edge_grad = rev_prog.outputs[grad_out_name]
+    out_map: dict[str, tensor_ir.Node] = {
+        "energy": rebuilt_primal.outputs["energy"],
+        "edge_grad": edge_grad,
+    }
+    if atom_energy_node is not None:
+        out_map["atom_energy"] = rebuilt_primal.outputs["atom_energy"]
+    combined = optimize(
+        Program(
+            out_map,
+            tuple(dict.fromkeys((*rebuilt_primal.nodes, *rev_prog.nodes, edge_grad))),
+        )
+    )
+    live_inputs = {nd.attrs["name"] for nd in combined.nodes if nd.op == "input"}
+    feeds = {k: v for k, v in weight_feeds.items() if k in live_inputs}
+    if seed_name in live_inputs:
+        feeds[seed_name] = np.array(
+            1.0, dtype=np.dtype(rebuilt_primal.outputs["energy"].spec.dtype)
+        )
+    dyn_live = {k: dict(v) for k, v in dynamic_axes.items() if k in live_inputs}
+    idx_targets = {
+        k: v
+        for k, v in (index_target_symbols or {}).items()
+        if k in live_inputs
+    }
+    return TracedMlipProgram(
+        program=combined,
+        weight_feeds=feeds,
+        dynamic_axes=dyn_live,
+        symbol_order=tuple(symbol_order),
+        seed_input_name=seed_name,
+        index_target_symbols=idx_targets,
     )

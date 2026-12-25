@@ -51,8 +51,10 @@ from .array_api_trace import (
     ArrayApiTracer,
     TracedMlipProgram,
     _DeferredIntGather,
+    build_edge_energy_and_grad_program,
     build_energy_and_forces_program,
     build_hvp_program,
+    tabulate_1d_subprogram,
 )
 
 # Periodic table symbols Z=1..118 matching standard IUPAC ordering.
@@ -559,20 +561,389 @@ def _patch_dpa4_helpers(
                 setattr(mod, attr, val)
 
 
+def trace_dpa4c_model(
+    loaded: LoadedDpa4Model,
+    *,
+    species: typing.Sequence[str] | None = None,
+    charge_spin: tuple[float, float] | None = None,
+    tabulate_radial: bool = True,
+    spline_step: float = 0.01,
+    differentiate_wrt: str = "edge_vec",
+    trace_n_atoms: int = 17,
+    trace_n_edges: int = 29,
+) -> TracedMlipProgram:
+    """Trace a loaded DPA4C model through Array API + optional 1D Hermite tabulation + TensorIR AD.
+
+    Parameters
+    ----------
+    loaded
+        Deserialized ``LoadedDpa4Model`` with ``architecture == "dpa4c"``.
+    species
+        Optional ordered subset of element symbols (e.g. ``("O", "H")``) to
+        specialize static per-type and ordered-pair tables for compact, fast MD
+        deployment. ``None`` keeps the full checkpoint ``type_map``.
+    charge_spin
+        Fixed ``(total_charge, spin_multiplicity)`` condition baked into the
+        ordered-pair and center-type tables. Defaults to the descriptor's
+        ``default_chg_spin`` (or ``(0.0, 1.0)``) when charge/spin conditioning
+        is enabled.
+    tabulate_radial
+        When True (default), automatically tabulate the 1D scalar radial trunk
+        ``r -> [envelope(r), radial(r), modes(r)]`` via TensorIR forward-mode AD
+        into a single generic ``cubic_spline_1d`` table with spacing
+        ``spline_step`` Å (matching FP32 accuracy to ~1e-6 while eliminating
+        per-edge SwiGLU MLP evaluation).
+    spline_step
+        Uniform grid spacing in Å for 1D radial spline tabulation.
+    differentiate_wrt
+        ``"edge_vec"`` (default, for periodic MD/CUDA with exact forces,
+        per-atom energies, and periodic virial) or ``"coords"`` (for molecule
+        Web/WASM/WebGPU evaluation).
+    """
+    if loaded.architecture != "dpa4c":
+        raise ValueError(
+            f"trace_dpa4c_model requires architecture='dpa4c', got {loaded.architecture!r}"
+        )
+    if differentiate_wrt not in ("edge_vec", "coords"):
+        raise ValueError(
+            f"differentiate_wrt must be 'edge_vec' or 'coords', got {differentiate_wrt!r}"
+        )
+
+    dp_aa = importlib.import_module("deepmd.dpmodel.array_api")
+    ng_seg = importlib.import_module("deepmd.dpmodel.utils.neighbor_graph.segment")
+
+    desc = loaded.dp_model.atomic_model.descriptor
+    fitting = loaded.dp_model.atomic_model.fitting_net
+    if desc.n_blocks != 1:
+        raise NotImplementedError(
+            f"trace_dpa4c_model currently supports single-block DPA4C, got n_blocks={desc.n_blocks}"
+        )
+    if getattr(desc, "spin", None) is not None:
+        raise NotImplementedError("trace_dpa4c_model does not yet support native per-atom spin")
+
+    full_type_map = tuple(loaded.type_map)
+    if species is not None:
+        active_indices = []
+        for sym in species:
+            if sym not in full_type_map:
+                raise ValueError(f"species {sym!r} not in checkpoint type_map")
+            active_indices.append(full_type_map.index(sym))
+        active_idx_np = np.asarray(active_indices, dtype=np.int64)
+        n_active = len(active_indices)
+    else:
+        active_idx_np = np.arange(len(full_type_map), dtype=np.int64)
+        n_active = len(full_type_map)
+
+    # 1. Pre-evaluate static per-type and ordered-pair FiLM tables in pure NumPy
+    #    using the descriptor's exact dpmodel equations (folding fixed charge/spin).
+    full_type_emb = np.asarray(desc.type_embedding.call(), dtype=np.float32)  # (T+1, C)
+    type_shift_np: np.ndarray | None = None
+    pair_hidden_bias_np: np.ndarray | None = None
+    if desc.charge_spin_embedding is not None:
+        cs_vals = (
+            charge_spin
+            if charge_spin is not None
+            else (
+                tuple(float(v) for v in desc.default_chg_spin)
+                if desc.default_chg_spin is not None
+                else (0.0, 1.0)
+            )
+        )
+        cs_arr = np.asarray([[cs_vals[0], cs_vals[1]]], dtype=np.float32)
+        ts, phb = desc.charge_spin_embedding.call(cs_arr)
+        type_shift_np = np.asarray(ts[0], dtype=np.float32)
+        pair_hidden_bias_np = np.asarray(phb[0], dtype=np.float32)
+
+    # Extract active-species center type embedding (including frame condition shift).
+    active_type_emb = full_type_emb[active_idx_np].copy()  # (P, C)
+    if type_shift_np is not None:
+        active_type_emb_center = (active_type_emb + type_shift_np[None, :]).astype(np.float32)
+    else:
+        active_type_emb_center = active_type_emb
+
+    # Evaluate OrderedPairFiLM on the active (P, P) ordered pairs.
+    scale_full, shift_full, mixing_full, _, _ = desc.pair_film.call(
+        active_type_emb,
+        hidden_bias=pair_hidden_bias_np,
+    )
+    pair_scale_np = np.ascontiguousarray(
+        np.asarray(scale_full, dtype=np.float32).reshape(n_active, n_active, desc.channels)
+    )
+    pair_shift_np = np.ascontiguousarray(
+        np.asarray(shift_full, dtype=np.float32).reshape(n_active, n_active, desc.channels)
+    )
+    pair_mixing_np: np.ndarray | None = None
+    if mixing_full is not None and desc.radial_modes > 0:
+        pair_mixing_np = np.ascontiguousarray(
+            np.asarray(mixing_full, dtype=np.float32).reshape(
+                n_active, n_active, desc.channels, desc.radial_modes
+            )
+        )
+
+    out_bias_full = np.asarray(
+        loaded.dp_model.atomic_model.out_bias[0, :, 0], dtype=np.float64
+    )
+    active_out_bias_np = np.ascontiguousarray(out_bias_full[active_idx_np])
+
+    # 2. Optionally tabulate the 1D radial trunk r -> [env(r), radial(r), modes(r)]
+    #    via pure TensorIR forward-mode AD (exact Cubic Hermite spline table).
+    spline_coeffs_np: np.ndarray | None = None
+    lower_frac = Fraction(0)
+    inv_step_frac = Fraction(1)
+    if tabulate_radial:
+        def _radial_trunk_1d(tr: ArrayApiTracer, r_1d: SymbolicArray) -> SymbolicArray:
+            r_col = tr.reshape(r_1d, (int(r_1d.shape[0]), 1))
+            env_1 = desc.evaluate_cutoff_envelope(r_col)
+            rb = desc.radial_basis.call(r_col)
+            rh = desc.radial_embedding.call_hidden(rb)
+            rad = desc.radial_embedding.call_output(rh)
+            parts = [env_1, rad]
+            if desc.radial_mode_head is not None and desc.radial_modes > 0:
+                parts.append(desc.radial_mode_head(rh))
+            return tr.concat(tuple(parts), axis=-1)
+
+        spline_coeffs_np, lower_frac, inv_step_frac = tabulate_1d_subprogram(
+            _radial_trunk_1d,
+            lower=0.0,
+            upper=float(desc.rcut),
+            step=float(spline_step),
+            dtype="float32",
+            lower_eval_eps=float(desc._EPS),
+        )
+
+    # 3. Trace the complete DPA4C forward graph via ArrayApiTracer.
+    tracer = ArrayApiTracer(weight_min_elements=1)
+    n_tr = int(trace_n_atoms)
+    e_tr = int(trace_n_edges)
+
+    if differentiate_wrt == "edge_vec":
+        edge_vec = tracer.register_input(
+            "edge_vec", (e_tr, 3), dtype="float32", differentiable=True
+        )
+        dst_idx = tracer.register_input("dst_idx", (e_tr,), dtype="int64")
+        dst_type = tracer.register_input("dst_type", (n_tr,), dtype="int64")
+        dst_type_e = tracer.register_input("dst_type_e", (e_tr,), dtype="int64")
+        src_type_e = tracer.register_input("src_type_e", (e_tr,), dtype="int64")
+        edge_mask: SymbolicArray | None = None
+        atype_node = dst_type
+    else:
+        coords = tracer.register_input(
+            "coords", (n_tr, 3), dtype="float32", differentiable=True
+        )
+        atype_node = tracer.register_input("atype", (n_tr,), dtype="int64")
+        src_idx = tracer.register_input("src_idx", (e_tr,), dtype="int64")
+        dst_idx = tracer.register_input("dst_idx", (e_tr,), dtype="int64")
+        dst_type_e = tracer.register_input("dst_type_e", (e_tr,), dtype="int64")
+        src_type_e = tracer.register_input("src_type_e", (e_tr,), dtype="int64")
+        edge_mask = tracer.register_input("edge_mask", (e_tr,), dtype="bool")
+
+    with _TRACE_PATCH_LOCK, tracer.activate():
+        orig_aa_add = dp_aa.xp_add_at
+        orig_seg_add = ng_seg.xp_add_at
+
+        def _add_at(x: object, indices: object, values: object) -> object:
+            if isinstance(x, SymbolicArray) or isinstance(values, SymbolicArray):
+                return tracer.scatter_add(x, indices, values, axis=0)
+            return orig_aa_add(x, indices, values)
+
+        dp_aa.xp_add_at = _add_at
+        ng_seg.xp_add_at = _add_at
+        try:
+            if differentiate_wrt == "coords":
+                edge_vec = tracer.subtract(
+                    tracer.take(coords, src_idx, axis=0),
+                    tracer.take(coords, dst_idx, axis=0),
+                )
+
+            # Regularized distance & direction (matching DescrptDPA4C.build_edge_features).
+            eps_sq = float(desc._EPS) * float(desc._EPS)
+            dist_sq = tracer.sum(
+                tracer.multiply(edge_vec, edge_vec), axis=-1, keepdims=True
+            )
+            distance = tracer.sqrt(tracer.add(dist_sq, eps_sq))  # (E, 1)
+            direction = tracer.divide(edge_vec, distance)  # (E, 3)
+            mask_f = (
+                tracer.astype(tracer.reshape(edge_mask, (e_tr, 1)), "float32")
+                if edge_mask is not None
+                else None
+            )
+
+            # Radial trunk: either generic cubic_spline_1d or raw SwiGLU MLP.
+            if spline_coeffs_np is not None:
+                r_1d = tracer.reshape(distance, (e_tr,))
+                spline_tbl = tracer.asarray(spline_coeffs_np, dtype="float32")
+                spl = tracer.cubic_spline_1d(
+                    r_1d,
+                    spline_tbl,
+                    lower=lower_frac,
+                    inv_step=inv_step_frac,
+                    deriv=0,
+                )  # (E, 1 + C + R)
+                env_raw = spl[:, :1]
+                radial = spl[:, 1 : 1 + desc.channels]
+                modes = (
+                    spl[:, 1 + desc.channels :]
+                    if desc.radial_modes > 0
+                    else None
+                )
+            else:
+                env_raw = desc.evaluate_cutoff_envelope(distance)
+                rb = desc.radial_basis.call(distance)
+                rh = desc.radial_embedding.call_hidden(rb)
+                radial = desc.radial_embedding.call_output(rh)
+                modes = (
+                    desc.radial_mode_head(rh)
+                    if (desc.radial_mode_head is not None and desc.radial_modes > 0)
+                    else None
+                )
+
+            envelope_col = (
+                tracer.multiply(env_raw, mask_f) if mask_f is not None else env_raw
+            )  # (E, 1)
+            envelope_1d = tracer.reshape(envelope_col, (e_tr,))
+
+            # Ordered-pair FiLM via 2D runtime_indexed_select(table[dst_type, src_type]).
+            scale_tbl = tracer.asarray(pair_scale_np, dtype="float32")
+            shift_tbl = tracer.asarray(pair_shift_np, dtype="float32")
+            scale_e = tracer.indexed_select(
+                scale_tbl, ((0, dst_type_e), (1, src_type_e))
+            )  # (E, C)
+            shift_e = tracer.indexed_select(
+                shift_tbl, ((0, dst_type_e), (1, src_type_e))
+            )  # (E, C)
+            amplitude = tracer.add(tracer.multiply(radial, scale_e), shift_e)
+            if pair_mixing_np is not None and modes is not None:
+                mix_tbl = tracer.asarray(pair_mixing_np, dtype="float32")
+                mix_e = tracer.indexed_select(
+                    mix_tbl, ((0, dst_type_e), (1, src_type_e))
+                )  # (E, C, R)
+                mode_term = tracer.sum(
+                    tracer.multiply(
+                        mix_e, tracer.reshape(modes, (e_tr, 1, desc.radial_modes))
+                    ),
+                    axis=-1,
+                )
+                amplitude = tracer.add(amplitude, mode_term)
+
+            amplitude = tracer.multiply(amplitude, envelope_col)  # (E, C)
+            raw_basis = desc.build_angular_basis(direction)
+            basis = tracer.multiply(raw_basis, mask_f) if mask_f is not None else raw_basis
+
+            # Exact DescrptDPA4C moment aggregation & invariant readout.
+            moments, divisors = desc.aggregate_moments(
+                amplitude,
+                basis,
+                envelope_1d,
+                None,
+                None,
+                dst_idx,
+                n_tr,
+            )
+            center_type_tbl = tracer.asarray(active_type_emb_center, dtype="float32")
+            center_type_emb = tracer.take(center_type_tbl, atype_node, axis=0)
+            descriptor = desc.build_invariant_descriptor(
+                moments,
+                center_type_emb,
+                divisors,
+            )
+
+            # Exact DeePMD EnergyFittingNet + atomic reference energy bias.
+            # When mixed_types=True with no exclude_types or fparam/aparam, invoke
+            # the shared fitting network directly so no redundant padding `where`
+            # guard forces transpose_program to duplicate the forward pass.
+            if (
+                bool(getattr(fitting, "mixed_types", False))
+                and not getattr(fitting, "exclude_types", ())
+                and int(getattr(fitting, "numb_fparam", 0)) == 0
+                and int(getattr(fitting, "numb_aparam", 0)) == 0
+                and getattr(fitting, "nets", None) is not None
+            ):
+                fit_raw = fitting.nets[0](descriptor)
+                bias_atom_e = getattr(fitting, "bias_atom_e", None)
+                if bias_atom_e is not None:
+                    b_np = np.asarray(bias_atom_e, dtype=np.float32)
+                    if b_np.ndim >= 2:
+                        b_np = b_np[active_idx_np, 0]
+                    elif b_np.ndim == 1 and b_np.shape[0] > 1:
+                        b_np = b_np[active_idx_np]
+                    if np.any(b_np != 0.0):
+                        fit_raw = tracer.add(
+                            fit_raw,
+                            tracer.reshape(
+                                tracer.take(tracer.asarray(b_np, dtype="float32"), atype_node, axis=0),
+                                (n_tr, 1),
+                            ),
+                        )
+                ener_atom_f32 = tracer.reshape(fit_raw, (n_tr,))
+            else:
+                fit = fitting.call(
+                    tracer.reshape(descriptor, (1, n_tr, -1)),
+                    tracer.reshape(atype_node, (1, n_tr)),
+                )
+                ener_atom_f32 = tracer.reshape(fit["energy"], (n_tr,))
+            out_bias = tracer.asarray(active_out_bias_np, dtype="float64")
+            atom_bias = tracer.take(out_bias, atype_node, axis=0)
+            atom_energy = tracer.add(tracer.astype(ener_atom_f32, "float64"), atom_bias)
+            total_energy = tracer.sum(atom_energy, axis=0)
+        finally:
+            dp_aa.xp_add_at = orig_aa_add
+            ng_seg.xp_add_at = orig_seg_add
+
+    if differentiate_wrt == "edge_vec":
+        return build_edge_energy_and_grad_program(
+            total_energy,
+            atom_energy_node=atom_energy,
+            edge_vec_name="edge_vec",
+            weight_feeds=tracer.weights,
+            dynamic_axes={
+                "edge_vec": {0: "E"},
+                "dst_idx": {0: "E"},
+                "dst_type": {0: "N"},
+                "dst_type_e": {0: "E"},
+                "src_type_e": {0: "E"},
+                "edge_mask": {0: "E"},
+            },
+            symbol_order=("N", "E"),
+            index_target_symbols={"dst_idx": "N"},
+        )
+    return build_energy_and_forces_program(
+        total_energy,
+        coords_name="coords",
+        weight_feeds=tracer.weights,
+        dynamic_axes={
+            "coords": {0: "N"},
+            "atype": {0: "N"},
+            "src_idx": {0: "E"},
+            "dst_idx": {0: "E"},
+            "dst_type_e": {0: "E"},
+            "src_type_e": {0: "E"},
+            "edge_mask": {0: "E"},
+        },
+        symbol_order=("N", "E"),
+    )
+
+
 def trace_dpa4_model(
     loaded: LoadedDpa4Model,
     *,
     trace_n_atoms: int = 17,
     trace_n_edges: int = 29,
 ) -> TracedMlipProgram:
-    """Trace a loaded DPA4 (SeZM) model through Array API + TensorIR reverse-mode AD."""
+    """Trace a loaded DPA4 (SeZM) or DPA4C model through Array API + TensorIR reverse-mode AD."""
     neighbor_graph_cls = importlib.import_module(
         "deepmd.dpmodel.utils.neighbor_graph"
     ).NeighborGraph
 
+    if loaded.architecture == "dpa4c":
+        return trace_dpa4c_model(
+            loaded,
+            differentiate_wrt="coords",
+            trace_n_atoms=trace_n_atoms,
+            trace_n_edges=trace_n_edges,
+        )
     if loaded.architecture != "dpa4":
         raise NotImplementedError(
-            f"trace_dpa4_model currently targets DPA4 (SeZM), got {loaded.architecture!r}"
+            f"trace_dpa4_model currently targets DPA4 (SeZM) and DPA4C, got {loaded.architecture!r}"
         )
 
     tracer = ArrayApiTracer(weight_min_elements=1)

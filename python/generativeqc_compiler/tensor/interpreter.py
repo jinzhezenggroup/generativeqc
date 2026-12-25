@@ -154,6 +154,32 @@ def _evaluate(
         }[op](value)
     if op == "atan2":
         return np.arctan2(operands[0], operands[1])
+    if op == "cubic_spline_1d":
+        x_val, coeffs = operands
+        dtype = np.dtype(node.spec.dtype)
+        m_intervals = coeffs.shape[0]
+        lower = float(Fraction(*a["lower"]))
+        inv_step = float(Fraction(*a["inv_step"]))
+        deriv = int(a["deriv"])
+        u_raw = (x_val.astype(np.float64) - lower) * inv_step
+        u = np.clip(u_raw, 0.0, float(m_intervals))
+        idx = np.minimum(np.floor(u).astype(np.intp), m_intervals - 1)
+        dt = (u - idx).astype(dtype)[..., None]
+        c = coeffs[idx]  # (*lead, W, 4)
+        a0, a1, a2, a3 = c[..., 0], c[..., 1], c[..., 2], c[..., 3]
+        if deriv == 0:
+            out = a0 + dt * (a1 + dt * (a2 + dt * a3))
+        else:
+            in_bounds = ((u_raw >= 0.0) & (u_raw < float(m_intervals)))[..., None]
+            inv_s = dtype.type(inv_step)
+            if deriv == 1:
+                raw_d = (a1 + dt * (dtype.type(2.0) * a2 + dtype.type(3.0) * a3 * dt)) * inv_s
+            elif deriv == 2:
+                raw_d = (dtype.type(2.0) * a2 + dtype.type(6.0) * a3 * dt) * (inv_s * inv_s)
+            else:
+                raw_d = (dtype.type(6.0) * a3) * (inv_s * inv_s * inv_s)
+            out = np.where(in_bounds, raw_d, dtype.type(0.0))
+        return np.asarray(out, dtype=dtype)
     if op == "einsum":
         if accumulation_dtype != node.spec.dtype:
             return _mixed_einsum(node, operands, accumulation_dtype)
