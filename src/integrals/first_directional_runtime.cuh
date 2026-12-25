@@ -82,8 +82,10 @@ struct Plan {
       if (!std::isfinite(weights[i])) throw std::invalid_argument("nonfinite external weight");
     for (std::size_t i = 0; i < direction_size; ++i)
       if (!std::isfinite(direction[i])) throw std::invalid_argument("nonfinite direction");
+    generativeqc::runtime::CudaStreamDrainGuard drain(context.stream);
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(data(), weights, weight_size * sizeof(double),
                                                     cudaMemcpyHostToDevice, context.stream));
+    drain.arm();
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(data() + direction_offset, direction,
                                                     direction_size * sizeof(double),
                                                     cudaMemcpyHostToDevice, context.stream));
@@ -91,6 +93,7 @@ struct Plan {
         cudaMemsetAsync(data() + output_offset, 0, output_size * sizeof(double), context.stream));
     generativeqc_tensor::cuda_check(cudaMemsetAsync(context.error, 0, sizeof(int), context.stream));
     generativeqc_tensor::cuda_check(cudaStreamSynchronize(context.stream));
+    drain.disarm();
     valid = true;
   }
   void finish(double* output, std::size_t size, const char* identity) {
@@ -100,12 +103,15 @@ struct Plan {
     if (!output || size != output_size) throw std::invalid_argument("directional output size");
     valid = false;
     int error = 0;
+    generativeqc::runtime::CudaStreamDrainGuard drain(context.stream);
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(&error, context.error, sizeof(int),
                                                     cudaMemcpyDeviceToHost, context.stream));
+    drain.arm();
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(candidate.data(), data() + output_offset,
                                                     size * sizeof(double), cudaMemcpyDeviceToHost,
                                                     context.stream));
     generativeqc_tensor::cuda_check(cudaStreamSynchronize(context.stream));
+    drain.disarm();
     if (error) throw NumericalFailure("nonfinite generated directional contribution");
     for (double value : candidate)
       if (!std::isfinite(value))
@@ -150,9 +156,12 @@ void append(Plan& p, const double* records, std::size_t count, const Mapping& ma
         throw std::invalid_argument("invalid directional primitive");
   }
   if (count) {
+    int error = 0;
+    generativeqc::runtime::CudaStreamDrainGuard drain(p.context.stream);
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(p.data() + p.record_offset, records,
                                                     count * stride * sizeof(double),
                                                     cudaMemcpyHostToDevice, p.context.stream));
+    drain.arm();
     const auto work = count * Program::components;
     execute<Program><<<generativeqc_tensor::blocks(work, 64), 64, 0, p.context.stream>>>(
         p.data() + p.record_offset, count, mapping, p.nbf, p.data() + p.direction_offset, p.data(),
@@ -160,10 +169,10 @@ void append(Plan& p, const double* records, std::size_t count, const Mapping& ma
     generativeqc_tensor::cuda_check(cudaGetLastError());
     // The caller may refill host staging after append. One scalar status check
     // transfers no raw derivative or intermediate matrix to the host.
-    int error = 0;
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(&error, p.context.error, sizeof(int),
                                                     cudaMemcpyDeviceToHost, p.context.stream));
     generativeqc_tensor::cuda_check(cudaStreamSynchronize(p.context.stream));
+    drain.disarm();
     if (error) throw NumericalFailure("generated directional primitive failed");
   }
   p.valid = true;

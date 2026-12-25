@@ -160,9 +160,12 @@ struct Owner {
 
   void check_error(const char* detail) {
     int numerical_error = 0;
+    generativeqc::runtime::CudaStreamDrainGuard drain(stream.get());
     generativeqc::runtime::cuda_resource_check(cudaMemcpyAsync(
         &numerical_error, error(), sizeof(int), cudaMemcpyDeviceToHost, stream.get()));
+    drain.arm();
     generativeqc::runtime::cuda_resource_check(cudaStreamSynchronize(stream.get()));
+    drain.disarm();
     ++synchronizations;
     if (numerical_error) throw NumericalFailure(detail);
   }
@@ -183,12 +186,14 @@ struct Owner {
     for (std::size_t i = 0; i < natoms; ++i)
       if (!std::isfinite(host_charges[i]))
         throw std::invalid_argument("HVP nuclear charges must be finite");
+    generativeqc::runtime::CudaStreamDrainGuard drain(stream.get());
     generativeqc::runtime::cuda_resource_check(
         cudaMemsetAsync(result(), 0, result_bytes, stream.get()));
     generativeqc::runtime::cuda_resource_check(
         cudaMemsetAsync(error(), 0, sizeof(int), stream.get()));
     generativeqc::runtime::cuda_resource_check(
         cudaMemcpyAsync(coords(), host_coords, coord_bytes, cudaMemcpyHostToDevice, stream.get()));
+    drain.arm();
     generativeqc::runtime::cuda_resource_check(cudaMemcpyAsync(
         direction(), host_direction, result_bytes, cudaMemcpyHostToDevice, stream.get()));
     generativeqc::runtime::cuda_resource_check(cudaMemcpyAsync(
@@ -198,6 +203,7 @@ struct Owner {
                                                                 natoms, result(), error());
     generativeqc::runtime::cuda_resource_check(cudaGetLastError());
     check_error("nonfinite CUDA nuclear HVP");
+    drain.disarm();
   }
 
   void add_dense(const double* source, std::size_t count, double coefficient) {
@@ -259,6 +265,7 @@ struct Owner {
     generativeqc::runtime::CudaDeviceScope device_scope(device_id);
     if (!output || count != coordinates)
       throw std::invalid_argument("HVP result download shape mismatch");
+    generativeqc::runtime::CudaStreamDrainGuard drain(stream.get());
     generativeqc::runtime::cuda_resource_check(
         cudaMemsetAsync(error(), 0, sizeof(int), stream.get()));
     validate_kernel<<<blocks(coordinates, 128), 128, 0, stream.get()>>>(result(), coordinates,
@@ -266,8 +273,10 @@ struct Owner {
     generativeqc::runtime::cuda_resource_check(cudaGetLastError());
     generativeqc::runtime::cuda_resource_check(
         cudaMemcpyAsync(output, result(), result_bytes, cudaMemcpyDeviceToHost, stream.get()));
+    drain.arm();
     d2h_bytes += result_bytes;
     check_error("nonfinite final CUDA HVP");
+    drain.disarm();
   }
 };
 
@@ -343,9 +352,12 @@ struct MatrixOwner {
                                                                  error());
     generativeqc::runtime::cuda_resource_check(cudaGetLastError());
     int numerical_error = 0;
+    generativeqc::runtime::CudaStreamDrainGuard drain(stream.get());
     generativeqc::runtime::cuda_resource_check(cudaMemcpyAsync(
         &numerical_error, error(), sizeof(int), cudaMemcpyDeviceToHost, stream.get()));
+    drain.arm();
     generativeqc::runtime::cuda_resource_check(cudaStreamSynchronize(stream.get()));
+    drain.disarm();
     ++synchronizations;
     if (numerical_error) throw NumericalFailure("nonfinite CUDA Hessian column");
     ++column_copies;
@@ -356,17 +368,20 @@ struct MatrixOwner {
     generativeqc::runtime::CudaDeviceScope device_scope(device_id);
     if (!output || count != values)
       throw std::invalid_argument("Hessian result download shape mismatch");
+    int numerical_error = 0;
+    generativeqc::runtime::CudaStreamDrainGuard drain(stream.get());
     generativeqc::runtime::cuda_resource_check(
         cudaMemsetAsync(error(), 0, sizeof(int), stream.get()));
     validate_kernel<<<blocks(values, 128), 128, 0, stream.get()>>>(matrix(), values, error());
     generativeqc::runtime::cuda_resource_check(cudaGetLastError());
     generativeqc::runtime::cuda_resource_check(
         cudaMemcpyAsync(output, matrix(), matrix_bytes, cudaMemcpyDeviceToHost, stream.get()));
+    drain.arm();
     d2h_bytes += matrix_bytes;
-    int numerical_error = 0;
     generativeqc::runtime::cuda_resource_check(cudaMemcpyAsync(
         &numerical_error, error(), sizeof(int), cudaMemcpyDeviceToHost, stream.get()));
     generativeqc::runtime::cuda_resource_check(cudaStreamSynchronize(stream.get()));
+    drain.disarm();
     ++synchronizations;
     if (numerical_error) throw NumericalFailure("nonfinite final CUDA Hessian");
   }

@@ -130,10 +130,24 @@ struct Context {
   template <class F>
   void section(bool profile, double& ms, F operation) {
     if (profile) cuda_check(cudaEventRecord(section_begin, stream));
+    // Synchronized sections frequently stage async D2H/H2D transfers into
+    // caller stack locals; drain the stream on exception unwind so no async
+    // transfer outlives those host buffers. Keep the guard local to Context so
+    // host-stub probes extracting struct Context remain self-contained.
+    struct SectionStreamDrain {
+      cudaStream_t stream;
+      bool active;
+      ~SectionStreamDrain() noexcept {
+        if (active && stream != nullptr) {
+          (void)cudaStreamSynchronize(stream);
+        }
+      }
+    } drain{stream, profile};
     operation();
     if (profile) {
       cuda_check(cudaEventRecord(section_end, stream));
       cuda_check(cudaEventSynchronize(section_end));
+      drain.active = false;
       float elapsed = 0;
       cuda_check(cudaEventElapsedTime(&elapsed, section_begin, section_end));
       ms += elapsed;
