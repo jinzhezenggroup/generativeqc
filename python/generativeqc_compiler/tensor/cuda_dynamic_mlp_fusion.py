@@ -259,7 +259,11 @@ def _match_silu_backward(
     """Verify ``dz_step`` is the exact Reverse-AD ``dh * dsilu(z)`` and return ``(dh_step, steps_set)``."""
     cur = _unwrap_identity_add(plan, dz_step)
     st = plan.steps[cur]
-    if st.node.op != "add" or len(st.inputs) != 2 or tuple(st.node.attrs["coefficients"]) != ((1, 1), (1, 1)):
+    if (
+        st.node.op != "add"
+        or len(st.inputs) != 2
+        or tuple(st.node.attrs["coefficients"]) != ((1, 1), (1, 1))
+    ):
         return None
 
     t0, t1 = st.inputs
@@ -361,7 +365,9 @@ def match_fused_fp32_mlp_chain(
             return None
         return a_s, w_s, (kind == "direct-NT"), int(a_sh[1].factor), int(c_sh[1].factor)
 
-    for dot_step, (last_h_step, w_out_step, h_width, w_out_alpha) in sorted(row_dot_info.items()):
+    for dot_step, (last_h_step, w_out_step, h_width, w_out_alpha) in sorted(
+        row_dot_info.items()
+    ):
         # Require hidden width divisible by 64 (covers 64, 128, 192, 256) for BN=64/128 tiling.
         if h_width < 64 or h_width > max_hidden or (h_width % 64) != 0:
             continue
@@ -416,7 +422,13 @@ def match_fused_fp32_mlp_chain(
                 if has_res and res_src != a_s:
                     continue
                 silu_m = _match_silu_forward(
-                    plan, sym_shapes, static_offsets, uniform_constants, g_found, h_width, consumers_all
+                    plan,
+                    sym_shapes,
+                    static_offsets,
+                    uniform_constants,
+                    g_found,
+                    h_width,
+                    consumers_all,
                 )
                 if silu_m is None:
                     continue
@@ -452,7 +464,11 @@ def match_fused_fp32_mlp_chain(
         fwd_layers = list(reversed(fwd_layers_rev))
         x_step = fwd_layers[0]["a_step"]
         d_in = int(fwd_layers[0]["in_width"])
-        if d_in <= 0 or d_in > max_hidden:
+        # Small-N and large-fused kernels map H output columns per block; reject
+        # rectangular input widths whose 16-padded width exceeds H so the generic
+        # GEMM/NodeLocal path handles them without truncated gradients.
+        d_in_pad = ((d_in + 15) // 16) * 16
+        if d_in <= 0 or d_in > max_hidden or d_in_pad > h_width:
             continue
         if any(ly["in_width"] != h_width for ly in fwd_layers[1:]):
             continue
@@ -490,7 +506,11 @@ def match_fused_fp32_mlp_chain(
             ):
                 other = st_n.inputs[1] if st_n.inputs[0] == cur_e else st_n.inputs[0]
                 b1 = _unwrap_static_1d(plan, sym_shapes, static_offsets, other, 1)
-                if b1 is not None and b_out_step is None and st_n.node.spec.dtype == "float32":
+                if (
+                    b1 is not None
+                    and b_out_step is None
+                    and st_n.node.spec.dtype == "float32"
+                ):
                     b_out_step = b1
                     epilogue_steps.add(nxt)
                     if plan.steps[other].virtual:
@@ -534,6 +554,13 @@ def match_fused_fp32_mlp_chain(
                     continue
         if atom_energy_dtype not in ("float32", "float64"):
             continue
+        # Ensure any fused per-atom energy bias has the exact same dtype as the
+        # emitted atom energy (reject mixed-dtype epilogues like float64(head + bias_f32)).
+        if (
+            e_bias_step is not None
+            and plan.steps[e_bias_step].node.spec.dtype != atom_energy_dtype
+        ):
+            continue
 
         if total_energy_step is None and atom_energy_step is not None:
             for c in sorted(consumers_all[atom_energy_step]):
@@ -567,7 +594,12 @@ def match_fused_fp32_mlp_chain(
                 if gp is None:
                     continue
                 _dz_cand, gw_s, is_nt, gk, gn = gp
-                if is_nt and gw_s == w_s and gk == fl["out_width"] and gn == fl["in_width"]:
+                if (
+                    is_nt
+                    and gw_s == w_s
+                    and gk == fl["out_width"]
+                    and gn == fl["in_width"]
+                ):
                     b_gemm = g_c
                     break
             if b_gemm is None:
@@ -592,7 +624,9 @@ def match_fused_fp32_mlp_chain(
 
             if l_idx == len(fwd_layers) - 1:
                 w_bwd_static = _unwrap_identity_add(plan, dh_raw)
-                if w_bwd_static not in static_offsets or _sym_product(sym_shapes[w_bwd_static]) != SymDim("N", h_width):
+                if w_bwd_static not in static_offsets or _sym_product(
+                    sym_shapes[w_bwd_static]
+                ) != SymDim("N", h_width):
                     bwd_ok = False
                     break
                 w_out_bwd_step = w_bwd_static
@@ -613,7 +647,8 @@ def match_fused_fp32_mlp_chain(
                         if (
                             st_c.node.op == "add"
                             and len(st_c.inputs) == 2
-                            and tuple(st_c.node.attrs["coefficients"]) == ((1, 1), (1, 1))
+                            and tuple(st_c.node.attrs["coefficients"])
+                            == ((1, 1), (1, 1))
                             and set(st_c.inputs) == {dh_raw, b_gemm}
                         ):
                             dh_next = c
@@ -668,7 +703,10 @@ def match_fused_fp32_mlp_chain(
             continue
         escaped = False
         for s in internal_only:
-            if any(c not in absorbed and c not in uniform_constants for c in consumers_all[s]):
+            if any(
+                c not in absorbed and c not in uniform_constants
+                for c in consumers_all[s]
+            ):
                 escaped = True
                 break
         if escaped:
@@ -748,7 +786,11 @@ def emit_fused_fp32_mlp_kernels(
         if match.b_out_step is not None
         else "0.0f"
     )
-    e_bias_param = f", const {ea_ctype}* __restrict__ e_bias" if match.e_bias_step is not None else ""
+    e_bias_param = (
+        f", const {ea_ctype}* __restrict__ e_bias"
+        if match.e_bias_step is not None
+        else ""
+    )
     e_bias_ptr = (
         f", reinterpret_cast<const {ea_ctype}*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[match.e_bias_step]}])"
         if match.e_bias_step is not None
@@ -756,7 +798,9 @@ def emit_fused_fp32_mlp_kernels(
     )
     e_bias_add = " + e_bias[node_i]" if match.e_bias_step is not None else ""
 
-    has_eatom = match.atom_energy_step is not None and match.atom_energy_step in dyn_slot_id
+    has_eatom = (
+        match.atom_energy_step is not None and match.atom_energy_step in dyn_slot_id
+    )
     eatom_param = f", {ea_ctype}* __restrict__ out_eatom" if has_eatom else ""
     eatom_ptr = (
         f", reinterpret_cast<{ea_ctype}*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[match.atom_energy_step]}])"
@@ -764,7 +808,10 @@ def emit_fused_fp32_mlp_kernels(
         else ""
     )
 
-    has_etot = match.total_energy_step is not None and match.total_energy_step in static_offsets
+    has_etot = (
+        match.total_energy_step is not None
+        and match.total_energy_step in static_offsets
+    )
     etot_param = f", {ea_ctype}* __restrict__ out_etotal" if has_etot else ""
     etot_ptr = (
         f"reinterpret_cast<{ea_ctype}*>(ctx->static_arena + {static_offsets[match.total_energy_step]}ULL)"
@@ -817,11 +864,7 @@ __global__ void __launch_bounds__(256) {wt_kname}(
     # -------------------------------------------------------------------------
     splitk_kname = f"{prefix}fused_mlp_fp32_splitk"
     use_splitk_fused = (
-        (H >= 64)
-        and (H <= 256)
-        and (H % 32 == 0)
-        and (D_IN_PAD <= H)
-        and (2 <= L <= 4)
+        (H >= 64) and (H <= 256) and (H % 32 == 0) and (D_IN_PAD <= H) and (2 <= L <= 4)
     )
     splitk_kernel_src = ""
     if use_splitk_fused:
@@ -935,7 +978,11 @@ __global__ void __launch_bounds__(256) {wt_kname}(
                     f"      for (int j = 0; j < {sk_nt_n}; ++j) sm_sum += static_cast<double>(sm_red[tid][j]);\n"
                     f"      const {ea_ctype} ea = static_cast<{ea_ctype}>(sm_sum){e_bias_add};\n"
                     + ("      out_eatom[node_i] = ea;\n" if has_eatom else "")
-                    + ("      sm_eb[tid] = static_cast<double>(ea);\n" if has_etot else "")
+                    + (
+                        "      sm_eb[tid] = static_cast<double>(ea);\n"
+                        if has_etot
+                        else ""
+                    )
                     + "    }\n"
                     + (
                         "    __syncthreads();\n"
@@ -1018,7 +1065,11 @@ __global__ void __launch_bounds__(256) {wt_kname}(
                 f"        #pragma unroll\n"
                 f"        for (int i = 0; i < 4; ++i) {{\n"
                 f"          dzv[i] = dh[i] * ds_reg[{l_idx - 1}][r][i];\n"
-                + (f"          ds_reg[{l_idx - 1}][r][i] = dh[i];\n" if prev_ly.has_residual else "")
+                + (
+                    f"          ds_reg[{l_idx - 1}][r][i] = dh[i];\n"
+                    if prev_ly.has_residual
+                    else ""
+                )
                 + "        }\n"
                 + "        *reinterpret_cast<float4*>(&sm_act[r][c0]) = make_float4(dzv[0], dzv[1], dzv[2], dzv[3]);\n"
                 + "      }\n"
@@ -1119,10 +1170,29 @@ __global__ void __launch_bounds__(NK * {sk_nt_n}) {splitk_kname}(
         bm_p = 4 if bm <= 4 else (bm + 4)
         return (L * H_MAX * bm_p + 2 * bk * h_pad_s) * 4
 
-    small_configs: list[tuple[int, int, int, int]] = []  # (bm, tm, bk, smem_bytes)
+    # Pick the largest BK (32 or 16) that fits within max_smem_per_block for each
+    # candidate tile (bm, tm), filtering out any configuration that still exceeds the
+    # device SMEM limit and falling back to the largest fitting configuration.
+    small_configs_fit: list[tuple[int, int, int, int]] = []  # (bm, tm, bk, smem_bytes)
     for bm, tm in ((4, 1), (8, 2), (16, 4)):
-        bk = 32 if _small_smem_bytes(bm, 32) + 256 <= max_smem_per_block else 16
-        small_configs.append((bm, tm, bk, _small_smem_bytes(bm, bk)))
+        if _small_smem_bytes(bm, 32) + 256 <= max_smem_per_block:
+            small_configs_fit.append((bm, tm, 32, _small_smem_bytes(bm, 32)))
+        elif _small_smem_bytes(bm, 16) + 256 <= max_smem_per_block:
+            small_configs_fit.append((bm, tm, 16, _small_smem_bytes(bm, 16)))
+    if not small_configs_fit:
+        # Should be unreachable for H <= 256, L <= 5, but guard explicitly.
+        raise ValueError(
+            f"fused MLP small-N kernel exceeds max_smem_per_block={max_smem_per_block} "
+            f"(H={H}, L={L})"
+        )
+    # Unique configs for cudaFuncSetAttribute registration; pad dispatch tiers to 3
+    # by reusing the largest fitting tile when larger BM tiles exceed SMEM.
+    small_configs = list(small_configs_fit)
+    small_tier_cfgs = [
+        small_configs_fit[0],
+        small_configs_fit[min(1, len(small_configs_fit) - 1)],
+        small_configs_fit[min(2, len(small_configs_fit) - 1)],
+    ]
 
     small_body_fwd: list[str] = []
     for l_idx, ly in enumerate(match.layers):
@@ -1776,7 +1846,9 @@ __global__ void __launch_bounds__((BM / TM) * (BN / TN)) {v6_kname}(
             w_off = static_offsets[ly.weight_step]
             b_off = static_offsets[ly.bias_step]
             is_last = l_idx == L - 1
-            lf_fwd_blocks.append(f"  {{ // Fused Large Fwd Layer {l_idx} ({k_in} -> {H})")
+            lf_fwd_blocks.append(
+                f"  {{ // Fused Large Fwd Layer {l_idx} ({k_in} -> {H})"
+            )
             lf_fwd_blocks.append(
                 f"    const float4 b0 = __ldg(reinterpret_cast<const float4*>(static_arena + {b_off}ULL) + (c_base0 >> 2));\n"
                 f"    const float4 b1 = __ldg(reinterpret_cast<const float4*>(static_arena + {b_off}ULL) + (c_base1 >> 2));\n"
@@ -1863,7 +1935,11 @@ __global__ void __launch_bounds__((BM / TM) * (BN / TN)) {v6_kname}(
                     f"        #pragma unroll\n"
                     f"        for (int w = 0; w < {lf_n_warps_n}; ++w) sm_sum += sm_e[tid * {lf_n_warps_n} + w];\n"
                     f"        ea_d = sm_sum{e_bias_add};\n"
-                    + (f"        out_eatom[node_i] = static_cast<{ea_ctype}>(ea_d);\n" if has_eatom else "")
+                    + (
+                        f"        out_eatom[node_i] = static_cast<{ea_ctype}>(ea_d);\n"
+                        if has_eatom
+                        else ""
+                    )
                     + "      }\n"
                     + (
                         "      #pragma unroll\n"
@@ -1920,7 +1996,11 @@ __global__ void __launch_bounds__((BM / TM) * (BN / TN)) {v6_kname}(
                 f"      for (int c = 0; c < 8; ++c) {{\n"
                 f"        const float dh = acc[r][c];\n"
                 f"        dz_v[r][c] = dh * ds_reg[{l_idx - 1}][r][c];\n"
-                + (f"        ds_reg[{l_idx - 1}][r][c] = dh;\n" if prev_ly.has_residual else "")
+                + (
+                    f"        ds_reg[{l_idx - 1}][r][c] = dh;\n"
+                    if prev_ly.has_residual
+                    else ""
+                )
                 + "      }\n"
                 + "    }\n"
                 + "    #pragma unroll\n"
@@ -2143,10 +2223,9 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
         f"n_nodes, ctx->static_arena, ctx->mlp_wt_arena, ctx->dynamic_arena, "
         f"ctx->dyn_offsets[{dyn_slot_id[match.x_step]}], "
         f"ctx->dyn_offsets[{dyn_slot_id[match.dx_step]}]"
-        f"{e_bias_ptr}{eatom_ptr}"
-        + (f", {etot_ptr}" if has_etot else "")
+        f"{e_bias_ptr}{eatom_ptr}" + (f", {etot_ptr}" if has_etot else "")
     )
-    (bm0, tm0, bk0, sm0), (bm1, tm1, bk1, sm1), (bm2, tm2, bk2, sm2) = small_configs
+    (bm0, tm0, bk0, sm0), (bm1, tm1, bk1, sm1), (bm2, tm2, bk2, sm2) = small_tier_cfgs
     thr0 = (bm0 // tm0) * (H // 4)
     thr1 = (bm1 // tm1) * (H // 4)
     thr2 = (bm2 // tm2) * (H // 4)
@@ -2156,15 +2235,31 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
         lines: list[str] = []
         thr = (64 // 8) * (bn // 8)
         n_blocks_h = (H + bn - 1) // bn
-        lines.append(f"        const dim3 grid_h(static_cast<unsigned>((n_nodes + 63LL) / 64LL), {n_blocks_h}u);")
-        lines.append("        const float* x_p = reinterpret_cast<const float*>(ctx->dynamic_arena + ctx->dyn_offsets[" + str(dyn_slot_id[match.x_step]) + "]);")
-        lines.append("        float* dx_p = reinterpret_cast<float*>(ctx->dynamic_arena + ctx->dyn_offsets[" + str(dyn_slot_id[match.dx_step]) + "]);")
-        lines.append(f"        const size_t bstride = ((static_cast<size_t>(n_nodes) * {H}ULL * sizeof(float)) + 255ULL) & ~255ULL;")
-        lines.append("        uint8_t* scr = ctx->dynamic_arena + ctx->mlp_scratch_offset;")
+        lines.append(
+            f"        const dim3 grid_h(static_cast<unsigned>((n_nodes + 63LL) / 64LL), {n_blocks_h}u);"
+        )
+        lines.append(
+            "        const float* x_p = reinterpret_cast<const float*>(ctx->dynamic_arena + ctx->dyn_offsets["
+            + str(dyn_slot_id[match.x_step])
+            + "]);"
+        )
+        lines.append(
+            "        float* dx_p = reinterpret_cast<float*>(ctx->dynamic_arena + ctx->dyn_offsets["
+            + str(dyn_slot_id[match.dx_step])
+            + "]);"
+        )
+        lines.append(
+            f"        const size_t bstride = ((static_cast<size_t>(n_nodes) * {H}ULL * sizeof(float)) + 255ULL) & ~255ULL;"
+        )
+        lines.append(
+            "        uint8_t* scr = ctx->dynamic_arena + ctx->mlp_scratch_offset;"
+        )
         lines.append("        float* buf_h0 = reinterpret_cast<float*>(scr);")
         lines.append("        float* buf_h1 = reinterpret_cast<float*>(scr + bstride);")
         for k_ds in range(L - 1):
-            lines.append(f"        float* buf_ds{k_ds} = reinterpret_cast<float*>(scr + {2 + k_ds}ULL * bstride);")
+            lines.append(
+                f"        float* buf_ds{k_ds} = reinterpret_cast<float*>(scr + {2 + k_ds}ULL * bstride);"
+            )
         # Forward layers 0 .. L-1
         cur_in = "x_p"
         cur_buf_idx = 0
@@ -2194,7 +2289,9 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
                         f"0, static_cast<size_t>(n_nodes) * sizeof({ea_ctype}), stream);"
                     )
                 if has_etot:
-                    lines.append(f"        cudaMemsetAsync({etot_ptr}, 0, sizeof({ea_ctype}), stream);")
+                    lines.append(
+                        f"        cudaMemsetAsync({etot_ptr}, 0, sizeof({ea_ctype}), stream);"
+                    )
                 wout_p = f"reinterpret_cast<const float*>(ctx->static_arena + {static_offsets[match.w_out_step]}ULL)"
                 wbwd_p = f"reinterpret_cast<float*>(ctx->static_arena + {static_offsets[match.w_out_bwd_step]}ULL)"
                 eb_arg = (
@@ -2209,9 +2306,7 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
                 )
                 et_arg = etot_ptr if has_etot else "nullptr"
                 bout_host = (
-                    "ctx->mlp_b_out_host"
-                    if match.b_out_step is not None
-                    else "0.0f"
+                    "ctx->mlp_b_out_host" if match.b_out_step is not None else "0.0f"
                 )
                 lines.append(
                     f"        {v6_kname}<64, {bn}, 16, 8, 8, true, 2, {res_str}, false><<<grid_h, {thr}, 0, stream>>>("
@@ -2247,8 +2342,12 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
 
         # Backward Layer 0 (always BN=64 for clean tail on D_IN = 144 or 219 -> D_IN_PAD = 144 or 224!)
         n_blocks_in = (D_IN_PAD + 63) // 64
-        wt0_p = f"reinterpret_cast<const float*>(ctx->mlp_wt_arena + {wt_offsets[0]}ULL)"
-        lines.append(f"        const dim3 grid_in(static_cast<unsigned>((n_nodes + 63LL) / 64LL), {n_blocks_in}u);")
+        wt0_p = (
+            f"reinterpret_cast<const float*>(ctx->mlp_wt_arena + {wt_offsets[0]}ULL)"
+        )
+        lines.append(
+            f"        const dim3 grid_in(static_cast<unsigned>((n_nodes + 63LL) / 64LL), {n_blocks_in}u);"
+        )
         lines.append(
             f"        {v6_kname}<64, 64, 16, 8, 8, true, 5, false, false><<<grid_in, 64, 0, stream>>>("
             f"static_cast<int>(n_nodes), {D_IN}, {D_IN_PAD}, {H}, {cur_in}, {wt0_p}, nullptr, nullptr, "
@@ -2262,19 +2361,11 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
             f"  cudaMemcpy(&ctx->mlp_b_out_host, ctx->static_arena + {static_offsets[match.b_out_step]}ULL, sizeof(float), cudaMemcpyDeviceToHost);"
         )
 
-    small_etot_zero = (
-        f"        cudaMemsetAsync({etot_ptr}, 0, sizeof({ea_ctype}), stream);\n"
-        if has_etot
-        else ""
-    )
     # Choose the widest BN <= 192 that divides H (and fits static SMEM) for large N
     # so grid.y == 1 (e.g. BN=192 for H=192) or 2 (BN=128 for H=256).
     if use_large_fused:
         lf_threads = 8 * (H // 8)
-        large_dispatch = (
-            f"{small_etot_zero}"
-            f"        {large_fused_kname}<<<static_cast<int>((n_nodes + 31LL) / 32LL), {lf_threads}, {large_fused_smem}, stream>>>({small_args});"
-        )
+        large_dispatch = f"        {large_fused_kname}<<<static_cast<int>((n_nodes + 31LL) / 32LL), {lf_threads}, {large_fused_smem}, stream>>>({small_args});"
     else:
         large_bn = 192 if (H % 192 == 0) else (128 if (H % 128 == 0) else 64)
         large_dispatch = (
@@ -2314,11 +2405,16 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
           {small_kname}<{bm2}, {tm2}, {bk2}><<<static_cast<int>((n_nodes + {bm2 - 1}LL) / {bm2}LL), {thr2}, {sm2}, stream>>>({small_args});
         }}"""
 
+    etot_zero_stmt = (
+        f"    cudaMemsetAsync({etot_ptr}, 0, sizeof({ea_ctype}), stream);\n"
+        if has_etot
+        else ""
+    )
     eval_launch = f"""  {{
     const int64_t n_nodes = ctx->sym_extents[{n_sym_id}];
-    if (n_nodes > 0) {{
+{etot_zero_stmt}    if (n_nodes > 0) {{
       if (n_nodes <= 1536) {{
-{small_etot_zero}{small_dispatch_body}
+{small_dispatch_body}
       }} else {{
 {large_dispatch}
       }}
@@ -2326,4 +2422,12 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
   }}"""
 
     scratch_bufs = 0 if use_large_fused else (L + 1)
-    return kernel_defs, create_setup, "\n".join(load_stmts), eval_launch, wt_arena_bytes, scratch_bufs, H
+    return (
+        kernel_defs,
+        create_setup,
+        "\n".join(load_stmts),
+        eval_launch,
+        wt_arena_bytes,
+        scratch_bufs,
+        H,
+    )

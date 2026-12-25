@@ -22,12 +22,12 @@ extern "C" {
 
 /** Capability bitmask reported by gqc_mlip_cuda_info_t::capabilities. */
 enum {
-  GQC_MLIP_CUDA_CAP_DEVICE_EVAL  = 1u << 0,
-  GQC_MLIP_CUDA_CAP_HOST_EVAL    = 1u << 1,
-  GQC_MLIP_CUDA_CAP_VIRIAL       = 1u << 2,
-  GQC_MLIP_CUDA_CAP_ATOM_ENERGY  = 1u << 3,
-  GQC_MLIP_CUDA_CAP_CUDA_GRAPH   = 1u << 4,
-  GQC_MLIP_CUDA_CAP_CHARGE_SPIN  = 1u << 5
+  GQC_MLIP_CUDA_CAP_DEVICE_EVAL = 1u << 0,
+  GQC_MLIP_CUDA_CAP_HOST_EVAL = 1u << 1,
+  GQC_MLIP_CUDA_CAP_VIRIAL = 1u << 2,
+  GQC_MLIP_CUDA_CAP_ATOM_ENERGY = 1u << 3,
+  GQC_MLIP_CUDA_CAP_CUDA_GRAPH = 1u << 4,
+  GQC_MLIP_CUDA_CAP_CHARGE_SPIN = 1u << 5
 };
 
 /** Neighbor-list memory layout selector for gqc_mlip_cuda_nlist_view_t. */
@@ -37,7 +37,7 @@ enum {
   /** 2D column-major matrix (Kokkos LayoutLeft): neighbors[jj * neigh_stride + ii]. */
   GQC_MLIP_NLIST_LAYOUT_COL_MAJOR = 1,
   /** Pre-built CSR arrays: d_row_ptr[inum + 1] and d_col_idx[n_edges]. */
-  GQC_MLIP_NLIST_LAYOUT_CSR       = 2
+  GQC_MLIP_NLIST_LAYOUT_CSR = 2
 };
 
 /** Immutable compile-time metadata exported by a compiled MLIP library. */
@@ -68,22 +68,26 @@ typedef struct gqc_mlip_cuda_nlist_view_t {
   int32_t inum;
   /** Device array [inum] mapping neighbor-list row ii -> atom index i (may be NULL if identity). */
   const int32_t* d_ilist;
-  /** Device array [nlocal] (or [inum]) giving neighbor count for each atom. */
+  /** Device array [nlocal] giving neighbor count for each atom index i = d_ilist[ii]. */
   const int32_t* d_numneigh;
   /** Device 2D neighbor array (ROW_MAJOR / COL_MAJOR) or CSR col_idx (CSR layout). */
   const int32_t* d_neighbors;
-  /** Device CSR row_ptr [inum + 1] when neigh_layout == GQC_MLIP_NLIST_LAYOUT_CSR; NULL otherwise. */
+  /** Device CSR row_ptr [inum + 1] when neigh_layout == GQC_MLIP_NLIST_LAYOUT_CSR; NULL otherwise.
+   */
   const int32_t* d_row_ptr;
   /** Leading stride for 2D layouts, or total edge count E for CSR layout. */
   int32_t neigh_stride;
   /** One of GQC_MLIP_NLIST_LAYOUT_*. */
   int32_t neigh_layout;
-  /** Bitmask applied to raw neighbor entries (e.g. LAMMPS NEIGHMASK = 0x3FFFFFFF; 0 means no mask). */
+  /** Bitmask applied to raw neighbor entries (e.g. LAMMPS NEIGHMASK = 0x3FFFFFFF; 0 means no mask).
+   */
   int32_t neigh_mask;
-  /** Device coordinates [nall, 3] in Angstrom (double* if x_is_f32 == 0, float* if x_is_f32 != 0). */
+  /** Device coordinates [nall, 3] in Angstrom (double* if x_is_f32 == 0, float* if x_is_f32 != 0).
+   */
   const void* d_x;
   int32_t x_is_f32;
-  /** Device atom types [nall] in model indexing [0, n_types), or engine indexing if d_type_remap != NULL. */
+  /** Device atom types [nall] in model indexing [0, n_types), or engine indexing if d_type_remap !=
+   * NULL. */
   const int32_t* d_type;
   /** Optional device remap table mapping engine type -> model type index [0, n_types). */
   const int32_t* d_type_remap;
@@ -98,7 +102,8 @@ typedef struct gqc_mlip_cuda_nlist_view_t {
   double energy_from_ev;
   double force_from_ev_ang;
   double virial_from_ev;
-  /** >0 indicates neighbor-list topology is unchanged since the previous step (enables CUDA Graph replay). */
+  /** >0 indicates neighbor-list topology is unchanged since the previous step (enables CUDA Graph
+   * replay). */
   int32_t ago;
   /** Non-zero requests total potential energy readback into h_etotal. */
   int32_t compute_energy;
@@ -106,7 +111,8 @@ typedef struct gqc_mlip_cuda_nlist_view_t {
   int32_t compute_virial;
   /** Non-zero indicates engine expects forces on ghost atoms too (multi-rank or newton on). */
   int32_t newton_pair;
-  /** Frame-level total charge (e) and spin multiplicity (2S+1) for charge/spin-conditioned models. */
+  /** Frame-level total charge (e) and spin multiplicity (2S+1) for charge/spin-conditioned models.
+   */
   double total_charge;
   double spin_multiplicity;
 } gqc_mlip_cuda_nlist_view_t;
@@ -150,9 +156,7 @@ const gqc_mlip_cuda_info_t* gqc_mlip_cuda_get_info(void);
  * ``<library_stem>.weights.bin`` beside the loaded shared object automatically.
  * Returns 0 on success, non-zero error code on failure.
  */
-int32_t gqc_mlip_cuda_create(
-    const char* weights_path,
-    gqc_mlip_cuda_handle_t* out_handle);
+int32_t gqc_mlip_cuda_create(const char* weights_path, gqc_mlip_cuda_handle_t* out_handle);
 
 /** Destroy a GPU runtime context and release all device/graph resources. */
 void gqc_mlip_cuda_destroy(gqc_mlip_cuda_handle_t handle);
@@ -168,26 +172,18 @@ void gqc_mlip_cuda_destroy(gqc_mlip_cuda_handle_t handle);
  * \p h_virial6, if non-NULL and view->compute_virial != 0, receives [xx,yy,zz,xy,xz,yz] (eV).
  * \p cuda_stream is a ``cudaStream_t`` cast to ``void*`` (NULL uses default stream 0).
  */
-int32_t gqc_mlip_cuda_eval_device(
-    gqc_mlip_cuda_handle_t handle,
-    const gqc_mlip_cuda_nlist_view_t* view,
-    double* d_f,
-    double* d_e_atom,
-    double* h_etotal,
-    double* h_virial6,
-    void* cuda_stream);
+int32_t gqc_mlip_cuda_eval_device(gqc_mlip_cuda_handle_t handle,
+                                  const gqc_mlip_cuda_nlist_view_t* view, double* d_f,
+                                  double* d_e_atom, double* h_etotal, double* h_virial6,
+                                  void* cuda_stream);
 
 /**
  * Host-array convenience wrapper uploading coordinates/neighbor list to the GPU,
  * running the compiled CUDA pipeline, and accumulating results back to host arrays.
  */
-int32_t gqc_mlip_cuda_eval_host(
-    gqc_mlip_cuda_handle_t handle,
-    const gqc_mlip_cuda_host_view_t* view,
-    double* h_f,
-    double* h_e_atom,
-    double* h_etotal,
-    double* h_virial6);
+int32_t gqc_mlip_cuda_eval_host(gqc_mlip_cuda_handle_t handle,
+                                const gqc_mlip_cuda_host_view_t* view, double* h_f,
+                                double* h_e_atom, double* h_etotal, double* h_virial6);
 
 /** Return a human-readable diagnostic for the most recent error on \p handle (or global). */
 const char* gqc_mlip_cuda_last_error(gqc_mlip_cuda_handle_t handle);
@@ -196,21 +192,12 @@ const char* gqc_mlip_cuda_last_error(gqc_mlip_cuda_handle_t handle);
 typedef const gqc_mlip_cuda_info_t* (*gqc_mlip_cuda_get_info_fn)(void);
 typedef int32_t (*gqc_mlip_cuda_create_fn)(const char*, gqc_mlip_cuda_handle_t*);
 typedef void (*gqc_mlip_cuda_destroy_fn)(gqc_mlip_cuda_handle_t);
-typedef int32_t (*gqc_mlip_cuda_eval_device_fn)(
-    gqc_mlip_cuda_handle_t,
-    const gqc_mlip_cuda_nlist_view_t*,
-    double*,
-    double*,
-    double*,
-    double*,
-    void*);
-typedef int32_t (*gqc_mlip_cuda_eval_host_fn)(
-    gqc_mlip_cuda_handle_t,
-    const gqc_mlip_cuda_host_view_t*,
-    double*,
-    double*,
-    double*,
-    double*);
+typedef int32_t (*gqc_mlip_cuda_eval_device_fn)(gqc_mlip_cuda_handle_t,
+                                                const gqc_mlip_cuda_nlist_view_t*, double*, double*,
+                                                double*, double*, void*);
+typedef int32_t (*gqc_mlip_cuda_eval_host_fn)(gqc_mlip_cuda_handle_t,
+                                              const gqc_mlip_cuda_host_view_t*, double*, double*,
+                                              double*, double*);
 typedef const char* (*gqc_mlip_cuda_last_error_fn)(gqc_mlip_cuda_handle_t);
 
 #ifdef __cplusplus

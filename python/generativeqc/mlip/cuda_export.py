@@ -1,6 +1,7 @@
 """Compile Array-API traced MLIPs to standalone zero-LibTorch CUDA shared libraries.
 
-Bridges :mod:`generativeqc.mlip.dpa4_wasm` (Array API -> TensorIR tracing) and
+Bridges :mod:`generativeqc.mlip.spec` (model-agnostic Array API -> TensorIR
+tracing and pluggable frontends) and
 :mod:`generativeqc_compiler.tensor.cuda_resident_dynamic_emit` (generic dynamic
 CUDA AOT emission) into a self-contained ``<model_id>.so`` +
 ``<model_id>.weights.bin`` exporting the public model-agnostic C ABI declared in
@@ -10,6 +11,7 @@ CUDA AOT emission) into a self-contained ``<model_id>.so`` +
 from __future__ import annotations
 
 import argparse
+import importlib.resources
 import json
 import shutil
 import subprocess
@@ -29,12 +31,44 @@ from generativeqc_compiler.tensor.dynamic_compile import (
     compile_dynamic_program,
 )
 
-from .dpa4_wasm import LoadedDpa4Model, load_dpa4_dpmodel, trace_dpa4c_model
+from .spec import MlipModelSpec, load_and_trace_mlip
 
 if typing.TYPE_CHECKING:
     from .array_api_trace import TracedMlipProgram
 
 _DEFAULT_CUDA_SCHEDULE = DEFAULT_DYNAMIC_SCHEDULE
+
+
+def _resolve_mlip_cuda_include_dir() -> Path:
+    """Resolve the directory containing ``generativeqc/c_api/mlip_cuda.h``.
+
+    Checks installed wheel assets (``generativeqc_compiler/assets/include``) first,
+    then falls back to the repository source checkout (``<repo>/include``).
+    """
+    candidates: list[Path] = []
+    try:
+        assets_inc = Path(
+            str(
+                importlib.resources.files("generativeqc_compiler").joinpath(
+                    "assets/include"
+                )
+            )
+        )
+        candidates.append(assets_inc)
+    except (ImportError, ModuleNotFoundError, OSError, TypeError):
+        pass
+    # Also check sibling checkout layout (<repo>/include).
+    here = Path(__file__).resolve()
+    for parent_idx in (3, 4):
+        if parent_idx < len(here.parents):
+            candidates.append(here.parents[parent_idx] / "include")
+    for cand in candidates:
+        if (cand / "generativeqc" / "c_api" / "mlip_cuda.h").is_file():
+            return cand
+    raise FileNotFoundError(
+        "Could not locate generativeqc/c_api/mlip_cuda.h in installed package assets "
+        f"or repository checkout (searched: {[str(c) for c in candidates]})"
+    )
 
 
 @dataclass(frozen=True)
@@ -54,7 +88,7 @@ def _escape_c_str(s: str) -> str:
 
 
 def _build_mlip_cuda_bridge(
-    loaded: LoadedDpa4Model,
+    spec: MlipModelSpec,
     core_manifest: dict[str, typing.Any],
     *,
     model_id: str,
@@ -70,9 +104,38 @@ def _build_mlip_cuda_bridge(
     e_sid = sym_order.index("E")
 
     dst_type_slot = int(dyn_in["dst_type"]["slot"]) if "dst_type" in dyn_in else -1
+    edge_vec_slot = int(dyn_in["edge_vec"]["slot"]) if "edge_vec" in dyn_in else -1
+    dst_idx_slot = int(dyn_in["dst_idx"]["slot"]) if "dst_idx" in dyn_in else -1
+    src_idx_slot = int(dyn_in["src_idx"]["slot"]) if "src_idx" in dyn_in else -1
+    dst_type_e_slot = (
+        int(dyn_in["dst_type_e"]["slot"]) if "dst_type_e" in dyn_in else -1
+    )
+    src_type_e_slot = (
+        int(dyn_in["src_type_e"]["slot"]) if "src_type_e" in dyn_in else -1
+    )
+    edge_mask_slot = int(dyn_in["edge_mask"]["slot"]) if "edge_mask" in dyn_in else -1
     energy_slot = int(outs["energy"]["slot"])
     atom_energy_slot = int(outs["atom_energy"]["slot"]) if "atom_energy" in outs else -1
-    rcut = float(loaded.rcut)
+    edge_grad_slot = int(outs["edge_grad"]["slot"]) if "edge_grad" in outs else -1
+
+    edge_vec_ctype = (
+        "double"
+        if ("edge_vec" in dyn_in and dyn_in["edge_vec"]["dtype"] == "float64")
+        else "float"
+    )
+    edge_grad_ctype = (
+        "double"
+        if ("edge_grad" in outs and outs["edge_grad"]["dtype"] == "float64")
+        else "float"
+    )
+    energy_ctype = "double" if outs["energy"]["dtype"] == "float64" else "float"
+    atom_energy_ctype = (
+        "double"
+        if ("atom_energy" in outs and outs["atom_energy"]["dtype"] == "float64")
+        else "float"
+    )
+
+    rcut = float(spec.rcut)
     n_types = len(species)
     type_list_c = ", ".join(f'"{_escape_c_str(sym)}"' for sym in species)
     weights_bytes = int(core_manifest["weights_bin"]["nbytes"])
@@ -100,8 +163,15 @@ static constexpr double kRcutSq = {rcut * rcut:.17e};
 static constexpr float kRcutF = {rcut:.9e}f;
 static constexpr int32_t kNTypes = {n_types};
 static constexpr int kDstTypeSlot = {dst_type_slot};
+static constexpr int kEdgeVecSlot = {edge_vec_slot};
+static constexpr int kDstIdxSlot = {dst_idx_slot};
+static constexpr int kSrcIdxSlot = {src_idx_slot};
+static constexpr int kDstTypeESlot = {dst_type_e_slot};
+static constexpr int kSrcTypeESlot = {src_type_e_slot};
+static constexpr int kEdgeMaskSlot = {edge_mask_slot};
 static constexpr int kEnergySlot = {energy_slot};
 static constexpr int kAtomEnergySlot = {atom_energy_slot};
+static constexpr int kEdgeGradSlot = {edge_grad_slot};
 static constexpr int kNSymId = {n_sid};
 static constexpr int kESymId = {e_sid};
 static constexpr int kCsrFused = {1 if core_manifest.get("csr_edge_fused") else 0};
@@ -116,7 +186,7 @@ static const gqc_mlip_cuda_info_t kModelInfo = {{
   kNTypes,
   kTypeNames,
   "{_escape_c_str(model_id)}",
-  "{_escape_c_str(loaded.architecture)}",
+  "{_escape_c_str(spec.architecture)}",
   "{_escape_c_str(precision_mode)}",
   {weights_bytes}ULL,
   "{_escape_c_str(weights_sha)}"
@@ -371,21 +441,120 @@ __global__ void __launch_bounds__(256) finalize_forces_kernel(
   }}
 }}
 
-__global__ void __launch_bounds__(256) copy_scaled_eatom_kernel(
-    int32_t nlocal, const double* __restrict__ src, double scale, double* __restrict__ dst) {{
+// Generic non-CSR-fused edge input upload kernel: materializes (E, 3) edge_vec,
+// dst_idx, optional src_idx, dst_type_e, src_type_e, and edge_mask from CSR topology.
+template <typename TEdge>
+__global__ void __launch_bounds__(256) fill_generic_edges_kernel(
+    int32_t nlocal,
+    const int32_t* __restrict__ d_row_ptr,
+    const int32_t* __restrict__ d_col_idx,
+    const float4* __restrict__ d_x4,
+    TEdge* __restrict__ d_edge_vec,
+    int64_t* __restrict__ d_dst_idx,
+    int64_t* __restrict__ d_src_idx,
+    int64_t* __restrict__ d_dst_type_e,
+    int64_t* __restrict__ d_src_type_e,
+    uint8_t* __restrict__ d_edge_mask) {{
   const int32_t i = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < nlocal) dst[i] = src[i] * scale;
+  if (i >= nlocal) return;
+  const int32_t e_beg = d_row_ptr[i];
+  const int32_t e_end = d_row_ptr[i + 1];
+  const float4 xi4 = __ldg(d_x4 + i);
+  const int64_t ti = static_cast<int64_t>(__float_as_int(xi4.w));
+  for (int32_t e = e_beg; e < e_end; ++e) {{
+    const int32_t j = d_col_idx[e];
+    const float4 xj4 = __ldg(d_x4 + j);
+    if (d_edge_vec) {{
+      d_edge_vec[static_cast<size_t>(e) * 3ULL + 0ULL] = static_cast<TEdge>(xj4.x - xi4.x);
+      d_edge_vec[static_cast<size_t>(e) * 3ULL + 1ULL] = static_cast<TEdge>(xj4.y - xi4.y);
+      d_edge_vec[static_cast<size_t>(e) * 3ULL + 2ULL] = static_cast<TEdge>(xj4.z - xi4.z);
+    }}
+    if (d_dst_idx) d_dst_idx[e] = static_cast<int64_t>(i);
+    if (d_src_idx) d_src_idx[e] = static_cast<int64_t>(j);
+    if (d_dst_type_e) d_dst_type_e[e] = ti;
+    if (d_src_type_e) d_src_type_e[e] = static_cast<int64_t>(__float_as_int(xj4.w));
+    if (d_edge_mask) d_edge_mask[e] = 1u;
+  }}
 }}
 
+// Generic non-CSR-fused edge gradient -> force & virial scatter kernel.
+// edge_vec_e = x_j - x_i and edge_grad_e = dE/d(x_j - x_i), so F_i += +g and F_j += -g.
+template <typename TGrad>
+__global__ void __launch_bounds__(256) scatter_edge_grad_kernel(
+    int32_t nlocal,
+    const int32_t* __restrict__ d_row_ptr,
+    const int32_t* __restrict__ d_col_idx,
+    const float4* __restrict__ d_x4,
+    const TGrad* __restrict__ d_edge_grad,
+    float* __restrict__ d_f_f32,
+    double* __restrict__ d_virial6,
+    int32_t compute_virial) {{
+  const int32_t i = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= nlocal) return;
+  const int32_t e_beg = d_row_ptr[i];
+  const int32_t e_end = d_row_ptr[i + 1];
+  const float4 xi4 = __ldg(d_x4 + i);
+  float fx_i = 0.0f, fy_i = 0.0f, fz_i = 0.0f;
+  double v0 = 0.0, v1 = 0.0, v2 = 0.0, v3 = 0.0, v4 = 0.0, v5 = 0.0;
+  for (int32_t e = e_beg; e < e_end; ++e) {{
+    const int32_t j = d_col_idx[e];
+    const float gx = static_cast<float>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 0ULL]);
+    const float gy = static_cast<float>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 1ULL]);
+    const float gz = static_cast<float>(d_edge_grad[static_cast<size_t>(e) * 3ULL + 2ULL]);
+    fx_i += gx;
+    fy_i += gy;
+    fz_i += gz;
+    atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + 0ULL, -gx);
+    atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + 1ULL, -gy);
+    atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + 2ULL, -gz);
+    if (compute_virial) {{
+      const float4 xj4 = __ldg(d_x4 + j);
+      const double dx = static_cast<double>(xj4.x - xi4.x);
+      const double dy = static_cast<double>(xj4.y - xi4.y);
+      const double dz = static_cast<double>(xj4.z - xi4.z);
+      const double gxd = static_cast<double>(gx);
+      const double gyd = static_cast<double>(gy);
+      const double gzd = static_cast<double>(gz);
+      v0 -= dx * gxd;
+      v1 -= dy * gyd;
+      v2 -= dz * gzd;
+      v3 -= 0.5 * (dx * gyd + dy * gxd);
+      v4 -= 0.5 * (dx * gzd + dz * gxd);
+      v5 -= 0.5 * (dy * gzd + dz * gyd);
+    }}
+  }}
+  if (e_end > e_beg) {{
+    atomicAdd(d_f_f32 + static_cast<size_t>(i) * 4ULL + 0ULL, fx_i);
+    atomicAdd(d_f_f32 + static_cast<size_t>(i) * 4ULL + 1ULL, fy_i);
+    atomicAdd(d_f_f32 + static_cast<size_t>(i) * 4ULL + 2ULL, fz_i);
+    if (compute_virial) {{
+      atomicAdd(d_virial6 + 0, v0);
+      atomicAdd(d_virial6 + 1, v1);
+      atomicAdd(d_virial6 + 2, v2);
+      atomicAdd(d_virial6 + 3, v3);
+      atomicAdd(d_virial6 + 4, v4);
+      atomicAdd(d_virial6 + 5, v5);
+    }}
+  }}
+}}
+
+template <typename T>
+__global__ void __launch_bounds__(256) copy_scaled_eatom_kernel(
+    int32_t nlocal, const T* __restrict__ src, double scale, double* __restrict__ dst) {{
+  const int32_t i = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < nlocal) dst[i] = static_cast<double>(src[i]) * scale;
+}}
+
+template <typename T>
 __global__ void __launch_bounds__(32) pack_ev_out_kernel(
-    const double* __restrict__ d_energy,
+    const T* __restrict__ d_energy,
     const double* __restrict__ d_virial6,
     double ener_scale,
     double vir_scale,
     int32_t compute_virial,
     double* __restrict__ d_ev7) {{
   if (threadIdx.x == 0) {{
-    d_ev7[0] = (*d_energy) * ener_scale;
+    d_ev7[0] = static_cast<double>(*d_energy) * ener_scale;
     if (compute_virial) {{
       for (int k = 0; k < 6; ++k) d_ev7[1 + k] = d_virial6[k] * vir_scale;
     }} else {{
@@ -457,7 +626,11 @@ struct gqc_mlip_cuda_context_t {{
   const void* g_dyn_arena = nullptr;
   uint64_t g_dyn_ver = 0;
   int32_t g_x_is_f32 = 0;
+  int32_t g_compute_energy = 0;
   int32_t g_compute_virial = 0;
+  int32_t g_type_remap_len = 0;
+  int32_t g_tag_size = 0;
+  int32_t g_map_tag_max = 0;
   double g_coord_scale = 0.0;
   double g_ener_scale = 0.0;
   double g_force_scale = 0.0;
@@ -472,32 +645,64 @@ struct gqc_mlip_cuda_context_t {{
 
   bool ensure_node_caps(int32_t nlocal, int32_t nall) {{
     if (nlocal > cap_nlocal) {{
+      const int32_t cap = nlocal + (nlocal >> 3) + 64;
+      int32_t* new_counts = nullptr;
+      int32_t* new_bcounts = nullptr;
+      int32_t* new_row_ptr = nullptr;
+      int32_t* new_dst_type = nullptr;
+      void* new_cub_tmp = nullptr;
+      size_t req_cub = 0;
+      bool ok =
+          cudaMalloc(&new_counts, static_cast<size_t>(cap + 1) * sizeof(int32_t)) == cudaSuccess &&
+          cudaMalloc(&new_bcounts, static_cast<size_t>(cap) * 8 * sizeof(int32_t)) == cudaSuccess &&
+          cudaMalloc(&new_row_ptr, static_cast<size_t>(cap + 1) * sizeof(int32_t)) == cudaSuccess &&
+          cudaMalloc(&new_dst_type, static_cast<size_t>(cap) * sizeof(int32_t)) == cudaSuccess;
+      if (ok) {{
+        if (cub::DeviceScan::ExclusiveSum(nullptr, req_cub, new_counts, new_row_ptr, cap + 1) != cudaSuccess) {{
+          ok = false;
+        }} else if (req_cub > cub_tmp_bytes) {{
+          ok = (cudaMalloc(&new_cub_tmp, req_cub) == cudaSuccess);
+        }}
+      }}
+      if (!ok) {{
+        if (new_cub_tmp) cudaFree(new_cub_tmp);
+        if (new_dst_type) cudaFree(new_dst_type);
+        if (new_row_ptr) cudaFree(new_row_ptr);
+        if (new_bcounts) cudaFree(new_bcounts);
+        if (new_counts) cudaFree(new_counts);
+        return false;
+      }}
       invalidate_graph();
       if (d_counts) cudaFree(d_counts);
       if (d_bcounts) cudaFree(d_bcounts);
       if (d_row_ptr) cudaFree(d_row_ptr);
       if (d_dst_type_i32) cudaFree(d_dst_type_i32);
-      const int32_t cap = nlocal + (nlocal >> 3) + 64;
-      if (cudaMalloc(&d_counts, static_cast<size_t>(cap + 1) * sizeof(int32_t)) != cudaSuccess) return false;
-      if (cudaMalloc(&d_bcounts, static_cast<size_t>(cap) * 8 * sizeof(int32_t)) != cudaSuccess) return false;
-      if (cudaMalloc(&d_row_ptr, static_cast<size_t>(cap + 1) * sizeof(int32_t)) != cudaSuccess) return false;
-      if (cudaMalloc(&d_dst_type_i32, static_cast<size_t>(cap) * sizeof(int32_t)) != cudaSuccess) return false;
-      size_t req_cub = 0;
-      cub::DeviceScan::ExclusiveSum(nullptr, req_cub, d_counts, d_row_ptr, cap + 1);
-      if (req_cub > cub_tmp_bytes) {{
+      d_counts = new_counts;
+      d_bcounts = new_bcounts;
+      d_row_ptr = new_row_ptr;
+      d_dst_type_i32 = new_dst_type;
+      if (new_cub_tmp) {{
         if (d_cub_tmp) cudaFree(d_cub_tmp);
-        if (cudaMalloc(&d_cub_tmp, req_cub) != cudaSuccess) return false;
+        d_cub_tmp = new_cub_tmp;
         cub_tmp_bytes = req_cub;
       }}
       cap_nlocal = cap;
     }}
     if (nall > cap_nall) {{
+      const int32_t cap = nall + (nall >> 3) + 64;
+      float4* new_x4 = nullptr;
+      float* new_f = nullptr;
+      if (cudaMalloc(&new_x4, static_cast<size_t>(cap) * sizeof(float4)) != cudaSuccess ||
+          cudaMalloc(&new_f, static_cast<size_t>(cap) * 4 * sizeof(float)) != cudaSuccess) {{
+        if (new_f) cudaFree(new_f);
+        if (new_x4) cudaFree(new_x4);
+        return false;
+      }}
       invalidate_graph();
       if (d_x4) cudaFree(d_x4);
       if (d_f_f32) cudaFree(d_f_f32);
-      const int32_t cap = nall + (nall >> 3) + 64;
-      if (cudaMalloc(&d_x4, static_cast<size_t>(cap) * sizeof(float4)) != cudaSuccess) return false;
-      if (cudaMalloc(&d_f_f32, static_cast<size_t>(cap) * 4 * sizeof(float)) != cudaSuccess) return false;
+      d_x4 = new_x4;
+      d_f_f32 = new_f;
       cap_nall = cap;
     }}
     return true;
@@ -505,11 +710,14 @@ struct gqc_mlip_cuda_context_t {{
 
   bool ensure_edge_caps(int32_t n_edges) {{
     if (n_edges > cap_edges) {{
+      const int32_t cap = n_edges + (n_edges >> 3) + 256;
+      int32_t* new_col = nullptr;
+      if (cudaMalloc(&new_col, static_cast<size_t>(cap) * sizeof(int32_t)) != cudaSuccess) {{
+        return false;
+      }}
       invalidate_graph();
       if (d_col_idx) cudaFree(d_col_idx);
-      d_col_idx = nullptr;
-      const int32_t cap = n_edges + (n_edges >> 3) + 256;
-      if (cudaMalloc(&d_col_idx, static_cast<size_t>(cap) * sizeof(int32_t)) != cudaSuccess) return false;
+      d_col_idx = new_col;
       cap_edges = cap;
     }}
     return true;
@@ -622,21 +830,57 @@ static void {prefix}run_core_pipeline(
   if (view->compute_virial) {{
     cudaMemsetAsync(h->d_virial6, 0, 6 * sizeof(double), stream);
   }}
-  {prefix}CsrBinding bind;
-  bind.d_row_ptr = h->d_row_ptr;
-  bind.d_col_idx = h->d_col_idx;
-  bind.d_x4 = h->d_x4;
-  bind.d_edge_vec = nullptr;
-  bind.d_dst_type = h->d_dst_type_i32;
-  bind.d_src_type_e = nullptr;
-  bind.n_nodes = nlocal;
-  bind.n_edges = h->cached_edges;
-  bind.d_f_f32 = h->d_f_f32;
-  bind.d_virial6 = h->d_virial6;
-  bind.compute_virial = view->compute_virial;
-  {prefix}cuda_set_csr_binding(h->core, bind);
+  if constexpr ({prefix}bridge::kCsrFused) {{
+    {prefix}CsrBinding bind;
+    bind.d_row_ptr = h->d_row_ptr;
+    bind.d_col_idx = h->d_col_idx;
+    bind.d_x4 = h->d_x4;
+    bind.d_edge_vec = nullptr;
+    bind.d_dst_type = h->d_dst_type_i32;
+    bind.d_src_type_e = nullptr;
+    bind.n_nodes = nlocal;
+    bind.n_edges = h->cached_edges;
+    bind.d_f_f32 = h->d_f_f32;
+    bind.d_virial6 = h->d_virial6;
+    bind.compute_virial = view->compute_virial;
+    {prefix}cuda_set_csr_binding(h->core, bind);
 
-  {prefix}cuda_eval(h->core, stream, false);
+    {prefix}cuda_eval(h->core, stream, false);
+  }} else {{
+    if (nlocal > 0 && h->cached_edges > 0) {{
+      const int blk_n = (nlocal + 255) / 256;
+      {edge_vec_ctype}* p_evec = ({prefix}bridge::kEdgeVecSlot >= 0)
+          ? reinterpret_cast<{edge_vec_ctype}*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kEdgeVecSlot))
+          : nullptr;
+      int64_t* p_dst = ({prefix}bridge::kDstIdxSlot >= 0)
+          ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kDstIdxSlot))
+          : nullptr;
+      int64_t* p_src = ({prefix}bridge::kSrcIdxSlot >= 0)
+          ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kSrcIdxSlot))
+          : nullptr;
+      int64_t* p_dte = ({prefix}bridge::kDstTypeESlot >= 0)
+          ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kDstTypeESlot))
+          : nullptr;
+      int64_t* p_ste = ({prefix}bridge::kSrcTypeESlot >= 0)
+          ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kSrcTypeESlot))
+          : nullptr;
+      uint8_t* p_msk = ({prefix}bridge::kEdgeMaskSlot >= 0)
+          ? reinterpret_cast<uint8_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kEdgeMaskSlot))
+          : nullptr;
+      {prefix}bridge::fill_generic_edges_kernel<{edge_vec_ctype}><<<blk_n, 256, 0, stream>>>(
+          nlocal, h->d_row_ptr, h->d_col_idx, h->d_x4,
+          p_evec, p_dst, p_src, p_dte, p_ste, p_msk);
+    }}
+    {prefix}cuda_eval(h->core, stream, false);
+    if (nlocal > 0 && h->cached_edges > 0 && {prefix}bridge::kEdgeGradSlot >= 0) {{
+      const int blk_n = (nlocal + 255) / 256;
+      const {edge_grad_ctype}* p_egrad = reinterpret_cast<const {edge_grad_ctype}*>(
+          {prefix}cuda_slot_ptr(h->core, {prefix}bridge::kEdgeGradSlot));
+      {prefix}bridge::scatter_edge_grad_kernel<{edge_grad_ctype}><<<blk_n, 256, 0, stream>>>(
+          nlocal, h->d_row_ptr, h->d_col_idx, h->d_x4,
+          p_egrad, h->d_f_f32, h->d_virial6, view->compute_virial);
+    }}
+  }}
 
   if (d_f && nall > 0) {{
     const int blk = (nall + 255) / 256;
@@ -645,13 +889,16 @@ static void {prefix}run_core_pipeline(
         view->tag_size, view->map_tag_max, force_scale, d_f);
   }}
   if (d_e_atom && {prefix}bridge::kAtomEnergySlot >= 0 && nlocal > 0) {{
-    const double* src_ea = reinterpret_cast<const double*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kAtomEnergySlot));
+    const {atom_energy_ctype}* src_ea = reinterpret_cast<const {atom_energy_ctype}*>(
+        {prefix}cuda_slot_ptr(h->core, {prefix}bridge::kAtomEnergySlot));
     const int blk = (nlocal + 255) / 256;
-    {prefix}bridge::copy_scaled_eatom_kernel<<<blk, 256, 0, stream>>>(nlocal, src_ea, ener_scale, d_e_atom);
+    {prefix}bridge::copy_scaled_eatom_kernel<{atom_energy_ctype}><<<blk, 256, 0, stream>>>(
+        nlocal, src_ea, ener_scale, d_e_atom);
   }}
   if (view->compute_energy || view->compute_virial) {{
-    const double* src_e = reinterpret_cast<const double*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kEnergySlot));
-    {prefix}bridge::pack_ev_out_kernel<<<1, 32, 0, stream>>>(
+    const {energy_ctype}* src_e = reinterpret_cast<const {energy_ctype}*>(
+        {prefix}cuda_slot_ptr(h->core, {prefix}bridge::kEnergySlot));
+    {prefix}bridge::pack_ev_out_kernel<{energy_ctype}><<<1, 32, 0, stream>>>(
         src_e, h->d_virial6, ener_scale, vir_scale, view->compute_virial, h->d_ev7);
   }}
 }}
@@ -715,12 +962,21 @@ int32_t gqc_mlip_cuda_eval_device(
           h->d_x4, h->d_counts, h->d_bcounts, h->d_dst_type_i32, d_dst_type_i64);
     }}
     size_t cub_bytes = h->cub_tmp_bytes;
-    cub::DeviceScan::ExclusiveSum(h->d_cub_tmp, cub_bytes, h->d_counts, h->d_row_ptr, nlocal + 1, stream);
     int32_t total_edges = 0;
-    cudaMemcpyAsync(&total_edges, h->d_row_ptr + nlocal, sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
-    cudaStreamSynchronize(stream);
+    if (cub::DeviceScan::ExclusiveSum(h->d_cub_tmp, cub_bytes, h->d_counts, h->d_row_ptr, nlocal + 1, stream) != cudaSuccess ||
+        cudaMemcpyAsync(&total_edges, h->d_row_ptr + nlocal, sizeof(int32_t), cudaMemcpyDeviceToHost, stream) != cudaSuccess ||
+        cudaStreamSynchronize(stream) != cudaSuccess) {{
+      h->invalidate_graph();
+      h->cached_nlocal = 0;
+      h->cached_edges = -1;
+      h->last_error = "GPU topology build failed";
+      return -10;
+    }}
 
     if (!h->ensure_edge_caps(total_edges)) {{
+      h->invalidate_graph();
+      h->cached_nlocal = 0;
+      h->cached_edges = -1;
       h->last_error = "failed to allocate GPU edge buffers";
       return -4;
     }}
@@ -767,7 +1023,12 @@ int32_t gqc_mlip_cuda_eval_device(
        h->g_dtag == view->d_tag && h->g_dmap == view->d_map_array &&
        h->g_dyn_arena == h->core->dynamic_arena &&
        h->g_dyn_ver == h->core->dyn_offsets_ver &&
-       h->g_x_is_f32 == view->x_is_f32 && h->g_compute_virial == view->compute_virial &&
+       h->g_x_is_f32 == view->x_is_f32 &&
+       h->g_compute_energy == view->compute_energy &&
+       h->g_compute_virial == view->compute_virial &&
+       h->g_type_remap_len == view->type_remap_len &&
+       h->g_tag_size == view->tag_size &&
+       h->g_map_tag_max == view->map_tag_max &&
        h->g_coord_scale == coord_scale && h->g_ener_scale == ener_scale &&
        h->g_force_scale == force_scale && h->g_vir_scale == vir_scale);
   if (graph_matches) {{
@@ -792,7 +1053,11 @@ int32_t gqc_mlip_cuda_eval_device(
           h->g_dyn_arena = h->core->dynamic_arena;
           h->g_dyn_ver = h->core->dyn_offsets_ver;
           h->g_x_is_f32 = view->x_is_f32;
+          h->g_compute_energy = view->compute_energy;
           h->g_compute_virial = view->compute_virial;
+          h->g_type_remap_len = view->type_remap_len;
+          h->g_tag_size = view->tag_size;
+          h->g_map_tag_max = view->map_tag_max;
           h->g_coord_scale = coord_scale;
           h->g_ener_scale = ener_scale;
           h->g_force_scale = force_scale;
@@ -869,29 +1134,46 @@ int32_t gqc_mlip_cuda_eval_host(
   }}
 
   if (nall > h->cap_host_nall) {{
+    const int32_t cap = nall + 64;
+    double* new_hx = nullptr;
+    int32_t* new_htype = nullptr;
+    double* new_hf = nullptr;
+    double* new_hea = nullptr;
+    int32_t* new_hrow = nullptr;
+    if (cudaMalloc(&new_hx, static_cast<size_t>(cap) * 3 * sizeof(double)) != cudaSuccess ||
+        cudaMalloc(&new_htype, static_cast<size_t>(cap) * sizeof(int32_t)) != cudaSuccess ||
+        cudaMalloc(&new_hf, static_cast<size_t>(cap) * 3 * sizeof(double)) != cudaSuccess ||
+        cudaMalloc(&new_hea, static_cast<size_t>(cap) * sizeof(double)) != cudaSuccess ||
+        cudaMalloc(&new_hrow, static_cast<size_t>(cap + 1) * sizeof(int32_t)) != cudaSuccess) {{
+      if (new_hrow) cudaFree(new_hrow);
+      if (new_hea) cudaFree(new_hea);
+      if (new_hf) cudaFree(new_hf);
+      if (new_htype) cudaFree(new_htype);
+      if (new_hx) cudaFree(new_hx);
+      h->last_error = "failed to allocate host-bridge GPU buffers";
+      return -2;
+    }}
     if (h->d_host_x) cudaFree(h->d_host_x);
     if (h->d_host_type) cudaFree(h->d_host_type);
     if (h->d_host_f) cudaFree(h->d_host_f);
     if (h->d_host_eatom) cudaFree(h->d_host_eatom);
     if (h->d_host_row_ptr) cudaFree(h->d_host_row_ptr);
-    const int32_t cap = nall + 64;
-    if (cudaMalloc(&h->d_host_x, static_cast<size_t>(cap) * 3 * sizeof(double)) != cudaSuccess ||
-        cudaMalloc(&h->d_host_type, static_cast<size_t>(cap) * sizeof(int32_t)) != cudaSuccess ||
-        cudaMalloc(&h->d_host_f, static_cast<size_t>(cap) * 3 * sizeof(double)) != cudaSuccess ||
-        cudaMalloc(&h->d_host_eatom, static_cast<size_t>(cap) * sizeof(double)) != cudaSuccess ||
-        cudaMalloc(&h->d_host_row_ptr, static_cast<size_t>(cap + 1) * sizeof(int32_t)) != cudaSuccess) {{
-      h->last_error = "failed to allocate host-bridge GPU buffers";
-      return -2;
-    }}
+    h->d_host_x = new_hx;
+    h->d_host_type = new_htype;
+    h->d_host_f = new_hf;
+    h->d_host_eatom = new_hea;
+    h->d_host_row_ptr = new_hrow;
     h->cap_host_nall = cap;
   }}
   if (raw_edges > h->cap_host_edges) {{
-    if (h->d_host_col_idx) cudaFree(h->d_host_col_idx);
     const int32_t cap = raw_edges + 256;
-    if (cudaMalloc(&h->d_host_col_idx, static_cast<size_t>(cap) * sizeof(int32_t)) != cudaSuccess) {{
+    int32_t* new_hcol = nullptr;
+    if (cudaMalloc(&new_hcol, static_cast<size_t>(cap) * sizeof(int32_t)) != cudaSuccess) {{
       h->last_error = "failed to allocate host-bridge edge buffer";
       return -3;
     }}
+    if (h->d_host_col_idx) cudaFree(h->d_host_col_idx);
+    h->d_host_col_idx = new_hcol;
     h->cap_host_edges = cap;
   }}
 
@@ -963,7 +1245,7 @@ const char* gqc_mlip_cuda_last_error(gqc_mlip_cuda_handle_t h) {{
 
 def compile_mlip_cuda_bundle(
     traced: TracedMlipProgram,
-    loaded: LoadedDpa4Model,
+    spec: MlipModelSpec,
     out_dir: str | Path,
     *,
     model_id: str,
@@ -976,16 +1258,20 @@ def compile_mlip_cuda_bundle(
     nvcc: str = "nvcc",
     strip_binary: bool = True,
     keep_cu: bool = True,
+    enable_csr_edge_fusion: bool = True,
+    enable_node_local_fusion: bool = True,
 ) -> MlipCudaArtifact:
     """Compile any Array-API traced MLIP into a standalone zero-LibTorch CUDA ``.so`` + ``.weights.bin``."""
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
-    active_species = tuple(species) if species is not None else tuple(loaded.type_map)
+    active_species = tuple(species) if species is not None else tuple(spec.type_map)
 
     # Normalize SM targets via the shared DFT compiler target catalog.
     canonical_archs = tuple(normalize_cuda_architecture(a) for a in cuda_archs)
     compile_archs = tuple(normalize_cuda_compile_architecture(a) for a in cuda_archs)
-    primary_target = cuda_target_info(canonical_archs[-1] if canonical_archs else "sm_80")
+    primary_target = cuda_target_info(
+        canonical_archs[-1] if canonical_archs else "sm_80"
+    )
 
     # Compile through the unified TensorIR dynamic compiler (shared with DFT/CPU/WebGPU).
     core_bundle = compile_dynamic_program(
@@ -1000,9 +1286,11 @@ def compile_mlip_cuda_bundle(
         gemm_precision=precision_mode,
         weight_storage_dtype=weight_storage_dtype,
         prefix="gqc_",
+        enable_csr_edge_fusion=enable_csr_edge_fusion,
+        enable_node_local_fusion=enable_node_local_fusion,
     )
     bridge_cu = _build_mlip_cuda_bridge(
-        loaded,
+        spec,
         core_bundle.manifest,
         model_id=model_id,
         precision_mode=precision_mode,
@@ -1019,7 +1307,7 @@ def compile_mlip_cuda_bundle(
     cu_path.write_text(full_cu, encoding="utf-8")
     weights_path.write_bytes(core_bundle.weights_blob)
 
-    repo_include = Path(__file__).resolve().parents[3] / "include"
+    abi_include_dir = _resolve_mlip_cuda_include_dir()
     nvcc_path = Path(shutil.which(nvcc) or nvcc).resolve()
     cuda_lib64 = nvcc_path.parents[1] / "lib64"
 
@@ -1030,7 +1318,9 @@ def compile_mlip_cuda_bundle(
         arch_opts.extend(["-gencode", f"arch=compute_{num},code=sm_{num}"])
     if include_ptx and compile_archs:
         last_num = compile_archs[-1].removesuffix("-real").removesuffix("-virtual")
-        arch_opts.extend(["-gencode", f"arch=compute_{last_num},code=compute_{last_num}"])
+        arch_opts.extend(
+            ["-gencode", f"arch=compute_{last_num},code=compute_{last_num}"]
+        )
 
     extra_opts: list[str] = ["-diag-suppress", "177", "-Xcompiler", "-O3"]
     if compress_fatbin:
@@ -1042,7 +1332,7 @@ def compile_mlip_cuda_bundle(
     compile_res = adapter.compile_shared(
         cu_path,
         so_path,
-        includes=(repo_include,),
+        includes=(abi_include_dir,),
         libraries=("cublas", "dl"),
         options=tuple(extra_opts),
         architecture_options=tuple(arch_opts) if arch_opts else None,
@@ -1058,9 +1348,9 @@ def compile_mlip_cuda_bundle(
     manifest = {
         "format": "gqc-mlip-cuda-v1",
         "model_id": model_id,
-        "architecture": loaded.architecture,
+        "architecture": spec.architecture,
         "precision_mode": precision_mode,
-        "rcut_angstrom": loaded.rcut,
+        "rcut_angstrom": spec.rcut,
         "species": list(active_species),
         "cuda_archs": list(canonical_archs),
         "so_file": so_path.name,
@@ -1091,6 +1381,46 @@ def compile_mlip_cuda_bundle(
     )
 
 
+def export_mlip_cuda(
+    source: str | Path,
+    out_dir: str | Path,
+    *,
+    model_id: str,
+    frontend: str = "auto",
+    species: typing.Sequence[str] | None = None,
+    precision_mode: str = "fp32",
+    weight_storage_dtype: str = "float32",
+    cuda_archs: typing.Sequence[str] = ("120",),
+    include_ptx: bool = False,
+    nvcc: str = "nvcc",
+    enable_csr_edge_fusion: bool = True,
+    enable_node_local_fusion: bool = True,
+    **frontend_kwargs: typing.Any,
+) -> MlipCudaArtifact:
+    """Model-agnostic MLIP -> Array API -> TensorIR -> Native CUDA ``.so`` compiler.
+
+    Supports any registered frontend (e.g. ``"dpa4c"``, ``"dpa4"``, ``"dpa3"``)
+    or a pure-Python Array-API callable specification ``"python:pkg.mod:fn"``.
+    """
+    traced, spec = load_and_trace_mlip(
+        source, frontend=frontend, species=species, **frontend_kwargs
+    )
+    return compile_mlip_cuda_bundle(
+        traced,
+        spec,
+        out_dir,
+        model_id=model_id,
+        species=species,
+        precision_mode=precision_mode,
+        weight_storage_dtype=weight_storage_dtype,
+        cuda_archs=cuda_archs,
+        include_ptx=include_ptx,
+        nvcc=nvcc,
+        enable_csr_edge_fusion=enable_csr_edge_fusion,
+        enable_node_local_fusion=enable_node_local_fusion,
+    )
+
+
 def export_dpa4c_cuda(
     checkpoint_path: str | Path,
     out_dir: str | Path,
@@ -1104,45 +1434,60 @@ def export_dpa4c_cuda(
     include_ptx: bool = False,
     trust_checkpoint: bool = False,
 ) -> MlipCudaArtifact:
-    """End-to-end DPA4C ``.pt`` -> Array API -> TensorIR -> Native CUDA ``.so`` compiler."""
-    loaded = load_dpa4_dpmodel(checkpoint_path, trust_checkpoint=trust_checkpoint)
-    traced = trace_dpa4c_model(
-        loaded,
-        species=species,
-        tabulate_radial=tabulate_radial,
-        spline_step=spline_step,
-        differentiate_wrt="edge_vec",
-    )
-    return compile_mlip_cuda_bundle(
-        traced,
-        loaded,
+    """Convenience wrapper compiling a DPA4C checkpoint via :func:`export_mlip_cuda`."""
+    return export_mlip_cuda(
+        checkpoint_path,
         out_dir,
         model_id=model_id,
+        frontend="dpa4c",
         species=species,
         precision_mode=precision_mode,
         cuda_archs=cuda_archs,
         include_ptx=include_ptx,
+        spline_step=spline_step,
+        tabulate_radial=tabulate_radial,
+        trust_checkpoint=trust_checkpoint,
     )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", required=True, help="Path to DPA4C .pt checkpoint")
-    parser.add_argument("--out-dir", required=True, help="Output directory for .so + .weights.bin")
-    parser.add_argument("--model-id", required=True, help="Output model identifier stem")
-    parser.add_argument("--species", nargs="+", default=None, help="Active species subset (e.g. O H)")
+    parser.add_argument(
+        "--source",
+        "--checkpoint",
+        dest="source",
+        required=True,
+        help="Model checkpoint path or 'python:module.path:fn' specification",
+    )
+    parser.add_argument(
+        "--frontend",
+        default="auto",
+        help="Registered MLIP frontend name (default: auto, or 'dpa4c', 'python', ...)",
+    )
+    parser.add_argument(
+        "--out-dir", required=True, help="Output directory for .so + .weights.bin"
+    )
+    parser.add_argument(
+        "--model-id", required=True, help="Output model identifier stem"
+    )
+    parser.add_argument(
+        "--species", nargs="+", default=None, help="Active species subset (e.g. O H)"
+    )
     parser.add_argument("--precision", choices=("fp32", "tf32", "fp16"), default="fp32")
     parser.add_argument("--spline-step", type=float, default=0.01)
-    parser.add_argument("--archs", default="120", help="Comma-separated SM archs (e.g. 80,86,89,90,120)")
+    parser.add_argument(
+        "--archs", default="120", help="Comma-separated SM archs (e.g. 80,86,89,90,120)"
+    )
     parser.add_argument("--include-ptx", action="store_true")
     parser.add_argument("--trust-checkpoint", action="store_true")
     args = parser.parse_args(argv)
 
     archs = tuple(a.strip() for a in args.archs.split(",") if a.strip())
-    art = export_dpa4c_cuda(
-        args.checkpoint,
+    art = export_mlip_cuda(
+        args.source,
         args.out_dir,
         model_id=args.model_id,
+        frontend=args.frontend,
         species=args.species,
         precision_mode=args.precision,
         spline_step=args.spline_step,

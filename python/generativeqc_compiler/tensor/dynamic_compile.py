@@ -49,7 +49,8 @@ def compile_dynamic_program(
     program: Program,
     *,
     backend: typing.Literal["cuda", "cpu", "webgpu"] = "cuda",
-    dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]] | None = None,
+    dynamic_axes: typing.Mapping[str, typing.Mapping[int, DynamicAxisSpec]]
+    | None = None,
     symbol_order: typing.Sequence[str] = (),
     weight_feeds: typing.Mapping[str, typing.Any] | None = None,
     index_target_symbols: typing.Mapping[str, str] | None = None,
@@ -115,8 +116,8 @@ def compile_dynamic_program(
             dynamic_axes=dyn_axes,
             symbol_order=symbol_order,
             weight_feeds=weights,
+            index_target_symbols=index_target_symbols,
             weight_storage_dtype=weight_storage_dtype,
-            prefix=prefix,
             out_dir=out_dir,
         )
     raise ValueError(

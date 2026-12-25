@@ -20,6 +20,7 @@ small ``N``) kernels with:
 
 from __future__ import annotations
 
+import math
 import typing
 from dataclasses import dataclass
 from fractions import Fraction
@@ -63,7 +64,11 @@ def _unwrap_virtual(plan: typing.Any, step_idx: int) -> int:
     while cur not in seen:
         seen.add(cur)
         st = plan.steps[cur]
-        if st.virtual and st.node.op in ("reshape", "broadcast") and len(st.inputs) == 1:
+        if (
+            st.virtual
+            and st.node.op in ("reshape", "broadcast")
+            and len(st.inputs) == 1
+        ):
             cur = st.inputs[0]
             continue
         break
@@ -79,7 +84,9 @@ def _extract_eps_sq(plan: typing.Any, sqrt_step_idx: int) -> float:
     add_step = plan.steps[add_idx]
     if add_step.node.op != "add":
         return 1.0e-14
-    for ch, coeff in zip(add_step.inputs, add_step.node.attrs["coefficients"], strict=True):
+    for ch, coeff in zip(
+        add_step.inputs, add_step.node.attrs["coefficients"], strict=True
+    ):
         c_idx = _unwrap_virtual(plan, ch)
         c_node = plan.steps[c_idx].node
         if c_node.op == "constant" and c_node.attrs.get("values"):
@@ -111,6 +118,529 @@ def _collect_e_axis_ancestors(
         visited.add(cur)
         stack.extend(st.inputs)
     return visited
+
+
+def _ref_harmonics_and_vjp(
+    ux: float,
+    uy: float,
+    uz: float,
+    lmax: int,
+    db: list[list[float]] | None = None,
+) -> tuple[list[list[float]], tuple[float, float, float]]:
+    """Evaluate exact real Cartesian harmonics (l=1..lmax) and optional VJP wrt (ux, uy, uz)."""
+    x2, y2, z2 = ux * ux, uy * uy, uz * uz
+    s2 = x2 + y2 + z2
+    s3 = math.sqrt(3.0)
+    b1 = [ux, uy, uz]
+    b2 = [
+        s3 * ux * uy,
+        s3 * uy * uz,
+        0.5 * (3.0 * z2 - s2),
+        s3 * ux * uz,
+        0.5 * s3 * (x2 - y2),
+    ]
+    basis = [b1, b2]
+    if lmax >= 3:
+        s5_8 = math.sqrt(5.0 / 8.0)
+        s15 = math.sqrt(15.0)
+        s3_8 = math.sqrt(3.0 / 8.0)
+        f5z = 5.0 * z2 - s2
+        b3 = [
+            s5_8 * uy * (3.0 * x2 - y2),
+            s15 * ux * uy * uz,
+            s3_8 * uy * f5z,
+            0.5 * uz * (5.0 * z2 - 3.0 * s2),
+            s3_8 * ux * f5z,
+            0.5 * s15 * uz * (x2 - y2),
+            s5_8 * ux * (x2 - 3.0 * y2),
+        ]
+        basis.append(b3)
+    if lmax >= 4:
+        s35 = math.sqrt(35.0)
+        s70 = math.sqrt(70.0)
+        s5 = math.sqrt(5.0)
+        s10 = math.sqrt(10.0)
+        xm = x2 - y2
+        b4 = [
+            0.5 * s35 * ux * uy * xm,
+            0.25 * s70 * uy * uz * (3.0 * x2 - y2),
+            0.5 * s5 * ux * uy * (7.0 * z2 - s2),
+            0.25 * s10 * uy * uz * (7.0 * z2 - 3.0 * s2),
+            0.125 * (35.0 * z2 * z2 - 30.0 * z2 * s2 + 3.0 * s2 * s2),
+            0.25 * s10 * ux * uz * (7.0 * z2 - 3.0 * s2),
+            0.25 * s5 * xm * (7.0 * z2 - s2),
+            0.25 * s70 * ux * uz * (x2 - 3.0 * y2),
+            0.125 * s35 * (x2 * x2 - 6.0 * x2 * y2 + y2 * y2),
+        ]
+        basis.append(b4)
+
+    if db is None:
+        return basis, (0.0, 0.0, 0.0)
+
+    db1, db2 = db[0], db[1]
+    dux = db1[0] + s3 * uy * db2[0] - ux * db2[2] + s3 * uz * db2[3] + s3 * ux * db2[4]
+    duy = db1[1] + s3 * ux * db2[0] + s3 * uz * db2[1] - uy * db2[2] - s3 * uy * db2[4]
+    duz = db1[2] + s3 * uy * db2[1] + 2.0 * uz * db2[2] + s3 * ux * db2[3]
+    if lmax >= 3:
+        s5_8 = math.sqrt(5.0 / 8.0)
+        s15 = math.sqrt(15.0)
+        s3_8 = math.sqrt(3.0 / 8.0)
+        f5z = 5.0 * z2 - s2
+        db3 = db[2]
+        dux += s5_8 * (6.0 * ux * uy) * db3[0]
+        duy += s5_8 * (3.0 * x2 - 3.0 * y2) * db3[0]
+        dux += s15 * uy * uz * db3[1]
+        duy += s15 * ux * uz * db3[1]
+        duz += s15 * ux * uy * db3[1]
+        dux += s3_8 * (-2.0 * ux * uy) * db3[2]
+        duy += s3_8 * (f5z - 2.0 * y2) * db3[2]
+        duz += s3_8 * (8.0 * uy * uz) * db3[2]
+        dux += (-3.0 * ux * uz) * db3[3]
+        duy += (-3.0 * uy * uz) * db3[3]
+        duz += (3.0 * z2 - 1.5 * (x2 + y2)) * db3[3]
+        dux += s3_8 * (f5z - 2.0 * x2) * db3[4]
+        duy += s3_8 * (-2.0 * ux * uy) * db3[4]
+        duz += s3_8 * (8.0 * ux * uz) * db3[4]
+        dux += s15 * ux * uz * db3[5]
+        duy += -s15 * uy * uz * db3[5]
+        duz += 0.5 * s15 * (x2 - y2) * db3[5]
+        dux += s5_8 * (3.0 * x2 - 3.0 * y2) * db3[6]
+        duy += s5_8 * (-6.0 * ux * uy) * db3[6]
+    if lmax >= 4:
+        s35 = math.sqrt(35.0)
+        s70 = math.sqrt(70.0)
+        s5 = math.sqrt(5.0)
+        s10 = math.sqrt(10.0)
+        xm = x2 - y2
+        f7z1 = 7.0 * z2 - s2
+        f7z3 = 7.0 * z2 - 3.0 * s2
+        db4 = db[3]
+        dux += 0.5 * s35 * (3.0 * x2 * uy - y2 * uy) * db4[0]
+        duy += 0.5 * s35 * (x2 * ux - 3.0 * ux * y2) * db4[0]
+        dux += 0.25 * s70 * (6.0 * ux * uy * uz) * db4[1]
+        duy += 0.25 * s70 * (uz * (3.0 * x2 - 3.0 * y2)) * db4[1]
+        duz += 0.25 * s70 * (uy * (3.0 * x2 - y2)) * db4[1]
+        dux += 0.5 * s5 * (uy * f7z1 - 2.0 * x2 * uy) * db4[2]
+        duy += 0.5 * s5 * (ux * f7z1 - 2.0 * ux * y2) * db4[2]
+        duz += 0.5 * s5 * (12.0 * ux * uy * uz) * db4[2]
+        dux += 0.25 * s10 * (-6.0 * ux * uy * uz) * db4[3]
+        duy += 0.25 * s10 * (uz * (f7z3 - 6.0 * y2)) * db4[3]
+        duz += 0.25 * s10 * (uy * (f7z3 + 8.0 * z2)) * db4[3]
+        ds2 = -30.0 * z2 + 6.0 * s2
+        dux += 0.125 * (2.0 * ux * ds2) * db4[4]
+        duy += 0.125 * (2.0 * uy * ds2) * db4[4]
+        duz += 0.125 * (140.0 * z2 * uz - 60.0 * uz * s2 + 2.0 * uz * ds2) * db4[4]
+        dux += 0.25 * s10 * (uz * (f7z3 - 6.0 * x2)) * db4[5]
+        duy += 0.25 * s10 * (-6.0 * ux * uy * uz) * db4[5]
+        duz += 0.25 * s10 * (ux * (f7z3 + 8.0 * z2)) * db4[5]
+        dux += 0.25 * s5 * (2.0 * ux * (f7z1 - xm)) * db4[6]
+        duy += 0.25 * s5 * (-2.0 * uy * (f7z1 + xm)) * db4[6]
+        duz += 0.25 * s5 * (12.0 * uz * xm) * db4[6]
+        dux += 0.25 * s70 * (uz * (3.0 * x2 - 3.0 * y2)) * db4[7]
+        duy += 0.25 * s70 * (-6.0 * ux * uy * uz) * db4[7]
+        duz += 0.25 * s70 * (ux * (x2 - 3.0 * y2)) * db4[7]
+        dux += 0.125 * s35 * (4.0 * x2 * ux - 12.0 * ux * y2) * db4[8]
+        duy += 0.125 * s35 * (-12.0 * x2 * uy + 4.0 * y2 * uy) * db4[8]
+    return basis, (dux, duy, duz)
+
+
+def _eval_single_edge_subdag(
+    plan: typing.Any,
+    sym_shapes: list[tuple[SymDim, ...]],
+    targets: tuple[int, ...],
+    overrides: dict[int, tuple[tuple[int, ...], list[float]]],
+    expected_r_steps: tuple[int, ...],
+    expected_r: float,
+) -> dict[int, list[float]] | None:
+    """Evaluate a small E=1 TensorIR sub-DAG in pure Python (stdlib-only).
+
+    Returns ``None`` if any unverified op, unexpected external input, or
+    mismatched spline query distance is encountered.
+    """
+    cache: dict[int, tuple[tuple[int, ...], list[float]]] = dict(overrides)
+
+    def _shape1(idx: int) -> tuple[int, ...]:
+        return tuple(d.factor for d in sym_shapes[idx])
+
+    def _strides(sh: tuple[int, ...]) -> list[int]:
+        st = [1] * len(sh)
+        for k in range(len(sh) - 2, -1, -1):
+            st[k] = st[k + 1] * sh[k + 1]
+        return st
+
+    def _unravel(flat: int, sh: tuple[int, ...]) -> list[int]:
+        coords = [0] * len(sh)
+        rem = flat
+        for k in range(len(sh) - 1, -1, -1):
+            dim = sh[k]
+            coords[k] = rem % dim if dim > 0 else 0
+            rem //= dim if dim > 0 else 1
+        return coords
+
+    def _ravel(coords: list[int], st: list[int]) -> int:
+        return sum(c * s for c, s in zip(coords, st, strict=True))
+
+    def _eval(idx: int) -> tuple[tuple[int, ...], list[float]] | None:
+        if idx in cache:
+            # For spline override steps, also verify the query input equals expected_r.
+            if idx in expected_r_steps:
+                q_res = _eval(plan.steps[idx].inputs[0])
+                if q_res is None or len(q_res[1]) != 1:
+                    return None
+                if abs(q_res[1][0] - expected_r) > 1e-4 * max(1.0, abs(expected_r)):
+                    return None
+            return cache[idx]
+
+        step = plan.steps[idx]
+        nd = step.node
+        op = nd.op
+        sh = _shape1(idx)
+        size = 1
+        for d in sh:
+            size *= d
+        if size > 65536:
+            return None
+
+        if op == "constant":
+            vals_raw = nd.attrs.get("values", ())
+            if nd.spec.dtype == "bool":
+                vals = [1.0 if bool(v) else 0.0 for v in vals_raw]
+            elif nd.spec.dtype == "int64":
+                vals = [float(int(v)) for v in vals_raw]
+            else:
+                vals = [float(Fraction(*v)) for v in vals_raw]
+            if len(vals) != size:
+                return None
+            res = (sh, vals)
+            cache[idx] = res
+            return res
+
+        if op == "input":
+            return None
+
+        in_res = []
+        for ch in step.inputs:
+            r = _eval(ch)
+            if r is None:
+                return None
+            in_res.append(r)
+
+        if op in ("reshape", "stop_gradient", "cast"):
+            vals = list(in_res[0][1])
+            if len(vals) != size:
+                return None
+        elif op == "broadcast":
+            src_sh, src_v = in_res[0]
+            src_st = _strides(src_sh)
+            axes = tuple(nd.attrs["axes"])
+            vals = []
+            for flat in range(size):
+                c = _unravel(flat, sh)
+                sc = [c[ax] for ax in axes]
+                vals.append(src_v[_ravel(sc, src_st)])
+        elif op == "transpose":
+            src_sh, src_v = in_res[0]
+            src_st = _strides(src_sh)
+            axes = tuple(nd.attrs["axes"])
+            inv = [0] * len(axes)
+            for out_ax, in_ax in enumerate(axes):
+                inv[in_ax] = out_ax
+            vals = []
+            for flat in range(size):
+                c = _unravel(flat, sh)
+                sc = [c[pos] for pos in inv]
+                vals.append(src_v[_ravel(sc, src_st)])
+        elif op == "slice":
+            src_sh, src_v = in_res[0]
+            src_st = _strides(src_sh)
+            ranges = nd.attrs["ranges"]
+            vals = []
+            for flat in range(size):
+                c = _unravel(flat, sh)
+                sc = [c[ax] + int(ranges[ax][0]) for ax in range(len(sh))]
+                vals.append(src_v[_ravel(sc, src_st)])
+        elif op == "concat":
+            ax_c = int(nd.attrs["axis"])
+            in_sts = [_strides(r[0]) for r in in_res]
+            in_exts = [r[0][ax_c] for r in in_res]
+            vals = []
+            for flat in range(size):
+                c = _unravel(flat, sh)
+                pos = c[ax_c]
+                cur = 0
+                for k, ext in enumerate(in_exts):
+                    if pos < cur + ext:
+                        sc = list(c)
+                        sc[ax_c] = pos - cur
+                        vals.append(in_res[k][1][_ravel(sc, in_sts[k])])
+                        break
+                    cur += ext
+        elif op in ("gather", "indexed_gather"):
+            src_sh, src_v = in_res[0]
+            src_st = _strides(src_sh)
+            ax_g = int(nd.attrs["axis"])
+            positions = nd.attrs.get("positions", nd.attrs.get("indices"))
+            if positions is None:
+                return None
+            vals = []
+            for flat in range(size):
+                c = _unravel(flat, sh)
+                sc = list(c)
+                sc[ax_g] = int(positions[c[ax_g]])
+                vals.append(src_v[_ravel(sc, src_st)])
+        elif op == "scatter_add":
+            src_sh, src_v = in_res[0]
+            src_st = _strides(src_sh)
+            dst_st = _strides(sh)
+            ax_s = int(nd.attrs["axis"])
+            positions = nd.attrs["positions"]
+            vals = [0.0] * size
+            for flat in range(len(src_v)):
+                sc = _unravel(flat, src_sh)
+                dc = list(sc)
+                dc[ax_s] = int(positions[sc[ax_s]])
+                vals[_ravel(dc, dst_st)] += src_v[flat]
+        elif op == "add":
+            coeffs = [float(Fraction(*cf)) for cf in nd.attrs["coefficients"]]
+            vals = [0.0] * size
+            for (_, iv), cf in zip(in_res, coeffs, strict=True):
+                if cf == 0.0:
+                    continue
+                for k in range(size):
+                    vals[k] += cf * iv[k]
+        elif op == "multiply":
+            a_v, b_v = in_res[0][1], in_res[1][1]
+            vals = [a * b for a, b in zip(a_v, b_v, strict=True)]
+        elif op == "divide":
+            a_v, b_v = in_res[0][1], in_res[1][1]
+            if any(b == 0.0 for b in b_v):
+                return None
+            vals = [a / b for a, b in zip(a_v, b_v, strict=True)]
+        elif op == "scaled_bilinear":
+            a_v, b_v, c_v, d_v, e_v, f_v = (r[1] for r in in_res)
+            vals = []
+            for a, b, c, d, e, f in zip(a_v, b_v, c_v, d_v, e_v, f_v, strict=True):
+                den = e * f
+                if den == 0.0:
+                    return None
+                vals.append((a * b - c * d) / den)
+        elif op == "sqrt":
+            a_v = in_res[0][1]
+            if any(a < 0.0 for a in a_v):
+                return None
+            vals = [math.sqrt(a) for a in a_v]
+        elif op == "power":
+            exp = float(Fraction(*nd.attrs["exponent"]))
+            a_v = in_res[0][1]
+            vals = [math.pow(a, exp) for a in a_v]
+        elif op == "reduce":
+            src_sh, src_v = in_res[0]
+            red_axes = set(nd.attrs["axes"])
+            dst_st = _strides(sh)
+            vals = [0.0] * size
+            for flat, v in enumerate(src_v):
+                sc = _unravel(flat, src_sh)
+                dc = [sc[ax] for ax in range(len(src_sh)) if ax not in red_axes]
+                vals[_ravel(dc, dst_st)] += v
+        elif op == "einsum":
+            in_lbls = nd.attrs["labels"]
+            out_lbls = nd.attrs["output"]
+            coeff = float(Fraction(*nd.attrs["coefficient"]))
+            dom: dict[str, int] = {}
+            for (ish, _), lbls in zip(in_res, in_lbls, strict=True):
+                for l, d in zip(lbls, ish, strict=True):
+                    dom[l] = d
+            red_lbls = [l for l in dom if l not in out_lbls]
+            all_lbls = list(out_lbls) + red_lbls
+            all_sh = tuple(dom[l] for l in all_lbls)
+            all_size = 1
+            for d in all_sh:
+                all_size *= d
+            if all_size > 131072:
+                return None
+            in_sts = [_strides(r[0]) for r in in_res]
+            dst_st = _strides(sh)
+            lbl_pos = {l: p for p, l in enumerate(all_lbls)}
+            vals = [0.0] * size
+            for flat in range(all_size):
+                ac = _unravel(flat, all_sh)
+                prod = coeff
+                for (_, iv), lbls, st in zip(in_res, in_lbls, in_sts, strict=True):
+                    ic = [ac[lbl_pos[l]] for l in lbls]
+                    prod *= iv[_ravel(ic, st)]
+                dc = [ac[lbl_pos[l]] for l in out_lbls]
+                vals[_ravel(dc, dst_st)] += prod
+        else:
+            return None
+
+        res = (sh, vals)
+        cache[idx] = res
+        return res
+
+    out: dict[int, list[float]] = {}
+    for t in targets:
+        r = _eval(t)
+        if r is None:
+            return None
+        out[t] = r[1]
+    return out
+
+
+def _verify_factorized_csr_edge_equivalence(
+    plan: typing.Any,
+    sym_shapes: list[tuple[SymDim, ...]],
+    *,
+    payload_step_idx: int,
+    bwd_grad_step: int,
+    bwd_sel_step: int,
+    edge_vec_step: int,
+    spl_fwd_step: int,
+    spl_bwd_step: int,
+    scale_sel_step: int,
+    shift_sel_step: int,
+    mix_sel_step: int | None,
+    eps_sq: float,
+    channels: int,
+    radial_modes: int,
+    lmax: int,
+    degree_channels: tuple[int, ...],
+    out_width: int,
+) -> bool:
+    """Algebraically verify forward payload and backward edge_grad equivalence.
+
+    Evaluates the candidate TensorIR forward and adjoint sub-DAGs on two generic
+    1-edge probe points (with arbitrary non-degenerate spline values/derivatives,
+    pair-table values, and cotangents) and compares against the exact equations
+    emitted by ``csr_edge_fwd_kernel`` and ``csr_edge_bwd_kernel``. Any mutated
+    formula (e.g. ``env**3``, altered harmonic normalization, or non-matching
+    adjoint) is rejected so the general CUDA fallback runs instead.
+    """
+    probes = (
+        (0.73, -0.51, 0.44, 0.17),
+        (-0.37, 0.82, -0.61, 0.29),
+    )
+    w_spl = 1 + channels + radial_modes
+    for p_idx, (dx, dy, dz, seed) in enumerate(probes):
+        r = math.sqrt(dx * dx + dy * dy + dz * dz + eps_sq)
+        inv_r = 1.0 / r
+        ux, uy, uz = dx * inv_r, dy * inv_r, dz * inv_r
+
+        spl_v = [
+            0.65 + 0.11 * math.sin(seed + 1.3 * k + 0.7 * p_idx) for k in range(w_spl)
+        ]
+        spl_dv = [
+            -0.42 + 0.19 * math.cos(seed + 0.9 * k + 1.1 * p_idx) for k in range(w_spl)
+        ]
+        scale_v = [0.85 + 0.23 * math.sin(seed + 1.7 * c) for c in range(channels)]
+        shift_v = [-0.15 + 0.17 * math.cos(seed + 2.1 * c) for c in range(channels)]
+        mix_v = [
+            0.31 * math.sin(seed + 0.7 * c + 1.9 * m)
+            for c in range(channels)
+            for m in range(radial_modes)
+        ]
+        cot_v = [
+            0.5 * math.sin(seed + 0.61 * s + 1.3 * p_idx) for s in range(out_width)
+        ]
+
+        overrides: dict[int, tuple[tuple[int, ...], list[float]]] = {
+            edge_vec_step: ((1, 3), [dx, dy, dz]),
+            spl_fwd_step: ((1, w_spl), spl_v),
+            spl_bwd_step: ((1, w_spl), spl_dv),
+            scale_sel_step: ((1, channels), scale_v),
+            shift_sel_step: ((1, channels), shift_v),
+            bwd_sel_step: ((1, out_width), cot_v),
+        }
+        if mix_sel_step is not None:
+            overrides[mix_sel_step] = ((1, channels, radial_modes), mix_v)
+
+        ir_out = _eval_single_edge_subdag(
+            plan,
+            sym_shapes,
+            (payload_step_idx, bwd_grad_step),
+            overrides,
+            (spl_fwd_step, spl_bwd_step),
+            r,
+        )
+        if ir_out is None:
+            return False
+
+        # Compute exact fused-kernel forward payload reference.
+        env = spl_v[0]
+        denv = spl_dv[0]
+        basis, _ = _ref_harmonics_and_vjp(ux, uy, uz, lmax)
+        amp: list[float] = []
+        val_no_env: list[float] = []
+        for c in range(channels):
+            val = scale_v[c] * spl_v[1 + c] + shift_v[c]
+            for m in range(radial_modes):
+                val += mix_v[c * radial_modes + m] * spl_v[1 + channels + m]
+            val_no_env.append(val)
+            amp.append(env * val)
+
+        ref_fwd: list[float] = [env * env, (env * env) * (env * env), *amp]
+        for deg in range(1, lmax + 1):
+            c_l = degree_channels[deg]
+            b_l = basis[deg - 1]
+            # Layout per degree l is (2l+1, C_l): outer harmonic m, inner channel c.
+            for b_m in b_l:
+                for c in range(c_l):
+                    ref_fwd.append((env * amp[c]) * b_m)
+
+        got_fwd = ir_out[payload_step_idx]
+        if len(got_fwd) != len(ref_fwd):
+            return False
+        for g_v, r_v in zip(got_fwd, ref_fwd, strict=True):
+            if abs(g_v - r_v) > 1e-4 * max(1.0, abs(r_v)):
+                return False
+
+        # Compute exact fused-kernel backward edge_grad reference.
+        d_env = 2.0 * env * cot_v[0] + 4.0 * env * env * env * cot_v[1]
+        d_r = 0.0
+        db: list[list[float]] = [[0.0] * (2 * deg + 1) for deg in range(1, lmax + 1)]
+        off_l: list[int] = [2 + channels]
+        for deg in range(1, lmax):
+            off_l.append(off_l[-1] + (2 * deg + 1) * degree_channels[deg])
+
+        d_modes = [0.0] * radial_modes
+        for c in range(channels):
+            d_amp = cot_v[2 + c]
+            d_adir = 0.0
+            a_dir = env * amp[c]
+            for deg in range(1, lmax + 1):
+                c_l = degree_channels[deg]
+                if c < c_l:
+                    b_l = basis[deg - 1]
+                    harm = 2 * deg + 1
+                    for m_i in range(harm):
+                        gc = cot_v[off_l[deg - 1] + m_i * c_l + c]
+                        d_adir += gc * b_l[m_i]
+                        db[deg - 1][m_i] += gc * a_dir
+            d_env += d_adir * amp[c]
+            d_amp += d_adir * env
+            d_env += d_amp * val_no_env[c]
+            d_val = d_amp * env
+            d_r += d_val * scale_v[c] * spl_dv[1 + c]
+            for m in range(radial_modes):
+                d_modes[m] += d_val * mix_v[c * radial_modes + m]
+        d_r += d_env * denv
+        for m in range(radial_modes):
+            d_r += d_modes[m] * spl_dv[1 + channels + m]
+
+        _, (dux, duy, duz) = _ref_harmonics_and_vjp(ux, uy, uz, lmax, db=db)
+        u_dot_du = ux * dux + uy * duy + uz * duz
+        ref_bwd = [
+            d_r * ux + (dux - ux * u_dot_du) * inv_r,
+            d_r * uy + (duy - uy * u_dot_du) * inv_r,
+            d_r * uz + (duz - uz * u_dot_du) * inv_r,
+        ]
+        got_bwd = ir_out[bwd_grad_step]
+        if len(got_bwd) != 3:
+            return False
+        for g_v, r_v in zip(got_bwd, ref_bwd, strict=True):
+            if abs(g_v - r_v) > 1e-4 * max(1.0, abs(r_v)):
+                return False
+
+    return True
 
 
 def match_factorized_csr_edge_regions(
@@ -153,9 +683,7 @@ def match_factorized_csr_edge_regions(
         return None
 
     # Locate required E-axis inputs by name.
-    inputs_by_name = {
-        plan.steps[idx].node.attrs["name"]: idx for idx in plan.inputs
-    }
+    inputs_by_name = {plan.steps[idx].node.attrs["name"]: idx for idx in plan.inputs}
     for req in ("edge_vec", "dst_idx", "dst_type_e", "src_type_e"):
         if req not in inputs_by_name:
             return None
@@ -238,11 +766,7 @@ def match_factorized_csr_edge_regions(
     scale_sel: int | None = None
     shift_sel: int | None = None
     for si in sel_2d:
-        consumers = [
-            j
-            for j in fwd_anc
-            if si in plan.steps[j].inputs
-        ]
+        consumers = [j for j in fwd_anc if si in plan.steps[j].inputs]
         if any(plan.steps[j].node.op == "multiply" for j in consumers):
             scale_sel = si
         elif any(plan.steps[j].node.op == "add" for j in consumers):
@@ -321,6 +845,29 @@ def match_factorized_csr_edge_regions(
             if ch in absorbed and _sym_product(sym_shapes[ch]).sym == "E":
                 return None
 
+    # 6. Algebraically verify that both the forward payload and backward edge_grad
+    #    match the exact equations emitted by csr_edge_fwd_kernel / csr_edge_bwd_kernel.
+    if not _verify_factorized_csr_edge_equivalence(
+        plan,
+        sym_shapes,
+        payload_step_idx=sc_step.inputs[0],
+        bwd_grad_step=bwd_grad_step,
+        bwd_sel_step=bwd_sel_step,
+        edge_vec_step=edge_vec_step,
+        spl_fwd_step=spl_fwd[0],
+        spl_bwd_step=spl_bwd[0],
+        scale_sel_step=scale_sel,
+        shift_sel_step=shift_sel,
+        mix_sel_step=sel_3d[0] if sel_3d else None,
+        eps_sq=eps_sq,
+        channels=channels,
+        radial_modes=radial_modes,
+        lmax=lmax,
+        degree_channels=tuple(deg_ch),
+        out_width=out_width,
+    ):
+        return None
+
     return FactorizedCsrEdgeMatch(
         fwd_scatter_step=fwd_sc,
         bwd_select_step=bwd_sel_step,
@@ -374,10 +921,12 @@ def emit_factorized_csr_edge_kernels(
     W = match.spline_width
     S = match.out_width
     LMAX = match.lmax
-    USE_SLOTTED = (P <= 4) and (C0 > C1)
     # Use EdgeWidth=4 (8 edges/warp) for compact models (e.g. DPA4C-Mini: C0=32, C1=4)
     # to achieve 100% Phase-A lane utilization and 2x parallel edges per warp.
     EDGE_W = 4 if (C1 <= 4 and C0 <= 32 and R <= 4) else 8
+    # Slotted accumulation splits channels cleanly at kN1 * kEdgeW == C1; require
+    # C1 to align to EDGE_W so no partial directional group skips scalar channels.
+    USE_SLOTTED = (P <= 4) and (C0 > C1) and (C1 % EDGE_W == 0)
     SUB_PER_WARP = 32 // EDGE_W
     LANE_SHIFT = 2 if EDGE_W == 4 else 3
     LANE_MASK = EDGE_W - 1

@@ -1385,7 +1385,9 @@ def tabulate_1d_subprogram(
         Exact rational ``1 / step``.
     """
     if step <= 0.0 or upper <= lower:
-        raise ValueError(f"invalid 1D tabulation interval [{lower}, {upper}] step={step}")
+        raise ValueError(
+            f"invalid 1D tabulation interval [{lower}, {upper}] step={step}"
+        )
     n_intervals = round((upper - lower) / step)
     if n_intervals < 1:
         raise ValueError("tabulate_1d_subprogram requires at least 1 interval")
@@ -1395,7 +1397,12 @@ def tabulate_1d_subprogram(
     inv_step_frac = Fraction(1, 1) / step_frac
     h = float(step_frac)
     n_knots = n_intervals + 1
-    knots = np.linspace(float(lower_frac), float(lower_frac) + n_intervals * h, n_knots, dtype=np.float64)
+    knots = np.linspace(
+        float(lower_frac),
+        float(lower_frac) + n_intervals * h,
+        n_knots,
+        dtype=np.float64,
+    )
     if lower_eval_eps > 0.0:
         knots = np.maximum(knots, float(lower_frac) + float(lower_eval_eps))
 
@@ -1433,7 +1440,9 @@ def tabulate_1d_subprogram(
         if k in {nd.attrs["name"] for nd in primal.nodes if nd.op == "input"}
     }
     y_vals = np.asarray(execute(primal, primal_feeds).outputs["y"], dtype=np.float64)
-    dy_vals = np.asarray(execute(jvp.program, feeds).outputs[d_y_name], dtype=np.float64)
+    dy_vals = np.asarray(
+        execute(jvp.program, feeds).outputs[d_y_name], dtype=np.float64
+    )
 
     # Exact Cubic Hermite coefficients on dt = (r - r_m) / h in [0, 1].
     y0 = y_vals[:-1]
@@ -1493,6 +1502,39 @@ def build_edge_energy_and_grad_program(
     )
     seed_name = next(iter(reverse.input_map))
     edge_grad = rev_prog.outputs[grad_out_name]
+    # Anchor constant/broadcast-only edge gradients (e.g. linear energy = sum(edge_vec))
+    # to the dynamic edge_vec input so symbolic shape propagation binds edge_grad to "E".
+    edge_vec_node = rev_inputs.get(edge_vec_name)
+    if edge_vec_node is not None and dynamic_axes.get(edge_vec_name):
+
+        def _is_bc_or_const(nd: tensor_ir.Node) -> builtins.bool:
+            if nd.op in ("broadcast", "constant"):
+                return True
+            if nd.op in (
+                "add",
+                "cast",
+                "stop_gradient",
+                "transpose",
+                "reshape",
+                "slice",
+            ):
+                return bool(nd.inputs) and all(_is_bc_or_const(ch) for ch in nd.inputs)
+            return False
+
+        if _is_bc_or_const(edge_grad):
+            zero_c = tensor_ir.broadcast(
+                tensor_ir.constant(
+                    Fraction(0),
+                    TensorSpec(dtype=edge_vec_node.spec.dtype, role="constant"),
+                ),
+                edge_vec_node.spec.indices,
+                (),
+            )
+            zero_anchor = tensor_ir.add(
+                tensor_ir.multiply(tensor_ir.stop_gradient(edge_vec_node), zero_c),
+                zero_c,
+            )
+            edge_grad = tensor_ir.add(edge_grad, zero_anchor)
     out_map: dict[str, tensor_ir.Node] = {
         "energy": rebuilt_primal.outputs["energy"],
         "edge_grad": edge_grad,
@@ -1513,9 +1555,7 @@ def build_edge_energy_and_grad_program(
         )
     dyn_live = {k: dict(v) for k, v in dynamic_axes.items() if k in live_inputs}
     idx_targets = {
-        k: v
-        for k, v in (index_target_symbols or {}).items()
-        if k in live_inputs
+        k: v for k, v in (index_target_symbols or {}).items() if k in live_inputs
     }
     return TracedMlipProgram(
         program=combined,

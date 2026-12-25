@@ -310,10 +310,6 @@ def propagate_symbolic_shapes(
             if factor == 1 and not space_name.startswith("_array_extent_"):
                 space_to_sym[space_name] = sym
 
-    missing_syms = [s for s in symbol_order if s not in trace_extents]
-    if missing_syms:
-        raise ValueError(f"unused symbols in symbol_order: {missing_syms}")
-
     # Track proven index-map target dimensions (from runtime_*_select and
     # explicitly/proven-bound scatters) rather than inferring axis identity
     # from trace extents alone.
@@ -354,7 +350,25 @@ def propagate_symbolic_shapes(
         if space_name in space_to_sym:
             return SymDim(space_to_sym[space_name], 1), False
         targets = map_target_sym.get(mapping, set())
-        matching = {t for t in targets if t.concrete(trace_extents) == extent}
+        # Allow a symbol declared via index_target_symbols (whose direct node input
+        # was dead-code eliminated, e.g. a species-independent edge MLIP) to bind its
+        # trace extent directly from the first scatter target axis.
+        unresolved_declared = [
+            t
+            for t in targets
+            if t.sym is not None and t.sym not in trace_extents and t.factor == 1
+        ]
+        if len(unresolved_declared) == 1 and len(targets) == 1:
+            t_new = unresolved_declared[0]
+            assert t_new.sym is not None
+            trace_extents[t_new.sym] = int(extent)
+            return t_new, False
+        matching = {
+            t
+            for t in targets
+            if (t.sym is None or t.sym in trace_extents)
+            and t.concrete(trace_extents) == extent
+        }
         if len(matching) > 1:
             raise ValueError(
                 f"step {step_idx} ({op_name}) axis {ax} has ambiguous target bindings "
@@ -430,6 +444,12 @@ def propagate_symbolic_shapes(
                     ch, ax, target
                 ):
                     return False
+        elif step_obj.node.op == "cubic_spline_1d":
+            # Last axis is the static spline channel width; all leading axes come from query.
+            if ax == len(sym_shapes[step_idx]) - 1:
+                return False
+            if not _upgrade_broadcast_axis(step_obj.inputs[0], ax, target):
+                return False
         elif step_obj.node.op in (
             "gather",
             "indexed_gather",
@@ -776,14 +796,30 @@ def propagate_symbolic_shapes(
                 src_dim = sym_shapes[src_step][ax]
                 if src_dim.is_static and ax in broadcast_created[src_step]:
                     targets = map_target_sym.get(mapping, set())
-                    matching_sym = {
+                    unresolved = [
                         t
                         for t in targets
-                        if not t.is_static
-                        and t.concrete(trace_extents) == src_dim.factor
-                    }
-                    if len(matching_sym) == 1 and len(targets) == 1:
-                        _upgrade_broadcast_axis(src_step, ax, next(iter(matching_sym)))
+                        if t.sym is not None
+                        and t.sym not in trace_extents
+                        and t.factor == 1
+                    ]
+                    if len(unresolved) == 1 and len(targets) == 1:
+                        t_new = unresolved[0]
+                        assert t_new.sym is not None
+                        trace_extents[t_new.sym] = src_dim.factor
+                        _upgrade_broadcast_axis(src_step, ax, t_new)
+                    else:
+                        matching_sym = {
+                            t
+                            for t in targets
+                            if not t.is_static
+                            and t.sym in trace_extents
+                            and t.concrete(trace_extents) == src_dim.factor
+                        }
+                        if len(matching_sym) == 1 and len(targets) == 1:
+                            _upgrade_broadcast_axis(
+                                src_step, ax, next(iter(matching_sym))
+                            )
                 map_target_sym.setdefault(mapping, set()).add(sym_shapes[src_step][ax])
             src_s = sym_shapes[src_step]
             selected = set(a["axes"])
@@ -897,14 +933,30 @@ def propagate_symbolic_shapes(
                 src_dim = sym_shapes[src_step][ax]
                 if src_dim.is_static and ax in broadcast_created[src_step]:
                     targets = map_target_sym.get(mapping, set())
-                    matching_sym = {
+                    unresolved = [
                         t
                         for t in targets
-                        if not t.is_static
-                        and t.concrete(trace_extents) == src_dim.factor
-                    }
-                    if len(matching_sym) == 1 and len(targets) == 1:
-                        _upgrade_broadcast_axis(src_step, ax, next(iter(matching_sym)))
+                        if t.sym is not None
+                        and t.sym not in trace_extents
+                        and t.factor == 1
+                    ]
+                    if len(unresolved) == 1 and len(targets) == 1:
+                        t_new = unresolved[0]
+                        assert t_new.sym is not None
+                        trace_extents[t_new.sym] = src_dim.factor
+                        _upgrade_broadcast_axis(src_step, ax, t_new)
+                    else:
+                        matching_sym = {
+                            t
+                            for t in targets
+                            if not t.is_static
+                            and t.sym in trace_extents
+                            and t.concrete(trace_extents) == src_dim.factor
+                        }
+                        if len(matching_sym) == 1 and len(targets) == 1:
+                            _upgrade_broadcast_axis(
+                                src_step, ax, next(iter(matching_sym))
+                            )
                 map_target_sym.setdefault(mapping, set()).add(sym_shapes[src_step][ax])
             src_s = sym_shapes[src_step]
             s = tuple(
@@ -959,6 +1011,10 @@ def propagate_symbolic_shapes(
                 f"expected trace shape {shape}"
             )
         sym_shapes.append(s)
+
+    missing_syms = [s for s in symbol_order if s not in trace_extents]
+    if missing_syms:
+        raise ValueError(f"unused symbols in symbol_order: {missing_syms}")
 
     return sym_shapes, trace_extents
 
@@ -1309,27 +1365,26 @@ def _dyn_eval_body(
         m_intervals = c_sym[0].factor
         width = c_sym[1].factor
         deriv = int(a["deriv"])
-        lower_lit = _literal(dtype, a["lower"])
-        inv_step_lit = _literal(dtype, a["inv_step"])
+        lower_d = _literal("float64", a["lower"])
+        inv_step_d = _literal("float64", a["inv_step"])
         x_flat = _sym_flat(c[:-1], x_sym, sym_ids)
         w_coord = c[-1]
         lines = [
             f"const {ty} x_val = {_dyn_read(x_step, x_flat)};",
-            f"const {ty} lower_v = {lower_lit};",
-            f"const {ty} inv_h = {inv_step_lit};",
-            f"const {ty} u_raw = (x_val - lower_v) * inv_h;",
+            f"const double u_raw = (static_cast<double>(x_val) - {lower_d}) * {inv_step_d};",
         ]
         if deriv >= 1:
             lines.append(
-                f"if (u_raw < static_cast<{ty}>(0) || u_raw >= static_cast<{ty}>({m_intervals})) return {_zero(dtype)};"
+                f"if (u_raw < 0.0 || u_raw >= {float(m_intervals):.1f}) return {_zero(dtype)};"
             )
         lines.extend(
             [
-                f"const {ty} u_clamped = u_raw < static_cast<{ty}>(0) ? static_cast<{ty}>(0) : (u_raw > static_cast<{ty}>({m_intervals}) ? static_cast<{ty}>({m_intervals}) : u_raw);",
+                f"const double u_clamped = u_raw < 0.0 ? 0.0 : (u_raw > {float(m_intervals):.1f} ? {float(m_intervals):.1f} : u_raw);",
                 "std::int64_t s_idx = static_cast<std::int64_t>(std::floor(u_clamped));",
                 f"if (s_idx >= {m_intervals}LL) s_idx = {m_intervals - 1}LL;",
                 "if (s_idx < 0LL) s_idx = 0LL;",
-                f"const {ty} dt = u_clamped - static_cast<{ty}>(s_idx);",
+                f"const {ty} inv_h = {_literal(dtype, a['inv_step'])};",
+                f"const {ty} dt = static_cast<{ty}>(u_clamped - static_cast<double>(s_idx));",
                 f"const std::int64_t base = ((s_idx * {width}LL) + ({w_coord})) * 4LL;",
             ]
         )
@@ -1587,8 +1642,12 @@ def emit_cpu_resident_dynamic_source(
 
     # Detect uniform constants (all elements identical) so they emit as inline
     # scalar literals instead of occupying arena/blob bytes or blocking dynamic shapes.
+    # Exclude public outputs so constant outputs stay materialized in static_arena.
+    output_step_set = {idx for _, idx in plan.outputs}
     uniform_constants: dict[int, typing.Any] = {}
     for i, step in enumerate(plan.steps):
+        if i in output_step_set:
+            continue
         if step.node.op == "constant":
             is_unif, val = _uniform_constant_value(step.node)
             if is_unif:
@@ -2214,11 +2273,16 @@ def pack_dynamic_weights_blob(
     import numpy as np
 
     weights = dict(weight_feeds or {})
+    output_step_set = {idx for _, idx in plan.outputs}
     blob_parts: list[bytes] = []
-    for step in plan.steps:
+    for step_idx, step in enumerate(plan.steps):
         node = step.node
         is_unif, _ = _uniform_constant_value(node)
-        if node.op == "constant" and node.spec.size and not is_unif:
+        if (
+            node.op == "constant"
+            and node.spec.size
+            and (not is_unif or step_idx in output_step_set)
+        ):
             dt = node.spec.dtype
             vals = node.attrs["values"]
             if dt == "bool":

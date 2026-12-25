@@ -47,15 +47,21 @@ SCHED = TensorSchedule(views=True, fuse=True, direct_gemm=True)
 
 def _make_sin_spline(n_intervals: int = 120) -> tuple[np.ndarray, Fraction, Fraction]:
     """Build exact Cubic Hermite spline for [sin(x), cos(2x)] on [0, 6]."""
+
     def _fn(tr: ArrayApiTracer, r_1d: typing.Any) -> typing.Any:
         s0 = tr.sin(r_1d)
         s1 = tr.cos(tr.multiply(r_1d, 2.0))
         return tr.concat(
-            (tr.reshape(s0, (int(r_1d.shape[0]), 1)), tr.reshape(s1, (int(r_1d.shape[0]), 1))),
+            (
+                tr.reshape(s0, (int(r_1d.shape[0]), 1)),
+                tr.reshape(s1, (int(r_1d.shape[0]), 1)),
+            ),
             axis=-1,
         )
 
-    return tabulate_1d_subprogram(_fn, lower=0.0, upper=6.0, step=6.0 / n_intervals, dtype="float64")
+    return tabulate_1d_subprogram(
+        _fn, lower=0.0, upper=6.0, step=6.0 / n_intervals, dtype="float64"
+    )
 
 
 def test_cubic_spline_1d_value_jvp_vjp_and_hvp() -> None:
@@ -67,10 +73,20 @@ def test_cubic_spline_1d_value_jvp_vjp_and_hvp() -> None:
     w_sp = IndexSpace("ch", "matrix", coeffs.shape[1])
     c_sp = IndexSpace("poly", "matrix", 4)
 
-    x_node = input_tensor("x", TensorSpec((Index("i", x_sp),), dtype="float64", role="parameter", differentiable=True))
+    x_node = input_tensor(
+        "x",
+        TensorSpec(
+            (Index("i", x_sp),), dtype="float64", role="parameter", differentiable=True
+        ),
+    )
     tbl_node = input_tensor(
         "tbl",
-        TensorSpec((Index("m", m_sp), Index("w", w_sp), Index("k", c_sp)), dtype="float64", role="input", differentiable=False),
+        TensorSpec(
+            (Index("m", m_sp), Index("w", w_sp), Index("k", c_sp)),
+            dtype="float64",
+            role="input",
+            differentiable=False,
+        ),
     )
     y_node = cubic_spline_1d(x_node, tbl_node, lower, inv_step, deriv=0)
     loss_node = reduce_sum(y_node, (0, 1))
@@ -87,16 +103,22 @@ def test_cubic_spline_1d_value_jvp_vjp_and_hvp() -> None:
     # Check direct autodiff JVP and VJP against analytic derivatives.
     expected_dy_dx = np.stack([np.cos(x_val), -2.0 * np.sin(2.0 * x_val)], axis=-1)
     jvp_out = jvp(prog, feeds, {"x": dx_val})
-    np.testing.assert_allclose(jvp_out.output_tangents["y"], dx_val[:, None] * expected_dy_dx, atol=1e-5)
+    np.testing.assert_allclose(
+        jvp_out.output_tangents["y"], dx_val[:, None] * expected_dy_dx, atol=1e-5
+    )
 
     vjp_out = vjp(prog, feeds, {"loss": np.array(1.0, dtype=np.float64)})
-    np.testing.assert_allclose(vjp_out.input_cotangents["x"], np.sum(expected_dy_dx, axis=-1), atol=1e-5)
+    np.testing.assert_allclose(
+        vjp_out.input_cotangents["x"], np.sum(expected_dy_dx, axis=-1), atol=1e-5
+    )
 
     # Check program-level reverse AD (transpose_program) + forward-over-reverse HVP!
     rev = transpose_program(Program({"loss": loss_node}), ("loss",), inputs=("x",))
     grad_name = next(g for g, o in rev.output_map.items() if o == "x")
     seed_name = next(iter(rev.input_map))
-    rev_res = execute(rev.program, {"x": x_val, "tbl": coeffs, seed_name: np.array(1.0)}).outputs[grad_name]
+    rev_res = execute(
+        rev.program, {"x": x_val, "tbl": coeffs, seed_name: np.array(1.0)}
+    ).outputs[grad_name]
     np.testing.assert_allclose(rev_res, np.sum(expected_dy_dx, axis=-1), atol=1e-5)
 
     # Second-order directional derivative via linearize(rev.program).
@@ -104,7 +126,15 @@ def test_cubic_spline_1d_value_jvp_vjp_and_hvp() -> None:
     grad_prog = ad_program._rebuild(
         grad_prog,
         {
-            nd: input_tensor(nd.attrs["name"], TensorSpec(nd.spec.indices, dtype=nd.spec.dtype, role="parameter", differentiable=True))
+            nd: input_tensor(
+                nd.attrs["name"],
+                TensorSpec(
+                    nd.spec.indices,
+                    dtype=nd.spec.dtype,
+                    role="parameter",
+                    differentiable=True,
+                ),
+            )
             for nd in grad_prog.nodes
             if nd.op == "input" and nd.attrs["name"] == "x"
         },
@@ -132,9 +162,13 @@ def test_cubic_spline_1d_dynamic_cpu_webgpu_and_cuda_emit(
 
     tracer = ArrayApiTracer(weight_min_elements=1)
     n_tr = 5
-    coords = tracer.register_input("coords", (n_tr, 3), dtype="float32", differentiable=True)
+    coords = tracer.register_input(
+        "coords", (n_tr, 3), dtype="float32", differentiable=True
+    )
     with tracer.activate():
-        r = tracer.sqrt(tracer.add(tracer.sum(tracer.multiply(coords, coords), axis=-1), 1.0e-8))
+        r = tracer.sqrt(
+            tracer.add(tracer.sum(tracer.multiply(coords, coords), axis=-1), 1.0e-8)
+        )
         tbl = tracer.asarray(coeffs_f32, dtype="float32")
         y = tracer.cubic_spline_1d(r, tbl, lower=lower, inv_step=inv_step, deriv=0)
         energy = tracer.sum(tracer.astype(tracer.sum(y, axis=-1), "float64"), axis=0)
@@ -166,7 +200,11 @@ def test_cubic_spline_1d_dynamic_cpu_webgpu_and_cuda_emit(
     lib = ctypes.CDLL(str(so))
     lib.gqc_model_create.restype = ctypes.c_void_p
     lib.gqc_model_destroy.argtypes = [ctypes.c_void_p]
-    lib.gqc_model_load_weights.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+    lib.gqc_model_load_weights.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    ]
     lib.gqc_model_load_weights.restype = ctypes.c_int
     lib.gqc_model_prepare.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
     lib.gqc_model_prepare.restype = ctypes.c_int
@@ -177,7 +215,9 @@ def test_cubic_spline_1d_dynamic_cpu_webgpu_and_cuda_emit(
 
     ctx = lib.gqc_model_create()
     try:
-        buf = (ctypes.c_ubyte * len(cpu_bundle.weights_blob)).from_buffer_copy(cpu_bundle.weights_blob)
+        buf = (ctypes.c_ubyte * len(cpu_bundle.weights_blob)).from_buffer_copy(
+            cpu_bundle.weights_blob
+        )
         assert lib.gqc_model_load_weights(ctx, buf, len(cpu_bundle.weights_blob)) == 0
         n_rt = 8
         syms = (ctypes.c_int64 * 1)(n_rt)
@@ -185,15 +225,23 @@ def test_cubic_spline_1d_dynamic_cpu_webgpu_and_cuda_emit(
         rng = np.random.default_rng(7)
         c_rt = (rng.uniform(0.3, 1.5, size=(n_rt, 3))).astype(np.float32)
         c_slot = cpu_bundle.manifest["dynamic_inputs"]["coords"]["slot"]
-        ctypes.memmove(lib.gqc_model_slot_ptr(ctx, c_slot), c_rt.ctypes.data, c_rt.nbytes)
+        ctypes.memmove(
+            lib.gqc_model_slot_ptr(ctx, c_slot), c_rt.ctypes.data, c_rt.nbytes
+        )
         assert lib.gqc_model_run(ctx) == 0
 
         e_slot = cpu_bundle.manifest["outputs"]["energy"]["slot"]
         f_slot = cpu_bundle.manifest["outputs"]["forces"]["slot"]
         e_val = ctypes.c_double.from_address(lib.gqc_model_slot_ptr(ctx, e_slot)).value
-        f_val = np.ctypeslib.as_array(
-            (ctypes.c_float * (n_rt * 3)).from_address(lib.gqc_model_slot_ptr(ctx, f_slot))
-        ).reshape(n_rt, 3).copy()
+        f_val = (
+            np.ctypeslib.as_array(
+                (ctypes.c_float * (n_rt * 3)).from_address(
+                    lib.gqc_model_slot_ptr(ctx, f_slot)
+                )
+            )
+            .reshape(n_rt, 3)
+            .copy()
+        )
 
         r_rt = np.sqrt(np.sum(c_rt.astype(np.float64) ** 2, axis=-1) + 1e-8)
         e_ref = float(np.sum(np.sin(r_rt) + np.cos(2.0 * r_rt)))
@@ -222,7 +270,10 @@ def test_cubic_spline_1d_dynamic_cpu_webgpu_and_cuda_emit(
         gemm_precision="fp32",
     )
     assert cu_bundle.weights_blob == cpu_bundle.weights_blob
-    assert "cublasGemmEx" in cu_bundle.cuda_source or "gqc_cuda_eval" in cu_bundle.cuda_source
+    assert (
+        "cublasGemmEx" in cu_bundle.cuda_source
+        or "gqc_cuda_eval" in cu_bundle.cuda_source
+    )
 
     # 4. HVP program also builds cleanly through cubic_spline_1d!
     hvp_traced = build_hvp_program(traced)
@@ -249,11 +300,19 @@ def test_cuda_dynamic_remat_fused_dot_and_fp16_fusion() -> None:
         tw_out = tracer.asarray(w_out, dtype="float32")
 
         z0 = tracer.add(tracer.matmul(x, tw0), tb0)
-        h0 = tracer.multiply(z0, tracer.divide(1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z0, -1.0)))))
+        h0 = tracer.multiply(
+            z0,
+            tracer.divide(1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z0, -1.0)))),
+        )
         z1 = tracer.add(tracer.matmul(h0, tw1), tb1)
         h1 = tracer.add(
             h0,
-            tracer.multiply(z1, tracer.divide(1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z1, -1.0))))),
+            tracer.multiply(
+                z1,
+                tracer.divide(
+                    1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z1, -1.0)))
+                ),
+            ),
         )
         e_atom = tracer.reshape(tracer.matmul(h1, tw_out), (n_tr,))
         energy = tracer.sum(tracer.astype(e_atom, "float64"), axis=0)
@@ -289,7 +348,10 @@ def test_cuda_dynamic_remat_fused_dot_and_fp16_fusion() -> None:
 def test_cuda_dynamic_fused_fp32_mlp_and_smem_remat() -> None:
     """Verify strict FP32 fused MLP lowering (split-K, large fused, V6 tiled) and SMEM NodeLocal remat."""
     rng = np.random.default_rng(7)
-    for width, expected_large in ((128, "gqc_fused_mlp_fp32_large"), (256, "gqc_mlp_v6_layer")):
+    for width, expected_large in (
+        (128, "gqc_fused_mlp_fp32_large"),
+        (256, "gqc_mlp_v6_layer"),
+    ):
         w0 = rng.normal(0.0, 0.1, size=(128, width)).astype(np.float32)
         b0 = rng.normal(0.0, 0.1, size=(width,)).astype(np.float32)
         w1 = rng.normal(0.0, 0.1, size=(width, width)).astype(np.float32)
@@ -300,7 +362,9 @@ def test_cuda_dynamic_fused_fp32_mlp_and_smem_remat() -> None:
 
         tracer = ArrayApiTracer(weight_min_elements=1)
         n_tr = 4
-        x = tracer.register_input("x", (n_tr, 128), dtype="float32", differentiable=True)
+        x = tracer.register_input(
+            "x", (n_tr, 128), dtype="float32", differentiable=True
+        )
         with tracer.activate():
             tw0 = tracer.asarray(w0, dtype="float32")
             tb0 = tracer.asarray(b0, dtype="float32")
@@ -311,16 +375,31 @@ def test_cuda_dynamic_fused_fp32_mlp_and_smem_remat() -> None:
             tw_out = tracer.asarray(w_out, dtype="float32")
 
             z0 = tracer.add(tracer.matmul(x, tw0), tb0)
-            h0 = tracer.multiply(z0, tracer.divide(1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z0, -1.0)))))
+            h0 = tracer.multiply(
+                z0,
+                tracer.divide(
+                    1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z0, -1.0)))
+                ),
+            )
             z1 = tracer.add(tracer.matmul(h0, tw1), tb1)
             h1 = tracer.add(
                 h0,
-                tracer.multiply(z1, tracer.divide(1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z1, -1.0))))),
+                tracer.multiply(
+                    z1,
+                    tracer.divide(
+                        1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z1, -1.0)))
+                    ),
+                ),
             )
             z2 = tracer.add(tracer.matmul(h1, tw2), tb2)
             h2 = tracer.add(
                 h1,
-                tracer.multiply(z2, tracer.divide(1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z2, -1.0))))),
+                tracer.multiply(
+                    z2,
+                    tracer.divide(
+                        1.0, tracer.add(1.0, tracer.exp(tracer.multiply(z2, -1.0)))
+                    ),
+                ),
             )
             e_atom = tracer.reshape(tracer.matmul(h2, tw_out), (n_tr,))
             energy = tracer.sum(tracer.astype(e_atom, "float64"), axis=0)
@@ -444,3 +523,414 @@ def test_unified_dynamic_compiler_handles_dft_scf_and_xc_ad() -> None:
     )
     assert "gqc_cuda_eval" in xc_cuda.cuda_source
     assert "rho" in xc_cuda.manifest["dynamic_inputs"]
+
+
+def test_trace_edge_mlip_generic_non_csr_cuda_and_webgpu_facade() -> None:
+    """Verify pure-Array-API custom MLIP traces & lowers via generic CUDA scatter_add + bridge."""
+    from generativeqc.mlip.cuda_export import _build_mlip_cuda_bridge
+    from generativeqc.mlip.spec import EdgeGraphInputs, trace_edge_mlip
+    from generativeqc_compiler.tensor import compile_dynamic_program, execute
+
+    rng = np.random.default_rng(7)
+    w1_np = (rng.normal(scale=0.25, size=(4, 16))).astype(np.float32)
+    b1_np = np.zeros((16,), dtype=np.float32)
+    w2_np = (rng.normal(scale=0.25, size=(16, 1))).astype(np.float32)
+    pair_scale_np = np.array([[1.0, 0.8], [0.8, 1.2]], dtype=np.float32)
+
+    def custom_morse_mlp(graph: EdgeGraphInputs) -> tuple[typing.Any, typing.Any]:
+        xp = graph.xp
+        r2 = xp.sum(xp.multiply(graph.edge_vec, graph.edge_vec), axis=-1, keepdims=True)
+        r = xp.sqrt(xp.add(r2, 1.0e-6))
+        # Smooth cutoff envelope (1 - r / rcut)^2
+        u = xp.add(1.0, xp.multiply(r, -1.0 / 5.0))
+        env = xp.multiply(u, u)
+        # Pair-type modulation via 2D runtime_indexed_select
+        p_tbl = xp.asarray(pair_scale_np, dtype="float32")
+        p_e = xp.reshape(
+            xp.indexed_select(p_tbl, ((0, graph.dst_type_e), (1, graph.src_type_e))),
+            (graph.n_edges, 1),
+        )
+        # 4 radial features scattered onto destination atoms
+        inv_r = xp.divide(1.0, xp.add(r, 0.5))
+        feats = xp.concat(
+            [
+                xp.multiply(env, p_e),
+                xp.multiply(xp.multiply(env, inv_r), p_e),
+                xp.multiply(xp.multiply(env, xp.exp(xp.multiply(r, -0.5))), p_e),
+                xp.multiply(xp.multiply(env, xp.exp(xp.multiply(r, -1.0))), p_e),
+            ],
+            axis=1,
+        )
+        agg = xp.scatter_add(
+            xp.zeros((graph.n_atoms, 4), dtype="float32"),
+            graph.dst_idx,
+            feats,
+            axis=0,
+        )
+        h = xp.tanh(
+            xp.add(
+                xp.matmul(agg, xp.asarray(w1_np, dtype="float32")),
+                xp.asarray(b1_np, dtype="float32"),
+            )
+        )
+        e_atom = xp.astype(
+            xp.reshape(
+                xp.matmul(h, xp.asarray(w2_np, dtype="float32")),
+                (graph.n_atoms,),
+            ),
+            "float64",
+        )
+        return xp.sum(e_atom, axis=0), e_atom
+
+    traced, spec = trace_edge_mlip(
+        custom_morse_mlp,
+        rcut=5.0,
+        species=("O", "H"),
+        architecture="custom-morse-mlp",
+    )
+    assert spec.architecture == "custom-morse-mlp"
+    assert spec.type_map == ("O", "H")
+
+    # Verify exact finite-difference parity on interpreter.
+    evec = rng.normal(scale=1.2, size=(12, 3)).astype(np.float32)
+    dst_idx = np.array([0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3], dtype=np.int64)
+    dst_type = np.array([0, 1, 1, 0], dtype=np.int64)
+    dst_type_e = dst_type[dst_idx]
+    src_type_e = np.array([1, 1, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0], dtype=np.int64)
+    feeds = {
+        **traced.weight_feeds,
+        "edge_vec": evec,
+        "dst_idx": dst_idx,
+        "dst_type": dst_type,
+        "dst_type_e": dst_type_e,
+        "src_type_e": src_type_e,
+    }
+    res = execute(traced.program, feeds).outputs
+    eps = 1.0e-3
+    fd_grad = np.zeros_like(evec)
+    for e_i in range(evec.shape[0]):
+        for k in range(3):
+            ep = evec.copy()
+            em = evec.copy()
+            ep[e_i, k] += eps
+            em[e_i, k] -= eps
+            e_plus = float(
+                execute(traced.program, {**feeds, "edge_vec": ep}).outputs["energy"]
+            )
+            e_minus = float(
+                execute(traced.program, {**feeds, "edge_vec": em}).outputs["energy"]
+            )
+            fd_grad[e_i, k] = (e_plus - e_minus) / (2.0 * eps)
+    np.testing.assert_allclose(res["edge_grad"], fd_grad, rtol=3e-3, atol=2e-3)
+
+    # Lower through generic dynamic CUDA (csr_edge_fused=False!) and verify
+    # standalone runtime_indexed_scatter_add + generic bridge kernels are emitted.
+    cuda_bundle = compile_dynamic_program(
+        traced.program,
+        backend="cuda",
+        dynamic_axes=traced.dynamic_axes,
+        symbol_order=traced.symbol_order,
+        weight_feeds=traced.weight_feeds,
+        index_target_symbols=traced.index_target_symbols,
+        target="sm_120",
+    )
+    assert cuda_bundle.manifest["csr_edge_fused"] is False
+    assert "_rscatter" in cuda_bundle.cuda_source
+    bridge_cu = _build_mlip_cuda_bridge(
+        spec,
+        cuda_bundle.manifest,
+        model_id="custom-morse",
+        precision_mode="fp32",
+        species=spec.type_map,
+    )
+    assert "fill_generic_edges_kernel" in bridge_cu
+    assert "scatter_edge_grad_kernel" in bridge_cu
+    assert "kCsrFused = 0;" in bridge_cu
+
+    # Also verify compile_dynamic_program(..., backend="webgpu") facade (no unsupported prefix).
+    wgpu_bundle = compile_dynamic_program(
+        traced.program,
+        backend="webgpu",
+        dynamic_axes=traced.dynamic_axes,
+        symbol_order=traced.symbol_order,
+        weight_feeds=traced.weight_feeds,
+        index_target_symbols=traced.index_target_symbols,
+        target="sm_80",
+    )
+    assert wgpu_bundle.wgsl_source
+
+
+def test_coderabbit_compiler_edge_cases_and_guards() -> None:
+    """Regression tests for CodeRabbit review findings across dynamic CUDA/CPU/WebGPU emitters."""
+    from generativeqc.mlip.array_api_trace import (
+        ArrayApiTracer,
+        build_edge_energy_and_grad_program,
+    )
+    from generativeqc_compiler.tensor import (
+        Index,
+        IndexSpace,
+        Program,
+        TensorSpec,
+        compile_dynamic_program,
+        execute,
+    )
+    from generativeqc_compiler.tensor import ir as tensor_ir
+    from generativeqc_compiler.tensor.cpu_resident_dynamic_emit import (
+        propagate_symbolic_shapes,
+    )
+    from generativeqc_compiler.tensor.cuda_dynamic_edge_fusion import (
+        match_factorized_csr_edge_regions,
+    )
+    from generativeqc_compiler.tensor.cuda_dynamic_mlp_fusion import (
+        emit_fused_fp32_mlp_kernels,
+        match_fused_fp32_mlp_chain,
+    )
+    from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+
+    # 1. Constant/linear edge_grad must stay anchored to dynamic symbol "E".
+    tr_lin = ArrayApiTracer(weight_min_elements=1)
+    ev_lin = tr_lin.register_input(
+        "edge_vec", (6, 3), dtype="float32", differentiable=True
+    )
+    with tr_lin.activate():
+        e_lin = tr_lin.sum(ev_lin, axis=(0, 1))
+    traced_lin = build_edge_energy_and_grad_program(
+        e_lin,
+        edge_vec_name="edge_vec",
+        weight_feeds=tr_lin.weights,
+        dynamic_axes={"edge_vec": {0: "E"}},
+        symbol_order=("E",),
+    )
+    plan_lin = plan_cuda(traced_lin.program, TARGET, schedule=SCHED)
+    syms_lin, _ = propagate_symbolic_shapes(plan_lin, {"edge_vec": {0: "E"}}, ("E",))
+    out_map = dict(plan_lin.outputs)
+    assert syms_lin[out_map["edge_grad"]][0].sym == "E"
+
+    # 2. Uniform constant public output must stay materialized in static_arena (not offset 0 null).
+    c_node = tensor_ir.constant((1,), TensorSpec((), dtype="float32", role="constant"))
+    prog_const = Program({"one": c_node})
+    bundle_const = compile_dynamic_program(
+        prog_const,
+        backend="cuda",
+        dynamic_axes={},
+        symbol_order=(),
+        target="sm_80",
+    )
+    assert bundle_const.manifest["static_arena_bytes"] >= 4
+    assert len(bundle_const.weights_blob) >= 4
+
+    # 3. Non-"N" symbolic row axis "B" with FP16 GEMMs must reserve fp16_scratch_offset.
+    tr_b = ArrayApiTracer(weight_min_elements=1)
+    xb = tr_b.register_input("x", (8, 128), dtype="float32")
+    wb = np.arange(128 * 128, dtype=np.float32).reshape(128, 128) * 1.0e-4
+    with tr_b.activate():
+        yb = tr_b.matmul(xb, tr_b.asarray(wb, dtype="float32"))
+    prog_b = Program({"y": yb.node})
+    bundle_b = compile_dynamic_program(
+        prog_b,
+        backend="cuda",
+        dynamic_axes={"x": {0: "B"}},
+        symbol_order=("B",),
+        weight_feeds=tr_b.weights,
+        gemm_precision="fp16",
+        target="sm_120",
+    )
+    assert "fp16_need = std::max" in bundle_b.cuda_source
+    assert "ctx->fp16_scratch_offset = peak;" in bundle_b.cuda_source
+
+    # 4. Uniform constant spline table & boundary double precision in CUDA emitter.
+    tr_sp = ArrayApiTracer(weight_min_elements=999999)
+    x_sp = tr_sp.register_input("x", (4,), dtype="float32")
+    with tr_sp.activate():
+        # Constant (2, 1, 4) all-ones table becomes a uniform constant.
+        tbl_u = tr_sp.asarray(np.ones((2, 1, 4), dtype=np.float32), dtype="float32")
+        y_sp = tr_sp.cubic_spline_1d(x_sp, tbl_u, lower=0, inv_step=1, deriv=1)
+    prog_sp = Program({"y": y_sp.node})
+    bundle_sp = compile_dynamic_program(
+        prog_sp,
+        backend="cuda",
+        dynamic_axes={"x": {0: "N"}},
+        symbol_order=("N",),
+        target="sm_120",
+    )
+    assert "const double sp_u = (static_cast<double>(sp_x)" in bundle_sp.cuda_source
+    assert "make_float4(" in bundle_sp.cuda_source
+
+    # 5. Range-safe scaled_bilinear is reused from scaled_arithmetic in dynamic CUDA emitter.
+    assert "gqc_sb_f64_scaled_bilinear" in bundle_sp.cuda_source
+    assert "gqc_sb_f32_scaled_bilinear" in bundle_sp.cuda_source
+
+    # 6. Spline broadcast query axis promotion propagates back to query tensor.
+    n_ax = Index("n", IndexSpace("atoms", "batch", 5))
+    c_ax = Index("c", IndexSpace("ch", "batch", 1))
+    m_ax = Index("m", IndexSpace("iv", "batch", 2))
+    k_ax = Index("k", IndexSpace("poly", "batch", 4))
+    q_s = tensor_ir.input_tensor(
+        "q_scalar", TensorSpec((), dtype="float32", role="input")
+    )
+    q_b = tensor_ir.broadcast(q_s, (n_ax,), ())
+    coeff_n = tensor_ir.constant(
+        tuple([1] * 8),
+        TensorSpec((m_ax, c_ax, k_ax), dtype="float32", role="constant"),
+    )
+    spl_n = tensor_ir.cubic_spline_1d(q_b, coeff_n, lower=0, inv_step=1, deriv=0)
+    dyn_n = tensor_ir.input_tensor(
+        "dyn", TensorSpec((n_ax, c_ax), dtype="float32", role="input")
+    )
+    prod_n = tensor_ir.multiply(spl_n, dyn_n)
+    prog_prom = Program({"out": prod_n})
+    plan_prom = plan_cuda(
+        prog_prom,
+        TARGET,
+        schedule=TensorSchedule(views=False, fuse=False, direct_gemm=False),
+    )
+    syms_prom, _ = propagate_symbolic_shapes(plan_prom, {"dyn": {0: "N"}}, ("N",))
+    q_b_step = next(
+        i for i, st in enumerate(plan_prom.steps) if st.node.op == "broadcast"
+    )
+    spl_step = next(
+        i for i, st in enumerate(plan_prom.steps) if st.node.op == "cubic_spline_1d"
+    )
+    assert syms_prom[spl_step][0].sym == "N"
+    assert syms_prom[q_b_step][0].sym == "N"
+
+    # 7. Mutated factorized CSR payload (env**3 instead of env**2) must be rejected by matcher!
+    tr_mut = ArrayApiTracer(weight_min_elements=1)
+    ev = tr_mut.register_input("edge_vec", (8, 3), dtype="float32", differentiable=True)
+    di = tr_mut.register_input("dst_idx", (8,), dtype="int64")
+    dte = tr_mut.register_input("dst_type_e", (8,), dtype="int64")
+    ste = tr_mut.register_input("src_type_e", (8,), dtype="int64")
+    with tr_mut.activate():
+        r2 = tr_mut.sum(tr_mut.multiply(ev, ev), axis=-1)
+        r = tr_mut.sqrt(tr_mut.add(r2, 1.0e-12))
+        spl_t = tr_mut.asarray(
+            np.ones((4, 9, 4), dtype=np.float32) * 0.2, dtype="float32"
+        )
+        spl = tr_mut.cubic_spline_1d(r, spl_t, lower=0, inv_step=1, deriv=0)
+        env = spl[:, :1]
+        rad = spl[:, 1:9]
+        sc_t = tr_mut.indexed_select(
+            tr_mut.asarray(np.ones((2, 2, 8), dtype=np.float32), dtype="float32"),
+            ((0, dte), (1, ste)),
+        )
+        sh_t = tr_mut.indexed_select(
+            tr_mut.asarray(np.zeros((2, 2, 8), dtype=np.float32), dtype="float32"),
+            ((0, dte), (1, ste)),
+        )
+        amp = tr_mut.multiply(tr_mut.add(tr_mut.multiply(rad, sc_t), sh_t), env)
+        # Mutated first slot: env**3 instead of env**2!
+        env3 = tr_mut.multiply(tr_mut.multiply(env, env), env)
+        env4 = tr_mut.multiply(tr_mut.multiply(env, env), tr_mut.multiply(env, env))
+        u = tr_mut.divide(ev, tr_mut.reshape(r, (8, 1)))
+        ux, uy, uz = u[:, 0:1], u[:, 1:2], u[:, 2:3]
+        b1 = tr_mut.concat([ux, uy, uz], axis=1)
+        b2 = tr_mut.concat([ux, uy, uz, ux, uy], axis=1)
+        a1 = tr_mut.reshape(
+            tr_mut.multiply(
+                tr_mut.reshape(amp[:, :4], (8, 4, 1)), tr_mut.reshape(b1, (8, 1, 3))
+            ),
+            (8, 12),
+        )
+        a2 = tr_mut.reshape(
+            tr_mut.multiply(
+                tr_mut.reshape(amp[:, :4], (8, 4, 1)), tr_mut.reshape(b2, (8, 1, 5))
+            ),
+            (8, 20),
+        )
+        ang = tr_mut.multiply(tr_mut.concat([a1, a2], axis=1), env)
+        payload = tr_mut.concat([env3, env4, amp, ang], axis=1)
+        agg = tr_mut.scatter_add(
+            tr_mut.zeros((4, 42), dtype="float32"), di, payload, axis=0
+        )
+        e_mut = tr_mut.sum(agg, axis=(0, 1))
+    traced_mut = build_edge_energy_and_grad_program(
+        e_mut,
+        edge_vec_name="edge_vec",
+        weight_feeds=tr_mut.weights,
+        dynamic_axes={
+            "edge_vec": {0: "E"},
+            "dst_idx": {0: "E"},
+            "dst_type_e": {0: "E"},
+            "src_type_e": {0: "E"},
+        },
+        symbol_order=("N", "E"),
+        index_target_symbols={"dst_idx": "N"},
+    )
+    plan_mut = plan_cuda(traced_mut.program, TARGET, schedule=SCHED)
+    syms_mut, _ = propagate_symbolic_shapes(
+        plan_mut,
+        {
+            "edge_vec": {0: "E"},
+            "dst_idx": {0: "E"},
+            "dst_type_e": {0: "E"},
+            "src_type_e": {0: "E"},
+        },
+        ("N", "E"),
+        index_target_symbols={"dst_idx": "N"},
+    )
+    assert match_factorized_csr_edge_regions(plan_mut, syms_mut) is None
+
+    # 8. MLP fusion matcher rejects D_IN_PAD > H (e.g. D_IN=144, H=128) cleanly.
+    tr_rect = ArrayApiTracer(weight_min_elements=1)
+    xr = tr_rect.register_input("x", (4, 144), dtype="float32", differentiable=True)
+    with tr_rect.activate():
+        h1 = tr_rect.tanh(
+            tr_rect.add(
+                tr_rect.matmul(
+                    xr,
+                    tr_rect.asarray(
+                        np.ones((144, 128), dtype=np.float32) * 0.01, dtype="float32"
+                    ),
+                ),
+                tr_rect.asarray(np.zeros((128,), dtype=np.float32), dtype="float32"),
+            )
+        )
+        h2 = tr_rect.tanh(
+            tr_rect.add(
+                tr_rect.matmul(
+                    h1,
+                    tr_rect.asarray(
+                        np.ones((128, 128), dtype=np.float32) * 0.01, dtype="float32"
+                    ),
+                ),
+                tr_rect.asarray(np.zeros((128,), dtype=np.float32), dtype="float32"),
+            )
+        )
+        er = tr_rect.sum(
+            tr_rect.matmul(
+                h2,
+                tr_rect.asarray(
+                    np.ones((128, 1), dtype=np.float32) * 0.01, dtype="float32"
+                ),
+            ),
+            axis=(0, 1),
+        )
+    traced_rect = build_edge_energy_and_grad_program(
+        er,
+        edge_vec_name="x",
+        weight_feeds=tr_rect.weights,
+        dynamic_axes={"x": {0: "N"}},
+        symbol_order=("N",),
+    )
+    plan_rect = plan_cuda(traced_rect.program, TARGET, schedule=SCHED)
+    syms_rect, _ = propagate_symbolic_shapes(plan_rect, {"x": {0: "N"}}, ("N",))
+    # Match should be None because D_IN_PAD=144 > H=128.
+    assert (
+        match_fused_fp32_mlp_chain(
+            plan_rect,
+            syms_rect,
+            {},
+            {},
+            frozenset(),
+            frozenset(),
+            {},
+            {idx for _, idx in plan_rect.outputs},
+        )
+        is None
+    )
+    assert emit_fused_fp32_mlp_kernels is not None
+    # Verify execute() agrees on the uniform spline program too.
+    sp_out = execute(
+        prog_sp, {"x": np.array([0.25, 0.5, 1.0, 1.5], dtype=np.float32)}
+    ).outputs
+    assert sp_out["y"].shape == (4, 1)
