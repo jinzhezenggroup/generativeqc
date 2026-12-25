@@ -176,7 +176,6 @@ slow_paths=(
   tests/python/test_periodic_hse06.py
   tests/python/test_periodic_ecp_dispersion_xc.py
   tests/python/test_periodic_resources.py
-  tests/python/test_periodic_cpks_dfpt.py
   tests/python/test_periodic_r2scan_rks.py
   # Run 43221290971: the new 181-case emitted-g oracle used 133 worker
   # seconds in core-b. Keep its module fixture on the existing compiler
@@ -567,11 +566,19 @@ case "${GENERATIVEQC_CI_SHARD}" in
       [tests/python/test_factorized_host.py]=4
       [tests/python/test_global_hybrid_grid_second_order.py]=3
       [tests/python/test_global_hybrid_hessian_lifecycle.py]=4
+      # MLIP bilinear_spline_scatter + SeA/MACE/NEP frontend tests: route to core-b
+      # without shifting historical modulo-6 core bucket assignments.
+      [tests/python/test_mlip_bilinear_scatter_and_frontends.py]=1
       # DPA3/HARP MLIP tracing & HVP parity test: route to core-b (~8m baseline)
       # without shifting historical modulo-6 core bucket assignments.
       [tests/python/test_mlip_dpa3_harp.py]=1
       [tests/python/test_native_semilocal_grid_second_order.py]=5
       [tests/python/test_orbital_gap_preconditioner.py]=2
+      # PR #3841 runs 51776361992 (attempts 1 & 2) timed out uccsd-forces at 35m
+      # while core-c finished in 9m24s. test_periodic_cpks_dfpt.py is function-scoped
+      # with no module fixtures; route to core-c worksteal with fresh-frontier priority
+      # so both uccsd-forces and core-c finish with wide headroom.
+      [tests/python/test_periodic_cpks_dfpt.py]=2
       # Merge queue runs 51040077926 and 51050779754 timed out uccsd-forces at
       # 35m while core-a finished in 9m24s. All 12 periodic hybrid FD cases are
       # function-scoped with no module fixtures; route to core-a worksteal with
@@ -594,6 +601,7 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_global_hybrid_public_hessian.py
       tests/python/test_global_hybrid_uks_hessian.py
       tests/python/test_direct_order5_sources.py
+      tests/python/test_periodic_cpks_dfpt.py
       tests/python/test_periodic_hybrid_rks.py
       tests/python/test_periodic_pbe_rks_forces.py
       tests/python/test_periodic_r2scan_rks.py
@@ -678,8 +686,7 @@ case "${GENERATIVEQC_CI_SHARD}" in
       tests/python/test_global_hybrid_public_hessian.py \
       tests/python/test_uccsd_gradient.py \
       tests/python/test_uccsd_t_gradient.py \
-      tests/python/test_uccsd_t_lambda.py \
-      tests/python/test_periodic_cpks_dfpt.py; do
+      tests/python/test_uccsd_t_lambda.py; do
       # Select tracked files even when missing on disk, to fail closed; avoid
       # inventing future files on pre-merge branches or synthetic inventories.
       if git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
