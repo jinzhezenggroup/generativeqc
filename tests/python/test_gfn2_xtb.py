@@ -90,7 +90,9 @@ def test_gfn2_lanthanide_valence_electron_spin_parity() -> None:
 
     ce_atom = [("Ce", (0.0, 0.0, 0.0))]
     with pytest.raises(RuntimeError, match="integral spin occupations"):
-        calculator.singlepoint(ce_atom, charge=0, multiplicity=1, properties=("energy",))
+        calculator.singlepoint(
+            ce_atom, charge=0, multiplicity=1, properties=("energy",)
+        )
     ce_res = calculator.singlepoint(
         ce_atom, charge=0, multiplicity=2, properties=("energy",)
     )
