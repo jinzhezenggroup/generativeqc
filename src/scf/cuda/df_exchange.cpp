@@ -17,7 +17,6 @@
 #include "scf/cuda/df_plan_internal.hpp"
 #include "scf/cuda/df_runtime.hpp"
 #include "scf/cuda/df_scf_library.hpp"
-#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::scf::cuda_df {
 using runtime::cuda_trace::trace_call;
@@ -249,13 +248,13 @@ generativeqc_status build_exchange(CudaDensityFittingJkPlan& plan, const double*
               sync_host_tile_if_busy("drain streamed DF exchange host tile before row transform");
           if (sync_status != GENERATIVEQC_STATUS_SUCCESS) return sync_status;
 
-          // Transform this AO-row block for the active auxiliary tile via BLAS:
+          // Transform this AO-row block for the active auxiliary tile:
           // host_tile[a, p] = sum_s inverse[aux_begin + a, s] * raw[row_pair + p, s].
           // The host staging layout is [auxiliary][row][column] row-major;
           // cuBLAS interprets each block as the column-major transpose B_A^T.
-          tensor::cpu_gemm('N', 'T', auxiliary_count, pair_count, plan.naux,
-                           inverse + auxiliary_begin * plan.naux,
-                           raw + row_begin * plan.nbf * plan.naux, host_tile.data());
+          gemm_nt_host(auxiliary_count, pair_count, plan.naux,
+                       inverse + auxiliary_begin * plan.naux,
+                       raw + row_begin * plan.nbf * plan.naux, host_tile.data());
           cuda_error = cudaMemcpyAsync(plan.auxiliary_tile_values, host_tile.data(),
                                        auxiliary_count * row_stride * sizeof(double),
                                        cudaMemcpyHostToDevice, plan.stream);
@@ -303,9 +302,9 @@ generativeqc_status build_exchange(CudaDensityFittingJkPlan& plan, const double*
               sync_status = sync_host_tile_if_busy(
                   "drain streamed DF exchange host tile before column transform");
               if (sync_status != GENERATIVEQC_STATUS_SUCCESS) return sync_status;
-              tensor::cpu_gemm('N', 'T', auxiliary_count, column_pair_count, plan.naux,
-                               inverse + auxiliary_begin * plan.naux,
-                               raw + column_begin * plan.nbf * plan.naux, host_tile.data());
+              gemm_nt_host(auxiliary_count, column_pair_count, plan.naux,
+                           inverse + auxiliary_begin * plan.naux,
+                           raw + column_begin * plan.nbf * plan.naux, host_tile.data());
               cuda_error = cudaMemcpyAsync(plan.exchange_intermediate, host_tile.data(),
                                            auxiliary_count * column_stride * sizeof(double),
                                            cudaMemcpyHostToDevice, plan.stream);

@@ -18,7 +18,6 @@
 #include "scf/cuda/df_packed_values.hpp"
 #include "scf/cuda/df_plan_internal.hpp"
 #include "scf/cuda/df_runtime.hpp"
-#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::scf::cuda_df {
 using runtime::cuda_trace::trace_call;
@@ -305,8 +304,8 @@ generativeqc_status build_coulomb(CudaDensityFittingJkPlan& plan, const double* 
           const std::size_t pair_count = std::min(pair_tile, plan.matrix_elements - pair_begin);
           // Keep auxiliary contiguous within each pair:
           // host_tile[pair, aux] = sum_s raw[pair_begin + pair, s] * inverse[begin + aux, s].
-          tensor::cpu_gemm('N', 'T', pair_count, count, plan.naux, raw + pair_begin * plan.naux,
-                           inverse + begin * plan.naux, host_tile.data());
+          gemm_nt_host(pair_count, count, plan.naux, raw + pair_begin * plan.naux,
+                       inverse + begin * plan.naux, host_tile.data());
           const std::size_t tile_bytes = pair_count * count * sizeof(double);
           cuda_error = cudaMemcpyAsync(plan.auxiliary_tile_values, host_tile.data(), tile_bytes,
                                        cudaMemcpyHostToDevice, plan.stream);
@@ -349,8 +348,8 @@ generativeqc_status build_coulomb(CudaDensityFittingJkPlan& plan, const double* 
         for (std::size_t pair_begin = 0; pair_begin < plan.matrix_elements;
              pair_begin += pair_tile) {
           const std::size_t pair_count = std::min(pair_tile, plan.matrix_elements - pair_begin);
-          tensor::cpu_gemm('N', 'T', pair_count, count, plan.naux, raw + pair_begin * plan.naux,
-                           inverse + begin * plan.naux, host_tile.data());
+          gemm_nt_host(pair_count, count, plan.naux, raw + pair_begin * plan.naux,
+                       inverse + begin * plan.naux, host_tile.data());
           const std::size_t tile_bytes = pair_count * count * sizeof(double);
           cuda_error = cudaMemcpyAsync(plan.auxiliary_tile_values, host_tile.data(), tile_bytes,
                                        cudaMemcpyHostToDevice, plan.stream);
