@@ -8,7 +8,7 @@ immutable execution epoch, and publish only after successful preparation/replay.
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
@@ -346,24 +346,64 @@ def plan_symbolic_arena(
         intervals: dict[int, list[tuple[int, int]]] = defaultdict(list)
         for number, slot in node_slots.items():
             intervals[slot].append((number, last_use[number]))
+        # Place highest-rank symbolic slots first and prefer groups whose
+        # existing shapes already match or symbolically dominate the incoming
+        # shape (for all non-empty extents >= 1), then same-rank groups. This
+        # prevents small low-rank slots from fragmenting or inflating high-rank
+        # (e.g. 4D CC/Lambda) groups while preserving the strict invariant that
+        # whole-slot merging never exceeds baseline capacity for any extents.
+        slot_order = sorted(
+            range(len(slots)),
+            key=lambda slot: (-len(slots[slot]), slots[slot], slot),
+        )
         groups: list[list[int]] = []
         group_intervals: list[list[tuple[int, int]]] = []
+        group_shapes: list[set[tuple[str, ...]]] = []
+        group_counters: list[list[Counter[str]]] = []
         remap: dict[int, int] = {}
-        for slot in range(len(slots)):
+        for slot in slot_order:
+            shape = slots[slot]
+            shape_counts = Counter(shape)
+            best_group: int | None = None
+            best_key: tuple[int, int, int] | None = None
             for group, occupied in enumerate(group_intervals):
                 if all(
                     last < first_other or last_other < first
                     for first, last in intervals[slot]
                     for first_other, last_other in occupied
                 ):
-                    groups[group].append(slot)
-                    occupied.extend(intervals[slot])
-                    remap[slot] = group
-                    break
+                    existing_shapes = group_shapes[group]
+                    max_rank = max(len(existing) for existing in existing_shapes)
+                    if shape in existing_shapes:
+                        tier = 0
+                    elif any(
+                        all(
+                            count <= existing_counter[dim]
+                            for dim, count in shape_counts.items()
+                        )
+                        for existing_counter in group_counters[group]
+                    ):
+                        tier = 1
+                    elif max_rank == len(shape):
+                        tier = 2
+                    else:
+                        tier = 3 + abs(max_rank - len(shape))
+                    key = (tier, max_rank, group)
+                    if best_key is None or key < best_key:
+                        best_key = key
+                        best_group = group
+            if best_group is not None:
+                groups[best_group].append(slot)
+                group_intervals[best_group].extend(intervals[slot])
+                group_shapes[best_group].add(shape)
+                group_counters[best_group].append(shape_counts)
+                remap[slot] = best_group
             else:
                 remap[slot] = len(groups)
                 groups.append([slot])
                 group_intervals.append(list(intervals[slot]))
+                group_shapes.append({shape})
+                group_counters.append([shape_counts])
         capacities = tuple(
             tuple(sorted({slots[slot] for slot in group})) for group in groups
         )

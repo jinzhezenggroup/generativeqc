@@ -216,12 +216,15 @@ def _pack_space_arena(
 
     # Each chain occupies one contiguous byte region spanning
     # [min(first_phase), max(last_phase)] with size max(aligned_bytes).
+    # Order ties at the same birth phase by descending size and descending
+    # last_phase so longer-lived buffers settle near offset 0 while shorter-
+    # lived buffers sit near the tail and can coalesce/extend cleanly on death.
     chain_specs: list[tuple[int, int, int, str, list[str]]] = []
     for root, members in chain_members.items():
         c_first = min(by_name[m][2] for m in members)
         c_last = max(by_name[m][3] for m in members)
         c_aligned = max(by_name[m][1] for m in members)
-        chain_specs.append((c_first, -c_aligned, c_last, root, members))
+        chain_specs.append((c_first, -c_aligned, -c_last, root, members))
     chain_specs.sort()
 
     # Active placed regions: list of (offset, aligned_size, last_phase)
@@ -251,8 +254,9 @@ def _pack_space_arena(
                     merged.append([start, length])
             free_blocks = merged
 
-    for c_first, neg_aligned, c_last, _root, members in chain_specs:
+    for c_first, neg_aligned, neg_last, _root, members in chain_specs:
         need = -neg_aligned
+        c_last = -neg_last
         _release_expired(c_first)
         chosen: int | None = None
         if need == 0:
@@ -266,10 +270,24 @@ def _pack_space_arena(
                     best_idx = idx
                     best_len = length
             if best_idx is not None:
-                start, length = free_blocks.pop(best_idx)
+                start, length = free_blocks[best_idx]
                 chosen = start
                 if length > need:
-                    free_blocks.append([start + need, length - need])
+                    # Update the split remainder in-place to keep free_blocks
+                    # sorted and coalesced without re-sorting.
+                    free_blocks[best_idx] = [start + need, length - need]
+                else:
+                    free_blocks.pop(best_idx)
+            elif (
+                free_blocks
+                and free_blocks[-1][0] + free_blocks[-1][1] == high_water
+                and free_blocks[-1][0] % alignment == 0
+            ):
+                # Extend the coalesced trailing free block at the end of the
+                # arena rather than bumping high_water by the full `need`.
+                tail_start, _ = free_blocks.pop()
+                chosen = tail_start
+                high_water = checked_bytes(chosen + need, "arena high-water mark")
             else:
                 chosen = _align_up(high_water, alignment)
                 high_water = checked_bytes(chosen + need, "arena high-water mark")
