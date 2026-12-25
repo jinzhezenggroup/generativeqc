@@ -879,3 +879,69 @@ def test_engine_thin_range_factor_matches_independent_dense_svd(scale: float) ->
         q = np.column_stack(basis)
         np.testing.assert_allclose(q.T @ q, np.eye(len(basis)), atol=2e-14)
         np.testing.assert_allclose((q @ factor) / scale, expected / scale, atol=2e-14)
+
+
+@pytest.mark.parametrize("use_native", (True, False))
+def test_block_gmres_partial_step_monotonic_history_and_iterations(
+    monkeypatch: pytest.MonkeyPatch, use_native: bool
+) -> None:
+    """Block GMRES must preserve Arnoldi exactness on partial capacity steps,
+    record per-RHS residual histories, and count converging block steps."""
+    from generativeqc import _native
+
+    with monkeypatch.context() as patch:
+        if not use_native:
+            patch.setattr(_native, "optional_response_block_library", lambda: None)
+
+        # 1. Partial final block step (dimension=20, nrhs=4, max_iterations=5 -> capacity=1
+        # on step 2): exact Arnoldi capping must never degrade the true residual relative to
+        # max_iterations=4.
+        rng = np.random.default_rng(2026)
+        a_mat = np.eye(20) * 3.0 + 0.6 * rng.normal(size=(20, 20))
+        rhs = rng.normal(size=(20, 4))
+        res4 = solve_many(
+            _MatrixOperator(a_mat, 20),
+            rhs,
+            strategy="blocked",
+            options=GMRESOptions(rtol=1e-14, restart=20, max_iterations=4),
+        )
+        res5 = solve_many(
+            _MatrixOperator(a_mat, 20),
+            rhs,
+            strategy="blocked",
+            options=GMRESOptions(rtol=1e-14, restart=20, max_iterations=5),
+        )
+        for col in range(4):
+            assert res5.results[col].residual_norm <= (
+                res4.results[col].residual_norm + 1e-12
+            )
+
+        # 2. Per-RHS residual history must track each RHS's own convergence trajectory
+        # from ||b_i|| down to item.residual_norm rather than cross-RHS running maxima.
+        diag_op = _MatrixOperator(np.diag(np.linspace(1.0, 8.0, 10)), 10)
+        rhs2 = np.column_stack((np.linspace(1.0, 2.0, 10), np.linspace(-3.0, 1.0, 10)))
+        conv = solve_many(
+            diag_op,
+            rhs2,
+            strategy="blocked",
+            options=GMRESOptions(rtol=1e-12, restart=10, max_iterations=10),
+        )
+        assert conv.converged
+        for col, item in enumerate(conv.results):
+            assert len(item.history) >= 2
+            assert item.history[0] == pytest.approx(np.linalg.norm(rhs2[:, col]))
+            assert item.history[-1] == pytest.approx(item.residual_norm)
+            assert item.history[-1] < item.history[0]
+        assert conv.results[0].history != conv.results[1].history
+
+        # 3. Single-step convergence (A = I) must report a positive iteration count,
+        # including when max_iterations < nrhs so max_columns < dimension.
+        id_res = solve_many(
+            _MatrixOperator(np.eye(10), 10),
+            np.eye(10)[:, :4],
+            strategy="blocked",
+            options=GMRESOptions(rtol=1e-12, restart=10, max_iterations=1),
+        )
+        assert id_res.converged
+        assert all(item.iterations > 0 for item in id_res.results)
+        np.testing.assert_allclose(id_res.solution, np.eye(10)[:, :4], atol=1e-13)

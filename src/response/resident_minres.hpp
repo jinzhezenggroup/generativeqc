@@ -163,8 +163,6 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
   double epsln = 0.0;
   double qrnorm = beta1;
   double phibar = beta1;
-  double rhs1 = beta1;
-  double rhs2 = 0.0;
   double tnorm2 = 0.0;
   double gmax = 0.0;
   double gmin = std::numeric_limits<double>::max();
@@ -172,7 +170,6 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
   double sn = 0.0;
   double anorm = 0.0;
   double ynorm = 0.0;
-  double ynorm2 = 0.0;
   double acond = 1.0;
 
   backend.zero(slot_w);
@@ -217,15 +214,14 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
       return out;
     }
     if (beta_sq < 0.0) {
-      out.status = MinresStatus::NonSymmetricOperator;
+      // r_2^T M^{-1} r_2 < 0 proves M^{-1} is indefinite (matching beta1_sq < 0).
+      out.status = MinresStatus::IndefinitePreconditioner;
       return out;
     }
     beta = std::sqrt(beta_sq);
-    tnorm2 += alfa * alfa + oldb * oldb + beta * beta;
-
-    if (itn == 1 && beta / beta1 <= 10.0 * eps) {
-      // Exact 1-step invariant subspace (e.g. diagonal system): finish update below.
-    }
+    // On iteration 1, oldb == beta1 is the RHS norm rather than a subdiagonal
+    // of T_k; exclude it so ||b|| >> ||A|| cannot inflate anorm.
+    tnorm2 += alfa * alfa + (itn > 1 ? oldb * oldb : 0.0) + beta * beta;
 
     // Apply previous plane rotation Q_{k-1} to column k of T_k.
     const double oldeps = epsln;
@@ -236,44 +232,63 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
     const double root = std::hypot(gbar, dbar);
 
     // Compute next plane rotation Q_k eliminating beta_{k+1}.
-    double gamma = std::max(std::hypot(gbar, beta), eps);
-    cs = gbar / gamma;
-    sn = beta / gamma;
-    const double phi = cs * phibar;
-    phibar = sn * phibar;
-
-    // Update search direction w and iterate x:
-    //   w_new = (v - oldeps * w1 - delta * w2) / gamma
-    //   x    += phi * w_new
-    const std::size_t prev_w1 = slot_w1;
-    slot_w1 = slot_w2;
-    slot_w2 = slot_w;
-    slot_w = prev_w1;
-    backend.copy(slot_w, slot_v);
-    if (itn >= 3) {
-      backend.axpy(slot_w, -oldeps, slot_w1);
-    }
-    if (itn >= 2) {
-      backend.axpy(slot_w, -delta, slot_w2);
-    }
-    backend.scale(slot_w, 1.0 / gamma);
-    backend.axpy(kSlotX, phi, slot_w);
-
-    // Update norm and condition estimates.
-    if (itn == 1) {
-      gmax = gamma;
-      gmin = gamma;
+    const double gamma_raw = std::hypot(gbar, beta);
+    double gamma = gamma_raw;
+    double phi = 0.0;
+    if (gamma_raw == 0.0) {
+      // Singular T_k column (e.g. A b = 0 with b != 0): keep an orthogonal
+      // rotation (cs = 0, sn = 1) so |phibar| preserves the true residual norm
+      // and leave x unchanged at the minimum-norm least-squares iterate.
+      cs = 0.0;
+      sn = 1.0;
+      gamma = eps;
     } else {
-      gmax = std::max(gmax, gamma);
-      gmin = std::min(gmin, gamma);
+      const double inv_gamma = 1.0 / gamma_raw;
+      if (!std::isfinite(inv_gamma)) {
+        out.status = MinresStatus::NonFiniteScalar;
+        return out;
+      }
+      cs = gbar * inv_gamma;
+      sn = beta * inv_gamma;
+      phi = cs * phibar;
+      phibar = sn * phibar;
+
+      // Update search direction w and iterate x:
+      //   w_new = (v - oldeps * w1 - delta * w2) / gamma
+      //   x    += phi * w_new
+      const std::size_t prev_w1 = slot_w1;
+      slot_w1 = slot_w2;
+      slot_w2 = slot_w;
+      slot_w = prev_w1;
+      backend.copy(slot_w, slot_v);
+      if (itn >= 3) {
+        backend.axpy(slot_w, -oldeps, slot_w1);
+      }
+      if (itn >= 2) {
+        backend.axpy(slot_w, -delta, slot_w2);
+      }
+      backend.scale(slot_w, inv_gamma);
+      backend.axpy(kSlotX, phi, slot_w);
+
+      // Update condition estimate.
+      if (itn == 1) {
+        gmax = gamma;
+        gmin = gamma;
+      } else {
+        gmax = std::max(gmax, gamma);
+        gmin = std::min(gmin, gamma);
+      }
     }
-    const double z = rhs1 / gamma;
-    ynorm2 += z * z;
-    rhs1 = rhs2 - delta * z;
-    rhs2 = -epsln * z;
 
     anorm = std::sqrt(tnorm2);
-    ynorm = std::sqrt(ynorm2);
+    // Measure exact iterate norm ||x_k||_2 (matching SciPy/Paige-Saunders
+    // MINRES) rather than the forward-solve SYMMLQ bound, which can overshoot
+    // ||x_k|| on ill-conditioned steps and trigger premature rtol exits.
+    ynorm = backend.norm(kSlotX);
+    if (!std::isfinite(ynorm)) {
+      out.status = MinresStatus::NonFiniteScalar;
+      return out;
+    }
     const double epsa = anorm * eps;
     const double epsx = epsa * ynorm;
     const double epsr = epsa * ynorm * options.rtol;
@@ -281,13 +296,13 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
     (void)diag;
     (void)epsr;
 
-    qrnorm = phibar;
+    qrnorm = std::abs(phibar);
     const double rnorm = qrnorm;
     const double denom1 = anorm * ynorm;
     const double test1 =
         (denom1 > 0.0) ? (rnorm / denom1) : std::numeric_limits<double>::infinity();
     const double test2 = (anorm > 0.0) ? (root / anorm) : std::numeric_limits<double>::infinity();
-    acond = (gmin > 0.0) ? (gmax / gmin) : std::numeric_limits<double>::infinity();
+    acond = (gmin > 0.0 && gmax > 0.0) ? (gmax / gmin) : std::numeric_limits<double>::infinity();
 
     out.estimated_residual = rnorm;
     out.anorm = anorm;
@@ -297,7 +312,11 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
       out.status = MinresStatus::NonFiniteScalar;
       return out;
     }
-    if (itn == 1 && beta / beta1 <= 10.0 * eps) {
+    if (gamma_raw == 0.0) {
+      out.status = MinresStatus::ConvergedLeastSquares;
+      return out;
+    }
+    if (itn == 1 && std::abs(gbar) > 0.0 && beta / beta1 <= 10.0 * eps) {
       out.status = MinresStatus::ConvergedExactFirstStep;
       return out;
     }
@@ -315,6 +334,11 @@ inline MinresResult solve_minres_resident(ResidentKrylovBackend& backend,
     }
     if (acond >= 0.1 / eps) {
       out.status = MinresStatus::ConvergedConditionLimit;
+      return out;
+    }
+    if (beta == 0.0) {
+      out.status =
+          (rnorm == 0.0) ? MinresStatus::ConvergedRtol : MinresStatus::ConvergedLeastSquares;
       return out;
     }
   }
