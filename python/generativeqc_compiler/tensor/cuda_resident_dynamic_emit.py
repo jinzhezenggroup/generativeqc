@@ -2120,6 +2120,11 @@ def emit_cuda_resident_dynamic_source(
                     smem_inlines=c_inlines,
                 )
                 reg_ext_dyn_in[c_id] = c_ext_in | ext_dyn_in
+                # Record newly introduced rematerialized reads in all_consumers
+                # so later liveness/in-place passes (e.g. gemm_beta1_alias) do
+                # not overwrite a still-live dynamic tensor before reg_c runs.
+                for ch in ext_dyn_in:
+                    all_consumers[ch].add(reg_c.steps[0])
             node_regions = [reg_by_id[reg.region_id] for reg in node_regions]
 
         for reg in node_regions:
@@ -2626,6 +2631,10 @@ def emit_cuda_resident_dynamic_source(
         for i in sorted(gemm_steps):
             st = plan.steps[i]
             _, m_dim, n_dim, k_dim = _gemm_sym_dims(plan, i, sym_shapes)
+            if str(st.gemm).startswith("direct-swap-"):
+                # direct-swap-* swaps operands at launch so the dynamic axis is
+                # M_g (cast into fp16_scratch) and the static weight is N_out.
+                m_dim, n_dim = n_dim, m_dim
             elems_factor = int(m_dim.factor) * int(k_dim.factor)
             if m_dim.sym is not None:
                 m_sid = sym_ids[m_dim.sym]
@@ -3148,7 +3157,11 @@ __global__ void __launch_bounds__(256) {kname}(
             inner = int(_sym_product(sym_shapes[s]).factor)
             st_s = plan.steps[s]
             reads_smem = any(
-                ch in reg.smem_offsets
+                (
+                    ch in reg.smem_offsets
+                    or ch in reg.smem_inlines
+                    or ch in reg.smem_aliases
+                )
                 for d in (s, *_collect_virtual_deps(plan, s))
                 for ch in plan.steps[d].inputs
             )
@@ -3806,7 +3819,7 @@ __global__ void __launch_bounds__(256) {kname}(
         ]
         for m_sid, factor in sorted(fp16_scratch_by_sym.items()):
             need_lines.append(
-                f"  fp16_need = std::max(fp16_need, static_cast<size_t>(ctx->sym_extents[{m_sid}]) * {factor}ULL * sizeof(__half));"
+                f"  fp16_need = std::max<size_t>(fp16_need, static_cast<size_t>(ctx->sym_extents[{m_sid}]) * static_cast<size_t>({factor}ULL) * sizeof(__half));"
             )
         need_lines.extend(
             [
