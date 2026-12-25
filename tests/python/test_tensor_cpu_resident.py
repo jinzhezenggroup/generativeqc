@@ -972,3 +972,141 @@ def test_dynamic_emit_fixed_axis_preservation_map_domain_validation_and_uniform_
             np.testing.assert_allclose(got, ref, rtol=1e-6, atol=1e-6)
     finally:
         lib.ug_model_destroy(ctx)
+
+
+@pytest.mark.parametrize("threaded", (False, True))
+def test_cpu_resident_tiled_gemm_permuted_einsum_transpose_and_strict_warnings(
+    tmp_path: Path, required_native_cxx: typing.Any, threaded: bool
+) -> None:
+    """Verify >32 tiled GEMM (NN/NT/TN/TT/swap/batched/K=0), tiled permuted 4D,
+    mixed-precision FP32->FP64 contraction, tiled 2D/3D transposes, overflow errors,
+    and strict -Wall -Wextra -Werror -Wshadow compilation (serial and threaded)."""
+    from generativeqc_compiler.common.precision import PrecisionDirective
+    from generativeqc_compiler.tensor import transpose
+    from generativeqc_compiler.tensor.precision import lower_precision
+
+    m, k, n = _idx("m", 37), _idx("k", 41), _idx("n", 35)
+    b2 = _idx("b2", 2)
+    z0 = _idx("z0", 0)
+    a = input_tensor("a", _spec((m, k), dtype="float64"))
+    b = input_tensor("b", _spec((k, n), dtype="float64"))
+    at = input_tensor("at", _spec((k, m), dtype="float64"))
+    bt = input_tensor("bt", _spec((n, k), dtype="float64"))
+    ba = input_tensor("ba", _spec((b2, m, k), dtype="float64"))
+    bb = input_tensor("bb", _spec((b2, k, n), dtype="float64"))
+    az = input_tensor("az", _spec((m, z0), dtype="float64"))
+    bz = input_tensor("bz", _spec((z0, n), dtype="float64"))
+    oi, oj, ok = _idx("oi", 5), _idx("oj", 5), _idx("ok", 5)
+    va, vb, vc = _idx("va", 7), _idx("vb", 7), _idx("vc", 7)
+    t1 = input_tensor("t1", _spec((oi, va, oj, vb), dtype="float64"))
+    t2 = input_tensor("t2", _spec((oj, vb, ok, vc), dtype="float64"))
+    # Mixed-precision FP32 storage with FP64 accumulation (bypasses direct GEMM -> tiled_perm_contraction<float, double>)
+    m32, k32, n32 = _idx("m32", 35), _idx("k32", 35), _idx("n32", 35)
+    fa = input_tensor("fa", _spec((m32, k32), dtype="float64"))
+    fb = input_tensor("fb", _spec((k32, n32), dtype="float64"))
+    mixed_ein = einsum("mk,kn->mn", fa, fb)
+
+    prog = Program(
+        {
+            "nn": einsum("mk,kn->mn", a, b, coefficient="3/2"),
+            "nt": einsum("mk,nk->mn", a, bt, coefficient="-1/4"),
+            "tn": einsum("km,kn->mn", at, b),
+            "tt": einsum("km,nk->mn", at, bt),
+            "sw": einsum("mk,kn->nm", a, b, coefficient="-1/2"),
+            "bgemm": einsum("bmk,bkn->bmn", ba, bb),
+            "k0": einsum("mk,kn->mn", az, bz, coefficient="-1/2"),
+            "perm4": einsum("iajb,jbkc->ikac", t1, t2, coefficient="-3/4"),
+            "mixed": mixed_ein,
+            "tr2": transpose(a, (1, 0)),
+            "tr3": transpose(ba, (0, 2, 1)),
+            "cat": concat((a, a), 0, _idx("m2", 74)),
+            "trace": einsum("ii->", einsum("mk,nk->mn", a, a)),
+            "red": reduce_sum(a, (1,)),
+        }
+    )
+    prog = lower_precision(
+        prog,
+        {
+            prog.debug_names[mixed_ein]: PrecisionDirective(
+                "float32", "float32", "float64", qualification="unit/res-tiled-mixed"
+            )
+        },
+    )
+    # Disable view fusion on transpose/concat inputs so materialized fast paths are exercised.
+    plan = plan_cuda(
+        optimize(prog),
+        TARGET,
+        schedule=TensorSchedule(views=False, fuse=False, direct_gemm=True),
+    )
+    bundle = pack_cpu_resident_bundle(plan, prefix="opt_")
+    assert bundle.manifest["gemm_steps"] >= 6
+
+    sub_dir = tmp_path / ("mt" if threaded else "st")
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    src = sub_dir / "model.cpp"
+    src.write_text(bundle.cpp_source, encoding="utf-8")
+    flags = [
+        "-std=c++17",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wshadow",
+        "-ffp-contract=off",
+        "-I",
+        str(ROOT / "src" / "tensor"),
+    ]
+    if threaded:
+        flags += ["-DGENERATIVEQC_CPU_RESIDENT_THREADS", "-pthread"]
+    so = required_native_cxx.build_shared(
+        [src], sub_dir / "model.so", compile_args=flags
+    )
+    lib = ctypes.CDLL(str(so))
+    lib.opt_model_create.restype = ctypes.c_void_p
+    lib.opt_model_destroy.argtypes = [ctypes.c_void_p]
+    lib.opt_model_arena_ptr.argtypes = [ctypes.c_void_p]
+    lib.opt_model_arena_ptr.restype = ctypes.c_void_p
+    lib.opt_model_run.argtypes = [ctypes.c_void_p]
+    lib.opt_model_run.restype = ctypes.c_int
+
+    rng = np.random.default_rng(9123)
+    feeds = {
+        "a": rng.normal(size=(37, 41)),
+        "b": rng.normal(size=(41, 35)),
+        "at": rng.normal(size=(41, 37)),
+        "bt": rng.normal(size=(35, 41)),
+        "ba": rng.normal(size=(2, 37, 41)),
+        "bb": rng.normal(size=(2, 41, 35)),
+        "az": np.empty((37, 0), dtype=np.float64),
+        "bz": np.empty((0, 35), dtype=np.float64),
+        "t1": rng.normal(size=(5, 7, 5, 7)),
+        "t2": rng.normal(size=(5, 7, 5, 7)),
+        "fa": rng.normal(size=(35, 35)),
+        "fb": rng.normal(size=(35, 35)),
+    }
+    ctx = lib.opt_model_create()
+    try:
+        arena = lib.opt_model_arena_ptr(ctx)
+        for name, arr in feeds.items():
+            if name in bundle.manifest["dynamic_inputs"]:
+                _write_arena(arena, bundle.manifest["dynamic_inputs"][name], arr)
+        assert lib.opt_model_run(ctx) == 0
+        ref = execute(prog, feeds).outputs
+        for name, exp_val in ref.items():
+            got = _read_arena(arena, bundle.manifest["outputs"][name])
+            tol = 1e-4 if name == "mixed" else 1e-12
+            np.testing.assert_allclose(got, exp_val, rtol=tol, atol=tol)
+        # K=0 signed zero with negative alpha must preserve -0.0.
+        got_k0 = _read_arena(arena, bundle.manifest["outputs"]["k0"])
+        assert np.all(got_k0 == 0.0)
+        assert np.all(np.signbit(got_k0))
+        # Overflow in tiled_perm_contraction must report positive step error code.
+        _write_arena(
+            arena, bundle.manifest["dynamic_inputs"]["t1"], np.full((5, 7, 5, 7), 1e200)
+        )
+        _write_arena(
+            arena, bundle.manifest["dynamic_inputs"]["t2"], np.full((5, 7, 5, 7), 1e200)
+        )
+        assert lib.opt_model_run(ctx) > 0
+    finally:
+        lib.opt_model_destroy(ctx)

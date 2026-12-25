@@ -27,7 +27,6 @@ from math import prod
 from pathlib import Path
 
 from .cuda_dtype import scalar_type
-from .cuda_emit import _reduce_source_index
 from .cuda_gemm import gemm_contract
 from .cuda_plan import _index_table_values, strides
 from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
@@ -118,45 +117,286 @@ def _cast_expr(expr: str, source_dtype: str, target_dtype: str) -> str:
     return f"static_cast<{_ctype(target_dtype)}>({expr})"
 
 
-def _cpu_einsum_reduction_term(
-    plan: typing.Any, i: int, *, use_i32: bool
-) -> tuple[str, int]:
-    """Emit a portable host-C++17 einsum reduction product and its reduction extent."""
+def _pad8_ll(values: typing.Sequence[int]) -> str:
+    padded = list(values) + [0] * (8 - len(values))
+    return "{" + ", ".join(f"{int(v)}LL" for v in padded) + "}"
+
+
+def _coalesce_transpose(
+    shape: tuple[int, ...], axes: tuple[int, ...]
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Coalesce adjacent output axes whose source axes are also contiguous."""
+    if not shape:
+        return (), ()
+    groups: list[list[int]] = [[axes[0]]]
+    for axis in axes[1:]:
+        if axis == groups[-1][-1] + 1:
+            groups[-1].append(axis)
+        else:
+            groups.append([axis])
+    src_order = sorted(range(len(groups)), key=lambda idx: groups[idx][0])
+    rank_of = {g_idx: src_pos for src_pos, g_idx in enumerate(src_order)}
+    out_dims: list[int] = []
+    pos = 0
+    for g in groups:
+        out_dims.append(prod(shape[pos : pos + len(g)]))
+        pos += len(g)
+    return tuple(out_dims), tuple(rank_of[g_idx] for g_idx in range(len(groups)))
+
+
+def _classify_tiled_perm_einsum(
+    plan: typing.Any, i: int
+) -> (
+    tuple[
+        tuple[str, ...],
+        tuple[str, ...],
+        tuple[str, ...],
+        tuple[str, ...],
+        dict[str, int],
+    ]
+    | None
+):
+    """Classify a materialized binary einsum eligible for 32x32x32 stack tiling."""
     step = plan.steps[i]
     node = step.node
-    if node.op != "einsum":
-        raise ValueError("einsum reduction term requires a TensorIR einsum node")
+    if node.op != "einsum" or len(step.inputs) != 2:
+        return None
+    if plan.steps[step.inputs[0]].virtual or plan.steps[step.inputs[1]].virtual:
+        return None
+    a_lbl = tuple(node.attrs["labels"][0])
+    b_lbl = tuple(node.attrs["labels"][1])
+    out_lbl = tuple(node.attrs["output"])
+    if (
+        len(set(a_lbl)) != len(a_lbl)
+        or len(set(b_lbl)) != len(b_lbl)
+        or len(set(out_lbl)) != len(out_lbl)
+    ):
+        return None
     domains: dict[str, int] = {}
     for child, labels in zip(node.inputs, node.attrs["labels"], strict=True):
         domains.update(zip(labels, child.spec.shape, strict=True))
-    reduced = tuple(
-        label for label in sorted(domains) if label not in node.attrs["output"]
-    )
-    reduction_shape = tuple(domains[label] for label in reduced)
-    output_coordinates = [
-        _coordinate("z", node.spec.shape, axis, use_i32=use_i32)
-        for axis in range(len(node.spec.shape))
-    ]
-    mapping = dict(zip(node.attrs["output"], output_coordinates, strict=True))
-    mapping.update(
-        (label, _coordinate("r", reduction_shape, axis, use_i32=use_i32))
-        for axis, label in enumerate(reduced)
-    )
-    values = [
-        _read(
-            child,
-            _flat(
-                [mapping[label] for label in labels],
-                plan.steps[child].node.spec.shape,
-                use_i32=use_i32,
-            ),
-        )
-        for child, labels in zip(step.inputs, node.attrs["labels"], strict=True)
-    ]
-    term = values[0]
-    for value in values[1:]:
-        term = f"({term} * {value})"
-    return term, int(prod(reduction_shape))
+    a_set, b_set, out_set = set(a_lbl), set(b_lbl), set(out_lbl)
+    batch_set = a_set & b_set & out_set
+    m_set = (a_set & out_set) - b_set
+    n_set = (b_set & out_set) - a_set
+    k_set = (a_set & b_set) - out_set
+    if (a_set | b_set | out_set) != (batch_set | m_set | n_set | k_set) or not k_set:
+        return None
+    if len(batch_set) > 8 or len(m_set) > 8 or len(n_set) > 8 or len(k_set) > 8:
+        return None
+    batch_size = prod(domains[l] for l in batch_set)
+    m_size = prod(domains[l] for l in m_set)
+    n_size = prod(domains[l] for l in n_set)
+    k_size = prod(domains[l] for l in k_set)
+    if batch_size <= 0 or m_size < 2 or n_size < 2 or k_size <= 0:
+        return None
+    if not (
+        (m_size * n_size >= 16 and k_size >= 4) or (m_size * n_size * k_size >= 256)
+    ):
+        return None
+    batch_ord = tuple(l for l in out_lbl if l in batch_set)
+    m_ord = tuple(l for l in out_lbl if l in m_set)
+    n_ord = tuple(l for l in out_lbl if l in n_set)
+    k_ord = tuple(sorted(k_set))
+    return (batch_ord, m_ord, n_ord, k_ord, domains)
+
+
+def _hoisted_einsum_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
+    """Emit a host-C++17 einsum body with hoisted output offsets and division-free reduction loops."""
+    step = plan.steps[i]
+    node = step.node
+    dtype = node.spec.dtype
+    acc_dtype = _accumulation_dtype(plan, i)
+    acc_ty = _ctype(acc_dtype)
+    domains: dict[str, int] = {}
+    for child, labels in zip(node.inputs, node.attrs["labels"], strict=True):
+        domains.update(zip(labels, child.spec.shape, strict=True))
+    out_lbls = tuple(node.attrs["output"])
+    reduced = tuple(label for label in sorted(domains) if label not in out_lbls)
+    red_size = int(prod(domains[label] for label in reduced))
+    coeff = _literal(dtype, node.attrs["coefficient"])
+    if red_size == 0:
+        narrowed0 = _cast_expr(_zero(acc_dtype), acc_dtype, dtype)
+        num0, den0 = node.attrs["coefficient"]
+        if num0 == den0:
+            res0 = narrowed0
+        elif num0 == -den0:
+            res0 = f"(-({narrowed0}))"
+        else:
+            res0 = f"({narrowed0} * {coeff})"
+        return f"return check_finite({res0}, error, {i});"
+    out_shape = node.spec.shape
+    lines: list[str] = []
+    coord_vars: dict[str, str] = {}
+    if len(out_lbls) == 1:
+        coord_vars[out_lbls[0]] = "z"
+    elif out_lbls:
+        lines.append("I rem_z = z;")
+        for ax in range(len(out_lbls) - 1, 0, -1):
+            dim_lit = _integer(out_shape[ax], use_i32=use_i32)
+            lines.append(f"const I qz_{ax} = rem_z / {dim_lit};")
+            lines.append(f"const I oz_{ax} = rem_z - qz_{ax} * {dim_lit};")
+            lines.append(f"rem_z = qz_{ax};")
+            coord_vars[out_lbls[ax]] = f"oz_{ax}"
+        lines.append("const I oz_0 = rem_z;")
+        coord_vars[out_lbls[0]] = "oz_0"
+
+    op_label_strides: list[dict[str, int]] = []
+    op_bases: list[str] = []
+    for op_idx, (child_step, labels) in enumerate(
+        zip(step.inputs, node.attrs["labels"], strict=True)
+    ):
+        st = strides(plan.steps[child_step].node.spec.shape)
+        lmap: dict[str, int] = {}
+        for ax, lbl in enumerate(labels):
+            lmap[lbl] = lmap.get(lbl, 0) + st[ax]
+        op_label_strides.append(lmap)
+        base_terms = []
+        for lbl in out_lbls:
+            s = lmap.get(lbl, 0)
+            if s == 1:
+                base_terms.append(coord_vars[lbl])
+            elif s > 1:
+                base_terms.append(f"{coord_vars[lbl]} * {_integer(s, use_i32=use_i32)}")
+        if base_terms:
+            lines.append(f"const I ob_{op_idx} = {' + '.join(base_terms)};")
+            op_bases.append(f"ob_{op_idx}")
+        else:
+            op_bases.append(_integer(0, use_i32=use_i32))
+
+    lines.append(f"{acc_ty} value = {_zero(acc_dtype)};")
+    if red_size > 0:
+        cur_offs = list(op_bases)
+
+        def _emit_red(level: int, indent: str) -> None:
+            if level == len(reduced):
+                vals = [
+                    _read(child_step, cur_offs[op_idx])
+                    for op_idx, child_step in enumerate(step.inputs)
+                ]
+                term = vals[0]
+                for val in vals[1:]:
+                    term = f"({term} * {val})"
+                contrib = _cast_expr(term, dtype, acc_dtype)
+                lines.append(f"{indent}value = value + ({contrib});")
+                return
+            lbl = reduced[level]
+            rvar = f"r_{level}"
+            dim_lit = _integer(domains[lbl], use_i32=use_i32)
+            lines.append(f"{indent}for (I {rvar} = 0; {rvar} < {dim_lit}; ++{rvar}) {{")
+            saved = list(cur_offs)
+            inner = indent + "    "
+            for op_idx in range(len(step.inputs)):
+                s = op_label_strides[op_idx].get(lbl, 0)
+                if s != 0:
+                    term = (
+                        rvar if s == 1 else f"{rvar} * {_integer(s, use_i32=use_i32)}"
+                    )
+                    expr = (
+                        term
+                        if cur_offs[op_idx] in ("0", "0LL")
+                        else f"{cur_offs[op_idx]} + {term}"
+                    )
+                    if level + 1 < len(reduced):
+                        v = f"ro_{op_idx}_{level}"
+                        lines.append(f"{inner}const I {v} = {expr};")
+                        cur_offs[op_idx] = v
+                    else:
+                        cur_offs[op_idx] = expr
+            _emit_red(level + 1, inner)
+            cur_offs[:] = saved
+            lines.append(f"{indent}}}")
+
+        _emit_red(0, "")
+
+    coeff = _literal(dtype, node.attrs["coefficient"])
+    narrowed = _cast_expr(f"check_finite(value, error, {i})", acc_dtype, dtype)
+    num, den = node.attrs["coefficient"]
+    if num == den:
+        result_expr = narrowed
+    elif num == -den:
+        result_expr = f"(-({narrowed}))"
+    else:
+        result_expr = f"({narrowed} * {coeff})"
+    lines.append(f"return check_finite({result_expr}, error, {i});")
+    return "\n".join(lines)
+
+
+def _hoisted_reduce_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
+    """Emit a host-C++17 reduce body with hoisted kept offsets and division-free reduction loops."""
+    step = plan.steps[i]
+    node = step.node
+    child = step.inputs[0]
+    dtype = node.spec.dtype
+    acc_dtype = _accumulation_dtype(plan, i)
+    acc_ty = _ctype(acc_dtype)
+    src_shape = plan.steps[child].node.spec.shape
+    src_strides = strides(src_shape)
+    red_axes = tuple(node.attrs["axes"])
+    red_size = int(prod(src_shape[ax] for ax in red_axes))
+    if red_size == 0:
+        return f"return {_zero(dtype)};"
+    red_set = set(red_axes)
+    kept_axes = tuple(ax for ax in range(len(src_shape)) if ax not in red_set)
+    out_shape = node.spec.shape
+    lines: list[str] = []
+    base_terms: list[str] = []
+    if len(kept_axes) == 1:
+        s = src_strides[kept_axes[0]]
+        base_terms.append("z" if s == 1 else f"z * {_integer(s, use_i32=use_i32)}")
+    elif kept_axes:
+        lines.append("I rem_z = z;")
+        coords = [""] * len(kept_axes)
+        for k_idx in range(len(kept_axes) - 1, 0, -1):
+            dim_lit = _integer(out_shape[k_idx], use_i32=use_i32)
+            lines.append(f"const I qz_{k_idx} = rem_z / {dim_lit};")
+            lines.append(f"const I oz_{k_idx} = rem_z - qz_{k_idx} * {dim_lit};")
+            lines.append(f"rem_z = qz_{k_idx};")
+            coords[k_idx] = f"oz_{k_idx}"
+        lines.append("const I oz_0 = rem_z;")
+        coords[0] = "oz_0"
+        for k_idx, src_ax in enumerate(kept_axes):
+            s = src_strides[src_ax]
+            base_terms.append(
+                coords[k_idx]
+                if s == 1
+                else f"{coords[k_idx]} * {_integer(s, use_i32=use_i32)}"
+            )
+    if base_terms:
+        lines.append(f"const I src_base = {' + '.join(base_terms)};")
+        cur_off = "src_base"
+    else:
+        cur_off = _integer(0, use_i32=use_i32)
+
+    lines.append(f"{acc_ty} value = {_zero(acc_dtype)};")
+    if red_size > 0:
+
+        def _emit_r(level: int, off_expr: str, indent: str) -> None:
+            if level == len(red_axes):
+                contrib = _cast_expr(_read(child, off_expr), dtype, acc_dtype)
+                lines.append(f"{indent}value = value + ({contrib});")
+                return
+            src_ax = red_axes[level]
+            rvar = f"r_{level}"
+            dim_lit = _integer(src_shape[src_ax], use_i32=use_i32)
+            s = src_strides[src_ax]
+            lines.append(f"{indent}for (I {rvar} = 0; {rvar} < {dim_lit}; ++{rvar}) {{")
+            term = rvar if s == 1 else f"{rvar} * {_integer(s, use_i32=use_i32)}"
+            next_expr = term if off_expr in ("0", "0LL") else f"{off_expr} + {term}"
+            inner = indent + "    "
+            if level + 1 < len(red_axes):
+                v = f"ro_{level}"
+                lines.append(f"{inner}const I {v} = {next_expr};")
+                _emit_r(level + 1, v, inner)
+            else:
+                _emit_r(level + 1, next_expr, inner)
+            lines.append(f"{indent}}}")
+
+        _emit_r(0, cur_off, "")
+
+    result_expr = _cast_expr("value", acc_dtype, dtype)
+    lines.append(f"return check_finite({result_expr}, error, {i});")
+    return "\n".join(lines)
 
 
 def _can_use_i32(plan: typing.Any) -> bool:
@@ -307,11 +547,23 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
             f"return check_finite(static_cast<{ty}>({_read(child, 'z')}), error, {i});"
         )
     if node.op == "add":
-        lines = [f"{ty} value = {_zero(dtype)};"]
+        terms = []
         for child, factor in zip(args, a["coefficients"], strict=True):
-            lines.append(
-                f"value = value + ({_literal(dtype, factor)} * {_read(child, 'z')});"
-            )
+            num, den = factor
+            val_expr = _read(child, "z")
+            if num == den:
+                terms.append(val_expr)
+            elif num == -den:
+                terms.append(f"(-({val_expr}))")
+            else:
+                terms.append(f"({_literal(dtype, factor)} * {val_expr})")
+        if not terms:
+            return f"return {_zero(dtype)};"
+        if len(terms) == 1:
+            return f"return check_finite({terms[0]}, error, {i});"
+        lines = [f"{ty} value = {terms[0]};"]
+        for term in terms[1:]:
+            lines.append(f"value = value + {term};")
         lines.append(f"return check_finite(value, error, {i});")
         return "\n".join(lines)
     if node.op == "multiply":
@@ -347,18 +599,7 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
             f"return check_finite(static_cast<{ty}>(std::{node.op}(y, x)), error, {i});"
         )
     if node.op == "einsum":
-        term, reduction_size = _cpu_einsum_reduction_term(plan, i, use_i32=use_i32)
-        acc_dtype = _accumulation_dtype(plan, i)
-        acc_ty = _ctype(acc_dtype)
-        contrib = _cast_expr(term, dtype, acc_dtype)
-        coeff = _literal(dtype, a["coefficient"])
-        narrowed = _cast_expr(f"check_finite(value, error, {i})", acc_dtype, dtype)
-        return (
-            f"{acc_ty} value = {_zero(acc_dtype)};\n"
-            f"for (I r = 0; r < {_integer(reduction_size, use_i32=use_i32)}; ++r)\n"
-            f"    value = value + ({contrib});\n"
-            f"return check_finite({narrowed} * {coeff}, error, {i});"
-        )
+        return _hoisted_einsum_body(plan, i, use_i32=use_i32)
     if node.op == "runtime_indexed_select":
         child, maps = args[0], args[1:]
         src_shape = plan.steps[child].node.spec.shape
@@ -475,20 +716,7 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
             f"return check_finite(value, error, {i});"
         )
     if node.op == "reduce":
-        child = args[0]
-        src_index, reduction_size = _reduce_source_index(node)
-        if use_i32:
-            src_index = src_index.replace("LL", "")
-        acc_dtype = _accumulation_dtype(plan, i)
-        acc_ty = _ctype(acc_dtype)
-        contrib = _cast_expr(_read(child, src_index), dtype, acc_dtype)
-        result_expr = _cast_expr("value", acc_dtype, dtype)
-        return (
-            f"{acc_ty} value = {_zero(acc_dtype)};\n"
-            f"for (I r = 0; r < {_integer(reduction_size, use_i32=use_i32)}; ++r)\n"
-            f"    value = value + ({contrib});\n"
-            f"return check_finite({result_expr}, error, {i});"
-        )
+        return _hoisted_reduce_body(plan, i, use_i32=use_i32)
     raise ValueError(f"unsupported CPU/WASM resident primitive: {node.op}")
 
 
@@ -574,6 +802,136 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
             "}"
         )
 
+    # 1b. Non-direct materialized binary einsum (permuted or mixed-precision
+    # accumulation) -> zero-heap 32x32x32 stack-tiled contraction helper.
+    if node.op == "einsum" and dtype in ("float32", "float64"):
+        tperm = _classify_tiled_perm_einsum(plan, i)
+        if tperm is not None:
+            batch_ord, m_ord, n_ord, k_ord, domains = tperm
+            lhs_step, rhs_step = args[0], args[1]
+            a_st = dict(
+                zip(
+                    node.attrs["labels"][0],
+                    strides(plan.steps[lhs_step].node.spec.shape),
+                    strict=True,
+                )
+            )
+            b_st = dict(
+                zip(
+                    node.attrs["labels"][1],
+                    strides(plan.steps[rhs_step].node.spec.shape),
+                    strict=True,
+                )
+            )
+            c_st = dict(
+                zip(node.attrs["output"], strides(node.spec.shape), strict=True)
+            )
+            b_dims = tuple(domains[l] for l in batch_ord)
+            m_dims = tuple(domains[l] for l in m_ord)
+            n_dims = tuple(domains[l] for l in n_ord)
+            k_dims = tuple(domains[l] for l in k_ord)
+            acc_ty = _ctype(_accumulation_dtype(plan, i))
+            alpha = _literal(dtype, a["coefficient"])
+            bg_init = (
+                f"{{{len(b_dims)}, {_pad8_ll(b_dims)}, "
+                f"{_pad8_ll([a_st[l] for l in batch_ord])}, "
+                f"{_pad8_ll([b_st[l] for l in batch_ord])}, "
+                f"{_pad8_ll([c_st[l] for l in batch_ord])}}}"
+            )
+            mg_init = (
+                f"{{{len(m_dims)}, {_pad8_ll(m_dims)}, "
+                f"{_pad8_ll([a_st[l] for l in m_ord])}, "
+                f"{_pad8_ll([c_st[l] for l in m_ord])}}}"
+            )
+            ng_init = (
+                f"{{{len(n_dims)}, {_pad8_ll(n_dims)}, "
+                f"{_pad8_ll([b_st[l] for l in n_ord])}, "
+                f"{_pad8_ll([c_st[l] for l in n_ord])}}}"
+            )
+            kg_init = (
+                f"{{{len(k_dims)}, {_pad8_ll(k_dims)}, "
+                f"{_pad8_ll([a_st[l] for l in k_ord])}, "
+                f"{_pad8_ll([b_st[l] for l in k_ord])}}}"
+            )
+            return (
+                f"static void step_{i}(unsigned char* p, int* error) noexcept {{\n"
+                f"    static const ResidentBatchGroup bg = {bg_init};\n"
+                f"    static const ResidentAxisGroup mg = {mg_init};\n"
+                f"    static const ResidentAxisGroup ng = {ng_init};\n"
+                f"    static const ResidentAxisGroup kg = {kg_init};\n"
+                f"    tiled_perm_contraction<{ty}, {acc_ty}>(\n"
+                f"        p, {plan.steps[lhs_step].offset}ULL, {plan.steps[rhs_step].offset}ULL, {step.offset}ULL,\n"
+                f"        {prod(b_dims)}LL, bg, {prod(m_dims)}LL, mg, {prod(n_dims)}LL, ng, {prod(k_dims)}LL, kg,\n"
+                f"        {alpha}, error, {i});\n"
+                "}"
+            )
+
+    # 1c. Materialized transpose with materialized input -> coalesced memcpy or 32x32 tile.
+    if node.op == "transpose" and not plan.steps[args[0]].virtual:
+        src_off = plan.steps[args[0]].offset
+        c_shape, c_axes = _coalesce_transpose(node.spec.shape, tuple(a["axes"]))
+        elem_bytes = node.spec.itemsize
+        if len(c_shape) <= 1 or c_axes == tuple(range(len(c_shape))):
+            total_bytes = node.spec.size * elem_bytes
+            return (
+                f"static void step_{i}(unsigned char* p, int*) noexcept {{\n"
+                f"    std::memcpy(p + {step.offset}ULL, p + {src_off}ULL, {total_bytes}ULL);\n"
+                "}"
+            )
+        if (
+            len(c_shape) == 2
+            and c_axes == (1, 0)
+            and c_shape[0] >= 16
+            and c_shape[1] >= 16
+        ):
+            return (
+                f"static void step_{i}(unsigned char* p, int*) noexcept {{\n"
+                f"    tiled_transpose_2d<{ty}>(p, {src_off}ULL, {step.offset}ULL, 1LL, {c_shape[0]}LL, {c_shape[1]}LL);\n"
+                "}"
+            )
+        if (
+            len(c_shape) == 3
+            and c_axes == (0, 2, 1)
+            and c_shape[1] >= 16
+            and c_shape[2] >= 16
+        ):
+            return (
+                f"static void step_{i}(unsigned char* p, int*) noexcept {{\n"
+                f"    tiled_transpose_2d<{ty}>(p, {src_off}ULL, {step.offset}ULL, {c_shape[0]}LL, {c_shape[1]}LL, {c_shape[2]}LL);\n"
+                "}"
+            )
+
+    # 1d. Materialized concat with all materialized inputs -> contiguous memcpy blocks.
+    if node.op == "concat" and all(not plan.steps[ch].virtual for ch in args):
+        shape, axis = node.spec.shape, a["axis"]
+        outer = prod(shape[:axis])
+        elem_bytes = node.spec.itemsize
+        inner_bytes = prod(shape[axis + 1 :]) * elem_bytes
+        row_bytes = shape[axis] * inner_bytes
+        copy_lines: list[str] = []
+        dst_off = int(step.offset)
+        for ch_step, child_node in zip(args, node.inputs, strict=True):
+            width_bytes = child_node.spec.shape[axis] * inner_bytes
+            if width_bytes:
+                src_off = int(plan.steps[ch_step].offset)
+                if outer == 1:
+                    copy_lines.append(
+                        f"    std::memcpy(p + {dst_off}ULL, p + {src_off}ULL, {width_bytes}ULL);"
+                    )
+                else:
+                    copy_lines += [
+                        f"    for (std::size_t blk = 0; blk < {outer}ULL; ++blk) {{",
+                        f"        std::memcpy(p + {dst_off}ULL + blk * {row_bytes}ULL, p + {src_off}ULL + blk * {width_bytes}ULL, {width_bytes}ULL);",
+                        "    }",
+                    ]
+            dst_off += width_bytes
+        return (
+            f"static void step_{i}(unsigned char* p, int*) noexcept {{\n"
+            f"    (void)p;\n"
+            f"{chr(10).join(copy_lines)}\n"
+            "}"
+        )
+
     # 2. runtime_indexed_scatter_add / runtime_indexed_max
     if node.op in ("runtime_indexed_scatter_add", "runtime_indexed_max"):
         is_max = node.op == "runtime_indexed_max"
@@ -650,6 +1008,7 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
     size_lit = _integer(node.spec.size, use_i32=use_i32)
     return (
         f"static inline {ty} eval_{i}(const unsigned char* p, I z, int* error) noexcept {{\n"
+        "(void)p; (void)z; (void)error;\n"
         f"{body}\n"
         "}\n"
         f"static void step_{i}(unsigned char* p, int* error) noexcept {{\n"
@@ -859,6 +1218,7 @@ using I = {index_ctype};
             body = _eval_body(plan, i, use_i32=use_i32)
             parts.append(
                 f"static inline {ty} read_{i}(const unsigned char* p, I z, int* error) noexcept {{\n"
+                "(void)p; (void)z; (void)error;\n"
                 f"{body}\n"
                 "}\n"
             )
