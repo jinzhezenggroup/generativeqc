@@ -319,14 +319,13 @@ inline void contract_2d(std::size_t rows, std::size_t columns, std::size_t reduc
     return;
   }
   const auto mul = [scale](double a, double b) noexcept -> double {
-    if constexpr (UnitScale) return a * b;
-    else return (scale * a) * b;
+    return UnitScale ? a * b : (scale * a) * b;
   };
   if (rows >= 4 && columns >= 4 && ((!left_col && !right_row) || (!left_row && !right_col))) {
     const std::size_t row_blocks = rows / 4;
     if (!left_col && !right_row) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (contract_parallel(rows, columns, reductions))
+#pragma omp parallel for schedule(static) if (row_blocks >= 2 && contract_parallel(rows, columns, reductions))
 #endif
       for (std::size_t block = 0; block < row_blocks; ++block) {
         const std::size_t r = block * 4;
@@ -374,7 +373,7 @@ inline void contract_2d(std::size_t rows, std::size_t columns, std::size_t reduc
       }
     } else {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (contract_parallel(rows, columns, reductions))
+#pragma omp parallel for schedule(static) if (row_blocks >= 2 && contract_parallel(rows, columns, reductions))
 #endif
       for (std::size_t block = 0; block < row_blocks; ++block) {
         const std::size_t r = block * 4;
@@ -708,12 +707,12 @@ inline bool aligned(const double* values) noexcept {
                 unit_flag = "true" if unit_scale else "false"
                 if has_batch:
                     lhs_arg = (
-                        f"({red_ext} ? {l_ptr} + batch * ({l_b}) : {l_ptr})"
+                        f"(({red_ext}) != 0 ? {l_ptr} + batch * ({l_b}) : {l_ptr})"
                         if l_b != "0"
                         else l_ptr
                     )
                     rhs_arg = (
-                        f"({red_ext} ? {r_ptr} + batch * ({r_b}) : {r_ptr})"
+                        f"(({red_ext}) != 0 ? {r_ptr} + batch * ({r_b}) : {r_ptr})"
                         if r_b != "0"
                         else r_ptr
                     )
@@ -843,9 +842,10 @@ inline bool aligned(const double* values) noexcept {
 
             # Division-free nested coordinate loops for transpose, broadcast,
             # reduce, and general multi-operand/higher-rank einsum nodes.
+            # Unconditionally wrap in a block (including rank-0 scalars where
+            # sizes[index] == 1) so per-node locals like `sum` never collide.
             rank = len(shape)
-            if rank > 0:
-                text.append(f" if (sizes[{index}]) {{")
+            text.append(f" if (sizes[{index}]) {{")
             for axis, extent in enumerate(shape):
                 indent_n = "  " + " " * axis
                 if axis == 0 and node.op in ("einsum", "reduce"):
@@ -944,8 +944,7 @@ inline bool aligned(const double* values) noexcept {
             text.append(f"{body_indent}value_{index}[{out_pos}] = {expression};")
             for axis in range(rank - 1, -1, -1):
                 text.append(f"{'  ' + ' ' * axis}}}")
-            if rank > 0:
-                text.append(" }")
+            text.append(" }")
             text.append(
                 f" if (!finite(value_{index}, sizes[{index}])) return Status::nonfinite;"
             )

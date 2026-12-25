@@ -70,7 +70,7 @@ __attribute__((target("avx2"))) inline void unit(
     std::size_t left_row, std::size_t left_column, std::size_t left_reduction, const double* right,
     std::size_t right_row, std::size_t right_column, std::size_t right_reduction,
     double* output) noexcept {
-  const auto scale_vec = _mm256_set1_pd(scale);
+  [[maybe_unused]] const auto scale_vec = Scaled ? _mm256_set1_pd(scale) : _mm256_setzero_pd();
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if (should_parallelize(rows, columns, reductions))
 #endif
@@ -124,10 +124,11 @@ __attribute__((target("avx2"))) inline void shared_rows(
   const auto separate_row = ShareLeft ? right_row : left_row;
   const auto separate_column = ShareLeft ? right_column : left_column;
   const auto separate_reduction = ShareLeft ? right_reduction : left_reduction;
-  const auto scale_vec = _mm256_set1_pd(scale);
+  [[maybe_unused]] const auto scale_vec = Scaled ? _mm256_set1_pd(scale) : _mm256_setzero_pd();
   const std::size_t row_blocks = rows / 4;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (should_parallelize(rows, columns, reductions))
+#pragma omp parallel for schedule(static) if (row_blocks >= 2 && \
+                                                  should_parallelize(rows, columns, reductions))
 #endif
   for (std::size_t block = 0; block < row_blocks; ++block) {
     const std::size_t row = block * 4;
@@ -140,7 +141,7 @@ __attribute__((target("avx2"))) inline void shared_rows(
       const auto shared_base0 = column * shared_column;
       const auto shared_base1 = (column + 4) * shared_column;
       const auto sep_base0 = row * separate_row + column * separate_column;
-      const auto sep_base1 = row * separate_row + (column + 4) * separate_column;
+      [[maybe_unused]] const auto sep_base1 = row * separate_row + (column + 4) * separate_column;
       for (std::size_t reduction = 0; reduction < reductions; ++reduction) {
         const auto sh_off = reduction * shared_reduction;
         const auto sp_off = reduction * separate_reduction;
