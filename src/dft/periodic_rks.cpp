@@ -1336,6 +1336,44 @@ bool integrate_periodic_pbe_rks(const core::PeriodicCell& cell,
   return true;
 }
 
+/** Compute symmetric outer product D = C[:, :ncols] * diag(weights) * C[:, :ncols]^T via BLAS3. */
+std::vector<double> weighted_symmetric_outer_real(const std::vector<double>& c_mat,
+                                                  const double* weights, double uniform_scale,
+                                                  std::size_t nbf, std::size_t nmo,
+                                                  std::size_t ncols) {
+  std::vector<double> d(nbf * nbf, 0.0);
+  if (nbf == 0u || ncols == 0u) return d;
+  std::vector<double> a(nbf * ncols);
+  std::vector<double> b(nbf * ncols);
+  for (std::size_t i = 0; i < nbf; ++i) {
+    const double* src = c_mat.data() + i * nmo;
+    double* dst_a = a.data() + i * ncols;
+    double* dst_b = b.data() + i * ncols;
+    if (weights != nullptr) {
+      for (std::size_t k = 0; k < ncols; ++k) {
+        const double val = src[k];
+        dst_a[k] = val;
+        dst_b[k] = (uniform_scale * weights[k]) * val;
+      }
+    } else {
+      for (std::size_t k = 0; k < ncols; ++k) {
+        const double val = src[k];
+        dst_a[k] = val;
+        dst_b[k] = uniform_scale * val;
+      }
+    }
+  }
+  tensor::cpu_gemm('N', 'T', nbf, nbf, ncols, b.data(), a.data(), d.data());
+  for (std::size_t i = 0; i < nbf; ++i) {
+    for (std::size_t j = 0; j < i; ++j) {
+      const double sym = 0.5 * (d[i * nbf + j] + d[j * nbf + i]);
+      d[i * nbf + j] = sym;
+      d[j * nbf + i] = sym;
+    }
+  }
+  return d;
+}
+
 /** Solve F C = S C e in canonical orthogonalized subspace X [nbf x nmo]. */
 void solve_canonical_roothaan(const std::vector<double>& fock, const std::vector<double>& x_mat,
                               std::size_t nbf, std::size_t nmo,
@@ -1343,24 +1381,15 @@ void solve_canonical_roothaan(const std::vector<double>& fock, const std::vector
                               std::vector<double>& coefficients) {
   // T = F * X  [nbf x nmo]
   std::vector<double> fx(nbf * nmo, 0.0);
-  for (std::size_t i = 0; i < nbf; ++i) {
-    const double* frow = fock.data() + i * nbf;
-    double* trow = fx.data() + i * nmo;
-    for (std::size_t k = 0; k < nbf; ++k) {
-      const double fik = frow[k];
-      if (fik == 0.0) continue;
-      const double* xrow = x_mat.data() + k * nmo;
-      for (std::size_t j = 0; j < nmo; ++j) trow[j] += fik * xrow[j];
-    }
-  }
+  tensor::cpu_gemm('N', 'N', nbf, nmo, nbf, fock.data(), x_mat.data(), fx.data());
   // F' = X^T * (F * X)  [nmo x nmo]
   scf::reference::Matrix f_prime(nmo * nmo, 0.0);
+  tensor::cpu_gemm('T', 'N', nmo, nmo, nbf, x_mat.data(), fx.data(), f_prime.data());
   for (std::size_t i = 0; i < nmo; ++i) {
-    for (std::size_t j = 0; j <= i; ++j) {
-      double acc = 0.0;
-      for (std::size_t k = 0; k < nbf; ++k) acc += x_mat[k * nmo + i] * fx[k * nmo + j];
-      f_prime[i * nmo + j] = acc;
-      f_prime[j * nmo + i] = acc;
+    for (std::size_t j = 0; j < i; ++j) {
+      const double sym = 0.5 * (f_prime[i * nmo + j] + f_prime[j * nmo + i]);
+      f_prime[i * nmo + j] = sym;
+      f_prime[j * nmo + i] = sym;
     }
   }
   const auto eig = scf::reference::symmetric_eigen(std::move(f_prime), nmo);
@@ -1368,86 +1397,35 @@ void solve_canonical_roothaan(const std::vector<double>& fock, const std::vector
 
   // C = X * C'  [nbf x nmo]
   coefficients.assign(nbf * nmo, 0.0);
-  for (std::size_t i = 0; i < nbf; ++i) {
-    const double* xrow = x_mat.data() + i * nmo;
-    double* crow = coefficients.data() + i * nmo;
-    for (std::size_t k = 0; k < nmo; ++k) {
-      const double xik = xrow[k];
-      if (xik == 0.0) continue;
-      const double* vrow = eig.vectors.data() + k * nmo;
-      for (std::size_t j = 0; j < nmo; ++j) crow[j] += xik * vrow[j];
-    }
-  }
+  tensor::cpu_gemm('N', 'N', nbf, nmo, nmo, x_mat.data(), eig.vectors.data(), coefficients.data());
 }
 
 std::vector<double> density_from_canonical_orbitals(const std::vector<double>& c_mat,
                                                     std::size_t nbf, std::size_t nmo,
                                                     std::size_t nocc) {
-  std::vector<double> d(nbf * nbf, 0.0);
-  for (std::size_t i = 0; i < nbf; ++i) {
-    const double* ci = c_mat.data() + i * nmo;
-    for (std::size_t j = 0; j <= i; ++j) {
-      const double* cj = c_mat.data() + j * nmo;
-      double acc = 0.0;
-      for (std::size_t k = 0; k < nocc; ++k) acc += ci[k] * cj[k];
-      d[i * nbf + j] = 2.0 * acc;
-      d[j * nbf + i] = 2.0 * acc;
-    }
-  }
-  return d;
+  return weighted_symmetric_outer_real(c_mat, nullptr, 2.0, nbf, nmo, nocc);
 }
 
 std::vector<double> energy_weighted_density_from_orbitals(const std::vector<double>& c_mat,
                                                           const std::vector<double>& eps,
                                                           std::size_t nbf, std::size_t nmo,
                                                           std::size_t nocc) {
-  std::vector<double> w(nbf * nbf, 0.0);
-  for (std::size_t i = 0; i < nbf; ++i) {
-    const double* ci = c_mat.data() + i * nmo;
-    for (std::size_t j = 0; j <= i; ++j) {
-      const double* cj = c_mat.data() + j * nmo;
-      double acc = 0.0;
-      for (std::size_t k = 0; k < nocc; ++k) acc += eps[k] * ci[k] * cj[k];
-      w[i * nbf + j] = 2.0 * acc;
-      w[j * nbf + i] = 2.0 * acc;
-    }
-  }
-  return w;
+  return weighted_symmetric_outer_real(c_mat, eps.data(), 2.0, nbf, nmo, nocc);
 }
 
 std::vector<double> density_from_occupations(const std::vector<double>& c_mat,
                                              const std::vector<double>& occ, std::size_t nbf,
                                              std::size_t nmo) {
-  std::vector<double> d(nbf * nbf, 0.0);
-  for (std::size_t i = 0; i < nbf; ++i) {
-    const double* ci = c_mat.data() + i * nmo;
-    for (std::size_t j = 0; j <= i; ++j) {
-      const double* cj = c_mat.data() + j * nmo;
-      double acc = 0.0;
-      for (std::size_t k = 0; k < nmo; ++k) acc += occ[k] * ci[k] * cj[k];
-      d[i * nbf + j] = acc;
-      d[j * nbf + i] = acc;
-    }
-  }
-  return d;
+  return weighted_symmetric_outer_real(c_mat, occ.data(), 1.0, nbf, nmo, nmo);
 }
 
 std::vector<double> energy_weighted_density_from_occupations(const std::vector<double>& c_mat,
                                                              const std::vector<double>& eps,
                                                              const std::vector<double>& occ,
                                                              std::size_t nbf, std::size_t nmo) {
-  std::vector<double> w(nbf * nbf, 0.0);
-  for (std::size_t i = 0; i < nbf; ++i) {
-    const double* ci = c_mat.data() + i * nmo;
-    for (std::size_t j = 0; j <= i; ++j) {
-      const double* cj = c_mat.data() + j * nmo;
-      double acc = 0.0;
-      for (std::size_t k = 0; k < nmo; ++k) acc += occ[k] * eps[k] * ci[k] * cj[k];
-      w[i * nbf + j] = acc;
-      w[j * nbf + i] = acc;
-    }
-  }
-  return w;
+  std::vector<double> weights(nmo);
+  for (std::size_t k = 0; k < nmo; ++k) weights[k] = occ[k] * eps[k];
+  return weighted_symmetric_outer_real(c_mat, weights.data(), 1.0, nbf, nmo, nmo);
 }
 
 /** Evaluate exact analytic periodic Becke XC nuclear gradient dE_xc/dR_I [3 * nat]
@@ -2144,181 +2122,177 @@ bool build_periodic_canonical_orthogonalizer_complex(
   return true;
 }
 
+/** Split complex matrix A into separate real and imaginary row-major buffers. */
+void split_complex_matrix(const std::vector<std::complex<double>>& src, std::vector<double>& re,
+                          std::vector<double>& im) {
+  const std::size_t n = src.size();
+  re.resize(n);
+  im.resize(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    re[i] = src[i].real();
+    im[i] = src[i].imag();
+  }
+}
+
+/** Complex matrix product C = A * B ([m x k] * [k x n]) via split real/imag BLAS3 cpu_gemm. */
+std::vector<std::complex<double>> complex_gemm_nn(const std::vector<std::complex<double>>& a,
+                                                  const std::vector<std::complex<double>>& b,
+                                                  std::size_t m, std::size_t n, std::size_t k) {
+  std::vector<std::complex<double>> c(m * n, {0.0, 0.0});
+  if (m == 0u || n == 0u || k == 0u) return c;
+  std::vector<double> ar, ai, br, bi;
+  split_complex_matrix(a, ar, ai);
+  split_complex_matrix(b, br, bi);
+  std::vector<double> cr(m * n, 0.0), ci(m * n, 0.0);
+  tensor::cpu_gemm('N', 'N', m, n, k, ar.data(), br.data(), cr.data(), 1.0, 0.0);
+  tensor::cpu_gemm('N', 'N', m, n, k, ai.data(), bi.data(), cr.data(), -1.0, 1.0);
+  tensor::cpu_gemm('N', 'N', m, n, k, ar.data(), bi.data(), ci.data(), 1.0, 0.0);
+  tensor::cpu_gemm('N', 'N', m, n, k, ai.data(), br.data(), ci.data(), 1.0, 1.0);
+  for (std::size_t i = 0; i < m * n; ++i) c[i] = {cr[i], ci[i]};
+  return c;
+}
+
+/** Complex matrix product C = A^H * B (A is [k x m], B is [k x n]) via split real/imag BLAS3. */
+std::vector<std::complex<double>> complex_gemm_cn(const std::vector<std::complex<double>>& a,
+                                                  const std::vector<std::complex<double>>& b,
+                                                  std::size_t m, std::size_t n, std::size_t k) {
+  std::vector<std::complex<double>> c(m * n, {0.0, 0.0});
+  if (m == 0u || n == 0u || k == 0u) return c;
+  std::vector<double> ar, ai, br, bi;
+  split_complex_matrix(a, ar, ai);
+  split_complex_matrix(b, br, bi);
+  std::vector<double> cr(m * n, 0.0), ci(m * n, 0.0);
+  tensor::cpu_gemm('T', 'N', m, n, k, ar.data(), br.data(), cr.data(), 1.0, 0.0);
+  tensor::cpu_gemm('T', 'N', m, n, k, ai.data(), bi.data(), cr.data(), 1.0, 1.0);
+  tensor::cpu_gemm('T', 'N', m, n, k, ar.data(), bi.data(), ci.data(), 1.0, 0.0);
+  tensor::cpu_gemm('T', 'N', m, n, k, ai.data(), br.data(), ci.data(), -1.0, 1.0);
+  for (std::size_t i = 0; i < m * n; ++i) c[i] = {cr[i], ci[i]};
+  return c;
+}
+
+/** Hermitian outer product D = C[:, :ncols] * diag(weights) * C[:, :ncols]^H via BLAS3. */
+std::vector<std::complex<double>> weighted_hermitian_outer_complex(
+    const std::vector<std::complex<double>>& coeff, const double* weights, double uniform_scale,
+    std::size_t nbf, std::size_t nmo, std::size_t ncols) {
+  std::vector<std::complex<double>> d(nbf * nbf, {0.0, 0.0});
+  if (nbf == 0u || ncols == 0u) return d;
+  std::vector<double> ar(nbf * ncols), ai(nbf * ncols), br(nbf * ncols), bi(nbf * ncols);
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    const auto* cmu = coeff.data() + mu * nmo;
+    double* dst_ar = ar.data() + mu * ncols;
+    double* dst_ai = ai.data() + mu * ncols;
+    double* dst_br = br.data() + mu * ncols;
+    double* dst_bi = bi.data() + mu * ncols;
+    if (weights != nullptr) {
+      for (std::size_t o = 0; o < ncols; ++o) {
+        const double w = uniform_scale * weights[o];
+        dst_ar[o] = cmu[o].real();
+        dst_ai[o] = cmu[o].imag();
+        dst_br[o] = w * dst_ar[o];
+        dst_bi[o] = w * dst_ai[o];
+      }
+    } else {
+      for (std::size_t o = 0; o < ncols; ++o) {
+        dst_ar[o] = cmu[o].real();
+        dst_ai[o] = cmu[o].imag();
+        dst_br[o] = uniform_scale * dst_ar[o];
+        dst_bi[o] = uniform_scale * dst_ai[o];
+      }
+    }
+  }
+  std::vector<double> dr(nbf * nbf, 0.0), di(nbf * nbf, 0.0);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, ncols, br.data(), ar.data(), dr.data(), 1.0, 0.0);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, ncols, bi.data(), ai.data(), dr.data(), 1.0, 1.0);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, ncols, bi.data(), ar.data(), di.data(), 1.0, 0.0);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, ncols, br.data(), ai.data(), di.data(), -1.0, 1.0);
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    d[mu * nbf + mu] = {dr[mu * nbf + mu], 0.0};
+    for (std::size_t nu = 0; nu < mu; ++nu) {
+      const std::complex<double> val{0.5 * (dr[mu * nbf + nu] + dr[nu * nbf + mu]),
+                                     0.5 * (di[mu * nbf + nu] - di[nu * nbf + mu])};
+      d[mu * nbf + nu] = val;
+      d[nu * nbf + mu] = std::conj(val);
+    }
+  }
+  return d;
+}
+
+/** Hermitian sandwich A * B * A for [nbf x nbf] Hermitian complex matrices via BLAS3. */
+std::vector<std::complex<double>> hermitian_sandwich_complex(
+    const std::vector<std::complex<double>>& a, const std::vector<std::complex<double>>& b,
+    std::size_t nbf) {
+  const auto ab = complex_gemm_nn(a, b, nbf, nbf, nbf);
+  auto out = complex_gemm_nn(ab, a, nbf, nbf, nbf);
+  for (std::size_t i = 0; i < nbf; ++i) {
+    out[i * nbf + i] = {out[i * nbf + i].real(), 0.0};
+    for (std::size_t j = 0; j < i; ++j) {
+      const auto sym = 0.5 * (out[i * nbf + j] + std::conj(out[j * nbf + i]));
+      out[i * nbf + j] = sym;
+      out[j * nbf + i] = std::conj(sym);
+    }
+  }
+  return out;
+}
+
 void solve_canonical_roothaan_complex(const std::vector<std::complex<double>>& fock,
                                       const std::vector<std::complex<double>>& x_mat,
                                       std::size_t nbf, std::size_t nmo,
                                       std::vector<double>& orbital_energies,
                                       std::vector<std::complex<double>>& coefficients) {
   // FX = F * X  [nbf x nmo]
-  std::vector<std::complex<double>> fx(nbf * nmo, {0.0, 0.0});
-  for (std::size_t i = 0; i < nbf; ++i) {
-    const auto* frow = fock.data() + i * nbf;
-    auto* trow = fx.data() + i * nmo;
-    for (std::size_t k = 0; k < nbf; ++k) {
-      const auto fik = frow[k];
-      if (fik.real() == 0.0 && fik.imag() == 0.0) continue;
-      const auto* xrow = x_mat.data() + k * nmo;
-      for (std::size_t j = 0; j < nmo; ++j) trow[j] += fik * xrow[j];
-    }
-  }
+  const auto fx = complex_gemm_nn(fock, x_mat, nbf, nmo, nbf);
   // F' = X^dagger * FX  [nmo x nmo]
-  std::vector<std::complex<double>> fprime(nmo * nmo, {0.0, 0.0});
+  auto fprime = complex_gemm_cn(x_mat, fx, nmo, nmo, nbf);
   for (std::size_t i = 0; i < nmo; ++i) {
-    for (std::size_t j = 0; j <= i; ++j) {
-      std::complex<double> acc{0.0, 0.0};
-      for (std::size_t k = 0; k < nbf; ++k) {
-        acc += std::conj(x_mat[k * nmo + i]) * fx[k * nmo + j];
-      }
-      if (i == j) {
-        fprime[i * nmo + i] = {acc.real(), 0.0};
-      } else {
-        fprime[i * nmo + j] = acc;
-        fprime[j * nmo + i] = std::conj(acc);
-      }
+    fprime[i * nmo + i] = {fprime[i * nmo + i].real(), 0.0};
+    for (std::size_t j = 0; j < i; ++j) {
+      const auto sym = 0.5 * (fprime[i * nmo + j] + std::conj(fprime[j * nmo + i]));
+      fprime[i * nmo + j] = sym;
+      fprime[j * nmo + i] = std::conj(sym);
     }
   }
   const auto eig = hermitian_eigen(std::move(fprime), nmo);
   orbital_energies = eig.values;
   // C = X * V  [nbf x nmo]
-  coefficients.assign(nbf * nmo, {0.0, 0.0});
-  for (std::size_t i = 0; i < nbf; ++i) {
-    const auto* xrow = x_mat.data() + i * nmo;
-    auto* crow = coefficients.data() + i * nmo;
-    for (std::size_t k = 0; k < nmo; ++k) {
-      const auto xik = xrow[k];
-      if (xik.real() == 0.0 && xik.imag() == 0.0) continue;
-      const auto* vrow = eig.vectors.data() + k * nmo;
-      for (std::size_t j = 0; j < nmo; ++j) crow[j] += xik * vrow[j];
-    }
-  }
+  coefficients = complex_gemm_nn(x_mat, eig.vectors, nbf, nmo, nmo);
 }
 
 std::vector<std::complex<double>> density_from_canonical_orbitals_complex(
     const std::vector<std::complex<double>>& coeff, std::size_t nbf, std::size_t nmo,
     std::size_t nocc) {
-  std::vector<std::complex<double>> d(nbf * nbf, {0.0, 0.0});
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    const auto* cmu = coeff.data() + mu * nmo;
-    for (std::size_t nu = 0; nu <= mu; ++nu) {
-      const auto* cnu = coeff.data() + nu * nmo;
-      std::complex<double> acc{0.0, 0.0};
-      for (std::size_t o = 0; o < nocc; ++o) acc += cmu[o] * std::conj(cnu[o]);
-      const auto val = 2.0 * acc;
-      if (mu == nu) {
-        d[mu * nbf + mu] = {val.real(), 0.0};
-      } else {
-        d[mu * nbf + nu] = val;
-        d[nu * nbf + mu] = std::conj(val);
-      }
-    }
-  }
-  return d;
+  return weighted_hermitian_outer_complex(coeff, nullptr, 2.0, nbf, nmo, nocc);
 }
 
 std::vector<std::complex<double>> energy_weighted_density_complex(
     const std::vector<std::complex<double>>& coeff, const std::vector<double>& eps, std::size_t nbf,
     std::size_t nmo, std::size_t nocc) {
-  std::vector<std::complex<double>> w(nbf * nbf, {0.0, 0.0});
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    const auto* cmu = coeff.data() + mu * nmo;
-    for (std::size_t nu = 0; nu <= mu; ++nu) {
-      const auto* cnu = coeff.data() + nu * nmo;
-      std::complex<double> acc{0.0, 0.0};
-      for (std::size_t o = 0; o < nocc; ++o) acc += eps[o] * cmu[o] * std::conj(cnu[o]);
-      const auto val = 2.0 * acc;
-      if (mu == nu) {
-        w[mu * nbf + mu] = {val.real(), 0.0};
-      } else {
-        w[mu * nbf + nu] = val;
-        w[nu * nbf + mu] = std::conj(val);
-      }
-    }
-  }
-  return w;
+  return weighted_hermitian_outer_complex(coeff, eps.data(), 2.0, nbf, nmo, nocc);
 }
 
 std::vector<std::complex<double>> density_from_occupations_complex(
     const std::vector<std::complex<double>>& coeff, const std::vector<double>& occ, std::size_t nbf,
     std::size_t nmo) {
-  std::vector<std::complex<double>> d(nbf * nbf, {0.0, 0.0});
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    const auto* cmu = coeff.data() + mu * nmo;
-    for (std::size_t nu = 0; nu <= mu; ++nu) {
-      const auto* cnu = coeff.data() + nu * nmo;
-      std::complex<double> acc{0.0, 0.0};
-      for (std::size_t o = 0; o < nmo; ++o) acc += occ[o] * cmu[o] * std::conj(cnu[o]);
-      if (mu == nu) {
-        d[mu * nbf + mu] = {acc.real(), 0.0};
-      } else {
-        d[mu * nbf + nu] = acc;
-        d[nu * nbf + mu] = std::conj(acc);
-      }
-    }
-  }
-  return d;
+  return weighted_hermitian_outer_complex(coeff, occ.data(), 1.0, nbf, nmo, nmo);
 }
 
 std::vector<std::complex<double>> energy_weighted_density_occupations_complex(
     const std::vector<std::complex<double>>& coeff, const std::vector<double>& eps,
     const std::vector<double>& occ, std::size_t nbf, std::size_t nmo) {
-  std::vector<std::complex<double>> w(nbf * nbf, {0.0, 0.0});
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    const auto* cmu = coeff.data() + mu * nmo;
-    for (std::size_t nu = 0; nu <= mu; ++nu) {
-      const auto* cnu = coeff.data() + nu * nmo;
-      std::complex<double> acc{0.0, 0.0};
-      for (std::size_t o = 0; o < nmo; ++o) acc += (occ[o] * eps[o]) * cmu[o] * std::conj(cnu[o]);
-      if (mu == nu) {
-        w[mu * nbf + mu] = {acc.real(), 0.0};
-      } else {
-        w[mu * nbf + nu] = acc;
-        w[nu * nbf + mu] = std::conj(acc);
-      }
-    }
-  }
-  return w;
+  std::vector<double> weights(nmo);
+  for (std::size_t o = 0; o < nmo; ++o) weights[o] = occ[o] * eps[o];
+  return weighted_hermitian_outer_complex(coeff, weights.data(), 1.0, nbf, nmo, nmo);
 }
 
 std::vector<std::complex<double>> density_from_canonical_orbitals_spin_complex(
     const std::vector<std::complex<double>>& coeff, std::size_t nbf, std::size_t nmo,
     std::size_t nocc) {
-  std::vector<std::complex<double>> d(nbf * nbf, {0.0, 0.0});
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    const auto* cmu = coeff.data() + mu * nmo;
-    for (std::size_t nu = 0; nu <= mu; ++nu) {
-      const auto* cnu = coeff.data() + nu * nmo;
-      std::complex<double> acc{0.0, 0.0};
-      for (std::size_t o = 0; o < nocc; ++o) acc += cmu[o] * std::conj(cnu[o]);
-      if (mu == nu) {
-        d[mu * nbf + mu] = {acc.real(), 0.0};
-      } else {
-        d[mu * nbf + nu] = acc;
-        d[nu * nbf + mu] = std::conj(acc);
-      }
-    }
-  }
-  return d;
+  return weighted_hermitian_outer_complex(coeff, nullptr, 1.0, nbf, nmo, nocc);
 }
 
 std::vector<std::complex<double>> energy_weighted_density_spin_complex(
     const std::vector<std::complex<double>>& coeff, const std::vector<double>& eps, std::size_t nbf,
     std::size_t nmo, std::size_t nocc) {
-  std::vector<std::complex<double>> w(nbf * nbf, {0.0, 0.0});
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    const auto* cmu = coeff.data() + mu * nmo;
-    for (std::size_t nu = 0; nu <= mu; ++nu) {
-      const auto* cnu = coeff.data() + nu * nmo;
-      std::complex<double> acc{0.0, 0.0};
-      for (std::size_t o = 0; o < nocc; ++o) acc += eps[o] * cmu[o] * std::conj(cnu[o]);
-      if (mu == nu) {
-        w[mu * nbf + mu] = {acc.real(), 0.0};
-      } else {
-        w[mu * nbf + nu] = acc;
-        w[nu * nbf + mu] = std::conj(acc);
-      }
-    }
-  }
-  return w;
+  return weighted_hermitian_outer_complex(coeff, eps.data(), 1.0, nbf, nmo, nocc);
 }
 
 /** Real trace Re(Tr[A * B]) = sum_{mu, nu} Re(A_{nu, mu} * B_{mu, nu}) = sum Re(A*_{mu,nu}
@@ -2336,22 +2310,8 @@ double trace_product_hermitian(const std::vector<std::complex<double>>& a,
 std::vector<std::complex<double>> commutator_residual_complex(
     const std::vector<std::complex<double>>& f, const std::vector<std::complex<double>>& d,
     const std::vector<std::complex<double>>& s, std::size_t n) {
-  std::vector<std::complex<double>> fd(n * n, {0.0, 0.0});
-  for (std::size_t i = 0; i < n; ++i) {
-    for (std::size_t k = 0; k < n; ++k) {
-      const auto fik = f[i * n + k];
-      if (fik.real() == 0.0 && fik.imag() == 0.0) continue;
-      for (std::size_t j = 0; j < n; ++j) fd[i * n + j] += fik * d[k * n + j];
-    }
-  }
-  std::vector<std::complex<double>> fds(n * n, {0.0, 0.0});
-  for (std::size_t i = 0; i < n; ++i) {
-    for (std::size_t k = 0; k < n; ++k) {
-      const auto fdik = fd[i * n + k];
-      if (fdik.real() == 0.0 && fdik.imag() == 0.0) continue;
-      for (std::size_t j = 0; j < n; ++j) fds[i * n + j] += fdik * s[k * n + j];
-    }
-  }
+  const auto fd = complex_gemm_nn(f, d, n, n, n);
+  const auto fds = complex_gemm_nn(fd, s, n, n, n);
   // Since F, D, S are Hermitian, (S D F) = (F D S)^dagger!
   std::vector<std::complex<double>> res(n * n, {0.0, 0.0});
   for (std::size_t i = 0; i < n; ++i) {
@@ -3951,35 +3911,7 @@ bool run_periodic_kpoints_rks_cpu_impl(const core::PeriodicCell& cell,
 
   auto triple_hermitian_complex = [nbf](const std::vector<std::complex<double>>& a,
                                         const std::vector<std::complex<double>>& b) {
-    std::vector<std::complex<double>> ab(nbf * nbf, {0.0, 0.0});
-    for (std::size_t i = 0; i < nbf; ++i) {
-      for (std::size_t k = 0; k < nbf; ++k) {
-        const auto aik = a[i * nbf + k];
-        if (aik == std::complex<double>{0.0, 0.0}) continue;
-        for (std::size_t j = 0; j < nbf; ++j) {
-          ab[i * nbf + j] += aik * b[k * nbf + j];
-        }
-      }
-    }
-    std::vector<std::complex<double>> out(nbf * nbf, {0.0, 0.0});
-    for (std::size_t i = 0; i < nbf; ++i) {
-      for (std::size_t k = 0; k < nbf; ++k) {
-        const auto abik = ab[i * nbf + k];
-        if (abik == std::complex<double>{0.0, 0.0}) continue;
-        for (std::size_t j = 0; j < nbf; ++j) {
-          out[i * nbf + j] += abik * a[k * nbf + j];
-        }
-      }
-    }
-    for (std::size_t i = 0; i < nbf; ++i) {
-      out[i * nbf + i] = {out[i * nbf + i].real(), 0.0};
-      for (std::size_t j = 0; j < i; ++j) {
-        const auto sym = 0.5 * (out[i * nbf + j] + std::conj(out[j * nbf + i]));
-        out[i * nbf + j] = sym;
-        out[j * nbf + i] = std::conj(sym);
-      }
-    }
-    return out;
+    return hermitian_sandwich_complex(a, b, nbf);
   };
 
   PeriodicUnitCellGrid grid;
@@ -4434,35 +4366,7 @@ bool run_periodic_kpoints_uks_cpu_impl(const core::PeriodicCell& cell,
 
   auto triple_hermitian_complex = [nbf](const std::vector<std::complex<double>>& a,
                                         const std::vector<std::complex<double>>& b) {
-    std::vector<std::complex<double>> ab(nbf * nbf, {0.0, 0.0});
-    for (std::size_t i = 0; i < nbf; ++i) {
-      for (std::size_t k = 0; k < nbf; ++k) {
-        const auto aik = a[i * nbf + k];
-        if (aik == std::complex<double>{0.0, 0.0}) continue;
-        for (std::size_t j = 0; j < nbf; ++j) {
-          ab[i * nbf + j] += aik * b[k * nbf + j];
-        }
-      }
-    }
-    std::vector<std::complex<double>> out(nbf * nbf, {0.0, 0.0});
-    for (std::size_t i = 0; i < nbf; ++i) {
-      for (std::size_t k = 0; k < nbf; ++k) {
-        const auto abik = ab[i * nbf + k];
-        if (abik == std::complex<double>{0.0, 0.0}) continue;
-        for (std::size_t j = 0; j < nbf; ++j) {
-          out[i * nbf + j] += abik * a[k * nbf + j];
-        }
-      }
-    }
-    for (std::size_t i = 0; i < nbf; ++i) {
-      out[i * nbf + i] = {out[i * nbf + i].real(), 0.0};
-      for (std::size_t j = 0; j < i; ++j) {
-        const auto sym = 0.5 * (out[i * nbf + j] + std::conj(out[j * nbf + i]));
-        out[i * nbf + j] = sym;
-        out[j * nbf + i] = std::conj(sym);
-      }
-    }
-    return out;
+    return hermitian_sandwich_complex(a, b, nbf);
   };
 
   PeriodicUnitCellGrid grid;
@@ -6614,16 +6518,14 @@ bool evaluate_periodic_becke_xc_qpoint_skeleton_cpu(
 
         for (const auto& prim : sh.primitives) {
           const double a = prim.exponent;
-          const double ex = std::exp(-a * dx * dx);
-          const double ey = std::exp(-a * dy * dy);
-          const double ez = std::exp(-a * dz * dz);
-          const double ccoef = prim.coefficient;
+          const double ccoef = prim.coefficient * std::exp(-a * r2);
+          if (ccoef == 0.0) continue;
           for (std::size_t c = 0; c < ncart; ++c) {
             const auto& lc = sh.cart_components[c];
             double fx[4], fy[4], fz[4];
-            gauss_1d_derivs_0123(lc[0], a, dx, ex, fx);
-            gauss_1d_derivs_0123(lc[1], a, dy, ey, fy);
-            gauss_1d_derivs_0123(lc[2], a, dz, ez, fz);
+            gauss_1d_derivs_0123(lc[0], a, dx, 1.0, fx);
+            gauss_1d_derivs_0123(lc[1], a, dy, 1.0, fy);
+            gauss_1d_derivs_0123(lc[2], a, dz, 1.0, fz);
             c_0[c] += ccoef * fx[0] * fy[0] * fz[0];
             c_1[0u * ncart + c] += ccoef * fx[1] * fy[0] * fz[0];
             c_1[1u * ncart + c] += ccoef * fx[0] * fy[1] * fz[0];
