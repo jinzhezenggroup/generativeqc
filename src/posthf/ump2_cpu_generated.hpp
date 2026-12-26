@@ -16,89 +16,73 @@ struct Ump2CpuPlan {
 };
 // TensorIR equation 3941fc92696729f5febb65057fcfccdfd5b68f57115c2c3d9883f26a401f0356
 inline void ump2_tile_alpha_alpha(const double* const* inputs, double* const* outputs) {
-  const double* v0 = inputs[0];
+  (void)inputs;
+  (void)outputs;
+  const double* const v0 = inputs[0];
   if (!v0) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v0[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v1 = inputs[1];
+  if (!std::isfinite(v0[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v1 = inputs[1];
   if (!v1) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v1[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v2 = inputs[2];
+  if (!std::isfinite(v1[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v2 = inputs[2];
   if (!v2) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v2[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v3 = inputs[3];
+  if (!std::isfinite(v2[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v3 = inputs[3];
   if (!v3) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v3[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v4 = inputs[4];
+  if (!std::isfinite(v3[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v4 = inputs[4];
   if (!v4) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v4[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v5 = inputs[5];
+  if (!std::isfinite(v4[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v5 = inputs[5];
   if (!v5) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v5[z])) throw std::runtime_error("nonfinite TensorIR input");
-  std::vector<double> storage6(1);
-  double* v6 = storage6.data();
-  for (size_t z = 0; z < 1; ++z) v6[z] = v1[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v6[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage7(1);
-  double* v7 = storage7.data();
-  for (size_t z = 0; z < 1; ++z)
-    v7[z] = (0x1.0000000000000p+0 * v5[z]) + (-0x1.0000000000000p+0 * v3[z]);
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v7[z])) throw std::runtime_error("nonfinite TensorIR add");
-  std::vector<double> storage8(1);
-  double* v8 = storage8.data();
-  for (size_t z = 0; z < 1; ++z) v8[z] = v0[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v8[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage9(1);
-  double* v9 = storage9.data();
-  for (size_t z = 0; z < 1; ++z) v9[z] = v4[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v9[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage10(1);
-  double* v10 = storage10.data();
-  for (size_t z = 0; z < 1; ++z) v10[z] = v2[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v10[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage11(1);
-  double* v11 = storage11.data();
-  for (size_t z = 0; z < 1; ++z)
-    v11[z] = (0x1.0000000000000p+0 * v9[z]) + (0x1.0000000000000p+0 * v10[z]) +
-             (-0x1.0000000000000p+0 * v6[z]) + (-0x1.0000000000000p+0 * v8[z]);
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v11[z])) throw std::runtime_error("nonfinite TensorIR add");
-  std::vector<double> storage12(1);
-  double* v12 = storage12.data();
-  for (size_t z = 0; z < 1; ++z)
-    if (v11[z] == 0) throw std::runtime_error("zero tensor denominator");
-  for (size_t z = 0; z < 1; ++z) v12[z] = v7[z] / v11[z];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v12[z])) throw std::runtime_error("nonfinite TensorIR divide");
-  std::vector<double> storage13(1);
-  double* v13 = storage13.data();
-  for (size_t z = 0; z < 1; ++z) v13[z] = v12[z] * v7[z];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v13[z])) throw std::runtime_error("nonfinite TensorIR multiply");
-  std::vector<double> storage14(1);
-  double* v14 = storage14.data();
-  for (size_t q = 0; q < 1; ++q) {
-    v14[0] += v13[q];
-    if (!std::isfinite(v14[0])) throw std::runtime_error("nonfinite tensor reduction");
+  if (!std::isfinite(v5[0])) throw std::runtime_error("nonfinite TensorIR input");
+  double s14 = 0.0;
+  double s15 = 0.0;
+  {
+    unsigned long long bad_0 = 0ULL;
+    const double b6 = v1[0];
+    const double b8 = v0[0];
+    const double b9 = v4[0];
+    const double b10 = v2[0];
+    double fv7 = 0.0;
+    fv7 += v5[0];
+    fv7 += (-(v3[0]));
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv7)) << 0u;
+    double fv11 = 0.0;
+    fv11 += b9;
+    fv11 += b10;
+    fv11 += (-(b6));
+    fv11 += (-(b8));
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv11)) << 1u;
+    const double den12 = fv11;
+    const int zden12 = (den12 == 0.0);
+    bad_0 |= static_cast<unsigned long long>(zden12) << 2u;
+    const double fv12 = fv7 / (zden12 ? 1.0 : den12);
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv12)) << 3u;
+    const double fv13 = fv12 * fv7;
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv13)) << 4u;
+    s14 += fv13;
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(s14)) << 5u;
+    if (bad_0) {
+      if (bad_0 & (1ULL << 0u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 1u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 2u)) throw std::runtime_error("zero tensor denominator");
+      if (bad_0 & (1ULL << 3u)) throw std::runtime_error("nonfinite TensorIR divide");
+      if (bad_0 & (1ULL << 4u)) throw std::runtime_error("nonfinite TensorIR multiply");
+      if (bad_0 & (1ULL << 5u)) throw std::runtime_error("nonfinite tensor reduction");
+    }
   }
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v14[z])) throw std::runtime_error("nonfinite TensorIR reduce");
-  std::vector<double> storage15(1);
-  double* v15 = storage15.data();
-  for (size_t z = 0; z < 1; ++z) v15[z] = (0x1.0000000000000p-2 * v14[z]);
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v15[z])) throw std::runtime_error("nonfinite TensorIR add");
-  std::copy_n(v15, 1, outputs[0]);
+  {
+    unsigned long long bad_0 = 0ULL;
+    double fv15 = 0.0;
+    fv15 += (0x1.0000000000000p-2 * (s14));
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv15)) << 0u;
+    s15 = fv15;
+    if (bad_0) {
+      if (bad_0 & (1ULL << 0u)) throw std::runtime_error("nonfinite TensorIR add");
+    }
+  }
+  outputs[0][0] = s15;
 }
 
 inline void ump2_run_alpha_alpha(double g, double x, double ei, double ej, double ea, double eb,
@@ -109,89 +93,73 @@ inline void ump2_run_alpha_alpha(double g, double x, double ei, double ej, doubl
 }
 // TensorIR equation 615228b15a06c1219a3daf3e54a4a0ab5ebb50cb73c418745f057f33a47eeab7
 inline void ump2_tile_beta_beta(const double* const* inputs, double* const* outputs) {
-  const double* v0 = inputs[0];
+  (void)inputs;
+  (void)outputs;
+  const double* const v0 = inputs[0];
   if (!v0) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v0[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v1 = inputs[1];
+  if (!std::isfinite(v0[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v1 = inputs[1];
   if (!v1) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v1[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v2 = inputs[2];
+  if (!std::isfinite(v1[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v2 = inputs[2];
   if (!v2) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v2[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v3 = inputs[3];
+  if (!std::isfinite(v2[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v3 = inputs[3];
   if (!v3) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v3[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v4 = inputs[4];
+  if (!std::isfinite(v3[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v4 = inputs[4];
   if (!v4) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v4[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v5 = inputs[5];
+  if (!std::isfinite(v4[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v5 = inputs[5];
   if (!v5) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v5[z])) throw std::runtime_error("nonfinite TensorIR input");
-  std::vector<double> storage6(1);
-  double* v6 = storage6.data();
-  for (size_t z = 0; z < 1; ++z)
-    v6[z] = (0x1.0000000000000p+0 * v2[z]) + (-0x1.0000000000000p+0 * v1[z]);
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v6[z])) throw std::runtime_error("nonfinite TensorIR add");
-  std::vector<double> storage7(1);
-  double* v7 = storage7.data();
-  for (size_t z = 0; z < 1; ++z) v7[z] = v3[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v7[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage8(1);
-  double* v8 = storage8.data();
-  for (size_t z = 0; z < 1; ++z) v8[z] = v4[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v8[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage9(1);
-  double* v9 = storage9.data();
-  for (size_t z = 0; z < 1; ++z) v9[z] = v0[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v9[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage10(1);
-  double* v10 = storage10.data();
-  for (size_t z = 0; z < 1; ++z) v10[z] = v5[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v10[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage11(1);
-  double* v11 = storage11.data();
-  for (size_t z = 0; z < 1; ++z)
-    v11[z] = (0x1.0000000000000p+0 * v10[z]) + (0x1.0000000000000p+0 * v9[z]) +
-             (-0x1.0000000000000p+0 * v7[z]) + (-0x1.0000000000000p+0 * v8[z]);
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v11[z])) throw std::runtime_error("nonfinite TensorIR add");
-  std::vector<double> storage12(1);
-  double* v12 = storage12.data();
-  for (size_t z = 0; z < 1; ++z)
-    if (v11[z] == 0) throw std::runtime_error("zero tensor denominator");
-  for (size_t z = 0; z < 1; ++z) v12[z] = v6[z] / v11[z];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v12[z])) throw std::runtime_error("nonfinite TensorIR divide");
-  std::vector<double> storage13(1);
-  double* v13 = storage13.data();
-  for (size_t z = 0; z < 1; ++z) v13[z] = v12[z] * v6[z];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v13[z])) throw std::runtime_error("nonfinite TensorIR multiply");
-  std::vector<double> storage14(1);
-  double* v14 = storage14.data();
-  for (size_t q = 0; q < 1; ++q) {
-    v14[0] += v13[q];
-    if (!std::isfinite(v14[0])) throw std::runtime_error("nonfinite tensor reduction");
+  if (!std::isfinite(v5[0])) throw std::runtime_error("nonfinite TensorIR input");
+  double s14 = 0.0;
+  double s15 = 0.0;
+  {
+    unsigned long long bad_0 = 0ULL;
+    const double b7 = v3[0];
+    const double b8 = v4[0];
+    const double b9 = v0[0];
+    const double b10 = v5[0];
+    double fv6 = 0.0;
+    fv6 += v2[0];
+    fv6 += (-(v1[0]));
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv6)) << 0u;
+    double fv11 = 0.0;
+    fv11 += b10;
+    fv11 += b9;
+    fv11 += (-(b7));
+    fv11 += (-(b8));
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv11)) << 1u;
+    const double den12 = fv11;
+    const int zden12 = (den12 == 0.0);
+    bad_0 |= static_cast<unsigned long long>(zden12) << 2u;
+    const double fv12 = fv6 / (zden12 ? 1.0 : den12);
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv12)) << 3u;
+    const double fv13 = fv12 * fv6;
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv13)) << 4u;
+    s14 += fv13;
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(s14)) << 5u;
+    if (bad_0) {
+      if (bad_0 & (1ULL << 0u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 1u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 2u)) throw std::runtime_error("zero tensor denominator");
+      if (bad_0 & (1ULL << 3u)) throw std::runtime_error("nonfinite TensorIR divide");
+      if (bad_0 & (1ULL << 4u)) throw std::runtime_error("nonfinite TensorIR multiply");
+      if (bad_0 & (1ULL << 5u)) throw std::runtime_error("nonfinite tensor reduction");
+    }
   }
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v14[z])) throw std::runtime_error("nonfinite TensorIR reduce");
-  std::vector<double> storage15(1);
-  double* v15 = storage15.data();
-  for (size_t z = 0; z < 1; ++z) v15[z] = (0x1.0000000000000p-2 * v14[z]);
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v15[z])) throw std::runtime_error("nonfinite TensorIR add");
-  std::copy_n(v15, 1, outputs[0]);
+  {
+    unsigned long long bad_0 = 0ULL;
+    double fv15 = 0.0;
+    fv15 += (0x1.0000000000000p-2 * (s14));
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv15)) << 0u;
+    s15 = fv15;
+    if (bad_0) {
+      if (bad_0 & (1ULL << 0u)) throw std::runtime_error("nonfinite TensorIR add");
+    }
+  }
+  outputs[0][0] = s15;
 }
 
 inline void ump2_run_beta_beta(double g, double x, double ei, double ej, double ea, double eb,
@@ -202,74 +170,54 @@ inline void ump2_run_beta_beta(double g, double x, double ei, double ej, double 
 }
 // TensorIR equation 90e184b88ef49d9965c5ea7e4c9c27174ea82d0060dfb3709b139b5209247288
 inline void ump2_tile_alpha_beta(const double* const* inputs, double* const* outputs) {
-  const double* v0 = inputs[0];
+  (void)inputs;
+  (void)outputs;
+  const double* const v0 = inputs[0];
   if (!v0) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v0[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v1 = inputs[1];
+  if (!std::isfinite(v0[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v1 = inputs[1];
   if (!v1) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v1[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v2 = inputs[2];
+  if (!std::isfinite(v1[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v2 = inputs[2];
   if (!v2) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v2[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v3 = inputs[3];
+  if (!std::isfinite(v2[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v3 = inputs[3];
   if (!v3) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v3[z])) throw std::runtime_error("nonfinite TensorIR input");
-  const double* v4 = inputs[4];
+  if (!std::isfinite(v3[0])) throw std::runtime_error("nonfinite TensorIR input");
+  const double* const v4 = inputs[4];
   if (!v4) throw std::invalid_argument("null tensor input");
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v4[z])) throw std::runtime_error("nonfinite TensorIR input");
-  std::vector<double> storage5(1);
-  double* v5 = storage5.data();
-  for (size_t z = 0; z < 1; ++z) v5[z] = v2[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v5[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage6(1);
-  double* v6 = storage6.data();
-  for (size_t z = 0; z < 1; ++z) v6[z] = v3[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v6[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage7(1);
-  double* v7 = storage7.data();
-  for (size_t z = 0; z < 1; ++z) v7[z] = v0[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v7[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage8(1);
-  double* v8 = storage8.data();
-  for (size_t z = 0; z < 1; ++z) v8[z] = v1[((z / 1) % 1) * 1];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v8[z])) throw std::runtime_error("nonfinite TensorIR broadcast");
-  std::vector<double> storage9(1);
-  double* v9 = storage9.data();
-  for (size_t z = 0; z < 1; ++z)
-    v9[z] = (0x1.0000000000000p+0 * v5[z]) + (0x1.0000000000000p+0 * v7[z]) +
-            (-0x1.0000000000000p+0 * v8[z]) + (-0x1.0000000000000p+0 * v6[z]);
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v9[z])) throw std::runtime_error("nonfinite TensorIR add");
-  std::vector<double> storage10(1);
-  double* v10 = storage10.data();
-  for (size_t z = 0; z < 1; ++z)
-    if (v9[z] == 0) throw std::runtime_error("zero tensor denominator");
-  for (size_t z = 0; z < 1; ++z) v10[z] = v4[z] / v9[z];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v10[z])) throw std::runtime_error("nonfinite TensorIR divide");
-  std::vector<double> storage11(1);
-  double* v11 = storage11.data();
-  for (size_t z = 0; z < 1; ++z) v11[z] = v10[z] * v4[z];
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v11[z])) throw std::runtime_error("nonfinite TensorIR multiply");
-  std::vector<double> storage12(1);
-  double* v12 = storage12.data();
-  for (size_t q = 0; q < 1; ++q) {
-    v12[0] += v11[q];
-    if (!std::isfinite(v12[0])) throw std::runtime_error("nonfinite tensor reduction");
+  if (!std::isfinite(v4[0])) throw std::runtime_error("nonfinite TensorIR input");
+  double s12 = 0.0;
+  {
+    unsigned long long bad_0 = 0ULL;
+    const double b5 = v2[0];
+    const double b6 = v3[0];
+    const double b7 = v0[0];
+    const double b8 = v1[0];
+    double fv9 = 0.0;
+    fv9 += b5;
+    fv9 += b7;
+    fv9 += (-(b8));
+    fv9 += (-(b6));
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv9)) << 0u;
+    const double den10 = fv9;
+    const int zden10 = (den10 == 0.0);
+    bad_0 |= static_cast<unsigned long long>(zden10) << 1u;
+    const double fv10 = v4[0] / (zden10 ? 1.0 : den10);
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv10)) << 2u;
+    const double fv11 = fv10 * v4[0];
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(fv11)) << 3u;
+    s12 += fv11;
+    bad_0 |= static_cast<unsigned long long>(!std::isfinite(s12)) << 4u;
+    if (bad_0) {
+      if (bad_0 & (1ULL << 0u)) throw std::runtime_error("nonfinite TensorIR add");
+      if (bad_0 & (1ULL << 1u)) throw std::runtime_error("zero tensor denominator");
+      if (bad_0 & (1ULL << 2u)) throw std::runtime_error("nonfinite TensorIR divide");
+      if (bad_0 & (1ULL << 3u)) throw std::runtime_error("nonfinite TensorIR multiply");
+      if (bad_0 & (1ULL << 4u)) throw std::runtime_error("nonfinite tensor reduction");
+    }
   }
-  for (size_t z = 0; z < 1; ++z)
-    if (!std::isfinite(v12[z])) throw std::runtime_error("nonfinite TensorIR reduce");
-  std::copy_n(v12, 1, outputs[0]);
+  outputs[0][0] = s12;
 }
 
 inline void ump2_run_alpha_beta(double g, double x, double ei, double ej, double ea, double eb,
