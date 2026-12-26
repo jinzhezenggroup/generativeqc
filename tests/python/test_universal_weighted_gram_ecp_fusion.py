@@ -44,7 +44,7 @@ def test_weighted_gram_cpu_mirrored_density_and_weighted_density_parity(
         *canonical_regions("cuda", orbital_count=3), backend="cuda"
     )
     assert "const std::int32_t n_occ = occupied[state];" in cuda_src
-    assert "weighted_density[offset + column + row * n] = value;" in cuda_src
+    assert "weighted_density[element] = value;" in cuda_src
 
     harness = tmp_path / "wg_test.cpp"
     harness.write_text(
@@ -70,11 +70,10 @@ int main() {
           ref_p += occ_w * c[m * stride + k] * c[n * stride + k];
           ref_w += occ_w * eps[k] * c[m * stride + k] * c[n * stride + k];
         }
-        if (std::fabs(p[m * nbf + n] - ref_p) > 1e-13) return 1;
-        if (std::fabs(w[m * nbf + n] - ref_w) > 1e-13) return 2;
+        if (p[m * nbf + n] != ref_p) return 1;
+        if (w[m * nbf + n] != ref_w) return 2;
         if (occ_w == 1.0 || occ_w == 2.0) {
           if (p[m * nbf + n] != p[n * nbf + m]) return 3;
-          if (w[m * nbf + n] != w[n * nbf + m]) return 4;
         }
       }
     }

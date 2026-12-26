@@ -46,12 +46,12 @@ inline void weighted_density_from_orbitals(double* output, const double* coeffic
                                            const double* orbital_energies, std::size_t nbf,
                                            std::size_t coefficient_stride, std::size_t occupied,
                                            double occupation_weight) {
-  // Mirror the upper triangle for canonical SCF occupations (1 or 2) so W is
-  // exact symmetric while halving O(N^2 * N_occ) arithmetic and memory reads.
-  const bool symmetric = occupation_weight == 1.0 || occupation_weight == 2.0;
+  // Keep full-square left-to-right product order so FP64 evaluation stays
+  // bitwise-identical to the reference weighted-density oracle while hoisting
+  // row pointers out of the inner orbital loop.
   for (std::size_t mu = 0; mu < nbf; ++mu) {
     const double* const c_mu = coefficients + mu * coefficient_stride;
-    for (std::size_t nu = symmetric ? mu : 0; nu < nbf; ++nu) {
+    for (std::size_t nu = 0; nu < nbf; ++nu) {
       const double* const c_nu = coefficients + nu * coefficient_stride;
       double value = 0.0;
       for (std::size_t orbital = 0; orbital < occupied; ++orbital) {
@@ -59,7 +59,6 @@ inline void weighted_density_from_orbitals(double* output, const double* coeffic
                  c_mu[orbital] * c_nu[orbital];
       }
       output[mu * nbf + nu] = value;
-      if (symmetric && mu != nu) output[nu * nbf + mu] = value;
     }
   }
 }"""
@@ -152,30 +151,24 @@ __global__ void occupied_weighted_density_kernel(
   const std::size_t local = element - state * matrix_size;
   const std::size_t row = local % n;
   const std::size_t column = local / n;
-  // Mirror upper triangle when the launch covers the full state matrix domain,
-  // halving O(N^2 * N_occ) work and guaranteeing bit-symmetric W[row, col].
-  const bool symmetric =
-      static_cast<std::uint64_t>(gridDim.x) * blockDim.x >= state_count * matrix_size;
-  if (symmetric && row > column) return;
 
   const std::size_t offset = state * matrix_size;
   const std::size_t eigen_offset = state * n;
   const std::int32_t n_occ = occupied[state];
   const double* const c_row = coefficients + offset + row;
   const double* const c_col = coefficients + offset + column;
-  const double* const eps = orbital_energies + eigen_offset;
   double value = 0.0;
   for (std::int32_t orbital = 0; orbital < n_occ; ++orbital) {
     const std::size_t orbital_index = static_cast<std::size_t>(orbital) * n;
     if constexpr (OccupationWeight == 2) {
-      value += 2.0 * eps[orbital] * c_row[orbital_index] * c_col[orbital_index];
+      value += 2.0 * orbital_energies[eigen_offset + orbital] *
+               c_row[orbital_index] * c_col[orbital_index];
     } else {
-      value += eps[orbital] * c_row[orbital_index] * c_col[orbital_index];
+      value += orbital_energies[eigen_offset + orbital] *
+               c_row[orbital_index] * c_col[orbital_index];
     }
   }
   weighted_density[element] = value;
-  if (symmetric && row != column)
-    weighted_density[offset + column + row * n] = value;
 }
 
 }  // namespace generativeqc::scf::generated
