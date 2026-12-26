@@ -83,18 +83,21 @@ __device__ __forceinline__ Order2CoulombValues order2_coulomb_values(double rho,
                                                                      double z,
                                                                      const double (&boys)[3]) {
   const double twice_rho = 2.0 * rho;
-  const double twice_rho_squared = twice_rho * twice_rho;
+  const double tr_b1 = twice_rho * boys[1];
+  const double tr2_b2 = (twice_rho * twice_rho) * boys[2];
+  const double tr2_b2_x = tr2_b2 * x;
+  const double tr2_b2_y = tr2_b2 * y;
   return {
       boys[0],
-      -twice_rho * x * boys[1],
-      -twice_rho * y * boys[1],
-      -twice_rho * z * boys[1],
-      twice_rho_squared * x * x * boys[2] - twice_rho * boys[1],
-      twice_rho_squared * x * y * boys[2],
-      twice_rho_squared * x * z * boys[2],
-      twice_rho_squared * y * y * boys[2] - twice_rho * boys[1],
-      twice_rho_squared * y * z * boys[2],
-      twice_rho_squared * z * z * boys[2] - twice_rho * boys[1],
+      -tr_b1 * x,
+      -tr_b1 * y,
+      -tr_b1 * z,
+      tr2_b2_x * x - tr_b1,
+      tr2_b2_x * y,
+      tr2_b2_x * z,
+      tr2_b2_y * y - tr_b1,
+      tr2_b2_y * z,
+      tr2_b2 * z * z - tr_b1,
   };
 }
 

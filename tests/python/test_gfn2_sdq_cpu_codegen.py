@@ -36,7 +36,8 @@ def test_cpu_shell_blocks_share_one_gaussian_prefactor() -> None:
                 f"inline void evaluate_gfn2_{tag}_block_{bra}{ket}(", 1
             )[1].split("\n}", 1)[0]
             assert body.count("exp(") == 1
-            assert body.count("pow(") == 1
+            assert body.count("pow(") == 0
+            assert body.count("sqrt(") == 1
 
 
 def test_gfn2_sdq_cpu_emitter_is_deterministic_generated_math() -> None:

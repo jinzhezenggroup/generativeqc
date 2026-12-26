@@ -196,12 +196,14 @@ __global__ void analytic_becke_normalize(PhasedBeckeInput input) {
     if (lane == 0) atomicExch(input.error, 1);
     return;
   }
+  const auto field7 = input.work.field(7, point);
+  const auto field5 = input.work.field(5, point);
   double sum = 0;
   for (size_t atom = lane; atom < atoms; atom += 32) {
     const double scaled = ldexp(mantissa[atom], int(exponent[atom] - largest));
-    input.work.field(7, point)[atom] = scaled;
+    field7[atom] = scaled;
     const double product = zeros[atom] ? 0.0 : scaled;
-    input.work.field(5, point)[atom] = product;
+    field5[atom] = product;
     sum += product;
   }
   for (unsigned offset = 16; offset; offset /= 2)
@@ -242,14 +244,29 @@ __global__ void analytic_becke_owner(PhasedBeckeInput input) {
   const bool stopped = __shfl_sync(0xffffffffU, lane == 0 && input.failed(), 0);
   const size_t atoms = input.work.atoms, owner = input.owner(point);
   if (stopped || owner >= atoms) return;
-  double* row = input.partial + point * 9 * atoms + 6 * atoms;
-  for (size_t axis = 0; axis < 3; ++axis) {
-    double sum = 0;
-    for (size_t atom = lane; atom < atoms; atom += 32)
-      if (atom != owner) sum += row[3 * atom + axis];
-    for (unsigned offset = 16; offset; offset /= 2)
-      sum += __shfl_xor_sync(0xffffffffU, sum, offset);
-    if (lane == 0) row[3 * owner + axis] = -sum;
+  double* __restrict__ row = input.partial + point * 9 * atoms + 6 * atoms;
+  // Fuse all 3 Cartesian axes into one pass over atoms, preserving exact
+  // per-axis warp summation order while tripling coalesced memory reuse.
+  double sum0 = 0.0, sum1 = 0.0, sum2 = 0.0;
+  for (size_t atom = lane; atom < atoms; atom += 32) {
+    if (atom != owner) {
+      const size_t base = 3 * atom;
+      sum0 += row[base];
+      sum1 += row[base + 1];
+      sum2 += row[base + 2];
+    }
+  }
+#pragma unroll
+  for (unsigned offset = 16; offset; offset >>= 1) {
+    sum0 += __shfl_xor_sync(0xffffffffU, sum0, offset);
+    sum1 += __shfl_xor_sync(0xffffffffU, sum1, offset);
+    sum2 += __shfl_xor_sync(0xffffffffU, sum2, offset);
+  }
+  if (lane == 0) {
+    const size_t owner_base = 3 * owner;
+    row[owner_base] = -sum0;
+    row[owner_base + 1] = -sum1;
+    row[owner_base + 2] = -sum2;
   }
 }
 
@@ -328,19 +345,22 @@ __device__ void normalize_cooperative(PhasedBeckeInput input) {
     return;
   }
   using namespace generativeqc_grid_adjoint;
+  const size_t natoms = input.work.atoms;
+  const auto zeros = active ? input.work.zero_counts(point) : input.work.zero_counts(0);
+  const auto max_field = active ? input.work.field(BinaryScaled ? 7 : 4, point)
+                                : input.work.field(BinaryScaled ? 7 : 4, 0);
   double maximum = -std::numeric_limits<double>::infinity();
   if (active)
-    for (size_t atom = atom_lane; atom < input.work.atoms; atom += atom_lanes)
-      if (!input.work.zero_counts(point)[atom])
-        maximum = std::max(maximum,
-            input.work.field(BinaryScaled ? 7 : 4, point)[atom]);
+    for (size_t atom = atom_lane; atom < natoms; atom += atom_lanes)
+      if (!zeros[atom])
+        maximum = std::max(maximum, max_field[atom]);
   maxima[atom_lane * point_lanes + lane] = maximum;
   __syncthreads();
   if (atom_lane == 0) {
     for (size_t source = 1; source < atom_lanes; ++source)
       maximum = std::max(maximum, maxima[source * point_lanes + lane]);
     maxima[lane] = maximum;
-    if (active && (!std::isfinite(maximum) || input.owner(point) >= input.work.atoms ||
+    if (active && (!std::isfinite(maximum) || input.owner(point) >= natoms ||
                    !std::isfinite(input.seeds[point]))) {
       active_points[lane] = false;
       atomicExch(input.error, 1);
@@ -350,24 +370,26 @@ __device__ void normalize_cooperative(PhasedBeckeInput input) {
   __syncthreads();
   if (active_points[lane]) {
     maximum = maxima[lane];
-    for (size_t atom = atom_lane; atom < input.work.atoms; atom += atom_lanes) {
+    const auto field4 = input.work.field(4, point);
+    const auto field5 = input.work.field(5, point);
+    for (size_t atom = atom_lane; atom < natoms; atom += atom_lanes) {
       const double product = BinaryScaled
           ? generativeqc_grid_scaled::atom_product(input.work, point, atom)
                 .scaled_value(static_cast<int>(maximum))
-          : normalized_product_value(input.work.field(4, point)[atom],
-                input.work.zero_counts(point)[atom], maximum);
+          : normalized_product_value(field4[atom], zeros[atom], maximum);
       if constexpr (BinaryScaled)
         generativeqc_grid_scaled::store_relative_exponent(input.work, point, atom, maximum);
       products[atom * point_lanes + lane] = product;
-      input.work.field(5, point)[atom] = product;
+      field5[atom] = product;
     }
   }
   __syncthreads();
+  const size_t owner = active_points[lane] ? input.owner(point) : 0;
   if (active_points[lane] && atom_lane == 0) {
     const generativeqc_grid_phased::Strided<double> local_products{
         products + lane, point_lanes};
-    const auto objective = normalized_product_objective(input.work.atoms,
-        input.owner(point), local_products, local_ratio);
+    const auto objective = normalized_product_objective(natoms,
+        owner, local_products, local_ratio);
     for (size_t word = 0; word < 3; ++word)
       objectives[word * point_lanes + lane] = objective[word];
   }
@@ -375,9 +397,10 @@ __device__ void normalize_cooperative(PhasedBeckeInput input) {
   if (active_points[lane]) {
     const std::array<double, 3> objective{objectives[lane],
         objectives[point_lanes + lane], objectives[2 * point_lanes + lane]};
-    for (size_t atom = atom_lane; atom < input.work.atoms; atom += atom_lanes) {
-      input.work.field(6, point)[atom] = normalized_product_bar(atom,
-          input.owner(point), input.seeds[point], objective);
+    const double seed = input.seeds[point];
+    const auto field6 = input.work.field(6, point);
+    for (size_t atom = atom_lane; atom < natoms; atom += atom_lanes) {
+      field6[atom] = normalized_product_bar(atom, owner, seed, objective);
       if (input.normalized_adjoints)
         generativeqc_grid_normalized::prepare_atom_weight(input.work, point, atom);
     }
