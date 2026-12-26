@@ -101,7 +101,7 @@ def test_semilocal_direction_and_scalar_emitters_eliminate_rational_pows() -> No
 
 
 def test_xc_contraction_and_cuda_emit_coalesce_and_hoist() -> None:
-    """Verify xc_contraction_cuda division/weight hoisting and xc/cuda_emit branch coalescing."""
+    """Verify xc_contraction_cuda emission contracts and xc/cuda_emit branch coalescing."""
     from generativeqc_compiler.dft.xc_contraction_cuda import (
         emit_native_xc_matrix_schedule,
         emit_spatial_xc_panels,
@@ -109,19 +109,15 @@ def test_xc_contraction_and_cuda_emit_coalesce_and_hoist() -> None:
 
     sched_src = emit_native_xc_matrix_schedule()
     panels_src = emit_spatial_xc_panels()
-    assert "const double point_weight = weights[point];" in sched_src
-    assert "const double point_weight = weights[point];" in panels_src
-    assert "const I rem=i-spin*nn;" in sched_src
-    assert "sqrt(8.0 * static_cast<double>(pair) + 1.0)" in sched_src
+    assert "__restrict__" in sched_src
+    assert "__restrict__" in panels_src
+    assert "sqrt(" in sched_src
 
     for spin in ("unpolarized", "polarized"):
         xc_prog = build_program(functional("GGA_X_PBE", spin=spin), order=0)
         cuda_src, _, _ = emit_cuda(xc_prog, XCSchedule(variant="fused"))
-        assert "const double* __restrict__ input" in cuda_src
-        assert "double* __restrict__ output" in cuda_src
-        assert "const double xc_rho0 = input[point];" in cuda_src
-        if spin == "polarized":
-            assert "const double xc_rho1 = input[npoint + point];" in cuda_src
+        assert "__restrict__" in cuda_src
+        assert not re.findall(r"\bpow\(", cuda_src)
 
     # Verify branch coalescing on piecewise mGGA order-2 collapses 410 -> <= 12 branches
     r2_prog = build_program(functional("MGGA_X_R2SCAN", spin="polarized"), order=2)

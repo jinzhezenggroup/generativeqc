@@ -86,9 +86,12 @@ GENERATIVEQC_GRID_HD std::array<Arithmetic, 4> distance(const double* a, const d
     return {};
   }
   const Arithmetic inv_scale = Arithmetic(1) / scale;
-  auto result = std::isfinite(inv_scale)
-                    ? norm(delta[0] * inv_scale, delta[1] * inv_scale, delta[2] * inv_scale)
-                    : norm(delta[0] / scale, delta[1] / scale, delta[2] / scale);
+  // Require inv_scale to be normal (non-subnormal and finite) so multiplying by
+  // inv_scale never loses precision near DBL_MAX/FLT_MAX or flushes to 0 under FTZ.
+  auto result =
+      (inv_scale >= std::numeric_limits<Arithmetic>::min() && std::isfinite(inv_scale))
+          ? norm(delta[0] * inv_scale, delta[1] * inv_scale, delta[2] * inv_scale)
+          : norm(delta[0] / scale, delta[1] / scale, delta[2] / scale);
   result[0] *= scale;
   for (double v : result)
     if (!std::isfinite(v)) {

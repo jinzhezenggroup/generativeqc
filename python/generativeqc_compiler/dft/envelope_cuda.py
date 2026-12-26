@@ -108,6 +108,7 @@ __device__ double ao_region_axis_bound(int power, int derivative, double alpha,
 }
 
 #if defined(__CUDACC__)
+// Device-only CTA reduction helper; host axis-bound tests slice before the kernels.
 __device__ inline void ao_region_reduce_box(
     const double* points, size_t begin, size_t end, double* out_bounds, int* error) {
   double lo0 = INFINITY, lo1 = INFINITY, lo2 = INFINITY;
@@ -126,7 +127,11 @@ __device__ inline void ao_region_reduce_box(
     hi2 = fmax(hi2, z);
   }
   if (blockDim.x == 1) {
+#if defined(__CUDA_ARCH__)
     if (bad) atomicExch(error, 1);
+#else
+    if (bad) *error = 1;
+#endif
     out_bounds[0] = lo0;
     out_bounds[1] = lo1;
     out_bounds[2] = lo2;
@@ -135,10 +140,17 @@ __device__ inline void ao_region_reduce_box(
     out_bounds[5] = hi2;
     return;
   }
-  const unsigned mask = __activemask();
+#if defined(__CUDA_ARCH__)
+  // Compute the deterministic warp participation mask from blockDim.x rather
+  // than active-mask queries so Volta+ independent thread scheduling reconverges
+  // all lanes cleanly after the divergent point-scanning loop above.
   const unsigned lane = threadIdx.x & 31U;
   const unsigned warp = threadIdx.x >> 5;
   const unsigned warps = (blockDim.x + 31U) >> 5;
+  const unsigned warp_lanes =
+      (warp + 1U) * 32U <= blockDim.x ? 32U : (blockDim.x - (warp << 5));
+  const unsigned mask = warp_lanes == 32U ? 0xffffffffU : ((1U << warp_lanes) - 1U);
+  __syncwarp(mask);
   for (unsigned offset = 16; offset > 0; offset >>= 1) {
     const double o_lo0 = __shfl_down_sync(mask, lo0, offset);
     const double o_lo1 = __shfl_down_sync(mask, lo1, offset);
@@ -147,7 +159,7 @@ __device__ inline void ao_region_reduce_box(
     const double o_hi1 = __shfl_down_sync(mask, hi1, offset);
     const double o_hi2 = __shfl_down_sync(mask, hi2, offset);
     const int o_bad = __shfl_down_sync(mask, bad, offset);
-    if (threadIdx.x + offset < blockDim.x && lane + offset < 32U) {
+    if (lane + offset < warp_lanes) {
       lo0 = fmin(lo0, o_lo0);
       hi0 = fmax(hi0, o_hi0);
       lo1 = fmin(lo1, o_lo1);
@@ -189,6 +201,15 @@ __device__ inline void ao_region_reduce_box(
     out_bounds[5] = hi2;
   }
   __syncthreads();
+#else
+  if (bad) *error = 1;
+  out_bounds[0] = lo0;
+  out_bounds[1] = lo1;
+  out_bounds[2] = lo2;
+  out_bounds[3] = hi0;
+  out_bounds[4] = hi1;
+  out_bounds[5] = hi2;
+#endif
 }
 #endif
 

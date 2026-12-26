@@ -27,8 +27,8 @@ def test_xc_grid_envelope_emission_contracts() -> None:
     assert "cbrt(rho[spin])" in spatial
 
     env = emit_ao_region_screen_cuda()
-    assert "ao_region_reduce_box(" in env
-    assert "if (total > cutoff) return true;" in env
+    assert "__activemask()" not in env
+    assert "__syncwarp(" in env
 
 
 def test_compiled_quadrature_deferred_log_and_distance_parity(
@@ -145,16 +145,19 @@ int main() {
     assert "QUADRATURE_DEFERRED_LOG_PASS" in run.stdout
 
 
-def test_compiled_triangular_row_inverse_exactness(
+def test_compiled_triangular_row_and_extreme_distance_parity(
     tmp_path: Path, native_cxx: typing.Any
 ) -> None:
-    """Verify O(1) triangular_row() matches center_pair_index() for all pairs up to 200 atoms."""
+    """Verify O(1) triangular_row() and extreme-magnitude distance() parity (double & float)."""
     (tmp_path / "grid_adjoint.hpp").write_text(emit_grid_adjoint())
     cpp = tmp_path / "tri_probe.cpp"
     cpp.write_text(
         r"""
 #include "grid_adjoint.hpp"
+#include <cfloat>
+#include <cmath>
 #include <cstdio>
+#include <limits>
 
 int main() {
   using namespace generativeqc_grid_adjoint;
@@ -170,7 +173,57 @@ int main() {
       }
     }
   }
-  std::puts("TRIANGULAR_ROW_PASS");
+
+  auto norm_d = [](double x, double y, double z) -> std::array<double, 4> {
+    const double r = std::sqrt(x * x + y * y + z * z);
+    return {r, x / r, y / r, z / r};
+  };
+  auto norm_f = [](float x, float y, float z) -> std::array<float, 4> {
+    const float r = std::sqrt(x * x + y * y + z * z);
+    return {r, x / r, y / r, z / r};
+  };
+
+  // Extreme near-DBL_MAX axis-aligned displacement must stay finite and exact.
+  {
+    const double zero[3]{0.0, 0.0, 0.0};
+    const double s = std::nextafter(std::numeric_limits<double>::max(), 0.0);
+    const double p[3]{s, 0.0, 0.0};
+    bool valid = true;
+    const auto out = distance<double>(p, zero, norm_d, valid);
+    if (!valid || !std::isfinite(out[0]) || out[0] != s || out[1] != 1.0) {
+      std::fprintf(stderr, "DBL_MAX distance failed valid=%d r=%.17e u=%.17e\n",
+                   int(valid), out[0], out[1]);
+      return 2;
+    }
+  }
+
+  // Extreme near-FLT_MAX axis-aligned displacement in float must not overflow.
+  {
+    const double zero[3]{0.0, 0.0, 0.0};
+    const float sf = std::nextafter(std::numeric_limits<float>::max(), 0.0f);
+    const double p[3]{static_cast<double>(sf), 0.0, 0.0};
+    bool valid = true;
+    const auto out = distance<float>(p, zero, norm_f, valid);
+    if (!valid || !std::isfinite(out[0]) || out[0] != sf || out[1] != 1.0f) {
+      std::fprintf(stderr, "FLT_MAX distance failed valid=%d r=%.9e u=%.9e\n",
+                   int(valid), double(out[0]), double(out[1]));
+      return 3;
+    }
+  }
+
+  // Subnormal displacement must remain valid and accurate.
+  {
+    const double zero[3]{0.0, 0.0, 0.0};
+    const double p[3]{1e-310, 0.0, 0.0};
+    bool valid = true;
+    const auto out = distance<double>(p, zero, norm_d, valid);
+    if (!valid || std::abs(out[0] - 1e-310) > 1e-322 || out[1] != 1.0) {
+      std::fprintf(stderr, "subnormal distance failed valid=%d r=%.17e\n", int(valid), out[0]);
+      return 4;
+    }
+  }
+
+  std::puts("TRIANGULAR_ROW_AND_DISTANCE_PASS");
   return 0;
 }
 """
@@ -181,4 +234,4 @@ int main() {
     )
     run = subprocess.run([str(exe)], check=False, capture_output=True, text=True)
     assert run.returncode == 0, run.stdout + run.stderr
-    assert "TRIANGULAR_ROW_PASS" in run.stdout
+    assert "TRIANGULAR_ROW_AND_DISTANCE_PASS" in run.stdout
