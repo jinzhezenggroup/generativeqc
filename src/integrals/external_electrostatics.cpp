@@ -29,23 +29,42 @@ using detail::Vec3;
 
 constexpr double kMinPointChargeDistanceSq = 1.0e-18;  // (1e-9 Bohr)^2
 constexpr double kImageResponseSymmetryTol = 1.0e-10;
+// Conservative Gaussian product overlap cutoff: exp(-60) ~= 8.75e-27, well
+// below FP64 machine epsilon even for large contraction coefficients or charges.
+constexpr double kGaussianOverlapCutoff = 60.0;
 
-struct CartesianAoInfo {
+struct CartesianShellInfo {
   const core::Shell* shell{};
-  molecule::CartesianComponent angular{};
-  double component_normalization{};
+  std::size_t ao_begin{};
+  unsigned angular_momentum{};
+  std::vector<molecule::CartesianComponent> components;
+  std::vector<double> normalizations;
+  double min_exponent{};
 };
 
-std::vector<CartesianAoInfo> build_cartesian_aos(const core::System& system) {
-  std::vector<CartesianAoInfo> aos;
-  aos.reserve(molecule::cartesian_ao_count(system));
-  for (const auto& shell : system.shells) {
-    const auto comps = molecule::cartesian_components(shell.angular_momentum);
-    for (const auto& comp : comps) {
-      aos.push_back({&shell, comp, molecule::cartesian_component_normalization(comp)});
+std::vector<CartesianShellInfo> build_cartesian_shells(const core::System& system) {
+  const auto spans = detail::group_cartesian_shells(system);
+  std::vector<CartesianShellInfo> shells;
+  shells.reserve(spans.size());
+  for (const auto& span : spans) {
+    const core::Shell& shell = system.shells[span.shell_index];
+    CartesianShellInfo info;
+    info.shell = &shell;
+    info.ao_begin = span.ao_begin;
+    info.angular_momentum = span.angular_momentum;
+    info.components = molecule::cartesian_components(span.angular_momentum);
+    info.normalizations.reserve(info.components.size());
+    for (const auto& comp : info.components) {
+      info.normalizations.push_back(molecule::cartesian_component_normalization(comp));
     }
+    double min_exp = std::numeric_limits<double>::infinity();
+    for (const auto& prim : shell.primitives) {
+      min_exp = std::min(min_exp, prim.exponent);
+    }
+    info.min_exponent = min_exp;
+    shells.push_back(std::move(info));
   }
-  return aos;
+  return shells;
 }
 
 /** Pull back a public (Cartesian or spherical) AO matrix weight D_pub to the
@@ -106,30 +125,6 @@ std::vector<double> pullback_density_to_cartesian(const core::System& system,
     }
   }
   return cart_density;
-}
-
-/** Contract precomputed Hermite coefficients against Coulomb auxiliary tensor
- * at one external center. Single-source-of-truth recurrence from fill_hermite
- * and fill_coulomb. */
-inline Jet contract_hermite_coulomb(const std::array<HermiteCoefficients, 3>& hermite,
-                                    const molecule::CartesianComponent& angular_a,
-                                    const molecule::CartesianComponent& angular_b, double p,
-                                    const Vec3& product, const Vec3& center) {
-  const unsigned maximum =
-      angular_a[0] + angular_a[1] + angular_a[2] + angular_b[0] + angular_b[1] + angular_b[2];
-  const CoulombAuxiliary auxiliary = fill_coulomb(maximum, p, product, center);
-  Jet value(0.0, product[0].derivative.size());
-  for (unsigned t = 0; t <= angular_a[0] + angular_b[0]; ++t) {
-    const Jet& ex = hermite[0].at(angular_a[0], angular_b[0], t);
-    for (unsigned u = 0; u <= angular_a[1] + angular_b[1]; ++u) {
-      const Jet ex_ey = ex * hermite[1].at(angular_a[1], angular_b[1], u);
-      for (unsigned v = 0; v <= angular_a[2] + angular_b[2]; ++v) {
-        value =
-            value + ex_ey * hermite[2].at(angular_a[2], angular_b[2], v) * auxiliary.at(0, t, u, v);
-      }
-    }
-  }
-  return (2.0 * std::numbers::pi / p) * value;
 }
 
 }  // namespace
@@ -230,8 +225,8 @@ void add_external_point_charge_one_electron_cartesian(const core::System& system
 
   nuclear_repulsion += external_point_charge_nuclear_energy(system);
 
-  const auto aos = build_cartesian_aos(system);
-  const std::size_t n = aos.size();
+  const auto shells = build_cartesian_shells(system);
+  const std::size_t n = molecule::cartesian_ao_count(system);
   if (hcore_cartesian.size() != n * n) {
     throw std::invalid_argument("Cartesian Hcore matrix size mismatch in external electrostatics");
   }
@@ -248,54 +243,115 @@ void add_external_point_charge_one_electron_cartesian(const core::System& system
     pc_centers.push_back({Jet(pc.position[0], 0), Jet(pc.position[1], 0), Jet(pc.position[2], 0)});
   }
 
-  // Parallelize over upper-triangular AO pairs (i, j) with j <= i.
-  struct Pair {
-    std::size_t i;
-    std::size_t j;
+  // Parallelize over upper-triangular shell pairs (sa, sb) with sb <= sa so
+  // fill_hermite and fill_coulomb are computed once per primitive pair rather
+  // than once per Cartesian AO component pair, and Cartesian components are
+  // contracted once against the charge-summed Coulomb auxiliary tensor.
+  struct ShellPair {
+    std::size_t sa;
+    std::size_t sb;
+    double r2_ab;
   };
-  std::vector<Pair> pairs;
-  pairs.reserve(n * (n + 1) / 2);
-  for (std::size_t i = 0; i < n; ++i) {
-    for (std::size_t j = 0; j <= i; ++j) pairs.push_back({i, j});
+  std::vector<ShellPair> shell_pairs;
+  shell_pairs.reserve(shells.size() * (shells.size() + 1) / 2);
+  for (std::size_t sa = 0; sa < shells.size(); ++sa) {
+    if (shells[sa].shell->primitives.empty()) continue;
+    const auto& pos_a = system.atoms[shells[sa].shell->atom_index].position;
+    const double ea = shells[sa].min_exponent;
+    for (std::size_t sb = 0; sb <= sa; ++sb) {
+      if (shells[sb].shell->primitives.empty()) continue;
+      const auto& pos_b = system.atoms[shells[sb].shell->atom_index].position;
+      const double dx = pos_a[0] - pos_b[0];
+      const double dy = pos_a[1] - pos_b[1];
+      const double dz = pos_a[2] - pos_b[2];
+      const double r2_ab = dx * dx + dy * dy + dz * dz;
+      const double eb = shells[sb].min_exponent;
+      if ((ea * eb / (ea + eb)) * r2_ab > kGaussianOverlapCutoff) continue;
+      shell_pairs.push_back({sa, sb, r2_ab});
+    }
   }
+  if (shell_pairs.empty()) return;
 
   std::vector<double> v_ext(n * n, 0.0);
-  run_df_host_parallel(pairs.size(), [&](unsigned tid, unsigned nthreads) {
-    for (std::size_t idx = tid; idx < pairs.size(); idx += nthreads) {
-      const std::size_t i = pairs[idx].i;
-      const std::size_t j = pairs[idx].j;
-      const auto& a = aos[i];
-      const auto& b = aos[j];
-      const Vec3& center_a = atom_centers[a.shell->atom_index];
-      const Vec3& center_b = atom_centers[b.shell->atom_index];
-      const double angular_norm = a.component_normalization * b.component_normalization;
+  run_df_host_parallel(shell_pairs.size(), [&](unsigned tid, unsigned nthreads) {
+    std::vector<double> r_sum;
+    std::vector<double> shell_block;
+    for (std::size_t idx = tid; idx < shell_pairs.size(); idx += nthreads) {
+      const auto& sp = shell_pairs[idx];
+      const auto& sh_a = shells[sp.sa];
+      const auto& sh_b = shells[sp.sb];
+      const std::size_t n_ca = sh_a.components.size();
+      const std::size_t n_cb = sh_b.components.size();
+      const unsigned la = sh_a.angular_momentum;
+      const unsigned lb = sh_b.angular_momentum;
+      const unsigned max_l = la + lb;
+      const std::size_t dim = static_cast<std::size_t>(max_l) + 1;
+      const Vec3& center_a = atom_centers[sh_a.shell->atom_index];
+      const Vec3& center_b = atom_centers[sh_b.shell->atom_index];
 
-      double sum = 0.0;
-      for (const auto& pa : a.shell->primitives) {
-        for (const auto& pb : b.shell->primitives) {
+      shell_block.assign(n_ca * n_cb, 0.0);
+      r_sum.resize(dim * dim * dim);
+
+      for (const auto& pa : sh_a.shell->primitives) {
+        for (const auto& pb : sh_b.shell->primitives) {
           const double p = pa.exponent + pb.exponent;
+          if ((pa.exponent * pb.exponent / p) * sp.r2_ab > kGaussianOverlapCutoff) continue;
           const Vec3 prod = product_center(pa.exponent, center_a, pb.exponent, center_b);
-          // Hermite expansion depends only on Gaussian pair (a, b), not on MM center.
+          // Hermite expansion up to (la, lb) depends only on the shell primitive pair.
           const std::array<HermiteCoefficients, 3> hermite{
-              fill_hermite(a.angular[0], b.angular[0], prod[0], center_a[0], center_b[0],
-                           pa.exponent, pb.exponent),
-              fill_hermite(a.angular[1], b.angular[1], prod[1], center_a[1], center_b[1],
-                           pa.exponent, pb.exponent),
-              fill_hermite(a.angular[2], b.angular[2], prod[2], center_a[2], center_b[2],
-                           pa.exponent, pb.exponent)};
-          const double coeff = angular_norm * pa.coefficient * pb.coefficient;
-          double prim_sum = 0.0;
+              fill_hermite(la, lb, prod[0], center_a[0], center_b[0], pa.exponent, pb.exponent),
+              fill_hermite(la, lb, prod[1], center_a[1], center_b[1], pa.exponent, pb.exponent),
+              fill_hermite(la, lb, prod[2], center_a[2], center_b[2], pa.exponent, pb.exponent)};
+
+          std::fill(r_sum.begin(), r_sum.end(), 0.0);
           for (std::size_t m = 0; m < pcs.size(); ++m) {
-            if (pcs[m].charge == 0.0) continue;
-            const Jet val =
-                contract_hermite_coulomb(hermite, a.angular, b.angular, p, prod, pc_centers[m]);
-            prim_sum -= pcs[m].charge * val.value;
+            const double qm = pcs[m].charge;
+            if (qm == 0.0) continue;
+            const CoulombAuxiliary auxiliary = fill_coulomb(max_l, p, prod, pc_centers[m]);
+            for (unsigned t = 0; t <= max_l; ++t) {
+              for (unsigned u = 0; u + t <= max_l; ++u) {
+                double* dst_row = &r_sum[(t * dim + u) * dim];
+                for (unsigned v = 0; v + t + u <= max_l; ++v) {
+                  dst_row[v] -= qm * auxiliary.at(0, t, u, v).value;
+                }
+              }
+            }
           }
-          sum += coeff * prim_sum;
+
+          const double prim_scale = (2.0 * std::numbers::pi / p) * pa.coefficient * pb.coefficient;
+          for (std::size_t ca = 0; ca < n_ca; ++ca) {
+            const auto& ang_a = sh_a.components[ca];
+            const std::size_t cb_end = (sp.sa == sp.sb) ? (ca + 1) : n_cb;
+            for (std::size_t cb = 0; cb < cb_end; ++cb) {
+              const auto& ang_b = sh_b.components[cb];
+              double val = 0.0;
+              for (unsigned t = 0; t <= ang_a[0] + ang_b[0]; ++t) {
+                const double ex = hermite[0].at(ang_a[0], ang_b[0], t).value;
+                for (unsigned u = 0; u <= ang_a[1] + ang_b[1]; ++u) {
+                  const double ex_ey = ex * hermite[1].at(ang_a[1], ang_b[1], u).value;
+                  const double* r_row = &r_sum[(t * dim + u) * dim];
+                  for (unsigned v = 0; v <= ang_a[2] + ang_b[2]; ++v) {
+                    val += ex_ey * hermite[2].at(ang_a[2], ang_b[2], v).value * r_row[v];
+                  }
+                }
+              }
+              shell_block[ca * n_cb + cb] += prim_scale * val;
+            }
+          }
         }
       }
-      v_ext[i * n + j] = sum;
-      v_ext[j * n + i] = sum;
+
+      for (std::size_t ca = 0; ca < n_ca; ++ca) {
+        const std::size_t i = sh_a.ao_begin + ca;
+        const double na = sh_a.normalizations[ca];
+        const std::size_t cb_end = (sp.sa == sp.sb) ? (ca + 1) : n_cb;
+        for (std::size_t cb = 0; cb < cb_end; ++cb) {
+          const std::size_t j = sh_b.ao_begin + cb;
+          const double v = shell_block[ca * n_cb + cb] * na * sh_b.normalizations[cb];
+          v_ext[i * n + j] = v;
+          v_ext[j * n + i] = v;
+        }
+      }
     }
   });
 
@@ -315,6 +371,16 @@ void evaluate_external_point_charge_gradients_cpu(const core::System& system,
   mm_gradient_out.assign(3 * n_mm, 0.0);
   if (n_mm == 0) return;
 
+  std::string detail;
+  if (!validate_external_electrostatics(system, &detail)) {
+    throw std::invalid_argument(detail);
+  }
+
+  // Validate density shape and pull back to Cartesian AOs before mutating caller buffers.
+  const auto shells = build_cartesian_shells(system);
+  const std::size_t n = molecule::cartesian_ao_count(system);
+  const auto d_cart = pullback_density_to_cartesian(system, total_density, n);
+
   // 1. Nuclear-to-MM point-charge Coulomb repulsion gradients (+dE/dR).
   for (std::size_t atom_idx = 0; atom_idx < natoms; ++atom_idx) {
     const auto& atom = system.atoms[atom_idx];
@@ -327,6 +393,9 @@ void evaluate_external_point_charge_gradients_cpu(const core::System& system,
       const double dy = atom.position[1] - pcs[m].position[1];
       const double dz = atom.position[2] - pcs[m].position[2];
       const double r2 = dx * dx + dy * dy + dz * dz;
+      if (!std::isfinite(r2) || r2 <= kMinPointChargeDistanceSq) {
+        throw std::invalid_argument("external point charge coincides with a QM nucleus");
+      }
       const double r3 = r2 * std::sqrt(r2);
       const double factor = -zi * qm / r3;
       qm_gradient_add[3 * atom_idx + 0] += factor * dx;
@@ -339,86 +408,214 @@ void evaluate_external_point_charge_gradients_cpu(const core::System& system,
   }
 
   // 2. Electronic-to-MM point-charge gradients (+d/dR Tr(D V_ext)).
-  const auto aos = build_cartesian_aos(system);
-  const std::size_t n = aos.size();
-  const auto d_cart = pullback_density_to_cartesian(system, total_density, n);
-
-  struct ActivePair {
-    std::size_t i;
-    std::size_t j;
-    double sym_weight;
+  // Group active upper-triangular AO density weights by shell pair (sa, sb)
+  // so Hermite coefficients and density contractions are hoisted outside the
+  // MM point-charge loop, and each MM charge invokes primal fill_coulomb once
+  // per shell primitive pair using exact McMurchie-Davidson translational
+  // derivatives (dR_{0,t,u,v}/dP = R_{0,t+1,u,v}, ...).
+  struct ActiveComponentPair {
+    std::size_t ca;
+    std::size_t cb;
+    double weight;
   };
-  std::vector<ActivePair> pairs;
-  pairs.reserve(n * (n + 1) / 2);
-  for (std::size_t i = 0; i < n; ++i) {
-    for (std::size_t j = 0; j <= i; ++j) {
-      const double dij = 0.5 * (d_cart[i * n + j] + d_cart[j * n + i]);
-      const double w = (i == j) ? dij : (2.0 * dij);
-      if (w == 0.0) continue;
-      pairs.push_back({i, j, w});
+  struct ActiveShellPair {
+    std::size_t sa;
+    std::size_t sb;
+    double r2_ab;
+    std::vector<ActiveComponentPair> entries;
+  };
+  std::vector<ActiveShellPair> shell_pairs;
+  shell_pairs.reserve(shells.size() * (shells.size() + 1) / 2);
+  for (std::size_t sa = 0; sa < shells.size(); ++sa) {
+    const auto& sh_a = shells[sa];
+    if (sh_a.shell->primitives.empty()) continue;
+    const auto& pos_a = system.atoms[sh_a.shell->atom_index].position;
+    const double ea = sh_a.min_exponent;
+    for (std::size_t sb = 0; sb <= sa; ++sb) {
+      const auto& sh_b = shells[sb];
+      if (sh_b.shell->primitives.empty()) continue;
+      const auto& pos_b = system.atoms[sh_b.shell->atom_index].position;
+      const double dx = pos_a[0] - pos_b[0];
+      const double dy = pos_a[1] - pos_b[1];
+      const double dz = pos_a[2] - pos_b[2];
+      const double r2_ab = dx * dx + dy * dy + dz * dz;
+      const double eb = sh_b.min_exponent;
+      if ((ea * eb / (ea + eb)) * r2_ab > kGaussianOverlapCutoff) continue;
+
+      std::vector<ActiveComponentPair> entries;
+      const std::size_t n_ca = sh_a.components.size();
+      const std::size_t n_cb = sh_b.components.size();
+      for (std::size_t ca = 0; ca < n_ca; ++ca) {
+        const std::size_t i = sh_a.ao_begin + ca;
+        const double na = sh_a.normalizations[ca];
+        const std::size_t cb_end = (sa == sb) ? (ca + 1) : n_cb;
+        for (std::size_t cb = 0; cb < cb_end; ++cb) {
+          const std::size_t j = sh_b.ao_begin + cb;
+          const double dij = 0.5 * (d_cart[i * n + j] + d_cart[j * n + i]);
+          const double sym_w = (i == j) ? dij : (2.0 * dij);
+          if (sym_w == 0.0) continue;
+          entries.push_back({ca, cb, sym_w * na * sh_b.normalizations[cb]});
+        }
+      }
+      if (!entries.empty()) {
+        shell_pairs.push_back({sa, sb, r2_ab, std::move(entries)});
+      }
     }
   }
-  if (pairs.empty()) return;
+  if (shell_pairs.empty()) return;
 
-  // Parallelize over upper-triangular active AO pairs so fill_hermite is hoisted
-  // once per primitive pair across all MM point charges. Each worker accumulates
-  // into private QM and MM buffers to guarantee deterministic reduction.
-  const unsigned nthreads = detail::df_host_worker_count(pairs.size());
+  // Each worker accumulates into private QM and MM buffers to guarantee
+  // deterministic reduction across threads.
+  const unsigned nthreads = detail::df_host_worker_count(shell_pairs.size());
   std::vector<std::vector<double>> worker_qm(nthreads, std::vector<double>(3 * natoms, 0.0));
   std::vector<std::vector<double>> worker_mm(nthreads, std::vector<double>(3 * n_mm, 0.0));
 
   std::vector<Vec3> pc_centers;
   pc_centers.reserve(n_mm);
   for (const auto& pc : pcs) {
-    pc_centers.push_back({Jet(pc.position[0], 6), Jet(pc.position[1], 6), Jet(pc.position[2], 6)});
+    pc_centers.push_back({Jet(pc.position[0], 0), Jet(pc.position[1], 0), Jet(pc.position[2], 0)});
   }
 
   detail::run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned stride) {
     auto& qm_local = worker_qm[tid];
     auto& mm_local = worker_mm[tid];
-    for (std::size_t idx = tid; idx < pairs.size(); idx += stride) {
-      const auto& pair = pairs[idx];
-      const auto& a = aos[pair.i];
-      const auto& b = aos[pair.j];
-      const std::size_t atom_a = a.shell->atom_index;
-      const std::size_t atom_b = b.shell->atom_index;
+    std::vector<double> d_herm_val;
+    std::vector<double> d_herm_der;
+    std::vector<double> r_sum;
+
+    for (std::size_t idx = tid; idx < shell_pairs.size(); idx += stride) {
+      const auto& sp = shell_pairs[idx];
+      const auto& sh_a = shells[sp.sa];
+      const auto& sh_b = shells[sp.sb];
+      const std::size_t atom_a = sh_a.shell->atom_index;
+      const std::size_t atom_b = sh_b.shell->atom_index;
       const auto& pos_a = system.atoms[atom_a].position;
       const auto& pos_b = system.atoms[atom_b].position;
+      const unsigned la = sh_a.angular_momentum;
+      const unsigned lb = sh_b.angular_momentum;
+      const unsigned max_l = la + lb;
+      const std::size_t dim = static_cast<std::size_t>(max_l) + 1;
+      const std::size_t herm_size = dim * dim * dim;
 
       // 6 inline Jet slots: 0..2 = A_xyz, 3..5 = B_xyz.
-      // By translational invariance, dI/dP = -(dI/dA + dI/dB), exact even when atom_a == atom_b.
+      // Exact even when atom_a == atom_b because dE/dA + dE/dB == 0 identically.
       const Vec3 center_a{Jet::variable(pos_a[0], 6, 0), Jet::variable(pos_a[1], 6, 1),
                           Jet::variable(pos_a[2], 6, 2)};
       const Vec3 center_b{Jet::variable(pos_b[0], 6, 3), Jet::variable(pos_b[1], 6, 4),
                           Jet::variable(pos_b[2], 6, 5)};
-      const double pair_prefactor =
-          pair.sym_weight * a.component_normalization * b.component_normalization;
 
-      for (const auto& pa : a.shell->primitives) {
-        for (const auto& pb : b.shell->primitives) {
+      d_herm_val.resize(herm_size);
+      d_herm_der.resize(herm_size * 6);
+      r_sum.resize(herm_size);
+
+      for (const auto& pa : sh_a.shell->primitives) {
+        for (const auto& pb : sh_b.shell->primitives) {
           const double p = pa.exponent + pb.exponent;
-          const Vec3 prod = product_center(pa.exponent, center_a, pb.exponent, center_b);
+          if ((pa.exponent * pb.exponent / p) * sp.r2_ab > kGaussianOverlapCutoff) continue;
+          const Vec3 prod_jet = product_center(pa.exponent, center_a, pb.exponent, center_b);
+          const Vec3 prod_scalar{Jet(prod_jet[0].value, 0), Jet(prod_jet[1].value, 0),
+                                 Jet(prod_jet[2].value, 0)};
           const std::array<HermiteCoefficients, 3> hermite{
-              fill_hermite(a.angular[0], b.angular[0], prod[0], center_a[0], center_b[0],
-                           pa.exponent, pb.exponent),
-              fill_hermite(a.angular[1], b.angular[1], prod[1], center_a[1], center_b[1],
-                           pa.exponent, pb.exponent),
-              fill_hermite(a.angular[2], b.angular[2], prod[2], center_a[2], center_b[2],
-                           pa.exponent, pb.exponent)};
-          const double coeff = pair_prefactor * pa.coefficient * pb.coefficient;
+              fill_hermite(la, lb, prod_jet[0], center_a[0], center_b[0], pa.exponent, pb.exponent),
+              fill_hermite(la, lb, prod_jet[1], center_a[1], center_b[1], pa.exponent, pb.exponent),
+              fill_hermite(la, lb, prod_jet[2], center_a[2], center_b[2], pa.exponent,
+                           pb.exponent)};
+
+          // Contract all active Cartesian component density weights into the
+          // Hermite-basis tensor D_herm[t, u, v] (value + 6 nuclear tangents)
+          // once per primitive pair before streaming over MM point charges.
+          std::fill(d_herm_val.begin(), d_herm_val.end(), 0.0);
+          std::fill(d_herm_der.begin(), d_herm_der.end(), 0.0);
+          const double prim_scale = (2.0 * std::numbers::pi / p) * pa.coefficient * pb.coefficient;
+          for (const auto& entry : sp.entries) {
+            const auto& ang_a = sh_a.components[entry.ca];
+            const auto& ang_b = sh_b.components[entry.cb];
+            const double w = entry.weight * prim_scale;
+            for (unsigned t = 0; t <= ang_a[0] + ang_b[0]; ++t) {
+              const Jet& ex = hermite[0].at(ang_a[0], ang_b[0], t);
+              const double w_ex_v = w * ex.value;
+              const double* ex_d = ex.derivative.data();
+              double w_ex_d[6];
+              for (std::size_t s = 0; s < 6; ++s) w_ex_d[s] = w * ex_d[s];
+              for (unsigned u = 0; u <= ang_a[1] + ang_b[1]; ++u) {
+                const Jet& ey = hermite[1].at(ang_a[1], ang_b[1], u);
+                const double ey_v = ey.value;
+                const double* ey_d = ey.derivative.data();
+                const double xy_v = w_ex_v * ey_v;
+                double xy_d[6];
+                for (std::size_t s = 0; s < 6; ++s) xy_d[s] = w_ex_d[s] * ey_v + w_ex_v * ey_d[s];
+                const std::size_t base_tu = (t * dim + u) * dim;
+                for (unsigned v = 0; v <= ang_a[2] + ang_b[2]; ++v) {
+                  const Jet& ez = hermite[2].at(ang_a[2], ang_b[2], v);
+                  const double ez_v = ez.value;
+                  const double* ez_d = ez.derivative.data();
+                  const std::size_t h_idx = base_tu + v;
+                  d_herm_val[h_idx] += xy_v * ez_v;
+                  double* dst_d = &d_herm_der[h_idx * 6];
+                  for (std::size_t s = 0; s < 6; ++s) {
+                    dst_d[s] += xy_d[s] * ez_v + xy_v * ez_d[s];
+                  }
+                }
+              }
+            }
+          }
+
+          // Stream over MM point charges using primal fill_coulomb(max_l + 1):
+          // dR_{0,t,u,v}/dP = (R_{0,t+1,u,v}, R_{0,t,u+1,v}, R_{0,t,u,v+1}) and
+          // dR/dC_m = -dR/dP.
+          std::fill(r_sum.begin(), r_sum.end(), 0.0);
+          double gp[3] = {0.0, 0.0, 0.0};
           for (std::size_t m = 0; m < n_mm; ++m) {
             const double qm = pcs[m].charge;
             if (qm == 0.0) continue;
-            const Jet val =
-                contract_hermite_coulomb(hermite, a.angular, b.angular, p, prod, pc_centers[m]);
-            const double scale = -qm * coeff;
-            for (std::size_t axis = 0; axis < 3; ++axis) {
-              const double d_a = scale * val.derivative[axis];
-              const double d_b = scale * val.derivative[3 + axis];
-              qm_local[3 * atom_a + axis] += d_a;
-              qm_local[3 * atom_b + axis] += d_b;
-              mm_local[3 * m + axis] -= (d_a + d_b);
+            const CoulombAuxiliary aux = fill_coulomb(max_l + 1, p, prod_scalar, pc_centers[m]);
+            double dp_x = 0.0;
+            double dp_y = 0.0;
+            double dp_z = 0.0;
+            for (unsigned t = 0; t <= max_l; ++t) {
+              for (unsigned u = 0; u + t <= max_l; ++u) {
+                const std::size_t base_tu = (t * dim + u) * dim;
+                for (unsigned v = 0; v + t + u <= max_l; ++v) {
+                  const std::size_t h_idx = base_tu + v;
+                  const double dh_v = d_herm_val[h_idx];
+                  r_sum[h_idx] -= qm * aux.at(0, t, u, v).value;
+                  dp_x += dh_v * aux.at(0, t + 1, u, v).value;
+                  dp_y += dh_v * aux.at(0, t, u + 1, v).value;
+                  dp_z += dh_v * aux.at(0, t, u, v + 1).value;
+                }
+              }
             }
+            mm_local[3 * m + 0] += qm * dp_x;
+            mm_local[3 * m + 1] += qm * dp_y;
+            mm_local[3 * m + 2] += qm * dp_z;
+            gp[0] -= qm * dp_x;
+            gp[1] -= qm * dp_y;
+            gp[2] -= qm * dp_z;
+          }
+
+          double da[3] = {0.0, 0.0, 0.0};
+          double db[3] = {0.0, 0.0, 0.0};
+          for (unsigned t = 0; t <= max_l; ++t) {
+            for (unsigned u = 0; u + t <= max_l; ++u) {
+              const std::size_t base_tu = (t * dim + u) * dim;
+              for (unsigned v = 0; v + t + u <= max_l; ++v) {
+                const std::size_t h_idx = base_tu + v;
+                const double rv = r_sum[h_idx];
+                const double* dh_d = &d_herm_der[h_idx * 6];
+                da[0] += dh_d[0] * rv;
+                da[1] += dh_d[1] * rv;
+                da[2] += dh_d[2] * rv;
+                db[0] += dh_d[3] * rv;
+                db[1] += dh_d[4] * rv;
+                db[2] += dh_d[5] * rv;
+              }
+            }
+          }
+          const double frac_a = pa.exponent / p;
+          const double frac_b = pb.exponent / p;
+          for (std::size_t axis = 0; axis < 3; ++axis) {
+            qm_local[3 * atom_a + axis] += da[axis] + frac_a * gp[axis];
+            qm_local[3 * atom_b + axis] += db[axis] + frac_b * gp[axis];
           }
         }
       }
