@@ -145,6 +145,89 @@ int main(int argc, char** argv) {
               "nonfinite cached charges were accepted");
       require(energy == 123.0 && dq == std::vector<double>(4, 91.0),
               "failed single-system call published caller output");
+    } else if (test == "combined_atm_and_gradient") {
+      // Three-atom non-collinear systems exercise non-zero ATM triplets and
+      // confirm combined evaluation matches separate two-body + ATM passes.
+      std::vector<std::int64_t> offsets{0, 3, 6};
+      std::vector<std::int32_t> numbers{6, 8, 7, 6, 7, 8};
+      std::vector<double> xyz{0.0, 0.0, 0.0, 2.6, 0.2, 0.0, 1.1, 2.4, 0.3,
+                              0.0, 0.0, 5.0, 2.5, 0.1, 5.2, 1.3, 2.2, 5.4};
+      std::vector<double> charges{0.15, -0.20, 0.05, -0.10, 0.25, -0.15};
+      std::vector<double> pairs(30);
+      std::vector<double> cn(6);
+      D4Plan plan;
+      D4Workspace workspace;
+      D4GeometryCache cache;
+      std::string error;
+      require(make_d4_plan(2, 6, offsets.data(), numbers.data(), plan, error) == 0, "tri plan");
+      std::unique_ptr<void, decltype(&std::free)> memory{
+          std::aligned_alloc(kD4WorkspaceAlignment, plan.workspace_size_bytes()), &std::free};
+      require(memory != nullptr, "tri allocate");
+      require(
+          bind_d4_workspace(plan, memory.get(), plan.workspace_size_bytes(), workspace, error) == 0,
+          "tri bind");
+      require(update_d4_geometry_cache_cpu(plan, xyz.data(), 1, pairs.data(), pairs.size(),
+                                           cn.data(), cn.size(), workspace, cache, error) == 0,
+              "tri cache");
+
+      std::vector<double> ref_atm_e(2, 0.0);
+      std::vector<double> ref_2b_g(18, 0.25);
+      std::vector<double> ref_atm_g(18, 0.25);
+      std::vector<double> ref_both_g(18, 0.25);
+      require(evaluate_d4_atm_cpu(plan, cache, xyz.data(), charges.data(), ref_atm_e.data(),
+                                  workspace, error) == 0,
+              "ref atm energy");
+      require(add_d4_two_body_gradient_cpu(plan, cache, xyz.data(), charges.data(), ref_2b_g.data(),
+                                           workspace, error) == 0,
+              "ref 2b grad");
+      require(add_d4_atm_gradient_cpu(plan, cache, xyz.data(), charges.data(), ref_atm_g.data(),
+                                      workspace, error) == 0,
+              "ref atm grad");
+      require(add_d4_two_body_gradient_cpu(plan, cache, xyz.data(), charges.data(),
+                                           ref_both_g.data(), workspace, error) == 0,
+              "ref both 2b");
+      require(add_d4_atm_gradient_cpu(plan, cache, xyz.data(), charges.data(), ref_both_g.data(),
+                                      workspace, error) == 0,
+              "ref both atm");
+
+      std::vector<double> comb_atm_e(2, 99.0);
+      std::vector<double> comb_both_g(18, 0.25);
+      require(evaluate_d4_atm_and_gradient_cpu(plan, cache, xyz.data(), charges.data(), true,
+                                               comb_atm_e.data(), comb_both_g.data(), workspace,
+                                               error) == 0,
+              "combined both failed");
+      for (std::size_t s = 0; s < 2; ++s) {
+        require(std::abs(comb_atm_e[s] - ref_atm_e[s]) <= 1.0e-15, "combined ATM energy mismatch");
+      }
+      for (std::size_t i = 0; i < 18; ++i) {
+        require(std::abs(comb_both_g[i] - ref_both_g[i]) <= 1.0e-13,
+                "combined 2b+ATM gradient mismatch");
+      }
+
+      std::vector<double> atm_only_e(2, 99.0);
+      std::vector<double> atm_only_g(18, 0.25);
+      require(evaluate_d4_atm_and_gradient_cpu(plan, cache, xyz.data(), charges.data(), false,
+                                               atm_only_e.data(), atm_only_g.data(), workspace,
+                                               error) == 0,
+              "combined atm-only failed");
+      for (std::size_t s = 0; s < 2; ++s) {
+        require(std::abs(atm_only_e[s] - ref_atm_e[s]) <= 1.0e-15, "atm-only energy mismatch");
+      }
+      for (std::size_t i = 0; i < 18; ++i) {
+        require(std::abs(atm_only_g[i] - ref_atm_g[i]) <= 1.0e-15, "atm-only gradient mismatch");
+      }
+
+      // Verify transactional failure leaves both energy and gradient untouched.
+      const auto saved_e = comb_atm_e;
+      const auto saved_g = comb_both_g;
+      xyz[12] = xyz[9];
+      xyz[13] = xyz[10];
+      xyz[14] = xyz[11];
+      require(evaluate_d4_atm_and_gradient_cpu(plan, cache, xyz.data(), charges.data(), true,
+                                               comb_atm_e.data(), comb_both_g.data(), workspace,
+                                               error) != 0,
+              "coincident later system admitted in combined mode");
+      require(comb_atm_e == saved_e && comb_both_g == saved_g, "combined failure mutated outputs");
     } else if (test == "success") {
       const auto original = f.gradient;
       require(f.run() == 0, "valid gradient failed");

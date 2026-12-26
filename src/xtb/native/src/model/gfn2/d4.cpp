@@ -294,8 +294,8 @@ PairCoefficient pair_coefficient(const D4PlanData& data, std::int64_t first, std
 
 generativeqc_xtb_status_t evaluate_shared_molecular_d4_component(
     const D4Plan& plan, const D4GeometryCache& cache, const double* positions,
-    const double* atomic_charges, bool include_two_body, bool include_atm, double* energies,
-    double* gradients, const D4Workspace& workspace, std::string& error) {
+    const double* atomic_charges, bool include_two_body, bool include_atm, bool energy_atm_only,
+    double* energies, double* gradients, const D4Workspace& workspace, std::string& error) {
   generativeqc_xtb_status_t status = validate_plan(plan, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
   status = validate_workspace(plan, workspace, error);
@@ -392,7 +392,8 @@ generativeqc_xtb_status_t evaluate_shared_molecular_d4_component(
       }
     }
     workspace.batch_scratch[system] =
-        (include_two_body ? candidate_energy[0] : 0.0) + (include_atm ? candidate_energy[1] : 0.0);
+        ((include_two_body && !energy_atm_only) ? candidate_energy[0] : 0.0) +
+        (include_atm ? candidate_energy[1] : 0.0);
   }
   // Validate every final accumulation before publishing any batch member.
   if (gradients != nullptr) {
@@ -993,7 +994,7 @@ generativeqc_xtb_status_t add_d4_two_body_gradient_cpu(
     const double* atomic_charges, double* gradients, const D4Workspace& workspace,
     std::string& error) {
   return evaluate_shared_molecular_d4_component(plan, cache, positions, atomic_charges, true, false,
-                                                nullptr, gradients, workspace, error);
+                                                false, nullptr, gradients, workspace, error);
 }
 
 generativeqc_xtb_status_t evaluate_d4_atm_cpu(const D4Plan& plan, const D4GeometryCache& cache,
@@ -1001,7 +1002,7 @@ generativeqc_xtb_status_t evaluate_d4_atm_cpu(const D4Plan& plan, const D4Geomet
                                               double* energies, const D4Workspace& workspace,
                                               std::string& error) {
   return evaluate_shared_molecular_d4_component(plan, cache, positions, atomic_charges, false, true,
-                                                energies, nullptr, workspace, error);
+                                                true, energies, nullptr, workspace, error);
 }
 
 generativeqc_xtb_status_t add_d4_atm_gradient_cpu(const D4Plan& plan, const D4GeometryCache& cache,
@@ -1010,7 +1011,20 @@ generativeqc_xtb_status_t add_d4_atm_gradient_cpu(const D4Plan& plan, const D4Ge
                                                   const D4Workspace& workspace,
                                                   std::string& error) {
   return evaluate_shared_molecular_d4_component(plan, cache, positions, atomic_charges, false, true,
-                                                nullptr, gradients, workspace, error);
+                                                true, nullptr, gradients, workspace, error);
+}
+
+generativeqc_xtb_status_t evaluate_d4_atm_and_gradient_cpu(
+    const D4Plan& plan, const D4GeometryCache& cache, const double* positions,
+    const double* atomic_charges, bool include_two_body_gradient, double* atm_energies,
+    double* gradients, const D4Workspace& workspace, std::string& error) {
+  if (atm_energies == nullptr || gradients == nullptr) {
+    error = "combined D4 ATM evaluation requires both energy and gradient outputs";
+    return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+  }
+  return evaluate_shared_molecular_d4_component(plan, cache, positions, atomic_charges,
+                                                include_two_body_gradient, true, true, atm_energies,
+                                                gradients, workspace, error);
 }
 
 }  // namespace generativeqc::xtb::detail::gfn2
