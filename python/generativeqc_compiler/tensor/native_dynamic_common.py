@@ -12,8 +12,10 @@ import typing
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 
 from .cuda_gemm import gemm_contract
+from .gemm_lowering import match_direct_gemm
 from .materialization import plan_materializations
 from .native_arena import SymbolicArenaPlan, plan_symbolic_arena
 from .optimize import prepare_for_backend
@@ -584,6 +586,59 @@ def emit_independent_admission(strict: Program, fast: Program, name: str) -> str
     )
 
 
+@dataclass(frozen=True)
+class PackedDirectGemm:
+    """Runtime-shape direct or swapped-output GEMM recipe for native dynamic lowering."""
+
+    ta: str
+    tb: str
+    batch: str
+    m: str
+    n: str
+    k: str
+    swapped: bool
+    batched: bool
+
+
+def packed_direct_gemm(
+    node: typing.Any, *, allow_swap: bool = True
+) -> PackedDirectGemm | None:
+    """Derive a zero-pack direct or swapped-output runtime-shape GEMM recipe.
+
+    Recognizes consistent intra-group label permutations across
+    ``(batch, M, N, K)`` and optional swapped ``(batch, N, M)`` output layouts
+    through the shared :func:`match_direct_gemm` classifier.
+    """
+    if node.op != "einsum":
+        return None
+    g = gemm_contract(node)
+    if g is None or not g.m_labels or not g.n_labels or not g.k_labels:
+        return None
+    direct = match_direct_gemm(g, ignore_singletons=False, allow_swap=allow_swap)
+    if direct is None:
+        return None
+    dims = label_dims(node)
+    batched = bool(direct.batch_order)
+
+    def extent(labels: tuple[int, ...], *, force_checked: bool = False) -> str:
+        if not labels:
+            return "1"
+        if len(labels) == 1 and not force_checked:
+            return dims[labels[0]]
+        return "checked_product({" + ",".join(dims[label] for label in labels) + "})"
+
+    return PackedDirectGemm(
+        ta=direct.ta,
+        tb=direct.tb,
+        batch=extent(direct.batch_order, force_checked=True) if batched else "1",
+        m=extent(direct.left_rows, force_checked=batched),
+        n=extent(direct.right_cols, force_checked=batched),
+        k=extent(direct.k_order, force_checked=batched),
+        swapped=direct.swapped,
+        batched=batched,
+    )
+
+
 def packed_matrix_gemm(node: typing.Any) -> tuple[str, str, str, str, str] | None:
     """Derive a packed row-major matrix call without an extra packing arena.
 
@@ -591,38 +646,10 @@ def packed_matrix_gemm(node: typing.Any) -> tuple[str, str, str, str, str] | Non
     Scalars, batches and contractions needing packing retain the ordinary
     generated kernel. No equation or contraction order is rewritten.
     """
-    if node.op != "einsum":
+    recipe = packed_direct_gemm(node, allow_swap=False)
+    if recipe is None or recipe.batched:
         return None
-    g = gemm_contract(node)
-    if (
-        g is None
-        or g.batch_labels
-        or not g.m_labels
-        or not g.n_labels
-        or not g.k_labels
-        or g.output_labels != g.m_labels + g.n_labels
-    ):
-        return None
-
-    def trans(labels: tuple, rows: tuple, cols: tuple) -> str | None:
-        if labels == rows + cols:
-            return "N"
-        if labels == cols + rows:
-            return "T"
-        return None
-
-    ta = trans(g.a_labels, g.m_labels, g.k_labels)
-    tb = trans(g.b_labels, g.k_labels, g.n_labels)
-    if ta is None or tb is None:
-        return None
-    dims = label_dims(node)
-
-    def extent(labels: tuple) -> str:
-        if len(labels) == 1:
-            return dims[labels[0]]
-        return "checked_product({" + ",".join(dims[label] for label in labels) + "})"
-
-    return ta, tb, extent(g.m_labels), extent(g.n_labels), extent(g.k_labels)
+    return recipe.ta, recipe.tb, recipe.m, recipe.n, recipe.k
 
 
 def packed_batched_matrix_gemm(
@@ -633,45 +660,10 @@ def packed_batched_matrix_gemm(
     One-sided Q axes are folded into ordinary GEMMs by ``packed_matrix_gemm``.
     Here Q must be shared by both operands and survive in the output.
     """
-    if node.op != "einsum":
+    recipe = packed_direct_gemm(node, allow_swap=False)
+    if recipe is None or not recipe.batched:
         return None
-    g = gemm_contract(node)
-    if (
-        g is None
-        or not g.batch_labels
-        or not g.m_labels
-        or not g.n_labels
-        or not g.k_labels
-        or g.output_labels != g.c_order
-    ):
-        return None
-
-    def trans(labels: tuple, rows: tuple, cols: tuple) -> str | None:
-        if labels == g.batch_labels + rows + cols:
-            return "N"
-        if labels == g.batch_labels + cols + rows:
-            return "T"
-        return None
-
-    ta, tb = (
-        trans(g.a_labels, g.m_labels, g.k_labels),
-        trans(g.b_labels, g.k_labels, g.n_labels),
-    )
-    if ta is None or tb is None:
-        return None
-    dims = label_dims(node)
-
-    def extent(labels: tuple) -> str:
-        return "checked_product({" + ",".join(dims[i] for i in labels) + "})"
-
-    return (
-        ta,
-        tb,
-        extent(g.batch_labels),
-        extent(g.m_labels),
-        extent(g.n_labels),
-        extent(g.k_labels),
-    )
+    return recipe.ta, recipe.tb, recipe.batch, recipe.m, recipe.n, recipe.k
 
 
 def resolve_output_fields(

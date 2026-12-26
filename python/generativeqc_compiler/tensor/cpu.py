@@ -635,50 +635,32 @@ def _classify_binary_einsum(
     n_size = prod(domains[l] for l in n_set)
     k_size = prod(domains[l] for l in k_set)
 
-    # Check leading-batch contiguous GEMM (normal or direct-swapped).
-    nb = len(batch_set)
-    if a_lbl[:nb] == b_lbl[:nb] == out_lbl[:nb] and set(out_lbl[:nb]) == batch_set:
-        out_tail = out_lbl[nb:]
-        a_tail = a_lbl[nb:]
-        b_tail = b_lbl[nb:]
-        sorted_k = tuple(sorted(k_set))
-        for swap in (False, True):
-            if not swap:
-                first_set, second_set = m_set, n_set
-                first_tail, second_tail = a_tail, b_tail
-                mm, nn = m_size, n_size
-            else:
-                first_set, second_set = n_set, m_set
-                first_tail, second_tail = b_tail, a_tail
-                mm, nn = n_size, m_size
-            f_len = len(first_set)
-            if (
-                set(out_tail[:f_len]) != first_set
-                or set(out_tail[f_len:]) != second_set
-            ):
-                continue
-            f_ord = out_tail[:f_len]
-            s_ord = out_tail[f_len:]
-            # Match first_tail == f_ord + k_ord (N) or k_ord + f_ord (T).
-            k_len = len(k_set)
-            if first_tail[:f_len] == f_ord and set(first_tail[f_len:]) == k_set:
-                trans_a = False
-                k_ord = first_tail[f_len:]
-            elif first_tail[k_len:] == f_ord and set(first_tail[:k_len]) == k_set:
-                trans_a = True
-                k_ord = first_tail[:k_len]
-            else:
-                continue
-            if preserve_reduction_order and k_ord != sorted_k:
-                continue
-            # Match second_tail == k_ord + s_ord (N) or s_ord + k_ord (T).
-            if second_tail == k_ord + s_ord:
-                trans_b = False
-            elif second_tail == s_ord + k_ord:
-                trans_b = True
-            else:
-                continue
-            return ("gemm", swap, batch_size, mm, nn, k_size, trans_a, trans_b)
+    # Check leading-batch contiguous GEMM (normal, direct-swapped, or permuted-group)
+    # through the shared backend-neutral GEMM matcher.
+    from .cuda_gemm import gemm_contract
+    from .gemm_lowering import match_direct_gemm
+
+    contract = gemm_contract(node)
+    if contract is not None and contract.k_labels:
+        direct = match_direct_gemm(
+            contract,
+            ignore_singletons=False,
+            allow_swap=True,
+            preserve_k_order=preserve_reduction_order,
+        )
+        if direct is not None:
+            mm = n_size if direct.swapped else m_size
+            nn = m_size if direct.swapped else n_size
+            return (
+                "gemm",
+                direct.swapped,
+                batch_size,
+                mm,
+                nn,
+                k_size,
+                direct.left_trans,
+                direct.right_trans,
+            )
 
     # General permuted/strided binary contraction -> zero-heap 32x32x32 stack tile.
     if (

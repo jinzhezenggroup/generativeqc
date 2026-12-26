@@ -280,7 +280,7 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
   return std::isfinite(out);
 }
 
-// TensorIR 5dd17a7b38d64dafcfb158959d95d92753a4b2af9dcf8cd88cbd07f39758e245; codegen-policy
+// TensorIR 09a79dd37ecd65f84448777c3928b72a7fd3231bbbaf07bc50591afdf5f7bde4; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
 inline int ump2_reverse_alpha_alpha(const double* in_buf, size_t ni, double* output, size_t no,
                                     size_t budget) noexcept {
@@ -399,26 +399,36 @@ inline int ump2_reverse_alpha_alpha(const double* in_buf, size_t ni, double* out
           if (nonfinite) return false;
         }
         {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
             double value = 0.0;
-            value += p[2ULL + (z)];
-            const double out_val = value;
-            p[1ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[2ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[1ULL + (c0)] = value;
           }
-          if (nonfinite) return false;
         }
         {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
             double value = 0.0;
-            value += p[5ULL + (z)];
-            const double out_val = value;
-            p[3ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[2ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[3ULL + (c0)] = value;
           }
-          if (nonfinite) return false;
         }
         {
           int nonfinite = 0;
@@ -439,44 +449,12 @@ inline int ump2_reverse_alpha_alpha(const double* in_buf, size_t ni, double* out
               for (I r1 = 0; r1 < 1LL; ++r1) {
                 const I ro_r1 = ro_r0 + r1;
                 for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[1ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[2ULL + (c0)] = value;
-          }
-        }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[1ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[5ULL + (c0)] = value;
-          }
-        }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
                   value += p[4ULL + (ro_r1 + r2)];
                 }
               }
             }
             if (!std::isfinite(value)) return false;
-            p[1ULL + (c0)] = value;
+            p[2ULL + (c0)] = value;
           }
         }
         {
@@ -495,11 +473,11 @@ inline int ump2_reverse_alpha_alpha(const double* in_buf, size_t ni, double* out
             p[6ULL + (c0)] = value;
           }
         }
-        std::copy_n((p + 1ULL), 1ULL, p + 7ULL);
+        std::copy_n((p + 2ULL), 1ULL, p + 7ULL);
         std::copy_n((p + 6ULL), 1ULL, p + 8ULL);
-        std::copy_n((p + 2ULL), 1ULL, p + 9ULL);
-        std::copy_n((p + 5ULL), 1ULL, p + 10ULL);
-        std::copy_n((p + 3ULL), 1ULL, p + 11ULL);
+        std::copy_n((p + 1ULL), 1ULL, p + 9ULL);
+        std::copy_n((p + 3ULL), 1ULL, p + 10ULL);
+        std::copy_n((p + 5ULL), 1ULL, p + 11ULL);
         std::copy_n((p + 0ULL), 1ULL, p + 12ULL);
         return true;
       });
@@ -560,7 +538,7 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
   return std::isfinite(out);
 }
 
-// TensorIR 3dd08045cb27486d92839a085a176b9987ad5efdac4f9b70c42f08975d35202a; codegen-policy
+// TensorIR bc798b646c6fe9d0d1987d4a9f1cf6b1274a5b61bbd4b5390abd343aa47219b9; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
 inline int ump2_reverse_beta_beta(const double* in_buf, size_t ni, double* output, size_t no,
                                   size_t budget) noexcept {
@@ -679,26 +657,20 @@ inline int ump2_reverse_beta_beta(const double* in_buf, size_t ni, double* outpu
           if (nonfinite) return false;
         }
         {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
             double value = 0.0;
-            value += p[3ULL + (z)];
-            const double out_val = value;
-            p[1ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[3ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[1ULL + (c0)] = value;
           }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += p[5ULL + (z)];
-            const double out_val = value;
-            p[2ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
         }
         {
           int nonfinite = 0;
@@ -706,7 +678,7 @@ inline int ump2_reverse_beta_beta(const double* in_buf, size_t ni, double* outpu
             double value = 0.0;
             value += (-(p[3ULL + (z)]));
             const double out_val = value;
-            p[4ULL + (z)] = out_val;
+            p[2ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
           if (nonfinite) return false;
@@ -719,39 +691,7 @@ inline int ump2_reverse_beta_beta(const double* in_buf, size_t ni, double* outpu
               for (I r1 = 0; r1 < 1LL; ++r1) {
                 const I ro_r1 = ro_r0 + r1;
                 for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[4ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[3ULL + (c0)] = value;
-          }
-        }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[4ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[5ULL + (c0)] = value;
-          }
-        }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[1ULL + (ro_r1 + r2)];
+                  value += p[3ULL + (ro_r1 + r2)];
                 }
               }
             }
@@ -767,7 +707,23 @@ inline int ump2_reverse_beta_beta(const double* in_buf, size_t ni, double* outpu
               for (I r1 = 0; r1 < 1LL; ++r1) {
                 const I ro_r1 = ro_r0 + r1;
                 for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[1ULL + (ro_r1 + r2)];
+                  value += p[2ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[3ULL + (c0)] = value;
+          }
+        }
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[2ULL + (ro_r1 + r2)];
                 }
               }
             }
@@ -776,10 +732,10 @@ inline int ump2_reverse_beta_beta(const double* in_buf, size_t ni, double* outpu
           }
         }
         std::copy_n((p + 3ULL), 1ULL, p + 7ULL);
-        std::copy_n((p + 5ULL), 1ULL, p + 8ULL);
+        std::copy_n((p + 6ULL), 1ULL, p + 8ULL);
         std::copy_n((p + 4ULL), 1ULL, p + 9ULL);
-        std::copy_n((p + 6ULL), 1ULL, p + 10ULL);
-        std::copy_n((p + 2ULL), 1ULL, p + 11ULL);
+        std::copy_n((p + 1ULL), 1ULL, p + 10ULL);
+        std::copy_n((p + 5ULL), 1ULL, p + 11ULL);
         std::copy_n((p + 0ULL), 1ULL, p + 12ULL);
         return true;
       });
@@ -840,12 +796,12 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
   return std::isfinite(out);
 }
 
-// TensorIR a8a92e46464e11c3d8cfb6d14cc5a2e2f7c50568ceb5bbce7cb898368d4b9010; codegen-policy
+// TensorIR e98ab1a806acc5e361b1e64036d0654917c0adf37d12016f83e3381e84225121; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
 inline int ump2_reverse_alpha_beta(const double* in_buf, size_t ni, double* output, size_t no,
                                    size_t budget) noexcept {
   return generativeqc_tensor_cpu::run(
-      in_buf, ni, output, no, budget, 6ULL, 5ULL, 11ULL, 304ULL,
+      in_buf, ni, output, no, budget, 6ULL, 5ULL, 12ULL, 312ULL,
       [](const double* input, double* p) {
         (void)input;
         (void)p;
@@ -917,15 +873,36 @@ inline int ump2_reverse_alpha_beta(const double* in_buf, size_t ni, double* outp
           if (nonfinite) return false;
         }
         {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
             double value = 0.0;
-            value += p[4ULL + (z)];
-            const double out_val = value;
-            p[5ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[4ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[5ULL + (c0)] = value;
           }
-          if (nonfinite) return false;
+        }
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[4ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[6ULL + (c0)] = value;
+          }
         }
         {
           for (I z = 0; z < 1LL; ++z) {
@@ -970,7 +947,7 @@ inline int ump2_reverse_alpha_beta(const double* in_buf, size_t ni, double* outp
               for (I r1 = 0; r1 < 1LL; ++r1) {
                 const I ro_r1 = ro_r0 + r1;
                 for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[5ULL + (ro_r1 + r2)];
+                  value += p[3ULL + (ro_r1 + r2)];
                 }
               }
             }
@@ -978,43 +955,11 @@ inline int ump2_reverse_alpha_beta(const double* in_buf, size_t ni, double* outp
             p[1ULL + (c0)] = value;
           }
         }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[5ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[2ULL + (c0)] = value;
-          }
-        }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[3ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[5ULL + (c0)] = value;
-          }
-        }
-        std::copy_n((p + 5ULL), 1ULL, p + 6ULL);
-        std::copy_n((p + 0ULL), 1ULL, p + 7ULL);
-        std::copy_n((p + 2ULL), 1ULL, p + 8ULL);
-        std::copy_n((p + 1ULL), 1ULL, p + 9ULL);
-        std::copy_n((p + 4ULL), 1ULL, p + 10ULL);
+        std::copy_n((p + 1ULL), 1ULL, p + 7ULL);
+        std::copy_n((p + 0ULL), 1ULL, p + 8ULL);
+        std::copy_n((p + 5ULL), 1ULL, p + 9ULL);
+        std::copy_n((p + 6ULL), 1ULL, p + 10ULL);
+        std::copy_n((p + 4ULL), 1ULL, p + 11ULL);
         return true;
       });
 }
@@ -1026,7 +971,7 @@ inline void ump2_adjoint_alpha_beta(double g, double x, double ei, double ej, do
   std::fill_n(out, 6, 0.0);
   const double inputs[] = {eb, ei, ea, seed, ej, g};
   double bars[5];
-  if (reverse_alpha_beta::ump2_reverse_alpha_beta(inputs, 6, bars, 5, 304ULL))
+  if (reverse_alpha_beta::ump2_reverse_alpha_beta(inputs, 6, bars, 5, 312ULL))
     throw std::runtime_error("nonfinite UMP2 adjoint");
   out[4] = bars[0];
   out[5] = bars[1];
@@ -1038,13 +983,13 @@ inline Ump2CpuPlan ump2_adjoint_cpu_plan(unsigned channel) {
   switch (channel) {
     case 0:
       return {ump2_adjoint_alpha_alpha, 360ULL,
-              "5dd17a7b38d64dafcfb158959d95d92753a4b2af9dcf8cd88cbd07f39758e245"};
+              "09a79dd37ecd65f84448777c3928b72a7fd3231bbbaf07bc50591afdf5f7bde4"};
     case 1:
       return {ump2_adjoint_beta_beta, 360ULL,
-              "3dd08045cb27486d92839a085a176b9987ad5efdac4f9b70c42f08975d35202a"};
+              "bc798b646c6fe9d0d1987d4a9f1cf6b1274a5b61bbd4b5390abd343aa47219b9"};
     case 2:
-      return {ump2_adjoint_alpha_beta, 304ULL,
-              "a8a92e46464e11c3d8cfb6d14cc5a2e2f7c50568ceb5bbce7cb898368d4b9010"};
+      return {ump2_adjoint_alpha_beta, 312ULL,
+              "e98ab1a806acc5e361b1e64036d0654917c0adf37d12016f83e3381e84225121"};
     default:
       throw std::invalid_argument("unknown UMP2 adjoint channel");
   }
@@ -1094,12 +1039,12 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
   return std::isfinite(out);
 }
 
-// TensorIR 4cf0836ceabc78863bffd6238e7bc2b72d56a5c5f0c2e2e070529131a012430b; codegen-policy
+// TensorIR 061f542347fddb64910e9d343cc981f1bebe15d1372800cc8e1233c0febe6426; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
 inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double* output, size_t no,
                                          size_t budget) noexcept {
   return generativeqc_tensor_cpu::run(
-      in_buf, ni, output, no, budget, 9ULL, 4ULL, 14ULL, 352ULL,
+      in_buf, ni, output, no, budget, 9ULL, 4ULL, 13ULL, 344ULL,
       [](const double* input, double* p) {
         (void)input;
         (void)p;
@@ -1129,17 +1074,12 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
         {
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
-            double fv_0 = 0.0;
-            fv_0 += (-(input[1ULL + (z)]));
-            nonfinite |= !std::isfinite(fv_0);
-            double fv_1 = 0.0;
-            fv_1 += input[0ULL + (z)];
-            nonfinite |= !std::isfinite(fv_1);
-            double fv_2 = 0.0;
-            fv_2 += fv_1;
-            fv_2 += fv_0;
-            nonfinite |= !std::isfinite(fv_2);
-            p[2ULL + (z)] = fv_2;
+            double value = 0.0;
+            value += input[0ULL + (z)];
+            value += (-(input[1ULL + (z)]));
+            const double out_val = value;
+            p[2ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
           }
           if (nonfinite) return false;
         }
@@ -1172,7 +1112,10 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
         {
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
-            const double out_val = (p[3ULL + (z)] * p[0ULL + (z)]);
+            double value = 0.0;
+            value += (0x0.0p+0 * (p[2ULL + (z)]));
+            value += (0x0.0p+0 * (p[2ULL + (z)]));
+            const double out_val = value;
             p[4ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
@@ -1181,7 +1124,7 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
         {
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
-            const double out_val = (p[3ULL + (z)] * p[2ULL + (z)]);
+            const double out_val = (p[3ULL + (z)] * p[0ULL + (z)]);
             p[5ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
@@ -1190,9 +1133,18 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
         {
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
+            const double out_val = (p[3ULL + (z)] * p[2ULL + (z)]);
+            p[6ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
+        }
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
             double value = 0.0;
-            value += (0x0.0p+0 * (p[2ULL + (z)]));
-            value += (0x0.0p+0 * (p[2ULL + (z)]));
+            value += (0x0.0p+0 * (p[6ULL + (z)]));
+            value += (0x0.0p+0 * (p[6ULL + (z)]));
             const double out_val = value;
             p[3ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
@@ -1203,43 +1155,8 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
             double value = 0.0;
-            value += (0x0.0p+0 * (p[5ULL + (z)]));
-            value += (0x0.0p+0 * (p[5ULL + (z)]));
-            const double out_val = value;
-            p[6ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += (0x0.0p+0 * (p[5ULL + (z)]));
-            const double out_val = value;
-            p[7ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += p[7ULL + (z)];
-            value += p[7ULL + (z)];
-            const double out_val = value;
-            p[8ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += (0x0.0p+0 * (p[8ULL + (z)]));
-            value += (0x0.0p+0 * (p[8ULL + (z)]));
+            value += (0x0.0p+0 * (p[3ULL + (z)]));
+            value += (0x0.0p+0 * (p[3ULL + (z)]));
             const double out_val = value;
             p[7ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
@@ -1249,32 +1166,32 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
         {
           for (I z = 0; z < 1LL; ++z) {
             double fv_0 = 0.0;
-            fv_0 += (0x0.0p+0 * (p[4ULL + (z)]));
-            fv_0 += (0x0.0p+0 * (p[4ULL + (z)]));
+            fv_0 += (0x0.0p+0 * (p[5ULL + (z)]));
+            fv_0 += (0x0.0p+0 * (p[5ULL + (z)]));
             if (!std::isfinite(fv_0)) return false;
             double fv_1 = 0.0;
-            if (!tensor_scaled_bilinear(p[8ULL + (z)], fv_0, p[7ULL + (z)], p[7ULL + (z)],
+            if (!tensor_scaled_bilinear(p[3ULL + (z)], fv_0, p[7ULL + (z)], p[7ULL + (z)],
                                         p[1ULL + (z)], p[1ULL + (z)], fv_1))
               return false;
             if (!std::isfinite(fv_1)) return false;
-            p[9ULL + (z)] = fv_1;
+            p[8ULL + (z)] = fv_1;
           }
         }
         {
           for (I z = 0; z < 1LL; ++z) {
             double fv_0 = 0.0;
-            if (!tensor_scaled_bilinear(p[3ULL + (z)], p[3ULL + (z)], p[2ULL + (z)], p[4ULL + (z)],
+            if (!tensor_scaled_bilinear(p[4ULL + (z)], p[4ULL + (z)], p[2ULL + (z)], p[5ULL + (z)],
                                         p[1ULL + (z)], p[1ULL + (z)], fv_0))
               return false;
             if (!std::isfinite(fv_0)) return false;
             double fv_1 = 0.0;
-            if (!tensor_scaled_bilinear(p[6ULL + (z)], p[6ULL + (z)], p[5ULL + (z)], p[0ULL + (z)],
+            if (!tensor_scaled_bilinear(p[3ULL + (z)], p[3ULL + (z)], p[6ULL + (z)], p[0ULL + (z)],
                                         p[1ULL + (z)], p[1ULL + (z)], fv_1))
               return false;
             if (!std::isfinite(fv_1)) return false;
             double fv_2 = 0.0;
-            fv_2 += p[9ULL + (z)];
-            fv_2 += p[9ULL + (z)];
+            fv_2 += p[8ULL + (z)];
+            fv_2 += p[8ULL + (z)];
             fv_2 += fv_1;
             fv_2 += fv_0;
             if (!std::isfinite(fv_2)) return false;
@@ -1285,20 +1202,9 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
             double value = 0.0;
-            value += p[7ULL + (z)];
-            const double out_val = value;
-            p[0ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
             value += (-(p[7ULL + (z)]));
             const double out_val = value;
-            p[1ULL + (z)] = out_val;
+            p[0ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
           if (nonfinite) return false;
@@ -1311,7 +1217,23 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
               for (I r1 = 0; r1 < 1LL; ++r1) {
                 const I ro_r1 = ro_r0 + r1;
                 for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[0ULL + (ro_r1 + r2)];
+                  value += p[7ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[1ULL + (c0)] = value;
+          }
+        }
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[7ULL + (ro_r1 + r2)];
                 }
               }
             }
@@ -1327,7 +1249,7 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
               for (I r1 = 0; r1 < 1LL; ++r1) {
                 const I ro_r1 = ro_r0 + r1;
                 for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[1ULL + (ro_r1 + r2)];
+                  value += p[0ULL + (ro_r1 + r2)];
                 }
               }
             }
@@ -1343,28 +1265,12 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
               for (I r1 = 0; r1 < 1LL; ++r1) {
                 const I ro_r1 = ro_r0 + r1;
                 for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[1ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[4ULL + (c0)] = value;
-          }
-        }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
                   value += p[0ULL + (ro_r1 + r2)];
                 }
               }
             }
             if (!std::isfinite(value)) return false;
-            p[1ULL + (c0)] = value;
+            p[4ULL + (c0)] = value;
           }
         }
         {
@@ -1382,7 +1288,7 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
             double value = 0.0;
-            value += (0x1.0000000000000p-1 * (p[3ULL + (z)]));
+            value += (0x1.0000000000000p-1 * (p[1ULL + (z)]));
             const double out_val = value;
             p[2ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
@@ -1395,7 +1301,7 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
             double value = 0.0;
             value += (0x1.0000000000000p-1 * (p[4ULL + (z)]));
             const double out_val = value;
-            p[3ULL + (z)] = out_val;
+            p[1ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
           if (nonfinite) return false;
@@ -1404,17 +1310,17 @@ inline int ump2_density_tile_alpha_alpha(const double* in_buf, size_t ni, double
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
             double value = 0.0;
-            value += (0x1.0000000000000p-1 * (p[1ULL + (z)]));
+            value += (0x1.0000000000000p-1 * (p[3ULL + (z)]));
             const double out_val = value;
             p[4ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
           if (nonfinite) return false;
         }
-        std::copy_n((p + 2ULL), 1ULL, p + 10ULL);
-        std::copy_n((p + 3ULL), 1ULL, p + 11ULL);
-        std::copy_n((p + 4ULL), 1ULL, p + 12ULL);
-        std::copy_n((p + 0ULL), 1ULL, p + 13ULL);
+        std::copy_n((p + 4ULL), 1ULL, p + 9ULL);
+        std::copy_n((p + 1ULL), 1ULL, p + 10ULL);
+        std::copy_n((p + 2ULL), 1ULL, p + 11ULL);
+        std::copy_n((p + 0ULL), 1ULL, p + 12ULL);
         return true;
       });
 }
@@ -1431,7 +1337,7 @@ inline void ump2_density_alpha_alpha(double left, double right, double* out) {
                            -left / (-0x1.0000000000000p+1),
                            0.0};
   double bars[4];
-  if (density_alpha_alpha::ump2_density_tile_alpha_alpha(inputs, 9, bars, 4, 352ULL))
+  if (density_alpha_alpha::ump2_density_tile_alpha_alpha(inputs, 9, bars, 4, 344ULL))
     throw std::runtime_error("nonfinite UMP2 density adjoint");
   out[2] = bars[0];
   out[3] = bars[1];
@@ -1477,12 +1383,12 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
   return std::isfinite(out);
 }
 
-// TensorIR 84272dd85ce76c7b5d26d4f141f11948ba9e644d85e8327c402e132de74bbc59; codegen-policy
+// TensorIR f8881870b2a6bca1cc5233a906db434cff603ad43be7f6088d77b249a01e54b3; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
 inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* output, size_t no,
                                        size_t budget) noexcept {
   return generativeqc_tensor_cpu::run(
-      in_buf, ni, output, no, budget, 9ULL, 4ULL, 14ULL, 352ULL,
+      in_buf, ni, output, no, budget, 9ULL, 4ULL, 13ULL, 344ULL,
       [](const double* input, double* p) {
         (void)input;
         (void)p;
@@ -1511,6 +1417,18 @@ inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* 
         }
         {
           int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += input[5ULL + (z)];
+            value += (-(input[2ULL + (z)]));
+            const double out_val = value;
+            p[2ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
+        }
+        {
+          int nonfinite = 0;
           for (I c0 = 0; c0 < 1LL; ++c0) {
             const I z_c0 = c0;
             const I b_3_c0 = c0;
@@ -1527,39 +1445,22 @@ inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* 
                   fv_4 += (-(input[3ULL + (b_0_c2)]));
                   fv_4 += (-(input[1ULL + (c3)]));
                   nonfinite |= !std::isfinite(fv_4);
-                  p[2ULL + (z_c2 + c3)] = fv_4;
+                  p[3ULL + (z_c2 + c3)] = fv_4;
                 }
               }
             }
           }
           if (nonfinite) return false;
         }
-        std::fill_n(p + 3ULL, 1ULL, p[0ULL]);
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double fv_0 = 0.0;
-            fv_0 += (-(input[2ULL + (z)]));
-            nonfinite |= !std::isfinite(fv_0);
-            double fv_1 = 0.0;
-            fv_1 += input[5ULL + (z)];
-            nonfinite |= !std::isfinite(fv_1);
-            double fv_2 = 0.0;
-            fv_2 += fv_1;
-            fv_2 += fv_0;
-            nonfinite |= !std::isfinite(fv_2);
-            p[0ULL + (z)] = fv_2;
-          }
-          if (nonfinite) return false;
-        }
+        std::fill_n(p + 4ULL, 1ULL, p[0ULL]);
         {
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
             double value = 0.0;
-            value += (0x0.0p+0 * (p[0ULL + (z)]));
-            value += (0x0.0p+0 * (p[0ULL + (z)]));
+            value += (0x0.0p+0 * (p[2ULL + (z)]));
+            value += (0x0.0p+0 * (p[2ULL + (z)]));
             const double out_val = value;
-            p[4ULL + (z)] = out_val;
+            p[0ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
           if (nonfinite) return false;
@@ -1567,7 +1468,7 @@ inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* 
         {
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
-            const double out_val = (p[3ULL + (z)] * p[0ULL + (z)]);
+            const double out_val = (p[4ULL + (z)] * p[2ULL + (z)]);
             p[5ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
@@ -1576,7 +1477,7 @@ inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* 
         {
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
-            const double out_val = (p[3ULL + (z)] * p[1ULL + (z)]);
+            const double out_val = (p[4ULL + (z)] * p[1ULL + (z)]);
             p[6ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
@@ -1589,7 +1490,7 @@ inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* 
             value += (0x0.0p+0 * (p[5ULL + (z)]));
             value += (0x0.0p+0 * (p[5ULL + (z)]));
             const double out_val = value;
-            p[3ULL + (z)] = out_val;
+            p[4ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
           if (nonfinite) return false;
@@ -1598,31 +1499,8 @@ inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* 
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
             double value = 0.0;
-            value += (0x0.0p+0 * (p[5ULL + (z)]));
-            const double out_val = value;
-            p[7ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += p[7ULL + (z)];
-            value += p[7ULL + (z)];
-            const double out_val = value;
-            p[8ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += (0x0.0p+0 * (p[8ULL + (z)]));
-            value += (0x0.0p+0 * (p[8ULL + (z)]));
+            value += (0x0.0p+0 * (p[4ULL + (z)]));
+            value += (0x0.0p+0 * (p[4ULL + (z)]));
             const double out_val = value;
             p[7ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
@@ -1636,28 +1514,28 @@ inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* 
             fv_0 += (0x0.0p+0 * (p[6ULL + (z)]));
             if (!std::isfinite(fv_0)) return false;
             double fv_1 = 0.0;
-            if (!tensor_scaled_bilinear(p[8ULL + (z)], fv_0, p[7ULL + (z)], p[7ULL + (z)],
-                                        p[2ULL + (z)], p[2ULL + (z)], fv_1))
+            if (!tensor_scaled_bilinear(p[4ULL + (z)], fv_0, p[7ULL + (z)], p[7ULL + (z)],
+                                        p[3ULL + (z)], p[3ULL + (z)], fv_1))
               return false;
             if (!std::isfinite(fv_1)) return false;
-            p[9ULL + (z)] = fv_1;
+            p[8ULL + (z)] = fv_1;
           }
         }
         {
           for (I z = 0; z < 1LL; ++z) {
             double fv_0 = 0.0;
-            if (!tensor_scaled_bilinear(p[4ULL + (z)], p[4ULL + (z)], p[0ULL + (z)], p[6ULL + (z)],
-                                        p[2ULL + (z)], p[2ULL + (z)], fv_0))
+            if (!tensor_scaled_bilinear(p[0ULL + (z)], p[0ULL + (z)], p[2ULL + (z)], p[6ULL + (z)],
+                                        p[3ULL + (z)], p[3ULL + (z)], fv_0))
               return false;
             if (!std::isfinite(fv_0)) return false;
             double fv_1 = 0.0;
-            if (!tensor_scaled_bilinear(p[3ULL + (z)], p[3ULL + (z)], p[5ULL + (z)], p[1ULL + (z)],
-                                        p[2ULL + (z)], p[2ULL + (z)], fv_1))
+            if (!tensor_scaled_bilinear(p[4ULL + (z)], p[4ULL + (z)], p[5ULL + (z)], p[1ULL + (z)],
+                                        p[3ULL + (z)], p[3ULL + (z)], fv_1))
               return false;
             if (!std::isfinite(fv_1)) return false;
             double fv_2 = 0.0;
-            fv_2 += p[9ULL + (z)];
-            fv_2 += p[9ULL + (z)];
+            fv_2 += p[8ULL + (z)];
+            fv_2 += p[8ULL + (z)];
             fv_2 += fv_1;
             fv_2 += fv_0;
             if (!std::isfinite(fv_2)) return false;
@@ -1665,28 +1543,6 @@ inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* 
           }
         }
         {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += (-(p[7ULL + (z)]));
-            const double out_val = value;
-            p[0ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += p[7ULL + (z)];
-            const double out_val = value;
-            p[1ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
           for (I c0 = 0; c0 < 1LL; ++c0) {
             double value = 0.0;
             for (I r0 = 0; r0 < 1LL; ++r0) {
@@ -1694,39 +1550,7 @@ inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* 
               for (I r1 = 0; r1 < 1LL; ++r1) {
                 const I ro_r1 = ro_r0 + r1;
                 for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[0ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[2ULL + (c0)] = value;
-          }
-        }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[0ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[3ULL + (c0)] = value;
-          }
-        }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[1ULL + (ro_r1 + r2)];
+                  value += p[7ULL + (ro_r1 + r2)];
                 }
               }
             }
@@ -1742,13 +1566,89 @@ inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* 
               for (I r1 = 0; r1 < 1LL; ++r1) {
                 const I ro_r1 = ro_r0 + r1;
                 for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[1ULL + (ro_r1 + r2)];
+                  value += p[7ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[1ULL + (c0)] = value;
+          }
+        }
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (-(p[7ULL + (z)]));
+            const double out_val = value;
+            p[2ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
+        }
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[1ULL + (z)]));
+            const double out_val = value;
+            p[3ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
+        }
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[2ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[1ULL + (c0)] = value;
+          }
+        }
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[2ULL + (ro_r1 + r2)];
                 }
               }
             }
             if (!std::isfinite(value)) return false;
             p[4ULL + (c0)] = value;
           }
+        }
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[0ULL + (z)]));
+            const double out_val = value;
+            p[2ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
+        }
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[1ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
         }
         {
           int nonfinite = 0;
@@ -1761,43 +1661,10 @@ inline int ump2_density_tile_beta_beta(const double* in_buf, size_t ni, double* 
           }
           if (nonfinite) return false;
         }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += (0x1.0000000000000p-1 * (p[3ULL + (z)]));
-            const double out_val = value;
-            p[4ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += (0x1.0000000000000p-1 * (p[0ULL + (z)]));
-            const double out_val = value;
-            p[3ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += (0x1.0000000000000p-1 * (p[2ULL + (z)]));
-            const double out_val = value;
-            p[0ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        std::copy_n((p + 0ULL), 1ULL, p + 10ULL);
-        std::copy_n((p + 4ULL), 1ULL, p + 11ULL);
-        std::copy_n((p + 1ULL), 1ULL, p + 12ULL);
-        std::copy_n((p + 3ULL), 1ULL, p + 13ULL);
+        std::copy_n((p + 0ULL), 1ULL, p + 9ULL);
+        std::copy_n((p + 1ULL), 1ULL, p + 10ULL);
+        std::copy_n((p + 3ULL), 1ULL, p + 11ULL);
+        std::copy_n((p + 2ULL), 1ULL, p + 12ULL);
         return true;
       });
 }
@@ -1814,7 +1681,7 @@ inline void ump2_density_beta_beta(double left, double right, double* out) {
                            -1.0,
                            0.0};
   double bars[4];
-  if (density_beta_beta::ump2_density_tile_beta_beta(inputs, 9, bars, 4, 352ULL))
+  if (density_beta_beta::ump2_density_tile_beta_beta(inputs, 9, bars, 4, 344ULL))
     throw std::runtime_error("nonfinite UMP2 density adjoint");
   out[2] = bars[0];
   out[3] = bars[1];
@@ -1860,12 +1727,12 @@ static inline bool tensor_scaled_bilinear(double a, double b, double c, double d
   return std::isfinite(out);
 }
 
-// TensorIR 9d5327bc146efe32ace5579bc54dab78175dc63e9c2ea56b713121594118d5f1; codegen-policy
+// TensorIR 3770423adb478330f7f906b2af06aa085cdb4fd6db8e7f72fffaa21a5066a476; codegen-policy
 // 104550dfa19bf4e13b8ffde83ed6e2dffeef02c1338cdb8b26514a5c54ea65fe
 inline int ump2_density_tile_alpha_beta(const double* in_buf, size_t ni, double* output, size_t no,
                                         size_t budget) noexcept {
   return generativeqc_tensor_cpu::run(
-      in_buf, ni, output, no, budget, 7ULL, 4ULL, 12ULL, 304ULL,
+      in_buf, ni, output, no, budget, 7ULL, 4ULL, 11ULL, 296ULL,
       [](const double* input, double* p) {
         (void)input;
         (void)p;
@@ -1941,31 +1808,8 @@ inline int ump2_density_tile_alpha_beta(const double* in_buf, size_t ni, double*
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
             double value = 0.0;
-            value += (0x0.0p+0 * (p[3ULL + (z)]));
-            const double out_val = value;
-            p[5ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += p[5ULL + (z)];
-            value += p[5ULL + (z)];
-            const double out_val = value;
-            p[6ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += (0x0.0p+0 * (p[6ULL + (z)]));
-            value += (0x0.0p+0 * (p[6ULL + (z)]));
+            value += (0x0.0p+0 * (p[4ULL + (z)]));
+            value += (0x0.0p+0 * (p[4ULL + (z)]));
             const double out_val = value;
             p[5ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
@@ -1979,11 +1823,11 @@ inline int ump2_density_tile_alpha_beta(const double* in_buf, size_t ni, double*
             fv_0 += (0x0.0p+0 * (p[2ULL + (z)]));
             if (!std::isfinite(fv_0)) return false;
             double fv_1 = 0.0;
-            if (!tensor_scaled_bilinear(p[6ULL + (z)], fv_0, p[5ULL + (z)], p[5ULL + (z)],
+            if (!tensor_scaled_bilinear(p[4ULL + (z)], fv_0, p[5ULL + (z)], p[5ULL + (z)],
                                         p[1ULL + (z)], p[1ULL + (z)], fv_1))
               return false;
             if (!std::isfinite(fv_1)) return false;
-            p[7ULL + (z)] = fv_1;
+            p[6ULL + (z)] = fv_1;
           }
         }
         {
@@ -1999,8 +1843,8 @@ inline int ump2_density_tile_alpha_beta(const double* in_buf, size_t ni, double*
               return false;
             if (!std::isfinite(fv_1)) return false;
             double fv_2 = 0.0;
-            fv_2 += p[7ULL + (z)];
-            fv_2 += p[7ULL + (z)];
+            fv_2 += p[6ULL + (z)];
+            fv_2 += p[6ULL + (z)];
             fv_2 += fv_1;
             fv_2 += fv_0;
             if (!std::isfinite(fv_2)) return false;
@@ -2008,28 +1852,6 @@ inline int ump2_density_tile_alpha_beta(const double* in_buf, size_t ni, double*
           }
         }
         {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += (-(p[5ULL + (z)]));
-            const double out_val = value;
-            p[0ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += p[5ULL + (z)];
-            const double out_val = value;
-            p[1ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
           for (I c0 = 0; c0 < 1LL; ++c0) {
             double value = 0.0;
             for (I r0 = 0; r0 < 1LL; ++r0) {
@@ -2037,55 +1859,7 @@ inline int ump2_density_tile_alpha_beta(const double* in_buf, size_t ni, double*
               for (I r1 = 0; r1 < 1LL; ++r1) {
                 const I ro_r1 = ro_r0 + r1;
                 for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[1ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[2ULL + (c0)] = value;
-          }
-        }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[0ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[3ULL + (c0)] = value;
-          }
-        }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[0ULL + (ro_r1 + r2)];
-                }
-              }
-            }
-            if (!std::isfinite(value)) return false;
-            p[4ULL + (c0)] = value;
-          }
-        }
-        {
-          for (I c0 = 0; c0 < 1LL; ++c0) {
-            double value = 0.0;
-            for (I r0 = 0; r0 < 1LL; ++r0) {
-              const I ro_r0 = c0 + r0;
-              for (I r1 = 0; r1 < 1LL; ++r1) {
-                const I ro_r1 = ro_r0 + r1;
-                for (I r2 = 0; r2 < 1LL; ++r2) {
-                  value += p[1ULL + (ro_r1 + r2)];
+                  value += p[5ULL + (ro_r1 + r2)];
                 }
               }
             }
@@ -2094,12 +1868,93 @@ inline int ump2_density_tile_alpha_beta(const double* in_buf, size_t ni, double*
           }
         }
         {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[5ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[1ULL + (c0)] = value;
+          }
+        }
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (-(p[5ULL + (z)]));
+            const double out_val = value;
+            p[2ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
+        }
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[1ULL + (z)]));
+            const double out_val = value;
+            p[3ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
+        }
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[2ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[1ULL + (c0)] = value;
+          }
+        }
+        {
+          for (I c0 = 0; c0 < 1LL; ++c0) {
+            double value = 0.0;
+            for (I r0 = 0; r0 < 1LL; ++r0) {
+              const I ro_r0 = c0 + r0;
+              for (I r1 = 0; r1 < 1LL; ++r1) {
+                const I ro_r1 = ro_r0 + r1;
+                for (I r2 = 0; r2 < 1LL; ++r2) {
+                  value += p[2ULL + (ro_r1 + r2)];
+                }
+              }
+            }
+            if (!std::isfinite(value)) return false;
+            p[4ULL + (c0)] = value;
+          }
+        }
+        {
           int nonfinite = 0;
           for (I z = 0; z < 1LL; ++z) {
             double value = 0.0;
             value += (0x1.0000000000000p-1 * (p[0ULL + (z)]));
             const double out_val = value;
-            p[1ULL + (z)] = out_val;
+            p[2ULL + (z)] = out_val;
+            nonfinite |= !std::isfinite(out_val);
+          }
+          if (nonfinite) return false;
+        }
+        {
+          int nonfinite = 0;
+          for (I z = 0; z < 1LL; ++z) {
+            double value = 0.0;
+            value += (0x1.0000000000000p-1 * (p[1ULL + (z)]));
+            const double out_val = value;
+            p[0ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
           if (nonfinite) return false;
@@ -2110,37 +1965,15 @@ inline int ump2_density_tile_alpha_beta(const double* in_buf, size_t ni, double*
             double value = 0.0;
             value += (0x1.0000000000000p-1 * (p[4ULL + (z)]));
             const double out_val = value;
-            p[0ULL + (z)] = out_val;
+            p[1ULL + (z)] = out_val;
             nonfinite |= !std::isfinite(out_val);
           }
           if (nonfinite) return false;
         }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += (0x1.0000000000000p-1 * (p[2ULL + (z)]));
-            const double out_val = value;
-            p[4ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        {
-          int nonfinite = 0;
-          for (I z = 0; z < 1LL; ++z) {
-            double value = 0.0;
-            value += (0x1.0000000000000p-1 * (p[3ULL + (z)]));
-            const double out_val = value;
-            p[2ULL + (z)] = out_val;
-            nonfinite |= !std::isfinite(out_val);
-          }
-          if (nonfinite) return false;
-        }
-        std::copy_n((p + 2ULL), 1ULL, p + 8ULL);
-        std::copy_n((p + 0ULL), 1ULL, p + 9ULL);
-        std::copy_n((p + 1ULL), 1ULL, p + 10ULL);
-        std::copy_n((p + 4ULL), 1ULL, p + 11ULL);
+        std::copy_n((p + 1ULL), 1ULL, p + 7ULL);
+        std::copy_n((p + 0ULL), 1ULL, p + 8ULL);
+        std::copy_n((p + 2ULL), 1ULL, p + 9ULL);
+        std::copy_n((p + 3ULL), 1ULL, p + 10ULL);
         return true;
       });
 }
@@ -2150,7 +1983,7 @@ inline void ump2_density_alpha_beta(double left, double right, double* out) {
   const double inputs[] = {right / (-0x1.0000000000000p+1), 0.0, -1.0, 0.0, 1.0, 0.0,
                            left / (-0x1.0000000000000p+1)};
   double bars[4];
-  if (density_alpha_beta::ump2_density_tile_alpha_beta(inputs, 7, bars, 4, 304ULL))
+  if (density_alpha_beta::ump2_density_tile_alpha_beta(inputs, 7, bars, 4, 296ULL))
     throw std::runtime_error("nonfinite UMP2 density adjoint");
   out[2] = bars[0];
   out[3] = bars[1];
@@ -2160,14 +1993,14 @@ inline void ump2_density_alpha_beta(double left, double right, double* out) {
 inline Ump2DensityCpuPlan ump2_density_cpu_plan(unsigned channel) {
   switch (channel) {
     case 0:
-      return {ump2_density_alpha_alpha, 352ULL,
-              "4cf0836ceabc78863bffd6238e7bc2b72d56a5c5f0c2e2e070529131a012430b"};
+      return {ump2_density_alpha_alpha, 344ULL,
+              "061f542347fddb64910e9d343cc981f1bebe15d1372800cc8e1233c0febe6426"};
     case 1:
-      return {ump2_density_beta_beta, 352ULL,
-              "84272dd85ce76c7b5d26d4f141f11948ba9e644d85e8327c402e132de74bbc59"};
+      return {ump2_density_beta_beta, 344ULL,
+              "f8881870b2a6bca1cc5233a906db434cff603ad43be7f6088d77b249a01e54b3"};
     case 2:
-      return {ump2_density_alpha_beta, 304ULL,
-              "9d5327bc146efe32ace5579bc54dab78175dc63e9c2ea56b713121594118d5f1"};
+      return {ump2_density_alpha_beta, 296ULL,
+              "3770423adb478330f7f906b2af06aa085cdb4fd6db8e7f72fffaa21a5066a476"};
     default:
       throw std::invalid_argument("unknown UMP2 density channel");
   }

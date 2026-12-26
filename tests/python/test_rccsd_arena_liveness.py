@@ -105,7 +105,31 @@ def test_every_slot_excludes_live_inputs_and_retains_all_outputs(
         assert set(plan.node_slots) == {
             numbers[id(node)] for node in nodes if node.op != "input"
         }
-        assert len(plan.slots) < len(plan.node_slots), name
+        # Check whether any pair of non-input nodes (of compatible shape when
+        # cross_size is False) has disjoint lifetimes and can legally share a slot.
+        intervals = [
+            (
+                number,
+                len(nodes)
+                if id(nodes[number]) in outputs
+                else max(consumers[id(nodes[number])]),
+                tuple(
+                    sorted(
+                        dynamic.dim_expr(index) for index in nodes[number].spec.indices
+                    )
+                ),
+            )
+            for number in plan.node_slots
+        ]
+        can_reuse = any(
+            (e1 < s2 or e2 < s1) and (cross_size or sh1 == sh2)
+            for idx, (s1, e1, sh1) in enumerate(intervals)
+            for s2, e2, sh2 in intervals[idx + 1 :]
+        )
+        if can_reuse:
+            assert len(plan.slots) < len(plan.node_slots), name
+        else:
+            assert len(plan.slots) == len(plan.node_slots), name
 
 
 @pytest.mark.parametrize("o,v,q", [(1, 1, 1), (2, 7, 3), (7, 2, 5), (20, 80, 16)])

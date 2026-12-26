@@ -26,8 +26,7 @@ from .native_dynamic_common import (
     fraction_literal,
     label_dims,
     occupied_pair_declaration,
-    packed_batched_matrix_gemm,
-    packed_matrix_gemm,
+    packed_direct_gemm,
     prepare_program_indices,
     resolve_output_fields,
     runtime_bound,
@@ -1803,13 +1802,7 @@ def emit_cuda_program(
         if (
             emit_kernels
             and node.op != "input"
-            and not (
-                (prepared_contractions and packed_matrix_gemm(node) is not None)
-                or (
-                    prepared_contractions
-                    and packed_batched_matrix_gemm(node) is not None
-                )
-            )
+            and not (prepared_contractions and packed_direct_gemm(node) is not None)
         ):
             if kernel_pool is not None:
                 symbol, definition = kernel_pool.emit(
@@ -1908,31 +1901,28 @@ def emit_cuda_program(
         if number in elided_nodes:
             continue
         sources = [names[x._emit_index] for x in node.inputs]
-        gemm = packed_matrix_gemm(node) if prepared_contractions else None
-        batch_gemm = packed_batched_matrix_gemm(node) if prepared_contractions else None
-        if gemm is not None or batch_gemm is not None:
+        direct = packed_direct_gemm(node) if prepared_contractions else None
+        if direct is not None:
             assert adapter is not None
-            if batch_gemm is not None:
-                ta, tb, batch, m, columns, k = batch_gemm
-            else:
-                assert gemm is not None
-                ta, tb, m, columns, k = gemm
-                batch = "1"
             slot = len(bindings)
+            left_src, right_src = (
+                (sources[1], sources[0]) if direct.swapped else (sources[0], sources[1])
+            )
             bindings.append(
                 contraction_initializer(
                     adapter,
                     node,
                     dim_expr,
-                    transpose=(ta, tb),
-                    extents=(batch, m, columns, k),
+                    transpose=(direct.ta, direct.tb),
+                    extents=(direct.batch, direct.m, direct.n, direct.k),
                     coefficient=fraction_literal(node.attrs["coefficient"]),
+                    operand_order=(1, 0) if direct.swapped else (0, 1),
                 )
             )
             shape_q = "q" if batch_dim else "1"
             lines.append(
                 f"  {prepared_contractions}.execute({slot},o,v,{shape_q},s.stream,"
-                f"{sources[0]},{sources[1]},{names[number]},s.error);"
+                f"{left_src},{right_src},{names[number]},s.error);"
             )
             continue
         count = size_expr(node.spec)
