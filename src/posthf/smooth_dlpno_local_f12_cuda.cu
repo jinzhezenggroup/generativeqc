@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -180,6 +181,19 @@ __global__ void k_transpose_amm_to_mam(const double* __restrict__ in, double* __
 
 }  // namespace
 
+/** Exception-unwind guard draining a CUDA stream before stack-local host DMA
+ *  buffers or reusable context staging leave scope on error. */
+struct UnwindStreamDrainGuard {
+  cudaStream_t stream{nullptr};
+  int uncaught{std::uncaught_exceptions()};
+  explicit UnwindStreamDrainGuard(cudaStream_t s) noexcept : stream(s) {}
+  ~UnwindStreamDrainGuard() noexcept {
+    if (stream != nullptr && std::uncaught_exceptions() > uncaught) {
+      (void)cudaStreamSynchronize(stream);
+    }
+  }
+};
+
 struct MolF12CudaContext {
   int device_id{0};
   std::size_t budget_bytes{0};
@@ -284,9 +298,9 @@ struct MolF12CudaContext {
   }
 
   void release_all() noexcept {
-    if (stream != nullptr) {
-      (void)cudaStreamSynchronize(stream);
-    }
+    // Drain pending async transfers and kernels before freeing scratch, CPHF,
+    // cuBLAS handles, or destroying the stream.
+    if (stream != nullptr) (void)cudaStreamSynchronize(stream);
     release_scratch();
     release_cphf();
     d_nonfinite.release();
@@ -348,6 +362,7 @@ local_cc::SparseCudaContext* get_sparse_cuda_context(MolF12CudaContext* ctx) {
   if (ctx->sparse_ctx == nullptr) {
     auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
     runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+    UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
     std::size_t rem_budget = 0;
     if (ctx->budget_bytes > 0) {
       ctx->check_budget(sizeof(int), "lazy SparseCudaContext");
@@ -372,6 +387,7 @@ void release_scratch_cuda(MolF12CudaContext* ctx) {
   if (ctx == nullptr) return;
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   check_cuda(cudaStreamSynchronize(ctx->stream), "cudaStreamSynchronize(release_scratch)");
   ctx->release_scratch();
   ctx->release_cphf();
@@ -466,6 +482,7 @@ void transform_ri_all_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>&
   if (n_ao == 0 || n_aux_tile == 0 || n_ri == 0) return;
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
 
   const std::size_t ao_sq = n_ao * n_ao;
   const std::size_t ri_sq = n_ri * n_ri;
@@ -497,13 +514,7 @@ void transform_ri_all_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>&
   const auto s_ri = static_cast<generativeqc_tensor::I>(ri_sq);
 
   std::vector<double> host_chunk;
-  // Drain ctx->stream before unwinding host_chunk or caller buffers on exception.
-  struct StreamDrainGuard {
-    cudaStream_t s;
-    ~StreamDrainGuard() noexcept {
-      if (s != nullptr) (void)cudaStreamSynchronize(s);
-    }
-  } drain_guard{ctx->stream};
+  UnwindStreamDrainGuard host_dma_drain(ctx->stream);
   for (std::size_t off = 0; off < n_aux_tile; off += chunk) {
     const std::size_t cur = std::min(chunk, n_aux_tile - off);
     const int cur_i = checked_int(cur, "chunk");
@@ -559,7 +570,6 @@ void transform_ri_all_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>&
     ctx->fwd_tel.d2h_sec += elapsed_sec(t2, t3);
     ctx->fwd_tel.sync_sec += elapsed_sec(t3, t4);
   }
-  drain_guard.s = nullptr;
 }
 
 void transform_occ_ri_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>& ao_3c,
@@ -570,6 +580,7 @@ void transform_occ_ri_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>&
   if (n_ao == 0 || n_aux_tile == 0 || n_occ == 0 || n_ri == 0) return;
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
 
   const std::size_t ao_sq = n_ao * n_ao;
   const std::size_t ao_occ = n_ao * n_occ;
@@ -607,13 +618,7 @@ void transform_occ_ri_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>&
 
   std::vector<double> host_chunk;
   std::vector<double> host_out(chunk * occ_ri, 0.0);
-  // Drain ctx->stream before unwinding host_chunk/host_out on exception.
-  struct StreamDrainGuard {
-    cudaStream_t s;
-    ~StreamDrainGuard() noexcept {
-      if (s != nullptr) (void)cudaStreamSynchronize(s);
-    }
-  } drain_guard{ctx->stream};
+  UnwindStreamDrainGuard host_dma_drain(ctx->stream);
   for (std::size_t off = 0; off < n_aux_tile; off += chunk) {
     const std::size_t cur = std::min(chunk, n_aux_tile - off);
     const int cur_i = checked_int(cur, "chunk");
@@ -676,7 +681,6 @@ void transform_occ_ri_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>&
     ctx->fwd_tel.d2h_sec += elapsed_sec(t2, t3);
     ctx->fwd_tel.sync_sec += elapsed_sec(t3, t4);
   }
-  drain_guard.s = nullptr;
 }
 
 void transform_obs_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>& ao_3c,
@@ -686,6 +690,7 @@ void transform_obs_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>& ao
   if (n_obs_ao == 0 || n_aux_tile == 0 || n_mo == 0) return;
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
 
   const std::size_t obs_sq = n_obs_ao * n_obs_ao;
   const std::size_t obs_mo = n_obs_ao * n_mo;
@@ -716,13 +721,7 @@ void transform_obs_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>& ao
   const auto s_mo = static_cast<generativeqc_tensor::I>(mo_sq);
 
   std::vector<double> host_obs_chunk(chunk * obs_sq, 0.0);
-  // Drain ctx->stream before unwinding host_obs_chunk or caller buffers on exception.
-  struct StreamDrainGuard {
-    cudaStream_t s;
-    ~StreamDrainGuard() noexcept {
-      if (s != nullptr) (void)cudaStreamSynchronize(s);
-    }
-  } drain_guard{ctx->stream};
+  UnwindStreamDrainGuard host_dma_drain(ctx->stream);
   for (std::size_t off = 0; off < n_aux_tile; off += chunk) {
     const std::size_t cur = std::min(chunk, n_aux_tile - off);
     const int cur_i = checked_int(cur, "chunk");
@@ -771,7 +770,6 @@ void transform_obs_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>& ao
     ctx->fwd_tel.d2h_sec += elapsed_sec(t2, t3);
     ctx->fwd_tel.sync_sec += elapsed_sec(t3, t4);
   }
-  drain_guard.s = nullptr;
 }
 
 void gemm_rm_cuda(MolF12CudaContext* ctx, bool trans_a, bool trans_b, std::size_t m, std::size_t n,
@@ -780,6 +778,7 @@ void gemm_rm_cuda(MolF12CudaContext* ctx, bool trans_a, bool trans_b, std::size_
   if (m == 0 || n == 0 || k == 0) return;
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
 
   const std::size_t na = m * k;
   const std::size_t nb = k * n;
@@ -836,6 +835,7 @@ void extended_df_fock_cuda(MolF12CudaContext* ctx, std::size_t n_occ, std::size_
                            std::size_t& work_acc) {
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   namespace cabs_cuda = generativeqc::f12::cabs_cuda_generated;
 
   const std::size_t n_ri = n_occ + n_ext;
@@ -904,6 +904,7 @@ void extended_df_fock_vjp_cuda(MolF12CudaContext* ctx, std::size_t n_occ, std::s
                                std::vector<double>& bar_raw_out, std::size_t& work_acc) {
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   namespace cabs_cuda = generativeqc::f12::cabs_cuda_generated;
 
   const std::size_t n_ri = n_occ + n_ext;
@@ -979,6 +980,7 @@ void coulomb_fit_response_cuda(MolF12CudaContext* ctx, std::size_t n_aux, std::s
                                std::vector<double>& three_center_bar_out, std::size_t& work_acc) {
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   namespace fit_aot = generativeqc::f12::coulomb_fit_cuda_aot;
   const std::size_t aux_pairs = checked_mul(n_aux, n_pairs, "coulomb_fit_response aux*pairs");
   const std::size_t aux_sq = checked_mul(n_aux, n_aux, "coulomb_fit_response aux^2");
@@ -1017,6 +1019,7 @@ CabsSinglesResult solve_cabs_singles_ctx_cuda(MolF12CudaContext* ctx, std::size_
                                               const tensor::CpuLinalgPlan& plan) {
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   if (n_ri > n_occ) {
     namespace cabs_aot = generativeqc::f12::cabs_cuda_generated;
     const std::size_t n_ext = n_ri - n_occ;
@@ -1066,6 +1069,7 @@ void pullback_jk_3c_tile_cuda(MolF12CudaContext* ctx, const std::vector<double>&
 
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
 
   const std::size_t fixed_bytes = 2 * ao_ri * sizeof(double);
   const std::size_t bytes_per_aux = (2 * ao_sq + 2 * ri_sq + 2 * ao_ri) * sizeof(double);
@@ -1095,6 +1099,7 @@ void pullback_jk_3c_tile_cuda(MolF12CudaContext* ctx, const std::vector<double>&
   const auto s_ri = static_cast<generativeqc_tensor::I>(ri_sq);
 
   std::vector<double> host_in_chunk, host_out_chunk;
+  UnwindStreamDrainGuard host_dma_drain(ctx->stream);
   for (std::size_t off = 0; off < row_count; off += chunk) {
     const std::size_t cur = std::min(chunk, row_count - off);
     const int cur_i = checked_int(cur, "chunk");
@@ -1181,6 +1186,7 @@ void pullback_jk_3c_tile_cuda(MolF12CudaContext* ctx, const std::vector<double>&
   }
 
   std::vector<double> host_accum(ao_ri, 0.0);
+  UnwindStreamDrainGuard accum_dma_drain(ctx->stream);
   check_cuda(cudaMemcpyAsync(host_accum.data(), ctx->d_accum.data(), ao_ri * sizeof(double),
                              cudaMemcpyDeviceToHost, ctx->stream),
              "D2H bar_c_ri jk");
@@ -1205,6 +1211,7 @@ void pullback_occ_3c_tile_cuda(MolF12CudaContext* ctx, const std::vector<double>
 
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
 
   const std::size_t fixed_bytes = (2 * ao_ri + 2 * ao_occ) * sizeof(double);
   const std::size_t bytes_per_aux = (2 * ao_sq + 2 * ao_ri + occ_ri) * sizeof(double);
@@ -1243,6 +1250,7 @@ void pullback_occ_3c_tile_cuda(MolF12CudaContext* ctx, const std::vector<double>
   double* d_acc_occ = ctx->d_accum.data() + ao_ri;
 
   std::vector<double> host_in_chunk, host_out_chunk;
+  UnwindStreamDrainGuard host_dma_drain(ctx->stream);
   for (std::size_t off = 0; off < row_count; off += chunk) {
     const std::size_t cur = std::min(chunk, row_count - off);
     const int cur_i = checked_int(cur, "chunk");
@@ -1339,6 +1347,7 @@ void pullback_occ_3c_tile_cuda(MolF12CudaContext* ctx, const std::vector<double>
   }
 
   std::vector<double> host_accum(ao_ri + ao_occ, 0.0);
+  UnwindStreamDrainGuard accum_dma_drain(ctx->stream);
   check_cuda(
       cudaMemcpyAsync(host_accum.data(), ctx->d_accum.data(), (ao_ri + ao_occ) * sizeof(double),
                       cudaMemcpyDeviceToHost, ctx->stream),
@@ -1364,6 +1373,7 @@ void pullback_obs_3c_tile_cuda(MolF12CudaContext* ctx, const std::vector<double>
   if (row_count == 0 || n_obs_ao == 0 || n_mo_obs == 0) return;
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
 
   const std::size_t obs_sq = n_obs_ao * n_obs_ao;
   const std::size_t obs_mo = n_obs_ao * n_mo_obs;
@@ -1397,6 +1407,7 @@ void pullback_obs_3c_tile_cuda(MolF12CudaContext* ctx, const std::vector<double>
 
   std::vector<double> host_in(chunk * obs_sq, 0.0);
   std::vector<double> host_out(chunk * obs_sq, 0.0);
+  UnwindStreamDrainGuard host_dma_drain(ctx->stream);
   for (std::size_t off = 0; off < row_count; off += chunk) {
     const std::size_t cur = std::min(chunk, row_count - off);
     const int cur_i = checked_int(cur, "chunk");
@@ -1475,6 +1486,7 @@ void pullback_obs_3c_tile_cuda(MolF12CudaContext* ctx, const std::vector<double>
   }
 
   std::vector<double> host_acc(obs_mo, 0.0);
+  UnwindStreamDrainGuard acc_dma_drain(ctx->stream);
   check_cuda(cudaMemcpyAsync(host_acc.data(), ctx->d_accum.data(), obs_mo * sizeof(double),
                              cudaMemcpyDeviceToHost, ctx->stream),
              "D2H bar_c_obs");
@@ -1497,6 +1509,7 @@ bool prepare_rhf_fock_response_cuda(MolF12CudaContext* ctx, const std::vector<do
   }
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
 
   const std::size_t mm = n_mo * n_mo;
   const std::size_t amm = naux * mm;
@@ -1540,6 +1553,7 @@ std::vector<double> apply_rhf_fock_response_mo_cuda(MolF12CudaContext* ctx,
                                                     std::size_t naux, std::size_t n_mo) {
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
 
   const std::size_t mm = n_mo * n_mo;
   const std::size_t amm = naux * mm;
@@ -1610,6 +1624,7 @@ void run_pair_local_mp2_f12_forward_batch_cuda(f12::cuda_ops::MolF12CudaContext*
   if (items.empty()) return;
   auto cuda_throw = [](cudaError_t err) { f12::cuda_ops::check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  f12::cuda_ops::UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   namespace pair_cuda = generativeqc::f12::mp2_pair_cuda_generated;
 
   const std::size_t budget = ctx->budget_bytes;
@@ -1661,6 +1676,7 @@ void run_pair_local_mp2_f12_forward_batch_cuda(f12::cuda_ops::MolF12CudaContext*
     }
 
     std::vector<double> host_in(chunk_in, 0.0), host_out(chunk_out, 0.0);
+    f12::cuda_ops::UnwindStreamDrainGuard host_dma_drain(ctx->stream);
     std::vector<std::size_t> in_off(end - pos, 0), out_off(end - pos, 0);
     std::size_t ci = 0, co = 0;
     for (std::size_t k = pos; k < end; ++k) {
@@ -1844,6 +1860,7 @@ void run_pair_local_mp2_f12_vjp_batch_cuda(f12::cuda_ops::MolF12CudaContext* ctx
   if (items.empty()) return;
   auto cuda_throw = [](cudaError_t err) { f12::cuda_ops::check_cuda(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope scope(ctx->device_id, cuda_throw);
+  f12::cuda_ops::UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   namespace pair_cuda = generativeqc::f12::mp2_pair_cuda_generated;
 
   const std::size_t budget = ctx->budget_bytes;
@@ -1894,6 +1911,7 @@ void run_pair_local_mp2_f12_vjp_batch_cuda(f12::cuda_ops::MolF12CudaContext* ctx
     }
 
     std::vector<double> host_in(chunk_in, 0.0), host_out(chunk_out, 0.0);
+    f12::cuda_ops::UnwindStreamDrainGuard host_dma_drain(ctx->stream);
     std::vector<std::size_t> in_off(end - pos, 0), out_off(end - pos, 0);
     std::size_t ci = 0, co = 0;
     for (std::size_t k = pos; k < end; ++k) {
