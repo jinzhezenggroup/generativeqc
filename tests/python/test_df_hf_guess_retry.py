@@ -89,6 +89,9 @@ struct Diis {Diis(unsigned,bool=false){} Matrix update(const Matrix& f,const Mat
 generativeqc_status execute_cuda_density_fitting_rhf_jk(int*,const Matrix&,Matrix& j,Matrix& k,std::string&){++host_cycles;j={0};k={0};return GENERATIVEQC_STATUS_SUCCESS;}
 double electronic_energy(const Matrix&,const Matrix&,const Matrix&){return host_cycles;}
 Matrix commutator_residual(const Matrix&,const Matrix&,const Matrix&,std::size_t){return {1};}
+namespace generativeqc::solver {
+inline Matrix cpu_commutator_residual(const Matrix& f,const Matrix& d,const Matrix& s,std::size_t n){return ::commutator_residual(f,d,s,n);}
+}
 EigenResult iteration_df_eigen(const Matrix&,const Matrix&,const Matrix&,std::size_t,int*){return {{1}};}
 Matrix density_from_orbitals(const Matrix&,std::size_t,std::size_t){return {1};}
 double density_rms(const Matrix&,const Matrix&){return 1.0;}
