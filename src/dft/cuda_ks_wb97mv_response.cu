@@ -1366,20 +1366,35 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
     owner->range_census = owner->census + 2;
     owner->action_counts = reinterpret_cast<ActionCounts*>(owner->census + 4);
     check(cudaMemsetAsync(owner->arena, 0, owner->arena_bytes, lease.stream));
-    const double seed = 1;
-    check(cudaMemcpyAsync(owner->seed, &seed, sizeof(seed), cudaMemcpyHostToDevice, lease.stream));
-    const auto& exchange = owner->source.primary->strategy().spec.exchange;
-    // The fitted energy uses the physical fraction; the exact map adds signed K.
-    const double coefficient = !exchange.present ? 0
-                               : owner->fitted
-                                   ? -exchange.coefficient * (grid_shape.spins == 1 ? 2 : 1)
-                                   : exchange.coefficient;
-    check(cudaMemcpyAsync(owner->exchange_coefficient, &coefficient, sizeof(double),
-                          cudaMemcpyHostToDevice, lease.stream));
-    const double signed_range =
-        owner->source.correction ? owner->source.correction->spec.exchange.coefficient : 0.0;
-    check(cudaMemcpyAsync(owner->range_coefficient, &signed_range, sizeof(double),
-                          cudaMemcpyHostToDevice, lease.stream));
+    {
+      const double seed = 1;
+      const auto& exchange = owner->source.primary->strategy().spec.exchange;
+      // The fitted energy uses the physical fraction; the exact map adds signed K.
+      const double coefficient = !exchange.present ? 0
+                                 : owner->fitted
+                                     ? -exchange.coefficient * (grid_shape.spins == 1 ? 2 : 1)
+                                     : exchange.coefficient;
+      const double signed_range =
+          owner->source.correction ? owner->source.correction->spec.exchange.coefficient : 0.0;
+      struct ScalarH2dDrain {
+        cudaStream_t stream{};
+        bool armed{true};
+        ~ScalarH2dDrain() {
+          if (armed && stream) (void)cudaStreamSynchronize(stream);
+        }
+      } scalar_drain{lease.stream, true};
+      check(
+          cudaMemcpyAsync(owner->seed, &seed, sizeof(seed), cudaMemcpyHostToDevice, lease.stream));
+      check(cudaMemcpyAsync(owner->exchange_coefficient, &coefficient, sizeof(double),
+                            cudaMemcpyHostToDevice, lease.stream));
+      check(cudaMemcpyAsync(owner->range_coefficient, &signed_range, sizeof(double),
+                            cudaMemcpyHostToDevice, lease.stream));
+      // Complete these one-time stack-scalar H2D uploads before leaving scope
+      // so neither deferred-audit success paths nor early error returns read
+      // popped stack memory on lease.stream.
+      check(cudaStreamSynchronize(lease.stream));
+      scalar_drain.armed = false;
+    }
     constexpr auto fitted_provider_bytes = tensor::CudaContractionContext::kProviderAllowance;
     if (try_fitted_hybrid_blas &&
         fitted_provider_bytes <= options.max_device_bytes - owner->receipt.device_bytes &&

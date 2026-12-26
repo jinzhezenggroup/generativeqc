@@ -284,6 +284,9 @@ struct MolF12CudaContext {
   }
 
   void release_all() noexcept {
+    if (stream != nullptr) {
+      (void)cudaStreamSynchronize(stream);
+    }
     release_scratch();
     release_cphf();
     d_nonfinite.release();
@@ -494,6 +497,13 @@ void transform_ri_all_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>&
   const auto s_ri = static_cast<generativeqc_tensor::I>(ri_sq);
 
   std::vector<double> host_chunk;
+  // Drain ctx->stream before unwinding host_chunk or caller buffers on exception.
+  struct StreamDrainGuard {
+    cudaStream_t s;
+    ~StreamDrainGuard() noexcept {
+      if (s != nullptr) (void)cudaStreamSynchronize(s);
+    }
+  } drain_guard{ctx->stream};
   for (std::size_t off = 0; off < n_aux_tile; off += chunk) {
     const std::size_t cur = std::min(chunk, n_aux_tile - off);
     const int cur_i = checked_int(cur, "chunk");
@@ -549,6 +559,7 @@ void transform_ri_all_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>&
     ctx->fwd_tel.d2h_sec += elapsed_sec(t2, t3);
     ctx->fwd_tel.sync_sec += elapsed_sec(t3, t4);
   }
+  drain_guard.s = nullptr;
 }
 
 void transform_occ_ri_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>& ao_3c,
@@ -596,6 +607,13 @@ void transform_occ_ri_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>&
 
   std::vector<double> host_chunk;
   std::vector<double> host_out(chunk * occ_ri, 0.0);
+  // Drain ctx->stream before unwinding host_chunk/host_out on exception.
+  struct StreamDrainGuard {
+    cudaStream_t s;
+    ~StreamDrainGuard() noexcept {
+      if (s != nullptr) (void)cudaStreamSynchronize(s);
+    }
+  } drain_guard{ctx->stream};
   for (std::size_t off = 0; off < n_aux_tile; off += chunk) {
     const std::size_t cur = std::min(chunk, n_aux_tile - off);
     const int cur_i = checked_int(cur, "chunk");
@@ -658,6 +676,7 @@ void transform_occ_ri_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>&
     ctx->fwd_tel.d2h_sec += elapsed_sec(t2, t3);
     ctx->fwd_tel.sync_sec += elapsed_sec(t3, t4);
   }
+  drain_guard.s = nullptr;
 }
 
 void transform_obs_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>& ao_3c,
@@ -697,6 +716,13 @@ void transform_obs_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>& ao
   const auto s_mo = static_cast<generativeqc_tensor::I>(mo_sq);
 
   std::vector<double> host_obs_chunk(chunk * obs_sq, 0.0);
+  // Drain ctx->stream before unwinding host_obs_chunk or caller buffers on exception.
+  struct StreamDrainGuard {
+    cudaStream_t s;
+    ~StreamDrainGuard() noexcept {
+      if (s != nullptr) (void)cudaStreamSynchronize(s);
+    }
+  } drain_guard{ctx->stream};
   for (std::size_t off = 0; off < n_aux_tile; off += chunk) {
     const std::size_t cur = std::min(chunk, n_aux_tile - off);
     const int cur_i = checked_int(cur, "chunk");
@@ -745,6 +771,7 @@ void transform_obs_3c_cuda(MolF12CudaContext* ctx, const std::vector<double>& ao
     ctx->fwd_tel.d2h_sec += elapsed_sec(t2, t3);
     ctx->fwd_tel.sync_sec += elapsed_sec(t3, t4);
   }
+  drain_guard.s = nullptr;
 }
 
 void gemm_rm_cuda(MolF12CudaContext* ctx, bool trans_a, bool trans_b, std::size_t m, std::size_t n,

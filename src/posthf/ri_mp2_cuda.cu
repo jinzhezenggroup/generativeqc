@@ -463,11 +463,22 @@ RiMp2CudaEnergy density_fitted_energy_cuda(const hf::PhysicalReference& ref,
                                                result_device.get());
   cuda_check(cudaGetLastError(), "launch RI-MP2 final reduction");
   double host_result[2]{};
-  result.metrics.output_ms += timer.measure(stream, [&] {
-    cuda_check(cudaMemcpyAsync(host_result, result_device.get(), sizeof(host_result),
-                               cudaMemcpyDeviceToHost, stream),
-               "download RI-MP2 energy scalars");
-  });
+  {
+    // Synchronize stream before unwinding stack local `host_result` if timer.measure throws
+    // after cudaMemcpyAsync has already enqueued the D2H DMA.
+    struct StreamDrainGuard {
+      cudaStream_t s;
+      ~StreamDrainGuard() noexcept {
+        if (s != nullptr) (void)cudaStreamSynchronize(s);
+      }
+    } drain_guard{stream};
+    result.metrics.output_ms += timer.measure(stream, [&] {
+      cuda_check(cudaMemcpyAsync(host_result, result_device.get(), sizeof(host_result),
+                                 cudaMemcpyDeviceToHost, stream),
+                 "download RI-MP2 energy scalars");
+    });
+    drain_guard.s = nullptr;
+  }
   if (!std::isfinite(host_result[0]) || !std::isfinite(host_result[1]))
     throw std::runtime_error("nonfinite CUDA RI-MP2 energy accumulation");
   result.opposite_spin = host_result[0];
