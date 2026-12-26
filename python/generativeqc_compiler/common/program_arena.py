@@ -32,6 +32,7 @@ from dataclasses import asdict, dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from .arena_pack import ArenaInterval, pack_arena_intervals
 from .program_storage import ProgramStoragePlan
 from .provenance import canonical_hash
 from .resources import checked_bytes
@@ -216,9 +217,9 @@ def _pack_space_arena(
 
     # Each chain occupies one contiguous byte region spanning
     # [min(first_phase), max(last_phase)] with size max(aligned_bytes).
-    # Order ties at the same birth phase by descending size and descending
-    # last_phase so longer-lived buffers settle near offset 0 while shorter-
-    # lived buffers sit near the tail and can coalesce/extend cleanly on death.
+    # Delegate offset assignment to the shared offline multi-strategy arena
+    # packer (chronological best-fit + largest-first / lifespan 2D strip
+    # packing), preserving exact tie-breaking for already-optimal layouts.
     chain_specs: list[tuple[int, int, int, str, list[str]]] = []
     for root, members in chain_members.items():
         c_first = min(by_name[m][2] for m in members)
@@ -227,73 +228,20 @@ def _pack_space_arena(
         chain_specs.append((c_first, -c_aligned, -c_last, root, members))
     chain_specs.sort()
 
-    # Active placed regions: list of (offset, aligned_size, last_phase)
-    placed_active: list[tuple[int, int, int]] = []
-    # Free byte intervals: sorted list of [start, length]
-    free_blocks: list[list[int]] = []
-    high_water = 0
+    intervals = [
+        ArenaInterval(
+            key=root,
+            aligned_bytes=-neg_aligned,
+            first_phase=c_first,
+            last_phase=-neg_last,
+        )
+        for c_first, neg_aligned, neg_last, root, _members in chain_specs
+    ]
+    packed = pack_arena_intervals(intervals, alignment=alignment, base_offset=0)
+    high_water = packed.total_bytes
     offsets: dict[str, int] = {}
-
-    def _release_expired(current_phase: int) -> None:
-        nonlocal placed_active, free_blocks
-        still_live: list[tuple[int, int, int]] = []
-        for off, sz, last in placed_active:
-            if last < current_phase:
-                free_blocks.append([off, sz])
-            else:
-                still_live.append((off, sz, last))
-        placed_active = still_live
-        if len(free_blocks) > 1:
-            free_blocks.sort(key=lambda b: b[0])
-            merged: list[list[int]] = [free_blocks[0]]
-            for start, length in free_blocks[1:]:
-                prev = merged[-1]
-                if prev[0] + prev[1] == start:
-                    prev[1] += length
-                else:
-                    merged.append([start, length])
-            free_blocks = merged
-
-    for c_first, neg_aligned, neg_last, _root, members in chain_specs:
-        need = -neg_aligned
-        c_last = -neg_last
-        _release_expired(c_first)
-        chosen: int | None = None
-        if need == 0:
-            chosen = 0
-        else:
-            # Best-fit among coalesced free intervals to minimize fragmentation.
-            best_idx: int | None = None
-            best_len: int | None = None
-            for idx, (start, length) in enumerate(free_blocks):
-                if length >= need and (best_len is None or length < best_len):
-                    best_idx = idx
-                    best_len = length
-            if best_idx is not None:
-                start, length = free_blocks[best_idx]
-                chosen = start
-                if length > need:
-                    # Update the split remainder in-place to keep free_blocks
-                    # sorted and coalesced without re-sorting.
-                    free_blocks[best_idx] = [start + need, length - need]
-                else:
-                    free_blocks.pop(best_idx)
-            elif (
-                free_blocks
-                and free_blocks[-1][0] + free_blocks[-1][1] == high_water
-                and free_blocks[-1][0] % alignment == 0
-            ):
-                # Extend the coalesced trailing free block at the end of the
-                # arena rather than bumping high_water by the full `need`.
-                tail_start, _ = free_blocks.pop()
-                chosen = tail_start
-                high_water = checked_bytes(chosen + need, "arena high-water mark")
-            else:
-                chosen = _align_up(high_water, alignment)
-                high_water = checked_bytes(chosen + need, "arena high-water mark")
-        assert chosen is not None
-        if need > 0:
-            placed_active.append((chosen, need, c_last))
+    for _c_first, _neg_aligned, _neg_last, root, members in chain_specs:
+        chosen = packed.offsets[root]
         for m in members:
             offsets[m] = chosen
 

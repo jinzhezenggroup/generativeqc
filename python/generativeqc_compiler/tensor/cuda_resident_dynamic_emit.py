@@ -88,6 +88,7 @@ from .cuda_dynamic_mlp_fusion import (
 from .cuda_gemm import gemm_contract
 from .cuda_plan import ALIGNMENT, ELEMENTWISE, _index_table_values, aligned
 from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
+from .rational_power import emit_rational_power_statements
 from .scaled_arithmetic import emit_scaled_bilinear
 
 
@@ -137,6 +138,44 @@ def _local_eff_shape(
     if ax is None:
         return False, shape
     return True, (*shape[:ax], SymDim(None, shape[ax].factor), *shape[ax + 1 :])
+
+
+def _emit_cuda_rational_power(
+    v_expr: str,
+    exponent: tuple[int, int] | Fraction,
+    *,
+    dtype: str,
+    ty: str,
+    preamble: list[str],
+    tmp_counter: list[int],
+) -> str:
+    """Lower positive-base rational ``power`` to CUDA sqrt/cbrt/rsqrt ops."""
+    tid = tmp_counter[0]
+    tmp_counter[0] += 1
+    base_var = f"pwb_{tid}"
+    suf = "f" if dtype == "float32" else ""
+    lowered = emit_rational_power_statements(
+        base_var,
+        exponent,
+        ctype=ty,
+        one_literal="1.0f" if dtype == "float32" else "1.0",
+        mul=lambda lhs, rhs: f"(({lhs}) * ({rhs}))",
+        div=lambda lhs, rhs: f"(({lhs}) / ({rhs}))",
+        sqrt=lambda arg: f"sqrt{suf}({arg})",
+        cbrt=lambda arg: f"cbrt{suf}({arg})",
+        rsqrt=lambda arg: f"rsqrt{suf}({arg})",
+        prefix=f"pw_{tid}",
+    )
+    if lowered is not None:
+        setup_lines, expr = lowered
+        if expr == base_var and not setup_lines:
+            return v_expr
+        if setup_lines or base_var in expr:
+            preamble.append(f"const {ty} {base_var} = {v_expr};")
+            preamble.extend(setup_lines)
+        return expr
+    fn = "powf" if dtype == "float32" else "pow"
+    return f"{fn}({v_expr}, {_cuda_lit(dtype, exponent)})"
 
 
 def _cuda_lit(dtype: str, value: typing.Any) -> str:
@@ -1223,6 +1262,15 @@ def _emit_device_read_expr(
         return f"gqc_scaled_bilinear({ops})"
     if node.op in TRANSCENDENTALS:
         v = _rd(args[0], z_var)
+        if node.op == "power":
+            return _emit_cuda_rational_power(
+                v,
+                a["exponent"],
+                dtype=dtype,
+                ty=ty,
+                preamble=preamble,
+                tmp_counter=tmp_counter,
+            )
         fn = {
             "exp": "__expf" if dtype == "float32" else "exp",
             "log": "logf" if dtype == "float32" else "log",
@@ -1230,10 +1278,7 @@ def _emit_device_read_expr(
             "sin": "sinf" if dtype == "float32" else "sin",
             "cos": "cosf" if dtype == "float32" else "cos",
             "tanh": "tanhf" if dtype == "float32" else "tanh",
-            "power": "powf" if dtype == "float32" else "pow",
         }[node.op]
-        if node.op == "power":
-            return f"{fn}({v}, {_cuda_lit(dtype, a['exponent'])})"
         return f"{fn}({v})"
     if node.op in BINARY_TRANSCENDENTALS:
         fn = "atan2f" if dtype == "float32" else "atan2"
@@ -1541,20 +1586,25 @@ def _emit_step_compute_stmt(
                 val = f"gqc_scaled_bilinear({ops})"
         elif node.op in TRANSCENDENTALS:
             v = _rd(args[0], local_idx_var)
-            fn = {
-                "exp": "__expf" if dtype == "float32" else "exp",
-                "log": "logf" if dtype == "float32" else "log",
-                "sqrt": "sqrtf" if dtype == "float32" else "sqrt",
-                "sin": "sinf" if dtype == "float32" else "sin",
-                "cos": "cosf" if dtype == "float32" else "cos",
-                "tanh": "tanhf" if dtype == "float32" else "tanh",
-                "power": "powf" if dtype == "float32" else "pow",
-            }[node.op]
-            val = (
-                f"{fn}({v}, {_cuda_lit(dtype, a['exponent'])})"
-                if node.op == "power"
-                else f"{fn}({v})"
-            )
+            if node.op == "power":
+                val = _emit_cuda_rational_power(
+                    v,
+                    a["exponent"],
+                    dtype=dtype,
+                    ty=ty,
+                    preamble=preamble,
+                    tmp_counter=tmp_counter,
+                )
+            else:
+                fn = {
+                    "exp": "__expf" if dtype == "float32" else "exp",
+                    "log": "logf" if dtype == "float32" else "log",
+                    "sqrt": "sqrtf" if dtype == "float32" else "sqrt",
+                    "sin": "sinf" if dtype == "float32" else "sin",
+                    "cos": "cosf" if dtype == "float32" else "cos",
+                    "tanh": "tanhf" if dtype == "float32" else "tanh",
+                }[node.op]
+                val = f"{fn}({v})"
         elif node.op in BINARY_TRANSCENDENTALS:
             fn = "atan2f" if dtype == "float32" else "atan2"
             val = f"{fn}({_rd(args[0], local_idx_var)}, {_rd(args[1], local_idx_var)})"

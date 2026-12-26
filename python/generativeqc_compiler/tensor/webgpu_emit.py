@@ -51,6 +51,7 @@ from .cpu_resident_dynamic_emit import (
 from .cpu_resident_emit import _accumulation_dtype
 from .cuda_plan import _index_table_values
 from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
+from .rational_power import emit_rational_power_statements
 
 WEBGPU_WGSL_MODULE_MARKER = "// === GQC_WGSL_MODULE:"
 
@@ -829,11 +830,35 @@ def _emit_wgsl_eval_body(
             else f"read_{args[0]}(z)"
         )
         if node.op == "power":
-            exp_lit = _wgsl_f32_lit(
-                float(Fraction(*a["exponent"]))
+            exp_val = (
+                Fraction(*a["exponent"])
                 if isinstance(a["exponent"], tuple)
-                else float(a["exponent"])
+                else Fraction(a["exponent"])
             )
+            base_var = "xp" if (exp_val < 0 or exp_val.denominator > 1) else "x"
+            lowered = emit_rational_power_statements(
+                base_var,
+                exp_val,
+                ctype="f32",
+                one_literal="1.0",
+                mul=lambda lhs, rhs: f"({lhs} * {rhs})",
+                div=lambda lhs, rhs: f"safe_div_f32({lhs}, {rhs})",
+                sqrt=lambda arg: f"sqrt({arg})",
+                cbrt=None,
+                rsqrt=lambda arg: f"inverseSqrt({arg})",
+                decl_stmt=lambda var, expr: f"  let {var}: f32 = {expr};",
+                prefix=f"pw_{i}",
+            )
+            if lowered is not None:
+                setup_lines, expr = lowered
+                res = f"vec2<f32>({expr}, 0.0)" if dtype == "float64" else expr
+                body_lines = [f"  let x: f32 = {x_expr};"]
+                if base_var == "xp":
+                    body_lines.append("  let xp: f32 = max(x, 1.0e-30);")
+                body_lines.extend(setup_lines)
+                body_lines.append(f"  return {res};")
+                return "\n".join(body_lines)
+            exp_lit = _wgsl_f32_lit(float(exp_val))
             call = f"safe_pow_f32(x, {exp_lit})"
         elif node.op == "tanh":
             call = "safe_tanh_f32(x)"
