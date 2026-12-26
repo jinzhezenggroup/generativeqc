@@ -186,7 +186,7 @@
     "src/backends/cuda/gfn2_es2.cu": {
       "adapted": true,
       "upstream_sha256": "1f831ef1b95f4f9a0cdd12629d50cc2b7f5dd2e85d8f9413598ff3a6b862099b",
-      "vendored_sha256": "e4cee5af3ac92d85192d106befa3caaf09d94b1a8af5401e86efcbabeb794eb7"
+      "vendored_sha256": "cee12bc896c93f2da9d5238691e0431b657b372bb3ceea8e552f27a3008e7c87"
     },
     "src/backends/cuda/gfn2_es2.cuh": {
       "adapted": true,
