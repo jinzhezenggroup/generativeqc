@@ -386,7 +386,7 @@
     "src/backends/cuda/gfn2_repulsion.cu": {
       "adapted": true,
       "upstream_sha256": "6a6a587f05ae54ecfa6df1c9fc7b3fadb799cae5c891366d2db5d56ad96d42b1",
-      "vendored_sha256": "e7a08ca03a0f9700efcd8441899d5dae53bdff72844b8ccacfd1c207e5d45a5d"
+      "vendored_sha256": "a4c8bb3959c656b3ce4e42686f04dce370c4424ad153af3478bc5176baccec9d"
     },
     "src/backends/cuda/gfn2_repulsion.cuh": {
       "adapted": true,
