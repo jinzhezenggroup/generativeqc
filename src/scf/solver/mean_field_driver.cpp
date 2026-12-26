@@ -23,6 +23,7 @@
 #include "scf/solver/orbital_preview.hpp"
 #include "scf/solver/proposal_control.hpp"
 #include "scf/solver/spin_squared.hpp"
+#include "scf/solver/validation_products.hpp"
 #include "solver/self_consistent.hpp"
 
 namespace generativeqc::scf::solver {
@@ -292,7 +293,14 @@ void finalize_scf(const PreparedFockPlan& plan, const integrals::IntegralData& i
       electronic_energy(density, ints.hcore, final_fock) + ints.nuclear_repulsion + cpcm_nuc_energy;
   if (compute_forces) {
     runtime::web_job_progress::report(runtime::web_job_progress::Phase::Forces);
-    const Matrix weighted = reference::physical_weighted_density(density, final_fock, n, 2.0);
+    Matrix weighted;
+    if (n >= 16) {
+      const ValidationProducts multiply_mat({}, /*prefer_provider=*/true);
+      weighted = multiply_mat(multiply_mat(density, final_fock, n), density, n);
+      for (double& value : weighted) value *= 0.5;
+    } else {
+      weighted = reference::physical_weighted_density(density, final_fock, n, 2.0);
+    }
     result.forces =
         gradient::analytic_forces(ints, density, weighted, plan.energy_derivative(density));
 #ifdef __EMSCRIPTEN__
@@ -567,9 +575,11 @@ ScfResult run_rhf_host_plan(const core::System& system, const ScfOptions& option
                 incremental_jk.note_bypass_full_build();
                 double trial_extra_energy = 0.0;
                 const Matrix trial_fock = build_fock(plan, ints.hcore, trial, &trial_extra_energy);
-                return std::make_pair(electronic_energy(trial, ints.hcore, trial_fock) +
-                                          ints.nuclear_repulsion + trial_extra_energy,
-                                      commutator_residual(trial_fock, trial, ints.overlap, n));
+                return std::make_pair(
+                    electronic_energy(trial, ints.hcore, trial_fock) + ints.nuclear_repulsion +
+                        trial_extra_energy,
+                    n >= 16 ? cpu_commutator_residual(trial_fock, trial, ints.overlap, n)
+                            : commutator_residual(trial_fock, trial, ints.overlap, n));
               });
         }
         return next_density;
@@ -750,10 +760,13 @@ ScfResult run_uhf_host_plan(const core::System& system, const ScfOptions& option
               incremental_jk.note_bypass_full_build();
               double trial_extra_energy = 0.0;
               const auto [fa, fb] = build_uhf_focks(plan, ints.hcore, a, b, &trial_extra_energy);
-              return std::make_pair(uhf_electronic_energy(a, b, ints.hcore, fa, fb) +
-                                        ints.nuclear_repulsion + trial_extra_energy,
-                                    concatenate(commutator_residual(fa, a, ints.overlap, n),
-                                                commutator_residual(fb, b, ints.overlap, n)));
+              return std::make_pair(
+                  uhf_electronic_energy(a, b, ints.hcore, fa, fb) + ints.nuclear_repulsion +
+                      trial_extra_energy,
+                  concatenate(n >= 16 ? cpu_commutator_residual(fa, a, ints.overlap, n)
+                                      : commutator_residual(fa, a, ints.overlap, n),
+                              n >= 16 ? cpu_commutator_residual(fb, b, ints.overlap, n)
+                                      : commutator_residual(fb, b, ints.overlap, n)));
             });
         auto [next_alpha, next_beta] = split_spin_matrices(next, n * n);
         return UhfState{std::move(next_alpha), std::move(next_beta)};

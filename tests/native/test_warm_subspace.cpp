@@ -90,6 +90,29 @@ void full_space_is_trivially_invariant() {
           "full orbital space should have no external residual");
 }
 
+void blas3_warm_subspace_matches_exact_residual() {
+  using namespace generativeqc::scf::solver;
+  // Exercise the n >= 16 BLAS3 path with a block-diagonal Fock plus known
+  // occupied-virtual coupling c at (occ-1, occ).
+  constexpr std::size_t n = 24;
+  constexpr std::size_t occupied = 10;
+  Matrix fock(n * n, 0.0);
+  Matrix identity(n * n, 0.0);
+  for (std::size_t i = 0; i < n; ++i) {
+    identity[i * n + i] = 1.0;
+    fock[i * n + i] = -3.0 + 0.2 * static_cast<double>(i);
+  }
+  const double coupling = 0.075;
+  fock[(occupied - 1) * n + occupied] = coupling;
+  fock[occupied * n + (occupied - 1)] = coupling;
+  const auto diagnostic = inspect_warm_occupied_subspace(fock, identity, n, occupied);
+  require(diagnostic.finite, "BLAS3 warm subspace residual was nonfinite");
+  require(std::abs(diagnostic.maximum_residual - coupling) < 1.0e-13,
+          "BLAS3 warm subspace maximum residual mismatch");
+  require(std::abs(diagnostic.frobenius_residual - coupling) < 1.0e-13,
+          "BLAS3 warm subspace Frobenius residual mismatch");
+}
+
 }  // namespace
 
 int main() {
@@ -99,6 +122,7 @@ int main() {
     invalid_evidence_is_fail_closed();
     full_space_is_trivially_invariant();
     finite_input_scale_overflow_requests_fallback();
+    blas3_warm_subspace_matches_exact_residual();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

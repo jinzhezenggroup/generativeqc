@@ -210,6 +210,11 @@ generativeqc_status execute_cuda_density_fitting_rhf_jk(CudaDensityFittingJkPlan
 }
 double electronic_energy(const Matrix&, const Matrix& h, const Matrix&) { return 20 + h[0] - 1; }
 Matrix commutator_residual(const Matrix&, const Matrix&, const Matrix&, std::size_t) { return {0}; }
+namespace solver {
+inline Matrix cpu_commutator_residual(const Matrix& f, const Matrix& d, const Matrix& s, std::size_t n) {
+  return commutator_residual(f, d, s, n);
+}
+}
 Matrix density_from_orbitals(const Matrix&, std::size_t, std::size_t) { return {2}; }
 double density_rms(const Matrix&, const Matrix&) { return 0; }
 

@@ -5,6 +5,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "tensor/cpu_linalg.hpp"
+
 namespace generativeqc::scf::solver {
 namespace {
 bool finite_vector(const std::vector<double>& values) {
@@ -33,24 +35,40 @@ WarmSubspaceResidual inspect_warm_occupied_subspace(const std::vector<double>& o
   // deliberately O(n^2*nocc), matching the two-GEMM structure intended for
   // the CUDA path without manufacturing an n-by-n dense eigensolve.
   std::vector<double> fc(n * occupied, 0.0);
-  for (std::size_t row = 0; row < n; ++row) {
-    for (std::size_t column = 0; column < occupied; ++column) {
-      double value = 0.0;
-      for (std::size_t k = 0; k < n; ++k) {
-        value += orthonormal_fock[row * n + k] * previous_orbitals[k * n + column];
-      }
-      fc[row * occupied + column] = value;
-    }
-  }
-
   std::vector<double> rayleigh(occupied * occupied, 0.0);
-  for (std::size_t row = 0; row < occupied; ++row) {
-    for (std::size_t column = 0; column < occupied; ++column) {
-      double value = 0.0;
-      for (std::size_t k = 0; k < n; ++k) {
-        value += previous_orbitals[k * n + row] * fc[k * occupied + column];
+  std::vector<double> projected;
+  const bool use_gemm = n >= 16 && occupied > 0;
+  if (use_gemm) {
+    // Pack the leading occupied columns contiguously so all three contractions
+    // (F * C_occ, C_occ^T * (F * C_occ), C_occ * R) dispatch through BLAS3.
+    std::vector<double> c_occ(n * occupied);
+    for (std::size_t row = 0; row < n; ++row) {
+      std::copy_n(previous_orbitals.data() + row * n, occupied, c_occ.data() + row * occupied);
+    }
+    projected.resize(n * occupied);
+    tensor::cpu_gemm('N', 'N', n, occupied, n, orthonormal_fock.data(), c_occ.data(), fc.data());
+    tensor::cpu_gemm('T', 'N', occupied, occupied, n, c_occ.data(), fc.data(), rayleigh.data());
+    tensor::cpu_gemm('N', 'N', n, occupied, occupied, c_occ.data(), rayleigh.data(),
+                     projected.data());
+  } else {
+    for (std::size_t row = 0; row < n; ++row) {
+      for (std::size_t column = 0; column < occupied; ++column) {
+        double value = 0.0;
+        for (std::size_t k = 0; k < n; ++k) {
+          value += orthonormal_fock[row * n + k] * previous_orbitals[k * n + column];
+        }
+        fc[row * occupied + column] = value;
       }
-      rayleigh[row * occupied + column] = value;
+    }
+
+    for (std::size_t row = 0; row < occupied; ++row) {
+      for (std::size_t column = 0; column < occupied; ++column) {
+        double value = 0.0;
+        for (std::size_t k = 0; k < n; ++k) {
+          value += previous_orbitals[k * n + row] * fc[k * occupied + column];
+        }
+        rayleigh[row * occupied + column] = value;
+      }
     }
   }
 
@@ -63,17 +81,27 @@ WarmSubspaceResidual inspect_warm_occupied_subspace(const std::vector<double>& o
     for (std::size_t column = 0; column < occupied; ++column)
       occupied_norm = std::hypot(occupied_norm, previous_orbitals[row * n + column]);
 
-  for (std::size_t row = 0; row < n; ++row) {
-    for (std::size_t column = 0; column < occupied; ++column) {
-      const double fc_value = fc[row * occupied + column];
+  if (use_gemm) {
+    for (std::size_t idx = 0; idx < fc.size(); ++idx) {
+      const double fc_value = fc[idx];
       fc_norm = std::hypot(fc_norm, fc_value);
-      double projected = 0.0;
-      for (std::size_t k = 0; k < occupied; ++k) {
-        projected += previous_orbitals[row * n + k] * rayleigh[k * occupied + column];
-      }
-      const double residual = fc_value - projected;
+      const double residual = fc_value - projected[idx];
       diagnostic.maximum_residual = std::max(diagnostic.maximum_residual, std::abs(residual));
       diagnostic.frobenius_residual = std::hypot(diagnostic.frobenius_residual, residual);
+    }
+  } else {
+    for (std::size_t row = 0; row < n; ++row) {
+      for (std::size_t column = 0; column < occupied; ++column) {
+        const double fc_value = fc[row * occupied + column];
+        fc_norm = std::hypot(fc_norm, fc_value);
+        double projected_value = 0.0;
+        for (std::size_t k = 0; k < occupied; ++k) {
+          projected_value += previous_orbitals[row * n + k] * rayleigh[k * occupied + column];
+        }
+        const double residual = fc_value - projected_value;
+        diagnostic.maximum_residual = std::max(diagnostic.maximum_residual, std::abs(residual));
+        diagnostic.frobenius_residual = std::hypot(diagnostic.frobenius_residual, residual);
+      }
     }
   }
 
