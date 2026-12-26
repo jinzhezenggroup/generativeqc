@@ -171,14 +171,35 @@ def emit_ecp_grid_cpp(
         "    std::vector<Radial>& radii, std::vector<Point>& sphere) {",
         f"  if (radial<16 || radial>{MAX_CPU_RADIAL_POINTS} || angular<8 || angular>{MAX_CPU_POLAR_POINTS})",
         '    throw std::invalid_argument("invalid ECP quadrature grid");',
-        "  for (const auto& tw: ecp_legendre(radial))",
+        "  const auto radial_nodes = ecp_legendre(radial);",
+        "  radii.reserve(radii.size() + radial_nodes.size());",
+        "  for (const auto& tw: radial_nodes)",
         "    radii.push_back(ecp_radial_node<Radial>(tw[0], tw[1]));",
         "  const unsigned nphi=2*angular;",
-        "  for (const auto& zw: ecp_legendre(angular))",
-        "    for (unsigned k=0; k<nphi; ++k)",
-        "      sphere.push_back(ecp_sphere_node<Point>(zw[0], zw[1], k, nphi));",
+        "  const auto polar_nodes = ecp_legendre(angular);",
+        "  sphere.reserve(sphere.size() + polar_nodes.size() * nphi);",
+        "  const double inv_nphi = 1.0 / static_cast<double>(nphi);",
+        f"  const double dphi = {float(2 * math.pi).hex()} * inv_nphi;",
+        "  for (const auto& zw: polar_nodes) {",
+        "    // Hoist ring-invariant sin(theta) and azimuthal weight out of the k loop.",
+        "    const double z_val = zw[0];",
+        "    const double sin_theta = std::sqrt(1.0 - z_val * z_val);",
+        "    const double point_weight = zw[1] * dphi;",
+        "    for (unsigned k=0; k<nphi; ++k) {",
+        "      const double phi = dphi * static_cast<double>(k);",
+        "      Point out{};",
+        "      out.x = sin_theta * std::cos(phi);",
+        "      out.y = sin_theta * std::sin(phi);",
+        "      out.z = z_val;",
+        "      out.weight = point_weight;",
+        "      ecp_harmonics(out.x, out.y, out.z, out.harmonics);",
+        "      sphere.push_back(out);",
+        "    }",
+        "  }",
         "}",
         "inline double ecp_component_coefficient(unsigned x, unsigned y, unsigned z, double coefficient) {",
+        f"  if (x <= {max_orbital_angular}U && y <= {max_orbital_angular}U && z <= {max_orbital_angular}U) {{",
+        "    switch ((x << 6) | (y << 3) | z) {",
     ]
     for angular in range(max_orbital_angular + 1):
         for component in cartesian_components(angular):
@@ -190,14 +211,18 @@ def emit_ecp_grid_cpp(
             emitter = ScalarCEmitter(graph, {})
             emitter.emit((root,))
             x, y, z = powers
+            key = (x << 6) | (y << 3) | z
             lines += [
-                f"  if (x=={x} && y=={y} && z=={z}) {{",
-                *emitter.lines,
-                f"    return {emitter.reference(root)};",
-                "  }",
+                f"      case {key}U: {{",
+                *("    " + line for line in emitter.lines),
+                f"        return {emitter.reference(root)};",
+                "      }",
             ]
     labels = "/".join("spdfghi"[: max_orbital_angular + 1])
     lines += [
+        "      default: break;",
+        "    }",
+        "  }",
         f'  throw std::invalid_argument("ECP component exceeds validated {labels} domain");',
         "}",
     ]
