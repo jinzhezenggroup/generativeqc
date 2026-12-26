@@ -39,6 +39,7 @@ from .cpu_resident_emit import (
 from .cuda_gemm import gemm_contract
 from .cuda_plan import _index_table_values
 from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
+from .rational_power import emit_rational_power_statements
 
 
 @dataclass(frozen=True)
@@ -1719,6 +1720,25 @@ def _dyn_eval_body(
             lines.append(
                 f"if (!({pred})) {{ if (*error == 0) *error = -{len(plan.steps) + i + 1}; return {_zero(dtype)}; }}"
             )
+        if node.op == "power":
+            lowered = emit_rational_power_statements(
+                "x",
+                a["exponent"],
+                ctype=ty,
+                one_literal=_literal(dtype, (1, 1)),
+                mul=lambda lhs, rhs: f"({lhs} * {rhs})",
+                div=lambda lhs, rhs: f"({lhs} / {rhs})",
+                sqrt=lambda arg: f"std::sqrt({arg})",
+                cbrt=lambda arg: f"std::cbrt({arg})",
+                prefix=f"pw_{i}",
+            )
+            if lowered is not None:
+                setup_lines, expr = lowered
+                lines.extend(setup_lines)
+                lines.append(
+                    f"return check_finite(static_cast<{ty}>({expr}), error, {i});"
+                )
+                return "\n".join(lines)
         fn = "std::pow" if node.op == "power" else f"std::{node.op}"
         call_args = (
             f"x, {_literal(dtype, a['exponent'])}" if node.op == "power" else "x"

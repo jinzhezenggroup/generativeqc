@@ -30,6 +30,8 @@ from .cuda_dtype import scalar_type
 from .cuda_gemm import gemm_contract
 from .cuda_plan import _index_table_values, strides
 from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
+from .rational_power import emit_rational_power_statements
+from .transpose_lowering import coalesce_transpose as _coalesce_transpose
 
 _PREFIX_RE = re.compile(r"\A(?:[A-Za-z_][A-Za-z0-9_]*)?\Z")
 _INT32_MAX = (1 << 31) - 1
@@ -120,28 +122,6 @@ def _cast_expr(expr: str, source_dtype: str, target_dtype: str) -> str:
 def _pad8_ll(values: typing.Sequence[int]) -> str:
     padded = list(values) + [0] * (8 - len(values))
     return "{" + ", ".join(f"{int(v)}LL" for v in padded) + "}"
-
-
-def _coalesce_transpose(
-    shape: tuple[int, ...], axes: tuple[int, ...]
-) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """Coalesce adjacent output axes whose source axes are also contiguous."""
-    if not shape:
-        return (), ()
-    groups: list[list[int]] = [[axes[0]]]
-    for axis in axes[1:]:
-        if axis == groups[-1][-1] + 1:
-            groups[-1].append(axis)
-        else:
-            groups.append([axis])
-    src_order = sorted(range(len(groups)), key=lambda idx: groups[idx][0])
-    rank_of = {g_idx: src_pos for src_pos, g_idx in enumerate(src_order)}
-    out_dims: list[int] = []
-    pos = 0
-    for g in groups:
-        out_dims.append(prod(shape[pos : pos + len(g)]))
-        pos += len(g)
-    return tuple(out_dims), tuple(rank_of[g_idx] for g_idx in range(len(groups)))
 
 
 def _classify_tiled_perm_einsum(
@@ -586,6 +566,25 @@ def _eval_body(plan: typing.Any, i: int, *, use_i32: bool) -> str:
             lines.append(
                 f"if (!({pred})) {{ if (*error == 0) *error = -{len(plan.steps) + i + 1}; return {_zero(dtype)}; }}"
             )
+        if node.op == "power":
+            lowered = emit_rational_power_statements(
+                "x",
+                a["exponent"],
+                ctype=ty,
+                one_literal=_literal(dtype, (1, 1)),
+                mul=lambda lhs, rhs: f"({lhs} * {rhs})",
+                div=lambda lhs, rhs: f"({lhs} / {rhs})",
+                sqrt=lambda arg: f"std::sqrt({arg})",
+                cbrt=lambda arg: f"std::cbrt({arg})",
+                prefix=f"pw_{i}",
+            )
+            if lowered is not None:
+                setup_lines, expr = lowered
+                lines.extend(setup_lines)
+                lines.append(
+                    f"return check_finite(static_cast<{ty}>({expr}), error, {i});"
+                )
+                return "\n".join(lines)
         fn = "std::pow" if node.op == "power" else f"std::{node.op}"
         call_args = (
             f"x, {_literal(dtype, a['exponent'])}" if node.op == "power" else "x"

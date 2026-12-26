@@ -19,6 +19,10 @@ from functools import cached_property
 from math import prod
 from types import MappingProxyType
 
+from generativeqc_compiler.common.arena_pack import (
+    ArenaInterval,
+    pack_arena_intervals,
+)
 from generativeqc_compiler.common.backend import TargetScheduleShape
 from generativeqc_compiler.common.cuda_target import CudaTargetInfo
 from generativeqc_compiler.common.layout import DenseLayout
@@ -1138,83 +1142,100 @@ def plan_cuda(
             if not virtual[i]:
                 for child in leaves:
                     last[child] = max(last[child], i)
-        offsets, active, free, capacity = {}, {}, [], 0
+        table_capacity = 0
         tables = []
         for i, (node, _) in enumerate(nodes):
             count = _index_table_length(node)
             if count is not None:
-                tables.append((i, capacity))
-                capacity = checked_size(
-                    capacity + aligned(count * 8),
+                tables.append((i, table_capacity))
+                table_capacity = checked_size(
+                    table_capacity + aligned(count * 8),
                     "index table bytes",
                 )
-        steps, flops, traffic = [], 0, 0
-        for i, (node, operands) in enumerate(nodes):
-            for child in tuple(active):
-                if last[child] < i:
-                    free.append(active.pop(child))
-            free.sort()
-            merged = []
-            for offset, size in free:
-                if merged and merged[-1][0] + merged[-1][1] == offset:
-                    begin, before = merged.pop()
-                    merged.append((begin, before + size))
-                else:
-                    merged.append((offset, size))
-            free = merged
-            donated_from = None
+
+        # Pass 1: resolve legal in-place donations and build lifetime intervals
+        # for every materialized step (merging donation chains into one span).
+        donated_from_by_step: list[int | None] = [None] * len(nodes)
+        donated_to: dict[int, int] = {}
+        available_donors: dict[int, int] = {}
+        aligned_sizes: list[int] = [0] * len(nodes)
+        for i, (node, _operands) in enumerate(nodes):
+            if virtual[i]:
+                continue
+            size = aligned(node.spec.size * node.spec.itemsize)
+            aligned_sizes[i] = size
+            if schedule.inplace_donation and size and node.op in ELEMENTWISE:
+                # A materialized leaf is alias-safe for in-place donation
+                # when every path from step i to that leaf stays inside
+                # flat-index ELEMENTWISE ops (never crossing transpose,
+                # slice, broadcast, reshape, gather, concat, or reductions).
+                # Because ELEMENTWISE virtual nodes are not in storage_views,
+                # every such leaf is also directly in op.reads for
+                # storage_analysis().
+                for child in flat_reads[i]:
+                    if child in nonflat_reads[i]:
+                        continue
+                    child_node = nodes[child][0]
+                    if (
+                        child in available_donors
+                        and child not in pinned
+                        and last[child] == i
+                        and child_node.spec.shape == node.spec.shape
+                        and child_node.spec.dtype == node.spec.dtype
+                        and available_donors[child] == size
+                    ):
+                        donated_from_by_step[i] = child
+                        donated_to[child] = i
+                        available_donors.pop(child)
+                        break
+            if size:
+                available_donors[i] = size
+
+        non_roots = set(donated_to.values())
+        chain_members: dict[int, list[int]] = {}
+        intervals: list[ArenaInterval[int]] = []
+        for i in range(len(nodes)):
+            if virtual[i] or i in non_roots:
+                continue
+            size = aligned_sizes[i]
+            if size == 0:
+                continue
+            members = [i]
+            cur = i
+            chain_last = last[i]
+            while cur in donated_to:
+                cur = donated_to[cur]
+                members.append(cur)
+                chain_last = max(chain_last, last[cur])
+            chain_members[i] = members
+            intervals.append(
+                ArenaInterval(
+                    key=i,
+                    aligned_bytes=size,
+                    first_phase=i,
+                    last_phase=chain_last,
+                )
+            )
+
+        packed = pack_arena_intervals(
+            intervals, alignment=ALIGNMENT, base_offset=table_capacity
+        )
+        capacity = packed.total_bytes
+        offsets: dict[int, int] = {}
+        for i in range(len(nodes)):
             if virtual[i]:
                 offsets[i] = -1
-            else:
-                size = aligned(node.spec.size * node.spec.itemsize)
-                if schedule.inplace_donation and size and node.op in ELEMENTWISE:
-                    # A materialized leaf is alias-safe for in-place donation
-                    # when every path from step i to that leaf stays inside
-                    # flat-index ELEMENTWISE ops (never crossing transpose,
-                    # slice, broadcast, reshape, gather, concat, or reductions).
-                    # Because ELEMENTWISE virtual nodes are not in storage_views,
-                    # every such leaf is also directly in op.reads for
-                    # storage_analysis().
-                    for child in flat_reads[i]:
-                        if child in nonflat_reads[i]:
-                            continue
-                        child_node = nodes[child][0]
-                        if (
-                            child in active
-                            and child not in pinned
-                            and last[child] == i
-                            and child_node.spec.shape == node.spec.shape
-                            and child_node.spec.dtype == node.spec.dtype
-                            and active[child][1] == size
-                        ):
-                            donated_from = child
-                            break
-                if donated_from is not None:
-                    start, donated_size = active.pop(donated_from)
-                    if donated_size != size:  # pragma: no cover - guarded above
-                        raise AssertionError("in-place donation capacity mismatch")
-                else:
-                    fitting = [
-                        (length, start, j)
-                        for j, (start, length) in enumerate(free)
-                        if length >= size
-                    ]
-                    if fitting and size:
-                        length, start, j = min(fitting)
-                        free.pop(j)
-                        if length > size:
-                            free.append((start + size, length - size))
-                    elif size and free and free[-1][0] + free[-1][1] == capacity:
-                        # Reuse a coalesced free region at the arena tail
-                        # instead of abandoning it as a hole below capacity.
-                        start, _ = free.pop()
-                        capacity = checked_size(start + size, "tensor arena bytes")
-                    else:
-                        start = capacity
-                        capacity = checked_size(capacity + size, "tensor arena bytes")
-                offsets[i] = start
-                if size:
-                    active[i] = (start, size)
+            elif aligned_sizes[i] == 0:
+                offsets[i] = table_capacity
+        for root, members in chain_members.items():
+            chosen = packed.offsets[root]
+            for member in members:
+                offsets[member] = chosen
+
+        steps, flops, traffic = [], 0, 0
+        for i, (node, operands) in enumerate(nodes):
+            donated_from = donated_from_by_step[i]
+            if not virtual[i]:
                 if node.op == "concat":
                     # The join copies one logical input per output; a repeated
                     # operand must count once per occurrence, not per arena slot.
