@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -81,6 +82,67 @@ class Runtime {
     for (const auto& [name, count] : input_sizes(program)) result[name].resize(count);
     return result;
   }
+  struct PreparedProgram {
+    std::string program;
+    std::string phase;
+    std::string admit_label;
+    std::uint64_t program_work{};
+    std::size_t arena_required{};
+    std::vector<std::pair<std::string, std::size_t>> input_specs;
+    std::vector<std::pair<std::string, std::size_t>> output_specs;
+  };
+
+  PreparedProgram prepare(const std::string& program) const {
+    PreparedProgram prepared;
+    prepared.program = program;
+    prepared.phase = "uccsd_graph/" + program;
+    prepared.admit_label = "uccsd_response/" + program;
+    prepared.program_work = work(program);
+    prepared.arena_required = required(program);
+    const auto ins = input_sizes(program);
+    prepared.input_specs.assign(ins.begin(), ins.end());
+    const auto outs = output_sizes(program);
+    prepared.output_specs.assign(outs.begin(), outs.end());
+    return prepared;
+  }
+
+  // Evaluate a pre-resolved program without rebuilding input/output size maps
+  // or copying arena views into heap-allocated Values maps on CPU host runs.
+  // The callback receives either arena-backed views (CPU) or owned executor
+  // outputs (CUDA) and must finish reading before the next Runtime call.
+  template <class Callback>
+  void run_prepared(
+      const PreparedProgram& prepared, const Values& inputs,
+      const std::vector<std::pair<const std::vector<double>*, std::size_t>>& bound_inputs,
+      Callback&& consume, unsigned phase_iteration_ceiling = 0) {
+    runtime::df_progress::Scope trace(prepared.phase.c_str(), cuda ? "cuda" : "host");
+    executed_work = core::checked_work_add(executed_work, prepared.program_work);
+    core::admit_correlation_work(
+        prepared.admit_label, executed_work, numeric_capacity_bytes, nbf, sizes[0], sizes[1],
+        phase_iteration_ceiling ? phase_iteration_ceiling : iteration_ceiling);
+    for (std::size_t idx = 0; idx < bound_inputs.size(); ++idx) {
+      const auto* vec = bound_inputs[idx].first;
+      const auto count = bound_inputs[idx].second;
+      if (!vec || vec->size() != count || !finite(*vec))
+        throw std::invalid_argument("invalid native unrestricted response input: " +
+                                    prepared.input_specs[idx].first);
+    }
+    if (executor) {
+      const auto owned = executor->evaluate(prepared.program, inputs);
+      consume([&](const std::string& name) -> const double* { return owned.at(name).data(); });
+      return;
+    }
+    if (arena.size() < prepared.arena_required) arena.resize(prepared.arena_required);
+    const auto views =
+        graph::response_evaluate(prepared.program, sizes[0], sizes[1], sizes[2], sizes[3], nbf, nbf,
+                                 1, inputs, arena.data(), arena.size());
+    for (const auto& [name, count] : prepared.output_specs) {
+      if (count && !finite(std::span<const double>(views.at(name), count)))
+        throw std::runtime_error("nonfinite unrestricted response output");
+    }
+    consume([&](const std::string& name) -> const double* { return views.at(name); });
+  }
+
   Values run(const std::string& program, const Values& inputs,
              unsigned phase_iteration_ceiling = 0) {
     const auto phase = "uccsd_graph/" + program;
@@ -262,19 +324,30 @@ double triples_response(const std::string& channel, const std::array<unsigned, 3
     }
     return selected;
   };
-  // Pre-resolve feed metadata, target pointers, and reusable input buffers once per channel
-  // instead of repeating linear FeedSpec lookups and map allocations on every 6-tuple.
+  // Pre-resolve feed metadata, source strides, owning loop level, target pointers,
+  // and reusable input buffers once per channel instead of repeating linear FeedSpec
+  // lookups, coordinates()/offset() div/mod arithmetic, and map allocations per 6-tuple.
   constexpr std::string_view kExternalLabels = "ijkabc";
   struct ResolvedBinding {
     bool is_eps{};
     std::size_t eps_pos{};
     unsigned eps_spin{};
     unsigned rank{};
+    unsigned owner_level{};
     std::array<unsigned, 4> axes{};
     std::array<std::size_t, 4> ext_pos{};
     Shape dimensions{};
+    Shape src_strides{};
     Shape tile_shape{1, 1, 1, 1};
     std::size_t tile_size{1};
+    // External (ext_pos, src_stride) terms for O(1) base offset calculation.
+    unsigned ext_count{};
+    std::array<std::size_t, 4> ext_term_pos{};
+    std::array<std::size_t, 4> ext_term_stride{};
+    // Internal axis layout: 0 (scalar), 1 (1D linear walk), or >1 (general fallback).
+    unsigned internal_count{};
+    std::size_t internal_len{1};
+    std::size_t internal_stride{0};
     const std::vector<double>* feed{};
     std::vector<double>* bar_target{};
     std::vector<double>* input_buf{};
@@ -293,6 +366,7 @@ double triples_response(const std::string& channel, const std::array<unsigned, 3
       if (rb.eps_pos >= 6)
         throw std::invalid_argument("unknown unrestricted triples orbital label");
       rb.eps_spin = spins[rb.eps_pos % 3];
+      rb.owner_level = static_cast<unsigned>(rb.eps_pos);
       rb.input_buf->resize(1);
     } else {
       const auto spec = std::find_if(
@@ -302,12 +376,30 @@ double triples_response(const std::string& channel, const std::array<unsigned, 3
         throw std::invalid_argument("unknown unrestricted triples source");
       rb.rank = binding.rank;
       rb.dimensions = shape(*spec, runtime.sizes);
+      // Compute row-major strides in the source feed tensor.
+      std::size_t stride = 1;
+      for (unsigned axis = rb.rank; axis > 0; --axis) {
+        rb.src_strides[axis - 1] = stride;
+        stride *= rb.dimensions[axis - 1];
+      }
+      unsigned max_ext = 0;
       for (unsigned axis = 0; axis < binding.rank; ++axis) {
         rb.axes[axis] = binding.axes[axis];
         rb.ext_pos[axis] = kExternalLabels.find(binding.labels[axis]);
-        if (binding.labels[axis] == 'm' || binding.labels[axis] == 'e')
+        const std::size_t axis_stride = rb.src_strides[binding.axes[axis]];
+        if (rb.ext_pos[axis] < 6) {
+          rb.ext_term_pos[rb.ext_count] = rb.ext_pos[axis];
+          rb.ext_term_stride[rb.ext_count] = axis_stride;
+          ++rb.ext_count;
+          max_ext = std::max(max_ext, static_cast<unsigned>(rb.ext_pos[axis]));
+        } else if (binding.labels[axis] == 'm' || binding.labels[axis] == 'e') {
           rb.tile_shape[axis] = rb.dimensions[binding.axes[axis]];
+          ++rb.internal_count;
+          rb.internal_len = rb.tile_shape[axis];
+          rb.internal_stride = axis_stride;
+        }
       }
+      rb.owner_level = max_ext;
       rb.tile_size = graph::checked_product(
           {rb.tile_shape[0], rb.tile_shape[1], rb.tile_shape[2], rb.tile_shape[3]});
       rb.input_buf->resize(rb.tile_size);
@@ -318,25 +410,92 @@ double triples_response(const std::string& channel, const std::array<unsigned, 3
     }
     resolved.push_back(std::move(rb));
   }
-  auto fill_inputs = [&](const std::array<std::size_t, 6>& selected) {
-    for (auto& rb : resolved) {
-      if (rb.is_eps) {
-        (*rb.input_buf)[0] =
-            reference
-                .orbital_energies[rb.eps_spin][selected[rb.eps_pos] +
-                                               (rb.eps_pos < 3 ? 0 : reference.nocc[rb.eps_spin])];
-        continue;
-      }
-      for (std::size_t flat = 0; flat < rb.tile_size; ++flat) {
-        const auto indices = coordinates(flat, rb.tile_shape, rb.rank);
-        Shape source_indices{};
-        for (unsigned axis = 0; axis < rb.rank; ++axis) {
-          source_indices[rb.axes[axis]] =
-              rb.ext_pos[axis] < 6 ? selected[rb.ext_pos[axis]] : indices[axis];
-        }
-        (*rb.input_buf)[flat] = (*rb.feed)[offset(source_indices, rb.dimensions, rb.rank)];
-      }
+  // Keep bar_triples_energy permanently present so node pointers stay stable
+  // and the hot 6-tuple loop performs zero std::map insert/erase allocations.
+  reusable_inputs["bar_triples_energy"] = {1.0};
+
+  // Group bindings by owning loop level so bindings independent of inner
+  // virtual indices (a, b, c) are gathered once per outer index change.
+  std::array<std::vector<std::size_t>, 6> level_bindings;
+  for (std::size_t idx = 0; idx < resolved.size(); ++idx)
+    level_bindings[resolved[idx].owner_level].push_back(idx);
+
+  const auto binding_base_offset = [](const ResolvedBinding& rb,
+                                      const std::array<std::size_t, 6>& selected) -> std::size_t {
+    std::size_t base = 0;
+    for (unsigned term = 0; term < rb.ext_count; ++term)
+      base += selected[rb.ext_term_pos[term]] * rb.ext_term_stride[term];
+    return base;
+  };
+  const auto gather_binding = [&](ResolvedBinding& rb, const std::array<std::size_t, 6>& selected) {
+    if (rb.is_eps) {
+      (*rb.input_buf)[0] =
+          reference
+              .orbital_energies[rb.eps_spin][selected[rb.eps_pos] +
+                                             (rb.eps_pos < 3 ? 0 : reference.nocc[rb.eps_spin])];
+      return;
     }
+    const double* src = rb.feed->data();
+    double* dst = rb.input_buf->data();
+    if (rb.internal_count <= 1) {
+      const std::size_t base = binding_base_offset(rb, selected);
+      if (rb.tile_size == 1) {
+        dst[0] = src[base];
+      } else if (rb.internal_stride == 1) {
+        std::memcpy(dst, src + base, rb.internal_len * sizeof(double));
+      } else {
+        for (std::size_t t = 0; t < rb.internal_len; ++t)
+          dst[t] = src[base + t * rb.internal_stride];
+      }
+      return;
+    }
+    for (std::size_t flat = 0; flat < rb.tile_size; ++flat) {
+      const auto indices = coordinates(flat, rb.tile_shape, rb.rank);
+      Shape source_indices{};
+      for (unsigned axis = 0; axis < rb.rank; ++axis) {
+        source_indices[rb.axes[axis]] =
+            rb.ext_pos[axis] < 6 ? selected[rb.ext_pos[axis]] : indices[axis];
+      }
+      dst[flat] = src[offset(source_indices, rb.dimensions, rb.rank)];
+    }
+  };
+  const auto scatter_binding = [&](const ResolvedBinding& rb,
+                                   const std::array<std::size_t, 6>& selected,
+                                   const double* bar_vals) {
+    double* target = rb.bar_target->data();
+    if (rb.internal_count <= 1) {
+      const std::size_t base = binding_base_offset(rb, selected);
+      if (rb.tile_size == 1) {
+        target[base] += bar_vals[0];
+      } else if (rb.internal_stride == 1) {
+        for (std::size_t t = 0; t < rb.internal_len; ++t) target[base + t] += bar_vals[t];
+      } else {
+        for (std::size_t t = 0; t < rb.internal_len; ++t)
+          target[base + t * rb.internal_stride] += bar_vals[t];
+      }
+      return;
+    }
+    for (std::size_t tflat = 0; tflat < rb.tile_size; ++tflat) {
+      const auto indices = coordinates(tflat, rb.tile_shape, rb.rank);
+      Shape source_indices{};
+      for (unsigned axis = 0; axis < rb.rank; ++axis) {
+        source_indices[rb.axes[axis]] =
+            rb.ext_pos[axis] < 6 ? selected[rb.ext_pos[axis]] : indices[axis];
+      }
+      target[offset(source_indices, rb.dimensions, rb.rank)] += bar_vals[tflat];
+    }
+  };
+  auto fill_inputs = [&](const std::array<std::size_t, 6>& selected) {
+    for (auto& rb : resolved) gather_binding(rb, selected);
+  };
+  const auto bind_inputs = [](const Runtime::PreparedProgram& prepared, const Values& map) {
+    std::vector<std::pair<const std::vector<double>*, std::size_t>> bound;
+    bound.reserve(prepared.input_specs.size());
+    for (const auto& [name, expected] : prepared.input_specs) {
+      const auto found = map.find(name);
+      bound.emplace_back(found == map.end() ? nullptr : &found->second, expected);
+    }
+    return bound;
   };
   // Cache (x, y) from Loop 1 (<= 32 MiB) so the 6 off-diagonal Fock moment passes reuse
   // them directly instead of re-evaluating "vectors_<channel>" 6 extra times per 6-tuple.
@@ -348,34 +507,62 @@ double triples_response(const std::string& channel, const std::array<unsigned, 3
   strides[5] = 1;
   for (unsigned axis = 5; axis > 0; --axis) strides[axis - 1] = strides[axis] * dimensions[axis];
 
-  const std::string vec_prog = "vectors_" + channel;
-  const std::string bar_prog = "bars_" + channel;
+  const auto vec_prepared = runtime.prepare("vectors_" + channel);
+  const auto bar_prepared = runtime.prepare("bars_" + channel);
+  const auto vec_bound = bind_inputs(vec_prepared, reusable_inputs);
+  const auto bar_bound = bind_inputs(bar_prepared, reusable_inputs);
+  const std::string key_triples_energy = "triples_energy";
+  const std::string key_x = "x";
+  const std::string key_y = "y";
+  const bool s01 = spins[0] == spins[1];
+  const bool s02 = spins[0] == spins[2];
+  const bool s12 = spins[1] == spins[2];
   double energy = 0.0;
-  for (std::size_t flat = 0; flat < count; ++flat) {
-    const auto selected = select(flat, dimensions);
-    if (repeated(selected, spins)) continue;
-    fill_inputs(selected);
-    const auto vecs = runtime.run(vec_prog, reusable_inputs);
-    energy += vecs.at("triples_energy")[0];
-    if (cache_xy) {
-      x_cache[flat] = vecs.at("x")[0];
-      y_cache[flat] = vecs.at("y")[0];
-    }
-    reusable_inputs["bar_triples_energy"] = {1.0};
-    const auto bars = runtime.run(bar_prog, reusable_inputs);
-    reusable_inputs.erase("bar_triples_energy");
-    for (const auto& rb : resolved) {
-      if (rb.is_eps) continue;
-      const auto& bar_vals = bars.at(rb.bar_name);
-      auto& target = *rb.bar_target;
-      for (std::size_t tflat = 0; tflat < rb.tile_size; ++tflat) {
-        const auto indices = coordinates(tflat, rb.tile_shape, rb.rank);
-        Shape source_indices{};
-        for (unsigned axis = 0; axis < rb.rank; ++axis) {
-          source_indices[rb.axes[axis]] =
-              rb.ext_pos[axis] < 6 ? selected[rb.ext_pos[axis]] : indices[axis];
+  std::array<std::size_t, 6> selected{};
+  for (std::size_t i = 0; i < dimensions[0]; ++i) {
+    selected[0] = i;
+    for (std::size_t idx : level_bindings[0]) gather_binding(resolved[idx], selected);
+    const std::size_t flat0 = i * strides[0];
+    for (std::size_t j = 0; j < dimensions[1]; ++j) {
+      if (s01 && i == j) continue;
+      selected[1] = j;
+      for (std::size_t idx : level_bindings[1]) gather_binding(resolved[idx], selected);
+      const std::size_t flat1 = flat0 + j * strides[1];
+      for (std::size_t k = 0; k < dimensions[2]; ++k) {
+        if ((s02 && i == k) || (s12 && j == k)) continue;
+        selected[2] = k;
+        for (std::size_t idx : level_bindings[2]) gather_binding(resolved[idx], selected);
+        const std::size_t flat2 = flat1 + k * strides[2];
+        for (std::size_t a = 0; a < dimensions[3]; ++a) {
+          selected[3] = a;
+          for (std::size_t idx : level_bindings[3]) gather_binding(resolved[idx], selected);
+          const std::size_t flat3 = flat2 + a * strides[3];
+          for (std::size_t b = 0; b < dimensions[4]; ++b) {
+            if (s01 && a == b) continue;
+            selected[4] = b;
+            for (std::size_t idx : level_bindings[4]) gather_binding(resolved[idx], selected);
+            const std::size_t flat4 = flat3 + b * strides[4];
+            for (std::size_t c = 0; c < dimensions[5]; ++c) {
+              if ((s02 && a == c) || (s12 && b == c)) continue;
+              selected[5] = c;
+              for (std::size_t idx : level_bindings[5]) gather_binding(resolved[idx], selected);
+              const std::size_t flat = flat4 + c;
+              runtime.run_prepared(vec_prepared, reusable_inputs, vec_bound, [&](const auto& get) {
+                energy += get(key_triples_energy)[0];
+                if (cache_xy) {
+                  x_cache[flat] = get(key_x)[0];
+                  y_cache[flat] = get(key_y)[0];
+                }
+              });
+              runtime.run_prepared(bar_prepared, reusable_inputs, bar_bound, [&](const auto& get) {
+                for (const auto& rb : resolved) {
+                  if (rb.is_eps) continue;
+                  scatter_binding(rb, selected, get(rb.bar_name));
+                }
+              });
+            }
+          }
         }
-        target[offset(source_indices, rb.dimensions, rb.rank)] += bar_vals[tflat];
       }
     }
   }
@@ -384,12 +571,17 @@ double triples_response(const std::string& channel, const std::array<unsigned, 3
     extents[axis] = 1;
     const auto others = count / dimensions[axis];
     std::vector<double> numerators(dimensions[axis]), resolvents(dimensions[axis]);
-    const auto program = "moment_" + channel + "_" + std::to_string(axis);
+    const auto moment_prepared = runtime.prepare("moment_" + channel + "_" + std::to_string(axis));
     const auto spin = spins[axis % 3];
     const std::string name = std::string(axis < 3 ? "foo_" : "fvv_") + (spin ? "bb" : "aa");
     auto& target = parameter_seeds.at("bar_" + name);
     Values moment_inputs{
         {"x_left", {0.0}}, {"y_left", {0.0}}, {"x_right", {0.0}}, {"y_right", {0.0}}};
+    const auto moment_bound = bind_inputs(moment_prepared, moment_inputs);
+    double& x_left = moment_inputs["x_left"][0];
+    double& y_left = moment_inputs["y_left"][0];
+    double& x_right = moment_inputs["x_right"][0];
+    double& y_right = moment_inputs["y_right"][0];
     for (std::size_t flat = 0; flat < others; ++flat) {
       auto selected = select(flat, extents);
       std::size_t base_flat = 0;
@@ -406,22 +598,25 @@ double triples_response(const std::string& channel, const std::array<unsigned, 3
           numerators[orbital] = resolvents[orbital] = 0.0;
           if (repeated(selected, spins)) continue;
           fill_inputs(selected);
-          const auto vectors = runtime.run(vec_prog, reusable_inputs);
-          numerators[orbital] = vectors.at("x")[0];
-          resolvents[orbital] = vectors.at("y")[0];
+          runtime.run_prepared(vec_prepared, reusable_inputs, vec_bound, [&](const auto& get) {
+            numerators[orbital] = get(key_x)[0];
+            resolvents[orbital] = get(key_y)[0];
+          });
         }
       }
-      for (std::size_t left = 0; left < dimensions[axis]; ++left)
+      for (std::size_t left = 0; left < dimensions[axis]; ++left) {
+        x_left = numerators[left];
+        y_left = resolvents[left];
         for (std::size_t right = left; right < dimensions[axis]; ++right) {
-          moment_inputs["x_left"][0] = numerators[left];
-          moment_inputs["y_left"][0] = resolvents[left];
-          moment_inputs["x_right"][0] = numerators[right];
-          moment_inputs["y_right"][0] = resolvents[right];
-          const auto moment = runtime.run(program, moment_inputs);
-          const auto value = moment.at(name)[0];
+          x_right = numerators[right];
+          y_right = resolvents[right];
+          double value = 0.0;
+          runtime.run_prepared(moment_prepared, moment_inputs, moment_bound,
+                               [&](const auto& get) { value = get(name)[0]; });
           target[left * dimensions[axis] + right] += value;
           if (left != right) target[right * dimensions[axis] + left] += value;
         }
+      }
     }
   }
   return energy;
@@ -461,16 +656,26 @@ std::vector<double> derivative(const hf::UnrestrictedPhysicalReference& referenc
     gradient = integrals::contract_weighted_one_electron_derivative(system, overlap, one, true);
   if (fitted) {
     fitted->validate_frame(reference.electronic_reference());
+    const auto naux = fitted->naux();
     const auto factor_count = fitted->spin_factors(0).size();
     std::array<std::vector<double>, 2> seeds{std::vector<double>(factor_count),
                                              std::vector<double>(factor_count)};
+    // Exact BLAS3 contraction for the DF Gram pair cotangent:
+    //   seeds[left][pq, P]  += sum_{rs} cotangent[pq, rs] * B[right][rs, P]
+    //   seeds[right][rs, P] += sum_{pq} cotangent[pq, rs] * B[left][pq, P]
     for (const auto& pair : std::array<std::string, 3>{"aa", "ab", "bb"}) {
       const auto left = pair[0] == 'a' ? 0U : 1U, right = pair[1] == 'a' ? 0U : 1U;
       const auto& cotangent = weights.at("g_" + pair);
-      for (std::size_t flat = 0; flat < cotangent.size(); ++flat)
-        if (cotangent[flat] != 0)
-          fitted->add_pair_cotangent(seeds, left, right, coordinates(flat, {nbf, nbf, nbf, nbf}, 4),
-                                     cotangent[flat]);
+      if (cotangent.size() != n4 || !finite(cotangent))
+        throw std::invalid_argument("invalid DF Gram pair cotangent");
+      if (n2 > 0 && naux > 0) {
+        const auto& factors_left = fitted->spin_factors(left);
+        const auto& factors_right = fitted->spin_factors(right);
+        tensor::cpu_gemm('N', 'N', n2, naux, n2, cotangent.data(), factors_right.data(),
+                         seeds[left].data(), 1.0, 1.0);
+        tensor::cpu_gemm('T', 'N', n2, naux, n2, cotangent.data(), factors_left.data(),
+                         seeds[right].data(), 1.0, 1.0);
+      }
     }
     std::vector<double> raw(factor_count), root(mul(fitted->naux(), fitted->naux()));
     for (unsigned spin = 0; spin < 2; ++spin) {
@@ -533,11 +738,21 @@ std::vector<double> derivative(const hf::UnrestrictedPhysicalReference& referenc
             extents[axis] = offsets[selected[axis] + 1] - offsets[selected[axis]];
           std::vector<double> tile(
               graph::checked_product({extents[0], extents[1], extents[2], extents[3]}));
-          for (std::size_t flat = 0; flat < tile.size(); ++flat) {
-            auto indices = coordinates(flat, extents, 4);
-            for (unsigned axis = 0; axis < 4; ++axis) indices[axis] += offsets[selected[axis]];
-            tile[flat] =
-                ao[((indices[0] * nbf + indices[1]) * nbf + indices[2]) * nbf + indices[3]];
+          const std::size_t o0 = offsets[first_shell];
+          const std::size_t o1 = offsets[second_shell];
+          const std::size_t o2 = offsets[third_shell];
+          const std::size_t o3 = offsets[fourth_shell];
+          double* dst = tile.data();
+          for (std::size_t p = 0; p < extents[0]; ++p) {
+            const std::size_t base0 = (o0 + p) * nbf;
+            for (std::size_t q = 0; q < extents[1]; ++q) {
+              const std::size_t base1 = (base0 + o1 + q) * nbf;
+              for (std::size_t r = 0; r < extents[2]; ++r) {
+                const std::size_t src_off = (base1 + o2 + r) * nbf + o3;
+                std::memcpy(dst, ao.data() + src_off, extents[3] * sizeof(double));
+                dst += extents[3];
+              }
+            }
           }
           if (cuda) {
 #if GENERATIVEQC_HAS_CUDA
