@@ -97,8 +97,7 @@ def test_direct_swap_fp16_gemm_sizes_dynamic_fp16_scratch() -> None:
     # not only static N_out * K * sizeof(__half) (which would overflow whenever N > 64).
     assert "ctx->fp16_scratch_offset = peak;" in src
     assert (
-        "static_cast<size_t>(ctx->sym_extents[0]) * static_cast<size_t>(256ULL)"
-        in src
+        "static_cast<size_t>(ctx->sym_extents[0]) * static_cast<size_t>(256ULL)" in src
     )
     assert "std::max<size_t>(fp16_need," in src
 
