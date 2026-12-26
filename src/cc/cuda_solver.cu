@@ -60,6 +60,23 @@ struct DeviceScope {
   ~DeviceScope() { cudaSetDevice(previous); }
 };
 
+/** Drain queued async host transfers before local host destinations leave scope.
+ * Normal paths call complete() immediately after their existing stream sync so
+ * zero extra fences occur on success; only exception unwinds drain the stream.
+ * Declare after every local host transfer destination in the enclosing scope.
+ */
+struct HostTransferFence {
+  explicit HostTransferFence(cudaStream_t value) noexcept : stream(value), active(true) {}
+  ~HostTransferFence() noexcept {
+    if (active && stream) (void)cudaStreamSynchronize(stream);
+  }
+  HostTransferFence(const HostTransferFence&) = delete;
+  HostTransferFence& operator=(const HostTransferFence&) = delete;
+  void complete() noexcept { active = false; }
+  cudaStream_t stream;
+  bool active;
+};
+
 __global__ void damped_advance(const double* current, const double* undamped, std::size_t count,
                                double factor, double* output, int* error) {
   for (std::size_t i = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
@@ -895,9 +912,11 @@ struct Owner {
     pair_bound::project_tau(hoisted_state.df_tau, state.t1, state.o, state.v, n2, n1, paired_tau,
                             pair_maxima, stream);
     pair_bound::ProjectionMaxima metadata{};
+    HostTransferFence fence(stream);
     cuda_check(
         cudaMemcpyAsync(&metadata, pair_maxima, sizeof(metadata), cudaMemcpyDeviceToHost, stream));
     cuda_check(cudaStreamSynchronize(stream));
+    fence.complete();
     ++diagnostic.synchronizations;
     diagnostic.scalar_d2h_bytes += sizeof(metadata);
     ++diagnostic.df_pair_projection_calls;
@@ -1126,12 +1145,14 @@ struct Owner {
     cuda_check(cudaGetLastError());
     std::array<double, 3> host{};
     int error = 0;
+    HostTransferFence fence(stream);
     cuda_check(
         cudaMemcpyAsync(host.data(), out.energy, sizeof(double), cudaMemcpyDeviceToHost, stream));
     cuda_check(cudaMemcpyAsync(host.data() + 1, scalars, 2 * sizeof(double), cudaMemcpyDeviceToHost,
                                stream));
     cuda_check(cudaMemcpyAsync(&error, state.error, sizeof(int), cudaMemcpyDeviceToHost, stream));
     cuda_check(cudaStreamSynchronize(stream));
+    fence.complete();
     diagnostic.scalar_d2h_bytes += 3 * sizeof(double) + sizeof(int);
     ++diagnostic.synchronizations;
     if (error)
@@ -1156,9 +1177,11 @@ struct Owner {
   void check_generated_error() {
     ++diagnostic.generated_error_checks;
     int host_error = 0;
+    HostTransferFence fence(stream);
     cuda_check(
         cudaMemcpyAsync(&host_error, state.error, sizeof(int), cudaMemcpyDeviceToHost, stream));
     cuda_check(cudaStreamSynchronize(stream));
+    fence.complete();
     diagnostic.scalar_d2h_bytes += sizeof(int);
     ++diagnostic.synchronizations;
     if (host_error)
@@ -1191,12 +1214,16 @@ bool run_diis(Owner& s, const SolverOptions& options,
         checked_add(checked_mul(2 * sizeof(double), checked_add(s.elements, s.history_elements)),
                     s.history_elements));
     int refused = 0;
-    cuda_check(cudaMemcpyAsync(&refused, s.packing_refused, sizeof(int), cudaMemcpyDeviceToHost,
-                               s.stream));
-    cuda_check(cudaMemcpyAsync(&s.diagnostic.diis_maximum_pair_asymmetry, s.pair_asymmetry,
-                               sizeof(double), cudaMemcpyDeviceToHost, s.stream));
-    s.diagnostic.scalar_d2h_bytes += sizeof(int) + sizeof(double);
-    s.check_generated_error();
+    {
+      HostTransferFence fence(s.stream);
+      cuda_check(cudaMemcpyAsync(&refused, s.packing_refused, sizeof(int), cudaMemcpyDeviceToHost,
+                                 s.stream));
+      cuda_check(cudaMemcpyAsync(&s.diagnostic.diis_maximum_pair_asymmetry, s.pair_asymmetry,
+                                 sizeof(double), cudaMemcpyDeviceToHost, s.stream));
+      s.diagnostic.scalar_d2h_bytes += sizeof(int) + sizeof(double);
+      s.check_generated_error();
+      fence.complete();
+    }
     if (refused) {
       s.refuse_packed_history(options);
       return run_diis(s, options, trial);
@@ -1264,14 +1291,18 @@ bool run_diis(Owner& s, const SolverOptions& options,
     }
     s.diagnostic.diis_combine_calls += 2;
     int host_status = 1, arithmetic = 0;
-    if (!generated_error_checked)
-      cuda_check(cudaMemcpyAsync(&generated_error, s.state.error, sizeof(int),
-                                 cudaMemcpyDeviceToHost, s.stream));
-    cuda_check(
-        cudaMemcpyAsync(&host_status, s.status, sizeof(int), cudaMemcpyDeviceToHost, s.stream));
-    cuda_check(
-        cudaMemcpyAsync(&arithmetic, s.arithmetic, sizeof(int), cudaMemcpyDeviceToHost, s.stream));
-    cuda_check(cudaStreamSynchronize(s.stream));
+    {
+      HostTransferFence fence(s.stream);
+      if (!generated_error_checked)
+        cuda_check(cudaMemcpyAsync(&generated_error, s.state.error, sizeof(int),
+                                   cudaMemcpyDeviceToHost, s.stream));
+      cuda_check(
+          cudaMemcpyAsync(&host_status, s.status, sizeof(int), cudaMemcpyDeviceToHost, s.stream));
+      cuda_check(cudaMemcpyAsync(&arithmetic, s.arithmetic, sizeof(int), cudaMemcpyDeviceToHost,
+                                 s.stream));
+      cuda_check(cudaStreamSynchronize(s.stream));
+      fence.complete();
+    }
     s.diagnostic.scalar_d2h_bytes += (generated_error_checked ? 2 : 3) * sizeof(int);
     ++s.diagnostic.synchronizations;
     if (!generated_error_checked) {
@@ -1302,6 +1333,13 @@ bool run_diis(Owner& s, const SolverOptions& options,
 SolverResult solve_cuda(const Problem& p, const SolverOptions& options, int device) {
   validate_problem(p, true);
   validate_options(options);
+  // Declare result before Owner so reverse-order stack unwinding always drains
+  // Owner's stream before result.t1/result.t2 host storage is destroyed.
+  SolverResult result;
+  result.convergence = options.convergence;
+  result.reason = "maximum RCCSD iterations reached";
+  result.correlation_energy = std::numeric_limits<double>::quiet_NaN();
+  result.total_energy = std::numeric_limits<double>::quiet_NaN();
   phase_observation::Scope observed_solve(phase_observation::Site::ccsd_solve_inclusive);
   phase_observation::Scope observed_setup(phase_observation::Site::setup_inclusive);
   Owner owner(p, options, device);
@@ -1323,11 +1361,6 @@ SolverResult solve_cuda(const Problem& p, const SolverOptions& options, int devi
         detail::replay_tile_width(owner.naux, owner.replay_batch, true), route, options.max_bytes,
         owner.diagnostic.numeric_capacity_bytes, owner.diagnostic.owned_device_bytes);
   }
-  SolverResult result;
-  result.convergence = options.convergence;
-  result.reason = "maximum RCCSD iterations reached";
-  result.correlation_energy = std::numeric_limits<double>::quiet_NaN();
-  result.total_energy = std::numeric_limits<double>::quiet_NaN();
   bool use_last = false;
   const auto started = std::chrono::steady_clock::now();
 
@@ -1451,11 +1484,21 @@ SolverResult solve_cuda(const Problem& p, const SolverOptions& options, int devi
   result.t2.resize(owner.n2);
   const double* final_t1 = use_last ? owner.last_t1 : owner.state.t1;
   const double* final_t2 = use_last ? owner.last_t2 : owner.state.t2;
-  cuda_check(cudaMemcpyAsync(result.t1.data(), final_t1, owner.n1 * sizeof(double),
-                             cudaMemcpyDeviceToHost, owner.stream));
-  cuda_check(cudaMemcpyAsync(result.t2.data(), final_t2, owner.n2 * sizeof(double),
-                             cudaMemcpyDeviceToHost, owner.stream));
-  cuda_check(cudaStreamSynchronize(owner.stream));
+  {
+    struct ResultTransferFence {
+      cudaStream_t stream;
+      bool active;
+      ~ResultTransferFence() noexcept {
+        if (active && stream) (void)cudaStreamSynchronize(stream);
+      }
+    } fence{owner.stream, true};
+    cuda_check(cudaMemcpyAsync(result.t1.data(), final_t1, owner.n1 * sizeof(double),
+                               cudaMemcpyDeviceToHost, owner.stream));
+    cuda_check(cudaMemcpyAsync(result.t2.data(), final_t2, owner.n2 * sizeof(double),
+                               cudaMemcpyDeviceToHost, owner.stream));
+    cuda_check(cudaStreamSynchronize(owner.stream));
+    fence.active = false;
+  }
   result.diagnostic.amplitude_d2h_bytes = (owner.n1 + owner.n2) * sizeof(double);
   ++result.diagnostic.synchronizations;
   result.diagnostic.tensor_seconds =
