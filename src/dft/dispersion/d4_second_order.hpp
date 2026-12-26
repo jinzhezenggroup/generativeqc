@@ -42,11 +42,14 @@ struct CompleteDirectionSeed {
 
 /** Complete D4-BJ/ATM/EEQ geometry direction; all buffers are host or device
  * according to the calling backend. No output is written on failure. Only
- * fixed total charge and the molecular, nonperiodic reference model are used. */
+ * fixed total charge and the molecular, nonperiodic reference model are used.
+ * When `prefactored` is true, the leading EEQ workspace in `scratch` must
+ * already hold valid geometry-only EEQ factors for this geometry. */
 GENERATIVEQC_D4_SECOND_HD inline D4Status d4_eeq_direction(
     int atoms, const std::int32_t* numbers, const double* xyz, const double* direction,
     double total_charge, const D4Parameters& parameters, D4Tables tables, EEQTables eeq_tables,
-    double* scratch, std::size_t scratch_count, double* gradient, double* action) {
+    double* scratch, std::size_t scratch_count, double* gradient, double* action,
+    bool prefactored = false) {
   using namespace d4_detail;
   const auto required = d4_eeq_direction_workspace_elements(atoms);
   if (!required || parameters.reference_model != D4ReferenceModel::eeq)
@@ -105,7 +108,7 @@ GENERATIVEQC_D4_SECOND_HD inline D4Status d4_eeq_direction(
                                    fixed_scratch, fixed_gradient, fixed_action};
   const auto status =
       eeq_directional_pullback(atoms, numbers, xyz, total_charge, eeq_tables, direction, scratch,
-                               eeq_capacity, seed, charge_gradient, charge_action);
+                               eeq_capacity, seed, charge_gradient, charge_action, prefactored);
   if (status != D4Status::success) return status;
   for (int index = 0; index < 3 * atoms; ++index) {
     fixed_gradient[index] += charge_gradient[index];
