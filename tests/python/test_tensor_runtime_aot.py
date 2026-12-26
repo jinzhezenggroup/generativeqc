@@ -1460,3 +1460,131 @@ extern "C" int run_ops(
         "}\n"
     )
     _compile_shared(cu_smoke, tmp_path / "ops_smoke.so", cuda=True)
+
+
+def test_runtime_aot_rational_power_standalone_and_fused_parity(
+    tmp_path: Path,
+) -> None:
+    """Verify runtime_aot rational-power lowering parity and domain guards on CPU and CUDA."""
+    from fractions import Fraction
+
+    from generativeqc_compiler.tensor.ir import add, power
+
+    sp = IndexSpace("n", "orbital", 3)
+    i = Index("i", sp)
+    x = input_tensor("x", TensorSpec((i,), role="input"))
+    y = input_tensor("y", TensorSpec((i,), role="input"))
+
+    exponents = (
+        ("p53", Fraction(5, 3)),
+        ("pm32", Fraction(-3, 2)),
+        ("p74", Fraction(7, 4)),
+        ("pm56", Fraction(-5, 6)),
+        ("p25", Fraction(2, 5)),
+    )
+    outs = {}
+    for name, exp in exponents:
+        # Standalone power output plus fused elementwise (x**exp + y) output.
+        outs[f"s_{name}"] = power(x, exp)
+        outs[f"f_{name}"] = add(power(x, exp), y)
+
+    prog_cpu = prepare_runtime_program(Program(outs), backend="cpu")
+    prog_cuda = prepare_runtime_program(Program(outs), backend="cuda")
+    shape_spec = RuntimeShapeSpec.from_spaces(("n",), simple_spaces={"n": "n"})
+
+    cpu_hdr = emit_runtime_aot_cpu(
+        (RuntimeAotFunction("rpow", prog_cpu),),
+        shape_spec,
+        namespace="rpow_cpu",
+    )
+    cuda_hdr = emit_runtime_aot_cuda(
+        (RuntimeAotFunction("rpow", prog_cuda),),
+        shape_spec,
+        namespace="rpow_cuda",
+    )
+    (tmp_path / "rpow_cpu.hpp").write_text(cpu_hdr)
+    (tmp_path / "rpow_cuda.cuh").write_text(cuda_hdr)
+
+    driver = tmp_path / "rpow_driver.cpp"
+    driver.write_text(
+        r"""
+#include "rpow_cpu.hpp"
+#include <cstring>
+#include <vector>
+
+extern "C" int run_rpow(
+    std::size_t n, const double* x, const double* y,
+    double* s_p53, double* f_p53,
+    double* s_pm32, double* f_pm32,
+    double* s_p74, double* f_p74,
+    double* s_pm56, double* f_pm56,
+    double* s_p25, double* f_p25) {
+  try {
+    const std::size_t arena_n = rpow_cpu::rpow_arena_elements(n);
+    std::vector<double> arena(arena_n, 0.0);
+    rpow_cpu::rpow_Inputs inp{x, y};
+    auto out = rpow_cpu::run_rpow_cpu(n, inp, arena.data(), arena.size(), nullptr);
+    if (n) {
+      std::memcpy(s_p53, out.s_p53, n * sizeof(double));
+      std::memcpy(f_p53, out.f_p53, n * sizeof(double));
+      std::memcpy(s_pm32, out.s_pm32, n * sizeof(double));
+      std::memcpy(f_pm32, out.f_pm32, n * sizeof(double));
+      std::memcpy(s_p74, out.s_p74, n * sizeof(double));
+      std::memcpy(f_p74, out.f_p74, n * sizeof(double));
+      std::memcpy(s_pm56, out.s_pm56, n * sizeof(double));
+      std::memcpy(f_pm56, out.f_pm56, n * sizeof(double));
+      std::memcpy(s_p25, out.s_p25, n * sizeof(double));
+      std::memcpy(f_p25, out.f_p25, n * sizeof(double));
+    }
+    return 0;
+  } catch (const std::runtime_error&) {
+    return 2;
+  } catch (...) {
+    return 1;
+  }
+}
+"""
+    )
+    so_path = tmp_path / "rpow_driver.so"
+    _compile_shared(driver, so_path, cuda=False)
+    lib = ctypes.CDLL(str(so_path))
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.run_rpow.argtypes = (ctypes.c_size_t,) + (dp,) * 12
+    lib.run_rpow.restype = ctypes.c_int
+
+    n = 19
+    x_v = np.linspace(0.05, 7.5, n, dtype=np.float64)
+    y_v = np.linspace(-2.0, 3.0, n, dtype=np.float64)
+    bufs = [np.empty(n, dtype=np.float64) for _ in range(10)]
+    rc = lib.run_rpow(
+        n,
+        x_v.ctypes.data_as(dp),
+        y_v.ctypes.data_as(dp),
+        *(b.ctypes.data_as(dp) for b in bufs),
+    )
+    assert rc == 0
+    for idx, (_, exp) in enumerate(exponents):
+        ref = np.power(x_v, float(exp))
+        np.testing.assert_allclose(bufs[2 * idx], ref, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(bufs[2 * idx + 1], ref + y_v, rtol=1e-13, atol=1e-13)
+
+    # Non-positive base must still raise std::runtime_error cleanly.
+    x_bad = x_v.copy()
+    x_bad[7] = 0.0
+    rc_bad = lib.run_rpow(
+        n,
+        x_bad.ctypes.data_as(dp),
+        y_v.ctypes.data_as(dp),
+        *(b.ctypes.data_as(dp) for b in bufs),
+    )
+    assert rc_bad == 2
+
+    cu_smoke = tmp_path / "rpow_smoke.cu"
+    cu_smoke.write_text(
+        '#include "rpow_cuda.cuh"\n'
+        "void smoke_rpow(cublasHandle_t h, double* arena, std::size_t n) {\n"
+        "  rpow_cuda::rpow_Inputs inp{};\n"
+        "  (void)rpow_cuda::run_rpow_cuda(19, inp, arena, n, h);\n"
+        "}\n"
+    )
+    _compile_shared(cu_smoke, tmp_path / "rpow_smoke.so", cuda=True)

@@ -23,6 +23,7 @@ from generativeqc_compiler.common.value_numbering import (
 )
 
 from .complexity import _monomial, analyze_complexity, reassociate_einsums
+from .gemm_lowering import match_direct_gemm_axes
 from .ir import PRIMITIVES, Node, _infer, constant
 from .precision import precision_execution_contracts, remap_precision_execution
 from .program import Program, hash_node
@@ -487,9 +488,8 @@ def _is_packed_gemm_labels(
         return False
     a, b, batch, m, n, k = groups
     return (
-        output == batch + m + n
-        and a in (batch + m + k, batch + k + m)
-        and b in (batch + k + n, batch + n + k)
+        match_direct_gemm_axes(a, b, output, batch, m, n, k, allow_swap=False)
+        is not None
     )
 
 
@@ -503,7 +503,7 @@ def _is_direct_gemm_layout_labels(
 
     Allows empty m/n/k groups (extent-1 matrix dimensions) and ignores extent-1
     singleton axes when ``extents`` is supplied, matching
-    ``cuda_gemm.direct_gemm_kind``.
+    :func:`generativeqc_compiler.tensor.gemm_lowering.match_direct_gemm`.
     """
     groups = _gemm_label_groups(labels, output, require_nonempty_mnk=False)
     if groups is None:
@@ -515,22 +515,22 @@ def _is_direct_gemm_layout_labels(
         def _norm(seq: tuple[int, ...]) -> tuple[int, ...]:
             return tuple(x for x in seq if ext.get(x, 2) != 1)
 
-        a_n = _norm(a)
-        b_n = _norm(b)
-        out_n = _norm(output)
-        batch_n = _norm(batch)
-        m_n = _norm(m)
-        n_n = _norm(n)
-        k_n = _norm(k)
         return (
-            out_n in (batch_n + m_n + n_n, batch_n + n_n + m_n)
-            and a_n in (batch_n + m_n + k_n, batch_n + k_n + m_n)
-            and b_n in (batch_n + k_n + n_n, batch_n + n_n + k_n)
+            match_direct_gemm_axes(
+                _norm(a),
+                _norm(b),
+                _norm(output),
+                _norm(batch),
+                _norm(m),
+                _norm(n),
+                _norm(k),
+                allow_swap=True,
+            )
+            is not None
         )
     return (
-        output in (batch + m + n, batch + n + m)
-        and a in (batch + m + k, batch + k + m)
-        and b in (batch + k + n, batch + n + k)
+        match_direct_gemm_axes(a, b, output, batch, m, n, k, allow_swap=True)
+        is not None
     )
 
 

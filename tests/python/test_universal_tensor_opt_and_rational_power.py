@@ -432,3 +432,188 @@ def test_optimize_preserves_unit_transpose_and_identity_structure_and_folds_not(
         execute(bopt, {"m": m_arr}).outputs["out"],
         execute(bprog, {"m": m_arr}).outputs["out"],
     )
+
+
+def test_coalesce_symbolic_transpose_and_unified_gemm_axis_matcher() -> None:
+    """Verify shared symbolic transpose coalescer and unified GEMM axis matching."""
+    from generativeqc_compiler.tensor.cpu_resident_dynamic_emit import (
+        SymDim,
+        _coalesce_sym_transpose,
+    )
+    from generativeqc_compiler.tensor.gemm_lowering import match_direct_gemm_axes
+    from generativeqc_compiler.tensor.optimize import (
+        _is_direct_gemm_layout_labels,
+        _is_packed_gemm_labels,
+    )
+    from generativeqc_compiler.tensor.transpose_lowering import (
+        coalesce_symbolic_transpose,
+    )
+
+    # 1. combine mode merges maximal contiguous source-axis runs.
+    dims, perm = coalesce_symbolic_transpose(
+        ("a", "c", "d", "b"), (0, 2, 3, 1), combine=lambda ds: "*".join(ds)
+    )
+    assert dims == ["a", "c*d", "b"]
+    assert perm == [0, 2, 1]
+    assert coalesce_symbolic_transpose((), (), combine=lambda ds: "*".join(ds)) == (
+        [],
+        [],
+    )
+    with pytest.raises(ValueError, match="exactly one"):
+        coalesce_symbolic_transpose(("a",), (0,))
+    with pytest.raises(ValueError, match="length"):
+        coalesce_symbolic_transpose(("a", "b"), (0,), combine=lambda ds: "*".join(ds))
+
+    # 2. try_merge mode respects non-linear SymDim merge boundaries.
+    sym_dims, sym_perm = _coalesce_sym_transpose(
+        (SymDim("N", 1), SymDim("E", 1), SymDim(None, 3)),
+        (0, 1, 2),
+    )
+    # N and E cannot merge into a single linear SymDim, while E and 3 merge to 3*E.
+    assert sym_dims == (SymDim("N", 1), SymDim("E", 3))
+    assert sym_perm == (0, 1)
+
+    # 3. optimize.py GEMM checks match gemm_lowering.match_direct_gemm_axes.
+    # Direct NN/NT/TN/TT and swapped output N,M.
+    assert _is_packed_gemm_labels(((0, 1, 2), (0, 2, 3)), (0, 1, 3))
+    assert not _is_packed_gemm_labels(((0, 1, 2), (0, 2, 3)), (0, 3, 1))
+    assert _is_direct_gemm_layout_labels(((0, 1, 2), (0, 2, 3)), (0, 3, 1))
+    # Intra-group consistent M/K permutations match both gemm_lowering and optimize.
+    assert _is_direct_gemm_layout_labels(((2, 1, 4, 3), (4, 3, 5)), (2, 1, 5))
+    assert (
+        match_direct_gemm_axes(
+            (2, 1, 4, 3),
+            (4, 3, 5),
+            (2, 1, 5),
+            (),
+            (1, 2),
+            (5,),
+            (3, 4),
+            allow_swap=True,
+        )
+        is not None
+    )
+    # Singleton extent stripping matches direct GEMM.
+    assert _is_direct_gemm_layout_labels(
+        ((0, 9, 1), (1, 2)), (0, 2, 9), extents={0: 4, 1: 8, 2: 6, 9: 1}
+    )
+
+
+def test_unified_arena_packers_for_cpu_static_and_smem() -> None:
+    """Verify cpu.py, cpu_resident_dynamic_emit, and cuda_resident_dynamic_emit use strip packing cleanly."""
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+
+    from generativeqc_compiler.tensor.cpu import _plan_arena_slots
+    from generativeqc_compiler.tensor.cpu_resident_dynamic_emit import (
+        SymDim,
+        _pack_static_arena,
+    )
+    from generativeqc_compiler.tensor.cuda_resident_dynamic_emit import (
+        _pack_smem_intervals,
+    )
+
+    @dataclass(frozen=True)
+    class _FakeSpec:
+        size: int
+        itemsize: int
+
+    @dataclass(frozen=True, eq=False)
+    class _FakeNode:
+        op: str
+        name: str
+        spec: _FakeSpec
+        inputs: tuple[_FakeNode, ...] = ()
+        attrs: tuple[tuple[str, object], ...] = ()
+
+    # Construct a classic fragmentation workload where chronological first-fit
+    # leaves a hole (peak 7) while offline 2D strip packing hits the exact
+    # theoretical peak live optimum (5):
+    # A(size=2, [0, 1]), B(size=1, [1, 2]), C(size=4, [2, 3]), D(size=1, [3, 4]).
+    n_a = _FakeNode("add", "a", _FakeSpec(2, 8))
+    n_b = _FakeNode("add", "b", _FakeSpec(1, 8), (n_a,))
+    n_c = _FakeNode("add", "c", _FakeSpec(4, 8), (n_b,))
+    n_d = _FakeNode("add", "d", _FakeSpec(1, 8), (n_c,))
+    offsets, peak = _plan_arena_slots(
+        [n_a, n_b, n_c, n_d],
+        [n_d],
+        alias_of={},
+        fused_groups={},
+        absorbed=frozenset(),
+        typed=False,
+    )
+    assert peak == 5
+    # Verify zero overlap between simultaneously live intervals.
+    intervals_cpu = [
+        (offsets[n_a], offsets[n_a] + 2, 0, 1),
+        (offsets[n_b], offsets[n_b] + 1, 1, 2),
+        (offsets[n_c], offsets[n_c] + 4, 2, 3),
+        (offsets[n_d], offsets[n_d] + 1, 3, 4),
+    ]
+    for i, (s1, e1, f1, l1) in enumerate(intervals_cpu):
+        for s2, e2, f2, l2 in intervals_cpu[i + 1 :]:
+            if not (l1 < f2 or l2 < f1):
+                assert e1 <= s2 or e2 <= s1
+
+    # Verify _pack_static_arena preserves pinned prefix and strip-packs reusable steps.
+    p_in = SimpleNamespace(
+        op="input",
+        inputs=(),
+        spec=SimpleNamespace(size=4, itemsize=4),
+        attrs={},
+    )
+    s_a = SimpleNamespace(
+        op="add", inputs=(), spec=SimpleNamespace(size=8, itemsize=4), attrs={}
+    )
+    s_b = SimpleNamespace(
+        op="add", inputs=(), spec=SimpleNamespace(size=4, itemsize=4), attrs={}
+    )
+    s_c = SimpleNamespace(
+        op="add", inputs=(), spec=SimpleNamespace(size=16, itemsize=4), attrs={}
+    )
+    fake_plan = SimpleNamespace(
+        steps=[
+            SimpleNamespace(node=p_in, virtual=False, inputs=(), last_use=3),
+            SimpleNamespace(node=s_a, virtual=False, inputs=(0,), last_use=2),
+            SimpleNamespace(node=s_b, virtual=False, inputs=(1,), last_use=3),
+            SimpleNamespace(node=s_c, virtual=False, inputs=(2,), last_use=3),
+        ]
+    )
+    step_offs, table_offs, total_bytes = _pack_static_arena(
+        fake_plan, [False, False, False, False], {}
+    )
+    assert table_offs == {}
+    assert step_offs[0] == 0  # pinned input at offset 0 (16 bytes)
+    # Peak live reusable bytes: max(32+16=48, 16+64=80); total = 16 + 80 = 96.
+    assert total_bytes == 96
+    assert all(step_offs[k] >= 16 for k in (1, 2, 3))
+
+    # Verify _pack_smem_intervals packs tightly to 4-float alignment without overlap
+    # and eliminates first-fit fragmentation (16+8+32=56 -> exact peak 8+32=40).
+    smem_a = SimpleNamespace(
+        op="einsum", inputs=(), spec=SimpleNamespace(size=16, itemsize=4), attrs={}
+    )
+    smem_b = SimpleNamespace(
+        op="einsum", inputs=(0,), spec=SimpleNamespace(size=8, itemsize=4), attrs={}
+    )
+    smem_c = SimpleNamespace(
+        op="einsum", inputs=(1,), spec=SimpleNamespace(size=32, itemsize=4), attrs={}
+    )
+    smem_steps = [
+        SimpleNamespace(node=smem_a, virtual=False, inputs=()),
+        SimpleNamespace(node=smem_b, virtual=False, inputs=(0,)),
+        SimpleNamespace(node=smem_c, virtual=False, inputs=(1,)),
+    ]
+    smem_plan = SimpleNamespace(steps=smem_steps)
+    sym_shapes = [
+        (SymDim("N", 1), SymDim(None, 16)),
+        (SymDim("N", 1), SymDim(None, 8)),
+        (SymDim("N", 1), SymDim(None, 32)),
+    ]
+    smem_offs, smem_peak, aliases, inlines = _pack_smem_intervals(
+        [0, 1, 2], smem_plan, sym_shapes, external_outputs=frozenset()
+    )
+    assert not aliases and not inlines
+    # Peak live floats: max(16+8=24, 8+32=40) -> strip packing hits exact 40!
+    assert smem_peak == 40
+    assert all(v % 4 == 0 for v in smem_offs.values())

@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from math import prod
 from pathlib import Path
 
+from generativeqc_compiler.common.arena_pack import ArenaInterval, pack_arena_intervals
+
 from .cpu_resident_emit import (
     _PREFIX_RE,
     CpuResidentBundle,
@@ -40,6 +42,7 @@ from .cuda_gemm import gemm_contract
 from .cuda_plan import _index_table_values
 from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
 from .rational_power import emit_rational_power_statements
+from .transpose_lowering import coalesce_symbolic_transpose
 
 
 @dataclass(frozen=True)
@@ -1061,43 +1064,35 @@ def _pack_static_arena(
     *,
     pinned_static_steps: typing.AbstractSet[int] = frozenset(),
 ) -> tuple[dict[int, int], dict[int, int], int]:
-    """Assign 16-byte-aligned static-arena offsets for all static steps and index tables."""
-    # Static steps (inputs, constants, and static-shape intermediates) + index tables.
-    # Static inputs/constants/outputs stay live for the full plan; static intermediates
-    # reuse free intervals cleanly.
-    live: list[tuple[int, int, int]] = []  # (begin, end, last_use)
+    """Assign 16-byte-aligned static-arena offsets for all static steps and index tables.
+
+    Pinned index tables, static inputs/constants, and load-time static steps
+    occupy a contiguous prefix at fixed offsets so external weight/table layout
+    is preserved verbatim. Reusable static intermediates are packed above that
+    prefix via :func:`pack_arena_intervals` for minimum peak footprint.
+    """
     step_offsets: dict[int, int] = {}
     table_offsets: dict[int, int] = {}
-    peak = 0
+    pinned_end = 0
 
-    def alloc(nbytes: int, first_step: int, last_step: int) -> int:
-        nonlocal peak, live
+    def _alloc_pinned(nbytes: int) -> int:
+        nonlocal pinned_end
         if nbytes == 0:
             return 0
         aligned = (nbytes + 15) & ~15
-        live = [iv for iv in live if iv[2] >= first_step]
-        live.sort(key=lambda iv: iv[0])
-        cursor = 0
-        for b, e, _ in live:
-            if b >= cursor and (b - cursor) >= aligned:
-                break
-            cursor = max(cursor, e)
-        end = cursor + aligned
-        peak = max(peak, end)
-        live.append((cursor, end, last_step))
-        return cursor
+        offset = pinned_end
+        pinned_end += aligned
+        return offset
 
     # Pin index tables for the entire plan lifetime.
-    full_life = len(plan.steps)
     for i, step in enumerate(plan.steps):
         table_vals = _index_table_values(step.node)
         if table_vals:
-            table_offsets[i] = alloc(len(table_vals) * 8, 0, full_life)
+            table_offsets[i] = _alloc_pinned(len(table_vals) * 8)
 
     # Allocate all full-lifetime pinned tensors (inputs, constants, and
     # load-time static steps) BEFORE reusable intermediates so earlier expired
-    # runtime tensors can never be evicted from `live` and overlapped by a
-    # later-numbered pinned tensor.
+    # runtime tensors can never overlap a later-numbered pinned tensor.
     static_steps: list[tuple[int, int, bool]] = []
     for i, step in enumerate(plan.steps):
         if step.virtual or is_dynamic_step[i] or i in uniform_constants:
@@ -1109,13 +1104,29 @@ def _pack_static_arena(
 
     for i, nbytes, is_pinned in static_steps:
         if is_pinned:
-            step_offsets[i] = alloc(nbytes, 0, full_life)
+            step_offsets[i] = _alloc_pinned(nbytes)
 
+    reusable_intervals: list[ArenaInterval[int]] = []
     for i, nbytes, is_pinned in static_steps:
-        if not is_pinned:
-            step_offsets[i] = alloc(nbytes, i, int(plan.steps[i].last_use))
+        if is_pinned:
+            continue
+        if nbytes == 0:
+            step_offsets[i] = 0
+            continue
+        reusable_intervals.append(
+            ArenaInterval(
+                key=i,
+                aligned_bytes=(nbytes + 15) & ~15,
+                first_phase=i,
+                last_phase=max(i, int(plan.steps[i].last_use)),
+            )
+        )
 
-    return step_offsets, table_offsets, peak
+    packed = pack_arena_intervals(
+        reusable_intervals, alignment=16, base_offset=pinned_end
+    )
+    step_offsets.update(packed.offsets)
+    return step_offsets, table_offsets, packed.total_bytes
 
 
 def _sym_reduce_source_index(
@@ -1224,26 +1235,10 @@ def _coalesce_sym_transpose(
     out_sym: tuple[SymDim, ...], axes: tuple[int, ...]
 ) -> tuple[tuple[SymDim, ...], tuple[int, ...]]:
     """Coalesce adjacent output axes whose source axes are contiguous and linear."""
-    if not out_sym:
-        return (), ()
-    groups: list[list[int]] = [[axes[0]]]
-    group_dims: list[SymDim] = [out_sym[0]]
-    for pos in range(1, len(axes)):
-        axis = axes[pos]
-        merged = (
-            _sym_mul_pair(group_dims[-1], out_sym[pos])
-            if axis == groups[-1][-1] + 1
-            else None
-        )
-        if merged is not None:
-            groups[-1].append(axis)
-            group_dims[-1] = merged
-        else:
-            groups.append([axis])
-            group_dims.append(out_sym[pos])
-    src_order = sorted(range(len(groups)), key=lambda idx: groups[idx][0])
-    rank_of = {g_idx: src_pos for src_pos, g_idx in enumerate(src_order)}
-    return tuple(group_dims), tuple(rank_of[g_idx] for g_idx in range(len(groups)))
+    group_dims, perm = coalesce_symbolic_transpose(
+        out_sym, axes, try_merge=_sym_mul_pair
+    )
+    return tuple(group_dims), tuple(perm)
 
 
 def _hoisted_sym_einsum_body(

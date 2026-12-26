@@ -45,7 +45,9 @@ from .native_arena import SymbolicArenaPlan, plan_symbolic_arena
 from .optimize import prepare_for_backend, rewrite
 from .precision import precision_execution_contracts, remap_precision_execution
 from .program import Program, hash_node
+from .rational_power import emit_rational_power_statements
 from .scaled_arithmetic import emit_scaled_bilinear
+from .transpose_lowering import coalesce_symbolic_transpose
 from .types import spec_to_payload
 
 if TYPE_CHECKING:
@@ -737,35 +739,13 @@ def _coalesce_symbolic_transpose(
 ) -> tuple[list[str], list[int]]:
     """Merge maximal contiguous axis runs in a symbolic transpose permutation.
 
-    Adjacent output axes ``(k, k + 1)`` with ``axes[k + 1] == axes[k] + 1``
-    remain contiguous in both source and destination memory. Collapsing them
-    reduces effective rank, exposes batched 2D ``(B, R, C) -> (B, C, R)``
-    structure for shared-memory/cache-blocked tiling, and cuts integer
-    divisions in fallback index decoding.
+    Delegates to :func:`coalesce_symbolic_transpose` so all symbolic backends
+    share one canonical contiguous-run coalescer while retaining checked
+    runtime dimension products.
     """
-    rank = len(axes)
-    if rank == 0:
-        return [], []
-    runs: list[tuple[int, list[str]]] = []
-    cur_src_start = axes[0]
-    cur_src_last = axes[0]
-    cur_dims = [out_dims[0]]
-    for out_axis in range(1, rank):
-        src_axis = axes[out_axis]
-        if src_axis == cur_src_last + 1:
-            cur_src_last = src_axis
-            cur_dims.append(out_dims[out_axis])
-        else:
-            runs.append((cur_src_start, cur_dims))
-            cur_src_start = src_axis
-            cur_src_last = src_axis
-            cur_dims = [out_dims[out_axis]]
-    runs.append((cur_src_start, cur_dims))
-    sorted_starts = sorted(start for start, _ in runs)
-    src_rank_of = {start: idx for idx, start in enumerate(sorted_starts)}
-    group_dims = [_prod_expr(dims, checked=True) for _, dims in runs]
-    perm = [src_rank_of[start] for start, _ in runs]
-    return group_dims, perm
+    return coalesce_symbolic_transpose(
+        out_dims, axes, combine=lambda dims: _prod_expr(dims, checked=True)
+    )
 
 
 def _flat_dims_coords_expr(coords: Sequence[str], dims: Sequence[str]) -> str:
@@ -907,21 +887,33 @@ def _plan_runtime_program(
     return _PreparedProgramPlan(nodes=nodes, fusion=fusion, arena=arena)
 
 
-def _power_scalar_expr(var: str, exponent: tuple[int, int], *, cuda: bool) -> str:
-    """Emit exact rational power expression matching standalone runtime_aot lowering."""
+def _lower_aot_power(
+    var: str, exponent: tuple[int, int], *, cuda: bool, prefix: str
+) -> tuple[list[str], str]:
+    """Lower ``var ** exponent`` for positive finite ``var`` via shared rational lowering.
+
+    Delegates to :func:`emit_rational_power_statements` so ``q in {1, 2, 3, 4, 6}``
+    compile to ``sqrt``/``rsqrt``/``cbrt`` and minimal multiply chains across
+    both standalone and fused CPU/CUDA AOT kernels, falling back to ``pow`` for
+    higher denominators or large numerators.
+    """
     exp_frac = Fraction(*exponent)
-    exp_hex = float(exp_frac).hex()
-    sqrt_fn = "sqrt" if cuda else "std::sqrt"
+    lowered = emit_rational_power_statements(
+        var,
+        exp_frac,
+        ctype="double",
+        one_literal="1.0",
+        mul=lambda a, b: f"({a} * {b})",
+        div=lambda a, b: f"({a} / {b})",
+        sqrt=(lambda x: f"sqrt({x})") if cuda else (lambda x: f"std::sqrt({x})"),
+        cbrt=(lambda x: f"cbrt({x})") if cuda else (lambda x: f"std::cbrt({x})"),
+        rsqrt=(lambda x: f"rsqrt({x})") if cuda else None,
+        prefix=prefix,
+    )
+    if lowered is not None:
+        return lowered
     pow_fn = "pow" if cuda else "std::pow"
-    if exp_frac == 2:
-        return f"({var} * {var})"
-    if exp_frac == -1:
-        return f"(1.0 / {var})"
-    if exp_frac == Fraction(1, 2):
-        return f"{sqrt_fn}({var})"
-    if exp_frac == Fraction(-1, 2):
-        return f"(1.0 / {sqrt_fn}({var}))"
-    return f"{pow_fn}({var}, {exp_hex})"
+    return [], f"{pow_fn}({var}, {float(exp_frac).hex()})"
 
 
 def _broadcast_coord_decode_lines(
@@ -1063,15 +1055,22 @@ def _emit_cpu_fused_group(
             )
         elif mop == "power":
             a = _ref(member.inputs[0])
-            expr = _power_scalar_expr(f"aot_b{k}", member.attrs["exponent"], cuda=False)
+            setup, expr = _lower_aot_power(
+                f"aot_b{k}", member.attrs["exponent"], cuda=False, prefix=f"aot_pw{k}"
+            )
             lines.append(f"      const double aot_b{k} = {a};")
             lines.append(
                 f"      const bool aot_ok_p{k} = (aot_b{k} > 0.0) && std::isfinite(aot_b{k});"
             )
             lines.append(f"      if (!aot_ok_p{k}) aot_err_nonpos_pow = 1;")
             lines.append(
-                f"      const double {v} = aot_ok_p{k} ? {expr} : std::numeric_limits<double>::quiet_NaN();"
+                f"      double {v} = std::numeric_limits<double>::quiet_NaN();"
             )
+            lines.append(f"      if (aot_ok_p{k}) {{")
+            for stmt in setup:
+                lines.append(f"        {stmt}")
+            lines.append(f"        {v} = {expr};")
+            lines.append("      }")
         elif mop == "sqrt":
             a = _ref(member.inputs[0])
             lines.append(f"      const double aot_x{k} = {a};")
@@ -1225,13 +1224,20 @@ def _emit_cuda_fused_group(
             )
         elif mop == "power":
             a = _ref(member.inputs[0])
-            expr = _power_scalar_expr(f"aot_b{k}", member.attrs["exponent"], cuda=True)
+            setup, expr = _lower_aot_power(
+                f"aot_b{k}", member.attrs["exponent"], cuda=True, prefix=f"aot_pw{k}"
+            )
             kbody.append(f"{indent}const double aot_b{k} = {a};")
             kbody.append(
                 f"{indent}const bool aot_ok_p{k} = (aot_b{k} > 0.0 && isfinite(aot_b{k}));"
             )
             kbody.append(f"{indent}if (!aot_ok_p{k}) aot_valid = false;")
-            kbody.append(f"{indent}const double {v} = aot_ok_p{k} ? {expr} : NAN;")
+            kbody.append(f"{indent}double {v} = NAN;")
+            kbody.append(f"{indent}if (aot_ok_p{k}) {{")
+            for stmt in setup:
+                kbody.append(f"{indent}  {stmt}")
+            kbody.append(f"{indent}  {v} = {expr};")
+            kbody.append(f"{indent}}}")
         elif mop == "sqrt":
             a = _ref(member.inputs[0])
             kbody.append(f"{indent}const double aot_x{k} = {a};")
@@ -1747,18 +1753,9 @@ def _emit_cpu_node(
         ]
     elif op == "power":
         a = names[node.inputs[0]]
-        exp_frac = Fraction(*node.attrs["exponent"])
-        exp_hex = float(exp_frac).hex()
-        if exp_frac == 2:
-            expr = "aot_base * aot_base"
-        elif exp_frac == -1:
-            expr = "1.0 / aot_base"
-        elif exp_frac == Fraction(1, 2):
-            expr = "std::sqrt(aot_base)"
-        elif exp_frac == Fraction(-1, 2):
-            expr = "1.0 / std::sqrt(aot_base)"
-        else:
-            expr = f"std::pow(aot_base, {exp_hex})"
+        setup, expr = _lower_aot_power(
+            "aot_base", node.attrs["exponent"], cuda=False, prefix="aot_pw"
+        )
         lines += [
             "  {",
             f"    const std::size_t aot_n = {size};",
@@ -1772,6 +1769,7 @@ def _emit_cpu_node(
             "      if (!(aot_base > 0.0) || !std::isfinite(aot_base)) {",
             "        aot_err_dom = 1;",
             "      } else {",
+            *(f"        {stmt}" for stmt in setup),
             f"        const double aot_v = {expr};",
             f"        {out_ptr}[i] = aot_v;",
             "        if (!std::isfinite(aot_v)) aot_err_nf = 1;",
@@ -3138,25 +3136,23 @@ def _emit_cuda_node(
             f'  if ({size}) {{ check_cuda_call(cudaMemcpyAsync({out_ptr}, {names[node.inputs[0]]}, ({size}) * sizeof(double), cudaMemcpyDeviceToDevice, stream), "AOT CUDA stop_gradient"); }}'
         ]
     if op == "power":
-        exp_frac = Fraction(*node.attrs["exponent"])
-        exp_hex = float(exp_frac).hex()
-        expr = (
-            "b * b"
-            if exp_frac == 2
-            else "1.0 / b"
-            if exp_frac == -1
-            else "sqrt(b)"
-            if exp_frac == Fraction(1, 2)
-            else "1.0 / sqrt(b)"
-            if exp_frac == Fraction(-1, 2)
-            else f"pow(b, {exp_hex})"
+        setup, expr = _lower_aot_power(
+            "b", node.attrs["exponent"], cuda=True, prefix="aot_pw"
         )
         kernels.append(
             "\n".join(
                 [
                     f"static __global__ void {kname}(const double* a0, double* out, std::size_t n) {{",
                     "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
-                    f"  if (flat < n) {{ const double b = a0[flat]; out[flat] = (b > 0.0 && isfinite(b)) ? ({expr}) : NAN; }}",
+                    "  if (flat < n) {",
+                    "    const double b = a0[flat];",
+                    "    if (b > 0.0 && isfinite(b)) {",
+                    *(f"      {stmt}" for stmt in setup),
+                    f"      out[flat] = {expr};",
+                    "    } else {",
+                    "      out[flat] = NAN;",
+                    "    }",
+                    "  }",
                     "}",
                 ]
             )
