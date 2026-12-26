@@ -26,14 +26,15 @@ _OCCUPIED_CPU = r"""inline void density_from_orbitals(double* output, const doub
   // Only canonical occupations authorize mirroring the legacy product order.
   const bool symmetric = occupation_weight == 1.0 || occupation_weight == 2.0;
   for (std::size_t mu = 0; mu < nbf; ++mu) {
+    const double* const c_mu = coefficients + mu * coefficient_stride;
     for (std::size_t nu = symmetric ? mu : 0; nu < nbf; ++nu) {
+      const double* const c_nu = coefficients + nu * coefficient_stride;
       double value = 0.0;
       for (std::size_t orbital = 0; orbital < occupied; ++orbital) {
         // Preserve the legacy FP64 product/accumulation order for the unique
         // AO pair. Physical SCF callers use exact occupation weights 1 or 2,
         // so the mirrored pair is bitwise-equivalent to the swapped product.
-        value += occupation_weight * coefficients[mu * coefficient_stride + orbital] *
-                 coefficients[nu * coefficient_stride + orbital];
+        value += occupation_weight * c_mu[orbital] * c_nu[orbital];
       }
       output[mu * nbf + nu] = value;
       if (symmetric && mu != nu) output[nu * nbf + mu] = value;
@@ -45,13 +46,17 @@ inline void weighted_density_from_orbitals(double* output, const double* coeffic
                                            const double* orbital_energies, std::size_t nbf,
                                            std::size_t coefficient_stride, std::size_t occupied,
                                            double occupation_weight) {
+  // Keep full-square left-to-right product order so FP64 evaluation stays
+  // bitwise-identical to the reference weighted-density oracle while hoisting
+  // row pointers out of the inner orbital loop.
   for (std::size_t mu = 0; mu < nbf; ++mu) {
+    const double* const c_mu = coefficients + mu * coefficient_stride;
     for (std::size_t nu = 0; nu < nbf; ++nu) {
+      const double* const c_nu = coefficients + nu * coefficient_stride;
       double value = 0.0;
       for (std::size_t orbital = 0; orbital < occupied; ++orbital) {
         value += occupation_weight * orbital_energies[orbital] *
-                 coefficients[mu * coefficient_stride + orbital] *
-                 coefficients[nu * coefficient_stride + orbital];
+                 c_mu[orbital] * c_nu[orbital];
       }
       output[mu * nbf + nu] = value;
     }
@@ -105,18 +110,18 @@ __global__ void occupied_density_kernel(
   if (symmetric && row > column) return;
 
   const std::size_t offset = state * matrix_size;
+  const std::int32_t n_occ = occupied[state];
+  const double* const c_row = coefficients + offset + row;
+  const double* const c_col = coefficients + offset + column;
   double value = 0.0;
-  for (std::int32_t orbital = 0; orbital < occupied[state]; ++orbital) {
+  for (std::int32_t orbital = 0; orbital < n_occ; ++orbital) {
     const std::size_t orbital_index = static_cast<std::size_t>(orbital) * n;
     if constexpr (OccupationWeight == 0) {
-      value += occupation_weight * coefficients[offset + row + orbital_index] *
-               coefficients[offset + column + orbital_index];
+      value += occupation_weight * c_row[orbital_index] * c_col[orbital_index];
     } else if constexpr (OccupationWeight == 2) {
-      value += 2.0 * coefficients[offset + row + orbital_index] *
-               coefficients[offset + column + orbital_index];
+      value += 2.0 * c_row[orbital_index] * c_col[orbital_index];
     } else {
-      value += coefficients[offset + row + orbital_index] *
-               coefficients[offset + column + orbital_index];
+      value += c_row[orbital_index] * c_col[orbital_index];
     }
   }
   density[element] = value;
@@ -143,22 +148,24 @@ __global__ void occupied_weighted_density_kernel(
       state / static_cast<std::size_t>(spin_count);
   if (active[system] == 0) return;
 
-  const std::size_t local = element % matrix_size;
+  const std::size_t local = element - state * matrix_size;
   const std::size_t row = local % n;
   const std::size_t column = local / n;
+
   const std::size_t offset = state * matrix_size;
   const std::size_t eigen_offset = state * n;
+  const std::int32_t n_occ = occupied[state];
+  const double* const c_row = coefficients + offset + row;
+  const double* const c_col = coefficients + offset + column;
   double value = 0.0;
-  for (std::int32_t orbital = 0; orbital < occupied[state]; ++orbital) {
+  for (std::int32_t orbital = 0; orbital < n_occ; ++orbital) {
     const std::size_t orbital_index = static_cast<std::size_t>(orbital) * n;
     if constexpr (OccupationWeight == 2) {
       value += 2.0 * orbital_energies[eigen_offset + orbital] *
-               coefficients[offset + row + orbital_index] *
-               coefficients[offset + column + orbital_index];
+               c_row[orbital_index] * c_col[orbital_index];
     } else {
       value += orbital_energies[eigen_offset + orbital] *
-               coefficients[offset + row + orbital_index] *
-               coefficients[offset + column + orbital_index];
+               c_row[orbital_index] * c_col[orbital_index];
     }
   }
   weighted_density[element] = value;

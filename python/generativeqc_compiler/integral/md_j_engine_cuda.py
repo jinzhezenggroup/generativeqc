@@ -524,9 +524,9 @@ __device__ inline double md_engine_reverse_component(const double* radial,
                                                      unsigned ket_component) {
   double value = 0.0;
   for (unsigned i = 0; i < md_j_hermite_count(BraAngular); ++i)
-    value += md_engine_ket_sign<KetAngular>(ket_component) * bra_density[i] *
+    value += bra_density[i] *
              radial[Stride * md_engine_radial_address<BraAngular, KetAngular>(i, ket_component)];
-  return value;
+  return md_engine_ket_sign<KetAngular>(ket_component) * value;
 }
 
 /** Replace independent lane-strided outputs from one already prepared source.
@@ -561,11 +561,18 @@ __device__ inline void md_engine_contract(const MdJPrimitive& bra, const MdJPrim
                                           MdJView md, bool forward, bool reverse,
                                           double* bra_potential, double* ket_potential) {
   double radial[md_j_hermite_count(BraAngular + KetAngular)];
-  const double rho = bra.exponent * ket.exponent / (bra.exponent + ket.exponent);
+  const double exponent_product = bra.exponent * ket.exponent;
+  const double exponent_sum = bra.exponent + ket.exponent;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+  const double inv_sqrt_sum = rsqrt(exponent_sum);
+  const double rho = exponent_product * (inv_sqrt_sum * inv_sqrt_sum);
+  const double prefactor = (34.986836655249725694 * inv_sqrt_sum) / exponent_product;
+#else
+  const double rho = exponent_product / exponent_sum;
+  const double prefactor = 34.986836655249725694 / (exponent_product * sqrt(exponent_sum));
+#endif
   if (forward || reverse)
     md_engine_radial<BraAngular + KetAngular>(rho, bra.product, ket.product, radial);
-  const double prefactor =
-      2.0 * pow(kPi, 2.5) / (bra.exponent * ket.exponent * sqrt(bra.exponent + ket.exponent));
   md_engine_contract_radial<BraAngular, KetAngular>(
       radial, md.density + bra.hermite_offset, md.density + ket.hermite_offset,
       forward, reverse, bra_potential, ket_potential, 0, 1, prefactor);

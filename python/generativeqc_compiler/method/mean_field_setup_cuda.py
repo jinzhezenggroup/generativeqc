@@ -53,34 +53,55 @@ __global__ void overlap_spectral_weights(size_t n, double* values, int* invalid)
 // One output cell reduces the TensorIR orbital index in canonical order.
 // Column-major eigenframes match cuSOLVER; symmetric outputs also satisfy the
 // public row-major density convention without a transposition/staging pass.
-__global__ void weighted_projector(size_t n, unsigned spins, const double* vectors,
-                                    const double* weights, double* output) {
-  for (size_t i = size_t(blockIdx.x)*blockDim.x + threadIdx.x; i < spins*n*n;
-       i += size_t(blockDim.x)*gridDim.x) {
-    const size_t spin = i/(n*n), row = i%n, column = (i/n)%n;
-    const double* c = vectors + spin*n*n;
-    const double* w = weights + spin*n;
+// Compact O(1) upper-triangle indexing keeps all warp lanes active while
+// halving O(n^3) work and mirroring each off-diagonal entry symmetrically.
+__global__ void weighted_projector(size_t n, unsigned spins,
+                                    const double* __restrict__ vectors,
+                                    const double* __restrict__ weights,
+                                    double* __restrict__ output) {
+  const size_t nn = n * n;
+  const size_t tri = n * (n + 1) / 2;
+  const size_t total = size_t(spins) * tri;
+  for (size_t idx = size_t(blockIdx.x)*blockDim.x + threadIdx.x; idx < total;
+       idx += size_t(blockDim.x)*gridDim.x) {
+    const size_t spin = (spins == 1U) ? 0 : (idx / tri);
+    const size_t pair = (spins == 1U) ? idx : (idx - spin * tri);
+    size_t column = static_cast<size_t>((sqrt(8.0 * static_cast<double>(pair) + 1.0) - 1.0) * 0.5);
+    while ((column + 1) * (column + 2) / 2 <= pair) ++column;
+    while (column * (column + 1) / 2 > pair) --column;
+    const size_t row = pair - column * (column + 1) / 2;
+    const double* __restrict__ c = vectors + spin * nn;
+    const double* __restrict__ w = weights + spin * n;
     double value = 0.0;
+#pragma unroll 4
     for (size_t k = 0; k < n; ++k)
-      value += w[k] * c[row+k*n] * c[column+k*n];
-    output[i] = value;
+      value += w[k] * (c[row + k * n] * c[column + k * n]);
+    double* __restrict__ out_spin = output + spin * nn;
+    out_spin[column * n + row] = value;
+    if (row != column) out_spin[row * n + column] = value;
   }
 }
 
 __global__ void occupation_weights(size_t n, unsigned spins, int alpha, int beta,
-                                    double* weights) {
+                                    double* __restrict__ weights) {
+  const double occ_weight = spins == 1U ? 2.0 : 1.0;
   for (size_t i = size_t(blockIdx.x)*blockDim.x + threadIdx.x; i < spins*n;
        i += size_t(blockDim.x)*gridDim.x) {
-    const int count = i/n == 0 ? alpha : beta;
-    weights[i] = i%n < size_t(count) ? (spins == 1 ? 2.0 : 1.0) : 0.0;
+    const size_t spin = (spins == 1U) ? 0 : (i / n);
+    const size_t orb = (spins == 1U) ? i : (i - spin * n);
+    const int count = spin == 0 ? alpha : beta;
+    weights[i] = orb < size_t(count) ? occ_weight : 0.0;
   }
 }
 
-__global__ void check_overlap_identity(size_t n, const double* metric, int* invalid) {
+__global__ void check_overlap_identity(size_t n, const double* __restrict__ metric,
+                                        int* invalid) {
   for (size_t i = size_t(blockIdx.x)*blockDim.x + threadIdx.x; i < n*n;
        i += size_t(blockDim.x)*gridDim.x) {
+    const size_t col = i / n;
+    const size_t row = i - col * n;
     const double value = metric[i];
-    if (!isfinite(value) || fabs(value - (i%n == i/n ? 1.0 : 0.0)) > 1e-8)
+    if (!isfinite(value) || fabs(value - (row == col ? 1.0 : 0.0)) > 1e-8)
       atomicExch(invalid, 1);
   }
 }

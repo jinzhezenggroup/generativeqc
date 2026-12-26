@@ -74,10 +74,12 @@ __device__ inline void prepare_direct_hermite_axis_response(
     double alpha, double beta, const Vec3<double>& first, const Vec3<double>& second,
     unsigned first_angular, unsigned second_angular,
     DirectHermiteAxisResponse::Pair (&coefficients)[3]) {
-  const double exponent = alpha + beta, reduced = alpha * beta / exponent;
+  const double exponent = alpha + beta, inv_exponent = 1.0 / exponent;
+  const double reduced = alpha * beta * inv_exponent;
+  const double alpha_scale = alpha * inv_exponent, beta_scale = beta * inv_exponent;
   for (unsigned axis = 0; axis < 3U; ++axis) {
     const Dual first_axis{vec_axis(first, axis), 1.0}, second_axis{vec_axis(second, axis), 0.0};
-    const Dual product = (alpha * first_axis + beta * second_axis) / exponent;
+    const Dual product{alpha_scale * first_axis.value + beta_scale * second_axis.value, alpha_scale};
     const Dual difference = first_axis - second_axis;
     fill_shell_pair_hermite_geometry<kMaximumAngularMomentum, kMaximumAngularMomentum>(
         first_angular, second_angular, product, first_axis, second_axis, exponent,
@@ -128,7 +130,10 @@ contracted_direct_shared_response_gradient(
     for (auto second = batch.shell_primitive_offsets[shells[1]];
          second < batch.shell_primitive_offsets[shells[1] + 1]; ++second) {
       const double alpha = batch.primitive_exponents[first], beta = batch.primitive_exponents[second];
-      const double first_exponent_sum = alpha + beta;
+      const double first_exponent_sum = alpha + beta, inv_first = 1.0 / first_exponent_sum;
+      const double alpha_scale = alpha * inv_first, beta_scale = beta * inv_first;
+      const double bra_weight =
+          ao_coefficient * batch.primitive_coefficients[first] * batch.primitive_coefficients[second];
       const auto first_product = product_center(alpha, positions[0], beta, positions[1]);
       prepare_direct_hermite_axis_response(alpha, beta, positions[0], positions[1],
           batch.shell_angular[shells[0]], batch.shell_angular[shells[1]], bra);
@@ -138,7 +143,8 @@ contracted_direct_shared_response_gradient(
         for (auto fourth = batch.shell_primitive_offsets[shells[3]];
              fourth < batch.shell_primitive_offsets[shells[3] + 1]; ++fourth) {
           const double gamma = batch.primitive_exponents[third], delta = batch.primitive_exponents[fourth];
-          const double second_exponent_sum = gamma + delta;
+          const double second_exponent_sum = gamma + delta, inv_second = 1.0 / second_exponent_sum;
+          const double gamma_scale = gamma * inv_second, delta_scale = delta * inv_second;
           const double rho = first_exponent_sum * second_exponent_sum /
                             (first_exponent_sum + second_exponent_sum);
           const auto second_product = product_center(gamma, positions[2], delta, positions[3]);
@@ -157,17 +163,15 @@ contracted_direct_shared_response_gradient(
             atomicAdd(&work->ket_preparations, 1ULL);
             atomicAdd(&work->coulomb_preparations, 1ULL);
           }
-          const double weight = ao_coefficient * batch.primitive_coefficients[first] *
-              batch.primitive_coefficients[second] * batch.primitive_coefficients[third] *
+          const double weight = bra_weight * batch.primitive_coefficients[third] *
               batch.primitive_coefficients[fourth];
           for (unsigned center = 0; center + 1U < centers; ++center) {
             const auto atom = unique_atoms[center];
             const double first_response = double(atoms[0] == atom) - double(atoms[1] == atom);
             const double second_response = double(atoms[2] == atom) - double(atoms[3] == atom);
-            const double product_response = (alpha * double(atoms[0] == atom) +
-                beta * double(atoms[1] == atom)) / first_exponent_sum -
-                (gamma * double(atoms[2] == atom) + delta * double(atoms[3] == atom)) /
-                second_exponent_sum;
+            const double product_response =
+                alpha_scale * double(atoms[0] == atom) + beta_scale * double(atoms[1] == atom) -
+                gamma_scale * double(atoms[2] == atom) - delta_scale * double(atoms[3] == atom);
             const DirectHermiteAxisResponse bra_response[3] = {
                 {bra, first_response, 0U}, {bra + 1, first_response, 1U},
                 {bra + 2, first_response, 2U}};
@@ -266,6 +270,21 @@ __device__ inline void contract_materialized_direct_pair_force(
   const auto nb = batch.shell_primitive_offsets[sj + 1] - batch.shell_primitive_offsets[sj];
   const auto nd = batch.shell_primitive_offsets[sl + 1] - batch.shell_primitive_offsets[sl];
   const std::size_t source_stride = std::size_t(batch.total_atoms) * 3;
+  // Preload primitive-loop-invariant AO coefficients and Cartesian angular tuples
+  // once per admitted slot instead of re-reading global memory on every (bra, ket).
+  double ao_coefficients[Slots]{};
+  Angular ao_angular[Slots][4]{};
+  for (unsigned slot = 0; slot < Slots; ++slot) {
+    if (!admitted[slot]) continue;
+    ao_coefficients[slot] = batch.direct_ao_coefficients[ao_begin + i[slot]] *
+        batch.direct_ao_coefficients[ao_begin + j[slot]] *
+        batch.direct_ao_coefficients[ao_begin + k[slot]] *
+        batch.direct_ao_coefficients[ao_begin + l[slot]];
+    ao_angular[slot][0] = direct_ao_angular(batch, ao_begin + i[slot]);
+    ao_angular[slot][1] = direct_ao_angular(batch, ao_begin + j[slot]);
+    ao_angular[slot][2] = direct_ao_angular(batch, ao_begin + k[slot]);
+    ao_angular[slot][3] = direct_ao_angular(batch, ao_begin + l[slot]);
+  }
   // Keep a bounded derivative sum per component/independent atom. Primitive
   // traversal and coefficient order remain unchanged within each response.
   double gradients[3][Slots][3]{};
@@ -274,11 +293,12 @@ __device__ inline void contract_materialized_direct_pair_force(
       const auto& cached = batch.shell_primitive_pairs[bra];
       const auto a = batch.shell_primitive_offsets[si] + (bra - bra_begin) / nb;
       const auto b = batch.shell_primitive_offsets[sj] + (bra - bra_begin) % nb;
+      const double inv_p = 1.0 / cached.exponent_sum;
       shared.p = cached.exponent_sum;
       shared.coefficients[0] = batch.primitive_coefficients[a];
       shared.coefficients[1] = batch.primitive_coefficients[b];
-      shared.product_scales[0] = batch.primitive_exponents[a] / shared.p;
-      shared.product_scales[1] = batch.primitive_exponents[b] / shared.p;
+      shared.product_scales[0] = batch.primitive_exponents[a] * inv_p;
+      shared.product_scales[1] = batch.primitive_exponents[b] * inv_p;
       shared.first_product = cached.product_center;
       for (unsigned axis = 0; axis < 3U; ++axis)
         prepare_direct_relative_pair(cached,
@@ -293,11 +313,22 @@ __device__ inline void contract_materialized_direct_pair_force(
         const auto& cached = batch.shell_primitive_pairs[ket];
         const auto c = batch.shell_primitive_offsets[sk] + (ket - ket_begin) / nd;
         const auto d = batch.shell_primitive_offsets[sl] + (ket - ket_begin) % nd;
+        const double inv_q = 1.0 / cached.exponent_sum;
+        const double pq_sum = shared.p + cached.exponent_sum;
         shared.q = cached.exponent_sum;
         shared.coefficients[2] = batch.primitive_coefficients[c];
         shared.coefficients[3] = batch.primitive_coefficients[d];
-        shared.product_scales[2] = batch.primitive_exponents[c] / shared.q;
-        shared.product_scales[3] = batch.primitive_exponents[d] / shared.q;
+        shared.product_scales[2] = batch.primitive_exponents[c] * inv_q;
+        shared.product_scales[3] = batch.primitive_exponents[d] * inv_q;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+        const double inv_sqrt_pq = rsqrt(pq_sum);
+#else
+        const double inv_sqrt_pq = 1.0 / sqrt(pq_sum);
+#endif
+        shared.primitive_prefactor =
+            (shared.coefficients[0] * shared.coefficients[1] *
+             shared.coefficients[2] * shared.coefficients[3]) *
+            (34.986836655249725694 * inv_sqrt_pq) / (shared.p * shared.q);
         for (unsigned center = 0; center + 1U < centers; ++center) {
           const auto atom = unique_atoms[center];
           shared.response_scales[center][0] = double(atoms[0] == atom) - double(atoms[1] == atom);
@@ -312,7 +343,7 @@ __device__ inline void contract_materialized_direct_pair_force(
               batch.primitive_exponents[c], batch.primitive_exponents[d],
               atom_position<double>(batch, atoms[2], -1), atom_position<double>(batch, atoms[3], -1),
               shared.ket, 2U, 2U, axis);
-        fill_coulomb<9>(shared.p * shared.q / (shared.p + shared.q),
+        fill_coulomb<9>((shared.p * shared.q) / pq_sum,
                        shared.first_product, cached.product_center, shared.coulomb);
         if (work) {
           atomicAdd(&work->coulomb_preparations, 1ULL);
@@ -320,21 +351,13 @@ __device__ inline void contract_materialized_direct_pair_force(
         }
       }
       __syncthreads();
+      const double primitive_prefactor = shared.primitive_prefactor;
       for (unsigned slot = 0; slot < Slots; ++slot) {
           if (!admitted[slot]) continue;
-          const double coefficient = batch.direct_ao_coefficients[ao_begin + i[slot]] *
-              batch.direct_ao_coefficients[ao_begin + j[slot]] *
-              batch.direct_ao_coefficients[ao_begin + k[slot]] *
-              batch.direct_ao_coefficients[ao_begin + l[slot]];
-          const double weight = coefficient * shared.coefficients[0] * shared.coefficients[1] *
-                                shared.coefficients[2] * shared.coefficients[3];
           double responses[3][3]{};
-          contract_direct_relative_response_basis(direct_ao_angular(batch, ao_begin + i[slot]),
-              direct_ao_angular(batch, ao_begin + j[slot]),
-              direct_ao_angular(batch, ao_begin + k[slot]),
-              direct_ao_angular(batch, ao_begin + l[slot]), shared, responses);
-          const double prefactor = weight * 2.0 * pow(kPi, 2.5) /
-              (shared.p * shared.q * sqrt(shared.p + shared.q));
+          contract_direct_relative_response_basis(ao_angular[slot][0], ao_angular[slot][1],
+              ao_angular[slot][2], ao_angular[slot][3], shared, responses);
+          const double prefactor = ao_coefficients[slot] * primitive_prefactor;
           for (unsigned center = 0; center + 1U < centers; ++center) {
             const auto* scales = shared.response_scales[center];
             for (unsigned axis = 0; axis < 3U; ++axis)
