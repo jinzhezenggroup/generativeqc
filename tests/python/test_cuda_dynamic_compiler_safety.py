@@ -39,7 +39,7 @@ def test_csr_edge_slotted_scalar_fold_keeps_red4_convergent() -> None:
         out_width=2 + 12 + 3 * 8 + 5 * 4,
         absorbed_steps=frozenset(),
     )
-    kernels, _, _ = emit_factorized_csr_edge_kernels(
+    kernels, *_ = emit_factorized_csr_edge_kernels(
         match,
         prefix="t_",
         spline_off=0,

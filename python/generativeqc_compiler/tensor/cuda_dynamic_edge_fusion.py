@@ -925,10 +925,11 @@ def emit_factorized_csr_edge_kernels(
     mix_off: int | None,
     fwd_out_dyn_slot: int,
     bwd_in_dyn_slot: int,
-) -> tuple[str, str, str]:
-    """Emit specialized warp-cooperative ``EdgeWidth=8`` CSR forward & backward CUDA kernels.
+) -> tuple[str, str, str, str, int]:
+    """Emit specialized warp-cooperative ``EdgeWidth=4/8`` CSR forward & backward CUDA kernels.
 
-    Returns ``(kernel_defs_cu, fwd_launch_stmt, bwd_launch_stmt)``.
+    Returns ``(kernel_defs_cu, load_time_stmts, fwd_launch_stmt, bwd_launch_stmt,
+    csr_spline_arena_bytes)``.
     """
     C0 = match.channels
     C1 = match.degree_channels[1]
@@ -944,6 +945,15 @@ def emit_factorized_csr_edge_kernels(
     # Use EdgeWidth=4 (8 edges/warp) for compact models (e.g. DPA4C-Mini: C0=32, C1=4)
     # to achieve 100% Phase-A lane utilization and 2x parallel edges per warp.
     EDGE_W = 4 if (C1 <= 4 and C0 <= 32 and R <= 4) else 8
+    # Repack spline rows to EDGE_W-aligned float4 stride so every EdgeWidth channel
+    # load fits in a single aligned L1/L2 cache line and env+modes share the header line.
+    HDR_W = ((1 + R + EDGE_W - 1) // EDGE_W) * EDGE_W
+    C0_PAD = ((C0 + EDGE_W - 1) // EDGE_W) * EDGE_W
+    ROW_W = HDR_W + C0_PAD
+    spline_arena_bytes = M * ROW_W * 16
+    rcut_val = match.lower + float(M) / match.inv_step
+    # Conservative +1e-4 A margin guarantees r >= rcut even under FP32 rounding before skipping.
+    rcut_skip_sq = (rcut_val + 1.0e-4) ** 2
     # Slotted accumulation splits directional channels at c < C1 and scalar-only channels
     # at c >= kN1 * EDGE_W; require C1 to cover every higher degree and align to EDGE_W.
     USE_SLOTTED = (
@@ -981,6 +991,8 @@ static constexpr int kLaneMask = {LANE_MASK};
 static constexpr unsigned kSubMaskBase = {SUB_MASK_BASE}u;
 static constexpr int kM = {M};
 static constexpr int kW = {W};
+static constexpr int kHdrW = {HDR_W};
+static constexpr int kRowW = {ROW_W};
 static constexpr int kP = {P};
 static constexpr int kC0 = {C0};
 static constexpr int kC1 = {C1};
@@ -1003,6 +1015,30 @@ static constexpr float kRcut = kLower + static_cast<float>(kM) / kInvH;
 static constexpr float kRcutSq = kRcut * kRcut;
 static constexpr float kEpsSq = {match.eps_sq:.10e}f;
 static constexpr double kForceScale = 268435456.0; // 2^28 fixed-point force scatter
+
+// Load-time repack of (M, W) spline table into EDGE_W-aligned (M, kRowW) float4 layout:
+//   col 0        = env
+//   col 1..kR    = radial modes (same header cache line as env when kR < kEdgeW)
+//   col kHdrW..  = channels g[0..kC0-1] (128B-aligned for kEdgeW=8 / 64B for kEdgeW=4)
+__global__ void __launch_bounds__(256) {prefix}repack_csr_spline_kernel(
+    const float4* __restrict__ src,
+    float4* __restrict__ dst) {{
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  constexpr int kTotal = kM * kRowW;
+  if (idx >= kTotal) return;
+  const int s = idx / kRowW;
+  const int col = idx - s * kRowW;
+  const float4* __restrict__ srow = src + static_cast<size_t>(s) * kW;
+  float4 v = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  if (col == 0) {{
+    v = srow[0];
+  }} else if (col <= kR) {{
+    v = srow[1 + kC0 + (col - 1)];
+  }} else if (col >= kHdrW && col < kHdrW + kC0) {{
+    v = srow[1 + (col - kHdrW)];
+  }}
+  dst[idx] = v;
+}}
 
 __device__ __forceinline__ float eval_cubic(float4 c, float dt) {{
   return fmaf(dt, fmaf(dt, fmaf(dt, c.w, c.z), c.y), c.x);
@@ -1180,6 +1216,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
     const float* __restrict__ scale_tbl,
     const float* __restrict__ shift_tbl,
     const float* __restrict__ mix_tbl,
+    float rcut_sq_skip,
     float* __restrict__ out_moments) {{
   const int warp_in_blk = threadIdx.x >> 5;
   const int lane = threadIdx.x & 31;
@@ -1274,8 +1311,12 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
       tj = src_type_e[e];
     }}
     const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
-    const float r = sqrtf(r2 + kEpsSq);
-    const float inv_r = __frcp_rn(r);
+    // Early skin-shell skip before rsqrtf/floorf/spline fetch when env(rcut)==0.
+    if (r2 >= rcut_sq_skip) continue;
+    const float r2e = r2 + kEpsSq;
+    float inv_r = rsqrtf(r2e);
+    inv_r = inv_r * fmaf(-0.5f * r2e, inv_r * inv_r, 1.5f);
+    const float r = r2e * inv_r;
 
     const float u_raw = (r - kLower) * kInvH;
     const float u_c = fminf(fmaxf(u_raw, 0.0f), static_cast<float>(kM));
@@ -1283,23 +1324,38 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
     if (s_idx >= kM) s_idx = kM - 1;
     if (s_idx < 0) s_idx = 0;
     const float dt = u_c - static_cast<float>(s_idx);
-    const float4* __restrict__ row_sp = spline_tbl + static_cast<size_t>(s_idx) * kW;
+    const float4* __restrict__ row_sp = spline_tbl + static_cast<size_t>(s_idx) * kRowW;
 
-    const float env = eval_cubic(__ldg(row_sp + 0), dt);
-    if (env == 0.0f) continue;
-    const float env2 = env * env;
-    if (l8 == 0) {{
-      acc_e2 += env2;
-      acc_e4 += env2 * env2;
-    }}
-
+    float env;
     float modes[kR > 0 ? kR : 1];
-    if constexpr (kR > 0) {{
-      float my_m = (l8 < kR) ? eval_cubic(__ldg(row_sp + 1 + kC0 + l8), dt) : 0.0f;
+    if constexpr (kR == 0) {{
+      env = eval_cubic(__ldg(row_sp + 0), dt);
+      if (env == 0.0f) continue;
+    }} else if constexpr (kR < kEdgeW) {{
+      // Fetch env (lane 0) and all radial modes (lanes 1..kR) in one aligned header load.
+      float hdr_v = 0.0f;
+      if (l8 <= kR) {{
+        hdr_v = eval_cubic(__ldg(row_sp + l8), dt);
+      }}
+      env = __shfl_sync(sub_mask, hdr_v, 0, kEdgeW);
+      if (env == 0.0f) continue;
+#pragma unroll
+      for (int m = 0; m < kR; ++m) {{
+        modes[m] = __shfl_sync(sub_mask, hdr_v, m + 1, kEdgeW);
+      }}
+    }} else {{
+      env = eval_cubic(__ldg(row_sp + 0), dt);
+      if (env == 0.0f) continue;
+      float my_m = (l8 < kR) ? eval_cubic(__ldg(row_sp + 1 + l8), dt) : 0.0f;
 #pragma unroll
       for (int m = 0; m < kR; ++m) {{
         modes[m] = __shfl_sync(sub_mask, my_m, m, kEdgeW);
       }}
+    }}
+    const float env2 = env * env;
+    if (l8 == 0) {{
+      acc_e2 += env2;
+      acc_e4 += env2 * env2;
     }}
 
     if constexpr (kUseSlotted) {{
@@ -1320,7 +1376,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
     if constexpr (kUseSlotted && kN1 == 1 && kLmax <= 3) {{
       const int c = l8;
       if (c < kC1) {{
-        const float g = eval_cubic(__ldg(row_sp + 1 + c), dt);
+        const float g = eval_cubic(__ldg(row_sp + kHdrW + c), dt);
         float val = fmaf(__ldg(scale_tbl + pair_base + c), g, __ldg(shift_tbl + pair_base + c));
         if constexpr (kR > 0) {{
           const float* __restrict__ mp = mix_tbl + (pair_base + c) * kR;
@@ -1402,7 +1458,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
       for (int k = 0; k < (kUseSlotted ? kN1 : kCPerLane); ++k) {{
         const int c = l8 + k * kEdgeW;
         if (c >= kC0) break;
-        const float g = eval_cubic(__ldg(row_sp + 1 + c), dt);
+        const float g = eval_cubic(__ldg(row_sp + kHdrW + c), dt);
         float val = fmaf(__ldg(scale_tbl + pair_base + c), g, __ldg(shift_tbl + pair_base + c));
         if constexpr (kR > 0) {{
           const float* __restrict__ mp = mix_tbl + (pair_base + c) * kR;
@@ -1440,7 +1496,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
       for (int k = kN1; k < kCPerLane; ++k) {{
         const int c = l8 + k * kEdgeW;
         if (c >= kC0) break;
-        const float g = eval_cubic(__ldg(row_sp + 1 + c), dt);
+        const float g = eval_cubic(__ldg(row_sp + kHdrW + c), dt);
 #pragma unroll
         for (int p = 0; p < kP; ++p) {{
           if (tj == p) {{
@@ -1560,7 +1616,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
   }}
 }}
 
-template <int kSplit>
+template <int kSplit, bool kVirial>
 __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     int32_t n_nodes,
     const int32_t* __restrict__ row_ptr,
@@ -1574,9 +1630,9 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     const float* __restrict__ shift_tbl,
     const float* __restrict__ mix_tbl,
     const float* __restrict__ bar_moments,
+    float rcut_sq_skip,
     float* __restrict__ d_f_f32,
-    double* __restrict__ d_virial6,
-    int32_t compute_virial) {{
+    double* __restrict__ d_virial6) {{
   const int warp_in_blk = threadIdx.x >> 5;
   const int lane = threadIdx.x & 31;
   const int sub_id = lane >> kLaneShift;
@@ -1647,10 +1703,22 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
   const float bar_e2 = bar[0];
   const float bar_e4 = bar[1];
 
+  constexpr int kN1 = (kC1 + kEdgeW - 1) / kEdgeW;
+  // Register-hoist per-lane l=0/l=1 directional cotangents outside the edge loop
+  // (constant across all neighbors of node i, eliminating 4 SMEM loads per edge).
+  float reg_bar_c0 = 0.0f, reg_bar_l1_0 = 0.0f, reg_bar_l1_1 = 0.0f, reg_bar_l1_2 = 0.0f;
+  if constexpr (kUseSlotted && kN1 == 1 && kLmax <= 3) {{
+    if (l8 < kC1) {{
+      reg_bar_c0 = bar[kOffC0 + l8];
+      reg_bar_l1_0 = bar[kOffL1 + 0 * kC1 + l8];
+      reg_bar_l1_1 = bar[kOffL1 + 1 * kC1 + l8];
+      reg_bar_l1_2 = bar[kOffL1 + 2 * kC1 + l8];
+    }}
+  }}
+
   float fx_dst = 0.0f, fy_dst = 0.0f, fz_dst = 0.0f;
   float v0 = 0.0f, v1 = 0.0f, v2 = 0.0f, v3 = 0.0f, v4 = 0.0f, v5 = 0.0f;
 
-  constexpr int kN1 = (kC1 + kEdgeW - 1) / kEdgeW;
   const int stride_e = kSubPerWarp * kSplit;
   for (int e = e_beg + sp * kSubPerWarp + sub_id; e < e_end; e += stride_e) {{
     const int j = __ldg(col_idx + e);
@@ -1669,8 +1737,11 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
       dz = edge_vec[e * 3 + 2];
     }}
     const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
-    const float r = sqrtf(r2 + kEpsSq);
-    const float inv_r = __frcp_rn(r);
+    if (r2 >= rcut_sq_skip) continue;
+    const float r2e = r2 + kEpsSq;
+    float inv_r = rsqrtf(r2e);
+    inv_r = inv_r * fmaf(-0.5f * r2e, inv_r * inv_r, 1.5f);
+    const float r = r2e * inv_r;
 
     const float u_raw = (r - kLower) * kInvH;
     const bool in_b = (u_raw >= 0.0f && u_raw < static_cast<float>(kM));
@@ -1679,19 +1750,39 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     if (s_idx >= kM) s_idx = kM - 1;
     if (s_idx < 0) s_idx = 0;
     const float dt = u_c - static_cast<float>(s_idx);
-    const float4* __restrict__ row_sp = spline_tbl + static_cast<size_t>(s_idx) * kW;
+    const float4* __restrict__ row_sp = spline_tbl + static_cast<size_t>(s_idx) * kRowW;
 
-    const float4 c_env = __ldg(row_sp + 0);
-    const float env = eval_cubic(c_env, dt);
-    const float denv = eval_cubic_d1_raw(c_env, dt);
-    if (env == 0.0f && (!in_b || denv == 0.0f)) continue;
-
+    float env, denv;
     float modes[kR > 0 ? kR : 1];
     float dmodes[kR > 0 ? kR : 1];
-    if constexpr (kR > 0) {{
+    if constexpr (kR == 0) {{
+      const float4 c_env = __ldg(row_sp + 0);
+      env = eval_cubic(c_env, dt);
+      denv = eval_cubic_d1_raw(c_env, dt);
+      if (env == 0.0f && (!in_b || denv == 0.0f)) continue;
+    }} else if constexpr (kR < kEdgeW) {{
+      float hdr_v = 0.0f, hdr_dv = 0.0f;
+      if (l8 <= kR) {{
+        const float4 ch = __ldg(row_sp + l8);
+        hdr_v = eval_cubic(ch, dt);
+        hdr_dv = eval_cubic_d1_raw(ch, dt);
+      }}
+      env = __shfl_sync(sub_mask, hdr_v, 0, kEdgeW);
+      denv = __shfl_sync(sub_mask, hdr_dv, 0, kEdgeW);
+      if (env == 0.0f && (!in_b || denv == 0.0f)) continue;
+#pragma unroll
+      for (int m = 0; m < kR; ++m) {{
+        modes[m] = __shfl_sync(sub_mask, hdr_v, m + 1, kEdgeW);
+        dmodes[m] = __shfl_sync(sub_mask, hdr_dv, m + 1, kEdgeW);
+      }}
+    }} else {{
+      const float4 c_env = __ldg(row_sp + 0);
+      env = eval_cubic(c_env, dt);
+      denv = eval_cubic_d1_raw(c_env, dt);
+      if (env == 0.0f && (!in_b || denv == 0.0f)) continue;
       float my_m = 0.0f, my_dm = 0.0f;
       if (l8 < kR) {{
-        const float4 cm = __ldg(row_sp + 1 + kC0 + l8);
+        const float4 cm = __ldg(row_sp + 1 + l8);
         my_m = eval_cubic(cm, dt);
         my_dm = eval_cubic_d1_raw(cm, dt);
       }}
@@ -1722,7 +1813,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
       for (int k = kN1; k < kCPerLane; ++k) {{
         const int c = l8 + k * kEdgeW;
         if (c >= kC0) break;
-        const float4 cg = __ldg(row_sp + 1 + c);
+        const float4 cg = __ldg(row_sp + kHdrW + c);
         const float g = eval_cubic(cg, dt);
         const float dg = eval_cubic_d1_raw(cg, dt);
         const float bs_c = sm_bs[warp_in_blk][tj * (kC0 - kC1) + (c - kC1)];
@@ -1738,7 +1829,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
       const int c = l8;
       if (c < kC1) {{
         const int pair_base = (ti * kP + tj) * kC0;
-        const float4 cg = __ldg(row_sp + 1 + c);
+        const float4 cg = __ldg(row_sp + kHdrW + c);
         const float g = eval_cubic(cg, dt);
         const float dg = eval_cubic_d1_raw(cg, dt);
 
@@ -1757,13 +1848,13 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
 
         const float amp = env * val;
         const float e_amp = env * amp;
-        const float bar_amp = bar[kOffC0 + c];
+        const float bar_amp = reg_bar_c0;
         float dir_dot = 0.0f;
-        // l = 1 (all lanes c < kC1)
+        // l = 1 (all lanes c < kC1, register-hoisted cotangents)
         {{
-          const float b0 = bar[kOffL1 + 0 * kC1 + c];
-          const float b1 = bar[kOffL1 + 1 * kC1 + c];
-          const float b2 = bar[kOffL1 + 2 * kC1 + c];
+          const float b0 = reg_bar_l1_0;
+          const float b1 = reg_bar_l1_1;
+          const float b2 = reg_bar_l1_2;
           dir_dot = fmaf(b0, ux, fmaf(b1, uy, fmaf(b2, uz, dir_dot)));
           dux = fmaf(e_amp, b0, dux);
           duy = fmaf(e_amp, b1, duy);
@@ -1926,7 +2017,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
       for (int k = 0; k < (kUseSlotted ? kN1 : kCPerLane); ++k) {{
         const int c = l8 + k * kEdgeW;
         if (c >= kC0) break;
-        const float4 cg = __ldg(row_sp + 1 + c);
+        const float4 cg = __ldg(row_sp + kHdrW + c);
         const float g = eval_cubic(cg, dt);
         const float dg = eval_cubic_d1_raw(cg, dt);
 
@@ -2004,23 +2095,20 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     duy = red8(duy);
     duz = red8(duz);
 
+    float gx = 0.0f, gy = 0.0f, gz = 0.0f;
     if (l8 == 0) {{
       d_r = in_b ? (d_r * kInvH) : 0.0f;
       const float u_dot_du = fmaf(ux, dux, fmaf(uy, duy, uz * duz));
-      const float gx = fmaf(d_r, ux, (dux - u_dot_du * ux) * inv_r);
-      const float gy = fmaf(d_r, uy, (duy - u_dot_du * uy) * inv_r);
-      const float gz = fmaf(d_r, uz, (duz - u_dot_du * uz) * inv_r);
+      gx = fmaf(d_r, ux, (dux - u_dot_du * ux) * inv_r);
+      gy = fmaf(d_r, uy, (duy - u_dot_du * uy) * inv_r);
+      gz = fmaf(d_r, uz, (duz - u_dot_du * uz) * inv_r);
 
-      // Pure FP32 accumulation + 16-byte-aligned RED.ADD.F32 scatter (stride 4).
+      // Pure FP32 accumulation for dst atom i.
       fx_dst += gx;
       fy_dst += gy;
       fz_dst += gz;
 
-      atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + 0ULL, -gx);
-      atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + 1ULL, -gy);
-      atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + 2ULL, -gz);
-
-      if (compute_virial) {{
+      if constexpr (kVirial) {{
         v0 = fmaf(-dx, gx, v0);
         v1 = fmaf(-dy, gy, v1);
         v2 = fmaf(-dz, gz, v2);
@@ -2028,6 +2116,14 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
         v4 = fmaf(-0.5f, fmaf(dx, gz, dz * gx), v4);
         v5 = fmaf(-0.5f, fmaf(dy, gz, dz * gy), v5);
       }}
+    }}
+    // Coalesced 3-lane RED.ADD.F32 force scatter for src atom j (1 warp instruction vs 3).
+    const float g_x = __shfl_sync(sub_mask, gx, 0, kEdgeW);
+    const float g_y = __shfl_sync(sub_mask, gy, 0, kEdgeW);
+    const float g_z = __shfl_sync(sub_mask, gz, 0, kEdgeW);
+    if (l8 < 3) {{
+      const float g_comp = (l8 == 0) ? -g_x : ((l8 == 1) ? -g_y : -g_z);
+      atomicAdd(d_f_f32 + static_cast<size_t>(j) * 4ULL + l8, g_comp);
     }}
   }}
 
@@ -2042,7 +2138,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
   fx_dst = red4_f(fx_dst);
   fy_dst = red4_f(fy_dst);
   fz_dst = red4_f(fz_dst);
-  if (compute_virial) {{
+  if constexpr (kVirial) {{
     v0 = red4_f(v0); v1 = red4_f(v1); v2 = red4_f(v2);
     v3 = red4_f(v3); v4 = red4_f(v4); v5 = red4_f(v5);
   }}
@@ -2050,7 +2146,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     atomicAdd(d_f_f32 + static_cast<size_t>(i) * 4ULL + 0ULL, fx_dst);
     atomicAdd(d_f_f32 + static_cast<size_t>(i) * 4ULL + 1ULL, fy_dst);
     atomicAdd(d_f_f32 + static_cast<size_t>(i) * 4ULL + 2ULL, fz_dst);
-    if (compute_virial) {{
+    if constexpr (kVirial) {{
       atomicAdd(d_virial6 + 0, static_cast<double>(v0));
       atomicAdd(d_virial6 + 1, static_cast<double>(v1));
       atomicAdd(d_virial6 + 2, static_cast<double>(v2));
@@ -2069,13 +2165,24 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
         if mix_off is not None
         else "nullptr"
     )
+    repack_total = M * ROW_W
+    load_stmts = f"""  {{
+    const float* env_last = reinterpret_cast<const float*>(host_static.data() + {spline_off}ULL + static_cast<size_t>({M - 1}) * {W}ULL * 16ULL);
+    const float env_at_rcut = ((env_last[3] + env_last[2]) + env_last[1]) + env_last[0];
+    ctx->csr_rcut_sq_skip = (env_at_rcut == 0.0f) ? {rcut_skip_sq:.10e}f : 1.0e30f;
+    {prefix}csr_edge::{prefix}repack_csr_spline_kernel<<<static_cast<int>(({repack_total} + 255) / 256), 256>>>(
+        reinterpret_cast<const float4*>(ctx->static_arena + {spline_off}ULL),
+        reinterpret_cast<float4*>(ctx->csr_spline_arena));
+  }}"""
+
     fwd_launch = f"""  {{
     const int32_t n_nodes = ctx->csr.n_nodes;
     float* out_m = reinterpret_cast<float*>(ctx->dynamic_arena + ctx->dyn_offsets[{fwd_out_dyn_slot}]);
-    const float4* spl_p = reinterpret_cast<const float4*>(ctx->static_arena + {spline_off}ULL);
+    const float4* spl_p = reinterpret_cast<const float4*>(ctx->csr_spline_arena);
     const float* sc_p = reinterpret_cast<const float*>(ctx->static_arena + {scale_off}ULL);
     const float* sh_p = reinterpret_cast<const float*>(ctx->static_arena + {shift_off}ULL);
     const float* mx_p = {mix_ptr_expr};
+    const float rcut_skip = ctx->csr_rcut_sq_skip;
     if (n_nodes > 0) {{
       if (n_nodes <= 384) {{
         cudaMemsetAsync(out_m, 0, static_cast<size_t>(n_nodes) * {S} * sizeof(float), stream);
@@ -2083,65 +2190,69 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
         {prefix}csr_edge::{prefix}csr_edge_fwd_kernel<8><<<blocks, 128, 0, stream>>>(
             n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
             ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, out_m);
+            spl_p, sc_p, sh_p, mx_p, rcut_skip, out_m);
       }} else if (n_nodes <= 768) {{
         cudaMemsetAsync(out_m, 0, static_cast<size_t>(n_nodes) * {S} * sizeof(float), stream);
         const int blocks = (n_nodes * 4 + 3) / 4;
         {prefix}csr_edge::{prefix}csr_edge_fwd_kernel<4><<<blocks, 128, 0, stream>>>(
             n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
             ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, out_m);
+            spl_p, sc_p, sh_p, mx_p, rcut_skip, out_m);
       }} else if (n_nodes <= 8192) {{
         cudaMemsetAsync(out_m, 0, static_cast<size_t>(n_nodes) * {S} * sizeof(float), stream);
         const int blocks = (n_nodes * 2 + 3) / 4;
         {prefix}csr_edge::{prefix}csr_edge_fwd_kernel<2><<<blocks, 128, 0, stream>>>(
             n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
             ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, out_m);
+            spl_p, sc_p, sh_p, mx_p, rcut_skip, out_m);
       }} else {{
         const int blocks = (n_nodes + 3) / 4;
         {prefix}csr_edge::{prefix}csr_edge_fwd_kernel<1><<<blocks, 128, 0, stream>>>(
             n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
             ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, out_m);
+            spl_p, sc_p, sh_p, mx_p, rcut_skip, out_m);
       }}
     }}
   }}"""
+
+    def _bwd_call(split_k: int) -> str:
+        blocks_expr = (
+            "(n_nodes + 3) / 4" if split_k == 1 else f"(n_nodes * {split_k} + 3) / 4"
+        )
+        return (
+            f"        const int blocks = {blocks_expr};\n"
+            f"        if (ctx->csr.compute_virial) {{\n"
+            f"          {prefix}csr_edge::{prefix}csr_edge_bwd_kernel<{split_k}, true><<<blocks, 128, 0, stream>>>(\n"
+            f"              n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,\n"
+            f"              ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,\n"
+            f"              spl_p, sc_p, sh_p, mx_p, bar_m, rcut_skip, ctx->csr.d_f_f32, ctx->csr.d_virial6);\n"
+            f"        }} else {{\n"
+            f"          {prefix}csr_edge::{prefix}csr_edge_bwd_kernel<{split_k}, false><<<blocks, 128, 0, stream>>>(\n"
+            f"              n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,\n"
+            f"              ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,\n"
+            f"              spl_p, sc_p, sh_p, mx_p, bar_m, rcut_skip, ctx->csr.d_f_f32, ctx->csr.d_virial6);\n"
+            f"        }}"
+        )
 
     bwd_launch = f"""  {{
     const int32_t n_nodes = ctx->csr.n_nodes;
     const float* bar_m = reinterpret_cast<const float*>(ctx->dynamic_arena + ctx->dyn_offsets[{bwd_in_dyn_slot}]);
-    const float4* spl_p = reinterpret_cast<const float4*>(ctx->static_arena + {spline_off}ULL);
+    const float4* spl_p = reinterpret_cast<const float4*>(ctx->csr_spline_arena);
     const float* sc_p = reinterpret_cast<const float*>(ctx->static_arena + {scale_off}ULL);
     const float* sh_p = reinterpret_cast<const float*>(ctx->static_arena + {shift_off}ULL);
     const float* mx_p = {mix_ptr_expr};
+    const float rcut_skip = ctx->csr_rcut_sq_skip;
     if (n_nodes > 0) {{
       if (n_nodes <= 384) {{
-        const int blocks = (n_nodes * 8 + 3) / 4;
-        {prefix}csr_edge::{prefix}csr_edge_bwd_kernel<8><<<blocks, 128, 0, stream>>>(
-            n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
-            ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, bar_m, ctx->csr.d_f_f32, ctx->csr.d_virial6, ctx->csr.compute_virial);
+{_bwd_call(8)}
       }} else if (n_nodes <= 768) {{
-        const int blocks = (n_nodes * 4 + 3) / 4;
-        {prefix}csr_edge::{prefix}csr_edge_bwd_kernel<4><<<blocks, 128, 0, stream>>>(
-            n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
-            ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, bar_m, ctx->csr.d_f_f32, ctx->csr.d_virial6, ctx->csr.compute_virial);
+{_bwd_call(4)}
       }} else if (n_nodes <= 8192) {{
-        const int blocks = (n_nodes * 2 + 3) / 4;
-        {prefix}csr_edge::{prefix}csr_edge_bwd_kernel<2><<<blocks, 128, 0, stream>>>(
-            n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
-            ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, bar_m, ctx->csr.d_f_f32, ctx->csr.d_virial6, ctx->csr.compute_virial);
+{_bwd_call(2)}
       }} else {{
-        const int blocks = (n_nodes + 3) / 4;
-        {prefix}csr_edge::{prefix}csr_edge_bwd_kernel<1><<<blocks, 128, 0, stream>>>(
-            n_nodes, ctx->csr.d_row_ptr, ctx->csr.d_col_idx, ctx->csr.d_x4,
-            ctx->csr.d_edge_vec, ctx->csr.d_dst_type, ctx->csr.d_src_type_e,
-            spl_p, sc_p, sh_p, mx_p, bar_m, ctx->csr.d_f_f32, ctx->csr.d_virial6, ctx->csr.compute_virial);
+{_bwd_call(1)}
       }}
     }}
   }}"""
 
-    return code, fwd_launch, bwd_launch
+    return code, load_stmts, fwd_launch, bwd_launch, spline_arena_bytes

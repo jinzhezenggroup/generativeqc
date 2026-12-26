@@ -364,6 +364,221 @@ __global__ void __launch_bounds__(256) count_edges_binned_kernel(
   d_counts[i] = kIncludeSkin ? (tot + bc[8]) : tot;
 }}
 
+// Warp-parallel (1 warp per atom) Pass 1 of 8-bucket radial-binned GPU CSR builder.
+// Eliminates SM under-utilization for small/medium systems (N <= 16384) and achieves
+// coalesced neighbor reads for row-major / CSR neighbor lists using warp ballot + popc.
+template <bool kIncludeSkin, int kWarpsPerBlk>
+__global__ void __launch_bounds__(kWarpsPerBlk * 32) count_edges_binned_warp_kernel(
+    int32_t inum,
+    int32_t nlocal,
+    const int32_t* __restrict__ d_ilist,
+    const int32_t* __restrict__ d_numneigh,
+    const int32_t* __restrict__ d_neighbors,
+    const int32_t* __restrict__ d_in_row_ptr,
+    int32_t neigh_stride,
+    int32_t neigh_layout,
+    int32_t neigh_mask,
+    const void* __restrict__ d_x,
+    int32_t x_is_f32,
+    double coord_scale,
+    const float4* __restrict__ d_x4,
+    int32_t* __restrict__ d_counts,
+    int32_t* __restrict__ d_bcounts,
+    int32_t* __restrict__ d_dst_type_i32,
+    int64_t* __restrict__ d_dst_type_i64) {{
+  const int lane = threadIdx.x & 31;
+  const int warp_in_blk = (kWarpsPerBlk == 1) ? 0 : (threadIdx.x >> 5);
+  const int32_t ii = static_cast<int32_t>(blockIdx.x) * kWarpsPerBlk + warp_in_blk;
+  if (ii >= inum) return;
+  const int32_t i = d_ilist ? d_ilist[ii] : ii;
+  if (i < 0 || i >= nlocal) return;
+
+  const float4 xi4 = __ldg(d_x4 + i);
+  if (lane == 0) {{
+    const int32_t ti = __float_as_int(xi4.w);
+    d_dst_type_i32[i] = ti;
+    if (d_dst_type_i64) d_dst_type_i64[i] = static_cast<int64_t>(ti);
+  }}
+  double xi_d = 0.0, yi_d = 0.0, zi_d = 0.0;
+  if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+    load_pos_angstrom(d_x, x_is_f32, i, coord_scale, xi_d, yi_d, zi_d);
+  }}
+
+  int32_t bc[9] = {{0, 0, 0, 0, 0, 0, 0, 0, 0}};
+  const int32_t j_beg = (neigh_layout == GQC_MLIP_NLIST_LAYOUT_CSR) ? d_in_row_ptr[ii] : 0;
+  const int32_t j_end = (neigh_layout == GQC_MLIP_NLIST_LAYOUT_CSR) ? d_in_row_ptr[ii + 1] : d_numneigh[i];
+
+  constexpr float kRcutSqF = kRcutF * kRcutF;
+  constexpr float kR1Sq = (0.125f * kRcutF) * (0.125f * kRcutF);
+  constexpr float kR2Sq = (0.250f * kRcutF) * (0.250f * kRcutF);
+  constexpr float kR3Sq = (0.375f * kRcutF) * (0.375f * kRcutF);
+  constexpr float kR4Sq = (0.500f * kRcutF) * (0.500f * kRcutF);
+  constexpr float kR5Sq = (0.625f * kRcutF) * (0.625f * kRcutF);
+  constexpr float kR6Sq = (0.750f * kRcutF) * (0.750f * kRcutF);
+  constexpr float kR7Sq = (0.875f * kRcutF) * (0.875f * kRcutF);
+
+  for (int32_t jj0 = j_beg; jj0 < j_end; jj0 += 32) {{
+    const int32_t jj = jj0 + lane;
+    int b = -1;
+    if (jj < j_end) {{
+      int32_t raw_j;
+      if (neigh_layout == GQC_MLIP_NLIST_LAYOUT_COL_MAJOR) {{
+        raw_j = d_neighbors[static_cast<size_t>(jj) * neigh_stride + i];
+      }} else if (neigh_layout == GQC_MLIP_NLIST_LAYOUT_ROW_MAJOR) {{
+        raw_j = d_neighbors[static_cast<size_t>(i) * neigh_stride + jj];
+      }} else {{
+        raw_j = d_neighbors[jj];
+      }}
+      const int32_t j = neigh_mask ? (raw_j & neigh_mask) : raw_j;
+      if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+        double xj_d, yj_d, zj_d;
+        load_pos_angstrom(d_x, x_is_f32, j, coord_scale, xj_d, yj_d, zj_d);
+        const double dx = xj_d - xi_d, dy = yj_d - yi_d, dz = zj_d - zi_d;
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        if (r2 > 0.0 && r2 < kRcutSq) {{
+          const float r2f = static_cast<float>(r2);
+          b = (r2f < kR4Sq)
+                  ? ((r2f < kR2Sq) ? ((r2f < kR1Sq) ? 0 : 1) : ((r2f < kR3Sq) ? 2 : 3))
+                  : ((r2f < kR6Sq) ? ((r2f < kR5Sq) ? 4 : 5) : ((r2f < kR7Sq) ? 6 : 7));
+        }}
+      }} else {{
+        const float4 xj4 = __ldg(d_x4 + j);
+        const float dx = xj4.x - xi4.x, dy = xj4.y - xi4.y, dz = xj4.z - xi4.z;
+        const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
+        if (r2 > 0.0f) {{
+          if (r2 < kRcutSqF) {{
+            b = (r2 < kR4Sq)
+                    ? ((r2 < kR2Sq) ? ((r2 < kR1Sq) ? 0 : 1) : ((r2 < kR3Sq) ? 2 : 3))
+                    : ((r2 < kR6Sq) ? ((r2 < kR5Sq) ? 4 : 5) : ((r2 < kR7Sq) ? 6 : 7));
+          }} else if constexpr (kIncludeSkin) {{
+            b = 8;
+          }}
+        }}
+      }}
+    }}
+#pragma unroll
+    for (int k = 0; k < (kIncludeSkin ? 9 : 8); ++k) {{
+      bc[k] += __popc(__ballot_sync(0xffffffffu, b == k));
+    }}
+  }}
+  if (lane < 8) {{
+    d_bcounts[static_cast<size_t>(i) * 8 + lane] = bc[lane];
+  }}
+  if (lane == 0) {{
+    int32_t tot = bc[0] + bc[1] + bc[2] + bc[3] + bc[4] + bc[5] + bc[6] + bc[7];
+    d_counts[i] = kIncludeSkin ? (tot + bc[8]) : tot;
+  }}
+}}
+
+// Warp-parallel (1 warp per atom) Pass 3 of 8-bucket radial-binned GPU CSR builder.
+// Uses warp ballot + popc prefix sums to write contiguous coalesced d_col_idx buckets
+// with zero shared memory and zero atomics.
+template <bool kIncludeSkin, int kWarpsPerBlk>
+__global__ void __launch_bounds__(kWarpsPerBlk * 32) fill_edges_binned_warp_kernel(
+    int32_t inum,
+    int32_t nlocal,
+    const int32_t* __restrict__ d_ilist,
+    const int32_t* __restrict__ d_numneigh,
+    const int32_t* __restrict__ d_neighbors,
+    const int32_t* __restrict__ d_in_row_ptr,
+    int32_t neigh_stride,
+    int32_t neigh_layout,
+    int32_t neigh_mask,
+    const void* __restrict__ d_x,
+    int32_t x_is_f32,
+    double coord_scale,
+    const float4* __restrict__ d_x4,
+    const int32_t* __restrict__ d_row_ptr,
+    const int32_t* __restrict__ d_bcounts,
+    int32_t* __restrict__ d_col_idx) {{
+  const int lane = threadIdx.x & 31;
+  const int warp_in_blk = (kWarpsPerBlk == 1) ? 0 : (threadIdx.x >> 5);
+  const int32_t ii = static_cast<int32_t>(blockIdx.x) * kWarpsPerBlk + warp_in_blk;
+  if (ii >= inum) return;
+  const int32_t i = d_ilist ? d_ilist[ii] : ii;
+  if (i < 0 || i >= nlocal) return;
+
+  const float4 xi4 = __ldg(d_x4 + i);
+  double xi_d = 0.0, yi_d = 0.0, zi_d = 0.0;
+  if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+    load_pos_angstrom(d_x, x_is_f32, i, coord_scale, xi_d, yi_d, zi_d);
+  }}
+
+  int32_t p[9];
+  p[0] = d_row_ptr[i];
+#pragma unroll
+  for (int b = 0; b < 8; ++b) {{
+    p[b + 1] = p[b] + d_bcounts[static_cast<size_t>(i) * 8 + b];
+  }}
+
+  const int32_t j_beg = (neigh_layout == GQC_MLIP_NLIST_LAYOUT_CSR) ? d_in_row_ptr[ii] : 0;
+  const int32_t j_end = (neigh_layout == GQC_MLIP_NLIST_LAYOUT_CSR) ? d_in_row_ptr[ii + 1] : d_numneigh[i];
+
+  constexpr float kRcutSqF = kRcutF * kRcutF;
+  constexpr float kR1Sq = (0.125f * kRcutF) * (0.125f * kRcutF);
+  constexpr float kR2Sq = (0.250f * kRcutF) * (0.250f * kRcutF);
+  constexpr float kR3Sq = (0.375f * kRcutF) * (0.375f * kRcutF);
+  constexpr float kR4Sq = (0.500f * kRcutF) * (0.500f * kRcutF);
+  constexpr float kR5Sq = (0.625f * kRcutF) * (0.625f * kRcutF);
+  constexpr float kR6Sq = (0.750f * kRcutF) * (0.750f * kRcutF);
+  constexpr float kR7Sq = (0.875f * kRcutF) * (0.875f * kRcutF);
+  const unsigned lanemask_lt = (1u << lane) - 1u;
+
+  for (int32_t jj0 = j_beg; jj0 < j_end; jj0 += 32) {{
+    const int32_t jj = jj0 + lane;
+    int b = -1;
+    int32_t j = 0;
+    if (jj < j_end) {{
+      int32_t raw_j;
+      if (neigh_layout == GQC_MLIP_NLIST_LAYOUT_COL_MAJOR) {{
+        raw_j = d_neighbors[static_cast<size_t>(jj) * neigh_stride + i];
+      }} else if (neigh_layout == GQC_MLIP_NLIST_LAYOUT_ROW_MAJOR) {{
+        raw_j = d_neighbors[static_cast<size_t>(i) * neigh_stride + jj];
+      }} else {{
+        raw_j = d_neighbors[jj];
+      }}
+      j = neigh_mask ? (raw_j & neigh_mask) : raw_j;
+      if constexpr (!kIncludeSkin && kEdgeVecIsF64 != 0) {{
+        double xj_d, yj_d, zj_d;
+        load_pos_angstrom(d_x, x_is_f32, j, coord_scale, xj_d, yj_d, zj_d);
+        const double dx = xj_d - xi_d, dy = yj_d - yi_d, dz = zj_d - zi_d;
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        if (r2 > 0.0 && r2 < kRcutSq) {{
+          const float r2f = static_cast<float>(r2);
+          b = (r2f < kR4Sq)
+                  ? ((r2f < kR2Sq) ? ((r2f < kR1Sq) ? 0 : 1) : ((r2f < kR3Sq) ? 2 : 3))
+                  : ((r2f < kR6Sq) ? ((r2f < kR5Sq) ? 4 : 5) : ((r2f < kR7Sq) ? 6 : 7));
+        }}
+      }} else {{
+        const float4 xj4 = __ldg(d_x4 + j);
+        const float dx = xj4.x - xi4.x, dy = xj4.y - xi4.y, dz = xj4.z - xi4.z;
+        const float r2 = fmaf(dx, dx, fmaf(dy, dy, dz * dz));
+        if (r2 > 0.0f) {{
+          if (r2 < kRcutSqF) {{
+            b = (r2 < kR4Sq)
+                    ? ((r2 < kR2Sq) ? ((r2 < kR1Sq) ? 0 : 1) : ((r2 < kR3Sq) ? 2 : 3))
+                    : ((r2 < kR6Sq) ? ((r2 < kR5Sq) ? 4 : 5) : ((r2 < kR7Sq) ? 6 : 7));
+          }} else if constexpr (kIncludeSkin) {{
+            b = 8;
+          }}
+        }}
+      }}
+    }}
+    int32_t write_pos = -1;
+#pragma unroll
+    for (int k = 0; k < (kIncludeSkin ? 9 : 8); ++k) {{
+      const unsigned m = __ballot_sync(0xffffffffu, b == k);
+      if (b == k) {{
+        write_pos = p[k] + __popc(m & lanemask_lt);
+      }}
+      p[k] += __popc(m);
+    }}
+    if (write_pos >= 0) {{
+      d_col_idx[write_pos] = j;
+    }}
+  }}
+}}
+
 // Pass 3 of 8-bucket radial-binned GPU CSR builder: pure 4B int32 col_idx write.
 template <bool kIncludeSkin>
 __global__ void __launch_bounds__(256) fill_edges_binned_kernel(
@@ -1267,13 +1482,32 @@ int32_t gqc_mlip_cuda_eval_device(
           h->d_dst_type_i32, d_dst_type_i64);
     }}
     cudaMemsetAsync(h->d_counts, 0, static_cast<size_t>(nlocal + 1) * sizeof(int32_t), stream);
+    const bool use_warp_nlist =
+        (view->inum <= 16384 || view->neigh_layout != GQC_MLIP_NLIST_LAYOUT_COL_MAJOR);
     const int blk_in = (view->inum + 255) / 256;
-    if (blk_in > 0) {{
-      {prefix}bridge::count_edges_binned_kernel<{prefix}bridge::kCsrFused != 0><<<blk_in, 256, 0, stream>>>(
-          view->inum, nlocal, view->d_ilist, view->d_numneigh, view->d_neighbors,
-          view->d_row_ptr, view->neigh_stride, view->neigh_layout, view->neigh_mask,
-          view->d_x, view->x_is_f32, coord_scale,
-          h->d_x4, h->d_counts, h->d_bcounts, h->d_dst_type_i32, d_dst_type_i64);
+    if (view->inum > 0) {{
+      if (use_warp_nlist) {{
+        if (view->inum <= 512) {{
+          {prefix}bridge::count_edges_binned_warp_kernel<{prefix}bridge::kCsrFused != 0, 1><<<view->inum, 32, 0, stream>>>(
+              view->inum, nlocal, view->d_ilist, view->d_numneigh, view->d_neighbors,
+              view->d_row_ptr, view->neigh_stride, view->neigh_layout, view->neigh_mask,
+              view->d_x, view->x_is_f32, coord_scale,
+              h->d_x4, h->d_counts, h->d_bcounts, h->d_dst_type_i32, d_dst_type_i64);
+        }} else {{
+          const int blk_w = (view->inum + 3) / 4;
+          {prefix}bridge::count_edges_binned_warp_kernel<{prefix}bridge::kCsrFused != 0, 4><<<blk_w, 128, 0, stream>>>(
+              view->inum, nlocal, view->d_ilist, view->d_numneigh, view->d_neighbors,
+              view->d_row_ptr, view->neigh_stride, view->neigh_layout, view->neigh_mask,
+              view->d_x, view->x_is_f32, coord_scale,
+              h->d_x4, h->d_counts, h->d_bcounts, h->d_dst_type_i32, d_dst_type_i64);
+        }}
+      }} else {{
+        {prefix}bridge::count_edges_binned_kernel<{prefix}bridge::kCsrFused != 0><<<blk_in, 256, 0, stream>>>(
+            view->inum, nlocal, view->d_ilist, view->d_numneigh, view->d_neighbors,
+            view->d_row_ptr, view->neigh_stride, view->neigh_layout, view->neigh_mask,
+            view->d_x, view->x_is_f32, coord_scale,
+            h->d_x4, h->d_counts, h->d_bcounts, h->d_dst_type_i32, d_dst_type_i64);
+      }}
     }}
     size_t cub_bytes = h->cub_tmp_bytes;
     int32_t total_edges = 0;
@@ -1310,12 +1544,29 @@ int32_t gqc_mlip_cuda_eval_device(
         {prefix}bridge::copy_i32_to_i64_kernel<<<blk_n, 256, 0, stream>>>(nlocal, h->d_dst_type_i32, new_dst_i64);
       }}
     }}
-    if (blk_in > 0 && total_edges > 0) {{
-      {prefix}bridge::fill_edges_binned_kernel<{prefix}bridge::kCsrFused != 0><<<blk_in, 256, 0, stream>>>(
-          view->inum, nlocal, view->d_ilist, view->d_numneigh, view->d_neighbors,
-          view->d_row_ptr, view->neigh_stride, view->neigh_layout, view->neigh_mask,
-          view->d_x, view->x_is_f32, coord_scale,
-          h->d_x4, h->d_row_ptr, h->d_bcounts, h->d_col_idx);
+    if (view->inum > 0 && total_edges > 0) {{
+      if (use_warp_nlist) {{
+        if (view->inum <= 512) {{
+          {prefix}bridge::fill_edges_binned_warp_kernel<{prefix}bridge::kCsrFused != 0, 1><<<view->inum, 32, 0, stream>>>(
+              view->inum, nlocal, view->d_ilist, view->d_numneigh, view->d_neighbors,
+              view->d_row_ptr, view->neigh_stride, view->neigh_layout, view->neigh_mask,
+              view->d_x, view->x_is_f32, coord_scale,
+              h->d_x4, h->d_row_ptr, h->d_bcounts, h->d_col_idx);
+        }} else {{
+          const int blk_w = (view->inum + 3) / 4;
+          {prefix}bridge::fill_edges_binned_warp_kernel<{prefix}bridge::kCsrFused != 0, 4><<<blk_w, 128, 0, stream>>>(
+              view->inum, nlocal, view->d_ilist, view->d_numneigh, view->d_neighbors,
+              view->d_row_ptr, view->neigh_stride, view->neigh_layout, view->neigh_mask,
+              view->d_x, view->x_is_f32, coord_scale,
+              h->d_x4, h->d_row_ptr, h->d_bcounts, h->d_col_idx);
+        }}
+      }} else {{
+        {prefix}bridge::fill_edges_binned_kernel<{prefix}bridge::kCsrFused != 0><<<blk_in, 256, 0, stream>>>(
+            view->inum, nlocal, view->d_ilist, view->d_numneigh, view->d_neighbors,
+            view->d_row_ptr, view->neigh_stride, view->neigh_layout, view->neigh_mask,
+            view->d_x, view->x_is_f32, coord_scale,
+            h->d_x4, h->d_row_ptr, h->d_bcounts, h->d_col_idx);
+      }}
       if constexpr ({prefix}bridge::kSrcIdxSlot >= 0) {{
         if (nall > nlocal) {{
           cudaError_t ghost_err = cudaMemsetAsync(h->d_bad_ghost, 0, sizeof(int32_t), stream);

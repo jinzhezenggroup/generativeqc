@@ -1817,29 +1817,39 @@ __global__ void __launch_bounds__((BM / TM) * (BN / TN)) {v6_kname}(
 """
 
     # -------------------------------------------------------------------------
-    # 3b. Large-N Single-Kernel Full-Chain V6 FP32 MLP (BM=32, BN=H, BK=8, TM=4, TN=8):
+    # 3b. Large-N Single-Kernel Full-Chain V6 FP32 MLP (BM=32/64, BN=H, BK=16/8, TM=4, TN=8):
     #     Keeps ALL intermediate activations in XOR-swizzled bank-conflict-free SMEM
     #     and SiLU derivatives + backward skips in registers -> ZERO intermediate HBM
-    #     traffic across all 2L layers while keeping 36 KB SMEM + __launch_bounds__(H, 2)
-    #     for guaranteed 2 blocks/SM (340 blocks/wave on sm_120 = 1 wave at N=6144)!
+    #     traffic across all 2L layers for any H in {64, 128, 192, 256}!
+    #     For H <= 192 at very large N (>12288), BM=64 (12 warps, 384 thr) doubles
+    #     L2 weight reuse (half L2 traffic) at identical 12-warp/SM occupancy!
     # -------------------------------------------------------------------------
     large_fused_kname = f"{prefix}fused_mlp_fp32_large"
     large_fused_kmax = max(H, D_IN_PAD)
-    large_fused_bk = 8
-    large_fused_smem = (large_fused_kmax * 32 + 2 * large_fused_bk * H) * 4
+    lf_smem_32_16 = (large_fused_kmax * 32 + 2 * 16 * H) * 4
+    lf_smem_32_8 = (large_fused_kmax * 32 + 2 * 8 * H) * 4
+    if lf_smem_32_16 + 1024 <= max_smem_per_block:
+        lf_bk32 = 16
+        lf_smem32 = lf_smem_32_16
+    else:
+        lf_bk32 = 8
+        lf_smem32 = lf_smem_32_8
+    lf_minblks32 = (
+        2 if (H <= 192 and 2 * (lf_smem32 + 1024) <= max_smem_per_block) else 1
+    )
+    lf_smem64 = (large_fused_kmax * 64 + 2 * 16 * H) * 4
     use_large_fused = (
         (H % 64 == 0)
-        and (H <= 192)
+        and (H <= 256)
         and (2 <= L <= 4)
-        and (large_fused_smem <= 45056)
-        and (large_fused_smem <= max_smem_per_block)
+        and (lf_smem32 + 1024 <= max_smem_per_block)
+    )
+    use_large_fused_bm64 = (
+        use_large_fused and (H <= 192) and (lf_smem64 + 1024 <= max_smem_per_block)
     )
     large_fused_kernel_src = ""
     if use_large_fused:
         lf_n_warps_n = H // 64
-        lf_threads = 8 * (H // 8)  # 192 for H=192, 128 for H=128, 64 for H=64
-        lf_b_f4 = (large_fused_bk * H) // 4
-        lf_b_it = (lf_b_f4 + lf_threads - 1) // lf_threads
         lf_fwd_blocks: list[str] = []
         for l_idx, ly in enumerate(match.layers):
             k_in = ly.in_width
@@ -1860,43 +1870,54 @@ __global__ void __launch_bounds__((BM / TM) * (BN / TN)) {v6_kname}(
                 f"    }}\n"
                 f"    run_gemm(reinterpret_cast<const float*>(static_arena + {w_off}ULL), {k_in}, {H}, acc);"
             )
-            if ly.has_residual:
-                lf_fwd_blocks.append(
-                    "    float prev[4][8];\n"
-                    "    #pragma unroll\n"
-                    "    for (int i = 0; i < 4; ++i) {\n"
-                    "      const float4 p0 = *reinterpret_cast<const float4*>(&sm_act[(c_base0 + i) * 32 + sm_r0_0]);\n"
-                    "      const float4 p1 = *reinterpret_cast<const float4*>(&sm_act[(c_base1 + i) * 32 + sm_r0_1]);\n"
-                    "      prev[0][i] = p0.x; prev[1][i] = p0.y; prev[2][i] = p0.z; prev[3][i] = p0.w;\n"
-                    "      prev[0][4 + i] = p1.x; prev[1][4 + i] = p1.y; prev[2][4 + i] = p1.z; prev[3][4 + i] = p1.w;\n"
-                    "    }"
-                )
             lf_fwd_blocks.append("    __syncthreads();")
-            res_add = " + prev[r][c]" if ly.has_residual else ""
             if not is_last:
+                p0_load = (
+                    "      const float4 p0 = *reinterpret_cast<const float4*>(&sm_act[(c_base0 + i) * BM + sm_r0_0]);\n"
+                    "      const float4 p1 = *reinterpret_cast<const float4*>(&sm_act[(c_base1 + i) * BM + sm_r0_1]);\n"
+                    "      const float pv0[4] = {p0.x, p0.y, p0.z, p0.w};\n"
+                    "      const float pv1[4] = {p1.x, p1.y, p1.z, p1.w};\n"
+                    if ly.has_residual
+                    else ""
+                )
+                r0_add = " + pv0[r]" if ly.has_residual else ""
+                r1_add = " + pv1[r]" if ly.has_residual else ""
                 lf_fwd_blocks.append(
-                    f"    float out_v[4][8];\n"
-                    f"    #pragma unroll\n"
-                    f"    for (int r = 0; r < 4; ++r) {{\n"
-                    f"      #pragma unroll\n"
-                    f"      for (int c = 0; c < 8; ++c) {{\n"
-                    f"        const float z = acc[r][c];\n"
-                    f"        const float s = __fdividef(1.0f, 1.0f + __expf(-z));\n"
-                    f"        const float y = z * s;\n"
-                    f"        out_v[r][c] = y{res_add};\n"
-                    f"        ds_reg[{l_idx}][r][c] = fmaf(y, 1.0f - s, s);\n"
-                    f"      }}\n"
-                    f"    }}\n"
                     f"    #pragma unroll\n"
                     f"    for (int i = 0; i < 4; ++i) {{\n"
-                    f"      *reinterpret_cast<float4*>(&sm_act[(c_base0 + i) * 32 + sm_r0_0]) = make_float4(out_v[0][i], out_v[1][i], out_v[2][i], out_v[3][i]);\n"
-                    f"      *reinterpret_cast<float4*>(&sm_act[(c_base1 + i) * 32 + sm_r0_1]) = make_float4(out_v[0][4 + i], out_v[1][4 + i], out_v[2][4 + i], out_v[3][4 + i]);\n"
+                    f"{p0_load}"
+                    f"      float ov0[4], ov1[4];\n"
+                    f"      #pragma unroll\n"
+                    f"      for (int r = 0; r < 4; ++r) {{\n"
+                    f"        const float z0 = acc[r][i];\n"
+                    f"        const float s0 = __fdividef(1.0f, 1.0f + __expf(-z0));\n"
+                    f"        const float y0 = z0 * s0;\n"
+                    f"        ov0[r] = y0{r0_add};\n"
+                    f"        ds_reg[{l_idx}][r][i] = fmaf(y0, 1.0f - s0, s0);\n"
+                    f"        const float z1 = acc[r][4 + i];\n"
+                    f"        const float s1 = __fdividef(1.0f, 1.0f + __expf(-z1));\n"
+                    f"        const float y1 = z1 * s1;\n"
+                    f"        ov1[r] = y1{r1_add};\n"
+                    f"        ds_reg[{l_idx}][r][4 + i] = fmaf(y1, 1.0f - s1, s1);\n"
+                    f"      }}\n"
+                    f"      *reinterpret_cast<float4*>(&sm_act[(c_base0 + i) * BM + sm_r0_0]) = make_float4(ov0[0], ov0[1], ov0[2], ov0[3]);\n"
+                    f"      *reinterpret_cast<float4*>(&sm_act[(c_base1 + i) * BM + sm_r0_1]) = make_float4(ov1[0], ov1[1], ov1[2], ov1[3]);\n"
                     f"    }}\n"
                     f"    __syncthreads();"
                 )
             else:
                 wout_off = static_offsets[match.w_out_step]
                 wbwd_off = static_offsets[match.w_out_bwd_step]
+                p0_load = (
+                    "      const float4 p0 = *reinterpret_cast<const float4*>(&sm_act[(c_base0 + i) * BM + sm_r0_0]);\n"
+                    "      const float4 p1 = *reinterpret_cast<const float4*>(&sm_act[(c_base1 + i) * BM + sm_r0_1]);\n"
+                    "      const float pv0[4] = {p0.x, p0.y, p0.z, p0.w};\n"
+                    "      const float pv1[4] = {p1.x, p1.y, p1.z, p1.w};\n"
+                    if ly.has_residual
+                    else ""
+                )
+                r0_add = " + pv0[r]" if ly.has_residual else ""
+                r1_add = " + pv1[r]" if ly.has_residual else ""
                 lf_fwd_blocks.append(
                     f"    const float4 wo0 = __ldg(reinterpret_cast<const float4*>(static_arena + {wout_off}ULL) + (c_base0 >> 2));\n"
                     f"    const float4 wo1 = __ldg(reinterpret_cast<const float4*>(static_arena + {wout_off}ULL) + (c_base1 >> 2));\n"
@@ -1904,30 +1925,37 @@ __global__ void __launch_bounds__((BM / TM) * (BN / TN)) {v6_kname}(
                     f"    const float4 wb1 = __ldg(reinterpret_cast<const float4*>(static_arena + {wbwd_off}ULL) + (c_base1 >> 2));\n"
                     f"    const float wo[8] = {{wo0.x, wo0.y, wo0.z, wo0.w, wo1.x, wo1.y, wo1.z, wo1.w}};\n"
                     f"    const float wb[8] = {{wb0.x, wb0.y, wb0.z, wb0.w, wb1.x, wb1.y, wb1.z, wb1.w}};\n"
-                    f"    float dz_v[4][8];\n"
                     f"    double* sm_e = reinterpret_cast<double*>(sm_w0);\n"
+                    f"    float dot_r[4] = {{0.0f, 0.0f, 0.0f, 0.0f}};\n"
+                    f"    #pragma unroll\n"
+                    f"    for (int i = 0; i < 4; ++i) {{\n"
+                    f"{p0_load}"
+                    f"      float dz0[4], dz1[4];\n"
+                    f"      #pragma unroll\n"
+                    f"      for (int r = 0; r < 4; ++r) {{\n"
+                    f"        const float z0 = acc[r][i];\n"
+                    f"        const float s0 = __fdividef(1.0f, 1.0f + __expf(-z0));\n"
+                    f"        const float y0 = z0 * s0;\n"
+                    f"        dot_r[r] = fmaf(y0{r0_add}, wo[i], dot_r[r]);\n"
+                    f"        dz0[r] = wb[i] * fmaf(y0, 1.0f - s0, s0);\n"
+                    f"        const float z1 = acc[r][4 + i];\n"
+                    f"        const float s1 = __fdividef(1.0f, 1.0f + __expf(-z1));\n"
+                    f"        const float y1 = z1 * s1;\n"
+                    f"        dot_r[r] = fmaf(y1{r1_add}, wo[4 + i], dot_r[r]);\n"
+                    f"        dz1[r] = wb[4 + i] * fmaf(y1, 1.0f - s1, s1);\n"
+                    f"      }}\n"
+                    f"      *reinterpret_cast<float4*>(&sm_act[(c_base0 + i) * BM + sm_r0_0]) = make_float4(dz0[0], dz0[1], dz0[2], dz0[3]);\n"
+                    f"      *reinterpret_cast<float4*>(&sm_act[(c_base1 + i) * BM + sm_r0_1]) = make_float4(dz1[0], dz1[1], dz1[2], dz1[3]);\n"
+                    f"    }}\n"
                     f"    #pragma unroll\n"
                     f"    for (int r = 0; r < 4; ++r) {{\n"
-                    f"      float dot = 0.0f;\n"
-                    f"      #pragma unroll\n"
-                    f"      for (int c = 0; c < 8; ++c) {{\n"
-                    f"        const float z = acc[r][c];\n"
-                    f"        const float s = __fdividef(1.0f, 1.0f + __expf(-z));\n"
-                    f"        const float y = z * s;\n"
-                    f"        dot = fmaf(y{res_add}, wo[c], dot);\n"
-                    f"        dz_v[r][c] = wb[c] * fmaf(y, 1.0f - s, s);\n"
-                    f"      }}\n"
+                    f"      float dot = dot_r[r];\n"
                     f"      #pragma unroll\n"
                     f"      for (int off = 4; off > 0; off >>= 1) dot += __shfl_down_sync(0xffffffffu, dot, off, 8);\n"
                     f"      if (lane_n == 0) sm_e[(r0 + r) * {lf_n_warps_n} + warp_n] = static_cast<double>(dot);\n"
                     f"    }}\n"
-                    f"    #pragma unroll\n"
-                    f"    for (int i = 0; i < 4; ++i) {{\n"
-                    f"      *reinterpret_cast<float4*>(&sm_act[(c_base0 + i) * 32 + sm_r0_0]) = make_float4(dz_v[0][i], dz_v[1][i], dz_v[2][i], dz_v[3][i]);\n"
-                    f"      *reinterpret_cast<float4*>(&sm_act[(c_base1 + i) * 32 + sm_r0_1]) = make_float4(dz_v[0][4 + i], dz_v[1][4 + i], dz_v[2][4 + i], dz_v[3][4 + i]);\n"
-                    f"    }}\n"
                     f"    __syncthreads();\n"
-                    f"    if (tid < 32) {{\n"
+                    f"    if (tid < BM) {{\n"
                     f"      double ea_d = 0.0;\n"
                     f"      if (tid < valid_m) {{\n"
                     f"        const int64_t node_i = blk_m0 + tid;\n"
@@ -1944,7 +1972,7 @@ __global__ void __launch_bounds__((BM / TM) * (BN / TN)) {v6_kname}(
                     + (
                         "      #pragma unroll\n"
                         "      for (int off = 16; off > 0; off >>= 1) ea_d += __shfl_down_sync(0xffffffffu, ea_d, off);\n"
-                        f"      if (tid == 0) atomicAdd(out_etotal, static_cast<{ea_ctype}>(ea_d));\n"
+                        f"      if ((tid & 31) == 0) atomicAdd(out_etotal, static_cast<{ea_ctype}>(ea_d));\n"
                         if has_etot
                         else ""
                     )
@@ -1989,93 +2017,100 @@ __global__ void __launch_bounds__((BM / TM) * (BN / TN)) {v6_kname}(
             lf_bwd_blocks.append(
                 f"    run_gemm(reinterpret_cast<const float*>(mlp_wt_arena + {wt_off}ULL), {H}, {H}, acc);\n"
                 f"    __syncthreads();\n"
-                f"    float dz_v[4][8];\n"
                 f"    #pragma unroll\n"
-                f"    for (int r = 0; r < 4; ++r) {{\n"
+                f"    for (int i = 0; i < 4; ++i) {{\n"
+                f"      float dz0[4], dz1[4];\n"
                 f"      #pragma unroll\n"
-                f"      for (int c = 0; c < 8; ++c) {{\n"
-                f"        const float dh = acc[r][c];\n"
-                f"        dz_v[r][c] = dh * ds_reg[{l_idx - 1}][r][c];\n"
+                f"      for (int r = 0; r < 4; ++r) {{\n"
+                f"        const float dh0 = acc[r][i];\n"
+                f"        dz0[r] = dh0 * ds_reg[{l_idx - 1}][r][i];\n"
                 + (
-                    f"        ds_reg[{l_idx - 1}][r][c] = dh;\n"
+                    f"        ds_reg[{l_idx - 1}][r][i] = dh0;\n"
+                    if prev_ly.has_residual
+                    else ""
+                )
+                + "        const float dh1 = acc[r][4 + i];\n"
+                + f"        dz1[r] = dh1 * ds_reg[{l_idx - 1}][r][4 + i];\n"
+                + (
+                    f"        ds_reg[{l_idx - 1}][r][4 + i] = dh1;\n"
                     if prev_ly.has_residual
                     else ""
                 )
                 + "      }\n"
-                + "    }\n"
-                + "    #pragma unroll\n"
-                + "    for (int i = 0; i < 4; ++i) {\n"
-                + "      *reinterpret_cast<float4*>(&sm_act[(c_base0 + i) * 32 + sm_r0_0]) = make_float4(dz_v[0][i], dz_v[1][i], dz_v[2][i], dz_v[3][i]);\n"
-                + "      *reinterpret_cast<float4*>(&sm_act[(c_base1 + i) * 32 + sm_r0_1]) = make_float4(dz_v[0][4 + i], dz_v[1][4 + i], dz_v[2][4 + i], dz_v[3][4 + i]);\n"
+                + "      *reinterpret_cast<float4*>(&sm_act[(c_base0 + i) * BM + sm_r0_0]) = make_float4(dz0[0], dz0[1], dz0[2], dz0[3]);\n"
+                + "      *reinterpret_cast<float4*>(&sm_act[(c_base1 + i) * BM + sm_r0_1]) = make_float4(dz1[0], dz1[1], dz1[2], dz1[3]);\n"
                 + "    }\n"
                 + "    __syncthreads();"
             )
             lf_bwd_blocks.append("  }")
 
         lf_x_pad_zero = (
-            f"""  for (int i = tid; i < 32 * {D_IN_PAD - D_IN}; i += {lf_threads}) {{
+            f"""  for (int i = tid; i < BM * {D_IN_PAD - D_IN}; i += THREADS) {{
     const int m = i / {D_IN_PAD - D_IN};
     const int k = {D_IN} + (i - m * {D_IN_PAD - D_IN});
-    sm_act[k * 32 + swz_m(m, k)] = 0.0f;
+    sm_act[k * BM + swz_m(m, k)] = 0.0f;
   }}"""
             if D_IN_PAD > D_IN
             else ""
         )
         lf_x_load = (
-            f"""  constexpr int X_F4 = (32 * {D_IN}) / 4;
-  for (int i = tid; i < X_F4; i += {lf_threads}) {{
+            f"""  constexpr int X_F4 = (BM * {D_IN}) / 4;
+  for (int i = tid; i < X_F4; i += THREADS) {{
     const int m = i / {D_IN // 4};
     const int k4 = (i - m * {D_IN // 4}) * 4;
     const float4 v = (m < valid_m)
         ? __ldg(reinterpret_cast<const float4*>(x_in + (blk_m0 + m) * {D_IN}LL + k4))
         : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
     const int sm_m = swz_m(m, k4);
-    sm_act[(k4 + 0) * 32 + sm_m] = v.x;
-    sm_act[(k4 + 1) * 32 + sm_m] = v.y;
-    sm_act[(k4 + 2) * 32 + sm_m] = v.z;
-    sm_act[(k4 + 3) * 32 + sm_m] = v.w;
+    sm_act[(k4 + 0) * BM + sm_m] = v.x;
+    sm_act[(k4 + 1) * BM + sm_m] = v.y;
+    sm_act[(k4 + 2) * BM + sm_m] = v.z;
+    sm_act[(k4 + 3) * BM + sm_m] = v.w;
   }}
 {lf_x_pad_zero}"""
             if (D_IN % 4 == 0)
-            else f"""  for (int i = tid; i < 32 * {D_IN}; i += {lf_threads}) {{
+            else f"""  for (int i = tid; i < BM * {D_IN}; i += THREADS) {{
     const int m = i / {D_IN};
     const int k = i - m * {D_IN};
-    sm_act[k * 32 + swz_m(m, k)] = (m < valid_m) ? __ldg(x_in + (blk_m0 + m) * {D_IN}LL + k) : 0.0f;
+    sm_act[k * BM + swz_m(m, k)] = (m < valid_m) ? __ldg(x_in + (blk_m0 + m) * {D_IN}LL + k) : 0.0f;
   }}
 {lf_x_pad_zero}"""
         )
         lf_dx_store = (
-            f"""    constexpr int DX_F4 = (32 * {D_IN}) / 4;
-    const int valid_f4 = valid_m * {D_IN // 4};
-    for (int i = tid; i < valid_f4; i += {lf_threads}) {{
+            f"""    const int valid_f4 = valid_m * {D_IN // 4};
+    for (int i = tid; i < valid_f4; i += THREADS) {{
       const int m = i / {D_IN // 4};
       const int k4 = (i - m * {D_IN // 4}) * 4;
       const int sm_m = swz_m(m, k4);
       *reinterpret_cast<float4*>(dx_out + (blk_m0 + m) * {D_IN}LL + k4) = make_float4(
-          sm_act[(k4 + 0) * 32 + sm_m], sm_act[(k4 + 1) * 32 + sm_m],
-          sm_act[(k4 + 2) * 32 + sm_m], sm_act[(k4 + 3) * 32 + sm_m]);
+          sm_act[(k4 + 0) * BM + sm_m], sm_act[(k4 + 1) * BM + sm_m],
+          sm_act[(k4 + 2) * BM + sm_m], sm_act[(k4 + 3) * BM + sm_m]);
     }}"""
             if (D_IN % 4 == 0)
             else f"""    const int total_out = valid_m * {D_IN};
-    for (int i = tid; i < total_out; i += {lf_threads}) {{
+    for (int i = tid; i < total_out; i += THREADS) {{
       const int m = i / {D_IN};
       const int k = i - m * {D_IN};
-      dx_out[(blk_m0 + m) * {D_IN}LL + k] = sm_act[k * 32 + swz_m(m, k)];
+      dx_out[(blk_m0 + m) * {D_IN}LL + k] = sm_act[k * BM + swz_m(m, k)];
     }}"""
         )
 
         large_fused_kernel_src = f"""
-__global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
+template <int BM, int BK, int MIN_BLKS>
+__global__ void __launch_bounds__((BM / 16) * {lf_n_warps_n} * 32, MIN_BLKS) {large_fused_kname}(
     int64_t n_nodes,
     const uint8_t* __restrict__ static_arena,
     const uint8_t* __restrict__ mlp_wt_arena,
     uint8_t* __restrict__ dyn_arena,
     size_t dyn_off_x,
     size_t dyn_off_dx{e_bias_param}{eatom_param}{etot_param}) {{
+  constexpr int THREADS = (BM / 16) * {lf_n_warps_n} * 32;
+  constexpr int B_F4 = (BK * {H}) / 4;
+  constexpr int B_IT = (B_F4 + THREADS - 1) / THREADS;
   extern __shared__ float sm_lf[];
   float* sm_act = sm_lf;
-  float* sm_w0 = sm_act + {large_fused_kmax * 32};
-  float* sm_w1 = sm_w0 + {large_fused_bk * H};
+  float* sm_w0 = sm_act + {large_fused_kmax} * BM;
+  float* sm_w1 = sm_w0 + BK * {H};
 
   const int tid = threadIdx.x;
   const int warp = tid >> 5;
@@ -2087,8 +2122,8 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
   const int r0 = tm_id * 4;
   const int c_base0 = warp_n * 64 + lane_n * 4;
   const int c_base1 = c_base0 + 32;
-  const int64_t blk_m0 = static_cast<int64_t>(blockIdx.x) * 32LL;
-  const int valid_m = static_cast<int>(min(static_cast<int64_t>(32), n_nodes - blk_m0));
+  const int64_t blk_m0 = static_cast<int64_t>(blockIdx.x) * BM;
+  const int valid_m = static_cast<int>(min(static_cast<int64_t>(BM), n_nodes - blk_m0));
   if (valid_m <= 0) return;
 
   auto swz_m = [](int m, int k) -> int {{
@@ -2104,9 +2139,9 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
   auto run_gemm = [&](const float* __restrict__ W, int K, int N_pad_g, float acc[4][8]) {{
     auto issue_w = [&](int kb, float* dst) {{
       #pragma unroll
-      for (int p = 0; p < {lf_b_it}; ++p) {{
-        const int i = tid + p * {lf_threads};
-        if (i < {lf_b_f4}) {{
+      for (int p = 0; p < B_IT; ++p) {{
+        const int i = tid + p * THREADS;
+        if (i < B_F4) {{
           const int kk = i / {H // 4};
           const int cf4 = i - kk * {H // 4};
           const int gk = kb + kk;
@@ -2125,14 +2160,14 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
     __syncthreads();
 
     int cur = 0;
-    for (int kb = 0; kb < K; kb += {large_fused_bk}) {{
+    for (int kb = 0; kb < K; kb += BK) {{
       float* sw_cur = cur ? sm_w1 : sm_w0;
       float* sw_nxt = cur ? sm_w0 : sm_w1;
-      if (kb + {large_fused_bk} < K) issue_w(kb + {large_fused_bk}, sw_nxt);
+      if (kb + BK < K) issue_w(kb + BK, sw_nxt);
 
       float a[2][4], b[2][8];
       {{
-        const float4 va = *reinterpret_cast<const float4*>(&sm_act[kb * 32 + swz_m(r0, kb)]);
+        const float4 va = *reinterpret_cast<const float4*>(&sm_act[kb * BM + swz_m(r0, kb)]);
         a[0][0] = va.x; a[0][1] = va.y; a[0][2] = va.z; a[0][3] = va.w;
         const float4 vb0 = *reinterpret_cast<const float4*>(&sw_cur[c_base0]);
         const float4 vb1 = *reinterpret_cast<const float4*>(&sw_cur[c_base1]);
@@ -2140,12 +2175,12 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
         b[0][4] = vb1.x; b[0][5] = vb1.y; b[0][6] = vb1.z; b[0][7] = vb1.w;
       }}
       #pragma unroll
-      for (int kk = 0; kk < {large_fused_bk}; ++kk) {{
+      for (int kk = 0; kk < BK; ++kk) {{
         const int fcur = kk & 1;
         const int fnxt = fcur ^ 1;
-        if (kk + 1 < {large_fused_bk}) {{
+        if (kk + 1 < BK) {{
           const int gk_n = kb + kk + 1;
-          const float4 va = *reinterpret_cast<const float4*>(&sm_act[gk_n * 32 + swz_m(r0, gk_n)]);
+          const float4 va = *reinterpret_cast<const float4*>(&sm_act[gk_n * BM + swz_m(r0, gk_n)]);
           a[fnxt][0] = va.x; a[fnxt][1] = va.y; a[fnxt][2] = va.z; a[fnxt][3] = va.w;
           const float4 vb0 = *reinterpret_cast<const float4*>(&sw_cur[(kk + 1) * {H} + c_base0]);
           const float4 vb1 = *reinterpret_cast<const float4*>(&sw_cur[(kk + 1) * {H} + c_base1]);
@@ -2158,7 +2193,7 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
           for (int c = 0; c < 8; ++c) acc[r][c] = fmaf(a[fcur][r], b[fcur][c], acc[r][c]);
         }}
       }}
-      if (kb + {large_fused_bk} < K) {{
+      if (kb + BK < K) {{
         {prefix}cp_async_wait<0>();
         __syncthreads();
         cur ^= 1;
@@ -2181,7 +2216,7 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
       #pragma unroll
       for (int i = 0; i < 4; ++i) {{
         if (c_base0 + i < {D_IN}) {{
-          *reinterpret_cast<float4*>(&sm_act[(c_base0 + i) * 32 + sm_r0_0]) = make_float4(acc[0][i], acc[1][i], acc[2][i], acc[3][i]);
+          *reinterpret_cast<float4*>(&sm_act[(c_base0 + i) * BM + sm_r0_0]) = make_float4(acc[0][i], acc[1][i], acc[2][i], acc[3][i]);
         }}
       }}
     }}
@@ -2189,7 +2224,7 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
       #pragma unroll
       for (int i = 0; i < 4; ++i) {{
         if (c_base1 + i < {D_IN}) {{
-          *reinterpret_cast<float4*>(&sm_act[(c_base1 + i) * 32 + sm_r0_1]) = make_float4(acc[0][4 + i], acc[1][4 + i], acc[2][4 + i], acc[3][4 + i]);
+          *reinterpret_cast<float4*>(&sm_act[(c_base1 + i) * BM + sm_r0_1]) = make_float4(acc[0][4 + i], acc[1][4 + i], acc[2][4 + i], acc[3][4 + i]);
         }}
       }}
     }}
@@ -2223,8 +2258,12 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
     )
     if use_large_fused:
         create_setup_lines.append(
-            f"  cudaFuncSetAttribute({large_fused_kname}, cudaFuncAttributeMaxDynamicSharedMemorySize, {large_fused_smem});"
+            f"  cudaFuncSetAttribute({large_fused_kname}<32, {lf_bk32}, {lf_minblks32}>, cudaFuncAttributeMaxDynamicSharedMemorySize, {lf_smem32});"
         )
+        if use_large_fused_bm64:
+            create_setup_lines.append(
+                f"  cudaFuncSetAttribute({large_fused_kname}<64, 16, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, {lf_smem64});"
+            )
     create_setup = "\n".join(create_setup_lines)
 
     # -------------------------------------------------------------------------
@@ -2375,8 +2414,18 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
     # Choose the widest BN <= 192 that divides H (and fits static SMEM) for large N
     # so grid.y == 1 (e.g. BN=192 for H=192) or 2 (BN=128 for H=256).
     if use_large_fused:
-        lf_threads = 8 * (H // 8)
-        large_dispatch = f"        {large_fused_kname}<<<static_cast<int>((n_nodes + 31LL) / 32LL), {lf_threads}, {large_fused_smem}, stream>>>({small_args});"
+        lf_threads32 = 2 * (H // 64) * 32
+        lf_threads64 = 4 * (H // 64) * 32
+        if use_large_fused_bm64:
+            large_dispatch = (
+                f"        if (n_nodes > 12288) {{\n"
+                f"          {large_fused_kname}<64, 16, 1><<<static_cast<int>((n_nodes + 63LL) / 64LL), {lf_threads64}, {lf_smem64}, stream>>>({small_args});\n"
+                f"        }} else {{\n"
+                f"          {large_fused_kname}<32, {lf_bk32}, {lf_minblks32}><<<static_cast<int>((n_nodes + 31LL) / 32LL), {lf_threads32}, {lf_smem32}, stream>>>({small_args});\n"
+                f"        }}"
+            )
+        else:
+            large_dispatch = f"        {large_fused_kname}<32, {lf_bk32}, {lf_minblks32}><<<static_cast<int>((n_nodes + 31LL) / 32LL), {lf_threads32}, {lf_smem32}, stream>>>({small_args});"
     else:
         large_bn = 192 if (H % 192 == 0) else (128 if (H % 128 == 0) else 64)
         large_dispatch = (
@@ -2440,5 +2489,571 @@ __global__ void __launch_bounds__({lf_threads}, 2) {large_fused_kname}(
         eval_launch,
         wt_arena_bytes,
         scratch_bufs,
+        H,
+    )
+
+
+def can_emit_fused_fp16_mlp(
+    match: FusedFp32MlpMatch,
+    *,
+    max_smem_per_block: int = 101376,
+) -> bool:
+    """Return True if ``match`` can lower to the single-kernel FP16 Tensor Core MMA MLP."""
+    H = match.hidden_width
+    D_IN_PAD = ((match.d_in + 15) // 16) * 16
+    L = len(match.layers)
+    if not (H % 64 == 0 and 64 <= H <= 256 and 2 <= L <= 4 and D_IN_PAD <= H):
+        return False
+    # BM=64, BK=32 needs (64*H + 2*32*H) * sizeof(__half) bytes.
+    req_smem_64 = (64 * H + 2 * 32 * H) * 2
+    return req_smem_64 <= max_smem_per_block
+
+
+def emit_fused_fp16_mlp_kernels(
+    match: FusedFp32MlpMatch,
+    *,
+    prefix: str,
+    static_offsets: dict[int, int],
+    dyn_slot_id: dict[int, int],
+    n_sym_id: int,
+    max_smem_per_block: int = 101376,
+) -> tuple[str, str, str, str, int, int, int]:
+    """Emit load-time FP16 weight packing + single-kernel Tensor Core MMA residual-MLP.
+
+    Uses ``ldmatrix.sync.aligned.m8n8.x4[.trans]`` + ``mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32``
+    with XOR-swizzled bank-conflict-free SMEM and ``cp.async`` double-buffered weights
+    to fuse all ``2L`` forward+backward GEMMs, SiLU activations, residual connections,
+    and the scalar output head + energy reduction into ONE kernel with ZERO intermediate
+    HBM traffic and ZERO cuBLAS calls (requires ``sm_80+``).
+    """
+    H = match.hidden_width
+    D_IN = match.d_in
+    L = len(match.layers)
+    D_IN_PAD = ((D_IN + 15) // 16) * 16
+    WARPS_N = H // 64
+    ea_ctype = "double" if match.atom_energy_dtype == "float64" else "float"
+
+    # Plan mlp_wt_arena layout: FP16 W_l ([K_pad_l, H]) and W_l^T ([H, H]) for l = 0..L-1.
+    w_f16_offsets: list[int] = []
+    wt_f16_offsets: list[int] = []
+    wt_cursor = 0
+    for l_idx, ly in enumerate(match.layers):
+        k_pad = D_IN_PAD if l_idx == 0 else H
+        wt_cursor = (wt_cursor + 255) & ~255
+        w_f16_offsets.append(wt_cursor)
+        wt_cursor += k_pad * H * 2
+        wt_cursor = (wt_cursor + 255) & ~255
+        wt_f16_offsets.append(wt_cursor)
+        wt_cursor += H * H * 2
+    wt_arena_bytes = (wt_cursor + 255) & ~255
+
+    pack_w_kname = f"{prefix}mlp_pack_f16_w"
+    pack_wt_kname = f"{prefix}mlp_pack_f16_wt"
+    load_stmts: list[str] = []
+    for l_idx, ly in enumerate(match.layers):
+        k_in = ly.in_width
+        k_pad = D_IN_PAD if l_idx == 0 else H
+        tot_w = k_pad * H
+        tot_wt = H * H
+        load_stmts.append(
+            f"  {pack_w_kname}<<<static_cast<int>(({tot_w} + 255) / 256), 256>>>("
+            f"reinterpret_cast<const float*>(ctx->static_arena + {static_offsets[ly.weight_step]}ULL), "
+            f"reinterpret_cast<__half*>(ctx->mlp_wt_arena + {w_f16_offsets[l_idx]}ULL), "
+            f"{k_in}, {k_pad}, {H});"
+        )
+        load_stmts.append(
+            f"  {pack_wt_kname}<<<static_cast<int>(({tot_wt} + 255) / 256), 256>>>("
+            f"reinterpret_cast<const float*>(ctx->static_arena + {static_offsets[ly.weight_step]}ULL), "
+            f"reinterpret_cast<__half*>(ctx->mlp_wt_arena + {wt_f16_offsets[l_idx]}ULL), "
+            f"{k_in}, {H});"
+        )
+
+    b_out_expr = (
+        f"__ldg(reinterpret_cast<const float*>(static_arena + {static_offsets[match.b_out_step]}ULL))"
+        if match.b_out_step is not None
+        else "0.0f"
+    )
+    e_bias_param = (
+        f", const {ea_ctype}* __restrict__ e_bias"
+        if match.e_bias_step is not None
+        else ""
+    )
+    e_bias_ptr = (
+        f", reinterpret_cast<const {ea_ctype}*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[match.e_bias_step]}])"
+        if match.e_bias_step is not None
+        else ""
+    )
+    e_bias_add = (
+        " + static_cast<double>(e_bias[node_i])"
+        if match.e_bias_step is not None
+        else ""
+    )
+
+    has_eatom = (
+        match.atom_energy_step is not None and match.atom_energy_step in dyn_slot_id
+    )
+    eatom_param = f", {ea_ctype}* __restrict__ out_eatom" if has_eatom else ""
+    eatom_ptr = (
+        f", reinterpret_cast<{ea_ctype}*>(ctx->dynamic_arena + ctx->dyn_offsets[{dyn_slot_id[match.atom_energy_step]}])"
+        if has_eatom
+        else ""
+    )
+
+    has_etot = (
+        match.total_energy_step is not None
+        and match.total_energy_step in static_offsets
+    )
+    etot_param = f", {ea_ctype}* __restrict__ out_etotal" if has_etot else ""
+    etot_ptr = (
+        f"reinterpret_cast<{ea_ctype}*>(ctx->static_arena + {static_offsets[match.total_energy_step]}ULL)"
+        if has_etot
+        else ""
+    )
+
+    ptx_helpers = f"""
+__device__ __forceinline__ void {prefix}f16_cp_async_ca_16(void* smem_ptr, const void* glob_ptr) {{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  uint32_t smem_addr = static_cast<uint32_t>(__cvta_generic_to_shared(smem_ptr));
+  asm volatile("cp.async.ca.shared.global [%0], [%1], 16;\\n" :: "r"(smem_addr), "l"(glob_ptr));
+#else
+  *reinterpret_cast<float4*>(smem_ptr) = __ldg(reinterpret_cast<const float4*>(glob_ptr));
+#endif
+}}
+__device__ __forceinline__ void {prefix}f16_cp_async_commit() {{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  asm volatile("cp.async.commit_group;\\n" ::);
+#endif
+}}
+template <int N>
+__device__ __forceinline__ void {prefix}f16_cp_async_wait() {{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  asm volatile("cp.async.wait_group %0;\\n" :: "n"(N));
+#endif
+}}
+__device__ __forceinline__ void {prefix}ldmatrix_x4(
+    uint32_t& r0, uint32_t& r1, uint32_t& r2, uint32_t& r3, const void* smem_ptr) {{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  uint32_t addr = static_cast<uint32_t>(__cvta_generic_to_shared(smem_ptr));
+  asm volatile(
+      "ldmatrix.sync.aligned.m8n8.x4.shared.b16 {{%0, %1, %2, %3}}, [%4];\\n"
+      : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3)
+      : "r"(addr));
+#else
+  r0 = r1 = r2 = r3 = 0u;
+#endif
+}}
+__device__ __forceinline__ void {prefix}ldmatrix_x4_trans(
+    uint32_t& r0, uint32_t& r1, uint32_t& r2, uint32_t& r3, const void* smem_ptr) {{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  uint32_t addr = static_cast<uint32_t>(__cvta_generic_to_shared(smem_ptr));
+  asm volatile(
+      "ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {{%0, %1, %2, %3}}, [%4];\\n"
+      : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3)
+      : "r"(addr));
+#else
+  r0 = r1 = r2 = r3 = 0u;
+#endif
+}}
+__device__ __forceinline__ void {prefix}mma_m16n8k16_f32_f16(
+    float& d0, float& d1, float& d2, float& d3,
+    uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+    uint32_t b0, uint32_t b1) {{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  asm volatile(
+      "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+      "{{%0, %1, %2, %3}}, {{%4, %5, %6, %7}}, {{%8, %9}}, {{%0, %1, %2, %3}};\\n"
+      : "+f"(d0), "+f"(d1), "+f"(d2), "+f"(d3)
+      : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+#endif
+}}
+
+__global__ void __launch_bounds__(256) {pack_w_kname}(
+    const float* __restrict__ src_w, __half* __restrict__ dst_w, int k_in, int k_pad, int n_out) {{
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const int total = k_pad * n_out;
+  if (idx >= total) return;
+  const int r = idx / n_out;
+  const int c = idx - r * n_out;
+  dst_w[idx] = (r < k_in) ? __float2half_rn(src_w[static_cast<size_t>(r) * n_out + c]) : __float2half_rn(0.0f);
+}}
+
+__global__ void __launch_bounds__(256) {pack_wt_kname}(
+    const float* __restrict__ src_w, __half* __restrict__ dst_wt, int k_in, int n_out) {{
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const int total = n_out * n_out;
+  if (idx >= total) return;
+  const int r = idx / n_out;
+  const int c = idx - r * n_out;
+  dst_wt[idx] = (c < k_in) ? __float2half_rn(src_w[static_cast<size_t>(c) * n_out + r]) : __float2half_rn(0.0f);
+}}
+"""
+
+    fwd_blocks: list[str] = []
+    for l_idx, ly in enumerate(match.layers):
+        k_pad = D_IN_PAD if l_idx == 0 else H
+        b_off = static_offsets[ly.bias_step]
+        w_off = w_f16_offsets[l_idx]
+        is_last = l_idx == L - 1
+        fwd_blocks.append(f"  {{ // Fused FP16 TC Fwd Layer {l_idx} ({k_pad} -> {H})")
+        fwd_blocks.append(
+            f"    float acc[8][4];\n"
+            f"    const float2* __restrict__ b2_p = reinterpret_cast<const float2*>(static_arena + {b_off}ULL);\n"
+            f"    #pragma unroll\n"
+            f"    for (int nt = 0; nt < 8; ++nt) {{\n"
+            f"      const float2 bv = __ldg(b2_p + ((wn0 + nt * 8) >> 1) + t);\n"
+            f"      acc[nt][0] = bv.x; acc[nt][1] = bv.y; acc[nt][2] = bv.x; acc[nt][3] = bv.y;\n"
+            f"    }}\n"
+            f"    run_gemm(reinterpret_cast<const __half*>(mlp_wt_arena + {w_off}ULL), {k_pad}, acc);"
+        )
+        fwd_blocks.append("    __syncthreads();")
+        if not is_last:
+            res_body = (
+                f"      const int col0 = wn0 + nt * 8 + t * 2;\n"
+                f"      const float2 p0 = __half22float2(*reinterpret_cast<const __half2*>(&sm_act[row0 * {H} + swz_h(row0, col0)]));\n"
+                f"      const float2 p1 = __half22float2(*reinterpret_cast<const __half2*>(&sm_act[row1 * {H} + swz_h(row1, col0)]));\n"
+                if ly.has_residual
+                else "      const int col0 = wn0 + nt * 8 + t * 2;\n"
+            )
+            r0x = " + p0.x" if ly.has_residual else ""
+            r0y = " + p0.y" if ly.has_residual else ""
+            r1x = " + p1.x" if ly.has_residual else ""
+            r1y = " + p1.y" if ly.has_residual else ""
+            fwd_blocks.append(
+                f"    #pragma unroll\n"
+                f"    for (int nt = 0; nt < 8; ++nt) {{\n"
+                f"{res_body}"
+                f"      const float z0 = acc[nt][0], z1 = acc[nt][1], z2 = acc[nt][2], z3 = acc[nt][3];\n"
+                f"      const float s0 = __fdividef(1.0f, 1.0f + __expf(-z0));\n"
+                f"      const float s1 = __fdividef(1.0f, 1.0f + __expf(-z1));\n"
+                f"      const float s2 = __fdividef(1.0f, 1.0f + __expf(-z2));\n"
+                f"      const float s3 = __fdividef(1.0f, 1.0f + __expf(-z3));\n"
+                f"      const float y0 = z0 * s0, y1 = z1 * s1, y2 = z2 * s2, y3 = z3 * s3;\n"
+                f"      ds_reg[{l_idx}][nt][0] = __float22half2_rn(make_float2(fmaf(y0, 1.0f - s0, s0), fmaf(y1, 1.0f - s1, s1)));\n"
+                f"      ds_reg[{l_idx}][nt][1] = __float22half2_rn(make_float2(fmaf(y2, 1.0f - s2, s2), fmaf(y3, 1.0f - s3, s3)));\n"
+                f"      *reinterpret_cast<__half2*>(&sm_act[row0 * {H} + swz_h(row0, col0)]) = __float22half2_rn(make_float2(y0{r0x}, y1{r0y}));\n"
+                f"      *reinterpret_cast<__half2*>(&sm_act[row1 * {H} + swz_h(row1, col0)]) = __float22half2_rn(make_float2(y2{r1x}, y3{r1y}));\n"
+                f"    }}\n"
+                f"    __syncthreads();"
+            )
+        else:
+            wout_off = static_offsets[match.w_out_step]
+            wbwd_off = static_offsets[match.w_out_bwd_step]
+            res_body = (
+                f"      const int col0 = wn0 + nt * 8 + t * 2;\n"
+                f"      const float2 p0 = __half22float2(*reinterpret_cast<const __half2*>(&sm_act[row0 * {H} + swz_h(row0, col0)]));\n"
+                f"      const float2 p1 = __half22float2(*reinterpret_cast<const __half2*>(&sm_act[row1 * {H} + swz_h(row1, col0)]));\n"
+                if ly.has_residual
+                else "      const int col0 = wn0 + nt * 8 + t * 2;\n"
+            )
+            r0x = " + p0.x" if ly.has_residual else ""
+            r0y = " + p0.y" if ly.has_residual else ""
+            r1x = " + p1.x" if ly.has_residual else ""
+            r1y = " + p1.y" if ly.has_residual else ""
+            fwd_blocks.append(
+                f"    const float2* __restrict__ wo2_p = reinterpret_cast<const float2*>(static_arena + {wout_off}ULL);\n"
+                f"    const float2* __restrict__ wb2_p = reinterpret_cast<const float2*>(static_arena + {wbwd_off}ULL);\n"
+                f"    double* sm_e = reinterpret_cast<double*>(sm_w0);\n"
+                f"    float dot0 = 0.0f, dot1 = 0.0f;\n"
+                f"    #pragma unroll\n"
+                f"    for (int nt = 0; nt < 8; ++nt) {{\n"
+                f"{res_body}"
+                f"      const int idx2 = ((wn0 + nt * 8) >> 1) + t;\n"
+                f"      const float2 wo = __ldg(wo2_p + idx2);\n"
+                f"      const float2 wb = __ldg(wb2_p + idx2);\n"
+                f"      const float z0 = acc[nt][0], z1 = acc[nt][1], z2 = acc[nt][2], z3 = acc[nt][3];\n"
+                f"      const float s0 = __fdividef(1.0f, 1.0f + __expf(-z0));\n"
+                f"      const float s1 = __fdividef(1.0f, 1.0f + __expf(-z1));\n"
+                f"      const float s2 = __fdividef(1.0f, 1.0f + __expf(-z2));\n"
+                f"      const float s3 = __fdividef(1.0f, 1.0f + __expf(-z3));\n"
+                f"      const float y0 = z0 * s0, y1 = z1 * s1, y2 = z2 * s2, y3 = z3 * s3;\n"
+                f"      dot0 = fmaf(y0{r0x}, wo.x, fmaf(y1{r0y}, wo.y, dot0));\n"
+                f"      dot1 = fmaf(y2{r1x}, wo.x, fmaf(y3{r1y}, wo.y, dot1));\n"
+                f"      *reinterpret_cast<__half2*>(&sm_act[row0 * {H} + swz_h(row0, col0)]) = "
+                f"__float22half2_rn(make_float2(wb.x * fmaf(y0, 1.0f - s0, s0), wb.y * fmaf(y1, 1.0f - s1, s1)));\n"
+                f"      *reinterpret_cast<__half2*>(&sm_act[row1 * {H} + swz_h(row1, col0)]) = "
+                f"__float22half2_rn(make_float2(wb.x * fmaf(y2, 1.0f - s2, s2), wb.y * fmaf(y3, 1.0f - s3, s3)));\n"
+                f"    }}\n"
+                f"    dot0 += __shfl_down_sync(0xffffffffu, dot0, 2, 4);\n"
+                f"    dot0 += __shfl_down_sync(0xffffffffu, dot0, 1, 4);\n"
+                f"    dot1 += __shfl_down_sync(0xffffffffu, dot1, 2, 4);\n"
+                f"    dot1 += __shfl_down_sync(0xffffffffu, dot1, 1, 4);\n"
+                f"    if (t == 0) {{\n"
+                f"      sm_e[row0 * {WARPS_N} + warp_n] = static_cast<double>(dot0);\n"
+                f"      sm_e[row1 * {WARPS_N} + warp_n] = static_cast<double>(dot1);\n"
+                f"    }}\n"
+                f"    __syncthreads();\n"
+                f"    if (tid < (BM <= 32 ? 32 : BM)) {{\n"
+                f"      double ea_d = 0.0;\n"
+                f"      if (tid < valid_m) {{\n"
+                f"        const int64_t node_i = blk_m0 + tid;\n"
+                f"        double sm_sum = static_cast<double>({b_out_expr});\n"
+                f"        #pragma unroll\n"
+                f"        for (int w = 0; w < {WARPS_N}; ++w) sm_sum += sm_e[tid * {WARPS_N} + w];\n"
+                f"        ea_d = sm_sum{e_bias_add};\n"
+                + (
+                    f"        out_eatom[node_i] = static_cast<{ea_ctype}>(ea_d);\n"
+                    if has_eatom
+                    else ""
+                )
+                + "      }\n"
+                + (
+                    "      #pragma unroll\n"
+                    "      for (int off = 16; off > 0; off >>= 1) ea_d += __shfl_down_sync(0xffffffffu, ea_d, off);\n"
+                    f"      if ((tid & 31) == 0) atomicAdd(out_etotal, static_cast<{ea_ctype}>(ea_d));\n"
+                    if has_etot
+                    else ""
+                )
+                + "    }\n"
+                + "    __syncthreads();"
+            )
+        fwd_blocks.append("  }")
+
+    bwd_blocks: list[str] = []
+    for l_idx in range(L - 1, 0, -1):
+        ly = match.layers[l_idx]
+        prev_ly = match.layers[l_idx - 1]
+        wt_off = wt_f16_offsets[l_idx]
+        bwd_blocks.append(f"  {{ // Fused FP16 TC Bwd Layer {l_idx} ({H} -> {H})")
+        bwd_blocks.append("    float acc[8][4];")
+        if ly.has_residual:
+            if l_idx == L - 1:
+                wbwd_off = static_offsets[match.w_out_bwd_step]
+                bwd_blocks.append(
+                    f"    const float2* __restrict__ wb2_p = reinterpret_cast<const float2*>(static_arena + {wbwd_off}ULL);\n"
+                    f"    #pragma unroll\n"
+                    f"    for (int nt = 0; nt < 8; ++nt) {{\n"
+                    f"      const float2 wb = __ldg(wb2_p + ((wn0 + nt * 8) >> 1) + t);\n"
+                    f"      acc[nt][0] = wb.x; acc[nt][1] = wb.y; acc[nt][2] = wb.x; acc[nt][3] = wb.y;\n"
+                    f"    }}"
+                )
+            else:
+                bwd_blocks.append(
+                    f"    #pragma unroll\n"
+                    f"    for (int nt = 0; nt < 8; ++nt) {{\n"
+                    f"      const float2 sk0 = __half22float2(ds_reg[{l_idx}][nt][0]);\n"
+                    f"      const float2 sk1 = __half22float2(ds_reg[{l_idx}][nt][1]);\n"
+                    f"      acc[nt][0] = sk0.x; acc[nt][1] = sk0.y; acc[nt][2] = sk1.x; acc[nt][3] = sk1.y;\n"
+                    f"    }}"
+                )
+        else:
+            bwd_blocks.append(
+                "    #pragma unroll\n"
+                "    for (int nt = 0; nt < 8; ++nt) { acc[nt][0] = 0.0f; acc[nt][1] = 0.0f; acc[nt][2] = 0.0f; acc[nt][3] = 0.0f; }"
+            )
+        save_skip = (
+            f"      ds_reg[{l_idx - 1}][nt][0] = __float22half2_rn(make_float2(acc[nt][0], acc[nt][1]));\n"
+            f"      ds_reg[{l_idx - 1}][nt][1] = __float22half2_rn(make_float2(acc[nt][2], acc[nt][3]));\n"
+            if prev_ly.has_residual
+            else ""
+        )
+        bwd_blocks.append(
+            f"    run_gemm(reinterpret_cast<const __half*>(mlp_wt_arena + {wt_off}ULL), {H}, acc);\n"
+            f"    __syncthreads();\n"
+            f"    #pragma unroll\n"
+            f"    for (int nt = 0; nt < 8; ++nt) {{\n"
+            f"      const float2 d01 = __half22float2(ds_reg[{l_idx - 1}][nt][0]);\n"
+            f"      const float2 d23 = __half22float2(ds_reg[{l_idx - 1}][nt][1]);\n"
+            f"      const int col0 = wn0 + nt * 8 + t * 2;\n"
+            f"      *reinterpret_cast<__half2*>(&sm_act[row0 * {H} + swz_h(row0, col0)]) = "
+            f"__float22half2_rn(make_float2(acc[nt][0] * d01.x, acc[nt][1] * d01.y));\n"
+            f"      *reinterpret_cast<__half2*>(&sm_act[row1 * {H} + swz_h(row1, col0)]) = "
+            f"__float22half2_rn(make_float2(acc[nt][2] * d23.x, acc[nt][3] * d23.y));\n"
+            f"{save_skip}"
+            f"    }}\n"
+            f"    __syncthreads();"
+        )
+        bwd_blocks.append("  }")
+
+    fp16_kname = f"{prefix}fused_mlp_fp16_mma"
+    dx_store_code = f"""    float* __restrict__ dx_out = reinterpret_cast<float*>(dyn_arena + dyn_off_dx);
+    #pragma unroll
+    for (int nt = 0; nt < 8; ++nt) {{
+      const int col0 = wn0 + nt * 8 + t * 2;
+      if (col0 < {D_IN}) {{
+        if (row0 < valid_m) {{
+          dx_out[(blk_m0 + row0) * {D_IN}LL + col0] = acc[nt][0];
+          if (col0 + 1 < {D_IN}) dx_out[(blk_m0 + row0) * {D_IN}LL + col0 + 1] = acc[nt][1];
+        }}
+        if (row1 < valid_m) {{
+          dx_out[(blk_m0 + row1) * {D_IN}LL + col0] = acc[nt][2];
+          if (col0 + 1 < {D_IN}) dx_out[(blk_m0 + row1) * {D_IN}LL + col0 + 1] = acc[nt][3];
+        }}
+      }}
+    }}"""
+
+    fp16_kernel_src = f"""
+template <int BM, int WARPS_M, int BK>
+__global__ void __launch_bounds__(WARPS_M * {WARPS_N} * 32) {fp16_kname}(
+    int64_t n_nodes,
+    const uint8_t* __restrict__ static_arena,
+    const uint8_t* __restrict__ mlp_wt_arena,
+    uint8_t* __restrict__ dyn_arena,
+    size_t dyn_off_x,
+    size_t dyn_off_dx{e_bias_param}{eatom_param}{etot_param}) {{
+  constexpr int THREADS = WARPS_M * {WARPS_N} * 32;
+  extern __shared__ __half sm_f16[];
+  __half* sm_act = sm_f16;
+  __half* sm_w0 = sm_act + BM * {H};
+  __half* sm_w1 = sm_w0 + BK * {H};
+
+  const int tid = threadIdx.x;
+  const int warp = tid >> 5;
+  const int lane = tid & 31;
+  const int warp_m = warp / {WARPS_N};
+  const int warp_n = warp - warp_m * {WARPS_N};
+  const int wm0 = warp_m * 16;
+  const int wn0 = warp_n * 64;
+  const int g = lane >> 2;
+  const int t = lane & 3;
+  const int row0 = wm0 + g;
+  const int row1 = wm0 + g + 8;
+  const int64_t blk_m0 = static_cast<int64_t>(blockIdx.x) * BM;
+  const int valid_m = static_cast<int>(min(static_cast<int64_t>(BM), n_nodes - blk_m0));
+  if (valid_m <= 0) return;
+
+  auto swz_h = [](int row, int col) -> int {{
+    return (((col >> 3) ^ (row & 7)) << 3) | (col & 7);
+  }};
+
+  // Load X[valid_m, D_IN] FP32 -> sm_act[BM, H] FP16 with zero-padding to D_IN_PAD.
+  const float* __restrict__ x_in = reinterpret_cast<const float*>(dyn_arena + dyn_off_x);
+  constexpr int X_H2 = (BM * {D_IN_PAD}) / 2;
+  for (int i = tid; i < X_H2; i += THREADS) {{
+    const int m = i / ({D_IN_PAD} / 2);
+    const int k2 = (i - m * ({D_IN_PAD} / 2)) * 2;
+    float v0 = 0.0f, v1 = 0.0f;
+    if (m < valid_m) {{
+      if (k2 < {D_IN}) v0 = __ldg(x_in + (blk_m0 + m) * {D_IN}LL + k2);
+      if (k2 + 1 < {D_IN}) v1 = __ldg(x_in + (blk_m0 + m) * {D_IN}LL + k2 + 1);
+    }}
+    *reinterpret_cast<__half2*>(&sm_act[m * {H} + swz_h(m, k2)]) = __float22half2_rn(make_float2(v0, v1));
+  }}
+  __syncthreads();
+
+  auto run_gemm = [&](const __half* __restrict__ W, int K_pad, float acc[8][4]) {{
+    constexpr int W_C8 = (BK * {H}) / 8;
+    auto issue_w = [&](int kb, __half* dst) {{
+      for (int i = tid; i < W_C8; i += THREADS) {{
+        const int kk = i / {H // 8};
+        const int c8 = i - kk * {H // 8};
+        const int gk = kb + kk;
+        __half* dp = dst + kk * {H} + ((c8 ^ (kk & 7)) << 3);
+        if (gk < K_pad) {{
+          {prefix}f16_cp_async_ca_16(dp, W + static_cast<size_t>(gk) * {H} + c8 * 8);
+        }} else {{
+          *reinterpret_cast<float4*>(dp) = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        }}
+      }}
+      {prefix}f16_cp_async_commit();
+    }};
+
+    issue_w(0, sm_w0);
+    {prefix}f16_cp_async_wait<0>();
+    __syncthreads();
+
+    const int a_r = wm0 + (lane & 15);
+    const int a_c_off = (lane >> 4) << 3;
+    const int b_m_idx = lane >> 3;
+    const int b_k_off = ((b_m_idx & 1) << 3) + (lane & 7);
+    const int b_n_off = (b_m_idx >> 1) << 3;
+
+    int cur = 0;
+    for (int kb = 0; kb < K_pad; kb += BK) {{
+      __half* sw_cur = cur ? sm_w1 : sm_w0;
+      __half* sw_nxt = cur ? sm_w0 : sm_w1;
+      if (kb + BK < K_pad) issue_w(kb + BK, sw_nxt);
+
+      #pragma unroll
+      for (int kk = 0; kk < BK; kk += 16) {{
+        if (kb + kk < K_pad) {{
+          uint32_t a0, a1, a2, a3;
+          {prefix}ldmatrix_x4(a0, a1, a2, a3, &sm_act[a_r * {H} + swz_h(a_r, kb + kk + a_c_off)]);
+          uint32_t b_buf[2][4];
+          const int b_k = kk + b_k_off;
+          {prefix}ldmatrix_x4_trans(b_buf[0][0], b_buf[0][1], b_buf[0][2], b_buf[0][3], &sw_cur[b_k * {H} + swz_h(b_k, wn0 + b_n_off)]);
+          #pragma unroll
+          for (int np = 0; np < 4; ++np) {{
+            const int bc = np & 1;
+            const int bn = bc ^ 1;
+            if (np + 1 < 4) {{
+              const int b_n_nxt = wn0 + (np + 1) * 16 + b_n_off;
+              {prefix}ldmatrix_x4_trans(b_buf[bn][0], b_buf[bn][1], b_buf[bn][2], b_buf[bn][3], &sw_cur[b_k * {H} + swz_h(b_k, b_n_nxt)]);
+            }}
+            {prefix}mma_m16n8k16_f32_f16(
+                acc[np * 2 + 0][0], acc[np * 2 + 0][1], acc[np * 2 + 0][2], acc[np * 2 + 0][3],
+                a0, a1, a2, a3, b_buf[bc][0], b_buf[bc][1]);
+            {prefix}mma_m16n8k16_f32_f16(
+                acc[np * 2 + 1][0], acc[np * 2 + 1][1], acc[np * 2 + 1][2], acc[np * 2 + 1][3],
+                a0, a1, a2, a3, b_buf[bc][2], b_buf[bc][3]);
+          }}
+        }}
+      }}
+      if (kb + BK < K_pad) {{
+        {prefix}f16_cp_async_wait<0>();
+        __syncthreads();
+        cur ^= 1;
+      }}
+    }}
+  }};
+
+  __half2 ds_reg[{L - 1}][8][2];
+{chr(10).join(fwd_blocks)}
+{chr(10).join(bwd_blocks)}
+  {{ // Fused FP16 TC Bwd Layer 0 ({H} -> {D_IN})
+    float acc[8][4];
+    #pragma unroll
+    for (int nt = 0; nt < 8; ++nt) {{ acc[nt][0] = 0.0f; acc[nt][1] = 0.0f; acc[nt][2] = 0.0f; acc[nt][3] = 0.0f; }}
+    run_gemm(reinterpret_cast<const __half*>(mlp_wt_arena + {wt_f16_offsets[0]}ULL), {H}, acc);
+{dx_store_code}
+  }}
+}}
+"""
+
+    smem_16 = (16 * H + 2 * 32 * H) * 2
+    smem_32 = (32 * H + 2 * 32 * H) * 2
+    smem_64 = (64 * H + 2 * 32 * H) * 2
+    thr_16 = 1 * WARPS_N * 32
+    thr_32 = 2 * WARPS_N * 32
+    thr_64 = 4 * WARPS_N * 32
+
+    create_setup = "\n".join(
+        [
+            f"  cudaFuncSetAttribute({fp16_kname}<16, 1, 32>, cudaFuncAttributeMaxDynamicSharedMemorySize, {smem_16});",
+            f"  cudaFuncSetAttribute({fp16_kname}<32, 2, 32>, cudaFuncAttributeMaxDynamicSharedMemorySize, {smem_32});",
+            f"  cudaFuncSetAttribute({fp16_kname}<64, 4, 32>, cudaFuncAttributeMaxDynamicSharedMemorySize, {smem_64});",
+        ]
+    )
+
+    k_args = (
+        f"n_nodes, ctx->static_arena, ctx->mlp_wt_arena, ctx->dynamic_arena, "
+        f"ctx->dyn_offsets[{dyn_slot_id[match.x_step]}], "
+        f"ctx->dyn_offsets[{dyn_slot_id[match.dx_step]}]"
+        f"{e_bias_ptr}{eatom_ptr}" + (f", {etot_ptr}" if has_etot else "")
+    )
+    etot_zero_stmt = (
+        f"    cudaMemsetAsync({etot_ptr}, 0, sizeof({ea_ctype}), stream);\n"
+        if has_etot
+        else ""
+    )
+    eval_launch = f"""  {{
+    const int64_t n_nodes = ctx->sym_extents[{n_sym_id}];
+{etot_zero_stmt}    if (n_nodes > 0) {{
+      if (n_nodes <= 1536) {{
+        {fp16_kname}<16, 1, 32><<<static_cast<int>((n_nodes + 15LL) / 16LL), {thr_16}, {smem_16}, stream>>>({k_args});
+      }} else if (n_nodes <= 6144) {{
+        {fp16_kname}<32, 2, 32><<<static_cast<int>((n_nodes + 31LL) / 32LL), {thr_32}, {smem_32}, stream>>>({k_args});
+      }} else {{
+        {fp16_kname}<64, 4, 32><<<static_cast<int>((n_nodes + 63LL) / 64LL), {thr_64}, {smem_64}, stream>>>({k_args});
+      }}
+    }}
+  }}"""
+
+    return (
+        ptx_helpers + fp16_kernel_src,
+        create_setup,
+        "\n".join(load_stmts),
+        eval_launch,
+        wt_arena_bytes,
+        0,
         H,
     )
