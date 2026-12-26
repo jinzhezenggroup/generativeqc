@@ -2658,14 +2658,18 @@ def emit_fused_fp16_mlp_kernels(
     dyn_slot_id: dict[int, int],
     n_sym_id: int,
     max_smem_per_block: int = 101376,
+    x_is_fp16: bool = False,
+    fp16_acc: bool = False,
 ) -> tuple[str, str, str, str, int, int, int]:
     """Emit load-time FP16 weight packing + single-kernel Tensor Core MMA residual-MLP.
 
-    Uses ``ldmatrix.sync.aligned.m8n8.x4[.trans]`` + ``mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32``
-    with XOR-swizzled bank-conflict-free SMEM and ``cp.async`` double-buffered weights
-    to fuse all ``2L`` forward+backward GEMMs, SiLU activations, residual connections,
-    and the scalar output head + energy reduction into ONE kernel with ZERO intermediate
-    HBM traffic and ZERO cuBLAS calls (requires ``sm_80+``).
+    Uses ``ldmatrix.sync.aligned.m8n8.x4[.trans]`` + ``mma.sync.aligned.m16n8k16``
+    (FP32-accumulate by default, or FP16-accumulate when ``fp16_acc=True`` for 2x
+    GeForce Tensor Core throughput) with XOR-swizzled bank-conflict-free SMEM and
+    ``cp.async`` double-buffered weights to fuse all ``2L`` forward+backward GEMMs,
+    SiLU activations, residual connections, and the scalar output head + energy
+    reduction into ONE kernel with ZERO intermediate HBM traffic and ZERO cuBLAS
+    calls (requires ``sm_80+``).
     """
     H = match.hidden_width
     D_IN = match.d_in
@@ -2807,6 +2811,18 @@ __device__ __forceinline__ void {prefix}mma_m16n8k16_f32_f16(
       : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 #endif
 }}
+__device__ __forceinline__ void {prefix}mma_m16n8k16_f16_f16(
+    uint32_t& d0, uint32_t& d1,
+    uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+    uint32_t b0, uint32_t b1) {{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  asm volatile(
+      "mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 "
+      "{{%0, %1}}, {{%2, %3, %4, %5}}, {{%6, %7}}, {{%0, %1}};\\n"
+      : "+r"(d0), "+r"(d1)
+      : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+#endif
+}}
 
 __global__ void __launch_bounds__(256) {pack_w_kname}(
     const float* __restrict__ src_w, __half* __restrict__ dst_w, int k_in, int k_pad, int n_out) {{
@@ -2835,20 +2851,44 @@ __global__ void __launch_bounds__(256) {pack_wt_kname}(
         b_off = static_offsets[ly.bias_step]
         w_off = w_f16_offsets[l_idx]
         is_last = l_idx == L - 1
-        fwd_blocks.append(f"  {{ // Fused FP16 TC Fwd Layer {l_idx} ({k_pad} -> {H})")
-        fwd_blocks.append(
-            f"    float acc[MTILES][8][4];\n"
-            f"    const float2* __restrict__ b2_p = reinterpret_cast<const float2*>(static_arena + {b_off}ULL);\n"
-            f"    #pragma unroll\n"
-            f"    for (int nt = 0; nt < 8; ++nt) {{\n"
-            f"      const float2 bv = __ldg(b2_p + ((wn0 + nt * 8) >> 1) + t);\n"
-            f"      #pragma unroll\n"
-            f"      for (int mt = 0; mt < MTILES; ++mt) {{\n"
-            f"        acc[mt][nt][0] = bv.x; acc[mt][nt][1] = bv.y; acc[mt][nt][2] = bv.x; acc[mt][nt][3] = bv.y;\n"
-            f"      }}\n"
-            f"    }}\n"
-            f"    run_gemm(reinterpret_cast<const __half*>(mlp_wt_arena + {w_off}ULL), {k_pad}, acc);"
-        )
+        if fp16_acc:
+            fwd_blocks.append(
+                f"  {{ // Fused FP16-acc TC Fwd Layer {l_idx} ({k_pad} -> {H})"
+            )
+            fwd_blocks.append(
+                f"    uint32_t acc[MTILES][8][2];\n"
+                f"    const float2* __restrict__ b2_p = reinterpret_cast<const float2*>(static_arena + {b_off}ULL);\n"
+                f"    #pragma unroll\n"
+                f"    for (int nt = 0; nt < 8; ++nt) {{\n"
+                f"      const uint32_t bh = h2_to_u32(__float22half2_rn(__ldg(b2_p + ((wn0 + nt * 8) >> 1) + t)));\n"
+                f"      #pragma unroll\n"
+                f"      for (int mt = 0; mt < MTILES; ++mt) {{ acc[mt][nt][0] = bh; acc[mt][nt][1] = bh; }}\n"
+                f"    }}\n"
+                f"    run_gemm(reinterpret_cast<const __half*>(mlp_wt_arena + {w_off}ULL), {k_pad}, acc);"
+            )
+            z_unpack = (
+                "        const float2 z01 = u32_to_f2(acc[mt][nt][0]);\n"
+                "        const float2 z23 = u32_to_f2(acc[mt][nt][1]);\n"
+                "        const float z0 = z01.x, z1 = z01.y, z2 = z23.x, z3 = z23.y;\n"
+            )
+        else:
+            fwd_blocks.append(
+                f"  {{ // Fused FP16 TC Fwd Layer {l_idx} ({k_pad} -> {H})"
+            )
+            fwd_blocks.append(
+                f"    float acc[MTILES][8][4];\n"
+                f"    const float2* __restrict__ b2_p = reinterpret_cast<const float2*>(static_arena + {b_off}ULL);\n"
+                f"    #pragma unroll\n"
+                f"    for (int nt = 0; nt < 8; ++nt) {{\n"
+                f"      const float2 bv = __ldg(b2_p + ((wn0 + nt * 8) >> 1) + t);\n"
+                f"      #pragma unroll\n"
+                f"      for (int mt = 0; mt < MTILES; ++mt) {{\n"
+                f"        acc[mt][nt][0] = bv.x; acc[mt][nt][1] = bv.y; acc[mt][nt][2] = bv.x; acc[mt][nt][3] = bv.y;\n"
+                f"      }}\n"
+                f"    }}\n"
+                f"    run_gemm(reinterpret_cast<const __half*>(mlp_wt_arena + {w_off}ULL), {k_pad}, acc);"
+            )
+            z_unpack = "        const float z0 = acc[mt][nt][0], z1 = acc[mt][nt][1], z2 = acc[mt][nt][2], z3 = acc[mt][nt][3];\n"
         fwd_blocks.append("    __syncthreads();")
         if not is_last:
             res_body = (
@@ -2870,7 +2910,7 @@ __global__ void __launch_bounds__(256) {pack_wt_kname}(
                 f"      #pragma unroll\n"
                 f"      for (int nt = 0; nt < 8; ++nt) {{\n"
                 f"{res_body}"
-                f"        const float z0 = acc[mt][nt][0], z1 = acc[mt][nt][1], z2 = acc[mt][nt][2], z3 = acc[mt][nt][3];\n"
+                f"{z_unpack}"
                 f"        const float s0 = __fdividef(1.0f, 1.0f + __expf(-z0));\n"
                 f"        const float s1 = __fdividef(1.0f, 1.0f + __expf(-z1));\n"
                 f"        const float s2 = __fdividef(1.0f, 1.0f + __expf(-z2));\n"
@@ -2913,7 +2953,7 @@ __global__ void __launch_bounds__(256) {pack_wt_kname}(
                 f"        const int idx2 = ((wn0 + nt * 8) >> 1) + t;\n"
                 f"        const float2 wo = __ldg(wo2_p + idx2);\n"
                 f"        const float2 wb = __ldg(wb2_p + idx2);\n"
-                f"        const float z0 = acc[mt][nt][0], z1 = acc[mt][nt][1], z2 = acc[mt][nt][2], z3 = acc[mt][nt][3];\n"
+                f"{z_unpack}"
                 f"        const float s0 = __fdividef(1.0f, 1.0f + __expf(-z0));\n"
                 f"        const float s1 = __fdividef(1.0f, 1.0f + __expf(-z1));\n"
                 f"        const float s2 = __fdividef(1.0f, 1.0f + __expf(-z2));\n"
@@ -2936,7 +2976,7 @@ __global__ void __launch_bounds__(256) {pack_wt_kname}(
                 f"      }}\n"
                 f"    }}\n"
                 f"    __syncthreads();\n"
-                f"    if (tid < (BM <= 32 ? 32 : BM)) {{\n"
+                f"    if (tid < ((BM + 31) & ~31)) {{\n"
                 f"      double ea_d = 0.0;\n"
                 f"      if (tid < valid_m) {{\n"
                 f"        const int64_t node_i = blk_m0 + tid;\n"
@@ -2967,6 +3007,67 @@ __global__ void __launch_bounds__(256) {pack_wt_kname}(
         ly = match.layers[l_idx]
         prev_ly = match.layers[l_idx - 1]
         wt_off = wt_f16_offsets[l_idx]
+        if fp16_acc:
+            bwd_blocks.append(
+                f"  {{ // Fused FP16-acc TC Bwd Layer {l_idx} ({H} -> {H})"
+            )
+            bwd_blocks.append("    uint32_t acc[MTILES][8][2];")
+            if ly.has_residual:
+                if l_idx == L - 1:
+                    wbwd_off = static_offsets[match.w_out_bwd_step]
+                    bwd_blocks.append(
+                        f"    const float2* __restrict__ wb2_p = reinterpret_cast<const float2*>(static_arena + {wbwd_off}ULL);\n"
+                        f"    #pragma unroll\n"
+                        f"    for (int nt = 0; nt < 8; ++nt) {{\n"
+                        f"      const uint32_t wbh = h2_to_u32(__float22half2_rn(__ldg(wb2_p + ((wn0 + nt * 8) >> 1) + t)));\n"
+                        f"      #pragma unroll\n"
+                        f"      for (int mt = 0; mt < MTILES; ++mt) {{ acc[mt][nt][0] = wbh; acc[mt][nt][1] = wbh; }}\n"
+                        f"    }}"
+                    )
+                else:
+                    bwd_blocks.append(
+                        f"    #pragma unroll\n"
+                        f"    for (int mt = 0; mt < MTILES; ++mt)\n"
+                        f"      #pragma unroll\n"
+                        f"      for (int nt = 0; nt < 8; ++nt) {{\n"
+                        f"        acc[mt][nt][0] = h2_to_u32(ds_reg[{l_idx}][mt][nt][0]);\n"
+                        f"        acc[mt][nt][1] = h2_to_u32(ds_reg[{l_idx}][mt][nt][1]);\n"
+                        f"      }}"
+                    )
+            else:
+                bwd_blocks.append(
+                    "    #pragma unroll\n"
+                    "    for (int mt = 0; mt < MTILES; ++mt)\n"
+                    "      #pragma unroll\n"
+                    "      for (int nt = 0; nt < 8; ++nt) { acc[mt][nt][0] = 0u; acc[mt][nt][1] = 0u; }"
+                )
+            save_skip = (
+                f"        ds_reg[{l_idx - 1}][mt][nt][0] = h01;\n"
+                f"        ds_reg[{l_idx - 1}][mt][nt][1] = h23;\n"
+                if prev_ly.has_residual
+                else ""
+            )
+            bwd_blocks.append(
+                f"    run_gemm(reinterpret_cast<const __half*>(mlp_wt_arena + {wt_off}ULL), {H}, acc);\n"
+                f"    __syncthreads();\n"
+                f"    #pragma unroll\n"
+                f"    for (int mt = 0; mt < MTILES; ++mt) {{\n"
+                f"      const int r0_m = row0 + mt * 16;\n"
+                f"      const int r1_m = row1 + mt * 16;\n"
+                f"      #pragma unroll\n"
+                f"      for (int nt = 0; nt < 8; ++nt) {{\n"
+                f"        const __half2 h01 = *reinterpret_cast<const __half2*>(&acc[mt][nt][0]);\n"
+                f"        const __half2 h23 = *reinterpret_cast<const __half2*>(&acc[mt][nt][1]);\n"
+                f"        const int col0 = wn0 + nt * 8 + t * 2;\n"
+                f"        *reinterpret_cast<__half2*>(&sm_act[r0_m * {H} + swz_h(r0_m, col0)]) = __hmul2(h01, ds_reg[{l_idx - 1}][mt][nt][0]);\n"
+                f"        *reinterpret_cast<__half2*>(&sm_act[r1_m * {H} + swz_h(r1_m, col0)]) = __hmul2(h23, ds_reg[{l_idx - 1}][mt][nt][1]);\n"
+                f"{save_skip}"
+                f"      }}\n"
+                f"    }}\n"
+                f"    __syncthreads();"
+            )
+            bwd_blocks.append("  }")
+            continue
         bwd_blocks.append(f"  {{ // Fused FP16 TC Bwd Layer {l_idx} ({H} -> {H})")
         bwd_blocks.append("    float acc[MTILES][8][4];")
         if ly.has_residual:
@@ -3032,7 +3133,101 @@ __global__ void __launch_bounds__(256) {pack_wt_kname}(
         bwd_blocks.append("  }")
 
     fp16_kname = f"{prefix}fused_mlp_fp16_mma"
-    dx_store_code = f"""    float* __restrict__ dx_out = reinterpret_cast<float*>(dyn_arena + dyn_off_dx);
+    x_load_code = (
+        f"""  // Load X[valid_m, D_IN] FP16 -> sm_act[BM, H] FP16 with zero-padding to D_IN_PAD.
+  const __half* __restrict__ x_in = reinterpret_cast<const __half*>(dyn_arena + dyn_off_x);
+  constexpr int X_H2 = (BM * {D_IN_PAD}) / 2;
+  for (int i = tid; i < X_H2; i += THREADS) {{
+    const int m = i / ({D_IN_PAD} / 2);
+    const int k2 = (i - m * ({D_IN_PAD} / 2)) * 2;
+    __half h0 = __float2half_rn(0.0f), h1 = __float2half_rn(0.0f);
+    if (m < valid_m) {{
+      if (k2 < {D_IN}) h0 = __ldg(x_in + (blk_m0 + m) * {D_IN}LL + k2);
+      if (k2 + 1 < {D_IN}) h1 = __ldg(x_in + (blk_m0 + m) * {D_IN}LL + k2 + 1);
+    }}
+    *reinterpret_cast<__half2*>(&sm_act[m * {H} + swz_h(m, k2)]) = __halves2half2(h0, h1);
+  }}"""
+        if x_is_fp16
+        else f"""  // Load X[valid_m, D_IN] FP32 -> sm_act[BM, H] FP16 with zero-padding to D_IN_PAD.
+  const float* __restrict__ x_in = reinterpret_cast<const float*>(dyn_arena + dyn_off_x);
+  constexpr int X_H2 = (BM * {D_IN_PAD}) / 2;
+  for (int i = tid; i < X_H2; i += THREADS) {{
+    const int m = i / ({D_IN_PAD} / 2);
+    const int k2 = (i - m * ({D_IN_PAD} / 2)) * 2;
+    float v0 = 0.0f, v1 = 0.0f;
+    if (m < valid_m) {{
+      if (k2 < {D_IN}) v0 = __ldg(x_in + (blk_m0 + m) * {D_IN}LL + k2);
+      if (k2 + 1 < {D_IN}) v1 = __ldg(x_in + (blk_m0 + m) * {D_IN}LL + k2 + 1);
+    }}
+    *reinterpret_cast<__half2*>(&sm_act[m * {H} + swz_h(m, k2)]) = __float22half2_rn(make_float2(v0, v1));
+  }}"""
+    )
+    run_gemm_sig = (
+        "auto run_gemm = [&](const __half* __restrict__ W, int K_pad, uint32_t acc[MTILES][8][2]) {"
+        if fp16_acc
+        else "auto run_gemm = [&](const __half* __restrict__ W, int K_pad, float acc[MTILES][8][4]) {"
+    )
+    mma_pair_code = (
+        f"""              {prefix}mma_m16n8k16_f16_f16(
+                  acc[mt][np * 2 + 0][0], acc[mt][np * 2 + 0][1],
+                  a_reg[mt][0], a_reg[mt][1], a_reg[mt][2], a_reg[mt][3], b_buf[bc][0], b_buf[bc][1]);
+              {prefix}mma_m16n8k16_f16_f16(
+                  acc[mt][np * 2 + 1][0], acc[mt][np * 2 + 1][1],
+                  a_reg[mt][0], a_reg[mt][1], a_reg[mt][2], a_reg[mt][3], b_buf[bc][2], b_buf[bc][3]);"""
+        if fp16_acc
+        else f"""              {prefix}mma_m16n8k16_f32_f16(
+                  acc[mt][np * 2 + 0][0], acc[mt][np * 2 + 0][1], acc[mt][np * 2 + 0][2], acc[mt][np * 2 + 0][3],
+                  a_reg[mt][0], a_reg[mt][1], a_reg[mt][2], a_reg[mt][3], b_buf[bc][0], b_buf[bc][1]);
+              {prefix}mma_m16n8k16_f32_f16(
+                  acc[mt][np * 2 + 1][0], acc[mt][np * 2 + 1][1], acc[mt][np * 2 + 1][2], acc[mt][np * 2 + 1][3],
+                  a_reg[mt][0], a_reg[mt][1], a_reg[mt][2], a_reg[mt][3], b_buf[bc][2], b_buf[bc][3]);"""
+    )
+    acc_helpers = (
+        "  auto h2_to_u32 = [](__half2 h) -> uint32_t { return *reinterpret_cast<uint32_t*>(&h); };\n"
+        "  auto u32_to_f2 = [](uint32_t u) -> float2 { return __half22float2(*reinterpret_cast<__half2*>(&u)); };\n"
+        if fp16_acc
+        else ""
+    )
+    bwd0_block = (
+        f"""  {{ // Fused FP16-acc TC Bwd Layer 0 ({H} -> {D_IN})
+    uint32_t acc[MTILES][8][2];
+    #pragma unroll
+    for (int mt = 0; mt < MTILES; ++mt)
+      #pragma unroll
+      for (int nt = 0; nt < 8; ++nt) {{ acc[mt][nt][0] = 0u; acc[mt][nt][1] = 0u; }}
+    run_gemm(reinterpret_cast<const __half*>(mlp_wt_arena + {wt_f16_offsets[0]}ULL), {H}, acc);
+    float* __restrict__ dx_out = reinterpret_cast<float*>(dyn_arena + dyn_off_dx);
+    #pragma unroll
+    for (int mt = 0; mt < MTILES; ++mt) {{
+      const int r0_m = row0 + mt * 16;
+      const int r1_m = row1 + mt * 16;
+      #pragma unroll
+      for (int nt = 0; nt < 8; ++nt) {{
+        const int col0 = wn0 + nt * 8 + t * 2;
+        if (col0 < {D_IN}) {{
+          const float2 v01 = u32_to_f2(acc[mt][nt][0]);
+          const float2 v23 = u32_to_f2(acc[mt][nt][1]);
+          if (r0_m < valid_m) {{
+            dx_out[(blk_m0 + r0_m) * {D_IN}LL + col0] = v01.x;
+            if (col0 + 1 < {D_IN}) dx_out[(blk_m0 + r0_m) * {D_IN}LL + col0 + 1] = v01.y;
+          }}
+          if (r1_m < valid_m) {{
+            dx_out[(blk_m0 + r1_m) * {D_IN}LL + col0] = v23.x;
+            if (col0 + 1 < {D_IN}) dx_out[(blk_m0 + r1_m) * {D_IN}LL + col0 + 1] = v23.y;
+          }}
+        }}
+      }}
+    }}
+  }}"""
+        if fp16_acc
+        else f"""  {{ // Fused FP16 TC Bwd Layer 0 ({H} -> {D_IN})
+    float acc[MTILES][8][4];
+    #pragma unroll
+    for (int mt = 0; mt < MTILES; ++mt)
+      #pragma unroll
+      for (int nt = 0; nt < 8; ++nt) {{ acc[mt][nt][0] = 0.0f; acc[mt][nt][1] = 0.0f; acc[mt][nt][2] = 0.0f; acc[mt][nt][3] = 0.0f; }}
+    run_gemm(reinterpret_cast<const __half*>(mlp_wt_arena + {wt_f16_offsets[0]}ULL), {H}, acc);
+    float* __restrict__ dx_out = reinterpret_cast<float*>(dyn_arena + dyn_off_dx);
     #pragma unroll
     for (int mt = 0; mt < MTILES; ++mt) {{
       const int r0_m = row0 + mt * 16;
@@ -3051,7 +3246,9 @@ __global__ void __launch_bounds__(256) {pack_wt_kname}(
           }}
         }}
       }}
-    }}"""
+    }}
+  }}"""
+    )
 
     fp16_kernel_src = f"""
 template <int BM, int WARPS_M, int BK, int MTILES = 1>
@@ -3087,22 +3284,10 @@ __global__ void __launch_bounds__(WARPS_M * {WARPS_N} * 32) {fp16_kname}(
     return (((col >> 3) ^ (row & 7)) << 3) | (col & 7);
   }};
 
-  // Load X[valid_m, D_IN] FP32 -> sm_act[BM, H] FP16 with zero-padding to D_IN_PAD.
-  const float* __restrict__ x_in = reinterpret_cast<const float*>(dyn_arena + dyn_off_x);
-  constexpr int X_H2 = (BM * {D_IN_PAD}) / 2;
-  for (int i = tid; i < X_H2; i += THREADS) {{
-    const int m = i / ({D_IN_PAD} / 2);
-    const int k2 = (i - m * ({D_IN_PAD} / 2)) * 2;
-    float v0 = 0.0f, v1 = 0.0f;
-    if (m < valid_m) {{
-      if (k2 < {D_IN}) v0 = __ldg(x_in + (blk_m0 + m) * {D_IN}LL + k2);
-      if (k2 + 1 < {D_IN}) v1 = __ldg(x_in + (blk_m0 + m) * {D_IN}LL + k2 + 1);
-    }}
-    *reinterpret_cast<__half2*>(&sm_act[m * {H} + swz_h(m, k2)]) = __float22half2_rn(make_float2(v0, v1));
-  }}
+{x_load_code}
   __syncthreads();
 
-  auto run_gemm = [&](const __half* __restrict__ W, int K_pad, float acc[MTILES][8][4]) {{
+  {run_gemm_sig}
     constexpr int W_C8 = (BK * {H}) / 8;
     auto issue_w = [&](int kb, __half* dst) {{
       for (int i = tid; i < W_C8; i += THREADS) {{
@@ -3157,12 +3342,7 @@ __global__ void __launch_bounds__(WARPS_M * {WARPS_N} * 32) {fp16_kname}(
             }}
             #pragma unroll
             for (int mt = 0; mt < MTILES; ++mt) {{
-              {prefix}mma_m16n8k16_f32_f16(
-                  acc[mt][np * 2 + 0][0], acc[mt][np * 2 + 0][1], acc[mt][np * 2 + 0][2], acc[mt][np * 2 + 0][3],
-                  a_reg[mt][0], a_reg[mt][1], a_reg[mt][2], a_reg[mt][3], b_buf[bc][0], b_buf[bc][1]);
-              {prefix}mma_m16n8k16_f32_f16(
-                  acc[mt][np * 2 + 1][0], acc[mt][np * 2 + 1][1], acc[mt][np * 2 + 1][2], acc[mt][np * 2 + 1][3],
-                  a_reg[mt][0], a_reg[mt][1], a_reg[mt][2], a_reg[mt][3], b_buf[bc][2], b_buf[bc][3]);
+{mma_pair_code}
             }}
           }}
         }}
@@ -3175,30 +3355,28 @@ __global__ void __launch_bounds__(WARPS_M * {WARPS_N} * 32) {fp16_kname}(
     }}
   }};
 
-  __half2 ds_reg[{L - 1}][MTILES][8][2];
+{acc_helpers}  __half2 ds_reg[{L - 1}][MTILES][8][2];
 {chr(10).join(fwd_blocks)}
 {chr(10).join(bwd_blocks)}
-  {{ // Fused FP16 TC Bwd Layer 0 ({H} -> {D_IN})
-    float acc[MTILES][8][4];
-    #pragma unroll
-    for (int mt = 0; mt < MTILES; ++mt)
-      #pragma unroll
-      for (int nt = 0; nt < 8; ++nt) {{ acc[mt][nt][0] = 0.0f; acc[mt][nt][1] = 0.0f; acc[mt][nt][2] = 0.0f; acc[mt][nt][3] = 0.0f; }}
-    run_gemm(reinterpret_cast<const __half*>(mlp_wt_arena + {wt_f16_offsets[0]}ULL), {H}, acc);
-{dx_store_code}
-  }}
+{bwd0_block}
 }}
 """
 
-    # Multi-M-tile (MTILES=2, WM=32) FP16 TC dispatch for large N (>6144):
-    # - For H <= 192 (WARPS_N <= 3): <128, 4, 32, 2> (384 thr, 0 spills, 2.0x lower weight L2 traffic!)
-    # - For H >= 256 (WARPS_N == 4): <64, 4, 32, 1> (BK=32 minimizes __syncthreads & maximizes L2 reuse)
+    # Multi-M-tile / wave-balanced FP16 TC dispatch for large N (>6144):
+    # - For H <= 192 (WARPS_N <= 3): <128, 4, 32, 2> (384 thr, 0 spills, 2x lower weight L2 traffic)
+    # - For H >= 256 (WARPS_N == 4): <80, 5, 16/32, 1> (640 thr = 20 warps/SM, 25% less weight L2
+    #   traffic and avoids 7th-wave tail quantization on 170-SM GPUs for N~65k; uses BK=32 under
+    #   fp16_acc and BK=16 under fp32_acc to keep register spill minimal).
     smem_16 = (16 * H + 2 * 32 * H) * 2
     smem_32 = (32 * H + 2 * 32 * H) * 2
     thr_16 = 1 * WARPS_N * 32
     thr_32 = 2 * WARPS_N * 32
     if 4 * WARPS_N * 32 <= 384 and ((128 * H + 2 * 32 * H) * 2 <= max_smem_per_block):
         bm_lg, wm_lg, bk_lg, mt_lg = 128, 4, 32, 2
+    elif 5 * WARPS_N * 32 <= 1024 and (
+        (80 * H + 2 * (32 if fp16_acc else 16) * H) * 2 <= max_smem_per_block
+    ):
+        bm_lg, wm_lg, bk_lg, mt_lg = 80, 5, (32 if fp16_acc else 16), 1
     else:
         bm_lg, wm_lg, bk_lg, mt_lg = 64, 4, 32, 1
     smem_lg = (bm_lg * H + 2 * bk_lg * H) * 2
