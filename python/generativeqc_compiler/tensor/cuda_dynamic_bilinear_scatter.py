@@ -64,6 +64,7 @@ class BilinearSplineScatterMatch:
     db_step: int | None
     dh_table_step: int | None
     absorbed_steps: frozenset[int]
+    dacc_layout: str = "contiguous"
 
 
 def _unwrap_virtual_unary(
@@ -474,8 +475,48 @@ def match_bilinear_spline_scatter_regions(
             SymDim(None, n_c),
         ):
             continue
+        dacc_layout = "contiguous"
         if plan.steps[dacc_step].virtual:
-            continue
+            # Unwrap zero-copy virtual reshape / (0,2,1) transpose / (0,2)
+            # broadcast views onto their materialized base buffer so cleaner
+            # AD graphs without redundant identity adds still fuse into BSS.
+            dacc_st = plan.steps[dacc_step]
+            dacc_node = dacc_st.node
+            if (
+                dacc_node.op == "reshape"
+                and len(dacc_st.inputs) == 1
+                and not plan.steps[dacc_st.inputs[0]].virtual
+                and sym_shapes[dacc_st.inputs[0]]
+                == (SymDim("N", 1), SymDim(None, n_m), SymDim(None, n_c))
+            ):
+                if consumers[dacc_step] == {bwd_select_step}:
+                    bwd_internal.add(dacc_step)
+                dacc_step = dacc_st.inputs[0]
+            elif (
+                dacc_node.op == "transpose"
+                and tuple(dacc_node.attrs.get("axes", ())) == (0, 2, 1)
+                and len(dacc_st.inputs) == 1
+                and not plan.steps[dacc_st.inputs[0]].virtual
+                and sym_shapes[dacc_st.inputs[0]]
+                == (SymDim("N", 1), SymDim(None, n_c), SymDim(None, n_m))
+            ):
+                if consumers[dacc_step] == {bwd_select_step}:
+                    bwd_internal.add(dacc_step)
+                dacc_step = dacc_st.inputs[0]
+                dacc_layout = "transposed"
+            elif (
+                dacc_node.op == "broadcast"
+                and tuple(dacc_node.attrs.get("axes", ())) == (0, 2)
+                and len(dacc_st.inputs) == 1
+                and not plan.steps[dacc_st.inputs[0]].virtual
+                and sym_shapes[dacc_st.inputs[0]] == (SymDim("N", 1), SymDim(None, n_c))
+            ):
+                if consumers[dacc_step] == {bwd_select_step}:
+                    bwd_internal.add(dacc_step)
+                dacc_step = dacc_st.inputs[0]
+                dacc_layout = "broadcast_m"
+            else:
+                continue
         bwd_internal.add(bwd_select_step)
 
         # Find all consumers of bwd_select_step to match db_step and optional dh_table_step.
@@ -724,6 +765,7 @@ def match_bilinear_spline_scatter_regions(
             db_step=db_step,
             dh_table_step=dh_table_step,
             absorbed_steps=frozenset(absorbed),
+            dacc_layout=dacc_layout,
         )
         matches.append(match)
         claimed_steps |= touch_set
@@ -936,6 +978,28 @@ def emit_bilinear_spline_scatter_kernels(
 
     n_slots_red = max(1, (1 if has_dx else 0) + (n_m if has_db else 0))
 
+    def _dacc_load_block(node_expr: str) -> str:
+        if m.dacc_layout == "transposed":
+            return (
+                f"    const {ty}* in_i = d_dAcc + ({node_expr}) * (static_cast<int64_t>(kC) * kM) + tid * kM;\n"
+                f"    #pragma unroll\n"
+                f"    for (int m = 0; m < kM; ++m) dacc[m] = __ldg(in_i + m);"
+            )
+        if m.dacc_layout == "broadcast_m":
+            return (
+                f"    const {ty} dacc_v = __ldg(d_dAcc + ({node_expr}) * kC + tid);\n"
+                f"    #pragma unroll\n"
+                f"    for (int m = 0; m < kM; ++m) dacc[m] = dacc_v;"
+            )
+        return (
+            f"    const {ty}* in_i = d_dAcc + ({node_expr}) * (static_cast<int64_t>(kM) * kC) + tid;\n"
+            f"    #pragma unroll\n"
+            f"    for (int m = 0; m < kM; ++m) dacc[m] = __ldg(in_i + m * kC);"
+        )
+
+    dacc_load_csr = _dacc_load_block("i")
+    dacc_load_edge = _dacc_load_block("dst")
+
     return f"""
 __global__ void __launch_bounds__({nt}) {prefix}bss_{mid}_fwd_csr(
     int64_t n_nodes,
@@ -1031,9 +1095,7 @@ __global__ void __launch_bounds__({nt}) {prefix}bss_{mid}_bwd_csr(
   const int32_t end = d_row_ptr[i + 1];
   {ty} dacc[kM];
   if (tid < kC) {{
-    const {ty}* in_i = d_dAcc + i * (static_cast<int64_t>(kM) * kC) + tid;
-    #pragma unroll
-    for (int m = 0; m < kM; ++m) dacc[m] = __ldg(in_i + m * kC);
+{dacc_load_csr}
   }} else {{
     #pragma unroll
     for (int m = 0; m < kM; ++m) dacc[m] = static_cast<{ty}>(0);
@@ -1070,9 +1132,7 @@ __global__ void __launch_bounds__({nt}) {prefix}bss_{mid}_bwd_edge(
   const bool valid_dst = (dst >= 0 && dst < n_nodes);
   {ty} dacc[kM];
   if (tid < kC && valid_dst) {{
-    const {ty}* in_i = d_dAcc + dst * (static_cast<int64_t>(kM) * kC) + tid;
-    #pragma unroll
-    for (int m = 0; m < kM; ++m) dacc[m] = __ldg(in_i + m * kC);
+{dacc_load_edge}
   }} else {{
     #pragma unroll
     for (int m = 0; m < kM; ++m) dacc[m] = static_cast<{ty}>(0);
