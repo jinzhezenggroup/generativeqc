@@ -1104,13 +1104,37 @@ def plan_cuda(
             and any(virtual[child] for child in operands)
         )
         disabled_gemm_steps = mixed_accumulation_steps | streamed_gemm_steps
-        reads = []
+        reads: list[set[int]] = []
+        # Track flat-index-preserving vs non-flat materialized reads per step
+        # so in-place donation can safely cross virtual ELEMENTWISE chains and
+        # coexist with virtual views (broadcast, transpose, slice, etc.) on
+        # sibling operands while rejecting any cross-element aliasing hazard
+        # such as add(x, transpose(x)).
+        flat_reads: list[tuple[int, ...]] = []
+        nonflat_reads: list[set[int]] = []
         last = [len(nodes) if i in pinned else i for i in range(len(nodes))]
-        for i, (_, operands) in enumerate(nodes):
-            leaves = set()
+        for i, (node, operands) in enumerate(nodes):
+            leaves: set[int] = set()
             for child in operands:
                 leaves.update(reads[child] if virtual[child] else (child,))
             reads.append(leaves)
+            if node.op in ELEMENTWISE:
+                ordered_flat: list[int] = []
+                nonflat: set[int] = set()
+                for child in operands:
+                    if not virtual[child]:
+                        if child not in ordered_flat:
+                            ordered_flat.append(child)
+                    else:
+                        for leaf in flat_reads[child]:
+                            if leaf not in ordered_flat:
+                                ordered_flat.append(leaf)
+                        nonflat.update(nonflat_reads[child])
+                flat_reads.append(tuple(ordered_flat))
+                nonflat_reads.append(nonflat)
+            else:
+                flat_reads.append(())
+                nonflat_reads.append(set(leaves))
             if not virtual[i]:
                 for child in leaves:
                     last[child] = max(last[child], i)
@@ -1143,13 +1167,17 @@ def plan_cuda(
                 offsets[i] = -1
             else:
                 size = aligned(node.spec.size * node.spec.itemsize)
-                if (
-                    schedule.inplace_donation
-                    and size
-                    and node.op in ELEMENTWISE
-                    and all(not virtual[child] for child in operands)
-                ):
-                    for child in operands:
+                if schedule.inplace_donation and size and node.op in ELEMENTWISE:
+                    # A materialized leaf is alias-safe for in-place donation
+                    # when every path from step i to that leaf stays inside
+                    # flat-index ELEMENTWISE ops (never crossing transpose,
+                    # slice, broadcast, reshape, gather, concat, or reductions).
+                    # Because ELEMENTWISE virtual nodes are not in storage_views,
+                    # every such leaf is also directly in op.reads for
+                    # storage_analysis().
+                    for child in flat_reads[i]:
+                        if child in nonflat_reads[i]:
+                            continue
                         child_node = nodes[child][0]
                         if (
                             child in active
@@ -1176,6 +1204,11 @@ def plan_cuda(
                         free.pop(j)
                         if length > size:
                             free.append((start + size, length - size))
+                    elif size and free and free[-1][0] + free[-1][1] == capacity:
+                        # Reuse a coalesced free region at the arena tail
+                        # instead of abandoning it as a hole below capacity.
+                        start, _ = free.pop()
+                        capacity = checked_size(start + size, "tensor arena bytes")
                     else:
                         start = capacity
                         capacity = checked_size(capacity + size, "tensor arena bytes")
