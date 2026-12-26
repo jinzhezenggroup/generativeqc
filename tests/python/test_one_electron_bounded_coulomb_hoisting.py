@@ -102,7 +102,20 @@ extern "C" void eval_boys_8(double t, double* out) { boys_values<8>(t, out); }
         fn = getattr(lib, f"eval_boys_{order}")
         fn.argtypes = [ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
         out = (ctypes.c_double * (order + 1))()
-        for t in (0.0, 1e-9, 0.5, 5.0, 19.999, 20.0, 20.001, 50.0, 500.0, 1e6):
+        for t in (
+            0.0,
+            1e-9,
+            0.5,
+            5.0,
+            19.999,
+            20.0,
+            20.001,
+            50.0,
+            500.0,
+            1e6,
+            1e308,
+            float(np.finfo(np.float64).max),
+        ):
             fn(t, out)
             ref = _reference_boys(order, t)
             np.testing.assert_allclose(
@@ -112,14 +125,20 @@ extern "C" void eval_boys_8(double t, double* out) { boys_values<8>(t, out); }
                 atol=1e-300,
                 err_msg=f"order={order}, t={t}",
             )
+        # Asymptotic +inf limit is 0.0 and NaN propagates cleanly.
+        fn(math.inf, out)
+        assert all(val == 0.0 for val in out)
+        fn(math.nan, out)
+        assert all(math.isnan(val) for val in out)
 
 
 def test_one_electron_values_header_uses_cuda_rsqrt_and_hoisted_reciprocal() -> None:
-    """Generated one-electron CUDA Boys uses CUDACC-guarded rsqrt and hoisted 0.5 / argument."""
+    """Generated one-electron CUDA Boys uses CUDACC-guarded rsqrt and avoids per-order division."""
     source = emit_one_electron_values_cuda(4)
     assert "#if defined(__CUDACC__) && defined(__CUDA_ARCH__)" in source
     assert "rsqrt(argument)" in source
-    assert "const double inv_two_argument = 0.5 / argument;" in source
+    assert "isfinite(argument)" in source
+    assert "0.5 / argument" in source
     assert "/ (2.0 * argument)" not in source
 
 
@@ -229,9 +248,10 @@ def test_bounded_component_cpu_small_and_large_t_finite_diff_parity(
 
     step = 1e-6
     for name, src, n_in, n_out, exp_count, inputs_list in cases:
-        # Verify exp(-t) is hoisted once and single-series downward recurrence is used.
+        # Verify exp(-t) is evaluated once and upward recurrence avoids per-order / (2.0 * t).
         assert src.count("exp(-t)") == 1
-        assert "const double inv_two_t = 0.5 / t;" in src
+        assert "0.5 / t" in src
+        assert "/ (2.0*t)" not in src
         cpp = tmp_path / f"{name}.cpp"
         so = tmp_path / f"{name}.so"
         cpp.write_text(src)
@@ -277,12 +297,14 @@ def test_bounded_component_cpu_small_and_large_t_finite_diff_parity(
 
 
 def test_bounded_component_cuda_uses_rsqrt_and_hoisted_decay() -> None:
-    """CUDA bounded_component emission hoists exp(-t) and uses rsqrt(t) + inv_two_t."""
+    """CUDA bounded_component emission hoists exp(-t) and uses guarded rsqrt(t) + hoisted reciprocal."""
     ir = build_one_electron_derivative_ir("nuclear_attraction", (4, 4))
     src = emit_bounded_component(ir, ("xxxx", "yyyy"), backend="cuda")
     assert src.count("exp(-t)") == 1
-    assert "const double inv_sqrt_t = rsqrt(t);" in src
-    assert "const double inv_two_t = 0.5 / t;" in src
+    assert "rsqrt(t)" in src
+    assert "isfinite(t)" in src
+    assert "0.5 / t" in src
+    assert "/ (2.0*t)" not in src
 
 
 @pytest.mark.parametrize(
@@ -295,6 +317,6 @@ def test_contracted_coulomb_uses_rsqrt_and_reuse_reciprocal_boys(
     """Both KERNEL and HALF_CONTRACTION paths use rsqrt and boys_values<L, double, true>."""
     src = emit_quartet_jet(left, right, auxiliary_legs=aux)
     max_order = left + right + 2
-    assert "const double inv_sqrt_sum = rsqrt(bra[0] + ket[0]);" in src
+    assert "rsqrt(bra[0] + ket[0])" in src
     assert f"boys_values<{max_order}, double, true>(" in src
     assert "sqrt(inverse)" not in src

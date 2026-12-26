@@ -256,7 +256,8 @@ __device__ __forceinline__ void boys_values(double argument, double* values) {
   } else {
 #if defined(__CUDACC__) && defined(__CUDA_ARCH__)
     const double inv_sqrt = rsqrt(argument);
-    values[0] = 0.88622692545275801365 * inv_sqrt * erf(argument * inv_sqrt);
+    values[0] = 0.88622692545275801365 * inv_sqrt *
+                (isfinite(argument) ? erf(argument * inv_sqrt) : 1.0);
 #else
     const double root = sqrt(argument);
     values[0] = (0.88622692545275801365 / root) * erf(root);

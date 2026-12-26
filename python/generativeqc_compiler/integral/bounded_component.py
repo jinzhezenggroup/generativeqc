@@ -105,7 +105,8 @@ def emit_bounded_component(
         "#include <cmath>",
         f"{qualifier} void evaluate(const double* inputs, double* outputs) {{",
     ]
-    if kernel.boys_argument is not None and boys_count > 0:
+    has_boys = kernel.boys_argument is not None and boys_count > 0
+    if has_boys:
         emitter.emit((kernel.boys_argument,))
         lines += emitter.lines
         emitter.lines.clear()
@@ -136,7 +137,7 @@ def emit_bounded_component(
         if backend == "cuda":
             lines += [
                 "    const double inv_sqrt_t = rsqrt(t);",
-                "    boys[0] = 0.88622692545275801365 * inv_sqrt_t * erf(t * inv_sqrt_t);",
+                "    boys[0] = 0.88622692545275801365 * inv_sqrt_t * (isfinite(t) ? erf(t * inv_sqrt_t) : 1.0);",
             ]
         else:
             lines += [
@@ -172,7 +173,7 @@ def emit_bounded_component(
                 f"  return {scalar.reference(scalar_roots[0])};",
                 "}",
             ]
-        boys = "boys" if kernel.boys_argument is not None else "nullptr"
+        boys = "boys" if has_boys else "nullptr"
         lines += [
             f"  outputs[{i}] = component_output_{i}(inputs, {boys});"
             for i in range(len(roots))
