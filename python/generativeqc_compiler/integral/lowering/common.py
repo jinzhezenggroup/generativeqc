@@ -312,14 +312,29 @@ __device__ __forceinline__ void generated_dppp_make_primitive_geometry_uncached(
     GeneratedDpppPrimitiveGeometry& geometry) {{
   const double p = alpha + beta;
   const double q = gamma + delta;
-  const double mu = alpha * beta / p;
-  const double nu = gamma * delta / q;
-  geometry.rho = p * q / (p + q);
-  geometry.inverse_two_p = 0.5 / p;
-  geometry.inverse_two_q = 0.5 / q;
-  geometry.product_scales[0] = alpha / p;
-  geometry.product_scales[1] = beta / p;
-  geometry.product_scales[2] = gamma / q;
+  const double inv_2p = 0.5 / p;
+  const double inv_2q = 0.5 / q;
+  const double inv_p = 2.0 * inv_2p;
+  const double inv_q = 2.0 * inv_2q;
+#ifdef __CUDA_ARCH__
+  const double inv_sqrt_sum = rsqrt(p + q);
+  const double inv_sum = inv_sqrt_sum * inv_sqrt_sum;
+#else
+  const double inv_sum = 1.0 / (p + q);
+  const double inv_sqrt_sum = sqrt(inv_sum);
+#endif
+  const double mu = alpha * beta * inv_p;
+  const double nu = gamma * delta * inv_q;
+  geometry.rho = p * q * inv_sum;
+  geometry.inverse_two_p = inv_2p;
+  geometry.inverse_two_q = inv_2q;
+  const double alpha_over_p = alpha * inv_p;
+  const double beta_over_p = beta * inv_p;
+  const double gamma_over_q = gamma * inv_q;
+  const double delta_over_q = delta * inv_q;
+  geometry.product_scales[0] = alpha_over_p;
+  geometry.product_scales[1] = beta_over_p;
+  geometry.product_scales[2] = gamma_over_q;
   double pair_decay_exponent = 0.0;
   double argument_squared_distance = 0.0;
 #pragma unroll
@@ -329,9 +344,9 @@ __device__ __forceinline__ void generated_dppp_make_primitive_geometry_uncached(
     const double third_coordinate = generated_dppp_axis(third, axis);
     const double fourth_coordinate = generated_dppp_axis(fourth, axis);
     const double product_p =
-        (alpha * first_coordinate + beta * second_coordinate) / p;
+        alpha_over_p * first_coordinate + beta_over_p * second_coordinate;
     const double product_q =
-        (gamma * third_coordinate + delta * fourth_coordinate) / q;
+        gamma_over_q * third_coordinate + delta_over_q * fourth_coordinate;
     geometry.pair_shifts[0][axis] = product_p - first_coordinate;
     geometry.pair_shifts[1][axis] = product_p - second_coordinate;
     geometry.pair_shifts[2][axis] = product_q - third_coordinate;
@@ -368,7 +383,7 @@ __device__ __forceinline__ void generated_dppp_make_primitive_geometry_uncached(
         (-2.0 * geometry.rho);
   }}
   geometry.prefactor =
-      34.986836655249725 / (p * q * sqrt(p + q)) *
+      (34.986836655249725 * 4.0) * inv_2p * inv_2q * inv_sqrt_sum *
       exp(pair_decay_exponent);
   geometry.primitive_coefficient = primitive_coefficient;
 }}

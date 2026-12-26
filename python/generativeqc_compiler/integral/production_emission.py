@@ -79,14 +79,15 @@ __device__ __forceinline__ void boys_values(double argument, double* values) {
     }
     return;
   }
-  values[0] = 0.5 * sqrt(3.14159265358979323846 / argument) *
-      erf(sqrt(argument));
+  const double inv_sqrt = rsqrt(argument);
+  values[0] = 0.88622692545275801365 * inv_sqrt * erf(argument * inv_sqrt);
   const double exponential = exp(-argument);
+  const double inv_two_arg = 0.5 / argument;
   for (unsigned order = 1; order <= MaximumOrder; ++order) {
     values[order] =
         ((2.0 * static_cast<double>(order) - 1.0) * values[order - 1U] -
-         exponential) /
-        (2.0 * argument);
+         exponential) *
+        inv_two_arg;
   }
 }
 
