@@ -81,26 +81,38 @@ struct RhfCcsdCudaEngine::Impl {
   }
 
   Impl(int device_id, const RccsdDfIntegralsView& g)
-      : ctx(device_id),
-        o(g.n_occ),
-        v(g.n_vir),
-        n_aux(g.n_aux),
-        d_foo(upload_span(g.foo, ctx.stream)),
-        d_fov(upload_span(g.fov, ctx.stream)),
-        d_fvv(upload_span(g.fvv, ctx.stream)),
-        d_oooo(upload_span(g.oooo, ctx.stream)),
-        d_oovv(upload_span(g.oovv, ctx.stream)),
-        d_ovoo(upload_span(g.ovoo, ctx.stream)),
-        d_ovov(upload_span(g.ovov, ctx.stream)),
-        d_ovvo(upload_span(g.ovvo, ctx.stream)),
-        d_b_oo(upload_span(g.b_oo, ctx.stream)),
-        d_b_ov(upload_span(g.b_ov, ctx.stream)),
-        d_b_vv(upload_span(g.b_vv, ctx.stream)),
-        d_bar_e(1) {
+      : ctx(device_id), o(g.n_occ), v(g.n_vir), n_aux(g.n_aux) {
+    // Drain stream before unwinding destroys any already-uploaded device buffers
+    // or caller host spans if a later allocation or async H2D fails.
+    StreamSyncOnUnwind ctor_guard(ctx.stream);
+    d_foo = upload_span(g.foo, ctx.stream);
+    d_fov = upload_span(g.fov, ctx.stream);
+    d_fvv = upload_span(g.fvv, ctx.stream);
+    d_oooo = upload_span(g.oooo, ctx.stream);
+    d_oovv = upload_span(g.oovv, ctx.stream);
+    d_ovoo = upload_span(g.ovoo, ctx.stream);
+    d_ovov = upload_span(g.ovov, ctx.stream);
+    d_ovvo = upload_span(g.ovvo, ctx.stream);
+    d_b_oo = upload_span(g.b_oo, ctx.stream);
+    d_b_ov = upload_span(g.b_ov, ctx.stream);
+    d_b_vv = upload_span(g.b_vv, ctx.stream);
+    d_bar_e = CcDeviceBuffer<double>(1);
+    // Synchronize before returning so non-owning caller spans in `g` can be
+    // mutated or destroyed immediately after construction.
+    check_cuda(cudaStreamSynchronize(ctx.stream), "RhfCcsdCudaEngine::Impl H2D sync");
+    ctor_guard.dismiss();
     const std::size_t init_elems = g.foo.size() + g.fov.size() + g.fvv.size() + g.oooo.size() +
                                    g.oovv.size() + g.ovoo.size() + g.ovov.size() + g.ovvo.size() +
                                    g.b_oo.size() + g.b_ov.size() + g.b_vv.size();
     fwd_tel.h2d_bytes += init_elems * sizeof(double);
+  }
+
+  ~Impl() noexcept {
+    // Drain the stream before member CcDeviceBuffers call cudaFree in reverse
+    // declaration order (ctx is destroyed last).
+    if (ctx.stream != nullptr) {
+      (void)cudaStreamSynchronize(ctx.stream);
+    }
   }
 };
 
@@ -134,12 +146,14 @@ void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<con
   const std::size_t ov = o * v, vv = v * v, oovv_sz = o * o * vv;
 
   const auto t_h2d0 = Impl::Clock::now();
+  StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
   upload_into(st.d_t1, t1, st.ctx.stream);
   upload_into(st.d_t2, t2, st.ctx.stream);
   const auto t_k0 = Impl::Clock::now();
 
   auto d_df_s = make_zero_buf(ov, st.ctx.stream);
   auto d_df_d = make_zero_buf(oovv_sz, st.ctx.stream);
+  StreamSyncOnUnwind dev_sync_guard(st.ctx.stream);
   const std::size_t virt_sz = core_aot::df_rccsd_virtual_primal_arena_elements(o, v);
   const std::size_t core_sz = core_aot::df_rccsd_core_primal_arena_elements(o, v);
   st.d_arena.ensure_capacity(std::max(virt_sz, core_sz));
@@ -192,6 +206,8 @@ void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<con
   const auto t_sync0 = Impl::Clock::now();
   st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residuals");
   sync_guard.dismiss();
+  dev_sync_guard.dismiss();
+  entry_sync_guard.dismiss();
   const auto t_sync1 = Impl::Clock::now();
   e_conv_out = e_host[0];
 
@@ -237,6 +253,7 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
 
   auto d_bt1 = make_zero_buf(ov, st.ctx.stream);
   auto d_bt2 = make_zero_buf(oovv_sz, st.ctx.stream);
+  StreamSyncOnUnwind amp_dev_guard(st.ctx.stream);
 
   const bool has_bar_r =
       std::any_of(bar_r1.begin(), bar_r1.end(), [](double x) { return x != 0.0; }) ||
@@ -332,6 +349,7 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   if (cot_out == nullptr) {
     const auto t_rs0 = Impl::Clock::now();
     st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp(amp)");
+    amp_dev_guard.dismiss();
     entry_sync_guard.dismiss();
     const auto t_rs1 = Impl::Clock::now();
     ++st.rev_tel.batches;
@@ -353,6 +371,7 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   auto d_bar_b_oo = make_zero_buf(n_aux * oo, st.ctx.stream);
   auto d_bar_b_ov = make_zero_buf(n_aux * ov, st.ctx.stream);
   auto d_bar_b_vv = make_zero_buf(n_aux * vv, st.ctx.stream);
+  StreamSyncOnUnwind param_dev_guard(st.ctx.stream);
   st.peak_reverse_bytes =
       std::max(st.peak_reverse_bytes,
                st.base_allocated_bytes() + (d_bt1.size() + d_bt2.size() + d_bar_b_oo.size() +
@@ -513,7 +532,9 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   download_into(bar_b_vv, d_bar_b_vv.data(), st.ctx.stream);
   const auto t_ps0 = Impl::Clock::now();
   st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp(param)");
+  param_dev_guard.dismiss();
   param_sync_guard.dismiss();
+  amp_dev_guard.dismiss();
   entry_sync_guard.dismiss();
   const auto t_ps1 = Impl::Clock::now();
   st.rev_tel.kernel_sec += Impl::elapsed_sec(t_pk0, t_pd2h0);
@@ -553,9 +574,12 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
     for (std::size_t p = 0; p < ov; ++p)
       for (std::size_t q = 0; q < ov; ++q)
         sym_ovov[p * ov + q] = h_ovov[p * ov + q] + h_ovov[q * ov + p];
+    std::vector<double> bar_ov_add(n_aux * ov, 0.0);
+    StreamSyncOnUnwind ovov_sync_guard(st.ctx.stream);
     const auto t_oh2d0 = Impl::Clock::now();
     auto d_sym_ovov = upload_span(sym_ovov, st.ctx.stream);
     auto d_bar_ov_add = make_zero_buf(n_aux * ov, st.ctx.stream);
+    StreamSyncOnUnwind ovov_dev_guard(st.ctx.stream);
     const auto t_ok0 = Impl::Clock::now();
     st.peak_reverse_bytes =
         std::max(st.peak_reverse_bytes,
@@ -569,11 +593,10 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
                 static_cast<int>(ov), st.d_b_ov.data(), static_cast<int>(ov), zero,
                 d_bar_ov_add.data(), static_cast<int>(ov), "cc_col_gemm bar_b_ov from sym_ovov");
     const auto t_od2h0 = Impl::Clock::now();
-    std::vector<double> bar_ov_add(n_aux * ov, 0.0);
-    StreamSyncOnUnwind ovov_sync_guard(st.ctx.stream);
     download_into(bar_ov_add, d_bar_ov_add.data(), st.ctx.stream);
     const auto t_os0 = Impl::Clock::now();
     st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp(ovov)");
+    ovov_dev_guard.dismiss();
     ovov_sync_guard.dismiss();
     const auto t_os1 = Impl::Clock::now();
     st.rev_tel.h2d_bytes += sym_ovov.size() * sizeof(double);
@@ -631,6 +654,7 @@ void RhfCcsdCudaEngine::eval_triples_primal(
         e_ijk_host.push_back(e_ijk);
       }
 
+  StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
   upload_into(st.d_t1, t1, st.ctx.stream);
   upload_into(st.d_t2, t2, st.ctx.stream);
   const auto d_eps_v = upload_span(eps_vir, st.ctx.stream);
@@ -642,6 +666,7 @@ void RhfCcsdCudaEngine::eval_triples_primal(
 
   // Only 3 per-occupied O(V^3) slabs on GPU (ZERO O(OV^3) allocation!).
   CcDeviceBuffer<double> d_v_i(vvv), d_v_j(vvv), d_v_k(vvv);
+  StreamSyncOnUnwind dev_sync_guard(st.ctx.stream);
   st.d_arena.ensure_capacity(t_aot::rhf_triple_primal_arena_elements(o, v));
   st.peak_forward_bytes =
       std::max(st.peak_forward_bytes,
@@ -712,6 +737,8 @@ void RhfCcsdCudaEngine::eval_triples_primal(
   download_into(e_t_occ_out, d_e_occ.data(), st.ctx.stream);
   st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_triples_primal");
   sync_guard.dismiss();
+  dev_sync_guard.dismiss();
+  entry_sync_guard.dismiss();
   e_total_out = e_tot_h[0];
 }
 
@@ -742,6 +769,7 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
         bar_e_host.push_back(mult * w_ijk);
       }
 
+  StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
   upload_into(st.d_t1, t1, st.ctx.stream);
   upload_into(st.d_t2, t2, st.ctx.stream);
   const auto d_eps_v = upload_span(eps_vir, st.ctx.stream);
@@ -761,6 +789,7 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
 
   CcDeviceBuffer<double> d_v_i(vvv), d_v_j(vvv), d_v_k(vvv);
   CcDeviceBuffer<double> d_bv_i(vvv), d_bv_j(vvv), d_bv_k(vvv);
+  StreamSyncOnUnwind dev_sync_guard(st.ctx.stream);
   st.d_arena.ensure_capacity(t_aot::rhf_triple_vjp_arena_elements(o, v));
   st.peak_reverse_bytes = std::max(
       st.peak_reverse_bytes,
@@ -897,6 +926,8 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
   download_into(h_bev, d_bar_ev.data(), st.ctx.stream);
   st.ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_triples_vjp");
   sync_guard.dismiss();
+  dev_sync_guard.dismiss();
+  entry_sync_guard.dismiss();
 
   for (std::size_t k = 0; k < ov; ++k) grad_t1_t[k] += h_gt1[k];
   for (std::size_t k = 0; k < oo * vv; ++k) grad_t2_t[k] += h_gt2[k];
@@ -967,17 +998,90 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
     }
   }
 
-  CudaStreamContext ctx(device_id);
-  const auto d_fock = upload_span(fock_ri, ctx.stream);
-  const auto d_exchange = upload_span(exchange_ri, ctx.stream);
-  const auto d_metric_f12 = upload_span(state.metric_f12, ctx.stream);
-  const auto d_metric_f12_sq = upload_span(state.metric_f12_squared, ctx.stream);
-  const auto d_metric_f12_over_r = upload_span(state.metric_f12_over_coulomb, ctx.stream);
-  const auto d_metric_comm = upload_span(state.metric_double_commutator, ctx.stream);
+  // Keep all host H2D staging buffers alive until ctx.sync_and_check_finite
+  // completes; each occupied orbital gets a disjoint selector slice so async
+  // H2D transfers never race against subsequent iterations overwriting `sel_h`.
+  std::vector<double> sel_h(n_occ * n_occ_full, 0.0);
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    sel_h[i * n_occ_full + active_occ[i]] = 1.0;
+  }
+  std::vector<double> w_pairs;
+  if (run_vjp) {
+    w_pairs.assign(n_occ * n_occ, 1.0);
+    if (!w_f12_occ.empty()) {
+      for (std::size_t i = 0; i < n_occ; ++i) {
+        w_pairs[i * n_occ + i] = w_f12_occ[i];
+        for (std::size_t j = i + 1; j < n_occ; ++j) {
+          w_pairs[i * n_occ + j] = 0.5 * (w_f12_occ[i] + w_f12_occ[j]);
+        }
+      }
+    }
+  }
 
-  std::vector<CcDeviceBuffer<double>> d_fit(n_occ), d_raw_coul(n_occ), d_raw_f12(n_occ),
-      d_raw_f12_sq(n_occ), d_raw_f12_over_r(n_occ), d_raw_comm(n_occ), d_sel(n_occ);
-  std::vector<double> sel_h(n_occ_full, 0.0);
+  CudaStreamContext ctx(device_id);
+  // Drain ctx.stream before any device buffer calls cudaFree or any host
+  // output/staging buffer (`out`, `sel_h`, `w_pairs`, caller spans) unwinds.
+  struct PairDeviceBuffers {
+    cudaStream_t stream{nullptr};
+    CcDeviceBuffer<double> d_fock, d_exchange, d_metric_f12, d_metric_f12_sq, d_metric_f12_over_r,
+        d_metric_comm;
+    std::vector<CcDeviceBuffer<double>> d_fit, d_raw_coul, d_raw_f12, d_raw_f12_sq,
+        d_raw_f12_over_r, d_raw_comm, d_sel;
+    CcDeviceBuffer<double> d_arena;
+    CcDeviceBuffer<double> d_bar_fock, d_bar_exchange, d_bar_fit_corr, d_bar_raw_coul_corr,
+        d_bar_raw_f12, d_bar_raw_f12_sq, d_bar_raw_f12_over_r, d_bar_raw_comm, d_bar_metric_f12,
+        d_bar_metric_f12_sq, d_bar_metric_f12_over_r, d_bar_metric_comm, d_bar_w;
+    explicit PairDeviceBuffers(cudaStream_t s, std::size_t n)
+        : stream(s),
+          d_fit(n),
+          d_raw_coul(n),
+          d_raw_f12(n),
+          d_raw_f12_sq(n),
+          d_raw_f12_over_r(n),
+          d_raw_comm(n),
+          d_sel(n) {}
+    ~PairDeviceBuffers() noexcept {
+      if (stream != nullptr) {
+        (void)cudaStreamSynchronize(stream);
+      }
+    }
+  };
+  PairDeviceBuffers dev(ctx.stream, n_occ);
+  auto& d_fock = dev.d_fock;
+  auto& d_exchange = dev.d_exchange;
+  auto& d_metric_f12 = dev.d_metric_f12;
+  auto& d_metric_f12_sq = dev.d_metric_f12_sq;
+  auto& d_metric_f12_over_r = dev.d_metric_f12_over_r;
+  auto& d_metric_comm = dev.d_metric_comm;
+  auto& d_fit = dev.d_fit;
+  auto& d_raw_coul = dev.d_raw_coul;
+  auto& d_raw_f12 = dev.d_raw_f12;
+  auto& d_raw_f12_sq = dev.d_raw_f12_sq;
+  auto& d_raw_f12_over_r = dev.d_raw_f12_over_r;
+  auto& d_raw_comm = dev.d_raw_comm;
+  auto& d_sel = dev.d_sel;
+  auto& d_arena = dev.d_arena;
+  auto& d_bar_fock = dev.d_bar_fock;
+  auto& d_bar_exchange = dev.d_bar_exchange;
+  auto& d_bar_fit_corr = dev.d_bar_fit_corr;
+  auto& d_bar_raw_coul_corr = dev.d_bar_raw_coul_corr;
+  auto& d_bar_raw_f12 = dev.d_bar_raw_f12;
+  auto& d_bar_raw_f12_sq = dev.d_bar_raw_f12_sq;
+  auto& d_bar_raw_f12_over_r = dev.d_bar_raw_f12_over_r;
+  auto& d_bar_raw_comm = dev.d_bar_raw_comm;
+  auto& d_bar_metric_f12 = dev.d_bar_metric_f12;
+  auto& d_bar_metric_f12_sq = dev.d_bar_metric_f12_sq;
+  auto& d_bar_metric_f12_over_r = dev.d_bar_metric_f12_over_r;
+  auto& d_bar_metric_comm = dev.d_bar_metric_comm;
+  auto& d_bar_w = dev.d_bar_w;
+
+  d_fock = upload_span(fock_ri, ctx.stream);
+  d_exchange = upload_span(exchange_ri, ctx.stream);
+  d_metric_f12 = upload_span(state.metric_f12, ctx.stream);
+  d_metric_f12_sq = upload_span(state.metric_f12_squared, ctx.stream);
+  d_metric_f12_over_r = upload_span(state.metric_f12_over_coulomb, ctx.stream);
+  d_metric_comm = upload_span(state.metric_double_commutator, ctx.stream);
+
   for (std::size_t i = 0; i < n_occ; ++i) {
     const std::size_t i_full = active_occ[i];
     d_fit[i] = upload_span(state.fit_by_occ[i_full], ctx.stream);
@@ -986,17 +1090,13 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
     d_raw_f12_sq[i] = upload_span(state.raw_f12_squared_by_occ[i_full], ctx.stream);
     d_raw_f12_over_r[i] = upload_span(state.raw_f12_over_coulomb_by_occ[i_full], ctx.stream);
     d_raw_comm[i] = upload_span(state.raw_double_commutator_by_occ[i_full], ctx.stream);
-    std::fill(sel_h.begin(), sel_h.end(), 0.0);
-    sel_h[i_full] = 1.0;
-    d_sel[i] = upload_span(sel_h, ctx.stream);
+    d_sel[i] =
+        upload_span(std::span<const double>(sel_h.data() + i * n_occ_full, n_occ_full), ctx.stream);
   }
 
-  CcDeviceBuffer<double> d_arena(arena_elems);
+  d_arena = CcDeviceBuffer<double>(arena_elems);
 
   // Device-resident cotangent accumulators (zero per-pair VJP D2H).
-  CcDeviceBuffer<double> d_bar_fock, d_bar_exchange, d_bar_fit_corr, d_bar_raw_coul_corr,
-      d_bar_raw_f12, d_bar_raw_f12_sq, d_bar_raw_f12_over_r, d_bar_raw_comm, d_bar_metric_f12,
-      d_bar_metric_f12_sq, d_bar_metric_f12_over_r, d_bar_metric_comm, d_bar_w;
   if (run_vjp) {
     d_bar_fock = make_zero_buf(ri_sq, ctx.stream);
     d_bar_exchange = make_zero_buf(ri_sq, ctx.stream);
@@ -1010,15 +1110,6 @@ RhfMp2F12PairsCudaOutput eval_rhf_mp2_f12_pairs_cuda(
     d_bar_metric_f12_sq = make_zero_buf(aux_sq, ctx.stream);
     d_bar_metric_f12_over_r = make_zero_buf(aux_sq, ctx.stream);
     d_bar_metric_comm = make_zero_buf(aux_sq, ctx.stream);
-    std::vector<double> w_pairs(n_occ * n_occ, 1.0);
-    if (!w_f12_occ.empty()) {
-      for (std::size_t i = 0; i < n_occ; ++i) {
-        w_pairs[i * n_occ + i] = w_f12_occ[i];
-        for (std::size_t j = i + 1; j < n_occ; ++j) {
-          w_pairs[i * n_occ + j] = 0.5 * (w_f12_occ[i] + w_f12_occ[j]);
-        }
-      }
-    }
     d_bar_w = upload_span(w_pairs, ctx.stream);
   }
 
