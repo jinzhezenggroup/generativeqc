@@ -486,20 +486,21 @@ def emit_scalar_cpp(
                     lines.append(f"  if (!({child} > 0.0)) return false;")
                 expression = f"std::log({child})"
             elif node.op == "power":
+                lowered = None
                 if check_runtime:
                     lines.append(f"  if (!({child} > 0.0)) return false;")
-                one_lit = "1.0f" if scalar_type == "float" else "1.0"
-                lowered = emit_rational_power_statements(
-                    child,
-                    attrs["exponent"],
-                    ctype=scalar_type,
-                    one_literal=one_lit,
-                    mul=lambda lhs, rhs: f"({lhs} * {rhs})",
-                    div=lambda lhs, rhs: f"({lhs} / {rhs})",
-                    sqrt=lambda arg: f"std::sqrt({arg})",
-                    cbrt=lambda arg: f"std::cbrt({arg})",
-                    prefix=f"{name}_pw",
-                )
+                    one_lit = "1.0f" if scalar_type == "float" else "1.0"
+                    lowered = emit_rational_power_statements(
+                        child,
+                        attrs["exponent"],
+                        ctype=scalar_type,
+                        one_literal=one_lit,
+                        mul=lambda lhs, rhs: f"({lhs} * {rhs})",
+                        div=lambda lhs, rhs: f"({lhs} / {rhs})",
+                        sqrt=lambda arg: f"std::sqrt({arg})",
+                        cbrt=lambda arg: f"std::cbrt({arg})",
+                        prefix=f"{name}_pw",
+                    )
                 if lowered is not None:
                     setup_lines, expression = lowered
                     for setup_line in setup_lines:
