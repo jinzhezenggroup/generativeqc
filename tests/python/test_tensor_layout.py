@@ -511,7 +511,7 @@ def test_region_search_has_an_explicit_trial_limit() -> None:
     dims = {"i": 2, "b": 2, "k": 2, "j": 2}
     right = operand("y", "bkj", dims)
     outputs = {}
-    for i in range(100):
+    for i in range(150):
         x = operand(f"x{i}", "ibk", dims)
         outputs[f"out{i}"] = einsum("ibk,bkj->bij", multiply(x, x), right)
     plan = plan_cuda(Program(outputs), TARGET, schedule=TensorSchedule(layouts=True))
@@ -539,3 +539,105 @@ def test_dense_layout_equivalence_rejects_foreign_types(
     from generativeqc_compiler.common.layout import DenseLayout
 
     assert DenseLayout((2, 3)).equivalent(other) is False
+
+
+def test_permuted_k_group_layout_unlocks_direct_gemm_with_pinned_operand() -> None:
+    """When pinned B has permuted k-group order, A adopts B's k-order for direct GEMM."""
+    dims = {"i": 4, "j": 5, "a": 6, "b": 7}
+    x = operand("x", "iab", dims)
+    b_pinned = operand("y", "jba", dims)
+    # Internal producer a_int has logical order (i, a, b); B is pinned (j, b, a).
+    # Adopting physical order (i, b, a) on a_int aligns k=(b, a) with pinned B!
+    a_int = multiply(x, x)
+    out = einsum("iab,jba->ij", a_int, b_pinned)
+    prog = Program({"out": out})
+
+    baseline = plan_cuda(prog, TARGET)
+    assert baseline.steps[-1].gemm == "packed"
+
+    planned = plan_cuda(prog, TARGET, schedule=TensorSchedule(layouts=True))
+    assert planned.steps[-1].gemm == "direct-NT"
+    assert planned.panel_bytes == 0
+    step_a = next(s for s in planned.steps if s.node is a_int)
+    assert step_a.layout.order == (0, 2, 1)
+
+
+def test_permuted_batch_and_mn_group_orders_recognize_direct_gemm() -> None:
+    """direct_gemm_kind accepts any matching intra-group permutation across (batch, m, n, k)."""
+    from generativeqc_compiler.tensor.cuda_gemm import direct_gemm_kind
+    from test_tensor_cuda_gemm import node_for
+
+    # Both A and B have batch=(b1, b0), k=(k1, k0), C has batch=(b1, b0), m=(m1, m0), n=(n1, n0).
+    node = node_for(
+        "pqabxy,pqxycd->pqabcd",
+        {"p": 2, "q": 3, "a": 2, "b": 4, "x": 3, "y": 5, "c": 2, "d": 3},
+    )
+    g = gemm_contract(node)
+    assert g is not None
+    # Physical layouts swap (p,q)->(q,p), (a,b)->(b,a), (x,y)->(y,x), (c,d)->(d,c) consistently.
+    la = DenseLayout(node.inputs[0].spec.shape, (1, 0, 3, 2, 5, 4), ALIGNMENT)
+    lb = DenseLayout(node.inputs[1].spec.shape, (1, 0, 3, 2, 5, 4), ALIGNMENT)
+    lc = DenseLayout(node.spec.shape, (1, 0, 3, 2, 5, 4), ALIGNMENT)
+    assert direct_gemm_kind(g, (la, lb, lc)) == "direct-NN"
+
+    # Mismatched k-group order between A and B must still be rejected.
+    lb_bad = DenseLayout(node.inputs[1].spec.shape, (1, 0, 2, 3, 5, 4), ALIGNMENT)
+    assert direct_gemm_kind(g, (la, lb_bad, lc)) is None
+
+
+def test_layout_search_prioritizes_heaviest_packed_contractions_first() -> None:
+    """Under trial truncation, heaviest packed contractions convert before tiny ones."""
+    small_dims = {"i": 2, "b": 2, "k": 2, "j": 2}
+    big_dims = {"p": 16, "q": 4, "r": 16, "s": 16}
+    right_small = operand("ys", "bkj", small_dims)
+    right_big = operand("yb", "qrs", big_dims)
+    outputs = {}
+    for idx in range(150):
+        xs = operand(f"xs{idx}", "ibk", small_dims)
+        outputs[f"small{idx}"] = einsum("ibk,bkj->bij", multiply(xs, xs), right_small)
+    # Place the heavy contraction first in program order (worst case for reverse scan).
+    xb = operand("xb", "pqr", big_dims)
+    heavy = einsum("pqr,qrs->qps", multiply(xb, xb), right_big)
+    program = Program({"heavy": heavy, **outputs})
+
+    plan = plan_cuda(program, TARGET, schedule=TensorSchedule(layouts=True))
+    assert plan.layout_decision.truncated
+    heavy_step = plan.steps[dict(plan.outputs)["heavy"]]
+    assert heavy_step.gemm == "direct-NN"
+
+
+def test_exact_trial_budget_with_trailing_pinned_packed_is_not_truncated() -> None:
+    """Hitting MAX_LAYOUT_TRIALS exactly with only all-pinned steps left is not truncated."""
+    dims = {"i": 2, "b": 2, "k": 2, "j": 2}
+    right = operand("y", "bkj", dims)
+    outputs = {}
+    # Each contraction has 2 distinct unseen candidates; 128 * 2 == 256 == MAX_LAYOUT_TRIALS.
+    for idx in range(128):
+        x = operand(f"x{idx}", "ibk", dims)
+        outputs[f"c{idx}"] = einsum("ibk,bkj->bij", multiply(x, x), right)
+    # Add an extra packed contraction whose operands and output are all pinned.
+    pinned_x = operand("xp", "ibk", dims)
+    outputs["pinned_packed"] = einsum("ibk,bkj->bij", pinned_x, right)
+    program = Program(outputs)
+
+    plan = plan_cuda(program, TARGET, schedule=TensorSchedule(layouts=True))
+    assert plan.layout_decision.trials == 256
+    assert plan.layout_decision.truncated is False
+
+
+def test_mid_sweep_direct_unlock_skips_redundant_downstream_trials() -> None:
+    """Unlocking a shared operand for contraction 1 skips trials on contraction 2."""
+    dims = {"i": 3, "b": 2, "k": 5, "j": 4, "l": 7}
+    x = operand("x", "ibk", dims)
+    shared = multiply(x, x)
+    # Heavier contraction c1 runs first and permutes `shared` to (b, i, k),
+    # which simultaneously turns c2 into a direct GEMM.
+    c1 = einsum("ibk,bkl->bil", shared, operand("y1", "bkl", dims))
+    c2 = einsum("ibk,bkj->bij", shared, operand("y2", "bkj", dims))
+    plan = plan_cuda(
+        Program({"c1": c1, "c2": c2}), TARGET, schedule=TensorSchedule(layouts=True)
+    )
+    assert plan.steps[dict(plan.outputs)["c1"]].gemm == "direct-NN"
+    assert plan.steps[dict(plan.outputs)["c2"]].gemm == "direct-NN"
+    # Sweep 1 only evaluates c1's two candidates and skips c2 once unlocked.
+    assert plan.layout_decision.trials == 2
