@@ -7,7 +7,7 @@ neither native assembly nor the Hessian consumer maintains a Coulomb rule.
 
 from functools import cache
 
-from generativeqc_compiler.integral.expr import Expr, Graph
+from generativeqc_compiler.integral.expr import Graph
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 
 
@@ -47,19 +47,8 @@ def emit_nuclear_repulsion_header() -> str:
         "namespace generativeqc::generated::nuclear_repulsion {",
     ]
     for name, requested_roots in (("energy", roots[:1]), ("gradient", roots[1:4])):
-        selected = graph.replace_subexpressions(
-            requested_roots,
-            {
-                Expr(graph, identifier): (
-                    1 / Expr(graph, graph.nodes[identifier].arguments[0]).pow(0.5)
-                ).pow(-2 * float(graph.nodes[identifier].payload))
-                for identifier in graph.topological_order(requested_roots)
-                if graph.nodes[identifier].operation == "power"
-                and graph.nodes[identifier].payload in (-0.5, -1.5, -2.5)
-            },
-        )
-        emission_graph, selected = graph.lower_small_integer_powers(
-            selected, maximum_absolute_power=8
+        emission_graph, selected = graph.lower_rational_powers(
+            requested_roots, maximum_absolute_power=8
         )
         emission_graph, selected = emission_graph.canonicalize_associative(
             selected, factor_common=True

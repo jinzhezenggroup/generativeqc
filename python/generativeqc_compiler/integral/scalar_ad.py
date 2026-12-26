@@ -66,7 +66,7 @@ def scalar_program(name: str) -> tuple[Graph, Expr, Expr]:
         (response,) = graph.replace_subexpressions(
             (response,), {primal: graph.variable("value")}
         )
-    graph, (primal, response) = graph.lower_small_integer_powers((primal, response))
+    graph, (primal, response) = graph.lower_rational_powers((primal, response))
     return graph, primal, response
 
 

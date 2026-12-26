@@ -221,22 +221,32 @@ def _emit_density_factor(indexed: bool = False) -> str:
     )
     emitter.emit((root,))
     prologue = r"""
-__global__ void materialize_density_factor(const double* density, I n, I batches,
-                                          double* output, int* error) {
-  for (I i=I(blockIdx.x)*blockDim.x+threadIdx.x; i<batches*n*n;
+__global__ void materialize_density_factor(const double* __restrict__ density, I n, I batches,
+                                          double* __restrict__ output, int* error) {
+  const I nn = n * n;
+  const I total = batches * nn;
+  for (I i=I(blockIdx.x)*blockDim.x+threadIdx.x; i<total;
        i+=I(blockDim.x)*gridDim.x) {
     const I source=i;
-    const I transpose=(i/(n*n)*n+i%n)*n+i/n%n;
+    const I spin=i/nn;
+    const I rem=i-spin*nn;
+    const I row=rem/n;
+    const I col=rem-row*n;
+    const I transpose=(spin*n+col)*n+row;
 """
     if indexed:
         prologue = r"""
-__global__ void gather_density_factor(const double* density, I global_n, I n, I batches,
-    const std::size_t* ids, double* output, int* error) {
-  for (I i=I(blockIdx.x)*blockDim.x+threadIdx.x; i<batches*n*n;
+__global__ void gather_density_factor(const double* __restrict__ density, I global_n, I n, I batches,
+    const std::size_t* __restrict__ ids, double* __restrict__ output, int* error) {
+  const I nn = n * n;
+  const I total = batches * nn;
+  for (I i=I(blockIdx.x)*blockDim.x+threadIdx.x; i<total;
        i+=I(blockDim.x)*gridDim.x) {
-    const I spin=i/(n*n);
+    const I spin=i/nn;
+    const I rem=i-spin*nn;
+    const I r=rem/n, c=rem-r*n;
     // A complete sorted CSR span is published as the null identity map.
-    const I row=ids ? ids[i/n%n] : i/n%n, col=ids ? ids[i%n] : i%n;
+    const I row=ids ? ids[r] : r, col=ids ? ids[c] : c;
     const I source=(spin*global_n+row)*global_n+col;
     const I transpose=(spin*global_n+col)*global_n+row;
 """
@@ -251,12 +261,15 @@ __global__ void gather_density_factor(const double* density, I global_n, I n, I 
 def _emit_panels(*, diagonal_one_sided: bool = False, spatial: bool = False) -> str:
     lines = [
         r"""
-__device__ void compact_potential_panels_body(const double* ao, const double* coefficients,
-    const double* weights, I n, I count, I spins, I terms, I work_jets, double* work, int* error) {
+__device__ void compact_potential_panels_body(const double* __restrict__ ao,
+    const double* __restrict__ coefficients, const double* __restrict__ weights,
+    I n, I count, I spins, I terms, I work_jets, double* __restrict__ work, int* error) {
   const I panel = count*n;
-  for (I i = I(blockIdx.x)*blockDim.x+threadIdx.x; i < spins*panel;
+  const I total = spins*panel;
+  for (I i = I(blockIdx.x)*blockDim.x+threadIdx.x; i < total;
        i += I(blockDim.x)*gridDim.x) {
-    const I spin = i/panel, index = i%panel, point = index/n;
+    const I spin = i/panel, index = i - spin*panel, point = index/n;
+    const double point_weight = weights[point];
 """
     ]
     for family, terms in (("lda", 1), ("gga", 4), ("mgga", 5)):
@@ -280,7 +293,7 @@ __device__ void compact_potential_panels_body(const double* ao, const double* co
         lines.append(f"    if (terms == {terms}) {{")
         lines.extend("    " + line for line in emitter.lines)
         lines.extend(
-            f"      work[(spin*work_jets+{j})*panel+index] = finite(weights[point]*({emitter.reference(root)}), error, 3);"
+            f"      work[(spin*work_jets+{j})*panel+index] = finite(point_weight*({emitter.reference(root)}), error, 3);"
             for j, root in enumerate(roots)
         )
         lines.append("    }")
@@ -435,14 +448,11 @@ __device__ void tiled_potential_body(const double* ao, const double* work, I n, 
   __shared__ I tile_mu, tile_nu;
   if (threadIdx.x == 0 && threadIdx.y == 0) {
     const I pair = blockIdx.x;
-    I low = 0, high = (n+@TILE_MINUS_ONE@)/@TILE@;
-    while (low+1 < high) {
-      const I mid = (low+high)/2;
-      if (mid*(mid+1)/2 <= pair)
-        low = mid;
-      else
-        high = mid;
-    }
+    I low = static_cast<I>(
+        floor(0.5 * (sqrt(8.0 * static_cast<double>(pair) + 1.0) - 1.0)));
+    if (low < 0) low = 0;
+    while ((low + 1) * (low + 2) / 2 <= pair) ++low;
+    while (low * (low + 1) / 2 > pair) --low;
     tile_nu = low;
     tile_mu = pair-low*(low+1)/2;
   }

@@ -150,7 +150,7 @@ def _r2scan_tail() -> str:
         coordinate, 0.5, quintic(coordinate), 1 - quintic(1 - coordinate)
     )
     slope = graph.differentiate(weight, density)
-    graph, (weight, slope) = graph.lower_small_integer_powers((weight, slope))
+    graph, (weight, slope) = graph.lower_rational_powers((weight, slope))
     emitter = ScalarCEmitter(graph, {}, coalesce_branches=True)
     emitter.emit((weight, slope))
 
@@ -470,7 +470,7 @@ def _scaled_exchange(name: str) -> str:
         roots,
         {density: graph.constant(0), norm: graph.constant(0)},
     )
-    graph, roots = graph.lower_small_integer_powers(roots, maximum_absolute_power=4)
+    graph, roots = graph.lower_rational_powers(roots, maximum_absolute_power=4)
     graph, roots = graph.canonicalize_associative(roots, factor_common=True)
     bindings = {key: key for key in ("cx", "kappa", "mu", "rho13", "rho43", "inverse")}
     bindings.update({f"component_{axis}": f"components[{axis}]" for axis in range(3)})

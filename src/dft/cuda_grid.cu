@@ -914,7 +914,7 @@ static int grid_cuda_prepare_ao_map_device_impl(void* pointer, const double* poi
       cuda_check(cudaGetLastError());
       p.work_metrics.record_ao(npoint, p.nao, p.nao, p.jets, true);
     } else {
-      ao_region_boxes_kernel<<<blocks(tiles, 1), 1, 0, ctx.stream>>>(
+      ao_region_boxes_kernel<<<std::min(size_t{65535}, tiles), 128, 0, ctx.stream>>>(
           points, npoint, p.capacity, tiles, bounds.get(), ctx.error);
       cuda_check(cudaGetLastError());
       ao_region_mask_kernel<<<dim3((words + 3) / 4, std::min(size_t{65535}, tiles)), 128, 0,
@@ -1017,7 +1017,7 @@ static int grid_cuda_select_ao_device_impl(void* pointer, const double* points, 
       if (envelope) {
         // Projection scratch is dead during discovery and has at least eight
         // doubles even for the smallest nonempty supported domain.
-        ao_region_box_kernel<<<1, 1, 0, ctx.stream>>>(points, npoint, p.work, ctx.error);
+        ao_region_box_kernel<<<1, 128, 0, ctx.stream>>>(points, npoint, p.work, ctx.error);
         cuda_check(cudaGetLastError());
         ao_region_screen_kernel<<<blocks(p.nao, 128), 128, 0, ctx.stream>>>(
             p.basis, p.natom, p.nprimitive, p.nao, p.jets, p.work, cutoff, flags, ctx.error);

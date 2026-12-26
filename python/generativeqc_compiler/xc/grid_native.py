@@ -54,6 +54,21 @@ GENERATIVEQC_GRID_HD inline double portable_exp(double value) {
 #endif
 }
 
+// Exact O(1) inverse of center_pair_index(a, b) = a * (a - 1) / 2 + b (0 <= b < a).
+// Self-correcting guard loops guarantee exactness for every size_t pair index.
+GENERATIVEQC_GRID_HD inline size_t triangular_row(size_t index) {
+#if defined(__CUDA_ARCH__)
+  const double root = ::sqrt(8.0 * static_cast<double>(index) + 1.0);
+#else
+  const double root = std::sqrt(8.0 * static_cast<double>(index) + 1.0);
+#endif
+  size_t a = static_cast<size_t>((root - 1.0) * 0.5) + 1;
+  if (a == 0) a = 1;
+  while (center_pair_index(a, 0) > index) --a;
+  while (center_pair_index(a + 1, 0) <= index) ++a;
+  return a;
+}
+
 // Shared two-pass Becke reverse composition. Runtime owners supply O(natom)
 // scratch per worker and transactional reduction storage. Local mathematical
 // partials come exclusively from the compiler's grid_response Graphs.
@@ -70,7 +85,13 @@ GENERATIVEQC_GRID_HD std::array<Arithmetic, 4> distance(const double* a, const d
     valid = false;
     return {};
   }
-  auto result = norm(delta[0] / scale, delta[1] / scale, delta[2] / scale);
+  const Arithmetic inv_scale = Arithmetic(1) / scale;
+  // Require inv_scale to be normal (non-subnormal and finite) so multiplying by
+  // inv_scale never loses precision near DBL_MAX/FLT_MAX or flushes to 0 under FTZ.
+  auto result =
+      (inv_scale >= std::numeric_limits<Arithmetic>::min() && std::isfinite(inv_scale))
+          ? norm(delta[0] * inv_scale, delta[1] * inv_scale, delta[2] * inv_scale)
+          : norm(delta[0] / scale, delta[1] / scale, delta[2] / scale);
   result[0] *= scale;
   for (double v : result)
     if (!std::isfinite(v)) {
@@ -230,12 +251,16 @@ GENERATIVEQC_GRID_HD Arithmetic normalized_product_adjoint(size_t na, size_t own
 template <class Arithmetic, class Accumulation>
 GENERATIVEQC_GRID_HD inline void point_motion_adjoint(size_t na, size_t owner,
     const Arithmetic* bar_distance, const std::array<Arithmetic, 4>* distances, Accumulation* gradient) {
-  for (size_t a = 0; a < na; ++a)
+  Accumulation owner_grad[3]{0, 0, 0};
+  for (size_t a = 0; a < na; ++a) {
+    const Arithmetic bd = bar_distance[a];
     for (size_t k = 0; k < 3; ++k) {
-      const Arithmetic value = bar_distance[a] * distances[a][k + 1];
+      const Arithmetic value = bd * distances[a][k + 1];
       gradient[3 * a + k] -= value;
-      gradient[3 * owner + k] += value;
+      owner_grad[k] += value;
     }
+  }
+  for (size_t k = 0; k < 3; ++k) gradient[3 * owner + k] += owner_grad[k];
 }
 
 template <class Arithmetic, class Accumulation, class Norm, class Ratio, class Log, class Pair, class Geometry>
@@ -251,39 +276,55 @@ GENERATIVEQC_GRID_HD bool contract_point_impl(const double* point, const double*
   for (size_t a = 0; a < na; ++a) logs[a] = 0;
   for (size_t a = 0; a < na; ++a) zeros[a] = 0;
   for (size_t a = 0; a < na; ++a) bar_distance[a] = 0;
-  for (size_t a = 0; a < na; ++a)
+  for (size_t a = 0; a < na; ++a) {
+    const Arithmetic dist_a = distances[a][0];
+    Arithmetic log_a = logs[a];
+    size_t zero_a = zeros[a];
     for (size_t b = 0; b < a; ++b) {
       const Arithmetic separation = geometry.separation(a, b, valid)[0];
-      const auto state = point_pair(distances[a][0] - distances[b][0], a, b, separation,
+      const auto state = point_pair(dist_a - distances[b][0], a, b, separation,
                                     geometry, logarithm, pair);
       const auto& f = state.factor;
-      for (size_t side = 0; side < 2; ++side) {
-        const size_t atom = side ? b : a;
-        const Arithmetic v = side ? 1 - f[0] : f[0];
-        if (v > 0)
-          logs[atom] += state.logarithm[side][0];
-        else
-          ++zeros[atom];
-      }
+      if (f[0] > 0) log_a += state.logarithm[0][0];
+      else ++zero_a;
+      if (1 - f[0] > 0) logs[b] += state.logarithm[1][0];
+      else ++zeros[b];
     }
+    logs[a] = log_a;
+    zeros[a] = zero_a;
+  }
   const Arithmetic maximum = maximum_log_product(na, logs, zeros);
   if (!std::isfinite(maximum)) return false;
   normalized_product_adjoint(na, owner, seed, logs, products, bar_product, zeros, maximum, ratio);
-  for (size_t a = 0; a < na; ++a)
+  for (size_t a = 0; a < na; ++a) {
+    const Arithmetic dist_a = distances[a][0];
+    Arithmetic bar_dist_a = bar_distance[a];
+    Accumulation ga0 = gradient[3 * a], ga1 = gradient[3 * a + 1], ga2 = gradient[3 * a + 2];
     for (size_t b = 0; b < a; ++b) {
       const auto separation = geometry.separation(a, b, valid);
-      const auto state = point_pair<false>(distances[a][0] - distances[b][0], a, b, separation[0],
+      const auto state = point_pair<false>(dist_a - distances[b][0], a, b, separation[0],
                                     geometry, logarithm, pair);
       if (state.factor[1] == 0) continue;
       const Arithmetic bar_mu = pair_adjoint<false>(state, a, b, logs, products, bar_product, zeros, maximum, logarithm);
-      bar_distance[a] += bar_mu * state.ratio[0];
-      bar_distance[b] -= bar_mu * state.ratio[0];
-      for (size_t k = 0; k < 3; ++k) {
-        const Arithmetic value = bar_mu * state.ratio[1] * separation[k + 1];
-        gradient[3 * a + k] += value;
-        gradient[3 * b + k] -= value;
-      }
+      const Arithmetic bd = bar_mu * state.ratio[0];
+      bar_dist_a += bd;
+      bar_distance[b] -= bd;
+      const Arithmetic grad_scale = bar_mu * state.ratio[1];
+      const Arithmetic v0 = grad_scale * separation[1];
+      const Arithmetic v1 = grad_scale * separation[2];
+      const Arithmetic v2 = grad_scale * separation[3];
+      ga0 += v0;
+      ga1 += v1;
+      ga2 += v2;
+      gradient[3 * b] -= v0;
+      gradient[3 * b + 1] -= v1;
+      gradient[3 * b + 2] -= v2;
     }
+    bar_distance[a] = bar_dist_a;
+    gradient[3 * a] = ga0;
+    gradient[3 * a + 1] = ga1;
+    gradient[3 * a + 2] = ga2;
+  }
   point_motion_adjoint(na, owner, bar_distance, distances, gradient);
   return valid;
 }
@@ -335,8 +376,7 @@ GENERATIVEQC_GRID_HD bool contract_point_cooperative_impl(
   if (na == 1) { team.sync(); return true; }
   const size_t count = na * (na - 1) / 2;
   for (size_t index = team.rank(); index < count; index += team.size()) {
-    size_t a = 1;
-    while (a * (a + 1) / 2 <= index) ++a;
+    const size_t a = triangular_row(index);
     const size_t b = index - center_pair_index(a, 0);
     bool valid = true;
     const auto separation = geometry.separation(a, b, valid);
@@ -348,18 +388,22 @@ GENERATIVEQC_GRID_HD bool contract_point_cooperative_impl(
   for (size_t index = 0; index < count; ++index)
     if (!std::isfinite(states[index].factor[0])) return false;
   for (size_t atom = team.rank(); atom < na; atom += team.size()) {
-    logs[atom] = 0;
-    zeros[atom] = 0;
+    Arithmetic log_acc = 0;
+    size_t zero_acc = 0;
     // For one atom this is exactly its subsequence of the triangular traversal.
-    for (size_t other = 0; other < na; ++other) {
-      if (other == atom) continue;
-      const size_t a = std::max(atom, other), b = std::min(atom, other);
-      const size_t side = atom == b;
-      const auto& state = states[center_pair_index(a, b)];
-      const Arithmetic v = side ? 1 - state.factor[0] : state.factor[0];
-      if (v > 0) logs[atom] += state.logarithm[side][0];
-      else ++zeros[atom];
+    const size_t row_base = center_pair_index(atom, 0);
+    for (size_t other = 0; other < atom; ++other) {
+      const auto& state = states[row_base + other];
+      if (state.factor[0] > 0) log_acc += state.logarithm[0][0];
+      else ++zero_acc;
     }
+    for (size_t other = atom + 1; other < na; ++other) {
+      const auto& state = states[center_pair_index(other, atom)];
+      if (1 - state.factor[0] > 0) log_acc += state.logarithm[1][0];
+      else ++zero_acc;
+    }
+    logs[atom] = log_acc;
+    zeros[atom] = zero_acc;
   }
   team.sync();
   const Arithmetic maximum = maximum_log_product(na, logs, zeros);
@@ -368,8 +412,7 @@ GENERATIVEQC_GRID_HD bool contract_point_cooperative_impl(
     normalized_product_adjoint(na, owner, seed, logs, products, bar_product, zeros, maximum, ratio);
   team.sync();
   for (size_t index = team.rank(); index < count; index += team.size()) {
-    size_t a = 1;
-    while (a * (a + 1) / 2 <= index) ++a;
+    const size_t a = triangular_row(index);
     const size_t b = index - center_pair_index(a, 0);
     auto& state = states[index];
     std::array<Arithmetic, 4> pullback{};
@@ -379,8 +422,9 @@ GENERATIVEQC_GRID_HD bool contract_point_cooperative_impl(
     if (state.factor[1] != 0) {
       const Arithmetic bar_mu = pair_adjoint<true>(state, a, b, logs, products, bar_product, zeros, maximum, logarithm);
       pullback[0] = bar_mu * state.ratio[0];
+      const Arithmetic grad_scale = bar_mu * state.ratio[1];
       for (size_t k = 0; k < 3; ++k)
-        pullback[k + 1] = bar_mu * state.ratio[1] * separation[k + 1];
+        pullback[k + 1] = grad_scale * separation[k + 1];
     }
     // Forward fields have one reverse consumer. Reuse their shared bytes only
     // after that consumer finishes; the following barrier publishes pullbacks.
@@ -389,17 +433,29 @@ GENERATIVEQC_GRID_HD bool contract_point_cooperative_impl(
   }
   team.sync();
   for (size_t atom = team.rank(); atom < na; atom += team.size()) {
-    bar_distance[atom] = 0;
-    for (size_t other = 0; other < na; ++other) {
-      if (other == atom) continue;
-      const size_t a = std::max(atom, other), b = std::min(atom, other);
-      const auto& state = states[center_pair_index(a, b)];
-      const Arithmetic sign = atom == a ? 1 : -1;
-      bar_distance[atom] += sign * state.ratio[0];
-      gradient[3 * atom] += sign * state.ratio[1];
-      gradient[3 * atom + 1] += sign * state.factor[0];
-      gradient[3 * atom + 2] += sign * state.factor[1];
+    Arithmetic bd_acc = 0;
+    Accumulation gx = gradient[3 * atom];
+    Accumulation gy = gradient[3 * atom + 1];
+    Accumulation gz = gradient[3 * atom + 2];
+    const size_t row_base = center_pair_index(atom, 0);
+    for (size_t other = 0; other < atom; ++other) {
+      const auto& state = states[row_base + other];
+      bd_acc += state.ratio[0];
+      gx += state.ratio[1];
+      gy += state.factor[0];
+      gz += state.factor[1];
     }
+    for (size_t other = atom + 1; other < na; ++other) {
+      const auto& state = states[center_pair_index(other, atom)];
+      bd_acc -= state.ratio[0];
+      gx -= state.ratio[1];
+      gy -= state.factor[0];
+      gz -= state.factor[1];
+    }
+    bar_distance[atom] = bd_acc;
+    gradient[3 * atom] = gx;
+    gradient[3 * atom + 1] = gy;
+    gradient[3 * atom + 2] = gz;
   }
   team.sync();
   // This cheap ordered final traversal keeps owner movement accumulation in the
@@ -457,9 +513,9 @@ GENERATIVEQC_GRID_HD bool contract_point_tiled_cooperative_impl(
       const size_t count = center_pair_index(end, 0) - offset;
       bool tile_valid = true;
       for (size_t index = team.rank(); index < count; index += team.size()) {
-        size_t a = begin;
-        while (center_pair_index(a + 1, 0) <= offset + index) ++a;
-        const size_t b = offset + index - center_pair_index(a, 0);
+        const size_t global_index = offset + index;
+        const size_t a = triangular_row(global_index);
+        const size_t b = global_index - center_pair_index(a, 0);
         bool valid = true;
         const auto separation = geometry.separation(a, b, valid);
         auto state = pass == 0
@@ -474,8 +530,9 @@ GENERATIVEQC_GRID_HD bool contract_point_tiled_cooperative_impl(
             const Arithmetic bar_mu = pair_adjoint<false>(state, a, b, logs, products,
                 bar_product, zeros, maximum, logarithm);
             pullback[0] = bar_mu * state.ratio[0];
+            const Arithmetic grad_scale = bar_mu * state.ratio[1];
             for (size_t k = 0; k < 3; ++k)
-              pullback[k + 1] = bar_mu * state.ratio[1] * separation[k + 1];
+              pullback[k + 1] = grad_scale * separation[k + 1];
           }
           state.ratio = {pullback[0], pullback[1]};
           state.factor = {pullback[2], pullback[3]};
@@ -491,22 +548,51 @@ GENERATIVEQC_GRID_HD bool contract_point_tiled_cooperative_impl(
         const size_t lower = atom >= begin && atom < end ? atom : 0;
         const size_t upper_begin = std::max(atom + 1, begin);
         const size_t upper = end > upper_begin ? end - upper_begin : 0;
-        for (size_t incident = 0; incident < lower + upper; ++incident) {
-          const bool side = incident >= lower;
-          const size_t a = side ? upper_begin + incident - lower : atom;
-          const size_t b = side ? atom : incident;
-          const auto& state = states[center_pair_index(a, b) - offset];
-          if (pass == 0) {
-            const Arithmetic v = side ? 1 - state.factor[0] : state.factor[0];
-            if (v > 0) logs[atom] += state.logarithm[side][0];
-            else ++zeros[atom];
-          } else {
-            const Arithmetic sign = side ? -1 : 1;
-            bar_distance[atom] += sign * state.ratio[0];
-            gradient[3 * atom] += sign * state.ratio[1];
-            gradient[3 * atom + 1] += sign * state.factor[0];
-            gradient[3 * atom + 2] += sign * state.factor[1];
+        if (lower + upper == 0) continue;
+        if (pass == 0) {
+          Arithmetic log_acc = logs[atom];
+          size_t zero_acc = zeros[atom];
+          if (lower) {
+            const size_t row_base = center_pair_index(atom, 0) - offset;
+            for (size_t b = 0; b < lower; ++b) {
+              const auto& state = states[row_base + b];
+              if (state.factor[0] > 0) log_acc += state.logarithm[0][0];
+              else ++zero_acc;
+            }
           }
+          for (size_t a = upper_begin; a < upper_begin + upper; ++a) {
+            const auto& state = states[center_pair_index(a, atom) - offset];
+            if (1 - state.factor[0] > 0) log_acc += state.logarithm[1][0];
+            else ++zero_acc;
+          }
+          logs[atom] = log_acc;
+          zeros[atom] = zero_acc;
+        } else {
+          Arithmetic bd_acc = bar_distance[atom];
+          Accumulation gx = gradient[3 * atom];
+          Accumulation gy = gradient[3 * atom + 1];
+          Accumulation gz = gradient[3 * atom + 2];
+          if (lower) {
+            const size_t row_base = center_pair_index(atom, 0) - offset;
+            for (size_t b = 0; b < lower; ++b) {
+              const auto& state = states[row_base + b];
+              bd_acc += state.ratio[0];
+              gx += state.ratio[1];
+              gy += state.factor[0];
+              gz += state.factor[1];
+            }
+          }
+          for (size_t a = upper_begin; a < upper_begin + upper; ++a) {
+            const auto& state = states[center_pair_index(a, atom) - offset];
+            bd_acc -= state.ratio[0];
+            gx -= state.ratio[1];
+            gy -= state.factor[0];
+            gz -= state.factor[1];
+          }
+          bar_distance[atom] = bd_acc;
+          gradient[3 * atom] = gx;
+          gradient[3 * atom + 1] = gy;
+          gradient[3 * atom + 2] = gz;
         }
       }
       team.sync();  // all incident-edge consumers finish before strip reuse

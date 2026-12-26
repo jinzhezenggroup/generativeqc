@@ -171,7 +171,8 @@ def test_partition_reuses_inverse_center_separations() -> None:
     partition = source.split("__global__ void partition_kernel", 1)[1].split(
         "__global__ void normalize_kernel", 1
     )[0]
-    assert "const double inverse = inverse_separation[hi * na + lo];" in partition
+    assert "inverse_separation + a * na" in partition
+    assert "const double inverse = inv_row[b];" in partition
     assert "if (inverse > 0.0)" in partition
     assert ") * inverse;" in partition
     assert "else if (inverse < 0.0)" in partition

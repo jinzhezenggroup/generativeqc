@@ -156,8 +156,11 @@ def emit_polarized_semilocal_direction(
             )
             for root in roots[1:]
         )
+        n_roots = len(roots)
+        graph, combined = graph.lower_rational_powers((*roots, *actions))
+        roots, actions = combined[:n_roots], combined[n_roots:]
         emitter = ScalarCEmitter(graph, bindings, coalesce_branches=True)
-        emitter.emit((*roots, *actions))
+        emitter.emit(combined)
         energy, *partials = map(emitter.reference, roots)
         tangent = ", ".join(map(emitter.reference, actions))
         return [

@@ -67,7 +67,7 @@ def _b3lyp_production_response_branches(
                 roots,
                 {graph.variable(features[i]): graph.constant(0) for i in frozen},
             )
-            graph, roots = graph.lower_small_integer_powers(roots)
+            graph, roots = graph.lower_rational_powers(roots)
         directions = {
             name: graph.constant(0)
             if index in frozen
@@ -80,7 +80,8 @@ def _b3lyp_production_response_branches(
             )
             for root in roots[1:]
         )
-        return graph, (*roots[1:], *actions), features
+        graph, combined = graph.lower_rational_powers((*roots[1:], *actions))
+        return graph, combined, features
 
     return {
         "both": compile_branch(()),

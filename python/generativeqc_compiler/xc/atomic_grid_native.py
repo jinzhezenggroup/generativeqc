@@ -23,7 +23,7 @@ def _partition_responses() -> str:
     AD, so neither unit vectors nor normalized-weight rules are supplied by the
     execution owner. Zero norms remain an explicitly admitted native branch.
     """
-    from generativeqc_compiler.integral.expr import AlgebraForm, Graph
+    from generativeqc_compiler.integral.expr import AlgebraForm, Graph, PowerLowering
 
     programs = []
     for kind in ("becke_step", "becke_complement", "treutler_adjust"):
@@ -105,11 +105,10 @@ def _partition_responses() -> str:
     )
     lines = []
     for name, arguments, graph, roots in programs:
-        factored_graph, factored_roots = graph.apply_algebra_form(
-            roots, AlgebraForm.FACTORED_NARY
-        )
-        lowered_graph, lowered_roots = factored_graph.lower_small_integer_powers(
-            factored_roots
+        lowered_graph, lowered_roots = graph.apply_algebra_form(
+            roots,
+            AlgebraForm.FACTORED_NARY,
+            power_lowering=PowerLowering.RATIONAL,
         )
         emitter = ScalarCEmitter(lowered_graph, {})
         emitter.emit(lowered_roots)

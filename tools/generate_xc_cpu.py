@@ -15,7 +15,7 @@ from generativeqc_compiler.dft.nonlocal_policy import (
     MOLECULAR_VV10_DENSITY_THRESHOLD,
     MOLECULAR_VV10_WEIGHT_THRESHOLD,
 )
-from generativeqc_compiler.integral.expr import AlgebraForm
+from generativeqc_compiler.integral.expr import AlgebraForm, PowerLowering
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 from generativeqc_compiler.method.spec import (
     ExactExchangePrimitive,
@@ -91,7 +91,7 @@ def emit_lda_xc_pw() -> str:
         functional("LDA_XC_PW", spin="unpolarized"), ((), (0,))
     )
     graph, energy, derivative, _ = lda_xc_pw_unpolarized_tail_expression()
-    graph, roots = graph.lower_small_integer_powers((energy, derivative))
+    graph, roots = graph.lower_rational_powers((energy, derivative))
     emitter = ScalarCEmitter(graph, {"rho_sixth_root": "x"})
     emitter.emit(roots)
     lines = [
@@ -104,7 +104,7 @@ def emit_lda_xc_pw() -> str:
         f'inline constexpr const char* kLdaXcPwExpressionIdentity = "{expression_hash}";',
         'inline constexpr const char* kLdaXcPwTailAlgebra = "sixth-root-v1";',
         "inline LdaXcPwValue lda_xc_pw_unpolarized(double rho) {",
-        "  const double x = pow(rho, 1.0 / 6.0);",
+        "  const double x = std::sqrt(std::cbrt(rho));",
     ]
     lines.extend(emitter.lines)
     lines.extend(
@@ -123,6 +123,7 @@ def emit_lda_xc_pw_polarized() -> str:
     emitter = ScalarCEmitter(
         graph,
         {name: name for name in spec.features},
+        coalesce_branches=True,
     )
     emitter.emit(roots)
     references = [emitter.reference(root) for root in roots]
@@ -154,8 +155,11 @@ def emit_lda_xc_pw_polarized_production() -> str:
         lda_xc_pw_polarized_tail_expression()
     )
     roots = (energy, derivative_a, derivative_b)
-    graph, roots = graph.apply_algebra_form(roots, AlgebraForm.FACTORED_NARY)
-    graph, roots = graph.lower_small_integer_powers(roots)
+    graph, roots = graph.apply_algebra_form(
+        roots,
+        AlgebraForm.FACTORED_NARY,
+        power_lowering=PowerLowering.RATIONAL,
+    )
     names = (
         "normalized_rho_a",
         "normalized_rho_b",
@@ -466,7 +470,11 @@ def emit_pbe_polarized() -> str:
     spec = functional("PBE", spin="polarized")
     outputs = ((), *((i,) for i in range(5)))
     graph, roots, expression_hash = build_roots(spec, outputs)
-    emitter = ScalarCEmitter(graph, {name: name for name in spec.features})
+    emitter = ScalarCEmitter(
+        graph,
+        {name: name for name in spec.features},
+        coalesce_branches=True,
+    )
     emitter.emit(roots)
     references = [emitter.reference(root) for root in roots]
     lines = [
@@ -509,7 +517,7 @@ def emit_pbe_polarized_production() -> str:
         graph, roots, _ = pbe_correlation_scaled_expression(
             gradient_correction=gradient_correction
         )
-        graph, roots = graph.lower_small_integer_powers(roots)
+        graph, roots = graph.lower_rational_powers(roots)
         emitter = ScalarCEmitter(graph, {name: name for name in correlation_names})
         emitter.emit(roots)
         references = [emitter.reference(root) for root in roots]
@@ -539,7 +547,7 @@ def emit_pbe_polarized_production() -> str:
         )
 
     graph, roots, _ = pbe_exchange_direct_expression()
-    graph, roots = graph.lower_small_integer_powers(roots)
+    graph, roots = graph.lower_rational_powers(roots)
     direct_names = (
         "rho_cuberoot",
         "rho_four_thirds",
@@ -553,7 +561,7 @@ def emit_pbe_polarized_production() -> str:
     direct_identity = graph_identity("pbe-exchange-direct-v1", graph, roots)
 
     graph, roots, _ = pbe_exchange_reciprocal_expression()
-    graph, roots = graph.lower_small_integer_powers(roots)
+    graph, roots = graph.lower_rational_powers(roots)
     reciprocal_names = (
         "rho_cuberoot",
         "rho_four_thirds",
