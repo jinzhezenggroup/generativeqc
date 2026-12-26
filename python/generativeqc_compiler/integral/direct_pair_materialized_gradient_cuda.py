@@ -285,10 +285,22 @@ __device__ inline void contract_materialized_direct_pair_force(
     ao_angular[slot][2] = direct_ao_angular(batch, ao_begin + k[slot]);
     ao_angular[slot][3] = direct_ao_angular(batch, ao_begin + l[slot]);
   }
+  const auto pos0 = atom_position<double>(batch, atoms[0], -1);
+  const auto pos1 = atom_position<double>(batch, atoms[1], -1);
+  const auto pos2 = atom_position<double>(batch, atoms[2], -1);
+  const auto pos3 = atom_position<double>(batch, atoms[3], -1);
   // Keep a bounded derivative sum per component/independent atom. Primitive
   // traversal and coefficient order remain unchanged within each response.
   double gradients[3][Slots][3]{};
   for (auto bra = bra_begin; bra < batch.shell_pair_primitive_offsets[first_pair + 1]; ++bra) {
+    if (threadIdx.x < 3U) {
+      const auto& cached = batch.shell_primitive_pairs[bra];
+      const auto a = batch.shell_primitive_offsets[si] + (bra - bra_begin) / nb;
+      const auto b = batch.shell_primitive_offsets[sj] + (bra - bra_begin) % nb;
+      prepare_direct_relative_pair(cached,
+          batch.primitive_exponents[a], batch.primitive_exponents[b],
+          pos0, pos1, shared.bra, 2U, 2U, threadIdx.x);
+    }
     if (threadIdx.x == 0) {
       const auto& cached = batch.shell_primitive_pairs[bra];
       const auto a = batch.shell_primitive_offsets[si] + (bra - bra_begin) / nb;
@@ -300,15 +312,18 @@ __device__ inline void contract_materialized_direct_pair_force(
       shared.product_scales[0] = batch.primitive_exponents[a] * inv_p;
       shared.product_scales[1] = batch.primitive_exponents[b] * inv_p;
       shared.first_product = cached.product_center;
-      for (unsigned axis = 0; axis < 3U; ++axis)
-        prepare_direct_relative_pair(cached,
-            batch.primitive_exponents[a], batch.primitive_exponents[b],
-            atom_position<double>(batch, atoms[0], -1), atom_position<double>(batch, atoms[1], -1),
-            shared.bra, 2U, 2U, axis);
       if (work) atomicAdd(&work->bra_preparations, 1ULL);
     }
     __syncthreads();
     for (auto ket = ket_begin; ket < batch.shell_pair_primitive_offsets[second_pair + 1]; ++ket) {
+      if (threadIdx.x < 3U) {
+        const auto& cached = batch.shell_primitive_pairs[ket];
+        const auto c = batch.shell_primitive_offsets[sk] + (ket - ket_begin) / nd;
+        const auto d = batch.shell_primitive_offsets[sl] + (ket - ket_begin) % nd;
+        prepare_direct_relative_pair(cached,
+            batch.primitive_exponents[c], batch.primitive_exponents[d],
+            pos2, pos3, shared.ket, 2U, 2U, threadIdx.x);
+      }
       if (threadIdx.x == 0) {
         const auto& cached = batch.shell_primitive_pairs[ket];
         const auto c = batch.shell_primitive_offsets[sk] + (ket - ket_begin) / nd;
@@ -338,19 +353,30 @@ __device__ inline void contract_materialized_direct_pair_force(
               shared.product_scales[2] * double(atoms[2] == atom) -
               shared.product_scales[3] * double(atoms[3] == atom);
         }
-        for (unsigned axis = 0; axis < 3U; ++axis)
-          prepare_direct_relative_pair(cached,
-              batch.primitive_exponents[c], batch.primitive_exponents[d],
-              atom_position<double>(batch, atoms[2], -1), atom_position<double>(batch, atoms[3], -1),
-              shared.ket, 2U, 2U, axis);
+#if defined(__CUDA_ARCH__)
+        seed_coulomb_boys<9>((shared.p * shared.q) / pq_sum,
+                             shared.first_product, cached.product_center, shared.coulomb);
+#else
         fill_coulomb<9>((shared.p * shared.q) / pq_sum,
                        shared.first_product, cached.product_center, shared.coulomb);
+#endif
         if (work) {
           atomicAdd(&work->coulomb_preparations, 1ULL);
           atomicAdd(&work->ket_preparations, 1ULL);
         }
       }
       __syncthreads();
+#if defined(__CUDA_ARCH__)
+      {
+        const auto& ket_cached = batch.shell_primitive_pairs[ket];
+        const Vec3<double> pc{
+            shared.first_product.x - ket_cached.product_center.x,
+            shared.first_product.y - ket_cached.product_center.y,
+            shared.first_product.z - ket_cached.product_center.z};
+        finish_coulomb_recurrence_cooperative<9U, detail::kDirectQuartetTileSize>(
+            pc, shared.coulomb);
+      }
+#endif
       const double primitive_prefactor = shared.primitive_prefactor;
       for (unsigned slot = 0; slot < Slots; ++slot) {
           if (!admitted[slot]) continue;

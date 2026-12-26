@@ -183,7 +183,7 @@ bool direct_ao_quartet_survives_schwarz(const double*, std::size_t, std::size_t,
 template<class T> T atom_position(DeviceBatch, int, int) { return 0; }
 int direct_ao_angular(DeviceBatch, std::size_t) { return 0; }
 void prepare_materialized_direct_pair(const PrimitivePairData&, unsigned, unsigned,
-    double, double, int (&)[3]) {}
+    double, double, int (&)[3], unsigned = 0U, unsigned = 3U) {}
 template<unsigned Order> void fill_coulomb(double, double, double, CoulombState&) {}
 template<unsigned Order> bool fill_range_coulomb(double, double, double,
     generativeqc::integrals::CoulombRange, double, CoulombState&, int = {}, double = 0.0) {

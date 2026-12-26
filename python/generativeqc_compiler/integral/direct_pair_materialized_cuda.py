@@ -7,6 +7,169 @@ simplex and J/K scatter owners. It changes their lifetime, never their formulas.
 from __future__ import annotations
 
 
+def _choose3(value: int) -> int:
+    return 0 if value < 3 else value * (value - 1) * (value - 2) // 6
+
+
+def _coulomb_local_index(order: int, t: int, u: int, v: int) -> int:
+    t_offset = _choose3(order + 3) - _choose3(order - t + 3)
+    rem = order - t
+    u_offset = u * (rem + 1) - u * (u - 1) // 2
+    return t_offset + u_offset + v
+
+
+def _emit_cooperative_coulomb_tables(maximum_order: int = 12) -> str:
+    """Emit packed stage instructions matching CoulombAuxiliary::index exactly."""
+    instructions: list[int] = []
+    offsets: list[int] = [0]
+    for level in range(1, maximum_order + 1):
+        count = _choose3(level + 3)
+        level_states: list[tuple[int, int, int] | None] = [None] * count
+        for t in range(level + 1):
+            for u in range(level - t + 1):
+                for v in range(level - t - u + 1):
+                    level_states[_coulomb_local_index(level, t, u, v)] = (t, u, v)
+        for idx in range(1, count):
+            state = level_states[idx]
+            assert state is not None
+            t, u, v = state
+            if t >= 1:
+                axis = 0
+                first_src = _coulomb_local_index(level - 1, t - 1, u, v)
+                mult = t - 1
+                second_src = (
+                    _coulomb_local_index(level - 1, t - 2, u, v) if t > 1 else 0
+                )
+            elif u >= 1:
+                axis = 1
+                first_src = _coulomb_local_index(level - 1, 0, u - 1, v)
+                mult = u - 1
+                second_src = (
+                    _coulomb_local_index(level - 1, 0, u - 2, v) if u > 1 else 0
+                )
+            else:
+                axis = 2
+                first_src = _coulomb_local_index(level - 1, 0, 0, v - 1)
+                mult = v - 1
+                second_src = (
+                    _coulomb_local_index(level - 1, 0, 0, v - 2) if v > 1 else 0
+                )
+            assert first_src < 512 and second_src < 512 and mult < 16
+            instructions.append(
+                first_src | (second_src << 9) | (axis << 18) | (mult << 20)
+            )
+        offsets.append(len(instructions))
+    step_rows = ",\n".join(
+        "    " + ", ".join(f"{val}U" for val in instructions[i : i + 12])
+        for i in range(0, len(instructions), 12)
+    )
+    offset_list = ", ".join(f"{val}U" for val in offsets)
+    return f"""static __device__ const unsigned kMaterializedCoulombCoopSteps[{len(instructions)}] = {{
+{step_rows}
+}};
+static __device__ __constant__ unsigned kMaterializedCoulombCoopOffsets[{len(offsets)}] = {{{offset_list}}};
+
+/** Seed only the (Order + 1) Boys roots on lane 0 before cooperative fill. */
+template <unsigned MaximumAngular, typename Scalar>
+__device__ inline void seed_coulomb_boys(
+    EvaluationReal<Scalar> exponent, const Vec3<Scalar>& product, const Vec3<Scalar>& center,
+    CoulombAuxiliary<Scalar, MaximumAngular>& auxiliary) {{
+  Scalar boys[MaximumAngular + 1];
+  boys_values<MaximumAngular>(exponent * distance_squared(product, center), boys);
+  EvaluationReal<Scalar> factor{{1.0}};
+  constexpr unsigned total = CoulombAuxiliary<Scalar, MaximumAngular>::kStateCount;
+  for (unsigned n = 0; n <= MaximumAngular; ++n) {{
+    const unsigned n_offset =
+        total - CoulombAuxiliary<Scalar, MaximumAngular>::choose4(MaximumAngular - n + 4);
+    auxiliary.data[n_offset] = factor * boys[n];
+    factor = factor * (-2.0 * exponent);
+  }}
+}}
+
+/** Seed range-separated radial moments on lane 0 before cooperative fill. */
+template <unsigned MaximumAngular, typename Scalar>
+__device__ inline void seed_range_coulomb_moments(
+    double exponent, const Vec3<Scalar>& product, const Vec3<Scalar>& center,
+    generativeqc::integrals::CoulombRange range, double omega,
+    CoulombAuxiliary<Scalar, MaximumAngular>& auxiliary, double full_range_scale = 0.0) {{
+  constexpr unsigned total = CoulombAuxiliary<Scalar, MaximumAngular>::kStateCount;
+  const Scalar argument = exponent * distance_squared(product, center);
+  double moments[MaximumAngular + 1];
+  bool ok = range != generativeqc::integrals::CoulombRange::Full &&
+            generativeqc::integrals::bounded_range_moments<MaximumAngular>(
+                MaximumAngular, scalar_value(argument), exponent, range, omega, moments);
+  if (ok && full_range_scale != 0.0) {{
+    if constexpr (!std::is_same_v<Scalar, double>) {{
+      ok = false;
+    }} else if (range != generativeqc::integrals::CoulombRange::Long ||
+               !generativeqc::integrals::range_isfinite(full_range_scale)) {{
+      ok = false;
+    }} else {{
+      double full_moments[MaximumAngular + 1];
+      boys_values<MaximumAngular>(argument, full_moments);
+      for (unsigned order = 0; order <= MaximumAngular; ++order)
+        moments[order] += full_range_scale * full_moments[order];
+    }}
+  }}
+  if (!ok) {{
+    for (unsigned n = 0; n <= MaximumAngular; ++n) {{
+      const unsigned n_offset =
+          total - CoulombAuxiliary<Scalar, MaximumAngular>::choose4(MaximumAngular - n + 4);
+      auxiliary.data[n_offset] = scalar<Scalar>(NAN);
+    }}
+    return;
+  }}
+  double factor = 1.0;
+  for (unsigned n = 0; n <= MaximumAngular; ++n) {{
+    const unsigned n_offset =
+        total - CoulombAuxiliary<Scalar, MaximumAngular>::choose4(MaximumAngular - n + 4);
+    auxiliary.data[n_offset] = factor * scalar<Scalar>(moments[n]);
+    factor *= -2.0 * exponent;
+  }}
+}}
+
+/** Fill CoulombAuxiliary levels n = MaximumAngular - 1 .. 0 cooperatively.
+ *
+ * Every state at level n depends strictly on level n + 1, so all states of a
+ * given level execute in parallel across all Lanes threads with bit-exact
+ * arithmetic identical to serial fill_coulomb. Caller must publish seeds at
+ * auxiliary.at(n, 0, 0, 0) before entering; the final barrier publishes the
+ * complete simplex.
+ */
+template <unsigned MaximumAngular, unsigned Lanes, typename Scalar>
+__device__ inline void finish_coulomb_recurrence_cooperative(
+    const Vec3<Scalar>& pc, CoulombAuxiliary<Scalar, MaximumAngular>& auxiliary) {{
+  static_assert(MaximumAngular <= 12U);
+  constexpr unsigned total = CoulombAuxiliary<Scalar, MaximumAngular>::kStateCount;
+  for (unsigned level = 1U; level <= MaximumAngular; ++level) {{
+    const unsigned curr_offset =
+        total - CoulombAuxiliary<Scalar, MaximumAngular>::choose4(level + 4U);
+    const unsigned prev_offset =
+        total - CoulombAuxiliary<Scalar, MaximumAngular>::choose4(level + 3U);
+    Scalar* curr = auxiliary.data + curr_offset;
+    const Scalar* prev = auxiliary.data + prev_offset;
+    const unsigned count = CoulombAuxiliary<Scalar, MaximumAngular>::choose3(level + 3U);
+    const unsigned step_base = kMaterializedCoulombCoopOffsets[level - 1U];
+    for (unsigned idx = threadIdx.x + 1U; idx < count; idx += Lanes) {{
+      const unsigned inst = __ldg(kMaterializedCoulombCoopSteps + step_base + idx - 1U);
+      const unsigned first_src = inst & 511U;
+      const unsigned second_src = (inst >> 9U) & 511U;
+      const unsigned axis = (inst >> 18U) & 3U;
+      const unsigned mult = inst >> 20U;
+      const Scalar coord = axis == 0U ? pc.x : (axis == 1U ? pc.y : pc.z);
+      Scalar value = coord * prev[first_src];
+      if (mult) value = value + static_cast<double>(mult) * prev[second_src];
+      curr[idx] = value;
+    }}
+    if constexpr (Lanes == 32U)
+      __syncwarp();
+    else
+      __syncthreads();
+  }}
+}}
+"""
+
+
 def emit_direct_pair_materialized_support() -> str:
     """Prepare once per primitive-pair product for admitted adjacent packets.
 
@@ -15,7 +178,8 @@ def emit_direct_pair_materialized_support() -> str:
     only when its caller proves common shell admission and precision/source
     routing. A single-slot caller preserves the original packet contract.
     """
-    return r"""
+    return (
+        r"""
 #if defined(__CUDACC__)
 #include "generated_direct_shell_pair_hermite.cuh"
 #include "runtime/compensated_atomic.cuh"
@@ -25,7 +189,9 @@ def emit_direct_pair_materialized_support() -> str:
 #include "scf/cuda/direct_source_layout.hpp"
 
 namespace generativeqc::scf::cuda_execution {
-
+"""
+        + _emit_cooperative_coulomb_tables(12)
+        + r"""
 /** Canonical whole-shell owners use fewer idle lanes in small domains.
  * These compile-time bounds cover every s/p/d/f composition, not just the
  * most frequent shell class. Legacy packet consumers retain 256 lanes. */
@@ -136,10 +302,10 @@ __device__ inline void consume_materialized_direct_pair(
   static_assert(!resident_only || (std::is_same_v<Scalar, double> &&
       AngularOrder >= 3 && AngularOrder <= 9));
   constexpr bool mixed = std::is_same_v<Scalar, MixedPrecisionFloat>;
-  // Mixed owners already publish one complete recurrence per shell quartet.
-  // Disjoint axis writers borrow immutable geometry and retire at the existing
-  // barriers; strict and legacy packet scheduling remain unchanged.
-  constexpr bool parallel_pair_axes = mixed || (AngularOrder == 3 && ComponentLanes == 32);
+  // All materialized owners have >= 32 lanes, so three lanes can always
+  // prepare the three independent Cartesian Hermite axes concurrently and
+  // retire at the existing publication barrier.
+  constexpr bool parallel_pair_axes = true;
   if (task.first_pair >= batch.total_shell_pairs || task.second_pair >= batch.total_shell_pairs)
     return;
   const auto first_pair = task.first_pair, second_pair = task.second_pair;
@@ -273,6 +439,31 @@ __device__ inline void consume_materialized_direct_pair(
         shared.coefficients[2] = batch.primitive_coefficients[c];
         shared.coefficients[3] = batch.primitive_coefficients[d];
         const auto p = shared.first.exponent_sum, q = shared.second.exponent_sum;
+#if defined(__CUDA_ARCH__)
+        if constexpr (mixed) {
+          const Vec3<Scalar> bra_center{shared.first.product_center.x,
+                                       shared.first.product_center.y,
+                                       shared.first.product_center.z};
+          const Vec3<Scalar> ket_center{shared.second.product_center.x,
+                                       shared.second.product_center.y,
+                                       shared.second.product_center.z};
+          if (range == generativeqc::integrals::CoulombRange::Full)
+            seed_coulomb_boys<AngularOrder>(EvaluationReal<Scalar>{p * q / (p + q)}, bra_center,
+                                            ket_center, shared.coulomb);
+          else
+            seed_range_coulomb_moments<AngularOrder>(p * q / (p + q), bra_center,
+                                                     ket_center, range, omega, shared.coulomb);
+        } else {
+          if (range == generativeqc::integrals::CoulombRange::Full)
+            seed_coulomb_boys<AngularOrder>(p * q / (p + q), shared.first.product_center,
+                                            shared.second.product_center, shared.coulomb);
+          else
+            seed_range_coulomb_moments<AngularOrder>(p * q / (p + q), shared.first.product_center,
+                                                     shared.second.product_center, range, omega,
+                                                     shared.coulomb,
+                                                     resident_only ? resident.full_range_scale : 0.0);
+        }
+#else
         if constexpr (mixed) {
           // Cached geometry and Gaussian bases remain FP64. Only the shared
           // Hermite/Coulomb recurrence and its component contraction narrow.
@@ -297,12 +488,22 @@ __device__ inline void consume_materialized_direct_pair(
                       resident_only ? resident.full_range_scale : 0.0))
             shared.coulomb.at(0, 0, 0, 0) = NAN;
         }
+#endif
         if (work) {
           atomicAdd(&work->ket_preparations, 1ULL);
           atomicAdd(&work->coulomb_preparations, 1ULL);
         }
       }
       sync_lanes();
+#if defined(__CUDA_ARCH__)
+      {
+        const Vec3<Scalar> pc{
+            Scalar{shared.first.product_center.x} - Scalar{shared.second.product_center.x},
+            Scalar{shared.first.product_center.y} - Scalar{shared.second.product_center.y},
+            Scalar{shared.first.product_center.z} - Scalar{shared.second.product_center.z}};
+        finish_coulomb_recurrence_cooperative<AngularOrder, ComponentLanes>(pc, shared.coulomb);
+      }
+#endif
       for (unsigned slot = 0; slot < ComponentSlots; ++slot) {
         if (!admitted[slot]) continue;
         const double coefficient = batch.direct_ao_coefficients[ao_begin + i[slot]] *
@@ -413,3 +614,4 @@ __device__ inline void produce_materialized_direct_pair_values(
 }  // namespace generativeqc::scf::cuda_execution
 #endif
 """
+    )
