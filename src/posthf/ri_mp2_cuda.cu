@@ -25,6 +25,8 @@ namespace generativeqc::mp2 {
 namespace {
 
 constexpr unsigned kThreads = 256;
+constexpr int kTile = 32;
+constexpr int kTileRows = 8;
 
 void cuda_check(cudaError_t status, const char* what) {
   if (status == cudaErrorMemoryAllocation) throw std::bad_alloc();
@@ -70,74 +72,166 @@ struct EventPair {
   }
 };
 
-__global__ void reduce_ri_mp2_block(const double* g, const double* exchange, std::size_t g_stride,
+// Multi-block 32x32 shared-memory tiled RI-MP2 pair-energy reduction.
+//
+// Each block processes one or more 32x32 `(a, b)` tiles for an occupied index
+// `j = j_begin + local_j`, loading `direct[a + a_count * b]` coalesced on `a`
+// and `swapped[b + b_count * a]` coalesced on `b` into padded shared tiles
+// (`tile[32][33]`) while caching `eps_a`/`eps_b` in shared memory. This removes
+// stride-`b_count` uncoalesced exchange loads, eliminates inner-loop 64-bit
+// divisions, and exposes `total_tiles * j_count` blocks across all SMs.
+//
+// When `same_virtual_block` is true (`a_count == b_count`), only upper-triangular
+// tiles `ta <= tb` are launched: diagonal tiles (`ta == tb`) evaluate each
+// `(a, b)` once from `tile_dir`, while off-diagonal tiles (`ta < tb`) combine
+// both `(a, b)` and `(b, a)` orientations from `tile_dir` and `tile_swp`.
+__global__ void reduce_ri_mp2_block(const double* __restrict__ g,
+                                    const double* __restrict__ exchange, std::size_t g_stride,
                                     std::size_t exchange_stride, std::size_t a_count,
-                                    std::size_t b_count, std::size_t no, std::size_t nv,
-                                    std::size_t i, std::size_t j_begin, std::size_t a_begin,
-                                    std::size_t b_begin, const double* orbital_energies,
-                                    bool same_virtual_block, double* pair_sums) {
-  const std::size_t local_j = blockIdx.x;
-  const std::size_t j = j_begin + local_j;
-  const double* direct = g + local_j * g_stride;
-  const double* swapped = same_virtual_block ? direct : exchange + local_j * exchange_stride;
-  double os = 0.0;
-  double ss = 0.0;
-  double os_correction = 0.0;
-  double ss_correction = 0.0;
-  const std::size_t count = a_count * b_count;
-  for (std::size_t element = threadIdx.x; element < count; element += blockDim.x) {
-    const std::size_t a = element % a_count;
-    const std::size_t b = element / a_count;
-    const double direct_value = direct[a + a_count * b];
-    const double exchange_value =
-        same_virtual_block ? direct[b + b_count * a] : swapped[b + b_count * a];
-    double os_value = 0.0;
-    double ss_value = 0.0;
-    (void)generated::ri_mp2_pair_energy(direct_value, exchange_value, orbital_energies[i],
-                                        orbital_energies[j], orbital_energies[no + a_begin + a],
-                                        orbital_energies[no + b_begin + b], os_value, ss_value);
-    if (!same_virtual_block) {
-      // Off-diagonal virtual blocks (a_block < b_block) combine the (a, b) and
-      // swapped (b, a) / (j, i) orientations so both virtual-block and (i, j)
-      // upper-triangle symmetries hold exactly:
-      //   j == i: (i,i,a,b) + (i,i,b,a) = E(g,x) + E(x,g)          (weight 1)
-      //   j >  i: (i,j,a,b)+(j,i,b,a) + (j,i,a,b)+(i,j,b,a)
-      //         = 2 * (E(g,x) + E(x,g))                             (weight 2).
-      double os_swapped = 0.0;
-      double ss_swapped = 0.0;
-      (void)generated::ri_mp2_pair_energy(exchange_value, direct_value, orbital_energies[i],
-                                          orbital_energies[j], orbital_energies[no + a_begin + a],
-                                          orbital_energies[no + b_begin + b], os_swapped,
-                                          ss_swapped);
-      os_value += os_swapped;
-      ss_value += ss_swapped;
+                                    std::size_t b_count, std::size_t j_count, std::size_t no,
+                                    std::size_t nv, std::size_t i, std::size_t j_begin,
+                                    std::size_t a_begin, std::size_t b_begin,
+                                    const double* __restrict__ orbital_energies,
+                                    bool same_virtual_block, double* __restrict__ pair_sums) {
+  (void)nv;
+  __shared__ double tile_dir[kTile][kTile + 1];
+  __shared__ double tile_swp[kTile][kTile + 1];
+  __shared__ double eps_a_s[kTile];
+  __shared__ double eps_b_s[kTile];
+  __shared__ double warp_os[kTileRows];
+  __shared__ double warp_ss[kTileRows];
+
+  const std::size_t a_tiles = (a_count + kTile - 1) / kTile;
+  const std::size_t b_tiles = (b_count + kTile - 1) / kTile;
+  const std::size_t total_tiles =
+      same_virtual_block ? (a_tiles * (a_tiles + 1) / 2) : (a_tiles * b_tiles);
+  const double eps_i = orbital_energies[i];
+
+  for (std::size_t local_j = blockIdx.y; local_j < j_count; local_j += gridDim.y) {
+    const std::size_t j = j_begin + local_j;
+    const double eps_j = orbital_energies[j];
+    const double* direct = g + local_j * g_stride;
+    const double* swapped = same_virtual_block ? direct : exchange + local_j * exchange_stride;
+
+    double os = 0.0;
+    double ss = 0.0;
+    double os_correction = 0.0;
+    double ss_correction = 0.0;
+
+    for (std::size_t tidx = blockIdx.x; tidx < total_tiles; tidx += gridDim.x) {
+      std::size_t ta = 0;
+      std::size_t tb = 0;
+      if (same_virtual_block) {
+        tb = static_cast<std::size_t>(
+            floor(0.5 * (sqrt(8.0 * static_cast<double>(tidx) + 1.0) - 1.0)));
+        while ((tb + 1) * (tb + 2) / 2 <= tidx) ++tb;
+        while (tb * (tb + 1) / 2 > tidx) --tb;
+        ta = tidx - tb * (tb + 1) / 2;
+      } else {
+        tb = tidx / a_tiles;
+        ta = tidx - tb * a_tiles;
+      }
+      const std::size_t a0 = ta * kTile;
+      const std::size_t b0 = tb * kTile;
+
+      if (threadIdx.y == 0) {
+        const std::size_t a = a0 + threadIdx.x;
+        if (a < a_count) eps_a_s[threadIdx.x] = orbital_energies[no + a_begin + a];
+      } else if (threadIdx.y == 1) {
+        const std::size_t b = b0 + threadIdx.x;
+        if (b < b_count) eps_b_s[threadIdx.x] = orbital_energies[no + b_begin + b];
+      }
+
+      // Coalesced load of direct[a + a_count * b] along contiguous `a`.
+      const std::size_t a_col = a0 + threadIdx.x;
+      if (a_col < a_count) {
+        for (int dy = 0; dy < kTile; dy += kTileRows) {
+          const std::size_t b_row = b0 + threadIdx.y + dy;
+          if (b_row < b_count) {
+            tile_dir[threadIdx.y + dy][threadIdx.x] = direct[a_col + a_count * b_row];
+          }
+        }
+      }
+
+      // Coalesced load of swapped[b + b_count * a] along contiguous `b`.
+      const bool need_swapped = !same_virtual_block || (ta != tb);
+      if (need_swapped) {
+        const std::size_t b_col = b0 + threadIdx.x;
+        if (b_col < b_count) {
+          for (int dy = 0; dy < kTile; dy += kTileRows) {
+            const std::size_t a_row = a0 + threadIdx.y + dy;
+            if (a_row < a_count) {
+              tile_swp[threadIdx.y + dy][threadIdx.x] = swapped[b_col + b_count * a_row];
+            }
+          }
+        }
+      }
+      __syncthreads();
+
+      if (a_col < a_count) {
+        const double ea = eps_a_s[threadIdx.x];
+        for (int dy = 0; dy < kTile; dy += kTileRows) {
+          const int by = static_cast<int>(threadIdx.y) + dy;
+          const std::size_t b_row = b0 + static_cast<std::size_t>(by);
+          if (b_row < b_count) {
+            const double eb = eps_b_s[by];
+            const double direct_value = tile_dir[by][threadIdx.x];
+            const double exchange_value =
+                need_swapped ? tile_swp[threadIdx.x][by] : tile_dir[threadIdx.x][by];
+            double os_value = 0.0;
+            double ss_value = 0.0;
+            (void)generated::ri_mp2_pair_energy(direct_value, exchange_value, eps_i, eps_j, ea, eb,
+                                                os_value, ss_value);
+            if (need_swapped) {
+              // Off-diagonal virtual blocks (a_block < b_block) and off-diagonal
+              // tile pairs (ta < tb) combine both `(direct, exchange)` and
+              // `(exchange, direct)` orientations so both virtual and `(i, j)`
+              // upper-triangle symmetries hold exactly.
+              double os_swapped = 0.0;
+              double ss_swapped = 0.0;
+              (void)generated::ri_mp2_pair_energy(exchange_value, direct_value, eps_i, eps_j, ea,
+                                                  eb, os_swapped, ss_swapped);
+              os_value += os_swapped;
+              ss_value += ss_swapped;
+            }
+            const double os_adjusted = os_value - os_correction;
+            const double os_next = os + os_adjusted;
+            os_correction = (os_next - os) - os_adjusted;
+            os = os_next;
+            const double ss_adjusted = ss_value - ss_correction;
+            const double ss_next = ss + ss_adjusted;
+            ss_correction = (ss_next - ss) - ss_adjusted;
+            ss = ss_next;
+          }
+        }
+      }
+      __syncthreads();
     }
-    const double os_adjusted = os_value - os_correction;
-    const double os_next = os + os_adjusted;
-    os_correction = (os_next - os) - os_adjusted;
-    os = os_next;
-    const double ss_adjusted = ss_value - ss_correction;
-    const double ss_next = ss + ss_adjusted;
-    ss_correction = (ss_next - ss) - ss_adjusted;
-    ss = ss_next;
-  }
-  __shared__ double os_shared[kThreads];
-  __shared__ double ss_shared[kThreads];
-  os_shared[threadIdx.x] = os;
-  ss_shared[threadIdx.x] = ss;
-  __syncthreads();
-  for (unsigned offset = blockDim.x / 2; offset != 0; offset /= 2) {
-    if (threadIdx.x < offset) {
-      os_shared[threadIdx.x] += os_shared[threadIdx.x + offset];
-      ss_shared[threadIdx.x] += ss_shared[threadIdx.x + offset];
+
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      os += __shfl_down_sync(0xffffffffu, os, offset);
+      ss += __shfl_down_sync(0xffffffffu, ss, offset);
+    }
+    if (threadIdx.x == 0) {
+      warp_os[threadIdx.y] = os;
+      warp_ss[threadIdx.y] = ss;
     }
     __syncthreads();
-  }
-  if (threadIdx.x == 0) {
-    const double pair_weight = (j == i) ? 1.0 : 2.0;
-    const std::size_t pair = i * no + j;
-    pair_sums[2 * pair] += pair_weight * os_shared[0];
-    pair_sums[2 * pair + 1] += pair_weight * ss_shared[0];
+    if (threadIdx.y == 0 && threadIdx.x < kTileRows) {
+      double block_os = warp_os[threadIdx.x];
+      double block_ss = warp_ss[threadIdx.x];
+      for (int offset = kTileRows / 2; offset > 0; offset >>= 1) {
+        block_os += __shfl_down_sync(0x000000ffu, block_os, offset);
+        block_ss += __shfl_down_sync(0x000000ffu, block_ss, offset);
+      }
+      if (threadIdx.x == 0) {
+        const double pair_weight = (j == i) ? 1.0 : 2.0;
+        const std::size_t pair = i * no + j;
+        atomicAdd(&pair_sums[2 * pair], pair_weight * block_os);
+        atomicAdd(&pair_sums[2 * pair + 1], pair_weight * block_ss);
+      }
+    }
+    __syncthreads();
   }
 }
 
@@ -456,10 +550,17 @@ RiMp2CudaEnergy density_fitted_energy_cuda(const hf::PhysicalReference& ref,
                    static_cast<std::int64_t>(g_stride), static_cast<int>(j_count));
             ++energy_gemms;
           }
-          reduce_ri_mp2_block<<<static_cast<unsigned>(j_count), kThreads, 0, stream>>>(
+          const std::size_t a_tiles = (a_count + kTile - 1) / kTile;
+          const std::size_t b_tiles = (b_count + kTile - 1) / kTile;
+          const std::size_t tile_blocks =
+              same ? (a_tiles * (a_tiles + 1) / 2) : (a_tiles * b_tiles);
+          const dim3 reduce_block(kTile, kTileRows);
+          const dim3 reduce_grid(static_cast<unsigned>(std::min<std::size_t>(tile_blocks, 65535)),
+                                 static_cast<unsigned>(std::min<std::size_t>(j_count, 65535)));
+          reduce_ri_mp2_block<<<reduce_grid, reduce_block, 0, stream>>>(
               direct_device.get(), same ? nullptr : exchange_device.get(), g_stride, g_stride,
-              a_count, b_count, no, nv, i, j_begin, a_begin, b_begin, eps_device.get(), same,
-              pair_device.get());
+              a_count, b_count, j_count, no, nv, i, j_begin, a_begin, b_begin, eps_device.get(),
+              same, pair_device.get());
           cuda_check(cudaGetLastError(), "launch RI-MP2 energy reduction");
           contribution_blocks += j_count;
         }
