@@ -28,10 +28,16 @@ def emit_symmetric_matrix_function_vjp_cuda() -> str:
 #include <cmath>
 #include <cstddef>
 
+#if defined(__CUDACC__)
+#define GQC_MF_INLINE __forceinline__
+#else
+#define GQC_MF_INLINE inline
+#endif
+
 namespace generativeqc::tensor {{
 namespace detail {{
 // Evaluate a seeded product without materializing an unrepresentable coefficient.
-static __device__ __forceinline__ double scaled_response(
+static __device__ GQC_MF_INLINE double scaled_response(
     double seed, double a, double b, double c) {{
   if (seed == 0.0) return seed;
   int es=0, ea=0, eb=0, ec=0;
@@ -39,13 +45,13 @@ static __device__ __forceinline__ double scaled_response(
   const double mb=frexp(b,&eb), mc=frexp(c,&ec);
   return scalbn(((ms/ma)/mb)/mc, es-ea-eb-ec);
 }}
-static __device__ __forceinline__ double matrix_function_value(
+static __device__ GQC_MF_INLINE double matrix_function_value(
     double eigenvalue, bool retained, unsigned function) {{
   if (!retained) return 0.0;
   return function == 0 ? 1.0 / sqrt(eigenvalue) : 1.0 / eigenvalue;
 }}
 
-static __device__ __forceinline__ double matrix_function_first_seed(
+static __device__ GQC_MF_INLINE double matrix_function_first_seed(
     double li, double lj, double cutoff, unsigned function, double value) {{
     const bool ki = li > cutoff, kj = lj > cutoff;
     if (value == 0.0 || (!ki && !kj)) {{
@@ -110,24 +116,32 @@ static __global__ void symmetric_matrix_function_vjp_stage(
   if constexpr (Stage == 0) {{
     const double* __restrict__ in_row = input + i * n;
     const double* __restrict__ ev_col = eigenvectors + j * n;
+#if defined(__CUDACC__)
 #pragma unroll 4
+#endif
     for (std::size_t k = 0; k < n; ++k) {{
       value += (0.5 * in_row[k] + 0.5 * input[k * n + i]) * ev_col[k];
     }}
   }} else if constexpr (Stage == 1 || Stage == 4) {{
     const double* __restrict__ ev_col = eigenvectors + i * n;
+#if defined(__CUDACC__)
 #pragma unroll 4
+#endif
     for (std::size_t k = 0; k < n; ++k) {{
       value += ev_col[k] * input[k * n + j];
     }}
   }} else if constexpr (Stage == 2) {{
+#if defined(__CUDACC__)
 #pragma unroll 4
+#endif
     for (std::size_t k = 0; k < n; ++k) {{
       value += eigenvectors[i + k * n] * input[k * n + j];
     }}
   }} else {{
     const double* __restrict__ in_row = input + i * n;
+#if defined(__CUDACC__)
 #pragma unroll 4
+#endif
     for (std::size_t k = 0; k < n; ++k) {{
       value += in_row[k] * eigenvectors[j + k * n];
     }}
@@ -142,7 +156,7 @@ static __global__ void symmetric_matrix_function_vjp_stage(
 
 /** Multiply two directions by a three-factor reciprocal without requiring
  * either the unseeded coefficient or the product of the directions to fit. */
-static __device__ __forceinline__ double scaled_bilinear_response(
+static __device__ GQC_MF_INLINE double scaled_bilinear_response(
     double left, double right, double first, double second, double third) {{
   if (left == 0.0 || right == 0.0) return 0.0;
   // Normal-range fast path avoids 5 frexp() + scalbn() calls per triple while
@@ -162,7 +176,7 @@ static __device__ __forceinline__ double scaled_bilinear_response(
   return scalbn(((ml * mr / mf) / ms) / mt, el + er - ef - es - et);
 }}
 
-static __device__ __forceinline__ bool in_safe_reciprocal_band(double v) {{
+static __device__ GQC_MF_INLINE bool in_safe_reciprocal_band(double v) {{
   const double av = fabs(v);
   return av >= 0x1p-250 && av <= 0x1p+250;
 }}
@@ -171,7 +185,7 @@ static __device__ __forceinline__ bool in_safe_reciprocal_band(double v) {{
  * on the retained subspace and zero on the discarded subspace. Differences
  * occur only across the separated cutoff. In particular, repeated eigenvalues
  * within a subspace require no near-equality tolerance or eigenvector gauge. */
-static __device__ __forceinline__ double pseudoinverse_second_seed(
+static __device__ GQC_MF_INLINE double pseudoinverse_second_seed(
     double first, double second, double third, double cutoff, double left, double right) {{
   const unsigned mask = (first > cutoff ? 1u : 0u) + (second > cutoff ? 2u : 0u) +
                         (third > cutoff ? 4u : 0u);
@@ -193,6 +207,7 @@ static __device__ __forceinline__ double pseudoinverse_second_seed(
          -scaled_bilinear_response(left, right, kept1, gap0, gap1);
 }}
 
+#if defined(__CUDACC__)
 // Shared-memory eigenvalue/reciprocal tiles (16 columns x 8 rows = 128 threads)
 // keep high SM occupancy while amortizing 1/lambda_m across the tile and
 // avoiding inner-loop FP64 divisions on the common retained-subspace triples.
@@ -295,6 +310,33 @@ static __global__ void pseudoinverse_second_eigenbasis(
     output[row * n + col] = value + fast_sum * inv_first_third;
   }}
 }}
+#else
+// Barrier-free 1D scalar fallback for host-simulated C++ compilation.
+template <bool OneLeg>
+static __global__ void pseudoinverse_second_eigenbasis(
+    std::size_t n, const double* __restrict__ eigenvalues, double relative_threshold,
+    const double* __restrict__ left, const double* __restrict__ right,
+    double* __restrict__ output) {{
+  const auto ij = std::size_t{{blockIdx.x}} * blockDim.x + threadIdx.x;
+  if (ij >= n * n) return;
+  const auto row = ij / n, col = ij % n;
+  const double cutoff = relative_threshold * eigenvalues[n - 1];
+  const double first = eigenvalues[row], third = eigenvalues[col];
+  double value = 0.0;
+  for (std::size_t m = 0; m < n; ++m) {{
+    const double second = eigenvalues[m];
+    const double forward = pseudoinverse_second_seed(
+        first, second, third, cutoff, left[row * n + m], right[m * n + col]);
+    if constexpr (OneLeg) {{
+      value += forward;
+    }} else {{
+      value += forward + pseudoinverse_second_seed(
+          first, second, third, cutoff, right[row * n + m], left[m * n + col]);
+    }}
+  }}
+  output[ij] = value;
+}}
+#endif
 
 // Both inputs to the mixed contraction are symmetric in this frame, so
 // its other ordered leg is the transpose. Add the moving seed before the
@@ -321,7 +363,8 @@ static __global__ void symmetrize_response(std::size_t n, double* values) {{
   values[ij] = values[ji] = .5 * values[ij] + .5 * values[ji];
 }}
 
-static __device__ __forceinline__ double matrix_fn_warp_sum(double value) {{
+#if defined(__CUDACC__)
+static __device__ GQC_MF_INLINE double matrix_fn_warp_sum(double value) {{
 #pragma unroll
   for (int offset = 16; offset > 0; offset >>= 1) {{
     value += __shfl_down_sync(0xffffffffu, value, offset);
@@ -430,6 +473,57 @@ static __global__ void pseudoinverse_second_outer_leg(
     output[row * n + col] = value + fast_sum * outer_scale;
   }}
 }}
+#else
+template <bool ToEigenbasis>
+static __global__ void rotate_metric_vector(
+    std::size_t n, const double* __restrict__ vectors,
+    const double* __restrict__ input, double* __restrict__ output) {{
+  const auto row = std::size_t{{blockIdx.x}} * blockDim.x + threadIdx.x;
+  if (row >= n) return;
+  double value = 0.0;
+  for (std::size_t column = 0; column < n; ++column) {{
+    const std::size_t idx = ToEigenbasis ? (column + row * n) : (row + column * n);
+    value += vectors[idx] * input[column];
+  }}
+  output[row] = value;
+}}
+
+static __global__ void pseudoinverse_first_vector(
+    std::size_t n, const double* __restrict__ eigenvalues, double threshold,
+    const double* __restrict__ metric_motion, const double* __restrict__ vector,
+    double* __restrict__ output) {{
+  const auto row = std::size_t{{blockIdx.x}} * blockDim.x + threadIdx.x;
+  if (row >= n) return;
+  const double cutoff = threshold * eigenvalues[n - 1];
+  const double eval_row = eigenvalues[row];
+  const double* __restrict__ motion_row = metric_motion + row * n;
+  double value = 0.0;
+  for (std::size_t column = 0; column < n; ++column) {{
+    value += matrix_function_first_seed(eval_row, eigenvalues[column],
+        cutoff, 1, motion_row[column]) * vector[column];
+  }}
+  output[row] = value;
+}}
+
+static __global__ void pseudoinverse_second_outer_leg(
+    std::size_t n, const double* __restrict__ eigenvalues, double threshold,
+    const double* __restrict__ metric_motion, const double* __restrict__ vector,
+    double* __restrict__ output) {{
+  const auto ij = std::size_t{{blockIdx.x}} * blockDim.x + threadIdx.x;
+  if (ij >= n * n) return;
+  const auto row = ij / n, col = ij % n;
+  const double cutoff = threshold * eigenvalues[n - 1];
+  const double first = eigenvalues[row], third = eigenvalues[col];
+  const double half_vec_col = 0.5 * vector[col];
+  double value = 0.0;
+  for (std::size_t m = 0; m < n; ++m) {{
+    value += pseudoinverse_second_seed(
+        first, eigenvalues[m], third, cutoff,
+        metric_motion[row * n + m], half_vec_col * vector[m]);
+  }}
+  output[ij] = value;
+}}
+#endif
 
 // For a symmetric direction the second ordered leg is the transpose of the
 // first. Add the first Fréchet action of the moving outer seed in this frame.
@@ -450,11 +544,13 @@ static __global__ void pseudoinverse_outer_seed(
   output[index] = output[reflected] = first + (ordered ? ordered[index] + ordered[reflected] : 0.0);
 }}
 
+#if defined(__CUDACC__)
 inline dim3 matrix_fn_second_grid(std::size_t n) {{
   const auto gx = static_cast<unsigned>((n + kMatrixFnTileX - 1) / kMatrixFnTileX);
   const auto gy = static_cast<unsigned>((n + kMatrixFnTileY - 1) / kMatrixFnTileY);
   return dim3(gx, gy);
 }}
+#endif
 }}  // namespace detail
 
 inline void launch_symmetric_matrix_function_vjp(
@@ -508,8 +604,6 @@ inline void launch_symmetric_pseudoinverse_second(
   constexpr unsigned threads = 128;
   const auto extent = n * n;
   const auto blocks = static_cast<unsigned>((extent + threads - 1) / threads);
-  const dim3 tile_block(detail::kMatrixFnTileX, detail::kMatrixFnTileY);
-  const dim3 tile_grid = detail::matrix_fn_second_grid(n);
   auto* left_eigenbasis = scratch + extent;
   auto* right_eigenbasis = scratch + 2 * extent;
   auto* response_eigenbasis = scratch + 3 * extent;
@@ -522,9 +616,17 @@ inline void launch_symmetric_pseudoinverse_second(
         n, 1, eigenvectors, eigenvalues, relative_threshold,
         scratch, leg ? right_eigenbasis : left_eigenbasis);
   }}
+#if defined(__CUDACC__)
+  const dim3 tile_block(detail::kMatrixFnTileX, detail::kMatrixFnTileY);
+  const dim3 tile_grid = detail::matrix_fn_second_grid(n);
   detail::pseudoinverse_second_eigenbasis<false><<<tile_grid, tile_block, 0, stream>>>(
       n, eigenvalues, relative_threshold, left_eigenbasis, right_eigenbasis,
       response_eigenbasis);
+#else
+  detail::pseudoinverse_second_eigenbasis<false><<<blocks, threads, 0, stream>>>(
+      n, eigenvalues, relative_threshold, left_eigenbasis, right_eigenbasis,
+      response_eigenbasis);
+#endif
   detail::symmetric_matrix_function_vjp_stage<2><<<blocks, threads, 0, stream>>>(
       n, 1, eigenvectors, eigenvalues, relative_threshold, response_eigenbasis, scratch);
   detail::symmetric_matrix_function_vjp_stage<3><<<blocks, threads, 0, stream>>>(
@@ -543,11 +645,16 @@ inline cudaError_t launch_pseudoinverse_eigenbasis_response(
   if (n == 0) return cudaSuccess;
   constexpr unsigned threads = 128;
   const auto blocks = static_cast<unsigned>((n * n + threads - 1) / threads);
-  const dim3 tile_block(detail::kMatrixFnTileX, detail::kMatrixFnTileY);
-  const dim3 tile_grid = detail::matrix_fn_second_grid(n);
   if (metric_motion) {{
+#if defined(__CUDACC__)
+    const dim3 tile_block(detail::kMatrixFnTileX, detail::kMatrixFnTileY);
+    const dim3 tile_grid = detail::matrix_fn_second_grid(n);
     detail::pseudoinverse_second_eigenbasis<true><<<tile_grid, tile_block, 0, stream>>>(
         n, eigenvalues, threshold, metric_motion, reference_seed, ordered);
+#else
+    detail::pseudoinverse_second_eigenbasis<true><<<blocks, threads, 0, stream>>>(
+        n, eigenvalues, threshold, metric_motion, reference_seed, ordered);
+#endif
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) return error;
   }}
@@ -562,8 +669,12 @@ inline void launch_matrix_function_rotate_vector(
     const double* input, double* output, cudaStream_t stream) {{
   if (n == 0) return;
   constexpr unsigned threads = 128;
+#if defined(__CUDACC__)
   constexpr unsigned warps_per_block = threads / 32u;
   const auto blocks = static_cast<unsigned>((n + warps_per_block - 1) / warps_per_block);
+#else
+  const auto blocks = static_cast<unsigned>((n + threads - 1) / threads);
+#endif
   if (to_eigenbasis) {{
     detail::rotate_metric_vector<true><<<blocks, threads, 0, stream>>>(
         n, vectors, input, output);
@@ -581,9 +692,13 @@ inline void launch_pseudoinverse_vector_jvp(
     double* eigenbasis_motion, double* eigenbasis_product, double* output, cudaStream_t stream) {{
   if (n == 0) return;
   constexpr unsigned threads = 128;
-  constexpr unsigned warps_per_block = threads / 32u;
   const auto blocks = static_cast<unsigned>((n * n + threads - 1) / threads);
+#if defined(__CUDACC__)
+  constexpr unsigned warps_per_block = threads / 32u;
   const auto vec_blocks = static_cast<unsigned>((n + warps_per_block - 1) / warps_per_block);
+#else
+  const auto vec_blocks = static_cast<unsigned>((n + threads - 1) / threads);
+#endif
   detail::symmetric_matrix_function_vjp_stage<0><<<blocks, threads, 0, stream>>>(
       n, 1, vectors, eigenvalues, threshold, metric_motion, scratch);
   detail::symmetric_matrix_function_vjp_stage<4><<<blocks, threads, 0, stream>>>(
@@ -606,11 +721,17 @@ inline void launch_pseudoinverse_outer_pullback(
   if (n == 0) return;
   constexpr unsigned threads = 128;
   const auto blocks = static_cast<unsigned>((n * n + threads - 1) / threads);
-  const dim3 tile_block(detail::kMatrixFnTileX, detail::kMatrixFnTileY);
-  const dim3 tile_grid = detail::matrix_fn_second_grid(n);
-  if (vector_motion)
+  if (vector_motion) {{
+#if defined(__CUDACC__)
+    const dim3 tile_block(detail::kMatrixFnTileX, detail::kMatrixFnTileY);
+    const dim3 tile_grid = detail::matrix_fn_second_grid(n);
     detail::pseudoinverse_second_outer_leg<<<tile_grid, tile_block, 0, stream>>>(
         n, eigenvalues, threshold, eigenbasis_motion, vector, ordered);
+#else
+    detail::pseudoinverse_second_outer_leg<<<blocks, threads, 0, stream>>>(
+        n, eigenvalues, threshold, eigenbasis_motion, vector, ordered);
+#endif
+  }}
   // The rotated metric direction is consumed by the ordered leg. Reuse it.
   detail::pseudoinverse_outer_seed<<<blocks, threads, 0, stream>>>(
       n, eigenvalues, threshold, vector, vector_motion, vector_motion ? ordered : nullptr,
@@ -623,5 +744,6 @@ inline void launch_pseudoinverse_outer_pullback(
 }}
 
 }}  // namespace generativeqc::tensor
+#undef GQC_MF_INLINE
 #endif
 """
