@@ -29,6 +29,7 @@ struct Backend final : ResidentResponseBackend {
   std::size_t uploads{}, downloads{}, actions{}, norms{}, fail_norm{};
   bool nan_operator{};
   bool diagonal_operator{}, upper_operator{}, right_preconditioned{}, nan_preconditioner{};
+  double operator_scale = 1.0;
 
   std::size_t dimension() const noexcept override { return 2; }
   std::size_t vector_slots() const noexcept override { return data.size(); }
@@ -66,6 +67,10 @@ struct Backend final : ResidentResponseBackend {
       data.at(dst)[0] *= 2.0;
       data.at(dst)[1] *= 4.0;
       if (upper_operator) data.at(dst)[0] += data.at(src)[1];
+    }
+    if (operator_scale != 1.0) {
+      data.at(dst)[0] *= operator_scale;
+      data.at(dst)[1] *= operator_scale;
     }
     if (nan_operator) data.at(dst)[0] = std::numeric_limits<double>::quiet_NaN();
   }
@@ -118,6 +123,22 @@ int main() {
     const auto solved = solve_gmres_resident(plan, valid, rhs);
     require(solved.converged() && valid.downloads == 1,
             "valid resident identity solve regressed");
+
+    // Well-conditioned small-scale system with ||A|| below default
+    // breakdown_tolerance (1e-12) must converge instead of failing on a
+    // scale-dependent Hessenberg pivot floor (matching native_gmres).
+    GmresOptions small_options;
+    small_options.absolute_tolerance = 0.0;
+    small_options.relative_tolerance = 1e-10;
+    const auto small_plan = prepare_gmres(2, small_options);
+    Backend small_scale(count);
+    small_scale.operator_scale = 1e-14;
+    const std::array<double, 2> small_rhs{1e-14, 2e-14};
+    const auto small_solved = solve_gmres_resident(small_plan, small_scale, small_rhs);
+    require(small_solved.converged() &&
+                std::abs(small_solved.result.solution[0] - 1.0) < 1e-10 &&
+                std::abs(small_solved.result.solution[1] - 2.0) < 1e-10,
+            "well-conditioned small-scale resident solve failed on pivot floor");
 
     const LinearResponseProblem problem(2, [](auto input, auto output) {
       output[0] = 2.0 * input[0];

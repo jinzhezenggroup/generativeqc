@@ -39,7 +39,7 @@ double relative_residual(double residual, double rhs) {
 }
 
 bool solve_upper(std::span<const double> hessenberg, std::size_t stride,
-                 std::span<const double> transformed_rhs, std::size_t count, double tolerance,
+                 std::span<const double> transformed_rhs, std::size_t count,
                  std::span<double> solution) {
   std::fill(solution.begin(), solution.end(), 0.0);
   for (std::size_t reverse = count; reverse > 0; --reverse) {
@@ -48,7 +48,10 @@ bool solve_upper(std::span<const double> hessenberg, std::size_t stride,
     for (std::size_t column = row + 1; column < count; ++column)
       value -= hessenberg[row * stride + column] * solution[column];
     const double diagonal = hessenberg[row * stride + row];
-    if (!std::isfinite(diagonal) || std::abs(diagonal) <= tolerance) return false;
+    // Match host native_gmres: attempt every finite, nonzero pivot rather than
+    // rejecting well-conditioned small-scale systems with a scale-dependent
+    // pivot floor; finite coefficients and true residuals gate success.
+    if (!std::isfinite(diagonal) || diagonal == 0.0) return false;
     solution[row] = value / diagonal;
     if (!std::isfinite(solution[row])) return false;
   }
@@ -269,8 +272,7 @@ ResidentGmresResult solve_gmres_resident(const GmresPlan& plan, ResidentKrylovBa
                               iterations % plan.options.true_residual_every == 0;
       if (!checkpoint) continue;
       const std::size_t columns = column + 1;
-      const bool solvable = solve_upper(hessenberg, restart, transformed, columns,
-                                        plan.options.breakdown_tolerance, coefficients);
+      const bool solvable = solve_upper(hessenberg, restart, transformed, columns, coefficients);
       backend.copy(slots.candidate, Slots::x);
       if (solvable)
         for (std::size_t vector = 0; vector < columns; ++vector)
