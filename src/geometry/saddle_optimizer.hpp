@@ -231,28 +231,45 @@ inline Result correct(std::span<const double> initial, const Options& options,
           throw std::runtime_error("molecular rigid-motion rank changed during correction");
         result.rigid_modes = subspace.rigid_modes;
         const auto active = subspace.active_modes;
-        std::vector<double> product(count * active), projected(active * active);
-        for (std::size_t row = 0; row < count; ++row)
-          for (std::size_t mode = 0; mode < active; ++mode)
-            for (std::size_t column = 0; column < count; ++column)
-              product[row * active + mode] +=
-                  matrix[row * count + column] * subspace.basis[column * active + mode];
-        for (std::size_t row = 0; row < active; ++row)
-          for (std::size_t column = 0; column < active; ++column)
-            for (std::size_t coordinate = 0; coordinate < count; ++coordinate)
-              projected[row * active + column] +=
-                  subspace.basis[coordinate * active + row] * product[coordinate * active + column];
+        std::vector<double> product(count * active, 0.0), projected(active * active, 0.0);
+        // Unit-stride i-k-j order for H * B, B^T * (H * B), and B * U so inner
+        // loops auto-vectorize cleanly in both linked and NO_GENERATIVEQC builds.
+        for (std::size_t row = 0; row < count; ++row) {
+          const double* mrow = matrix.data() + row * count;
+          double* prow = product.data() + row * active;
+          for (std::size_t column = 0; column < count; ++column) {
+            const double m_rc = mrow[column];
+            if (m_rc == 0.0) continue;
+            const double* bcol = subspace.basis.data() + column * active;
+            for (std::size_t mode = 0; mode < active; ++mode) prow[mode] += m_rc * bcol[mode];
+          }
+        }
+        for (std::size_t coordinate = 0; coordinate < count; ++coordinate) {
+          const double* bcoord = subspace.basis.data() + coordinate * active;
+          const double* pcoord = product.data() + coordinate * active;
+          for (std::size_t row = 0; row < active; ++row) {
+            const double b_cr = bcoord[row];
+            if (b_cr == 0.0) continue;
+            double* proj_row = projected.data() + row * active;
+            for (std::size_t column = 0; column < active; ++column)
+              proj_row[column] += b_cr * pcoord[column];
+          }
+        }
         const auto prepared = solver::cpu::prepare_owned_symmetric_eigen(
             active, solver::cpu::SymmetricEigenFamily::scalar_owned_row_major);
         const auto reduced = solver::cpu::execute_symmetric_eigen(prepared, projected);
         spectrum.values = reduced.values;
         spectrum.vectors.assign(count * count, 0);
-        for (std::size_t coordinate = 0; coordinate < count; ++coordinate)
-          for (std::size_t mode = 0; mode < active; ++mode)
-            for (std::size_t inner = 0; inner < active; ++inner)
-              spectrum.vectors[coordinate * count + mode] +=
-                  subspace.basis[coordinate * active + inner] *
-                  reduced.vectors[inner * active + mode];
+        for (std::size_t coordinate = 0; coordinate < count; ++coordinate) {
+          const double* bcoord = subspace.basis.data() + coordinate * active;
+          double* vrow = spectrum.vectors.data() + coordinate * count;
+          for (std::size_t inner = 0; inner < active; ++inner) {
+            const double b_ci = bcoord[inner];
+            if (b_ci == 0.0) continue;
+            const double* rrow = reduced.vectors.data() + inner * active;
+            for (std::size_t mode = 0; mode < active; ++mode) vrow[mode] += b_ci * rrow[mode];
+          }
+        }
       } else {
         const auto prepared = solver::cpu::prepare_owned_symmetric_eigen(
             count, solver::cpu::SymmetricEigenFamily::scalar_owned_row_major);

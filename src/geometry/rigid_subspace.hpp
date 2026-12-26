@@ -101,18 +101,62 @@ inline RigidSubspace rigid_subspace(std::span<const double> positions,
   for (auto& rotation : rotations)
     append(std::move(rotation), relative_tolerance * rotational_scale);
   const auto rigid = orthogonal.size();
-  for (std::size_t coordinate = 0; coordinate < count && orthogonal.size() < count; ++coordinate) {
-    std::vector<double> unit(count);
-    unit[coordinate] = 1;
-    append(std::move(unit), 1e-10);
+  const auto active = count - rigid;
+  RigidSubspace result{count, rigid, active, {}};
+  if (active == 0) return result;
+
+  // Construct the orthonormal vibrational complement of the r <= 6 rigid modes
+  // via r Householder reflectors in O(r * count^2) = O(count^2) work rather than
+  // O(count^3) Gram-Schmidt over all unit vectors. After H_{r-1}...H_0 U = [R; 0],
+  // the trailing (count - r) columns of Q = H_0...H_{r-1} span U^perp exactly.
+  std::vector<double> betas(rigid, 0.0);
+  for (std::size_t k = 0; k < rigid; ++k) {
+    auto& col = orthogonal[k];
+    double tail_sq = 0.0;
+    for (std::size_t i = k; i < count; ++i) tail_sq += col[i] * col[i];
+    const double norm = std::sqrt(tail_sq);
+    if (!std::isfinite(norm) || norm == 0.0)
+      throw std::runtime_error("could not construct complete vibrational subspace");
+    const double orig = col[k];
+    const double alpha = orig >= 0.0 ? -norm : norm;
+    const double v0 = orig - alpha;
+    col[k] = v0;
+    const double v_sq = 2.0 * norm * (norm + std::abs(orig));
+    if (v_sq <= 0.0 || !std::isfinite(v_sq))
+      throw std::runtime_error("could not construct complete vibrational subspace");
+    const double beta = 2.0 / v_sq;
+    betas[k] = beta;
+    for (std::size_t j = k + 1; j < rigid; ++j) {
+      auto& target = orthogonal[j];
+      double dot = 0.0;
+      for (std::size_t i = k; i < count; ++i) dot += col[i] * target[i];
+      const double scale = beta * dot;
+      for (std::size_t i = k; i < count; ++i) target[i] -= scale * col[i];
+    }
   }
-  if (orthogonal.size() != count)
-    throw std::runtime_error("could not construct complete vibrational subspace");
-  RigidSubspace result{count, rigid, count - rigid, {}};
-  result.basis.resize(count * result.active_modes);
-  for (std::size_t coordinate = 0; coordinate < count; ++coordinate)
-    for (std::size_t mode = 0; mode < result.active_modes; ++mode)
-      result.basis[coordinate * result.active_modes + mode] = orthogonal[rigid + mode][coordinate];
+
+  result.basis.assign(count * active, 0.0);
+  for (std::size_t j = 0; j < active; ++j) result.basis[(rigid + j) * active + j] = 1.0;
+  std::vector<double> work(active, 0.0);
+  for (std::size_t step = rigid; step > 0; --step) {
+    const std::size_t k = step - 1;
+    const auto& v = orthogonal[k];
+    const double beta = betas[k];
+    std::fill(work.begin(), work.end(), 0.0);
+    for (std::size_t i = k; i < count; ++i) {
+      const double vi = v[i];
+      if (vi == 0.0) continue;
+      const double* brow = result.basis.data() + i * active;
+      for (std::size_t j = 0; j < active; ++j) work[j] += vi * brow[j];
+    }
+    for (std::size_t j = 0; j < active; ++j) work[j] *= beta;
+    for (std::size_t i = k; i < count; ++i) {
+      const double vi = v[i];
+      if (vi == 0.0) continue;
+      double* brow = result.basis.data() + i * active;
+      for (std::size_t j = 0; j < active; ++j) brow[j] -= vi * work[j];
+    }
+  }
   return result;
 }
 
