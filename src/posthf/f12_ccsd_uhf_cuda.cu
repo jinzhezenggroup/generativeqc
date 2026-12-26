@@ -109,37 +109,43 @@ struct UhfCcsdCudaEngine::Impl {
   CcDeviceBuffer<double> d_arena;
 
   Impl(int device_id, const UccsdIntegralsView& g)
-      : ctx(device_id),
-        oa(g.oa),
-        ob(g.ob),
-        va(g.va),
-        vb(g.vb),
-        n_aux(g.n_aux),
-        d_foo_a(upload_span(g.foo_a, ctx.stream)),
-        d_fov_a(upload_span(g.fov_a, ctx.stream)),
-        d_fvv_a(upload_span(g.fvv_a, ctx.stream)),
-        d_foo_b(upload_span(g.foo_b, ctx.stream)),
-        d_fov_b(upload_span(g.fov_b, ctx.stream)),
-        d_fvv_b(upload_span(g.fvv_b, ctx.stream)),
-        d_goooo_aa(upload_span(g.goooo_aa, ctx.stream)),
-        d_goooo_bb(upload_span(g.goooo_bb, ctx.stream)),
-        d_goooo_ab(upload_span(g.goooo_ab, ctx.stream)),
-        d_gooov_aa(upload_span(g.gooov_aa, ctx.stream)),
-        d_gooov_bb(upload_span(g.gooov_bb, ctx.stream)),
-        d_gooov_ab(upload_span(g.gooov_ab, ctx.stream)),
-        d_gooov_ba(upload_span(g.gooov_ba, ctx.stream)),
-        d_goovv_aa(upload_span(g.goovv_aa, ctx.stream)),
-        d_goovv_bb(upload_span(g.goovv_bb, ctx.stream)),
-        d_goovv_ab(upload_span(g.goovv_ab, ctx.stream)),
-        d_govov_aa(upload_span(g.govov_aa, ctx.stream)),
-        d_govov_bb(upload_span(g.govov_bb, ctx.stream)),
-        d_govov_ab(upload_span(g.govov_ab, ctx.stream)),
-        d_govov_ba(upload_span(g.govov_ba, ctx.stream)),
-        d_ba_ov(upload_span(g.ba_ov, ctx.stream)),
-        d_ba_vv(upload_span(g.ba_vv, ctx.stream)),
-        d_bb_ov(upload_span(g.bb_ov, ctx.stream)),
-        d_bb_vv(upload_span(g.bb_vv, ctx.stream)),
-        d_bar_e(1) {}
+      : ctx(device_id), oa(g.oa), ob(g.ob), va(g.va), vb(g.vb), n_aux(g.n_aux) {
+    // Upload in the constructor body behind StreamSyncOnUnwind so partial-init
+    // exceptions drain ctx.stream before any CcDeviceBuffer member is freed, and
+    // synchronize before returning so caller-owned host spans in g may be freed.
+    StreamSyncOnUnwind ctor_guard(ctx.stream);
+    d_foo_a = upload_span(g.foo_a, ctx.stream);
+    d_fov_a = upload_span(g.fov_a, ctx.stream);
+    d_fvv_a = upload_span(g.fvv_a, ctx.stream);
+    d_foo_b = upload_span(g.foo_b, ctx.stream);
+    d_fov_b = upload_span(g.fov_b, ctx.stream);
+    d_fvv_b = upload_span(g.fvv_b, ctx.stream);
+    d_goooo_aa = upload_span(g.goooo_aa, ctx.stream);
+    d_goooo_bb = upload_span(g.goooo_bb, ctx.stream);
+    d_goooo_ab = upload_span(g.goooo_ab, ctx.stream);
+    d_gooov_aa = upload_span(g.gooov_aa, ctx.stream);
+    d_gooov_bb = upload_span(g.gooov_bb, ctx.stream);
+    d_gooov_ab = upload_span(g.gooov_ab, ctx.stream);
+    d_gooov_ba = upload_span(g.gooov_ba, ctx.stream);
+    d_goovv_aa = upload_span(g.goovv_aa, ctx.stream);
+    d_goovv_bb = upload_span(g.goovv_bb, ctx.stream);
+    d_goovv_ab = upload_span(g.goovv_ab, ctx.stream);
+    d_govov_aa = upload_span(g.govov_aa, ctx.stream);
+    d_govov_bb = upload_span(g.govov_bb, ctx.stream);
+    d_govov_ab = upload_span(g.govov_ab, ctx.stream);
+    d_govov_ba = upload_span(g.govov_ba, ctx.stream);
+    d_ba_ov = upload_span(g.ba_ov, ctx.stream);
+    d_ba_vv = upload_span(g.ba_vv, ctx.stream);
+    d_bb_ov = upload_span(g.bb_ov, ctx.stream);
+    d_bb_vv = upload_span(g.bb_vv, ctx.stream);
+    d_bar_e = CcDeviceBuffer<double>(1);
+    check_cuda(cudaStreamSynchronize(ctx.stream), "UhfCcsdCudaEngine::Impl upload");
+    ctor_guard.dismiss();
+  }
+
+  ~Impl() noexcept {
+    if (ctx.stream != nullptr) (void)cudaStreamSynchronize(ctx.stream);
+  }
 };
 
 UhfCcsdCudaEngine::UhfCcsdCudaEngine(int device_id, const UccsdIntegralsView& g)
@@ -286,6 +292,13 @@ void UhfCcsdCudaEngine::eval_residuals(std::span<const double> t1a, std::span<co
   const std::size_t s1a = oa * va, s1b = ob * vb;
   const std::size_t s2aa = oa * oa * va * va, s2ab = oa * ob * va * vb, s2bb = ob * ob * vb * vb;
 
+  // Declare all host and local device buffers before sync_guard so exception
+  // unwinding always drains st.ctx.stream before any buffer is freed.
+  std::vector<double> e_host(1, 0.0);
+  std::vector<double> tau_aa, tau_ab, tau_bb;
+  CcDeviceBuffer<double> d_r1a, d_r1b, d_r2aa, d_r2ab, d_r2bb;
+  StreamSyncOnUnwind sync_guard(st.ctx.stream);
+
   upload_into(st.d_t1a, t1a, st.ctx.stream);
   upload_into(st.d_t1b, t1b, st.ctx.stream);
   upload_into(st.d_t2aa, t2aa, st.ctx.stream);
@@ -302,11 +315,11 @@ void UhfCcsdCudaEngine::eval_residuals(std::span<const double> t1a, std::span<co
   }
   st.d_arena.ensure_capacity(need_arena);
 
-  auto d_r1a = make_zero_buf(s1a, st.ctx.stream);
-  auto d_r1b = make_zero_buf(s1b, st.ctx.stream);
-  auto d_r2aa = make_zero_buf(s2aa, st.ctx.stream);
-  auto d_r2ab = make_zero_buf(s2ab, st.ctx.stream);
-  auto d_r2bb = make_zero_buf(s2bb, st.ctx.stream);
+  d_r1a = make_zero_buf(s1a, st.ctx.stream);
+  d_r1b = make_zero_buf(s1b, st.ctx.stream);
+  d_r2aa = make_zero_buf(s2aa, st.ctx.stream);
+  d_r2ab = make_zero_buf(s2ab, st.ctx.stream);
+  d_r2bb = make_zero_buf(s2bb, st.ctx.stream);
 
   core_aot::df_uccsd_core_primal_Inputs cin{};
   cin.foo_a = st.d_foo_a.data();
@@ -339,9 +352,6 @@ void UhfCcsdCudaEngine::eval_residuals(std::span<const double> t1a, std::span<co
       st.ctx.stream, st.ctx.d_nonfinite.data());
   work_acc += core_aot::df_uccsd_core_primal_contraction_work(oa, ob, va, vb, 0);
 
-  std::vector<double> e_host(1, 0.0);
-  std::vector<double> tau_aa, tau_ab, tau_bb;
-  StreamSyncOnUnwind sync_guard(st.ctx.stream);
   download_into(e_host, cout.correlation_energy, st.ctx.stream);
   launch_axpy(d_r1a.data(), cout.r1a, s1a, st.ctx.stream);
   launch_axpy(d_r1b.data(), cout.r1b, s1b, st.ctx.stream);
@@ -426,6 +436,19 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
   const std::size_t s2aa = oa * oa * va * va, s2ab = oa * ob * va * vb, s2bb = ob * ob * vb * vb;
   const bool do_p = (bg != nullptr);
 
+  // Declare all local host and device DMA buffers before entry_sync_guard so
+  // exception unwinding drains st.ctx.stream before freeing any buffer.
+  std::vector<double> h_foo_a, h_foo_b, h_fov_a, h_fov_b, h_fvv_a, h_fvv_b;
+  std::vector<double> h_goooo_aa, h_goooo_ab, h_goooo_bb;
+  std::vector<double> h_gooov_aa, h_gooov_ab, h_gooov_ba, h_gooov_bb;
+  std::vector<double> h_goovv_aa, h_goovv_ab, h_goovv_bb;
+  std::vector<double> h_govov_aa, h_govov_ab, h_govov_ba, h_govov_bb;
+  std::vector<double> tau_aa, tau_ab, tau_bb;
+  std::vector<double> bar_tau_aa, bar_tau_ab, bar_tau_bb;
+  std::vector<double> h_bba_ov, h_bba_vv, h_bbb_ov, h_bbb_vv;
+  CcDeviceBuffer<double> d_bt1a, d_bt1b, d_bt2aa, d_bt2ab, d_bt2bb;
+  CcDeviceBuffer<double> d_bar_tau_aa, d_bar_tau_ab, d_bar_tau_bb;
+  CcDeviceBuffer<double> d_bar_ba_ov, d_bar_ba_vv, d_bar_bb_ov, d_bar_bb_vv;
   StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
   upload_into(st.d_t1a, t1a, st.ctx.stream);
   upload_into(st.d_t1b, t1b, st.ctx.stream);
@@ -461,11 +484,11 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
   }
   st.d_arena.ensure_capacity(need_arena);
 
-  auto d_bt1a = make_zero_buf(s1a, st.ctx.stream);
-  auto d_bt1b = make_zero_buf(s1b, st.ctx.stream);
-  auto d_bt2aa = make_zero_buf(s2aa, st.ctx.stream);
-  auto d_bt2ab = make_zero_buf(s2ab, st.ctx.stream);
-  auto d_bt2bb = make_zero_buf(s2bb, st.ctx.stream);
+  d_bt1a = make_zero_buf(s1a, st.ctx.stream);
+  d_bt1b = make_zero_buf(s1b, st.ctx.stream);
+  d_bt2aa = make_zero_buf(s2aa, st.ctx.stream);
+  d_bt2ab = make_zero_buf(s2ab, st.ctx.stream);
+  d_bt2bb = make_zero_buf(s2bb, st.ctx.stream);
 
   {
     core_aot::df_uccsd_core_amp_vjp_Inputs ain{};
@@ -511,17 +534,6 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
     launch_axpy(d_bt2bb.data(), aout.bar_t2bb, s2bb, st.ctx.stream);
   }
 
-  std::vector<double> h_foo_a, h_foo_b, h_fov_a, h_fov_b, h_fvv_a, h_fvv_b;
-  std::vector<double> h_goooo_aa, h_goooo_ab, h_goooo_bb;
-  std::vector<double> h_gooov_aa, h_gooov_ab, h_gooov_ba, h_gooov_bb;
-  std::vector<double> h_goovv_aa, h_goovv_ab, h_goovv_bb;
-  std::vector<double> h_govov_aa, h_govov_ab, h_govov_ba, h_govov_bb;
-  std::vector<double> tau_aa, tau_ab, tau_bb;
-  std::vector<double> bar_tau_aa, bar_tau_ab, bar_tau_bb;
-  std::vector<double> h_bba_ov, h_bba_vv, h_bbb_ov, h_bbb_vv;
-  // Declared after all host H2D/D2H vectors so unwinding synchronizes st.ctx.stream
-  // before any host buffer is destroyed.
-  StreamSyncOnUnwind param_sync_guard(st.ctx.stream);
   if (do_p) {
     core_aot::df_uccsd_core_param_vjp_Inputs pin{};
     pin.bar_correlation_energy = st.d_bar_e.data();
@@ -565,10 +577,9 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
     dl(h_govov_bb, pout.bar_govov_bb, bg->bar_govov_bb.size());
   }
 
-  auto d_bar_tau_aa = make_zero_buf(s2aa, st.ctx.stream);
-  auto d_bar_tau_ab = make_zero_buf(s2ab, st.ctx.stream);
-  auto d_bar_tau_bb = make_zero_buf(s2bb, st.ctx.stream);
-  CcDeviceBuffer<double> d_bar_ba_ov, d_bar_ba_vv, d_bar_bb_ov, d_bar_bb_vv;
+  d_bar_tau_aa = make_zero_buf(s2aa, st.ctx.stream);
+  d_bar_tau_ab = make_zero_buf(s2ab, st.ctx.stream);
+  d_bar_tau_bb = make_zero_buf(s2bb, st.ctx.stream);
   if (do_p && n_aux > 0) {
     d_bar_ba_ov = make_zero_buf(n_aux * s1a, st.ctx.stream);
     d_bar_ba_vv = make_zero_buf(n_aux * va * va, st.ctx.stream);
@@ -709,7 +720,6 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
     download_into(h_bbb_vv, d_bar_bb_vv.data(), st.ctx.stream);
   }
   st.ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_residual_vjp");
-  param_sync_guard.dismiss();
   entry_sync_guard.dismiss();
 
   // Pull back bar_tau -> (bar_t1, bar_t2).
@@ -813,31 +823,43 @@ void UhfCcsdCudaEngine::eval_triples(
   e_occ_a_out.assign(oa, 0.0);
   e_occ_b_out.assign(ob, 0.0);
 
-  StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
-  upload_into(st.d_t1a, t1a, st.ctx.stream);
-  upload_into(st.d_t1b, t1b, st.ctx.stream);
-  upload_into(st.d_t2aa, t2aa, st.ctx.stream);
-  upload_into(st.d_t2ab, t2ab, st.ctx.stream);
-  upload_into(st.d_t2bb, t2bb, st.ctx.stream);
-  const auto d_eps_va = upload_span(eps_va, st.ctx.stream);
-  const auto d_eps_vb = upload_span(eps_vb, st.ctx.stream);
-
-  const double min_eva =
-      min_finite_val(eps_va, "singular or non-finite triples energy denominator");
-  const double min_evb =
-      min_finite_val(eps_vb, "singular or non-finite triples energy denominator");
-
-  auto d_sec_e = make_zero_buf(4, st.ctx.stream);
-  auto d_e_occ_a = make_zero_buf(oa, st.ctx.stream);
-  auto d_e_occ_b = make_zero_buf(ob, st.ctx.stream);
-
-  // Device cotangent accumulators (allocated only when do_rev == true).
+  // Declare all local device buffers and host DMA buffers before entry_sync_guard
+  // so unwinding drains st.ctx.stream before freeing any device or host storage.
+  CcDeviceBuffer<double> d_eps_va, d_eps_vb;
+  CcDeviceBuffer<double> d_sec_e, d_e_occ_a, d_e_occ_b;
   CcDeviceBuffer<double> d_bt1a, d_bt1b, d_bt2aa, d_bt2ab, d_bt2bb;
   CcDeviceBuffer<double> d_beoa, d_beob, d_beva, d_bevb;
   CcDeviceBuffer<double> d_bfov_a, d_bfov_b;
   CcDeviceBuffer<double> d_bgoovv_aa, d_bgoovv_ab, d_bgoovv_bb;
   CcDeviceBuffer<double> d_bgooov_aa, d_bgooov_ab, d_bgooov_ba, d_bgooov_bb;
   CcDeviceBuffer<double> d_bba_ov, d_bba_vv, d_bbb_ov, d_bbb_vv;
+  CcDeviceBuffer<double> d_c_tmp, d_bar_c_tmp;
+  CcDeviceBuffer<double> d_t2ba, d_goovv_ba, d_bt2_ba, d_bgoovv_ba;
+  std::vector<double> t2ba, goovv_ba;
+  std::vector<double> sec_e_h(4, 0.0);
+  std::vector<double> h_bt1a, h_bt1b, h_bt2aa, h_bt2ab, h_bt2bb, h_bt2ba;
+  std::vector<double> h_beoa, h_beob, h_beva, h_bevb, h_bfov_a, h_bfov_b;
+  std::vector<double> h_bgoovv_aa, h_bgoovv_ab, h_bgoovv_bb, h_bgoovv_ba;
+  std::vector<double> h_bgooov_aa, h_bgooov_ab, h_bgooov_ba, h_bgooov_bb;
+  std::vector<double> h_bba_ov, h_bba_vv, h_bbb_ov, h_bbb_vv;
+  StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
+  upload_into(st.d_t1a, t1a, st.ctx.stream);
+  upload_into(st.d_t1b, t1b, st.ctx.stream);
+  upload_into(st.d_t2aa, t2aa, st.ctx.stream);
+  upload_into(st.d_t2ab, t2ab, st.ctx.stream);
+  upload_into(st.d_t2bb, t2bb, st.ctx.stream);
+  d_eps_va = upload_span(eps_va, st.ctx.stream);
+  d_eps_vb = upload_span(eps_vb, st.ctx.stream);
+
+  const double min_eva =
+      min_finite_val(eps_va, "singular or non-finite triples energy denominator");
+  const double min_evb =
+      min_finite_val(eps_vb, "singular or non-finite triples energy denominator");
+
+  d_sec_e = make_zero_buf(4, st.ctx.stream);
+  d_e_occ_a = make_zero_buf(oa, st.ctx.stream);
+  d_e_occ_b = make_zero_buf(ob, st.ctx.stream);
+
   if (do_rev) {
     d_bt1a = make_zero_buf(oa * va, st.ctx.stream);
     d_bt1b = make_zero_buf(ob * vb, st.ctx.stream);
@@ -865,8 +887,8 @@ void UhfCcsdCudaEngine::eval_triples(
 
   // Reusable per-occupied O(V^3) chemists' scratch on GPU.
   const std::size_t vmax = std::max(va, vb);
-  CcDeviceBuffer<double> d_c_tmp(vmax * vmax * vmax);
-  CcDeviceBuffer<double> d_bar_c_tmp(do_rev ? vmax * vmax * vmax : 0);
+  d_c_tmp = CcDeviceBuffer<double>(vmax * vmax * vmax);
+  d_bar_c_tmp = CcDeviceBuffer<double>(do_rev ? vmax * vmax * vmax : 0);
 
   const double one = 1.0, zero = 0.0;
   auto build_govvv_slab_gpu = [&](std::size_t o_s, std::size_t v_s, std::size_t v_t, std::size_t m,
@@ -930,8 +952,11 @@ void UhfCcsdCudaEngine::eval_triples(
           }
         }
     sector_triples_out[sec_idx] = static_cast<double>(eo_sum_h.size());
-    const auto d_eo_sum = upload_span(eo_sum_h, st.ctx.stream);
-    const auto d_w = do_rev ? upload_span(w_h, st.ctx.stream) : CcDeviceBuffer<double>{};
+    CcDeviceBuffer<double> d_eo_sum, d_w;
+    CcDeviceBuffer<double> d_gi, d_gj, d_gk, d_bgi, d_bgj;
+    StreamSyncOnUnwind channel_guard(st.ctx.stream);
+    d_eo_sum = upload_span(eo_sum_h, st.ctx.stream);
+    if (do_rev) d_w = upload_span(w_h, st.ctx.stream);
 
     std::size_t arena_sz = ss_aot::uhf_triple_ss_primal_arena_elements(o, v);
     if (do_rev) arena_sz = std::max(arena_sz, ss_aot::uhf_triple_ss_vjp_arena_elements(o, v));
@@ -939,8 +964,13 @@ void UhfCcsdCudaEngine::eval_triples(
     const std::size_t p_work = ss_aot::uhf_triple_ss_primal_contraction_work(o, v);
     const std::size_t v_work = do_rev ? ss_aot::uhf_triple_ss_vjp_contraction_work(o, v) : 0;
 
-    CcDeviceBuffer<double> d_gi(vvv), d_gj(vvv), d_gk(vvv);
-    CcDeviceBuffer<double> d_bgi(do_rev ? vvv : 0), d_bgj(do_rev ? vvv : 0);
+    d_gi = CcDeviceBuffer<double>(vvv);
+    d_gj = CcDeviceBuffer<double>(vvv);
+    d_gk = CcDeviceBuffer<double>(vvv);
+    if (do_rev) {
+      d_bgi = CcDeviceBuffer<double>(vvv);
+      d_bgj = CcDeviceBuffer<double>(vvv);
+    }
 
     std::size_t idx = 0;
     for (std::size_t i = 0; i < o; ++i) {
@@ -1054,6 +1084,10 @@ void UhfCcsdCudaEngine::eval_triples(
                                 d_bar_b_vv);
       }
     }
+    // Drain queued kernels and H2D DMAs before channel-local device and host
+    // buffers (d_eo_sum, d_w, d_gi/gj/gk/bgi/bgj, eo_sum_h, w_h) are freed.
+    check_cuda(cudaStreamSynchronize(st.ctx.stream), "UhfCcsdCudaEngine::eval_triples(same-spin)");
+    channel_guard.dismiss();
   };
 
   // Channel 0: aaa
@@ -1113,17 +1147,20 @@ void UhfCcsdCudaEngine::eval_triples(
           }
         }
     sector_triples_out[sec_idx] = static_cast<double>(eo_sum_h.size());
-    const auto d_eo_sum = upload_span(eo_sum_h, st.ctx.stream);
-    const auto d_w = do_rev ? upload_span(w_h, st.ctx.stream) : CcDeviceBuffer<double>{};
-
     std::vector<double> t2_mn_by_k(omin * omaj * vmn, 0.0);
     for (std::size_t i = 0; i < omaj; ++i)
       for (std::size_t k = 0; k < omin; ++k)
         std::copy_n(t2_mn_host.data() + (i * omin + k) * vmn, vmn,
                     t2_mn_by_k.data() + (k * omaj + i) * vmn);
-    const auto d_t2_mn_by_k = upload_span(t2_mn_by_k, st.ctx.stream);
-    auto d_bt2_mn_by_k =
-        do_rev ? make_zero_buf(omin * omaj * vmn, st.ctx.stream) : CcDeviceBuffer<double>{};
+
+    CcDeviceBuffer<double> d_eo_sum, d_w, d_t2_mn_by_k, d_bt2_mn_by_k;
+    CcDeviceBuffer<double> d_gaa_i, d_gab_i, d_gaa_j, d_gab_j, d_gba_k;
+    CcDeviceBuffer<double> d_bgaa_i, d_bgab_i, d_bgaa_j, d_bgab_j;
+    StreamSyncOnUnwind channel_guard(st.ctx.stream);
+    d_eo_sum = upload_span(eo_sum_h, st.ctx.stream);
+    if (do_rev) d_w = upload_span(w_h, st.ctx.stream);
+    d_t2_mn_by_k = upload_span(t2_mn_by_k, st.ctx.stream);
+    if (do_rev) d_bt2_mn_by_k = make_zero_buf(omin * omaj * vmn, st.ctx.stream);
 
     std::size_t arena_sz = aab_aot::uhf_triple_aab_primal_arena_elements(omaj, omin, vmaj, vmin);
     if (do_rev) {
@@ -1136,10 +1173,17 @@ void UhfCcsdCudaEngine::eval_triples(
     const std::size_t v_work =
         do_rev ? aab_aot::uhf_triple_aab_vjp_contraction_work(omaj, omin, vmaj, vmin) : 0;
 
-    CcDeviceBuffer<double> d_gaa_i(vmmm), d_gab_i(vmn_n), d_gaa_j(vmmm), d_gab_j(vmn_n),
-        d_gba_k(vnm_m);
-    CcDeviceBuffer<double> d_bgaa_i(do_rev ? vmmm : 0), d_bgab_i(do_rev ? vmn_n : 0),
-        d_bgaa_j(do_rev ? vmmm : 0), d_bgab_j(do_rev ? vmn_n : 0);
+    d_gaa_i = CcDeviceBuffer<double>(vmmm);
+    d_gab_i = CcDeviceBuffer<double>(vmn_n);
+    d_gaa_j = CcDeviceBuffer<double>(vmmm);
+    d_gab_j = CcDeviceBuffer<double>(vmn_n);
+    d_gba_k = CcDeviceBuffer<double>(vnm_m);
+    if (do_rev) {
+      d_bgaa_i = CcDeviceBuffer<double>(vmmm);
+      d_bgab_i = CcDeviceBuffer<double>(vmn_n);
+      d_bgaa_j = CcDeviceBuffer<double>(vmmm);
+      d_bgab_j = CcDeviceBuffer<double>(vmn_n);
+    }
 
     std::size_t idx = 0;
     for (std::size_t i = 0; i < omaj; ++i) {
@@ -1303,6 +1347,10 @@ void UhfCcsdCudaEngine::eval_triples(
           launch_axpy(d_bt2_mn + (i * omin + k) * vmn, d_bt2_mn_by_k.data() + (k * omaj + i) * vmn,
                       vmn, st.ctx.stream);
     }
+    // Drain queued kernels and H2D DMAs before channel-local device and host
+    // buffers are freed on lambda return.
+    check_cuda(cudaStreamSynchronize(st.ctx.stream), "UhfCcsdCudaEngine::eval_triples(mixed-spin)");
+    channel_guard.dismiss();
   };
 
   // Channel 1: aab (direct)
@@ -1318,11 +1366,8 @@ void UhfCcsdCudaEngine::eval_triples(
       d_bgooov_ba.data(), d_bba_ov.data(), d_bba_vv.data(), d_bbb_ov.data(), d_bbb_vv.data());
 
   // Channel 2: abb via exact alpha<->beta spin flip.
-  // Keep host/device spin-flipped buffers alive through final stream sync so
-  // async H2D transfers and eval_mixed_gpu kernels never outlive them.
-  CcDeviceBuffer<double> d_t2ba, d_goovv_ba, d_bt2_ba, d_bgoovv_ba;
-  std::vector<double> t2ba, goovv_ba;
-  StreamSyncOnUnwind abb_sync_guard(st.ctx.stream);
+  // Host and device spin-flipped buffers are declared above entry_sync_guard so
+  // async transfers and eval_mixed_gpu kernels never outlive them.
   if (ob >= 2 && oa >= 1 && vb >= 2 && va >= 1) {
     t2ba.assign(ob * oa * vb * va, 0.0);
     std::vector<double> goovv_ab_host(oa * ob * va * vb, 0.0);
@@ -1360,13 +1405,6 @@ void UhfCcsdCudaEngine::eval_triples(
         d_bgooov_ab.data(), d_bbb_ov.data(), d_bbb_vv.data(), d_bba_ov.data(), d_bba_vv.data());
   }
 
-  std::vector<double> sec_e_h(4, 0.0);
-  std::vector<double> h_bt1a, h_bt1b, h_bt2aa, h_bt2ab, h_bt2bb, h_bt2ba;
-  std::vector<double> h_beoa, h_beob, h_beva, h_bevb, h_bfov_a, h_bfov_b;
-  std::vector<double> h_bgoovv_aa, h_bgoovv_ab, h_bgoovv_bb, h_bgoovv_ba;
-  std::vector<double> h_bgooov_aa, h_bgooov_ab, h_bgooov_ba, h_bgooov_bb;
-  std::vector<double> h_bba_ov, h_bba_vv, h_bbb_ov, h_bbb_vv;
-  StreamSyncOnUnwind final_sync_guard(st.ctx.stream);
   download_into(sec_e_h, d_sec_e.data(), st.ctx.stream);
   download_into(e_occ_a_out, d_e_occ_a.data(), st.ctx.stream);
   download_into(e_occ_b_out, d_e_occ_b.data(), st.ctx.stream);
@@ -1401,8 +1439,6 @@ void UhfCcsdCudaEngine::eval_triples(
     dl(h_bbb_vv, d_bbb_vv);
   }
   st.ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_triples");
-  final_sync_guard.dismiss();
-  abb_sync_guard.dismiss();
   entry_sync_guard.dismiss();
 
   for (std::size_t s = 0; s < 4; ++s) {
