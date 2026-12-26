@@ -214,6 +214,7 @@ __global__ void compute_device_energy_kernel(std::size_t batch_size, std::size_t
   if (threadIdx.x == 0) energy[system] = value + nuclear_repulsion[system];
 }
 
+template <unsigned Threads>
 __global__ void compute_device_uhf_energy_kernel(std::size_t batch_size, std::size_t nbf,
                                                  const double* alpha_density,
                                                  const double* beta_density, const double* hcore,
@@ -225,15 +226,13 @@ __global__ void compute_device_uhf_energy_kernel(std::size_t batch_size, std::si
   const std::size_t physical_offset = system * matrix_elements;
   const std::size_t spin_offset = system * matrix_elements;
   double value = 0.0;
-  for (std::size_t element = threadIdx.x; element < matrix_elements; element += blockDim.x) {
+  for (std::size_t element = threadIdx.x; element < matrix_elements; element += Threads) {
     value += 0.5 * alpha_density[spin_offset + element] *
              (hcore[physical_offset + element] + alpha_fock[spin_offset + element]);
     value += 0.5 * beta_density[spin_offset + element] *
              (hcore[physical_offset + element] + beta_fock[spin_offset + element]);
   }
-  for (unsigned delta = warpSize / 2; delta != 0; delta >>= 1) {
-    value += __shfl_down_sync(0xffffffffU, value, delta);
-  }
+  value = df_block_reduce<Threads>(value);
   if (threadIdx.x == 0) energy[system] = value + nuclear_repulsion[system];
 }
 
@@ -312,6 +311,7 @@ __global__ void tail_cuda_density_fitting_scf_graph_kernel(std::int32_t batch_si
   }
 }
 
+template <unsigned Threads>
 __global__ void update_device_uhf_convergence_kernel(
     std::size_t batch_size, std::size_t nbf, double energy_tolerance, double density_tolerance,
     const double* energy, double* previous_energy, const double* next_alpha,
@@ -323,17 +323,23 @@ __global__ void update_device_uhf_convergence_kernel(
   const std::size_t matrix_elements = nbf * nbf;
   const std::size_t offset = system * matrix_elements;
   // DF DIIS stores the two physical spin residuals adjacent within each item.
-  const double physical_maximum = maximum_physical_residual(
-      physical_residual ? physical_residual + 2 * offset : nullptr, 2 * matrix_elements);
+  double physical = 0.0;
+  if (physical_residual) {
+    const double* residual_slice = physical_residual + 2 * offset;
+    const std::size_t residual_elements = 2 * matrix_elements;
+    for (std::size_t element = threadIdx.x; element < residual_elements; element += Threads) {
+      const double value = residual_slice[element];
+      physical = !isfinite(value) ? CUDART_INF : fmax(physical, fabs(value));
+    }
+    physical = df_block_reduce<Threads, true>(physical);
+  }
   double square = 0.0;
-  for (std::size_t element = threadIdx.x; element < matrix_elements; element += blockDim.x) {
+  for (std::size_t element = threadIdx.x; element < matrix_elements; element += Threads) {
     const double da = next_alpha[offset + element] - alpha_density[offset + element];
     const double db = next_beta[offset + element] - beta_density[offset + element];
     square += da * da + db * db;
   }
-  for (unsigned delta = warpSize / 2; delta != 0; delta >>= 1) {
-    square += __shfl_down_sync(0xffffffffU, square, delta);
-  }
+  square = df_block_reduce<Threads>(square);
   if (threadIdx.x == 0) {
     const std::uint32_t iteration = iterations[system] + 1;
     const bool has_baseline = isfinite(previous_energy[system]);
@@ -344,15 +350,14 @@ __global__ void update_device_uhf_convergence_kernel(
     energy_change[system] = change;
     density_rms[system] = rms;
     if (hf_iteration_converged(energy[system], previous_energy[system], energy_tolerance,
-                               density_tolerance, rms, physical_maximum)) {
+                               density_tolerance, rms, physical)) {
       converged[system] = 1;
       active[system] = 0;
     } else {
       previous_energy[system] = energy[system];
     }
   }
-  __syncwarp();
-  for (std::size_t element = threadIdx.x; element < matrix_elements; element += blockDim.x) {
+  for (std::size_t element = threadIdx.x; element < matrix_elements; element += Threads) {
     alpha_density[offset + element] = next_alpha[offset + element];
     beta_density[offset + element] = next_beta[offset + element];
   }
@@ -402,9 +407,14 @@ void launch_compute_device_uhf_energy_kernel(dim3 grid, dim3 block, std::size_t 
                                              const double* beta_density, const double* hcore,
                                              const double* alpha_fock, const double* beta_fock,
                                              const double* nuclear_repulsion, double* energy) {
-  compute_device_uhf_energy_kernel<<<grid, block, shared_bytes, stream>>>(
-      batch_size, nbf, alpha_density, beta_density, hcore, alpha_fock, beta_fock, nuclear_repulsion,
-      energy);
+  if (block.x == kDfMatrixReductionThreads && block.y == 1 && block.z == 1)
+    compute_device_uhf_energy_kernel<kDfMatrixReductionThreads>
+        <<<grid, block, shared_bytes, stream>>>(batch_size, nbf, alpha_density, beta_density, hcore,
+                                                alpha_fock, beta_fock, nuclear_repulsion, energy);
+  else  // The original one-warp owner.
+    compute_device_uhf_energy_kernel<32>
+        <<<grid, 32, shared_bytes, stream>>>(batch_size, nbf, alpha_density, beta_density, hcore,
+                                             alpha_fock, beta_fock, nuclear_repulsion, energy);
 }
 void launch_update_device_convergence_kernel(
     dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream, std::size_t batch_size,
@@ -436,9 +446,15 @@ void launch_update_device_uhf_convergence_kernel(
     double* alpha_density, double* beta_density, std::uint8_t* active, std::uint8_t* converged,
     std::uint32_t* iterations, double* energy_change, double* density_rms,
     const double* physical_residual) {
-  update_device_uhf_convergence_kernel<<<grid, block, shared_bytes, stream>>>(
-      batch_size, nbf, energy_tolerance, density_tolerance, energy, previous_energy, next_alpha,
-      next_beta, alpha_density, beta_density, active, converged, iterations, energy_change,
-      density_rms, physical_residual);
+  const auto launch = [&]<unsigned Threads>() {
+    update_device_uhf_convergence_kernel<Threads><<<grid, Threads, shared_bytes, stream>>>(
+        batch_size, nbf, energy_tolerance, density_tolerance, energy, previous_energy, next_alpha,
+        next_beta, alpha_density, beta_density, active, converged, iterations, energy_change,
+        density_rms, physical_residual);
+  };
+  if (block.x == kDfMatrixReductionThreads && block.y == 1 && block.z == 1)
+    launch.template operator()<kDfMatrixReductionThreads>();
+  else  // The original one-warp owner.
+    launch.template operator()<32>();
 }
 }  // namespace generativeqc::scf::cuda_df

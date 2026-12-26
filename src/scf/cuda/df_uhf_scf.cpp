@@ -264,11 +264,6 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
   std::uint32_t* d_iterations = state->d_iterations;
   int* d_alpha_info = state->d_alpha_info;
   int* d_beta_info = state->d_beta_info;
-  generativeqc_status status =
-      reset_scf_final_frames(*plan, *state, alpha_occupied, beta_occupied, detail);
-  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
-  status = reset_scf_diis(*plan, *state, overlap, detail);
-  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
   const std::size_t matrix_bytes = expected * sizeof(double);
   std::vector<double> initial_previous(batch_size, std::numeric_limits<double>::infinity());
   std::vector<double> host_energy(batch_size), host_energy_change(batch_size),
@@ -276,7 +271,16 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
   std::vector<std::uint8_t> host_converged(batch_size);
   std::vector<std::uint32_t> host_iterations(batch_size);
   std::vector<int> host_alpha_info(batch_size), host_beta_info(batch_size);
+  // Declared after all local host DMA buffers and before reset_scf_diis so any
+  // early failure drains plan->stream before caller-owned overlap or local
+  // readback buffers leave scope.
   StreamDrainGuard host_dma_drain(plan->stream);
+  generativeqc_status status =
+      reset_scf_final_frames(*plan, *state, alpha_occupied, beta_occupied, detail);
+  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+  status = reset_scf_diis(*plan, *state, overlap, detail);
+  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+  if (state->diis_history != 0) host_dma_drain.arm();
   cuda_error =
       cudaMemcpyAsync(d_hcore, hcore.data(), matrix_bytes, cudaMemcpyHostToDevice, plan->stream);
   if (cuda_error == cudaSuccess) {
@@ -339,9 +343,10 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
     if (iteration_error != cudaSuccess) {
       return cuda_failure(iteration_error, "assemble CUDA DF device UHF Fock", detail);
     }
-    launch_compute_device_uhf_energy_kernel(
-        static_cast<unsigned>(batch_size), 32, 0, plan->stream, batch_size, plan->nbf,
-        d_alpha_density, d_beta_density, d_hcore, d_alpha_fock, d_beta_fock, d_nuclear, d_energy);
+    launch_compute_device_uhf_energy_kernel(static_cast<unsigned>(batch_size),
+                                            kDfMatrixReductionThreads, 0, plan->stream, batch_size,
+                                            plan->nbf, d_alpha_density, d_beta_density, d_hcore,
+                                            d_alpha_fock, d_beta_fock, d_nuclear, d_energy);
 
     iteration_status = apply_scf_diis(*plan, *state, detail);
     if (iteration_status != GENERATIVEQC_STATUS_SUCCESS) return iteration_status;
@@ -382,8 +387,8 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
       if (occupied_exchange) store_scf_factor(*plan, *state, d_temporary, true);
       store_scf_final_frame(*plan, *state, d_temporary, true);
       launch_update_device_uhf_convergence_kernel(
-          static_cast<unsigned>(batch_size), 32, 0, plan->stream, batch_size, plan->nbf,
-          energy_tolerance, density_tolerance, d_energy, d_previous_energy, d_next_alpha,
+          static_cast<unsigned>(batch_size), kDfMatrixReductionThreads, 0, plan->stream, batch_size,
+          plan->nbf, energy_tolerance, density_tolerance, d_energy, d_previous_energy, d_next_alpha,
           d_next_beta, d_alpha_density, d_beta_density, d_active, d_converged, d_iterations,
           d_energy_change, d_density_rms, state->d_diis_residual);
     }

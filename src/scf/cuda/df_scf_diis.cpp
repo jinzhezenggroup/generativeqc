@@ -89,12 +89,16 @@ generativeqc_status reset_scf_diis(CudaDensityFittingJkPlan& plan, PersistentScf
   auto status =
       cudaMemcpyAsync(state.d_diis_overlap, overlap.data(), state.expected * sizeof(double),
                       cudaMemcpyHostToDevice, plan.stream);
+  const bool overlap_queued = (status == cudaSuccess);
   if (status == cudaSuccess)
     status = cudaMemsetAsync(state.d_diis_count, 0, plan.batch_size * sizeof(std::uint32_t),
                              plan.stream);
   if (status == cudaSuccess)
     status =
         cudaMemsetAsync(state.d_diis_head, 0, plan.batch_size * sizeof(std::uint32_t), plan.stream);
+  if (status != cudaSuccess && overlap_queued && plan.stream != nullptr) {
+    (void)cudaStreamSynchronize(plan.stream);
+  }
   return status == cudaSuccess ? GENERATIVEQC_STATUS_SUCCESS
                                : cuda_failure(status, "reset CUDA DF DIIS history", detail);
 }
