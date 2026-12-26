@@ -60,20 +60,37 @@ inline void normalize_vector(std::span<double> values, double norm) noexcept {
   }
 }
 
-/** Modified Gram-Schmidt with configurable reorthogonalization passes. */
-inline double orthogonalize_against(const std::vector<runtime::TrackedVector<double>>& basis,
+/** Modified Gram-Schmidt against contiguous row-major basis (rows x n).
+ * When reorthogonalize >= 2 and basis_rows > 1, uses BLAS2 CGS2
+ * (two passes of cpu_gemv) which is backward-stable to machine precision
+ * while avoiding scalar inner loops.
+ */
+inline double orthogonalize_against(const double* basis, std::size_t basis_rows,
                                     std::span<double> work, std::span<double> coefficients,
-                                    unsigned reorthogonalize, double tolerance) {
+                                    std::span<double> pass_coeffs, unsigned reorthogonalize,
+                                    double tolerance) {
   std::fill(coefficients.begin(), coefficients.end(), 0.0);
   const auto n = work.size();
-  for (unsigned pass = 0; pass < reorthogonalize; ++pass) {
-    for (std::size_t col = 0; col < basis.size(); ++col) {
-      double proj = 0.0;
-      tensor::cpu_gemv('N', 1, n, basis[col].data(), work.data(), &proj);
-      coefficients[col] += proj;
-      for (std::size_t row = 0; row < n; ++row) work[row] -= proj * basis[col][row];
+  if (basis_rows > 0 && n > 0) {
+    if (reorthogonalize >= 2 && basis_rows > 1) {
+      for (unsigned pass = 0; pass < reorthogonalize; ++pass) {
+        tensor::cpu_gemv('N', basis_rows, n, basis, work.data(), pass_coeffs.data());
+        for (std::size_t col = 0; col < basis_rows; ++col) coefficients[col] += pass_coeffs[col];
+        tensor::cpu_gemv('T', basis_rows, n, basis, pass_coeffs.data(), work.data(), -1.0, 1.0);
+        if (stable_norm(work) <= tolerance) break;
+      }
+    } else {
+      for (unsigned pass = 0; pass < reorthogonalize; ++pass) {
+        for (std::size_t col = 0; col < basis_rows; ++col) {
+          const double* basis_row = basis + col * n;
+          double proj = 0.0;
+          tensor::cpu_gemv('N', 1, n, basis_row, work.data(), &proj);
+          coefficients[col] += proj;
+          for (std::size_t row = 0; row < n; ++row) work[row] -= proj * basis_row[row];
+        }
+        if (stable_norm(work) <= tolerance) break;
+      }
     }
-    if (stable_norm(work) <= tolerance) break;
   }
   return stable_norm(work);
 }
@@ -190,37 +207,45 @@ inline ThinSvd compute_thin_svd(std::span<const double> col_major_a, std::size_t
 }
 
 /** Thin QR followed by small SVD on R, matching Python _block_range_factor.
- * Returns newly accepted orthonormal basis vectors and row-major h_bottom (keep x count).
+ * Consumes contiguous row-major work (count x dimension) and returns
+ * {new_basis (keep x dimension, row-major), keep, h_bottom (keep x count, row-major)}.
  */
-inline std::pair<std::vector<runtime::TrackedVector<double>>, std::vector<double>>
-block_range_factor(std::size_t dimension, const std::vector<runtime::TrackedVector<double>>& work,
-                   double tolerance, std::size_t capacity,
-                   const std::shared_ptr<runtime::AllocationCounter>& counter) {
-  const std::size_t count = work.size();
-  if (count == 0 || capacity == 0) return {{}, {}};
+struct RangeFactorResult {
+  runtime::TrackedVector<double> new_basis;
+  std::size_t keep{};
+  std::vector<double> h_bottom;
+};
+
+inline RangeFactorResult block_range_factor(
+    std::size_t dimension, const double* work, std::size_t count, double tolerance,
+    std::size_t capacity, const std::shared_ptr<runtime::AllocationCounter>& counter) {
+  auto alloc = runtime::TrackedAllocator<double>(counter);
+  if (count == 0 || capacity == 0) return {runtime::TrackedVector<double>(alloc), 0, {}};
 
   const std::size_t max_qr = std::min(dimension, count);
-  std::vector<runtime::TrackedVector<double>> qr;
-  qr.reserve(max_qr);
-  // Row-major R (max_qr x count); only first r = qr.size() rows are populated.
+  runtime::TrackedVector<double> qr(max_qr * dimension, 0.0, alloc);
+  std::size_t r = 0;
+  // Row-major R (max_qr x count); only first r rows are populated.
   std::vector<double> factor(max_qr * count, 0.0);
   std::vector<double> coeffs(max_qr, 0.0);
+  std::vector<double> pass_coeffs(max_qr, 0.0);
+  runtime::TrackedVector<double> vec(dimension, 0.0, alloc);
 
   for (std::size_t col = 0; col < count; ++col) {
-    runtime::TrackedVector<double> vec(work[col].begin(), work[col].end(),
-                                       runtime::TrackedAllocator<double>(counter));
-    const std::size_t r = qr.size();
-    const double norm = orthogonalize_against(qr, vec, std::span<double>(coeffs.data(), r), 2, 0.0);
+    std::copy_n(work + col * dimension, dimension, vec.data());
+    const double norm =
+        orthogonalize_against(qr.data(), r, vec, std::span<double>(coeffs.data(), r),
+                              std::span<double>(pass_coeffs.data(), r), 2, 0.0);
     for (std::size_t row = 0; row < r; ++row) factor[row * count + col] = coeffs[row];
     if (norm > 0.0 && r < dimension) {
       factor[r * count + col] = norm;
       normalize_vector(vec, norm);
-      qr.push_back(std::move(vec));
+      std::copy_n(vec.data(), dimension, qr.data() + r * dimension);
+      ++r;
     }
   }
 
-  const std::size_t r = qr.size();
-  if (r == 0) return {{}, {}};
+  if (r == 0) return {runtime::TrackedVector<double>(alloc), 0, {}};
 
   // Factor R^T (count x r, where count >= r) so compute_thin_svd operates on rows >= cols.
   // R^T = U_t * diag(S) * V_t^T  =>  R = V_t * diag(S) * U_t^T.
@@ -240,20 +265,13 @@ block_range_factor(std::size_t dimension, const std::vector<runtime::TrackedVect
     if (s > cutoff) ++keep;
   }
   keep = std::min(keep, capacity);
-  if (keep == 0) return {{}, {}};
+  if (keep == 0) return {runtime::TrackedVector<double>(alloc), 0, {}};
 
-  std::vector<runtime::TrackedVector<double>> new_basis;
-  new_basis.reserve(keep);
-  for (std::size_t col = 0; col < keep; ++col) {
-    runtime::TrackedVector<double> vec(dimension, 0.0, runtime::TrackedAllocator<double>(counter));
-    const double* left_col = svd.v.data() + col * r;
-    for (std::size_t j = 0; j < r; ++j) {
-      const double weight = left_col[j];
-      if (weight == 0.0) continue;
-      for (std::size_t row = 0; row < dimension; ++row) vec[row] += weight * qr[j][row];
-    }
-    new_basis.push_back(std::move(vec));
-  }
+  // svd.v is column-major (r x r), so its first `keep` columns form a
+  // row-major (keep x r) matrix V_keep^T; multiplying by row-major qr (r x dimension)
+  // yields row-major new_basis (keep x dimension) via one BLAS3 GEMM.
+  runtime::TrackedVector<double> new_basis(keep * dimension, 0.0, alloc);
+  tensor::cpu_gemm('N', 'N', keep, dimension, r, svd.v.data(), qr.data(), new_basis.data());
 
   std::vector<double> h_bottom(keep * count, 0.0);
   for (std::size_t k = 0; k < keep; ++k) {
@@ -261,7 +279,7 @@ block_range_factor(std::size_t dimension, const std::vector<runtime::TrackedVect
     const double* right_row = svd.u.data() + k * count;
     for (std::size_t col = 0; col < count; ++col) h_bottom[k * count + col] = s * right_row[col];
   }
-  return {std::move(new_basis), std::move(h_bottom)};
+  return {std::move(new_basis), keep, std::move(h_bottom)};
 }
 
 /** Scale-safe SVD least squares for projected (q_new x q) * x = rhs using precomputed SVD. */
@@ -382,17 +400,24 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
   auto counter = std::make_shared<runtime::AllocationCounter>();
   auto alloc = runtime::TrackedAllocator<double>(counter);
 
-  std::vector<runtime::TrackedVector<double>> b;
-  b.reserve(nrhs);
+  // Contiguous row-major (nrhs x n) storage for RHS vectors.
+  runtime::TrackedVector<double> b(nrhs * n, 0.0, alloc);
   std::vector<double> rhs_norms(nrhs, 0.0);
   for (std::size_t col = 0; col < nrhs; ++col) {
-    runtime::TrackedVector<double> vec(n, 0.0, alloc);
+    double* vec = b.data() + col * n;
     for (std::size_t row = 0; row < n; ++row) {
       const double value = rhs.at(row, col);
       if (!std::isfinite(value)) throw std::invalid_argument("block GMRES RHS must be finite");
       vec[row] = value;
     }
-    const double norm = stable_norm(vec);
+    // stable_norm throws std::overflow_error when the L2 norm overflows FP64;
+    // translate overflow into GmresStatus::nonfinite_input matching native_gmres.
+    double norm = 0.0;
+    try {
+      norm = stable_norm(std::span<const double>(vec, n));
+    } catch (const std::exception&) {
+      norm = std::numeric_limits<double>::infinity();
+    }
     if (!std::isfinite(norm)) {
       GmresResult bad;
       bad.status = GmresStatus::nonfinite_input;
@@ -405,23 +430,28 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
       return summary;
     }
     rhs_norms[col] = norm;
-    b.push_back(std::move(vec));
   }
 
-  std::vector<runtime::TrackedVector<double>> basis;
-  basis.reserve(max_columns);
+  // Contiguous row-major (max_columns x n) storage for orthonormal Krylov basis.
+  // Because each basis vector occupies one contiguous n-element row, the first
+  // `basis_count` rows are simultaneously a column-major (n x basis_count) panel.
+  runtime::TrackedVector<double> basis(max_columns * n, 0.0, alloc);
+  std::size_t basis_count = 0;
   double ortho_seconds = 0.0;
   {
     const auto ortho_started = std::chrono::steady_clock::now();
     std::vector<double> scratch_coeffs(max_columns, 0.0);
-    for (const auto& value : b) {
-      runtime::TrackedVector<double> work(value.begin(), value.end(), alloc);
+    std::vector<double> pass_coeffs(max_columns, 0.0);
+    runtime::TrackedVector<double> work(n, 0.0, alloc);
+    for (std::size_t col = 0; col < nrhs; ++col) {
+      std::copy_n(b.data() + col * n, n, work.data());
       const double norm = block_detail::orthogonalize_against(
-          basis, work, std::span<double>(scratch_coeffs.data(), basis.size()), 2,
-          plan.options.breakdown_tolerance);
-      if (norm > plan.options.breakdown_tolerance && basis.size() < n) {
+          basis.data(), basis_count, work, std::span<double>(scratch_coeffs.data(), basis_count),
+          std::span<double>(pass_coeffs.data(), basis_count), 2, plan.options.breakdown_tolerance);
+      if (norm > plan.options.breakdown_tolerance && basis_count < n) {
         block_detail::normalize_vector(work, norm);
-        basis.push_back(std::move(work));
+        std::copy_n(work.data(), n, basis.data() + basis_count * n);
+        ++basis_count;
       }
     }
     if (plan.options.collect_timing)
@@ -429,7 +459,7 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
           std::chrono::duration<double>(std::chrono::steady_clock::now() - ortho_started).count();
   }
 
-  const std::size_t rank = basis.size();
+  const std::size_t rank = basis_count;
   summary.rhs_rank = rank;
   summary.rank_deficient_rhs = rank < nrhs;
 
@@ -461,17 +491,12 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
   }
 
   const std::size_t q_initial = rank;
-  // Row-major (q_initial x nrhs).
+  // Row-major (q_initial x nrhs): V_0^T * B via one BLAS3 GEMM.
   std::vector<double> initial_coefficients(q_initial * nrhs, 0.0);
   {
     const auto ortho_started = std::chrono::steady_clock::now();
-    for (std::size_t row = 0; row < q_initial; ++row) {
-      for (std::size_t col = 0; col < nrhs; ++col) {
-        double dot = 0.0;
-        tensor::cpu_gemv('N', 1, n, basis[row].data(), b[col].data(), &dot);
-        initial_coefficients[row * nrhs + col] = dot;
-      }
-    }
+    tensor::cpu_gemm('N', 'T', q_initial, nrhs, n, basis.data(), b.data(),
+                     initial_coefficients.data());
     if (plan.options.collect_timing)
       ortho_seconds +=
           std::chrono::duration<double>(std::chrono::steady_clock::now() - ortho_started).count();
@@ -479,9 +504,11 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
 
   // Row-major (max_columns x max_columns).
   std::vector<double> hbar(max_columns * max_columns, 0.0);
-  std::vector<runtime::TrackedVector<double>> solutions;
-  solutions.reserve(nrhs);
-  for (std::size_t col = 0; col < nrhs; ++col) solutions.emplace_back(n, 0.0, alloc);
+  // Verified solutions and candidate staging buffer (both row-major nrhs x n)
+  // so an operator failure on column k never leaves solutions[0..nrhs-1] out
+  // of sync with verified residual norms.
+  runtime::TrackedVector<double> solutions(nrhs * n, 0.0, alloc);
+  runtime::TrackedVector<double> candidate_solutions(nrhs * n, 0.0, alloc);
 
   double action_seconds = 0.0;
   std::size_t actions = 0;
@@ -491,13 +518,14 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
     for (std::size_t col = 0; col < nrhs; ++col) history[col].push_back(rhs_norms[col]);
   }
   std::vector<double> norms(rhs_norms.begin(), rhs_norms.end());
+  std::vector<double> candidate_norms(nrhs, 0.0);
   std::size_t last_start = 0;
   bool breakdown = false;
   bool nonfinite_operator = false;
 
   runtime::TrackedVector<double> scratch_apply(n, 0.0, alloc);
   std::vector<double> projected_rhs(max_columns, 0.0);
-  std::vector<double> ls_coeff(max_columns, 0.0);
+  std::vector<double> ls_coeffs(nrhs * max_columns, 0.0);
 
   auto apply_operator = [&](std::span<const double> input, std::span<double> output) -> bool {
     const auto begin = std::chrono::steady_clock::now();
@@ -510,64 +538,77 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
   };
 
   while (iterations < plan.options.max_iterations) {
-    const std::size_t q = basis.size();
+    const std::size_t q = basis_count;
     const std::size_t pending = q - last_start;
     if (pending == 0) break;
     const std::size_t capacity = max_columns - q;
-    std::vector<runtime::TrackedVector<double>> images;
-    images.reserve(pending);
-    for (std::size_t idx = last_start; idx < q; ++idx) {
-      runtime::TrackedVector<double> img(n, 0.0, alloc);
-      if (!apply_operator(basis[idx], img)) {
+    // Contiguous row-major (pending x n) operator image panel.
+    runtime::TrackedVector<double> work(pending * n, 0.0, alloc);
+    for (std::size_t col = 0; col < pending; ++col) {
+      const std::size_t idx = last_start + col;
+      if (!apply_operator(std::span<const double>(basis.data() + idx * n, n),
+                          std::span<double>(work.data() + col * n, n))) {
         nonfinite_operator = true;
         break;
       }
-      images.push_back(std::move(img));
     }
     if (nonfinite_operator) break;
 
     // Row-major (q x pending).
     std::vector<double> h_top(q * pending, 0.0);
-    std::vector<runtime::TrackedVector<double>> work;
-    work.reserve(pending);
-    std::vector<double> coeffs(q, 0.0);
     const auto ortho_started = std::chrono::steady_clock::now();
-    for (std::size_t col = 0; col < pending; ++col) {
-      (void)block_detail::orthogonalize_against(basis, images[col], coeffs,
-                                                plan.options.reorthogonalize,
-                                                plan.options.breakdown_tolerance);
-      for (std::size_t row = 0; row < q; ++row) h_top[row * pending + col] = coeffs[row];
-      work.push_back(std::move(images[col]));
-    }
-    images.clear();
-
-    // Factor all pending residuals without truncating orthogonal directions.
-    // Only when the untruncated factor exceeds remaining basis capacity do we
-    // restrict the active block to the first `capacity` pending directions so
-    // exact-in-span blocks (e.g. A = I with max_iterations = 1) still converge
-    // in full while partial-capacity steps preserve exact A V_{:q_active} = V_{:q_new} H.
     std::size_t block_size = pending;
-    auto [new_basis, h_bottom] = block_detail::block_range_factor(
-        n, work, plan.options.breakdown_tolerance, pending, counter);
-    if (new_basis.size() > capacity) {
-      if (capacity == 0) {
-        if (plan.options.collect_timing)
-          ortho_seconds +=
-              std::chrono::duration<double>(std::chrono::steady_clock::now() - ortho_started)
-                  .count();
-        break;
+    block_detail::RangeFactorResult factored{runtime::TrackedVector<double>(alloc), 0, {}};
+    try {
+      if (plan.options.reorthogonalize >= 2 && pending > 1) {
+        // Block CGS2 via BLAS3 GEMM: H_pass = V^T W, W -= V H_pass.
+        std::vector<double> h_pass(q * pending, 0.0);
+        for (unsigned pass = 0; pass < plan.options.reorthogonalize; ++pass) {
+          tensor::cpu_gemm('N', 'T', q, pending, n, basis.data(), work.data(), h_pass.data());
+          for (std::size_t i = 0; i < h_top.size(); ++i) h_top[i] += h_pass[i];
+          tensor::cpu_gemm('T', 'N', pending, n, q, h_pass.data(), basis.data(), work.data(), -1.0,
+                           1.0);
+        }
+      } else {
+        std::vector<double> coeffs(q, 0.0);
+        std::vector<double> pass_coeffs(q, 0.0);
+        for (std::size_t col = 0; col < pending; ++col) {
+          (void)block_detail::orthogonalize_against(
+              basis.data(), q, std::span<double>(work.data() + col * n, n), coeffs, pass_coeffs,
+              plan.options.reorthogonalize, plan.options.breakdown_tolerance);
+          for (std::size_t row = 0; row < q; ++row) h_top[row * pending + col] = coeffs[row];
+        }
       }
-      block_size = capacity;
-      work.erase(work.begin() + static_cast<std::ptrdiff_t>(block_size), work.end());
-      std::tie(new_basis, h_bottom) = block_detail::block_range_factor(
-          n, work, plan.options.breakdown_tolerance, capacity, counter);
+
+      // Factor all pending residuals without truncating orthogonal directions.
+      // Only when the untruncated factor exceeds remaining basis capacity do we
+      // restrict the active block to the first `capacity` pending directions so
+      // exact-in-span blocks (e.g. A = I with max_iterations = 1) still converge
+      // in full while partial-capacity steps preserve exact A V_{:q_active} = V_{:q_new} H.
+      factored = block_detail::block_range_factor(
+          n, work.data(), pending, plan.options.breakdown_tolerance, pending, counter);
+      if (factored.keep > capacity) {
+        if (capacity == 0) {
+          if (plan.options.collect_timing)
+            ortho_seconds +=
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - ortho_started)
+                    .count();
+          break;
+        }
+        block_size = capacity;
+        factored = block_detail::block_range_factor(
+            n, work.data(), block_size, plan.options.breakdown_tolerance, capacity, counter);
+      }
+    } catch (const std::exception&) {
+      nonfinite_operator = true;
+      break;
     }
     if (plan.options.collect_timing)
       ortho_seconds +=
           std::chrono::duration<double>(std::chrono::steady_clock::now() - ortho_started).count();
 
     const std::size_t q_active = last_start + block_size;
-    const std::size_t keep = new_basis.size();
+    const std::size_t keep = factored.keep;
     for (std::size_t row = 0; row < q; ++row) {
       for (std::size_t col = 0; col < block_size; ++col) {
         hbar[row * max_columns + (last_start + col)] = h_top[row * pending + col];
@@ -576,13 +617,15 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
     if (keep > 0) {
       for (std::size_t row = 0; row < keep; ++row) {
         for (std::size_t col = 0; col < block_size; ++col) {
-          hbar[(q + row) * max_columns + (last_start + col)] = h_bottom[row * block_size + col];
+          hbar[(q + row) * max_columns + (last_start + col)] =
+              factored.h_bottom[row * block_size + col];
         }
       }
-      for (auto& vec : new_basis) basis.push_back(std::move(vec));
+      std::copy_n(factored.new_basis.data(), keep * n, basis.data() + basis_count * n);
+      basis_count += keep;
     }
 
-    const std::size_t q_new = basis.size();
+    const std::size_t q_new = basis_count;
     // Column-major (q_new x q_active) slice of hbar; q_new >= q >= q_active always holds.
     std::vector<double> projected_cm(q_new * q_active, 0.0);
     for (std::size_t col = 0; col < q_active; ++col) {
@@ -590,38 +633,60 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
         projected_cm[col * q_new + row] = hbar[row * max_columns + col];
       }
     }
-    const block_detail::ThinSvd svd = block_detail::compute_thin_svd(projected_cm, q_new, q_active);
+    block_detail::ThinSvd svd;
+    try {
+      svd = block_detail::compute_thin_svd(projected_cm, q_new, q_active);
+    } catch (const std::exception&) {
+      nonfinite_operator = true;
+      break;
+    }
 
+    // Solve projected least squares for every RHS and assemble all candidate
+    // solutions via one BLAS3 GEMM: X_cand = Y * V_{:q_active}.
     for (std::size_t col = 0; col < nrhs; ++col) {
       std::fill(projected_rhs.begin(), projected_rhs.begin() + q_new, 0.0);
       for (std::size_t row = 0; row < q_initial; ++row)
         projected_rhs[row] = initial_coefficients[row * nrhs + col];
-      block_detail::solve_svd_least_squares(svd,
-                                            std::span<const double>(projected_rhs.data(), q_new),
-                                            std::span<double>(ls_coeff.data(), q_active));
-      std::fill(solutions[col].begin(), solutions[col].end(), 0.0);
-      for (std::size_t j = 0; j < q_active; ++j) {
-        const double weight = ls_coeff[j];
-        if (weight == 0.0) continue;
-        for (std::size_t row = 0; row < n; ++row) solutions[col][row] += weight * basis[j][row];
-      }
+      block_detail::solve_svd_least_squares(
+          svd, std::span<const double>(projected_rhs.data(), q_new),
+          std::span<double>(ls_coeffs.data() + col * q_active, q_active));
+    }
+    tensor::cpu_gemm('N', 'N', nrhs, n, q_active, ls_coeffs.data(), basis.data(),
+                     candidate_solutions.data());
+    if (!std::all_of(candidate_solutions.begin(), candidate_solutions.end(),
+                     [](double v) { return std::isfinite(v); })) {
+      breakdown = true;
+      break;
     }
 
     bool all_converged = true;
     for (std::size_t col = 0; col < nrhs; ++col) {
-      if (!apply_operator(solutions[col], scratch_apply)) {
+      const double* cand_ptr = candidate_solutions.data() + col * n;
+      if (!apply_operator(std::span<const double>(cand_ptr, n), scratch_apply)) {
         nonfinite_operator = true;
         break;
       }
+      const double* b_ptr = b.data() + col * n;
       for (std::size_t row = 0; row < n; ++row)
-        scratch_apply[row] = b[col][row] - scratch_apply[row];
-      norms[col] = stable_norm(scratch_apply);
-      if (plan.options.collect_history) history[col].push_back(norms[col]);
+        scratch_apply[row] = b_ptr[row] - scratch_apply[row];
+      double cand_norm = 0.0;
+      try {
+        cand_norm = stable_norm(scratch_apply);
+      } catch (const std::exception&) {
+        nonfinite_operator = true;
+        break;
+      }
+      candidate_norms[col] = cand_norm;
       const double target = std::max(plan.options.absolute_tolerance,
                                      plan.options.relative_tolerance * rhs_norms[col]);
-      if (!(norms[col] <= target)) all_converged = false;
+      if (!(cand_norm <= target)) all_converged = false;
     }
     if (nonfinite_operator) break;
+    solutions.swap(candidate_solutions);
+    norms.swap(candidate_norms);
+    if (plan.options.collect_history) {
+      for (std::size_t col = 0; col < nrhs; ++col) history[col].push_back(norms[col]);
+    }
     iterations += (keep > 0 ? keep : block_size);
     if (all_converged) break;
     if (keep == 0 && q_active == q) {
@@ -633,16 +698,10 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
 
   summary.operator_actions = actions;
 
-  // Build one column-major basis payload if requested; publish it on column 0
-  // (or every column if needed — sharing the same view buffer without re-allocating).
-  runtime::TrackedVector<double> published_basis(alloc);
-  const std::size_t basis_cols = plan.options.collect_basis ? basis.size() : 0;
-  if (basis_cols > 0) {
-    published_basis.resize(n * basis_cols);
-    for (std::size_t col = 0; col < basis_cols; ++col) {
-      std::copy(basis[col].begin(), basis[col].end(), published_basis.begin() + col * n);
-    }
-  }
+  // Row-major (basis_cols x n) storage is already column-major (n x basis_cols),
+  // so publication borrows `basis` directly without copying or allocating.
+  const std::size_t basis_cols = plan.options.collect_basis ? basis_count : 0;
+  const std::span<const double> published_basis(basis.data(), basis_cols * n);
   const auto snapshot = counter->snapshot();
 
   for (std::size_t col = 0; col < nrhs; ++col) {
@@ -659,7 +718,7 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
       status = GmresStatus::breakdown;
     }
     GmresResult item;
-    item.solution = std::move(solutions[col]);
+    item.solution.assign(solutions.data() + col * n, solutions.data() + (col + 1) * n);
     item.status = status;
     item.residual_norm = norm;
     item.relative_residual = block_detail::relative_residual(norm, rhs_norms[col]);

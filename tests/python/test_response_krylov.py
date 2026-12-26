@@ -945,3 +945,50 @@ def test_block_gmres_partial_step_monotonic_history_and_iterations(
         assert id_res.converged
         assert all(item.iterations > 0 for item in id_res.results)
         np.testing.assert_allclose(id_res.solution, np.eye(10)[:, :4], atol=1e-13)
+
+
+def test_native_block_gmres_overflow_rhs_and_transactional_failure() -> None:
+    """Native block GMRES must publish nonfinite_input (translated to ValueError)
+    on norm overflow and keep published solutions synchronized with verified
+    residual norms when an operator fails mid-verification."""
+    # 1. Finite RHS whose L2 norm overflows FP64 must publish nonfinite_input
+    # (reason == 7 -> ValueError) rather than crashing with RuntimeError.
+    overflow_rhs = np.array([[1.5e308, 1.0], [1.5e308, 2.0]], dtype=np.float64)
+    with pytest.raises(ValueError, match="overflows FP64"):
+        solve_many(
+            _MatrixOperator(np.eye(2), 2),
+            overflow_rhs,
+            strategy="blocked",
+            options=GMRESOptions(rtol=1e-12, restart=2, max_iterations=2),
+        )
+
+    # 2. If the operator returns NaN during candidate verification of column 1
+    # on step 2, every published solution must still match its reported
+    # verified residual norm (step 1's verified state, not unverified step 2).
+    matrix = np.diag(np.linspace(1.0, 8.0, 8))
+    rhs = np.column_stack((np.linspace(1.0, 2.0, 8), np.linspace(-2.0, 1.0, 8)))
+
+    class _FailOnSecondVerification(_MatrixOperator):
+        def __init__(self) -> None:
+            super().__init__(matrix, 8)
+            self.calls = 0
+
+        def apply(self, vector: np.ndarray) -> np.ndarray:
+            self.calls += 1
+            # Step 1: 2 Arnoldi actions + 2 candidate verifications = 4 calls.
+            # Step 2: 2 Arnoldi actions (5, 6) + col 0 verify (7) + col 1 verify (8 -> finite overflow).
+            if self.calls == 8:
+                return np.full(8, -1.5e308, dtype=np.float64)
+            return super().apply(vector)
+
+    failed = solve_many(
+        _FailOnSecondVerification(),
+        rhs,
+        strategy="blocked",
+        options=GMRESOptions(rtol=1e-12, restart=8, max_iterations=6),
+    )
+    assert not failed.converged
+    assert all(item.reason == "nonfinite_operator" for item in failed.results)
+    for col, item in enumerate(failed.results):
+        true_residual = float(np.linalg.norm(rhs[:, col] - matrix @ item.solution))
+        assert true_residual == pytest.approx(item.residual_norm, rel=1e-12, abs=1e-12)

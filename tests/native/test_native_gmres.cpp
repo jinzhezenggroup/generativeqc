@@ -1587,6 +1587,25 @@ void recycled_rhs_rank_extremes() {
   const std::array<double, 9> threshold{1e300, 0.0, 0.0, 0.0, 2e-12, 0.0, 0.0, 0.0, 5e-13};
   require(response_rhs_rank({threshold, 3, 3, 8, -3, -1}) == 2,
           "RHS rank changed the absolute tolerance for a reversed view");
+
+  // Tall panel exercising the scale-safe thin-QR reduction path with >300
+  // orders of magnitude spread and exact rank deficiency.
+  constexpr std::size_t tall_rows = 256;
+  constexpr std::size_t tall_cols = 8;
+  std::vector<double> tall(tall_rows * tall_cols, 0.0);
+  for (std::size_t row = 0; row < tall_rows; ++row) {
+    const double x = static_cast<double>(row + 1) / static_cast<double>(tall_rows);
+    tall[row * tall_cols + 0] = 1e300 * (row == 0 ? 1.0 : 0.0);
+    tall[row * tall_cols + 1] = std::sin(x);
+    tall[row * tall_cols + 2] = std::cos(x);
+    tall[row * tall_cols + 3] = 2.0 * tall[row * tall_cols + 1] - 0.5 * tall[row * tall_cols + 2];
+    tall[row * tall_cols + 4] = 2e-12 * (row == 1 ? 1.0 : 0.0);
+    tall[row * tall_cols + 5] = 5e-13 * (row == 2 ? 1.0 : 0.0);
+    tall[row * tall_cols + 6] = tall[row * tall_cols + 0];
+    tall[row * tall_cols + 7] = 0.0;
+  }
+  require(response_rhs_rank({tall, tall_rows, tall_cols, 0, tall_cols, 1}) == 4,
+          "tall thin-QR RHS rank miscounted extreme-scale rank-deficient panel");
 }
 }  // namespace
 
