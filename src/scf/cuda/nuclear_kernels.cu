@@ -86,19 +86,26 @@ __global__ void nuclear_force_kernel(DeviceBatch batch, const std::uint8_t* acti
   const std::int64_t atom = coordinate / 3;
   const std::int32_t system = batch.atom_systems[atom];
   if (active[system] == 0) return;
+  const std::int64_t axis = coordinate % 3;
   double derivative = 0.0;
-  for (std::int64_t first = batch.atom_offsets[system]; first < batch.atom_offsets[system + 1];
-       ++first) {
+  // Only pairs containing `atom` contribute. Visiting `partner` in ascending
+  // order preserves the exact triangular pair orientation and accumulation
+  // order while reducing work per coordinate from O(N^2) to O(N) (total O(N^3) -> O(N^2)).
+  for (std::int64_t partner = batch.atom_offsets[system]; partner < batch.atom_offsets[system + 1];
+       ++partner) {
+    if (partner == atom) continue;
+    const auto first = partner < atom ? atom : partner;
+    const auto second = partner < atom ? partner : atom;
     const double* a = batch.positions + 3 * first;
-    for (std::int64_t second = batch.atom_offsets[system]; second < first; ++second) {
-      const double* b = batch.positions + 3 * second;
-      double gradient[3];
-      ::generativeqc::generated::nuclear_repulsion::gradient(
-          static_cast<double>(batch.atomic_numbers[first]) * batch.atomic_numbers[second],
-          a[0] - b[0], a[1] - b[1], a[2] - b[2], gradient);
-      if (atom == first) derivative += gradient[coordinate % 3];
-      if (atom == second) derivative -= gradient[coordinate % 3];
-    }
+    const double* b = batch.positions + 3 * second;
+    double gradient[3];
+    ::generativeqc::generated::nuclear_repulsion::gradient(
+        static_cast<double>(batch.atomic_numbers[first]) * batch.atomic_numbers[second],
+        a[0] - b[0], a[1] - b[1], a[2] - b[2], gradient);
+    if (atom == first)
+      derivative += gradient[axis];
+    else
+      derivative -= gradient[axis];
   }
   forces[coordinate] = -derivative;
 }
