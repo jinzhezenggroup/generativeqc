@@ -1,6 +1,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 
@@ -43,65 +44,294 @@ __global__ void evaluate_ao(const AO* aos, const Primitive* primitives,
 }
 __global__ void project(const Four* values, const EcpSpherePoint* sphere, int n, int nq, int nr,
                         bool derivatives, Four* projections) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= nr * n * projector_count) return;
-  const int m = i % projector_count, a = (i / projector_count) % n, r = i / (projector_count * n);
-  projections[i] = generated::ecp_project(values + (r * n + a) * nq, sphere, nq, m, derivatives);
-}
-__global__ void contract(const AO* aos, const core::EcpTerm* terms, int nt,
-                         const EcpSpherePoint* sphere, const EcpRadialPoint* radii,
-                         const Four* values, const Four* projections, int n, int nq, int nr,
-                         int center, int ncoord, double* output) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= n * n) return;
-  const int b = i % n, a = i / n;
-  if (b > a) return;
-  const int size = n * n, stride = size * (1 + ncoord);
-  // Each AO pair owns its radial loop. Keep the original FP64 addition order
-  // while AO evaluation and projection expose several independent layers.
-  for (int r = 0; r < nr; ++r) {
-    double parts[2][10];
-    generated::ecp_contract(terms, nt, radii[r], sphere, nq, center, values + (r * n + a) * nq,
-                            values + (r * n + b) * nq, projections + (r * n + a) * projector_count,
-                            projections + (r * n + b) * projector_count, ncoord != 0, parts);
-    for (int part = 0; part < 2; ++part)
-      for (int transpose = 0; transpose < (a == b ? 1 : 2); ++transpose) {
-        const int item = transpose ? b * n + a : a * n + b;
-        double* out = output + part * stride;
-        atomicAdd(out + item, parts[part][0]);
-        if (ncoord)
-          for (int d = 0; d < 3; ++d) {
-            atomicAdd(out + (1 + aos[a].atom * 3 + d) * size + item, parts[part][d + 1]);
-            atomicAdd(out + (1 + aos[b].atom * 3 + d) * size + item, parts[part][d + 4]);
-            atomicAdd(out + (1 + center * 3 + d) * size + item, parts[part][d + 7]);
-          }
+  constexpr int kProjectThreads = 128;
+  __shared__ double s_sum[4][kProjectThreads];
+
+  const int idx = static_cast<int>(blockIdx.x);
+  if (idx >= nr * n * projector_count) return;
+  const int m = idx % projector_count;
+  const int a = (idx / projector_count) % n;
+  const int r = idx / (projector_count * n);
+  const Four* row = values + (static_cast<std::size_t>(r) * n + a) * nq;
+
+  double acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+  for (int q = static_cast<int>(threadIdx.x); q < nq; q += kProjectThreads) {
+    const double w = sphere[q].weight;
+    const double h = sphere[q].harmonics[m];
+    const Four v = row[q];
+    acc0 += generated::ecp_projection_term(w, h, v.v[0]);
+    if (derivatives) {
+      acc1 += generated::ecp_projection_term(w, h, v.v[1]);
+      acc2 += generated::ecp_projection_term(w, h, v.v[2]);
+      acc3 += generated::ecp_projection_term(w, h, v.v[3]);
+    }
+  }
+  s_sum[0][threadIdx.x] = acc0;
+  if (derivatives) {
+    s_sum[1][threadIdx.x] = acc1;
+    s_sum[2][threadIdx.x] = acc2;
+    s_sum[3][threadIdx.x] = acc3;
+  }
+  __syncthreads();
+  for (int offset = kProjectThreads / 2; offset > 0; offset >>= 1) {
+    if (threadIdx.x < static_cast<unsigned>(offset)) {
+      s_sum[0][threadIdx.x] += s_sum[0][threadIdx.x + offset];
+      if (derivatives) {
+        s_sum[1][threadIdx.x] += s_sum[1][threadIdx.x + offset];
+        s_sum[2][threadIdx.x] += s_sum[2][threadIdx.x + offset];
+        s_sum[3][threadIdx.x] += s_sum[3][threadIdx.x + offset];
       }
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) {
+    Four out{};
+    out.v[0] = s_sum[0][0];
+    if (derivatives) {
+      out.v[1] = s_sum[1][0];
+      out.v[2] = s_sum[2][0];
+      out.v[3] = s_sum[3][0];
+    }
+    projections[idx] = out;
   }
 }
-__global__ void consume(const double* output, int size, int ncoord, double* hcore,
-                        const double* density, double* forces, double derivative_scale) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+
+template <bool Derivatives>
+__global__ void contract_tiled(const AO* aos, const core::EcpTerm* terms, int nt,
+                               const EcpSpherePoint* sphere, const EcpRadialPoint* radii,
+                               const Four* values, const Four* projections, int n, int nq, int nr,
+                               int center, int ncoord, int q_splits, double* output) {
+  constexpr int kTile = 16;
+  constexpr int kQChunk = 16;
+  constexpr int kComponents = Derivatives ? 4 : 1;
+  constexpr int kPotentialChannels = generated::ecp_max_projector_angular + 2;
+
+  // Bank-conflict-free shared tiles [comp][q_local][ao_local] (padded stride 17).
+  // s_wa pre-scales AO a's values by (potential[0] * sphere[q].weight) during
+  // the coalesced load, reducing global/L2 traffic by 16x vs per-pair loads.
+  __shared__ double s_wa[kComponents][kQChunk][kTile + 1];
+  __shared__ double s_vb[kComponents][kQChunk][kTile + 1];
+  __shared__ double s_pot[kPotentialChannels];
+
+  // Decode upper-triangle 16x16 block tile index (a_tile >= b_tile).
+  const int tile_idx = static_cast<int>(blockIdx.x);
+  int a_tile = static_cast<int>((sqrt(8.0 * static_cast<double>(tile_idx) + 1.0) - 1.0) * 0.5);
+  while ((a_tile + 1) * (a_tile + 2) / 2 <= tile_idx) ++a_tile;
+  while (a_tile * (a_tile + 1) / 2 > tile_idx) --a_tile;
+  const int b_tile = tile_idx - a_tile * (a_tile + 1) / 2;
+
+  const int q_stripe = static_cast<int>(blockIdx.y);
+  const int q_begin = (nq * q_stripe) / q_splits;
+  const int q_end = (nq * (q_stripe + 1)) / q_splits;
+
+  const int tx = static_cast<int>(threadIdx.x);
+  const int ty = static_cast<int>(threadIdx.y);
+  const int a_base = a_tile * kTile;
+  const int b_base = b_tile * kTile;
+  const int a = a_base + ty;
+  const int b = b_base + tx;
+  const bool valid_pair = (a < n) && (b < n) && (b <= a);
+
+  const int size = n * n;
   const int stride = size * (1 + ncoord);
-  if (hcore && i < size)
-    hcore[i] = generated::ecp_add_operator(hcore[i], output[i], output[stride + i]);
-  if (forces && i < ncoord) {
-    forces[i] += derivative_scale * generated::ecp_force_component(output + (1 + i) * size,
-                                                                   output + stride + (1 + i) * size,
-                                                                   density, size);
+  const int atom_a = valid_pair ? aos[a].atom : 0;
+  const int atom_b = valid_pair ? aos[b].atom : 0;
+  const bool use_atomic = q_splits > 1;
+
+  auto accumulate_out = [&](double* dst, double val) {
+    if (use_atomic) {
+      atomicAdd(dst, val);
+    } else {
+      *dst += val;
+    }
+  };
+
+  for (int r = 0; r < nr; ++r) {
+    if (tx == 0 && ty == 0) {
+      generated::ecp_potentials(terms, nt, radii[r], center, s_pot);
+    }
+    __syncthreads();
+
+    // 1. Local ECP channel: tiled 16x16 contraction over [q_begin, q_end).
+    const double pot0 = s_pot[0];
+    if (pot0 != 0.0) {
+      double acc0 = 0.0;
+      double acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+      double acc4 = 0.0, acc5 = 0.0, acc6 = 0.0;
+
+      const std::size_t r_ao_base = static_cast<std::size_t>(r) * n;
+      const int load_a = a_base + ty;
+      const int load_b = b_base + ty;
+
+      for (int q0 = q_begin; q0 < q_end; q0 += kQChunk) {
+        const int q_len = (q_end - q0 < kQChunk) ? (q_end - q0) : kQChunk;
+        const int q = q0 + tx;
+        const bool q_valid = tx < q_len;
+        const double w = q_valid ? (pot0 * sphere[q].weight) : 0.0;
+
+        if (q_valid && load_a < n) {
+          const Four va = values[(r_ao_base + load_a) * nq + q];
+          s_wa[0][tx][ty] = w * va.v[0];
+          if constexpr (Derivatives) {
+            s_wa[1][tx][ty] = w * va.v[1];
+            s_wa[2][tx][ty] = w * va.v[2];
+            s_wa[3][tx][ty] = w * va.v[3];
+          }
+        } else {
+          s_wa[0][tx][ty] = 0.0;
+          if constexpr (Derivatives) {
+            s_wa[1][tx][ty] = 0.0;
+            s_wa[2][tx][ty] = 0.0;
+            s_wa[3][tx][ty] = 0.0;
+          }
+        }
+
+        if (q_valid && load_b < n) {
+          const Four vb = values[(r_ao_base + load_b) * nq + q];
+          s_vb[0][tx][ty] = vb.v[0];
+          if constexpr (Derivatives) {
+            s_vb[1][tx][ty] = vb.v[1];
+            s_vb[2][tx][ty] = vb.v[2];
+            s_vb[3][tx][ty] = vb.v[3];
+          }
+        } else {
+          s_vb[0][tx][ty] = 0.0;
+          if constexpr (Derivatives) {
+            s_vb[1][tx][ty] = 0.0;
+            s_vb[2][tx][ty] = 0.0;
+            s_vb[3][tx][ty] = 0.0;
+          }
+        }
+        __syncthreads();
+
+        if (valid_pair) {
+          if constexpr (Derivatives) {
+#pragma unroll
+            for (int ql = 0; ql < kQChunk; ++ql) {
+              const double wa0 = s_wa[0][ql][ty];
+              const double vb0 = s_vb[0][ql][tx];
+              acc0 += wa0 * vb0;
+              acc1 += s_wa[1][ql][ty] * vb0;
+              acc2 += s_wa[2][ql][ty] * vb0;
+              acc3 += s_wa[3][ql][ty] * vb0;
+              acc4 += wa0 * s_vb[1][ql][tx];
+              acc5 += wa0 * s_vb[2][ql][tx];
+              acc6 += wa0 * s_vb[3][ql][tx];
+            }
+          } else {
+#pragma unroll
+            for (int ql = 0; ql < kQChunk; ++ql) {
+              acc0 += s_wa[0][ql][ty] * s_vb[0][ql][tx];
+            }
+          }
+        }
+        __syncthreads();
+      }
+
+      if (valid_pair) {
+        double* out = output;
+        for (int transpose = 0; transpose < (a == b ? 1 : 2); ++transpose) {
+          const int item = transpose ? b * n + a : a * n + b;
+          accumulate_out(out + item, acc0);
+          if constexpr (Derivatives) {
+            accumulate_out(out + (1 + atom_a * 3 + 0) * size + item, acc1);
+            accumulate_out(out + (1 + atom_a * 3 + 1) * size + item, acc2);
+            accumulate_out(out + (1 + atom_a * 3 + 2) * size + item, acc3);
+            accumulate_out(out + (1 + atom_b * 3 + 0) * size + item, acc4);
+            accumulate_out(out + (1 + atom_b * 3 + 1) * size + item, acc5);
+            accumulate_out(out + (1 + atom_b * 3 + 2) * size + item, acc6);
+            accumulate_out(out + (1 + center * 3 + 0) * size + item, -(acc1 + acc4));
+            accumulate_out(out + (1 + center * 3 + 1) * size + item, -(acc2 + acc5));
+            accumulate_out(out + (1 + center * 3 + 2) * size + item, -(acc3 + acc6));
+          }
+        }
+      }
+    }
+
+    // 2. Nonlocal projector channels (16 projectors): evaluated once per pair
+    // by q_stripe == 0 (no q dependence, zero atomic contention).
+    if (q_stripe == 0 && valid_pair &&
+        (s_pot[1] != 0.0 || s_pot[2] != 0.0 || s_pot[3] != 0.0 || s_pot[4] != 0.0)) {
+      double nonlocal_pot[kPotentialChannels]{0.0, s_pot[1], s_pot[2], s_pot[3], s_pot[4]};
+      double parts[2][10];
+      generated::ecp_contract_potentials(
+          nonlocal_pot, sphere, nq, static_cast<const Four*>(nullptr),
+          static_cast<const Four*>(nullptr),
+          projections + (static_cast<std::size_t>(r) * n + a) * projector_count,
+          projections + (static_cast<std::size_t>(r) * n + b) * projector_count, Derivatives,
+          parts);
+      double* out = output + stride;
+      for (int transpose = 0; transpose < (a == b ? 1 : 2); ++transpose) {
+        const int item = transpose ? b * n + a : a * n + b;
+        out[item] += parts[1][0];
+        if constexpr (Derivatives) {
+          for (int d = 0; d < 3; ++d) {
+            out[(1 + atom_a * 3 + d) * size + item] += parts[1][d + 1];
+            out[(1 + atom_b * 3 + d) * size + item] += parts[1][d + 4];
+            out[(1 + center * 3 + d) * size + item] += parts[1][d + 7];
+          }
+        }
+      }
+    }
+    __syncthreads();
+  }
+}
+__global__ void consume_hcore(const double* output, int size, int ncoord, double* hcore) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= size) return;
+  const int stride = size * (1 + ncoord);
+  hcore[i] = generated::ecp_add_operator(hcore[i], output[i], output[stride + i]);
+}
+__global__ void consume_forces(const double* output, int size, int ncoord, const double* density,
+                               double* forces, double derivative_scale) {
+  constexpr int kBlockThreads = 256;
+  __shared__ double s_partial[kBlockThreads];
+  const int coord = static_cast<int>(blockIdx.x);
+  if (coord >= ncoord) return;
+  const int stride = size * (1 + ncoord);
+  const double* local = output + (1 + coord) * size;
+  const double* nonlocal = output + stride + (1 + coord) * size;
+  double sum = 0.0;
+  for (int j = static_cast<int>(threadIdx.x); j < size; j += kBlockThreads) {
+    sum += generated::ecp_weighted_term(density[j], local[j], nonlocal[j]);
+  }
+  s_partial[threadIdx.x] = sum;
+  __syncthreads();
+  for (int offset = kBlockThreads / 2; offset > 0; offset >>= 1) {
+    if (threadIdx.x < static_cast<unsigned>(offset)) {
+      s_partial[threadIdx.x] += s_partial[threadIdx.x + offset];
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) {
+    forces[coord] += derivative_scale * generated::ecp_energy_derivative_to_force(s_partial[0]);
   }
 }
 __global__ void contract_gradient_parts(const double* panels, int matrix, int coordinates,
                                         const double* alpha, const double* beta, double* output) {
-  const int slot = blockIdx.x * blockDim.x + threadIdx.x;
+  constexpr int kBlockThreads = 256;
+  __shared__ double s_partial[kBlockThreads];
+  const int slot = static_cast<int>(blockIdx.x);
   if (slot >= 2 * coordinates) return;
-  const int part = slot / coordinates, coordinate = slot % coordinates;
+  const int part = slot / coordinates;
+  const int coordinate = slot % coordinates;
   const auto* derivatives = panels + (part * (1 + coordinates) + 1 + coordinate) * matrix;
   double sum = 0.0;
-  for (int pair = 0; pair < matrix; ++pair) {
+  for (int pair = static_cast<int>(threadIdx.x); pair < matrix; pair += kBlockThreads) {
     const double weight = alpha[pair] + (beta ? beta[pair] : 0.0);
     sum += generated::ecp_weighted_term(weight, derivatives[pair], 0.0);
   }
-  output[slot] = sum;
+  s_partial[threadIdx.x] = sum;
+  __syncthreads();
+  for (int offset = kBlockThreads / 2; offset > 0; offset >>= 1) {
+    if (threadIdx.x < static_cast<unsigned>(offset)) {
+      s_partial[threadIdx.x] += s_partial[threadIdx.x + offset];
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) {
+    output[slot] = s_partial[0];
+  }
 }
 struct CudaFailure {
   cudaError_t status;
@@ -246,9 +476,12 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
     ecp_quadrature(nr, na, radial_grid, sphere);
     unsigned tile = ecp_radial_tile(n, sphere.size(), nr, na);
     const int nq = sphere.size();
+    // Keep per-center filtered radial tables alive past Arena destruction,
+    // which synchronizes the stream before host buffers unwind.
+    std::vector<std::vector<EcpRadialPoint>> active_radials(system.atoms.size());
     Arena grid{stream, {}};
     auto dsphere = grid.allocate(sphere.size(), sphere.data());
-    auto dradii = grid.allocate(radial_grid.size(), radial_grid.data());
+    auto dradii = grid.allocate<EcpRadialPoint>(radial_grid.size());
     Four* staging = nullptr;
     try {
       staging = grid.allocate<Four>(tile * n * (nq + projector_count));
@@ -264,19 +497,54 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
     auto values = staging;
     auto projections = staging + tile * n * nq;
     check(cudaMemsetAsync(destination, 0, 2 * stride * sizeof(double), stream));
+    const unsigned tiles_1d = static_cast<unsigned>((n + 15) / 16);
+    const unsigned ab_tiles = tiles_1d * (tiles_1d + 1) / 2;
+    // Split angular quadrature across blocks so medium/small basis sets still
+    // saturate wide GPUs while keeping shared-memory reuse at 16x.
+    const unsigned max_q_splits = std::max(1u, static_cast<unsigned>(nq / 64));
+    const unsigned target_q_splits = (340u + ab_tiles - 1u) / ab_tiles;
+    const unsigned q_splits = std::min({16u, max_q_splits, std::max(1u, target_q_splits)});
+    const dim3 contract_grid(ab_tiles, q_splits);
+    const dim3 contract_block(16, 16);
     for (unsigned c = 0; c < system.atoms.size(); ++c) {
       const auto& atom = system.atoms[c];
       if (!atom.ecp_core) continue;
-      for (unsigned r = 0; r < nr; r += tile) {
-        const unsigned count = std::min(tile, nr - r);
+      // Skip radial layers where all ECP channel potentials vanish (matches
+      // CPU ecp_grid_cpu::layer and avoids launching AO/projection/contraction
+      // work on exponentially decayed outer radial shells).
+      auto& center_radial = active_radials[c];
+      center_radial.reserve(radial_grid.size());
+      for (const auto& point : radial_grid) {
+        double potentials[generated::ecp_max_projector_angular + 2];
+        generated::ecp_potentials(system.ecp_terms.data(),
+                                  static_cast<int>(system.ecp_terms.size()), point,
+                                  static_cast<int>(c), potentials);
+        if (std::any_of(std::begin(potentials), std::end(potentials),
+                        [](double v) { return v != 0.0; })) {
+          center_radial.push_back(point);
+        }
+      }
+      if (center_radial.empty()) continue;
+      check(cudaMemcpyAsync(dradii, center_radial.data(),
+                            center_radial.size() * sizeof(EcpRadialPoint), cudaMemcpyHostToDevice,
+                            stream));
+      const auto active_nr = static_cast<unsigned>(center_radial.size());
+      for (unsigned r = 0; r < active_nr; r += tile) {
+        const unsigned count = std::min(tile, active_nr - r);
         evaluate_ao<<<(count * n * nq + 127) / 128, 128, 0, stream>>>(
             daos, dprimitives, dsphere, dradii + r, n, nq, count, atom.position[0],
             atom.position[1], atom.position[2], derivatives, values);
-        project<<<(count * n * projector_count + 127) / 128, 128, 0, stream>>>(
-            values, dsphere, n, nq, count, derivatives, projections);
-        contract<<<(size + 127) / 128, 128, 0, stream>>>(daos, dterms, system.ecp_terms.size(),
-                                                         dsphere, dradii + r, values, projections,
-                                                         n, nq, count, c, ncoord, destination);
+        project<<<count * n * projector_count, 128, 0, stream>>>(values, dsphere, n, nq, count,
+                                                                 derivatives, projections);
+        if (derivatives) {
+          contract_tiled<true><<<contract_grid, contract_block, 0, stream>>>(
+              daos, dterms, system.ecp_terms.size(), dsphere, dradii + r, values, projections, n,
+              nq, count, c, ncoord, static_cast<int>(q_splits), destination);
+        } else {
+          contract_tiled<false><<<contract_grid, contract_block, 0, stream>>>(
+              daos, dterms, system.ecp_terms.size(), dsphere, dradii + r, values, projections, n,
+              nq, count, c, ncoord, static_cast<int>(q_splits), destination);
+        }
         check(cudaPeekAtLastError());
       }
     }
@@ -300,15 +568,19 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
   } else {
     evaluate_grid(radial, polar, output);
   }
-  if (hcore || forces) {
-    consume<<<(std::max(size, static_cast<std::size_t>(ncoord)) + 127) / 128, 128, 0, stream>>>(
-        output, size, ncoord, hcore, density, forces, derivative_scale);
+  if (hcore) {
+    consume_hcore<<<(size + 127) / 128, 128, 0, stream>>>(output, size, ncoord, hcore);
+    check(cudaPeekAtLastError());
+  }
+  if (forces && ncoord > 0) {
+    consume_forces<<<ncoord, 256, 0, stream>>>(output, size, ncoord, density, forces,
+                                               derivative_scale);
     check(cudaPeekAtLastError());
   }
   if (!gradient.empty()) {
     auto* compact = arena.allocate<double>(gradient.size());
-    contract_gradient_parts<<<(gradient.size() + 127) / 128, 128, 0, stream>>>(
-        output, size, ncoord, density, beta_density, compact);
+    contract_gradient_parts<<<gradient.size(), 256, 0, stream>>>(output, size, ncoord, density,
+                                                                 beta_density, compact);
     check(cudaPeekAtLastError());
     check(cudaMemcpyAsync(gradient.data(), compact, gradient.size_bytes(), cudaMemcpyDeviceToHost,
                           stream));
