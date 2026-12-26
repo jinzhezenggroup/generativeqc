@@ -856,9 +856,7 @@ class ArrayApiTracer:
             )
             first_shape = items[0].shape
             if all(a.shape == first_shape for a in items):
-                return _SymbolicIntStack(
-                    items=items, shape=(len(items), *first_shape)
-                )
+                return _SymbolicIntStack(items=items, shape=(len(items), *first_shape))
         return ns.stack(tuple(self._as_vibe(a) for a in arrays), axis=axis)
 
     def unstack(self, x: object, /, *, axis: int = 0) -> tuple[SymbolicArray, ...]:
@@ -1009,9 +1007,7 @@ class ArrayApiTracer:
                 else indices
             )
             if isinstance(eff_idx, SymbolicArray) and eff_idx.ndim == 1:
-                return _DeferredIntGather(
-                    source=x, index=eff_idx, shape=indices.shape
-                )
+                return _DeferredIntGather(source=x, index=eff_idx, shape=indices.shape)
         if (
             isinstance(x, SymbolicArray)
             and x.dtype == "int64"
