@@ -2127,6 +2127,47 @@ def _canonicalize_view(node: Node) -> Node:
     if len(node.inputs) != 1:
         return node
     value = node.inputs[0]
+    if node.op == "einsum" and len(node.inputs) == 1:
+        # Unit-coefficient unary einsums with distinct labels perform zero
+        # arithmetic: they are either pure identities/renames or pure axis
+        # permutations. Lowering them to identity / reshape / transpose unlocks
+        # zero-copy aliasing, double-transpose cancellation, symmetry transpose
+        # elimination, and tiled transpose kernels across all backends.
+        coeff = Fraction(*node.attrs["coefficient"])
+        in_labels = node.attrs["labels"][0]
+        out_labels = node.attrs["output"]
+        if (
+            coeff == 1
+            and value.spec.dtype == node.spec.dtype
+            and len(in_labels) == len(out_labels)
+            and len(set(in_labels)) == len(in_labels)
+            and set(in_labels) == set(out_labels)
+        ):
+            if in_labels == out_labels:
+                if node.spec.indices == value.spec.indices and (
+                    node.spec.symmetries == value.spec.symmetries
+                    or not node.spec.symmetries
+                ):
+                    return value
+                if not node.spec.symmetries and tuple(
+                    i.domain for i in value.spec.indices
+                ) == tuple(i.domain for i in node.spec.indices):
+                    return _canonicalize_view(Node("reshape", (value,), node.spec))
+            else:
+                perm = tuple(in_labels.index(lbl) for lbl in out_labels)
+                tr_spec = _infer("transpose", (value,), {"axes": perm}, node.spec)
+                tr_node = _canonicalize_view(
+                    Node("transpose", (value,), tr_spec, (("axes", perm),))
+                )
+                if node.spec.indices == tr_node.spec.indices and (
+                    node.spec.symmetries == tr_node.spec.symmetries
+                    or not node.spec.symmetries
+                ):
+                    return tr_node
+                if not node.spec.symmetries and tuple(
+                    i.domain for i in tr_node.spec.indices
+                ) == tuple(i.domain for i in node.spec.indices):
+                    return _canonicalize_view(Node("reshape", (tr_node,), node.spec))
     if node.op == "cast" and node.attrs["dtype"] == value.spec.dtype:
         return value
     if node.op == "reshape":
@@ -2337,6 +2378,11 @@ def rewrite(program: Program, pass_name: str) -> Program:
         return _canonicalize_contractions(program)
     if pass_name == "exact_cse":
         return _value_number(program)[0]
+    contracts = (
+        precision_execution_contracts(program)
+        if pass_name == "view_canonicalization"
+        else {}
+    )
     replacements = {}
     for node in program.nodes:
         inputs = tuple(replacements[n] for n in node.inputs)
@@ -2348,7 +2394,8 @@ def rewrite(program: Program, pass_name: str) -> Program:
             if updated.attrs["axes"] == tuple(range(len(updated.spec.indices))):
                 updated = inputs[0]
         elif pass_name == "view_canonicalization":
-            updated = _canonicalize_view(updated)
+            if updated.op != "einsum" or contracts.get(node) is None:
+                updated = _canonicalize_view(updated)
         elif pass_name == "algebraic_canonicalization":
             updated = _canonicalize_algebra(updated)
         elif pass_name == "scalar_constants":

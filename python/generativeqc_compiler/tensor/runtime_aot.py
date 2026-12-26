@@ -618,6 +618,7 @@ class _PackedGemmRecipe:
     k_expr: str
     batched: bool
     alpha_hex: str
+    swapped: bool = False
 
 
 def _label_dims(node: Node, shape_spec: RuntimeShapeSpec) -> dict[int, str]:
@@ -660,7 +661,7 @@ def _packed_gemm_recipe(
     contract: GemmContract | None = gemm_contract(node)
     if contract is None or not contract.k_labels:
         return None
-    direct = match_direct_gemm(contract, ignore_singletons=False, allow_swap=False)
+    direct = match_direct_gemm(contract, ignore_singletons=False, allow_swap=True)
     if direct is None:
         return None
     dims = _label_dims(node, shape_spec)
@@ -673,6 +674,7 @@ def _packed_gemm_recipe(
         k_expr=_prod_expr((dims[i] for i in direct.k_order), checked=True),
         batched=bool(direct.batch_order),
         alpha_hex=_fraction_hex(node.attrs["coefficient"]),
+        swapped=direct.swapped,
     )
 
 
@@ -859,12 +861,30 @@ def _grouped_label_dims(node: Node, shape_spec: RuntimeShapeSpec) -> dict[int, s
 
 
 @dataclass(frozen=True)
+class _GemmAccumOverride:
+    """In-place GEMM accumulation parameters when a direct GEMM feeds an ``add``."""
+
+    alpha_hex: str
+    beta_hex: str
+
+
+@dataclass(frozen=True)
+class _ResidualAddPlan:
+    """Remaining non-GEMM terms added in-place onto an accumulated ``add`` slot."""
+
+    terms: tuple[tuple[Node, tuple[int, int]], ...]
+
+
+@dataclass(frozen=True)
 class _PreparedProgramPlan:
-    """Ordered execution nodes, elementwise fusion plan, and symbolic arena."""
+    """Ordered execution nodes, elementwise fusion, view/GEMM-accum aliases, and arena."""
 
     nodes: tuple[Node, ...]
     fusion: ElementwiseFusionPlan | None
     arena: SymbolicArenaPlan
+    view_aliases: Mapping[Node, Node]
+    gemm_overrides: Mapping[Node, _GemmAccumOverride]
+    residual_adds: Mapping[Node, _ResidualAddPlan]
 
 
 def _plan_runtime_program(
@@ -874,17 +894,143 @@ def _plan_runtime_program(
     fuse_elementwise: bool = True,
     cross_size_reuse: bool = True,
 ) -> _PreparedProgramPlan:
-    """Plan execution order, optional elementwise fusion, and symbolic arena together."""
+    """Plan execution order, elementwise fusion, view/GEMM-add aliasing, and arena."""
     nodes = _execution_nodes(program)
     fusion = plan_elementwise_fusion(program, nodes) if fuse_elementwise else None
+    fusion_absorbed = frozenset() if fusion is None else fusion.absorbed
+    fusion_groups = {} if fusion is None else fusion.groups
+    outputs_set = frozenset(program.outputs.values())
+    pos = {node: idx for idx, node in enumerate(nodes)}
+    uses: Counter[Node] = Counter(src for node in nodes for src in node.inputs)
+
+    # Phase 1: Zero-copy view aliasing for FP64 reshape and stop_gradient nodes.
+    # Reshape still emits its runtime element-count check; both skip copies and
+    # share their canonical root's buffer/slot without allocating arena space.
+    view_aliases: dict[Node, Node] = {}
+    for node in nodes:
+        if node in fusion_absorbed or node in fusion_groups:
+            continue
+        if node.op in ("reshape", "stop_gradient") and node.spec.dtype == "float64":
+            src = node.inputs[0]
+            if src.spec.dtype == "float64":
+                root = view_aliases.get(src, src)
+                if root not in fusion_absorbed:
+                    view_aliases[node] = root
+    view_alias_targets = frozenset(view_aliases.values())
+
+    # Phase 2: Universal beta != 0 in-place GEMM-add accumulation.
+    # Direct/swapped single-use GEMMs feeding an unfused add write directly into
+    # the add's destination slot (or an in-place mutable seed chain's slot) with
+    # beta = 0 / beta = c_seed / beta = 1, eliminating GEMM scratch buffers and
+    # redundant add passes across CPU BLAS and CUDA cuBLAS.
+    slot_aliases: dict[Node, Node] = dict(view_aliases)
+    gemm_overrides: dict[Node, _GemmAccumOverride] = {}
+    residual_adds: dict[Node, _ResidualAddPlan] = {}
+    chain_root: dict[Node, Node] = {}
+    mutated_seeds: set[Node] = set()
+
+    for node in nodes:
+        if node.op != "add" or node in fusion_absorbed or node.spec.dtype != "float64":
+            continue
+        in_fused_root = node in fusion_groups
+        gemm_terms: list[tuple[Node, Fraction]] = []
+        other_terms: list[tuple[Node, tuple[int, int]]] = []
+        for src, coeff in zip(node.inputs, node.attrs["coefficients"], strict=True):
+            if (
+                src.op == "einsum"
+                and len(src.inputs) == 2
+                and uses[src] == 1
+                and src not in outputs_set
+                and src not in fusion_absorbed
+                and src not in fusion_groups
+                and src not in view_aliases
+                and src not in view_alias_targets
+                and _packed_gemm_recipe(src, shape_spec) is not None
+            ):
+                combined_alpha = Fraction(*src.attrs["coefficient"]) * Fraction(*coeff)
+                if math.isfinite(float(combined_alpha)):
+                    gemm_terms.append((src, combined_alpha))
+                    continue
+            other_terms.append((src, coeff))
+        if not gemm_terms:
+            continue
+        gemm_terms.sort(key=lambda item: pos[item[0]])
+
+        if not in_fused_root and not other_terms:
+            for k, (g, alpha_frac) in enumerate(gemm_terms):
+                slot_aliases[g] = node
+                beta_pair = (0, 1) if k == 0 else (1, 1)
+                gemm_overrides[g] = _GemmAccumOverride(
+                    _fraction_hex((alpha_frac.numerator, alpha_frac.denominator)),
+                    _fraction_hex(beta_pair),
+                )
+            residual_adds[node] = _ResidualAddPlan(terms=())
+            continue
+
+        if (
+            not in_fused_root
+            and len(other_terms) == 1
+            and node not in view_alias_targets
+        ):
+            seed, c_seed = other_terms[0]
+            beta_seed = Fraction(*c_seed)
+            seed_root = chain_root.get(seed, seed)
+            if (
+                math.isfinite(float(beta_seed))
+                and uses[seed] == 1
+                and seed not in outputs_set
+                and seed.op != "input"
+                and seed not in fusion_absorbed
+                and seed not in view_aliases
+                and seed not in view_alias_targets
+                and seed not in mutated_seeds
+                and seed_root not in slot_aliases
+                and seed_root.op != "input"
+                and seed_root not in view_alias_targets
+                and all(pos[g] > pos[seed] for g, _ in gemm_terms)
+            ):
+                mutated_seeds.add(seed)
+                slot_aliases[node] = seed_root
+                chain_root[node] = seed_root
+                for k, (g, alpha_frac) in enumerate(gemm_terms):
+                    slot_aliases[g] = seed_root
+                    beta_pair = (
+                        (beta_seed.numerator, beta_seed.denominator)
+                        if k == 0
+                        else (1, 1)
+                    )
+                    gemm_overrides[g] = _GemmAccumOverride(
+                        _fraction_hex((alpha_frac.numerator, alpha_frac.denominator)),
+                        _fraction_hex(beta_pair),
+                    )
+                residual_adds[node] = _ResidualAddPlan(terms=())
+                continue
+
+        for k, (g, alpha_frac) in enumerate(gemm_terms):
+            slot_aliases[g] = node
+            beta_pair = (0, 1) if k == 0 else (1, 1)
+            gemm_overrides[g] = _GemmAccumOverride(
+                _fraction_hex((alpha_frac.numerator, alpha_frac.denominator)),
+                _fraction_hex(beta_pair),
+            )
+        residual_adds[node] = _ResidualAddPlan(terms=tuple(other_terms))
+
     arena = plan_symbolic_arena(
         program,
         dimension_symbol=shape_spec.dimension_for_index,
         execution_nodes=nodes,
         absorbed_nodes=() if fusion is None else fusion.absorbed,
+        slot_aliases=slot_aliases,
         cross_size_reuse=cross_size_reuse,
     )
-    return _PreparedProgramPlan(nodes=nodes, fusion=fusion, arena=arena)
+    return _PreparedProgramPlan(
+        nodes=nodes,
+        fusion=fusion,
+        arena=arena,
+        view_aliases=view_aliases,
+        gemm_overrides=gemm_overrides,
+        residual_adds=residual_adds,
+    )
 
 
 def _lower_aot_power(
@@ -949,6 +1095,8 @@ def _emit_cpu_fused_group(
     out_ptr: str,
     names: dict[Node, str],
     shape_spec: RuntimeShapeSpec,
+    *,
+    residual_add: _ResidualAddPlan | None = None,
 ) -> list[str]:
     """Emit one fused vectorizable (and OpenMP-capable) C++ loop with fail-closed checks."""
     is_reduce = group.is_full_reduce
@@ -1035,12 +1183,21 @@ def _emit_cpu_fused_group(
         elif mop == "stop_gradient":
             lines.append(f"      const double {v} = {_ref(member.inputs[0])};")
         elif mop == "add":
-            terms = [
-                f"{_fraction_hex(coeff)} * {_ref(src)}"
-                for src, coeff in zip(
-                    member.inputs, member.attrs["coefficients"], strict=True
-                )
-            ]
+            if member is group.root and residual_add is not None:
+                terms = [
+                    f"{out_ptr}[aot_i]",
+                    *(
+                        f"{_fraction_hex(coeff)} * {_ref(src)}"
+                        for src, coeff in residual_add.terms
+                    ),
+                ]
+            else:
+                terms = [
+                    f"{_fraction_hex(coeff)} * {_ref(src)}"
+                    for src, coeff in zip(
+                        member.inputs, member.attrs["coefficients"], strict=True
+                    )
+                ]
             lines.append(f"      const double {v} = {' + '.join(terms)};")
         elif mop == "multiply":
             lines.append(
@@ -1128,6 +1285,8 @@ def _emit_cuda_fused_group(
     names: dict[Node, str],
     shape_spec: RuntimeShapeSpec,
     kernels: list[str],
+    *,
+    residual_add: _ResidualAddPlan | None = None,
 ) -> list[str]:
     """Emit one fused CUDA kernel computing ``group`` in registers."""
     is_reduce = group.is_full_reduce
@@ -1140,11 +1299,25 @@ def _emit_cuda_fused_group(
     }
 
     kname = f"{fn_name}_kf{node_idx}"
-    ext_index = {ext: idx for idx, ext in enumerate(group.external_inputs)}
+    if residual_add is not None:
+        # Exclude direct GEMM inputs already accumulated in-place into `out`
+        # unless another absorbed member inside the group also reads them.
+        keep_root_srcs = {src for src, _ in residual_add.terms}
+        other_member_srcs = {
+            src for m in elem_members if m is not group.root for src in m.inputs
+        }
+        active_externals = tuple(
+            ext
+            for ext in group.external_inputs
+            if ext in keep_root_srcs or ext in other_member_srcs
+        )
+    else:
+        active_externals = group.external_inputs
+    ext_index = {ext: idx for idx, ext in enumerate(active_externals)}
     in_params = ", ".join(
-        f"const double* a{idx}" for idx in range(len(group.external_inputs))
+        f"const double* a{idx}" for idx in range(len(active_externals))
     )
-    in_args = ", ".join(names[ext] for ext in group.external_inputs)
+    in_args = ", ".join(names[ext] for ext in active_externals)
     sig_inputs = (in_params + ", ") if in_params else ""
     call_inputs = (in_args + ", ") if in_args else ""
     sig_dims = f", {shape_spec.all_dim_params()}" if need_dims else ""
@@ -1204,12 +1377,21 @@ def _emit_cuda_fused_group(
         elif mop == "stop_gradient":
             kbody.append(f"{indent}const double {v} = {_ref(member.inputs[0])};")
         elif mop == "add":
-            terms = [
-                f"{_fraction_hex(coeff)} * {_ref(src)}"
-                for src, coeff in zip(
-                    member.inputs, member.attrs["coefficients"], strict=True
-                )
-            ]
+            if member is group.root and residual_add is not None:
+                terms = [
+                    "out[aot_flat]",
+                    *(
+                        f"{_fraction_hex(coeff)} * {_ref(src)}"
+                        for src, coeff in residual_add.terms
+                    ),
+                ]
+            else:
+                terms = [
+                    f"{_fraction_hex(coeff)} * {_ref(src)}"
+                    for src, coeff in zip(
+                        member.inputs, member.attrs["coefficients"], strict=True
+                    )
+                ]
             kbody.append(f"{indent}const double {v} = {' + '.join(terms)};")
         elif mop == "multiply":
             kbody.append(
@@ -1431,10 +1613,19 @@ def _emit_cpu_gemm_helper() -> list[str]:
         "}",
         "inline void run_row_major_gemm(HostGemmFn gemm, bool trans_a, bool trans_b,",
         "                               std::size_t batch, std::size_t m, std::size_t n, std::size_t k,",
-        "                               double alpha, const double* a, const double* b, double* c) {",
+        "                               double alpha, const double* a, const double* b, double* c,",
+        "                               double beta = 0.0) {",
         "  if (batch == 0 || m == 0 || n == 0) return;",
         "  const std::size_t total = checked_product({batch, m, n});",
-        "  if (k == 0) { std::fill_n(c, total, 0.0); return; }",
+        "  if (k == 0) {",
+        "    if (beta == 0.0) { std::fill_n(c, total, 0.0); return; }",
+        "    if (beta == 1.0) return;",
+        "    for (std::size_t idx = 0; idx < total; ++idx) {",
+        "      c[idx] *= beta;",
+        '      if (!std::isfinite(c[idx])) throw std::runtime_error("nonfinite AOT GEMM output");',
+        "    }",
+        "    return;",
+        "  }",
         "  const HostGemmFn fn = gemm ? gemm : &default_row_major_gemm;",
         "  const std::size_t lda = trans_a ? m : k;",
         "  const std::size_t ldb = trans_b ? k : n;",
@@ -1442,7 +1633,7 @@ def _emit_cpu_gemm_helper() -> list[str]:
         "  const std::size_t stride_b = checked_product({k, n});",
         "  const std::size_t stride_c = checked_product({m, n});",
         "  for (std::size_t bi = 0; bi < batch; ++bi) {",
-        "    fn(trans_a, trans_b, m, n, k, alpha, a + bi * stride_a, lda, b + bi * stride_b, ldb, 0.0, c + bi * stride_c, n);",
+        "    fn(trans_a, trans_b, m, n, k, alpha, a + bi * stride_a, lda, b + bi * stride_b, ldb, beta, c + bi * stride_c, n);",
         "  }",
         "  for (std::size_t idx = 0; idx < total; ++idx) {",
         '    if (!std::isfinite(c[idx])) throw std::runtime_error("nonfinite AOT GEMM output");',
@@ -1670,6 +1861,9 @@ def _emit_cpu_node(
     out_ptr: str,
     names: dict[Node, str],
     shape_spec: RuntimeShapeSpec,
+    *,
+    gemm_override: _GemmAccumOverride | None = None,
+    residual_add: _ResidualAddPlan | None = None,
 ) -> list[str]:
     size = _spec_size(node.spec, shape_spec, checked=True)
     lines: list[str] = []
@@ -1689,10 +1883,23 @@ def _emit_cpu_node(
     elif op == "stop_gradient":
         lines.append(f"  std::copy_n({names[node.inputs[0]]}, {size}, {out_ptr});")
     elif op == "add":
-        terms = [
-            f"{_fraction_hex(coeff)} * {names[src]}[i]"
-            for src, coeff in zip(node.inputs, node.attrs["coefficients"], strict=True)
-        ]
+        if residual_add is not None:
+            if not residual_add.terms:
+                return []
+            terms = [
+                f"{out_ptr}[i]",
+                *(
+                    f"{_fraction_hex(coeff)} * {names[src]}[i]"
+                    for src, coeff in residual_add.terms
+                ),
+            ]
+        else:
+            terms = [
+                f"{_fraction_hex(coeff)} * {names[src]}[i]"
+                for src, coeff in zip(
+                    node.inputs, node.attrs["coefficients"], strict=True
+                )
+            ]
         # Single-pass exception-free loop enables GCC/Clang auto-vectorization
         # and OpenMP scaling while preserving fail-closed finiteness checks.
         lines += [
@@ -1922,36 +2129,146 @@ def _emit_cpu_node(
         axes = tuple(node.attrs["axes"])
         rank = len(node.spec.indices)
         dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
-        coords = [f"c{axis}" for axis in range(rank)]
-        src_idx = _flat_coords_expr([coords[a] for a in axes], src.spec, shape_spec)
-        lines += _emit_nested_loops(
-            dims,
-            coords,
-            [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
-            track_flat=True,
-            omp_parallel=True,
-            size_expr=size,
-        )
+        if not axes:
+            lines.append(
+                f"  if ({size}) std::fill_n({out_ptr}, {size}, {names[src]}[0]);"
+            )
+        elif axes == tuple(range(len(axes))) and len(axes) < rank:
+            outer_expr = _prod_expr(dims[: len(axes)], checked=True)
+            inner_expr = _prod_expr(dims[len(axes) :], checked=True)
+            lines += [
+                f"  if ({size}) {{",
+                f"    const std::size_t aot_outer = {outer_expr};",
+                f"    const std::size_t aot_inner = {inner_expr};",
+                "#ifdef _OPENMP",
+                f"    const std::size_t aot_n = {size};",
+                "#pragma omp parallel for schedule(static) if(aot_n >= 16384)",
+                "#endif",
+                "    for (std::size_t r = 0; r < aot_outer; ++r) {",
+                f"      std::fill_n({out_ptr} + r * aot_inner, aot_inner, {names[src]}[r]);",
+                "    }",
+                "  }",
+            ]
+        elif axes == tuple(range(rank - len(axes), rank)) and len(axes) < rank:
+            outer_expr = _prod_expr(dims[: rank - len(axes)], checked=True)
+            inner_expr = _prod_expr(dims[rank - len(axes) :], checked=True)
+            lines += [
+                f"  if ({size}) {{",
+                f"    const std::size_t aot_outer = {outer_expr};",
+                f"    const std::size_t aot_inner = {inner_expr};",
+                "#ifdef _OPENMP",
+                f"    const std::size_t aot_n = {size};",
+                "#pragma omp parallel for schedule(static) if(aot_n >= 16384)",
+                "#endif",
+                "    for (std::size_t r = 0; r < aot_outer; ++r) {",
+                f"      std::copy_n({names[src]}, aot_inner, {out_ptr} + r * aot_inner);",
+                "    }",
+                "  }",
+            ]
+        else:
+            coords = [f"c{axis}" for axis in range(rank)]
+            src_idx = _flat_coords_expr([coords[a] for a in axes], src.spec, shape_spec)
+            lines += _emit_nested_loops(
+                dims,
+                coords,
+                [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
+                track_flat=True,
+                omp_parallel=True,
+                size_expr=size,
+            )
     elif op == "reduce":
         src = node.inputs[0]
         reduced = set(node.attrs["axes"])
         src_rank = len(src.spec.indices)
         dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
-        src_coords = [f"c{axis}" for axis in range(src_rank)]
-        kept = [c for ax, c in enumerate(src_coords) if ax not in reduced]
-        dst_idx = _flat_coords_expr(kept, node.spec, shape_spec)
-        lines.append(f"  std::fill_n({out_ptr}, {size}, 0.0);")
-        lines += _emit_nested_loops(
-            dims,
-            src_coords,
-            [f"{out_ptr}[{dst_idx}] += {names[src]}[flat];"],
-            track_flat=True,
-        )
-        lines += [
-            f"  for (std::size_t i = 0; i < {size}; ++i) {{",
-            f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT reduce");',
-            "  }",
-        ]
+        red_sorted = sorted(reduced)
+        kept_axes = [ax for ax in range(src_rank) if ax not in reduced]
+        if not kept_axes:
+            src_size = _spec_size(src.spec, shape_spec, checked=True)
+            lines += [
+                "  {",
+                f"    const std::size_t aot_src_n = {src_size};",
+                "    double aot_acc = 0.0;",
+                "#ifdef _OPENMP",
+                "#pragma omp parallel for reduction(+:aot_acc) if(aot_src_n >= 16384)",
+                "#endif",
+                "    for (std::size_t i = 0; i < aot_src_n; ++i) {",
+                f"      aot_acc += {names[src]}[i];",
+                "    }",
+                f"    {out_ptr}[0] = aot_acc;",
+                '    if (!std::isfinite(aot_acc)) throw std::runtime_error("nonfinite AOT reduce");',
+                "  }",
+            ]
+        elif red_sorted == list(range(len(kept_axes), src_rank)):
+            outer_expr = _prod_expr([dims[ax] for ax in kept_axes], checked=True)
+            inner_expr = _prod_expr([dims[ax] for ax in red_sorted], checked=True)
+            src_size = _spec_size(src.spec, shape_spec, checked=True)
+            lines += [
+                f"  if ({size}) {{",
+                f"    const std::size_t aot_outer = {outer_expr};",
+                f"    const std::size_t aot_inner = {inner_expr};",
+                "    int aot_err = 0;",
+                "#ifdef _OPENMP",
+                f"    const std::size_t aot_src_n = {src_size};",
+                "#pragma omp parallel for reduction(|:aot_err) schedule(static) if(aot_src_n >= 16384)",
+                "#endif",
+                "    for (std::size_t r = 0; r < aot_outer; ++r) {",
+                f"      const double* const aot_row = {names[src]} + r * aot_inner;",
+                "      double aot_acc = 0.0;",
+                "      for (std::size_t c = 0; c < aot_inner; ++c) aot_acc += aot_row[c];",
+                f"      {out_ptr}[r] = aot_acc;",
+                "      if (!std::isfinite(aot_acc)) aot_err = 1;",
+                "    }",
+                '    if (aot_err) throw std::runtime_error("nonfinite AOT reduce");',
+                "  }",
+            ]
+        elif red_sorted == list(range(len(red_sorted))):
+            outer_expr = _prod_expr([dims[ax] for ax in red_sorted], checked=True)
+            inner_expr = _prod_expr([dims[ax] for ax in kept_axes], checked=True)
+            src_size = _spec_size(src.spec, shape_spec, checked=True)
+            lines += [
+                f"  if ({size}) {{",
+                f"    const std::size_t aot_outer = {outer_expr};",
+                f"    const std::size_t aot_inner = {inner_expr};",
+                f"    std::fill_n({out_ptr}, aot_inner, 0.0);",
+                "    if (aot_outer) {",
+                "      const std::size_t aot_tiles = (aot_inner + 255U) >> 8U;",
+                "#ifdef _OPENMP",
+                f"      const std::size_t aot_src_n = {src_size};",
+                "#pragma omp parallel for schedule(static) if(aot_src_n >= 16384 && aot_tiles > 1)",
+                "#endif",
+                "      for (std::size_t t = 0; t < aot_tiles; ++t) {",
+                "        const std::size_t c0 = t << 8U;",
+                "        const std::size_t c1 = (c0 + 256U < aot_inner) ? (c0 + 256U) : aot_inner;",
+                "        for (std::size_t r = 0; r < aot_outer; ++r) {",
+                f"          const double* const aot_row = {names[src]} + r * aot_inner;",
+                "          for (std::size_t c = c0; c < c1; ++c) {",
+                f"            {out_ptr}[c] += aot_row[c];",
+                "          }",
+                "        }",
+                "      }",
+                "    }",
+                "    for (std::size_t i = 0; i < aot_inner; ++i) {",
+                f'      if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT reduce");',
+                "    }",
+                "  }",
+            ]
+        else:
+            src_coords = [f"c{axis}" for axis in range(src_rank)]
+            kept = [c for ax, c in enumerate(src_coords) if ax not in reduced]
+            dst_idx = _flat_coords_expr(kept, node.spec, shape_spec)
+            lines.append(f"  std::fill_n({out_ptr}, {size}, 0.0);")
+            lines += _emit_nested_loops(
+                dims,
+                src_coords,
+                [f"{out_ptr}[{dst_idx}] += {names[src]}[flat];"],
+                track_flat=True,
+            )
+            lines += [
+                f"  for (std::size_t i = 0; i < {size}; ++i) {{",
+                f'    if (!std::isfinite({out_ptr}[i])) throw std::runtime_error("nonfinite AOT reduce");',
+                "  }",
+            ]
     elif op == "slice":
         src = node.inputs[0]
         ranges = node.attrs["ranges"]
@@ -1963,22 +2280,57 @@ def _emit_cpu_node(
             for ax, (start, stop) in enumerate(ranges)
         ]
         dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
-        vars_ = [f"c{axis}" for axis in range(rank)]
-        src_coords = [
-            vars_[axis]
-            if offsets[axis] == "0"
-            else f"(({offsets[axis]}) + {vars_[axis]})"
-            for axis in range(rank)
-        ]
-        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
-        lines += _emit_nested_loops(
-            dims,
-            vars_,
-            [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
-            track_flat=True,
-            omp_parallel=True,
-            size_expr=size,
-        )
+        src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        suffix = 0
+        for ax in reversed(range(rank)):
+            if offsets[ax] == "0" and dims[ax] == src_dims[ax]:
+                suffix += 1
+            else:
+                break
+        if suffix == rank:
+            lines.append(f"  if ({size}) std::copy_n({names[src]}, {size}, {out_ptr});")
+        elif suffix > 0:
+            outer_rank = rank - suffix
+            slab_expr = _prod_expr(dims[outer_rank:], checked=True)
+            vars_ = [f"c{axis}" for axis in range(outer_rank)]
+            src_coords = [
+                vars_[axis]
+                if offsets[axis] == "0"
+                else f"(({offsets[axis]}) + {vars_[axis]})"
+                for axis in range(outer_rank)
+            ]
+            src_row = _flat_dims_coords_expr(src_coords, src_dims[:outer_rank])
+            lines.append(f"  if ({size}) {{")
+            lines.append(f"    const std::size_t aot_slab = {slab_expr};")
+            lines += _emit_nested_loops(
+                dims[:outer_rank],
+                vars_,
+                [
+                    f"std::copy_n({names[src]} + ({src_row}) * aot_slab, aot_slab, {out_ptr} + flat * aot_slab);"
+                ],
+                base_indent="    ",
+                track_flat=True,
+                omp_parallel=True,
+                size_expr=size,
+            )
+            lines.append("  }")
+        else:
+            vars_ = [f"c{axis}" for axis in range(rank)]
+            src_coords = [
+                vars_[axis]
+                if offsets[axis] == "0"
+                else f"(({offsets[axis]}) + {vars_[axis]})"
+                for axis in range(rank)
+            ]
+            src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+            lines += _emit_nested_loops(
+                dims,
+                vars_,
+                [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
+                track_flat=True,
+                omp_parallel=True,
+                size_expr=size,
+            )
     elif op == "scatter_add":
         src = node.inputs[0]
         axis = node.attrs["axis"]
@@ -2000,21 +2352,49 @@ def _emit_cpu_node(
             )
         rank = len(src.spec.indices)
         dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
-        vars_ = [f"c{ax}" for ax in range(rank)]
-        dst_coords = [
-            f"(({offset}) + {vars_[ax]})"
-            if (ax == axis and offset != "0")
-            else vars_[ax]
-            for ax in range(rank)
-        ]
-        dst_idx = _flat_coords_expr(dst_coords, node.spec, shape_spec)
+        dst_dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        src_size = _spec_size(src.spec, shape_spec, checked=True)
         lines.append(f"  std::fill_n({out_ptr}, {size}, 0.0);")
-        lines += _emit_nested_loops(
-            dims,
-            vars_,
-            [f"{out_ptr}[{dst_idx}] += {names[src]}[flat];"],
-            track_flat=True,
-        )
+        if axis + 1 < rank:
+            outer_rank = axis + 1
+            slab_expr = _prod_expr(dims[outer_rank:], checked=True)
+            vars_ = [f"c{ax}" for ax in range(outer_rank)]
+            dst_coords = [
+                f"(({offset}) + {vars_[ax]})"
+                if (ax == axis and offset != "0")
+                else vars_[ax]
+                for ax in range(outer_rank)
+            ]
+            dst_row = _flat_dims_coords_expr(dst_coords, dst_dims[:outer_rank])
+            lines.append(f"  if ({src_size}) {{")
+            lines.append(f"    const std::size_t aot_slab = {slab_expr};")
+            lines += _emit_nested_loops(
+                dims[:outer_rank],
+                vars_,
+                [
+                    f"std::copy_n({names[src]} + flat * aot_slab, aot_slab, {out_ptr} + ({dst_row}) * aot_slab);"
+                ],
+                base_indent="    ",
+                track_flat=True,
+                omp_parallel=True,
+                size_expr=src_size,
+            )
+            lines.append("  }")
+        else:
+            vars_ = [f"c{ax}" for ax in range(rank)]
+            dst_coords = [
+                f"(({offset}) + {vars_[ax]})"
+                if (ax == axis and offset != "0")
+                else vars_[ax]
+                for ax in range(rank)
+            ]
+            dst_idx = _flat_coords_expr(dst_coords, node.spec, shape_spec)
+            lines += _emit_nested_loops(
+                dims,
+                vars_,
+                [f"{out_ptr}[{dst_idx}] += {names[src]}[flat];"],
+                track_flat=True,
+            )
     elif op == "indexed_gather":
         src = node.inputs[0]
         axis = node.attrs["axis"]
@@ -2036,22 +2416,49 @@ def _emit_cpu_node(
             )
         rank = len(node.spec.indices)
         dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
-        vars_ = [f"c{ax}" for ax in range(rank)]
-        src_coords = [
-            f"(({offset}) + {vars_[ax]})"
-            if (ax == axis and offset != "0")
-            else vars_[ax]
-            for ax in range(rank)
-        ]
-        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
-        lines += _emit_nested_loops(
-            dims,
-            vars_,
-            [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
-            track_flat=True,
-            omp_parallel=True,
-            size_expr=size,
-        )
+        src_dims = [shape_spec.dimension_for_index(idx) for idx in src.spec.indices]
+        if axis + 1 < rank:
+            outer_rank = axis + 1
+            slab_expr = _prod_expr(dims[outer_rank:], checked=True)
+            vars_ = [f"c{ax}" for ax in range(outer_rank)]
+            src_coords = [
+                f"(({offset}) + {vars_[ax]})"
+                if (ax == axis and offset != "0")
+                else vars_[ax]
+                for ax in range(outer_rank)
+            ]
+            src_row = _flat_dims_coords_expr(src_coords, src_dims[:outer_rank])
+            lines.append(f"  if ({size}) {{")
+            lines.append(f"    const std::size_t aot_slab = {slab_expr};")
+            lines += _emit_nested_loops(
+                dims[:outer_rank],
+                vars_,
+                [
+                    f"std::copy_n({names[src]} + ({src_row}) * aot_slab, aot_slab, {out_ptr} + flat * aot_slab);"
+                ],
+                base_indent="    ",
+                track_flat=True,
+                omp_parallel=True,
+                size_expr=size,
+            )
+            lines.append("  }")
+        else:
+            vars_ = [f"c{ax}" for ax in range(rank)]
+            src_coords = [
+                f"(({offset}) + {vars_[ax]})"
+                if (ax == axis and offset != "0")
+                else vars_[ax]
+                for ax in range(rank)
+            ]
+            src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+            lines += _emit_nested_loops(
+                dims,
+                vars_,
+                [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
+                track_flat=True,
+                omp_parallel=True,
+                size_expr=size,
+            )
     elif op == "concat":
         axis = node.attrs["axis"]
         rank = len(node.spec.indices)
@@ -2078,12 +2485,24 @@ def _emit_cpu_node(
     elif op == "einsum":
         recipe = _packed_gemm_recipe(node, shape_spec)
         if recipe is not None:
-            a, b = names[node.inputs[0]], names[node.inputs[1]]
+            a, b = (
+                (names[node.inputs[1]], names[node.inputs[0]])
+                if recipe.swapped
+                else (names[node.inputs[0]], names[node.inputs[1]])
+            )
+            alpha_hex = (
+                gemm_override.alpha_hex
+                if gemm_override is not None
+                else recipe.alpha_hex
+            )
+            beta_arg = (
+                f", {gemm_override.beta_hex}" if gemm_override is not None else ""
+            )
             lines.append(
                 f"  run_row_major_gemm(gemm, {'true' if recipe.a_trans else 'false'}, "
                 f"{'true' if recipe.b_trans else 'false'}, {recipe.batch_expr}, "
                 f"{recipe.m_expr}, {recipe.n_expr}, {recipe.k_expr}, "
-                f"{recipe.alpha_hex}, {a}, {b}, {out_ptr});"
+                f"{alpha_hex}, {a}, {b}, {out_ptr}{beta_arg});"
             )
         else:
             labels = node.attrs["labels"]
@@ -2311,6 +2730,9 @@ def _emit_cpu_program_body(
     nodes, fusion, arena = plan.nodes, plan.fusion, plan.arena
     absorbed = frozenset() if fusion is None else fusion.absorbed
     groups = {} if fusion is None else fusion.groups
+    view_aliases = plan.view_aliases
+    gemm_overrides = plan.gemm_overrides
+    residual_adds = plan.residual_adds
     lines: list[str] = []
     inputs = _ordered_inputs(program)
     input_nodes = {n.attrs["name"]: n for n in program.live_nodes if n.op == "input"}
@@ -2332,14 +2754,36 @@ def _emit_cpu_program_body(
             names[node] = f"inputs.{node.attrs['name']}"
         elif node in absorbed:
             continue
+        elif node in view_aliases:
+            if node.op == "reshape":
+                src = node.inputs[0]
+                src_size = _spec_size(src.spec, shape_spec, checked=True)
+                size = _spec_size(node.spec, shape_spec, checked=True)
+                lines.append(
+                    f'{indent}  if ({src_size} != {size}) throw std::invalid_argument("AOT reshape size mismatch");'
+                )
+            names[node] = names[view_aliases[node]]
         else:
             slot = arena.node_slots[idx]
             out_ptr = f"s{slot}"
             names[node] = out_ptr
             stmts = (
-                _emit_cpu_fused_group(groups[node], out_ptr, names, shape_spec)
+                _emit_cpu_fused_group(
+                    groups[node],
+                    out_ptr,
+                    names,
+                    shape_spec,
+                    residual_add=residual_adds.get(node),
+                )
                 if node in groups
-                else _emit_cpu_node(node, out_ptr, names, shape_spec)
+                else _emit_cpu_node(
+                    node,
+                    out_ptr,
+                    names,
+                    shape_spec,
+                    gemm_override=gemm_overrides.get(node),
+                    residual_add=residual_adds.get(node),
+                )
             )
             for stmt in stmts:
                 lines.append(indent + stmt)
@@ -2980,6 +3424,10 @@ def _emit_cuda_helpers(*, include_scaled_bilinear: bool) -> list[str]:
         "  }",
         '  check_cuda_call(cudaGetLastError(), "AOT CUDA reduce");',
         "}",
+        "static __global__ void scale_inplace_kernel(double* out, std::size_t n, double factor) {",
+        "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+        "  if (flat < n) out[flat] *= factor;",
+        "}",
         "inline void check_cublas_call(cublasStatus_t status, const char* msg) {",
         "  if (status != CUBLAS_STATUS_SUCCESS) throw std::runtime_error(msg);",
         "}",
@@ -2987,12 +3435,18 @@ def _emit_cuda_helpers(*, include_scaled_bilinear: bool) -> list[str]:
         "                                    generativeqc::tensor::detail::CublasExecutionScope& cublas_scope,",
         "                                    bool trans_a, bool trans_b,",
         "                                    std::size_t batch, std::size_t m, std::size_t n, std::size_t k,",
-        "                                    double alpha, const double* a, const double* b, double* c) {",
+        "                                    double alpha, const double* a, const double* b, double* c,",
+        "                                    double beta = 0.0) {",
         "  if (batch == 0 || m == 0 || n == 0) return;",
         "  const std::size_t total = checked_product({batch, m, n});",
         "  if (k == 0) {",
-        "    fill_value_kernel<<<cuda_grid(total), 256, 0, stream>>>(c, total, 0.0);",
-        '    check_cuda_call(cudaGetLastError(), "AOT CUDA zero-k fill");',
+        "    if (beta == 0.0) {",
+        "      fill_value_kernel<<<cuda_grid(total), 256, 0, stream>>>(c, total, 0.0);",
+        '      check_cuda_call(cudaGetLastError(), "AOT CUDA zero-k fill");',
+        "    } else if (beta != 1.0) {",
+        "      scale_inplace_kernel<<<cuda_grid(total), 256, 0, stream>>>(c, total, beta);",
+        '      check_cuda_call(cudaGetLastError(), "AOT CUDA zero-k scale");',
+        "    }",
         "    return;",
         "  }",
         "  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;",
@@ -3003,7 +3457,6 @@ def _emit_cuda_helpers(*, include_scaled_bilinear: bool) -> list[str]:
         "  const int ldb = cuda_checked_int(trans_b ? k : n);",
         "  const int lda = cuda_checked_int(trans_a ? m : k);",
         "  const int ldc = cu_m;",
-        "  const double beta = 0.0;",
         "  // Acquire the handle mutex and validate host pointer mode / stream binding",
         "  // at most once per AOT function invocation instead of per-GEMM.",
         "  cublas_scope.acquire(handle, stream);",
@@ -3047,6 +3500,9 @@ def _emit_cuda_node(
     names: dict[Node, str],
     shape_spec: RuntimeShapeSpec,
     kernels: list[str],
+    *,
+    gemm_override: _GemmAccumOverride | None = None,
+    residual_add: _ResidualAddPlan | None = None,
 ) -> list[str]:
     size = _spec_size(node.spec, shape_spec, checked=True)
     dim_params = shape_spec.all_dim_params()
@@ -3074,17 +3530,57 @@ def _emit_cuda_node(
     if op == "einsum":
         recipe = _packed_gemm_recipe(node, shape_spec)
         if recipe is not None:
-            a, b = names[node.inputs[0]], names[node.inputs[1]]
+            a, b = (
+                (names[node.inputs[1]], names[node.inputs[0]])
+                if recipe.swapped
+                else (names[node.inputs[0]], names[node.inputs[1]])
+            )
+            alpha_hex = (
+                gemm_override.alpha_hex
+                if gemm_override is not None
+                else recipe.alpha_hex
+            )
+            beta_arg = (
+                f", {gemm_override.beta_hex}" if gemm_override is not None else ""
+            )
             return [
                 (
                     f"  run_cuda_row_major_gemm(handle, stream, cublas_scope, {'true' if recipe.a_trans else 'false'}, "
                     f"{'true' if recipe.b_trans else 'false'}, {recipe.batch_expr}, "
                     f"{recipe.m_expr}, {recipe.n_expr}, {recipe.k_expr}, "
-                    f"{recipe.alpha_hex}, {a}, {b}, {out_ptr});"
+                    f"{alpha_hex}, {a}, {b}, {out_ptr}{beta_arg});"
                 )
             ]
 
     # General CUDA kernel emission for elementwise / structural / non-GEMM ops.
+    if op == "add" and residual_add is not None:
+        if not residual_add.terms:
+            return []
+        res_inputs = tuple(src for src, _ in residual_add.terms)
+        res_in_params = ", ".join(f"const double* a{i}" for i in range(len(res_inputs)))
+        res_in_args = ", ".join(names[src] for src in res_inputs)
+        res_sig_inputs = (res_in_params + ", ") if res_in_params else ""
+        res_call_inputs = (res_in_args + ", ") if res_in_args else ""
+        terms = [
+            "out[flat]",
+            *(
+                f"{_fraction_hex(coeff)} * a{i}[flat]"
+                for i, (_, coeff) in enumerate(residual_add.terms)
+            ),
+        ]
+        kernels.append(
+            "\n".join(
+                [
+                    f"static __global__ void {kname}({res_sig_inputs}double* out, std::size_t n) {{",
+                    "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+                    "  if (flat < n) out[flat] = " + " + ".join(terms) + ";",
+                    "}",
+                ]
+            )
+        )
+        return [
+            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({res_call_inputs}{out_ptr}, {size}); check_cuda_call(cudaGetLastError(), "AOT CUDA add"); }}'
+        ]
     in_params = ", ".join(
         f"{'const std::int64_t*' if src.spec.dtype == 'int64' else 'const double*'} a{i}"
         for i, src in enumerate(node.inputs)
@@ -4112,6 +4608,9 @@ def _emit_cuda_program_body(
     nodes, fusion, arena = plan.nodes, plan.fusion, plan.arena
     absorbed = frozenset() if fusion is None else fusion.absorbed
     groups = {} if fusion is None else fusion.groups
+    view_aliases = plan.view_aliases
+    gemm_overrides = plan.gemm_overrides
+    residual_adds = plan.residual_adds
     body_lines: list[str] = []
     inputs = _ordered_inputs(program)
     input_nodes = {n.attrs["name"]: n for n in program.live_nodes if n.op == "input"}
@@ -4133,6 +4632,15 @@ def _emit_cuda_program_body(
             names[node] = f"inputs.{node.attrs['name']}"
         elif node in absorbed:
             continue
+        elif node in view_aliases:
+            if node.op == "reshape":
+                src = node.inputs[0]
+                src_size = _spec_size(src.spec, shape_spec, checked=True)
+                size = _spec_size(node.spec, shape_spec, checked=True)
+                body_lines.append(
+                    f'{indent}  if ({src_size} != {size}) throw std::invalid_argument("AOT CUDA reshape mismatch");'
+                )
+            names[node] = names[view_aliases[node]]
         else:
             slot = arena.node_slots[idx]
             out_ptr = f"s{slot}"
@@ -4146,10 +4654,19 @@ def _emit_cuda_program_body(
                     names,
                     shape_spec,
                     kernels,
+                    residual_add=residual_adds.get(node),
                 )
                 if node in groups
                 else _emit_cuda_node(
-                    node, idx, kernel_prefix, out_ptr, names, shape_spec, kernels
+                    node,
+                    idx,
+                    kernel_prefix,
+                    out_ptr,
+                    names,
+                    shape_spec,
+                    kernels,
+                    gemm_override=gemm_overrides.get(node),
+                    residual_add=residual_adds.get(node),
                 )
             )
             for stmt in stmts:

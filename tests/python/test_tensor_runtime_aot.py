@@ -1774,3 +1774,347 @@ extern "C" int run_rpow(
         "}\n"
     )
     _compile_shared(cu_smoke, tmp_path / "rpow_smoke.so", cuda=True)
+
+
+def test_runtime_aot_gemm_beta_accum_swap_and_view_alias_parity(
+    tmp_path: Path,
+) -> None:
+    """Verify beta!=0 GEMM-add accumulation (all cases), swapped GEMM, and zero-copy views on CPU and CUDA."""
+    from generativeqc_compiler.tensor import reshape, stop_gradient
+
+    sb = IndexSpace("sb", "orbital", 2)
+    sm = IndexSpace("sm", "orbital", 3)
+    sn = IndexSpace("sn", "orbital", 4)
+    sk = IndexSpace("sk", "orbital", 5)
+    ib, im, in_, ik = (
+        Index("b", sb),
+        Index("m", sm),
+        Index("n", sn),
+        Index("k", sk),
+    )
+    im2, in2 = Index("m2", sm), Index("n2", sn)
+    spec = RuntimeShapeSpec.from_spaces(
+        ("db", "dm", "dn", "dk"),
+        simple_spaces={"sb": "db", "sm": "dm", "sn": "dn", "sk": "dk"},
+    )
+
+    a0 = input_tensor("a0", TensorSpec((im, ik), role="input"))
+    b0 = input_tensor("b0", TensorSpec((ik, in_), role="input"))
+    a1 = input_tensor("a1", TensorSpec((im, ik), role="input"))
+    b1 = input_tensor("b1", TensorSpec((ik, in_), role="input"))
+    ba = input_tensor("ba", TensorSpec((ib, im, ik), role="input"))
+    bb = input_tensor("bb", TensorSpec((ib, ik, in_), role="input"))
+    x = input_tensor("x", TensorSpec((im, in_), role="input"))
+    y = input_tensor("y", TensorSpec((im, in_), role="input"))
+
+    # Case A: pure all-GEMM add (beta=0, beta=1)
+    all_gemm = add(
+        einsum("mk,kn->mn", a0, b0, coefficient=Fraction(1, 2)),
+        einsum("mk,kn->mn", a1, b1, coefficient=Fraction(-3, 4)),
+    )
+    # Case B: mutable computed seed with non-unit coefficient (-3/2) + chained GEMMs
+    seed = multiply(x, y)
+    stage1 = add(
+        seed,
+        einsum("mk,kn->mn", a0, b0, coefficient=Fraction(2, 3)),
+        coefficients=(Fraction(-3, 2), Fraction(1, 1)),
+    )
+    chain_out = add(
+        stage1,
+        einsum("mk,kn->mn", a1, b1, coefficient=Fraction(5, 4)),
+    )
+    # Case C: non-mutable caller input + GEMMs (plus fused elementwise root + GEMMs)
+    res_add = add(
+        x,
+        einsum("mk,kn->mn", a0, b0),
+        einsum("mk,kn->mn", a1, b1),
+        coefficients=(Fraction(1, 3), Fraction(1, 1), Fraction(-1, 2)),
+    )
+    fused_add = add(
+        multiply(x, x),
+        einsum("mk,kn->mn", a0, b0),
+        einsum("mk,kn->mn", a1, b1),
+    )
+    # Swapped-output 2D and batched 3D direct GEMMs
+    swap2 = einsum("mk,kn->nm", a0, b0, coefficient=Fraction(3, 5))
+    swap3 = einsum("bmk,bkn->bnm", ba, bb, coefficient=Fraction(-1, 2))
+    # Zero-copy views (reshape onto input, stop_gradient onto computed tensor)
+    v_in = reshape(x, (im2, in2))
+    v_sg = stop_gradient(swap2)
+
+    prog_cpu = prepare_runtime_program(
+        Program(
+            {
+                "all_gemm": all_gemm,
+                "chain_out": chain_out,
+                "res_add": res_add,
+                "fused_add": fused_add,
+                "swap2": swap2,
+                "swap3": swap3,
+                "v_in": v_in,
+                "v_sg": v_sg,
+            }
+        ),
+        backend="cpu",
+    )
+    prog_cuda = prepare_runtime_program(
+        Program(
+            {
+                "all_gemm": all_gemm,
+                "chain_out": chain_out,
+                "res_add": res_add,
+                "fused_add": fused_add,
+                "swap2": swap2,
+                "swap3": swap3,
+                "v_in": v_in,
+                "v_sg": v_sg,
+            }
+        ),
+        backend="cuda",
+    )
+
+    cpu_hdr = emit_runtime_aot_cpu(
+        (RuntimeAotFunction("gacc", prog_cpu),), spec, namespace="gacc_cpu"
+    )
+    cuda_hdr = emit_runtime_aot_cuda(
+        (RuntimeAotFunction("gacc", prog_cuda),), spec, namespace="gacc_cuda"
+    )
+    (tmp_path / "gacc_cpu.hpp").write_text(cpu_hdr)
+    (tmp_path / "gacc_cuda.cuh").write_text(cuda_hdr)
+
+    driver = tmp_path / "gacc_driver.cpp"
+    driver.write_text(
+        r"""
+#include "gacc_cpu.hpp"
+#include <cstring>
+#include <vector>
+
+extern "C" int run_gacc(
+    std::size_t db, std::size_t dm, std::size_t dn, std::size_t dk,
+    const double* a0, const double* a1, const double* b0, const double* b1,
+    const double* ba, const double* bb, const double* x, const double* y,
+    double* all_gemm, double* chain_out, double* res_add, double* fused_add,
+    double* swap2, double* swap3, double* v_in, double* v_sg) {
+  try {
+    gacc_cpu::gacc_Inputs inp{a0, a1, b0, b1, ba, bb, x, y};
+    const std::size_t req = gacc_cpu::gacc_arena_elements(db, dm, dn, dk);
+    std::vector<double> arena(req);
+    auto out = gacc_cpu::run_gacc_cpu(db, dm, dn, dk, inp, arena.data(), arena.size());
+    const std::size_t mn = dm * dn, bmn = db * mn;
+    if (mn) {
+      std::memcpy(all_gemm, out.all_gemm, mn * sizeof(double));
+      std::memcpy(chain_out, out.chain_out, mn * sizeof(double));
+      std::memcpy(res_add, out.res_add, mn * sizeof(double));
+      std::memcpy(fused_add, out.fused_add, mn * sizeof(double));
+      std::memcpy(swap2, out.swap2, mn * sizeof(double));
+      std::memcpy(v_in, out.v_in, mn * sizeof(double));
+      std::memcpy(v_sg, out.v_sg, mn * sizeof(double));
+    }
+    if (bmn) std::memcpy(swap3, out.swap3, bmn * sizeof(double));
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+"""
+    )
+    so_path = tmp_path / "gacc_driver.so"
+    _compile_shared(driver, so_path, cuda=False)
+    lib = ctypes.CDLL(str(so_path))
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.run_gacc.argtypes = (ctypes.c_size_t,) * 4 + (dp,) * 16
+    lib.run_gacc.restype = ctypes.c_int
+
+    rng = np.random.default_rng(20261227)
+    # Includes k == 0 zero-extent GEMM accumulation (beta = 0, beta = -1.5, beta = 1)!
+    cases = ((3, 7, 11, 5), (2, 5, 6, 0), (1, 1, 1, 1))
+    for db, dm, dn, dk in cases:
+        a0_v = np.ascontiguousarray(rng.standard_normal((dm, dk)))
+        b0_v = np.ascontiguousarray(rng.standard_normal((dk, dn)))
+        a1_v = np.ascontiguousarray(rng.standard_normal((dm, dk)))
+        b1_v = np.ascontiguousarray(rng.standard_normal((dk, dn)))
+        ba_v = np.ascontiguousarray(rng.standard_normal((db, dm, dk)))
+        bb_v = np.ascontiguousarray(rng.standard_normal((db, dk, dn)))
+        x_v = np.ascontiguousarray(rng.standard_normal((dm, dn)))
+        y_v = np.ascontiguousarray(rng.standard_normal((dm, dn)))
+
+        outs = [
+            np.empty((dm, dn), dtype=np.float64),
+            np.empty((dm, dn), dtype=np.float64),
+            np.empty((dm, dn), dtype=np.float64),
+            np.empty((dm, dn), dtype=np.float64),
+            np.empty((dn, dm), dtype=np.float64),
+            np.empty((db, dn, dm), dtype=np.float64),
+            np.empty((dm, dn), dtype=np.float64),
+            np.empty((dn, dm), dtype=np.float64),
+        ]
+        rc = lib.run_gacc(
+            db,
+            dm,
+            dn,
+            dk,
+            a0_v.ctypes.data_as(dp),
+            a1_v.ctypes.data_as(dp),
+            b0_v.ctypes.data_as(dp),
+            b1_v.ctypes.data_as(dp),
+            ba_v.ctypes.data_as(dp),
+            bb_v.ctypes.data_as(dp),
+            x_v.ctypes.data_as(dp),
+            y_v.ctypes.data_as(dp),
+            *(o.ctypes.data_as(dp) for o in outs),
+        )
+        assert rc == 0
+        g0 = a0_v @ b0_v
+        g1 = a1_v @ b1_v
+        np.testing.assert_allclose(
+            outs[0], 0.5 * g0 - 0.75 * g1, rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            outs[1],
+            -1.5 * (x_v * y_v) + (2.0 / 3.0) * g0 + 1.25 * g1,
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            outs[2], (1.0 / 3.0) * x_v + g0 - 0.5 * g1, rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(outs[3], x_v * x_v + g0 + g1, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(outs[4], 0.6 * g0.T, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(
+            outs[5],
+            -0.5 * np.einsum("bmk,bkn->bnm", ba_v, bb_v),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+        np.testing.assert_array_equal(outs[6], x_v)
+        np.testing.assert_array_equal(outs[7], outs[4])
+
+    cu_driver = tmp_path / "gacc_cuda_driver.cu"
+    cu_driver.write_text(
+        r"""
+#include "gacc_cuda.cuh"
+#include <cuda_runtime.h>
+
+extern "C" int run_gacc_gpu(
+    std::size_t db, std::size_t dm, std::size_t dn, std::size_t dk,
+    const double* a0, const double* a1, const double* b0, const double* b1,
+    const double* ba, const double* bb, const double* x, const double* y,
+    double* all_gemm, double* chain_out, double* res_add, double* fused_add,
+    double* swap2, double* swap3, double* v_in, double* v_sg) {
+  auto alloc_copy = [](const double* h, std::size_t n) -> double* {
+    double* dev = nullptr;
+    if (n == 0) return nullptr;
+    if (cudaMalloc(&dev, n * sizeof(double)) != cudaSuccess) return nullptr;
+    if (cudaMemcpy(dev, h, n * sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess) {
+      cudaFree(dev);
+      return nullptr;
+    }
+    return dev;
+  };
+  const std::size_t mn = dm * dn, mk = dm * dk, kn = dk * dn, bmn = db * mn;
+  double *da0 = alloc_copy(a0, mk), *da1 = alloc_copy(a1, mk),
+         *db0 = alloc_copy(b0, kn), *db1 = alloc_copy(b1, kn),
+         *dba = alloc_copy(ba, db * mk), *dbb = alloc_copy(bb, db * kn),
+         *dx = alloc_copy(x, mn), *dy = alloc_copy(y, mn);
+  double* darena = nullptr;
+  cublasHandle_t handle = nullptr;
+  int rc = 0;
+  try {
+    const std::size_t req = gacc_cuda::gacc_arena_elements(db, dm, dn, dk);
+    if (req && cudaMalloc(&darena, req * sizeof(double)) != cudaSuccess) rc = 2;
+    if (!rc && cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS) rc = 3;
+    if (!rc) {
+      gacc_cuda::gacc_Inputs inp{da0, da1, db0, db1, dba, dbb, dx, dy};
+      auto out = gacc_cuda::run_gacc_cuda(db, dm, dn, dk, inp, darena, req, handle);
+      if (cudaDeviceSynchronize() != cudaSuccess) rc = 4;
+      auto d2h = [&](double* dst, const double* src, std::size_t n) {
+        if (!rc && n && cudaMemcpy(dst, src, n * sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess) rc = 5;
+      };
+      d2h(all_gemm, out.all_gemm, mn);
+      d2h(chain_out, out.chain_out, mn);
+      d2h(res_add, out.res_add, mn);
+      d2h(fused_add, out.fused_add, mn);
+      d2h(swap2, out.swap2, mn);
+      d2h(swap3, out.swap3, bmn);
+      d2h(v_in, out.v_in, mn);
+      d2h(v_sg, out.v_sg, mn);
+    }
+  } catch (...) {
+    rc = 6;
+  }
+  if (handle) cublasDestroy(handle);
+  cudaFree(darena);
+  cudaFree(da0); cudaFree(da1); cudaFree(db0); cudaFree(db1);
+  cudaFree(dba); cudaFree(dbb); cudaFree(dx); cudaFree(dy);
+  return rc;
+}
+"""
+    )
+    run_gpu = os.environ.get("GENERATIVEQC_TEST_CUDA") == "1"
+    cu_so = tmp_path / "gacc_cuda_driver.so"
+    _compile_shared(cu_driver, cu_so, cuda=True, link_cuda=run_gpu)
+    if run_gpu:
+        cu_lib = ctypes.CDLL(str(cu_so))
+        cu_lib.run_gacc_gpu.argtypes = (ctypes.c_size_t,) * 4 + (dp,) * 16
+        cu_lib.run_gacc_gpu.restype = ctypes.c_int
+        for db, dm, dn, dk in cases:
+            a0_v = np.ascontiguousarray(rng.standard_normal((dm, dk)))
+            b0_v = np.ascontiguousarray(rng.standard_normal((dk, dn)))
+            a1_v = np.ascontiguousarray(rng.standard_normal((dm, dk)))
+            b1_v = np.ascontiguousarray(rng.standard_normal((dk, dn)))
+            ba_v = np.ascontiguousarray(rng.standard_normal((db, dm, dk)))
+            bb_v = np.ascontiguousarray(rng.standard_normal((db, dk, dn)))
+            x_v = np.ascontiguousarray(rng.standard_normal((dm, dn)))
+            y_v = np.ascontiguousarray(rng.standard_normal((dm, dn)))
+            outs = [
+                np.empty((dm, dn), dtype=np.float64),
+                np.empty((dm, dn), dtype=np.float64),
+                np.empty((dm, dn), dtype=np.float64),
+                np.empty((dm, dn), dtype=np.float64),
+                np.empty((dn, dm), dtype=np.float64),
+                np.empty((db, dn, dm), dtype=np.float64),
+                np.empty((dm, dn), dtype=np.float64),
+                np.empty((dn, dm), dtype=np.float64),
+            ]
+            rc = cu_lib.run_gacc_gpu(
+                db,
+                dm,
+                dn,
+                dk,
+                a0_v.ctypes.data_as(dp),
+                a1_v.ctypes.data_as(dp),
+                b0_v.ctypes.data_as(dp),
+                b1_v.ctypes.data_as(dp),
+                ba_v.ctypes.data_as(dp),
+                bb_v.ctypes.data_as(dp),
+                x_v.ctypes.data_as(dp),
+                y_v.ctypes.data_as(dp),
+                *(o.ctypes.data_as(dp) for o in outs),
+            )
+            assert rc == 0
+            g0 = a0_v @ b0_v
+            g1 = a1_v @ b1_v
+            np.testing.assert_allclose(
+                outs[0], 0.5 * g0 - 0.75 * g1, rtol=1e-12, atol=1e-12
+            )
+            np.testing.assert_allclose(
+                outs[1],
+                -1.5 * (x_v * y_v) + (2.0 / 3.0) * g0 + 1.25 * g1,
+                rtol=1e-12,
+                atol=1e-12,
+            )
+            np.testing.assert_allclose(
+                outs[2], (1.0 / 3.0) * x_v + g0 - 0.5 * g1, rtol=1e-12, atol=1e-12
+            )
+            np.testing.assert_allclose(
+                outs[3], x_v * x_v + g0 + g1, rtol=1e-12, atol=1e-12
+            )
+            np.testing.assert_allclose(outs[4], 0.6 * g0.T, rtol=1e-12, atol=1e-12)
+            np.testing.assert_allclose(
+                outs[5],
+                -0.5 * np.einsum("bmk,bkn->bnm", ba_v, bb_v),
+                rtol=1e-12,
+                atol=1e-12,
+            )
+            np.testing.assert_array_equal(outs[6], x_v)
+            np.testing.assert_array_equal(outs[7], outs[4])

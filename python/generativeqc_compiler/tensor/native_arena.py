@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.common.storage import (
+    AliasKind,
     BufferOp,
     BufferValue,
     MemoryEffect,
@@ -183,6 +184,7 @@ def plan_symbolic_arena(
     execution_nodes: Sequence[Node] | None = None,
     retained_nodes: Sequence[Node] = (),
     absorbed_nodes: Collection[Node] = (),
+    slot_aliases: Mapping[Node, Node] | None = None,
     storage_dtype: str = "float64",
     cross_size_reuse: bool = False,
 ) -> SymbolicArenaPlan:
@@ -241,6 +243,31 @@ def plan_symbolic_arena(
             )
     absorbed_nums = frozenset(numbers[node] for node in absorbed_set)
 
+    # Validate optional physical slot aliases (zero-copy views and in-place
+    # accumulation chains). Each aliased node shares its canonical owner's
+    # arena slot across the union of all member lifetimes via AliasKind.VIEW.
+    alias_owner_nums: dict[int, int] = {}
+    if slot_aliases:
+        for alias_node, owner_node in slot_aliases.items():
+            if alias_node not in numbers or owner_node not in numbers:
+                raise ValueError("slot alias nodes must belong to execution order")
+            if alias_node is owner_node:
+                raise ValueError("slot alias requires a distinct owner node")
+            if (
+                alias_node.op == "input"
+                or alias_node in absorbed_set
+                or alias_node in retained_set
+            ):
+                raise ValueError(
+                    "inputs, absorbed nodes, and retained nodes cannot be slot aliases"
+                )
+            if owner_node in absorbed_set or owner_node in retained_set:
+                raise ValueError("slot alias owner cannot be absorbed or retained")
+            if owner_node in slot_aliases:
+                raise ValueError("slot alias owner must be a canonical root")
+            alias_owner_nums[numbers[alias_node]] = numbers[owner_node]
+    alias_nums = frozenset(alias_owner_nums)
+
     # Expand effective reads for each materialized node transitively through any
     # absorbed producers so external inputs stay live until the fused consumer
     # finishes, while absorbed intermediates take zero arena slots.
@@ -266,7 +293,7 @@ def plan_symbolic_arena(
         for source in node.inputs:
             if numbers[source] >= number:
                 raise ValueError("arena execution order must be dependency ordered")
-        if node.op == "input" or number in absorbed_nums:
+        if node.op == "input" or number in absorbed_nums or number in alias_nums:
             continue
         if node.spec.dtype != storage_dtype:
             label = "FP64" if storage_dtype == "float64" else "FP32"
@@ -290,17 +317,32 @@ def plan_symbolic_arena(
         shapes[number] = tuple(sorted(symbols))
     # Unit capacities resolve materialized-owner lifetimes only; concrete sizes
     # never participate in the symbolic capacity or slot assignment.
-    lifetimes = analyze_lifetimes(
-        [
-            BufferValue(
-                number,
-                8,
-                "native",
-                compiler_owned=(node.op != "input" and number not in absorbed_nums),
+    buffer_values: list[BufferValue] = []
+    for number, node in enumerate(nodes):
+        if number in absorbed_nums:
+            continue
+        if number in alias_owner_nums:
+            buffer_values.append(
+                BufferValue(
+                    number,
+                    8,
+                    "native",
+                    alias=AliasKind.VIEW,
+                    alias_of=alias_owner_nums[number],
+                    compiler_owned=False,
+                )
             )
-            for number, node in enumerate(nodes)
-            if number not in absorbed_nums
-        ],
+        else:
+            buffer_values.append(
+                BufferValue(
+                    number,
+                    8,
+                    "native",
+                    compiler_owned=(node.op != "input"),
+                )
+            )
+    lifetimes = analyze_lifetimes(
+        buffer_values,
         [
             BufferOp(
                 number,
@@ -315,37 +357,57 @@ def plan_symbolic_arena(
             dict.fromkeys(numbers[node] for node in program.outputs.values())
         ),
     )
+    first_write = {item.owner: item.first_phase - 1 for item in lifetimes.ranges}
     last_use = {item.owner: item.last_phase - 1 for item in lifetimes.ranges}
 
     releases: dict[int, list[int]] = defaultdict(list)
     available: dict[tuple[str, ...], list[int]] = defaultdict(list)
     slots: list[tuple[str, ...]] = []
     node_slots: dict[int, int] = {}
+    owner_slots: dict[int, int] = {}
     for node in retained_nodes:
         number = numbers.get(node)
         if number is None or node.op == "input" or number in node_slots:
             raise ValueError("invalid retained native arena node")
-        node_slots[number] = len(slots)
-        slots.append(shapes[number])
-    for number, node in enumerate(nodes):
-        for slot in releases[number]:
-            available[slots[slot]].append(slot)
-        if node.op == "input" or number in absorbed_nums or number in node_slots:
-            continue
-        shape = shapes[number]
-        if available[shape]:
-            slot = available[shape].pop()
-        else:
-            slot = len(slots)
-            slots.append(shape)
+        slot = len(slots)
         node_slots[number] = slot
-        releases[last_use[number] + 1].append(slot)
+        owner_slots[number] = slot
+        slots.append(shapes[number])
+
+    allocations_at: dict[int, list[int]] = defaultdict(list)
+    for number, node in enumerate(nodes):
+        if (
+            node.op == "input"
+            or number in absorbed_nums
+            or number in alias_nums
+            or number in owner_slots
+        ):
+            continue
+        allocations_at[first_write[number]].append(number)
+
+    for phase in range(len(nodes)):
+        for slot in releases[phase]:
+            available[slots[slot]].append(slot)
+        for owner in allocations_at.get(phase, ()):
+            shape = shapes[owner]
+            if available[shape]:
+                slot = available[shape].pop()
+            else:
+                slot = len(slots)
+                slots.append(shape)
+            owner_slots[owner] = slot
+            node_slots[owner] = slot
+            releases[last_use[owner] + 1].append(slot)
+
+    for alias_num, owner_num in alias_owner_nums.items():
+        if owner_num in owner_slots:
+            node_slots[alias_num] = owner_slots[owner_num]
 
     capacities = tuple((shape,) for shape in slots)
     if cross_size_reuse and not retained_nodes:
         intervals: dict[int, list[tuple[int, int]]] = defaultdict(list)
-        for number, slot in node_slots.items():
-            intervals[slot].append((number, last_use[number]))
+        for owner, slot in owner_slots.items():
+            intervals[slot].append((first_write[owner], last_use[owner]))
         # Place highest-rank symbolic slots first and prefer groups whose
         # existing shapes already match or symbolically dominate the incoming
         # shape (for all non-empty extents >= 1), then same-rank groups. This
