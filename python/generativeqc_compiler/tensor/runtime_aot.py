@@ -1864,27 +1864,32 @@ def _emit_cpu_node(
             ]
         else:
             g_count = len(perm)
+            g_vars = [f"aot_g{g}" for g in range(g_count)]
+            g_decls = [
+                f"    const std::size_t {var} = {dim};"
+                for var, dim in zip(g_vars, group_dims, strict=True)
+            ]
             if perm[-1] == g_count - 1:
                 # Innermost group is contiguous in both source and destination:
                 # copy entire inner rows with std::copy_n (vectorized memcpy)
                 # instead of scalar element-by-element loops.
                 outer_count = g_count - 1
-                inner_dim = group_dims[-1]
-                outer_dims = group_dims[:-1]
+                inner_var = g_vars[-1]
+                outer_vars = g_vars[:-1]
                 out_coords = [f"c{axis}" for axis in range(outer_count)]
                 src_outer_coords = [""] * outer_count
                 src_outer_dims = [""] * outer_count
                 for out_axis, src_axis in enumerate(perm[:-1]):
                     src_outer_coords[src_axis] = out_coords[out_axis]
-                    src_outer_dims[src_axis] = outer_dims[out_axis]
+                    src_outer_dims[src_axis] = outer_vars[out_axis]
                 src_row = _flat_dims_coords_expr(src_outer_coords, src_outer_dims)
                 lines.append(f"  if ({size}) {{")
-                lines.append(f"    const std::size_t aot_inner = {inner_dim};")
+                lines += g_decls
                 lines += _emit_nested_loops(
-                    outer_dims,
+                    outer_vars,
                     out_coords,
                     [
-                        f"std::copy_n({names[src]} + ({src_row}) * aot_inner, aot_inner, {out_ptr} + flat * aot_inner);"
+                        f"std::copy_n({names[src]} + ({src_row}) * {inner_var}, {inner_var}, {out_ptr} + flat * {inner_var});"
                     ],
                     base_indent="    ",
                     track_flat=True,
@@ -1898,11 +1903,12 @@ def _emit_cpu_node(
                 src_dims = [""] * g_count
                 for out_axis, src_axis in enumerate(perm):
                     src_coords[src_axis] = out_coords[out_axis]
-                    src_dims[src_axis] = group_dims[out_axis]
+                    src_dims[src_axis] = g_vars[out_axis]
                 src_idx = _flat_dims_coords_expr(src_coords, src_dims)
                 lines.append(f"  if ({size}) {{")
+                lines += g_decls
                 lines += _emit_nested_loops(
-                    group_dims,
+                    g_vars,
                     out_coords,
                     [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
                     base_indent="    ",
@@ -2900,6 +2906,8 @@ def _emit_cuda_helpers(*, include_scaled_bilinear: bool) -> list[str]:
         "    for (std::size_t c = threadIdx.x; c < inner; c += 256U) sum += row_ptr[c];",
         "    const double block_sum = block_reduce_sum_256(sum);",
         "    if (threadIdx.x == 0U) dst[row] = block_sum;",
+        "    // Synchronize before the next grid-stride iteration reuses block_reduce_sum_256's shared warp_sums.",
+        "    __syncthreads();",
         "  }",
         "}",
         "// Coalesced reduction over leading contiguous axes: (outer, inner) -> (inner).",
@@ -3339,6 +3347,7 @@ def _emit_cuda_node(
         # when n fits in uint32 (avoids emulated 64-bit integer divisions).
         body = [
             f"static __global__ void {kname}(const double* __restrict__ a0, double* __restrict__ out, std::size_t n, {g_params}) {{",
+            f"  (void){g_vars[0]};",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
             "  if (n <= 0xffff0000U) {",

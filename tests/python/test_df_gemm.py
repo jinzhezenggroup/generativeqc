@@ -267,3 +267,31 @@ def test_unavoidable_output_transpose_aligns_group_order_to_eliminate_input_pack
         atol=2e-13,
         rtol=0,
     )
+
+
+def test_shared_pair_different_output_orientations_preserves_cse() -> None:
+    """Two contractions of the same operands in swapped orientations share one GEMM."""
+    from generativeqc_compiler.tensor.optimize import optimize
+
+    dimensions = {"i": 3, "j": 4, "k": 5}
+    left = _operand("left", "ik", dimensions)
+    right = _operand("right", "kj", dimensions)
+    source = Program(
+        {
+            "ij": einsum("ik,kj->ij", left, right),
+            "ji": einsum("ik,kj->ji", left, right),
+        }
+    )
+    packed = optimize(pack_df_contractions(source))
+    # CSE must keep a single GEMM contraction plus one transpose, never two GEMMs.
+    assert sum(node.op == "einsum" for node in packed.live_nodes) == 1
+    assert sum(node.op == "transpose" for node in packed.live_nodes) == 1
+    rng = np.random.default_rng(2107)
+    feeds = {
+        "left": rng.normal(size=left.spec.shape),
+        "right": rng.normal(size=right.spec.shape),
+    }
+    res = execute(packed, feeds).outputs
+    ref = np.einsum("ik,kj->ij", feeds["left"], feeds["right"])
+    np.testing.assert_allclose(res["ij"], ref, atol=2e-13, rtol=0)
+    np.testing.assert_allclose(res["ji"], ref.T, atol=2e-13, rtol=0)

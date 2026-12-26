@@ -11,7 +11,7 @@ from fractions import Fraction
 from string import ascii_letters
 
 from generativeqc_compiler.tensor import Node, Program, einsum, optimize
-from generativeqc_compiler.tensor.cuda_gemm import gemm_contract
+from generativeqc_compiler.tensor.cuda_gemm import GemmContract, gemm_contract
 from generativeqc_compiler.tensor.ir import _infer, transpose
 
 
@@ -55,28 +55,50 @@ def pack_df_contractions(program: Program, *, allow_batch: bool = False) -> Prog
     spin/orbital symmetry or remove a contraction label from shape equality.
     """
 
-    # Pre-scan binary GEMM contractions keyed by (a_base, b_base, shared_axis_pairs)
-    # so we never break CSE deduplication between two contractions that compute
-    # the exact same tensor product in different output orientations (where
-    # sharing one O(N^3) GEMM + a cheap transpose beats running two GEMMs).
-    def _contraction_key(
+    # Pre-scan binary GEMM contractions keyed by
+    # (a_base, b_base, batch_pairs, k_pairs) with canonical base-operand output
+    # coordinates so we never break CSE deduplication between two contractions
+    # that compute the exact same tensor product in different output
+    # orientations (where sharing one O(N^3) GEMM + a cheap transpose beats
+    # running two GEMMs), while avoiding false collisions between batch vs k
+    # axes or alpha-renumbered labels for the same output orientation.
+    def _contraction_key_and_orientation(
         lhs: Node,
         rhs: Node,
-        a_labels: tuple[int, ...],
-        b_labels: tuple[int, ...],
-    ) -> tuple[Node, Node, tuple[tuple[int, int], ...]]:
-        a_base, a_raw = _unwrap_transpose(lhs, a_labels)
-        b_base, b_raw = _unwrap_transpose(rhs, b_labels)
-        shared = tuple(
-            (ia, ib)
-            for ia, la in enumerate(a_raw)
-            for ib, lb in enumerate(b_raw)
-            if la == lb
+        contract: GemmContract,
+    ) -> tuple[
+        tuple[
+            Node,
+            Node,
+            tuple[tuple[int, int], ...],
+            tuple[tuple[int, int], ...],
+        ],
+        tuple[tuple[int, int], ...],
+    ]:
+        a_base, a_raw = _unwrap_transpose(lhs, contract.a_labels)
+        b_base, b_raw = _unwrap_transpose(rhs, contract.b_labels)
+        batch_set = set(contract.batch_labels)
+        k_set = set(contract.k_labels)
+        a_pos = {lbl: idx for idx, lbl in enumerate(a_raw)}
+        b_pos = {lbl: idx for idx, lbl in enumerate(b_raw)}
+        batch_pairs = tuple(
+            (a_pos[lbl], b_pos[lbl]) for lbl in a_raw if lbl in batch_set
         )
-        return (a_base, b_base, shared)
+        k_pairs = tuple((a_pos[lbl], b_pos[lbl]) for lbl in a_raw if lbl in k_set)
+        out_coords = tuple(
+            (0, a_pos[lbl]) if lbl in a_pos else (1, b_pos[lbl])
+            for lbl in contract.output_labels
+        )
+        return (a_base, b_base, batch_pairs, k_pairs), out_coords
 
     pair_orientations: dict[
-        tuple[Node, Node, tuple[tuple[int, int], ...]], set[tuple[int, ...]]
+        tuple[
+            Node,
+            Node,
+            tuple[tuple[int, int], ...],
+            tuple[tuple[int, int], ...],
+        ],
+        set[tuple[tuple[int, int], ...]],
     ] = {}
     for node in program.dependency_order:
         contract = gemm_contract(node)
@@ -88,10 +110,10 @@ def pack_df_contractions(program: Program, *, allow_batch: bool = False) -> Prog
             or not contract.k_labels
         ):
             continue
-        key = _contraction_key(
-            node.inputs[0], node.inputs[1], contract.a_labels, contract.b_labels
+        key, out_coords = _contraction_key_and_orientation(
+            node.inputs[0], node.inputs[1], contract
         )
-        pair_orientations.setdefault(key, set()).add(contract.output_labels)
+        pair_orientations.setdefault(key, set()).add(out_coords)
 
     mapped: dict[Node, Node] = {}
     for node in program.dependency_order:
@@ -133,8 +155,8 @@ def pack_df_contractions(program: Program, *, allow_batch: bool = False) -> Prog
         direct_out = out_labels == contract.c_order
         swapped_out = out_labels == batch_labels + n_labels + m_labels
 
-        orig_key = _contraction_key(
-            node.inputs[0], node.inputs[1], contract.a_labels, contract.b_labels
+        orig_key, _ = _contraction_key_and_orientation(
+            node.inputs[0], node.inputs[1], contract
         )
         shared_pair = len(pair_orientations.get(orig_key, ())) > 1
         if shared_pair:
