@@ -2488,41 +2488,28 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
                                                          : cudaErrorUnknown;
   };
   const auto build_commutator_residual = [&]() -> generativeqc_status {
-    // [F, P]S is evaluated as four O(N^3) products.  `temporary` and
-    // `eigensystem` are iteration scratch at this point: the former holds the
-    // first product until it is folded into `residual`, while the latter is
-    // overwritten before DIIS uses it as its effective-Fock output.  Keeping
-    // the products in separate launches also lets the existing cuBLAS
-    // strided-batched wrapper handle RHF and interleaved UHF layouts alike.
+    // F, D, and S are symmetric on every SCF iteration, so
+    // F D S - S D F = (F D S) - (F D S)^T. Computing A = (F D) S in two O(N^3)
+    // products followed by O(N^2) antisymmetrization halves commutator GEMM
+    // work while reusing `eigensystem` and `temporary` iteration scratch.
     generativeqc_status product_status = GENERATIVEQC_STATUS_SUCCESS;
     if (unrestricted) {
-      product_status = multiply_spin_matrices(fock, true, false, density, true, temporary);
+      product_status = multiply_spin_matrices(fock, true, false, density, true, eigensystem);
       if (product_status == GENERATIVEQC_STATUS_SUCCESS) {
-        product_status = multiply_spin_matrices(temporary, true, false, overlap, false, residual);
-      }
-      if (product_status == GENERATIVEQC_STATUS_SUCCESS) {
-        product_status = multiply_spin_matrices(overlap, false, false, density, true, eigensystem);
-      }
-      if (product_status == GENERATIVEQC_STATUS_SUCCESS) {
-        product_status = multiply_spin_matrices(eigensystem, true, false, fock, true, temporary);
+        product_status =
+            multiply_spin_matrices(eigensystem, true, false, overlap, false, temporary);
       }
     } else {
-      product_status = multiply_matrices(fock, false, density, temporary);
+      product_status = multiply_matrices(fock, false, density, eigensystem);
       if (product_status == GENERATIVEQC_STATUS_SUCCESS) {
-        product_status = multiply_matrices(temporary, false, overlap, residual);
-      }
-      if (product_status == GENERATIVEQC_STATUS_SUCCESS) {
-        product_status = multiply_matrices(overlap, false, density, eigensystem);
-      }
-      if (product_status == GENERATIVEQC_STATUS_SUCCESS) {
-        product_status = multiply_matrices(eigensystem, false, fock, temporary);
+        product_status = multiply_matrices(eigensystem, false, overlap, temporary);
       }
     }
     if (product_status != GENERATIVEQC_STATUS_SUCCESS) return product_status;
-    launch_subtract_matrix_batches_kernel(
-        blocks_for(spin_matrix_elements), threads, 0, resources.stream_,
-        static_cast<std::int32_t>(batch_size), static_cast<std::int32_t>(spin_count),
-        static_cast<std::int32_t>(nbf), temporary, active, residual);
+    launch_antisymmetrize_matrix_batches_kernel(
+        resources.stream_, static_cast<std::int32_t>(batch_size),
+        static_cast<std::int32_t>(spin_count), static_cast<std::int32_t>(nbf), temporary,
+        matrix_size, active, residual, matrix_size);
     return cuda_status(cudaPeekAtLastError());
   };
   // DIIS history and the orbital/density proposal have finished with this
