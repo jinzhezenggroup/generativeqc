@@ -63,11 +63,10 @@ __device__ inline LowOrderPairExpansion<Scalar> make_low_order_pair_expansion(
   constexpr unsigned PairOrder = FirstShellAngular + SecondShellAngular;
   static_assert(PairOrder <= 2);
   LowOrderPairExpansion<Scalar> expansion;
-  const double inverse_two_exponent = 0.5 / exponent;
-
   if constexpr (PairOrder == 0) {
     expansion.terms[0] = {0U, scalar<Scalar>(1.0)};
   } else {
+    const double inverse_two_exponent = 0.5 / exponent;
     unsigned derivative_states[2];
     Scalar shifts[2];
     unsigned quantum_count = 0;
@@ -153,11 +152,10 @@ make_third_order_pair_expansion(double exponent, const Vec3<Scalar>& product,
   static_assert(PairOrder <= 3);
   constexpr unsigned QuantumStorage = PairOrder == 0 ? 1 : PairOrder;
   ThirdOrderPairExpansion<PairOrder, Scalar> expansion;
-  const double inverse_two_exponent = 0.5 / exponent;
-
   if constexpr (PairOrder == 0) {
     expansion.terms[0] = {0U, scalar<Scalar>(1.0)};
   } else {
+    const double inverse_two_exponent = 0.5 / exponent;
     unsigned derivative_states[QuantumStorage];
     Scalar shifts[QuantumStorage];
     unsigned quantum_count = 0;
@@ -308,6 +306,9 @@ __device__ inline void fill_shell_pair_hermite_geometry(
     coefficients.data[item] = scalar<Scalar>(0.0);
   }
   coefficients.at(0, 0, 0) = base;
+  if constexpr (FirstAngular == 0 && SecondAngular == 0) {
+    return;
+  }
   const Scalar pa = product - center_a;
   const Scalar pb = product - center_b;
   const double inverse_two_p = 0.5 / p;

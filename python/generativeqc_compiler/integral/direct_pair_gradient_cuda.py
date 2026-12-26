@@ -119,20 +119,23 @@ __device__ inline HighOrderPairGradientGeometry<PairOrder> make_high_order_pair_
   HighOrderPairGradientGeometry<PairOrder> geometry{};
   if constexpr (PairOrder != 0) {
     const double exponent = alpha + beta;
+    const double inv_exponent = 1.0 / exponent;
+    const double alpha_fraction = alpha * inv_exponent;
+    const double first_shift_gradient = alpha_fraction - 1.0;
     const Vec3<double> product = product_center(alpha, first, beta, second);
-    geometry.inverse_two_exponent = 0.5 / exponent;
+    geometry.inverse_two_exponent = 0.5 * inv_exponent;
     unsigned quantum_count = 0;
     for (int axis = 0; axis < 3; ++axis) {
       for (unsigned quantum = 0; quantum < angular_axis(angular_first, axis); ++quantum) {
         geometry.axes[quantum_count] = static_cast<unsigned>(axis);
         geometry.shifts[quantum_count] = vec_axis(product, axis) - vec_axis(first, axis);
-        geometry.first_center_shift_gradients[quantum_count] = alpha / exponent - 1.0;
+        geometry.first_center_shift_gradients[quantum_count] = first_shift_gradient;
         ++quantum_count;
       }
       for (unsigned quantum = 0; quantum < angular_axis(angular_second, axis); ++quantum) {
         geometry.axes[quantum_count] = static_cast<unsigned>(axis);
         geometry.shifts[quantum_count] = vec_axis(product, axis) - vec_axis(second, axis);
-        geometry.first_center_shift_gradients[quantum_count] = alpha / exponent;
+        geometry.first_center_shift_gradients[quantum_count] = alpha_fraction;
         ++quantum_count;
       }
     }
@@ -284,7 +287,12 @@ __device__ inline void primitive_eri_order456_gradient(
   const double q = gamma + delta;
   const double mu = alpha * beta / p;
   const double nu = gamma * delta / q;
-  const double rho = p * q / (p + q);
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+  const double inv_sqrt_pq = rsqrt(p + q);
+#else
+  const double inv_sqrt_pq = 1.0 / sqrt(p + q);
+#endif
+  const double rho = p * q * (inv_sqrt_pq * inv_sqrt_pq);
   const Vec3<double> product_p = product_center(alpha, first, beta, second);
   const Vec3<double> product_q = product_center(gamma, third, delta, fourth);
   const Vec3<double> product_difference{
@@ -310,7 +318,7 @@ __device__ inline void primitive_eri_order456_gradient(
       return;
     }
   } else {
-    boys_values<AngularOrder + 1>(rho * distance_squared(product_p, product_q), boys);
+    boys_values<AngularOrder + 1, double, true>(rho * distance_squared(product_p, product_q), boys);
   }
   const HighOrderCoulombWorkspace<CoulombOrder> coulomb_workspace =
       make_high_order_coulomb_workspace<CoulombOrder>(rho, product_difference);
@@ -373,7 +381,7 @@ __device__ inline void primitive_eri_order456_gradient(
 
   const double pair_decay =
       exp(-mu * distance_squared(first, second) - nu * distance_squared(third, fourth));
-  const double prefactor = 2.0 * pow(kPi, 2.5) / (p * q * sqrt(p + q)) * pair_decay;
+  const double prefactor = 34.986836655249725694 * inv_sqrt_pq / (p * q) * pair_decay;
   for (unsigned center = 0; center < 3; ++center) {
     for (int coordinate = 0; coordinate < 3; ++coordinate) {
       double decay_derivative = 0.0;
@@ -461,15 +469,16 @@ __device__ inline CartesianQuartetGradient contracted_eri_cartesian_source_order
   CartesianQuartetGradient result{};
   for (std::int64_t a = batch.shell_primitive_offsets[slots[0].shell];
        a < batch.shell_primitive_offsets[slots[0].shell + 1]; ++a) {
+    const double coeff_a = angular_coefficient * batch.primitive_coefficients[a];
     for (std::int64_t b = batch.shell_primitive_offsets[slots[1].shell];
          b < batch.shell_primitive_offsets[slots[1].shell + 1]; ++b) {
+      const double coeff_ab = coeff_a * batch.primitive_coefficients[b];
       for (std::int64_t c = batch.shell_primitive_offsets[slots[2].shell];
            c < batch.shell_primitive_offsets[slots[2].shell + 1]; ++c) {
+        const double coeff_abc = coeff_ab * batch.primitive_coefficients[c];
         for (std::int64_t d = batch.shell_primitive_offsets[slots[3].shell];
              d < batch.shell_primitive_offsets[slots[3].shell + 1]; ++d) {
-          const double weight = angular_coefficient * batch.primitive_coefficients[a] *
-                                batch.primitive_coefficients[b] * batch.primitive_coefficients[c] *
-                                batch.primitive_coefficients[d];
+          const double weight = coeff_abc * batch.primitive_coefficients[d];
           double primitive_gradient[4][3];
           if (first_pair_order == 4) {
             primitive_eri_order456_gradient<4, 0, LongRange>(
@@ -563,15 +572,16 @@ __device__ inline CartesianQuartetGradient contracted_eri_cartesian_source_order
   CartesianQuartetGradient result{};
   for (std::int64_t a = batch.shell_primitive_offsets[slots[0].shell];
        a < batch.shell_primitive_offsets[slots[0].shell + 1]; ++a) {
+    const double coeff_a = angular_coefficient * batch.primitive_coefficients[a];
     for (std::int64_t b = batch.shell_primitive_offsets[slots[1].shell];
          b < batch.shell_primitive_offsets[slots[1].shell + 1]; ++b) {
+      const double coeff_ab = coeff_a * batch.primitive_coefficients[b];
       for (std::int64_t c = batch.shell_primitive_offsets[slots[2].shell];
            c < batch.shell_primitive_offsets[slots[2].shell + 1]; ++c) {
+        const double coeff_abc = coeff_ab * batch.primitive_coefficients[c];
         for (std::int64_t d = batch.shell_primitive_offsets[slots[3].shell];
              d < batch.shell_primitive_offsets[slots[3].shell + 1]; ++d) {
-          const double weight = angular_coefficient * batch.primitive_coefficients[a] *
-                                batch.primitive_coefficients[b] * batch.primitive_coefficients[c] *
-                                batch.primitive_coefficients[d];
+          const double weight = coeff_abc * batch.primitive_coefficients[d];
           double primitive_gradient[4][3];
           if (first_pair_order == 5) {
             primitive_eri_order456_gradient<5, 0, LongRange>(
@@ -665,15 +675,16 @@ __device__ inline CartesianQuartetGradient contracted_eri_cartesian_source_order
   CartesianQuartetGradient result{};
   for (std::int64_t a = batch.shell_primitive_offsets[slots[0].shell];
        a < batch.shell_primitive_offsets[slots[0].shell + 1]; ++a) {
+    const double coeff_a = angular_coefficient * batch.primitive_coefficients[a];
     for (std::int64_t b = batch.shell_primitive_offsets[slots[1].shell];
          b < batch.shell_primitive_offsets[slots[1].shell + 1]; ++b) {
+      const double coeff_ab = coeff_a * batch.primitive_coefficients[b];
       for (std::int64_t c = batch.shell_primitive_offsets[slots[2].shell];
            c < batch.shell_primitive_offsets[slots[2].shell + 1]; ++c) {
+        const double coeff_abc = coeff_ab * batch.primitive_coefficients[c];
         for (std::int64_t d = batch.shell_primitive_offsets[slots[3].shell];
              d < batch.shell_primitive_offsets[slots[3].shell + 1]; ++d) {
-          const double weight = angular_coefficient * batch.primitive_coefficients[a] *
-                                batch.primitive_coefficients[b] * batch.primitive_coefficients[c] *
-                                batch.primitive_coefficients[d];
+          const double weight = coeff_abc * batch.primitive_coefficients[d];
           double primitive_gradient[4][3];
           if (first_pair_order == 6) {
             primitive_eri_order456_gradient<6, 0, LongRange, SpatialReuse>(
