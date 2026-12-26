@@ -393,3 +393,52 @@ def test_native_generator_is_only_a_domain_binding(
             },
         )
     ]
+
+
+def test_cross_size_arena_packs_high_rank_slots_together_before_low_rank() -> None:
+    """Descending-rank symbolic merging avoids pairing a 4D slot with a 1D slot."""
+    occ = Index("i", IndexSpace("occ", "occupied", 2))
+    vir = Index("a", IndexSpace("vir", "virtual", 4))
+    vir2 = Index("b", IndexSpace("vir", "virtual", 4))
+    v1 = input_tensor("v1", TensorSpec((vir,), role="input"))
+    t_ovv = input_tensor("t_ovv", TensorSpec((occ, vir, vir2), role="input"))
+    t_vvo = input_tensor("t_vvo", TensorSpec((vir, vir2, occ), role="input"))
+
+    # Slot 0: 1D (vir,) created first, overlaps with first 3D tensor.
+    s1d_a = multiply(v1, v1)
+    # Slot 1: 3D (occ, vir, vir) created second, dies before second 3D tensor.
+    s3d_a = multiply(t_ovv, t_ovv)
+    # Force s1d_a and s3d_a to both be live, then retire s3d_a and s1d_a.
+    bridge = einsum("iab,a->i", s3d_a, s1d_a)
+    # Slot 2: 3D (aux, vir, vir) created after both retired (distinct symbolic
+    # shape so same-shape reuse does not already fold it).
+    aux = Index("q", IndexSpace("aux", "auxiliary", 5))
+    t_qvv = input_tensor("t_qvv", TensorSpec((aux, vir, vir2), role="input"))
+    s3d_b = einsum("qab,i->qab", t_qvv, bridge)
+    # Keep a distinct 1D output consumer so s3d_b is not an output.
+    out = einsum("qab,abi->q", s3d_b, t_vvo)
+    program = Program({"out": out})
+
+    base = plan_symbolic_arena(
+        program, dimension_symbol=_symbol, cross_size_reuse=False
+    )
+    packed = plan_symbolic_arena(
+        program, dimension_symbol=_symbol, cross_size_reuse=True
+    )
+    # Both 3D tensors (occ, vir, vir) and (aux, vir, vir) must coalesce into a
+    # single high-rank slot rather than letting s3d_b inflate the 1D slot.
+    nodes = program.live_nodes
+    assert (
+        packed.node_slots[nodes.index(s3d_a)] == packed.node_slots[nodes.index(s3d_b)]
+    )
+    extents = {"occ": 20, "vir": 80, "aux": 100}
+
+    def total_elems(plan: SymbolicArenaPlan) -> int:
+        return sum(
+            max(int(np.prod([extents[sym] for sym in shape] or [1])) for shape in slot)
+            for slot in plan.slots
+        )
+
+    assert total_elems(packed) < total_elems(base)
+    # Strict dominance: only ONE 3D-scale slot (~100*80*80 = 640_000), not two.
+    assert total_elems(packed) < 700_000
