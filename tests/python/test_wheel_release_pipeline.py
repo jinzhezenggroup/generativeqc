@@ -389,7 +389,7 @@ def test_workflow_job_env_forbids_disallowed_github_contexts() -> None:
         doc = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
         for job_name, job in (doc.get("jobs") or {}).items():
             for env_key, env_val in (job.get("env") or {}).items():
-                for expr in re.findall(r"\$\{\{(.*?)\}\}", str(env_val), re.S):
+                for expr in re.findall(r"\$\{\{(.*?)\}\}", str(env_val), re.DOTALL):
                     for match in re.finditer(
                         r"(?<![.\w])([a-zA-Z_][a-zA-Z0-9_]*)\s*\.", expr
                     ):
