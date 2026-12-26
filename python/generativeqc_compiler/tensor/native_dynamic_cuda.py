@@ -12,6 +12,7 @@ import typing
 from dataclasses import replace
 from hashlib import sha256
 
+from .cuda_gemm import gemm_contract
 from .iteration_reuse import IterationReusePlan, invariant_frontier
 from .lowering import TensorLoweringAdapter
 from .native_arena import analyze_native_copy_roundtrips
@@ -22,8 +23,6 @@ from .native_dynamic_common import (
     device_size_expr,
     dim_expr,
     execution_nodes,
-    flat_coords,
-    flat_index,
     fraction_literal,
     label_dims,
     occupied_pair_declaration,
@@ -155,6 +154,882 @@ def _float32_native_source(source: str) -> str:
     return re.sub(r"(?<![\w.])(\d+\.0)(?![\w.])", r"\1f", source)
 
 
+def _is_unit_coeff(pair: typing.Sequence[int]) -> bool:
+    """Return True when an exact rational `(num, den)` equals +1."""
+    return pair[1] != 0 and pair[0] == pair[1]
+
+
+def _is_neg_unit_coeff(pair: typing.Sequence[int]) -> bool:
+    """Return True when an exact rational `(num, den)` equals -1."""
+    return pair[1] != 0 and pair[0] == -pair[1]
+
+
+def _dim_product_expr(dims: typing.Sequence[str]) -> str:
+    """Return an unchecked device product expression over symbolic extent names."""
+    if not dims:
+        return "1"
+    return "*".join(dims)
+
+
+def _linear_offset_expr(
+    terms: typing.Sequence[tuple[str, str]],
+    *,
+    base: str = "",
+) -> str:
+    """Assemble a minimal linear index expression from `(coord, stride)` terms."""
+    parts: list[str] = []
+    if base and base != "0":
+        parts.append(base)
+    for coord, stride in terms:
+        if coord == "0":
+            continue
+        parts.append(coord if stride == "1" else f"{coord}*{stride}")
+    return "+".join(parts) if parts else "0"
+
+
+def _operand_strides(
+    spec_dims: typing.Sequence[str],
+    prefix: str,
+    used_axes: typing.Collection[int],
+    *,
+    indent: str = "  ",
+    index_type: str = "std::size_t",
+) -> tuple[list[str], dict[int, str]]:
+    """Build hoisted row-major stride declarations for only the referenced axes.
+
+    Axes whose suffix product is 1 or a single dimension expression require no
+    extra temporary; multi-factor suffix products are chained bottom-up so every
+    emitted stride variable is referenced at least once.
+    """
+    rank = len(spec_dims)
+    used = set(used_axes)
+    decls: list[str] = []
+    exprs: dict[int, str] = {}
+    if not used or rank == 0:
+        return decls, exprs
+    min_used = min(used)
+    # Build bottom-up only for multi-factor suffixes at or above min_used.
+    last_declared_axis: int | None = None
+    for axis in reversed(range(min_used, rank)):
+        tail = spec_dims[axis + 1 :]
+        if not tail:
+            if axis in used:
+                exprs[axis] = "1"
+        elif len(tail) == 1:
+            if axis in used:
+                exprs[axis] = tail[0]
+        elif axis in used:
+            var = f"{prefix}_s{axis}"
+            if last_declared_axis is not None:
+                mid = spec_dims[axis + 1 : last_declared_axis + 1]
+                rhs = "*".join((*mid, f"{prefix}_s{last_declared_axis}"))
+            else:
+                rhs = _dim_product_expr(tail)
+            decls.append(f"{indent}const {index_type} {var}={rhs};")
+            exprs[axis] = var
+            last_declared_axis = axis
+    return decls, exprs
+
+
+def _emit_coord_decode(
+    flat_expr: str,
+    dims: typing.Sequence[str],
+    var_names: typing.Sequence[str],
+    used: typing.Collection[int],
+    *,
+    indent: str,
+    tag: str = "",
+    hoist_indent: str = "  ",
+    index_type: str = "std::size_t",
+) -> tuple[list[str], list[str]]:
+    """Decode row-major coordinates with at most `(rank - 1)` integer divisions.
+
+    Unused leading/trailing/interior axes are collapsed into single hoisted
+    divisor products, and each active step uses a combined `q = rem / d;
+    c = rem - q * d` pair instead of separate `%` and `/` operations.
+    """
+    rank = len(dims)
+    used_sorted = sorted(set(used))
+    if not used_sorted:
+        return [], []
+    if rank == 1:
+        return [], [f"{indent}const {index_type} {var_names[0]}={flat_expr};"]
+
+    first_used = used_sorted[0]
+    last_used = used_sorted[-1]
+    hoisted: list[str] = []
+
+    if first_used == last_used:
+        flat_arg = flat_expr if flat_expr.isidentifier() else f"({flat_expr})"
+        axis = first_used
+        tail = dims[axis + 1 :]
+        if not tail:
+            return [], [
+                f"{indent}const {index_type} {var_names[axis]}={flat_arg}%{dims[axis]};"
+            ]
+        if len(tail) == 1:
+            divisor = tail[0]
+        else:
+            divisor = f"{tag}tail_s"
+            hoisted.append(
+                f"{hoist_indent}const {index_type} {divisor}={_dim_product_expr(tail)};"
+            )
+        if axis == 0:
+            return hoisted, [
+                f"{indent}const {index_type} {var_names[0]}={flat_arg}/{divisor};"
+            ]
+        return hoisted, [
+            f"{indent}const {index_type} {var_names[axis]}=({flat_arg}/{divisor})%{dims[axis]};"
+        ]
+
+    rem_var = f"{tag}rem"
+    lines: list[str] = [f"{indent}{index_type} {rem_var}={flat_expr};"]
+    if last_used < rank - 1:
+        tail = dims[last_used + 1 :]
+        if len(tail) == 1:
+            lines.append(f"{indent}{rem_var}/={tail[0]};")
+        else:
+            div_var = f"{tag}tail_s"
+            hoisted.append(
+                f"{hoist_indent}const {index_type} {div_var}={_dim_product_expr(tail)};"
+            )
+            lines.append(f"{indent}{rem_var}/={div_var};")
+
+    for idx in reversed(range(len(used_sorted))):
+        axis = used_sorted[idx]
+        if idx == 0:
+            if axis == 0:
+                lines.append(f"{indent}const {index_type} {var_names[0]}={rem_var};")
+            else:
+                lines.append(
+                    f"{indent}const {index_type} {var_names[axis]}={rem_var}%{dims[axis]};"
+                )
+        else:
+            prev_used = used_sorted[idx - 1]
+            dim = dims[axis]
+            q_var = f"{tag}q{axis}"
+            lines.append(f"{indent}const {index_type} {q_var}={rem_var}/{dim};")
+            lines.append(
+                f"{indent}const {index_type} {var_names[axis]}={rem_var}-{q_var}*{dim};"
+            )
+            gap = dims[prev_used + 1 : axis]
+            if not gap:
+                lines.append(f"{indent}{rem_var}={q_var};")
+            elif len(gap) == 1:
+                lines.append(f"{indent}{rem_var}={q_var}/{gap[0]};")
+            else:
+                gap_var = f"{tag}gap_s{axis}"
+                hoisted.append(
+                    f"{hoist_indent}const {index_type} {gap_var}={_dim_product_expr(gap)};"
+                )
+                lines.append(f"{indent}{rem_var}={q_var}/{gap_var};")
+    return hoisted, lines
+
+
+def _contiguous_slice_pos(
+    sub_labels: typing.Sequence[int],
+    full_labels: typing.Sequence[int],
+) -> int | None:
+    """Return start index if `sub_labels` occurs contiguously in `full_labels`."""
+    sub_len = len(sub_labels)
+    if sub_len == 0 or sub_len > len(full_labels):
+        return None
+    sub_tuple = tuple(sub_labels)
+    for start in range(len(full_labels) - sub_len + 1):
+        if tuple(full_labels[start : start + sub_len]) == sub_tuple:
+            return start
+    return None
+
+
+def _collapse_transpose_axes(
+    out_dims: typing.Sequence[str],
+    axes: typing.Sequence[int],
+) -> tuple[list[str], list[int]]:
+    """Merge maximal contiguous axis runs in a transpose permutation.
+
+    Adjacent output axes `(k, k + 1)` with `axes[k + 1] == axes[k] + 1` stay
+    contiguous in both source and destination memory, reducing effective rank
+    and integer divisions without changing any element mapping.
+    """
+    rank = len(axes)
+    if rank == 0:
+        return [], []
+    runs: list[tuple[int, list[str]]] = []
+    cur_src_start = axes[0]
+    cur_src_last = axes[0]
+    cur_dims = [out_dims[0]]
+    for out_axis in range(1, rank):
+        src_axis = axes[out_axis]
+        if src_axis == cur_src_last + 1:
+            cur_src_last = src_axis
+            cur_dims.append(out_dims[out_axis])
+        else:
+            runs.append((cur_src_start, cur_dims))
+            cur_src_start = src_axis
+            cur_src_last = src_axis
+            cur_dims = [out_dims[out_axis]]
+    runs.append((cur_src_start, cur_dims))
+    sorted_starts = sorted(start for start, _ in runs)
+    src_rank_of = {start: idx for idx, start in enumerate(sorted_starts)}
+    group_dims = [_dim_product_expr(dims) for _, dims in runs]
+    collapsed_perm = [src_rank_of[start] for start, _ in runs]
+    return group_dims, collapsed_perm
+
+
+def _emit_transpose_body(
+    out_dims: typing.Sequence[str],
+    axes: typing.Sequence[int],
+    diagnostic_node: int | str,
+    *,
+    value_transform: typing.Callable[[str], str],
+) -> list[str]:
+    """Emit coalesced tiled + collapsed-axis fallback code for transpose/permute.
+
+    Whenever the innermost output group does not match the innermost source
+    group, emits a `#ifdef __CUDA_ARCH__` 16x16 `[16][17]` shared-memory tile
+    transpose (100% coalesced reads and writes, zero bank conflicts, exact
+    preservation of arbitrary outer batch dimensions and partial edge tiles)
+    over the existing 1D `blockDim.x == 256` launch grid.
+    """
+    group_dims, perm = _collapse_transpose_axes(out_dims, axes)
+    group_count = len(perm)
+    lines: list[str] = []
+
+    if group_count <= 1:
+        # Identity permutation (or 0-D scalar): zero coordinate decoding.
+        lines += [
+            "  for(std::size_t flat=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;flat<count;flat+=std::size_t(blockDim.x)*gridDim.x){",
+            f"    const double value={value_transform('a0[flat]')};",
+            f"    out[flat]=generativeqc_tensor::finite(value,error,{diagnostic_node});",
+            "  }",
+        ]
+        return lines
+
+    if perm[-1] != group_count - 1:
+        # Uncoalesced innermost source read: emit 16x16 shared-memory tile
+        # transpose along (i_last = innermost source group, o_last = innermost
+        # output group) for arbitrary rank >= 2.
+        o_last = group_count - 1
+        src_o = perm[o_last]
+        i_last = perm.index(group_count - 1)
+        other_groups = [g for g in range(group_count) if g not in (i_last, o_last)]
+
+        g_vars = [f"tg{g}" for g in range(group_count)]
+        src_group_vars = [g_vars[perm.index(s)] for s in range(group_count)]
+        out_group_vars = list(g_vars)
+        m_var = g_vars[i_last]
+        n_var = g_vars[o_last]
+
+        src_used_axes = {src_o, *(perm[g] for g in other_groups)}
+        out_used_axes = {i_last, *other_groups}
+        src_stride_decls, src_strides = _operand_strides(
+            src_group_vars, "ts", src_used_axes, indent="    "
+        )
+        out_stride_decls, out_strides = _operand_strides(
+            out_group_vars, "to", out_used_axes, indent="    "
+        )
+
+        lines += [
+            "#ifdef __CUDA_ARCH__",
+            "  if(blockDim.x==256 && count>0){",
+            "    __shared__ double tile[16][17];",
+            *(
+                f"    const std::size_t {g_vars[g]}={group_dims[g]};"
+                for g in range(group_count)
+            ),
+            *src_stride_decls,
+            *out_stride_decls,
+            "    const std::size_t tx=threadIdx.x&15;",
+            "    const std::size_t ty=threadIdx.x>>4;",
+            f"    const std::size_t tiles_r=({m_var}-1)/16+1;",
+            f"    const std::size_t tiles_c=({n_var}-1)/16+1;",
+            "    const std::size_t tiles_rc=tiles_r*tiles_c;",
+        ]
+        if other_groups:
+            other_dims = [g_vars[g] for g in other_groups]
+            other_vars = [f"tb{k}" for k in range(len(other_groups))]
+            b_hoisted, b_decode = _emit_coord_decode(
+                "batch_idx",
+                other_dims,
+                other_vars,
+                range(len(other_groups)),
+                indent="      ",
+                tag="tb_",
+                hoist_indent="    ",
+            )
+            src_base_expr = _linear_offset_expr(
+                [
+                    (other_vars[k], src_strides[perm[g]])
+                    for k, g in enumerate(other_groups)
+                ]
+            )
+            out_base_expr = _linear_offset_expr(
+                [(other_vars[k], out_strides[g]) for k, g in enumerate(other_groups)]
+            )
+            lines += [
+                *b_hoisted,
+                f"    const std::size_t total_tiles=({_dim_product_expr(other_dims)})*tiles_rc;",
+                "    for(std::size_t t=blockIdx.x;t<total_tiles;t+=gridDim.x){",
+                "      std::size_t batch_idx,tr,tc;",
+                "      if(total_tiles<=0xffff0000u){",
+                "        const unsigned int t32=static_cast<unsigned int>(t);",
+                "        const unsigned int trc32=static_cast<unsigned int>(tiles_rc);",
+                "        const unsigned int tc32=static_cast<unsigned int>(tiles_c);",
+                "        const unsigned int b32=t32/trc32;",
+                "        const unsigned int rem32=t32-b32*trc32;",
+                "        const unsigned int r32=rem32/tc32;",
+                "        batch_idx=b32; tr=r32; tc=rem32-r32*tc32;",
+                "      }else{",
+                "        batch_idx=t/tiles_rc;",
+                "        const std::size_t rem_t=t-batch_idx*tiles_rc;",
+                "        tr=rem_t/tiles_c;",
+                "        tc=rem_t-tr*tiles_c;",
+                "      }",
+                *b_decode,
+                f"      const std::size_t src_base={src_base_expr};",
+                f"      const std::size_t out_base={out_base_expr};",
+            ]
+            src_base_prefix = "src_base+"
+            out_base_prefix = "out_base+"
+        else:
+            lines += [
+                "    for(std::size_t t=blockIdx.x;t<tiles_rc;t+=gridDim.x){",
+                "      std::size_t tr,tc;",
+                "      if(tiles_rc<=0xffff0000u){",
+                "        const unsigned int t32=static_cast<unsigned int>(t);",
+                "        const unsigned int tc32=static_cast<unsigned int>(tiles_c);",
+                "        const unsigned int r32=t32/tc32;",
+                "        tr=r32; tc=t32-r32*tc32;",
+                "      }else{",
+                "        tr=t/tiles_c;",
+                "        tc=t-tr*tiles_c;",
+                "      }",
+            ]
+            src_base_prefix = ""
+            out_base_prefix = ""
+
+        src_c_term = (
+            "c_in" if src_strides[src_o] == "1" else f"c_in*{src_strides[src_o]}"
+        )
+        out_r_term = (
+            "r_out" if out_strides[i_last] == "1" else f"r_out*{out_strides[i_last]}"
+        )
+        lines += [
+            "      const std::size_t r0=tr<<4;",
+            "      const std::size_t c0=tc<<4;",
+            "      const std::size_t r_in=r0+tx;",
+            "      const std::size_t c_in=c0+ty;",
+            f"      if(r_in<{m_var} && c_in<{n_var}){{",
+            f"        tile[ty][tx]=a0[{src_base_prefix}{src_c_term}+r_in];",
+            "      }",
+            "      __syncthreads();",
+            "      const std::size_t c_out=c0+tx;",
+            "      const std::size_t r_out=r0+ty;",
+            f"      if(c_out<{n_var} && r_out<{m_var}){{",
+            f"        const double value={value_transform('tile[tx][ty]')};",
+            f"        out[{out_base_prefix}{out_r_term}+c_out]=generativeqc_tensor::finite(value,error,{diagnostic_node});",
+            "      }",
+            "      __syncthreads();",
+            "    }",
+            "    return;",
+            "  }",
+            "#endif",
+        ]
+
+    # Collapsed-axis 1D path (used on host shims, small blocks, or already
+    # coalesced inner-axis permutations).
+    g_vars = [f"cg{g}" for g in range(group_count)]
+    src_group_vars = [g_vars[perm.index(s)] for s in range(group_count)]
+    coord_vars = [f"c{g}" for g in range(group_count)]
+    dec_hoisted, dec_lines = _emit_coord_decode(
+        "flat",
+        g_vars,
+        coord_vars,
+        range(group_count),
+        indent="    ",
+        tag="tr_",
+    )
+    src_stride_decls, src_strides = _operand_strides(
+        src_group_vars, "tr_s", range(group_count)
+    )
+    src_offset = _linear_offset_expr(
+        [(coord_vars[g], src_strides[perm[g]]) for g in range(group_count)]
+    )
+    referenced_text = "\n".join(
+        (*dec_hoisted, *src_stride_decls, *dec_lines, src_offset)
+    )
+    g_decls = [
+        f"  const std::size_t {g_vars[g]}={group_dims[g]};"
+        for g in range(group_count)
+        if re.search(rf"\b{g_vars[g]}\b", referenced_text)
+    ]
+    lines += [
+        *g_decls,
+        *dec_hoisted,
+        *src_stride_decls,
+        "  for(std::size_t flat=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;flat<count;flat+=std::size_t(blockDim.x)*gridDim.x){",
+        *dec_lines,
+        f"    const double value={value_transform(f'a0[{src_offset}]')};",
+        f"    out[flat]=generativeqc_tensor::finite(value,error,{diagnostic_node});",
+        "  }",
+    ]
+    return lines
+
+
+def _emit_tiled_einsum_fast_path(
+    node: typing.Any,
+    dims: dict[int, str],
+    diagnostic_node: int | str,
+) -> list[str]:
+    """Emit a bit-exact 16x16 shared-memory tiled CUDA contraction fast path.
+
+    Applies to any binary einsum with nonempty batch-optional `(M, N, K)` label
+    groups and unique output labels. Reduction always walks `sorted(k_labels)`
+    in exact lexicographic order so FP64/FP32 rounding matches the 1D scalar
+    kernel bit-for-bit, with 1 output element per thread (zero wasted FP64 work
+    on small/odd extents), 16x global-memory reuse across `[16][17]` tiles, and
+    32-bit unsigned tile coordinate decoding when extents fit in 32 bits.
+    """
+    if len(node.inputs) != 2:
+        return []
+    g = gemm_contract(node)
+    if (
+        g is None
+        or not g.m_labels
+        or not g.n_labels
+        or not g.k_labels
+        or len(set(g.output_labels)) != len(g.output_labels)
+    ):
+        return []
+
+    k_order = tuple(sorted(g.k_labels))
+    batch_order = g.batch_labels
+    out_labels = g.output_labels
+    # Align tx (columns) with whichever operand owns the innermost output axis
+    # so global stores to `out` are coalesced across warps.
+    if out_labels[-1] in g.m_labels:
+        row_op, col_op = 1, 0
+        row_group, col_group = g.n_labels, g.m_labels
+    else:
+        row_op, col_op = 0, 1
+        row_group, col_group = g.m_labels, g.n_labels
+
+    op_labels = [tuple(lbls) for lbls in node.attrs["labels"]]
+    row_labels = op_labels[row_op]
+    col_labels = op_labels[col_op]
+    row_pos = {lbl: idx for idx, lbl in enumerate(row_labels)}
+    col_pos = {lbl: idx for idx, lbl in enumerate(col_labels)}
+    out_pos = {lbl: idx for idx, lbl in enumerate(out_labels)}
+
+    # Choose shared-memory load orientations so tx walks the innermost operand
+    # axis whenever possible (coalesced NN/NT/TN/TT and swapped tile loads).
+    row_trans_load = row_labels[-1] in row_group
+    col_trans_load = col_labels[-1] in k_order
+
+    row_spec_dims = [dims[lbl] for lbl in row_labels]
+    col_spec_dims = [dims[lbl] for lbl in col_labels]
+    out_spec_dims = [dims[lbl] for lbl in out_labels]
+
+    def _needed_axes(
+        group_list: typing.Sequence[tuple[int, ...]],
+        target_labels: tuple[int, ...],
+        pos_map: dict[int, int],
+    ) -> set[int]:
+        axes: set[int] = set()
+        for grp in group_list:
+            if not grp:
+                continue
+            pos = _contiguous_slice_pos(grp, target_labels)
+            if pos is not None:
+                axes.add(pos + len(grp) - 1)
+            else:
+                axes.update(pos_map[lbl] for lbl in grp)
+        return axes
+
+    row_stride_decls, row_strides = _operand_strides(
+        row_spec_dims,
+        "tmr",
+        _needed_axes((batch_order, row_group, k_order), row_labels, row_pos),
+        indent="    ",
+    )
+    col_stride_decls, col_strides = _operand_strides(
+        col_spec_dims,
+        "tmc",
+        _needed_axes((batch_order, col_group, k_order), col_labels, col_pos),
+        indent="    ",
+    )
+    out_stride_decls, out_strides = _operand_strides(
+        out_spec_dims,
+        "tmo",
+        _needed_axes((batch_order, row_group, col_group), out_labels, out_pos),
+        indent="    ",
+    )
+
+    def _group_offset_expr(
+        grp: tuple[int, ...],
+        flat_var: str,
+        target_labels: tuple[int, ...],
+        pos_map: dict[int, int],
+        strides: dict[int, str],
+        decoded_vars: dict[int, str],
+    ) -> str:
+        if not grp:
+            return "0"
+        pos = _contiguous_slice_pos(grp, target_labels)
+        if pos is not None:
+            stride = strides[pos + len(grp) - 1]
+            return flat_var if stride == "1" else f"{flat_var}*{stride}"
+        return _linear_offset_expr(
+            [(decoded_vars[lbl], strides[pos_map[lbl]]) for lbl in grp]
+        )
+
+    hoisted_dec: list[str] = []
+
+    def _decode_if_needed(
+        grp: tuple[int, ...],
+        flat_var: str,
+        targets: typing.Sequence[tuple[int, ...]],
+        tag: str,
+        indent: str,
+    ) -> tuple[list[str], dict[int, str]]:
+        if not grp or all(
+            _contiguous_slice_pos(grp, target) is not None for target in targets
+        ):
+            return [], {}
+        var_names = [f"{tag}{lbl}" for lbl in grp]
+        h_decls, d_lines = _emit_coord_decode(
+            flat_var,
+            [dims[lbl] for lbl in grp],
+            var_names,
+            range(len(grp)),
+            indent=indent,
+            tag=tag,
+            hoist_indent="    ",
+        )
+        hoisted_dec.extend(h_decls)
+        return d_lines, dict(zip(grp, var_names, strict=True))
+
+    batch_dec_lines, batch_vars = _decode_if_needed(
+        batch_order, "batch_idx", (row_labels, col_labels, out_labels), "tmb_", "      "
+    )
+    r_out_targets = (out_labels,) if row_trans_load else (out_labels, row_labels)
+    r_out_dec, r_out_vars = _decode_if_needed(
+        row_group, "r_out", r_out_targets, "tmro_", "      "
+    )
+    r_load_dec, r_load_vars = (
+        _decode_if_needed(row_group, "r_load", (row_labels,), "tmrl_", "      ")
+        if row_trans_load
+        else ([], r_out_vars)
+    )
+    c_out_targets = (out_labels,) if col_trans_load else (out_labels, col_labels)
+    c_out_dec, c_out_vars = _decode_if_needed(
+        col_group, "c_out", c_out_targets, "tmco_", "      "
+    )
+    c_load_dec, c_load_vars = (
+        _decode_if_needed(col_group, "c_load", (col_labels,), "tmcl_", "      ")
+        if col_trans_load
+        else ([], c_out_vars)
+    )
+    kr_dec, kr_vars = _decode_if_needed(
+        k_order, "k_r", (row_labels,), "tmkr_", "          "
+    )
+    kc_dec, kc_vars = _decode_if_needed(
+        k_order, "k_c", (col_labels,), "tmkc_", "          "
+    )
+
+    m_expr = _dim_product_expr([dims[lbl] for lbl in row_group])
+    n_expr = _dim_product_expr([dims[lbl] for lbl in col_group])
+    k_expr = _dim_product_expr([dims[lbl] for lbl in k_order])
+
+    lines: list[str] = [
+        "#ifdef __CUDA_ARCH__",
+        "  if(blockDim.x==256 && count>0){",
+        "    __shared__ double tileR[16][17];",
+        "    __shared__ double tileC[16][17];",
+        f"    const std::size_t m_ext={m_expr};",
+        f"    const std::size_t n_ext={n_expr};",
+        f"    const std::size_t k_ext={k_expr};",
+        *row_stride_decls,
+        *col_stride_decls,
+        *out_stride_decls,
+        *hoisted_dec,
+        "    const std::size_t tx=threadIdx.x&15;",
+        "    const std::size_t ty=threadIdx.x>>4;",
+        "    const std::size_t tiles_r=(m_ext-1)/16+1;",
+        "    const std::size_t tiles_c=(n_ext-1)/16+1;",
+        "    const std::size_t tiles_rc=tiles_r*tiles_c;",
+    ]
+
+    if batch_order:
+        b_expr = _dim_product_expr([dims[lbl] for lbl in batch_order])
+        lines += [
+            f"    const std::size_t total_tiles=({b_expr})*tiles_rc;",
+            "    for(std::size_t t=blockIdx.x;t<total_tiles;t+=gridDim.x){",
+            "      std::size_t batch_idx,tr,tc;",
+            "      if(total_tiles<=0xffff0000u){",
+            "        const unsigned int t32=static_cast<unsigned int>(t);",
+            "        const unsigned int trc32=static_cast<unsigned int>(tiles_rc);",
+            "        const unsigned int tc32=static_cast<unsigned int>(tiles_c);",
+            "        const unsigned int b32=t32/trc32;",
+            "        const unsigned int rem32=t32-b32*trc32;",
+            "        const unsigned int r32=rem32/tc32;",
+            "        batch_idx=b32; tr=r32; tc=rem32-r32*tc32;",
+            "      }else{",
+            "        batch_idx=t/tiles_rc;",
+            "        const std::size_t rem_t=t-batch_idx*tiles_rc;",
+            "        tr=rem_t/tiles_c;",
+            "        tc=rem_t-tr*tiles_c;",
+            "      }",
+            *batch_dec_lines,
+        ]
+    else:
+        lines += [
+            "    for(std::size_t t=blockIdx.x;t<tiles_rc;t+=gridDim.x){",
+            "      std::size_t tr,tc;",
+            "      if(tiles_rc<=0xffff0000u){",
+            "        const unsigned int t32=static_cast<unsigned int>(t);",
+            "        const unsigned int tc32=static_cast<unsigned int>(tiles_c);",
+            "        const unsigned int r32=t32/tc32;",
+            "        tr=r32; tc=t32-r32*tc32;",
+            "      }else{",
+            "        tr=t/tiles_c;",
+            "        tc=t-tr*tiles_c;",
+            "      }",
+        ]
+
+    lines += [
+        "      const std::size_t r0=tr<<4;",
+        "      const std::size_t c0=tc<<4;",
+        "      const std::size_t r_out=r0+ty;",
+        "      const std::size_t c_out=c0+tx;",
+        *(["      const std::size_t r_load=r0+tx;"] if row_trans_load else []),
+        *(["      const std::size_t c_load=c0+ty;"] if col_trans_load else []),
+        *r_out_dec,
+        *r_load_dec,
+        *c_out_dec,
+        *c_load_dec,
+    ]
+
+    row_batch_off = _group_offset_expr(
+        batch_order, "batch_idx", row_labels, row_pos, row_strides, batch_vars
+    )
+    col_batch_off = _group_offset_expr(
+        batch_order, "batch_idx", col_labels, col_pos, col_strides, batch_vars
+    )
+    out_batch_off = _group_offset_expr(
+        batch_order, "batch_idx", out_labels, out_pos, out_strides, batch_vars
+    )
+    r_load_var = "r_load" if row_trans_load else "r_out"
+    c_load_var = "c_load" if col_trans_load else "c_out"
+    row_r_off = _group_offset_expr(
+        row_group, r_load_var, row_labels, row_pos, row_strides, r_load_vars
+    )
+    col_c_off = _group_offset_expr(
+        col_group, c_load_var, col_labels, col_pos, col_strides, c_load_vars
+    )
+    out_r_off = _group_offset_expr(
+        row_group, "r_out", out_labels, out_pos, out_strides, r_out_vars
+    )
+    out_c_off = _group_offset_expr(
+        col_group, "c_out", out_labels, out_pos, out_strides, c_out_vars
+    )
+    kr_off = _group_offset_expr(
+        k_order, "k_r", row_labels, row_pos, row_strides, kr_vars
+    )
+    kc_off = _group_offset_expr(
+        k_order, "k_c", col_labels, col_pos, col_strides, kc_vars
+    )
+
+    row_base_expr = _linear_offset_expr([(row_batch_off, "1"), (row_r_off, "1")])
+    col_base_expr = _linear_offset_expr([(col_batch_off, "1"), (col_c_off, "1")])
+    out_idx_expr = _linear_offset_expr(
+        [(out_batch_off, "1"), (out_r_off, "1"), (out_c_off, "1")]
+    )
+
+    row_load_idx = _linear_offset_expr([(kr_off, "1")], base="row_base")
+    col_load_idx = _linear_offset_expr([(kc_off, "1")], base="col_base")
+    row_tile_slot = "tileR[tx][ty]" if row_trans_load else "tileR[ty][tx]"
+    col_tile_slot = "tileC[tx][ty]" if col_trans_load else "tileC[ty][tx]"
+    k_r_expr = "k0+ty" if row_trans_load else "k0+tx"
+    k_c_expr = "k0+tx" if col_trans_load else "k0+ty"
+
+    # Preserve exact a0 * a1 multiplication operand order.
+    if row_op == 0:
+        a_tile_expr, b_tile_expr = "tileR[ty][kt]", "tileC[kt][tx]"
+    else:
+        a_tile_expr, b_tile_expr = "tileC[kt][tx]", "tileR[ty][kt]"
+
+    coeff_pair = tuple(node.attrs["coefficient"])
+    if _is_unit_coeff(coeff_pair):
+        value_expr = "sum"
+    else:
+        value_expr = f"__dmul_rn({fraction_literal(coeff_pair)},sum)"
+
+    lines += [
+        f"      const std::size_t row_base={row_base_expr};",
+        f"      const std::size_t col_base={col_base_expr};",
+        "      double sum=0.0;",
+        "      for(std::size_t k0=0;k0<k_ext;k0+=16){",
+        "        const std::size_t tile_k=(k_ext-k0<16)?(k_ext-k0):16;",
+        f"        const std::size_t k_r={k_r_expr};",
+        f"        if({r_load_var}<m_ext && k_r<k_ext){{",
+        *kr_dec,
+        f"          {row_tile_slot}=a{row_op}[{row_load_idx}];",
+        "        }",
+        f"        const std::size_t k_c={k_c_expr};",
+        f"        if({c_load_var}<n_ext && k_c<k_ext){{",
+        *kc_dec,
+        f"          {col_tile_slot}=a{col_op}[{col_load_idx}];",
+        "        }",
+        "        __syncthreads();",
+        "        if(r_out<m_ext && c_out<n_ext){",
+        "          #pragma unroll",
+        "          for(std::size_t kt=0;kt<tile_k;++kt){",
+        f"            sum=__dadd_rn(sum,__dmul_rn({a_tile_expr},{b_tile_expr}));",
+        "          }",
+        "        }",
+        "        __syncthreads();",
+        "      }",
+        "      if(r_out<m_ext && c_out<n_ext){",
+        f"        const double value={value_expr};",
+        f"        out[{out_idx_expr}]=generativeqc_tensor::finite(value,error,{diagnostic_node});",
+        "      }",
+        "    }",
+        "    return;",
+        "  }",
+        "#endif",
+    ]
+    return lines
+
+
+def _emit_hoisted_einsum_1d(
+    node: typing.Any,
+    dims: dict[int, str],
+    diagnostic_node: int | str,
+) -> list[str]:
+    """Emit the 1D scalar einsum loop with hoisted strides and multi-level LICM.
+
+    Precomputes operand strides outside the grid-stride loop, decodes output
+    coordinates with `(rank - 1)` divisions, hoists outer-loop linear offsets,
+    and lifts every loop-invariant operand load to the shallowest reduction
+    level where all of its coordinates are defined.
+    """
+    labels = [tuple(x) for x in node.attrs["labels"]]
+    output = tuple(node.attrs["output"])
+    all_labels = sorted(dims)
+    reduced = [label for label in all_labels if label not in output]
+    red_level = {label: lvl for lvl, label in enumerate(reduced)}
+
+    hoisted: list[str] = []
+    op_strides: list[dict[int, str]] = []
+    for i, (source, source_labels) in enumerate(zip(node.inputs, labels, strict=True)):
+        spec_dims = [dim_expr(idx) for idx in source.spec.indices]
+        s_decls, s_map = _operand_strides(
+            spec_dims, f"es{i}", range(len(source_labels))
+        )
+        hoisted.extend(s_decls)
+        op_strides.append(s_map)
+
+    dec_hoisted, dec_lines = _emit_coord_decode(
+        "flat",
+        [dims[lbl] for lbl in output],
+        [f"l{lbl}" for lbl in output],
+        range(len(output)),
+        indent="    ",
+        tag="eo_",
+    )
+    hoisted.extend(dec_hoisted)
+
+    # Determine each operand's deepest reduction loop level (-1 if invariant).
+    dep_level: list[int] = []
+    for source_labels in labels:
+        levels = [red_level[lbl] for lbl in source_labels if lbl in red_level]
+        dep_level.append(max(levels) if levels else -1)
+
+    lines: list[str] = [
+        *hoisted,
+        "  for(std::size_t flat=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;flat<count;flat+=std::size_t(blockDim.x)*gridDim.x){",
+        *dec_lines,
+    ]
+
+    # Precompute each operand's output-only base offset and hoist completely
+    # reduction-invariant operand loads outside all reduction loops.
+    cur_off: list[str] = []
+    loaded_var: dict[int, str] = {}
+    for i, source_labels in enumerate(labels):
+        out_terms = [
+            (f"l{lbl}", op_strides[i][axis])
+            for axis, lbl in enumerate(source_labels)
+            if lbl not in red_level
+        ]
+        base_expr = _linear_offset_expr(out_terms)
+        if dep_level[i] == -1:
+            lines.append(f"    const double f{i}=a{i}[{base_expr}];")
+            loaded_var[i] = f"f{i}"
+            cur_off.append("0")
+        elif base_expr == "0" or len(out_terms) <= 1:
+            cur_off.append(base_expr)
+        else:
+            lines.append(f"    const std::size_t b{i}={base_expr};")
+            cur_off.append(f"b{i}")
+
+    lines.append("    double sum=0.0;")
+    indent = "    "
+    inner_level = len(reduced) - 1
+    for lvl, r_lbl in enumerate(reduced):
+        lines.append(
+            f"{indent}for(std::size_t l{r_lbl}=0;l{r_lbl}<{dims[r_lbl]};++l{r_lbl}){{"
+        )
+        indent += "  "
+        for i, source_labels in enumerate(labels):
+            if dep_level[i] < lvl:
+                continue
+            r_terms = [
+                (f"l{r_lbl}", op_strides[i][axis])
+                for axis, lbl in enumerate(source_labels)
+                if lbl == r_lbl
+            ]
+            if not r_terms:
+                continue
+            next_expr = _linear_offset_expr(r_terms, base=cur_off[i])
+            if lvl < dep_level[i]:
+                off_var = f"o{i}_{lvl}"
+                lines.append(f"{indent}const std::size_t {off_var}={next_expr};")
+                cur_off[i] = off_var
+            elif lvl < inner_level:
+                # Operand finishes its reduction dependencies before the
+                # innermost loop: load it once here (multi-level LICM).
+                lines.append(f"{indent}const double f{i}=a{i}[{next_expr}];")
+                loaded_var[i] = f"f{i}"
+                cur_off[i] = next_expr
+            else:
+                cur_off[i] = next_expr
+
+    factors = [
+        loaded_var[i] if i in loaded_var else f"a{i}[{cur_off[i]}]"
+        for i in range(len(labels))
+    ]
+    product = factors[0]
+    for factor in factors[1:]:
+        product = f"__dmul_rn({product},{factor})"
+    lines.append(f"{indent}sum=__dadd_rn(sum,{product});")
+    for _ in reduced:
+        indent = indent[:-2]
+        lines.append(f"{indent}}}")
+
+    coeff_pair = tuple(node.attrs["coefficient"])
+    if _is_unit_coeff(coeff_pair):
+        value_expr = "sum"
+    else:
+        value_expr = f"__dmul_rn({fraction_literal(coeff_pair)},sum)"
+    lines += [
+        f"    const double value={value_expr};",
+        f"    out[flat]=generativeqc_tensor::finite(value,error,{diagnostic_node});",
+        "  }",
+    ]
+    return lines
+
+
 def emit_parallel_scalar_reduction_kernel(
     node: typing.Any,
     number: int,
@@ -176,7 +1051,13 @@ def emit_parallel_scalar_reduction_kernel(
     if node.spec.indices or node.op not in ("reduce", "einsum"):
         return None
 
+    hoisted: list[str] = []
     decode: list[str] = []
+    hoisted32: list[str] = []
+    decode32_slots: list[list[str]] = [[] for _ in range(4)]
+    terms32: list[str] = []
+    decode32_tail: list[str] = []
+    term32_tail = ""
     if node.op == "reduce":
         source = node.inputs[0]
         axes = tuple(node.attrs["axes"])
@@ -189,6 +1070,13 @@ def emit_parallel_scalar_reduction_kernel(
             return None
         reduction_count = device_size_expr(source.spec)
         term = "a0[r]"
+        terms32 = [
+            "a0[r32]",
+            "a0[r32+step]",
+            "a0[r32+2u*step]",
+            "a0[r32+3u*step]",
+        ]
+        term32_tail = "a0[r32]"
         result = "sum"
     else:
         if tuple(node.attrs["output"]):
@@ -198,20 +1086,139 @@ def emit_parallel_scalar_reduction_kernel(
         if not reduced or ("q" in (dims[label] for label in reduced) and not batch_dim):
             return None
         reduction_count = "*".join(dims[label] for label in reduced)
-        decode.append("std::size_t rem=r;")
-        for label in reversed(reduced):
-            dim = dims[label]
-            decode += [f"const std::size_t l{label}=rem%{dim};", f"rem/={dim};"]
-        factors = [
-            f"a{i}[{flat_index(tuple(labels), source.spec)}]"
-            for i, (source, labels) in enumerate(
-                zip(node.inputs, node.attrs["labels"], strict=True)
+        dec_hoisted, decode = _emit_coord_decode(
+            "r",
+            [dims[label] for label in reduced],
+            [f"l{label}" for label in reduced],
+            range(len(reduced)),
+            indent="",
+            tag="sr_",
+        )
+        hoisted.extend(dec_hoisted)
+        factors: list[str] = []
+        strides64_maps: list[dict[int, str]] = []
+        for i, (source, source_labels) in enumerate(
+            zip(node.inputs, node.attrs["labels"], strict=True)
+        ):
+            spec_dims = [dim_expr(idx) for idx in source.spec.indices]
+            s_decls, s_map = _operand_strides(
+                spec_dims, f"ss{i}", range(len(source_labels))
             )
-        ]
+            hoisted.extend(s_decls)
+            strides64_maps.append(s_map)
+            offset = _linear_offset_expr(
+                [(f"l{lbl}", s_map[axis]) for axis, lbl in enumerate(source_labels)]
+            )
+            factors.append(f"a{i}[{offset}]")
         term = factors[0]
         for factor in factors[1:]:
             term = f"__dmul_rn({term},{factor})"
-        result = f"__dmul_rn({fraction_literal(node.attrs['coefficient'])},sum)"
+
+        # Build 32-bit unsigned coordinate decode & 4x MLP unrolled parallel
+        # path (used whenever reduction_count <= 0xffff0000u). All dims in
+        # `reduced` are bounded by `reduction_count`, so 32-bit coordinate
+        # decoding is overflow-free. Operands with repeated reduced labels
+        # (e.g. trace `ii->` or diagonal `iii->`) can exceed `reduction_count`
+        # in total storage extent, so they reuse the hoisted 64-bit `std::size_t`
+        # strides from `strides64_maps` to guarantee overflow-free indexing.
+        distinct_dims = sorted({dims[label] for label in reduced})
+        dim32_map = {d: f"d32_{idx}" for idx, d in enumerate(distinct_dims)}
+        red_dims32 = [dim32_map[dims[label]] for label in reduced]
+        strides32_maps: list[dict[int, str]] = []
+        stride32_decls: list[str] = []
+        for i, (source, source_labels) in enumerate(
+            zip(node.inputs, node.attrs["labels"], strict=True)
+        ):
+            if len(set(source_labels)) != len(source_labels):
+                strides32_maps.append(strides64_maps[i])
+                continue
+            spec_dims32 = [dim32_map[dim_expr(idx)] for idx in source.spec.indices]
+            s_decls32, s_map32 = _operand_strides(
+                spec_dims32,
+                f"u{i}",
+                range(len(source_labels)),
+                indent="    ",
+                index_type="unsigned int",
+            )
+            stride32_decls.extend(s_decls32)
+            strides32_maps.append(s_map32)
+
+        slot_exprs = ["r32", "r32+step", "r32+2u*step", "r32+3u*step"]
+        for slot in range(4):
+            h32, d32 = _emit_coord_decode(
+                slot_exprs[slot],
+                red_dims32,
+                [f"u{slot}_l{label}" for label in reduced],
+                range(len(reduced)),
+                indent="      ",
+                tag=f"u{slot}_",
+                hoist_indent="    ",
+                index_type="unsigned int",
+            )
+            hoisted32.extend(h32)
+            decode32_slots[slot] = d32
+            f32: list[str] = []
+            for i, source_labels in enumerate(node.attrs["labels"]):
+                off32 = _linear_offset_expr(
+                    [
+                        (f"u{slot}_l{lbl}", strides32_maps[i][axis])
+                        for axis, lbl in enumerate(source_labels)
+                    ]
+                )
+                f32.append(f"a{i}[{off32}]")
+            t32 = f32[0]
+            for factor in f32[1:]:
+                t32 = f"__dmul_rn({t32},{factor})"
+            terms32.append(t32)
+
+        ht, decode32_tail = _emit_coord_decode(
+            "r32",
+            red_dims32,
+            [f"ut_l{label}" for label in reduced],
+            range(len(reduced)),
+            indent="      ",
+            tag="ut_",
+            hoist_indent="    ",
+            index_type="unsigned int",
+        )
+        hoisted32.extend(ht)
+        ft: list[str] = []
+        for i, source_labels in enumerate(node.attrs["labels"]):
+            offt = _linear_offset_expr(
+                [
+                    (f"ut_l{lbl}", strides32_maps[i][axis])
+                    for axis, lbl in enumerate(source_labels)
+                ]
+            )
+            ft.append(f"a{i}[{offt}]")
+        term32_tail = ft[0]
+        for factor in ft[1:]:
+            term32_tail = f"__dmul_rn({term32_tail},{factor})"
+
+        # Emit only dim32 declarations referenced by the 32-bit path.
+        body32_text = "\n".join(
+            (
+                *hoisted32,
+                *stride32_decls,
+                *(line for slot in decode32_slots for line in slot),
+                *decode32_tail,
+                *terms32,
+                term32_tail,
+            )
+        )
+        dim32_decls = [
+            f"    const unsigned int {dvar}=static_cast<unsigned int>({dname});"
+            for dname, dvar in dim32_map.items()
+            if re.search(rf"\b{dvar}\b", body32_text)
+        ]
+        hoisted32 = [*dim32_decls, *hoisted32, *stride32_decls]
+
+        coeff_pair = tuple(node.attrs["coefficient"])
+        result = (
+            "sum"
+            if _is_unit_coeff(coeff_pair)
+            else f"__dmul_rn({fraction_literal(coeff_pair)},sum)"
+        )
 
     def contribution(indent: str) -> list[str]:
         return [
@@ -220,7 +1227,18 @@ def emit_parallel_scalar_reduction_kernel(
         ]
 
     serial = "\n".join(contribution("      "))
-    parallel = "\n".join(contribution("    "))
+    parallel = "\n".join(contribution("      "))
+    unroll4_lines: list[str] = []
+    for slot in range(4):
+        unroll4_lines.extend(decode32_slots[slot])
+        unroll4_lines.append(f"      const double p{slot}={terms32[slot]};")
+    for slot in range(4):
+        unroll4_lines.append(f"      sum=__dadd_rn(sum,p{slot});")
+    unroll4_body = "\n".join(unroll4_lines)
+    tail32_body = "\n".join(
+        [*decode32_tail, f"      sum=__dadd_rn(sum,{term32_tail});"]
+    )
+    hoisted32_block = ("\n".join(hoisted32) + "\n") if hoisted32 else ""
     orbital_declaration = (
         "  const std::size_t n=o+v;\n"
         if any(
@@ -230,8 +1248,9 @@ def emit_parallel_scalar_reduction_kernel(
         )
         else ""
     )
+    hoisted_block = ("\n".join(hoisted) + "\n") if hoisted else ""
     return f"""__global__ void {prefix}_node_{number}({",".join(arguments)}){{
-{orbital_declaration}#if GENERATIVEQC_TENSOR_HAS_STRICT_FP64_BLOCK_REDUCE
+{orbital_declaration}{hoisted_block}#if GENERATIVEQC_TENSOR_HAS_STRICT_FP64_BLOCK_REDUCE
   using BlockReduce = generativeqc::tensor::StrictFp64BlockReduce<256>;
   __shared__ BlockReduce::TempStorage temp_storage;
 #endif
@@ -251,8 +1270,22 @@ def emit_parallel_scalar_reduction_kernel(
   }}
 #if GENERATIVEQC_TENSOR_HAS_STRICT_FP64_BLOCK_REDUCE
   double sum=0.0;
-  for(std::size_t r=threadIdx.x;r<reduction_count;r+=blockDim.x){{
+  if(reduction_count<=0xffff0000u){{
+{hoisted32_block}    const unsigned int rc32=static_cast<unsigned int>(reduction_count);
+    const unsigned int step=static_cast<unsigned int>(blockDim.x);
+    const unsigned int step4=step*4u;
+    const unsigned int limit4=rc32>3u*step?rc32-3u*step:0u;
+    unsigned int r32=static_cast<unsigned int>(threadIdx.x);
+    for(;r32<limit4;r32+=step4){{
+{unroll4_body}
+    }}
+    for(;r32<rc32;r32+=step){{
+{tail32_body}
+    }}
+  }}else{{
+    for(std::size_t r=threadIdx.x;r<reduction_count;r+=blockDim.x){{
 {parallel}
+    }}
   }}
   sum=BlockReduce::sum(sum,temp_storage);
   if(threadIdx.x==0)
@@ -312,32 +1345,66 @@ def emit_cuda_kernel(
     )
     lines = [
         f"__global__ void {prefix}_node_{number}({','.join(arguments)}){{",
-        *(["  const std::size_t n=o+v;"] if uses_complete_orbital else []),
+        *(
+            ["  [[maybe_unused]] const std::size_t n=o+v;"]
+            if uses_complete_orbital
+            else []
+        ),
         *([occupied_pair_declaration(checked=False)] if uses_pairs else []),
         f"  const std::size_t count={size};",
-        "  for(std::size_t flat=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;flat<count;flat+=std::size_t(blockDim.x)*gridDim.x){",
     ]
+    grid_loop = "  for(std::size_t flat=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;flat<count;flat+=std::size_t(blockDim.x)*gridDim.x){"
+
     if node.op == "constant":
-        lines.append(f"out[flat]={runtime_constant(node)};")
+        lines += [grid_loop, f"    out[flat]={runtime_constant(node)};", "  }"]
     elif node.op == "reshape":
-        lines.append("out[flat]=a0[flat];")
+        lines += [grid_loop, "    out[flat]=a0[flat];", "  }"]
     elif node.op == "add":
-        terms = [
-            f"{fraction_literal(c)}*a{i}[flat]"
-            for i, c in enumerate(node.attrs["coefficients"])
-        ]
-        expression = " + ".join(terms)
+        coeffs = [tuple(c) for c in node.attrs["coefficients"]]
         if node.spec.dtype == "float32":
-            terms = [
-                f"__fmul_rn({_float32_native_source(fraction_literal(coefficient))},a{index}[flat])"
-                for index, coefficient in enumerate(node.attrs["coefficients"])
-            ]
-            expression = terms[0]
-            for term in terms[1:]:
-                expression = f"__fadd_rn({expression},{term})"
+            if len(coeffs) == 1:
+                expression = f"__fmul_rn({_float32_native_source(fraction_literal(coeffs[0]))},a0[flat])"
+            else:
+                if _is_unit_coeff(coeffs[0]):
+                    expression = "a0[flat]"
+                elif _is_neg_unit_coeff(coeffs[0]):
+                    expression = "(-a0[flat])"
+                else:
+                    expression = f"__fmul_rn({_float32_native_source(fraction_literal(coeffs[0]))},a0[flat])"
+                for index, coefficient in enumerate(coeffs[1:], 1):
+                    if _is_unit_coeff(coefficient):
+                        expression = f"__fadd_rn({expression},a{index}[flat])"
+                    elif _is_neg_unit_coeff(coefficient):
+                        expression = f"__fsub_rn({expression},a{index}[flat])"
+                    else:
+                        lit = _float32_native_source(fraction_literal(coefficient))
+                        expression = (
+                            f"__fadd_rn({expression},__fmul_rn({lit},a{index}[flat]))"
+                        )
+        elif len(coeffs) == 1:
+            expression = f"{fraction_literal(coeffs[0])}*a0[flat]"
+        else:
+            parts: list[str] = []
+            for index, coefficient in enumerate(coeffs):
+                if index == 0:
+                    if _is_unit_coeff(coefficient):
+                        parts.append("a0[flat]")
+                    elif _is_neg_unit_coeff(coefficient):
+                        parts.append("(-a0[flat])")
+                    else:
+                        parts.append(f"{fraction_literal(coefficient)}*a0[flat]")
+                elif _is_unit_coeff(coefficient):
+                    parts.append(f" + a{index}[flat]")
+                elif _is_neg_unit_coeff(coefficient):
+                    parts.append(f" - a{index}[flat]")
+                else:
+                    parts.append(f" + {fraction_literal(coefficient)}*a{index}[flat]")
+            expression = "".join(parts)
         lines += [
+            grid_loop,
             f"    const double value={expression};",
             f"    out[flat]=generativeqc_tensor::finite(value,error,{diagnostic_node});",
+            "  }",
         ]
     elif node.op == "divide":
         denominator = "a1[flat]"
@@ -347,17 +1414,23 @@ def emit_cuda_kernel(
                 "flat,o,v,canonical_eps,canonical_level_shift) : a1[flat])"
             )
         lines += [
-            f"    out[flat]=generativeqc_tensor::quotient(a0[flat],{denominator},error,{diagnostic_node});"
+            grid_loop,
+            f"    out[flat]=generativeqc_tensor::quotient(a0[flat],{denominator},error,{diagnostic_node});",
+            "  }",
         ]
     elif node.op == "multiply":
-        lines.append(
-            f"    out[flat]=generativeqc_tensor::finite(__dmul_rn(a0[flat],a1[flat]),error,{diagnostic_node});"
-        )
+        lines += [
+            grid_loop,
+            f"    out[flat]=generativeqc_tensor::finite(__dmul_rn(a0[flat],a1[flat]),error,{diagnostic_node});",
+            "  }",
+        ]
     elif node.op == "scaled_bilinear":
         args = ",".join(f"a{i}[flat]" for i in range(6))
-        lines.append(
-            f"    out[flat]=triples_scaled_bilinear({args},error,{diagnostic_node});"
-        )
+        lines += [
+            grid_loop,
+            f"    out[flat]=triples_scaled_bilinear({args},error,{diagnostic_node});",
+            "  }",
+        ]
     elif node.op in (
         "broadcast",
         "reduce",
@@ -366,41 +1439,63 @@ def emit_cuda_kernel(
     ):
         source = node.inputs[0]
         axes = tuple(node.attrs["axes"])
-        coords = [f"c{axis}" for axis in range(len(node.spec.indices))]
+        out_dims = [dim_expr(index) for index in node.spec.indices]
+        src_dims = [dim_expr(index) for index in source.spec.indices]
+        coords = [f"c{axis}" for axis in range(len(out_dims))]
         used_coords = set(axes) if node.op == "broadcast" else set(range(len(coords)))
-        if coords:
-            lines.append("    std::size_t rem=flat;")
-        for axis in reversed(range(len(coords))):
-            dim = dim_expr(node.spec.indices[axis])
-            if axis in used_coords:
-                lines.append(f"    const std::size_t c{axis}=rem%{dim};")
-            lines.append(f"    rem/={dim};")
+        dec_hoisted, dec_lines = _emit_coord_decode(
+            "flat", out_dims, coords, used_coords, indent="    ", tag="op_"
+        )
+        src_stride_decls, src_strides = _operand_strides(
+            src_dims, "op_s", range(len(src_dims))
+        )
+        lines += [*dec_hoisted, *src_stride_decls, grid_loop, *dec_lines]
         if node.op == "broadcast":
-            index = flat_coords([coords[axis] for axis in axes], source.spec)
+            index = _linear_offset_expr(
+                [(coords[axis], src_strides[j]) for j, axis in enumerate(axes)]
+            )
             lines.append(
                 f"    out[flat]=generativeqc_tensor::finite(a0[{index}],error,{diagnostic_node});"
             )
         elif node.op == "reduce":
             remaining = iter(coords)
-            source_coords = [
-                f"r{axis}" if axis in axes else next(remaining)
-                for axis in range(len(source.spec.indices))
-            ]
+            out_terms: list[tuple[str, str]] = []
+            red_axes = sorted(axes)
+            for src_axis in range(len(src_dims)):
+                if src_axis not in axes:
+                    out_terms.append((next(remaining), src_strides[src_axis]))
+            base_expr = _linear_offset_expr(out_terms)
+            if base_expr == "0" or len(out_terms) <= 1:
+                cur_off = base_expr
+            else:
+                lines.append(f"    const std::size_t r_base={base_expr};")
+                cur_off = "r_base"
             lines.append("    double sum=0.0;")
             # Match the source-major CPU accumulation order for each output.
-            for axis in sorted(axes):
+            indent = "    "
+            for lvl, axis in enumerate(red_axes):
                 lines.append(
-                    f"    for(std::size_t r{axis}=0;r{axis}<{dim_expr(source.spec.indices[axis])};++r{axis}){{"
+                    f"{indent}for(std::size_t r{axis}=0;r{axis}<{src_dims[axis]};++r{axis}){{"
                 )
-            index = flat_coords(source_coords, source.spec)
-            lines.append(f"    sum=__dadd_rn(sum,a0[{index}]);")
-            lines += ["    }"] * len(axes)
+                indent += "  "
+                next_off = _linear_offset_expr(
+                    [(f"r{axis}", src_strides[axis])], base=cur_off
+                )
+                if lvl < len(red_axes) - 1:
+                    lines.append(f"{indent}const std::size_t ro{lvl}={next_off};")
+                    cur_off = f"ro{lvl}"
+                else:
+                    cur_off = next_off
+            lines.append(f"{indent}sum=__dadd_rn(sum,a0[{cur_off}]);")
+            for _ in red_axes:
+                indent = indent[:-2]
+                lines.append(f"{indent}}}")
             lines.append(
                 f"    out[flat]=generativeqc_tensor::finite(sum,error,{diagnostic_node});"
             )
         elif node.op == "runtime_indexed_select":
             remaining = iter(coords[1:])
-            source_coords = []
+            source_terms: list[tuple[str, str]] = []
             lines.append("    bool valid=true;")
             for axis, index in enumerate(source.spec.indices):
                 if axis in axes:
@@ -409,10 +1504,12 @@ def emit_cuda_kernel(
                         f"    const auto m{axis}=a{map_index}[c0];",
                         f"    valid=valid && m{axis}>=0 && static_cast<std::size_t>(m{axis})<{dim_expr(index)};",
                     ]
-                    source_coords.append(f"static_cast<std::size_t>(m{axis})")
+                    source_terms.append(
+                        (f"static_cast<std::size_t>(m{axis})", src_strides[axis])
+                    )
                 else:
-                    source_coords.append(next(remaining))
-            index = flat_coords(source_coords, source.spec)
+                    source_terms.append((next(remaining), src_strides[axis]))
+            index = _linear_offset_expr(source_terms)
             lines += [
                 f"    if(!valid){{atomicCAS(error,0,{diagnostic_error});out[flat]=0.0;continue;}}",
                 f"    out[flat]=generativeqc_tensor::finite(a0[{index}],error,{diagnostic_node});",
@@ -420,18 +1517,28 @@ def emit_cuda_kernel(
         else:
             # One writer per destination, reducing matching lanes in source order.
             # This deliberately avoids atomic FP adds and their nondeterminism.
-            source_coords = [
-                "lane",
-                *[coord for axis, coord in enumerate(coords) if axis not in axes],
+            tail_coords = [
+                coord for axis, coord in enumerate(coords) if axis not in axes
             ]
-            index = flat_coords(source_coords, source.spec)
+            tail_expr = _linear_offset_expr(
+                [
+                    (coord, src_strides[src_axis])
+                    for src_axis, coord in enumerate(tail_coords, 1)
+                ]
+            )
+            if tail_expr == "0" or len(tail_coords) <= 1:
+                base_str = tail_expr
+            else:
+                lines.append(f"    const std::size_t sc_base={tail_expr};")
+                base_str = "sc_base"
+            lane_index = _linear_offset_expr([("lane", src_strides[0])], base=base_str)
             lines += [
                 "    double sum=0.0;",
                 "    for(std::size_t lane=0;lane<q;++lane){",
                 "      bool valid=true,match=true;",
             ]
             for map_index, axis in enumerate(axes, 1):
-                dim = dim_expr(node.spec.indices[axis])
+                dim = out_dims[axis]
                 lines += [
                     f"      const auto m{axis}=a{map_index}[lane];",
                     f"      valid=valid && m{axis}>=0 && static_cast<std::size_t>(m{axis})<{dim};",
@@ -439,68 +1546,70 @@ def emit_cuda_kernel(
                 ]
             lines += [
                 f"      if(!valid){{atomicCAS(error,0,{diagnostic_error});continue;}}",
-                f"      if(match) sum=__dadd_rn(sum,a0[{index}]);",
+                f"      if(match) sum=__dadd_rn(sum,a0[{lane_index}]);",
                 "    }",
                 f"    out[flat]=generativeqc_tensor::finite(sum,error,{diagnostic_node});",
             ]
+        lines.append("  }")
     elif node.op == "einsum":
-        labels = node.attrs["labels"]
+        labels = [tuple(x) for x in node.attrs["labels"]]
         output = tuple(node.attrs["output"])
         dims = label_dims(node)
-        all_labels = sorted(dims)
-        reduced = [label for label in all_labels if label not in output]
-        if output:
-            lines.append("    std::size_t rem=flat;")
-        for label in reversed(output):
-            dim = dims[label]
-            lines += [f"    const std::size_t l{label}=rem%{dim};", f"    rem/={dim};"]
-        lines.append("    double sum=0.0;")
-        indent = "    "
-        for label in reduced:
-            dim = dims[label]
-            lines.append(
-                f"{indent}for(std::size_t l{label}=0;l{label}<{dim};++l{label}){{"
-            )
-            indent += "  "
-        factors = []
-        for i, (source, source_labels) in enumerate(
-            zip(node.inputs, labels, strict=True)
+        reduced = [label for label in sorted(dims) if label not in output]
+        if (
+            len(node.inputs) == 1
+            and not reduced
+            and len(labels[0]) == len(output)
+            and len(set(labels[0])) == len(output)
+            and set(labels[0]) == set(output)
         ):
-            factors.append(f"a{i}[{flat_index(tuple(source_labels), source.spec)}]")
-        product = factors[0]
-        for factor in factors[1:]:
-            product = f"__dmul_rn({product},{factor})"
-        lines.append(f"{indent}sum=__dadd_rn(sum,{product});")
-        for _ in reduced:
-            indent = indent[:-2]
-            lines.append(f"{indent}}}")
-        coefficient = fraction_literal(node.attrs["coefficient"])
-        lines += [
-            f"    const double value=__dmul_rn({coefficient},sum);",
-            f"    out[flat]=generativeqc_tensor::finite(value,error,{diagnostic_node});",
-        ]
+            # Unary non-reducing permutation: share the coalesced tiled
+            # transpose path while keeping exact `0.0 + x` / coefficient bits.
+            perm_axes = tuple(labels[0].index(lbl) for lbl in output)
+            coeff_pair = tuple(node.attrs["coefficient"])
+            if _is_unit_coeff(coeff_pair):
+                transform: typing.Callable[[str], str] = lambda x: f"__dadd_rn(0.0,{x})"
+            else:
+                coeff_lit = fraction_literal(coeff_pair)
+                transform = lambda x, lit=coeff_lit: (
+                    f"__dmul_rn({lit},__dadd_rn(0.0,{x}))"
+                )
+            lines += _emit_transpose_body(
+                [dims[lbl] for lbl in output],
+                perm_axes,
+                diagnostic_node,
+                value_transform=transform,
+            )
+        else:
+            lines += _emit_tiled_einsum_fast_path(node, dims, diagnostic_node)
+            lines += _emit_hoisted_einsum_1d(node, dims, diagnostic_node)
     elif node.op == "slice":
         source = node.inputs[0]
         ranges = tuple(node.attrs["ranges"])
         rank = len(node.spec.indices)
         if len(ranges) != rank:
             raise ValueError("runtime RCCSD CUDA slice rank mismatch")
-        if rank:
-            lines.append("    std::size_t rem=flat;")
-        coords = [""] * rank
-        for axis in reversed(range(rank)):
-            dim = dim_expr(node.spec.indices[axis])
-            lines += [
-                f"    const std::size_t c{axis}=rem%{dim};",
-                f"    rem/={dim};",
-            ]
-            coords[axis] = (
-                f"(c{axis}+{runtime_bound(ranges[axis][0], source.spec.indices[axis])})"
-            )
-        source_index = flat_coords(coords, source.spec)
+        out_dims = [dim_expr(index) for index in node.spec.indices]
+        src_dims = [dim_expr(index) for index in source.spec.indices]
+        coords = [f"c{axis}" for axis in range(rank)]
+        dec_hoisted, dec_lines = _emit_coord_decode(
+            "flat", out_dims, coords, range(rank), indent="    ", tag="sl_"
+        )
+        src_stride_decls, src_strides = _operand_strides(src_dims, "sl_s", range(rank))
+        source_terms = []
+        for axis in range(rank):
+            bound = runtime_bound(ranges[axis][0], source.spec.indices[axis])
+            coord = coords[axis] if bound == "0" else f"({coords[axis]}+{bound})"
+            source_terms.append((coord, src_strides[axis]))
+        source_index = _linear_offset_expr(source_terms)
         lines += [
+            *dec_hoisted,
+            *src_stride_decls,
+            grid_loop,
+            *dec_lines,
             f"    const double value=a0[{source_index}];",
             f"    out[flat]=generativeqc_tensor::finite(value,error,{diagnostic_node});",
+            "  }",
         ]
     elif node.op == "scatter_add":
         source = node.inputs[0]
@@ -511,58 +1620,55 @@ def emit_cuda_kernel(
         offset = runtime_bound(positions[0], node.spec.indices[axis])
         source_dim = dim_expr(source.spec.indices[axis])
         rank = len(node.spec.indices)
-        if rank:
-            lines.append("    std::size_t rem=flat;")
-        coords = [""] * rank
-        for target_axis in reversed(range(rank)):
-            dim = dim_expr(node.spec.indices[target_axis])
-            lines += [
-                f"    const std::size_t c{target_axis}=rem%{dim};",
-                f"    rem/={dim};",
-            ]
-            coords[target_axis] = f"c{target_axis}"
-        source_coords = list(coords)
-        source_coords[axis] = f"(c{axis}-{offset})"
-        source_index = flat_coords(source_coords, source.spec)
+        out_dims = [dim_expr(index) for index in node.spec.indices]
+        src_dims = [dim_expr(index) for index in source.spec.indices]
+        coords = [f"c{target_axis}" for target_axis in range(rank)]
+        dec_hoisted, dec_lines = _emit_coord_decode(
+            "flat", out_dims, coords, range(rank), indent="    ", tag="sc_"
+        )
+        src_stride_decls, src_strides = _operand_strides(src_dims, "sc_s", range(rank))
+        source_terms = [
+            (
+                (f"({coords[a]}-{offset})" if offset != "0" else coords[a])
+                if a == axis
+                else coords[a],
+                src_strides[a],
+            )
+            for a in range(rank)
+        ]
+        source_index = _linear_offset_expr(source_terms)
+        out_of_range = (
+            f"c{axis}>={source_dim}"
+            if offset == "0"
+            else f"c{axis}<{offset} || c{axis}>={offset}+{source_dim}"
+        )
         lines += [
-            f"    if(c{axis}<{offset} || c{axis}>={offset}+{source_dim}){{",
+            *dec_hoisted,
+            *src_stride_decls,
+            grid_loop,
+            *dec_lines,
+            f"    if({out_of_range}){{",
             "      out[flat]=0.0;",
             "    }else{",
             f"      const double value=a0[{source_index}];",
             f"      out[flat]=generativeqc_tensor::finite(value,error,{diagnostic_node});",
             "    }",
+            "  }",
         ]
     elif node.op == "transpose":
-        source = node.inputs[0]
         rank = len(node.spec.indices)
         axes = tuple(node.attrs["axes"])
         if len(axes) != rank or sorted(axes) != list(range(rank)):
             raise ValueError("invalid native RCCSD CUDA transpose permutation")
-        source_coords: list[str | None] = [None] * rank
-        if rank:
-            lines.append("    std::size_t rem=flat;")
-        for axis in reversed(range(rank)):
-            dim = dim_expr(node.spec.indices[axis])
-            lines += [
-                f"    const std::size_t c{axis}=rem%{dim};",
-                f"    rem/={dim};",
-            ]
-        for out_axis, source_axis in enumerate(axes):
-            source_coords[source_axis] = f"c{out_axis}"
-        if any(coord is None for coord in source_coords):
-            raise ValueError("invalid native RCCSD CUDA transpose coordinate map")
-        index = typing.cast("list[str]", source_coords)[0] if source_coords else "0"
-        for coord, spec_index in zip(
-            source_coords[1:], source.spec.indices[1:], strict=True
-        ):
-            index = f"({index}*{dim_expr(spec_index)}+{coord})"
-        lines += [
-            f"    const double value=a0[{index}];",
-            f"    out[flat]=generativeqc_tensor::finite(value,error,{diagnostic_node});",
-        ]
+        lines += _emit_transpose_body(
+            [dim_expr(index) for index in node.spec.indices],
+            axes,
+            diagnostic_node,
+            value_transform=lambda x: x,
+        )
     else:
         raise ValueError(f"unsupported native RCCSD CUDA op {node.op}")
-    lines += ["  }", "}"]
+    lines.append("}")
     source = "\n".join(lines)
     if node.spec.dtype == "float32":
         source = _float32_native_source(source)

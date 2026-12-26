@@ -871,6 +871,7 @@ def _assert_timed_diagnostics_contract(source: str) -> None:
         for shard in SHARDS:
             full = event in {"schedule", "workflow_dispatch"}
             extended = shard in {
+                "core-a",
                 "posthf-a",
                 "posthf-b",
                 "compiler-heavy-a",
@@ -878,13 +879,17 @@ def _assert_timed_diagnostics_contract(source: str) -> None:
                 "ecp-forces-a",
                 "ecp-forces-b",
                 "runtime-heavy",
-                "uccsd-forces",
             }
-            extended = extended or (event == "merge_group" and shard == "core-a")
             context = {"matrix.shard": shard, "github.event_name": event}
             assert expression(job_limit[1], context) == (100 if full else 60)
             assert expression(test_limit[1], context) == (
-                90 if full else 35 if extended else 30
+                90
+                if full
+                else 45
+                if shard == "uccsd-forces"
+                else 35
+                if extended
+                else 30
             )
 
 
@@ -963,15 +968,15 @@ def test_timed_diagnostics_contract_accepts_equivalent_timeout_expressions() -> 
         "(github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')"
     )
     extended = (
-        "(matrix.shard == 'runtime-heavy' || "
+        "(matrix.shard == 'core-a' || "
+        "matrix.shard == 'runtime-heavy' || "
         "startsWith(matrix.shard, 'compiler-heavy-') || "
-        "matrix.shard == 'uccsd-forces' || "
         "startsWith(matrix.shard, 'posthf-') || "
         "startsWith(matrix.shard, 'ecp-forces-'))"
     )
     alternatives = {
         4: "${{ github.event_name == 'pull_request' && 60 || github.event_name == 'push' && 60 || github.event_name == 'merge_group' && 60 || 100 }}",
-        8: f"${{{{ {full} && 90 || {extended} && 35 || (matrix.shard == 'core-a' && github.event_name == 'merge_group') && 35 || 30 }}}}",
+        8: f"${{{{ {full} && 90 || (matrix.shard == 'uccsd-forces') && 45 || {extended} && 35 || 30 }}}}",
     }
     for indent, budget in alternatives.items():
         start = source.index("\n  python:\n")

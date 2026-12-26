@@ -2321,6 +2321,40 @@ class Model {
     }
   }
 
+  /** Build the auxiliary fitting system for one geometry using this Model's own
+   * explicit auxiliary basis or built-in composite RI-J basis (never scraping
+   * stale global last_orbitals state). */
+  std::optional<generativeqc::core::System> build_auxiliary_system(
+      std::span<const double> xyz) const {
+    if (is_xtb_method(method_)) return std::nullopt;
+    std::vector<generativeqc_atom> local_atoms = atoms_;
+    for (std::size_t atom = 0; atom < local_atoms.size(); ++atom) {
+      local_atoms[atom].x = xyz[atom * 3];
+      local_atoms[atom].y = xyz[atom * 3 + 1];
+      local_atoms[atom].z = xyz[atom * 3 + 2];
+    }
+    generativeqc::Context local_context({sizeof(generativeqc_context_descriptor),
+                                         GENERATIVEQC_ABI_VERSION, 0,
+                                         GENERATIVEQC_BACKEND_CPU_REFERENCE});
+    if (auxiliary_) {
+      generativeqc::System aux(local_context, local_atoms, auxiliary_->descriptor(), charge_,
+                               multiplicity_, auxiliary_->representation);
+      return aux.get()->data;
+    }
+    const auto* named = web_ks_method(method_);
+    if (named && named->dispersion.composite_profile == 1 &&
+        basis_ != std::string(named->basis_name) + ":direct") {
+      try {
+        generativeqc::System aux(local_context, local_atoms, "def2-universal-jfit", charge_,
+                                 multiplicity_, GENERATIVEQC_BASIS_SPHERICAL);
+        return aux.get()->data;
+      } catch (const std::exception&) {
+        return std::nullopt;
+      }
+    }
+    return std::nullopt;
+  }
+
   /** Evaluate one geometry using the same native method owners as the desktop CLI.
    * Safe to invoke concurrently from multiple threads (each call uses local
    * atoms and context state when capture_outputs is false). */
@@ -5527,12 +5561,10 @@ extern "C" int gqc_web_run_raman(const int* numbers, const double* xyz, unsigned
         const std::size_t dim = static_cast<std::size_t>(count) * 3;
         constexpr double h_q = 0.01;  // Bohr * amu^(1/2)
 
-        // Optional auxiliary system template if DF was requested.
-        std::optional<generativeqc::core::System> aux_template;
-        if (last_orbitals && last_orbitals->auxiliary_system &&
-            last_orbitals->auxiliary_system->atoms.size() == count) {
-          aux_template = last_orbitals->auxiliary_system;
-        }
+        // Build the auxiliary system template from this Model's own auxiliary
+        // basis configuration (matching model.evaluate), rather than scraping
+        // global last_orbitals->auxiliary_system by atom count.
+        const auto aux_template = model.build_auxiliary_system(model.coordinates);
 
         auto eval_alpha_at = [&](const std::vector<double>& coords_bohr, unsigned mode_index,
                                  const char* direction) -> std::array<std::array<double, 3>, 3> {

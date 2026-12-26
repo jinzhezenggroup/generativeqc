@@ -399,6 +399,91 @@ def _sym_wgsl_expr(dim: SymDim, sym_ids: typing.Mapping[str, int]) -> str:
     return f"({dim.factor}u * slot_meta[{sid}u])"
 
 
+def _coeff_unit_sign(raw: typing.Any) -> int | None:
+    """Return +1 or -1 when a TensorIR rational/numeric coefficient is exact ±1."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, tuple) and len(raw) == 2:
+        val = Fraction(raw[0], raw[1])
+        return 1 if val == 1 else (-1 if val == -1 else None)
+    if isinstance(raw, Fraction):
+        return 1 if raw == 1 else (-1 if raw == -1 else None)
+    if isinstance(raw, (int, float)):
+        return 1 if raw == 1 else (-1 if raw == -1 else None)
+    return None
+
+
+def _hoist_wgsl_coords(
+    prefix: str,
+    linear: str,
+    shape: typing.Sequence[SymDim],
+    sym_ids: typing.Mapping[str, int],
+) -> tuple[list[str], list[str]]:
+    """Decode linear index into hoisted WGSL ``u32`` coordinate bindings once.
+
+    Skips static unit axes (constant ``0u``) and uses incremental division/modulo
+    from innermost to outermost axis so rank-R shapes pay at most ``R - 1``
+    integer divisions total instead of re-dividing per operand or loop iteration.
+    """
+    rank = len(shape)
+    if rank == 0:
+        return [], []
+    coords = ["0u"] * rank
+    non_unit = [
+        ax for ax, dim in enumerate(shape) if not (dim.is_static and dim.factor == 1)
+    ]
+    if not non_unit:
+        return [], coords
+    if len(non_unit) == 1:
+        coords[non_unit[0]] = linear
+        return [], coords
+    stmts: list[str] = []
+    rem = linear
+    for ax in reversed(non_unit[1:]):
+        ext = _sym_wgsl_expr(shape[ax], sym_ids)
+        c_var = f"{prefix}_{ax}"
+        r_var = f"{prefix}_rem_{ax}"
+        stmts.append(f"  let {c_var}: u32 = ({rem}) % ({ext});")
+        stmts.append(f"  let {r_var}: u32 = ({rem}) / ({ext});")
+        coords[ax] = c_var
+        rem = r_var
+    coords[non_unit[0]] = rem
+    return stmts, coords
+
+
+def _sym_wgsl_stride_sum(
+    strides_list: typing.Sequence[SymDim],
+    sym_ids: typing.Mapping[str, int],
+) -> str:
+    """Return a WGSL ``u32`` expression for the sum of symbolic strides."""
+    if not strides_list:
+        return "0u"
+    if len(strides_list) == 1:
+        return _sym_wgsl_expr(strides_list[0], sym_ids)
+    # Combine static strides and sum any symbolic terms cleanly.
+    static_total = sum(d.factor for d in strides_list if d.is_static)
+    sym_terms = [_sym_wgsl_expr(d, sym_ids) for d in strides_list if not d.is_static]
+    if static_total:
+        sym_terms.append(f"{static_total}u")
+    return " + ".join(sym_terms) or "0u"
+
+
+def _sym_wgsl_offset_terms(
+    terms: typing.Sequence[tuple[str, SymDim]],
+    sym_ids: typing.Mapping[str, int],
+) -> str:
+    """Build a WGSL ``u32`` linear offset from ``(coord_expr, stride)`` pairs."""
+    parts: list[str] = []
+    for coord, stride in terms:
+        if coord == "0u" or (stride.is_static and stride.factor == 0):
+            continue
+        if stride.is_static and stride.factor == 1:
+            parts.append(f"({coord})")
+        else:
+            parts.append(f"(({coord}) * ({_sym_wgsl_expr(stride, sym_ids)}))")
+    return " + ".join(parts) or "0u"
+
+
 def _sym_wgsl_coord(
     linear: str,
     shape: typing.Sequence[SymDim],
@@ -690,16 +775,27 @@ def _emit_wgsl_eval_body(
                 "  var acc: vec2<f32> = vec2<f32>(0.0, 0.0);",
             ]
             for ch, factor in zip(args, a["coefficients"], strict=True):
-                lit = _wgsl_literal(dtype, factor)
-                lines.append(
-                    f"  acc = ds_add(acc, ds_mul({lit}, read_{ch}(z), zm), zm);"
-                )
+                unit = _coeff_unit_sign(factor)
+                if unit == 1:
+                    term = f"read_{ch}(z)"
+                elif unit == -1:
+                    term = f"(-read_{ch}(z))"
+                else:
+                    lit = _wgsl_literal(dtype, factor)
+                    term = f"ds_mul({lit}, read_{ch}(z), zm)"
+                lines.append(f"  acc = ds_add(acc, {term}, zm);")
             lines.append("  return acc;")
             return "\n".join(lines)
         lines = [f"  var acc: {ty} = {_wgsl_zero(dtype)};"]
         for ch, factor in zip(args, a["coefficients"], strict=True):
-            lit = _wgsl_literal(dtype, factor)
-            lines.append(f"  acc = acc + ({lit} * read_{ch}(z));")
+            unit = _coeff_unit_sign(factor)
+            if unit == 1:
+                lines.append(f"  acc = acc + read_{ch}(z);")
+            elif unit == -1:
+                lines.append(f"  acc = acc - read_{ch}(z);")
+            else:
+                lit = _wgsl_literal(dtype, factor)
+                lines.append(f"  acc = acc + ({lit} * read_{ch}(z));")
         lines.append("  return acc;")
         return "\n".join(lines)
 
@@ -774,51 +870,159 @@ def _emit_wgsl_eval_body(
         for ch, labels in zip(args, a["labels"], strict=True):
             domains.update(zip(labels, sym_shapes[ch], strict=True))
         reduced = tuple(lbl for lbl in sorted(domains) if lbl not in a["output"])
-        red_shape = tuple(domains[lbl] for lbl in reduced)
-        red_dim = _sym_product(red_shape)
-        mapping = dict(zip(a["output"], c, strict=True))
-        mapping.update(
-            (lbl, _sym_wgsl_coord("r", red_shape, ax, sym_ids))
-            for ax, lbl in enumerate(reduced)
-        )
         acc_dtype = _accumulation_dtype(plan, i)
-        vals = [
-            f"read_{ch}({_sym_wgsl_flat([mapping[lbl] for lbl in labels], sym_shapes[ch], sym_ids)})"
-            for ch, labels in zip(args, a["labels"], strict=True)
-        ]
-        if dtype == "float64" or acc_dtype == "float64":
-            prod_expr = _wgsl_cast(vals[0], dtype, "float64")
+        use_ds = dtype == "float64" or acc_dtype == "float64"
+
+        # Hoist output coordinate decodes and per-operand base/stride values
+        # once outside the reduction loops so inner iterations perform zero
+        # integer divisions or modulos.
+        z_stmts, z_coords = _hoist_wgsl_coords("zc", "z", shape, sym_ids)
+        out_map = dict(zip(a["output"], z_coords, strict=True))
+        lines = list(z_stmts)
+        if use_ds:
+            lines.append("  let zm: u32 = params.u2;")
+
+        op_cur: list[str] = []
+        op_red_strides: list[dict[str, tuple[str, bool]]] = []
+        for op_idx, (ch, labels) in enumerate(zip(args, a["labels"], strict=True)):
+            op_strides = _sym_strides(sym_shapes[ch])
+            out_terms: list[tuple[str, SymDim]] = []
+            red_by_lbl: dict[str, list[SymDim]] = {}
+            for lbl, st in zip(labels, op_strides, strict=True):
+                if lbl in out_map:
+                    out_terms.append((out_map[lbl], st))
+                else:
+                    red_by_lbl.setdefault(lbl, []).append(st)
+            base_expr = _sym_wgsl_offset_terms(out_terms, sym_ids)
+            if base_expr == "0u":
+                op_cur.append("0u")
+            else:
+                bvar = f"eb_{op_idx}"
+                lines.append(f"  let {bvar}: u32 = {base_expr};")
+                op_cur.append(bvar)
+            stride_map: dict[str, tuple[str, bool]] = {}
+            for m, lbl in enumerate(reduced):
+                st_list = red_by_lbl.get(lbl)
+                if not st_list:
+                    continue
+                if (
+                    len(st_list) == 1
+                    and st_list[0].is_static
+                    and st_list[0].factor == 1
+                ):
+                    stride_map[lbl] = ("1u", True)
+                else:
+                    s_expr = _sym_wgsl_stride_sum(st_list, sym_ids)
+                    svar = f"es_{op_idx}_{m}"
+                    lines.append(f"  let {svar}: u32 = {s_expr};")
+                    stride_map[lbl] = (svar, False)
+            op_red_strides.append(stride_map)
+
+        def _einsum_prod_expr(idx_exprs: list[str]) -> str:
+            vals = [
+                f"read_{ch}({idx})" for ch, idx in zip(args, idx_exprs, strict=True)
+            ]
+            if use_ds:
+                prod_expr = _wgsl_cast(vals[0], dtype, "float64")
+                for v in vals[1:]:
+                    prod_expr = (
+                        f"ds_mul({prod_expr}, {_wgsl_cast(v, dtype, 'float64')}, zm)"
+                    )
+                return prod_expr
+            term = vals[0]
             for v in vals[1:]:
-                prod_expr = (
-                    f"ds_mul({prod_expr}, {_wgsl_cast(v, dtype, 'float64')}, zm)"
+                term = f"({term} * {v})"
+            return term
+
+        unit = _coeff_unit_sign(a["coefficient"])
+        if not reduced:
+            prod_expr = _einsum_prod_expr(op_cur)
+            if use_ds:
+                lines.append(f"  let acc: vec2<f32> = {prod_expr};")
+                if unit == 1:
+                    scaled = "acc"
+                elif unit == -1:
+                    scaled = "(-acc)"
+                else:
+                    coeff = _wgsl_literal("float64", a["coefficient"])
+                    scaled = f"ds_mul(acc, {coeff}, zm)"
+                out_expr = (
+                    scaled
+                    if dtype == "float64"
+                    else _wgsl_cast(scaled, "float64", dtype)
                 )
-            coeff = _wgsl_literal("float64", a["coefficient"])
+                lines.append(f"  return {out_expr};")
+            else:
+                if unit == 1:
+                    lines.append(f"  return {prod_expr};")
+                elif unit == -1:
+                    lines.append(f"  return -({prod_expr});")
+                else:
+                    coeff = _wgsl_literal(dtype, a["coefficient"])
+                    lines.append(f"  return ({prod_expr}) * {coeff};")
+            return "\n".join(lines)
+
+        if use_ds:
+            lines.append("  var acc: vec2<f32> = vec2<f32>(0.0, 0.0);")
+        else:
+            lines.append(f"  var acc: {ty} = {_wgsl_zero(dtype)};")
+
+        # Emit nested reduction loops, advancing operand offsets only at loop
+        # levels whose reduced label actually indexes that operand.
+        for m, lbl in enumerate(reduced):
+            indent = "  " * (m + 1)
+            r_end_expr = _sym_wgsl_expr(domains[lbl], sym_ids)
+            rvar = f"r_{m}"
+            lines.append(f"{indent}let re_{m}: u32 = {r_end_expr};")
+            lines.append(
+                f"{indent}for (var {rvar}: u32 = 0u; {rvar} < re_{m}; {rvar} = {rvar} + 1u) {{"
+            )
+            inner_indent = "  " * (m + 2)
+            for op_idx in range(len(args)):
+                entry = op_red_strides[op_idx].get(lbl)
+                if entry is None:
+                    continue
+                svar, is_unit = entry
+                step_term = rvar if is_unit else f"({rvar} * {svar})"
+                prev = op_cur[op_idx]
+                next_expr = step_term if prev == "0u" else f"({prev} + {step_term})"
+                if m < len(reduced) - 1:
+                    ovar = f"eo_{op_idx}_{m}"
+                    lines.append(f"{inner_indent}let {ovar}: u32 = {next_expr};")
+                    op_cur[op_idx] = ovar
+                else:
+                    op_cur[op_idx] = next_expr
+
+        body_indent = "  " * (len(reduced) + 1)
+        prod_expr = _einsum_prod_expr(op_cur)
+        if use_ds:
+            lines.append(f"{body_indent}acc = ds_add(acc, {prod_expr}, zm);")
+        else:
+            lines.append(f"{body_indent}acc = acc + ({prod_expr});")
+        for m in reversed(range(len(reduced))):
+            lines.append(f"{'  ' * (m + 1)}}}")
+
+        if use_ds:
+            if unit == 1:
+                scaled = "acc"
+            elif unit == -1:
+                scaled = "(-acc)"
+            else:
+                coeff = _wgsl_literal("float64", a["coefficient"])
+                scaled = f"ds_mul(acc, {coeff}, zm)"
             out_expr = (
-                f"ds_mul(acc, {coeff}, zm)"
-                if dtype == "float64"
-                else _wgsl_cast(f"ds_mul(acc, {coeff}, zm)", "float64", dtype)
+                scaled if dtype == "float64" else _wgsl_cast(scaled, "float64", dtype)
             )
-            return (
-                "  let zm: u32 = params.u2;\n"
-                "  var acc: vec2<f32> = vec2<f32>(0.0, 0.0);\n"
-                f"  let r_end: u32 = {_sym_wgsl_expr(red_dim, sym_ids)};\n"
-                "  for (var r: u32 = 0u; r < r_end; r = r + 1u) {\n"
-                f"    acc = ds_add(acc, {prod_expr}, zm);\n"
-                "  }\n"
-                f"  return {out_expr};"
-            )
-        term = vals[0]
-        for v in vals[1:]:
-            term = f"({term} * {v})"
-        coeff = _wgsl_literal(dtype, a["coefficient"])
-        return (
-            f"  var acc: {ty} = {_wgsl_zero(dtype)};\n"
-            f"  let r_end: u32 = {_sym_wgsl_expr(red_dim, sym_ids)};\n"
-            "  for (var r: u32 = 0u; r < r_end; r = r + 1u) {\n"
-            f"    acc = acc + ({term});\n"
-            "  }\n"
-            f"  return acc * {coeff};"
-        )
+            lines.append(f"  return {out_expr};")
+        else:
+            if unit == 1:
+                lines.append("  return acc;")
+            elif unit == -1:
+                lines.append("  return -acc;")
+            else:
+                coeff = _wgsl_literal(dtype, a["coefficient"])
+                lines.append(f"  return acc * {coeff};")
+        return "\n".join(lines)
 
     if node.op == "runtime_indexed_select":
         child, maps = args[0], args[1:]
@@ -883,68 +1087,105 @@ def _emit_wgsl_eval_body(
     if node.op == "scatter_add":
         child = args[0]
         src_sym = sym_shapes[child]
+        src_strides = _sym_strides(src_sym)
         axis = a["axis"]
         if src_sym[axis].is_static and src_sym[axis].factor == 0:
             return f"  return {_wgsl_zero(dtype)};"
         positions = a["positions"]
-        target = c[axis]
+        z_stmts, z_coords = _hoist_wgsl_coords("zc", "z", shape, sym_ids)
+        target = z_coords[axis]
         if positions and positions == tuple(
             range(positions[0], positions[0] + len(positions))
         ):
             start, stop = positions[0], positions[0] + len(positions)
-            src = list(c)
+            src = list(z_coords)
             src[axis] = f"(t - {start}u)"
-            return (
-                f"  let t: u32 = {target};\n"
-                f"  if (t >= {start}u && t < {stop}u) {{\n"
-                f"    return read_{child}({_sym_wgsl_flat(src, src_sym, sym_ids)});\n"
-                "  }\n"
-                f"  return {_wgsl_zero(dtype)};"
+            lines = list(z_stmts)
+            lines.extend(
+                [
+                    f"  let t: u32 = {target};",
+                    f"  if (t >= {start}u && t < {stop}u) {{",
+                    f"    return read_{child}({_sym_wgsl_flat(src, src_sym, sym_ids)});",
+                    "  }",
+                    f"  return {_wgsl_zero(dtype)};",
+                ]
             )
+            return "\n".join(lines)
         table_w = table_word_offsets[i]
         target_extent = int(node.spec.shape[axis])
-        src = list(c)
-        src[axis] = "r"
+        lines = list(z_stmts)
+        base_terms = [
+            (z_coords[ax], src_strides[ax]) for ax in range(len(src_sym)) if ax != axis
+        ]
+        base_expr = _sym_wgsl_offset_terms(base_terms, sym_ids)
+        if base_expr != "0u":
+            lines.append(f"  let s_base: u32 = {base_expr};")
+        ax_stride = src_strides[axis]
+        if ax_stride.is_static and ax_stride.factor == 1:
+            r_term = "r"
+        else:
+            lines.append(f"  let s_step: u32 = {_sym_wgsl_expr(ax_stride, sym_ids)};")
+            r_term = "(r * s_step)"
+        idx_expr = r_term if base_expr == "0u" else f"(s_base + {r_term})"
         add_stmt = (
-            f"    acc = ds_add(acc, read_{child}({_sym_wgsl_flat(src, src_sym, sym_ids)}), params.u2);"
+            f"    acc = ds_add(acc, read_{child}({idx_expr}), params.u2);"
             if dtype == "float64"
-            else f"    acc = acc + read_{child}({_sym_wgsl_flat(src, src_sym, sym_ids)});"
+            else f"    acc = acc + read_{child}({idx_expr});"
         )
-        return (
-            f"  var acc: {ty} = {_wgsl_zero(dtype)};\n"
-            f"  let t: u32 = {target};\n"
-            f"  let beg: u32 = u32(bitcast<i32>(weights_arena[{table_w}u + t]));\n"
-            f"  let end: u32 = u32(bitcast<i32>(weights_arena[{table_w}u + t + 1u]));\n"
-            "  for (var q: u32 = beg; q < end; q = q + 1u) {\n"
-            f"    let r: u32 = u32(bitcast<i32>(weights_arena[{table_w}u + {target_extent + 1}u + q]));\n"
-            f"{add_stmt}\n"
-            "  }\n"
-            "  return acc;"
+        lines.extend(
+            [
+                f"  var acc: {ty} = {_wgsl_zero(dtype)};",
+                f"  let t: u32 = {target};",
+                f"  let beg: u32 = u32(bitcast<i32>(weights_arena[{table_w}u + t]));",
+                f"  let end: u32 = u32(bitcast<i32>(weights_arena[{table_w}u + t + 1u]));",
+                "  for (var q: u32 = beg; q < end; q = q + 1u) {",
+                f"    let r: u32 = u32(bitcast<i32>(weights_arena[{table_w}u + {target_extent + 1}u + q]));",
+                add_stmt,
+                "  }",
+                "  return acc;",
+            ]
         )
+        return "\n".join(lines)
 
     if node.op == "segment_sum":
         child = args[0]
         src_sym = sym_shapes[child]
+        src_strides = _sym_strides(src_sym)
         table_w = table_word_offsets[i]
         axis = a["axis"]
-        seg = c[axis]
-        src = list(c)
-        src[axis] = "r"
+        z_stmts, z_coords = _hoist_wgsl_coords("zc", "z", shape, sym_ids)
+        lines = list(z_stmts)
+        base_terms = [
+            (z_coords[ax], src_strides[ax]) for ax in range(len(src_sym)) if ax != axis
+        ]
+        base_expr = _sym_wgsl_offset_terms(base_terms, sym_ids)
+        if base_expr != "0u":
+            lines.append(f"  let s_base: u32 = {base_expr};")
+        ax_stride = src_strides[axis]
+        if ax_stride.is_static and ax_stride.factor == 1:
+            r_term = "r"
+        else:
+            lines.append(f"  let s_step: u32 = {_sym_wgsl_expr(ax_stride, sym_ids)};")
+            r_term = "(r * s_step)"
+        idx_expr = r_term if base_expr == "0u" else f"(s_base + {r_term})"
         add_stmt = (
-            f"    acc = ds_add(acc, read_{child}({_sym_wgsl_flat(src, src_sym, sym_ids)}), params.u2);"
+            f"    acc = ds_add(acc, read_{child}({idx_expr}), params.u2);"
             if dtype == "float64"
-            else f"    acc = acc + read_{child}({_sym_wgsl_flat(src, src_sym, sym_ids)});"
+            else f"    acc = acc + read_{child}({idx_expr});"
         )
-        return (
-            f"  var acc: {ty} = {_wgsl_zero(dtype)};\n"
-            f"  let s: u32 = {seg};\n"
-            f"  let beg: u32 = u32(bitcast<i32>(weights_arena[{table_w}u + s]));\n"
-            f"  let end: u32 = u32(bitcast<i32>(weights_arena[{table_w}u + s + 1u]));\n"
-            "  for (var r: u32 = beg; r < end; r = r + 1u) {\n"
-            f"{add_stmt}\n"
-            "  }\n"
-            "  return acc;"
+        lines.extend(
+            [
+                f"  var acc: {ty} = {_wgsl_zero(dtype)};",
+                f"  let s: u32 = {z_coords[axis]};",
+                f"  let beg: u32 = u32(bitcast<i32>(weights_arena[{table_w}u + s]));",
+                f"  let end: u32 = u32(bitcast<i32>(weights_arena[{table_w}u + s + 1u]));",
+                "  for (var r: u32 = beg; r < end; r = r + 1u) {",
+                add_stmt,
+                "  }",
+                "  return acc;",
+            ]
         )
+        return "\n".join(lines)
 
     if node.op == "cubic_spline_1d":
         x_step, c_step = args[0], args[1]
@@ -1084,47 +1325,113 @@ def _emit_wgsl_eval_body(
     if node.op == "reduce":
         child = args[0]
         src_sym = sym_shapes[child]
+        src_strides = _sym_strides(src_sym)
         reduced_axes = tuple(a["axes"])
         reduced_set = set(reduced_axes)
-        red_shape = tuple(src_sym[ax] for ax in reduced_axes)
-        red_dim = _sym_product(red_shape)
-        red_coords = [
-            _sym_wgsl_coord("r", red_shape, ax, sym_ids) for ax in range(len(red_shape))
-        ]
-        src_coords: list[str] = []
-        d_pos = 0
-        r_pos = 0
-        for ax in range(len(src_sym)):
-            if ax in reduced_set:
-                src_coords.append(red_coords[r_pos])
-                r_pos += 1
-            else:
-                src_coords.append(c[d_pos])
-                d_pos += 1
-        src_flat = _sym_wgsl_flat(src_coords, src_sym, sym_ids)
         acc_dtype = _accumulation_dtype(plan, i)
-        if dtype == "float64" or acc_dtype == "float64":
-            contrib = _wgsl_cast(f"read_{child}({src_flat})", dtype, "float64")
+        use_ds = dtype == "float64" or acc_dtype == "float64"
+
+        z_stmts, z_coords = _hoist_wgsl_coords("zc", "z", shape, sym_ids)
+        lines = list(z_stmts)
+        if use_ds:
+            lines.append("  let zm: u32 = params.u2;")
+
+        base_terms: list[tuple[str, SymDim]] = []
+        d_pos = 0
+        for ax in range(len(src_sym)):
+            if ax not in reduced_set:
+                base_terms.append((z_coords[d_pos], src_strides[ax]))
+                d_pos += 1
+        base_expr = _sym_wgsl_offset_terms(base_terms, sym_ids)
+        if base_expr == "0u":
+            cur_off = "0u"
+        else:
+            lines.append(f"  let r_base: u32 = {base_expr};")
+            cur_off = "r_base"
+
+        # Coalesce contiguous ascending reduced axes into a single flat stride
+        # span while preserving exact axis order when axes are non-monotonic.
+        red_spans: list[tuple[SymDim, SymDim]] = []
+        idx_ax = 0
+        while idx_ax < len(reduced_axes):
+            start_ax = reduced_axes[idx_ax]
+            end_ax = start_ax
+            while (
+                idx_ax + 1 < len(reduced_axes)
+                and reduced_axes[idx_ax + 1] == end_ax + 1
+            ):
+                idx_ax += 1
+                end_ax = reduced_axes[idx_ax]
+            span_dim = _sym_product(src_sym[start_ax : end_ax + 1])
+            red_spans.append((span_dim, src_strides[end_ax]))
+            idx_ax += 1
+
+        if not red_spans:
+            val = f"read_{child}({cur_off})"
+            if use_ds:
+                contrib = _wgsl_cast(val, dtype, "float64")
+                out_expr = (
+                    contrib
+                    if dtype == "float64"
+                    else _wgsl_cast(contrib, "float64", dtype)
+                )
+                lines.append(f"  return {out_expr};")
+            else:
+                lines.append(f"  return {val};")
+            return "\n".join(lines)
+
+        if use_ds:
+            lines.append("  var acc: vec2<f32> = vec2<f32>(0.0, 0.0);")
+        else:
+            lines.append(f"  var acc: {ty} = {_wgsl_zero(dtype)};")
+
+        stride_vars: list[tuple[str, bool]] = []
+        for m, (_, span_stride) in enumerate(red_spans):
+            if span_stride.is_static and span_stride.factor == 1:
+                stride_vars.append(("1u", True))
+            else:
+                svar = f"rs_{m}"
+                lines.append(
+                    f"  let {svar}: u32 = {_sym_wgsl_expr(span_stride, sym_ids)};"
+                )
+                stride_vars.append((svar, False))
+
+        for m, (span_dim, _) in enumerate(red_spans):
+            indent = "  " * (m + 1)
+            rvar = f"r_{m}"
+            lines.append(
+                f"{indent}let re_{m}: u32 = {_sym_wgsl_expr(span_dim, sym_ids)};"
+            )
+            lines.append(
+                f"{indent}for (var {rvar}: u32 = 0u; {rvar} < re_{m}; {rvar} = {rvar} + 1u) {{"
+            )
+            svar, is_unit = stride_vars[m]
+            step_term = rvar if is_unit else f"({rvar} * {svar})"
+            next_expr = step_term if cur_off == "0u" else f"({cur_off} + {step_term})"
+            if m < len(red_spans) - 1:
+                ovar = f"ro_{m}"
+                lines.append(f"{'  ' * (m + 2)}let {ovar}: u32 = {next_expr};")
+                cur_off = ovar
+            else:
+                cur_off = next_expr
+
+        body_indent = "  " * (len(red_spans) + 1)
+        if use_ds:
+            contrib = _wgsl_cast(f"read_{child}({cur_off})", dtype, "float64")
+            lines.append(f"{body_indent}acc = ds_add(acc, {contrib}, zm);")
+        else:
+            lines.append(f"{body_indent}acc = acc + read_{child}({cur_off});")
+        for m in reversed(range(len(red_spans))):
+            lines.append(f"{'  ' * (m + 1)}}}")
+
+        if use_ds:
             out_expr = (
                 "acc" if dtype == "float64" else _wgsl_cast("acc", "float64", dtype)
             )
-            return (
-                "  let zm: u32 = params.u2;\n"
-                "  var acc: vec2<f32> = vec2<f32>(0.0, 0.0);\n"
-                f"  let r_end: u32 = {_sym_wgsl_expr(red_dim, sym_ids)};\n"
-                "  for (var r: u32 = 0u; r < r_end; r = r + 1u) {\n"
-                f"    acc = ds_add(acc, {contrib}, zm);\n"
-                "  }\n"
-                f"  return {out_expr};"
-            )
-        return (
-            f"  var acc: {ty} = {_wgsl_zero(dtype)};\n"
-            f"  let r_end: u32 = {_sym_wgsl_expr(red_dim, sym_ids)};\n"
-            "  for (var r: u32 = 0u; r < r_end; r = r + 1u) {\n"
-            f"    acc = acc + read_{child}({src_flat});\n"
-            "  }\n"
-            "  return acc;"
-        )
+            lines.append(f"  return {out_expr};")
+        else:
+            lines.append("  return acc;")
+        return "\n".join(lines)
 
     raise ValueError(f"unsupported dynamic WebGPU WGSL primitive: {node.op}")
 
@@ -1614,21 +1921,42 @@ def emit_webgpu_dynamic_bundle(
             maps = step.inputs[1:]
             src_sym = sym_shapes[src_step]
             dst_sym = sym_shapes[i]
+            src_strides = _sym_strides(src_sym)
             main_read_roots.append(src_step)
             main_read_roots.extend(maps)
-            c_dst = [
-                _sym_wgsl_coord("z", dst_sym, ax, sym_ids) for ax in range(len(dst_sym))
-            ]
+            # Hoist destination coordinate decodes, target i32 indices, and
+            # loop-invariant source inner offset/stride outside the edge loop.
+            dst_stmts, dst_coords = _hoist_wgsl_coords("dc", "z", dst_sym, sym_ids)
             dom_len = _sym_wgsl_expr(src_sym[0], sym_ids)
             axes = tuple(node.attrs["axes"])
-            conds = " && ".join(
-                f"(read_{m}(d) == i32({c_dst[ax]}))"
-                for ax, m in zip(axes, maps, strict=True)
-            )
-            src_coords = ["d"] + [
-                c_dst[ax] for ax in range(len(dst_sym)) if ax not in axes
+            hoist_lines = list(dst_stmts)
+            cond_parts: list[str] = []
+            for ordinal, (ax, m) in enumerate(zip(axes, maps, strict=True)):
+                hoist_lines.append(f"  let tgt_{ordinal}: i32 = i32({dst_coords[ax]});")
+                cond_parts.append(f"(read_{m}(d) == tgt_{ordinal})")
+            conds = " && ".join(cond_parts)
+            inner_terms = [
+                (dst_coords[ax], st)
+                for ax, st in zip(
+                    (k for k in range(len(dst_sym)) if k not in axes),
+                    src_strides[1:],
+                    strict=True,
+                )
             ]
-            src_flat = _sym_wgsl_flat(src_coords, src_sym, sym_ids)
+            inner_expr = _sym_wgsl_offset_terms(inner_terms, sym_ids)
+            s0 = src_strides[0]
+            if s0.is_static and s0.factor == 1:
+                d_term = "d"
+            else:
+                hoist_lines.append(
+                    f"  let src_s0: u32 = {_sym_wgsl_expr(s0, sym_ids)};"
+                )
+                d_term = "(d * src_s0)"
+            if inner_expr == "0u":
+                src_flat = d_term
+            else:
+                hoist_lines.append(f"  let src_in: u32 = {inner_expr};")
+                src_flat = f"({d_term} + src_in)"
             ty = _wgsl_type(dt)
             add_stmt = (
                 f"      acc = ds_add(acc, read_{src_step}({src_flat}), params.u2);"
@@ -1642,12 +1970,14 @@ def emit_webgpu_dynamic_bundle(
                 if dt == "float64"
                 else f"  work_arena[slot_meta[{out_meta_idx}u] + z] = bitcast<u32>(acc);"
             )
+            hoist_block = ("\n".join(hoist_lines) + "\n") if hoist_lines else ""
             ep = f"gqc_step_{i}"
             main_step_kernels.append(
                 f"@compute @workgroup_size(128, 1, 1)\n"
                 f"fn {ep}(@builtin(workgroup_id) wg_id: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {{\n"
                 "  let z: u32 = (wg_id.y * params.u1 + wg_id.x) * 128u + lid.x;\n"
                 "  if (z >= params.u0) { return; }\n"
+                f"{hoist_block}"
                 f"  var acc: {ty} = {_wgsl_zero(dt)};\n"
                 f"  let d_end: u32 = {dom_len};\n"
                 "  for (var d: u32 = 0u; d < d_end; d = d + 1u) {\n"

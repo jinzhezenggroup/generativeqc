@@ -325,3 +325,289 @@ def test_ordered_schedule_requires_an_explicit_boolean(policy: object) -> None:
             extents=EXTENTS,
             ordered_binary_contractions=policy,
         )
+
+
+def test_batched_scaled_and_multi_axis_host_contractions_preserve_exact_bits(
+    tmp_path: Path, required_native_cxx: Any
+) -> None:
+    """Batched multi-axis, multi-scalar, and OpenMP contractions preserve exact uint64 bits."""
+    from generativeqc_compiler.tensor import reduce_sum
+
+    b = IndexSpace("batch", "batch", 2)
+    m = IndexSpace("row", "orbital", 3)
+    n = IndexSpace("col", "orbital", 3)
+    k = IndexSpace("red", "auxiliary", 3)
+    l_sp = IndexSpace("red2", "auxiliary", 2)
+    p = IndexSpace("pt", "batch", 3)
+
+    def idx(name: str, space: IndexSpace) -> Index:
+        return Index(name, space)
+
+    lhs_b = input_tensor(
+        "lhs", TensorSpec((idx("b", b), idx("i", m), idx("k", k)), role="input")
+    )
+    rhs_b = input_tensor(
+        "rhs", TensorSpec((idx("b", b), idx("k", k), idx("j", n)), role="input")
+    )
+    lhs_2k = input_tensor(
+        "lhs2",
+        TensorSpec(
+            (idx("b", b), idx("i", m), idx("k", k), idx("l", l_sp)), role="input"
+        ),
+    )
+    rhs_2k = input_tensor(
+        "rhs2",
+        TensorSpec(
+            (idx("b", b), idx("k", k), idx("l", l_sp), idx("j", n)), role="input"
+        ),
+    )
+    phi = input_tensor("phi", TensorSpec((idx("p", p), idx("i", m)), role="input"))
+    dens = input_tensor("dens", TensorSpec((idx("i", m), idx("j", m)), role="input"))
+    vec_a = input_tensor("va", TensorSpec((idx("i", m),), role="input"))
+    vec_b = input_tensor("vb", TensorSpec((idx("i", m),), role="input"))
+    progs = {
+        "batched_scaled": Program(
+            {"out": einsum("bik,bkj->bij", lhs_b, rhs_b, coefficient=Fraction(-2, 3))}
+        ),
+        "batched_multi_k": Program({"out": einsum("bikl,bklj->bij", lhs_2k, rhs_2k)}),
+        "bilinear": Program({"out": einsum("pi,ij,pj->p", phi, dens, phi)}),
+        "multi_scalar": Program(
+            {
+                "dot": einsum("i,i->", vec_a, vec_b),
+                "total": reduce_sum(vec_a, (0,)),
+            }
+        ),
+    }
+    ext = {
+        "batch": "nb",
+        "row": "nm",
+        "col": "nn",
+        "red": "nk",
+        "red2": "nl",
+        "pt": "np",
+    }
+    sources = []
+    for variant, ordered in (("standalone", False), ("ordered", True)):
+        (tmp_path / f"{variant}.hpp").write_text(
+            emit_affine_host(
+                progs,
+                namespace=variant,
+                extents=ext,
+                ordered_binary_contractions=ordered,
+            )
+        )
+        src = tmp_path / f"{variant}.cpp"
+        src.write_text(f'''
+#include <vector>
+#include "{variant}.hpp"
+namespace ns = {variant};
+extern "C" int {variant}_batched(std::size_t nb, std::size_t nm, std::size_t nn, std::size_t nk,
+    const double* lhs, const double* rhs, double* out) {{
+  const ns::Extents shape{{nb, nk, 0, nm, nn, 0}};
+  std::size_t bytes = 0;
+  if (!ns::workspace_batched_scaled(shape, bytes)) return -1;
+  std::vector<double> arena(bytes / 8 + 1);
+  ns::Input ins[2] = {{{{lhs, nb * nm * nk}}, {{rhs, nb * nk * nn}}}};
+  ns::Output outs[1] = {{{{out, nb * nm * nn}}}};
+  return static_cast<int>(ns::evaluate_batched_scaled(shape, ins, outs, arena));
+}}
+extern "C" int {variant}_batched2k(std::size_t nb, std::size_t nm, std::size_t nn, std::size_t nk,
+    std::size_t nl, const double* lhs, const double* rhs, double* out) {{
+  const ns::Extents shape{{nb, nk, nl, nm, nn, 0}};
+  std::size_t bytes = 0;
+  if (!ns::workspace_batched_multi_k(shape, bytes)) return -1;
+  std::vector<double> arena(bytes / 8 + 1);
+  ns::Input ins[2] = {{{{lhs, nb * nm * nk * nl}}, {{rhs, nb * nk * nl * nn}}}};
+  ns::Output outs[1] = {{{{out, nb * nm * nn}}}};
+  return static_cast<int>(ns::evaluate_batched_multi_k(shape, ins, outs, arena));
+}}
+extern "C" int {variant}_bilinear(std::size_t np, std::size_t nm,
+    const double* dens, const double* phi, double* out) {{
+  const ns::Extents shape{{0, 0, 0, nm, 0, np}};
+  std::size_t bytes = 0;
+  if (!ns::workspace_bilinear(shape, bytes)) return -1;
+  std::vector<double> arena(bytes / 8 + 1);
+  ns::Input ins[2] = {{{{dens, nm * nm}}, {{phi, np * nm}}}};
+  ns::Output outs[1] = {{{{out, np}}}};
+  return static_cast<int>(ns::evaluate_bilinear(shape, ins, outs, arena));
+}}
+extern "C" int {variant}_scalars(std::size_t nm, const double* va, const double* vb,
+    double* dot_out, double* sum_out) {{
+  const ns::Extents shape{{0, 0, 0, nm, 0, 0}};
+  std::size_t bytes = 0;
+  if (!ns::workspace_multi_scalar(shape, bytes)) return -1;
+  std::vector<double> arena(bytes / 8 + 1);
+  ns::Input ins[2] = {{{{va, nm}}, {{vb, nm}}}};
+  ns::Output outs[2] = {{{{dot_out, 1}}, {{sum_out, 1}}}};
+  return static_cast<int>(ns::evaluate_multi_scalar(shape, ins, outs, arena));
+}}
+''')
+        sources.append(src)
+
+    base_args = [
+        "-std=c++20",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fno-fast-math",
+        "-ffp-contract=off",
+        "-I" + str(ROOT / "src"),
+    ]
+    import contextlib
+    import subprocess
+
+    lib_1t_path = required_native_cxx.build_shared(
+        sources, tmp_path / "batched_1t.so", compile_args=base_args
+    )
+    libs = [ct.CDLL(str(lib_1t_path))]
+    with contextlib.suppress(subprocess.CalledProcessError, OSError):
+        lib_omp_path = required_native_cxx.build_shared(
+            sources,
+            tmp_path / "batched_omp.so",
+            compile_args=[*base_args, "-fopenmp"],
+            link_args=["-fopenmp"],
+        )
+        libs.append(ct.CDLL(str(lib_omp_path)))
+
+    for lib in libs:
+        for variant in ("standalone", "ordered"):
+            getattr(lib, f"{variant}_batched").argtypes = [
+                ct.c_size_t,
+                ct.c_size_t,
+                ct.c_size_t,
+                ct.c_size_t,
+                POINTER,
+                POINTER,
+                POINTER,
+            ]
+            getattr(lib, f"{variant}_batched2k").argtypes = [
+                ct.c_size_t,
+                ct.c_size_t,
+                ct.c_size_t,
+                ct.c_size_t,
+                ct.c_size_t,
+                POINTER,
+                POINTER,
+                POINTER,
+            ]
+            getattr(lib, f"{variant}_bilinear").argtypes = [
+                ct.c_size_t,
+                ct.c_size_t,
+                POINTER,
+                POINTER,
+                POINTER,
+            ]
+            getattr(lib, f"{variant}_scalars").argtypes = [
+                ct.c_size_t,
+                POINTER,
+                POINTER,
+                POINTER,
+                POINTER,
+            ]
+
+    rng = np.random.default_rng(99)
+    # 1. Batched scaled contraction (including empty and OpenMP-threshold shapes).
+    for nb, nm, nn, nk in ((0, 5, 7, 3), (3, 5, 9, 0), (2, 17, 19, 130)):
+        lhs = np.ascontiguousarray(rng.normal(size=(nb, nm, nk)))
+        rhs = np.ascontiguousarray(rng.normal(size=(nb, nk, nn)))
+        lp = lhs.ctypes.data_as(POINTER) if lhs.size else POINTER()
+        rp = rhs.ctypes.data_as(POINTER) if rhs.size else POINTER()
+        ref = None
+        for lib in libs:
+            for variant in ("standalone", "ordered"):
+                out = np.full((nb, nm, nn), -1.0)
+                op = out.ctypes.data_as(POINTER) if out.size else POINTER()
+                assert (
+                    getattr(lib, f"{variant}_batched")(nb, nm, nn, nk, lp, rp, op) == 0
+                )
+                if ref is None:
+                    ref = out.copy()
+                else:
+                    np.testing.assert_array_equal(
+                        out.view(np.uint64), ref.view(np.uint64)
+                    )
+        expected = np.einsum("bik,bkj->bij", (-2.0 / 3.0) * lhs, rhs)
+        assert ref is not None
+        np.testing.assert_allclose(ref, expected, atol=1e-12, rtol=1e-12)
+
+    # 2. Multi-axis reduced batched contraction (bikl,bklj->bij; verifies != 0 bool check).
+    for nb, nm, nn, nk, nl in ((2, 5, 7, 0, 3), (2, 5, 7, 3, 0), (2, 9, 11, 4, 3)):
+        lhs = np.ascontiguousarray(rng.normal(size=(nb, nm, nk, nl)))
+        rhs = np.ascontiguousarray(rng.normal(size=(nb, nk, nl, nn)))
+        lp = lhs.ctypes.data_as(POINTER) if lhs.size else POINTER()
+        rp = rhs.ctypes.data_as(POINTER) if rhs.size else POINTER()
+        ref = None
+        for lib in libs:
+            for variant in ("standalone", "ordered"):
+                out = np.full((nb, nm, nn), -1.0)
+                op = out.ctypes.data_as(POINTER) if out.size else POINTER()
+                assert (
+                    getattr(lib, f"{variant}_batched2k")(nb, nm, nn, nk, nl, lp, rp, op)
+                    == 0
+                )
+                if ref is None:
+                    ref = out.copy()
+                else:
+                    np.testing.assert_array_equal(
+                        out.view(np.uint64), ref.view(np.uint64)
+                    )
+        expected = np.einsum("bikl,bklj->bij", lhs, rhs)
+        assert ref is not None
+        np.testing.assert_allclose(ref, expected, atol=1e-12, rtol=1e-12)
+
+    # 3. Multi-axis hoisted bilinear contraction (including OpenMP-threshold points >= 256).
+    for np_, nm in ((0, 5), (7, 0), (260, 9)):
+        dens = np.ascontiguousarray(rng.normal(size=(nm, nm)))
+        phi_a = np.ascontiguousarray(rng.normal(size=(np_, nm)))
+        dp = dens.ctypes.data_as(POINTER) if dens.size else POINTER()
+        pp = phi_a.ctypes.data_as(POINTER) if phi_a.size else POINTER()
+        ref = None
+        for lib in libs:
+            for variant in ("standalone", "ordered"):
+                out = np.full(np_, -1.0)
+                op = out.ctypes.data_as(POINTER) if out.size else POINTER()
+                assert getattr(lib, f"{variant}_bilinear")(np_, nm, dp, pp, op) == 0
+                if ref is None:
+                    ref = out.copy()
+                else:
+                    np.testing.assert_array_equal(
+                        out.view(np.uint64), ref.view(np.uint64)
+                    )
+        expected = np.einsum("pi,ij,pj->p", phi_a, dens, phi_a)
+        assert ref is not None
+        np.testing.assert_allclose(ref, expected, atol=1e-12, rtol=1e-12)
+
+    # 4. Multiple rank-0 scalar reductions in one program (regression for `double sum` scoping).
+    for nm in (0, 11):
+        va = np.ascontiguousarray(rng.normal(size=(nm,)))
+        vb = np.ascontiguousarray(rng.normal(size=(nm,)))
+        vap = va.ctypes.data_as(POINTER) if va.size else POINTER()
+        vbp = vb.ctypes.data_as(POINTER) if vb.size else POINTER()
+        ref_dot = ref_sum = None
+        for lib in libs:
+            for variant in ("standalone", "ordered"):
+                dot_o = np.full(1, -1.0)
+                sum_o = np.full(1, -1.0)
+                assert (
+                    getattr(lib, f"{variant}_scalars")(
+                        nm,
+                        vap,
+                        vbp,
+                        dot_o.ctypes.data_as(POINTER),
+                        sum_o.ctypes.data_as(POINTER),
+                    )
+                    == 0
+                )
+                if ref_dot is None or ref_sum is None:
+                    ref_dot, ref_sum = dot_o.copy(), sum_o.copy()
+                else:
+                    np.testing.assert_array_equal(
+                        dot_o.view(np.uint64), ref_dot.view(np.uint64)
+                    )
+                    np.testing.assert_array_equal(
+                        sum_o.view(np.uint64), ref_sum.view(np.uint64)
+                    )
+        assert ref_dot is not None and ref_sum is not None
+        np.testing.assert_allclose(ref_dot[0], float(np.dot(va, vb)), atol=1e-12)
+        np.testing.assert_allclose(ref_sum[0], float(np.sum(va)), atol=1e-12)

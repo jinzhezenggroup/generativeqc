@@ -1660,10 +1660,13 @@ jobs:
         # cancellation in 44009609078, losing the failure summary. Core-a
         # reached 98–99% in merge-group runs 45677490008 and 45711126425.
         # uccsd-forces compiles ~680 cold JIT kernels (including wB97X Hessian)
-        # and timed out at 30 minutes with zero failures in runs 49377218097
-        # and 49434375416; include it in the 35-minute extended shard budget.
-        # Keep all tests and diagnostics, with ten further minutes for job cleanup.
-        timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 90 || ((matrix.shard == 'uccsd-forces' || matrix.shard == 'runtime-heavy' || startsWith(matrix.shard, 'posthf-') || startsWith(matrix.shard, 'compiler-heavy-') || startsWith(matrix.shard, 'ecp-forces-') || (github.event_name == 'merge_group' && matrix.shard == 'core-a')) && 35 || 30) }}
+        # and timed out at 30 minutes (49377218097, 49434375416) and 35 minutes
+        # with zero failures; give it 45 minutes (leaving 15 minutes of job
+        # setup/cleanup headroom within the 60-minute job budget). Core-a also
+        # reaches ~31 minutes on pull_request (not only merge_group), so include
+        # core-a in the 35-minute extended shard budget on all routine events.
+        # Keep all tests and diagnostics, with 15+ minutes for job cleanup.
+        timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 90 || (matrix.shard == 'uccsd-forces' && 45 || ((matrix.shard == 'core-a' || matrix.shard == 'runtime-heavy' || startsWith(matrix.shard, 'posthf-') || startsWith(matrix.shard, 'compiler-heavy-') || startsWith(matrix.shard, 'ecp-forces-')) && 35 || 30)) }}
         env:
           GENERATIVEQC_BUILD_DIR: ${{ github.workspace }}/build
           # Coverage keeps repository-relative Python paths; the native target

@@ -10,7 +10,11 @@ import typing
 from fractions import Fraction
 
 from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.integral.expr import AlgebraForm, ScalarDomain
+from generativeqc_compiler.integral.expr import (
+    AlgebraForm,
+    PowerLowering,
+    ScalarDomain,
+)
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 
 from .domain import feature_domains
@@ -59,9 +63,9 @@ def build_roots(
         graph, roots = graph.apply_algebra_form(
             roots,
             AlgebraForm.FACTORED_NARY,
+            power_lowering=PowerLowering.RATIONAL,
             variable_domains=variable_domains,
         )
-        graph, roots = graph.lower_small_integer_powers(roots)
     reachable = graph.topological_order(roots)
     indices = {index: i for i, index in enumerate(reachable)}
     payload = {
@@ -139,7 +143,7 @@ def emit_polarized_semilocal_direction(
             roots = graph.replace_subexpressions(
                 roots, {graph.variable(features[i]): graph.constant(0) for i in frozen}
             )
-            graph, roots = graph.lower_small_integer_powers(roots)
+            graph, roots = graph.lower_rational_powers(roots)
         directions = {
             name: graph.constant(0)
             if index in frozen
@@ -152,7 +156,7 @@ def emit_polarized_semilocal_direction(
             )
             for root in roots[1:]
         )
-        emitter = ScalarCEmitter(graph, bindings)
+        emitter = ScalarCEmitter(graph, bindings, coalesce_branches=True)
         emitter.emit((*roots, *actions))
         energy, *partials = map(emitter.reference, roots)
         tangent = ", ".join(map(emitter.reference, actions))
@@ -254,7 +258,10 @@ def emit_polarized_semilocal(
         pointwise_bulk=pointwise_bulk,
     )
     emitter = ScalarCEmitter(
-        graph, {name: name for name in spec.features}, scalar_type=scalar_type
+        graph,
+        {name: name for name in spec.features},
+        scalar_type=scalar_type,
+        coalesce_branches=True,
     )
     emitter.emit(roots)
     references = [emitter.reference(root) for root in roots]
@@ -280,7 +287,10 @@ def emit_polarized_semilocal(
         return source
     restricted_roots = equal_spin_roots(graph, roots)
     restricted_emitter = ScalarCEmitter(
-        graph, {name: name for name in spec.features}, scalar_type=scalar_type
+        graph,
+        {name: name for name in spec.features},
+        scalar_type=scalar_type,
+        coalesce_branches=True,
     )
     restricted_emitter.emit(restricted_roots)
     restricted_refs = [restricted_emitter.reference(root) for root in restricted_roots]
@@ -366,7 +376,10 @@ def emit_r2scan_program(
             component
         )
         emitter = ScalarCEmitter(
-            graph, {name: name for name in work_domains}, scalar_type=scalar_type
+            graph,
+            {name: name for name in work_domains},
+            scalar_type=scalar_type,
+            coalesce_branches=True,
         )
         emitter.emit(roots)
         roots_for_component[tag] = roots
@@ -421,7 +434,10 @@ def emit_r2scan_program(
         if include_equal_spin:
             restricted_roots = equal_spin_roots(emitter.graph, roots_for_component[tag])
             restricted_emitter = ScalarCEmitter(
-                emitter.graph, emitter.variables, scalar_type=scalar_type
+                emitter.graph,
+                emitter.variables,
+                scalar_type=scalar_type,
+                coalesce_branches=True,
             )
             restricted_emitter.emit(restricted_roots)
             restricted_refs = [

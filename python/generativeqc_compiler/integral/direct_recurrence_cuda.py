@@ -118,9 +118,16 @@ __device__ inline Scalar primitive_eri_order2(
 
   const double p = alpha + beta;
   const double q = gamma + delta;
-  const double mu = alpha * beta / p;
-  const double nu = gamma * delta / q;
-  const double rho = p * q / (p + q);
+  const double inv_p = 1.0 / p;
+  const double inv_q = 1.0 / q;
+  const double mu = alpha * beta * inv_p;
+  const double nu = gamma * delta * inv_q;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+  const double inv_sqrt_pq = rsqrt(p + q);
+#else
+  const double inv_sqrt_pq = 1.0 / sqrt(p + q);
+#endif
+  const double rho = p * q * (inv_sqrt_pq * inv_sqrt_pq);
   const Vec3<Scalar> product_p = product_center(alpha, first, beta, second);
   const Vec3<Scalar> product_q = product_center(gamma, third, delta, fourth);
   const LowOrderPairExpansion<Scalar> first_expansion =
@@ -130,7 +137,11 @@ __device__ inline Scalar primitive_eri_order2(
       make_low_order_pair_expansion<ThirdShellAngular, FourthShellAngular>(
           q, product_q, third, angular_third, fourth, angular_fourth);
   Scalar boys[3];
-  boys_values<2>(rho * distance_squared(product_p, product_q), boys);
+  if constexpr (std::is_same_v<Scalar, double>) {
+    boys_values<2, double, true>(rho * distance_squared(product_p, product_q), boys);
+  } else {
+    boys_values<2>(rho * distance_squared(product_p, product_q), boys);
+  }
   const Vec3<Scalar> product_difference{
       product_p.x - product_q.x,
       product_p.y - product_q.y,
@@ -153,7 +164,7 @@ __device__ inline Scalar primitive_eri_order2(
 
   const Scalar pair_decay =
       qexp(-mu * distance_squared(first, second) - nu * distance_squared(third, fourth));
-  return 2.0 * pow(kPi, 2.5) / (p * q * sqrt(p + q)) * pair_decay * value;
+  return (34.986836655249725694 * inv_p * inv_q * inv_sqrt_pq) * pair_decay * value;
 }
 
 /** Cartesian source component count for one s, p, or d shell. */
@@ -298,9 +309,16 @@ __device__ inline Scalar primitive_eri_order3(
 
   const double p = alpha + beta;
   const double q = gamma + delta;
-  const double mu = alpha * beta / p;
-  const double nu = gamma * delta / q;
-  const double rho = p * q / (p + q);
+  const double inv_p = 1.0 / p;
+  const double inv_q = 1.0 / q;
+  const double mu = alpha * beta * inv_p;
+  const double nu = gamma * delta * inv_q;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+  const double inv_sqrt_pq = rsqrt(p + q);
+#else
+  const double inv_sqrt_pq = 1.0 / sqrt(p + q);
+#endif
+  const double rho = p * q * (inv_sqrt_pq * inv_sqrt_pq);
   const Vec3<Scalar> product_p = product_center(alpha, first, beta, second);
   const Vec3<Scalar> product_q = product_center(gamma, third, delta, fourth);
   const ThirdOrderPairExpansion<FirstPairOrder, Scalar> first_expansion =
@@ -310,7 +328,11 @@ __device__ inline Scalar primitive_eri_order3(
       make_third_order_pair_expansion<ThirdShellAngular, FourthShellAngular>(
           q, product_q, third, angular_third, fourth, angular_fourth);
   Scalar boys[4];
-  boys_values<3>(rho * distance_squared(product_p, product_q), boys);
+  if constexpr (std::is_same_v<Scalar, double>) {
+    boys_values<3, double, true>(rho * distance_squared(product_p, product_q), boys);
+  } else {
+    boys_values<3>(rho * distance_squared(product_p, product_q), boys);
+  }
   const Vec3<Scalar> product_difference{
       product_p.x - product_q.x,
       product_p.y - product_q.y,
@@ -333,7 +355,7 @@ __device__ inline Scalar primitive_eri_order3(
 
   const Scalar pair_decay =
       qexp(-mu * distance_squared(first, second) - nu * distance_squared(third, fourth));
-  return 2.0 * pow(kPi, 2.5) / (p * q * sqrt(p + q)) * pair_decay * value;
+  return (34.986836655249725694 * inv_p * inv_q * inv_sqrt_pq) * pair_decay * value;
 }
 
 }  // namespace generativeqc::scf::cuda_execution
@@ -595,9 +617,16 @@ __device__ inline Scalar primitive_eri_order4(
 
   const double p = alpha + beta;
   const double q = gamma + delta;
-  const double mu = alpha * beta / p;
-  const double nu = gamma * delta / q;
-  const double rho = p * q / (p + q);
+  const double inv_p = 1.0 / p;
+  const double inv_q = 1.0 / q;
+  const double mu = alpha * beta * inv_p;
+  const double nu = gamma * delta * inv_q;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+  const double inv_sqrt_pq = rsqrt(p + q);
+#else
+  const double inv_sqrt_pq = 1.0 / sqrt(p + q);
+#endif
+  const double rho = p * q * (inv_sqrt_pq * inv_sqrt_pq);
   const Vec3<Scalar> product_p = product_center(alpha, first, beta, second);
   const Vec3<Scalar> product_q = product_center(gamma, third, delta, fourth);
   const FourthOrderPairExpansion<FirstPairOrder, Scalar> first_expansion =
@@ -607,7 +636,11 @@ __device__ inline Scalar primitive_eri_order4(
       make_fourth_order_pair_expansion<ThirdShellAngular, FourthShellAngular>(
           q, product_q, third, angular_third, fourth, angular_fourth);
   Scalar boys[5];
-  boys_values<4>(rho * distance_squared(product_p, product_q), boys);
+  if constexpr (std::is_same_v<Scalar, double>) {
+    boys_values<4, double, true>(rho * distance_squared(product_p, product_q), boys);
+  } else {
+    boys_values<4>(rho * distance_squared(product_p, product_q), boys);
+  }
   const Vec3<Scalar> product_difference{
       product_p.x - product_q.x,
       product_p.y - product_q.y,
@@ -630,7 +663,7 @@ __device__ inline Scalar primitive_eri_order4(
 
   const Scalar pair_decay =
       qexp(-mu * distance_squared(first, second) - nu * distance_squared(third, fourth));
-  return 2.0 * pow(kPi, 2.5) / (p * q * sqrt(p + q)) * pair_decay * value;
+  return (34.986836655249725694 * inv_p * inv_q * inv_sqrt_pq) * pair_decay * value;
 }
 
 }  // namespace generativeqc::scf::cuda_execution

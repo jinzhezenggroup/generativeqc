@@ -234,3 +234,42 @@ int main() {
         launcher=launcher,
     )
     assert res.returncode == 0 and not res.timed_out, res.stderr or res.stdout
+
+
+def test_plan_program_arena_extends_trailing_free_block_for_growing_buffers() -> None:
+    """When a trailing buffer expires before a larger buffer starts, extend in-place."""
+    prog = ProgramIR(
+        "arena-tail-extend",
+        (
+            ProgramBuffer("x", 256, space="device:0"),
+            ProgramBuffer("anchor", 512, space="device:0"),
+            ProgramBuffer("tail_small", 512, space="device:0"),
+            ProgramBuffer("tail_large", 1024, space="device:0"),
+            ProgramBuffer("tail_larger", 1536, space="device:0"),
+            ProgramBuffer("host_s1", 64, space="pageable"),
+            ProgramBuffer("host_s3", 64, space="pageable"),
+            ProgramBuffer("out", 256, space="device:0"),
+        ),
+        ("x",),
+        (
+            PlanCall("s0", "prov.s0", "v1", ("x",), ("anchor", "tail_small")),
+            # tail_small dies here at phase 1; tail_large starts at phase 2.
+            PlanCall("s1", "prov.s1", "v1", ("tail_small",), ("host_s1",)),
+            PlanCall("s2", "prov.s2", "v1", ("anchor", "host_s1"), ("tail_large",)),
+            PlanCall("s3", "prov.s3", "v1", ("tail_large",), ("host_s3",)),
+            PlanCall("s4", "prov.s4", "v1", ("anchor", "host_s3"), ("tail_larger",)),
+            PlanCall("s5", "prov.s5", "v1", ("anchor", "tail_larger"), ("out",)),
+        ),
+        ("out",),
+    )
+    storage = ProgramStoragePlan(prog)
+    arena = plan_program_arena(storage)
+    verify_program_arena(storage, arena)
+
+    dev = arena.space_layout("device:0")
+    # Peak live device intermediates = anchor (512) + tail_larger (1536) = 2048 B.
+    # Without tail-block extension, high_water grows to 512 + 512 + 1024 + 1536 = 3584 B.
+    assert dev.total_bytes == 2048
+    assert arena.allocation_of("tail_small").offset_bytes == 512
+    assert arena.allocation_of("tail_large").offset_bytes == 512
+    assert arena.allocation_of("tail_larger").offset_bytes == 512

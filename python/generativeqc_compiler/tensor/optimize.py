@@ -22,7 +22,7 @@ from generativeqc_compiler.common.value_numbering import (
     ValueNumberTable,
 )
 
-from .complexity import analyze_complexity, reassociate_einsums
+from .complexity import _monomial, analyze_complexity, reassociate_einsums
 from .ir import PRIMITIVES, Node, _infer, constant
 from .precision import precision_execution_contracts, remap_precision_execution
 from .program import Program, hash_node
@@ -315,6 +315,28 @@ def _safe_multiply_fraction(lhs: Fraction, rhs: Fraction) -> Fraction | None:
     return lhs * rhs
 
 
+def _safe_add_fraction(lhs: Fraction, rhs: Fraction) -> Fraction | None:
+    """Add two exact rationals within the bounded bit-length budget."""
+    if (
+        lhs.denominator.bit_length() + rhs.denominator.bit_length()
+        > _MAX_LIFTED_RATIONAL_BITS
+        or max(
+            lhs.numerator.bit_length() + rhs.denominator.bit_length(),
+            rhs.numerator.bit_length() + lhs.denominator.bit_length(),
+        )
+        + 1
+        > _MAX_LIFTED_RATIONAL_BITS
+    ):
+        return None
+    total = lhs + rhs
+    if (
+        total.numerator.bit_length() > _MAX_LIFTED_RATIONAL_BITS
+        or total.denominator.bit_length() > _MAX_LIFTED_RATIONAL_BITS
+    ):
+        return None
+    return total
+
+
 def _reduction_order(
     labels: tuple[tuple[int, ...], ...],
     output: tuple[int, ...],
@@ -466,9 +488,9 @@ def _eliminate_sym_transposes(
     allow_symmetry_rewrites: bool = False,
 ) -> Program:
     """Fold layout-safe multi-use transposes and (if opted in) symmetry-identity transposes."""
-    pinned: set[Node] = set(program.outputs.values()) | set(program.definitions)
+    pinned: set[Node] = set(program.outputs.values())
     consumers: dict[Node, list[Node]] = defaultdict(list)
-    for node in program.nodes:
+    for node in program.live_nodes:
         for child in node.inputs:
             consumers[child].append(node)
 
@@ -709,44 +731,807 @@ def _canonical_einsum_signature(
     return best_key, *best_choice
 
 
-def _canonicalize_contractions(
+def _normalize_algebraic_adds(
+    program: Program,
+    contracts: typing.Mapping[Node, typing.Any],
+) -> Program:
+    """Flatten single-use nested ``add`` chains and combine duplicate terms.
+
+    Runs only under explicit algebraic opt-in because flattening and merging
+    linear combinations changes floating-point summation order. Every combined
+    or multiplied exact rational coefficient is verified against the bounded
+    bit-length budget and target-dtype representability (no overflow or
+    nonzero underflow). Zero-summed terms are retained with coefficient ``0``
+    so ``precision_execution`` contracts, domain checks (such as division by
+    zero), and finiteness checks are never silently dropped. When combining
+    duplicate occurrences fails (overflow/bit-budget), all occurrences remain
+    in their original positions without reordering.
+    """
+    pinned: set[Node] = set(program.outputs.values())
+    consumers: dict[Node, list[Node]] = defaultdict(list)
+    for node in program.live_nodes:
+        for child in node.inputs:
+            consumers[child].append(node)
+
+    replacements: dict[Node, Node] = {}
+    changed = False
+
+    for node in program.nodes:
+        inputs = tuple(replacements[child] for child in node.inputs)
+        updated = node
+        if inputs != node.inputs:
+            spec = _infer(node.op, inputs, node.attrs, node.spec)
+            updated = Node(node.op, inputs, spec, node.attributes)
+
+        if updated.op == "add" and contracts.get(node) is None:
+            dtype = updated.spec.dtype
+            expanded: list[tuple[Node, Fraction]] = []
+            did_flatten = False
+            for orig_child, child, pair in zip(
+                node.inputs,
+                updated.inputs,
+                updated.attrs["coefficients"],
+                strict=True,
+            ):
+                outer_coeff = Fraction(*pair)
+                can_inline = (
+                    orig_child.op == "add"
+                    and child.op == "add"
+                    and orig_child not in pinned
+                    and contracts.get(orig_child) is None
+                    and all(c is node for c in consumers.get(orig_child, ()))
+                )
+                if can_inline:
+                    inlined_terms: list[tuple[Node, Fraction]] = []
+                    inline_ok = True
+                    for sub_child, sub_pair in zip(
+                        child.inputs, child.attrs["coefficients"], strict=True
+                    ):
+                        sub_coeff = Fraction(*sub_pair)
+                        prod_coeff = _safe_multiply_fraction(outer_coeff, sub_coeff)
+                        if prod_coeff is None or not _is_representable_fraction(
+                            prod_coeff, dtype
+                        ):
+                            inline_ok = False
+                            break
+                        inlined_terms.append((sub_child, prod_coeff))
+                    if inline_ok:
+                        expanded.extend(inlined_terms)
+                        did_flatten = True
+                        continue
+                expanded.append((child, outer_coeff))
+
+            # Combine duplicate SSA operands in deterministic first-seen order
+            # when their exact rational sum stays representable at dtype.
+            grouped_positions: dict[Node, list[int]] = defaultdict(list)
+            for idx, (term, _) in enumerate(expanded):
+                grouped_positions[term].append(idx)
+
+            combined_terms: list[tuple[Node, Fraction]] = []
+            did_combine = False
+            handled: set[int] = set()
+            uncombinable: set[Node] = set()
+            for idx, (term, coeff) in enumerate(expanded):
+                if idx in handled:
+                    continue
+                positions = grouped_positions[term]
+                if len(positions) == 1 or term in uncombinable:
+                    combined_terms.append((term, coeff))
+                    handled.add(idx)
+                    continue
+                running = Fraction(0)
+                sum_ok = True
+                for pos in positions:
+                    nxt = _safe_add_fraction(running, expanded[pos][1])
+                    if nxt is None:
+                        sum_ok = False
+                        break
+                    running = nxt
+                if sum_ok and _is_representable_fraction(running, dtype):
+                    handled.update(positions)
+                    did_combine = True
+                    # Retain exact cancellations with coefficient 0 so bound
+                    # precision contracts and domain/finiteness checks survive.
+                    combined_terms.append((term, running))
+                else:
+                    # Overflow or bit-budget exceeded: leave every occurrence
+                    # in its original position (never pull later terms forward).
+                    uncombinable.add(term)
+                    combined_terms.append((term, coeff))
+                    handled.add(idx)
+
+            # Never unwrap single-term add(1 * X) -> X because TensorIR's
+            # seeded accumulation defines 0.0 + 1.0 * (-0.0) == +0.0.
+            if did_flatten or did_combine:
+                new_inputs = tuple(term for term, _ in combined_terms)
+                new_coeffs = tuple(_fraction_pair(c) for _, c in combined_terms)
+                attrs = (("coefficients", new_coeffs),)
+                spec = _infer("add", new_inputs, dict(attrs), updated.spec)
+                updated = Node("add", new_inputs, spec, attrs)
+                changed = True
+
+        replacements[node] = updated
+
+    if not changed:
+        return program
+    outputs = {name: replacements[n] for name, n in program.outputs.items()}
+    definitions = tuple(replacements[n] for n in program.definitions)
+    return Program(
+        outputs,
+        definitions,
+        remap_precision_execution(program, replacements, outputs, definitions),
+    )
+
+
+def _gemm_tier_for_labels(
+    inputs: tuple[Node, ...],
+    labels: tuple[tuple[int, ...], ...],
+    output: tuple[int, ...],
+) -> int:
+    """Rank a binary einsum layout: 0=packed GEMM, 1=direct/swap GEMM, 2=general."""
+    if _is_packed_gemm_labels(labels, output):
+        return 0
+    extents = _einsum_label_extents(inputs, labels)
+    if _is_direct_gemm_layout_labels(labels, output, extents=extents):
+        return 1
+    return 2
+
+
+def _align_other_operand(
+    other: Node,
+    perm: tuple[int, ...],
+    contracts: typing.Mapping[Node, typing.Any],
+) -> tuple[Node, int, int]:
+    """Return ``(aligned_node, sign, new_transpose_cost)`` to permute ``other``.
+
+    Resolves identity permutations, declared ``TensorSpec.symmetries``, and
+    existing ``transpose`` view cancellations with zero extra transpose cost.
+    """
+    rank = len(perm)
+    identity = tuple(range(rank))
+    if perm == identity:
+        return other, 1, 0
+    if other.spec.symmetries and rank <= _MAX_SYMMETRY_RANK:
+        group = _symmetry_group(other.spec.symmetries, rank)
+        sym_sign = group.get(perm)
+        if sym_sign is not None:
+            return other, sym_sign, 0
+    if other.op == "transpose" and contracts.get(other) is None:
+        inner = other.attrs["axes"]
+        composed = tuple(inner[p] for p in perm)
+        src = other.inputs[0]
+        if composed == identity:
+            return src, 1, 0
+        if src.spec.symmetries and rank <= _MAX_SYMMETRY_RANK:
+            src_group = _symmetry_group(src.spec.symmetries, rank)
+            src_sign = src_group.get(composed)
+            if src_sign is not None:
+                return src, src_sign, 0
+        t_attrs = (("axes", composed),)
+        t_spec = _infer("transpose", (src,), dict(t_attrs), src.spec)
+        return Node("transpose", (src,), t_spec, t_attrs), 1, 1
+    t_attrs = (("axes", perm),)
+    t_spec = _infer("transpose", (other,), dict(t_attrs), other.spec)
+    return Node("transpose", (other,), t_spec, t_attrs), 1, 1
+
+
+def _canonical_factor_side(
+    einsum_node: Node,
+    side: int,
+    contracts: typing.Mapping[Node, typing.Any],
+) -> (
+    tuple[
+        Node,
+        tuple[tuple[str, int], ...],
+        tuple[tuple[str, int], ...],
+        Node,
+        int,
+        Node,
+        tuple[tuple[str, int], ...],
+    ]
+    | None
+):
+    """Canonicalize one operand of a binary einsum as a distributive factor.
+
+    Returns ``(shared, s_norm, o_norm, other, sym_sign, shared_raw, s_norm_raw)``
+    where labels are expressed relative to the contraction's output axes
+    ``("o", r)`` and contracted axes ``("c", k)`` in canonical order of first
+    occurrence on ``shared`` (modulo pure transpose views and declared
+    symmetries on ``shared``). ``(shared_raw, s_norm_raw)`` retains the
+    member's original materialized view (such as a packed GEMM transpose) so
+    the emitted factored contraction can pick the highest-tier GEMM operand.
+    Returns ``None`` if ``other`` carries unshared self-reduced axes or
+    repeated labels.
+    """
+    shared_raw = einsum_node.inputs[side]
+    s_lbl_raw = einsum_node.attrs["labels"][side]
+    other = einsum_node.inputs[1 - side]
+    o_lbl = einsum_node.attrs["labels"][1 - side]
+    out = einsum_node.attrs["output"]
+
+    if (
+        len(set(s_lbl_raw)) != len(s_lbl_raw)
+        or len(set(o_lbl)) != len(o_lbl)
+        or len(set(out)) != len(out)
+    ):
+        return None
+
+    shared, s_lbl, _ = _unwrap_transpose_operand(shared_raw, s_lbl_raw, contracts)
+    out_pos = {lbl: pos for pos, lbl in enumerate(out)}
+
+    if shared.spec.symmetries and len(s_lbl) <= _MAX_SYMMETRY_RANK:
+        sym_items = list(_symmetry_group(shared.spec.symmetries, len(s_lbl)).items())
+    else:
+        sym_items = [(tuple(range(len(s_lbl))), 1)]
+
+    best: (
+        tuple[
+            tuple[tuple[str, int], ...],
+            tuple[tuple[str, int], ...],
+            int,
+            tuple[tuple[str, int], ...],
+        ]
+        | None
+    ) = None
+    for perm, sign in sym_items:
+        s_perm = tuple(s_lbl[p] for p in perm)
+        c_map: dict[int, int] = {}
+        next_c = 0
+        s_norm_list: list[tuple[str, int]] = []
+        for lbl in s_perm:
+            if lbl in out_pos:
+                s_norm_list.append(("o", out_pos[lbl]))
+            else:
+                cid = c_map.get(lbl)
+                if cid is None:
+                    cid = next_c
+                    c_map[lbl] = cid
+                    next_c += 1
+                s_norm_list.append(("c", cid))
+        o_norm_list: list[tuple[str, int]] = []
+        valid = True
+        for lbl in o_lbl:
+            if lbl in out_pos:
+                o_norm_list.append(("o", out_pos[lbl]))
+            elif lbl in c_map:
+                o_norm_list.append(("c", c_map[lbl]))
+            else:
+                valid = False
+                break
+        if not valid:
+            continue
+        s_norm_raw_list: list[tuple[str, int]] = []
+        for lbl in s_lbl_raw:
+            if lbl in out_pos:
+                s_norm_raw_list.append(("o", out_pos[lbl]))
+            else:
+                s_norm_raw_list.append(("c", c_map[lbl]))
+        s_norm = tuple(s_norm_list)
+        o_norm = tuple(o_norm_list)
+        s_norm_raw = tuple(s_norm_raw_list)
+        if best is None or (s_norm, o_norm) < (best[0], best[1]):
+            best = (s_norm, o_norm, sign, s_norm_raw)
+
+    if best is None:
+        return None
+    return shared, best[0], best[1], other, best[2], shared_raw, best[3]
+
+
+def _factor_distributive_contractions(
+    program: Program,
+    contracts: typing.Mapping[Node, typing.Any],
+) -> Program:
+    """Factor shared operands out of sums of single-use binary contractions.
+
+    Rewrites ``add(c1 * einsum(A, B1), c2 * einsum(A, B2), ...)`` into
+    ``add(einsum(A, add(w1 * B1, w2 * B2)), ...)`` (including operand
+    commutativity, pure transpose views and declared symmetries on ``A``, and
+    profitability-gated axis alignment on ``B_t``).
+
+    Invariants preserved:
+    - Runs only under explicit algebraic opt-in; never mutates precision-
+      contracted nodes.
+    - The new summed operand ``S`` has the exact shape/index domains of an
+      existing operand ``B_t``, so symbolic storage degree, virtual-axis bounds
+      (e.g. DF-CCSD ``<= 2`` virtuals), and ``MAX_ELEMENTS`` never increase.
+    - Strictly preserves GEMM packability/direct-layout tier (selecting from
+      both unwrapped and already-materialized transpose views of ``A``) and
+      requires a verified symbolic-degree or concrete-FLOP reduction before
+      firing.
+    """
+    pinned: set[Node] = set(program.outputs.values())
+    consumers: dict[Node, list[Node]] = defaultdict(list)
+    for node in program.live_nodes:
+        for child in node.inputs:
+            consumers[child].append(node)
+
+    replacements: dict[Node, Node] = {}
+    changed = False
+
+    for node in program.nodes:
+        inputs = tuple(replacements[child] for child in node.inputs)
+        updated = node
+        if inputs != node.inputs:
+            spec = _infer(node.op, inputs, node.attrs, node.spec)
+            updated = Node(node.op, inputs, spec, node.attributes)
+
+        if (
+            updated.op != "add"
+            or len(updated.inputs) < 2
+            or contracts.get(node) is not None
+        ):
+            replacements[node] = updated
+            continue
+
+        dtype = updated.spec.dtype
+        out_rank = len(updated.spec.indices)
+        # Entry: (term_idx, orig_einsum, side, shared, s_norm, o_norm, other,
+        #         weight, shared_raw, s_norm_raw, sym_sign)
+        term_entries: dict[
+            tuple[
+                Node,
+                tuple[tuple[str, int], ...],
+                frozenset[tuple[str, int]],
+                int,
+                str,
+                str,
+            ],
+            list[
+                tuple[
+                    int,
+                    Node,
+                    int,
+                    Node,
+                    tuple[tuple[str, int], ...],
+                    tuple[tuple[str, int], ...],
+                    Node,
+                    Fraction,
+                    Node,
+                    tuple[tuple[str, int], ...],
+                    int,
+                ]
+            ],
+        ] = defaultdict(list)
+
+        input_counts: dict[Node, int] = defaultdict(int)
+        for child in updated.inputs:
+            input_counts[child] += 1
+
+        for idx, (orig_child, child, pair) in enumerate(
+            zip(node.inputs, updated.inputs, updated.attrs["coefficients"], strict=True)
+        ):
+            add_coeff = Fraction(*pair)
+            if (
+                add_coeff == 0
+                or child.op != "einsum"
+                or len(child.inputs) != 2
+                or orig_child in pinned
+                or contracts.get(orig_child) is not None
+                or len(consumers.get(orig_child, ())) != 1
+                or input_counts[child] != 1
+                or child.spec.dtype != dtype
+                or child.spec.representation != updated.spec.representation
+            ):
+                continue
+            e_coeff = Fraction(*child.attrs["coefficient"])
+            base_weight = _safe_multiply_fraction(add_coeff, e_coeff)
+            if (
+                base_weight is None
+                or base_weight == 0
+                or not _is_representable_fraction(base_weight, dtype)
+            ):
+                continue
+
+            for side in (0, 1):
+                parsed = _canonical_factor_side(child, side, contracts)
+                if parsed is None:
+                    continue
+                (
+                    shared,
+                    s_norm,
+                    o_norm,
+                    other,
+                    sym_sign,
+                    shared_raw,
+                    s_norm_raw,
+                ) = parsed
+                if other.spec.dtype != dtype:
+                    continue
+                weight = base_weight * sym_sign
+                if not _is_representable_fraction(weight, other.spec.dtype):
+                    continue
+                group_key = (
+                    shared,
+                    s_norm,
+                    frozenset(o_norm),
+                    len(o_norm),
+                    other.spec.dtype,
+                    other.spec.representation,
+                )
+                term_entries[group_key].append(
+                    (
+                        idx,
+                        child,
+                        side,
+                        shared,
+                        s_norm,
+                        o_norm,
+                        other,
+                        weight,
+                        shared_raw,
+                        s_norm_raw,
+                        sym_sign,
+                    )
+                )
+
+        if not any(len(v) >= 2 for v in term_entries.values()):
+            replacements[node] = updated
+            continue
+
+        def _evaluate_group(
+            members: list[
+                tuple[
+                    int,
+                    Node,
+                    int,
+                    Node,
+                    tuple[tuple[str, int], ...],
+                    tuple[tuple[str, int], ...],
+                    Node,
+                    Fraction,
+                    Node,
+                    tuple[tuple[str, int], ...],
+                    int,
+                ]
+            ],
+            *,
+            target_node: Node = updated,
+            target_rank: int = out_rank,
+        ) -> (
+            tuple[
+                tuple[int, int, int, int],
+                tuple[tuple[str, int], ...],
+                bool,
+                list[tuple[Node, Fraction]],
+                Node,
+                tuple[tuple[str, int], ...],
+                list[int],
+            ]
+            | None
+        ):
+            seen_idx: set[int] = set()
+            unique_members = []
+            for entry in members:
+                if entry[0] not in seen_idx:
+                    seen_idx.add(entry[0])
+                    unique_members.append(entry)
+            if len(unique_members) < 2:
+                return None
+
+            shared_canon = unique_members[0][3]
+            s_norm_canon = unique_members[0][4]
+            m_count = len(unique_members)
+            # Never degrade any already-packed GEMM (or an all-direct GEMM group).
+            orig_any_packed = any(_is_packed_gemm(e[1]) for e in unique_members)
+            orig_direct_all = all(_is_direct_gemm_layout(e[1]) for e in unique_members)
+
+            token_index: dict[tuple[str, int], typing.Any] = {}
+            for r in range(target_rank):
+                token_index[("o", r)] = target_node.spec.indices[r]
+            for pos, tok in enumerate(s_norm_canon):
+                token_index.setdefault(tok, shared_canon.spec.indices[pos])
+
+            sample_o_norm = unique_members[0][5]
+            all_tokens = tuple(
+                dict.fromkeys(
+                    (
+                        *s_norm_canon,
+                        *sample_o_norm,
+                        *(("o", r) for r in range(target_rank)),
+                    )
+                )
+            )
+            work_deg = _monomial(token_index[t] for t in all_tokens).degree
+            other_deg = _monomial(token_index[t] for t in sample_o_norm).degree
+            w_einsum = math.prod(token_index[t].extent for t in all_tokens)
+            b_size = math.prod(token_index[t].extent for t in sample_o_norm)
+
+            # Candidate materialized views of the shared operand: unwrapped
+            # canonical source PLUS every member's existing view (e.g. a packed
+            # GEMM transpose already materialized in the graph).
+            shared_candidates: list[tuple[Node, tuple[tuple[str, int], ...], int]] = [
+                (shared_canon, s_norm_canon, 1)
+            ]
+            seen_shared: set[tuple[Node, tuple[tuple[str, int], ...]]] = {
+                (shared_canon, s_norm_canon)
+            }
+            for entry in unique_members:
+                cand_node = entry[8]
+                cand_norm = entry[9]
+                cand_sign = entry[10]
+                if (cand_node, cand_norm) not in seen_shared:
+                    seen_shared.add((cand_node, cand_norm))
+                    shared_candidates.append((cand_node, cand_norm, cand_sign))
+
+            distinct_o_norms = list(dict.fromkeys(e[5] for e in unique_members))
+            best_layout: (
+                tuple[
+                    tuple[
+                        int,
+                        int,
+                        int,
+                        tuple[tuple[str, int], ...],
+                        tuple[tuple[str, int], ...],
+                    ],
+                    tuple[tuple[str, int], ...],
+                    bool,
+                    int,
+                    list[tuple[Node, Fraction]],
+                    Node,
+                    tuple[tuple[str, int], ...],
+                ]
+                | None
+            ) = None
+
+            out_tokens = tuple(("o", r) for r in range(target_rank))
+            for target_o_norm in distinct_o_norms:
+                aligned_pairs: list[tuple[Node, Fraction]] = []
+                new_transposes = 0
+                align_ok = True
+                ref_domains: tuple[typing.Any, ...] | None = None
+                for entry in unique_members:
+                    m_o_norm = entry[5]
+                    m_other = entry[6]
+                    m_weight = entry[7]
+                    perm = tuple(m_o_norm.index(tok) for tok in target_o_norm)
+                    aligned_node, sign, tr_cost = _align_other_operand(
+                        m_other, perm, contracts
+                    )
+                    domains = tuple(i.domain for i in aligned_node.spec.indices)
+                    if ref_domains is None:
+                        ref_domains = domains
+                    elif domains != ref_domains:
+                        align_ok = False
+                        break
+                    aligned_pairs.append((aligned_node, m_weight * sign))
+                    new_transposes += tr_cost
+                if not align_ok:
+                    continue
+
+                profitable = work_deg > other_deg or (
+                    new_transposes == 0 and (w_einsum > b_size or m_count >= 3)
+                )
+                if not profitable:
+                    continue
+
+                sample_s_node = aligned_pairs[0][0]
+                for cand_idx, (cand_shared, cand_s_norm, cand_sign) in enumerate(
+                    shared_candidates
+                ):
+                    for swap_order in (False, True):
+                        pair_tokens = (
+                            (target_o_norm, cand_s_norm)
+                            if swap_order
+                            else (cand_s_norm, target_o_norm)
+                        )
+                        pair_nodes = (
+                            (sample_s_node, cand_shared)
+                            if swap_order
+                            else (cand_shared, sample_s_node)
+                        )
+                        tok_to_int: dict[tuple[str, int], int] = {}
+                        nxt = 0
+                        raw_lbls: list[tuple[int, ...]] = []
+                        for seq in pair_tokens:
+                            row = []
+                            for tok in seq:
+                                if tok not in tok_to_int:
+                                    tok_to_int[tok] = nxt
+                                    nxt += 1
+                                row.append(tok_to_int[tok])
+                            raw_lbls.append(tuple(row))
+                        raw_out = tuple(tok_to_int[tok] for tok in out_tokens)
+                        norm_lbls, norm_out = _alpha_normalize_einsum(
+                            tuple(raw_lbls), raw_out
+                        )
+                        tier = _gemm_tier_for_labels(pair_nodes, norm_lbls, norm_out)
+                        if orig_any_packed and tier > 0:
+                            continue
+                        if orig_direct_all and tier > 1:
+                            continue
+                        layout_rank = (
+                            tier,
+                            new_transposes,
+                            cand_idx,
+                            target_o_norm,
+                            cand_s_norm,
+                        )
+                        if best_layout is None or layout_rank < best_layout[0]:
+                            signed_pairs = (
+                                aligned_pairs
+                                if cand_sign == 1
+                                else [(n, w * cand_sign) for n, w in aligned_pairs]
+                            )
+                            best_layout = (
+                                layout_rank,
+                                target_o_norm,
+                                swap_order,
+                                new_transposes,
+                                signed_pairs,
+                                cand_shared,
+                                cand_s_norm,
+                            )
+
+            if best_layout is None:
+                return None
+
+            (
+                _,
+                target_o_norm,
+                swap_order,
+                new_transposes,
+                aligned_pairs,
+                chosen_shared,
+                chosen_s_norm,
+            ) = best_layout
+            saved_work = (
+                2 * (m_count - 1) * w_einsum - (m_count + new_transposes) * b_size
+            )
+            term_indices = [e[0] for e in unique_members]
+            score = (
+                -work_deg,
+                -saved_work,
+                -(m_count - 1),
+                min(term_indices),
+            )
+            return (
+                score,
+                target_o_norm,
+                swap_order,
+                aligned_pairs,
+                chosen_shared,
+                chosen_s_norm,
+                term_indices,
+            )
+
+        # Evaluate each candidate group once and incrementally re-evaluate
+        # every group touched by a newly claimed term index (including groups
+        # previously cached as None, since removing a conflicting term can make
+        # a subgroup profitable with zero new transposes).
+        claimed: set[int] = set()
+        factored_at: dict[int, Node] = {}
+        candidate_keys = [k for k, v in term_entries.items() if len(v) >= 2]
+        key_term_sets = {k: {e[0] for e in term_entries[k]} for k in candidate_keys}
+        evaluated_cache = {k: _evaluate_group(term_entries[k]) for k in candidate_keys}
+        while True:
+            best_choice = None
+            for k in candidate_keys:
+                evaluated = evaluated_cache.get(k)
+                if evaluated is None:
+                    continue
+                if best_choice is None or evaluated[0] < best_choice[0]:
+                    best_choice = evaluated
+            if best_choice is None:
+                break
+
+            (
+                _,
+                target_o_norm,
+                swap_order,
+                aligned_pairs,
+                shared,
+                s_norm,
+                term_indices,
+            ) = best_choice
+            just_claimed = set(term_indices)
+            claimed.update(just_claimed)
+            for k in candidate_keys:
+                if key_term_sets[k].isdisjoint(just_claimed):
+                    continue
+                remaining = [e for e in term_entries[k] if e[0] not in claimed]
+                evaluated_cache[k] = (
+                    _evaluate_group(remaining) if len(remaining) >= 2 else None
+                )
+
+            s_inputs = tuple(n for n, _ in aligned_pairs)
+            s_coeffs = tuple(_fraction_pair(w) for _, w in aligned_pairs)
+            s_attrs = (("coefficients", s_coeffs),)
+            s_spec = _infer("add", s_inputs, dict(s_attrs), s_inputs[0].spec)
+            sum_node = Node("add", s_inputs, s_spec, s_attrs)
+
+            out_tokens = tuple(("o", r) for r in range(out_rank))
+            pair_tokens = (
+                (target_o_norm, s_norm) if swap_order else (s_norm, target_o_norm)
+            )
+            pair_nodes = (sum_node, shared) if swap_order else (shared, sum_node)
+            tok_to_int: dict[tuple[str, int], int] = {}
+            nxt = 0
+            raw_lbls_list: list[tuple[int, ...]] = []
+            for seq in pair_tokens:
+                row = []
+                for tok in seq:
+                    if tok not in tok_to_int:
+                        tok_to_int[tok] = nxt
+                        nxt += 1
+                    row.append(tok_to_int[tok])
+                raw_lbls_list.append(tuple(row))
+            raw_out = tuple(tok_to_int[tok] for tok in out_tokens)
+            norm_lbls, norm_out = _alpha_normalize_einsum(tuple(raw_lbls_list), raw_out)
+            e_attrs = (
+                ("coefficient", (1, 1)),
+                ("labels", norm_lbls),
+                ("output", norm_out),
+            )
+            e_spec = _infer("einsum", pair_nodes, dict(e_attrs), updated.spec)
+            factored_node = Node("einsum", pair_nodes, e_spec, e_attrs)
+            factored_at[min(term_indices)] = factored_node
+
+        if not factored_at:
+            replacements[node] = updated
+            continue
+
+        new_terms: list[tuple[Node, tuple[int, int]]] = []
+        for idx, (child, pair) in enumerate(
+            zip(updated.inputs, updated.attrs["coefficients"], strict=True)
+        ):
+            if idx in factored_at:
+                new_terms.append((factored_at[idx], (1, 1)))
+            elif idx not in claimed:
+                new_terms.append((child, pair))
+
+        if (
+            len(new_terms) == 1
+            and new_terms[0][1] == (1, 1)
+            and _same_value_type(updated, new_terms[0][0])
+        ):
+            updated = new_terms[0][0]
+        else:
+            new_inputs = tuple(t for t, _ in new_terms)
+            new_coeffs = tuple(c for _, c in new_terms)
+            attrs = (("coefficients", new_coeffs),)
+            spec = _infer("add", new_inputs, dict(attrs), updated.spec)
+            updated = Node("add", new_inputs, spec, attrs)
+        changed = True
+        replacements[node] = updated
+
+    if not changed:
+        return program
+    outputs = {name: replacements[n] for name, n in program.outputs.items()}
+    definitions = tuple(replacements[n] for n in program.definitions)
+    return Program(
+        outputs,
+        definitions,
+        remap_precision_execution(program, replacements, outputs, definitions),
+    )
+
+
+def _canonicalize_contraction_sharing(
     program: Program,
     *,
     allow_algebraic_rewrites: bool = False,
 ) -> Program:
-    """Demand-driven contraction canonicalization for multi-member sharing.
+    """Demand-driven multi-member contraction canonicalization.
 
-    - Default exact mode (``allow_algebraic_rewrites=False``) performs only
-      bit-exact rewrites: layout-safe multi-use pure transpose folding and
-      exact-coefficient sharing modulo pure transpose views and binary
-      commutativity.
-    - Explicit algebraic mode (``allow_algebraic_rewrites=True``, enabled by
-      ``reassociate_contractions=True`` or ``allow_algebraic_contraction_rewrites=True``)
-      additionally enables declared ``TensorSpec.symmetries`` canonicalization
-      and overflow-checked rational scalar-coefficient lifting.
-    - Unique (singleton) einsums are never mutated, and packed/direct-swap GEMM
-      layouts are preserved per member.
+    Scale lifting uses a separate live-only ``lifted_node`` table so retained
+    ``program.definitions`` and any dead consumers outside ``program.live_nodes``
+    always observe the exact scaled mathematical value in ``replacements``.
     """
     contracts = precision_execution_contracts(program)
-    program = _eliminate_sym_transposes(
-        program,
-        contracts,
-        allow_symmetry_rewrites=allow_algebraic_rewrites,
-    )
-    contracts = precision_execution_contracts(program)
+    live_nodes = program.live_nodes
+    live_set = set(live_nodes)
 
-    pinned: set[Node] = set(program.outputs.values()) | set(program.definitions)
+    pinned: set[Node] = set(program.outputs.values())
     consumers: dict[Node, list[Node]] = defaultdict(list)
-    for node in program.nodes:
+    for node in live_nodes:
         for child in node.inputs:
             consumers[child].append(node)
 
     _LINEAR_VIEWS = frozenset(("transpose", "reshape", "slice", "broadcast", "gather"))
-    # Evaluate scale-liftability iteratively in reverse topological order so
-    # deep view chains never recurse on the Python call stack.
+    # Evaluate scale-liftability iteratively in reverse topological order over
+    # live nodes so deep view chains never recurse on the Python call stack.
     liftable: dict[Node, bool] = {}
     if allow_algebraic_rewrites:
-        for node in reversed(program.nodes):
+        for node in reversed(live_nodes):
             if node in pinned or contracts.get(node) is not None:
                 liftable[node] = False
                 continue
@@ -767,12 +1552,9 @@ def _canonicalize_contractions(
                 for consumer in node_consumers
             )
 
-    # Pre-scan equivalence classes across the DAG using content-addressed hashes
-    # so singleton contractions stay untouched.
+    # Pre-scan equivalence classes across live nodes using content-addressed
+    # hashes so singleton contractions and dead definitions stay untouched.
     scan_hashes: dict[Node, str] = {}
-    # Group by emitted canonical core form (dtype, repr, inputs, labels, output)
-    # so capped symmetry searches can never approve a group whose members would
-    # emit divergent representatives.
     form_members: dict[tuple[typing.Any, ...], list[Node]] = defaultdict(list)
     node_signature: dict[
         Node,
@@ -786,7 +1568,7 @@ def _canonicalize_contractions(
     ] = {}
     for node in program.nodes:
         scan_hashes[node] = hash_node(node, scan_hashes)
-        if node.op == "einsum" and contracts.get(node) is None:
+        if node in live_set and node.op == "einsum" and contracts.get(node) is None:
             sig = _canonical_einsum_signature(
                 node,
                 scan_hashes,
@@ -821,17 +1603,12 @@ def _canonicalize_contractions(
     def _validate_lifted_coefficients(
         candidate_lift_nodes: set[Node],
     ) -> set[Node]:
-        """Prune any scale lift that exceeds rational bit budget or overflows/underflows consumer dtype.
-
-        Because lifts only target ``add`` consumers (via linear views), every
-        propagated scale has a single source node and validates in one linear
-        O(N) pass with O(1) per-node state.
-        """
+        """Prune any scale lift that exceeds rational bit budget or overflows/underflows consumer dtype."""
         if not candidate_lift_nodes:
             return set()
         propagated: dict[Node, tuple[Fraction, Node]] = {}
         bad_sources: set[Node] = set()
-        for node in program.nodes:
+        for node in live_nodes:
             if node in candidate_lift_nodes:
                 _, _, _, _, total_sign = node_signature[node]
                 factor = Fraction(*node.attrs["coefficient"]) * total_sign
@@ -861,14 +1638,7 @@ def _canonicalize_contractions(
                             bad_sources.add(child_info[1])
         return candidate_lift_nodes - bad_sources
 
-    # Decide which nodes belong to a shareable multi-member equivalence class.
-    # Two members can share directly if they have the same canonical signed
-    # coefficient, OR (under explicit algebraic opt-in) if they can safely lift
-    # their nonzero rational coefficients into add/einsum/linear-view consumers.
     def _has_distinct_members(group: list[Node]) -> bool:
-        # Only rewrite when at least two syntactically distinct contractions
-        # will be merged; already-identical nodes are merged by exact_cse
-        # without perturbing operand order.
         return len({scan_hashes[member] for member in group}) >= 2
 
     candidate_lift_groups: list[tuple[list[Node], list[Node]]] = []
@@ -922,8 +1692,9 @@ def _canonicalize_contractions(
         return program
 
     replacements: dict[Node, Node] = {}
-    hashes: dict[Node, str] = {}
+    lifted_node: dict[Node, Node] = {}
     lifted_factor: dict[Node, Fraction] = {}
+    hashes: dict[Node, str] = {}
     changed = False
 
     for node in program.nodes:
@@ -933,15 +1704,32 @@ def _canonicalize_contractions(
             spec = _infer(node.op, inputs, node.attrs, node.spec)
             updated = Node(node.op, inputs, spec, node.attributes)
 
+        if node not in live_set:
+            # Dead definitions always consume exact scaled replacements.
+            replacements[node] = updated
+            if updated not in hashes:
+                hashes[updated] = hash_node(updated, hashes)
+            continue
+
         if (
             updated.op in _LINEAR_VIEWS
             and contracts.get(node) is None
             and len(node.inputs) == 1
-            and node.inputs[0] in lifted_factor
+            and node.inputs[0] in lifted_node
         ):
+            lifted_inputs = (lifted_node[node.inputs[0]],)
+            lifted_spec = _infer(node.op, lifted_inputs, node.attrs, node.spec)
+            lifted_view = Node(node.op, lifted_inputs, lifted_spec, node.attributes)
+            lifted_node[node] = lifted_view
             lifted_factor[node] = lifted_factor[node.inputs[0]]
+            if lifted_view not in hashes:
+                hashes[lifted_view] = hash_node(lifted_view, hashes)
         elif updated.op == "add" and contracts.get(node) is None:
-            if any(orig_child in lifted_factor for orig_child in node.inputs):
+            if any(orig_child in lifted_node for orig_child in node.inputs):
+                new_inputs = tuple(
+                    lifted_node.get(orig_child, replacements[orig_child])
+                    for orig_child in node.inputs
+                )
                 new_coeffs = tuple(
                     _fraction_pair(
                         Fraction(*pair) * lifted_factor.get(orig_child, Fraction(1))
@@ -951,33 +1739,38 @@ def _canonicalize_contractions(
                     )
                 )
                 attrs = (("coefficients", new_coeffs),)
-                spec = replace(
-                    _infer("add", updated.inputs, dict(attrs), updated.spec),
-                    symmetries=updated.spec.symmetries,
-                )
-                updated = Node("add", updated.inputs, spec, attrs)
+                spec = _infer("add", new_inputs, dict(attrs), updated.spec)
+                updated = Node("add", new_inputs, spec, attrs)
                 changed = True
-        elif updated.op == "einsum" and contracts.get(node) is None:
-            effective_coeff = Fraction(*updated.attrs["coefficient"])
-            for orig_child in node.inputs:
-                factor = lifted_factor.get(orig_child)
-                if factor is not None:
-                    effective_coeff *= factor
-            if node in canonicalize_nodes:
-                _, new_inputs, new_labels, new_output, total_sign = (
-                    _canonical_einsum_signature(
-                        updated,
-                        hashes,
-                        contracts,
-                        allow_symmetry_rewrites=allow_algebraic_rewrites,
-                    )
+        elif (
+            updated.op == "einsum"
+            and contracts.get(node) is None
+            and node in canonicalize_nodes
+        ):
+            _, new_inputs, new_labels, new_output, total_sign = (
+                _canonical_einsum_signature(
+                    updated,
+                    hashes,
+                    contracts,
+                    allow_symmetry_rewrites=allow_algebraic_rewrites,
                 )
-                signed_coeff = effective_coeff * total_sign
-                if node in lift_unit_nodes and signed_coeff != 1 and signed_coeff != 0:
-                    lifted_factor[node] = signed_coeff
-                    emitted_coeff = (1, 1)
-                else:
-                    emitted_coeff = _fraction_pair(signed_coeff)
+            )
+            signed_coeff = Fraction(*updated.attrs["coefficient"]) * total_sign
+            if node in lift_unit_nodes and signed_coeff != 1 and signed_coeff != 0:
+                unit_attrs = (
+                    ("coefficient", (1, 1)),
+                    ("labels", new_labels),
+                    ("output", new_output),
+                )
+                unit_spec = _infer("einsum", new_inputs, dict(unit_attrs), updated.spec)
+                unit_einsum = Node("einsum", new_inputs, unit_spec, unit_attrs)
+                lifted_node[node] = unit_einsum
+                lifted_factor[node] = signed_coeff
+                if unit_einsum not in hashes:
+                    hashes[unit_einsum] = hash_node(unit_einsum, hashes)
+                changed = True
+            else:
+                emitted_coeff = _fraction_pair(signed_coeff)
                 if (
                     new_inputs != updated.inputs
                     or new_labels != updated.attrs["labels"]
@@ -992,15 +1785,6 @@ def _canonicalize_contractions(
                     spec = _infer("einsum", new_inputs, dict(attrs), updated.spec)
                     updated = Node("einsum", new_inputs, spec, attrs)
                     changed = True
-            elif _fraction_pair(effective_coeff) != updated.attrs["coefficient"]:
-                attrs = (
-                    ("coefficient", _fraction_pair(effective_coeff)),
-                    ("labels", updated.attrs["labels"]),
-                    ("output", updated.attrs["output"]),
-                )
-                spec = _infer("einsum", updated.inputs, dict(attrs), updated.spec)
-                updated = Node("einsum", updated.inputs, spec, attrs)
-                changed = True
 
         replacements[node] = updated
         if updated not in hashes:
@@ -1015,6 +1799,241 @@ def _canonicalize_contractions(
         definitions,
         remap_precision_execution(program, replacements, outputs, definitions),
     )
+
+
+def _bound_add_liveness(
+    program: Program,
+    contracts: typing.Mapping[Node, typing.Any],
+    *,
+    max_computed_per_step: int = 2,
+) -> Program:
+    """Re-chain wide non-scalar ``add`` nodes into bounded live-window steps.
+
+    Flattening AD-generated accumulation trees exposes global duplicate merging
+    and distributive factoring across the full linear combination, but leaving
+    dozens of exclusive computed tensors inside one flat ``add`` forces all of
+    them to stay simultaneously live in backend arenas. Grouping already-live
+    leaves/shared operands first and folding exclusive computed terms in
+    bounded chunks (at most ``max_computed_per_step`` new exclusive terms per
+    step) keeps peak arena memory bounded while preserving 100% of the
+    distributive contraction reductions.
+
+    Only the final root node of a re-chained sum retains the original node's
+    declared ``symmetries``; partial accumulator steps infer only symmetries
+    shared by their own operands.
+    """
+    consumers: dict[Node, int] = defaultdict(int)
+    for node in program.live_nodes:
+        for child in node.inputs:
+            consumers[child] += 1
+    pinned: set[Node] = set(program.outputs.values())
+
+    replacements: dict[Node, Node] = {}
+    changed = False
+
+    for node in program.nodes:
+        inputs = tuple(replacements[child] for child in node.inputs)
+        updated = node
+        if inputs != node.inputs:
+            spec = _infer(node.op, inputs, node.attrs, node.spec)
+            updated = Node(node.op, inputs, spec, node.attributes)
+
+        if (
+            updated.op == "add"
+            and contracts.get(node) is None
+            and len(updated.spec.indices) >= 1
+            and len(updated.inputs) > max_computed_per_step + 1
+        ):
+            pairs = list(
+                zip(
+                    node.inputs,
+                    updated.inputs,
+                    updated.attrs["coefficients"],
+                    strict=True,
+                )
+            )
+            # Keep already-live operands (inputs, constants, multi-use nodes)
+            # in the first step; stream exclusive computed terms in small
+            # chunks so each exclusive contraction's buffer dies immediately.
+            already_live: list[tuple[Node, tuple[int, int]]] = []
+            exclusive: list[tuple[Node, tuple[int, int]]] = []
+            for orig_child, child, coeff in pairs:
+                is_exclusive = (
+                    child.op not in ("input", "constant")
+                    and orig_child not in pinned
+                    and consumers.get(orig_child, 0) == 1
+                )
+                if is_exclusive:
+                    exclusive.append((child, coeff))
+                else:
+                    already_live.append((child, coeff))
+
+            if len(exclusive) > max_computed_per_step + 1:
+                first_k = (
+                    max_computed_per_step + 1
+                    if not already_live
+                    else max_computed_per_step
+                )
+                first_chunk = already_live + exclusive[:first_k]
+                first_inputs = tuple(t for t, _ in first_chunk)
+                first_coeffs = tuple(c for _, c in first_chunk)
+                first_attrs = (("coefficients", first_coeffs),)
+                first_spec = _infer(
+                    "add", first_inputs, dict(first_attrs), updated.spec
+                )
+                acc = Node("add", first_inputs, first_spec, first_attrs)
+
+                idx = first_k
+                while idx < len(exclusive):
+                    batch = exclusive[idx : idx + max_computed_per_step]
+                    idx += max_computed_per_step
+                    step_inputs = (acc, *(t for t, _ in batch))
+                    step_coeffs = ((1, 1), *(c for _, c in batch))
+                    step_attrs = (("coefficients", step_coeffs),)
+                    step_spec = _infer(
+                        "add", step_inputs, dict(step_attrs), updated.spec
+                    )
+                    acc = Node("add", step_inputs, step_spec, step_attrs)
+
+                updated = acc
+                changed = True
+
+        replacements[node] = updated
+
+    if not changed:
+        return program
+    outputs = {name: replacements[n] for name, n in program.outputs.items()}
+    definitions = tuple(replacements[n] for n in program.definitions)
+    return Program(
+        outputs,
+        definitions,
+        remap_precision_execution(program, replacements, outputs, definitions),
+    )
+
+
+_CONTRACTION_DEDUP_OPS = frozenset(("einsum", "add", "transpose"))
+
+
+def _dedup_contraction_ops(
+    program: Program,
+    contracts: typing.Mapping[Node, typing.Any],
+) -> Program:
+    """Deduplicate identical contraction-family nodes without running full GVN.
+
+    Scopes deduplication strictly to ``einsum``, ``add``, and ``transpose`` so
+    that disabling ``exact_cse`` / ``post_fold_exact_cse`` during diagnostic
+    bisection never merges unrelated elementwise primitives (such as ``exp``),
+    while structurally identical contractions and factored sums collapse cleanly
+    before duplicate-term combining and distributive factoring.
+    """
+    seen: dict[tuple[str, typing.Any], Node] = {}
+    hashes: dict[Node, str] = {}
+    replacements: dict[Node, Node] = {}
+    changed = False
+
+    for node in program.nodes:
+        inputs = tuple(replacements[child] for child in node.inputs)
+        updated = node
+        if inputs != node.inputs:
+            spec = _infer(node.op, inputs, node.attrs, node.spec)
+            updated = Node(node.op, inputs, spec, node.attributes)
+        digest = hash_node(updated, hashes)
+        if updated.op in _CONTRACTION_DEDUP_OPS:
+            key = (digest, contracts.get(node))
+            existing = seen.get(key)
+            if existing is not None and _same_semantic_value(existing, updated):
+                if existing is not updated:
+                    changed = True
+                updated = existing
+            else:
+                seen[key] = updated
+        hashes[updated] = digest
+        replacements[node] = updated
+
+    if not changed:
+        return program
+    outputs = {name: replacements[n] for name, n in program.outputs.items()}
+    definitions = tuple(replacements[n] for n in program.definitions)
+    return Program(
+        outputs,
+        definitions,
+        remap_precision_execution(program, replacements, outputs, definitions),
+    )
+
+
+def _canonicalize_contractions(
+    program: Program,
+    *,
+    allow_algebraic_rewrites: bool = False,
+) -> Program:
+    """Demand-driven contraction canonicalization and algebraic factoring.
+
+    - Default exact mode (``allow_algebraic_rewrites=False``) performs only
+      bit-exact rewrites: layout-safe multi-use pure transpose folding and
+      exact-coefficient sharing modulo pure transpose views and binary
+      commutativity.
+    - Explicit algebraic mode (``allow_algebraic_rewrites=True``, enabled by
+      ``reassociate_contractions=True`` or ``allow_algebraic_contraction_rewrites=True``)
+      additionally enables declared ``TensorSpec.symmetries`` canonicalization,
+      overflow-checked rational scalar-coefficient lifting, linear-sum
+      normalization (flattening single-use nested ``add``s and combining
+      duplicate terms), and profitability-gated distributive contraction
+      factoring.
+    - Unique (singleton) einsums are never mutated in exact mode, and
+      packed/direct-swap GEMM layouts are preserved.
+    """
+    contracts = precision_execution_contracts(program)
+    program = _eliminate_sym_transposes(
+        program,
+        contracts,
+        allow_symmetry_rewrites=allow_algebraic_rewrites,
+    )
+    if not allow_algebraic_rewrites:
+        return _canonicalize_contraction_sharing(
+            program, allow_algebraic_rewrites=False
+        )
+
+    # Demand-driven fast path: pure elementwise or single-contraction graphs
+    # cannot share or factor contractions, so leave their add structure intact.
+    if sum(1 for node in program.live_nodes if node.op == "einsum") < 2:
+        return program
+
+    contracts = precision_execution_contracts(program)
+    program = _dedup_contraction_ops(program, contracts)
+    contracts = precision_execution_contracts(program)
+    program = _normalize_algebraic_adds(program, contracts)
+    shared = _canonicalize_contraction_sharing(program, allow_algebraic_rewrites=True)
+    if shared is not program:
+        contracts = precision_execution_contracts(shared)
+        program = _dedup_contraction_ops(shared, contracts)
+        contracts = precision_execution_contracts(program)
+        program = _normalize_algebraic_adds(program, contracts)
+
+    # Bounded (<=2 rounds) distributive factoring: round 1 factors primary
+    # sums of binary contractions; round 2 catches newly exposed outer/inner
+    # sums after deduplicating shared factored intermediates (e.g. 2*T - T_swap).
+    for _ in range(2):
+        contracts = precision_execution_contracts(program)
+        factored = _factor_distributive_contractions(program, contracts)
+        if factored is program:
+            break
+        contracts = precision_execution_contracts(factored)
+        program = _dedup_contraction_ops(factored, contracts)
+        contracts = precision_execution_contracts(program)
+        program = _normalize_algebraic_adds(program, contracts)
+        shared_after = _canonicalize_contraction_sharing(
+            program, allow_algebraic_rewrites=True
+        )
+        if shared_after is not program:
+            contracts = precision_execution_contracts(shared_after)
+            program = _dedup_contraction_ops(shared_after, contracts)
+            contracts = precision_execution_contracts(program)
+            program = _normalize_algebraic_adds(program, contracts)
+    # Re-chain wide flattened adds into bounded live-window steps so peak
+    # arena memory stays small even on 100+ term AD accumulation graphs.
+    contracts = precision_execution_contracts(program)
+    program = _bound_add_liveness(program, contracts)
+    return program
 
 
 def _canonicalize_view(node: Node) -> Node:
@@ -1354,7 +2373,7 @@ def _optimizer(
             ),
             PassStage(
                 "contraction_canonicalization",
-                2 if allow_algebraic_contraction_rewrites else 1,
+                3 if allow_algebraic_contraction_rewrites else 1,
                 lambda program: _canonicalize_contractions(
                     program,
                     allow_algebraic_rewrites=allow_algebraic_contraction_rewrites,

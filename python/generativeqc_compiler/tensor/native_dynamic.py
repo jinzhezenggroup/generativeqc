@@ -44,6 +44,7 @@ from .native_dynamic_common import (
     validate_dynamic_precision_schedule,
 )
 from .native_dynamic_cpu import (
+    cpu_linalg_include_guard,
     emit_cpu_function,
     emit_cpu_node,
     emit_independent_cpu,
@@ -66,6 +67,7 @@ __all__ = [
     "add_cross_size_arena_argument",
     "arena_plan",
     "canonical_d2_consumer",
+    "cpu_linalg_include_guard",
     "cross_size_arena_candidate",
     "cross_size_arena_selected",
     "default_input_access",

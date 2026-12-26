@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "scf/density_fitting.hpp"
+#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::scf {
 DensityFittingResponseWeightResources contract_density_fitting_response_weights(
@@ -58,61 +59,71 @@ DensityFittingResponseWeightResources contract_density_fitting_response_weights(
       if (!std::all_of(output.begin(), output.end(), [](double x) { return std::isfinite(x); }))
         throw std::runtime_error("nonfinite DF values in HF response");
     };
-    for (std::size_t q = 0; q < a; ++q) {
-      read(q, values);
+    const bool has_coulomb = std::any_of(
+        terms.begin(), terms.end(), [](const auto& t) { return t.coulomb_coefficient != 0.0; });
+    const bool has_exchange = std::any_of(
+        terms.begin(), terms.end(), [](const auto& t) { return t.exchange_coefficient != 0.0; });
+    if (has_coulomb) {
+      for (std::size_t q = 0; q < a; ++q) {
+        read(q, values);
+        for (std::size_t t = 0; t < terms.size(); ++t)
+          if (terms[t].coulomb_coefficient != 0)
+            for (std::size_t ij = 0; ij < matrix; ++ij)
+              charges[t * a + q] += terms[t].density[ij] * values[ij];
+      }
       for (std::size_t t = 0; t < terms.size(); ++t)
         if (terms[t].coulomb_coefficient != 0)
-          for (std::size_t ij = 0; ij < matrix; ++ij)
-            charges[t * a + q] += terms[t].density[ij] * values[ij];
+          tensor::cpu_gemv('N', a, a, inverse.data(), charges.data() + t * a,
+                           potentials.data() + t * a);
     }
-    for (std::size_t t = 0; t < terms.size(); ++t)
-      for (std::size_t p = 0; p < a; ++p)
-        for (std::size_t q = 0; q < a; ++q)
-          potentials[t * a + p] += inverse[p * a + q] * charges[t * a + q];
 
     for (std::size_t begin = 0; begin < a; begin += tile) {
       const auto count = std::min(tile, a - begin);
       std::fill(weight_block.begin(), weight_block.end(), 0.0);
       for (std::size_t p = 0; p < count; ++p) {
-        read(begin + p, std::span<double>(raw_block).subspan(p * matrix, matrix));
+        if (has_exchange) read(begin + p, std::span<double>(raw_block).subspan(p * matrix, matrix));
         for (std::size_t t = 0; t < terms.size(); ++t) {
           const double coefficient = terms[t].coulomb_coefficient;
           if (coefficient == 0) continue;
+          const double scale = coefficient * potentials[t * a + begin + p];
           for (std::size_t ij = 0; ij < matrix; ++ij)
-            weight_block[p * matrix + ij] +=
-                coefficient * terms[t].density[ij] * potentials[t * a + begin + p];
+            weight_block[p * matrix + ij] += scale * terms[t].density[ij];
           for (std::size_t q = 0; q < a; ++q)
             bar_inverse[(begin + p) * a + q] +=
                 0.5 * coefficient * charges[t * a + begin + p] * charges[t * a + q];
         }
       }
-      for (std::size_t q = 0; q < a; ++q) {
-        read(q, values);
-        for (const auto& term : terms) {
-          if (term.exchange_coefficient == 0) continue;
-          // R_Q = D^T A_Q D. Symmetric HF densities make Q_PQ=A_P:R_Q
-          // symmetric, so both appearances of A give the factor two below.
-          std::fill(temporary.begin(), temporary.end(), 0.0);
-          std::fill(response.begin(), response.end(), 0.0);
-          // Sweep contiguous output rows so the inner loop can vectorize and
-          // reuse the right-hand matrix's cache lines. Each output still sums
-          // k in ascending order; densities, prefactors and scratch are unchanged.
-          for (std::size_t i = 0; i < n; ++i)
-            for (std::size_t k = 0; k < n; ++k)
-              for (std::size_t j = 0; j < n; ++j)
-                temporary[i * n + j] += values[i * n + k] * term.density[k * n + j];
-          for (std::size_t i = 0; i < n; ++i)
-            for (std::size_t k = 0; k < n; ++k)
-              for (std::size_t j = 0; j < n; ++j)
-                response[i * n + j] += term.density[k * n + i] * temporary[k * n + j];
-          for (std::size_t p = 0; p < count; ++p) {
-            const double scale = -2 * term.exchange_coefficient * inverse[(begin + p) * a + q];
-            double quadratic = 0.0;
-            for (std::size_t ij = 0; ij < matrix; ++ij) {
-              quadratic += raw_block[p * matrix + ij] * response[ij];
-              weight_block[p * matrix + ij] += scale * response[ij];
+      if (has_exchange) {
+        for (std::size_t q = 0; q < a; ++q) {
+          // Reuse the already-resident slice when q falls inside [begin, begin + count).
+          const double* q_slice = nullptr;
+          if (q >= begin && q < begin + count) {
+            q_slice = raw_block.data() + (q - begin) * matrix;
+          } else {
+            read(q, values);
+            q_slice = values.data();
+          }
+          for (const auto& term : terms) {
+            if (term.exchange_coefficient == 0) continue;
+            // R_Q = D^T A_Q D via BLAS GEMM instead of nested scalar O(N^3) loops.
+            tensor::cpu_gemm('N', 'N', n, n, n, q_slice, term.density.data(), temporary.data());
+            tensor::cpu_gemm('T', 'N', n, n, n, term.density.data(), temporary.data(),
+                             response.data());
+            // Accumulate quadratic = raw_block * response and weight_block += scale * response
+            // in fixed stack chunks so host_peak_bytes stays strictly within budget.
+            for (std::size_t p0 = 0; p0 < count; p0 += 64) {
+              const std::size_t np = std::min<std::size_t>(64, count - p0);
+              double quad[64];
+              double scales[64];
+              tensor::cpu_gemv('N', np, matrix, raw_block.data() + p0 * matrix, response.data(),
+                               quad);
+              for (std::size_t k = 0; k < np; ++k) {
+                bar_inverse[(begin + p0 + k) * a + q] -= term.exchange_coefficient * quad[k];
+                scales[k] = -2.0 * term.exchange_coefficient * inverse[(begin + p0 + k) * a + q];
+              }
+              tensor::cpu_gemm('N', 'N', np, matrix, 1, scales, response.data(),
+                               weight_block.data() + p0 * matrix, 1.0, 1.0);
             }
-            bar_inverse[(begin + p) * a + q] -= term.exchange_coefficient * quadratic;
           }
         }
       }

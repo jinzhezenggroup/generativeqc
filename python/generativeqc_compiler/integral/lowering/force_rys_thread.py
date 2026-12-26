@@ -195,6 +195,9 @@ __device__ __forceinline__ void generated_dppp_rys3_force_task(
       (task.reversed_shell_pair_mask & 2U) != 0U;
 {force_declarations}
 
+  const double abx = second.x - first.x;
+  const double aby = second.y - first.y;
+  const double abz = second.z - first.z;
   const std::int64_t first_pair_begin =
       context.primitive_pair_offsets[task.shell_pair[0]];
   const std::int64_t first_pair_end =
@@ -214,17 +217,18 @@ __device__ __forceinline__ void generated_dppp_rys3_force_task(
         ? first_pair.first_product_scale : first_pair.second_product_scale;
     const double alpha2 = 2.0 * p * first_product_scale;
     const double beta2 = 2.0 * p * second_product_scale;
+    const double inv_2p = 0.5 / p;
+    const double bra_prefactor =
+        (-34.986836655249725 * 4.0) * first_pair.weighted_coefficient * inv_2p;
     const double pax = first_pair.product_center.x - first.x;
     const double pay = first_pair.product_center.y - first.y;
     const double paz = first_pair.product_center.z - first.z;
-    const double abx = second.x - first.x;
-    const double aby = second.y - first.y;
-    const double abz = second.z - first.z;
     for (std::int64_t second_primitive = second_pair_begin;
          second_primitive < second_pair_end; ++second_primitive) {{
       const GeneratedDpppPrimitivePairData second_pair =
           context.primitive_pairs[second_primitive];
       const double q = second_pair.exponent_sum;
+      const double inv_2q = 0.5 / q;
       const double third_product_scale = second_pair_reversed
           ? second_pair.second_product_scale : second_pair.first_product_scale;
       const double fourth_product_scale = second_pair_reversed
@@ -240,24 +244,25 @@ __device__ __forceinline__ void generated_dppp_rys3_force_task(
           second_pair.product_center.y;
       const double dz = first_pair.product_center.z -
           second_pair.product_center.z;
-      const double rho = p * q / (p + q);
+      const double inv_sqrt_sum = rsqrt(p + q);
+      const double inverse_sum = inv_sqrt_sum * inv_sqrt_sum;
+      const double rho = p * q * inverse_sum;
       generated_dppp_rys3_roots(
           rho * (dx * dx + dy * dy + dz * dz),
           &roots_weights[0][lane], {lane_count}U);
-      const double primitive_prefactor =
-          -34.986836655249725 * first_pair.weighted_coefficient *
-          second_pair.weighted_coefficient / (p * q * sqrt(p + q));
+      const double primitive_prefactor = bra_prefactor *
+          second_pair.weighted_coefficient * inv_2q * inv_sqrt_sum;
 #pragma unroll
       for (unsigned root_index = 0; root_index < {program.nroots}U; ++root_index) {{
         const double root = roots_weights[2U * root_index][lane];
         const double weighted_root =
             roots_weights[2U * root_index + 1U][lane] * primitive_prefactor;
-        const double root_over_sum = root / (p + q);
+        const double root_over_sum = root * inverse_sum;
         const double root_bra = root_over_sum * q;
         const double root_ket = root_over_sum * p;
-        const double b10 = 0.5 / p * (1.0 - root_bra);
+        const double b10 = inv_2p * (1.0 - root_bra);
         const double b00 = 0.5 * root_over_sum;
-        const double b01 = 0.5 / q * (1.0 - root_ket);
+        const double b01 = inv_2q * (1.0 - root_ket);
         const double c0x = pax - dx * root_bra;
         const double c0y = pay - dy * root_bra;
         const double c0z = paz - dz * root_bra;

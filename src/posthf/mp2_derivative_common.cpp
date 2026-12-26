@@ -225,14 +225,12 @@ void transform_remaining_shells(const core::System& system, const hf::PhysicalRe
                                   ((iu * virtuals + a) * occupied + r) * virtuals + s - occupied];
             }
     } else {
-      for (std::size_t iu = 0; iu < di; ++iu)
-        for (std::size_t jv = 0; jv < dj; ++jv)
-          for (std::size_t r = 0; r < n; ++r)
-            for (std::size_t s = 0; s < n; ++s)
-              for (std::size_t q = 0; q < n; ++q)
-                second[((iu * dj + jv) * n + r) * n + s] +=
-                    reference.coefficients[(offsets[sj] + jv) * n + q] *
-                    first[((iu * n + q) * n + r) * n + s];
+      const auto n2 = square(n);
+      const double* c_sj = reference.coefficients.data() + offsets[sj] * n;
+      for (std::size_t iu = 0; iu < di; ++iu) {
+        tensor::cpu_gemm('N', 'N', dj, n2, n, c_sj, first.data() + iu * n * n2,
+                         second.data() + iu * dj * n2, 1.0, 0.0);
+      }
     }
     for (std::size_t sk = 0; sk < system.shells.size(); ++sk) {
       if (canonical_shells && sk > si) continue;
@@ -241,14 +239,29 @@ void transform_remaining_shells(const core::System& system, const hf::PhysicalRe
       auto& third = staging ? staging->third : fallback_third;
       third.assign(posthf::checked_mul(posthf::checked_mul(posthf::checked_mul(di, dj), dk), n),
                    0.0);
-      for (std::size_t iu = 0; iu < di; ++iu)
-        for (std::size_t jv = 0; jv < dj; ++jv)
-          for (std::size_t kw = 0; kw < dk; ++kw)
-            for (std::size_t s = 0; s < n; ++s)
-              for (std::size_t r = 0; r < second_rows; ++r)
-                third[((iu * dj + jv) * dk + kw) * n + s] +=
-                    reference.coefficients[(offsets[sk] + kw) * n + r] *
-                    second[((iu * dj + jv) * second_rows + r) * n + s];
+      const double* c_sk = reference.coefficients.data() + offsets[sk] * n;
+      const auto didj = di * dj;
+      if (second_rows == n) {
+        const auto n2 = square(n);
+        for (std::size_t ij = 0; ij < didj; ++ij) {
+          tensor::cpu_gemm('N', 'N', dk, n, n, c_sk, second.data() + ij * n2,
+                           third.data() + ij * dk * n, 1.0, 0.0);
+        }
+      } else {
+        for (std::size_t ij = 0; ij < didj; ++ij) {
+          const double* sec_ij = second.data() + ij * second_rows * n;
+          double* thd_ij = third.data() + ij * dk * n;
+          for (std::size_t kw = 0; kw < dk; ++kw) {
+            double* dst = thd_ij + kw * n;
+            const double* c_row = c_sk + kw * n;
+            for (std::size_t r = 0; r < second_rows; ++r) {
+              const double coeff = c_row[r];
+              const double* src = sec_ij + r * n;
+              for (std::size_t s = 0; s < n; ++s) dst[s] += coeff * src[s];
+            }
+          }
+        }
+      }
       for (std::size_t sl = 0; sl < system.shells.size(); ++sl) {
         if (canonical_shells && (sl > sk || (si == sk && sl > sj))) continue;
         const auto dl = offsets[sl + 1] - offsets[sl];
@@ -256,23 +269,13 @@ void transform_remaining_shells(const core::System& system, const hf::PhysicalRe
         auto& local = staging ? staging->local : fallback_local;
         local.assign(posthf::checked_mul(posthf::checked_mul(posthf::checked_mul(di, dj), dk), dl),
                      0.0);
-        for (std::size_t iu = 0; iu < di; ++iu)
-          for (std::size_t jv = 0; jv < dj; ++jv)
-            for (std::size_t kw = 0; kw < dk; ++kw)
-              for (std::size_t lx = 0; lx < dl; ++lx)
-                for (std::size_t s = 0; s < n; ++s)
-                  local[((iu * dj + jv) * dk + kw) * dl + lx] +=
-                      reference.coefficients[(offsets[sl] + lx) * n + s] *
-                      third[((iu * dj + jv) * dk + kw) * n + s];
-        if (canonical_shells) {
-          // All components within repeated shells remain present. Multiply by
-          // the distinct shell-quartet orbit, not a fixed factor of eight;
-          // center derivatives are still differentiated separately and then
-          // scattered to atoms, including when several slots share an atom.
-          const auto orbit =
-              (si == sj ? 1 : 2) * (sk == sl ? 1 : 2) * (si == sk && sj == sl ? 1 : 2);
-          for (double& value : local) value *= orbit;
-        }
+        const double orbit = canonical_shells
+                                 ? static_cast<double>((si == sj ? 1 : 2) * (sk == sl ? 1 : 2) *
+                                                       (si == sk && sj == sl ? 1 : 2))
+                                 : 1.0;
+        const double* c_sl = reference.coefficients.data() + offsets[sl] * n;
+        // Fold shell-quartet orbit directly into BLAS3 GEMM alpha (zero extra pass).
+        tensor::cpu_gemm('N', 'T', didj * dk, dl, n, third.data(), c_sl, local.data(), orbit, 0.0);
         const std::array<std::size_t, 4> shells{si, sj, sk, sl};
         eri_shell(shells, local, derivative);
       }
@@ -379,14 +382,32 @@ std::vector<double> conventional_derivative_accumulate(
       auto& first = projected_two ? projected.first : fallback_first;
       first.assign(compact_first ? compact_elements : first_elements, 0.0);
       if (dense_two) {
-        for (std::size_t iu = 0; iu < di; ++iu)
-          for (std::size_t q = 0; q < n; ++q)
-            for (std::size_t r = 0; r < n; ++r)
-              for (std::size_t s = 0; s < n; ++s)
-                for (std::size_t p = 0; p < n; ++p)
-                  first[((iu * n + q) * n + r) * n + s] +=
-                      reference.coefficients[(offsets[si] + iu) * n + p] *
-                      symmetric_eri_weight(weights.two_electron, n, p, q, r, s);
+        // Compute each 8-fold symmetrized tile `sym_tile[0..sn)` once across
+        // all `di` AOs of shell `si` on stack storage (zero heap allocations)
+        // and accumulate contiguously along `s` (SIMD FMA).
+        constexpr std::size_t kSymTile = 64;
+        alignas(64) std::array<double, kSymTile> sym_tile{};
+        const auto n2 = square(n);
+        const auto n3 = n * n2;
+        for (std::size_t p = 0; p < n; ++p) {
+          for (std::size_t q = 0; q < n; ++q) {
+            for (std::size_t r = 0; r < n; ++r) {
+              const auto tail_offset = (q * n + r) * n;
+              for (std::size_t s0 = 0; s0 < n; s0 += kSymTile) {
+                const std::size_t sn = std::min(kSymTile, n - s0);
+                for (std::size_t ds = 0; ds < sn; ++ds) {
+                  sym_tile[ds] = symmetric_eri_weight(weights.two_electron, n, p, q, r, s0 + ds);
+                }
+                for (std::size_t iu = 0; iu < di; ++iu) {
+                  const double coeff = reference.coefficients[(offsets[si] + iu) * n + p];
+                  if (coeff == 0.0) continue;
+                  double* dst = first.data() + iu * n3 + tail_offset + s0;
+                  for (std::size_t ds = 0; ds < sn; ++ds) dst[ds] += coeff * sym_tile[ds];
+                }
+              }
+            }
+          }
+        }
       } else if (projected_two) {
         projected_factorized_first(reference, weights.two_electron_factors, offsets[si], di, first);
       } else {

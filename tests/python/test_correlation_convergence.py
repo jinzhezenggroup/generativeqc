@@ -309,3 +309,27 @@ def test_native_rejects_malformed_correlated_allowances(
             owner.singlepoint(ATOMS, properties=("energy",))
     finally:
         owner.clear_cache()
+
+
+@pytest.mark.parametrize("method", ("mp2", "rccsd"))
+def test_relaxed_correlation_convergence_applies_to_default_scf_tolerances(
+    method: str,
+) -> None:
+    """Default (0) SCF tolerances must honor relaxed CorrelationConvergence limits."""
+    water = (
+        ("O", (0.0, 0.0, 0.0)),
+        ("H", (0.0, 1.43, 1.11)),
+        ("H", (0.0, -1.43, 1.11)),
+    )
+    strict = Calculator(method=method, basis="sto-3g").singlepoint(
+        water, properties=("energy",)
+    )
+    relaxed = Calculator(
+        method=method, basis="sto-3g", _correlation_convergence_budget=BUDGET
+    ).singlepoint(water, properties=("energy",))
+    assert strict.converged and relaxed.converged
+    assert abs(relaxed.energy - strict.energy) <= BUDGET.energy_abs
+    assert relaxed.iterations <= strict.iterations
+    if method == "mp2":
+        assert relaxed.iterations < strict.iterations
+        assert relaxed.density_rms > 1e-11

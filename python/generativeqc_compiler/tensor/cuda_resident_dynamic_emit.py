@@ -5085,6 +5085,159 @@ __global__ void __launch_bounds__(256) {kname}(
                     )
                     continue
 
+            # 2D Warp-parallel einsum: split the contraction axis `ein_r` across
+            # kSplitR lanes per output element `j` whenever inner <= min(node_w, 32) // 2
+            # and red_end >= 8, turning 10-lane x 49-iter serial loops into 30-lane parallel reductions!
+            if (
+                st_s.node.op == "einsum"
+                and st_s.node.spec.dtype == "float32"
+                and _accumulation_dtype(plan, s) == "float32"
+                and 1 <= inner <= min(node_w, 32) // 2
+            ):
+                a_e = st_s.node.attrs
+                sh_e = sym_shapes[s]
+                eff_e = (
+                    (SymDim(None, sh_e[0].factor), *sh_e[1:])
+                    if (sh_e and sh_e[0].sym == "N")
+                    else sh_e
+                )
+                domains_e: dict[int, SymDim] = {}
+                for ch_e, lbls_e in zip(st_s.inputs, a_e["labels"], strict=True):
+                    cs_e = sym_shapes[ch_e]
+                    eff_ce = (
+                        (SymDim(None, cs_e[0].factor), *cs_e[1:])
+                        if (cs_e and cs_e[0].sym == "N")
+                        else cs_e
+                    )
+                    for lbl_e, dim_e in zip(lbls_e, eff_ce, strict=True):
+                        domains_e[lbl_e] = dim_e
+                out_lbls_e = tuple(a_e["output"])
+                red_lbls_e = sorted(lbl for lbl in domains_e if lbl not in out_lbls_e)
+                red_shape_e = tuple(domains_e[lbl] for lbl in red_lbls_e)
+                red_dim_e = _sym_product(red_shape_e)
+                if (
+                    red_dim_e.is_static
+                    and red_dim_e.factor >= 8
+                    and all(d.is_static for d in eff_e)
+                ):
+                    red_end = int(red_dim_e.factor)
+                    max_split = min(min(node_w, 32) // inner, red_end)
+                    # Choose kSplitR in {32, 16, 8, 4, 3, 2} for exact warp-shuffle reduction.
+                    if max_split >= 4:
+                        k_split_r = 1 << (max_split.bit_length() - 1)
+                    else:
+                        k_split_r = max_split  # 2 or 3
+                    c_e = [
+                        _cuda_sym_coord("ein_j", eff_e, ax, sym_ids, use_i32=True)
+                        for ax in range(len(eff_e))
+                    ]
+                    out_map_e = {lbl: c_e[ax] for ax, lbl in enumerate(out_lbls_e)}
+                    red_map_e = {
+                        lbl: _cuda_sym_coord(
+                            "ein_r", red_shape_e, ax, sym_ids, use_i32=True
+                        )
+                        for ax, lbl in enumerate(red_lbls_e)
+                    }
+                    all_map_e = {**out_map_e, **red_map_e}
+                    sub_pre_e: list[str] = []
+                    factors_e: list[str] = []
+                    tmp_e = [0]
+                    for ch_e, lbls_e in zip(st_s.inputs, a_e["labels"], strict=True):
+                        cs_e = sym_shapes[ch_e]
+                        eff_ce = (
+                            (SymDim(None, cs_e[0].factor), *cs_e[1:])
+                            if (cs_e and cs_e[0].sym == "N")
+                            else cs_e
+                        )
+                        flat_ce = _cuda_sym_flat(
+                            [all_map_e[lbl] for lbl in lbls_e],
+                            eff_ce,
+                            sym_ids,
+                            use_i32=True,
+                        )
+                        factors_e.append(
+                            _emit_device_read_expr(
+                                ch_e,
+                                flat_ce,
+                                plan=plan,
+                                sym_shapes=sym_shapes,
+                                sym_ids=sym_ids,
+                                uniform_constants=uniform_constants,
+                                static_offsets=static_offsets,
+                                table_offsets=table_offsets,
+                                dyn_slot_id=dyn_slot_id,
+                                smem_offsets=reg.smem_offsets,
+                                node_var="node_i",
+                                node_sym="N",
+                                node_invariant_widths=node_invariant_widths,
+                                use_dyn_offs_ptr=eff_use_offs_ptr,
+                                smem_inlines=reg.smem_inlines,
+                                tmp_counter=tmp_e,
+                                preamble=sub_pre_e,
+                            )
+                        )
+                    prod_e = " * ".join(f"({f})" for f in factors_e) or "1.0f"
+                    coeff_e = a_e["coefficient"]
+                    scaled_e = (
+                        "ein_acc"
+                        if coeff_e == (1, 1)
+                        else f"({_cuda_lit('float32', coeff_e)} * ein_acc)"
+                    )
+                    stores_e: list[str] = []
+                    if s in reg.smem_offsets:
+                        stores_e.append(
+                            f"sm_node[{reg.smem_offsets[s]} + l_lane] = val_s;"
+                        )
+                    if s in reg.external_outputs and s in dyn_slot_id:
+                        sl_e = dyn_slot_id[s]
+                        if not (s == fp16_step and fp16_skip_f32):
+                            stores_e.append(
+                                f"reinterpret_cast<float*>(dyn_arena + dyn_off_{sl_e})[static_cast<size_t>(node_i) * {inner}ULL + l_lane] = val_s;"
+                            )
+                        if s == fp16_step:
+                            stores_e.append(
+                                f"fp16_out[static_cast<size_t>(node_i) * {inner}ULL + l_lane] = __float2half_rn(val_s);"
+                            )
+                    if k_split_r == 3:
+                        shfl_code = (
+                            f"    const float ein_p1 = __shfl_down_sync(node_mask, ein_acc, {inner}, kNodeW);\n"
+                            f"    const float ein_p2 = __shfl_down_sync(node_mask, ein_acc, {2 * inner}, kNodeW);\n"
+                            f"    ein_acc += ein_p1 + ein_p2;"
+                        )
+                    else:
+                        shfl_code = (
+                            f"#pragma unroll\n"
+                            f"    for (int off = {k_split_r // 2}; off >= 1; off >>= 1) "
+                            f"ein_acc += __shfl_down_sync(node_mask, ein_acc, off * {inner}, kNodeW);"
+                        )
+                    unroll_e = (
+                        "#pragma unroll\n      "
+                        if ((red_end + k_split_r - 1) // k_split_r <= 20)
+                        else ""
+                    )
+                    loop_inner_e = "\n        ".join(
+                        [*sub_pre_e, f"ein_acc += {prod_e};"]
+                    )
+                    sync_tail_e = "\n  __syncwarp(node_mask);" if need_sync else ""
+                    body_lines.append(
+                        f"  {{\n"
+                        f"    float ein_acc = 0.0f;\n"
+                        f"    if (l_lane < {inner * k_split_r}) {{\n"
+                        f"      const int ein_part = l_lane / {inner};\n"
+                        f"      const int ein_j = l_lane - ein_part * {inner};\n"
+                        f"      {unroll_e}for (int ein_r = ein_part; ein_r < {red_end}; ein_r += {k_split_r}) {{\n"
+                        f"        {loop_inner_e}\n"
+                        f"      }}\n"
+                        f"    }}\n"
+                        f"{shfl_code}\n"
+                        f"    if (l_lane < {inner}) {{\n"
+                        f"      const float val_s = {scaled_e};\n"
+                        f"      {' '.join(stores_e)}\n"
+                        f"    }}\n"
+                        f"  }}{sync_tail_e}"
+                    )
+                    continue
+
             pre, val = _emit_step_compute_stmt(
                 s,
                 "j",

@@ -287,9 +287,9 @@ class BulkProgram:
         if cuda:
             from generativeqc_compiler.integral.cuda import CudaEmitter
 
-            emitter = CudaEmitter(self.graph, variables)
+            emitter = CudaEmitter(self.graph, variables, coalesce_branches=True)
         else:
-            emitter = ScalarCEmitter(self.graph, variables)
+            emitter = ScalarCEmitter(self.graph, variables, coalesce_branches=True)
         roots = self.roots(derivative_order)
         emitter.emit(roots)
         prefix = 'extern "C" __device__ ' if cuda else ""

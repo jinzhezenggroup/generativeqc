@@ -57,7 +57,7 @@ class ScalarCEmitter:
         self.lines: list[str] = []
         self._temporary = 0
         self._materialized: set[int] = set()
-        self._fma_by_add: dict[int, int] = {}
+        self._fma_by_add: dict[int, list[int]] = {}
 
     def fork(self) -> ScalarCEmitter:
         """Start a lexical child scope reusing already emitted definitions.
@@ -114,7 +114,9 @@ class ScalarCEmitter:
                 )
             materialized = set(self.materialization_plan.materialized_identifiers)
             emission_order = self.materialization_plan.emission_order
-            self._fma_by_add = dict(self.materialization_plan.fma_operations)
+            self._fma_by_add = {}
+            for add_id, mul_id in self.materialization_plan.fma_operations:
+                self._fma_by_add.setdefault(add_id, []).append(mul_id)
             # Reordered definitions may reference leaves that occur later in
             # the canonical walk, so initialize every external name first.
             for identifier in topological_order:
@@ -403,18 +405,29 @@ class ScalarCEmitter:
 
         node = self.graph.nodes[identifier]
         math_suffix = "f" if self.scalar_type == "float" else ""
-        fused_multiply = self._fma_by_add.get(identifier)
-        if fused_multiply is not None:
-            multiply = self.graph.nodes[fused_multiply]
+        fused_multiplies = self._fma_by_add.get(identifier)
+        if fused_multiplies:
             remaining = list(node.arguments)
-            remaining.remove(fused_multiply)
+            for fused_multiply in fused_multiplies:
+                remaining.remove(fused_multiply)
             accumulator = (
                 self._reference(remaining[0])
                 if len(remaining) == 1
                 else "(" + " + ".join(self._reference(item) for item in remaining) + ")"
             )
-            arguments = [self._reference(item) for item in multiply.arguments]
-            return f"fma{math_suffix}({arguments[0]}, {arguments[1]}, {accumulator})"
+            for fused_multiply in reversed(fused_multiplies):
+                negated, factors = self.graph.split_fma_multiply(fused_multiply)
+                factor_refs = [self._reference(item) for item in factors]
+                lhs = (
+                    factor_refs[0]
+                    if len(factor_refs) == 2
+                    else "(" + " * ".join(factor_refs[:-1]) + ")"
+                )
+                if negated:
+                    lhs = f"(-({lhs}))"
+                rhs = factor_refs[-1]
+                accumulator = f"fma{math_suffix}({lhs}, {rhs}, {accumulator})"
+            return accumulator
         arguments = [self._reference(item) for item in node.arguments]
         if node.operation == "add":
             return " + ".join(arguments)
@@ -426,6 +439,7 @@ class ScalarCEmitter:
             )
         if node.operation in (
             "exp",
+            "cbrt",
             "log",
             "log1p",
             "expm1",
@@ -458,7 +472,7 @@ class ScalarCEmitter:
         code = self._operation_code(identifier)
         if (
             node.operation
-            in ("exp", "power", "log", "log1p", "expm1", "atan", "asinh", "erf")
+            in ("exp", "cbrt", "power", "log", "log1p", "expm1", "atan", "asinh", "erf")
             or identifier in self._fma_by_add
         ):
             return code

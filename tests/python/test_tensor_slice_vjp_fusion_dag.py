@@ -372,6 +372,7 @@ def test_dag_scheduler_preserves_all_raw_war_waw_and_cublas_hazards() -> None:
     k = _idx("k", 16)
     a = input_tensor("a", _spec((n, k), dtype="float32"))
     b = input_tensor("b", _spec((k, n), dtype="float32"))
+    b2 = input_tensor("b2", _spec((k, n), dtype="float32"))
 
     # Build 4 independent parallel chains plus two GEMMs and reconvergent adds
     # so the arena reuses slots (creating WAR/WAW hazards) and launches span >=20 steps.
@@ -383,7 +384,7 @@ def test_dag_scheduler_preserves_all_raw_war_waw_and_cublas_hazards() -> None:
             cur = exp(multiply(cur, cur))
         branches.append(cur)
     g1 = einsum("nk,km->nm", branches[0], b)
-    g2 = einsum("nk,km->nm", branches[1], b)
+    g2 = einsum("nk,km->nm", branches[1], b2)
     # Combine all branches + GEMMs into final outputs.
     s0 = add(g1, g2)
     s1 = add(branches[2], branches[3])

@@ -9,6 +9,7 @@
 #include "integrals/density_fitting_metric.hpp"
 #include "posthf/capacity.hpp"
 #include "posthf/native_provider.hpp"
+#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::mp2 {
 namespace {
@@ -121,6 +122,36 @@ std::vector<double> streamed_fock(std::span<const double> h,
                                   const posthf::MOBlockProvider& provider, std::size_t n,
                                   std::size_t occupied, bool cuda, int device_id) {
   auto fock = std::vector<double>(h.begin(), h.end());
+  if (!cuda) {
+    if (const auto* df = dynamic_cast<const posthf::DensityFittedBlockProvider*>(&provider)) {
+      const auto na = df->auxiliary_count();
+      const auto n2 = square(n);
+      const auto& whitened = df->whitened_three_center();
+      std::vector<double> v_occ(na, 0.0);
+      for (std::size_t i = 0; i < occupied; ++i) {
+        const double* bii = whitened.data() + (i * n + i) * na;
+        for (std::size_t aux = 0; aux < na; ++aux) v_occ[aux] += bii[aux];
+      }
+      tensor::cpu_gemv('N', n2, na, whitened.data(), v_occ.data(), fock.data(), 2.0, 1.0);
+      std::vector<double> b_col(posthf::checked_mul(n, na));
+      for (std::size_t i = 0; i < occupied; ++i) {
+        const double* b_row = whitened.data() + i * n * na;
+        for (std::size_t p = 0; p < n; ++p) {
+          const double* src = whitened.data() + (p * n + i) * na;
+          std::copy(src, src + na, b_col.data() + p * na);
+        }
+        tensor::cpu_gemm('N', 'T', n, n, na, b_col.data(), b_row, fock.data(), -1.0, 1.0);
+      }
+      double off_diagonal = 0.0;
+      for (std::size_t p = 0; p < n; ++p)
+        for (std::size_t q = 0; q < n; ++q)
+          if (p != q) off_diagonal = std::max(off_diagonal, std::abs(fock[p * n + q]));
+      if (off_diagonal > 1e-8)
+        throw std::invalid_argument(
+            "streamed MP2 orbital RHS requires a canonical RHF Fock matrix");
+      return fock;
+    }
+  }
   const auto all = all_orbitals(n);
   for (std::size_t i = 0; i < occupied; ++i) {
     const std::vector<std::size_t> orbital{i};
@@ -263,6 +294,149 @@ OrbitalRhs initial_orbital_weights_streamed(const EnergyAdjoint& adjoint) {
     result.fock_weights[p * n + p] = weight;
   }
   return result;
+}
+
+/** Accumulate bar_B[p, q, P] = sum_{r, s} (W[p,q,r,s] + W[r,s,p,q]) * B[r, s, P]
+ * for factorized Fock and/or correlation weights via BLAS3 GEMMs/GEMVs.
+ * Either span may be empty to skip that sector (used for dual-aux DF-MP2). */
+void accumulate_df_bar_whitened(std::span<const double> whitened,
+                                std::span<const double> fock_weights,
+                                std::span<const double> correlation_iajb, std::size_t n,
+                                std::size_t occupied, std::size_t na,
+                                std::vector<double>& bar_whitened) {
+  const auto n2 = square(n);
+  const auto virtuals = n - occupied;
+  if (!fock_weights.empty()) {
+    // Coulomb sector: accumulate_pair(p, q, i, i, 2.0 * fock[p, q]).
+    std::vector<double> v_occ(na, 0.0);
+    for (std::size_t i = 0; i < occupied; ++i) {
+      const double* bii = whitened.data() + (i * n + i) * na;
+      for (std::size_t aux = 0; aux < na; ++aux) v_occ[aux] += bii[aux];
+    }
+    for (std::size_t pq = 0; pq < n2; ++pq) {
+      const double scale = 2.0 * fock_weights[pq];
+      if (scale == 0.0) continue;
+      double* dst = bar_whitened.data() + pq * na;
+      for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += scale * v_occ[aux];
+    }
+    std::vector<double> fock_dot_b(na, 0.0);
+    tensor::cpu_gemv('T', n2, na, whitened.data(), fock_weights.data(), fock_dot_b.data(), 2.0,
+                     0.0);
+    for (std::size_t i = 0; i < occupied; ++i) {
+      double* dst = bar_whitened.data() + (i * n + i) * na;
+      for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += fock_dot_b[aux];
+    }
+
+    // Exchange sector: accumulate_pair(p, i, i, q, -fock[p, q]).
+    std::vector<double> tmp(posthf::checked_mul(n, na));
+    for (std::size_t i = 0; i < occupied; ++i) {
+      const double* b_row = whitened.data() + i * n * na;
+      tensor::cpu_gemm('N', 'N', n, na, n, fock_weights.data(), b_row, tmp.data(), -1.0, 0.0);
+      for (std::size_t p = 0; p < n; ++p) {
+        double* dst = bar_whitened.data() + (p * n + i) * na;
+        const double* src = tmp.data() + p * na;
+        for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += src[aux];
+      }
+      for (std::size_t p = 0; p < n; ++p) {
+        const double* src = whitened.data() + (p * n + i) * na;
+        std::copy(src, src + na, tmp.data() + p * na);
+      }
+      tensor::cpu_gemm('T', 'N', n, na, n, fock_weights.data(), tmp.data(),
+                       bar_whitened.data() + i * n * na, -1.0, 1.0);
+    }
+  }
+  if (!correlation_iajb.empty()) {
+    // Correlation sector: accumulate_pair(i, occ + a, j, occ + b, G[i, j, a, b]).
+    // G[i, j] is contiguous [v x v] and B[j, occ..n, :] is contiguous [v x na].
+    const auto vv = square(virtuals);
+    for (std::size_t i = 0; i < occupied; ++i) {
+      const double* b_i = whitened.data() + (i * n + occupied) * na;
+      double* bar_i = bar_whitened.data() + (i * n + occupied) * na;
+      for (std::size_t j = 0; j < occupied; ++j) {
+        const double* g_ij = correlation_iajb.data() + (i * occupied + j) * vv;
+        const double* b_j = whitened.data() + (j * n + occupied) * na;
+        double* bar_j = bar_whitened.data() + (j * n + occupied) * na;
+        tensor::cpu_gemm('N', 'N', virtuals, na, virtuals, g_ij, b_j, bar_i, 1.0, 1.0);
+        tensor::cpu_gemm('T', 'N', virtuals, na, virtuals, g_ij, b_i, bar_j, 1.0, 1.0);
+      }
+    }
+  }
+}
+
+/** Fast BLAS3 rotation gradient when both reference and (optional) correlation
+ * providers are CPU DensityFittedBlockProviders. Uses the exact identity
+ * G_2e[t, u] = sum_{v, P} B[t, v, P] * (bar_B[u, v, P] + bar_B[v, u, P]),
+ * avoiding O(N^4 * N_aux) full 4-index ERI reconstruction. */
+std::vector<double> rotation_gradient_df(
+    std::span<const double> one, std::span<const double> fock_weights,
+    std::span<const double> correlation_iajb, std::span<const double> h,
+    const posthf::DensityFittedBlockProvider& df_provider, std::size_t n, std::size_t occupied,
+    const posthf::DensityFittedBlockProvider* df_corr_provider = nullptr) {
+  const auto virtuals = n - occupied;
+  const auto correlation_elements = posthf::checked_mul(square(occupied), square(virtuals));
+  if (one.size() != square(n) || fock_weights.size() != square(n) ||
+      correlation_iajb.size() != correlation_elements)
+    throw std::invalid_argument("factorized streamed MP2 rotation weights have wrong dimensions");
+
+  std::vector<double> result(square(n), 0.0);
+  // One-electron contribution: result[t, p] += (h * one^T + h^T * one)[t, p].
+  tensor::cpu_gemm('N', 'T', n, n, n, h.data(), one.data(), result.data(), 1.0, 0.0);
+  tensor::cpu_gemm('T', 'N', n, n, n, h.data(), one.data(), result.data(), 1.0, 1.0);
+
+  auto add_df_sector = [&](const posthf::DensityFittedBlockProvider& prov,
+                           std::span<const double> fock_sec, std::span<const double> corr_sec) {
+    const auto na = prov.auxiliary_count();
+    const auto& whitened = prov.whitened_three_center();
+    const auto three = posthf::checked_mul(square(n), na);
+    std::vector<double> bar_whitened(three, 0.0);
+    accumulate_df_bar_whitened(whitened, fock_sec, corr_sec, n, occupied, na, bar_whitened);
+    // Symmetrize bar_B_sym[u, v, P] = bar_B[u, v, P] + bar_B[v, u, P] in-place.
+    for (std::size_t u = 0; u < n; ++u) {
+      double* diag = bar_whitened.data() + (u * n + u) * na;
+      for (std::size_t aux = 0; aux < na; ++aux) diag[aux] *= 2.0;
+      for (std::size_t v = u + 1; v < n; ++v) {
+        double* uv = bar_whitened.data() + (u * n + v) * na;
+        double* vu = bar_whitened.data() + (v * n + u) * na;
+        for (std::size_t aux = 0; aux < na; ++aux) {
+          const double sum = uv[aux] + vu[aux];
+          uv[aux] = sum;
+          vu[aux] = sum;
+        }
+      }
+    }
+    tensor::cpu_gemm('N', 'T', n, n, posthf::checked_mul(n, na), whitened.data(),
+                     bar_whitened.data(), result.data(), 1.0, 1.0);
+  };
+
+  const bool separate_correlation = df_corr_provider != nullptr && df_corr_provider != &df_provider;
+  if (!separate_correlation) {
+    add_df_sector(df_provider, fock_weights, correlation_iajb);
+  } else {
+    add_df_sector(df_provider, fock_weights, {});
+    add_df_sector(*df_corr_provider, {}, correlation_iajb);
+  }
+  if (!finite(result)) throw std::runtime_error("nonfinite streamed MP2 rotation gradient");
+  return result;
+}
+
+std::vector<double> compute_rotation_gradient(
+    std::span<const double> one, std::span<const double> fock_weights,
+    std::span<const double> correlation_iajb, std::span<const double> h,
+    const posthf::MOBlockProvider& provider, std::size_t n, std::size_t occupied, bool cuda,
+    int device_id, const posthf::MOBlockProvider* correlation_provider = nullptr) {
+  if (!cuda) {
+    const auto* df = dynamic_cast<const posthf::DensityFittedBlockProvider*>(&provider);
+    const auto* df_corr =
+        correlation_provider
+            ? dynamic_cast<const posthf::DensityFittedBlockProvider*>(correlation_provider)
+            : nullptr;
+    if (df != nullptr && (correlation_provider == nullptr || df_corr != nullptr)) {
+      return rotation_gradient_df(one, fock_weights, correlation_iajb, h, *df, n, occupied,
+                                  df_corr);
+    }
+  }
+  return rotation_gradient_streamed(one, fock_weights, correlation_iajb, h, provider, n, occupied,
+                                    cuda, device_id, correlation_provider);
 }
 
 void add_negative_fock_multiplier_factorized(std::vector<double>& one,
@@ -464,9 +638,9 @@ OrbitalRhs canonical_orbital_rhs_streamed(const hf::PhysicalReference& reference
       throw std::invalid_argument("streamed MP2 Fock spectrum differs from the reference");
   auto result = initial_orbital_weights_streamed(adjoint);
   const auto virtuals = n - occupied;
-  auto gradient = rotation_gradient_streamed(result.one_electron, result.fock_weights,
-                                             adjoint.integrals_iajb, hcore_mo, provider, n,
-                                             occupied, cuda, device_id, correlation_provider);
+  auto gradient = compute_rotation_gradient(result.one_electron, result.fock_weights,
+                                            adjoint.integrals_iajb, hcore_mo, provider, n, occupied,
+                                            cuda, device_id, correlation_provider);
   result.energy_gradient.resize(occupied * virtuals);
   for (std::size_t i = 0; i < occupied; ++i)
     for (std::size_t a = 0; a < virtuals; ++a)
@@ -489,9 +663,9 @@ OrbitalRhs canonical_orbital_rhs_streamed(const hf::PhysicalReference& reference
   };
   correct_block(0, occupied);
   correct_block(occupied, n);
-  gradient = rotation_gradient_streamed(result.one_electron, result.fock_weights,
-                                        adjoint.integrals_iajb, hcore_mo, provider, n, occupied,
-                                        cuda, device_id, correlation_provider);
+  gradient = compute_rotation_gradient(result.one_electron, result.fock_weights,
+                                       adjoint.integrals_iajb, hcore_mo, provider, n, occupied,
+                                       cuda, device_id, correlation_provider);
   result.response_rhs.resize(occupied * virtuals);
   for (std::size_t i = 0; i < occupied; ++i)
     for (std::size_t a = 0; a < virtuals; ++a)
@@ -583,9 +757,9 @@ LagrangianWeights canonical_lagrangian_weights_streamed(
                                               n, occupied + a, i, response[i * virtuals + a]);
   }
   const auto gradient =
-      rotation_gradient_streamed(result.one_electron, result.two_electron_factors.fock,
-                                 result.two_electron_factors.correlation_iajb, hcore_mo, provider,
-                                 n, occupied, cuda, device_id, correlation_provider);
+      compute_rotation_gradient(result.one_electron, result.two_electron_factors.fock,
+                                result.two_electron_factors.correlation_iajb, hcore_mo, provider, n,
+                                occupied, cuda, device_id, correlation_provider);
   result.overlap.resize(square(n));
   std::vector<double> stationarity(square(n));
   for (std::size_t p = 0; p < n; ++p)
@@ -654,52 +828,80 @@ DensityFittedLagrangianWeights density_fitted_lagrangian_weights(
   const auto& transformed = provider.transformed_three_center();
   const auto& whitened = provider.whitened_three_center();
   const auto& inverse_root = provider.inverse_square_root();
-  auto three_index = [n, na](std::size_t p, std::size_t q, std::size_t aux) {
-    return (p * n + q) * na + aux;
-  };
 
   std::vector<double> bar_whitened(three, 0.0);
-  auto accumulate_pair = [&](std::size_t p, std::size_t q, std::size_t r, std::size_t t,
-                             double weight) {
-    if (weight == 0.0) return;
-    for (std::size_t aux = 0; aux < na; ++aux) {
-      bar_whitened[three_index(p, q, aux)] += weight * whitened[three_index(r, t, aux)];
-      bar_whitened[three_index(r, t, aux)] += weight * whitened[three_index(p, q, aux)];
-    }
-  };
   if (dense_two) {
-    for (std::size_t p = 0; p < n; ++p)
-      for (std::size_t q = 0; q < n; ++q)
-        for (std::size_t r = 0; r < n; ++r)
-          for (std::size_t t = 0; t < n; ++t)
-            accumulate_pair(p, q, r, t, weights.two_electron[eri_index(n, p, q, r, t)]);
+    tensor::cpu_gemm('N', 'N', n2, na, n2, weights.two_electron.data(), whitened.data(),
+                     bar_whitened.data(), 1.0, 0.0);
+    tensor::cpu_gemm('T', 'N', n2, na, n2, weights.two_electron.data(), whitened.data(),
+                     bar_whitened.data(), 1.0, 1.0);
   } else {
     const auto& factors = weights.two_electron_factors;
     const auto virtuals = n - occupied;
-    for (std::size_t p = 0; p < n; ++p)
-      for (std::size_t q = 0; q < n; ++q) {
-        const double weight = factors.fock[p * n + q];
-        if (weight == 0.0) continue;
-        for (std::size_t i = 0; i < occupied; ++i) {
-          accumulate_pair(p, q, i, i, 2.0 * weight);
-          accumulate_pair(p, i, i, q, -weight);
+    const auto n_na_local = posthf::checked_mul(n, na);
+    if (!factors.fock.empty()) {
+      std::vector<double> v_occ(na, 0.0);
+      for (std::size_t i = 0; i < occupied; ++i) {
+        const double* bii = whitened.data() + (i * n + i) * na;
+        for (std::size_t aux = 0; aux < na; ++aux) v_occ[aux] += bii[aux];
+      }
+      for (std::size_t pq = 0; pq < n2; ++pq) {
+        const double scale = 2.0 * factors.fock[pq];
+        if (scale == 0.0) continue;
+        double* dst = bar_whitened.data() + pq * na;
+        for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += scale * v_occ[aux];
+      }
+      std::vector<double> fock_dot_b(na, 0.0);
+      tensor::cpu_gemm('N', 'N', 1, na, n2, factors.fock.data(), whitened.data(), fock_dot_b.data(),
+                       2.0, 0.0);
+      for (std::size_t i = 0; i < occupied; ++i) {
+        double* dst = bar_whitened.data() + (i * n + i) * na;
+        for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += fock_dot_b[aux];
+      }
+
+      std::vector<double> tmp_ex(n_na_local);
+      for (std::size_t i = 0; i < occupied; ++i) {
+        const double* b_row = whitened.data() + i * n_na_local;
+        tensor::cpu_gemm('N', 'N', n, na, n, factors.fock.data(), b_row, tmp_ex.data(), -1.0, 0.0);
+        for (std::size_t p = 0; p < n; ++p) {
+          double* dst = bar_whitened.data() + (p * n + i) * na;
+          const double* src = tmp_ex.data() + p * na;
+          for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += src[aux];
+        }
+        for (std::size_t p = 0; p < n; ++p) {
+          const double* src = whitened.data() + (p * n + i) * na;
+          std::copy(src, src + na, tmp_ex.data() + p * na);
+        }
+        tensor::cpu_gemm('T', 'N', n, na, n, factors.fock.data(), tmp_ex.data(),
+                         bar_whitened.data() + i * n_na_local, -1.0, 1.0);
+      }
+    }
+    if (!factors.correlation_iajb.empty()) {
+      const auto vv = square(virtuals);
+      for (std::size_t i = 0; i < occupied; ++i) {
+        const double* b_i = whitened.data() + (i * n + occupied) * na;
+        double* bar_i = bar_whitened.data() + (i * n + occupied) * na;
+        for (std::size_t j = 0; j < occupied; ++j) {
+          const double* g_ij = factors.correlation_iajb.data() + (i * occupied + j) * vv;
+          const double* b_j = whitened.data() + (j * n + occupied) * na;
+          double* bar_j = bar_whitened.data() + (j * n + occupied) * na;
+          tensor::cpu_gemm('N', 'N', virtuals, na, virtuals, g_ij, b_j, bar_i, 1.0, 1.0);
+          tensor::cpu_gemm('T', 'N', virtuals, na, virtuals, g_ij, b_i, bar_j, 1.0, 1.0);
         }
       }
-    for (std::size_t i = 0; i < occupied; ++i)
-      for (std::size_t j = 0; j < occupied; ++j)
-        for (std::size_t a = 0; a < virtuals; ++a)
-          for (std::size_t b = 0; b < virtuals; ++b)
-            accumulate_pair(i, occupied + a, j, occupied + b,
-                            factors.correlation_iajb[g_index(occupied, virtuals, i, j, a, b)]);
+    }
   }
 
+  // Compute bar_inverse_root[P, Q] = sum_{p,q} transformed[pq, P] * bar_whitened[pq, Q]
+  // before reusing bar_whitened as the AO half-transform scratch buffer.
+  std::vector<double> bar_inverse_root(a2, 0.0);
+  tensor::cpu_gemm('T', 'N', na, na, n2, transformed.data(), bar_whitened.data(),
+                   bar_inverse_root.data(), 1.0, 0.0);
+
+  // bar_transformed[pq, P] = sum_Q bar_whitened[pq, Q] * inverse_root[P, Q].
   std::vector<double> bar_transformed(three, 0.0);
-  for (std::size_t p = 0; p < n; ++p)
-    for (std::size_t q = 0; q < n; ++q)
-      for (std::size_t P = 0; P < na; ++P)
-        for (std::size_t Q = 0; Q < na; ++Q)
-          bar_transformed[three_index(p, q, P)] +=
-              inverse_root[P * na + Q] * bar_whitened[three_index(p, q, Q)];
+  tensor::cpu_gemm('N', 'T', n2, na, na, bar_whitened.data(), inverse_root.data(),
+                   bar_transformed.data(), 1.0, 0.0);
 
   DensityFittedLagrangianWeights result;
   result.orbitals = n;
@@ -707,26 +909,26 @@ DensityFittedLagrangianWeights density_fitted_lagrangian_weights(
   result.overlap.assign(n2, 0.0);
   result.one_electron.assign(n2, 0.0);
   result.three_center.assign(three, 0.0);
-  for (std::size_t mu = 0; mu < n; ++mu)
-    for (std::size_t nu = 0; nu < n; ++nu)
-      for (std::size_t p = 0; p < n; ++p)
-        for (std::size_t q = 0; q < n; ++q) {
-          const double coefficient = c[mu * n + p] * c[nu * n + q];
-          result.overlap[mu * n + nu] += coefficient * weights.overlap[p * n + q];
-          result.one_electron[mu * n + nu] += coefficient * weights.one_electron[p * n + q];
-          if (coefficient == 0.0) continue;
-          for (std::size_t P = 0; P < na; ++P)
-            result.three_center[(mu * n + nu) * na + P] +=
-                coefficient * bar_transformed[three_index(p, q, P)];
-        }
 
-  std::vector<double> bar_inverse_root(a2, 0.0);
-  for (std::size_t P = 0; P < na; ++P)
-    for (std::size_t Q = 0; Q < na; ++Q)
-      for (std::size_t p = 0; p < n; ++p)
-        for (std::size_t q = 0; q < n; ++q)
-          bar_inverse_root[P * na + Q] +=
-              transformed[three_index(p, q, P)] * bar_whitened[three_index(p, q, Q)];
+  // Transform overlap and 1e weights in O(N^3) via C * W * C^T.
+  std::vector<double> tmp_n2(n2);
+  tensor::cpu_gemm('N', 'N', n, n, n, c.data(), weights.overlap.data(), tmp_n2.data(), 1.0, 0.0);
+  tensor::cpu_gemm('N', 'T', n, n, n, tmp_n2.data(), c.data(), result.overlap.data(), 1.0, 0.0);
+  tensor::cpu_gemm('N', 'N', n, n, n, c.data(), weights.one_electron.data(), tmp_n2.data(), 1.0,
+                   0.0);
+  tensor::cpu_gemm('N', 'T', n, n, n, tmp_n2.data(), c.data(), result.one_electron.data(), 1.0,
+                   0.0);
+
+  // Transform 3-center weights in O(N^3 * N_aux) via two sequential GEMMs,
+  // reusing bar_whitened (now dead) as the [n, n * na] half-transform buffer.
+  const auto n_na = posthf::checked_mul(n, na);
+  tensor::cpu_gemm('N', 'N', n, n_na, n, c.data(), bar_transformed.data(), bar_whitened.data(), 1.0,
+                   0.0);
+  for (std::size_t mu = 0; mu < n; ++mu) {
+    tensor::cpu_gemm('N', 'N', n, na, n, c.data(), bar_whitened.data() + mu * n_na,
+                     result.three_center.data() + mu * n_na, 1.0, 0.0);
+  }
+
   result.metric = integrals::density_fitting_metric_response(
       provider.metric(), inverse_root, bar_inverse_root, na, provider.relative_threshold(),
       tensor::SymmetricMatrixFunction::inverse_sqrt);

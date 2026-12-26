@@ -118,8 +118,9 @@ __device__ __forceinline__ void df_rys1_roots(double argument, double* rw) {
       f1 += term / (2 * k + 3);
     }
   } else {
-    f0 = 0.88622692545275801365 / sqrt(argument) * erf(sqrt(argument));
-    f1 = (f0 - exp(-argument)) / (2.0 * argument);
+    const double sqrt_arg = sqrt(argument);
+    f0 = 0.88622692545275801365 * erf(sqrt_arg) / sqrt_arg;
+    f1 = (f0 - exp(-argument)) * (0.5 / argument);
   }
   rw[0] = f1 / f0;
   rw[1] = f0;
@@ -133,7 +134,16 @@ __device__ __noinline__ double value(
     double p, double q, const Vec3& pa, const Vec3& pb, const Vec3& difference,
     const Angular& a, const Angular& b, const Angular& c) {
   static_assert(Roots >= 1 && Roots <= 5);
-  const double rho = p * q / (p + q);
+  const double inv_2p = 0.5 / p;
+  const double inv_2q = 0.5 / q;
+#ifdef __CUDA_ARCH__
+  const double inv_sqrt_sum = rsqrt(p + q);
+  const double inverse_sum = inv_sqrt_sum * inv_sqrt_sum;
+#else
+  const double inverse_sum = 1.0 / (p + q);
+  const double inv_sqrt_sum = sqrt(inverse_sum);
+#endif
+  const double rho = p * q * inverse_sum;
   const double argument = rho * (difference.x * difference.x +
       difference.y * difference.y + difference.z * difference.z);
   double rw[2 * Roots];
@@ -145,12 +155,12 @@ __device__ __noinline__ double value(
   double result = 0.0;
 #pragma unroll 1
   for (unsigned root = 0; root < Roots; ++root) {
-    const double root_over_sum = rw[2 * root] / (p + q);
+    const double root_over_sum = rw[2 * root] * inverse_sum;
     const double first_scale = root_over_sum * q;
     const double second_scale = root_over_sum * p;
-    const double xx = 0.5 / p * (1.0 - first_scale);
+    const double xx = inv_2p * (1.0 - first_scale);
     const double xy = 0.5 * root_over_sum;
-    const double yy = 0.5 / q * (1.0 - second_scale);
+    const double yy = inv_2q * (1.0 - second_scale);
     const double x = axis_moment(a.x, b.x, c.x,
         pa.x - difference.x * first_scale, pb.x - difference.x * first_scale,
         difference.x * second_scale, xx, xy, yy);
@@ -162,7 +172,7 @@ __device__ __noinline__ double value(
         difference.z * second_scale, xx, xy, yy);
     result += rw[2 * root + 1] * x * y * z;
   }
-  return 34.986836655249725694 / (p * q * sqrt(p + q)) * result;
+  return (34.986836655249725694 * 4.0) * inv_2p * inv_2q * inv_sqrt_sum * result;
 }
 
 __device__ __forceinline__ unsigned order(const Angular& a) { return a.x + a.y + a.z; }
@@ -192,11 +202,14 @@ __device__ __forceinline__ double three_center(
     double beta, const Vec3& B, const Angular& b,
     double gamma, const Vec3& C, const Angular& c) {
   const double p = alpha + beta;
+  const double inv_p = 1.0 / p;
+  const double neg_beta_inv_p = -beta * inv_p;
+  const double alpha_inv_p = alpha * inv_p;
   const Vec3 ab{A.x - B.x, A.y - B.y, A.z - B.z};
-  const Vec3 pa{-beta / p * ab.x, -beta / p * ab.y, -beta / p * ab.z};
-  const Vec3 pb{alpha / p * ab.x, alpha / p * ab.y, alpha / p * ab.z};
+  const Vec3 pa{neg_beta_inv_p * ab.x, neg_beta_inv_p * ab.y, neg_beta_inv_p * ab.z};
+  const Vec3 pb{alpha_inv_p * ab.x, alpha_inv_p * ab.y, alpha_inv_p * ab.z};
   const Vec3 difference{A.x - C.x + pa.x, A.y - C.y + pa.y, A.z - C.z + pa.z};
-  const double decay = exp(-alpha * beta / p * (ab.x * ab.x + ab.y * ab.y + ab.z * ab.z));
+  const double decay = exp(neg_beta_inv_p * alpha * (ab.x * ab.x + ab.y * ab.y + ab.z * ab.z));
   const unsigned total = order(a) + order(b) + order(c);
   if (order(a) > 4 || order(b) > 4 || order(c) > 5) return NAN;
   if (order(a) == 4 || order(b) == 4) return orbital_g::evaluate(alpha,A,a,beta,B,b,gamma,C,c);

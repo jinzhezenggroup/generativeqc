@@ -292,6 +292,7 @@ Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRe
   return result;
 }
 void Gfn2RuntimeBridge::clear_warm_states() noexcept {}
+bool gfn2_runtime_model_electron_count(std::span<const std::int32_t> atomic_numbers, int charge, std::int64_t& out) noexcept { out=static_cast<std::int64_t>(atomic_numbers.size())-charge; return true; }
 const char* gfn2_runtime_status_name(Gfn2RuntimeStatus) noexcept {return "stub";}
 }
 int main(){

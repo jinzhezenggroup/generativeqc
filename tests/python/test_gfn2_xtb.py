@@ -78,6 +78,42 @@ def test_gfn2_oh_radical_matches_independent_xtb_golden() -> None:
         calculator.singlepoint(OH_RADICAL)
 
 
+def test_gfn2_lanthanide_valence_electron_spin_parity() -> None:
+    """Validate GFN2 spin parity against GFN2 valence electrons, not all-electron Z.
+
+    Even-Z lanthanides such as Ce (Z=58) contribute 3 GFN2 valence electrons.
+    Neutral Ce therefore admits multiplicity=2 (and rejects multiplicity=1),
+    while neutral CeCl3 has 3 + 3*7 = 24 valence electrons (even, despite odd
+    all-electron Z=109) and admits closed-shell multiplicity=1.
+    """
+    calculator = Calculator(method="gfn2-xtb", device="cpu")
+
+    ce_atom = [("Ce", (0.0, 0.0, 0.0))]
+    with pytest.raises(RuntimeError, match="integral spin occupations"):
+        calculator.singlepoint(
+            ce_atom, charge=0, multiplicity=1, properties=("energy",)
+        )
+    ce_res = calculator.singlepoint(
+        ce_atom, charge=0, multiplicity=2, properties=("energy",)
+    )
+    assert ce_res.converged
+    assert np.isfinite(ce_res.energy)
+
+    cecl3 = [
+        ("Ce", (0.0, 0.0, 0.0)),
+        ("Cl", (4.8, 0.0, 0.0)),
+        ("Cl", (-2.4, 4.156921938165305, 0.0)),
+        ("Cl", (-2.4, -4.156921938165305, 0.0)),
+    ]
+    with pytest.raises(RuntimeError, match="integral spin occupations"):
+        calculator.singlepoint(cecl3, charge=0, multiplicity=2, properties=("energy",))
+    cecl3_res = calculator.singlepoint(
+        cecl3, charge=0, multiplicity=1, properties=("energy",)
+    )
+    assert cecl3_res.converged
+    assert np.isfinite(cecl3_res.energy)
+
+
 def test_gfn2_reports_scc_nonconvergence_explicitly() -> None:
     with pytest.raises(RuntimeError, match="SCF did not converge"):
         Calculator(method="gfn2-xtb", device="cpu", max_iterations=1).singlepoint(

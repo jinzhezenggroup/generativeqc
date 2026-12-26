@@ -193,7 +193,7 @@ GENERATIVEQC_POINT_AD_HD inline PointJet<DerivativeCount, Arithmetic> power(cons
   result.v = v0;
   if constexpr (DerivativeCount > 0) {
   if (left.v == Arithmetic{0}) return result;
-  const Arithmetic v0 = point_power(left.v, -0.33333333333333337);
+  const Arithmetic v0 = point_power(left.v, -0.33333333333333331);
   for (unsigned index = 0; index < DerivativeCount; ++index) {
   const Arithmetic v1 = Arithmetic{0.66666666666666663} * v0 * left.d[index];
   result.d[index] = v1;
@@ -205,7 +205,7 @@ GENERATIVEQC_POINT_AD_HD inline PointJet<DerivativeCount, Arithmetic> power(cons
   result.v = v0;
   if constexpr (DerivativeCount > 0) {
   if (left.v == Arithmetic{0}) return result;
-  const Arithmetic v0 = point_power(left.v, 0.33333333333333326);
+  const Arithmetic v0 = point_power(left.v, 0.33333333333333331);
   for (unsigned index = 0; index < DerivativeCount; ++index) {
   const Arithmetic v1 = Arithmetic{1.3333333333333333} * v0 * left.d[index];
   result.d[index] = v1;
@@ -229,7 +229,7 @@ GENERATIVEQC_POINT_AD_HD inline PointJet<DerivativeCount, Arithmetic> power(cons
   result.v = v0;
   if constexpr (DerivativeCount > 0) {
   if (left.v == Arithmetic{0}) return result;
-  const Arithmetic v0 = point_power(left.v, 1.3333333333333335);
+  const Arithmetic v0 = point_power(left.v, 1.3333333333333333);
   for (unsigned index = 0; index < DerivativeCount; ++index) {
   const Arithmetic v1 = Arithmetic{2.3333333333333335} * v0 * left.d[index];
   result.d[index] = v1;
@@ -392,7 +392,7 @@ GENERATIVEQC_POINT_AD_HD inline ResponseJet power(const ResponseJet& left) {
   const double v1 = point_power(left.v, -0.83333333333333337);
   const double v2 = 0.16666666666666666 * v1 * left.tangent.v;
   result.tangent.v = v2;
-  const double v3 = point_power(left.v, -1.8333333333333335);
+  const double v3 = point_power(left.v, -1.8333333333333333);
   for (unsigned index = 0; index < 8; ++index) {
   const double v4 = 0.16666666666666666 * v1 * left.d[index];
   result.d[index] = v4;
@@ -406,14 +406,14 @@ GENERATIVEQC_POINT_AD_HD inline ResponseJet power(const ResponseJet& left) {
   const double v0 = point_power(left.v, 0.66666666666666663);
   result.v = v0;
   if (left.v == 0.0) return result;
-  const double v1 = point_power(left.v, -0.33333333333333337);
+  const double v1 = point_power(left.v, -0.33333333333333331);
   const double v2 = 0.66666666666666663 * v1 * left.tangent.v;
   result.tangent.v = v2;
-  const double v3 = point_power(left.v, -1.3333333333333335);
+  const double v3 = point_power(left.v, -1.3333333333333333);
   for (unsigned index = 0; index < 8; ++index) {
   const double v4 = 0.66666666666666663 * v1 * left.d[index];
   result.d[index] = v4;
-  const double v5 = left.tangent.v * left.d[index] * -0.22222222222222224 * v3;
+  const double v5 = left.tangent.v * left.d[index] * -0.22222222222222218 * v3;
   const double v6 = 0.66666666666666663 * v1 * left.tangent.d[index];
   const double v7 = v5 + v6;
   result.tangent.d[index] = v7;
@@ -423,15 +423,15 @@ GENERATIVEQC_POINT_AD_HD inline ResponseJet power(const ResponseJet& left) {
   const double v0 = point_power(left.v, 1.3333333333333333);
   result.v = v0;
   if (left.v == 0.0) return result;
-  const double v1 = point_power(left.v, 0.33333333333333326);
+  const double v1 = point_power(left.v, 0.33333333333333331);
   const double v2 = 1.3333333333333333 * v1 * left.tangent.v;
   result.tangent.v = v2;
-  const double v3 = point_power(left.v, -0.66666666666666674);
+  const double v3 = point_power(left.v, -0.66666666666666663);
   for (unsigned index = 0; index < 8; ++index) {
   const double v4 = 1.3333333333333333 * v1 * left.d[index];
   result.d[index] = v4;
   const double v5 = 1.3333333333333333 * v1 * left.tangent.d[index];
-  const double v6 = left.tangent.v * left.d[index] * 0.44444444444444431 * v3;
+  const double v6 = left.tangent.v * left.d[index] * 0.44444444444444436 * v3;
   const double v7 = v5 + v6;
   result.tangent.d[index] = v7;
   }
@@ -457,15 +457,15 @@ GENERATIVEQC_POINT_AD_HD inline ResponseJet power(const ResponseJet& left) {
   const double v0 = point_power(left.v, 2.3333333333333335);
   result.v = v0;
   if (left.v == 0.0) return result;
-  const double v1 = point_power(left.v, 1.3333333333333335);
+  const double v1 = point_power(left.v, 1.3333333333333333);
   const double v2 = 2.3333333333333335 * v1 * left.tangent.v;
   result.tangent.v = v2;
-  const double v3 = point_power(left.v, 0.33333333333333348);
+  const double v3 = point_power(left.v, 0.33333333333333331);
   for (unsigned index = 0; index < 8; ++index) {
   const double v4 = 2.3333333333333335 * v1 * left.d[index];
   result.d[index] = v4;
   const double v5 = 2.3333333333333335 * v1 * left.tangent.d[index];
-  const double v6 = left.tangent.v * left.d[index] * 3.1111111111111116 * v3;
+  const double v6 = left.tangent.v * left.d[index] * 3.1111111111111112 * v3;
   const double v7 = v5 + v6;
   result.tangent.d[index] = v7;
   }

@@ -47,7 +47,7 @@ class CpuLaneEmitter:
         self._temporary = 0
         self._temporary_prefix = temporary_prefix
         self._materialized: set[int] = set()
-        self._fma_by_add: dict[int, int] = {}
+        self._fma_by_add: dict[int, list[int]] = {}
 
     def emit(self, roots: Sequence[Expr]) -> None:
         roots = tuple(roots)
@@ -67,7 +67,9 @@ class CpuLaneEmitter:
                 raise ValueError("materialization plan roots do not match lane roots")
             materialized = set(self.materialization_plan.materialized_identifiers)
             emission_order = self.materialization_plan.emission_order
-            self._fma_by_add = dict(self.materialization_plan.fma_operations)
+            self._fma_by_add = {}
+            for add_id, mul_id in self.materialization_plan.fma_operations:
+                self._fma_by_add.setdefault(add_id, []).append(mul_id)
             for identifier in order:
                 node = self.graph.nodes[identifier]
                 if node.operation == "constant":
@@ -113,16 +115,26 @@ class CpuLaneEmitter:
 
     def _operation_code(self, identifier: int) -> str:
         node = self.graph.nodes[identifier]
-        fused = self._fma_by_add.get(identifier)
-        if fused is not None:
-            multiply = self.graph.nodes[fused]
+        fused_multiplies = self._fma_by_add.get(identifier)
+        if fused_multiplies:
             remaining = list(node.arguments)
-            remaining.remove(fused)
+            for fused in fused_multiplies:
+                remaining.remove(fused)
             accumulator = self._fold(
                 "v_add", [self._reference(item) for item in remaining]
             )
-            arguments = [self._reference(item) for item in multiply.arguments]
-            return f"v_fma({arguments[0]}, {arguments[1]}, {accumulator})"
+            for fused in reversed(fused_multiplies):
+                negated, factors = self.graph.split_fma_multiply(fused)
+                mul_args = [self._reference(item) for item in factors]
+                lhs = (
+                    mul_args[0]
+                    if len(mul_args) == 2
+                    else self._fold("v_mul", mul_args[:-1])
+                )
+                if negated:
+                    lhs = f"v_neg({lhs})"
+                accumulator = f"v_fma({lhs}, {mul_args[-1]}, {accumulator})"
+            return accumulator
         arguments = [self._reference(item) for item in node.arguments]
         if node.operation == "add":
             return self._fold("v_add", arguments)
@@ -130,7 +142,7 @@ class CpuLaneEmitter:
             return self._fold("v_mul", arguments)
         if node.operation == "reciprocal":
             return f"v_div(v_set1(1.0), {arguments[0]})"
-        if node.operation in ("exp", "log", "log1p", "expm1"):
+        if node.operation in ("exp", "cbrt", "log", "log1p", "expm1"):
             return f"v_{node.operation}({arguments[0]})"
         if node.operation == "power":
             if node.payload is None:
@@ -152,7 +164,7 @@ class CpuLaneEmitter:
             raise RuntimeError("CPU lane dependency was not emitted before use")
         code = self._operation_code(identifier)
         if (
-            node.operation in ("exp", "power", "log", "log1p", "expm1")
+            node.operation in ("exp", "cbrt", "power", "log", "log1p", "expm1")
             or identifier in self._fma_by_add
         ):
             return code
@@ -178,9 +190,11 @@ static inline Vec v_load(const double* p) { return *p; }
 static inline void v_store(double* p, Vec x) { *p = x; }
 static inline Vec v_set1(double x) { return x; }
 static inline Vec v_add(Vec a, Vec b) { return a + b; }
+static inline Vec v_neg(Vec x) { return -x; }
 static inline Vec v_mul(Vec a, Vec b) { return a * b; }
 static inline Vec v_div(Vec a, Vec b) { return a / b; }
 static inline Vec v_sqrt(Vec x) { return std::sqrt(x); }
+static inline Vec v_cbrt(Vec x) { return std::cbrt(x); }
 static inline Vec v_exp(Vec x) { return std::exp(x); }
 static inline Vec v_log(Vec x) { return std::log(x); }
 static inline Vec v_log1p(Vec x) { return std::log1p(x); }
@@ -202,9 +216,22 @@ static inline Vec v_fma(Vec a, Vec b, Vec c) { return std::fma(a, b, c); }
     div = f"_mm{intrinsic}_div_pd"
     sqrt = f"_mm{intrinsic}_sqrt_pd"
     fma = f"_mm{intrinsic}_fmadd_pd"
+    # _mm512_xor_pd requires AVX-512DQ, whereas AVX512F_FMA_TARGET compiles
+    # strictly with -mavx512f -mfma; cast through integer XOR on AVX-512F.
+    neg_body = (
+        f"_mm256_xor_pd(x, {set1}(-0.0))"
+        if lanes == 4
+        else (
+            "_mm512_castsi512_pd("
+            "_mm512_xor_epi64("
+            "_mm512_castpd_si512(x), "
+            f"_mm512_castpd_si512({set1}(-0.0))))"
+        )
+    )
     helpers = []
     for name, function in (
         ("exp", "std::exp"),
+        ("cbrt", "std::cbrt"),
         ("log", "std::log"),
         ("log1p", "std::log1p"),
         ("expm1", "std::expm1"),
@@ -233,6 +260,7 @@ static inline Vec v_load(const double* p) {{ return {load}(p); }}
 static inline void v_store(double* p, Vec x) {{ {store}(p, x); }}
 static inline Vec v_set1(double x) {{ return {set1}(x); }}
 static inline Vec v_add(Vec a, Vec b) {{ return {add}(a, b); }}
+static inline Vec v_neg(Vec x) {{ return {neg_body}; }}
 static inline Vec v_mul(Vec a, Vec b) {{ return {mul}(a, b); }}
 static inline Vec v_div(Vec a, Vec b) {{ return {div}(a, b); }}
 static inline Vec v_sqrt(Vec x) {{ return {sqrt}(x); }}

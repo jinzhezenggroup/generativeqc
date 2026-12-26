@@ -524,9 +524,13 @@ Json execute_native(const RunOptions& options, const std::vector<generativeqc_at
     throw UsageError("native hessian/hvp AUTO is only qualified for all-electron execution");
   std::optional<core::System> auxiliary;
   if (options.auxiliary_basis_explicit) {
-    const auto input = expand_basis_input(
-        options.auxiliary_basis_name, atoms,
-        is_local_basis(options.auxiliary_basis_name) ? std::nullopt : representation);
+    // Match src/cli/resources.cpp and src/cli/main.cpp: inherit the resolved
+    // orbital basis representation for bundled auxiliary bases when
+    // --representation was omitted instead of defaulting to Cartesian.
+    const auto input = expand_basis_input(options.auxiliary_basis_name, atoms,
+                                          is_local_basis(options.auxiliary_basis_name)
+                                              ? std::nullopt
+                                              : std::optional(basis.representation));
     if (!input.ecp_terms.empty())
       throw UsageError("an auxiliary basis cannot contain ECP potentials");
     auxiliary = native_system(input, atoms, options);

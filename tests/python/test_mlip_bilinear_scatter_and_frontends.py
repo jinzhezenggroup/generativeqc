@@ -20,8 +20,22 @@ from generativeqc_compiler.tensor.cuda_resident_dynamic_emit import (
 from generativeqc_compiler.tensor.dynamic_compile import compile_dynamic_program
 
 
-def test_mlip_frontend_registry_is_model_agnostic_and_supports_plugins() -> None:
+def test_mlip_frontend_registry_is_model_agnostic_and_supports_plugins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Builtin registry keeps only native Array-API DeePMD and supports pluggable frontends."""
+    import importlib.metadata
+    import sys
+
+    import generativeqc.mlip.spec as spec_mod
+
+    # Isolate from any externally installed `generativeqc.mlip.frontends` entry-point
+    # packages (e.g. `generativemd`) in the developer environment.
+    monkeypatch.setattr(spec_mod, "_MLIP_FRONTENDS", {})
+    monkeypatch.setattr(spec_mod, "_BUILTINS_REGISTERED", False)
+    monkeypatch.setattr(importlib.metadata, "entry_points", lambda **_kw: ())
+    sys.modules.pop("generativeqc.mlip.frontends.deepmd", None)
+
     frontends = set(list_mlip_frontends())
     for expected in ("dpa3", "dpa4", "dpa4c"):
         assert expected in frontends

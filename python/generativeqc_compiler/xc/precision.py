@@ -22,6 +22,7 @@ _CANDIDATE_OPS = frozenset(("add", "multiply"))
 _SENSITIVE_OPS = frozenset(
     (
         "reciprocal",
+        "cbrt",
         "power",
         "exp",
         "expm1",

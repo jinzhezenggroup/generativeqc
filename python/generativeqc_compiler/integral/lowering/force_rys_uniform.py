@@ -165,6 +165,9 @@ constexpr unsigned kGeneratedDpppRys4ComponentsPerLane =
 struct GeneratedDpppRys4UniformPrimitive {{
   double p;
   double q;
+  double inv_2p;
+  double inv_2q;
+  double inverse_sum;
   double alpha2;
   double beta2;
   double gamma2;
@@ -396,8 +399,14 @@ __device__ __noinline__ void generated_dppp_rys4_uniform_warp_batch(
           first_pair.product_center.y - second_pair.product_center.y;
       primitive.dz =
           first_pair.product_center.z - second_pair.product_center.z;
-      const double rho = primitive.p * primitive.q /
-          (primitive.p + primitive.q);
+      const double inv_2p = 0.5 / primitive.p;
+      const double inv_2q = 0.5 / primitive.q;
+      const double inv_sqrt_sum = rsqrt(primitive.p + primitive.q);
+      const double inverse_sum = inv_sqrt_sum * inv_sqrt_sum;
+      primitive.inv_2p = inv_2p;
+      primitive.inv_2q = inv_2q;
+      primitive.inverse_sum = inverse_sum;
+      const double rho = primitive.p * primitive.q * inverse_sum;
       {roots_symbol}_roots(
           rho * (primitive.dx * primitive.dx +
                  primitive.dy * primitive.dy +
@@ -405,8 +414,8 @@ __device__ __noinline__ void generated_dppp_rys4_uniform_warp_batch(
           &shared.roots_weights[0][sq], kGeneratedDpppRys4TaskCount);
       primitive.primitive_prefactor =
           -34.986836655249725 * first_pair.weighted_coefficient *
-          second_pair.weighted_coefficient /
-          (primitive.p * primitive.q * sqrt(primitive.p + primitive.q));
+          second_pair.weighted_coefficient *
+          (4.0 * inv_2p * inv_2q) * inv_sqrt_sum;
     }}
     __syncthreads();
 
@@ -415,6 +424,9 @@ __device__ __noinline__ void generated_dppp_rys4_uniform_warp_batch(
           shared.primitive[sq];
       const double p = primitive.p;
       const double q = primitive.q;
+      const double inv_2p = primitive.inv_2p;
+      const double inv_2q = primitive.inv_2q;
+      const double inverse_sum = primitive.inverse_sum;
       const double alpha2 = primitive.alpha2;
       const double beta2 = primitive.beta2;
       const double gamma2 = primitive.gamma2;
@@ -430,12 +442,12 @@ __device__ __noinline__ void generated_dppp_rys4_uniform_warp_batch(
         const double weighted_root =
             shared.roots_weights[2U * root_index + 1U][sq] *
             primitive.primitive_prefactor;
-        const double root_over_sum = root / (p + q);
+        const double root_over_sum = root * inverse_sum;
         const double root_bra = root_over_sum * q;
         const double root_ket = root_over_sum * p;
-        const double b10 = 0.5 / p * (1.0 - root_bra);
+        const double b10 = inv_2p * (1.0 - root_bra);
         const double b00 = 0.5 * root_over_sum;
-        const double b01 = 0.5 / q * (1.0 - root_ket);
+        const double b01 = inv_2q * (1.0 - root_ket);
         const double c0x = primitive.pax - primitive.dx * root_bra;
         const double c0y = primitive.pay - primitive.dy * root_bra;
         const double c0z = primitive.paz - primitive.dz * root_bra;

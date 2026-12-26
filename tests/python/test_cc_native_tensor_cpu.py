@@ -37,9 +37,15 @@ def test_lambda_transpose_action_matches_interpreter(tmp_path: Path) -> None:
     }
     program = build_lambda_programs(o, v).residual_vjp.program
     expected = execute(program, feeds).outputs
+    prepared_expected = execute(prepare_for_backend(program, "cpu"), feeds).outputs
     actual = _native(program, tmp_path).execute(feeds)
     for output_name in program.outputs:
-        np.testing.assert_array_equal(actual[output_name], expected[output_name])
+        np.testing.assert_array_equal(
+            actual[output_name], prepared_expected[output_name]
+        )
+        np.testing.assert_allclose(
+            actual[output_name], expected[output_name], atol=5e-15, rtol=5e-15
+        )
 
 
 def test_hamiltonian_pullback_with_dense_symmetry_matches_interpreter(

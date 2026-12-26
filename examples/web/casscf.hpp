@@ -572,6 +572,10 @@ class CasscfIntegralProvider {
                                                       generativeqc::scf::FockApproximation::Exact);
     fspec.derivative_order = 0;
     fstrat_ = generativeqc::scf::resolve_fock_build(fspec, generativeqc::scf::FockBackend::Cpu);
+    auto jspec = fspec;
+    jspec.exchange.present = false;
+    jspec.exchange.coefficient = 0.0;
+    jstrat_ = generativeqc::scf::resolve_fock_build(jspec, generativeqc::scf::FockBackend::Cpu);
 
     constexpr std::uint64_t kEriBudgetBytes =
 #ifdef __EMSCRIPTEN_PTHREADS__
@@ -616,6 +620,49 @@ class CasscfIntegralProvider {
   [[nodiscard]] double nuclear_repulsion() const noexcept { return e_nuc_; }
   [[nodiscard]] const Eigen::MatrixXd& overlap() const noexcept { return s_; }
   [[nodiscard]] const Eigen::MatrixXd& hcore() const noexcept { return hcore_; }
+
+  /** Build Coulomb-only J[D] for a symmetric AO matrix D.
+   * Skips exchange assembly completely: O(naux * N^2) in DF mode instead of
+   * O(naux * N^3), and omits K contractions in packed/direct/dense ERI mode. */
+  Eigen::MatrixXd build_j(const Eigen::MatrixXd& d_mat) const {
+    const auto n = static_cast<Eigen::Index>(nao_);
+    if (d_mat.norm() < 1e-16) {
+      return Eigen::MatrixXd::Zero(n, n);
+    }
+    if (df_b_) {
+      const auto naux = static_cast<Eigen::Index>(df_b_->naux);
+      const std::size_t n2 = nao_ * nao_;
+      const bool has_aux = df_b_->auxiliary_major_values.size() == df_b_->naux * n2;
+      const auto d_flat = to_std_rm(d_mat);
+      const Eigen::Map<const Eigen::VectorXd> dv(d_flat.data(), static_cast<Eigen::Index>(n2));
+      Eigen::VectorXd jv;
+      if (has_aux) {
+        Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> bm(
+            df_b_->auxiliary_major_values.data(), naux, static_cast<Eigen::Index>(n2));
+        jv = bm.transpose() * (bm * dv);
+      } else {
+        Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> bp(
+            df_b_->values.data(), static_cast<Eigen::Index>(n2), naux);
+        jv = bp * (bp.transpose() * dv);
+      }
+      Eigen::MatrixXd j_out =
+          Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(
+              jv.data(), n, n);
+      return 0.5 * (j_out + j_out.transpose());
+    }
+
+    const auto d_vec = to_std_rm(d_mat);
+    generativeqc::scf::DirectJkMatrices jk;
+    if (packed_) {
+      jk = generativeqc::scf::build_packed_spherical_jk(jstrat_, *packed_, d_vec);
+    } else if (stream_) {
+      jk = generativeqc::scf::build_shell_direct_jk(jstrat_, *stream_, d_vec);
+    } else {
+      jk = generativeqc::scf::build_exact_direct_jk(jstrat_, nao_, dense_eri_, d_vec);
+    }
+    Eigen::MatrixXd j_out = to_eigen_rm(jk.coulomb, n);
+    return 0.5 * (j_out + j_out.transpose());
+  }
 
   /** Build J[D] and K[D] for a symmetric AO matrix D (note: standard chemist's J and K,
    * so closed-shell Fock with total density D_tot = 2 P is h + J[D_tot] - 0.5 * K[D_tot]). */
@@ -698,9 +745,9 @@ class CasscfIntegralProvider {
                        c_act.col(static_cast<Eigen::Index>(w)).transpose() +
                    c_act.col(static_cast<Eigen::Index>(w)) *
                        c_act.col(static_cast<Eigen::Index>(v)).transpose());
-        // Note: build_jk computes J[D]_mn = sum_{ls} (mn|ls) D_ls = (mn|vw)!
-        const auto [j_vw, k_unused] = build_jk(d_vw);
-        (void)k_unused;
+        // Note: build_j computes Coulomb-only J[D]_mn = sum_{ls} (mn|ls) D_ls = (mn|vw),
+        // skipping the unused O(naux * N^3) / ERI exchange contraction K[D_vw].
+        const Eigen::MatrixXd j_vw = build_j(d_vw);
         const Eigen::MatrixXd p_u = c_all.transpose() * j_vw * c_act;  // nao x m
         pu_vw[v * m + w] = p_u;
         if (w != v) pu_vw[w * m + v] = p_u;
@@ -728,6 +775,7 @@ class CasscfIntegralProvider {
   Eigen::MatrixXd s_;
   Eigen::MatrixXd hcore_;
   generativeqc::scf::ResolvedFockBuild fstrat_;
+  generativeqc::scf::ResolvedFockBuild jstrat_;
   std::optional<generativeqc::scf::DensityFittingThreeCenter> df_b_;
   std::optional<generativeqc::integrals::PackedSphericalEri> packed_;
   std::unique_ptr<generativeqc::integrals::CoulombShellStream> stream_;

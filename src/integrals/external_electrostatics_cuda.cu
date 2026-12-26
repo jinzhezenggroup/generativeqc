@@ -426,7 +426,9 @@ bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
     detail = "Cartesian Hcore size mismatch in CUDA external electrostatics";
     return false;
   }
-  nuclear_repulsion += external_point_charge_nuclear_energy(system);
+  // Defer mutating caller-owned nuclear_repulsion until the CUDA path succeeds
+  // so a CUDA failure followed by CPU fallback never double-counts it.
+  const double nuclear_delta = external_point_charge_nuclear_energy(system);
 
   // Precompute minimum exponent per AO for O(1) host-side Gaussian overlap screening.
   std::vector<double> min_exp(n, 1.0e30);
@@ -456,6 +458,10 @@ bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
       }
       raw_pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j), 1.0});
     }
+  }
+  if (raw_pairs.empty()) {
+    nuclear_repulsion += nuclear_delta;
+    return true;
   }
   std::vector<DeviceActivePair> ordered_pairs;
   std::array<std::size_t, 8> offsets{};
@@ -545,6 +551,7 @@ bool add_external_point_charge_one_electron_cartesian_cuda(int device_id,
     return false;
   }
   for (std::size_t k = 0; k < n * n; ++k) hcore_cartesian[k] += host_vext[k];
+  nuclear_repulsion += nuclear_delta;
   return true;
 }
 
@@ -572,6 +579,10 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
   }
 
   // 1. Nuclear-to-MM point-charge repulsion gradient (+dE/dR).
+  // Accumulate into local staging buffers first so a CUDA error does not leave
+  // caller-owned gradients partially mutated before CPU fallback.
+  std::vector<double> nuclear_qm_grad(3 * natoms, 0.0);
+  std::vector<double> nuclear_mm_grad(3 * n_mm, 0.0);
   for (std::size_t atom_idx = 0; atom_idx < natoms; ++atom_idx) {
     const auto& atom = system.atoms[atom_idx];
     const double zi = static_cast<double>(atom.ionic_charge());
@@ -585,12 +596,12 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
       const double r2 = dx * dx + dy * dy + dz * dz;
       const double r3 = r2 * std::sqrt(r2);
       const double factor = -zi * qm / r3;
-      qm_gradient_add[3 * atom_idx + 0] += factor * dx;
-      qm_gradient_add[3 * atom_idx + 1] += factor * dy;
-      qm_gradient_add[3 * atom_idx + 2] += factor * dz;
-      mm_gradient_out[3 * m + 0] -= factor * dx;
-      mm_gradient_out[3 * m + 1] -= factor * dy;
-      mm_gradient_out[3 * m + 2] -= factor * dz;
+      nuclear_qm_grad[3 * atom_idx + 0] += factor * dx;
+      nuclear_qm_grad[3 * atom_idx + 1] += factor * dy;
+      nuclear_qm_grad[3 * atom_idx + 2] += factor * dz;
+      nuclear_mm_grad[3 * m + 0] -= factor * dx;
+      nuclear_mm_grad[3 * m + 1] -= factor * dy;
+      nuclear_mm_grad[3 * m + 2] -= factor * dz;
     }
   }
 
@@ -628,7 +639,11 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
       raw_pairs.push_back({static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j), w});
     }
   }
-  if (raw_pairs.empty()) return true;
+  if (raw_pairs.empty()) {
+    for (std::size_t k = 0; k < 3 * natoms; ++k) qm_gradient_add[k] += nuclear_qm_grad[k];
+    for (std::size_t k = 0; k < 3 * n_mm; ++k) mm_gradient_out[k] = nuclear_mm_grad[k];
+    return true;
+  }
 
   std::vector<DeviceActivePair> ordered_pairs;
   std::array<std::size_t, 8> offsets{};
@@ -726,8 +741,10 @@ bool evaluate_external_point_charge_gradients_cuda(int device_id, const core::Sy
     detail = std::string("CUDA kernel failed in external gradient: ") + cudaGetErrorString(err);
     return false;
   }
-  for (std::size_t k = 0; k < 3 * natoms; ++k) qm_gradient_add[k] += host_qm_grad[k];
-  for (std::size_t k = 0; k < 3 * n_mm; ++k) mm_gradient_out[k] += host_mm_grad[k];
+  for (std::size_t k = 0; k < 3 * natoms; ++k)
+    qm_gradient_add[k] += nuclear_qm_grad[k] + host_qm_grad[k];
+  for (std::size_t k = 0; k < 3 * n_mm; ++k)
+    mm_gradient_out[k] = nuclear_mm_grad[k] + host_mm_grad[k];
   return true;
 }
 

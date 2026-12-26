@@ -7,8 +7,9 @@ embedded ``backend.json`` descriptor and a release-level
 ``cuda-backends-manifest.json``.
 
 Because stripping ``libgenerativeqc_stationary_force.so`` changes its binary
-hash, this packager rewrites ``binary_sha256`` in every staged
-``generativeqc_stationary_*.json`` manifest to match the stripped DSO while
+hash and byte size, this packager rewrites ``binary_sha256``, ``binary_bytes``,
+and ``manifest_integrity_sha256`` in every staged
+``generativeqc_stationary_*.json`` manifest to match the staged DSO while
 never mutating the input build directory.
 """
 
@@ -53,6 +54,22 @@ FORBIDDEN_PROVIDER_NEEDED = (
     "libnvJitLink.so.12",
     "libcuda.so.1",
 )
+
+
+def _stationary_aot_manifest_integrity(metadata: dict[str, Any]) -> str:
+    """Recompute the canonical manifest integrity hash used by stationary_cuda.py."""
+    payload = {
+        "schema": "generativeqc.stationary-cuda-aot.manifest-integrity.v1",
+        "manifest": {
+            key: value
+            for key, value in metadata.items()
+            if key != "manifest_integrity_sha256"
+        },
+    }
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 def _repo_root() -> Path:
@@ -315,13 +332,22 @@ def package_cuda_backend(
             )
             raise ValueError(msg)
 
-        # Copy stationary manifests and synchronize binary_sha256 to the staged force DSO.
+        # Copy stationary manifests and synchronize binary_sha256, binary_bytes,
+        # and manifest_integrity_sha256 to the staged (possibly stripped) force DSO.
         force_digest = _sha256_file(staged_force) if staged_force is not None else None
+        force_bytes = staged_force.stat().st_size if staged_force is not None else None
         for manifest_src in stationary_manifests:
             manifest_dst = staging / manifest_src.name
             data = json.loads(manifest_src.read_text(encoding="utf-8"))
-            if force_digest is not None and "binary_sha256" in data:
-                data["binary_sha256"] = force_digest
+            if force_digest is not None:
+                if "binary_sha256" in data:
+                    data["binary_sha256"] = force_digest
+                if "binary_bytes" in data and force_bytes is not None:
+                    data["binary_bytes"] = force_bytes
+                if "manifest_integrity_sha256" in data:
+                    data["manifest_integrity_sha256"] = (
+                        _stationary_aot_manifest_integrity(data)
+                    )
             manifest_dst.write_text(
                 json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
