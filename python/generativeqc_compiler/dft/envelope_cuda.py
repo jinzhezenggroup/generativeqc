@@ -107,55 +107,133 @@ __device__ double ao_region_axis_bound(int power, int derivative, double alpha,
   return ao_bound_multiply(polynomial, gaussian);
 }
 
+#if defined(__CUDACC__)
+__device__ inline void ao_region_reduce_box(
+    const double* points, size_t begin, size_t end, double* out_bounds, int* error) {
+  double lo0 = INFINITY, lo1 = INFINITY, lo2 = INFINITY;
+  double hi0 = -INFINITY, hi1 = -INFINITY, hi2 = -INFINITY;
+  int bad = 0;
+  for (size_t point = begin + threadIdx.x; point < end; point += blockDim.x) {
+    const double x = points[3 * point];
+    const double y = points[3 * point + 1];
+    const double z = points[3 * point + 2];
+    if (!isfinite(x) || !isfinite(y) || !isfinite(z)) bad = 1;
+    lo0 = fmin(lo0, x);
+    hi0 = fmax(hi0, x);
+    lo1 = fmin(lo1, y);
+    hi1 = fmax(hi1, y);
+    lo2 = fmin(lo2, z);
+    hi2 = fmax(hi2, z);
+  }
+  if (blockDim.x == 1) {
+    if (bad) atomicExch(error, 1);
+    out_bounds[0] = lo0;
+    out_bounds[1] = lo1;
+    out_bounds[2] = lo2;
+    out_bounds[3] = hi0;
+    out_bounds[4] = hi1;
+    out_bounds[5] = hi2;
+    return;
+  }
+  const unsigned mask = __activemask();
+  const unsigned lane = threadIdx.x & 31U;
+  const unsigned warp = threadIdx.x >> 5;
+  const unsigned warps = (blockDim.x + 31U) >> 5;
+  for (unsigned offset = 16; offset > 0; offset >>= 1) {
+    const double o_lo0 = __shfl_down_sync(mask, lo0, offset);
+    const double o_lo1 = __shfl_down_sync(mask, lo1, offset);
+    const double o_lo2 = __shfl_down_sync(mask, lo2, offset);
+    const double o_hi0 = __shfl_down_sync(mask, hi0, offset);
+    const double o_hi1 = __shfl_down_sync(mask, hi1, offset);
+    const double o_hi2 = __shfl_down_sync(mask, hi2, offset);
+    const int o_bad = __shfl_down_sync(mask, bad, offset);
+    if (threadIdx.x + offset < blockDim.x && lane + offset < 32U) {
+      lo0 = fmin(lo0, o_lo0);
+      hi0 = fmax(hi0, o_hi0);
+      lo1 = fmin(lo1, o_lo1);
+      hi1 = fmax(hi1, o_hi1);
+      lo2 = fmin(lo2, o_lo2);
+      hi2 = fmax(hi2, o_hi2);
+      bad |= o_bad;
+    }
+  }
+  __shared__ double s_lo[32][3];
+  __shared__ double s_hi[32][3];
+  __shared__ int s_bad[32];
+  if (lane == 0) {
+    s_lo[warp][0] = lo0;
+    s_lo[warp][1] = lo1;
+    s_lo[warp][2] = lo2;
+    s_hi[warp][0] = hi0;
+    s_hi[warp][1] = hi1;
+    s_hi[warp][2] = hi2;
+    s_bad[warp] = bad;
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    for (unsigned w = 1; w < warps; ++w) {
+      lo0 = fmin(lo0, s_lo[w][0]);
+      hi0 = fmax(hi0, s_hi[w][0]);
+      lo1 = fmin(lo1, s_lo[w][1]);
+      hi1 = fmax(hi1, s_hi[w][1]);
+      lo2 = fmin(lo2, s_lo[w][2]);
+      hi2 = fmax(hi2, s_hi[w][2]);
+      bad |= s_bad[w];
+    }
+    if (bad) atomicExch(error, 1);
+    out_bounds[0] = lo0;
+    out_bounds[1] = lo1;
+    out_bounds[2] = lo2;
+    out_bounds[3] = hi0;
+    out_bounds[4] = hi1;
+    out_bounds[5] = hi2;
+  }
+  __syncthreads();
+}
+#endif
+
 __global__ void ao_region_box_kernel(const double* points, size_t count,
                                     double* bounds, int* error) {
   // The bounded tile scan writes one shared domain, never one box per AO.
-  if (blockIdx.x || threadIdx.x) return;
-  for (size_t axis = 0; axis < 3; ++axis) {
-    double lower = INFINITY, upper = -INFINITY;
-    for (size_t point = 0; point < count; ++point) {
-      const double value = points[3 * point + axis];
-      if (!isfinite(value)) atomicExch(error, 1);
-      lower = fmin(lower, value);
-      upper = fmax(upper, value);
-    }
-    bounds[axis] = lower;
-    bounds[3 + axis] = upper;
-  }
+  if (blockIdx.x) return;
+  ao_region_reduce_box(points, 0, count, bounds, error);
 }
 
 __device__ bool ao_region_retained(const double* basis, size_t atoms,
                                   size_t primitives_count, size_t ao,
                                   size_t jets, const double* bounds,
                                   double cutoff, const int* error) {
+  if (*error != 0) return true;
   const double* primitives = basis + 3 * atoms;
   const double* records = primitives + 2 * primitives_count;
-    const double* record = records + 16 * ao;
-    const size_t atom = size_t(record[0]);
-    double lower[3], upper[3];
-    for (size_t axis = 0; axis < 3; ++axis) {
-      lower[axis] = nextafter(bounds[axis] - basis[3 * atom + axis], -HUGE_VAL);
-      upper[axis] = nextafter(bounds[3 + axis] - basis[3 * atom + axis], HUGE_VAL);
-    }
-    bool retain = *error != 0;
-    for (size_t jet = 0; jet < jets; ++jet) {
-      double total = 0;
-      const size_t first = size_t(record[1]), end = first + size_t(record[2]);
-      for (size_t primitive = first; primitive < end; ++primitive) {
-        const double alpha = primitives[2 * primitive];
-        for (int term = 0; term < int(record[3]); ++term) {
-          double value = ao_bound_multiply(
-              fabs(primitives[2 * primitive + 1]), fabs(record[7 + 4 * term]));
-          for (size_t axis = 0; axis < 3; ++axis)
-            value = ao_bound_multiply(value, ao_region_axis_bound(
-                int(record[4 + 4 * term + axis]), derivatives[jet][axis], alpha,
-                lower[axis], upper[axis]));
-          total = ao_bound_add(total, value);
-        }
+  const double* record = records + 16 * ao;
+  const size_t atom = size_t(record[0]);
+  double lower[3], upper[3];
+  for (size_t axis = 0; axis < 3; ++axis) {
+    lower[axis] = nextafter(bounds[axis] - basis[3 * atom + axis], -HUGE_VAL);
+    upper[axis] = nextafter(bounds[3 + axis] - basis[3 * atom + axis], HUGE_VAL);
+  }
+  const size_t first = size_t(record[1]), end = first + size_t(record[2]);
+  const int nterms = int(record[3]);
+  // Every summand is nonnegative (fabs * nonnegative axis bound), so total is
+  // monotonically nondecreasing and returning true once total > cutoff is exact.
+  for (size_t jet = 0; jet < jets; ++jet) {
+    double total = 0;
+    for (size_t primitive = first; primitive < end; ++primitive) {
+      const double alpha = primitives[2 * primitive];
+      const double abs_prim = fabs(primitives[2 * primitive + 1]);
+      for (int term = 0; term < nterms; ++term) {
+        double value = ao_bound_multiply(abs_prim, fabs(record[7 + 4 * term]));
+        for (size_t axis = 0; axis < 3; ++axis)
+          value = ao_bound_multiply(value, ao_region_axis_bound(
+              int(record[4 + 4 * term + axis]), derivatives[jet][axis], alpha,
+              lower[axis], upper[axis]));
+        total = ao_bound_add(total, value);
+        if (total > cutoff) return true;
       }
-      retain = retain || total > cutoff;
     }
-    return retain;
+  }
+  return false;
 }
 
 __global__ void ao_region_screen_kernel(const double* basis, size_t atoms,
@@ -172,21 +250,10 @@ __global__ void ao_region_screen_kernel(const double* basis, size_t atoms,
 __global__ void ao_region_boxes_kernel(const double* points, size_t count,
                                       size_t tile_points, size_t tiles,
                                       double* bounds, int* error) {
-  if (threadIdx.x) return;
   for (size_t tile = blockIdx.x; tile < tiles; tile += gridDim.x) {
     const size_t begin = tile * tile_points;
     const size_t end = min(count, begin + tile_points);
-    for (size_t axis = 0; axis < 3; ++axis) {
-      double lower = INFINITY, upper = -INFINITY;
-      for (size_t point = begin; point < end; ++point) {
-        const double value = points[3 * point + axis];
-        if (!isfinite(value)) atomicExch(error, 1);
-        lower = fmin(lower, value);
-        upper = fmax(upper, value);
-      }
-      bounds[6 * tile + axis] = lower;
-      bounds[6 * tile + 3 + axis] = upper;
-    }
+    ao_region_reduce_box(points, begin, end, bounds + 6 * tile, error);
   }
 }
 

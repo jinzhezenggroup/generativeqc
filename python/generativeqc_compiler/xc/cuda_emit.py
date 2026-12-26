@@ -107,28 +107,36 @@ def emit_cuda(program: typing.Any, schedule: typing.Any = None) -> typing.Any:
                 roots, RematerializationPolicy.inline_single_use_values()
             )
             models.append(placement.to_payload())
+        density_threshold = getattr(program.spec, "density_threshold", None)
+        has_screen = program.order == 0 or density_threshold is not None
+        feature_bindings = {
+            name: f"input[{i} * npoint + point]"
+            for i, name in enumerate(program.spec.features)
+        }
+        if has_screen and program.spec.features:
+            feature_bindings[program.spec.features[0]] = "xc_rho0"
+            if program.spec.spin == "polarized" and len(program.spec.features) > 1:
+                feature_bindings[program.spec.features[1]] = "xc_rho1"
         emitter = CudaEmitter(
             program.graph,
-            {
-                name: f"input[{i} * npoint + point]"
-                for i, name in enumerate(program.spec.features)
-            },
+            feature_bindings,
             placement,
+            coalesce_branches=True,
         )
         emitter.emit(roots)
         lines.extend(
             (
-                f"__global__ void xc_group_{index}(const double* input, double* output, size_t npoint, int* error) {{",
+                f"__global__ void xc_group_{index}(const double* __restrict__ input, double* __restrict__ output, size_t npoint, int* error) {{",
                 "  for (size_t point = size_t(blockIdx.x) * blockDim.x + threadIdx.x; point < npoint; point += size_t(blockDim.x) * gridDim.x) {",
             )
         )
-        density_threshold = getattr(program.spec, "density_threshold", None)
-        if program.order == 0 or density_threshold is not None:
-            density = (
-                "input[point] + input[npoint + point]"
-                if program.spec.spin == "polarized"
-                else "input[point]"
-            )
+        if has_screen:
+            lines.append("    const double xc_rho0 = input[point];")
+            if program.spec.spin == "polarized":
+                lines.append("    const double xc_rho1 = input[npoint + point];")
+                density = "xc_rho0 + xc_rho1"
+            else:
+                density = "xc_rho0"
             screened = f"{density} == 0.0"
             if density_threshold is not None:
                 screened = (

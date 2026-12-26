@@ -39,7 +39,9 @@ def _scalar_body(program: UserExpressionProgram) -> list[str]:
     """Emit the same ordered derivative rows for point and molecular consumers."""
     graph, roots = program.scalar_graph()
     emitter = ScalarCEmitter(
-        graph, {key: f"rho[{i}]" for i, key in enumerate(program.features)}
+        graph,
+        {key: f"rho[{i}]" for i, key in enumerate(program.features)},
+        coalesce_branches=True,
     )
     emitter.emit(roots)
     # A reciprocal or other downstream operation may hide an overflow. The

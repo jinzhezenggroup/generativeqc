@@ -507,29 +507,17 @@ def emit_dispersion_scalar_header() -> str:
                         in (-1, -2, -3, -4, -5, -6, -7, -8)
                     },
                 )
-                selected = graph.replace_subexpressions(
-                    selected,
-                    {
-                        Expr(graph, identifier): 1
-                        / Expr(graph, graph.nodes[identifier].arguments[0]).pow(0.5)
-                        for identifier in graph.topological_order(selected)
-                        if graph.nodes[identifier].operation == "power"
-                        and graph.nodes[identifier].payload == -0.5
-                    },
-                )
                 if name in ("bj_damping", "bj_damping_second"):
                     # Preserve the final addition-chain schedule: flattening
                     # after power lowering recreates long serial products.
                     emission_graph, selected = graph.canonicalize_associative(
                         selected, factor_common=True
                     )
-                    emission_graph, selected = (
-                        emission_graph.lower_small_integer_powers(
-                            selected, maximum_absolute_power=8
-                        )
+                    emission_graph, selected = emission_graph.lower_rational_powers(
+                        selected, maximum_absolute_power=8
                     )
                 else:
-                    emission_graph, selected = graph.lower_small_integer_powers(
+                    emission_graph, selected = graph.lower_rational_powers(
                         selected, maximum_absolute_power=8
                     )
                     emission_graph, selected = emission_graph.canonicalize_associative(

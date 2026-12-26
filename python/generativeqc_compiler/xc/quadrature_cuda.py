@@ -116,7 +116,16 @@ inline dim3 atom_point_grid(size_t points, size_t atoms) {
 
 _KERNELS = r"""
 __device__ inline double distance(const double* a, const double* b) {
-  return hypot(hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]);
+  const double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+  const double r2 = dx * dx + dy * dy + dz * dz;
+  // Fast Euclidean norm in the overflow/underflow-safe band avoids two nested
+  // hypot() calls while preserving exact scaled-norm semantics at extremes.
+  if (r2 > 1e-200 && r2 < 1e200) return sqrt(r2);
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+  return norm3d(dx, dy, dz);
+#else
+  return hypot(hypot(dx, dy), dz);
+#endif
 }
 // Compute each unordered center distance once, then retain its reciprocal for
 // the point-heavy Becke partition. Zero is the exact coincident/tolerance
@@ -158,12 +167,20 @@ __global__ void polar_kernel(size_t nz, const double* zn, const double* zw, doub
 }
 __global__ void azimuth_kernel(size_t nphi, double* azimuth) {
   constexpr double pi = 3.141592653589793238462643383279502884;
+  const double step = 2.0 * pi / nphi;
   for (size_t p = size_t(blockIdx.x) * blockDim.x + threadIdx.x; p < nphi;
        p += size_t(blockDim.x) * gridDim.x) {
-    const double phi = 2.0 * pi * p / nphi;
+    const double phi = step * p;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+    double s = 0.0, c = 0.0;
+    sincos(phi, &s, &c);
+    azimuth[3 * p] = c;
+    azimuth[3 * p + 1] = s;
+#else
     azimuth[3 * p] = cos(phi);
     azimuth[3 * p + 1] = sin(phi);
-    azimuth[3 * p + 2] = 2.0 * pi / nphi;
+#endif
+    azimuth[3 * p + 2] = step;
   }
 }
 // Atom/radial/polar/azimuth order is the public derivative-export contract.
@@ -231,40 +248,87 @@ __global__ void atomic_points_kernel(size_t begin, size_t count, size_t atoms,
 // quotient/remainder recovery for every point-center visit.
 __global__ void distances_kernel(size_t count, size_t na, const double* xyz,
                                  const double* centers, double* distances) {
-  for (size_t a = blockIdx.y; a < na; a += gridDim.y)
+  for (size_t a = blockIdx.y; a < na; a += gridDim.y) {
+    const double center_a[3]{centers[3 * a], centers[3 * a + 1], centers[3 * a + 2]};
+    double* dist_row = distances + a * count;
     for (size_t point = size_t(blockIdx.x) * blockDim.x + threadIdx.x; point < count;
          point += size_t(blockDim.x) * gridDim.x)
-      distances[a * count + point] = distance(xyz + 3 * point, centers + 3 * a);
+      dist_row[point] = distance(xyz + 3 * point, center_a);
+  }
 }
 template <unsigned Iterations>
 __global__ void partition_kernel(size_t count, size_t na, const double* distances,
                                  const double* inverse_separation, double* logs,
                                  const double* adjustments) {
   for (size_t a = blockIdx.y; a < na; a += gridDim.y) {
+    const double* inv_row = inverse_separation + a * na;
+    const double* adj_row = adjustments ? adjustments + a * na : nullptr;
+    const double* dist_a_row = distances + a * count;
+    double* log_row = logs + a * count;
     for (size_t point = size_t(blockIdx.x) * blockDim.x + threadIdx.x; point < count;
          point += size_t(blockDim.x) * gridDim.x) {
+      const double dist_a = dist_a_row[point];
       double value = 0.0;
+      double prod = 1.0;
+      // Accumulate pair factors in [1e-150, 1.0] via multiplication and flush
+      // log(prod) only when prod < 1e-150 (or at loop end), cutting O(na) log()
+      // calls per (atom, point) down to O(1) while preventing any underflow
+      // (prod >= 1e-150 and factor > 1e-150 => prod * factor > 1e-300 >> DBL_MIN).
       // b<a contributions precede b>a, as in the scalar triangular pair loop.
-      // Keep the original orientation for log1p(-pair); reversing mu can lose
-      // tails through cancellation and change normalized weights near centers.
-      for (size_t b = 0; b < na; ++b) {
-        if (a == b) continue;
-        const size_t hi = a > b ? a : b, lo = a > b ? b : a;
-        const double inverse = inverse_separation[hi * na + lo];
+      for (size_t b = 0; b < a; ++b) {
+        const double inverse = inv_row[b];
         double coordinate = 0.0;
         if (inverse > 0.0) {
-          coordinate = (distances[hi * count + point] - distances[lo * count + point]) * inverse;
+          coordinate = (dist_a - distances[b * count + point]) * inverse;
         } else if (inverse < 0.0) {
           // Do not turn 0*infinity into a clipped endpoint for equidistant points.
-          coordinate = (distances[hi * count + point] - distances[lo * count + point]) / (-inverse);
+          coordinate = (dist_a - distances[b * count + point]) / (-inverse);
         }
         double mu = fmin(1.0, fmax(-1.0, coordinate));
-        if (adjustments && inverse != 0.0)
-          mu += adjustments[hi * na + lo] * (1.0 - mu * mu);
+        if (adj_row && inverse != 0.0)
+          mu += adj_row[b] * (1.0 - mu * mu);
         const double pair = fmin(1.0, fmax(0.0, becke<Iterations>(mu)));
-        value += a > b ? log(pair) : log1p(-pair);
+        if (pair <= 1e-150) {
+          value += log(pair);
+          if (!isfinite(value)) break;
+        } else {
+          prod *= pair;
+          if (prod < 1e-150) {
+            value += log(prod);
+            prod = 1.0;
+          }
+        }
       }
-      logs[a * count + point] = value;
+      if (isfinite(value)) {
+        for (size_t b = a + 1; b < na; ++b) {
+          // inverse_separation is symmetric, so inv_row[b] == inverse_separation[b * na + a].
+          // adjustments is antisymmetric and must keep hi=b, lo=a orientation.
+          const double inverse = inv_row[b];
+          double coordinate = 0.0;
+          if (inverse > 0.0) {
+            coordinate = (distances[b * count + point] - dist_a) * inverse;
+          } else if (inverse < 0.0) {
+            coordinate = (distances[b * count + point] - dist_a) / (-inverse);
+          }
+          double mu = fmin(1.0, fmax(-1.0, coordinate));
+          if (adjustments && inverse != 0.0)
+            mu += adjustments[b * na + a] * (1.0 - mu * mu);
+          const double pair = fmin(1.0, fmax(0.0, becke<Iterations>(mu)));
+          const double factor = 1.0 - pair;
+          if (factor <= 1e-150) {
+            value += log1p(-pair);
+            if (!isfinite(value)) break;
+          } else {
+            prod *= factor;
+            if (prod < 1e-150) {
+              value += log(prod);
+              prod = 1.0;
+            }
+          }
+        }
+      }
+      if (isfinite(value) && prod < 1.0) value += log(prod);
+      log_row[point] = value;
     }
   }
 }

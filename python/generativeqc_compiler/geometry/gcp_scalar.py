@@ -8,7 +8,7 @@ argument limit smooth instead of differentiating a separately truncated table.
 import math
 from functools import cache
 
-from generativeqc_compiler.integral.expr import Expr, Graph
+from generativeqc_compiler.integral.expr import Graph
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 
 SHELL_PRODUCTS = {
@@ -192,17 +192,7 @@ def _emit_function(
                     "    const double damping_power = pow(distance / radius, damping_exponent);",
                 ]
             )
-        selected = graph.replace_subexpressions(
-            selected,
-            {
-                Expr(graph, identifier): 1
-                / Expr(graph, graph.nodes[identifier].arguments[0]).pow(0.5)
-                for identifier in graph.topological_order(selected)
-                if graph.nodes[identifier].operation == "power"
-                and graph.nodes[identifier].payload == -0.5
-            },
-        )
-        emission_graph, selected = graph.lower_small_integer_powers(
+        emission_graph, selected = graph.lower_rational_powers(
             selected, maximum_absolute_power=8
         )
         emission_graph, selected = emission_graph.canonicalize_associative(

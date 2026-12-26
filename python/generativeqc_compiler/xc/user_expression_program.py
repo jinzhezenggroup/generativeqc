@@ -83,7 +83,7 @@ class UserExpressionProgram:
         roots = tuple(derivatives[key] for key in self.outputs)
         graph, roots = graph.canonicalize_associative(roots)
         _check_graph(graph)
-        graph, roots = graph.lower_small_integer_powers(roots)
+        graph, roots = graph.lower_rational_powers(roots)
         _check_graph(graph)
         return graph, roots
 

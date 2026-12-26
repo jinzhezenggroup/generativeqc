@@ -9,7 +9,12 @@ from itertools import combinations_with_replacement
 from generativeqc_compiler.common.array_execution import arrays as np
 from generativeqc_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.integral.expr import AlgebraForm, Expr, Graph
+from generativeqc_compiler.integral.expr import (
+    AlgebraForm,
+    Expr,
+    Graph,
+    PowerLowering,
+)
 
 from .expression_dispatch import build_energy_expression
 from .spec import FunctionalSpec, UnsupportedXC
@@ -250,8 +255,13 @@ def build_program(
                 )
     roots = tuple(derivatives[v] for v in requested)
     if optimization == "after":
-        graph, roots = graph.apply_algebra_form(roots, AlgebraForm.FACTORED_NARY)
-    graph, roots = graph.lower_small_integer_powers(roots)
+        graph, roots = graph.apply_algebra_form(
+            roots,
+            AlgebraForm.FACTORED_NARY,
+            power_lowering=PowerLowering.RATIONAL,
+        )
+    else:
+        graph, roots = graph.lower_rational_powers(roots)
     reachable = graph.topological_order(roots)
     indices = {index: i for i, index in enumerate(reachable)}
     payload = {

@@ -54,7 +54,10 @@ __global__ void ao_kernel(const double* basis, I natom, I nprimitive, I nao, con
   const double* records = primitives + 2 * nprimitive;
   for (I index = I(blockIdx.x) * blockDim.x + threadIdx.x; index < jets * npoint * nao;
        index += I(blockDim.x) * gridDim.x) {
-    const I ao = index % nao, point = index / nao % npoint, jet = index / (nao * npoint);
+    const I q = index / nao;
+    const I ao = index - q * nao;
+    const I jet = q / npoint;
+    const I point = q - jet * npoint;
     const double* record = records + 16 * (ao_ids ? ao_ids[ao] : ao);
     const I atom = static_cast<I>(record[0]);
     const double x = points[3 * point] - basis[3 * atom];
@@ -62,16 +65,18 @@ __global__ void ao_kernel(const double* basis, I natom, I nprimitive, I nao, con
     const double z = points[3 * point + 2] - basis[3 * atom + 2];
     const double r2 = x * x + y * y + z * z;
     const I first = static_cast<I>(record[1]), end = first + static_cast<I>(record[2]);
+    const int nterms = static_cast<int>(record[3]);
+    const int dx = derivatives[jet][0], dy = derivatives[jet][1], dz = derivatives[jet][2];
     double value = 0;
     for (I p = first; p < end; ++p) {
       const double alpha = primitives[2 * p];
       const double radial = primitives[2 * p + 1] * exp(-alpha * r2);
       if (radial == 0) continue;
-      for (int term = 0; term < static_cast<int>(record[3]); ++term) {
+      for (int term = 0; term < nterms; ++term) {
         value += radial * record[7 + 4 * term] *
-                 axis_jet(static_cast<int>(record[4 + 4 * term]), derivatives[jet][0], alpha, x) *
-                 axis_jet(static_cast<int>(record[5 + 4 * term]), derivatives[jet][1], alpha, y) *
-                 axis_jet(static_cast<int>(record[6 + 4 * term]), derivatives[jet][2], alpha, z);
+                 axis_jet(static_cast<int>(record[4 + 4 * term]), dx, alpha, x) *
+                 axis_jet(static_cast<int>(record[5 + 4 * term]), dy, alpha, y) *
+                 axis_jet(static_cast<int>(record[6 + 4 * term]), dz, alpha, z);
       }
     }
     output[index] = finite(value, error, 0);
@@ -85,7 +90,10 @@ __global__ void ao_kernel_fp32(const double* basis, I natom, I nprimitive, I nao
   const double* records = primitives + 2 * nprimitive;
   for (I index = I(blockIdx.x) * blockDim.x + threadIdx.x; index < jets * npoint * nao;
        index += I(blockDim.x) * gridDim.x) {
-    const I ao = index % nao, point = index / nao % npoint, jet = index / (nao * npoint);
+    const I q = index / nao;
+    const I ao = index - q * nao;
+    const I jet = q / npoint;
+    const I point = q - jet * npoint;
     const double* record = records + 16 * (ao_ids ? ao_ids[ao] : ao);
     const I atom = static_cast<I>(record[0]);
     // Preserve local displacements before entering the FP32 arithmetic domain.
@@ -95,17 +103,19 @@ __global__ void ao_kernel_fp32(const double* basis, I natom, I nprimitive, I nao
     const float z = static_cast<float>(points[3 * point + 2] - basis[3 * atom + 2]);
     const float r2 = x * x + y * y + z * z;
     const I first = static_cast<I>(record[1]), end = first + static_cast<I>(record[2]);
+    const int nterms = static_cast<int>(record[3]);
+    const int dx = derivatives[jet][0], dy = derivatives[jet][1], dz = derivatives[jet][2];
     float value = 0.0f;
     for (I p = first; p < end; ++p) {
       const float alpha = static_cast<float>(primitives[2 * p]);
       const float radial = static_cast<float>(primitives[2 * p + 1]) * exp(-alpha * r2);
       if (radial == 0.0f) continue;
-      for (int term = 0; term < static_cast<int>(record[3]); ++term) {
+      for (int term = 0; term < nterms; ++term) {
         value +=
             radial * static_cast<float>(record[7 + 4 * term]) *
-            axis_jet(static_cast<int>(record[4 + 4 * term]), derivatives[jet][0], alpha, x) *
-            axis_jet(static_cast<int>(record[5 + 4 * term]), derivatives[jet][1], alpha, y) *
-            axis_jet(static_cast<int>(record[6 + 4 * term]), derivatives[jet][2], alpha, z);
+            axis_jet(static_cast<int>(record[4 + 4 * term]), dx, alpha, x) *
+            axis_jet(static_cast<int>(record[5 + 4 * term]), dy, alpha, y) *
+            axis_jet(static_cast<int>(record[6 + 4 * term]), dz, alpha, z);
       }
     }
     output[index] = finite(static_cast<double>(value), error, 0);
