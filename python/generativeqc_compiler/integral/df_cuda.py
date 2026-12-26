@@ -125,9 +125,8 @@ __device__ __forceinline__ void df_rys1_roots(double argument, double* rw) {
          (isfinite(argument) ? erf(argument * inv_sqrt) : 1.0);
 #else
     const double sqrt_arg = sqrt(argument);
-    const double inv_sqrt = 1.0 / sqrt_arg;
     const double inv_2t = 0.5 / argument;
-    f0 = 0.88622692545275801365 * erf(sqrt_arg) * inv_sqrt;
+    f0 = 0.88622692545275801365 * erf(sqrt_arg) / sqrt_arg;
 #endif
     f1 = (f0 - exp(-argument)) * inv_2t;
   }

@@ -8,8 +8,7 @@ def emit_high_order_coulomb_support() -> str:
 
     return r"""/**
  * Compiler-owned primitive-local powers for the bounded high-order Coulomb
- * recurrence. Keep the workspace shape and arithmetic order stable: this is
- * an ownership migration of the qualified native implementation.
+ * recurrence. Keep the workspace layout and ABI stable across consumers.
  */
 template <unsigned MaximumOrder>
 struct HighOrderCoulombWorkspace {
@@ -67,7 +66,8 @@ __device__ inline unsigned axis_wick_multiplicity(
  * PreweightedBoys borrows (-2*rho)^n F_n prepared once for an entire spatial
  * box. Its low-degree states also use the cached coordinate/rho powers rather
  * than independently rebuilding the closed order-zero-through-four factors.
- * The default specialization retains its original arithmetic and ABI. */
+ * Hoists x/xy Wick factors out of inner loops while preserving ABI and
+ * independent Wick-contraction accuracy. */
 template <unsigned MaximumOrder, bool PreweightedBoys = false>
 __device__ inline double high_order_coulomb(
     unsigned derivative_state, double rho,

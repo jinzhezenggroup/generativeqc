@@ -184,9 +184,8 @@ __device__ __forceinline__ void roots(double argument,double* nodes,double* weig
         (isfinite(argument)?erf(argument*inv_sqrt):1.0);
 #else
     const double square_root=sqrt(argument);
-    const double inv_sqrt=1.0/square_root;
     const double inv_2t=0.5/argument;
-    weights[0]=0.88622692545275801365*erf(square_root)*inv_sqrt;
+    weights[0]=0.88622692545275801365*erf(square_root)/square_root;
 #endif
     nodes[0]=inv_2t*(1-exp(-argument)/weights[0]);
   }

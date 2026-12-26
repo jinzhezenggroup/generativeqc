@@ -12,9 +12,10 @@ def emit_resident_ao() -> str:
         + r"""
 #include <cuda_runtime.h>
 template <size_t Jets, int MaxOrder>
-__global__ void resident_ao_fused(const double* __restrict__ basis, size_t natom,
+static __global__ void resident_ao_fused(const double* __restrict__ basis, size_t natom,
     size_t nprimitive, size_t nao, const double* __restrict__ points, size_t npoint,
     double* __restrict__ output, int* __restrict__ status) {
+  static_assert(Jets >= 1 && Jets <= 20 && MaxOrder >= 0 && MaxOrder <= 3);
   constexpr int kJetOrders[20][3] = {@JET_TABLE@};
   const double* __restrict__ primitives = basis + 3 * natom;
   const double* __restrict__ records = primitives + 2 * nprimitive;
