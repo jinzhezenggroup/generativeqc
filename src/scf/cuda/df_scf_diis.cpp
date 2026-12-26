@@ -119,24 +119,28 @@ generativeqc_status apply_scf_diis(CudaDensityFittingJkPlan& plan, PersistentScf
                             state.d_beta_density};
   double* focks[]{state.unrestricted ? state.d_alpha_fock : state.d_fock, state.d_beta_fock};
   // Device frames are column-major views of symmetric public AO matrices.
-  // Reverse factors when forming a row-major FDS-SDF residual. The output
-  // stride interleaves alpha/beta per system for the shared DIIS kernel.
-  const auto product = [&](const double* left, const double* right, double* output,
-                           std::size_t stride, double alpha = 1.0, double beta = 0.0) {
-    return scf_gemm_strided(plan, false, plan.batch_size, plan.nbf, left, matrix, right, matrix,
-                            output, stride, alpha, beta, "CUDA DF DIIS physical residual", detail);
-  };
+  // Because F, D, and S are symmetric on every DF-SCF iteration,
+  // (F D S - S D F)_col = (S D F) - (S D F)^T in column-major layout (and
+  // equivalently (F D S) - (F D S)^T in row-major layout). Compute A = S(DF)
+  // in 2 GEMMs per spin instead of 4, then antisymmetrize A - A^T in O(N^2).
   runtime::cuda_trace::TraceRegion residual_products("diis_residual_products", plan.stream);
   for (unsigned spin = 0; spin < spins; ++spin) {
     auto* residual = state.d_diis_residual + spin * matrix;
-    auto status = product(densities[spin], focks[spin], state.d_diis_temporary, matrix);
+    auto status = scf_gemm_strided(plan, false, plan.batch_size, plan.nbf, densities[spin], matrix,
+                                   focks[spin], matrix, residual, spins * matrix, 1.0, 0.0,
+                                   "CUDA DF DIIS physical residual", detail);
     if (status == GENERATIVEQC_STATUS_SUCCESS)
-      status = product(state.d_diis_overlap, state.d_diis_temporary, residual, spins * matrix);
-    if (status == GENERATIVEQC_STATUS_SUCCESS)
-      status = product(densities[spin], state.d_diis_overlap, state.d_diis_temporary, matrix);
-    if (status == GENERATIVEQC_STATUS_SUCCESS)
-      status = product(focks[spin], state.d_diis_temporary, residual, spins * matrix, -1.0, 1.0);
+      status = scf_gemm_strided(plan, false, plan.batch_size, plan.nbf, state.d_diis_overlap,
+                                matrix, residual, spins * matrix, state.d_diis_temporary, matrix,
+                                1.0, 0.0, "CUDA DF DIIS physical residual", detail);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+    cuda_execution::launch_antisymmetrize_matrix_batches_kernel(
+        plan.stream, static_cast<std::int32_t>(plan.batch_size), 1,
+        static_cast<std::int32_t>(plan.nbf), state.d_diis_temporary, matrix, nullptr, residual,
+        spins * matrix);
+    const auto err = cudaPeekAtLastError();
+    if (err != cudaSuccess)
+      return cuda_failure(err, "antisymmetrize CUDA DF DIIS physical residual", detail);
   }
   residual_products.finish();
   double* effective = state.unrestricted ? state.d_diis_fock : state.d_fock;

@@ -519,4 +519,76 @@ void launch_update_diis_cached_gram(
       normalize_metric, nullptr, 0, nullptr, gram_cache, work);
 }
 
+/** Form out[b, i, j] = in[b, i, j] - in[b, j, i] for batched square matrices
+ * using coalesced 16x16 shared-memory tiles with padded stride 17 (zero bank
+ * conflicts). Distinct input/output strides allow interleaved spin layouts
+ * (e.g. DF DIIS) without extra packing copies. */
+__global__ void antisymmetrize_matrix_batches_kernel(std::int32_t batch_size,
+                                                     std::int32_t matrices_per_system,
+                                                     std::int32_t nbf, const double* input,
+                                                     std::size_t input_stride,
+                                                     const std::uint8_t* active, double* output,
+                                                     std::size_t output_stride) {
+  constexpr std::int32_t kTile = 16;
+  __shared__ double tile_a[kTile][kTile + 1];
+  __shared__ double tile_b[kTile][kTile + 1];
+
+  const std::int32_t bx = static_cast<std::int32_t>(blockIdx.x);
+  const std::int32_t by = static_cast<std::int32_t>(blockIdx.y);
+  if (by < bx) return;
+
+  const std::int32_t tx = static_cast<std::int32_t>(threadIdx.x);
+  const std::int32_t ty = static_cast<std::int32_t>(threadIdx.y);
+  const std::int32_t row_a = by * kTile + ty;
+  const std::int32_t col_a = bx * kTile + tx;
+  const std::int32_t row_b = bx * kTile + ty;
+  const std::int32_t col_b = by * kTile + tx;
+  const bool in_a = (row_a < nbf && col_a < nbf);
+  const bool in_b = (row_b < nbf && col_b < nbf);
+
+  const std::size_t n = static_cast<std::size_t>(nbf);
+  const std::size_t matrix_count =
+      static_cast<std::size_t>(batch_size) * static_cast<std::size_t>(matrices_per_system);
+  for (std::size_t state = blockIdx.z; state < matrix_count; state += gridDim.z) {
+    const std::size_t system = state / static_cast<std::size_t>(matrices_per_system);
+    if (active != nullptr && active[system] == 0) continue;
+
+    const double* src = input + state * input_stride;
+    double* dst = output + state * output_stride;
+
+    tile_a[ty][tx] = in_a ? src[static_cast<std::size_t>(row_a) * n + col_a] : 0.0;
+    if (bx == by) {
+      __syncthreads();
+      if (in_a) {
+        dst[static_cast<std::size_t>(row_a) * n + col_a] = tile_a[ty][tx] - tile_a[tx][ty];
+      }
+      __syncthreads();
+    } else {
+      tile_b[ty][tx] = in_b ? src[static_cast<std::size_t>(row_b) * n + col_b] : 0.0;
+      __syncthreads();
+      if (in_a) {
+        dst[static_cast<std::size_t>(row_a) * n + col_a] = tile_a[ty][tx] - tile_b[tx][ty];
+      }
+      if (in_b) {
+        dst[static_cast<std::size_t>(row_b) * n + col_b] = tile_b[ty][tx] - tile_a[tx][ty];
+      }
+      __syncthreads();
+    }
+  }
+}
+
+void launch_antisymmetrize_matrix_batches_kernel(cudaStream_t stream, std::int32_t batch_size,
+                                                 std::int32_t matrices_per_system, std::int32_t nbf,
+                                                 const double* input, std::size_t input_stride,
+                                                 const std::uint8_t* active, double* output,
+                                                 std::size_t output_stride) {
+  if (batch_size <= 0 || matrices_per_system <= 0 || nbf <= 0) return;
+  const unsigned tiles = static_cast<unsigned>((nbf + 15) / 16);
+  const std::size_t matrix_count =
+      static_cast<std::size_t>(batch_size) * static_cast<std::size_t>(matrices_per_system);
+  const unsigned z = static_cast<unsigned>(std::min<std::size_t>(matrix_count, 65535U));
+  antisymmetrize_matrix_batches_kernel<<<dim3(tiles, tiles, z), dim3(16U, 16U), 0, stream>>>(
+      batch_size, matrices_per_system, nbf, input, input_stride, active, output, output_stride);
+}
+
 }  // namespace generativeqc::scf::cuda_execution
