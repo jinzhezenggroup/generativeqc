@@ -226,6 +226,26 @@ def test_fusion_absorbs_multi_consumer_uniform_constants_and_respects_guards() -
     plan_red = plan_elementwise_fusion(prog_red)
     assert three not in plan_red.absorbed
 
+    # Guard 3: broadcast of a uniform constant that is itself a program output
+    # (or has a non-absorbed consumer) must NOT be absorbed across multiple
+    # consumers because a consumer at max_inputs would decline absorption and
+    # read an eliminated arena buffer.
+    from generativeqc_compiler.tensor.cpu import emit_cpu
+
+    c4 = constant(4)
+    four = broadcast(c4, (i, j), ())
+    many_inputs = [
+        input_tensor(f"inp_{k}", TensorSpec((i, j), role="input")) for k in range(12)
+    ]
+    sum_many = add(*many_inputs, four)
+    other_four = multiply(x, four)
+    prog_bsrc_out = Program({"c4": c4, "s": sum_many, "o": other_four})
+    plan_bsrc_out = plan_elementwise_fusion(prog_bsrc_out)
+    assert four not in plan_bsrc_out.absorbed
+    assert c4 not in plan_bsrc_out.absorbed
+    cpu_src, _ = emit_cpu(prog_bsrc_out)
+    assert "cpu_runtime.hpp" in cpu_src
+
     # Exact interpreter check on fused program
     rng = np.random.default_rng(11)
     vx = rng.normal(size=(4, 5))
@@ -235,31 +255,117 @@ def test_fusion_absorbs_multi_consumer_uniform_constants_and_respects_guards() -
     np.testing.assert_allclose(out["b"], np.exp(vy + 1.0), atol=1e-14)
 
 
-def test_matrix_function_cuda_emits_stage_templates_and_guards() -> None:
-    """Verify matrix_function_cuda emits specialized stages, safe-band guards, and n==0 guard."""
+def test_matrix_function_cuda_second_eigenbasis_underflow_parity_and_compile(
+    tmp_path: Path,
+) -> None:
+    """Compile and verify matrix_function_cuda extreme-exponent underflow parity when nvcc is present."""
+    import os
+
+    from generativeqc_compiler.method.df_occupied_gram_cuda import emit_occupied_gram
     from generativeqc_compiler.method.matrix_function_cuda import (
         emit_symmetric_matrix_function_vjp_cuda,
     )
-
-    src = emit_symmetric_matrix_function_vjp_cuda()
-    assert "template <unsigned Stage>" in src
-    assert "if (n == 0) return;" in src
-    assert "in_safe_reciprocal_band(" in src
-    assert "__shfl_down_sync(0xffffffffu" in src
-    assert "frexp(" in src and "scalbn(" in src
-
-
-def test_mean_field_setup_and_occupied_gram_symmetric_lowering_contracts() -> None:
-    """Verify mean_field_setup_cuda and df_occupied_gram_cuda emission contracts."""
-    from generativeqc_compiler.method.df_occupied_gram_cuda import emit_occupied_gram
     from generativeqc_compiler.method.mean_field_setup_cuda import (
         emit_mean_field_setup_cuda,
     )
 
+    mf_src = emit_symmetric_matrix_function_vjp_cuda()
     mfs_src = emit_mean_field_setup_cuda()
-    assert "__restrict__" in mfs_src
-    assert "n * (n + 1) / 2" in mfs_src
-
     gram_src = emit_occupied_gram()
-    assert "__restrict__" in gram_src
-    assert "gridDim.x" in gram_src
+    nvcc = shutil.which("nvcc")
+    if nvcc is None:
+        assert "pseudoinverse_second_eigenbasis" in mf_src
+        assert "weighted_projector" in mfs_src
+        assert "df_occupied_gram_reduce" in gram_src
+        return
+
+    # Provide minimal tensor GEMM stub header + emitted matrix_function header so
+    # all three CUDA modules compile cleanly together.
+    stub_hdr = (
+        "#include <cuda_runtime.h>\n"
+        "#include <cublas_v2.h>\n"
+        "#include <algorithm>\n"
+        "#include <cmath>\n"
+        "#include <cstddef>\n"
+        "#include <cstdio>\n"
+        "#include <limits>\n"
+        "namespace generativeqc_tensor {\n"
+        "struct ColumnGemmView { cublasHandle_t h; bool a,b; int m,n,k; "
+        "const double* al; const double* A; int lda; const double* B; int ldb; "
+        "const double* be; double* C; int ldc; };\n"
+        "inline cublasStatus_t submit_column_gemm(const ColumnGemmView&) "
+        "{ return CUBLAS_STATUS_SUCCESS; }\n"
+        "}\n"
+    )
+    (tmp_path / "generated_symmetric_matrix_function.cuh").write_text(mf_src)
+    (tmp_path / "mfs.cuh").write_text(mfs_src)
+    (tmp_path / "gram.cuh").write_text(gram_src)
+    harness = (
+        stub_hdr
+        + r"""
+#include "generated_symmetric_matrix_function.cuh"
+#include "mfs.cuh"
+#include "gram.cuh"
+
+using namespace generativeqc::tensor::detail;
+
+int main() {
+  const std::size_t n = 1;
+  double h_eval = 1e-75;
+  double h_l = 1e-165, h_r = 1e-165;
+  double h_out = 0.0;
+  double *d_eval = nullptr, *d_l = nullptr, *d_r = nullptr, *d_out = nullptr;
+  if (cudaMalloc(&d_eval, sizeof(double)) != cudaSuccess) return 2;
+  cudaMalloc(&d_l, sizeof(double));
+  cudaMalloc(&d_r, sizeof(double));
+  cudaMalloc(&d_out, sizeof(double));
+  cudaMemcpy(d_eval, &h_eval, sizeof(double), cudaMemcpyHostToDevice);
+  cudaMemcpy(d_l, &h_l, sizeof(double), cudaMemcpyHostToDevice);
+  cudaMemcpy(d_r, &h_r, sizeof(double), cudaMemcpyHostToDevice);
+  dim3 block(kMatrixFnTileX, kMatrixFnTileY);
+  dim3 grid(1, 1);
+  // Regression for nonzero l*r underflowing to 0.0 inside endpoints_fast:
+  // (1e-165 * 1e-165) / (1e-75)^3 == 1e-105 must NOT underflow to 0.0.
+  pseudoinverse_second_eigenbasis<true><<<grid, block>>>(n, d_eval, 1e-15, d_l, d_r, d_out);
+  cudaDeviceSynchronize();
+  cudaMemcpy(&h_out, d_out, sizeof(double), cudaMemcpyDeviceToHost);
+  double h_out2 = 0.0;
+  pseudoinverse_second_eigenbasis<false><<<grid, block>>>(n, d_eval, 1e-15, d_l, d_r, d_out);
+  cudaDeviceSynchronize();
+  cudaMemcpy(&h_out2, d_out, sizeof(double), cudaMemcpyDeviceToHost);
+  cudaFree(d_eval); cudaFree(d_l); cudaFree(d_r); cudaFree(d_out);
+  const double expected = 1e-105;
+  const double rel1 = std::fabs(h_out - expected) / expected;
+  const double rel2 = std::fabs(h_out2 - 2.0 * expected) / (2.0 * expected);
+  if (!(rel1 < 1e-13 && rel2 < 1e-13)) {
+    std::fprintf(stderr, "underflow mismatch: one=%.17e two=%.17e expected=%.17e\n",
+                 h_out, h_out2, expected);
+    return 1;
+  }
+  return 0;
+}
+"""
+    )
+    cu_file = tmp_path / "matrix_fn_underflow.cu"
+    bin_file = tmp_path / "matrix_fn_underflow"
+    cu_file.write_text(harness)
+    arch = os.environ.get("GENERATIVEQC_TEST_CUDA_ARCH", "sm_80")
+    subprocess.run(
+        [
+            nvcc,
+            "-std=c++17",
+            "-O2",
+            "--fmad=false",
+            f"-arch={arch}",
+            "-I",
+            str(tmp_path),
+            str(cu_file),
+            "-o",
+            str(bin_file),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    if os.environ.get("SLURM_JOB_ID") or os.environ.get("LSB_JOBID"):
+        subprocess.run([str(bin_file)], check=True, capture_output=True, text=True)

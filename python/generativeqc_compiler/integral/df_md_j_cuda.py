@@ -148,6 +148,8 @@ __device__ inline unsigned df_md_address(unsigned pair_component, unsigned auxil
 template<unsigned PairAngular, unsigned AuxiliaryAngular, unsigned RadialStride = 1>
 __device__ inline double df_md_pair_potential(const double* radial, const double* auxiliary,
                                              unsigned pair_component) {
+  static_assert(PairAngular <= 7 && AuxiliaryAngular <= 5 &&
+                PairAngular + AuxiliaryAngular <= 11);
   static_assert(RadialStride > 0);
   constexpr unsigned auxiliary_count = df_md_count(AuxiliaryAngular);
   constexpr unsigned offset = 126 * df_md_prefix(PairAngular) +
@@ -166,6 +168,8 @@ __device__ inline double df_md_pair_potential(const double* radial, const double
 template<unsigned PairAngular, unsigned AuxiliaryAngular, unsigned RadialStride = 1>
 __device__ inline double df_md_auxiliary_charge(const double* radial, const double* density,
                                                unsigned auxiliary_component) {
+  static_assert(PairAngular <= 7 && AuxiliaryAngular <= 5 &&
+                PairAngular + AuxiliaryAngular <= 11);
   static_assert(RadialStride > 0);
   constexpr unsigned pair_count = df_md_count(PairAngular);
   constexpr unsigned auxiliary_count = df_md_count(AuxiliaryAngular);

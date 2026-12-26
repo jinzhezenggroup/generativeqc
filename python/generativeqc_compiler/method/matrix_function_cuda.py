@@ -252,20 +252,28 @@ static __global__ void pseudoinverse_second_eigenbasis(
       for (unsigned k = 0; k < k_end; ++k) {{
         const double inv_second = tile_inv_eval[k];
         if (endpoints_fast && inv_second != 0.0) {{
-          const double lr0 = tile_l0[ty][k] * tile_r0[k][tx];
-          if (lr0 == 0.0 || in_safe_reciprocal_band(lr0)) {{
-            fast_sum += lr0 * inv_second;
-          }} else {{
-            value += scaled_bilinear_response(
-                tile_l0[ty][k], tile_r0[k][tx], first, tile_eval[k], third);
-          }}
-          if constexpr (!OneLeg) {{
-            const double lr1 = tile_r1[ty][k] * tile_l1[k][tx];
-            if (lr1 == 0.0 || in_safe_reciprocal_band(lr1)) {{
-              fast_sum += lr1 * inv_second;
+          const double l0 = tile_l0[ty][k];
+          const double r0 = tile_r0[k][tx];
+          if (l0 != 0.0 && r0 != 0.0) {{
+            const double lr0 = l0 * r0;
+            if (in_safe_reciprocal_band(lr0)) {{
+              fast_sum += lr0 * inv_second;
             }} else {{
               value += scaled_bilinear_response(
-                  tile_r1[ty][k], tile_l1[k][tx], first, tile_eval[k], third);
+                  l0, r0, first, tile_eval[k], third);
+            }}
+          }}
+          if constexpr (!OneLeg) {{
+            const double r1 = tile_r1[ty][k];
+            const double l1 = tile_l1[k][tx];
+            if (r1 != 0.0 && l1 != 0.0) {{
+              const double lr1 = r1 * l1;
+              if (in_safe_reciprocal_band(lr1)) {{
+                fast_sum += lr1 * inv_second;
+              }} else {{
+                value += scaled_bilinear_response(
+                    r1, l1, first, tile_eval[k], third);
+              }}
             }}
           }}
         }} else {{
