@@ -368,10 +368,10 @@ Energy density_fitted_energy(const hf::PhysicalReference& ref, const posthf::Raw
       integrals::build_density_fitting_integrals(source.orbital(), source.auxiliary(), false);
   const auto factor = scf::factor_density_fitting_metric(raw.metric, na, metric_relative_threshold);
   auto whitened = scf::orthonormalize_density_fitting_three_center(raw.three_center, n, factor);
+  // Store transformed three-center integrals in (i, a, q) layout (identical
+  // no * nv * na footprint) so every occupied/virtual tile slice B_i[a0:a0+al, :]
+  // is a contiguous (al x na) row-major block for BLAS3 cpu_gemm.
   std::vector<double> bia(transformed_elements, 0.0);
-  auto bia_index = [=](std::size_t q, std::size_t i, std::size_t a) {
-    return (q * no + i) * nv + a;
-  };
   // O(N_aux * N_bf^2 * N_occ + N_aux * N_bf * N_occ * N_vir) two-step DGEMM
   // AO->MO transform instead of a 5-nested scalar O(N^5) loop.
   std::vector<double> c_occ(n * no);
@@ -384,12 +384,18 @@ Energy density_fitted_energy(const hf::PhysicalReference& ref, const posthf::Raw
   }
   std::vector<double> w_q(n * n);
   std::vector<double> half(no * n);
+  std::vector<double> ov_q(no * nv);
   for (std::size_t q = 0; q < na; ++q) {
     for (std::size_t mu_nu = 0; mu_nu < n * n; ++mu_nu) {
       w_q[mu_nu] = whitened.values[mu_nu * na + q];
     }
     tensor::cpu_gemm('T', 'N', no, n, n, c_occ.data(), w_q.data(), half.data());
-    tensor::cpu_gemm('N', 'N', no, nv, n, half.data(), c_vir.data(), bia.data() + q * no * nv);
+    tensor::cpu_gemm('N', 'N', no, nv, n, half.data(), c_vir.data(), ov_q.data());
+    for (std::size_t i = 0; i < no; ++i) {
+      const double* src_row = ov_q.data() + i * nv;
+      double* dst_occ = bia.data() + i * nv * na + q;
+      for (std::size_t a = 0; a < nv; ++a) dst_occ[a * na] = src_row[a];
+    }
   }
 
   Energy result;
@@ -397,34 +403,112 @@ Energy density_fitted_energy(const hf::PhysicalReference& ref, const posthf::Raw
   result.numeric_capacity_bytes = peak;
   result.equation_hash = cpu.equation_hash;
   double sum[2]{}, correction[2]{};
-  for (std::size_t i = 0; i < no; ++i)
-    for (std::size_t j = 0; j < no; ++j)
-      for (std::size_t a0 = 0; a0 < nv; a0 += tile)
-        for (std::size_t b0 = 0; b0 < nv; b0 += tile) {
-          const auto tile_elements = static_cast<std::size_t>(tile) * tile;
-          std::vector<double> g(tile_elements), x(tile_elements);
-          std::vector<double> ea(tile, ref.orbital_energies[no_full]);
-          std::vector<double> eb(tile, ref.orbital_energies[no_full]);
-          for (unsigned a = 0; a < tile; ++a)
-            for (unsigned b = 0; b < tile; ++b) {
-              if (a0 + a >= nv || b0 + b >= nv) continue;
-              ea[a] = ref.orbital_energies[no_full + a0 + a];
-              eb[b] = ref.orbital_energies[no_full + b0 + b];
-              for (std::size_t q = 0; q < na; ++q) {
-                g[a * tile + b] += bia[bia_index(q, i, a0 + a)] * bia[bia_index(q, j, b0 + b)];
-                x[a * tile + b] += bia[bia_index(q, i, b0 + b)] * bia[bia_index(q, j, a0 + a)];
-              }
+  const auto tile_elements = static_cast<std::size_t>(tile) * tile;
+  std::vector<double> g(tile_elements);
+  std::vector<double> x(tile_elements);
+  std::vector<double> raw_ab(tile_elements);
+  std::vector<double> raw_ba(tile_elements);
+  std::vector<double> ea(tile);
+  std::vector<double> eb(tile);
+  const double pad_vir_energy = nv > 0 ? ref.orbital_energies[no_full] : 0.0;
+  auto accumulate = [&](const double (&out)[2], double weight) {
+    for (unsigned k = 0; k < 2; ++k) {
+      const double adjusted = weight * out[k] - correction[k];
+      const double next = sum[k] + adjusted;
+      correction[k] = (next - sum[k]) - adjusted;
+      sum[k] = next;
+    }
+  };
+  auto fill_tile_energies = [&](std::size_t v0, std::size_t len, std::vector<double>& dst) {
+    std::copy_n(ref.orbital_energies.data() + no_full + v0, len, dst.data());
+    std::fill(dst.begin() + static_cast<std::ptrdiff_t>(len), dst.end(), pad_vir_energy);
+  };
+  auto pad_block = [&](const double* src, std::size_t rows, std::size_t cols, double* dst) {
+    if (rows == tile && cols == tile) {
+      std::copy_n(src, tile_elements, dst);
+      return;
+    }
+    std::fill_n(dst, tile_elements, 0.0);
+    for (std::size_t r = 0; r < rows; ++r) std::copy_n(src + r * cols, cols, dst + r * tile);
+  };
+  auto pad_transpose = [&](const double* src, std::size_t src_rows, std::size_t src_cols,
+                           double* dst) {
+    if (src_rows != tile || src_cols != tile) std::fill_n(dst, tile_elements, 0.0);
+    for (std::size_t r = 0; r < src_rows; ++r) {
+      const double* row = src + r * src_cols;
+      for (std::size_t c = 0; c < src_cols; ++c) dst[c * tile + r] = row[c];
+    }
+  };
+
+  // Exploit (i, j) pair symmetry (E(j, i) == E(i, j)) and exchange symmetry
+  // X(a, b) = (i b | j a) = G(b, a) so every (ia|jb) element is formed once
+  // via BLAS3 cpu_gemm instead of 4x redundant scalar O(N^5) loops.
+  for (std::size_t i = 0; i < no; ++i) {
+    const double ei = ref.orbital_energies[frozen_core + i];
+    const double* bi = bia.data() + i * nv * na;
+    for (std::size_t j = i; j < no; ++j) {
+      const double ej = ref.orbital_energies[frozen_core + j];
+      const double* bj = bia.data() + j * nv * na;
+      const double pair_weight = (i == j) ? 1.0 : 2.0;
+      const std::size_t pair_tiles = (i == j) ? 1 : 2;
+      for (std::size_t a0 = 0; a0 < nv; a0 += tile) {
+        const std::size_t a_len = std::min<std::size_t>(tile, nv - a0);
+        fill_tile_energies(a0, a_len, ea);
+        const double* bi_a = bi + a0 * na;
+        const double* bj_a = bj + a0 * na;
+
+        // Diagonal virtual tile (a0 == b0): X(a, b) = G(b, a).
+        double* g_diag_dst = (a_len == tile) ? g.data() : raw_ab.data();
+        tensor::cpu_gemm('N', 'T', a_len, a_len, na, bi_a, bj_a, g_diag_dst);
+        if (a_len != tile) pad_block(raw_ab.data(), a_len, a_len, g.data());
+        pad_transpose(g_diag_dst, a_len, a_len, x.data());
+        double out[2]{};
+        cpu.run(g.data(), x.data(), ei, ej, ea.data(), ea.data(), out);
+        accumulate(out, pair_weight);
+        result.tiles += pair_tiles;
+
+        // Off-diagonal virtual tile pairs (a0 < b0).
+        for (std::size_t b0 = a0 + tile; b0 < nv; b0 += tile) {
+          const std::size_t b_len = std::min<std::size_t>(tile, nv - b0);
+          fill_tile_energies(b0, b_len, eb);
+          const double* bi_b = bi + b0 * na;
+          const double* bj_b = bj + b0 * na;
+          const bool full = (a_len == tile && b_len == tile);
+
+          tensor::cpu_gemm('N', 'T', a_len, b_len, na, bi_a, bj_b, full ? g.data() : raw_ab.data());
+          if (i == j) {
+            // For i == j, (i b | i a) == (i a | i b), so X == G and tile
+            // (b0, a0) contributes identically to tile (a0, b0).
+            if (!full) pad_block(raw_ab.data(), a_len, b_len, g.data());
+            double out_diag[2]{};
+            cpu.run(g.data(), g.data(), ei, ej, ea.data(), eb.data(), out_diag);
+            accumulate(out_diag, 2.0);
+            result.tiles += 2;
+          } else {
+            tensor::cpu_gemm('N', 'T', b_len, a_len, na, bi_b, bj_a, raw_ba.data());
+            const double* ab_src = full ? g.data() : raw_ab.data();
+            if (!full) pad_block(raw_ab.data(), a_len, b_len, g.data());
+            pad_transpose(raw_ba.data(), b_len, a_len, x.data());
+            double out_ab[2]{};
+            cpu.run(g.data(), x.data(), ei, ej, ea.data(), eb.data(), out_ab);
+            accumulate(out_ab, pair_weight);
+
+            if (full) {
+              // Copy raw_ab out before overwriting g with raw_ba.
+              std::copy_n(g.data(), tile_elements, raw_ab.data());
+              ab_src = raw_ab.data();
             }
-          double out[2]{};
-          cpu.run(g.data(), x.data(), ref.orbital_energies[frozen_core + i],
-                  ref.orbital_energies[frozen_core + j], ea.data(), eb.data(), out);
-          for (unsigned k = 0; k < 2; ++k) {
-            const double adjusted = out[k] - correction[k], next = sum[k] + adjusted;
-            correction[k] = (next - sum[k]) - adjusted;
-            sum[k] = next;
+            pad_block(raw_ba.data(), b_len, a_len, g.data());
+            pad_transpose(ab_src, a_len, b_len, x.data());
+            double out_ba[2]{};
+            cpu.run(g.data(), x.data(), ei, ej, eb.data(), ea.data(), out_ba);
+            accumulate(out_ba, pair_weight);
+            result.tiles += 2 * pair_tiles;
           }
-          ++result.tiles;
         }
+      }
+    }
+  }
   result.opposite_spin = sum[0];
   result.same_spin = sum[1];
   if (!std::isfinite(result.opposite_spin) || !std::isfinite(result.same_spin))

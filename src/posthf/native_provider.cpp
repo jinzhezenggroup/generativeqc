@@ -765,23 +765,110 @@ std::vector<double> DensityFittedBlockProvider::get(const MOSlots& slots, bool c
     throw std::length_error("density-fitted MO block exceeds memory budget");
 
   std::vector<double> output(output_elements, 0.0);
+  if (naux_ == 0) return output;
+  const std::size_t m_left = checked_mul(shape[0], shape[1]);
+  const std::size_t m_right = checked_mul(shape[2], shape[3]);
   auto pair_offset = [this](std::size_t p, std::size_t q) { return (p * n_ + q) * naux_; };
-  std::size_t out = 0;
-  for (const auto p : slots[0])
-    for (const auto q : slots[1])
-      for (const auto r : slots[2])
-        for (const auto s : slots[3]) {
-          if (p == padded_mo || q == padded_mo || r == padded_mo || s == padded_mo) {
-            ++out;
-            continue;
+  auto pack_pairs = [&](const std::vector<std::size_t>& axis0,
+                        const std::vector<std::size_t>& axis1, std::size_t start_pair,
+                        std::size_t pair_count, double* dst) {
+    const std::size_t n1 = axis1.size();
+    for (std::size_t idx = 0; idx < pair_count; ++idx) {
+      const std::size_t flat = start_pair + idx;
+      const std::size_t p = axis0[flat / n1];
+      const std::size_t q = axis1[flat % n1];
+      double* row = dst + idx * naux_;
+      if (p == padded_mo || q == padded_mo) {
+        std::fill_n(row, naux_, 0.0);
+      } else {
+        std::copy_n(whitened_.data() + pair_offset(p, q), naux_, row);
+      }
+    }
+  };
+
+  auto run_scalar_fallback = [&]() {
+    std::size_t out = 0;
+    for (const auto p : slots[0])
+      for (const auto q : slots[1])
+        for (const auto r : slots[2])
+          for (const auto s : slots[3]) {
+            if (p == padded_mo || q == padded_mo || r == padded_mo || s == padded_mo) {
+              ++out;
+              continue;
+            }
+            const auto left = pair_offset(p, q), right = pair_offset(r, s);
+            double value = 0.0;
+            for (std::size_t aux = 0; aux < naux_; ++aux)
+              value += whitened_[left + aux] * whitened_[right + aux];
+            output[out++] = value;
           }
-          const auto left = pair_offset(p, q), right = pair_offset(r, s);
-          double value = 0.0;
-          for (std::size_t aux = 0; aux < naux_; ++aux)
-            value += whitened_[left + aux] * whitened_[right + aux];
-          if (!std::isfinite(value)) throw std::runtime_error("nonfinite density-fitted MO block");
-          output[out++] = value;
+  };
+
+  // Use bounded-scratch BLAS3 cpu_gemm (L * R^T) whenever the remaining memory
+  // headroom fits at least one left and one right row; fall back to zero-scratch
+  // scalar dot products under exact-byte budget ceilings.
+  const std::size_t headroom = budget_ - checked_add(provider_bytes_, output_bytes);
+  const std::size_t row_bytes = checked_mul(naux_, sizeof(double));
+  if (headroom >= checked_mul(2, row_bytes)) {
+    const std::size_t pack_budget = std::min(headroom, std::size_t{4ULL << 20});
+    const std::size_t right_bytes = checked_mul(m_right, row_bytes);
+    if (right_bytes + row_bytes <= pack_budget) {
+      // Right panel fits intact: write GEMM slices directly into output.
+      const std::size_t tile_l = std::min(m_left, (pack_budget - right_bytes) / row_bytes);
+      std::vector<double> r_buf(checked_mul(m_right, naux_));
+      std::vector<double> l_buf(checked_mul(tile_l, naux_));
+      pack_pairs(slots[2], slots[3], 0, m_right, r_buf.data());
+      for (std::size_t u0 = 0; u0 < m_left; u0 += tile_l) {
+        const std::size_t len_l = std::min(tile_l, m_left - u0);
+        pack_pairs(slots[0], slots[1], u0, len_l, l_buf.data());
+        tensor::cpu_gemm('N', 'T', len_l, m_right, naux_, l_buf.data(), r_buf.data(),
+                         output.data() + u0 * m_right);
+      }
+    } else {
+      // Tile both left and right panels within pack_budget, reserving scratch
+      // for the (tile_l x tile_r) GEMM output tile as well.
+      std::size_t tile_r =
+          std::min(m_right, std::max<std::size_t>(1, (pack_budget / 3) / row_bytes));
+      std::size_t tile_l =
+          std::min(m_left, std::max<std::size_t>(1, (pack_budget / 3) / row_bytes));
+      while (tile_l > 1 &&
+             checked_add(checked_mul(checked_add(tile_l, tile_r), row_bytes),
+                         checked_mul(checked_mul(tile_l, tile_r), sizeof(double))) > pack_budget) {
+        tile_l = std::max<std::size_t>(1, tile_l / 2);
+      }
+      while (tile_r > 1 &&
+             checked_add(checked_mul(checked_add(tile_l, tile_r), row_bytes),
+                         checked_mul(checked_mul(tile_l, tile_r), sizeof(double))) > pack_budget) {
+        tile_r = std::max<std::size_t>(1, tile_r / 2);
+      }
+      if (checked_add(checked_mul(checked_add(tile_l, tile_r), row_bytes),
+                      checked_mul(checked_mul(tile_l, tile_r), sizeof(double))) <= pack_budget) {
+        std::vector<double> l_buf(checked_mul(tile_l, naux_));
+        std::vector<double> r_buf(checked_mul(tile_r, naux_));
+        std::vector<double> c_buf(checked_mul(tile_l, tile_r));
+        for (std::size_t u0 = 0; u0 < m_left; u0 += tile_l) {
+          const std::size_t len_l = std::min(tile_l, m_left - u0);
+          pack_pairs(slots[0], slots[1], u0, len_l, l_buf.data());
+          for (std::size_t v0 = 0; v0 < m_right; v0 += tile_r) {
+            const std::size_t len_r = std::min(tile_r, m_right - v0);
+            pack_pairs(slots[2], slots[3], v0, len_r, r_buf.data());
+            tensor::cpu_gemm('N', 'T', len_l, len_r, naux_, l_buf.data(), r_buf.data(),
+                             c_buf.data());
+            for (std::size_t li = 0; li < len_l; ++li) {
+              std::copy_n(c_buf.data() + li * len_r, len_r,
+                          output.data() + (u0 + li) * m_right + v0);
+            }
+          }
         }
+      } else {
+        run_scalar_fallback();
+      }
+    }
+  } else {
+    run_scalar_fallback();
+  }
+  if (!std::all_of(output.begin(), output.end(), [](double value) { return std::isfinite(value); }))
+    throw std::runtime_error("nonfinite density-fitted MO block");
   return output;
 }
 
