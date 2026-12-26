@@ -803,9 +803,7 @@ class ArrayApiTracer:
     ) -> SymbolicArray:
         return ns.stack(tuple(self._as_vibe(a) for a in arrays), axis=axis)
 
-    def unstack(
-        self, x: object, /, *, axis: int = 0
-    ) -> tuple[SymbolicArray, ...]:
+    def unstack(self, x: object, /, *, axis: int = 0) -> tuple[SymbolicArray, ...]:
         v = self._as_vibe(x)
         ndim = len(v.shape)
         ax = axis if axis >= 0 else ndim + axis

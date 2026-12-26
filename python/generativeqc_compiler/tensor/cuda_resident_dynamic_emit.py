@@ -3703,7 +3703,9 @@ def emit_cuda_resident_dynamic_source(
             ):
                 continue
             is_gemm_in = bool(g_uses_c)
-            is_gemm_out = s_cand in fp16_gemm_outputs_elig and w_c >= 16 and (w_c % 4 == 0)
+            is_gemm_out = (
+                s_cand in fp16_gemm_outputs_elig and w_c >= 16 and (w_c % 4 == 0)
+            )
             is_wide_edge_act = sp_c.sym == "E" and w_c >= 64
             if is_gemm_in or is_gemm_out or is_wide_edge_act:
                 fp16_dyn_steps.add(s_cand)

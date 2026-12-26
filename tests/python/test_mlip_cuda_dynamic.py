@@ -790,7 +790,9 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
     b_tiny = tr_eg.register_input("b_tiny", (29, 32, 9), dtype="float32")
     w_e = np.ones((32, 32), dtype=np.float32) * 0.05
     with tr_eg.activate():
-        y_e = tr_eg.matmul(tr_eg.log1p(tr_eg.multiply(x_e, x_e)), tr_eg.asarray(w_e, dtype="float32"))
+        y_e = tr_eg.matmul(
+            tr_eg.log1p(tr_eg.multiply(x_e, x_e)), tr_eg.asarray(w_e, dtype="float32")
+        )
         y_tiny = tr_eg.matmul(a_tiny, b_tiny)
         parts = tr_eg.unstack(y_tiny, axis=1)
         assert len(parts) == 7
