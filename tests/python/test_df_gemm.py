@@ -213,3 +213,57 @@ def test_packing_preserves_runtime_work_and_bounded_tensor_ranks() -> None:
                 sum(_packed_matrix_gemm(n) is not None for n in packed.live_nodes) > 10
             )
         assert packed.logical_hash == pack_df_contractions(source).logical_hash
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_swapped_output_matrix_gemm_avoids_output_transpose(batch: bool) -> None:
+    """Swapped (batch, N, M) outputs emit B @ A directly with zero transposes."""
+    dimensions = {"q": 3, "i": 2, "j": 5, "k": 7}
+    prefix = "q" if batch else ""
+    left = _operand("left", prefix + "ik", dimensions)
+    right = _operand("right", prefix + "kj", dimensions)
+    expr = f"{prefix}ik,{prefix}kj->{prefix}ji"
+    source = Program({"product": einsum(expr, left, right, coefficient=Fraction(3, 5))})
+    packed = pack_df_contractions(source, allow_batch=batch)
+    assert not any(node.op == "transpose" for node in packed.live_nodes)
+    recipe = (_packed_batched_matrix_gemm if batch else _packed_matrix_gemm)(
+        packed.outputs["product"]
+    )
+    assert recipe is not None
+    rng = np.random.default_rng(2105)
+    feeds = {
+        "left": rng.normal(size=left.spec.shape),
+        "right": rng.normal(size=right.spec.shape),
+    }
+    np.testing.assert_allclose(
+        execute(packed, feeds).outputs["product"],
+        0.6 * np.einsum(expr, feeds["left"], feeds["right"]),
+        atol=2e-13,
+        rtol=0,
+    )
+
+
+def test_unavoidable_output_transpose_aligns_group_order_to_eliminate_input_pack() -> (
+    None
+):
+    """When output must be transposed anyway, align N to operand order to drop input pack."""
+    dimensions = {"a": 2, "b": 3, "c": 4, "d": 5, "k": 6}
+    left = _operand("left", "ak", dimensions)
+    right = _operand("right", "bcdk", dimensions)
+    # Output interleaves a (M) with (d, b, c) (N), so output transpose is required.
+    # Keeping N=(b, c, d) matches `right` directly with 0 input transpose (1 total).
+    expr = "ak,bcdk->dabc"
+    source = Program({"product": einsum(expr, left, right)})
+    packed = pack_df_contractions(source)
+    assert sum(node.op == "transpose" for node in packed.live_nodes) == 1
+    rng = np.random.default_rng(2106)
+    feeds = {
+        "left": rng.normal(size=left.spec.shape),
+        "right": rng.normal(size=right.spec.shape),
+    }
+    np.testing.assert_allclose(
+        execute(packed, feeds).outputs["product"],
+        np.einsum(expr, feeds["left"], feeds["right"]),
+        atol=2e-13,
+        rtol=0,
+    )

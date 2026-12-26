@@ -115,26 +115,34 @@ __device__ inline CartesianRangeResult<Scalar, PairedRanges> contracted_eri_cart
     result = {scalar<Scalar>(0.0), scalar<Scalar>(0.0)};
   else
     result = scalar<Scalar>(0.0);
-  for (std::int64_t a = batch.shell_primitive_offsets[shell_i];
-       a < batch.shell_primitive_offsets[shell_i + 1]; ++a) {
-    for (std::int64_t b = batch.shell_primitive_offsets[shell_j];
-         b < batch.shell_primitive_offsets[shell_j + 1]; ++b) {
-      for (std::int64_t c = batch.shell_primitive_offsets[shell_k];
-           c < batch.shell_primitive_offsets[shell_k + 1]; ++c) {
-        for (std::int64_t d = batch.shell_primitive_offsets[shell_l];
-             d < batch.shell_primitive_offsets[shell_l + 1]; ++d) {
-          const CoefficientScalar weight = angular_coefficient * batch.primitive_coefficients[a] *
-                                           batch.primitive_coefficients[b] *
-                                           batch.primitive_coefficients[c] *
-                                           batch.primitive_coefficients[d];
+  const std::int64_t a_begin = batch.shell_primitive_offsets[shell_i];
+  const std::int64_t a_end = batch.shell_primitive_offsets[shell_i + 1];
+  const std::int64_t b_begin = batch.shell_primitive_offsets[shell_j];
+  const std::int64_t b_end = batch.shell_primitive_offsets[shell_j + 1];
+  const std::int64_t c_begin = batch.shell_primitive_offsets[shell_k];
+  const std::int64_t c_end = batch.shell_primitive_offsets[shell_k + 1];
+  const std::int64_t d_begin = batch.shell_primitive_offsets[shell_l];
+  const std::int64_t d_end = batch.shell_primitive_offsets[shell_l + 1];
+  for (std::int64_t a = a_begin; a < a_end; ++a) {
+    const double exp_a = batch.primitive_exponents[a];
+    const CoefficientScalar weight_a = angular_coefficient * batch.primitive_coefficients[a];
+    for (std::int64_t b = b_begin; b < b_end; ++b) {
+      const double exp_b = batch.primitive_exponents[b];
+      const CoefficientScalar weight_ab = weight_a * batch.primitive_coefficients[b];
+      for (std::int64_t c = c_begin; c < c_end; ++c) {
+        const double exp_c = batch.primitive_exponents[c];
+        const CoefficientScalar weight_abc = weight_ab * batch.primitive_coefficients[c];
+        for (std::int64_t d = d_begin; d < d_end; ++d) {
+          const CoefficientScalar weight = weight_abc * batch.primitive_coefficients[d];
+          const double exp_d = batch.primitive_exponents[d];
           if constexpr (PairedRanges) {
             const auto values = primitive_eri_cartesian_shell_pairs<
                 FirstShellAngular, SecondShellAngular, ThirdShellAngular,
                 FourthShellAngular, Scalar, true>(
-                batch.primitive_exponents[a], first, angular_first,
-                batch.primitive_exponents[b], second, angular_second,
-                batch.primitive_exponents[c], third, angular_third,
-                batch.primitive_exponents[d], fourth, angular_fourth, range, omega,
+                exp_a, first, angular_first,
+                exp_b, second, angular_second,
+                exp_c, third, angular_third,
+                exp_d, fourth, angular_fourth, range, omega,
                 reachable_coulomb, hermite_convolution);
             result.full = result.full + weight * values.full;
             result.selected = result.selected + weight * values.selected;
@@ -143,25 +151,25 @@ __device__ inline CartesianRangeResult<Scalar, PairedRanges> contracted_eri_cart
                 result +
                 weight * primitive_eri_cartesian_shell_pairs<FirstShellAngular, SecondShellAngular,
                                                           ThirdShellAngular, FourthShellAngular>(
-                             batch.primitive_exponents[a], first, angular_first,
-                             batch.primitive_exponents[b], second, angular_second,
-                             batch.primitive_exponents[c], third, angular_third,
-                             batch.primitive_exponents[d], fourth, angular_fourth, range, omega,
+                             exp_a, first, angular_first,
+                             exp_b, second, angular_second,
+                             exp_c, third, angular_third,
+                             exp_d, fourth, angular_fourth, range, omega,
                              reachable_coulomb, hermite_convolution);
           } else if constexpr (MaximumAngular == 0) {
-            result = result + weight * primitive_eri(batch.primitive_exponents[a], first,
-                                                     batch.primitive_exponents[b], second,
-                                                     batch.primitive_exponents[c], third,
-                                                     batch.primitive_exponents[d], fourth);
+            result = result + weight * primitive_eri(exp_a, first,
+                                                     exp_b, second,
+                                                     exp_c, third,
+                                                     exp_d, fourth);
           } else {
             result =
                 result +
                 weight * primitive_eri_cartesian_shell_class<FirstShellAngular, SecondShellAngular,
                                                              ThirdShellAngular, FourthShellAngular>(
-                             batch.primitive_exponents[a], first, angular_first,
-                             batch.primitive_exponents[b], second, angular_second,
-                             batch.primitive_exponents[c], third, angular_third,
-                             batch.primitive_exponents[d], fourth, angular_fourth,
+                             exp_a, first, angular_first,
+                             exp_b, second, angular_second,
+                             exp_c, third, angular_third,
+                             exp_d, fourth, angular_fourth,
                              reachable_coulomb, hermite_convolution);
           }
         }
