@@ -1109,6 +1109,9 @@ def _emit_cpu_fused_group(
     needed_axes: set[int] = {
         ax for m in elem_members if m.op == "broadcast" for ax in m.attrs["axes"]
     }
+    for m in elem_members:
+        if m.op == "transpose":
+            needed_axes.update(range(len(m.attrs["axes"])))
 
     err_flags: list[tuple[str, str]] = []
     if "divide" in ops_present:
@@ -1180,6 +1183,14 @@ def _emit_cpu_fused_group(
                     [f"aot_c{a}" for a in axes], b_src.spec, shape_spec
                 )
                 lines.append(f"      const double {v} = {names[b_src]}[{src_idx}];")
+        elif mop == "transpose":
+            t_src = member.inputs[0]
+            axes = tuple(member.attrs["axes"])
+            src_coords = [""] * len(axes)
+            for out_ax, src_ax in enumerate(axes):
+                src_coords[src_ax] = f"aot_c{out_ax}"
+            src_idx = _flat_coords_expr(src_coords, t_src.spec, shape_spec)
+            lines.append(f"      const double {v} = {names[t_src]}[{src_idx}];")
         elif mop == "stop_gradient":
             lines.append(f"      const double {v} = {_ref(member.inputs[0])};")
         elif mop == "add":
@@ -1293,10 +1304,13 @@ def _emit_cuda_fused_group(
     iter_spec = group.root.inputs[0].spec if is_reduce else group.root.spec
     elem_members = group.members[:-1] if is_reduce else group.members
     iter_size = _spec_size(iter_spec, shape_spec, checked=True)
-    need_dims = group.has_nonscalar_broadcast
+    need_dims = group.has_indexed_view
     needed_axes: set[int] = {
         ax for m in elem_members if m.op == "broadcast" for ax in m.attrs["axes"]
     }
+    for m in elem_members:
+        if m.op == "transpose":
+            needed_axes.update(range(len(m.attrs["axes"])))
 
     kname = f"{fn_name}_kf{node_idx}"
     if residual_add is not None:
@@ -1374,6 +1388,14 @@ def _emit_cuda_fused_group(
                 kbody.append(
                     f"{indent}const double {v} = a{ext_index[b_src]}[{src_idx}];"
                 )
+        elif mop == "transpose":
+            t_src = member.inputs[0]
+            axes = tuple(member.attrs["axes"])
+            src_coords = [""] * len(axes)
+            for out_ax, src_ax in enumerate(axes):
+                src_coords[src_ax] = f"aot_c{out_ax}"
+            src_idx = _flat_coords_expr(src_coords, t_src.spec, shape_spec)
+            kbody.append(f"{indent}const double {v} = a{ext_index[t_src]}[{src_idx}];")
         elif mop == "stop_gradient":
             kbody.append(f"{indent}const double {v} = {_ref(member.inputs[0])};")
         elif mop == "add":

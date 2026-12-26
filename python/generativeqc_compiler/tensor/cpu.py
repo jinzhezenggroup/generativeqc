@@ -1307,6 +1307,10 @@ def _emit_prepared_cpu(
                                     b_src, var_map_offsets[f"b_{m_idx}"]
                                 )
                         continue
+                    if member.op == "transpose":
+                        t_src = member.inputs[0]
+                        local_val[member] = read(t_src, var_map_offsets[f"t_{m_idx}"])
+                        continue
                     if member.op == "add":
                         terms = _add_terms_expr(
                             member, [_val(c) for c in member.inputs]
@@ -1391,10 +1395,15 @@ def _emit_prepared_cpu(
                 for m_idx, member in enumerate(group.members)
                 if _needs_b_track(member)
             ]
-            if tracked_broadcasts and iter_shape:
+            tracked_transposes = [
+                (m_idx, member)
+                for m_idx, member in enumerate(group.members)
+                if member.op == "transpose"
+            ]
+            if (tracked_broadcasts or tracked_transposes) and iter_shape:
                 out_strides = _shape_strides(iter_shape)
                 need_z = not is_full_red or any(
-                    member.op not in ("broadcast", "constant")
+                    member.op not in ("broadcast", "constant", "transpose")
                     and any(
                         c not in group.absorbed and not _is_inline_const(c)
                         for c in member.inputs
@@ -1411,6 +1420,11 @@ def _emit_prepared_cpu(
                     for src_axis, out_axis in enumerate(member.attrs["axes"]):
                         lvl_strides[out_axis] += src_strides[src_axis]
                     tracked.append((f"b_{m_idx}", "0", lvl_strides))
+                for m_idx, member in tracked_transposes:
+                    t_src = member.inputs[0]
+                    src_strides = _shape_strides(t_src.spec.shape)
+                    lvl_strides = [src_strides[ax] for ax in member.attrs["axes"]]
+                    tracked.append((f"t_{m_idx}", "0", lvl_strides))
                 lines.extend(
                     _emit_strided_loops(
                         iter_shape, tracked, _emit_fused_body, indent="    "

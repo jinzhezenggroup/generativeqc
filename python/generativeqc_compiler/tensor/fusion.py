@@ -98,6 +98,13 @@ class FusedElementwiseGroup:
             m.op == "broadcast" and bool(m.attrs.get("axes", ())) for m in self.members
         )
 
+    @property
+    def has_indexed_view(self) -> bool:
+        """Return True when any absorbed broadcast or transpose requires coordinates."""
+        return self.has_nonscalar_broadcast or any(
+            m.op == "transpose" for m in self.members
+        )
+
 
 @dataclass(frozen=True)
 class ElementwiseFusionPlan:
@@ -219,6 +226,11 @@ def plan_elementwise_fusion(
             cur = nxt
         return False
 
+    def _same_domains(left: tuple[Any, ...], right: tuple[Any, ...]) -> bool:
+        return len(left) == len(right) and all(
+            a.domain == b.domain for a, b in zip(left, right, strict=True)
+        )
+
     def _is_eligible_constant_broadcast(node: Node) -> bool:
         """Return True when ``node`` is a broadcast of a uniform constant whose
         every consumer is an eligible fusible elementwise root.
@@ -235,7 +247,7 @@ def plan_elementwise_fusion(
             _is_fusible_root(c)
             and not _reaches_droppable_reduce(c)
             and c.spec.dtype == storage_dtype
-            and node.spec.indices == c.spec.indices
+            and _same_domains(node.spec.indices, c.spec.indices)
             for c in cons
         )
 
@@ -275,7 +287,7 @@ def plan_elementwise_fusion(
                 and not _reaches_droppable_reduce(c)
                 and c.spec.dtype == storage_dtype
                 and (
-                    candidate.spec.indices == c.spec.indices
+                    _same_domains(candidate.spec.indices, c.spec.indices)
                     or not candidate.spec.indices
                 )
                 for c in cons
@@ -318,17 +330,33 @@ def plan_elementwise_fusion(
         if src.spec.symmetries:
             return False
         if _is_uniform_constant(src):
-            return src.spec.indices == target_indices or not src.spec.indices
+            return (
+                _same_domains(src.spec.indices, target_indices) or not src.spec.indices
+            )
         if src.op == "broadcast":
             return (
-                src.spec.indices == target_indices
+                _same_domains(src.spec.indices, target_indices)
                 and len(src.inputs) == 1
+                and src.inputs[0].spec.dtype == target_dtype
+                and not src.inputs[0].spec.symmetries
+            )
+        if src.op == "transpose":
+            # Absorb single-use innermost-contiguous transposes (axes[-1] == rank - 1),
+            # such as (1, 0, 2, 3) antisymmetrizations: consecutive output elements
+            # map to consecutive source elements, yielding 100% coalesced GPU loads
+            # and unit-stride CPU SIMD inner loops without materializing a scratch buffer.
+            axes = tuple(src.attrs["axes"])
+            return (
+                _same_domains(src.spec.indices, target_indices)
+                and len(src.inputs) == 1
+                and len(axes) >= 2
+                and axes[-1] == len(axes) - 1
                 and src.inputs[0].spec.dtype == target_dtype
                 and not src.inputs[0].spec.symmetries
             )
         if src.op not in allowed:
             return False
-        return src.spec.indices == target_indices
+        return _same_domains(src.spec.indices, target_indices)
 
     def _producer_subgraph(
         src: Node,
@@ -352,6 +380,10 @@ def plan_elementwise_fusion(
             ):
                 return ((b_src, src), (), 0, (b_src, src))
             return ((src,), (b_src,), 0, (src,))
+        if src.op == "transpose":
+            # Keep the transpose's source materialized so upstream ops are never
+            # recomputed across permuted reads; pure index views add zero depth.
+            return ((src,), (src.inputs[0],), 0, (src,))
         return (
             node_members.get(src, (src,)),
             node_externals.get(src, ()),
