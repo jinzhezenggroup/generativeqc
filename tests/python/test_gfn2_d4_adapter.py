@@ -70,6 +70,7 @@ def adapter(tmp_path_factory: pytest.TempPathFactory, native_cxx: object) -> Pat
         "hotloop_shared_parity",
         "per_system_cache_replay",
         "per_system_failure_atomic",
+        "combined_atm_and_gradient",
         "success",
     ],
 )

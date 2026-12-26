@@ -436,18 +436,62 @@ generativeqc_xtb_status_t evaluate_restricted_gfn2_energy_forces_cpu(
     return status;
   }
 
-  std::copy_n(input.scc_energies, static_cast<std::size_t>(batch), workspace.energy_scratch);
-  double* repulsion_gradient = nullptr;
   if (force_requested) {
+    // Validate all force outputs, stationary inputs, scratch extents, and
+    // finiteness up front so invalid arguments never mutate diagnostic outputs
+    // (such as components.repulsion) or perform wasted repulsion/D4 work.
+    if (qm_forces == nullptr) {
+      error =
+          "QM force output is required whenever force diagnostics or point forces are requested";
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
     if (!valid_scratch(workspace.total_gradient, workspace.coordinate_elements, coordinates) ||
         !valid_scratch(workspace.component_gradient, workspace.coordinate_elements, coordinates) ||
         !valid_scratch(workspace.force_scratch, workspace.coordinate_elements, coordinates)) {
       error = "restricted GFN2 force scratch is missing or too small";
       return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
     }
+    if (input.coordination_numbers == nullptr || input.overlap == nullptr ||
+        input.density == nullptr || input.energy_weighted_density == nullptr ||
+        input.shell_charges == nullptr || input.atomic_charges == nullptr ||
+        input.atomic_dipoles == nullptr || input.atomic_quadrupoles == nullptr ||
+        input.scalar_shell_potentials == nullptr || input.atomic_dipole_potentials == nullptr ||
+        input.atomic_quadrupole_potentials == nullptr || input.geometry_generation == 0u) {
+      error = "restricted stationary force inputs are incomplete";
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+    if (!valid_scratch(workspace.overlap_adjoint, workspace.overlap_adjoint_elements, matrix) ||
+        !valid_scratch(workspace.dipole_adjoint, workspace.dipole_adjoint_elements, matrix * 3) ||
+        !valid_scratch(workspace.quadrupole_adjoint, workspace.quadrupole_adjoint_elements,
+                       matrix * 6) ||
+        !valid_scratch(workspace.coordination_adjoint, workspace.coordination_adjoint_elements,
+                       atoms) ||
+        workspace.integral_workspace == nullptr ||
+        workspace.integral_workspace_size < integrals.workspace_size_bytes) {
+      error = "restricted stationary adjoint or integral scratch is missing or too small";
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+    if (!finite_array(input.coordination_numbers, static_cast<std::size_t>(atoms)) ||
+        !finite_array(input.overlap, static_cast<std::size_t>(matrix)) ||
+        !finite_array(input.density, static_cast<std::size_t>(matrix)) ||
+        !finite_array(input.energy_weighted_density, static_cast<std::size_t>(matrix)) ||
+        (has_unrestricted_system &&
+         (!finite_array(input.spin_density, static_cast<std::size_t>(matrix)) ||
+          !finite_array(input.spin_scalar_shell_potentials, static_cast<std::size_t>(shells)))) ||
+        !finite_array(input.shell_charges, static_cast<std::size_t>(shells)) ||
+        !finite_array(input.atomic_charges, static_cast<std::size_t>(atoms)) ||
+        !finite_array(input.atomic_dipoles, static_cast<std::size_t>(atoms) * 3u) ||
+        !finite_array(input.atomic_quadrupoles, static_cast<std::size_t>(atoms) * 6u) ||
+        !finite_array(input.scalar_shell_potentials, static_cast<std::size_t>(shells)) ||
+        !finite_array(input.atomic_dipole_potentials, static_cast<std::size_t>(atoms) * 3u) ||
+        !finite_array(input.atomic_quadrupole_potentials, static_cast<std::size_t>(atoms) * 6u)) {
+      error = "restricted stationary force inputs contain NaN or infinity";
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
   }
 
-  repulsion_gradient = force_requested ? workspace.force_scratch : nullptr;
+  std::copy_n(input.scc_energies, static_cast<std::size_t>(batch), workspace.energy_scratch);
+  double* repulsion_gradient = force_requested ? workspace.force_scratch : nullptr;
   if (force_requested) {
     std::fill_n(repulsion_gradient, static_cast<std::size_t>(coordinates), 0.0);
   }
@@ -464,15 +508,7 @@ generativeqc_xtb_status_t evaluate_restricted_gfn2_energy_forces_cpu(
                       static_cast<std::size_t>(coordinates));
   }
 
-  if (d4 != nullptr) {
-    status = evaluate_d4_atm_cpu(*d4, *d4_cache, input.positions, input.atomic_charges,
-                                 workspace.component_energy_scratch, workspace.d4_workspace, error);
-    if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
-      return status;
-    }
-  }
-
-  if (d4 != nullptr) {
+  const auto accumulate_d4_atm_energies = [&]() -> generativeqc_xtb_status_t {
     for (std::int64_t system = 0; system < batch; ++system) {
       double updated = 0.0;
       if (!::generativeqc::xtb::generated::accumulate_gfn2_component_energy(
@@ -483,53 +519,25 @@ generativeqc_xtb_status_t evaluate_restricted_gfn2_energy_forces_cpu(
       }
       workspace.energy_scratch[system] = updated;
     }
-  }
+    return GENERATIVEQC_XTB_STATUS_SUCCESS;
+  };
 
   if (!force_requested) {
+    if (d4 != nullptr) {
+      status =
+          evaluate_d4_atm_cpu(*d4, *d4_cache, input.positions, input.atomic_charges,
+                              workspace.component_energy_scratch, workspace.d4_workspace, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+        return status;
+      }
+      status = accumulate_d4_atm_energies();
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+        return status;
+      }
+    }
     std::copy_n(workspace.energy_scratch, static_cast<std::size_t>(batch), energies);
     error.clear();
     return GENERATIVEQC_XTB_STATUS_SUCCESS;
-  }
-  if (qm_forces == nullptr) {
-    error = "QM force output is required whenever force diagnostics or point forces are requested";
-    return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
-  }
-  if (input.coordination_numbers == nullptr || input.overlap == nullptr ||
-      input.density == nullptr || input.energy_weighted_density == nullptr ||
-      input.shell_charges == nullptr || input.atomic_charges == nullptr ||
-      input.atomic_dipoles == nullptr || input.atomic_quadrupoles == nullptr ||
-      input.scalar_shell_potentials == nullptr || input.atomic_dipole_potentials == nullptr ||
-      input.atomic_quadrupole_potentials == nullptr || input.geometry_generation == 0u) {
-    error = "restricted stationary force inputs are incomplete";
-    return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
-  }
-  if (!valid_scratch(workspace.overlap_adjoint, workspace.overlap_adjoint_elements, matrix) ||
-      !valid_scratch(workspace.dipole_adjoint, workspace.dipole_adjoint_elements, matrix * 3) ||
-      !valid_scratch(workspace.quadrupole_adjoint, workspace.quadrupole_adjoint_elements,
-                     matrix * 6) ||
-      !valid_scratch(workspace.coordination_adjoint, workspace.coordination_adjoint_elements,
-                     atoms) ||
-      workspace.integral_workspace == nullptr ||
-      workspace.integral_workspace_size < integrals.workspace_size_bytes) {
-    error = "restricted stationary adjoint or integral scratch is missing or too small";
-    return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
-  }
-  if (!finite_array(input.coordination_numbers, static_cast<std::size_t>(atoms)) ||
-      !finite_array(input.overlap, static_cast<std::size_t>(matrix)) ||
-      !finite_array(input.density, static_cast<std::size_t>(matrix)) ||
-      !finite_array(input.energy_weighted_density, static_cast<std::size_t>(matrix)) ||
-      (has_unrestricted_system &&
-       (!finite_array(input.spin_density, static_cast<std::size_t>(matrix)) ||
-        !finite_array(input.spin_scalar_shell_potentials, static_cast<std::size_t>(shells)))) ||
-      !finite_array(input.shell_charges, static_cast<std::size_t>(shells)) ||
-      !finite_array(input.atomic_charges, static_cast<std::size_t>(atoms)) ||
-      !finite_array(input.atomic_dipoles, static_cast<std::size_t>(atoms) * 3u) ||
-      !finite_array(input.atomic_quadrupoles, static_cast<std::size_t>(atoms) * 6u) ||
-      !finite_array(input.scalar_shell_potentials, static_cast<std::size_t>(shells)) ||
-      !finite_array(input.atomic_dipole_potentials, static_cast<std::size_t>(atoms) * 3u) ||
-      !finite_array(input.atomic_quadrupole_potentials, static_cast<std::size_t>(atoms) * 6u)) {
-    error = "restricted stationary force inputs contain NaN or infinity";
-    return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
   }
 
   std::fill_n(workspace.total_gradient, static_cast<std::size_t>(coordinates), 0.0);
@@ -623,32 +631,54 @@ generativeqc_xtb_status_t evaluate_restricted_gfn2_energy_forces_cpu(
                 static_cast<std::size_t>(coordinates));
 
   if (d4 != nullptr) {
-    std::fill_n(workspace.component_gradient, static_cast<std::size_t>(coordinates), 0.0);
+    // Evaluate ATM energy together with the D4 gradient(s) so production force
+    // calls compute D4 coordination numbers, two-body terms, and O(N^3) ATM
+    // triplets once instead of three separate passes.
+    if (components.d4_two_body == nullptr && components.d4_atm == nullptr) {
+      std::fill_n(workspace.component_gradient, static_cast<std::size_t>(coordinates), 0.0);
+      status = evaluate_d4_atm_and_gradient_cpu(
+          *d4, *d4_cache, input.positions, input.atomic_charges,
+          /*include_two_body_gradient=*/true, workspace.component_energy_scratch,
+          workspace.component_gradient, workspace.d4_workspace, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+        return status;
+      }
+      status = accumulate_d4_atm_energies();
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+        return status;
+      }
+      add_component(workspace.component_gradient, workspace.total_gradient,
+                    static_cast<std::size_t>(coordinates));
+    } else {
+      std::fill_n(workspace.component_gradient, static_cast<std::size_t>(coordinates), 0.0);
+      status =
+          add_d4_two_body_gradient_cpu(*d4, *d4_cache, input.positions, input.atomic_charges,
+                                       workspace.component_gradient, workspace.d4_workspace, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+        return status;
+      }
+      publish_component(workspace.component_gradient, components.d4_two_body,
+                        static_cast<std::size_t>(coordinates));
+      add_component(workspace.component_gradient, workspace.total_gradient,
+                    static_cast<std::size_t>(coordinates));
 
-    status =
-        add_d4_two_body_gradient_cpu(*d4, *d4_cache, input.positions, input.atomic_charges,
-                                     workspace.component_gradient, workspace.d4_workspace, error);
-
-    if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
-      return status;
+      std::fill_n(workspace.component_gradient, static_cast<std::size_t>(coordinates), 0.0);
+      status = evaluate_d4_atm_and_gradient_cpu(
+          *d4, *d4_cache, input.positions, input.atomic_charges,
+          /*include_two_body_gradient=*/false, workspace.component_energy_scratch,
+          workspace.component_gradient, workspace.d4_workspace, error);
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+        return status;
+      }
+      status = accumulate_d4_atm_energies();
+      if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+        return status;
+      }
+      publish_component(workspace.component_gradient, components.d4_atm,
+                        static_cast<std::size_t>(coordinates));
+      add_component(workspace.component_gradient, workspace.total_gradient,
+                    static_cast<std::size_t>(coordinates));
     }
-    publish_component(workspace.component_gradient, components.d4_two_body,
-                      static_cast<std::size_t>(coordinates));
-    add_component(workspace.component_gradient, workspace.total_gradient,
-                  static_cast<std::size_t>(coordinates));
-
-    std::fill_n(workspace.component_gradient, static_cast<std::size_t>(coordinates), 0.0);
-
-    status = add_d4_atm_gradient_cpu(*d4, *d4_cache, input.positions, input.atomic_charges,
-                                     workspace.component_gradient, workspace.d4_workspace, error);
-
-    if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
-      return status;
-    }
-    publish_component(workspace.component_gradient, components.d4_atm,
-                      static_cast<std::size_t>(coordinates));
-    add_component(workspace.component_gradient, workspace.total_gradient,
-                  static_cast<std::size_t>(coordinates));
   }
 
   if (external_enabled) {

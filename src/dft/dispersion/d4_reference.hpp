@@ -269,23 +269,27 @@ GENERATIVEQC_D4_HD inline D4Status evaluate_d4_fixed_charge_impl(
         cn[j] += cv;
       }
     }
-  weights(n, z, cn, q, p, t, w, wc, wq);
   double e2 = 0.0, e3 = 0.0;
-  for (int i = 1; i < n; ++i)
-    for (int j = 0; j < i; ++j) {
-      double v[3];
-      const double r2 = distance2(xyz, i, j, v);
-      if (sqrt(r2) > p.pair_cutoff) continue;
-      const auto c = coefficient(i, j, z, t, w, wc, wq);
-      const auto damping = math::pair_damping(t.elements[z[i] - 1], t.elements[z[j] - 1], r2, p.s6,
-                                              p.s8, p.a1, p.a2);
-      e2 -= c.c6 * damping.value;
-      d[i] -= c.qi * damping.value;
-      d[j] -= c.qj * damping.value;
-      adj[i] -= c.ci * damping.value;
-      adj[j] -= c.cj * damping.value;
-      add_pair_gradient(i, j, v, -c.c6 * damping.derivative, g);
-    }
+  // Skip charge-dependent two-body pair work when both s6 and s8 are zero
+  // (e.g., ATM-only evaluation). Pair-distance validation already ran above.
+  if (p.s6 != 0.0 || p.s8 != 0.0) {
+    weights(n, z, cn, q, p, t, w, wc, wq);
+    for (int i = 1; i < n; ++i)
+      for (int j = 0; j < i; ++j) {
+        double v[3];
+        const double r2 = distance2(xyz, i, j, v);
+        if (sqrt(r2) > p.pair_cutoff) continue;
+        const auto c = coefficient(i, j, z, t, w, wc, wq);
+        const auto damping = math::pair_damping(t.elements[z[i] - 1], t.elements[z[j] - 1], r2,
+                                                p.s6, p.s8, p.a1, p.a2);
+        e2 -= c.c6 * damping.value;
+        d[i] -= c.qi * damping.value;
+        d[j] -= c.qj * damping.value;
+        adj[i] -= c.ci * damping.value;
+        adj[j] -= c.cj * damping.value;
+        add_pair_gradient(i, j, v, -c.c6 * damping.derivative, g);
+      }
+  }
   // ATM uses zero-charge reference weights, independently of input charges.
   if (p.s9 != 0.0) {
     weights(n, z, cn, nullptr, p, t, w, wc, wq);

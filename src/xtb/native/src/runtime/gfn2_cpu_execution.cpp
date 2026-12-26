@@ -118,7 +118,7 @@ class AlignedBuffer {
 };
 
 generativeqc_xtb_status_t allocate(AlignedBuffer& buffer, std::size_t bytes, const char* purpose,
-                             std::string& error) {
+                                   std::string& error) {
   if (buffer.allocate(bytes)) {
     return GENERATIVEQC_XTB_STATUS_SUCCESS;
   }
@@ -197,10 +197,9 @@ bool valid_host_output_buffer(const generativeqc_xtb_buffer_t& buffer, std::size
   return buffer.size_bytes >= elements * element_size;
 }
 
-generativeqc_xtb_status_t validate_host_descriptors(const generativeqc_xtb_batch_t& batch,
-                                                    const generativeqc_xtb_compute_options_t& options,
-                                                    const generativeqc_xtb_batch_result_t& result,
-                                                    std::string& error) {
+generativeqc_xtb_status_t validate_host_descriptors(
+    const generativeqc_xtb_batch_t& batch, const generativeqc_xtb_compute_options_t& options,
+    const generativeqc_xtb_batch_result_t& result, std::string& error) {
   if (batch.batch_size < 1 || batch.total_atoms < batch.batch_size) {
     error = "CPU GFN2 batch has invalid batch_size or total_atoms";
     return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
@@ -429,7 +428,6 @@ struct SystemExecution {
   std::vector<double> d4_coordination;
   D4GeometryCache d4_cache;
 
-
   AlignedBuffer wavefunction_storage;
   WavefunctionView wavefunction;
   AlignedBuffer overlap_cache_storage;
@@ -612,11 +610,10 @@ generativeqc_xtb_status_t SystemExecution::build(std::string& error) {
     status = make_d4_plan(1, atoms, atom_offsets.data(), key.atomic_numbers.data(), d4, error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
   }
-  status =
-      make_scc_driver_plan(wavefunction_layout, mulliken, es2, es3, aes2, eigensolver, mixer,
-                           d4_enabled ? &d4 : nullptr, nullptr,
-                           static_cast<std::uint64_t>(key.maximum_iterations),
-                           key.electronic_temperature, key.energy_tolerance, driver, error);
+  status = make_scc_driver_plan(wavefunction_layout, mulliken, es2, es3, aes2, eigensolver, mixer,
+                                d4_enabled ? &d4 : nullptr, nullptr,
+                                static_cast<std::uint64_t>(key.maximum_iterations),
+                                key.electronic_temperature, key.energy_tolerance, driver, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
 
   const std::size_t atom_count = static_cast<std::size_t>(atoms);
@@ -761,8 +758,7 @@ generativeqc_xtb_status_t SystemExecution::reset_fresh_scc_state(std::string& er
 }
 
 generativeqc_xtb_status_t SystemExecution::refresh_geometry(const CpuLinearAlgebraBackend& backend,
-                                                            bool use_warm_scc,
-                                                            std::string& error) {
+                                                            bool use_warm_scc, std::string& error) {
   ++geometry_generation;
   if (geometry_generation == 0u) {
     geometry_generation = 1u;
@@ -811,7 +807,8 @@ generativeqc_xtb_status_t SystemExecution::refresh_geometry(const CpuLinearAlgeb
     std::copy(warm_checkpoint.dipole.begin(), warm_checkpoint.dipole.end(), wavefunction.dipole);
     std::copy(warm_checkpoint.quadrupole.begin(), warm_checkpoint.quadrupole.end(),
               wavefunction.quadrupole);
-    status = initialize_scc_driver_state_cpu(driver, wavefunction, mixer_state, driver_state, error);
+    status =
+        initialize_scc_driver_state_cpu(driver, wavefunction, mixer_state, driver_state, error);
   } else {
     status = reset_fresh_scc_state(error);
   }
@@ -832,11 +829,11 @@ generativeqc_xtb_status_t SystemExecution::refresh_geometry(const CpuLinearAlgeb
 }
 
 generativeqc_xtb_status_t SystemExecution::run_scc(const CpuLinearAlgebraBackend& backend,
-                                             std::string& error) {
+                                                   std::string& error) {
   generativeqc_xtb_status_t terminal_status = GENERATIVEQC_XTB_STATUS_SUCCESS;
-  const unsigned iteration_budget = static_cast<unsigned>(std::min<std::uint64_t>(
-      driver.maximum_iterations(),
-      static_cast<std::uint64_t>(std::numeric_limits<unsigned>::max())));
+  const unsigned iteration_budget = static_cast<unsigned>(
+      std::min<std::uint64_t>(driver.maximum_iterations(),
+                              static_cast<std::uint64_t>(std::numeric_limits<unsigned>::max())));
 
   generativeqc::solver::run_bounded_iterations(iteration_budget, [&](unsigned) {
     if (driver_state.converged[0] != 0u ||
@@ -846,8 +843,7 @@ generativeqc_xtb_status_t SystemExecution::run_scc(const CpuLinearAlgebraBackend
     terminal_status =
         iterate_scc_driver_batch_cpu(driver, geometry, backend, overlap_cache, wavefunction,
                                      mixer_state, driver_state, driver_workspace, error);
-    return terminal_status == GENERATIVEQC_XTB_STATUS_SUCCESS &&
-           driver_state.converged[0] == 0u &&
+    return terminal_status == GENERATIVEQC_XTB_STATUS_SUCCESS && driver_state.converged[0] == 0u &&
            driver_state.system_statuses[0] == GENERATIVEQC_XTB_STATUS_SUCCESS;
   });
 
@@ -920,15 +916,11 @@ generativeqc_xtb_status_t SystemExecution::refresh_stationary_potentials(std::st
   return GENERATIVEQC_XTB_STATUS_SUCCESS;
 }
 
-generativeqc_xtb_status_t SystemExecution::infer(const CpuLinearAlgebraBackend& backend,
-                                                 const double* input_positions,
-                                                 std::uint32_t compute_flags, bool warm_requested,
-                                                 bool allow_fallback, bool update_checkpoint,
-                                                 bool workspace_reused, bool had_prior_topology,
-                                                 SystemOutput& output, bool& warm_used,
-                                                 bool& warm_fallback,
-                                                 Gfn2SccDisposition& disposition,
-                                                 std::string& error) {
+generativeqc_xtb_status_t SystemExecution::infer(
+    const CpuLinearAlgebraBackend& backend, const double* input_positions,
+    std::uint32_t compute_flags, bool warm_requested, bool allow_fallback, bool update_checkpoint,
+    bool workspace_reused, bool had_prior_topology, SystemOutput& output, bool& warm_used,
+    bool& warm_fallback, Gfn2SccDisposition& disposition, std::string& error) {
   std::copy_n(input_positions, positions.size(), positions.data());
   warm_used = false;
   warm_fallback = false;
@@ -993,56 +985,61 @@ generativeqc_xtb_status_t SystemExecution::infer(const CpuLinearAlgebraBackend& 
     return GENERATIVEQC_XTB_STATUS_SUCCESS;
   }
 
-  status = refresh_stationary_potentials(error);
-  if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+  const bool need_qm_forces = (compute_flags & GENERATIVEQC_XTB_COMPUTE_FORCES) != 0u;
+  if (need_qm_forces) {
+    // Stationary potentials and spin-summed density matrices are only consumed
+    // by analytic force assembly; energy-only calls already have the final SCC
+    // free energy in driver_state.free_energies.
+    status = refresh_stationary_potentials(error);
+    if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
 
-  const std::size_t matrix_elements = stationary_density.size();
-  if (key.spin_channels == 1) {
-    std::copy_n(wavefunction.density, matrix_elements, stationary_density.data());
-    std::copy_n(wavefunction.energy_weighted_density, matrix_elements,
-                stationary_energy_weighted_density.data());
-  } else {
-    const double* alpha_density = wavefunction.density;
-    const double* beta_density = wavefunction.density + matrix_elements;
-    const double* alpha_weighted = wavefunction.energy_weighted_density;
-    const double* beta_weighted = wavefunction.energy_weighted_density + matrix_elements;
-    for (std::size_t element = 0u; element < matrix_elements; ++element) {
-      const double total_density = alpha_density[element] + beta_density[element];
-      const double spin_density = alpha_density[element] - beta_density[element];
-      const double total_weighted = alpha_weighted[element] + beta_weighted[element];
-      if (!std::isfinite(total_density) || !std::isfinite(spin_density) ||
-          !std::isfinite(total_weighted)) {
-        error = "unrestricted stationary density reduction overflowed";
-        return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+    const std::size_t matrix_elements = stationary_density.size();
+    if (key.spin_channels == 1) {
+      std::copy_n(wavefunction.density, matrix_elements, stationary_density.data());
+      std::copy_n(wavefunction.energy_weighted_density, matrix_elements,
+                  stationary_energy_weighted_density.data());
+    } else {
+      const double* alpha_density = wavefunction.density;
+      const double* beta_density = wavefunction.density + matrix_elements;
+      const double* alpha_weighted = wavefunction.energy_weighted_density;
+      const double* beta_weighted = wavefunction.energy_weighted_density + matrix_elements;
+      for (std::size_t element = 0u; element < matrix_elements; ++element) {
+        const double total_density = alpha_density[element] + beta_density[element];
+        const double spin_density = alpha_density[element] - beta_density[element];
+        const double total_weighted = alpha_weighted[element] + beta_weighted[element];
+        if (!std::isfinite(total_density) || !std::isfinite(spin_density) ||
+            !std::isfinite(total_weighted)) {
+          error = "unrestricted stationary density reduction overflowed";
+          return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+        }
+        stationary_density[element] = total_density;
+        stationary_spin_density[element] = spin_density;
+        stationary_energy_weighted_density[element] = total_weighted;
       }
-      stationary_density[element] = total_density;
-      stationary_spin_density[element] = spin_density;
-      stationary_energy_weighted_density[element] = total_weighted;
     }
   }
 
-  const bool need_qm_forces = (compute_flags & GENERATIVEQC_XTB_COMPUTE_FORCES) != 0u;
   output.forces.assign(need_qm_forces ? positions.size() : 0u, 0.0);
   const RestrictedGfn2StationaryInput input{
       positions.data(),
-      coordination_numbers.data(),
+      need_qm_forces ? coordination_numbers.data() : nullptr,
       geometry_generation,
-      overlap.data(),
-      stationary_density.data(),
-      stationary_energy_weighted_density.data(),
-      wavefunction.qsh,
+      need_qm_forces ? overlap.data() : nullptr,
+      need_qm_forces ? stationary_density.data() : nullptr,
+      need_qm_forces ? stationary_energy_weighted_density.data() : nullptr,
+      need_qm_forces ? wavefunction.qsh : nullptr,
       wavefunction.qat,
-      wavefunction.dipole,
-      wavefunction.quadrupole,
-      scalar_shell_potential.data(),
-      dipole_potential.data(),
-      quadrupole_potential.data(),
+      need_qm_forces ? wavefunction.dipole : nullptr,
+      need_qm_forces ? wavefunction.quadrupole : nullptr,
+      need_qm_forces ? scalar_shell_potential.data() : nullptr,
+      need_qm_forces ? dipole_potential.data() : nullptr,
+      need_qm_forces ? quadrupole_potential.data() : nullptr,
       driver_state.free_energies,
       nullptr,
       nullptr,
       nullptr,
-      key.spin_channels == 2 ? stationary_spin_density.data() : nullptr,
-      key.spin_channels == 2 ? stationary_spin_shell_potential.data() : nullptr,
+      (need_qm_forces && key.spin_channels == 2) ? stationary_spin_density.data() : nullptr,
+      (need_qm_forces && key.spin_channels == 2) ? stationary_spin_shell_potential.data() : nullptr,
   };
   RestrictedGfn2ForceWorkspace composer_workspace = force_workspace;
   if (!d4_enabled) {
@@ -1211,17 +1208,15 @@ struct Gfn2CpuExecutionCache::Impl {
     }
 
     const bool default_warm = job.options.scc_start_mode == GENERATIVEQC_XTB_SCC_START_WARM;
-    const bool warm_requested =
-        (job.control != nullptr && !job.control->warm_start_mask.empty())
-            ? (job.control->warm_start_mask[index] != 0u)
-            : default_warm;
+    const bool warm_requested = (job.control != nullptr && !job.control->warm_start_mask.empty())
+                                    ? (job.control->warm_start_mask[index] != 0u)
+                                    : default_warm;
     const bool allow_fallback = job.control == nullptr || job.control->allow_warm_fallback;
     const bool update_checkpoint =
         job.control == nullptr
             ? true
-            : (!job.control->update_warm_mask.empty()
-                   ? (job.control->update_warm_mask[index] != 0u)
-                   : job.control->update_warm_checkpoints);
+            : (!job.control->update_warm_mask.empty() ? (job.control->update_warm_mask[index] != 0u)
+                                                      : job.control->update_warm_checkpoints);
     const bool reused = owner.workspace_reused[index] != 0u;
 
     const std::int64_t atom_begin = request.atom_offsets[index];
@@ -1398,7 +1393,6 @@ generativeqc_xtb_status_t execute_restricted_gfn2_cpu(
   }
 }
 
-
 generativeqc_xtb_status_t copy_restricted_gfn2_orbital_snapshot_cpu(
     Gfn2CpuExecutionCache& cache, Gfn2CpuOrbitalSnapshot& snapshot, std::string& error) {
   try {
@@ -1418,8 +1412,7 @@ generativeqc_xtb_status_t copy_restricted_gfn2_orbital_snapshot_cpu(
     const SystemExecution& system = *implementation.systems[0];
     const auto orbital_count64 = system.basis.total_orbitals;
     if (orbital_count64 <= 0 ||
-        static_cast<std::uint64_t>(orbital_count64) >
-            std::numeric_limits<std::size_t>::max()) {
+        static_cast<std::uint64_t>(orbital_count64) > std::numeric_limits<std::size_t>::max()) {
       error = "GFN2 orbital snapshot has an invalid orbital count";
       return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
     }
@@ -1434,8 +1427,7 @@ generativeqc_xtb_status_t copy_restricted_gfn2_orbital_snapshot_cpu(
     if (system.overlap.size() != matrix_size ||
         system.wavefunction_layout.coefficients.element_count !=
             static_cast<std::int64_t>(matrix_size) ||
-        system.wavefunction_layout.occupations.element_count !=
-            static_cast<std::int64_t>(2u * n) ||
+        system.wavefunction_layout.occupations.element_count != static_cast<std::int64_t>(2u * n) ||
         system.wavefunction.coefficients == nullptr || system.wavefunction.occupations == nullptr) {
       error = "GFN2 orbital snapshot disagrees with the converged wavefunction layout";
       return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;

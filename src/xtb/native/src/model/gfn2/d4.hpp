@@ -55,7 +55,7 @@ class D4Plan {
   std::shared_ptr<const D4PlanData> data_;
 
   friend generativeqc_xtb_status_t make_d4_plan(std::int64_t, std::int64_t, const std::int64_t*,
-                                          const std::int32_t*, D4Plan&, std::string&);
+                                                const std::int32_t*, D4Plan&, std::string&);
 };
 
 /*
@@ -105,13 +105,13 @@ struct D4Workspace {
 };
 
 generativeqc_xtb_status_t make_d4_plan(std::int64_t batch_size, std::int64_t total_atoms,
-                                 const std::int64_t* atom_offsets,
-                                 const std::int32_t* atomic_numbers, D4Plan& plan,
-                                 std::string& error);
+                                       const std::int64_t* atom_offsets,
+                                       const std::int32_t* atomic_numbers, D4Plan& plan,
+                                       std::string& error);
 
 generativeqc_xtb_status_t bind_d4_workspace(const D4Plan& plan, void* workspace,
-                                      std::size_t workspace_size, D4Workspace& view,
-                                      std::string& error);
+                                            std::size_t workspace_size, D4Workspace& view,
+                                            std::string& error);
 
 /*
  * Build D4 CN and pair damping data for atom-major positions in bohr.
@@ -135,9 +135,10 @@ generativeqc_xtb_status_t update_d4_geometry_cache_cpu(
  * overlap.
  */
 generativeqc_xtb_status_t evaluate_d4_two_body_cpu(const D4Plan& plan, const D4GeometryCache& cache,
-                                             const double* atomic_charges, double* energies,
-                                             double* atomic_potentials,
-                                             const D4Workspace& workspace, std::string& error);
+                                                   const double* atomic_charges, double* energies,
+                                                   double* atomic_potentials,
+                                                   const D4Workspace& workspace,
+                                                   std::string& error);
 
 /*
  * Evaluate one ragged batch member using full-layout atomic charges. Only the
@@ -163,10 +164,10 @@ generativeqc_xtb_status_t evaluate_d4_two_body_system_cpu(
  * dE/dR in Hartree/bohr, not forces. The gradient output must not overlap the
  * charges, geometry cache, workspace, plan storage, or descriptors.
  */
-generativeqc_xtb_status_t add_d4_two_body_gradient_cpu(const D4Plan& plan, const D4GeometryCache& cache,
-                                                 const double* positions,
-                                                 const double* atomic_charges, double* gradients,
-                                                 const D4Workspace& workspace, std::string& error);
+generativeqc_xtb_status_t add_d4_two_body_gradient_cpu(
+    const D4Plan& plan, const D4GeometryCache& cache, const double* positions,
+    const double* atomic_charges, double* gradients, const D4Workspace& workspace,
+    std::string& error);
 
 /*
  * Overwrite the non-self-consistent q=0 reference-weighted ATM energy. The
@@ -177,9 +178,9 @@ generativeqc_xtb_status_t add_d4_two_body_gradient_cpu(const D4Plan& plan, const
  * descriptors.
  */
 generativeqc_xtb_status_t evaluate_d4_atm_cpu(const D4Plan& plan, const D4GeometryCache& cache,
-                                        const double* positions, const double* atomic_charges,
-                                        double* energies, const D4Workspace& workspace,
-                                        std::string& error);
+                                              const double* positions, const double* atomic_charges,
+                                              double* energies, const D4Workspace& workspace,
+                                              std::string& error);
 
 /*
  * Accumulate the analytic ATM coordinate derivative, including the CN path.
@@ -187,9 +188,21 @@ generativeqc_xtb_status_t evaluate_d4_atm_cpu(const D4Plan& plan, const D4Geomet
  * gradient operation.
  */
 generativeqc_xtb_status_t add_d4_atm_gradient_cpu(const D4Plan& plan, const D4GeometryCache& cache,
-                                            const double* positions, const double* atomic_charges,
-                                            double* gradients, const D4Workspace& workspace,
-                                            std::string& error);
+                                                  const double* positions,
+                                                  const double* atomic_charges, double* gradients,
+                                                  const D4Workspace& workspace, std::string& error);
+
+/*
+ * Overwrite per-system q=0 ATM energies and accumulate analytic D4 coordinate
+ * derivatives (either ATM alone or two-body + ATM combined) in a single shared
+ * pass over coordination numbers and triplets. atm_energies always receives the
+ * ATM energy component only, because the converged SCC energy already includes
+ * two-body D4 dispersion. Publication of both outputs is atomic on failure.
+ */
+generativeqc_xtb_status_t evaluate_d4_atm_and_gradient_cpu(
+    const D4Plan& plan, const D4GeometryCache& cache, const double* positions,
+    const double* atomic_charges, bool include_two_body_gradient, double* atm_energies,
+    double* gradients, const D4Workspace& workspace, std::string& error);
 
 }  // namespace generativeqc::xtb::detail::gfn2
 
