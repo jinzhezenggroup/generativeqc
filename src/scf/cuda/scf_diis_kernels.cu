@@ -385,14 +385,22 @@ __global__ void update_diis_kernel(
       } else {
         for (std::uint32_t column = 0; column < dimension; ++column) {
           std::uint32_t pivot = column;
+          double pivot_abs = fabs(matrix[static_cast<std::size_t>(column) * dimension + column]);
+          bool nonfinite_column = !isfinite(pivot_abs);
           for (std::uint32_t row = column + 1; row < dimension; ++row) {
-            if (fabs(matrix[static_cast<std::size_t>(row) * dimension + column]) >
-                fabs(matrix[static_cast<std::size_t>(pivot) * dimension + column])) {
+            const double candidate =
+                fabs(matrix[static_cast<std::size_t>(row) * dimension + column]);
+            if (!isfinite(candidate)) {
+              nonfinite_column = true;
+              break;
+            }
+            if (candidate > pivot_abs) {
               pivot = row;
+              pivot_abs = candidate;
             }
           }
           const double diagonal = matrix[static_cast<std::size_t>(pivot) * dimension + column];
-          if (fabs(diagonal) < 1.0e-14) {
+          if (nonfinite_column || !isfinite(diagonal) || fabs(diagonal) < 1.0e-14) {
             nonsingular = 0;
             break;
           }
@@ -421,6 +429,14 @@ __global__ void update_diis_kernel(
                   factor * matrix[static_cast<std::size_t>(column) * dimension + item];
             }
             rhs[row] -= factor * rhs[column];
+          }
+        }
+        if (nonsingular) {
+          for (std::uint32_t row = 0; row < count; ++row) {
+            if (!isfinite(rhs[row])) {
+              nonsingular = 0;
+              break;
+            }
           }
         }
       }

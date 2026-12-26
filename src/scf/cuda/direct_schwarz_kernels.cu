@@ -41,8 +41,10 @@ __global__ void build_schwarz_bounds_packed_kernel(DeviceBatch batch, std::size_
   }
 }
 
-/** Atomically retain the maximum non-negative IEEE-754 double. */
+/** Atomically retain the maximum non-negative IEEE-754 double, failing closed
+ *  to +INFINITY on NaN/Inf so non-finite diagonal ERIs are never silently screened. */
 __device__ void atomic_max_double(double* address, double value) {
+  if (!isfinite(value)) value = INFINITY;
   auto* bits = reinterpret_cast<unsigned long long*>(address);
   unsigned long long old = *bits;
   while (__longlong_as_double(old) < value) {
