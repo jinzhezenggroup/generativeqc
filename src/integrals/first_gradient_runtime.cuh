@@ -93,12 +93,15 @@ struct Plan {
     for (std::size_t i = 0; i < size; ++i)
       if (!std::isfinite(weights[i]))
         throw std::invalid_argument("nonfinite first-gradient weight");
+    generativeqc::runtime::CudaStreamDrainGuard drain(context.stream);
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(data(), weights, size * sizeof(double),
                                                     cudaMemcpyHostToDevice, context.stream));
+    drain.arm();
     generativeqc_tensor::cuda_check(
         cudaMemsetAsync(data() + output_offset, 0, output_size * sizeof(double), context.stream));
     generativeqc_tensor::cuda_check(cudaMemsetAsync(context.error, 0, sizeof(int), context.stream));
     generativeqc_tensor::cuda_check(cudaStreamSynchronize(context.stream));
+    drain.disarm();
     valid = true;
   }
   void reset_mixed(const double* device_weights, std::size_t device_count,
@@ -112,22 +115,25 @@ struct Plan {
     for (std::size_t i = 0; i < host_count; ++i)
       if (!std::isfinite(host_weights[i]))
         throw std::invalid_argument("nonfinite first-gradient host weight");
+    int error = 0;
+    generativeqc::runtime::CudaStreamDrainGuard drain(context.stream);
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(data(), device_weights,
                                                     device_count * sizeof(double),
                                                     cudaMemcpyDeviceToDevice, context.stream));
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(data() + device_count, host_weights,
                                                     host_count * sizeof(double),
                                                     cudaMemcpyHostToDevice, context.stream));
+    drain.arm();
     generativeqc_tensor::cuda_check(
         cudaMemsetAsync(data() + output_offset, 0, output_size * sizeof(double), context.stream));
     generativeqc_tensor::cuda_check(cudaMemsetAsync(context.error, 0, sizeof(int), context.stream));
     validate_finite_weights<<<generativeqc_tensor::blocks(weight_size, 128), 128, 0,
                               context.stream>>>(data(), weight_size, context.error);
     generativeqc_tensor::cuda_check(cudaGetLastError());
-    int error = 0;
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(&error, context.error, sizeof(int),
                                                     cudaMemcpyDeviceToHost, context.stream));
     generativeqc_tensor::cuda_check(cudaStreamSynchronize(context.stream));
+    drain.disarm();
     if (error) throw NumericalFailure("nonfinite first-gradient resident weight");
     valid = true;
   }
@@ -139,9 +145,12 @@ struct Plan {
         data() + output_offset, output_size, context.error);
     generativeqc_tensor::cuda_check(cudaGetLastError());
     int error = 0;
+    generativeqc::runtime::CudaStreamDrainGuard drain(context.stream);
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(&error, context.error, sizeof(int),
                                                     cudaMemcpyDeviceToHost, context.stream));
+    drain.arm();
     generativeqc_tensor::cuda_check(cudaStreamSynchronize(context.stream));
+    drain.disarm();
     if (error) throw NumericalFailure("nonfinite first-gradient resident output");
     return data() + output_offset;
   }
@@ -154,12 +163,15 @@ struct Plan {
       throw std::invalid_argument("first-gradient output size mismatch");
     valid = false;
     int error = 0;
+    generativeqc::runtime::CudaStreamDrainGuard drain(context.stream);
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(&error, context.error, sizeof(int),
                                                     cudaMemcpyDeviceToHost, context.stream));
+    drain.arm();
     generativeqc_tensor::cuda_check(cudaMemcpyAsync(candidate.data(), data() + output_offset,
                                                     size * sizeof(double), cudaMemcpyDeviceToHost,
                                                     context.stream));
     generativeqc_tensor::cuda_check(cudaStreamSynchronize(context.stream));
+    drain.disarm();
     if (error) throw NumericalFailure("nonfinite generated first-gradient contribution");
     for (double value : candidate)
       if (!std::isfinite(value)) throw NumericalFailure("nonfinite first-gradient accumulation");

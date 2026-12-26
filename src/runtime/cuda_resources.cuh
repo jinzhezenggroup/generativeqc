@@ -70,6 +70,32 @@ class OwnedCudaStream {
   cudaStream_t stream_{};
 };
 
+/** Synchronize a CUDA stream on scope exit unless disarmed after a full sync.
+ *
+ * Declare after all local host buffers (stack scalars or vectors) referenced by
+ * cudaMemcpyAsync so exception unwinds or early error returns drain in-flight
+ * async DMA transfers before those host buffers are destroyed.
+ */
+class CudaStreamDrainGuard {
+ public:
+  explicit CudaStreamDrainGuard(cudaStream_t stream, bool active = false) noexcept
+      : stream_(stream), active_(active) {}
+  ~CudaStreamDrainGuard() noexcept {
+    if (active_ && stream_ != nullptr) {
+      (void)cudaStreamSynchronize(stream_);
+    }
+  }
+  CudaStreamDrainGuard(const CudaStreamDrainGuard&) = delete;
+  CudaStreamDrainGuard& operator=(const CudaStreamDrainGuard&) = delete;
+
+  void arm() noexcept { active_ = true; }
+  void disarm() noexcept { active_ = false; }
+
+ private:
+  cudaStream_t stream_{nullptr};
+  bool active_{false};
+};
+
 class OwnedCudaEvent {
  public:
   using StatusChecker = CudaDeviceScope::StatusChecker;
