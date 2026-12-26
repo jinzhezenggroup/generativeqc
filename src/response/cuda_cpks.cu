@@ -424,12 +424,63 @@ __global__ void physical_residual(const double* rhs, const double* gaps, const d
     if (replay->code != static_cast<int>(CudaGmresStatus::converged)) return;
     tolerance = replay->tolerance;
   }
-  double value{};
-  for (std::size_t index = 0; index < dimension; ++index)
-    value = hypot(value, rhs[index] - gaps[index] * rotation[index]);
-  audit->physical_residual_norm = value;
-  audit->physical_failure = audit->status || !isfinite(value) || value > tolerance;
-  if (audit->physical_failure) audit->status = 1;
+  // Cooperative 256-thread overflow/underflow-safe Euclidean norm of
+  // r[i] = rhs[i] - gaps[i] * rotation[i] (max-scaled reduction matching hypot).
+  constexpr int kThreads = 256;
+  __shared__ double shared[kThreads];
+  const int tid = static_cast<int>(threadIdx.x);
+  const std::size_t stride = static_cast<std::size_t>(blockDim.x);
+
+  double local_max = 0.0;
+  bool local_nonfinite = false;
+  for (std::size_t index = static_cast<std::size_t>(tid); index < dimension; index += stride) {
+    const double diff = rhs[index] - gaps[index] * rotation[index];
+    if (!isfinite(diff)) {
+      local_nonfinite = true;
+    } else {
+      const double mag = fabs(diff);
+      if (mag > local_max) local_max = mag;
+    }
+  }
+  const bool any_nonfinite = __syncthreads_or(local_nonfinite);
+  if (any_nonfinite) {
+    if (tid == 0) {
+      audit->physical_residual_norm = NAN;
+      audit->physical_failure = 1;
+      audit->status = 1;
+    }
+    return;
+  }
+  shared[tid] = local_max;
+  __syncthreads();
+  for (int step = kThreads / 2; step > 0; step >>= 1) {
+    if (tid < step && shared[tid + step] > shared[tid]) shared[tid] = shared[tid + step];
+    __syncthreads();
+  }
+  const double scale = shared[0];
+  __syncthreads();
+
+  double value = 0.0;
+  if (scale > 0.0) {
+    const double inv_scale = 1.0 / scale;
+    double local_sum_sq = 0.0;
+    for (std::size_t index = static_cast<std::size_t>(tid); index < dimension; index += stride) {
+      const double scaled = (rhs[index] - gaps[index] * rotation[index]) * inv_scale;
+      local_sum_sq += scaled * scaled;
+    }
+    shared[tid] = local_sum_sq;
+    __syncthreads();
+    for (int step = kThreads / 2; step > 0; step >>= 1) {
+      if (tid < step) shared[tid] += shared[tid + step];
+      __syncthreads();
+    }
+    if (tid == 0) value = scale * sqrt(shared[0]);
+  }
+  if (tid == 0) {
+    audit->physical_residual_norm = value;
+    audit->physical_failure = audit->status || !isfinite(value) || value > tolerance;
+    if (audit->physical_failure) audit->status = 1;
+  }
 }
 
 __global__ void propagate_failure(const CudaCpksDenseReceipt* aggregate, int* status) {
@@ -898,7 +949,7 @@ cudaError_t solve_cuda_cpks(const CudaCpksShape& shape, const CudaCpksOptions& o
       if (error != cudaSuccess) return error;
     }
     if (!dense_replay) ++operator_cache->checks_;
-    physical_residual<<<1, 1, 0, stream>>>(
+    physical_residual<<<1, 256, 0, stream>>>(
         base + plan.rhs, base + plan.diagonal, base + plan.solution, plan.dimension,
         result.gmres.tolerance, solver_receipt, execution.audit());
     if ((error = cudaGetLastError()) != cudaSuccess) return error;
