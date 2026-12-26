@@ -88,6 +88,9 @@ struct DeviceAtmNeighbor {
   double dx, dy, dz, r2, r, w_cut, dw_over_r;
 };
 
+constexpr std::int32_t kMaxBroydenHistory = 64;
+constexpr int kSccBlockThreads = 256;
+
 struct DeviceSccStatus {
   double total_energy;
   double internal_energy;
@@ -96,11 +99,28 @@ struct DeviceSccStatus {
   double es3_energy;
   double aes2_energy;
   double d4_two_body_energy;
+  double d4_atm_energy;
+  double repulsion_energy;
   double entropy_energy;
   double rms_dq;
   double delta_e;
   std::int32_t converged;
   std::int32_t failed;
+};
+
+// Ensures async host/device transfers on a persistent CUDA stream finish before
+// local staging buffers unwind on early error returns or exceptions.
+struct StreamDrainGuard {
+  cudaStream_t stream = nullptr;
+  bool armed = true;
+
+  void disarm() noexcept { armed = false; }
+
+  ~StreamDrainGuard() noexcept {
+    if (armed && stream != nullptr) {
+      (void)cudaStreamSynchronize(stream);
+    }
+  }
 };
 
 template <typename T>
@@ -121,8 +141,13 @@ struct DeviceBuf {
     }
   }
 
-  cudaError_t ensure(std::size_t count) noexcept {
+  cudaError_t ensure(std::size_t count, cudaStream_t stream = nullptr) noexcept {
     if (count <= capacity) return cudaSuccess;
+    if (ptr != nullptr && stream != nullptr) {
+      // Drain in-flight work on `stream` before freeing the existing buffer.
+      const cudaError_t sync_err = cudaStreamSynchronize(stream);
+      if (sync_err != cudaSuccess) return sync_err;
+    }
     release();
     if (count == 0) return cudaSuccess;
     const cudaError_t err = cudaMalloc(&ptr, count * sizeof(T));
@@ -131,7 +156,7 @@ struct DeviceBuf {
   }
 
   cudaError_t upload(const T* host, std::size_t count, cudaStream_t stream) noexcept {
-    const cudaError_t err = ensure(count);
+    const cudaError_t err = ensure(count, stream);
     if (err != cudaSuccess || count == 0) return err;
     return cudaMemcpyAsync(ptr, host, count * sizeof(T), cudaMemcpyHostToDevice, stream);
   }
@@ -876,18 +901,24 @@ __global__ void prepare_d4_zero_tables_kernel(
     std::int32_t nat, const std::int32_t* atomic_numbers, const double* d4_cn,
     d4_shared::D4Parameters d4_params, d4_shared::D4Tables d4_tables, double* weights, double* w_cn,
     double* w_q, d4_shared::D4CachedPairCoefficient* c6_zero_mat, double* r0_mat) {
-  if (blockIdx.x == 0 && threadIdx.x == 0) {
-    d4_shared::prepare_d4_cached_weights(nat, atomic_numbers, d4_cn, nullptr, d4_params, d4_tables,
-                                         weights, w_cn, w_q);
-    for (std::int32_t i = 0; i < nat; ++i) {
-      const auto& elem_i = d4_tables.elements[atomic_numbers[i] - 1];
-      for (std::int32_t j = 0; j < nat; ++j) {
-        const auto& elem_j = d4_tables.elements[atomic_numbers[j] - 1];
-        c6_zero_mat[i * nat + j] = d4_shared::d4_cached_pair_coefficient(
-            i, j, atomic_numbers, d4_tables, weights, w_cn, w_q);
-        r0_mat[i * nat + j] = d4_math::damping_radius(elem_i, elem_j, d4_params.a1, d4_params.a2);
-      }
-    }
+  if (blockIdx.x != 0) return;
+  const std::int32_t tid = static_cast<std::int32_t>(threadIdx.x);
+  const std::int32_t stride = static_cast<std::int32_t>(blockDim.x);
+  for (std::int32_t i = tid; i < nat; i += stride) {
+    d4_math::atom_weights(d4_tables.elements[atomic_numbers[i] - 1], d4_tables.references, d4_cn[i],
+                          0.0, true, d4_params.ga, d4_params.gc, weights + 7 * i, w_cn + 7 * i,
+                          w_q + 7 * i);
+  }
+  __syncthreads();
+  const std::int64_t total_pairs = static_cast<std::int64_t>(nat) * nat;
+  for (std::int64_t idx = tid; idx < total_pairs; idx += stride) {
+    const std::int32_t i = static_cast<std::int32_t>(idx / nat);
+    const std::int32_t j = static_cast<std::int32_t>(idx % nat);
+    const auto& elem_i = d4_tables.elements[atomic_numbers[i] - 1];
+    const auto& elem_j = d4_tables.elements[atomic_numbers[j] - 1];
+    c6_zero_mat[idx] =
+        d4_shared::d4_cached_pair_coefficient(i, j, atomic_numbers, d4_tables, weights, w_cn, w_q);
+    r0_mat[idx] = d4_math::damping_radius(elem_i, elem_j, d4_params.a1, d4_params.a2);
   }
 }
 
@@ -991,76 +1022,82 @@ __global__ void scc_potentials_kernel(
     d4_shared::D4Tables d4_tables, double* d4_w, double* d4_w_cn, double* d4_w_q, const double* qsh,
     const double* qat, const double* dipole, const double* quadrupole, double* vsh_out,
     double* vat_out, double* vd_out, double* vq_out, std::int32_t* error_flag) {
-  if (blockIdx.x == 0 && threadIdx.x == 0) {
-    // 1. ES2 + ES3 shell potentials.
-    for (std::int32_t s = 0; s < nsh; ++s) {
-      double acc = 0.0;
-      const double* row = es2_matrix + s * nsh;
-      for (std::int32_t t = 0; t < nsh; ++t) acc += row[t] * qsh[t];
-      double es3_v = 0.0;
-      if (!generated::evaluate_gfn2_es3_potential(es3_gamma3[s], qsh[s], &es3_v)) {
-        *error_flag = 2;
-        return;
-      }
-      vsh_out[s] = acc + es3_v;
+  if (blockIdx.x != 0) return;
+  const std::int32_t tid = static_cast<std::int32_t>(threadIdx.x);
+  const std::int32_t stride = static_cast<std::int32_t>(blockDim.x);
+
+  // 1. ES2 + ES3 shell potentials (parallel across shells).
+  for (std::int32_t s = tid; s < nsh; s += stride) {
+    double acc = 0.0;
+    const double* row = es2_matrix + s * nsh;
+    for (std::int32_t t = 0; t < nsh; ++t) acc += row[t] * qsh[t];
+    double es3_v = 0.0;
+    if (!generated::evaluate_gfn2_es3_potential(es3_gamma3[s], qsh[s], &es3_v)) {
+      atomicExch(error_flag, 2);
+      continue;
     }
+    vsh_out[s] = acc + es3_v;
+  }
 
-    // 2. AES2 atomic scalar/dipole/quadrupole potentials.
-    for (std::int32_t i = 0; i < nat; ++i) {
-      double vq_i = 0.0;
-      double vd_i[3] = {0.0, 0.0, 0.0};
-      double vQ_i[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-      for (std::int32_t j = 0; j < nat; ++j) {
-        const std::int32_t ij = i * nat + j;
-        const double qj = qat[j];
-        const double* dj = dipole + j * 3;
-        const double* Qj = quadrupole + j * 6;
-        const double* m_sd = amat_sd + ij * 3;
-        const double* m_dd = amat_dd + ij * 9;
-        const double* m_sq = amat_sq + ij * 6;
+  // 2. AES2 atomic potentials and D4 per-atom reference weights (parallel across atoms).
+  for (std::int32_t i = tid; i < nat; i += stride) {
+    d4_math::atom_weights(d4_tables.elements[atomic_numbers[i] - 1], d4_tables.references, d4_cn[i],
+                          qat[i], false, d4_params.ga, d4_params.gc, d4_w + 7 * i, d4_w_cn + 7 * i,
+                          d4_w_q + 7 * i);
 
-        vq_i += m_sd[0] * dj[0] + m_sd[1] * dj[1] + m_sd[2] * dj[2];
-        vd_i[0] -= m_sd[0] * qj;
-        vd_i[1] -= m_sd[1] * qj;
-        vd_i[2] -= m_sd[2] * qj;
+    double vq_i = 0.0;
+    double vd_i[3] = {0.0, 0.0, 0.0};
+    double vQ_i[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (std::int32_t j = 0; j < nat; ++j) {
+      const std::int32_t ij = i * nat + j;
+      const double qj = qat[j];
+      const double* dj = dipole + j * 3;
+      const double* Qj = quadrupole + j * 6;
+      const double* m_sd = amat_sd + ij * 3;
+      const double* m_dd = amat_dd + ij * 9;
+      const double* m_sq = amat_sq + ij * 6;
 
-        vd_i[0] += m_dd[0] * dj[0] + m_dd[1] * dj[1] + m_dd[2] * dj[2];
-        vd_i[1] += m_dd[3] * dj[0] + m_dd[4] * dj[1] + m_dd[5] * dj[2];
-        vd_i[2] += m_dd[6] * dj[0] + m_dd[7] * dj[1] + m_dd[8] * dj[2];
+      vq_i += m_sd[0] * dj[0] + m_sd[1] * dj[1] + m_sd[2] * dj[2];
+      vd_i[0] -= m_sd[0] * qj;
+      vd_i[1] -= m_sd[1] * qj;
+      vd_i[2] -= m_sd[2] * qj;
 
-        for (int c = 0; c < 6; ++c) {
-          vq_i += m_sq[c] * Qj[c];
-          vQ_i[c] += qj * m_sq[c];
-        }
-      }
-      generated::Gfn2AES2OnsitePotentialResult onsite{};
-      if (!generated::evaluate_gfn2_aes2_onsite_potential(aes2_dk[i], aes2_qk[i], dipole + i * 3,
-                                                          quadrupole + i * 6, onsite)) {
-        *error_flag = 2;
-        return;
-      }
-      vat_out[i] = vq_i;
-      for (int c = 0; c < 3; ++c) vd_out[i * 3 + c] = vd_i[c] + onsite.dipole[c];
-      for (int c = 0; c < 6; ++c) vq_out[i * 6 + c] = vQ_i[c] + onsite.quadrupole[c];
-    }
+      vd_i[0] += m_dd[0] * dj[0] + m_dd[1] * dj[1] + m_dd[2] * dj[2];
+      vd_i[1] += m_dd[3] * dj[0] + m_dd[4] * dj[1] + m_dd[5] * dj[2];
+      vd_i[2] += m_dd[6] * dj[0] + m_dd[7] * dj[1] + m_dd[8] * dj[2];
 
-    // 3. Periodic D4 two-body SCC atomic potential.
-    d4_shared::prepare_d4_cached_weights(nat, atomic_numbers, d4_cn, qat, d4_params, d4_tables,
-                                         d4_w, d4_w_cn, d4_w_q);
-    for (std::int32_t i = 0; i < nat; ++i) {
-      for (std::int32_t j = 0; j <= i; ++j) {
-        const double damp = d4_pair_damping[i * nat + j];
-        if (damp == 0.0) continue;
-        const auto coeff = d4_shared::d4_cached_pair_coefficient(i, j, atomic_numbers, d4_tables,
-                                                                 d4_w, d4_w_cn, d4_w_q);
-        if (i == j) {
-          vat_out[i] -= coeff.first_charge * damp;
-        } else {
-          vat_out[i] -= coeff.first_charge * damp;
-          vat_out[j] -= coeff.second_charge * damp;
-        }
+      for (int c = 0; c < 6; ++c) {
+        vq_i += m_sq[c] * Qj[c];
+        vQ_i[c] += qj * m_sq[c];
       }
     }
+    generated::Gfn2AES2OnsitePotentialResult onsite{};
+    if (!generated::evaluate_gfn2_aes2_onsite_potential(aes2_dk[i], aes2_qk[i], dipole + i * 3,
+                                                        quadrupole + i * 6, onsite)) {
+      atomicExch(error_flag, 2);
+      continue;
+    }
+    vat_out[i] = vq_i;
+    for (int c = 0; c < 3; ++c) vd_out[i * 3 + c] = vd_i[c] + onsite.dipole[c];
+    for (int c = 0; c < 6; ++c) vq_out[i * 6 + c] = vQ_i[c] + onsite.quadrupole[c];
+  }
+  __syncthreads();
+  if (*error_flag != 0) return;
+
+  // 3. Periodic D4 two-body SCC atomic potential (parallel across atoms, atomic-free).
+  // Since d4_pair_damping is symmetric and dC6(i,j)/dq_i == dC6(j,i)/dq_i, summing
+  // -coeff(i,j).first_charge * damp over all j matches the lower-triangle scatter exactly.
+  for (std::int32_t i = tid; i < nat; i += stride) {
+    double d4_pot = 0.0;
+    const double* damp_row = d4_pair_damping + i * nat;
+    for (std::int32_t j = 0; j < nat; ++j) {
+      const double damp = damp_row[j];
+      if (damp == 0.0) continue;
+      const auto coeff = d4_shared::d4_cached_pair_coefficient(i, j, atomic_numbers, d4_tables,
+                                                               d4_w, d4_w_cn, d4_w_q);
+      d4_pot -= coeff.first_charge * damp;
+    }
+    vat_out[i] += d4_pot;
   }
 }
 
@@ -1211,7 +1248,7 @@ __global__ void mulliken_populations_kernel(
   for (int c = 0; c < 6; ++c) raw_quadrupole[atom * 6 + c] = quad[c];
 }
 
-// Device modified-Broyden mixer + variational energy evaluation (1 block).
+// Device modified-Broyden mixer + variational energy evaluation (1 block of kSccBlockThreads).
 __global__ void scc_energy_and_mix_kernel(
     std::int32_t nat, std::int32_t nsh, std::int32_t norb, std::int32_t iter, std::int32_t max_hist,
     double damping, double energy_tol, double charge_tol, const std::int32_t* atomic_numbers,
@@ -1224,43 +1261,81 @@ __global__ void scc_energy_and_mix_kernel(
     const double* entropy_energy_ptr, const double* raw_qsh, const double* raw_qat,
     const double* raw_dipole, const double* raw_quadrupole, double* qsh, double* qat,
     double* dipole, double* quadrupole, double* prev_x, double* prev_f, double* df_hist,
-    double* u_hist, double* omega_hist, double* prev_total_e, DeviceSccStatus* status_out) {
-  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    double* u_hist, double* omega_hist, double* broyden_a, double* prev_total_e,
+    DeviceSccStatus* status_out) {
+  if (blockIdx.x != 0) return;
 
-  // 1. Evaluate variational SCC energy at raw multipoles.
-  double core_e = 0.0;
+  __shared__ double sh_red[kSccBlockThreads];
+  __shared__ double sh_rhs[kMaxBroydenHistory];
+  __shared__ double sh_gamma[kMaxBroydenHistory];
+  __shared__ int sh_failed;
+  __shared__ int sh_solve_ok;
+
+  const int tid = static_cast<int>(threadIdx.x);
+  const int stride = static_cast<int>(blockDim.x);
+  if (tid == 0) sh_failed = 0;
+  __syncthreads();
+
+  auto block_sum = [&](double val) -> double {
+    sh_red[tid] = val;
+    __syncthreads();
+    for (int s = kSccBlockThreads / 2; s > 0; s >>= 1) {
+      if (tid < s) sh_red[tid] += sh_red[tid + s];
+      __syncthreads();
+    }
+    const double out = sh_red[0];
+    __syncthreads();
+    return out;
+  };
+  auto block_max = [&](double val) -> double {
+    sh_red[tid] = val;
+    __syncthreads();
+    for (int s = kSccBlockThreads / 2; s > 0; s >>= 1) {
+      if (tid < s && sh_red[tid + s] > sh_red[tid]) sh_red[tid] = sh_red[tid + s];
+      __syncthreads();
+    }
+    const double out = sh_red[0];
+    __syncthreads();
+    return out;
+  };
+
+  // 1. Evaluate variational SCC energy at raw multipoles in parallel across the block.
+  double local_core = 0.0;
   const std::int64_t n2 = static_cast<std::int64_t>(norb) * norb;
-  for (std::int64_t idx = 0; idx < n2; ++idx) core_e += density[idx] * core_h[idx];
+  for (std::int64_t idx = tid; idx < n2; idx += stride) local_core += density[idx] * core_h[idx];
+  const double core_e = block_sum(local_core);
 
-  double es2_e = 0.0;
-  for (std::int32_t s = 0; s < nsh; ++s) {
+  double local_es2 = 0.0;
+  double local_es3 = 0.0;
+  for (std::int32_t s = tid; s < nsh; s += stride) {
     double dot = 0.0;
     const double* row = es2_matrix + s * nsh;
     for (std::int32_t t = 0; t < nsh; ++t) dot += row[t] * raw_qsh[t];
-    es2_e += 0.5 * raw_qsh[s] * dot;
-  }
-
-  double es3_e = 0.0;
-  for (std::int32_t s = 0; s < nsh; ++s) {
+    local_es2 += 0.5 * raw_qsh[s] * dot;
     double term = 0.0;
     if (!generated::evaluate_gfn2_es3_energy(es3_gamma3[s], raw_qsh[s], &term)) {
-      status_out->failed = 1;
-      return;
+      atomicExch(&sh_failed, 1);
+      continue;
     }
-    es3_e += term;
+    local_es3 += term;
   }
+  const double es2_e = block_sum(local_es2);
+  const double es3_e = block_sum(local_es3);
 
-  double aes2_e = 0.0;
-  for (std::int32_t i = 0; i < nat; ++i) {
+  double local_aes2 = 0.0;
+  for (std::int32_t i = tid; i < nat; i += stride) {
+    d4_math::atom_weights(d4_tables.elements[atomic_numbers[i] - 1], d4_tables.references, d4_cn[i],
+                          raw_qat[i], false, d4_params.ga, d4_params.gc, d4_w + 7 * i,
+                          d4_w_cn + 7 * i, d4_w_q + 7 * i);
     const double qi = raw_qat[i];
     const double* di = raw_dipole + i * 3;
     const double* Qi = raw_quadrupole + i * 6;
     double onsite_e = 0.0;
     if (!generated::evaluate_gfn2_aes2_onsite_energy(aes2_dk[i], aes2_qk[i], di, Qi, onsite_e)) {
-      status_out->failed = 1;
-      return;
+      atomicExch(&sh_failed, 1);
+      continue;
     }
-    aes2_e += onsite_e;
+    local_aes2 += onsite_e;
     for (std::int32_t j = 0; j < nat; ++j) {
       const std::int32_t ij = i * nat + j;
       const double* dj = raw_dipole + j * 3;
@@ -1268,29 +1343,35 @@ __global__ void scc_energy_and_mix_kernel(
       const double* m_sd = amat_sd + ij * 3;
       const double* m_dd = amat_dd + ij * 9;
       const double* m_sq = amat_sq + ij * 6;
-      aes2_e += qi * (m_sd[0] * dj[0] + m_sd[1] * dj[1] + m_sd[2] * dj[2]);
+      local_aes2 += qi * (m_sd[0] * dj[0] + m_sd[1] * dj[1] + m_sd[2] * dj[2]);
       const double dd_term = di[0] * (m_dd[0] * dj[0] + m_dd[1] * dj[1] + m_dd[2] * dj[2]) +
                              di[1] * (m_dd[3] * dj[0] + m_dd[4] * dj[1] + m_dd[5] * dj[2]) +
                              di[2] * (m_dd[6] * dj[0] + m_dd[7] * dj[1] + m_dd[8] * dj[2]);
-      aes2_e += 0.5 * dd_term;
+      local_aes2 += 0.5 * dd_term;
       double sq_dot = 0.0;
       for (int c = 0; c < 6; ++c) sq_dot += m_sq[c] * Qj[c];
-      aes2_e += qi * sq_dot;
+      local_aes2 += qi * sq_dot;
     }
   }
+  const double aes2_e = block_sum(local_aes2);
 
-  double d4_2b_e = 0.0;
-  d4_shared::prepare_d4_cached_weights(nat, atomic_numbers, d4_cn, raw_qat, d4_params, d4_tables,
-                                       d4_w, d4_w_cn, d4_w_q);
-  for (std::int32_t i = 0; i < nat; ++i) {
-    for (std::int32_t j = 0; j <= i; ++j) {
-      const double damp = d4_pair_damping[i * nat + j];
+  if (sh_failed != 0) {
+    if (tid == 0) status_out->failed = 1;
+    return;
+  }
+
+  double local_d4 = 0.0;
+  for (std::int32_t i = tid; i < nat; i += stride) {
+    const double* damp_row = d4_pair_damping + i * nat;
+    for (std::int32_t j = 0; j < nat; ++j) {
+      const double damp = damp_row[j];
       if (damp == 0.0) continue;
       const auto coeff = d4_shared::d4_cached_pair_coefficient(i, j, atomic_numbers, d4_tables,
                                                                d4_w, d4_w_cn, d4_w_q);
-      d4_2b_e -= (i == j ? 0.5 : 1.0) * coeff.c6 * damp;
+      local_d4 -= 0.5 * coeff.c6 * damp;
     }
   }
+  const double d4_2b_e = block_sum(local_d4);
 
   const double rep_e = *repulsion_energy_ptr;
   const double atm_e = *atm_energy_ptr;
@@ -1299,14 +1380,12 @@ __global__ void scc_energy_and_mix_kernel(
   const double total_e = internal_e + ent_e;
 
   if (!isfinite(total_e)) {
-    status_out->failed = 1;
+    if (tid == 0) status_out->failed = 1;
     return;
   }
 
   // 2. Pack current state x and residual f = raw - x (dim = nsh + 9 * nat).
   const std::int32_t dim = nsh + 9 * nat;
-  double sum_sq = 0.0;
-  double max_dq = 0.0;
   auto get_x = [&](std::int32_t k) -> double& {
     if (k < nsh) return qsh[k];
     if (k < nsh + 3 * nat) return dipole[k - nsh];
@@ -1318,43 +1397,52 @@ __global__ void scc_energy_and_mix_kernel(
     return raw_quadrupole[k - nsh - 3 * nat];
   };
 
-  for (std::int32_t k = 0; k < dim; ++k) {
+  double local_sum_sq = 0.0;
+  double local_max_dq = 0.0;
+  for (std::int32_t k = tid; k < dim; k += stride) {
     const double dq = get_raw(k) - get_x(k);
-    sum_sq += dq * dq;
+    local_sum_sq += dq * dq;
     const double adq = fabs(dq);
-    if (adq > max_dq) max_dq = adq;
+    if (adq > local_max_dq) local_max_dq = adq;
   }
+  const double sum_sq = block_sum(local_sum_sq);
+  const double max_dq = block_max(local_max_dq);
   const double rms_dq = sqrt(sum_sq / static_cast<double>(dim));
-  const double delta_e = (iter == 0) ? fabs(total_e) : fabs(total_e - *prev_total_e);
-  *prev_total_e = total_e;
-
-  status_out->total_energy = total_e;
-  status_out->internal_energy = internal_e;
-  status_out->core_energy = core_e;
-  status_out->es2_energy = es2_e;
-  status_out->es3_energy = es3_e;
-  status_out->aes2_energy = aes2_e;
-  status_out->d4_two_body_energy = d4_2b_e;
-  status_out->entropy_energy = ent_e;
-  status_out->rms_dq = rms_dq;
-  status_out->delta_e = delta_e;
-  status_out->failed = 0;
+  const double prev_e = *prev_total_e;
+  const double delta_e = (iter == 0) ? fabs(total_e) : fabs(total_e - prev_e);
+  __syncthreads();
+  if (tid == 0) {
+    *prev_total_e = total_e;
+    status_out->total_energy = total_e;
+    status_out->internal_energy = internal_e;
+    status_out->core_energy = core_e;
+    status_out->es2_energy = es2_e;
+    status_out->es3_energy = es3_e;
+    status_out->aes2_energy = aes2_e;
+    status_out->d4_two_body_energy = d4_2b_e;
+    status_out->d4_atm_energy = atm_e;
+    status_out->repulsion_energy = rep_e;
+    status_out->entropy_energy = ent_e;
+    status_out->rms_dq = rms_dq;
+    status_out->delta_e = delta_e;
+    status_out->failed = 0;
+  }
 
   if (iter > 0 && delta_e < energy_tol && rms_dq < charge_tol && max_dq < 10.0 * charge_tol) {
     // Commit raw multipoles as the exact converged stationary state.
-    for (std::int32_t s = 0; s < nsh; ++s) qsh[s] = raw_qsh[s];
-    for (std::int32_t i = 0; i < nat; ++i) qat[i] = raw_qat[i];
-    for (std::int32_t k = 0; k < 3 * nat; ++k) dipole[k] = raw_dipole[k];
-    for (std::int32_t k = 0; k < 6 * nat; ++k) quadrupole[k] = raw_quadrupole[k];
-    status_out->converged = 1;
+    for (std::int32_t s = tid; s < nsh; s += stride) qsh[s] = raw_qsh[s];
+    for (std::int32_t i = tid; i < nat; i += stride) qat[i] = raw_qat[i];
+    for (std::int32_t k = tid; k < 3 * nat; k += stride) dipole[k] = raw_dipole[k];
+    for (std::int32_t k = tid; k < 6 * nat; k += stride) quadrupole[k] = raw_quadrupole[k];
+    if (tid == 0) status_out->converged = 1;
     return;
   }
-  status_out->converged = 0;
+  if (tid == 0) status_out->converged = 0;
 
-  // 3. Modified Broyden mixing (Johnson 1988) matching tblite/xTB.
+  // 3. Modified Broyden mixing (Johnson 1988) matching tblite/xTB up to kMaxBroydenHistory (64).
   const double omega0 = 0.01;
   if (iter == 0 || max_hist <= 1) {
-    for (std::int32_t k = 0; k < dim; ++k) {
+    for (std::int32_t k = tid; k < dim; k += stride) {
       const double xk = get_x(k);
       const double fk = get_raw(k) - xk;
       prev_x[k] = xk;
@@ -1362,22 +1450,22 @@ __global__ void scc_energy_and_mix_kernel(
       get_x(k) = xk + damping * fk;
     }
   } else {
-    const std::int32_t hist_cap = max_hist < 32 ? max_hist : 32;
+    const std::int32_t hist_cap = max_hist < kMaxBroydenHistory ? max_hist : kMaxBroydenHistory;
     const std::int32_t slot = (iter - 1) % hist_cap;
     const std::int32_t m = iter < hist_cap ? iter : hist_cap;
 
-    double df_norm2 = 0.0;
-    for (std::int32_t k = 0; k < dim; ++k) {
+    double local_df_norm2 = 0.0;
+    for (std::int32_t k = tid; k < dim; k += stride) {
       const double fk = get_raw(k) - get_x(k);
       const double dfk = fk - prev_f[k];
-      df_norm2 += dfk * dfk;
+      local_df_norm2 += dfk * dfk;
     }
-    const double df_norm = sqrt(df_norm2);
+    const double df_norm = sqrt(block_sum(local_df_norm2));
     if (df_norm > 1.0e-15 && isfinite(df_norm)) {
       const double inv_df = 1.0 / df_norm;
-      double* df_col = df_hist + slot * dim;
-      double* u_col = u_hist + slot * dim;
-      for (std::int32_t k = 0; k < dim; ++k) {
+      double* df_col = df_hist + static_cast<std::int64_t>(slot) * dim;
+      double* u_col = u_hist + static_cast<std::int64_t>(slot) * dim;
+      for (std::int32_t k = tid; k < dim; k += stride) {
         const double xk = get_x(k);
         const double fk = get_raw(k) - xk;
         const double dfk = (fk - prev_f[k]) * inv_df;
@@ -1385,74 +1473,91 @@ __global__ void scc_energy_and_mix_kernel(
         df_col[k] = dfk;
         u_col[k] = damping * dfk + dxk;
       }
-      double f_norm = sqrt(sum_sq);
-      double w_i = (f_norm > 1.0e-12) ? (0.01 / f_norm) : 1.0e5;
-      if (w_i < 1.0) w_i = 1.0;
-      if (w_i > 1.0e5) w_i = 1.0e5;
-      omega_hist[slot] = w_i;
+      if (tid == 0) {
+        const double f_norm = sqrt(sum_sq);
+        double w_i = (f_norm > 1.0e-12) ? (0.01 / f_norm) : 1.0e5;
+        if (w_i < 1.0) w_i = 1.0;
+        if (w_i > 1.0e5) w_i = 1.0e5;
+        omega_hist[slot] = w_i;
+      }
+      __syncthreads();
+
+      // Assemble m x m Broyden Gram matrix and RHS in parallel across k.
+      for (std::int32_t a = 0; a < m; ++a) {
+        const double* dfa = df_hist + static_cast<std::int64_t>(a) * dim;
+        double local_r = 0.0;
+        for (std::int32_t k = tid; k < dim; k += stride) {
+          local_r += dfa[k] * (get_raw(k) - get_x(k));
+        }
+        const double r_dot = block_sum(local_r);
+        if (tid == 0) sh_rhs[a] = omega_hist[a] * r_dot;
+        for (std::int32_t b = 0; b <= a; ++b) {
+          const double* dfb = df_hist + static_cast<std::int64_t>(b) * dim;
+          double local_dot = 0.0;
+          for (std::int32_t k = tid; k < dim; k += stride) local_dot += dfa[k] * dfb[k];
+          const double dot = block_sum(local_dot);
+          if (tid == 0) {
+            const double val = omega_hist[a] * omega_hist[b] * dot;
+            broyden_a[a * hist_cap + b] = val;
+            broyden_a[b * hist_cap + a] = val;
+          }
+        }
+        if (tid == 0) broyden_a[a * hist_cap + a] += omega0 * omega0;
+      }
+      __syncthreads();
 
       // Solve small m x m Broyden linear system A * gamma = rhs via Gauss elimination with
-      // pivoting.
-      double A[32][32];
-      double rhs[32];
-      for (std::int32_t a = 0; a < m; ++a) {
-        const double* dfa = df_hist + a * dim;
-        double r_dot = 0.0;
-        for (std::int32_t k = 0; k < dim; ++k) r_dot += dfa[k] * (get_raw(k) - get_x(k));
-        rhs[a] = omega_hist[a] * r_dot;
-        for (std::int32_t b = 0; b <= a; ++b) {
-          const double* dfb = df_hist + b * dim;
-          double dot = 0.0;
-          for (std::int32_t k = 0; k < dim; ++k) dot += dfa[k] * dfb[k];
-          const double val = omega_hist[a] * omega_hist[b] * dot;
-          A[a][b] = val;
-          A[b][a] = val;
-        }
-        A[a][a] += omega0 * omega0;
-      }
-
-      bool solve_ok = true;
-      for (std::int32_t p = 0; p < m; ++p) {
-        std::int32_t piv = p;
-        double max_v = fabs(A[p][p]);
-        for (std::int32_t r = p + 1; r < m; ++r) {
-          if (fabs(A[r][p]) > max_v) {
-            max_v = fabs(A[r][p]);
-            piv = r;
+      // partial pivoting on thread 0.
+      if (tid == 0) {
+        bool solve_ok = true;
+        for (std::int32_t p = 0; p < m; ++p) {
+          std::int32_t piv = p;
+          double max_v = fabs(broyden_a[p * hist_cap + p]);
+          for (std::int32_t r = p + 1; r < m; ++r) {
+            const double cand = fabs(broyden_a[r * hist_cap + p]);
+            if (cand > max_v) {
+              max_v = cand;
+              piv = r;
+            }
+          }
+          if (max_v < 1.0e-15 || !isfinite(max_v)) {
+            solve_ok = false;
+            break;
+          }
+          if (piv != p) {
+            for (std::int32_t c = p; c < m; ++c) {
+              const double tmp = broyden_a[p * hist_cap + c];
+              broyden_a[p * hist_cap + c] = broyden_a[piv * hist_cap + c];
+              broyden_a[piv * hist_cap + c] = tmp;
+            }
+            const double tmp = sh_rhs[p];
+            sh_rhs[p] = sh_rhs[piv];
+            sh_rhs[piv] = tmp;
+          }
+          const double inv_piv = 1.0 / broyden_a[p * hist_cap + p];
+          for (std::int32_t r = p + 1; r < m; ++r) {
+            const double fac = broyden_a[r * hist_cap + p] * inv_piv;
+            for (std::int32_t c = p + 1; c < m; ++c) {
+              broyden_a[r * hist_cap + c] -= fac * broyden_a[p * hist_cap + c];
+            }
+            sh_rhs[r] -= fac * sh_rhs[p];
           }
         }
-        if (max_v < 1.0e-15 || !isfinite(max_v)) {
-          solve_ok = false;
-          break;
-        }
-        if (piv != p) {
-          for (std::int32_t c = p; c < m; ++c) {
-            const double tmp = A[p][c];
-            A[p][c] = A[piv][c];
-            A[piv][c] = tmp;
+        if (solve_ok) {
+          for (std::int32_t r = m - 1; r >= 0; --r) {
+            double acc = sh_rhs[r];
+            for (std::int32_t c = r + 1; c < m; ++c)
+              acc -= broyden_a[r * hist_cap + c] * sh_gamma[c];
+            sh_gamma[r] = acc / broyden_a[r * hist_cap + r];
+            if (!isfinite(sh_gamma[r])) solve_ok = false;
           }
-          const double tmp = rhs[p];
-          rhs[p] = rhs[piv];
-          rhs[piv] = tmp;
         }
-        const double inv_piv = 1.0 / A[p][p];
-        for (std::int32_t r = p + 1; r < m; ++r) {
-          const double fac = A[r][p] * inv_piv;
-          for (std::int32_t c = p + 1; c < m; ++c) A[r][c] -= fac * A[p][c];
-          rhs[r] -= fac * rhs[p];
-        }
+        sh_solve_ok = solve_ok ? 1 : 0;
       }
-      double gamma[32] = {};
-      if (solve_ok) {
-        for (std::int32_t r = m - 1; r >= 0; --r) {
-          double acc = rhs[r];
-          for (std::int32_t c = r + 1; c < m; ++c) acc -= A[r][c] * gamma[c];
-          gamma[r] = acc / A[r][r];
-          if (!isfinite(gamma[r])) solve_ok = false;
-        }
-      }
+      __syncthreads();
 
-      for (std::int32_t k = 0; k < dim; ++k) {
+      const bool solve_ok = (sh_solve_ok != 0);
+      for (std::int32_t k = tid; k < dim; k += stride) {
         const double xk = get_x(k);
         const double fk = get_raw(k) - xk;
         prev_x[k] = xk;
@@ -1460,13 +1565,13 @@ __global__ void scc_energy_and_mix_kernel(
         double x_next = xk + damping * fk;
         if (solve_ok) {
           for (std::int32_t a = 0; a < m; ++a) {
-            x_next -= omega_hist[a] * gamma[a] * u_hist[a * dim + k];
+            x_next -= omega_hist[a] * sh_gamma[a] * u_hist[static_cast<std::int64_t>(a) * dim + k];
           }
         }
         get_x(k) = x_next;
       }
     } else {
-      for (std::int32_t k = 0; k < dim; ++k) {
+      for (std::int32_t k = tid; k < dim; k += stride) {
         const double xk = get_x(k);
         const double fk = get_raw(k) - xk;
         prev_x[k] = xk;
@@ -1475,9 +1580,10 @@ __global__ void scc_energy_and_mix_kernel(
       }
     }
   }
+  __syncthreads();
 
-  // Recompute atomic charges qat from mixed shell charges qsh.
-  for (std::int32_t i = 0; i < nat; ++i) {
+  // Recompute atomic charges qat from mixed shell charges qsh in parallel.
+  for (std::int32_t i = tid; i < nat; i += stride) {
     double qi = 0.0;
     for (std::int64_t s = atom_shell_offsets[i]; s < atom_shell_offsets[i + 1]; ++s) qi += qsh[s];
     qat[i] = qi;
@@ -2270,25 +2376,26 @@ __global__ void prepare_d4_scc_c6_kernel(
     std::int32_t nat, const std::int32_t* atomic_numbers, const double* d4_cn, const double* qat,
     const double* d4_pair_damping, d4_shared::D4Parameters d4_params, d4_shared::D4Tables d4_tables,
     double* d4_w, double* d4_w_cn, double* d4_w_q, double* c6_scc_mat, double* dE_dd4cn) {
-  if (blockIdx.x == 0 && threadIdx.x == 0) {
-    d4_shared::prepare_d4_cached_weights(nat, atomic_numbers, d4_cn, qat, d4_params, d4_tables,
-                                         d4_w, d4_w_cn, d4_w_q);
-    for (std::int32_t i = 0; i < nat; ++i) dE_dd4cn[i] = 0.0;
-    for (std::int32_t i = 0; i < nat; ++i) {
-      for (std::int32_t j = 0; j <= i; ++j) {
-        const auto coeff = d4_shared::d4_cached_pair_coefficient(i, j, atomic_numbers, d4_tables,
-                                                                 d4_w, d4_w_cn, d4_w_q);
-        c6_scc_mat[i * nat + j] = coeff.c6;
-        c6_scc_mat[j * nat + i] = coeff.c6;
-        const double damp = d4_pair_damping[i * nat + j];
-        if (i == j) {
-          dE_dd4cn[i] -= coeff.first_cn * damp;
-        } else {
-          dE_dd4cn[i] -= coeff.first_cn * damp;
-          dE_dd4cn[j] -= coeff.second_cn * damp;
-        }
-      }
+  if (blockIdx.x != 0) return;
+  const std::int32_t tid = static_cast<std::int32_t>(threadIdx.x);
+  const std::int32_t stride = static_cast<std::int32_t>(blockDim.x);
+  for (std::int32_t i = tid; i < nat; i += stride) {
+    d4_math::atom_weights(d4_tables.elements[atomic_numbers[i] - 1], d4_tables.references, d4_cn[i],
+                          qat[i], false, d4_params.ga, d4_params.gc, d4_w + 7 * i, d4_w_cn + 7 * i,
+                          d4_w_q + 7 * i);
+  }
+  __syncthreads();
+  // Each thread owns full rows of c6_scc_mat and atomic-free dE_dd4cn[i] accumulation.
+  for (std::int32_t i = tid; i < nat; i += stride) {
+    double dcn_i = 0.0;
+    const double* damp_row = d4_pair_damping + i * nat;
+    for (std::int32_t j = 0; j < nat; ++j) {
+      const auto coeff = d4_shared::d4_cached_pair_coefficient(i, j, atomic_numbers, d4_tables,
+                                                               d4_w, d4_w_cn, d4_w_q);
+      c6_scc_mat[i * nat + j] = coeff.c6;
+      dcn_i -= coeff.first_cn * damp_row[j];
     }
+    dE_dd4cn[i] = dcn_i;
   }
 }
 
@@ -2576,7 +2683,7 @@ struct PeriodicCudaSystemState {
   DeviceBuf<double> d_qsh, d_qat, d_dipole, d_quadrupole;
   DeviceBuf<double> d_raw_qsh, d_raw_qat, d_raw_dipole, d_raw_quadrupole;
   DeviceBuf<double> d_vsh, d_vat, d_vd, d_vQ;
-  DeviceBuf<double> d_prev_x, d_prev_f, d_df_hist, d_u_hist, d_omega_hist, d_prev_e;
+  DeviceBuf<double> d_prev_x, d_prev_f, d_df_hist, d_u_hist, d_omega_hist, d_broyden_a, d_prev_e;
   DeviceBuf<double> d_rep_energy, d_atm_energy, d_ent_energy;
   DeviceBuf<double> d_grad, d_virial, d_dE_dcn, d_dE_dd4cn;
   DeviceBuf<DeviceSccStatus> d_scc_status;
@@ -2742,7 +2849,7 @@ struct PeriodicCudaSystemState {
 
     const std::size_t mix_dim = nsh_u + 9u * nat_u;
     const std::size_t hist_cap =
-        static_cast<std::size_t>(std::min<std::int32_t>(key.mixer_history, 32));
+        static_cast<std::size_t>(std::min<std::int32_t>(key.mixer_history, kMaxBroydenHistory));
     const std::size_t d4_w_len = nat_u * static_cast<std::size_t>(d4_shared::kD4MaximumReferences);
 
     if (!check_cuda(d_positions.ensure(3u * nat_u)) || !check_cuda(d_cn.ensure(nat_u)) ||
@@ -2771,7 +2878,8 @@ struct PeriodicCudaSystemState {
         !check_cuda(d_prev_f.ensure(mix_dim)) ||
         !check_cuda(d_df_hist.ensure(hist_cap * mix_dim)) ||
         !check_cuda(d_u_hist.ensure(hist_cap * mix_dim)) ||
-        !check_cuda(d_omega_hist.ensure(hist_cap)) || !check_cuda(d_prev_e.ensure(1u)) ||
+        !check_cuda(d_omega_hist.ensure(hist_cap)) ||
+        !check_cuda(d_broyden_a.ensure(hist_cap * hist_cap)) || !check_cuda(d_prev_e.ensure(1u)) ||
         !check_cuda(d_rep_energy.ensure(1u)) || !check_cuda(d_atm_energy.ensure(1u)) ||
         !check_cuda(d_ent_energy.ensure(1u)) || !check_cuda(d_grad.ensure(3u * nat_u)) ||
         !check_cuda(d_virial.ensure(9u)) || !check_cuda(d_dE_dcn.ensure(nat_u)) ||
@@ -2827,6 +2935,11 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
     int prev_dev = 0;
     const bool restore = (cudaGetDevice(&prev_dev) == cudaSuccess && prev_dev != device_id);
     if (cudaSetDevice(device_id) == cudaSuccess) {
+      // Drain all pending work on the stream before freeing device buffers and
+      // destroying cuBLAS/cuSOLVER handles or the stream itself.
+      if (stream != nullptr) {
+        (void)cudaStreamSynchronize(stream);
+      }
       systems.clear();
       d_d4_elements.release();
       d_d4_references.release();
@@ -2928,6 +3041,7 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
     }
     std::vector<std::unique_ptr<PeriodicCudaSystemState>> candidate;
     candidate.reserve(requested.size());
+    StreamDrainGuard build_drain{stream};
     for (const auto& k : requested) {
       auto st = std::make_unique<PeriodicCudaSystemState>();
       st->key = k;
@@ -2935,6 +3049,10 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
       if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
       candidate.push_back(std::move(st));
     }
+    if (!systems.empty() && stream != nullptr) {
+      (void)cudaStreamSynchronize(stream);
+    }
+    build_drain.disarm();
     systems.swap(candidate);
     keys = requested;
     workspace_reused.assign(keys.size(), 0u);
@@ -3119,6 +3237,10 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
       return true;
     };
 
+    // Drain the stream on any early error exit before local upload/download
+    // staging vectors and scalars leave scope.
+    StreamDrainGuard execute_drain{stream};
+
     if (!check_cuda(st.d_positions.upload(sys_req.positions.data(), 3u * nat, stream),
                     "upload pos") ||
         !check_cuda(st.d_es2_dtrans.upload(es2_dt.data(), es2_dt.size(), stream),
@@ -3187,7 +3309,7 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
 
     std::int32_t max_atm_nbr = 0;
     if (d4_params.s9 > 0.0) {
-      prepare_d4_zero_tables_kernel<<<1, 1, 0, stream>>>(
+      prepare_d4_zero_tables_kernel<<<1, kSccBlockThreads, 0, stream>>>(
           nat, st.d_atomic_numbers.ptr, st.d_d4_cn.ptr, d4_params, d4_device_tables, st.d_d4_w.ptr,
           st.d_d4_w_cn.ptr, st.d_d4_w_q.ptr, st.d_c6_zero.ptr, st.d_r0_mat.ptr);
       count_or_fill_atm_neighbors_kernel<<<nat, 1, 0, stream>>>(
@@ -3211,7 +3333,7 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
       const std::size_t total_nbr = static_cast<std::size_t>(h_offsets.back());
       if (!check_cuda(st.d_atm_offsets.upload(h_offsets.data(), h_offsets.size(), stream),
                       "upload atm off") ||
-          !check_cuda(st.d_atm_neighbors.ensure(std::max<std::size_t>(total_nbr, 1u)),
+          !check_cuda(st.d_atm_neighbors.ensure(std::max<std::size_t>(total_nbr, 1u), stream),
                       "alloc atm nbr")) {
         return GENERATIVEQC_XTB_STATUS_ALLOCATION_FAILED;
       }
@@ -3303,7 +3425,7 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
       }
       for (int iter = 0; iter < max_it; ++iter) {
         iters_done = iter + 1;
-        scc_potentials_kernel<<<1, 1, 0, stream>>>(
+        scc_potentials_kernel<<<1, kSccBlockThreads, 0, stream>>>(
             nat, nsh, st.d_atomic_numbers.ptr, st.d_es2_matrix.ptr, st.d_es3_gamma3.ptr,
             st.d_amat_sd.ptr, st.d_amat_dd.ptr, st.d_amat_sq.ptr, st.d_aes2_dk.ptr,
             st.d_aes2_qk.ptr, st.d_d4_cn.ptr, st.d_d4_pair_damping.ptr, d4_params, d4_device_tables,
@@ -3363,7 +3485,7 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
             st.d_quad_int.ptr, st.d_raw_qsh.ptr, st.d_raw_qat.ptr, st.d_raw_dipole.ptr,
             st.d_raw_quadrupole.ptr);
 
-        scc_energy_and_mix_kernel<<<1, 1, 0, stream>>>(
+        scc_energy_and_mix_kernel<<<1, kSccBlockThreads, 0, stream>>>(
             nat, nsh, norb, iter, batch_req.mixer_history, batch_req.mixer_damping,
             batch_req.energy_tolerance, batch_req.charge_tolerance, st.d_atomic_numbers.ptr,
             st.d_atom_shell_offsets.ptr, st.d_core_h.ptr, st.d_density.ptr, st.d_es2_matrix.ptr,
@@ -3373,11 +3495,12 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
             st.d_atm_energy.ptr, st.d_ent_energy.ptr, st.d_raw_qsh.ptr, st.d_raw_qat.ptr,
             st.d_raw_dipole.ptr, st.d_raw_quadrupole.ptr, st.d_qsh.ptr, st.d_qat.ptr,
             st.d_dipole.ptr, st.d_quadrupole.ptr, st.d_prev_x.ptr, st.d_prev_f.ptr,
-            st.d_df_hist.ptr, st.d_u_hist.ptr, st.d_omega_hist.ptr, st.d_prev_e.ptr,
-            st.d_scc_status.ptr);
+            st.d_df_hist.ptr, st.d_u_hist.ptr, st.d_omega_hist.ptr, st.d_broyden_a.ptr,
+            st.d_prev_e.ptr, st.d_scc_status.ptr);
 
         std::int32_t eig_info = 0;
         std::int32_t scc_err = 0;
+        StreamDrainGuard iter_drain{stream};
         if (cudaMemcpyAsync(&final_status, st.d_scc_status.ptr, sizeof(final_status),
                             cudaMemcpyDeviceToHost, stream) != cudaSuccess ||
             cudaMemcpyAsync(&eig_info, st.d_cusolver_info.ptr, sizeof(eig_info),
@@ -3388,6 +3511,7 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
           error = "periodic CUDA GFN2 SCC synchronization failed";
           return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
         }
+        iter_drain.disarm();
         if (scc_err != 0) {
           error = "periodic CUDA GFN2 SCC potential evaluation overflowed";
           return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
@@ -3430,17 +3554,6 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
       return scc_rc;
     }
 
-    double h_rep = 0.0, h_atm = 0.0;
-    if (!check_cuda(cudaMemcpyAsync(&h_rep, st.d_rep_energy.ptr, sizeof(double),
-                                    cudaMemcpyDeviceToHost, stream),
-                    "read rep") ||
-        !check_cuda(cudaMemcpyAsync(&h_atm, st.d_atm_energy.ptr, sizeof(double),
-                                    cudaMemcpyDeviceToHost, stream),
-                    "read atm") ||
-        !check_cuda(cudaStreamSynchronize(stream), "sync diag")) {
-      return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
-    }
-
     out.energy = scc_status.total_energy;
     out.diagnostics.available = true;
     out.diagnostics.total_energy = scc_status.total_energy;
@@ -3450,8 +3563,8 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
     out.diagnostics.aes2_energy = scc_status.aes2_energy;
     out.diagnostics.spin_energy = 0.0;
     out.diagnostics.d4_two_body_energy = scc_status.d4_two_body_energy;
-    out.diagnostics.d4_atm_energy = h_atm;
-    out.diagnostics.repulsion_energy = h_rep;
+    out.diagnostics.d4_atm_energy = scc_status.d4_atm_energy;
+    out.diagnostics.repulsion_energy = scc_status.repulsion_energy;
     out.diagnostics.entropy_energy = scc_status.entropy_energy;
     out.diagnostics.internal_energy = scc_status.internal_energy;
     out.diagnostics.ewald_alpha_es2 = alpha_es2;
@@ -3473,7 +3586,7 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
       }
 
       // Recompute stationary potentials at exact converged multipoles.
-      scc_potentials_kernel<<<1, 1, 0, stream>>>(
+      scc_potentials_kernel<<<1, kSccBlockThreads, 0, stream>>>(
           nat, nsh, st.d_atomic_numbers.ptr, st.d_es2_matrix.ptr, st.d_es3_gamma3.ptr,
           st.d_amat_sd.ptr, st.d_amat_dd.ptr, st.d_amat_sq.ptr, st.d_aes2_dk.ptr, st.d_aes2_qk.ptr,
           st.d_d4_cn.ptr, st.d_d4_pair_damping.ptr, d4_params, d4_device_tables, st.d_d4_w.ptr,
@@ -3519,7 +3632,7 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
           cn_bounds[1], cn_bounds[2], nf, ns, st.d_grad.ptr, st.d_virial.ptr, st.d_error_flag.ptr);
 
       // 7.6 Periodic D4 2-body + ATM + D4 CN chain rule.
-      prepare_d4_scc_c6_kernel<<<1, 1, 0, stream>>>(
+      prepare_d4_scc_c6_kernel<<<1, kSccBlockThreads, 0, stream>>>(
           nat, st.d_atomic_numbers.ptr, st.d_d4_cn.ptr, st.d_qat.ptr, st.d_d4_pair_damping.ptr,
           d4_params, d4_device_tables, st.d_d4_w.ptr, st.d_d4_w_cn.ptr, st.d_d4_w_q.ptr,
           st.d_c6_scc.ptr, st.d_dE_dd4cn.ptr);
@@ -3581,9 +3694,9 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
       }
     }
 
-    // Save warm SCC checkpoint on device if requested. Clear validity before
-    // overwriting any checkpoint buffer so a partial copy failure can never
-    // leave a stale or half-replaced warm state marked valid.
+    // Save warm SCC checkpoint on device and read atomic charges if requested,
+    // coalescing both transfers behind a single stream synchronization.
+    bool need_final_sync = false;
     if (sys_req.update_warm_state) {
       st.warm.valid = false;
       if (!check_cuda(cudaMemcpyAsync(st.warm.d_qsh.ptr, st.d_qsh.ptr, nsh * sizeof(double),
@@ -3597,29 +3710,46 @@ struct Gfn2PeriodicCudaExecutionCache::Impl {
                       "save warm dipole") ||
           !check_cuda(cudaMemcpyAsync(st.warm.d_quadrupole.ptr, st.d_quadrupole.ptr,
                                       6u * nat * sizeof(double), cudaMemcpyDeviceToDevice, stream),
-                      "save warm quadrupole") ||
-          !check_cuda(cudaStreamSynchronize(stream), "sync warm checkpoint")) {
+                      "save warm quadrupole")) {
         st.warm.valid = false;
         st.warm.prior_failed = true;
         return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
       }
-      st.warm.lattice = sys_req.lattice;
-      st.warm.valid = true;
-      st.warm.cleared = false;
-      st.warm.prior_failed = false;
-      st.warm.invalidated = false;
+      need_final_sync = true;
     }
 
     if (batch_req.compute_atomic_charges) {
       out.atomic_charges.resize(static_cast<std::size_t>(nat));
       if (!check_cuda(cudaMemcpyAsync(out.atomic_charges.data(), st.d_qat.ptr, nat * sizeof(double),
                                       cudaMemcpyDeviceToHost, stream),
-                      "read qat") ||
-          !check_cuda(cudaStreamSynchronize(stream), "sync qat")) {
+                      "read qat")) {
+        if (sys_req.update_warm_state) {
+          st.warm.valid = false;
+          st.warm.prior_failed = true;
+        }
         return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+      }
+      need_final_sync = true;
+    }
+
+    if (need_final_sync) {
+      if (!check_cuda(cudaStreamSynchronize(stream), "sync final outputs")) {
+        if (sys_req.update_warm_state) {
+          st.warm.valid = false;
+          st.warm.prior_failed = true;
+        }
+        return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+      }
+      if (sys_req.update_warm_state) {
+        st.warm.lattice = sys_req.lattice;
+        st.warm.valid = true;
+        st.warm.cleared = false;
+        st.warm.prior_failed = false;
+        st.warm.invalidated = false;
       }
     }
 
+    execute_drain.disarm();
     error.clear();
     return GENERATIVEQC_XTB_STATUS_SUCCESS;
   }
