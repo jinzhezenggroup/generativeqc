@@ -564,3 +564,317 @@ int main() {
         check=True,
     )
     subprocess.run([str(binary)], check=True)
+
+
+def test_webgpu_emitter_handles_uniform_constant_gemm_and_constant_or_weight_outputs() -> (
+    None
+):
+    """WebGPU emitter must handle uniform-constant GEMM operands and constant/weight outputs."""
+    from fractions import Fraction
+
+    from generativeqc_compiler.tensor import Index, IndexSpace, Program, TensorSpec
+    from generativeqc_compiler.tensor import ir as tensor_ir
+
+    idx_n = Index("n", IndexSpace("n", "atom", 4))
+    idx_k = Index("k", IndexSpace("k", "component", 3))
+    idx_m = Index("m", IndexSpace("m", "component", 2))
+
+    x = tensor_ir.input_tensor(
+        "x", TensorSpec(indices=(idx_n, idx_k), dtype="float32", role="input")
+    )
+    w = tensor_ir.input_tensor(
+        "w", TensorSpec(indices=(idx_k, idx_m), dtype="float32", role="parameter")
+    )
+    unif_k = tensor_ir.constant(
+        (Fraction(2),) * (3 * 2),
+        TensorSpec(indices=(idx_k, idx_m), dtype="float32", role="constant"),
+    )
+    const_out = tensor_ir.constant(
+        (Fraction(3), Fraction(5)),
+        TensorSpec(indices=(idx_m,), dtype="float32", role="constant"),
+    )
+    # Matmul with a uniform constant operand (eligible for direct GEMM scheduling).
+    y = tensor_ir.einsum("nk,km->nm", x, unif_k)
+    prog = Program(
+        {
+            "y": y,
+            "c_out": const_out,
+            "w_out": w,
+        }
+    )
+    plan = plan_cuda(prog, TARGET, schedule=SCHED)
+    bundle = pack_webgpu_dynamic_bundle(
+        plan,
+        dynamic_axes={"x": {0: "N"}},
+        symbol_order=("N",),
+        weight_feeds={"w": np.ones((3, 2), dtype=np.float32)},
+    )
+    out_meta = bundle.plan_json["outputs"]
+    work_slots = {sp["slot"]: sp for sp in bundle.plan_json["work_slots"]}
+    for out_name in ("y", "c_out", "w_out"):
+        assert out_name in out_meta
+        assert out_meta[out_name]["slot"] in work_slots
+    dispatch_eps = {d["entry_point"] for d in bundle.plan_json["dispatches"]}
+    assert any(ep.startswith("gqc_out_copy_") for ep in dispatch_eps)
+    for ep in dispatch_eps:
+        assert f"fn {ep}(" in bundle.wgsl_source
+
+
+def test_wasm_molecular_bridge_respects_manifest_dtypes(tmp_path: Path) -> None:
+    """WASM C ABI E/F and HVP bridges must honor manifest dtypes (e.g. f64 coords/forces, f32 energy)."""
+    import subprocess
+
+    from generativeqc.mlip.array_api_trace import build_hvp_program
+    from generativeqc.mlip.wasm_export import _build_molecular_hvp_bridge_cpp
+
+    compiler = shutil.which("g++") or shutil.which("clang++")
+    if compiler is None:
+        pytest.skip("No C++ compiler available")
+
+    # Simple pairwise quadratic potential E = 0.5 * sum_e |r_j - r_i|^2 with f64 coords/forces
+    # and f32 energy (opposite of the old hardcoded f32 coords / f64 energy / f32 forces assumptions).
+    tracer = ArrayApiTracer(weight_min_elements=1)
+    coords = tracer.register_input(
+        "coords", (4, 3), dtype="float64", differentiable=True
+    )
+    atype = tracer.register_input("atype", (4,), dtype="int64")
+    src_idx = tracer.register_input("src_idx", (6,), dtype="int64")
+    dst_idx = tracer.register_input("dst_idx", (6,), dtype="int64")
+    edge_mask = tracer.register_input("edge_mask", (6,), dtype="bool")
+    with tracer.activate():
+        bias = tracer.asarray(np.array([0.25, -0.5], dtype=np.float64), dtype="float64")
+        diff = tracer.subtract(
+            tracer.take(coords, src_idx, axis=0),
+            tracer.take(coords, dst_idx, axis=0),
+        )
+        r2 = tracer.multiply(
+            tracer.sum(tracer.multiply(diff, diff), axis=-1),
+            tracer.astype(edge_mask, "float64"),
+        )
+        e_f64 = tracer.add(
+            tracer.multiply(tracer.sum(r2), 0.25),
+            tracer.sum(tracer.take(bias, atype, axis=0)),
+        )
+        # Keep forces in float64 via e_f64, then cast output energy to float32 to test f32 energy readout.
+        e_f32 = tracer.astype(e_f64, "float32")
+
+    traced_ef = build_energy_and_forces_program(
+        e_f32,
+        coords_name="coords",
+        weight_feeds=tracer.weights,
+        dynamic_axes={
+            "coords": {0: "N"},
+            "atype": {0: "N"},
+            "src_idx": {0: "E"},
+            "dst_idx": {0: "E"},
+            "edge_mask": {0: "E"},
+        },
+        symbol_order=("N", "E"),
+    )
+    # Build HVP program on e_f64 so coords, d_coords, and hvp are all float64.
+    traced_ef_f64 = build_energy_and_forces_program(
+        e_f64,
+        coords_name="coords",
+        weight_feeds=tracer.weights,
+        dynamic_axes={
+            "coords": {0: "N"},
+            "atype": {0: "N"},
+            "src_idx": {0: "E"},
+            "dst_idx": {0: "E"},
+            "edge_mask": {0: "E"},
+        },
+        symbol_order=("N", "E"),
+    )
+    traced_hvp = build_hvp_program(traced_ef_f64)
+    loaded = LoadedDpa4Model(
+        architecture="dpa4",
+        dp_model=None,
+        type_map=("H", "O"),
+        rcut=5.0,
+        charge_offset=0,
+        max_charge_bin=1,
+        max_spin_bin=1,
+    )
+
+    plan_ef = plan_cuda(traced_ef.program, TARGET, schedule=SCHED)
+    bundle_ef = pack_cpu_resident_dynamic_bundle(
+        plan_ef,
+        dynamic_axes=traced_ef.dynamic_axes,
+        symbol_order=traced_ef.symbol_order,
+        weight_feeds=traced_ef.weight_feeds,
+        index_target_symbols={"src_idx": "N", "dst_idx": "N"},
+        prefix="gqc_",
+    )
+    assert bundle_ef.manifest["dynamic_inputs"]["coords"]["dtype"] == "float64"
+    assert bundle_ef.manifest["outputs"]["energy"]["dtype"] == "float32"
+    assert bundle_ef.manifest["outputs"]["forces"]["dtype"] == "float64"
+
+    ef_cpp = tmp_path / "ef_bridge.cpp"
+    ef_cpp.write_text(
+        bundle_ef.cpp_source
+        + "\n"
+        + _build_molecular_bridge_cpp(loaded, bundle_ef.manifest, prefix="gqc_"),
+        encoding="utf-8",
+    )
+    ef_so = tmp_path / "ef_bridge.so"
+    subprocess.run(
+        [
+            compiler,
+            "-O2",
+            "-std=c++17",
+            "-shared",
+            "-fPIC",
+            f"-I{ROOT / 'src' / 'tensor'}",
+            str(ef_cpp),
+            "-o",
+            str(ef_so),
+        ],
+        check=True,
+    )
+
+    lib_ef = ctypes.CDLL(str(ef_so))
+    lib_ef.mlip_create.restype = ctypes.c_void_p
+    lib_ef.mlip_destroy.argtypes = [ctypes.c_void_p]
+    lib_ef.mlip_load_weights.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+    ]
+    lib_ef.mlip_load_weights.restype = ctypes.c_int
+    lib_ef.mlip_eval.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib_ef.mlip_eval.restype = ctypes.c_int
+
+    coords_val = np.array(
+        [[0.0, 0.0, 0.0], [1.2, -0.3, 0.4]],
+        dtype=np.float64,
+    )
+    z_val = np.array([1, 8], dtype=np.int32)
+    ctx_ef = lib_ef.mlip_create()
+    try:
+        assert (
+            lib_ef.mlip_load_weights(
+                ctx_ef, bundle_ef.weights_blob, len(bundle_ef.weights_blob)
+            )
+            == 0
+        )
+        e_out = ctypes.c_double()
+        f_out = np.zeros_like(coords_val)
+        assert (
+            lib_ef.mlip_eval(
+                ctx_ef,
+                2,
+                coords_val.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                z_val.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+                0.0,
+                1.0,
+                ctypes.byref(e_out),
+                f_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            )
+            == 0
+        )
+        # Directed edges (0->1) and (1->0): E = 0.25 * 2 * |r1 - r0|^2 + 0.25 - 0.5 = 0.5 * |r1 - r0|^2 - 0.25.
+        dr = coords_val[1] - coords_val[0]
+        expected_e = 0.5 * float(np.dot(dr, dr)) - 0.25
+        expected_f = np.vstack([dr, -dr])
+        assert e_out.value == pytest.approx(expected_e, rel=1e-6, abs=1e-6)
+        np.testing.assert_allclose(f_out, expected_f, rtol=1e-6, atol=1e-6)
+    finally:
+        lib_ef.mlip_destroy(ctx_ef)
+
+    plan_hvp = plan_cuda(traced_hvp.program, TARGET, schedule=SCHED)
+    bundle_hvp = pack_cpu_resident_dynamic_bundle(
+        plan_hvp,
+        dynamic_axes=traced_hvp.dynamic_axes,
+        symbol_order=traced_hvp.symbol_order,
+        weight_feeds=traced_hvp.weight_feeds,
+        index_target_symbols={"src_idx": "N", "dst_idx": "N"},
+        prefix="gqc_hvp_",
+    )
+    assert bundle_hvp.manifest["dynamic_inputs"]["coords"]["dtype"] == "float64"
+    assert bundle_hvp.manifest["dynamic_inputs"]["d_coords"]["dtype"] == "float64"
+    assert bundle_hvp.manifest["outputs"]["hvp"]["dtype"] == "float64"
+
+    hvp_cpp = tmp_path / "hvp_bridge.cpp"
+    hvp_cpp.write_text(
+        bundle_hvp.cpp_source
+        + "\n"
+        + _build_molecular_hvp_bridge_cpp(
+            loaded, bundle_hvp.manifest, prefix="gqc_hvp_"
+        ),
+        encoding="utf-8",
+    )
+    hvp_so = tmp_path / "hvp_bridge.so"
+    subprocess.run(
+        [
+            compiler,
+            "-O2",
+            "-std=c++17",
+            "-shared",
+            "-fPIC",
+            f"-I{ROOT / 'src' / 'tensor'}",
+            str(hvp_cpp),
+            "-o",
+            str(hvp_so),
+        ],
+        check=True,
+    )
+    lib_hvp = ctypes.CDLL(str(hvp_so))
+    lib_hvp.mlip_hvp_create.restype = ctypes.c_void_p
+    lib_hvp.mlip_hvp_destroy.argtypes = [ctypes.c_void_p]
+    lib_hvp.mlip_hvp_load_weights.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+    ]
+    lib_hvp.mlip_hvp_load_weights.restype = ctypes.c_int
+    lib_hvp.mlip_hvp_eval.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib_hvp.mlip_hvp_eval.restype = ctypes.c_int
+
+    tangent = np.array([[0.3, -0.2, 0.5], [-0.1, 0.4, -0.2]], dtype=np.float64)
+    ctx_hvp = lib_hvp.mlip_hvp_create()
+    try:
+        assert (
+            lib_hvp.mlip_hvp_load_weights(
+                ctx_hvp, bundle_hvp.weights_blob, len(bundle_hvp.weights_blob)
+            )
+            == 0
+        )
+        hvp_out = np.zeros_like(coords_val)
+        assert (
+            lib_hvp.mlip_hvp_eval(
+                ctx_hvp,
+                2,
+                coords_val.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                z_val.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+                0.0,
+                1.0,
+                tangent.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                hvp_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            )
+            == 0
+        )
+        # H * v = [v0 - v1, v1 - v0] for E = 0.5 * |r1 - r0|^2.
+        dv = tangent[0] - tangent[1]
+        np.testing.assert_allclose(
+            hvp_out, np.vstack([dv, -dv]), rtol=1e-12, atol=1e-12
+        )
+    finally:
+        lib_hvp.mlip_hvp_destroy(ctx_hvp)

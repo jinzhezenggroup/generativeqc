@@ -262,3 +262,53 @@ def test_second_moment_bound_preserves_caller_storage(
     actual = np.full(16, 123.0)
     assert native_moments.second_order(15, 1.0, 1.0, 1, 0.3, actual) == 0
     np.testing.assert_array_equal(actual[:15], 123.0)
+
+
+@pytest.mark.parametrize("order", (0, 6, 10, 14))
+def test_short_moments_branch_boundaries_against_gamma(
+    native_moments: typing.Any, order: int
+) -> None:
+    """Verify SR upward-recurrence and adaptive GL16/24/32/64 boundaries against 80-digit gamma."""
+    mp = pytest.importorskip("mpmath")
+    function = native_moments.second_order if order == 14 else native_moments
+    t_up = 2.0 * order + 16.0
+    cases: list[tuple[float, float, float]] = []
+    for rho, omega in ((0.73, 0.5), (0.12, 0.52), (4.0, 0.2), (1.0, 5.0)):
+        a = omega / np.hypot(omega, np.sqrt(rho))
+        one_minus_a2 = max(1.0 - a * a, 1e-12)
+        for target_span in (0.5, 3.49, 3.51, 15.9, 16.1, 39.9, 40.1, 80.0):
+            cases.append((float(target_span / one_minus_a2), rho, omega))
+        for t_val in (
+            np.nextafter(t_up, 0.0),
+            t_up,
+            np.nextafter(t_up, np.inf),
+            max(t_up, 2.5 / one_minus_a2) * 0.99,
+            max(t_up, 2.5 / one_minus_a2) * 1.01,
+            250.0,
+        ):
+            cases.append((float(t_val), rho, omega))
+
+    with mp.workdps(80):
+        for argument, rho, omega in cases:
+            actual = np.full(16, 123.0)
+            assert function(order, argument, rho, 2, omega, actual) == 1
+            t, r, w = mp.mpf(argument), mp.mpf(rho), mp.mpf(omega)
+            a = w / mp.sqrt(w * w + r)
+            expected = []
+            for n in range(order + 1):
+                power = mp.mpf(n) + mp.mpf("0.5")
+                moment = (
+                    (1 - a ** (2 * n + 1)) / (2 * n + 1)
+                    if t == 0
+                    else (mp.gammainc(power, t * a * a, t)) / (2 * t**power)
+                )
+                expected.append(float(moment))
+            np.testing.assert_allclose(
+                actual[: order + 1],
+                expected,
+                rtol=2e-12,
+                atol=1e-320,
+                err_msg=f"SR order={order}, T={argument}, rho={rho}, omega={omega}",
+            )
+            assert np.all(actual[: order + 1] >= 0)
+            np.testing.assert_array_equal(actual[order + 1 : 15], 123.0)

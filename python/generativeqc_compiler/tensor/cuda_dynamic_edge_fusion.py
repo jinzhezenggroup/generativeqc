@@ -1543,25 +1543,28 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
   }};
 
   // Fold hoisted scalar-only channels once per destination node i and reduce on the fly.
+  // Keep every warp lane convergent through red4() (full-warp __shfl_down_sync)
+  // even on the tail iteration when kC0 is not a multiple of kEdgeW.
   if constexpr (kUseSlotted) {{
 #pragma unroll
     for (int k = kN1; k < kCPerLane; ++k) {{
       const int c = l8 + k * kEdgeW;
-      if (c >= kC0) continue;
       float sum_c = 0.0f;
+      if (c < kC0) {{
 #pragma unroll
-      for (int p = 0; p < kP; ++p) {{
-        const int pb = (ti * kP + p) * kC0 + c;
-        sum_c = fmaf(__ldg(scale_tbl + pb), slot_g[p][k - kN1], sum_c);
-        sum_c = fmaf(__ldg(shift_tbl + pb), slot_1[p], sum_c);
-        if constexpr (kR > 0) {{
-          const float* __restrict__ mp = mix_tbl + pb * kR;
+        for (int p = 0; p < kP; ++p) {{
+          const int pb = (ti * kP + p) * kC0 + c;
+          sum_c = fmaf(__ldg(scale_tbl + pb), slot_g[p][k - kN1], sum_c);
+          sum_c = fmaf(__ldg(shift_tbl + pb), slot_1[p], sum_c);
+          if constexpr (kR > 0) {{
+            const float* __restrict__ mp = mix_tbl + pb * kR;
 #pragma unroll
-          for (int m = 0; m < kR; ++m) sum_c = fmaf(__ldg(mp + m), slot_m[p][m], sum_c);
+            for (int m = 0; m < kR; ++m) sum_c = fmaf(__ldg(mp + m), slot_m[p][m], sum_c);
+          }}
         }}
       }}
       sum_c = red4(sum_c);
-      if (sub_id == 0) emit(kOffC0 + c, sum_c);
+      if (sub_id == 0 && c < kC0) emit(kOffC0 + c, sum_c);
     }}
   }}
 

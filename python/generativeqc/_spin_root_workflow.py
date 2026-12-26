@@ -119,7 +119,7 @@ def _preflight(
     shells = calculator._shells_for_atoms(atoms)
     n = sum(
         2 * s.angular_momentum + 1
-        if calculator._representation_name == "real_spherical"
+        if calculator._representation_name in ("spherical", "real_spherical")
         else (s.angular_momentum + 1) * (s.angular_momentum + 2) // 2
         for s in shells
     )

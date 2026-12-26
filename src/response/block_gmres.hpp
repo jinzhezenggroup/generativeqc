@@ -486,7 +486,10 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
   double action_seconds = 0.0;
   std::size_t actions = 0;
   std::size_t iterations = 0;
-  std::vector<double> history(rhs_norms.begin(), rhs_norms.end());
+  std::vector<std::vector<double>> history(nrhs);
+  if (plan.options.collect_history) {
+    for (std::size_t col = 0; col < nrhs; ++col) history[col].push_back(rhs_norms[col]);
+  }
   std::vector<double> norms(rhs_norms.begin(), rhs_norms.end());
   std::size_t last_start = 0;
   bool breakdown = false;
@@ -508,9 +511,11 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
 
   while (iterations < plan.options.max_iterations) {
     const std::size_t q = basis.size();
-    const std::size_t block_size = q - last_start;
+    const std::size_t pending = q - last_start;
+    if (pending == 0) break;
+    const std::size_t capacity = max_columns - q;
     std::vector<runtime::TrackedVector<double>> images;
-    images.reserve(block_size);
+    images.reserve(pending);
     for (std::size_t idx = last_start; idx < q; ++idx) {
       runtime::TrackedVector<double> img(n, 0.0, alloc);
       if (!apply_operator(basis[idx], img)) {
@@ -521,31 +526,51 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
     }
     if (nonfinite_operator) break;
 
-    // Row-major (q x block_size).
-    std::vector<double> h_top(q * block_size, 0.0);
+    // Row-major (q x pending).
+    std::vector<double> h_top(q * pending, 0.0);
     std::vector<runtime::TrackedVector<double>> work;
-    work.reserve(block_size);
+    work.reserve(pending);
     std::vector<double> coeffs(q, 0.0);
     const auto ortho_started = std::chrono::steady_clock::now();
-    for (std::size_t col = 0; col < block_size; ++col) {
+    for (std::size_t col = 0; col < pending; ++col) {
       (void)block_detail::orthogonalize_against(basis, images[col], coeffs,
                                                 plan.options.reorthogonalize,
                                                 plan.options.breakdown_tolerance);
-      for (std::size_t row = 0; row < q; ++row) h_top[row * block_size + col] = coeffs[row];
+      for (std::size_t row = 0; row < q; ++row) h_top[row * pending + col] = coeffs[row];
       work.push_back(std::move(images[col]));
     }
     images.clear();
 
+    // Factor all pending residuals without truncating orthogonal directions.
+    // Only when the untruncated factor exceeds remaining basis capacity do we
+    // restrict the active block to the first `capacity` pending directions so
+    // exact-in-span blocks (e.g. A = I with max_iterations = 1) still converge
+    // in full while partial-capacity steps preserve exact A V_{:q_active} = V_{:q_new} H.
+    std::size_t block_size = pending;
     auto [new_basis, h_bottom] = block_detail::block_range_factor(
-        n, work, plan.options.breakdown_tolerance, max_columns - q, counter);
+        n, work, plan.options.breakdown_tolerance, pending, counter);
+    if (new_basis.size() > capacity) {
+      if (capacity == 0) {
+        if (plan.options.collect_timing)
+          ortho_seconds +=
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - ortho_started)
+                  .count();
+        break;
+      }
+      block_size = capacity;
+      work.erase(work.begin() + static_cast<std::ptrdiff_t>(block_size), work.end());
+      std::tie(new_basis, h_bottom) = block_detail::block_range_factor(
+          n, work, plan.options.breakdown_tolerance, capacity, counter);
+    }
     if (plan.options.collect_timing)
       ortho_seconds +=
           std::chrono::duration<double>(std::chrono::steady_clock::now() - ortho_started).count();
 
+    const std::size_t q_active = last_start + block_size;
     const std::size_t keep = new_basis.size();
     for (std::size_t row = 0; row < q; ++row) {
       for (std::size_t col = 0; col < block_size; ++col) {
-        hbar[row * max_columns + (last_start + col)] = h_top[row * block_size + col];
+        hbar[row * max_columns + (last_start + col)] = h_top[row * pending + col];
       }
     }
     if (keep > 0) {
@@ -558,14 +583,14 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
     }
 
     const std::size_t q_new = basis.size();
-    // Column-major (q_new x q) slice of hbar; q_new >= q always holds.
-    std::vector<double> projected_cm(q_new * q, 0.0);
-    for (std::size_t col = 0; col < q; ++col) {
+    // Column-major (q_new x q_active) slice of hbar; q_new >= q >= q_active always holds.
+    std::vector<double> projected_cm(q_new * q_active, 0.0);
+    for (std::size_t col = 0; col < q_active; ++col) {
       for (std::size_t row = 0; row < q_new; ++row) {
         projected_cm[col * q_new + row] = hbar[row * max_columns + col];
       }
     }
-    const block_detail::ThinSvd svd = block_detail::compute_thin_svd(projected_cm, q_new, q);
+    const block_detail::ThinSvd svd = block_detail::compute_thin_svd(projected_cm, q_new, q_active);
 
     for (std::size_t col = 0; col < nrhs; ++col) {
       std::fill(projected_rhs.begin(), projected_rhs.begin() + q_new, 0.0);
@@ -573,9 +598,9 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
         projected_rhs[row] = initial_coefficients[row * nrhs + col];
       block_detail::solve_svd_least_squares(svd,
                                             std::span<const double>(projected_rhs.data(), q_new),
-                                            std::span<double>(ls_coeff.data(), q));
+                                            std::span<double>(ls_coeff.data(), q_active));
       std::fill(solutions[col].begin(), solutions[col].end(), 0.0);
-      for (std::size_t j = 0; j < q; ++j) {
+      for (std::size_t j = 0; j < q_active; ++j) {
         const double weight = ls_coeff[j];
         if (weight == 0.0) continue;
         for (std::size_t row = 0; row < n; ++row) solutions[col][row] += weight * basis[j][row];
@@ -591,19 +616,19 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
       for (std::size_t row = 0; row < n; ++row)
         scratch_apply[row] = b[col][row] - scratch_apply[row];
       norms[col] = stable_norm(scratch_apply);
-      history[col] = std::max(history[col], norms[col]);
+      if (plan.options.collect_history) history[col].push_back(norms[col]);
       const double target = std::max(plan.options.absolute_tolerance,
                                      plan.options.relative_tolerance * rhs_norms[col]);
       if (!(norms[col] <= target)) all_converged = false;
     }
     if (nonfinite_operator) break;
+    iterations += (keep > 0 ? keep : block_size);
     if (all_converged) break;
-    if (keep == 0) {
+    if (keep == 0 && q_active == q) {
       breakdown = true;
       break;
     }
-    iterations += keep;
-    last_start = q;
+    last_start = q_active;
   }
 
   summary.operator_actions = actions;
@@ -645,7 +670,7 @@ inline BlockGmresSummary solve_block_gmres(const BlockGmresPlan& plan,
     item.workspace_allocation_count = snapshot.allocation_count;
     item.orthogonalization_seconds = ortho_seconds;
     item.operator_seconds = action_seconds;
-    if (plan.options.collect_history) item.history.assign(history.begin(), history.end());
+    if (plan.options.collect_history) item.history.assign(history[col].begin(), history[col].end());
     summary.converged_count += converged;
     publish(col, item, published_basis, basis_cols);
     ++summary.published_count;

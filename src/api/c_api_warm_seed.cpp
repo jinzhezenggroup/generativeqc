@@ -100,7 +100,9 @@ extern "C" generativeqc_status generativeqc_warm_seed_snapshot_read_v1(
   if (!snapshot || !view || index >= snapshot->value.states.size())
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   if (!generativeqc::api::valid_descriptor(view)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
-  generativeqc_warm_seed_view_v1 result{sizeof(result), GENERATIVEQC_ABI_VERSION};
+  generativeqc_warm_seed_view_v1 result{};
+  result.struct_size = sizeof(result);
+  result.abi_version = GENERATIVEQC_ABI_VERSION;
   if (const auto& state = snapshot->value.states[index]) {
     result.density = state->density.data();
     result.density_count = state->density.size();
@@ -287,8 +289,9 @@ generativeqc_status suspend_precision_seed_batch(generativeqc_precision_seed_his
 
     if (transport) {
       for (uint32_t index = 0; index < count; ++index) {
-        generativeqc_ks_transport_diagnostic diagnostic{sizeof(diagnostic),
-                                                        GENERATIVEQC_ABI_VERSION};
+        generativeqc_ks_transport_diagnostic diagnostic{};
+        diagnostic.struct_size = sizeof(diagnostic);
+        diagnostic.abi_version = GENERATIVEQC_ABI_VERSION;
         const auto status =
             generativeqc_batch_get_ks_transport_diagnostic(owner, index, &diagnostic);
         if (status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED) {
@@ -386,6 +389,7 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_resu
     owner->scf_diagnostics.resize(count);
     owner->spin_squared.resize(count);
     owner->gfn2_periodic_energy_diagnostics.resize(count);
+    owner->gfn2_scc_states.resize(count);
     owner->ks_diagnostics.resize(count);
     owner->initial_guesses.resize(count);
     owner->dispersion.resize(count);
@@ -469,6 +473,7 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_prep
     owner->scf_diagnostics.resize(1);
     owner->spin_squared.resize(1);
     owner->gfn2_periodic_energy_diagnostics.resize(1);
+    owner->gfn2_scc_states.resize(1);
     owner->ks_diagnostics.resize(1);
     owner->initial_guesses.resize(1);
     owner->dispersion.resize(1);

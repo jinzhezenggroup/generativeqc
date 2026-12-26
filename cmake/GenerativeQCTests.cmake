@@ -429,39 +429,6 @@ macro(generativeqc_add_native_tests)
                        tests/native/test_smooth_dlpno_audit_calibration.cpp)
     set_tests_properties(generativeqc_smooth_dlpno_audit_calibration_tests PROPERTIES TIMEOUT 900)
   endif()
-  # Schedule the longest native CTest binaries first from measured hosted CPU
-  # durations so parallel CI runners avoid straggler tails (e.g., stranding
-  # generativeqc_dlpno_ccsd_t_tests at the end) without altering any coverage.
-  foreach(_cost_entry IN ITEMS
-      "generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests:250"
-      "generativeqc_smooth_dlpno_sparse_scaling_tests:230"
-      "generativeqc_dlpno_ccsd_t_heldout_tests:210"
-      "generativeqc_smooth_dlpno_phase4_uhf_tests:200"
-      "generativeqc_smooth_dlpno_sparse_local_tests:160"
-      "generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests:150"
-      "generativeqc_dlpno_ccsd_t_tests:140"
-      "generativeqc_f12_3203_3204_tests:130"
-      "generativeqc_smooth_dlpno_sparse_tests:125"
-      "generativeqc_smooth_dlpno_local_f12_uhf_tests:105"
-      "generativeqc_smooth_dlpno_phase1_tests:100"
-      "generativeqc_smooth_dlpno_phase3_tests:90"
-      "generativeqc_smooth_dlpno_audit_calibration_tests:65"
-      "generativeqc_f12_3588_part3_track_d_tests:54"
-      "generativeqc_smooth_dlpno_audit_crossings_tests:51"
-      "generativeqc_smooth_dlpno_phase2_tests:41"
-      "generativeqc_f12_3588_part6_sec43_forces_tests:40"
-      "generativeqc_smooth_dlpno_phase4_focal_tests:33"
-      "generativeqc_f12_3529_tests:33"
-      "generativeqc_smooth_dlpno_3621_m1b_tests:32"
-      "generativeqc_smooth_dlpno_local_f12_tests:25"
-      "generativeqc_f12_3530_tests:20")
-    string(REPLACE ":" ";" _cost_pair "${_cost_entry}")
-    list(GET _cost_pair 0 _cost_test)
-    list(GET _cost_pair 1 _cost_value)
-    if(TEST ${_cost_test})
-      set_tests_properties(${_cost_test} PROPERTIES COST ${_cost_value})
-    endif()
-  endforeach()
   if(GENERATIVEQC_ENABLE_CUDA)
     if(GENERATIVEQC_CUDA_PROVIDER STREQUAL "nvidia")
       # Both FTZ modes must preserve the incumbent FP64 admission decisions.
@@ -1178,4 +1145,56 @@ macro(generativeqc_add_native_tests)
   generativeqc_native_test(generativeqc_qmmm_embedding_probe
                            tests/native/qmmm_embedding_probe.cpp NO_SRC_INCLUDE)
   generativeqc_add_ordered_gram_host_admission_test()
+endmacro()
+
+macro(generativeqc_apply_test_costs)
+  # Schedule the longest CTest binaries first from measured hosted GCC Release
+  # durations so parallel CI runners start heavy targets at t=0 rather than
+  # stranding them as serial tails. Must run after all native and CLI tests are
+  # registered so every `if(TEST ...)` check matches.
+  foreach(_cost_entry IN ITEMS
+      "generativeqc_smooth_dlpno_sparse_scaling_tests:549"
+      "generativeqc_qmmm_embedding_probe:511"
+      "generativeqc_smooth_dlpno_audit_crossings_wd_fixed_tests:403"
+      "generativeqc_dlpno_ccsd_t_heldout_tests:278"
+      "generativeqc_smooth_dlpno_phase4_uhf_tests:262"
+      "generativeqc_smooth_dlpno_audit_crossings_wd_moving_tests:195"
+      "generativeqc_smooth_dlpno_phase1_tests:164"
+      "generativeqc_smooth_dlpno_phase3_tests:161"
+      "generativeqc_f12_3203_3204_tests:123"
+      "generativeqc_dlpno_ccsd_t_tests:121"
+      "generativeqc_smooth_dlpno_local_f12_uhf_tests:98"
+      "generativeqc_smooth_dlpno_audit_calibration_tests:97"
+      "generativeqc_f12_3588_part3_track_d_tests:84"
+      "generativeqc_periodic_pbe_rks_cpu_tests:76"
+      "generativeqc_smooth_dlpno_phase4_focal_tests:50"
+      "generativeqc_smooth_dlpno_audit_crossings_tests:49"
+      "generativeqc_smooth_dlpno_phase2_tests:45"
+      "generativeqc_cli_runtime_contract:38"
+      "generativeqc_smooth_dlpno_3621_m1b_tests:37"
+      "generativeqc_ecp_gaussian_tests:35"
+      "generativeqc_smooth_dlpno_local_f12_tests:32"
+      "generativeqc_f12_3530_tests:31"
+      "generativeqc_cli_saddle_contract:31"
+      "generativeqc_f12_3529_tests:30"
+      "generativeqc_f12_3588_part6_sec43_forces_tests:27"
+      "generativeqc_spherical_eri_projection_tests:19"
+      "generativeqc_smooth_dlpno_sparse_crossings_tests:18"
+      "generativeqc_f12_3602_part1_contract_tplus_abi_tests:18"
+      "generativeqc_f12_3199_3200_forces_tests:16"
+      "generativeqc_ks_host_hessian_tests:15"
+      "generativeqc_ks_host_hessian_frontend_parity:15"
+      "generativeqc_f12_3602_part4_scaling_tests:15"
+      "generativeqc_f12_3588_part4_focal_tests:15"
+      "generativeqc_cli_methodir_codegen:15"
+      "generativeqc_cli_hessian_contract:12"
+      "generativeqc_ecp_direction_tests:11"
+      "generativeqc_dft_integral_sources_tests:10")
+    string(REPLACE ":" ";" _cost_pair "${_cost_entry}")
+    list(GET _cost_pair 0 _cost_test)
+    list(GET _cost_pair 1 _cost_value)
+    if(TEST ${_cost_test})
+      set_tests_properties(${_cost_test} PROPERTIES COST ${_cost_value})
+    endif()
+  endforeach()
 endmacro()

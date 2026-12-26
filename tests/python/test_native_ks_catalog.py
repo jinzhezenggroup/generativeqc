@@ -16,6 +16,9 @@ from generativeqc_compiler.method import (
 )
 from generativeqc_compiler.method._generated_xc_aliases import METHOD_ALIASES
 from generativeqc_compiler.method.bulk_ks import resolve_bulk_ks
+from generativeqc_compiler.method.host_range_point import (
+    registration_aliases as range_registration_aliases,
+)
 from generativeqc_compiler.method.spec import METHOD_CATALOG
 
 from tools.generate_cli_method_catalog import rows
@@ -636,10 +639,16 @@ def test_entire_catalog_against_independent_compiler_programs(
         names.update(
             f"{prefix}{functional}"
             for prefix in ("libxc:", "libxc-uks:")
-            for functional in ("lda_xc_pw", "gga_x_pbe", "mgga_x_r2scan")
+            for functional in (
+                "lda_xc_pw",
+                "gga_x_pbe",
+                "mgga_x_r2scan",
+                "hyb_gga_xc_cam_b3lyp",
+            )
         )
         catalog = [row for row in catalog if row.name in names]
         assert {row.name for row in catalog} == names
+    range_aliases = dict(range_registration_aliases())
     query = library.generativeqc_ks_catalog_plan_v1
     query.argtypes = [
         ctypes.c_char_p,
@@ -689,9 +698,15 @@ def test_entire_catalog_against_independent_compiler_programs(
             spin = "unpolarized" if row.spin == 1 else "polarized"
             if row.name.startswith(("libxc:", "libxc-uks:")):
                 identifier = row.name.split(":", 1)[1].upper()
+                # Libxc range-separated registration aliases (for example
+                # HYB_GGA_XC_CAM_B3LYP) map to canonical METHOD_CATALOG entries
+                # rather than semilocal bulk Maple registrations.
+                canonical = range_aliases.get(
+                    identifier, METHOD_ALIASES.get(identifier, identifier)
+                )
                 method = (
-                    resolve_method(identifier, spin=spin)
-                    if METHOD_ALIASES.get(identifier, identifier) in METHOD_CATALOG
+                    resolve_method(canonical, spin=spin)
+                    if canonical in METHOD_CATALOG
                     else resolve_bulk_ks(identifier, spin=spin).method
                 )
                 # Compare the compiled catalog with public resolution as well

@@ -364,6 +364,24 @@ for (const [key, value] of Object.entries(translations.en)) {
     preferredMethodId: "b3lyp",
   });
   assert.equal(resB3lyp.selectedValue, "b3lyp");
+
+  // Without an explicit user override (previousMethodId=""), switching the active
+  // workbench method to 'gfn2-xtb' selects 'gfn2-xtb' rather than pinning an earlier MLIP.
+  const resAfterMlipSwitch = buildReactionMethodChoices(rxnCatalog, 1, {
+    activeMethodId: "gfn2-xtb",
+    preferredMethodId: "",
+    previousMethodId: "",
+  });
+  assert.equal(resAfterMlipSwitch.selectedValue, "gfn2-xtb");
+
+  // With an explicit user override in the reaction dropdown (previousMethodId='b3lyp'),
+  // background label refreshes preserve the explicit selection.
+  const resExplicitOverride = buildReactionMethodChoices(rxnCatalog, 1, {
+    activeMethodId: "gfn2-xtb",
+    preferredMethodId: "",
+    previousMethodId: "b3lyp",
+  });
+  assert.equal(resExplicitOverride.selectedValue, "b3lyp");
 }
 
 // 10. CASSCF, ROHF/ROKS, broken-symmetry singlet, CC DF toggle, and Part 1 basis sets.

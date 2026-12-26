@@ -182,6 +182,30 @@ class MlipWasmArtifact:
 Dpa4WasmArtifact = MlipWasmArtifact
 
 
+def _c_float_type(dtype: str, label: str) -> str:
+    """Map a manifest floating-point dtype name to its C++ scalar type."""
+    if dtype == "float32":
+        return "float"
+    if dtype == "float64":
+        return "double"
+    raise ValueError(
+        f"unsupported {label} dtype {dtype!r} for WASM bridge (expected float32 or float64)"
+    )
+
+
+def _c_mask_type_and_vals(dtype: str, label: str) -> tuple[str, str, str]:
+    """Map a manifest mask dtype name to (C++ type, one_literal, zero_literal)."""
+    if dtype == "float32":
+        return ("float", "1.0f", "0.0f")
+    if dtype == "float64":
+        return ("double", "1.0", "0.0")
+    if dtype == "bool":
+        return ("std::uint8_t", "1u", "0u")
+    raise ValueError(
+        f"unsupported {label} dtype {dtype!r} for WASM bridge (expected float32, float64, or bool)"
+    )
+
+
 def _build_molecular_bridge_cpp(
     loaded: MlipModelSpec,
     manifest: typing.Mapping[str, typing.Any],
@@ -199,11 +223,33 @@ def _build_molecular_bridge_cpp(
     dyn_in = manifest["dynamic_inputs"]
     out_meta = manifest["outputs"]
     slot_coords = int(dyn_in["coords"]["slot"])
+    coords_cty = _c_float_type(str(dyn_in["coords"]["dtype"]), "coords")
     slot_atype = int(dyn_in["atype"]["slot"])
     slot_charge = int(dyn_in["charge_idx"]["slot"]) if "charge_idx" in dyn_in else -1
     slot_spin = int(dyn_in["spin_idx"]["slot"]) if "spin_idx" in dyn_in else -1
     slot_energy = int(out_meta["energy"]["slot"])
+    energy_cty = _c_float_type(str(out_meta["energy"]["dtype"]), "energy")
     slot_forces = int(out_meta["forces"]["slot"])
+    forces_cty = _c_float_type(str(out_meta["forces"]["dtype"]), "forces")
+    fparam_cty = (
+        _c_float_type(str(dyn_in["fparam"]["dtype"]), "fparam")
+        if "fparam" in dyn_in
+        else "float"
+    )
+
+    read_energy_and_forces = f"""
+    {energy_cty} energy_val = static_cast<{energy_cty}>(0);
+    std::memcpy(&energy_val, {prefix}model_slot_ptr(ctx, {slot_energy}u), sizeof({energy_cty}));
+    *out_energy_ev = static_cast<double>(energy_val);
+
+    if (out_forces_ev_per_ang) {{
+        const unsigned char* p_f = {prefix}model_slot_ptr(ctx, {slot_forces}u);
+        for (int i = 0; i < n_atoms * 3; ++i) {{
+            {forces_cty} fv = static_cast<{forces_cty}>(0);
+            std::memcpy(&fv, p_f + static_cast<std::size_t>(i) * sizeof({forces_cty}), sizeof({forces_cty}));
+            out_forces_ev_per_ang[i] = static_cast<double>(fv);
+        }}
+    }}"""
 
     z_table_str = ", ".join(str(v) for v in z_to_type)
 
@@ -211,6 +257,9 @@ def _build_molecular_bridge_cpp(
         slot_edge_i = int(dyn_in["edge_i"]["slot"])
         slot_edge_j = int(dyn_in["edge_j"]["slot"])
         slot_edge_mask = int(dyn_in["edge_mask"]["slot"])
+        edge_mask_cty, edge_mask_one, edge_mask_zero = _c_mask_type_and_vals(
+            str(dyn_in["edge_mask"]["dtype"]), "edge_mask"
+        )
         slot_angle_n = int(dyn_in["angle_n"]["slot"]) if "angle_n" in dyn_in else -1
         slot_angle_eij = (
             int(dyn_in["angle_eij"]["slot"]) if "angle_eij" in dyn_in else -1
@@ -220,6 +269,11 @@ def _build_molecular_bridge_cpp(
         )
         slot_angle_mask = (
             int(dyn_in["angle_mask"]["slot"]) if "angle_mask" in dyn_in else -1
+        )
+        angle_mask_cty, angle_mask_one, angle_mask_zero = (
+            _c_mask_type_and_vals(str(dyn_in["angle_mask"]["dtype"]), "angle_mask")
+            if "angle_mask" in dyn_in
+            else ("float", "1.0f", "0.0f")
         )
         slot_fparam = int(dyn_in["fparam"]["slot"]) if "fparam" in dyn_in else -1
         e_sel = int(loaded.e_sel)
@@ -286,26 +340,26 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
         return -1;
     }}
     std::vector<std::int64_t> atype(static_cast<std::size_t>(n_atoms));
-    std::vector<float> coords_f32(static_cast<std::size_t>(n_atoms) * 3u);
+    std::vector<{coords_cty}> coords_buf(static_cast<std::size_t>(n_atoms) * 3u);
     for (int i = 0; i < n_atoms; ++i) {{
         const int z = atomic_numbers[i];
         if (z <= 0 || z >= {len(z_to_type)}) return -10;
         const int tid = gqc_mlip_bridge::kZToType[z];
         if (tid < 0) return -10;
         atype[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(tid);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<float>(coords_ang[i * 3 + 0]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<float>(coords_ang[i * 3 + 1]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<float>(coords_ang[i * 3 + 2]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 0]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 1]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 2]);
     }}
 
     // Build compact sparse directed edge list (E) and angle triplet list (A).
     std::vector<std::int64_t> edge_i;
     std::vector<std::int64_t> edge_j;
-    std::vector<float> edge_mask;
+    std::vector<{edge_mask_cty}> edge_mask;
     std::vector<std::int64_t> angle_n;
     std::vector<std::int64_t> angle_eij;
     std::vector<std::int64_t> angle_eik;
-    std::vector<float> angle_mask;
+    std::vector<{angle_mask_cty}> angle_mask;
     edge_i.reserve(static_cast<std::size_t>(n_atoms) * 16u);
     edge_j.reserve(static_cast<std::size_t>(n_atoms) * 16u);
     edge_mask.reserve(static_cast<std::size_t>(n_atoms) * 16u);
@@ -341,7 +395,7 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
             const std::int64_t eidx = static_cast<std::int64_t>(edge_i.size());
             edge_i.push_back(static_cast<std::int64_t>(i));
             edge_j.push_back(static_cast<std::int64_t>(row_nbors[static_cast<std::size_t>(k)].second));
-            edge_mask.push_back(1.0f);
+            edge_mask.push_back({edge_mask_one});
             if (k < gqc_mlip_bridge::kASel && row_nbors[static_cast<std::size_t>(k)].first < gqc_mlip_bridge::kARcut2) {{
                 angle_edges.push_back(eidx);
             }}
@@ -352,7 +406,7 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
                 angle_n.push_back(static_cast<std::int64_t>(i));
                 angle_eij.push_back(angle_edges[p]);
                 angle_eik.push_back(angle_edges[q]);
-                angle_mask.push_back(1.0f);
+                angle_mask.push_back({angle_mask_one});
             }}
         }}
     }}
@@ -360,13 +414,13 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
     if (edge_i.empty()) {{
         edge_i.push_back(0);
         edge_j.push_back(0);
-        edge_mask.push_back(0.0f);
+        edge_mask.push_back({edge_mask_zero});
     }}
     if (angle_n.empty()) {{
         angle_n.push_back(0);
         angle_eij.push_back(0);
         angle_eik.push_back(0);
-        angle_mask.push_back(0.0f);
+        angle_mask.push_back({angle_mask_zero});
     }}
 
     const std::int32_t syms[3] = {{
@@ -377,11 +431,11 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
     const int prep_rc = {prefix}model_prepare(ctx, syms, 3u);
     if (prep_rc != 0) return prep_rc;
 
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_coords}u), coords_f32.data(), coords_f32.size() * sizeof(float));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_coords}u), coords_buf.data(), coords_buf.size() * sizeof({coords_cty}));
     std::memcpy({prefix}model_slot_ptr(ctx, {slot_atype}u), atype.data(), atype.size() * sizeof(std::int64_t));
     std::memcpy({prefix}model_slot_ptr(ctx, {slot_edge_i}u), edge_i.data(), edge_i.size() * sizeof(std::int64_t));
     std::memcpy({prefix}model_slot_ptr(ctx, {slot_edge_j}u), edge_j.data(), edge_j.size() * sizeof(std::int64_t));
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_edge_mask}u), edge_mask.data(), edge_mask.size() * sizeof(float));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_edge_mask}u), edge_mask.data(), edge_mask.size() * sizeof({edge_mask_cty}));
     if ({slot_angle_n} >= 0) {{
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_angle_n})), angle_n.data(), angle_n.size() * sizeof(std::int64_t));
     }}
@@ -392,7 +446,7 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_angle_eik})), angle_eik.data(), angle_eik.size() * sizeof(std::int64_t));
     }}
     if ({slot_angle_mask} >= 0) {{
-        std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_angle_mask})), angle_mask.data(), angle_mask.size() * sizeof(float));
+        std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_angle_mask})), angle_mask.data(), angle_mask.size() * sizeof({angle_mask_cty}));
     }}
 
     if ({slot_charge} >= 0) {{
@@ -410,25 +464,13 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_spin})), &sbin, sizeof(sbin));
     }}
     if ({slot_fparam} >= 0) {{
-        const float fp[2] = {{ static_cast<float>(charge), static_cast<float>(multiplicity) }};
+        const {fparam_cty} fp[2] = {{ static_cast<{fparam_cty}>(charge), static_cast<{fparam_cty}>(multiplicity) }};
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_fparam})), fp, sizeof(fp));
     }}
 
     const int run_rc = {prefix}model_run(ctx);
     if (run_rc != 0) return run_rc;
-
-    double energy_ev = 0.0;
-    std::memcpy(&energy_ev, {prefix}model_slot_ptr(ctx, {slot_energy}u), sizeof(double));
-    *out_energy_ev = energy_ev;
-
-    if (out_forces_ev_per_ang) {{
-        const unsigned char* p_f = {prefix}model_slot_ptr(ctx, {slot_forces}u);
-        for (int i = 0; i < n_atoms * 3; ++i) {{
-            float fv = 0.0f;
-            std::memcpy(&fv, p_f + static_cast<std::size_t>(i) * sizeof(float), sizeof(float));
-            out_forces_ev_per_ang[i] = static_cast<double>(fv);
-        }}
-    }}
+    {read_energy_and_forces}
     return 0;
 }}
 
@@ -438,6 +480,9 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
     if loaded.architecture == "dpa3":
         slot_nlist = int(dyn_in["nlist"]["slot"])
         slot_nlist_mask = int(dyn_in["nlist_mask"]["slot"])
+        nlist_mask_cty, nlist_mask_one, nlist_mask_zero = _c_mask_type_and_vals(
+            str(dyn_in["nlist_mask"]["dtype"]), "nlist_mask"
+        )
         slot_fparam = int(dyn_in["fparam"]["slot"]) if "fparam" in dyn_in else -1
         e_sel = int(loaded.e_sel)
         return f"""
@@ -499,22 +544,22 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
         return -1;
     }}
     std::vector<std::int64_t> atype(static_cast<std::size_t>(n_atoms));
-    std::vector<float> coords_f32(static_cast<std::size_t>(n_atoms) * 3u);
+    std::vector<{coords_cty}> coords_buf(static_cast<std::size_t>(n_atoms) * 3u);
     for (int i = 0; i < n_atoms; ++i) {{
         const int z = atomic_numbers[i];
         if (z <= 0 || z >= {len(z_to_type)}) return -10;
         const int tid = gqc_mlip_bridge::kZToType[z];
         if (tid < 0) return -10;
         atype[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(tid);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<float>(coords_ang[i * 3 + 0]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<float>(coords_ang[i * 3 + 1]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<float>(coords_ang[i * 3 + 2]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 0]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 1]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 2]);
     }}
 
     // Build distance-sorted padded neighbor list (N x kESel), matching deepmd build_neighbor_list.
     const std::size_t total_slots = static_cast<std::size_t>(n_atoms) * static_cast<std::size_t>(gqc_mlip_bridge::kESel);
     std::vector<std::int64_t> nlist(total_slots, 0);
-    std::vector<std::uint8_t> nlist_mask(total_slots, 0u);
+    std::vector<{nlist_mask_cty}> nlist_mask(total_slots, {nlist_mask_zero});
     std::vector<std::pair<double, int>> row_nbors;
     row_nbors.reserve(static_cast<std::size_t>(n_atoms));
     for (int i = 0; i < n_atoms; ++i) {{
@@ -537,7 +582,7 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
         const std::size_t base = static_cast<std::size_t>(i) * static_cast<std::size_t>(gqc_mlip_bridge::kESel);
         for (int k = 0; k < keep; ++k) {{
             nlist[base + static_cast<std::size_t>(k)] = static_cast<std::int64_t>(row_nbors[static_cast<std::size_t>(k)].second);
-            nlist_mask[base + static_cast<std::size_t>(k)] = 1u;
+            nlist_mask[base + static_cast<std::size_t>(k)] = {nlist_mask_one};
         }}
     }}
 
@@ -545,10 +590,10 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
     const int prep_rc = {prefix}model_prepare(ctx, syms, 1u);
     if (prep_rc != 0) return prep_rc;
 
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_coords}u), coords_f32.data(), coords_f32.size() * sizeof(float));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_coords}u), coords_buf.data(), coords_buf.size() * sizeof({coords_cty}));
     std::memcpy({prefix}model_slot_ptr(ctx, {slot_atype}u), atype.data(), atype.size() * sizeof(std::int64_t));
     std::memcpy({prefix}model_slot_ptr(ctx, {slot_nlist}u), nlist.data(), nlist.size() * sizeof(std::int64_t));
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_nlist_mask}u), nlist_mask.data(), nlist_mask.size() * sizeof(std::uint8_t));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_nlist_mask}u), nlist_mask.data(), nlist_mask.size() * sizeof({nlist_mask_cty}));
 
     if ({slot_charge} >= 0) {{
         const std::int64_t cbin = static_cast<std::int64_t>(
@@ -565,25 +610,13 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_spin})), &sbin, sizeof(sbin));
     }}
     if ({slot_fparam} >= 0) {{
-        const float fp[2] = {{ static_cast<float>(charge), static_cast<float>(multiplicity) }};
+        const {fparam_cty} fp[2] = {{ static_cast<{fparam_cty}>(charge), static_cast<{fparam_cty}>(multiplicity) }};
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_fparam})), fp, sizeof(fp));
     }}
 
     const int run_rc = {prefix}model_run(ctx);
     if (run_rc != 0) return run_rc;
-
-    double energy_ev = 0.0;
-    std::memcpy(&energy_ev, {prefix}model_slot_ptr(ctx, {slot_energy}u), sizeof(double));
-    *out_energy_ev = energy_ev;
-
-    if (out_forces_ev_per_ang) {{
-        const unsigned char* p_f = {prefix}model_slot_ptr(ctx, {slot_forces}u);
-        for (int i = 0; i < n_atoms * 3; ++i) {{
-            float fv = 0.0f;
-            std::memcpy(&fv, p_f + static_cast<std::size_t>(i) * sizeof(float), sizeof(float));
-            out_forces_ev_per_ang[i] = static_cast<double>(fv);
-        }}
-    }}
+    {read_energy_and_forces}
     return 0;
 }}
 
@@ -599,6 +632,11 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
         int(dyn_in["src_type_e"]["slot"]) if "src_type_e" in dyn_in else -1
     )
     slot_mask = int(dyn_in["edge_mask"]["slot"]) if "edge_mask" in dyn_in else -1
+    edge_mask_cty, edge_mask_one, _ = (
+        _c_mask_type_and_vals(str(dyn_in["edge_mask"]["dtype"]), "edge_mask")
+        if "edge_mask" in dyn_in
+        else ("std::uint8_t", "1u", "0u")
+    )
     return f"""
 // Model-agnostic molecular evaluation C ABI (neighbor list + element map + (charge, spin))
 namespace gqc_mlip_bridge {{
@@ -654,16 +692,16 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
         return -1;
     }}
     std::vector<std::int64_t> atype(static_cast<std::size_t>(n_atoms));
-    std::vector<float> coords_f32(static_cast<std::size_t>(n_atoms) * 3u);
+    std::vector<{coords_cty}> coords_buf(static_cast<std::size_t>(n_atoms) * 3u);
     for (int i = 0; i < n_atoms; ++i) {{
         const int z = atomic_numbers[i];
         if (z <= 0 || z >= {len(z_to_type)}) return -10;
         const int tid = gqc_mlip_bridge::kZToType[z];
         if (tid < 0) return -10;
         atype[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(tid);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<float>(coords_ang[i * 3 + 0]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<float>(coords_ang[i * 3 + 1]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<float>(coords_ang[i * 3 + 2]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 0]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 1]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 2]);
     }}
 
     // Build directed molecular neighbor graph (all pairs i != j with r_ij < rcut).
@@ -697,7 +735,7 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
 
     unsigned char* p_coords = {prefix}model_slot_ptr(ctx, {slot_coords}u);
     unsigned char* p_atype = {prefix}model_slot_ptr(ctx, {slot_atype}u);
-    std::memcpy(p_coords, coords_f32.data(), coords_f32.size() * sizeof(float));
+    std::memcpy(p_coords, coords_buf.data(), coords_buf.size() * sizeof({coords_cty}));
     std::memcpy(p_atype, atype.data(), atype.size() * sizeof(std::int64_t));
 
     if (!src_idx.empty()) {{
@@ -720,8 +758,8 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
             std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_src_type_e})), src_type_e.data(), src_type_e.size() * sizeof(std::int64_t));
         }}
         if ({slot_mask} >= 0) {{
-            unsigned char* p_mask = {prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_mask}));
-            std::memset(p_mask, 1, src_idx.size());
+            std::vector<{edge_mask_cty}> edge_mask_buf(src_idx.size(), {edge_mask_one});
+            std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_mask})), edge_mask_buf.data(), edge_mask_buf.size() * sizeof({edge_mask_cty}));
         }}
     }}
     if ({slot_charge} >= 0) {{
@@ -741,19 +779,7 @@ int mlip_eval(void* ctx, int n_atoms, const double* coords_ang,
 
     const int run_rc = {prefix}model_run(ctx);
     if (run_rc != 0) return run_rc;
-
-    double energy_ev = 0.0;
-    std::memcpy(&energy_ev, {prefix}model_slot_ptr(ctx, {slot_energy}u), sizeof(double));
-    *out_energy_ev = energy_ev;
-
-    if (out_forces_ev_per_ang) {{
-        const unsigned char* p_f = {prefix}model_slot_ptr(ctx, {slot_forces}u);
-        for (int i = 0; i < n_atoms * 3; ++i) {{
-            float fv = 0.0f;
-            std::memcpy(&fv, p_f + static_cast<std::size_t>(i) * sizeof(float), sizeof(float));
-            out_forces_ev_per_ang[i] = static_cast<double>(fv);
-        }}
-    }}
+    {read_energy_and_forces}
     return 0;
 }}
 
@@ -782,36 +808,36 @@ def _build_molecular_hvp_bridge_cpp(
     dyn_in = manifest["dynamic_inputs"]
     out_meta = manifest["outputs"]
     slot_coords = int(dyn_in["coords"]["slot"])
+    coords_cty = _c_float_type(str(dyn_in["coords"]["dtype"]), "coords")
     slot_d_coords = int(dyn_in["d_coords"]["slot"])
+    d_coords_cty = _c_float_type(str(dyn_in["d_coords"]["dtype"]), "d_coords")
     slot_atype = int(dyn_in["atype"]["slot"])
     slot_charge = int(dyn_in["charge_idx"]["slot"]) if "charge_idx" in dyn_in else -1
     slot_spin = int(dyn_in["spin_idx"]["slot"]) if "spin_idx" in dyn_in else -1
     slot_hvp = int(out_meta["hvp"]["slot"])
-    hvp_is_f64 = out_meta["hvp"]["dtype"] == "float64"
+    hvp_cty = _c_float_type(str(out_meta["hvp"]["dtype"]), "hvp")
+    fparam_cty = (
+        _c_float_type(str(dyn_in["fparam"]["dtype"]), "fparam")
+        if "fparam" in dyn_in
+        else "float"
+    )
     z_table_str = ", ".join(str(v) for v in z_to_type)
 
-    read_hvp_loop = (
-        f"""
+    read_hvp_loop = f"""
     const unsigned char* p_h = {prefix}model_slot_ptr(ctx, {slot_hvp}u);
     for (int i = 0; i < n_atoms * 3; ++i) {{
-        double hv = 0.0;
-        std::memcpy(&hv, p_h + static_cast<std::size_t>(i) * sizeof(double), sizeof(double));
-        out_hvp_ev_per_ang2[i] = hv;
-    }}"""
-        if hvp_is_f64
-        else f"""
-    const unsigned char* p_h = {prefix}model_slot_ptr(ctx, {slot_hvp}u);
-    for (int i = 0; i < n_atoms * 3; ++i) {{
-        float hv = 0.0f;
-        std::memcpy(&hv, p_h + static_cast<std::size_t>(i) * sizeof(float), sizeof(float));
+        {hvp_cty} hv = static_cast<{hvp_cty}>(0);
+        std::memcpy(&hv, p_h + static_cast<std::size_t>(i) * sizeof({hvp_cty}), sizeof({hvp_cty}));
         out_hvp_ev_per_ang2[i] = static_cast<double>(hv);
     }}"""
-    )
 
     if loaded.architecture == "dpa3" and "edge_i" in dyn_in:
         slot_edge_i = int(dyn_in["edge_i"]["slot"])
         slot_edge_j = int(dyn_in["edge_j"]["slot"])
         slot_edge_mask = int(dyn_in["edge_mask"]["slot"])
+        edge_mask_cty, edge_mask_one, edge_mask_zero = _c_mask_type_and_vals(
+            str(dyn_in["edge_mask"]["dtype"]), "edge_mask"
+        )
         slot_angle_n = int(dyn_in["angle_n"]["slot"]) if "angle_n" in dyn_in else -1
         slot_angle_eij = (
             int(dyn_in["angle_eij"]["slot"]) if "angle_eij" in dyn_in else -1
@@ -821,6 +847,11 @@ def _build_molecular_hvp_bridge_cpp(
         )
         slot_angle_mask = (
             int(dyn_in["angle_mask"]["slot"]) if "angle_mask" in dyn_in else -1
+        )
+        angle_mask_cty, angle_mask_one, angle_mask_zero = (
+            _c_mask_type_and_vals(str(dyn_in["angle_mask"]["dtype"]), "angle_mask")
+            if "angle_mask" in dyn_in
+            else ("float", "1.0f", "0.0f")
         )
         slot_fparam = int(dyn_in["fparam"]["slot"]) if "fparam" in dyn_in else -1
         e_sel = int(loaded.e_sel)
@@ -887,29 +918,29 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
         return -1;
     }}
     std::vector<std::int64_t> atype(static_cast<std::size_t>(n_atoms));
-    std::vector<float> coords_f32(static_cast<std::size_t>(n_atoms) * 3u);
-    std::vector<float> tangent_f32(static_cast<std::size_t>(n_atoms) * 3u);
+    std::vector<{coords_cty}> coords_buf(static_cast<std::size_t>(n_atoms) * 3u);
+    std::vector<{d_coords_cty}> tangent_buf(static_cast<std::size_t>(n_atoms) * 3u);
     for (int i = 0; i < n_atoms; ++i) {{
         const int z = atomic_numbers[i];
         if (z <= 0 || z >= {len(z_to_type)}) return -10;
         const int tid = gqc_mlip_hvp_bridge::kZToType[z];
         if (tid < 0) return -10;
         atype[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(tid);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<float>(coords_ang[i * 3 + 0]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<float>(coords_ang[i * 3 + 1]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<float>(coords_ang[i * 3 + 2]);
-        tangent_f32[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<float>(tangent_ang[i * 3 + 0]);
-        tangent_f32[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<float>(tangent_ang[i * 3 + 1]);
-        tangent_f32[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<float>(tangent_ang[i * 3 + 2]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 0]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 1]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 2]);
+        tangent_buf[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<{d_coords_cty}>(tangent_ang[i * 3 + 0]);
+        tangent_buf[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<{d_coords_cty}>(tangent_ang[i * 3 + 1]);
+        tangent_buf[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<{d_coords_cty}>(tangent_ang[i * 3 + 2]);
     }}
 
     std::vector<std::int64_t> edge_i;
     std::vector<std::int64_t> edge_j;
-    std::vector<float> edge_mask;
+    std::vector<{edge_mask_cty}> edge_mask;
     std::vector<std::int64_t> angle_n;
     std::vector<std::int64_t> angle_eij;
     std::vector<std::int64_t> angle_eik;
-    std::vector<float> angle_mask;
+    std::vector<{angle_mask_cty}> angle_mask;
     edge_i.reserve(static_cast<std::size_t>(n_atoms) * 16u);
     edge_j.reserve(static_cast<std::size_t>(n_atoms) * 16u);
     edge_mask.reserve(static_cast<std::size_t>(n_atoms) * 16u);
@@ -945,7 +976,7 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
             const std::int64_t eidx = static_cast<std::int64_t>(edge_i.size());
             edge_i.push_back(static_cast<std::int64_t>(i));
             edge_j.push_back(static_cast<std::int64_t>(row_nbors[static_cast<std::size_t>(k)].second));
-            edge_mask.push_back(1.0f);
+            edge_mask.push_back({edge_mask_one});
             if (k < gqc_mlip_hvp_bridge::kASel && row_nbors[static_cast<std::size_t>(k)].first < gqc_mlip_hvp_bridge::kARcut2) {{
                 angle_edges.push_back(eidx);
             }}
@@ -956,20 +987,20 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
                 angle_n.push_back(static_cast<std::int64_t>(i));
                 angle_eij.push_back(angle_edges[p]);
                 angle_eik.push_back(angle_edges[q]);
-                angle_mask.push_back(1.0f);
+                angle_mask.push_back({angle_mask_one});
             }}
         }}
     }}
     if (edge_i.empty()) {{
         edge_i.push_back(0);
         edge_j.push_back(0);
-        edge_mask.push_back(0.0f);
+        edge_mask.push_back({edge_mask_zero});
     }}
     if (angle_n.empty()) {{
         angle_n.push_back(0);
         angle_eij.push_back(0);
         angle_eik.push_back(0);
-        angle_mask.push_back(0.0f);
+        angle_mask.push_back({angle_mask_zero});
     }}
 
     const std::int32_t syms[3] = {{
@@ -980,12 +1011,12 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
     const int prep_rc = {prefix}model_prepare(ctx, syms, 3u);
     if (prep_rc != 0) return prep_rc;
 
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_coords}u), coords_f32.data(), coords_f32.size() * sizeof(float));
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_d_coords}u), tangent_f32.data(), tangent_f32.size() * sizeof(float));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_coords}u), coords_buf.data(), coords_buf.size() * sizeof({coords_cty}));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_d_coords}u), tangent_buf.data(), tangent_buf.size() * sizeof({d_coords_cty}));
     std::memcpy({prefix}model_slot_ptr(ctx, {slot_atype}u), atype.data(), atype.size() * sizeof(std::int64_t));
     std::memcpy({prefix}model_slot_ptr(ctx, {slot_edge_i}u), edge_i.data(), edge_i.size() * sizeof(std::int64_t));
     std::memcpy({prefix}model_slot_ptr(ctx, {slot_edge_j}u), edge_j.data(), edge_j.size() * sizeof(std::int64_t));
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_edge_mask}u), edge_mask.data(), edge_mask.size() * sizeof(float));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_edge_mask}u), edge_mask.data(), edge_mask.size() * sizeof({edge_mask_cty}));
     if ({slot_angle_n} >= 0) {{
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_angle_n})), angle_n.data(), angle_n.size() * sizeof(std::int64_t));
     }}
@@ -996,7 +1027,7 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_angle_eik})), angle_eik.data(), angle_eik.size() * sizeof(std::int64_t));
     }}
     if ({slot_angle_mask} >= 0) {{
-        std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_angle_mask})), angle_mask.data(), angle_mask.size() * sizeof(float));
+        std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_angle_mask})), angle_mask.data(), angle_mask.size() * sizeof({angle_mask_cty}));
     }}
 
     if ({slot_charge} >= 0) {{
@@ -1014,7 +1045,7 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_spin})), &sbin, sizeof(sbin));
     }}
     if ({slot_fparam} >= 0) {{
-        const float fp[2] = {{ static_cast<float>(charge), static_cast<float>(multiplicity) }};
+        const {fparam_cty} fp[2] = {{ static_cast<{fparam_cty}>(charge), static_cast<{fparam_cty}>(multiplicity) }};
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_fparam})), fp, sizeof(fp));
     }}
 
@@ -1030,6 +1061,9 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
     if loaded.architecture == "dpa3":
         slot_nlist = int(dyn_in["nlist"]["slot"])
         slot_nlist_mask = int(dyn_in["nlist_mask"]["slot"])
+        nlist_mask_cty, nlist_mask_one, nlist_mask_zero = _c_mask_type_and_vals(
+            str(dyn_in["nlist_mask"]["dtype"]), "nlist_mask"
+        )
         slot_fparam = int(dyn_in["fparam"]["slot"]) if "fparam" in dyn_in else -1
         e_sel = int(loaded.e_sel)
         return f"""
@@ -1091,25 +1125,25 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
         return -1;
     }}
     std::vector<std::int64_t> atype(static_cast<std::size_t>(n_atoms));
-    std::vector<float> coords_f32(static_cast<std::size_t>(n_atoms) * 3u);
-    std::vector<float> tangent_f32(static_cast<std::size_t>(n_atoms) * 3u);
+    std::vector<{coords_cty}> coords_buf(static_cast<std::size_t>(n_atoms) * 3u);
+    std::vector<{d_coords_cty}> tangent_buf(static_cast<std::size_t>(n_atoms) * 3u);
     for (int i = 0; i < n_atoms; ++i) {{
         const int z = atomic_numbers[i];
         if (z <= 0 || z >= {len(z_to_type)}) return -10;
         const int tid = gqc_mlip_hvp_bridge::kZToType[z];
         if (tid < 0) return -10;
         atype[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(tid);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<float>(coords_ang[i * 3 + 0]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<float>(coords_ang[i * 3 + 1]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<float>(coords_ang[i * 3 + 2]);
-        tangent_f32[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<float>(tangent_ang[i * 3 + 0]);
-        tangent_f32[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<float>(tangent_ang[i * 3 + 1]);
-        tangent_f32[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<float>(tangent_ang[i * 3 + 2]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 0]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 1]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 2]);
+        tangent_buf[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<{d_coords_cty}>(tangent_ang[i * 3 + 0]);
+        tangent_buf[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<{d_coords_cty}>(tangent_ang[i * 3 + 1]);
+        tangent_buf[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<{d_coords_cty}>(tangent_ang[i * 3 + 2]);
     }}
 
     const std::size_t total_slots = static_cast<std::size_t>(n_atoms) * static_cast<std::size_t>(gqc_mlip_hvp_bridge::kESel);
     std::vector<std::int64_t> nlist(total_slots, 0);
-    std::vector<std::uint8_t> nlist_mask(total_slots, 0u);
+    std::vector<{nlist_mask_cty}> nlist_mask(total_slots, {nlist_mask_zero});
     std::vector<std::pair<double, int>> row_nbors;
     row_nbors.reserve(static_cast<std::size_t>(n_atoms));
     for (int i = 0; i < n_atoms; ++i) {{
@@ -1132,7 +1166,7 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
         const std::size_t base = static_cast<std::size_t>(i) * static_cast<std::size_t>(gqc_mlip_hvp_bridge::kESel);
         for (int k = 0; k < keep; ++k) {{
             nlist[base + static_cast<std::size_t>(k)] = static_cast<std::int64_t>(row_nbors[static_cast<std::size_t>(k)].second);
-            nlist_mask[base + static_cast<std::size_t>(k)] = 1u;
+            nlist_mask[base + static_cast<std::size_t>(k)] = {nlist_mask_one};
         }}
     }}
 
@@ -1140,11 +1174,11 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
     const int prep_rc = {prefix}model_prepare(ctx, syms, 1u);
     if (prep_rc != 0) return prep_rc;
 
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_coords}u), coords_f32.data(), coords_f32.size() * sizeof(float));
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_d_coords}u), tangent_f32.data(), tangent_f32.size() * sizeof(float));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_coords}u), coords_buf.data(), coords_buf.size() * sizeof({coords_cty}));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_d_coords}u), tangent_buf.data(), tangent_buf.size() * sizeof({d_coords_cty}));
     std::memcpy({prefix}model_slot_ptr(ctx, {slot_atype}u), atype.data(), atype.size() * sizeof(std::int64_t));
     std::memcpy({prefix}model_slot_ptr(ctx, {slot_nlist}u), nlist.data(), nlist.size() * sizeof(std::int64_t));
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_nlist_mask}u), nlist_mask.data(), nlist_mask.size() * sizeof(std::uint8_t));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_nlist_mask}u), nlist_mask.data(), nlist_mask.size() * sizeof({nlist_mask_cty}));
 
     if ({slot_charge} >= 0) {{
         const std::int64_t cbin = static_cast<std::int64_t>(
@@ -1161,7 +1195,7 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_spin})), &sbin, sizeof(sbin));
     }}
     if ({slot_fparam} >= 0) {{
-        const float fp[2] = {{ static_cast<float>(charge), static_cast<float>(multiplicity) }};
+        const {fparam_cty} fp[2] = {{ static_cast<{fparam_cty}>(charge), static_cast<{fparam_cty}>(multiplicity) }};
         std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_fparam})), fp, sizeof(fp));
     }}
 
@@ -1183,6 +1217,11 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
         int(dyn_in["src_type_e"]["slot"]) if "src_type_e" in dyn_in else -1
     )
     slot_mask = int(dyn_in["edge_mask"]["slot"]) if "edge_mask" in dyn_in else -1
+    edge_mask_cty, edge_mask_one, _ = (
+        _c_mask_type_and_vals(str(dyn_in["edge_mask"]["dtype"]), "edge_mask")
+        if "edge_mask" in dyn_in
+        else ("std::uint8_t", "1u", "0u")
+    )
     return f"""
 // Model-agnostic analytic HVP C ABI (directed neighbor graph + tangent d_coords)
 namespace gqc_mlip_hvp_bridge {{
@@ -1238,20 +1277,20 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
         return -1;
     }}
     std::vector<std::int64_t> atype(static_cast<std::size_t>(n_atoms));
-    std::vector<float> coords_f32(static_cast<std::size_t>(n_atoms) * 3u);
-    std::vector<float> tangent_f32(static_cast<std::size_t>(n_atoms) * 3u);
+    std::vector<{coords_cty}> coords_buf(static_cast<std::size_t>(n_atoms) * 3u);
+    std::vector<{d_coords_cty}> tangent_buf(static_cast<std::size_t>(n_atoms) * 3u);
     for (int i = 0; i < n_atoms; ++i) {{
         const int z = atomic_numbers[i];
         if (z <= 0 || z >= {len(z_to_type)}) return -10;
         const int tid = gqc_mlip_hvp_bridge::kZToType[z];
         if (tid < 0) return -10;
         atype[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(tid);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<float>(coords_ang[i * 3 + 0]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<float>(coords_ang[i * 3 + 1]);
-        coords_f32[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<float>(coords_ang[i * 3 + 2]);
-        tangent_f32[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<float>(tangent_ang[i * 3 + 0]);
-        tangent_f32[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<float>(tangent_ang[i * 3 + 1]);
-        tangent_f32[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<float>(tangent_ang[i * 3 + 2]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 0]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 1]);
+        coords_buf[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<{coords_cty}>(coords_ang[i * 3 + 2]);
+        tangent_buf[static_cast<std::size_t>(i) * 3u + 0u] = static_cast<{d_coords_cty}>(tangent_ang[i * 3 + 0]);
+        tangent_buf[static_cast<std::size_t>(i) * 3u + 1u] = static_cast<{d_coords_cty}>(tangent_ang[i * 3 + 1]);
+        tangent_buf[static_cast<std::size_t>(i) * 3u + 2u] = static_cast<{d_coords_cty}>(tangent_ang[i * 3 + 2]);
     }}
 
     std::vector<std::int64_t> src_idx;
@@ -1282,8 +1321,8 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
     const int prep_rc = {prefix}model_prepare(ctx, syms, 2u);
     if (prep_rc != 0) return prep_rc;
 
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_coords}u), coords_f32.data(), coords_f32.size() * sizeof(float));
-    std::memcpy({prefix}model_slot_ptr(ctx, {slot_d_coords}u), tangent_f32.data(), tangent_f32.size() * sizeof(float));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_coords}u), coords_buf.data(), coords_buf.size() * sizeof({coords_cty}));
+    std::memcpy({prefix}model_slot_ptr(ctx, {slot_d_coords}u), tangent_buf.data(), tangent_buf.size() * sizeof({d_coords_cty}));
     std::memcpy({prefix}model_slot_ptr(ctx, {slot_atype}u), atype.data(), atype.size() * sizeof(std::int64_t));
 
     if (!src_idx.empty()) {{
@@ -1304,7 +1343,8 @@ int mlip_hvp_eval(void* ctx, int n_atoms, const double* coords_ang,
             std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_src_type_e})), src_type_e.data(), src_type_e.size() * sizeof(std::int64_t));
         }}
         if ({slot_mask} >= 0) {{
-            std::memset({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_mask})), 1, src_idx.size());
+            std::vector<{edge_mask_cty}> edge_mask_buf(src_idx.size(), {edge_mask_one});
+            std::memcpy({prefix}model_slot_ptr(ctx, static_cast<std::size_t>({slot_mask})), edge_mask_buf.data(), edge_mask_buf.size() * sizeof({edge_mask_cty}));
         }}
     }}
     if ({slot_charge} >= 0) {{

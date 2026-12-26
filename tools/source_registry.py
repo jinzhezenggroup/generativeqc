@@ -12,6 +12,8 @@ import argparse
 import hashlib
 import http.client
 import json
+import math
+import random
 import re
 import time
 import urllib.error
@@ -537,12 +539,39 @@ def _source_url(repository: str, revision: str, upstream_path: str) -> str:
     )
 
 
+_MAX_FETCH_ATTEMPTS = 5
+_MAX_RETRY_DELAY_SECONDS = 15.0
+
+
+def _retry_delay_seconds(attempt: int, error: Exception) -> float:
+    """Compute bounded jittered exponential backoff for transient HTTPS errors.
+
+    Honors finite positive numeric ``Retry-After`` response headers (capped at
+    ``_MAX_RETRY_DELAY_SECONDS``) and otherwise applies exponential backoff
+    (1, 2, 4, 8 s) with jitter so parallel CI shards do not retry in lockstep
+    against rate-limited or connection-capped mirrors (such as HTTP 503
+    ``Backend.max_conn reached``).
+    """
+    base = float(min(1 << (attempt - 1), 8))
+    if isinstance(error, urllib.error.HTTPError) and error.headers is not None:
+        retry_after = error.headers.get("Retry-After")
+        if retry_after is not None:
+            try:
+                parsed = float(retry_after.strip())
+            except ValueError:
+                parsed = None
+            if parsed is not None and math.isfinite(parsed) and parsed > 0:
+                return min(parsed, _MAX_RETRY_DELAY_SECONDS)
+    jitter = random.uniform(0.0, 0.5 * base)  # noqa: S311
+    return min(base + jitter, _MAX_RETRY_DELAY_SECONDS)
+
+
 def _fetch(url: str, *, label: str) -> bytes:
     """Retry incomplete/transient HTTPS transfers without accepting partial bytes.
 
-    Each attempt opens a fresh response, with at most three attempts and short
-    backoff. Permanent HTTP errors fail immediately; callers still verify the
-    complete pinned digest before writing any downloaded source.
+    Each attempt opens a fresh response, with bounded retries and jittered
+    exponential backoff. Permanent HTTP errors fail immediately; callers still
+    verify the complete pinned digest before writing any downloaded source.
     """
     if not url.startswith("https://"):
         raise SourceRegistryError(f"{label} requires an HTTPS URL")
@@ -560,11 +589,11 @@ def _fetch(url: str, *, label: str) -> bytes:
             if isinstance(error, urllib.error.HTTPError):
                 error.close()
                 permanent = error.code not in (408, 429) and not 500 <= error.code < 600
-            if permanent or attempt == 3:
+            if permanent or attempt == _MAX_FETCH_ATTEMPTS:
                 raise SourceRegistryError(
                     f"failed to fetch {label}: {error}"
                 ) from error
-            time.sleep(attempt)
+            time.sleep(_retry_delay_seconds(attempt, error))
 
 
 def _checked_revision(revision: Any) -> str:

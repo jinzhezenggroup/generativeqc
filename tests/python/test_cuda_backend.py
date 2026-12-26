@@ -607,3 +607,89 @@ def test_native_hessian_bridge_error_mentions_hessian_slim_install() -> None:
         match=r"no Python/JIT fallback.*generativeqc-cuda install --variant hessian-slim",
     ):
         _native_hessian.cuda_hessian_bridge(no_aot_lib)
+
+
+def test_cached_and_entry_point_discovery_rejects_higher_sm_and_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lower-SM GPUs must never load higher-SM backends, and symlinks must be rejected pre-resolve."""
+    from generativeqc import _native
+
+    # 1. Pre-resolve symlink rejection inside root directory.
+    root = tmp_path / "backend_root"
+    root.mkdir()
+    real_so = root / "libgenerativeqc.so"
+    real_so.write_bytes(b"\x7fELF" + b"\x00" * 64)
+    link_so = root / "link.so"
+    link_so.symlink_to(real_so)
+    with pytest.raises(ValueError, match="Symlink entries are forbidden"):
+        cuda_backend._safe_relative_path(root, "link.so")
+
+    # 2. Cached backend discovery: sm_120 must NOT be returned for sm_80 or sm_90,
+    #    while sm_80 IS compatible with sm_90 and sm_120.
+    cache_root = tmp_path / "cache"
+    _sm120_archive, sm120_manifest, _sha = _make_backend_archive(
+        tmp_path / "manifest", arch="sm_120", version="0.1.0"
+    )
+    # Installing with version=None against an explicit manifest whose version differs
+    # from base_package_version() must validate against the manifest's version.
+    monkeypatch.setattr(cuda_backend, "base_package_version", lambda: "9.9.9")
+    installed_120 = cuda_backend.install_cuda_backend(
+        arch="sm_120",
+        version=None,
+        manifest=str(sm120_manifest),
+        cache_root=cache_root,
+    )
+    assert installed_120.arch == "sm_120"
+    assert installed_120.version == "0.1.0"
+
+    assert (
+        cuda_backend._discover_cached_backend(
+            expected_version="0.1.0",
+            expected_abi=_native.ABI_VERSION,
+            preferred_arch="sm_80",
+            cache_root=cache_root,
+        )
+        is None
+    )
+    assert (
+        cuda_backend._discover_cached_backend(
+            expected_version="0.1.0",
+            expected_abi=_native.ABI_VERSION,
+            preferred_arch="sm_90",
+            cache_root=cache_root,
+        )
+        is None
+    )
+    found_120 = cuda_backend._discover_cached_backend(
+        expected_version="0.1.0",
+        expected_abi=_native.ABI_VERSION,
+        preferred_arch="sm_120",
+        cache_root=cache_root,
+    )
+    assert found_120 is not None and found_120.arch == "sm_120"
+
+    # Entry-point discovery must likewise reject sm_120 on sm_80.
+    class _FakeEp:
+        def load(self) -> object:
+            return lambda: installed_120.library_path.parent
+
+    monkeypatch.setattr(
+        cuda_backend.importlib.metadata,
+        "entry_points",
+        lambda group: [_FakeEp()] if group == cuda_backend.ENTRY_POINT_GROUP else [],
+    )
+    assert (
+        cuda_backend._discover_entry_point_backends(
+            expected_version="0.1.0",
+            expected_abi=_native.ABI_VERSION,
+            preferred_arch="sm_80",
+        )
+        is None
+    )
+    ep_120 = cuda_backend._discover_entry_point_backends(
+        expected_version="0.1.0",
+        expected_abi=_native.ABI_VERSION,
+        preferred_arch="sm_120",
+    )
+    assert ep_120 is not None and ep_120.arch == "sm_120"

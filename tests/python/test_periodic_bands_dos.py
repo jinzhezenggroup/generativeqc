@@ -396,3 +396,34 @@ def test_periodic_bands_cuda_matches_cpu(method: str) -> None:
         np.testing.assert_allclose(
             cuda_bands.atom_projections, cpu_bands.atom_projections, rtol=0.0, atol=1e-6
         )
+
+
+def test_periodic_ecp_state_subtracts_core_electrons_for_gap_and_fermi_level() -> None:
+    """PeriodicState must subtract ECP core electrons when indexing VBM/CBM/Fermi level."""
+    from generativeqc.ecp import load_ecp_basis
+
+    # SiH4 with LANL2DZ ECP: Si has 10 ECP core electrons -> 8 valence electrons (n_occ = 4).
+    sih4 = Cell(
+        atoms=(
+            ("Si", (0.0, 0.0, 0.0)),
+            ("H", (1.6, 1.6, 1.6)),
+            ("H", (1.6, -1.6, -1.6)),
+            ("H", (-1.6, 1.6, -1.6)),
+            ("H", (-1.6, -1.6, 1.6)),
+        ),
+        lattice=((12.0, 0.0, 0.0), (0.0, 12.0, 0.0), (0.0, 0.0, 12.0)),
+    )
+    calc = Calculator("pbe-rks", basis=load_ecp_basis("lanl2dz"), device="cpu")
+    with calc.converge_periodic_state(sih4) as state:
+        bands = state.band_structure(((0.0, 0.0, 0.0),))
+        eigs = bands.eigenvalues_eh[0]
+        assert eigs.shape[0] > 4
+        assert state.vbm_eh == pytest.approx(float(eigs[3]), abs=1.0e-12)
+        assert state.cbm_eh == pytest.approx(float(eigs[4]), abs=1.0e-12)
+        assert state.band_gap_eh is not None and state.band_gap_eh > 0.2
+        assert state.band_gap_eh == pytest.approx(float(eigs[4] - eigs[3]), abs=1.0e-12)
+        assert state.fermi_level_eh == pytest.approx(
+            0.5 * float(eigs[3] + eigs[4]), abs=1.0e-12
+        )
+        dos = state.density_of_states(n_points=16)
+        assert dos.fermi_level_eh == pytest.approx(state.fermi_level_eh, abs=1.0e-12)

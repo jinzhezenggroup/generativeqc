@@ -78,9 +78,14 @@ inline DiisCoefficientAction solve_diis_coefficients(const std::vector<double>& 
     solved = solve_dense_linear(std::move(system), std::move(rhs), coefficients);
   }
   if (solved) {
-    const bool accepted = std::all_of(coefficients.begin(), coefficients.end(), [&](double value) {
-      return std::isfinite(value) && std::abs(value) <= policy.maximum_abs_coefficient;
-    });
+    // Only bound the mixing weights c_0..c_{m-1}; coefficients[history_size]
+    // is the Pulay Lagrange multiplier lambda = c^T B c, which scales with
+    // ||r||^2 when metric_scaling == None.
+    const bool accepted =
+        std::isfinite(coefficients[history_size]) &&
+        std::all_of(coefficients.begin(), coefficients.begin() + history_size, [&](double value) {
+          return std::isfinite(value) && std::abs(value) <= policy.maximum_abs_coefficient;
+        });
     if (accepted) {
       coefficients.resize(history_size);
       return DiisCoefficientAction::Extrapolate;

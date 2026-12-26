@@ -118,17 +118,18 @@ def _assert_cpu_work_and_cache_lifecycle(workflow: str) -> None:
     assert "continue-on-error:" not in ownership
     coverage = step("Collect C++ coverage")
     assert (
-        "if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && "
+        "if: matrix.compiler == 'gcc' && "
         "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
         in coverage
     )
     assert (
-        "lcov --capture --directory build --output-file coverage-cpp.info" in coverage
+        'lcov --capture --directory build --output-file "coverage-cpp-${{ matrix.ctest_shard }}.info"'
+        in coverage
     )
     assert "continue-on-error:" not in coverage
     report = step("Preserve C++ coverage for the upload-only job")
-    assert "name: coverage-report-cpp" in report
-    assert "path: coverage-cpp.info" in report
+    assert "name: coverage-report-cpp-${{ matrix.ctest_shard }}" in report
+    assert "path: coverage-cpp-${{ matrix.ctest_shard }}.info" in report
 
 
 def test_cpu_coverage_has_a_bounded_cold_build_budget() -> None:
@@ -155,16 +156,12 @@ def test_cpu_budgets_preserve_instrumentation_and_bound_cold_builds(
         "matrix.ctest_shard": ctest_shard,
         "github.event_name": event,
     }
-    instrumented = (
-        compiler == "gcc"
-        and ctest_shard == 1
-        and event in {"schedule", "workflow_dispatch"}
-    )
+    instrumented = compiler == "gcc" and event in {"schedule", "workflow_dispatch"}
     assert expression(budget[1], context) == CPU_BUDGET_MINUTES[compiler]
     for flag, enabled in (
         (
             "COVERAGE_COMPILE_FLAGS",
-            "-fprofile-arcs -ftest-coverage -fprofile-update=atomic",
+            "-fprofile-arcs -ftest-coverage -fprofile-update=single",
         ),
         ("COVERAGE_LINK_FLAGS", "--coverage"),
     ):
@@ -265,7 +262,7 @@ def test_cpu_budget_contract_evaluates_policy_not_expression_spelling(
             "format('{0}', steps.master_cpu_ccache.outputs.cache-primary-key",
         ),
         (
-            "lcov --capture --directory build --output-file coverage-cpp.info",
+            'lcov --capture --directory build --output-file "coverage-cpp-${{ matrix.ctest_shard }}.info"',
             "echo coverage-disabled",
         ),
     ],

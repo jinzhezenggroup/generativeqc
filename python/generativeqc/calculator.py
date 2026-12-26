@@ -3501,6 +3501,29 @@ class Calculator(
             basis_name = (
                 self._basis if isinstance(self._basis, str) else str(self._basis)
             )
+            basis_obj = self._basis
+            if isinstance(basis_obj, str):
+                from .resources_hf import _resource_basis_snapshot
+
+                try:
+                    basis_obj = _resource_basis_snapshot(
+                        basis_obj, self._representation_name, self._library
+                    )
+                except (
+                    FileNotFoundError,
+                    KeyError,
+                    LookupError,
+                    TypeError,
+                    ValueError,
+                ):
+                    basis_obj = None
+            by_element = getattr(basis_obj, "by_element", None)
+            ecp_core_total = sum(
+                int(getattr(by_element[atom.atomic_number], "ecp_core_electrons", 0))
+                if by_element is not None and atom.atomic_number in by_element
+                else 0
+                for atom in cell.atoms
+            )
             resolved_kpoints = result.periodic.kpoints
             resolved_occupations = result.periodic.occupations
         except BaseException:
@@ -3537,6 +3560,7 @@ class Calculator(
                 )
                 or self._method_name.endswith(("-uks", ":uks"))
             ),
+            ecp_core_electrons=ecp_core_total,
         )
 
     def periodic_force_constants(

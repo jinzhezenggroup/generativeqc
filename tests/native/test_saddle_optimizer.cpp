@@ -276,6 +276,43 @@ int main() {
           "near-degenerate eigenvalue crossing lost the previous target");
 
   controls = {};
+  // Starting near an index-2 ridge where a non-selected mode has negative
+  // curvature must escape downhill to the nearby first-order saddle rather than
+  // stalling with trust_radius_exhausted because predicted_reduction <= 0.
+  auto double_well_ridge = [](std::span<const double> coordinates) {
+    const double x = coordinates[0], y = coordinates[1], z = coordinates[2];
+    return saddle::Evaluation{-x * x + 0.25 * x * x * x * x - y * y + 0.25 * y * y * y * y + z * z,
+                              {-2 * x + x * x * x, -2 * y + y * y * y, 2 * z}};
+  };
+  auto double_well_ridge_hessian = [](std::span<const double> coordinates) {
+    const double x = coordinates[0], y = coordinates[1];
+    return std::vector<double>{-2 + 3 * x * x, 0, 0, 0, -2 + 3 * y * y, 0, 0, 0, 2};
+  };
+  controls.initial_mode = {1, 0, 0};
+  result = saddle::correct(std::vector<double>{0.1, 0.3, 0.2}, controls, double_well_ridge,
+                           double_well_ridge_hessian);
+  require(result.status == saddle::Status::first_order_saddle && result.stationary_verified &&
+              result.negative_curvatures == 1,
+          "index-2 ridge did not escape to the adjacent first-order saddle");
+  require(std::abs(result.coordinates[0]) < 1e-3 &&
+              std::abs(result.coordinates[1] - std::sqrt(2.0)) < 1e-3 &&
+              std::abs(result.coordinates[2]) < 1e-3 && std::abs(result.target_mode[0]) > 0.99,
+          "index-2 ridge converged to wrong first-order saddle coordinates or mode");
+
+  // Constant-gradient stall on an index-2 Hessian must still fail with
+  // trust_radius_exhausted (linear model agreement is 0 when g_trial == g).
+  auto stall_index2 = [](std::span<const double>) {
+    return saddle::Evaluation{0, {0.1, -0.6, 0.0}};
+  };
+  auto neg2 = [](std::span<const double>) {
+    return std::vector<double>{-2, 0, 0, 0, -2, 0, 0, 0, 2};
+  };
+  result = saddle::correct(std::vector<double>{0.1, 0.3, 0.2}, controls, stall_index2, neg2);
+  require(result.status == saddle::Status::trust_radius_exhausted && result.accepted_steps == 0 &&
+              result.coordinates == std::vector<double>{0.1, 0.3, 0.2},
+          "zero-progress index-2 stall was erroneously accepted");
+
+  controls = {};
   controls.max_attempts = 101;
   bool invalid = false;
   try {

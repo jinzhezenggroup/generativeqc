@@ -57,12 +57,15 @@ inline std::size_t automatic_host_cache_bytes(
       const bool unified = first == 1 && line.front() == '0' && controllers == ",,";
       if (!unified && controllers.find(",memory,") == std::string::npos) continue;
       found = true;
-      const auto root = unified ? cgroups : cgroups / "memory";
+      auto root = (unified ? cgroups : cgroups / "memory").lexically_normal();
+      if (!root.has_filename() && root.has_parent_path()) root = root.parent_path();
       const std::filesystem::path relative = line.substr(last + 1);
       if (!relative.is_absolute()) return 0;
       for (const auto& part : relative)
         if (part == "..") return 0;
       auto directory = (root / relative.relative_path()).lexically_normal();
+      if (!directory.has_filename() && directory.has_parent_path())
+        directory = directory.parent_path();
       if (!std::filesystem::is_directory(directory)) return 0;
       for (;;) {
         const auto limit_path = directory / (unified ? "memory.max" : "memory.limit_in_bytes");
@@ -78,7 +81,9 @@ inline std::size_t automatic_host_cache_bytes(
           }
         }
         if (directory == root) break;
-        directory = directory.parent_path();
+        const auto parent = directory.parent_path();
+        if (parent == directory) break;
+        directory = parent;
       }
     }
     return found ? std::min<std::size_t>(32ULL << 30, available / 4) : 0;

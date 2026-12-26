@@ -941,43 +941,86 @@ def _emit_device_read_expr(
         ax_c = a["axis"]
         out_v = f"cc_{tid}"
         preamble.append(f"{ty} {out_v} = {_zero(dtype)};")
-        cursor_c = 0
-        emitted_ch = 0
         suf = "" if use_i32 else "LL"
-        for ch in args:
-            ext = int(sym_shapes[ch][ax_c].factor)
-            if ext == 0 and sym_shapes[ch][ax_c].sym is None:
-                continue
-            kw = "if" if emitted_ch == 0 else "else if"
-            emitted_ch += 1
-            sub_pre: list[str] = []
-            src_c = list(c)
-            src_c[ax_c] = f"(({c[ax_c]}) - {cursor_c}{suf})" if cursor_c else c[ax_c]
-            val_e = _emit_device_read_expr(
-                ch,
-                _child_flat(src_c, ch),
-                plan=plan,
-                sym_shapes=sym_shapes,
-                sym_ids=sym_ids,
-                uniform_constants=uniform_constants,
-                static_offsets=static_offsets,
-                table_offsets=table_offsets,
-                dyn_slot_id=dyn_slot_id,
-                smem_offsets=smem_offsets,
-                node_var=node_var,
-                node_sym=node_sym,
-                local_vars=local_vars,
-                node_invariant_widths=node_invariant_widths,
-                use_dyn_offs_ptr=use_dyn_offs_ptr,
-                smem_inlines=smem_inlines,
-                tmp_counter=tmp_counter,
-                preamble=sub_pre,
-            )
-            body = "\n  ".join([*sub_pre, f"{out_v} = {val_e};"])
-            preamble.append(
-                f"{kw} (({c[ax_c]}) < {cursor_c + ext}{suf}) {{\n  {body}\n}}"
-            )
-            cursor_c += ext
+        if all(sym_shapes[ch][ax_c].is_static for ch in args):
+            cursor_c = 0
+            emitted_ch = 0
+            for ch in args:
+                ext = int(sym_shapes[ch][ax_c].factor)
+                if ext == 0 and sym_shapes[ch][ax_c].sym is None:
+                    continue
+                kw = "if" if emitted_ch == 0 else "else if"
+                emitted_ch += 1
+                sub_pre: list[str] = []
+                src_c = list(c)
+                src_c[ax_c] = (
+                    f"(({c[ax_c]}) - {cursor_c}{suf})" if cursor_c else c[ax_c]
+                )
+                val_e = _emit_device_read_expr(
+                    ch,
+                    _child_flat(src_c, ch),
+                    plan=plan,
+                    sym_shapes=sym_shapes,
+                    sym_ids=sym_ids,
+                    uniform_constants=uniform_constants,
+                    static_offsets=static_offsets,
+                    table_offsets=table_offsets,
+                    dyn_slot_id=dyn_slot_id,
+                    smem_offsets=smem_offsets,
+                    node_var=node_var,
+                    node_sym=node_sym,
+                    local_vars=local_vars,
+                    node_invariant_widths=node_invariant_widths,
+                    use_dyn_offs_ptr=use_dyn_offs_ptr,
+                    smem_inlines=smem_inlines,
+                    tmp_counter=tmp_counter,
+                    preamble=sub_pre,
+                )
+                body = "\n  ".join([*sub_pre, f"{out_v} = {val_e};"])
+                preamble.append(
+                    f"{kw} (({c[ax_c]}) < {cursor_c + ext}{suf}) {{\n  {body}\n}}"
+                )
+                cursor_c += ext
+        else:
+            # Symbolic concat axis: accumulate runtime extents rather than static factors.
+            cur_v = f"cc_cur_{tid}"
+            done_v = f"cc_done_{tid}"
+            preamble.append(f"{idx_ty} {cur_v} = 0{suf};")
+            preamble.append(f"bool {done_v} = false;")
+            for idx_ch, ch in enumerate(args):
+                ext_v = f"cc_ext_{tid}_{idx_ch}"
+                ext_e = _cuda_sym_expr(sym_shapes[ch][ax_c], sym_ids, use_i32=use_i32)
+                preamble.append(f"const {idx_ty} {ext_v} = ({ext_e});")
+                sub_pre = []
+                src_c = list(c)
+                src_c[ax_c] = f"(({c[ax_c]}) - {cur_v})"
+                val_e = _emit_device_read_expr(
+                    ch,
+                    _child_flat(src_c, ch),
+                    plan=plan,
+                    sym_shapes=sym_shapes,
+                    sym_ids=sym_ids,
+                    uniform_constants=uniform_constants,
+                    static_offsets=static_offsets,
+                    table_offsets=table_offsets,
+                    dyn_slot_id=dyn_slot_id,
+                    smem_offsets=smem_offsets,
+                    node_var=node_var,
+                    node_sym=node_sym,
+                    local_vars=local_vars,
+                    node_invariant_widths=node_invariant_widths,
+                    use_dyn_offs_ptr=use_dyn_offs_ptr,
+                    smem_inlines=smem_inlines,
+                    tmp_counter=tmp_counter,
+                    preamble=sub_pre,
+                )
+                body = "\n  ".join(
+                    [*sub_pre, f"{out_v} = {val_e};", f"{done_v} = true;"]
+                )
+                preamble.append(
+                    f"if (!{done_v} && ({c[ax_c]}) < ({cur_v} + {ext_v})) {{\n  {body}\n}}"
+                )
+                preamble.append(f"{cur_v} += {ext_v};")
         return out_v
     if node.op == "scatter_add":
         ax_s = a["axis"]
@@ -1260,44 +1303,84 @@ def _emit_step_compute_stmt(
         elif node.op == "concat":
             ax_c = a["axis"]
             preamble.append(f"{ty} cc_root = {_zero(dtype)};")
-            cursor_c = 0
-            emitted_ch = 0
-            for ch in args:
-                ext = int(sym_shapes[ch][ax_c].factor)
-                if ext == 0 and sym_shapes[ch][ax_c].sym is None:
-                    continue
-                kw = "if" if emitted_ch == 0 else "else if"
-                emitted_ch += 1
-                sub_pre: list[str] = []
-                src_c = list(c)
-                src_c[ax_c] = (
-                    f"(({c[ax_c]}) - {cursor_c}{suf})" if cursor_c else c[ax_c]
-                )
-                ve = _emit_device_read_expr(
-                    ch,
-                    _child_flat(src_c, ch),
-                    plan=plan,
-                    sym_shapes=sym_shapes,
-                    sym_ids=sym_ids,
-                    uniform_constants=uniform_constants,
-                    static_offsets=static_offsets,
-                    table_offsets=table_offsets,
-                    dyn_slot_id=dyn_slot_id,
-                    smem_offsets=smem_offsets,
-                    node_var=node_var,
-                    node_sym=node_sym,
-                    local_vars=local_vars,
-                    node_invariant_widths=node_invariant_widths,
-                    use_dyn_offs_ptr=use_dyn_offs_ptr,
-                    smem_inlines=smem_inlines,
-                    tmp_counter=tmp_counter,
-                    preamble=sub_pre,
-                )
-                body = "\n  ".join([*sub_pre, f"cc_root = {ve};"])
-                preamble.append(
-                    f"{kw} (({c[ax_c]}) < {cursor_c + ext}{suf}) {{\n  {body}\n}}"
-                )
-                cursor_c += ext
+            if all(sym_shapes[ch][ax_c].is_static for ch in args):
+                cursor_c = 0
+                emitted_ch = 0
+                for ch in args:
+                    ext = int(sym_shapes[ch][ax_c].factor)
+                    if ext == 0 and sym_shapes[ch][ax_c].sym is None:
+                        continue
+                    kw = "if" if emitted_ch == 0 else "else if"
+                    emitted_ch += 1
+                    sub_pre: list[str] = []
+                    src_c = list(c)
+                    src_c[ax_c] = (
+                        f"(({c[ax_c]}) - {cursor_c}{suf})" if cursor_c else c[ax_c]
+                    )
+                    ve = _emit_device_read_expr(
+                        ch,
+                        _child_flat(src_c, ch),
+                        plan=plan,
+                        sym_shapes=sym_shapes,
+                        sym_ids=sym_ids,
+                        uniform_constants=uniform_constants,
+                        static_offsets=static_offsets,
+                        table_offsets=table_offsets,
+                        dyn_slot_id=dyn_slot_id,
+                        smem_offsets=smem_offsets,
+                        node_var=node_var,
+                        node_sym=node_sym,
+                        local_vars=local_vars,
+                        node_invariant_widths=node_invariant_widths,
+                        use_dyn_offs_ptr=use_dyn_offs_ptr,
+                        smem_inlines=smem_inlines,
+                        tmp_counter=tmp_counter,
+                        preamble=sub_pre,
+                    )
+                    body = "\n  ".join([*sub_pre, f"cc_root = {ve};"])
+                    preamble.append(
+                        f"{kw} (({c[ax_c]}) < {cursor_c + ext}{suf}) {{\n  {body}\n}}"
+                    )
+                    cursor_c += ext
+            else:
+                preamble.append(f"{idx_ty} cc_root_cur = 0{suf};")
+                preamble.append("bool cc_root_done = false;")
+                for idx_ch, ch in enumerate(args):
+                    ext_v = f"cc_root_ext_{idx_ch}"
+                    ext_e = _cuda_sym_expr(
+                        sym_shapes[ch][ax_c], sym_ids, use_i32=use_i32
+                    )
+                    preamble.append(f"const {idx_ty} {ext_v} = ({ext_e});")
+                    sub_pre = []
+                    src_c = list(c)
+                    src_c[ax_c] = f"(({c[ax_c]}) - cc_root_cur)"
+                    ve = _emit_device_read_expr(
+                        ch,
+                        _child_flat(src_c, ch),
+                        plan=plan,
+                        sym_shapes=sym_shapes,
+                        sym_ids=sym_ids,
+                        uniform_constants=uniform_constants,
+                        static_offsets=static_offsets,
+                        table_offsets=table_offsets,
+                        dyn_slot_id=dyn_slot_id,
+                        smem_offsets=smem_offsets,
+                        node_var=node_var,
+                        node_sym=node_sym,
+                        local_vars=local_vars,
+                        node_invariant_widths=node_invariant_widths,
+                        use_dyn_offs_ptr=use_dyn_offs_ptr,
+                        smem_inlines=smem_inlines,
+                        tmp_counter=tmp_counter,
+                        preamble=sub_pre,
+                    )
+                    body = "\n  ".join(
+                        [*sub_pre, f"cc_root = {ve};", "cc_root_done = true;"]
+                    )
+                    preamble.append(
+                        f"if (!cc_root_done && ({c[ax_c]}) < (cc_root_cur + {ext_v})) {{\n  {body}\n}}"
+                    )
+                    preamble.append(f"cc_root_cur += {ext_v};")
             val = "cc_root"
         elif node.op == "add":
             terms = []
@@ -1436,7 +1519,7 @@ def _emit_step_compute_stmt(
                 preamble.append(
                     f"const double sp_p[4] = {{{u_lit}, {u_lit}, {u_lit}, {u_lit}}};"
                 )
-        else:
+        elif c_step in static_offsets:
             c_off = static_offsets[c_step]
             if dtype == "float32":
                 preamble.append(
@@ -1445,6 +1528,21 @@ def _emit_step_compute_stmt(
             else:
                 preamble.append(
                     f"const double* sp_p = reinterpret_cast<const double*>(static_arena + {c_off}ULL) + ((sp_i * {width}LL + ({c[-1]})) * 4LL);"
+                )
+        else:
+            # Virtual (e.g. slice_tensor view) or dynamic coeffs table:
+            # read the four cubic coefficients via the general device reader.
+            c_vals = [
+                _rd(c_step, _child_flat(["sp_i", c[-1], f"{k}LL"], c_step))
+                for k in range(4)
+            ]
+            if dtype == "float32":
+                preamble.append(
+                    f"const float4 sp_c = make_float4({c_vals[0]}, {c_vals[1]}, {c_vals[2]}, {c_vals[3]});"
+                )
+            else:
+                preamble.append(
+                    f"const double sp_p[4] = {{{c_vals[0]}, {c_vals[1]}, {c_vals[2]}, {c_vals[3]}}};"
                 )
         if dtype == "float32":
             if deriv == 0:
@@ -1767,6 +1865,59 @@ def emit_cuda_resident_dynamic_source(
     # Identify dynamic N-axis steps that do NOT depend on any dynamic input
     # (e.g. broadcast(1.0) @ W_out = identical [W] vector for every atom) and hoist
     # them into static_arena (1 KB L1-cached instead of 67 MB HBM!).
+    # Identify steps whose values depend on dynamic runtime inputs or runtime
+    # symbolic extents (e.g. reducing/contracting over a symbolic axis of a
+    # broadcast weight) so they are never evaluated at load time with sym=0 or
+    # hoisted into load-time static_arena slots.
+    def _depends_on_sym_extent(step_idx: int) -> bool:
+        st = plan.steps[step_idx]
+        op = st.node.op
+        out_sym = sym_shapes[step_idx]
+        if op == "reduce":
+            src_sym = sym_shapes[st.inputs[0]]
+            return any(not src_sym[ax].is_static for ax in st.node.attrs["axes"])
+        if op in ("einsum", "grouped_einsum"):
+            out_labels = set(st.node.attrs["output"])
+            for ch, lbls in zip(st.inputs, st.node.attrs["labels"], strict=True):
+                ch_sym = sym_shapes[ch]
+                for ax, lbl in enumerate(lbls):
+                    if lbl not in out_labels and not ch_sym[ax].is_static:
+                        return True
+            return False
+        if op in (
+            "segment_sum",
+            "runtime_segment_sum",
+            "runtime_indexed_scatter_add",
+            "runtime_indexed_max",
+            "runtime_cartesian_scatter_add",
+        ):
+            return any(not _sym_product(sym_shapes[ch]).is_static for ch in st.inputs)
+        if op == "concat":
+            ax_c = st.node.attrs["axis"]
+            return any(not sym_shapes[ch][ax_c].is_static for ch in st.inputs)
+        if op == "reshape":
+            in_sym = sym_shapes[st.inputs[0]]
+            # A trailing reshape (sym, *static_in) -> (sym, *static_out) is per-row invariant.
+            if (
+                in_sym
+                and out_sym
+                and in_sym[0] == out_sym[0]
+                and all(d.is_static for d in in_sym[1:])
+                and all(d.is_static for d in out_sym[1:])
+            ):
+                return False
+            return any(not _sym_product(sym_shapes[ch]).is_static for ch in st.inputs)
+        if op == "slice":
+            in_sym = sym_shapes[st.inputs[0]]
+            return any(
+                not in_sym[ax].is_static and out_sym[ax] != in_sym[ax]
+                for ax in range(len(in_sym))
+            )
+        if op in ("gather", "scatter_add", "indexed_gather"):
+            ax_op = st.node.attrs["axis"]
+            return not sym_shapes[st.inputs[0]][ax_op].is_static
+        return False
+
     depends_on_dyn_input: list[bool] = [False] * len(plan.steps)
     for i, step in enumerate(plan.steps):
         if step.node.op == "input":
@@ -1774,7 +1925,7 @@ def emit_cuda_resident_dynamic_source(
         else:
             depends_on_dyn_input[i] = any(
                 depends_on_dyn_input[ch] for ch in step.inputs
-            )
+            ) or _depends_on_sym_extent(i)
 
     node_invariant_widths: dict[int, int] = {}
     for i, step in enumerate(plan.steps):
@@ -2308,6 +2459,11 @@ def emit_cuda_resident_dynamic_source(
                     smem_inlines=c_inlines,
                 )
                 reg_ext_dyn_in[c_id] = c_ext_in | ext_dyn_in
+                # Record newly introduced rematerialized reads in all_consumers
+                # so later liveness/in-place passes (e.g. gemm_beta1_alias) do
+                # not overwrite a still-live dynamic tensor before reg_c runs.
+                for ch in ext_dyn_in:
+                    all_consumers[ch].add(reg_c.steps[0])
             node_regions = [reg_by_id[reg.region_id] for reg in node_regions]
 
         for reg in node_regions:
@@ -2841,6 +2997,10 @@ def emit_cuda_resident_dynamic_source(
         for i in sorted(gemm_steps):
             st = plan.steps[i]
             _, m_dim, n_dim, k_dim = _gemm_sym_dims(plan, i, sym_shapes)
+            if str(st.gemm).startswith("direct-swap-"):
+                # direct-swap-* swaps operands at launch so the dynamic axis is
+                # M_g (cast into fp16_scratch) and the static weight is N_out.
+                m_dim, n_dim = n_dim, m_dim
             elems_factor = int(m_dim.factor) * int(k_dim.factor)
             if m_dim.sym is not None:
                 m_sid = sym_ids[m_dim.sym]
@@ -3457,7 +3617,11 @@ __global__ void __launch_bounds__(256) {kname}(
             inner = int(_sym_product(sym_shapes[s]).factor)
             st_s = plan.steps[s]
             reads_smem = any(
-                (ch in reg.smem_offsets or ch in reg.smem_inlines)
+                (
+                    ch in reg.smem_offsets
+                    or ch in reg.smem_inlines
+                    or ch in reg.smem_aliases
+                )
                 for d in (s, *_collect_virtual_deps(plan, s))
                 for ch in plan.steps[d].inputs
             )
@@ -3993,6 +4157,7 @@ __global__ void __launch_bounds__(256) {kname}(
                 smem_offsets=None,
                 node_var=None,
                 node_sym=None,
+                node_invariant_widths=node_invariant_widths,
                 tmp_counter=[0],
                 preamble=pre_r,
             )
@@ -4098,6 +4263,7 @@ __global__ void __launch_bounds__(256) {kname}(
                     smem_offsets=None,
                     node_var=None,
                     node_sym=None,
+                    node_invariant_widths=node_invariant_widths,
                     tmp_counter=tmp_sc,
                     preamble=pre_sc,
                 )
@@ -4127,6 +4293,7 @@ __global__ void __launch_bounds__(256) {kname}(
                 smem_offsets=None,
                 node_var=None,
                 node_sym=None,
+                node_invariant_widths=node_invariant_widths,
                 tmp_counter=tmp_sc,
                 preamble=pre_sc,
             )
@@ -4650,7 +4817,7 @@ static size_t {prefix}cuda_weights_bytes() {{
 }}
 
 static int {prefix}cuda_load_weights({prefix}CudaContext* ctx, const void* blob, size_t nbytes) {{
-  if (!ctx || !blob || nbytes != {prefix}kWeightsBlobBytes) return -1;
+  if (!ctx || (nbytes > 0 && !blob) || nbytes != {prefix}kWeightsBlobBytes) return -1;
   std::vector<uint8_t> host_static({prefix}kStaticArenaBytes, 0);
   const uint8_t* src = reinterpret_cast<const uint8_t*>(blob);
   for (int i = 0; i < {prefix}kNumCopyEntries; ++i) {{

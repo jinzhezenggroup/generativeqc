@@ -136,6 +136,12 @@ export async function fetchServerCatalog(baseUrl, options = {}) {
 
 /** Convert a Workbench job object into a clean JSON-serializable server payload. */
 export function serializeRemoteJob(job) {
+  if (job.solvation?.active && Number.isFinite(job.solvation.dielectric) && job.solvation.dielectric > 1.0) {
+    throw new Error("远程原生后端暂不支持 C-PCM 隐式溶剂模型，请关闭溶剂或切换为浏览器 WASM 后端。");
+  }
+  if (Array.isArray(job.constraints) && job.constraints.length > 0) {
+    throw new Error("远程原生后端暂不支持内坐标约束优化，请移除约束或切换为浏览器 WASM 后端。");
+  }
   const payload = {
     numbers: Array.from(job.numbers ?? []),
     coordinates: Array.from(job.coordinates ?? []),

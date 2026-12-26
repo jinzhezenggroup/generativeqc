@@ -331,3 +331,121 @@ def test_batch_accuracy_preserves_item_geometry_failure_isolation_and_policy_ide
         calc._energy_tolerance = 1e-7
         with pytest.raises(RuntimeError, match="identity changed"):
             batch.execute()
+
+
+def test_resolved_model_supports_df_rccsd_t_and_separates_mp2_reference_and_dual_aux() -> (
+    None
+):
+    from generativeqc import Atom
+    from generativeqc._model_resolution import (
+        ModelResolutionInput,
+        resolve_model_identity,
+    )
+
+    atoms = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]
+    norm_atoms = (Atom("H", (0.0, 0.0, -0.7)), Atom("H", (0.0, 0.0, 0.7)))
+
+    # df-rccsd(t) must resolve cleanly without crashing and round-trip via to_dict/from_dict.
+    df_cc = Calculator(
+        method="df-rccsd(t)",
+        basis="cc-pvdz",
+        auxiliary_basis="cc-pvdz-rifit",
+        density_fitting="cpu",
+        device="cpu",
+    ).resolved_model(atoms)
+    assert df_cc.method == "df-rccsd(t)"
+    assert df_cc.approximation == "density_fitting"
+    assert ResolvedModel.from_dict(df_cc.to_dict()) == df_cc
+    with pytest.raises(ValueError, match="density_fitting"):
+        ResolvedModel(
+            method="df-rccsd(t)",
+            geometry_hash=df_cc.geometry_hash,
+            basis_hash=df_cc.basis_hash,
+            electron_count=df_cc.electron_count,
+            approximation="conventional",
+        )
+
+    # DF-MP2 with conventional RHF vs full DF-RHF must not collide in identity.
+    mp2_calc = Calculator(
+        method="mp2",
+        basis="cc-pvdz",
+        auxiliary_basis="def2-universal-jkfit",
+        density_fitting="cpu",
+        device="cpu",
+    )
+    mp2_ri_calc = Calculator(
+        method="mp2",
+        basis="cc-pvdz",
+        auxiliary_basis="cc-pvdz-rifit",
+        density_fitting="cpu",
+        device="cpu",
+    )
+    meta_jk = mp2_calc.basis_metadata(norm_atoms)
+    meta_ri = mp2_ri_calc.basis_metadata(norm_atoms)
+
+    mp2_conv_ref = resolve_model_identity(
+        ModelResolutionInput(
+            method_id=mp2_calc._method,
+            representation="spherical",
+            basis_metadata=meta_jk,
+            geometry=norm_atoms,
+            charge=0,
+            multiplicity=1,
+            density_fitting=True,
+            density_fitting_relative_threshold=1e-10,
+            full_df_reference=False,
+        )
+    )
+    mp2_full_df = resolve_model_identity(
+        ModelResolutionInput(
+            method_id=mp2_calc._method,
+            representation="spherical",
+            basis_metadata=meta_jk,
+            geometry=norm_atoms,
+            charge=0,
+            multiplicity=1,
+            density_fitting=True,
+            density_fitting_relative_threshold=1e-10,
+            full_df_reference=True,
+        )
+    )
+    assert mp2_conv_ref.reference_approximation is None
+    assert mp2_full_df.reference_approximation == "density_fitting"
+    assert mp2_conv_ref.identity != mp2_full_df.identity
+    assert ResolvedModel.from_dict(mp2_full_df.to_dict()) == mp2_full_df
+
+    # Dual-auxiliary MP2 must have a distinct identity from single-auxiliary MP2,
+    # while identical (aux, aux) collapses cleanly to the single-aux identity.
+    meta_dual = {**meta_jk, "correlation_auxiliary": meta_ri["auxiliary"]}
+    meta_same = {**meta_jk, "correlation_auxiliary": meta_jk["auxiliary"]}
+    mp2_dual_aux = resolve_model_identity(
+        ModelResolutionInput(
+            method_id=mp2_calc._method,
+            representation="spherical",
+            basis_metadata=meta_dual,
+            geometry=norm_atoms,
+            charge=0,
+            multiplicity=1,
+            density_fitting=True,
+            density_fitting_relative_threshold=1e-10,
+            full_df_reference=True,
+        )
+    )
+    mp2_same_aux = resolve_model_identity(
+        ModelResolutionInput(
+            method_id=mp2_calc._method,
+            representation="spherical",
+            basis_metadata=meta_same,
+            geometry=norm_atoms,
+            charge=0,
+            multiplicity=1,
+            density_fitting=True,
+            density_fitting_relative_threshold=1e-10,
+            full_df_reference=True,
+        )
+    )
+    assert mp2_full_df.correlation_auxiliary_basis_hash is None
+    assert mp2_dual_aux.correlation_auxiliary_basis_hash is not None
+    assert mp2_dual_aux.identity != mp2_full_df.identity
+    assert mp2_same_aux.identity == mp2_full_df.identity
+    assert ResolvedModel.from_dict(mp2_dual_aux.to_dict()) == mp2_dual_aux

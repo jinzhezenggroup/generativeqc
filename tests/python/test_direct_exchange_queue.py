@@ -100,7 +100,6 @@ def test_emitted_queue_executes_each_survivor_once(
 #include <functional>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <numeric>
 #include <thread>
 #include <tuple>
@@ -119,14 +118,16 @@ std::atomic<bool> homogeneous_error = false;
 struct Completion {{
   unsigned begin, count;
   void operator()() noexcept {{
-    int first_bucket = -1;
-    for (unsigned index = begin; index < begin + count; ++index) {{
-      auto& observed = observed_buckets[index];
-      if ({str(work_aware).lower()} && observed >= 0) {{
-        if (first_bucket >= 0 && first_bucket != observed) homogeneous_error = true;
-        first_bucket = observed;
+    if constexpr ({str(work_aware).lower()}) {{
+      int first_bucket = -1;
+      for (unsigned index = begin; index < begin + count; ++index) {{
+        auto& observed = observed_buckets[index];
+        if (observed >= 0) {{
+          if (first_bucket >= 0 && first_bucket != observed) homogeneous_error = true;
+          first_bucket = observed;
+        }}
+        observed = -1;
       }}
-      observed = -1;
     }}
   }}
 }};
@@ -198,8 +199,10 @@ struct {storage} {{}};
 struct Generated{class_name}MixedSubgroupFockStorage {{}};
 constexpr unsigned kGenerated{class_name}FockBlockThreads = block_threads;
 using Pair = std::tuple<unsigned, unsigned, bool>;
+// Per-lane output buffers avoid global mutex contention across concurrent
+// simulated lanes while preserving the exact per-lane census after lanes.run().
+std::vector<Pair> actual_lanes[block_threads];
 std::vector<Pair> actual;
-std::mutex output_mutex;
 std::atomic<unsigned> batches;
 unsigned pattern;
 bool accepted(const Topology& topology, unsigned bra, unsigned ket) {{
@@ -232,9 +235,10 @@ template<bool Unrestricted> void {prefix}_{consumer}(
     const double*, const double*, generativeqc::runtime::CompensatedOutput,
     std::size_t index, {storage}&{subgroup_parameters}) {{
   if ({only_leader}) {{
-    std::lock_guard lock(output_mutex);
-    actual.emplace_back(tasks[index].shell_pair[0], tasks[index].shell_pair[1], false);
-    observed_buckets[threadIdx.x] = bucket_labels[tasks[index].shell_pair[1]];
+    actual_lanes[threadIdx.x].emplace_back(
+        tasks[index].shell_pair[0], tasks[index].shell_pair[1], false);
+    if constexpr ({str(work_aware).lower()})
+      observed_buckets[threadIdx.x] = bucket_labels[tasks[index].shell_pair[1]];
     if ({first_slot}) ++batches;
   }}
 }}
@@ -247,9 +251,10 @@ template<bool Unrestricted> void {prefix}_{mixed_consumer}(
     const double*, const double*, generativeqc::runtime::CompensatedOutput, std::size_t index,
     Generated{class_name}MixedSubgroupFockStorage&{subgroup_parameters}) {{
   if ({only_leader}) {{
-    std::lock_guard lock(output_mutex);
-    actual.emplace_back(tasks[index].shell_pair[0], tasks[index].shell_pair[1], true);
-    observed_buckets[threadIdx.x] = bucket_labels[tasks[index].shell_pair[1]];
+    actual_lanes[threadIdx.x].emplace_back(
+        tasks[index].shell_pair[0], tasks[index].shell_pair[1], true);
+    if constexpr ({str(work_aware).lower()})
+      observed_buckets[threadIdx.x] = bucket_labels[tasks[index].shell_pair[1]];
     if ({first_slot}) ++batches;
   }}
 }}
@@ -260,10 +265,16 @@ template<bool Unrestricted> void {prefix}_{mixed_consumer}(
 int main() {{
   LaneGroup lanes;
   for (auto consumer : {{{"Consumer::Exchange, Consumer::HartreeFockExchange" if work_aware else "Consumer::HartreeFock, Consumer::Coulomb, Consumer::Exchange, Consumer::HartreeFockExchange"}}}) {{
+  const bool is_exchange_consumer =
+      consumer == Consumer::Exchange || consumer == Consumer::HartreeFockExchange;
   for (unsigned mode = {3 if work_aware else 0}; mode < {4 if work_aware else 3}; ++mode) {{
     for (pattern = 0; pattern < 4; ++pattern) {{
       for (unsigned count : {{0U, 1U, execution_width - 1U, execution_width,
                              execution_width + 1U, 3U * execution_width + 5U}}) {{
+        // Non-exchange consumers (HartreeFock/Coulomb) ignore exchange_task_schedule.
+        // Still exercise mode 1/2 across all boundary counts up to execution_width + 1,
+        // and avoid repeating the large 3*width+5 stress sweep redundantly for them.
+        if (!is_exchange_consumer && mode != 0U && count > execution_width + 1U) continue;
         std::vector<std::int32_t> systems;
         std::vector<std::uint32_t> order;
         std::uint32_t offsets[30]{{}};
@@ -346,7 +357,9 @@ int main() {{
               expected_batches += (bucket_count + execution_width - 1) / execution_width;
           }} else expected_batches += (survivors + execution_width - 1) / execution_width;
         }}
-        actual.clear(); batches = 0;
+        actual.clear();
+        for (auto& lane_out : actual_lanes) lane_out.clear();
+        batches = 0;
         unsigned head = 0;
         unsigned long long fp64 = 0, fp32 = 0;
         lanes.run([&] {{
@@ -354,6 +367,8 @@ int main() {{
               nullptr, nullptr, 1., {precision_arguments}nullptr, nullptr, {{nullptr, nullptr}},
               &head, &fp64{extra_counter});
         }});
+        for (const auto& lane_out : actual_lanes)
+          actual.insert(actual.end(), lane_out.begin(), lane_out.end());
         std::sort(expected.begin(), expected.end()); std::sort(actual.begin(), actual.end());
         if (homogeneous_error || actual != expected || fp64 != expected_fp64 || fp32 != expected_fp32 ||
             (mode != 0 && (consumer == Consumer::Exchange ||

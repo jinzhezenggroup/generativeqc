@@ -545,6 +545,17 @@ static generativeqc_status create_response_resident(
         strategy.spec.exchange.present ? strategy.spec.exchange.coefficient : 0.0;
     owner->density_response = density_response;
 
+    // Host staging buffers must outlive catch-block cudaStreamSynchronize() so
+    // async H2D DMA never reads freed host memory on error unwinding.
+    std::vector<double> column_major(matrix);
+    for (std::size_t row = 0; row < n; ++row)
+      for (std::size_t column = 0; column < n; ++column)
+        column_major[column * n + row] = coefficients[row * n + column];
+    std::vector<double> energy_occ(occupied_matrix, 0.0);
+    std::vector<double> energy_virt(virtual_matrix, 0.0);
+    for (std::size_t i = 0; i < o; ++i) energy_occ[i * o + i] = orbital_energies[i];
+    for (std::size_t a = 0; a < v; ++a) energy_virt[a * v + a] = orbital_energies[o + a];
+
     resident_cuda(cudaSetDevice(owner->device_id));
     resident_blas(owner->operations.create());
     try {
@@ -573,14 +584,6 @@ static generativeqc_status create_response_resident(
       cursor += dim;
       owner->numerical_error = reinterpret_cast<int*>(cursor);
 
-      std::vector<double> column_major(matrix);
-      for (std::size_t row = 0; row < n; ++row)
-        for (std::size_t column = 0; column < n; ++column)
-          column_major[column * n + row] = coefficients[row * n + column];
-      std::vector<double> energy_occ(occupied_matrix, 0.0);
-      std::vector<double> energy_virt(virtual_matrix, 0.0);
-      for (std::size_t i = 0; i < o; ++i) energy_occ[i * o + i] = orbital_energies[i];
-      for (std::size_t a = 0; a < v; ++a) energy_virt[a * v + a] = orbital_energies[o + a];
       resident_cuda(cudaMemcpyAsync(owner->coefficients, column_major.data(),
                                     matrix * sizeof(double), cudaMemcpyHostToDevice,
                                     owner->stream));
@@ -986,77 +989,84 @@ extern "C" generativeqc_status generativeqc_rhf_response_resident_reconstruct_v1
       }
     }
 
-    resident_cuda(cudaMemcpyAsync(owner->transform_one, mo1.data(), mo1.size() * sizeof(double),
-                                  cudaMemcpyHostToDevice, owner->stream));
-    owner->h2d_bytes += mo1.size() * sizeof(double);
-    for (std::size_t i = 0; i < o; ++i) {
-      resident_blas(owner->operations.add(static_cast<int>(v), &one, x + i * v, 1,
-                                          owner->transform_one + i * n + o, 1));
+    // Drain owner->stream on any exception before mo1/hs leave scope so
+    // in-flight H2D DMA never reads freed host staging buffers.
+    try {
+      resident_cuda(cudaMemcpyAsync(owner->transform_one, mo1.data(), mo1.size() * sizeof(double),
+                                    cudaMemcpyHostToDevice, owner->stream));
+      owner->h2d_bytes += mo1.size() * sizeof(double);
+      for (std::size_t i = 0; i < o; ++i) {
+        resident_blas(owner->operations.add(static_cast<int>(v), &one, x + i * v, 1,
+                                            owner->transform_one + i * n + o, 1));
+        ++owner->blas_calls;
+      }
+      resident_blas(owner->operations.product(false, false, n, o, n, &one, owner->coefficients, n,
+                                              owner->transform_one, n, &zero, owner->transform_two,
+                                              n));
       ++owner->blas_calls;
-    }
-    resident_blas(owner->operations.product(false, false, n, o, n, &one, owner->coefficients, n,
-                                            owner->transform_one, n, &zero, owner->transform_two,
-                                            n));
-    ++owner->blas_calls;
-    resident_blas(owner->operations.product(false, true, n, n, o, &two, owner->transform_two, n,
-                                            c_occ, n, &zero, owner->density, n));
-    ++owner->blas_calls;
-    resident_blas(owner->operations.product(false, true, n, n, o, &two, c_occ, n,
-                                            owner->transform_two, n, &one, owner->density, n));
-    ++owner->blas_calls;
+      resident_blas(owner->operations.product(false, true, n, n, o, &two, owner->transform_two, n,
+                                              c_occ, n, &zero, owner->density, n));
+      ++owner->blas_calls;
+      resident_blas(owner->operations.product(false, true, n, n, o, &two, c_occ, n,
+                                              owner->transform_two, n, &one, owner->density, n));
+      ++owner->blas_calls;
 
-    auto spec = owner->parent->strategy().spec;
-    spec.derivative_order = 0;
-    std::string detail;
-    const auto status = generativeqc::scf::enqueue_cuda_direct_jk_device(
-        owner->direct, spec, owner->density, nullptr, matrix, owner->coulomb, owner->exchange,
-        nullptr, owner->numerical_error, detail);
-    if (status != GENERATIVEQC_STATUS_SUCCESS)
-      throw std::runtime_error(detail.empty() ? "resident reconstruction J/K failed" : detail);
+      auto spec = owner->parent->strategy().spec;
+      spec.derivative_order = 0;
+      std::string detail;
+      const auto status = generativeqc::scf::enqueue_cuda_direct_jk_device(
+          owner->direct, spec, owner->density, nullptr, matrix, owner->coulomb, owner->exchange,
+          nullptr, owner->numerical_error, detail);
+      if (status != GENERATIVEQC_STATUS_SUCCESS)
+        throw std::runtime_error(detail.empty() ? "resident reconstruction J/K failed" : detail);
 
-    resident_blas(owner->operations.scale(static_cast<int>(matrix), &half, owner->exchange, 1));
-    ++owner->blas_calls;
-    resident_blas(owner->operations.add(static_cast<int>(matrix), &one, owner->coulomb, 1,
-                                        owner->exchange, 1));
-    ++owner->blas_calls;
-    resident_cuda(cudaMemcpyAsync(owner->transform_one, hs.data(), hs.size() * sizeof(double),
-                                  cudaMemcpyHostToDevice, owner->stream));
-    owner->h2d_bytes += hs.size() * sizeof(double);
-    resident_blas(owner->operations.product(false, false, n, o, n, &one, owner->exchange, n, c_occ,
-                                            n, &zero, owner->coulomb, n));
-    ++owner->blas_calls;
-    resident_blas(owner->operations.product(true, false, n, o, n, &one, owner->coefficients, n,
-                                            owner->coulomb, n, &one, owner->transform_one, n));
-    ++owner->blas_calls;
-    for (std::size_t i = 0; i < o; ++i) {
-      const double ei = owner->orbital_energies[i];
+      resident_blas(owner->operations.scale(static_cast<int>(matrix), &half, owner->exchange, 1));
+      ++owner->blas_calls;
+      resident_blas(owner->operations.add(static_cast<int>(matrix), &one, owner->coulomb, 1,
+                                          owner->exchange, 1));
+      ++owner->blas_calls;
+      resident_cuda(cudaMemcpyAsync(owner->transform_one, hs.data(), hs.size() * sizeof(double),
+                                    cudaMemcpyHostToDevice, owner->stream));
+      owner->h2d_bytes += hs.size() * sizeof(double);
+      resident_blas(owner->operations.product(false, false, n, o, n, &one, owner->exchange, n,
+                                              c_occ, n, &zero, owner->coulomb, n));
+      ++owner->blas_calls;
+      resident_blas(owner->operations.product(true, false, n, o, n, &one, owner->coefficients, n,
+                                              owner->coulomb, n, &one, owner->transform_one, n));
+      ++owner->blas_calls;
+      for (std::size_t i = 0; i < o; ++i) {
+        const double ei = owner->orbital_energies[i];
+        resident_blas(
+            owner->operations.scale(static_cast<int>(n), &ei, owner->transform_two + i * n, 1));
+        ++owner->blas_calls;
+      }
+      resident_blas(owner->operations.product(false, true, n, n, o, &two, owner->transform_two, n,
+                                              c_occ, n, &zero, owner->coulomb, n));
+      ++owner->blas_calls;
       resident_blas(
-          owner->operations.scale(static_cast<int>(n), &ei, owner->transform_two + i * n, 1));
-      ++owner->blas_calls;
-    }
-    resident_blas(owner->operations.product(false, true, n, n, o, &two, owner->transform_two, n,
-                                            c_occ, n, &zero, owner->coulomb, n));
-    ++owner->blas_calls;
-    resident_blas(
-        owner->operations.transpose_sum(n, owner->coulomb, owner->exchange, &owner->blas_calls));
+          owner->operations.transpose_sum(n, owner->coulomb, owner->exchange, &owner->blas_calls));
 
-    resident_blas(owner->operations.product(false, false, n, o, o, &one, c_occ, n,
-                                            owner->transform_one, n, &zero, owner->transform_two,
-                                            n));
-    ++owner->blas_calls;
-    resident_blas(owner->operations.product(false, true, n, n, o, &two, owner->transform_two, n,
-                                            c_occ, n, &one, owner->exchange, n));
-    ++owner->blas_calls;
-    resident_blas(
-        owner->operations.copy(static_cast<int>(matrix), owner->exchange, 1, owner->coulomb, 1));
-    ++owner->blas_calls;
-    int numerical_error = 0;
-    resident_cuda(cudaMemcpyAsync(&numerical_error, owner->numerical_error, sizeof(int),
-                                  cudaMemcpyDeviceToHost, owner->stream));
-    owner->d2h_bytes += sizeof(int);
-    resident_sync(owner);
-    if (numerical_error) throw std::runtime_error("nonfinite resident RHF reconstruction J/K");
-    owner->reconstruction_ready = true;
+      resident_blas(owner->operations.product(false, false, n, o, o, &one, c_occ, n,
+                                              owner->transform_one, n, &zero, owner->transform_two,
+                                              n));
+      ++owner->blas_calls;
+      resident_blas(owner->operations.product(false, true, n, n, o, &two, owner->transform_two, n,
+                                              c_occ, n, &one, owner->exchange, n));
+      ++owner->blas_calls;
+      resident_blas(
+          owner->operations.copy(static_cast<int>(matrix), owner->exchange, 1, owner->coulomb, 1));
+      ++owner->blas_calls;
+      int numerical_error = 0;
+      resident_cuda(cudaMemcpyAsync(&numerical_error, owner->numerical_error, sizeof(int),
+                                    cudaMemcpyDeviceToHost, owner->stream));
+      owner->d2h_bytes += sizeof(int);
+      resident_sync(owner);
+      if (numerical_error) throw std::runtime_error("nonfinite resident RHF reconstruction J/K");
+      owner->reconstruction_ready = true;
+    } catch (...) {
+      (void)cudaStreamSynchronize(owner->stream);
+      throw;
+    }
   });
 #else
   (void)owner;

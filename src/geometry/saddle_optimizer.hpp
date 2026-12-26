@@ -145,14 +145,20 @@ inline void validate(std::span<const double> initial, const Options& options) {
 
 /** Rational eigenvector-following with exact curvature refresh after each
  * accepted step. A total Cartesian 2-norm trust radius bounds each attempt.
- * Acceptance compares actual/predicted reduction of ||gradient||^2/2, not
- * energy descent (a saddle direction can increase energy). The target is
- * tracked by absolute eigenvector overlap; ambiguous loss fails explicitly.
- * Every rejected trial consumes the same <=100 attempt budget as an accepted
- * trial. Evaluator/Hessian failures return the last fully accepted state.
- * Five convergence tests use component RMS (3N denominator), max component,
- * and unaligned Cartesian displacements converted to Angstrom. Final success
- * requires fresh energy/gradient AND raw curvature at the same coordinates.
+ * Acceptance normally compares actual/predicted reduction of ||gradient||^2/2,
+ * not energy descent (a saddle direction can increase energy). When non-selected
+ * modes also carry negative curvature (for example near an index-2 ridge), the
+ * minimizing step along those modes intentionally moves downhill in energy and
+ * can increase the predicted gradient norm before crossing the inflection point;
+ * in that case acceptance falls back to linear gradient-model agreement
+ * (1 - ||g_trial - g_pred|| / ||H s||) or actual gradient-norm reduction. The
+ * target is tracked by absolute eigenvector overlap; ambiguous loss fails
+ * explicitly. Every rejected trial consumes the same <=100 attempt budget as an
+ * accepted trial. Evaluator/Hessian failures return the last fully accepted
+ * state. Five convergence tests use component RMS (3N denominator), max
+ * component, and unaligned Cartesian displacements converted to Angstrom. Final
+ * success requires fresh energy/gradient AND raw curvature at the same
+ * coordinates.
  */
 inline Result correct(std::span<const double> initial, const Options& options,
                       const Evaluator& evaluate, const Hessian& hessian,
@@ -368,10 +374,13 @@ inline Result correct(std::span<const double> initial, const Options& options,
       return result;
     }
     std::vector<double> step(count, 0);
+    bool has_extra_negative = false;
     for (std::size_t column = 0; column < spectrum.values.size(); ++column) {
       double component = 0;
       for (std::size_t row = 0; row < count; ++row)
         component += spectrum.vectors[row * count + column] * current.gradient[row];
+      if (column != selected && spectrum.values[column] < -options.curvature_tolerance)
+        has_extra_negative = true;
       const double stiffness =
           std::max(std::abs(spectrum.values[column]), options.curvature_tolerance);
       const double amplitude =
@@ -405,9 +414,33 @@ inline Result correct(std::span<const double> initial, const Options& options,
         detail::rms(step) * bohr_to_angstrom <= options.displacement_rms_angstrom &&
         std::abs(trial.energy - current.energy) <= options.energy_change &&
         actual_reduction >= -1e-24;
-    const double ratio = predicted_reduction > 0 ? actual_reduction / predicted_reduction : 0;
+    double ratio = 0;
+    bool accepted_step = small_stationary_step;
+    if (predicted_reduction > 0) {
+      ratio = actual_reduction / predicted_reduction;
+      accepted_step = accepted_step || (ratio >= options.acceptance_ratio);
+    } else if (has_extra_negative) {
+      // Stepping downhill on a non-selected negative-curvature mode moves away
+      // from an index-2+ ridge and increases |g_j + lambda_j * delta_j| until
+      // crossing the inflection point. Accept when the quadratic gradient model
+      // accurately tracks the trial gradient (or when ||g||^2 actually drops).
+      double pred_delta_sq = 0;
+      double err_sq = 0;
+      for (std::size_t row = 0; row < count; ++row) {
+        const double dg = predicted_gradient[row] - current.gradient[row];
+        const double err = trial.gradient[row] - predicted_gradient[row];
+        pred_delta_sq += dg * dg;
+        err_sq += err * err;
+      }
+      const double model_agreement =
+          pred_delta_sq > 0 ? (1.0 - std::sqrt(err_sq / pred_delta_sq)) : 0.0;
+      const double merit_fraction =
+          (actual_reduction > 0 && merit > 0) ? (actual_reduction / merit) : 0.0;
+      ratio = std::max(model_agreement, merit_fraction);
+      accepted_step = accepted_step || (ratio >= options.acceptance_ratio);
+    }
     result.history.back().ratio = ratio;
-    if (!(predicted_reduction > 0 && ratio >= options.acceptance_ratio) && !small_stationary_step) {
+    if (!accepted_step) {
       result.trust_radius *= 0.5;
       if (result.trust_radius < options.minimum_radius) {
         result.status = Status::trust_radius_exhausted;

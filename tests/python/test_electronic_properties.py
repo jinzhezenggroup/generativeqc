@@ -431,6 +431,63 @@ def test_native_capture_validates_buffers_and_recovers() -> None:
         library.generativeqc_context_destroy(context)
 
 
+def test_execute_density_nonconverged_records_outputs_and_detail() -> None:
+    """Non-converged execute_density_v1 must still populate outputs, diagnostics, and last_detail."""
+    calculator = Calculator(
+        method="rhf", basis="sto-3g", device="cpu", max_iterations=1
+    )
+    library = calculator._library
+    _bind(library)
+    context = ctypes.c_void_p()
+    system = None
+    calculation = ctypes.c_void_p()
+    _native.check(
+        library,
+        library.generativeqc_context_create(
+            ctypes.byref(calculator._context_descriptor()), ctypes.byref(context)
+        ),
+    )
+    try:
+        system = calculator._create_native_system(
+            context, tuple(map(Atom.from_value, WATER)), 0, 1
+        )
+        descriptor = calculator._method_descriptor(
+            systems=(tuple(map(Atom.from_value, WATER)),)
+        )
+        _native.check(
+            library,
+            library.generativeqc_calculation_prepare(
+                context,
+                system,
+                ctypes.byref(descriptor),
+                ctypes.byref(calculation),
+            ),
+            context=context,
+        )
+        result = _native.ResultDescriptor()
+        result.struct_size = ctypes.sizeof(result)
+        result.abi_version = _native.ABI_VERSION
+        result.converged = 1
+        result.iterations = 0
+        density = np.full((7, 7), np.nan)
+        status = library.generativeqc_calculation_execute_density_v1(
+            calculation,
+            ctypes.byref(result),
+            _pointer(density),
+            density.size,
+        )
+        assert status == _native.STATUS_NOT_CONVERGED
+        assert result.converged == 0
+        assert result.iterations == 1
+        assert np.isfinite(result.energy)
+        with pytest.raises(RuntimeError, match="SCF did not converge"):
+            _native.check(library, status, context=context)
+    finally:
+        library.generativeqc_calculation_destroy(calculation)
+        library.generativeqc_system_destroy(system)
+        library.generativeqc_context_destroy(context)
+
+
 def test_cuda_property_owner_rejects_cpu_context() -> None:
     """An explicitly CUDA consumer must not silently acquire a host fallback."""
     calculator = Calculator(method="rhf", basis="sto-3g", device="cpu")
