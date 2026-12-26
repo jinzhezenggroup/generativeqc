@@ -21,61 +21,26 @@ from .affine_passes import (
     matrix_axes,
     plan_affine_schedule,
 )
+from .affine_passes import (
+    affine_address as _address,
+)
+from .affine_passes import (
+    affine_product as _product,
+)
+from .affine_passes import (
+    decompose_linear_offset as _decompose_linear_offset,
+)
+from .affine_passes import (
+    sum_weighted_terms as _sum_weighted_terms,
+)
 from .cuda_affine import emit_affine_work
+from .transpose_lowering import coalesce_symbolic_transpose
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from .ir import Node
     from .program import Program
-
-
-def _product(values: Sequence[str]) -> str:
-    """Return a multiplicative C++ extent expression, or ``1`` when empty."""
-    return " * ".join(values) or "1"
-
-
-def _address(coordinates: Sequence[str], shape: Sequence[str]) -> str:
-    """Emit a row-major flat offset expression without leading zero terms."""
-    if not coordinates:
-        return "0"
-    expression = coordinates[0]
-    for coordinate, extent in zip(coordinates[1:], shape[1:], strict=True):
-        expression = f"({expression} * {extent} + {coordinate})"
-    return expression
-
-
-def _format_scaled_term(coord: str, stride: str) -> str:
-    """Format ``coord * stride`` cleanly, omitting unit strides."""
-    if stride == "1":
-        return coord
-    if " " in stride:
-        return f"{coord} * ({stride})"
-    return f"{coord} * {stride}"
-
-
-def _sum_weighted_terms(terms: Sequence[tuple[str, str]]) -> str:
-    """Format a sum of ``(coord, stride)`` products, or ``0`` if empty."""
-    if not terms:
-        return "0"
-    return " + ".join(_format_scaled_term(coord, stride) for coord, stride in terms)
-
-
-def _decompose_linear_offset(
-    coord_exprs: Sequence[str],
-    dim_exprs: Sequence[str],
-    var: str,
-) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
-    """Split a flat tensor offset into invariant base terms and ``var`` strides."""
-    base_terms: list[tuple[str, str]] = []
-    var_strides: list[str] = []
-    for axis, coord in enumerate(coord_exprs):
-        stride = _product(dim_exprs[axis + 1 :])
-        if coord == var:
-            var_strides.append(stride)
-        else:
-            base_terms.append((coord, stride))
-    return tuple(base_terms), tuple(var_strides)
 
 
 def _contiguous_group_stride(
@@ -591,9 +556,13 @@ inline bool overlap(const double* first, std::size_t first_count,
                        : left - right < second_count * sizeof(double);
 }
 inline bool finite(const double* values, std::size_t size) noexcept {
+  int bad = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(|:bad) if (size >= 32768)
+#endif
   for (std::size_t position = 0; position < size; ++position)
-    if (!std::isfinite(values[position])) return false;
-  return true;
+    bad |= !std::isfinite(values[position]) ? 1 : 0;
+  return !bad;
 }
 inline bool aligned(const double* values) noexcept {
   return reinterpret_cast<std::uintptr_t>(values) % alignof(double) == 0;
@@ -772,9 +741,18 @@ inline bool aligned(const double* values) noexcept {
             shape = node_dims[node]
             coordinates = [f"coordinate_{axis}" for axis in range(len(shape))]
             if node.op in ("constant", "add", "multiply"):
-                has_absorbed_children = any(child in absorbed for child in node.inputs)
-                text.append(
-                    f" for (std::size_t position = 0; position < sizes[{index}]; ++position) {{"
+                # Hoist branchless finiteness tracking out of the loop so GCC/Clang
+                # can auto-vectorize and OpenMP-parallelize fused elementwise chains
+                # without a redundant second memory pass.
+                text.extend(
+                    [
+                        " {",
+                        "  int nonfinite = 0;",
+                        "#ifdef _OPENMP",
+                        f"#pragma omp parallel for schedule(static) reduction(|:nonfinite) if (sizes[{index}] >= 32768)",
+                        "#endif",
+                        f"  for (std::size_t position = 0; position < sizes[{index}]; ++position) {{",
+                    ]
                 )
                 local_values = {
                     source: f"value_{positions[source]}[position]"
@@ -814,34 +792,401 @@ inline bool aligned(const double* values) noexcept {
                         )
                     if source is root:
                         return expr
-                    text.append(f" const double {identifier} = {expr};")
+                    text.append(f"   const double {identifier} = {expr};")
                     text.append(
-                        f" if (!std::isfinite({identifier})) return Status::nonfinite;"
+                        f"   nonfinite |= !std::isfinite({identifier}) ? 1 : 0;"
                     )
                     values[source] = identifier
                     return identifier
 
                 expression = emit_elementwise(node, node, local_values, positions)
-                if has_absorbed_children:
+                text.extend(
+                    [
+                        f"   const double out_val = {expression};",
+                        f"   value_{index}[position] = out_val;",
+                        "   nonfinite |= !std::isfinite(out_val) ? 1 : 0;",
+                        "  }",
+                        "  if (nonfinite) return Status::nonfinite;",
+                        " }",
+                    ]
+                )
+                continue
+
+            if node.op == "transpose":
+                src_ptr = f"value_{positions[node.inputs[0]]}"
+                axes = tuple(node.attrs["axes"])
+                rank = len(shape)
+                if rank == 0:
                     text.extend(
                         [
-                            f" value_{index}[position] = {expression};",
-                            f" if (!std::isfinite(value_{index}[position])) return Status::nonfinite;",
+                            f" value_{index}[0] = {src_ptr}[0];",
+                            f" if (!std::isfinite(value_{index}[0])) return Status::nonfinite;",
+                        ]
+                    )
+                    continue
+                c_dims, c_axes = coalesce_symbolic_transpose(
+                    shape, axes, combine=lambda run: _product(run)
+                )
+                c_rank = len(c_axes)
+                if c_rank == 1:
+                    text.extend(
+                        [
+                            f" if (sizes[{index}]) {{",
+                            "  int nonfinite = 0;",
+                            "#ifdef _OPENMP",
+                            f"#pragma omp parallel for schedule(static) reduction(|:nonfinite) if (sizes[{index}] >= 32768)",
+                            "#endif",
+                            f"  for (std::size_t i = 0; i < sizes[{index}]; ++i) {{",
+                            f"   const double v = {src_ptr}[i];",
+                            f"   value_{index}[i] = v;",
+                            "   nonfinite |= !std::isfinite(v) ? 1 : 0;",
+                            "  }",
+                            "  if (nonfinite) return Status::nonfinite;",
+                            " }",
+                        ]
+                    )
+                elif (c_rank == 2 and c_axes == [1, 0]) or (
+                    c_rank == 3 and c_axes == [0, 2, 1]
+                ):
+                    is_batched = c_rank == 3
+                    b_expr = c_dims[0] if is_batched else "1"
+                    m_expr = c_dims[1] if is_batched else c_dims[0]
+                    n_expr = c_dims[2] if is_batched else c_dims[1]
+                    text.extend(
+                        [
+                            f" if (sizes[{index}]) {{",
+                            f"  const std::size_t tb = {b_expr};",
+                            f"  const std::size_t tm = {m_expr};",
+                            f"  const std::size_t tn = {n_expr};",
+                            "  const std::size_t mat_sz = tm * tn;",
+                            "  constexpr std::size_t kTrTile = 16;",
+                            "  const std::size_t mt = (tm + kTrTile - 1) / kTrTile;",
+                            "  const std::size_t nt = (tn + kTrTile - 1) / kTrTile;",
+                            "  const std::size_t mnt = mt * nt;",
+                            "  const std::size_t total_tiles = tb * mnt;",
+                            "  int nonfinite = 0;",
+                            "#ifdef _OPENMP",
+                            f"#pragma omp parallel for schedule(static) reduction(|:nonfinite) if (sizes[{index}] >= 32768)",
+                            "#endif",
+                            "  for (std::size_t tile = 0; tile < total_tiles; ++tile) {",
+                            "   const std::size_t bi = tile / mnt;",
+                            "   const std::size_t rem = tile - bi * mnt;",
+                            "   const std::size_t ti = rem / nt;",
+                            "   const std::size_t tj = rem - ti * nt;",
+                            "   const std::size_t i0 = ti * kTrTile;",
+                            "   const std::size_t j0 = tj * kTrTile;",
+                            "   const std::size_t i1 = i0 + kTrTile < tm ? i0 + kTrTile : tm;",
+                            "   const std::size_t j1 = j0 + kTrTile < tn ? j0 + kTrTile : tn;",
+                            f"   const double* s_mat = {src_ptr} + bi * mat_sz;",
+                            f"   double* d_mat = value_{index} + bi * mat_sz;",
+                            "   for (std::size_t i = i0; i < i1; ++i) {",
+                            "    double* d_row = d_mat + i * tn;",
+                            "    for (std::size_t j = j0; j < j1; ++j) {",
+                            "     const double v = s_mat[j * tm + i];",
+                            "     d_row[j] = v;",
+                            "     nonfinite |= !std::isfinite(v) ? 1 : 0;",
+                            "    }",
+                            "   }",
+                            "  }",
+                            "  if (nonfinite) return Status::nonfinite;",
+                            " }",
+                        ]
+                    )
+                elif c_axes[-1] == c_rank - 1:
+                    outer_rank = c_rank - 1
+                    dim_decls = [
+                        f"  const std::size_t cg_{g} = {c_dims[g]};"
+                        for g in range(c_rank)
+                    ]
+                    src_group_dims = [""] * c_rank
+                    src_coords = [""] * c_rank
+                    for out_ax, src_ax in enumerate(c_axes):
+                        src_group_dims[src_ax] = f"cg_{out_ax}"
+                        src_coords[src_ax] = (
+                            "0" if out_ax == outer_rank else f"c_{out_ax}"
+                        )
+                    src_base = _address(src_coords, src_group_dims)
+                    dst_stride0 = _product([f"cg_{g}" for g in range(1, c_rank)])
+                    text.extend(
+                        [
+                            f" if (sizes[{index}]) {{",
+                            *dim_decls,
+                            f"  const std::size_t inner_sz = cg_{outer_rank};",
+                            f"  const std::size_t stride0 = {dst_stride0};",
+                            "  int nonfinite = 0;",
+                            "#ifdef _OPENMP",
+                            f"#pragma omp parallel for schedule(static) reduction(|:nonfinite) if (sizes[{index}] >= 32768)",
+                            "#endif",
+                            "  for (std::size_t c_0 = 0; c_0 < cg_0; ++c_0) {",
+                            "   std::size_t dst_off = c_0 * stride0;",
+                        ]
+                    )
+                    ind = "   "
+                    for ax in range(1, outer_rank):
+                        text.append(
+                            f"{ind}for (std::size_t c_{ax} = 0; c_{ax} < cg_{ax}; ++c_{ax}) {{"
+                        )
+                        ind += " "
+                    text.extend(
+                        [
+                            f"{ind}const double* s_row = {src_ptr} + ({src_base});",
+                            f"{ind}double* d_row = value_{index} + dst_off;",
+                            f"{ind}for (std::size_t k = 0; k < inner_sz; ++k) {{",
+                            f"{ind} const double v = s_row[k];",
+                            f"{ind} d_row[k] = v;",
+                            f"{ind} nonfinite |= !std::isfinite(v) ? 1 : 0;",
+                            f"{ind}}}",
+                            f"{ind}dst_off += inner_sz;",
+                        ]
+                    )
+                    for ax in range(outer_rank - 1, 0, -1):
+                        ind = ind[:-1]
+                        text.append(f"{ind}}}")
+                    text.extend(
+                        [
+                            "  }",
+                            "  if (nonfinite) return Status::nonfinite;",
                             " }",
                         ]
                     )
                 else:
+                    dim_decls = [
+                        f"  const std::size_t cg_{g} = {c_dims[g]};"
+                        for g in range(c_rank)
+                    ]
+                    src_group_dims = [""] * c_rank
+                    src_coords = [""] * c_rank
+                    for out_ax, src_ax in enumerate(c_axes):
+                        src_group_dims[src_ax] = f"cg_{out_ax}"
+                        src_coords[src_ax] = f"c_{out_ax}"
+                    src_idx = _address(src_coords, src_group_dims)
+                    stride0 = _product([f"cg_{g}" for g in range(1, c_rank)])
                     text.extend(
                         [
-                            f" value_{index}[position] = {expression};",
+                            f" if (sizes[{index}]) {{",
+                            *dim_decls,
+                            f"  const std::size_t stride0 = {stride0};",
+                            "  int nonfinite = 0;",
+                            "#ifdef _OPENMP",
+                            f"#pragma omp parallel for schedule(static) reduction(|:nonfinite) if (sizes[{index}] >= 32768)",
+                            "#endif",
+                            "  for (std::size_t c_0 = 0; c_0 < cg_0; ++c_0) {",
+                            "   std::size_t flat = c_0 * stride0;",
+                        ]
+                    )
+                    ind = "   "
+                    for ax in range(1, c_rank):
+                        text.append(
+                            f"{ind}for (std::size_t c_{ax} = 0; c_{ax} < cg_{ax}; ++c_{ax}) {{"
+                        )
+                        ind += " "
+                    text.extend(
+                        [
+                            f"{ind}const double v = {src_ptr}[{src_idx}];",
+                            f"{ind}value_{index}[flat++] = v;",
+                            f"{ind}nonfinite |= !std::isfinite(v) ? 1 : 0;",
+                        ]
+                    )
+                    for ax in range(c_rank - 1, 0, -1):
+                        ind = ind[:-1]
+                        text.append(f"{ind}}}")
+                    text.extend(
+                        [
+                            "  }",
+                            "  if (nonfinite) return Status::nonfinite;",
                             " }",
-                            f" if (!finite(value_{index}, sizes[{index}])) return Status::nonfinite;",
                         ]
                     )
                 continue
 
-            # Division-free nested coordinate loops for transpose, broadcast,
-            # reduce, and general multi-operand/higher-rank einsum nodes.
+            if node.op == "broadcast":
+                src_node = node.inputs[0]
+                src_idx_pos = positions[src_node]
+                src_ptr = f"value_{src_idx_pos}"
+                b_axes = tuple(node.attrs["axes"])
+                rank = len(shape)
+                if rank == 0:
+                    text.extend(
+                        [
+                            f" value_{index}[0] = {src_ptr}[0];",
+                            f" if (!std::isfinite(value_{index}[0])) return Status::nonfinite;",
+                        ]
+                    )
+                elif not b_axes:
+                    text.extend(
+                        [
+                            f" if (sizes[{index}]) {{",
+                            f"  const double bval = {src_ptr}[0];",
+                            "  if (!std::isfinite(bval)) return Status::nonfinite;",
+                            "#ifdef _OPENMP",
+                            f"#pragma omp parallel for schedule(static) if (sizes[{index}] >= 32768)",
+                            "#endif",
+                            f"  for (std::size_t i = 0; i < sizes[{index}]; ++i) value_{index}[i] = bval;",
+                            " }",
+                        ]
+                    )
+                elif b_axes == tuple(range(rank - len(b_axes), rank)):
+                    outer_ext = _product(shape[: rank - len(b_axes)])
+                    inner_ext = f"sizes[{src_idx_pos}]"
+                    text.extend(
+                        [
+                            f" if (sizes[{index}]) {{",
+                            f"  if (!finite({src_ptr}, {inner_ext})) return Status::nonfinite;",
+                            f"  const std::size_t b_outer = {outer_ext};",
+                            f"  const std::size_t b_inner = {inner_ext};",
+                            "#ifdef _OPENMP",
+                            f"#pragma omp parallel for schedule(static) if (sizes[{index}] >= 32768)",
+                            "#endif",
+                            "  for (std::size_t bi = 0; bi < b_outer; ++bi)",
+                            f"   std::copy_n({src_ptr}, b_inner, value_{index} + bi * b_inner);",
+                            " }",
+                        ]
+                    )
+                elif b_axes == tuple(range(len(b_axes))):
+                    outer_ext = f"sizes[{src_idx_pos}]"
+                    inner_ext = _product(shape[len(b_axes) :])
+                    text.extend(
+                        [
+                            f" if (sizes[{index}]) {{",
+                            f"  if (!finite({src_ptr}, {outer_ext})) return Status::nonfinite;",
+                            f"  const std::size_t b_outer = {outer_ext};",
+                            f"  const std::size_t b_inner = {inner_ext};",
+                            "#ifdef _OPENMP",
+                            f"#pragma omp parallel for schedule(static) if (sizes[{index}] >= 32768)",
+                            "#endif",
+                            "  for (std::size_t bi = 0; bi < b_outer; ++bi)",
+                            f"   std::fill_n(value_{index} + bi * b_inner, b_inner, {src_ptr}[bi]);",
+                            " }",
+                        ]
+                    )
+                else:
+                    src_coords = [coordinates[axis] for axis in b_axes]
+                    src_expr = f"{src_ptr}[{_address(src_coords, node_dims[src_node])}]"
+                    stride0 = _product(shape[1:])
+                    text.extend(
+                        [
+                            f" if (sizes[{index}]) {{",
+                            f"  if (!finite({src_ptr}, sizes[{src_idx_pos}])) return Status::nonfinite;",
+                            f"  const std::size_t stride0 = {stride0};",
+                            "#ifdef _OPENMP",
+                            f"#pragma omp parallel for schedule(static) if (sizes[{index}] >= 32768)",
+                            "#endif",
+                            f"  for (std::size_t {coordinates[0]} = 0; {coordinates[0]} < {shape[0]}; ++{coordinates[0]}) {{",
+                            f"   std::size_t flat = {coordinates[0]} * stride0;",
+                        ]
+                    )
+                    ind = "   "
+                    for axis in range(1, rank):
+                        text.append(
+                            f"{ind}for (std::size_t {coordinates[axis]} = 0; {coordinates[axis]} < {shape[axis]}; ++{coordinates[axis]}) {{"
+                        )
+                        ind += " "
+                    text.append(f"{ind}value_{index}[flat++] = {src_expr};")
+                    for axis in range(rank - 1, 0, -1):
+                        ind = ind[:-1]
+                        text.append(f"{ind}}}")
+                    text.extend(["  }", " }"])
+                continue
+
+            if node.op == "reduce":
+                src_node = node.inputs[0]
+                src_idx_pos = positions[src_node]
+                src_ptr = f"value_{src_idx_pos}"
+                src_dims = node_dims[src_node]
+                src_rank = len(src_dims)
+                red_axes = tuple(sorted(set(node.attrs["axes"])))
+                if src_rank == 0:
+                    text.extend(
+                        [
+                            f" value_{index}[0] = {src_ptr}[0];",
+                            f" if (!std::isfinite(value_{index}[0])) return Status::nonfinite;",
+                        ]
+                    )
+                    continue
+                if len(red_axes) == src_rank:
+                    # Full reduction to scalar: linear OpenMP sweep.
+                    text.extend(
+                        [
+                            " {",
+                            f"  const std::size_t r_sz = sizes[{src_idx_pos}];",
+                            "  double sum = 0.0;",
+                            "#ifdef _OPENMP",
+                            "#pragma omp parallel for schedule(static) reduction(+:sum) if (r_sz >= 32768)",
+                            "#endif",
+                            f"  for (std::size_t i = 0; i < r_sz; ++i) sum += {src_ptr}[i];",
+                            f"  value_{index}[0] = sum;",
+                            "  if (!std::isfinite(sum)) return Status::nonfinite;",
+                            " }",
+                        ]
+                    )
+                    continue
+                if red_axes == tuple(range(src_rank - len(red_axes), src_rank)):
+                    # Trailing contiguous reduction: OpenMP over outer rows, register accumulator.
+                    inner_ext = _product(src_dims[src_rank - len(red_axes) :])
+                    text.extend(
+                        [
+                            f" if (sizes[{index}]) {{",
+                            f"  const std::size_t r_inner = {inner_ext};",
+                            "  if (!r_inner) {",
+                            f"   std::fill_n(value_{index}, sizes[{index}], 0.0);",
+                            "  } else {",
+                            "   int nonfinite = 0;",
+                            "#ifdef _OPENMP",
+                            f"#pragma omp parallel for schedule(static) reduction(|:nonfinite) if (sizes[{src_idx_pos}] >= 32768)",
+                            "#endif",
+                            f"   for (std::size_t oi = 0; oi < sizes[{index}]; ++oi) {{",
+                            f"    const double* row = {src_ptr} + oi * r_inner;",
+                            "    double sum = 0.0;",
+                            "    for (std::size_t ri = 0; ri < r_inner; ++ri) sum += row[ri];",
+                            f"    value_{index}[oi] = sum;",
+                            "    nonfinite |= !std::isfinite(sum) ? 1 : 0;",
+                            "   }",
+                            "   if (nonfinite) return Status::nonfinite;",
+                            "  }",
+                            " }",
+                        ]
+                    )
+                    continue
+                if red_axes == tuple(range(len(red_axes))):
+                    # Leading contiguous reduction: 256-wide column-tiled accumulation.
+                    outer_ext = _product(src_dims[: len(red_axes)])
+                    text.extend(
+                        [
+                            f" if (sizes[{index}]) {{",
+                            f"  const std::size_t r_outer = {outer_ext};",
+                            "  if (!r_outer) {",
+                            f"   std::fill_n(value_{index}, sizes[{index}], 0.0);",
+                            "  } else {",
+                            "   constexpr std::size_t kColTile = 256;",
+                            f"   const std::size_t out_sz = sizes[{index}];",
+                            "   const std::size_t col_tiles = (out_sz + kColTile - 1) / kColTile;",
+                            "   int nonfinite = 0;",
+                            "#ifdef _OPENMP",
+                            f"#pragma omp parallel for schedule(static) reduction(|:nonfinite) if (col_tiles >= 2 && sizes[{src_idx_pos}] >= 32768)",
+                            "#endif",
+                            "   for (std::size_t ct = 0; ct < col_tiles; ++ct) {",
+                            "    const std::size_t c0 = ct * kColTile;",
+                            "    const std::size_t cn = c0 + kColTile < out_sz ? kColTile : out_sz - c0;",
+                            "    double acc[kColTile];",
+                            "    for (std::size_t j = 0; j < cn; ++j) acc[j] = 0.0;",
+                            "    for (std::size_t ri = 0; ri < r_outer; ++ri) {",
+                            f"     const double* row = {src_ptr} + ri * out_sz + c0;",
+                            "     for (std::size_t j = 0; j < cn; ++j) acc[j] += row[j];",
+                            "    }",
+                            "    for (std::size_t j = 0; j < cn; ++j) {",
+                            f"     value_{index}[c0 + j] = acc[j];",
+                            "     nonfinite |= !std::isfinite(acc[j]) ? 1 : 0;",
+                            "    }",
+                            "   }",
+                            "   if (nonfinite) return Status::nonfinite;",
+                            "  }",
+                            " }",
+                        ]
+                    )
+                    continue
+
+            # Division-free nested coordinate loops for general partial reduce
+            # and multi-operand/higher-rank einsum nodes.
             # Unconditionally wrap in a block (including rank-0 scalars where
             # sizes[index] == 1) so per-node locals like `sum` never collide.
             rank = len(shape)

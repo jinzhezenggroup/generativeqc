@@ -650,3 +650,168 @@ def test_affine_cuda_matrix_kernel_parity_and_division_free_lowering(
         timeout=60,
     )
     subprocess.run([str(exe)], check=True, timeout=15)
+
+
+def test_affine_cuda_tiled_transpose_and_broadcast_device_parity(
+    tmp_path: Path,
+) -> None:
+    """Execute 32x32 SMEM tiled transposes and specialized broadcasts on real CUDA."""
+    import os
+
+    if os.environ.get("GENERATIVEQC_TENSOR_CUDA_TEST") != "1":
+        pytest.skip("requires an explicitly allocated CUDA device")
+
+    from generativeqc.profiles import find_nvcc
+    from generativeqc_compiler.tensor import broadcast, transpose
+
+    nvcc = find_nvcc()
+    assert nvcc is not None, "CUDA hardware test requires NVCC"
+    launcher = shutil.which("sccache") or shutil.which("ccache")
+    assert launcher is not None, "verified compiler cache is required"
+    subprocess.run([launcher, "--version"], check=True, capture_output=True)
+
+    o_sp = IndexSpace("o", "occupied", 2)
+    v_sp = IndexSpace("v", "virtual", 3)
+    b_sp = IndexSpace("b", "batch", 2)
+    o0 = Index("o0", o_sp)
+    v0, v1 = Index("v0", v_sp), Index("v1", v_sp)
+    b0 = Index("b0", b_sp)
+
+    sc = input_tensor("sc", TensorSpec((), role="input"))
+    vec_v = input_tensor("vec_v", TensorSpec((v0,), role="input"))
+    vec_o = input_tensor("vec_o", TensorSpec((o0,), role="input"))
+    mat_ov = input_tensor("mat_ov", TensorSpec((o0, v0), role="input"))
+    t3 = input_tensor("t3", TensorSpec((b0, o0, v0), role="input"))
+    t4 = input_tensor("t4", TensorSpec((b0, o0, v0, v1), role="input"))
+
+    progs = {
+        "tr_2d": Program({"out": transpose(mat_ov, (1, 0))}),
+        "tr_3d": Program({"out": transpose(t3, (0, 2, 1))}),
+        "tr_4d_nd": Program({"out": transpose(t4, (0, 3, 1, 2))}),
+        "tr_4d_inner": Program({"out": transpose(t4, (1, 0, 2, 3))}),
+        "bc_scalar": Program({"out": broadcast(sc, (o0, v0), ())}),
+        "bc_trail": Program({"out": broadcast(vec_v, (o0, v0), (1,))}),
+        "bc_lead": Program({"out": broadcast(vec_o, (o0, v0), (0,))}),
+    }
+    ext = {"o": "no", "v": "nv", "b": "nb"}
+    (tmp_path / "aff_cu.cuh").write_text(
+        emit_affine_cuda(progs, namespace="aff_cu", extents=ext),
+        encoding="utf-8",
+    )
+    cu_src = tmp_path / "aff_cu_test.cu"
+    cu_src.write_text(
+        r"""
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+#include <cuda_runtime.h>
+#include "aff_cu.cuh"
+
+using namespace aff_cu;
+
+#define CK(call) do { cudaError_t e = (call); if (e != cudaSuccess) { std::fprintf(stderr, "CUDA err %d at %d\n", int(e), __LINE__); return 99; } } while (0)
+
+int main() {
+  const std::size_t nb = 3, no = 37, nv = 41;
+  const Extents sh{nb, no, nv};
+  auto make = [](std::size_t n, double a, double b) {
+    std::vector<double> v(n);
+    for (std::size_t i = 0; i < n; ++i) v[i] = a * std::sin(double(i + 1) * 0.29) + b;
+    return v;
+  };
+  auto m1 = make(no * nv, 1.2, 0.1);
+  auto t3 = make(nb * no * nv, -0.7, 0.3);
+  auto t4 = make(nb * no * nv * nv, 0.5, -0.2);
+  auto vv = make(nv, 1.5, 0.2);
+  auto vo = make(no, -1.1, 0.4);
+  double sc_val = 3.25;
+
+  int* d_status = nullptr;
+  CK(cudaMalloc(&d_status, sizeof(int)));
+  auto check_1in = [&](auto ws_fn, auto launch_fn, const std::vector<double>& h_in,
+                       std::size_t out_n, std::vector<double>& h_out) {
+    std::size_t wb = 0;
+    assert(ws_fn(sh, wb) == cudaSuccess);
+    double *d_in = nullptr, *d_out = nullptr, *d_ws = nullptr;
+    CK(cudaMalloc(&d_in, h_in.size() * sizeof(double)));
+    CK(cudaMalloc(&d_out, out_n * sizeof(double)));
+    if (wb) CK(cudaMalloc(&d_ws, wb));
+    CK(cudaMemcpy(d_in, h_in.data(), h_in.size() * sizeof(double), cudaMemcpyHostToDevice));
+    CK(cudaMemset(d_status, 0, sizeof(int)));
+    CK(launch_fn(sh, d_in, d_out, d_ws, wb, d_status, nullptr));
+    CK(cudaDeviceSynchronize());
+    int h_st = -1;
+    CK(cudaMemcpy(&h_st, d_status, sizeof(int), cudaMemcpyDeviceToHost));
+    assert(h_st == 0);
+    h_out.resize(out_n);
+    CK(cudaMemcpy(h_out.data(), d_out, out_n * sizeof(double), cudaMemcpyDeviceToHost));
+    cudaFree(d_in); cudaFree(d_out); if (d_ws) cudaFree(d_ws);
+    return 0;
+  };
+
+  std::vector<double> got;
+  // 1. 2D 32x32 SMEM tiled transpose (37x41)
+  assert(check_1in(workspace_tr_2d, launch_tr_2d, m1, nv * no, got) == 0);
+  for (std::size_t i = 0; i < no; ++i)
+    for (std::size_t j = 0; j < nv; ++j) assert(got[j * no + i] == m1[i * nv + j]);
+
+  // 2. 3D batched 32x32 SMEM tiled transpose (3x37x41)
+  assert(check_1in(workspace_tr_3d, launch_tr_3d, t3, nb * nv * no, got) == 0);
+  for (std::size_t b = 0; b < nb; ++b)
+    for (std::size_t i = 0; i < no; ++i)
+      for (std::size_t j = 0; j < nv; ++j)
+        assert(got[(b * nv + j) * no + i] == t3[(b * no + i) * nv + j]);
+
+  // 3. 4D N-D 32x32 SMEM tiled transpose (0,3,1,2) & inner-slab (1,0,2,3)
+  assert(check_1in(workspace_tr_4d_nd, launch_tr_4d_nd, t4, t4.size(), got) == 0);
+  for (std::size_t b = 0; b < nb; ++b)
+    for (std::size_t i = 0; i < no; ++i)
+      for (std::size_t a = 0; a < nv; ++a)
+        for (std::size_t c = 0; c < nv; ++c)
+          assert(got[((b * nv + c) * no + i) * nv + a] == t4[((b * no + i) * nv + a) * nv + c]);
+
+  assert(check_1in(workspace_tr_4d_inner, launch_tr_4d_inner, t4, t4.size(), got) == 0);
+  for (std::size_t b = 0; b < nb; ++b)
+    for (std::size_t i = 0; i < no; ++i)
+      for (std::size_t a = 0; a < nv; ++a)
+        for (std::size_t c = 0; c < nv; ++c)
+          assert(got[((i * nb + b) * nv + a) * nv + c] == t4[((b * no + i) * nv + a) * nv + c]);
+
+  // 4. Broadcasts: scalar, trailing, leading
+  assert(check_1in(workspace_bc_scalar, launch_bc_scalar, {sc_val}, no * nv, got) == 0);
+  for (double v : got) assert(v == sc_val);
+
+  assert(check_1in(workspace_bc_trail, launch_bc_trail, vv, no * nv, got) == 0);
+  for (std::size_t i = 0; i < no; ++i)
+    for (std::size_t j = 0; j < nv; ++j) assert(got[i * nv + j] == vv[j]);
+
+  assert(check_1in(workspace_bc_lead, launch_bc_lead, vo, no * nv, got) == 0);
+  for (std::size_t i = 0; i < no; ++i)
+    for (std::size_t j = 0; j < nv; ++j) assert(got[i * nv + j] == vo[i]);
+
+  cudaFree(d_status);
+  return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    arch = os.environ.get("GENERATIVEQC_TENSOR_ARCH", "sm_120")
+    exe = tmp_path / "aff_cu_test"
+    subprocess.run(
+        [
+            launcher,
+            str(nvcc),
+            "-std=c++17",
+            "-O2",
+            f"-arch={arch}",
+            "-I",
+            str(tmp_path),
+            str(cu_src),
+            "-o",
+            str(exe),
+        ],
+        check=True,
+        timeout=120,
+    )
+    subprocess.run([str(exe)], check=True, timeout=30)

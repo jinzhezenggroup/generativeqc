@@ -22,6 +22,22 @@ from .affine_passes import (
     matrix_extents,
     plan_affine_schedule,
 )
+from .affine_passes import (
+    affine_address as _address,
+)
+from .affine_passes import (
+    affine_product as _product,
+)
+from .affine_passes import (
+    decompose_linear_offset as _decompose_linear_offset,
+)
+from .affine_passes import (
+    format_scaled_term as _format_scaled_term,
+)
+from .affine_passes import (
+    sum_weighted_terms as _sum_weighted_terms,
+)
+from .transpose_lowering import coalesce_symbolic_transpose
 
 if typing.TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -34,21 +50,6 @@ _TILE = 16
 # Retain internal aliases for existing compiler/test callers.
 _matrix_axes = matrix_axes
 _matrix_extents = matrix_extents
-
-
-def _product(values: Sequence[str]) -> str:
-    """Return a multiplicative C++ extent expression, or ``1`` when empty."""
-    return " * ".join(values) or "1"
-
-
-def _address(coordinates: Sequence[str], dimensions: Sequence[str]) -> str:
-    """Emit a row-major flat offset expression without leading zero terms."""
-    if not coordinates:
-        return "0"
-    expression = coordinates[0]
-    for coordinate, extent in zip(coordinates[1:], dimensions[1:], strict=True):
-        expression = f"({expression} * {extent} + {coordinate})"
-    return expression
 
 
 def _factor(pair: tuple[int, int]) -> str:
@@ -124,39 +125,6 @@ def _emit_incremental_coords(
         lines.append(f"{indent}coord_rem = {quot};")
     lines.append(f"{indent}{attr}const std::size_t {coord_names[0]} = coord_rem;")
     return lines
-
-
-def _format_scaled_term(coord: str, stride: str) -> str:
-    """Format ``coord * stride`` cleanly, omitting unit strides."""
-    if stride == "1":
-        return coord
-    if " " in stride:
-        return f"{coord} * ({stride})"
-    return f"{coord} * {stride}"
-
-
-def _sum_weighted_terms(terms: Sequence[tuple[str, str]]) -> str:
-    """Format a sum of ``(coord, stride)`` products, or ``0`` if empty."""
-    if not terms:
-        return "0"
-    return " + ".join(_format_scaled_term(coord, stride) for coord, stride in terms)
-
-
-def _decompose_linear_offset(
-    coord_exprs: Sequence[str],
-    dim_exprs: Sequence[str],
-    var: str,
-) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
-    """Split a flat tensor offset into invariant base terms and ``var`` strides."""
-    base_terms: list[tuple[str, str]] = []
-    var_strides: list[str] = []
-    for axis, coord in enumerate(coord_exprs):
-        stride = _product(dim_exprs[axis + 1 :])
-        if coord == var:
-            var_strides.append(stride)
-        else:
-            base_terms.append((coord, stride))
-    return tuple(base_terms), tuple(var_strides)
 
 
 def _has_indexed_absorbed_child(root: Node, absorbed: frozenset[Node]) -> bool:
@@ -1249,6 +1217,7 @@ inline bool use_matrix_tiles(std::size_t rows, std::size_t columns, std::size_t 
         program_policy = plan.policy
         program_target = program_policy.target
         ao_tiles_emitted: dict[Node, tuple[str, tuple[int, int]]] = {}
+        tiled_transposes: dict[Node, tuple[str, str, str, list[str], list[int]]] = {}
 
         for index, node in enumerate(nodes):
             if node.op == "input" or node in absorbed:
@@ -1268,6 +1237,142 @@ inline bool use_matrix_tiles(std::size_t rows, std::size_t columns, std::size_t 
                     if source in varying
                 )
                 lane_binding += f"  output += blockIdx.y * lane.offsets[{len(kernel_inputs[node])}];\n"
+
+            if node.op == "transpose" and len(node_dims[node]) >= 2:
+                c_dims, c_axes = coalesce_symbolic_transpose(
+                    node_dims[node],
+                    tuple(node.attrs["axes"]),
+                    combine=lambda run: _product(run),
+                )
+                c_rank = len(c_axes)
+                if c_rank >= 2 and c_axes[-1] != c_rank - 1:
+                    out_of_src_last = c_axes.index(c_rank - 1)
+                    src_of_out_last = c_axes[-1]
+                    n_in_expr = c_dims[out_of_src_last]
+                    n_out_expr = c_dims[-1]
+                    other_axes = [
+                        ax for ax in range(c_rank - 1) if ax != out_of_src_last
+                    ]
+                    other_dims = [c_dims[ax] for ax in other_axes]
+                    outer_expr = _product(other_dims)
+                    tiled_transposes[node] = (
+                        outer_expr,
+                        n_in_expr,
+                        n_out_expr,
+                        c_dims,
+                        c_axes,
+                    )
+                    src_group_dims = [""] * c_rank
+                    for out_ax, src_ax in enumerate(c_axes):
+                        src_group_dims[src_ax] = f"cg_{out_ax}"
+                    src_stride_out = _product(src_group_dims[src_of_out_last + 1 :])
+                    dst_stride_in = _product(
+                        [f"cg_{g}" for g in range(out_of_src_last + 1, c_rank)]
+                    )
+                    tr_lines = [
+                        "#ifdef __CUDACC__",
+                        f"__global__ void {name}_node_{index}_transpose(Extents shape, std::size_t total_tiles{parameters}, double* output, int* status{lane_parameters}) {{",
+                        "  (void)shape;",
+                        "  __shared__ int failed;",
+                        "  __shared__ double tile_buf[32][33];",
+                        "  if (!threadIdx.x) failed = atomicAdd(status, 0);",
+                        "  __syncthreads(); if (failed) return;",
+                        *(lane_binding.splitlines() if lane_binding else ()),
+                        *(
+                            f"  [[maybe_unused]] const std::size_t cg_{g} = {c_dims[g]};"
+                            for g in range(c_rank)
+                        ),
+                        f"  const std::size_t n_in = cg_{out_of_src_last};",
+                        f"  const std::size_t n_out = cg_{c_rank - 1};",
+                        f"  const std::size_t src_stride_out = {src_stride_out};",
+                        f"  const std::size_t dst_stride_in = {dst_stride_in};",
+                        "  const std::size_t ti_tiles = (n_in + 31) / 32;",
+                        "  const std::size_t tj_tiles = (n_out + 31) / 32;",
+                        "  const std::size_t tiles_per_outer = ti_tiles * tj_tiles;",
+                        "  const unsigned int lx = threadIdx.x & 31u;",
+                        "  const unsigned int ly = threadIdx.x >> 5;",
+                        "  for (std::size_t tile = blockIdx.x; tile < total_tiles; tile += gridDim.x) {",
+                        "    const std::size_t outer_idx = tile / tiles_per_outer;",
+                        "    const std::size_t mn_tile = tile - outer_idx * tiles_per_outer;",
+                        "    const std::size_t ti = mn_tile / tj_tiles;",
+                        "    const std::size_t tj = mn_tile - ti * tj_tiles;",
+                    ]
+                    if not other_axes:
+                        tr_lines.append("    (void)outer_idx;")
+                        tr_lines.append("    const std::size_t src_base = 0;")
+                        tr_lines.append("    const std::size_t dst_base = 0;")
+                    else:
+                        tr_lines.append("    std::size_t orem = outer_idx;")
+                        src_b_terms: list[tuple[str, str]] = []
+                        dst_b_terms: list[tuple[str, str]] = []
+                        for pos in reversed(range(len(other_axes))):
+                            ax = other_axes[pos]
+                            if pos == 0:
+                                tr_lines.append(
+                                    f"    const std::size_t oc_{pos} = orem;"
+                                )
+                            else:
+                                tr_lines.append(
+                                    f"    const std::size_t oq_{pos} = orem / cg_{ax};"
+                                )
+                                tr_lines.append(
+                                    f"    const std::size_t oc_{pos} = orem - oq_{pos} * cg_{ax};"
+                                )
+                                tr_lines.append(f"    orem = oq_{pos};")
+                            src_b_terms.append(
+                                (
+                                    f"oc_{pos}",
+                                    _product(src_group_dims[c_axes[ax] + 1 :]),
+                                )
+                            )
+                            dst_b_terms.append(
+                                (
+                                    f"oc_{pos}",
+                                    _product(
+                                        [f"cg_{g}" for g in range(ax + 1, c_rank)]
+                                    ),
+                                )
+                            )
+                        tr_lines.append(
+                            f"    const std::size_t src_base = {_sum_weighted_terms(src_b_terms)};"
+                        )
+                        tr_lines.append(
+                            f"    const std::size_t dst_base = {_sum_weighted_terms(dst_b_terms)};"
+                        )
+                    tr_lines.extend(
+                        [
+                            "    const std::size_t src_i = ti * 32 + lx;",
+                            "    const std::size_t src_j0 = tj * 32 + ly;",
+                            "    if (src_i < n_in) {",
+                            "#pragma unroll",
+                            "      for (int row = 0; row < 32; row += 8) {",
+                            "        const std::size_t src_j = src_j0 + static_cast<std::size_t>(row);",
+                            "        if (src_j < n_out) {",
+                            "          const double v = operand_0[src_base + src_j * src_stride_out + src_i];",
+                            "          if (!isfinite(v)) atomicExch(status, 1);",
+                            "          tile_buf[ly + static_cast<unsigned int>(row)][lx] = v;",
+                            "        }",
+                            "      }",
+                            "    }",
+                            "    __syncthreads();",
+                            "    const std::size_t dst_i0 = ti * 32 + ly;",
+                            "    const std::size_t dst_j = tj * 32 + lx;",
+                            "    if (dst_j < n_out) {",
+                            "#pragma unroll",
+                            "      for (int row = 0; row < 32; row += 8) {",
+                            "        const std::size_t dst_i = dst_i0 + static_cast<std::size_t>(row);",
+                            "        if (dst_i < n_in) {",
+                            "          output[dst_base + dst_i * dst_stride_in + dst_j] = tile_buf[lx][ly + static_cast<unsigned int>(row)];",
+                            "        }",
+                            "      }",
+                            "    }",
+                            "    __syncthreads();",
+                            "  }",
+                            "}",
+                            "#endif",
+                        ]
+                    )
+                    text.extend(tr_lines)
 
             if node in matrices:
                 matrix_kernel(
@@ -1416,6 +1521,104 @@ inline bool use_matrix_tiles(std::size_t rows, std::size_t columns, std::size_t 
             )
             dimensions = node_dims[node]
             coordinates = [f"coordinate_{axis}" for axis in range(len(dimensions))]
+            # Specialize scalar, leading-contiguous, and trailing-contiguous
+            # broadcasts plus coalesced transposes to eliminate redundant
+            # 64-bit coordinate divisions inside the grid-stride loop.
+            if node.op == "broadcast":
+                b_axes = tuple(node.attrs["axes"])
+                rank = len(dimensions)
+                if not b_axes:
+                    text.pop()  # replace grid-stride header after hoisting scalar load
+                    text.extend(
+                        [
+                            "  const double bval = operand_0[0];",
+                            "  if (!isfinite(bval)) atomicExch(status, 1);",
+                            "  for (std::size_t position = blockIdx.x * blockDim.x + threadIdx.x; position < size;",
+                            "       position += static_cast<std::size_t>(blockDim.x) * gridDim.x) {",
+                            "    output[position] = bval;",
+                            "  }",
+                            "}",
+                        ]
+                    )
+                    continue
+                if b_axes == tuple(range(rank - len(b_axes), rank)):
+                    inner_expr = _product(node_dims[node.inputs[0]])
+                    text.pop()
+                    text.extend(
+                        [
+                            f"  const std::size_t b_inner = {inner_expr};",
+                            "  for (std::size_t position = blockIdx.x * blockDim.x + threadIdx.x; position < size;",
+                            "       position += static_cast<std::size_t>(blockDim.x) * gridDim.x) {",
+                            "    const double value = operand_0[position % b_inner];",
+                            "    output[position] = value;",
+                            "    if (!isfinite(value)) atomicExch(status, 1);",
+                            "  }",
+                            "}",
+                        ]
+                    )
+                    continue
+                if b_axes == tuple(range(len(b_axes))):
+                    inner_expr = _product(dimensions[len(b_axes) :])
+                    text.pop()
+                    text.extend(
+                        [
+                            f"  const std::size_t b_inner = {inner_expr};",
+                            "  for (std::size_t position = blockIdx.x * blockDim.x + threadIdx.x; position < size;",
+                            "       position += static_cast<std::size_t>(blockDim.x) * gridDim.x) {",
+                            "    const double value = operand_0[position / b_inner];",
+                            "    output[position] = value;",
+                            "    if (!isfinite(value)) atomicExch(status, 1);",
+                            "  }",
+                            "}",
+                        ]
+                    )
+                    continue
+            if node.op == "transpose" and dimensions:
+                c_dims, c_axes = coalesce_symbolic_transpose(
+                    dimensions,
+                    tuple(node.attrs["axes"]),
+                    combine=lambda run: _product(run),
+                )
+                c_rank = len(c_axes)
+                if c_rank == 1:
+                    text.extend(
+                        [
+                            "    const double value = operand_0[position];",
+                            "    output[position] = value;",
+                            "    if (!isfinite(value)) atomicExch(status, 1);",
+                            "  }",
+                            "}",
+                        ]
+                    )
+                    continue
+                # Decode only coalesced axes (hoisting coalesced dims outside loop).
+                text.pop()
+                for g in range(c_rank):
+                    text.append(
+                        f"  [[maybe_unused]] const std::size_t cg_{g} = {c_dims[g]};"
+                    )
+                text.append(
+                    "  for (std::size_t position = blockIdx.x * blockDim.x + threadIdx.x; position < size;\n"
+                    "       position += static_cast<std::size_t>(blockDim.x) * gridDim.x) {"
+                )
+                c_coords = [f"cc_{g}" for g in range(c_rank)]
+                c_dim_vars = [f"cg_{g}" for g in range(c_rank)]
+                text.extend(_emit_incremental_coords(c_dim_vars, c_coords, "    "))
+                src_group_dims = [""] * c_rank
+                src_coords = [""] * c_rank
+                for out_ax, src_ax in enumerate(c_axes):
+                    src_group_dims[src_ax] = f"cg_{out_ax}"
+                    src_coords[src_ax] = f"cc_{out_ax}"
+                text.extend(
+                    [
+                        f"    const double value = operand_0[{_address(src_coords, src_group_dims)}];",
+                        "    output[position] = value;",
+                        "    if (!isfinite(value)) atomicExch(status, 1);",
+                        "  }",
+                        "}",
+                    ]
+                )
+                continue
             needs_coords = (
                 node.op in ("einsum", "reduce", "transpose", "broadcast")
                 or node in ao_tile_specs
@@ -1986,6 +2189,22 @@ inline bool use_matrix_tiles(std::size_t rows, std::size_t columns, std::size_t 
         {operands}, {pointers[node]}, status{lane_offsets});
     if ((error = cudaGetLastError()) != cudaSuccess) return error;
   }} else""")
+            elif node in tiled_transposes:
+                outer_expr, n_in_expr, n_out_expr, _, _ = tiled_transposes[node]
+                tr_grid = (
+                    "dim3(static_cast<unsigned>(tr_tiles < 65535 ? tr_tiles : 65535), lanes.count)"
+                    if batched and node in varying
+                    else "static_cast<unsigned>(tr_tiles < 65535 ? tr_tiles : 65535)"
+                )
+                text.append(f"""
+#ifdef __CUDACC__
+  if (sizes[{index}]{shared_guard} && ({n_in_expr}) >= 16 && ({n_out_expr}) >= 16) {{
+    const std::size_t tr_tiles = ({outer_expr}) * ((({n_in_expr}) + 31) / 32) * ((({n_out_expr}) + 31) / 32);
+    {name}_node_{index}_transpose<<<{tr_grid}, 256, 0, stream>>>(
+        shape, tr_tiles, {operands}, {pointers[node]}, status{lane_offsets});
+    if ((error = cudaGetLastError()) != cudaSuccess) return error;
+  }} else
+#endif""")
             launch = (
                 f"{name}_node_{index}<<<{grid}, {threads}, 0, stream>>>"
                 f"(shape, sizes[{index}], {operands + ', ' if operands else ''}{pointers[node]}, status{lane_offsets});"
