@@ -27,6 +27,7 @@ from generativeqc_compiler.tensor.cuda_gemm import gemm_contract
 from generativeqc_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
     add_cross_size_arena_argument,
+    cpu_linalg_include_guard,
     cross_size_arena_candidate,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
@@ -71,6 +72,7 @@ def cpu_header() -> str:
         "#include <cmath>",
         "#include <initializer_list>",
         '#include "posthf/capacity.hpp"',
+        cpu_linalg_include_guard(),
         "namespace generativeqc::cc::generated::df_source {",
         "using posthf::checked_add; using posthf::checked_mul;",
         "inline std::size_t checked_product(std::initializer_list<std::size_t> factors) {",

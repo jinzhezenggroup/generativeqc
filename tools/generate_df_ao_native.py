@@ -17,6 +17,7 @@ from generativeqc_compiler.method.df_ao_source import (
 from generativeqc_compiler.tensor import prepare_for_backend
 from generativeqc_compiler.tensor.native_dynamic import (
     CudaKernelPool,
+    cpu_linalg_include_guard,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
     emit_cpu_function as _cpu_function,
@@ -52,6 +53,7 @@ def cpu_header() -> str:
         "#include <cmath>",
         "#include <initializer_list>",
         '#include "posthf/capacity.hpp"',
+        cpu_linalg_include_guard(),
         "namespace generativeqc::posthf::df_ao_generated {",
         "using posthf::checked_add;",
         "inline std::size_t checked_product(std::initializer_list<std::size_t> values){std::size_t result=1;for(auto value:values)result=posthf::checked_mul(result,value);return result;}",

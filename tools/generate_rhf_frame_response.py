@@ -18,6 +18,7 @@ from generativeqc_compiler.method.rhf_orbital_response import build_rhf_frame_re
 from generativeqc_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
     add_cross_size_arena_argument,
+    cpu_linalg_include_guard,
     cross_size_arena_candidate,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
@@ -80,8 +81,10 @@ def cpu_header() -> str:
         "#pragma once",
         "#include <algorithm>",
         "#include <cmath>",
+        "#include <cstddef>",
         "#include <cstdint>",
         "#include <initializer_list>",
+        cpu_linalg_include_guard(),
         '#include "posthf/capacity.hpp"',
         "namespace generativeqc::scf::generated::rhf_frame {",
         "using posthf::checked_add; using posthf::checked_mul;",

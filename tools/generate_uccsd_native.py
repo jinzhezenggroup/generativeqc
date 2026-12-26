@@ -39,6 +39,7 @@ from generativeqc_compiler.mp2.equations import unrestricted_energy_program
 from generativeqc_compiler.tensor import Program, prepare_for_backend, transpose_program
 from generativeqc_compiler.tensor.native_dynamic import (
     CudaKernelPool,
+    cpu_linalg_include_guard,
     emit_work_query,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
@@ -108,6 +109,7 @@ def cpu_header() -> str:
         "#include <array>",
         "#include <cmath>",
         "#include <cstddef>",
+        cpu_linalg_include_guard(),
         "#include <cstdint>",
         "#include <initializer_list>",
         "#include <limits>",
