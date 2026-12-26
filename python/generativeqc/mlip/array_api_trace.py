@@ -151,6 +151,63 @@ class _DeferredIntGather:
             api_version=api_version
         )
 
+    def __mul__(self, other: object) -> _DeferredPairIndex:
+        if isinstance(other, (int, np.integer)):
+            return _DeferredPairIndex(
+                i_idx=self, j_idx=None, stride=int(other), shape=self.shape
+            )
+        return NotImplemented
+
+    def __rmul__(self, other: object) -> _DeferredPairIndex:
+        return self.__mul__(other)
+
+
+@dataclass(frozen=True)
+class _DeferredPairIndex:
+    """Lazy flattened 2D int64 index ``i_idx * stride + j_idx`` for pair-table lookup.
+
+    Lowers ``take(table_2d_flat, i * S + j, axis=0)`` directly to O(E)
+    ``indexed_select(reshape(table, (S, S, ...)), ((0, i), (1, j)))`` without
+    materializing int64 arithmetic intermediates in TensorIR.
+    """
+
+    i_idx: SymbolicArray | _DeferredIntGather
+    j_idx: SymbolicArray | _DeferredIntGather | None
+    stride: int
+    shape: tuple[int, ...]
+    dtype: str = "int64"
+    device: str = "cpu"
+
+    @property
+    def ndim(self) -> int:
+        return len(self.shape)
+
+    @property
+    def size(self) -> int:
+        return math.prod(self.shape)
+
+    def __array_namespace__(self, *, api_version: str | None = None) -> object:
+        return typing.cast("typing.Any", self.i_idx).__array_namespace__(
+            api_version=api_version
+        )
+
+    def __add__(self, other: object) -> _DeferredPairIndex:
+        if (
+            self.j_idx is None
+            and isinstance(other, (SymbolicArray, _DeferredIntGather))
+            and other.dtype == "int64"
+        ):
+            return _DeferredPairIndex(
+                i_idx=self.i_idx,
+                j_idx=other,
+                stride=self.stride,
+                shape=self.shape,
+            )
+        return NotImplemented
+
+    def __radd__(self, other: object) -> _DeferredPairIndex:
+        return self.__add__(other)
+
 
 @dataclass(frozen=True)
 class TracedMlipProgram:
@@ -211,6 +268,8 @@ class ArrayApiTracer:
     newaxis = None
     pi: float = math.pi
     e: float = math.e
+    inf: float = math.inf
+    nan: float = math.nan
 
     def __init__(self, *, weight_min_elements: int = 1) -> None:
         self.weight_min_elements = int(weight_min_elements)
@@ -218,8 +277,23 @@ class ArrayApiTracer:
         self._weight_cache: dict[tuple[int, str], SymbolicArray] = {}
         self._kept_refs: list[np.ndarray] = []
         self._const_int_arrays: dict[int, np.ndarray] = {}
+        self._gather_aliases: dict[tuple[int, int], SymbolicArray] = {}
         self._weight_counter = 0
         self.linalg = _TracerLinalg(self)
+
+    def register_gather_alias(
+        self,
+        source: SymbolicArray,
+        index: SymbolicArray,
+        materialized: SymbolicArray,
+    ) -> None:
+        """Register an exact algebraic identity ``take(source, index, axis=0) == materialized``.
+
+        Used for edge-graph inputs where ``atype[dst_idx] == dst_type_e`` and
+        ``atype[src_idx] == src_type_e``, avoiding redundant indirect gathers
+        and enabling O(E) 2D ``indexed_select`` on pair-type tables.
+        """
+        self._gather_aliases[(id(source.node), id(index.node))] = materialized
 
     def register_input(
         self,
@@ -288,8 +362,12 @@ class ArrayApiTracer:
         dtype: object = None,
         device: object = None,
         copy: builtins.bool | None = None,
-    ) -> SymbolicArray:
+    ) -> SymbolicArray | _DeferredIntGather | _DeferredPairIndex:
         del device, copy
+        if isinstance(obj, (_DeferredIntGather, _DeferredPairIndex)):
+            if dtype is None or _norm_dtype(dtype) == "int64":
+                return obj
+            return self.astype(obj, dtype)
         if isinstance(obj, SymbolicArray):
             if dtype is not None:
                 target = _norm_dtype(dtype)
@@ -372,8 +450,12 @@ class ArrayApiTracer:
         *,
         copy: builtins.bool = True,
         device: object = None,
-    ) -> SymbolicArray | _DeferredIntGather:
+    ) -> SymbolicArray | _DeferredIntGather | _DeferredPairIndex:
         del device
+        if isinstance(x, _DeferredPairIndex):
+            if _norm_dtype(dtype) == "int64":
+                return x
+            raise TypeError("cannot cast deferred int64 pair index to non-int64")
         if isinstance(x, _DeferredIntGather):
             target = _norm_dtype(dtype)
             if target == "int64":
@@ -569,13 +651,47 @@ class ArrayApiTracer:
             return fn(_to_exact_scalar(x1, x2.dtype), x2)
         return fn(self._as_vibe(x1), self._as_vibe(x2))
 
-    def add(self, x1: object, x2: object, /) -> SymbolicArray:
+    def add(self, x1: object, x2: object, /) -> SymbolicArray | _DeferredPairIndex:
+        if (
+            isinstance(x1, _DeferredPairIndex)
+            and x1.j_idx is None
+            and isinstance(x2, (SymbolicArray, _DeferredIntGather))
+            and x2.dtype == "int64"
+        ):
+            return _DeferredPairIndex(
+                i_idx=x1.i_idx, j_idx=x2, stride=x1.stride, shape=x1.shape
+            )
+        if (
+            isinstance(x2, _DeferredPairIndex)
+            and x2.j_idx is None
+            and isinstance(x1, (SymbolicArray, _DeferredIntGather))
+            and x1.dtype == "int64"
+        ):
+            return _DeferredPairIndex(
+                i_idx=x2.i_idx, j_idx=x1, stride=x2.stride, shape=x2.shape
+            )
         return self._binary(ns.add, x1, x2)
 
     def subtract(self, x1: object, x2: object, /) -> SymbolicArray:
         return self._binary(ns.subtract, x1, x2)
 
-    def multiply(self, x1: object, x2: object, /) -> SymbolicArray:
+    def multiply(self, x1: object, x2: object, /) -> SymbolicArray | _DeferredPairIndex:
+        if (
+            isinstance(x1, (SymbolicArray, _DeferredIntGather))
+            and x1.dtype == "int64"
+            and isinstance(x2, (int, np.integer))
+        ):
+            return _DeferredPairIndex(
+                i_idx=x1, j_idx=None, stride=int(x2), shape=x1.shape
+            )
+        if (
+            isinstance(x2, (SymbolicArray, _DeferredIntGather))
+            and x2.dtype == "int64"
+            and isinstance(x1, (int, np.integer))
+        ):
+            return _DeferredPairIndex(
+                i_idx=x2, j_idx=None, stride=int(x1), shape=x2.shape
+            )
         return self._binary(ns.multiply, x1, x2)
 
     def divide(self, x1: object, x2: object, /) -> SymbolicArray:
@@ -690,6 +806,19 @@ class ArrayApiTracer:
     def logical_not(self, x: object, /) -> SymbolicArray:
         return ns.logical_not(self._as_vibe(x))
 
+    def isinf(self, x: object, /) -> SymbolicArray:
+        """Detect finite sentinel infinities (``±1e30`` in FP32 / ``±1e300`` in FP64)."""
+        v = self._as_vibe(x)
+        thresh = (
+            Fraction(5, 10) * Fraction(10**30)
+            if v.dtype == "float32"
+            else Fraction(5, 10) * Fraction(10**300)
+        )
+        return ns.greater_equal(self.abs(v), thresh)
+
+    def isfinite(self, x: object, /) -> SymbolicArray:
+        return self.logical_not(self.isinf(x))
+
     def where(self, condition: object, x1: object, x2: object, /) -> SymbolicArray:
         cond = self._as_vibe(condition)
         if isinstance(x1, SymbolicArray) and isinstance(
@@ -700,6 +829,17 @@ class ArrayApiTracer:
             x1, (int, float, np.floating, np.integer)
         ):
             x1 = _to_exact_scalar(x1, x2.dtype)
+        elif (
+            isinstance(x1, (int, float, np.floating, np.integer))
+            and isinstance(x2, (int, float, np.floating, np.integer))
+            and cond.node.op == "compare"
+            and cond.node.inputs
+            and cond.node.inputs[0].spec.dtype == "float32"
+        ):
+            # Preserve FP32 graphs when masking with scalar float literals
+            # (e.g. `tr.where(r < rcut, 1.0, 0.0)`) instead of promoting to FP64.
+            x1 = _to_exact_scalar(x1, "float32")
+            x2 = _to_exact_scalar(x2, "float32")
         else:
             x1 = self._as_vibe(x1)
             x2 = self._as_vibe(x2)
@@ -856,9 +996,7 @@ class ArrayApiTracer:
             )
             first_shape = items[0].shape
             if all(a.shape == first_shape for a in items):
-                return _SymbolicIntStack(
-                    items=items, shape=(len(items), *first_shape)
-                )
+                return _SymbolicIntStack(items=items, shape=(len(items), *first_shape))
         return ns.stack(tuple(self._as_vibe(a) for a in arrays), axis=axis)
 
     def unstack(self, x: object, /, *, axis: int = 0) -> tuple[SymbolicArray, ...]:
@@ -951,6 +1089,43 @@ class ArrayApiTracer:
         runtime_count = ns.stop_gradient(ns.sum(ones, axis=axes, keepdims=keepdims))
         return ns.divide(total, runtime_count)
 
+    def var(
+        self,
+        x: object,
+        /,
+        *,
+        axis: int | tuple[int, ...] | None = None,
+        correction: float = 0.0,
+        keepdims: builtins.bool = False,
+    ) -> SymbolicArray:
+        v = self._as_vibe(x)
+        mu = self.mean(v, axis=axis, keepdims=True)
+        diff = self.subtract(v, mu)
+        sq = self.multiply(diff, diff)
+        if float(correction) == 0.0:
+            return self.mean(sq, axis=axis, keepdims=keepdims)
+        axes = ns._reduction_axes(axis, v.ndim, "var")
+        count = max(
+            1.0, float(math.prod(v.shape[ax] for ax in axes)) - float(correction)
+        )
+        return ns.divide(
+            self.sum(sq, axis=axis, keepdims=keepdims),
+            _to_exact_scalar(count, v.dtype),
+        )
+
+    def std(
+        self,
+        x: object,
+        /,
+        *,
+        axis: int | tuple[int, ...] | None = None,
+        correction: float = 0.0,
+        keepdims: builtins.bool = False,
+    ) -> SymbolicArray:
+        return self.sqrt(
+            self.var(x, axis=axis, correction=correction, keepdims=keepdims)
+        )
+
     def max(
         self,
         x: object,
@@ -974,6 +1149,77 @@ class ArrayApiTracer:
     def take(
         self, x: object, indices: object, /, *, axis: int | None = None
     ) -> SymbolicArray | _DeferredIntGather:
+        # Support runtime gather on bool tensors via float32 cast + threshold.
+        if (
+            isinstance(x, SymbolicArray)
+            and x.dtype == "bool"
+            and isinstance(indices, (SymbolicArray, _DeferredIntGather))
+        ):
+            f_src = self.astype(x, "float32")
+            f_out = self.take(f_src, indices, axis=axis)
+            assert isinstance(f_out, SymbolicArray)
+            return self.greater(f_out, 0.5)
+        # Resolve exact registered gather aliases (e.g. take(atype, dst) == dst_type_e).
+        if (
+            axis in (0, -1, None)
+            and isinstance(x, SymbolicArray)
+            and isinstance(indices, SymbolicArray)
+            and (id(x.node), id(indices.node)) in self._gather_aliases
+        ):
+            return self._gather_aliases[(id(x.node), id(indices.node))]
+        # Resolve deferred 2D pair-table index `take(table, i * S + j, axis=0)`.
+        if isinstance(indices, _DeferredPairIndex) and indices.j_idx is not None:
+            pos = ns._take_axis(axis, self._as_vibe(x).ndim)
+            if pos != 0:
+                raise NotImplementedError(
+                    "deferred pair-index take only supports axis=0"
+                )
+            tbl = self._as_vibe(x)
+            stride = int(indices.stride)
+            if tbl.shape[0] != stride * stride:
+                raise ValueError(
+                    f"pair-index table leading dim {tbl.shape[0]} != stride^2 ({stride * stride})"
+                )
+            tbl_2d = self.reshape(tbl, (stride, stride, *tbl.shape[1:]))
+            idx_i: object = indices.i_idx
+            idx_j: object = indices.j_idx
+            # Fold constant species-subset maps on either axis before O(E) indexed_select.
+            if (
+                isinstance(idx_i, _DeferredIntGather)
+                and idx_i.index is not None
+                and isinstance(idx_i.source, SymbolicArray)
+                and id(idx_i.source.node) in self._const_int_arrays
+            ):
+                tbl_2d = self.take(tbl_2d, idx_i.source, axis=0)
+                idx_i = idx_i.index
+            if (
+                isinstance(idx_j, _DeferredIntGather)
+                and idx_j.index is not None
+                and isinstance(idx_j.source, SymbolicArray)
+                and id(idx_j.source.node) in self._const_int_arrays
+            ):
+                tbl_2d = self.take(tbl_2d, idx_j.source, axis=1)
+                idx_j = idx_j.index
+            if isinstance(idx_i, _DeferredIntGather) or isinstance(
+                idx_j, _DeferredIntGather
+            ):
+                # General exact fallback for chained deferred int64 gathers (e.g.
+                # src_type_e[pair_q] * S + src_type_e[pair_k] in se_e3_tebd strip mode).
+                t1 = self.take(tbl_2d, idx_i, axis=0)
+                assert isinstance(t1, SymbolicArray)
+                s_j = int(tbl_2d.shape[1])
+                oh_j = self.take(
+                    self.asarray(np.eye(s_j, dtype=t1.dtype), dtype=t1.dtype),
+                    idx_j,
+                    axis=0,
+                )
+                assert isinstance(oh_j, SymbolicArray)
+                oh_shape = oh_j.shape + (1,) * (t1.ndim - oh_j.ndim)
+                return self.sum(
+                    self.multiply(t1, self.reshape(oh_j, oh_shape)),
+                    axis=oh_j.ndim - 1,
+                )
+            return self.indexed_select(tbl_2d, ((0, idx_i), (1, idx_j)))
         # Fold chained constant int64 remapping: take(const_tbl, take(const_map, idx))
         # -> take(const_tbl[const_map], idx) so species subsetting needs no frontend hack.
         if (
@@ -1008,10 +1254,19 @@ class ArrayApiTracer:
                 if (isinstance(indices, _DeferredIntGather) and indices.index is None)
                 else indices
             )
-            if isinstance(eff_idx, SymbolicArray) and eff_idx.ndim == 1:
+            if (
+                isinstance(eff_idx, SymbolicArray)
+                and eff_idx.ndim == 1
+                and x.index is not None
+                and isinstance(x.index, SymbolicArray)
+                and (id(x.index.node), id(eff_idx.node)) in self._gather_aliases
+            ):
+                aliased = self._gather_aliases[(id(x.index.node), id(eff_idx.node))]
                 return _DeferredIntGather(
-                    source=x, index=eff_idx, shape=indices.shape
+                    source=x.source, index=aliased, shape=indices.shape
                 )
+            if isinstance(eff_idx, SymbolicArray) and eff_idx.ndim == 1:
+                return _DeferredIntGather(source=x, index=eff_idx, shape=indices.shape)
         if (
             isinstance(x, SymbolicArray)
             and x.dtype == "int64"
@@ -1609,6 +1864,92 @@ def tabulate_1d_subprogram(
     return np.ascontiguousarray(coeffs), lower_frac, inv_step_frac
 
 
+def _prune_ad_zero_branches(program: Program) -> Program:
+    """Eliminate dead forward-JVP branches anchored solely by AD ``_zero_like`` adds.
+
+    ``ad_program._zero_like(x)`` represents a zero tensor as
+    ``add(x, x, coefficients=(0, 0))``; because the general DFT optimizer keeps
+    zero-coefficient add terms for domain checks, dead tangent subgraphs (such
+    as duplicate JVP ``runtime_indexed_scatter_add`` and ``matmul`` chains)
+    would otherwise stay live inside compiled MLIP programs.
+
+    This pass originates zero-markers *exclusively* from ``add`` terms with
+    exact ``(0, 1)`` coefficients (leaving intentional dynamic-axis anchors like
+    ``x * 0.0`` untouched), drops zero-coefficient add terms, propagates those
+    AD-zeros through linear/shape ops, and rebuilds the reachable DAG.
+    """
+    repl: dict[tensor_ir.Node, tensor_ir.Node] = {}
+    is_ad_zero: set[tensor_ir.Node] = set()
+
+    def _make_zero(spec: TensorSpec) -> tensor_ir.Node:
+        sc = tensor_ir.constant(
+            Fraction(0),
+            TensorSpec(
+                dtype=spec.dtype,
+                representation=spec.representation,
+                role="constant",
+            ),
+        )
+        return sc if not spec.indices else tensor_ir.broadcast(sc, spec.indices, ())
+
+    for node in program.nodes:
+        new_in = tuple(repl[ch] for ch in node.inputs)
+        op = node.op
+        if op == "add":
+            coeffs = node.attrs["coefficients"]
+            kept_in: list[tensor_ir.Node] = []
+            kept_cf: list[Fraction] = []
+            for ch, cf in zip(new_in, coeffs, strict=True):
+                if cf == (0, 1) or ch in is_ad_zero:
+                    continue
+                kept_in.append(ch)
+                kept_cf.append(Fraction(*cf))
+            if not kept_in:
+                z = _make_zero(node.spec)
+                repl[node] = z
+                is_ad_zero.add(z)
+                continue
+            if len(kept_in) == 1 and kept_cf[0] == 1:
+                repl[node] = kept_in[0]
+                continue
+            if len(kept_in) != len(new_in):
+                updated = tensor_ir.add(*kept_in, coefficients=tuple(kept_cf))
+                repl[node] = updated
+                continue
+        elif (
+            op
+            in (
+                "reduce",
+                "reshape",
+                "broadcast",
+                "transpose",
+                "slice",
+                "gather",
+                "indexed_gather",
+                "scatter_add",
+                "stop_gradient",
+                "cast",
+                "runtime_indexed_select",
+                "runtime_indexed_scatter_add",
+            )
+            and new_in
+            and new_in[0] in is_ad_zero
+        ) or (op in ("multiply", "einsum") and any(ch in is_ad_zero for ch in new_in)):
+            z = _make_zero(node.spec)
+            repl[node] = z
+            is_ad_zero.add(z)
+            continue
+
+        if new_in == node.inputs:
+            repl[node] = node
+        else:
+            spec = tensor_ir._infer(op, new_in, node.attrs, node.spec)
+            repl[node] = tensor_ir.Node(op, new_in, spec, node.attributes)
+
+    new_outs = {name: repl[nd] for name, nd in program.outputs.items()}
+    return Program(new_outs)
+
+
 def build_edge_energy_and_grad_program(
     energy_node: SymbolicArray,
     *,
@@ -1694,9 +2035,13 @@ def build_edge_energy_and_grad_program(
     if atom_energy_node is not None:
         out_map["atom_energy"] = rebuilt_primal.outputs["atom_energy"]
     combined = optimize(
-        Program(
-            out_map,
-            tuple(dict.fromkeys((*rebuilt_primal.nodes, *rev_prog.nodes, edge_grad))),
+        _prune_ad_zero_branches(
+            Program(
+                out_map,
+                tuple(
+                    dict.fromkeys((*rebuilt_primal.nodes, *rev_prog.nodes, edge_grad))
+                ),
+            )
         )
     )
     live_inputs = {nd.attrs["name"] for nd in combined.nodes if nd.op == "input"}
@@ -1709,11 +2054,16 @@ def build_edge_energy_and_grad_program(
     idx_targets = {
         k: v for k, v in (index_target_symbols or {}).items() if k in live_inputs
     }
+    live_syms: set[str] = set(idx_targets.values())
+    for ax_map in dyn_live.values():
+        for spec_sym in ax_map.values():
+            live_syms.add(spec_sym if isinstance(spec_sym, str) else spec_sym[0])
+    sym_order_live = tuple(s for s in symbol_order if s in live_syms)
     return TracedMlipProgram(
         program=combined,
         weight_feeds=feeds,
         dynamic_axes=dyn_live,
-        symbol_order=tuple(symbol_order),
+        symbol_order=sym_order_live,
         seed_input_name=seed_name,
         index_target_symbols=idx_targets,
     )

@@ -490,6 +490,8 @@ def _pack_smem_intervals(
     plan: typing.Any,
     sym_shapes: list[tuple[SymDim, ...]],
     external_outputs: frozenset[int],
+    *,
+    align: int = 4,
 ) -> tuple[dict[int, int], int, frozenset[int], frozenset[int]]:
     """Greedy first-fit interval packer for per-node SMEM float slots.
 
@@ -650,8 +652,8 @@ def _pack_smem_intervals(
             continue
 
         sz = int(_sym_product(sym_shapes[s]).factor)
-        # Align to 4 floats for clean warp access.
-        aligned_sz = (sz + 3) & ~3
+        # Align to `align` floats (4 for warp-cooperative SMEM, 1 for register-local scalar rows).
+        aligned_sz = (sz + align - 1) & ~(align - 1) if align > 1 else sz
         chosen_off: int | None = None
         for idx_f, (f_off, f_sz) in enumerate(free_blocks):
             if f_sz >= aligned_sz:
@@ -3656,6 +3658,12 @@ def emit_cuda_resident_dynamic_source(
                 "cubic_spline_1d",
             )
         )
+        sorted_gemms_3e = sorted(gemm_steps)
+        prev_gemm_of_3e: dict[int, int] = {
+            g_s: (sorted_gemms_3e[pos - 1] if pos > 0 else -1)
+            for pos, g_s in enumerate(sorted_gemms_3e)
+        }
+        claimed_fused_regs_3e: set[int] = set()
         for s_cand in range(len(plan.steps)):
             st_c = plan.steps[s_cand]
             if (
@@ -3694,13 +3702,18 @@ def emit_cuda_resident_dynamic_source(
                 continue
             g_uses_c = fp16_gemm_inputs_elig.get(s_cand, set())
             # Keep single-consumer unbatched GEMM on zero-slot fused_fp16_reg_step
-            # when produced by a NodeLocal region right before that GEMM.
+            # ONLY when Pass 6b will actually accept it (no intervening GEMM and
+            # region not already claimed by another GEMM output); otherwise store
+            # directly in fp16_dyn_steps to eliminate standalone cast_f32_to_f16_vec.
             if (
                 reg_c is not None
                 and len(g_uses_c) == 1
                 and ext_cons_c == g_uses_c
                 and next(iter(g_uses_c)) in unbatched_gemm_steps
+                and prev_gemm_of_3e[next(iter(g_uses_c))] <= reg_c.steps[0]
+                and reg_c.region_id not in claimed_fused_regs_3e
             ):
+                claimed_fused_regs_3e.add(reg_c.region_id)
                 continue
             is_gemm_in = bool(g_uses_c)
             is_gemm_out = (
@@ -4691,20 +4704,163 @@ __global__ void __launch_bounds__(256) {kname}(
             smem_slot_params += ", __half* __restrict__ fp16_out"
             smem_slot_args += ", reinterpret_cast<__half*>(ctx->dynamic_arena + ctx->fp16_scratch_offset)"
 
+        # Hoist dyn_offs[] into uniform registers ONCE at kernel entry instead of
+        # re-reading __ldg(dyn_offs + sl) inside every inner loop!
+        hoisted_offs = (
+            "".join(
+                f"  const size_t dyn_off_{sl} = __ldg(dyn_offs + {sl});\n"
+                for sl in sorted_slots
+            )
+            if use_offs_ptr
+            else ""
+        )
+        eff_use_offs_ptr = False
+        active_eval_steps = [
+            s
+            for s in all_eval_steps
+            if s not in reg.smem_aliases and s not in reg.smem_inlines
+        ]
+
+        # 1-thread-per-row (kNodeW=1) register-resident fast path for scalar-dominated
+        # regions (e.g., E-axis radial/bond-order/spherical-harmonic chains where
+        # kNodeW=8/32 leaves 87%-97% of lanes idle on width-1 steps and pays __syncwarp).
+        # Pack live intermediates with 1-float alignment (zero 4-float padding) and require
+        # every sm_node-resident tensor to have inner<=16 so NVCC unrolls and promotes
+        # sm_node[] completely into scalar registers with 0 shared memory and 0 barriers!
+        if (
+            active_eval_steps
+            and not reg.remat_steps
+            and reg.region_id not in fused_dot_epilogue
+        ):
+            s_offs, s_floats, s_aliases, s_inlines = _pack_smem_intervals(
+                list(reg.steps), plan, sym_shapes, reg.external_outputs, align=1
+            )
+            s_active = [
+                s for s in reg.steps if s not in s_aliases and s not in s_inlines
+            ]
+            s_widths = [int(_sym_product(sym_shapes[s]).factor) for s in s_active]
+            s_max_w = max(s_widths, default=0)
+            s_narrow_cnt = sum(1 for w in s_widths if w <= 4)
+            s_stored_max_w = max(
+                (
+                    int(_sym_product(sym_shapes[s]).factor)
+                    for s in s_active
+                    if s in s_offs
+                ),
+                default=0,
+            )
+            use_scalar_row = s_stored_max_w <= 16 and (
+                (s_max_w <= 8 and s_floats <= 48)
+                or (
+                    reg_sym == "E"
+                    and s_floats <= 200
+                    and s_narrow_cnt * 2 >= len(s_active)
+                    and s_max_w <= 200
+                )
+            )
+            if use_scalar_row:
+                blk_thr = 256 if s_floats <= 32 else 128
+                s_body: list[str] = []
+                for s in s_active:
+                    inner = int(_sym_product(sym_shapes[s]).factor)
+                    pre, val = _emit_step_compute_stmt(
+                        s,
+                        "j",
+                        plan=plan,
+                        sym_shapes=sym_shapes,
+                        sym_ids=sym_ids,
+                        uniform_constants=uniform_constants,
+                        static_offsets=static_offsets,
+                        table_offsets=table_offsets,
+                        mutable_static_steps=mutable_static_steps,
+                        dyn_slot_id=dyn_slot_id,
+                        smem_offsets=s_offs,
+                        node_var="node_i",
+                        node_sym=reg_sym,
+                        node_invariant_widths=node_invariant_widths,
+                        use_dyn_offs_ptr=eff_use_offs_ptr,
+                        smem_inlines=s_inlines,
+                        fp16_dyn_steps=frozenset(fp16_dyn_steps),
+                    )
+                    stores: list[str] = []
+                    if s in s_offs:
+                        stores.append(f"sm_node[{s_offs[s]} + j] = val_s;")
+                    if s in reg.external_outputs and s in dyn_slot_id:
+                        sl = dyn_slot_id[s]
+                        off_e = f"dyn_off_{sl}"
+                        if not (s == fp16_step and fp16_skip_f32):
+                            if s in fp16_dyn_steps:
+                                stores.append(
+                                    f"reinterpret_cast<__half*>(dyn_arena + {off_e})[static_cast<size_t>(node_i) * {inner}ULL + j] = __float2half_rn(val_s);"
+                                )
+                            else:
+                                stores.append(
+                                    f"reinterpret_cast<float*>(dyn_arena + {off_e})[static_cast<size_t>(node_i) * {inner}ULL + j] = val_s;"
+                                )
+                        if s == fp16_step:
+                            stores.append(
+                                f"fp16_out[static_cast<size_t>(node_i) * {inner}ULL + j] = __float2half_rn(val_s);"
+                            )
+                    inner_block = "\n    ".join(
+                        [*pre, f"const float val_s = {val};", *stores]
+                    )
+                    if inner == 1:
+                        s_body.append(
+                            f"  {{\n"
+                            f"    const unsigned int j = 0u;\n"
+                            f"    {inner_block}\n"
+                            f"  }}"
+                        )
+                    elif inner <= 16:
+                        s_body.append(
+                            f"#pragma unroll\n"
+                            f"  for (unsigned int j = 0u; j < {inner}u; ++j) {{\n"
+                            f"    {inner_block}\n"
+                            f"  }}"
+                        )
+                    else:
+                        s_body.append(
+                            f"  for (unsigned int j = 0u; j < {inner}u; ++j) {{\n"
+                            f"    {inner_block}\n"
+                            f"  }}"
+                        )
+                local_sm_decl = (
+                    f"  float sm_node[{s_floats}];\n" if s_floats > 0 else ""
+                )
+                ksrc = f"""
+__global__ void __launch_bounds__({blk_thr}) {kname}(
+    int64_t n_nodes,
+    const uint8_t* __restrict__ static_arena,
+    uint8_t* __restrict__ dyn_arena{smem_slot_params}{sym_params}) {{
+  const int64_t node_i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (node_i >= n_nodes) return;
+{hoisted_offs}{local_sm_decl}{chr(10).join(s_body)}
+}}
+"""
+                launch = f"""  {{
+    const int64_t n_nodes = ctx->sym_extents[{reg_sid}];
+    if (n_nodes > 0) {{
+      const int blocks = static_cast<int>((n_nodes + {blk_thr - 1}LL) / {blk_thr}LL);
+      {kname}<<<blocks, {blk_thr}, 0, stream>>>(n_nodes, ctx->static_arena, ctx->dynamic_arena{smem_slot_args}{sym_args});
+    }}
+  }}"""
+                return ksrc, launch
+
         # Derive per-block SMEM occupancy thresholds from the shared DFT CudaTargetInfo.
-        # Prefer full 32-thread warp-per-atom (kNodeW=32) whenever any step has width>=32
-        # so HBM loads/stores achieve full 128-byte coalescing and inner<=32 steps execute
-        # in a single warp-parallel pass without looping!
+        # Prefer full 32-thread warp-per-atom (kNodeW=32) when wide steps (>=16) dominate
+        # the region's work, otherwise fall back to kNodeW=8 (16 rows/block) so narrow
+        # steps do not waste 75%+ of warp lanes.
         max_static_smem = min(
             48128, int(getattr(plan.target, "shared_memory_per_block", 49152))
         )
         target_smem_blk = min(40960, max_static_smem)
         smem_f = max(4, reg.smem_floats)
-        max_inner = max(
-            (int(_sym_product(sym_shapes[s]).factor) for s in all_eval_steps),
-            default=0,
-        )
-        if max_inner >= 32:
+        step_ws = [int(_sym_product(sym_shapes[s]).factor) for s in active_eval_steps]
+        max_inner = max(step_ws, default=0)
+        wide_work = sum(w for w in step_ws if w >= 16)
+        narrow_work = sum(w for w in step_ws if w < 16)
+        prefer_w32 = max_inner >= 32 and (max_inner >= 64 or wide_work >= narrow_work)
+        if prefer_w32:
             node_w = 32
             if smem_f * 8 * 4 <= target_smem_blk:
                 nodes_per_blk = 8
@@ -4722,23 +4878,7 @@ __global__ void __launch_bounds__(256) {kname}(
             node_w = 32
             nodes_per_blk = 4
         threads_per_blk = nodes_per_blk * node_w
-        # Hoist dyn_offs[] into uniform registers ONCE at kernel entry instead of
-        # re-reading __ldg(dyn_offs + sl) inside every inner loop!
-        hoisted_offs = (
-            "".join(
-                f"  const size_t dyn_off_{sl} = __ldg(dyn_offs + {sl});\n"
-                for sl in sorted_slots
-            )
-            if use_offs_ptr
-            else ""
-        )
-        eff_use_offs_ptr = False
         body_lines: list[str] = []
-        active_eval_steps = [
-            s
-            for s in all_eval_steps
-            if s not in reg.smem_aliases and s not in reg.smem_inlines
-        ]
 
         # Exact SMEM-interval data-hazard analysis (RAW / WAR / WAW): emit
         # __syncwarp(node_mask) ONLY before a step that actually depends on or
@@ -6359,7 +6499,53 @@ __global__ void __launch_bounds__(256) {init_kname}(
                     csr_init_block = f"{ty} acc = {_zero(dtype)};"
                     csr_upd = f"acc += ({val_csr});"
                 csr_kname = f"{kname}_csr"
-                kernel_defs.append(f"""
+                use_warp_csr_sc = (not is_max) and (1 <= w_sc <= 8)
+                if use_warp_csr_sc:
+                    k_sub_w = 32 // w_sc
+                    k_active = k_sub_w * w_sc
+                    # Exact O(ceil(log2(kSubW))) warp-shuffle tree across edge groups 0..kSubW-1
+                    shfl_lines: list[str] = []
+                    rem_g = k_sub_w
+                    while rem_g > 1:
+                        stride_g = (rem_g + 1) // 2
+                        active_recv = rem_g - stride_g
+                        shfl_lines.append(
+                            f"  {{ const {ty} v_sh = __shfl_down_sync(0xffffffffu, acc, {stride_g * w_sc});"
+                            f" if (eg < {active_recv}) acc += v_sh; }}"
+                        )
+                        rem_g = stride_g
+                    col_expr = "0" if w_sc == 1 else f"(lane % {w_sc})"
+                    eg_expr = "lane" if w_sc == 1 else f"(lane / {w_sc})"
+                    lane_guard = "" if k_active == 32 else f"if (lane < {k_active}) "
+                    kernel_defs.append(f"""
+__global__ void __launch_bounds__(256) {csr_kname}(
+    int32_t n_nodes,
+    const int32_t* __restrict__ d_row_ptr,
+    const uint8_t* __restrict__ static_arena,
+    uint8_t* __restrict__ static_arena_mut,
+    uint8_t* __restrict__ dyn_arena{sl_params}{sym_params}) {{
+  constexpr int64_t kW = {w_sc}LL;
+  const int warp_in_blk = threadIdx.x >> 5;
+  const int lane = threadIdx.x & 31;
+  const int32_t row = static_cast<int32_t>(blockIdx.x) * 8 + warp_in_blk;
+  if (row >= n_nodes) return;
+  const int col = {col_expr};
+  const int eg = {eg_expr};
+  const int32_t beg = __ldg(d_row_ptr + row);
+  const int32_t end = __ldg(d_row_ptr + row + 1);
+  {ty} acc = {_zero(dtype)};
+  {lane_guard}for (int32_t e = beg + eg; e < end; e += {k_sub_w}) {{
+    const int64_t idx = static_cast<int64_t>(e) * kW + col;
+    {chr(10).join("    " + p for p in pre_csr_val)}
+    {csr_upd}
+  }}
+{chr(10).join(shfl_lines)}
+  if (lane < {w_sc}) ({dst_ptr_dev})[static_cast<int64_t>(row) * kW + lane] = acc;
+}}
+""")
+                    csr_blks_stmt = "const int blks_csr = static_cast<int>((static_cast<int64_t>(ctx->csr.n_nodes) + 7LL) / 8LL);"
+                else:
+                    kernel_defs.append(f"""
 __global__ void __launch_bounds__(256) {csr_kname}(
     int32_t n_nodes,
     const int32_t* __restrict__ d_row_ptr,
@@ -6383,6 +6569,7 @@ __global__ void __launch_bounds__(256) {csr_kname}(
   ({dst_ptr_dev})[tid] = acc;
 }}
 """)
+                    csr_blks_stmt = "const int blks_csr = static_cast<int>((dst_cnt + 255LL) / 256LL);"
                 n_sid_csr = sym_ids["N"]
                 sc_w = (
                     (dyn_slot_id[i],)
@@ -6400,7 +6587,7 @@ __global__ void __launch_bounds__(256) {csr_kname}(
     const int64_t dst_cnt = {dst_cnt_expr};
     if (ctx->csr.d_row_ptr != nullptr && ctx->csr.n_nodes == ctx->sym_extents[{n_sid_csr}]) {{
       if (dst_cnt > 0) {{
-        const int blks_csr = static_cast<int>((dst_cnt + 255LL) / 256LL);
+        {csr_blks_stmt}
         {csr_kname}<<<blks_csr, 256, 0, stream>>>(ctx->csr.n_nodes, ctx->csr.d_row_ptr, ctx->static_arena, ctx->static_arena, ctx->dynamic_arena{sl_args}{sym_args});
       }}
     }} else {{

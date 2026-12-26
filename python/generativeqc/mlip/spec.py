@@ -69,6 +69,10 @@ class EdgeGraphInputs:
     n_atoms: int
     n_edges: int
     src_idx: SymbolicArray | None = None
+    pair_q: SymbolicArray | None = None
+    pair_k: SymbolicArray | None = None
+    pair_dst: SymbolicArray | None = None
+    n_pairs: int = 0
 
     @property
     def xp(self) -> ArrayApiTracer:
@@ -88,6 +92,8 @@ def trace_edge_mlip(
     trace_n_edges: int = 12,
     edge_dtype: str = "float32",
     include_src_idx: bool = False,
+    include_edge_pairs: bool = False,
+    trace_n_pairs: int = 37,
     weight_min_elements: int = 1,
     training_level: str = "",
 ) -> tuple[TracedMlipProgram, MlipModelSpec]:
@@ -144,6 +150,25 @@ def trace_edge_mlip(
     dst_type = tracer.register_input("dst_type", (n_tr,), dtype="int64")
     dst_type_e = tracer.register_input("dst_type_e", (e_tr,), dtype="int64")
     src_type_e = tracer.register_input("src_type_e", (e_tr,), dtype="int64")
+    p_tr = int(trace_n_pairs) if include_edge_pairs else 0
+    pair_q = (
+        tracer.register_input("pair_q", (p_tr,), dtype="int64")
+        if include_edge_pairs
+        else None
+    )
+    pair_k = (
+        tracer.register_input("pair_k", (p_tr,), dtype="int64")
+        if include_edge_pairs
+        else None
+    )
+    pair_dst = (
+        tracer.register_input("pair_dst", (p_tr,), dtype="int64")
+        if include_edge_pairs
+        else None
+    )
+    tracer.register_gather_alias(dst_type, dst_idx, dst_type_e)
+    if src_idx is not None:
+        tracer.register_gather_alias(dst_type, src_idx, src_type_e)
 
     graph = EdgeGraphInputs(
         edge_vec=edge_vec,
@@ -155,6 +180,10 @@ def trace_edge_mlip(
         tracer=tracer,
         n_atoms=n_tr,
         n_edges=e_tr,
+        pair_q=pair_q,
+        pair_k=pair_k,
+        pair_dst=pair_dst,
+        n_pairs=p_tr,
     )
     with tracer.activate():
         out = energy_fn(graph)
@@ -179,6 +208,15 @@ def trace_edge_mlip(
     if include_src_idx:
         dyn_axes["src_idx"] = {0: "E"}
         index_targets["src_idx"] = "N"
+    sym_order: tuple[str, ...] = ("N", "E")
+    if include_edge_pairs:
+        dyn_axes["pair_q"] = {0: "P"}
+        dyn_axes["pair_k"] = {0: "P"}
+        dyn_axes["pair_dst"] = {0: "P"}
+        index_targets["pair_q"] = "E"
+        index_targets["pair_k"] = "E"
+        index_targets["pair_dst"] = "N"
+        sym_order = ("N", "E", "P")
 
     traced = build_edge_energy_and_grad_program(
         total_energy,
@@ -186,7 +224,7 @@ def trace_edge_mlip(
         edge_vec_name="edge_vec",
         weight_feeds=tracer.weights,
         dynamic_axes=dyn_axes,
-        symbol_order=("N", "E"),
+        symbol_order=sym_order,
         index_target_symbols=index_targets,
     )
     spec = MlipModelSpec(
