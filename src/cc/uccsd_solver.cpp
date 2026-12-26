@@ -220,7 +220,11 @@ std::vector<double> packed_residual(const graph::Outputs& output,
 
 /** A singleton tile never materializes a six-dimensional triples tensor.
  * Contracted m/e axes retain their full own-spin population; external slots
- * are gathered through compiler-owned bindings, including mixed-spin signs. */
+ * are gathered through compiler-owned bindings, including mixed-spin signs.
+ * Same-spin (i, j, k) and (a, b, c) antisymmetry of W and V makes each tile's
+ * energy invariant under same-spin index permutations, so we evaluate only
+ * canonical ascending tuples and weight each by its exact multiplicity (36
+ * for aaa/bbb, 4 for aab/abb). */
 template <class Inputs, class Bindings, class Evaluate>
 double triples_channel(const std::array<unsigned, 3>& spins, const Bindings& bindings,
                        Evaluate evaluate, const hf::UnrestrictedPhysicalReference& reference,
@@ -229,73 +233,118 @@ double triples_channel(const std::array<unsigned, 3>& spins, const Bindings& bin
   const unsigned alpha_count = static_cast<unsigned>(std::count(spins.begin(), spins.end(), 0));
   if (!triple_count(sizes, alpha_count)) return 0.0;
   std::array<std::size_t, 6> shape{};
-  std::size_t count = 1;
   for (unsigned axis = 0; axis < 6; ++axis) {
     shape[axis] = sizes[spins[axis % 3] + (axis < 3 ? 0 : 2)];
-    count = posthf::checked_mul(count, shape[axis]);
   }
+
+  // Precompute binding metadata once per channel to avoid per-element string
+  // allocations and map lookups inside the O(o^3 v^3 N) gather loop.
+  constexpr std::string_view kExternalLabels = "ijkabc";
+  struct PreparedBinding {
+    bool is_eps{false};
+    std::size_t eps_position{0};
+    unsigned eps_spin{0};
+    const Feed* feed{nullptr};
+    unsigned rank{0};
+    Shape tile_shape{1, 1, 1, 1};
+    std::size_t tile_size{1};
+    std::array<unsigned, 4> source_axes{};
+    std::array<int, 4> external_slots{-1, -1, -1, -1};
+  };
+  std::vector<PreparedBinding> prepared(bindings.size());
   std::vector<std::vector<double>> buffers(bindings.size());
   Inputs inputs;
-  double energy = 0.0;
-  for (std::size_t flat = 0; flat < count; ++flat) {
-    auto remainder = flat;
-    std::array<std::size_t, 6> selected{};
-    for (unsigned axis = 6; axis > 0; --axis) {
-      selected[axis - 1] = remainder % shape[axis - 1];
-      remainder /= shape[axis - 1];
-    }
-    bool repeated = false;
-    for (unsigned first = 0; first < 3; ++first)
-      for (unsigned second = first + 1; second < 3; ++second)
-        if (spins[first] == spins[second] &&
-            (selected[first] == selected[second] || selected[first + 3] == selected[second + 3]))
-          repeated = true;
-    if (repeated) continue;
-    double denominator = 0.0;
-    for (unsigned axis = 0; axis < 3; ++axis) {
-      const auto spin = spins[axis];
-      denominator += reference.orbital_energies[spin][selected[axis]];
-      denominator -= reference.orbital_energies[spin][reference.nocc[spin] + selected[axis + 3]];
-    }
-    if (!std::isfinite(denominator) || denominator >= -options.denominator_threshold)
-      throw std::invalid_argument("near-zero or nonphysical unrestricted triples denominator");
-    result.minimum_denominator = std::min(result.minimum_denominator, -denominator);
-    for (std::size_t binding_index = 0; binding_index < bindings.size(); ++binding_index) {
-      const auto& binding = bindings[binding_index];
-      auto& buffer = buffers[binding_index];
-      const std::string name = binding.source;
-      if (name.starts_with("eps_")) {
-        const auto position = std::string("ijkabc").find(binding.labels[0]);
-        const auto spin = spins[position % 3];
-        buffer.resize(1);
-        buffer[0] = reference.orbital_energies[spin][selected[position] +
-                                                     (position < 3 ? 0 : reference.nocc[spin])];
-      } else {
-        const auto& feed = feeds.at(name);
-        Shape tile_shape{1, 1, 1, 1};
-        for (unsigned axis = 0; axis < binding.rank; ++axis) {
-          const char label = binding.labels[axis];
-          if (label == 'm' || label == 'e') tile_shape[axis] = feed.shape[binding.axes[axis]];
-        }
-        buffer.resize(elements(tile_shape));
-        for (std::size_t tile_flat = 0; tile_flat < buffer.size(); ++tile_flat) {
-          const auto tile_indices = coordinates(tile_flat, tile_shape, binding.rank);
-          Shape source_indices{};
-          for (unsigned axis = 0; axis < binding.rank; ++axis) {
-            const auto external = std::string("ijkabc").find(binding.labels[axis]);
-            source_indices[binding.axes[axis]] =
-                external == std::string::npos ? tile_indices[axis] : selected[external];
-          }
-          buffer[tile_flat] = feed.values[offset(source_indices, feed.shape, feed.rank)];
+  for (std::size_t binding_index = 0; binding_index < bindings.size(); ++binding_index) {
+    const auto& binding = bindings[binding_index];
+    auto& prep = prepared[binding_index];
+    const std::string_view name = binding.source;
+    if (name.starts_with("eps_")) {
+      prep.is_eps = true;
+      prep.eps_position = kExternalLabels.find(binding.labels[0]);
+      prep.eps_spin = spins[prep.eps_position % 3];
+      prep.tile_size = 1;
+    } else {
+      prep.feed = &feeds.at(std::string(name));
+      prep.rank = binding.rank;
+      for (unsigned axis = 0; axis < binding.rank; ++axis) {
+        const char label = binding.labels[axis];
+        prep.source_axes[axis] = binding.axes[axis];
+        if (label == 'm' || label == 'e') {
+          prep.tile_shape[axis] = prep.feed->shape[binding.axes[axis]];
+          prep.external_slots[axis] = -1;
+        } else {
+          prep.external_slots[axis] = static_cast<int>(kExternalLabels.find(label));
         }
       }
-      inputs.*(binding.field) = buffer.data();
+      prep.tile_size = elements(prep.tile_shape);
     }
-    const auto tile =
-        evaluate(sizes[0], sizes[1], sizes[2], sizes[3], 1, inputs, arena.data(), arena.size());
-    energy += *tile.triples_energy;
-    if (!std::isfinite(energy)) throw std::runtime_error("nonfinite unrestricted triples energy");
-    ++result.triples_tiles;
+    buffers[binding_index].resize(prep.tile_size);
+    inputs.*(binding.field) = buffers[binding_index].data();
+  }
+
+  const bool same_01 = (spins[0] == spins[1]);
+  const bool same_12 = (spins[1] == spins[2]);
+  const double multiplicity = (same_01 && same_12) ? 36.0 : ((same_01 || same_12) ? 4.0 : 1.0);
+  double energy = 0.0;
+
+  for (std::size_t i = 0; i < shape[0]; ++i) {
+    const std::size_t j_begin = same_01 ? i + 1 : 0;
+    for (std::size_t j = j_begin; j < shape[1]; ++j) {
+      const std::size_t k_begin = same_12 ? j + 1 : 0;
+      for (std::size_t k = k_begin; k < shape[2]; ++k) {
+        const double occ_eps = reference.orbital_energies[spins[0]][i] +
+                               reference.orbital_energies[spins[1]][j] +
+                               reference.orbital_energies[spins[2]][k];
+        for (std::size_t a = 0; a < shape[3]; ++a) {
+          const std::size_t b_begin = same_01 ? a + 1 : 0;
+          for (std::size_t b = b_begin; b < shape[4]; ++b) {
+            const std::size_t c_begin = same_12 ? b + 1 : 0;
+            for (std::size_t c = c_begin; c < shape[5]; ++c) {
+              const std::array<std::size_t, 6> selected{i, j, k, a, b, c};
+              const double denominator =
+                  occ_eps - reference.orbital_energies[spins[0]][reference.nocc[spins[0]] + a] -
+                  reference.orbital_energies[spins[1]][reference.nocc[spins[1]] + b] -
+                  reference.orbital_energies[spins[2]][reference.nocc[spins[2]] + c];
+              if (!std::isfinite(denominator) || denominator >= -options.denominator_threshold)
+                throw std::invalid_argument(
+                    "near-zero or nonphysical unrestricted triples denominator");
+              result.minimum_denominator = std::min(result.minimum_denominator, -denominator);
+              for (std::size_t binding_index = 0; binding_index < bindings.size();
+                   ++binding_index) {
+                const auto& prep = prepared[binding_index];
+                auto& buffer = buffers[binding_index];
+                if (prep.is_eps) {
+                  buffer[0] =
+                      reference
+                          .orbital_energies[prep.eps_spin][selected[prep.eps_position] +
+                                                           (prep.eps_position < 3
+                                                                ? 0
+                                                                : reference.nocc[prep.eps_spin])];
+                } else {
+                  const auto& feed = *prep.feed;
+                  for (std::size_t tile_flat = 0; tile_flat < prep.tile_size; ++tile_flat) {
+                    const auto tile_indices = coordinates(tile_flat, prep.tile_shape, prep.rank);
+                    Shape source_indices{};
+                    for (unsigned axis = 0; axis < prep.rank; ++axis) {
+                      const int ext = prep.external_slots[axis];
+                      source_indices[prep.source_axes[axis]] =
+                          ext < 0 ? tile_indices[axis] : selected[static_cast<std::size_t>(ext)];
+                    }
+                    buffer[tile_flat] = feed.values[offset(source_indices, feed.shape, feed.rank)];
+                  }
+                }
+              }
+              const auto tile = evaluate(sizes[0], sizes[1], sizes[2], sizes[3], 1, inputs,
+                                         arena.data(), arena.size());
+              energy += multiplicity * (*tile.triples_energy);
+              if (!std::isfinite(energy))
+                throw std::runtime_error("nonfinite unrestricted triples energy");
+              ++result.triples_tiles;
+            }
+          }
+        }
+      }
+    }
   }
   return energy;
 }
@@ -428,18 +477,32 @@ UnrestrictedSolve solve_unrestricted(const hf::UnrestrictedPhysicalReference& re
       const auto spin = spec.axes[0] % 2;
       const auto& coefficients = reference.coefficients[spin];
       const auto& fock = reference.fock[spin];
-      for (std::size_t row = 0; row < feed.shape[0]; ++row)
-        for (std::size_t column = 0; column < feed.shape[1]; ++column) {
-          const auto orbital_row = row + (spec.axes[0] >= 2 ? sizes[spin] : 0);
-          const auto orbital_column = column + (spec.axes[1] >= 2 ? sizes[spin] : 0);
-          double value = 0.0;
-          for (std::size_t mu = 0; mu < reference.nbf; ++mu)
-            for (std::size_t nu = 0; nu < reference.nbf; ++nu)
-              value += coefficients[mu * reference.nbf + orbital_row] *
-                       fock[mu * reference.nbf + nu] *
-                       coefficients[nu * reference.nbf + orbital_column];
-          feed.values[row * feed.shape[1] + column] = value;
+      const std::size_t nbf = reference.nbf;
+      const std::size_t rows = feed.shape[0];
+      const std::size_t cols = feed.shape[1];
+      const std::size_t row_offset = spec.axes[0] >= 2 ? sizes[spin] : 0;
+      const std::size_t col_offset = spec.axes[1] >= 2 ? sizes[spin] : 0;
+      // Two-step O(N^3) transform: temp = F * C_col, then f_mo = C_row^T * temp.
+      std::vector<double> temp(nbf * cols, 0.0);
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        const double* f_row = fock.data() + mu * nbf;
+        double* t_row = temp.data() + mu * cols;
+        for (std::size_t nu = 0; nu < nbf; ++nu) {
+          const double f_mn = f_row[nu];
+          const double* c_nu = coefficients.data() + nu * nbf + col_offset;
+          for (std::size_t col = 0; col < cols; ++col) t_row[col] += f_mn * c_nu[col];
         }
+      }
+      std::fill(feed.values.begin(), feed.values.end(), 0.0);
+      for (std::size_t mu = 0; mu < nbf; ++mu) {
+        const double* c_mu = coefficients.data() + mu * nbf + row_offset;
+        const double* t_row = temp.data() + mu * cols;
+        for (std::size_t row = 0; row < rows; ++row) {
+          const double c_mr = c_mu[row];
+          double* out_row = feed.values.data() + row * cols;
+          for (std::size_t col = 0; col < cols; ++col) out_row[col] += c_mr * t_row[col];
+        }
+      }
     }
     inputs.*(spec.field) = feed.values.data();
   }
@@ -478,8 +541,8 @@ UnrestrictedSolve solve_unrestricted(const hf::UnrestrictedPhysicalReference& re
   };
   run_cc_iterations<graph::Outputs>(
       options,
-      [&](const auto&) {
-        const auto output = evaluate();
+      [&](const std::optional<graph::Outputs>& carried) {
+        const auto output = carried ? *carried : evaluate();
         return std::pair{output, metrics(output, feeds)};
       },
       [&](unsigned iterations, const IterationMetrics& status, double delta) {
@@ -506,11 +569,17 @@ UnrestrictedSolve solve_unrestricted(const hf::UnrestrictedPhysicalReference& re
             throw std::runtime_error("nonfinite UCCSD amplitude update");
         }
         result.update_seconds += seconds(phase_started);
+        if (!options.diis_size) return std::nullopt;
         const auto trial = evaluate();
         phase_started = Clock::now();
         error = packed_residual(trial, entries, feeds);
-        current = diis.update_with_status(current, std::move(error)).vector;
+        auto update = diis.update_with_status(current, std::move(error));
+        current = std::move(update.vector);
         result.diis_seconds += seconds(phase_started);
+        // When DIIS leaves the trial amplitudes unchanged (e.g. iteration 1 or
+        // RetainCurrent), carry the evaluated trial output into the next
+        // iteration to avoid a duplicate O(N^6) evaluation on identical state.
+        if (!update.modified) return trial;
         return std::nullopt;
       },
       [&] { result.converged = true; },
