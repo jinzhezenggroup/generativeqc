@@ -1181,6 +1181,355 @@ def _sym_einsum_reduction_term(
     return term, _sym_product(red_shape)
 
 
+def _sym_eq(a: SymDim, b: SymDim) -> bool:
+    return a.sym == b.sym and a.factor == b.factor
+
+
+def _sym_is_zero(d: SymDim) -> bool:
+    return d.is_static and d.factor == 0
+
+
+def _sym_is_one(d: SymDim) -> bool:
+    return d.is_static and d.factor == 1
+
+
+def _sym_mul_pair(a: SymDim, b: SymDim) -> SymDim | None:
+    """Return ``a * b`` as a linear SymDim, or ``None`` if non-linear."""
+    if _sym_is_zero(a) or _sym_is_zero(b):
+        return SymDim(None, 0)
+    if a.sym is not None and b.sym is not None:
+        return None
+    return SymDim(a.sym or b.sym, a.factor * b.factor)
+
+
+def _sym_add_same_kind(a: SymDim, b: SymDim) -> SymDim | None:
+    """Add two SymDims when they share the same symbol (or either is zero)."""
+    if _sym_is_zero(a):
+        return b
+    if _sym_is_zero(b):
+        return a
+    if a.sym == b.sym:
+        return SymDim(a.sym, a.factor + b.factor)
+    return None
+
+
+def _sym_term_expr(var: str, stride: SymDim, sym_ids: typing.Mapping[str, int]) -> str:
+    if _sym_is_one(stride):
+        return var
+    return f"({var} * ({stride.cpp_expr(sym_ids)}))"
+
+
+def _coalesce_sym_transpose(
+    out_sym: tuple[SymDim, ...], axes: tuple[int, ...]
+) -> tuple[tuple[SymDim, ...], tuple[int, ...]]:
+    """Coalesce adjacent output axes whose source axes are contiguous and linear."""
+    if not out_sym:
+        return (), ()
+    groups: list[list[int]] = [[axes[0]]]
+    group_dims: list[SymDim] = [out_sym[0]]
+    for pos in range(1, len(axes)):
+        axis = axes[pos]
+        merged = (
+            _sym_mul_pair(group_dims[-1], out_sym[pos])
+            if axis == groups[-1][-1] + 1
+            else None
+        )
+        if merged is not None:
+            groups[-1].append(axis)
+            group_dims[-1] = merged
+        else:
+            groups.append([axis])
+            group_dims.append(out_sym[pos])
+    src_order = sorted(range(len(groups)), key=lambda idx: groups[idx][0])
+    rank_of = {g_idx: src_pos for src_pos, g_idx in enumerate(src_order)}
+    return tuple(group_dims), tuple(rank_of[g_idx] for g_idx in range(len(groups)))
+
+
+def _hoisted_sym_einsum_body(
+    plan: typing.Any,
+    i: int,
+    sym_shapes: list[tuple[SymDim, ...]],
+    sym_ids: typing.Mapping[str, int],
+) -> str:
+    """Emit dynamic host-C++17 einsum with hoisted output strides and coalesced reduction loops."""
+    step = plan.steps[i]
+    node = step.node
+    dtype = node.spec.dtype
+    if node.spec.size == 0:
+        return f"return {_zero(dtype)};"
+    acc_dtype = _accumulation_dtype(plan, i)
+    acc_ty = _ctype(acc_dtype)
+    domains: dict[typing.Any, SymDim] = {}
+    for ch, labels in zip(step.inputs, node.attrs["labels"], strict=True):
+        domains.update(zip(labels, sym_shapes[ch], strict=True))
+    out_lbls = tuple(node.attrs["output"])
+    reduced = tuple(lbl for lbl in sorted(domains) if lbl not in out_lbls)
+    red_dims = [domains[lbl] for lbl in reduced]
+    coeff = _literal(dtype, node.attrs["coefficient"])
+    num_c, den_c = node.attrs["coefficient"]
+
+    def _scale(expr: str) -> str:
+        if num_c == den_c:
+            return expr
+        if num_c == -den_c:
+            return f"(-({expr}))"
+        return f"({expr} * {coeff})"
+
+    if any(_sym_is_zero(d) for d in red_dims):
+        narrowed0 = _cast_expr(_zero(acc_dtype), acc_dtype, dtype)
+        return f"return check_finite({_scale(narrowed0)}, error, {i});"
+
+    out_sym = sym_shapes[i]
+    lines: list[str] = []
+    coord_vars: dict[typing.Any, str] = {}
+    if len(out_lbls) == 1:
+        coord_vars[out_lbls[0]] = "z"
+    elif out_lbls:
+        lines.append("std::int64_t rem_z = z;")
+        for ax in range(len(out_lbls) - 1, 0, -1):
+            d_expr = out_sym[ax].cpp_expr(sym_ids)
+            lines.append(f"const std::int64_t dz_{ax} = {d_expr};")
+            lines.append(f"const std::int64_t qz_{ax} = rem_z / dz_{ax};")
+            lines.append(f"const std::int64_t oz_{ax} = rem_z - qz_{ax} * dz_{ax};")
+            lines.append(f"rem_z = qz_{ax};")
+            coord_vars[out_lbls[ax]] = f"oz_{ax}"
+        lines.append("const std::int64_t oz_0 = rem_z;")
+        coord_vars[out_lbls[0]] = "oz_0"
+
+    # Per-operand label -> stride (list of SymDims summed if a label repeats).
+    op_lstrides: list[dict[typing.Any, list[SymDim]]] = []
+    op_bases: list[str] = []
+    for op_idx, (ch, labels) in enumerate(
+        zip(step.inputs, node.attrs["labels"], strict=True)
+    ):
+        st = _sym_strides(sym_shapes[ch])
+        lmap: dict[typing.Any, list[SymDim]] = {}
+        for ax, lbl in enumerate(labels):
+            lmap.setdefault(lbl, []).append(st[ax])
+        op_lstrides.append(lmap)
+        base_terms: list[str] = []
+        for lbl in out_lbls:
+            for sd in lmap.get(lbl, ()):
+                if not _sym_is_zero(sd):
+                    base_terms.append(_sym_term_expr(coord_vars[lbl], sd, sym_ids))
+        if base_terms:
+            lines.append(f"const std::int64_t ob_{op_idx} = {' + '.join(base_terms)};")
+            op_bases.append(f"ob_{op_idx}")
+        else:
+            op_bases.append("0LL")
+
+    # Reduce per-label stride lists to single SymDim when possible so adjacent
+    # contiguous reduced axes can coalesce into one flat loop.
+    def _single_stride(
+        lmap: dict[typing.Any, list[SymDim]], lbl: typing.Any
+    ) -> SymDim | None:
+        items = lmap.get(lbl, ())
+        if not items:
+            return SymDim(None, 0)
+        acc_s: SymDim | None = items[0]
+        for nxt in items[1:]:
+            if acc_s is None:
+                return None
+            acc_s = _sym_add_same_kind(acc_s, nxt)
+        return acc_s
+
+    # Coalesce adjacent reduced labels when every operand's strides match s_cur == s_nxt * d_nxt.
+    red_groups: list[tuple[SymDim, list[list[SymDim]]]] = []
+    r_idx = 0
+    while r_idx < len(reduced):
+        end = r_idx
+        cur_ext = domains[reduced[r_idx]]
+        while end + 1 < len(reduced):
+            l_cur, l_nxt = reduced[end], reduced[end + 1]
+            d_nxt = domains[l_nxt]
+            merged_ext = _sym_mul_pair(cur_ext, d_nxt)
+            if merged_ext is None:
+                break
+            can_merge = True
+            for op_i in range(len(step.inputs)):
+                sc = _single_stride(op_lstrides[op_i], l_cur)
+                sn = _single_stride(op_lstrides[op_i], l_nxt)
+                if sc is None or sn is None:
+                    can_merge = False
+                    break
+                prod_sn = _sym_mul_pair(sn, d_nxt)
+                if prod_sn is None or not _sym_eq(sc, prod_sn):
+                    can_merge = False
+                    break
+            if can_merge:
+                cur_ext = merged_ext
+                end += 1
+            else:
+                break
+        if end == r_idx:
+            g_strides = [
+                list(op_lstrides[op_i].get(reduced[end], ()))
+                for op_i in range(len(step.inputs))
+            ]
+        else:
+            g_strides = []
+            for op_i in range(len(step.inputs)):
+                sn = _single_stride(op_lstrides[op_i], reduced[end])
+                assert sn is not None
+                g_strides.append([] if _sym_is_zero(sn) else [sn])
+        red_groups.append((cur_ext, g_strides))
+        r_idx = end + 1
+
+    lines.append(f"{acc_ty} value = {_zero(acc_dtype)};")
+    cur_offs = list(op_bases)
+
+    def _emit_red(level: int, ind: str) -> None:
+        if level == len(red_groups):
+            vals = [
+                _dyn_read(ch, cur_offs[op_idx]) for op_idx, ch in enumerate(step.inputs)
+            ]
+            term = vals[0]
+            for val in vals[1:]:
+                term = f"({term} * {val})"
+            lines.append(
+                f"{ind}value = value + ({_cast_expr(term, dtype, acc_dtype)});"
+            )
+            return
+        g_ext, g_strides = red_groups[level]
+        rvar = f"r_{level}"
+        lines.append(f"{ind}const std::int64_t re_{level} = {g_ext.cpp_expr(sym_ids)};")
+        lines.append(
+            f"{ind}for (std::int64_t {rvar} = 0; {rvar} < re_{level}; ++{rvar}) {{"
+        )
+        saved = list(cur_offs)
+        inner = ind + "    "
+        for op_idx in range(len(step.inputs)):
+            s_list = [sd for sd in g_strides[op_idx] if not _sym_is_zero(sd)]
+            if s_list:
+                t_expr = " + ".join(_sym_term_expr(rvar, sd, sym_ids) for sd in s_list)
+                expr = (
+                    t_expr
+                    if cur_offs[op_idx] == "0LL"
+                    else f"{cur_offs[op_idx]} + {t_expr}"
+                )
+                if level + 1 < len(red_groups):
+                    v = f"ro_{op_idx}_{level}"
+                    lines.append(f"{inner}const std::int64_t {v} = {expr};")
+                    cur_offs[op_idx] = v
+                else:
+                    cur_offs[op_idx] = expr
+        _emit_red(level + 1, inner)
+        cur_offs[:] = saved
+        lines.append(f"{ind}}}")
+
+    _emit_red(0, "")
+    narrowed = _cast_expr(f"check_finite(value, error, {i})", acc_dtype, dtype)
+    lines.append(f"return check_finite({_scale(narrowed)}, error, {i});")
+    return "\n".join(lines)
+
+
+def _hoisted_sym_reduce_body(
+    plan: typing.Any,
+    i: int,
+    sym_shapes: list[tuple[SymDim, ...]],
+    sym_ids: typing.Mapping[str, int],
+) -> str:
+    """Emit dynamic host-C++17 reduce with hoisted kept offsets and coalesced reduction loops."""
+    step = plan.steps[i]
+    node = step.node
+    child = step.inputs[0]
+    dtype = node.spec.dtype
+    if node.spec.size == 0:
+        return f"return {_zero(dtype)};"
+    acc_dtype = _accumulation_dtype(plan, i)
+    acc_ty = _ctype(acc_dtype)
+    src_sym = sym_shapes[child]
+    src_strides = _sym_strides(src_sym)
+    red_axes = tuple(node.attrs["axes"])
+    if any(_sym_is_zero(src_sym[ax]) for ax in red_axes):
+        return f"return {_zero(dtype)};"
+    red_set = set(red_axes)
+    kept_axes = tuple(ax for ax in range(len(src_sym)) if ax not in red_set)
+    out_sym = sym_shapes[i]
+    lines: list[str] = []
+    base_terms: list[str] = []
+    if len(kept_axes) == 1:
+        sd = src_strides[kept_axes[0]]
+        if not _sym_is_zero(sd):
+            base_terms.append(_sym_term_expr("z", sd, sym_ids))
+    elif kept_axes:
+        lines.append("std::int64_t rem_z = z;")
+        coords = [""] * len(kept_axes)
+        for k_idx in range(len(kept_axes) - 1, 0, -1):
+            d_expr = out_sym[k_idx].cpp_expr(sym_ids)
+            lines.append(f"const std::int64_t dz_{k_idx} = {d_expr};")
+            lines.append(f"const std::int64_t qz_{k_idx} = rem_z / dz_{k_idx};")
+            lines.append(
+                f"const std::int64_t oz_{k_idx} = rem_z - qz_{k_idx} * dz_{k_idx};"
+            )
+            lines.append(f"rem_z = qz_{k_idx};")
+            coords[k_idx] = f"oz_{k_idx}"
+        lines.append("const std::int64_t oz_0 = rem_z;")
+        coords[0] = "oz_0"
+        for k_idx, src_ax in enumerate(kept_axes):
+            sd = src_strides[src_ax]
+            if not _sym_is_zero(sd):
+                base_terms.append(_sym_term_expr(coords[k_idx], sd, sym_ids))
+    if base_terms:
+        lines.append(f"const std::int64_t src_base = {' + '.join(base_terms)};")
+        cur_off = "src_base"
+    else:
+        cur_off = "0LL"
+
+    # Coalesce adjacent contiguous reduced axes into flat spans.
+    red_spans: list[tuple[SymDim, SymDim]] = []
+    r_idx = 0
+    while r_idx < len(red_axes):
+        end = r_idx
+        cur_ext = src_sym[red_axes[r_idx]]
+        while end + 1 < len(red_axes):
+            ax_cur, ax_nxt = red_axes[end], red_axes[end + 1]
+            merged_ext = _sym_mul_pair(cur_ext, src_sym[ax_nxt])
+            prod_st = _sym_mul_pair(src_strides[ax_nxt], src_sym[ax_nxt])
+            if (
+                merged_ext is not None
+                and prod_st is not None
+                and _sym_eq(src_strides[ax_cur], prod_st)
+            ):
+                cur_ext = merged_ext
+                end += 1
+            else:
+                break
+        red_spans.append((cur_ext, src_strides[red_axes[end]]))
+        r_idx = end + 1
+
+    lines.append(f"{acc_ty} value = {_zero(acc_dtype)};")
+
+    def _emit_loop(level: int, off_expr: str, ind: str) -> None:
+        if level == len(red_spans):
+            contrib = _cast_expr(_dyn_read(child, off_expr), dtype, acc_dtype)
+            lines.append(f"{ind}value = value + ({contrib});")
+            return
+        span_ext, span_st = red_spans[level]
+        rvar = f"r_{level}"
+        lines.append(
+            f"{ind}const std::int64_t re_{level} = {span_ext.cpp_expr(sym_ids)};"
+        )
+        lines.append(
+            f"{ind}for (std::int64_t {rvar} = 0; {rvar} < re_{level}; ++{rvar}) {{"
+        )
+        t_expr = _sym_term_expr(rvar, span_st, sym_ids)
+        next_expr = t_expr if off_expr == "0LL" else f"{off_expr} + {t_expr}"
+        inner = ind + "    "
+        if level + 1 < len(red_spans):
+            v = f"ro_{level}"
+            lines.append(f"{inner}const std::int64_t {v} = {next_expr};")
+            _emit_loop(level + 1, v, inner)
+        else:
+            _emit_loop(level + 1, next_expr, inner)
+        lines.append(f"{ind}}}")
+
+    _emit_loop(0, cur_off, "")
+    result_expr = _cast_expr("value", acc_dtype, dtype)
+    lines.append(f"return check_finite({result_expr}, error, {i});")
+    return "\n".join(lines)
+
+
 def _dyn_read(i: int, index: str) -> str:
     return f"read_{i}(ctx, {index}, error)"
 
@@ -1337,11 +1686,19 @@ def _dyn_eval_body(
     if node.op == "cast":
         return f"return check_finite(static_cast<{ty}>({_dyn_read(args[0], 'z')}), error, {i});"
     if node.op == "add":
+        # Accumulate from +0.0 to preserve IEEE-754 signed-zero parity while
+        # eliding unit (1) and neg-unit (-1) FP multiplies.
         lines = [f"{ty} value = {_zero(dtype)};"]
         for ch, factor in zip(args, a["coefficients"], strict=True):
-            lines.append(
-                f"value = value + ({_literal(dtype, factor)} * {_dyn_read(ch, 'z')});"
-            )
+            num, den = factor
+            val_expr = _dyn_read(ch, "z")
+            if num == den:
+                term_expr = val_expr
+            elif num == -den:
+                term_expr = f"(-({val_expr}))"
+            else:
+                term_expr = f"({_literal(dtype, factor)} * {val_expr})"
+            lines.append(f"value = value + {term_expr};")
         lines.append(f"return check_finite(value, error, {i});")
         return "\n".join(lines)
     if node.op == "multiply":
@@ -1377,19 +1734,7 @@ def _dyn_eval_body(
             f"return check_finite(static_cast<{ty}>(std::{node.op}(y, x)), error, {i});"
         )
     if node.op == "einsum":
-        term, red_dim = _sym_einsum_reduction_term(plan, i, sym_shapes, sym_ids)
-        acc_dtype = _accumulation_dtype(plan, i)
-        acc_ty = _ctype(acc_dtype)
-        contrib = _cast_expr(term, dtype, acc_dtype)
-        coeff = _literal(dtype, a["coefficient"])
-        narrowed = _cast_expr(f"check_finite(value, error, {i})", acc_dtype, dtype)
-        return (
-            f"{acc_ty} value = {_zero(acc_dtype)};\n"
-            f"const std::int64_t r_end = {red_dim.cpp_expr(sym_ids)};\n"
-            "for (std::int64_t r = 0; r < r_end; ++r)\n"
-            f"    value = value + ({contrib});\n"
-            f"return check_finite({narrowed} * {coeff}, error, {i});"
-        )
+        return _hoisted_sym_einsum_body(plan, i, sym_shapes, sym_ids)
     if node.op == "cubic_spline_1d":
         x_step, c_step = args[0], args[1]
         x_sym = sym_shapes[x_step]
@@ -1568,21 +1913,7 @@ def _dyn_eval_body(
             f"return check_finite(value, error, {i});"
         )
     if node.op == "reduce":
-        child = args[0]
-        src_index, red_dim = _sym_reduce_source_index(
-            node, sym_shapes[child], shape, sym_ids
-        )
-        acc_dtype = _accumulation_dtype(plan, i)
-        acc_ty = _ctype(acc_dtype)
-        contrib = _cast_expr(_dyn_read(child, src_index), dtype, acc_dtype)
-        result_expr = _cast_expr("value", acc_dtype, dtype)
-        return (
-            f"{acc_ty} value = {_zero(acc_dtype)};\n"
-            f"const std::int64_t r_end = {red_dim.cpp_expr(sym_ids)};\n"
-            "for (std::int64_t r = 0; r < r_end; ++r)\n"
-            f"    value = value + ({contrib});\n"
-            f"return check_finite({result_expr}, error, {i});"
-        )
+        return _hoisted_sym_reduce_body(plan, i, sym_shapes, sym_ids)
     raise ValueError(f"unsupported dynamic CPU/WASM resident primitive: {node.op}")
 
 
@@ -1923,6 +2254,8 @@ namespace {ns} {{
 using namespace generativeqc_tensor_cpu_resident;
 """
     ]
+    need_tiled_transpose = False
+    tiled_transpose_insert_idx = len(parts)
 
     emitted_steps: list[int] = []
     emitted_calls: list[str] = []
@@ -1942,6 +2275,7 @@ using namespace generativeqc_tensor_cpu_resident;
             body = _dyn_eval_body(plan, i, sym_shapes, sym_ids, table_offsets)
             parts.append(
                 f"static inline {ty} read_{i}(const DynamicResidentContext* ctx, std::int64_t z, int* error) noexcept {{\n"
+                "(void)ctx; (void)z; (void)error;\n"
                 f"{body}\n"
                 "}\n"
             )
@@ -1997,87 +2331,277 @@ using namespace generativeqc_tensor_cpu_resident;
             gemm_steps += 1
             continue
 
-        # 2. runtime_indexed_scatter_add / runtime_indexed_max
+        # 2. Vectorized outer-domain runtime_indexed_scatter_add / runtime_indexed_max
         if node.op in ("runtime_indexed_scatter_add", "runtime_indexed_max"):
             is_max = node.op == "runtime_indexed_max"
             src_step = step.inputs[1] if is_max else step.inputs[0]
             maps = step.inputs[2:] if is_max else step.inputs[1:]
             src_sym = sym_shapes[src_step]
             dst_sym = sym_shapes[i]
-            src_total = _sym_product(src_sym).cpp_expr(sym_ids)
             dst_total = _sym_product(dst_sym).cpp_expr(sym_ids)
-            c_src = [
-                _sym_coordinate("z", src_sym, ax, sym_ids) for ax in range(len(src_sym))
-            ]
-            domain = c_src[0]
+            domain_len_expr = src_sym[0].cpp_expr(sym_ids)
+            inner_sym = src_sym[1:]
+            inner_len_expr = _sym_product(inner_sym).cpp_expr(sym_ids)
             err_code = -(2 * len(plan.steps) + i + 1)
-            selected: dict[int, str] = {}
-            body_lines: list[str] = []
-            for ordinal, (ax, mapping) in enumerate(
-                zip(node.attrs["axes"], maps, strict=True)
-            ):
-                raw_var = f"raw_{ordinal}"
-                ext_expr = dst_sym[ax].cpp_expr(sym_ids)
-                body_lines.append(
-                    f"        const std::int64_t {raw_var} = {_dyn_read(mapping, domain)};"
-                )
-                body_lines.append(
-                    f"        if ({raw_var} < 0LL || {raw_var} >= ({ext_expr})) "
-                    f"{{ if (*error == 0) *error = {err_code}; return; }}"
-                )
-                selected[ax] = raw_var
-            dst_coords: list[str] = []
-            src_ax = 1
-            for ax in range(len(dst_sym)):
-                if ax in selected:
-                    dst_coords.append(selected[ax])
-                else:
-                    dst_coords.append(c_src[src_ax])
-                    src_ax += 1
-            dst_flat = _sym_flat(dst_coords, dst_sym, sym_ids)
+            axes_t = tuple(node.attrs["axes"])
+
             if is_max:
-                init_code = (
-                    f"    for (std::int64_t z = 0; z < dst_total; ++z)\n"
-                    f"        store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(z), {_dyn_read(step.inputs[0], 'z')});"
-                )
-                update_code = (
-                    f"        const {ty} cur = load_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst));\n"
-                    f"        if (val > cur) store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst), val);"
-                )
+                init_step = step.inputs[0]
+                if (
+                    not plan.steps[init_step].virtual
+                    and init_step not in uniform_constants
+                ):
+                    init_arena, init_off = step_arena_and_offset(init_step)
+                    init_code = (
+                        f"    if (dst_total > 0) std::memmove(dst_arena + dst_off, {init_arena} + {init_off}, "
+                        f"static_cast<std::size_t>(dst_total) * sizeof({ty}));"
+                    )
+                else:
+                    init_code = (
+                        f"    for (std::int64_t z = 0; z < dst_total; ++z)\n"
+                        f"        store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(z), {_dyn_read(init_step, 'z')});"
+                    )
             else:
                 init_code = (
-                    f"    for (std::int64_t z = 0; z < dst_total; ++z)\n"
-                    f"        store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(z), {_zero(node.spec.dtype)});"
+                    f"    if (dst_total > 0) std::memset(dst_arena + dst_off, 0, "
+                    f"static_cast<std::size_t>(dst_total) * sizeof({ty}));"
                 )
-                update_code = (
-                    f"        const {ty} cur = load_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst));\n"
-                    f"        store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst), cur + val);"
+
+            # Fast path: single axis-0 scatter with materialized source ->
+            # hoist index load + bounds check once per domain entry and run
+            # unit-stride SIMD feature accumulation over inner_len.
+            if (
+                axes_t == (0,)
+                and not plan.steps[src_step].virtual
+                and src_step not in uniform_constants
+            ):
+                src_arena, src_off = step_arena_and_offset(src_step)
+                dst_ax0_expr = dst_sym[0].cpp_expr(sym_ids)
+                inner_update = (
+                    "            if (sp[f] > dp[f]) dp[f] = sp[f];"
+                    if is_max
+                    else "            dp[f] += sp[f];"
                 )
+                parts.append(
+                    f"static void step_{i}(DynamicResidentContext* ctx, int* error) noexcept {{\n"
+                    f"    unsigned char* dst_arena = {arena_expr};\n"
+                    f"    const std::size_t dst_off = {off_expr};\n"
+                    f"    const std::int64_t dst_total = {dst_total};\n"
+                    f"    const std::int64_t domain_len = {domain_len_expr};\n"
+                    f"    const std::int64_t inner_len = {inner_len_expr};\n"
+                    f"    const std::int64_t dst_ax0 = {dst_ax0_expr};\n"
+                    f"{init_code}\n"
+                    f"    {ty}* dst_ptr = (dst_total > 0) ? reinterpret_cast<{ty}*>(dst_arena + dst_off) : nullptr;\n"
+                    f"    const {ty}* src_ptr = (domain_len > 0 && inner_len > 0) ? reinterpret_cast<const {ty}*>({src_arena} + {src_off}) : nullptr;\n"
+                    "    for (std::int64_t e = 0; e < domain_len; ++e) {\n"
+                    f"        const std::int64_t raw_0 = {_dyn_read(maps[0], 'e')};\n"
+                    f"        if (raw_0 < 0LL || raw_0 >= dst_ax0) {{ if (*error == 0) *error = {err_code}; return; }}\n"
+                    "        if (inner_len > 0) {\n"
+                    f"            {ty}* dp = dst_ptr + raw_0 * inner_len;\n"
+                    f"            const {ty}* sp = src_ptr + e * inner_len;\n"
+                    "            for (std::int64_t f = 0; f < inner_len; ++f) {\n"
+                    f"    {inner_update}\n"
+                    "            }\n"
+                    "        }\n"
+                    "    }\n"
+                    f"    if (dst_total > 0) validate_real_span<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst_total), error, {i});\n"
+                    "}\n"
+                )
+            else:
+                # General outer-domain hoisted scatter (still loads & validates
+                # every map[e] once per domain entry instead of per inner element).
+                selected: dict[int, str] = {}
+                check_lines: list[str] = []
+                for ordinal, (ax, mapping) in enumerate(zip(axes_t, maps, strict=True)):
+                    raw_var = f"raw_{ordinal}"
+                    ext_expr = dst_sym[ax].cpp_expr(sym_ids)
+                    check_lines.append(
+                        f"        const std::int64_t {raw_var} = {_dyn_read(mapping, 'e')};"
+                    )
+                    check_lines.append(
+                        f"        if ({raw_var} < 0LL || {raw_var} >= ({ext_expr})) "
+                        f"{{ if (*error == 0) *error = {err_code}; return; }}"
+                    )
+                    selected[ax] = raw_var
+                c_inner = [
+                    _sym_coordinate("f", inner_sym, ax, sym_ids)
+                    for ax in range(len(inner_sym))
+                ]
+                dst_coords: list[str] = []
+                in_ax = 0
+                for ax in range(len(dst_sym)):
+                    if ax in selected:
+                        dst_coords.append(selected[ax])
+                    else:
+                        dst_coords.append(c_inner[in_ax])
+                        in_ax += 1
+                dst_flat = _sym_flat(dst_coords, dst_sym, sym_ids)
+                if is_max:
+                    update_code = (
+                        f"            const {ty} cur = load_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst));\n"
+                        f"            if (val > cur) store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst), val);"
+                    )
+                else:
+                    update_code = (
+                        f"            const {ty} cur = load_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst));\n"
+                        f"            store_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst), cur + val);"
+                    )
+                parts.append(
+                    f"static void step_{i}(DynamicResidentContext* ctx, int* error) noexcept {{\n"
+                    f"    unsigned char* dst_arena = {arena_expr};\n"
+                    f"    const std::size_t dst_off = {off_expr};\n"
+                    f"    const std::int64_t dst_total = {dst_total};\n"
+                    f"    const std::int64_t domain_len = {domain_len_expr};\n"
+                    f"    const std::int64_t inner_len = {inner_len_expr};\n"
+                    f"{init_code}\n"
+                    "    for (std::int64_t e = 0; e < domain_len; ++e) {\n"
+                    f"{chr(10).join(check_lines)}\n"
+                    "        const std::int64_t src_base = e * inner_len;\n"
+                    "        for (std::int64_t f = 0; f < inner_len; ++f) {\n"
+                    f"            const std::int64_t dst = {dst_flat};\n"
+                    f"            const {ty} val = {_dyn_read(src_step, 'src_base + f')};\n"
+                    f"{update_code}\n"
+                    "        }\n"
+                    "    }\n"
+                    f"    if (dst_total > 0) validate_real_span<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(dst_total), error, {i});\n"
+                    "}\n"
+                )
+            emitted_steps.append(i)
+            emitted_calls.append(f"step_{i}(ctx, &err); if (err) return err;")
+            continue
+
+        # 3. Materialized axis-0 runtime_indexed_select -> row memcpy per edge
+        if (
+            node.op == "runtime_indexed_select"
+            and tuple(node.attrs["axes"]) == (0,)
+            and not plan.steps[step.inputs[0]].virtual
+            and step.inputs[0] not in uniform_constants
+        ):
+            src_step, map_step = step.inputs[0], step.inputs[1]
+            src_sym = sym_shapes[src_step]
+            dst_sym = sym_shapes[i]
+            domain_len_expr = dst_sym[0].cpp_expr(sym_ids)
+            inner_len_expr = _sym_product(dst_sym[1:]).cpp_expr(sym_ids)
+            src_ax0_expr = src_sym[0].cpp_expr(sym_ids)
+            src_arena, src_off = step_arena_and_offset(src_step)
+            err_code = -(2 * len(plan.steps) + i + 1)
             parts.append(
                 f"static void step_{i}(DynamicResidentContext* ctx, int* error) noexcept {{\n"
                 f"    unsigned char* dst_arena = {arena_expr};\n"
                 f"    const std::size_t dst_off = {off_expr};\n"
-                f"    const std::int64_t dst_total = {dst_total};\n"
-                f"    const std::int64_t src_total = {src_total};\n"
-                f"{init_code}\n"
-                f"    for (std::int64_t z = 0; z < src_total; ++z) {{\n"
-                f"{chr(10).join(body_lines)}\n"
-                f"        const std::int64_t dst = {dst_flat};\n"
-                f"        const {ty} val = {_dyn_read(src_step, 'z')};\n"
-                f"{update_code}\n"
-                "    }\n"
-                f"    for (std::int64_t z = 0; z < dst_total; ++z) check_finite(load_elem<{ty}>(dst_arena, dst_off, static_cast<std::size_t>(z)), error, {i});\n"
+                f"    const unsigned char* src_arena = {src_arena};\n"
+                f"    const std::size_t src_off = {src_off};\n"
+                f"    const std::int64_t domain_len = {domain_len_expr};\n"
+                f"    const std::int64_t inner_len = {inner_len_expr};\n"
+                f"    const std::int64_t src_ax0 = {src_ax0_expr};\n"
+                f"    const std::size_t row_bytes = static_cast<std::size_t>(inner_len) * sizeof({ty});\n"
+                "    run_indexed_loop(domain_len, error, [&](std::int64_t e, int* local_err) {\n"
+                f"        const std::int64_t raw_0 = read_{map_step}(ctx, e, local_err);\n"
+                f"        if (raw_0 < 0LL || raw_0 >= src_ax0) {{ if (*local_err == 0) *local_err = {err_code}; return; }}\n"
+                "        if (row_bytes > 0) {\n"
+                "            std::memcpy(dst_arena + dst_off + static_cast<std::size_t>(e) * row_bytes,\n"
+                "                        src_arena + src_off + static_cast<std::size_t>(raw_0) * row_bytes,\n"
+                "                        row_bytes);\n"
+                "        }\n"
+                "    });\n"
                 "}\n"
             )
             emitted_steps.append(i)
             emitted_calls.append(f"step_{i}(ctx, &err); if (err) return err;")
             continue
 
-        # 3. General materialized loop
+        # 4. Materialized concat -> contiguous row-block memcpy
+        if node.op == "concat" and all(
+            not plan.steps[ch].virtual and ch not in uniform_constants
+            for ch in step.inputs
+        ):
+            axis = int(node.attrs["axis"])
+            dst_sym = sym_shapes[i]
+            outer_expr = _sym_product(dst_sym[:axis]).cpp_expr(sym_ids)
+            inner_dim = _sym_product(dst_sym[axis + 1 :])
+            dst_row_expr = _sym_product(dst_sym[axis:]).cpp_expr(sym_ids)
+            child_decls: list[str] = []
+            copy_stmts: list[str] = []
+            for idx_c, ch in enumerate(step.inputs):
+                ch_arena, ch_off = step_arena_and_offset(ch)
+                w_expr = _sym_product((sym_shapes[ch][axis], inner_dim)).cpp_expr(
+                    sym_ids
+                )
+                child_decls.append(
+                    f"    const unsigned char* c_arena_{idx_c} = {ch_arena};\n"
+                    f"    const std::size_t c_off_{idx_c} = {ch_off};\n"
+                    f"    const std::size_t c_bytes_{idx_c} = static_cast<std::size_t>({w_expr}) * sizeof({ty});"
+                )
+                copy_stmts.append(
+                    f"        if (c_bytes_{idx_c} > 0) {{\n"
+                    f"            std::memmove(row_dst + cur_col, c_arena_{idx_c} + c_off_{idx_c} + static_cast<std::size_t>(o) * c_bytes_{idx_c}, c_bytes_{idx_c});\n"
+                    f"            cur_col += c_bytes_{idx_c};\n"
+                    "        }"
+                )
+            parts.append(
+                f"static void step_{i}(DynamicResidentContext* ctx, int* error) noexcept {{\n"
+                f"    unsigned char* dst_arena = {arena_expr};\n"
+                f"    const std::size_t dst_off = {off_expr};\n"
+                f"    const std::int64_t outer_len = {outer_expr};\n"
+                f"    const std::size_t dst_row_bytes = static_cast<std::size_t>({dst_row_expr}) * sizeof({ty});\n"
+                "    if (outer_len <= 0 || dst_row_bytes == 0) return;\n"
+                f"{chr(10).join(child_decls)}\n"
+                "    run_indexed_loop(outer_len, error, [&](std::int64_t o, int*) {\n"
+                "        unsigned char* row_dst = dst_arena + dst_off + static_cast<std::size_t>(o) * dst_row_bytes;\n"
+                "        std::size_t cur_col = 0;\n"
+                f"{chr(10).join(copy_stmts)}\n"
+                "    });\n"
+                "}\n"
+            )
+            emitted_steps.append(i)
+            emitted_calls.append(f"step_{i}(ctx, &err); if (err) return err;")
+            continue
+
+        # 5. Materialized transpose -> identity memcpy / 32x32 tiled 2D/3D transpose
+        if (
+            node.op == "transpose"
+            and not plan.steps[step.inputs[0]].virtual
+            and step.inputs[0] not in uniform_constants
+        ):
+            src_step = step.inputs[0]
+            src_arena, src_off = step_arena_and_offset(src_step)
+            c_sym, c_axes = _coalesce_sym_transpose(
+                sym_shapes[i], tuple(node.attrs["axes"])
+            )
+            if len(c_sym) <= 1 or c_axes == tuple(range(len(c_sym))):
+                size_expr = total_dim.cpp_expr(sym_ids)
+                parts.append(
+                    f"static void step_{i}(DynamicResidentContext* ctx, int*) noexcept {{\n"
+                    f"    const std::int64_t total = {size_expr};\n"
+                    f"    if (total > 0) std::memmove({arena_expr} + {off_expr}, {src_arena} + {src_off}, static_cast<std::size_t>(total) * sizeof({ty}));\n"
+                    "}\n"
+                )
+                emitted_steps.append(i)
+                emitted_calls.append(f"step_{i}(ctx, &err); if (err) return err;")
+                continue
+            if (len(c_sym) == 2 and c_axes == (1, 0)) or (
+                len(c_sym) == 3 and c_axes == (0, 2, 1)
+            ):
+                need_tiled_transpose = True
+                b_expr = "1LL" if len(c_sym) == 2 else c_sym[0].cpp_expr(sym_ids)
+                m_expr = c_sym[-2].cpp_expr(sym_ids)
+                n_expr = c_sym[-1].cpp_expr(sym_ids)
+                parts.append(
+                    f"static void step_{i}(DynamicResidentContext* ctx, int* error) noexcept {{\n"
+                    f"    dyn_tiled_transpose_2d<{ty}>({src_arena}, {src_off}, {arena_expr}, {off_expr}, "
+                    f"{b_expr}, {m_expr}, {n_expr}, error);\n"
+                    "}\n"
+                )
+                emitted_steps.append(i)
+                emitted_calls.append(f"step_{i}(ctx, &err); if (err) return err;")
+                continue
+
+        # 6. General materialized loop
         body = _dyn_eval_body(plan, i, sym_shapes, sym_ids, table_offsets)
         size_expr = total_dim.cpp_expr(sym_ids)
         parts.append(
             f"static inline {ty} eval_{i}(const DynamicResidentContext* ctx, std::int64_t z, int* error) noexcept {{\n"
+            "(void)ctx; (void)z; (void)error;\n"
             f"{body}\n"
             "}\n"
             f"static void step_{i}(DynamicResidentContext* ctx, int* error) noexcept {{\n"
@@ -2091,6 +2615,40 @@ using namespace generativeqc_tensor_cpu_resident;
         )
         emitted_steps.append(i)
         emitted_calls.append(f"step_{i}(ctx, &err); if (err) return err;")
+
+    if need_tiled_transpose:
+        parts.insert(
+            tiled_transpose_insert_idx,
+            """template <typename T>
+static inline void dyn_tiled_transpose_2d(
+    const unsigned char* src_arena, std::size_t src_off,
+    unsigned char* dst_arena, std::size_t dst_off,
+    std::int64_t batch, std::int64_t M, std::int64_t N, int* error) noexcept {
+    if (batch <= 0 || M <= 0 || N <= 0) return;
+    const T* src = reinterpret_cast<const T*>(src_arena + src_off);
+    T* dst = reinterpret_cast<T*>(dst_arena + dst_off);
+    const std::int64_t mat = M * N;
+    const std::int64_t m_tiles = (M + 31LL) / 32LL;
+    const std::int64_t total_tasks = batch * m_tiles;
+    run_indexed_loop(total_tasks, error, [&](std::int64_t task, int*) {
+        const std::int64_t bi = task / m_tiles;
+        const std::int64_t i0 = (task - bi * m_tiles) * 32LL;
+        const std::int64_t i1 = (i0 + 32LL < M) ? (i0 + 32LL) : M;
+        const T* sb = src + bi * mat;
+        T* db = dst + bi * mat;
+        for (std::int64_t j0 = 0; j0 < N; j0 += 32LL) {
+            const std::int64_t j1 = (j0 + 32LL < N) ? (j0 + 32LL) : N;
+            for (std::int64_t i = i0; i < i1; ++i) {
+                T* di = db + i * N;
+                for (std::int64_t j = j0; j < j1; ++j) {
+                    di[j] = sb[j * M + i];
+                }
+            }
+        }
+    });
+}
+""",
+        )
 
     all_copies = [
         {
