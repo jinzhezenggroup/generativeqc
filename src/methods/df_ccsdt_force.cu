@@ -269,13 +269,16 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
   std::size_t tbytes = 0, fbytes = 0;
   auto phase = Clock::now();
   if (trace.enabled()) Trace::label("phase", "triples");
+  const double triples_threshold =
+      descriptor.ccsd_denominator_threshold ? descriptor.ccsd_denominator_threshold : 1e-10;
   if (with_triples) {
     if (forces) {
       auto response = cc::triples::pullback_and_fock_df_cuda(
           o, v, q, p.df_bov.data(), p.df_bvv.data(), p.ovoo.data(), p.ovov.data(), p.fov.data(),
           state.solved.t1.data(), state.solved.t2.data(), state.eps_o.data(), state.eps_v.data(),
-          1e-10, budget, device, difference(base, borrowed), 0, 3, parallel_gap_reduction,
-          request_triples_gap_cotangents, fused_triples_scalar_response, admitted_triples_w);
+          triples_threshold, budget, device, difference(base, borrowed), 0, 3,
+          parallel_gap_reduction, request_triples_gap_cotangents, fused_triples_scalar_response,
+          admitted_triples_w);
       t = std::move(response.pullback);
       result.triples_fock = std::move(response.fock);
       result.triples = t.diagnostic;
@@ -295,7 +298,7 @@ static DFCCSDTResult run_df_ccsdt_native_attempt(
       result.triples = cc::triples::evaluate_df_cuda(
           o, v, q, p.df_bov.data(), p.df_bvv.data(), p.ovoo.data(), p.ovov.data(), p.fov.data(),
           state.solved.t1.data(), state.solved.t2.data(), state.eps_o.data(), state.eps_v.data(),
-          1e-10, difference(budget, base), device, 3, admitted_triples_w);
+          triples_threshold, difference(budget, base), device, 3, admitted_triples_w);
       result.numeric_capacity_bytes = std::max(result.numeric_capacity_bytes,
                                                checked_add(base, result.triples.workspace_bytes));
     }

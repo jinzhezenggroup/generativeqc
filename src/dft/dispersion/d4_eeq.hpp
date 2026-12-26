@@ -320,8 +320,9 @@ GENERATIVEQC_D4_EEQ_HD inline D4Status factor_charge_system(int atoms, const std
   for (int atom = 0; atom < atoms; ++atom) raw_cn[atom] = 0;
   for (std::size_t index = 0; index < static_cast<std::size_t>(extent) * extent; ++index)
     lu[index] = 0;
-  const auto status = eeq_stage::assemble(atoms, numbers, xyz, total_charge, tables,
-                                          {extent, raw_cn, rhs_slope, lu, charges, nullptr});
+  const auto status =
+      eeq_stage::assemble(atoms, numbers, xyz, total_charge, tables,
+                          {extent, raw_cn, rhs_slope, lu, charges, nullptr, nullptr});
   if (status != D4Status::success) return status;
   return lu_factor(lu, extent, pivots) && lu_solve(lu, extent, pivots, charges)
              ? D4Status::success

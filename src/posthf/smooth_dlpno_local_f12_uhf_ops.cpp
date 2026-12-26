@@ -759,25 +759,23 @@ void apply_ump2_linear_op(std::size_t o1, std::size_t o2, std::size_t v1, std::s
           oij[a * v2 + b] = (ea + eps_v2[b]) * tij[a * v2 + b];
         }
       }
-      for (std::size_t k = 0; k < o1; ++k) {
-        const double fik = foo1[i * o1 + k];
-        if (fik == 0.0) continue;
-        const double* tkj = t.data() + (k * o2 + j) * vv;
-        for (std::size_t ab = 0; ab < vv; ++ab) oij[ab] -= fik * tkj[ab];
-      }
-      for (std::size_t l = 0; l < o2; ++l) {
-        const double fjl = foo2[j * o2 + l];
-        if (fjl == 0.0) continue;
-        const double* til = t.data() + (i * o2 + l) * vv;
-        for (std::size_t ab = 0; ab < vv; ++ab) oij[ab] -= fjl * til[ab];
-      }
     }
+  }
+  // -sum_k foo1[i, k] * T[k, j * vv]
+  tensor::cpu_gemm('N', 'N', o1, o2 * vv, o1, foo1.data(), t.data(), out.data(), -1.0, 1.0);
+  // -sum_l foo2[j, l] * T[i, l, vv]
+  for (std::size_t i = 0; i < o1; ++i) {
+    const std::size_t off = i * o2 * vv;
+    tensor::cpu_gemm('N', 'N', o2, vv, o2, foo2.data(), t.data() + off, out.data() + off, -1.0,
+                     1.0);
   }
 }
 
 // Solve L(T) = -rhs (for primal MP2: rhs = source) OR L(X) = rhs (exact symmetric SPD operator,
-// since F_oo is symmetric and eps_v - eig(F_oo) > 0!). Uses Jacobi-preconditioned CG/DIIS,
-// converging in 1 step when F_oo is diagonal and to < 1e-13 in ~5-15 steps when localized.
+// since F_oo is symmetric and eps_v - eig(F_oo) > 0).
+// Uses an exact 0-iteration BLAS3 spectral eigenframe transform whenever F_oo is symmetric and
+// the projected operator matches the full operator (opposite-spin or antisymmetric same-spin RHS),
+// with a BLAS3 Jacobi-preconditioned CG fallback that fails closed if it does not converge.
 std::vector<double> solve_ump2_linear_system(std::size_t o1, std::size_t o2, std::size_t v1,
                                              std::size_t v2, const std::vector<double>& foo1,
                                              const std::vector<double>& foo2,
@@ -797,17 +795,35 @@ std::vector<double> solve_ump2_linear_system(std::size_t o1, std::size_t o2, std
   };
 
   std::vector<double> b(n, 0.0);
-  for (std::size_t k = 0; k < n; ++k) b[k] = negate_rhs ? -rhs[k] : rhs[k];
+  double max_b = 0.0;
+  for (std::size_t k = 0; k < n; ++k) {
+    b[k] = negate_rhs ? -rhs[k] : rhs[k];
+    max_b = std::max(max_b, std::abs(b[k]));
+  }
   zero_diag_occ(b);
+  if (max_b == 0.0) return x;
 
-  // Check if F_oo is diagonal (fast 1-step exact solve).
+  // Check if F_oo is diagonal (fast 1-step exact solve) and symmetric.
   bool offdiag_nonzero = false;
-  for (std::size_t i = 0; i < o1 && !offdiag_nonzero; ++i)
-    for (std::size_t k = 0; k < o1; ++k)
+  bool foo_symmetric = true;
+  for (std::size_t i = 0; i < o1; ++i) {
+    for (std::size_t k = 0; k < o1; ++k) {
       if (i != k && std::abs(foo1[i * o1 + k]) > 1.0e-15) offdiag_nonzero = true;
-  for (std::size_t j = 0; j < o2 && !offdiag_nonzero; ++j)
-    for (std::size_t l = 0; l < o2; ++l)
+      if (std::abs(foo1[i * o1 + k] - foo1[k * o1 + i]) >
+          1.0e-12 * std::max(1.0, std::abs(foo1[i * o1 + k]))) {
+        foo_symmetric = false;
+      }
+    }
+  }
+  for (std::size_t j = 0; j < o2; ++j) {
+    for (std::size_t l = 0; l < o2; ++l) {
       if (j != l && std::abs(foo2[j * o2 + l]) > 1.0e-15) offdiag_nonzero = true;
+      if (std::abs(foo2[j * o2 + l] - foo2[l * o2 + j]) >
+          1.0e-12 * std::max(1.0, std::abs(foo2[j * o2 + l]))) {
+        foo_symmetric = false;
+      }
+    }
+  }
 
   auto apply_inv_diag = [&](const std::vector<double>& r_in, std::vector<double>& z_out) {
     z_out.assign(n, 0.0);
@@ -822,6 +838,10 @@ std::vector<double> solve_ump2_linear_system(std::size_t o1, std::size_t o2, std
           const double ea = eps_v1[a];
           for (std::size_t b = 0; b < v2; ++b) {
             const double gap = ea + eps_v2[b] - fii - fjj;
+            if (!std::isfinite(gap) || std::abs(gap) <= 1.0e-15) {
+              throw std::runtime_error(
+                  "solve_ump2_linear_system: singular or non-finite orbital energy denominator");
+            }
             zij[a * v2 + b] = rij[a * v2 + b] / gap;
           }
         }
@@ -829,10 +849,99 @@ std::vector<double> solve_ump2_linear_system(std::size_t o1, std::size_t o2, std
     }
   };
 
-  apply_inv_diag(b, x);
-  if (!offdiag_nonzero) return x;
+  if (!offdiag_nonzero) {
+    apply_inv_diag(b, x);
+    return x;
+  }
 
-  // Jacobi-preconditioned Conjugate Gradient (operator L is SPD on the active space).
+  // Exact 0-iteration spectral eigenframe solve:
+  // Valid when F_oo is symmetric and either opposite-spin or same-spin with an
+  // antisymmetric RHS (where orthogonal transforms preserve X[i,i]=0 identically).
+  bool spectral_admissible = foo_symmetric;
+  if (spectral_admissible && same_spin_antisym) {
+    if (o1 != o2 || v1 != v2) {
+      spectral_admissible = false;
+    } else {
+      const double asym_tol = 1.0e-13 * std::max(1.0, max_b);
+      for (std::size_t i = 0; i < o1 && spectral_admissible; ++i) {
+        for (std::size_t j = i + 1; j < o2 && spectral_admissible; ++j) {
+          const double* bij = b.data() + (i * o2 + j) * vv;
+          const double* bji = b.data() + (j * o2 + i) * vv;
+          for (std::size_t ab = 0; ab < vv; ++ab) {
+            if (std::abs(bij[ab] + bji[ab]) > asym_tol) {
+              spectral_admissible = false;
+              break;
+            }
+          }
+        }
+      }
+      for (std::size_t k = 0; k < foo1.size() && spectral_admissible; ++k) {
+        if (std::abs(foo1[k] - foo2[k]) > 1.0e-12 * std::max(1.0, std::abs(foo1[k]))) {
+          spectral_admissible = false;
+        }
+      }
+    }
+  }
+
+  if (spectral_admissible) {
+    const auto eig1 = tensor::cpu_symmetric_eigen(foo1, o1);
+    const auto eig2 = (o1 == o2 && foo1 == foo2) ? eig1 : tensor::cpu_symmetric_eigen(foo2, o2);
+    bool gaps_ok = true;
+    for (std::size_t m = 0; m < o1 && gaps_ok; ++m) {
+      for (std::size_t n_idx = 0; n_idx < o2 && gaps_ok; ++n_idx) {
+        if (same_spin_antisym && m == n_idx) continue;
+        const double e_mn = eig1.values[m] + eig2.values[n_idx];
+        for (std::size_t a = 0; a < v1 && gaps_ok; ++a) {
+          for (std::size_t b_idx = 0; b_idx < v2; ++b_idx) {
+            const double gap = eps_v1[a] + eps_v2[b_idx] - e_mn;
+            if (!std::isfinite(gap) || std::abs(gap) <= 1.0e-14) {
+              gaps_ok = false;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (gaps_ok) {
+      std::vector<double> tmp1(n, 0.0);
+      std::vector<double> b_can(n, 0.0);
+      tensor::cpu_gemm('T', 'N', o1, o2 * vv, o1, eig1.vectors.data(), b.data(), tmp1.data(), 1.0,
+                       0.0);
+      for (std::size_t m = 0; m < o1; ++m) {
+        const std::size_t off = m * o2 * vv;
+        tensor::cpu_gemm('T', 'N', o2, vv, o2, eig2.vectors.data(), tmp1.data() + off,
+                         b_can.data() + off, 1.0, 0.0);
+      }
+      for (std::size_t m = 0; m < o1; ++m) {
+        for (std::size_t n_idx = 0; n_idx < o2; ++n_idx) {
+          double* slice = b_can.data() + (m * o2 + n_idx) * vv;
+          if (same_spin_antisym && m == n_idx) {
+            std::fill_n(slice, vv, 0.0);
+            continue;
+          }
+          const double e_mn = eig1.values[m] + eig2.values[n_idx];
+          for (std::size_t a = 0; a < v1; ++a) {
+            const double ea = eps_v1[a];
+            for (std::size_t b_idx = 0; b_idx < v2; ++b_idx) {
+              slice[a * v2 + b_idx] /= (ea + eps_v2[b_idx] - e_mn);
+            }
+          }
+        }
+      }
+      for (std::size_t m = 0; m < o1; ++m) {
+        const std::size_t off = m * o2 * vv;
+        tensor::cpu_gemm('N', 'N', o2, vv, o2, eig2.vectors.data(), b_can.data() + off,
+                         tmp1.data() + off, 1.0, 0.0);
+      }
+      tensor::cpu_gemm('N', 'N', o1, o2 * vv, o1, eig1.vectors.data(), tmp1.data(), x.data(), 1.0,
+                       0.0);
+      zero_diag_occ(x);
+      return x;
+    }
+  }
+
+  // Fallback: Jacobi-preconditioned Conjugate Gradient (operator L is SPD on the active space).
+  apply_inv_diag(b, x);
   std::vector<double> ax, r(n, 0.0), z, p, ap;
   apply_ump2_linear_op(o1, o2, v1, v2, foo1, foo2, eps_v1, eps_v2, x, ax);
   zero_diag_occ(ax);
@@ -842,18 +951,19 @@ std::vector<double> solve_ump2_linear_system(std::size_t o1, std::size_t o2, std
     b_norm2 += b[k] * b[k];
     r_norm2 += r[k] * r[k];
   }
-  const double tol2 = 1.0e-28 * std::max(1.0, b_norm2);
+  const double tol2 = 1.0e-26 * std::max(1.0, b_norm2);
   if (r_norm2 <= tol2) return x;
   apply_inv_diag(r, z);
   p = z;
   double rz = 0.0;
   for (std::size_t k = 0; k < n; ++k) rz += r[k] * z[k];
-  for (std::size_t iter = 0; iter < 256; ++iter) {
+  bool converged = false;
+  for (std::size_t iter = 0; iter < 512; ++iter) {
     apply_ump2_linear_op(o1, o2, v1, v2, foo1, foo2, eps_v1, eps_v2, p, ap);
     zero_diag_occ(ap);
     double pap = 0.0;
     for (std::size_t k = 0; k < n; ++k) pap += p[k] * ap[k];
-    if (std::abs(pap) <= 1.0e-300) break;
+    if (!std::isfinite(pap) || std::abs(pap) <= 1.0e-300) break;
     const double alpha = rz / pap;
     r_norm2 = 0.0;
     for (std::size_t k = 0; k < n; ++k) {
@@ -861,13 +971,21 @@ std::vector<double> solve_ump2_linear_system(std::size_t o1, std::size_t o2, std
       r[k] -= alpha * ap[k];
       r_norm2 += r[k] * r[k];
     }
-    if (r_norm2 <= tol2) break;
+    if (std::isfinite(r_norm2) && r_norm2 <= tol2) {
+      converged = true;
+      break;
+    }
     apply_inv_diag(r, z);
     double rz_new = 0.0;
     for (std::size_t k = 0; k < n; ++k) rz_new += r[k] * z[k];
+    if (!std::isfinite(rz_new) || std::abs(rz) <= 1.0e-300) break;
     const double beta = rz_new / rz;
     for (std::size_t k = 0; k < n; ++k) p[k] = z[k] + beta * p[k];
     rz = rz_new;
+  }
+  if (!converged || !std::isfinite(r_norm2) || r_norm2 > tol2) {
+    throw std::runtime_error(
+        "solve_ump2_linear_system: localized UMP2 linear solver failed to converge");
   }
   return x;
 }
@@ -894,19 +1012,15 @@ void pullback_ump2_linear_op_fock(std::size_t o1, std::size_t o2, std::size_t v1
         }
         bar_eps_v1[a] += acc_a;
       }
-      for (std::size_t k = 0; k < o1; ++k) {
-        const double* xkj = x.data() + (k * o2 + j) * vv;
-        double acc = 0.0;
-        for (std::size_t ab = 0; ab < vv; ++ab) acc += by[ab] * xkj[ab];
-        bar_foo1[i * o1 + k] -= acc;
-      }
-      for (std::size_t l = 0; l < o2; ++l) {
-        const double* xil = x.data() + (i * o2 + l) * vv;
-        double acc = 0.0;
-        for (std::size_t ab = 0; ab < vv; ++ab) acc += by[ab] * xil[ab];
-        bar_foo2[j * o2 + l] -= acc;
-      }
     }
+  }
+  // bar_foo1[i, k] -= sum_{j, ab} bar_y[i, j*vv] * x[k, j*vv]
+  tensor::cpu_gemm('N', 'T', o1, o1, o2 * vv, bar_y.data(), x.data(), bar_foo1.data(), -1.0, 1.0);
+  // bar_foo2[j, l] -= sum_{i, ab} bar_y[i, j, ab] * x[i, l, ab]
+  for (std::size_t i = 0; i < o1; ++i) {
+    const std::size_t off = i * o2 * vv;
+    tensor::cpu_gemm('N', 'T', o2, o2, vv, bar_y.data() + off, x.data() + off, bar_foo2.data(),
+                     -1.0, 1.0);
   }
 }
 

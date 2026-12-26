@@ -1096,12 +1096,27 @@ class ArrayApiTracer:
         """Evaluate a uniform 1D piecewise-cubic Hermite spline in TensorIR."""
         x_arr = self._as_vibe(x)
         c_arr = self._as_vibe(coeffs, dtype=x_arr.dtype)
+
+        def _as_fraction(val: float | Fraction, name: str) -> Fraction:
+            if isinstance(val, Fraction):
+                return val
+            if isinstance(val, (int, np.integer)):
+                return Fraction(int(val))
+            if isinstance(val, (float, np.floating)):
+                fval = float(val)
+                if not math.isfinite(fval):
+                    raise ValueError(f"cubic_spline_1d {name} must be finite")
+                return Fraction(fval)
+            raise TypeError(
+                f"cubic_spline_1d {name} must be a float or Fraction, got {type(val).__name__}"
+            )
+
         return SymbolicArray(
             tensor_ir.cubic_spline_1d(
                 x_arr.node,
                 c_arr.node,
-                lower,
-                inv_step,
+                _as_fraction(lower, "lower"),
+                _as_fraction(inv_step, "inv_step"),
                 deriv=deriv,
             )
         )

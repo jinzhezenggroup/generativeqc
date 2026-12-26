@@ -77,6 +77,11 @@ export async function createWebGpuXcResponder({
   let adapterLabel = formatWebGpuAdapterLabel(probe.info);
   let destroyed = false;
   let activePort = null;
+  // Responder-scoped serialization queue and monotonic port generation prevent
+  // concurrent GPU/VRAM mutation across Worker cancel/restart port re-attaches
+  // and stop stale async replies from writing into a reused SharedArrayBuffer.
+  let queue = Promise.resolve();
+  let portGeneration = 0;
 
   const acquireFreshEngine = async () => {
     rijEngine?.destroy();
@@ -165,6 +170,7 @@ export async function createWebGpuXcResponder({
   }
 
   const attachPort = (port, ctrlSab, dataSab) => {
+    const gen = ++portGeneration;
     if (activePort && activePort !== port) {
       try {
         activePort.onmessage = null;
@@ -182,8 +188,10 @@ export async function createWebGpuXcResponder({
     const dataF64 = new Float64Array(dataSab);
     const maxFloats = dataF32.length;
     const maxDoubles = dataF64.length;
-    let queue = Promise.resolve();
     let stagedRootF32 = null;
+
+    // Clear any abandoned PENDING status left by a terminated previous Worker.
+    Atomics.store(ctrlI32, CTRL_STATUS, STATUS_IDLE);
 
     const publishCapabilities = () => {
       let flags = CAP_FLAG_READY;
@@ -193,9 +201,12 @@ export async function createWebGpuXcResponder({
     };
     publishCapabilities();
 
+    const isStale = reqId =>
+      gen !== portGeneration || Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId;
+
     const finishRequest = (reqId, status, {outFloats = 0, errCode = ERR_NONE, energy = 0, electrons = 0, gpuMs = 0} = {}) => {
-      // Guard against writing into the SAB if the caller already timed out and moved on.
-      if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+      // Guard against writing into the SAB if the port was replaced or the caller timed out.
+      if (isStale(reqId)) return;
       ctrlI32[CTRL_OUT_FLOATS] = outFloats;
       ctrlI32[CTRL_ERR_CODE] = errCode;
       ctrlF64[CTRL_ENERGY_F64] = energy;
@@ -206,8 +217,9 @@ export async function createWebGpuXcResponder({
     };
 
     const handleMessage = async msg => {
-      if (!msg || typeof msg.reqId !== "number") return;
+      if (!msg || typeof msg.reqId !== "number" || gen !== portGeneration) return;
       const {op, reqId} = msg;
+      if (isStale(reqId)) return;
       if (destroyed) {
         finishRequest(reqId, STATUS_ERROR, {errCode: ERR_DEVICE_LOST});
         return;
@@ -294,7 +306,7 @@ export async function createWebGpuXcResponder({
             factorB: useFactor ? inputCopy : null,
             nocc: useFactor ? nocc : 0,
           });
-          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          if (isStale(reqId)) return;
           dataF32.set(res.potential, 0);
           finishRequest(reqId, STATUS_OK, {
             outFloats: res.potential.length,
@@ -321,7 +333,7 @@ export async function createWebGpuXcResponder({
             factorB: useFactor ? inputCopy : null,
             nocc: useFactor ? nocc : 0,
           });
-          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          if (isStale(reqId)) return;
           dataF32.set(res.featuresF32, 0);
           finishRequest(reqId, STATUS_OK, {
             outFloats: res.featuresF32.length,
@@ -345,7 +357,7 @@ export async function createWebGpuXcResponder({
             scaleGga: Number.isFinite(scaleGga) ? scaleGga : 1.0,
             scaleTau: Number.isFinite(scaleTau) ? scaleTau : 1.0,
           });
-          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          if (isStale(reqId)) return;
           dataF32.set(res.potential, 0);
           finishRequest(reqId, STATUS_OK, {
             outFloats: res.potential.length,
@@ -374,7 +386,7 @@ export async function createWebGpuXcResponder({
             factorBF64: useFactor ? inputCopy : null,
             nocc: useFactor ? nocc : 0,
           });
-          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          if (isStale(reqId)) return;
           dataF64.set(res.featuresF64, 0);
           finishRequest(reqId, STATUS_OK, {
             outFloats: res.featuresF64.length,
@@ -400,7 +412,7 @@ export async function createWebGpuXcResponder({
             needGrad: Boolean(needGrad),
             needTau: Boolean(needTau),
           });
-          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          if (isStale(reqId)) return;
           dataF64.set(res.potentialF64, 0);
           finishRequest(reqId, STATUS_OK, {
             outFloats: res.potentialF64.length,
@@ -565,7 +577,7 @@ export async function createWebGpuXcResponder({
           }
           const dPairCopy = dataF32.slice(0, nPairs);
           const res = await rijEngine.evalContract(dPairCopy);
-          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          if (isStale(reqId)) return;
           dataF32.set(res.jPairF32, 0);
           finishRequest(reqId, STATUS_OK, {outFloats: res.jPairF32.length, gpuMs: res.elapsedMs});
           return;
@@ -618,7 +630,7 @@ export async function createWebGpuXcResponder({
           }
           const factorsCopy = dataF32.slice(0, inCount);
           const res = await rijEngine.evalExchangeSigned(factorsCopy, rankPos, rankNeg);
-          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          if (isStale(reqId)) return;
           dataF32.set(res.kF32, 0);
           finishRequest(reqId, STATUS_OK, {outFloats: res.kF32.length, gpuMs: res.elapsedMs});
           return;
@@ -648,7 +660,7 @@ export async function createWebGpuXcResponder({
           const derivsCopy = dataF32.slice(dLen, dLen + wLen);
           const ownersCopy = new Uint32Array(dataSab, (dLen + wLen) * 4, npts).slice();
           const res = await engine.evaluateXcForces(densCopy, derivsCopy, ownersCopy, {split: false});
-          if (Atomics.load(ctrlI32, CTRL_REQ_ID) !== reqId) return;
+          if (isStale(reqId)) return;
           dataF64.set(res.gradient, 0);
           finishRequest(reqId, STATUS_OK, {outFloats: res.gradient.length, gpuMs: res.elapsedMs});
           return;
@@ -665,7 +677,7 @@ export async function createWebGpuXcResponder({
     };
 
     port.onmessage = event => {
-      queue = queue.then(() => handleMessage(event.data));
+      queue = queue.then(() => handleMessage(event.data)).catch(() => {});
     };
     port.start?.();
   };
@@ -717,7 +729,9 @@ export function createWebGpuXcSyncClient(port, ctrlSab, dataSab, {
   const dataF64 = new Float64Array(dataSab);
   const maxFloats = dataF32.length;
   const maxDoubles = dataF64.length;
-  let nextReqId = 1;
+  // Continue monotonically from any prior reqId in a reused ctrlSab so a
+  // newly spawned Worker cannot collide with stale in-flight requests.
+  let nextReqId = Math.max(1, Atomics.load(ctrlI32, CTRL_REQ_ID) & 0x3fffffff);
   let closed = false;
   let unhealthy = false;
 

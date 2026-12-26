@@ -4,8 +4,10 @@ import ctypes as ct
 from types import SimpleNamespace
 from typing import Any, NoReturn
 
+import numpy as np
 import pytest
 from generativeqc import Calculator, _native, _native_cpu_hessian
+from generativeqc._api_types import Atom
 from generativeqc_compiler.method import resolve_method
 
 
@@ -65,3 +67,94 @@ def test_preflight_uses_native_total_pair_without_rechecking_individual_links(
     )
     with pytest.raises(NotImplementedError, match="exact total native correction"):
         _native_cpu_hessian.preflight(stub)
+
+
+def test_pbe_d4_rks_native_cpu_hessian_fails_closed_while_orbitals_export(
+    linked_library: ct.CDLL,
+) -> None:
+    """Native CPU Hessian must not silently drop D4 on GENERATIVEQC_METHOD_PBE_D4_RKS."""
+    atoms = (("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4)))
+    norm_atoms = (Atom(1, (0.0, 0.0, 0.0)), Atom(1, (0.0, 0.0, 1.4)))
+    calc = Calculator(
+        method="pbe-d4-rks",
+        basis="sto-3g",
+        device="cpu",
+        density_fitting="none",
+        precision="fp64",
+    )
+    with calc.prepare_batch([atoms]) as batch:
+        batch.execute(strict=True, properties=("energy",))
+        options = _native_cpu_hessian._options(
+            64 << 20, 128 << 20, 64 << 20, 64 << 20, None
+        )
+        expected = (_native.AtomDescriptor * len(norm_atoms))(
+            *(
+                _native.AtomDescriptor(
+                    atomic_number=a.atomic_number,
+                    x=a.position[0],
+                    y=a.position[1],
+                    z=a.position[2],
+                )
+                for a in norm_atoms
+            )
+        )
+        options.expected_atoms = expected
+        options.expected_atom_count = len(norm_atoms)
+        options.expected_charge = 0
+        options.expected_multiplicity = 1
+        pointer = ct.POINTER(ct.c_double)
+        execute = linked_library.generativeqc_ks_hessian_cpu_v1
+        execute.argtypes = [
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.POINTER(_native_cpu_hessian._Options),
+            pointer,
+            ct.c_size_t,
+            pointer,
+            ct.c_size_t,
+            ct.POINTER(_native_cpu_hessian._Receipt),
+        ]
+        execute.restype = ct.c_int
+        output = np.empty((6, 6), dtype=np.float64)
+        receipt = _native_cpu_hessian._Receipt(
+            struct_size=ct.sizeof(_native_cpu_hessian._Receipt),
+            abi_version=_native.ABI_VERSION,
+        )
+        # Direct C-API CPU Hessian call must fail closed rather than silently
+        # returning the bare electronic PBE Hessian without D4 second derivatives.
+        status = execute(
+            batch._batch,
+            0,
+            ct.byref(options),
+            None,
+            0,
+            output.ctypes.data_as(pointer),
+            output.size,
+            ct.byref(receipt),
+        )
+        assert status == _native.STATUS_NOT_IMPLEMENTED
+        with pytest.raises(
+            NotImplementedError, match="CPU Hessian does not support D4"
+        ):
+            _native.check(linked_library, status, context=batch._context)
+        # Electronic orbital export remains unaffected for the same converged batch.
+        orbitals = linked_library.generativeqc_ks_orbitals_cpu_v1
+        orbitals.argtypes = [
+            ct.c_void_p,
+            ct.c_size_t,
+            ct.POINTER(_native_cpu_hessian._Options),
+            pointer,
+            ct.c_size_t,
+            ct.POINTER(_native_cpu_hessian._OrbitalsReceipt),
+        ]
+        orbitals.restype = ct.c_int
+        orb_receipt = _native_cpu_hessian._OrbitalsReceipt(
+            struct_size=ct.sizeof(_native_cpu_hessian._OrbitalsReceipt),
+            abi_version=_native.ABI_VERSION,
+        )
+        assert (
+            orbitals(batch._batch, 0, ct.byref(options), None, 0, ct.byref(orb_receipt))
+            == _native.STATUS_SUCCESS
+        )
+        assert orb_receipt.spins == 1
+        assert orb_receipt.alpha_occupied == 1

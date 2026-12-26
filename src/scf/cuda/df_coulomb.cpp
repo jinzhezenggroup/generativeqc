@@ -288,36 +288,31 @@ generativeqc_status build_coulomb(CudaDensityFittingJkPlan& plan, const double* 
       detail = "host allocation for streamed CUDA DF Coulomb tile failed";
       return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
     }
+    StreamDrainGuard host_tile_drain(plan.stream);
     for (std::size_t system = 0; system < plan.batch_size; ++system) {
       const double* raw =
           plan.streamed_raw_three_center.data() + system * plan.tensor_elements_per_system;
       const double* inverse =
           plan.streamed_inverse_square_roots.data() + system * plan.naux * plan.naux;
       const double* system_density = density + system * plan.matrix_elements;
+      const bool single_pair_tile = plan.matrix_elements <= pair_tile;
       for (std::size_t begin = 0; begin < plan.naux; begin += plan.auxiliary_tile) {
         const std::size_t count = std::min(plan.auxiliary_tile, plan.naux - begin);
         // First accumulate the auxiliary density over bounded AO-pair tiles.
         for (std::size_t pair_begin = 0; pair_begin < plan.matrix_elements;
              pair_begin += pair_tile) {
           const std::size_t pair_count = std::min(pair_tile, plan.matrix_elements - pair_begin);
-          for (std::size_t pair = 0; pair < pair_count; ++pair) {
-            for (std::size_t auxiliary = 0; auxiliary < count; ++auxiliary) {
-              double value = 0.0;
-              for (std::size_t source = 0; source < plan.naux; ++source) {
-                value += raw[(pair_begin + pair) * plan.naux + source] *
-                         inverse[(begin + auxiliary) * plan.naux + source];
-              }
-              // Keep auxiliary contiguous within each pair so the same
-              // staging layout is usable by the streamed contraction kernel.
-              host_tile[pair * count + auxiliary] = value;
-            }
-          }
+          // Keep auxiliary contiguous within each pair:
+          // host_tile[pair, aux] = sum_s raw[pair_begin + pair, s] * inverse[begin + aux, s].
+          gemm_nt_host(pair_count, count, plan.naux, raw + pair_begin * plan.naux,
+                       inverse + begin * plan.naux, host_tile.data());
           const std::size_t tile_bytes = pair_count * count * sizeof(double);
           cuda_error = cudaMemcpyAsync(plan.auxiliary_tile_values, host_tile.data(), tile_bytes,
                                        cudaMemcpyHostToDevice, plan.stream);
           if (cuda_error != cudaSuccess) {
             return cuda_failure(cuda_error, "upload streamed DF Coulomb pair tile", detail);
           }
+          host_tile_drain.arm();
           launch_accumulate_streamed_auxiliary_density_kernel(
               blocks_for(count), kThreads, 0, plan.stream, pair_count, count,
               plan.auxiliary_tile_values, system_density + pair_begin,
@@ -330,30 +325,38 @@ generativeqc_status build_coulomb(CudaDensityFittingJkPlan& plan, const double* 
           if (cuda_error != cudaSuccess) {
             return cuda_failure(cuda_error, "finish streamed DF Coulomb pair tile", detail);
           }
+          host_tile_drain.disarm();
         }
 
         // Revisit the same bounded tiles to form the AO Coulomb output.  AO
         // segments are disjoint, while auxiliary tiles accumulate into the
         // same output through the single stream (so no atomics are needed).
+        if (single_pair_tile) {
+          // The single AO-pair tile for this auxiliary block is already
+          // resident in plan.auxiliary_tile_values from the pass above.
+          launch_build_streamed_coulomb_tile_kernel(
+              blocks_for(plan.matrix_elements), kThreads, 0, plan.stream, plan.matrix_elements,
+              count, plan.auxiliary_tile_values,
+              plan.auxiliary_density + system * plan.naux + begin,
+              plan.coulomb + system * plan.matrix_elements);
+          cuda_error = cudaPeekAtLastError();
+          if (cuda_error != cudaSuccess) {
+            return cuda_failure(cuda_error, "streamed DF Coulomb output tile", detail);
+          }
+          continue;
+        }
         for (std::size_t pair_begin = 0; pair_begin < plan.matrix_elements;
              pair_begin += pair_tile) {
           const std::size_t pair_count = std::min(pair_tile, plan.matrix_elements - pair_begin);
-          for (std::size_t pair = 0; pair < pair_count; ++pair) {
-            for (std::size_t auxiliary = 0; auxiliary < count; ++auxiliary) {
-              double value = 0.0;
-              for (std::size_t source = 0; source < plan.naux; ++source) {
-                value += raw[(pair_begin + pair) * plan.naux + source] *
-                         inverse[(begin + auxiliary) * plan.naux + source];
-              }
-              host_tile[pair * count + auxiliary] = value;
-            }
-          }
+          gemm_nt_host(pair_count, count, plan.naux, raw + pair_begin * plan.naux,
+                       inverse + begin * plan.naux, host_tile.data());
           const std::size_t tile_bytes = pair_count * count * sizeof(double);
           cuda_error = cudaMemcpyAsync(plan.auxiliary_tile_values, host_tile.data(), tile_bytes,
                                        cudaMemcpyHostToDevice, plan.stream);
           if (cuda_error != cudaSuccess) {
             return cuda_failure(cuda_error, "upload streamed DF Coulomb output tile", detail);
           }
+          host_tile_drain.arm();
           launch_build_streamed_coulomb_tile_kernel(
               blocks_for(pair_count), kThreads, 0, plan.stream, pair_count, count,
               plan.auxiliary_tile_values, plan.auxiliary_density + system * plan.naux + begin,
@@ -366,6 +369,7 @@ generativeqc_status build_coulomb(CudaDensityFittingJkPlan& plan, const double* 
           if (cuda_error != cudaSuccess) {
             return cuda_failure(cuda_error, "finish streamed DF Coulomb output tile", detail);
           }
+          host_tile_drain.disarm();
         }
       }
     }

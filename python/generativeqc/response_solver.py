@@ -1576,7 +1576,7 @@ def _block_solve(
     action_seconds = 0.0
     actions = 0
     iterations = 0
-    history = [float(norm) for norm in rhs_norms]
+    history = [[float(norm)] for norm in rhs_norms]
     # The initial zero solution has exactly the RHS norms as its true residual.
     # Every later solution update refreshes this array before any loop exit.
     norms = rhs_norms.copy()
@@ -1598,9 +1598,13 @@ def _block_solve(
 
     while iterations < options.max_iterations:
         q = len(basis)
+        pending = q - last_start
+        if pending == 0:
+            break
+        capacity = max_columns - q
         block = basis[last_start:q]
         images = [apply(vector) for vector in block]
-        h_top = h_top_workspace[:q, : len(block)]
+        h_top = h_top_workspace[:q, :pending]
         h_top.fill(0.0)
         work = []
         ortho_started = time.perf_counter()
@@ -1615,27 +1619,44 @@ def _block_solve(
             work.append(residual)
         # Release image aliases before building the QR and replacement panel.
         images.clear()
+        # Factor all pending residuals without truncation first; only shrink the
+        # active block to `capacity` when the untruncated factor exceeds capacity
+        # so exact-in-span blocks converge in full while partial steps preserve
+        # exact A V_{:q_active} = V_{:q_new} H_{:q_new, :q_active}.
+        block_size = pending
         new_basis, h_bottom = _block_range_factor(
             engine,
             work,
             tolerance=options.breakdown_tolerance,
-            capacity=max_columns - q,
+            capacity=pending,
         )
+        if len(new_basis) > capacity:
+            if capacity == 0:
+                ortho_seconds += time.perf_counter() - ortho_started
+                break
+            block_size = capacity
+            new_basis, h_bottom = _block_range_factor(
+                engine,
+                work[:block_size],
+                tolerance=options.breakdown_tolerance,
+                capacity=capacity,
+            )
         ortho_seconds += time.perf_counter() - ortho_started
+        q_active = last_start + block_size
         keep = len(new_basis)
-        hbar[:q, last_start:q] = h_top
+        hbar[:q, last_start:q_active] = h_top[:, :block_size]
         if keep:
-            hbar[q : q + keep, last_start:q] = h_bottom
+            hbar[q : q + keep, last_start:q_active] = h_bottom
             basis.extend(new_basis)
         q_new = len(basis)
-        projected = hbar[:q_new, :q]
+        projected = hbar[:q_new, :q_active]
         for column in range(nrhs):
             rhs_projected = projected_rhs_workspace[:q_new]
             rhs_projected.fill(0.0)
             rhs_projected[:q_initial] = initial_coefficients[:, column]
             coefficients, *_ = np.linalg.lstsq(projected, rhs_projected, rcond=None)
             solution[column] = engine.combination(
-                engine.zeros(), basis[:q], coefficients, None
+                engine.zeros(), basis[:q_active], coefficients, None
             )
         norms = np.array(
             [
@@ -1643,20 +1664,19 @@ def _block_solve(
                 for value, candidate in zip(b, solution, strict=True)
             ]
         )
-        history = [
-            float(max(old, new)) for old, new in zip(history, norms, strict=True)
-        ]
+        for column, norm in enumerate(norms):
+            history[column].append(float(norm))
         targets = np.maximum(
             options.atol,
             options.rtol * rhs_norms,
         )
+        iterations += keep if keep > 0 else block_size
         if np.all(norms <= targets):
             break
-        if keep == 0:
+        if keep == 0 and q_active == q:
             breakdown = True
             break
-        iterations += keep
-        last_start = q
+        last_start = q_active
     results = []
     # Explicit publication occurs once after iteration. All per-RHS results
     # may share the same immutable basis; no solve/recycle step uses this copy.
@@ -1686,7 +1706,7 @@ def _block_solve(
                 _relative_residual(norm, float(rhs_norms[column])),
                 iterations,
                 reason,
-                tuple(history),
+                tuple(history[column]),
                 actions,
                 0,
                 ortho_seconds,

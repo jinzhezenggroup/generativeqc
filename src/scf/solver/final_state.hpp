@@ -68,7 +68,7 @@ struct FinalStateLimits {
   /** Explicit method-owner budget for physical stationarity and density
    * consistency. Absence preserves strict historical gates. This never
    * relaxes electron trace, idempotency or canonical diagonalization. */
-  std::optional<double> stationarity_tolerance;
+  std::optional<double> stationarity_tolerance{};
   /** A retained force determinant may prove its occupied subspace with a
    * fresh physical-Fock projector instead of requiring lagged DIIS columns
    * to be canonical. Unlike stationary reuse this keeps the maximum/RMS
