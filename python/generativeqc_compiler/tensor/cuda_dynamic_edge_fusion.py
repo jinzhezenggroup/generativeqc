@@ -925,8 +925,14 @@ def emit_factorized_csr_edge_kernels(
     mix_off: int | None,
     fwd_out_dyn_slot: int,
     bwd_in_dyn_slot: int,
+    fp16_channels: bool = False,
 ) -> tuple[str, str, str, str, int]:
     """Emit specialized warp-cooperative ``EdgeWidth=4/8`` CSR forward & backward CUDA kernels.
+
+    When ``fp16_channels=True`` (enabled under ``gemm_precision="fp16"``), repacks the
+    smooth cutoff header (``env`` + radial ``modes``) in exact FP32 ``float4`` while
+    compressing the channel spline coefficients ``g[0..C0-1]`` to 8-byte FP16 ``uint2``
+    (``2x __half2``), cutting L1/L2 spline bandwidth nearly in half with negligible error.
 
     Returns ``(kernel_defs_cu, load_time_stmts, fwd_launch_stmt, bwd_launch_stmt,
     csr_spline_arena_bytes)``.
@@ -950,7 +956,9 @@ def emit_factorized_csr_edge_kernels(
     HDR_W = ((1 + R + EDGE_W - 1) // EDGE_W) * EDGE_W
     C0_PAD = ((C0 + EDGE_W - 1) // EDGE_W) * EDGE_W
     ROW_W = HDR_W + C0_PAD
-    spline_arena_bytes = M * ROW_W * 16
+    HDR_U2 = 2 * HDR_W
+    ROW_U2 = HDR_U2 + C0_PAD
+    spline_arena_bytes = M * ROW_U2 * 8 if fp16_channels else M * ROW_W * 16
     rcut_val = match.lower + float(M) / match.inv_step
     # Conservative +1e-4 A margin guarantees r >= rcut even under FP32 rounding before skipping.
     rcut_skip_sq = (rcut_val + 1.0e-4) ** 2
@@ -969,6 +977,16 @@ def emit_factorized_csr_edge_kernels(
 
     # Number of channels owned by each of the EDGE_W lanes.
     C_PER_LANE = (C0 + EDGE_W - 1) // EDGE_W
+    N1_STRIPES = (C1 + EDGE_W - 1) // EDGE_W
+    # Number of complete 128-bit uint4 dual-channel scalar stripes (k, k+1) in
+    # [N1_STRIPES .. C0 // EDGE_W - 1] when fp16_channels is enabled. Pairing two
+    # adjacent scalar stripes per 16B uint4 halves LDG instructions while keeping
+    # exact FP32 5-FMA Horner evaluation and 16B alignment.
+    SCALAR_PAIRS = (
+        max(0, (C0 // EDGE_W - N1_STRIPES) // 2)
+        if (fp16_channels and CAN_SLOTTED)
+        else 0
+    )
 
     # Offsets inside the flat per-atom moment vector [0..S-1].
     OFF_C0 = 2
@@ -977,50 +995,55 @@ def emit_factorized_csr_edge_kernels(
     OFF_L3 = OFF_L2 + 5 * C2
     OFF_L4 = OFF_L3 + 7 * C3
 
-    code = f"""
-// === Compiler-Generated Factorized CSR EdgeMapReduce / EdgeAdjoint (EdgeWidth={EDGE_W}) ===
-// Derived from TensorIR cubic_spline_1d + 2D runtime_indexed_select + scatter_add:
-//   M={M}, W={W}, P={P}, C0={C0}, degree_channels={list(match.degree_channels)}, R={R}, S={S}
-
-namespace {prefix}csr_edge {{
-
-static constexpr int kEdgeW = {EDGE_W};
-static constexpr int kSubPerWarp = {SUB_PER_WARP};
-static constexpr int kLaneShift = {LANE_SHIFT};
-static constexpr int kLaneMask = {LANE_MASK};
-static constexpr unsigned kSubMaskBase = {SUB_MASK_BASE}u;
-static constexpr int kM = {M};
-static constexpr int kW = {W};
-static constexpr int kHdrW = {HDR_W};
-static constexpr int kRowW = {ROW_W};
-static constexpr int kP = {P};
-static constexpr int kC0 = {C0};
-static constexpr int kC1 = {C1};
-static constexpr int kC2 = {C2};
-static constexpr int kC3 = {C3};
-static constexpr int kC4 = {C4};
-static constexpr int kR = {R};
-static constexpr int kS = {S};
-static constexpr int kLmax = {LMAX};
-static constexpr int kOffC0 = {OFF_C0};
-static constexpr int kOffL1 = {OFF_L1};
-static constexpr int kOffL2 = {OFF_L2};
-static constexpr int kOffL3 = {OFF_L3};
-static constexpr int kOffL4 = {OFF_L4};
-static constexpr int kCPerLane = {C_PER_LANE};
-static constexpr int kCanSlotted = {1 if CAN_SLOTTED else 0};
-static constexpr float kLower = {match.lower:.10e}f;
-static constexpr float kInvH = {match.inv_step:.10e}f;
-static constexpr float kRcut = kLower + static_cast<float>(kM) / kInvH;
-static constexpr float kRcutSq = kRcut * kRcut;
-static constexpr float kEpsSq = {match.eps_sq:.10e}f;
-static constexpr double kForceScale = 268435456.0; // 2^28 fixed-point force scatter
-
-// Load-time repack of (M, W) spline table into EDGE_W-aligned (M, kRowW) float4 layout:
-//   col 0        = env
-//   col 1..kR    = radial modes (same header cache line as env when kR < kEdgeW)
-//   col kHdrW..  = channels g[0..kC0-1] (128B-aligned for kEdgeW=8 / 64B for kEdgeW=4)
-__global__ void __launch_bounds__(256) {prefix}repack_csr_spline_kernel(
+    spl_ptr_ty = "uint2" if fp16_channels else "float4"
+    repack_kernel_cu = (
+        f"""__global__ void __launch_bounds__(256) {prefix}repack_csr_spline_kernel(
+    const float4* __restrict__ src,
+    uint2* __restrict__ dst) {{
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  constexpr int kTotal = kM * kRowW;
+  if (idx >= kTotal) return;
+  const int s = idx / kRowW;
+  const int col = idx - s * kRowW;
+  const float4* __restrict__ srow = src + static_cast<size_t>(s) * kW;
+  uint2* __restrict__ drow = dst + static_cast<size_t>(s) * kRowU2;
+  if (col < kHdrW) {{
+    float4 v = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (col == 0) v = srow[0];
+    else if (col <= kR) v = srow[1 + kC0 + (col - 1)];
+    reinterpret_cast<float4*>(drow)[col] = v;
+  }} else if (col < kHdrW + kC0) {{
+    const int c = col - kHdrW;
+    const int k = c / kEdgeW;
+    const int l = c - k * kEdgeW;
+    if constexpr (kScalarPairs > 0) {{
+      if (k >= kN1Static && k < kN1Static + 2 * kScalarPairs) {{
+        // Pre-transpose pair (k, k+1) into one 16-byte uint4 (4x __half2: a0, a1, a2, a3).
+        if (((k - kN1Static) & 1) == 0) {{
+          const float4 v0 = srow[1 + c];
+          const float4 v1 = srow[1 + c + kEdgeW];
+          uint4 q;
+          *reinterpret_cast<__half2*>(&q.x) = __float22half2_rn(make_float2(v0.x, v1.x));
+          *reinterpret_cast<__half2*>(&q.y) = __float22half2_rn(make_float2(v0.y, v1.y));
+          *reinterpret_cast<__half2*>(&q.z) = __float22half2_rn(make_float2(v0.z, v1.z));
+          *reinterpret_cast<__half2*>(&q.w) = __float22half2_rn(make_float2(v0.w, v1.w));
+          const int pi = (k - kN1Static) >> 1;
+          reinterpret_cast<uint4*>(drow + kHdrU2 + kN1Static * kEdgeW)[pi * kEdgeW + l] = q;
+        }}
+        return;
+      }}
+    }}
+    const float4 v = srow[1 + c];
+    uint2 h;
+    *reinterpret_cast<__half2*>(&h.x) = __float22half2_rn(make_float2(v.x, v.y));
+    *reinterpret_cast<__half2*>(&h.y) = __float22half2_rn(make_float2(v.z, v.w));
+    drow[kHdrU2 + c] = h;
+  }} else {{
+    drow[kHdrU2 + (col - kHdrW)] = make_uint2(0u, 0u);
+  }}
+}}"""
+        if fp16_channels
+        else f"""__global__ void __launch_bounds__(256) {prefix}repack_csr_spline_kernel(
     const float4* __restrict__ src,
     float4* __restrict__ dst) {{
   const int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1038,15 +1061,236 @@ __global__ void __launch_bounds__(256) {prefix}repack_csr_spline_kernel(
     v = srow[1 + (col - kHdrW)];
   }}
   dst[idx] = v;
-}}
+}}"""
+    )
+    row_sp_setup = (
+        "const uint2* __restrict__ row_sp_u2 = spline_tbl + static_cast<size_t>(s_idx) * kRowU2;\n"
+        "    const float4* __restrict__ row_sp = reinterpret_cast<const float4*>(row_sp_u2);\n"
+        "    const uint2* __restrict__ row_ch = row_sp_u2 + kHdrU2;"
+        if fp16_channels
+        else "const float4* __restrict__ row_sp = spline_tbl + static_cast<size_t>(s_idx) * kRowW;\n"
+        "    const float4* __restrict__ row_ch = row_sp + kHdrW;"
+    )
+    ch_eval_fwd = (
+        "eval_cubic_h(load_ch_u2(row_ch, c), dt)"
+        if fp16_channels
+        else "eval_cubic(__ldg(row_ch + c), dt)"
+    )
+    ch_eval_pair_bwd = (
+        "const uint2 cg = load_ch_u2(row_ch, c);\n        float g, dg;\n        eval_cubic_pair_h(cg, dt, g, dg);"
+        if fp16_channels
+        else "const float4 cg = __ldg(row_ch + c);\n        float g, dg;\n        eval_cubic_pair(cg, dt, g, dg);"
+    )
+    fwd_phase_b_body = (
+        """      if constexpr (kScalarPairs > 0) {
+        const uint4* __restrict__ row_p = reinterpret_cast<const uint4*>(row_ch + kN1 * kEdgeW);
+#pragma unroll
+        for (int pi = 0; pi < kScalarPairs; ++pi) {
+          const uint4 q = __ldg(row_p + pi * kEdgeW + l8);
+          float g0, g1;
+          eval_cubic_pair2_h(q, dt, g0, g1);
+#pragma unroll
+          for (int p = 0; p < kSlotP; ++p) {
+            if (p_slot == p) {
+              slot_g[p][2 * pi] = fmaf(env, g0, slot_g[p][2 * pi]);
+              slot_g[p][2 * pi + 1] = fmaf(env, g1, slot_g[p][2 * pi + 1]);
+            }
+          }
+        }
+      }
+#pragma unroll
+      for (int k = kN1 + 2 * kScalarPairs; k < kCPerLane; ++k) {
+        const int c = l8 + k * kEdgeW;
+        if (c >= kC0) break;
+        const float g = eval_cubic_h(__ldg(row_ch + c), dt);
+#pragma unroll
+        for (int p = 0; p < kSlotP; ++p) {
+          if (p_slot == p) {
+            slot_g[p][k - kN1] = fmaf(env, g, slot_g[p][k - kN1]);
+          }
+        }
+      }"""
+        if fp16_channels
+        else """#pragma unroll
+      for (int k = kN1; k < kCPerLane; ++k) {
+        const int c = l8 + k * kEdgeW;
+        if (c >= kC0) break;
+        const float g = eval_cubic(__ldg(row_ch + c), dt);
+#pragma unroll
+        for (int p = 0; p < kSlotP; ++p) {
+          if (p_slot == p) {
+            slot_g[p][k - kN1] = fmaf(env, g, slot_g[p][k - kN1]);
+          }
+        }
+      }"""
+    )
+    bwd_phase_a_body = (
+        """      if constexpr (kScalarPairs > 0) {
+        const uint4* __restrict__ row_p = reinterpret_cast<const uint4*>(row_ch + kN1 * kEdgeW);
+        const float* __restrict__ bs_p = &sm_bs[warp_in_blk][p_slot * (kC0 - kC1) + l8];
+#pragma unroll
+        for (int pi = 0; pi < kScalarPairs; ++pi) {
+          const uint4 q = __ldg(row_p + pi * kEdgeW + l8);
+          float g0, dg0, g1, dg1;
+          eval_cubic_vd_pair2_h(q, dt, g0, dg0, g1, dg1);
+          const float bs0 = bs_p[(2 * pi) * kEdgeW];
+          const float bs1 = bs_p[(2 * pi + 1) * kEdgeW];
+          d_env = fmaf(bs0, g0, fmaf(bs1, g1, d_env));
+          d_r_s = fmaf(bs0, dg0, fmaf(bs1, dg1, d_r_s));
+        }
+      }
+#pragma unroll
+      for (int k = kN1 + 2 * kScalarPairs; k < kCPerLane; ++k) {
+        const int c = l8 + k * kEdgeW;
+        if (c >= kC0) break;
+        const uint2 cg = __ldg(row_ch + c);
+        float g, dg;
+        eval_cubic_pair_h(cg, dt, g, dg);
+        const float bs_c = sm_bs[warp_in_blk][p_slot * (kC0 - kC1) + (c - kC1)];
+        d_env = fmaf(bs_c, g, d_env);
+        d_r_s = fmaf(bs_c, dg, d_r_s);
+      }"""
+        if fp16_channels
+        else """#pragma unroll
+      for (int k = kN1; k < kCPerLane; ++k) {
+        const int c = l8 + k * kEdgeW;
+        if (c >= kC0) break;
+        const float4 cg = __ldg(row_ch + c);
+        float g, dg;
+        eval_cubic_pair(cg, dt, g, dg);
+        const float bs_c = sm_bs[warp_in_blk][p_slot * (kC0 - kC1) + (c - kC1)];
+        d_env = fmaf(bs_c, g, d_env);
+        d_r_s = fmaf(bs_c, dg, d_r_s);
+      }"""
+    )
+
+    code = f"""
+// === Compiler-Generated Factorized CSR EdgeMapReduce / EdgeAdjoint (EdgeWidth={EDGE_W}) ===
+// Derived from TensorIR cubic_spline_1d + 2D runtime_indexed_select + scatter_add:
+//   M={M}, W={W}, P={P}, C0={C0}, degree_channels={list(match.degree_channels)}, R={R}, S={S}
+
+namespace {prefix}csr_edge {{
+
+static constexpr int kEdgeW = {EDGE_W};
+static constexpr int kSubPerWarp = {SUB_PER_WARP};
+static constexpr int kLaneShift = {LANE_SHIFT};
+static constexpr int kLaneMask = {LANE_MASK};
+static constexpr unsigned kSubMaskBase = {SUB_MASK_BASE}u;
+static constexpr int kM = {M};
+static constexpr int kW = {W};
+static constexpr int kHdrW = {HDR_W};
+static constexpr int kRowW = {ROW_W};
+static constexpr int kHdrU2 = {HDR_U2};
+static constexpr int kRowU2 = {ROW_U2};
+static constexpr int kP = {P};
+static constexpr int kC0 = {C0};
+static constexpr int kC1 = {C1};
+static constexpr int kC2 = {C2};
+static constexpr int kC3 = {C3};
+static constexpr int kC4 = {C4};
+static constexpr int kR = {R};
+static constexpr int kS = {S};
+static constexpr int kLmax = {LMAX};
+static constexpr int kOffC0 = {OFF_C0};
+static constexpr int kOffL1 = {OFF_L1};
+static constexpr int kOffL2 = {OFF_L2};
+static constexpr int kOffL3 = {OFF_L3};
+static constexpr int kOffL4 = {OFF_L4};
+static constexpr int kCPerLane = {C_PER_LANE};
+static constexpr int kN1Static = {N1_STRIPES};
+static constexpr int kScalarPairs = {SCALAR_PAIRS};
+static constexpr int kCanSlotted = {1 if CAN_SLOTTED else 0};
+static constexpr float kLower = {match.lower:.10e}f;
+static constexpr float kInvH = {match.inv_step:.10e}f;
+static constexpr float kRcut = kLower + static_cast<float>(kM) / kInvH;
+static constexpr float kRcutSq = kRcut * kRcut;
+static constexpr float kEpsSq = {match.eps_sq:.10e}f;
+static constexpr double kForceScale = 268435456.0; // 2^28 fixed-point force scatter
+
+// Load-time repack of (M, W) spline table into EDGE_W-aligned layout:
+//   col 0        = env (exact FP32)
+//   col 1..kR    = radial modes (exact FP32, shared header cache line when kR < kEdgeW)
+//   col kHdrW..  = channels g[0..kC0-1] (FP32 float4 or compact 8B FP16 uint2)
+{repack_kernel_cu}
 
 __device__ __forceinline__ float eval_cubic(float4 c, float dt) {{
   return fmaf(dt, fmaf(dt, fmaf(dt, c.w, c.z), c.y), c.x);
 }}
 
-// Raw spline derivative wrt u (caller scales d_r once by in_bounds ? kInvH : 0.0f).
-__device__ __forceinline__ float eval_cubic_d1_raw(float4 c, float dt) {{
-  return fmaf(dt, fmaf(3.0f * c.w, dt, 2.0f * c.z), c.y);
+// Exact 5-FMA Horner simultaneous value + raw u-derivative evaluation (saves 2 ops/ch vs separate).
+__device__ __forceinline__ void eval_cubic_pair(float4 c, float dt, float& g, float& dg) {{
+  const float p = fmaf(c.w, dt, c.z);
+  const float q = fmaf(p, dt, c.y);
+  g = fmaf(q, dt, c.x);
+  dg = fmaf(fmaf(c.w, dt, p), dt, q);
+}}
+
+__device__ __forceinline__ float eval_cubic_h(uint2 h, float dt) {{
+  const float2 c01 = __half22float2(*reinterpret_cast<const __half2*>(&h.x));
+  const float2 c23 = __half22float2(*reinterpret_cast<const __half2*>(&h.y));
+  return fmaf(dt, fmaf(dt, fmaf(dt, c23.y, c23.x), c01.y), c01.x);
+}}
+
+__device__ __forceinline__ void eval_cubic_pair_h(uint2 h, float dt, float& g, float& dg) {{
+  const float2 c01 = __half22float2(*reinterpret_cast<const __half2*>(&h.x));
+  const float2 c23 = __half22float2(*reinterpret_cast<const __half2*>(&h.y));
+  const float p = fmaf(c23.y, dt, c23.x);
+  const float q = fmaf(p, dt, c01.y);
+  g = fmaf(q, dt, c01.x);
+  dg = fmaf(fmaf(c23.y, dt, p), dt, q);
+}}
+
+// Decode one channel from row_ch for the kActP==0 unslotted fallback path,
+// transparently handling pre-transposed uint4 scalar stripe pairs.
+__device__ __forceinline__ uint2 load_ch_u2(const uint2* __restrict__ row_ch, int c) {{
+  if constexpr (kScalarPairs > 0) {{
+    const int k = c / kEdgeW;
+    if (k >= kN1Static && k < kN1Static + 2 * kScalarPairs) {{
+      const int l = c - k * kEdgeW;
+      const int rel = k - kN1Static;
+      const int pi = rel >> 1;
+      const uint4 q = __ldg(reinterpret_cast<const uint4*>(row_ch + kN1Static * kEdgeW) + pi * kEdgeW + l);
+      const __half2 a0 = *reinterpret_cast<const __half2*>(&q.x);
+      const __half2 a1 = *reinterpret_cast<const __half2*>(&q.y);
+      const __half2 a2 = *reinterpret_cast<const __half2*>(&q.z);
+      const __half2 a3 = *reinterpret_cast<const __half2*>(&q.w);
+      uint2 out;
+      if ((rel & 1) == 0) {{
+        *reinterpret_cast<__half2*>(&out.x) = __lows2half2(a0, a1);
+        *reinterpret_cast<__half2*>(&out.y) = __lows2half2(a2, a3);
+      }} else {{
+        *reinterpret_cast<__half2*>(&out.x) = __highs2half2(a0, a1);
+        *reinterpret_cast<__half2*>(&out.y) = __highs2half2(a2, a3);
+      }}
+      return out;
+    }}
+  }}
+  return __ldg(row_ch + c);
+}}
+
+// Exact FP32 Horner evaluation of 2 pre-transposed FP16 cubic channels from 1 uint4 load.
+__device__ __forceinline__ void eval_cubic_pair2_h(uint4 q, float dt, float& g0, float& g1) {{
+  const float2 a0 = __half22float2(*reinterpret_cast<const __half2*>(&q.x));
+  const float2 a1 = __half22float2(*reinterpret_cast<const __half2*>(&q.y));
+  const float2 a2 = __half22float2(*reinterpret_cast<const __half2*>(&q.z));
+  const float2 a3 = __half22float2(*reinterpret_cast<const __half2*>(&q.w));
+  g0 = fmaf(dt, fmaf(dt, fmaf(dt, a3.x, a2.x), a1.x), a0.x);
+  g1 = fmaf(dt, fmaf(dt, fmaf(dt, a3.y, a2.y), a1.y), a0.y);
+}}
+
+// Exact FP32 5-FMA Horner value + derivative for 2 pre-transposed FP16 channels from 1 uint4 load.
+__device__ __forceinline__ void eval_cubic_vd_pair2_h(
+    uint4 q, float dt, float& g0, float& dg0, float& g1, float& dg1) {{
+  const float2 a0 = __half22float2(*reinterpret_cast<const __half2*>(&q.x));
+  const float2 a1 = __half22float2(*reinterpret_cast<const __half2*>(&q.y));
+  const float2 a2 = __half22float2(*reinterpret_cast<const __half2*>(&q.z));
+  const float2 a3 = __half22float2(*reinterpret_cast<const __half2*>(&q.w));
+  const float p0 = fmaf(a3.x, dt, a2.x), q0 = fmaf(p0, dt, a1.x);
+  g0 = fmaf(q0, dt, a0.x);
+  dg0 = fmaf(fmaf(a3.x, dt, p0), dt, q0);
+  const float p1 = fmaf(a3.y, dt, a2.y), q1 = fmaf(p1, dt, a1.y);
+  g1 = fmaf(q1, dt, a0.y);
+  dg1 = fmaf(fmaf(a3.y, dt, p1), dt, q1);
 }}
 
 __device__ __forceinline__ void eval_harmonics(
@@ -1212,7 +1456,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
     const float* __restrict__ edge_vec,
     const int32_t* __restrict__ dst_type,
     const int32_t* __restrict__ src_type_e,
-    const float4* __restrict__ spline_tbl,
+    const {spl_ptr_ty}* __restrict__ spline_tbl,
     const float* __restrict__ scale_tbl,
     const float* __restrict__ shift_tbl,
     const float* __restrict__ mix_tbl,
@@ -1356,7 +1600,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
     if (s_idx >= kM) s_idx = kM - 1;
     if (s_idx < 0) s_idx = 0;
     const float dt = u_c - static_cast<float>(s_idx);
-    const float4* __restrict__ row_sp = spline_tbl + static_cast<size_t>(s_idx) * kRowW;
+    {row_sp_setup}
 
     float env;
     float modes[kR > 0 ? kR : 1];
@@ -1415,7 +1659,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
     if constexpr (kUseSlotted && kN1 == 1 && kLmax <= 3) {{
       const int c = l8;
       if (c < kC1) {{
-        const float g = eval_cubic(__ldg(row_sp + kHdrW + c), dt);
+        const float g = {ch_eval_fwd};
         float val;
         if constexpr (kHoistDirW) {{
           val = fmaf(sm_dir_sc[warp_in_blk][p_slot][c], g, sm_dir_sh[warp_in_blk][p_slot][c]);
@@ -1457,8 +1701,8 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
             constexpr float kSqrt15 = 3.872983346207417f;
             constexpr float kSqrt3_8 = 0.6123724356957945f;
             const float x2 = ux * ux, y2 = uy * uy, z2 = uz * uz;
-            const float s2 = x2 + y2 + z2;
-            const float f5z = 5.0f * z2 - s2;
+            const float s2 = 1.0f;
+            const float f5z = fmaf(5.0f, z2, -1.0f);
             acc_l3[0][0] = fmaf(a_dir, kSqrt5_8 * uy * (3.0f * x2 - y2), acc_l3[0][0]);
             acc_l3[0][1] = fmaf(a_dir, kSqrt15 * ux * uy * uz, acc_l3[0][1]);
             acc_l3[0][2] = fmaf(a_dir, kSqrt3_8 * uy * f5z, acc_l3[0][2]);
@@ -1510,7 +1754,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
       for (int k = 0; k < (kUseSlotted ? kN1 : kCPerLane); ++k) {{
         const int c = l8 + k * kEdgeW;
         if (c >= kC0) break;
-        const float g = eval_cubic(__ldg(row_sp + kHdrW + c), dt);
+        const float g = {ch_eval_fwd};
         float val = fmaf(__ldg(scale_tbl + pair_base + c), g, __ldg(shift_tbl + pair_base + c));
         if constexpr (kR > 0) {{
           const float* __restrict__ mp = mix_tbl + (pair_base + c) * kR;
@@ -1544,18 +1788,7 @@ __global__ void __launch_bounds__(128, 6) {prefix}csr_edge_fwd_kernel(
     }}
     // Phase B: scalar-only channels (c >= kC1) with ZERO directional registers live!
     if constexpr (kUseSlotted) {{
-#pragma unroll
-      for (int k = kN1; k < kCPerLane; ++k) {{
-        const int c = l8 + k * kEdgeW;
-        if (c >= kC0) break;
-        const float g = eval_cubic(__ldg(row_sp + kHdrW + c), dt);
-#pragma unroll
-        for (int p = 0; p < kSlotP; ++p) {{
-          if (p_slot == p) {{
-            slot_g[p][k - kN1] = fmaf(env, g, slot_g[p][k - kN1]);
-          }}
-        }}
-      }}
+{fwd_phase_b_body}
     }}
   }}
 
@@ -1677,7 +1910,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     const float* __restrict__ edge_vec,
     const int32_t* __restrict__ dst_type,
     const int32_t* __restrict__ src_type_e,
-    const float4* __restrict__ spline_tbl,
+    const {spl_ptr_ty}* __restrict__ spline_tbl,
     const float* __restrict__ scale_tbl,
     const float* __restrict__ shift_tbl,
     const float* __restrict__ mix_tbl,
@@ -1830,22 +2063,20 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     if (s_idx >= kM) s_idx = kM - 1;
     if (s_idx < 0) s_idx = 0;
     const float dt = u_c - static_cast<float>(s_idx);
-    const float4* __restrict__ row_sp = spline_tbl + static_cast<size_t>(s_idx) * kRowW;
+    {row_sp_setup}
 
     float env, denv;
     float modes[kR > 0 ? kR : 1];
     float dmodes[kR > 0 ? kR : 1];
     if constexpr (kR == 0) {{
       const float4 c_env = __ldg(row_sp + 0);
-      env = eval_cubic(c_env, dt);
-      denv = eval_cubic_d1_raw(c_env, dt);
+      eval_cubic_pair(c_env, dt, env, denv);
       if (env == 0.0f && (!in_b || denv == 0.0f)) continue;
     }} else if constexpr (kR < kEdgeW) {{
       float hdr_v = 0.0f, hdr_dv = 0.0f;
       if (l8 <= kR) {{
         const float4 ch = __ldg(row_sp + l8);
-        hdr_v = eval_cubic(ch, dt);
-        hdr_dv = eval_cubic_d1_raw(ch, dt);
+        eval_cubic_pair(ch, dt, hdr_v, hdr_dv);
       }}
       env = __shfl_sync(sub_mask, hdr_v, 0, kEdgeW);
       denv = __shfl_sync(sub_mask, hdr_dv, 0, kEdgeW);
@@ -1857,14 +2088,12 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
       }}
     }} else {{
       const float4 c_env = __ldg(row_sp + 0);
-      env = eval_cubic(c_env, dt);
-      denv = eval_cubic_d1_raw(c_env, dt);
+      eval_cubic_pair(c_env, dt, env, denv);
       if (env == 0.0f && (!in_b || denv == 0.0f)) continue;
       float my_m = 0.0f, my_dm = 0.0f;
       if (l8 < kR) {{
         const float4 cm = __ldg(row_sp + 1 + l8);
-        my_m = eval_cubic(cm, dt);
-        my_dm = eval_cubic_d1_raw(cm, dt);
+        eval_cubic_pair(cm, dt, my_m, my_dm);
       }}
 #pragma unroll
       for (int m = 0; m < kR; ++m) {{
@@ -1903,17 +2132,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
         }}
       }}
       float d_r_s = 0.0f;
-#pragma unroll
-      for (int k = kN1; k < kCPerLane; ++k) {{
-        const int c = l8 + k * kEdgeW;
-        if (c >= kC0) break;
-        const float4 cg = __ldg(row_sp + kHdrW + c);
-        const float g = eval_cubic(cg, dt);
-        const float dg = eval_cubic_d1_raw(cg, dt);
-        const float bs_c = sm_bs[warp_in_blk][p_slot * (kC0 - kC1) + (c - kC1)];
-        d_env = fmaf(bs_c, g, d_env);
-        d_r_s = fmaf(bs_c, dg, d_r_s);
-      }}
+{bwd_phase_a_body}
       d_r = fmaf(env, d_r_s, d_r);
     }}
 
@@ -1923,9 +2142,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     if constexpr (kUseSlotted && kN1 == 1 && kLmax <= 3) {{
       const int c = l8;
       if (c < kC1) {{
-        const float4 cg = __ldg(row_sp + kHdrW + c);
-        const float g = eval_cubic(cg, dt);
-        const float dg = eval_cubic_d1_raw(cg, dt);
+        {ch_eval_pair_bwd}
 
         float val, dval;
         if constexpr (kHoistDirW) {{
@@ -1974,7 +2191,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
         if (c < kC2) {{
           constexpr float kSqrt3 = 1.7320508075688772f;
           const float x2 = ux * ux, y2 = uy * uy, z2 = uz * uz;
-          const float s2 = x2 + y2 + z2;
+          const float s2 = 1.0f;
           {{
             const float bb = bar[kOffL2 + 0 * kC2 + c];
             const float w = e_amp * bb;
@@ -2019,8 +2236,8 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
             constexpr float kSqrt15 = 3.872983346207417f;
             constexpr float kSqrt3_8 = 0.6123724356957945f;
             const float x2 = ux * ux, y2 = uy * uy, z2 = uz * uz;
-            const float s2 = x2 + y2 + z2;
-            const float f5z = 5.0f * z2 - s2;
+            const float s2 = 1.0f;
+            const float f5z = fmaf(5.0f, z2, -1.0f);
             {{
               const float bb = bar[kOffL3 + 0 * kC3 + c];
               const float w = e_amp * bb;
@@ -2127,9 +2344,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
       for (int k = 0; k < (kUseSlotted ? kN1 : kCPerLane); ++k) {{
         const int c = l8 + k * kEdgeW;
         if (c >= kC0) break;
-        const float4 cg = __ldg(row_sp + kHdrW + c);
-        const float g = eval_cubic(cg, dt);
-        const float dg = eval_cubic_d1_raw(cg, dt);
+        {ch_eval_pair_bwd}
 
         const float sc = __ldg(scale_tbl + pair_base + c);
         float val = fmaf(sc, g, __ldg(shift_tbl + pair_base + c));
@@ -2282,7 +2497,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     ctx->csr_rcut_sq_skip = (env_at_rcut == 0.0f) ? {rcut_skip_sq:.10e}f : 1.0e30f;
     {prefix}csr_edge::{prefix}repack_csr_spline_kernel<<<static_cast<int>(({repack_total} + 255) / 256), 256>>>(
         reinterpret_cast<const float4*>(ctx->static_arena + {spline_off}ULL),
-        reinterpret_cast<float4*>(ctx->csr_spline_arena));
+        reinterpret_cast<{spl_ptr_ty}*>(ctx->csr_spline_arena));
   }}"""
 
     def _fwd_dispatch(split_k: int) -> str:
@@ -2330,7 +2545,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     fwd_launch = f"""  {{
     const int32_t n_nodes = ctx->csr.n_nodes;
     float* out_m = reinterpret_cast<float*>(ctx->dynamic_arena + ctx->dyn_offsets[{fwd_out_dyn_slot}]);
-    const float4* spl_p = reinterpret_cast<const float4*>(ctx->csr_spline_arena);
+    const {spl_ptr_ty}* spl_p = reinterpret_cast<const {spl_ptr_ty}*>(ctx->csr_spline_arena);
     const float* sc_p = reinterpret_cast<const float*>(ctx->static_arena + {scale_off}ULL);
     const float* sh_p = reinterpret_cast<const float*>(ctx->static_arena + {shift_off}ULL);
     const float* mx_p = {mix_ptr_expr};
@@ -2389,7 +2604,7 @@ __global__ void __launch_bounds__(128, 8) {prefix}csr_edge_bwd_kernel(
     bwd_launch = f"""  {{
     const int32_t n_nodes = ctx->csr.n_nodes;
     const float* bar_m = reinterpret_cast<const float*>(ctx->dynamic_arena + ctx->dyn_offsets[{bwd_in_dyn_slot}]);
-    const float4* spl_p = reinterpret_cast<const float4*>(ctx->csr_spline_arena);
+    const {spl_ptr_ty}* spl_p = reinterpret_cast<const {spl_ptr_ty}*>(ctx->csr_spline_arena);
     const float* sc_p = reinterpret_cast<const float*>(ctx->static_arena + {scale_off}ULL);
     const float* sh_p = reinterpret_cast<const float*>(ctx->static_arena + {shift_off}ULL);
     const float* mx_p = {mix_ptr_expr};
