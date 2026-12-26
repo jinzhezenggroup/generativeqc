@@ -603,11 +603,12 @@ void CudaXcPlan::prepare_resident_ao(std::size_t device_budget) {
     return;
   }
   check(status);
+  // Keep host error flag alive through both the success fence and failure drain.
+  int error{};
   try {
     check(cudaMemsetAsync(error_, 0, sizeof(int), stream_));
     cuda_xc_detail::populate_selected_ao(layout_, stream_, basis_, points_, ao_offsets_, ao_ids_,
                                          storage, error_);
-    int error{};
     check(cudaMemcpyAsync(&error, error_, sizeof(int), cudaMemcpyDeviceToHost, stream_));
     check(cudaStreamSynchronize(stream_));
     if (error) throw std::runtime_error("nonfinite selected XC AO panel");

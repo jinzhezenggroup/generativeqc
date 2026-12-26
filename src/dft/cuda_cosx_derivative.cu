@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -78,6 +79,23 @@ class DeviceGuard {
 
  private:
   int previous_{};
+};
+
+// Synchronize the CUDA stream on exception unwind before younger stack targets,
+// contraction workspaces, and DeviceBuffer allocations are destroyed.
+struct FailureDrain {
+  cudaStream_t stream{};
+  int exceptions = std::uncaught_exceptions();
+  ~FailureDrain() noexcept {
+    if (stream && std::uncaught_exceptions() > exceptions) (void)cudaStreamSynchronize(stream);
+  }
+};
+
+struct GridPlanGuard {
+  void* plan{};
+  ~GridPlanGuard() noexcept {
+    if (plan) grid_cuda_destroy_v1(plan);
+  }
 };
 
 template <class T>
@@ -600,116 +618,112 @@ std::vector<double> cuda_cosx_molecular_energy_derivative(
   if (create_status == GENERATIVEQC_STATUS_OUT_OF_MEMORY) throw std::bad_alloc();
   if (create_status != 0 || !grid_plan)
     throw std::runtime_error(message[0] ? message : "CUDA COSX molecular grid preparation failed");
+  GridPlanGuard grid_guard{grid_plan};
 
   DeviceBuffer<double> density, esp, projected, symmetric_projection, potential, left_potential,
       device_weights, sensitivity, nuclear_gradient;
   DeviceBuffer<GridOwner> owners;
   DeviceBuffer<int> error;
-  try {
-    GridBasisView device_basis{};
-    checked_status(grid_cuda_basis_v1(grid_plan, &device_basis, message, sizeof(message)),
-                   message[0] ? message : "CUDA COSX molecular packed-basis view failed");
-    if (device_basis.version != 1 || device_basis.natom != basis.natom ||
-        device_basis.nprimitive != basis.nprimitive || device_basis.nao != basis.nao ||
-        !device_basis.basis || !device_basis.stream)
-      throw std::runtime_error(
-          "CUDA COSX molecular derivative received an incompatible basis view");
-    stream = device_basis.stream;
+  GridBasisView device_basis{};
+  checked_status(grid_cuda_basis_v1(grid_plan, &device_basis, message, sizeof(message)),
+                 message[0] ? message : "CUDA COSX molecular packed-basis view failed");
+  if (device_basis.version != 1 || device_basis.natom != basis.natom ||
+      device_basis.nprimitive != basis.nprimitive || device_basis.nao != basis.nao ||
+      !device_basis.basis || !device_basis.stream)
+    throw std::runtime_error("CUDA COSX molecular derivative received an incompatible basis view");
+  stream = device_basis.stream;
 
-    auto contractions = cosx_derivative_lowering::prepare_molecular(
-        n, tile_points, grid.point_count() % tile_points, stream);
+  auto contractions = cosx_derivative_lowering::prepare_molecular(
+      n, tile_points, grid.point_count() % tile_points, stream);
+  // Drain stream on unwind before contractions, DeviceBuffers, host vectors,
+  // and grid_plan are torn down.
+  FailureDrain stream_drain{stream};
 
-    density.reset(matrix, device);
-    esp.reset(mul(tile_points, matrix), device);
-    projected.reset(mul(tile_points, n), device);
-    symmetric_projection.reset(mul(tile_points, n), device);
-    potential.reset(mul(tile_points, n), device);
-    left_potential.reset(mul(tile_points, n), device);
-    device_weights.reset(tile_points, device);
-    owners.reset(tile_points, device);
-    sensitivity.reset(tile_points, device);
-    nuclear_gradient.reset(ncoord, device);
-    error.reset(1, device);
-    check(cudaMemcpyAsync(density.get(), host_density.data(), matrix * sizeof(double),
-                          cudaMemcpyHostToDevice, stream));
-    check(cudaMemsetAsync(nuclear_gradient.get(), 0, ncoord * sizeof(double), stream));
-    check(cudaMemsetAsync(error.get(), 0, sizeof(int), stream));
-    const double energy_factor =
-        convention == CosxDensityConvention::rhf_spin_summed ? -0.25 : -0.5;
+  density.reset(matrix, device);
+  esp.reset(mul(tile_points, matrix), device);
+  projected.reset(mul(tile_points, n), device);
+  symmetric_projection.reset(mul(tile_points, n), device);
+  potential.reset(mul(tile_points, n), device);
+  left_potential.reset(mul(tile_points, n), device);
+  device_weights.reset(tile_points, device);
+  owners.reset(tile_points, device);
+  sensitivity.reset(tile_points, device);
+  nuclear_gradient.reset(ncoord, device);
+  error.reset(1, device);
+  check(cudaMemcpyAsync(density.get(), host_density.data(), matrix * sizeof(double),
+                        cudaMemcpyHostToDevice, stream));
+  check(cudaMemsetAsync(nuclear_gradient.get(), 0, ncoord * sizeof(double), stream));
+  check(cudaMemsetAsync(error.get(), 0, sizeof(int), stream));
+  const double energy_factor = convention == CosxDensityConvention::rhf_spin_summed ? -0.25 : -0.5;
 
-    for (std::size_t begin = 0; begin < grid.point_count(); begin += tile_points) {
-      const std::size_t count = std::min(tile_points, grid.point_count() - begin);
-      checked_status(
-          grid_cuda_run_selected_v1(grid_plan, grid.points().data() + 3 * begin, count, 0,
-                                    ao_ids.data(), n, nullptr, nullptr, message, sizeof(message)),
-          message[0] ? message : "CUDA COSX molecular AO tile failed");
-      GridTaskView view{};
-      checked_status(grid_cuda_view_v1(grid_plan, &view, message, sizeof(message)),
-                     message[0] ? message : "CUDA COSX molecular AO view failed");
-      if (view.version != 1 || view.npoint != count || view.nao != n || view.nactive != n ||
-          view.jets != 4 || !view.ao || !view.points || !view.stream)
-        throw std::runtime_error("CUDA COSX molecular derivative received an incompatible AO view");
-      check(cudaMemcpyAsync(device_weights.get(), grid.weights().data() + begin,
-                            count * sizeof(double), cudaMemcpyHostToDevice, view.stream));
-      check(cudaMemcpyAsync(owners.get(), grid.owners().data() + begin, count * sizeof(GridOwner),
-                            cudaMemcpyHostToDevice, view.stream));
-      esp_value_kernel<<<blocks(count * matrix), 128, 0, view.stream>>>(
-          device_basis.basis, device_basis.natom, device_basis.nprimitive, n, view.points, count,
-          esp.get(), error.get());
-      check(cudaGetLastError());
-      cosx_derivative_lowering::project(*contractions, count != tile_points, view.stream, view.ao,
-                                        density.get(), projected.get(), error.get());
-      cosx_derivative_lowering::project_symmetric(*contractions, count != tile_points, view.stream,
-                                                  view.ao, density.get(),
-                                                  symmetric_projection.get(), error.get());
-      cosx_derivative_lowering::apply_bidirectional(
-          *contractions, count != tile_points, view.stream, esp.get(), projected.get(),
-          symmetric_projection.get(), potential.get(), left_potential.get(), error.get());
-      contract_molecular_ao_kernel<<<blocks(count * n), 128, 0, view.stream>>>(
-          device_basis.basis, device_basis.natom, device_basis.nprimitive, view.ao, density.get(),
-          device_weights.get(), owners.get(), potential.get(), left_potential.get(), count, n,
-          energy_factor, nuclear_gradient.get(), error.get());
-      check(cudaGetLastError());
-      contract_molecular_esp_kernel<<<blocks(count * matrix), 128, 0, view.stream>>>(
-          device_basis.basis, device_basis.natom, device_basis.nprimitive, n, view.points,
-          device_weights.get(), owners.get(), projected.get(), symmetric_projection.get(), count,
-          energy_factor, nuclear_gradient.get(), error.get());
-      check(cudaGetLastError());
-      contract_weight_sensitivity_kernel<<<blocks(count), 128, 0, view.stream>>>(
-          symmetric_projection.get(), potential.get(), count, n, energy_factor, sensitivity.get(),
-          error.get());
-      check(cudaGetLastError());
-      check(cudaMemcpyAsync(weight_sensitivity.data() + begin, sensitivity.get(),
-                            count * sizeof(double), cudaMemcpyDeviceToHost, view.stream));
-    }
-
-    check(cudaMemcpyAsync(result.data(), nuclear_gradient.get(), ncoord * sizeof(double),
-                          cudaMemcpyDeviceToHost, stream));
-    int failure = 0;
-    check(cudaMemcpyAsync(&failure, error.get(), sizeof(int), cudaMemcpyDeviceToHost, stream));
-    check(cudaStreamSynchronize(stream));
-    if (failure == 2) throw std::runtime_error("CUDA COSX molecular atom ownership is invalid");
-    if (failure) throw std::runtime_error("nonfinite CUDA COSX molecular derivative");
-    const auto weight_response = grid.contract_weight_derivative(weight_sensitivity);
-    if (weight_response.size() != result.size())
-      throw std::logic_error("CUDA COSX molecular weight-response size mismatch");
-    for (std::size_t coordinate = 0; coordinate < result.size(); ++coordinate)
-      result[coordinate] += weight_response[coordinate];
-    if (!std::all_of(result.begin(), result.end(),
-                     [](double value) { return std::isfinite(value); }))
-      throw std::runtime_error("nonfinite complete CUDA COSX molecular derivative");
-    if (execution_diagnostic) {
-      *execution_diagnostic = diagnostic;
-      execution_diagnostic->contractions = contractions->diagnostics();
-      execution_diagnostic->provider_allowance = contractions->provider_bytes();
-    }
-    grid_cuda_destroy_v1(grid_plan);
-    return result;
-  } catch (...) {
-    if (stream) (void)cudaStreamSynchronize(stream);
-    if (grid_plan) grid_cuda_destroy_v1(grid_plan);
-    throw;
+  for (std::size_t begin = 0; begin < grid.point_count(); begin += tile_points) {
+    const std::size_t count = std::min(tile_points, grid.point_count() - begin);
+    checked_status(
+        grid_cuda_run_selected_v1(grid_plan, grid.points().data() + 3 * begin, count, 0,
+                                  ao_ids.data(), n, nullptr, nullptr, message, sizeof(message)),
+        message[0] ? message : "CUDA COSX molecular AO tile failed");
+    GridTaskView view{};
+    checked_status(grid_cuda_view_v1(grid_plan, &view, message, sizeof(message)),
+                   message[0] ? message : "CUDA COSX molecular AO view failed");
+    if (view.version != 1 || view.npoint != count || view.nao != n || view.nactive != n ||
+        view.jets != 4 || !view.ao || !view.points || !view.stream)
+      throw std::runtime_error("CUDA COSX molecular derivative received an incompatible AO view");
+    check(cudaMemcpyAsync(device_weights.get(), grid.weights().data() + begin,
+                          count * sizeof(double), cudaMemcpyHostToDevice, view.stream));
+    check(cudaMemcpyAsync(owners.get(), grid.owners().data() + begin, count * sizeof(GridOwner),
+                          cudaMemcpyHostToDevice, view.stream));
+    esp_value_kernel<<<blocks(count * matrix), 128, 0, view.stream>>>(
+        device_basis.basis, device_basis.natom, device_basis.nprimitive, n, view.points, count,
+        esp.get(), error.get());
+    check(cudaGetLastError());
+    cosx_derivative_lowering::project(*contractions, count != tile_points, view.stream, view.ao,
+                                      density.get(), projected.get(), error.get());
+    cosx_derivative_lowering::project_symmetric(*contractions, count != tile_points, view.stream,
+                                                view.ao, density.get(), symmetric_projection.get(),
+                                                error.get());
+    cosx_derivative_lowering::apply_bidirectional(
+        *contractions, count != tile_points, view.stream, esp.get(), projected.get(),
+        symmetric_projection.get(), potential.get(), left_potential.get(), error.get());
+    contract_molecular_ao_kernel<<<blocks(count * n), 128, 0, view.stream>>>(
+        device_basis.basis, device_basis.natom, device_basis.nprimitive, view.ao, density.get(),
+        device_weights.get(), owners.get(), potential.get(), left_potential.get(), count, n,
+        energy_factor, nuclear_gradient.get(), error.get());
+    check(cudaGetLastError());
+    contract_molecular_esp_kernel<<<blocks(count * matrix), 128, 0, view.stream>>>(
+        device_basis.basis, device_basis.natom, device_basis.nprimitive, n, view.points,
+        device_weights.get(), owners.get(), projected.get(), symmetric_projection.get(), count,
+        energy_factor, nuclear_gradient.get(), error.get());
+    check(cudaGetLastError());
+    contract_weight_sensitivity_kernel<<<blocks(count), 128, 0, view.stream>>>(
+        symmetric_projection.get(), potential.get(), count, n, energy_factor, sensitivity.get(),
+        error.get());
+    check(cudaGetLastError());
+    check(cudaMemcpyAsync(weight_sensitivity.data() + begin, sensitivity.get(),
+                          count * sizeof(double), cudaMemcpyDeviceToHost, view.stream));
   }
+
+  int failure = 0;
+  // Younger than failure so the D2H borrow is drained before failure leaves scope.
+  FailureDrain output_drain{stream};
+  check(cudaMemcpyAsync(result.data(), nuclear_gradient.get(), ncoord * sizeof(double),
+                        cudaMemcpyDeviceToHost, stream));
+  check(cudaMemcpyAsync(&failure, error.get(), sizeof(int), cudaMemcpyDeviceToHost, stream));
+  check(cudaStreamSynchronize(stream));
+  if (failure == 2) throw std::runtime_error("CUDA COSX molecular atom ownership is invalid");
+  if (failure) throw std::runtime_error("nonfinite CUDA COSX molecular derivative");
+  const auto weight_response = grid.contract_weight_derivative(weight_sensitivity);
+  if (weight_response.size() != result.size())
+    throw std::logic_error("CUDA COSX molecular weight-response size mismatch");
+  for (std::size_t coordinate = 0; coordinate < result.size(); ++coordinate)
+    result[coordinate] += weight_response[coordinate];
+  if (!std::all_of(result.begin(), result.end(), [](double value) { return std::isfinite(value); }))
+    throw std::runtime_error("nonfinite complete CUDA COSX molecular derivative");
+  if (execution_diagnostic) {
+    *execution_diagnostic = diagnostic;
+    execution_diagnostic->contractions = contractions->diagnostics();
+    execution_diagnostic->provider_allowance = contractions->provider_bytes();
+  }
+  return result;
 }
 
 std::vector<double> cuda_cosx_point_derivative_reference(
@@ -756,98 +770,96 @@ std::vector<double> cuda_cosx_point_derivative_reference(
   if (create_status == GENERATIVEQC_STATUS_OUT_OF_MEMORY) throw std::bad_alloc();
   if (create_status != 0 || !grid)
     throw std::runtime_error(message[0] ? message : "CUDA COSX derivative grid preparation failed");
+  GridPlanGuard grid_guard{grid};
 
   DeviceBuffer<double> density, esp, esp_derivative, device_weights, projected,
       projected_derivative, potential, potential_derivative, point_gradient;
   DeviceBuffer<int> error;
-  try {
-    GridBasisView device_basis{};
-    checked_status(grid_cuda_basis_v1(grid, &device_basis, message, sizeof(message)),
-                   message[0] ? message : "CUDA COSX derivative packed-basis view failed");
-    if (device_basis.version != 1 || device_basis.natom != basis.natom ||
-        device_basis.nprimitive != basis.nprimitive || device_basis.nao != basis.nao ||
-        !device_basis.basis || !device_basis.stream)
-      throw std::runtime_error("CUDA COSX derivative received an incompatible packed-basis view");
-    stream = device_basis.stream;
+  GridBasisView device_basis{};
+  checked_status(grid_cuda_basis_v1(grid, &device_basis, message, sizeof(message)),
+                 message[0] ? message : "CUDA COSX derivative packed-basis view failed");
+  if (device_basis.version != 1 || device_basis.natom != basis.natom ||
+      device_basis.nprimitive != basis.nprimitive || device_basis.nao != basis.nao ||
+      !device_basis.basis || !device_basis.stream)
+    throw std::runtime_error("CUDA COSX derivative received an incompatible packed-basis view");
+  stream = device_basis.stream;
 
-    auto contractions =
-        cosx_derivative_lowering::prepare_point(n, tile_points, npoint % tile_points, stream);
+  auto contractions =
+      cosx_derivative_lowering::prepare_point(n, tile_points, npoint % tile_points, stream);
+  // Drain stream on unwind before contractions, DeviceBuffers, host result,
+  // and grid are torn down.
+  FailureDrain stream_drain{stream};
 
-    density.reset(matrix, device);
-    esp.reset(mul(tile_points, matrix), device);
-    esp_derivative.reset(mul(mul(3, tile_points), matrix), device);
-    device_weights.reset(tile_points, device);
-    projected.reset(mul(tile_points, n), device);
-    projected_derivative.reset(mul(mul(3, tile_points), n), device);
-    potential.reset(mul(tile_points, n), device);
-    potential_derivative.reset(mul(mul(3, tile_points), n), device);
-    point_gradient.reset(mul(3, tile_points), device);
-    error.reset(1, device);
+  density.reset(matrix, device);
+  esp.reset(mul(tile_points, matrix), device);
+  esp_derivative.reset(mul(mul(3, tile_points), matrix), device);
+  device_weights.reset(tile_points, device);
+  projected.reset(mul(tile_points, n), device);
+  projected_derivative.reset(mul(mul(3, tile_points), n), device);
+  potential.reset(mul(tile_points, n), device);
+  potential_derivative.reset(mul(mul(3, tile_points), n), device);
+  point_gradient.reset(mul(3, tile_points), device);
+  error.reset(1, device);
 
-    check(cudaMemcpyAsync(density.get(), host_density.data(), matrix * sizeof(double),
-                          cudaMemcpyHostToDevice, stream));
-    check(cudaMemsetAsync(error.get(), 0, sizeof(int), stream));
+  check(cudaMemcpyAsync(density.get(), host_density.data(), matrix * sizeof(double),
+                        cudaMemcpyHostToDevice, stream));
+  check(cudaMemsetAsync(error.get(), 0, sizeof(int), stream));
 
-    for (std::size_t begin = 0; begin < npoint; begin += tile_points) {
-      const std::size_t count = std::min(tile_points, npoint - begin);
-      checked_status(
-          grid_cuda_run_selected_v1(grid, points_xyz.data() + 3 * begin, count, 0, ao_ids.data(), n,
-                                    nullptr, nullptr, message, sizeof(message)),
-          message[0] ? message : "CUDA COSX derivative AO tile failed");
-      GridTaskView view{};
-      checked_status(grid_cuda_view_v1(grid, &view, message, sizeof(message)),
-                     message[0] ? message : "CUDA COSX derivative AO view failed");
-      if (view.version != 1 || view.npoint != count || view.nao != n || view.nactive != n ||
-          view.jets != 4 || !view.ao || !view.stream)
-        throw std::runtime_error("CUDA COSX derivative received an incompatible AO task view");
+  for (std::size_t begin = 0; begin < npoint; begin += tile_points) {
+    const std::size_t count = std::min(tile_points, npoint - begin);
+    checked_status(
+        grid_cuda_run_selected_v1(grid, points_xyz.data() + 3 * begin, count, 0, ao_ids.data(), n,
+                                  nullptr, nullptr, message, sizeof(message)),
+        message[0] ? message : "CUDA COSX derivative AO tile failed");
+    GridTaskView view{};
+    checked_status(grid_cuda_view_v1(grid, &view, message, sizeof(message)),
+                   message[0] ? message : "CUDA COSX derivative AO view failed");
+    if (view.version != 1 || view.npoint != count || view.nao != n || view.nactive != n ||
+        view.jets != 4 || !view.ao || !view.stream)
+      throw std::runtime_error("CUDA COSX derivative received an incompatible AO task view");
 
-      esp_probe_derivative_kernel<<<blocks(count * matrix), 128, 0, view.stream>>>(
-          device_basis.basis, device_basis.natom, device_basis.nprimitive, n, view.points, count,
-          esp.get(), esp_derivative.get(), error.get());
-      check(cudaGetLastError());
-      check(cudaMemcpyAsync(device_weights.get(), weights.data() + begin, count * sizeof(double),
-                            cudaMemcpyHostToDevice, view.stream));
-      const bool tail = count != tile_points;
-      cosx_derivative_lowering::project(*contractions, tail, view.stream, view.ao, density.get(),
-                                        projected.get(), error.get());
-      cosx_derivative_lowering::project_jets(*contractions, tail, view.stream, view.ao + count * n,
-                                             density.get(), projected_derivative.get(),
-                                             error.get());
-      cosx_derivative_lowering::apply_esp(*contractions, tail, view.stream, esp.get(),
-                                          projected.get(), device_weights.get(), potential.get(),
-                                          error.get());
-      apply_esp_derivative_kernel<<<blocks(3 * count * n), 128, 0, view.stream>>>(
-          esp.get(), esp_derivative.get(), projected.get(), projected_derivative.get(),
-          device_weights.get(), count, n, potential_derivative.get(), error.get());
-      check(cudaGetLastError());
-      const double energy_factor =
-          convention == CosxDensityConvention::rhf_spin_summed ? -0.25 : -0.5;
-      contract_point_derivative_kernel<<<blocks(3 * count), 128, 0, view.stream>>>(
-          view.ao, density.get(), potential.get(), potential_derivative.get(), count, n,
-          energy_factor, point_gradient.get(), error.get());
-      check(cudaGetLastError());
-      check(cudaMemcpyAsync(result.data() + 3 * begin, point_gradient.get(),
-                            3 * count * sizeof(double), cudaMemcpyDeviceToHost, view.stream));
-    }
-
-    int failure = 0;
-    check(cudaMemcpyAsync(&failure, error.get(), sizeof(int), cudaMemcpyDeviceToHost, stream));
-    check(cudaStreamSynchronize(stream));
-    if (failure) throw std::runtime_error("nonfinite CUDA COSX point derivative");
-    if (execution_diagnostic)
-      *execution_diagnostic = {n,
-                               npoint,
-                               tile_points,
-                               cosx_derivative_lowering::PointPrepared::host_reservation,
-                               contractions->provider_bytes(),
-                               contractions->diagnostics()};
-    grid_cuda_destroy_v1(grid);
-    return result;
-  } catch (...) {
-    if (stream) (void)cudaStreamSynchronize(stream);
-    if (grid) grid_cuda_destroy_v1(grid);
-    throw;
+    esp_probe_derivative_kernel<<<blocks(count * matrix), 128, 0, view.stream>>>(
+        device_basis.basis, device_basis.natom, device_basis.nprimitive, n, view.points, count,
+        esp.get(), esp_derivative.get(), error.get());
+    check(cudaGetLastError());
+    check(cudaMemcpyAsync(device_weights.get(), weights.data() + begin, count * sizeof(double),
+                          cudaMemcpyHostToDevice, view.stream));
+    const bool tail = count != tile_points;
+    cosx_derivative_lowering::project(*contractions, tail, view.stream, view.ao, density.get(),
+                                      projected.get(), error.get());
+    cosx_derivative_lowering::project_jets(*contractions, tail, view.stream, view.ao + count * n,
+                                           density.get(), projected_derivative.get(), error.get());
+    cosx_derivative_lowering::apply_esp(*contractions, tail, view.stream, esp.get(),
+                                        projected.get(), device_weights.get(), potential.get(),
+                                        error.get());
+    apply_esp_derivative_kernel<<<blocks(3 * count * n), 128, 0, view.stream>>>(
+        esp.get(), esp_derivative.get(), projected.get(), projected_derivative.get(),
+        device_weights.get(), count, n, potential_derivative.get(), error.get());
+    check(cudaGetLastError());
+    const double energy_factor =
+        convention == CosxDensityConvention::rhf_spin_summed ? -0.25 : -0.5;
+    contract_point_derivative_kernel<<<blocks(3 * count), 128, 0, view.stream>>>(
+        view.ao, density.get(), potential.get(), potential_derivative.get(), count, n,
+        energy_factor, point_gradient.get(), error.get());
+    check(cudaGetLastError());
+    check(cudaMemcpyAsync(result.data() + 3 * begin, point_gradient.get(),
+                          3 * count * sizeof(double), cudaMemcpyDeviceToHost, view.stream));
   }
+
+  int failure = 0;
+  // Younger than failure so the D2H borrow is drained before failure leaves scope.
+  FailureDrain output_drain{stream};
+  check(cudaMemcpyAsync(&failure, error.get(), sizeof(int), cudaMemcpyDeviceToHost, stream));
+  check(cudaStreamSynchronize(stream));
+  if (failure) throw std::runtime_error("nonfinite CUDA COSX point derivative");
+  if (execution_diagnostic)
+    *execution_diagnostic = {n,
+                             npoint,
+                             tile_points,
+                             cosx_derivative_lowering::PointPrepared::host_reservation,
+                             contractions->provider_bytes(),
+                             contractions->diagnostics()};
+  return result;
 }
 
 }  // namespace generativeqc::dft
