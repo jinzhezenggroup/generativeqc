@@ -61,6 +61,7 @@ from .ir import (
 )
 from .optimize import prepare_for_backend
 from .program import Program
+from .rational_power import emit_rational_power_statements
 from .transpose_lowering import coalesce_transpose as _coalesce_transpose
 from .types import checked_size
 
@@ -70,6 +71,26 @@ def _literal(pair: typing.Any) -> str:
     if not isfinite(value):
         raise ValueError("CPU coefficient is not finite FP64")
     return value.hex()
+
+
+def _lower_cpu_power(
+    arg: str, exponent: tuple[int, int], *, prefix: str
+) -> tuple[list[str], str]:
+    """Lower ``arg ** exponent`` for ``arg > 0`` via shared rational-power rules."""
+    lowered = emit_rational_power_statements(
+        arg,
+        exponent,
+        ctype="double",
+        one_literal="1.0",
+        mul=lambda a, b: f"({a} * {b})",
+        div=lambda a, b: f"({a} / {b})",
+        sqrt=lambda x: f"std::sqrt({x})",
+        cbrt=lambda x: f"std::cbrt({x})",
+        prefix=prefix,
+    )
+    if lowered is not None:
+        return lowered
+    return [], f"std::pow({arg}, {_literal(exponent)})"
 
 
 def _is_uniform_constant(node: typing.Any) -> bool:
@@ -1320,15 +1341,19 @@ def _emit_prepared_cpu(
                                 else f"{arg} > 0.0"
                             )
                             body_lines.append(f"{indent}if (!({pred})) return false;")
-                        fn = "pow" if member.op == "power" else member.op
-                        args_s = (
-                            f"{arg}, {_literal(member.attrs['exponent'])}"
-                            if member.op == "power"
-                            else arg
-                        )
-                        body_lines.append(
-                            f"{indent}const double {vname} = std::{fn}({args_s});"
-                        )
+                        if member.op == "power":
+                            pw_setup, pw_expr = _lower_cpu_power(
+                                arg, member.attrs["exponent"], prefix=f"fpw_{m_idx}"
+                            )
+                            for stmt in pw_setup:
+                                body_lines.append(f"{indent}{stmt}")
+                            body_lines.append(
+                                f"{indent}const double {vname} = {pw_expr};"
+                            )
+                        else:
+                            body_lines.append(
+                                f"{indent}const double {vname} = std::{member.op}({arg});"
+                            )
                     elif member.op == "scaled_bilinear":
                         args_s = ", ".join(_val(c) for c in member.inputs)
                         body_lines.append(f"{indent}double {vname} = 0.0;")
@@ -2172,11 +2197,13 @@ def _emit_prepared_cpu(
             if node.op in {"log", "sqrt", "power"}:
                 predicate = "argument >= 0.0" if node.op == "sqrt" else "argument > 0.0"
                 body_ew.append(f"if (!({predicate})) return false;")
-            function = "pow" if node.op == "power" else node.op
-            arguments = "argument"
             if node.op == "power":
-                arguments += ", " + _literal(a["exponent"])
-            expression = f"std::{function}({arguments})"
+                pw_setup, expression = _lower_cpu_power(
+                    "argument", a["exponent"], prefix="pw"
+                )
+                body_ew.extend(pw_setup)
+            else:
+                expression = f"std::{node.op}(argument)"
         elif node.op == "atan2":
             expression = f"std::atan2({read(node.inputs[0])}, {read(node.inputs[1])})"
         elif node.op == "scaled_bilinear":

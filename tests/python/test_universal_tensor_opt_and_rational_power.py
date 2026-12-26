@@ -6,7 +6,7 @@ import math
 import shutil
 import subprocess
 from fractions import Fraction
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -37,9 +37,6 @@ from generativeqc_compiler.tensor.program import Program
 from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
 from generativeqc_compiler.tensor.webgpu_emit import emit_webgpu_dynamic_bundle
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def test_optimize_collapses_view_broadcast_transpose_slice_sg() -> None:
@@ -617,3 +614,43 @@ def test_unified_arena_packers_for_cpu_static_and_smem() -> None:
     # Peak live floats: max(16+8=24, 8+32=40) -> strip packing hits exact 40!
     assert smem_peak == 40
     assert all(v % 4 == 0 for v in smem_offs.values())
+
+
+def test_tensor_cpu_rational_power_standalone_and_fused_parity(
+    tmp_path: Path,
+) -> None:
+    """Verify tensor/cpu.py unified rational-power lowering matches NumPy across q in {1,2,3,4,6} and fallback."""
+    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generativeqc_compiler.tensor import add
+    from generativeqc_compiler.tensor.cpu import NativeTensorProgram
+
+    sp = IndexSpace("n", "orbital", 16)
+    i = Index("i", sp)
+    x = input_tensor("x", TensorSpec((i,), role="input"))
+    y = input_tensor("y", TensorSpec((i,), role="input"))
+    exps = (
+        ("p53", Fraction(5, 3)),
+        ("pm32", Fraction(-3, 2)),
+        ("p74", Fraction(7, 4)),
+        ("pm56", Fraction(-5, 6)),
+        ("p25", Fraction(2, 5)),
+    )
+    outs = {}
+    for name, exp in exps:
+        outs[f"s_{name}"] = power(x, exp)
+        outs[f"f_{name}"] = add(power(x, exp), y)
+    compiled = NativeTensorProgram(
+        Program(outs), compiler=CppCompilerAdapter(Path("c++")), cache=tmp_path
+    )
+    x_v = np.linspace(0.08, 6.4, 16, dtype=np.float64)
+    y_v = np.linspace(-1.5, 2.5, 16, dtype=np.float64)
+    got = compiled.execute({"x": x_v, "y": y_v})
+    for name, exp in exps:
+        ref = np.power(x_v, float(exp))
+        np.testing.assert_allclose(got[f"s_{name}"], ref, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(got[f"f_{name}"], ref + y_v, rtol=1e-13, atol=1e-13)
+    # Non-positive base must still fail closed.
+    x_bad = x_v.copy()
+    x_bad[3] = 0.0
+    with pytest.raises((ValueError, RuntimeError)):
+        compiled.execute({"x": x_bad, "y": y_v})
