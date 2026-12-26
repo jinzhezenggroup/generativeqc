@@ -1223,9 +1223,9 @@ def test_cuda_dynamic_indexed_select_table_not_compacted_to_node_invariant() -> 
         index_target_symbols={"idx": "N"},
         target="sm_120",
     )
-    load_fn = bundle.cuda_source.split("cuda_load_weights")[1].split(
-        "cuda_topo_eval"
-    )[0]
+    load_fn = bundle.cuda_source.split("cuda_load_weights")[1].split("cuda_topo_eval")[
+        0
+    ]
     # Table gathered via runtime_indexed_select must stay dynamic, never hoisted to load-time.
     assert "dyn_arena" not in load_fn
     assert "static_arena" in bundle.cuda_source
