@@ -1137,23 +1137,62 @@ std::vector<double> transform_three_center(
   const std::size_t target_count = target_aos.size();
   const std::size_t target_auxiliary_count = target_auxiliary_aos.size();
   std::vector<double> transformed(target_count * target_count * target_auxiliary_count, 0.0);
-  for (std::size_t p = 0; p < target_count; ++p) {
-    for (std::size_t q = 0; q < target_count; ++q) {
-      for (std::size_t auxiliary = 0; auxiliary < target_auxiliary_count; ++auxiliary) {
-        double value = 0.0;
-        for (const GlobalExpansionTerm& i : target_aos[p]) {
-          for (const GlobalExpansionTerm& j : target_aos[q]) {
-            for (const GlobalExpansionTerm& item : target_auxiliary_aos[auxiliary]) {
-              value += i.coefficient * j.coefficient * item.coefficient *
-                       source[three_center_index(i.cartesian_ao, j.cartesian_ao, item.cartesian_ao,
-                                                 cartesian_count, cartesian_auxiliary_count)];
-            }
+  if (target_count == 0 || target_auxiliary_count == 0) return transformed;
+
+  // Separable three-step contraction (O(k^3) -> O(3k)) parallelized over the
+  // outer target AO index p. Per-worker scratch is O(cart_n * cart_aux),
+  // avoiding any full O(N^2 * N_aux) intermediate tensor allocation.
+  const std::size_t cart_slice_size = cartesian_count * cartesian_auxiliary_count;
+  auto run_range = [&](unsigned tid, unsigned active) {
+    std::vector<double> slice_p;
+    std::vector<double> row_pq(cartesian_auxiliary_count, 0.0);
+    for (std::size_t p = tid; p < target_count; p += active) {
+      const auto& exp_p = target_aos[p];
+      const double* slice_ptr = nullptr;
+      if (exp_p.size() == 1 && exp_p[0].coefficient == 1.0) {
+        slice_ptr = source + exp_p[0].cartesian_ao * cart_slice_size;
+      } else {
+        slice_p.assign(cart_slice_size, 0.0);
+        for (const GlobalExpansionTerm& i : exp_p) {
+          const double ci = i.coefficient;
+          const double* src_slice = source + i.cartesian_ao * cart_slice_size;
+          for (std::size_t idx = 0; idx < cart_slice_size; ++idx) {
+            slice_p[idx] += ci * src_slice[idx];
           }
         }
-        transformed[three_center_index(p, q, auxiliary, target_count, target_auxiliary_count)] =
-            value;
+        slice_ptr = slice_p.data();
+      }
+      for (std::size_t q = 0; q < target_count; ++q) {
+        const auto& exp_q = target_aos[q];
+        const double* row_ptr = nullptr;
+        if (exp_q.size() == 1 && exp_q[0].coefficient == 1.0) {
+          row_ptr = slice_ptr + exp_q[0].cartesian_ao * cartesian_auxiliary_count;
+        } else {
+          std::fill(row_pq.begin(), row_pq.end(), 0.0);
+          for (const GlobalExpansionTerm& j : exp_q) {
+            const double cj = j.coefficient;
+            const double* s1_row = slice_ptr + j.cartesian_ao * cartesian_auxiliary_count;
+            for (std::size_t c = 0; c < cartesian_auxiliary_count; ++c) {
+              row_pq[c] += cj * s1_row[c];
+            }
+          }
+          row_ptr = row_pq.data();
+        }
+        double* dst = transformed.data() + (p * target_count + q) * target_auxiliary_count;
+        for (std::size_t auxiliary = 0; auxiliary < target_auxiliary_count; ++auxiliary) {
+          double acc = 0.0;
+          for (const GlobalExpansionTerm& item : target_auxiliary_aos[auxiliary]) {
+            acc += item.coefficient * row_ptr[item.cartesian_ao];
+          }
+          dst[auxiliary] = acc;
+        }
       }
     }
+  };
+  if (transformed.size() >= 4096) {
+    run_df_host_parallel(target_count, run_range);
+  } else {
+    run_range(0U, 1U);
   }
   return transformed;
 }
@@ -1438,23 +1477,68 @@ std::vector<double> pullback_three_center_weights(
   std::vector<double> result(checked_product(cartesian_matrix, cartesian_auxiliary_count), 0.0);
   const std::size_t public_count = public_aos.size();
   const std::size_t public_auxiliary_count = public_auxiliary_aos.size();
+  if (public_count == 0 || public_auxiliary_count == 0 || result.empty()) return result;
+
+  // Separable three-step parallel pullback: map each Cartesian orbital index r
+  // to its contributing public indices (p, coeff) so workers write disjoint
+  // output slices result[r, :, :] with only O(public_aux + cart_aux) scratch.
+  std::vector<std::vector<std::pair<std::size_t, double>>> cart_to_pub(cartesian_count);
   for (std::size_t p = 0; p < public_count; ++p) {
-    for (std::size_t q = 0; q < public_count; ++q) {
-      for (std::size_t auxiliary = 0; auxiliary < public_auxiliary_count; ++auxiliary) {
-        const double weight =
-            source[three_center_index(p, q, auxiliary, public_count, public_auxiliary_count)];
-        if (weight == 0.0) continue;
-        for (const GlobalExpansionTerm& i : public_aos[p]) {
-          for (const GlobalExpansionTerm& j : public_aos[q]) {
-            for (const GlobalExpansionTerm& item : public_auxiliary_aos[auxiliary]) {
-              result[three_center_index(i.cartesian_ao, j.cartesian_ao, item.cartesian_ao,
-                                        cartesian_count, cartesian_auxiliary_count)] +=
-                  weight * i.coefficient * j.coefficient * item.coefficient;
+    for (const GlobalExpansionTerm& i : public_aos[p]) {
+      cart_to_pub[i.cartesian_ao].emplace_back(p, i.coefficient);
+    }
+  }
+
+  const std::size_t cart_slice_size = cartesian_count * cartesian_auxiliary_count;
+  auto run_range = [&](unsigned tid, unsigned active) {
+    std::vector<double> pub_aux_row(public_auxiliary_count, 0.0);
+    std::vector<double> cart_aux_row(cartesian_auxiliary_count, 0.0);
+    for (std::size_t r = tid; r < cartesian_count; r += active) {
+      const auto& contributors = cart_to_pub[r];
+      if (contributors.empty()) continue;
+      double* dst_slice = result.data() + r * cart_slice_size;
+      for (std::size_t q = 0; q < public_count; ++q) {
+        const auto& exp_q = public_aos[q];
+        if (exp_q.empty()) continue;
+        const double* pub_ptr = nullptr;
+        if (contributors.size() == 1 && contributors[0].second == 1.0) {
+          pub_ptr =
+              source.data() + (contributors[0].first * public_count + q) * public_auxiliary_count;
+        } else {
+          std::fill(pub_aux_row.begin(), pub_aux_row.end(), 0.0);
+          for (const auto& [p, cp] : contributors) {
+            const double* src_row = source.data() + (p * public_count + q) * public_auxiliary_count;
+            for (std::size_t a = 0; a < public_auxiliary_count; ++a) {
+              pub_aux_row[a] += cp * src_row[a];
             }
+          }
+          pub_ptr = pub_aux_row.data();
+        }
+        std::fill(cart_aux_row.begin(), cart_aux_row.end(), 0.0);
+        bool nonzero = false;
+        for (std::size_t a = 0; a < public_auxiliary_count; ++a) {
+          const double w = pub_ptr[a];
+          if (w == 0.0) continue;
+          nonzero = true;
+          for (const GlobalExpansionTerm& item : public_auxiliary_aos[a]) {
+            cart_aux_row[item.cartesian_ao] += w * item.coefficient;
+          }
+        }
+        if (!nonzero) continue;
+        for (const GlobalExpansionTerm& j : exp_q) {
+          const double cj = j.coefficient;
+          double* dst_row = dst_slice + j.cartesian_ao * cartesian_auxiliary_count;
+          for (std::size_t c = 0; c < cartesian_auxiliary_count; ++c) {
+            dst_row[c] += cj * cart_aux_row[c];
           }
         }
       }
     }
+  };
+  if (result.size() >= 4096) {
+    run_df_host_parallel(cartesian_count, run_range);
+  } else {
+    run_range(0U, 1U);
   }
   return result;
 }
