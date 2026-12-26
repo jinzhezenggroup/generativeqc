@@ -102,19 +102,49 @@ def emit_df_geometry_cuda(
                 "range-separated DF geometry does not support custom moments without a range rule"
             )
         range_moments = "boys_values(total+1,(rho*theta)*distance,g.f,work);"
-    source = r"""__device__ __forceinline__ void prepare_geometry(double alpha,Vec3 A,double beta,Vec3 B,
+    if compensated:
+        source = r"""__device__ __forceinline__ void prepare_geometry(double alpha,Vec3 A,double beta,Vec3 B,
     double gamma,Vec3 C,unsigned total,Geometry& g,BoysWork* work=nullptr) {
-  const double p=alpha+beta,q=gamma,rho=p*q/(p+q);
-  g.sx=q/(p+q);g.sy=p/(p+q);g.ip=0.5/p;g.iq=0.5/q;
+  const double p=alpha+beta,q=gamma;
+  const double inv_sum=1.0/(p+q);
+  const double rho=p*q*inv_sum;
+  g.sx=q*inv_sum;g.sy=p*inv_sum;g.ip=0.5/p;g.iq=0.5/q;
+  const double inv_p=2.0*g.ip;
+  const double neg_beta_inv_p=-beta*inv_p,alpha_inv_p=alpha*inv_p;
   double distance=0,ab2=0;
   for(unsigned axis=0;axis<3;++axis) {
     const double ab=component(A,axis)-component(B,axis);
-    g.pa[axis]=-beta/p*ab;g.pb[axis]=alpha/p*ab;
+    g.pa[axis]=neg_beta_inv_p*ab;g.pb[axis]=alpha_inv_p*ab;
     g.dx[axis]=component(A,axis)-component(C,axis)+g.pa[axis];
     distance+=g.dx[axis]*g.dx[axis];ab2+=ab*ab;
   }
   boys_values(total+1,rho*distance,g.f,work);
-  g.prefactor=34.986836655249725694/(p*q*sqrt(p+q))*exp(-alpha*beta/p*ab2);
+  g.prefactor=34.986836655249725694*(inv_p*(2.0*g.iq)*sqrt(inv_sum))*exp(neg_beta_inv_p*alpha*ab2);
+}"""
+    else:
+        source = r"""__device__ __forceinline__ void prepare_geometry(double alpha,Vec3 A,double beta,Vec3 B,
+    double gamma,Vec3 C,unsigned total,Geometry& g,BoysWork* work=nullptr) {
+  const double p=alpha+beta,q=gamma;
+#ifdef __CUDA_ARCH__
+  const double inv_sqrt_sum=rsqrt(p+q);
+  const double inv_sum=inv_sqrt_sum*inv_sqrt_sum;
+#else
+  const double inv_sum=1.0/(p+q);
+  const double inv_sqrt_sum=sqrt(inv_sum);
+#endif
+  const double rho=p*q*inv_sum;
+  g.sx=q*inv_sum;g.sy=p*inv_sum;g.ip=0.5/p;g.iq=0.5/q;
+  const double inv_p=2.0*g.ip;
+  const double neg_beta_inv_p=-beta*inv_p,alpha_inv_p=alpha*inv_p;
+  double distance=0,ab2=0;
+  for(unsigned axis=0;axis<3;++axis) {
+    const double ab=component(A,axis)-component(B,axis);
+    g.pa[axis]=neg_beta_inv_p*ab;g.pb[axis]=alpha_inv_p*ab;
+    g.dx[axis]=component(A,axis)-component(C,axis)+g.pa[axis];
+    distance+=g.dx[axis]*g.dx[axis];ab2+=ab*ab;
+  }
+  boys_values(total+1,rho*distance,g.f,work);
+  g.prefactor=(34.986836655249725694*4.0)*g.ip*g.iq*inv_sqrt_sum*exp(neg_beta_inv_p*alpha*ab2);
 }"""
     if range_separated:
         assert range_moments is not None
@@ -134,7 +164,10 @@ def emit_df_geometry_cuda(
                     range_moments,
                 ),
             )
-            .replace("*exp(-alpha*beta/p*ab2);", "*exp(-alpha*beta/p*ab2)*scale;")
+            .replace(
+                "*exp(neg_beta_inv_p*alpha*ab2);",
+                "*exp(neg_beta_inv_p*alpha*ab2)*scale;",
+            )
         )
     source = source.replace("prepare_geometry(", name + "(", 1).replace(
         "boys_values(total+1,rho*distance,g.f,work);", moments, 1
@@ -181,8 +214,10 @@ __device__ __forceinline__ void boys_values(unsigned order,double argument,doubl
     for(unsigned n=order;n>0;--n) f[n-1]=(2*argument*f[n]+decay)/(2*n-1);
   } else {
     if(work) work->large_argument=1;
-    f[0]=0.88622692545275801365*erf(sqrt(argument))/sqrt(argument);
-    for(unsigned n=1;n<=order;++n) f[n]=((2*n-1)*f[n-1]-decay)/(2*argument);
+    const double sqrt_arg=sqrt(argument);
+    f[0]=0.88622692545275801365*erf(sqrt_arg)/sqrt_arg;
+    const double inv_two_arg=0.5/argument;
+    for(unsigned n=1;n<=order;++n) f[n]=((2*n-1)*f[n-1]-decay)*inv_two_arg;
   }
 }
 """

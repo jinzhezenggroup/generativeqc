@@ -125,8 +125,9 @@ __device__ __forceinline__ void roots(double argument,double* nodes,double* weig
     if(argument>=48.0) {
       // Generalized Laguerre (alpha=-1/2) limit. At T=48 the omitted
       // relative F3 tail is below 8e-18; lower moments have smaller tails.
-      nodes[0]=0.27525512860841095090/argument;
-      nodes[1]=2.7247448713915890491/argument;
+      const double inv_arg=1.0/argument;
+      nodes[0]=0.27525512860841095090*inv_arg;
+      nodes[1]=2.7247448713915890491*inv_arg;
       const double scale=0.88622692545275801365/sqrt(argument);
       weights[0]=0.90824829046386301637*scale;
       weights[1]=0.09175170953613698363*scale;
