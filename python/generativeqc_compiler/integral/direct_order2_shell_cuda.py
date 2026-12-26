@@ -75,40 +75,50 @@ __device__ inline __noinline__ Order2IntegralVector contracted_eri_cartesian_sou
          b < batch.shell_primitive_offsets[shells[1] + 1]; ++b) {
       const double beta = batch.primitive_exponents[b];
       const double p = alpha + beta;
-      const double mu = alpha * beta / p;
+      const double inv_p = 1.0 / p;
+      const double mu = alpha * beta * inv_p;
       const Vec3<double> product_p = product_center(alpha, positions[0], beta, positions[1]);
-      const double first_pair_coefficient = coefficient_a * batch.primitive_coefficients[b];
+      const double hp = 0.5 * inv_p;
+      const double hp2 = hp * hp;
+      const Vec3<double> pa{product_p.x - positions[0].x, product_p.y - positions[0].y,
+                            product_p.z - positions[0].z};
+      const Vec3<double> pb{product_p.x - positions[1].x, product_p.y - positions[1].y,
+                            product_p.z - positions[1].z};
+      // Hoist 2*pi^(5/2), 1/p, and the bra Gaussian decay out of the ket loops.
+      const double first_pair_prefactor = coefficient_a * batch.primitive_coefficients[b] *
+                                          34.986836655249725694 * inv_p *
+                                          exp(-mu * first_pair_distance);
       for (std::int64_t c = batch.shell_primitive_offsets[shells[2]];
            c < batch.shell_primitive_offsets[shells[2] + 1]; ++c) {
         const double gamma = batch.primitive_exponents[c];
-        const double first_three_coefficient =
-            first_pair_coefficient * batch.primitive_coefficients[c];
+        const double first_three_prefactor =
+            first_pair_prefactor * batch.primitive_coefficients[c];
         for (std::int64_t d = batch.shell_primitive_offsets[shells[3]];
              d < batch.shell_primitive_offsets[shells[3] + 1]; ++d) {
           const double delta = batch.primitive_exponents[d];
           const double q = gamma + delta;
-          const double nu = gamma * delta / q;
-          const double rho = p * q / (p + q);
+          const double inv_q = 1.0 / q;
+          const double nu = gamma * delta * inv_q;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+          const double inv_sqrt_pq = rsqrt(p + q);
+#else
+          const double inv_sqrt_pq = 1.0 / sqrt(p + q);
+#endif
+          const double rho = p * q * (inv_sqrt_pq * inv_sqrt_pq);
           const Vec3<double> product_q = product_center(gamma, positions[2], delta, positions[3]);
           const double x = product_p.x - product_q.x;
           const double y = product_p.y - product_q.y;
           const double z = product_p.z - product_q.z;
           double boys[3];
-          boys_values<2>(rho * (x * x + y * y + z * z), boys);
+          boys_values<2, double, true>(rho * (x * x + y * y + z * z), boys);
           const Order2CoulombValues coulomb = order2_coulomb_values(rho, x, y, z, boys);
-          const double pair_decay = exp(-mu * first_pair_distance - nu * second_pair_distance);
-          const double primitive_coefficient =
-              first_three_coefficient * batch.primitive_coefficients[d];
-          const double common =
-              primitive_coefficient * 2.0 * pow(kPi, 2.5) / (p * q * sqrt(p + q)) * pair_decay;
+          const double common = first_three_prefactor * batch.primitive_coefficients[d] * inv_q *
+                                inv_sqrt_pq * exp(-nu * second_pair_distance);
 
           if constexpr (FirstShellAngular == 1 && SecondShellAngular == 0 &&
                         ThirdShellAngular == 1 && FourthShellAngular == 0) {
-            const double hp = 0.5 / p;
-            const double hq = 0.5 / q;
+            const double hq = 0.5 * inv_q;
             const double hpq = hp * hq;
-            const Vec3<double> pa{product_p.x - positions[0].x, product_p.y - positions[0].y,
-                                  product_p.z - positions[0].z};
             const Vec3<double> qc{product_q.x - positions[2].x, product_q.y - positions[2].y,
                                   product_q.z - positions[2].z};
             if ((active_component_mask & (1U << 0)) != 0U) {
@@ -148,12 +158,8 @@ __device__ inline __noinline__ Order2IntegralVector contracted_eri_cartesian_sou
                                                hq * pa.z * coulomb.cz - hpq * coulomb.czz);
             }
           } else if constexpr (FirstShellAngular == 1 && SecondShellAngular == 1) {
-            const double h = 0.5 / p;
-            const double h2 = h * h;
-            const Vec3<double> pa{product_p.x - positions[0].x, product_p.y - positions[0].y,
-                                  product_p.z - positions[0].z};
-            const Vec3<double> pb{product_p.x - positions[1].x, product_p.y - positions[1].y,
-                                  product_p.z - positions[1].z};
+            const double h = hp;
+            const double h2 = hp2;
             if ((active_component_mask & (1U << 0)) != 0U) {
               result.component[0] += common * ((pa.x * pb.x + h) * coulomb.c0 +
                                                h * (pb.x + pa.x) * coulomb.cx + h2 * coulomb.cxx);
@@ -193,10 +199,8 @@ __device__ inline __noinline__ Order2IntegralVector contracted_eri_cartesian_sou
           } else {
             static_assert(FirstShellAngular == 2 && SecondShellAngular == 0 &&
                           ThirdShellAngular == 0 && FourthShellAngular == 0);
-            const double h = 0.5 / p;
-            const double h2 = h * h;
-            const Vec3<double> pa{product_p.x - positions[0].x, product_p.y - positions[0].y,
-                                  product_p.z - positions[0].z};
+            const double h = hp;
+            const double h2 = hp2;
             if ((active_component_mask & (1U << 0)) != 0U) {
               result.component[0] += common * ((pa.x * pa.x + h) * coulomb.c0 +
                                                2.0 * h * pa.x * coulomb.cx + h2 * coulomb.cxx);
