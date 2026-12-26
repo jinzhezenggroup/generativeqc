@@ -254,7 +254,9 @@ int main(int argc, char** argv) {
     assert(!allocations && !stream_alive && source_destroys == 1 && stream_destroys == 1);
     assert(binding_destroys == expected_binding_destroys && !blas_alive);
     assert(!md_alive && md_destroys == (binding_layout == 4 ? 1 : 0));
-    assert(synchronizations == (mode == 7 || mode == 8 ? 0 : 1));
+    // release() unconditionally drains plan.stream before tearing down owned
+    // device buffers/handles; non-empty coefficients add one earlier drain.
+    assert(synchronizations == (mode == 7 || mode == 8 ? 1 : 2));
     if (mode != 8 && current_device != caller_device) {
       std::cerr << "retained DF source teardown changed caller device " << caller_device
                 << " to owner device " << current_device << '\n';
