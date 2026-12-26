@@ -1397,10 +1397,34 @@ def emit_webgpu_dynamic_bundle(
             "words_per_elem": _wgsl_words(node.spec.dtype),
         }
 
+    output_copy_slots: dict[int, int] = {}
     for name, step_idx in plan.outputs:
         node = plan.steps[step_idx].node
-        slot = work_slot_id[step_idx]
         total = _sym_product(sym_shapes[step_idx])
+        if step_idx in work_slot_id:
+            slot = work_slot_id[step_idx]
+        else:
+            # Public outputs that live in weights_arena (constants / static weights)
+            # or virtual steps get a dedicated work_arena output slot + copy dispatch
+            # so WebGPU runtimes always read outputs from work_arena.
+            slot = output_copy_slots.get(step_idx)
+            if slot is None:
+                dt = node.spec.dtype
+                sid = -1 if total.sym is None else sym_ids[total.sym]
+                words_per_unit = int(total.factor * _wgsl_words(dt))
+                slot = len(work_slots)
+                output_copy_slots[step_idx] = slot
+                work_slots.append(
+                    {
+                        "slot": slot,
+                        "step": step_idx,
+                        "sym_id": sid,
+                        "words_per_unit": words_per_unit,
+                        "first_step": step_idx,
+                        "last_step": full_life,
+                        "dtype": dt,
+                    }
+                )
         output_slots[name] = {
             "slot": slot,
             "dtype": node.spec.dtype,
@@ -1431,10 +1455,16 @@ def emit_webgpu_dynamic_bundle(
         out_meta_idx = n_syms + out_slot
 
         # 3a. Shared tiled FP32 GEMM dispatch!
+        # Exclude uniform-constant and virtual operands, which have no arena slot
+        # and are read inline via read_<step>(z) in the general elementwise fallback.
         if (
             step.gemm.startswith("direct-")
             and dt == "float32"
             and _accumulation_dtype(plan, i) == "float32"
+            and step.inputs[0] not in uniform_constants
+            and step.inputs[1] not in uniform_constants
+            and not plan.steps[step.inputs[0]].virtual
+            and not plan.steps[step.inputs[1]].virtual
         ):
             b_dim, m_dim, n_dim, k_dim = _gemm_sym_dims(plan, i, sym_shapes)
             if step.gemm.startswith("direct-swap-"):
@@ -1686,6 +1716,57 @@ def emit_webgpu_dynamic_bundle(
                 "module": "main",
                 "entry_point": ep,
                 "step": i,
+                "total": _sym_dim_json(total_dim, sym_ids),
+                "workgroup_size": 128,
+            }
+        )
+
+    # 3e. Copy any public outputs backed by weights_arena / virtual / uniform steps
+    #     into their allocated work_arena output slots.
+    for step_idx, out_slot in output_copy_slots.items():
+        total_dim = _sym_product(sym_shapes[step_idx])
+        if total_dim.is_static and total_dim.factor == 0:
+            continue
+        dt = plan.steps[step_idx].node.spec.dtype
+        out_meta_idx = n_syms + out_slot
+        main_read_roots.append(step_idx)
+        if dt == "float64":
+            store_code = (
+                f"  let out_v: vec2<f32> = read_{step_idx}(z);\n"
+                f"  let w: u32 = slot_meta[{out_meta_idx}u] + z * 2u;\n"
+                "  work_arena[w] = bitcast<u32>(out_v.x);\n"
+                "  work_arena[w + 1u] = bitcast<u32>(out_v.y);"
+            )
+        elif dt == "float32":
+            store_code = (
+                f"  let out_v: f32 = read_{step_idx}(z);\n"
+                f"  work_arena[slot_meta[{out_meta_idx}u] + z] = bitcast<u32>(out_v);"
+            )
+        elif dt == "int64":
+            store_code = (
+                f"  let out_v: i32 = read_{step_idx}(z);\n"
+                f"  work_arena[slot_meta[{out_meta_idx}u] + z] = bitcast<u32>(out_v);"
+            )
+        else:
+            store_code = (
+                f"  let out_v: u32 = read_{step_idx}(z);\n"
+                f"  work_arena[slot_meta[{out_meta_idx}u] + z] = out_v;"
+            )
+        ep = f"gqc_out_copy_{step_idx}"
+        main_step_kernels.append(
+            f"@compute @workgroup_size(128, 1, 1)\n"
+            f"fn {ep}(@builtin(workgroup_id) wg_id: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {{\n"
+            "  let z: u32 = (wg_id.y * params.u1 + wg_id.x) * 128u + lid.x;\n"
+            "  if (z >= params.u0) { return; }\n"
+            f"{store_code}\n"
+            "}\n"
+        )
+        dispatches.append(
+            {
+                "kind": "elementwise",
+                "module": "main",
+                "entry_point": ep,
+                "step": step_idx,
                 "total": _sym_dim_json(total_dim, sym_ids),
                 "workgroup_size": 128,
             }

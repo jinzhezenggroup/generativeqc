@@ -15,6 +15,7 @@
 #endif
 #include "scf/cuda_density_fitting_integrals.hpp"
 #include "scf/density_fitting.hpp"
+#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::mp2 {
 namespace {
@@ -371,14 +372,25 @@ Energy density_fitted_energy(const hf::PhysicalReference& ref, const posthf::Raw
   auto bia_index = [=](std::size_t q, std::size_t i, std::size_t a) {
     return (q * no + i) * nv + a;
   };
-  for (std::size_t q = 0; q < na; ++q)
+  // O(N_aux * N_bf^2 * N_occ + N_aux * N_bf * N_occ * N_vir) two-step DGEMM
+  // AO->MO transform instead of a 5-nested scalar O(N^5) loop.
+  std::vector<double> c_occ(n * no);
+  std::vector<double> c_vir(n * nv);
+  for (std::size_t mu = 0; mu < n; ++mu) {
     for (std::size_t i = 0; i < no; ++i)
-      for (std::size_t a = 0; a < nv; ++a)
-        for (std::size_t mu = 0; mu < n; ++mu)
-          for (std::size_t nu = 0; nu < n; ++nu)
-            bia[bia_index(q, i, a)] += ref.coefficients[mu * n + frozen_core + i] *
-                                       ref.coefficients[nu * n + no_full + a] *
-                                       whitened.values[(mu * n + nu) * na + q];
+      c_occ[mu * no + i] = ref.coefficients[mu * n + frozen_core + i];
+    for (std::size_t a = 0; a < nv; ++a)
+      c_vir[mu * nv + a] = ref.coefficients[mu * n + no_full + a];
+  }
+  std::vector<double> w_q(n * n);
+  std::vector<double> half(no * n);
+  for (std::size_t q = 0; q < na; ++q) {
+    for (std::size_t mu_nu = 0; mu_nu < n * n; ++mu_nu) {
+      w_q[mu_nu] = whitened.values[mu_nu * na + q];
+    }
+    tensor::cpu_gemm('T', 'N', no, n, n, c_occ.data(), w_q.data(), half.data());
+    tensor::cpu_gemm('N', 'N', no, nv, n, half.data(), c_vir.data(), bia.data() + q * no * nv);
+  }
 
   Energy result;
   result.minimum_denominator = minimum_denominator;

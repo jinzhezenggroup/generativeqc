@@ -103,11 +103,13 @@ generativeqc_status execute_cuda_density_fitting_occupied_exchange(
     return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
   }
   auto error = cudaSetDevice(plan->device_id);
+  StreamDrainGuard dma_drain(plan->stream);
   if (error == cudaSuccess)
     error = cudaMemcpyAsync(plan->primary_density, density.data(), density.size() * sizeof(double),
                             cudaMemcpyHostToDevice, plan->stream);
   if (error != cudaSuccess)
     return cuda_failure(error, "upload occupied DF density witness", detail);
+  dma_drain.arm();
   for (std::size_t system = 0; system < plan->batch_size; ++system) {
     const auto input = factors.empty() ? CudaOccupiedDensityInput{} : factors[system];
     const auto expected = cuda_density_fitting_factor_identity(
@@ -139,6 +141,7 @@ generativeqc_status execute_cuda_density_fitting_occupied_exchange(
   error = cudaMemcpyAsync(exchange.data(), plan->alpha_exchange, exchange.size() * sizeof(double),
                           cudaMemcpyDeviceToHost, plan->stream);
   if (error == cudaSuccess) error = cudaStreamSynchronize(plan->stream);
+  if (error == cudaSuccess) dma_drain.disarm();
   return error == cudaSuccess ? GENERATIVEQC_STATUS_SUCCESS
                               : cuda_failure(error, "finish occupied DF exchange", detail);
 }
@@ -161,12 +164,14 @@ generativeqc_status execute_cuda_density_fitting_rhf_jk(CudaDensityFittingJkPlan
   if (cuda_error != cudaSuccess) {
     return cuda_failure(cuda_error, "select CUDA DF device", detail);
   }
+  StreamDrainGuard dma_drain(plan->stream);
   const std::size_t bytes = elements * sizeof(double);
   cuda_error = cudaMemcpyAsync(plan->primary_density, density.data(), bytes, cudaMemcpyHostToDevice,
                                plan->stream);
   if (cuda_error != cudaSuccess) {
     return cuda_failure(cuda_error, "upload RHF CUDA DF density", detail);
   }
+  dma_drain.arm();
   status = terms.coulomb ? build_coulomb(*plan, plan->primary_density, detail)
                          : GENERATIVEQC_STATUS_SUCCESS;
   if (terms.exchange && status == GENERATIVEQC_STATUS_SUCCESS) {
@@ -184,6 +189,7 @@ generativeqc_status execute_cuda_density_fitting_rhf_jk(CudaDensityFittingJkPlan
   if (cuda_error == cudaSuccess) {
     cuda_error = cudaStreamSynchronize(plan->stream);
   }
+  if (cuda_error == cudaSuccess) dma_drain.disarm();
   return cuda_error == cudaSuccess ? GENERATIVEQC_STATUS_SUCCESS
                                    : cuda_failure(cuda_error, "finish RHF CUDA DF J/K", detail);
 }
@@ -212,10 +218,12 @@ generativeqc_status execute_cuda_density_fitting_uhf_jk(
   if (cuda_error != cudaSuccess) {
     return cuda_failure(cuda_error, "select CUDA DF device", detail);
   }
+  StreamDrainGuard dma_drain(plan->stream);
   const std::size_t bytes = elements * sizeof(double);
   cuda_error = cudaMemcpyAsync(plan->primary_density, alpha_density.data(), bytes,
                                cudaMemcpyHostToDevice, plan->stream);
   if (cuda_error == cudaSuccess) {
+    dma_drain.arm();
     cuda_error = cudaMemcpyAsync(plan->secondary_density, beta_density.data(), bytes,
                                  cudaMemcpyHostToDevice, plan->stream);
   }
@@ -255,6 +263,7 @@ generativeqc_status execute_cuda_density_fitting_uhf_jk(
   if (cuda_error == cudaSuccess) {
     cuda_error = cudaStreamSynchronize(plan->stream);
   }
+  if (cuda_error == cudaSuccess) dma_drain.disarm();
   return cuda_error == cudaSuccess ? GENERATIVEQC_STATUS_SUCCESS
                                    : cuda_failure(cuda_error, "finish UHF CUDA DF J/K", detail);
 }
@@ -282,6 +291,7 @@ generativeqc_status execute_cuda_density_fitting_rhf_jk_item(
   if (cuda_error != cudaSuccess) {
     return cuda_failure(cuda_error, "select CUDA DF device", detail);
   }
+  StreamDrainGuard dma_drain(plan->stream);
   cuda_error = cudaMemsetAsync(plan->primary_density, 0, batch_bytes, plan->stream);
   if (cuda_error == cudaSuccess) {
     cuda_error = cudaMemcpyAsync(plan->primary_density + system * plan->matrix_elements,
@@ -290,6 +300,7 @@ generativeqc_status execute_cuda_density_fitting_rhf_jk_item(
   if (cuda_error != cudaSuccess) {
     return cuda_failure(cuda_error, "upload bounded RHF CUDA DF item", detail);
   }
+  dma_drain.arm();
   generativeqc_status status = terms.coulomb ? build_coulomb(*plan, plan->primary_density, detail)
                                              : GENERATIVEQC_STATUS_SUCCESS;
   if (terms.exchange && status == GENERATIVEQC_STATUS_SUCCESS) {
@@ -316,6 +327,7 @@ generativeqc_status execute_cuda_density_fitting_rhf_jk_item(
                         item_bytes, cudaMemcpyDeviceToHost, plan->stream);
   }
   if (cuda_error == cudaSuccess) cuda_error = cudaStreamSynchronize(plan->stream);
+  if (cuda_error == cudaSuccess) dma_drain.disarm();
   return cuda_error == cudaSuccess
              ? GENERATIVEQC_STATUS_SUCCESS
              : cuda_failure(cuda_error, "finish bounded RHF CUDA DF item", detail);
@@ -349,6 +361,7 @@ generativeqc_status execute_cuda_density_fitting_uhf_jk_item(
   if (cuda_error != cudaSuccess) {
     return cuda_failure(cuda_error, "select CUDA DF device", detail);
   }
+  StreamDrainGuard dma_drain(plan->stream);
   cuda_error = cudaMemsetAsync(plan->primary_density, 0, batch_bytes, plan->stream);
   if (cuda_error == cudaSuccess) {
     cuda_error = cudaMemsetAsync(plan->secondary_density, 0, batch_bytes, plan->stream);
@@ -359,6 +372,7 @@ generativeqc_status execute_cuda_density_fitting_uhf_jk_item(
                         alpha_density.data(), item_bytes, cudaMemcpyHostToDevice, plan->stream);
   }
   if (cuda_error == cudaSuccess) {
+    dma_drain.arm();
     cuda_error =
         cudaMemcpyAsync(plan->secondary_density + system * plan->matrix_elements,
                         beta_density.data(), item_bytes, cudaMemcpyHostToDevice, plan->stream);
@@ -411,6 +425,7 @@ generativeqc_status execute_cuda_density_fitting_uhf_jk_item(
                         item_bytes, cudaMemcpyDeviceToHost, plan->stream);
   }
   if (cuda_error == cudaSuccess) cuda_error = cudaStreamSynchronize(plan->stream);
+  if (cuda_error == cudaSuccess) dma_drain.disarm();
   return cuda_error == cudaSuccess
              ? GENERATIVEQC_STATUS_SUCCESS
              : cuda_failure(cuda_error, "finish bounded UHF CUDA DF item", detail);

@@ -619,3 +619,32 @@ def test_load_dpa4_dpmodel_restricted_by_default_and_explicit_trust(
         load_dpa4_dpmodel(ckpt_path, trust_checkpoint=True)
     assert len(calls) == 2
     assert calls[1]["weights_only"] is False
+
+
+def test_cubic_spline_1d_accepts_float_lower_and_inv_step() -> None:
+    """ArrayApiTracer.cubic_spline_1d must accept Python float lower/inv_step and differentiate cleanly."""
+    # Single interval [0.5, 1.0] (inv_step = 2.0): f(t) = 1 + 2t - 0.5 t^2 + 0.25 t^3, t = 2(x - 0.5).
+    coeffs_np = np.array([[[1.0, 2.0, -0.5, 0.25]]], dtype=np.float64)
+    tracer = ArrayApiTracer(weight_min_elements=1)
+    x = tracer.register_input("x", (3,), dtype="float64", differentiable=True)
+    with tracer.activate():
+        c = tracer.asarray(coeffs_np, dtype="float64")
+        y = tracer.cubic_spline_1d(x, c, lower=0.5, inv_step=2.0)
+        energy = tracer.sum(y)
+        with pytest.raises(ValueError, match="finite"):
+            tracer.cubic_spline_1d(x, c, lower=float("nan"), inv_step=2.0)
+
+    traced = build_energy_and_forces_program(
+        energy,
+        coords_name="x",
+        weight_feeds=tracer.weights,
+        dynamic_axes={"x": {0: "N"}},
+        symbol_order=("N",),
+    )
+    x_val = np.array([0.6, 0.75, 0.9], dtype=np.float64)
+    out = execute(traced.program, {"x": x_val, **traced.weight_feeds}).outputs
+    t = (x_val - 0.5) * 2.0
+    expected_e = float(np.sum(1.0 + 2.0 * t - 0.5 * t**2 + 0.25 * t**3))
+    expected_f = -2.0 * (2.0 - 1.0 * t + 0.75 * t**2)
+    assert float(out["energy"]) == pytest.approx(expected_e, rel=1e-12, abs=1e-12)
+    np.testing.assert_allclose(out["forces"], expected_f, rtol=1e-12, atol=1e-12)

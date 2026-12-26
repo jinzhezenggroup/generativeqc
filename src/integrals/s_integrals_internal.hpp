@@ -147,7 +147,7 @@ struct SmallDerivativeVec {
     double* heap_data_;
   };
 
-  SmallDerivativeVec() noexcept : n_(0) {}
+  SmallDerivativeVec() noexcept : n_(0), heap_data_(nullptr) {}
 
   SmallDerivativeVec(std::size_t n, UninitTag) : n_(n) {
     if (n_ > kInlineCap) {
@@ -156,7 +156,10 @@ struct SmallDerivativeVec {
   }
 
   SmallDerivativeVec(std::size_t n, double fill) : n_(n) {
-    if (n_ == 0) return;
+    if (n_ == 0) {
+      heap_data_ = nullptr;
+      return;
+    }
     if (n_ <= kInlineCap) {
       for (std::size_t i = 0; i < n_; ++i) inline_data_[i] = fill;
     } else {

@@ -573,3 +573,67 @@ def test_wavefunction_analysis_input_validation_and_edge_cases(tmp_path: Path) -
     )
     with pytest.raises(ValueError, match="fixed geometry"):
         analyze_fukui(res.density, shifted_density, res.density)
+
+
+def test_molden_gto_radial_norm_and_interleaved_shells(tmp_path: Path) -> None:
+    """Molden [GTO] single-primitive coefficients must equal 1.0 and [MO] must follow atom-grouped [GTO] order."""
+    gto = pytest.importorskip("pyscf.gto")
+    molden = pytest.importorskip("pyscf.tools.molden")
+    from generativeqc import Primitive, Shell
+    from generativeqc.wavefunction import _gto_radial_norm
+
+    for angular in range(4):
+        for alpha in (0.37, 1.85):
+            assert _gto_radial_norm(angular, alpha) == pytest.approx(
+                float(gto.gto_norm(angular, alpha)), rel=1e-13, abs=1e-14
+            )
+
+    res = Calculator(
+        method="rhf",
+        basis="def2-svp",
+        basis_representation="spherical",
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    ).singlepoint(WATER, properties=("energy", "density"))
+    out_path = tmp_path / "water_norm.molden"
+    write_molden(out_path, res.density)
+    lines = out_path.read_text(encoding="ascii").splitlines()
+    gto_start = lines.index("[GTO]") + 1
+    gto_end = next(i for i in range(gto_start, len(lines)) if lines[i].startswith("["))
+    single_prim_coeffs: list[float] = []
+    idx = gto_start
+    while idx < gto_end:
+        tokens = lines[idx].split()
+        if len(tokens) == 3 and tokens[0] in ("s", "p", "d", "f"):
+            nprim = int(tokens[1])
+            if nprim == 1:
+                single_prim_coeffs.append(float(lines[idx + 1].split()[1]))
+            idx += 1 + nprim
+        else:
+            idx += 1
+    assert single_prim_coeffs
+    np.testing.assert_allclose(single_prim_coeffs, 1.0, rtol=1e-8, atol=1e-8)
+
+    # Non-atom-grouped custom Shell list (atom 0, atom 1, atom 0) must align [MO] with [GTO].
+    h2 = [("H", (0.0, 0.0, 0.0)), ("H", (0.0, 0.0, 1.4))]
+    interleaved = (
+        Shell(0, 0, (Primitive(0.5, 1.0),)),
+        Shell(1, 0, (Primitive(1.5, 1.0),)),
+        Shell(0, 0, (Primitive(3.0, 1.0),)),
+    )
+    res_h2 = Calculator(
+        method="rhf",
+        basis=interleaved,
+        energy_tolerance=1e-12,
+        density_tolerance=1e-10,
+    ).singlepoint(h2, properties=("energy", "density"))
+    h2_molden = tmp_path / "h2_interleaved.molden"
+    write_molden(h2_molden, res_h2.density)
+    mol_loaded, _ene, mo_coeff, mo_occ, _irrep, _spins = molden.load(str(h2_molden))
+    pts = np.array([[0.1, 0.2, 0.3], [0.0, 0.0, 1.1], [0.4, -0.2, 1.6]])
+    dm_loaded = (mo_coeff * mo_occ[None, :]) @ mo_coeff.T
+    ao_loaded = mol_loaded.eval_gto("GTOval_sph", pts)
+    rho_loaded = np.einsum("pi,ij,pj->p", ao_loaded, dm_loaded, ao_loaded)
+    np.testing.assert_allclose(
+        rho_loaded, res_h2.density.evaluate(pts), atol=1e-6, rtol=1e-5
+    )

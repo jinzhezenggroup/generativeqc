@@ -1052,3 +1052,148 @@ def test_shared_cuda_dag_schedule_and_universal_dynamic_passes() -> None:
     assert "gqc_cuda_pin_l2_cache" in src
     assert "_rscatter_csr" in src
     assert "nodelocal_r" in src
+
+
+def test_cuda_dynamic_symbolic_concat_load_time_invariant_spline_and_inum_guard() -> (
+    None
+):
+    """Regression coverage for symbolic concat, node-invariant sreduce/rscatter,
+    symbolic-axis reduction load-time guard, virtual spline coeffs, and inum < nlocal."""
+    from generativeqc_compiler.tensor.dynamic_compile import compile_dynamic_program
+
+    # 1. Symbolic concat along dynamic axis N must use runtime extent sym0, not static factor 1.
+    tr_cat = ArrayApiTracer(weight_min_elements=1)
+    a_in = tr_cat.register_input("a", (1, 3), dtype="float32")
+    b_in = tr_cat.register_input("b", (1, 3), dtype="float32")
+    with tr_cat.activate():
+        cat_out = tr_cat.concat([a_in, b_in], axis=0)
+    cat_bundle = compile_dynamic_program(
+        Program({"cat": cat_out.node}),
+        backend="cuda",
+        dynamic_axes={"a": {0: "N"}, "b": {0: "N"}},
+        symbol_order=("N",),
+        target="sm_120",
+    )
+    assert "sym0" in cat_bundle.cuda_source
+    assert (
+        "cc_root_cur" in cat_bundle.cuda_source or "cc_cur_" in cat_bundle.cuda_source
+    )
+    assert "(nbytes > 0 && !blob)" in cat_bundle.cuda_source
+
+    # 2. Node-invariant hoisted tensor read by sreduce and runtime_indexed_scatter_add
+    # must wrap indices with `% w_inv` rather than reading OOB past the 1-node slot.
+    tr_inv = ArrayApiTracer(weight_min_elements=1)
+    x_in = tr_inv.register_input("x", (2, 4), dtype="float32")
+    idx_in = tr_inv.register_input("idx", (2,), dtype="int64")
+    with tr_inv.activate():
+        w1 = tr_inv.asarray(np.ones((4,), dtype=np.float32), dtype="float32")
+        w2 = tr_inv.asarray(np.full((4,), 0.5, dtype=np.float32), dtype="float32")
+        b1 = tr_inv.broadcast_to(w1, (2, 4))
+        b2 = tr_inv.broadcast_to(w2, (2, 4))
+        s_inv = tr_inv.exp(tr_inv.add(b1, b2))
+        x_use = tr_inv.add(x_in, s_inv)
+        s_red = tr_inv.sum(s_inv, axis=(0, 1))
+        s_scat = tr_inv.scatter_add(
+            tr_inv.zeros((2, 4), dtype="float32"), idx_in, s_inv, axis=0
+        )
+    inv_bundle = compile_dynamic_program(
+        Program({"x_use": x_use.node, "s_red": s_red.node, "s_scat": s_scat.node}),
+        backend="cuda",
+        dynamic_axes={"x": {0: "N"}, "idx": {0: "N"}},
+        symbol_order=("N",),
+        weight_feeds=tr_inv.weights,
+        index_target_symbols={"idx": "N"},
+        target="sm_120",
+    )
+    assert "% 4LL" in inv_bundle.cuda_source
+
+    # 3. Static-output reduction over a symbolic axis of a broadcast static weight must
+    # NOT execute at load time with sym=0; it must execute in cuda_eval with runtime sym_extents.
+    tr_lt = ArrayApiTracer(weight_min_elements=1)
+    x_dummy = tr_lt.register_input("x", (2, 3), dtype="float32")
+    with tr_lt.activate():
+        w_in = tr_lt.asarray(
+            np.array([1.0, 2.0, 3.0], dtype=np.float32), dtype="float32"
+        )
+        w_bcast = tr_lt.broadcast_to(w_in, (2, 3))
+        x_tie = tr_lt.add(x_dummy, w_bcast)
+        w_sum = tr_lt.sum(w_bcast, axis=0)
+    lt_bundle = compile_dynamic_program(
+        Program({"x_out": x_tie.node, "w_sum": w_sum.node}),
+        backend="cuda",
+        dynamic_axes={"x": {0: "N"}},
+        symbol_order=("N",),
+        weight_feeds=tr_lt.weights,
+        target="sm_120",
+    )
+    load_fn = lt_bundle.cuda_source.split("cuda_load_weights")[1].split(
+        "cuda_topo_eval"
+    )[0]
+    runtime_fns = lt_bundle.cuda_source.split("cuda_topo_eval", 1)[1]
+    w_sum_step = lt_bundle.manifest["outputs"]["w_sum"]["step"]
+    assert f"step_{w_sum_step}_gen<<<" not in load_fn
+    assert f"step_{w_sum_step}_gen<<<" in runtime_fns
+
+    # 4. cubic_spline_1d with a virtual sliced coeffs table must emit without KeyError.
+    tr_vsp = ArrayApiTracer(weight_min_elements=1)
+    xq_in = tr_vsp.register_input("xq", (2,), dtype="float32")
+    with tr_vsp.activate():
+        tbl_full = tr_vsp.asarray(
+            np.arange(6 * 3 * 4, dtype=np.float32).reshape(6, 3, 4) * 0.01,
+            dtype="float32",
+        )
+        tbl_view = tbl_full[:4, :2, :]
+        sp_v = tr_vsp.cubic_spline_1d(xq_in, tbl_view, lower=0, inv_step=1, deriv=0)
+    sp_bundle = compile_dynamic_program(
+        Program({"sp": sp_v.node}),
+        backend="cuda",
+        dynamic_axes={"xq": {0: "N"}},
+        symbol_order=("N",),
+        weight_feeds=tr_vsp.weights,
+        target="sm_120",
+    )
+    assert "make_float4(" in sp_bundle.cuda_source
+
+    # 5. MLIP CUDA bridge pack_x4_kernel must populate d_dst_type_i32/i64 for all [0, nlocal)
+    # even when view->inum == 0 or inum < nlocal.
+    from generativeqc.mlip.cuda_export import _build_mlip_cuda_bridge
+    from generativeqc.mlip.spec import trace_edge_mlip
+
+    bias_np = np.array([1.25, -0.75], dtype=np.float32)
+
+    def _species_bias_model(graph: typing.Any) -> tuple[typing.Any, typing.Any]:
+        xp = graph.tracer
+        r2 = xp.sum(graph.edge_vec * graph.edge_vec, axis=1)
+        e_edge = r2 * 0.1
+        e_agg = xp.scatter_add(
+            xp.zeros((graph.n_atoms,), dtype="float32"), graph.dst_idx, e_edge, axis=0
+        )
+        e_bias = xp.take(xp.asarray(bias_np, dtype="float32"), graph.dst_type, axis=0)
+        e_atom = xp.astype(e_agg + e_bias, "float64")
+        return xp.sum(e_atom, axis=0), e_atom
+
+    traced_g, spec_g = trace_edge_mlip(
+        _species_bias_model,
+        rcut=4.0,
+        species=("H", "O"),
+        architecture="test-inum-guard",
+    )
+    cuda_g = compile_dynamic_program(
+        traced_g.program,
+        backend="cuda",
+        dynamic_axes=traced_g.dynamic_axes,
+        symbol_order=traced_g.symbol_order,
+        weight_feeds=traced_g.weight_feeds,
+        index_target_symbols=traced_g.index_target_symbols,
+        target="sm_120",
+    )
+    bridge_g = _build_mlip_cuda_bridge(
+        spec_g,
+        cuda_g.manifest,
+        model_id="test_inum_guard",
+        precision_mode="fp32",
+        species=spec_g.type_map,
+    )
+    assert "if (idx < nlocal)" in bridge_g
+    assert "if (d_dst_type_i32) d_dst_type_i32[idx] = ti_c;" in bridge_g
+    assert "nall must be >= nlocal" in bridge_g

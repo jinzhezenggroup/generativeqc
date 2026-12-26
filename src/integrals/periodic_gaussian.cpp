@@ -146,12 +146,11 @@ Hermite1D build_single_hermite_1d(unsigned l, double alpha) {
   return build_hermite_1d(l, 0u, alpha, 0.0, 0.0, 0.0);
 }
 
-/** Build McMurchie-Davidson short-range Coulomb auxiliary tensor R^0_{t,u,v}
- * for t+u+v <= Lmax using positive-interval short-range radial moments
- * F_n^{SR}(T, rho, omega). Indexing: (t * dim + u) * dim + v with dim = Lmax+1.
- * Uses caller-owned scratch vector to avoid inner-loop heap allocations. */
-bool build_sr_coulomb_r(unsigned lmax, double rho, double rx, double ry, double rz, double omega,
-                        std::vector<double>& scratch, std::vector<double>& r0_out) {
+/** Fill McMurchie-Davidson short-range Coulomb auxiliary tensor in caller-owned
+ * scratch without zeroing unused cubic slots: every recurrence read accesses an entry
+ * written by an earlier total-order layer (total - 1 or total - 2). */
+inline bool fill_sr_coulomb_r_scratch(unsigned lmax, double rho, double rx, double ry, double rz,
+                                      double omega, std::vector<double>& scratch) {
   if (lmax > kMaxRangeOrder) return false;
   const double r2 = rx * rx + ry * ry + rz * rz;
   const double T = rho * r2;
@@ -163,15 +162,17 @@ bool build_sr_coulomb_r(unsigned lmax, double rho, double rx, double ry, double 
   const unsigned dim = lmax + 1u;
   const std::size_t stride_n = static_cast<std::size_t>(dim) * dim * dim;
   const std::size_t total_size = static_cast<std::size_t>(lmax + 1u) * stride_n;
-  scratch.assign(total_size, 0.0);
-  auto idx = [dim, stride_n](unsigned n, unsigned t, unsigned u, unsigned v) -> std::size_t {
+  if (scratch.size() < total_size) scratch.resize(total_size);
+  double* const sc = scratch.data();
+  auto idx = [dim, stride_n](unsigned n, unsigned t, unsigned u,
+                             unsigned v) noexcept -> std::size_t {
     return static_cast<std::size_t>(n) * stride_n + (static_cast<std::size_t>(t) * dim + u) * dim +
            v;
   };
 
   double neg2rho_pow = 1.0;
   for (unsigned n = 0; n <= lmax; ++n) {
-    scratch[idx(n, 0, 0, 0)] = neg2rho_pow * moments[n];
+    sc[static_cast<std::size_t>(n) * stride_n] = neg2rho_pow * moments[n];
     neg2rho_pow *= -2.0 * rho;
   }
 
@@ -182,22 +183,99 @@ bool build_sr_coulomb_r(unsigned lmax, double rho, double rx, double ry, double 
           const unsigned v = total - t - u;
           double val = 0.0;
           if (t > 0) {
-            val = rx * scratch[idx(n + 1u, t - 1u, u, v)];
-            if (t > 1) val += static_cast<double>(t - 1u) * scratch[idx(n + 1u, t - 2u, u, v)];
+            val = rx * sc[idx(n + 1u, t - 1u, u, v)];
+            if (t > 1) val += static_cast<double>(t - 1u) * sc[idx(n + 1u, t - 2u, u, v)];
           } else if (u > 0) {
-            val = ry * scratch[idx(n + 1u, 0, u - 1u, v)];
-            if (u > 1) val += static_cast<double>(u - 1u) * scratch[idx(n + 1u, 0, u - 2u, v)];
+            val = ry * sc[idx(n + 1u, 0, u - 1u, v)];
+            if (u > 1) val += static_cast<double>(u - 1u) * sc[idx(n + 1u, 0, u - 2u, v)];
           } else {
-            val = rz * scratch[idx(n + 1u, 0, 0, v - 1u)];
-            if (v > 1) val += static_cast<double>(v - 1u) * scratch[idx(n + 1u, 0, 0, v - 2u)];
+            val = rz * sc[idx(n + 1u, 0, 0, v - 1u)];
+            if (v > 1) val += static_cast<double>(v - 1u) * sc[idx(n + 1u, 0, 0, v - 2u)];
           }
-          scratch[idx(n, t, u, v)] = val;
+          sc[idx(n, t, u, v)] = val;
         }
       }
     }
   }
+  return true;
+}
 
-  r0_out.assign(scratch.begin(), scratch.begin() + static_cast<std::ptrdiff_t>(stride_n));
+/** Build McMurchie-Davidson short-range Coulomb auxiliary tensor R^0_{t,u,v}
+ * for t+u+v <= Lmax using positive-interval short-range radial moments
+ * F_n^{SR}(T, rho, omega). Indexing: (t * dim + u) * dim + v with dim = Lmax+1. */
+bool build_sr_coulomb_r(unsigned lmax, double rho, double rx, double ry, double rz, double omega,
+                        std::vector<double>& scratch, std::vector<double>& r0_out) {
+  if (!fill_sr_coulomb_r_scratch(lmax, rho, rx, ry, rz, omega, scratch)) return false;
+  const unsigned dim = lmax + 1u;
+  const std::size_t stride_n = static_cast<std::size_t>(dim) * dim * dim;
+  r0_out.assign(stride_n, 0.0);
+  const double* const sc = scratch.data();
+  for (unsigned t = 0; t <= lmax; ++t) {
+    for (unsigned u = 0; u <= lmax - t; ++u) {
+      const std::size_t off = (static_cast<std::size_t>(t) * dim + u) * dim;
+      for (unsigned v = 0; v <= lmax - t - u; ++v) {
+        r0_out[off + v] = sc[off + v];
+      }
+    }
+  }
+  return true;
+}
+
+/** Accumulate valid tetrahedral R^0_{t,u,v} (t+u+v <= lmax) directly into r_sum
+ * without intermediate copy or unused cubic-slot traffic. */
+inline bool add_sr_coulomb_r(unsigned lmax, double rho, double rx, double ry, double rz,
+                             double omega, std::vector<double>& scratch,
+                             std::vector<double>& r_sum) {
+  if (!fill_sr_coulomb_r_scratch(lmax, rho, rx, ry, rz, omega, scratch)) return false;
+  const unsigned dim = lmax + 1u;
+  const double* const sc = scratch.data();
+  double* const dst = r_sum.data();
+  for (unsigned t = 0; t <= lmax; ++t) {
+    for (unsigned u = 0; u <= lmax - t; ++u) {
+      const std::size_t off = (static_cast<std::size_t>(t) * dim + u) * dim;
+      for (unsigned v = 0; v <= lmax - t - u; ++v) {
+        dst[off + v] += sc[off + v];
+      }
+    }
+  }
+  return true;
+}
+
+/** Accumulate tetrahedral R^0_{t,u,v} into r_sum and (optionally) r_i * R^0 into r_vec_sum. */
+inline bool add_sr_coulomb_r_with_vec(unsigned lmax, double rho, double rx, double ry, double rz,
+                                      double omega, bool need_vec, std::vector<double>& scratch,
+                                      std::vector<double>& r_sum,
+                                      std::vector<double> r_vec_sum[3]) {
+  if (!fill_sr_coulomb_r_scratch(lmax, rho, rx, ry, rz, omega, scratch)) return false;
+  const unsigned dim = lmax + 1u;
+  const double* const sc = scratch.data();
+  double* const dst = r_sum.data();
+  if (need_vec) {
+    double* const vx = r_vec_sum[0].data();
+    double* const vy = r_vec_sum[1].data();
+    double* const vz = r_vec_sum[2].data();
+    for (unsigned t = 0; t <= lmax; ++t) {
+      for (unsigned u = 0; u <= lmax - t; ++u) {
+        const std::size_t off = (static_cast<std::size_t>(t) * dim + u) * dim;
+        for (unsigned v = 0; v <= lmax - t - u; ++v) {
+          const double rv = sc[off + v];
+          dst[off + v] += rv;
+          vx[off + v] += rx * rv;
+          vy[off + v] += ry * rv;
+          vz[off + v] += rz * rv;
+        }
+      }
+    }
+  } else {
+    for (unsigned t = 0; t <= lmax; ++t) {
+      for (unsigned u = 0; u <= lmax - t; ++u) {
+        const std::size_t off = (static_cast<std::size_t>(t) * dim + u) * dim;
+        for (unsigned v = 0; v <= lmax - t - u; ++v) {
+          dst[off + v] += sc[off + v];
+        }
+      }
+    }
+  }
   return true;
 }
 
@@ -404,10 +482,28 @@ bool evaluate_ft_ao_pairs_gamma(const core::PeriodicCell& cell,
     g2[ig] = gvecs[ig].norm_squared;
   }
 
+  struct FtPairTask {
+    std::size_t si{};
+    std::size_t sj{};
+  };
+  std::vector<FtPairTask> pair_tasks;
+  pair_tasks.reserve(shells.size() * (shells.size() + 1u) / 2u);
   for (std::size_t si = 0; si < shells.size(); ++si) {
-    const auto& sha = shells[si];
-    const std::size_t na_cart = sha.cart_components.size();
     for (std::size_t sj = 0; sj <= si; ++sj) {
+      pair_tasks.push_back({si, sj});
+    }
+  }
+  const unsigned hw_ft = runtime::web_threads::max_web_threads();
+  const unsigned nthreads_ft =
+      static_cast<unsigned>(std::min<std::size_t>(std::min(hw_ft, 32u), pair_tasks.size()));
+  detail::run_df_host_parallel_workers(nthreads_ft, [&](unsigned tid, unsigned nt) {
+    std::vector<double> cart_re;
+    std::vector<double> cart_im;
+    for (std::size_t idx = tid; idx < pair_tasks.size(); idx += nt) {
+      const std::size_t si = pair_tasks[idx].si;
+      const std::size_t sj = pair_tasks[idx].sj;
+      const auto& sha = shells[si];
+      const std::size_t na_cart = sha.cart_components.size();
       const auto& shb = shells[sj];
       const std::size_t nb_cart = shb.cart_components.size();
       const std::size_t cart_block = na_cart * nb_cart;
@@ -420,14 +516,12 @@ bool evaluate_ft_ao_pairs_gamma(const core::PeriodicCell& cell,
           sha.center[2] + min_ba[2] - shb.center[2],
       };
       // Since shift_b0 is a lattice vector, exp(i G . shift_b0) = 1 identically!
-      // Verify: P = (alpha A + beta (B + shift_b0 + T)) / p has identical phase
-      // modulo 2*pi when shifted by integer lattice vectors.
       const double pair_alpha_eff =
           (sha.min_exponent * shb.min_exponent) / (sha.min_exponent + shb.min_exponent);
       const double pair_rcut_sq = log_tol / std::max(pair_alpha_eff, 1.0e-8);
 
-      std::vector<double> cart_re(cart_block * ng, 0.0);
-      std::vector<double> cart_im(cart_block * ng, 0.0);
+      cart_re.assign(cart_block * ng, 0.0);
+      cart_im.assign(cart_block * ng, 0.0);
 
       for (const auto& tr : trans) {
         const std::array<double, 3> bpos{
@@ -493,7 +587,7 @@ bool evaluate_ft_ao_pairs_gamma(const core::PeriodicCell& cell,
         }
       }
 
-      // Project Cartesian block to public AOs and accumulate into packed (mu >= nu).
+      // Project Cartesian block to public AOs and accumulate into disjoint packed rows (mu >= nu).
       for (std::size_t aa = 0; aa < sha.ao_count; ++aa) {
         const std::size_t mu = sha.ao_begin + aa;
         for (std::size_t ab = 0; ab < shb.ao_count; ++ab) {
@@ -519,7 +613,7 @@ bool evaluate_ft_ao_pairs_gamma(const core::PeriodicCell& cell,
         }
       }
     }
-  }
+  });
   return true;
 }
 
@@ -1701,12 +1795,23 @@ bool build_periodic_rs_gdf_gamma(const core::PeriodicCell& cell, const core::Sys
       orb_shell_pairs.push_back({si, sj});
     }
   }
+  // Schedule high-angular-momentum diffuse orbital pairs first with dynamic stealing
+  // to avoid strided thread imbalance on small unit cells.
+  std::stable_sort(orb_shell_pairs.begin(), orb_shell_pairs.end(),
+                   [&](const Task3c& a, const Task3c& b) {
+                     const unsigned la = orb_shells[a.si].l + orb_shells[a.sj].l;
+                     const unsigned lb = orb_shells[b.si].l + orb_shells[b.sj].l;
+                     if (la != lb) return la > lb;
+                     return std::min(orb_shells[a.si].min_exponent, orb_shells[a.sj].min_exponent) <
+                            std::min(orb_shells[b.si].min_exponent, orb_shells[b.sj].min_exponent);
+                   });
 
   std::atomic<bool> failed_3c{false};
+  std::atomic<std::size_t> next_task_3c{0u};
   std::mutex err_mutex;
   const unsigned nthreads_3c =
       static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), orb_shell_pairs.size()));
-  detail::run_df_host_parallel_workers(nthreads_3c, [&](unsigned tid, unsigned nthreads) {
+  detail::run_df_host_parallel_workers(nthreads_3c, [&](unsigned, unsigned) {
     std::vector<double> local_scratch;
     std::vector<double> local_r0;
     std::vector<double> r_sum;
@@ -1715,6 +1820,7 @@ bool build_periodic_rs_gdf_gamma(const core::PeriodicCell& cell, const core::Sys
     std::vector<double> cart_3c;
     // Per-(sp, ip) hoisted cutoffs for current (p = pa + pb).
     std::vector<double> pcut_sq_cache;
+    std::vector<double> inv_eff_w2_cache;
     std::vector<double> tr_c_break_sq_cache;
     std::vector<double> pre_factor_cache;
 
@@ -1726,10 +1832,13 @@ bool build_periodic_rs_gdf_gamma(const core::PeriodicCell& cell, const core::Sys
     }
     aux_prim_offsets[aux_shells.size()] = total_aux_prims;
     pcut_sq_cache.resize(total_aux_prims);
+    inv_eff_w2_cache.resize(total_aux_prims);
     tr_c_break_sq_cache.resize(total_aux_prims);
     pre_factor_cache.resize(total_aux_prims);
 
-    for (std::size_t task_idx = tid; task_idx < orb_shell_pairs.size(); task_idx += nthreads) {
+    for (std::size_t task_idx = next_task_3c.fetch_add(1u, std::memory_order_relaxed);
+         task_idx < orb_shell_pairs.size();
+         task_idx = next_task_3c.fetch_add(1u, std::memory_order_relaxed)) {
       if (failed_3c.load(std::memory_order_relaxed)) return;
       const std::size_t si = orb_shell_pairs[task_idx].si;
       const std::size_t sj = orb_shell_pairs[task_idx].sj;
@@ -1768,6 +1877,7 @@ bool build_periodic_rs_gdf_gamma(const core::PeriodicCell& cell, const core::Sys
               const double eff_w = 1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / rho);
               const double pcut = search_erfc_cutoff(eff_w, tol, sha.l + shb.l + shp.l);
               pcut_sq_cache[base_off + ip] = pcut * pcut;
+              inv_eff_w2_cache[base_off + ip] = 1.0 / (eff_w * eff_w);
               tr_c_break_sq_cache[base_off + ip] = (pcut + half_diag) * (pcut + half_diag);
               pre_factor_cache[base_off + ip] =
                   cab * cp * (2.0 * std::pow(kPi, 2.5)) / (p * gp * std::sqrt(p + gp));
@@ -1786,6 +1896,11 @@ bool build_periodic_rs_gdf_gamma(const core::PeriodicCell& cell, const core::Sys
             const double dz = sha.center[2] - bpos[2];
             const double ab2 = dx * dx + dy * dy + dz * dz;
             if (ab2 > prim_ab_cut_sq) continue;
+            // Orbital pair carries Gaussian decay exp(-mu * ab2); tighten the short-range
+            // erfc cutoff while preserving a 12 + 2*(la+lb) e-fold margin (accounting for
+            // Hermite polynomial prefactors and DF metric conditioning) and r >= 1 Bohr.
+            const double pair_decay_excess =
+                std::max(0.0, mu * ab2 - (12.0 + 2.0 * static_cast<double>(sha.l + shb.l)));
 
             const std::array<double, 3> p_center{
                 (pa.exponent * sha.center[0] + pb.exponent * bpos[0]) / p,
@@ -1819,8 +1934,14 @@ bool build_periodic_rs_gdf_gamma(const core::PeriodicCell& cell, const core::Sys
                 const double gp = shp.primitives[ip].exponent;
                 const auto& ep = aux_hermites[sp][ip];
                 const double rho = (p * gp) / (p + gp);
-                const double pcut_sq = pcut_sq_cache[base_off + ip];
-                const double tr_c_break_sq = tr_c_break_sq_cache[base_off + ip];
+                double pcut_sq = pcut_sq_cache[base_off + ip];
+                double tr_c_break_sq = tr_c_break_sq_cache[base_off + ip];
+                if (pair_decay_excess > 0.0) {
+                  pcut_sq =
+                      std::max(1.0, pcut_sq - pair_decay_excess * inv_eff_w2_cache[base_off + ip]);
+                  const double eff_r = std::sqrt(pcut_sq) + half_diag;
+                  tr_c_break_sq = eff_r * eff_r;
+                }
                 const double pre = pre_factor_cache[base_off + ip];
 
                 r_sum.assign(static_cast<std::size_t>(rdim) * rdim * rdim, 0.0);
@@ -1831,13 +1952,12 @@ bool build_periodic_rs_gdf_gamma(const core::PeriodicCell& cell, const core::Sys
                   const double ry = base_pc[1] - tr_c.vector[1];
                   const double rz = base_pc[2] - tr_c.vector[2];
                   if (rx * rx + ry * ry + rz * rz > pcut_sq) continue;
-                  if (!build_sr_coulomb_r(lmax, rho, rx, ry, rz, omega, local_scratch, local_r0)) {
+                  if (!add_sr_coulomb_r(lmax, rho, rx, ry, rz, omega, local_scratch, r_sum)) {
                     std::lock_guard<std::mutex> lk(err_mutex);
                     error = "short-range 3-center Coulomb moment failed in periodic RS-GDF";
                     failed_3c.store(true, std::memory_order_relaxed);
                     return;
                   }
-                  for (std::size_t k = 0; k < r_sum.size(); ++k) r_sum[k] += local_r0[k];
                   any = true;
                 }
                 if (!any) continue;
@@ -3753,21 +3873,30 @@ bool evaluate_periodic_rs_gdf_derivatives_impl(
   for (std::size_t si = 0; si < orb_shells.size(); ++si) {
     for (std::size_t sj = 0; sj <= si; ++sj) tasks_3c.push_back({si, sj});
   }
+  std::stable_sort(tasks_3c.begin(), tasks_3c.end(), [&](const Task3c& a, const Task3c& b) {
+    const unsigned la = orb_shells[a.si].l + orb_shells[a.sj].l;
+    const unsigned lb = orb_shells[b.si].l + orb_shells[b.sj].l;
+    if (la != lb) return la > lb;
+    return std::min(orb_shells[a.si].min_exponent, orb_shells[a.sj].min_exponent) <
+           std::min(orb_shells[b.si].min_exponent, orb_shells[b.sj].min_exponent);
+  });
   const unsigned nthreads_3c =
       static_cast<unsigned>(std::min<std::size_t>(std::min(hw, 32u), tasks_3c.size()));
+  std::atomic<std::size_t> next_task_3c{0u};
   std::vector<std::vector<double>> tls_g3;
   if (need_grad) tls_g3.assign(nthreads_3c, std::vector<double>(3u * nat, 0.0));
   std::vector<std::array<double, 9>> tls_s3(nthreads_3c, std::array<double, 9>{});
   std::vector<double> tls_tr_ds(nthreads_3c, 0.0);
   const double bg_d_scale = bg_prefactor * total_aux_charge;
 
-  detail::run_df_host_parallel_workers(nthreads_3c, [&](unsigned tid, unsigned nt) {
+  detail::run_df_host_parallel_workers(nthreads_3c, [&](unsigned tid, unsigned) {
     double* lg = need_grad ? tls_g3[tid].data() : nullptr;
     auto& ls = tls_s3[tid];
     double& l_tr_ds = tls_tr_ds[tid];
-    std::vector<double> d_cart, d_cart_re_k, d_cart_im_k, r_scratch, r0, r_sum;
+    std::vector<double> d_cart, d_cart_re_k, d_cart_im_k, r_scratch, r_sum;
     std::vector<double> r_vec_sum[3];
-    std::vector<double> pcut_sq_cache, tr_c_break_sq_cache, pre_factor_cache;
+    std::vector<double> pcut_sq_cache, inv_eff_w2_cache, tr_c_break_sq_cache, pre_factor_cache;
+    std::vector<std::uint8_t> aux_prim_nonzero;
 
     std::size_t total_aux_prims = 0;
     std::vector<std::size_t> aux_prim_offsets(aux_shells.size() + 1u, 0u);
@@ -3777,10 +3906,25 @@ bool evaluate_periodic_rs_gdf_derivatives_impl(
     }
     aux_prim_offsets[aux_shells.size()] = total_aux_prims;
     pcut_sq_cache.resize(total_aux_prims);
+    inv_eff_w2_cache.resize(total_aux_prims);
     tr_c_break_sq_cache.resize(total_aux_prims);
     pre_factor_cache.resize(total_aux_prims);
+    aux_prim_nonzero.assign(total_aux_prims, 0u);
+    for (std::size_t sp = 0; sp < aux_shells.size(); ++sp) {
+      const std::size_t base_off = aux_prim_offsets[sp];
+      for (std::size_t ip = 0; ip < aux_shells[sp].primitives.size(); ++ip) {
+        double max_hc = 0.0;
+        for (double v : aux_h_contracted[sp][ip]) max_hc = std::max(max_hc, std::abs(v));
+        // Scale by |cp| (primitive normalization grows with exponent^((l+3/2)/2) while
+        // Hermite expansion entries shrink with (2*gp)^(-l)) so tight high-L auxiliary
+        // primitives are never falsely skipped before cp is multiplied in.
+        const double cp_abs = std::abs(aux_shells[sp].primitives[ip].coefficient);
+        aux_prim_nonzero[base_off + ip] = (max_hc * cp_abs > 1.0e-22) ? 1u : 0u;
+      }
+    }
 
-    for (std::size_t idx = tid; idx < tasks_3c.size(); idx += nt) {
+    for (std::size_t idx = next_task_3c.fetch_add(1u, std::memory_order_relaxed);
+         idx < tasks_3c.size(); idx = next_task_3c.fetch_add(1u, std::memory_order_relaxed)) {
       if (failed_df.load(std::memory_order_relaxed)) return;
       const std::size_t si = tasks_3c[idx].si;
       const std::size_t sj = tasks_3c[idx].sj;
@@ -3823,12 +3967,14 @@ bool evaluate_periodic_rs_gdf_derivatives_impl(
             const auto& shp = aux_shells[sp];
             const std::size_t base_off = aux_prim_offsets[sp];
             for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+              if (!aux_prim_nonzero[base_off + ip]) continue;
               const double gp = shp.primitives[ip].exponent;
               const double cp = shp.primitives[ip].coefficient;
               const double rho = (p * gp) / (p + gp);
               const double eff_w = 1.0 / std::sqrt(1.0 / (omega * omega) + 1.0 / rho);
               const double pcut = search_erfc_cutoff(eff_w, tol, sha.l + shb.l + shp.l + 1u);
               pcut_sq_cache[base_off + ip] = pcut * pcut;
+              inv_eff_w2_cache[base_off + ip] = 1.0 / (eff_w * eff_w);
               tr_c_break_sq_cache[base_off + ip] = (pcut + half_diag) * (pcut + half_diag);
               pre_factor_cache[base_off + ip] =
                   cab * cp * (2.0 * std::pow(kPi, 2.5)) / (p * gp * std::sqrt(p + gp));
@@ -3847,6 +3993,8 @@ bool evaluate_periodic_rs_gdf_derivatives_impl(
             const double dz = sha.center[2] - bpos[2];
             const double ab2 = dx * dx + dy * dy + dz * dz;
             if (ab2 > prim_ab_cut_sq) continue;
+            const double pair_decay_excess =
+                std::max(0.0, mu * ab2 - (12.0 + 2.0 * static_cast<double>(sha.l + shb.l)));
             if (k_density != nullptr) {
               eval_kpoint_cart_block_for_shift(*k_density->kpoints, n_b0, tr_b.shift, d_cart_re_k,
                                                d_cart_im_k, na_cart * nb_cart, d_cart);
@@ -3976,10 +4124,17 @@ bool evaluate_periodic_rs_gdf_derivatives_impl(
               double ga[3]{0.0, 0.0, 0.0};
               double gb[3]{0.0, 0.0, 0.0};
               for (std::size_t ip = 0; ip < shp.primitives.size(); ++ip) {
+                if (!aux_prim_nonzero[base_off + ip]) continue;
                 const double gp = shp.primitives[ip].exponent;
                 const double rho = (p * gp) / (p + gp);
-                const double pcut_sq = pcut_sq_cache[base_off + ip];
-                const double tr_c_break_sq = tr_c_break_sq_cache[base_off + ip];
+                double pcut_sq = pcut_sq_cache[base_off + ip];
+                double tr_c_break_sq = tr_c_break_sq_cache[base_off + ip];
+                if (pair_decay_excess > 0.0) {
+                  pcut_sq =
+                      std::max(1.0, pcut_sq - pair_decay_excess * inv_eff_w2_cache[base_off + ip]);
+                  const double eff_r = std::sqrt(pcut_sq) + half_diag;
+                  tr_c_break_sq = eff_r * eff_r;
+                }
                 const double pre = pre_factor_cache[base_off + ip];
 
                 r_sum.assign(r_size, 0.0);
@@ -3993,21 +4148,13 @@ bool evaluate_periodic_rs_gdf_derivatives_impl(
                   const double ry = base_pc[1] - tr_c.vector[1];
                   const double rz = base_pc[2] - tr_c.vector[2];
                   if (rx * rx + ry * ry + rz * rz > pcut_sq) continue;
-                  if (!build_sr_coulomb_r(lmax, rho, rx, ry, rz, omega, r_scratch, r0)) {
+                  if (!add_sr_coulomb_r_with_vec(lmax, rho, rx, ry, rz, omega, need_strain,
+                                                 r_scratch, r_sum, r_vec_sum)) {
                     std::lock_guard<std::mutex> lk(err_mutex_df);
                     error =
                         "short-range 3-center Coulomb moment failed in periodic RS-GDF gradient";
                     failed_df.store(true, std::memory_order_relaxed);
                     return;
-                  }
-                  for (std::size_t k = 0; k < r_size; ++k) r_sum[k] += r0[k];
-                  if (need_strain) {
-                    for (std::size_t k = 0; k < r_size; ++k) {
-                      const double rv = r0[k];
-                      r_vec_sum[0][k] += rx * rv;
-                      r_vec_sum[1][k] += ry * rv;
-                      r_vec_sum[2][k] += rz * rv;
-                    }
                   }
                   any = true;
                 }

@@ -485,6 +485,16 @@ inline ResponseMethodSpec resolve_response_method(std::string_view method_name, 
         return generativeqc::dft::evaluate_wb97mv_point(rho, grad, tau);
       };
       break;
+    case generativeqc::dft::SemilocalFamily::GqcRxn3c:
+      spec.ingredient_mask = 15U;
+      spec.eval_point = [](const double rho[2], const double (&grad)[2][3], const double tau[2]) {
+        return generativeqc::dft::evaluate_gqc_rxn3c_point(rho, grad, tau);
+      };
+      break;
+  }
+  if (!spec.eval_point) {
+    throw std::invalid_argument(
+        "Response/ROKS evaluator does not support this semilocal XC family.");
   }
   return spec;
 }

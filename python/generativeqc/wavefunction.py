@@ -259,7 +259,7 @@ def _double_factorial(n: int) -> float:
 def _gto_radial_norm(angular: int, exponent: float) -> float:
     """Return libcint/PySCF radial primitive normalization ``gto_norm(l, alpha)``."""
     return math.sqrt(
-        (2.0 ** (2 * angular + 3))
+        (2.0 ** (angular + 2))
         * ((2.0 * exponent) ** (angular + 1.5))
         / (math.sqrt(math.pi) * _double_factorial(2 * angular + 1))
     )
@@ -1724,9 +1724,12 @@ def write_molden(
     # Molden expects primitives to be unnormalized (contraction coefficients as stored in basis),
     # and Cartesian d/f AOs scaled by 1/sqrt((2lx-1)!!(2ly-1)!!(2lz-1)!!) relative to x^l shells
     # (which matches PySCF's molden convention).
+    # Group shells by ascending atom_index (matching the [GTO] block layout)
+    # while recording each shell's original AO offset in density._shells so
+    # [MO] rows remain aligned even for non-atom-grouped custom Shell lists.
     perm: list[int] = []
     ao_scale: list[float] = []
-    shells_by_atom: list[list[tuple[Shell, float]]] = [[] for _ in density._atoms]
+    shells_by_atom: list[list[tuple[Shell, float, int]]] = [[] for _ in density._atoms]
 
     offset = 0
     for shell in density._shells:
@@ -1750,23 +1753,21 @@ def write_molden(
             / ((2.0 ** (ang + 2)) * (alpha_sum ** (ang + 1.5)))
         )
         rad_norm = math.sqrt(float(rad_c @ rad_ovlp @ rad_c))
-        shells_by_atom[shell.atom_index].append((shell, rad_norm))
+        shells_by_atom[shell.atom_index].append((shell, rad_norm, offset))
+        offset += 2 * ang + 1 if spherical else len(_CARTESIAN_ORDERS[ang])
 
-        if spherical:
-            order = _MOLDEN_SPH_ORDER[ang]
-            for local in order:
-                perm.append(offset + local)
-                ao_scale.append(1.0)
-            offset += 2 * ang + 1
-        else:
-            carts = _CARTESIAN_ORDERS[ang]
-            order = _MOLDEN_CART_ORDER[ang]
-            for local in order:
+    for atom_shells in shells_by_atom:
+        for shell, _rad_norm, shell_offset in atom_shells:
+            ang = shell.angular_momentum
+            if spherical:
+                order = _MOLDEN_SPH_ORDER[ang]
+            else:
                 # Both GenerativeQC Cartesian AOs and standard Molden Cartesian MOs
                 # are unit-normalized per Cartesian component (scale = 1.0).
-                perm.append(offset + local)
+                order = _MOLDEN_CART_ORDER[ang]
+            for local in order:
+                perm.append(shell_offset + local)
                 ao_scale.append(1.0)
-            offset += len(carts)
 
     perm_arr = np.asarray(perm, dtype=np.int64)
     scale_arr = np.asarray(ao_scale, dtype=np.float64)
@@ -1785,7 +1786,7 @@ def write_molden(
         out.write("[GTO]\n")
         for atom_idx, atom_shells in enumerate(shells_by_atom, start=1):
             out.write(f" {atom_idx:4d} 0\n")
-            for shell, rad_norm in atom_shells:
+            for shell, rad_norm, _shell_offset in atom_shells:
                 letter = _ANGULAR_LETTERS[shell.angular_momentum]
                 out.write(f" {letter} {len(shell.primitives):4d} 1.00\n")
                 scale = 1.0 / rad_norm if rad_norm > 0.0 else 1.0

@@ -106,6 +106,7 @@ struct KsHostDerivativeSources {
   const dft::MolecularGrid* grid{};
   const named_ks::Dispersion* dispersion{};
   const dft::SemilocalPointProgram* user_point{};
+  bool has_unlinked_post_scf_correction{};
 };
 
 /** Authenticate the exact token before borrowing; every failure clears output.

@@ -118,7 +118,7 @@ def test_master_cpu_seed_executes_consumer_compiler_and_coverage_modes(
         assert "-DGENERATIVEQC_COMPILER_CACHE=ccache" in args
     plain, coverage, clang = [args for _, args in configures]
     assert "-DCMAKE_CXX_FLAGS=" in plain and "-DCMAKE_CXX_FLAGS=" in clang
-    flags = "-fprofile-arcs -ftest-coverage -fprofile-update=atomic"
+    flags = "-fprofile-arcs -ftest-coverage -fprofile-update=single"
     assert f"-DCMAKE_CXX_FLAGS={flags}" in coverage
     assert flags in _step("cpu", "Configure")
     assert "-DCMAKE_EXE_LINKER_FLAGS=--coverage" in coverage

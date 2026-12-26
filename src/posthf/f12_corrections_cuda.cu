@@ -665,9 +665,9 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
                   d_aux_q.data());
       gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0,
                   d_jmat.data());
-      gpu_rm_gemm_batched(handle, false, false, nbf, n_occ, nbf, 1.0, d_b_ao.data(), sq_stride,
-                          d_cocc.data(), 0, 0.0, d_half_k.data(), occ_stride, naux);
-      gpu_rm_gemm(handle, false, true, nbf, nbf, naux * n_occ, 1.0, d_half_k.data(),
+      gpu_rm_gemm_batched(handle, true, false, n_occ, nbf, nbf, 1.0, d_cocc.data(), 0,
+                          d_b_ao.data(), sq_stride, 0.0, d_half_k.data(), occ_stride, naux);
+      gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ, 1.0, d_half_k.data(),
                   d_half_k.data(), 0.0, d_kmat.data());
       copy_d2h_sync(j_host, d_jmat.data(), stream);
       copy_d2h_sync(k_host, d_kmat.data(), stream);
@@ -1592,9 +1592,9 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
                   d_jmat.data());
       if (n_occ_a > 0) {
         copy_h2d(d_cocc_a.data(), coa_t, stream);
-        gpu_rm_gemm_batched(handle, false, false, nbf, n_occ_a, nbf, 1.0, d_b_ao.data(), sq_stride,
-                            d_cocc_a.data(), 0, 0.0, d_half_ka.data(), occ_a_stride, naux);
-        gpu_rm_gemm(handle, false, true, nbf, nbf, naux * n_occ_a, 1.0, d_half_ka.data(),
+        gpu_rm_gemm_batched(handle, true, false, n_occ_a, nbf, nbf, 1.0, d_cocc_a.data(), 0,
+                            d_b_ao.data(), sq_stride, 0.0, d_half_ka.data(), occ_a_stride, naux);
+        gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_a, 1.0, d_half_ka.data(),
                     d_half_ka.data(), 0.0, d_ka.data());
         copy_d2h_sync(ka_host, d_ka.data(), stream);
       } else {
@@ -1602,9 +1602,9 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
       }
       if (n_occ_b > 0) {
         copy_h2d(d_cocc_b.data(), cob_t, stream);
-        gpu_rm_gemm_batched(handle, false, false, nbf, n_occ_b, nbf, 1.0, d_b_ao.data(), sq_stride,
-                            d_cocc_b.data(), 0, 0.0, d_half_kb.data(), occ_b_stride, naux);
-        gpu_rm_gemm(handle, false, true, nbf, nbf, naux * n_occ_b, 1.0, d_half_kb.data(),
+        gpu_rm_gemm_batched(handle, true, false, n_occ_b, nbf, nbf, 1.0, d_cocc_b.data(), 0,
+                            d_b_ao.data(), sq_stride, 0.0, d_half_kb.data(), occ_b_stride, naux);
+        gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_b, 1.0, d_half_kb.data(),
                     d_half_kb.data(), 0.0, d_kb.data());
         copy_d2h_sync(kb_host, d_kb.data(), stream);
       } else {

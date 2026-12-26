@@ -856,4 +856,33 @@ int main() {
     short_opts.constraints = {geo::Constraint::distance(0, 1, 2.0)};
     expect_throw([&] { geo::minimize(water_x, short_opts, quadratic(0.0, 2.0)); }, "step budget");
   }
+
+  // Trust-region RFO must not trigger the Moré-Sorensen hard-case boundary jump on
+  // positive-definite (0 < lmin <= 1e-6) or positive-semidefinite (lmin == 0) Hessians.
+  {
+    detail::RfoStep step;
+    // Soft positive-definite mode (lmin = 1e-7) orthogonal to gradient: exact Newton step is
+    // (0, -1e-5) with predicted_dE = -5e-11 (not an uphill boundary jump along mode 0).
+    const std::vector<double> h_pd = {1e-7, 0.0, 0.0, 1.0};
+    const std::vector<double> g_pd = {0.0, 1e-5};
+    require(detail::solve_rfo_step(2, h_pd, g_pd, 0.2, step), "soft PD RFO solve");
+    require(std::abs(step.delta_s[0]) < 1e-14, "soft PD mode must not take symmetry-breaking jump");
+    require(std::abs(step.delta_s[1] + 1e-5) < 1e-14, "soft PD Newton component mismatch");
+    require(step.predicted_dE < 0.0 && std::abs(step.predicted_dE + 5e-11) < 1e-18,
+            "soft PD RFO predicted_dE must be downhill and exact");
+
+    // Positive-semidefinite mode (lmin == 0) orthogonal to gradient: minimum-norm interior step.
+    const std::vector<double> h_psd = {0.0, 0.0, 0.0, 1.0};
+    require(detail::solve_rfo_step(2, h_psd, g_pd, 0.2, step), "PSD RFO solve");
+    require(std::abs(step.delta_s[0]) < 1e-14, "PSD nullspace mode must stay at zero");
+    require(std::abs(step.delta_s[1] + 1e-5) < 1e-14, "PSD Newton component mismatch");
+
+    // Genuine negative-curvature hard case (lmin < 0, g orthogonal to mode 0) must still
+    // take the full trust-radius step along the negative-curvature eigenvector.
+    const std::vector<double> h_indef = {-0.1, 0.0, 0.0, 1.0};
+    const std::vector<double> g_indef = {0.0, 1e-3};
+    require(detail::solve_rfo_step(2, h_indef, g_indef, 0.2, step), "indefinite hard-case solve");
+    require(std::abs(step.step_norm - 0.2) < 1e-12, "indefinite hard case must hit trust boundary");
+    require(step.predicted_dE < -1e-3, "indefinite hard case must descend strongly");
+  }
 }

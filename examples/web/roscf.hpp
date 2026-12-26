@@ -358,8 +358,11 @@ class RoksXcEvaluator {
             for (int k = 0; k < 3; ++k) {
               Eigen::Map<const Eigen::RowVectorXd> dkp(
                   dphi_ptr[k] + static_cast<std::size_t>(p) * nao_, n);
-              wka[k].row(p) = (0.5 * wt * v.kinetic[0]) * dkp;
-              wkb[k].row(p) = (0.5 * wt * v.kinetic[1]) * dkp;
+              // SemilocalPointValue::kinetic[s] already carries the 1/2 factor (0.5 * dE_xc/dtau_s)
+              // for weak-form AO assembly, and vta_loc/vtb_loc are added directly without
+              // transpose-doubling (unlike w0a/w0b).
+              wka[k].row(p) = (wt * v.kinetic[0]) * dkp;
+              wkb[k].row(p) = (wt * v.kinetic[1]) * dkp;
             }
           }
         }
@@ -683,12 +686,16 @@ inline RoscfResult solve_roscf_single(const generativeqc::core::System& system,
     const auto na = static_cast<Eigen::Index>(n_alpha);
     const auto nv = static_cast<Eigen::Index>(n_virt);
 
-    Eigen::MatrixXd feff_mo = fc_mo;
+    // When n_closed == 0 (pure high-spin open shell with n_beta == 0, e.g. H, H2+, He+),
+    // the energy depends solely on P_alpha, so F_alpha is the exact variational Fock matrix
+    // across all blocks; mixing in F_beta (evaluated at rho_beta == 0) injects unphysical
+    // zero-density XC potentials into o-o/v-v eigenvalues and can break SCF convergence.
+    Eigen::MatrixXd feff_mo = (nc == 0) ? fa_mo : fc_mo;
     if (nc > 0 && no > 0) {
       feff_mo.block(0, nc, nc, no) = fb_mo.block(0, nc, nc, no);
       feff_mo.block(nc, 0, no, nc) = fb_mo.block(nc, 0, no, nc);
     }
-    if (no > 0 && nv > 0) {
+    if (nc > 0 && no > 0 && nv > 0) {
       feff_mo.block(nc, na, no, nv) = fa_mo.block(nc, na, no, nv);
       feff_mo.block(na, nc, nv, no) = fa_mo.block(na, nc, nv, no);
     }

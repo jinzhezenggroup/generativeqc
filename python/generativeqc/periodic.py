@@ -1439,6 +1439,7 @@ class PeriodicState:
         ks_payload: typing.Any = None,
         density_fitting_payload: dict[str, object] | None = None,
         spin_polarized: bool = False,
+        ecp_core_electrons: int = 0,
     ) -> None:
         """Bind an immutable converged native periodic SCF state handle."""
         self._lock = threading.Lock()
@@ -1447,6 +1448,7 @@ class PeriodicState:
         self._calculation = calculation
         self._closed = False
         self._spin_polarized = bool(spin_polarized)
+        self._ecp_core_electrons = int(ecp_core_electrons)
         try:
             self._result = result
             self._cell = cell
@@ -1473,7 +1475,9 @@ class PeriodicState:
             self._scf_eigenvalues, self._scf_projections = self._eval_native_bands(
                 kpoints.kpoints_fractional, compute_projections=True
             )
-            n_elec = sum(cell.atomic_numbers) - cell.charge
+            # Native ECP eigenvalues span valence + virtual orbitals only, so
+            # subtract ECP core electrons before indexing VBM/CBM/Fermi level.
+            n_elec = sum(cell.atomic_numbers) - self._ecp_core_electrons - cell.charge
             n_bands = int(self._scf_eigenvalues.shape[1])
             if occupations.scheme != "fixed" and occupations.fermi_level_eh is not None:
                 self._fermi_level_eh = float(occupations.fermi_level_eh)

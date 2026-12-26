@@ -81,5 +81,31 @@ def test_available_ram_respects_job_ancestors(
         check=True,
         capture_output=True,
         text=True,
+        timeout=5,
     )
     assert int(result.stdout) == expected_gib << 30
+
+
+@pytest.mark.parametrize("suffix", ["/", "/.", "/sub/.."])
+def test_available_ram_terminates_on_unnormalized_cgroup_root(
+    tmp_path: Path, budget_probe: Path, suffix: str
+) -> None:
+    """Trailing slashes or dot segments in cgroups root must not cause an infinite loop."""
+    proc, groups = tmp_path / "proc", tmp_path / "cgroups"
+    (proc / "self").mkdir(parents=True)
+    (proc / "meminfo").write_text(
+        "MemTotal: 536870912 kB\nMemAvailable: 268435456 kB\n"
+    )
+    (proc / "self/cgroup").write_text("0::/job\n")
+    job = groups / "job"
+    job.mkdir(parents=True)
+    (job / "memory.max").write_text(str(64 << 30))
+    (job / "memory.current").write_text(str(32 << 30))
+    result = subprocess.run(
+        [str(budget_probe), str(proc), f"{groups}{suffix}"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert int(result.stdout) == 8 << 30

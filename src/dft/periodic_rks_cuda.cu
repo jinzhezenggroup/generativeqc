@@ -433,6 +433,15 @@ __device__ inline bool eval_periodic_xc_point_dev(int xc_func, double sr_omega, 
   v_gz = 0.5 * (val.potential[4] + val.potential[7]);
   v_tau_half = 0.25 * (val.potential[8] + val.potential[9]);
 #else
+  if (rho <= 1.0e-56) {
+    energy = 0.0;
+    v_rho = 0.0;
+    v_gx = 0.0;
+    v_gy = 0.0;
+    v_gz = 0.0;
+    v_tau_half = 0.0;
+    return true;
+  }
   const double sig_s = gx_s * gx_s + gy_s * gy_s + gz_s * gz_s;
   const auto raw =
       generated::r2scan_device_equal_spin(rho_s, rho_s, sig_s, sig_s, sig_s, tau_s, tau_s);
@@ -2626,12 +2635,18 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
         !d_eig_vals.download(evals_host.data(), evals_host.size(), error)) {
       return false;
     }
+    const double overlap_threshold = std::max(options.overlap_lindep_threshold, 1.0e-12);
     std::vector<std::size_t> kept;
     kept.reserve(nbf);
     for (std::size_t j = 0; j < nbf; ++j) {
-      if (evals_host[j] > options.overlap_lindep_threshold) kept.push_back(j);
+      if (!std::isfinite(evals_host[j])) {
+        error =
+            "cuSOLVER overlap eigensolver produced nonfinite eigenvalue in periodic k-point CUDA";
+        return false;
+      }
+      if (evals_host[j] > overlap_threshold) kept.push_back(j);
     }
-    if (!is_smeared && kept.size() < nocc) {
+    if (kept.empty() || (!is_smeared && kept.size() < nocc)) {
       error = "periodic k-point basis has fewer linearly independent orbitals than occupied pairs";
       return false;
     }
@@ -3307,7 +3322,7 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
   result.entropy_energy = current_entropy;
   result.fermi_level = current_fermi;
   result.has_smearing = is_smeared;
-  result.energy_change = d_e;
+  result.energy_change = std::abs(d_e);
   result.density_rms = d_rms;
   result.residual_rms = res_rms;
   result.electron_count = nelec_trace;
@@ -3905,12 +3920,19 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
         !d_eig_vals.download(evals_host.data(), evals_host.size(), error)) {
       return false;
     }
+    const double overlap_threshold = std::max(options.overlap_lindep_threshold, 1.0e-12);
     std::vector<std::size_t> kept;
     kept.reserve(nbf);
     for (std::size_t j = 0; j < nbf; ++j) {
-      if (evals_host[j] > options.overlap_lindep_threshold) kept.push_back(j);
+      if (!std::isfinite(evals_host[j])) {
+        error =
+            "cuSOLVER overlap eigensolver produced nonfinite eigenvalue in periodic k-point UKS "
+            "CUDA";
+        return false;
+      }
+      if (evals_host[j] > overlap_threshold) kept.push_back(j);
     }
-    if (!is_smeared && kept.size() < n_alpha) {
+    if (kept.empty() || (!is_smeared && kept.size() < n_alpha)) {
       error = "periodic k-point basis has fewer linearly independent orbitals than alpha electrons";
       return false;
     }
@@ -4706,7 +4728,7 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
   result.fermi_level = current_fermi_alpha;
   result.fermi_level_beta = current_fermi_beta;
   result.has_smearing = is_smeared;
-  result.energy_change = d_e;
+  result.energy_change = std::abs(d_e);
   result.density_rms = d_rms;
   result.residual_rms = res_rms;
   result.electron_count = nelec_trace;
@@ -6323,8 +6345,13 @@ bool evaluate_periodic_rks_bands_cuda(const core::System& orbital_system,
     return false;
   }
   double max_shell_r = 0.0;
-  for (const auto& s : grid_shells)
+  for (const auto& s : grid_shells) {
+    if (s.l > 4u || s.cart_components.size() > 15u) {
+      error = "periodic band CUDA currently supports orbital shells through g (l <= 4)";
+      return false;
+    }
     max_shell_r = std::max(max_shell_r, std::sqrt(s.cutoff_radius_sq));
+  }
   const auto& dnorms = cell.direct_norms();
   const double half_diag = 0.5 * (dnorms[0] + dnorms[1] + dnorms[2]);
   std::vector<core::LatticeTranslation> ao_trans;
@@ -6456,10 +6483,15 @@ bool evaluate_periodic_rks_bands_cuda(const core::System& orbital_system,
         !d_eig_vals.download(evals_host.data(), evals_host.size(), error)) {
       return false;
     }
+    const double overlap_threshold = std::max(options.overlap_lindep_threshold, 1.0e-12);
     std::vector<std::size_t> kept;
     kept.reserve(nbf);
     for (std::size_t j = 0; j < nbf; ++j) {
-      if (evals_host[j] > options.overlap_lindep_threshold) kept.push_back(j);
+      if (!std::isfinite(evals_host[j])) {
+        error = "cuSOLVER overlap eigensolver produced nonfinite eigenvalue in periodic band CUDA";
+        return false;
+      }
+      if (evals_host[j] > overlap_threshold) kept.push_back(j);
     }
     if (kept.empty()) {
       error = "periodic band CUDA evaluation produced zero linearly independent orbitals";

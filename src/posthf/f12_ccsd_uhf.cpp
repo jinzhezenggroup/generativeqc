@@ -272,8 +272,11 @@ void compute_uhf_amplitude_diagnostics(std::size_t oa, std::size_t ob, std::size
     frob_sq += v * v;
     max_t1 = std::max(max_t1, std::abs(v));
   }
+  // Lee-Taylor / Jayatilaka-Lee unrestricted spin-orbital T1 diagnostic:
+  //   T1 = sqrt((||t1a||_F^2 + ||t1b||_F^2) / (2 * (oa + ob))),
+  // matching closed-shell T1 = ||t1||_F / sqrt(2 * n_occ) when t1a == t1b.
   const std::size_t n_elec = oa + ob;
-  t1_diag = n_elec > 0 ? std::sqrt(frob_sq / static_cast<double>(n_elec)) : 0.0;
+  t1_diag = n_elec > 0 ? std::sqrt(frob_sq / (2.0 * static_cast<double>(n_elec))) : 0.0;
   max_t2 = 0.0;
   for (double v : t2aa) max_t2 = std::max(max_t2, std::abs(v));
   for (double v : t2ab) max_t2 = std::max(max_t2, std::abs(v));

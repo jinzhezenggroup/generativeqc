@@ -167,6 +167,18 @@ void verify_shared_diis_coefficient_policy() {
               std::abs(coefficients[1] - 0.5) < 1.0e-14,
           "shared DIIS coefficient solve changed");
 
+  // Unscaled large Gram matrix: mixing weights are [0.5, 0.5], while the Pulay
+  // Lagrange multiplier is lambda = 5e7 > maximum_abs_coefficient. The guard
+  // must bound only the mixing weights, not lambda.
+  DiisCoefficientPolicy unscaled;
+  unscaled.metric_scaling = DiisMetricScaling::None;
+  unscaled.maximum_abs_coefficient = 1.0e6;
+  action = solve_diis_coefficients({1.0e8, 0.0, 0.0, 1.0e8}, 2, unscaled, coefficients);
+  require(action == DiisCoefficientAction::Extrapolate && coefficients.size() == 2 &&
+              std::abs(coefficients[0] - 0.5) < 1.0e-14 &&
+              std::abs(coefficients[1] - 0.5) < 1.0e-14,
+          "DIIS maximum_abs_coefficient guard must not reject large Lagrange multiplier");
+
   const double delta = 4.0e-7;
   const double off_diagonal = 1.0 + delta;
   const double second_diagonal = (1.0 + delta) * (1.0 + delta) + delta * delta;
