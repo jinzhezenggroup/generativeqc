@@ -47,42 +47,100 @@ struct Mapping {
   std::uint32_t center_count{};
 };
 
-__global__ void nuclear_kernel(const double* coords, const double* charges, const double* direction,
-                               std::size_t natoms, double* output, int* error) {
-  for (std::size_t a = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; a < natoms;
-       a += std::size_t(blockDim.x) * gridDim.x) {
-    for (std::size_t b = a + 1; b < natoms; ++b) {
-      double r[3]{};
-      double dv[3]{};
-      double d2 = 0.0;
-      for (unsigned axis = 0; axis < 3; ++axis) {
-        r[axis] = coords[3 * a + axis] - coords[3 * b + axis];
-        dv[axis] = direction[3 * a + axis] - direction[3 * b + axis];
-        d2 += r[axis] * r[axis];
-      }
+constexpr unsigned kNuclearBlockThreads = 128;
+
+// Symmetrized block-per-atom nuclear repulsion Hessian-vector product kernel.
+//
+// Each thread block owns one atom `a` (striding across `a` if `natoms > 65535`)
+// and evaluates all partners `b != a` across `kNuclearBlockThreads` lanes.
+// Because swapping `(a, b)` negates both `r = x_a - x_b` and `dv = v_a - v_b`,
+// the pairwise term is antisymmetric and each atom accumulates its exact total
+// force derivative without triangular load imbalance or global FP64 atomics.
+__global__ void nuclear_kernel(const double* __restrict__ coords,
+                               const double* __restrict__ charges,
+                               const double* __restrict__ direction, std::size_t natoms,
+                               double* __restrict__ output, int* error) {
+  __shared__ double warp_acc[kNuclearBlockThreads / 32][3];
+  const unsigned lane = threadIdx.x & 31u;
+  const unsigned warp = threadIdx.x >> 5;
+  int local_err = 0;
+
+  for (std::size_t a = blockIdx.x; a < natoms; a += gridDim.x) {
+    const double xa = coords[3 * a + 0];
+    const double ya = coords[3 * a + 1];
+    const double za = coords[3 * a + 2];
+    const double dxa = direction[3 * a + 0];
+    const double dya = direction[3 * a + 1];
+    const double dza = direction[3 * a + 2];
+    const double qa = charges[a];
+
+    double acc0 = 0.0;
+    double acc1 = 0.0;
+    double acc2 = 0.0;
+    for (std::size_t b = threadIdx.x; b < natoms; b += blockDim.x) {
+      if (b == a) continue;
+      const double rx = xa - coords[3 * b + 0];
+      const double ry = ya - coords[3 * b + 1];
+      const double rz = za - coords[3 * b + 2];
+      const double dvx = dxa - direction[3 * b + 0];
+      const double dvy = dya - direction[3 * b + 1];
+      const double dvz = dza - direction[3 * b + 2];
+      const double d2 = rx * rx + ry * ry + rz * rz;
       if (!(d2 > 0.0) || !isfinite(d2)) {
-        atomicCAS(error, 0, 1);
+        local_err = 1;
         continue;
       }
-      const double distance = sqrt(d2);
-      const double prefactor = charges[a] * charges[b] / (d2 * distance);
-      double projection = 0.0;
-      for (unsigned axis = 0; axis < 3; ++axis) projection += (r[axis] / distance) * dv[axis];
-      for (unsigned axis = 0; axis < 3; ++axis) {
-        const double value = prefactor * (3.0 * (r[axis] / distance) * projection - dv[axis]);
-        if (!isfinite(value)) {
-          atomicCAS(error, 0, 1);
-          continue;
-        }
-        atomicAdd(output + 3 * a + axis, value);
-        atomicAdd(output + 3 * b + axis, -value);
+      const double inv_r = rsqrt(d2);
+      const double inv_r2 = inv_r * inv_r;
+      const double inv_r3 = inv_r2 * inv_r;
+      const double prefactor = qa * charges[b] * inv_r3;
+      const double proj_over_r = (rx * dvx + ry * dvy + rz * dvz) * inv_r2;
+      const double v0 = prefactor * (3.0 * rx * proj_over_r - dvx);
+      const double v1 = prefactor * (3.0 * ry * proj_over_r - dvy);
+      const double v2 = prefactor * (3.0 * rz * proj_over_r - dvz);
+      if (!isfinite(v0) || !isfinite(v1) || !isfinite(v2)) {
+        local_err = 1;
+        continue;
+      }
+      acc0 += v0;
+      acc1 += v1;
+      acc2 += v2;
+    }
+
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      acc0 += __shfl_down_sync(0xffffffffu, acc0, offset);
+      acc1 += __shfl_down_sync(0xffffffffu, acc1, offset);
+      acc2 += __shfl_down_sync(0xffffffffu, acc2, offset);
+    }
+    if (lane == 0) {
+      warp_acc[warp][0] = acc0;
+      warp_acc[warp][1] = acc1;
+      warp_acc[warp][2] = acc2;
+    }
+    __syncthreads();
+    if (warp == 0 && lane < (kNuclearBlockThreads / 32)) {
+      double s0 = warp_acc[lane][0];
+      double s1 = warp_acc[lane][1];
+      double s2 = warp_acc[lane][2];
+      constexpr unsigned mask = (1u << (kNuclearBlockThreads / 32)) - 1u;
+      for (int offset = (kNuclearBlockThreads / 32) / 2; offset > 0; offset >>= 1) {
+        s0 += __shfl_down_sync(mask, s0, offset);
+        s1 += __shfl_down_sync(mask, s1, offset);
+        s2 += __shfl_down_sync(mask, s2, offset);
+      }
+      if (lane == 0) {
+        output[3 * a + 0] = s0;
+        output[3 * a + 1] = s1;
+        output[3 * a + 2] = s2;
       }
     }
+    __syncthreads();
   }
+  if (local_err != 0) atomicCAS(error, 0, 1);
 }
 
-__global__ void add_dense_kernel(const double* source, std::size_t count, double coefficient,
-                                 double* output, int* error) {
+__global__ void add_dense_kernel(const double* __restrict__ source, std::size_t count,
+                                 double coefficient, double* __restrict__ output, int* error) {
   for (std::size_t i = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count;
        i += std::size_t(blockDim.x) * gridDim.x) {
     const double value = coefficient * source[i];
@@ -90,7 +148,8 @@ __global__ void add_dense_kernel(const double* source, std::size_t count, double
       atomicCAS(error, 0, 1);
       continue;
     }
-    atomicAdd(output + i, value);
+    // Each index `i` is visited by at most one thread in this launch.
+    output[i] += value;
   }
 }
 
@@ -199,8 +258,11 @@ struct Owner {
     generativeqc::runtime::cuda_resource_check(cudaMemcpyAsync(
         charges(), host_charges, charge_bytes, cudaMemcpyHostToDevice, stream.get()));
     h2d_bytes += coord_bytes + result_bytes + charge_bytes;
-    nuclear_kernel<<<blocks(natoms, 64), 64, 0, stream.get()>>>(coords(), charges(), direction(),
-                                                                natoms, result(), error());
+    if (natoms > 0) {
+      const auto grid = static_cast<unsigned>(std::min<std::size_t>(natoms, 65535));
+      nuclear_kernel<<<grid, kNuclearBlockThreads, 0, stream.get()>>>(
+          coords(), charges(), direction(), natoms, result(), error());
+    }
     generativeqc::runtime::cuda_resource_check(cudaGetLastError());
     check_error("nonfinite CUDA nuclear HVP");
     drain.disarm();
