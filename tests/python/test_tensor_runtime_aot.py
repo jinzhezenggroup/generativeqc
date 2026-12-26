@@ -1262,3 +1262,201 @@ extern "C" int run_domain_case(int mode) {
         "_run_big_fn_stage0_cuda(n, inputs, arena, handle, stream, cublas_scope);" in s
         for s in big_shards
     )
+
+
+def test_runtime_aot_coalesced_transpose_reduce_and_broadcast_parity(
+    tmp_path: Path,
+) -> None:
+    """Verify CPU and CUDA emission parity across coalesced transposes, reductions, and broadcasts."""
+    from generativeqc_compiler.tensor import broadcast, reduce_sum, transpose
+
+    sa = IndexSpace("sa", "orbital", 3)
+    sb = IndexSpace("sb", "orbital", 4)
+    sc = IndexSpace("sc", "orbital", 5)
+    sd = IndexSpace("sd", "orbital", 6)
+    ia, ib, ic, id_ = (
+        Index("a", sa),
+        Index("b", sb),
+        Index("c", sc),
+        Index("d", sd),
+    )
+    spec = RuntimeShapeSpec.from_spaces(
+        ("a", "b", "c", "d"),
+        simple_spaces={"sa": "a", "sb": "b", "sc": "c", "sd": "d"},
+    )
+
+    x4 = input_tensor("x4", TensorSpec((ia, ib, ic, id_), role="input"))
+    x2 = input_tensor("x2", TensorSpec((ic, id_), role="input"))
+    x3 = input_tensor("x3", TensorSpec((ia, ib, ic), role="input"))
+    s0 = input_tensor("s0", TensorSpec((), role="input"))
+    v_lead = input_tensor("v_lead", TensorSpec((ia,), role="input"))
+    v_trail = input_tensor("v_trail", TensorSpec((ib, ic), role="input"))
+    v_mid = input_tensor("v_mid", TensorSpec((ib,), role="input"))
+
+    prog = Program(
+        {
+            "tr2d": transpose(x2, (1, 0)),
+            "tr_batched": transpose(x4, (0, 2, 3, 1)),
+            "tr_gen_tiled": transpose(x4, (1, 0, 3, 2)),
+            "tr_contig_in": transpose(x4, (0, 2, 1, 3)),
+            "red_trail": reduce_sum(x3, (1, 2)),
+            "red_lead": reduce_sum(x3, (0, 1)),
+            "red_mid": reduce_sum(x3, (1,)),
+            "bcast_scalar": broadcast(s0, (ia, ib, ic), ()),
+            "bcast_lead": broadcast(v_lead, (ia, ib, ic), (0,)),
+            "bcast_trail": broadcast(v_trail, (ia, ib, ic), (1, 2)),
+            "bcast_mid": broadcast(v_mid, (ia, ib, ic), (1,)),
+        }
+    )
+
+    cpu_hdr = emit_runtime_aot_cpu(
+        (RuntimeAotFunction("ops", prepare_runtime_program(prog, backend="cpu")),),
+        spec,
+        namespace="ops_cpu",
+        fuse_elementwise=False,
+    )
+    cuda_hdr = emit_runtime_aot_cuda(
+        (RuntimeAotFunction("ops", prepare_runtime_program(prog, backend="cuda")),),
+        spec,
+        namespace="ops_cuda",
+        fuse_elementwise=False,
+    )
+    assert "run_cpu_batched_transpose(" in cpu_hdr
+    assert "launch_cuda_batched_transpose(" in cuda_hdr
+    assert "launch_cuda_reduce_trailing(" in cuda_hdr
+    assert "launch_cuda_reduce_leading(" in cuda_hdr
+    assert "fill_from_scalar_kernel" in cuda_hdr
+    assert "broadcast_leading_kernel" in cuda_hdr
+    assert "broadcast_trailing_kernel" in cuda_hdr
+
+    (tmp_path / "ops_cpu.hpp").write_text(cpu_hdr)
+    driver = tmp_path / "ops_driver.cpp"
+    driver.write_text(
+        r"""
+#include "ops_cpu.hpp"
+#include <cstring>
+#include <vector>
+
+extern "C" int run_ops(
+    std::size_t a, std::size_t b, std::size_t c, std::size_t d,
+    const double* s0, const double* v_lead, const double* v_mid, const double* v_trail,
+    const double* x2, const double* x3, const double* x4,
+    double* tr2d, double* tr_batched, double* tr_gen_tiled, double* tr_contig_in,
+    double* red_trail, double* red_lead, double* red_mid,
+    double* bcast_scalar, double* bcast_lead, double* bcast_trail, double* bcast_mid) {
+  try {
+    ops_cpu::ops_Inputs inp{s0, v_lead, v_mid, v_trail, x2, x3, x4};
+    const std::size_t req = ops_cpu::ops_arena_elements(a, b, c, d);
+    std::vector<double> arena(req);
+    auto out = ops_cpu::run_ops_cpu(a, b, c, d, inp, arena.data(), arena.size());
+    const std::size_t n2 = c * d, n3 = a * b * c, n4 = a * b * c * d;
+    if (n2) std::memcpy(tr2d, out.tr2d, n2 * sizeof(double));
+    if (n4) {
+      std::memcpy(tr_batched, out.tr_batched, n4 * sizeof(double));
+      std::memcpy(tr_gen_tiled, out.tr_gen_tiled, n4 * sizeof(double));
+      std::memcpy(tr_contig_in, out.tr_contig_in, n4 * sizeof(double));
+    }
+    if (a) std::memcpy(red_trail, out.red_trail, a * sizeof(double));
+    if (c) std::memcpy(red_lead, out.red_lead, c * sizeof(double));
+    if (a * c) std::memcpy(red_mid, out.red_mid, a * c * sizeof(double));
+    if (n3) {
+      std::memcpy(bcast_scalar, out.bcast_scalar, n3 * sizeof(double));
+      std::memcpy(bcast_lead, out.bcast_lead, n3 * sizeof(double));
+      std::memcpy(bcast_trail, out.bcast_trail, n3 * sizeof(double));
+      std::memcpy(bcast_mid, out.bcast_mid, n3 * sizeof(double));
+    }
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+"""
+    )
+    so_path = tmp_path / "ops_driver.so"
+    _compile_shared(driver, so_path, cuda=False)
+    lib = ctypes.CDLL(str(so_path))
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.run_ops.argtypes = (ctypes.c_size_t,) * 4 + (dp,) * 18
+    lib.run_ops.restype = ctypes.c_int
+
+    rng = np.random.default_rng(20261226)
+    # Non-multiple-of-16/32 dimensions plus zero-extent reduction case.
+    for a, b, c, d in ((3, 19, 23, 17), (1, 1, 1, 1), (4, 0, 5, 3)):
+        x2_v = np.ascontiguousarray(rng.standard_normal((c, d)))
+        x3_v = np.ascontiguousarray(rng.standard_normal((a, b, c)))
+        x4_v = np.ascontiguousarray(rng.standard_normal((a, b, c, d)))
+        s0_v = np.array(1.75, dtype=np.float64)
+        vl_v = np.ascontiguousarray(rng.standard_normal((a,)))
+        vt_v = np.ascontiguousarray(rng.standard_normal((b, c)))
+        vm_v = np.ascontiguousarray(rng.standard_normal((b,)))
+
+        out_tr2d = np.empty((d, c), dtype=np.float64)
+        out_tb = np.empty((a, c, d, b), dtype=np.float64)
+        out_tg = np.empty((b, a, d, c), dtype=np.float64)
+        out_tc = np.empty((a, c, b, d), dtype=np.float64)
+        out_rt = np.empty((a,), dtype=np.float64)
+        out_rl = np.empty((c,), dtype=np.float64)
+        out_rm = np.empty((a, c), dtype=np.float64)
+        out_bs = np.empty((a, b, c), dtype=np.float64)
+        out_bl = np.empty((a, b, c), dtype=np.float64)
+        out_bt = np.empty((a, b, c), dtype=np.float64)
+        out_bm = np.empty((a, b, c), dtype=np.float64)
+
+        rc = lib.run_ops(
+            a,
+            b,
+            c,
+            d,
+            s0_v.ctypes.data_as(dp),
+            vl_v.ctypes.data_as(dp),
+            vm_v.ctypes.data_as(dp),
+            vt_v.ctypes.data_as(dp),
+            x2_v.ctypes.data_as(dp),
+            x3_v.ctypes.data_as(dp),
+            x4_v.ctypes.data_as(dp),
+            out_tr2d.ctypes.data_as(dp),
+            out_tb.ctypes.data_as(dp),
+            out_tg.ctypes.data_as(dp),
+            out_tc.ctypes.data_as(dp),
+            out_rt.ctypes.data_as(dp),
+            out_rl.ctypes.data_as(dp),
+            out_rm.ctypes.data_as(dp),
+            out_bs.ctypes.data_as(dp),
+            out_bl.ctypes.data_as(dp),
+            out_bt.ctypes.data_as(dp),
+            out_bm.ctypes.data_as(dp),
+        )
+        assert rc == 0
+        np.testing.assert_array_equal(out_tr2d, x2_v.T)
+        np.testing.assert_array_equal(out_tb, np.transpose(x4_v, (0, 2, 3, 1)))
+        np.testing.assert_array_equal(out_tg, np.transpose(x4_v, (1, 0, 3, 2)))
+        np.testing.assert_array_equal(out_tc, np.transpose(x4_v, (0, 2, 1, 3)))
+        np.testing.assert_allclose(
+            out_rt, np.sum(x3_v, axis=(1, 2)), rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            out_rl, np.sum(x3_v, axis=(0, 1)), rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(out_rm, np.sum(x3_v, axis=1), rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(out_bs, np.broadcast_to(s0_v, (a, b, c)))
+        np.testing.assert_array_equal(
+            out_bl, np.broadcast_to(vl_v[:, None, None], (a, b, c))
+        )
+        np.testing.assert_array_equal(
+            out_bt, np.broadcast_to(vt_v[None, :, :], (a, b, c))
+        )
+        np.testing.assert_array_equal(
+            out_bm, np.broadcast_to(vm_v[None, :, None], (a, b, c))
+        )
+
+    # Also verify CUDA emission compiles cleanly with nvcc when available.
+    (tmp_path / "ops_cuda.cuh").write_text(cuda_hdr)
+    cu_smoke = tmp_path / "ops_smoke.cu"
+    cu_smoke.write_text(
+        '#include "ops_cuda.cuh"\n'
+        "void smoke_ops(cublasHandle_t h, double* arena, std::size_t n) {\n"
+        "  ops_cuda::ops_Inputs inp{};\n"
+        "  (void)ops_cuda::run_ops_cuda(3, 19, 23, 17, inp, arena, n, h);\n"
+        "}\n"
+    )
+    _compile_shared(cu_smoke, tmp_path / "ops_smoke.so", cuda=True)

@@ -732,6 +732,52 @@ def _flat_coords_expr(
     return expr
 
 
+def _coalesce_symbolic_transpose(
+    out_dims: Sequence[str], axes: Sequence[int]
+) -> tuple[list[str], list[int]]:
+    """Merge maximal contiguous axis runs in a symbolic transpose permutation.
+
+    Adjacent output axes ``(k, k + 1)`` with ``axes[k + 1] == axes[k] + 1``
+    remain contiguous in both source and destination memory. Collapsing them
+    reduces effective rank, exposes batched 2D ``(B, R, C) -> (B, C, R)``
+    structure for shared-memory/cache-blocked tiling, and cuts integer
+    divisions in fallback index decoding.
+    """
+    rank = len(axes)
+    if rank == 0:
+        return [], []
+    runs: list[tuple[int, list[str]]] = []
+    cur_src_start = axes[0]
+    cur_src_last = axes[0]
+    cur_dims = [out_dims[0]]
+    for out_axis in range(1, rank):
+        src_axis = axes[out_axis]
+        if src_axis == cur_src_last + 1:
+            cur_src_last = src_axis
+            cur_dims.append(out_dims[out_axis])
+        else:
+            runs.append((cur_src_start, cur_dims))
+            cur_src_start = src_axis
+            cur_src_last = src_axis
+            cur_dims = [out_dims[out_axis]]
+    runs.append((cur_src_start, cur_dims))
+    sorted_starts = sorted(start for start, _ in runs)
+    src_rank_of = {start: idx for idx, start in enumerate(sorted_starts)}
+    group_dims = [_prod_expr(dims, checked=True) for _, dims in runs]
+    perm = [src_rank_of[start] for start, _ in runs]
+    return group_dims, perm
+
+
+def _flat_dims_coords_expr(coords: Sequence[str], dims: Sequence[str]) -> str:
+    """Emit Horner row-major flat offset from explicit symbolic dimension expressions."""
+    if not coords:
+        return "0"
+    expr = coords[0]
+    for dim, coord in zip(dims[1:], coords[1:], strict=True):
+        expr = f"(({expr}) * ({dim}) + ({coord}))"
+    return expr
+
+
 def _execution_nodes(program: Program) -> tuple[Node, ...]:
     if program.provenance.get("native_execution_order") == "dependencies":
         return program.dependency_order
@@ -1396,6 +1442,45 @@ def _emit_cpu_gemm_helper() -> list[str]:
         '    if (!std::isfinite(c[idx])) throw std::runtime_error("nonfinite AOT GEMM output");',
         "  }",
         "}",
+        "inline void run_cpu_batched_transpose(const double* src, double* dst,",
+        "                                      std::size_t batch, std::size_t rows, std::size_t cols) {",
+        "  if (batch == 0 || rows == 0 || cols == 0) return;",
+        "  constexpr std::size_t kTile = 16;",
+        "  const std::size_t rc = rows * cols;",
+        "  const std::size_t row_tiles = (rows + kTile - 1) / kTile;",
+        "  const std::size_t col_tiles = (cols + kTile - 1) / kTile;",
+        "  const std::size_t rc_tiles = row_tiles * col_tiles;",
+        "  const std::size_t total_tiles = batch * rc_tiles;",
+        "#ifdef _OPENMP",
+        "  const std::size_t total = batch * rc;",
+        "#pragma omp parallel for schedule(static) if(total >= 16384)",
+        "#endif",
+        "  for (std::size_t t = 0; t < total_tiles; ++t) {",
+        "    const std::size_t b = t / rc_tiles;",
+        "    const std::size_t tile_rem = t - b * rc_tiles;",
+        "    const std::size_t rt = tile_rem / col_tiles;",
+        "    const std::size_t ct = tile_rem - rt * col_tiles;",
+        "    const std::size_t r0 = rt * kTile;",
+        "    const std::size_t c0 = ct * kTile;",
+        "    const std::size_t r_len = (r0 + kTile < rows) ? kTile : (rows - r0);",
+        "    const std::size_t c_len = (c0 + kTile < cols) ? kTile : (cols - c0);",
+        "    const double* s_base = src + b * rc;",
+        "    double* d_base = dst + b * rc;",
+        "    double buf[kTile][kTile + 1];",
+        "    for (std::size_t r = 0; r < r_len; ++r) {",
+        "      const double* s_row = s_base + (r0 + r) * cols + c0;",
+        "      for (std::size_t c = 0; c < c_len; ++c) {",
+        "        buf[c][r] = s_row[c];",
+        "      }",
+        "    }",
+        "    for (std::size_t c = 0; c < c_len; ++c) {",
+        "      double* d_row = d_base + (c0 + c) * rows + r0;",
+        "      for (std::size_t r = 0; r < r_len; ++r) {",
+        "        d_row[r] = buf[c][r];",
+        "      }",
+        "    }",
+        "  }",
+        "}",
     ]
 
 
@@ -1763,21 +1848,71 @@ def _emit_cpu_node(
     elif op == "transpose":
         src = node.inputs[0]
         axes = tuple(node.attrs["axes"])
-        rank = len(node.spec.indices)
         dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
-        out_coords = [f"c{axis}" for axis in range(rank)]
-        src_coords = [""] * rank
-        for out_axis, src_axis in enumerate(axes):
-            src_coords[src_axis] = out_coords[out_axis]
-        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
-        lines += _emit_nested_loops(
-            dims,
-            out_coords,
-            [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
-            track_flat=True,
-            omp_parallel=True,
-            size_expr=size,
-        )
+        group_dims, perm = _coalesce_symbolic_transpose(dims, axes)
+        if len(perm) <= 1:
+            lines.append(f"  if ({size}) std::copy_n({names[src]}, {size}, {out_ptr});")
+        elif perm == [1, 0]:
+            lines += [
+                f"  if ({size}) {{",
+                f"    run_cpu_batched_transpose({names[src]}, {out_ptr}, 1, {group_dims[1]}, {group_dims[0]});",
+                "  }",
+            ]
+        elif perm == [0, 2, 1]:
+            lines += [
+                f"  if ({size}) {{",
+                f"    run_cpu_batched_transpose({names[src]}, {out_ptr}, {group_dims[0]}, {group_dims[2]}, {group_dims[1]});",
+                "  }",
+            ]
+        else:
+            g_count = len(perm)
+            if perm[-1] == g_count - 1:
+                # Innermost group is contiguous in both source and destination:
+                # copy entire inner rows with std::copy_n (vectorized memcpy)
+                # instead of scalar element-by-element loops.
+                outer_count = g_count - 1
+                inner_dim = group_dims[-1]
+                outer_dims = group_dims[:-1]
+                out_coords = [f"c{axis}" for axis in range(outer_count)]
+                src_outer_coords = [""] * outer_count
+                src_outer_dims = [""] * outer_count
+                for out_axis, src_axis in enumerate(perm[:-1]):
+                    src_outer_coords[src_axis] = out_coords[out_axis]
+                    src_outer_dims[src_axis] = outer_dims[out_axis]
+                src_row = _flat_dims_coords_expr(src_outer_coords, src_outer_dims)
+                lines.append(f"  if ({size}) {{")
+                lines.append(f"    const std::size_t aot_inner = {inner_dim};")
+                lines += _emit_nested_loops(
+                    outer_dims,
+                    out_coords,
+                    [
+                        f"std::copy_n({names[src]} + ({src_row}) * aot_inner, aot_inner, {out_ptr} + flat * aot_inner);"
+                    ],
+                    base_indent="    ",
+                    track_flat=True,
+                    omp_parallel=True,
+                    size_expr=size,
+                )
+                lines.append("  }")
+            else:
+                out_coords = [f"c{axis}" for axis in range(g_count)]
+                src_coords = [""] * g_count
+                src_dims = [""] * g_count
+                for out_axis, src_axis in enumerate(perm):
+                    src_coords[src_axis] = out_coords[out_axis]
+                    src_dims[src_axis] = group_dims[out_axis]
+                src_idx = _flat_dims_coords_expr(src_coords, src_dims)
+                lines.append(f"  if ({size}) {{")
+                lines += _emit_nested_loops(
+                    group_dims,
+                    out_coords,
+                    [f"{out_ptr}[flat] = {names[src]}[{src_idx}];"],
+                    base_indent="    ",
+                    track_flat=True,
+                    omp_parallel=True,
+                    size_expr=size,
+                )
+                lines.append("  }")
     elif op == "broadcast":
         src = node.inputs[0]
         axes = tuple(node.attrs["axes"])
@@ -2676,8 +2811,168 @@ def _emit_cuda_helpers(*, include_scaled_bilinear: bool) -> list[str]:
         "  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
         "  if (i < n && !isfinite(data[i])) atomicExch(flag, 1);",
         "}",
+        "static __global__ void fill_from_scalar_kernel(const double* __restrict__ src, double* __restrict__ dst, std::size_t n) {",
+        "  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+        "  if (i < n) dst[i] = src[0];",
+        "}",
+        "static __global__ void broadcast_leading_kernel(const double* __restrict__ src, double* __restrict__ dst, std::size_t n, std::size_t repeat_inner) {",
+        "  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+        "  if (i < n) dst[i] = src[i / repeat_inner];",
+        "}",
+        "static __global__ void broadcast_trailing_kernel(const double* __restrict__ src, double* __restrict__ dst, std::size_t n, std::size_t inner) {",
+        "  const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+        "  if (i < n) dst[i] = src[i % inner];",
+        "}",
+        "// Coalesced 32x32 padded shared-memory batched transpose: (batch, rows, cols) -> (batch, cols, rows).",
+        "static __global__ void transpose_32x32_batched_kernel(",
+        "    const double* __restrict__ src, double* __restrict__ dst,",
+        "    std::size_t batch, std::size_t rows, std::size_t cols) {",
+        "  __shared__ double tile[32][33];",
+        "  const std::size_t tiles_r = (rows + 31U) >> 5U;",
+        "  const std::size_t tiles_c = (cols + 31U) >> 5U;",
+        "  const std::size_t tiles_rc = tiles_r * tiles_c;",
+        "  const std::size_t total_tiles = batch * tiles_rc;",
+        "  const std::size_t rc = rows * cols;",
+        "  const unsigned tx = threadIdx.x;",
+        "  const unsigned ty = threadIdx.y;",
+        "  for (std::size_t t = blockIdx.x; t < total_tiles; t += gridDim.x) {",
+        "    std::size_t b, tr, tc;",
+        "    if (total_tiles <= 0xffff0000U) {",
+        "      const unsigned t32 = static_cast<unsigned>(t);",
+        "      const unsigned trc32 = static_cast<unsigned>(tiles_rc);",
+        "      const unsigned tc32 = static_cast<unsigned>(tiles_c);",
+        "      const unsigned b32 = t32 / trc32;",
+        "      const unsigned rem32 = t32 - b32 * trc32;",
+        "      const unsigned r32 = rem32 / tc32;",
+        "      b = b32; tr = r32; tc = rem32 - r32 * tc32;",
+        "    } else {",
+        "      b = t / tiles_rc;",
+        "      const std::size_t rem = t - b * tiles_rc;",
+        "      tr = rem / tiles_c;",
+        "      tc = rem - tr * tiles_c;",
+        "    }",
+        "    const std::size_t base = b * rc;",
+        "    const std::size_t in_col = (tc << 5U) + tx;",
+        "    const std::size_t in_row0 = (tr << 5U) + ty;",
+        "    if (in_col < cols) {",
+        "      #pragma unroll",
+        "      for (unsigned k = 0U; k < 32U; k += 8U) {",
+        "        const std::size_t r = in_row0 + k;",
+        "        if (r < rows) tile[ty + k][tx] = src[base + r * cols + in_col];",
+        "      }",
+        "    }",
+        "    __syncthreads();",
+        "    const std::size_t out_col = (tr << 5U) + tx;",
+        "    const std::size_t out_row0 = (tc << 5U) + ty;",
+        "    if (out_col < rows) {",
+        "      #pragma unroll",
+        "      for (unsigned k = 0U; k < 32U; k += 8U) {",
+        "        const std::size_t c = out_row0 + k;",
+        "        if (c < cols) dst[base + c * rows + out_col] = tile[tx][ty + k];",
+        "      }",
+        "    }",
+        "    __syncthreads();",
+        "  }",
+        "}",
+        "// Warp-per-row coalesced reduction over trailing contiguous axes: (outer, inner) -> (outer).",
+        "static __global__ void reduce_trailing_sum_kernel(",
+        "    const double* __restrict__ src, double* __restrict__ dst,",
+        "    std::size_t outer, std::size_t inner) {",
+        "  const unsigned lane = threadIdx.x & 31U;",
+        "  const std::size_t warp_id = (static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5U;",
+        "  const std::size_t total_warps = (static_cast<std::size_t>(gridDim.x) * blockDim.x) >> 5U;",
+        "  for (std::size_t row = warp_id; row < outer; row += total_warps) {",
+        "    const double* __restrict__ row_ptr = src + row * inner;",
+        "    double sum = 0.0;",
+        "    for (std::size_t c = lane; c < inner; c += 32U) sum += row_ptr[c];",
+        "    #pragma unroll",
+        "    for (int offset = 16; offset > 0; offset >>= 1) {",
+        "      sum += __shfl_down_sync(0xffffffffU, sum, offset);",
+        "    }",
+        "    if (lane == 0U) dst[row] = sum;",
+        "  }",
+        "}",
+        "// Block-per-row coalesced reduction over large trailing axes: (outer, inner) -> (outer).",
+        "static __global__ void reduce_trailing_block_sum_kernel(",
+        "    const double* __restrict__ src, double* __restrict__ dst,",
+        "    std::size_t outer, std::size_t inner) {",
+        "  for (std::size_t row = blockIdx.x; row < outer; row += gridDim.x) {",
+        "    const double* __restrict__ row_ptr = src + row * inner;",
+        "    double sum = 0.0;",
+        "    for (std::size_t c = threadIdx.x; c < inner; c += 256U) sum += row_ptr[c];",
+        "    const double block_sum = block_reduce_sum_256(sum);",
+        "    if (threadIdx.x == 0U) dst[row] = block_sum;",
+        "  }",
+        "}",
+        "// Coalesced reduction over leading contiguous axes: (outer, inner) -> (inner).",
+        "static __global__ void reduce_leading_sum_kernel(",
+        "    const double* __restrict__ src, double* __restrict__ dst,",
+        "    std::size_t outer, std::size_t inner) {",
+        "  const std::size_t tid = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+        "  const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;",
+        "  for (std::size_t col = tid; col < inner; col += stride) {",
+        "    double sum = 0.0;",
+        "    for (std::size_t r = 0; r < outer; ++r) sum += src[r * inner + col];",
+        "    dst[col] = sum;",
+        "  }",
+        "}",
+        "// 2D split-K coalesced reduction over large leading axes when inner is narrow.",
+        "static __global__ void reduce_leading_split_sum_kernel(",
+        "    const double* __restrict__ src, double* __restrict__ dst,",
+        "    std::size_t outer, std::size_t inner) {",
+        "  const std::size_t col = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
+        "  if (col >= inner) return;",
+        "  const std::size_t chunk = (outer + gridDim.y - 1U) / gridDim.y;",
+        "  const std::size_t r_begin = static_cast<std::size_t>(blockIdx.y) * chunk;",
+        "  const std::size_t r_end = (r_begin < outer && outer - r_begin > chunk) ? (r_begin + chunk) : outer;",
+        "  double sum = 0.0;",
+        "  for (std::size_t r = r_begin; r < r_end; ++r) sum += src[r * inner + col];",
+        "  if (r_begin < r_end) atomicAdd(dst + col, sum);",
+        "}",
         "inline void check_cuda_call(cudaError_t status, const char* msg) {",
         "  if (status != cudaSuccess) throw std::runtime_error(msg);",
+        "}",
+        "inline void launch_cuda_batched_transpose(const double* src, double* dst,",
+        "                                          std::size_t batch, std::size_t rows, std::size_t cols,",
+        "                                          cudaStream_t stream) {",
+        "  if (batch == 0 || rows == 0 || cols == 0) return;",
+        "  const std::size_t tiles_r = (rows + 31U) >> 5U;",
+        "  const std::size_t tiles_c = (cols + 31U) >> 5U;",
+        "  const std::size_t total_tiles = batch * tiles_r * tiles_c;",
+        "  const unsigned blocks = static_cast<unsigned>(total_tiles > 65535U ? 65535U : total_tiles);",
+        "  transpose_32x32_batched_kernel<<<blocks, dim3(32, 8), 0, stream>>>(src, dst, batch, rows, cols);",
+        '  check_cuda_call(cudaGetLastError(), "AOT CUDA transpose");',
+        "}",
+        "inline void launch_cuda_reduce_trailing(const double* src, double* dst,",
+        "                                        std::size_t outer, std::size_t inner, cudaStream_t stream) {",
+        "  if (outer == 0) return;",
+        "  if (outer < 2048U && inner >= 1024U) {",
+        "    const unsigned blocks = static_cast<unsigned>(outer);",
+        "    reduce_trailing_block_sum_kernel<<<blocks, 256, 0, stream>>>(src, dst, outer, inner);",
+        "  } else {",
+        "    const std::size_t needed_blocks = (outer + 7U) >> 3U;",
+        "    const unsigned blocks = static_cast<unsigned>(needed_blocks > 65535U ? 65535U : needed_blocks);",
+        "    reduce_trailing_sum_kernel<<<blocks, 256, 0, stream>>>(src, dst, outer, inner);",
+        "  }",
+        '  check_cuda_call(cudaGetLastError(), "AOT CUDA reduce");',
+        "}",
+        "inline void launch_cuda_reduce_leading(const double* src, double* dst,",
+        "                                       std::size_t outer, std::size_t inner, cudaStream_t stream) {",
+        "  if (inner == 0) return;",
+        "  if (inner < 4096U && outer >= 128U) {",
+        '    check_cuda_call(cudaMemsetAsync(dst, 0, inner * sizeof(double), stream), "AOT CUDA reduce zero");',
+        "    const unsigned blocks_c = static_cast<unsigned>((inner + 255U) >> 8U);",
+        "    const std::size_t max_r = (outer + 31U) >> 5U;",
+        "    const std::size_t target_r = (256U + blocks_c - 1U) / blocks_c;",
+        "    const std::size_t chosen_r = max_r < target_r ? max_r : target_r;",
+        "    const unsigned blocks_r = static_cast<unsigned>(chosen_r > 65535U ? 65535U : (chosen_r ? chosen_r : 1U));",
+        "    reduce_leading_split_sum_kernel<<<dim3(blocks_c, blocks_r), 256, 0, stream>>>(src, dst, outer, inner);",
+        "  } else {",
+        "    const std::size_t needed_blocks = (inner + 255U) >> 8U;",
+        "    const unsigned blocks = static_cast<unsigned>(needed_blocks > 65535U ? 65535U : needed_blocks);",
+        "    reduce_leading_sum_kernel<<<blocks, 256, 0, stream>>>(src, dst, outer, inner);",
+        "  }",
+        '  check_cuda_call(cudaGetLastError(), "AOT CUDA reduce");',
         "}",
         "inline void check_cublas_call(cublasStatus_t status, const char* msg) {",
         "  if (status != CUBLAS_STATUS_SUCCESS) throw std::runtime_error(msg);",
@@ -2907,47 +3202,240 @@ def _emit_cuda_node(
     if op == "transpose":
         src = node.inputs[0]
         axes = tuple(node.attrs["axes"])
-        rank = len(node.spec.indices)
+        dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        group_dims, perm = _coalesce_symbolic_transpose(dims, axes)
+        g_count = len(perm)
+        if g_count <= 1:
+            return [
+                f'  if ({size}) check_cuda_call(cudaMemcpyAsync({out_ptr}, {names[src]}, ({size}) * sizeof(double), cudaMemcpyDeviceToDevice, stream), "AOT CUDA transpose copy");'
+            ]
+        if perm == [1, 0]:
+            return [
+                f"  if ({size}) {{ launch_cuda_batched_transpose({names[src]}, {out_ptr}, 1, {group_dims[1]}, {group_dims[0]}, stream); }}"
+            ]
+        if perm == [0, 2, 1]:
+            return [
+                f"  if ({size}) {{ launch_cuda_batched_transpose({names[src]}, {out_ptr}, {group_dims[0]}, {group_dims[2]}, {group_dims[1]}, stream); }}"
+            ]
+        g_vars = [f"tg{g}" for g in range(g_count)]
+        g_params = ", ".join(f"std::size_t {v}" for v in g_vars)
+        g_host_decls = [
+            f"    const std::size_t aot_g{g} = {group_dims[g]};" for g in range(g_count)
+        ]
+        g_call_args = ", ".join(f"aot_g{g}" for g in range(g_count))
+        src_group_vars = [g_vars[perm.index(s)] for s in range(g_count)]
+        if perm[-1] != g_count - 1:
+            # Higher-rank transpose with uncoalesced innermost source read:
+            # emit a 32x32 padded shared-memory tiled kernel (dim3(32, 8)) along
+            # the innermost source group (i_last) and innermost output group
+            # (o_last) for full-warp coalesced reads and writes.
+            o_last = g_count - 1
+            src_o = perm[o_last]
+            i_last = perm.index(g_count - 1)
+            other_groups = [g for g in range(g_count) if g not in (i_last, o_last)]
+            m_var = g_vars[i_last]
+            n_var = g_vars[o_last]
+            stride_lines: list[str] = []
+            for s in range(g_count - 2, -1, -1):
+                if s == g_count - 2:
+                    stride_lines.append(
+                        f"  const std::size_t ts{s} = {src_group_vars[g_count - 1]};"
+                    )
+                else:
+                    stride_lines.append(
+                        f"  const std::size_t ts{s} = ts{s + 1} * {src_group_vars[s + 1]};"
+                    )
+            for g in range(g_count - 2, -1, -1):
+                if g == g_count - 2:
+                    stride_lines.append(
+                        f"  const std::size_t to{g} = {g_vars[g_count - 1]};"
+                    )
+                else:
+                    stride_lines.append(
+                        f"  const std::size_t to{g} = to{g + 1} * {g_vars[g + 1]};"
+                    )
+            other_prod = " * ".join(g_vars[g] for g in other_groups)
+            body = [
+                f"static __global__ void {kname}(const double* __restrict__ a0, double* __restrict__ out, {g_params}) {{",
+                "  __shared__ double tile[32][33];",
+                *stride_lines,
+                "  const unsigned tx = threadIdx.x;",
+                "  const unsigned ty = threadIdx.y;",
+                f"  const std::size_t tiles_r = ({m_var} + 31U) >> 5U;",
+                f"  const std::size_t tiles_c = ({n_var} + 31U) >> 5U;",
+                "  const std::size_t tiles_rc = tiles_r * tiles_c;",
+                f"  const std::size_t total_tiles = ({other_prod}) * tiles_rc;",
+                "  for (std::size_t t = blockIdx.x; t < total_tiles; t += gridDim.x) {",
+                "    std::size_t batch_idx, tr, tc;",
+                "    if (total_tiles <= 0xffff0000U) {",
+                "      const unsigned t32 = static_cast<unsigned>(t);",
+                "      const unsigned trc32 = static_cast<unsigned>(tiles_rc);",
+                "      const unsigned tc32 = static_cast<unsigned>(tiles_c);",
+                "      const unsigned b32 = t32 / trc32;",
+                "      const unsigned rem32 = t32 - b32 * trc32;",
+                "      const unsigned r32 = rem32 / tc32;",
+                "      batch_idx = b32; tr = r32; tc = rem32 - r32 * tc32;",
+                "    } else {",
+                "      batch_idx = t / tiles_rc;",
+                "      const std::size_t rem_t = t - batch_idx * tiles_rc;",
+                "      tr = rem_t / tiles_c;",
+                "      tc = rem_t - tr * tiles_c;",
+                "    }",
+                "    std::size_t brem = batch_idx;",
+            ]
+            other_vars = [f"tb{k}" for k in range(len(other_groups))]
+            for k in range(len(other_groups) - 1, -1, -1):
+                g_dim = g_vars[other_groups[k]]
+                if k == 0:
+                    body.append(f"    const std::size_t {other_vars[k]} = brem;")
+                else:
+                    body.append(
+                        f"    const std::size_t {other_vars[k]} = brem % {g_dim};"
+                    )
+                    body.append(f"    brem /= {g_dim};")
+            src_base_terms = [
+                f"{other_vars[k]} * ts{perm[g]}" for k, g in enumerate(other_groups)
+            ]
+            out_base_terms = [
+                f"{other_vars[k]} * to{g}" for k, g in enumerate(other_groups)
+            ]
+            body += [
+                f"    const std::size_t src_base = {' + '.join(src_base_terms)};",
+                f"    const std::size_t out_base = {' + '.join(out_base_terms)};",
+                "    const std::size_t r_in = (tr << 5U) + tx;",
+                "    const std::size_t c_in0 = (tc << 5U) + ty;",
+                f"    if (r_in < {m_var}) {{",
+                "      #pragma unroll",
+                "      for (unsigned k = 0U; k < 32U; k += 8U) {",
+                "        const std::size_t c_in = c_in0 + k;",
+                f"        if (c_in < {n_var}) tile[ty + k][tx] = a0[src_base + c_in * ts{src_o} + r_in];",
+                "      }",
+                "    }",
+                "    __syncthreads();",
+                "    const std::size_t c_out = (tc << 5U) + tx;",
+                "    const std::size_t r_out0 = (tr << 5U) + ty;",
+                f"    if (c_out < {n_var}) {{",
+                "      #pragma unroll",
+                "      for (unsigned k = 0U; k < 32U; k += 8U) {",
+                "        const std::size_t r_out = r_out0 + k;",
+                f"        if (r_out < {m_var}) out[out_base + r_out * to{i_last} + c_out] = tile[tx][ty + k];",
+                "      }",
+                "    }",
+                "    __syncthreads();",
+                "  }",
+                "}",
+            ]
+            kernels.append("\n".join(body))
+            other_host_prod = " * ".join(f"aot_g{g}" for g in other_groups)
+            return [
+                f"  if ({size}) {{",
+                *g_host_decls,
+                f"    const std::size_t aot_tr = (aot_g{i_last} + 31U) >> 5U;",
+                f"    const std::size_t aot_tc = (aot_g{o_last} + 31U) >> 5U;",
+                f"    const std::size_t aot_tiles = ({other_host_prod}) * aot_tr * aot_tc;",
+                "    const unsigned aot_blocks = static_cast<unsigned>(aot_tiles > 65535U ? 65535U : aot_tiles);",
+                f"    {kname}<<<aot_blocks, dim3(32, 8), 0, stream>>>({call_inputs}{out_ptr}, {g_call_args});",
+                '    check_cuda_call(cudaGetLastError(), "AOT CUDA transpose");',
+                "  }",
+            ]
+        # Innermost group is already contiguous in both source and output:
+        # coalesced collapsed-axis 1D kernel with 32-bit division fast path
+        # when n fits in uint32 (avoids emulated 64-bit integer divisions).
         body = [
-            f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            f"static __global__ void {kname}(const double* __restrict__ a0, double* __restrict__ out, std::size_t n, {g_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
+            "  if (n <= 0xffff0000U) {",
+            "    unsigned int rem32 = static_cast<unsigned int>(flat);",
+        ]
+        out_coords32 = [""] * g_count
+        for axis in reversed(range(g_count)):
+            if axis == 0:
+                body.append("    const unsigned int u0 = rem32;")
+            else:
+                body += [
+                    f"    const unsigned int d{axis} = static_cast<unsigned int>({g_vars[axis]});",
+                    f"    const unsigned int q{axis} = rem32 / d{axis};",
+                    f"    const unsigned int u{axis} = rem32 - q{axis} * d{axis};",
+                    f"    rem32 = q{axis};",
+                ]
+            out_coords32[axis] = f"u{axis}"
+        src_coords32 = [""] * g_count
+        src_dims32 = [""] * g_count
+        for out_axis, src_axis in enumerate(perm):
+            src_coords32[src_axis] = out_coords32[out_axis]
+            src_dims32[src_axis] = f"static_cast<unsigned int>({g_vars[out_axis]})"
+        src_idx32 = _flat_dims_coords_expr(src_coords32, src_dims32)
+        body += [
+            f"    out[flat] = a0[{src_idx32}];",
+            "    return;",
+            "  }",
             "  std::size_t rem = flat;",
         ]
-        out_coords = [""] * rank
-        for axis in reversed(range(rank)):
-            dim = shape_spec.dimension_for_index(node.spec.indices[axis])
-            body += [
-                f"  const std::size_t c{axis} = rem % ({dim});",
-                f"  rem /= ({dim});",
-            ]
+        out_coords = [""] * g_count
+        for axis in reversed(range(g_count)):
+            if axis == 0:
+                body.append("  const std::size_t c0 = rem;")
+            else:
+                body += [
+                    f"  const std::size_t c{axis} = rem % {g_vars[axis]};",
+                    f"  rem /= {g_vars[axis]};",
+                ]
             out_coords[axis] = f"c{axis}"
-        src_coords = [""] * rank
-        for out_axis, src_axis in enumerate(axes):
+        src_coords = [""] * g_count
+        for out_axis, src_axis in enumerate(perm):
             src_coords[src_axis] = out_coords[out_axis]
-        src_idx = _flat_coords_expr(src_coords, src.spec, shape_spec)
+        src_idx = _flat_dims_coords_expr(src_coords, src_group_vars)
         body += [f"  out[flat] = a0[{src_idx}];", "}"]
         kernels.append("\n".join(body))
         return [
-            f'  if ({size}) {{ {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {dim_args}); check_cuda_call(cudaGetLastError(), "AOT CUDA transpose"); }}'
+            f"  if ({size}) {{",
+            *g_host_decls,
+            f"    {kname}<<<cuda_grid({size}), 256, 0, stream>>>({call_inputs}{out_ptr}, {size}, {g_call_args});",
+            '    check_cuda_call(cudaGetLastError(), "AOT CUDA transpose");',
+            "  }",
         ]
     if op == "broadcast":
         src = node.inputs[0]
         axes = tuple(node.attrs["axes"])
         rank = len(node.spec.indices)
+        dims = [shape_spec.dimension_for_index(idx) for idx in node.spec.indices]
+        if not axes:
+            return [
+                f'  if ({size}) {{ fill_from_scalar_kernel<<<cuda_grid({size}), 256, 0, stream>>>({names[src]}, {out_ptr}, {size}); check_cuda_call(cudaGetLastError(), "AOT CUDA broadcast"); }}'
+            ]
+        if axes == tuple(range(rank)):
+            return [
+                f'  if ({size}) check_cuda_call(cudaMemcpyAsync({out_ptr}, {names[src]}, ({size}) * sizeof(double), cudaMemcpyDeviceToDevice, stream), "AOT CUDA broadcast copy");'
+            ]
+        if axes == tuple(range(len(axes))):
+            repeat_inner = _prod_expr(dims[len(axes) :], checked=True)
+            return [
+                f'  if ({size}) {{ broadcast_leading_kernel<<<cuda_grid({size}), 256, 0, stream>>>({names[src]}, {out_ptr}, {size}, {repeat_inner}); check_cuda_call(cudaGetLastError(), "AOT CUDA broadcast"); }}'
+            ]
+        if axes == tuple(range(rank - len(axes), rank)):
+            inner = _spec_size(src.spec, shape_spec, checked=True)
+            return [
+                f'  if ({size}) {{ broadcast_trailing_kernel<<<cuda_grid({size}), 256, 0, stream>>>({names[src]}, {out_ptr}, {size}, {inner}); check_cuda_call(cudaGetLastError(), "AOT CUDA broadcast"); }}'
+            ]
         body = [
-            f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            f"static __global__ void {kname}(const double* __restrict__ a0, double* __restrict__ out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
             "  std::size_t rem = flat;",
         ]
         coords = [""] * rank
         used_axes = set(axes)
-        for axis in reversed(range(rank)):
-            dim = shape_spec.dimension_for_index(node.spec.indices[axis])
+        min_used = min(used_axes)
+        for axis in range(rank - 1, min_used - 1, -1):
+            dim = dims[axis]
             if axis in used_axes:
-                body.append(f"  const std::size_t c{axis} = rem % ({dim});")
-            body.append(f"  rem /= ({dim});")
+                if axis == 0:
+                    body.append("  const std::size_t c0 = rem;")
+                else:
+                    body.append(f"  const std::size_t c{axis} = rem % ({dim});")
+            if axis > min_used:
+                body.append(f"  rem /= ({dim});")
             coords[axis] = f"c{axis}"
         src_idx = _flat_coords_expr([coords[a] for a in axes], src.spec, shape_spec)
         body += [f"  out[flat] = a0[{src_idx}];", "}"]
@@ -2958,7 +3446,8 @@ def _emit_cuda_node(
     if op == "reduce":
         src = node.inputs[0]
         reduced = sorted(node.attrs["axes"])
-        kept = [ax for ax in range(len(src.spec.indices)) if ax not in reduced]
+        src_rank = len(src.spec.indices)
+        kept = [ax for ax in range(src_rank) if ax not in reduced]
         if not kept and reduced:
             # Multi-block grid-stride parallel scalar reduction using warp
             # shuffles and FP64 atomic accumulation across all SMs.
@@ -2967,20 +3456,55 @@ def _emit_cuda_node(
                 f'  check_cuda_call(cudaMemsetAsync({out_ptr}, 0, sizeof(double), stream), "AOT CUDA reduce zero");',
                 f'  if ({src_total}) {{ reduce_sum_all_kernel<<<cuda_reduce_grid({src_total}), 256, 0, stream>>>({names[src]}, {out_ptr}, {src_total}); check_cuda_call(cudaGetLastError(), "AOT CUDA reduce"); }}',
             ]
+        if (
+            kept
+            and reduced
+            and kept == list(range(len(kept)))
+            and reduced == list(range(len(kept), src_rank))
+        ):
+            inner = _prod_expr(
+                [
+                    shape_spec.dimension_for_index(src.spec.indices[ax])
+                    for ax in reduced
+                ],
+                checked=True,
+            )
+            return [
+                f"  if ({size}) {{ launch_cuda_reduce_trailing({names[src]}, {out_ptr}, {size}, {inner}, stream); }}"
+            ]
+        if (
+            kept
+            and reduced
+            and reduced == list(range(len(reduced)))
+            and kept == list(range(len(reduced), src_rank))
+        ):
+            outer = _prod_expr(
+                [
+                    shape_spec.dimension_for_index(src.spec.indices[ax])
+                    for ax in reduced
+                ],
+                checked=True,
+            )
+            return [
+                f"  if ({size}) {{ launch_cuda_reduce_leading({names[src]}, {out_ptr}, {outer}, {size}, stream); }}"
+            ]
         body = [
-            f"static __global__ void {kname}(const double* a0, double* out, std::size_t n, {dim_params}) {{",
+            f"static __global__ void {kname}(const double* __restrict__ a0, double* __restrict__ out, std::size_t n, {dim_params}) {{",
             "  const std::size_t flat = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;",
             "  if (flat >= n) return;",
         ]
         if kept:
             body.append("  std::size_t rem = flat;")
-        src_coords = [""] * len(src.spec.indices)
-        for ax in reversed(kept):
+        src_coords = [""] * src_rank
+        for idx_k, ax in enumerate(reversed(kept)):
             dim = shape_spec.dimension_for_index(src.spec.indices[ax])
-            body += [
-                f"  const std::size_t c{ax} = rem % ({dim});",
-                f"  rem /= ({dim});",
-            ]
+            if idx_k == len(kept) - 1:
+                body.append(f"  const std::size_t c{ax} = rem;")
+            else:
+                body += [
+                    f"  const std::size_t c{ax} = rem % ({dim});",
+                    f"  rem /= ({dim});",
+                ]
             src_coords[ax] = f"c{ax}"
         body.append("  double sum = 0.0;")
         indent = "  "
