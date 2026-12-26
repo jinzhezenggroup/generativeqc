@@ -95,6 +95,74 @@ inline std::size_t response_rhs_rank(const ResponseColumns& rhs) {
   if (shift)
     for (auto& value : work) value = std::scalbn(value, -shift);
 
+  // When the panel is tall (length > vectors), reduce it via column-scaled,
+  // norm-ordered thin QR (A = Q * R) first so Jacobi SVD operates on the tiny
+  // r x vectors triangular factor R instead of full length-dimension vectors.
+  // Scaling each column by its own power of two before orthogonalizing against
+  // unit-norm Q prevents overflow/underflow even across >300 orders of magnitude.
+  runtime::TrackedVector<double> svd_storage{runtime::TrackedAllocator<double>(counter)};
+  double* svd_data = work.data();
+  std::size_t svd_len = length;
+  if (length > vectors && vectors > 1) {
+    std::vector<double> col_max(vectors, 0.0);
+    for (std::size_t col = 0; col < vectors; ++col) {
+      const double* src = work.data() + col * length;
+      double m = 0.0;
+      for (std::size_t i = 0; i < length; ++i) m = std::max(m, std::abs(src[i]));
+      col_max[col] = m;
+    }
+    std::vector<std::size_t> order(vectors);
+    for (std::size_t i = 0; i < vectors; ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(),
+                     [&](std::size_t a, std::size_t b) { return col_max[a] > col_max[b]; });
+
+    runtime::TrackedVector<double> q_basis(vectors * length, 0.0,
+                                           runtime::TrackedAllocator<double>(counter));
+    svd_storage.assign(vectors * vectors, 0.0);
+    runtime::TrackedVector<double> scaled_col(length, 0.0,
+                                              runtime::TrackedAllocator<double>(counter));
+    std::vector<double> total_proj(vectors, 0.0);
+    std::size_t q_rank = 0;
+    for (std::size_t pos = 0; pos < vectors; ++pos) {
+      const std::size_t col = order[pos];
+      const double m = col_max[col];
+      if (m == 0.0) continue;
+      const int col_shift = std::ilogb(m);
+      const double* src = work.data() + col * length;
+      for (std::size_t i = 0; i < length; ++i) scaled_col[i] = std::scalbn(src[i], -col_shift);
+
+      std::fill_n(total_proj.data(), q_rank, 0.0);
+      for (unsigned pass = 0; pass < 2; ++pass) {
+        for (std::size_t row = 0; row < q_rank; ++row) {
+          const double* q_row = q_basis.data() + row * length;
+          double dot = 0.0;
+          for (std::size_t i = 0; i < length; ++i) dot += q_row[i] * scaled_col[i];
+          total_proj[row] += dot;
+          for (std::size_t i = 0; i < length; ++i) scaled_col[i] -= dot * q_row[i];
+        }
+      }
+      double* r_col = svd_storage.data() + pos * vectors;
+      for (std::size_t row = 0; row < q_rank; ++row)
+        r_col[row] = std::scalbn(total_proj[row], col_shift);
+      const double rem_norm = stable_norm(scaled_col);
+      if (rem_norm > 0.0 && q_rank < vectors) {
+        r_col[q_rank] = std::scalbn(rem_norm, col_shift);
+        double* q_dst = q_basis.data() + q_rank * length;
+        if (rem_norm < 1e-200) {
+          const double scaled_inv = 1.0 / (rem_norm * 1e150);
+          for (std::size_t i = 0; i < length; ++i) q_dst[i] = (scaled_col[i] * 1e150) * scaled_inv;
+        } else {
+          const double inv = 1.0 / rem_norm;
+          for (std::size_t i = 0; i < length; ++i) q_dst[i] = scaled_col[i] * inv;
+        }
+        ++q_rank;
+      }
+    }
+    if (q_rank == 0) return 0;
+    svd_data = svd_storage.data();
+    svd_len = vectors;
+  }
+
   constexpr double tolerance = 1e-12;
   const auto maximum_sweeps =
       vectors > 32 ? std::size_t{256} : std::max<std::size_t>(32, 8 * vectors);
@@ -102,13 +170,13 @@ inline std::size_t response_rhs_rank(const ResponseColumns& rhs) {
     bool rotated = false;
     for (std::size_t first = 0; first < vectors; ++first) {
       for (std::size_t second = first + 1; second < vectors; ++second) {
-        const auto left = std::span<double>(work.data() + first * length, length);
-        const auto right = std::span<double>(work.data() + second * length, length);
+        const auto left = std::span<double>(svd_data + first * svd_len, svd_len);
+        const auto right = std::span<double>(svd_data + second * svd_len, svd_len);
         const auto left_norm = stable_norm(left);
         const auto right_norm = stable_norm(right);
         if (left_norm == 0.0 || right_norm == 0.0) continue;
         double cross = 0.0;
-        for (std::size_t index = 0; index < length; ++index)
+        for (std::size_t index = 0; index < svd_len; ++index)
           cross = std::fma(left[index] / left_norm, right[index] / right_norm, cross);
         if (std::abs(cross) <= std::numeric_limits<double>::epsilon()) continue;
 
@@ -124,7 +192,7 @@ inline std::size_t response_rhs_rank(const ResponseColumns& rhs) {
         // here. The identity rotation cannot make this sweep progress.
         if (tangent == 0.0) continue;
         const auto cosine = 1.0 / std::hypot(1.0, tangent);
-        for (std::size_t index = 0; index < length; ++index) {
+        for (std::size_t index = 0; index < svd_len; ++index) {
           const auto left_value = left[index];
           const auto right_value = right[index];
           left[index] = cosine * std::fma(-tangent, right_value, left_value);
@@ -140,7 +208,7 @@ inline std::size_t response_rhs_rank(const ResponseColumns& rhs) {
   const auto scaled_tolerance = std::scalbn(tolerance, -shift);
   std::size_t rank = 0;
   for (std::size_t vector = 0; vector < vectors; ++vector) {
-    const auto values = std::span<const double>(work.data() + vector * length, length);
+    const auto values = std::span<const double>(svd_data + vector * svd_len, svd_len);
     if (stable_norm(values) > scaled_tolerance) ++rank;
   }
   return rank;
