@@ -170,9 +170,73 @@ def _fold(node: Node) -> Node:
     return candidate if before == after else node
 
 
+def _uniform_scalar_constant(node: Node) -> Fraction | None:
+    """Return the single exact rational value of a uniform constant or scalar broadcast."""
+    if node.op == "constant":
+        if node.attrs.get("structure") is not None:
+            return None
+        values = _constant_values(node)
+        if values and len(set(values)) == 1:
+            return values[0]
+        return None
+    if node.op == "broadcast" and node.inputs[0].op == "constant":
+        inner_node = node.inputs[0]
+        if inner_node.attrs.get("structure") is not None:
+            return None
+        inner = _constant_values(inner_node)
+        if inner and len(set(inner)) == 1:
+            return inner[0]
+    return None
+
+
 def _is_literal_one(node: Node) -> bool:
-    values = _constant_values(node)
-    return values is not None and all(value == 1 for value in values)
+    return _uniform_scalar_constant(node) == 1
+
+
+def _exact_pow2_reciprocal(value: Fraction, dtype: str) -> Fraction | None:
+    """Return ``1 / value`` when ``value == +/- 2^k`` with both normal at ``dtype``.
+
+    Multiplying by ``+/- 2^-k`` only shifts the IEEE-754 binary exponent with
+    zero mantissa rounding, so ``x / value == x * (1 / value)`` is bit-exact
+    across all finite, subnormal, signed-zero, infinite, and NaN inputs.
+    """
+    if value == 0 or dtype not in ("float32", "float64"):
+        return None
+    num = abs(value.numerator)
+    den = value.denominator
+    if (num & (num - 1)) != 0 or (den & (den - 1)) != 0:
+        return None
+    exp2 = (num.bit_length() - 1) - (den.bit_length() - 1)
+    max_exp = 1021 if dtype == "float64" else 125
+    if abs(exp2) > max_exp:
+        return None
+    return Fraction(1, 1) / value
+
+
+def _replace_uniform_constant(node: Node, value: Fraction) -> Node:
+    """Rebuild a uniform constant or broadcast(constant) with a new exact scalar value."""
+    if node.op == "constant":
+        return constant(
+            (value,) * node.spec.size,
+            replace(
+                node.spec,
+                role="constant",
+                differentiable=False,
+                symmetries=(),
+            ),
+        )
+    assert node.op == "broadcast" and node.inputs[0].op == "constant"
+    inner = node.inputs[0]
+    new_inner = constant(
+        (value,) * inner.spec.size,
+        replace(
+            inner.spec,
+            role="constant",
+            differentiable=False,
+            symmetries=(),
+        ),
+    )
+    return Node("broadcast", (new_inner,), node.spec, (("axes", node.attrs["axes"]),))
 
 
 def _same_value_type(result: Node, value: Node) -> bool:
@@ -196,6 +260,12 @@ def _canonicalize_algebra(node: Node) -> Node:
         numerator, denominator = node.inputs
         if _is_literal_one(denominator) and _same_value_type(node, numerator):
             return numerator
+        denom_value = _uniform_scalar_constant(denominator)
+        if denom_value is not None and denom_value != 1:
+            reciprocal = _exact_pow2_reciprocal(denom_value, node.spec.dtype)
+            if reciprocal is not None:
+                inv_node = _replace_uniform_constant(denominator, reciprocal)
+                return Node("multiply", (numerator, inv_node), node.spec)
     return node
 
 
@@ -2065,6 +2135,18 @@ def _canonicalize_view(node: Node) -> Node:
             return source
         if source is not value:
             return Node("reshape", (source,), node.spec)
+    if (
+        node.op == "stop_gradient"
+        and value.op == "stop_gradient"
+        and _same_value_type(node, value)
+    ):
+        return value
+    if (
+        node.op == "logical_not"
+        and value.op == "logical_not"
+        and _same_value_type(node, value.inputs[0])
+    ):
+        return value.inputs[0]
     if node.op == "transpose" and value.op == "transpose":
         inner = value.attrs["axes"]
         outer = node.attrs["axes"]
@@ -2072,7 +2154,25 @@ def _canonicalize_view(node: Node) -> Node:
         source = value.inputs[0]
         if axes == tuple(range(len(axes))):
             return source
-        return Node("transpose", (source,), node.spec, (("axes", axes),))
+        return _canonicalize_view(
+            Node("transpose", (source,), node.spec, (("axes", axes),))
+        )
+    if node.op == "transpose" and value.op == "broadcast" and not node.spec.symmetries:
+        # Broadcast accepts any injective input-to-output axis map, so a
+        # transpose after broadcast folds directly into the broadcast map.
+        perm = node.attrs["axes"]
+        inv_perm = [0] * len(perm)
+        for new_pos, old_pos in enumerate(perm):
+            inv_perm[old_pos] = new_pos
+        remapped = tuple(inv_perm[axis] for axis in value.attrs["axes"])
+        source = value.inputs[0]
+        if all(
+            node.spec.indices[axis].domain == source.spec.indices[k].domain
+            for k, axis in enumerate(remapped)
+        ):
+            return _canonicalize_view(
+                Node("broadcast", (source,), node.spec, (("axes", remapped),))
+            )
     if node.op == "slice":
         if value.op == "slice":
             inner = value.attrs["ranges"]
@@ -2089,6 +2189,20 @@ def _canonicalize_view(node: Node) -> Node:
                 node.spec,
                 (("ranges", ranges),),
             )
+        if value.op == "broadcast" and not node.spec.symmetries:
+            b_axes = value.attrs["axes"]
+            ranges = node.attrs["ranges"]
+            source = value.inputs[0]
+            # When every source-mapped axis is un-sliced, shrink the broadcast
+            # directly to the sliced target shape without materializing the full one.
+            if all(
+                ranges[axis] == (0, value.spec.indices[axis].extent)
+                and node.spec.indices[axis].domain == source.spec.indices[k].domain
+                for k, axis in enumerate(b_axes)
+            ):
+                return _canonicalize_view(
+                    Node("broadcast", (source,), node.spec, (("axes", b_axes),))
+                )
         full = tuple((0, index.extent) for index in value.spec.indices)
         if node.attrs["ranges"] == full:
             return value
@@ -2112,6 +2226,17 @@ def _canonicalize_view(node: Node) -> Node:
             return Node("reshape", (value,), node.spec)
     if node.op == "broadcast":
         axes = node.attrs["axes"]
+        if value.op == "broadcast":
+            inner_axes = value.attrs["axes"]
+            composed = tuple(axes[axis] for axis in inner_axes)
+            source = value.inputs[0]
+            if all(
+                node.spec.indices[axis].domain == source.spec.indices[k].domain
+                for k, axis in enumerate(composed)
+            ):
+                return _canonicalize_view(
+                    Node("broadcast", (source,), node.spec, (("axes", composed),))
+                )
         if (
             axes == tuple(range(len(value.spec.indices)))
             and node.spec.indices == value.spec.indices

@@ -16,6 +16,7 @@ from math import isfinite
 from .ir import BINARY_TRANSCENDENTALS, TRANSCENDENTALS, Node
 from .optimize import prepare_for_backend
 from .program import Program, _topological
+from .rational_power import emit_rational_power_statements
 
 SCALAR_CPP_PRIMITIVES = frozenset(
     {
@@ -487,7 +488,24 @@ def emit_scalar_cpp(
             elif node.op == "power":
                 if check_runtime:
                     lines.append(f"  if (!({child} > 0.0)) return false;")
-                expression = f"std::pow({child}, {literal(attrs['exponent'])})"
+                one_lit = "1.0f" if scalar_type == "float" else "1.0"
+                lowered = emit_rational_power_statements(
+                    child,
+                    attrs["exponent"],
+                    ctype=scalar_type,
+                    one_literal=one_lit,
+                    mul=lambda lhs, rhs: f"({lhs} * {rhs})",
+                    div=lambda lhs, rhs: f"({lhs} / {rhs})",
+                    sqrt=lambda arg: f"std::sqrt({arg})",
+                    cbrt=lambda arg: f"std::cbrt({arg})",
+                    prefix=f"{name}_pw",
+                )
+                if lowered is not None:
+                    setup_lines, expression = lowered
+                    for setup_line in setup_lines:
+                        lines.append(f"  {setup_line}")
+                else:
+                    expression = f"std::pow({child}, {literal(attrs['exponent'])})"
             else:
                 expression = f"std::{node.op}({child})"
             lines.append(f"  const {scalar_type} {name} = {expression};")

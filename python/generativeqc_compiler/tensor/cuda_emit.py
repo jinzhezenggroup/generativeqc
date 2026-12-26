@@ -25,7 +25,9 @@ from .cuda_reduction import (
     cooperative_reduction_provider,
 )
 from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
+from .rational_power import emit_rational_power_statements
 from .scaled_arithmetic import emit_scaled_bilinear
+from .transpose_lowering import coalesce_transpose as _coalesce_transpose
 
 _U32_LIMIT = 0x7FFFFFFF
 
@@ -47,28 +49,6 @@ def _coord_u32(linear: str, shape: tuple[int, ...], axis: int) -> str:
     if stride == 1:
         return f"(({linear}) % {_uint(extent)})"
     return f"((({linear}) / {_uint(stride)}) % {_uint(extent)})"
-
-
-def _coalesce_transpose(
-    shape: tuple[int, ...], axes: tuple[int, ...]
-) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """Coalesce adjacent output axes whose source axes are also contiguous."""
-    if not shape:
-        return (), ()
-    groups: list[list[int]] = [[axes[0]]]
-    for axis in axes[1:]:
-        if axis == groups[-1][-1] + 1:
-            groups[-1].append(axis)
-        else:
-            groups.append([axis])
-    src_order = sorted(range(len(groups)), key=lambda idx: groups[idx][0])
-    rank_of = {g_idx: src_pos for src_pos, g_idx in enumerate(src_order)}
-    out_dims: list[int] = []
-    pos = 0
-    for g in groups:
-        out_dims.append(prod(shape[pos : pos + len(g)]))
-        pos += len(g)
-    return tuple(out_dims), tuple(rank_of[g_idx] for g_idx in range(len(groups)))
 
 
 def _tiled_transpose_info(plan: typing.Any, i: int) -> tuple[int, int, int] | None:
@@ -139,8 +119,8 @@ def _tiled_transpose_kernel(plan: typing.Any, i: int, prefix: typing.Any = "") -
         )
     return f"""__global__ void {prefix}kernel_{i}(unsigned char* p, int*) {{
     __shared__ {ty} tile_buf[16][17];
-    const {ty}* src = reinterpret_cast<const {ty}*>(p + {src_step.offset});
-    {ty}* dst = reinterpret_cast<{ty}*>(p + {step.offset});
+    const {ty}* __restrict__ src = reinterpret_cast<const {ty}*>(p + {src_step.offset});
+    {ty}* __restrict__ dst = reinterpret_cast<{ty}*>(p + {step.offset});
     const unsigned int lx = threadIdx.x & 15u;
     const unsigned int ly = threadIdx.x >> 4;
     for ({t_ty} tile = static_cast<{t_ty}>(blockIdx.x); tile < {tot_lit}; tile += static_cast<{t_ty}>(gridDim.x)) {{
@@ -537,6 +517,25 @@ def _value(
             lines.append(
                 f"if (!({predicate})) {{ atomicCAS(error, 0, -{len(plan.steps) + i + 1}); return 0.0; }}"
             )
+        if node.op == "power":
+            div_op = scalar.intrinsic("div")
+            lowered = emit_rational_power_statements(
+                "x",
+                a["exponent"],
+                ctype=ty,
+                one_literal=scalar.literal((1, 1)),
+                mul=lambda lhs, rhs: f"{mul}({lhs}, {rhs})",
+                div=lambda lhs, rhs: f"{div_op}({lhs}, {rhs})",
+                sqrt=lambda arg: f"::sqrt{scalar.suffix}({arg})",
+                cbrt=lambda arg: f"::cbrt{scalar.suffix}({arg})",
+                rsqrt=lambda arg: f"::rsqrt{scalar.suffix}({arg})",
+                prefix=f"pw_{i}",
+            )
+            if lowered is not None:
+                setup_lines, expr = lowered
+                lines.extend(setup_lines)
+                lines.append(f"return finite({expr}, error, {i});")
+                return "\n".join(lines)
         function = ("pow" if node.op == "power" else node.op) + scalar.suffix
         arguments = "x"
         if node.op == "power":
@@ -1431,11 +1430,24 @@ def _generated_cooperative_reduce_kernel(
         contrib_for_r, reduction_size, accumulator, plan.schedule.reduction_unroll
     )
     tail_sync = "" if node.spec.size == 1 else "\n        __syncthreads();"
+    if warps == 1:
+        return f"""__global__ void {prefix}kernel_{i}(unsigned char* p, int* error) {{
+    for (I z = I(blockIdx.x); z < {node.spec.size}LL; z += I(gridDim.x)) {{
+{hoist_block}        {accumulator.ctype} value = {accumulator.zero};
+{r_loop}
+#pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1)
+            value = {acc_add}(value, __shfl_down_sync(0xffffffffu, value, offset));
+        if (threadIdx.x == 0)
+            reinterpret_cast<{scalar.ctype}*>(p + {step.offset})[{target}] = {result};
+    }}
+}}"""
     return f"""__global__ void {prefix}kernel_{i}(unsigned char* p, int* error) {{
     __shared__ {accumulator.ctype} partial[{warps}];
     for (I z = I(blockIdx.x); z < {node.spec.size}LL; z += I(gridDim.x)) {{
 {hoist_block}        {accumulator.ctype} value = {accumulator.zero};
 {r_loop}
+#pragma unroll
         for (int offset = 16; offset > 0; offset >>= 1)
             value = {acc_add}(value, __shfl_down_sync(0xffffffffu, value, offset));
         const int lane = int(threadIdx.x) & 31;
@@ -1444,6 +1456,7 @@ def _generated_cooperative_reduce_kernel(
         __syncthreads();
         if (warp == 0) {{
             value = lane < {warps} ? partial[lane] : {accumulator.zero};
+#pragma unroll
             for (int offset = 16; offset > 0; offset >>= 1)
                 value = {acc_add}(value, __shfl_down_sync(0xffffffffu, value, offset));
             if (lane == 0)
