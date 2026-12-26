@@ -362,33 +362,23 @@ Matrix derivative(const hf::UnrestrictedPhysicalReference& ref, const core::Syst
         for (std::size_t sj = 0; sj < ns; ++sj) {
           const auto dj = offsets[sj + 1] - offsets[sj];
           Matrix second(mul(mul(di, dj), n2));
-          for (std::size_t u = 0; u < di; ++u)
-            for (std::size_t v = 0; v < dj; ++v)
-              for (std::size_t r = 0; r < n; ++r)
-                for (std::size_t s = 0; s < n; ++s)
-                  for (std::size_t q = 0; q < n; ++q)
-                    second[((u * dj + v) * n + r) * n + s] +=
-                        ca[(offsets[sj] + v) * n + q] * first[((u * n + q) * n + r) * n + s];
+          for (std::size_t u = 0; u < di; ++u) {
+            tensor::cpu_gemm('N', 'N', dj, n2, n, ca.data() + offsets[sj] * n,
+                             first.data() + u * n * n2, second.data() + u * dj * n2, 1.0, 0.0);
+          }
           for (std::size_t sk = 0; sk < ns; ++sk) {
             const auto dk = offsets[sk + 1] - offsets[sk];
             Matrix third(mul(mul(mul(di, dj), dk), n));
-            for (std::size_t u = 0; u < di; ++u)
-              for (std::size_t v = 0; v < dj; ++v)
-                for (std::size_t z = 0; z < dk; ++z)
-                  for (std::size_t s = 0; s < n; ++s)
-                    for (std::size_t r = 0; r < n; ++r)
-                      third[((u * dj + v) * dk + z) * n + s] +=
-                          cb[(offsets[sk] + z) * n + r] * second[((u * dj + v) * n + r) * n + s];
+            const auto didj = mul(di, dj);
+            for (std::size_t uv = 0; uv < didj; ++uv) {
+              tensor::cpu_gemm('N', 'N', dk, n, n, cb.data() + offsets[sk] * n,
+                               second.data() + uv * n2, third.data() + uv * dk * n, 1.0, 0.0);
+            }
             for (std::size_t sl = 0; sl < ns; ++sl) {
               const auto dl = offsets[sl + 1] - offsets[sl];
               Matrix local(mul(mul(mul(di, dj), dk), dl));
-              for (std::size_t u = 0; u < di; ++u)
-                for (std::size_t v = 0; v < dj; ++v)
-                  for (std::size_t z = 0; z < dk; ++z)
-                    for (std::size_t t = 0; t < dl; ++t)
-                      for (std::size_t s = 0; s < n; ++s)
-                        local[((u * dj + v) * dk + z) * dl + t] +=
-                            cb[(offsets[sl] + t) * n + s] * third[((u * dj + v) * dk + z) * n + s];
+              tensor::cpu_gemm('N', 'T', mul(didj, dk), dl, n, third.data(),
+                               cb.data() + offsets[sl] * n, local.data(), 1.0, 0.0);
               const std::array<std::size_t, 4> shells{si, sj, sk, sl};
               if (cuda) {
 #if GENERATIVEQC_HAS_CUDA
