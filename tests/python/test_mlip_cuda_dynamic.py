@@ -1199,6 +1199,18 @@ def test_cuda_dynamic_symbolic_concat_load_time_invariant_spline_and_inum_guard(
     assert "nall must be >= nlocal" in bridge_g
     assert "GQC_MLIP_CUDA_CAP_CELL_AUTO" in bridge_g
     assert "GQC_MLIP_NLIST_LAYOUT_CELL_AUTO" in bridge_g
+    assert (
+        bridge_g.count(
+            "void __launch_bounds__(kWarpsPerBlk * 32) count_edges_binned_warp_kernel("
+        )
+        == 1
+    )
+    assert (
+        bridge_g.count(
+            "void __launch_bounds__(kWarpsPerBlk * 32) fill_edges_binned_warp_kernel("
+        )
+        == 1
+    )
 
 
 def test_cuda_dynamic_indexed_select_table_not_compacted_to_node_invariant() -> None:
