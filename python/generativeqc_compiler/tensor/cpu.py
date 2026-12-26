@@ -38,6 +38,7 @@ from pathlib import Path
 import numpy as np
 
 from generativeqc_compiler.common import cpp_adapter
+from generativeqc_compiler.common.arena_pack import ArenaInterval, pack_arena_intervals
 from generativeqc_compiler.common.arrays import immutable
 from generativeqc_compiler.common.native_runtime import compile_runtime
 from generativeqc_compiler.common.paths import asset_path
@@ -60,6 +61,7 @@ from .ir import (
 )
 from .optimize import prepare_for_backend
 from .program import Program
+from .transpose_lowering import coalesce_transpose as _coalesce_transpose
 from .types import checked_size
 
 
@@ -684,30 +686,6 @@ def _classify_binary_einsum(
     return None
 
 
-def _coalesce_transpose(
-    shape: tuple[int, ...], axes: tuple[int, ...]
-) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """Coalesce adjacent output axes whose source axes are also contiguous."""
-    if not shape:
-        return (), ()
-    groups: list[list[int]] = [[axes[0]]]
-    for axis in axes[1:]:
-        if axis == groups[-1][-1] + 1:
-            groups[-1].append(axis)
-        else:
-            groups.append([axis])
-    # Map each group to its rank in source order.
-    src_order = sorted(range(len(groups)), key=lambda idx: groups[idx][0])
-    rank_of = {g_idx: src_pos for src_pos, g_idx in enumerate(src_order)}
-    out_dims: list[int] = []
-    pos = 0
-    for g in groups:
-        out_dims.append(prod(shape[pos : pos + len(g)]))
-        pos += len(g)
-    new_axes = tuple(rank_of[g_idx] for g_idx in range(len(groups)))
-    return tuple(out_dims), new_axes
-
-
 def _plan_arena_slots(
     nodes: Sequence[typing.Any],
     outputs: Sequence[typing.Any],
@@ -717,12 +695,15 @@ def _plan_arena_slots(
     absorbed: frozenset[typing.Any],
     typed: bool,
 ) -> tuple[dict[typing.Any, int], int]:
-    """Liveness-based first-fit interval packer for CPU arena workspace.
+    """Liveness-based offline multi-strategy interval packer for CPU arena workspace.
 
-    Inputs, constants, zero-copy aliases (``reshape``, ``stop_gradient``),
-    absorbed fusion intermediates, and zero-size nodes occupy zero arena bytes.
-    An allocated slot for step ``idx`` is never freed until after step ``idx``
-    completes, guaranteeing zero aliasing between live inputs and outputs.
+    Delegates to :func:`generativeqc_compiler.common.arena_pack.pack_arena_intervals`
+    so chronological best-fit and offline 2D strip-packing orderings compete for
+    the smallest peak footprint. Inputs, constants, zero-copy aliases
+    (``reshape``, ``stop_gradient``), absorbed fusion intermediates, and
+    zero-size nodes occupy zero arena bytes. An allocated slot for step ``idx``
+    stays live through its last consuming step (inclusive), guaranteeing zero
+    aliasing between live inputs and outputs.
     """
     materialized: set[typing.Any] = set()
     for node in nodes:
@@ -753,70 +734,29 @@ def _plan_arena_slots(
         if root in materialized:
             last_use[root] = sentinel
 
-    # Map each step index to the materialized roots whose last use is that step.
-    deaths: dict[int, list[typing.Any]] = {}
-    for root, death in last_use.items():
-        if death < sentinel:
-            deaths.setdefault(death, []).append(root)
-
-    free_list: list[tuple[int, int]] = []
-    slots: dict[typing.Any, tuple[int, int]] = {}
-    offsets: dict[typing.Any, int] = {}
-    peak = 0
-
-    def _release(interval: tuple[int, int]) -> None:
-        start, end = interval
-        inserted = False
-        new_free: list[tuple[int, int]] = []
-        for fs, fe in free_list:
-            if not inserted and end <= fs:
-                new_free.append((start, end))
-                inserted = True
-            new_free.append((fs, fe))
-        if not inserted:
-            new_free.append((start, end))
-        merged: list[tuple[int, int]] = []
-        for fs, fe in new_free:
-            if merged and merged[-1][1] == fs:
-                merged[-1] = (merged[-1][0], fe)
-            else:
-                merged.append((fs, fe))
-        free_list[:] = merged
-
+    intervals: list[ArenaInterval[typing.Any]] = []
     for idx, node in enumerate(nodes):
-        if node in materialized:
-            size = node.spec.size
-            if typed:
-                # Align every arena slot to 8 bytes so reused slots are always
-                # FP64-aligned regardless of prior Boolean occupancy.
-                alloc = (size * node.spec.itemsize + 7) // 8 * 8
-            else:
-                alloc = size
-            chosen: int | None = None
-            for fi, (fs, fe) in enumerate(free_list):
-                if fe - fs >= alloc:
-                    chosen = fs
-                    if fe - fs == alloc:
-                        free_list.pop(fi)
-                    else:
-                        free_list[fi] = (fs + alloc, fe)
-                    break
-            if chosen is None:
-                chosen = peak
-                peak += alloc
-                checked_size(peak, "CPU arena extent")
-            offsets[node] = chosen
-            slots[node] = (chosen, chosen + alloc)
-            # If this node is never read by any subsequent step or output,
-            # release its slot right after step idx completes.
-            if node not in last_use:
-                _release((chosen, chosen + alloc))
-        for dead in deaths.get(idx, ()):
-            interval = slots.get(dead)
-            if interval is not None:
-                _release(interval)
+        if node not in materialized:
+            continue
+        size = node.spec.size
+        if typed:
+            # Align every arena slot to 8 bytes so reused slots are always
+            # FP64-aligned regardless of prior Boolean occupancy.
+            alloc = (size * node.spec.itemsize + 7) // 8 * 8
+        else:
+            alloc = size
+        intervals.append(
+            ArenaInterval(
+                key=node,
+                aligned_bytes=alloc,
+                first_phase=idx,
+                last_phase=max(idx, last_use.get(node, idx)),
+            )
+        )
 
-    return offsets, peak
+    packed = pack_arena_intervals(intervals, alignment=8 if typed else 1)
+    peak = checked_size(packed.total_bytes, "CPU arena extent")
+    return packed.offsets, peak
 
 
 def _offset_add_expr(base: str, var: str, stride: int) -> str:

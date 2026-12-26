@@ -42,6 +42,8 @@ from fractions import Fraction
 
 import numpy as np
 
+from generativeqc_compiler.common.arena_pack import ArenaInterval, pack_arena_intervals
+
 from .cpu_resident_dynamic_emit import (
     DynamicAxisSpec,
     SymDim,
@@ -626,65 +628,37 @@ def _pack_smem_intervals(
             continue
         _mark_deps(s, pos)
 
-    offsets: dict[int, int] = {}
-    free_blocks: list[tuple[int, int]] = []  # (offset, size)
-    live: list[tuple[int, int, int]] = []  # (release_pos, offset, size)
-    cursor = 0
-
+    intervals: list[ArenaInterval[int]] = []
     for pos, s in enumerate(steps):
-        if s in inline_steps:
+        if s in inline_steps or s in alias_root:
             continue
-        if s in alias_root:
-            root = alias_root[s]
-            if root in offsets:
-                offsets[s] = offsets[root]
-            continue
-        # Release dead intervals before allocating step `s`.
-        still_live: list[tuple[int, int, int]] = []
-        for rel, off, sz in live:
-            if rel < pos:
-                free_blocks.append((off, sz))
-            else:
-                still_live.append((rel, off, sz))
-        live = still_live
-        # Coalesce adjacent free blocks.
-        if len(free_blocks) > 1:
-            free_blocks.sort()
-            merged: list[tuple[int, int]] = [free_blocks[0]]
-            for off, sz in free_blocks[1:]:
-                p_off, p_sz = merged[-1]
-                if p_off + p_sz == off:
-                    merged[-1] = (p_off, p_sz + sz)
-                else:
-                    merged.append((off, sz))
-            free_blocks = merged
-
         # If `s` is ONLY an external output and never read by a later step inside
         # this region, it writes directly to HBM and needs zero SMEM!
         if s in external_outputs and s not in internal_last:
             continue
-
         sz = int(_sym_product(sym_shapes[s]).factor)
         # Align to 4 floats for clean warp access.
         aligned_sz = (sz + 3) & ~3
-        chosen_off: int | None = None
-        for idx_f, (f_off, f_sz) in enumerate(free_blocks):
-            if f_sz >= aligned_sz:
-                chosen_off = f_off
-                if f_sz == aligned_sz:
-                    free_blocks.pop(idx_f)
-                else:
-                    free_blocks[idx_f] = (f_off + aligned_sz, f_sz - aligned_sz)
-                break
-        if chosen_off is None:
-            chosen_off = cursor
-            cursor += aligned_sz
-        offsets[s] = chosen_off
-        live.append((internal_last.get(s, pos), chosen_off, aligned_sz))
+        intervals.append(
+            ArenaInterval(
+                key=s,
+                aligned_bytes=aligned_sz,
+                first_phase=pos,
+                last_phase=max(pos, internal_last.get(s, pos)),
+            )
+        )
+
+    packed = pack_arena_intervals(intervals, alignment=4)
+    offsets: dict[int, int] = dict(packed.offsets)
+    for s in steps:
+        if s in alias_root:
+            root = alias_root[s]
+            if root in offsets:
+                offsets[s] = offsets[root]
 
     return (
         offsets,
-        cursor,
+        packed.total_bytes,
         frozenset(s for s in alias_root if s in offsets),
         frozenset(inline_steps),
     )

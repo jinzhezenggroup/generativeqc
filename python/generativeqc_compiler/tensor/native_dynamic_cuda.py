@@ -36,6 +36,7 @@ from .native_dynamic_common import (
     validate_dynamic_precision_schedule,
 )
 from .native_lowering import contraction_initializer
+from .transpose_lowering import coalesce_symbolic_transpose
 
 if typing.TYPE_CHECKING:
     from .program import Program
@@ -346,33 +347,10 @@ def _collapse_transpose_axes(
 ) -> tuple[list[str], list[int]]:
     """Merge maximal contiguous axis runs in a transpose permutation.
 
-    Adjacent output axes `(k, k + 1)` with `axes[k + 1] == axes[k] + 1` stay
-    contiguous in both source and destination memory, reducing effective rank
-    and integer divisions without changing any element mapping.
+    Delegates to :func:`coalesce_symbolic_transpose` so all symbolic backends
+    share one contiguous-run coalescing implementation.
     """
-    rank = len(axes)
-    if rank == 0:
-        return [], []
-    runs: list[tuple[int, list[str]]] = []
-    cur_src_start = axes[0]
-    cur_src_last = axes[0]
-    cur_dims = [out_dims[0]]
-    for out_axis in range(1, rank):
-        src_axis = axes[out_axis]
-        if src_axis == cur_src_last + 1:
-            cur_src_last = src_axis
-            cur_dims.append(out_dims[out_axis])
-        else:
-            runs.append((cur_src_start, cur_dims))
-            cur_src_start = src_axis
-            cur_src_last = src_axis
-            cur_dims = [out_dims[out_axis]]
-    runs.append((cur_src_start, cur_dims))
-    sorted_starts = sorted(start for start, _ in runs)
-    src_rank_of = {start: idx for idx, start in enumerate(sorted_starts)}
-    group_dims = [_dim_product_expr(dims) for _, dims in runs]
-    collapsed_perm = [src_rank_of[start] for start, _ in runs]
-    return group_dims, collapsed_perm
+    return coalesce_symbolic_transpose(out_dims, axes, combine=_dim_product_expr)
 
 
 def _emit_transpose_body(

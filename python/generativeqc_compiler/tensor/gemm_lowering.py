@@ -60,6 +60,101 @@ class DirectGemmMatch:
         return f"{prefix}{self.ta}{self.tb}"
 
 
+def match_direct_gemm_axes(
+    a_labels: tuple[int, ...],
+    b_labels: tuple[int, ...],
+    output_labels: tuple[int, ...],
+    batch_labels: tuple[int, ...],
+    m_labels: tuple[int, ...],
+    n_labels: tuple[int, ...],
+    k_labels: tuple[int, ...],
+    *,
+    allow_swap: bool = True,
+    preserve_k_order: bool = False,
+) -> (
+    tuple[
+        bool,
+        bool,
+        bool,
+        tuple[int, ...],
+        tuple[int, ...],
+        tuple[int, ...],
+        tuple[int, ...],
+    ]
+    | None
+):
+    """Match normalized binary-contraction axis labels to direct/swapped GEMM.
+
+    Returns ``(swapped, left_trans, right_trans, batch_order, left_rows,
+    right_cols, k_order)`` or ``None`` when the operand/output axis layouts
+    cannot be viewed directly as a matrix multiply without packing.
+    """
+    b_set = frozenset(batch_labels)
+    m_set = frozenset(m_labels)
+    n_set = frozenset(n_labels)
+    k_set = frozenset(k_labels)
+    nb, nm, nn, nk = len(b_set), len(m_set), len(n_set), len(k_set)
+
+    # The output's physical layout fixes the required batch, M, and N orders.
+    b_ord = output_labels[:nb]
+    if frozenset(b_ord) != b_set:
+        return None
+    rem_c = output_labels[nb:]
+    if frozenset(rem_c[:nm]) == m_set and frozenset(rem_c[nm:]) == n_set:
+        m_ord, n_ord = rem_c[:nm], rem_c[nm:]
+        swapped = False
+    elif (
+        allow_swap
+        and nm > 0
+        and nn > 0
+        and frozenset(rem_c[:nn]) == n_set
+        and frozenset(rem_c[nn:]) == m_set
+    ):
+        n_ord, m_ord = rem_c[:nn], rem_c[nn:]
+        swapped = True
+    else:
+        return None
+
+    if a_labels[:nb] != b_ord or b_labels[:nb] != b_ord:
+        return None
+    rem_a, rem_b = a_labels[nb:], b_labels[nb:]
+    sorted_k = tuple(sorted(k_set)) if preserve_k_order else ()
+
+    if not swapped:
+        if rem_a[:nm] == m_ord and frozenset(rem_a[nm:]) == k_set:
+            left_trans, k_ord = False, rem_a[nm:]
+        elif frozenset(rem_a[:nk]) == k_set and rem_a[nk:] == m_ord:
+            left_trans, k_ord = True, rem_a[:nk]
+        else:
+            return None
+        if preserve_k_order and k_ord != sorted_k:
+            return None
+        if rem_b[:nk] == k_ord and rem_b[nk:] == n_ord:
+            right_trans = False
+        elif rem_b[:nn] == n_ord and rem_b[nn:] == k_ord:
+            right_trans = True
+        else:
+            return None
+        return (False, left_trans, right_trans, b_ord, m_ord, n_ord, k_ord)
+
+    # Swapped output C[batch, N, M] = op(B) @ op(A).
+    if rem_b[:nn] == n_ord and frozenset(rem_b[nn:]) == k_set:
+        left_trans, k_ord = False, rem_b[nn:]
+    elif frozenset(rem_b[:nk]) == k_set and rem_b[nk:] == n_ord:
+        left_trans, k_ord = True, rem_b[:nk]
+    else:
+        return None
+    if preserve_k_order and k_ord != sorted_k:
+        return None
+    if rem_a[:nk] == k_ord and rem_a[nk:] == m_ord:
+        right_trans = False
+    elif rem_a[:nm] == m_ord and rem_a[nm:] == k_ord:
+        right_trans = True
+    else:
+        return None
+    return (True, left_trans, right_trans, b_ord, n_ord, m_ord, k_ord)
+
+
 def match_direct_gemm(
     contract: GemmContract,
     *,
@@ -97,89 +192,27 @@ def match_direct_gemm(
             return labels
         return tuple(label for label in labels if contract.extents[label] != 1)
 
-    pa = _norm(contract.a_labels if a_labels is None else a_labels)
-    pb = _norm(contract.b_labels if b_labels is None else b_labels)
-    pc = _norm(contract.output_labels if output_labels is None else output_labels)
-
-    b_set = frozenset(_norm(contract.batch_labels))
-    m_set = frozenset(_norm(contract.m_labels))
-    n_set = frozenset(_norm(contract.n_labels))
-    k_set = frozenset(_norm(contract.k_labels))
-    nb, nm, nn, nk = len(b_set), len(m_set), len(n_set), len(k_set)
-
-    # The output's physical layout fixes the required batch, M, and N orders.
-    b_ord = pc[:nb]
-    if frozenset(b_ord) != b_set:
+    matched = match_direct_gemm_axes(
+        _norm(contract.a_labels if a_labels is None else a_labels),
+        _norm(contract.b_labels if b_labels is None else b_labels),
+        _norm(contract.output_labels if output_labels is None else output_labels),
+        _norm(contract.batch_labels),
+        _norm(contract.m_labels),
+        _norm(contract.n_labels),
+        _norm(contract.k_labels),
+        allow_swap=allow_swap,
+        preserve_k_order=preserve_k_order,
+    )
+    if matched is None:
         return None
-    rem_c = pc[nb:]
-    if frozenset(rem_c[:nm]) == m_set and frozenset(rem_c[nm:]) == n_set:
-        m_ord, n_ord = rem_c[:nm], rem_c[nm:]
-        swapped = False
-    elif (
-        allow_swap
-        and nm > 0
-        and nn > 0
-        and frozenset(rem_c[:nn]) == n_set
-        and frozenset(rem_c[nn:]) == m_set
-    ):
-        n_ord, m_ord = rem_c[:nn], rem_c[nn:]
-        swapped = True
-    else:
-        return None
-
-    if pa[:nb] != b_ord or pb[:nb] != b_ord:
-        return None
-    rem_a, rem_b = pa[nb:], pb[nb:]
-    sorted_k = tuple(sorted(k_set)) if preserve_k_order else ()
-
-    if not swapped:
-        if rem_a[:nm] == m_ord and frozenset(rem_a[nm:]) == k_set:
-            left_trans, k_ord = False, rem_a[nm:]
-        elif frozenset(rem_a[:nk]) == k_set and rem_a[nk:] == m_ord:
-            left_trans, k_ord = True, rem_a[:nk]
-        else:
-            return None
-        if preserve_k_order and k_ord != sorted_k:
-            return None
-        if rem_b[:nk] == k_ord and rem_b[nk:] == n_ord:
-            right_trans = False
-        elif rem_b[:nn] == n_ord and rem_b[nn:] == k_ord:
-            right_trans = True
-        else:
-            return None
-        return DirectGemmMatch(
-            contract=contract,
-            swapped=False,
-            left_trans=left_trans,
-            right_trans=right_trans,
-            batch_order=b_ord,
-            left_rows=m_ord,
-            right_cols=n_ord,
-            k_order=k_ord,
-        )
-
-    # Swapped output C[batch, N, M] = op(B) @ op(A).
-    if rem_b[:nn] == n_ord and frozenset(rem_b[nn:]) == k_set:
-        left_trans, k_ord = False, rem_b[nn:]
-    elif frozenset(rem_b[:nk]) == k_set and rem_b[nk:] == n_ord:
-        left_trans, k_ord = True, rem_b[:nk]
-    else:
-        return None
-    if preserve_k_order and k_ord != sorted_k:
-        return None
-    if rem_a[:nk] == k_ord and rem_a[nk:] == m_ord:
-        right_trans = False
-    elif rem_a[:nm] == m_ord and rem_a[nm:] == k_ord:
-        right_trans = True
-    else:
-        return None
+    swapped, left_trans, right_trans, b_ord, left_rows, right_cols, k_ord = matched
     return DirectGemmMatch(
         contract=contract,
-        swapped=True,
+        swapped=swapped,
         left_trans=left_trans,
         right_trans=right_trans,
         batch_order=b_ord,
-        left_rows=n_ord,
-        right_cols=m_ord,
+        left_rows=left_rows,
+        right_cols=right_cols,
         k_order=k_ord,
     )
