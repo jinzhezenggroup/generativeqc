@@ -163,61 +163,128 @@ __device__ double finite_or_flag(double value, int* error) {
   return value;
 }
 
+// Decode a packed lower-triangular index tri = row * (row + 1) / 2 + col (row >= col).
+// The floating-point seed is corrected with integer checks so the mapping is exact
+// across the full addressable AO range without rounding drift.
+__device__ __forceinline__ void decode_lower_triangle(std::size_t tri, std::size_t& row,
+                                                      std::size_t& column) {
+  std::size_t r =
+      static_cast<std::size_t>(floor(0.5 * (sqrt(8.0 * static_cast<double>(tri) + 1.0) - 1.0)));
+  while ((r + 1) * (r + 2) / 2 <= tri) ++r;
+  while (r * (r + 1) / 2 > tri) --r;
+  row = r;
+  column = tri - r * (r + 1) / 2;
+}
+
+/** Pair-major 2D ESP evaluation: each block sweeps a single lower-triangular AO
+ * pair (row >= column) across grid points in blockDim.x. Keeping (row, column)
+ * uniform across every warp eliminates the 50% upper-triangle idle threads and
+ * removes warp divergence across primitive counts, spherical expansion lengths,
+ * and angular-momentum dispatch inside generated one::attraction(), while
+ * sharing each point-independent PairGeometry across all threads in the block. */
 __global__ void esp_integrals_kernel(const double* basis, std::size_t natom, std::size_t nprimitive,
                                      std::size_t nao, const double* points, std::size_t npoint,
                                      double* esp, int* error) {
   namespace one = generativeqc::scf::generated_cosx_one_electron;
+  constexpr unsigned kMaxRecordTerms = 3U;
+  __shared__ one::PairGeometry shared_pair;
+  __shared__ double shared_primitive_weight;
+
   const double* primitives = basis + 3 * natom;
   const double* records = primitives + 2 * nprimitive;
-  const std::size_t total = npoint * nao * nao;
-  for (std::size_t index = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; index < total;
-       index += std::size_t(blockDim.x) * gridDim.x) {
-    const std::size_t point = index / (nao * nao);
-    const std::size_t row = index / nao % nao, column = index % nao;
-    if (row < column) continue;
+  const std::size_t pair_count = nao * (nao + 1) / 2;
+  const std::size_t matrix = nao * nao;
+
+  for (std::size_t tri = blockIdx.y; tri < pair_count; tri += gridDim.y) {
+    std::size_t row = 0, column = 0;
+    decode_lower_triangle(tri, row, column);
     const double* first = records + 16 * row;
     const double* second = records + 16 * column;
     const auto atom_first = static_cast<std::size_t>(first[0]);
     const auto atom_second = static_cast<std::size_t>(second[0]);
-    const double* a = basis + 3 * atom_first;
-    const double* b = basis + 3 * atom_second;
-    const double* c = points + 3 * point;
+    const double ax = basis[3 * atom_first + 0];
+    const double ay = basis[3 * atom_first + 1];
+    const double az = basis[3 * atom_first + 2];
+    const double bx = basis[3 * atom_second + 0];
+    const double by = basis[3 * atom_second + 1];
+    const double bz = basis[3 * atom_second + 2];
     const auto first_begin = static_cast<std::size_t>(first[1]);
     const auto second_begin = static_cast<std::size_t>(second[1]);
     const auto first_count = static_cast<std::size_t>(first[2]);
     const auto second_count = static_cast<std::size_t>(second[2]);
     const auto first_terms = static_cast<unsigned>(first[3]);
     const auto second_terms = static_cast<unsigned>(second[3]);
+    // Packed AO records store 4 metadata doubles + up to 3 (lx, ly, lz, coeff) terms.
+    // All threads in the block share (row, column), so this guard is warp-uniform.
+    if (first_terms > kMaxRecordTerms || second_terms > kMaxRecordTerms) {
+      if (threadIdx.x == 0) atomicCAS(error, 0, 1);
+      continue;
+    }
 
-    double value = 0.0;
-    for (std::size_t pa = 0; pa < first_count; ++pa) {
-      const std::size_t ia = first_begin + pa;
-      for (std::size_t pb = 0; pb < second_count; ++pb) {
-        const std::size_t ib = second_begin + pb;
-        const auto pair = one::make_pair(primitives[2 * ia], primitives[2 * ib], a[0], a[1], a[2],
-                                         b[0], b[1], b[2]);
-        const double primitive_weight = primitives[2 * ia + 1] * primitives[2 * ib + 1];
-        for (unsigned ti = 0; ti < first_terms; ++ti) {
-          const unsigned first_component = one::component_index(
-              static_cast<unsigned>(first[4 + 4 * ti]), static_cast<unsigned>(first[5 + 4 * ti]),
-              static_cast<unsigned>(first[6 + 4 * ti]));
-          for (unsigned tj = 0; tj < second_terms; ++tj) {
-            const unsigned second_component =
-                one::component_index(static_cast<unsigned>(second[4 + 4 * tj]),
-                                     static_cast<unsigned>(second[5 + 4 * tj]),
-                                     static_cast<unsigned>(second[6 + 4 * tj]));
-            // generated attraction is the signed V for unit positive charge.
-            // ESP v1 is the positive <mu|1/|r-C||nu> operator.
-            const double unit_esp =
-                -one::attraction(pair, first_component, second_component, c[0], c[1], c[2]);
-            value += primitive_weight * first[7 + 4 * ti] * second[7 + 4 * tj] * unit_esp;
+    unsigned first_component[kMaxRecordTerms];
+    unsigned second_component[kMaxRecordTerms];
+    double first_coeff[kMaxRecordTerms];
+    double second_coeff[kMaxRecordTerms];
+    for (unsigned ti = 0; ti < first_terms; ++ti) {
+      first_component[ti] = one::component_index(static_cast<unsigned>(first[4 + 4 * ti]),
+                                                 static_cast<unsigned>(first[5 + 4 * ti]),
+                                                 static_cast<unsigned>(first[6 + 4 * ti]));
+      first_coeff[ti] = first[7 + 4 * ti];
+    }
+    for (unsigned tj = 0; tj < second_terms; ++tj) {
+      second_component[tj] = one::component_index(static_cast<unsigned>(second[4 + 4 * tj]),
+                                                  static_cast<unsigned>(second[5 + 4 * tj]),
+                                                  static_cast<unsigned>(second[6 + 4 * tj]));
+      second_coeff[tj] = second[7 + 4 * tj];
+    }
+
+    // Iterate in block-uniform tiles so every thread participates in __syncthreads().
+    for (std::size_t point_base = std::size_t(blockIdx.x) * blockDim.x; point_base < npoint;
+         point_base += std::size_t(blockDim.x) * gridDim.x) {
+      const std::size_t point = point_base + threadIdx.x;
+      const bool active = point < npoint;
+      double cx = 0.0, cy = 0.0, cz = 0.0;
+      if (active) {
+        cx = points[3 * point + 0];
+        cy = points[3 * point + 1];
+        cz = points[3 * point + 2];
+      }
+
+      double value = 0.0;
+      for (std::size_t pa = 0; pa < first_count; ++pa) {
+        const std::size_t ia = first_begin + pa;
+        for (std::size_t pb = 0; pb < second_count; ++pb) {
+          const std::size_t ib = second_begin + pb;
+          if (threadIdx.x == 0) {
+            shared_pair =
+                one::make_pair(primitives[2 * ia], primitives[2 * ib], ax, ay, az, bx, by, bz);
+            shared_primitive_weight = primitives[2 * ia + 1] * primitives[2 * ib + 1];
           }
+          __syncthreads();
+          if (active) {
+            const one::PairGeometry pair = shared_pair;
+            const double primitive_weight = shared_primitive_weight;
+            for (unsigned ti = 0; ti < first_terms; ++ti) {
+              const double first_weight = primitive_weight * first_coeff[ti];
+              for (unsigned tj = 0; tj < second_terms; ++tj) {
+                // generated attraction is the signed V for unit positive charge.
+                // ESP v1 is the positive <mu|1/|r-C||nu> operator.
+                const double unit_esp =
+                    -one::attraction(pair, first_component[ti], second_component[tj], cx, cy, cz);
+                value += first_weight * second_coeff[tj] * unit_esp;
+              }
+            }
+          }
+          __syncthreads();
         }
       }
+      if (active) {
+        const double checked = finite_or_flag(value, error);
+        const std::size_t base = point * matrix;
+        esp[base + row * nao + column] = checked;
+        if (row != column) esp[base + column * nao + row] = checked;
+      }
     }
-    const double checked = finite_or_flag(value, error);
-    esp[(point * nao + row) * nao + column] = checked;
-    esp[(point * nao + column) * nao + row] = checked;
   }
 }
 
@@ -231,9 +298,11 @@ __global__ void symmetrize_exchange_kernel(const double* raw, std::size_t nbf, d
   }
 }
 
-unsigned blocks(std::size_t work) {
-  return static_cast<unsigned>(std::min<std::size_t>((work + 127) / 128, 65535));
+unsigned blocks_for(std::size_t work, unsigned threads) {
+  return static_cast<unsigned>(std::min<std::size_t>((work + threads - 1) / threads, 65535));
 }
+
+unsigned blocks(std::size_t work) { return blocks_for(work, 128U); }
 
 }  // namespace
 
@@ -376,7 +445,11 @@ struct CudaCosxStagingPlan::Impl {
         check(cudaMemsetAsync(error.get(), 0, sizeof(int), view.stream));
         initialized = true;
       }
-      esp_integrals_kernel<<<blocks(count * matrix), 128, 0, view.stream>>>(
+      const std::size_t pair_count = n * (n + 1) / 2;
+      const unsigned esp_threads = count <= 32 ? 32U : (count <= 64 ? 64U : 128U);
+      const dim3 esp_grid(blocks_for(count, esp_threads),
+                          static_cast<unsigned>(std::min<std::size_t>(pair_count, 65535)));
+      esp_integrals_kernel<<<esp_grid, esp_threads, 0, view.stream>>>(
           device_basis.basis, device_basis.natom, device_basis.nprimitive, n, view.points, count,
           esp.get(), error.get());
       check(cudaGetLastError());
