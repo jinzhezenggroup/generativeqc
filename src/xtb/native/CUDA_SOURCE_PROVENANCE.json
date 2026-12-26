@@ -146,7 +146,7 @@
     "src/backends/cuda/gfn2_eigensolver.cu": {
       "adapted": true,
       "upstream_sha256": "c4bef7285e6afd0b880a060da005799aa65371135d14e5ad846d4e172b357c54",
-      "vendored_sha256": "3c846adc7a56a7fa5f73479488f64c2f1ba03c132d067d92af929446fdda7e87"
+      "vendored_sha256": "e1da05d7fd1d813e4dadc797dfbfe01a68bde168ae8a041865d82e0e8d5c029b"
     },
     "src/backends/cuda/gfn2_eigensolver.cuh": {
       "adapted": true,

@@ -11,8 +11,8 @@
 #include <utility>
 
 #include "backends/cuda/gfn2_eigensolver.cuh"
-#include "solver/cuda/symmetric_eigen_provider.hpp"
 #include "solver/cuda/generalized_eigen.hpp"
+#include "solver/cuda/symmetric_eigen_provider.hpp"
 #include "solver/cuda/symmetric_eigen_workspace.hpp"
 
 namespace generativeqc::xtb::detail::cuda {
@@ -2042,11 +2042,15 @@ __device__ int tridiagonal_sturm_count(std::int32_t orbital_count, const double*
 /* One block owns one sorted eigenvalue. The Sturm recurrence is serial but all
  * eigenvalues bisect concurrently, which keeps this O(n^2) stage small beside
  * the provider's O(n^3) symmetric reduction. */
+/* Pack multiple eigenvalues per block (full warps) so Sturm bisection utilizes
+ * all 32 warp lanes instead of 1 thread/block. */
 __global__ void tridiagonal_bisection_kernel(std::int32_t orbital_count, const double* diagonal,
                                              const double* off_diagonal, const double* bounds,
                                              double* eigenvalues, const int* info) {
-  const std::int32_t target = static_cast<std::int32_t>(blockIdx.x);
-  if (target >= orbital_count || threadIdx.x != 0 || *info != 0) return;
+  const std::int32_t target =
+      static_cast<std::int32_t>(blockIdx.x) * static_cast<std::int32_t>(blockDim.x) +
+      static_cast<std::int32_t>(threadIdx.x);
+  if (target >= orbital_count || *info != 0) return;
   double lower = bounds[0];
   double upper = bounds[1];
   const double norm = fmax(1.0, fmax(fabs(lower), fabs(upper)));
@@ -2074,40 +2078,102 @@ __device__ double deterministic_inverse_iteration_rhs(std::int32_t row, std::int
   return static_cast<double>(value & 0xffffu) / 32767.5 - 1.0;
 }
 
-/* Each eigenvalue owns one block and one setup-bounded shared pivot vector.
- * Three shifted inverse iterations produce a deterministic eigenvector; a
- * following cluster pass restores orthogonality for exact degeneracies. */
+/* Each eigenvalue owns one block and one setup-bounded shared auxiliary vector.
+ * Partial-pivoted tridiagonal LU (DLAGTF/DSTEIN-style, |multiplier| <= 1) uses
+ * only N doubles in shared memory plus a compact swap bitset:
+ * - When row i does NOT swap, aux[i] stores U_{i,i}; U_{i,i+1} is off_diagonal[i]
+ *   unless row i-1 swapped, in which case aux[i-1] holds the fill-in -mult_{i-1}*e_i.
+ * - When row i SWAPS with row i+1, U_{i,i} = e_i, U_{i,i+1} = d_{i+1}-shift,
+ *   U_{i,i+2} = e_{i+1} are already in global inputs, so aux[i] stores the
+ *   superdiagonal fill-in -mult_i * e_{i+1} needed by row i+1.
+ */
 __global__ void tridiagonal_inverse_iteration_kernel(
     std::int32_t orbital_count, const double* diagonal, const double* off_diagonal,
     const double* bounds, const double* eigenvalues, double* eigenvectors, int* info) {
   const std::int32_t column = static_cast<std::int32_t>(blockIdx.x);
   if (column >= orbital_count || threadIdx.x != 0 || *info != 0) return;
-  extern __shared__ double pivots[];
+  extern __shared__ double aux[];
+  constexpr std::int32_t kMaxSwappedBits = 8192;
+  __shared__ std::uint32_t swapped_bits[kMaxSwappedBits / 32];
+  const bool can_pivot = orbital_count <= kMaxSwappedBits;
+
   double* const vector = eigenvectors + static_cast<std::int64_t>(column) * orbital_count;
   constexpr double kEpsilon = 2.220446049250313080847263336181640625e-16;
   const double norm = fmax(1.0, fmax(fabs(bounds[0]), fabs(bounds[1])));
   const double offset = 16.0 * kEpsilon * norm * (1.0 + static_cast<double>(column & 3));
   const double shift = eigenvalues[column] + ((column & 1) == 0 ? offset : -offset);
   const double pivot_minimum = 64.0 * kEpsilon * norm;
+  auto clamp_pivot = [pivot_minimum](double value) -> double {
+    if (fabs(value) < pivot_minimum) {
+      return value < 0.0 ? -pivot_minimum : pivot_minimum;
+    }
+    return value;
+  };
   for (std::int32_t row = 0; row < orbital_count; ++row) {
     vector[row] = deterministic_inverse_iteration_rhs(row, column);
   }
   for (int iteration = 0; iteration < 3; ++iteration) {
-    pivots[0] = diagonal[0] - shift;
-    if (fabs(pivots[0]) < pivot_minimum) {
-      pivots[0] = pivots[0] < 0.0 ? -pivot_minimum : pivot_minimum;
-    }
-    for (std::int32_t row = 1; row < orbital_count; ++row) {
-      const double multiplier = off_diagonal[row - 1] / pivots[row - 1];
-      pivots[row] = diagonal[row] - shift - multiplier * off_diagonal[row - 1];
-      if (fabs(pivots[row]) < pivot_minimum) {
-        pivots[row] = pivots[row] < 0.0 ? -pivot_minimum : pivot_minimum;
+    if (can_pivot) {
+      const std::int32_t words = (orbital_count + 31) / 32;
+      for (std::int32_t w = 0; w < words; ++w) swapped_bits[w] = 0u;
+      double cur_d = diagonal[0] - shift;
+      double cur_s1 = orbital_count > 1 ? off_diagonal[0] : 0.0;
+      for (std::int32_t row = 0; row + 1 < orbital_count; ++row) {
+        const double e_row = off_diagonal[row];
+        const double d_next = diagonal[row + 1] - shift;
+        const double e_next = (row + 2 < orbital_count) ? off_diagonal[row + 1] : 0.0;
+        if (fabs(cur_d) >= fabs(e_row)) {
+          const double p = clamp_pivot(cur_d);
+          const double mult = e_row / p;
+          aux[row] = p;
+          vector[row + 1] -= mult * vector[row];
+          cur_d = d_next - mult * cur_s1;
+          cur_s1 = e_next;
+        } else {
+          swapped_bits[row >> 5] |= (1u << (row & 31));
+          const double p = clamp_pivot(e_row);
+          const double mult = cur_d / p;
+          const double tmp = vector[row];
+          vector[row] = vector[row + 1];
+          vector[row + 1] = tmp - mult * vector[row];
+          const double next_d = cur_s1 - mult * d_next;
+          const double next_s1 = -mult * e_next;
+          aux[row] = next_s1;
+          cur_d = next_d;
+          cur_s1 = next_s1;
+        }
       }
-      vector[row] -= multiplier * vector[row - 1];
-    }
-    vector[orbital_count - 1] /= pivots[orbital_count - 1];
-    for (std::int32_t row = orbital_count - 2; row >= 0; --row) {
-      vector[row] = (vector[row] - off_diagonal[row] * vector[row + 1]) / pivots[row];
+      aux[orbital_count - 1] = clamp_pivot(cur_d);
+
+      vector[orbital_count - 1] /= aux[orbital_count - 1];
+      for (std::int32_t row = orbital_count - 2; row >= 0; --row) {
+        const bool swapped = ((swapped_bits[row >> 5] >> (row & 31)) & 1u) != 0u;
+        if (swapped) {
+          const double u_d = clamp_pivot(off_diagonal[row]);
+          const double u_s1 = diagonal[row + 1] - shift;
+          double rhs = vector[row] - u_s1 * vector[row + 1];
+          if (row + 2 < orbital_count) {
+            rhs -= off_diagonal[row + 1] * vector[row + 2];
+          }
+          vector[row] = rhs / u_d;
+        } else {
+          const bool prev_swapped =
+              row > 0 && (((swapped_bits[(row - 1) >> 5] >> ((row - 1) & 31)) & 1u) != 0u);
+          const double u_s1 = prev_swapped ? aux[row - 1] : off_diagonal[row];
+          vector[row] = (vector[row] - u_s1 * vector[row + 1]) / aux[row];
+        }
+      }
+    } else {
+      aux[0] = clamp_pivot(diagonal[0] - shift);
+      for (std::int32_t row = 1; row < orbital_count; ++row) {
+        const double multiplier = off_diagonal[row - 1] / aux[row - 1];
+        aux[row] = clamp_pivot(diagonal[row] - shift - multiplier * off_diagonal[row - 1]);
+        vector[row] -= multiplier * vector[row - 1];
+      }
+      vector[orbital_count - 1] /= aux[orbital_count - 1];
+      for (std::int32_t row = orbital_count - 2; row >= 0; --row) {
+        vector[row] = (vector[row] - off_diagonal[row] * vector[row + 1]) / aux[row];
+      }
     }
     double scale = 0.0;
     for (std::int32_t row = 0; row < orbital_count; ++row) {
@@ -2115,8 +2181,9 @@ __global__ void tridiagonal_inverse_iteration_kernel(
     }
     double norm_squared = 0.0;
     if (scale != 0.0 && isfinite(scale)) {
+      const double inv_scale = 1.0 / scale;
       for (std::int32_t row = 0; row < orbital_count; ++row) {
-        const double scaled = vector[row] / scale;
+        const double scaled = vector[row] * inv_scale;
         norm_squared += scaled * scaled;
       }
     }
@@ -2132,16 +2199,37 @@ __global__ void tridiagonal_inverse_iteration_kernel(
   }
 }
 
+__device__ double block_reduce_sum_256(double local, double* warp_scratch) {
+  const int lane = static_cast<int>(threadIdx.x) & 31;
+  const int warp = static_cast<int>(threadIdx.x) >> 5;
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    local += __shfl_down_sync(0xffffffffu, local, offset);
+  }
+  if (lane == 0) warp_scratch[warp] = local;
+  __syncthreads();
+  if (warp == 0) {
+    double sum = lane < 8 ? warp_scratch[lane] : 0.0;
+    for (int offset = 4; offset > 0; offset >>= 1) {
+      sum += __shfl_down_sync(0xffffffffu, sum, offset);
+    }
+    if (lane == 0) warp_scratch[0] = sum;
+  }
+  __syncthreads();
+  return warp_scratch[0];
+}
+
 __global__ void orthogonalize_tridiagonal_clusters_kernel(std::int32_t orbital_count,
                                                           const double* bounds,
                                                           const double* eigenvalues,
                                                           double* eigenvectors, int* info) {
-  __shared__ double partial[256];
+  __shared__ double warp_scratch[8];
   __shared__ double scalar;
   __shared__ std::int32_t cluster_begin;
   if (blockIdx.x != 0 || blockDim.x != 256 || *info != 0) return;
-  constexpr double kEpsilon = 2.220446049250313080847263336181640625e-16;
-  const double tolerance = 4096.0 * kEpsilon * fmax(1.0, fmax(fabs(bounds[0]), fabs(bounds[1])));
+  // Match LAPACK DSTEIN's cluster separation criterion (1e-3 * ||T||_1) so
+  // near-degenerate eigenpairs in (1e-12, 1e-3) * ||T|| are reorthogonalized
+  // to machine precision instead of silently retaining O(eps/gap) overlap.
+  const double tolerance = 1.0e-3 * fmax(1.0, fmax(fabs(bounds[0]), fabs(bounds[1])));
   if (threadIdx.x == 0) cluster_begin = 0;
   __syncthreads();
   for (std::int32_t column = 0; column < orbital_count; ++column) {
@@ -2150,59 +2238,45 @@ __global__ void orthogonalize_tridiagonal_clusters_kernel(std::int32_t orbital_c
       cluster_begin = column;
     }
     __syncthreads();
-    /* Reorthogonalized modified Gram-Schmidt is intentional. Exact molecular
-     * degeneracies can make independent inverse iterations select the same
-     * vector even though any orthonormal basis of the subspace is valid. */
-    for (int pass = 0; pass < 2; ++pass) {
-      for (std::int32_t previous = cluster_begin; previous < column; ++previous) {
-        double local = 0.0;
-        for (std::int32_t row = static_cast<std::int32_t>(threadIdx.x); row < orbital_count;
-             row += static_cast<std::int32_t>(blockDim.x)) {
-          local += eigenvectors[row + static_cast<std::int64_t>(previous) * orbital_count] *
-                   eigenvectors[row + static_cast<std::int64_t>(column) * orbital_count];
-        }
-        partial[threadIdx.x] = local;
-        __syncthreads();
-        for (int stride = static_cast<int>(blockDim.x) / 2; stride != 0; stride /= 2) {
-          if (static_cast<int>(threadIdx.x) < stride) {
-            partial[threadIdx.x] += partial[threadIdx.x + stride];
+    if (cluster_begin < column) {
+      double* const col_vec = eigenvectors + static_cast<std::int64_t>(column) * orbital_count;
+      /* Reorthogonalized modified Gram-Schmidt restores orthogonality across
+       * exact and near-degenerate clusters. */
+      for (int pass = 0; pass < 2; ++pass) {
+        for (std::int32_t previous = cluster_begin; previous < column; ++previous) {
+          const double* const prev_vec =
+              eigenvectors + static_cast<std::int64_t>(previous) * orbital_count;
+          double local = 0.0;
+          for (std::int32_t row = static_cast<std::int32_t>(threadIdx.x); row < orbital_count;
+               row += static_cast<std::int32_t>(blockDim.x)) {
+            local += prev_vec[row] * col_vec[row];
+          }
+          const double dot = block_reduce_sum_256(local, warp_scratch);
+          for (std::int32_t row = static_cast<std::int32_t>(threadIdx.x); row < orbital_count;
+               row += static_cast<std::int32_t>(blockDim.x)) {
+            col_vec[row] -= dot * prev_vec[row];
           }
           __syncthreads();
         }
-        if (threadIdx.x == 0) scalar = partial[0];
-        __syncthreads();
-        for (std::int32_t row = static_cast<std::int32_t>(threadIdx.x); row < orbital_count;
-             row += static_cast<std::int32_t>(blockDim.x)) {
-          eigenvectors[row + static_cast<std::int64_t>(column) * orbital_count] -=
-              scalar * eigenvectors[row + static_cast<std::int64_t>(previous) * orbital_count];
-        }
-        __syncthreads();
       }
-    }
-    double local = 0.0;
-    for (std::int32_t row = static_cast<std::int32_t>(threadIdx.x); row < orbital_count;
-         row += static_cast<std::int32_t>(blockDim.x)) {
-      const double value = eigenvectors[row + static_cast<std::int64_t>(column) * orbital_count];
-      local += value * value;
-    }
-    partial[threadIdx.x] = local;
-    __syncthreads();
-    for (int stride = static_cast<int>(blockDim.x) / 2; stride != 0; stride /= 2) {
-      if (static_cast<int>(threadIdx.x) < stride) {
-        partial[threadIdx.x] += partial[threadIdx.x + stride];
+      double local = 0.0;
+      for (std::int32_t row = static_cast<std::int32_t>(threadIdx.x); row < orbital_count;
+           row += static_cast<std::int32_t>(blockDim.x)) {
+        const double value = col_vec[row];
+        local += value * value;
+      }
+      const double norm2 = block_reduce_sum_256(local, warp_scratch);
+      if (threadIdx.x == 0) {
+        scalar = norm2 > 0.0 && isfinite(norm2) ? rsqrt(norm2) : 0.0;
+        if (scalar == 0.0 || !isfinite(scalar)) atomicCAS(info, 0, column + 1);
+      }
+      __syncthreads();
+      for (std::int32_t row = static_cast<std::int32_t>(threadIdx.x); row < orbital_count;
+           row += static_cast<std::int32_t>(blockDim.x)) {
+        col_vec[row] *= scalar;
       }
       __syncthreads();
     }
-    if (threadIdx.x == 0) {
-      scalar = partial[0] > 0.0 && isfinite(partial[0]) ? rsqrt(partial[0]) : 0.0;
-      if (scalar == 0.0 || !isfinite(scalar)) atomicCAS(info, 0, column + 1);
-    }
-    __syncthreads();
-    for (std::int32_t row = static_cast<std::int32_t>(threadIdx.x); row < orbital_count;
-         row += static_cast<std::int32_t>(blockDim.x)) {
-      eigenvectors[row + static_cast<std::int64_t>(column) * orbital_count] *= scalar;
-    }
-    __syncthreads();
   }
 }
 
@@ -2213,17 +2287,22 @@ __global__ void publish_tridiagonal_eigenpairs_kernel(std::int32_t orbital_count
                                                       int* info, const int* apply_info) {
   __shared__ int publish;
   if (threadIdx.x == 0) {
-    if (*info == 0 && *apply_info != 0) *info = *apply_info;
-    publish = *info == 0 ? 1 : 0;
+    const int base_info = *info;
+    const int orm_info = *apply_info;
+    if (blockIdx.x == 0 && base_info == 0 && orm_info != 0) *info = orm_info;
+    publish = (base_info == 0 && orm_info == 0) ? 1 : 0;
   }
   __syncthreads();
   if (publish == 0) return;
-  for (std::int32_t orbital = static_cast<std::int32_t>(threadIdx.x); orbital < orbital_count;
-       orbital += static_cast<std::int32_t>(blockDim.x)) {
+  const std::int64_t global_tid =
+      static_cast<std::int64_t>(blockIdx.x) * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;
+  const std::int64_t global_stride =
+      static_cast<std::int64_t>(gridDim.x) * static_cast<std::int64_t>(blockDim.x);
+  for (std::int64_t orbital = global_tid; orbital < orbital_count; orbital += global_stride) {
     eigenvalues[orbital] = computed_eigenvalues[orbital];
   }
   const std::int64_t matrix_elements = static_cast<std::int64_t>(orbital_count) * orbital_count;
-  for (std::int64_t index = threadIdx.x; index < matrix_elements; index += blockDim.x) {
+  for (std::int64_t index = global_tid; index < matrix_elements; index += global_stride) {
     matrix[index] = computed_eigenvectors[index];
   }
 }
@@ -2274,10 +2353,12 @@ Gfn2EigensolverLaunchResult tridiagonal_symmetric_eigensolve(
         tridiagonal.spectral_bounds, output_info);
     Gfn2EigensolverLaunchResult result = check_kernel_launch();
     if (!result.success()) return result;
-    tridiagonal_bisection_kernel<<<static_cast<unsigned int>(submission.orbital_count), 1, 0,
-                                   stream>>>(submission.orbital_count, output_eigenvalues,
-                                             tridiagonal.off_diagonal, tridiagonal.spectral_bounds,
-                                             tridiagonal.computed_eigenvalues, output_info);
+    constexpr int kBisectionThreads = 128;
+    const unsigned int bisection_blocks = static_cast<unsigned int>(
+        (submission.orbital_count + kBisectionThreads - 1) / kBisectionThreads);
+    tridiagonal_bisection_kernel<<<bisection_blocks, kBisectionThreads, 0, stream>>>(
+        submission.orbital_count, output_eigenvalues, tridiagonal.off_diagonal,
+        tridiagonal.spectral_bounds, tridiagonal.computed_eigenvalues, output_info);
     result = check_kernel_launch();
     if (!result.success()) return result;
     tridiagonal_inverse_iteration_kernel<<<
@@ -2300,7 +2381,10 @@ Gfn2EigensolverLaunchResult tridiagonal_symmetric_eigensolve(
         tridiagonal.tridiagonal_eigenvectors, submission.orbital_count, tridiagonal.provider_work,
         apply_work_elements, tridiagonal.apply_info);
     if (status != CUSOLVER_STATUS_SUCCESS) return cusolver_failure(status);
-    publish_tridiagonal_eigenpairs_kernel<<<1, 256, 0, stream>>>(
+    const std::int64_t publish_blocks_i64 = (matrix_stride + 255) / 256;
+    const unsigned int publish_blocks =
+        static_cast<unsigned int>(publish_blocks_i64 < 256 ? publish_blocks_i64 : 256);
+    publish_tridiagonal_eigenpairs_kernel<<<publish_blocks, 256, 0, stream>>>(
         submission.orbital_count, tridiagonal.computed_eigenvalues,
         tridiagonal.tridiagonal_eigenvectors, matrix, output_eigenvalues, output_info,
         tridiagonal.apply_info);
@@ -2319,7 +2403,7 @@ Gfn2EigensolverLaunchResult symmetric_eigensolve(
       gfn2_eigensolver_requests_tridiagonal(options, policy_bucket)) {
     if (submission.orbital_count != policy_bucket.orbital_count) return invalid_argument();
     if (gfn2_tridiagonal_fits_shared_memory(submission.orbital_count,
-                                           options.tridiagonal_shared_memory_bytes)) {
+                                            options.tridiagonal_shared_memory_bytes)) {
       return tridiagonal_symmetric_eigensolve(solver, submission, matrices, eigenvalues, workspace,
                                               info, stream);
     }
@@ -2344,18 +2428,20 @@ Gfn2EigensolverLaunchResult symmetric_eigensolve(
       binding.resources, family,
       {submission.orbital_count, submission.system_count,
        vectors == CUSOLVER_EIG_MODE_NOVECTOR ? eigen_provider::Eigenvectors::values_only
-                                           : eigen_provider::Eigenvectors::values_and_vectors},
+                                             : eigen_provider::Eigenvectors::values_and_vectors},
       matrices, eigenvalues, info, binding.jacobi_elements));
   return status == CUSOLVER_STATUS_SUCCESS ? launch_success() : cusolver_failure(status);
 }
 
-Gfn2EigensolverLaunchResult generalized_transform(
-    cublasHandle_t blas, bool recovery, const Gfn2EigensolverBucket& policy_bucket,
-    const Gfn2EigensolverBucket& submission, const Gfn2EigensolverDeviceWorkspace& workspace,
-    std::int64_t pointer_offset) noexcept {
+Gfn2EigensolverLaunchResult generalized_transform(cublasHandle_t blas, bool recovery,
+                                                  const Gfn2EigensolverBucket& policy_bucket,
+                                                  const Gfn2EigensolverBucket& submission,
+                                                  const Gfn2EigensolverDeviceWorkspace& workspace,
+                                                  std::int64_t pointer_offset) noexcept {
   namespace shared = ::generativeqc::solver;
   if (pointer_offset < 0 || pointer_offset > workspace.factor_pointer_elements ||
-      pointer_offset > workspace.matrix_pointer_elements) return invalid_argument();
+      pointer_offset > workspace.matrix_pointer_elements)
+    return invalid_argument();
   const auto factor_capacity = workspace.factor_pointer_elements - pointer_offset;
   const auto matrix_capacity = workspace.matrix_pointer_elements - pointer_offset;
   const shared::GeneralizedEigenDomain domain{
@@ -2369,9 +2455,9 @@ Gfn2EigensolverLaunchResult generalized_transform(
       static_cast<std::size_t>(factor_capacity), static_cast<std::size_t>(matrix_capacity)};
   const eigen_provider::GeneralizedEigenLowering lowering{domain, blas, matrices};
   constexpr auto basis = shared::GeneralizedEigenBasis::lower_cholesky;
-  const cublasStatus_t status = static_cast<cublasStatus_t>(
-      recovery ? shared::recover_generalized_eigen(basis, lowering)
-               : shared::reduce_generalized_eigen(basis, lowering));
+  const cublasStatus_t status =
+      static_cast<cublasStatus_t>(recovery ? shared::recover_generalized_eigen(basis, lowering)
+                                           : shared::reduce_generalized_eigen(basis, lowering));
   return status == CUBLAS_STATUS_SUCCESS ? launch_success() : cublas_failure(status);
 }
 
@@ -2495,7 +2581,8 @@ Gfn2EigensolverLaunchResult enqueue_capacity_eigensolver_body(
     result = configure_blas(blas, capture_stream, workspace, options.deterministic_debug);
   }
   if (result.success()) {
-    result = generalized_transform(blas, false, bucket, submission, workspace, bucket.system_index_offset);
+    result = generalized_transform(blas, false, bucket, submission, workspace,
+                                   bucket.system_index_offset);
   }
   if (result.success()) {
     validate_compacted_transformed_bucket_kernel<<<capacity, 1, 0, capture_stream>>>(
@@ -2559,7 +2646,8 @@ Gfn2EigensolverLaunchResult enqueue_capacity_backtransform_body(
     result = configure_blas(blas, capture_stream, workspace, deterministic_debug);
   }
   if (result.success()) {
-    result = generalized_transform(blas, true, bucket, submission, workspace, bucket.system_index_offset);
+    result = generalized_transform(blas, true, bucket, submission, workspace,
+                                   bucket.system_index_offset);
   }
   if (result.success()) {
     scatter_compacted_eigensystems_kernel<<<capacity, kThreadsPerSystem, 0, capture_stream>>>(
@@ -3152,7 +3240,8 @@ Gfn2EigensolverLaunchResult query_gfn2_tridiagonal_shared_memory_cuda(
     std::size_t& shared_memory_bytes) noexcept {
   shared_memory_bytes = 0u;
   cudaFuncAttributes attributes{};
-  const cudaError_t status = cudaFuncGetAttributes(&attributes, tridiagonal_inverse_iteration_kernel);
+  const cudaError_t status =
+      cudaFuncGetAttributes(&attributes, tridiagonal_inverse_iteration_kernel);
   if (status != cudaSuccess) return cuda_failure(status);
   if (attributes.maxDynamicSharedSizeBytes > 0) {
     shared_memory_bytes = static_cast<std::size_t>(attributes.maxDynamicSharedSizeBytes);
@@ -3164,10 +3253,9 @@ Gfn2EigensolverLaunchResult query_gfn2_tridiagonal_bucket_workspace_cuda(
     cusolverDnHandle_t solver, const Gfn2EigensolverBucket& bucket, std::size_t shared_memory_bytes,
     const double* device_matrix, const double* device_eigenvalues,
     Gfn2EigensolverWorkspaceRequirements& requirements) noexcept {
-  if (solver == nullptr || !gfn2_tridiagonal_fits_shared_memory(bucket.orbital_count,
-                                                                shared_memory_bytes) ||
-      bucket.system_count <= 0 ||
-      !is_aligned(device_matrix, alignof(double)) ||
+  if (solver == nullptr ||
+      !gfn2_tridiagonal_fits_shared_memory(bucket.orbital_count, shared_memory_bytes) ||
+      bucket.system_count <= 0 || !is_aligned(device_matrix, alignof(double)) ||
       !is_aligned(device_eigenvalues, alignof(double))) {
     return invalid_argument();
   }
@@ -3683,7 +3771,8 @@ static Gfn2EigensolverLaunchResult solve_spin_eigensystems_impl(
     if (!result.success()) {
       return result;
     }
-    result = generalized_transform(blas, false, bucket, submission, workspace, bucket.solve_index_offset);
+    result = generalized_transform(blas, false, bucket, submission, workspace,
+                                   bucket.solve_index_offset);
     if (!result.success()) {
       return result;
     }
@@ -3702,7 +3791,8 @@ static Gfn2EigensolverLaunchResult solve_spin_eigensystems_impl(
     if (!result.success()) {
       return result;
     }
-    result = generalized_transform(blas, true, bucket, submission, workspace, bucket.solve_index_offset);
+    result =
+        generalized_transform(blas, true, bucket, submission, workspace, bucket.solve_index_offset);
     if (!result.success()) {
       return result;
     }
