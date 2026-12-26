@@ -281,8 +281,13 @@ def pack_gemm_contractions(program: Program, *, allow_batch: bool = True) -> Pro
             mapped[node] = current
             continue
         # Fast path: if operands and output already form a direct or swapped
-        # permuted-group GEMM, keep the contraction with zero extra transposes.
-        direct = match_direct_gemm(contract, ignore_singletons=False, allow_swap=True)
+        # permuted-group GEMM and neither operand is a foldable transpose,
+        # keep the contraction with zero extra transposes.
+        direct = (
+            match_direct_gemm(contract, ignore_singletons=False, allow_swap=True)
+            if all(inp.op != "transpose" for inp in current.inputs)
+            else None
+        )
         if direct is not None:
             if not direct.swapped:
                 mapped[node] = current

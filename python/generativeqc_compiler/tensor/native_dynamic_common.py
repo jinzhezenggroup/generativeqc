@@ -599,6 +599,15 @@ class PackedDirectGemm:
     swapped: bool
     batched: bool
 
+    @property
+    def dimensions(self) -> tuple[str, ...]:
+        """Symbolic runtime dimensions required to fit LP64 BLAS bounds."""
+        return (
+            (self.batch, self.m, self.n, self.k)
+            if self.batched
+            else (self.m, self.n, self.k)
+        )
+
 
 def packed_direct_gemm(
     node: typing.Any, *, allow_swap: bool = True

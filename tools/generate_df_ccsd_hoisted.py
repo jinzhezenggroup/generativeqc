@@ -46,10 +46,7 @@ from generativeqc_compiler.tensor.native_dynamic import (
     emit_required_function as _required_function,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
-    packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    packed_matrix_gemm as _packed_matrix_gemm,
+    packed_direct_gemm as _packed_direct_gemm,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
     size_expr as _size,
@@ -176,14 +173,14 @@ def cpu_header() -> str:
             {
                 dim
                 for n in packed.live_nodes
-                if (g := _packed_matrix_gemm(n)) is not None
-                for dim in g[2:]
+                if (g := _packed_direct_gemm(n)) is not None
+                for dim in g.dimensions
             }
         )
         lines += [
             f'inline constexpr const char* {name}_packed_hash = "{packed.logical_hash}";',
             f"inline constexpr std::size_t {name}_packed_operations = {sum(n.op != 'input' for n in packed.live_nodes)};",
-            f"inline constexpr std::size_t {name}_packed_gemms = {sum(_packed_matrix_gemm(n) is not None for n in packed.live_nodes)};",
+            f"inline constexpr std::size_t {name}_packed_gemms = {sum(_packed_direct_gemm(n) is not None for n in packed.live_nodes)};",
             _required_function(packed, f"{name}_packed_arena_elements"),
             contraction_query(packed, f"{name}_packed_contraction_terms"),
             f"inline std::size_t {name}_packing_elements(std::size_t o,std::size_t v) {{",
@@ -205,9 +202,8 @@ def cpu_header() -> str:
         {
             dim
             for node in batched.live_nodes
-            if (g := _packed_matrix_gemm(node) or _packed_batched_matrix_gemm(node))
-            is not None
-            for dim in g[2:]
+            if (g := _packed_direct_gemm(node)) is not None
+            for dim in g.dimensions
         }
     )
     lines += [
@@ -292,16 +288,16 @@ def cuda_header() -> str:
             f'inline constexpr const char* mixed_auxiliary_precision_request_identity="{mixed_schedule.request_identity}";',
             f'inline constexpr const char* mixed_auxiliary_precision_qualification="{DF_CC_WARMUP_QUALIFICATION}";',
             "inline std::size_t mixed_contraction_host_bytes(std::size_t variants){ return "
-            + f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_matrix_gemm(node) is not None or _packed_batched_matrix_gemm(node) is not None for node in mixed.live_nodes)},variants); }}",
+            + f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_direct_gemm(node) is not None for node in mixed.live_nodes)},variants); }}",
             "void prepare_mixed_contractions(MixedAuxiliaryCudaState&,generativeqc::tensor::CudaContractionContext&,std::size_t batch,std::size_t tail,std::size_t& calls,std::size_t& summands);",
             "MixedAuxiliaryOutputs run_mixed_auxiliary_cuda(MixedAuxiliaryCudaState&);",
             mixed_auxiliary_accumulation()[0] + ";",
             "inline constexpr std::size_t contraction_host_bytes(std::size_t variants) { return "
             + "+".join(
-                f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_matrix_gemm(n) is not None for n in p.live_nodes)})"
+                f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_direct_gemm(n) is not None for n in p.live_nodes)})"
                 for p in packed_programs().values()
             )
-            + f"+generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_matrix_gemm(n) is not None or _packed_batched_matrix_gemm(n) is not None for n in batched_auxiliary_program().live_nodes)},variants); }}",
+            + f"+generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_direct_gemm(n) is not None for n in batched_auxiliary_program().live_nodes)},variants); }}",
             "void prepare_contractions(CudaState&,generativeqc::tensor::CudaContractionContext&,std::size_t batch,std::size_t tail,std::size_t& calls,std::size_t& summands);",
             "PreparedOutputs run_prepare_cuda(CudaState& state);",
             "AuxiliaryOutputs run_auxiliary_cuda(CudaState& state);",

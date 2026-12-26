@@ -253,3 +253,45 @@ def test_ad_program_elides_unit_scales_identity_views_and_flattens_sums() -> Non
     lhs = float(np.sum(bar * jvp_out))
     rhs = float(np.sum(vjp_out["bar_x"] * dx) + np.sum(vjp_out["bar_y"] * dy))
     assert lhs == pytest.approx(rhs, rel=1e-13, abs=1e-13)
+
+    # Folded single-operand scaled adds must not leak into vjp.program.nodes
+    primal_set = set(prog.nodes)
+    for n in vjp.program.nodes:
+        if n in primal_set:
+            continue
+        if n.op == "add" and len(n.inputs) == 1:
+            assert n in vjp.program.live_nodes
+
+
+def test_runtime_aot_still_folds_transposes_and_generators_match_cuda_bindings() -> (
+    None
+):
+    """Verify pack_gemm_contractions folds transpose inputs and CUDA generators reserve exact counts."""
+    v_sp = _space("v", 3, "virtual")
+    v1, v2 = _idx("v1", v_sp), _idx("v2", v_sp)
+    x = _in("x", (v1, v2))
+    y = _in("y", (v1, v2))
+    # Foldable transpose input into a direct-layout contraction must still be folded
+    node = einsum("mk,kn->mn", transpose(x, (1, 0)), y)
+    packed = pack_gemm_contractions(Program({"out": node}))
+    assert not any(n.op == "transpose" for n in packed.live_nodes)
+    shape_spec = RuntimeShapeSpec(
+        dimensions=("v",),
+        dimension_for_index=lambda _idx: "v",
+    )
+    recipe = _packed_gemm_recipe(packed.outputs["out"], shape_spec)
+    assert recipe is not None and recipe.a_trans and not recipe.b_trans
+
+    # RHF frame response host storage reservation must match emitted CUDA bindings exactly
+    from tools import generate_rhf_frame_response as rhf_gen
+
+    hdr = rhf_gen.cuda_header()
+    src = rhf_gen.cuda_source()
+    total_reserved = sum(
+        len(rhf_gen.prepared_recipes(p)) for p in rhf_gen.programs().values()
+    )
+    assert src.count(".execute(") == total_reserved == 28
+    assert (
+        f"storage_bytes({len(rhf_gen.prepared_recipes(rhf_gen.programs()['weights']))})"
+        in hdr
+    )

@@ -34,14 +34,12 @@ from generativeqc_compiler.tensor.native_dynamic import (
     emit_required_function as _required_function,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
-    packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    packed_matrix_gemm as _packed_matrix_gemm,
+    packed_direct_gemm as _packed_direct_gemm,
 )
 
 if typing.TYPE_CHECKING:
     from generativeqc_compiler.tensor import Program
+    from generativeqc_compiler.tensor.native_dynamic import PackedDirectGemm
 
 STAGES = ("primal", "potential_seed", "weights", "density_direction", "orbital_action")
 
@@ -62,13 +60,12 @@ def output_type(name: str) -> str:
     return "".join(part.title() for part in name.split("_")) + "Outputs"
 
 
-def prepared_recipes(program: Program) -> list[tuple[str, ...]]:
+def prepared_recipes(program: Program) -> list[PackedDirectGemm]:
     """Use the same direct-view recognition as the canonical native emitter."""
     return [
         recipe
         for node in program.live_nodes
-        if (recipe := (_packed_matrix_gemm(node) or _packed_batched_matrix_gemm(node)))
-        is not None
+        if (recipe := _packed_direct_gemm(node)) is not None
     ]
 
 
@@ -102,7 +99,7 @@ def cpu_header() -> str:
             "};",
             f'inline constexpr const char* {name}_hash="{p.logical_hash}";',
             f"inline constexpr std::size_t {name}_operations={sum(n.op != 'input' for n in p.live_nodes)};",
-            f"inline constexpr std::size_t {name}_gemms={sum(_packed_matrix_gemm(n) is not None for n in p.live_nodes)};",
+            f"inline constexpr std::size_t {name}_gemms={sum(_packed_direct_gemm(n) is not None for n in p.live_nodes)};",
             _required_function(p, name + "_arena_elements"),
             contraction_query(p, name + "_contraction_terms"),
             _cpu_function(
@@ -154,7 +151,7 @@ def cuda_header() -> str:
             dimension
             for stage in recipes.values()
             for recipe in stage
-            for dimension in recipe[2:]
+            for dimension in recipe.dimensions
         }
     )
     return "\n".join(

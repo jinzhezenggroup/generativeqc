@@ -149,11 +149,13 @@ def _scale(node: Node, pair: typing.Any) -> Node:
     return add(node, coefficients=(coeff,))
 
 
-def _combine(terms: typing.Any) -> Node | None:
+def _combine(terms: typing.Any, *, unwrapped: set[Node] | None = None) -> Node | None:
     """Exact ordered sum of non-None terms; None means identically zero.
 
     Folds single-operand scaled ``add`` terms directly into the multi-operand
     linear combination while preserving exact left-to-right summation order.
+    When ``unwrapped`` is provided, folded single-operand ``add`` nodes are
+    recorded so callers can prune them from non-live definition tables.
     """
     filtered = [term for term in terms if term is not None]
     if not filtered:
@@ -164,6 +166,8 @@ def _combine(terms: typing.Any) -> Node | None:
     coefficients: list[Fraction] = []
     for term in filtered:
         if term.op == "add" and len(term.inputs) == 1:
+            if unwrapped is not None:
+                unwrapped.add(term)
             operands.append(term.inputs[0])
             coefficients.append(_coefficient(term.attrs["coefficients"][0]))
         else:
@@ -1747,13 +1751,14 @@ def transpose_program(
         cotangent_nodes.append(cotangent)
         bar_terms.setdefault(node, []).append(cotangent)
     generated_nodes: list[Node] = list(cotangent_nodes)
+    unwrapped_adds: set[Node] = set()
     for node in reversed(program.nodes):
         if node not in relevant or node.op in ("input", "constant"):
             continue
         terms = bar_terms.get(node)
         if not terms:
             continue
-        bar = _combine(terms)
+        bar = _combine(terms, unwrapped=unwrapped_adds)
         assert bar is not None
         if len(terms) > 1:
             generated_nodes.append(bar)
@@ -1790,7 +1795,7 @@ def transpose_program(
         all_terms = [
             term for operand in groups[name] for term in bar_terms.get(operand, ())
         ]
-        bar = _combine(all_terms)
+        bar = _combine(all_terms, unwrapped=unwrapped_adds)
         if bar is None:
             bar = _zero_like(node)
             generated_nodes.append(bar)
@@ -1815,6 +1820,18 @@ def transpose_program(
         derivative_name = f"{COTANGENT_PREFIX}{name}"
         derivative_outputs[derivative_name] = bar
         output_map[derivative_name] = name
+    if unwrapped_adds:
+        # Prune single-operand scaled adds that `_combine` folded directly into
+        # multi-operand sums unless another kept node or output still uses them.
+        referenced = set(derivative_outputs.values())
+        for gnode in generated_nodes:
+            if gnode not in unwrapped_adds:
+                referenced.update(gnode.inputs)
+        generated_nodes = [
+            gnode
+            for gnode in generated_nodes
+            if gnode not in unwrapped_adds or gnode in referenced
+        ]
     definitions = tuple(dict.fromkeys([*program.nodes, *generated_nodes]))
     generated_program = Program(
         derivative_outputs,
