@@ -222,16 +222,17 @@ generativeqc_status Vv10Plan::execute(
     return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
   }
 
-  // Skip only exact-zero quadrature work in the molecular weighted-potential
-  // consumer. Preserve raw zero-weight derivatives and all geometry consumers.
-  // The envelope ensures even omitted pair arithmetic and zero-row reductions
-  // would be finite; outside it, keep the original dense failure behavior.
+  // Linear preflight for the admitted VV10 finite-denominator envelope.
   // With |xyz| <= 1e6 and scales in [1e-12, 1e12], r^2 <= 1.2e13,
-  // |phi| < 1e36, and |dphi/domega| < 1.4e61. The remaining bounds,
-  // including the admitted uint32 point count, keep every sum below 1e120.
-  bool mask_zero_weights = weighted_potential_only && want_features && !want_geometry &&
-                           parameters_.variant == Vv10Variant::vv10 && coefficient <= 1e6 &&
-                           beta <= 1e24;
+  // g_i = omega_i * r^2 + kappa_i in [1e-12, 1.3e25], |phi| < 1e36,
+  // |dphi/domega| < 1.4e61, and |dphi/dr2| < 3e60. Every pair and sum
+  // stays strictly finite below 1e120, discharging per-pair checks and
+  // allowing branchless SoA SIMD execution through the generated
+  // `pair_values_vv10_admitted` and `row_feature_values` kernels.
+  // Zero-weight row skipping remains restricted to the molecular
+  // weighted-potential consumer (`mask_zero_weights`).
+  bool admitted_vv10 =
+      parameters_.variant == Vv10Variant::vv10 && coefficient <= 1e6 && beta <= 1e24;
   std::uint64_t active_weights = 0;
   for (std::size_t i = 0; i < n; ++i) {
     const auto rho = density[i];
@@ -257,26 +258,161 @@ generativeqc_status Vv10Plan::execute(
     domega_drho_[i] = domega_drho;
     domega_dsigma_[i] = domega_dsigma;
     dkappa_drho_[i] = dkappa_drho;
-    if (mask_zero_weights) {
-      mask_zero_weights = std::abs(coordinates[3 * i]) <= 1e6 &&
-                          std::abs(coordinates[3 * i + 1]) <= 1e6 &&
-                          std::abs(coordinates[3 * i + 2]) <= 1e6 && rho <= 1e6 && omega >= 1e-12 &&
-                          omega <= 1e12 && kappa >= 1e-12 && kappa <= 1e12 &&
-                          std::abs(domega_drho) <= 1e24 && std::abs(domega_dsigma) <= 1e24 &&
-                          std::abs(dkappa_drho) <= 1e24 && std::abs(weighted_density_[i]) <= 1e12;
+    if (admitted_vv10) {
+      admitted_vv10 = std::abs(coordinates[3 * i]) <= 1e6 &&
+                      std::abs(coordinates[3 * i + 1]) <= 1e6 &&
+                      std::abs(coordinates[3 * i + 2]) <= 1e6 && rho <= 1e6 && omega >= 1e-12 &&
+                      omega <= 1e12 && kappa >= 1e-12 && kappa <= 1e12 &&
+                      std::abs(domega_drho) <= 1e24 && std::abs(domega_dsigma) <= 1e24 &&
+                      std::abs(dkappa_drho) <= 1e24 && std::abs(weighted_density_[i]) <= 1e12;
       if (weights[i] != 0.0) ++active_weights;
     }
   }
+  const bool mask_zero_weights =
+      admitted_vv10 && weighted_potential_only && want_features && !want_geometry;
 
   double total_energy = 0.0;
   const auto tile = static_cast<std::size_t>(resources_.tile_points);
-  const auto execute_pairs = [&]<bool MaskZeroWeights>() {
+
+  // Fast SIMD-friendly admitted VV10 path: packs L1-resident stack SoA partner
+  // tiles (zero extra heap allocation) shared across a block of 8 rows, keeping
+  // each inner `m` loop single-row so accumulators stay in registers without
+  // spills while calling generated `pair_values_vv10_admitted` and hoisting
+  // `row_feature_values` out of the O(N^2) loop.
+  const auto execute_admitted_vv10 =
+      [&]<bool MaskZeroWeights, bool WantFeatures, bool WantGeometry>() {
+        constexpr std::size_t kRowBlock = 8;
+        constexpr std::size_t kPartnerTile = 256;
+        const auto eval_range = [&](std::size_t row_begin, std::size_t row_end,
+                                    double& local_energy) {
+          alignas(64) double tx[kPartnerTile];
+          alignas(64) double ty[kPartnerTile];
+          alignas(64) double tz[kPartnerTile];
+          alignas(64) double to[kPartnerTile];
+          alignas(64) double tk[kPartnerTile];
+          alignas(64) double td[kPartnerTile];
+
+          std::size_t rows[kRowBlock];
+          std::size_t r = row_begin;
+          while (r < row_end) {
+            std::size_t rc = 0;
+            while (r < row_end && rc < kRowBlock) {
+              if constexpr (MaskZeroWeights) {
+                if (weights[r] == 0.0) {
+                  vrho[r] = vsigma[r] = 0.0;
+                  ++r;
+                  continue;
+                }
+              }
+              rows[rc++] = r++;
+            }
+            if (rc == 0) break;
+
+            double xi[kRowBlock]{}, yi[kRowBlock]{}, zi[kRowBlock]{};
+            double wi[kRowBlock]{}, ki[kRowBlock]{};
+            double sphi[kRowBlock]{}, somega[kRowBlock]{}, skappa[kRowBlock]{};
+            double cx[kRowBlock]{}, cy[kRowBlock]{}, cz[kRowBlock]{};
+            for (std::size_t b = 0; b < rc; ++b) {
+              const auto i = rows[b];
+              xi[b] = coordinates[3 * i];
+              yi[b] = coordinates[3 * i + 1];
+              zi[b] = coordinates[3 * i + 2];
+              wi[b] = omega_[i];
+              ki[b] = kappa_[i];
+            }
+
+            for (std::size_t begin = 0; begin < n; begin += kPartnerTile) {
+              const auto end = std::min(begin + kPartnerTile, n);
+              std::size_t count = 0;
+              for (std::size_t j = begin; j < end; ++j) {
+                // In the admitted envelope every pair value is strictly finite, so
+                // partners with exact-zero weighted density contribute exact zero.
+                if (weighted_density_[j] == 0.0) continue;
+                tx[count] = coordinates[3 * j];
+                ty[count] = coordinates[3 * j + 1];
+                tz[count] = coordinates[3 * j + 2];
+                to[count] = omega_[j];
+                tk[count] = kappa_[j];
+                td[count] = weighted_density_[j];
+                ++count;
+              }
+              if (count == 0) continue;
+
+              for (std::size_t b = 0; b < rc; ++b) {
+                double pb = 0.0, wb = 0.0, kb = 0.0, xb = 0.0, yb = 0.0, zb = 0.0;
+                const double xib = xi[b], yib = yi[b], zib = zi[b], wib = wi[b], kib = ki[b];
+                for (std::size_t m = 0; m < count; ++m) {
+                  const double dx = xib - tx[m], dy = yib - ty[m], dz = zib - tz[m];
+                  const double pj = td[m];
+                  const auto pv = generated::pair_values_vv10_admitted<WantGeometry>(
+                      dx * dx + dy * dy + dz * dz, wib, to[m], kib, tk[m]);
+                  pb += pj * pv.phi;
+                  if constexpr (WantFeatures) {
+                    wb += pj * pv.dphi_domega;
+                    kb += pj * pv.dphi_dkappa;
+                  }
+                  if constexpr (WantGeometry) {
+                    const double f = 2.0 * pj * pv.dphi_dr2;
+                    xb += f * dx;
+                    yb += f * dy;
+                    zb += f * dz;
+                  }
+                }
+                sphi[b] += pb;
+                if constexpr (WantFeatures) {
+                  somega[b] += wb;
+                  skappa[b] += kb;
+                }
+                if constexpr (WantGeometry) {
+                  cx[b] += xb;
+                  cy[b] += yb;
+                  cz[b] += zb;
+                }
+              }
+            }
+
+            for (std::size_t b = 0; b < rc; ++b) {
+              const auto i = rows[b];
+              local_energy += weighted_density_[i] * (beta + 0.5 * sphi[b]);
+              if constexpr (WantFeatures) {
+                generated::row_feature_values(sphi[b], somega[b], skappa[b], density[i],
+                                              domega_drho_[i], domega_dsigma_[i], dkappa_drho_[i],
+                                              beta, coefficient, vrho[i], vsigma[i]);
+              }
+              if constexpr (WantGeometry) {
+                const auto prefactor = coefficient * weighted_density_[i];
+                point_derivative[3 * i] = prefactor * cx[b];
+                point_derivative[3 * i + 1] = prefactor * cy[b];
+                point_derivative[3 * i + 2] = prefactor * cz[b];
+                generated::weight_feature_value(sphi[b], density[i], beta, coefficient,
+                                                weight_derivative[i]);
+              }
+            }
+          }
+        };
+
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+        const unsigned n_threads = runtime::web_threads::worker_count(n);
+        if (n_threads > 1U && n >= 64) {
+          std::vector<double> partial_energy(n_threads, 0.0);
+          runtime::web_threads::run_parallel(n_threads, [&](unsigned tid, unsigned num_workers) {
+            const std::size_t row_begin = (n * tid) / num_workers;
+            const std::size_t row_end = (n * (tid + 1U)) / num_workers;
+            double local_energy = 0.0;
+            eval_range(row_begin, row_end, local_energy);
+            partial_energy[tid] = local_energy;
+          });
+          for (double chunk : partial_energy) total_energy += chunk;
+          return GENERATIVEQC_STATUS_SUCCESS;
+        }
+#endif
+        eval_range(0, n, total_energy);
+        return GENERATIVEQC_STATUS_SUCCESS;
+      };
+
+  // General fallback for rVV10 or inputs outside the admitted VV10 finite envelope.
+  const auto execute_general_pairs = [&]() {
     const auto eval_row = [&](std::size_t i, double& row_energy) -> bool {
-      if (MaskZeroWeights && weights[i] == 0.0) {
-        vrho[i] = vsigma[i] = 0.0;
-        row_energy = 0.0;
-        return true;
-      }
       double sum_phi = 0.0;
       double sum_rho = 0.0;
       double sum_sigma = 0.0;
@@ -284,24 +420,16 @@ generativeqc_status Vv10Plan::execute(
       for (std::size_t begin = 0; begin < n; begin += tile) {
         const auto end = std::min(begin + tile, n);
         for (std::size_t j = begin; j < end; ++j) {
-          // Check the weight, not its density product: a nonzero signed weight
-          // can underflow in weighted_density_ and still owns feature outputs.
-          if (MaskZeroWeights && weights[j] == 0.0) continue;
           const auto dx = coordinates[3 * i] - coordinates[3 * j];
           const auto dy = coordinates[3 * i + 1] - coordinates[3 * j + 1];
           const auto dz = coordinates[3 * i + 2] - coordinates[3 * j + 2];
           const auto r2 = dx * dx + dy * dy + dz * dz;
-          // The admitted weighted E/V consumer never reads dphi_dr2. The same
-          // envelope proves the omitted legacy arithmetic finite: |phi| < 1e36,
-          // logarithmic <= 3e24, so |dphi_dr2| < 3e60. Outside that envelope,
-          // retain all legacy pair work and failure checks, even without geometry.
-          const auto pair = pair_values<!MaskZeroWeights>(
-              r2, omega_[i], omega_[j], kappa_[i], kappa_[j],
-              MaskZeroWeights ? Vv10Variant::vv10 : parameters_.variant);
+          const auto pair = pair_values<true>(r2, omega_[i], omega_[j], kappa_[i], kappa_[j],
+                                              parameters_.variant);
           if (!finite_pair(pair)) return false;
           const auto partner = weighted_density_[j];
           sum_phi += partner * pair.phi;
-          if (MaskZeroWeights || want_features) {
+          if (want_features) {
             double dphi_drho{}, dphi_dsigma{};
             generated::pair_feature_values(pair.dphi_domega, pair.dphi_dkappa, domega_drho_[i],
                                            domega_dsigma_[i], dkappa_drho_[i], dphi_drho,
@@ -309,7 +437,7 @@ generativeqc_status Vv10Plan::execute(
             sum_rho += partner * dphi_drho;
             sum_sigma += partner * dphi_dsigma;
           }
-          if (!MaskZeroWeights && want_geometry) {
+          if (want_geometry) {
             const auto factor = 2.0 * partner * pair.dphi_dr2;
             coordinate_sum[0] += factor * dx;
             coordinate_sum[1] += factor * dy;
@@ -318,11 +446,11 @@ generativeqc_status Vv10Plan::execute(
         }
       }
       row_energy = weighted_density_[i] * (beta + 0.5 * sum_phi);
-      if (MaskZeroWeights || want_features) {
+      if (want_features) {
         generated::row_sum_values(sum_phi, sum_rho, sum_sigma, density[i], beta, coefficient,
                                   vrho[i], vsigma[i]);
       }
-      if (!MaskZeroWeights && want_geometry) {
+      if (want_geometry) {
         const auto prefactor = coefficient * weighted_density_[i];
         point_derivative[3 * i] = prefactor * coordinate_sum[0];
         point_derivative[3 * i + 1] = prefactor * coordinate_sum[1];
@@ -371,8 +499,21 @@ generativeqc_status Vv10Plan::execute(
     }
     return GENERATIVEQC_STATUS_SUCCESS;
   };
-  const auto pair_status = mask_zero_weights ? execute_pairs.template operator()<true>()
-                                             : execute_pairs.template operator()<false>();
+
+  generativeqc_status pair_status = GENERATIVEQC_STATUS_SUCCESS;
+  if (!admitted_vv10) {
+    pair_status = execute_general_pairs();
+  } else if (mask_zero_weights) {
+    pair_status = execute_admitted_vv10.template operator()<true, true, false>();
+  } else if (want_features && want_geometry) {
+    pair_status = execute_admitted_vv10.template operator()<false, true, true>();
+  } else if (want_features) {
+    pair_status = execute_admitted_vv10.template operator()<false, true, false>();
+  } else if (want_geometry) {
+    pair_status = execute_admitted_vv10.template operator()<false, false, true>();
+  } else {
+    pair_status = execute_admitted_vv10.template operator()<false, false, false>();
+  }
   if (pair_status != GENERATIVEQC_STATUS_SUCCESS) return pair_status;
   energy = coefficient * total_energy;
   if (!std::isfinite(energy) ||
