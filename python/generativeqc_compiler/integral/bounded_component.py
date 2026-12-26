@@ -105,29 +105,51 @@ def emit_bounded_component(
         "#include <cmath>",
         f"{qualifier} void evaluate(const double* inputs, double* outputs) {{",
     ]
-    if kernel.boys_argument is not None:
+    if kernel.boys_argument is not None and boys_count > 0:
         emitter.emit((kernel.boys_argument,))
         lines += emitter.lines
         emitter.lines.clear()
+        max_order = boys_count - 1
+        # Evaluate exp(-t) once and use one positive-term series at the highest
+        # order followed by stable downward recurrence for small t; for large t,
+        # hoist 0.5 / t and compute sqrt/rsqrt once rather than per Boys order.
         lines += [
             f"  const double t = {emitter.reference(kernel.boys_argument)};",
+            "  const double decay = exp(-t);",
             f"  double boys[{boys_count}];",
             f"  if (t < {boys_count + 16}.0) {{",
-            f"    for (unsigned n = 0; n < {boys_count}; ++n) {{",
-            "      double term = 1.0 / (2.0*n + 1.0), sum = term;",
-            "      for (unsigned k = 1; k < 512; ++k) {",
-            "        term *= 2.0*t / (2.0*n + 2.0*k + 1.0);",
-            "        sum += term;",
-            "        if (term <= sum * 2e-16) break;",
-            "      }",
-            "      boys[n] = exp(-t) * sum;",
+            "    const double two_t = 2.0 * t;",
+            f"    double term = 1.0 / {2 * max_order + 1}.0, sum = term;",
+            "    for (unsigned k = 1; k < 512; ++k) {",
+            f"      term *= two_t / ({2 * max_order + 1}.0 + 2.0 * k);",
+            "      sum += term;",
+            "      if (term <= sum * 1e-17) break;",
             "    }",
-            "  } else {",
-            "    boys[0] = 0.5 * sqrt(3.14159265358979323846/t) * erf(sqrt(t));",
-            f"    for (unsigned n = 1; n < {boys_count}; ++n)",
-            "      boys[n] = ((2.0*n-1.0)*boys[n-1] - exp(-t))/(2.0*t);",
-            "  }",
+            f"    boys[{max_order}] = decay * sum;",
         ]
+        if max_order > 0:
+            lines += [
+                f"    for (unsigned n = {max_order}; n > 0; --n)",
+                "      boys[n - 1] = (two_t * boys[n] + decay) / (2.0 * n - 1.0);",
+            ]
+        lines += ["  } else {"]
+        if backend == "cuda":
+            lines += [
+                "    const double inv_sqrt_t = rsqrt(t);",
+                "    boys[0] = 0.88622692545275801365 * inv_sqrt_t * erf(t * inv_sqrt_t);",
+            ]
+        else:
+            lines += [
+                "    const double sqrt_t = sqrt(t);",
+                "    boys[0] = (0.88622692545275801365 / sqrt_t) * erf(sqrt_t);",
+            ]
+        if max_order > 0:
+            lines += [
+                "    const double inv_two_t = 0.5 / t;",
+                f"    for (unsigned n = 1; n < {boys_count}; ++n)",
+                "      boys[n] = ((2.0 * n - 1.0) * boys[n - 1] - decay) * inv_two_t;",
+            ]
+        lines += ["  }"]
     if backend == "cuda":
         # Recompute per-coordinate ancestors rather than keeping every gradient
         # root live. Each noinline helper is a separate optimization unit; the

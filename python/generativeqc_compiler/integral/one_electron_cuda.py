@@ -242,20 +242,30 @@ __device__ __forceinline__ void boys_values(double argument, double* values) {
   static_assert(Order <= 6);
   const double decay = exp(-argument);
   if (argument < 20.0) {
+    const double two_argument = 2.0 * argument;
     double term = 1.0 / (2 * Order + 1);
     double sum = term;
     for (unsigned k = 1; k < 160; ++k) {
-      term *= 2.0 * argument / (2 * Order + 2 * k + 1);
+      term *= two_argument / (2 * Order + 2 * k + 1);
       sum += term;
       if (term < 1.0e-17 * sum) break;
     }
     values[Order] = decay * sum;
     for (unsigned n = Order; n > 0; --n)
-      values[n - 1] = (2.0 * argument * values[n] + decay) / (2 * n - 1);
+      values[n - 1] = (two_argument * values[n] + decay) / (2 * n - 1);
   } else {
-    values[0] = 0.88622692545275801365 * erf(sqrt(argument)) / sqrt(argument);
-    for (unsigned n = 1; n <= Order; ++n)
-      values[n] = ((2 * n - 1) * values[n - 1] - decay) / (2.0 * argument);
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+    const double inv_sqrt = rsqrt(argument);
+    values[0] = 0.88622692545275801365 * inv_sqrt * erf(argument * inv_sqrt);
+#else
+    const double root = sqrt(argument);
+    values[0] = (0.88622692545275801365 / root) * erf(root);
+#endif
+    if constexpr (Order > 0) {
+      const double inv_two_argument = 0.5 / argument;
+      for (unsigned n = 1; n <= Order; ++n)
+        values[n] = ((2 * n - 1) * values[n - 1] - decay) * inv_two_argument;
+    }
   }
 }
 """

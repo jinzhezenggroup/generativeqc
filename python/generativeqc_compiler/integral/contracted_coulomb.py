@@ -121,12 +121,14 @@ extern "C" __global__ void contract_@KEY@(
     const auto product_index = threadIdx.x;
     const auto* bra = geom_left + 6 * (product_index / right_radials);
     const auto* ket = geom_right + 6 * (product_index % right_radials);
-    const double inverse = 1.0 / (bra[0] + ket[0]);
-    const double rho = bra[0] * ket[0] * inverse;
+    const double bra_ket_product = bra[0] * ket[0];
+    const double inv_sqrt_sum = rsqrt(bra[0] + ket[0]);
+    const double inverse = inv_sqrt_sum * inv_sqrt_sum;
+    const double rho = bra_ket_product * inverse;
     const double dx = bra[1] - ket[1], dy = bra[2] - ket[2], dz = bra[3] - ket[3];
-    const double prefactor = two_pi_five_halves * sqrt(inverse) / (bra[0] * ket[0]);
+    const double prefactor = two_pi_five_halves * inv_sqrt_sum / bra_ket_product;
     double boys[@L@+1];
-    generativeqc::scf::cuda_execution::boys_values<@L@>(rho * (dx * dx + dy * dy + dz * dz), boys);
+    generativeqc::scf::cuda_execution::boys_values<@L@, double, true>(rho * (dx * dx + dy * dy + dz * dz), boys);
     for (double& moment : boys) moment *= prefactor;
     radial_@KEY@(rho, dx, dy, dz, boys, radial + product_index);
   }
@@ -249,12 +251,14 @@ extern "C" __global__ void contract_@KEY@(
     if (threadIdx.x < tile && product < primitive_products) {
       const auto* bra = geom_left + 6 * bra_radial;
       const auto* ket = geom_right + 6 * ket_radial;
-      const double inverse = 1.0 / (bra[0] + ket[0]);
-      const double rho = bra[0] * ket[0] * inverse;
+      const double bra_ket_product = bra[0] * ket[0];
+      const double inv_sqrt_sum = rsqrt(bra[0] + ket[0]);
+      const double inverse = inv_sqrt_sum * inv_sqrt_sum;
+      const double rho = bra_ket_product * inverse;
       const double dx = bra[1] - ket[1], dy = bra[2] - ket[2], dz = bra[3] - ket[3];
-      const double prefactor = two_pi_five_halves * sqrt(inverse) / (bra[0] * ket[0]);
+      const double prefactor = two_pi_five_halves * inv_sqrt_sum / bra_ket_product;
       double boys[@L@+1];
-      generativeqc::scf::cuda_execution::boys_values<@L@>(rho * (dx * dx + dy * dy + dz * dz), boys);
+      generativeqc::scf::cuda_execution::boys_values<@L@, double, true>(rho * (dx * dx + dy * dy + dz * dz), boys);
       for (double& moment : boys) moment *= prefactor;
       radial_@KEY@(rho, dx, dy, dz, boys, radial + lane);
     }
