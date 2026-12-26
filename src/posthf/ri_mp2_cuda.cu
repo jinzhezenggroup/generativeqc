@@ -96,6 +96,22 @@ __global__ void reduce_ri_mp2_block(const double* g, const double* exchange, std
     (void)generated::ri_mp2_pair_energy(direct_value, exchange_value, orbital_energies[i],
                                         orbital_energies[j], orbital_energies[no + a_begin + a],
                                         orbital_energies[no + b_begin + b], os_value, ss_value);
+    if (!same_virtual_block) {
+      // Off-diagonal virtual blocks (a_block < b_block) combine the (a, b) and
+      // swapped (b, a) / (j, i) orientations so both virtual-block and (i, j)
+      // upper-triangle symmetries hold exactly:
+      //   j == i: (i,i,a,b) + (i,i,b,a) = E(g,x) + E(x,g)          (weight 1)
+      //   j >  i: (i,j,a,b)+(j,i,b,a) + (j,i,a,b)+(i,j,b,a)
+      //         = 2 * (E(g,x) + E(x,g))                             (weight 2).
+      double os_swapped = 0.0;
+      double ss_swapped = 0.0;
+      (void)generated::ri_mp2_pair_energy(exchange_value, direct_value, orbital_energies[i],
+                                          orbital_energies[j], orbital_energies[no + a_begin + a],
+                                          orbital_energies[no + b_begin + b], os_swapped,
+                                          ss_swapped);
+      os_value += os_swapped;
+      ss_value += ss_swapped;
+    }
     const double os_adjusted = os_value - os_correction;
     const double os_next = os + os_adjusted;
     os_correction = (os_next - os) - os_adjusted;
@@ -118,9 +134,10 @@ __global__ void reduce_ri_mp2_block(const double* g, const double* exchange, std
     __syncthreads();
   }
   if (threadIdx.x == 0) {
+    const double pair_weight = (j == i) ? 1.0 : 2.0;
     const std::size_t pair = i * no + j;
-    pair_sums[2 * pair] += os_shared[0];
-    pair_sums[2 * pair + 1] += ss_shared[0];
+    pair_sums[2 * pair] += pair_weight * os_shared[0];
+    pair_sums[2 * pair + 1] += pair_weight * ss_shared[0];
   }
 }
 
@@ -401,7 +418,12 @@ RiMp2CudaEnergy density_fitted_energy_cuda(const hf::PhysicalReference& ref,
     const std::size_t a_begin = a_block * virtual_block;
     const std::size_t a_count = std::min(virtual_block, nv - a_begin);
     transform_block(a_begin, a_count, first_b.get());
-    for (std::size_t b_block = 0; b_block < blocks; ++b_block) {
+    // Exploit virtual-block symmetry (a_block <= b_block) and occupied-pair
+    // symmetry (i <= j): diagonal blocks double j > i; off-diagonal blocks
+    // accumulate both (g, x) and (x, g) orientations and double j > i, halving
+    // resident contraction GEMMs and cutting virtual-blocked source passes by
+    // ~2x and contraction GEMMs by ~4x.
+    for (std::size_t b_block = a_block; b_block < blocks; ++b_block) {
       const std::size_t b_begin = b_block * virtual_block;
       const std::size_t b_count = std::min(virtual_block, nv - b_begin);
       const bool same = a_block == b_block;
@@ -416,7 +438,7 @@ RiMp2CudaEnergy density_fitted_energy_cuda(const hf::PhysicalReference& ref,
       const std::size_t b_stride = elements2(na, b_count);
       const std::size_t g_stride = elements2(a_count, b_count);
       for (std::size_t i = 0; i < no; ++i) {
-        for (std::size_t j_begin = 0; j_begin < no; j_begin += j_batch) {
+        for (std::size_t j_begin = i; j_begin < no; j_begin += j_batch) {
           const std::size_t j_count = std::min(j_batch, no - j_begin);
           // A is broadcast (zero stride); B advances per occupied j.
           // Row-major B * A^T reverses the original column-major A^T * B.
