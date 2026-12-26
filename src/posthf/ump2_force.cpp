@@ -86,20 +86,99 @@ FactorResponse factor_response(const hf::UnrestrictedPhysicalReference& ref,
                                const posthf::DensityFittedInteractionSource& fitted,
                                const Weights& weights, bool include_fock) {
   fitted.validate_frame(ref.electronic_reference());
+  const auto n = ref.nbf, n2 = mul(n, n), na = fitted.naux();
+  if (include_fock && (!finite(weights.fock[0]) || !finite(weights.fock[1])))
+    throw std::invalid_argument("invalid DF Gram pair cotangent");
+  for (unsigned channel = 0; channel < channels.size(); ++channel)
+    if (!finite(weights.correlation[channel]))
+      throw std::invalid_argument("invalid DF Gram pair cotangent");
+
   const auto count = fitted.spin_factors(0).size();
   SpinMatrices seeds{Matrix(count), Matrix(count)};
-  for (unsigned channel = 0; channel < channels.size(); ++channel) {
-    const auto [left, right] = channels[channel];
-    terms(
-        ref, weights, channel,
-        [&](auto first, auto second, auto third, auto fourth, double weight) {
-          fitted.add_pair_cotangent(seeds, left, right, {first, second, third, fourth}, weight);
-        },
-        include_fock, true);
+  if (n > 0 && na > 0) {
+    if (include_fock) {
+      // Coulomb sector across channels (0,0), (1,1), (0,1) covers every
+      // (spin, other) pair once:
+      //   seeds[spin][p, q, :] += fock[spin][p, q] * sum_{other,i} B[other][i, i, :]
+      //   seeds[other][i, i, :] += sum_{spin,p,q} fock[spin][p, q] * B[spin][p, q, :].
+      Matrix v_occ_total(na, 0.0);
+      Matrix fock_dot_b_total(na, 0.0);
+      for (unsigned spin = 0; spin < 2; ++spin) {
+        const double* b_spin = fitted.spin_factors(spin).data();
+        for (std::size_t i = 0; i < ref.nocc[spin]; ++i) {
+          const double* bii = b_spin + (i * n + i) * na;
+          for (std::size_t aux = 0; aux < na; ++aux) v_occ_total[aux] += bii[aux];
+        }
+        tensor::cpu_gemv('T', n2, na, b_spin, weights.fock[spin].data(), fock_dot_b_total.data(),
+                         1.0, 1.0);
+      }
+      for (unsigned spin = 0; spin < 2; ++spin) {
+        double* seed_spin = seeds[spin].data();
+        const double* fock_spin = weights.fock[spin].data();
+        for (std::size_t pq = 0; pq < n2; ++pq) {
+          const double w_pq = fock_spin[pq];
+          if (w_pq == 0.0) continue;
+          double* dst = seed_spin + pq * na;
+          for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += w_pq * v_occ_total[aux];
+        }
+        for (std::size_t i = 0; i < ref.nocc[spin]; ++i) {
+          double* dst = seed_spin + (i * n + i) * na;
+          for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += fock_dot_b_total[aux];
+        }
+      }
+
+      // Same-spin exchange sector: add_pair_cotangent(p, i, i, q, -fock[spin][p, q]).
+      Matrix tmp(mul(n, na));
+      for (unsigned spin = 0; spin < 2; ++spin) {
+        const double* b_spin = fitted.spin_factors(spin).data();
+        double* seed_spin = seeds[spin].data();
+        const double* fock_spin = weights.fock[spin].data();
+        for (std::size_t i = 0; i < ref.nocc[spin]; ++i) {
+          const double* b_row = b_spin + i * n * na;
+          tensor::cpu_gemm('N', 'N', n, na, n, fock_spin, b_row, tmp.data(), -1.0, 0.0);
+          for (std::size_t p = 0; p < n; ++p) {
+            double* dst = seed_spin + (p * n + i) * na;
+            const double* src = tmp.data() + p * na;
+            for (std::size_t aux = 0; aux < na; ++aux) dst[aux] += src[aux];
+          }
+          for (std::size_t p = 0; p < n; ++p) {
+            const double* src = b_spin + (p * n + i) * na;
+            std::copy(src, src + na, tmp.data() + p * na);
+          }
+          tensor::cpu_gemm('T', 'N', n, na, n, fock_spin, tmp.data(), seed_spin + i * n * na, -1.0,
+                           1.0);
+        }
+      }
+    }
+
+    // Correlation sector: contract contiguous G_ij[vl x vr] blocks against
+    // contiguous B_ov slices [vr x na] and [vl x na] via BLAS3 cpu_gemm.
+    for (unsigned channel = 0; channel < channels.size(); ++channel) {
+      const auto [left, right] = channels[channel];
+      const auto nl = ref.nocc[left], nr = ref.nocc[right], vl = n - nl, vr = n - nr;
+      if (!nl || !nr || !vl || !vr) continue;
+      const auto vlr = mul(vl, vr);
+      const double* b_left = fitted.spin_factors(left).data();
+      const double* b_right = fitted.spin_factors(right).data();
+      double* seed_left = seeds[left].data();
+      double* seed_right = seeds[right].data();
+      const double* corr = weights.correlation[channel].data();
+      for (std::size_t i = 0; i < nl; ++i) {
+        const double* b_l_i = b_left + (i * n + nl) * na;
+        double* s_l_i = seed_left + (i * n + nl) * na;
+        for (std::size_t j = 0; j < nr; ++j) {
+          const double* g_ij = corr + (i * nr + j) * vlr;
+          const double* b_r_j = b_right + (j * n + nr) * na;
+          double* s_r_j = seed_right + (j * n + nr) * na;
+          tensor::cpu_gemm('N', 'N', vl, na, vr, g_ij, b_r_j, s_l_i, 1.0, 1.0);
+          tensor::cpu_gemm('T', 'N', vr, na, vl, g_ij, b_l_i, s_r_j, 1.0, 1.0);
+        }
+      }
+    }
   }
   FactorResponse result;
   result.raw.resize(count);
-  result.root.resize(mul(fitted.naux(), fitted.naux()));
+  result.root.resize(mul(na, na));
   for (unsigned spin = 0; spin < 2; ++spin) {
     auto bars = fitted.pullback_factors(spin, seeds[spin]);
     result.coefficients[spin] = std::move(bars.coefficients);
@@ -121,13 +200,15 @@ SpinMatrices rotation_gradient(const hf::UnrestrictedPhysicalReference& ref,
   runtime::df_progress::number("resident_spin_channel", resident_rotation);
   const auto n = ref.nbf, n2 = mul(n, n);
   SpinMatrices gradient{Matrix(n2), Matrix(n2)};
-  for (unsigned spin = 0; spin < 2; ++spin)
-    for (std::size_t p = 0; p < n; ++p)
-      for (std::size_t q = 0; q < n; ++q)
-        for (std::size_t t = 0; t < n; ++t) {
-          gradient[spin][t * n + p] += w.one[spin][p * n + q] * w.h[spin][t * n + q];
-          gradient[spin][t * n + q] += w.one[spin][p * n + q] * w.h[spin][p * n + t];
-        }
+  if (n > 0) {
+    // One-electron contribution: gradient[spin] = H * one^T + H^T * one.
+    for (unsigned spin = 0; spin < 2; ++spin) {
+      tensor::cpu_gemm('N', 'T', n, n, n, w.h[spin].data(), w.one[spin].data(),
+                       gradient[spin].data(), 1.0, 0.0);
+      tensor::cpu_gemm('T', 'N', n, n, n, w.h[spin].data(), w.one[spin].data(),
+                       gradient[spin].data(), 1.0, 1.0);
+    }
+  }
   std::vector<std::size_t> all(n);
   std::iota(all.begin(), all.end(), 0);
   if (fitted) {

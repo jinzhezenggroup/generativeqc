@@ -99,6 +99,8 @@ response::LinearResponseProblem response_problem(const hf::PhysicalReference& re
                     (reference.orbital_energies[no + a] - reference.orbital_energies[i]) *
                     input[i * nv + a];
 
+            if (no == 0 || nv == 0 || na == 0) return;
+
             // Coulomb: +4 * sum_{j,b,P} B[i, occ+a, P] * B[j, occ+b, P] * X[j, b].
             std::vector<double> c_aux(na, 0.0);
             for (std::size_t j = 0; j < no; ++j) {
@@ -111,26 +113,59 @@ response::LinearResponseProblem response_problem(const hf::PhysicalReference& re
             }
 
             // Exchange 1: -sum_{j,b,P} B[occ+a, occ+b, P] * B[i, j, P] * X[j, b].
-            // Exchange 2: -sum_{j,b,P} B[j, occ+a, P] * B[i, occ+b, P] * X[j, b].
+            // Pack M1[i, b, P] = sum_j X[j, b] * B[i, j, P] across all i, then contract
+            // tiled rows of B[occ+a, occ.., :] against M1 via BLAS3 cpu_gemm instead of
+            // O(O * V^2 * N_aux) scalar dot products.
             const auto v_na = posthf::checked_mul(nv, na);
-            std::vector<double> m1(v_na);
-            std::vector<double> w_ex(posthf::checked_mul(no, na));
+            std::vector<double> m1(posthf::checked_mul(no, v_na));
             for (std::size_t i = 0; i < no; ++i) {
               const double* b_io = whitened.data() + i * n_na;
-              tensor::cpu_gemm('T', 'N', nv, na, no, input.data(), b_io, m1.data(), 1.0, 0.0);
-              double* out_i = output.data() + i * nv;
-              for (std::size_t a = 0; a < nv; ++a) {
-                const double* b_vv = whitened.data() + ((no + a) * n + no) * na;
-                double dot = 0.0;
-                for (std::size_t k = 0; k < v_na; ++k) dot += b_vv[k] * m1[k];
-                out_i[a] -= dot;
+              tensor::cpu_gemm('T', 'N', nv, na, no, input.data(), b_io, m1.data() + i * v_na, 1.0,
+                               0.0);
+            }
+            // Cap the packed B_vv tile around ~4 MiB so scratch stays bounded and cache-friendly.
+            constexpr std::size_t kTargetTileDoubles = 512U * 1024U;
+            const std::size_t tile_v = std::max<std::size_t>(
+                1U,
+                std::min<std::size_t>(nv, std::max<std::size_t>(1U, kTargetTileDoubles / v_na)));
+            std::vector<double> b_vv_tile(posthf::checked_mul(tile_v, v_na));
+            std::vector<double> ex1_tile(posthf::checked_mul(no, tile_v));
+            for (std::size_t a0 = 0; a0 < nv; a0 += tile_v) {
+              const std::size_t count = std::min(tile_v, nv - a0);
+              for (std::size_t a_local = 0; a_local < count; ++a_local) {
+                const double* b_vv = whitened.data() + ((no + a0 + a_local) * n + no) * na;
+                std::copy(b_vv, b_vv + v_na, b_vv_tile.data() + a_local * v_na);
               }
+              tensor::cpu_gemm('N', 'T', no, count, v_na, m1.data(), b_vv_tile.data(),
+                               ex1_tile.data(), 1.0, 0.0);
+              for (std::size_t i = 0; i < no; ++i) {
+                double* out_i = output.data() + i * nv + a0;
+                const double* src = ex1_tile.data() + i * count;
+                for (std::size_t a_local = 0; a_local < count; ++a_local)
+                  out_i[a_local] -= src[a_local];
+              }
+            }
+
+            // Exchange 2: -sum_{j,b,P} B[j, occ+a, P] * B[i, occ+b, P] * X[j, b].
+            // Transpose W_ex[i, j, P] to W_ex_by_j[j, i, P] so each j contracts
+            // against contiguous B[j, occ.., :] via one BLAS3 cpu_gemm instead of
+            // no^2 separate GEMV calls.
+            const auto o_na = posthf::checked_mul(no, na);
+            std::vector<double> w_ex_row(o_na);
+            std::vector<double> w_ex_by_j(posthf::checked_mul(no, o_na));
+            for (std::size_t i = 0; i < no; ++i) {
               const double* b_iv = whitened.data() + (i * n + no) * na;
-              tensor::cpu_gemm('N', 'N', no, na, nv, input.data(), b_iv, w_ex.data(), 1.0, 0.0);
+              tensor::cpu_gemm('N', 'N', no, na, nv, input.data(), b_iv, w_ex_row.data(), 1.0, 0.0);
               for (std::size_t j = 0; j < no; ++j) {
-                const double* b_jv = whitened.data() + (j * n + no) * na;
-                tensor::cpu_gemv('N', nv, na, b_jv, w_ex.data() + j * na, out_i, -1.0, 1.0);
+                const double* src = w_ex_row.data() + j * na;
+                double* dst = w_ex_by_j.data() + (j * no + i) * na;
+                std::copy(src, src + na, dst);
               }
+            }
+            for (std::size_t j = 0; j < no; ++j) {
+              const double* b_jv = whitened.data() + (j * n + no) * na;
+              const double* w_j = w_ex_by_j.data() + j * o_na;
+              tensor::cpu_gemm('N', 'T', no, nv, na, w_j, b_jv, output.data(), -1.0, 1.0);
             }
           },
           response::LinearResponseSymmetry::Symmetric};
