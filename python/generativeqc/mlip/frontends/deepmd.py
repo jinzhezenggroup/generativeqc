@@ -312,6 +312,12 @@ def _patch_dpa4_helpers(
     d4_ec = importlib.import_module("deepmd.dpmodel.descriptor.dpa4_nn.edge_cache")
     d4_emb = importlib.import_module("deepmd.dpmodel.descriptor.dpa4_nn.embedding")
     d4_so2 = importlib.import_module("deepmd.dpmodel.descriptor.dpa4_nn.so2")
+    try:
+        ng_seg: object | None = importlib.import_module(
+            "deepmd.dpmodel.utils.neighbor_graph.segment"
+        )
+    except ImportError:
+        ng_seg = None
 
     with _TRACE_PATCH_LOCK:
         saved: list[tuple[object, str, object]] = []
@@ -364,7 +370,18 @@ def _patch_dpa4_helpers(
         saved.append((d4_emb.ChargeSpinEmbedding, "call", orig_cs_call))
         d4_emb.ChargeSpinEmbedding.call = _cs_call
 
-        for mod in (dp_aa, d4_mod, d4_ec, d4_emb, d4_blk, d4_att, d4_so2):
+        patch_mods: list[object] = [
+            dp_aa,
+            d4_mod,
+            d4_ec,
+            d4_emb,
+            d4_blk,
+            d4_att,
+            d4_so2,
+        ]
+        if ng_seg is not None:
+            patch_mods.append(ng_seg)
+        for mod in patch_mods:
             for attr, fn in (
                 ("xp_add_at", _add_at),
                 ("xp_maximum_at", _max_at),
@@ -435,12 +452,11 @@ def trace_dpa4c_model(
         "deepmd.dpmodel.utils.neighbor_graph.segment"
     )
 
+    if hasattr(loaded.dp_model.atomic_model, "fold_vacuum_reference"):
+        loaded.dp_model.atomic_model.fold_vacuum_reference()
     desc = loaded.dp_model.atomic_model.descriptor
     fitting = loaded.dp_model.atomic_model.fitting_net
-    if getattr(desc, "n_blocks", 1) != 1:
-        raise NotImplementedError(
-            f"trace_dpa4c_model currently supports single-block DPA4C, got n_blocks={getattr(desc, 'n_blocks', 1)}"
-        )
+    n_blocks = int(getattr(desc, "n_blocks", 1))
     if getattr(desc, "spin", None) is not None:
         raise NotImplementedError(
             "trace_dpa4c_model does not yet support native per-atom spin"
@@ -532,6 +548,9 @@ def trace_dpa4c_model(
             parts = [env_1, rad]
             if desc.radial_mode_head is not None and desc.radial_modes > 0:
                 parts.append(desc.radial_mode_head(rh))
+            if n_blocks > 1:
+                for be in getattr(desc, "block_envelopes", ()):
+                    parts.append(be.call(r_col))
             return tr.concat(tuple(parts), axis=-1)
 
         spline_coeffs_np, lower_frac, inv_step_frac = tabulate_1d_subprogram(
@@ -553,6 +572,11 @@ def trace_dpa4c_model(
             "edge_vec", (e_tr, 3), dtype="float32", differentiable=True
         )
         dst_idx = tracer.register_input("dst_idx", (e_tr,), dtype="int64")
+        src_idx = (
+            tracer.register_input("src_idx", (e_tr,), dtype="int64")
+            if n_blocks > 1
+            else None
+        )
         dst_type = tracer.register_input("dst_type", (n_tr,), dtype="int64")
         dst_type_e = tracer.register_input("dst_type_e", (e_tr,), dtype="int64")
         src_type_e = tracer.register_input("src_type_e", (e_tr,), dtype="int64")
@@ -612,8 +636,21 @@ def trace_dpa4c_model(
                     deriv=0,
                 )  # (E, 1 + C + R)
                 env_raw = spl[:, :1]
-                radial = spl[:, 1 : 1 + desc.channels]
-                modes = spl[:, 1 + desc.channels :] if desc.radial_modes > 0 else None
+                off_spl = 1
+                radial = spl[:, off_spl : off_spl + desc.channels]
+                off_spl += desc.channels
+                modes = None
+                if desc.radial_modes > 0:
+                    modes = spl[:, off_spl : off_spl + desc.radial_modes]
+                    off_spl += desc.radial_modes
+                block_envs_raw: list[SymbolicArray] = []
+                if n_blocks > 1:
+                    for b_i in range(len(getattr(desc, "block_envelopes", ()))):
+                        block_envs_raw.append(
+                            tracer.reshape(
+                                spl[:, off_spl + b_i : off_spl + b_i + 1], (e_tr,)
+                            )
+                        )
             else:
                 env_raw = desc.evaluate_cutoff_envelope(distance)
                 rb = desc.radial_basis.call(distance)
@@ -623,6 +660,14 @@ def trace_dpa4c_model(
                     desc.radial_mode_head(rh)
                     if (desc.radial_mode_head is not None and desc.radial_modes > 0)
                     else None
+                )
+                block_envs_raw = (
+                    [
+                        tracer.reshape(be.call(distance), (e_tr,))
+                        for be in getattr(desc, "block_envelopes", ())
+                    ]
+                    if n_blocks > 1
+                    else []
                 )
 
             envelope_col = (
@@ -671,6 +716,56 @@ def trace_dpa4c_model(
             )
             center_type_tbl = tracer.asarray(active_type_emb_center, dtype="float32")
             center_type_emb = tracer.take(center_type_tbl, atype_node, axis=0)
+            if n_blocks > 1:
+                assert src_idx is not None
+                mask_1d = (
+                    tracer.reshape(mask_f, (e_tr,)) if mask_f is not None else None
+                )
+                orig_sig = getattr(dp_aa, "xp_sigmoid", None)
+
+                def _safe_sig(x: object) -> object:
+                    if isinstance(x, SymbolicArray):
+                        return _stable_tracer_sigmoid(tracer, x)
+                    return orig_sig(x) if orig_sig is not None else x
+
+                if orig_sig is not None:
+                    dp_aa.xp_sigmoid = _safe_sig
+                try:
+                    for att, b_env_raw in zip(
+                        getattr(desc, "attentions", ()), block_envs_raw, strict=True
+                    ):
+                        b_env = (
+                            tracer.multiply(b_env_raw, mask_1d)
+                            if mask_1d is not None
+                            else b_env_raw
+                        )
+                        inv_k = desc.build_invariant_descriptor(
+                            moments, center_type_emb, divisors
+                        )
+                        sources = att.source_features(moments, inv_k)
+                        centers = att.center_features(inv_k)
+                        blk_amp, transport = att.call(
+                            sources,
+                            centers,
+                            amplitude,
+                            basis,
+                            envelope_1d,
+                            b_env,
+                            src_idx,
+                            dst_idx,
+                        )
+                        moments = desc.reduce_moments(
+                            blk_amp,
+                            basis,
+                            envelope_1d,
+                            dst_idx,
+                            divisors,
+                            moments,
+                            transport,
+                        )
+                finally:
+                    if orig_sig is not None:
+                        dp_aa.xp_sigmoid = orig_sig
             descriptor = desc.build_invariant_descriptor(
                 moments,
                 center_type_emb,
@@ -729,21 +824,26 @@ def trace_dpa4c_model(
             ng_seg.xp_add_at = orig_seg_add
 
     if differentiate_wrt == "edge_vec":
+        edge_dyn_axes: dict[str, dict[int, str]] = {
+            "edge_vec": {0: "E"},
+            "dst_idx": {0: "E"},
+            "dst_type": {0: "N"},
+            "dst_type_e": {0: "E"},
+            "src_type_e": {0: "E"},
+            "edge_mask": {0: "E"},
+        }
+        edge_idx_targets: dict[str, str] = {"dst_idx": "N"}
+        if n_blocks > 1:
+            edge_dyn_axes["src_idx"] = {0: "E"}
+            edge_idx_targets["src_idx"] = "N"
         return build_edge_energy_and_grad_program(
             total_energy,
             atom_energy_node=atom_energy,
             edge_vec_name="edge_vec",
             weight_feeds=tracer.weights,
-            dynamic_axes={
-                "edge_vec": {0: "E"},
-                "dst_idx": {0: "E"},
-                "dst_type": {0: "N"},
-                "dst_type_e": {0: "E"},
-                "src_type_e": {0: "E"},
-                "edge_mask": {0: "E"},
-            },
+            dynamic_axes=edge_dyn_axes,
             symbol_order=("N", "E"),
-            index_target_symbols={"dst_idx": "N"},
+            index_target_symbols=edge_idx_targets,
         )
     return build_energy_and_forces_program(
         total_energy,
@@ -785,6 +885,9 @@ def trace_dpa4_model(
             f"trace_dpa4_model currently targets DPA4 (SeZM) and DPA4C, got {loaded.architecture!r}"
         )
 
+    if hasattr(loaded.dp_model.atomic_model, "fold_vacuum_reference"):
+        loaded.dp_model.atomic_model.fold_vacuum_reference()
+
     tracer = ArrayApiTracer(weight_min_elements=1)
     n_tr = int(trace_n_atoms)
     e_tr = int(trace_n_edges)
@@ -824,14 +927,22 @@ def trace_dpa4_model(
             edge_mask=edge_mask,
             n_node=np.array([n_tr], dtype=np.int64),
         )
-        desc, _ = loaded.dp_model.atomic_model.descriptor.call_graph(
+        gf = loaded.dp_model.atomic_model.descriptor.call_graph(
             graph, atype, charge_spin=dummy_cs
+        )
+        desc = gf.invariant if hasattr(gf, "invariant") else gf[0]
+        site_energy = (
+            gf.site_energy
+            if hasattr(gf, "site_energy")
+            else (gf[2] if isinstance(gf, tuple) and len(gf) >= 3 else None)
         )
         fit = loaded.dp_model.atomic_model.fitting_net.call(
             tracer.reshape(desc, (1, n_tr, -1)),
             tracer.reshape(atype, (1, n_tr)),
         )
         ener_atom = tracer.reshape(fit["energy"], (n_tr,))
+        if site_energy is not None:
+            ener_atom = tracer.add(ener_atom, tracer.reshape(site_energy, (n_tr,)))
         out_bias_np = np.asarray(
             loaded.dp_model.atomic_model.out_bias[0, :, 0], dtype=np.float64
         )

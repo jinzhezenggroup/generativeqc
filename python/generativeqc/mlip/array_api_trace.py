@@ -604,6 +604,9 @@ class ArrayApiTracer:
     def log(self, x: object, /) -> SymbolicArray:
         return ns.log(self._as_vibe(x))
 
+    def log1p(self, x: object, /) -> SymbolicArray:
+        return self.log(self.add(1.0, x))
+
     def sqrt(self, x: object, /) -> SymbolicArray:
         return ns.sqrt(self._as_vibe(x))
 
@@ -799,6 +802,22 @@ class ArrayApiTracer:
         self, arrays: typing.Sequence[object], /, *, axis: int = 0
     ) -> SymbolicArray:
         return ns.stack(tuple(self._as_vibe(a) for a in arrays), axis=axis)
+
+    def unstack(
+        self, x: object, /, *, axis: int = 0
+    ) -> tuple[SymbolicArray, ...]:
+        v = self._as_vibe(x)
+        ndim = len(v.shape)
+        ax = axis if axis >= 0 else ndim + axis
+        if ax < 0 or ax >= ndim:
+            raise ValueError(f"unstack axis {axis} out of range for ndim={ndim}")
+        n = int(v.shape[ax])
+        out: list[SymbolicArray] = []
+        for idx in range(n):
+            sl = [slice(None)] * ndim
+            sl[ax] = idx
+            out.append(v[tuple(sl)])
+        return tuple(out)
 
     def matmul(self, x1: object, x2: object, /) -> SymbolicArray:
         a = self._as_vibe(x1)

@@ -250,6 +250,10 @@ def _is_cublas_gemm_step(
     if swapped:
         m_dim, n_dim = n_dim, m_dim
     # Case 1: unbatched (B=1), dynamic M, static N & K -> cublasGemmEx.
+    # Edge-axis ("E") contractions routinely have 10^4-10^6 rows (~100x more than
+    # atom-axis "N"), and multi-row contractions (m_dim.factor > 1, e.g. (7*E, 32)
+    # x (32, 48)) carry GFLOPs of dense work that run 15-35x faster on cuBLAS
+    # Tensor Cores than in scalar per-row node_local loops.
     if b_dim.is_static and b_dim.factor == 1:
         if m_dim.is_static or not n_dim.is_static or not k_dim.is_static:
             return False
@@ -259,7 +263,15 @@ def _is_cublas_gemm_step(
             None, k_dim.factor * n_dim.factor
         ):
             return False
-        return (n_dim.factor * k_dim.factor) >= 2048
+        if m_dim.sym == "E":
+            return (
+                min(n_dim.factor, k_dim.factor) >= 4
+                and (m_dim.factor * n_dim.factor * k_dim.factor) >= 256
+            )
+        return (
+            min(n_dim.factor, k_dim.factor) >= 4
+            and (m_dim.factor * n_dim.factor * k_dim.factor) >= 2048
+        )
     # Case 2: static batch B > 1, dynamic M, static N & K -> cublasGemmStridedBatchedEx.
     if b_dim.is_static and b_dim.factor > 1:
         if m_dim.is_static or not n_dim.is_static or not k_dim.is_static:
@@ -270,9 +282,18 @@ def _is_cublas_gemm_step(
             None, b_dim.factor * k_dim.factor * n_dim.factor
         ):
             return False
+        if m_dim.sym == "E":
+            return (
+                min(n_dim.factor, k_dim.factor) >= 4
+                and (b_dim.factor * m_dim.factor * n_dim.factor * k_dim.factor) >= 512
+            )
         return (b_dim.factor * n_dim.factor * k_dim.factor) >= 4096
-    # Case 3: dynamic batch B, static M, N, K (e.g. Lebedev / multi-head / SO(2) contractions)
+    # Case 3: dynamic batch B, static M, N, K (e.g. Lebedev / multi-head contractions)
     # -> cublasGemmStridedBatchedEx (supports dynamic x dynamic operands on Tensor Cores!).
+    # Require min(M, N, K) >= 16 and M*N*K >= 4096 so tiny/unaligned batched contractions
+    # (e.g. 4x4 or 7x9 equivariant SO(2)/Wigner-D rotations with B=E) stay fused inside
+    # warp-per-row NodeLocal kernels instead of falling back to low-occupancy align1 WMMA
+    # + 2x FP32->FP16 cast launches.
     if not b_dim.is_static and m_dim.is_static and n_dim.is_static and k_dim.is_static:
         if _sym_product(sym_shapes[a_step]) != SymDim(
             b_dim.sym, b_dim.factor * m_dim.factor * k_dim.factor
@@ -280,7 +301,10 @@ def _is_cublas_gemm_step(
             b_dim.sym, b_dim.factor * k_dim.factor * n_dim.factor
         ):
             return False
-        return (m_dim.factor * n_dim.factor * k_dim.factor) >= 4096
+        return (
+            min(m_dim.factor, n_dim.factor, k_dim.factor) >= 16
+            and (m_dim.factor * n_dim.factor * k_dim.factor) >= 4096
+        )
     return False
 
 
@@ -1614,24 +1638,36 @@ def _emit_step_compute_stmt(
         deriv = int(a["deriv"])
         x_flat = _child_flat(c[:-1], x_step)
         x_val = _rd(x_step, x_flat)
-        lower_d = _cuda_lit("float64", a["lower"])
-        inv_h_d = _cuda_lit("float64", a["inv_step"])
-        inv_h_l = _cuda_lit(dtype, a["inv_step"])
-        # Compute normalized spline coordinate u_raw in double precision to match
-        # TensorIR interpreter.py and cpu_resident_dynamic_emit.py at boundaries.
+        # Compute normalized spline coordinate in the spline's own precision:
+        # float32 splines avoid 1/64-rate FP64 floor/fmin/fmax stalls on consumer GPUs
+        # (RTX 3090/4090/5090), while float64 splines preserve bit-exact double math.
         preamble.append(f"const {ty} sp_x = {x_val};")
-        preamble.append(
-            f"const double sp_u = (static_cast<double>(sp_x) - {lower_d}) * {inv_h_d};"
-        )
-        preamble.append(
-            f"const double sp_uc = fmin(fmax(sp_u, 0.0), {float(m_int):.1f});"
-        )
-        preamble.append(
-            f"int64_t sp_i = static_cast<int64_t>(floor(sp_uc)); if (sp_i >= {m_int}LL) sp_i = {m_int - 1}LL; if (sp_i < 0LL) sp_i = 0LL;"
-        )
-        preamble.append(
-            f"const {ty} sp_dt = static_cast<{ty}>(sp_uc - static_cast<double>(sp_i));"
-        )
+        if dtype == "float32":
+            lower_f = _cuda_lit("float32", a["lower"])
+            inv_h_f = _cuda_lit("float32", a["inv_step"])
+            m_int_f = f"{float(m_int):.1f}f"
+            preamble.append(f"const float sp_u = (sp_x - {lower_f}) * {inv_h_f};")
+            preamble.append(f"const float sp_uc = fminf(fmaxf(sp_u, 0.0f), {m_int_f});")
+            preamble.append(
+                f"int sp_i = static_cast<int>(floorf(sp_uc)); if (sp_i >= {m_int}) sp_i = {m_int - 1}; if (sp_i < 0) sp_i = 0;"
+            )
+            preamble.append("const float sp_dt = sp_uc - static_cast<float>(sp_i);")
+        else:
+            lower_d = _cuda_lit("float64", a["lower"])
+            inv_h_d = _cuda_lit("float64", a["inv_step"])
+            preamble.append(
+                f"const double sp_u = (static_cast<double>(sp_x) - {lower_d}) * {inv_h_d};"
+            )
+            preamble.append(
+                f"const double sp_uc = fmin(fmax(sp_u, 0.0), {float(m_int):.1f});"
+            )
+            preamble.append(
+                f"int64_t sp_i = static_cast<int64_t>(floor(sp_uc)); if (sp_i >= {m_int}LL) sp_i = {m_int - 1}LL; if (sp_i < 0LL) sp_i = 0LL;"
+            )
+            preamble.append(
+                f"const {ty} sp_dt = static_cast<{ty}>(sp_uc - static_cast<double>(sp_i));"
+            )
+        inv_h_l = _cuda_lit(dtype, a["inv_step"])
         if c_step in uniform_constants:
             u_lit = _cuda_lit(dtype, uniform_constants[c_step])
             if dtype == "float32":
@@ -1668,14 +1704,15 @@ def _emit_step_compute_stmt(
                     f"const double sp_p[4] = {{{c_vals[0]}, {c_vals[1]}, {c_vals[2]}, {c_vals[3]}}};"
                 )
         if dtype == "float32":
+            m_int_f = f"{float(m_int):.1f}f"
             if deriv == 0:
                 val = "fmaf(sp_dt, fmaf(sp_dt, fmaf(sp_dt, sp_c.w, sp_c.z), sp_c.y), sp_c.x)"
             elif deriv == 1:
-                val = f"((sp_u >= 0.0 && sp_u < {float(m_int):.1f}) ? fmaf(sp_dt, fmaf(3.0f * sp_c.w, sp_dt, 2.0f * sp_c.z), sp_c.y) * {inv_h_l} : 0.0f)"
+                val = f"((sp_u >= 0.0f && sp_u < {m_int_f}) ? fmaf(sp_dt, fmaf(3.0f * sp_c.w, sp_dt, 2.0f * sp_c.z), sp_c.y) * {inv_h_l} : 0.0f)"
             elif deriv == 2:
-                val = f"((sp_u >= 0.0 && sp_u < {float(m_int):.1f}) ? fmaf(6.0f * sp_c.w, sp_dt, 2.0f * sp_c.z) * ({inv_h_l} * {inv_h_l}) : 0.0f)"
+                val = f"((sp_u >= 0.0f && sp_u < {m_int_f}) ? fmaf(6.0f * sp_c.w, sp_dt, 2.0f * sp_c.z) * ({inv_h_l} * {inv_h_l}) : 0.0f)"
             else:
-                val = f"((sp_u >= 0.0 && sp_u < {float(m_int):.1f}) ? (6.0f * sp_c.w) * ({inv_h_l} * {inv_h_l} * {inv_h_l}) : 0.0f)"
+                val = f"((sp_u >= 0.0f && sp_u < {m_int_f}) ? (6.0f * sp_c.w) * ({inv_h_l} * {inv_h_l} * {inv_h_l}) : 0.0f)"
         else:
             if deriv == 0:
                 val = "(sp_p[0] + sp_dt * (sp_p[1] + sp_dt * (sp_p[2] + sp_dt * sp_p[3])))"
@@ -3535,6 +3572,144 @@ def emit_cuda_resident_dynamic_source(
                 ):
                     fp16_dyn_steps.add(s)
 
+        # 3e-iii. Universal FP16 dynamic storage across ALL non-scatter TensorIR
+        #         producers/consumers (SMEM NodeLocal, vec_ew, step_gen, coop_red,
+        #         rscatter, and FP16 cuBLAS GEMMs). Because every device reader
+        #         decodes `fp16_dyn_steps` via `__half2float(__ldg(...))`, any
+        #         dynamic float32 buffer fed into >=1 FP16 GEMM (or emitted by an
+        #         FP16 GEMM, or wide E-axis intermediate >= 64) can be stored ONCE
+        #         as compact 2-byte __half, eliminating standalone cast_f32_to_f16
+        #         launches and halving HBM bandwidth on deep multi-block graphs.
+        raw_f32_required: set[int] = (
+            set(output_step_set)
+            | set(csr_hbm_keep)
+            | set(internal_smem_only)
+            | set(gemm_beta1_alias)
+            | set(used_beta1_res)
+            | set(zero_add_alias)
+            | set(zero_add_alias.values())
+        )
+        for rd_i, (rd_x, _, _, _) in row_dot_info.items():
+            raw_f32_required.add(rd_i)
+            raw_f32_required.add(rd_x)
+        if mlp_match is not None:
+            for ms in mlp_hbm_keep:
+                if ms != mlp_match.x_step:
+                    raw_f32_required.add(ms)
+            if mlp_match.e_bias_step is not None:
+                raw_f32_required.add(mlp_match.e_bias_step)
+        fp16_gemm_outputs_elig: set[int] = set()
+        fp16_gemm_inputs_elig: dict[int, set[int]] = {}
+        for g_step in sorted(gemm_steps):
+            st_g = plan.steps[g_step]
+            kind_g = str(st_g.gemm)
+            sw_g = kind_g.startswith("direct-swap-")
+            fl_g = kind_g.removeprefix("direct-swap-").removeprefix("direct-")
+            ta_g = fl_g[0] == "T"
+            a_g, b_g = (
+                (st_g.inputs[1], st_g.inputs[0])
+                if sw_g
+                else (st_g.inputs[0], st_g.inputs[1])
+            )
+            bd_g, _, _, _ = _gemm_sym_dims(plan, g_step, sym_shapes)
+            if bd_g.is_static and bd_g.factor == 1:
+                is_f16_g = (
+                    not ta_g
+                    and not is_dynamic_step[b_g]
+                    and b_g in static_offsets
+                    and is_dynamic_step[a_g]
+                )
+                if is_f16_g:
+                    fp16_gemm_inputs_elig.setdefault(a_g, set()).add(g_step)
+                    fp16_gemm_outputs_elig.add(g_step)
+                else:
+                    raw_f32_required.update((a_g, b_g, g_step))
+            elif bd_g.is_static and bd_g.factor > 1:
+                is_f16_g = (
+                    not is_dynamic_step[b_g]
+                    and b_g in static_offsets
+                    and is_dynamic_step[a_g]
+                )
+                if is_f16_g:
+                    fp16_gemm_inputs_elig.setdefault(a_g, set()).add(g_step)
+                    fp16_gemm_outputs_elig.add(g_step)
+                else:
+                    raw_f32_required.update((a_g, b_g, g_step))
+            else:
+                is_f16_g = is_dynamic_step[a_g] and is_dynamic_step[b_g]
+                if is_f16_g:
+                    fp16_gemm_inputs_elig.setdefault(a_g, set()).add(g_step)
+                    fp16_gemm_inputs_elig.setdefault(b_g, set()).add(g_step)
+                    fp16_gemm_outputs_elig.add(g_step)
+                else:
+                    raw_f32_required.update((a_g, b_g, g_step))
+
+        non_f16_producer_ops = frozenset(
+            (
+                "input",
+                "constant",
+                "runtime_indexed_scatter_add",
+                "runtime_indexed_max",
+                "runtime_cartesian_scatter_add",
+                "runtime_segment_sum",
+                "runtime_segment_broadcast",
+                "cubic_spline_1d",
+            )
+        )
+        for s_cand in range(len(plan.steps)):
+            st_c = plan.steps[s_cand]
+            if (
+                st_c.virtual
+                or not is_dynamic_step[s_cand]
+                or s_cand in raw_f32_required
+                or s_cand in fp16_dyn_steps
+                or s_cand in uniform_constants
+                or s_cand in csr_absorbed
+                or s_cand in mlp_absorbed
+                or st_c.node.spec.dtype != "float32"
+                or st_c.node.op in non_f16_producer_ops
+            ):
+                continue
+            sp_c = _sym_product(sym_shapes[s_cand])
+            if sp_c.sym is None:
+                continue
+            w_c = int(sp_c.factor)
+            if w_c < 8:
+                continue
+            # Also exclude steps whose virtual inputs include a spline or scatter
+            # (keep spline evaluations FP32 for exact smooth force derivatives).
+            if any(
+                plan.steps[d].node.op == "cubic_spline_1d"
+                for d in _collect_virtual_deps(plan, s_cand)
+            ):
+                continue
+            reg_c = step_to_region.get(s_cand)
+            ext_cons_c = all_consumers[s_cand] - (
+                set(reg_c.steps) if reg_c is not None else set()
+            )
+            if not ext_cons_c:
+                continue
+            # Never truncate scalar reductions or external outputs.
+            if any(u < 0 for u in ext_cons_c):
+                continue
+            g_uses_c = fp16_gemm_inputs_elig.get(s_cand, set())
+            # Keep single-consumer unbatched GEMM on zero-slot fused_fp16_reg_step
+            # when produced by a NodeLocal region right before that GEMM.
+            if (
+                reg_c is not None
+                and len(g_uses_c) == 1
+                and ext_cons_c == g_uses_c
+                and next(iter(g_uses_c)) in unbatched_gemm_steps
+            ):
+                continue
+            is_gemm_in = bool(g_uses_c)
+            is_gemm_out = s_cand in fp16_gemm_outputs_elig and w_c >= 16 and (w_c % 4 == 0)
+            is_wide_edge_act = sp_c.sym == "E" and w_c >= 64
+            if is_gemm_in or is_gemm_out or is_wide_edge_act:
+                fp16_dyn_steps.add(s_cand)
+                if g_uses_c:
+                    fp16_dyn_gemms.update(g_uses_c)
+
     # 3f. Identify topology-invariant steps depending ONLY on `dst_type` (+ static weights),
     #     so they execute ONCE per neighbor rebuild (gqc_cuda_topo_eval) instead of every step!
     dst_type_step: int | None = None
@@ -4306,6 +4481,7 @@ def emit_cuda_resident_dynamic_source(
                         node_sym=reg_sym,
                         local_vars=lvars,
                         node_invariant_widths=node_invariant_widths,
+                        fp16_dyn_steps=frozenset(fp16_dyn_steps),
                         tmp_counter=lane_tmp,
                     )
                     for pl in pre:
@@ -4342,6 +4518,7 @@ def emit_cuda_resident_dynamic_source(
                     node_sym=None,
                     local_vars={d_step: "dot_val"},
                     node_invariant_widths=node_invariant_widths,
+                    fp16_dyn_steps=frozenset(fp16_dyn_steps),
                     tmp_counter=[0],
                 )
                 ea_pre_str = "\n      ".join(pre_ea)
@@ -4462,6 +4639,7 @@ __global__ void __launch_bounds__(256) {kname}(
                         node_sym=reg_sym,
                         local_vars=lvars,
                         node_invariant_widths=node_invariant_widths,
+                        fp16_dyn_steps=frozenset(fp16_dyn_steps),
                         tmp_counter=lane_tmp,
                     )
                     for pl in pre:
@@ -5849,6 +6027,7 @@ __global__ void __launch_bounds__(256) {kname}(
                 node_var=None,
                 node_sym=None,
                 node_invariant_widths=node_invariant_widths,
+                fp16_dyn_steps=frozenset(fp16_dyn_steps),
                 tmp_counter=[0],
                 preamble=pre_r,
             )
@@ -6008,6 +6187,7 @@ __global__ void __launch_bounds__(256) {kname}(
                     node_var=None,
                     node_sym=None,
                     node_invariant_widths=node_invariant_widths,
+                    fp16_dyn_steps=frozenset(fp16_dyn_steps),
                     tmp_counter=tmp_sc,
                     preamble=pre_sc,
                 )
@@ -6039,6 +6219,7 @@ __global__ void __launch_bounds__(256) {kname}(
                 node_var=None,
                 node_sym=None,
                 node_invariant_widths=node_invariant_widths,
+                fp16_dyn_steps=frozenset(fp16_dyn_steps),
                 tmp_counter=tmp_sc,
                 preamble=pre_sc,
             )
@@ -6090,6 +6271,7 @@ __global__ void __launch_bounds__(256) {kname}(
                     node_var=None,
                     node_sym=None,
                     node_invariant_widths=node_invariant_widths,
+                    fp16_dyn_steps=frozenset(fp16_dyn_steps),
                     tmp_counter=tmp_init,
                     preamble=pre_init,
                 )
@@ -6139,6 +6321,7 @@ __global__ void __launch_bounds__(256) {init_kname}(
                     node_var=None,
                     node_sym=None,
                     node_invariant_widths=node_invariant_widths,
+                    fp16_dyn_steps=frozenset(fp16_dyn_steps),
                     tmp_counter=tmp_csr,
                     preamble=pre_csr_val,
                 )
@@ -6160,6 +6343,7 @@ __global__ void __launch_bounds__(256) {init_kname}(
                         node_var=None,
                         node_sym=None,
                         node_invariant_widths=node_invariant_widths,
+                        fp16_dyn_steps=frozenset(fp16_dyn_steps),
                         tmp_counter=tmp_ci,
                         preamble=pre_csr_init,
                     )
@@ -6331,6 +6515,7 @@ __global__ void __launch_bounds__(256) {csr_kname}(
                     node_var=None,
                     node_sym=None,
                     node_invariant_widths=node_invariant_widths,
+                    fp16_dyn_steps=frozenset(fp16_dyn_steps),
                     tmp_counter=[0],
                     preamble=sub_pre_r,
                 )
@@ -6338,11 +6523,12 @@ __global__ void __launch_bounds__(256) {csr_kname}(
                 acc_ty_r = _ctype(acc_dt_r)
                 red_end_val = int(red_dim_r.factor)
                 kname_r = f"{prefix}step_{i}_coop_red"
-                out_store_r = (
-                    f"reinterpret_cast<{ty}*>(dyn_arena + dyn_off_{dyn_slot_id[i]})[idx] = {_cuda_cast('acc', acc_dt_r, dtype)};"
-                    if i in dyn_slot_id
-                    else f"reinterpret_cast<{ty}*>(static_arena_mut + {static_offsets[i]}ULL)[idx] = {_cuda_cast('acc', acc_dt_r, dtype)};"
-                )
+                if i in dyn_slot_id and i in fp16_dyn_steps and dtype == "float32":
+                    out_store_r = f"reinterpret_cast<__half*>(dyn_arena + dyn_off_{dyn_slot_id[i]})[idx] = __float2half_rn({_cuda_cast('acc', acc_dt_r, dtype)});"
+                elif i in dyn_slot_id:
+                    out_store_r = f"reinterpret_cast<{ty}*>(dyn_arena + dyn_off_{dyn_slot_id[i]})[idx] = {_cuda_cast('acc', acc_dt_r, dtype)};"
+                else:
+                    out_store_r = f"reinterpret_cast<{ty}*>(static_arena_mut + {static_offsets[i]}ULL)[idx] = {_cuda_cast('acc', acc_dt_r, dtype)};"
                 cnt_expr = (
                     f"{total_sym.factor}LL"
                     if total_sym.sym is None
@@ -6462,13 +6648,15 @@ __global__ void __launch_bounds__(256) {kname_r}(
             node_var="0LL" if is_node_inv else None,
             node_sym="N" if is_node_inv else None,
             node_invariant_widths=node_invariant_widths,
+            fp16_dyn_steps=frozenset(fp16_dyn_steps),
         )
         kname = f"{prefix}step_{i}_gen"
-        out_store = (
-            f"reinterpret_cast<{ty}*>(dyn_arena + dyn_off_{dyn_slot_id[i]})[idx] = {val_g};"
-            if i in dyn_slot_id
-            else f"reinterpret_cast<{ty}*>(static_arena_mut + {static_offsets[i]}ULL)[idx] = {val_g};"
-        )
+        if i in dyn_slot_id and i in fp16_dyn_steps and dtype == "float32":
+            out_store = f"reinterpret_cast<__half*>(dyn_arena + dyn_off_{dyn_slot_id[i]})[idx] = __float2half_rn({val_g});"
+        elif i in dyn_slot_id:
+            out_store = f"reinterpret_cast<{ty}*>(dyn_arena + dyn_off_{dyn_slot_id[i]})[idx] = {val_g};"
+        else:
+            out_store = f"reinterpret_cast<{ty}*>(static_arena_mut + {static_offsets[i]}ULL)[idx] = {val_g};"
         kernel_defs.append(f"""
 __global__ void __launch_bounds__(256) {kname}(
     int64_t count,

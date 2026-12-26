@@ -747,7 +747,9 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
     assert "fp16_need = std::max" in bundle_b.cuda_source
     assert "ctx->fp16_scratch_offset = peak;" in bundle_b.cuda_source
 
-    # 4. Uniform constant spline table & boundary double precision in CUDA emitter.
+    # 4. Uniform constant spline table & precision-matched spline index math in CUDA emitter:
+    #    float32 splines use native FP32 fminf/fmaxf/floorf (avoiding 1/64-rate FP64 stalls),
+    #    while float64 splines preserve bit-exact double coordinate math.
     tr_sp = ArrayApiTracer(weight_min_elements=999999)
     x_sp = tr_sp.register_input("x", (4,), dtype="float32")
     with tr_sp.activate():
@@ -762,8 +764,48 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
         symbol_order=("N",),
         target="sm_120",
     )
-    assert "const double sp_u = (static_cast<double>(sp_x)" in bundle_sp.cuda_source
+    assert "const float sp_u = (sp_x -" in bundle_sp.cuda_source
+    assert "sp_u >= 0.0f && sp_u < 2.0f" in bundle_sp.cuda_source
     assert "make_float4(" in bundle_sp.cuda_source
+
+    tr_sp64 = ArrayApiTracer(weight_min_elements=999999)
+    x_sp64 = tr_sp64.register_input("x", (4,), dtype="float64")
+    with tr_sp64.activate():
+        tbl_u64 = tr_sp64.asarray(np.ones((2, 1, 4), dtype=np.float64), dtype="float64")
+        y_sp64 = tr_sp64.cubic_spline_1d(x_sp64, tbl_u64, lower=0, inv_step=1, deriv=1)
+    bundle_sp64 = compile_dynamic_program(
+        Program({"y": y_sp64.node}),
+        backend="cuda",
+        dynamic_axes={"x": {0: "N"}},
+        symbol_order=("N",),
+        target="sm_120",
+    )
+    assert "const double sp_u = (static_cast<double>(sp_x)" in bundle_sp64.cuda_source
+
+    # 4b. Edge-axis ("E") cuBLAS GEMM promotion (Case 1) vs tiny batched Case 3 guard,
+    #     plus ArrayApiTracer.log1p and ArrayApiTracer.unstack.
+    tr_eg = ArrayApiTracer(weight_min_elements=1)
+    x_e = tr_eg.register_input("x_e", (29, 32), dtype="float32")
+    a_tiny = tr_eg.register_input("a_tiny", (29, 7, 32), dtype="float32")
+    b_tiny = tr_eg.register_input("b_tiny", (29, 32, 9), dtype="float32")
+    w_e = np.ones((32, 32), dtype=np.float32) * 0.05
+    with tr_eg.activate():
+        y_e = tr_eg.matmul(tr_eg.log1p(tr_eg.multiply(x_e, x_e)), tr_eg.asarray(w_e, dtype="float32"))
+        y_tiny = tr_eg.matmul(a_tiny, b_tiny)
+        parts = tr_eg.unstack(y_tiny, axis=1)
+        assert len(parts) == 7
+        out_eg = tr_eg.add(tr_eg.sum(y_e), tr_eg.sum(parts[0]))
+    bundle_eg = compile_dynamic_program(
+        Program({"out": out_eg.node}),
+        backend="cuda",
+        dynamic_axes={"x_e": {0: "E"}, "a_tiny": {0: "E"}, "b_tiny": {0: "E"}},
+        symbol_order=("E",),
+        weight_feeds=tr_eg.weights,
+        gemm_precision="fp16",
+        target="sm_120",
+    )
+    assert "cublasGemmEx(" in bundle_eg.cuda_source
+    assert "cublasGemmStridedBatchedEx(" not in bundle_eg.cuda_source
 
     # 5. Range-safe scaled_bilinear is reused from scaled_arithmetic in dynamic CUDA emitter.
     assert "gqc_sb_f64_scaled_bilinear" in bundle_sp.cuda_source
