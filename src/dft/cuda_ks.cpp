@@ -1555,19 +1555,25 @@ struct CudaKsPlan::Impl : KsStateStorage {
     runtime::cuda_trace::TraceRegion audit("warm_seed_matrix_audit", stream);
     std::vector<double> occupied_j(matrix), occupied_k(matrix), dense_j(matrix), dense_k(matrix);
     const auto bytes = matrix * sizeof(double);
-    check(cudaMemcpyAsync(occupied_j.data(), j, bytes, cudaMemcpyDeviceToHost, stream));
-    check(cudaMemcpyAsync(occupied_k.data(), exchange, bytes, cudaMemcpyDeviceToHost, stream));
     std::string detail;
-    check(observe_value_dispatch(
-              scf::enqueue_prepared_cuda_fock(provider, density, nullptr, matrix, effective,
-                                              residual, nullptr, jk_error, false, detail),
-              true, 1),
-          detail);
-    check(cudaMemcpyAsync(dense_j.data(), effective, bytes, cudaMemcpyDeviceToHost, stream));
-    check(cudaMemcpyAsync(dense_k.data(), residual, bytes, cudaMemcpyDeviceToHost, stream));
     int error = -1;
-    check(cudaMemcpyAsync(&error, jk_error, sizeof(error), cudaMemcpyDeviceToHost, stream));
-    check(cudaStreamSynchronize(stream));
+    try {
+      check(cudaMemcpyAsync(occupied_j.data(), j, bytes, cudaMemcpyDeviceToHost, stream));
+      check(cudaMemcpyAsync(occupied_k.data(), exchange, bytes, cudaMemcpyDeviceToHost, stream));
+      check(observe_value_dispatch(
+                scf::enqueue_prepared_cuda_fock(provider, density, nullptr, matrix, effective,
+                                                residual, nullptr, jk_error, false, detail),
+                true, 1),
+            detail);
+      check(cudaMemcpyAsync(dense_j.data(), effective, bytes, cudaMemcpyDeviceToHost, stream));
+      check(cudaMemcpyAsync(dense_k.data(), residual, bytes, cudaMemcpyDeviceToHost, stream));
+      check(cudaMemcpyAsync(&error, jk_error, sizeof(error), cudaMemcpyDeviceToHost, stream));
+      check(cudaStreamSynchronize(stream));
+    } catch (...) {
+      // Drain in-flight D2H transfers before local audit vectors and `error` unwind.
+      (void)cudaStreamSynchronize(stream);
+      throw;
+    }
     ++movement.synchronizations;
     movement.matrix_d2h_bytes += 4 * bytes;
     movement.scalar_d2h_bytes += sizeof(error);
