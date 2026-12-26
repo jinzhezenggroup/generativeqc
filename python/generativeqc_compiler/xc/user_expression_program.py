@@ -83,7 +83,10 @@ class UserExpressionProgram:
         roots = tuple(derivatives[key] for key in self.outputs)
         graph, roots = graph.canonicalize_associative(roots)
         _check_graph(graph)
-        graph, roots = graph.lower_rational_powers(roots)
+        # Keep fractional powers intact in the canonical scalar graph so
+        # physical-domain checks report exact power positivity violations
+        # before backend rational-power lowering in user_expression_native.
+        graph, roots = graph.lower_small_integer_powers(roots)
         _check_graph(graph)
         return graph, roots
 
