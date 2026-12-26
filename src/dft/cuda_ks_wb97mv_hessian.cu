@@ -122,6 +122,8 @@ __global__ void d4_eeq_factorize_cooperative(int atoms, const std::int32_t* numb
   const int width = static_cast<int>(blockDim.x);
 
   const auto capacity = eeq_direction_workspace_elements(atoms);
+  if (lane == 0 && scratch && capacity) eeq_direction_layout(atoms, scratch).pivots[0] = -1;
+  __syncthreads();
   if (!capacity || !tables.elements || !tables.charge_elements ||
       tables.element_count != kD4TableElementCount) {
     if (lane == 0) *status = static_cast<int>(D4Status::unsupported);
@@ -222,7 +224,10 @@ __global__ void d4_eeq_factorize_cooperative(int atoms, const std::int32_t* numb
     const int pivot = shared_pivot;
     __syncthreads();
     if (stop) {
-      if (lane == 0) *status = static_cast<int>(D4Status::numerical_failure);
+      if (lane == 0) {
+        layout.pivots[0] = -1;
+        *status = static_cast<int>(D4Status::numerical_failure);
+      }
       return;
     }
     if (pivot != k) {
@@ -252,6 +257,7 @@ __global__ void d4_eeq_factorize_cooperative(int atoms, const std::int32_t* numb
   }
   if (lane == 0) {
     const bool ok = lu_solve(a, extent, layout.pivots, layout.charges);
+    if (!ok) layout.pivots[0] = -1;
     *status = static_cast<int>(ok ? D4Status::success : D4Status::numerical_failure);
   }
 }
@@ -262,9 +268,12 @@ __global__ void d4_correction_direction(int atoms, const std::int32_t* numbers, 
                                         dispersion::D4Tables tables, dispersion::EEQTables charge,
                                         double* scratch, double* gradient, double* action,
                                         int* status, bool prefactored) {
+  const bool valid_cache =
+      prefactored && scratch && dispersion::eeq_direction_workspace_elements(atoms) > 0 &&
+      dispersion::eeq_detail::eeq_direction_layout(atoms, scratch).pivots[0] >= 0;
   const auto result = dispersion::d4_eeq_direction(
       atoms, numbers, xyz, direction, total_charge, parameters, tables, charge, scratch,
-      dispersion::d4_eeq_direction_workspace_elements(atoms), gradient, action, prefactored);
+      dispersion::d4_eeq_direction_workspace_elements(atoms), gradient, action, valid_cache);
   *status = static_cast<int>(result);
 }
 
@@ -846,6 +855,19 @@ struct CudaKsWb97mvHessian::Impl {
     if (!corrections.d4) return cudaSuccess;
     const auto atoms = static_cast<int>(coordinates / 3);
     const auto* centers = at(correction_geometry);
+    if (!d4_eeq_factored) {
+      cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+      const auto capture_error = cudaStreamIsCapturing(stream, &capture);
+      if (capture_error == cudaSuccess && capture == cudaStreamCaptureStatusNone) {
+        d4_eeq_factorize_cooperative<<<1, 128, 0, stream>>>(
+            atoms, at<std::int32_t>(d4_numbers), centers,
+            static_cast<double>(fock.primary->system().charge), eeq_tables, at(d4_scratch),
+            at<int>(d4_status));
+        auto factor_error = cudaGetLastError();
+        if (factor_error != cudaSuccess) return factor_error;
+        d4_eeq_factored = true;
+      }
+    }
     d4_correction_direction<<<1, 1, 0, stream>>>(
         atoms, at<std::int32_t>(d4_numbers), centers, at(direction),
         static_cast<double>(fock.primary->system().charge), corrections.d4->parameters(), d4_tables,
@@ -2306,23 +2328,8 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
             owner->d4_tables.elements,
             upload(owner->eeq_parameters, charge.charge_elements, charge.element_count),
             charge.element_count};
-        // Pre-factor the geometry-only EEQ system once per owner into `d4_scratch`.
-        // If factorization fails on a pathological geometry, leave `d4_eeq_factored`
-        // false so evaluation replays the exact deferred error path in `d4_correction_direction`.
-        int factor_status = static_cast<int>(dispersion::D4Status::numerical_failure);
-        d4_eeq_factorize_cooperative<<<1, 128, 0, owner->stream>>>(
-            static_cast<int>(shape.atoms), owner->at<std::int32_t>(owner->d4_numbers),
-            owner->at(owner->correction_geometry),
-            static_cast<double>(owner->fock.primary->system().charge), owner->eeq_tables,
-            owner->at(owner->d4_scratch), owner->at<int>(owner->d4_status));
-        check(cudaGetLastError());
-        check(cudaMemcpyAsync(&factor_status, owner->at<int>(owner->d4_status),
-                              sizeof(factor_status), cudaMemcpyDeviceToHost, owner->stream));
-        check(cudaStreamSynchronize(owner->stream));
-        owner->d4_eeq_factored = factor_status == static_cast<int>(dispersion::D4Status::success);
-      } else {
-        check(cudaStreamSynchronize(owner->stream));
       }
+      check(cudaStreamSynchronize(owner->stream));
       correction_upload.active = false;
     }
     check(cudaStreamSynchronize(owner->stream));
