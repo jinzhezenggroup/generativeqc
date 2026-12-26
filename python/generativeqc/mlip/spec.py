@@ -11,6 +11,7 @@ TensorIR compiler shared with DFT.
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
 import typing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -216,11 +217,19 @@ def _ensure_builtin_frontends() -> None:
     if _BUILTINS_REGISTERED:
         return
     _BUILTINS_REGISTERED = True
-    for mod_name in ("deepmd", "deepmd_sea", "mace", "nep"):
-        try:
-            importlib.import_module(f".frontends.{mod_name}", __package__)
-        except ImportError:
-            pass
+    # Only the native Array-API DeePMD dpmodel bridge ships inside generativeqc;
+    # third-party MLIP frontends register via Python entry points or `python:mod:fn`.
+    try:
+        importlib.import_module(".frontends.deepmd", __package__)
+    except ImportError:
+        pass
+    for ep in importlib.metadata.entry_points(group="generativeqc.mlip.frontends"):
+        key = ep.name.strip().lower()
+        if key and key not in _MLIP_FRONTENDS:
+            try:
+                _MLIP_FRONTENDS[key] = ep.load()
+            except (ImportError, AttributeError):
+                continue
 
 
 def list_mlip_frontends() -> tuple[str, ...]:
@@ -269,12 +278,6 @@ def load_and_trace_mlip(
         p = Path(source)
         if p.is_dir() or p.suffix in (".dp", ".json", ".jax"):
             key = "dpa3"
-        elif p.suffix.lower() in (".model", ".npz"):
-            key = "mace"
-        elif p.suffix.lower() == ".pth":
-            key = "se_e2_a"
-        elif p.suffix.lower() == ".txt":
-            key = "nep"
         else:
             key = "dpa4c"
 

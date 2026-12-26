@@ -27,7 +27,9 @@ enum {
   GQC_MLIP_CUDA_CAP_VIRIAL = 1u << 2,
   GQC_MLIP_CUDA_CAP_ATOM_ENERGY = 1u << 3,
   GQC_MLIP_CUDA_CAP_CUDA_GRAPH = 1u << 4,
-  GQC_MLIP_CUDA_CAP_CHARGE_SPIN = 1u << 5
+  GQC_MLIP_CUDA_CAP_CHARGE_SPIN = 1u << 5,
+  /** Runtime supports one-shot GPU 3D cell-list -> radial-bucketed CSR directly from d_x. */
+  GQC_MLIP_CUDA_CAP_CELL_AUTO = 1u << 6
 };
 
 /** Neighbor-list memory layout selector for gqc_mlip_cuda_nlist_view_t. */
@@ -39,7 +41,11 @@ enum {
      i]. */
   GQC_MLIP_NLIST_LAYOUT_COL_MAJOR = 1,
   /** Pre-built CSR arrays: d_row_ptr[inum + 1] and d_col_idx[n_edges]. */
-  GQC_MLIP_NLIST_LAYOUT_CSR = 2
+  GQC_MLIP_NLIST_LAYOUT_CSR = 2,
+  /** One-shot GPU 3D cell-list -> radial-bucketed CSR built directly from d_x[0..nall) inside the
+     compiled runtime (ignores d_ilist/d_numneigh/d_neighbors/d_row_ptr; optional skin in
+     milli-Angstrom may be passed via neigh_stride, e.g. 1000 = 1.0 A, 0 = 0.0 A). */
+  GQC_MLIP_NLIST_LAYOUT_CELL_AUTO = 3
 };
 
 /** Immutable compile-time metadata exported by a compiled MLIP library. */

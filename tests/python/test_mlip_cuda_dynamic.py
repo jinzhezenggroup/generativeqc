@@ -961,6 +961,99 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
     assert sp_out["y"].shape == (4, 1)
 
 
+def test_shared_cuda_dag_schedule_and_universal_dynamic_passes() -> None:
+    """Verify shared DFT+MLIP 4-stream DAG scheduler and universal dynamic compiler passes."""
+    from generativeqc.mlip.array_api_trace import build_edge_energy_and_grad_program
+    from generativeqc_compiler.tensor import compile_dynamic_program
+    from generativeqc_compiler.tensor.cuda_dag_schedule import (
+        DagOp,
+        schedule_cuda_dag_lanes,
+    )
+
+    # 1. Shared 4-stream CUDA DAG scheduler: parallel diamond branches + barrier serialization.
+    ops = [
+        DagOp(op_id=0, writes=("r0",), reads=()),
+        DagOp(op_id=1, writes=("r1",), reads=("r0",)),
+        DagOp(op_id=2, writes=("r2",), reads=("r0",)),
+        DagOp(op_id=3, writes=("r3",), reads=("r1", "r2"), force_lane0=True),
+    ]
+    sched = schedule_cuda_dag_lanes(ops, n_lanes=4, min_ops=4)
+    assert sched.has_parallel_lanes
+    assert sched.lane_of[0] == 0
+    assert sched.lane_of[1] != sched.lane_of[2]
+    assert sched.lane_of[3] == 0
+    assert any(dep_id == 2 for dep_id in sched.waits_before[3])
+
+    # 2. Universal dynamic passes: batched GEMM, EdgeLocal, CSR segmented scatter, L2 pin.
+    rng = np.random.default_rng(123)
+    tr = ArrayApiTracer(weight_min_elements=1)
+    n_tr, e_tr = 4, 8
+    edge_vec = tr.register_input(
+        "edge_vec", (e_tr, 3), dtype="float32", differentiable=True
+    )
+    dst_idx = tr.register_input("dst_idx", (e_tr,), dtype="int64")
+    node_f = tr.register_input("node_f", (n_tr, 16), dtype="float32")
+    with tr.activate():
+        w_e = tr.asarray(
+            rng.normal(0.0, 0.1, (3, 128)).astype(np.float32), dtype="float32"
+        )
+        w_b = tr.asarray(
+            rng.normal(0.0, 0.1, (4, 32, 32)).astype(np.float32), dtype="float32"
+        )
+        w_out = tr.asarray(
+            rng.normal(0.0, 0.1, (128, 1)).astype(np.float32), dtype="float32"
+        )
+
+        # EdgeLocal chain + batched static-B GEMM (B=4, K=32, N=32) + CSR segmented scatter to N
+        e_h = tr.matmul(edge_vec, w_e)  # (E, 128)
+        e_act = tr.multiply(
+            e_h, tr.divide(1.0, tr.add(1.0, tr.exp(tr.multiply(e_h, -1.0))))
+        )
+        e_b = tr.permute_dims(tr.reshape(e_act, (e_tr, 4, 32)), (1, 0, 2))
+        e_m = tr.matmul(e_b, w_b)  # batched GEMM (B=4, M=E, K=32, N=32)
+        e_flat = tr.reshape(tr.permute_dims(e_m, (1, 0, 2)), (e_tr, 128))
+        n_agg = tr.scatter_add(
+            tr.zeros((n_tr, 128), dtype="float32"), dst_idx, e_flat, axis=0
+        )
+        # Cross-symbol gather (N -> E) inside EdgeLocal
+        n_g = tr.take(node_f, dst_idx, axis=0)
+        e_aux = tr.sum(tr.multiply(n_g, n_g), axis=1)
+        e_atom = tr.add(
+            tr.reshape(tr.matmul(n_agg, w_out), (n_tr,)),
+            tr.scatter_add(tr.zeros((n_tr,), dtype="float32"), dst_idx, e_aux, axis=0),
+        )
+        # Scalar reduce over a virtual op (astype + multiply) tests virtual root dep collection
+        e_tot = tr.sum(tr.multiply(tr.astype(e_atom, "float64"), 1.0), axis=0)
+
+    traced = build_edge_energy_and_grad_program(
+        e_tot,
+        atom_energy_node=e_atom,
+        edge_vec_name="edge_vec",
+        weight_feeds=tr.weights,
+        dynamic_axes={
+            "edge_vec": {0: "E"},
+            "dst_idx": {0: "E"},
+            "node_f": {0: "N"},
+        },
+        symbol_order=("N", "E"),
+        index_target_symbols={"dst_idx": "N"},
+    )
+    bundle = compile_dynamic_program(
+        traced.program,
+        backend="cuda",
+        dynamic_axes=traced.dynamic_axes,
+        symbol_order=traced.symbol_order,
+        weight_feeds=traced.weight_feeds,
+        gemm_precision="fp16",
+        target="sm_120",
+    )
+    src = bundle.cuda_source
+    assert "cublasGemmStridedBatchedEx" in src
+    assert "gqc_cuda_pin_l2_cache" in src
+    assert "_rscatter_csr" in src
+    assert "nodelocal_r" in src
+
+
 def test_cuda_dynamic_symbolic_concat_load_time_invariant_spline_and_inum_guard() -> (
     None
 ):
@@ -1104,3 +1197,35 @@ def test_cuda_dynamic_symbolic_concat_load_time_invariant_spline_and_inum_guard(
     assert "if (idx < nlocal)" in bridge_g
     assert "if (d_dst_type_i32) d_dst_type_i32[idx] = ti_c;" in bridge_g
     assert "nall must be >= nlocal" in bridge_g
+    assert "GQC_MLIP_CUDA_CAP_CELL_AUTO" in bridge_g
+    assert "GQC_MLIP_NLIST_LAYOUT_CELL_AUTO" in bridge_g
+
+
+def test_cuda_dynamic_indexed_select_table_not_compacted_to_node_invariant() -> None:
+    """Tables gathered by runtime_indexed_select must never be compacted into 1-node static slots."""
+    from generativeqc_compiler.tensor.dynamic_compile import compile_dynamic_program
+
+    tr = ArrayApiTracer(weight_min_elements=1)
+    idx = tr.register_input("idx", (2,), dtype="int64")
+    x = tr.register_input("x", (2, 4), dtype="float32")
+    with tr.activate():
+        w = tr.asarray(np.ones((4,), dtype=np.float32), dtype="float32")
+        # Broadcast static weight to (N, 4), transform it, then gather rows via runtime idx.
+        tbl = tr.exp(tr.broadcast_to(w, (2, 4)))
+        gathered = tr.take(tbl, idx, axis=0)
+        out = tr.add(x, gathered)
+    bundle = compile_dynamic_program(
+        Program({"out": out.node}),
+        backend="cuda",
+        dynamic_axes={"idx": {0: "N"}, "x": {0: "N"}},
+        symbol_order=("N",),
+        weight_feeds=tr.weights,
+        index_target_symbols={"idx": "N"},
+        target="sm_120",
+    )
+    load_fn = bundle.cuda_source.split("cuda_load_weights")[1].split("cuda_topo_eval")[
+        0
+    ]
+    # Table gathered via runtime_indexed_select must stay dynamic, never hoisted to load-time.
+    assert "dyn_arena" not in load_fn
+    assert "static_arena" in bundle.cuda_source

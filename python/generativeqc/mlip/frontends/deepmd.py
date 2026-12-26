@@ -437,9 +437,9 @@ def trace_dpa4c_model(
 
     desc = loaded.dp_model.atomic_model.descriptor
     fitting = loaded.dp_model.atomic_model.fitting_net
-    if desc.n_blocks != 1:
+    if getattr(desc, "n_blocks", 1) != 1:
         raise NotImplementedError(
-            f"trace_dpa4c_model currently supports single-block DPA4C, got n_blocks={desc.n_blocks}"
+            f"trace_dpa4c_model currently supports single-block DPA4C, got n_blocks={getattr(desc, 'n_blocks', 1)}"
         )
     if getattr(desc, "spin", None) is not None:
         raise NotImplementedError(

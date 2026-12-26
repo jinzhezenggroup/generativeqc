@@ -23,6 +23,10 @@ kernels; when it defines ``generativeqc_resident_post_run`` the action runs afte
 
 import typing
 
+from generativeqc_compiler.tensor.cuda_dag_schedule import (
+    DagOp,
+    schedule_cuda_dag_lanes,
+)
 from generativeqc_compiler.tensor.cuda_dtype import scalar_type, symmetry_tolerance
 from generativeqc_compiler.tensor.cuda_emit import (
     _arithmetic_error_expression,
@@ -106,121 +110,40 @@ def _emit_dag_launches(plan: typing.Any, prefix: str) -> tuple[str, bool]:
         read_spans[i] = tuple(rs_set)
         uses_cublas[i] = any(plan.steps[m].gemm != "none" for m in members)
 
-    # Greedy earliest-ready lane assignment + exact vector-clock transitive reduction.
-    lane_of: dict[int, int] = {}
-    lane_load = [0] * n_lanes
-    step_finish: dict[int, int] = {}
-    # Vector clock per lane: clock[lane][src_lane] = latest emitted ordinal on src_lane
-    # guaranteed complete before next op on `lane`.
-    lane_clock: list[list[int]] = [[-1] * n_lanes for _ in range(n_lanes)]
-    step_clock: dict[int, list[int]] = {}
-    # Cross-lane waits required before step i: list of predecessor step indices j.
-    waits_before: dict[int, list[int]] = {}
-    needs_event: set[int] = set()
-
-    # Keep per-lane ordered history of emitted steps to find tightest hazards quickly.
-    lane_steps: list[list[int]] = [[] for _ in range(n_lanes)]
-    ord_of: dict[int, int] = {i: idx for idx, i in enumerate(emitted)}
-
-    for idx, i in enumerate(emitted):
-        wi = write_spans[i]
-        ri = read_spans[i]
-        # Find the latest hazard predecessor on each lane.
-        latest_on_lane = [-1] * n_lanes
-        for lane in range(n_lanes):
-            for j in reversed(lane_steps[lane]):
-                if uses_cublas[i] and uses_cublas[j]:
-                    latest_on_lane[lane] = j
-                    break
-                wj = write_spans[j]
-                rj = read_spans[j]
-                if (
-                    any(_overlaps(a, b) for a in wi for b in wj)
-                    or any(_overlaps(a, b) for a in wi for b in rj)
-                    or any(_overlaps(a, b) for a in wj for b in ri)
-                ):
-                    latest_on_lane[lane] = j
-                    break
-
-        if uses_cublas[i]:
-            chosen = 0
-        else:
-            # Pick lane minimizing earliest start time (tie-break: lane with latest hazard
-            # predecessor so zero cross-lane event is needed).
-            best_score = None
-            chosen = 0
-            for lane in range(n_lanes):
-                parent_ready = max(
-                    (
-                        step_finish[j]
-                        for src, j in enumerate(latest_on_lane)
-                        if j >= 0 and src != lane
-                    ),
-                    default=0,
-                )
-                start_t = max(lane_load[lane], parent_ready)
-                cross_cnt = sum(
-                    1
-                    for src, j in enumerate(latest_on_lane)
-                    if j >= 0 and src != lane and ord_of[j] > lane_clock[lane][src]
-                )
-                score = (start_t, cross_cnt, lane_load[lane], lane)
-                if best_score is None or score < best_score:
-                    best_score = score
-                    chosen = lane
-
-        waits: list[int] = []
-        clk = lane_clock[chosen]
-        for src, j in enumerate(latest_on_lane):
-            if j >= 0 and src != chosen and ord_of[j] > clk[src]:
-                waits.append(j)
-                needs_event.add(j)
-                jclk = step_clock[j]
-                for k in range(n_lanes):
-                    clk[k] = max(clk[k], jclk[k])
-
-        waits_before[i] = waits
-        lane_of[i] = chosen
-        lane_steps[chosen].append(i)
-        clk[chosen] = idx
-        step_clock[i] = list(clk)
-        cost = 3 if uses_cublas[i] else 1
-        start_t = max(
-            [lane_load[chosen], *(step_finish[j] for j in latest_on_lane if j >= 0)]
+    def _span_hazard(a: DagOp, b: DagOp) -> bool:
+        if a.uses_cublas and b.uses_cublas:
+            return True
+        return (
+            any(_overlaps(x, y) for x in a.writes for y in b.writes)
+            or any(_overlaps(x, y) for x in a.writes for y in b.reads)
+            or any(_overlaps(x, y) for x in b.writes for y in a.reads)
         )
-        lane_load[chosen] = start_t + cost
-        step_finish[i] = start_t + cost
 
-    if len(set(lane_of.values())) <= 1:
+    dag_ops = [
+        DagOp(
+            op_id=i,
+            writes=write_spans[i],
+            reads=read_spans[i],
+            uses_cublas=uses_cublas[i],
+            cost=3 if uses_cublas[i] else 1,
+        )
+        for i in emitted
+    ]
+    sched = schedule_cuda_dag_lanes(
+        dag_ops,
+        n_lanes=n_lanes,
+        n_events=n_events,
+        min_ops=16,
+        hazard_fn=_span_hazard,
+    )
+    if not sched.has_parallel_lanes:
         return "".join(
             _emit_launch(plan, i, prefix) for i in range(len(plan.steps))
         ), False
 
-    # Exact live-interval event-slot allocation (4..255): a slot is never reused
-    # until its final cross-lane consumer has emitted cudaStreamWaitEvent.
-    last_waiter: dict[int, int] = {}
-    for idx, i in enumerate(emitted):
-        for j in waits_before[i]:
-            last_waiter[j] = idx
-    from collections import deque
-
-    free_slots = deque(range(4, n_events))
-    event_slot: dict[int, int] = {}
-    max_live_events = 0
-    for idx, i in enumerate(emitted):
-        for j in waits_before[i]:
-            if last_waiter[j] == idx:
-                free_slots.append(event_slot[j])
-        if i in needs_event:
-            if not free_slots:
-                # Conservative fallback to single-stream if an extreme graph
-                # exceeds 252 simultaneously live cross-lane dependencies.
-                return "".join(
-                    _emit_launch(plan, k, prefix) for k in range(len(plan.steps))
-                ), False
-            event_slot[i] = free_slots.popleft()
-            live = (n_events - 4) - len(free_slots)
-            max_live_events = max(max_live_events, live)
+    lane_of = sched.lane_of
+    waits_before = sched.waits_before
+    event_slot = sched.event_slot
 
     parts: list[str] = [
         (
