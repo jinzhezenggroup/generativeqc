@@ -145,8 +145,10 @@ def _emit_pair_geometry() -> typing.Any:
     ]
     for field in fields[:8]:
         lines.append(f"  pair.{field} = {field};")
-    emitter = CudaEmitter(kernel.graph, {})
-    for name, expr in kernel.pair_geometry:
+    pair_roots = tuple(expr for _, expr in kernel.pair_geometry)
+    graph, lowered_roots = kernel.graph.lower_rational_powers(pair_roots)
+    emitter = CudaEmitter(graph, {})
+    for (name, _), expr in zip(kernel.pair_geometry, lowered_roots, strict=True):
         emitter.emit_assignment(expr, f"pair.{name}")
     return "\n".join(lines + emitter.lines + ["  return pair;", "}"])
 
@@ -258,15 +260,20 @@ __device__ __forceinline__ void boys_values(double argument, double* values) {
     const double inv_sqrt = rsqrt(argument);
     values[0] = 0.88622692545275801365 * inv_sqrt *
                 (isfinite(argument) ? erf(argument * inv_sqrt) : 1.0);
+    if constexpr (Order > 0) {
+      const double inv_two_argument = 0.5 * (inv_sqrt * inv_sqrt);
+      for (unsigned n = 1; n <= Order; ++n)
+        values[n] = ((2 * n - 1) * values[n - 1] - decay) * inv_two_argument;
+    }
 #else
     const double root = sqrt(argument);
     values[0] = (0.88622692545275801365 / root) * erf(root);
-#endif
     if constexpr (Order > 0) {
       const double inv_two_argument = 0.5 / argument;
       for (unsigned n = 1; n <= Order; ++n)
         values[n] = ((2 * n - 1) * values[n - 1] - decay) * inv_two_argument;
     }
+#endif
   }
 }
 """
