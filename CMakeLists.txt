@@ -681,6 +681,7 @@ if(GENERATIVEQC_BUILD_TESTS)
                            PASS_REGULAR_EXPRESSION "energy_hartree")
     endif()
   endif()
+  generativeqc_apply_test_costs()
 endif()
 
 generativeqc_add_codegen_pilot()

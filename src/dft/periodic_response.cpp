@@ -834,13 +834,46 @@ bool build_cpks_ground_state_context(const core::System& orbital_system,
   return true;
 }
 
+#if GENERATIVEQC_HAS_CUDA
+bool init_cpks_cuda_engine(const PeriodicResponseOptions& response_options,
+                           const CpksGroundStateContext& ctx,
+                           PeriodicResponseCudaEngine& cuda_engine,
+                           generativeqc_status& failure_status, std::string& error) {
+  const std::size_t cuda_tile =
+      ctx.ao_k.cached ? ctx.xc_cache.npts : std::max<std::size_t>(1u, ctx.ao_k.max_tile_points);
+  if (!cuda_engine.init(response_options.device_id, error) ||
+      !cuda_engine.upload_k0_gdf(ctx.nbf, ctx.df0.nbf_pair, ctx.df0.metric_rank, ctx.kpoints,
+                                 ctx.df0.three_center_fit_re, ctx.df0.three_center_fit_im, error) ||
+      !cuda_engine.init_xc_kernel(ctx.nk, ctx.nbf, ctx.xc_cache.npts, cuda_tile,
+                                  ctx.xc_cache.needs_tau, ctx.kpoints, ctx.xc_cache.hess_w,
+                                  error)) {
+    failure_status = classify_response_error_status(error);
+    return false;
+  }
+  if (ctx.ao_k.cached) {
+    if (!cuda_engine.upload_xc_ao_cached(true, ctx.ao_k.val_k, ctx.ao_k.gx_k, ctx.ao_k.gy_k,
+                                         ctx.ao_k.gz_k, ctx.ao_k.val_k, ctx.ao_k.gx_k,
+                                         ctx.ao_k.gy_k, ctx.ao_k.gz_k, error)) {
+      failure_status = classify_response_error_status(error);
+      return false;
+    }
+  }
+  return true;
+}
+#endif
+
 bool solve_periodic_cpks_hvp_with_context(
     const core::System& orbital_system, const core::System* auxiliary_basis,
     const PeriodicRksOptions& rks_options,
     const std::optional<methods::named_ks::Dispersion>& dispersion,
     const std::vector<double>& unit_dir, double dir_norm,
     const PeriodicResponseOptions& response_options, const CpksGroundStateContext& ctx,
-    PeriodicCpksHvpResult& result, std::string& error);
+    PeriodicCpksHvpResult& result, std::string& error
+#if GENERATIVEQC_HAS_CUDA
+    ,
+    PeriodicResponseCudaEngine* shared_cuda_engine = nullptr
+#endif
+);
 
 }  // namespace
 
@@ -942,7 +975,12 @@ bool solve_periodic_cpks_hvp_with_context(
     const std::optional<methods::named_ks::Dispersion>& dispersion,
     const std::vector<double>& unit_dir, double dir_norm,
     const PeriodicResponseOptions& response_options, const CpksGroundStateContext& ctx,
-    PeriodicCpksHvpResult& result, std::string& error) {
+    PeriodicCpksHvpResult& result, std::string& error
+#if GENERATIVEQC_HAS_CUDA
+    ,
+    PeriodicResponseCudaEngine* shared_cuda_engine
+#endif
+) {
   result = {};
   const std::size_t n3 = unit_dir.size();
   result.hvp.assign(n3, 0.0);
@@ -1114,27 +1152,16 @@ bool solve_periodic_cpks_hvp_with_context(
   }
 
 #if GENERATIVEQC_HAS_CUDA
-  PeriodicResponseCudaEngine cuda_engine;
+  PeriodicResponseCudaEngine local_cuda_engine;
+  PeriodicResponseCudaEngine* cuda_engine = shared_cuda_engine;
   bool use_cuda_kernel = false;
   if (response_options.use_cuda) {
-    const std::size_t cuda_tile =
-        ctx.ao_k.cached ? ctx.xc_cache.npts : std::max<std::size_t>(1u, ctx.ao_k.max_tile_points);
-    if (!cuda_engine.init(response_options.device_id, error) ||
-        !cuda_engine.upload_k0_gdf(nbf, ctx.df0.nbf_pair, ctx.df0.metric_rank, kpoints,
-                                   ctx.df0.three_center_fit_re, ctx.df0.three_center_fit_im,
-                                   error) ||
-        !cuda_engine.init_xc_kernel(nk, nbf, ctx.xc_cache.npts, cuda_tile, ctx.xc_cache.needs_tau,
-                                    kpoints, ctx.xc_cache.hess_w, error)) {
-      result.failure_status = classify_response_error_status(error);
-      return false;
-    }
-    if (ctx.ao_k.cached) {
-      if (!cuda_engine.upload_xc_ao_cached(true, ctx.ao_k.val_k, ctx.ao_k.gx_k, ctx.ao_k.gy_k,
-                                           ctx.ao_k.gz_k, ctx.ao_k.val_k, ctx.ao_k.gx_k,
-                                           ctx.ao_k.gy_k, ctx.ao_k.gz_k, error)) {
-        result.failure_status = classify_response_error_status(error);
+    if (cuda_engine == nullptr) {
+      if (!init_cpks_cuda_engine(response_options, ctx, local_cuda_engine, result.failure_status,
+                                 error)) {
         return false;
       }
+      cuda_engine = &local_cuda_engine;
     }
     use_cuda_kernel = true;
   }
@@ -1145,9 +1172,9 @@ bool solve_periodic_cpks_hvp_with_context(
     std::vector<CMat> dj_k, dk_k, dvxc_k;
 #if GENERATIVEQC_HAS_CUDA
     if (use_cuda_kernel) {
-      if (!cuda_engine.apply_coulomb_j_k0(delta_d_k, dj_k, error)) return false;
+      if (!cuda_engine->apply_coulomb_j_k0(delta_d_k, dj_k, error)) return false;
       if (ctx.has_exx && !ctx.exx_df0.build_exchange_k(delta_d_k, dk_k, error)) return false;
-      if (!apply_periodic_xc_kernel_kq_cuda(cuda_engine, ctx.xc_cache, ctx.ao_k, ctx.ao_k,
+      if (!apply_periodic_xc_kernel_kq_cuda(*cuda_engine, ctx.xc_cache, ctx.ao_k, ctx.ao_k,
                                             delta_d_k, dvxc_k, error)) {
         return false;
       }
@@ -1203,7 +1230,10 @@ bool solve_periodic_cpks_hvp_with_context(
   }
 
   std::vector<CMat> k_oo_k;
-  if (!apply_kernel_k(delta_d_oo_k, k_oo_k)) return false;
+  if (!apply_kernel_k(delta_d_oo_k, k_oo_k)) {
+    result.failure_status = classify_response_error_status(error);
+    return false;
+  }
 
   // Build RHS B_{ai}(k) = -(C_v^H (F_skel^(1) + K[dD_oo]) C_o - (C_v^H S^(1) C_o) diag(eps_o)).
   std::vector<CMat> rhs_k(nk);
@@ -1308,9 +1338,13 @@ bool solve_periodic_cpks_hvp_with_context(
 
     for (unsigned it = 1u; it <= response_options.max_iterations; ++it) {
       iters = it;
-      if (!apply_sternheimer(p_k, ap_k)) return false;
+      if (!apply_sternheimer(p_k, ap_k)) {
+        result.failure_status = classify_response_error_status(error);
+        return false;
+      }
       const double pap = dot_vo(p_k, ap_k);
       if (!(pap > 1.0e-30) || !std::isfinite(pap)) {
+        result.failure_status = GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
         error = "periodic CPKS Sternheimer PCG encountered non-positive curvature";
         return false;
       }
@@ -1352,7 +1386,10 @@ bool solve_periodic_cpks_hvp_with_context(
     }
   }
   std::vector<CMat> k_total_k;
-  if (!apply_kernel_k(delta_d_k, k_total_k)) return false;
+  if (!apply_kernel_k(delta_d_k, k_total_k)) {
+    result.failure_status = classify_response_error_status(error);
+    return false;
+  }
 
   std::vector<CMat> delta_w_k(nk, CMat(nbf2, {0.0, 0.0}));
   for (std::size_t m = 0; m < nk; ++m) {
@@ -1392,12 +1429,22 @@ bool solve_periodic_cpks_hvp_with_context(
       hvp_resp[a] = acc;
     }
   } else {
+    // Gate on both delta_D and delta_W: even when delta_D == 0 (e.g. minimal basis
+    // with nvirt == 0 and S_v^(1) == 0), delta_W = 0.5 * D0 * F_skel,v^(1) * D0 is
+    // nonzero and contributes -Tr[delta_W^H S_a^(1)] to the response HVP.
     double dd_max = 0.0;
+    double dw_max = 0.0;
     for (std::size_t m = 0; m < nk; ++m) {
       for (const auto& v : delta_d_k[m]) dd_max = std::max(dd_max, std::abs(v));
+      for (const auto& v : delta_w_k[m]) dw_max = std::max(dw_max, std::abs(v));
     }
-    if (dd_max > 1.0e-15) {
-      const double eta_step = 1.0e-5 / std::max(1.0, dd_max);
+    const double resp_max = std::max(dd_max, dw_max);
+    if (resp_max > 1.0e-15) {
+      // Scale eta_step to keep nonlinear density perturbations |eta * dD| <= 1e-5 while
+      // avoiding FP64 cancellation when |dD| is tiny or zero (the Pulay term in W is linear).
+      const double eta_step = (dd_max > 1.0e-15)
+                                  ? std::min(1.0e-5 / dd_max, 1.0 / std::max(1.0, dw_max))
+                                  : (1.0 / dw_max);
       std::vector<CMat> dp_k(nk, CMat(nbf2)), dm_k(nk, CMat(nbf2));
       std::vector<CMat> wp_k(nk, CMat(nbf2)), wm_k(nk, CMat(nbf2));
       for (std::size_t m = 0; m < nk; ++m) {
@@ -1517,6 +1564,19 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
       result.failure_status = ctx_status;
       return false;
     }
+#if GENERATIVEQC_HAS_CUDA
+    // Hoist CUDA engine creation and ground-state GDF/XC/AO H2D uploads once
+    // across all 3 * nat vibrational modes instead of repeating them per mode.
+    PeriodicResponseCudaEngine shared_cuda_engine;
+    PeriodicResponseCudaEngine* shared_cuda_engine_ptr = nullptr;
+    if (response_options.use_cuda) {
+      if (!init_cpks_cuda_engine(response_options, ctx, shared_cuda_engine, result.failure_status,
+                                 error)) {
+        return false;
+      }
+      shared_cuda_engine_ptr = &shared_cuda_engine;
+    }
+#endif
     unsigned total_iters = 0;
     double max_res = 0.0;
     std::vector<double> unit(nmodes, 0.0);
@@ -1526,7 +1586,12 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
       PeriodicCpksHvpResult hvp_res;
       if (!solve_periodic_cpks_hvp_with_context(orbital_system, auxiliary_basis, rks_options,
                                                 dispersion, unit, 1.0, response_options, ctx,
-                                                hvp_res, error)) {
+                                                hvp_res, error
+#if GENERATIVEQC_HAS_CUDA
+                                                ,
+                                                shared_cuda_engine_ptr
+#endif
+                                                )) {
         result.failure_status = hvp_res.failure_status;
         return false;
       }

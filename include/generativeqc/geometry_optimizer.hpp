@@ -1122,20 +1122,28 @@ inline bool solve_rfo_step(std::size_t m, const std::vector<double>& h_s,
 
   // Unconstrained Newton step when H_s is positive definite and inside trust ball.
   bool solved = false;
-  if (lmin > 1e-6) {
+  if (lmin > 0.0) {
     double s2 = 0.0;
+    bool finite_step = true;
     for (std::size_t i = 0; i < m; ++i) {
       s_tilde[i] = -g_tilde[i] / eig[i];
+      if (!std::isfinite(s_tilde[i])) {
+        finite_step = false;
+        break;
+      }
       s2 += s_tilde[i] * s_tilde[i];
     }
-    if (std::sqrt(s2) <= trust_radius) solved = true;
+    if (finite_step && std::isfinite(s2) && std::sqrt(s2) <= trust_radius) solved = true;
   }
 
   if (!solved) {
     const double upper_bound = std::min(0.0, lmin);
-    // Check Moré-Sorensen hard case (lmin <= 1e-6 and gradient orthogonal to lowest eigenspace).
+    // Check Moré-Sorensen hard case (lmin <= 0 and gradient orthogonal to lowest eigenspace).
+    // For lmin < 0, the constrained minimizer lies on the trust-region boundary along the
+    // lowest eigenvector; for lmin == 0 (positive semidefinite), s_tilde = 0 on the nullspace
+    // is the minimum-norm interior minimizer without a spurious boundary jump.
     bool hard_case = false;
-    if (lmin <= 1e-6) {
+    if (lmin <= 0.0) {
       double perp2 = 0.0;
       bool lowest_zero = true;
       for (std::size_t i = 0; i < m; ++i) {
@@ -1147,7 +1155,7 @@ inline bool solve_rfo_step(std::size_t m, const std::vector<double>& h_s,
           perp2 += v * v;
         }
       }
-      if (lowest_zero && std::sqrt(perp2) <= trust_radius) {
+      if (lowest_zero && std::isfinite(perp2) && std::sqrt(perp2) <= trust_radius) {
         hard_case = true;
         for (std::size_t i = 0; i < m; ++i) {
           if (eig[i] - lmin <= 1e-10) {
@@ -1156,8 +1164,10 @@ inline bool solve_rfo_step(std::size_t m, const std::vector<double>& h_s,
             s_tilde[i] = -g_tilde[i] / (eig[i] - lmin);
           }
         }
-        const double rem = std::sqrt(std::max(0.0, trust_radius * trust_radius - perp2));
-        s_tilde[0] = (g_tilde[0] <= 0.0) ? rem : -rem;
+        if (lmin < 0.0) {
+          const double rem = std::sqrt(std::max(0.0, trust_radius * trust_radius - perp2));
+          s_tilde[0] = (g_tilde[0] <= 0.0) ? rem : -rem;
+        }
       }
     }
 

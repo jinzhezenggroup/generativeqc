@@ -979,6 +979,13 @@ def _safe_relative_path(root: Path, rel_path: str) -> Path:
     if rel.is_absolute() or ".." in rel.parts:
         msg = f"Unsafe relative backend path: {rel_path!r}"
         raise ValueError(msg)
+    # Check every path component prior to resolve(), which dereferences symlinks.
+    current = root
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            msg = f"Symlink entries are forbidden in CUDA backend directories: {rel_path!r}"
+            raise ValueError(msg)
     candidate = (root / rel).resolve()
     resolved_root = root.resolve()
     try:
@@ -986,9 +993,6 @@ def _safe_relative_path(root: Path, rel_path: str) -> Path:
     except ValueError as exc:
         msg = f"Backend file escapes root directory: {rel_path!r}"
         raise ValueError(msg) from exc
-    if candidate.is_symlink():
-        msg = f"Symlink entries are forbidden in CUDA backend directories: {rel_path!r}"
-        raise ValueError(msg)
     return candidate
 
 
@@ -1467,6 +1471,8 @@ def install_cuda_backend(
                 f"variant={resolved_variant!r} does not advertise linked CUDA Hessian AOT v2"
             )
             raise ValueError(msg)
+        if version is None:
+            resolved_version = loaded_manifest.version
         expected_sha = artifact.sha256
         target_dir = backend_install_dir(
             artifact.arch,
@@ -1596,6 +1602,34 @@ def install_cuda_backend(
         )
 
 
+def _parse_sm_arch(arch: str) -> int | None:
+    """Parse ``sm_<NN>`` into an integer SM version, or ``None`` if unrecognized."""
+    if not arch.startswith("sm_"):
+        return None
+    suffix = arch[3:]
+    return int(suffix) if suffix.isdigit() else None
+
+
+def _compatible_arches(preferred_arch: str | None) -> tuple[str, ...]:
+    """Return supported CUDA architectures executable on ``preferred_arch``.
+
+    CUDA cubins/PTX are forward-compatible (``arch_sm <= target_sm``) but never
+    backward-compatible (``arch_sm > target_sm``), so higher-SM backends must
+    never be selected for a lower-SM GPU.
+    """
+    if preferred_arch is None:
+        return SUPPORTED_BACKEND_ARCHES
+    pref_sm = _parse_sm_arch(preferred_arch)
+    if pref_sm is None:
+        return (preferred_arch,)
+    arches: list[str] = [preferred_arch]
+    for arch in reversed(SUPPORTED_BACKEND_ARCHES):
+        arch_sm = _parse_sm_arch(arch)
+        if arch != preferred_arch and arch_sm is not None and arch_sm <= pref_sm:
+            arches.append(arch)
+    return tuple(arches)
+
+
 def _discover_entry_point_backends(
     *,
     expected_version: str,
@@ -1609,6 +1643,7 @@ def _discover_entry_point_backends(
     except (OSError, RuntimeError, ValueError, TypeError):
         return None
     requested_variant = None if variant is None else normalize_backend_variant(variant)
+    pref_sm = None if preferred_arch is None else _parse_sm_arch(preferred_arch)
     candidates: list[InstalledCudaBackend] = []
     for ep in entries:
         try:
@@ -1625,6 +1660,10 @@ def _discover_entry_point_backends(
             backend = None
         if backend is None:
             continue
+        if preferred_arch is not None and backend.arch != preferred_arch:
+            cand_sm = _parse_sm_arch(backend.arch)
+            if pref_sm is None or cand_sm is None or cand_sm > pref_sm:
+                continue
         if requested_variant == HESSIAN_SLIM_BACKEND_VARIANT:
             if not backend.has_hessian_aot:
                 continue
@@ -1635,10 +1674,11 @@ def _discover_entry_point_backends(
     if not candidates:
         return None
 
-    def _rank(item: InstalledCudaBackend) -> tuple[int, int]:
+    def _rank(item: InstalledCudaBackend) -> tuple[int, int, int]:
         arch_match = 0 if (preferred_arch is None or item.arch == preferred_arch) else 1
+        cand_sm = _parse_sm_arch(item.arch) or 0
         hessian_pref = 0 if (requested_variant is None and item.has_hessian_aot) else 1
-        return (arch_match, hessian_pref)
+        return (arch_match, -cand_sm, hessian_pref)
 
     candidates.sort(key=_rank)
     return candidates[0]
@@ -1659,14 +1699,7 @@ def _discover_cached_backend(
     falling back to ``standard``.
     """
     root = backend_cache_root() if cache_root is None else Path(cache_root).expanduser()
-    arches_to_check: list[str] = []
-    if preferred_arch is not None:
-        arches_to_check.append(preferred_arch)
-    if "sm_80" not in arches_to_check:
-        arches_to_check.append("sm_80")
-    for arch in SUPPORTED_BACKEND_ARCHES:
-        if arch not in arches_to_check:
-            arches_to_check.append(arch)
+    arches_to_check = _compatible_arches(preferred_arch)
 
     variants_to_check: tuple[str, ...] = (
         (normalize_backend_variant(variant),)

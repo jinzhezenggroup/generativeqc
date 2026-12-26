@@ -109,6 +109,25 @@ inline CcDeviceBuffer<double> upload_span(std::span<const double> src, cudaStrea
   return buf;
 }
 
+/// Synchronize a CUDA stream during stack unwinding unless explicitly dismissed
+/// after normal synchronization, preventing async D2H/H2D DMA from touching
+/// freed host vectors when a subsequent allocation or launch throws.
+class StreamSyncOnUnwind {
+ public:
+  explicit StreamSyncOnUnwind(cudaStream_t stream) noexcept : stream_(stream) {}
+  ~StreamSyncOnUnwind() noexcept {
+    if (stream_ != nullptr) {
+      (void)cudaStreamSynchronize(stream_);
+    }
+  }
+  StreamSyncOnUnwind(const StreamSyncOnUnwind&) = delete;
+  StreamSyncOnUnwind& operator=(const StreamSyncOnUnwind&) = delete;
+  void dismiss() noexcept { stream_ = nullptr; }
+
+ private:
+  cudaStream_t stream_{nullptr};
+};
+
 inline void upload_into(CcDeviceBuffer<double>& dst, std::span<const double> src,
                         cudaStream_t stream) {
   dst.ensure_capacity(src.size());

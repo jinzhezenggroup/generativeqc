@@ -639,6 +639,11 @@ export function runCdft(module, exact3State = false, job = null, energyNHa = 0) 
         module._gqc_web_set_solvation(1.0, 0);
       }
     }
+    // Reset spin_mode_config so a prior broken-symmetry or restricted-open run
+    // does not leak into 3-state CDFT cation/anion SCF evaluations.
+    if (typeof module._gqc_web_set_spin_mode === "function") {
+      module._gqc_web_set_spin_mode(0, 0);
+    }
     if (module._gqc_web_cdft(
       1, numbers, xyz, count, job.charge ?? 0, job.multiplicity ?? 1, method, basis, grid,
       basisPtr, basisData?.length ?? 0, auxPtr, auxData?.length ?? 0, energyNHa,
@@ -647,6 +652,7 @@ export function runCdft(module, exact3State = false, job = null, energyNHa = 0) 
     }
     return JSON.parse(module.UTF8ToString(module._gqc_web_last_diagnostics()));
   } finally {
+    if (typeof module._gqc_web_set_spin_mode === "function") module._gqc_web_set_spin_mode(0, 0);
     if (typeof module._gqc_web_set_solvation === "function") module._gqc_web_set_solvation(1.0, 0);
     for (const p of pointers.reverse()) module._free(p);
   }

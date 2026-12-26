@@ -147,8 +147,12 @@ jobs:
             if [[ "$mode" == "clang-plain" ]]; then
               compiler=clang++
             elif [[ "$mode" == "gcc-coverage" ]]; then
-              # GCC coverage flags must exactly match the PR consumer.
-              compile_flags="-fprofile-arcs -ftest-coverage -fprofile-update=atomic"
+              # GCC coverage flags must exactly match the scheduled consumer.
+              # Use -fprofile-update=single: -fprofile-update=atomic inhibits
+              # loop vectorization and inserts hardware lock barriers on every
+              # basic-block counter (3.5x-14x slowdown on FP64 DLPNO/F12 loops).
+              # libgcov still locks .gcda merges at process exit.
+              compile_flags="-fprofile-arcs -ftest-coverage -fprofile-update=single"
               link_flags="--coverage"
             fi
             # CMake scopes CCACHE_BASEDIR to the binary directory. Seed the
@@ -328,10 +332,12 @@ jobs:
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         env:
           CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
-          # Instrument only the GCC shard-1 leg during scheduled/manual coverage runs
-          # so routine PR/merge-group builds and Clang remain uninstrumented.
-          COVERAGE_COMPILE_FLAGS: ${{ matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '-fprofile-arcs -ftest-coverage -fprofile-update=atomic' || '' }}
-          COVERAGE_LINK_FLAGS: ${{ matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '--coverage' || '' }}
+          # Instrument all GCC shards during scheduled/manual coverage runs so
+          # CTest stays balanced across all three shards while routine PR/queue
+          # builds and Clang remain uninstrumented. Use -fprofile-update=single
+          # to avoid atomic-counter serialization in tight FP64 DLPNO/F12 loops.
+          COVERAGE_COMPILE_FLAGS: ${{ matrix.compiler == 'gcc' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '-fprofile-arcs -ftest-coverage -fprofile-update=single' || '' }}
+          COVERAGE_LINK_FLAGS: ${{ matrix.compiler == 'gcc' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '--coverage' || '' }}
         run: >-
           cmake -S . -B build -G Ninja
           -DGENERATIVEQC_ENABLE_CUDA=OFF
@@ -355,18 +361,9 @@ jobs:
         # Keep --parallel 2 on 4-vCPU (2 physical FMA core) hosted runners:
         # --parallel 4 + OPENBLAS_NUM_THREADS=1 caused 2.1-2.4x SMT contention
         # on FP64 DLPNO/F12 tests (smooth_dlpno_sparse_tests 488s -> >900s).
-        # Partition CTest across three LPT-balanced shards on routine runs; keep
-        # scheduled GCC coverage unsharded on shard 1 so lcov captures one full report.
-        run: |
-          if [[ "${{ matrix.compiler }}" == "gcc" && ("$GITHUB_EVENT_NAME" == "schedule" || "$GITHUB_EVENT_NAME" == "workflow_dispatch") ]]; then
-            if [[ "${{ matrix.ctest_shard }}" == "1" ]]; then
-              python3 .github/scripts/ci_run_ctest_shard.py --test-dir build --shards 1 --shard 1 --parallel 2
-            else
-              echo "Scheduled GCC full CTest and coverage run on shard 1."
-            fi
-          else
-            python3 .github/scripts/ci_run_ctest_shard.py --test-dir build --shards 3 --shard "${{ matrix.ctest_shard }}" --parallel 2
-          fi
+        # Partition CTest across three LPT-balanced shards on both routine and
+        # scheduled/manual coverage runs; Codecov merges the three shard reports.
+        run: python3 .github/scripts/ci_run_ctest_shard.py --test-dir build --shards 3 --shard "${{ matrix.ctest_shard }}" --parallel 2
       - name: Generate current CUDA ownership report
         if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1
         run: |
@@ -381,19 +378,19 @@ jobs:
           path: .artifacts/cuda-ownership-current.json
           retention-days: 14
       - name: Collect C++ coverage
-        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        if: matrix.compiler == 'gcc' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         run: |
           sudo apt-get install --yes lcov
-          lcov --capture --directory build --output-file coverage-cpp.info \
+          lcov --capture --directory build --output-file "coverage-cpp-${{ matrix.ctest_shard }}.info" \
             --exclude '/usr/*' --exclude '*/tests/*' \
             --ignore-errors mismatch,unused
       - name: Preserve C++ coverage for the upload-only job
-        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
+        if: matrix.compiler == 'gcc' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: coverage-report-cpp
-          path: coverage-cpp.info
+          name: coverage-report-cpp-${{ matrix.ctest_shard }}
+          path: coverage-cpp-${{ matrix.ctest_shard }}.info
           retention-days: 1
 
   cuda-compile:
@@ -2002,13 +1999,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - batch: cpp-core-ab
+          - batch: cpp-shards
+            has_third: "true"
             reports:
-              - artifact: coverage-report-cpp
-                file: coverage/cpp/coverage-cpp.info
-                directory: coverage/cpp
+              - artifact: coverage-report-cpp-1
+                file: coverage/cpp-1/coverage-cpp-1.info
+                directory: coverage/cpp-1
                 flag: cpp
-                name: code-coverage/cpp
+                name: code-coverage/cpp-1
+              - artifact: coverage-report-cpp-2
+                file: coverage/cpp-2/coverage-cpp-2.info
+                directory: coverage/cpp-2
+                flag: cpp
+                name: code-coverage/cpp-2
+              - artifact: coverage-report-cpp-3
+                file: coverage/cpp-3/coverage-cpp-3.info
+                directory: coverage/cpp-3
+                flag: cpp
+                name: code-coverage/cpp-3
+          - batch: core-abc
+            has_third: "true"
+            reports:
               - artifact: coverage-report-python-core-a
                 file: coverage/python-core-a/coverage-python-core-a.xml
                 directory: coverage/python-core-a
@@ -2019,13 +2030,14 @@ jobs:
                 directory: coverage/python-core-b
                 flag: python
                 name: code-coverage/python-core-b
-          - batch: core-cde
-            reports:
               - artifact: coverage-report-python-core-c
                 file: coverage/python-core-c/coverage-python-core-c.xml
                 directory: coverage/python-core-c
                 flag: python
                 name: code-coverage/python-core-c
+          - batch: core-def
+            has_third: "true"
+            reports:
               - artifact: coverage-report-python-core-d
                 file: coverage/python-core-d/coverage-python-core-d.xml
                 directory: coverage/python-core-d
@@ -2036,13 +2048,14 @@ jobs:
                 directory: coverage/python-core-e
                 flag: python
                 name: code-coverage/python-core-e
-          - batch: core-f-forces
-            reports:
               - artifact: coverage-report-python-core-f
                 file: coverage/python-core-f/coverage-python-core-f.xml
                 directory: coverage/python-core-f
                 flag: python
                 name: code-coverage/python-core-f
+          - batch: forces-posthf-a
+            has_third: "true"
+            reports:
               - artifact: coverage-report-python-uccsd-forces
                 file: coverage/python-uccsd-forces/coverage-python-uccsd-forces.xml
                 directory: coverage/python-uccsd-forces
@@ -2053,13 +2066,14 @@ jobs:
                 directory: coverage/python-runtime-heavy
                 flag: python
                 name: code-coverage/python-runtime-heavy
-          - batch: posthf-compiler-a
-            reports:
               - artifact: coverage-report-python-posthf-a
                 file: coverage/python-posthf-a/coverage-python-posthf-a.xml
                 directory: coverage/python-posthf-a
                 flag: python
                 name: code-coverage/python-posthf-a
+          - batch: posthf-b-compiler
+            has_third: "true"
+            reports:
               - artifact: coverage-report-python-posthf-b
                 file: coverage/python-posthf-b/coverage-python-posthf-b.xml
                 directory: coverage/python-posthf-b
@@ -2070,13 +2084,14 @@ jobs:
                 directory: coverage/python-compiler-heavy-a
                 flag: python
                 name: code-coverage/python-compiler-heavy-a
-          - batch: compiler-b-ecp
-            reports:
               - artifact: coverage-report-python-compiler-heavy-b
                 file: coverage/python-compiler-heavy-b/coverage-python-compiler-heavy-b.xml
                 directory: coverage/python-compiler-heavy-b
                 flag: python
                 name: code-coverage/python-compiler-heavy-b
+          - batch: ecp-forces
+            has_third: "false"
+            reports:
               - artifact: coverage-report-python-ecp-forces-a
                 file: coverage/python-ecp-forces-a/coverage-python-ecp-forces-a.xml
                 directory: coverage/python-ecp-forces-a
@@ -2147,6 +2162,7 @@ jobs:
           version: v11.3.1
       - name: Download coverage report 3
         id: download_3
+        if: ${{ matrix.has_third != 'false' }}
         timeout-minutes: 1
         # One missing artifact must not suppress the remaining reports.
         continue-on-error: true

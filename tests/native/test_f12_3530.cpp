@@ -308,7 +308,9 @@ void test_closed_shell_uhf_vs_rhf_invariance() {
     max_df_cc = std::max(max_df_cc, std::abs(rhf.triples_forces[c] - uhf.triples_forces[c]));
     max_df_cc = std::max(max_df_cc, std::abs(rhf.total_forces[c] - uhf.total_forces[c]));
   }
-  require(std::abs(rhf.total_energy - uhf.total_energy) < 1.0e-10 && max_df_cc < 1.0e-9,
+  require(std::abs(rhf.total_energy - uhf.total_energy) < 1.0e-10 && max_df_cc < 1.0e-9 &&
+              std::abs(rhf.t1_diagnostic - uhf.t1_diagnostic) < 1.0e-10 &&
+              std::abs(rhf.d1_diagnostic - uhf.d1_diagnostic) < 1.0e-10,
           "Closed-shell CCSD-F12b(T+) UHF vs RHF invariance failed");
 
   // 2. Full focal assembly (CBS + ΔCCSD-F12b + (T+) + ΔCV + ΔSR) RHF vs UHF invariance!

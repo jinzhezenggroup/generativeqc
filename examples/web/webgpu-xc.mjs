@@ -889,7 +889,8 @@ fn xc_eval_lda_pbe(@builtin(global_invocation_id) gid: vec3<u32>) {
   let q0: f32 = -2.0 * pw_a * (1.0 + 0.21370 * rs);
   let q1: f32 = 2.0 * pw_a * (7.5957 * rs_sqrt + 3.5876 * rs + 1.6382 * rs_32 + 0.49294 * rs * rs);
   let q1p: f32 = 2.0 * pw_a * (0.5 * 7.5957 / rs_sqrt + 3.5876 + 1.5 * 1.6382 * rs_sqrt + 2.0 * 0.49294 * rs);
-  let log_term: f32 = log(1.0 + 1.0 / q1);
+  let inv_q1: f32 = 1.0 / q1;
+  let log_term: f32 = select(log(1.0 + inv_q1), inv_q1 * (1.0 - 0.5 * inv_q1), inv_q1 < 1.0e-3);
   let eps_c: f32 = q0 * log_term;
   let deps_drs: f32 = -2.0 * pw_a * 0.21370 * log_term - (q0 * q1p) / (q1 * (q1 + 1.0));
   let deps_drho: f32 = -(rs / (3.0 * rho)) * deps_drs;
@@ -899,31 +900,53 @@ fn xc_eval_lda_pbe(@builtin(global_invocation_id) gid: vec3<u32>) {
   var vc_g_scale: f32 = 0.0;
 
   if (is_pbe && g2 > 0.0) {
-    let rho73: f32 = rho * rho43;
-    let t2_factor: f32 = PI / (16.0 * THREE_PI2_13 * rho73);
-    let t2: f32 = g2 * t2_factor;
     let neg_ec_over_g: f32 = -eps_c / PBE_GAMMA;
     if (neg_ec_over_g < 80.0 && neg_ec_over_g > 1e-7) {
       let exp_val: f32 = exp(neg_ec_over_g);
-      let expm1_val: f32 = exp_val - 1.0;
+      let expm1_val: f32 = select(
+        exp_val - 1.0,
+        neg_ec_over_g * (1.0 + 0.5 * neg_ec_over_g),
+        neg_ec_over_g < 1.0e-3,
+      );
       let a_pbe: f32 = PBE_BETA / (PBE_GAMMA * expm1_val);
-      let y: f32 = a_pbe * t2;
-      let y2: f32 = y * y;
-      let denom: f32 = 1.0 + y + y2;
-      let num: f32 = 1.0 + y;
-      let frac: f32 = num / denom;
-      let q_h: f32 = 1.0 + (PBE_BETA / PBE_GAMMA) * t2 * frac;
-      let h_val: f32 = PBE_GAMMA * log(q_h);
+      // Avoid FP32 underflow/overflow in rho^(7/3) and y^4 on low-density /
+      // near-nodal grid tails by factoring g2 / rho^(4/3) and switching to the
+      // algebraically exact 1/y formulation when y > 1e4.
+      let t2_num: f32 = PI / (16.0 * THREE_PI2_13);
+      let g2_over_rho43: f32 = g2 / rho43;
+      let y_num_over_rho43: f32 = a_pbe * t2_num * g2_over_rho43;
+      if (y_num_over_rho43 <= 1.0e4 * rho) {
+        let t2: f32 = (t2_num * g2_over_rho43) / rho;
+        let y: f32 = a_pbe * t2;
+        let y2: f32 = y * y;
+        let denom: f32 = 1.0 + y + y2;
+        let frac: f32 = (1.0 + y) / denom;
+        let q_h: f32 = 1.0 + (PBE_BETA / PBE_GAMMA) * t2 * frac;
+        let h_val: f32 = PBE_GAMMA * log(q_h);
 
-      let denom2: f32 = denom * denom;
-      let dh_dt2: f32 = (PBE_BETA / q_h) * ((1.0 + 2.0 * y) / denom2);
-      let dh_da: f32 = (PBE_BETA * t2 * t2 / q_h) * (-y * (2.0 + y) / denom2);
-      let da_deps: f32 = (a_pbe * a_pbe / PBE_BETA) * exp_val;
-      let dt2_drho: f32 = -(7.0 / 3.0) * t2 / rho;
+        let denom2: f32 = denom * denom;
+        let dh_dt2: f32 = (PBE_BETA / q_h) * ((1.0 + 2.0 * y) / denom2);
+        let dh_da_da_deps: f32 = -(exp_val / q_h) * (y * y2 * (2.0 + y) / denom2);
+        let rho_dh_dt2_dt2_drho: f32 = -(7.0 / 3.0) * dh_dt2 * t2;
 
-      ec = rho * (eps_c + h_val);
-      vc_rho = (eps_c + h_val) + rho * ((1.0 + dh_da * da_deps) * deps_drho + dh_dt2 * dt2_drho);
-      vc_g_scale = rho * dh_dt2 * (2.0 * t2_factor);
+        ec = rho * (eps_c + h_val);
+        vc_rho = (eps_c + h_val) + rho * (1.0 + dh_da_da_deps) * deps_drho + rho_dh_dt2_dt2_drho;
+        vc_g_scale = 2.0 * dh_dt2 * (t2_num / rho43);
+      } else {
+        let inv_y: f32 = select(0.0, rho / y_num_over_rho43, y_num_over_rho43 < 1.0e35);
+        let u: f32 = 1.0 + inv_y + inv_y * inv_y;
+        let q_h: f32 = 1.0 + expm1_val * ((1.0 + inv_y) / u);
+        let h_val: f32 = PBE_GAMMA * log(q_h);
+
+        let inv_y2: f32 = inv_y * inv_y;
+        let u2: f32 = u * u;
+        let dh_da_da_deps: f32 = -(exp_val / q_h) * ((1.0 + 2.0 * inv_y) / u2);
+        let c_fac: f32 = (PBE_GAMMA * expm1_val / q_h) * (inv_y2 * (2.0 + inv_y) / u2);
+
+        ec = rho * (eps_c + h_val);
+        vc_rho = (eps_c + h_val) + rho * (1.0 + dh_da_da_deps) * deps_drho - (7.0 / 3.0) * c_fac;
+        vc_g_scale = 2.0 * (rho / g2) * c_fac;
+      }
     }
   }
 

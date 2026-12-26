@@ -221,6 +221,9 @@ __device__ __forceinline__ void load_pos_angstrom(
 
 // Pack origin-shifted Angstrom positions + mapped species type into aligned float4 (16B LDG.E.128)
 // once per step (O(nall) ~4 us), eliminating ALL FP64 instructions from edge loops!
+// Also populates d_dst_type_i32/i64 for every local atom [0, nlocal) so atoms absent from
+// d_ilist (e.g. inum == 0 isolated atoms or pair_style hybrid with inum < nlocal) never leave
+// uninitialized species indices for downstream runtime_indexed_select kernels.
 __global__ void __launch_bounds__(256) pack_x4_kernel(
     int32_t nall,
     int32_t nlocal,
@@ -232,6 +235,7 @@ __global__ void __launch_bounds__(256) pack_x4_kernel(
     int32_t remap_len,
     float4* __restrict__ d_x4,
     int32_t* __restrict__ d_dst_type_i32,
+    int64_t* __restrict__ d_dst_type_i64,
     uint32_t* __restrict__ d_species_mask = nullptr) {{
   const int32_t idx = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (idx >= nall) return;
@@ -261,7 +265,10 @@ __global__ void __launch_bounds__(256) pack_x4_kernel(
   v.z = static_cast<float>((zi - z0) * coord_scale);
   v.w = __int_as_float(ti_c);
   d_x4[idx] = v;
-  if (d_dst_type_i32 && idx < nlocal) d_dst_type_i32[idx] = ti_c;
+  if (idx < nlocal) {{
+    if (d_dst_type_i32) d_dst_type_i32[idx] = ti_c;
+    if (d_dst_type_i64) d_dst_type_i64[idx] = static_cast<int64_t>(ti_c);
+  }}
   if (d_species_mask) {{
     if (ti_c >= 0 && ti_c < 256) {{
       const uint32_t bit = 1u << (ti_c & 31);
@@ -1478,8 +1485,14 @@ struct gqc_mlip_cuda_context_t {{
 
   bool ensure_cell_caps(int32_t nall, int32_t ncells, int32_t nlocal) {{
     if (!d_cell_bbox) {{
-      if (cudaMalloc(&d_cell_bbox, 12 * sizeof(float)) != cudaSuccess ||
-          cudaHostAlloc(&h_cell_bbox_pinned, 6 * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {{
+      if (cudaMalloc(&d_cell_bbox, 12 * sizeof(float)) != cudaSuccess) {{
+        d_cell_bbox = nullptr;
+        return false;
+      }}
+    }}
+    if (!h_cell_bbox_pinned) {{
+      if (cudaHostAlloc(&h_cell_bbox_pinned, 6 * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {{
+        h_cell_bbox_pinned = nullptr;
         return false;
       }}
     }}
@@ -1673,7 +1686,8 @@ static void {prefix}run_core_pipeline(
     const int blk_all = (nall + 255) / 256;
     {prefix}bridge::pack_x4_kernel<<<blk_all, 256, 0, stream>>>(
         nall, nlocal, view->d_x, view->x_is_f32, coord_scale,
-        view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4, h->d_dst_type_i32);
+        view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4,
+        h->d_dst_type_i32, nullptr);
   }}
   constexpr bool kUseF64Force =
       (!{prefix}bridge::kCsrFused && sizeof({edge_grad_ctype}) == 8);
@@ -1800,6 +1814,10 @@ int32_t gqc_mlip_cuda_eval_device(
     if (h_virial6) for (int k = 0; k < 6; ++k) h_virial6[k] = 0.0;
     return 0;
   }}
+  if (nall < nlocal) {{
+    h->last_error = "nall must be >= nlocal";
+    return -1;
+  }}
   cudaStream_t stream = reinterpret_cast<cudaStream_t>(cuda_stream);
   if (h->l2_pinned_stream != stream) {{
     {prefix}cuda_pin_l2_cache(h->core, stream);
@@ -1856,6 +1874,9 @@ int32_t gqc_mlip_cuda_eval_device(
       }}
     }}
 
+    int64_t* d_dst_type_i64 = ({prefix}bridge::kCsrFused && {prefix}bridge::kDstTypeSlot >= 0)
+        ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kDstTypeSlot))
+        : nullptr;
     if (nall > 0) {{
       if constexpr ({prefix}bridge::kCsrFused) {{
         cudaMemsetAsync(h->d_species_mask, 0, 9 * sizeof(uint32_t), stream);
@@ -1863,12 +1884,10 @@ int32_t gqc_mlip_cuda_eval_device(
       const int blk_all = (nall + 255) / 256;
       {prefix}bridge::pack_x4_kernel<<<blk_all, 256, 0, stream>>>(
           nall, nlocal, view->d_x, view->x_is_f32, coord_scale,
-          view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4, h->d_dst_type_i32,
+          view->d_type, view->d_type_remap, view->type_remap_len, h->d_x4,
+          h->d_dst_type_i32, d_dst_type_i64,
           {prefix}bridge::kCsrFused ? h->d_species_mask : nullptr);
     }}
-    int64_t* d_dst_type_i64 = ({prefix}bridge::kCsrFused && {prefix}bridge::kDstTypeSlot >= 0)
-        ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kDstTypeSlot))
-        : nullptr;
     cudaMemsetAsync(h->d_counts, 0, static_cast<size_t>(nlocal + 1) * sizeof(int32_t), stream);
     const bool is_cell_auto = (view->neigh_layout == GQC_MLIP_NLIST_LAYOUT_CELL_AUTO);
     int32_t cell_nc[3] = {{1, 1, 1}};
@@ -2288,6 +2307,10 @@ int32_t gqc_mlip_cuda_eval_host(
     if (h_etotal) *h_etotal = 0.0;
     if (h_virial6) for (int k = 0; k < 6; ++k) h_virial6[k] = 0.0;
     return 0;
+  }}
+  if (nall < nlocal) {{
+    h->last_error = "nall must be >= nlocal";
+    return -1;
   }}
 
   // Build flat host CSR from LAMMPS int** firstneigh.

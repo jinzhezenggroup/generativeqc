@@ -48,6 +48,13 @@ GENERATIVEQC_RANGE_HD inline double range_erf(double value) {
   return std::erf(value);
 #endif
 }
+GENERATIVEQC_RANGE_HD inline double range_erfc(double value) {
+#if defined(__CUDA_ARCH__)
+  return ::erfc(value);
+#else
+  return std::erfc(value);
+#endif
+}
 
 GENERATIVEQC_RANGE_HD inline float range_sqrt(float value) { return ::sqrtf(value); }
 GENERATIVEQC_RANGE_HD inline float range_exp(float value) { return ::expf(value); }
@@ -158,17 +165,64 @@ GENERATIVEQC_RANGE_HD inline bool bounded_range_moments(unsigned maximum_order, 
   }
   for (unsigned n = 0; n <= maximum_order; ++n) output[n] = 0;
   if (width == 0) return true;
+  const double span = argument * width * (2.0 * lower + width);
+  // Fast exact SR upward recurrence when T is well above maximum_order and the
+  // interval decay exp(-span) <= exp(-2.5) ~ 0.082 prevents erfc cancellation.
+  if (range == CoulombRange::Short && argument >= 2.0 * static_cast<double>(maximum_order) + 16.0 &&
+      argument <= 1.0e100 && span >= 2.5) {
+    const double scaled_lo = (argument * lower) * lower;
+    if (scaled_lo < 650.0) {
+      const double rt = range_sqrt(argument);
+      const double e_lo = range_exp(-scaled_lo);
+      const double e_hi = (argument < 745.0) ? range_exp(-argument) : 0.0;
+      const double erfc_hi = (argument < 745.0) ? range_erfc(rt) : 0.0;
+      constexpr double sqrt_pi_over_two = 0x1.c5bf891b4ef6bp-1;
+      output[0] = (sqrt_pi_over_two / rt) * (range_erfc(lower * rt) - erfc_hi);
+      const double inv_2t = 0.5 / argument;
+      const double lower2 = lower * lower;
+      double tp = lower * e_lo;
+      for (unsigned n = 1; n <= maximum_order; ++n) {
+        output[n] = ((2.0 * static_cast<double>(n) - 1.0) * output[n - 1] + tp - e_hi) * inv_2t;
+        tp *= lower2;
+      }
+      return true;
+    }
+  }
   const double cutoff = 90.0 + 2 * maximum_order;
-  if (argument * width * (2 * lower + width) > cutoff) {
+  if (span > cutoff) {
     const double scaled = cutoff / argument;
     width = scaled / (range_hypot(lower, range_sqrt(scaled)) + lower);
   }
-  const double decay = range_exp(-argument * lower * lower);
+  const double decay = range_exp(-(argument * lower) * lower);
   if (decay == 0) return true;
   const double upper = lower + width;
-  // Positive roots and weights of P_64 on [-1,1], stored as exact FP64
-  // hexadecimal literals. Reflecting each node supplies the full rule.
-  constexpr double rule[32][2] = {
+  // Positive roots and weights of P_16, P_24, P_32, and P_64 on [-1,1], stored as
+  // exact FP64 hexadecimal literals. Reflecting each node supplies the full rule.
+  constexpr double rule_16[8][2] = {
+      {0x1.852bd6676a9f9p-4, 0x1.83feae80e4e01p-3}, {0x1.205cae642337cp-2, 0x1.75f8c77e0c011p-3},
+      {0x1.d50259a43a772p-2, 0x1.5a6ebbb5a7600p-3}, {0x1.3c5a466d5e8b8p-1, 0x1.325f61bca3cbep-3},
+      {0x1.82c45dda4726bp-1, 0x1.fe7af2bad3878p-4}, {0x1.bb3403514e483p-1, 0x1.85c4ee79cc24bp-4},
+      {0x1.e39f56616f9b0p-1, 0x1.fdfb1a2c1261ep-5}, {0x1.fa92c264d787ep-1, 0x1.bcddab4b7c228p-6},
+  };
+  constexpr double rule_24[12][2] = {
+      {0x1.0660853eda2e8p-4, 0x1.060475e763731p-3}, {0x1.8769542b94f8dp-3, 0x1.01b7117cf8bd6p-3},
+      {0x1.429a8c588e910p-2, 0x1.f25cbce1d1fefp-4}, {0x1.bc345d81e24b5p-2, 0x1.d91c78acb1b27p-4},
+      {0x1.17417bac4d72bp-1, 0x1.b8177ba4a68d7p-4}, {0x1.4bd2ee5fa1086p-1, 0x1.8fd8936444b19p-4},
+      {0x1.7af18edb9ddd6p-1, 0x1.6108ef5044635p-4}, {0x1.a3d74ce0d3700p-1, 0x1.2c6d5c2eff05ap-4},
+      {0x1.c5d841864d0f5p-1, 0x1.e5c6255d25e9dp-5}, {0x1.e06585a70aa4dp-1, 0x1.6ab884f57c940p-5},
+      {0x1.f30f9f0cbf876p-1, 0x1.d375514486effp-6}, {0x1.fd892de691982p-1, 0x1.9465bd311255dp-7},
+  };
+  constexpr double rule_32[16][2] = {
+      {0x1.8bbc8488cc49ap-5, 0x1.8b6d9eaec77a3p-4}, {0x1.27e0ea717f237p-3, 0x1.87bc776f8c6ccp-4},
+      {0x1.ea0f7e19c094bp-3, 0x1.8062fc0f6fef5p-4}, {0x1.53d55ce57bdf6p-2, 0x1.7572bdb3f6e49p-4},
+      {0x1.af76b57c6f8f1p-2, 0x1.6705e18e13ecfp-4}, {0x1.038862866b29dp-1, 0x1.553ee25ebebc3p-4},
+      {0x1.2ce9146962ca4p-1, 0x1.40483e126fd0ep-4}, {0x1.537a89c487f8ap-1, 0x1.2854103b35e00p-4},
+      {0x1.76e0931d693bap-1, 0x1.0d9b9a62cac04p-4}, {0x1.96c69481c4bc5p-1, 0x1.e0bd76c924984p-5},
+      {0x1.b2e04fd686a13p-1, 0x1.a1c6ae961fbeep-5}, {0x1.caea9b4574cb9p-1, 0x1.5ee963a3354abp-5},
+      {0x1.deac0259f7f42p-1, 0x1.18c5800a35609p-5}, {0x1.edf5518053baap-1, 0x1.a0060a8531ff0p-6},
+      {0x1.f8a212714bcdcp-1, 0x1.0aa3c248696dep-6}, {0x1.fe995e70409b6p-1, 0x1.cbf8bc743ce34p-8},
+  };
+  constexpr double rule_64[32][2] = {
       {0x1.8ef487a8cbc32p-6, 0x1.8ee0567ee2e5dp-5}, {0x1.2afad5ee95ad0p-4, 0x1.8dee238192cdcp-5},
       {0x1.f182ff48e8a26p-4, 0x1.8c0a5097676c0p-5}, {0x1.5b6e88ad5c00fp-3, 0x1.89360387fe3b9p-5},
       {0x1.bd489b79ec83bp-3, 0x1.8572f41fbb53dp-5}, {0x1.0f0a26c56e49cp-2, 0x1.80c36b24bdd21p-5},
@@ -186,10 +240,23 @@ GENERATIVEQC_RANGE_HD inline bool bounded_range_moments(unsigned maximum_order, 
       {0x1.f777d976cfadap-1, 0x1.21e400109d33cp-7}, {0x1.fb661ac8c85a9p-1, 0x1.aa46b24145aa3p-8},
       {0x1.fe204ab274eccp-1, 0x1.0fc7ac3ac3b55p-8}, {0x1.ffa4e911f7533p-1, 0x1.d379f1845dadfp-10},
   };
-  for (unsigned k = 0; k < 32; ++k) {
+  const double (*rule)[2] = rule_64;
+  unsigned half_pts = 32u;
+  if (span <= 3.5 && maximum_order <= 10u) {
+    rule = rule_16;
+    half_pts = 8u;
+  } else if (span <= 16.0) {
+    rule = rule_24;
+    half_pts = 12u;
+  } else if (span <= 40.0) {
+    rule = rule_32;
+    half_pts = 16u;
+  }
+  const double inv_upper = 1.0 / upper;
+  for (unsigned k = 0; k < half_pts; ++k) {
     for (int sign = -1; sign <= 1; sign += 2) {
       const double delta = width * (0.5 + sign * 0.5 * rule[k][0]);
-      const double unit = (lower + delta) / upper;
+      const double unit = (lower + delta) * inv_upper;
       const double squared = unit * unit;
       double term = 0.5 * rule[k][1] * range_exp(-argument * delta * (2 * lower + delta));
       for (unsigned n = 0; n <= maximum_order; ++n) {

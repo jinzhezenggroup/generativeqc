@@ -714,13 +714,18 @@ __device__ d4_math::Coefficient shared_pair_coefficient(Gfn2D4DeviceBatch batch,
       parameters.elements[batch.atomic_numbers[second] - 1];
   const std::int64_t first_weight = first * kGfn2D4MaximumReferences;
   const std::int64_t second_weight = second * kGfn2D4MaximumReferences;
-  const double* const first_cn = NeedCn ? workspace.weight_cn_derivatives + first_weight : nullptr;
-  const double* const second_cn =
-      NeedCn ? workspace.weight_cn_derivatives + second_weight : nullptr;
-  const double* const first_charge =
-      NeedCharge ? workspace.weight_charge_derivatives + first_weight : nullptr;
-  const double* const second_charge =
-      NeedCharge ? workspace.weight_charge_derivatives + second_weight : nullptr;
+  const double* const first_cn = (NeedCn && workspace.weight_cn_derivatives != nullptr)
+                                     ? workspace.weight_cn_derivatives + first_weight
+                                     : nullptr;
+  const double* const second_cn = (NeedCn && workspace.weight_cn_derivatives != nullptr)
+                                      ? workspace.weight_cn_derivatives + second_weight
+                                      : nullptr;
+  const double* const first_charge = (NeedCharge && workspace.weight_charge_derivatives != nullptr)
+                                         ? workspace.weight_charge_derivatives + first_weight
+                                         : nullptr;
+  const double* const second_charge = (NeedCharge && workspace.weight_charge_derivatives != nullptr)
+                                          ? workspace.weight_charge_derivatives + second_weight
+                                          : nullptr;
   return d4_math::coefficient_selected<NeedC6, NeedCn, NeedCharge>(
       first_element, second_element,
       d4_math::DenseReferenceC6{parameters.reference_c6,
@@ -827,8 +832,10 @@ __global__ void pairlist_two_body_potential_kernel(
       if (pair.distance_squared > kTwoBodyCutoffSquared) {
         continue;
       }
-      const PairCoefficient coefficient =
-          pair_coefficient(batch, parameters, workspace, first, second);
+      // SCC potential mode requires only charge derivatives (workspace.weight_cn_derivatives
+      // may be nullptr in the SCC iteration arena).
+      const d4_math::Coefficient coefficient =
+          shared_pair_coefficient<false, false, true>(batch, parameters, workspace, first, second);
       const double derivative =
           atom == first ? coefficient.first_charge : coefficient.second_charge;
       potential -= derivative * pair.damping;
@@ -1147,7 +1154,7 @@ __global__ void pairlist_atm_energy_kernel(
     if (ij.distance_squared > kAtmCutoffSquared) {
       continue;
     }
-    const PairCoefficient c6ij = pair_coefficient(batch, parameters, workspace, i, j);
+    const double c6ij = pair_c6_coefficient(batch, parameters, workspace, i, j);
     std::int64_t i_cursor = cache.atm_pairs.neighbor_offsets[i];
     const std::int64_t i_end = i_cursor + cache.atm_pairs.neighbor_counts[i];
     std::int64_t j_cursor = cache.atm_pairs.neighbor_offsets[j];
@@ -1180,14 +1187,14 @@ __global__ void pairlist_atm_energy_kernel(
       if (ik.distance_squared > kAtmCutoffSquared || jk.distance_squared > kAtmCutoffSquared) {
         continue;
       }
-      const PairCoefficient c6ik = pair_coefficient(batch, parameters, workspace, i, k);
-      const PairCoefficient c6jk = pair_coefficient(batch, parameters, workspace, j, k);
+      const double c6ik = pair_c6_coefficient(batch, parameters, workspace, i, k);
+      const double c6jk = pair_c6_coefficient(batch, parameters, workspace, j, k);
       const double r0ij = pair_damping_radius(batch, parameters, j, i);
       const double r0ik = pair_damping_radius(batch, parameters, k, i);
       const double r0jk = pair_damping_radius(batch, parameters, k, j);
       const auto atm = d4_math::atm_response<true, false>(
-          ij.distance_squared, ik.distance_squared, jk.distance_squared, r0ij, r0ik, r0jk, c6ij.c6,
-          c6ik.c6, c6jk.c6, kDispersionS9, kAtmExponent);
+          ij.distance_squared, ik.distance_squared, jk.distance_squared, r0ij, r0ik, r0jk, c6ij,
+          c6ik, c6jk, kDispersionS9, kAtmExponent);
       energy += atm.energy;
       if (!isfinite(energy)) {
         record_system_error(workspace, system, Gfn2D4DeviceError::kNonfiniteArithmetic);
@@ -2368,7 +2375,7 @@ cudaError_t evaluate_d4_atm_pairlist_impl(const Gfn2D4DeviceBatch& batch,
   pairlist_prepare_weights_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock,
                                     0, stream>>>(
       batch, parameters, cache.coordination_numbers, cache.coordination_pairs.active_mask, nullptr,
-      true, true, true, nullptr, nullptr, workspace.weights, workspace.weight_cn_derivatives,
+      true, false, false, nullptr, nullptr, workspace.weights, workspace.weight_cn_derivatives,
       workspace.weight_charge_derivatives, workspace.system_errors, device_error);
   status = check_launch();
   if (status != cudaSuccess) return status;

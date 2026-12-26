@@ -325,6 +325,7 @@ struct OrbitalSnapshot {
   std::optional<generativeqc::core::System> auxiliary_system;
   double solvation_dielectric = 1.0;
   std::string solvation_solvent = "none";
+  bool restricted_open = false;
 };
 std::optional<OrbitalSnapshot> last_orbitals;
 std::optional<web_spectra::TddftResult> last_tddft;
@@ -359,6 +360,9 @@ std::string cdft_method_for_multiplicity(std::string_view method, unsigned multi
   if (method == "rhf") return "uhf";
   if (method.size() > 4 && method.ends_with("-rks")) {
     return std::string(method.substr(0, method.size() - 4)) + "-uks";
+  }
+  if (method.starts_with("libxc:")) {
+    return "libxc-uks:" + std::string(method.substr(6));
   }
   return std::string(method);
 }
@@ -2442,6 +2446,32 @@ class Model {
         if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
         diagnostic << '}';
         last_diagnostics = diagnostic.str();
+      } else {
+        // Publish displaced CASSCF 1-RDM dipole (for IR intensities) or orbitals
+        // (for preview captures such as 3-state CDFT) when !capture_outputs.
+        const std::size_t nominal_occ =
+            std::min(nao, cas.core_orbitals + (cas.active_electrons + 1) / 2);
+#ifdef __EMSCRIPTEN__
+        if (orbital_preview::Capture::current == capture_vibration_dipole &&
+            cas.full_occupations.size() == nao && cas.orbitals.vectors.size() == nao * nao) {
+          const auto n = static_cast<Eigen::Index>(nao);
+          Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+              c_mat(cas.orbitals.vectors.data(), n, n);
+          Eigen::VectorXd occ_vec(n);
+          for (Eigen::Index k = 0; k < n; ++k)
+            occ_vec[k] = cas.full_occupations[static_cast<std::size_t>(k)];
+          const Eigen::MatrixXd p_cas = c_mat * occ_vec.asDiagonal() * c_mat.transpose();
+          const auto dip = web_properties::compute_dipole_au(sys_data, p_cas);
+          if (std::ranges::all_of(dip, [](double v) { return std::isfinite(v); }))
+            tls_vibration_dipole = dip;
+        } else {
+          orbital_preview::record(sys_data, {nominal_occ}, [&] {
+            return std::array<generativeqc::scf::reference::EigenResult, 1>{cas.orbitals};
+          });
+        }
+#else
+        (void)nominal_occ;
+#endif
       }
       CalculationResult out;
       out.energy = cas.energy;
@@ -2562,6 +2592,7 @@ class Model {
           last_orbitals->grid_level = grid_level_;
           last_orbitals->solvation_dielectric = solvation_config.dielectric;
           last_orbitals->solvation_solvent = solvation_config.solvent;
+          last_orbitals->restricted_open = true;
           if (auxiliary_system) last_orbitals->auxiliary_system = auxiliary_system->get()->data;
         }
         std::ostringstream diagnostic;
@@ -2571,6 +2602,11 @@ class Model {
         if (last_orbitals) append_orbitals(diagnostic, *last_orbitals);
         diagnostic << '}';
         last_diagnostics = diagnostic.str();
+      } else {
+        // Publish displaced ROHF/ROKS orbitals for vibration IR dipoles and 3-state CDFT.
+        orbital_preview::record(system.get()->data, {ro.n_alpha, ro.n_beta}, [&] {
+          return std::array<generativeqc::scf::reference::EigenResult, 2>{ro.orbitals, ro.orbitals};
+        });
       }
       CalculationResult out;
       out.energy = ro.energy;
@@ -4691,7 +4727,8 @@ extern "C" int gqc_web_bond_orders() {
         if (!last_orbitals || last_orbitals->channels.empty())
           throw std::invalid_argument("No wavefunction is available for bond-order analysis.");
         const auto res = web_multiwfn::compute_bond_orders(
-            last_orbitals->system, last_orbitals->occupied, last_orbitals->channels);
+            last_orbitals->system, last_orbitals->occupied, last_orbitals->channels,
+            last_orbitals->fractional_occupations);
         std::ostringstream out;
         out << std::setprecision(15);
         web_multiwfn::write_bond_orders_json(out, res);
@@ -4715,7 +4752,8 @@ extern "C" int gqc_web_advanced_charges() {
         }
         const auto res = web_multiwfn::compute_advanced_charges(
             last_orbitals->system, *last_orbitals->basis, last_orbitals->p_total,
-            last_orbitals->esp_pairs, last_orbitals->occupied, last_orbitals->channels);
+            last_orbitals->esp_pairs, last_orbitals->occupied, last_orbitals->channels,
+            last_orbitals->fractional_occupations);
         std::ostringstream out;
         out << std::setprecision(15);
         web_multiwfn::write_advanced_charges_json(out, res);
@@ -4731,9 +4769,9 @@ extern "C" int gqc_web_qtaim() {
       [&] {
         if (!last_orbitals || !last_orbitals->basis || last_orbitals->channels.empty())
           throw std::invalid_argument("No spatial wavefunction is available for QTAIM analysis.");
-        const auto res =
-            web_multiwfn::compute_qtaim(last_orbitals->system, *last_orbitals->basis,
-                                        last_orbitals->occupied, last_orbitals->channels);
+        const auto res = web_multiwfn::compute_qtaim(
+            last_orbitals->system, *last_orbitals->basis, last_orbitals->occupied,
+            last_orbitals->channels, last_orbitals->fractional_occupations);
         std::ostringstream out;
         out << std::setprecision(15);
         web_multiwfn::write_qtaim_json(out, res);
@@ -4766,7 +4804,7 @@ extern "C" int gqc_web_igmh(const int* frag_a_flags, unsigned atom_count, const 
         const auto stats = web_multiwfn::compute_igmh_grid(
             last_orbitals->system, *last_orbitals->basis, last_orbitals->occupied,
             last_orbitals->channels, std::span<const int>{frag_a_flags, atom_count}, origin, step,
-            nx, ny, nz, out_dg_inter, out_sign_lambda2_rho);
+            nx, ny, nz, out_dg_inter, out_sign_lambda2_rho, last_orbitals->fractional_occupations);
         std::ostringstream out;
         out << std::setprecision(15);
         web_multiwfn::write_igmh_stats_json(out, stats);
@@ -5479,6 +5517,10 @@ extern "C" int gqc_web_run_raman(const int* numbers, const double* xyz, unsigned
         if (multiplicity != 1)
           throw std::invalid_argument(
               "Raman activity currently requires closed-shell singlet SCF.");
+        if (solvation_config.dielectric > 1.0)
+          throw std::invalid_argument(
+              "Raman activity does not yet support implicit C-PCM solvation; switch solvent to "
+              "Vacuum.");
         const auto spec = web_spectra::resolve_response_method(method, grid_level);
         Model model(numbers, xyz, count, charge, multiplicity, method, basis, grid_level,
                     {basis_data, basis_size}, {auxiliary_data, auxiliary_size});
@@ -5548,6 +5590,21 @@ extern "C" const char* gqc_web_check_stability() {
   try {
     if (!last_orbitals || last_orbitals->channels.empty()) {
       throw std::invalid_argument("No converged wavefunction is available for stability analysis.");
+    }
+    if (last_orbitals->restricted_open) {
+      throw std::invalid_argument(
+          "Wavefunction stability analysis is currently supported for canonical RHF/UHF/RKS/UKS "
+          "references (not ROHF/ROKS).");
+    }
+    if (!last_orbitals->fractional_occupations.empty()) {
+      throw std::invalid_argument(
+          "Wavefunction stability analysis requires a single-determinant RHF/UHF/RKS/UKS "
+          "reference (not CASSCF).");
+    }
+    if (last_orbitals->solvation_dielectric > 1.0) {
+      throw std::invalid_argument(
+          "Wavefunction stability analysis is currently supported for gas-phase calculations only "
+          "(C-PCM solvent linear-response operator is not yet implemented).");
     }
     const std::size_t n = last_orbitals->channels[0].values.size();
     if (n == 0 || n > 160) {
@@ -5619,8 +5676,17 @@ extern "C" const char* gqc_web_check_stability() {
           << ",\"fullSpaceCertified\":" << (r.full_space_certified ? "true" : "false") << '}';
     };
 
-    generativeqc::integrals::CoulombShellStream stream(last_orbitals->system, 1.0e-12,
-                                                       16u * 1024u * 1024u);
+    // Construct shell-direct ERI stream lazily only for pure-RHF and UHF/UKS paths; closed-shell
+    // RKS stability uses ResponseOperator (which supports DF and g-shell packed ERIs) and never
+    // touches CoulombShellStream.
+    std::unique_ptr<generativeqc::integrals::CoulombShellStream> stream;
+    const auto ensure_stream = [&]() -> generativeqc::integrals::CoulombShellStream& {
+      if (!stream) {
+        stream = std::make_unique<generativeqc::integrals::CoulombShellStream>(
+            last_orbitals->system, 1.0e-12, 16u * 1024u * 1024u);
+      }
+      return *stream;
+    };
     generativeqc::scf::UhfStabilityOptions opts{};
     opts.max_subspace_directions = 48;
     opts.max_davidson_iterations = 40;
@@ -5657,9 +5723,11 @@ extern "C" const char* gqc_web_check_stability() {
           const auto strat_ext =
               generativeqc::scf::resolve_fock_build(spec_ext, generativeqc::scf::FockBackend::Cpu);
 
+          auto& shell_stream = ensure_stream();
           const auto int_action = [&](std::span<const double> x) {
             const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
-            const auto jk = generativeqc::scf::build_shell_direct_jk(strat_int, stream, d_trial);
+            const auto jk =
+                generativeqc::scf::build_shell_direct_jk(strat_int, shell_stream, d_trial);
             const auto j_ov = project_ov(ch.vectors, jk.coulomb, nocc, nvir);
             const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
             std::vector<double> y(x.size(), 0.0);
@@ -5670,7 +5738,8 @@ extern "C" const char* gqc_web_check_stability() {
           };
           const auto ext_action = [&](std::span<const double> x) {
             const auto d_trial = build_sym_transition(ch.vectors, nocc, nvir, x);
-            const auto jk = generativeqc::scf::build_shell_direct_jk(strat_ext, stream, d_trial);
+            const auto jk =
+                generativeqc::scf::build_shell_direct_jk(strat_ext, shell_stream, d_trial);
             const auto k_ov = project_ov(ch.vectors, jk.exchange_alpha, nocc, nvir);
             std::vector<double> y(x.size(), 0.0);
             for (std::size_t p = 0; p < x.size(); ++p) {
@@ -5779,13 +5848,14 @@ extern "C" const char* gqc_web_check_stability() {
         if (std::abs(c_hf) <= 1e-14) spec_uhf.exchange.present = false;
         const auto strat_uhf =
             generativeqc::scf::resolve_fock_build(spec_uhf, generativeqc::scf::FockBackend::Cpu);
+        auto& shell_stream = ensure_stream();
         const auto uhf_action = [&](std::span<const double> x) {
           const auto da = dima ? build_sym_transition(ca.vectors, nocca, nvira, x.subspan(0, dima))
                                : std::vector<double>(n * n, 0.0);
           const auto db =
               dimb ? build_sym_transition(cb.vectors, noccb, nvirb, x.subspan(dima, dimb))
                    : std::vector<double>(n * n, 0.0);
-          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_uhf, stream, da, db);
+          const auto jk = generativeqc::scf::build_shell_direct_jk(strat_uhf, shell_stream, da, db);
           std::optional<generativeqc::scf::DirectJkMatrices> jk_lr;
           if (strat_lr) {
             jk_lr = generativeqc::scf::build_exact_direct_jk(*strat_lr, n, lr_eri, da, db);

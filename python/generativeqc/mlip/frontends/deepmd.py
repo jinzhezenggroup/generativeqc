@@ -1106,6 +1106,28 @@ def _trace_dpa3_sparse_checkpointed(
 
             davg_np = np.asarray(repflows["davg"], dtype=np.float32)
             dstd_np = np.asarray(repflows["dstd"], dtype=np.float32)
+            # DescrptBlockRepflows stores davg/dstd with shape (ntypes, e_sel, 4);
+            # collapse the slot axis for edge-sparse (E, 4) dmatrix normalization.
+            if davg_np.ndim == 3:
+                if davg_np.shape[1] < 1 or davg_np.shape[2] != 4:
+                    raise ValueError(
+                        f"unexpected DPA3 repflows davg shape {davg_np.shape!r}"
+                    )
+                if davg_np.shape[1] > 1 and not np.all(davg_np == davg_np[:, :1, :]):
+                    raise ValueError(
+                        "sparse DPA3 tracing requires neighbor-slot-invariant davg"
+                    )
+                davg_np = davg_np[:, 0, :]
+            if dstd_np.ndim == 3:
+                if dstd_np.shape[1] < 1 or dstd_np.shape[2] != 4:
+                    raise ValueError(
+                        f"unexpected DPA3 repflows dstd shape {dstd_np.shape!r}"
+                    )
+                if dstd_np.shape[1] > 1 and not np.all(dstd_np == dstd_np[:, :1, :]):
+                    raise ValueError(
+                        "sparse DPA3 tracing requires neighbor-slot-invariant dstd"
+                    )
+                dstd_np = dstd_np[:, 0, :]
             if np.any(davg_np != 0.0):
                 if float(np.min(davg_np)) == float(np.max(davg_np)):
                     dmatrix = tracer.subtract(dmatrix, float(davg_np.flat[0]))

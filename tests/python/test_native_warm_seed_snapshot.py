@@ -273,6 +273,25 @@ def test_ks_candidate_replays_without_python_preparation(
                 assert second.warm_start_used is not clear
                 assert second.energy == pytest.approx(first.energy, abs=1e-10)
                 assert second.precision_validation.solve_count == 2
+
+            # Verify resumed batches resize per-item gfn2_scc_states (returns
+            # NOT_IMPLEMENTED rather than INVALID_ARGUMENT for item 0).
+            if dormant._batch.value:
+                get_gfn2 = (
+                    dormant._library.generativeqc_internal_batch_get_gfn2_scc_state_v1
+                )
+                get_gfn2.argtypes = [
+                    ct.c_void_p,
+                    ct.c_size_t,
+                    ct.POINTER(ct.c_double),
+                    ct.c_size_t,
+                ]
+                get_gfn2.restype = ct.c_int
+                buf = (ct.c_double * 4)()
+                assert (
+                    get_gfn2(dormant._batch, 0, buf, 4)
+                    == _native.STATUS_NOT_IMPLEMENTED
+                )
     finally:
         calculator.clear_cache()
 

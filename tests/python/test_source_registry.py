@@ -250,8 +250,44 @@ def test_fetch_has_bounded_retries_and_preserves_failure(
         source_registry._fetch("https://example.invalid/data", label="pinned source")
 
     assert error.value.__cause__ is failure
-    assert 1 < fetch.call_count <= 3
-    assert 0 < sum(delays) <= 3
+    assert 1 < fetch.call_count <= source_registry._MAX_FETCH_ATTEMPTS
+    assert len(delays) == fetch.call_count - 1
+    assert all(
+        0 < delay <= source_registry._MAX_RETRY_DELAY_SECONDS for delay in delays
+    )
+    assert 0 < sum(delays) <= 30.0
+
+
+@pytest.mark.parametrize(
+    ("header_value", "expected"),
+    [
+        ("4", 4.0),
+        ("120", source_registry._MAX_RETRY_DELAY_SECONDS),
+    ],
+)
+def test_fetch_honors_bounded_retry_after_header(
+    monkeypatch: pytest.MonkeyPatch, header_value: str, expected: float
+) -> None:
+    response = mock.MagicMock()
+    response.__enter__.return_value = response
+    response.read.return_value = b"ok"
+    transient = urllib.error.HTTPError(
+        "https://example.invalid",
+        503,
+        "Backend.max_conn reached",
+        {"Retry-After": header_value},
+        None,
+    )
+    fetch = mock.Mock(side_effect=[transient, response])
+    delays: list[float] = []
+    monkeypatch.setattr(source_registry.urllib.request, "urlopen", fetch)
+    monkeypatch.setattr(source_registry.time, "sleep", delays.append)
+
+    assert (
+        source_registry._fetch("https://example.invalid/data", label="pinned source")
+        == b"ok"
+    )
+    assert delays == [expected]
 
 
 @pytest.mark.parametrize("status", [401, 403, 404])

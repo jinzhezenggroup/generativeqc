@@ -1180,7 +1180,7 @@ void write_modes(std::ostream& out, std::span<const int> numbers, std::span<cons
   if (numbers.size() > 1 && rotation_count < 2)
     throw std::invalid_argument("The geometry has undefined rotational rank.");
   const Index rigid_count = 3 + rotation_count;
-  constexpr double force_tolerance = generativeqc::geometry::Options{}.force_tolerance;
+  const double force_tolerance = generativeqc::geometry::Options{}.force_tolerance;
   double max_force = 0.;  // Translation invariance makes the isolated atom's force zero.
   std::vector<double> central_forces_storage;
   std::span<const double> central_forces_view;
@@ -1353,7 +1353,7 @@ inline HarmonicSummary write_modes_from_hessian(std::ostream& out, std::span<con
   const Index rotation_count =
       numbers.size() == 1 ? 0 : (singular.array() > 1e-8 * singular[0]).count();
   const Index rigid_count = 3 + rotation_count;
-  constexpr double force_tolerance = generativeqc::geometry::Options{}.force_tolerance;
+  const double force_tolerance = generativeqc::geometry::Options{}.force_tolerance;
   const bool stationary = max_force <= force_tolerance;
   out << "{\"temperatureK\":";
   write_number(out, temperature);

@@ -72,7 +72,7 @@ struct DispersionResult {
   };
   // Complete geometry-only result and its gCP component, when present.
   // The original fields remain the independently inspectable D3/D4 result.
-  std::optional<Composite> composite;
+  std::optional<Composite> composite{};
 };
 
 /** Result of non-SCF periodic band-structure evaluation from a converged periodic state. */

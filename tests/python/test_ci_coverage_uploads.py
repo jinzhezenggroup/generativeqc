@@ -32,25 +32,33 @@ def test_coverage_batches_match_every_producer_without_merging_reports() -> None
     python = workflow.split("\n  python:\n", 1)[1].split("    steps:\n", 1)[0]
     shards = re.search(r"shard: \[([^\]]+)\]", python)
     assert shards
-    reports = ["cpp", *(f"python-{shard.strip()}" for shard in shards[1].split(","))]
+    reports = [
+        "cpp-1",
+        "cpp-2",
+        "cpp-3",
+        *(f"python-{shard.strip()}" for shard in shards[1].split(",")),
+    ]
     batches = re.split(r"^          - batch: ", _job(), flags=re.MULTILINE)[1:]
-    assert len(batches) == 5
+    assert len(batches) == 6
     actual = []
     for batch in batches:
         entries = re.split(r"^              - artifact: ", batch, flags=re.MULTILINE)[
             1:
         ]
-        assert len(entries) == 3
+        assert len(entries) in (2, 3)
+        expected_has_third = '"true"' if len(entries) == 3 else '"false"'
+        assert _field(batch, "has_third") == expected_has_third
         for entry in entries:
             artifact, rest = entry.split("\n", 1)
             report = artifact.removeprefix("coverage-report-")
-            suffix = "info" if report == "cpp" else "xml"
+            is_cpp = report.startswith("cpp-")
+            suffix = "info" if is_cpp else "xml"
             assert artifact == f"coverage-report-{report}"
             assert (
                 _field(rest, "file") == f"coverage/{report}/coverage-{report}.{suffix}"
             )
             assert _field(rest, "directory") == f"coverage/{report}"
-            assert _field(rest, "flag") == ("cpp" if report == "cpp" else "python")
+            assert _field(rest, "flag") == ("cpp" if is_cpp else "python")
             assert _field(rest, "name") == f"code-coverage/{report}"
             actual.append(report)
     assert sorted(actual) == sorted(reports)
@@ -70,7 +78,10 @@ def test_coverage_failures_are_local_and_every_report_has_a_finite_budget() -> N
     for index in range(3):
         download, upload = steps[1 + 2 * index : 3 + 2 * index]
         assert _field(download, "continue-on-error") == "true"
-        assert not re.search(r"^        if:", download, re.MULTILINE)
+        if index < 2:
+            assert not re.search(r"^        if:", download, re.MULTILINE)
+        else:
+            assert _field(download, "if") == "${{ matrix.has_third != 'false' }}"
         step_id = _field(download, "id")
         assert _field(upload, "if") == (
             "${{ !cancelled() && steps." + step_id + ".outcome == 'success' }}"

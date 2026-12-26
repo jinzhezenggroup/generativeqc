@@ -210,6 +210,18 @@ def resolve_model_identity(request: ModelResolutionInput) -> typing.Any:
     orbital = request.basis_metadata["orbital"]
     fitted = request.density_fitting
     auxiliary = request.basis_metadata.get("auxiliary", orbital) if fitted else None
+    correlation_auxiliary = (
+        request.basis_metadata.get("correlation_auxiliary") if fitted else None
+    )
+    auxiliary_hash = auxiliary["mathematical_identity"] if auxiliary else None
+    correlation_auxiliary_hash = (
+        correlation_auxiliary["mathematical_identity"]
+        if (
+            correlation_auxiliary is not None
+            and correlation_auxiliary["mathematical_identity"] != auxiliary_hash
+        )
+        else None
+    )
     try:
         resolved_method = _method_manifest.METHOD_ID_TO_NAME[request.method_id]
     except KeyError as error:
@@ -217,6 +229,17 @@ def resolve_model_identity(request: ModelResolutionInput) -> typing.Any:
             "accuracy model is unavailable for this method"
         ) from error
     from .accuracy import ResolvedModel
+
+    reference_approximation: str | None = None
+    if fitted:
+        if resolved_method in ("ump2", "uccsd", "uccsd(t)"):
+            reference_approximation = (
+                "density_fitting" if request.full_df_reference else "conventional"
+            )
+        elif resolved_method in ("mp2", "df-rccsd(t)") and request.full_df_reference:
+            # Record full DF reference explicitly without altering legacy
+            # conventional-RHF DF-MP2 identity hashes.
+            reference_approximation = "density_fitting"
 
     return ResolvedModel(
         method=resolved_method,
@@ -240,15 +263,12 @@ def resolve_model_identity(request: ModelResolutionInput) -> typing.Any:
             "real_spherical" if request.representation == "spherical" else "cartesian"
         ),
         approximation="density_fitting" if fitted else "conventional",
-        auxiliary_basis_hash=auxiliary["mathematical_identity"] if auxiliary else None,
+        auxiliary_basis_hash=auxiliary_hash,
+        correlation_auxiliary_basis_hash=correlation_auxiliary_hash,
         metric_relative_threshold=(
             request.density_fitting_relative_threshold if fitted else None
         ),
-        reference_approximation=(
-            "density_fitting" if request.full_df_reference else "conventional"
-        )
-        if fitted and resolved_method in ("ump2", "uccsd", "uccsd(t)")
-        else None,
+        reference_approximation=reference_approximation,
         frozen_core=request.frozen_core,
     )
 
