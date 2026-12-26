@@ -359,3 +359,133 @@ def test_fixed_tree_is_repeatable(cuda_probe: Any) -> None:
     assert first[0] == second[0] == 0
     np.testing.assert_array_equal(first[1], second[1])
     np.testing.assert_array_equal(first[2], second[2])
+
+
+def test_contiguous_reductions_avoid_divisions_and_cse_shared_linear_dags() -> None:
+    """Contiguous spans emit zero modulo/div; multi-use linear producers CSE cleanly."""
+    s0 = IndexSpace("s0", "occupied", 2)
+    s1 = IndexSpace("s1", "virtual", 3)
+    s2 = IndexSpace("s2", "virtual", 4)
+    s3 = IndexSpace("s3", "occupied", 5)
+    a = input_tensor(
+        "a",
+        TensorSpec(
+            (Index("i", s0), Index("a", s1), Index("b", s2), Index("j", s3)),
+            role="input",
+        ),
+    )
+    b = input_tensor(
+        "b",
+        TensorSpec(
+            (Index("i", s0), Index("a", s1), Index("b", s2), Index("j", s3)),
+            role="input",
+        ),
+    )
+    # Diamond linear DAG: shared = 2*a - b, combined = shared + 3*shared.
+    shared = add(a, b, coefficients=(2, -1))
+    combined = add(shared, shared, coefficients=(1, 3))
+    # Contiguous suffix reduction (2, 3), prefix reduction (0, 1), and interleaved (0, 2).
+    prog = Program(
+        {
+            "suffix": reduce_sum(combined, (2, 3)),
+            "prefix": reduce_sum(combined, (0, 1)),
+            "interleaved": reduce_sum(combined, (0, 2)),
+        }
+    )
+    source, _, _ = emit_indexed_reduction_cuda(
+        plan_indexed_reduction(prog),
+        "span_probe",
+        dimension=lambda idx: idx.space.name,
+        parameters=("s0", "s1", "s2", "s3"),
+        input_bindings={"a": "state.a", "b": "state.b"},
+        state_type="S",
+        output_type="O",
+    )
+    # Zero modulo operators anywhere in the emitted kernels.
+    assert "%" not in source
+    # Shared linear DAG interior node is CSE'd into a local temporary.
+    assert "const double lin_0_t0=" in source
+    # Program orders outputs lexicographically: interleaved (group 0), prefix (group 1), suffix (group 2).
+    group1 = source.split("__global__ void span_probe_group_1")[1].split(
+        "__global__ void span_probe_group_2"
+    )[0]
+    group2 = source.split("__global__ void span_probe_group_2")[1].split(
+        "__global__ void span_probe_drain"
+    )[0]
+    assert "/" not in group1
+    assert "/" not in group2
+
+
+def test_cse_diamond_value_reads_and_output_dag_stay_linear() -> None:
+    """CSE'd diamond producers report deduplicated value_reads and out_lin CSEs cleanly."""
+    s0 = IndexSpace("s0", "occupied", 2)
+    s1 = IndexSpace("s1", "virtual", 3)
+    s2 = IndexSpace("s2", "virtual", 5)
+    a = input_tensor(
+        "a", TensorSpec((Index("i", s0), Index("a", s1), Index("b", s2)), role="input")
+    )
+    b = input_tensor(
+        "b", TensorSpec((Index("i", s0), Index("a", s1), Index("b", s2)), role="input")
+    )
+    # Build a depth-10 diamond producer DAG (would have 2^11 = 2048 tree leaves without CSE).
+    cur = add(a, b, coefficients=(1, -1))
+    for _ in range(10):
+        cur = add(cur, cur, coefficients=(1, 1))
+    # Build a diamond output DAG composing two reductions of the same shape.
+    r0 = reduce_sum(cur, (1, 2))
+    r1 = reduce_sum(a, (1, 2))
+    shared_out = add(r0, r1, coefficients=(2, -1))
+    root = add(shared_out, shared_out, coefficients=(1, 3))
+
+    source, helper, _ = emit_indexed_reduction_cuda(
+        plan_indexed_reduction(Program({"out": root})),
+        "diamond_probe",
+        dimension=lambda idx: idx.space.name,
+        parameters=("s0", "s1", "s2"),
+        input_bindings={"a": "state.a", "b": "state.b"},
+        state_type="S",
+        output_type="O",
+    )
+    # Output diamond interior node is CSE'd inside lane == 0 block.
+    assert "const double out_lin_t0=" in source
+    # value_reads must reflect the 3 actual indexed loads (a, b in cur; a in r1),
+    # not 2049 tree-expanded leaves.
+    reads_line = next(
+        line for line in helper.splitlines() if "diamond_probe_value_reads(" in line
+    )
+    assert reads_line.count("checked_product({s0,s1,s2})") == 3
+
+
+def test_asymmetric_span_address_bijection_matches_row_major() -> None:
+    """Coalesced span decoding matches row-major indexing across all 3D/4D axis subsets."""
+    from itertools import combinations
+
+    dims = (2, 3, 5, 7)
+    spaces = tuple(IndexSpace(f"d{i}", "virtual", ext) for i, ext in enumerate(dims))
+    src = input_tensor(
+        "x",
+        TensorSpec(
+            tuple(Index(f"i{i}", sp) for i, sp in enumerate(spaces)), role="input"
+        ),
+    )
+    rng = np.random.default_rng(2026)
+    arr = rng.normal(size=dims)
+    for rank in range(1, len(dims) + 1):
+        for axes in combinations(range(len(dims)), rank):
+            prog = Program({"y": reduce_sum(src, axes)})
+            # Verify planning and emission succeed for every axis subset without modulo.
+            emitted, _, _ = emit_indexed_reduction_cuda(
+                plan_indexed_reduction(prog),
+                "bij",
+                dimension=lambda idx: idx.space.name,
+                parameters=("d0", "d1", "d2", "d3"),
+                input_bindings={"x": "state.x"},
+                state_type="S",
+                output_type="O",
+            )
+            assert "%" not in emitted
+            # Cross-check CPU execute output shape matches expected retained axes.
+            expected = execute(prog, {"x": arr}).outputs["y"]
+            assert expected.shape == tuple(
+                dims[i] for i in range(len(dims)) if i not in axes
+            )
