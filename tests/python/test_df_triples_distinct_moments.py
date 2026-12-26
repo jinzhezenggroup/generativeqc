@@ -48,9 +48,9 @@ def emitted_probe(tmp_path_factory: pytest.TempPathFactory) -> Any:
     ]
     response = response_cuda_source()
     start = response.index("__global__ void gap_response_node_1")
-    end = response.index("  return {n2,n2,n2,n8};\n}", start) + len(
-        "  return {n2,n2,n2,n8};\n}"
-    )
+    end_match = re.search(r"  return \{[^}]+\};\n\}", response[start:])
+    assert end_match is not None
+    end = start + end_match.end()
     # Execute the actual emitted serial response with one host lane. Only the
     # CUDA launch syntax is adapted; guards, arguments and arithmetic stay live.
     gap = re.sub(

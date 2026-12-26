@@ -63,8 +63,7 @@ from generativeqc_compiler.tensor.native_dynamic import (
     emit_independent_cuda,
     emit_required_function,
     execution_nodes,
-    packed_batched_matrix_gemm,
-    packed_matrix_gemm,
+    packed_direct_gemm,
     prepare_production,
     reassociated_independent,
     scaled_bilinear_cpp,
@@ -117,13 +116,14 @@ def _emit_cpu_section(group: str) -> dict[str, object]:
         iteration_bindings = [
             recipe
             for node in iteration_cuda.live_nodes
-            if (
-                recipe := (packed_matrix_gemm(node) or packed_batched_matrix_gemm(node))
-            )
-            is not None
+            if (recipe := packed_direct_gemm(node)) is not None
         ]
         iteration_dimensions = sorted(
-            {dimension for recipe in iteration_bindings for dimension in recipe[2:]}
+            {
+                dimension
+                for recipe in iteration_bindings
+                for dimension in recipe.dimensions
+            }
         )
         return {
             "equation_hash": iteration.provenance["physical_equation"],

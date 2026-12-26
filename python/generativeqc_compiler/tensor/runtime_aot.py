@@ -39,6 +39,7 @@ from .fusion import (
     FusedElementwiseGroup,
     plan_elementwise_fusion,
 )
+from .gemm_lowering import match_direct_gemm
 from .ir import Node, _infer, einsum, transpose
 from .native_arena import SymbolicArenaPlan, plan_symbolic_arena
 from .optimize import prepare_for_backend, rewrite
@@ -279,6 +280,35 @@ def pack_gemm_contractions(program: Program, *, allow_batch: bool = True) -> Pro
         ):
             mapped[node] = current
             continue
+        # Fast path: if operands and output already form a direct or swapped
+        # permuted-group GEMM and neither operand is a foldable transpose,
+        # keep the contraction with zero extra transposes.
+        direct = (
+            match_direct_gemm(contract, ignore_singletons=False, allow_swap=True)
+            if all(inp.op != "transpose" for inp in current.inputs)
+            else None
+        )
+        if direct is not None:
+            if not direct.swapped:
+                mapped[node] = current
+                continue
+            used = sorted(
+                {*contract.a_labels, *contract.b_labels, *contract.output_labels}
+            )
+            if len(used) <= len(ascii_letters):
+                letters = {label: ascii_letters[i] for i, label in enumerate(used)}
+                eq = (
+                    f"{''.join(letters[i] for i in contract.b_labels)},"
+                    f"{''.join(letters[i] for i in contract.a_labels)}"
+                    f"->{''.join(letters[i] for i in contract.output_labels)}"
+                )
+                mapped[node] = einsum(
+                    eq,
+                    current.inputs[1],
+                    current.inputs[0],
+                    coefficient=Fraction(*current.attrs["coefficient"]),
+                )
+                continue
         # When the target output order is (batch, n, m) rather than
         # (batch, m, n), swap the two operands so the GEMM writes directly into
         # (batch, n, m) with zero post-GEMM output transpose.  Because scalar
@@ -628,41 +658,18 @@ def _packed_gemm_recipe(
     contract: GemmContract | None = gemm_contract(node)
     if contract is None or not contract.k_labels:
         return None
-    if contract.output_labels != contract.c_order:
-        return None
-    if (
-        contract.a_labels
-        == contract.batch_labels + contract.m_labels + contract.k_labels
-    ):
-        a_trans = False
-    elif (
-        contract.a_labels
-        == contract.batch_labels + contract.k_labels + contract.m_labels
-    ):
-        a_trans = True
-    else:
-        return None
-    if (
-        contract.b_labels
-        == contract.batch_labels + contract.k_labels + contract.n_labels
-    ):
-        b_trans = False
-    elif (
-        contract.b_labels
-        == contract.batch_labels + contract.n_labels + contract.k_labels
-    ):
-        b_trans = True
-    else:
+    direct = match_direct_gemm(contract, ignore_singletons=False, allow_swap=False)
+    if direct is None:
         return None
     dims = _label_dims(node, shape_spec)
     return _PackedGemmRecipe(
-        a_trans=a_trans,
-        b_trans=b_trans,
-        batch_expr=_prod_expr((dims[i] for i in contract.batch_labels), checked=True),
-        m_expr=_prod_expr((dims[i] for i in contract.m_labels), checked=True),
-        n_expr=_prod_expr((dims[i] for i in contract.n_labels), checked=True),
-        k_expr=_prod_expr((dims[i] for i in contract.k_labels), checked=True),
-        batched=bool(contract.batch_labels),
+        a_trans=direct.left_trans,
+        b_trans=direct.right_trans,
+        batch_expr=_prod_expr((dims[i] for i in direct.batch_order), checked=True),
+        m_expr=_prod_expr((dims[i] for i in direct.left_rows), checked=True),
+        n_expr=_prod_expr((dims[i] for i in direct.right_cols), checked=True),
+        k_expr=_prod_expr((dims[i] for i in direct.k_order), checked=True),
+        batched=bool(direct.batch_order),
         alpha_hex=_fraction_hex(node.attrs["coefficient"]),
     )
 

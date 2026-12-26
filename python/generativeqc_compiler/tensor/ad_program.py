@@ -142,18 +142,38 @@ def _coefficient(pair: typing.Any) -> Fraction:
 
 
 def _scale(node: Node, pair: typing.Any) -> Node:
-    """Exact scalar multiple through a one-operand add node."""
-    return add(node, coefficients=(_coefficient(pair),))
+    """Exact scalar multiple through a one-operand add node, eliding exact 1."""
+    coeff = _coefficient(pair)
+    if coeff == 1:
+        return node
+    return add(node, coefficients=(coeff,))
 
 
-def _combine(terms: typing.Any) -> Node | None:
-    """Exact ordered sum of non-None terms; None means identically zero."""
-    terms = [term for term in terms if term is not None]
-    if not terms:
+def _combine(terms: typing.Any, *, unwrapped: set[Node] | None = None) -> Node | None:
+    """Exact ordered sum of non-None terms; None means identically zero.
+
+    Folds single-operand scaled ``add`` terms directly into the multi-operand
+    linear combination while preserving exact left-to-right summation order.
+    When ``unwrapped`` is provided, folded single-operand ``add`` nodes are
+    recorded so callers can prune them from non-live definition tables.
+    """
+    filtered = [term for term in terms if term is not None]
+    if not filtered:
         return None
-    if len(terms) == 1:
-        return terms[0]
-    return add(*terms, coefficients=(1,) * len(terms))
+    if len(filtered) == 1:
+        return filtered[0]
+    operands: list[Node] = []
+    coefficients: list[Fraction] = []
+    for term in filtered:
+        if term.op == "add" and len(term.inputs) == 1:
+            if unwrapped is not None:
+                unwrapped.add(term)
+            operands.append(term.inputs[0])
+            coefficients.append(_coefficient(term.attrs["coefficients"][0]))
+        else:
+            operands.append(term)
+            coefficients.append(Fraction(1))
+    return add(*operands, coefficients=tuple(coefficients))
 
 
 def _zero_like(node: Node) -> Node:
@@ -307,14 +327,23 @@ def _grouped_einsum_equation(
 def _jvp_graph(node: Node, operand_tangents: typing.Any) -> Node | None:
     """Generate one forward tangent expression, or None for exact zero."""
     if node.op == "add":
-        return _combine(
-            _scale(tangent, coefficient)
+        active_pairs = [
+            (tangent, _coefficient(coefficient))
             for tangent, coefficient in zip(
                 operand_tangents,
                 node.attrs["coefficients"],
                 strict=True,
             )
             if tangent is not None
+        ]
+        if not active_pairs:
+            return None
+        if len(active_pairs) == 1:
+            tangent, coeff = active_pairs[0]
+            return tangent if coeff == 1 else add(tangent, coefficients=(coeff,))
+        return add(
+            *(tangent for tangent, _ in active_pairs),
+            coefficients=tuple(coeff for _, coeff in active_pairs),
         )
     if node.op == "multiply":
         left, right = node.inputs
@@ -461,8 +490,13 @@ def _jvp_graph(node: Node, operand_tangents: typing.Any) -> Node | None:
     if node.op in TRANSCENDENTALS:
         return _transcendental_partial(node, tangent)
     if node.op == "transpose":
-        return transpose(tangent, node.attrs["axes"])
+        axes = node.attrs["axes"]
+        if axes == tuple(range(len(axes))):
+            return tangent
+        return transpose(tangent, axes)
     if node.op == "reshape":
+        if tangent.spec.indices == node.spec.indices:
+            return tangent
         return reshape(tangent, node.spec.indices)
     if node.op == "slice":
         return slice_tensor(tangent, node.attrs["ranges"])
@@ -717,16 +751,29 @@ def _vjp_graph(
         return _vjp_einsum(node, bar, active, max_elements=max_elements)
     if node.op == "transpose":
         inverse = _inverse_permutation(node.attrs["axes"])
+        if inverse == tuple(range(len(inverse))):
+            return [bar]
         return [transpose(bar, inverse)]
     if node.op == "reshape":
-        return [reshape(bar, node.inputs[0].spec.indices)]
+        target_indices = node.inputs[0].spec.indices
+        if bar.spec.indices == target_indices:
+            return [bar]
+        return [reshape(bar, target_indices)]
     if node.op == "concat":
-        return [
-            reshape(slice_tensor(bar, ranges), child.spec.indices) if needed else None
-            for child, ranges, needed in zip(
-                node.inputs, concat_ranges(node), active, strict=True
+        results: list[Node | None] = []
+        for child, ranges, needed in zip(
+            node.inputs, concat_ranges(node), active, strict=True
+        ):
+            if not needed:
+                results.append(None)
+                continue
+            sliced = slice_tensor(bar, ranges)
+            results.append(
+                sliced
+                if sliced.spec.indices == child.spec.indices
+                else reshape(sliced, child.spec.indices)
             )
-        ]
+        return results
     if node.op == "reduce":
         reduced = set(node.attrs["axes"])
         axes = [
@@ -746,6 +793,8 @@ def _vjp_graph(
         summed = bar if not reduced else reduce_sum(bar, reduced)
         order = tuple(sorted(range(len(axes)), key=lambda axis: axes[axis]))
         inverse = _inverse_permutation(order)
+        if inverse == tuple(range(len(inverse))):
+            return [summed]
         return [transpose(summed, inverse)]
     if node.op == "slice":
         return [_slice_vjp_node(node, bar, max_elements=max_elements)]
@@ -1690,8 +1739,8 @@ def transpose_program(
     groups = _input_groups(program)
     roots = (node for name in selected_inputs for node in groups[name])
     relevant = needed & _descendants_of(program, roots)
-    bars: dict[Node, Node | None] = {}
-    cotangent_nodes = []
+    bar_terms: dict[Node, list[Node]] = {}
+    cotangent_nodes: list[Node] = []
     for name, node in selected_outputs.items():
         generated = f"{COTANGENT_PREFIX}{name}"
         if generated in _input_nodes(program) or generated in program.outputs:
@@ -1700,16 +1749,19 @@ def transpose_program(
             )
         cotangent = _derivative_input(node, generated)
         cotangent_nodes.append(cotangent)
-        bars[node] = (
-            cotangent if bars.get(node) is None else _combine([bars[node], cotangent])
-        )
-    generated_nodes = [bar for bar in bars.values() if bar is not None]
+        bar_terms.setdefault(node, []).append(cotangent)
+    generated_nodes: list[Node] = list(cotangent_nodes)
+    unwrapped_adds: set[Node] = set()
     for node in reversed(program.nodes):
         if node not in relevant or node.op in ("input", "constant"):
             continue
-        bar = bars.get(node)
-        if bar is None:
+        terms = bar_terms.get(node)
+        if not terms:
             continue
+        bar = _combine(terms, unwrapped=unwrapped_adds)
+        assert bar is not None
+        if len(terms) > 1:
+            generated_nodes.append(bar)
         active = tuple(operand in relevant for operand in node.inputs)
         if external_where and node.op == "where":
             condition = node.inputs[0]
@@ -1729,11 +1781,7 @@ def transpose_program(
             if contribution is None:
                 continue
             generated_nodes.append(contribution)
-            bars[operand] = (
-                contribution
-                if bars.get(operand) is None
-                else _combine([bars[operand], contribution])
-            )
+            bar_terms.setdefault(operand, []).append(contribution)
     validation = (
         _external_mask_validation(
             [*_external_mask_zero_forward(program), *cotangent_nodes]
@@ -1744,9 +1792,14 @@ def transpose_program(
     derivative_outputs = {}
     output_map = {}
     for name, node in selected_inputs.items():
-        bar = _combine(bars.get(operand) for operand in groups[name])
+        all_terms = [
+            term for operand in groups[name] for term in bar_terms.get(operand, ())
+        ]
+        bar = _combine(all_terms, unwrapped=unwrapped_adds)
         if bar is None:
             bar = _zero_like(node)
+            generated_nodes.append(bar)
+        elif len(all_terms) > 1:
             generated_nodes.append(bar)
         if name in layouts:
             inverse = _inverse_weights_constant(node, layouts[name])
@@ -1767,6 +1820,18 @@ def transpose_program(
         derivative_name = f"{COTANGENT_PREFIX}{name}"
         derivative_outputs[derivative_name] = bar
         output_map[derivative_name] = name
+    if unwrapped_adds:
+        # Prune single-operand scaled adds that `_combine` folded directly into
+        # multi-operand sums unless another kept node or output still uses them.
+        referenced = set(derivative_outputs.values())
+        for gnode in generated_nodes:
+            if gnode not in unwrapped_adds:
+                referenced.update(gnode.inputs)
+        generated_nodes = [
+            gnode
+            for gnode in generated_nodes
+            if gnode not in unwrapped_adds or gnode in referenced
+        ]
     definitions = tuple(dict.fromkeys([*program.nodes, *generated_nodes]))
     generated_program = Program(
         derivative_outputs,

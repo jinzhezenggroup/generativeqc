@@ -50,10 +50,7 @@ from generativeqc_compiler.tensor.native_dynamic import (
     emit_required_function as _required_function,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
-    packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    packed_matrix_gemm as _packed_matrix_gemm,
+    packed_direct_gemm as _packed_direct_gemm,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
     size_expr as _size,
@@ -266,12 +263,9 @@ def header() -> str:
         ]
         packed = matrix_programs()[name]
         gemms = [
-            g
-            for n in packed.live_nodes
-            if (g := _packed_matrix_gemm(n) or _packed_batched_matrix_gemm(n))
-            is not None
+            g for n in packed.live_nodes if (g := _packed_direct_gemm(n)) is not None
         ]
-        dimensions = sorted({dim for g in gemms for dim in g[2:]})
+        dimensions = sorted({dim for g in gemms for dim in g.dimensions})
         lines += [
             f"inline constexpr std::size_t {name}_matrix_operations={sum(n.op != 'input' for n in packed.live_nodes)};",
             _required_function(
@@ -410,7 +404,7 @@ def cuda_header() -> str:
             f'inline constexpr const char* mixed_auxiliary_precision_request_identity="{mixed_schedule.request_identity}";',
             f'inline constexpr const char* mixed_auxiliary_precision_qualification="{DF_LAMBDA_WARMUP_QUALIFICATION}";',
             "inline std::size_t mixed_contraction_host_bytes(std::size_t variants){ return "
-            + f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_matrix_gemm(node) is not None or _packed_batched_matrix_gemm(node) is not None for node in mixed.live_nodes)},variants); }}",
+            + f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_direct_gemm(node) is not None for node in mixed.live_nodes)},variants); }}",
             "void prepare_mixed_contractions(MixedAuxiliaryCudaState&,generativeqc::tensor::CudaContractionContext&,std::size_t batch,std::size_t tail,std::size_t& calls,std::size_t& summands);",
             "MixedAuxiliaryOutputs run_mixed_auxiliary_cuda(MixedAuxiliaryCudaState&);",
             mixed_auxiliary_accumulation()[0] + ";",
@@ -422,7 +416,7 @@ def cuda_header() -> str:
                     if name == "staged_factors" or "parameter_" in name
                     else "  "
                 )
-                + f"bytes+=generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_matrix_gemm(n) is not None or _packed_batched_matrix_gemm(n) is not None for n in p.live_nodes)},"
+                + f"bytes+=generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_direct_gemm(n) is not None for n in p.live_nodes)},"
                 + ("variants" if name in BATCHED_STAGES else "1")
                 + ");"
                 for name in staged_programs()
@@ -431,7 +425,7 @@ def cuda_header() -> str:
             "  return bytes; }",
             "inline std::size_t audit_contraction_host_bytes(std::size_t variants,std::size_t primal_variants){ return "
             + "+".join(
-                f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_matrix_gemm(node) is not None or _packed_batched_matrix_gemm(node) is not None for node in matrix_programs()[name].live_nodes)},"
+                f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_direct_gemm(node) is not None for node in matrix_programs()[name].live_nodes)},"
                 + (
                     "primal_variants"
                     if name == "primal_virtual"
@@ -446,7 +440,7 @@ def cuda_header() -> str:
             "void prepare_audit_contractions(StagedCudaState&,generativeqc::tensor::CudaContractionContext&,std::size_t batch,std::size_t tail,std::size_t primal_batch,std::size_t primal_tail,std::size_t& calls,std::size_t& summands);",
             "inline std::size_t core_reuse_contraction_host_bytes(){ return "
             + "+".join(
-                f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_matrix_gemm(node) is not None for node in nodes)})"
+                f"generativeqc::tensor::PreparedContractions::storage_bytes({sum(_packed_direct_gemm(node) is not None for node in nodes)})"
                 for nodes in (
                     core_reuse_plan().invariant_nodes,
                     core_reuse_plan().dynamic_nodes,

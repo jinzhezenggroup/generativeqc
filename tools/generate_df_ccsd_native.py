@@ -44,10 +44,7 @@ from generativeqc_compiler.tensor.native_dynamic import (
     emit_required_function as _required_function,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
-    packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    packed_matrix_gemm as _packed_matrix_gemm,
+    packed_direct_gemm as _packed_direct_gemm,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
     size_expr as _size,
@@ -189,14 +186,14 @@ def cpu_header() -> str:
         {
             dimension
             for node in packed.live_nodes
-            if (binding := _packed_matrix_gemm(node)) is not None
-            for dimension in binding[2:]
+            if (binding := _packed_direct_gemm(node)) is not None
+            for dimension in binding.dimensions
         }
     )
     lines += [
         f'inline constexpr const char* virtual_replay_hash="{packed.logical_hash}";',
         f"inline constexpr std::size_t virtual_replay_operations={sum(node.op != 'input' for node in packed.live_nodes)};",
-        f"inline constexpr std::size_t virtual_replay_gemms={sum(_packed_matrix_gemm(node) is not None for node in packed.live_nodes)};",
+        f"inline constexpr std::size_t virtual_replay_gemms={sum(_packed_direct_gemm(node) is not None for node in packed.live_nodes)};",
         _required_function(packed, "virtual_replay_arena_elements"),
         contraction_query(packed, "virtual_replay_contraction_terms"),
         "inline bool virtual_replay_dimensions_fit(std::size_t o,std::size_t v) { return "
@@ -213,12 +210,14 @@ def cpu_header() -> str:
         "return total; }",
     ]
     batched = batched_replay_program()
-    bindings = [
-        _packed_matrix_gemm(node) or _packed_batched_matrix_gemm(node)
-        for node in batched.live_nodes
-    ]
+    bindings = [_packed_direct_gemm(node) for node in batched.live_nodes]
     dimensions = sorted(
-        {dimension for binding in bindings if binding for dimension in binding[2:]}
+        {
+            dimension
+            for binding in bindings
+            if binding is not None
+            for dimension in binding.dimensions
+        }
     )
     lines += [
         f'inline constexpr const char* virtual_batch_hash="{batched.logical_hash}";',

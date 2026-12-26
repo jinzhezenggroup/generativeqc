@@ -24,15 +24,15 @@ from generativeqc_compiler.tensor.native_dynamic import (
     fraction_literal as _fraction,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
-    packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    packed_matrix_gemm as _packed_matrix_gemm,
+    packed_direct_gemm as _packed_direct_gemm,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
     prepare_production as _prepare_production,
 )
-from generativeqc_compiler.tensor.native_lowering import contraction_initializer
+from generativeqc_compiler.tensor.native_lowering import (
+    contraction_initializer,
+    projected_contraction_request,
+)
 
 from tools.generate_df_ccsd_hoisted import batched_auxiliary_program, packed_programs
 from tools.generate_df_lambda import matrix_programs
@@ -60,25 +60,22 @@ def test_native_projection_validates_cc_and_rhf_recipes(tmp_path: Path) -> None:
     ):
         adapter = TensorLoweringAdapter(program)
         for node in program.live_nodes:
-            matrix = _packed_matrix_gemm(node)
-            batched = _packed_batched_matrix_gemm(node)
-            if matrix is None and batched is None:
+            direct = _packed_direct_gemm(node)
+            if direct is None:
                 continue
-            if batched is not None:
-                ta, tb, batch, m, n, k = batched
-            else:
-                assert matrix is not None
-                ta, tb, m, n, k = matrix
-                batch = "1"
+            order = (1, 0) if direct.swapped else (0, 1)
             initializer = contraction_initializer(
                 adapter,
                 node,
                 _dim,
-                transpose=(ta, tb),
-                extents=(batch, m, n, k),
+                transpose=(direct.ta, direct.tb),
+                extents=(direct.batch, direct.m, direct.n, direct.k),
                 coefficient=_fraction(node.attrs["coefficient"]),
+                operand_order=order,
             )
-            canonical = adapter.request(node, backend="cuda")
+            canonical = projected_contraction_request(
+                adapter, node, operand_order=order
+            )
             assert canonical.semantic_identity in initializer
             assert canonical.scientific_identity is not None
             assert canonical.scientific_identity in initializer

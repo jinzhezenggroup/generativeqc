@@ -58,10 +58,7 @@ from generativeqc_compiler.tensor.native_dynamic import (
     occupied_pair_declaration as _occupied_pair_declaration,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
-    packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    packed_matrix_gemm as _packed_matrix_gemm,
+    packed_direct_gemm as _packed_direct_gemm,
 )
 from generativeqc_compiler.tensor.native_dynamic import (
     size_expr as _size,
@@ -272,12 +269,8 @@ def cpu_header() -> str:
             {
                 dimension
                 for node in program.live_nodes
-                if (
-                    gemm := _packed_matrix_gemm(node)
-                    or _packed_batched_matrix_gemm(node)
-                )
-                is not None
-                for dimension in gemm[2:]
+                if (gemm := _packed_direct_gemm(node)) is not None
+                for dimension in gemm.dimensions
             }
         )
         lines += [
@@ -349,12 +342,10 @@ def cuda_header() -> str:
     """Borrow the original owner state; additional descriptors are independently optional."""
     single, batched = programs()["auxiliary_packed"], programs()["auxiliary_batched"]
     single_gemms = sum(
-        _packed_matrix_gemm(node) is not None for node in single.live_nodes
+        _packed_direct_gemm(node) is not None for node in single.live_nodes
     )
     batch_gemms = sum(
-        _packed_matrix_gemm(node) is not None
-        or _packed_batched_matrix_gemm(node) is not None
-        for node in batched.live_nodes
+        _packed_direct_gemm(node) is not None for node in batched.live_nodes
     )
     copy_metadata = []
     for name in ("auxiliary_packed", "auxiliary_batched"):

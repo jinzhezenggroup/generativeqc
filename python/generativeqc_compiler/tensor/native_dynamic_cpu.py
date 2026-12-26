@@ -26,6 +26,7 @@ from __future__ import annotations
 import typing
 
 from .cuda_gemm import gemm_contract
+from .gemm_lowering import match_direct_gemm
 from .native_dynamic_common import (
     arena_plan,
     canonical_d2_consumer,
@@ -225,12 +226,26 @@ def _classify_cpu_gemm(
     Returns ``(contract, ta, tb, pack_a, pack_b, swap_output, unpack_c)`` when
     ``node`` is a binary contraction with non-empty ``k_labels`` and at least
     one output/matrix axis (covering GEMM, batched GEMM, and GEMV).
+
+    Uses :func:`match_direct_gemm` first so consistent intra-group label
+    permutations and swapped outputs lower directly to zero-copy BLAS3 GEMMs
+    without packing scratch buffers.
     """
     if node.op != "einsum" or len(node.inputs) != 2:
         return None
     g = gemm_contract(node)
     if g is None or not g.k_labels or (not g.m_labels and not g.n_labels):
         return None
+    direct = match_direct_gemm(g, ignore_singletons=False, allow_swap=True)
+    if direct is not None:
+        if not direct.swapped:
+            return g, direct.ta, direct.tb, False, False, False, False
+        # _emit_cpu_einsum_gemm maps (ta, tb) -> eff_ta = flip(tb), eff_tb = flip(ta)
+        # when swap_output=True; invert that mapping so eff_ta/eff_tb match direct.
+        ta = "T" if direct.tb == "N" else "N"
+        tb = "T" if direct.ta == "N" else "N"
+        return g, ta, tb, False, False, True, False
+
     a_n = g.batch_labels + g.m_labels + g.k_labels
     a_t = g.batch_labels + g.k_labels + g.m_labels
     b_n = g.batch_labels + g.k_labels + g.n_labels
