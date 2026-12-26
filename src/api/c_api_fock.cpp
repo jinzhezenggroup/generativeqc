@@ -729,8 +729,8 @@ extern "C" generativeqc_status generativeqc_rhf_response_resident_upload(
     resident_cuda(cudaMemcpyAsync(resident_slot(owner, slot), values,
                                   owner->dimension * sizeof(double), cudaMemcpyHostToDevice,
                                   owner->stream));
-    owner->h2d_bytes += owner->dimension * sizeof(double);
     resident_sync(owner);
+    owner->h2d_bytes += owner->dimension * sizeof(double);
   });
 #else
   (void)owner;
@@ -749,8 +749,8 @@ extern "C" generativeqc_status generativeqc_rhf_response_resident_download(
     resident_cuda(cudaMemcpyAsync(values, resident_slot(owner, slot),
                                   owner->dimension * sizeof(double), cudaMemcpyDeviceToHost,
                                   owner->stream));
-    owner->d2h_bytes += owner->dimension * sizeof(double);
     resident_sync(owner);
+    owner->d2h_bytes += owner->dimension * sizeof(double);
     for (std::size_t i = 0; i < count; ++i)
       if (!std::isfinite(values[i])) throw std::runtime_error("nonfinite resident RHF vector");
   });
@@ -1099,12 +1099,19 @@ extern "C" generativeqc_status generativeqc_rhf_response_resident_download_recon
     require(density_derivative && energy_weighted_density_derivative && density_count == count &&
                 energy_count == count,
             "resident RHF reconstruction download shape mismatch");
-    resident_cuda(cudaMemcpyAsync(density_derivative, owner->density, count * sizeof(double),
-                                  cudaMemcpyDeviceToHost, owner->stream));
-    resident_cuda(cudaMemcpyAsync(energy_weighted_density_derivative, owner->coulomb,
-                                  count * sizeof(double), cudaMemcpyDeviceToHost, owner->stream));
-    owner->d2h_bytes += 2 * count * sizeof(double);
-    resident_sync(owner);
+    try {
+      resident_cuda(cudaMemcpyAsync(density_derivative, owner->density, count * sizeof(double),
+                                    cudaMemcpyDeviceToHost, owner->stream));
+      resident_cuda(cudaMemcpyAsync(energy_weighted_density_derivative, owner->coulomb,
+                                    count * sizeof(double), cudaMemcpyDeviceToHost, owner->stream));
+      resident_sync(owner);
+      owner->d2h_bytes += 2 * count * sizeof(double);
+    } catch (...) {
+      // Drain the first async D2H transfer before returning so caller-owned
+      // density_derivative cannot be freed or reused while DMA is in flight.
+      (void)cudaStreamSynchronize(owner->stream);
+      throw;
+    }
   });
 #else
   (void)owner;
@@ -1387,8 +1394,8 @@ extern "C" generativeqc_status generativeqc_uhf_response_resident_upload(
     resident_cuda(cudaMemcpyAsync(uhf_resident_slot(owner, slot), values,
                                   owner->dimension * sizeof(double), cudaMemcpyHostToDevice,
                                   owner->stream));
-    owner->h2d_bytes += owner->dimension * sizeof(double);
     uhf_resident_sync(owner);
+    owner->h2d_bytes += owner->dimension * sizeof(double);
   });
 #else
   (void)owner;
@@ -1407,8 +1414,8 @@ extern "C" generativeqc_status generativeqc_uhf_response_resident_download(
     resident_cuda(cudaMemcpyAsync(values, uhf_resident_slot(owner, slot),
                                   owner->dimension * sizeof(double), cudaMemcpyDeviceToHost,
                                   owner->stream));
-    owner->d2h_bytes += owner->dimension * sizeof(double);
     uhf_resident_sync(owner);
+    owner->d2h_bytes += owner->dimension * sizeof(double);
     for (std::size_t i = 0; i < owner->dimension; ++i)
       require(std::isfinite(values[i]), "nonfinite resident UHF vector");
   });
