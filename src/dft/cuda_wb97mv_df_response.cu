@@ -325,28 +325,146 @@ cudaError_t gate(int* status, cudaStream_t stream, const char** detail = nullptr
   }
   return cudaErrorInvalidValue;
 }
-__global__ void symmetric(const double* values, std::size_t extent, std::size_t panels,
-                          std::size_t channels, double absolute, double relative, Check check,
-                          int* status) {
-  if (atomicAdd(status, 0)) return;
-  // Raw A has auxiliary channels inside each AO pair; D has outer spin panels.
-  const auto matrix = extent * extent;
-  for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x;
-       index < panels * matrix * channels;
-       index += static_cast<std::size_t>(blockDim.x) * gridDim.x) {
-    const auto pair = index / channels;
-    const auto transposed =
-        (pair / matrix * matrix + pair % extent * extent + pair % matrix / extent) * channels +
-        index % channels;
-    const auto first = values[index], second = values[transposed];
-    if (!isfinite(first) || !isfinite(second) ||
-        fabs(first - second) > absolute + relative * fmax(fabs(first), fabs(second)))
-      atomicCAS(status, 0, static_cast<int>(check));
+constexpr std::size_t kSymTileDim = 32;
+constexpr std::size_t kSymTileRows = 8;
+
+__device__ __forceinline__ std::size_t lower_triangle_offset(std::size_t r) {
+  return (r & 1u) ? ((r + 1) / 2) * r : (r / 2) * (r + 1);
+}
+
+// Invert packed lower-triangular index (0 <= col <= row) once per block/pair.
+__device__ __forceinline__ void decode_lower_triangle_pair(std::size_t pair_idx, std::size_t& row,
+                                                           std::size_t& col) {
+  std::size_t r = pair_idx < (1ULL << 23)
+                      ? static_cast<std::size_t>(floorf(
+                            0.5f * (sqrtf(8.0f * static_cast<float>(pair_idx) + 1.0f) - 1.0f)))
+                      : static_cast<std::size_t>(
+                            floor(0.5 * (sqrt(8.0 * static_cast<double>(pair_idx) + 1.0) - 1.0)));
+  while (lower_triangle_offset(r) > pair_idx) --r;
+  while (lower_triangle_offset(r + 1) <= pair_idx) ++r;
+  row = r;
+  col = pair_idx - lower_triangle_offset(r);
+}
+
+// Coalesced paired 32x33 padded shared-memory triangular tile audit for square
+// (panels, extent, extent) matrices (channels == 1). Reads each off-diagonal
+// pair once with unit-stride warps and reduces failures per block.
+__global__ void symmetric_matrix_tiled(const double* values, std::size_t extent,
+                                       std::size_t tri_tiles, double absolute, double relative,
+                                       Check check, int* status) {
+  if (*status != 0) return;
+  __shared__ double tile_a[kSymTileDim][kSymTileDim + 1];
+  __shared__ double tile_b[kSymTileDim][kSymTileDim + 1];
+
+  const std::size_t panel = blockIdx.y;
+  const double* panel_ptr = values + panel * (extent * extent);
+  int local_failed = 0;
+
+  for (std::size_t tile_id = blockIdx.x; tile_id < tri_tiles; tile_id += gridDim.x) {
+    std::size_t tb_row = 0;
+    std::size_t tb_col = 0;
+    decode_lower_triangle_pair(tile_id, tb_row, tb_col);
+    const std::size_t r0 = tb_row * kSymTileDim;
+    const std::size_t c0 = tb_col * kSymTileDim;
+
+    if (tb_row == tb_col) {
+      const std::size_t col = c0 + threadIdx.x;
+      for (std::size_t y = threadIdx.y; y < kSymTileDim; y += kSymTileRows) {
+        const std::size_t row = r0 + y;
+        if (row < extent && col < extent) {
+          tile_a[y][threadIdx.x] = panel_ptr[row * extent + col];
+        }
+      }
+      __syncthreads();
+
+      for (std::size_t y = threadIdx.y; y < kSymTileDim; y += kSymTileRows) {
+        const std::size_t row = r0 + y;
+        if (row < extent && col < extent && y <= threadIdx.x) {
+          const double first = tile_a[y][threadIdx.x];
+          const double second = tile_a[threadIdx.x][y];
+          if (!isfinite(first) || !isfinite(second) ||
+              fabs(first - second) > absolute + relative * fmax(fabs(first), fabs(second))) {
+            local_failed = 1;
+          }
+        }
+      }
+      __syncthreads();
+    } else {
+      const std::size_t col_a = c0 + threadIdx.x;
+      const std::size_t col_b = r0 + threadIdx.x;
+      for (std::size_t y = threadIdx.y; y < kSymTileDim; y += kSymTileRows) {
+        const std::size_t row_a = r0 + y;
+        if (row_a < extent && col_a < extent) {
+          tile_a[y][threadIdx.x] = panel_ptr[row_a * extent + col_a];
+        }
+        const std::size_t row_b = c0 + y;
+        if (row_b < extent && col_b < extent) {
+          tile_b[y][threadIdx.x] = panel_ptr[row_b * extent + col_b];
+        }
+      }
+      __syncthreads();
+
+      for (std::size_t y = threadIdx.y; y < kSymTileDim; y += kSymTileRows) {
+        const std::size_t row_a = r0 + y;
+        if (row_a < extent && col_a < extent) {
+          const double first = tile_a[y][threadIdx.x];
+          const double second = tile_b[threadIdx.x][y];
+          if (!isfinite(first) || !isfinite(second) ||
+              fabs(first - second) > absolute + relative * fmax(fabs(first), fabs(second))) {
+            local_failed = 1;
+          }
+        }
+      }
+      __syncthreads();
+    }
+  }
+
+  if (__syncthreads_or(local_failed) && threadIdx.x == 0 && threadIdx.y == 0) {
+    atomicCAS(status, 0, static_cast<int>(check));
+  }
+}
+
+// Pair-major coalesced channel audit for (panels, extent, extent, channels)
+// tensors (channels > 1). Audits each unique lower-triangle pair once with
+// unit-stride channel loads and zero integer divisions in the inner loop.
+__global__ void symmetric_channels_triangle(const double* values, std::size_t extent,
+                                            std::size_t pairs, std::size_t channels,
+                                            double absolute, double relative, Check check,
+                                            int* status) {
+  if (*status != 0) return;
+  const std::size_t panel = blockIdx.y;
+  const double* panel_ptr = values + panel * (extent * extent * channels);
+  int local_failed = 0;
+
+  for (std::size_t pair_idx = blockIdx.x; pair_idx < pairs; pair_idx += gridDim.x) {
+    std::size_t row = 0;
+    std::size_t col = 0;
+    decode_lower_triangle_pair(pair_idx, row, col);
+    const double* row_ptr = panel_ptr + (row * extent + col) * channels;
+    if (row == col) {
+      for (std::size_t p = threadIdx.x; p < channels; p += blockDim.x) {
+        if (!isfinite(row_ptr[p])) local_failed = 1;
+      }
+    } else {
+      const double* col_ptr = panel_ptr + (col * extent + row) * channels;
+      for (std::size_t p = threadIdx.x; p < channels; p += blockDim.x) {
+        const double first = row_ptr[p];
+        const double second = col_ptr[p];
+        if (!isfinite(first) || !isfinite(second) ||
+            fabs(first - second) > absolute + relative * fmax(fabs(first), fabs(second))) {
+          local_failed = 1;
+        }
+      }
+    }
+  }
+
+  if (__syncthreads_or(local_failed) && threadIdx.x == 0) {
+    atomicCAS(status, 0, static_cast<int>(check));
   }
 }
 __global__ void metric_domain(const double* eigenvalues, std::size_t naux, double threshold,
                               bool spectral, int* status) {
-  if (atomicAdd(status, 0)) return;
+  if (*status != 0) return;
   const auto largest = eigenvalues[naux - 1];
   const auto boundary = fmax(1.1 * threshold, 64 * DBL_EPSILON);
   for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < naux;
@@ -387,15 +505,27 @@ __global__ void pack_ao_pair_motion(std::size_t nao, std::size_t naux, std::size
   }
 }
 
-__global__ void expand_ao_pair_motion(std::size_t nao, std::size_t naux, std::size_t count,
+__global__ void expand_ao_pair_motion(std::size_t nao, std::size_t naux, std::size_t pairs,
                                       const double* packed, double* expanded, int* status) {
-  if (atomicAdd(status, 0)) return;
-  for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < count;
-       index += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
-    const auto row = index / naux / nao, column = index / naux % nao;
-    const auto upper = row > column ? row : column, lower = row > column ? column : row;
-    const auto pair = (upper * (upper + 1) / 2 + lower) * naux + index % naux;
-    expanded[index] = packed[pair];
+  if (*status != 0) return;
+  for (std::size_t pair_idx = blockIdx.x; pair_idx < pairs; pair_idx += gridDim.x) {
+    std::size_t row = 0;
+    std::size_t col = 0;
+    decode_lower_triangle_pair(pair_idx, row, col);
+    const std::size_t base_in = pair_idx * naux;
+    const std::size_t base_a = (row * nao + col) * naux;
+    if (row == col) {
+      for (std::size_t p = threadIdx.x; p < naux; p += blockDim.x) {
+        expanded[base_a + p] = packed[base_in + p];
+      }
+    } else {
+      const std::size_t base_b = (col * nao + row) * naux;
+      for (std::size_t p = threadIdx.x; p < naux; p += blockDim.x) {
+        const double v = packed[base_in + p];
+        expanded[base_a + p] = v;
+        expanded[base_b + p] = v;
+      }
+    }
   }
 }
 }  // namespace
@@ -447,10 +577,9 @@ struct CudaWb97mvDfResponse::Impl {
     auto* packed_motion = packed + layout.packed;
     auto* solved = packed_motion + layout.packed;
     auto* workspace = solved + layout.packed;
-    const auto blocks = maps::blocks(layout.raw);
-    pack_ao_pair_motion<<<blocks, 128, 0, source.stream>>>(shape.nao, shape.naux, layout.raw,
-                                                           source.three_center, delta_three_center,
-                                                           packed, packed_motion);
+    pack_ao_pair_motion<<<maps::blocks(layout.raw), 128, 0, source.stream>>>(
+        shape.nao, shape.naux, layout.raw, source.three_center, delta_three_center, packed,
+        packed_motion);
     auto error = cudaGetLastError();
     if (error != cudaSuccess) return error;
     error = maps::launch_packed_spectral_fit_motion(
@@ -459,8 +588,10 @@ struct CudaWb97mvDfResponse::Impl {
     if (error != cudaSuccess) return error;
     // The generated directional map reads dB to completion before publishing
     // dW_A, so its staged three-center output can borrow this buffer as input.
-    expand_ao_pair_motion<<<blocks, 128, 0, source.stream>>>(
-        shape.nao, shape.naux, layout.raw, solved, at(layout.offsets[5]), status());
+    const unsigned threads = shape.naux <= 32u ? 32u : (shape.naux <= 128u ? 128u : 256u);
+    const unsigned blocks = static_cast<unsigned>(std::min<std::size_t>(layout.pairs, 65535u));
+    expand_ao_pair_motion<<<blocks, threads, 0, source.stream>>>(
+        shape.nao, shape.naux, layout.pairs, solved, at(layout.offsets[5]), status());
     return cudaGetLastError();
   }
   cudaError_t spectral_charge_pullback(bool moving, double* output) const {
@@ -492,9 +623,25 @@ struct CudaWb97mvDfResponse::Impl {
   }
   cudaError_t audit(const double* pointer, Check check, std::size_t extent, std::size_t panels = 1,
                     std::size_t channels = 1) const {
-    symmetric<<<maps::blocks(extent * extent * panels * channels), 128, 0, source.stream>>>(
-        pointer, extent, panels, channels, options.symmetry_absolute_tolerance,
-        options.symmetry_relative_tolerance, check, status());
+    if (!extent || !panels || !channels) return cudaSuccess;
+    if (channels == 1) {
+      const std::size_t tiles = (extent + kSymTileDim - 1) / kSymTileDim;
+      const std::size_t tri_tiles = tiles * (tiles + 1) / 2;
+      const dim3 grid(static_cast<unsigned>(std::min<std::size_t>(tri_tiles, 65535u)),
+                      static_cast<unsigned>(panels));
+      const dim3 block(static_cast<unsigned>(kSymTileDim), static_cast<unsigned>(kSymTileRows));
+      symmetric_matrix_tiled<<<grid, block, 0, source.stream>>>(
+          pointer, extent, tri_tiles, options.symmetry_absolute_tolerance,
+          options.symmetry_relative_tolerance, check, status());
+    } else {
+      const std::size_t pairs = extent * (extent + 1) / 2;
+      const unsigned threads = channels <= 32u ? 32u : (channels <= 128u ? 128u : 256u);
+      const dim3 grid(static_cast<unsigned>(std::min<std::size_t>(pairs, 65535u)),
+                      static_cast<unsigned>(panels));
+      symmetric_channels_triangle<<<grid, threads, 0, source.stream>>>(
+          pointer, extent, pairs, channels, options.symmetry_absolute_tolerance,
+          options.symmetry_relative_tolerance, check, status());
+    }
     return cudaGetLastError();
   }
   cudaError_t audit_outputs(bool reference, const char** detail = nullptr,
