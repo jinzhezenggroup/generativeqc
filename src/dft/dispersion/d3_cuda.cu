@@ -14,6 +14,7 @@ struct D3CudaOwner {
   int device_id{-1};
   cudaStream_t stream{};
   std::uint32_t systems{};
+  std::uint32_t max_atoms{};
   std::uint64_t atoms{};
   std::uint32_t* offsets{};
   std::int32_t* atomic_numbers{};
@@ -41,7 +42,49 @@ D3CudaDirectionSource D3Plan::cuda_direction_source() const noexcept {
 namespace {
 
 inline constexpr unsigned kD3CooperativeThreads = 128;
+inline constexpr unsigned kD3AtmThreads = 128;
+inline constexpr unsigned kD3PullbackThreads = 256;
 inline constexpr std::size_t kD3CooperativeMinimumAtoms = 8;
+
+__device__ inline double d3_atomic_add_fp64(double* address, double value) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 600
+  return atomicAdd(address, value);
+#else
+  auto* bits = reinterpret_cast<unsigned long long*>(address);
+  unsigned long long old = *bits;
+  while (true) {
+    const unsigned long long assumed = old;
+    const double current = __longlong_as_double(static_cast<long long>(assumed));
+    old = atomicCAS(bits, assumed,
+                    static_cast<unsigned long long>(__double_as_longlong(current + value)));
+    if (old == assumed) return current;
+  }
+#endif
+}
+
+__device__ inline double d3_warp_reduce_sum(double value) {
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    value += __shfl_down_sync(0xffffffffu, value, offset);
+  }
+  return value;
+}
+
+__device__ inline void d3_record_status(D3Status* statuses, std::uint32_t system, D3Status status) {
+  static_assert(sizeof(D3Status) == sizeof(int));
+  atomicCAS(reinterpret_cast<int*>(statuses + system), static_cast<int>(D3Status::success),
+            static_cast<int>(status));
+}
+
+__device__ inline void d3_unpack_pair(std::uint64_t packed, std::size_t& first,
+                                      std::size_t& second) {
+  std::uint64_t hi =
+      static_cast<std::uint64_t>((1.0 + sqrt(1.0 + 8.0 * static_cast<double>(packed))) * 0.5);
+  while (hi * (hi - 1u) / 2u > packed) --hi;
+  while ((hi + 1u) * hi / 2u <= packed) ++hi;
+  first = static_cast<std::size_t>(hi);
+  second = static_cast<std::size_t>(packed - hi * (hi - 1u) / 2u);
+}
 
 class DeviceScope {
  public:
@@ -148,6 +191,10 @@ __global__ void d3_ragged_kernel(std::uint32_t systems, const std::uint32_t* off
   double* cn = adjoints + atoms;
   const double cn_cutoff =
       parameters.damping == D3Damping::bj ? parameters.bj.cn_cutoff : parameters.zero.cn_cutoff;
+  const double cn_cut2 = cn_cutoff * cn_cutoff;
+  const double pair_cutoff =
+      parameters.damping == D3Damping::bj ? parameters.bj.pair_cutoff : parameters.zero.pair_cutoff;
+  const double pair_cut2 = pair_cutoff * pair_cutoff;
 
   for (std::size_t atom = threadIdx.x; atom < atoms; atom += blockDim.x) {
     if (z[atom] < 1 || z[atom] > 86) {
@@ -168,20 +215,23 @@ __global__ void d3_ragged_kernel(std::uint32_t systems, const std::uint32_t* off
   // eliminates global atomics and gives each logical atom one deterministic
   // owner across ragged systems.
   for (std::size_t atom = threadIdx.x; atom < atoms; atom += blockDim.x) {
+    const double ax = xyz[3 * atom];
+    const double ay = xyz[3 * atom + 1];
+    const double az = xyz[3 * atom + 2];
+    const double r_cov_a = tables.elements[z[atom] - 1].covalent_radius;
     double value = 0.0;
     for (std::size_t other = 0; other < atoms; ++other) {
       if (other == atom) continue;
-      const double dx = xyz[3 * atom] - xyz[3 * other];
-      const double dy = xyz[3 * atom + 1] - xyz[3 * other + 1];
-      const double dz = xyz[3 * atom + 2] - xyz[3 * other + 2];
+      const double dx = ax - xyz[3 * other];
+      const double dy = ay - xyz[3 * other + 1];
+      const double dz = az - xyz[3 * other + 2];
       const double r2 = dx * dx + dy * dy + dz * dz;
       if (!d3_detail::finite(r2) || r2 < 1.0e-12) {
         atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
         continue;
       }
-      if (cn_cutoff > 0.0 && r2 > cn_cutoff * cn_cutoff) continue;
-      const double radius = tables.elements[z[atom] - 1].covalent_radius +
-                            tables.elements[z[other] - 1].covalent_radius;
+      if (cn_cutoff > 0.0 && r2 > cn_cut2) continue;
+      const double radius = r_cov_a + tables.elements[z[other] - 1].covalent_radius;
       double cn_pair[2];
       ::generativeqc::generated::dispersion::d3_coordination<false>(sqrt(r2), radius, cn_pair);
       value += cn_pair[0];
@@ -207,28 +257,48 @@ __global__ void d3_ragged_kernel(std::uint32_t systems, const std::uint32_t* off
   // One logical owner per atom: unique-pair energy uses other < atom while
   // force/adjoint work visits both orientations, avoiding cross-thread writes.
   for (std::size_t atom = threadIdx.x; atom < atoms; atom += blockDim.x) {
+    const double ax = xyz[3 * atom];
+    const double ay = xyz[3 * atom + 1];
+    const double az = xyz[3 * atom + 2];
+    const std::int32_t za = z[atom];
+    const int nref_a = tables.elements[za - 1].reference_count;
+    const double* wa = weights + 7 * atom;
+    const double* da = derivatives + 7 * atom;
     double partial_energy = 0.0;
     double adjoint = 0.0;
     double gx = 0.0, gy = 0.0, gz = 0.0;
     for (std::size_t other = 0; other < atoms; ++other) {
       if (other == atom) continue;
-      const double dx = xyz[3 * atom] - xyz[3 * other];
-      const double dy = xyz[3 * atom + 1] - xyz[3 * other + 1];
-      const double dz = xyz[3 * atom + 2] - xyz[3 * other + 2];
+      const double dx = ax - xyz[3 * other];
+      const double dy = ay - xyz[3 * other + 1];
+      const double dz = az - xyz[3 * other + 2];
       const double r2 = dx * dx + dy * dy + dz * dz;
+      if (pair_cutoff > 0.0 && r2 > pair_cut2) continue;
       D3PairTerm term{};
       if (!d3_pair_term(atom, other, z, r2, parameters, tables, term)) {
         atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
         continue;
       }
       if (!term.included) continue;
-      const auto c = d3_detail::coefficient(atom, other, z, tables, weights, derivatives);
-      if (!d3_detail::finite(c.c6) || !d3_detail::finite(c.first_cn)) {
+      const std::int32_t zb = z[other];
+      const int nref_b = tables.elements[zb - 1].reference_count;
+      const double* wb = weights + 7 * other;
+      double c6 = 0.0;
+      double first_cn = 0.0;
+      for (int i = 0; i < nref_a; ++i) {
+        double sw = 0.0;
+        for (int j = 0; j < nref_b; ++j) {
+          sw += wb[j] * d3_detail::reference_c6(tables, za, zb, i, j);
+        }
+        c6 += wa[i] * sw;
+        first_cn += da[i] * sw;
+      }
+      if (!d3_detail::finite(c6) || !d3_detail::finite(first_cn)) {
         atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
         continue;
       }
       if (other < atom) {
-        const double pair_energy = -c.c6 * term.damping;
+        const double pair_energy = -c6 * term.damping;
         const double next_energy = partial_energy + pair_energy;
         if (!d3_detail::finite(pair_energy) || !d3_detail::finite(next_energy)) {
           atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
@@ -237,8 +307,8 @@ __global__ void d3_ragged_kernel(std::uint32_t systems, const std::uint32_t* off
         partial_energy = next_energy;
       }
       if (gradient) {
-        adjoint += -c.first_cn * term.damping;
-        const double scale = -c.c6 * term.radial_derivative_over_distance;
+        adjoint += -first_cn * term.damping;
+        const double scale = -c6 * term.radial_derivative_over_distance;
         gx += scale * dx;
         gy += scale * dy;
         gz += scale * dz;
@@ -278,20 +348,24 @@ __global__ void d3_ragged_kernel(std::uint32_t systems, const std::uint32_t* off
 
   if (gradient) {
     for (std::size_t atom = threadIdx.x; atom < atoms; atom += blockDim.x) {
+      const double ax = xyz[3 * atom];
+      const double ay = xyz[3 * atom + 1];
+      const double az = xyz[3 * atom + 2];
+      const double r_cov_a = tables.elements[z[atom] - 1].covalent_radius;
+      const double adj_a = adjoints[atom];
       double gx = gradient[3 * atom], gy = gradient[3 * atom + 1], gz = gradient[3 * atom + 2];
       for (std::size_t other = 0; other < atoms; ++other) {
         if (other == atom) continue;
-        const double dx = xyz[3 * atom] - xyz[3 * other];
-        const double dy = xyz[3 * atom + 1] - xyz[3 * other + 1];
-        const double dz = xyz[3 * atom + 2] - xyz[3 * other + 2];
+        const double dx = ax - xyz[3 * other];
+        const double dy = ay - xyz[3 * other + 1];
+        const double dz = az - xyz[3 * other + 2];
         const double r2 = dx * dx + dy * dy + dz * dz;
-        if (cn_cutoff > 0.0 && r2 > cn_cutoff * cn_cutoff) continue;
+        if (cn_cutoff > 0.0 && r2 > cn_cut2) continue;
         const double r = sqrt(r2);
-        const double radius = tables.elements[z[atom] - 1].covalent_radius +
-                              tables.elements[z[other] - 1].covalent_radius;
+        const double radius = r_cov_a + tables.elements[z[other] - 1].covalent_radius;
         double coordination[2];
         ::generativeqc::generated::dispersion::d3_coordination(r, radius, coordination);
-        const double scale = (adjoints[atom] + adjoints[other]) * coordination[1];
+        const double scale = (adj_a + adjoints[other]) * coordination[1];
         gx += scale * dx;
         gy += scale * dy;
         gz += scale * dz;
@@ -309,10 +383,9 @@ __global__ void d3_ragged_kernel(std::uint32_t systems, const std::uint32_t* off
     return;
   }
 
-  // Cooperative atom-centric ATM three-body stage: validates ATM parameters
-  // identically to evaluate_d3_bj_atm, reuses already-computed CN weights when
-  // cn_cutoff matches, eliminates FP64 atomics, and zeroes gradient publication
-  // slots on any failure for transactional isolation.
+  // Prepare ATM stage: validate ATM parameters, refresh CN weights if
+  // atm.cn_cutoff differs from two-body cn_cutoff, and clear adjoints so the
+  // multi-block warp-per-pair ATM kernels can accumulate into them.
   if (parameters.atm_enabled) {
     if (!d3_atm_detail::valid_parameters(parameters.atm)) {
       fail_and_clear(D3Status::invalid_argument);
@@ -321,22 +394,26 @@ __global__ void d3_ragged_kernel(std::uint32_t systems, const std::uint32_t* off
   }
   if (parameters.atm_enabled && parameters.atm.s9 != 0.0 && atoms >= 3) {
     const double atm_cn_cutoff = parameters.atm.cn_cutoff;
+    const double atm_cn_cut2 = atm_cn_cutoff * atm_cn_cutoff;
     if (atm_cn_cutoff != cn_cutoff) {
       for (std::size_t atom = threadIdx.x; atom < atoms; atom += blockDim.x) {
+        const double ax = xyz[3 * atom];
+        const double ay = xyz[3 * atom + 1];
+        const double az = xyz[3 * atom + 2];
+        const double r_cov_a = tables.elements[z[atom] - 1].covalent_radius;
         double value = 0.0;
         for (std::size_t other = 0; other < atoms; ++other) {
           if (other == atom) continue;
-          const double dx = xyz[3 * atom] - xyz[3 * other];
-          const double dy = xyz[3 * atom + 1] - xyz[3 * other + 1];
-          const double dz = xyz[3 * atom + 2] - xyz[3 * other + 2];
+          const double dx = ax - xyz[3 * other];
+          const double dy = ay - xyz[3 * other + 1];
+          const double dz = az - xyz[3 * other + 2];
           const double r2 = dx * dx + dy * dy + dz * dz;
           if (!d3_detail::finite(r2) || r2 < 1.0e-12) {
             atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
             continue;
           }
-          if (atm_cn_cutoff > 0.0 && r2 > atm_cn_cutoff * atm_cn_cutoff) continue;
-          const double radius = tables.elements[z[atom] - 1].covalent_radius +
-                                tables.elements[z[other] - 1].covalent_radius;
+          if (atm_cn_cutoff > 0.0 && r2 > atm_cn_cut2) continue;
+          const double radius = r_cov_a + tables.elements[z[other] - 1].covalent_radius;
           double cn_pair[2];
           ::generativeqc::generated::dispersion::d3_coordination<false>(sqrt(r2), radius, cn_pair);
           value += cn_pair[0];
@@ -357,177 +434,329 @@ __global__ void d3_ragged_kernel(std::uint32_t systems, const std::uint32_t* off
         return;
       }
     }
-
-    const double atm_cut = parameters.atm.atm_cutoff;
-    const double atm_cut2 = atm_cut * atm_cut;
-    const double atm_sw = parameters.atm.atm_switch_width;
-    const double s9 = parameters.atm.s9;
-    for (std::size_t atom = threadIdx.x; atom < atoms; atom += blockDim.x) {
-      double partial_energy = 0.0;
-      double adjoint = 0.0;
-      double gx = 0.0, gy = 0.0, gz = 0.0;
-      // Energy-only only needs ordered triples k < j < atom; gradient needs every
-      // unordered pair {j, k} with j != atom, k != atom to accumulate atom's gradient
-      // and CN adjoint deterministically without cross-thread atomics.
-      const std::size_t j_end = gradient ? atoms : atom;
-      for (std::size_t j = 0; j < j_end; ++j) {
-        if (j == atom) continue;
-        const double xij = xyz[3 * atom] - xyz[3 * j];
-        const double yij = xyz[3 * atom + 1] - xyz[3 * j + 1];
-        const double zij = xyz[3 * atom + 2] - xyz[3 * j + 2];
-        const double a = xij * xij + yij * yij + zij * zij;
-        if (!d3_detail::finite(a) || a < 1.0e-12) {
-          atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
-          continue;
-        }
-        if (atm_cut > 0.0 && a > atm_cut2) continue;
-        const double rij = sqrt(a);
-        double dsij = 0.0;
-        const double sij = d3_detail::smooth_cutoff(rij, atm_cut, atm_sw, dsij);
-        const auto cij = d3_detail::coefficient(atom, j, z, tables, weights, derivatives);
-        const double r0ij =
-            kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[atom], z[j])].vdw_radius;
-
-        for (std::size_t k = 0; k < j; ++k) {
-          if (k == atom) continue;
-          const double xik = xyz[3 * atom] - xyz[3 * k];
-          const double yik = xyz[3 * atom + 1] - xyz[3 * k + 1];
-          const double zik = xyz[3 * atom + 2] - xyz[3 * k + 2];
-          const double xjk = xyz[3 * j] - xyz[3 * k];
-          const double yjk = xyz[3 * j + 1] - xyz[3 * k + 1];
-          const double zjk = xyz[3 * j + 2] - xyz[3 * k + 2];
-          const double b = xik * xik + yik * yik + zik * zik;
-          const double c = xjk * xjk + yjk * yjk + zjk * zjk;
-          if (!d3_detail::finite(b) || !d3_detail::finite(c) || b < 1.0e-12 || c < 1.0e-12) {
-            atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
-            continue;
-          }
-          if (atm_cut > 0.0 && (b > atm_cut2 || c > atm_cut2)) continue;
-
-          const auto cik = d3_detail::coefficient(atom, k, z, tables, weights, derivatives);
-          const auto cjk = d3_detail::coefficient(j, k, z, tables, weights, derivatives);
-          if (!(cij.c6 > 0.0 && cik.c6 > 0.0 && cjk.c6 > 0.0) || !d3_detail::finite(cij.c6) ||
-              !d3_detail::finite(cik.c6) || !d3_detail::finite(cjk.c6)) {
-            atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
-            continue;
-          }
-
-          const double rik = sqrt(b);
-          const double rjk = sqrt(c);
-          double dsik = 0.0, dsjk = 0.0;
-          const double sik = d3_detail::smooth_cutoff(rik, atm_cut, atm_sw, dsik);
-          const double sjk = d3_detail::smooth_cutoff(rjk, atm_cut, atm_sw, dsjk);
-          const double sw = sij * sik * sjk;
-
-          const double r0ik =
-              kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[atom], z[k])].vdw_radius;
-          const double r0jk =
-              kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[j], z[k])].vdw_radius;
-          const double r0 = r0ij * r0ik * r0jk;
-          if (!(r0 > 0.0) || !d3_detail::finite(r0)) {
-            atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
-            continue;
-          }
-
-          double atm[7]{};
-          if (gradient) {
-            ::generativeqc::generated::dispersion::atm(a, b, c, r0, cij.c6, cik.c6, cjk.c6, s9,
-                                                       kD3BjAtmAlpha, atm);
-          } else {
-            ::generativeqc::generated::dispersion::atm<false>(a, b, c, r0, cij.c6, cik.c6, cjk.c6,
-                                                              s9, kD3BjAtmAlpha, atm);
-          }
-          const double de = atm[0] * sw;
-          if (!d3_detail::finite(de)) {
-            atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
-            continue;
-          }
-          if (j < atom) {
-            const double next_energy = partial_energy + de;
-            if (!d3_detail::finite(next_energy)) {
-              atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
-              continue;
-            }
-            partial_energy = next_energy;
-          }
-          if (gradient) {
-            adjoint += sw * (atm[4] * cij.first_cn + atm[5] * cik.first_cn);
-            double switched[4];
-            ::generativeqc::generated::dispersion::atm_switch(atm[0], atm[1], atm[2], atm[3], sij,
-                                                              sik, sjk, dsij, dsik, dsjk, rij, rik,
-                                                              rjk, switched);
-            gx += switched[1] * xij + switched[2] * xik;
-            gy += switched[1] * yij + switched[2] * yik;
-            gz += switched[1] * zij + switched[2] * zik;
-          }
-        }
-      }
-      cn[atom] = partial_energy;
-      if (gradient) {
-        adjoints[atom] = adjoint;
-        gradient[3 * atom] += gx;
-        gradient[3 * atom + 1] += gy;
-        gradient[3 * atom + 2] += gz;
-      }
-    }
+    for (std::size_t atom = threadIdx.x; atom < atoms; atom += blockDim.x) adjoints[atom] = 0.0;
     __syncthreads();
-    if (failure != 0) {
-      fail_and_clear(static_cast<D3Status>(failure));
-      return;
-    }
-
-    if (threadIdx.x == 0) {
-      double energy = energies[system];
-      for (std::size_t atom = 0; atom < atoms; ++atom) {
-        const double next_energy = energy + cn[atom];
-        if (!d3_detail::finite(cn[atom]) || !d3_detail::finite(next_energy)) {
-          failure = static_cast<int>(D3Status::numerical_failure);
-          break;
-        }
-        energy = next_energy;
-      }
-      energies[system] = failure == 0 ? energy : 0.0;
-    }
-    __syncthreads();
-    if (failure != 0) {
-      fail_and_clear(static_cast<D3Status>(failure));
-      return;
-    }
-
-    if (gradient) {
-      for (std::size_t atom = threadIdx.x; atom < atoms; atom += blockDim.x) {
-        double gx = gradient[3 * atom], gy = gradient[3 * atom + 1], gz = gradient[3 * atom + 2];
-        for (std::size_t other = 0; other < atoms; ++other) {
-          if (other == atom) continue;
-          const double dx = xyz[3 * atom] - xyz[3 * other];
-          const double dy = xyz[3 * atom + 1] - xyz[3 * other + 1];
-          const double dz = xyz[3 * atom + 2] - xyz[3 * other + 2];
-          const double r2 = dx * dx + dy * dy + dz * dz;
-          if (atm_cn_cutoff > 0.0 && r2 > atm_cn_cutoff * atm_cn_cutoff) continue;
-          const double r = sqrt(r2);
-          const double radius = tables.elements[z[atom] - 1].covalent_radius +
-                                tables.elements[z[other] - 1].covalent_radius;
-          double coordination[2];
-          ::generativeqc::generated::dispersion::d3_coordination(r, radius, coordination);
-          const double scale = (adjoints[atom] + adjoints[other]) * coordination[1];
-          gx += scale * dx;
-          gy += scale * dy;
-          gz += scale * dz;
-        }
-        gradient[3 * atom] = gx;
-        gradient[3 * atom + 1] = gy;
-        gradient[3 * atom + 2] = gz;
-        if (!d3_detail::finite(gx) || !d3_detail::finite(gy) || !d3_detail::finite(gz))
-          atomicMax(&failure, static_cast<int>(D3Status::numerical_failure));
-      }
-      __syncthreads();
-    }
-    if (failure != 0) {
-      fail_and_clear(static_cast<D3Status>(failure));
-      return;
-    }
   }
   if (threadIdx.x == 0) statuses[system] = D3Status::success;
+}
+
+/** Multi-block warp-per-pair D3-ATM kernel: distributes ordered pairs
+ * `(first, second)` across `(blockIdx.y, threadIdx.x >> 5)` without block
+ * barriers, evaluating each unique triple `third < second < first` once (3x
+ * fewer evaluations in gradient mode and full multi-SM scaling for single
+ * large molecules). Systems with fewer than kD3CooperativeMinimumAtoms were
+ * already completed by evaluate_d3_model inside d3_ragged_kernel. */
+__global__ void __launch_bounds__(kD3AtmThreads, 4)
+    d3_atm_pairs_kernel(std::uint32_t systems, const std::uint32_t* offsets,
+                        const std::int32_t* atomic_numbers, const double* coordinates,
+                        const std::uint8_t* active, const std::uint8_t* want_gradient,
+                        D3ModelParameters parameters, D3Tables tables, double* workspace,
+                        D3Status* statuses, double* energies, double* gradients) {
+  const auto system = static_cast<std::uint32_t>(blockIdx.x);
+  if (system >= systems || !active[system] || statuses[system] != D3Status::success) return;
+  const std::size_t begin = offsets[system];
+  const std::size_t end = offsets[system + 1];
+  const std::size_t atoms = end - begin;
+  if (atoms < kD3CooperativeMinimumAtoms || atoms < 3) return;
+
+  const auto* z = atomic_numbers + begin;
+  const auto* xyz = coordinates + 3 * begin;
+  double* system_workspace = workspace + 16 * begin;
+  const double* weights = system_workspace;
+  const double* derivatives = weights + 7 * atoms;
+  double* adjoints = system_workspace + 14 * atoms;
+  double* gradient = want_gradient[system] ? gradients + 3 * begin : nullptr;
+
+  constexpr std::uint64_t kWarpsPerBlock = kD3AtmThreads / 32u;
+  const unsigned lane = threadIdx.x & 31u;
+  const std::uint64_t global_warp =
+      static_cast<std::uint64_t>(blockIdx.y) * kWarpsPerBlock + (threadIdx.x >> 5);
+  const std::uint64_t warp_stride = static_cast<std::uint64_t>(gridDim.y) * kWarpsPerBlock;
+
+  const double atm_cut = parameters.atm.atm_cutoff;
+  const double atm_cut2 = atm_cut * atm_cut;
+  const double atm_sw = parameters.atm.atm_switch_width;
+  const double s9 = parameters.atm.s9;
+  const std::uint64_t pair_count =
+      static_cast<std::uint64_t>(atoms) * static_cast<std::uint64_t>(atoms - 1) / 2u;
+
+  double thread_energy = 0.0;
+  for (std::uint64_t packed = global_warp; packed < pair_count; packed += warp_stride) {
+    std::size_t i = 0;
+    std::size_t j = 0;
+    d3_unpack_pair(packed, i, j);
+    if (j == 0) continue;
+
+    const double xi = xyz[3 * i];
+    const double yi = xyz[3 * i + 1];
+    const double zi_coord = xyz[3 * i + 2];
+    const double xj = xyz[3 * j];
+    const double yj = xyz[3 * j + 1];
+    const double zj_coord = xyz[3 * j + 2];
+    const double xij = xi - xj;
+    const double yij = yi - yj;
+    const double zij = zi_coord - zj_coord;
+    const double a = xij * xij + yij * yij + zij * zij;
+    if (!d3_detail::finite(a) || a < 1.0e-12) {
+      d3_record_status(statuses, system, D3Status::numerical_failure);
+      continue;
+    }
+    if (atm_cut > 0.0 && a > atm_cut2) continue;
+
+    const double rij = sqrt(a);
+    double dsij = 0.0;
+    const double sij = d3_detail::smooth_cutoff(rij, atm_cut, atm_sw, dsij);
+    const std::int32_t zi = z[i];
+    const std::int32_t zj = z[j];
+    const int nref_i = tables.elements[zi - 1].reference_count;
+    const int nref_j = tables.elements[zj - 1].reference_count;
+    const double* wi = weights + 7 * i;
+    const double* di = derivatives + 7 * i;
+    const double* wj = weights + 7 * j;
+    const double* dj = derivatives + 7 * j;
+    double cij_c6 = 0.0, cij_ci = 0.0, cij_cj = 0.0;
+    for (int rj = 0; rj < nref_j; ++rj) {
+      double sw = 0.0, sdi = 0.0;
+      for (int ri = 0; ri < nref_i; ++ri) {
+        const double ref = d3_detail::reference_c6(tables, zi, zj, ri, rj);
+        sw += wi[ri] * ref;
+        sdi += di[ri] * ref;
+      }
+      cij_c6 += wj[rj] * sw;
+      cij_ci += wj[rj] * sdi;
+      cij_cj += dj[rj] * sw;
+    }
+    const double r0ij = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(zi, zj)].vdw_radius;
+
+    double gix = 0.0, giy = 0.0, giz = 0.0;
+    double gjx = 0.0, gjy = 0.0, gjz = 0.0;
+    double adji = 0.0, adjj = 0.0;
+    const std::size_t shift = static_cast<std::size_t>((global_warp * 7u) % j);
+    for (std::size_t idx = lane; idx < j; idx += 32u) {
+      std::size_t k = idx + shift;
+      if (k >= j) k -= j;
+      const double xk = xyz[3 * k];
+      const double yk = xyz[3 * k + 1];
+      const double zk_coord = xyz[3 * k + 2];
+      const double xik = xi - xk;
+      const double yik = yi - yk;
+      const double zik = zi_coord - zk_coord;
+      const double xjk = xj - xk;
+      const double yjk = yj - yk;
+      const double zjk = zj_coord - zk_coord;
+      const double b = xik * xik + yik * yik + zik * zik;
+      const double c = xjk * xjk + yjk * yjk + zjk * zjk;
+      if (!d3_detail::finite(b) || !d3_detail::finite(c) || b < 1.0e-12 || c < 1.0e-12) {
+        d3_record_status(statuses, system, D3Status::numerical_failure);
+        continue;
+      }
+      if (atm_cut > 0.0 && (b > atm_cut2 || c > atm_cut2)) continue;
+
+      const std::int32_t zk = z[k];
+      const int nref_k = tables.elements[zk - 1].reference_count;
+      const double* wk = weights + 7 * k;
+      const double* dk = derivatives + 7 * k;
+      double cik_c6 = 0.0, cik_ci = 0.0, cik_ck = 0.0;
+      double cjk_c6 = 0.0, cjk_cj = 0.0, cjk_ck = 0.0;
+      for (int rk = 0; rk < nref_k; ++rk) {
+        const double wkr = wk[rk];
+        const double dkr = dk[rk];
+        double siw = 0.0, sidi = 0.0;
+        for (int ri = 0; ri < nref_i; ++ri) {
+          const double ref = d3_detail::reference_c6(tables, zi, zk, ri, rk);
+          siw += wi[ri] * ref;
+          sidi += di[ri] * ref;
+        }
+        cik_c6 += wkr * siw;
+        cik_ci += wkr * sidi;
+        cik_ck += dkr * siw;
+
+        double sjw = 0.0, sjdj = 0.0;
+        for (int rj = 0; rj < nref_j; ++rj) {
+          const double ref = d3_detail::reference_c6(tables, zj, zk, rj, rk);
+          sjw += wj[rj] * ref;
+          sjdj += dj[rj] * ref;
+        }
+        cjk_c6 += wkr * sjw;
+        cjk_cj += wkr * sjdj;
+        cjk_ck += dkr * sjw;
+      }
+      if (!(cij_c6 > 0.0 && cik_c6 > 0.0 && cjk_c6 > 0.0) || !d3_detail::finite(cij_c6) ||
+          !d3_detail::finite(cik_c6) || !d3_detail::finite(cjk_c6)) {
+        d3_record_status(statuses, system, D3Status::numerical_failure);
+        continue;
+      }
+
+      const double rik = sqrt(b);
+      const double rjk = sqrt(c);
+      double dsik = 0.0, dsjk = 0.0;
+      const double sik = d3_detail::smooth_cutoff(rik, atm_cut, atm_sw, dsik);
+      const double sjk = d3_detail::smooth_cutoff(rjk, atm_cut, atm_sw, dsjk);
+      const double sw = sij * sik * sjk;
+
+      const double r0ik = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(zi, zk)].vdw_radius;
+      const double r0jk = kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(zj, zk)].vdw_radius;
+      const double r0 = r0ij * r0ik * r0jk;
+      if (!(r0 > 0.0) || !d3_detail::finite(r0)) {
+        d3_record_status(statuses, system, D3Status::numerical_failure);
+        continue;
+      }
+
+      double atm[7]{};
+      if (gradient) {
+        ::generativeqc::generated::dispersion::atm(a, b, c, r0, cij_c6, cik_c6, cjk_c6, s9,
+                                                   kD3BjAtmAlpha, atm);
+      } else {
+        ::generativeqc::generated::dispersion::atm<false>(a, b, c, r0, cij_c6, cik_c6, cjk_c6, s9,
+                                                          kD3BjAtmAlpha, atm);
+      }
+      const double de = atm[0] * sw;
+      if (!d3_detail::finite(de)) {
+        d3_record_status(statuses, system, D3Status::numerical_failure);
+        continue;
+      }
+      thread_energy += de;
+
+      if (gradient) {
+        adji += sw * (atm[4] * cij_ci + atm[5] * cik_ci);
+        adjj += sw * (atm[4] * cij_cj + atm[6] * cjk_cj);
+        const double adjk = sw * (atm[5] * cik_ck + atm[6] * cjk_ck);
+        double switched[4];
+        ::generativeqc::generated::dispersion::atm_switch(atm[0], atm[1], atm[2], atm[3], sij, sik,
+                                                          sjk, dsij, dsik, dsjk, rij, rik, rjk,
+                                                          switched);
+        gix += switched[1] * xij + switched[2] * xik;
+        giy += switched[1] * yij + switched[2] * yik;
+        giz += switched[1] * zij + switched[2] * zik;
+        gjx += -switched[1] * xij + switched[3] * xjk;
+        gjy += -switched[1] * yij + switched[3] * yjk;
+        gjz += -switched[1] * zij + switched[3] * zjk;
+        d3_atomic_add_fp64(gradient + 3 * k + 0, -switched[2] * xik - switched[3] * xjk);
+        d3_atomic_add_fp64(gradient + 3 * k + 1, -switched[2] * yik - switched[3] * yjk);
+        d3_atomic_add_fp64(gradient + 3 * k + 2, -switched[2] * zik - switched[3] * zjk);
+        d3_atomic_add_fp64(adjoints + k, adjk);
+      }
+    }
+    if (gradient) {
+      gix = d3_warp_reduce_sum(gix);
+      giy = d3_warp_reduce_sum(giy);
+      giz = d3_warp_reduce_sum(giz);
+      gjx = d3_warp_reduce_sum(gjx);
+      gjy = d3_warp_reduce_sum(gjy);
+      gjz = d3_warp_reduce_sum(gjz);
+      adji = d3_warp_reduce_sum(adji);
+      adjj = d3_warp_reduce_sum(adjj);
+      if (lane == 0u) {
+        if (gix != 0.0) d3_atomic_add_fp64(gradient + 3 * i + 0, gix);
+        if (giy != 0.0) d3_atomic_add_fp64(gradient + 3 * i + 1, giy);
+        if (giz != 0.0) d3_atomic_add_fp64(gradient + 3 * i + 2, giz);
+        if (gjx != 0.0) d3_atomic_add_fp64(gradient + 3 * j + 0, gjx);
+        if (gjy != 0.0) d3_atomic_add_fp64(gradient + 3 * j + 1, gjy);
+        if (gjz != 0.0) d3_atomic_add_fp64(gradient + 3 * j + 2, gjz);
+        if (adji != 0.0) d3_atomic_add_fp64(adjoints + i, adji);
+        if (adjj != 0.0) d3_atomic_add_fp64(adjoints + j, adjj);
+      }
+    }
+  }
+  const double warp_energy = d3_warp_reduce_sum(thread_energy);
+  if (lane == 0u && warp_energy != 0.0) d3_atomic_add_fp64(energies + system, warp_energy);
+}
+
+/** Multi-block warp-per-atom D3-ATM coordination-number pullback kernel. */
+__global__ void d3_atm_cn_pullback_kernel(std::uint32_t systems, const std::uint32_t* offsets,
+                                          const std::int32_t* atomic_numbers,
+                                          const double* coordinates, const std::uint8_t* active,
+                                          const std::uint8_t* want_gradient,
+                                          D3ModelParameters parameters, D3Tables tables,
+                                          double* workspace, D3Status* statuses,
+                                          double* gradients) {
+  const auto system = static_cast<std::uint32_t>(blockIdx.x);
+  if (system >= systems || !active[system] || !want_gradient[system] ||
+      statuses[system] != D3Status::success)
+    return;
+  const std::size_t begin = offsets[system];
+  const std::size_t end = offsets[system + 1];
+  const std::size_t atoms = end - begin;
+  if (atoms < kD3CooperativeMinimumAtoms || atoms < 3) return;
+
+  const auto* z = atomic_numbers + begin;
+  const auto* xyz = coordinates + 3 * begin;
+  const double* adjoints = workspace + 16 * begin + 14 * atoms;
+  double* gradient = gradients + 3 * begin;
+
+  constexpr std::size_t kWarpsPerBlock = kD3PullbackThreads / 32u;
+  const std::size_t lane = threadIdx.x & 31u;
+  const std::size_t global_warp =
+      static_cast<std::size_t>(blockIdx.y) * kWarpsPerBlock + (threadIdx.x >> 5);
+  const std::size_t warp_stride = static_cast<std::size_t>(gridDim.y) * kWarpsPerBlock;
+
+  const double atm_cn_cutoff = parameters.atm.cn_cutoff;
+  const double atm_cn_cut2 = atm_cn_cutoff * atm_cn_cutoff;
+  for (std::size_t atom = global_warp; atom < atoms; atom += warp_stride) {
+    const double ax = xyz[3 * atom];
+    const double ay = xyz[3 * atom + 1];
+    const double az = xyz[3 * atom + 2];
+    const double r_cov_a = tables.elements[z[atom] - 1].covalent_radius;
+    const double adj_a = adjoints[atom];
+    double gx = 0.0, gy = 0.0, gz = 0.0;
+    for (std::size_t other = lane; other < atoms; other += 32u) {
+      if (other == atom) continue;
+      const double dx = ax - xyz[3 * other];
+      const double dy = ay - xyz[3 * other + 1];
+      const double dz = az - xyz[3 * other + 2];
+      const double r2 = dx * dx + dy * dy + dz * dz;
+      if (atm_cn_cutoff > 0.0 && r2 > atm_cn_cut2) continue;
+      const double r = sqrt(r2);
+      const double radius = r_cov_a + tables.elements[z[other] - 1].covalent_radius;
+      double coordination[2];
+      ::generativeqc::generated::dispersion::d3_coordination(r, radius, coordination);
+      const double scale = (adj_a + adjoints[other]) * coordination[1];
+      gx += scale * dx;
+      gy += scale * dy;
+      gz += scale * dz;
+    }
+    gx = d3_warp_reduce_sum(gx);
+    gy = d3_warp_reduce_sum(gy);
+    gz = d3_warp_reduce_sum(gz);
+    if (lane == 0u) {
+      gradient[3 * atom] += gx;
+      gradient[3 * atom + 1] += gy;
+      gradient[3 * atom + 2] += gz;
+    }
+  }
+}
+
+/** Transactional post-ATM finiteness check and failure-slot clearing. */
+__global__ void d3_atm_finalize_kernel(std::uint32_t systems, const std::uint32_t* offsets,
+                                       const std::uint8_t* active,
+                                       const std::uint8_t* want_gradient, D3Status* statuses,
+                                       double* energies, double* gradients) {
+  const auto system = static_cast<std::uint32_t>(blockIdx.x);
+  if (system >= systems || !active[system]) return;
+  const std::size_t begin = offsets[system];
+  const std::size_t end = offsets[system + 1];
+  const std::size_t atoms = end - begin;
+  if (atoms < kD3CooperativeMinimumAtoms || atoms < 3) return;
+  double* gradient = want_gradient[system] ? gradients + 3 * begin : nullptr;
+
+  if (statuses[system] == D3Status::success) {
+    if (threadIdx.x == 0 && !d3_detail::finite(energies[system]))
+      d3_record_status(statuses, system, D3Status::numerical_failure);
+    if (gradient) {
+      for (std::size_t q = threadIdx.x; q < 3 * atoms; q += blockDim.x) {
+        if (!d3_detail::finite(gradient[q]))
+          d3_record_status(statuses, system, D3Status::numerical_failure);
+      }
+    }
+  }
+  __syncthreads();
+
+  if (statuses[system] != D3Status::success) {
+    if (threadIdx.x == 0) energies[system] = 0.0;
+    if (gradient) {
+      for (std::size_t q = threadIdx.x; q < 3 * atoms; q += blockDim.x) gradient[q] = 0.0;
+    }
+  }
 }
 
 }  // namespace
@@ -550,6 +779,11 @@ D3CudaOwner* create_d3_cuda_owner(int device_id, std::span<const std::uint32_t> 
   owner->device_id = device_id;
   owner->systems = static_cast<std::uint32_t>(offsets.size() - 1);
   owner->atoms = atomic_numbers.size();
+  std::uint32_t max_atoms = 0;
+  for (std::size_t s = 0; s + 1 < offsets.size(); ++s) {
+    max_atoms = std::max<std::uint32_t>(max_atoms, offsets[s + 1] - offsets[s]);
+  }
+  owner->max_atoms = max_atoms;
 
   auto error = cudaStreamCreateWithFlags(&owner->stream, cudaStreamNonBlocking);
   if (error != cudaSuccess) {
@@ -677,6 +911,54 @@ generativeqc_status execute_d3_cuda(D3CudaOwner* owner, const D3ModelParameters&
       owner->gradients);
   auto error = cudaGetLastError();
   if (error != cudaSuccess) return cuda_failure(error, "launch D3 ragged CUDA kernel", detail);
+
+  if (parameters.atm_enabled && parameters.atm.s9 != 0.0 &&
+      owner->max_atoms >= kD3CooperativeMinimumAtoms &&
+      d3_atm_detail::valid_parameters(parameters.atm)) {
+    const std::uint64_t max_pairs =
+        static_cast<std::uint64_t>(owner->max_atoms) * (owner->max_atoms - 1u) / 2u;
+    constexpr std::uint64_t kAtmWarpsPerBlock = kD3AtmThreads / 32u;
+    const std::uint64_t pair_blocks = (max_pairs + kAtmWarpsPerBlock - 1u) / kAtmWarpsPerBlock;
+    const std::uint32_t atm_blocks =
+        owner->systems >= 512u
+            ? 1u
+            : static_cast<std::uint32_t>(std::max<std::uint64_t>(
+                  1u, std::min<std::uint64_t>(pair_blocks, 1024u / owner->systems)));
+    const dim3 atm_grid(owner->systems, atm_blocks, 1u);
+    d3_atm_pairs_kernel<<<atm_grid, kD3AtmThreads, 0, owner->stream>>>(
+        owner->systems, owner->offsets, owner->atomic_numbers, owner->coordinates, owner->active,
+        owner->want_gradient, parameters, tables, owner->workspace, owner->statuses,
+        owner->energies, owner->gradients);
+    error = cudaGetLastError();
+    if (error != cudaSuccess) return cuda_failure(error, "launch D3 ATM CUDA kernel", detail);
+
+    if (std::any_of(want_gradient.begin(), want_gradient.end(),
+                    [](std::uint8_t value) { return value != 0; })) {
+      constexpr std::uint64_t kPullbackWarps = kD3PullbackThreads / 32u;
+      const std::uint64_t atom_warp_blocks =
+          (owner->max_atoms + kPullbackWarps - 1u) / kPullbackWarps;
+      const std::uint32_t pullback_blocks =
+          owner->systems >= 256u
+              ? 1u
+              : static_cast<std::uint32_t>(std::max<std::uint64_t>(
+                    1u, std::min<std::uint64_t>(atom_warp_blocks, 512u / owner->systems)));
+      const dim3 pullback_grid(owner->systems, pullback_blocks, 1u);
+      d3_atm_cn_pullback_kernel<<<pullback_grid, kD3PullbackThreads, 0, owner->stream>>>(
+          owner->systems, owner->offsets, owner->atomic_numbers, owner->coordinates, owner->active,
+          owner->want_gradient, parameters, tables, owner->workspace, owner->statuses,
+          owner->gradients);
+      error = cudaGetLastError();
+      if (error != cudaSuccess)
+        return cuda_failure(error, "launch D3 ATM pullback CUDA kernel", detail);
+    }
+
+    d3_atm_finalize_kernel<<<owner->systems, kD3CooperativeThreads, 0, owner->stream>>>(
+        owner->systems, owner->offsets, owner->active, owner->want_gradient, owner->statuses,
+        owner->energies, owner->gradients);
+    error = cudaGetLastError();
+    if (error != cudaSuccess)
+      return cuda_failure(error, "launch D3 ATM finalize CUDA kernel", detail);
+  }
 
   auto copy_d2h = [&](void* destination, const void* source, std::size_t bytes,
                       const char* action) -> generativeqc_status {
