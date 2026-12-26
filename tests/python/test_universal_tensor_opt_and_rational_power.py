@@ -304,6 +304,7 @@ def test_webgpu_emitter_rational_power_lowering() -> None:
         Fraction(-3, 2),
         Fraction(-1, 2),
         Fraction(2, 1),
+        Fraction(-2, 1),
         Fraction(3, 4),
         Fraction(-1, 4),
     ]
@@ -318,6 +319,11 @@ def test_webgpu_emitter_rational_power_lowering() -> None:
     assert wgsl_src.count("safe_pow_f32(") == 1
     assert "inverseSqrt(" in wgsl_src
     assert "sqrt(" in wgsl_src
+    # Positive fractional uses max(x, 0.0); negative fractional uses max(x, 1.0e-30);
+    # negative integer uses safe_div_f32 without 1.0e-30 clamping.
+    assert "max(x, 0.0)" in wgsl_src
+    assert "max(x, 1.0e-30)" in wgsl_src
+    assert "safe_div_f32(1.0, x)" in wgsl_src
 
     fb_plan = plan_cuda(
         Program({"p3": power(x, Fraction(1, 3))}),
@@ -374,8 +380,10 @@ def test_coalesce_transpose_drops_unit_axes_and_unlocks_tiled_kernels() -> None:
     assert "tiled_transpose_2d<double>" in cpu_src
 
 
-def test_optimize_unit_axis_transpose_and_double_logical_not() -> None:
-    """Verify unit-axis-only transposes lower to reshape and double logical_not cancels."""
+def test_optimize_preserves_unit_transpose_and_identity_structure_and_folds_not() -> (
+    None
+):
+    """Verify unit-axis transpose and structured identity survive optimize, while double logical_not cancels."""
     from generativeqc_compiler.tensor import logical_not
 
     s_b = IndexSpace("b", "batch", 3)
@@ -389,20 +397,30 @@ def test_optimize_unit_axis_transpose_and_double_logical_not() -> None:
             role="input",
         ),
     )
-    # Non-unit axes (0, 2) stay in ascending order -> lowers to zero-copy reshape.
+    # Unit-axis transposes MUST stay `transpose` in backend-agnostic optimize()
+    # because dynamic-shape backends trace with representative extent 1.
     prog = Program({"y": transpose(x, (0, 2, 1))})
     opt = optimize(prog)
-    assert all(n.op != "transpose" for n in opt.live_nodes)
-    assert any(n.op == "reshape" for n in opt.live_nodes)
+    assert any(n.op == "transpose" for n in opt.live_nodes)
     arr = np.arange(15, dtype=np.float64).reshape(3, 1, 5)
     np.testing.assert_array_equal(
         execute(opt, {"x": arr}).outputs["y"], execute(prog, {"x": arr}).outputs["y"]
     )
 
-    # Real permutation of non-unit axes (2, 0) must stay a transpose.
-    prog_real = Program({"y": transpose(x, (2, 1, 0))})
-    opt_real = optimize(prog_real)
-    assert any(n.op == "transpose" for n in opt_real.live_nodes)
+    # Representative 1x1 `structure="identity"` constant expands to I_NxN at runtime
+    # and must NOT be treated as a uniform scalar 1 by multiply/divide identities.
+    s_id = IndexSpace("d", "ao", 1)
+    i1 = Index("i1", s_id)
+    i2 = Index("i2", s_id)
+    eye_1x1 = constant(
+        (Fraction(1),),
+        TensorSpec((i1, i2), dtype="float64", role="constant"),
+        structure="identity",
+    )
+    mat = input_tensor("m", TensorSpec((i1, i2), dtype="float64", role="input"))
+    id_prog = Program({"out": multiply(mat, eye_1x1)})
+    id_opt = optimize(id_prog)
+    assert any(n.op == "multiply" for n in id_opt.live_nodes)
 
     # Double logical_not cancels cleanly.
     mask = input_tensor("m", TensorSpec((Index("n", s_n),), dtype="bool", role="input"))

@@ -195,12 +195,17 @@ def pack_arena_intervals(
         raise ValueError(
             f"arena alignment must be a positive power of two, got {alignment!r}"
         )
-    if base_offset < 0 or base_offset % alignment != 0:
+    if type(base_offset) is not int or base_offset < 0 or base_offset % alignment != 0:
         raise ValueError(
             f"arena base_offset must be non-negative and aligned to {alignment}, "
             f"got {base_offset!r}"
         )
+    checked_bytes(base_offset, "arena base offset")
+    seen_keys: set[K] = set()
     for item in intervals:
+        if item.key in seen_keys:
+            raise ValueError(f"duplicate arena interval key: {item.key!r}")
+        seen_keys.add(item.key)
         if item.aligned_bytes < 0 or (
             item.aligned_bytes > 0 and item.aligned_bytes % alignment != 0
         ):
@@ -356,6 +361,10 @@ def verify_arena_pack(
     total_bytes: int,
 ) -> None:
     """Independently verify alignment, bounds, and zero live-range overlap."""
+    if total_bytes < base_offset:
+        raise AssertionError(
+            f"arena total_bytes {total_bytes} precedes base_offset {base_offset}"
+        )
     live_regions: list[tuple[K, int, int, int, int]] = []
     for item in intervals:
         if item.key not in offsets:
@@ -365,8 +374,6 @@ def verify_arena_pack(
             raise AssertionError(
                 f"interval {item.key!r} offset {off} precedes base_offset {base_offset}"
             )
-        if item.aligned_bytes == 0:
-            continue
         if off % alignment != 0:
             raise AssertionError(
                 f"interval {item.key!r} offset {off} is not aligned to {alignment}"
@@ -376,6 +383,8 @@ def verify_arena_pack(
             raise AssertionError(
                 f"interval {item.key!r} [{off}, {end}) exceeds total_bytes {total_bytes}"
             )
+        if item.aligned_bytes == 0:
+            continue
         live_regions.append((item.key, off, end, item.first_phase, item.last_phase))
 
     for i, (k1, s1, e1, f1, l1) in enumerate(live_regions):

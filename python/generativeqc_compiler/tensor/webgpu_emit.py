@@ -835,7 +835,17 @@ def _emit_wgsl_eval_body(
                 if isinstance(a["exponent"], tuple)
                 else Fraction(a["exponent"])
             )
-            base_var = "xp" if (exp_val < 0 or exp_val.denominator > 1) else "x"
+            # Clamp only for fractional exponents (matching safe_pow_f32):
+            # - negative fractional (e.g. -1/2, -3/2): clamp >= 1.0e-30 for inverseSqrt
+            # - positive fractional (e.g. 1/2, 3/4): clamp >= 0.0 for sqrt without
+            #   distorting normal FP32 values in (0, 1.0e-30)
+            # - integer exponents: keep bare x (safe_div_f32 already guards x == 0)
+            if exp_val.denominator > 1:
+                base_var = "xp"
+                clamp_floor = "1.0e-30" if exp_val < 0 else "0.0"
+            else:
+                base_var = "x"
+                clamp_floor = None
             lowered = emit_rational_power_statements(
                 base_var,
                 exp_val,
@@ -853,8 +863,8 @@ def _emit_wgsl_eval_body(
                 setup_lines, expr = lowered
                 res = f"vec2<f32>({expr}, 0.0)" if dtype == "float64" else expr
                 body_lines = [f"  let x: f32 = {x_expr};"]
-                if base_var == "xp":
-                    body_lines.append("  let xp: f32 = max(x, 1.0e-30);")
+                if clamp_floor is not None:
+                    body_lines.append(f"  let xp: f32 = max(x, {clamp_floor});")
                 body_lines.extend(setup_lines)
                 body_lines.append(f"  return {res};")
                 return "\n".join(body_lines)

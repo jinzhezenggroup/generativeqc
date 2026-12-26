@@ -173,12 +173,17 @@ def _fold(node: Node) -> Node:
 def _uniform_scalar_constant(node: Node) -> Fraction | None:
     """Return the single exact rational value of a uniform constant or scalar broadcast."""
     if node.op == "constant":
+        if node.attrs.get("structure") is not None:
+            return None
         values = _constant_values(node)
         if values and len(set(values)) == 1:
             return values[0]
         return None
     if node.op == "broadcast" and node.inputs[0].op == "constant":
-        inner = _constant_values(node.inputs[0])
+        inner_node = node.inputs[0]
+        if inner_node.attrs.get("structure") is not None:
+            return None
+        inner = _constant_values(inner_node)
         if inner and len(set(inner)) == 1:
             return inner[0]
     return None
@@ -2142,28 +2147,16 @@ def _canonicalize_view(node: Node) -> Node:
         and _same_value_type(node, value.inputs[0])
     ):
         return value.inputs[0]
-    if node.op == "transpose":
-        if value.op == "transpose":
-            inner = value.attrs["axes"]
-            outer = node.attrs["axes"]
-            axes = tuple(inner[index] for index in outer)
-            source = value.inputs[0]
-            if axes == tuple(range(len(axes))):
-                return source
-            return _canonicalize_view(
-                Node("transpose", (source,), node.spec, (("axes", axes),))
-            )
-        if not node.spec.symmetries and node.spec.size > 0:
-            # Permuting only size-1 axes leaves the flat row-major element order
-            # unchanged, so the transpose lowers to a zero-copy reshape (or
-            # identity when index domains already match).
-            non_unit = [
-                axis for axis in node.attrs["axes"] if value.spec.shape[axis] != 1
-            ]
-            if non_unit == sorted(non_unit):
-                if node.spec.indices == value.spec.indices:
-                    return value
-                return _canonicalize_view(Node("reshape", (value,), node.spec))
+    if node.op == "transpose" and value.op == "transpose":
+        inner = value.attrs["axes"]
+        outer = node.attrs["axes"]
+        axes = tuple(inner[index] for index in outer)
+        source = value.inputs[0]
+        if axes == tuple(range(len(axes))):
+            return source
+        return _canonicalize_view(
+            Node("transpose", (source,), node.spec, (("axes", axes),))
+        )
     if node.op == "transpose" and value.op == "broadcast" and not node.spec.symmetries:
         # Broadcast accepts any injective input-to-output axis map, so a
         # transpose after broadcast folds directly into the broadcast map.

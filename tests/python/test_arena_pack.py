@@ -178,3 +178,24 @@ def test_plan_cuda_qm_programs_pack_without_overlap_and_reduce_arena(
             intervals, alignment=ALIGNMENT, base_offset=0
         )
         assert plan.arena_bytes <= chrono_total
+
+
+def test_pack_and_verify_reject_duplicate_keys_and_invalid_zero_byte_bounds() -> None:
+    """Verify duplicate keys and malformed zero-byte / total_bytes bounds are rejected."""
+    dup = [ArenaInterval("a", 256, 0, 1), ArenaInterval("a", 256, 2, 3)]
+    with pytest.raises(ValueError, match="duplicate arena interval key"):
+        pack_arena_intervals(dup, alignment=256)
+
+    zero_iv = [ArenaInterval("z", 0, 0, 1)]
+    with pytest.raises(AssertionError, match="precedes base_offset"):
+        verify_arena_pack(
+            zero_iv, {"z": 256}, alignment=256, base_offset=256, total_bytes=128
+        )
+    with pytest.raises(AssertionError, match="not aligned"):
+        verify_arena_pack(
+            zero_iv, {"z": 260}, alignment=256, base_offset=256, total_bytes=512
+        )
+    with pytest.raises(AssertionError, match="exceeds total_bytes"):
+        verify_arena_pack(
+            zero_iv, {"z": 512}, alignment=256, base_offset=256, total_bytes=256
+        )
