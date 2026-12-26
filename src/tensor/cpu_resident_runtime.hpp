@@ -357,12 +357,26 @@ inline T scaled_bilinear(T a, T b, T c, T d, T e, T f, int* error, int step) noe
   return check_finite(std::ldexp(num / (me * mf), ex - ee - ef), error, step);
 }
 
+inline bool is_nonfinite_bits(float x) noexcept {
+  std::uint32_t bits = 0;
+  std::memcpy(&bits, &x, sizeof(bits));
+  return (bits & 0x7f800000u) == 0x7f800000u;
+}
+
+inline bool is_nonfinite_bits(double x) noexcept {
+  std::uint64_t bits = 0;
+  std::memcpy(&bits, &x, sizeof(bits));
+  return (bits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL;
+}
+
 template <class T>
 inline void validate_real_span(const unsigned char* arena, std::size_t offset, std::size_t count,
                                int* error, int step) noexcept {
+  int bad = 0;
   for (std::size_t z = 0; z < count; ++z) {
-    check_finite(load_elem<T>(arena, offset, z), error, step);
+    bad |= static_cast<int>(is_nonfinite_bits(load_elem<T>(arena, offset, z)));
   }
+  if (bad && *error == 0) *error = step + 1;
 }
 
 inline void validate_bool_span(const unsigned char* arena, std::size_t offset, std::size_t count,
@@ -461,29 +475,338 @@ inline void gemm_rowmajor_ptrs(unsigned char* arena_a, std::size_t off_a, unsign
     check_finite(C[idx], error, step);
   }
 #else
-  for (std::int64_t b = 0; b < batch; ++b) {
+  const auto run_tile_batch = [&](std::int64_t b, std::int64_t m0, std::int64_t m1,
+                                  int* local_err) noexcept {
     const std::size_t ab_base = static_cast<std::size_t>(b * stride_a);
     const std::size_t bb_base = static_cast<std::size_t>(b * stride_b);
     const std::size_t cb_base = static_cast<std::size_t>(b * stride_c);
-    for (std::int64_t i = 0; i < m; ++i) {
-      for (std::int64_t j = 0; j < n; ++j) {
-        T acc = static_cast<T>(0);
-        for (std::int64_t l = 0; l < k; ++l) {
-          const std::size_t a_idx =
-              ab_base + static_cast<std::size_t>(TransA ? l * m + i : i * k + l);
-          const std::size_t b_idx =
-              bb_base + static_cast<std::size_t>(TransB ? j * k + l : l * n + j);
-          const T av = load_elem<T>(arena_a, off_a, a_idx);
-          const T bv = load_elem<T>(arena_b, off_b, b_idx);
-          acc += av * bv;
+    if (k == 0) {
+      const T zval = alpha * static_cast<T>(0);
+      const int zbad = static_cast<int>(is_nonfinite_bits(zval));
+      const T stored = zbad ? static_cast<T>(0) : zval;
+      for (std::int64_t i = m0; i < m1; ++i) {
+        for (std::int64_t j = 0; j < n; ++j) {
+          store_elem<T>(arena_c, off_c, cb_base + static_cast<std::size_t>(i * n + j), stored);
         }
-        const T out_val = alpha * acc;
-        store_elem<T>(arena_c, off_c, cb_base + static_cast<std::size_t>(i * n + j), out_val);
-        check_finite(out_val, error, step);
+      }
+      if (zbad && *local_err == 0) *local_err = step + 1;
+      return;
+    }
+    constexpr std::int64_t TB = 32;
+    T a_panel[TB][TB];
+    T b_panel[TB][TB];
+    T c_tile[TB][TB];
+    int bad = 0;
+    for (std::int64_t i0 = m0; i0 < m1; i0 += TB) {
+      const std::int64_t ib = std::min<std::int64_t>(TB, m1 - i0);
+      for (std::int64_t j0 = 0; j0 < n; j0 += TB) {
+        const std::int64_t jb = std::min<std::int64_t>(TB, n - j0);
+        for (std::int64_t ii = 0; ii < ib; ++ii) {
+          std::fill_n(c_tile[ii], static_cast<std::size_t>(jb), static_cast<T>(0));
+        }
+        for (std::int64_t k0 = 0; k0 < k; k0 += TB) {
+          const std::int64_t kb = std::min<std::int64_t>(TB, k - k0);
+          if constexpr (!TransA) {
+            for (std::int64_t ii = 0; ii < ib; ++ii) {
+              const std::size_t a_off =
+                  off_a + (ab_base + static_cast<std::size_t>((i0 + ii) * k + k0)) * sizeof(T);
+              std::memcpy(a_panel[ii], arena_a + a_off, static_cast<std::size_t>(kb) * sizeof(T));
+            }
+          } else {
+            for (std::int64_t kk = 0; kk < kb; ++kk) {
+              const std::size_t a_row = ab_base + static_cast<std::size_t>((k0 + kk) * m + i0);
+              for (std::int64_t ii = 0; ii < ib; ++ii) {
+                a_panel[ii][kk] =
+                    load_elem<T>(arena_a, off_a, a_row + static_cast<std::size_t>(ii));
+              }
+            }
+          }
+          if constexpr (!TransB) {
+            for (std::int64_t kk = 0; kk < kb; ++kk) {
+              const std::size_t b_off =
+                  off_b + (bb_base + static_cast<std::size_t>((k0 + kk) * n + j0)) * sizeof(T);
+              std::memcpy(b_panel[kk], arena_b + b_off, static_cast<std::size_t>(jb) * sizeof(T));
+            }
+          } else {
+            for (std::int64_t jj = 0; jj < jb; ++jj) {
+              const std::size_t b_row = bb_base + static_cast<std::size_t>((j0 + jj) * k + k0);
+              for (std::int64_t kk = 0; kk < kb; ++kk) {
+                b_panel[kk][jj] =
+                    load_elem<T>(arena_b, off_b, b_row + static_cast<std::size_t>(kk));
+              }
+            }
+          }
+          std::int64_t ii = 0;
+          for (; ii + 3 < ib; ii += 4) {
+            T* __restrict c0 = c_tile[ii + 0];
+            T* __restrict c1 = c_tile[ii + 1];
+            T* __restrict c2 = c_tile[ii + 2];
+            T* __restrict c3 = c_tile[ii + 3];
+            for (std::int64_t kk = 0; kk < kb; ++kk) {
+              const T a0 = a_panel[ii + 0][kk];
+              const T a1 = a_panel[ii + 1][kk];
+              const T a2 = a_panel[ii + 2][kk];
+              const T a3 = a_panel[ii + 3][kk];
+              const T* __restrict bp = b_panel[kk];
+              for (std::int64_t jj = 0; jj < jb; ++jj) {
+                const T bv = bp[jj];
+                c0[jj] += a0 * bv;
+                c1[jj] += a1 * bv;
+                c2[jj] += a2 * bv;
+                c3[jj] += a3 * bv;
+              }
+            }
+          }
+          for (; ii < ib; ++ii) {
+            T* __restrict ci = c_tile[ii];
+            for (std::int64_t kk = 0; kk < kb; ++kk) {
+              const T av = a_panel[ii][kk];
+              const T* __restrict bp = b_panel[kk];
+              for (std::int64_t jj = 0; jj < jb; ++jj) ci[jj] += av * bp[jj];
+            }
+          }
+        }
+        for (std::int64_t ii = 0; ii < ib; ++ii) {
+          T* __restrict ci = c_tile[ii];
+          for (std::int64_t jj = 0; jj < jb; ++jj) {
+            const T out_val = alpha * ci[jj];
+            if (is_nonfinite_bits(out_val)) {
+              bad = 1;
+              ci[jj] = static_cast<T>(0);
+            } else {
+              ci[jj] = out_val;
+            }
+          }
+          const std::size_t c_off =
+              off_c + (cb_base + static_cast<std::size_t>((i0 + ii) * n + j0)) * sizeof(T);
+          std::memcpy(arena_c + c_off, ci, static_cast<std::size_t>(jb) * sizeof(T));
+        }
+      }
+    }
+    if (bad && *local_err == 0) *local_err = step + 1;
+  };
+#ifdef GENERATIVEQC_CPU_RESIDENT_THREADS
+  const std::int64_t macs = batch * m * n * k;
+  if (batch > 1 && macs >= 131072) {
+    ResidentThreadPool::instance().parallel_for(batch, 1, [&](std::int64_t b0, std::int64_t b1) {
+      int local_err = 0;
+      for (std::int64_t b = b0; b < b1; ++b) run_tile_batch(b, 0, m, &local_err);
+      if (local_err) record_parallel_error(error, local_err);
+    });
+  } else if (batch == 1 && m >= 32 && macs >= 524288) {
+    ResidentThreadPool::instance().parallel_for(m, 32, [&](std::int64_t m0, std::int64_t m1) {
+      int local_err = 0;
+      run_tile_batch(0, m0, m1, &local_err);
+      if (local_err) record_parallel_error(error, local_err);
+    });
+  } else {
+    for (std::int64_t b = 0; b < batch; ++b) run_tile_batch(b, 0, m, error);
+  }
+#else
+  for (std::int64_t b = 0; b < batch; ++b) run_tile_batch(b, 0, m, error);
+#endif
+#endif
+}
+
+struct ResidentAxisGroup {
+  int rank;
+  std::int64_t dims[8];
+  std::int64_t s0[8];
+  std::int64_t s1[8];
+};
+
+struct ResidentBatchGroup {
+  int rank;
+  std::int64_t dims[8];
+  std::int64_t sa[8];
+  std::int64_t sb[8];
+  std::int64_t sc[8];
+};
+
+inline void resident_fill_offsets(const ResidentAxisGroup& g, std::int64_t base, std::int64_t count,
+                                  std::int64_t* off0, std::int64_t* off1) noexcept {
+  if (g.rank == 0) {
+    for (std::int64_t t = 0; t < count; ++t) {
+      off0[t] = 0;
+      off1[t] = 0;
+    }
+    return;
+  }
+  if (g.rank == 1) {
+    const std::int64_t st0 = g.s0[0];
+    const std::int64_t st1 = g.s1[0];
+    for (std::int64_t t = 0; t < count; ++t) {
+      const std::int64_t idx = base + t;
+      off0[t] = idx * st0;
+      off1[t] = idx * st1;
+    }
+    return;
+  }
+  for (std::int64_t t = 0; t < count; ++t) {
+    std::int64_t rem = base + t;
+    std::int64_t o0 = 0;
+    std::int64_t o1 = 0;
+    for (int d = g.rank - 1; d > 0; --d) {
+      const std::int64_t dim = g.dims[d];
+      const std::int64_t q = rem / dim;
+      const std::int64_t c = rem - q * dim;
+      o0 += c * g.s0[d];
+      o1 += c * g.s1[d];
+      rem = q;
+    }
+    o0 += rem * g.s0[0];
+    o1 += rem * g.s1[0];
+    off0[t] = o0;
+    off1[t] = o1;
+  }
+}
+
+// Zero-heap 32x32x32 stack-tiled binary contraction for permuted or
+// mixed-accumulation resident einsums. Preserves strict ascending k order.
+template <class T, class AccT>
+inline void tiled_perm_contraction(unsigned char* arena, std::size_t off_a, std::size_t off_b,
+                                   std::size_t off_c, std::int64_t batch_tot,
+                                   const ResidentBatchGroup& bg, std::int64_t m_tot,
+                                   const ResidentAxisGroup& mg, std::int64_t n_tot,
+                                   const ResidentAxisGroup& ng, std::int64_t k_tot,
+                                   const ResidentAxisGroup& kg, T alpha, int* error,
+                                   int step) noexcept {
+  if (batch_tot <= 0 || m_tot <= 0 || n_tot <= 0) return;
+  constexpr std::int64_t TB = 32;
+  std::int64_t ma_off[TB], mc_off[TB], nb_off[TB], nc_off[TB], ka_off[TB], kb_off[TB];
+  T a_tile[TB][TB];
+  T b_tile[TB][TB];
+  AccT c_tile[TB][TB];
+  int bad = 0;
+  for (std::int64_t bi = 0; bi < batch_tot; ++bi) {
+    std::int64_t ba = 0, bb_o = 0, bc = 0;
+    if (bg.rank > 0) {
+      std::int64_t rem = bi;
+      for (int d = bg.rank - 1; d > 0; --d) {
+        const std::int64_t dim = bg.dims[d];
+        const std::int64_t q = rem / dim;
+        const std::int64_t coord = rem - q * dim;
+        ba += coord * bg.sa[d];
+        bb_o += coord * bg.sb[d];
+        bc += coord * bg.sc[d];
+        rem = q;
+      }
+      ba += rem * bg.sa[0];
+      bb_o += rem * bg.sb[0];
+      bc += rem * bg.sc[0];
+    }
+    for (std::int64_t i0 = 0; i0 < m_tot; i0 += TB) {
+      const std::int64_t ib = std::min<std::int64_t>(TB, m_tot - i0);
+      resident_fill_offsets(mg, i0, ib, ma_off, mc_off);
+      for (std::int64_t j0 = 0; j0 < n_tot; j0 += TB) {
+        const std::int64_t jb = std::min<std::int64_t>(TB, n_tot - j0);
+        resident_fill_offsets(ng, j0, jb, nb_off, nc_off);
+        for (std::int64_t ii = 0; ii < ib; ++ii) {
+          std::fill_n(c_tile[ii], static_cast<std::size_t>(jb), static_cast<AccT>(0));
+        }
+        for (std::int64_t k0 = 0; k0 < k_tot; k0 += TB) {
+          const std::int64_t kb = std::min<std::int64_t>(TB, k_tot - k0);
+          resident_fill_offsets(kg, k0, kb, ka_off, kb_off);
+          for (std::int64_t ii = 0; ii < ib; ++ii) {
+            const std::int64_t ma = ba + ma_off[ii];
+            for (std::int64_t kk = 0; kk < kb; ++kk) {
+              a_tile[ii][kk] =
+                  load_elem<T>(arena, off_a, static_cast<std::size_t>(ma + ka_off[kk]));
+            }
+          }
+          for (std::int64_t kk = 0; kk < kb; ++kk) {
+            const std::int64_t kbo = bb_o + kb_off[kk];
+            for (std::int64_t jj = 0; jj < jb; ++jj) {
+              b_tile[kk][jj] =
+                  load_elem<T>(arena, off_b, static_cast<std::size_t>(kbo + nb_off[jj]));
+            }
+          }
+          std::int64_t ii = 0;
+          for (; ii + 3 < ib; ii += 4) {
+            AccT* __restrict c0 = c_tile[ii + 0];
+            AccT* __restrict c1 = c_tile[ii + 1];
+            AccT* __restrict c2 = c_tile[ii + 2];
+            AccT* __restrict c3 = c_tile[ii + 3];
+            for (std::int64_t kk = 0; kk < kb; ++kk) {
+              const T a0 = a_tile[ii + 0][kk];
+              const T a1 = a_tile[ii + 1][kk];
+              const T a2 = a_tile[ii + 2][kk];
+              const T a3 = a_tile[ii + 3][kk];
+              const T* __restrict bp = b_tile[kk];
+              for (std::int64_t jj = 0; jj < jb; ++jj) {
+                const T bv = bp[jj];
+                c0[jj] += static_cast<AccT>(a0 * bv);
+                c1[jj] += static_cast<AccT>(a1 * bv);
+                c2[jj] += static_cast<AccT>(a2 * bv);
+                c3[jj] += static_cast<AccT>(a3 * bv);
+              }
+            }
+          }
+          for (; ii < ib; ++ii) {
+            AccT* __restrict ci = c_tile[ii];
+            for (std::int64_t kk = 0; kk < kb; ++kk) {
+              const T av = a_tile[ii][kk];
+              const T* __restrict bp = b_tile[kk];
+              for (std::int64_t jj = 0; jj < jb; ++jj) {
+                ci[jj] += static_cast<AccT>(av * bp[jj]);
+              }
+            }
+          }
+        }
+        for (std::int64_t ii = 0; ii < ib; ++ii) {
+          const std::int64_t mc = bc + mc_off[ii];
+          for (std::int64_t jj = 0; jj < jb; ++jj) {
+            const AccT acc = c_tile[ii][jj];
+            T out_val = static_cast<T>(0);
+            if (is_nonfinite_bits(acc)) {
+              bad = 1;
+            } else {
+              const T narrowed = static_cast<T>(acc);
+              const T scaled = narrowed * alpha;
+              if (is_nonfinite_bits(scaled)) {
+                bad = 1;
+              } else {
+                out_val = scaled;
+              }
+            }
+            store_elem<T>(arena, off_c, static_cast<std::size_t>(mc + nc_off[jj]), out_val);
+          }
+        }
       }
     }
   }
-#endif
+  if (bad && *error == 0) *error = step + 1;
+}
+
+// Zero-heap 32x32 cache-blocked 2D / batched-2D transpose on raw byte storage.
+// Input has shape (batch, n, m) and output has shape (batch, m, n).
+template <class T>
+inline void tiled_transpose_2d(unsigned char* arena, std::size_t off_src, std::size_t off_dst,
+                               std::int64_t batch, std::int64_t m, std::int64_t n) noexcept {
+  constexpr std::int64_t TB = 32;
+  T tile[TB][TB];
+  const std::int64_t mat_elems = m * n;
+  for (std::int64_t bi = 0; bi < batch; ++bi) {
+    const std::size_t b_off = static_cast<std::size_t>(bi * mat_elems);
+    for (std::int64_t i0 = 0; i0 < m; i0 += TB) {
+      const std::int64_t ib = std::min<std::int64_t>(TB, m - i0);
+      for (std::int64_t j0 = 0; j0 < n; j0 += TB) {
+        const std::int64_t jb = std::min<std::int64_t>(TB, n - j0);
+        for (std::int64_t jj = 0; jj < jb; ++jj) {
+          const std::size_t s_off =
+              off_src + (b_off + static_cast<std::size_t>((j0 + jj) * m + i0)) * sizeof(T);
+          std::memcpy(tile[jj], arena + s_off, static_cast<std::size_t>(ib) * sizeof(T));
+        }
+        T out_row[TB];
+        for (std::int64_t ii = 0; ii < ib; ++ii) {
+          for (std::int64_t jj = 0; jj < jb; ++jj) out_row[jj] = tile[jj][ii];
+          const std::size_t d_off =
+              off_dst + (b_off + static_cast<std::size_t>((i0 + ii) * n + j0)) * sizeof(T);
+          std::memcpy(arena + d_off, out_row, static_cast<std::size_t>(jb) * sizeof(T));
+        }
+      }
+    }
+  }
 }
 
 template <class T, bool TransA, bool TransB>
