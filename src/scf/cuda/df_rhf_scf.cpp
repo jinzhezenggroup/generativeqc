@@ -250,11 +250,6 @@ generativeqc_status run_cuda_density_fitting_rhf_device_scf(
   std::uint8_t* d_converged = state->d_converged;
   std::uint32_t* d_iterations = state->d_iterations;
   int* d_info = state->d_info;
-  generativeqc_status status =
-      reset_scf_final_frames(*plan, *state, occupied, std::vector<std::int32_t>{}, detail);
-  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
-  status = reset_scf_diis(*plan, *state, overlap, detail);
-  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
   const std::size_t matrix_bytes = expected * sizeof(double);
   std::vector<double> initial_previous(batch_size, std::numeric_limits<double>::infinity());
   if (warm_seed) initial_previous[0] = warm_seed->energy;
@@ -264,9 +259,15 @@ generativeqc_status run_cuda_density_fitting_rhf_device_scf(
   std::vector<std::uint32_t> host_iterations(batch_size);
   std::vector<int> host_info(batch_size);
   // Declared after all local host DMA buffers (initial_previous and readback
-  // vectors) and warm_seed so any early failure drains plan->stream before
-  // host memory is destroyed.
+  // vectors) and before reset_scf_diis so any early failure drains plan->stream
+  // before caller-owned overlap or local host memory is destroyed.
   StreamDrainGuard host_dma_drain(plan->stream);
+  generativeqc_status status =
+      reset_scf_final_frames(*plan, *state, occupied, std::vector<std::int32_t>{}, detail);
+  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+  status = reset_scf_diis(*plan, *state, overlap, detail);
+  if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
+  if (state->diis_history != 0) host_dma_drain.arm();
   cuda_error =
       cudaMemcpyAsync(d_hcore, hcore.data(), matrix_bytes, cudaMemcpyHostToDevice, plan->stream);
   if (cuda_error == cudaSuccess) {
