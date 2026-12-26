@@ -1851,7 +1851,8 @@ generativeqc_status generativeqc_ks_snapshot_cpu_direct_range_capacity_v1(
     CpuDirectRangeOwner owner;
     status = borrow_cpu_direct_range_owner(*batch, *snapshot, owner);
     if (status != GENERATIVEQC_STATUS_SUCCESS) return status;
-    *bytes = generativeqc::scf::cpu_stationary_direct_range_capacity(snapshot->atoms);
+    *bytes =
+        generativeqc::scf::cpu_stationary_direct_range_capacity(snapshot->atoms, owner.basis->nao);
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
     return generativeqc::api::map_exception(&batch->context->last_detail);

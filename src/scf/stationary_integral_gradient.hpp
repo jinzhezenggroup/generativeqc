@@ -82,7 +82,7 @@ struct CpuStationaryExactLrGradient {
   std::uint64_t canonical_ao_quartets{}, primitive_records{}, recurrence_evaluations{};
 };
 
-std::size_t cpu_stationary_exact_lr_gradient_capacity(std::size_t atoms);
+std::size_t cpu_stationary_exact_lr_gradient_capacity(std::size_t atoms, std::size_t nao);
 CpuStationaryExactLrGradient cpu_stationary_exact_lr_correction(
     const dft::AoBasis& basis, std::span<const double> density,
     std::span<const double> beta_density, unsigned spins, double resolved_coefficient, double omega,
@@ -91,7 +91,7 @@ CpuStationaryExactLrGradient cpu_stationary_exact_lr_correction(
 /** Direct range pair: publish the separate erfc and erf terms in that order.
  * The two coefficients already incorporate the resolved spin convention. */
 bool cpu_stationary_direct_range_available() noexcept;
-std::size_t cpu_stationary_direct_range_capacity(std::size_t atoms);
+std::size_t cpu_stationary_direct_range_capacity(std::size_t atoms, std::size_t nao);
 std::array<CpuStationaryExactLrGradient, 2> cpu_stationary_direct_range_derivatives(
     const dft::AoBasis& basis, std::span<const double> density,
     std::span<const double> beta_density, unsigned spins, double short_coefficient,
