@@ -306,7 +306,11 @@ struct Arena {
     stats.host_bytes += data.capacity() * sizeof(T);
     if (data.empty()) return nullptr;
     auto* p = static_cast<T*>(allocate(data.size() * sizeof(T)));
-    check(cudaMemcpy(p, data.data(), data.size() * sizeof(T), cudaMemcpyHostToDevice));
+    // Enqueue on arena.stream (cudaStreamNonBlocking) rather than stream 0 so
+    // subsequent kernels on arena.stream cannot race with staged H2D DMA, and
+    // drain before returning so temporary vector arguments remain safe.
+    check(cudaMemcpyAsync(p, data.data(), data.size() * sizeof(T), cudaMemcpyHostToDevice, stream));
+    check(cudaStreamSynchronize(stream));
     stats.host_to_device_bytes += data.size() * sizeof(T);
     ++stats.uploads;
     return p;
