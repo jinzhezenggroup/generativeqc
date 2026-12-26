@@ -126,12 +126,22 @@ def _emit_shell_class_fock_cuda(
   const unsigned component = component_lane ? tile_component : 0U;
 """
         component_schedule_close = f"  {barrier}\n  }}\n"
+        all_screened_guard = (
+            "  if (!__any_sync(0xffffffffU, retained_by_schwarz)) continue;\n"
+            if block_threads == 32
+            else "  if (!__syncthreads_or(retained_by_schwarz)) continue;\n"
+        )
     else:
         component_schedule_setup = """  const bool component_lane =
       lane < kGeneratedDpppComponentCount;
   const unsigned component = component_lane ? lane : 0U;
 """
         component_schedule_close = ""
+        all_screened_guard = (
+            "  if (!__any_sync(0xffffffffU, retained_by_schwarz)) return;\n"
+            if block_threads == 32
+            else "  if (!__syncthreads_or(retained_by_schwarz)) return;\n"
+        )
     if plan.schedule.pair_storage == PairStorage.RECOMPUTED:
         if plan.schedule.pair_orientation == PairOrientation.CANONICAL:
             value_contraction = f"""  double value = 0.0;
@@ -399,7 +409,7 @@ __device__ __forceinline__ void generated_dppp_shell_class_fock_task(
         ao_coefficients[shared.task.ao_coefficient_begin[3] + {component_names[3]}]
       : 0.0;
   double component_integral = 0.0;
-
+{all_screened_guard}
   const std::int64_t first_pair_begin =
       primitive_pair_offsets[shared.task.shell_pair[0]];
   const std::int64_t first_pair_end =
@@ -424,7 +434,7 @@ __device__ __forceinline__ void generated_dppp_shell_class_fock_task(
       {barrier}
 {coulomb_setup}
       if (retained_by_schwarz) {{
-        component_integral += angular_coefficient *
+        component_integral +=
             shared.primitive.primitive_coefficient *
             generated_dppp_component_value<{shared_coulomb}>(
                 component, shared.primitive, shared.coulomb);
@@ -432,6 +442,7 @@ __device__ __forceinline__ void generated_dppp_shell_class_fock_task(
       {barrier}
     }}
   }}
+  component_integral *= angular_coefficient;
   if (retained_by_schwarz && component_integral != 0.0) {{
     generated_dppp_accumulate_fock<Unrestricted>(
         shared.task, density, fock, i, j, k, l, component_integral);

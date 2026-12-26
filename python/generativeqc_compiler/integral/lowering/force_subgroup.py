@@ -123,8 +123,8 @@ __device__ __forceinline__ void generated_dppp_subgroup_force_task(
   }}
   __syncwarp(subgroup_mask);
 
-  double density_coefficients[{components_per_lane}]{{}};
-  double angular_coefficients[{components_per_lane}]{{}};
+  double component_weights[{components_per_lane}]{{}};
+  bool local_any_active = false;
 #pragma unroll
   for (unsigned local_component = 0U;
        local_component < {components_per_lane}U; ++local_component) {{
@@ -144,22 +144,27 @@ __device__ __forceinline__ void generated_dppp_subgroup_force_task(
                 shared.task.density_offset +
                 generated_dppp_matrix_index(k, l, matrix_order)] >=
             screening_tolerance;
-    density_coefficients[local_component] =
+    const double density_coefficient =
         component_lane && unique_ket_component && retained_by_schwarz
         ? generated_dppp_density_coefficient<Unrestricted>(
               shared.task, i, j, k, l, density)
         : 0.0;
-    angular_coefficients[local_component] = component_lane
-        ? ao_coefficients[
+    if (density_coefficient != 0.0) {{
+      const double angular_coefficient =
+          ao_coefficients[
               shared.task.ao_coefficient_begin[0] + {component_names[0]}] *
           ao_coefficients[
               shared.task.ao_coefficient_begin[1] + {component_names[1]}] *
           ao_coefficients[
               shared.task.ao_coefficient_begin[2] + {component_names[2]}] *
           ao_coefficients[
-              shared.task.ao_coefficient_begin[3] + {component_names[3]}]
-        : 0.0;
+              shared.task.ao_coefficient_begin[3] + {component_names[3]}];
+      const double weight = -density_coefficient * angular_coefficient;
+      component_weights[local_component] = weight;
+      local_any_active = local_any_active || (weight != 0.0);
+    }}
   }}
+  if (!__any_sync(subgroup_mask, local_any_active)) return;
 
   double subgroup_force[12]{{}};
   const std::int64_t first_pair_begin =
@@ -194,9 +199,9 @@ __device__ __forceinline__ void generated_dppp_subgroup_force_task(
 #pragma unroll
       for (unsigned local_component = 0U;
            local_component < {components_per_lane}U; ++local_component) {{
-        const double density_coefficient =
-            density_coefficients[local_component];
-        if (density_coefficient == 0.0) continue;
+        const double component_weight =
+            component_weights[local_component];
+        if (component_weight == 0.0) continue;
         const unsigned component =
             lane + local_component * {subgroup_lanes}U;
         double primitive_gradient[4][3];
@@ -204,8 +209,7 @@ __device__ __forceinline__ void generated_dppp_subgroup_force_task(
             component, shared.primitive, shared.coulomb,
             primitive_gradient);
         const double scale =
-            -density_coefficient * angular_coefficients[local_component] *
-            shared.primitive.primitive_coefficient;
+            component_weight * shared.primitive.primitive_coefficient;
 #pragma unroll
         for (unsigned center = 0; center < 4U; ++center) {{
 #pragma unroll
