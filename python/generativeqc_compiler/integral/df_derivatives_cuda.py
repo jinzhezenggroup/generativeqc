@@ -232,7 +232,25 @@ __device__ __forceinline__ void boys_values(unsigned order,double argument,doubl
             )
         )
         return source
-    return r"""/** Diagnostic metadata describes the actual positive-series branch, not FLOPs.
+    inv_odd_rows = ",\n".join(
+        "  "
+        + ", ".join(repr(1.0 / (2 * i + 1)) for i in range(start, min(start + 4, 200)))
+        for start in range(0, 200, 4)
+    )
+    return (
+        f"""/** Precomputed reciprocals 1 / (2*m + 1) for division-free Boys recurrence. */
+__device__ const double kDfBoysInvOdd[200] = {{
+{inv_odd_rows}
+}};
+__device__ __forceinline__ double df_boys_inv_odd(unsigned idx) {{
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+  return idx < 200U ? __ldg(kDfBoysInvOdd + idx) : 1.0 / (2 * idx + 1);
+#else
+  return idx < 200U ? kDfBoysInvOdd[idx] : 1.0 / (2 * idx + 1);
+#endif
+}}
+"""
+        + r"""/** Diagnostic metadata describes the actual positive-series branch, not FLOPs.
  * A null sink is a compile-time constant in the normal inlined callers.
  * Zero arguments still execute the series; small_argument is a subdomain of
  * that branch, never a claim that a separate asymptotic formula was used.
@@ -248,30 +266,32 @@ __device__ __forceinline__ void boys_values(unsigned order,double argument,doubl
   const double two_arg=2.0*argument;
   if (argument<30.0) {
     if(work) {work->series=1;work->small_argument=argument<1e-8;}
-    double term=1.0/(2*order+1),sum=term;
+    double term=df_boys_inv_odd(order),sum=term;
     for(unsigned k=1;k<180;++k) {
-      term*=two_arg/(2*order+2*k+1); sum+=term;
+      term*=two_arg*df_boys_inv_odd(order+k); sum+=term;
       if(work) ++work->series_iterations;
       if(term<1e-17*sum) break;
     }
     f[order]=decay*sum;
-    for(unsigned n=order;n>0;--n) f[n-1]=(two_arg*f[n]+decay)/(2*n-1);
+    for(unsigned n=order;n>0;--n) f[n-1]=(two_arg*f[n]+decay)*df_boys_inv_odd(n-1);
   } else {
     if(work) work->large_argument=1;
 #if defined(__CUDACC__) && defined(__CUDA_ARCH__)
     const double inv_sqrt=rsqrt(argument);
     const double erf_val=isfinite(argument)?erf(argument*inv_sqrt):1.0;
+    const double inv_two_arg=0.5*(inv_sqrt*inv_sqrt);
 #else
     const double sqrt_arg=sqrt(argument);
     const double inv_sqrt=1.0/sqrt_arg;
     const double erf_val=erf(sqrt_arg);
+    const double inv_two_arg=0.5/argument;
 #endif
     f[0]=0.88622692545275801365*erf_val*inv_sqrt;
-    const double inv_two_arg=0.5/argument;
     for(unsigned n=1;n<=order;++n) f[n]=((2*n-1)*f[n-1]-decay)*inv_two_arg;
   }
 }
 """
+    )
 
 
 def emit_df_polynomial_dot_cuda(*, scalar_type: str = "double") -> str:
@@ -450,22 +470,46 @@ __DF_EVALUATE_GEOMETRY__
     axis_polynomial(power(a,axis),power(b,axis),power(c,axis),pa[axis],pb[axis],dx[axis],sx,sy,ip,iq,base[axis]);
   }
   Response result{};
-  result.value=prefactor*dot(degree[0],base[0],degree[1],base[1],degree[2],base[2],f);
-  if(!responses) return result;
+  if(!responses) {
+    result.value=prefactor*dot(degree[0],base[0],degree[1],base[1],degree[2],base[2],f);
+    return result;
+  }
   __DF_ARITHMETIC__ first[3]{},second[3]{};
   for(unsigned axis=0;axis<3;++axis) {
     const unsigned other=(axis+1)%3,last=(axis+2)%3;
     const unsigned na=power(a,axis),nb=power(b,axis),nc=power(c,axis),d=degree[axis];
-    __DF_ARITHMETIC__ raised[11],lowered[11];
+    const unsigned d_other=degree[other],d_last=degree[last],d_pair=d_other+d_last;
+    __DF_ARITHMETIC__ raised[11],lowered[11],pair_poly[11],axis_weights[11];
+    // Pre-convolve base[other] * base[last] and pre-contract with f once per
+    // axis so value (on axis 0) and both center derivatives reduce to 1D dots.
+    for(unsigned s=0;s<=d_pair;++s) pair_poly[s]=__DF_ZERO__;
+    for(unsigned i=0;i<=d_other;++i) {
+      const __DF_ARITHMETIC__ bi=base[other][i];
+      for(unsigned j=0;j<=d_last;++j) pair_poly[i+j]+=bi*base[last][j];
+    }
+    for(unsigned m=0;m<=d+1;++m) {
+      const __DF_ARITHMETIC__* f_row=f+m;
+      __DF_ARITHMETIC__ acc=__DF_ZERO__;
+      for(unsigned s=0;s<=d_pair;++s) acc+=pair_poly[s]*f_row[s];
+      axis_weights[m]=acc;
+    }
+    if(axis==0) {
+      __DF_ARITHMETIC__ val_sum=__DF_ZERO__;
+      for(unsigned m=0;m<=d;++m) val_sum+=base[0][m]*axis_weights[m];
+      result.value=prefactor*val_sum;
+    }
     for(unsigned center=0;center<(metric?1U:2U);++center) {
       const unsigned n=center==0?na:nb;
       axis_polynomial(na+(center==0),nb+(center==1),nc,pa[axis],pb[axis],dx[axis],sx,sy,ip,iq,raised);
       if(n) axis_polynomial(na-(center==0),nb-(center==1),nc,pa[axis],pb[axis],dx[axis],sx,sy,ip,iq,lowered);
       // Fuse the analytically differentiated Gaussian factor before integrating
       // the remaining axes; exponents and supplied response weights stay fixed.
-      for(unsigned i=0;i<=d+1;++i)
-        raised[i]=2*(center==0?__DF_ALPHA__:__DF_BETA__)*raised[i]-(n && i<d ? n*lowered[i] : __DF_ZERO__);
-      const __DF_ARITHMETIC__ response=prefactor*dot(d+1,raised,degree[other],base[other],degree[last],base[last],f);
+      __DF_ARITHMETIC__ resp_sum=__DF_ZERO__;
+      for(unsigned i=0;i<=d+1;++i) {
+        const __DF_ARITHMETIC__ coeff=2*(center==0?__DF_ALPHA__:__DF_BETA__)*raised[i]-(n && i<d ? n*lowered[i] : __DF_ZERO__);
+        resp_sum+=coeff*axis_weights[i];
+      }
+      const __DF_ARITHMETIC__ response=prefactor*resp_sum;
       if(center==0) first[axis]=response; else second[axis]=response;
     }
   }
@@ -562,7 +606,10 @@ __device__ __forceinline__ Response three_center(double alpha,Vec3 A,Angular a,
             # not a storage bound, in the newly admitted F_11 branches.
             .replace("f[11]", "f[12]")
             .replace("base[3][11]", "base[3][12]")
-            .replace("raised[11],lowered[11]", "raised[12],lowered[12]")
+            .replace(
+                "raised[11],lowered[11],pair_poly[11],axis_weights[11]",
+                "raised[12],lowered[12],pair_poly[12],axis_weights[12]",
+            )
             .replace(
                 "order(a)>3 || order(b)>3 || order(c)>3",
                 "order(a)>(metric?4U:3U) || order(b)>3 || order(c)>4",
@@ -586,7 +633,10 @@ __device__ __forceinline__ Response three_center(double alpha,Vec3 A,Angular a,
             )
             .replace("f[11]", f"f[{slots}]")
             .replace("base[3][11]", f"base[3][{slots}]")
-            .replace("raised[11],lowered[11]", f"raised[{slots}],lowered[{slots}]")
+            .replace(
+                "raised[11],lowered[11],pair_poly[11],axis_weights[11]",
+                f"raised[{slots}],lowered[{slots}],pair_poly[{slots}],axis_weights[{slots}]",
+            )
             .replace(
                 "order(a)>3 || order(b)>3 || order(c)>3",
                 f"order(a)>(metric?{auxiliary_maximum}U:{maximum_orbital}U) || "
