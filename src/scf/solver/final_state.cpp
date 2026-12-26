@@ -508,10 +508,10 @@ FinalStateSelection select_final_state(
             }
           } else {
             const double weight = current.model.spec.spin == FockSpin::Restricted ? 2.0 : 1.0;
+            const ValidationProducts multiply({}, /*prefer_provider=*/n >= 16);
             for (std::size_t spin = 0; spin < state.density.size(); ++spin) {
-              auto w = reference::multiply(
-                  reference::multiply(state.density[spin], physical.spins[spin], n),
-                  state.density[spin], n);
+              auto w = multiply(multiply(state.density[spin], physical.spins[spin], n),
+                                state.density[spin], n);
               for (auto& value : w) value /= weight;
               if (!finite(w)) {
                 result.detail = "nonfinite validated energy-weighted density";

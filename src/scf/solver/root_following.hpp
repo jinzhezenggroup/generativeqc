@@ -6,6 +6,7 @@
 
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/occupation_policy.hpp"
+#include "scf/solver/validation_products.hpp"
 
 namespace generativeqc::scf::solver {
 
@@ -18,8 +19,9 @@ inline reference::EigenResult follow_occupied_root(reference::EigenResult frame,
                                                    std::size_t occupied) {
   const auto dimension = frame.values.size();
   if (occupied == 0 || occupied == dimension) return frame;
-  const auto metric_coefficients = reference::multiply(overlap, frame.vectors, dimension);
-  const auto projected = reference::multiply(density, metric_coefficients, dimension);
+  const ValidationProducts multiply({}, /*prefer_provider=*/dimension >= 16);
+  const auto metric_coefficients = multiply(overlap, frame.vectors, dimension);
+  const auto projected = multiply(density, metric_coefficients, dimension);
   std::vector<double> scores(dimension);
   std::vector<std::size_t> order(dimension);
   std::iota(order.begin(), order.end(), 0);

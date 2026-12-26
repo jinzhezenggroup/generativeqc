@@ -133,6 +133,24 @@ void dense_scf_helpers() {
   for (std::size_t i = 0; i < n * n; ++i)
     require(std::abs(res[i] - (fps[i] - spf[i])) < 1e-12,
             "cpu_commutator_residual disagrees with oracle");
+  // Verify exact antisymmetry of the 2-GEMM symmetric fast path and parity of
+  // the 4-GEMM fallback when an input matrix is asymmetric.
+  for (std::size_t i = 0; i < n; ++i) {
+    require(res[i * n + i] == 0.0, "symmetric commutator diagonal must be zero");
+    for (std::size_t j = i + 1; j < n; ++j)
+      require(res[i * n + j] == -res[j * n + i],
+              "symmetric commutator residual must be exactly antisymmetric");
+  }
+  Matrix asym_fock = fock;
+  asym_fock[0 * n + 1] += 0.37;
+  const auto asym_res = scf::solver::cpu_commutator_residual(asym_fock, density, overlap, n);
+  const auto asym_fps =
+      scf::reference::multiply(scf::reference::multiply(asym_fock, density, n), overlap, n);
+  const auto asym_spf =
+      scf::reference::multiply(scf::reference::multiply(overlap, density, n), asym_fock, n);
+  for (std::size_t i = 0; i < n * n; ++i)
+    require(std::abs(asym_res[i] - (asym_fps[i] - asym_spf[i])) < 1e-12,
+            "asymmetric cpu_commutator_residual fallback disagrees with oracle");
 }
 void block_diagonal_symmetry_preservation() {
   // Verify that block-diagonal symmetric matrices of order >= 16 with exact
