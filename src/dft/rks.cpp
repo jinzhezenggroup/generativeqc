@@ -1216,7 +1216,17 @@ ScfResult run_rks(
                          ks.physical_residual < residual_tolerance &&
                          (!ordinary_primary || residual_max_abs(final_residual) <=
                                                    std::min(1.0e-8, options.density_tolerance));
-      if (result.converged && (evaluate_xc.program || options.certify_ks_export)) {
+      // Include restricted_program when present (real RksXcEvaluator) while
+      // keeping the extracted final-closure host stub self-contained.
+      const bool has_restricted_program = [](const auto& xc) {
+        if constexpr (requires { xc.restricted_program; }) {
+          return xc.restricted_program != nullptr;
+        }
+        return false;
+      }(evaluate_xc);
+      const bool certify_canonical =
+          evaluate_xc.program || has_restricted_program || options.certify_ks_export;
+      if (result.converged && certify_canonical) {
         // Export diagonalizes this last F[D], not the pre-rebuild operator.
         // Certify its projector now so a rejected closure can spend the
         // unused SCF budget instead of publishing an unexportable state.
@@ -1269,7 +1279,7 @@ ScfResult run_rks(
       result.energy = final.energy;
       if (result.converged) {
         orbital_preview::record(system, {occupied}, [&] {
-          if (!evaluate_xc.program) orbitals = generalized_eigen(final.fock, orthogonalizer, n);
+          if (!certify_canonical) orbitals = generalized_eigen(final.fock, orthogonalizer, n);
           return std::array{std::move(orbitals)};
         });
       }
