@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include "dft/dispersion/d3_zero.hpp"
 #include "dft/dispersion/d4_eeq.hpp"
 #include "dft/dispersion/d4_reference.hpp"
+#include "runtime/web_threads.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::dft::dispersion {
@@ -113,32 +115,80 @@ bool build_periodic_neighbors(const core::PeriodicCell& cell, const std::vector<
   const auto n_max = lattice_bounds_for_cutoff(cell, cutoff);
   const auto& lat = cell.lattice();
 
+  // Precompute fractional coordinates once in O(nat) instead of O(nat^2) when
+  // the memory budget allows it (with on-the-fly fallback under tight budgets).
+  std::vector<std::array<double, 3>> frac_pos;
+  std::uint64_t frac_bytes = 0u;
+  const std::uint64_t need_frac_bytes =
+      static_cast<std::uint64_t>(nat) * sizeof(std::array<double, 3>);
+  if (need_frac_bytes <= tracker.remaining_bytes() &&
+      tracker.reserve_array(nat, sizeof(std::array<double, 3>), &frac_bytes)) {
+    frac_pos.resize(nat);
+    for (std::size_t i = 0; i < nat; ++i) {
+      frac_pos[i] = cell.cartesian_to_fractional({xyz[3u * i], xyz[3u * i + 1u], xyz[3u * i + 2u]});
+    }
+  }
+  const double a2x = lat[6];
+  const double a2y = lat[7];
+  const double a2z = lat[8];
+  const double a2_norm2 = a2x * a2x + a2y * a2y + a2z * a2z;
+  const double inv_a2_norm2 = (a2_norm2 > 0.0) ? (1.0 / a2_norm2) : 0.0;
+
   for (std::size_t i = 0; i < nat; ++i) {
     const double xi = xyz[3u * i];
     const double yi = xyz[3u * i + 1u];
     const double zi = xyz[3u * i + 2u];
     auto& list = neighbors[i];
     for (std::size_t j = 0; j < nat; ++j) {
-      const double xj = xyz[3u * j];
-      const double yj = xyz[3u * j + 1u];
-      const double zj = xyz[3u * j + 2u];
-      const auto frac_d = cell.cartesian_to_fractional({xi - xj, yi - yj, zi - zj});
-      const int c0 = static_cast<int>(std::llround(frac_d[0]));
-      const int c1 = static_cast<int>(std::llround(frac_d[1]));
-      const int c2 = static_cast<int>(std::llround(frac_d[2]));
+      const double xij = xi - xyz[3u * j];
+      const double yij = yi - xyz[3u * j + 1u];
+      const double zij = zi - xyz[3u * j + 2u];
+      int c0 = 0, c1 = 0, c2 = 0;
+      if (!frac_pos.empty()) {
+        c0 = static_cast<int>(std::llround(frac_pos[i][0] - frac_pos[j][0]));
+        c1 = static_cast<int>(std::llround(frac_pos[i][1] - frac_pos[j][1]));
+        c2 = static_cast<int>(std::llround(frac_pos[i][2] - frac_pos[j][2]));
+      } else {
+        const auto frac_d = cell.cartesian_to_fractional({xij, yij, zij});
+        c0 = static_cast<int>(std::llround(frac_d[0]));
+        c1 = static_cast<int>(std::llround(frac_d[1]));
+        c2 = static_cast<int>(std::llround(frac_d[2]));
+      }
+      const int n2_min_box = c2 - n_max[2];
+      const int n2_max_box = c2 + n_max[2];
 
       for (int n0 = c0 - n_max[0]; n0 <= c0 + n_max[0]; ++n0) {
+        const double b0x = xij - n0 * lat[0];
+        const double b0y = yij - n0 * lat[1];
+        const double b0z = zij - n0 * lat[2];
         for (int n1 = c1 - n_max[1]; n1 <= c1 + n_max[1]; ++n1) {
-          for (int n2 = c2 - n_max[2]; n2 <= c2 + n_max[2]; ++n2) {
+          const double bx = b0x - n1 * lat[3];
+          const double by = b0y - n1 * lat[4];
+          const double bz = b0z - n1 * lat[5];
+          // Solve |b - n2 * a2|^2 <= cutoff_sq analytically to prune empty n2
+          // lines and bound the innermost loop to the exact sphere chord.
+          int n2_lo = n2_min_box;
+          int n2_hi = n2_max_box;
+          if (inv_a2_norm2 > 0.0) {
+            const double b_dot_a2 = bx * a2x + by * a2y + bz * a2z;
+            const double b2 = bx * bx + by * by + bz * bz;
+            const double d_perp2 = b2 - (b_dot_a2 * b_dot_a2) * inv_a2_norm2;
+            if (d_perp2 > cutoff_sq + 1.0e-9) continue;
+            const double center_n2 = b_dot_a2 * inv_a2_norm2;
+            const double half_span =
+                std::sqrt(std::max(0.0, (cutoff_sq - d_perp2) * inv_a2_norm2)) + 1.0e-6;
+            n2_lo = std::max(n2_min_box, static_cast<int>(std::floor(center_n2 - half_span)));
+            n2_hi = std::min(n2_max_box, static_cast<int>(std::ceil(center_n2 + half_span)));
+            if (n2_lo > n2_hi) continue;
+          }
+          for (int n2 = n2_lo; n2 <= n2_hi; ++n2) {
             if (i == j && n0 == 0 && n1 == 0 && n2 == 0) continue;
-            const double tx = n0 * lat[0] + n1 * lat[3] + n2 * lat[6];
-            const double ty = n0 * lat[1] + n1 * lat[4] + n2 * lat[7];
-            const double tz = n0 * lat[2] + n1 * lat[5] + n2 * lat[8];
-            const double dx = xi - (xj + tx);
-            const double dy = yi - (yj + ty);
-            const double dz = zi - (zj + tz);
+            const double dx = bx - n2 * a2x;
+            const double dy = by - n2 * a2y;
+            const double dz = bz - n2 * a2z;
             const double r2 = dx * dx + dy * dy + dz * dz;
             if (!std::isfinite(r2) || r2 < 1.0e-12) {
+              if (frac_bytes > 0u) tracker.release(frac_bytes);
               error = "periodic dispersion encountered coincident atomic images";
               return false;
             }
@@ -152,6 +202,7 @@ bool build_periodic_neighbors(const core::PeriodicCell& cell, const std::vector<
               // Account for the transient coexistence of old + new buffers during
               // std::vector::reserve() reallocation so peak heap usage never exceeds limit_.
               if (!tracker.reserve_array(new_cap, sizeof(PeriodicNeighbor), &new_bytes)) {
+                if (frac_bytes > 0u) tracker.release(frac_bytes);
                 return false;
               }
               list.reserve(new_cap);
@@ -164,6 +215,7 @@ bool build_periodic_neighbors(const core::PeriodicCell& cell, const std::vector<
       }
     }
   }
+  if (frac_bytes > 0u) tracker.release(frac_bytes);
   return true;
 }
 
@@ -275,21 +327,70 @@ bool evaluate_periodic_d3(const core::PeriodicCell& cell, const std::vector<std:
   std::vector<double> adjoints(nat, 0.0);
   double total_energy = 0.0;
 
+  // Optionally precompute symmetric nat x nat D3 C6 and ATM r0 pair tables
+  // within a bounded budget (<= 16 MiB and <= half remaining budget) to turn
+  // O(nnz_pair + nat * N_nbr^2) 7x7 Gaussian-weight contractions into O(nat^2)
+  // table lookups, with an explicit on-the-fly fallback under tight budgets.
+  constexpr std::uint64_t kMaxOptionalPairTableBytes = 16u * 1024u * 1024u;
+  std::vector<d3_detail::Coefficient> c6_table;
+  std::vector<double> r0_atm_table;
+  std::uint64_t c6_table_bytes = 0u;
+  if (nat > 0u && nat <= 4096u) {
+    const std::size_t n2 = nat * nat;
+    const std::uint64_t need_bytes =
+        static_cast<std::uint64_t>(n2) *
+        (sizeof(d3_detail::Coefficient) + (disp.s9 != 0.0 ? sizeof(double) : 0u));
+    const std::uint64_t budget_cap =
+        std::min(kMaxOptionalPairTableBytes, tracker.remaining_bytes() / 2u);
+    if (need_bytes <= budget_cap && tracker.reserve_bytes(need_bytes)) {
+      c6_table_bytes = need_bytes;
+      c6_table.resize(n2);
+      if (disp.s9 != 0.0) r0_atm_table.resize(n2);
+      for (std::size_t i = 0; i < nat; ++i) {
+        for (std::size_t j = i; j < nat; ++j) {
+          const auto cij =
+              d3_detail::coefficient(i, j, z.data(), tables, weights.data(), dweights.data());
+          c6_table[i * nat + j] = cij;
+          if (i != j) {
+            c6_table[j * nat + i] = d3_detail::Coefficient{cij.c6, cij.second_cn, cij.first_cn};
+          }
+          if (!r0_atm_table.empty()) {
+            const double r0 =
+                kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[i], z[j])].vdw_radius;
+            r0_atm_table[i * nat + j] = r0;
+            r0_atm_table[j * nat + i] = r0;
+          }
+        }
+      }
+    }
+  }
+  const auto lookup_d3_c6 = [&](std::size_t a, std::size_t b) {
+    return !c6_table.empty()
+               ? c6_table[a * nat + b]
+               : d3_detail::coefficient(a, b, z.data(), tables, weights.data(), dweights.data());
+  };
+  const auto lookup_d3_r0 = [&](std::size_t a, std::size_t b) {
+    return !r0_atm_table.empty()
+               ? r0_atm_table[a * nat + b]
+               : (kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[a], z[b])].vdw_radius);
+  };
+
   // Two-body lattice sum: ordered pairs (i, (j, T)) weighted by 1/2.
   {
     std::vector<std::vector<PeriodicNeighbor>> pair_nbrs;
     std::uint64_t pair_nbrs_bytes = 0u;
     if (!build_periodic_neighbors(cell, xyz, nat, pair_cutoff, tracker, pair_nbrs, pair_nbrs_bytes,
                                   error)) {
+      if (c6_table_bytes > 0u) tracker.release(c6_table_bytes);
       return false;
     }
 
     for (std::size_t i = 0; i < nat; ++i) {
       for (const auto& nbr : pair_nbrs[i]) {
         const std::size_t j = nbr.atom;
-        const auto c =
-            d3_detail::coefficient(i, j, z.data(), tables, weights.data(), dweights.data());
+        const auto c = lookup_d3_c6(i, j);
         if (!std::isfinite(c.c6) || !std::isfinite(c.first_cn) || !std::isfinite(c.second_cn)) {
+          if (c6_table_bytes > 0u) tracker.release(c6_table_bytes);
           error = "periodic D3 encountered non-finite C6 coefficient";
           return false;
         }
@@ -299,6 +400,7 @@ bool evaluate_periodic_d3(const core::PeriodicCell& cell, const std::vector<std:
         if (is_bj) {
           const double rd = disp.a1 * std::sqrt(rr) + disp.a2;
           if (!(rr > 0.0) || !(rd > 0.0)) {
+            if (c6_table_bytes > 0u) tracker.release(c6_table_bytes);
             error = "periodic D3(BJ) invalid damping parameters";
             return false;
           }
@@ -310,6 +412,7 @@ bool evaluate_periodic_d3(const core::PeriodicCell& cell, const std::vector<std:
         } else {
           const double r0 = tables.pairs[d3_detail::pair_index(z[i], z[j])].vdw_radius;
           if (!(rr > 0.0) || !(r0 > 0.0) || !(disp.rs6 > 0.0) || !(disp.rs8 > 0.0)) {
+            if (c6_table_bytes > 0u) tracker.release(c6_table_bytes);
             error = "periodic D3(0) invalid damping parameters";
             return false;
           }
@@ -343,84 +446,262 @@ bool evaluate_periodic_d3(const core::PeriodicCell& cell, const std::vector<std:
 
   // Optional three-body ATM term (s9 > 0).
   if (disp.s9 != 0.0) {
-    std::vector<std::vector<PeriodicNeighbor>> atm_nbrs;
+    const bool reuse_cn_for_atm = (cn_cutoff == atm_cutoff);
+    std::vector<std::vector<PeriodicNeighbor>> owned_atm_nbrs;
     std::uint64_t atm_nbrs_bytes = 0u;
-    if (!build_periodic_neighbors(cell, xyz, nat, atm_cutoff, tracker, atm_nbrs, atm_nbrs_bytes,
-                                  error)) {
-      return false;
+    if (!reuse_cn_for_atm) {
+      if (!build_periodic_neighbors(cell, xyz, nat, atm_cutoff, tracker, owned_atm_nbrs,
+                                    atm_nbrs_bytes, error)) {
+        if (c6_table_bytes > 0u) tracker.release(c6_table_bytes);
+        return false;
+      }
     }
+    const auto& atm_nbrs = reuse_cn_for_atm ? cn_nbrs : owned_atm_nbrs;
     const double atm_cut2 = atm_cutoff * atm_cutoff;
     constexpr double kOneThird = 1.0 / 3.0;
 
+    // Build a tiny prefix-sum index so dynamic work chunks parallelize smoothly
+    // even for small primitive unit cells (e.g. nat = 1..4) with triangular loops.
+    std::vector<std::size_t> p_offsets(nat + 1u, 0u);
     for (std::size_t i = 0; i < nat; ++i) {
-      const auto& list = atm_nbrs[i];
-      for (std::size_t p = 0; p < list.size(); ++p) {
-        const auto& nj = list[p];
-        const std::size_t j = nj.atom;
-        double dsij = 0.0;
-        const double sij = d3_detail::smooth_cutoff(nj.r, atm_cutoff, atm_switch, dsij);
-        const auto cij =
-            d3_detail::coefficient(i, j, z.data(), tables, weights.data(), dweights.data());
-        const double r0ij =
-            kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[i], z[j])].vdw_radius;
-
-        for (std::size_t q = p + 1u; q < list.size(); ++q) {
-          const auto& nk = list[q];
-          const std::size_t k = nk.atom;
-          // d_jk = (r_j + T_j) - (r_k + T_k) = d_ik - d_ij.
-          const std::array<double, 3> djk{nk.vec[0] - nj.vec[0], nk.vec[1] - nj.vec[1],
-                                          nk.vec[2] - nj.vec[2]};
-          const double c2 = djk[0] * djk[0] + djk[1] * djk[1] + djk[2] * djk[2];
-          if (c2 < 1.0e-12 || c2 > atm_cut2) continue;
-
-          const auto cik =
-              d3_detail::coefficient(i, k, z.data(), tables, weights.data(), dweights.data());
-          const auto cjk =
-              d3_detail::coefficient(j, k, z.data(), tables, weights.data(), dweights.data());
-          if (!(cij.c6 > 0.0 && cik.c6 > 0.0 && cjk.c6 > 0.0)) continue;
-
-          const double rjk = std::sqrt(c2);
-          double dsik = 0.0, dsjk = 0.0;
-          const double sik = d3_detail::smooth_cutoff(nk.r, atm_cutoff, atm_switch, dsik);
-          const double sjk = d3_detail::smooth_cutoff(rjk, atm_cutoff, atm_switch, dsjk);
-          const double sw = sij * sik * sjk;
-
-          const double r0ik =
-              kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[i], z[k])].vdw_radius;
-          const double r0jk =
-              kD3BjAtmRs9 * tables.pairs[d3_detail::pair_index(z[j], z[k])].vdw_radius;
-          const double r0 = r0ij * r0ik * r0jk;
-
-          double atm_val[7]{};
-          if (need_deriv) {
-            ::generativeqc::generated::dispersion::atm(nj.r2, nk.r2, c2, r0, cij.c6, cik.c6, cjk.c6,
-                                                       disp.s9, kD3BjAtmAlpha, atm_val);
-          } else {
-            ::generativeqc::generated::dispersion::atm<false>(
-                nj.r2, nk.r2, c2, r0, cij.c6, cik.c6, cjk.c6, disp.s9, kD3BjAtmAlpha, atm_val);
-          }
-          total_energy += kOneThird * atm_val[0] * sw;
-
-          if (need_deriv) {
-            adjoints[i] += kOneThird * sw * (atm_val[4] * cij.first_cn + atm_val[5] * cik.first_cn);
-            adjoints[j] +=
-                kOneThird * sw * (atm_val[4] * cij.second_cn + atm_val[6] * cjk.first_cn);
-            adjoints[k] +=
-                kOneThird * sw * (atm_val[5] * cik.second_cn + atm_val[6] * cjk.second_cn);
-            double switched[4];
-            ::generativeqc::generated::dispersion::atm_switch(atm_val[0], atm_val[1], atm_val[2],
-                                                              atm_val[3], sij, sik, sjk, dsij, dsik,
-                                                              dsjk, nj.r, nk.r, rjk, switched);
-            accumulate_pair_deriv(i, j, nj.vec, kOneThird * switched[1], grad_ptr, virial_ptr);
-            accumulate_pair_deriv(i, k, nk.vec, kOneThird * switched[2], grad_ptr, virial_ptr);
-            accumulate_pair_deriv(j, k, djk, kOneThird * switched[3], grad_ptr, virial_ptr);
-          }
+      p_offsets[i + 1u] = p_offsets[i] + atm_nbrs[i].size();
+    }
+    const std::size_t total_p = p_offsets[nat];
+    std::vector<double> cut_s;
+    std::vector<double> cut_ds;
+    std::uint64_t cut_cache_bytes = 0u;
+    const std::uint64_t need_cut_bytes = 2u * static_cast<std::uint64_t>(total_p) * sizeof(double);
+    if (total_p > 0u && need_cut_bytes <= tracker.remaining_bytes() / 2u &&
+        tracker.reserve_bytes(need_cut_bytes)) {
+      cut_cache_bytes = need_cut_bytes;
+      cut_s.resize(total_p);
+      cut_ds.resize(total_p);
+      for (std::size_t i = 0; i < nat; ++i) {
+        const auto& list = atm_nbrs[i];
+        const std::size_t base = p_offsets[i];
+        for (std::size_t q = 0; q < list.size(); ++q) {
+          double ds = 0.0;
+          cut_s[base + q] = d3_detail::smooth_cutoff(list[q].r, atm_cutoff, atm_switch, ds);
+          cut_ds[base + q] = ds;
         }
       }
     }
-    atm_nbrs.clear();
-    atm_nbrs.shrink_to_fit();
-    tracker.release(atm_nbrs_bytes);
+
+    auto process_d3_atm_p = [&](std::size_t i, std::size_t p, double& out_e,
+                                std::vector<double>& out_adj, std::vector<double>& out_grad,
+                                std::array<double, 6>& out_vir) {
+      const auto& list = atm_nbrs[i];
+      const std::size_t nlist = list.size();
+      const std::size_t base = p_offsets[i];
+      const auto& nj = list[p];
+      const std::size_t j = nj.atom;
+      double dsij = 0.0;
+      const double sij = !cut_s.empty()
+                             ? (dsij = cut_ds[base + p], cut_s[base + p])
+                             : d3_detail::smooth_cutoff(nj.r, atm_cutoff, atm_switch, dsij);
+      const auto cij = lookup_d3_c6(i, j);
+      if (!(cij.c6 > 0.0)) return;
+      const double r0ij = lookup_d3_r0(i, j);
+
+      double local_adj_i = 0.0;
+      double local_adj_j = 0.0;
+      double sum_s0 = 0.0;
+      double gi_x = 0.0, gi_y = 0.0, gi_z = 0.0;
+      double gj_x = 0.0, gj_y = 0.0, gj_z = 0.0;
+
+      for (std::size_t q = p + 1u; q < nlist; ++q) {
+        const auto& nk = list[q];
+        const std::size_t k = nk.atom;
+        const double djk_x = nk.vec[0] - nj.vec[0];
+        const double djk_y = nk.vec[1] - nj.vec[1];
+        const double djk_z = nk.vec[2] - nj.vec[2];
+        const double c2 = djk_x * djk_x + djk_y * djk_y + djk_z * djk_z;
+        if (c2 < 1.0e-12 || c2 > atm_cut2) continue;
+
+        const auto cik = lookup_d3_c6(i, k);
+        const auto cjk = lookup_d3_c6(j, k);
+        if (!(cik.c6 > 0.0 && cjk.c6 > 0.0)) continue;
+
+        const double rjk = std::sqrt(c2);
+        double dsik = 0.0;
+        const double sik = !cut_s.empty()
+                               ? (dsik = cut_ds[base + q], cut_s[base + q])
+                               : d3_detail::smooth_cutoff(nk.r, atm_cutoff, atm_switch, dsik);
+        double dsjk = 0.0;
+        const double sjk = d3_detail::smooth_cutoff(rjk, atm_cutoff, atm_switch, dsjk);
+        const double sw = sij * sik * sjk;
+        const double r0 = r0ij * lookup_d3_r0(i, k) * lookup_d3_r0(j, k);
+
+        double atm_val[7]{};
+        if (need_deriv) {
+          ::generativeqc::generated::dispersion::atm(nj.r2, nk.r2, c2, r0, cij.c6, cik.c6, cjk.c6,
+                                                     disp.s9, kD3BjAtmAlpha, atm_val);
+        } else {
+          ::generativeqc::generated::dispersion::atm<false>(
+              nj.r2, nk.r2, c2, r0, cij.c6, cik.c6, cjk.c6, disp.s9, kD3BjAtmAlpha, atm_val);
+        }
+        out_e += kOneThird * atm_val[0] * sw;
+
+        if (need_deriv) {
+          local_adj_i += kOneThird * sw * (atm_val[4] * cij.first_cn + atm_val[5] * cik.first_cn);
+          local_adj_j += kOneThird * sw * (atm_val[4] * cij.second_cn + atm_val[6] * cjk.first_cn);
+          out_adj[k] += kOneThird * sw * (atm_val[5] * cik.second_cn + atm_val[6] * cjk.second_cn);
+          double switched[4];
+          ::generativeqc::generated::dispersion::atm_switch(atm_val[0], atm_val[1], atm_val[2],
+                                                            atm_val[3], sij, sik, sjk, dsij, dsik,
+                                                            dsjk, nj.r, nk.r, rjk, switched);
+          const double s0 = kOneThird * switched[1];
+          const double s1 = kOneThird * switched[2];
+          const double s2 = kOneThird * switched[3];
+          sum_s0 += s0;
+          if (compute_forces) {
+            gi_x += s1 * nk.vec[0];
+            gi_y += s1 * nk.vec[1];
+            gi_z += s1 * nk.vec[2];
+            gj_x += s2 * djk_x;
+            gj_y += s2 * djk_y;
+            gj_z += s2 * djk_z;
+            out_grad[3u * k + 0u] -= s1 * nk.vec[0] + s2 * djk_x;
+            out_grad[3u * k + 1u] -= s1 * nk.vec[1] + s2 * djk_y;
+            out_grad[3u * k + 2u] -= s1 * nk.vec[2] + s2 * djk_z;
+          }
+          if (compute_stress) {
+            out_vir[0] += s1 * nk.vec[0] * nk.vec[0] + s2 * djk_x * djk_x;
+            out_vir[1] += s1 * nk.vec[0] * nk.vec[1] + s2 * djk_x * djk_y;
+            out_vir[2] += s1 * nk.vec[0] * nk.vec[2] + s2 * djk_x * djk_z;
+            out_vir[3] += s1 * nk.vec[1] * nk.vec[1] + s2 * djk_y * djk_y;
+            out_vir[4] += s1 * nk.vec[1] * nk.vec[2] + s2 * djk_y * djk_z;
+            out_vir[5] += s1 * nk.vec[2] * nk.vec[2] + s2 * djk_z * djk_z;
+          }
+        }
+      }
+      if (need_deriv) {
+        out_adj[i] += local_adj_i;
+        out_adj[j] += local_adj_j;
+        if (compute_forces) {
+          out_grad[3u * i + 0u] += gi_x + sum_s0 * nj.vec[0];
+          out_grad[3u * i + 1u] += gi_y + sum_s0 * nj.vec[1];
+          out_grad[3u * i + 2u] += gi_z + sum_s0 * nj.vec[2];
+          out_grad[3u * j + 0u] += gj_x - sum_s0 * nj.vec[0];
+          out_grad[3u * j + 1u] += gj_y - sum_s0 * nj.vec[1];
+          out_grad[3u * j + 2u] += gj_z - sum_s0 * nj.vec[2];
+        }
+        if (compute_stress && sum_s0 != 0.0) {
+          out_vir[0] += sum_s0 * nj.vec[0] * nj.vec[0];
+          out_vir[1] += sum_s0 * nj.vec[0] * nj.vec[1];
+          out_vir[2] += sum_s0 * nj.vec[0] * nj.vec[2];
+          out_vir[3] += sum_s0 * nj.vec[1] * nj.vec[1];
+          out_vir[4] += sum_s0 * nj.vec[1] * nj.vec[2];
+          out_vir[5] += sum_s0 * nj.vec[2] * nj.vec[2];
+        }
+      }
+    };
+
+    constexpr std::size_t kAtmChunk = 16u;
+    unsigned nthreads = 1u;
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+    const std::size_t num_chunks = (total_p + kAtmChunk - 1u) / kAtmChunk;
+    if (total_p >= 64u) {
+      nthreads = runtime::web_threads::worker_count(num_chunks);
+      const std::uint64_t per_worker_bytes =
+          (need_deriv ? static_cast<std::uint64_t>(nat) * sizeof(double) : 0u) +
+          (compute_forces ? static_cast<std::uint64_t>(3u * nat) * sizeof(double) : 0u) + 64u;
+      const std::uint64_t max_workers_budget =
+          (per_worker_bytes > 0u) ? (tracker.remaining_bytes() / 2u) / per_worker_bytes : nthreads;
+      nthreads = static_cast<unsigned>(
+          std::min<std::uint64_t>(nthreads, std::max<std::uint64_t>(1u, max_workers_budget)));
+    }
+#endif
+
+    if (nthreads > 1u) {
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+      struct WorkerAccum {
+        double energy{0.0};
+        std::vector<double> adj;
+        std::vector<double> grad;
+        std::array<double, 6> vir{};
+      };
+      std::vector<WorkerAccum> workers(nthreads);
+      for (auto& w : workers) {
+        if (need_deriv) w.adj.assign(nat, 0.0);
+        if (compute_forces) w.grad.assign(3u * nat, 0.0);
+      }
+      std::atomic<std::size_t> next_p{0u};
+      runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned) {
+        auto& w = workers[tid];
+        while (true) {
+          const std::size_t begin = next_p.fetch_add(kAtmChunk, std::memory_order_relaxed);
+          if (begin >= total_p) break;
+          const std::size_t end = std::min(begin + kAtmChunk, total_p);
+          std::size_t i =
+              static_cast<std::size_t>(std::upper_bound(p_offsets.begin(), p_offsets.end(), begin) -
+                                       p_offsets.begin()) -
+              1u;
+          for (std::size_t idx = begin; idx < end; ++idx) {
+            while (idx >= p_offsets[i + 1u]) ++i;
+            process_d3_atm_p(i, idx - p_offsets[i], w.energy, w.adj, w.grad, w.vir);
+          }
+        }
+      });
+      for (const auto& w : workers) {
+        total_energy += w.energy;
+        if (need_deriv) {
+          for (std::size_t a = 0; a < nat; ++a) adjoints[a] += w.adj[a];
+          if (compute_forces) {
+            for (std::size_t a = 0; a < 3u * nat; ++a) grad[a] += w.grad[a];
+          }
+          if (compute_stress) {
+            virial[0] += w.vir[0];
+            virial[1] += w.vir[1];
+            virial[3] += w.vir[1];
+            virial[2] += w.vir[2];
+            virial[6] += w.vir[2];
+            virial[4] += w.vir[3];
+            virial[5] += w.vir[4];
+            virial[7] += w.vir[4];
+            virial[8] += w.vir[5];
+          }
+        }
+      }
+#endif
+    } else {
+      std::array<double, 6> local_vir{};
+      for (std::size_t i = 0; i < nat; ++i) {
+        for (std::size_t p = 0; p < atm_nbrs[i].size(); ++p) {
+          process_d3_atm_p(i, p, total_energy, adjoints, grad, local_vir);
+        }
+      }
+      if (need_deriv && compute_stress) {
+        virial[0] += local_vir[0];
+        virial[1] += local_vir[1];
+        virial[3] += local_vir[1];
+        virial[2] += local_vir[2];
+        virial[6] += local_vir[2];
+        virial[4] += local_vir[3];
+        virial[5] += local_vir[4];
+        virial[7] += local_vir[4];
+        virial[8] += local_vir[5];
+      }
+    }
+    if (cut_cache_bytes > 0u) {
+      cut_s.clear();
+      cut_s.shrink_to_fit();
+      cut_ds.clear();
+      cut_ds.shrink_to_fit();
+      tracker.release(cut_cache_bytes);
+    }
+    if (!reuse_cn_for_atm) {
+      owned_atm_nbrs.clear();
+      owned_atm_nbrs.shrink_to_fit();
+      tracker.release(atm_nbrs_bytes);
+    }
+  }
+  if (c6_table_bytes > 0u) {
+    c6_table.clear();
+    c6_table.shrink_to_fit();
+    r0_atm_table.clear();
+    r0_atm_table.shrink_to_fit();
+    tracker.release(c6_table_bytes);
   }
 
   // Backpropagate CN adjoints into forces and virial stress.
@@ -746,19 +1027,49 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
   double total_energy = 0.0;
 
   // 3. Periodic D4 two-body lattice sum.
+  constexpr std::uint64_t kMaxOptionalD4PairTableBytes = 16u * 1024u * 1024u;
   {
+    std::vector<d4_detail::Coefficient> pair_c6_table;
+    std::uint64_t pair_c6_bytes = 0u;
+    if (nat > 0u && nat <= 4096u) {
+      const std::size_t n2 = nat * nat;
+      const std::uint64_t need_bytes =
+          static_cast<std::uint64_t>(n2) * sizeof(d4_detail::Coefficient);
+      const std::uint64_t budget_cap =
+          std::min(kMaxOptionalD4PairTableBytes, tracker.remaining_bytes() / 2u);
+      if (need_bytes <= budget_cap && tracker.reserve_bytes(need_bytes)) {
+        pair_c6_bytes = need_bytes;
+        pair_c6_table.resize(n2);
+        for (std::size_t i = 0; i < nat; ++i) {
+          for (std::size_t j = i; j < nat; ++j) {
+            const auto cij =
+                d4_detail::coefficient(static_cast<int>(i), static_cast<int>(j), z.data(),
+                                       d4_tables, w.data(), wc.data(), wq.data());
+            pair_c6_table[i * nat + j] = cij;
+            if (i != j) {
+              pair_c6_table[j * nat + i] =
+                  d4_detail::Coefficient{cij.c6, cij.cj, cij.ci, cij.qj, cij.qi};
+            }
+          }
+        }
+      }
+    }
     std::vector<std::vector<PeriodicNeighbor>> pair_nbrs;
     std::uint64_t pair_nbrs_bytes = 0u;
     if (!build_periodic_neighbors(cell, xyz, nat, p.pair_cutoff, tracker, pair_nbrs,
                                   pair_nbrs_bytes, error)) {
+      if (pair_c6_bytes > 0u) tracker.release(pair_c6_bytes);
       return false;
     }
 
     for (std::size_t i = 0; i < nat; ++i) {
       for (const auto& nbr : pair_nbrs[i]) {
         const std::size_t j = nbr.atom;
-        const auto c = d4_detail::coefficient(static_cast<int>(i), static_cast<int>(j), z.data(),
-                                              d4_tables, w.data(), wc.data(), wq.data());
+        const auto c =
+            !pair_c6_table.empty()
+                ? pair_c6_table[i * nat + j]
+                : d4_detail::coefficient(static_cast<int>(i), static_cast<int>(j), z.data(),
+                                         d4_tables, w.data(), wc.data(), wq.data());
         const auto damping =
             math::pair_damping(d4_tables.elements[z[i] - 1], d4_tables.elements[z[j] - 1], nbr.r2,
                                p.s6, p.s8, p.a1, p.a2);
@@ -776,6 +1087,11 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
     pair_nbrs.clear();
     pair_nbrs.shrink_to_fit();
     tracker.release(pair_nbrs_bytes);
+    if (pair_c6_bytes > 0u) {
+      pair_c6_table.clear();
+      pair_c6_table.shrink_to_fit();
+      tracker.release(pair_c6_bytes);
+    }
   }
 
   // 4. Periodic D4 zero-charge ATM three-body sum (s9 != 0).
@@ -788,60 +1104,255 @@ bool evaluate_periodic_d4_eeq(const core::PeriodicCell& cell, const std::vector<
     d4_detail::weights(static_cast<int>(nat), z.data(), d4_cn.data(), nullptr, p, d4_tables,
                        w0.data(), wc0.data(), wq0.data());
 
-    std::vector<std::vector<PeriodicNeighbor>> atm_nbrs;
+    const bool reuse_cn_for_atm = (p.cn_cutoff == p.atm_cutoff);
+    std::vector<std::vector<PeriodicNeighbor>> owned_atm_nbrs;
     std::uint64_t atm_nbrs_bytes = 0u;
-    if (!build_periodic_neighbors(cell, xyz, nat, p.atm_cutoff, tracker, atm_nbrs, atm_nbrs_bytes,
-                                  error)) {
-      return false;
+    if (!reuse_cn_for_atm) {
+      if (!build_periodic_neighbors(cell, xyz, nat, p.atm_cutoff, tracker, owned_atm_nbrs,
+                                    atm_nbrs_bytes, error)) {
+        tracker.release(atm_weights_bytes);
+        return false;
+      }
     }
-    const double atm_cut2 = p.atm_cutoff * p.atm_cutoff;
-    constexpr double kOneThird = 1.0 / 3.0;
+    const auto& atm_nbrs = reuse_cn_for_atm ? d4_cn_nbrs : owned_atm_nbrs;
 
-    for (std::size_t i = 0; i < nat; ++i) {
-      const auto& list = atm_nbrs[i];
-      for (std::size_t ip = 0; ip < list.size(); ++ip) {
-        const auto& nj = list[ip];
-        const std::size_t j = nj.atom;
-        const auto cij = d4_detail::coefficient(static_cast<int>(i), static_cast<int>(j), z.data(),
-                                                d4_tables, w0.data(), wc0.data(), wq0.data());
-        const double rij_rad =
-            d4_detail::radius(static_cast<int>(i), static_cast<int>(j), z.data(), d4_tables, p);
-        for (std::size_t iq = ip + 1u; iq < list.size(); ++iq) {
-          const auto& nk = list[iq];
-          const std::size_t k = nk.atom;
-          const std::array<double, 3> djk{nk.vec[0] - nj.vec[0], nk.vec[1] - nj.vec[1],
-                                          nk.vec[2] - nj.vec[2]};
-          const double c2 = djk[0] * djk[0] + djk[1] * djk[1] + djk[2] * djk[2];
-          if (c2 < 1.0e-12 || c2 > atm_cut2) continue;
-
-          const auto cik =
-              d4_detail::coefficient(static_cast<int>(i), static_cast<int>(k), z.data(), d4_tables,
-                                     w0.data(), wc0.data(), wq0.data());
-          const auto cjk =
-              d4_detail::coefficient(static_cast<int>(j), static_cast<int>(k), z.data(), d4_tables,
-                                     w0.data(), wc0.data(), wq0.data());
-          if (!(cij.c6 > 0.0 && cik.c6 > 0.0 && cjk.c6 > 0.0)) continue;
-          const double rik_rad =
-              d4_detail::radius(static_cast<int>(i), static_cast<int>(k), z.data(), d4_tables, p);
-          const double rjk_rad =
-              d4_detail::radius(static_cast<int>(j), static_cast<int>(k), z.data(), d4_tables, p);
-          const auto atm = math::atm_response(nj.r2, nk.r2, c2, rij_rad, rik_rad, rjk_rad, cij.c6,
-                                              cik.c6, cjk.c6, p.s9);
-          total_energy += kOneThird * atm.energy;
-          if (need_deriv) {
-            accumulate_pair_deriv(i, j, nj.vec, kOneThird * atm.radial[0], grad_ptr, virial_ptr);
-            accumulate_pair_deriv(i, k, nk.vec, kOneThird * atm.radial[1], grad_ptr, virial_ptr);
-            accumulate_pair_deriv(j, k, djk, kOneThird * atm.radial[2], grad_ptr, virial_ptr);
-            cn_adj[i] += kOneThird * (atm.coefficient[0] * cij.ci + atm.coefficient[1] * cik.ci);
-            cn_adj[j] += kOneThird * (atm.coefficient[0] * cij.cj + atm.coefficient[2] * cjk.ci);
-            cn_adj[k] += kOneThird * (atm.coefficient[1] * cik.cj + atm.coefficient[2] * cjk.cj);
+    // Optionally precompute symmetric nat x nat zero-charge D4 C6 and radius
+    // tables within bounded budget to eliminate O(nat * N_nbr^2) 7x7 contractions.
+    std::vector<d4_detail::Coefficient> atm_c6_table;
+    std::vector<double> atm_rad_table;
+    std::uint64_t atm_table_bytes = 0u;
+    if (nat > 0u && nat <= 4096u) {
+      const std::size_t n2 = nat * nat;
+      const std::uint64_t need_bytes =
+          static_cast<std::uint64_t>(n2) * (sizeof(d4_detail::Coefficient) + sizeof(double));
+      const std::uint64_t budget_cap =
+          std::min(kMaxOptionalD4PairTableBytes, tracker.remaining_bytes() / 2u);
+      if (need_bytes <= budget_cap && tracker.reserve_bytes(need_bytes)) {
+        atm_table_bytes = need_bytes;
+        atm_c6_table.resize(n2);
+        atm_rad_table.resize(n2);
+        for (std::size_t i = 0; i < nat; ++i) {
+          for (std::size_t j = i; j < nat; ++j) {
+            const auto cij =
+                d4_detail::coefficient(static_cast<int>(i), static_cast<int>(j), z.data(),
+                                       d4_tables, w0.data(), wc0.data(), wq0.data());
+            atm_c6_table[i * nat + j] = cij;
+            const double rad =
+                d4_detail::radius(static_cast<int>(i), static_cast<int>(j), z.data(), d4_tables, p);
+            atm_rad_table[i * nat + j] = rad;
+            if (i != j) {
+              atm_c6_table[j * nat + i] =
+                  d4_detail::Coefficient{cij.c6, cij.cj, cij.ci, cij.qj, cij.qi};
+              atm_rad_table[j * nat + i] = rad;
+            }
           }
         }
       }
     }
-    atm_nbrs.clear();
-    atm_nbrs.shrink_to_fit();
-    tracker.release(atm_nbrs_bytes);
+    const auto lookup_atm_c6 = [&](std::size_t a, std::size_t b) {
+      return !atm_c6_table.empty()
+                 ? atm_c6_table[a * nat + b]
+                 : d4_detail::coefficient(static_cast<int>(a), static_cast<int>(b), z.data(),
+                                          d4_tables, w0.data(), wc0.data(), wq0.data());
+    };
+    const auto lookup_atm_rad = [&](std::size_t a, std::size_t b) {
+      return !atm_rad_table.empty() ? atm_rad_table[a * nat + b]
+                                    : d4_detail::radius(static_cast<int>(a), static_cast<int>(b),
+                                                        z.data(), d4_tables, p);
+    };
+
+    const double atm_cut2 = p.atm_cutoff * p.atm_cutoff;
+    constexpr double kOneThird = 1.0 / 3.0;
+
+    std::vector<std::size_t> p_offsets(nat + 1u, 0u);
+    for (std::size_t i = 0; i < nat; ++i) {
+      p_offsets[i + 1u] = p_offsets[i] + atm_nbrs[i].size();
+    }
+    const std::size_t total_p = p_offsets[nat];
+
+    auto process_d4_atm_p = [&](std::size_t i, std::size_t ip, double& out_e,
+                                std::vector<double>& out_cn_adj, std::vector<double>& out_grad,
+                                std::array<double, 6>& out_vir) {
+      const auto& list = atm_nbrs[i];
+      const std::size_t nlist = list.size();
+      const auto& nj = list[ip];
+      const std::size_t j = nj.atom;
+      const auto cij = lookup_atm_c6(i, j);
+      if (!(cij.c6 > 0.0)) return;
+      const double rij_rad = lookup_atm_rad(i, j);
+
+      double local_cn_i = 0.0;
+      double local_cn_j = 0.0;
+      double sum_s0 = 0.0;
+      double gi_x = 0.0, gi_y = 0.0, gi_z = 0.0;
+      double gj_x = 0.0, gj_y = 0.0, gj_z = 0.0;
+
+      for (std::size_t iq = ip + 1u; iq < nlist; ++iq) {
+        const auto& nk = list[iq];
+        const std::size_t k = nk.atom;
+        const double djk_x = nk.vec[0] - nj.vec[0];
+        const double djk_y = nk.vec[1] - nj.vec[1];
+        const double djk_z = nk.vec[2] - nj.vec[2];
+        const double c2 = djk_x * djk_x + djk_y * djk_y + djk_z * djk_z;
+        if (c2 < 1.0e-12 || c2 > atm_cut2) continue;
+
+        const auto cik = lookup_atm_c6(i, k);
+        const auto cjk = lookup_atm_c6(j, k);
+        if (!(cik.c6 > 0.0 && cjk.c6 > 0.0)) continue;
+        const double rik_rad = lookup_atm_rad(i, k);
+        const double rjk_rad = lookup_atm_rad(j, k);
+        const auto atm = math::atm_response(nj.r2, nk.r2, c2, rij_rad, rik_rad, rjk_rad, cij.c6,
+                                            cik.c6, cjk.c6, p.s9);
+        out_e += kOneThird * atm.energy;
+        if (need_deriv) {
+          const double s0 = kOneThird * atm.radial[0];
+          const double s1 = kOneThird * atm.radial[1];
+          const double s2 = kOneThird * atm.radial[2];
+          sum_s0 += s0;
+          if (compute_forces) {
+            gi_x += s1 * nk.vec[0];
+            gi_y += s1 * nk.vec[1];
+            gi_z += s1 * nk.vec[2];
+            gj_x += s2 * djk_x;
+            gj_y += s2 * djk_y;
+            gj_z += s2 * djk_z;
+            out_grad[3u * k + 0u] -= s1 * nk.vec[0] + s2 * djk_x;
+            out_grad[3u * k + 1u] -= s1 * nk.vec[1] + s2 * djk_y;
+            out_grad[3u * k + 2u] -= s1 * nk.vec[2] + s2 * djk_z;
+          }
+          if (compute_stress) {
+            out_vir[0] += s1 * nk.vec[0] * nk.vec[0] + s2 * djk_x * djk_x;
+            out_vir[1] += s1 * nk.vec[0] * nk.vec[1] + s2 * djk_x * djk_y;
+            out_vir[2] += s1 * nk.vec[0] * nk.vec[2] + s2 * djk_x * djk_z;
+            out_vir[3] += s1 * nk.vec[1] * nk.vec[1] + s2 * djk_y * djk_y;
+            out_vir[4] += s1 * nk.vec[1] * nk.vec[2] + s2 * djk_y * djk_z;
+            out_vir[5] += s1 * nk.vec[2] * nk.vec[2] + s2 * djk_z * djk_z;
+          }
+          local_cn_i += kOneThird * (atm.coefficient[0] * cij.ci + atm.coefficient[1] * cik.ci);
+          local_cn_j += kOneThird * (atm.coefficient[0] * cij.cj + atm.coefficient[2] * cjk.ci);
+          out_cn_adj[k] += kOneThird * (atm.coefficient[1] * cik.cj + atm.coefficient[2] * cjk.cj);
+        }
+      }
+      if (need_deriv) {
+        out_cn_adj[i] += local_cn_i;
+        out_cn_adj[j] += local_cn_j;
+        if (compute_forces) {
+          out_grad[3u * i + 0u] += gi_x + sum_s0 * nj.vec[0];
+          out_grad[3u * i + 1u] += gi_y + sum_s0 * nj.vec[1];
+          out_grad[3u * i + 2u] += gi_z + sum_s0 * nj.vec[2];
+          out_grad[3u * j + 0u] += gj_x - sum_s0 * nj.vec[0];
+          out_grad[3u * j + 1u] += gj_y - sum_s0 * nj.vec[1];
+          out_grad[3u * j + 2u] += gj_z - sum_s0 * nj.vec[2];
+        }
+        if (compute_stress && sum_s0 != 0.0) {
+          out_vir[0] += sum_s0 * nj.vec[0] * nj.vec[0];
+          out_vir[1] += sum_s0 * nj.vec[0] * nj.vec[1];
+          out_vir[2] += sum_s0 * nj.vec[0] * nj.vec[2];
+          out_vir[3] += sum_s0 * nj.vec[1] * nj.vec[1];
+          out_vir[4] += sum_s0 * nj.vec[1] * nj.vec[2];
+          out_vir[5] += sum_s0 * nj.vec[2] * nj.vec[2];
+        }
+      }
+    };
+
+    constexpr std::size_t kAtmChunk = 16u;
+    unsigned nthreads = 1u;
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+    const std::size_t num_chunks = (total_p + kAtmChunk - 1u) / kAtmChunk;
+    if (total_p >= 64u) {
+      nthreads = runtime::web_threads::worker_count(num_chunks);
+      const std::uint64_t per_worker_bytes =
+          (need_deriv ? static_cast<std::uint64_t>(nat) * sizeof(double) : 0u) +
+          (compute_forces ? static_cast<std::uint64_t>(3u * nat) * sizeof(double) : 0u) + 64u;
+      const std::uint64_t max_workers_budget =
+          (per_worker_bytes > 0u) ? (tracker.remaining_bytes() / 2u) / per_worker_bytes : nthreads;
+      nthreads = static_cast<unsigned>(
+          std::min<std::uint64_t>(nthreads, std::max<std::uint64_t>(1u, max_workers_budget)));
+    }
+#endif
+
+    if (nthreads > 1u) {
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+      struct WorkerAccum {
+        double energy{0.0};
+        std::vector<double> adj;
+        std::vector<double> grad;
+        std::array<double, 6> vir{};
+      };
+      std::vector<WorkerAccum> workers(nthreads);
+      for (auto& w : workers) {
+        if (need_deriv) w.adj.assign(nat, 0.0);
+        if (compute_forces) w.grad.assign(3u * nat, 0.0);
+      }
+      std::atomic<std::size_t> next_p{0u};
+      runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned) {
+        auto& w = workers[tid];
+        while (true) {
+          const std::size_t begin = next_p.fetch_add(kAtmChunk, std::memory_order_relaxed);
+          if (begin >= total_p) break;
+          const std::size_t end = std::min(begin + kAtmChunk, total_p);
+          std::size_t i =
+              static_cast<std::size_t>(std::upper_bound(p_offsets.begin(), p_offsets.end(), begin) -
+                                       p_offsets.begin()) -
+              1u;
+          for (std::size_t idx = begin; idx < end; ++idx) {
+            while (idx >= p_offsets[i + 1u]) ++i;
+            process_d4_atm_p(i, idx - p_offsets[i], w.energy, w.adj, w.grad, w.vir);
+          }
+        }
+      });
+      for (const auto& w : workers) {
+        total_energy += w.energy;
+        if (need_deriv) {
+          for (std::size_t a = 0; a < nat; ++a) cn_adj[a] += w.adj[a];
+          if (compute_forces) {
+            for (std::size_t a = 0; a < 3u * nat; ++a) grad[a] += w.grad[a];
+          }
+          if (compute_stress) {
+            virial[0] += w.vir[0];
+            virial[1] += w.vir[1];
+            virial[3] += w.vir[1];
+            virial[2] += w.vir[2];
+            virial[6] += w.vir[2];
+            virial[4] += w.vir[3];
+            virial[5] += w.vir[4];
+            virial[7] += w.vir[4];
+            virial[8] += w.vir[5];
+          }
+        }
+      }
+#endif
+    } else {
+      std::array<double, 6> local_vir{};
+      for (std::size_t i = 0; i < nat; ++i) {
+        for (std::size_t ip = 0; ip < atm_nbrs[i].size(); ++ip) {
+          process_d4_atm_p(i, ip, total_energy, cn_adj, grad, local_vir);
+        }
+      }
+      if (need_deriv && compute_stress) {
+        virial[0] += local_vir[0];
+        virial[1] += local_vir[1];
+        virial[3] += local_vir[1];
+        virial[2] += local_vir[2];
+        virial[6] += local_vir[2];
+        virial[4] += local_vir[3];
+        virial[5] += local_vir[4];
+        virial[7] += local_vir[4];
+        virial[8] += local_vir[5];
+      }
+    }
+    if (atm_table_bytes > 0u) {
+      atm_c6_table.clear();
+      atm_c6_table.shrink_to_fit();
+      atm_rad_table.clear();
+      atm_rad_table.shrink_to_fit();
+      tracker.release(atm_table_bytes);
+    }
+    if (!reuse_cn_for_atm) {
+      owned_atm_nbrs.clear();
+      owned_atm_nbrs.shrink_to_fit();
+      tracker.release(atm_nbrs_bytes);
+    }
     tracker.release(atm_weights_bytes);
   }
 
