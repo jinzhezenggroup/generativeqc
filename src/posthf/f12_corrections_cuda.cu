@@ -95,22 +95,28 @@ class CorrDeviceBuffer {
 // Allocate and upload a device vector of 1.0s, draining the stream before the
 // temporary host buffer goes out of scope (avoids async H2D DMA use-after-free
 // while remaining valid when this file is compiled as host C++ with `-x c++`).
+// Drain a CUDA stream during stack unwinding when an exception occurs while
+// async H2D/D2H transfers or kernels referencing stack-local buffers are in flight.
+struct UnwindStreamDrainGuard {
+  cudaStream_t stream{nullptr};
+  int uncaught{std::uncaught_exceptions()};
+  explicit UnwindStreamDrainGuard(cudaStream_t s) noexcept : stream(s) {}
+  ~UnwindStreamDrainGuard() noexcept {
+    if (stream != nullptr && std::uncaught_exceptions() > uncaught) {
+      (void)cudaStreamSynchronize(stream);
+    }
+  }
+};
+
 CorrDeviceBuffer<double> make_device_ones(std::size_t n, cudaStream_t stream) {
   CorrDeviceBuffer<double> dev(n);
   if (n > 0) {
     std::vector<double> ones(n, 1.0);
-    struct StreamDrain {
-      cudaStream_t s;
-      bool armed{true};
-      ~StreamDrain() {
-        if (armed) (void)cudaStreamSynchronize(s);
-      }
-    } drain{stream};
+    UnwindStreamDrainGuard drain(stream);
     check_cuda_corr(cudaMemcpyAsync(dev.data(), ones.data(), n * sizeof(double),
                                     cudaMemcpyHostToDevice, stream),
                     "make_device_ones H2D");
     check_cuda_corr(cudaStreamSynchronize(stream), "make_device_ones sync");
-    drain.armed = false;
   }
   return dev;
 }
@@ -133,8 +139,19 @@ void copy_h2d(double* dst, std::span<const double> src, cudaStream_t stream) {
   }
 }
 
+void copy_h2d_sync(double* dst, std::span<const double> src, cudaStream_t stream) {
+  if (!src.empty()) {
+    UnwindStreamDrainGuard drain(stream);
+    check_cuda_corr(cudaMemcpyAsync(dst, src.data(), src.size() * sizeof(double),
+                                    cudaMemcpyHostToDevice, stream),
+                    "cudaMemcpyAsync H2D");
+    check_cuda_corr(cudaStreamSynchronize(stream), "cudaStreamSynchronize H2D");
+  }
+}
+
 void copy_d2h_sync(std::span<double> dst, const double* src, cudaStream_t stream) {
   if (!dst.empty()) {
+    UnwindStreamDrainGuard drain(stream);
     check_cuda_corr(cudaMemcpyAsync(dst.data(), src, dst.size() * sizeof(double),
                                     cudaMemcpyDeviceToHost, stream),
                     "cudaMemcpyAsync D2H");
@@ -288,8 +305,20 @@ class CudaCphfMinresBackend final : public response::ResidentKrylovBackend {
     for (std::size_t i = 0; i < dim_; ++i) {
       inv_diag[i] = 1.0 / std::max(std::abs(diag_host[i]), 1.0e-2);
     }
+    // Synchronize after uploading stack-local `inv_diag` and caller-owned spans
+    // (`b_oo_host`, `b_ov_host`, `b_vv_host`, `diag_host`) so no async H2D DMA
+    // remains in flight after `inv_diag` or caller buffers leave scope.
+    UnwindStreamDrainGuard drain(stream_);
     copy_h2d(d_diag_.data(), diag_host, stream_);
     copy_h2d(d_inv_diag_.data(), inv_diag, stream_);
+    check_cuda_corr(cudaStreamSynchronize(stream_), "CudaCphfMinresBackend H2D sync");
+  }
+
+  ~CudaCphfMinresBackend() override {
+    // Drain any in-flight stream operations before member CorrDeviceBuffers free.
+    if (stream_ != nullptr) {
+      (void)cudaStreamSynchronize(stream_);
+    }
   }
 
   std::size_t dimension() const noexcept override { return dim_; }
@@ -301,7 +330,8 @@ class CudaCphfMinresBackend final : public response::ResidentKrylovBackend {
   }
 
   void upload(std::size_t slot, std::span<const double> values) override {
-    copy_h2d(slot_ptr(slot), values, stream_);
+    // Caller-owned `values` is not required to outlive this call.
+    copy_h2d_sync(slot_ptr(slot), values, stream_);
   }
   void download(std::size_t slot, std::span<double> values) override {
     copy_d2h_sync(values, slot_ptr(slot), stream_);
@@ -494,6 +524,9 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
                      plan);
   };
 
+  std::vector<double> c_mo, eps, c_occ, d_hf;
+  std::vector<double> j_host(nbf_sq, 0.0), k_host(nbf_sq, 0.0), fock(nbf_sq, 0.0);
+  UnwindStreamDrainGuard host_drain(stream);
   CorrDeviceBuffer<double> d_dens(nbf_sq);
   CorrDeviceBuffer<double> d_cocc(nbf * n_occ);
   CorrDeviceBuffer<double> d_aux_q(naux);
@@ -501,9 +534,7 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
   CorrDeviceBuffer<double> d_kmat(nbf_sq);
   // Batched half-exchange H[p, i, nu] = sum_mu C_occ[mu, i] B_ao[p, mu, nu] -> [naux*n_occ, nbf].
   CorrDeviceBuffer<double> d_half_k(naux * n_occ * nbf);
-
-  std::vector<double> c_mo, eps, c_occ, d_hf;
-  std::vector<double> j_host(nbf_sq, 0.0), k_host(nbf_sq, 0.0), fock(nbf_sq, 0.0);
+  UnwindStreamDrainGuard dev_drain(stream);
   if (!options.initial_density.empty()) {
     if (options.initial_density.size() != nbf_sq) {
       throw std::invalid_argument("CUDA F12 correction warm-start initial_density size mismatch");
@@ -844,6 +875,7 @@ std::vector<double> build_corr_b_mo_gpu(const tensor::CudaDenseOperations& ops, 
                                         const CorrDeviceBuffer<double>& d_b_ao_corr,
                                         const std::vector<double>& c_mo, std::size_t naux_corr,
                                         std::size_t nbf, std::size_t n_mo) {
+  UnwindStreamDrainGuard drain(stream);
   const auto d_cmo = upload_host_vec(c_mo, stream);
   CorrDeviceBuffer<double> d_half(naux_corr * nbf * n_mo);
   CorrDeviceBuffer<double> d_b_mo(naux_corr * n_mo * n_mo);
@@ -910,6 +942,7 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_mp2_cuda(
     }
   }
   // Compute full active (ia|jb) = B_av^T * B_av [av, av] on GPU in ONE cuBLAS DGEMM!
+  UnwindStreamDrainGuard drain(stream);
   const auto d_b_av = upload_host_vec(b_av, stream);
   CorrDeviceBuffer<double> d_g_full(av * av);
   gpu_rm_gemm(handle, true, false, av, av, naux_corr, 1.0, d_b_av.data(), d_b_av.data(), 0.0,
@@ -1368,6 +1401,11 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
     return err;
   };
 
+  std::vector<double> c_a, c_b, eps_a, eps_b, c_occ_a, c_occ_b, d_a, d_b;
+  std::vector<double> d_tot(nbf_sq, 0.0), j_host(nbf_sq, 0.0);
+  std::vector<double> ka_host(nbf_sq, 0.0), kb_host(nbf_sq, 0.0);
+  std::vector<double> fa(nbf_sq, 0.0), fb(nbf_sq, 0.0);
+  UnwindStreamDrainGuard host_drain(stream);
   CorrDeviceBuffer<double> d_dtot(nbf_sq);
   CorrDeviceBuffer<double> d_cocc_a(nbf * n_occ_a);
   CorrDeviceBuffer<double> d_cocc_b(nbf * n_occ_b);
@@ -1377,11 +1415,7 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
   CorrDeviceBuffer<double> d_kb(nbf_sq);
   CorrDeviceBuffer<double> d_half_ka(naux * n_occ_a * nbf);
   CorrDeviceBuffer<double> d_half_kb(naux * n_occ_b * nbf);
-
-  std::vector<double> c_a, c_b, eps_a, eps_b, c_occ_a, c_occ_b, d_a, d_b;
-  std::vector<double> d_tot(nbf_sq, 0.0), j_host(nbf_sq, 0.0);
-  std::vector<double> ka_host(nbf_sq, 0.0), kb_host(nbf_sq, 0.0);
-  std::vector<double> fa(nbf_sq, 0.0), fb(nbf_sq, 0.0);
+  UnwindStreamDrainGuard dev_drain(stream);
   const long long sq_stride = static_cast<long long>(nbf_sq);
 
   if (!options.initial_density_alpha.empty() && !options.initial_density_beta.empty()) {
@@ -1848,15 +1882,17 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
   // Execute build-time compiler-emitted DF-UMP2 same-spin (aa/bb) and opposite-spin (ab)
   // CUDA AOT kernels to obtain exact spin-block energies, unrelaxed densities P2_{oo,vv},
   // and 3-index amplitude densities Gamma_{Qia} directly from compiler AD!
+  const std::vector<double> neg_one_v{-1.0};
+  UnwindStreamDrainGuard host_drain(stream);
   const auto d_ba_ov = upload_host_vec(ba_ov, stream);
   const auto d_bb_ov = upload_host_vec(bb_ov, stream);
   const auto d_eo_a = upload_host_vec(eo_a, stream);
   const auto d_ev_a = upload_host_vec(ev_a, stream);
   const auto d_eo_b = upload_host_vec(eo_b, stream);
   const auto d_ev_b = upload_host_vec(ev_b, stream);
-  const std::vector<double> neg_one_v{-1.0};
   const auto d_bar_force = upload_host_vec(neg_one_v, stream);
   CorrDeviceBuffer<int> d_nonfinite(1);
+  UnwindStreamDrainGuard dev_drain(stream);
   check_cuda_corr(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream),
                   "cudaMemsetAsync nonfinite");
 
@@ -1948,9 +1984,6 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
   res.corr_energy = e_mp2;
   if (!compute_forces) return res;
 
-  const auto d_gamma_a = upload_host_vec(gamma_a, stream);
-  const auto d_gamma_b = upload_host_vec(gamma_b, stream);
-
   auto build_m_spin = [&](const std::vector<double>& b_mo, const std::vector<double>& gamma,
                           std::size_t o_s, const std::vector<std::size_t>& act_idx,
                           std::size_t v_s) {
@@ -2002,6 +2035,12 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
       p2_b[oi * n_mo + f] = val;
     }
   }
+
+  // Defer H2D uploads of `gamma_a`/`gamma_b` until after gap validation and
+  // guard unwinding so async H2D transfers drain before `gamma_*` leave scope.
+  UnwindStreamDrainGuard force_drain(stream);
+  const auto d_gamma_a = upload_host_vec(gamma_a, stream);
+  const auto d_gamma_b = upload_host_vec(gamma_b, stream);
 
   // Batched GPU UHF Fock response on JK auxiliary basis (`ref.b_mo_alpha/beta`).
   const auto d_bmo_a = upload_host_vec(ref.b_mo_alpha, stream);
