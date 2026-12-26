@@ -80,6 +80,47 @@ def _to_exact_scalar(value: object, dtype: str) -> Fraction | bool:
 
 
 @dataclass(frozen=True)
+class _SymbolicIntStack:
+    """Array-API-compatible axis-0 stack of symbolic ``int64`` control arrays.
+
+    Because TensorIR restricts ``int64`` tensors to immutable inputs, stacking
+    symbolic index vectors (such as ``edge_index = xp.stack((src, dst), axis=0)``)
+    keeps each constituent array intact and returns it zero-copy on integer
+    indexing (``edge_index[0]``, ``edge_index[1]``).
+    """
+
+    items: tuple[SymbolicArray | _DeferredIntGather, ...]
+    shape: tuple[int, ...]
+    dtype: str = "int64"
+    device: str = "cpu"
+
+    @property
+    def ndim(self) -> int:
+        return len(self.shape)
+
+    @property
+    def size(self) -> int:
+        return math.prod(self.shape)
+
+    def __array_namespace__(self, *, api_version: str | None = None) -> object:
+        return typing.cast("typing.Any", self.items[0]).__array_namespace__(
+            api_version=api_version
+        )
+
+    def __getitem__(self, key: object) -> SymbolicArray | _DeferredIntGather:
+        if isinstance(key, tuple):
+            row, rest = key[0], key[1:]
+            if isinstance(row, int) and all(
+                s is Ellipsis or (isinstance(s, slice) and s == slice(None))
+                for s in rest
+            ):
+                return self.items[row]
+        elif isinstance(key, int):
+            return self.items[key]
+        raise IndexError(f"unsupported symbolic int64 stack selector: {key!r}")
+
+
+@dataclass(frozen=True)
 class _DeferredIntGather:
     """Lazy composition ``source[index]`` or shape view for int64 control arrays.
 
@@ -800,7 +841,24 @@ class ArrayApiTracer:
 
     def stack(
         self, arrays: typing.Sequence[object], /, *, axis: int = 0
-    ) -> SymbolicArray:
+    ) -> SymbolicArray | _SymbolicIntStack:
+        if (
+            axis == 0
+            and arrays
+            and all(
+                isinstance(a, (SymbolicArray, _DeferredIntGather))
+                and a.dtype == "int64"
+                for a in arrays
+            )
+        ):
+            items = tuple(
+                typing.cast("SymbolicArray | _DeferredIntGather", a) for a in arrays
+            )
+            first_shape = items[0].shape
+            if all(a.shape == first_shape for a in items):
+                return _SymbolicIntStack(
+                    items=items, shape=(len(items), *first_shape)
+                )
         return ns.stack(tuple(self._as_vibe(a) for a in arrays), axis=axis)
 
     def unstack(self, x: object, /, *, axis: int = 0) -> tuple[SymbolicArray, ...]:
@@ -916,6 +974,44 @@ class ArrayApiTracer:
     def take(
         self, x: object, indices: object, /, *, axis: int | None = None
     ) -> SymbolicArray | _DeferredIntGather:
+        # Fold chained constant int64 remapping: take(const_tbl, take(const_map, idx))
+        # -> take(const_tbl[const_map], idx) so species subsetting needs no frontend hack.
+        if (
+            axis in (0, -1, None)
+            and isinstance(x, SymbolicArray)
+            and x.dtype == "int64"
+            and id(x.node) in self._const_int_arrays
+            and isinstance(indices, _DeferredIntGather)
+        ):
+            base_idx = indices.source if indices.index is None else indices
+            if (
+                isinstance(base_idx, _DeferredIntGather)
+                and isinstance(base_idx.source, SymbolicArray)
+                and id(base_idx.source.node) in self._const_int_arrays
+            ):
+                tbl = self._const_int_arrays[id(x.node)]
+                rmap = self._const_int_arrays[id(base_idx.source.node)]
+                composed = self.asarray(tbl[rmap], dtype="int64")
+                res = self.take(composed, base_idx.index, axis=0)
+                if res.shape != indices.shape:
+                    return self.reshape(res, indices.shape)
+                return res
+        # Chained deferred int64 gather (e.g. atype_full[src_idx] where atype_full is deferred).
+        if (
+            isinstance(x, _DeferredIntGather)
+            and x.ndim == 1
+            and axis in (0, -1, None)
+            and isinstance(indices, (SymbolicArray, _DeferredIntGather))
+        ):
+            eff_idx = (
+                indices.source
+                if (isinstance(indices, _DeferredIntGather) and indices.index is None)
+                else indices
+            )
+            if isinstance(eff_idx, SymbolicArray) and eff_idx.ndim == 1:
+                return _DeferredIntGather(
+                    source=x, index=eff_idx, shape=indices.shape
+                )
         if (
             isinstance(x, SymbolicArray)
             and x.dtype == "int64"
