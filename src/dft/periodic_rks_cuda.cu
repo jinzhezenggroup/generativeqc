@@ -24,6 +24,7 @@
 #include "libxc_semilocal_cuda/generated_libxc_semilocal_cuda_registry.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/diis.hpp"
+#include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::dft {
 namespace {
@@ -2259,6 +2260,56 @@ double trace_hermitian_col(const std::vector<cuDoubleComplex>& a_col,
   return sum;
 }
 
+/** Accumulate per-block XC energy and electron-count partial sums into two
+ * device scalars so grid-tile loops avoid per-tile blocking D2H transfers. */
+__global__ void accumulate_block_exc_nel_kernel(const double* block_exc, const double* block_nel,
+                                                int count, double* accum_out) {
+  __shared__ double sh_exc[256];
+  __shared__ double sh_nel[256];
+  const int tid = threadIdx.x;
+  double local_exc = 0.0;
+  double local_nel = 0.0;
+  for (int i = tid; i < count; i += blockDim.x) {
+    local_exc += block_exc[i];
+    local_nel += block_nel[i];
+  }
+  sh_exc[tid] = local_exc;
+  sh_nel[tid] = local_nel;
+  __syncthreads();
+  for (int stride = 128; stride > 0; stride >>= 1) {
+    if (tid < stride) {
+      sh_exc[tid] += sh_exc[tid + stride];
+      sh_nel[tid] += sh_nel[tid + stride];
+    }
+    __syncthreads();
+  }
+  if (tid == 0) {
+    accum_out[0] += sh_exc[0];
+    accum_out[1] += sh_nel[0];
+  }
+}
+
+/** Complex matrix product C = A * B ([n x n] * [n x n]) via split real/imag BLAS3 cpu_gemm. */
+void complex_square_gemm_host(const std::vector<std::complex<double>>& a,
+                              const std::vector<std::complex<double>>& b, std::size_t n,
+                              std::vector<std::complex<double>>& c) {
+  const std::size_t nn = n * n;
+  c.assign(nn, {0.0, 0.0});
+  if (n == 0u) return;
+  std::vector<double> ar(nn), ai(nn), br(nn), bi(nn), cr(nn, 0.0), ci(nn, 0.0);
+  for (std::size_t i = 0; i < nn; ++i) {
+    ar[i] = a[i].real();
+    ai[i] = a[i].imag();
+    br[i] = b[i].real();
+    bi[i] = b[i].imag();
+  }
+  tensor::cpu_gemm('N', 'N', n, n, n, ar.data(), br.data(), cr.data(), 1.0, 0.0);
+  tensor::cpu_gemm('N', 'N', n, n, n, ai.data(), bi.data(), cr.data(), -1.0, 1.0);
+  tensor::cpu_gemm('N', 'N', n, n, n, ar.data(), bi.data(), ci.data(), 1.0, 0.0);
+  tensor::cpu_gemm('N', 'N', n, n, n, ai.data(), br.data(), ci.data(), 1.0, 1.0);
+  for (std::size_t i = 0; i < nn; ++i) c[i] = {cr[i], ci[i]};
+}
+
 /** Compute complex Pulay commutator residual E = F D S - S D F in row-major
  * form and append real/imag entries weighted by sqrt(wk) into flat_err. */
 double append_commutator_residual_kpoint(const std::vector<std::complex<double>>& f_row,
@@ -2266,24 +2317,10 @@ double append_commutator_residual_kpoint(const std::vector<std::complex<double>>
                                          const std::vector<std::complex<double>>& d_row,
                                          std::size_t nbf, double wk,
                                          std::vector<double>& flat_err) {
-  std::vector<std::complex<double>> ds(nbf * nbf, {0.0, 0.0});
-  std::vector<std::complex<double>> fds(nbf * nbf, {0.0, 0.0});
-  for (std::size_t i = 0; i < nbf; ++i) {
-    for (std::size_t k = 0; k < nbf; ++k) {
-      const auto dik = d_row[i * nbf + k];
-      for (std::size_t j = 0; j < nbf; ++j) {
-        ds[i * nbf + j] += dik * s_row[k * nbf + j];
-      }
-    }
-  }
-  for (std::size_t i = 0; i < nbf; ++i) {
-    for (std::size_t k = 0; k < nbf; ++k) {
-      const auto fik = f_row[i * nbf + k];
-      for (std::size_t j = 0; j < nbf; ++j) {
-        fds[i * nbf + j] += fik * ds[k * nbf + j];
-      }
-    }
-  }
+  std::vector<std::complex<double>> ds;
+  std::vector<std::complex<double>> fds;
+  complex_square_gemm_host(d_row, s_row, nbf, ds);
+  complex_square_gemm_host(f_row, ds, nbf, fds);
   // Since F, D, S are Hermitian, (S D F)_{ij} = conj((F D S)_{ji}).
   const double sw = std::sqrt(wk);
   double norm_sq = 0.0;
@@ -2749,7 +2786,7 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
   DeviceBuffer<cuDoubleComplex> d_u_dphi, d_yx, d_yy, d_yz, d_amat;
   DeviceBuffer<double> d_rho_buf, d_grx_buf, d_gry_buf, d_grz_buf, d_tau_buf, d_xc_derivs;
   DeviceBuffer<double> d_d_re, d_d_im, d_q, d_j_re, d_j_im;
-  DeviceBuffer<double> d_block_exc, d_block_nel;
+  DeviceBuffer<double> d_block_exc, d_block_nel, d_exc_nel_accum;
   DeviceBuffer<double> d_prog_features;
   DeviceBuffer<DevicePointValue> d_prog_vals;
   DeviceBuffer<int> d_xc_err;
@@ -2777,7 +2814,7 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
       !d_j_re.allocate(df.nbf_pair, error) || !d_j_im.allocate(df.nbf_pair, error) ||
       !d_block_exc.allocate(std::max<std::size_t>(1u, max_xc_blocks), error) ||
       !d_block_nel.allocate(std::max<std::size_t>(1u, max_xc_blocks), error) ||
-      !d_xc_err.allocate(1u, error)) {
+      !d_exc_nel_accum.allocate(2u, error) || !d_xc_err.allocate(1u, error)) {
     return false;
   }
 
@@ -2850,9 +2887,6 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     }
   }
 
-  std::vector<double> host_block_exc(std::max<std::size_t>(1u, max_xc_blocks), 0.0);
-  std::vector<double> host_block_nel(std::max<std::size_t>(1u, max_xc_blocks), 0.0);
-
   auto eval_fock_and_energy_cuda =
       [&](double& e_tot_out, double& e_kin_out, double& e_nuc_out, double& e_hartree_out,
           double& e_exx_out, double& e_xc_out, double& quad_e_out,
@@ -2907,8 +2941,9 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
         return false;
       }
     }
-    if (cudaMemset(d_xc_err.ptr, 0, sizeof(int)) != cudaSuccess) {
-      error = "cudaMemset error flag failed in periodic k-point CUDA";
+    if (cudaMemset(d_xc_err.ptr, 0, sizeof(int)) != cudaSuccess ||
+        cudaMemset(d_exc_nel_accum.ptr, 0, 2u * sizeof(double)) != cudaSuccess) {
+      error = "cudaMemset XC accumulator failed in periodic k-point CUDA";
       return false;
     }
 
@@ -2978,16 +3013,8 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
                                    d_prog_features.ptr, d_prog_vals.ptr, d_xc_derivs.ptr,
                                    d_block_exc.ptr, d_block_nel.ptr, d_xc_err.ptr);
 
-      if (!d_block_exc.download(host_block_exc.data(), static_cast<std::size_t>(xc_blocks),
-                                error) ||
-          !d_block_nel.download(host_block_nel.data(), static_cast<std::size_t>(xc_blocks),
-                                error)) {
-        return false;
-      }
-      for (int b = 0; b < xc_blocks; ++b) {
-        exc_sum += host_block_exc[static_cast<std::size_t>(b)];
-        nel_sum += host_block_nel[static_cast<std::size_t>(b)];
-      }
+      accumulate_block_exc_nel_kernel<<<1, 256>>>(d_block_exc.ptr, d_block_nel.ptr, xc_blocks,
+                                                  d_exc_nel_accum.ptr);
 
       // Pass 2: Contract V_xc(k) += A(k) * Phi(k)^dagger (+ meta-GGA tau terms).
       const int elem_blocks = static_cast<int>((count * nbf + 127u) / 128u);
@@ -3041,7 +3068,13 @@ bool run_periodic_kpoints_rks_cuda_impl(const core::System& orbital_system,
     }
 
     int host_xc_err = 0;
-    if (!d_xc_err.download(&host_xc_err, 1u, error)) return false;
+    double host_exc_nel[2]{0.0, 0.0};
+    if (!d_xc_err.download(&host_xc_err, 1u, error) ||
+        !d_exc_nel_accum.download(host_exc_nel, 2u, error)) {
+      return false;
+    }
+    exc_sum = host_exc_nel[0];
+    nel_sum = host_exc_nel[1];
     if (host_xc_err != 0) {
       error = "periodic k-point CUDA XC evaluator rejected density feature";
       return false;
@@ -4042,7 +4075,7 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
   DeviceBuffer<double> d_rho_b_buf, d_gbx_buf, d_gby_buf, d_gbz_buf, d_tau_b_buf;
   DeviceBuffer<double> d_xc_derivs_a, d_xc_derivs_b;
   DeviceBuffer<double> d_d_re, d_d_im, d_q, d_j_re, d_j_im;
-  DeviceBuffer<double> d_block_exc, d_block_nel;
+  DeviceBuffer<double> d_block_exc, d_block_nel, d_exc_nel_accum;
   DeviceBuffer<double> d_prog_features;
   DeviceBuffer<DevicePointValue> d_prog_vals;
   DeviceBuffer<int> d_xc_err;
@@ -4069,7 +4102,7 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
       !d_j_re.allocate(df.nbf_pair, error) || !d_j_im.allocate(df.nbf_pair, error) ||
       !d_block_exc.allocate(std::max<std::size_t>(1u, max_xc_blocks), error) ||
       !d_block_nel.allocate(std::max<std::size_t>(1u, max_xc_blocks), error) ||
-      !d_xc_err.allocate(1u, error)) {
+      !d_exc_nel_accum.allocate(2u, error) || !d_xc_err.allocate(1u, error)) {
     return false;
   }
 
@@ -4146,8 +4179,6 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
     }
   }
 
-  std::vector<double> host_block_exc(std::max<std::size_t>(1u, max_xc_blocks), 0.0);
-  std::vector<double> host_block_nel(std::max<std::size_t>(1u, max_xc_blocks), 0.0);
   const int mat_blocks = static_cast<int>((nbf * nbf + 127u) / 128u);
 
   auto eval_fock_and_energy_uks_cuda =
@@ -4212,8 +4243,9 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
         return false;
       }
     }
-    if (cudaMemset(d_xc_err.ptr, 0, sizeof(int)) != cudaSuccess) {
-      error = "cudaMemset error flag failed in periodic k-point UKS CUDA";
+    if (cudaMemset(d_xc_err.ptr, 0, sizeof(int)) != cudaSuccess ||
+        cudaMemset(d_exc_nel_accum.ptr, 0, 2u * sizeof(double)) != cudaSuccess) {
+      error = "cudaMemset XC accumulator failed in periodic k-point UKS CUDA";
       return false;
     }
 
@@ -4291,16 +4323,8 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
           cuda_program, d_prog_features.ptr, d_prog_vals.ptr, d_xc_derivs_a.ptr, d_xc_derivs_b.ptr,
           d_block_exc.ptr, d_block_nel.ptr, d_xc_err.ptr);
 
-      if (!d_block_exc.download(host_block_exc.data(), static_cast<std::size_t>(xc_blocks),
-                                error) ||
-          !d_block_nel.download(host_block_nel.data(), static_cast<std::size_t>(xc_blocks),
-                                error)) {
-        return false;
-      }
-      for (int b = 0; b < xc_blocks; ++b) {
-        exc_sum += host_block_exc[static_cast<std::size_t>(b)];
-        nel_sum += host_block_nel[static_cast<std::size_t>(b)];
-      }
+      accumulate_block_exc_nel_kernel<<<1, 256>>>(d_block_exc.ptr, d_block_nel.ptr, xc_blocks,
+                                                  d_exc_nel_accum.ptr);
 
       // Pass 2: Contract V_xc^alpha(k) and V_xc^beta(k).
       const int elem_blocks = static_cast<int>((count * nbf + 127u) / 128u);
@@ -4361,7 +4385,13 @@ bool run_periodic_kpoints_uks_cuda_impl(const core::System& orbital_system,
     }
 
     int host_xc_err = 0;
-    if (!d_xc_err.download(&host_xc_err, 1u, error)) return false;
+    double host_exc_nel[2]{0.0, 0.0};
+    if (!d_xc_err.download(&host_xc_err, 1u, error) ||
+        !d_exc_nel_accum.download(host_exc_nel, 2u, error)) {
+      return false;
+    }
+    exc_sum = host_exc_nel[0];
+    nel_sum = host_exc_nel[1];
     if (host_xc_err != 0) {
       error = "periodic k-point UKS CUDA XC evaluator rejected density feature";
       return false;
@@ -5405,7 +5435,7 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
   DeviceBuffer<double> d_density, d_fock, d_jmat, d_kmat, d_overlap, d_vxc, d_vxc_tmp;
   DeviceBuffer<double> d_dpacked, d_q, d_jpacked;
   DeviceBuffer<double> d_L_exx, d_B_exx;
-  DeviceBuffer<double> d_xdphi, d_amat, d_block_exc, d_block_nel;
+  DeviceBuffer<double> d_xdphi, d_amat, d_block_exc, d_block_nel, d_exc_nel_accum;
   DeviceBuffer<double> d_scf_ydx, d_scf_ydy, d_scf_ydz;
   DeviceBuffer<double> d_temp_nmo_nbf, d_fprime, d_eps, d_cmat;
   DeviceBuffer<int> d_info, d_xc_err;
@@ -5418,9 +5448,10 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
       !d_amat.allocate(xc_tile_cap * nbf, error) ||
       !d_block_exc.allocate(static_cast<std::size_t>(max_xc_blocks), error) ||
       !d_block_nel.allocate(static_cast<std::size_t>(max_xc_blocks), error) ||
-      !d_temp_nmo_nbf.allocate(nmo * nbf, error) || !d_fprime.allocate(nmo * nmo, error) ||
-      !d_eps.allocate(nmo, error) || !d_cmat.allocate(nmo * nbf, error) ||
-      !d_info.allocate(1u, error) || !d_xc_err.allocate(1u, error)) {
+      !d_exc_nel_accum.allocate(2u, error) || !d_temp_nmo_nbf.allocate(nmo * nbf, error) ||
+      !d_fprime.allocate(nmo * nmo, error) || !d_eps.allocate(nmo, error) ||
+      !d_cmat.allocate(nmo * nbf, error) || !d_info.allocate(1u, error) ||
+      !d_xc_err.allocate(1u, error)) {
     return false;
   }
   std::size_t exx_r_tile = 0;
@@ -5526,9 +5557,6 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     }
   }
 
-  std::vector<double> h_block_exc(static_cast<std::size_t>(max_xc_blocks), 0.0);
-  std::vector<double> h_block_nel(static_cast<std::size_t>(max_xc_blocks), 0.0);
-
   auto eval_j_and_xc = [&](double& exc_out, double& quad_e_out) -> bool {
     // A. Device-resident RS-GDF Coulomb J[D].
     if (df.metric_rank == 0u) {
@@ -5560,7 +5588,8 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     exc_out = 0.0;
     quad_e_out = 0.0;
     if (cudaMemset(d_vxc_tmp.ptr, 0, nbf * nbf * sizeof(double)) != cudaSuccess ||
-        cudaMemset(d_xc_err.ptr, 0, sizeof(int)) != cudaSuccess) {
+        cudaMemset(d_xc_err.ptr, 0, sizeof(int)) != cudaSuccess ||
+        cudaMemset(d_exc_nel_accum.ptr, 0, 2u * sizeof(double)) != cudaSuccess) {
       error = "cudaMemset XC buffers failed";
       return false;
     }
@@ -5647,18 +5676,18 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
         }
       }
 
-      if (!d_block_exc.download(h_block_exc.data(), static_cast<std::size_t>(xc_blocks), error) ||
-          !d_block_nel.download(h_block_nel.data(), static_cast<std::size_t>(xc_blocks), error)) {
-        return false;
-      }
-      for (int b = 0; b < xc_blocks; ++b) {
-        exc_out += h_block_exc[static_cast<std::size_t>(b)];
-        quad_e_out += h_block_nel[static_cast<std::size_t>(b)];
-      }
+      accumulate_block_exc_nel_kernel<<<1, 256>>>(d_block_exc.ptr, d_block_nel.ptr, xc_blocks,
+                                                  d_exc_nel_accum.ptr);
     }
 
     int host_xc_err = 0;
-    if (!d_xc_err.download(&host_xc_err, 1u, error)) return false;
+    double host_exc_nel[2]{0.0, 0.0};
+    if (!d_xc_err.download(&host_xc_err, 1u, error) ||
+        !d_exc_nel_accum.download(host_exc_nel, 2u, error)) {
+      return false;
+    }
+    exc_out = host_exc_nel[0];
+    quad_e_out = host_exc_nel[1];
     if (host_xc_err == 1) {
       error = "periodic PBE CUDA quadrature encountered negative or non-finite density";
       return false;
