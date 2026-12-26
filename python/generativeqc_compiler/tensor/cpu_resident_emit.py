@@ -901,6 +901,42 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
                 f"    tiled_transpose_2d<{ty}>(p, {src_off}ULL, {step.offset}ULL, {c_shape[0]}LL, {c_shape[1]}LL, {c_shape[2]}LL);\n"
                 "}"
             )
+        if len(c_shape) >= 2 and c_axes[-1] == len(c_shape) - 1:
+            # Innermost axis is contiguous in both source and destination:
+            # stream whole contiguous slabs via std::memcpy in division-free loops.
+            inner_bytes = int(c_shape[-1]) * elem_bytes
+            outer_rank = len(c_shape) - 1
+            src_c_shape = [0] * len(c_shape)
+            for out_ax, src_ax in enumerate(c_axes):
+                src_c_shape[src_ax] = int(c_shape[out_ax])
+            src_c_strides = strides(tuple(src_c_shape))
+            dst_c_strides = strides(tuple(int(d) for d in c_shape))
+            loop_lines: list[str] = [
+                f"static void step_{i}(unsigned char* p, int*) noexcept {{"
+            ]
+            indent = "    "
+            for ax in range(outer_rank):
+                loop_lines.append(
+                    f"{indent}for (std::size_t c{ax} = 0; c{ax} < {int(c_shape[ax])}ULL; ++c{ax}) {{"
+                )
+                indent += "    "
+            src_terms = " + ".join(
+                f"c{ax} * {int(src_c_strides[c_axes[ax]]) * elem_bytes}ULL"
+                for ax in range(outer_rank)
+            )
+            dst_terms = " + ".join(
+                f"c{ax} * {int(dst_c_strides[ax]) * elem_bytes}ULL"
+                for ax in range(outer_rank)
+            )
+            loop_lines.append(
+                f"{indent}std::memcpy(p + {step.offset}ULL + {dst_terms}, "
+                f"p + {src_off}ULL + {src_terms}, {inner_bytes}ULL);"
+            )
+            for _ in range(outer_rank):
+                indent = indent[:-4]
+                loop_lines.append(f"{indent}}}")
+            loop_lines.append("}")
+            return "\n".join(loop_lines)
 
     # 1d. Materialized concat with all materialized inputs -> contiguous memcpy blocks.
     if node.op == "concat" and all(not plan.steps[ch].virtual for ch in args):
@@ -942,64 +978,125 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
         src_size = plan.steps[src_step].node.spec.size
         dst_shape = node.spec.shape
         dst_size = node.spec.size
-        c_src = [
-            _coordinate("z", src_shape, ax, use_i32=use_i32)
-            for ax in range(len(src_shape))
-        ]
-        domain = c_src[0]
         err_code = -(2 * len(plan.steps) + i + 1)
-        selected: dict[int, str] = {}
-        body = []
-        for ordinal, (axis, mapping) in enumerate(zip(a["axes"], maps, strict=True)):
-            raw_var = f"raw_{ordinal}"
-            var = f"ri_{ordinal}"
-            body.append(
-                f"        const std::int64_t {raw_var} = {_read(mapping, domain)};"
-            )
-            body.append(
-                f"        if ({raw_var} < 0LL || {raw_var} >= {int(dst_shape[axis])}LL) "
-                f"{{ if (*error == 0) *error = {err_code}; return; }}"
-            )
-            body.append(f"        const I {var} = static_cast<I>({raw_var});")
-            selected[axis] = var
-        dst_coords = []
-        src_ax = 1
-        for axis in range(len(dst_shape)):
-            if axis in selected:
-                dst_coords.append(selected[axis])
-            else:
-                dst_coords.append(c_src[src_ax])
-                src_ax += 1
-        dst_flat = _flat(dst_coords, dst_shape, use_i32=use_i32)
         dst_lit = _integer(dst_size, use_i32=use_i32)
-        src_lit = _integer(src_size, use_i32=use_i32)
         if is_max:
             init_code = (
                 f"    for (I z = 0; z < {dst_lit}; ++z)\n"
                 f"        store_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(z), {_read(args[0], 'z')});"
             )
-            update_code = (
-                f"        const {ty} cur = load_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(dst));\n"
-                f"        if (val > cur) store_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(dst), val);"
+        elif dtype in ("float32", "float64", "int64", "bool"):
+            init_code = (
+                f"    std::memset(p + {step.offset}ULL, 0, {dst_size * node.spec.itemsize}ULL);"
+                if dst_size
+                else ""
             )
         else:
             init_code = (
                 f"    for (I z = 0; z < {dst_lit}; ++z)\n"
                 f"        store_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(z), {_zero(dtype)});"
             )
-            update_code = (
-                f"        const {ty} cur = load_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(dst));\n"
-                f"        store_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(dst), cur + val);"
+
+        if not src_size:
+            return (
+                f"static void step_{i}(unsigned char* p, int* error) noexcept {{\n"
+                "    (void)error;\n"
+                f"{init_code}\n"
+                f"    for (I z = 0; z < {dst_lit}; ++z) check_finite(load_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(z)), error, {i});\n"
+                "}"
             )
+
+        # Hoist c0 as the outer loop so map loads and bounds checks run once
+        # per scattered slice instead of on every inner element.
+        d0 = int(src_shape[0])
+        tail_shape = tuple(int(d) for d in src_shape[1:])
+        inner_size = int(prod(tail_shape)) if tail_shape else 1
+        dst_strides = strides(dst_shape)
+        selected: dict[int, str] = {}
+        map_lines: list[str] = []
+        for ordinal, (axis, mapping) in enumerate(zip(a["axes"], maps, strict=True)):
+            raw_var = f"raw_{ordinal}"
+            var = f"ri_{ordinal}"
+            map_lines.append(
+                f"        const std::int64_t {raw_var} = {_read(mapping, 'c0')};"
+            )
+            map_lines.append(
+                f"        if ({raw_var} < 0LL || {raw_var} >= {int(dst_shape[axis])}LL) "
+                f"{{ if (*error == 0) *error = {err_code}; return; }}"
+            )
+            map_lines.append(f"        const I {var} = static_cast<I>({raw_var});")
+            selected[axis] = var
+        base_terms = [
+            f"({var} * {_integer(dst_strides[axis], use_i32=use_i32)})"
+            for axis, var in sorted(selected.items())
+        ]
+        dst_base_expr = (
+            " + ".join(base_terms) if base_terms else _integer(0, use_i32=use_i32)
+        )
+        unselected_dst_axes = [ax for ax in range(len(dst_shape)) if ax not in selected]
+        tail_contiguous = unselected_dst_axes == list(
+            range(len(dst_shape) - len(tail_shape), len(dst_shape))
+        )
+
+        if is_max:
+
+            def _update(dst_expr: str, val_expr: str, ind: str) -> str:
+                return (
+                    f"{ind}const {ty} cur = load_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>({dst_expr}));\n"
+                    f"{ind}if ({val_expr} > cur) store_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>({dst_expr}), {val_expr});"
+                )
+        else:
+
+            def _update(dst_expr: str, val_expr: str, ind: str) -> str:
+                return (
+                    f"{ind}const {ty} cur = load_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>({dst_expr}));\n"
+                    f"{ind}store_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>({dst_expr}), cur + {val_expr});"
+                )
+
+        d0_lit = _integer(d0, use_i32=use_i32)
+        inner_lit = _integer(inner_size, use_i32=use_i32)
+        scatter_lines = [
+            f"    for (I c0 = 0; c0 < {d0_lit}; ++c0) {{",
+            *map_lines,
+            f"        const I dst_base = {dst_base_expr};",
+            f"        const I src_base = c0 * {inner_lit};",
+        ]
+        if not tail_shape:
+            scatter_lines.append(f"        const {ty} val = {_read(src_step, 'c0')};")
+            scatter_lines.append(_update("dst_base", "val", "        "))
+        elif tail_contiguous:
+            scatter_lines.append(f"        for (I k = 0; k < {inner_lit}; ++k) {{")
+            scatter_lines.append(
+                f"            const {ty} val = {_read(src_step, 'src_base + k')};"
+            )
+            scatter_lines.append(_update("dst_base + k", "val", "            "))
+            scatter_lines.append("        }")
+        else:
+            scatter_lines.append("        I src_off = src_base;")
+            ind = "        "
+            for t_idx, dim_val in enumerate(tail_shape):
+                dim_lit = _integer(dim_val, use_i32=use_i32)
+                scatter_lines.append(
+                    f"{ind}for (I tc{t_idx} = 0; tc{t_idx} < {dim_lit}; ++tc{t_idx}) {{"
+                )
+                ind += "    "
+            tail_terms = " + ".join(
+                f"(tc{t_idx} * {_integer(dst_strides[dst_ax], use_i32=use_i32)})"
+                for t_idx, dst_ax in enumerate(unselected_dst_axes)
+            )
+            scatter_lines.append(f"{ind}const I dst = dst_base + {tail_terms};")
+            scatter_lines.append(
+                f"{ind}const {ty} val = {_read(src_step, 'src_off++')};"
+            )
+            scatter_lines.append(_update("dst", "val", ind))
+            for _ in tail_shape:
+                ind = ind[:-4]
+                scatter_lines.append(f"{ind}}}")
+        scatter_lines.append("    }")
         return (
             f"static void step_{i}(unsigned char* p, int* error) noexcept {{\n"
             f"{init_code}\n"
-            f"    for (I z = 0; z < {src_lit}; ++z) {{\n"
-            f"{chr(10).join(body)}\n"
-            f"        const I dst = {dst_flat};\n"
-            f"        const {ty} val = {_read(src_step, 'z')};\n"
-            f"{update_code}\n"
-            "    }\n"
+            f"{chr(10).join(scatter_lines)}\n"
             f"    for (I z = 0; z < {dst_lit}; ++z) check_finite(load_elem<{ty}>(p, {step.offset}ULL, static_cast<std::size_t>(z)), error, {i});\n"
             "}"
         )

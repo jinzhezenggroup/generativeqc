@@ -28,6 +28,11 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import isfinite, prod
 
+from generativeqc_compiler.common.arena_pack import (
+    ArenaInterval,
+    pack_arena_intervals,
+)
+
 from .optimize import prepare_for_backend
 
 if typing.TYPE_CHECKING:
@@ -130,7 +135,7 @@ def _plan_workspace_slots(
     materialized_buf: set[typing.Any],
     output_set: set[typing.Any],
 ) -> tuple[dict[typing.Any, int], int]:
-    """First-fit liveness interval packer for materialized multi-element buffers."""
+    """Pack materialized multi-element buffers via the shared arena packer."""
     last_use: dict[typing.Any, int] = {}
     sentinel = len(groups)
     for g_idx, group in enumerate(groups):
@@ -142,61 +147,22 @@ def _plan_workspace_slots(
         if out_node in materialized_buf:
             last_use[out_node] = sentinel
 
-    deaths: dict[int, list[typing.Any]] = {}
-    for node, death in last_use.items():
-        if death < sentinel:
-            deaths.setdefault(death, []).append(node)
-
-    free_list: list[tuple[int, int]] = []
-    slots: dict[typing.Any, tuple[int, int]] = {}
-    offsets: dict[typing.Any, int] = {}
-    peak = 0
-
-    def _release(interval: tuple[int, int]) -> None:
-        start, end = interval
-        inserted = False
-        new_free: list[tuple[int, int]] = []
-        for fs, fe in free_list:
-            if not inserted and end <= fs:
-                new_free.append((start, end))
-                inserted = True
-            new_free.append((fs, fe))
-        if not inserted:
-            new_free.append((start, end))
-        merged: list[tuple[int, int]] = []
-        for fs, fe in new_free:
-            if merged and merged[-1][1] == fs:
-                merged[-1] = (merged[-1][0], fe)
-            else:
-                merged.append((fs, fe))
-        free_list[:] = merged
-
+    intervals: list[ArenaInterval[typing.Any]] = []
     for g_idx, group in enumerate(groups):
         for m in group.members:
             if m in materialized_buf:
-                alloc = int(m.spec.size)
-                chosen: int | None = None
-                for fi, (fs, fe) in enumerate(free_list):
-                    if fe - fs >= alloc:
-                        chosen = fs
-                        if fe - fs == alloc:
-                            free_list.pop(fi)
-                        else:
-                            free_list[fi] = (fs + alloc, fe)
-                        break
-                if chosen is None:
-                    chosen = peak
-                    peak += alloc
-                offsets[m] = chosen
-                slots[m] = (chosen, chosen + alloc)
-                if m not in last_use:
-                    _release((chosen, chosen + alloc))
-        for dead in deaths.get(g_idx, ()):
-            interval = slots.get(dead)
-            if interval is not None:
-                _release(interval)
-
-    return offsets, peak
+                intervals.append(
+                    ArenaInterval(
+                        key=m,
+                        aligned_bytes=int(m.spec.size),
+                        first_phase=g_idx,
+                        last_phase=last_use.get(m, g_idx),
+                    )
+                )
+    if not intervals:
+        return {}, 0
+    packed = pack_arena_intervals(intervals, alignment=1, base_offset=0)
+    return packed.offsets, packed.total_bytes
 
 
 def _offset_add_expr(base: str, var: str, stride: int) -> str:

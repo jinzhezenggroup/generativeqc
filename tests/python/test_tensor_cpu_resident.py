@@ -42,6 +42,7 @@ from generativeqc_compiler.tensor import (
     sqrt,
     stop_gradient,
     tanh,
+    transpose,
     transpose_program,
     where,
 )
@@ -1200,3 +1201,68 @@ def test_virtual_zero_sized_reductions_and_add_signed_zero_parity(
             np.testing.assert_array_equal(np.signbit(got), np.signbit(exp_val))
     finally:
         lib.edge_model_destroy(ctx)
+
+
+def test_cpu_resident_inner_slab_transpose_and_hoisted_indexed_scatter_parity(
+    tmp_path: Path, required_native_cxx: typing.Any
+) -> None:
+    """Verify innermost-contiguous slab transpose and hoisted indexed scatter/max."""
+    o0 = _idx("o0", 4)
+    o1 = _idx("o1", 5)
+    v0 = _idx("v0", 6)
+    v1 = _idx("v1", 7)
+    q0 = _idx("q0", 8)
+    dst_n = _idx("dst_n", 6)
+
+    t4 = input_tensor("t4", _spec((o0, o1, v0, v1), dtype="float64"))
+    src_lead = input_tensor("src_lead", _spec((q0, v0, v1), dtype="float64"))
+    src_mid = input_tensor("src_mid", _spec((q0, o0, v0), dtype="float64"))
+    init_max = input_tensor("init_max", _spec((dst_n, v0, v1), dtype="float64"))
+    idx = input_tensor("idx", _spec((q0,), dtype="int64"))
+
+    prog = Program(
+        {
+            "tr_inner": transpose(t4, (1, 0, 2, 3)),
+            "scat_lead": runtime_indexed_scatter_add(
+                src_lead, ((0, idx),), (dst_n, v0, v1)
+            ),
+            "scat_mid": runtime_indexed_scatter_add(
+                src_mid, ((1, idx),), (o0, dst_n, v0)
+            ),
+            "max_lead": runtime_indexed_max(init_max, src_lead, ((0, idx),)),
+        }
+    )
+    plan = plan_cuda(
+        prog,
+        TARGET,
+        schedule=TensorSchedule(views=False, fuse=False),
+    )
+    bundle = pack_cpu_resident_bundle(plan, prefix="slab_")
+    lib = _compile_resident_so(bundle, tmp_path, required_native_cxx, prefix="slab_")
+    rng = np.random.default_rng(777)
+    feeds = {
+        "t4": rng.normal(size=(4, 5, 6, 7)).astype(np.float64),
+        "src_lead": rng.normal(size=(8, 6, 7)).astype(np.float64),
+        "src_mid": rng.normal(size=(8, 4, 6)).astype(np.float64),
+        "init_max": rng.normal(size=(6, 6, 7)).astype(np.float64),
+        "idx": np.array([2, 0, 2, 5, 1, 5, 3, 2], dtype=np.int64),
+    }
+    ctx = lib.slab_model_create()
+    try:
+        arena = lib.slab_model_arena_ptr(ctx)
+        for name, arr in feeds.items():
+            _write_arena(arena, bundle.manifest["dynamic_inputs"][name], arr)
+        assert lib.slab_model_run(ctx) == 0
+        ref = execute(prog, feeds).outputs
+        for name, exp_val in ref.items():
+            got = _read_arena(arena, bundle.manifest["outputs"][name])
+            np.testing.assert_allclose(got, exp_val, rtol=1e-13, atol=1e-13)
+        # Verify out-of-bounds index fails cleanly with runtime-index error code.
+        _write_arena(
+            arena,
+            bundle.manifest["dynamic_inputs"]["idx"],
+            np.array([0, 1, 9, 0, 0, 0, 0, 0], dtype=np.int64),
+        )
+        assert lib.slab_model_run(ctx) < -2 * len(plan.steps)
+    finally:
+        lib.slab_model_destroy(ctx)

@@ -24,6 +24,7 @@ programs):
 from __future__ import annotations
 
 import typing
+from fractions import Fraction
 
 from .cuda_gemm import gemm_contract
 from .gemm_lowering import match_direct_gemm
@@ -45,6 +46,7 @@ from .native_dynamic_common import (
     size_expr,
     uses_occupied_pairs,
 )
+from .transpose_lowering import coalesce_symbolic_transpose
 
 if typing.TYPE_CHECKING:
     from .cuda_gemm import GemmContract
@@ -400,18 +402,28 @@ def _emit_cpu_einsum_gemm(
     size: str,
     names: dict[int, str],
     classification: tuple[GemmContract, str, str, bool, bool, bool, bool],
+    *,
+    alpha_override: tuple[int, int] | None = None,
+    beta: str = "0.0",
+    check_finite: bool = True,
 ) -> list[str]:
     """Emit zero-heap direct, direct-swap, batched, or stack-tiled DGEMM for one einsum."""
     g, ta, tb, pack_a, pack_b, swap_output, unpack_c = classification
     dims = label_dims(node)
     a_name = names[node.inputs[0]._emit_index]
     b_name = names[node.inputs[1]._emit_index]
-    alpha = fraction_literal(node.attrs["coefficient"])
+    alpha_pair = node.attrs["coefficient"] if alpha_override is None else alpha_override
+    alpha = fraction_literal(alpha_pair)
     m_ext = _group_extent(g.m_labels, dims)
     n_ext = _group_extent(g.n_labels, dims)
     k_ext = _group_extent(g.k_labels, dims)
     batch_ext = _group_extent(g.batch_labels, dims) if g.batch_labels else "1"
 
+    empty_k_lines = (
+        [f"        std::fill_n({out},out_sz,0.0);"]
+        if beta == "0.0"
+        else ["        /* beta != 0 with dk == 0 preserves existing accumulator */"]
+    )
     lines = [
         "  {",
         f"    const std::size_t out_sz={size};",
@@ -421,7 +433,7 @@ def _emit_cpu_einsum_gemm(
         f"      const std::size_t dk={k_ext};",
         *([f"      const std::size_t db={batch_ext};"] if g.batch_labels else []),
         "      if(!dk){",
-        f"        std::fill_n({out},out_sz,0.0);",
+        *empty_k_lines,
         "      }else{",
     ]
 
@@ -598,7 +610,7 @@ def _emit_cpu_einsum_gemm(
                 "            failed=batch_err;",
                 "            if(failed) continue;",
                 "            try{",
-                f"              dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,{out}+bi*sc);",
+                f"              dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,{out}+bi*sc,{beta});",
                 "            }catch(const std::length_error&){",
                 "              #pragma omp atomic write",
                 "              batch_err=1;",
@@ -615,31 +627,34 @@ def _emit_cpu_einsum_gemm(
                 '          if(batch_err) throw std::runtime_error("CPU batched GEMM failed");',
                 "        }else{",
                 "          for(std::size_t bi=0;bi<db;++bi){",
-                f"            dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,{out}+bi*sc);",
+                f"            dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,{out}+bi*sc,{beta});",
                 "          }",
                 "        }",
                 "        #else",
                 "        (void)bwork;",
                 "        for(std::size_t bi=0;bi<db;++bi){",
-                f"          dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,{out}+bi*sc);",
+                f"          dynamic_dgemm_seq('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a}+bi*sa,{eff_b}+bi*sb,{out}+bi*sc,{beta});",
                 "        }",
                 "        #endif",
             ]
         else:
             lines.append(
-                f"        dynamic_dgemm('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a},{eff_b},{out});"
+                f"        dynamic_dgemm('{eff_ta}','{eff_tb}',{eff_m},{eff_n},dk,{alpha},{eff_a},{eff_b},{out},{beta});"
             )
 
+    lines.append("      }")
+    if check_finite:
+        lines += [
+            "      int nonfinite=0;",
+            "      #ifdef _OPENMP",
+            "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
+            "      #endif",
+            "      for(std::size_t i=0;i<out_sz;++i){",
+            f"        nonfinite|=!std::isfinite({out}[i])?1:0;",
+            "      }",
+            '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD einsum");',
+        ]
     lines += [
-        "      }",
-        "      int nonfinite=0;",
-        "      #ifdef _OPENMP",
-        "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
-        "      #endif",
-        "      for(std::size_t i=0;i<out_sz;++i){",
-        f"        nonfinite|=!std::isfinite({out}[i])?1:0;",
-        "      }",
-        '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD einsum");',
         "    }",
         "  }",
     ]
@@ -874,10 +889,78 @@ def emit_cpu_node(
             ]
     elif node.op == "broadcast":
         source = node.inputs[0]
+        src_name = names[source._emit_index]
         axes = tuple(node.attrs["axes"])
         rank = len(node.spec.indices)
         if rank == 0:
-            lines.append(f"  {out}[0]={names[source._emit_index]}[0];")
+            lines.append(f"  {out}[0]={src_name}[0];")
+        elif not axes:
+            lines += [
+                "  {",
+                f"    const std::size_t out_sz={size};",
+                "    if(out_sz){",
+                f"      const double val={src_name}[0];",
+                "      #ifdef _OPENMP",
+                "      #pragma omp parallel for schedule(static) if (out_sz>=32768)",
+                "      #endif",
+                f"      for(std::size_t flat=0;flat<out_sz;++flat) {out}[flat]=val;",
+                "    }",
+                "  }",
+            ]
+        elif axes == tuple(range(rank - len(axes), rank)):
+            # Trailing contiguous broadcast: repeat full source slab via std::copy_n.
+            dims_list = [dim_expr(idx) for idx in node.spec.indices]
+            outer_n = len(dims_list) - len(axes)
+            outer_ext = (
+                "1"
+                if outer_n == 0
+                else (
+                    dims_list[0]
+                    if outer_n == 1
+                    else "checked_product({" + ",".join(dims_list[:outer_n]) + "})"
+                )
+            )
+            inner_ext = size_expr(source.spec)
+            lines += [
+                "  {",
+                f"    const std::size_t out_sz={size};",
+                "    if(out_sz){",
+                f"      const std::size_t b_outer={outer_ext};",
+                f"      const std::size_t b_inner={inner_ext};",
+                "      #ifdef _OPENMP",
+                "      #pragma omp parallel for schedule(static) if (out_sz>=32768)",
+                "      #endif",
+                "      for(std::size_t bi=0;bi<b_outer;++bi){",
+                f"        std::copy_n({src_name},b_inner,{out}+bi*b_inner);",
+                "      }",
+                "    }",
+                "  }",
+            ]
+        elif axes == tuple(range(len(axes))):
+            # Leading contiguous broadcast: fill contiguous inner block per source element.
+            dims_list = [dim_expr(idx) for idx in node.spec.indices]
+            tail_dims = dims_list[len(axes) :]
+            inner_ext = (
+                tail_dims[0]
+                if len(tail_dims) == 1
+                else "checked_product({" + ",".join(tail_dims) + "})"
+            )
+            outer_ext = size_expr(source.spec)
+            lines += [
+                "  {",
+                f"    const std::size_t out_sz={size};",
+                "    if(out_sz){",
+                f"      const std::size_t b_outer={outer_ext};",
+                f"      const std::size_t b_inner={inner_ext};",
+                "      #ifdef _OPENMP",
+                "      #pragma omp parallel for schedule(static) if (out_sz>=32768)",
+                "      #endif",
+                "      for(std::size_t bi=0;bi<b_outer;++bi){",
+                f"        std::fill_n({out}+bi*b_inner,b_inner,{src_name}[bi]);",
+                "      }",
+                "    }",
+                "  }",
+            ]
         else:
             dims_list = [dim_expr(idx) for idx in node.spec.indices]
             stride0 = "*".join(dims_list[1:]) if rank > 1 else "1"
@@ -900,9 +983,7 @@ def emit_cpu_node(
                     f"{indent}for(std::size_t c{axis}=0;c{axis}<{dims_list[axis]};++c{axis}){{"
                 )
                 indent += "  "
-            lines.append(
-                f"{indent}{out}[flat++]={names[source._emit_index]}[{source_index}];"
-            )
+            lines.append(f"{indent}{out}[flat++]={src_name}[{source_index}];")
             for _ in range(1, rank):
                 indent = indent[:-2]
                 lines.append(f"{indent}}}")
@@ -913,233 +994,727 @@ def emit_cpu_node(
             ]
     elif node.op == "reduce":
         source = node.inputs[0]
-        reduced = set(node.attrs["axes"])
+        src_name = names[source._emit_index]
+        reduced_axes = tuple(sorted(set(node.attrs["axes"])))
+        reduced = set(reduced_axes)
         rank = len(source.spec.indices)
-        lines.append(f"  std::fill_n({out},{size},0.0);")
         if rank == 0:
-            lines.append(f"  {out}[0]+={names[source._emit_index]}[0];")
-        else:
+            lines.append(f"  {out}[0]={src_name}[0];")
+        elif len(reduced) == rank:
+            # Full reduction to scalar: OpenMP linear reduction sweep.
+            src_sz_expr = size_expr(source.spec)
+            lines += [
+                "  {",
+                f"    const std::size_t r_sz={src_sz_expr};",
+                "    double sum=0.0;",
+                "    #ifdef _OPENMP",
+                "    #pragma omp parallel for schedule(static) reduction(+:sum) if (r_sz>=32768)",
+                "    #endif",
+                f"    for(std::size_t flat=0;flat<r_sz;++flat) sum+={src_name}[flat];",
+                f"    {out}[0]=sum;",
+                "  }",
+            ]
+        elif not reduced:
+            lines += [
+                "  {",
+                f"    const std::size_t out_sz={size};",
+                f"    if(out_sz) std::copy_n({src_name},out_sz,{out});",
+                "  }",
+            ]
+        elif reduced_axes == tuple(range(rank - len(reduced_axes), rank)):
+            # Trailing contiguous reduction: OpenMP over outer rows, register accumulator.
             dims_list = [dim_expr(idx) for idx in source.spec.indices]
-            kept = [f"c{axis}" for axis in range(rank) if axis not in reduced]
-            target_index = flat_coords(kept, node.spec)
-            lines += ["  {", "    std::size_t flat=0;"]
-            indent = "    "
-            for axis in range(rank):
+            red_dims = dims_list[rank - len(reduced_axes) :]
+            inner_ext = (
+                red_dims[0]
+                if len(red_dims) == 1
+                else "checked_product({" + ",".join(red_dims) + "})"
+            )
+            lines += [
+                "  {",
+                f"    const std::size_t out_sz={size};",
+                "    if(out_sz){",
+                f"      const std::size_t r_inner={inner_ext};",
+                "      if(!r_inner){",
+                f"        std::fill_n({out},out_sz,0.0);",
+                "      }else{",
+                "        #ifdef _OPENMP",
+                "        const std::size_t r_work=checked_product({out_sz,r_inner});",
+                "        #pragma omp parallel for schedule(static) if (r_work>=32768)",
+                "        #endif",
+                "        for(std::size_t oi=0;oi<out_sz;++oi){",
+                f"          const double* row={src_name}+oi*r_inner;",
+                "          double sum=0.0;",
+                "          for(std::size_t ri=0;ri<r_inner;++ri) sum+=row[ri];",
+                f"          {out}[oi]=sum;",
+                "        }",
+                "      }",
+                "    }",
+                "  }",
+            ]
+        elif reduced_axes == tuple(range(len(reduced_axes))):
+            # Leading contiguous reduction: 256-wide column-tiled accumulation.
+            dims_list = [dim_expr(idx) for idx in source.spec.indices]
+            red_dims = dims_list[: len(reduced_axes)]
+            red_ext = (
+                red_dims[0]
+                if len(red_dims) == 1
+                else "checked_product({" + ",".join(red_dims) + "})"
+            )
+            lines += [
+                "  {",
+                f"    const std::size_t out_sz={size};",
+                "    if(out_sz){",
+                f"      const std::size_t r_outer={red_ext};",
+                "      if(!r_outer){",
+                f"        std::fill_n({out},out_sz,0.0);",
+                "      }else{",
+                "        constexpr std::size_t kColTile=256;",
+                "        const std::size_t col_tiles=(out_sz+kColTile-1)/kColTile;",
+                "        #ifdef _OPENMP",
+                "        const std::size_t r_work=checked_product({r_outer,out_sz});",
+                "        #pragma omp parallel for schedule(static) if (col_tiles>=2 && r_work>=32768)",
+                "        #endif",
+                "        for(std::size_t ct=0;ct<col_tiles;++ct){",
+                "          const std::size_t c0=ct*kColTile;",
+                "          const std::size_t cn=(c0+kColTile<out_sz)?kColTile:(out_sz-c0);",
+                "          double acc[kColTile];",
+                "          for(std::size_t j=0;j<cn;++j) acc[j]=0.0;",
+                "          for(std::size_t ri=0;ri<r_outer;++ri){",
+                f"            const double* row={src_name}+ri*out_sz+c0;",
+                "            for(std::size_t j=0;j<cn;++j) acc[j]+=row[j];",
+                "          }",
+                f"          for(std::size_t j=0;j<cn;++j) {out}[c0+j]=acc[j];",
+                "        }",
+                "      }",
+                "    }",
+                "  }",
+            ]
+        else:
+            # General partial reduction: OpenMP over outermost kept axis,
+            # register accumulation over reduced axes.
+            dims_list = [dim_expr(idx) for idx in source.spec.indices]
+            kept_axes = [ax for ax in range(rank) if ax not in reduced]
+            out_dims = [dims_list[ax] for ax in kept_axes]
+            stride0 = "*".join(out_dims[1:]) if len(out_dims) > 1 else "1"
+            src_coords = [f"c{ax}" for ax in range(rank)]
+            src_idx = flat_coords(src_coords, source.spec)
+            src_sz_expr = size_expr(source.spec)
+            lines += [
+                "  {",
+                f"    const std::size_t out_sz={size};",
+                "    if(out_sz){",
+                f"      const std::size_t src_sz={src_sz_expr};",
+                "      if(!src_sz){",
+                f"        std::fill_n({out},out_sz,0.0);",
+                "      }else{",
+                f"        const std::size_t stride0={stride0};",
+                "        #ifdef _OPENMP",
+                "        #pragma omp parallel for schedule(static) if (src_sz>=32768)",
+                "        #endif",
+                f"        for(std::size_t c{kept_axes[0]}=0;c{kept_axes[0]}<{dims_list[kept_axes[0]]};++c{kept_axes[0]}){{",
+                f"          std::size_t flat=c{kept_axes[0]}*stride0;",
+            ]
+            indent = "          "
+            for ax in kept_axes[1:]:
                 lines.append(
-                    f"{indent}for(std::size_t c{axis}=0;c{axis}<{dims_list[axis]};++c{axis}){{"
+                    f"{indent}for(std::size_t c{ax}=0;c{ax}<{dims_list[ax]};++c{ax}){{"
                 )
                 indent += "  "
-            lines.append(
-                f"{indent}{out}[{target_index}]+={names[source._emit_index]}[flat++];"
-            )
-            for _ in range(rank):
+            lines.append(f"{indent}double sum=0.0;")
+            red_indent = indent
+            for ax in reduced_axes:
+                lines.append(
+                    f"{red_indent}for(std::size_t c{ax}=0;c{ax}<{dims_list[ax]};++c{ax}){{"
+                )
+                red_indent += "  "
+            lines.append(f"{red_indent}sum+={src_name}[{src_idx}];")
+            for _ in reduced_axes:
+                red_indent = red_indent[:-2]
+                lines.append(f"{red_indent}}}")
+            lines.append(f"{indent}{out}[flat++]=sum;")
+            for _ in kept_axes[1:]:
                 indent = indent[:-2]
                 lines.append(f"{indent}}}")
-            lines.append("  }")
+            lines += [
+                "        }",
+                "      }",
+                "    }",
+                "  }",
+            ]
     elif node.op == "runtime_indexed_select":
         source = node.inputs[0]
+        src_name = names[source._emit_index]
         maps = node.inputs[1:]
         axes = tuple(node.attrs["axes"])
         selected = dict(zip(axes, maps, strict=True))
-        lines += [
-            f"  for(std::size_t flat=0;flat<{size};++flat){{",
-            "    std::size_t rem=flat;",
+        out_dims = [dim_expr(idx) for idx in node.spec.indices]
+        tail_dims = out_dims[1:]
+        inner_ext = (
+            "1"
+            if not tail_dims
+            else (
+                tail_dims[0]
+                if len(tail_dims) == 1
+                else "checked_product({" + ",".join(tail_dims) + "})"
+            )
+        )
+        unselected_src_axes = [
+            ax for ax in range(len(source.spec.indices)) if ax not in selected
         ]
-        out_coords = [""] * len(node.spec.indices)
-        for axis in reversed(range(len(node.spec.indices))):
-            dim = dim_expr(node.spec.indices[axis])
-            lines += [f"    const std::size_t c{axis}=rem%{dim};", f"    rem/={dim};"]
-            out_coords[axis] = f"c{axis}"
-        source_coords = []
-        remaining = iter(out_coords[1:])
-        for axis, index in enumerate(source.spec.indices):
-            if axis in selected:
-                map_name = names[selected[axis]._emit_index]
-                dim = dim_expr(index)
-                lines.append(f"    const auto m{axis}={map_name}[c0];")
-                lines.append(
-                    f'    if(m{axis}<0||static_cast<std::size_t>(m{axis})>={dim}) throw std::runtime_error("runtime triples index out of bounds");'
-                )
-                source_coords.append(f"static_cast<std::size_t>(m{axis})")
-            else:
-                source_coords.append(next(remaining))
-        source_index = flat_coords(source_coords, source.spec)
+        tail_contiguous = unselected_src_axes == list(
+            range(len(source.spec.indices) - len(tail_dims), len(source.spec.indices))
+        )
         lines += [
-            f"    {out}[flat]={names[source._emit_index]}[{source_index}];",
+            "  {",
+            f"    const std::size_t out_sz={size};",
+            "    if(out_sz){",
+            f"      const std::size_t d0={out_dims[0]};",
+            f"      const std::size_t inner_sz={inner_ext};",
+            "      int oob=0;",
+            "      #ifdef _OPENMP",
+            "      #pragma omp parallel for schedule(static) reduction(|:oob) if (out_sz>=32768)",
+            "      #endif",
+            "      for(std::size_t c0=0;c0<d0;++c0){",
+        ]
+        for axis in sorted(selected):
+            map_name = names[selected[axis]._emit_index]
+            dim = dim_expr(source.spec.indices[axis])
+            lines.append(f"        const auto m{axis}={map_name}[c0];")
+            lines.append(
+                f"        if(m{axis}<0||static_cast<std::size_t>(m{axis})>={dim}){{oob=1;continue;}}"
+            )
+        if not tail_dims:
+            src_coords = [
+                f"static_cast<std::size_t>(m{ax})"
+                for ax in range(len(source.spec.indices))
+            ]
+            src_idx = flat_coords(src_coords, source.spec)
+            lines.append(f"        {out}[c0]={src_name}[{src_idx}];")
+        elif tail_contiguous:
+            base_coords = [
+                f"static_cast<std::size_t>(m{ax})" if ax in selected else "0"
+                for ax in range(len(source.spec.indices))
+            ]
+            src_base = flat_coords(base_coords, source.spec)
+            lines.append(
+                f"        std::copy_n({src_name}+({src_base}),inner_sz,{out}+c0*inner_sz);"
+            )
+        else:
+            lines.append("        std::size_t dst_off=c0*inner_sz;")
+            ind = "        "
+            for t_idx, t_dim in enumerate(tail_dims):
+                lines.append(
+                    f"{ind}for(std::size_t tc{t_idx}=0;tc{t_idx}<{t_dim};++tc{t_idx}){{"
+                )
+                ind += "  "
+            tail_iter = iter(f"tc{t_idx}" for t_idx in range(len(tail_dims)))
+            src_coords = [
+                f"static_cast<std::size_t>(m{ax})"
+                if ax in selected
+                else next(tail_iter)
+                for ax in range(len(source.spec.indices))
+            ]
+            src_idx = flat_coords(src_coords, source.spec)
+            lines.append(f"{ind}{out}[dst_off++]={src_name}[{src_idx}];")
+            for _ in tail_dims:
+                ind = ind[:-2]
+                lines.append(f"{ind}}}")
+        lines += [
+            "      }",
+            '      if(oob) throw std::runtime_error("runtime triples index out of bounds");',
+            "    }",
             "  }",
         ]
     elif node.op == "runtime_indexed_scatter_add":
         source = node.inputs[0]
+        src_name = names[source._emit_index]
         maps = node.inputs[1:]
         axes = tuple(node.attrs["axes"])
         selected = dict(zip(axes, maps, strict=True))
         source_size = size_expr(source.spec)
-        lines.append(f"  std::fill_n({out},{size},0.0);")
-        lines += [
-            f"  for(std::size_t flat=0;flat<{source_size};++flat){{",
-            "    std::size_t rem=flat;",
+        src_dims = [dim_expr(idx) for idx in source.spec.indices]
+        tail_dims = src_dims[1:]
+        inner_ext = (
+            "1"
+            if not tail_dims
+            else (
+                tail_dims[0]
+                if len(tail_dims) == 1
+                else "checked_product({" + ",".join(tail_dims) + "})"
+            )
+        )
+        unselected_dst_axes = [
+            ax for ax in range(len(node.spec.indices)) if ax not in selected
         ]
-        source_coords = [""] * len(source.spec.indices)
-        for axis in reversed(range(len(source.spec.indices))):
-            dim = dim_expr(source.spec.indices[axis])
-            lines += [f"    const std::size_t c{axis}=rem%{dim};", f"    rem/={dim};"]
-            source_coords[axis] = f"c{axis}"
-        target_coords = []
-        remaining = iter(source_coords[1:])
-        for axis, index in enumerate(node.spec.indices):
-            if axis in selected:
-                map_name = names[selected[axis]._emit_index]
-                dim = dim_expr(index)
-                lines.append(f"    const auto m{axis}={map_name}[c0];")
-                lines.append(
-                    f'    if(m{axis}<0||static_cast<std::size_t>(m{axis})>={dim}) throw std::runtime_error("runtime triples scatter index out of bounds");'
-                )
-                target_coords.append(f"static_cast<std::size_t>(m{axis})")
-            else:
-                target_coords.append(next(remaining))
-        target_index = flat_coords(target_coords, node.spec)
+        tail_contiguous = unselected_dst_axes == list(
+            range(len(node.spec.indices) - len(tail_dims), len(node.spec.indices))
+        )
         lines += [
-            f"    {out}[{target_index}]+={names[source._emit_index]}[flat];",
+            "  {",
+            f"    const std::size_t out_sz={size};",
+            f"    if(out_sz) std::fill_n({out},out_sz,0.0);",
+            f"    const std::size_t src_sz={source_size};",
+            "    if(src_sz){",
+            f"      const std::size_t d0={src_dims[0]};",
+            f"      const std::size_t inner_sz={inner_ext};",
+            "      for(std::size_t c0=0;c0<d0;++c0){",
+        ]
+        for axis in sorted(selected):
+            map_name = names[selected[axis]._emit_index]
+            dim = dim_expr(node.spec.indices[axis])
+            lines.append(f"        const auto m{axis}={map_name}[c0];")
+            lines.append(
+                f'        if(m{axis}<0||static_cast<std::size_t>(m{axis})>={dim}) throw std::runtime_error("runtime triples scatter index out of bounds");'
+            )
+        if not tail_dims:
+            dst_coords = [
+                f"static_cast<std::size_t>(m{ax})"
+                for ax in range(len(node.spec.indices))
+            ]
+            dst_idx = flat_coords(dst_coords, node.spec)
+            lines.append(f"        {out}[{dst_idx}]+={src_name}[c0];")
+        elif tail_contiguous:
+            base_coords = [
+                f"static_cast<std::size_t>(m{ax})" if ax in selected else "0"
+                for ax in range(len(node.spec.indices))
+            ]
+            dst_base = flat_coords(base_coords, node.spec)
+            lines += [
+                f"        double* dst_row={out}+({dst_base});",
+                f"        const double* src_row={src_name}+c0*inner_sz;",
+                "        for(std::size_t k=0;k<inner_sz;++k) dst_row[k]+=src_row[k];",
+            ]
+        else:
+            lines.append("        std::size_t src_off=c0*inner_sz;")
+            ind = "        "
+            for t_idx, t_dim in enumerate(tail_dims):
+                lines.append(
+                    f"{ind}for(std::size_t tc{t_idx}=0;tc{t_idx}<{t_dim};++tc{t_idx}){{"
+                )
+                ind += "  "
+            tail_iter = iter(f"tc{t_idx}" for t_idx in range(len(tail_dims)))
+            dst_coords = [
+                f"static_cast<std::size_t>(m{ax})"
+                if ax in selected
+                else next(tail_iter)
+                for ax in range(len(node.spec.indices))
+            ]
+            dst_idx = flat_coords(dst_coords, node.spec)
+            lines.append(f"{ind}{out}[{dst_idx}]+={src_name}[src_off++];")
+            for _ in tail_dims:
+                ind = ind[:-2]
+                lines.append(f"{ind}}}")
+        lines += [
+            "      }",
+            "    }",
             "  }",
         ]
     elif node.op == "slice":
         source = node.inputs[0]
+        src_name = names[source._emit_index]
         ranges = tuple(node.attrs["ranges"])
         rank = len(node.spec.indices)
         if rank == 0:
             lines += [
-                f"  const double value={names[source._emit_index]}[0];",
+                f"  const double value={src_name}[0];",
                 '  if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD slice");',
                 f"  {out}[0]=value;",
             ]
         else:
             dims_list = [dim_expr(idx) for idx in node.spec.indices]
-            stride0 = "*".join(dims_list[1:]) if rank > 1 else "1"
-            coords = [
-                f"(c{axis}+{runtime_bound(ranges[axis][0], source.spec.indices[axis])})"
-                for axis in range(rank)
-            ]
-            source_index = flat_coords(coords, source.spec)
-            lines += [
-                "  {",
-                f"    const std::size_t out_sz={size};",
-                "    if(out_sz){",
-                f"      const std::size_t stride0={stride0};",
-                "      int nonfinite=0;",
-                "      #ifdef _OPENMP",
-                "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
-                "      #endif",
-                f"      for(std::size_t c0=0;c0<{dims_list[0]};++c0){{",
-                "        std::size_t flat=c0*stride0;",
-            ]
-            indent = "        "
-            for axis in range(1, rank):
-                lines.append(
-                    f"{indent}for(std::size_t c{axis}=0;c{axis}<{dims_list[axis]};++c{axis}){{"
+            src_dims_list = [dim_expr(idx) for idx in source.spec.indices]
+            # Find maximal trailing contiguous suffix where output and source extents match
+            # and start offset is 0 (full trailing slab copy).
+            full_tail = 0
+            for ax in reversed(range(rank)):
+                if ranges[ax][0] == 0 and dims_list[ax] == src_dims_list[ax]:
+                    full_tail += 1
+                else:
+                    break
+            if full_tail == rank:
+                lines += [
+                    "  {",
+                    f"    const std::size_t out_sz={size};",
+                    "    if(out_sz){",
+                    "      int nonfinite=0;",
+                    "      #ifdef _OPENMP",
+                    "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
+                    "      #endif",
+                    "      for(std::size_t i=0;i<out_sz;++i){",
+                    f"        const double value={src_name}[i];",
+                    f"        {out}[i]=value;",
+                    "        nonfinite|=!std::isfinite(value)?1:0;",
+                    "      }",
+                    '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD slice");',
+                    "    }",
+                    "  }",
+                ]
+            elif full_tail >= 1:
+                outer_rank = rank - full_tail
+                inner_dims = dims_list[outer_rank:]
+                inner_ext = (
+                    inner_dims[0]
+                    if len(inner_dims) == 1
+                    else "checked_product({" + ",".join(inner_dims) + "})"
                 )
-                indent += "  "
-            lines += [
-                f"{indent}const double value={names[source._emit_index]}[{source_index}];",
-                f"{indent}{out}[flat++]=value;",
-                f"{indent}nonfinite|=!std::isfinite(value)?1:0;",
-            ]
-            for _ in range(1, rank):
-                indent = indent[:-2]
-                lines.append(f"{indent}}}")
-            lines += [
-                "      }",
-                '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD slice");',
-                "    }",
-                "  }",
-            ]
+                outer_stride0 = (
+                    "*".join(dims_list[1:outer_rank]) if outer_rank > 1 else "1"
+                )
+                coords = [
+                    f"(c{ax}+{runtime_bound(ranges[ax][0], source.spec.indices[ax])})"
+                    for ax in range(outer_rank)
+                ] + ["0"] * full_tail
+                src_base_expr = flat_coords(coords, source.spec)
+                lines += [
+                    "  {",
+                    f"    const std::size_t out_sz={size};",
+                    "    if(out_sz){",
+                    f"      const std::size_t inner_sz={inner_ext};",
+                    f"      const std::size_t ostride0=checked_product({{{outer_stride0},inner_sz}});",
+                    "      int nonfinite=0;",
+                    "      #ifdef _OPENMP",
+                    "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
+                    "      #endif",
+                    f"      for(std::size_t c0=0;c0<{dims_list[0]};++c0){{",
+                    "        std::size_t dst_off=c0*ostride0;",
+                ]
+                indent = "        "
+                for ax in range(1, outer_rank):
+                    lines.append(
+                        f"{indent}for(std::size_t c{ax}=0;c{ax}<{dims_list[ax]};++c{ax}){{"
+                    )
+                    indent += "  "
+                lines += [
+                    f"{indent}const double* s_row={src_name}+({src_base_expr});",
+                    f"{indent}double* d_row={out}+dst_off;",
+                    f"{indent}for(std::size_t k=0;k<inner_sz;++k){{",
+                    f"{indent}  const double value=s_row[k];",
+                    f"{indent}  d_row[k]=value;",
+                    f"{indent}  nonfinite|=!std::isfinite(value)?1:0;",
+                    f"{indent}}}",
+                    f"{indent}dst_off+=inner_sz;",
+                ]
+                for _ in range(1, outer_rank):
+                    indent = indent[:-2]
+                    lines.append(f"{indent}}}")
+                lines += [
+                    "      }",
+                    '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD slice");',
+                    "    }",
+                    "  }",
+                ]
+            else:
+                stride0 = "*".join(dims_list[1:]) if rank > 1 else "1"
+                coords = [
+                    f"(c{axis}+{runtime_bound(ranges[axis][0], source.spec.indices[axis])})"
+                    for axis in range(rank)
+                ]
+                source_index = flat_coords(coords, source.spec)
+                lines += [
+                    "  {",
+                    f"    const std::size_t out_sz={size};",
+                    "    if(out_sz){",
+                    f"      const std::size_t stride0={stride0};",
+                    "      int nonfinite=0;",
+                    "      #ifdef _OPENMP",
+                    "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
+                    "      #endif",
+                    f"      for(std::size_t c0=0;c0<{dims_list[0]};++c0){{",
+                    "        std::size_t flat=c0*stride0;",
+                ]
+                indent = "        "
+                for axis in range(1, rank):
+                    lines.append(
+                        f"{indent}for(std::size_t c{axis}=0;c{axis}<{dims_list[axis]};++c{axis}){{"
+                    )
+                    indent += "  "
+                lines += [
+                    f"{indent}const double value={src_name}[{source_index}];",
+                    f"{indent}{out}[flat++]=value;",
+                    f"{indent}nonfinite|=!std::isfinite(value)?1:0;",
+                ]
+                for _ in range(1, rank):
+                    indent = indent[:-2]
+                    lines.append(f"{indent}}}")
+                lines += [
+                    "      }",
+                    '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD slice");',
+                    "    }",
+                    "  }",
+                ]
     elif node.op == "scatter_add":
         source = node.inputs[0]
+        src_name = names[source._emit_index]
         axis = node.attrs["axis"]
         positions = tuple(node.attrs["positions"])
         if not positions or positions != tuple(range(positions[0], positions[-1] + 1)):
             raise ValueError("runtime RCCSD scatter requires contiguous positions")
         offset = runtime_bound(positions[0], node.spec.indices[axis])
         rank = len(source.spec.indices)
-        lines.append(f"  std::fill_n({out},{size},0.0);")
+        lines += [
+            "  {",
+            f"    const std::size_t out_sz={size};",
+            "    if(out_sz){",
+            "      #ifdef _OPENMP",
+            "      #pragma omp parallel for schedule(static) if (out_sz>=32768)",
+            "      #endif",
+            f"      for(std::size_t i=0;i<out_sz;++i) {out}[i]=0.0;",
+            "    }",
+            "  }",
+        ]
         if rank == 0:
-            lines.append(f"  {out}[0]+={names[source._emit_index]}[0];")
+            lines.append(f"  {out}[0]+={src_name}[0];")
         else:
-            dims_list = [dim_expr(idx) for idx in source.spec.indices]
-            coords = [
-                f"(c{sa}+{offset})" if sa == axis else f"c{sa}" for sa in range(rank)
-            ]
-            target_index = flat_coords(coords, node.spec)
-            lines += ["  {", "    std::size_t flat=0;"]
-            indent = "    "
-            for sa in range(rank):
-                lines.append(
-                    f"{indent}for(std::size_t c{sa}=0;c{sa}<{dims_list[sa]};++c{sa}){{"
+            # Contiguous positions along `axis` map disjoint source slabs onto
+            # disjoint target slabs, enabling OpenMP + std::copy_n.
+            src_dims = [dim_expr(idx) for idx in source.spec.indices]
+            dst_dims = [dim_expr(idx) for idx in node.spec.indices]
+            outer_dims = src_dims[:axis]
+            slab_dims = src_dims[axis:]
+            outer_ext = (
+                "1"
+                if not outer_dims
+                else (
+                    outer_dims[0]
+                    if len(outer_dims) == 1
+                    else "checked_product({" + ",".join(outer_dims) + "})"
                 )
-                indent += "  "
-            lines.append(
-                f"{indent}{out}[{target_index}]+={names[source._emit_index]}[flat++];"
             )
-            for _ in range(rank):
-                indent = indent[:-2]
-                lines.append(f"{indent}}}")
-            lines.append("  }")
+            slab_ext = (
+                slab_dims[0]
+                if len(slab_dims) == 1
+                else "checked_product({" + ",".join(slab_dims) + "})"
+            )
+            tail_dims = dst_dims[axis + 1 :]
+            tail_ext = (
+                "1"
+                if not tail_dims
+                else (
+                    tail_dims[0]
+                    if len(tail_dims) == 1
+                    else "checked_product({" + ",".join(tail_dims) + "})"
+                )
+            )
+            dst_stride_outer = (
+                dst_dims[axis]
+                if not tail_dims
+                else f"checked_product({{{dst_dims[axis]},{tail_ext}}})"
+            )
+            src_sz_expr = size_expr(source.spec)
+            lines += [
+                "  {",
+                f"    const std::size_t src_sz={src_sz_expr};",
+                "    if(src_sz){",
+                f"      const std::size_t s_outer={outer_ext};",
+                f"      const std::size_t s_slab={slab_ext};",
+                f"      const std::size_t d_stride={dst_stride_outer};",
+                f"      const std::size_t d_off=checked_product({{{offset},{tail_ext}}});",
+                "      #ifdef _OPENMP",
+                "      #pragma omp parallel for schedule(static) if (src_sz>=32768)",
+                "      #endif",
+                "      for(std::size_t oi=0;oi<s_outer;++oi){",
+                f"        std::copy_n({src_name}+oi*s_slab,s_slab,{out}+oi*d_stride+d_off);",
+                "      }",
+                "    }",
+                "  }",
+            ]
     elif node.op == "transpose":
         source = node.inputs[0]
+        src_name = names[source._emit_index]
         rank = len(node.spec.indices)
         axes = tuple(node.attrs["axes"])
         if len(axes) != rank or sorted(axes) != list(range(rank)):
             raise ValueError("invalid native RCCSD transpose permutation")
         if rank == 0:
             lines += [
-                f"  const double value={names[source._emit_index]}[0];",
+                f"  const double value={src_name}[0];",
                 '  if(!std::isfinite(value)) throw std::runtime_error("nonfinite RCCSD transpose");',
                 f"  {out}[0]=value;",
             ]
         else:
             dims_list = [dim_expr(idx) for idx in node.spec.indices]
-            stride0 = "*".join(dims_list[1:]) if rank > 1 else "1"
-            source_coords: list[str | None] = [None] * rank
-            for out_axis, source_axis in enumerate(axes):
-                source_coords[source_axis] = f"c{out_axis}"
-            if any(coord is None for coord in source_coords):
-                raise ValueError("invalid native RCCSD transpose coordinate map")
-            index = typing.cast("list[str]", source_coords)[0]
-            for coord, spec_index in zip(
-                source_coords[1:], source.spec.indices[1:], strict=True
-            ):
-                index = f"({index}*{dim_expr(spec_index)}+{coord})"
-            lines += [
-                "  {",
-                f"    const std::size_t out_sz={size};",
-                "    if(out_sz){",
-                f"      const std::size_t stride0={stride0};",
-                "      int nonfinite=0;",
-                "      #ifdef _OPENMP",
-                "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
-                "      #endif",
-                f"      for(std::size_t c0=0;c0<{dims_list[0]};++c0){{",
-                "        std::size_t flat=c0*stride0;",
-            ]
-            indent = "        "
-            for axis in range(1, rank):
-                lines.append(
-                    f"{indent}for(std::size_t c{axis}=0;c{axis}<{dims_list[axis]};++c{axis}){{"
+
+            def _combine_sym(run: typing.Sequence[str]) -> str:
+                return (
+                    run[0]
+                    if len(run) == 1
+                    else "checked_product({" + ",".join(run) + "})"
                 )
-                indent += "  "
-            lines += [
-                f"{indent}const double value={names[source._emit_index]}[{index}];",
-                f"{indent}{out}[flat++]=value;",
-                f"{indent}nonfinite|=!std::isfinite(value)?1:0;",
-            ]
-            for _ in range(1, rank):
-                indent = indent[:-2]
-                lines.append(f"{indent}}}")
-            lines += [
-                "      }",
-                '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD transpose");',
-                "    }",
-                "  }",
-            ]
+
+            c_dims, c_axes = coalesce_symbolic_transpose(
+                dims_list, axes, combine=_combine_sym
+            )
+            c_rank = len(c_axes)
+            if c_rank == 1:
+                lines += [
+                    "  {",
+                    f"    const std::size_t out_sz={size};",
+                    "    if(out_sz){",
+                    "      int nonfinite=0;",
+                    "      #ifdef _OPENMP",
+                    "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
+                    "      #endif",
+                    "      for(std::size_t i=0;i<out_sz;++i){",
+                    f"        const double value={src_name}[i];",
+                    f"        {out}[i]=value;",
+                    "        nonfinite|=!std::isfinite(value)?1:0;",
+                    "      }",
+                    '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD transpose");',
+                    "    }",
+                    "  }",
+                ]
+            elif (c_rank == 2 and c_axes == [1, 0]) or (
+                c_rank == 3 and c_axes == [0, 2, 1]
+            ):
+                # 16x16 cache-blocked tiled transpose (2D or batched 3D).
+                is_batched = c_rank == 3
+                b_expr = c_dims[0] if is_batched else "1"
+                m_expr = c_dims[1] if is_batched else c_dims[0]
+                n_expr = c_dims[2] if is_batched else c_dims[1]
+                lines += [
+                    "  {",
+                    f"    const std::size_t out_sz={size};",
+                    "    if(out_sz){",
+                    f"      const std::size_t tb={b_expr};",
+                    f"      const std::size_t tm={m_expr};",
+                    f"      const std::size_t tn={n_expr};",
+                    "      const std::size_t mat_sz=checked_product({tm,tn});",
+                    "      constexpr std::size_t kTrTile=16;",
+                    "      const std::size_t mt=(tm+kTrTile-1)/kTrTile;",
+                    "      const std::size_t nt=(tn+kTrTile-1)/kTrTile;",
+                    "      const std::size_t mnt=checked_product({mt,nt});",
+                    "      const std::size_t total_tiles=checked_product({tb,mnt});",
+                    "      int nonfinite=0;",
+                    "      #ifdef _OPENMP",
+                    "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
+                    "      #endif",
+                    "      for(std::size_t tile=0;tile<total_tiles;++tile){",
+                    "        const std::size_t bi=tile/mnt;",
+                    "        const std::size_t rem=tile-bi*mnt;",
+                    "        const std::size_t ti=rem/nt;",
+                    "        const std::size_t tj=rem-ti*nt;",
+                    "        const std::size_t i0=ti*kTrTile;",
+                    "        const std::size_t j0=tj*kTrTile;",
+                    "        const std::size_t i1=(i0+kTrTile<tm)?(i0+kTrTile):tm;",
+                    "        const std::size_t j1=(j0+kTrTile<tn)?(j0+kTrTile):tn;",
+                    f"        const double* s_mat={src_name}+bi*mat_sz;",
+                    f"        double* d_mat={out}+bi*mat_sz;",
+                    "        for(std::size_t i=i0;i<i1;++i){",
+                    "          double* d_row=d_mat+i*tn;",
+                    "          for(std::size_t j=j0;j<j1;++j){",
+                    "            const double value=s_mat[j*tm+i];",
+                    "            d_row[j]=value;",
+                    "            nonfinite|=!std::isfinite(value)?1:0;",
+                    "          }",
+                    "        }",
+                    "      }",
+                    '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD transpose");',
+                    "    }",
+                    "  }",
+                ]
+            elif c_axes[-1] == c_rank - 1:
+                # Innermost-contiguous coalesced slab transpose: stream contiguous slabs.
+                outer_rank = c_rank - 1
+                dim_decls = [
+                    f"      const std::size_t cg{g}={c_dims[g]};" for g in range(c_rank)
+                ]
+                src_group_dims = [""] * c_rank
+                for out_ax, src_ax in enumerate(c_axes):
+                    src_group_dims[src_ax] = f"cg{out_ax}"
+                src_coords = [""] * c_rank
+                for out_ax, src_ax in enumerate(c_axes):
+                    src_coords[src_ax] = "0" if out_ax == outer_rank else f"c{out_ax}"
+                src_base_expr = src_coords[0]
+                for coord, sdim in zip(src_coords[1:], src_group_dims[1:], strict=True):
+                    src_base_expr = f"({src_base_expr}*{sdim}+{coord})"
+                dst_stride0 = "*".join(f"cg{g}" for g in range(1, c_rank))
+                lines += [
+                    "  {",
+                    f"    const std::size_t out_sz={size};",
+                    "    if(out_sz){",
+                    *dim_decls,
+                    f"      const std::size_t inner_sz=cg{outer_rank};",
+                    f"      const std::size_t stride0={dst_stride0};",
+                    "      int nonfinite=0;",
+                    "      #ifdef _OPENMP",
+                    "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
+                    "      #endif",
+                    "      for(std::size_t c0=0;c0<cg0;++c0){",
+                    "        std::size_t dst_off=c0*stride0;",
+                ]
+                indent = "        "
+                for ax in range(1, outer_rank):
+                    lines.append(
+                        f"{indent}for(std::size_t c{ax}=0;c{ax}<cg{ax};++c{ax}){{"
+                    )
+                    indent += "  "
+                lines += [
+                    f"{indent}const double* s_row={src_name}+({src_base_expr});",
+                    f"{indent}double* d_row={out}+dst_off;",
+                    f"{indent}for(std::size_t k=0;k<inner_sz;++k){{",
+                    f"{indent}  const double value=s_row[k];",
+                    f"{indent}  d_row[k]=value;",
+                    f"{indent}  nonfinite|=!std::isfinite(value)?1:0;",
+                    f"{indent}}}",
+                    f"{indent}dst_off+=inner_sz;",
+                ]
+                for _ in range(1, outer_rank):
+                    indent = indent[:-2]
+                    lines.append(f"{indent}}}")
+                lines += [
+                    "      }",
+                    '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD transpose");',
+                    "    }",
+                    "  }",
+                ]
+            else:
+                # General coalesced N-D transpose: hoisted group extents + division-free loops.
+                dim_decls = [
+                    f"      const std::size_t cg{g}={c_dims[g]};" for g in range(c_rank)
+                ]
+                src_group_dims = [""] * c_rank
+                src_coords = [""] * c_rank
+                for out_ax, src_ax in enumerate(c_axes):
+                    src_group_dims[src_ax] = f"cg{out_ax}"
+                    src_coords[src_ax] = f"c{out_ax}"
+                index = src_coords[0]
+                for coord, sdim in zip(src_coords[1:], src_group_dims[1:], strict=True):
+                    index = f"({index}*{sdim}+{coord})"
+                stride0 = "*".join(f"cg{g}" for g in range(1, c_rank))
+                lines += [
+                    "  {",
+                    f"    const std::size_t out_sz={size};",
+                    "    if(out_sz){",
+                    *dim_decls,
+                    f"      const std::size_t stride0={stride0};",
+                    "      int nonfinite=0;",
+                    "      #ifdef _OPENMP",
+                    "      #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (out_sz>=32768)",
+                    "      #endif",
+                    "      for(std::size_t c0=0;c0<cg0;++c0){",
+                    "        std::size_t flat=c0*stride0;",
+                ]
+                indent = "        "
+                for ax in range(1, c_rank):
+                    lines.append(
+                        f"{indent}for(std::size_t c{ax}=0;c{ax}<cg{ax};++c{ax}){{"
+                    )
+                    indent += "  "
+                lines += [
+                    f"{indent}const double value={src_name}[{index}];",
+                    f"{indent}{out}[flat++]=value;",
+                    f"{indent}nonfinite|=!std::isfinite(value)?1:0;",
+                ]
+                for _ in range(1, c_rank):
+                    indent = indent[:-2]
+                    lines.append(f"{indent}}}")
+                lines += [
+                    "      }",
+                    '      if(nonfinite) throw std::runtime_error("nonfinite RCCSD transpose");',
+                    "    }",
+                    "  }",
+                ]
     else:
         raise ValueError(f"unsupported native RCCSD CPU op {node.op}")
     return lines
@@ -1191,6 +1766,96 @@ def emit_cpu_function(
             needs_gemm = True
             break
 
+    # Plan in-place beta != 0 direct-GEMM accumulation into `add` nodes.
+    # A direct-GEMM producer whose sole consumer in the program is a later `add`
+    # in the same phase (and whose inputs' arena slots remain unoverwritten
+    # through the `add`, and disjoint from the `add`'s output slot) accumulates
+    # directly into the `add` buffer with `beta=1.0`, eliminating temporary
+    # matrix write-then-read sweeps while preserving exact arena slot contracts.
+    output_ids = {id(val) for val in program.outputs.values()}
+    consumer_counts: dict[int, int] = {}
+    for node in nodes:
+        for inp in node.inputs:
+            idx = inp._emit_index
+            consumer_counts[idx] = consumer_counts.get(idx, 0) + 1
+    selected_flags = [
+        node.op != "input"
+        and (
+            reuse_phase is None
+            or ((id(node) in retained_ids) == (reuse_phase == "prepare"))
+        )
+        for node in nodes
+    ]
+    absorbed_gemms: set[int] = set()
+    add_absorbed_plan: dict[
+        int,
+        list[
+            tuple[
+                int,
+                tuple[int, int],
+                tuple[GemmContract, str, str, bool, bool, bool, bool],
+            ]
+        ],
+    ] = {}
+    for add_idx, node in enumerate(nodes):
+        if not selected_flags[add_idx] or node.op != "add":
+            continue
+        add_slot = plan.node_slots[add_idx]
+        candidates: list[
+            tuple[
+                int,
+                tuple[int, int],
+                tuple[GemmContract, str, str, bool, bool, bool, bool],
+            ]
+        ] = []
+        for inp, add_coeff in zip(node.inputs, node.attrs["coefficients"], strict=True):
+            g_idx = inp._emit_index
+            if (
+                g_idx >= add_idx
+                or not selected_flags[g_idx]
+                or id(inp) in output_ids
+                or id(inp) in retained_ids
+                or consumer_counts.get(g_idx, 0) != 1
+                or add_coeff[0] == 0
+                or g_idx in absorbed_gemms
+            ):
+                continue
+            cls = _classify_cpu_gemm(inp)
+            if cls is None:
+                continue
+            _, _, _, pack_a, pack_b, _, unpack_c = cls
+            if pack_a or pack_b or unpack_c:
+                continue
+            # Ensure neither GEMM input shares `add_slot` or is overwritten
+            # between `g_idx` and `add_idx`.
+            inp_slots = {
+                plan.node_slots[child._emit_index]
+                for child in inp.inputs
+                if child.op != "input"
+            }
+            if add_slot in inp_slots:
+                continue
+            clobbered = False
+            for mid in range(g_idx + 1, add_idx):
+                if (
+                    selected_flags[mid]
+                    and mid not in absorbed_gemms
+                    and plan.node_slots[mid] in inp_slots
+                ):
+                    clobbered = True
+                    break
+            if clobbered:
+                continue
+            comb = Fraction(*add_coeff) * Fraction(*inp.attrs["coefficient"])
+            candidates.append((g_idx, (comb.numerator, comb.denominator), cls))
+        if candidates:
+            # Verify no absorbed GEMM writes to a slot needed by another candidate
+            # (all absorbed GEMMs write to `add_slot`, already verified disjoint
+            # from every candidate's `inp_slots`).
+            add_absorbed_plan[add_idx] = candidates
+            for g_idx, _, _ in candidates:
+                absorbed_gemms.add(g_idx)
+
     lines = [
         f"inline {output_type} {function_name}({dimensions},{signature},double* arena,std::size_t arena_elements){{",
         *(f"  (void){name};" for name in dimension_names),
@@ -1214,7 +1879,7 @@ def emit_cpu_function(
         "    double* result=arena+cursor; cursor=next; return result;",
         "  };",
         *[
-            f"  double* slot{slot}=allocate({size});"
+            f"  [[maybe_unused]] double* slot{slot}=allocate({size});"
             for slot, size in enumerate(plan.sizes)
         ],
     ]
@@ -1227,17 +1892,75 @@ def emit_cpu_function(
             ctype = "std::int64_t" if node.spec.dtype == "int64" else "double"
             lines.append(f"  const {ctype}* {names[number]}={access};")
         else:
-            selected = reuse_phase is None or (
-                (id(node) in retained_ids) == (reuse_phase == "prepare")
-            )
+            selected = selected_flags[number]
             if selected:
-                lines += emit_cpu_node(
-                    node,
-                    number,
-                    names,
-                    storage=f"slot{plan.node_slots[number]}",
-                    use_gemm_helper=True,
-                )
+                if number in absorbed_gemms:
+                    continue
+                if number in add_absorbed_plan:
+                    absorbed_list = add_absorbed_plan[number]
+                    absorbed_ids = {g_idx for g_idx, _, _ in absorbed_list}
+                    out = names[number]
+                    out_size = size_expr(node.spec)
+                    lines.append(f"  double* {out}=slot{plan.node_slots[number]};")
+                    other_terms = [
+                        f"{fraction_literal(coeff)}*{names[src._emit_index]}[i]"
+                        for src, coeff in zip(
+                            node.inputs, node.attrs["coefficients"], strict=True
+                        )
+                        if src._emit_index not in absorbed_ids
+                    ]
+                    if other_terms:
+                        lines += [
+                            "  {",
+                            f"    const std::size_t n_elem={out_size};",
+                            "    int nonfinite=0;",
+                            "    #ifdef _OPENMP",
+                            "    #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (n_elem>=32768)",
+                            "    #endif",
+                            "    for(std::size_t i=0;i<n_elem;++i){",
+                            f"      const double value={' + '.join(other_terms)};",
+                            f"      {out}[i]=value;",
+                            "      nonfinite|=!std::isfinite(value)?1:0;",
+                            "    }",
+                            '    if(nonfinite) throw std::runtime_error("nonfinite RCCSD add");',
+                            "  }",
+                        ]
+                        first_beta = "1.0"
+                    else:
+                        first_beta = "0.0"
+                    for pos_idx, (g_idx, comb_coeff, cls) in enumerate(absorbed_list):
+                        beta_val = first_beta if pos_idx == 0 else "1.0"
+                        lines += _emit_cpu_einsum_gemm(
+                            nodes[g_idx],
+                            out,
+                            out_size,
+                            names,
+                            cls,
+                            alpha_override=comb_coeff,
+                            beta=beta_val,
+                            check_finite=False,
+                        )
+                    lines += [
+                        "  {",
+                        f"    const std::size_t n_elem={out_size};",
+                        "    int nonfinite=0;",
+                        "    #ifdef _OPENMP",
+                        "    #pragma omp parallel for schedule(static) reduction(|:nonfinite) if (n_elem>=32768)",
+                        "    #endif",
+                        "    for(std::size_t i=0;i<n_elem;++i){",
+                        f"      nonfinite|=!std::isfinite({out}[i])?1:0;",
+                        "    }",
+                        '    if(nonfinite) throw std::runtime_error("nonfinite RCCSD add");',
+                        "  }",
+                    ]
+                else:
+                    lines += emit_cpu_node(
+                        node,
+                        number,
+                        names,
+                        storage=f"slot{plan.node_slots[number]}",
+                        use_gemm_helper=True,
+                    )
             elif reuse_phase == "dynamic":
                 lines.append(
                     f"  const double* {names[number]}=slot{plan.node_slots[number]};"

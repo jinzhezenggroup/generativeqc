@@ -421,3 +421,294 @@ def test_native_dynamic_cpu_gemm_parity_zero_extents_exceptions_and_library_hook
             timeout=30,
             env={**os.environ, "OMP_NUM_THREADS": "1"},
         )
+
+
+@pytest.mark.parametrize("with_openmp", [False, True])
+def test_native_dynamic_cpu_coalesced_ops_and_gemm_beta_accum_parity(
+    tmp_path: Path, native_cxx: typing.Any, with_openmp: bool
+) -> None:
+    """Verify coalesced transpose, vectorized reduce/broadcast/slice/scatter,
+    hoisted indexed ops, and beta!=0 GEMM-add accumulation on executable C++."""
+    from generativeqc_compiler.tensor import (
+        runtime_indexed_scatter_add,
+        runtime_indexed_select,
+        scatter_add,
+        slice_tensor,
+    )
+
+    def build_ops_program(o_sz: int, v_sz: int, q_sz: int) -> Program:
+        o_sp = IndexSpace("occ", "occupied", o_sz)
+        v_sp = IndexSpace("virt", "virtual", v_sz)
+        q_sp = IndexSpace("batch", "batch", q_sz)
+        orb_sp = IndexSpace("orb", "orbital", o_sz + v_sz)
+        o0, o1 = Index("o0", o_sp), Index("o1", o_sp)
+        v0, v1 = Index("v0", v_sp), Index("v1", v_sp)
+        q0 = Index("q0", q_sp)
+        f0 = Index("f0", orb_sp)
+
+        sc = input_tensor("sc", TensorSpec((), role="input"))
+        vec_v = input_tensor("vec_v", TensorSpec((v0,), role="input"))
+        vec_o = input_tensor("vec_o", TensorSpec((o0,), role="input"))
+        mat_ov = input_tensor("mat_ov", TensorSpec((o0, v0), role="input"))
+        mat_vv = input_tensor("mat_vv", TensorSpec((v0, v1), role="input"))
+        mat_vo = input_tensor("mat_vo", TensorSpec((v0, o0), role="input"))
+        seed_ov = input_tensor("seed_ov", TensorSpec((o0, v0), role="input"))
+        t3 = input_tensor("t3", TensorSpec((q0, o0, v0), role="input"))
+        t4 = input_tensor("t4", TensorSpec((o0, o1, v0, v1), role="input"))
+        full_fv = input_tensor("full_fv", TensorSpec((f0, v0), role="input"))
+        idx_map = input_tensor(
+            "idx_map", TensorSpec((q0,), dtype="int64", role="input")
+        )
+
+        # 1. Transposes: 2D (1,0), batched 3D (0,2,1), innermost-contiguous 4D (1,0,2,3),
+        #    and general 4D (2,0,3,1).
+        tr_2d = transpose(mat_ov, (1, 0))
+        tr_3d = transpose(t3, (0, 2, 1))
+        tr_4d_inner = transpose(t4, (1, 0, 2, 3))
+        tr_4d_gen = transpose(t4, (2, 0, 3, 1))
+
+        # 2. Reductions: full, trailing, leading, and middle-axis.
+        red_full = reduce_sum(mat_ov, (0, 1))
+        red_trail = reduce_sum(mat_ov, (1,))
+        red_lead = reduce_sum(t3, (0,))
+        red_mid = reduce_sum(t3, (1,))
+
+        # 3. Broadcasts: scalar, trailing-contiguous, leading-contiguous, general.
+        bc_scalar = broadcast(sc, (o0, v0), ())
+        bc_trail = broadcast(vec_v, (o0, v0), (1,))
+        bc_lead = broadcast(vec_o, (o0, v0), (0,))
+        bc_gen = broadcast(vec_o, (q0, o0, v0), (1,))
+
+        # 4. Slice (full trailing axis) + scatter_add (contiguous positions).
+        sl_occ = slice_tensor(full_fv, ((0, o_sz), (0, v_sz)))
+        sc_add = scatter_add(mat_ov, 0, tuple(range(o_sz)), f0)
+
+        # 5. Runtime indexed select & scatter_add (leading contiguous & middle axis).
+        sel_lead = runtime_indexed_select(mat_ov, ((0, idx_map),), q0)
+        sel_mid = runtime_indexed_select(t3, ((1, idx_map),), q0)
+        scat_lead = runtime_indexed_scatter_add(t3, ((0, idx_map),), (o0, o1, v0))
+
+        # 6. beta != 0 direct-GEMM accumulation into add (all-GEMM & seeded).
+        g1 = einsum("ik,kj->ij", mat_ov, mat_vv, coefficient=Fraction(3, 2))
+        g2 = einsum("ik,jk->ij", mat_ov, mat_vv, coefficient=Fraction(-1, 2))
+        add_all_gemm = add(g1, g2, coefficients=(2, 1))
+
+        g3 = einsum("ik,kj->ij", mat_ov, mat_vv, coefficient=1)
+        g4 = einsum("ik,jk->ij", mat_ov, mat_vv, coefficient=Fraction(1, 4))
+        add_seeded_gemm = add(seed_ov, g3, g4, coefficients=(1, -1, 2))
+
+        # 7. Seeded GEMM-add where k = o_sz (tests dk == 0 preserving seed when o=0).
+        g_k_occ = einsum("ik,kj->ij", mat_vo, mat_ov, coefficient=1)
+        add_k_occ = add(mat_vv, g_k_occ, coefficients=(1, 1))
+
+        return Program(
+            {
+                "tr_2d": tr_2d,
+                "tr_3d": tr_3d,
+                "tr_4d_inner": tr_4d_inner,
+                "tr_4d_gen": tr_4d_gen,
+                "red_full": red_full,
+                "red_trail": red_trail,
+                "red_lead": red_lead,
+                "red_mid": red_mid,
+                "bc_scalar": bc_scalar,
+                "bc_trail": bc_trail,
+                "bc_lead": bc_lead,
+                "bc_gen": bc_gen,
+                "sl_occ": sl_occ,
+                "sc_add": sc_add,
+                "sel_lead": sel_lead,
+                "sel_mid": sel_mid,
+                "scat_lead": scat_lead,
+                "add_all_gemm": add_all_gemm,
+                "add_seeded_gemm": add_seeded_gemm,
+                "add_k_occ": add_k_occ,
+            }
+        )
+
+    rep_program = build_ops_program(2, 3, 2)
+    input_names = (
+        "sc",
+        "vec_v",
+        "vec_o",
+        "mat_ov",
+        "mat_vv",
+        "mat_vo",
+        "seed_ov",
+        "t3",
+        "t4",
+        "full_fv",
+        "idx_map",
+    )
+    output_names = tuple(rep_program.outputs.keys())
+    input_overrides = {name: f"inputs.{name}" for name in input_names}
+    required_fn = emit_required_function(
+        rep_program, "ops_arena_elements", batch_dim=True
+    )
+    cpu_fn = emit_cpu_function(
+        rep_program,
+        "run_ops_cpu",
+        "OpsOutputs",
+        input_overrides=input_overrides,
+        batch_dim=True,
+        output_fields=output_names,
+    )
+
+    # Evaluate at non-tile-multiple extents (v=19 > 16, o*v > 256 on large check).
+    o_eval, v_eval, q_eval = 5, 19, 4
+    ref_program = build_ops_program(o_eval, v_eval, q_eval)
+    rng = np.random.default_rng(20261227)
+    feeds: dict[str, np.ndarray] = {
+        "sc": np.array(2.75, dtype=np.float64),
+        "vec_v": rng.normal(size=(v_eval,)),
+        "vec_o": rng.normal(size=(o_eval,)),
+        "mat_ov": rng.normal(size=(o_eval, v_eval)),
+        "mat_vv": rng.normal(size=(v_eval, v_eval)),
+        "mat_vo": rng.normal(size=(v_eval, o_eval)),
+        "seed_ov": rng.normal(size=(o_eval, v_eval)),
+        "t3": rng.normal(size=(q_eval, o_eval, v_eval)),
+        "t4": rng.normal(size=(o_eval, o_eval, v_eval, v_eval)),
+        "full_fv": rng.normal(size=(o_eval + v_eval, v_eval)),
+        "idx_map": np.array([3, 1, 3, 0], dtype=np.int64),
+    }
+    expected = execute(ref_program, feeds).outputs
+
+    def _fmt_i64(name: str, arr: np.ndarray) -> str:
+        vals = ", ".join(f"{int(x)}LL" for x in arr.ravel())
+        return f"  const std::int64_t {name}[] = {{{vals}}};"
+
+    cpp_code = "\n".join(
+        [
+            "#include <algorithm>",
+            "#include <cassert>",
+            "#include <cmath>",
+            "#include <cstddef>",
+            "#include <cstdint>",
+            "#include <initializer_list>",
+            "#include <limits>",
+            "#include <stdexcept>",
+            "#include <vector>",
+            "#ifdef _OPENMP",
+            "#include <omp.h>",
+            "#endif",
+            cpu_linalg_include_guard().replace(
+                '#include "tensor/cpu_linalg.hpp"', "// standalone test"
+            ),
+            "namespace ops_probe {",
+            "inline std::size_t checked_add(std::size_t a, std::size_t b) {",
+            '  if (a > std::numeric_limits<std::size_t>::max() - b) throw std::length_error("ovf");',
+            "  return a + b;",
+            "}",
+            "inline std::size_t checked_product(std::initializer_list<std::size_t> xs) {",
+            "  for (auto x : xs) if (x == 0) return 0;",
+            "  std::size_t r = 1;",
+            "  for (auto x : xs) {",
+            '    if (x > std::numeric_limits<std::size_t>::max() / r) throw std::length_error("ovf");',
+            "    r *= x;",
+            "  }",
+            "  return r;",
+            "}",
+            "struct Inputs {",
+            *(
+                f"  const {'std::int64_t' if name == 'idx_map' else 'double'}* {name}{{}};"
+                for name in input_names
+            ),
+            "};",
+            "struct OpsOutputs {",
+            *(f"  const double* {name}{{}};" for name in output_names),
+            "};",
+            required_fn,
+            cpu_fn,
+            "}  // namespace ops_probe",
+            "int main() {",
+            "  using namespace ops_probe;",
+            f"  const std::size_t o = {o_eval}, v = {v_eval}, q = {q_eval};",
+            *(
+                _fmt_i64(name, feeds[name])
+                if name == "idx_map"
+                else _format_array(name, feeds[name])
+                for name in input_names
+            ),
+            *(_format_array(f"ref_{name}", expected[name]) for name in output_names),
+            "  Inputs inputs{" + ",".join(input_names) + "};",
+            "  const std::size_t arena_n = ops_arena_elements(o, v, q);",
+            "  std::vector<double> arena(arena_n + 2, 13.0);",
+            "  auto out = run_ops_cpu(o, v, q, inputs, arena.data() + 1, arena_n);",
+            "  assert(arena.front() == 13.0 && arena.back() == 13.0);",
+            "  auto check = [](const double* got, const double* ref, std::size_t n) {",
+            "    for (std::size_t i = 0; i < n; ++i) {",
+            "      const double tol = 1e-12 * std::fmax(1.0, std::abs(ref[i]));",
+            "      assert(std::abs(got[i] - ref[i]) <= tol);",
+            "    }",
+            "  };",
+            *(
+                f"  check(out.{name}, ref_{name}, {int(np.asarray(expected[name]).size)});"
+                for name in output_names
+            ),
+            "  // Empty occupied extent (o=0, q=0): verifies dk==0 with beta==1.0 preserves mat_vv.",
+            "  {",
+            "    const std::size_t z_o = 0, z_v = 4, z_q = 0;",
+            "    std::vector<double> z_sc{1.5}, z_vv(z_v * z_v, 3.25), z_vecv(z_v, 1.0);",
+            "    std::vector<double> z_full(z_v * z_v, 2.0);",
+            "    Inputs zin{z_sc.data(), z_vecv.data(), nullptr, nullptr, z_vv.data(), nullptr, nullptr, nullptr, nullptr, z_full.data(), nullptr};",
+            "    const std::size_t zan = ops_arena_elements(z_o, z_v, z_q);",
+            "    std::vector<double> z_arena(zan, 0.0);",
+            "    auto zout = run_ops_cpu(z_o, z_v, z_q, zin, z_arena.data(), zan);",
+            "    for (std::size_t i = 0; i < z_v * z_v; ++i) assert(zout.add_k_occ[i] == 3.25);",
+            "    assert(zout.red_full[0] == 0.0);",
+            "  }",
+            "  // Leading reduce width > 256 (kColTile=256 + tail) + OpenMP thresholds.",
+            "  {",
+            "    const std::size_t bo = 16, bv = 20, bq = 6;",
+            "    std::vector<double> b_sc{2.0}, b_vecv(bv, 0.5), b_veco(bo, 0.25);",
+            "    std::vector<double> b_ov(bo * bv, 1.0), b_vv(bv * bv, 0.25), b_vo(bv * bo, 0.5);",
+            "    std::vector<double> b_seed(bo * bv, 3.0), b_t3(bq * bo * bv, 1.5);",
+            "    std::vector<double> b_t4(bo * bo * bv * bv, 0.125), b_full((bo + bv) * bv, 2.0);",
+            "    std::vector<std::int64_t> b_idx(bq, 2);",
+            "    Inputs bin{b_sc.data(), b_vecv.data(), b_veco.data(), b_ov.data(), b_vv.data(), b_vo.data(), b_seed.data(), b_t3.data(), b_t4.data(), b_full.data(), b_idx.data()};",
+            "    const std::size_t ban = ops_arena_elements(bo, bv, bq);",
+            "    std::vector<double> b_arena(ban, 0.0);",
+            "    auto bout = run_ops_cpu(bo, bv, bq, bin, b_arena.data(), ban);",
+            "    // red_lead sums bq=6 copies of 1.5 over bo*bv = 320 (> 256) columns.",
+            "    for (std::size_t i = 0; i < bo * bv; ++i) assert(std::abs(bout.red_lead[i] - 9.0) <= 1e-12);",
+            "  }",
+            "  // Out-of-bounds runtime index rejects cleanly.",
+            "  {",
+            "    std::vector<std::int64_t> bad_idx{0, 99, 0, 0};",
+            "    Inputs bad_in = inputs;",
+            "    bad_in.idx_map = bad_idx.data();",
+            "    bool caught = false;",
+            "    try {",
+            "      (void)run_ops_cpu(o, v, q, bad_in, arena.data() + 1, arena_n);",
+            "    } catch (const std::runtime_error&) { caught = true; }",
+            "    assert(caught);",
+            "  }",
+            "  return 0;",
+            "}",
+        ]
+    )
+    tag = "omp" if with_openmp else "seq"
+    cpp_path = tmp_path / f"ops_probe_{tag}.cpp"
+    cpp_path.write_text(cpp_code, encoding="utf-8")
+    compile_args = [
+        "-std=c++17",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Wshadow",
+        "-Werror",
+    ]
+    if with_openmp:
+        compile_args.append("-fopenmp")
+    link_args = ("-fopenmp",) if with_openmp else ()
+    exe = native_cxx.build_executable(
+        [cpp_path],
+        tmp_path / f"ops_probe_{tag}",
+        compile_args=tuple(compile_args),
+        link_args=link_args,
+    )
+    run_env = (
+        {**os.environ, "OMP_NUM_THREADS": "2"} if with_openmp else dict(os.environ)
+    )
+    subprocess.run([str(exe)], check=True, timeout=30, env=run_env)
