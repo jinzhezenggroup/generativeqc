@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <exception>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -44,18 +45,37 @@ struct StridedRadialPartition {
   if (radial_points <= 1) {
     return 1U;
   }
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  (void)requested;
+  return 1U;
+#elif defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
+  if (requested == 0U) {
+    return runtime::web_threads::worker_count(radial_points, 8U);
+  }
+  return static_cast<unsigned>(
+      std::min<std::size_t>(std::max<unsigned>(requested, 1U), radial_points));
+#else
   unsigned count = requested;
   if (count == 0U) {
     const unsigned hw = std::thread::hardware_concurrency();
     count = hw > 0U ? std::min<unsigned>(hw, 8U) : 1U;
   }
   return static_cast<unsigned>(std::min<std::size_t>(std::max<unsigned>(count, 1U), radial_points));
+#endif
 }
 
-/** Execute `fn(tid, cancelled)` across `nthreads` workers, propagating the first exception. */
+/** Execute `fn(tid, cancelled)` for every logical partition `tid` in `[0, nthreads)`,
+ * propagating the first exception. When fewer physical workers are dispatched than
+ * `nthreads` (e.g., pool cap/busy/nested fallback under Emscripten pthreads or host
+ * thread-creation limits), each physical worker strides across logical `tid` slots so
+ * no radial partition is ever dropped and per-`tid` accumulators remain race-free and
+ * bitwise deterministic. */
 template <class Fn>
 void run_ecp_workers(unsigned nthreads, Fn&& fn) {
-  if (nthreads <= 1U) {
+  if (nthreads == 0U) {
+    return;
+  }
+  if (nthreads == 1U) {
     std::atomic<bool> cancelled{false};
     fn(0U, cancelled);
     return;
@@ -63,19 +83,35 @@ void run_ecp_workers(unsigned nthreads, Fn&& fn) {
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
   std::atomic<bool> cancelled{false};
   const unsigned active = runtime::web_threads::worker_count(nthreads);
-  runtime::web_threads::run_parallel(active, [&](unsigned tid, unsigned) {
+  runtime::web_threads::run_parallel(active, [&](unsigned worker_id, unsigned dispatched) {
+    const unsigned stride = std::max<unsigned>(dispatched, 1U);
     try {
-      fn(tid, cancelled);
+      for (unsigned tid = worker_id; tid < nthreads; tid += stride) {
+        if (cancelled.load(std::memory_order_acquire)) break;
+        fn(tid, cancelled);
+      }
     } catch (...) {
       cancelled.store(true, std::memory_order_release);
       throw;
     }
   });
+#elif defined(__EMSCRIPTEN__)
+  std::atomic<bool> cancelled{false};
+  try {
+    for (unsigned tid = 0U; tid < nthreads; ++tid) {
+      if (cancelled.load(std::memory_order_acquire)) break;
+      fn(tid, cancelled);
+    }
+  } catch (...) {
+    cancelled.store(true, std::memory_order_release);
+    throw;
+  }
 #else
   std::atomic<bool> cancelled{false};
   std::mutex exc_mutex;
   std::exception_ptr first_exception;
   auto invoke = [&](unsigned tid) {
+    if (cancelled.load(std::memory_order_acquire)) return;
     try {
       fn(tid, cancelled);
     } catch (...) {
@@ -88,20 +124,31 @@ void run_ecp_workers(unsigned nthreads, Fn&& fn) {
   };
   std::vector<std::thread> workers;
   workers.reserve(nthreads - 1U);
-  try {
-    for (unsigned tid = 1U; tid < nthreads; ++tid) {
+  struct WorkerJoinGuard {
+    std::vector<std::thread>& threads;
+    ~WorkerJoinGuard() {
+      for (auto& worker : threads) {
+        if (worker.joinable()) worker.join();
+      }
+    }
+  } join_guard{workers};
+  unsigned launched_end = nthreads;
+  for (unsigned tid = 1U; tid < nthreads; ++tid) {
+    try {
       workers.emplace_back(invoke, tid);
+    } catch (const std::system_error&) {
+      // Host refused additional threads; finish partition 0 and all unstarted
+      // partitions [tid, nthreads) on the calling thread so no radial layers drop.
+      launched_end = tid;
+      break;
     }
-  } catch (...) {
-    cancelled.store(true, std::memory_order_release);
-    for (auto& worker : workers) {
-      worker.join();
-    }
-    throw;
   }
   invoke(0U);
+  for (unsigned tid = launched_end; tid < nthreads; ++tid) {
+    invoke(tid);
+  }
   for (auto& worker : workers) {
-    worker.join();
+    if (worker.joinable()) worker.join();
   }
   if (first_exception) {
     std::rethrow_exception(first_exception);
