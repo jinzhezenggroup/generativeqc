@@ -314,11 +314,34 @@ reference::Matrix cpu_commutator_residual(const reference::Matrix& fock,
   if (!n || fock.size() != n * n || density.size() != n * n || overlap.size() != n * n)
     throw std::invalid_argument("CPU commutator residual requires matching square matrices");
   const auto plan = resolve_scf_dense_plan(n, false);
+  // For finite symmetric F, D, S: S*D*F = (F*D*S)^T, so computing A = (F*D)*S
+  // and returning A - A^T halves the GEMM count (4 -> 2) while guaranteeing
+  // exact antisymmetry. Any asymmetric or non-finite input falls back to the
+  // explicit 4-GEMM commutator so untrusted validation preserves full semantics.
+  const auto is_finite_symmetric = [n](const reference::Matrix& m) {
+    for (std::size_t i = 0; i < n; ++i) {
+      for (std::size_t j = i; j < n; ++j) {
+        if (!(m[i * n + j] - m[j * n + i] == 0.0)) return false;
+      }
+    }
+    return true;
+  };
   reference::Matrix tmp(n * n);
   reference::Matrix fps(n * n);
-  reference::Matrix spf(n * n);
   tensor::cpu_gemm('N', 'N', n, n, n, fock.data(), density.data(), tmp.data(), 1.0, 0.0, plan);
   tensor::cpu_gemm('N', 'N', n, n, n, tmp.data(), overlap.data(), fps.data(), 1.0, 0.0, plan);
+  if (is_finite_symmetric(fock) && is_finite_symmetric(density) && is_finite_symmetric(overlap)) {
+    for (std::size_t i = 0; i < n; ++i) {
+      fps[i * n + i] = 0.0;
+      for (std::size_t j = i + 1; j < n; ++j) {
+        const double diff = fps[i * n + j] - fps[j * n + i];
+        fps[i * n + j] = diff;
+        fps[j * n + i] = -diff;
+      }
+    }
+    return fps;
+  }
+  reference::Matrix spf(n * n);
   tensor::cpu_gemm('N', 'N', n, n, n, overlap.data(), density.data(), tmp.data(), 1.0, 0.0, plan);
   tensor::cpu_gemm('N', 'N', n, n, n, tmp.data(), fock.data(), spf.data(), 1.0, 0.0, plan);
   for (std::size_t i = 0; i < fps.size(); ++i) fps[i] -= spf[i];

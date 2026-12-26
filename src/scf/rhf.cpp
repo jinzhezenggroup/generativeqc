@@ -1177,12 +1177,16 @@ void validate_physical_reference(PhysicalReference& ref, const Matrix* orthogona
     if (!std::all_of(a->begin(), a->end(), [](double x) { return std::isfinite(x); }))
       throw std::runtime_error("nonfinite physical RHF reference");
   const auto canonical_density = density_from_orbitals(ref.coefficients, n, ref.nocc);
-  const auto residual = commutator_residual(ref.fock, ref.density, ref.overlap, n);
-  const auto fc = multiply(ref.fock, ref.coefficients, n);
-  const auto sc = multiply(ref.overlap, ref.coefficients, n);
-  const auto ct = transpose(ref.coefficients, n);
-  const auto csc = multiply(ct, sc, n);
-  const auto cfc = multiply(ct, fc, n);
+  const solver::ValidationProducts multiply_mat({}, /*prefer_provider=*/n >= 16);
+  const auto residual = n >= 16
+                            ? solver::cpu_commutator_residual(ref.fock, ref.density, ref.overlap, n)
+                            : commutator_residual(ref.fock, ref.density, ref.overlap, n);
+  const auto fc = multiply_mat(ref.fock, ref.coefficients, n);
+  const auto sc = multiply_mat(ref.overlap, ref.coefficients, n);
+  const auto csc = multiply_mat(ref.coefficients, sc, n, /*transpose_a=*/true,
+                                /*transpose_b=*/false);
+  const auto cfc = multiply_mat(ref.coefficients, fc, n, /*transpose_a=*/true,
+                                /*transpose_b=*/false);
   // Finite inputs can still overflow during validation. NaN comparisons below
   // must never allow an invalid reference to reach the correlation consumer.
   for (const auto* a : {&canonical_density, &residual, &fc, &sc, &csc, &cfc})
@@ -2351,7 +2355,9 @@ ScfResult run_rhf_density_fitting_cuda_impl(
     preserve_fock_symmetry(fock, n);
     const double energy = electronic_energy(density, data.one_electron.hcore, fock) +
                           data.one_electron.nuclear_repulsion;
-    const Matrix residual = commutator_residual(fock, density, data.one_electron.overlap, n);
+    const Matrix residual =
+        n >= 16 ? solver::cpu_commutator_residual(fock, density, data.one_electron.overlap, n)
+                : commutator_residual(fock, density, data.one_electron.overlap, n);
     const Matrix effective_fock = diis.update(fock, residual);
     orbitals = host_trace::with_reason(host_trace::EigenReason::fallback, [&] {
       return iteration_df_eigen(effective_fock, data.one_electron.overlap, orthogonalizer, n,
@@ -2483,9 +2489,13 @@ ScfResult run_uhf_density_fitting_cuda_impl(const core::System& system,
                                                 data.one_electron.hcore, alpha_fock, beta_fock) +
                           data.one_electron.nuclear_repulsion;
     const Matrix alpha_residual =
-        commutator_residual(alpha_fock, alpha_density, data.one_electron.overlap, n);
+        n >= 16 ? solver::cpu_commutator_residual(alpha_fock, alpha_density,
+                                                  data.one_electron.overlap, n)
+                : commutator_residual(alpha_fock, alpha_density, data.one_electron.overlap, n);
     const Matrix beta_residual =
-        commutator_residual(beta_fock, beta_density, data.one_electron.overlap, n);
+        n >= 16
+            ? solver::cpu_commutator_residual(beta_fock, beta_density, data.one_electron.overlap, n)
+            : commutator_residual(beta_fock, beta_density, data.one_electron.overlap, n);
     const Matrix effective_joined =
         diis.update(concatenate(alpha_fock, beta_fock), concatenate(alpha_residual, beta_residual));
     std::tie(alpha_fock, beta_fock) = split_spin_matrices(effective_joined, n * n);
@@ -3022,7 +3032,10 @@ std::vector<RhfBucketItem> run_rhf_density_fitting_cuda_bucket_impl(
             electronic_energy(densities[slot], data[slot].one_electron.hcore, fock) +
             data[slot].one_electron.nuclear_repulsion;
         const Matrix residual =
-            commutator_residual(fock, densities[slot], data[slot].one_electron.overlap, nbf);
+            nbf >= 16
+                ? solver::cpu_commutator_residual(fock, densities[slot],
+                                                  data[slot].one_electron.overlap, nbf)
+                : commutator_residual(fock, densities[slot], data[slot].one_electron.overlap, nbf);
         const Matrix effective_fock = diis[slot].update(fock, residual);
         orbitals[slot] = host_trace::with_reason(host_trace::EigenReason::fallback, [&] {
           return iteration_df_eigen(effective_fock, data[slot].one_electron.overlap,
@@ -3546,10 +3559,16 @@ std::vector<RhfBucketItem> run_uhf_density_fitting_cuda_bucket_impl(
             uhf_electronic_energy(alpha_densities[slot], beta_densities[slot],
                                   data[slot].one_electron.hcore, alpha_fock, beta_fock) +
             data[slot].one_electron.nuclear_repulsion;
-        const Matrix alpha_residual = commutator_residual(alpha_fock, alpha_densities[slot],
-                                                          data[slot].one_electron.overlap, nbf);
-        const Matrix beta_residual = commutator_residual(beta_fock, beta_densities[slot],
-                                                         data[slot].one_electron.overlap, nbf);
+        const Matrix alpha_residual =
+            nbf >= 16 ? solver::cpu_commutator_residual(alpha_fock, alpha_densities[slot],
+                                                        data[slot].one_electron.overlap, nbf)
+                      : commutator_residual(alpha_fock, alpha_densities[slot],
+                                            data[slot].one_electron.overlap, nbf);
+        const Matrix beta_residual =
+            nbf >= 16 ? solver::cpu_commutator_residual(beta_fock, beta_densities[slot],
+                                                        data[slot].one_electron.overlap, nbf)
+                      : commutator_residual(beta_fock, beta_densities[slot],
+                                            data[slot].one_electron.overlap, nbf);
         const Matrix effective_joined = diis[slot].update(
             concatenate(alpha_fock, beta_fock), concatenate(alpha_residual, beta_residual));
         std::tie(alpha_fock, beta_fock) = split_spin_matrices(effective_joined, matrix_size);
