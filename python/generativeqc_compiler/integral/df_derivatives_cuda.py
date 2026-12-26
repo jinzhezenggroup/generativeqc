@@ -125,7 +125,7 @@ def emit_df_geometry_cuda(
         source = r"""__device__ __forceinline__ void prepare_geometry(double alpha,Vec3 A,double beta,Vec3 B,
     double gamma,Vec3 C,unsigned total,Geometry& g,BoysWork* work=nullptr) {
   const double p=alpha+beta,q=gamma;
-#ifdef __CUDA_ARCH__
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
   const double inv_sqrt_sum=rsqrt(p+q);
   const double inv_sum=inv_sqrt_sum*inv_sqrt_sum;
 #else
@@ -189,7 +189,8 @@ def emit_df_boys_cuda(*, compensated: bool = False) -> str:
     same arithmetic and convergence rule; no fitted high-order Rys rule is
     introduced by the g-auxiliary value consumer.
     """
-    source = r"""/** Diagnostic metadata describes the actual positive-series branch, not FLOPs.
+    if compensated:
+        source = r"""/** Diagnostic metadata describes the actual positive-series branch, not FLOPs.
  * A null sink is a compile-time constant in the normal inlined callers.
  * Zero arguments still execute the series; small_argument is a subdomain of
  * that branch, never a claim that a separate asymptotic formula was used.
@@ -221,7 +222,6 @@ __device__ __forceinline__ void boys_values(unsigned order,double argument,doubl
   }
 }
 """
-    if compensated:
         source = (
             source.replace("double", "Wide")
             .replace("1.0/(2*order+1)", "Wide(1)/(2*order+1)")
@@ -231,7 +231,47 @@ __device__ __forceinline__ void boys_values(unsigned order,double argument,doubl
                 "Wide(0.886226925452758,-3.8332932499128993e-17)",
             )
         )
-    return source
+        return source
+    return r"""/** Diagnostic metadata describes the actual positive-series branch, not FLOPs.
+ * A null sink is a compile-time constant in the normal inlined callers.
+ * Zero arguments still execute the series; small_argument is a subdomain of
+ * that branch, never a claim that a separate asymptotic formula was used.
+ */
+struct BoysWork {
+  unsigned series_iterations{},series{},large_argument{},small_argument{};
+};
+/** Positive-term series/downward recurrence avoids small-T cancellation. */
+__device__ __forceinline__ void boys_values(unsigned order,double argument,double* f,
+                                           BoysWork* work=nullptr) {
+  if(work) *work={};
+  const double decay=exp(-argument);
+  const double two_arg=2.0*argument;
+  if (argument<30.0) {
+    if(work) {work->series=1;work->small_argument=argument<1e-8;}
+    double term=1.0/(2*order+1),sum=term;
+    for(unsigned k=1;k<180;++k) {
+      term*=two_arg/(2*order+2*k+1); sum+=term;
+      if(work) ++work->series_iterations;
+      if(term<1e-17*sum) break;
+    }
+    f[order]=decay*sum;
+    for(unsigned n=order;n>0;--n) f[n-1]=(two_arg*f[n]+decay)/(2*n-1);
+  } else {
+    if(work) work->large_argument=1;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+    const double inv_sqrt=rsqrt(argument);
+    const double erf_val=isfinite(argument)?erf(argument*inv_sqrt):1.0;
+#else
+    const double sqrt_arg=sqrt(argument);
+    const double inv_sqrt=1.0/sqrt_arg;
+    const double erf_val=erf(sqrt_arg);
+#endif
+    f[0]=0.88622692545275801365*erf_val*inv_sqrt;
+    const double inv_two_arg=0.5/argument;
+    for(unsigned n=1;n<=order;++n) f[n]=((2*n-1)*f[n-1]-decay)*inv_two_arg;
+  }
+}
+"""
 
 
 def emit_df_polynomial_dot_cuda(*, scalar_type: str = "double") -> str:
@@ -242,9 +282,16 @@ def emit_df_polynomial_dot_cuda(*, scalar_type: str = "double") -> str:
 __device__ double dot(unsigned da,const double* a,unsigned db,const double* b,
     unsigned dc,const double* c,const double* f) {
   double value=0.0;
-  for(unsigned i=0;i<=da;++i)
-    for(unsigned j=0;j<=db;++j)
-      for(unsigned k=0;k<=dc;++k) value+=a[i]*b[j]*c[k]*f[i+j+k];
+  for(unsigned i=0;i<=da;++i) {
+    const double ai=a[i];
+    for(unsigned j=0;j<=db;++j) {
+      const double ab=ai*b[j];
+      const double* f_row=f+i+j;
+      double inner=0.0;
+      for(unsigned k=0;k<=dc;++k) inner+=c[k]*f_row[k];
+      value+=ab*inner;
+    }
+  }
   return value;
 }
 """

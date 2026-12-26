@@ -148,11 +148,17 @@ __device__ inline unsigned df_md_address(unsigned pair_component, unsigned auxil
 template<unsigned PairAngular, unsigned AuxiliaryAngular, unsigned RadialStride = 1>
 __device__ inline double df_md_pair_potential(const double* radial, const double* auxiliary,
                                              unsigned pair_component) {
+  static_assert(PairAngular <= 7 && AuxiliaryAngular <= 5 &&
+                PairAngular + AuxiliaryAngular <= 11);
   static_assert(RadialStride > 0);
+  constexpr unsigned auxiliary_count = df_md_count(AuxiliaryAngular);
+  constexpr unsigned offset = 126 * df_md_prefix(PairAngular) +
+                              df_md_count(PairAngular) * df_md_prefix(AuxiliaryAngular);
+  const std::uint16_t* addresses = kDfMdAddresses + offset + pair_component * auxiliary_count;
+  const signed char* signs = kDfMdAuxiliarySigns + df_md_prefix(AuxiliaryAngular);
   double result = 0;
-  for (unsigned k = 0; k < df_md_count(AuxiliaryAngular); ++k)
-    result += kDfMdAuxiliarySigns[df_md_prefix(AuxiliaryAngular) + k] * auxiliary[k] *
-              radial[RadialStride * df_md_address<PairAngular, AuxiliaryAngular>(pair_component, k)];
+  for (unsigned k = 0; k < auxiliary_count; ++k)
+    result += signs[k] * auxiliary[k] * radial[RadialStride * addresses[k]];
   return result;
 }
 
@@ -162,13 +168,19 @@ __device__ inline double df_md_pair_potential(const double* radial, const double
 template<unsigned PairAngular, unsigned AuxiliaryAngular, unsigned RadialStride = 1>
 __device__ inline double df_md_auxiliary_charge(const double* radial, const double* density,
                                                unsigned auxiliary_component) {
+  static_assert(PairAngular <= 7 && AuxiliaryAngular <= 5 &&
+                PairAngular + AuxiliaryAngular <= 11);
   static_assert(RadialStride > 0);
+  constexpr unsigned pair_count = df_md_count(PairAngular);
+  constexpr unsigned auxiliary_count = df_md_count(AuxiliaryAngular);
+  constexpr unsigned offset = 126 * df_md_prefix(PairAngular) +
+                              pair_count * df_md_prefix(AuxiliaryAngular);
+  const std::uint16_t* addresses = kDfMdAddresses + offset + auxiliary_component;
   double result = 0;
   const double phase = kDfMdAuxiliarySigns[df_md_prefix(AuxiliaryAngular) + auxiliary_component];
-  for (unsigned i = 0; i < df_md_count(PairAngular); ++i)
-    result += phase * density[i] *
-              radial[RadialStride * df_md_address<PairAngular, AuxiliaryAngular>(i, auxiliary_component)];
-  return result;
+  for (unsigned i = 0; i < pair_count; ++i)
+    result += density[i] * radial[RadialStride * addresses[i * auxiliary_count]];
+  return phase * result;
 }
 /** Gaussian center differentiation before public-component projection. The
  * second center occupies the recurrence's larger dimension, allowing an f

@@ -113,7 +113,8 @@ inline std::size_t df_occupied_gram_compact_schedule(
  * No atomics or stream-global state: graph replay has the same reduction order.
  */
 __global__ void df_occupied_gram_partials(
-    int n, int reduction, const double* input, double* partials, int chunk = 32768) {
+    int n, int reduction, const double* __restrict__ input,
+    double* __restrict__ partials, int chunk = 32768) {
   constexpr int tile = 32, panel = 32;
   const int tile_i = blockIdx.x, tile_j = blockIdx.y;
   if (tile_i < tile_j) return;
@@ -161,18 +162,28 @@ __global__ void df_occupied_gram_partials(
 
 /** Read only initialized lower partials in a fixed ascending slice order.
  * Both output triangles use that same sum; weight is applied exactly once.
+ * Under a full n*n launch, only lower-triangle threads reduce and mirror the
+ * bit-exact result to the transposed entry, halving reduction memory traffic.
  */
 __global__ void df_occupied_gram_reduce(
     std::size_t n, std::size_t splits, double weight,
-    const double* partials, double* output) {
+    const double* __restrict__ partials, double* __restrict__ output) {
   const auto element = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (element >= n * n) return;
-  const auto i = element % n, j = element / n;
-  const auto pair = i >= j ? j * n + i : i * n + j;
+  const std::size_t nn = n * n;
+  if (element >= nn) return;
+  const std::size_t j = element / n;
+  const std::size_t i = element - j * n;
+  const bool full_launch =
+      static_cast<std::size_t>(gridDim.x) * blockDim.x >= nn;
+  if (full_launch && i < j) return;
+  const std::size_t pair = i >= j ? j * n + i : i * n + j;
+  const double* __restrict__ p_col = partials + pair;
   double value = 0;
   for (std::size_t split = 0; split < splits; ++split)
-    value += partials[split * n * n + pair];
-  output[element] = weight * value;
+    value += p_col[split * nn];
+  const double scaled = weight * value;
+  output[element] = scaled;
+  if (full_launch && i != j) output[i * n + j] = scaled;
 }
 #endif
 }  // namespace generativeqc::scf::generated

@@ -183,6 +183,10 @@ def plan_elementwise_fusion(
     positions = {node: idx for idx, node in enumerate(nodes)}
     outputs = frozenset(program.outputs.values())
     uses: Counter[Node] = Counter(src for node in nodes for src in node.inputs)
+    consumers_of: dict[Node, list[Node]] = {}
+    for consumer in nodes:
+        for src in consumer.inputs:
+            consumers_of.setdefault(src, []).append(consumer)
 
     def _is_fusible_root(node: Node) -> bool:
         return (
@@ -190,6 +194,98 @@ def plan_elementwise_fusion(
             and node.spec.dtype == storage_dtype
             and not node.spec.symmetries
         )
+
+    def _is_broadcast_of_uniform_constant(node: Node) -> bool:
+        return (
+            node.op == "broadcast"
+            and len(node.inputs) == 1
+            and _is_uniform_constant(node.inputs[0])
+            and not node.inputs[0].spec.symmetries
+        )
+
+    # Guard against multi-use constants feeding a chain that terminates in a
+    # non-canonical or empty full-reduce (which some backends may leave unfused).
+    def _reaches_droppable_reduce(start: Node) -> bool:
+        cur = start
+        while uses[cur] == 1 and cur not in outputs:
+            nxt = consumers_of[cur][0]
+            if nxt.op == "reduce":
+                return (
+                    tuple(nxt.attrs["axes"]) != tuple(range(len(cur.spec.indices)))
+                    or cur.spec.size == 0
+                )
+            if not _is_fusible_root(nxt):
+                return False
+            cur = nxt
+        return False
+
+    def _is_eligible_constant_broadcast(node: Node) -> bool:
+        """Return True when ``node`` is a broadcast of a uniform constant whose
+        every consumer is an eligible fusible elementwise root.
+        """
+        if (
+            node in outputs
+            or node.spec.dtype != storage_dtype
+            or node.spec.symmetries
+            or not _is_broadcast_of_uniform_constant(node)
+        ):
+            return False
+        cons = consumers_of.get(node, ())
+        return bool(cons) and all(
+            _is_fusible_root(c)
+            and not _reaches_droppable_reduce(c)
+            and c.spec.dtype == storage_dtype
+            and node.spec.indices == c.spec.indices
+            for c in cons
+        )
+
+    # First identify uniform constants whose every consumer is an eligible
+    # constant broadcast. Only these roots can be eliminated cleanly alongside
+    # all of their consuming broadcasts with zero external buffer inputs.
+    inlinable_broadcast_roots: set[Node] = set()
+    for candidate in nodes:
+        if (
+            candidate in outputs
+            or candidate.spec.dtype != storage_dtype
+            or candidate.spec.symmetries
+            or not _is_uniform_constant(candidate)
+        ):
+            continue
+        cons = consumers_of.get(candidate, ())
+        if cons and all(_is_eligible_constant_broadcast(c) for c in cons):
+            inlinable_broadcast_roots.add(candidate)
+
+    # Multi-consumer uniform constants and broadcasts of uniform constants
+    # whose source constant is itself completely absorbed add zero arithmetic
+    # depth and zero external buffer inputs, so EVERY eligible elementwise
+    # consumer is guaranteed to absorb them regardless of `max_inputs`.
+    inlinable_multi_use_constants: set[Node] = set()
+    for candidate in nodes:
+        if (
+            candidate in outputs
+            or uses[candidate] <= 1
+            or candidate.spec.dtype != storage_dtype
+            or candidate.spec.symmetries
+        ):
+            continue
+        if _is_uniform_constant(candidate):
+            cons = consumers_of.get(candidate, ())
+            if cons and all(
+                _is_fusible_root(c)
+                and not _reaches_droppable_reduce(c)
+                and c.spec.dtype == storage_dtype
+                and (
+                    candidate.spec.indices == c.spec.indices
+                    or not candidate.spec.indices
+                )
+                for c in cons
+            ):
+                inlinable_multi_use_constants.add(candidate)
+        elif (
+            _is_eligible_constant_broadcast(candidate)
+            and candidate.inputs[0] in inlinable_broadcast_roots
+        ):
+            inlinable_multi_use_constants.add(candidate)
 
     def _is_full_reduce_root(node: Node) -> bool:
         """Return True when ``node`` reduces all axes of a dense floating tensor to a scalar."""
@@ -213,7 +309,9 @@ def plan_elementwise_fusion(
     def _is_fusible_producer(
         src: Node, target_indices: tuple[Any, ...], target_dtype: str
     ) -> bool:
-        if src in outputs or src.op == "input" or uses[src] != 1:
+        if src in outputs or src.op == "input":
+            return False
+        if uses[src] != 1 and src not in inlinable_multi_use_constants:
             return False
         if src.spec.dtype != target_dtype:
             return False
@@ -241,13 +339,14 @@ def plan_elementwise_fusion(
             return ((src,), (), 0, (src,))
         if src.op == "broadcast":
             b_src = src.inputs[0]
-            # Absorb a single-consumer uniform constant feeding a broadcast directly
-            # into an immediate literal; keep non-constant inputs external so lower-rank
-            # upstream ops are never redundantly recomputed across broadcast axes.
+            # Absorb a uniform constant feeding a broadcast directly into an
+            # immediate literal when every consumer of `b_src` absorbs it; keep
+            # non-constant inputs external so lower-rank upstream ops are never
+            # redundantly recomputed across broadcast axes.
             # Broadcasts are pure index views and add zero arithmetic depth.
             if (
                 b_src not in outputs
-                and uses[b_src] == 1
+                and (uses[b_src] == 1 or b_src in inlinable_broadcast_roots)
                 and _is_uniform_constant(b_src)
                 and not b_src.spec.symmetries
             ):
@@ -287,9 +386,9 @@ def plan_elementwise_fusion(
                     )
                     merged_depth = max(depth, sub_depth + 1)
                     new_exts = [e for e in sub_externals if e not in seen_externals]
-                    if (
-                        merged_depth <= max_depth
-                        and len(candidate_externals) + len(new_exts) <= max_inputs
+                    if merged_depth <= max_depth and (
+                        not new_exts
+                        or len(candidate_externals) + len(new_exts) <= max_inputs
                     ):
                         depth = merged_depth
                         for m in sub_members:
@@ -356,7 +455,7 @@ def plan_elementwise_fusion(
         groups[node] = group
         all_absorbed.update(absorbed)
         for member in absorbed:
-            owner_of[member] = node
+            owner_of.setdefault(member, node)
 
     identity = canonical_hash(
         {

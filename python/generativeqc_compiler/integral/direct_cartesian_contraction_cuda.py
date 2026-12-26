@@ -47,7 +47,7 @@ __device__ inline Scalar primitive_eri(double alpha, const Vec3<Scalar>& first, 
   const double nu = gamma * delta * inv_q;
   const Vec3<Scalar> center_p = product_center(alpha, first, beta, second);
   const Vec3<Scalar> center_q = product_center(gamma, third, delta, fourth);
-#ifdef __CUDA_ARCH__
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
   const double inv_sqrt_sum = rsqrt(p + q);
   const double inv_sum = inv_sqrt_sum * inv_sqrt_sum;
 #else
@@ -123,31 +123,56 @@ __device__ inline Scalar consume_cartesian_coulomb_states(
     const Angular& angular_second, const Angular& angular_third, const Angular& angular_fourth,
     const FirstCoefficients* first_coefficients, const SecondCoefficients* second_coefficients,
     const CoulombStates& auxiliary) {
+  // Factor loop-invariant bra and ket axis coefficients out of the inner loops
+  // so the innermost phi loop performs a single Scalar multiply per radial state.
+  const unsigned t_max = angular_first.x + angular_second.x;
+  const unsigned u_max = angular_first.y + angular_second.y;
+  const unsigned v_max = angular_first.z + angular_second.z;
+  const unsigned tau_max = angular_third.x + angular_fourth.x;
+  const unsigned nu_max = angular_third.y + angular_fourth.y;
+  const unsigned phi_max = angular_third.z + angular_fourth.z;
   Scalar value = scalar<Scalar>(0.0);
-  for (unsigned t = 0; t <= angular_first.x + angular_second.x; ++t) {
-    for (unsigned u = 0; u <= angular_first.y + angular_second.y; ++u) {
-      for (unsigned v = 0; v <= angular_first.z + angular_second.z; ++v) {
-        const Scalar first_value = first_coefficients[0].at(angular_first.x, angular_second.x, t) *
-                                   first_coefficients[1].at(angular_first.y, angular_second.y, u) *
-                                   first_coefficients[2].at(angular_first.z, angular_second.z, v);
-        for (unsigned tau = 0; tau <= angular_third.x + angular_fourth.x; ++tau) {
-          for (unsigned nu = 0; nu <= angular_third.y + angular_fourth.y; ++nu) {
-            for (unsigned phi = 0; phi <= angular_third.z + angular_fourth.z; ++phi) {
-              const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
-              value =
-                  value + sign * first_value *
-                              second_coefficients[0].at(angular_third.x, angular_fourth.x, tau) *
-                              second_coefficients[1].at(angular_third.y, angular_fourth.y, nu) *
-                              second_coefficients[2].at(angular_third.z, angular_fourth.z, phi) *
-                              auxiliary.at(0, t + tau, u + nu, v + phi);
+  for (unsigned t = 0; t <= t_max; ++t) {
+    const Scalar first_x = first_coefficients[0].at(angular_first.x, angular_second.x, t);
+    for (unsigned u = 0; u <= u_max; ++u) {
+      const Scalar first_xy =
+          first_x * first_coefficients[1].at(angular_first.y, angular_second.y, u);
+      for (unsigned v = 0; v <= v_max; ++v) {
+        const Scalar first_value =
+            first_xy * first_coefficients[2].at(angular_first.z, angular_second.z, v);
+        Scalar ket_sum = scalar<Scalar>(0.0);
+        for (unsigned tau = 0; tau <= tau_max; ++tau) {
+          const Scalar second_x =
+              ((tau & 1U) ? -1.0 : 1.0) *
+              second_coefficients[0].at(angular_third.x, angular_fourth.x, tau);
+          for (unsigned nu = 0; nu <= nu_max; ++nu) {
+            const Scalar second_xy =
+                (((nu & 1U) ? -1.0 : 1.0) * second_x) *
+                second_coefficients[1].at(angular_third.y, angular_fourth.y, nu);
+            Scalar phi_sum = scalar<Scalar>(0.0);
+            for (unsigned phi = 0; phi <= phi_max; ++phi) {
+              const Scalar term =
+                  second_coefficients[2].at(angular_third.z, angular_fourth.z, phi) *
+                  auxiliary.at(0, t + tau, u + nu, v + phi);
+              phi_sum = (phi & 1U) ? (phi_sum - term) : (phi_sum + term);
             }
+            ket_sum = ket_sum + second_xy * phi_sum;
           }
         }
+        value = value + first_value * ket_sum;
       }
     }
   }
-  const EvaluationReal<Scalar> prefactor =
-      EvaluationReal<Scalar>{34.986836655249725694} / (p * q * qsqrt(p + q));
+  EvaluationReal<Scalar> prefactor;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+  if constexpr (std::is_same_v<EvaluationReal<Scalar>, double>) {
+    prefactor = (34.986836655249725694 * rsqrt(p + q)) / (p * q);
+  } else {
+    prefactor = EvaluationReal<Scalar>{34.986836655249725694} / (p * q * qsqrt(p + q));
+  }
+#else
+  prefactor = EvaluationReal<Scalar>{34.986836655249725694} / (p * q * qsqrt(p + q));
+#endif
   return prefactor * value;
 }
 
@@ -204,8 +229,16 @@ __device__ inline Scalar contract_prepared_cartesian_coulomb(
       const Scalar value = convolved_hermite_contraction<MaximumAngular, Scalar>(
           angular_first, angular_second, angular_third, angular_fourth,
           first_coefficients, second_coefficients, auxiliary);
-      const EvaluationReal<Scalar> prefactor =
-          EvaluationReal<Scalar>{34.986836655249725694} / (p * q * qsqrt(p + q));
+      EvaluationReal<Scalar> prefactor;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+      if constexpr (std::is_same_v<EvaluationReal<Scalar>, double>) {
+        prefactor = (34.986836655249725694 * rsqrt(p + q)) / (p * q);
+      } else {
+        prefactor = EvaluationReal<Scalar>{34.986836655249725694} / (p * q * qsqrt(p + q));
+      }
+#else
+      prefactor = EvaluationReal<Scalar>{34.986836655249725694} / (p * q * qsqrt(p + q));
+#endif
       return prefactor * value;
     }
   }
@@ -311,7 +344,7 @@ __device__ inline Scalar primitive_eri_psss(int axis, double alpha, const Vec3<S
   const double inv_q = 1.0 / q;
   const double mu = alpha * beta * inv_p;
   const double nu = gamma * delta * inv_q;
-#ifdef __CUDA_ARCH__
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
   const double inv_sqrt_sum = rsqrt(p + q);
   const double inv_sum = inv_sqrt_sum * inv_sqrt_sum;
 #else
@@ -382,32 +415,36 @@ __device__ inline __noinline__ Scalar contracted_eri_cartesian_with(
   Scalar result = scalar<Scalar>(0.0);
   for (std::int64_t a = batch.shell_primitive_offsets[shell_i];
        a < batch.shell_primitive_offsets[shell_i + 1]; ++a) {
+    const double coeff_a = batch.primitive_coefficients[a];
+    const double exp_a = batch.primitive_exponents[a];
     for (std::int64_t b = batch.shell_primitive_offsets[shell_j];
          b < batch.shell_primitive_offsets[shell_j + 1]; ++b) {
+      const double coeff_ab = coeff_a * batch.primitive_coefficients[b];
+      const double exp_b = batch.primitive_exponents[b];
       for (std::int64_t c = batch.shell_primitive_offsets[shell_k];
            c < batch.shell_primitive_offsets[shell_k + 1]; ++c) {
+        const double coeff_abc = coeff_ab * batch.primitive_coefficients[c];
+        const double exp_c = batch.primitive_exponents[c];
         for (std::int64_t d = batch.shell_primitive_offsets[shell_l];
              d < batch.shell_primitive_offsets[shell_l + 1]; ++d) {
-          const double weight = batch.primitive_coefficients[a] * batch.primitive_coefficients[b] *
-                                batch.primitive_coefficients[c] * batch.primitive_coefficients[d];
+          const double weight = coeff_abc * batch.primitive_coefficients[d];
+          const double exp_d = batch.primitive_exponents[d];
           for (unsigned first_term = 0; first_term < first_terms; ++first_term) {
             const Angular first_angular = ao_angular(batch, ao_i, first_term);
-            const double first_coefficient = ao_term_coefficient(batch, ao_i, first_term);
+            const double w1 = weight * ao_term_coefficient(batch, ao_i, first_term);
             for (unsigned second_term = 0; second_term < second_terms; ++second_term) {
               const Angular second_angular = ao_angular(batch, ao_j, second_term);
-              const double second_coefficient = ao_term_coefficient(batch, ao_j, second_term);
+              const double w12 = w1 * ao_term_coefficient(batch, ao_j, second_term);
               for (unsigned third_term = 0; third_term < third_terms; ++third_term) {
                 const Angular third_angular = ao_angular(batch, ao_k, third_term);
-                const double third_coefficient = ao_term_coefficient(batch, ao_k, third_term);
+                const double w123 = w12 * ao_term_coefficient(batch, ao_k, third_term);
                 for (unsigned fourth_term = 0; fourth_term < fourth_terms; ++fourth_term) {
-                  result = result + weight * first_coefficient * second_coefficient *
-                                        third_coefficient *
-                                        ao_term_coefficient(batch, ao_l, fourth_term) *
+                  result = result + w123 * ao_term_coefficient(batch, ao_l, fourth_term) *
                                         primitive(
-                                            batch.primitive_exponents[a], first, first_angular,
-                                            batch.primitive_exponents[b], second, second_angular,
-                                            batch.primitive_exponents[c], third, third_angular,
-                                            batch.primitive_exponents[d], fourth,
+                                            exp_a, first, first_angular,
+                                            exp_b, second, second_angular,
+                                            exp_c, third, third_angular,
+                                            exp_d, fourth,
                                             ao_angular(batch, ao_l, fourth_term), range, omega);
                 }
               }
@@ -470,25 +507,29 @@ __device__ inline Scalar contracted_eri_order(
         atom_position<Scalar>(batch, batch.shell_atoms[shell_k], derivative_coordinate);
     const Vec3<Scalar> fourth =
         atom_position<Scalar>(batch, batch.shell_atoms[shell_l], derivative_coordinate);
+    const double ao_weight = ao_term_coefficient(batch, ao_i, 0) *
+                             ao_term_coefficient(batch, ao_j, 0) *
+                             ao_term_coefficient(batch, ao_k, 0) *
+                             ao_term_coefficient(batch, ao_l, 0);
     Scalar result = scalar<Scalar>(0.0);
     for (std::int64_t a = batch.shell_primitive_offsets[shell_i];
          a < batch.shell_primitive_offsets[shell_i + 1]; ++a) {
+      const double wa = ao_weight * batch.primitive_coefficients[a];
+      const double exp_a = batch.primitive_exponents[a];
       for (std::int64_t b = batch.shell_primitive_offsets[shell_j];
            b < batch.shell_primitive_offsets[shell_j + 1]; ++b) {
+        const double wab = wa * batch.primitive_coefficients[b];
+        const double exp_b = batch.primitive_exponents[b];
         for (std::int64_t c = batch.shell_primitive_offsets[shell_k];
              c < batch.shell_primitive_offsets[shell_k + 1]; ++c) {
+          const double wabc = wab * batch.primitive_coefficients[c];
+          const double exp_c = batch.primitive_exponents[c];
           for (std::int64_t d = batch.shell_primitive_offsets[shell_l];
                d < batch.shell_primitive_offsets[shell_l + 1]; ++d) {
-            const double weight = batch.primitive_coefficients[a] *
-                                  batch.primitive_coefficients[b] *
-                                  batch.primitive_coefficients[c] * batch.primitive_coefficients[d];
-            result =
-                result +
-                weight * ao_term_coefficient(batch, ao_i, 0) * ao_term_coefficient(batch, ao_j, 0) *
-                    ao_term_coefficient(batch, ao_k, 0) * ao_term_coefficient(batch, ao_l, 0) *
-                    primitive_eri(batch.primitive_exponents[a], first, batch.primitive_exponents[b],
-                                  second, batch.primitive_exponents[c], third,
-                                  batch.primitive_exponents[d], fourth);
+            result = result +
+                     (wabc * batch.primitive_coefficients[d]) *
+                         primitive_eri(exp_a, first, exp_b, second, exp_c, third,
+                                       batch.primitive_exponents[d], fourth);
           }
         }
       }
