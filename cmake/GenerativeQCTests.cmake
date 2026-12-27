@@ -590,6 +590,7 @@ macro(generativeqc_add_native_tests)
     add_test(NAME generativeqc_ump2_force_contract
              COMMAND generativeqc_ump2_contract_tests --force-contract)
     generativeqc_native_test(generativeqc_correlation_admission_tests tests/native/test_correlation_admission.cpp)
+    generativeqc_native_test(generativeqc_native_safety_primitives_tests tests/native/test_native_safety_primitives.cpp)
     if(GENERATIVEQC_ENABLE_CUDA)
       generativeqc_native_test(generativeqc_df_factor_cuda_tests tests/native/test_df_factor_cuda.cpp SKIP_77)
       target_compile_definitions(generativeqc_df_factor_cuda_tests PRIVATE GENERATIVEQC_HAS_CUDA=1)

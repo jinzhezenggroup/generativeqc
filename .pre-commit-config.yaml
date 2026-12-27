@@ -118,6 +118,12 @@ repos:
         pass_filenames: false
         always_run: true
         verbose: true
+      - id: native-safety-invariants
+        name: Check native C++/CUDA safety invariants (finite reductions, GMRES budgets, CUDA async drains)
+        entry: python3 tools/check_native_safety_invariants.py
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: cuda-ownership
         name: Check native CUDA ownership inventory and source anchors
         entry: python3 tools/report_cuda_ownership.py --check

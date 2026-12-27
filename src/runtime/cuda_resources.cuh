@@ -74,15 +74,22 @@ class OwnedCudaStream {
  *
  * Declare after all local host buffers (stack scalars or vectors) referenced by
  * cudaMemcpyAsync so exception unwinds or early error returns drain in-flight
- * async DMA transfers before those host buffers are destroyed.
+ * async DMA transfers before those host buffers are destroyed. When `device_id`
+ * is non-negative, unwind synchronization binds that device via CudaDeviceScope.
  */
 class CudaStreamDrainGuard {
  public:
-  explicit CudaStreamDrainGuard(cudaStream_t stream, bool active = false) noexcept
-      : stream_(stream), active_(active) {}
+  explicit CudaStreamDrainGuard(cudaStream_t stream, bool active = false,
+                                int device_id = -1) noexcept
+      : stream_(stream), device_id_(device_id), active_(active) {}
   ~CudaStreamDrainGuard() noexcept {
     if (active_ && stream_ != nullptr) {
-      (void)cudaStreamSynchronize(stream_);
+      if (device_id_ >= 0) {
+        CudaDeviceScope guard(device_id_, std::nothrow);
+        (void)cudaStreamSynchronize(stream_);
+      } else {
+        (void)cudaStreamSynchronize(stream_);
+      }
     }
   }
   CudaStreamDrainGuard(const CudaStreamDrainGuard&) = delete;
@@ -90,10 +97,93 @@ class CudaStreamDrainGuard {
 
   void arm() noexcept { active_ = true; }
   void disarm() noexcept { active_ = false; }
+  [[nodiscard]] bool active() const noexcept { return active_; }
+
+  /** Synchronize the guarded stream and disarm on success. */
+  void drain(CudaDeviceScope::StatusChecker check = cuda_resource_check) {
+    if (stream_ == nullptr) {
+      active_ = false;
+      return;
+    }
+    if (device_id_ >= 0) {
+      CudaDeviceScope guard(device_id_, check);
+      check(cudaStreamSynchronize(stream_));
+    } else {
+      check(cudaStreamSynchronize(stream_));
+    }
+    active_ = false;
+  }
 
  private:
   cudaStream_t stream_{nullptr};
+  int device_id_{-1};
   bool active_{false};
+};
+
+/** RAII scope coupling async host<->device transfers with an automatic unwind drain.
+ *
+ * Declare AFTER every local host buffer (stack scalar or vector) that will be
+ * passed to `copy_h2d`, `copy_d2h`, or scalar overloads. Every enqueued transfer
+ * arms the internal `CudaStreamDrainGuard` before calling `cudaMemcpyAsync`, so
+ * any exception or early return prior to `sync()` drains the stream before host
+ * locals are destroyed.
+ */
+class CudaAsyncCopyScope {
+ public:
+  using StatusChecker = CudaDeviceScope::StatusChecker;
+
+  explicit CudaAsyncCopyScope(cudaStream_t stream, int device_id = -1,
+                              StatusChecker check = cuda_resource_check) noexcept
+      : stream_(stream), check_(check), drain_(stream, false, device_id) {}
+
+  CudaAsyncCopyScope(const CudaAsyncCopyScope&) = delete;
+  CudaAsyncCopyScope& operator=(const CudaAsyncCopyScope&) = delete;
+
+  template <class T>
+  void copy_h2d(T* dst_device, const T* src_host, std::size_t count) {
+    if (count == 0) return;
+    const auto bytes = size_mul(count, sizeof(T), "CUDA H2D byte count overflow");
+    drain_.arm();
+    check_(cudaMemcpyAsync(dst_device, src_host, bytes, cudaMemcpyHostToDevice, stream_));
+  }
+
+  template <class T>
+  void copy_d2h(T* dst_host, const T* src_device, std::size_t count) {
+    if (count == 0) return;
+    const auto bytes = size_mul(count, sizeof(T), "CUDA D2H byte count overflow");
+    drain_.arm();
+    check_(cudaMemcpyAsync(dst_host, src_device, bytes, cudaMemcpyDeviceToHost, stream_));
+  }
+
+  template <class T>
+  void copy_h2d_scalar(T* dst_device, const T& src_host) {
+    copy_h2d(dst_device, &src_host, 1);
+  }
+
+  template <class T>
+  void copy_d2h_scalar(T& dst_host, const T* src_device) {
+    copy_d2h(&dst_host, src_device, 1);
+  }
+
+  template <class T>
+  void memset_zero(T* dst_device, std::size_t count) {
+    if (count == 0) return;
+    const auto bytes = size_mul(count, sizeof(T), "CUDA memset byte count overflow");
+    drain_.arm();
+    check_(cudaMemsetAsync(dst_device, 0, bytes, stream_));
+  }
+
+  /** Synchronize the stream and disarm the unwind drain on success. */
+  void sync() { drain_.drain(check_); }
+
+  void arm() noexcept { drain_.arm(); }
+  void disarm() noexcept { drain_.disarm(); }
+  [[nodiscard]] cudaStream_t stream() const noexcept { return stream_; }
+
+ private:
+  cudaStream_t stream_{nullptr};
+  StatusChecker check_{cuda_resource_check};
+  CudaStreamDrainGuard drain_;
 };
 
 class OwnedCudaEvent {
