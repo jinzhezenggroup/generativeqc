@@ -2032,7 +2032,7 @@ macro(generativeqc_register_cuda_generated_sources target)
   endforeach()
   file(GLOB GENERATIVEQC_MP2_GENERATOR_INPUTS CONFIGURE_DEPENDS
        "${GENERATIVE_COMPILER_DIR}/tensor/*.py"
-       "python/generativeqc_compiler/common/cuda_target.py"
+       "${GENERATIVE_COMPILER_DIR}/common/cuda_target.py"
        "${GENERATIVE_COMPILER_DIR}/common/source_reuse.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/mp2_schedule.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/*.py"
