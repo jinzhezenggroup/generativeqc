@@ -169,6 +169,21 @@ void test_ecp_strided_workers_and_determinism() {
     }
   }
 
+  // Zero workers must be a clean no-op, and every logical tid in [0, nthreads) must run once.
+  bool zero_ran = false;
+  run_ecp_workers(0U, [&](unsigned, const std::atomic<bool>&) { zero_ran = true; });
+  require(!zero_ran, "run_ecp_workers(0) must not invoke callback");
+  for (unsigned nthreads : {1U, 2U, 5U, 12U}) {
+    std::vector<unsigned> seen(nthreads, 0U);
+    run_ecp_workers(nthreads, [&](unsigned tid, const std::atomic<bool>&) {
+      require(tid < nthreads, "run_ecp_workers tid out of bounds");
+      seen[tid] += 1U;
+    });
+    for (unsigned tid = 0; tid < nthreads; ++tid) {
+      require(seen[tid] == 1U, "run_ecp_workers must execute every logical tid exactly once");
+    }
+  }
+
   // Worker exception propagation test.
   bool caught = false;
   try {
