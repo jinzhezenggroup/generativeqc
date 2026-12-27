@@ -944,9 +944,12 @@ static RccsdtForceResult relaxed_rccsd_force_impl(
   for (const auto& bounds :
        {std::pair<std::size_t, std::size_t>{0, o}, std::pair<std::size_t, std::size_t>{o, n}})
     for (std::size_t p = bounds.first; p < bounds.second; ++p)
-      for (std::size_t q = bounds.first; q < bounds.second; ++q)
-        same_space_stationarity =
-            std::max(same_space_stationarity, std::abs(correlation.stationarity[p * n + q]));
+      for (std::size_t q = bounds.first; q < bounds.second; ++q) {
+        const double value = correlation.stationarity[p * n + q];
+        if (!std::isfinite(value))
+          throw std::runtime_error("RCCSD(T) same-space canonicalization response failed");
+        same_space_stationarity = std::max(same_space_stationarity, std::abs(value));
+      }
   if (same_space_stationarity > convergence.stationarity(kStationarityTolerance))
     throw std::runtime_error("RCCSD(T) same-space canonicalization response failed");
 
@@ -1062,6 +1065,32 @@ static RccsdtForceResult relaxed_rccsd_force_impl(
   if (stationarity > convergence.stationarity(kStationarityTolerance))
     throw std::runtime_error("complete HF+RCCSD(T)+Z orbital stationarity failed");
 
+  // Snapshot CUDA response diagnostics and release the O(N^4) response owner
+  // (device + host raw Hamiltonian and parameter weights) before the nuclear
+  // derivative stage allocates its own buffers.
+  std::size_t response_owned_device_bytes = 0;
+  std::size_t response_h2d_bytes = 0;
+  std::size_t response_d2h_bytes = 0;
+  std::size_t response_synchronizations = 0;
+  bool cuda_response_actions = false;
+#if GENERATIVEQC_HAS_CUDA
+  if (cuda_response) {
+    // These owners execute serially; the public device high-water mark must
+    // include triples scratch even when it exceeds the later response arena.
+    response_owned_device_bytes =
+        std::max({cuda_response->owned_device_bytes(), triples ? triples->device_capacity_bytes : 0,
+                  triples_fock ? triples_fock->device_capacity_bytes : 0});
+    response_h2d_bytes = cuda_response->h2d_bytes();
+    response_d2h_bytes = cuda_response->d2h_bytes();
+    response_synchronizations = cuda_response->synchronizations();
+    cuda_response_actions = true;
+    cuda_response.reset();
+  }
+#endif
+  raw = RawHamiltonian{};
+  parameters = ParameterWeights{};
+  df_small.reset();
+
   mp2::LagrangianWeights weights;
   weights.orbitals = n;
   weights.occupied = o;
@@ -1119,19 +1148,13 @@ static RccsdtForceResult relaxed_rccsd_force_impl(
       std::chrono::duration<double>(derivative_started - orbital_started).count();
   result.derivative_seconds =
       std::chrono::duration<double>(Clock::now() - derivative_started).count();
-#if GENERATIVEQC_HAS_CUDA
-  if (cuda_response) {
-    // These owners execute serially; the public device high-water mark must
-    // include triples scratch even when it exceeds the later response arena.
-    result.response_owned_device_bytes =
-        std::max({cuda_response->owned_device_bytes(), triples ? triples->device_capacity_bytes : 0,
-                  triples_fock ? triples_fock->device_capacity_bytes : 0});
-    result.response_h2d_bytes = cuda_response->h2d_bytes();
-    result.response_d2h_bytes = cuda_response->d2h_bytes();
-    result.response_synchronizations = cuda_response->synchronizations();
+  if (cuda_response_actions) {
+    result.response_owned_device_bytes = response_owned_device_bytes;
+    result.response_h2d_bytes = response_h2d_bytes;
+    result.response_d2h_bytes = response_d2h_bytes;
+    result.response_synchronizations = response_synchronizations;
     result.cuda_response_actions = true;
   }
-#endif
   result.response_operator_hash = generated::orbital_jvp_program_hash;
   // Publish successful completed phase observations without adding GPU fences.
   // The five outer intervals are disjoint; raw provider/read observations are
