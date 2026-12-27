@@ -341,6 +341,54 @@ AFFINE_STANDARD_HOST_POLICY = AffineSchedulePolicy(
 """Unified production CPU host affine schedule (preserves binary contraction SIMD)."""
 
 
+def affine_product(values: Sequence[str]) -> str:
+    """Return a multiplicative C++ extent expression, or ``1`` when empty."""
+    return " * ".join(values) or "1"
+
+
+def affine_address(coordinates: Sequence[str], dimensions: Sequence[str]) -> str:
+    """Emit a row-major flat offset expression without leading zero terms."""
+    if not coordinates:
+        return "0"
+    expression = coordinates[0]
+    for coordinate, extent in zip(coordinates[1:], dimensions[1:], strict=True):
+        expression = f"({expression} * {extent} + {coordinate})"
+    return expression
+
+
+def format_scaled_term(coord: str, stride: str) -> str:
+    """Format ``coord * stride`` cleanly, omitting unit strides."""
+    if stride == "1":
+        return coord
+    if " " in stride:
+        return f"{coord} * ({stride})"
+    return f"{coord} * {stride}"
+
+
+def sum_weighted_terms(terms: Sequence[tuple[str, str]]) -> str:
+    """Format a sum of ``(coord, stride)`` products, or ``0`` if empty."""
+    if not terms:
+        return "0"
+    return " + ".join(format_scaled_term(coord, stride) for coord, stride in terms)
+
+
+def decompose_linear_offset(
+    coord_exprs: Sequence[str],
+    dim_exprs: Sequence[str],
+    var: str,
+) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
+    """Split a flat tensor offset into invariant base terms and ``var`` strides."""
+    base_terms: list[tuple[str, str]] = []
+    var_strides: list[str] = []
+    for axis, coord in enumerate(coord_exprs):
+        stride = affine_product(dim_exprs[axis + 1 :])
+        if coord == var:
+            var_strides.append(stride)
+        else:
+            base_terms.append((coord, stride))
+    return tuple(base_terms), tuple(var_strides)
+
+
 def matrix_axes(node: Node) -> tuple[tuple[int, ...], ...] | None:
     """Flatten a two-panel contraction into (batch, row, column, inner) label groups."""
     if node.op != "einsum":

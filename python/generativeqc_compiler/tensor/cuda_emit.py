@@ -52,7 +52,7 @@ def _coord_u32(linear: str, shape: tuple[int, ...], axis: int) -> str:
 
 
 def _tiled_transpose_info(plan: typing.Any, i: int) -> tuple[int, int, int] | None:
-    """Return ``(batch, m, n)`` when step ``i`` qualifies for 16x16 shared-memory transpose."""
+    """Return ``(batch, m, n)`` when step ``i`` qualifies for 2D/3D SMEM transpose."""
     step = plan.steps[i]
     node = step.node
     if (
@@ -84,8 +84,50 @@ def _tiled_transpose_info(plan: typing.Any, i: int) -> tuple[int, int, int] | No
     return None
 
 
+def _general_transpose_plan(
+    plan: typing.Any, i: int
+) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
+    """Classify materialized C-contiguous N-D transposes for SMEM tiling.
+
+    Returns ``(c_shape, c_axes)`` when the coalesced rank is at least 3,
+    the innermost source and destination axes differ, and both have extent >= 16
+    (allowing coalesced 32x32 or 16x16 shared-memory tiling).
+    """
+    step = plan.steps[i]
+    node = step.node
+    if (
+        step.virtual
+        or step.gemm != "none"
+        or node.op != "transpose"
+        or not node.spec.size
+        or step.layout is None
+        or not step.layout.is_c_contiguous
+    ):
+        return None
+    src_step = plan.steps[step.inputs[0]]
+    if (
+        src_step.virtual
+        or src_step.layout is None
+        or not src_step.layout.is_c_contiguous
+    ):
+        return None
+    c_shape, c_axes = _coalesce_transpose(node.spec.shape, tuple(node.attrs["axes"]))
+    rank = len(c_shape)
+    if rank >= 3 and c_axes[-1] != rank - 1:
+        n_out = int(c_shape[-1])
+        n_in = int(c_shape[c_axes.index(rank - 1)])
+        if n_in >= 16 and n_out >= 16:
+            return (c_shape, c_axes)
+    return None
+
+
+def _tiled_transpose_tile_size(m: int, n: int) -> int:
+    """Select 32x32 SMEM tiling for >=32 matrices and 16x16 for 16..31 matrices."""
+    return 32 if (m >= 32 and n >= 32) else 16
+
+
 def _tiled_transpose_kernel(plan: typing.Any, i: int, prefix: typing.Any = "") -> str:
-    """Emit a bank-conflict-free 16x16 [16][17] shared-memory tiled transpose kernel."""
+    """Emit a bank-conflict-free 32x32 or 16x16 shared-memory tiled transpose kernel."""
     info = _tiled_transpose_info(plan, i)
     if info is None:
         raise ValueError("tiled transpose kernel requires a qualifying transpose step")
@@ -93,8 +135,9 @@ def _tiled_transpose_kernel(plan: typing.Any, i: int, prefix: typing.Any = "") -
     step = plan.steps[i]
     src_step = plan.steps[step.inputs[0]]
     ty = storage_ctype(step.node.spec.dtype)
-    m_tiles = (m + 15) // 16
-    n_tiles = (n + 15) // 16
+    tile = _tiled_transpose_tile_size(m, n)
+    m_tiles = (m + tile - 1) // tile
+    n_tiles = (n + tile - 1) // tile
     tiles_per_batch = m_tiles * n_tiles
     total_tiles = batch * tiles_per_batch
     mat_elems = m * n
@@ -117,6 +160,43 @@ def _tiled_transpose_kernel(plan: typing.Any, i: int, prefix: typing.Any = "") -
             f"        const {t_ty} tn = rem - tm * {nt_lit};\n"
             f"        const I b_off = static_cast<I>(bi) * {_integer(mat_elems)};"
         )
+    if tile == 32:
+        return f"""__global__ void {prefix}kernel_{i}(unsigned char* p, int*) {{
+    __shared__ {ty} tile_buf[32][33];
+    const {ty}* __restrict__ src = reinterpret_cast<const {ty}*>(p + {src_step.offset});
+    {ty}* __restrict__ dst = reinterpret_cast<{ty}*>(p + {step.offset});
+    const unsigned int lx = threadIdx.x & 31u;
+    const unsigned int ly = threadIdx.x >> 5;
+    for ({t_ty} tile = static_cast<{t_ty}>(blockIdx.x); tile < {tot_lit}; tile += static_cast<{t_ty}>(gridDim.x)) {{
+{tile_decode}
+        // Coalesced read from src[bi, j, i] (shape (batch, n, m)) into tile_buf[ly+row][lx].
+        const I src_i = static_cast<I>(tm) * 32LL + static_cast<I>(lx);
+        const I src_j0 = static_cast<I>(tn) * 32LL + static_cast<I>(ly);
+        if (src_i < {_integer(m)}) {{
+#pragma unroll
+            for (int row = 0; row < 32; row += 8) {{
+                const I src_j = src_j0 + static_cast<I>(row);
+                if (src_j < {_integer(n)}) {{
+                    tile_buf[ly + static_cast<unsigned int>(row)][lx] = src[b_off + src_j * {_integer(m)} + src_i];
+                }}
+            }}
+        }}
+        __syncthreads();
+        // Coalesced write to dst[bi, i, j] (shape (batch, m, n)) from tile_buf[lx][ly+row].
+        const I dst_i0 = static_cast<I>(tm) * 32LL + static_cast<I>(ly);
+        const I dst_j = static_cast<I>(tn) * 32LL + static_cast<I>(lx);
+        if (dst_j < {_integer(n)}) {{
+#pragma unroll
+            for (int row = 0; row < 32; row += 8) {{
+                const I dst_i = dst_i0 + static_cast<I>(row);
+                if (dst_i < {_integer(m)}) {{
+                    dst[b_off + dst_i * {_integer(n)} + dst_j] = tile_buf[lx][ly + static_cast<unsigned int>(row)];
+                }}
+            }}
+        }}
+        __syncthreads();
+    }}
+}}"""
     return f"""__global__ void {prefix}kernel_{i}(unsigned char* p, int*) {{
     __shared__ {ty} tile_buf[16][17];
     const {ty}* __restrict__ src = reinterpret_cast<const {ty}*>(p + {src_step.offset});
@@ -137,6 +217,130 @@ def _tiled_transpose_kernel(plan: typing.Any, i: int, prefix: typing.Any = "") -
         const I dst_j = static_cast<I>(tn) * 16LL + static_cast<I>(lx);
         if (dst_i < {_integer(m)} && dst_j < {_integer(n)}) {{
             dst[b_off + dst_i * {_integer(n)} + dst_j] = tile_buf[lx][ly];
+        }}
+        __syncthreads();
+    }}
+}}"""
+
+
+def _general_transpose_kernel(plan: typing.Any, i: int, prefix: typing.Any = "") -> str:
+    """Emit a coalesced N-D shared-memory tiled CUDA transpose kernel."""
+    tr_plan = _general_transpose_plan(plan, i)
+    if tr_plan is None:
+        raise ValueError(
+            "general transpose kernel requires a qualifying transpose step"
+        )
+    c_shape, c_axes = tr_plan
+    step = plan.steps[i]
+    src_step = plan.steps[step.inputs[0]]
+    ty = storage_ctype(step.node.spec.dtype)
+    rank = len(c_shape)
+    src_c_shape = [0] * rank
+    for out_ax, src_ax in enumerate(c_axes):
+        src_c_shape[src_ax] = int(c_shape[out_ax])
+    src_c_strides = strides(tuple(src_c_shape))
+    dst_c_strides = strides(tuple(int(d) for d in c_shape))
+
+    # General N-D shared-memory tiled transpose over (src_last, dst_last).
+    out_of_src_last = c_axes.index(rank - 1)
+    src_of_out_last = c_axes[-1]
+    n_in = int(c_shape[out_of_src_last])
+    n_out = int(c_shape[-1])
+    tile = _tiled_transpose_tile_size(n_in, n_out)
+    ti_tiles = (n_in + tile - 1) // tile
+    tj_tiles = (n_out + tile - 1) // tile
+    tiles_per_outer = ti_tiles * tj_tiles
+    other_axes = [ax for ax in range(rank - 1) if ax != out_of_src_last]
+    other_dims = [int(c_shape[ax]) for ax in other_axes]
+    outer_count = prod(other_dims) if other_dims else 1
+    total_tiles = outer_count * tiles_per_outer
+    use_u32 = total_tiles <= _U32_LIMIT
+    t_ty = "unsigned int" if use_u32 else "I"
+    tot_lit = _uint(total_tiles) if use_u32 else _integer(total_tiles)
+    tpo_lit = _uint(tiles_per_outer) if use_u32 else _integer(tiles_per_outer)
+    tj_lit = _uint(tj_tiles) if use_u32 else _integer(tj_tiles)
+
+    decode_lines = [
+        f"        const {t_ty} outer_idx = tile / {tpo_lit};",
+        f"        const {t_ty} mn_tile = tile - outer_idx * {tpo_lit};",
+        f"        const {t_ty} ti = mn_tile / {tj_lit};",
+        f"        const {t_ty} tj = mn_tile - ti * {tj_lit};",
+        f"        {t_ty} rem = outer_idx;",
+    ]
+    src_base_terms: list[str] = []
+    dst_base_terms: list[str] = []
+    for pos in reversed(range(len(other_axes))):
+        ax = other_axes[pos]
+        dim = other_dims[pos]
+        if pos == 0:
+            decode_lines.append(f"        const I oc_{pos} = static_cast<I>(rem);")
+        else:
+            d_lit = _uint(dim) if use_u32 else _integer(dim)
+            decode_lines.append(f"        const {t_ty} q_{pos} = rem / {d_lit};")
+            decode_lines.append(
+                f"        const I oc_{pos} = static_cast<I>(rem - q_{pos} * {d_lit});"
+            )
+            decode_lines.append(f"        rem = q_{pos};")
+        src_base_terms.append(f"oc_{pos} * {_integer(src_c_strides[c_axes[ax]])}")
+        dst_base_terms.append(f"oc_{pos} * {_integer(dst_c_strides[ax])}")
+    decode_lines.append(f"        const I src_base = {' + '.join(src_base_terms)};")
+    decode_lines.append(f"        const I dst_base = {' + '.join(dst_base_terms)};")
+
+    src_stride_out = _integer(src_c_strides[src_of_out_last])
+    dst_stride_in = _integer(dst_c_strides[out_of_src_last])
+    if tile == 32:
+        return f"""__global__ void {prefix}kernel_{i}(unsigned char* p, int*) {{
+    __shared__ {ty} tile_buf[32][33];
+    const {ty}* __restrict__ src = reinterpret_cast<const {ty}*>(p + {src_step.offset});
+    {ty}* __restrict__ dst = reinterpret_cast<{ty}*>(p + {step.offset});
+    const unsigned int lx = threadIdx.x & 31u;
+    const unsigned int ly = threadIdx.x >> 5;
+    for ({t_ty} tile = static_cast<{t_ty}>(blockIdx.x); tile < {tot_lit}; tile += static_cast<{t_ty}>(gridDim.x)) {{
+{chr(10).join(decode_lines)}
+        const I src_i = static_cast<I>(ti) * 32LL + static_cast<I>(lx);
+        const I src_j0 = static_cast<I>(tj) * 32LL + static_cast<I>(ly);
+        if (src_i < {_integer(n_in)}) {{
+#pragma unroll
+            for (int row = 0; row < 32; row += 8) {{
+                const I src_j = src_j0 + static_cast<I>(row);
+                if (src_j < {_integer(n_out)}) {{
+                    tile_buf[ly + static_cast<unsigned int>(row)][lx] = src[src_base + src_j * {src_stride_out} + src_i];
+                }}
+            }}
+        }}
+        __syncthreads();
+        const I dst_i0 = static_cast<I>(ti) * 32LL + static_cast<I>(ly);
+        const I dst_j = static_cast<I>(tj) * 32LL + static_cast<I>(lx);
+        if (dst_j < {_integer(n_out)}) {{
+#pragma unroll
+            for (int row = 0; row < 32; row += 8) {{
+                const I dst_i = dst_i0 + static_cast<I>(row);
+                if (dst_i < {_integer(n_in)}) {{
+                    dst[dst_base + dst_i * {dst_stride_in} + dst_j] = tile_buf[lx][ly + static_cast<unsigned int>(row)];
+                }}
+            }}
+        }}
+        __syncthreads();
+    }}
+}}"""
+    return f"""__global__ void {prefix}kernel_{i}(unsigned char* p, int*) {{
+    __shared__ {ty} tile_buf[16][17];
+    const {ty}* __restrict__ src = reinterpret_cast<const {ty}*>(p + {src_step.offset});
+    {ty}* __restrict__ dst = reinterpret_cast<{ty}*>(p + {step.offset});
+    const unsigned int lx = threadIdx.x & 15u;
+    const unsigned int ly = threadIdx.x >> 4;
+    for ({t_ty} tile = static_cast<{t_ty}>(blockIdx.x); tile < {tot_lit}; tile += static_cast<{t_ty}>(gridDim.x)) {{
+{chr(10).join(decode_lines)}
+        const I src_i = static_cast<I>(ti) * 16LL + static_cast<I>(lx);
+        const I src_j = static_cast<I>(tj) * 16LL + static_cast<I>(ly);
+        if (src_j < {_integer(n_out)} && src_i < {_integer(n_in)}) {{
+            tile_buf[ly][lx] = src[src_base + src_j * {src_stride_out} + src_i];
+        }}
+        __syncthreads();
+        const I dst_i = static_cast<I>(ti) * 16LL + static_cast<I>(ly);
+        const I dst_j = static_cast<I>(tj) * 16LL + static_cast<I>(lx);
+        if (dst_i < {_integer(n_in)} && dst_j < {_integer(n_out)}) {{
+            dst[dst_base + dst_i * {dst_stride_in} + dst_j] = tile_buf[lx][ly];
         }}
         __syncthreads();
     }}
@@ -1745,7 +1949,27 @@ def _launch(
         tiled_tr = _tiled_transpose_info(plan, i)
         if tiled_tr is not None:
             tr_batch, tr_m, tr_n = tiled_tr
-            total_tiles = tr_batch * ((tr_m + 15) // 16) * ((tr_n + 15) // 16)
+            tile = _tiled_transpose_tile_size(tr_m, tr_n)
+            total_tiles = (
+                tr_batch * ((tr_m + tile - 1) // tile) * ((tr_n + tile - 1) // tile)
+            )
+            return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({total_tiles}LL, 1), 256, 0, {stream_expr}>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
+        gen_tr = _general_transpose_plan(plan, i)
+        if gen_tr is not None:
+            tr_shape, tr_axes = gen_tr
+            rank = len(tr_shape)
+            out_of_src_last = tr_axes.index(rank - 1)
+            n_in = int(tr_shape[out_of_src_last])
+            n_out = int(tr_shape[-1])
+            tile = _tiled_transpose_tile_size(n_in, n_out)
+            other_dims = [
+                int(tr_shape[ax]) for ax in range(rank - 1) if ax != out_of_src_last
+            ]
+            total_tiles = (
+                (prod(other_dims) if other_dims else 1)
+                * ((n_in + tile - 1) // tile)
+                * ((n_out + tile - 1) // tile)
+            )
             return f"ctx.section(profile, metrics.kernel_ms, [&] {{ {prefix}kernel_{i}<<<blocks({total_tiles}LL, 1), 256, 0, {stream_expr}>>>(p, ctx.error); cuda_check(cudaGetLastError()); }});"
         width = plan.schedule.elements_per_thread
         work_items = (node.spec.size + width - 1) // width
@@ -1767,13 +1991,20 @@ def _launch(
             m, n = g.n, g.m
         else:
             m, n = g.m, g.n
+        coeff = tuple(node.attrs["coefficient"])
+        if coeff == (1, 1):
+            # Unit coefficient needs read-only finiteness validation without a
+            # redundant global read-modify-write pass.
+            post_gemm_check = f"    check_finite<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, ctx.stream>>>({pointer}, {node.spec.size}LL, ctx.error, {i});"
+        else:
+            post_gemm_check = f"    check_scale<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, ctx.stream>>>({pointer}, {node.spec.size}LL, {scalar.literal(coeff)}, ctx.error, {i});"
         return f"""
 ctx.section(profile, metrics.library_ms, [&] {{
     gemm(ctx, '{ta}', '{tb}', {m}, {n}, {g.k}, {a}, {b}, {pointer},
          {m * g.k}LL, {g.k * n}LL, {m * n}LL, {g.batch}, {scalar.zero});
 }});
 ctx.section(profile, metrics.kernel_ms, [&] {{
-    check_scale<<<blocks({node.spec.size}LL, {threads}), {threads}, 0, ctx.stream>>>({pointer}, {node.spec.size}LL, {scalar.literal(node.attrs["coefficient"])}, ctx.error, {i});
+{post_gemm_check}
     cuda_check(cudaGetLastError());
 }});"""
     mt, nt, kt = [
@@ -1917,6 +2148,9 @@ def emit_cuda(
                     continue
                 if _tiled_transpose_info(plan, i) is not None:
                     parts.append(_tiled_transpose_kernel(plan, i, prefix))
+                    continue
+                if _general_transpose_plan(plan, i) is not None:
+                    parts.append(_general_transpose_kernel(plan, i, prefix))
                     continue
                 width = plan.schedule.elements_per_thread
                 if width == 1:
