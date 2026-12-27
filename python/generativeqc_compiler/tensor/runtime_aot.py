@@ -860,6 +860,14 @@ def _grouped_label_dims(node: Node, shape_spec: RuntimeShapeSpec) -> dict[int, s
     return dims
 
 
+def _is_finite_fraction(value: Fraction) -> bool:
+    """Return True iff *value* converts to a finite IEEE-754 float64 without overflow."""
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
 @dataclass(frozen=True)
 class _GemmAccumOverride:
     """In-place GEMM accumulation parameters when a direct GEMM feeds an ``add``."""
@@ -948,7 +956,7 @@ def _plan_runtime_program(
                 and _packed_gemm_recipe(src, shape_spec) is not None
             ):
                 combined_alpha = Fraction(*src.attrs["coefficient"]) * Fraction(*coeff)
-                if math.isfinite(float(combined_alpha)):
+                if _is_finite_fraction(combined_alpha):
                     gemm_terms.append((src, combined_alpha))
                     continue
             other_terms.append((src, coeff))
@@ -976,7 +984,7 @@ def _plan_runtime_program(
             beta_seed = Fraction(*c_seed)
             seed_root = chain_root.get(seed, seed)
             if (
-                math.isfinite(float(beta_seed))
+                _is_finite_fraction(beta_seed)
                 and uses[seed] == 1
                 and seed not in outputs_set
                 and seed.op != "input"
@@ -1641,9 +1649,8 @@ def _emit_cpu_gemm_helper() -> list[str]:
         "  const std::size_t total = checked_product({batch, m, n});",
         "  if (k == 0) {",
         "    if (beta == 0.0) { std::fill_n(c, total, 0.0); return; }",
-        "    if (beta == 1.0) return;",
         "    for (std::size_t idx = 0; idx < total; ++idx) {",
-        "      c[idx] *= beta;",
+        "      if (beta != 1.0) c[idx] *= beta;",
         '      if (!std::isfinite(c[idx])) throw std::runtime_error("nonfinite AOT GEMM output");',
         "    }",
         "    return;",

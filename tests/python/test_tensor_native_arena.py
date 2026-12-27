@@ -483,3 +483,17 @@ def test_symbolic_arena_slot_aliases_share_slots_and_validate() -> None:
         )
     with pytest.raises(ValueError, match="cannot be slot aliases"):
         plan_symbolic_arena(prog, dimension_symbol=_symbol, slot_aliases={x: acc})
+
+    # Mismatched-dtype aliases must fail closed even when owner is an input or alias is skipped.
+    xf = input_tensor(
+        "xf", TensorSpec((x.spec.indices[0],), role="input", dtype="float32")
+    )
+    xf2 = reshape(xf, (Index("i3", x.spec.indices[0].space),))
+    prog_f = Program({"out": xf2})
+    with pytest.raises(ValueError, match="storage"):
+        plan_symbolic_arena(
+            prog_f,
+            dimension_symbol=_symbol,
+            storage_dtype="float64",
+            slot_aliases={xf2: xf},
+        )

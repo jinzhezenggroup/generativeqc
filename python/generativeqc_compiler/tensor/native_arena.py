@@ -265,6 +265,14 @@ def plan_symbolic_arena(
                 raise ValueError("slot alias owner cannot be absorbed or retained")
             if owner_node in slot_aliases:
                 raise ValueError("slot alias owner must be a canonical root")
+            if (
+                alias_node.spec.dtype != storage_dtype
+                or owner_node.spec.dtype != storage_dtype
+            ):
+                raise ValueError(
+                    f"slot alias requires {storage_dtype} storage, got "
+                    f"{alias_node.spec.dtype}/{owner_node.spec.dtype}"
+                )
             alias_owner_nums[numbers[alias_node]] = numbers[owner_node]
     alias_nums = frozenset(alias_owner_nums)
 

@@ -198,7 +198,7 @@ def test_view_canonicalization_composes_nested_gather_maps() -> None:
 
 def test_view_canonicalization_lowers_unit_unary_einsums() -> None:
     """Identity and pure-permutation unit unary einsums lower to identity/reshape/transpose."""
-    from generativeqc_compiler.tensor import einsum, lower_precision
+    from generativeqc_compiler.tensor import einsum, lower_precision, optimize
     from generativeqc_compiler.tensor.precision import PrecisionDirective
 
     sa = IndexSpace("sa", "orbital", 3)
@@ -242,6 +242,14 @@ def test_view_canonicalization_lowers_unit_unary_einsums() -> None:
     p_prec = lower_precision(p_src, {p_src.debug_names[p_src.outputs["out"]]: p_dir})
     rw_prec = rewrite(p_prec, "view_canonicalization")
     assert any(n.op == "einsum" for n in rw_prec.live_nodes)
+    # Exact CSE and full optimize() must also preserve precision-annotated unary einsum.
+    cse_prec = rewrite(p_prec, "exact_cse")
+    opt_prec = optimize(p_prec)
+    assert any(n.op == "einsum" for n in cse_prec.live_nodes)
+    assert any(n.op == "einsum" for n in opt_prec.live_nodes)
 
     arr = np.arange(12, dtype=np.float64).reshape(3, 4)
     np.testing.assert_array_equal(execute(rw_perm, {"x": arr}).outputs["out"], arr.T)
+    np.testing.assert_allclose(
+        execute(opt_prec, {"x": arr}).outputs["out"], arr.T.astype(np.float32)
+    )

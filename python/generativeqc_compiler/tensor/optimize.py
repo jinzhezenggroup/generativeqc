@@ -2331,7 +2331,8 @@ def _value_number(program: Program) -> tuple[Program, ValueNumberingDiagnostics]
             spec = _infer(node.op, inputs, node.attrs, node.spec)
             updated = Node(node.op, inputs, spec, node.attributes)
 
-        updated = _propagate_identity(updated)
+        if updated.op != "einsum" or execution_contracts.get(node) is None:
+            updated = _propagate_identity(updated)
         source_number = numbers.get(updated)
         if source_number is not None:
             decision = table.copy(source_number, updated)

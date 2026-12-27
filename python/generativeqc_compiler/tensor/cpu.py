@@ -1309,7 +1309,12 @@ def _emit_prepared_cpu(
                         continue
                     if member.op == "transpose":
                         t_src = member.inputs[0]
-                        local_val[member] = read(t_src, var_map_offsets[f"t_{m_idx}"])
+                        if _is_inline_const(t_src):
+                            local_val[member] = read(t_src, "0")
+                        else:
+                            local_val[member] = read(
+                                t_src, var_map_offsets[f"t_{m_idx}"]
+                            )
                         continue
                     if member.op == "add":
                         terms = _add_terms_expr(
@@ -1398,7 +1403,7 @@ def _emit_prepared_cpu(
             tracked_transposes = [
                 (m_idx, member)
                 for m_idx, member in enumerate(group.members)
-                if member.op == "transpose"
+                if member.op == "transpose" and not _is_inline_const(member.inputs[0])
             ]
             if (tracked_broadcasts or tracked_transposes) and iter_shape:
                 out_strides = _shape_strides(iter_shape)
