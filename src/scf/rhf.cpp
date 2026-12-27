@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "generated_df_hf_response_contract.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "integrals/s_integrals.hpp"
@@ -1202,15 +1203,16 @@ void validate_physical_reference(PhysicalReference& ref, const Matrix* orthogona
   for (std::size_t mu = 0; mu < n; ++mu) {
     for (std::size_t p = 0; p < n; ++p) {
       const auto k = index(mu, p, n);
-      ref.commutator_residual = std::max(ref.commutator_residual, std::abs(residual[k]));
-      ref.eigen_residual =
-          std::max(ref.eigen_residual, std::abs(fc[k] - sc[k] * ref.orbital_energies[p]));
-      orthogonality = std::max(orthogonality, std::abs(csc[k] - (mu == p ? 1.0 : 0.0)));
-      canonical = std::max(canonical, std::abs(cfc[k] - (mu == p ? ref.orbital_energies[p] : 0.0)));
+      (void)core::update_finite_max_abs(ref.commutator_residual, residual[k]);
+      (void)core::update_finite_max_abs(ref.eigen_residual,
+                                        fc[k] - sc[k] * ref.orbital_energies[p]);
+      (void)core::update_finite_max_abs(orthogonality, csc[k] - (mu == p ? 1.0 : 0.0));
+      (void)core::update_finite_max_abs(canonical,
+                                        cfc[k] - (mu == p ? ref.orbital_energies[p] : 0.0));
     }
   }
-  if (std::max({ref.commutator_residual, ref.canonical_density_drift, ref.eigen_residual,
-                orthogonality, canonical}) > 1e-8)
+  if (!(ref.commutator_residual <= 1e-8 && ref.canonical_density_drift <= 1e-8 &&
+        ref.eigen_residual <= 1e-8 && orthogonality <= 1e-8 && canonical <= 1e-8))
     throw std::runtime_error("invalid physical RHF reference: residual/canonicality drift");
   if (!ref.weighted_density.empty()) {
     if (ref.weighted_density.size() != n * n)
@@ -1246,10 +1248,10 @@ void validate_physical_reference(PhysicalReference& ref, const Matrix* orthogona
       }
       double max_occ_eps = 1.0;
       for (std::size_t i = 0; i < ref.nocc; ++i)
-        max_occ_eps = std::max(max_occ_eps, std::abs(ref.orbital_energies[i]));
+        (void)core::update_finite_max_abs(max_occ_eps, ref.orbital_energies[i]);
       const double ao_limit = 1e-8 + 1e-9 * max_abs_expected;
       const double mo_limit = 1e-8 * max_occ_eps;
-      if (max_ao_diff > ao_limit || max_mo_diff > mo_limit) {
+      if (!(max_ao_diff <= ao_limit && max_mo_diff <= mo_limit)) {
         char buf[192];
         std::snprintf(buf, sizeof(buf),
                       "invalid physical RHF reference weighted density "

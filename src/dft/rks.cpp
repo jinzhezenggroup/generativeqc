@@ -12,6 +12,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "core/finite_reductions.hpp"
 #include "dft/ao_grid.hpp"
 #if GENERATIVEQC_HAS_CUDA
 #include "dft/cosx_ks_model.hpp"
@@ -1238,7 +1239,7 @@ ScfResult run_rks(
                                                : std::min(1.0e-8, options.density_tolerance);
         double maximum_change = 0.0;
         for (std::size_t index = 0; index < density.size(); ++index)
-          maximum_change = std::max(maximum_change, std::abs(projected[index] - density[index]));
+          (void)core::update_finite_max_abs(maximum_change, projected[index] - density[index]);
         if (ints.overlap.size() == n * n && orthogonalizer.size() == n * n) {
           // Final-state export enforces canonical density error in the
           // S^{1/2}-orthonormal metric (S^{1/2} = S * X). Certify that exact

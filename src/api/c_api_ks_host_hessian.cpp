@@ -12,6 +12,7 @@
 #include "api/handles.hpp"
 #include "api/ks_host_hessian.hpp"
 #include "api/ks_host_orbital_capacity.hpp"
+#include "core/finite_reductions.hpp"
 #include "methods/method.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/df_progress_trace.hpp"
@@ -669,14 +670,14 @@ generativeqc_ks_host_hessian_receipt_v1 execute(
   result.curvature_xc_point_visits = work.xc.point_visits;
   result.response_xc_point_visits = work.response.response_xc_point_visits;
   if (matrix) {
-    double maximum{};
-    for (const auto value : candidate) maximum = std::max(maximum, std::abs(value));
+    double maximum = 0.0;
+    (void)generativeqc::core::finite_max_abs(candidate, maximum);
     std::size_t worst_row{}, worst_column{};
     for (std::size_t row = 0; row < dimension; ++row)
       for (std::size_t coordinate = 0; coordinate < row; ++coordinate) {
         const auto error = std::abs(candidate[row * dimension + coordinate] -
                                     candidate[coordinate * dimension + row]);
-        if (error > result.raw_symmetry_error) {
+        if (!std::isfinite(error) || error > result.raw_symmetry_error) {
           result.raw_symmetry_error = error;
           worst_row = row;
           worst_column = coordinate;
@@ -684,7 +685,7 @@ generativeqc_ks_host_hessian_receipt_v1 execute(
       }
     const auto tolerance =
         options.symmetry_absolute_tolerance + options.symmetry_relative_tolerance * maximum;
-    if (result.raw_symmetry_error > tolerance) {
+    if (!(result.raw_symmetry_error <= tolerance)) {
       std::ostringstream message;
       message.precision(17);
       message << "CPU Hessian raw symmetry gate failed; no matrix repair is applied"

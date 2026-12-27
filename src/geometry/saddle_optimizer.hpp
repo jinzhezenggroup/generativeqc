@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "geometry/rigid_subspace.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "solver/cpu/symmetric_eigen.hpp"
@@ -103,8 +104,8 @@ inline double dot(std::span<const double> left, std::span<const double> right) {
 }
 
 inline double maximum(std::span<const double> values) {
-  double output = 0;
-  for (double value : values) output = std::max(output, std::abs(value));
+  double output = 0.0;
+  (void)core::finite_max_abs(values, output);
   return output;
 }
 
@@ -366,11 +367,12 @@ inline Result correct(std::span<const double> initial, const Options& options,
           !curvature(result.coordinates, final_matrix, final_spectrum) ||
           !select(final_spectrum, mode, final_selected, final_mode, final_overlap))
         return result;
-      const double verified_energy_change =
-          std::max(result.energy_change, std::abs(final_state.energy - current.energy));
-      if (verified_energy_change > options.energy_change ||
-          detail::rms(final_state.gradient) > options.gradient_rms ||
-          detail::maximum(final_state.gradient) > options.gradient_max) {
+      double verified_energy_change = result.energy_change;
+      (void)core::update_finite_max_abs(verified_energy_change,
+                                        final_state.energy - current.energy);
+      if (!(verified_energy_change <= options.energy_change) ||
+          !(detail::rms(final_state.gradient) <= options.gradient_rms) ||
+          !(detail::maximum(final_state.gradient) <= options.gradient_max)) {
         result.status = Status::evaluation_failed;
         result.failure = "fresh final verification changed the stationary state";
         return result;

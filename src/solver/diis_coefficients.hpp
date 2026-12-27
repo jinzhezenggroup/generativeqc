@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "solver/dense_linear.hpp"
 #include "solver/diis_affine.hpp"
 
@@ -46,12 +47,12 @@ inline DiisCoefficientAction solve_diis_coefficients(const std::vector<double>& 
   double scale = 1.0;
   if (policy.metric_scaling == DiisMetricScaling::MaximumAbsoluteEntry) {
     scale = 0.0;
-    for (double value : gram) scale = std::max(scale, std::abs(value));
-    if (scale == 0.0) return DiisCoefficientAction::RetainCurrent;
+    if (!core::finite_max_abs(gram, scale) || scale == 0.0)
+      return DiisCoefficientAction::RetainCurrent;
   } else if (policy.metric_scaling == DiisMetricScaling::MaximumDiagonal) {
     scale = 0.0;
     for (std::size_t i = 0; i < history_size; ++i)
-      scale = std::max(scale, std::abs(gram[i * history_size + i]));
+      (void)core::update_finite_max_abs(scale, gram[i * history_size + i]);
     if (!(scale > 0.0) || !std::isfinite(scale)) return DiisCoefficientAction::RetainCurrent;
   }
 

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "core/periodic_cell.hpp"
 #include "dft/periodic_response_cuda.hpp"
 #include "integrals/periodic_gaussian.hpp"
@@ -1456,13 +1457,10 @@ bool solve_periodic_cpks_hvp(const core::System& orbital_system,
   // Overflow-safe scaled Euclidean norm so huge finite directions (e.g. 1e308)
   // never overflow to infinity and corrupt unit_dir / final scaling with NaNs.
   double dir_max_abs = 0.0;
-  for (double v : direction) {
-    if (!std::isfinite(v)) {
-      result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
-      error = "periodic CPKS HVP direction contains non-finite values";
-      return false;
-    }
-    dir_max_abs = std::max(dir_max_abs, std::abs(v));
+  if (!core::finite_max_abs(direction, dir_max_abs)) {
+    result.failure_status = GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    error = "periodic CPKS HVP direction contains non-finite values";
+    return false;
   }
   result.hvp.assign(n3, 0.0);
   if (dir_max_abs <= kZeroNormEps) {
@@ -1966,8 +1964,8 @@ bool solve_periodic_cpks_hvp_with_context(
     double dd_max = 0.0;
     double dw_max = 0.0;
     for (std::size_t m = 0; m < nk; ++m) {
-      for (const auto& v : delta_d_k[m]) dd_max = std::max(dd_max, std::abs(v));
-      for (const auto& v : delta_w_k[m]) dw_max = std::max(dw_max, std::abs(v));
+      for (const auto& v : delta_d_k[m]) (void)core::update_finite_max_abs(dd_max, std::abs(v));
+      for (const auto& v : delta_w_k[m]) (void)core::update_finite_max_abs(dw_max, std::abs(v));
     }
     const double resp_max = std::max(dd_max, dw_max);
     if (resp_max > 1.0e-15) {
@@ -2730,22 +2728,23 @@ bool solve_periodic_dfpt_qpoint(const core::System& orbital_system,
   // (and imaginary part at q = 0) before enforcing exact symmetry.
   double raw_sym_err = 0.0;
   for (std::size_t a = 0; a < nmodes; ++a) {
-    raw_sym_err =
-        std::max(raw_sym_err, 2.0 * std::abs(result.force_constants_q[a * nmodes + a].imag()));
+    (void)core::update_finite_max_abs(raw_sym_err,
+                                      2.0 * result.force_constants_q[a * nmodes + a].imag());
     result.force_constants_q[a * nmodes + a] = {result.force_constants_q[a * nmodes + a].real(),
                                                 0.0};
     for (std::size_t b = 0; b < a; ++b) {
       const auto fab = result.force_constants_q[a * nmodes + b];
       const auto fba = result.force_constants_q[b * nmodes + a];
       if (q_is_zero) {
-        raw_sym_err = std::max(raw_sym_err, std::abs(fab.real() - fba.real()));
-        raw_sym_err = std::max(raw_sym_err, std::max(std::abs(fab.imag()), std::abs(fba.imag())));
+        (void)core::update_finite_max_abs(raw_sym_err, fab.real() - fba.real());
+        (void)core::update_finite_max_abs(raw_sym_err, fab.imag());
+        (void)core::update_finite_max_abs(raw_sym_err, fba.imag());
         const double sym = 0.5 * (fab.real() + fba.real());
         result.force_constants_q[a * nmodes + b] = {sym, 0.0};
         result.force_constants_q[b * nmodes + a] = {sym, 0.0};
       } else {
         const double diff = std::abs(fab - std::conj(fba));
-        raw_sym_err = std::max(raw_sym_err, diff);
+        (void)core::update_finite_max_abs(raw_sym_err, diff);
         const auto sym = 0.5 * (fab + std::conj(fba));
         result.force_constants_q[a * nmodes + b] = sym;
         result.force_constants_q[b * nmodes + a] = std::conj(sym);
