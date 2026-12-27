@@ -21,6 +21,8 @@ using cudaStream_t = void*;
 using cudaEvent_t = void*;
 using cudaError_t = int;
 constexpr int cudaSuccess = 0;
+constexpr int cudaErrorMemoryAllocation = 2;
+constexpr int cudaErrorInvalidDevice = 101;
 constexpr int cudaErrorUnknown = 999;
 constexpr int cudaErrorInvalidResourceHandle = 400;
 constexpr int cudaStreamCaptureModeThreadLocal = 1;
@@ -31,7 +33,10 @@ cudaError_t cudaMemcpy(void*, const void*, std::size_t, cudaMemcpyKind);
 cudaError_t cudaMemcpyAsync(void*, const void*, std::size_t, cudaMemcpyKind, cudaStream_t);
 cudaError_t cudaGraphExecDestroy(cudaGraphExec_t);
 cudaError_t cudaGraphDestroy(cudaGraph_t);
+cudaError_t cudaGetDevice(int*);
 cudaError_t cudaSetDevice(int);
+cudaError_t cudaGetLastError();
+const char* cudaGetErrorString(cudaError_t);
 cudaError_t cudaStreamSynchronize(cudaStream_t);
 cudaError_t cudaEventSynchronize(cudaEvent_t);
 cudaError_t cudaStreamBeginCapture(cudaStream_t, int);
@@ -77,7 +82,18 @@ cudaError_t cudaGraphExecDestroy(cudaGraphExec_t p) {
 cudaError_t cudaGraphDestroy(cudaGraph_t p) {
   delete static_cast<int*>(p); --graphs; return cudaSuccess;
 }
-cudaError_t cudaSetDevice(int) { return cudaSuccess; }
+int active_device = 0;
+cudaError_t cudaGetDevice(int* device) {
+  if (!device) return cudaErrorUnknown;
+  *device = active_device;
+  return cudaSuccess;
+}
+cudaError_t cudaSetDevice(int device) {
+  active_device = device;
+  return cudaSuccess;
+}
+cudaError_t cudaGetLastError() { return cudaSuccess; }
+const char* cudaGetErrorString(cudaError_t) { return "stub cuda error"; }
 cudaError_t cudaStreamSynchronize(cudaStream_t) { return cudaSuccess; }
 cudaError_t cudaStreamBeginCapture(cudaStream_t, int) {
   if (capturing) return cudaErrorInvalidResourceHandle;

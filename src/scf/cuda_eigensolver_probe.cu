@@ -8,8 +8,10 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
 #include <vector>
 
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda_eigensolver_policy.hpp"
 
@@ -71,7 +73,8 @@ struct ProbeResources {
   void* host_workspace{};
 
   ~ProbeResources() {
-    if (device_id >= 0) (void)cudaSetDevice(device_id);
+    std::optional<runtime::CudaDeviceScope> device_scope;
+    if (device_id >= 0) device_scope.emplace(device_id, std::nothrow);
     if (stream != nullptr) (void)cudaStreamSynchronize(stream);
     if (graph_exec != nullptr) (void)cudaGraphExecDestroy(graph_exec);
     if (graph != nullptr) (void)cudaGraphDestroy(graph);
@@ -236,7 +239,8 @@ XsyevBatchedGraphProbeResult probe_xsyev_batched_device_launch_graph(
     ProbeResources resources;
     resources.device_id = device_id;
     (void)cudaGetLastError();
-    cudaError_t cuda_error = cudaSetDevice(device_id);
+    runtime::CudaDeviceScope device_scope(device_id, std::nothrow);
+    cudaError_t cuda_error = device_scope.status();
     if (cuda_error != cudaSuccess) {
       record_cuda_failure(result, XsyevBatchedGraphProbeStage::select_device, cuda_error);
       return result;

@@ -19,6 +19,7 @@
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/cuda_component_trace.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/cuda_stack_lease.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_cuda.cuh"
@@ -65,7 +66,8 @@ DirectJkHostCache::~DirectJkHostCache() {
 }
 
 CudaDirectJkPlan::~CudaDirectJkPlan() {
-  if (device_id >= 0) (void)cudaSetDevice(device_id);
+  std::optional<runtime::CudaDeviceScope> device_scope;
+  if (device_id >= 0) device_scope.emplace(device_id, std::nothrow);
   if (stream) (void)cudaStreamSynchronize(stream);
   host_cache.reset();
   if (std::getenv("GENERATIVEQC_MD_J_COUNTS"))
@@ -485,7 +487,6 @@ FockBuildSpec direct_jk_spec(const CudaDirectJkPlan* plan, FockBuildSpec spec,
 }
 void direct_jk_upload_density(CudaDirectJkPlan& plan, const std::vector<double>& density,
                               const std::vector<double>& beta, std::size_t offset) {
-  direct_jk_check(cudaSetDevice(plan.device_id));
   const std::size_t bytes = density.size() * sizeof(double);
   direct_jk_check(cudaMemcpyAsync(plan.density + offset, density.data(), bytes,
                                   cudaMemcpyHostToDevice, plan.stream));
@@ -722,7 +723,7 @@ static generativeqc_status create_cuda_direct_jk_plan_impl(
                                                 host.atomic_numbers.size(), host.shell_atoms.size(),
                                                 host.primitive_exponents.size(), derivative_order),
         "direct J/K allocation inventory drifted from packed storage");
-    direct_jk_check(cudaSetDevice(device_id));
+    runtime::CudaDeviceScope device_scope(device_id, direct_jk_check);
     // The independent Schwarz bounds launch can grow the stack before the
     // optional generated owner is prepared. Capture the baseline before it.
     runtime::cuda_record_stack_baseline(device_id);
@@ -1720,7 +1721,7 @@ generativeqc_status enqueue_cuda_direct_eri_tile(CudaDirectJkPlan* plan, std::si
     }
     direct_jk_require(requested == elements, "direct ERI tile element count mismatch");
 
-    direct_jk_check(cudaSetDevice(plan->device_id));
+    runtime::CudaDeviceScope device_scope(plan->device_id, direct_jk_check);
     int current = -1;
     direct_jk_check(cudaGetDevice(&current));
     direct_jk_require(current == plan->device_id, "direct ERI current device mismatch");
@@ -3909,7 +3910,7 @@ generativeqc_status execute_cuda_direct_shell_bilinear_derivative_device(
                           plan->screening_tolerance == 0.0 &&
                           matrix_elements == plan->matrix_elements,
                       "shell bilinear derivative requires one unscreened derivative item");
-    direct_jk_check(cudaSetDevice(plan->device_id));
+    runtime::CudaDeviceScope device_scope(plan->device_id, direct_jk_check);
     for (const auto* input : {density, seed}) {
       direct_jk_require(input != nullptr, "null shell bilinear derivative input");
       cudaPointerAttributes attributes{};
@@ -3948,7 +3949,7 @@ generativeqc_status execute_cuda_direct_bilinear_derivative_device(
     direct_jk_require(plan->diagnostic.batch_size == 1 && plan->diagnostic.derivative_order >= 1 &&
                           plan->screening_tolerance == 0.0 && elements == plan->matrix_elements,
                       "bilinear derivative requires one unscreened derivative item");
-    direct_jk_check(cudaSetDevice(plan->device_id));
+    runtime::CudaDeviceScope device_scope(plan->device_id, direct_jk_check);
     const auto pointer = [&](const void* value) {
       direct_jk_require(value != nullptr, "null bilinear derivative input");
       cudaPointerAttributes attributes{};
@@ -4104,6 +4105,7 @@ static generativeqc_status execute_cuda_direct_jk_range(
     std::vector<double> ka(spec.exchange.present ? density.size() : 0);
     std::vector<double> kb(spec.exchange.present && unrestricted ? density.size() : 0);
     if (spec.coulomb.present || spec.exchange.present) {
+      runtime::CudaDeviceScope device_scope(plan->device_id, direct_jk_check);
       DirectJkDownloadFence fence{plan->stream};
       direct_jk_upload_density(*plan, density, beta, offset);
       int numerical_failure = 0;
@@ -4172,6 +4174,7 @@ static generativeqc_status execute_cuda_direct_energy_derivative_range(
     const double cj = spec.coulomb.present ? spec.coulomb.coefficient : 0.0;
     const double ck = spec.exchange.present ? spec.exchange.coefficient : 0.0;
     if (cj != 0.0 || ck != 0.0) {
+      runtime::CudaDeviceScope device_scope(plan->device_id, direct_jk_check);
       DirectJkDownloadFence fence{plan->stream};
       direct_jk_upload_density(*plan, density, beta, offset);
       direct_jk_check(cudaMemsetAsync(plan->derivative + begin * plan->coordinates_per_item, 0,
@@ -4277,7 +4280,7 @@ generativeqc_status execute_cuda_direct_shell_full_range_derivatives_device(
     const bool unrestricted = spin == FockSpin::Unrestricted;
     direct_jk_require(unrestricted ? beta != nullptr : beta == nullptr,
                       "resident shell derivative spin storage is invalid");
-    direct_jk_check(cudaSetDevice(plan->device_id));
+    runtime::CudaDeviceScope device_scope(plan->device_id, direct_jk_check);
     direct_jk_check(cuda_execution::execute_generated_full_range_energy_derivatives(
         *plan->generated_exchange, unrestricted, density, beta, coulomb_coefficient,
         exchange_coefficient, derivatives, separate_sources, allow_spatial_default, false,
@@ -4302,7 +4305,8 @@ generativeqc_status consume_cuda_direct_shell_full_range_derivatives_device(
   }
   // Reject capture before entering the failure drain: synchronizing a captured
   // stream would invalidate the caller's graph even though no work was submitted.
-  auto capture_error = cudaSetDevice(plan->device_id);
+  runtime::CudaDeviceScope device_scope(plan->device_id, std::nothrow);
+  auto capture_error = device_scope.status();
   cudaStreamCaptureStatus capture{};
   if (capture_error == cudaSuccess) capture_error = cudaStreamIsCapturing(plan->stream, &capture);
   if (capture_error != cudaSuccess) {
@@ -4324,7 +4328,6 @@ generativeqc_status consume_cuda_direct_shell_full_range_derivatives_device(
     const bool unrestricted = spin == FockSpin::Unrestricted;
     direct_jk_require(unrestricted ? beta != nullptr : beta == nullptr,
                       "resident shell derivative spin storage is invalid");
-    direct_jk_check(cudaSetDevice(plan->device_id));
     try {
       direct_jk_check(cuda_execution::consume_generated_full_range_energy_derivatives(
           *plan->generated_exchange, unrestricted, density, beta, coulomb_coefficient,
@@ -4373,7 +4376,7 @@ generativeqc_status execute_cuda_direct_shell_rsh_energy_derivatives_device(
     const bool unrestricted = spin == FockSpin::Unrestricted;
     direct_jk_require(unrestricted ? beta != nullptr : beta == nullptr,
                       "resident shell RSH derivative spin storage is invalid");
-    direct_jk_check(cudaSetDevice(plan->device_id));
+    runtime::CudaDeviceScope device_scope(plan->device_id, direct_jk_check);
     direct_jk_check(cuda_execution::execute_generated_rsh_energy_derivatives(
         *plan->generated_exchange, unrestricted, density, beta, coulomb_coefficient,
         short_exchange_coefficient, long_exchange_coefficient, omega, derivatives));
@@ -4399,7 +4402,8 @@ generativeqc_status consume_cuda_direct_shell_rsh_energy_derivatives_device(
   }
   // Reject capture before entering the failure drain: synchronizing a captured
   // stream would invalidate the caller's graph even though no work was submitted.
-  auto capture_error = cudaSetDevice(plan->device_id);
+  runtime::CudaDeviceScope device_scope(plan->device_id, std::nothrow);
+  auto capture_error = device_scope.status();
   cudaStreamCaptureStatus capture{};
   if (capture_error == cudaSuccess) capture_error = cudaStreamIsCapturing(plan->stream, &capture);
   if (capture_error != cudaSuccess) {
@@ -4425,7 +4429,6 @@ generativeqc_status consume_cuda_direct_shell_rsh_energy_derivatives_device(
     const bool unrestricted = spin == FockSpin::Unrestricted;
     direct_jk_require(unrestricted ? beta != nullptr : beta == nullptr,
                       "resident shell RSH derivative spin storage is invalid");
-    direct_jk_check(cudaSetDevice(plan->device_id));
     try {
       direct_jk_check(cuda_execution::consume_generated_rsh_energy_derivatives(
           *plan->generated_exchange, unrestricted, density, beta, coulomb_coefficient,
@@ -4486,7 +4489,8 @@ generativeqc_status consume_cuda_direct_rsh_energy_derivatives_device(
     detail = "resident general RSH derivatives require an owner and consumer";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
-  auto capture_error = cudaSetDevice(plan->device_id);
+  runtime::CudaDeviceScope device_scope(plan->device_id, std::nothrow);
+  auto capture_error = device_scope.status();
   cudaStreamCaptureStatus capture{};
   if (capture_error == cudaSuccess) capture_error = cudaStreamIsCapturing(plan->stream, &capture);
   if (capture_error != cudaSuccess) {
@@ -4561,7 +4565,7 @@ generativeqc_status execute_cuda_direct_rsh_energy_derivatives_device(
     std::vector<double> result(3 * coordinates);
     if (coulomb_coefficient != 0.0 || short_exchange_coefficient != 0.0 ||
         long_exchange_coefficient != 0.0) {
-      direct_jk_check(cudaSetDevice(plan->device_id));
+      runtime::CudaDeviceScope device_scope(plan->device_id, direct_jk_check);
       DirectJkDownloadFence fence{plan->stream};
       for (unsigned source = 0; source < 3; ++source)
         direct_jk_check(cudaMemsetAsync(plan->derivative + source * plan->coordinate_elements, 0,
@@ -4617,6 +4621,7 @@ generativeqc_status execute_cuda_direct_rsh_energy_derivatives_item(
     std::vector<double> result(3 * coordinates);
     if (coulomb_coefficient != 0.0 || short_exchange_coefficient != 0.0 ||
         long_exchange_coefficient != 0.0) {
+      runtime::CudaDeviceScope device_scope(plan->device_id, direct_jk_check);
       DirectJkDownloadFence fence{plan->stream};
       direct_jk_upload_density(*plan, density, beta, matrix_offset);
       for (unsigned source = 0; source < 3; ++source)

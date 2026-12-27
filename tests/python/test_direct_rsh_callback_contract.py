@@ -29,6 +29,7 @@ def rsh_adapter_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 using cudaStream_t = void*;
@@ -51,6 +52,14 @@ int submissions{}, callbacks{}, drains{};
 cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
 cudaError_t capture_error = cudaSuccess;
 cudaError_t cudaSetDevice(int) { return cudaSuccess; }
+namespace runtime {
+struct CudaDeviceScope {
+  cudaError_t st{cudaSuccess};
+  explicit CudaDeviceScope(int d, void (*check)(cudaError_t)) : st(cudaSetDevice(d)) { check(st); }
+  CudaDeviceScope(int d, std::nothrow_t) noexcept : st(cudaSetDevice(d)) {}
+  cudaError_t status() const noexcept { return st; }
+};
+}
 cudaError_t cudaStreamIsCapturing(cudaStream_t, cudaStreamCaptureStatus* result) {
   *result = capture; return capture_error;
 }

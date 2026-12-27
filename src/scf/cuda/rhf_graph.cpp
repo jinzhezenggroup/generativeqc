@@ -2,8 +2,10 @@
 
 #include <exception>
 #include <mutex>
+#include <optional>
 
 #include "runtime/allocation_measurement.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/residency_cuda.cuh"
 
 namespace generativeqc::scf::cuda_execution {
@@ -40,7 +42,8 @@ void RhfIterationGraphs::reset() noexcept {
     return;
   }
   std::lock_guard<std::mutex> allocation_lock(runtime::allocation_measurement_mutex);
-  if (device_id_ >= 0) (void)cudaSetDevice(device_id_);
+  std::optional<runtime::CudaDeviceScope> device_scope;
+  if (device_id_ >= 0) device_scope.emplace(device_id_, std::nothrow);
   destroy(post_eigensolver_graph_, post_eigensolver_graph_exec_, post_eigensolver_generation_,
           runtime::ResidencyGraphRole::hf_post_eigensolver);
   destroy(iteration_graph_, iteration_graph_exec_, iteration_generation_,

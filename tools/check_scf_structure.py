@@ -752,6 +752,7 @@ CUDA_MODULES["cuda_hf_graph"] = ("rhf_graph",)
 CUDA_ALLOWED["cuda_hf_graph"] = (
     "scf/provider_initialization_teardown.hpp",
     "runtime/allocation_measurement.hpp",
+    "runtime/cuda_device_scope.hpp",
     "runtime/residency_cuda.cuh",
     "runtime/residency_observer.hpp",
     "scf/cuda/rhf_graph.",

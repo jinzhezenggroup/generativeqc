@@ -98,6 +98,14 @@ const double* expected_beta{};
 generativeqc_status source_cuda_status(cudaError_t) { return GENERATIVEQC_STATUS_CUDA_ERROR; }
 const char* cudaGetErrorString(cudaError_t) { return "injected transfer failure"; }
 cudaError_t cudaSetDevice(int) { return cudaSuccess; }
+namespace runtime {
+struct CudaDeviceScope {
+  cudaError_t st{cudaSuccess};
+  explicit CudaDeviceScope(int d, void (*check)(cudaError_t)) : st(cudaSetDevice(d)) { check(st); }
+  CudaDeviceScope(int d, std::nothrow_t) noexcept : st(cudaSetDevice(d)) {}
+  cudaError_t status() const noexcept { return st; }
+};
+}
 cudaError_t cudaMemsetAsync(void* dst, int value, std::size_t size, cudaStream_t) {
   std::memset(dst, value, size); return cudaSuccess;
 }
