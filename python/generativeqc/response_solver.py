@@ -703,6 +703,7 @@ def _solve_single(
         candidate_x = engine.copy(best_x)
         candidate_residual = best_residual
         stagnation = 0
+        broke_down = False
         for column in range(restart):
             if total_steps >= options.max_iterations:
                 break
@@ -721,6 +722,7 @@ def _solve_single(
             h[: column + 1, column] = coefficients
             ortho_seconds += time.perf_counter() - ortho_started
             if norm <= options.breakdown_tolerance:
+                broke_down = True
                 steps_this_cycle = column + 1
                 total_steps += 1
                 y, *_ = np.linalg.lstsq(
@@ -735,6 +737,9 @@ def _solve_single(
                     preconditioner_actions += 1
                 candidate_residual = true_residual_norm(candidate_x)
                 history.append(candidate_residual)
+                if candidate_residual < best_residual:
+                    best_x, best_residual = candidate_x, candidate_residual
+                    best_basis = tuple(basis[: column + 1])
                 break
             basis.append(engine.scale(work, 1.0 / norm))
             h[column + 1, column] = norm
@@ -800,7 +805,7 @@ def _solve_single(
             )
         if steps_this_cycle == 0:
             break
-        if best_residual >= beta:
+        if broke_down or best_residual >= beta:
             return publish(
                 best_x,
                 False,
