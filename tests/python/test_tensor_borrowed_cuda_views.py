@@ -53,3 +53,47 @@ def test_borrowed_cuda_view_language_contract(
         ),
     )
     subprocess.run([str(executable)], check=True, timeout=15)
+
+
+@pytest.mark.parametrize("standard", ("c++17", "c++20"))
+def test_splitk_column_gemm_split_selection(
+    tmp_path: Path,
+    required_native_cxx: NativeCxx,
+    standard: str,
+) -> None:
+    source = (ROOT / "src/tensor/cuda_runtime.cuh").read_text()
+    selector = cpp_function_definition(source, "select_splitk_column_gemm_splits")
+    probe = tmp_path / "splitk_probe.cpp"
+    probe.write_text(
+        "#include <algorithm>\n#include <cassert>\n#include <climits>\n#include <cstddef>\n"
+        + selector
+        + r"""
+int main() {
+  assert(select_splitk_column_gemm_splits(0, 36, 100000, 1000000) == 1);
+  assert(select_splitk_column_gemm_splits(36, 0, 100000, 1000000) == 1);
+  assert(select_splitk_column_gemm_splits(36, 36, 0, 1000000) == 1);
+  assert(select_splitk_column_gemm_splits(36, 36, -5, 1000000) == 1);
+  assert(select_splitk_column_gemm_splits(36, 36, 100000, 1000000, 1, 4096) == 1);
+  assert(select_splitk_column_gemm_splits(36, 36, 100000, 1000000, 64, 0) == 1);
+  // Overflow-safe check for huge m * n:
+  assert(select_splitk_column_gemm_splits(INT_MAX, INT_MAX, 100000, 1000000) == 1);
+  // Insufficient scratch for 2 splits:
+  assert(select_splitk_column_gemm_splits(36, 36, 200000, 36 * 36 * 2 - 1) == 1);
+  // Exactly 2 splits by scratch:
+  assert(select_splitk_column_gemm_splits(36, 36, 200000, 36 * 36 * 2) == 2);
+  // Bounded by reduction / min_chunk:
+  assert(select_splitk_column_gemm_splits(36, 36, 4096 * 5 + 123, 1000000) == 5);
+  // Bounded by max_splits:
+  assert(select_splitk_column_gemm_splits(36, 36, 3500000, 1000000, 64, 4096) == 64);
+  // Small K falls back to single GEMM:
+  assert(select_splitk_column_gemm_splits(36, 36, 8191, 1000000, 64, 4096) == 1);
+  return 0;
+}
+"""
+    )
+    executable = required_native_cxx.build_executable(
+        [probe],
+        tmp_path / "splitk_probe",
+        compile_args=(f"-std={standard}", "-O0", "-Wall", "-Wextra", "-Werror", "-pedantic-errors"),
+    )
+    subprocess.run([str(executable)], check=True, timeout=15)
