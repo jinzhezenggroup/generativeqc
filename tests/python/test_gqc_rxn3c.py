@@ -724,6 +724,72 @@ def test_gqc_rxn3c_srb_second_order_hvp_matches_fd() -> None:
     )
 
 
+def test_gqc_rxn3c_srb_second_order_validation_identity_and_budget_fallback() -> None:
+    """1-SRB second-order enforces input/budget checks, direction identity, and fallback parity."""
+    from generativeqc.d3_hessian import NativeGqcRxn3cSrbSecondOrder
+
+    coords = np.array(
+        [[0.0, 0.0, 0.0], [3.6, 0.4, -0.2], [4.2, 1.8, 0.5], [-2.5, 1.1, 0.9]],
+        dtype=np.float64,
+    )
+    elements = (53, 8, 1, 6)
+
+    # Distinct Cartesian directions must produce distinct HVP identities.
+    owner_cached = NativeGqcRxn3cSrbSecondOrder(elements, coords)
+    assert owner_cached._pair_cache is not None
+    d1 = np.zeros_like(coords)
+    d1[0, 0] = 1.0
+    d2 = np.zeros_like(coords)
+    d2[0, 1] = 1.0
+    res1 = owner_cached.hvp(d1)
+    res2 = owner_cached.hvp(d2)
+    assert res1.identity != res2.identity
+    assert res1.identity == owner_cached.hvp(d1).identity
+
+    # Tight budget admits base workspace but disables pair cache, matching cached values.
+    base_bytes = 4 * coords.nbytes
+    owner_fallback = NativeGqcRxn3cSrbSecondOrder(
+        elements, coords, max_workspace_bytes=base_bytes + 64
+    )
+    assert owner_fallback._pair_cache is None
+    rng = np.random.default_rng(19)
+    direction = rng.normal(size=coords.shape)
+    np.testing.assert_allclose(
+        owner_fallback.hvp(direction).value,
+        owner_cached.hvp(direction).value,
+        atol=1.0e-15,
+        rtol=0.0,
+    )
+    assert (
+        owner_fallback.hvp(direction).identity == owner_cached.hvp(direction).identity
+    )
+
+    # Insufficient budget for base workspace must raise MemoryError.
+    with pytest.raises(MemoryError, match="workspace exceeds budget"):
+        NativeGqcRxn3cSrbSecondOrder(elements, coords, max_workspace_bytes=base_bytes)
+
+    # Non-integer / boolean elements and complex coordinates/directions must be rejected.
+    with pytest.raises(ValueError, match="integer sequence"):
+        NativeGqcRxn3cSrbSecondOrder((6.5, 8.0, 1.0, 6.0), coords)
+    with pytest.raises(ValueError, match="integer sequence"):
+        NativeGqcRxn3cSrbSecondOrder((True, False, True, True), coords)
+    with pytest.raises(ValueError, match="finite real"):
+        NativeGqcRxn3cSrbSecondOrder(elements, coords + 1j * np.ones_like(coords))
+    with pytest.raises(ValueError, match="finite real"):
+        owner_cached.hvp(direction + 1j * np.ones_like(direction))
+
+    # Coincident atoms must raise ValueError on both cached and fallback paths.
+    coincident = coords.copy()
+    coincident[1] = coincident[0]
+    with pytest.raises(ValueError, match="coincident atoms"):
+        NativeGqcRxn3cSrbSecondOrder(elements, coincident)
+    coincident_fb = NativeGqcRxn3cSrbSecondOrder(
+        elements, coincident, max_workspace_bytes=base_bytes + 64
+    )
+    with pytest.raises(ValueError, match="coincident atoms"):
+        coincident_fb.hvp(direction)
+
+
 def test_gqc_rxn3c_fast_xc_expression_identity_matches_method_ir() -> None:
     """Fast spin-decomposed GQC-Rxn-3c XC emitter preserves the canonical identity."""
     from generativeqc_compiler.method.spec import SemilocalXCPrimitive
