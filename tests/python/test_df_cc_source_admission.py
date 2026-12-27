@@ -328,7 +328,9 @@ def admission_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
     start = setup.index(
         "generativeqc_status create_cuda_density_fitting_integral_source_impl("
     )
-    factory = setup[start : setup.index("  cudaError_t cuda_error =", start)]
+    factory = setup[
+        start : setup.index("  runtime::CudaDeviceScope device_scope(", start)
+    ]
     source = (ROOT / "src/cc/df_source_cuda.cu").read_text()
     helpers = source[
         source.index("using posthf::checked_add;") : source.index("struct SourceDelete")
