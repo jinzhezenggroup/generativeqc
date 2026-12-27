@@ -292,17 +292,20 @@ def test_real_process_group_does_not_leave_term_ignoring_worker(
         )
         children.append(child)
         deadline = time.monotonic() + 10
-        while not marker.exists():
+        while not marker.exists() or not marker.read_text().strip():
             if child.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError("synthetic worker did not become ready")
             time.sleep(0.01)
         return child
 
     def live_worker() -> bool:
-        path = Path("/proc") / marker.read_text() / "stat"
+        path = Path("/proc") / marker.read_text().strip() / "stat"
         try:
+            # On Linux procfs, a process exiting between open() and read() of
+            # /proc/<pid>/stat raises ProcessLookupError (ESRCH) instead of
+            # FileNotFoundError (ENOENT); both confirm the worker is gone.
             return path.read_text().split()[2] != "Z"
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return False
 
     monkeypatch.setattr(collector.subprocess, "Popen", spawn)
