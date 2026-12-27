@@ -98,7 +98,10 @@ void* handle;bool transpose_left,transpose_right;int rows,cols,inner;
 const double *alpha,*left;int left_stride;const double* right;int right_stride;
 const double* beta;double* output;int output_stride;};
 int submit_column_gemm(const ColumnGemm&){throw std::runtime_error("unexpected BLAS call");}
+struct BatchedColumnGemm{void* h;bool ta,tb;int m,n,k;const double* a;const double* A;int lda;long long sa;const double* B;int ldb;long long sb;const double* b;double* C;int ldc;long long sc;int count;};
+int submit_column_batched_gemm(const BatchedColumnGemm&){throw std::runtime_error("unexpected BLAS call");}
 }
+void reduce_splitk_matrix(const double*,double*,std::size_t,int){q::pending.push_back({nullptr,[]{}});}
 const char* rhs_failure_reason(int){return "invalid upstream RHS";}
 // Instrument staging destruction without dereferencing storage after its lifetime.
 template<class T>struct TrackedVector:std::vector<T>{

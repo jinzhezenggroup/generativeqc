@@ -106,6 +106,16 @@ __global__ void add_fitted_range(double* total, const double* range, std::size_t
        index += static_cast<std::size_t>(blockDim.x) * gridDim.x)
     total[index] += range[index];
 }
+/** Deterministically fold S split-K partial matrices [S, count] into target[count]. */
+__global__ void reduce_splitk_matrix(const double* partials, double* target, std::size_t count,
+                                     int splits) {
+  for (std::size_t index = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+       index < count; index += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
+    double sum = 0.0;
+    for (int s = 0; s < splits; ++s) sum += partials[static_cast<std::size_t>(s) * count + index];
+    target[index] += sum;
+  }
+}
 
 __device__ __forceinline__ void unpack_lower_triangle(std::size_t pair, std::size_t& row,
                                                       std::size_t& col) {
@@ -4067,13 +4077,49 @@ cudaError_t CudaKsWb97mvHessian::hessian_attempt(double* output, cudaStream_t st
         runtime::cuda_trace::TraceRegion df_relax_trace("hessian_df_relaxation", stream);
         const auto packed = static_cast<int>(source->packed_elements);
         const auto* right = source->packed_relaxation + owner.coordinates * source->packed_elements;
-        const auto fit = generativeqc_tensor::submit_column_gemm(
-            {owner.xc_relaxation_blas.handle(), true, false, coordinates, coordinates, packed, &one,
-             right, packed, source->packed_relaxation, packed, &one, owner.at(owner.complete),
-             coordinates});
-        if (fit != CUBLAS_STATUS_SUCCESS) {
-          result.failure_check = "dense Hessian hybrid DF relaxation contraction";
-          return collect_columns(cudaErrorUnknown);
+        const std::size_t coord_sq = owner.coordinates * owner.coordinates;
+        const std::size_t max_splits = (2 * owner.coordinates * owner.panels) / coord_sq;
+        const int splits = static_cast<int>(
+            std::min<std::size_t>({64, max_splits, static_cast<std::size_t>(packed) / 4096}));
+        if (splits >= 2) {
+          // Tall-skinny [coords, coords] = [coords, K] * [K, coords] with K >> coords
+          // underutilizes GPU SMs as a single GEMM. Split K deterministically across
+          // S strided-batched chunks reusing the finished xc_relaxation buffer.
+          const int chunk = packed / splits;
+          const int tail = packed - chunk * splits;
+          const double zero = 0.0;
+          const auto fit = generativeqc_tensor::submit_column_batched_gemm(
+              {owner.xc_relaxation_blas.handle(), true, false, coordinates, coordinates, chunk,
+               &one, right, packed, static_cast<long long>(chunk), source->packed_relaxation,
+               packed, static_cast<long long>(chunk), &zero, owner.xc_relaxation, coordinates,
+               static_cast<long long>(coord_sq), splits});
+          if (fit != CUBLAS_STATUS_SUCCESS) {
+            result.failure_check = "dense Hessian hybrid DF relaxation contraction";
+            return collect_columns(cudaErrorUnknown);
+          }
+          reduce_splitk_matrix<<<maps::blocks(coord_sq), 128, 0, stream>>>(
+              owner.xc_relaxation, owner.at(owner.complete), coord_sq, splits);
+          if ((error = collect_columns(cudaGetLastError())) != cudaSuccess) return error;
+          if (tail > 0) {
+            const auto tail_fit = generativeqc_tensor::submit_column_gemm(
+                {owner.xc_relaxation_blas.handle(), true, false, coordinates, coordinates, tail,
+                 &one, right + static_cast<std::size_t>(splits) * chunk, packed,
+                 source->packed_relaxation + static_cast<std::size_t>(splits) * chunk, packed, &one,
+                 owner.at(owner.complete), coordinates});
+            if (tail_fit != CUBLAS_STATUS_SUCCESS) {
+              result.failure_check = "dense Hessian hybrid DF relaxation tail contraction";
+              return collect_columns(cudaErrorUnknown);
+            }
+          }
+        } else {
+          const auto fit = generativeqc_tensor::submit_column_gemm(
+              {owner.xc_relaxation_blas.handle(), true, false, coordinates, coordinates, packed,
+               &one, right, packed, source->packed_relaxation, packed, &one,
+               owner.at(owner.complete), coordinates});
+          if (fit != CUBLAS_STATUS_SUCCESS) {
+            result.failure_check = "dense Hessian hybrid DF relaxation contraction";
+            return collect_columns(cudaErrorUnknown);
+          }
         }
       }
     }
