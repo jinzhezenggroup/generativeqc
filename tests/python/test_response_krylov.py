@@ -992,3 +992,33 @@ def test_native_block_gmres_overflow_rhs_and_transactional_failure() -> None:
     for col, item in enumerate(failed.results):
         true_residual = float(np.linalg.norm(rhs[:, col] - matrix @ item.solution))
         assert true_residual == pytest.approx(item.residual_norm, rel=1e-12, abs=1e-12)
+
+
+def test_single_gmres_unhappy_breakdown_preserves_improved_candidate() -> None:
+    """An unhappy Arnoldi breakdown must retain an improved candidate iterate."""
+    from generativeqc import response_solver as krylov
+
+    # Singular system with inconsistent RHS: range(A) = span(e0), so Arnoldi
+    # breaks down at column 2 (not a multiple of true_residual_every=4) after
+    # finding the minimum-residual solution x = [2, 0] with ||b - Ax|| = 3 < 5.
+    operator = _MatrixOperator(np.diag([2.0, 0.0]), 2)
+    operator._krylov_engine = krylov._HostKrylovEngine(operator.dimension)
+    rhs = np.array([4.0, 3.0], dtype=np.float64)
+    result = solve(
+        operator,
+        rhs,
+        options=GMRESOptions(
+            atol=1e-12,
+            rtol=1e-12,
+            restart=2,
+            max_iterations=4,
+            true_residual_every=4,
+        ),
+        collect_basis=True,
+    )
+    assert not result.converged
+    assert result.reason == "breakdown"
+    assert result.iterations == 2
+    assert result.basis.shape == (2, 2)
+    np.testing.assert_allclose(result.solution, np.array([2.0, 0.0]), atol=1e-12)
+    assert result.residual_norm == pytest.approx(3.0, rel=1e-12, abs=1e-12)
