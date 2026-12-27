@@ -250,7 +250,7 @@ __device__ __forceinline__ void generated_dppp_packed_fock_lane(
     storage.positions[center] = atom_positions[task.atom[center]];
   }}
   bool evaluate_components[kGeneratedDpppComponentCount]{{}};
-  double angular_coefficients[kGeneratedDpppComponentCount]{{}};
+  bool any_retained = false;
 #pragma unroll
   for (unsigned component = 0U;
        component < kGeneratedDpppComponentCount; ++component) {{
@@ -265,14 +265,11 @@ __device__ __forceinline__ void generated_dppp_packed_fock_lane(
                 task.density_offset +
                 generated_dppp_matrix_index(k, l, matrix_order)] >=
             screening_tolerance;
-    evaluate_components[component] =
-        unique_ket_component && retained_by_schwarz;
-    angular_coefficients[component] =
-        ao_coefficients[task.ao_coefficient_begin[0] + {component_names[0]}] *
-        ao_coefficients[task.ao_coefficient_begin[1] + {component_names[1]}] *
-        ao_coefficients[task.ao_coefficient_begin[2] + {component_names[2]}] *
-        ao_coefficients[task.ao_coefficient_begin[3] + {component_names[3]}];
+    const bool keep = unique_ket_component && retained_by_schwarz;
+    evaluate_components[component] = keep;
+    any_retained = any_retained || keep;
   }}
+  if (!any_retained) return;
   double component_integrals[kGeneratedDpppComponentCount]{{}};
   const std::int64_t first_pair_begin =
       primitive_pair_offsets[task.shell_pair[0]];
@@ -299,12 +296,25 @@ __device__ __forceinline__ void generated_dppp_packed_fock_lane(
            component < kGeneratedDpppComponentCount; ++component) {{
         if (!evaluate_components[component]) continue;
         component_integrals[component] +=
-            angular_coefficients[component] *
             storage.primitive.primitive_coefficient *
             generated_dppp_component_value<false>(
                 component, storage.primitive, nullptr);
       }}
     }}
+  }}
+#pragma unroll
+  for (unsigned component = 0U;
+       component < kGeneratedDpppComponentCount; ++component) {{
+    if (!evaluate_components[component] ||
+        component_integrals[component] == 0) continue;
+{task_component_setup}
+    (void)unique_ket_component; (void)i; (void)j; (void)k; (void)l;
+    component_integrals[component] *=
+        static_cast<decltype(component_integrals[0] + 0)>(
+            ao_coefficients[task.ao_coefficient_begin[0] + {component_names[0]}] *
+            ao_coefficients[task.ao_coefficient_begin[1] + {component_names[1]}] *
+            ao_coefficients[task.ao_coefficient_begin[2] + {component_names[2]}] *
+            ao_coefficients[task.ao_coefficient_begin[3] + {component_names[3]}]);
   }}
 {exchange_block_body}#pragma unroll
   for (unsigned component = 0U;
@@ -534,6 +544,7 @@ __device__ __forceinline__ void generated_dppp_subgroup_fock_task(
   __syncwarp(subgroup_mask);
 
   double component_integrals[{components_per_lane}]{{}};
+  bool local_any_retained = false;
 GENERATIVEQC_PAIR_UNROLL
   for (unsigned local_component = 0U;
        local_component < {components_per_lane}U; ++local_component) {{
@@ -556,6 +567,7 @@ GENERATIVEQC_PAIR_UNROLL
                  generated_dppp_matrix_index(k, l, matrix_order)] >=
              screening_tolerance);
     if (component_lane) {{
+      local_any_retained = local_any_retained || retained_by_schwarz;
       shared.angular_coefficients[candidate_component] = retained_by_schwarz
         ? ao_coefficients[
               shared.task.ao_coefficient_begin[0] + {component_names[0]}] *
@@ -568,6 +580,7 @@ GENERATIVEQC_PAIR_UNROLL
         : 0.0;
     }}
   }}
+  if (!__any_sync(subgroup_mask, local_any_retained)) return;
 
   const std::int64_t first_pair_begin =
       primitive_pair_offsets[shared.task.shell_pair[0]];
@@ -608,7 +621,6 @@ GENERATIVEQC_PAIR_UNROLL
             shared.angular_coefficients[component];
         if (angular_coefficient == 0.0) continue;
         component_integrals[local_component] +=
-            angular_coefficient *
             shared.primitive.primitive_coefficient *
             generated_dppp_component_value<true>(
                 component, shared.primitive, shared.coulomb);
@@ -620,10 +632,13 @@ GENERATIVEQC_PAIR_UNROLL
 GENERATIVEQC_PAIR_UNROLL
   for (unsigned local_component = 0U;
        local_component < {components_per_lane}U; ++local_component) {{
-    const double component_integral = component_integrals[local_component];
-    if (component_integral == 0.0) continue;
     const unsigned component =
         lane + local_component * {subgroup_lanes}U;
+    if (component >= kGeneratedDpppComponentCount) continue;
+    const double component_integral =
+        component_integrals[local_component] *
+        shared.angular_coefficients[component];
+    if (component_integral == 0.0) continue;
 {task_component_setup}
     generated_dppp_accumulate_fock<Unrestricted>(
         shared.task, density, fock, i, j, k, l, component_integral);

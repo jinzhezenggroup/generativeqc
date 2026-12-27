@@ -95,7 +95,10 @@ def emit_df_values_cuda() -> str:
             2,
         )
     )
-    prefix = r"""// Generated raw DF Coulomb values; regenerate with tools/generate_df_kernels.py.
+    rys1_inv_k = ", ".join(["0.0"] + [repr(1.0 / k) for k in range(1, 24)])
+    rys1_inv_odd = ", ".join(repr(1.0 / (2 * k + 1)) for k in range(25))
+    prefix = (
+        r"""// Generated raw DF Coulomb values; regenerate with tools/generate_df_kernels.py.
 #ifndef GENERATIVEQC_GENERATED_DF_VALUES_CUH
 #define GENERATIVEQC_GENERATED_DF_VALUES_CUH
 #include <cuda_runtime.h>
@@ -105,6 +108,14 @@ namespace generativeqc::scf::generated_df {
 struct Vec3 { double x, y, z; };
 struct Angular { unsigned x, y, z; };
 
+/** Precomputed reciprocals for division-free single-root Rys small-T series. */
+__device__ const double kDfRys1InvK[24] = {"""
+        + rys1_inv_k
+        + r"""};
+__device__ const double kDfRys1InvOdd[25] = {"""
+        + rys1_inv_odd
+        + r"""};
+
 /** Single-root rule integrates the ss/sp polynomial moments exactly. */
 __device__ __forceinline__ void df_rys1_roots(double argument, double* rw) {
   double f0, f1;
@@ -113,9 +124,15 @@ __device__ __forceinline__ void df_rys1_roots(double argument, double* rw) {
     double term = 1.0;
     f0 = 1.0; f1 = 1.0 / 3.0;
     for (unsigned k = 1; k < 24; ++k) {
-      term *= -argument / k;
-      f0 += term / (2 * k + 1);
-      f1 += term / (2 * k + 3);
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+      term *= -argument * __ldg(kDfRys1InvK + k);
+      f0 += term * __ldg(kDfRys1InvOdd + k);
+      f1 += term * __ldg(kDfRys1InvOdd + k + 1);
+#else
+      term *= -argument * kDfRys1InvK[k];
+      f0 += term * kDfRys1InvOdd[k];
+      f1 += term * kDfRys1InvOdd[k + 1];
+#endif
     }
   } else {
 #if defined(__CUDACC__) && defined(__CUDA_ARCH__)
@@ -135,6 +152,7 @@ __device__ __forceinline__ void df_rys1_roots(double argument, double* rw) {
 }
 // COMPENSATED_DF_VALUES
 """
+    )
     suffix = r"""
 /** Contract three scalar Gaussian moments for each exact Rys quadrature root. */
 template <unsigned Roots>

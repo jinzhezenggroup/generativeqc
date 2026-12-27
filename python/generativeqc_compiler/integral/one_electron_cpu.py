@@ -29,7 +29,8 @@ from .recurrence_cpp import emit_recurrence_module_cpp
 
 def _hostify(source: str) -> str:
     source = (
-        source.replace("__device__ __forceinline__", "inline")
+        source.replace("static __device__", "static")
+        .replace("__device__ __forceinline__", "inline")
         .replace("__device__ __noinline__", "inline")
         .replace("__device__", "inline")
     )
@@ -70,7 +71,7 @@ def emit_one_electron_cpu(*, max_angular: int = 3) -> str:
     max_boys_order = 2 * max_angular + 1
     body = "\n".join(
         (
-            _emit_boys_support(max_boys_order),
+            _emit_boys_support(max_boys_order, device=False),
             _emit_pair_geometry(),
             _emit_component_index(max_angular),
             emit_recurrence_module_cpp(module, device_qualifier="inline"),

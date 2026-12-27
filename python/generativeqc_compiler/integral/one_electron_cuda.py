@@ -231,7 +231,9 @@ def _emit_operator_helpers(
     return "\n".join(lines)
 
 
-def _emit_boys_support(maximum_boys_order: int = 6) -> typing.Any:
+def _emit_boys_support(
+    maximum_boys_order: int = 6, *, device: bool = True
+) -> typing.Any:
     """Emit the shared Boys evaluator body without backend/header wrappers."""
     if (
         isinstance(maximum_boys_order, bool)
@@ -239,49 +241,103 @@ def _emit_boys_support(maximum_boys_order: int = 6) -> typing.Any:
         or not 0 <= maximum_boys_order <= 18
     ):
         raise ValueError("generated Boys support requires maximum order in [0,18]")
-    source = r"""template<unsigned Order>
-__device__ __forceinline__ void boys_values(double argument, double* values) {
-  static_assert(Order <= 6);
+    if not device:
+        return f"""template<unsigned Order>
+inline void boys_values(double argument, double* values) {{
+  static_assert(Order <= {maximum_boys_order});
   const double decay = exp(-argument);
-  if (argument < 20.0) {
+  if (argument < 20.0) {{
     const double two_argument = 2.0 * argument;
     double term = 1.0 / (2 * Order + 1);
     double sum = term;
-    for (unsigned k = 1; k < 160; ++k) {
+    for (unsigned k = 1; k < 160; ++k) {{
       term *= two_argument / (2 * Order + 2 * k + 1);
       sum += term;
       if (term < 1.0e-17 * sum) break;
-    }
+    }}
     values[Order] = decay * sum;
     for (unsigned n = Order; n > 0; --n)
       values[n - 1] = (two_argument * values[n] + decay) / (2 * n - 1);
-  } else {
+  }} else {{
+    const double root = sqrt(argument);
+    values[0] = (0.88622692545275801365 / root) * erf(root);
+    if constexpr (Order > 0) {{
+      const double inv_two_argument = 0.5 / argument;
+      for (unsigned n = 1; n <= Order; ++n)
+        values[n] = ((2 * n - 1) * values[n - 1] - decay) * inv_two_argument;
+    }}
+  }}
+}}
+"""
+    table_len = maximum_boys_order + 160
+    inv_odd_rows = ",\n".join(
+        "  "
+        + ",".join(
+            repr(1.0 / (2 * i + 1)) for i in range(start, min(start + 6, table_len))
+        )
+        for start in range(0, table_len, 6)
+    )
+    table_decl = (
+        f"\n#if defined(__CUDACC__)\n"
+        f"static __device__ const double kBoysInvOdd[{table_len}] =\n"
+        f"#else\n"
+        f"static const double kBoysInvOdd[{table_len}] =\n"
+        f"#endif\n"
+    )
+    fn_qual = "__device__ __forceinline__"
+    source = f"""{table_decl}{{
+{inv_odd_rows}
+}};
+template<unsigned Order>
+{fn_qual} void boys_values(double argument, double* values) {{
+  static_assert(Order <= {maximum_boys_order});
+  const double decay = exp(-argument);
+  if (argument < 20.0) {{
+    const double two_argument = 2.0 * argument;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+    double term = __ldg(kBoysInvOdd + Order);
+#else
+    double term = kBoysInvOdd[Order];
+#endif
+    double sum = term;
+    for (unsigned k = 1; k < 160; ++k) {{
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+      term *= two_argument * __ldg(kBoysInvOdd + Order + k);
+#else
+      term *= two_argument * kBoysInvOdd[Order + k];
+#endif
+      sum += term;
+      if (term < 1.0e-17 * sum) break;
+    }}
+    values[Order] = decay * sum;
+    for (unsigned n = Order; n > 0; --n)
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+      values[n - 1] = (two_argument * values[n] + decay) * __ldg(kBoysInvOdd + n - 1);
+#else
+      values[n - 1] = (two_argument * values[n] + decay) * kBoysInvOdd[n - 1];
+#endif
+  }} else {{
 #if defined(__CUDACC__) && defined(__CUDA_ARCH__)
     const double inv_sqrt = rsqrt(argument);
     values[0] = 0.88622692545275801365 * inv_sqrt *
                 (isfinite(argument) ? erf(argument * inv_sqrt) : 1.0);
-    if constexpr (Order > 0) {
+    if constexpr (Order > 0) {{
       const double inv_two_argument = 0.5 * (inv_sqrt * inv_sqrt);
       for (unsigned n = 1; n <= Order; ++n)
         values[n] = ((2 * n - 1) * values[n - 1] - decay) * inv_two_argument;
-    }
+    }}
 #else
     const double root = sqrt(argument);
     values[0] = (0.88622692545275801365 / root) * erf(root);
-    if constexpr (Order > 0) {
+    if constexpr (Order > 0) {{
       const double inv_two_argument = 0.5 / argument;
       for (unsigned n = 1; n <= Order; ++n)
         values[n] = ((2 * n - 1) * values[n - 1] - decay) * inv_two_argument;
-    }
+    }}
 #endif
-  }
-}
+  }}
+}}
 """
-    if maximum_boys_order != 6:
-        source = source.replace(
-            "static_assert(Order <= 6);",
-            f"static_assert(Order <= {maximum_boys_order});",
-        )
     return source
 
 
