@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "core/periodic_cell.hpp"
 #include "dft/grid.hpp"
 #include "dft/hse06_point.hpp"
@@ -2028,7 +2029,7 @@ ComplexEigenResult hermitian_eigen(std::vector<std::complex<double>> a, std::siz
     double max_off = 0.0;
     for (std::size_t p = 0; p < n; ++p) {
       for (std::size_t q = p + 1u; q < n; ++q) {
-        max_off = std::max(max_off, std::abs(a[p * n + q]));
+        (void)core::update_finite_max_abs(max_off, std::abs(a[p * n + q]));
       }
     }
     if (max_off <= kTol) break;

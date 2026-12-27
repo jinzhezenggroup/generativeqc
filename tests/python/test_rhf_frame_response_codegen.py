@@ -117,11 +117,13 @@ def test_reference_audit_counts_both_primal_maps(tmp_path: Path) -> None:
     source = tmp_path / "audit.cpp"
     source.write_text(
         r"""
+#include "core/finite_reductions.hpp"
 #include "maps.hpp"
 #include <iostream>
 #include <span>
 #include <utility>
 #include <vector>
+namespace core = generativeqc::core;
 namespace generativeqc::scf::generated::rhf_frame {
 struct CudaState : Inputs {
   std::size_t o{}, v{}, calls{};

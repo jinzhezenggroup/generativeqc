@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/resource_usage.hpp"
 #include "runtime/web_phase_profile.hpp"
@@ -412,7 +413,7 @@ bool try_prepare_explicit_factor(const DensityFittingThreeCenter& three_center,
       !std::isfinite(occupied->occupation_scale) || occupied->occupation_scale < 0.0)
     return false;
   double max_abs_d = 0.0;
-  for (double value : density) max_abs_d = std::max(max_abs_d, std::abs(value));
+  if (!core::finite_max_abs(density, max_abs_d)) return false;
   // Accept a zero-rank hint only when the density is identically zero; a tiny
   // nonzero density can still produce O(1) exchange when ||B|| is large.
   if (occupied->nocc == 0 || occupied->occupation_scale == 0.0) {
@@ -472,11 +473,12 @@ bool try_factor_psd_density(const DensityFittingThreeCenter& three_center,
                             std::vector<double>* lazy_col_b_norm = nullptr) {
   double max_abs_d = 0.0;
   for (std::size_t i = 0; i < nbf; ++i) {
-    max_abs_d = std::max(max_abs_d, std::abs(density[i * nbf + i]));
+    if (!core::update_finite_max_abs(max_abs_d, density[i * nbf + i])) return false;
     for (std::size_t j = i + 1; j < nbf; ++j) {
       const double a = density[i * nbf + j];
       const double b = density[j * nbf + i];
-      max_abs_d = std::max(max_abs_d, std::max(std::abs(a), std::abs(b)));
+      if (!core::update_finite_max_abs(max_abs_d, a) || !core::update_finite_max_abs(max_abs_d, b))
+        return false;
       if (std::abs(a - b) > 1.0e-13 * std::max({1.0, std::abs(a), std::abs(b)})) return false;
     }
   }
@@ -1806,10 +1808,10 @@ std::vector<double> build_streamed_density_fitting_coulomb(
     double max_delta = 0.0;
     double max_density = 0.0;
     for (std::size_t i = 0; i < matrix_elements; ++i) {
-      max_delta = std::max(max_delta, std::abs(total_density[i] - state.anchor_density[i]));
-      max_density = std::max(max_density, std::abs(total_density[i]));
+      (void)core::update_finite_max_abs(max_delta, total_density[i] - state.anchor_density[i]);
+      (void)core::update_finite_max_abs(max_density, total_density[i]);
     }
-    if (max_delta == 0.0) return state.anchor_coulomb;
+    if (std::isfinite(max_delta) && max_delta == 0.0) return state.anchor_coulomb;
 
     // Tight convergence tail: keep fixed exact anchor (refresh once if chained).
     if (incremental_enabled && max_delta <= kTailAnchorMaxDelta && state.incremental_updates == 0) {
@@ -1885,14 +1887,15 @@ std::vector<double> build_streamed_density_fitting_exchange(const StreamedCoulom
       for (std::size_t j = 0; j < nbf; ++j) {
         const double v = 0.5 * (d_mat[i * nbf + j] + d_mat[j * nbf + i]);
         d_sym[i * nbf + j] = v;
-        d_max = std::max(d_max, std::abs(v));
+        (void)core::update_finite_max_abs(d_max, v);
       }
     }
+    if (!std::isfinite(d_max)) return false;
     if (d_max == 0.0) return true;
 
     const auto eig = tensor::cpu_symmetric_eigen(std::move(d_sym), nbf, df_dense_plan(false));
     double max_eval = 0.0;
-    for (double ev : eig.values) max_eval = std::max(max_eval, std::abs(ev));
+    if (!core::finite_max_abs(eig.values, max_eval)) return false;
     if (max_eval == 0.0) return true;
     const double cutoff = 1.0e-14 * max_eval;
 

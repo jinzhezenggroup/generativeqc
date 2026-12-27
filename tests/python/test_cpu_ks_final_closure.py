@@ -44,11 +44,13 @@ def closure_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "core/finite_reductions.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/web_job_progress.hpp"
 #include "scf/rks_cold_fock.hpp"
 #include "scf/solver/orbital_preview.hpp"
 #include "solver/self_consistent.hpp"
+namespace core = generativeqc::core;
 struct Matrix : std::vector<double> {
  using std::vector<double>::vector;
  std::shared_ptr<int> lifetime;

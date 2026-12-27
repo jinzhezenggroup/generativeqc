@@ -8,6 +8,7 @@
 #include <string_view>
 #include <tuple>
 
+#include "core/finite_reductions.hpp"
 #include "dft/ao_grid.hpp"
 #if GENERATIVEQC_HAS_CUDA
 #include "dft/cosx_ks_model.hpp"
@@ -506,10 +507,10 @@ ScfResult run_uks_impl(
                     canonical_b.vectors, projected_a, projected_b, diagnostic.history)));
             double maximum_change = 0.0;
             for (std::size_t index = 0; index < state.alpha.size(); ++index) {
-              maximum_change =
-                  std::max(maximum_change, std::abs(projected_a[index] - state.alpha[index]));
-              maximum_change =
-                  std::max(maximum_change, std::abs(projected_b[index] - state.beta[index]));
+              (void)core::update_finite_max_abs(maximum_change,
+                                                projected_a[index] - state.alpha[index]);
+              (void)core::update_finite_max_abs(maximum_change,
+                                                projected_b[index] - state.beta[index]);
             }
             const double canonical_tolerance = options.certify_ks_export
                                                    ? residual_gate
@@ -724,8 +725,8 @@ ScfResult run_uks_impl(
                                                  : std::min(1.0e-8, options.density_tolerance);
           double maximum_change = 0.0;
           for (std::size_t index = 0; index < alpha.size(); ++index) {
-            maximum_change = std::max(maximum_change, std::abs(projected_a[index] - alpha[index]));
-            maximum_change = std::max(maximum_change, std::abs(projected_b[index] - beta[index]));
+            (void)core::update_finite_max_abs(maximum_change, projected_a[index] - alpha[index]);
+            (void)core::update_finite_max_abs(maximum_change, projected_b[index] - beta[index]);
           }
           if (ints.overlap.size() == n * n && x.size() == n * n) {
             // Certify canonical density error in the S^{1/2}-orthonormal metric

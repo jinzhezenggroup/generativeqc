@@ -7,6 +7,7 @@
 #include <memory>
 #include <stdexcept>
 
+#include "core/finite_reductions.hpp"
 #include "generated_rhf_frame_response_cuda.cuh"
 #include "hf/df_reference.hpp"
 #include "hf/rhf_frame_response.hpp"
@@ -42,8 +43,8 @@ bool finite(std::span<const double> values) {
   return std::all_of(values.begin(), values.end(), [](double x) { return std::isfinite(x); });
 }
 double maximum(std::span<const double> values) {
-  double out = 0;
-  for (double x : values) out = std::max(out, std::abs(x));
+  double out = 0.0;
+  (void)core::finite_max_abs(values, out);
   return out;
 }
 void require(bool ok, const char* reason) {
@@ -425,11 +426,11 @@ class Owner {
     finish();
     stats.contraction_terms =
         checked_add(stats.contraction_terms, maps::primal_contraction_terms(o, v));
-    double residual = 0;
+    double residual = 0.0;
     for (std::size_t i = 0; i < nn; ++i) {
-      residual = std::max(residual, std::abs(d[i] - ref.density[i]));
-      residual = std::max(residual,
-                          std::abs(fm[i] - (i / n == i % n ? ref.orbital_energies[i / n] : 0.0)));
+      (void)core::update_finite_max_abs(residual, d[i] - ref.density[i]);
+      (void)core::update_finite_max_abs(
+          residual, fm[i] - (i / n == i % n ? ref.orbital_energies[i / n] : 0.0));
     }
     state.fock_ao = reference_overlap;
     begin();
@@ -439,13 +440,13 @@ class Owner {
         checked_add(stats.contraction_terms, maps::primal_contraction_terms(o, v));
     state.fock_ao = f;
     for (std::size_t i = 0; i < nn; ++i)
-      residual = std::max(residual, std::abs(overlap[i] - (i / n == i % n ? 1.0 : 0.0)));
+      (void)core::update_finite_max_abs(residual, overlap[i] - (i / n == i % n ? 1.0 : 0.0));
     begin();
     potential(density, df);
     auto g = download(df, nn);
     finish();
     for (std::size_t i = 0; i < nn; ++i)
-      residual = std::max(residual, std::abs(ref.fock[i] - ref.hcore[i] - g[i]));
+      (void)core::update_finite_max_abs(residual, ref.fock[i] - ref.hcore[i] - g[i]);
     stats.reference_residual = residual;
     require(residual <= kReferenceTolerance,
             "RHF response reference is inconsistent with its requested physical operator");
@@ -844,12 +845,11 @@ static RHFFrameResponseResult rhf_frame_response_cuda_attempt(
     // eliminates frozen-active stationarity exactly while propagating A[D_oo^rel]
     // into orbital_rhs and the Pulay/nuclear weights on the re-evaluation pass.
     const double stationarity_tol = options.convergence.stationarity(kStationarityTolerance);
-    double initial_same_space = 0;
+    double initial_same_space = 0.0;
     for (std::size_t p = 0; p < n; ++p)
       for (std::size_t q = 0; q < n; ++q)
         if ((p < o) == (q < o))
-          initial_same_space =
-              std::max(initial_same_space, std::abs(result.stationarity[p * n + q]));
+          (void)core::update_finite_max_abs(initial_same_space, result.stationarity[p * n + q]);
     if (initial_same_space > stationarity_tol) {
       bool updated_same_space = false;
       for (const auto& bounds :
@@ -874,11 +874,11 @@ static RHFFrameResponseResult rhf_frame_response_cuda_attempt(
         result.weights_seconds += seconds(phase);
       }
     }
-    double same_space = 0;
+    double same_space = 0.0;
     for (std::size_t p = 0; p < n; ++p)
       for (std::size_t q = 0; q < n; ++q)
         if ((p < o) == (q < o))
-          same_space = std::max(same_space, std::abs(result.stationarity[p * n + q]));
+          (void)core::update_finite_max_abs(same_space, result.stationarity[p * n + q]);
     require(same_space <= stationarity_tol, "RHF same-space source stationarity failed");
     std::vector<double> diagonal(o * v);
     for (std::size_t i = 0; i < o; ++i)
