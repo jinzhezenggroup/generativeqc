@@ -418,8 +418,8 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
   std::vector<double> per_resp_matrix;
   if (has_ext_per) {
     const auto nat_sz = static_cast<std::size_t>(atom_count);
-    per_shifts = ext->periodic_mm_shift.empty() ? std::vector<double>(nat_sz, 0.0)
-                                                : ext->periodic_mm_shift;
+    per_shifts =
+        ext->periodic_mm_shift.empty() ? std::vector<double>(nat_sz, 0.0) : ext->periodic_mm_shift;
     per_resp_matrix = ext->periodic_image_response.empty()
                           ? std::vector<double>(nat_sz * nat_sz, 0.0)
                           : ext->periodic_image_response;

@@ -191,7 +191,8 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
     request.multiplicity = multiplicity_;
     request.compute_forces = compute_forces;
     request.compute_atomic_charges = has_qmmm;
-    request.compute_point_charge_forces = compute_forces && external_electrostatics_.has_point_charges();
+    request.compute_point_charge_forces =
+        compute_forces && external_electrostatics_.has_point_charges();
     request.compute_stress = compute_stress;
     request.maximum_iterations = static_cast<std::int32_t>(maximum_iterations_);
     request.mixer_history = static_cast<std::int32_t>(mixer_history_);
