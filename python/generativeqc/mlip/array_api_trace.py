@@ -152,39 +152,41 @@ class _IntExprMixin:
         return math.prod(self.shape)
 
     def _ns(self) -> ArrayApiTracer:
-        return typing.cast("ArrayApiTracer", self.__array_namespace__())
+        return typing.cast(
+            "ArrayApiTracer", typing.cast("typing.Any", self).__array_namespace__()
+        )
 
-    def __getitem__(self, key: object) -> object:
+    def __getitem__(self, key: object) -> typing.Any:
         return self._ns()._int_getitem(self, key)
 
-    def __mul__(self, other: object) -> object:
+    def __mul__(self, other: object) -> typing.Any:
         return self._ns().multiply(self, other)
 
-    def __rmul__(self, other: object) -> object:
+    def __rmul__(self, other: object) -> typing.Any:
         return self._ns().multiply(other, self)
 
-    def __add__(self, other: object) -> object:
+    def __add__(self, other: object) -> typing.Any:
         return self._ns().add(self, other)
 
-    def __radd__(self, other: object) -> object:
+    def __radd__(self, other: object) -> typing.Any:
         return self._ns().add(other, self)
 
-    def __eq__(self, other: object) -> object:  # type: ignore[override]
+    def __eq__(self, other: object) -> typing.Any:
         return self._ns().equal(self, other)
 
-    def __ne__(self, other: object) -> object:  # type: ignore[override]
+    def __ne__(self, other: object) -> typing.Any:
         return self._ns().not_equal(self, other)
 
-    def __lt__(self, other: object) -> object:
+    def __lt__(self, other: object) -> typing.Any:
         return self._ns().less(self, other)
 
-    def __le__(self, other: object) -> object:
+    def __le__(self, other: object) -> typing.Any:
         return self._ns().less_equal(self, other)
 
-    def __gt__(self, other: object) -> object:
+    def __gt__(self, other: object) -> typing.Any:
         return self._ns().greater(self, other)
 
-    def __ge__(self, other: object) -> object:
+    def __ge__(self, other: object) -> typing.Any:
         return self._ns().greater_equal(self, other)
 
 
@@ -298,7 +300,9 @@ class _DeferredBoolAsInt:
         return self.mask.size
 
     def __array_namespace__(self, *, api_version: str | None = None) -> object:
-        return self.mask.__array_namespace__(api_version=api_version)
+        return typing.cast("typing.Any", self.mask).__array_namespace__(
+            api_version=api_version
+        )
 
 
 @dataclass(frozen=True, eq=False)
@@ -563,7 +567,7 @@ class ArrayApiTracer:
         dtype: object = None,
         device: object = None,
         copy: builtins.bool | None = None,
-    ) -> SymbolicArray | _DeferredIntGather | _DeferredPairIndex:
+    ) -> typing.Any:
         del device, copy
         if isinstance(
             obj,
@@ -662,7 +666,7 @@ class ArrayApiTracer:
         *,
         copy: builtins.bool = True,
         device: object = None,
-    ) -> SymbolicArray | _DeferredIntGather | _DeferredPairIndex:
+    ) -> typing.Any:
         del device
         target = _norm_dtype(dtype)
         if isinstance(x, _DeferredBoolAsInt):
@@ -943,7 +947,7 @@ class ArrayApiTracer:
             return self.reshape(mi, x.shape) if mi is not None else None
         if isinstance(x, _DeferredIntSlice):
             m = self._int_valid_mask(x.base)
-            return typing.cast("SymbolicArray", m[x.key]) if m is not None else None
+            return typing.cast("typing.Any", m)[x.key] if m is not None else None
         if isinstance(x, _DeferredIntTile):
             m = self._int_valid_mask(x.base)
             return self.tile(m, x.reps) if m is not None else None
@@ -1081,7 +1085,7 @@ class ArrayApiTracer:
             f"unsupported int64 comparison {op!r} against {c2} without registered value_bound or valid_mask"
         )
 
-    def add(self, x1: object, x2: object, /) -> SymbolicArray | _DeferredPairIndex:
+    def add(self, x1: object, x2: object, /) -> typing.Any:
         if (
             isinstance(x1, _DeferredPairIndex)
             and x1.j_idx is None
@@ -1103,7 +1107,7 @@ class ArrayApiTracer:
     def subtract(self, x1: object, x2: object, /) -> SymbolicArray:
         return self._binary(ns.subtract, x1, x2)
 
-    def multiply(self, x1: object, x2: object, /) -> object:
+    def multiply(self, x1: object, x2: object, /) -> typing.Any:
         if _is_int64_like(x1) and (
             isinstance(x2, _DeferredBoolAsInt)
             or (isinstance(x2, SymbolicArray) and x2.dtype == "bool")
@@ -1277,7 +1281,7 @@ class ArrayApiTracer:
     def isfinite(self, x: object, /) -> SymbolicArray:
         return self.logical_not(self.isinf(x))
 
-    def where(self, condition: object, x1: object, x2: object, /) -> object:
+    def where(self, condition: object, x1: object, x2: object, /) -> typing.Any:
         cond = self._as_vibe(condition)
         if _is_int64_like(x1):
             c2 = self._const_int_scalar(x2)
@@ -1418,7 +1422,7 @@ class ArrayApiTracer:
 
     def reshape(
         self, x: object, /, shape: tuple[int, ...], *, copy: builtins.bool | None = None
-    ) -> object:
+    ) -> typing.Any:
         del copy
         if isinstance(x, _DeferredIntMasked):
             target = ns._reshape_shape(tuple(int(d) for d in shape), x.size)
@@ -1482,7 +1486,7 @@ class ArrayApiTracer:
             )
         return ns.broadcast_to(val, target)
 
-    def tile(self, x: object, reps: int | typing.Sequence[int], /) -> object:
+    def tile(self, x: object, reps: int | typing.Sequence[int], /) -> typing.Any:
         rep_tuple = (
             (int(reps),) if isinstance(reps, int) else tuple(int(r) for r in reps)
         )
@@ -1497,7 +1501,7 @@ class ArrayApiTracer:
             if len(rep_tuple) > len(cur_shp):
                 pad = (1,) * (len(rep_tuple) - len(cur_shp))
                 cur_x = self.reshape(cur_x, pad + tuple(int(d) for d in cur_shp))
-                cur_shp = typing.cast("typing.Any", cur_x).shape
+                cur_shp = cur_x.shape
             elif len(rep_tuple) < len(cur_shp):
                 rep_tuple = (1,) * (len(cur_shp) - len(rep_tuple)) + rep_tuple
             out_shape = tuple(
@@ -1598,7 +1602,7 @@ class ArrayApiTracer:
         n = int(v.shape[ax])
         out: list[SymbolicArray] = []
         for idx in range(n):
-            sl = [slice(None)] * ndim
+            sl: list[slice | int] = [slice(None)] * ndim
             sl[ax] = idx
             out.append(v[tuple(sl)])
         return tuple(out)
@@ -1736,7 +1740,9 @@ class ArrayApiTracer:
     ) -> SymbolicArray:
         return ns.min(self._as_vibe(x), axis=axis, keepdims=keepdims)
 
-    def take(self, x: object, indices: object, /, *, axis: int | None = None) -> object:
+    def take(
+        self, x: object, indices: object, /, *, axis: int | None = None
+    ) -> typing.Any:
         # Unwrap _DeferredIntMasked before gathering (runtime indices are pre-clamped valid).
         if isinstance(indices, _DeferredIntMasked):
             return self.take(x, indices.base, axis=axis)
@@ -3009,7 +3015,11 @@ def auto_tabulate_1d_radial_subgraphs(
     concat_out = (
         flat_parts[0]
         if len(flat_parts) == 1
-        else tensor_ir.concat(tuple(flat_parts), axis=1)
+        else tensor_ir.concat(
+            tuple(flat_parts),
+            axis=1,
+            index=Index("axis_1", ns._generic_space(sum(part_widths))),
+        )
     )
     sub_primal = optimize(Program({"y": concat_out}))
     try:
