@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import math
 import time
 import typing
 from contextlib import suppress
@@ -819,33 +818,96 @@ class NativeGqcRxn3cSrbSecondOrder:
     ) -> None:
         started = time.perf_counter()
         checked_size(max_workspace_bytes, "GQC-Rxn-3c 1-SRB workspace budget")
-        numbers = np.asarray(tuple(elements), dtype=np.int32)
-        if numbers.ndim != 1 or numbers.size == 0:
+        numbers = np.asarray(tuple(elements))
+        if numbers.ndim != 1 or numbers.dtype.kind not in "iu" or numbers.size == 0:
             raise ValueError("1-SRB elements must be a nonempty 1D integer sequence")
-        positions_raw = np.asarray(coordinates, dtype=np.float64)
+        positions_raw = np.asarray(coordinates)
         if (
             positions_raw.ndim != 2
             or positions_raw.shape != (numbers.size, 3)
+            or np.iscomplexobj(positions_raw)
             or not np.isfinite(positions_raw).all()
         ):
             raise ValueError("1-SRB coordinates must be finite real [atom,3] data")
         positions = immutable(np.ascontiguousarray(positions_raw, dtype=np.float64))
-        self._numbers = numbers
+        base_reserve = 4 * positions.nbytes
+        if base_reserve >= max_workspace_bytes:
+            raise MemoryError("1-SRB coordinate/response workspace exceeds budget")
+        numbers_i32 = np.array(numbers, dtype=np.int32, copy=True, order="C")
+        numbers_i32.setflags(write=False)
+        self._numbers = numbers_i32
         self._positions = positions
         self._z_val = np.asarray(
-            [self._valence_electron_count(int(z)) for z in numbers], dtype=np.float64
-        )
-        self._rcov = np.asarray(
-            [self._COVALENT_RADIUS_ANG[int(z)] * self._ANG_TO_BOHR for z in numbers],
+            [self._valence_electron_count(int(z)) for z in numbers_i32],
             dtype=np.float64,
         )
-        self._pair_count = int(numbers.size * (numbers.size - 1) // 2)
-        self._reserved_bytes = 4 * positions.nbytes
-        self._scalar_work_per_hvp = max(1, int(numbers.size * numbers.size))
+        self._rcov = np.asarray(
+            [
+                self._COVALENT_RADIUS_ANG[int(z)] * self._ANG_TO_BOHR
+                for z in numbers_i32
+            ],
+            dtype=np.float64,
+        )
+        self._pair_count = int(numbers_i32.size * (numbers_i32.size - 1) // 2)
+        self._max_workspace_bytes = max_workspace_bytes
+        self._scalar_work_per_hvp = max(1, int(numbers_i32.size * numbers_i32.size))
+
+        # Precompute geometry-dependent pair coefficients once when the pair
+        # cache fits within the workspace budget; otherwise fall back to an
+        # O(N)-memory vectorized row sweep in hvp().
+        self._pair_cache: (
+            tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None
+        ) = None
+        estimated_cache_bytes = self._pair_count * 96
+        if (
+            self._pair_count > 0
+            and estimated_cache_bytes < max_workspace_bytes - base_reserve
+        ):
+            idx_a, idx_b = np.triu_indices(int(numbers_i32.size), k=1)
+            d = positions[idx_a] - positions[idx_b]
+            r2 = np.einsum("ij,ij->i", d, d)
+            if np.any(r2 < 1.0e-18):
+                raise ValueError("1-SRB encountered coincident atoms")
+            r = np.sqrt(r2)
+            r0 = self._rcov[idx_a] + self._rcov[idx_b]
+            u = r / r0
+            sqrt_u = np.sqrt(u)
+            arg = -self._ETA * u * sqrt_u
+            active = arg >= -700.0
+            if np.any(active):
+                idx_a = np.ascontiguousarray(idx_a[active], dtype=np.int32)
+                idx_b = np.ascontiguousarray(idx_b[active], dtype=np.int32)
+                d_act = np.ascontiguousarray(d[active], dtype=np.float64)
+                inv_r = 1.0 / r[active]
+                r0_act = r0[active]
+                sqrt_u_act = sqrt_u[active]
+                e_m = (
+                    -self._WEIGHT
+                    * (self._z_val[idx_a] * self._z_val[idx_b])
+                    * np.exp(arg[active])
+                )
+                k_m = (1.5 * self._ETA * sqrt_u_act) / r0_act
+                de_m = -e_m * k_m
+                d2e_m = de_m * (0.5 * inv_r - k_m)
+                c1 = de_m * inv_r
+                c2 = (d2e_m - c1) * inv_r * inv_r
+                self._pair_cache = (idx_a, idx_b, d_act, c1, c2)
+            else:
+                empty_i = np.empty(0, dtype=np.int32)
+                empty_d = np.empty((0, 3), dtype=np.float64)
+                empty_f = np.empty(0, dtype=np.float64)
+                self._pair_cache = (empty_i, empty_i, empty_d, empty_f, empty_f)
+
+        cache_bytes = (
+            sum(arr.nbytes for arr in self._pair_cache)
+            if self._pair_cache is not None
+            else 0
+        )
+        self._reserved_bytes = base_reserve + cache_bytes
         self.identity = canonical_hash(
             {
                 "kind": "gqc-rxn3c-srb-second-order/v1.3",
-                "elements": numbers.tolist(),
+                "elements": numbers_i32.tolist(),
                 "coordinates": positions.tolist(),
             }
         )
@@ -853,41 +915,61 @@ class NativeGqcRxn3cSrbSecondOrder:
 
     def hvp(self, direction: object) -> D3HVPResult:
         started = time.perf_counter()
-        vec = np.asarray(direction, dtype=np.float64)
-        if vec.shape != self._positions.shape or not np.isfinite(vec).all():
+        vec_raw = np.asarray(direction)
+        if (
+            vec_raw.shape != self._positions.shape
+            or np.iscomplexobj(vec_raw)
+            or not np.isfinite(vec_raw).all()
+        ):
             raise ValueError("1-SRB direction must be finite real [atom,3] data")
+        vec = np.ascontiguousarray(vec_raw, dtype=np.float64)
         n = int(self._numbers.size)
         out = np.zeros((n, 3), dtype=np.float64)
-        for a in range(n):
-            rcov_a = self._rcov[a]
-            za = self._z_val[a]
-            for b in range(a + 1, n):
-                d = self._positions[a] - self._positions[b]
-                r2 = float(np.dot(d, d))
-                if r2 < 1.0e-18:
+        if self._pair_cache is not None:
+            idx_a, idx_b, d_act, c1, c2 = self._pair_cache
+            if idx_a.size > 0:
+                dv = vec[idx_a] - vec[idx_b]
+                dot = np.einsum("ij,ij->i", d_act, dv)
+                contrib = c1[:, None] * dv + (c2 * dot)[:, None] * d_act
+                np.add.at(out, idx_a, contrib)
+                np.add.at(out, idx_b, -contrib)
+        else:
+            for a in range(n - 1):
+                d = self._positions[a] - self._positions[a + 1 :]
+                r2 = np.einsum("ij,ij->i", d, d)
+                if np.any(r2 < 1.0e-18):
                     raise ValueError("1-SRB encountered coincident atoms")
-                r = math.sqrt(r2)
-                inv_r = 1.0 / r
-                r0 = rcov_a + self._rcov[b]
+                r = np.sqrt(r2)
+                r0 = self._rcov[a] + self._rcov[a + 1 :]
                 u = r / r0
-                sqrt_u = math.sqrt(u)
+                sqrt_u = np.sqrt(u)
                 arg = -self._ETA * u * sqrt_u
-                if arg < -700.0:
+                active = arg >= -700.0
+                if not np.any(active):
                     continue
-                e_m = -self._WEIGHT * (za * self._z_val[b]) * math.exp(arg)
-                k_m = (1.5 * self._ETA * sqrt_u) / r0
+                d_act = d[active]
+                inv_r = 1.0 / r[active]
+                r0_act = r0[active]
+                sqrt_u_act = sqrt_u[active]
+                e_m = (
+                    -self._WEIGHT
+                    * (self._z_val[a] * self._z_val[a + 1 :][active])
+                    * np.exp(arg[active])
+                )
+                k_m = (1.5 * self._ETA * sqrt_u_act) / r0_act
                 de_m = -e_m * k_m
                 d2e_m = de_m * (0.5 * inv_r - k_m)
                 c1 = de_m * inv_r
                 c2 = (d2e_m - c1) * inv_r * inv_r
-                dv = vec[a] - vec[b]
-                contrib = c1 * dv + (c2 * float(np.dot(d, dv))) * d
-                out[a] += contrib
-                out[b] -= contrib
+                dv = vec[a] - vec[a + 1 :][active]
+                dot = np.einsum("ij,ij->i", d_act, dv)
+                contrib = c1[:, None] * dv + (c2 * dot)[:, None] * d_act
+                out[a] += np.sum(contrib, axis=0)
+                out[a + 1 :][active] -= contrib
         return D3HVPResult(
-            immutable(np.ascontiguousarray(vec, dtype=np.float64)),
+            immutable(vec),
             immutable(out),
-            canonical_hash({"source": self.identity, "kind": "hvp"}),
+            canonical_hash({"source": self.identity, "direction": vec.tolist()}),
             MappingProxyType(
                 {
                     "workspace_bytes": self._reserved_bytes,
