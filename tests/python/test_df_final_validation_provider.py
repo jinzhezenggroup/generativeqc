@@ -51,8 +51,10 @@ using cudaError_t = int;
 enum cudaDataType { CUDA_R_32F = 0 };
 enum cudaStreamCaptureStatus { cudaStreamCaptureStatusNone = 0 };
 enum cudaMemcpyKind { cudaMemcpyHostToDevice, cudaMemcpyDeviceToHost };
-constexpr int cudaSuccess=0, cudaErrorMemoryAllocation=2;
+constexpr int cudaSuccess=0, cudaErrorMemoryAllocation=2, cudaErrorInvalidDevice=101;
+cudaError_t cudaGetDevice(int*);
 cudaError_t cudaSetDevice(int);
+cudaError_t cudaGetLastError();
 cudaError_t cudaStreamIsCapturing(cudaStream_t, cudaStreamCaptureStatus*);
 cudaError_t cudaStreamSynchronize(cudaStream_t);
 cudaError_t cudaMemsetAsync(void*, int, std::size_t, cudaStream_t);
@@ -111,6 +113,12 @@ cudaError_t cudaMemsetAsync(void* p, int v, std::size_t bytes, cudaStream_t s) {
   std::memset(p, v, bytes); return cudaSuccess;
 }
 const char* cudaGetErrorString(cudaError_t) { return "injected CUDA error"; }
+cudaError_t cudaGetDevice(int* device) {
+  if (device) *device = 0;
+  return cudaSuccess;
+}
+cudaError_t cudaSetDevice(int) { return cudaSuccess; }
+cudaError_t cudaGetLastError() { return cudaSuccess; }
 namespace generativeqc::runtime::cuda_trace {
 void trace_counter(const char*, std::uint64_t) noexcept {}
 }
