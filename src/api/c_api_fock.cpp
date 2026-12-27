@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -17,6 +18,7 @@
 #if GENERATIVEQC_HAS_CUDA
 #include <cuda_runtime_api.h>
 
+#include "runtime/cuda_resources.cuh"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda_direct_jk_device.hpp"
 #include "tensor/cuda_dense_operations.hpp"
@@ -449,7 +451,7 @@ generativeqc_status resident_guard(generativeqc_rhf_response_resident* owner, Fu
   if (!owner) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   owner->detail.clear();
   try {
-    resident_cuda(cudaSetDevice(owner->device_id));
+    generativeqc::runtime::CudaDeviceScope device_scope(owner->device_id, resident_cuda);
     function();
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
@@ -556,7 +558,7 @@ static generativeqc_status create_response_resident(
     for (std::size_t i = 0; i < o; ++i) energy_occ[i * o + i] = orbital_energies[i];
     for (std::size_t a = 0; a < v; ++a) energy_virt[a * v + a] = orbital_energies[o + a];
 
-    resident_cuda(cudaSetDevice(owner->device_id));
+    generativeqc::runtime::CudaDeviceScope device_scope(owner->device_id, resident_cuda);
     resident_blas(owner->operations.create());
     try {
       resident_blas(owner->operations.bind(owner->stream));
@@ -677,7 +679,8 @@ extern "C" void generativeqc_rhf_response_resident_destroy(
     generativeqc_rhf_response_resident* owner) {
   if (!owner) return;
 #if GENERATIVEQC_HAS_CUDA
-  if (owner->device_id >= 0) (void)cudaSetDevice(owner->device_id);
+  std::optional<generativeqc::runtime::CudaDeviceScope> device_scope;
+  if (owner->device_id >= 0) device_scope.emplace(owner->device_id, std::nothrow);
   if (owner->stream) (void)cudaStreamSynchronize(owner->stream);
   if (owner->allocation) (void)generativeqc::runtime::resource_cuda_free(owner->allocation);
   if (owner->operations) (void)owner->operations.close();
@@ -943,10 +946,12 @@ extern "C" generativeqc_status generativeqc_rhf_response_resident_apply(
     ++owner->blas_calls;
 
     int numerical_error = 0;
+    generativeqc::runtime::CudaStreamDrainGuard drain(owner->stream, true);
     resident_cuda(cudaMemcpyAsync(&numerical_error, owner->numerical_error, sizeof(int),
                                   cudaMemcpyDeviceToHost, owner->stream));
     owner->d2h_bytes += sizeof(int);
     resident_sync(owner);
+    drain.disarm();
     if (numerical_error) throw std::runtime_error("nonfinite resident RHF direct J/K action");
     ++owner->operator_actions;
   });
@@ -1057,10 +1062,12 @@ extern "C" generativeqc_status generativeqc_rhf_response_resident_reconstruct_v1
           owner->operations.copy(static_cast<int>(matrix), owner->exchange, 1, owner->coulomb, 1));
       ++owner->blas_calls;
       int numerical_error = 0;
+      generativeqc::runtime::CudaStreamDrainGuard drain(owner->stream, true);
       resident_cuda(cudaMemcpyAsync(&numerical_error, owner->numerical_error, sizeof(int),
                                     cudaMemcpyDeviceToHost, owner->stream));
       owner->d2h_bytes += sizeof(int);
       resident_sync(owner);
+      drain.disarm();
       if (numerical_error) throw std::runtime_error("nonfinite resident RHF reconstruction J/K");
       owner->reconstruction_ready = true;
     } catch (...) {
@@ -1140,7 +1147,7 @@ generativeqc_status uhf_resident_guard(generativeqc_uhf_response_resident* owner
   if (!owner) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   owner->detail.clear();
   try {
-    resident_cuda(cudaSetDevice(owner->device_id));
+    generativeqc::runtime::CudaDeviceScope device_scope(owner->device_id, resident_cuda);
     function();
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
@@ -1230,7 +1237,7 @@ extern "C" generativeqc_status generativeqc_uhf_response_resident_create(
     owner->alpha_offset = 0;
     owner->beta_offset = alpha_dim;
     owner->allocation_bytes = bytes;
-    resident_cuda(cudaSetDevice(owner->device_id));
+    generativeqc::runtime::CudaDeviceScope device_scope(owner->device_id, resident_cuda);
     // Staging must outlive the inner catch: any later upload or sync may fail
     // while earlier asynchronous copies still borrow these host buffers.
     std::vector<double> alpha_column_major(matrix), beta_column_major(matrix);
@@ -1337,7 +1344,8 @@ extern "C" void generativeqc_uhf_response_resident_destroy(
     generativeqc_uhf_response_resident* owner) {
   if (!owner) return;
 #if GENERATIVEQC_HAS_CUDA
-  if (owner->device_id >= 0) (void)cudaSetDevice(owner->device_id);
+  std::optional<generativeqc::runtime::CudaDeviceScope> device_scope;
+  if (owner->device_id >= 0) device_scope.emplace(owner->device_id, std::nothrow);
   if (owner->stream) (void)cudaStreamSynchronize(owner->stream);
   if (owner->allocation) (void)generativeqc::runtime::resource_cuda_free(owner->allocation);
   if (owner->operations) (void)owner->operations.close();
@@ -1646,10 +1654,12 @@ extern "C" generativeqc_status generativeqc_uhf_response_resident_apply(
       ++owner->blas_calls;
     }
     int numerical_error = 0;
+    generativeqc::runtime::CudaStreamDrainGuard drain(owner->stream, true);
     resident_cuda(cudaMemcpyAsync(&numerical_error, owner->numerical_error, sizeof(int),
                                   cudaMemcpyDeviceToHost, owner->stream));
     owner->d2h_bytes += sizeof(int);
     uhf_resident_sync(owner);
+    drain.disarm();
     if (numerical_error) throw std::runtime_error("nonfinite resident UHF direct J/K action");
     ++owner->operator_actions;
   });

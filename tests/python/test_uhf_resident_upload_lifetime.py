@@ -87,6 +87,9 @@ int cudaStreamSynchronize(int) {
   return 0;
 }
 namespace generativeqc::runtime {
+struct CudaDeviceScope {
+  CudaDeviceScope(int device, void (*check)(int)) { check(cudaSetDevice(device)); }
+};
 int resource_cuda_malloc(void** p,std::size_t n) {
   *p=std::malloc(n); if(!*p) return 4; ++allocations; return 0;
 }
