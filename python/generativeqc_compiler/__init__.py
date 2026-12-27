@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import types
+    from collections.abc import Sequence
 
 _DELEGATED_SUBPACKAGES = ("tensor", "array_api")
 _LOCAL_COMMON_MODULES = frozenset(
@@ -76,8 +77,8 @@ class _IsolatedGenerativeCompilerFinder(importlib.abc.MetaPathFinder):
     def find_spec(
         self,
         fullname: str,
-        path: object = None,
-        target: object = None,
+        path: Sequence[str] | None = None,
+        target: types.ModuleType | None = None,
     ) -> importlib.machinery.ModuleSpec | None:
         if fullname != "generative_compiler" and not fullname.startswith(
             "generative_compiler."
@@ -116,8 +117,8 @@ class _GenerativeCompilerAliasFinder(importlib.abc.MetaPathFinder):
     def find_spec(
         self,
         fullname: str,
-        path: object = None,
-        target: object = None,
+        path: Sequence[str] | None = None,
+        target: types.ModuleType | None = None,
     ) -> importlib.machinery.ModuleSpec | None:
         prefix = "generativeqc_compiler."
         if not fullname.startswith(prefix):
