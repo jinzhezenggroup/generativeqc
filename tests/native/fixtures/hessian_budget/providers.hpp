@@ -437,6 +437,7 @@ STUB_PROVIDER(CudaKsWb97mvEcpNuclear, integrals::CudaEcpNuclearOptions,
               integrals::CudaEcpNuclearWork, 1100, stub::Provider::ecp, const&)
 #undef STUB_PROVIDER
 integrals::CudaDfNuclearShape CudaKsWb97mvDfNuclear::shape() const noexcept { return {}; }
+bool CudaKsWb97mvDfNuclear::supports_fixed_weights() const noexcept { return false; }
 std::size_t CudaKsWb97mvEcpNuclear::mandatory_workspace(const core::System&,
                                                         const CudaWb97mvGridShape&,
                                                         integrals::CudaEcpNuclearOptions) {

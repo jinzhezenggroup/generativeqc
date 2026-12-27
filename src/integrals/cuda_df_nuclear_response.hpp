@@ -125,11 +125,12 @@ class CudaDfNuclearResponse {
   cudaError_t contract(const double* direction, const CudaDfNuclearWeights& weights,
                        const CudaDfNuclearVectors& output, cudaStream_t stream) noexcept;
   /** Fixed three-center and metric cotangents, with no gradient publication.
-   * Admitted only for the batched s/p source. A matched unit-direction tape
-   * skips projection of groups not incident to the moving atom. */
+   * Admitted for batched s/p and general DF sources. A matched unit-direction
+   * pass skips groups not incident to the moving atom. */
   cudaError_t contract_fixed_weights(const double* direction, const double* three_center,
                                      const double* metric, double* hvp,
                                      cudaStream_t stream) noexcept;
+  bool supports_fixed_weights() const noexcept;
   const CudaDfNuclearWork& work() const noexcept;
 
  private:
