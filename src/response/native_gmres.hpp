@@ -72,7 +72,30 @@ struct GmresOptions {
   bool collect_history{};
   bool collect_basis{};
   bool collect_timing{};
+
+  /** Bind an explicit caller memory budget so workspace admission never silently
+   * falls back to the 64 MiB default cap.
+   */
+  constexpr GmresOptions& with_budget(std::size_t budget_bytes) noexcept {
+    max_workspace_bytes = budget_bytes;
+    return *this;
+  }
 };
+
+/** Construct GmresOptions bound to an explicit caller workspace budget. */
+[[nodiscard]] constexpr GmresOptions gmres_options_for_budget(std::size_t max_workspace_bytes,
+                                                              double relative_tolerance = 1e-10,
+                                                              double absolute_tolerance = 0.0,
+                                                              std::size_t max_iterations = 200,
+                                                              std::size_t restart = 30) noexcept {
+  GmresOptions options{};
+  options.relative_tolerance = relative_tolerance;
+  options.absolute_tolerance = absolute_tolerance;
+  options.restart = restart;
+  options.max_iterations = max_iterations;
+  options.max_workspace_bytes = max_workspace_bytes;
+  return options;
+}
 
 struct GmresPlan {
   std::size_t dimension{};
