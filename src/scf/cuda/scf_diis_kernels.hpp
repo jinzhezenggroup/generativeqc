@@ -113,4 +113,12 @@ void launch_update_diis_cached_gram(
     std::uint32_t* history_count, std::uint32_t* history_head, double* effective_fock,
     double* gram_cache, bool normalize_metric = false, tensor::RingGramWork* work = nullptr);
 
+/** Form out[b, i, j] = in[b, i, j] - in[b, j, i] for batched square matrices
+ * with optional distinct input/output per-matrix strides. */
+void launch_antisymmetrize_matrix_batches_kernel(cudaStream_t stream, std::int32_t batch_size,
+                                                 std::int32_t matrices_per_system, std::int32_t nbf,
+                                                 const double* input, std::size_t input_stride,
+                                                 const std::uint8_t* active, double* output,
+                                                 std::size_t output_stride);
+
 }  // namespace generativeqc::scf::cuda_execution

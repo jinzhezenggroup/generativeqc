@@ -924,11 +924,17 @@ static int grid_cuda_prepare_ao_map_device_impl(void* pointer, const double* poi
       cuda_check(cudaGetLastError());
     }
     int failure = 0;
-    cuda_check(cudaMemcpyAsync(owner->offsets.data(), owner->offsets_device.get(), offset_bytes,
-                               cudaMemcpyDeviceToHost, ctx.stream));
-    cuda_check(
-        cudaMemcpyAsync(&failure, ctx.error, sizeof(int), cudaMemcpyDeviceToHost, ctx.stream));
-    cuda_check(cudaStreamSynchronize(ctx.stream));
+    try {
+      cuda_check(cudaMemcpyAsync(owner->offsets.data(), owner->offsets_device.get(), offset_bytes,
+                                 cudaMemcpyDeviceToHost, ctx.stream));
+      cuda_check(
+          cudaMemcpyAsync(&failure, ctx.error, sizeof(int), cudaMemcpyDeviceToHost, ctx.stream));
+      cuda_check(cudaStreamSynchronize(ctx.stream));
+    } catch (...) {
+      // Drain async D2H targeting `owner->offsets` and stack-local `failure` before unwinding.
+      (void)cudaStreamSynchronize(ctx.stream);
+      throw;
+    }
     info[5] = add(offset_bytes, sizeof(int));
     info[7] = exact ? 0 : mul(mul(tiles, p.nao), p.jets);
     if (failure) throw std::runtime_error("nonfinite resident AO map points");
@@ -944,16 +950,22 @@ static int grid_cuda_prepare_ao_map_device_impl(void* pointer, const double* poi
     if (add(staging, index_bytes) > budget) return;
     info[2] = add(staging, index_bytes);
     owner->indices.allocate(ctx.device, index_bytes / sizeof(size_t), ctx.stream);
-    cuda_check(cudaMemcpyAsync(owner->offsets_device.get(), owner->offsets.data(), offset_bytes,
-                               cudaMemcpyHostToDevice, ctx.stream));
-    if (exact)
-      owner->masks = std::move(masks);
-    else {
-      ao_region_compact_kernel<<<blocks(tiles, 1), 128, 0, ctx.stream>>>(
-          masks.get(), words, tiles, owner->offsets_device.get(), owner->indices.get());
-      cuda_check(cudaGetLastError());
+    try {
+      cuda_check(cudaMemcpyAsync(owner->offsets_device.get(), owner->offsets.data(), offset_bytes,
+                                 cudaMemcpyHostToDevice, ctx.stream));
+      if (exact)
+        owner->masks = std::move(masks);
+      else {
+        ao_region_compact_kernel<<<blocks(tiles, 1), 128, 0, ctx.stream>>>(
+            masks.get(), words, tiles, owner->offsets_device.get(), owner->indices.get());
+        cuda_check(cudaGetLastError());
+      }
+      cuda_check(cudaStreamSynchronize(ctx.stream));
+    } catch (...) {
+      // Drain async H2D/compaction referencing `owner->offsets` and `masks` before unwinding.
+      (void)cudaStreamSynchronize(ctx.stream);
+      throw;
     }
-    cuda_check(cudaStreamSynchronize(ctx.stream));
     info[0] = 1;
     info[1] = add(add(mul(offset_bytes, 2), index_bytes), exact ? mask_bytes : 0);
     info[3] = owner->ao_map_entries;

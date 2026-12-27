@@ -106,6 +106,138 @@ __global__ void add_fitted_range(double* total, const double* range, std::size_t
     total[index] += range[index];
 }
 
+__device__ inline double d4_warp_sum(double value) {
+  for (unsigned offset = 16u; offset > 0u; offset >>= 1u) {
+    value += __shfl_down_sync(0xffffffffu, value, offset);
+  }
+  return value;
+}
+
+__device__ inline void d4_record_status(int* status, dispersion::D4Status code) {
+  atomicCAS(status, static_cast<int>(dispersion::D4Status::success), static_cast<int>(code));
+}
+
+/** Cooperative CTA-wide LU triangular solve matching `eeq_detail::lu_solve`.
+ * Exploits row-major coalesced dot products across all warps in the block so
+ * each forward/backward substitution row avoids serial single-lane latency. */
+__device__ inline bool d4_lu_solve_cooperative(const double* lu, int extent, const double* pivots,
+                                               double* x) {
+  __shared__ double warp_partials[32];
+  __shared__ int ok_shared;
+  const int lane = static_cast<int>(threadIdx.x);
+  const int width = static_cast<int>(blockDim.x);
+  const int warp_id = lane >> 5;
+  const int warp_lane = lane & 31;
+  const int num_warps = width >> 5;
+
+  if (lane == 0) {
+    ok_shared = 1;
+    for (int i = 0; i < extent; ++i) {
+      const int pivot = static_cast<int>(pivots[i]);
+      if (pivot < 0 || pivot >= extent) {
+        ok_shared = 0;
+        break;
+      }
+      if (pivot != i) {
+        const double tmp = x[i];
+        x[i] = x[pivot];
+        x[pivot] = tmp;
+      }
+    }
+  }
+  __syncthreads();
+  if (ok_shared == 0) return false;
+
+  for (int i = 1; i < extent; ++i) {
+    const double* row = lu + static_cast<std::size_t>(i) * extent;
+    double sum = 0.0;
+    for (int j = lane; j < i; j += width) sum += row[j] * x[j];
+    sum = d4_warp_sum(sum);
+    if (warp_lane == 0) warp_partials[warp_id] = sum;
+    __syncthreads();
+    if (warp_id == 0) {
+      double total = (warp_lane < num_warps) ? warp_partials[warp_lane] : 0.0;
+      total = d4_warp_sum(total);
+      if (warp_lane == 0) x[i] -= total;
+    }
+    __syncthreads();
+  }
+
+  for (int i = extent - 1; i >= 0; --i) {
+    const double* row = lu + static_cast<std::size_t>(i) * extent;
+    double sum = 0.0;
+    for (int j = i + 1 + lane; j < extent; j += width) sum += row[j] * x[j];
+    sum = d4_warp_sum(sum);
+    if (warp_lane == 0) warp_partials[warp_id] = sum;
+    __syncthreads();
+    if (warp_id == 0) {
+      double total = (warp_lane < num_warps) ? warp_partials[warp_lane] : 0.0;
+      total = d4_warp_sum(total);
+      if (warp_lane == 0) {
+        const double diag = row[i];
+        const double val = (x[i] - total) / diag;
+        if (!(fabs(diag) > 1.0e-15) || !dispersion::eeq_detail::finite(val)) ok_shared = 0;
+        x[i] = val;
+      }
+    }
+    __syncthreads();
+    if (ok_shared == 0) return false;
+  }
+  return true;
+}
+
+/** Single-pass fused C6 value and directional tangent contraction.
+ * Reads each packed reference C6 entry once instead of three times and skips
+ * charge-derivative work for neutral ATM weights (`NeedCharge == false`). */
+template <bool NeedCharge>
+__device__ inline dispersion::d4_detail::CoefficientDirection d4_coefficient_direction_fused(
+    int first, int second, const std::int32_t* numbers, dispersion::D4Tables tables,
+    dispersion::d4_detail::WeightDirections weights) {
+  using namespace dispersion;
+  const auto lhs = tables.elements[numbers[first] - 1];
+  const auto rhs = tables.elements[numbers[second] - 1];
+  const auto lhs_off = static_cast<std::size_t>(first) * kD4MaximumReferences;
+  const auto rhs_off = static_cast<std::size_t>(second) * kD4MaximumReferences;
+  const math::PackedReferenceC6 references{tables.reference_c6};
+
+  double c6 = 0.0, first_cn = 0.0, second_cn = 0.0, first_charge = 0.0, second_charge = 0.0;
+  double c6_dot = 0.0, first_cn_dot = 0.0, second_cn_dot = 0.0, first_charge_dot = 0.0,
+         second_charge_dot = 0.0;
+
+  for (int r1 = 0; r1 < lhs.reference_count; ++r1) {
+    const int g1 = lhs.reference_offset + r1;
+    const double w1 = weights.value[lhs_off + r1];
+    const double w1_cn = weights.cn[lhs_off + r1];
+    const double w1_d = weights.value_dot[lhs_off + r1];
+    const double w1_cnd = weights.cn_dot[lhs_off + r1];
+    const double w1_q = NeedCharge ? weights.charge[lhs_off + r1] : 0.0;
+    const double w1_qd = NeedCharge ? weights.charge_dot[lhs_off + r1] : 0.0;
+    for (int r2 = 0; r2 < rhs.reference_count; ++r2) {
+      const double ref = references(g1, rhs.reference_offset + r2);
+      const double w2_ref = weights.value[rhs_off + r2] * ref;
+      const double w2_d_ref = weights.value_dot[rhs_off + r2] * ref;
+      const double w2_cn_ref = weights.cn[rhs_off + r2] * ref;
+      const double w2_cnd_ref = weights.cn_dot[rhs_off + r2] * ref;
+      c6 += w1 * w2_ref;
+      first_cn += w1_cn * w2_ref;
+      second_cn += w1 * w2_cn_ref;
+      c6_dot += w1_d * w2_ref + w1 * w2_d_ref;
+      first_cn_dot += w1_cnd * w2_ref + w1_cn * w2_d_ref;
+      second_cn_dot += w1_d * w2_cn_ref + w1 * w2_cnd_ref;
+      if constexpr (NeedCharge) {
+        const double w2_q_ref = weights.charge[rhs_off + r2] * ref;
+        const double w2_qd_ref = weights.charge_dot[rhs_off + r2] * ref;
+        first_charge += w1_q * w2_ref;
+        second_charge += w1 * w2_q_ref;
+        first_charge_dot += w1_qd * w2_ref + w1_q * w2_d_ref;
+        second_charge_dot += w1_d * w2_q_ref + w1 * w2_qd_ref;
+      }
+    }
+  }
+  return {{c6, first_cn, second_cn, first_charge, second_charge},
+          {c6_dot, first_cn_dot, second_cn_dot, first_charge_dot, second_charge_dot}};
+}
+
 /** Cooperatively assemble and LU-factor the geometry-only EEQ system once per
  * Hessian owner directly into `d4_scratch` (matching `eeq_direction_layout`).
  * Reusing these factors across all 3N Hessian columns cuts EEQ LU from O(N^4)
@@ -255,37 +387,48 @@ __global__ void d4_eeq_factorize_cooperative(int atoms, const std::int32_t* numb
     }
     __syncthreads();
   }
+  const bool ok = d4_lu_solve_cooperative(a, extent, layout.pivots, layout.charges);
   if (lane == 0) {
-    const bool ok = lu_solve(a, extent, layout.pivots, layout.charges);
     if (!ok) layout.pivots[0] = -1;
     *status = static_cast<int>(ok ? D4Status::success : D4Status::numerical_failure);
   }
 }
 
-/** Cooperative 256-thread directional D4-BJ/ATM/EEQ HVP kernel.
- * Parallelizes all 5 O(N^2) pair passes (atomic-free, 1 atom per lane) and the
- * O(N^3) ATM directional triplet loop across the CTA while reusing the exact
- * `d4_eeq_direction_workspace_elements(atoms)` scratch layout and prefactored
- * EEQ LU cache from `d4_eeq_factorize_cooperative`. Falls back on lane 0 to the
- * scalar reference path when no valid prefactored cache is present (e.g. during
- * CUDA graph capture) or for tiny molecules (`atoms <= 4`). */
-__global__ void d4_correction_direction(int atoms, const std::int32_t* numbers, const double* xyz,
-                                        const double* direction, double total_charge,
-                                        dispersion::D4Parameters parameters,
-                                        dispersion::D4Tables tables, dispersion::EEQTables charge,
-                                        double* scratch, double* gradient, double* action,
-                                        int* status, bool prefactored) {
+/** Scalar reference fallback for unfactored graph capture or tiny molecules (`atoms <= 4`). */
+__global__ void d4_correction_direction_fallback(
+    int atoms, const std::int32_t* numbers, const double* xyz, const double* direction,
+    double total_charge, dispersion::D4Parameters parameters, dispersion::D4Tables tables,
+    dispersion::EEQTables charge, double* scratch, double* gradient, double* action, int* status,
+    bool prefactored) {
+  using namespace dispersion;
+  if (threadIdx.x != 0) return;
+  const bool valid_cache = prefactored && scratch && eeq_direction_workspace_elements(atoms) > 0 &&
+                           eeq_detail::eeq_direction_layout(atoms, scratch).pivots[0] >= 0;
+  const auto result = d4_eeq_direction(
+      atoms, numbers, xyz, direction, total_charge, parameters, tables, charge, scratch,
+      d4_eeq_direction_workspace_elements(atoms), gradient, action, valid_cache);
+  *status = static_cast<int>(result);
+}
+
+/** Validate D4/EEQ HVP inputs on the GPU; if the prefactored EEQ cache is
+ * invalid, execute the scalar reference fallback and keep `pivots[0] = -1` so
+ * downstream multi-block stages exit immediately. */
+__global__ void d4_direction_validate_kernel(
+    int atoms, const std::int32_t* numbers, const double* xyz, const double* direction,
+    double total_charge, dispersion::D4Parameters parameters, dispersion::D4Tables tables,
+    dispersion::EEQTables charge, double* scratch, double* gradient, double* action, int* status) {
   using namespace dispersion;
   const int lane = static_cast<int>(threadIdx.x);
   const int width = static_cast<int>(blockDim.x);
-  const bool valid_cache = prefactored && scratch && eeq_direction_workspace_elements(atoms) > 0 &&
-                           eeq_detail::eeq_direction_layout(atoms, scratch).pivots[0] >= 0;
-
-  if (!valid_cache || atoms <= 4) {
+  const bool has_workspace = scratch != nullptr && eeq_direction_workspace_elements(atoms) > 0;
+  const bool valid_cache =
+      has_workspace && eeq_detail::eeq_direction_layout(atoms, scratch).pivots[0] >= 0;
+  if (!valid_cache) {
     if (lane == 0) {
       const auto result = d4_eeq_direction(
           atoms, numbers, xyz, direction, total_charge, parameters, tables, charge, scratch,
-          d4_eeq_direction_workspace_elements(atoms), gradient, action, valid_cache);
+          d4_eeq_direction_workspace_elements(atoms), gradient, action, false);
+      if (has_workspace) eeq_detail::eeq_direction_layout(atoms, scratch).pivots[0] = -1;
       *status = static_cast<int>(result);
     }
     return;
@@ -330,28 +473,191 @@ __global__ void d4_correction_direction(int atoms, const std::int32_t* numbers, 
     if (lane == 0) *status = static_cast<int>(D4Status::invalid_argument);
     return;
   }
+  if (lane == 0) *status = static_cast<int>(D4Status::success);
+}
 
-  // Partition scratch identically to `d4_eeq_direction` + `d4_fixed_charge_direction`.
+__device__ inline bool d4_direction_stage_skipped(int atoms, const double* scratch, int* status) {
+  __shared__ int skip;
+  if (threadIdx.x == 0) {
+    skip = (!scratch || dispersion::eeq_direction_workspace_elements(atoms) == 0 ||
+            dispersion::eeq_detail::eeq_direction_layout(atoms, const_cast<double*>(scratch))
+                    .pivots[0] < 0 ||
+            atomicAdd(status, 0) != static_cast<int>(dispersion::D4Status::success))
+               ? 1
+               : 0;
+  }
+  __syncthreads();
+  return skip != 0;
+}
+
+/** Multi-block warp-per-atom fused Stage 1 (EEQ cn_dot + RHS derivative) and
+ * Stage 2 (D4 CN + cn_dot + scratch initialization). Atomic-free. */
+__global__ void __launch_bounds__(128, 4)
+    d4_direction_stage12_kernel(int atoms, const std::int32_t* numbers, const double* xyz,
+                                const double* direction, dispersion::D4Parameters parameters,
+                                dispersion::D4Tables tables, dispersion::EEQTables charge,
+                                double* scratch, int* status) {
+  using namespace dispersion;
+  if (d4_direction_stage_skipped(atoms, scratch, status)) return;
+  const int warp_lane = static_cast<int>(threadIdx.x & 31u);
+  const int i = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
+  if (i >= atoms) return;
+
   const auto eeq_capacity = eeq_direction_workspace_elements(atoms);
   const auto layout = eeq_detail::eeq_direction_layout(atoms, scratch);
-  const int extent = layout.extent;
-  double* lu = layout.lu;
-  double* charges = layout.charges;
-  double* charge_dot = layout.charge_dot;
-  double* adjoint = layout.adjoint;
-  double* adjoint_dot = layout.adjoint_dot;
-  double* raw_cn = layout.raw_cn;
-  double* rhs_slope = layout.rhs_slope;
-  double* eeq_cn_dot = layout.cn_dot;
-  double* slope_dot = layout.slope_dot;
-  double* pivots = layout.pivots;
-
   double* fixed_scratch = scratch + eeq_capacity;
-  double* fixed_gradient = fixed_scratch + d4_direction_workspace_elements(atoms);
-  double* fixed_action = fixed_gradient + 3 * atoms;
   double* d4_cn = fixed_scratch;
   double* d4_cn_dot = d4_cn + atoms;
   double* adj = d4_cn_dot + atoms;
+  double* adj_dot = adj + atoms;
+  double* candidate_g = adj_dot + atoms;
+  double* candidate_action = candidate_g + 3 * atoms;
+  double* candidate_seed = candidate_action + 3 * atoms;
+  double* candidate_seed_dot = candidate_seed + atoms;
+
+  const double xi = xyz[3 * i + 0], yi = xyz[3 * i + 1], zi = xyz[3 * i + 2];
+  const double dxi = direction[3 * i + 0], dyi = direction[3 * i + 1], dzi = direction[3 * i + 2];
+  const auto eeq_ei = charge.elements[numbers[i] - 1];
+  const auto eeq_qi = charge.charge_elements[numbers[i] - 1];
+  const double ri2 = eeq_qi.radius * eeq_qi.radius;
+
+  double eeq_cn_d = 0.0, q_rhs = 0.0;
+  double d4_cn_i = 0.0, d4_cn_dot_i = 0.0;
+  bool bad_pair = false;
+  bool cutoff_hit = false;
+
+  for (int j = warp_lane; j < atoms; j += 32) {
+    if (j == i) continue;
+    const double rx = xi - xyz[3 * j + 0];
+    const double ry = yi - xyz[3 * j + 1];
+    const double rz = zi - xyz[3 * j + 2];
+    const double r2 = rx * rx + ry * ry + rz * rz;
+    if (!d4_detail::finite(r2) || r2 < 1.0e-12) {
+      bad_pair = true;
+      continue;
+    }
+    const double r = sqrt(r2);
+    if (r == kEEQCutoff || r == parameters.cn_cutoff || r == parameters.pair_cutoff ||
+        (parameters.s9 != 0.0 && r == parameters.atm_cutoff)) {
+      cutoff_hit = true;
+      continue;
+    }
+    const double inv_r = 1.0 / r;
+    const double rdot = (rx * (dxi - direction[3 * j + 0]) + ry * (dyi - direction[3 * j + 1]) +
+                         rz * (dzi - direction[3 * j + 2])) *
+                        inv_r;
+    if (r < kEEQCutoff) {
+      double pair_count = 0.0, slope = 0.0;
+      eeq_detail::eeq_cn_pair(eeq_ei, charge.elements[numbers[j] - 1], r, pair_count, slope);
+      eeq_cn_d += slope * rdot;
+    }
+    const double rj = charge.charge_elements[numbers[j] - 1].radius;
+    const double gamma = 1.0 / sqrt(ri2 + rj * rj);
+    double coulomb[2];
+    ::generativeqc::generated::dispersion::eeq_coulomb(r, gamma, coulomb);
+    q_rhs -= (coulomb[1] * r * rdot) * layout.charges[j];
+
+    if (r <= parameters.cn_cutoff) {
+      double val = 0.0, slope = 0.0;
+      d4_detail::cn_pair(i, j, numbers, tables, r, val, slope);
+      d4_cn_i += val;
+      d4_cn_dot_i += slope * rdot;
+    }
+  }
+
+  const bool any_bad_pair = __any_sync(0xffffffffu, bad_pair);
+  const bool any_cutoff_hit = __any_sync(0xffffffffu, cutoff_hit);
+  if (any_bad_pair) {
+    if (warp_lane == 0) d4_record_status(status, D4Status::invalid_argument);
+    return;
+  }
+  if (any_cutoff_hit) {
+    if (warp_lane == 0) d4_record_status(status, D4Status::unsupported);
+    return;
+  }
+
+  eeq_cn_d = d4_warp_sum(eeq_cn_d);
+  q_rhs = d4_warp_sum(q_rhs);
+  d4_cn_i = d4_warp_sum(d4_cn_i);
+  d4_cn_dot_i = d4_warp_sum(d4_cn_dot_i);
+
+  if (warp_lane == 0) {
+    layout.cn_dot[i] = eeq_cn_d;
+    double rhs[3];
+    ::generativeqc::generated::dispersion::eeq_rhs_second(layout.raw_cn[i], eeq_qi.chi,
+                                                          eeq_qi.kcnchi, rhs);
+    layout.slope_dot[i] = rhs[2] * eeq_cn_d;
+    layout.charge_dot[i] = q_rhs + layout.rhs_slope[i] * eeq_cn_d;
+    if (i == 0) layout.charge_dot[atoms] = 0.0;
+
+    d4_cn[i] = d4_cn_i;
+    d4_cn_dot[i] = d4_cn_dot_i;
+    adj[i] = 0.0;
+    adj_dot[i] = 0.0;
+    candidate_seed[i] = 0.0;
+    candidate_seed_dot[i] = 0.0;
+    candidate_g[3 * i + 0] = 0.0;
+    candidate_g[3 * i + 1] = 0.0;
+    candidate_g[3 * i + 2] = 0.0;
+    candidate_action[3 * i + 0] = 0.0;
+    candidate_action[3 * i + 1] = 0.0;
+    candidate_action[3 * i + 2] = 0.0;
+  }
+}
+
+/** Cooperative CTA LU solve for `charge_dot` followed by charged D4 reference weights. */
+__global__ void d4_direction_lu_charge_dot_and_weights_kernel(int atoms,
+                                                              const std::int32_t* numbers,
+                                                              dispersion::D4Parameters parameters,
+                                                              dispersion::D4Tables tables,
+                                                              double* scratch, int* status) {
+  using namespace dispersion;
+  if (d4_direction_stage_skipped(atoms, scratch, status)) return;
+  const auto eeq_capacity = eeq_direction_workspace_elements(atoms);
+  const auto layout = eeq_detail::eeq_direction_layout(atoms, scratch);
+  if (!d4_lu_solve_cooperative(layout.lu, layout.extent, layout.pivots, layout.charge_dot)) {
+    if (threadIdx.x == 0) d4_record_status(status, D4Status::numerical_failure);
+    return;
+  }
+  double* fixed_scratch = scratch + eeq_capacity;
+  double* d4_cn = fixed_scratch;
+  double* d4_cn_dot = d4_cn + atoms;
+  double* ref_weights = fixed_scratch + 12 * atoms;
+  const auto panel = kD4MaximumReferences * static_cast<std::size_t>(atoms);
+  bool weight_unsupported = false;
+  for (int i = static_cast<int>(threadIdx.x); i < atoms; i += static_cast<int>(blockDim.x)) {
+    const auto off = static_cast<std::size_t>(i) * kD4MaximumReferences;
+    d4_detail::WeightDirections slice{ref_weights + off,
+                                      ref_weights + panel + off,
+                                      ref_weights + 2 * panel + off,
+                                      ref_weights + 3 * panel + off,
+                                      ref_weights + 4 * panel + off,
+                                      ref_weights + 5 * panel + off};
+    if (d4_detail::reference_weight_directions(1, numbers + i, d4_cn + i, d4_cn_dot + i,
+                                               layout.charges + i, layout.charge_dot + i,
+                                               parameters, tables, slice) != D4Status::success) {
+      weight_unsupported = true;
+    }
+  }
+  if (__syncthreads_or(weight_unsupported) && threadIdx.x == 0) {
+    d4_record_status(status, D4Status::unsupported);
+  }
+}
+
+/** Multi-block warp-per-atom two-body directional D4 response (Stage 3). Atomic-free. */
+__global__ void __launch_bounds__(128, 4)
+    d4_direction_two_body_kernel(int atoms, const std::int32_t* numbers, const double* xyz,
+                                 const double* direction, dispersion::D4Parameters parameters,
+                                 dispersion::D4Tables tables, double* scratch, int* status) {
+  using namespace dispersion;
+  if (d4_direction_stage_skipped(atoms, scratch, status)) return;
+  const int warp_lane = static_cast<int>(threadIdx.x & 31u);
+  const int i = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
+  if (i >= atoms) return;
+
+  const auto eeq_capacity = eeq_direction_workspace_elements(atoms);
+  double* fixed_scratch = scratch + eeq_capacity;
+  double* adj = fixed_scratch + 2 * atoms;
   double* adj_dot = adj + atoms;
   double* candidate_g = adj_dot + atoms;
   double* candidate_action = candidate_g + 3 * atoms;
@@ -366,423 +672,631 @@ __global__ void d4_correction_direction(int atoms, const std::int32_t* numbers, 
                                       ref_weights + 4 * panel,
                                       ref_weights + 5 * panel};
 
-  // Stage 1: EEQ cn_dot and RHS derivative (atomic-free, 1 atom per lane).
-  bool cutoff_hit = false;
-  for (int i = lane; i < atoms; i += width) {
-    double cn_d = 0.0;
-    double q_rhs = 0.0;
-    for (int j = 0; j < atoms; ++j) {
-      if (j == i) continue;
-      const auto pair = eeq_detail::directional_pair(i, j, numbers, xyz, direction, charge);
-      if (pair.distance == kEEQCutoff) {
-        cutoff_hit = true;
-        continue;
-      }
-      if (pair.distance < kEEQCutoff) {
-        double pair_count = 0.0, slope = 0.0;
-        eeq_detail::eeq_cn_pair(charge.elements[numbers[i] - 1], charge.elements[numbers[j] - 1],
-                                pair.distance, pair_count, slope);
-        cn_d += slope * pair.distance_dot;
-      }
-      double coulomb[2];
-      ::generativeqc::generated::dispersion::eeq_coulomb(pair.distance, pair.gamma, coulomb);
-      const double matrix_dot = coulomb[1] * pair.distance * pair.distance_dot;
-      q_rhs -= matrix_dot * charges[j];
-    }
-    eeq_cn_dot[i] = cn_d;
-    const auto parameter = charge.charge_elements[numbers[i] - 1];
-    double rhs[3];
-    ::generativeqc::generated::dispersion::eeq_rhs_second(raw_cn[i], parameter.chi,
-                                                          parameter.kcnchi, rhs);
-    slope_dot[i] = rhs[2] * cn_d;
-    charge_dot[i] = q_rhs + rhs_slope[i] * cn_d;
-  }
-  if (lane == 0) charge_dot[atoms] = 0.0;
-  if (__syncthreads_or(cutoff_hit)) {
-    if (lane == 0) *status = static_cast<int>(D4Status::unsupported);
-    return;
-  }
-  if (lane == 0) {
-    shared_status = static_cast<int>(eeq_detail::lu_solve(lu, extent, pivots, charge_dot)
-                                         ? D4Status::success
-                                         : D4Status::numerical_failure);
-  }
-  __syncthreads();
-  if (shared_status != static_cast<int>(D4Status::success)) {
-    if (lane == 0) *status = shared_status;
-    return;
+  const auto elem_a = tables.elements[numbers[i] - 1];
+  const double xi = xyz[3 * i + 0], yi = xyz[3 * i + 1], zi = xyz[3 * i + 2];
+  const double dxi = direction[3 * i + 0], dyi = direction[3 * i + 1], dzi = direction[3 * i + 2];
+  const double pair_cut_sq = parameters.pair_cutoff * parameters.pair_cutoff;
+  double s_i = 0.0, s_dot_i = 0.0, a_i = 0.0, a_dot_i = 0.0;
+  double gx = 0.0, gy = 0.0, gz = 0.0, ax = 0.0, ay = 0.0, az = 0.0;
+
+  for (int j = warp_lane; j < atoms; j += 32) {
+    if (j == i) continue;
+    const double rx = xi - xyz[3 * j + 0];
+    const double ry = yi - xyz[3 * j + 1];
+    const double rz = zi - xyz[3 * j + 2];
+    const double r2 = rx * rx + ry * ry + rz * rz;
+    if (r2 > pair_cut_sq) continue;
+    const double mx = dxi - direction[3 * j + 0];
+    const double my = dyi - direction[3 * j + 1];
+    const double mz = dzi - direction[3 * j + 2];
+    const double r2_dot = 2.0 * (rx * mx + ry * my + rz * mz);
+    const auto coeff = d4_coefficient_direction_fused<true>(i, j, numbers, tables, weights);
+    const auto elem_b = tables.elements[numbers[j] - 1];
+    double damping[3];
+    ::generativeqc::generated::dispersion::bj_damping_second(
+        r2, math::pair_rr(elem_a, elem_b),
+        math::damping_radius(elem_a, elem_b, parameters.a1, parameters.a2), parameters.s6,
+        parameters.s8, damping);
+    const double damping_dot = 0.5 * damping[1] * r2_dot;
+    s_i -= coeff.value.first_charge * damping[0];
+    s_dot_i -= coeff.tangent.first_charge * damping[0] + coeff.value.first_charge * damping_dot;
+    a_i -= coeff.value.first_cn * damping[0];
+    a_dot_i -= coeff.tangent.first_cn * damping[0] + coeff.value.first_cn * damping_dot;
+    const double scale = -coeff.value.c6 * damping[1];
+    const double scale_dot = -coeff.tangent.c6 * damping[1] - coeff.value.c6 * damping[2] * r2_dot;
+    gx += scale * rx;
+    gy += scale * ry;
+    gz += scale * rz;
+    ax += scale_dot * rx + scale * mx;
+    ay += scale_dot * ry + scale * my;
+    az += scale_dot * rz + scale * mz;
   }
 
-  // Stage 2: Fixed-charge D4 CN + cn_dot and scratch initialization (atomic-free).
-  bool bad_pair = false;
-  cutoff_hit = false;
-  for (int i = lane; i < atoms; i += width) {
-    double cn_i = 0.0, cn_dot_i = 0.0;
-    for (int j = 0; j < atoms; ++j) {
-      if (j == i) continue;
-      const auto edge = d4_detail::edge_direction(xyz, direction, i, j);
-      if (!d4_detail::finite(edge.squared) || edge.squared < 1e-12) {
-        bad_pair = true;
-        continue;
-      }
-      if (edge.distance == parameters.cn_cutoff || edge.distance == parameters.pair_cutoff ||
-          (parameters.s9 != 0.0 && edge.distance == parameters.atm_cutoff)) {
-        cutoff_hit = true;
-        continue;
-      }
-      if (edge.distance <= parameters.cn_cutoff) {
-        double val = 0.0, slope = 0.0;
-        d4_detail::cn_pair(i, j, numbers, tables, edge.distance, val, slope);
-        cn_i += val;
-        cn_dot_i += slope * edge.distance_dot;
-      }
-    }
-    d4_cn[i] = cn_i;
-    d4_cn_dot[i] = cn_dot_i;
-    adj[i] = 0.0;
-    adj_dot[i] = 0.0;
-    candidate_seed[i] = 0.0;
-    candidate_seed_dot[i] = 0.0;
-    for (int axis = 0; axis < 3; ++axis) {
-      candidate_g[3 * i + axis] = 0.0;
-      candidate_action[3 * i + axis] = 0.0;
-    }
-  }
-  if (__syncthreads_or(bad_pair)) {
-    if (lane == 0) *status = static_cast<int>(D4Status::invalid_argument);
-    return;
-  }
-  if (__syncthreads_or(cutoff_hit)) {
-    if (lane == 0) *status = static_cast<int>(D4Status::unsupported);
-    return;
-  }
-
-  // Stage 3: Charged D4 reference weights + 2-body directional response (atomic-free).
-  auto atom_weight_slice = [&](int i) -> d4_detail::WeightDirections {
-    const auto off = static_cast<std::size_t>(i) * kD4MaximumReferences;
-    return {weights.value + off,     weights.cn + off,     weights.charge + off,
-            weights.value_dot + off, weights.cn_dot + off, weights.charge_dot + off};
-  };
-  bool weight_unsupported = false;
-  for (int i = lane; i < atoms; i += width) {
-    if (d4_detail::reference_weight_directions(1, numbers + i, d4_cn + i, d4_cn_dot + i,
-                                               charges + i, charge_dot + i, parameters, tables,
-                                               atom_weight_slice(i)) != D4Status::success) {
-      weight_unsupported = true;
-    }
-  }
-  if (__syncthreads_or(weight_unsupported)) {
-    if (lane == 0) *status = static_cast<int>(D4Status::unsupported);
-    return;
-  }
-  for (int i = lane; i < atoms; i += width) {
-    const auto elem_a = tables.elements[numbers[i] - 1];
-    double s_i = 0.0, s_dot_i = 0.0, a_i = 0.0, a_dot_i = 0.0;
-    double g_i[3] = {0.0, 0.0, 0.0};
-    double act_i[3] = {0.0, 0.0, 0.0};
-    for (int j = 0; j < atoms; ++j) {
-      if (j == i) continue;
-      const auto edge = d4_detail::edge_direction(xyz, direction, i, j);
-      if (edge.distance > parameters.pair_cutoff) continue;
-      const auto coeff = d4_detail::coefficient_direction(i, j, numbers, tables, weights);
-      const auto elem_b = tables.elements[numbers[j] - 1];
-      double damping[3];
-      ::generativeqc::generated::dispersion::bj_damping_second(
-          edge.squared, math::pair_rr(elem_a, elem_b),
-          math::damping_radius(elem_a, elem_b, parameters.a1, parameters.a2), parameters.s6,
-          parameters.s8, damping);
-      const double damping_dot = 0.5 * damping[1] * edge.squared_dot;
-      s_i -= coeff.value.first_charge * damping[0];
-      s_dot_i -= coeff.tangent.first_charge * damping[0] + coeff.value.first_charge * damping_dot;
-      a_i -= coeff.value.first_cn * damping[0];
-      a_dot_i -= coeff.tangent.first_cn * damping[0] + coeff.value.first_cn * damping_dot;
-      const double scale = -coeff.value.c6 * damping[1];
-      const double scale_dot =
-          -coeff.tangent.c6 * damping[1] - coeff.value.c6 * damping[2] * edge.squared_dot;
-      for (int axis = 0; axis < 3; ++axis) {
-        g_i[axis] += scale * edge.separation[axis];
-        act_i[axis] += scale_dot * edge.separation[axis] + scale * edge.motion[axis];
-      }
-    }
+  s_i = d4_warp_sum(s_i);
+  s_dot_i = d4_warp_sum(s_dot_i);
+  a_i = d4_warp_sum(a_i);
+  a_dot_i = d4_warp_sum(a_dot_i);
+  gx = d4_warp_sum(gx);
+  gy = d4_warp_sum(gy);
+  gz = d4_warp_sum(gz);
+  ax = d4_warp_sum(ax);
+  ay = d4_warp_sum(ay);
+  az = d4_warp_sum(az);
+  if (warp_lane == 0) {
     candidate_seed[i] = s_i;
     candidate_seed_dot[i] = s_dot_i;
     adj[i] = a_i;
     adj_dot[i] = a_dot_i;
-    for (int axis = 0; axis < 3; ++axis) {
-      candidate_g[3 * i + axis] = g_i[axis];
-      candidate_action[3 * i + axis] = act_i[axis];
-    }
+    candidate_g[3 * i + 0] = gx;
+    candidate_g[3 * i + 1] = gy;
+    candidate_g[3 * i + 2] = gz;
+    candidate_action[3 * i + 0] = ax;
+    candidate_action[3 * i + 1] = ay;
+    candidate_action[3 * i + 2] = az;
   }
-  __syncthreads();
+}
 
-  // Stage 4: Neutral D4 reference weights + parallel O(N^3) ATM directional triplets.
-  if (parameters.s9 != 0.0) {
-    weight_unsupported = false;
-    for (int i = lane; i < atoms; i += width) {
-      if (d4_detail::reference_weight_directions(1, numbers + i, d4_cn + i, d4_cn_dot + i, nullptr,
-                                                 nullptr, parameters, tables,
-                                                 atom_weight_slice(i)) != D4Status::success) {
-        weight_unsupported = true;
-      }
-    }
-    if (__syncthreads_or(weight_unsupported)) {
-      if (lane == 0) *status = static_cast<int>(D4Status::unsupported);
-      return;
-    }
+/** Neutral D4 reference weights before the multi-block ATM pass. */
+__global__ void d4_direction_neutral_weights_kernel(int atoms, const std::int32_t* numbers,
+                                                    dispersion::D4Parameters parameters,
+                                                    dispersion::D4Tables tables, double* scratch,
+                                                    int* status) {
+  using namespace dispersion;
+  if (d4_direction_stage_skipped(atoms, scratch, status)) return;
+  const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (i >= atoms) return;
+  const auto eeq_capacity = eeq_direction_workspace_elements(atoms);
+  double* fixed_scratch = scratch + eeq_capacity;
+  double* d4_cn = fixed_scratch;
+  double* d4_cn_dot = d4_cn + atoms;
+  double* ref_weights = fixed_scratch + 12 * atoms;
+  const auto panel = kD4MaximumReferences * static_cast<std::size_t>(atoms);
+  const auto off = static_cast<std::size_t>(i) * kD4MaximumReferences;
+  d4_detail::WeightDirections slice{ref_weights + off,
+                                    ref_weights + panel + off,
+                                    ref_weights + 2 * panel + off,
+                                    ref_weights + 3 * panel + off,
+                                    ref_weights + 4 * panel + off,
+                                    ref_weights + 5 * panel + off};
+  if (d4_detail::reference_weight_directions(1, numbers + i, d4_cn + i, d4_cn_dot + i, nullptr,
+                                             nullptr, parameters, tables,
+                                             slice) != D4Status::success) {
+    d4_record_status(status, D4Status::unsupported);
+  }
+}
 
-    // Parallelize over all (first, second) pairs with 2 <= first < atoms, 1 <= second < first.
+/** Multi-block warp-per-pair O(N^3) ATM directional HVP kernel (Stage 4).
+ * Each 32-lane warp owns a pair `(first, second)` with `2 <= first < atoms`
+ * and `1 <= second < first`, strides across `third < second` with pair-rotated
+ * starting offsets to spread FP64 atomics on `third`, and warp-reduces all
+ * `first`/`second` accumulators before emitting a single lane-0 atomic update. */
+__global__ void __launch_bounds__(128, 4)
+    d4_direction_atm_kernel(int atoms, const std::int32_t* numbers, const double* xyz,
+                            const double* direction, dispersion::D4Parameters parameters,
+                            dispersion::D4Tables tables, double* scratch, int* status) {
+  using namespace dispersion;
+  if (d4_direction_stage_skipped(atoms, scratch, status)) return;
+  const std::int64_t num_pairs =
+      static_cast<std::int64_t>(atoms - 1) * static_cast<std::int64_t>(atoms - 2) / 2;
+  const int warp_lane = static_cast<int>(threadIdx.x & 31u);
+  const std::int64_t warp_stride =
+      static_cast<std::int64_t>(gridDim.x) * static_cast<std::int64_t>(blockDim.x >> 5);
+  const std::int64_t first_warp =
+      static_cast<std::int64_t>(blockIdx.x) * static_cast<std::int64_t>(blockDim.x >> 5) +
+      static_cast<std::int64_t>(threadIdx.x >> 5);
+
+  const auto eeq_capacity = eeq_direction_workspace_elements(atoms);
+  double* fixed_scratch = scratch + eeq_capacity;
+  double* adj = fixed_scratch + 2 * atoms;
+  double* adj_dot = adj + atoms;
+  double* candidate_g = adj_dot + atoms;
+  double* candidate_action = candidate_g + 3 * atoms;
+  double* ref_weights = fixed_scratch + 12 * atoms;
+  const auto panel = kD4MaximumReferences * static_cast<std::size_t>(atoms);
+  d4_detail::WeightDirections weights{ref_weights,
+                                      ref_weights + panel,
+                                      ref_weights + 2 * panel,
+                                      ref_weights + 3 * panel,
+                                      ref_weights + 4 * panel,
+                                      ref_weights + 5 * panel};
+  const double atm_cut_sq = parameters.atm_cutoff * parameters.atm_cutoff;
+
+  for (std::int64_t pair_idx = first_warp; pair_idx < num_pairs; pair_idx += warp_stride) {
+    std::int64_t f =
+        static_cast<std::int64_t>(floor(0.5 * (sqrt(1.0 + 8.0 * double(pair_idx)) - 1.0)));
+    while ((f + 1) * (f + 2) / 2 <= pair_idx) ++f;
+    while (f * (f + 1) / 2 > pair_idx) --f;
+    const int first = static_cast<int>(f + 2);
+    const int second = static_cast<int>(pair_idx - f * (f + 1) / 2 + 1);
+
+    const double x1 = xyz[3 * first + 0], y1 = xyz[3 * first + 1], z1 = xyz[3 * first + 2];
+    const double x2 = xyz[3 * second + 0], y2 = xyz[3 * second + 1], z2 = xyz[3 * second + 2];
+    const double s0x = x1 - x2, s0y = y1 - y2, s0z = z1 - z2;
+    const double r2_0 = s0x * s0x + s0y * s0y + s0z * s0z;
+    if (r2_0 > atm_cut_sq) continue;
+
+    const double dx1 = direction[3 * first + 0], dy1 = direction[3 * first + 1],
+                 dz1 = direction[3 * first + 2];
+    const double dx2 = direction[3 * second + 0], dy2 = direction[3 * second + 1],
+                 dz2 = direction[3 * second + 2];
+    const double m0x = dx1 - dx2, m0y = dy1 - dy2, m0z = dz1 - dz2;
+    const double r2_dot_0 = 2.0 * (s0x * m0x + s0y * m0y + s0z * m0z);
+
+    const auto first_c6 =
+        d4_coefficient_direction_fused<false>(first, second, numbers, tables, weights);
+    const double r_ab = d4_detail::radius(first, second, numbers, tables, parameters);
+
+    double g1x = 0.0, g1y = 0.0, g1z = 0.0, a1x = 0.0, a1y = 0.0, a1z = 0.0;
+    double g2x = 0.0, g2y = 0.0, g2z = 0.0, a2x = 0.0, a2y = 0.0, a2z = 0.0;
+    double adj1 = 0.0, adj1_d = 0.0, adj2 = 0.0, adj2_d = 0.0;
+    bool touched = false;
     bool atm_failed = false;
-    const std::int64_t total_pairs =
-        static_cast<std::int64_t>(atoms) * static_cast<std::int64_t>(atoms - 1) / 2;
-    for (std::int64_t pair_idx = lane; pair_idx < total_pairs; pair_idx += width) {
-      int first = static_cast<int>(floor(0.5 * (1.0 + sqrt(1.0 + 8.0 * double(pair_idx)))));
-      while (static_cast<std::int64_t>(first) * (first - 1) / 2 > pair_idx) --first;
-      while (static_cast<std::int64_t>(first + 1) * first / 2 <= pair_idx) ++first;
-      const int second =
-          static_cast<int>(pair_idx - static_cast<std::int64_t>(first) * (first - 1) / 2);
-      if (first < 2 || second < 1) continue;
 
-      const auto first_edge = d4_detail::edge_direction(xyz, direction, first, second);
-      if (first_edge.distance > parameters.atm_cutoff) continue;
-      const auto first_c6 =
-          d4_detail::coefficient_direction(first, second, numbers, tables, weights);
-      const double r_ab = d4_detail::radius(first, second, numbers, tables, parameters);
+    const int rot = (first * 17 + second * 7) % second;
+    for (int t = warp_lane; t < second; t += 32) {
+      int third = t + rot;
+      if (third >= second) third -= second;
+      const double x3 = xyz[3 * third + 0], y3 = xyz[3 * third + 1], z3 = xyz[3 * third + 2];
+      const double s1x = x1 - x3, s1y = y1 - y3, s1z = z1 - z3;
+      const double r2_1 = s1x * s1x + s1y * s1y + s1z * s1z;
+      if (r2_1 > atm_cut_sq) continue;
+      const double s2x = x2 - x3, s2y = y2 - y3, s2z = z2 - z3;
+      const double r2_2 = s2x * s2x + s2y * s2y + s2z * s2z;
+      if (r2_2 > atm_cut_sq) continue;
 
-      double g_first[3] = {0.0, 0.0, 0.0}, act_first[3] = {0.0, 0.0, 0.0};
-      double g_second[3] = {0.0, 0.0, 0.0}, act_second[3] = {0.0, 0.0, 0.0};
-      double adj_first = 0.0, adj_dot_first = 0.0;
-      double adj_second = 0.0, adj_dot_second = 0.0;
-      bool touched = false;
-
-      for (int third = 0; third < second; ++third) {
-        const auto second_edge = d4_detail::edge_direction(xyz, direction, first, third);
-        const auto third_edge = d4_detail::edge_direction(xyz, direction, second, third);
-        if (second_edge.distance > parameters.atm_cutoff ||
-            third_edge.distance > parameters.atm_cutoff)
-          continue;
-        const auto second_c6 =
-            d4_detail::coefficient_direction(first, third, numbers, tables, weights);
-        const auto third_c6 =
-            d4_detail::coefficient_direction(second, third, numbers, tables, weights);
-        if (!(first_c6.value.c6 > 0.0 && second_c6.value.c6 > 0.0 && third_c6.value.c6 > 0.0)) {
-          atm_failed = true;
-          continue;
-        }
-        const double radius_product = r_ab *
-                                      d4_detail::radius(first, third, numbers, tables, parameters) *
-                                      d4_detail::radius(second, third, numbers, tables, parameters);
-        double triplet[14];
-        ::generativeqc::generated::dispersion::atm_direction(
-            first_edge.squared, second_edge.squared, third_edge.squared, radius_product,
-            first_c6.value.c6, second_c6.value.c6, third_c6.value.c6, parameters.s9, 16.0,
-            first_edge.squared_dot, second_edge.squared_dot, third_edge.squared_dot,
-            first_c6.tangent.c6, second_c6.tangent.c6, third_c6.tangent.c6, triplet);
-        touched = true;
-
-        // Leg 0: (first, second)
-        for (int axis = 0; axis < 3; ++axis) {
-          const double v0 = triplet[1] * first_edge.separation[axis];
-          const double t0 =
-              triplet[8] * first_edge.separation[axis] + triplet[1] * first_edge.motion[axis];
-          g_first[axis] += v0;
-          g_second[axis] -= v0;
-          act_first[axis] += t0;
-          act_second[axis] -= t0;
-        }
-        adj_first += triplet[4] * first_c6.value.first_cn;
-        adj_second += triplet[4] * first_c6.value.second_cn;
-        adj_dot_first +=
-            triplet[11] * first_c6.value.first_cn + triplet[4] * first_c6.tangent.first_cn;
-        adj_dot_second +=
-            triplet[11] * first_c6.value.second_cn + triplet[4] * first_c6.tangent.second_cn;
-
-        // Leg 1: (first, third) and Leg 2: (second, third)
-        double g_third[3] = {0.0, 0.0, 0.0}, act_third[3] = {0.0, 0.0, 0.0};
-        for (int axis = 0; axis < 3; ++axis) {
-          const double v1 = triplet[2] * second_edge.separation[axis];
-          const double t1 =
-              triplet[9] * second_edge.separation[axis] + triplet[2] * second_edge.motion[axis];
-          g_first[axis] += v1;
-          g_third[axis] -= v1;
-          act_first[axis] += t1;
-          act_third[axis] -= t1;
-
-          const double v2 = triplet[3] * third_edge.separation[axis];
-          const double t2 =
-              triplet[10] * third_edge.separation[axis] + triplet[3] * third_edge.motion[axis];
-          g_second[axis] += v2;
-          g_third[axis] -= v2;
-          act_second[axis] += t2;
-          act_third[axis] -= t2;
-        }
-        adj_first += triplet[5] * second_c6.value.first_cn;
-        adj_dot_first +=
-            triplet[12] * second_c6.value.first_cn + triplet[5] * second_c6.tangent.first_cn;
-        adj_second += triplet[6] * third_c6.value.first_cn;
-        adj_dot_second +=
-            triplet[13] * third_c6.value.first_cn + triplet[6] * third_c6.tangent.first_cn;
-
-        const double adj_third =
-            triplet[5] * second_c6.value.second_cn + triplet[6] * third_c6.value.second_cn;
-        const double adj_dot_third =
-            triplet[12] * second_c6.value.second_cn + triplet[5] * second_c6.tangent.second_cn +
-            triplet[13] * third_c6.value.second_cn + triplet[6] * third_c6.tangent.second_cn;
-        atomicAdd(adj + third, adj_third);
-        atomicAdd(adj_dot + third, adj_dot_third);
-        for (int axis = 0; axis < 3; ++axis) {
-          atomicAdd(candidate_g + 3 * third + axis, g_third[axis]);
-          atomicAdd(candidate_action + 3 * third + axis, act_third[axis]);
-        }
+      const auto second_c6 =
+          d4_coefficient_direction_fused<false>(first, third, numbers, tables, weights);
+      const auto third_c6 =
+          d4_coefficient_direction_fused<false>(second, third, numbers, tables, weights);
+      if (!(first_c6.value.c6 > 0.0 && second_c6.value.c6 > 0.0 && third_c6.value.c6 > 0.0)) {
+        atm_failed = true;
+        continue;
       }
-      if (touched) {
-        atomicAdd(adj + first, adj_first);
-        atomicAdd(adj_dot + first, adj_dot_first);
-        atomicAdd(adj + second, adj_second);
-        atomicAdd(adj_dot + second, adj_dot_second);
-        for (int axis = 0; axis < 3; ++axis) {
-          atomicAdd(candidate_g + 3 * first + axis, g_first[axis]);
-          atomicAdd(candidate_action + 3 * first + axis, act_first[axis]);
-          atomicAdd(candidate_g + 3 * second + axis, g_second[axis]);
-          atomicAdd(candidate_action + 3 * second + axis, act_second[axis]);
-        }
-      }
-    }
-    if (__syncthreads_or(atm_failed)) {
-      if (lane == 0) *status = static_cast<int>(D4Status::numerical_failure);
-      return;
-    }
-  }
+      const double dx3 = direction[3 * third + 0], dy3 = direction[3 * third + 1],
+                   dz3 = direction[3 * third + 2];
+      const double m1x = dx1 - dx3, m1y = dy1 - dy3, m1z = dz1 - dz3;
+      const double m2x = dx2 - dx3, m2y = dy2 - dy3, m2z = dz2 - dz3;
+      const double r2_dot_1 = 2.0 * (s1x * m1x + s1y * m1y + s1z * m1z);
+      const double r2_dot_2 = 2.0 * (s2x * m2x + s2y * m2y + s2z * m2z);
+      const double radius_product = r_ab *
+                                    d4_detail::radius(first, third, numbers, tables, parameters) *
+                                    d4_detail::radius(second, third, numbers, tables, parameters);
+      double triplet[14];
+      ::generativeqc::generated::dispersion::atm_direction(
+          r2_0, r2_1, r2_2, radius_product, first_c6.value.c6, second_c6.value.c6,
+          third_c6.value.c6, parameters.s9, 16.0, r2_dot_0, r2_dot_1, r2_dot_2, first_c6.tangent.c6,
+          second_c6.tangent.c6, third_c6.tangent.c6, triplet);
+      touched = true;
 
-  // Stage 5: D4 CN-adjoint chain rule (atomic-free, 1 atom per lane) + handoff to EEQ adjoint.
-  bool nonfinite_fixed = false;
-  for (int i = lane; i < atoms; i += width) {
-    const auto elem_a = tables.elements[numbers[i] - 1];
-    double g_i[3] = {candidate_g[3 * i + 0], candidate_g[3 * i + 1], candidate_g[3 * i + 2]};
-    double act_i[3] = {candidate_action[3 * i + 0], candidate_action[3 * i + 1],
-                       candidate_action[3 * i + 2]};
-    for (int j = 0; j < atoms; ++j) {
-      if (j == i) continue;
-      const auto edge = d4_detail::edge_direction(xyz, direction, i, j);
-      if (edge.distance > parameters.cn_cutoff) continue;
-      const auto cp = math::coordination_parameters(elem_a, tables.elements[numbers[j] - 1]);
-      double jet[3];
-      ::generativeqc::generated::dispersion::d4_coordination_second(
-          edge.distance, cp.radius, cp.electronegativity_factor, jet);
-      const double inverse = 1.0 / edge.distance;
-      const double coeff = jet[1] * inverse;
-      const double coeff_dot = (jet[2] - coeff) * edge.distance_dot * inverse;
-      const double weight = adj[i] + adj[j];
-      const double weight_dot = adj_dot[i] + adj_dot[j];
-      const double scale = weight * coeff;
-      const double scale_dot = weight_dot * coeff + weight * coeff_dot;
-      for (int axis = 0; axis < 3; ++axis) {
-        g_i[axis] += scale * edge.separation[axis];
-        act_i[axis] += scale_dot * edge.separation[axis] + scale * edge.motion[axis];
+      const double v0x = triplet[1] * s0x, v0y = triplet[1] * s0y, v0z = triplet[1] * s0z;
+      const double t0x = triplet[8] * s0x + triplet[1] * m0x;
+      const double t0y = triplet[8] * s0y + triplet[1] * m0y;
+      const double t0z = triplet[8] * s0z + triplet[1] * m0z;
+      g1x += v0x;
+      g1y += v0y;
+      g1z += v0z;
+      g2x -= v0x;
+      g2y -= v0y;
+      g2z -= v0z;
+      a1x += t0x;
+      a1y += t0y;
+      a1z += t0z;
+      a2x -= t0x;
+      a2y -= t0y;
+      a2z -= t0z;
+
+      adj1 += triplet[4] * first_c6.value.first_cn;
+      adj2 += triplet[4] * first_c6.value.second_cn;
+      adj1_d += triplet[11] * first_c6.value.first_cn + triplet[4] * first_c6.tangent.first_cn;
+      adj2_d += triplet[11] * first_c6.value.second_cn + triplet[4] * first_c6.tangent.second_cn;
+
+      const double v1x = triplet[2] * s1x, v1y = triplet[2] * s1y, v1z = triplet[2] * s1z;
+      const double t1x = triplet[9] * s1x + triplet[2] * m1x;
+      const double t1y = triplet[9] * s1y + triplet[2] * m1y;
+      const double t1z = triplet[9] * s1z + triplet[2] * m1z;
+      const double v2x = triplet[3] * s2x, v2y = triplet[3] * s2y, v2z = triplet[3] * s2z;
+      const double t2x = triplet[10] * s2x + triplet[3] * m2x;
+      const double t2y = triplet[10] * s2y + triplet[3] * m2y;
+      const double t2z = triplet[10] * s2z + triplet[3] * m2z;
+      g1x += v1x;
+      g1y += v1y;
+      g1z += v1z;
+      a1x += t1x;
+      a1y += t1y;
+      a1z += t1z;
+      g2x += v2x;
+      g2y += v2y;
+      g2z += v2z;
+      a2x += t2x;
+      a2y += t2y;
+      a2z += t2z;
+
+      adj1 += triplet[5] * second_c6.value.first_cn;
+      adj1_d += triplet[12] * second_c6.value.first_cn + triplet[5] * second_c6.tangent.first_cn;
+      adj2 += triplet[6] * third_c6.value.first_cn;
+      adj2_d += triplet[13] * third_c6.value.first_cn + triplet[6] * third_c6.tangent.first_cn;
+
+      const double adj3 =
+          triplet[5] * second_c6.value.second_cn + triplet[6] * third_c6.value.second_cn;
+      const double adj3_d =
+          triplet[12] * second_c6.value.second_cn + triplet[5] * second_c6.tangent.second_cn +
+          triplet[13] * third_c6.value.second_cn + triplet[6] * third_c6.tangent.second_cn;
+      atomicAdd(adj + third, adj3);
+      atomicAdd(adj_dot + third, adj3_d);
+      atomicAdd(candidate_g + 3 * third + 0, -(v1x + v2x));
+      atomicAdd(candidate_g + 3 * third + 1, -(v1y + v2y));
+      atomicAdd(candidate_g + 3 * third + 2, -(v1z + v2z));
+      atomicAdd(candidate_action + 3 * third + 0, -(t1x + t2x));
+      atomicAdd(candidate_action + 3 * third + 1, -(t1y + t2y));
+      atomicAdd(candidate_action + 3 * third + 2, -(t1z + t2z));
+    }
+
+    if (__any_sync(0xffffffffu, atm_failed)) {
+      if (warp_lane == 0) d4_record_status(status, D4Status::numerical_failure);
+      continue;
+    }
+
+    if (__any_sync(0xffffffffu, touched)) {
+      adj1 = d4_warp_sum(adj1);
+      adj1_d = d4_warp_sum(adj1_d);
+      adj2 = d4_warp_sum(adj2);
+      adj2_d = d4_warp_sum(adj2_d);
+      g1x = d4_warp_sum(g1x);
+      g1y = d4_warp_sum(g1y);
+      g1z = d4_warp_sum(g1z);
+      a1x = d4_warp_sum(a1x);
+      a1y = d4_warp_sum(a1y);
+      a1z = d4_warp_sum(a1z);
+      g2x = d4_warp_sum(g2x);
+      g2y = d4_warp_sum(g2y);
+      g2z = d4_warp_sum(g2z);
+      a2x = d4_warp_sum(a2x);
+      a2y = d4_warp_sum(a2y);
+      a2z = d4_warp_sum(a2z);
+      if (warp_lane == 0) {
+        atomicAdd(adj + first, adj1);
+        atomicAdd(adj_dot + first, adj1_d);
+        atomicAdd(adj + second, adj2);
+        atomicAdd(adj_dot + second, adj2_d);
+        atomicAdd(candidate_g + 3 * first + 0, g1x);
+        atomicAdd(candidate_g + 3 * first + 1, g1y);
+        atomicAdd(candidate_g + 3 * first + 2, g1z);
+        atomicAdd(candidate_action + 3 * first + 0, a1x);
+        atomicAdd(candidate_action + 3 * first + 1, a1y);
+        atomicAdd(candidate_action + 3 * first + 2, a1z);
+        atomicAdd(candidate_g + 3 * second + 0, g2x);
+        atomicAdd(candidate_g + 3 * second + 1, g2y);
+        atomicAdd(candidate_g + 3 * second + 2, g2z);
+        atomicAdd(candidate_action + 3 * second + 0, a2x);
+        atomicAdd(candidate_action + 3 * second + 1, a2y);
+        atomicAdd(candidate_action + 3 * second + 2, a2z);
       }
     }
-    for (int axis = 0; axis < 3; ++axis) {
-      fixed_gradient[3 * i + axis] = g_i[axis];
-      fixed_action[3 * i + axis] = act_i[axis];
-      if (!d4_detail::finite(g_i[axis]) || !d4_detail::finite(act_i[axis])) nonfinite_fixed = true;
-    }
-    adjoint[i] = candidate_seed[i];
-    adjoint_dot[i] = candidate_seed_dot[i];
-    if (!d4_detail::finite(adjoint[i]) || !d4_detail::finite(adjoint_dot[i]))
-      nonfinite_fixed = true;
   }
-  if (lane == 0) adjoint[atoms] = adjoint_dot[atoms] = 0.0;
-  if (__syncthreads_or(nonfinite_fixed)) {
-    if (lane == 0) *status = static_cast<int>(D4Status::numerical_failure);
-    return;
+}
+
+/** Multi-block warp-per-atom D4 CN-adjoint chain rule (Stage 5) and EEQ seed handoff. */
+__global__ void __launch_bounds__(128, 4)
+    d4_direction_stage5_kernel(int atoms, const std::int32_t* numbers, const double* xyz,
+                               const double* direction, dispersion::D4Parameters parameters,
+                               dispersion::D4Tables tables, double* scratch, int* status) {
+  using namespace dispersion;
+  if (d4_direction_stage_skipped(atoms, scratch, status)) return;
+  const int warp_lane = static_cast<int>(threadIdx.x & 31u);
+  const int i = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
+  if (i >= atoms) return;
+
+  const auto eeq_capacity = eeq_direction_workspace_elements(atoms);
+  const auto layout = eeq_detail::eeq_direction_layout(atoms, scratch);
+  double* fixed_scratch = scratch + eeq_capacity;
+  double* fixed_gradient = fixed_scratch + d4_direction_workspace_elements(atoms);
+  double* fixed_action = fixed_gradient + 3 * atoms;
+  double* adj = fixed_scratch + 2 * atoms;
+  double* adj_dot = adj + atoms;
+  double* candidate_g = adj_dot + atoms;
+  double* candidate_action = candidate_g + 3 * atoms;
+  double* candidate_seed = candidate_action + 3 * atoms;
+  double* candidate_seed_dot = candidate_seed + atoms;
+
+  const auto elem_a = tables.elements[numbers[i] - 1];
+  const double xi = xyz[3 * i + 0], yi = xyz[3 * i + 1], zi = xyz[3 * i + 2];
+  const double dxi = direction[3 * i + 0], dyi = direction[3 * i + 1], dzi = direction[3 * i + 2];
+  const double cn_cut_sq = parameters.cn_cutoff * parameters.cn_cutoff;
+  const double adj_i = adj[i], adj_dot_i = adj_dot[i];
+  double gx = 0.0, gy = 0.0, gz = 0.0, ax = 0.0, ay = 0.0, az = 0.0;
+
+  for (int j = warp_lane; j < atoms; j += 32) {
+    if (j == i) continue;
+    const double rx = xi - xyz[3 * j + 0];
+    const double ry = yi - xyz[3 * j + 1];
+    const double rz = zi - xyz[3 * j + 2];
+    const double r2 = rx * rx + ry * ry + rz * rz;
+    if (r2 > cn_cut_sq) continue;
+    const double r = sqrt(r2);
+    const double inverse = 1.0 / r;
+    const double mx = dxi - direction[3 * j + 0];
+    const double my = dyi - direction[3 * j + 1];
+    const double mz = dzi - direction[3 * j + 2];
+    const double rdot = (rx * mx + ry * my + rz * mz) * inverse;
+    const auto cp = math::coordination_parameters(elem_a, tables.elements[numbers[j] - 1]);
+    double jet[3];
+    ::generativeqc::generated::dispersion::d4_coordination_second(r, cp.radius,
+                                                                  cp.electronegativity_factor, jet);
+    const double coeff = jet[1] * inverse;
+    const double coeff_dot = (jet[2] - coeff) * rdot * inverse;
+    const double weight = adj_i + adj[j];
+    const double weight_dot = adj_dot_i + adj_dot[j];
+    const double scale = weight * coeff;
+    const double scale_dot = weight_dot * coeff + weight * coeff_dot;
+    gx += scale * rx;
+    gy += scale * ry;
+    gz += scale * rz;
+    ax += scale_dot * rx + scale * mx;
+    ay += scale_dot * ry + scale * my;
+    az += scale_dot * rz + scale * mz;
   }
 
-  // Stage 6: EEQ adjoint LU solves + parallel A_dot * adjoint (atomic-free).
-  if (lane == 0) {
-    shared_status = static_cast<int>(eeq_detail::lu_solve(lu, extent, pivots, adjoint)
-                                         ? D4Status::success
-                                         : D4Status::numerical_failure);
-  }
-  __syncthreads();
-  if (shared_status != static_cast<int>(D4Status::success)) {
-    if (lane == 0) *status = shared_status;
-    return;
-  }
-  for (int i = lane; i < atoms; i += width) {
-    double acc = adjoint_dot[i];
-    for (int j = 0; j < atoms; ++j) {
-      if (j == i) continue;
-      const auto pair = eeq_detail::directional_pair(i, j, numbers, xyz, direction, charge);
-      double coulomb[2];
-      ::generativeqc::generated::dispersion::eeq_coulomb(pair.distance, pair.gamma, coulomb);
-      const double matrix_dot = coulomb[1] * pair.distance * pair.distance_dot;
-      acc -= matrix_dot * adjoint[j];
+  gx = d4_warp_sum(gx);
+  gy = d4_warp_sum(gy);
+  gz = d4_warp_sum(gz);
+  ax = d4_warp_sum(ax);
+  ay = d4_warp_sum(ay);
+  az = d4_warp_sum(az);
+  if (warp_lane == 0) {
+    const double fg0 = candidate_g[3 * i + 0] + gx;
+    const double fg1 = candidate_g[3 * i + 1] + gy;
+    const double fg2 = candidate_g[3 * i + 2] + gz;
+    const double fa0 = candidate_action[3 * i + 0] + ax;
+    const double fa1 = candidate_action[3 * i + 1] + ay;
+    const double fa2 = candidate_action[3 * i + 2] + az;
+    const double seed = candidate_seed[i];
+    const double seed_dot = candidate_seed_dot[i];
+    fixed_gradient[3 * i + 0] = fg0;
+    fixed_gradient[3 * i + 1] = fg1;
+    fixed_gradient[3 * i + 2] = fg2;
+    fixed_action[3 * i + 0] = fa0;
+    fixed_action[3 * i + 1] = fa1;
+    fixed_action[3 * i + 2] = fa2;
+    layout.adjoint[i] = seed;
+    layout.adjoint_dot[i] = seed_dot;
+    if (i == 0) layout.adjoint[atoms] = layout.adjoint_dot[atoms] = 0.0;
+    if (!d4_detail::finite(fg0) || !d4_detail::finite(fg1) || !d4_detail::finite(fg2) ||
+        !d4_detail::finite(fa0) || !d4_detail::finite(fa1) || !d4_detail::finite(fa2) ||
+        !d4_detail::finite(seed) || !d4_detail::finite(seed_dot)) {
+      d4_record_status(status, D4Status::numerical_failure);
     }
-    adjoint_dot[i] = acc;
   }
-  __syncthreads();
-  if (lane == 0) {
-    shared_status = static_cast<int>(eeq_detail::lu_solve(lu, extent, pivots, adjoint_dot)
-                                         ? D4Status::success
-                                         : D4Status::numerical_failure);
+}
+
+/** Cooperative CTA LU solve for EEQ `adjoint` (`Dot == false`) or `adjoint_dot` (`Dot == true`). */
+template <bool Dot>
+__global__ void d4_direction_lu_adjoint_kernel(int atoms, double* scratch, int* status) {
+  using namespace dispersion;
+  if (d4_direction_stage_skipped(atoms, scratch, status)) return;
+  const auto layout = eeq_detail::eeq_direction_layout(atoms, scratch);
+  double* target = Dot ? layout.adjoint_dot : layout.adjoint;
+  if (!d4_lu_solve_cooperative(layout.lu, layout.extent, layout.pivots, target)) {
+    if (threadIdx.x == 0) d4_record_status(status, D4Status::numerical_failure);
   }
-  __syncthreads();
-  if (shared_status != static_cast<int>(D4Status::success)) {
-    if (lane == 0) *status = shared_status;
-    return;
+}
+
+/** Multi-block warp-per-atom `A_dot * adjoint` contraction (Stage 6). */
+__global__ void __launch_bounds__(128, 4)
+    d4_direction_stage6_adot_kernel(int atoms, const std::int32_t* numbers, const double* xyz,
+                                    const double* direction, dispersion::EEQTables charge,
+                                    double* scratch, int* status) {
+  using namespace dispersion;
+  if (d4_direction_stage_skipped(atoms, scratch, status)) return;
+  const int warp_lane = static_cast<int>(threadIdx.x & 31u);
+  const int i = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
+  if (i >= atoms) return;
+
+  const auto layout = eeq_detail::eeq_direction_layout(atoms, scratch);
+  const double xi = xyz[3 * i + 0], yi = xyz[3 * i + 1], zi = xyz[3 * i + 2];
+  const double dxi = direction[3 * i + 0], dyi = direction[3 * i + 1], dzi = direction[3 * i + 2];
+  const double ri = charge.charge_elements[numbers[i] - 1].radius;
+  const double ri2 = ri * ri;
+  double acc = 0.0;
+  for (int j = warp_lane; j < atoms; j += 32) {
+    if (j == i) continue;
+    const double rx = xi - xyz[3 * j + 0];
+    const double ry = yi - xyz[3 * j + 1];
+    const double rz = zi - xyz[3 * j + 2];
+    const double r = sqrt(rx * rx + ry * ry + rz * rz);
+    const double rdot = (rx * (dxi - direction[3 * j + 0]) + ry * (dyi - direction[3 * j + 1]) +
+                         rz * (dzi - direction[3 * j + 2])) /
+                        r;
+    const double rj = charge.charge_elements[numbers[j] - 1].radius;
+    const double gamma = 1.0 / sqrt(ri2 + rj * rj);
+    double coulomb[2];
+    ::generativeqc::generated::dispersion::eeq_coulomb(r, gamma, coulomb);
+    acc -= (coulomb[1] * r * rdot) * layout.adjoint[j];
+  }
+  acc = d4_warp_sum(acc);
+  if (warp_lane == 0) layout.adjoint_dot[i] += acc;
+}
+
+/** Multi-block warp-per-atom EEQ pullback (Stage 7) into staged outputs with finiteness checks. */
+__global__ void __launch_bounds__(128, 4)
+    d4_direction_stage7_kernel(int atoms, const std::int32_t* numbers, const double* xyz,
+                               const double* direction, dispersion::EEQTables charge,
+                               double* scratch, int* status) {
+  using namespace dispersion;
+  if (d4_direction_stage_skipped(atoms, scratch, status)) return;
+  const int warp_lane = static_cast<int>(threadIdx.x & 31u);
+  const int i = static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) >> 5);
+  if (i >= atoms) return;
+
+  const auto eeq_capacity = eeq_direction_workspace_elements(atoms);
+  const auto layout = eeq_detail::eeq_direction_layout(atoms, scratch);
+  double* fixed_scratch = scratch + eeq_capacity;
+  double* fixed_gradient = fixed_scratch + d4_direction_workspace_elements(atoms);
+  double* fixed_action = fixed_gradient + 3 * atoms;
+
+  const double xi = xyz[3 * i + 0], yi = xyz[3 * i + 1], zi = xyz[3 * i + 2];
+  const double dxi = direction[3 * i + 0], dyi = direction[3 * i + 1], dzi = direction[3 * i + 2];
+  const double rad_i = charge.elements[numbers[i] - 1].covalent_radius;
+  const double ri = charge.charge_elements[numbers[i] - 1].radius;
+  const double ri2 = ri * ri;
+  const double adj_i = layout.adjoint[i], adj_dot_i = layout.adjoint_dot[i];
+  const double q_i = layout.charges[i], q_dot_i = layout.charge_dot[i];
+  const double rs_i = layout.rhs_slope[i], sd_i = layout.slope_dot[i];
+
+  double gx = 0.0, gy = 0.0, gz = 0.0, ax = 0.0, ay = 0.0, az = 0.0;
+  for (int j = warp_lane; j < atoms; j += 32) {
+    if (j == i) continue;
+    const double rx = xi - xyz[3 * j + 0];
+    const double ry = yi - xyz[3 * j + 1];
+    const double rz = zi - xyz[3 * j + 2];
+    const double r = sqrt(rx * rx + ry * ry + rz * rz);
+    const double inv_r = 1.0 / r;
+    const double mx = dxi - direction[3 * j + 0];
+    const double my = dyi - direction[3 * j + 1];
+    const double mz = dzi - direction[3 * j + 2];
+    const double rdot = (rx * mx + ry * my + rz * mz) * inv_r;
+    const double rj = charge.charge_elements[numbers[j] - 1].radius;
+    const double gamma = 1.0 / sqrt(ri2 + rj * rj);
+    double coulomb[3];
+    ::generativeqc::generated::dispersion::eeq_coulomb_second(r, gamma, coulomb);
+    const double adj_j = layout.adjoint[j], adj_dot_j = layout.adjoint_dot[j];
+    const double q_j = layout.charges[j], q_dot_j = layout.charge_dot[j];
+    const double matrix_weight = adj_i * q_j + adj_j * q_i;
+    const double matrix_weight_dot =
+        adj_dot_i * q_j + adj_dot_j * q_i + adj_i * q_dot_j + adj_j * q_dot_i;
+    double scatter = -matrix_weight * coulomb[1];
+    double scatter_dot = -matrix_weight_dot * coulomb[1] - matrix_weight * coulomb[2] * rdot;
+    if (r < kEEQCutoff) {
+      const double radius = rad_i + charge.elements[numbers[j] - 1].covalent_radius;
+      double coordination[3];
+      ::generativeqc::generated::dispersion::d4_coordination_second(r, radius, 1.0, coordination);
+      const double cn_scatter = coordination[1] * inv_r;
+      const double cn_scatter_dot = (coordination[2] - cn_scatter) * rdot * inv_r;
+      const double rs_j = layout.rhs_slope[j], sd_j = layout.slope_dot[j];
+      const double cn_weight = adj_i * rs_i + adj_j * rs_j;
+      const double cn_weight_dot =
+          adj_dot_i * rs_i + adj_dot_j * rs_j + adj_i * sd_i + adj_j * sd_j;
+      scatter += cn_weight * cn_scatter;
+      scatter_dot += cn_weight_dot * cn_scatter + cn_weight * cn_scatter_dot;
+    }
+    gx += scatter * rx;
+    gy += scatter * ry;
+    gz += scatter * rz;
+    ax += scatter_dot * rx + scatter * mx;
+    ay += scatter_dot * ry + scatter * my;
+    az += scatter_dot * rz + scatter * mz;
   }
 
-  // Stage 7: EEQ pullback pair loop + atomic publication (atomic-free, 1 atom per lane).
-  bool nonfinite_total = false;
-  for (int i = lane; i < atoms; i += width) {
-    double g_i[3] = {fixed_gradient[3 * i + 0], fixed_gradient[3 * i + 1],
-                     fixed_gradient[3 * i + 2]};
-    double act_i[3] = {fixed_action[3 * i + 0], fixed_action[3 * i + 1], fixed_action[3 * i + 2]};
-    const double rad_i = charge.elements[numbers[i] - 1].covalent_radius;
-    for (int j = 0; j < atoms; ++j) {
-      if (j == i) continue;
-      const auto pair = eeq_detail::directional_pair(i, j, numbers, xyz, direction, charge);
-      double coulomb[3];
-      ::generativeqc::generated::dispersion::eeq_coulomb_second(pair.distance, pair.gamma, coulomb);
-      const double matrix_weight = adjoint[i] * charges[j] + adjoint[j] * charges[i];
-      const double matrix_weight_dot = adjoint_dot[i] * charges[j] + adjoint_dot[j] * charges[i] +
-                                       adjoint[i] * charge_dot[j] + adjoint[j] * charge_dot[i];
-      double scatter = -matrix_weight * coulomb[1];
-      double scatter_dot =
-          -matrix_weight_dot * coulomb[1] - matrix_weight * coulomb[2] * pair.distance_dot;
-      if (pair.distance < kEEQCutoff) {
-        const double radius = rad_i + charge.elements[numbers[j] - 1].covalent_radius;
-        double coordination[3];
-        ::generativeqc::generated::dispersion::d4_coordination_second(pair.distance, radius, 1.0,
-                                                                      coordination);
-        const double cn_scatter = coordination[1] / pair.distance;
-        const double cn_scatter_dot =
-            (coordination[2] - cn_scatter) * pair.distance_dot / pair.distance;
-        const double cn_weight = adjoint[i] * rhs_slope[i] + adjoint[j] * rhs_slope[j];
-        const double cn_weight_dot = adjoint_dot[i] * rhs_slope[i] + adjoint_dot[j] * rhs_slope[j] +
-                                     adjoint[i] * slope_dot[i] + adjoint[j] * slope_dot[j];
-        scatter += cn_weight * cn_scatter;
-        scatter_dot += cn_weight_dot * cn_scatter + cn_weight * cn_scatter_dot;
-      }
-      for (int axis = 0; axis < 3; ++axis) {
-        g_i[axis] += scatter * pair.separation[axis];
-        act_i[axis] += scatter_dot * pair.separation[axis] + scatter * pair.motion[axis];
-      }
-    }
-    for (int axis = 0; axis < 3; ++axis) {
-      fixed_gradient[3 * i + axis] = g_i[axis];
-      fixed_action[3 * i + axis] = act_i[axis];
-      if (!d4_detail::finite(g_i[axis]) || !d4_detail::finite(act_i[axis])) nonfinite_total = true;
+  gx = d4_warp_sum(gx);
+  gy = d4_warp_sum(gy);
+  gz = d4_warp_sum(gz);
+  ax = d4_warp_sum(ax);
+  ay = d4_warp_sum(ay);
+  az = d4_warp_sum(az);
+  if (warp_lane == 0) {
+    const double fg0 = fixed_gradient[3 * i + 0] + gx;
+    const double fg1 = fixed_gradient[3 * i + 1] + gy;
+    const double fg2 = fixed_gradient[3 * i + 2] + gz;
+    const double fa0 = fixed_action[3 * i + 0] + ax;
+    const double fa1 = fixed_action[3 * i + 1] + ay;
+    const double fa2 = fixed_action[3 * i + 2] + az;
+    fixed_gradient[3 * i + 0] = fg0;
+    fixed_gradient[3 * i + 1] = fg1;
+    fixed_gradient[3 * i + 2] = fg2;
+    fixed_action[3 * i + 0] = fa0;
+    fixed_action[3 * i + 1] = fa1;
+    fixed_action[3 * i + 2] = fa2;
+    if (!d4_detail::finite(fg0) || !d4_detail::finite(fg1) || !d4_detail::finite(fg2) ||
+        !d4_detail::finite(fa0) || !d4_detail::finite(fa1) || !d4_detail::finite(fa2)) {
+      d4_record_status(status, D4Status::numerical_failure);
     }
   }
-  if (__syncthreads_or(nonfinite_total)) {
-    if (lane == 0) *status = static_cast<int>(D4Status::numerical_failure);
-    return;
+}
+
+/** Transactional publication of validated D4 gradient and HVP action. */
+__global__ void d4_direction_publish_kernel(int atoms, const double* scratch, double* gradient,
+                                            double* action, int* status) {
+  using namespace dispersion;
+  if (d4_direction_stage_skipped(atoms, scratch, status)) return;
+  const int coord = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (coord >= 3 * atoms) return;
+  const auto eeq_capacity = eeq_direction_workspace_elements(atoms);
+  const double* fixed_gradient = scratch + eeq_capacity + d4_direction_workspace_elements(atoms);
+  const double* fixed_action = fixed_gradient + 3 * atoms;
+  gradient[coord] = fixed_gradient[coord];
+  action[coord] = fixed_action[coord];
+}
+
+/** Launch the multi-block D4-BJ/ATM/EEQ directional HVP pipeline on `stream`.
+ * Reuses the exact `d4_eeq_direction_workspace_elements(atoms)` scratch layout
+ * and prefactored EEQ LU cache with zero extra allocations or host syncs. */
+cudaError_t launch_d4_correction_direction(
+    cudaStream_t stream, int atoms, const std::int32_t* numbers, const double* xyz,
+    const double* direction, double total_charge, dispersion::D4Parameters parameters,
+    dispersion::D4Tables tables, dispersion::EEQTables charge, double* scratch, double* gradient,
+    double* action, int* status, bool prefactored) {
+  if (!prefactored || atoms <= 4) {
+    d4_correction_direction_fallback<<<1, 1, 0, stream>>>(
+        atoms, numbers, xyz, direction, total_charge, parameters, tables, charge, scratch, gradient,
+        action, status, prefactored);
+    return cudaGetLastError();
   }
-  for (int coord = lane; coord < 3 * atoms; coord += width) {
-    gradient[coord] = fixed_gradient[coord];
-    action[coord] = fixed_action[coord];
+  const unsigned atom_blocks = static_cast<unsigned>((atoms + 3) / 4);
+  const unsigned elem_blocks = static_cast<unsigned>((atoms + 127) / 128);
+  const unsigned coord_blocks = static_cast<unsigned>((3 * atoms + 127) / 128);
+
+  d4_direction_validate_kernel<<<1, 256, 0, stream>>>(atoms, numbers, xyz, direction, total_charge,
+                                                      parameters, tables, charge, scratch, gradient,
+                                                      action, status);
+  auto error = cudaGetLastError();
+  if (error != cudaSuccess) return error;
+
+  d4_direction_stage12_kernel<<<atom_blocks, 128, 0, stream>>>(
+      atoms, numbers, xyz, direction, parameters, tables, charge, scratch, status);
+  if ((error = cudaGetLastError()) != cudaSuccess) return error;
+
+  d4_direction_lu_charge_dot_and_weights_kernel<<<1, 256, 0, stream>>>(atoms, numbers, parameters,
+                                                                       tables, scratch, status);
+  if ((error = cudaGetLastError()) != cudaSuccess) return error;
+
+  d4_direction_two_body_kernel<<<atom_blocks, 128, 0, stream>>>(
+      atoms, numbers, xyz, direction, parameters, tables, scratch, status);
+  if ((error = cudaGetLastError()) != cudaSuccess) return error;
+
+  if (parameters.s9 != 0.0) {
+    d4_direction_neutral_weights_kernel<<<elem_blocks, 128, 0, stream>>>(atoms, numbers, parameters,
+                                                                         tables, scratch, status);
+    if ((error = cudaGetLastError()) != cudaSuccess) return error;
+
+    const std::int64_t num_pairs =
+        static_cast<std::int64_t>(atoms - 1) * static_cast<std::int64_t>(atoms - 2) / 2;
+    const unsigned atm_blocks =
+        static_cast<unsigned>(std::min<std::int64_t>((num_pairs + 3) / 4, 65535));
+    d4_direction_atm_kernel<<<atm_blocks, 128, 0, stream>>>(atoms, numbers, xyz, direction,
+                                                            parameters, tables, scratch, status);
+    if ((error = cudaGetLastError()) != cudaSuccess) return error;
   }
-  if (lane == 0) *status = static_cast<int>(D4Status::success);
+
+  d4_direction_stage5_kernel<<<atom_blocks, 128, 0, stream>>>(atoms, numbers, xyz, direction,
+                                                              parameters, tables, scratch, status);
+  if ((error = cudaGetLastError()) != cudaSuccess) return error;
+
+  d4_direction_lu_adjoint_kernel<false><<<1, 256, 0, stream>>>(atoms, scratch, status);
+  if ((error = cudaGetLastError()) != cudaSuccess) return error;
+
+  d4_direction_stage6_adot_kernel<<<atom_blocks, 128, 0, stream>>>(atoms, numbers, xyz, direction,
+                                                                   charge, scratch, status);
+  if ((error = cudaGetLastError()) != cudaSuccess) return error;
+
+  d4_direction_lu_adjoint_kernel<true><<<1, 256, 0, stream>>>(atoms, scratch, status);
+  if ((error = cudaGetLastError()) != cudaSuccess) return error;
+
+  d4_direction_stage7_kernel<<<atom_blocks, 128, 0, stream>>>(atoms, numbers, xyz, direction,
+                                                              charge, scratch, status);
+  if ((error = cudaGetLastError()) != cudaSuccess) return error;
+
+  d4_direction_publish_kernel<<<coord_blocks, 128, 0, stream>>>(atoms, scratch, gradient, action,
+                                                                status);
+  return cudaGetLastError();
 }
 
 /** Exact analytic 1-SRB directional HVP (H_srb @ direction) for GQC-Rxn-3c (v1.3).
@@ -1376,12 +1890,11 @@ struct CudaKsWb97mvHessian::Impl {
         d4_eeq_factored = true;
       }
     }
-    d4_correction_direction<<<1, 256, 0, stream>>>(
-        atoms, at<std::int32_t>(d4_numbers), centers, at(direction),
+    auto error = launch_d4_correction_direction(
+        stream, atoms, at<std::int32_t>(d4_numbers), centers, at(direction),
         static_cast<double>(fock.primary->system().charge), corrections.d4->parameters(), d4_tables,
         eeq_tables, at(d4_scratch), at(d4_gradient), at(correction_action), at<int>(d4_status),
         d4_eeq_factored);
-    auto error = cudaGetLastError();
     if (error != cudaSuccess) return error;
     double* extra = nullptr;
     if (corrections.gcp) {

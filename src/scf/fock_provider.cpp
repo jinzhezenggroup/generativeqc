@@ -122,12 +122,14 @@ void CpuFockProviderView::validate(const ResolvedFockBuild& strategy) const {
               "DF Fock provider tensor shape/rank mismatch");
       finite(raw.metric);
       finite(raw.three_center);
-      finite(b.values);
-      if (!b.auxiliary_major_values.empty()) {
-        require(b.auxiliary_major_values.size() == tensor,
-                "DF Fock provider Q-major cache shape mismatch");
-        finite(b.auxiliary_major_values);
+      // Validate finiteness and exact pair-major vs Q-major layout agreement
+      // once at preflight so every SCF/CPHF build skips O(N_bf^2 * N_aux)
+      // re-validation of the immutable prepared three-center tensor.
+      detail::validate_density_fitting_three_center(b);
+      if (exchange.present && df_col_b_norm_.size() != b.nbf) {
+        df_col_b_norm_ = detail::compute_density_fitting_col_norms(b);
       }
+      df_three_center_validated_ = true;
       if (strategy.spec.derivative_order) {
         const bool materialized = raw.metric_derivative.size() == product(ncoord(), metric) &&
                                   raw.three_center_derivative.size() == product(ncoord(), tensor);
@@ -238,6 +240,25 @@ DirectJkMatrices CpuFockProviderView::build(FockBuildSpec spec, const std::vecto
     return result;
   }
   const JkTermSelection terms{spec.coulomb.present, spec.exchange.present};
+  if (df_three_center_validated_) {
+    if (terms.exchange && df_col_b_norm_.size() != fitted_->three_center.nbf) {
+      df_col_b_norm_ = detail::compute_density_fitting_col_norms(fitted_->three_center);
+    }
+    if (spec.spin == FockSpin::Restricted) {
+      auto jk = detail::build_density_fitting_rhf_jk_validated(fitted_->three_center,
+                                                               df_col_b_norm_, density, terms);
+      symmetrize_square(jk.coulomb, jk.nbf);
+      if (is_symmetric_square(density, jk.nbf)) symmetrize_square(jk.exchange, jk.nbf);
+      return {jk.nbf, std::move(jk.coulomb), std::move(jk.exchange), {}, jk.coulomb_exchange_work};
+    }
+    auto jk = detail::build_density_fitting_uhf_jk_validated(fitted_->three_center, df_col_b_norm_,
+                                                             density, beta, terms);
+    symmetrize_square(jk.coulomb, jk.nbf);
+    if (is_symmetric_square(density, jk.nbf)) symmetrize_square(jk.alpha_exchange, jk.nbf);
+    if (is_symmetric_square(beta, jk.nbf)) symmetrize_square(jk.beta_exchange, jk.nbf);
+    return {jk.nbf, std::move(jk.coulomb), std::move(jk.alpha_exchange),
+            std::move(jk.beta_exchange), jk.coulomb_exchange_work};
+  }
   if (spec.spin == FockSpin::Restricted) {
     auto jk = build_density_fitting_rhf_jk(fitted_->three_center, density, terms);
     // Physical DF J/K matrices are strictly symmetric for symmetric densities;

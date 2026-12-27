@@ -100,6 +100,7 @@ namespace generativeqc::scf::cuda_execution {
 struct CooperativeDirectPairDerivativeRecurrence {{
   DirectRelativePairDerivativeRecurrence recurrence;
   double radial[{cooperative_md_radial_workspace(8)}], boys[9], rho;
+  double bra_inv_p, primitive_prefactor;
   Vec3<double> difference;
   double warp_sums[8];
 }};
@@ -147,10 +148,12 @@ _PRIMITIVE_TRAVERSAL = r"""  auto& recurrence = shared.recurrence;
     const auto b = batch.shell_primitive_offsets[sj] + (bra - bra_begin) % nb;
     if (threadIdx.x == 0U) {
       recurrence.p = cached.exponent_sum;
+      const double inv_p = 1.0 / recurrence.p;
+      shared.bra_inv_p = inv_p;
       recurrence.coefficients[0] = batch.primitive_coefficients[a];
       recurrence.coefficients[1] = batch.primitive_coefficients[b];
-      recurrence.product_scales[0] = batch.primitive_exponents[a] / recurrence.p;
-      recurrence.product_scales[1] = batch.primitive_exponents[b] / recurrence.p;
+      recurrence.product_scales[0] = batch.primitive_exponents[a] * inv_p;
+      recurrence.product_scales[1] = batch.primitive_exponents[b] * inv_p;
       recurrence.first_product = cached.product_center;
       if (work) atomicAdd(&work->bra_preparations, 1ULL);
     }
@@ -167,10 +170,11 @@ _PRIMITIVE_TRAVERSAL = r"""  auto& recurrence = shared.recurrence;
       const auto d = batch.shell_primitive_offsets[sl] + (ket - ket_begin) % nd;
       if (threadIdx.x == 0U) {
         recurrence.q = cached_ket.exponent_sum;
+        const double inv_q = 1.0 / recurrence.q;
         recurrence.coefficients[2] = batch.primitive_coefficients[c];
         recurrence.coefficients[3] = batch.primitive_coefficients[d];
-        recurrence.product_scales[2] = batch.primitive_exponents[c] / recurrence.q;
-        recurrence.product_scales[3] = batch.primitive_exponents[d] / recurrence.q;
+        recurrence.product_scales[2] = batch.primitive_exponents[c] * inv_q;
+        recurrence.product_scales[3] = batch.primitive_exponents[d] * inv_q;
         for (unsigned center = 0; center + 1U < centers; ++center) {
           const auto atom = unique_atoms[center];
           recurrence.response_scales[center][0] =
@@ -184,10 +188,25 @@ _PRIMITIVE_TRAVERSAL = r"""  auto& recurrence = shared.recurrence;
               recurrence.product_scales[3] * double(atoms[3] == atom);
         }
         const auto product = recurrence.first_product;
-        shared.rho = recurrence.p * recurrence.q / (recurrence.p + recurrence.q);
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+        const double inv_sqrt_pq = rsqrt(recurrence.p + recurrence.q);
+#else
+        const double inv_sqrt_pq = 1.0 / sqrt(recurrence.p + recurrence.q);
+#endif
+        shared.rho = recurrence.p * recurrence.q * (inv_sqrt_pq * inv_sqrt_pq);
+        // Hoist the CTA-uniform primitive quartet prefactor (2*pi^(5/2) / (p*q*sqrt(p+q)))
+        // once on lane 0 instead of recomputing pow/sqrt/div across all threads and slots.
+        shared.primitive_prefactor =
+            (recurrence.coefficients[0] * recurrence.coefficients[1]) *
+            (recurrence.coefficients[2] * recurrence.coefficients[3]) *
+            34.986836655249725694 * shared.bra_inv_p * inv_q * inv_sqrt_pq;
         shared.difference = {product.x - cached_ket.product_center.x,
             product.y - cached_ket.product_center.y, product.z - cached_ket.product_center.z};
-        boys_values<8>(shared.rho * distance_squared(product, cached_ket.product_center), shared.boys);
+        const double boys_arg = shared.rho * distance_squared(product, cached_ket.product_center);
+        if (li + lj + lk + ll == 6U)
+          boys_values<7, double, true>(boys_arg, shared.boys);
+        else
+          boys_values<8, double, true>(boys_arg, shared.boys);
         if (work) {
           atomicAdd(&work->coulomb_preparations, 1ULL);
           atomicAdd(&work->ket_preparations, 1ULL);
@@ -210,18 +229,11 @@ _PRIMITIVE_TRAVERSAL = r"""  auto& recurrence = shared.recurrence;
 
 _COMPONENT_CONTRACTION = r"""      for (unsigned slot = 0; slot < Slots; ++slot) {
         if (!admitted[slot]) continue;
-        const double coefficient = batch.direct_ao_coefficients[ao_begin + i[slot]] *
-            batch.direct_ao_coefficients[ao_begin + j[slot]] *
-            batch.direct_ao_coefficients[ao_begin + k[slot]] *
-            batch.direct_ao_coefficients[ao_begin + l[slot]];
-        const double weight = coefficient * recurrence.coefficients[0] * recurrence.coefficients[1] *
-                              recurrence.coefficients[2] * recurrence.coefficients[3];
+        const double prefactor = ao_coefficients[slot] * shared.primitive_prefactor;
         double responses[3][3]{};
         contract_direct_relative_response_basis(direct_ao_angular(batch, ao_begin + i[slot]),
             direct_ao_angular(batch, ao_begin + j[slot]), direct_ao_angular(batch, ao_begin + k[slot]),
             direct_ao_angular(batch, ao_begin + l[slot]), recurrence, responses);
-        const double prefactor = weight * 2.0 * pow(kPi, 2.5) /
-            (recurrence.p * recurrence.q * sqrt(recurrence.p + recurrence.q));
         for (unsigned center = 0; center + 1U < centers; ++center) {
           const auto* scales = recurrence.response_scales[center];
           for (unsigned axis = 0; axis < 3U; ++axis) {
@@ -328,6 +340,7 @@ __device__ inline void contract_cooperative_direct_pair_force(
                                               : first_count * second_count;
   std::size_t i[Slots]{}, j[Slots]{}, k[Slots]{}, l[Slots]{};
   bool admitted[Slots]{};
+  double ao_coefficients[Slots]{};
   double weights[Slots][Sources]{}, gradients[3][Sources][3]{};
   bool any_admitted = false;
   for (unsigned slot = 0; slot < Slots; ++slot) {
@@ -343,6 +356,12 @@ __device__ inline void contract_cooperative_direct_pair_force(
           n, physical, spin, density, i[slot], j[slot], k[slot], l[slot],
           coefficients.coulomb, coefficients.exchange, batch.direct_force_seed);
       admitted[slot] |= weights[slot][source] != 0.0;
+    }
+    if (admitted[slot]) {
+      ao_coefficients[slot] = batch.direct_ao_coefficients[ao_begin + i[slot]] *
+          batch.direct_ao_coefficients[ao_begin + j[slot]] *
+          batch.direct_ao_coefficients[ao_begin + k[slot]] *
+          batch.direct_ao_coefficients[ao_begin + l[slot]];
     }
     any_admitted |= admitted[slot];
   }

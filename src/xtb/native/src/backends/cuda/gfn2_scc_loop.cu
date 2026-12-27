@@ -333,6 +333,27 @@ void finish_or_abort_capture(cudaStream_t stream) noexcept {
   (void)cudaGetLastError();
 }
 
+/* RAII owner for temporary non-blocking capture/upload streams used during
+ * device-launch graph setup. On close or exception unwind (e.g. std::bad_alloc),
+ * aborts any active capture and synchronizes pending async H2D transfers and
+ * cudaGraphUpload operations before host staging or device/graph resources are
+ * freed. */
+struct CaptureStreamGuard {
+  cudaStream_t& stream;
+
+  void close() noexcept {
+    if (stream == nullptr) {
+      return;
+    }
+    finish_or_abort_capture(stream);
+    (void)cudaStreamSynchronize(stream);
+    (void)cudaStreamDestroy(stream);
+    stream = nullptr;
+  }
+
+  ~CaptureStreamGuard() noexcept { close(); }
+};
+
 #endif  // CUDART_VERSION >= 12030
 
 }  // namespace
@@ -549,11 +570,8 @@ Gfn2SccLoopGraphBuildResult build_device_tail_graph(
   if (status != cudaSuccess) {
     return fallback_graph_build(state, Gfn2SccLoopGraphFallbackReason::kRootCaptureFailed, status);
   }
-  const auto finish_stream = [&]() noexcept {
-    finish_or_abort_capture(capture_stream);
-    (void)cudaStreamDestroy(capture_stream);
-    capture_stream = nullptr;
-  };
+  CaptureStreamGuard stream_guard{capture_stream};
+  const auto finish_stream = [&]() noexcept { stream_guard.close(); };
   const auto capture_fallback = [&](Gfn2SccLoopGraphFallbackReason reason, cudaError_t error,
                                     const Gfn2SccIterationLaunchResult& iteration = {}) {
     finish_stream();
@@ -814,11 +832,8 @@ Gfn2SccLoopGraphBuildResult build_dispatch_chain(Gfn2SccLoopCudaGraphOwner::Stat
     destroy_dispatch_chain_resources(state);
     return fallback_graph_build(state, Gfn2SccLoopGraphFallbackReason::kRootCaptureFailed, status);
   }
-  const auto finish_stream = [&]() noexcept {
-    finish_or_abort_capture(capture_stream);
-    (void)cudaStreamDestroy(capture_stream);
-    capture_stream = nullptr;
-  };
+  CaptureStreamGuard stream_guard{capture_stream};
+  const auto finish_stream = [&]() noexcept { stream_guard.close(); };
   const auto chain_fallback = [&](Gfn2SccLoopGraphFallbackReason reason, cudaError_t error,
                                   const Gfn2SccIterationLaunchResult& iteration = {}) {
     finish_stream();

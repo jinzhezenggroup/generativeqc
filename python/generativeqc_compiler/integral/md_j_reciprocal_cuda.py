@@ -27,8 +27,9 @@ constexpr unsigned kMdReciprocalTile = 8;
 
 /** Preserve the incumbent's output-specific density error allowance. Sharing
  * a source never makes an omitted reciprocal orientation authoritative. */
-__device__ bool md_reciprocal_admitted(MdJView md, const MdJPair& output,
-                                      const MdJPair& input, double screening) {
+__device__ __forceinline__ bool md_reciprocal_admitted(MdJView md, const MdJPair& output,
+                                                      const MdJPair& input, double screening,
+                                                      double allowance) {
   const auto output_index = static_cast<std::size_t>(&output - md.pairs);
   const auto input_index = static_cast<std::size_t>(&input - md.pairs);
   if (md.minimum_bounds[output_index] * md.minimum_bounds[input_index] < screening)
@@ -36,8 +37,6 @@ __device__ bool md_reciprocal_admitted(MdJView md, const MdJPair& output,
   const double density_bound = md.density_bounds[input_index];
   const double contribution = __dmul_ru(
       __dmul_ru(md.maximum_bounds[output_index], md.maximum_bounds[input_index]), density_bound);
-  const double allowance =
-      __ddiv_rd(fmin(screening, kMdJDensityErrorCap), double(md.pair_count));
   return density_bound != 0.0 && contribution >= allowance;
 }
 
@@ -49,33 +48,48 @@ template <unsigned BraAngular, unsigned KetAngular>
 __device__ void md_reciprocal_contract(const MdJPrimitive& bra, const MdJPrimitive& ket,
                                       MdJView md, bool forward, bool reverse,
                                       double* bra_potential, double* ket_potential) {
+  constexpr unsigned bra_components = md_j_hermite_count(BraAngular);
+  constexpr unsigned ket_components = md_j_hermite_count(KetAngular);
   CoulombAuxiliary<double, BraAngular + KetAngular> auxiliary;
-  const double rho = bra.exponent * ket.exponent / (bra.exponent + ket.exponent);
+  const double exponent_product = bra.exponent * ket.exponent;
+  const double exponent_sum = bra.exponent + ket.exponent;
+  const double rho = exponent_product / exponent_sum;
   fill_coulomb<BraAngular + KetAngular>(rho, bra.product, ket.product, auxiliary);
-  const double prefactor =
-      2.0 * pow(kPi, 2.5) / (bra.exponent * ket.exponent * sqrt(bra.exponent + ket.exponent));
-  for (unsigned bra_component = 0; bra_component < md_j_hermite_count(BraAngular);
-       ++bra_component) {
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+  const double inv_sqrt_sum = rsqrt(exponent_sum);
+#else
+  const double inv_sqrt_sum = 1.0 / sqrt(exponent_sum);
+#endif
+  // 2 * pi^(5/2) exact to IEEE-754 double precision; avoids runtime pow().
+  const double prefactor = (34.986836655249725694 * inv_sqrt_sum) / exponent_product;
+  double ket_signs[ket_components];
+  double signed_ket_density[ket_components];
+  for (unsigned ket_component = 0; ket_component < ket_components; ++ket_component) {
+    const auto ket_angular = md_hermite_angular(KetAngular, ket_component);
+    const double sign = ((ket_angular.x + ket_angular.y + ket_angular.z) & 1U) ? -1.0 : 1.0;
+    ket_signs[ket_component] = sign;
+    signed_ket_density[ket_component] =
+        forward ? sign * md.density[ket.hermite_offset + ket_component] : 0.0;
+  }
+  for (unsigned bra_component = 0; bra_component < bra_components; ++bra_component) {
     const auto bra_angular = md_hermite_angular(BraAngular, bra_component);
+    const double bra_density =
+        reverse ? md.density[bra.hermite_offset + bra_component] : 0.0;
     double forward_value = 0.0;
-    for (unsigned ket_component = 0; ket_component < md_j_hermite_count(KetAngular);
-         ++ket_component) {
+    for (unsigned ket_component = 0; ket_component < ket_components; ++ket_component) {
       const auto ket_angular = md_hermite_angular(KetAngular, ket_component);
-      const double sign = (ket_angular.x + ket_angular.y + ket_angular.z) & 1U ? -1.0 : 1.0;
       const double radial = auxiliary.at(0, bra_angular.x + ket_angular.x,
                                         bra_angular.y + ket_angular.y,
                                         bra_angular.z + ket_angular.z);
-      if (forward)
-        forward_value += sign * md.density[ket.hermite_offset + ket_component] * radial;
-      if (reverse)
-        ket_potential[ket_component] +=
-            sign * md.density[bra.hermite_offset + bra_component] * radial;
+      if (forward) forward_value += signed_ket_density[ket_component] * radial;
+      if (reverse) ket_potential[ket_component] += (ket_signs[ket_component] * bra_density) * radial;
     }
-    bra_potential[bra_component] = prefactor * forward_value;
+    if (forward) bra_potential[bra_component] = prefactor * forward_value;
   }
-  for (unsigned ket_component = 0; ket_component < md_j_hermite_count(KetAngular);
-       ++ket_component)
-    ket_potential[ket_component] *= prefactor;
+  if (reverse) {
+    for (unsigned ket_component = 0; ket_component < ket_components; ++ket_component)
+      ket_potential[ket_component] *= prefactor;
+  }
 }
 
 /** A fixed worker inventory consumes each unordered low-angular primitive
@@ -100,6 +114,8 @@ __global__ void md_j_reciprocal_potential(MdJView md, std::size_t system_begin,
                               : bra_tiles * ket_tiles;
   const unsigned bra_slot = threadIdx.x / kMdReciprocalTile;
   const unsigned ket_slot = threadIdx.x % kMdReciprocalTile;
+  const double allowance =
+      __ddiv_rd(fmin(screening, kMdJDensityErrorCap), double(md.pair_count));
   unsigned long long roots = 0, forwards = 0, reverses = 0;
   while (true) {
     if (threadIdx.x == 0) {
@@ -149,9 +165,10 @@ __global__ void md_j_reciprocal_potential(MdJView md, std::size_t system_begin,
       const auto& ket_pair = md.pairs[ket.pair];
       if (bra_pair.system >= system_begin && bra_pair.system < system_end &&
           bra_pair.system == ket_pair.system) {
-        const bool forward = md_reciprocal_admitted(md, bra_pair, ket_pair, screening);
+        const bool forward =
+            md_reciprocal_admitted(md, bra_pair, ket_pair, screening, allowance);
         const bool reverse = (BraAngular != KetAngular || bra_position != ket_position) &&
-                             md_reciprocal_admitted(md, ket_pair, bra_pair, screening);
+                             md_reciprocal_admitted(md, ket_pair, bra_pair, screening, allowance);
         if (forward || reverse)
           md_reciprocal_contract<BraAngular, KetAngular>(
               bra, ket, md, forward, reverse, bra_values, ket_values);

@@ -33,55 +33,137 @@ unsigned blocks(std::size_t count) {
   return static_cast<unsigned>(std::min<std::size_t>((count + 127) / 128, 65535));
 }
 
+__device__ inline double warp_reduce_sum(double val) {
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    val += __shfl_down_sync(0xffffffffu, val, offset);
+  }
+  return val;
+}
+
 /** The packed AO weights already contain public Cartesian/spherical
  * normalization. Position raises only the ket polynomial: r=(r-B)+B.
- * Reuse the force path's shared overlap recurrence, which admits f->g;
- * renormalizing the raised component would change the operator. */
+ * Launch only the upper triangle (row >= column) and build the separable 1D
+ * Obara-Saika overlap tables once per primitive pair (up to ket order + 1 for
+ * dipole lifting) so Cartesian expansion terms share all three axis tables. */
 __global__ void position_overlap(const double* basis, std::size_t natom, std::size_t nprimitive,
                                  std::size_t nao, bool position, double* overlap, double* moments) {
+  const auto fill_overlap_1d_table =
+      [](double alpha, double beta, double exponent, double reduced, double inverse_two_exponent,
+         double sqrt_pi_over_exponent, double first_coord, double second_coord, unsigned max_first,
+         unsigned max_second,
+         double (&table)[kMaximumAngularMomentum + 1][kMaximumAngularMomentum + 2]) {
+        const double product = (alpha * first_coord + beta * second_coord) / exponent;
+        const double difference = first_coord - second_coord;
+        table[0][0] = sqrt_pi_over_exponent * exp(-reduced * difference * difference);
+        const double product_first = product - first_coord;
+        const double product_second = product - second_coord;
+        for (unsigned i = 1; i <= max_first; ++i) {
+          table[i][0] = product_first * table[i - 1][0];
+          if (i > 1) {
+            table[i][0] += static_cast<double>(i - 1) * inverse_two_exponent * table[i - 2][0];
+          }
+        }
+        for (unsigned j = 1; j <= max_second; ++j) {
+          table[0][j] = product_second * table[0][j - 1];
+          if (j > 1) {
+            table[0][j] += static_cast<double>(j - 1) * inverse_two_exponent * table[0][j - 2];
+          }
+          for (unsigned i = 1; i <= max_first; ++i) {
+            table[i][j] = product_first * table[i - 1][j] +
+                          static_cast<double>(j) * inverse_two_exponent * table[i - 1][j - 1];
+            if (i > 1) {
+              table[i][j] += static_cast<double>(i - 1) * inverse_two_exponent * table[i - 2][j];
+            }
+          }
+        }
+      };
   const auto* primitives = basis + 3 * natom;
   const auto* aos = primitives + 2 * nprimitive;
   const auto square = nao * nao;
-  for (std::size_t index = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; index < square;
-       index += std::size_t(blockDim.x) * gridDim.x) {
-    const auto row = index / nao, column = index % nao;
-    if (row < column) continue;
+  const auto npairs = nao * (nao + 1) / 2;
+  for (std::size_t pair = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; pair < npairs;
+       pair += std::size_t(blockDim.x) * gridDim.x) {
+    std::size_t row =
+        static_cast<std::size_t>((sqrt(8.0 * static_cast<double>(pair) + 1.0) - 1.0) * 0.5);
+    while ((row + 1) * (row + 2) / 2 <= pair) ++row;
+    while (row * (row + 1) / 2 > pair) --row;
+    const std::size_t column = pair - row * (row + 1) / 2;
+    const std::size_t index = row * nao + column;
     const auto* bra = aos + 16 * row;
     const auto* ket = aos + 16 * column;
     const auto* first_center = basis + 3 * static_cast<std::size_t>(bra[0]);
     const auto* second_center = basis + 3 * static_cast<std::size_t>(ket[0]);
-    const Vec3<double> first{first_center[0], first_center[1], first_center[2]};
-    const Vec3<double> second{second_center[0], second_center[1], second_center[2]};
+    const double fx = first_center[0], fy = first_center[1], fz = first_center[2];
+    const double sx = second_center[0], sy = second_center[1], sz = second_center[2];
+
+    const unsigned first_terms = static_cast<unsigned>(bra[3]);
+    const unsigned second_terms = static_cast<unsigned>(ket[3]);
+    unsigned max_ax = 0, max_ay = 0, max_az = 0;
+    unsigned max_bx = 0, max_by = 0, max_bz = 0;
+    for (unsigned t = 0; t < first_terms; ++t) {
+      const auto* term = bra + 4 + 4 * t;
+      max_ax = max(max_ax, static_cast<unsigned>(term[0]));
+      max_ay = max(max_ay, static_cast<unsigned>(term[1]));
+      max_az = max(max_az, static_cast<unsigned>(term[2]));
+    }
+    for (unsigned t = 0; t < second_terms; ++t) {
+      const auto* term = ket + 4 + 4 * t;
+      max_bx = max(max_bx, static_cast<unsigned>(term[0]));
+      max_by = max(max_by, static_cast<unsigned>(term[1]));
+      max_bz = max(max_bz, static_cast<unsigned>(term[2]));
+    }
+    const unsigned raise = position ? 1u : 0u;
+    const std::size_t first_begin = static_cast<std::size_t>(bra[1]);
+    const std::size_t first_end = first_begin + static_cast<std::size_t>(bra[2]);
+    const std::size_t second_begin = static_cast<std::size_t>(ket[1]);
+    const std::size_t second_end = second_begin + static_cast<std::size_t>(ket[2]);
+
     double value = 0, axes[3]{};
-    for (std::size_t first_primitive = bra[1]; first_primitive < bra[1] + bra[2];
+    double ox[kMaximumAngularMomentum + 1][kMaximumAngularMomentum + 2];
+    double oy[kMaximumAngularMomentum + 1][kMaximumAngularMomentum + 2];
+    double oz[kMaximumAngularMomentum + 1][kMaximumAngularMomentum + 2];
+
+    for (std::size_t first_primitive = first_begin; first_primitive < first_end;
          ++first_primitive) {
       const double alpha = primitives[2 * first_primitive];
-      for (std::size_t second_primitive = ket[1]; second_primitive < ket[1] + ket[2];
+      const double ca = primitives[2 * first_primitive + 1];
+      for (std::size_t second_primitive = second_begin; second_primitive < second_end;
            ++second_primitive) {
         const double beta = primitives[2 * second_primitive];
-        const double primitive_weight =
-            primitives[2 * first_primitive + 1] * primitives[2 * second_primitive + 1];
-        for (unsigned first_term = 0; first_term < static_cast<unsigned>(bra[3]); ++first_term) {
+        const double primitive_weight = ca * primitives[2 * second_primitive + 1];
+        const double exponent = alpha + beta;
+        const double reduced = alpha * beta / exponent;
+        const double inverse_two_exponent = 0.5 / exponent;
+        const double sqrt_pi_over_exponent = sqrt(kPi / exponent);
+        fill_overlap_1d_table(alpha, beta, exponent, reduced, inverse_two_exponent,
+                              sqrt_pi_over_exponent, fx, sx, max_ax, max_bx + raise, ox);
+        fill_overlap_1d_table(alpha, beta, exponent, reduced, inverse_two_exponent,
+                              sqrt_pi_over_exponent, fy, sy, max_ay, max_by + raise, oy);
+        fill_overlap_1d_table(alpha, beta, exponent, reduced, inverse_two_exponent,
+                              sqrt_pi_over_exponent, fz, sz, max_az, max_bz + raise, oz);
+        for (unsigned first_term = 0; first_term < first_terms; ++first_term) {
           const auto* bra_term = bra + 4 + 4 * first_term;
-          const Angular first_angular{unsigned(bra_term[0]), unsigned(bra_term[1]),
-                                      unsigned(bra_term[2])};
-          for (unsigned second_term = 0; second_term < static_cast<unsigned>(ket[3]);
-               ++second_term) {
+          const unsigned ax = static_cast<unsigned>(bra_term[0]);
+          const unsigned ay = static_cast<unsigned>(bra_term[1]);
+          const unsigned az = static_cast<unsigned>(bra_term[2]);
+          const double bra_w = primitive_weight * bra_term[3];
+          for (unsigned second_term = 0; second_term < second_terms; ++second_term) {
             const auto* ket_term = ket + 4 + 4 * second_term;
-            const Angular second_angular{unsigned(ket_term[0]), unsigned(ket_term[1]),
-                                         unsigned(ket_term[2])};
-            const double weight = primitive_weight * bra_term[3] * ket_term[3];
-            const double base = primitive_overlap_cartesian_compact(alpha, first, first_angular,
-                                                                    beta, second, second_angular);
+            const unsigned bx = static_cast<unsigned>(ket_term[0]);
+            const unsigned by = static_cast<unsigned>(ket_term[1]);
+            const unsigned bz = static_cast<unsigned>(ket_term[2]);
+            const double weight = bra_w * ket_term[3];
+            const double tx = ox[ax][bx];
+            const double ty = oy[ay][by];
+            const double tz = oz[az][bz];
+            const double base = tx * ty * tz;
             value += weight * base;
-            if (position)
-              for (int axis = 0; axis < 3; ++axis) {
-                auto raised = second_angular;
-                add_angular_axis(raised, axis, 1);
-                axes[axis] += weight * (primitive_overlap_cartesian_compact(
-                                            alpha, first, first_angular, beta, second, raised) +
-                                        second_center[axis] * base);
-              }
+            if (position) {
+              axes[0] += weight * (ox[ax][bx + 1] * ty * tz + sx * base);
+              axes[1] += weight * (tx * oy[ay][by + 1] * tz + sy * base);
+              axes[2] += weight * (tx * ty * oz[az][bz + 1] + sz * base);
+            }
           }
         }
       }
@@ -103,20 +185,23 @@ __global__ void sum_density(const double* source, std::size_t square, unsigned s
 __global__ void dipole_reduce(const double* density, const double* moments, const double* basis,
                               const double* nuclei, std::size_t natom, std::size_t square,
                               double* output) {
-  __shared__ double partial[128];
+  constexpr unsigned kWarps = 128u / 32u;
+  __shared__ double s_warp[kWarps];
   const unsigned axis = blockIdx.x;
   double value = 0;
   for (std::size_t index = threadIdx.x; index < square; index += blockDim.x)
     value -= density[index] * moments[axis * square + index];
   for (std::size_t atom = threadIdx.x; atom < natom; atom += blockDim.x)
     value += nuclei[atom] * basis[3 * atom + axis];
-  partial[threadIdx.x] = value;
+  value = warp_reduce_sum(value);
+  const unsigned lane = threadIdx.x & 31u;
+  const unsigned warp = threadIdx.x >> 5;
+  if (lane == 0u) s_warp[warp] = value;
   __syncthreads();
-  for (unsigned stride = 64; stride; stride /= 2) {
-    if (threadIdx.x < stride) partial[threadIdx.x] += partial[threadIdx.x + stride];
-    __syncthreads();
+  if (warp == 0u) {
+    double sum = warp_reduce_sum(lane < kWarps ? s_warp[lane] : 0.0);
+    if (lane == 0u) output[axis] = sum;
   }
-  if (!threadIdx.x) output[axis] = partial[0];
 }
 
 /** cuSOLVER overwrites column-major eigenvectors. Scale columns by sqrt(s)
@@ -134,18 +219,35 @@ __global__ void scale_vectors(const double* vectors, const double* values, std::
 __global__ void atomic_charges(const double* basis, const double* nuclei, std::size_t natom,
                                std::size_t nprimitive, std::size_t nao, const double* density,
                                const double* overlap, const double* lowdin_matrix, double* output) {
+  // One 128-thread block per atom gives coalesced row-wise contractions across
+  // density and overlap instead of serial O(nao^2) single-thread loops per atom.
+  constexpr unsigned kWarps = 128u / 32u;
+  __shared__ double s_mulliken[kWarps];
   const auto* aos = basis + 3 * natom + 2 * nprimitive;
-  for (std::size_t atom = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x; atom < natom;
-       atom += std::size_t(blockDim.x) * gridDim.x) {
-    double mulliken = 0, lowdin = 0;
+  const unsigned lane = threadIdx.x & 31u;
+  const unsigned warp = threadIdx.x >> 5;
+  for (std::size_t atom = blockIdx.x; atom < natom; atom += gridDim.x) {
+    double mulliken = 0.0;
+    double lowdin = 0.0;
     for (std::size_t row = 0; row < nao; ++row) {
       if (static_cast<std::size_t>(aos[16 * row]) != atom) continue;
-      lowdin += lowdin_matrix[row * nao + row];
-      for (std::size_t column = 0; column < nao; ++column)
-        mulliken += density[row * nao + column] * overlap[row * nao + column];
+      if (threadIdx.x == 0u) lowdin += lowdin_matrix[row * nao + row];
+      const double* d_row = density + row * nao;
+      const double* s_row = overlap + row * nao;
+      for (std::size_t column = threadIdx.x; column < nao; column += blockDim.x)
+        mulliken += d_row[column] * s_row[column];
     }
-    output[atom] = nuclei[atom] - mulliken;
-    output[natom + atom] = nuclei[atom] - lowdin;
+    mulliken = warp_reduce_sum(mulliken);
+    if (lane == 0u) s_mulliken[warp] = mulliken;
+    __syncthreads();
+    if (warp == 0u) {
+      const double total_mulliken = warp_reduce_sum(lane < kWarps ? s_mulliken[lane] : 0.0);
+      if (lane == 0u) {
+        output[atom] = nuclei[atom] - total_mulliken;
+        output[natom + atom] = nuclei[atom] - lowdin;
+      }
+    }
+    __syncthreads();
   }
 }
 
@@ -229,7 +331,8 @@ class PropertyState final : public CudaElectronicProperties {
         result(device_, 3 + 2 * basis_.natom);
     if (dipole) moments.allocate(device_, runtime::size_mul(3, square));
     StreamCompletion completion{context_.stream};
-    position_overlap<<<blocks(square), 128, 0, context_.stream>>>(
+    const auto npairs = basis_.nao * (basis_.nao + 1) / 2;
+    position_overlap<<<blocks(npairs), 128, 0, context_.stream>>>(
         packed_.get(), basis_.natom, basis_.nprimitive, basis_.nao, dipole != nullptr,
         overlap.get(), moments.get());
     cuda_check(cudaGetLastError());
@@ -260,6 +363,10 @@ class PropertyState final : public CudaElectronicProperties {
       OwnedCudaBuffer<unsigned char> workspace;
       if (sizes.device_bytes) workspace.allocate(device_, sizes.device_bytes);
       std::vector<unsigned char> host_workspace(sizes.host_bytes);
+      // Declare stack D2H targets before StreamCompletion so unwinding drains
+      // pending async copies prior to destroying solver_info or failure.
+      int solver_info = 0;
+      int failure = 0;
       StreamCompletion completion{context_.stream};
       resources.device_workspace = workspace.get();
       resources.device_workspace_bytes = sizes.device_bytes;
@@ -267,7 +374,6 @@ class PropertyState final : public CudaElectronicProperties {
       resources.host_workspace_bytes = sizes.host_bytes;
       solver_check(launch_symmetric_eigen(resources, SymmetricEigenFamily::xsyevd, problem,
                                           vectors.get(), values.get(), info.get(), 0));
-      int solver_info = 0;
       cuda_check(cudaMemcpyAsync(&solver_info, info.get(), sizeof(int), cudaMemcpyDeviceToHost,
                                  context_.stream));
       cuda_check(cudaStreamSynchronize(context_.stream));
@@ -276,7 +382,6 @@ class PropertyState final : public CudaElectronicProperties {
       scale_vectors<<<blocks(square), 128, 0, context_.stream>>>(
           vectors.get(), values.get(), basis_.nao, scaled.get(), context_.error);
       cuda_check(cudaGetLastError());
-      int failure = 0;
       cuda_check(cudaMemcpyAsync(&failure, context_.error, sizeof(int), cudaMemcpyDeviceToHost,
                                  context_.stream));
       cuda_check(cudaStreamSynchronize(context_.stream));
@@ -289,7 +394,9 @@ class PropertyState final : public CudaElectronicProperties {
                                            total_.get(), product.get()));
       blas_check(tensor::cuda::square_gemm(context_.handle, false, dimension, 1, product.get(),
                                            root.get(), lowdin_matrix.get()));
-      atomic_charges<<<blocks(basis_.natom), 128, 0, context_.stream>>>(
+      const unsigned atom_blocks =
+          static_cast<unsigned>(std::min<std::size_t>(basis_.natom, 65535));
+      atomic_charges<<<atom_blocks, 128, 0, context_.stream>>>(
           packed_.get(), nuclei_.get(), basis_.natom, basis_.nprimitive, basis_.nao, total_.get(),
           overlap.get(), lowdin_matrix.get(), result.get() + 3);
       cuda_check(cudaGetLastError());
@@ -337,6 +444,9 @@ class PropertyState final : public CudaElectronicProperties {
     }
     GridBasisView basis_view{};
     grid_check(grid_cuda_basis_v1(grid_, &basis_view, error, sizeof(error)), error);
+    // Declare stack D2H target before StreamCompletion so exception unwinding
+    // synchronizes the stream before destroying failure.
+    int failure = 0;
     StreamCompletion completion{basis_view.stream};
     for (std::size_t begin = 0; begin < count; begin += std::min(capacity_, count - begin)) {
       const auto tile = std::min(capacity_, count - begin);
@@ -348,7 +458,7 @@ class PropertyState final : public CudaElectronicProperties {
       combine_features<<<blocks(tile), 128, 0, view.stream>>>(view.features, tile, spin,
                                                               sampled_.get(), view.error);
       cuda_check(cudaGetLastError());
-      int failure = 0;
+      failure = 0;
       cuda_check(cudaMemcpyAsync(output + begin, sampled_.get(), tile * sizeof(double),
                                  cudaMemcpyDeviceToHost, view.stream));
       cuda_check(

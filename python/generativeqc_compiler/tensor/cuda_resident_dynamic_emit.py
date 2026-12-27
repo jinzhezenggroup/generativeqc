@@ -42,6 +42,8 @@ from fractions import Fraction
 
 import numpy as np
 
+from generativeqc_compiler.common.arena_pack import ArenaInterval, pack_arena_intervals
+
 from .cpu_resident_dynamic_emit import (
     DynamicAxisSpec,
     SymDim,
@@ -88,6 +90,7 @@ from .cuda_dynamic_mlp_fusion import (
 from .cuda_gemm import gemm_contract
 from .cuda_plan import ALIGNMENT, ELEMENTWISE, _index_table_values, aligned
 from .ir import BINARY_TRANSCENDENTALS, COMPARISONS, TRANSCENDENTALS
+from .rational_power import emit_rational_power_statements
 from .scaled_arithmetic import emit_scaled_bilinear
 
 
@@ -137,6 +140,44 @@ def _local_eff_shape(
     if ax is None:
         return False, shape
     return True, (*shape[:ax], SymDim(None, shape[ax].factor), *shape[ax + 1 :])
+
+
+def _emit_cuda_rational_power(
+    v_expr: str,
+    exponent: tuple[int, int] | Fraction,
+    *,
+    dtype: str,
+    ty: str,
+    preamble: list[str],
+    tmp_counter: list[int],
+) -> str:
+    """Lower positive-base rational ``power`` to CUDA sqrt/cbrt/rsqrt ops."""
+    tid = tmp_counter[0]
+    tmp_counter[0] += 1
+    base_var = f"pwb_{tid}"
+    suf = "f" if dtype == "float32" else ""
+    lowered = emit_rational_power_statements(
+        base_var,
+        exponent,
+        ctype=ty,
+        one_literal="1.0f" if dtype == "float32" else "1.0",
+        mul=lambda lhs, rhs: f"(({lhs}) * ({rhs}))",
+        div=lambda lhs, rhs: f"(({lhs}) / ({rhs}))",
+        sqrt=lambda arg: f"sqrt{suf}({arg})",
+        cbrt=lambda arg: f"cbrt{suf}({arg})",
+        rsqrt=lambda arg: f"rsqrt{suf}({arg})",
+        prefix=f"pw_{tid}",
+    )
+    if lowered is not None:
+        setup_lines, expr = lowered
+        if expr == base_var and not setup_lines:
+            return v_expr
+        if setup_lines or base_var in expr:
+            preamble.append(f"const {ty} {base_var} = {v_expr};")
+            preamble.extend(setup_lines)
+        return expr
+    fn = "powf" if dtype == "float32" else "pow"
+    return f"{fn}({v_expr}, {_cuda_lit(dtype, exponent)})"
 
 
 def _cuda_lit(dtype: str, value: typing.Any) -> str:
@@ -613,65 +654,37 @@ def _pack_smem_intervals(
             continue
         _mark_deps(s, pos)
 
-    offsets: dict[int, int] = {}
-    free_blocks: list[tuple[int, int]] = []  # (offset, size)
-    live: list[tuple[int, int, int]] = []  # (release_pos, offset, size)
-    cursor = 0
-
+    intervals: list[ArenaInterval[int]] = []
     for pos, s in enumerate(steps):
-        if s in inline_steps:
+        if s in inline_steps or s in alias_root:
             continue
-        if s in alias_root:
-            root = alias_root[s]
-            if root in offsets:
-                offsets[s] = offsets[root]
-            continue
-        # Release dead intervals before allocating step `s`.
-        still_live: list[tuple[int, int, int]] = []
-        for rel, off, sz in live:
-            if rel < pos:
-                free_blocks.append((off, sz))
-            else:
-                still_live.append((rel, off, sz))
-        live = still_live
-        # Coalesce adjacent free blocks.
-        if len(free_blocks) > 1:
-            free_blocks.sort()
-            merged: list[tuple[int, int]] = [free_blocks[0]]
-            for off, sz in free_blocks[1:]:
-                p_off, p_sz = merged[-1]
-                if p_off + p_sz == off:
-                    merged[-1] = (p_off, p_sz + sz)
-                else:
-                    merged.append((off, sz))
-            free_blocks = merged
-
         # If `s` is ONLY an external output and never read by a later step inside
         # this region, it writes directly to HBM and needs zero SMEM!
         if s in external_outputs and s not in internal_last:
             continue
-
         sz = int(_sym_product(sym_shapes[s]).factor)
         # Align to `align` floats (4 for warp-cooperative SMEM, 1 for register-local scalar rows).
         aligned_sz = (sz + align - 1) & ~(align - 1) if align > 1 else sz
-        chosen_off: int | None = None
-        for idx_f, (f_off, f_sz) in enumerate(free_blocks):
-            if f_sz >= aligned_sz:
-                chosen_off = f_off
-                if f_sz == aligned_sz:
-                    free_blocks.pop(idx_f)
-                else:
-                    free_blocks[idx_f] = (f_off + aligned_sz, f_sz - aligned_sz)
-                break
-        if chosen_off is None:
-            chosen_off = cursor
-            cursor += aligned_sz
-        offsets[s] = chosen_off
-        live.append((internal_last.get(s, pos), chosen_off, aligned_sz))
+        intervals.append(
+            ArenaInterval(
+                key=s,
+                aligned_bytes=aligned_sz,
+                first_phase=pos,
+                last_phase=max(pos, internal_last.get(s, pos)),
+            )
+        )
+
+    packed = pack_arena_intervals(intervals, alignment=max(1, align))
+    offsets: dict[int, int] = dict(packed.offsets)
+    for s in steps:
+        if s in alias_root:
+            root = alias_root[s]
+            if root in offsets:
+                offsets[s] = offsets[root]
 
     return (
         offsets,
-        cursor,
+        packed.total_bytes,
         frozenset(s for s in alias_root if s in offsets),
         frozenset(inline_steps),
     )
@@ -1249,6 +1262,15 @@ def _emit_device_read_expr(
         return f"gqc_scaled_bilinear({ops})"
     if node.op in TRANSCENDENTALS:
         v = _rd(args[0], z_var)
+        if node.op == "power":
+            return _emit_cuda_rational_power(
+                v,
+                a["exponent"],
+                dtype=dtype,
+                ty=ty,
+                preamble=preamble,
+                tmp_counter=tmp_counter,
+            )
         fn = {
             "exp": "__expf" if dtype == "float32" else "exp",
             "log": "logf" if dtype == "float32" else "log",
@@ -1256,10 +1278,7 @@ def _emit_device_read_expr(
             "sin": "sinf" if dtype == "float32" else "sin",
             "cos": "cosf" if dtype == "float32" else "cos",
             "tanh": "tanhf" if dtype == "float32" else "tanh",
-            "power": "powf" if dtype == "float32" else "pow",
         }[node.op]
-        if node.op == "power":
-            return f"{fn}({v}, {_cuda_lit(dtype, a['exponent'])})"
         return f"{fn}({v})"
     if node.op in BINARY_TRANSCENDENTALS:
         fn = "atan2f" if dtype == "float32" else "atan2"
@@ -1567,20 +1586,25 @@ def _emit_step_compute_stmt(
                 val = f"gqc_scaled_bilinear({ops})"
         elif node.op in TRANSCENDENTALS:
             v = _rd(args[0], local_idx_var)
-            fn = {
-                "exp": "__expf" if dtype == "float32" else "exp",
-                "log": "logf" if dtype == "float32" else "log",
-                "sqrt": "sqrtf" if dtype == "float32" else "sqrt",
-                "sin": "sinf" if dtype == "float32" else "sin",
-                "cos": "cosf" if dtype == "float32" else "cos",
-                "tanh": "tanhf" if dtype == "float32" else "tanh",
-                "power": "powf" if dtype == "float32" else "pow",
-            }[node.op]
-            val = (
-                f"{fn}({v}, {_cuda_lit(dtype, a['exponent'])})"
-                if node.op == "power"
-                else f"{fn}({v})"
-            )
+            if node.op == "power":
+                val = _emit_cuda_rational_power(
+                    v,
+                    a["exponent"],
+                    dtype=dtype,
+                    ty=ty,
+                    preamble=preamble,
+                    tmp_counter=tmp_counter,
+                )
+            else:
+                fn = {
+                    "exp": "__expf" if dtype == "float32" else "exp",
+                    "log": "logf" if dtype == "float32" else "log",
+                    "sqrt": "sqrtf" if dtype == "float32" else "sqrt",
+                    "sin": "sinf" if dtype == "float32" else "sin",
+                    "cos": "cosf" if dtype == "float32" else "cos",
+                    "tanh": "tanhf" if dtype == "float32" else "tanh",
+                }[node.op]
+                val = f"{fn}({v})"
         elif node.op in BINARY_TRANSCENDENTALS:
             fn = "atan2f" if dtype == "float32" else "atan2"
             val = f"{fn}({_rd(args[0], local_idx_var)}, {_rd(args[1], local_idx_var)})"

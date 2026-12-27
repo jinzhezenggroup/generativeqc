@@ -431,10 +431,18 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
     });
     for (const auto& acc : accums) {
       for (std::size_t i = 0; i < result.sources.size(); ++i) result.sources[i] += acc.sources[i];
-      result.omitted_coulomb_bound =
-          ForceEnvelope::upper(result.omitted_coulomb_bound + acc.omitted_j);
-      result.omitted_exchange_bound =
-          ForceEnvelope::upper(result.omitted_exchange_bound + acc.omitted_k);
+      if (acc.omitted_j != 0.0) {
+        result.omitted_coulomb_bound =
+            result.omitted_coulomb_bound != 0.0
+                ? ForceEnvelope::upper(result.omitted_coulomb_bound + acc.omitted_j)
+                : acc.omitted_j;
+      }
+      if (acc.omitted_k != 0.0) {
+        result.omitted_exchange_bound =
+            result.omitted_exchange_bound != 0.0
+                ? ForceEnvelope::upper(result.omitted_exchange_bound + acc.omitted_k)
+                : acc.omitted_k;
+      }
       result.screened_quartets += acc.screened;
       if (acc.quartets > std::numeric_limits<std::uint64_t>::max() - result.shell_quartets)
         throw std::overflow_error("stationary Direct shell work count overflow");
@@ -573,13 +581,32 @@ CpuStationaryIntegralGradient cpu_stationary_integral_gradient(
   return result;
 }
 
-std::size_t cpu_stationary_exact_lr_gradient_capacity(std::size_t atoms) {
+std::size_t cpu_stationary_exact_lr_gradient_capacity(std::size_t atoms, std::size_t nao) {
   constexpr std::size_t quartet_page = 256;
   const auto coordinates = runtime::size_mul(atoms, 3);
-  const auto published_and_partial =
-      runtime::size_mul(runtime::size_mul(coordinates, 3), sizeof(double));
   const auto indices = runtime::size_mul(4 * quartet_page, sizeof(std::int64_t));
   const auto weights = runtime::size_mul(quartet_page, sizeof(double));
+#if GENERATIVEQC_HAS_HOST_THREAD_POOL
+  const std::size_t pair_count = (nao % 2 == 0)
+                                     ? runtime::size_mul(nao / 2, runtime::size_add(nao, 1))
+                                     : runtime::size_mul(nao, runtime::size_add(nao, 1) / 2);
+  const unsigned nthreads = runtime::web_threads::worker_count(pair_count);
+  if (nthreads > 1U) {
+    const std::size_t per_worker_bytes =
+        runtime::size_add(runtime::size_mul(runtime::size_mul(coordinates, 2), sizeof(double)),
+                          runtime::size_add(indices, weights));
+    const std::size_t base_bytes = runtime::size_mul(coordinates, sizeof(double));
+    const std::size_t pair_table_bytes =
+        runtime::size_mul(pair_count, sizeof(std::array<std::size_t, 2>));
+    const std::size_t workers_bytes =
+        runtime::size_mul(static_cast<std::size_t>(nthreads), per_worker_bytes);
+    return runtime::size_add(base_bytes, runtime::size_add(pair_table_bytes, workers_bytes));
+  }
+#else
+  (void)nao;
+#endif
+  const auto published_and_partial =
+      runtime::size_mul(runtime::size_mul(coordinates, 3), sizeof(double));
   return runtime::size_add(published_and_partial, runtime::size_add(indices, weights));
 }
 
@@ -606,7 +633,7 @@ CpuStationaryExactLrGradient cpu_stationary_exact_range_correction(
     throw std::overflow_error("prepared exact LR AO index exceeds int64");
 
   const auto coordinates = runtime::size_mul(basis.natom, 3);
-  if (cpu_stationary_exact_lr_gradient_capacity(basis.natom) > maximum_numeric_bytes)
+  if (cpu_stationary_exact_lr_gradient_capacity(basis.natom, basis.nao) > maximum_numeric_bytes)
     throw std::bad_alloc();
   CpuStationaryExactLrGradient result;
   result.sources.resize(coordinates);
@@ -789,16 +816,16 @@ CpuStationaryExactLrGradient cpu_stationary_exact_lr_correction(
 
 bool cpu_stationary_direct_range_available() noexcept { return native_range_force_available; }
 
-std::size_t cpu_stationary_direct_range_capacity(std::size_t atoms) {
+std::size_t cpu_stationary_direct_range_capacity(std::size_t atoms, std::size_t nao) {
   const auto retained_short = runtime::size_mul(atoms, 3 * sizeof(double));
-  return runtime::size_add(cpu_stationary_exact_lr_gradient_capacity(atoms), retained_short);
+  return runtime::size_add(cpu_stationary_exact_lr_gradient_capacity(atoms, nao), retained_short);
 }
 
 std::array<CpuStationaryExactLrGradient, 2> cpu_stationary_direct_range_derivatives(
     const dft::AoBasis& basis, std::span<const double> density,
     std::span<const double> beta_density, unsigned spins, double short_coefficient,
     double long_coefficient, double omega, std::size_t maximum_numeric_bytes) {
-  if (cpu_stationary_direct_range_capacity(basis.natom) > maximum_numeric_bytes)
+  if (cpu_stationary_direct_range_capacity(basis.natom, basis.nao) > maximum_numeric_bytes)
     throw std::bad_alloc();
   auto short_range = cpu_stationary_exact_range_correction(
       basis, density, beta_density, spins, short_coefficient, omega, maximum_numeric_bytes, true);

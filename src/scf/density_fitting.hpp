@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -486,6 +487,35 @@ class DensityFittingBudgetError : public std::invalid_argument {
 [[nodiscard]] std::size_t density_fitting_source_metadata_bytes(
     std::size_t batch, std::size_t atoms, std::size_t shells, std::size_t cartesian_aos,
     std::size_t primitives, std::size_t transform_elements);
+
+namespace detail {
+
+/** Validate a DF three-center tensor (shape, rank, finiteness, and exact
+ * pair-major vs Q-major layout agreement) once for immutable prepared owners. */
+void validate_density_fitting_three_center(const DensityFittingThreeCenter& three_center);
+
+/** Precompute per-column auxiliary norms s[lam] = max_mu ||B_{mu, lam, :}||_2
+ * in parallel for O(N_bf^2) exchange-residual checks on prepared DF owners.
+ * Returns an empty vector if any squared norm is non-finite or allocation fails. */
+[[nodiscard]] std::vector<double> compute_density_fitting_col_norms(
+    const DensityFittingThreeCenter& three_center);
+
+/** Pre-validated host RHF RI-J/K builder for immutable prepared providers.
+ * Skips redundant per-iteration three-center tensor validation and reuses
+ * precomputed column norms when supplied. */
+[[nodiscard]] DensityFittingRhfJk build_density_fitting_rhf_jk_validated(
+    const DensityFittingThreeCenter& three_center, std::span<const double> col_b_norm,
+    const std::vector<double>& density, JkTermSelection terms = {},
+    const DensityFittingOccupiedFactor* occupied = nullptr);
+
+/** Pre-validated host UHF RI-J/K builder for immutable prepared providers. */
+[[nodiscard]] DensityFittingUhfJk build_density_fitting_uhf_jk_validated(
+    const DensityFittingThreeCenter& three_center, std::span<const double> col_b_norm,
+    const std::vector<double>& alpha_density, const std::vector<double>& beta_density,
+    JkTermSelection terms = {}, const DensityFittingOccupiedFactor* alpha_occupied = nullptr,
+    const DensityFittingOccupiedFactor* beta_occupied = nullptr);
+
+}  // namespace detail
 
 }  // namespace generativeqc::scf
 

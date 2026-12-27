@@ -807,8 +807,61 @@ __global__ void periodic_pbe_xc_deriv_prep_kernel(
   dst[5] = wg * v_t_raw;
 }
 
+__device__ __forceinline__ double warp_reduce_sum_dev(double val) {
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    val += __shfl_down_sync(0xffffffffU, val, offset);
+  }
+  return val;
+}
+
+// Reduce a warp's owner-atom force contribution into 3 global atomics when all
+// active lanes share the same owner (the common case on atom-ordered grids), or
+// fall back to per-lane atomics across atom-boundary warps.
+__device__ __forceinline__ void warp_add_owner_grad_dev(double* d_grad, std::uint32_t owner,
+                                                        bool active, unsigned active_mask,
+                                                        double gx, double gy, double gz) {
+  if (active_mask == 0U) return;
+  const int lane = threadIdx.x & 31;
+  const int first_lane = __ffs(static_cast<int>(active_mask)) - 1;
+  const std::uint32_t leader_owner = __shfl_sync(0xffffffffU, owner, first_lane);
+  if (__all_sync(0xffffffffU, !active || owner == leader_owner)) {
+    gx = warp_reduce_sum_dev(gx);
+    gy = warp_reduce_sum_dev(gy);
+    gz = warp_reduce_sum_dev(gz);
+    if (lane == 0 && (gx != 0.0 || gy != 0.0 || gz != 0.0)) {
+      atomicAdd(d_grad + 3u * leader_owner, gx);
+      atomicAdd(d_grad + 3u * leader_owner + 1u, gy);
+      atomicAdd(d_grad + 3u * leader_owner + 2u, gz);
+    }
+  } else if (active && (gx != 0.0 || gy != 0.0 || gz != 0.0)) {
+    atomicAdd(d_grad + 3u * owner, gx);
+    atomicAdd(d_grad + 3u * owner + 1u, gy);
+    atomicAdd(d_grad + 3u * owner + 2u, gz);
+  }
+}
+
+// Block-uniform reduction of the 9-component stress tensor (128x fewer global atomics).
+__device__ __forceinline__ void block_add_stress_dev(double* d_stress,
+                                                     double (&smem)[9 * (kXcBlockThreads / 32)],
+                                                     const double local_s[9]) {
+  constexpr int kWarps = kXcBlockThreads / 32;
+  const int lane = threadIdx.x & 31;
+  const int warp = threadIdx.x >> 5;
+  for (int k = 0; k < 9; ++k) {
+    const double s = warp_reduce_sum_dev(local_s[k]);
+    if (lane == 0) smem[k * kWarps + warp] = s;
+  }
+  __syncthreads();
+  if (warp == 0 && lane < 9) {
+    double sum = 0.0;
+    for (int w = 0; w < kWarps; ++w) sum += smem[lane * kWarps + w];
+    if (sum != 0.0) atomicAdd(d_stress + lane, sum);
+  }
+}
+
 /** GPU kernel for periodic PBE/r2SCAN XC AO 1st/2nd-derivative nuclear gradient
- * and homogeneous strain derivative using pre-contracted Cartesian shell weights. */
+ * and homogeneous strain derivative using pre-contracted Cartesian shell weights
+ * and warp/block atomic reductions. */
 __global__ void periodic_pbe_xc_ao_deriv_kernel(
     DeviceCellData cell, const DeviceShellDesc* shells, std::uint32_t nshells,
     const DevicePrim* prims, const DeviceCartExp* cart_exps, const double* cart_to_ao,
@@ -816,28 +869,43 @@ __global__ void periodic_pbe_xc_ao_deriv_kernel(
     const double* owner_shifted, const double* x_dphi, const double* yx, const double* yy,
     const double* yz, const double* xc_derivs, std::size_t count, std::size_t nbf,
     bool compute_forces, bool compute_stress, double* d_grad, double* d_stress) {
+  constexpr int kWarps = kXcBlockThreads / 32;
+  __shared__ double smem_stress[9 * kWarps];
+  const int lane = threadIdx.x & 31;
   const std::size_t g = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (g >= count) return;
 
-  const double* xcd = xc_derivs + 6u * g;
-  const double vr = xcd[0];
-  const double vgx = xcd[1];
-  const double vgy = xcd[2];
-  const double vgz = xcd[3];
-  const double vt = xcd[5];
-  if (vr == 0.0 && vgx == 0.0 && vgy == 0.0 && vgz == 0.0 && vt == 0.0) return;
+  bool active = (g < count);
+  double vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vt = 0.0;
+  if (active) {
+    const double* xcd = xc_derivs + 6u * g;
+    vr = xcd[0];
+    vgx = xcd[1];
+    vgy = xcd[2];
+    vgz = xcd[3];
+    vt = xcd[5];
+    if (vr == 0.0 && vgx == 0.0 && vgy == 0.0 && vgz == 0.0 && vt == 0.0) active = false;
+  }
 
-  const std::uint32_t owner = owners[g];
-  const double rx = pts[3u * g];
-  const double ry = pts[3u * g + 1u];
-  const double rz = pts[3u * g + 2u];
-  const double pt_off[3]{rx - owner_shifted[3u * g], ry - owner_shifted[3u * g + 1u],
-                         rz - owner_shifted[3u * g + 2u]};
-
-  const double* xg = x_dphi + g * nbf;
-  const double* yxg = yx + g * nbf;
-  const double* yyg = yy + g * nbf;
-  const double* yzg = yz + g * nbf;
+  std::uint32_t owner = 0u;
+  double rx = 0.0, ry = 0.0, rz = 0.0;
+  double pt_off[3]{0.0, 0.0, 0.0};
+  const double* xg = nullptr;
+  const double* yxg = nullptr;
+  const double* yyg = nullptr;
+  const double* yzg = nullptr;
+  if (active) {
+    owner = owners[g];
+    rx = pts[3u * g];
+    ry = pts[3u * g + 1u];
+    rz = pts[3u * g + 2u];
+    pt_off[0] = rx - owner_shifted[3u * g];
+    pt_off[1] = ry - owner_shifted[3u * g + 1u];
+    pt_off[2] = rz - owner_shifted[3u * g + 2u];
+    xg = x_dphi + g * nbf;
+    yxg = yx + g * nbf;
+    yyg = yy + g * nbf;
+    yzg = yz + g * nbf;
+  }
 
   constexpr std::uint32_t kMaxCart = 15u;
   double c1[kMaxCart];
@@ -847,362 +915,493 @@ __global__ void periodic_pbe_xc_ao_deriv_kernel(
 
   double sum_ao[3]{0.0, 0.0, 0.0};
   double local_s[9]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  const unsigned active_mask = __ballot_sync(0xffffffffU, active);
 
-  for (std::uint32_t s = 0; s < nshells; ++s) {
-    const DeviceShellDesc sh = shells[s];
-    const std::uint32_t ncart = sh.ncart;
-    for (std::uint32_t c = 0; c < ncart; ++c) {
-      c1[c] = 0.0;
-      c2x[c] = 0.0;
-      c2y[c] = 0.0;
-      c2z[c] = 0.0;
-    }
-    const double* c2a = cart_to_ao + sh.cart_to_ao_begin;
-    for (std::uint32_t a = 0; a < sh.ao_count; ++a) {
-      const std::size_t mu = sh.ao_begin + a;
-      const double xmu = xg[mu];
-      const double w1 = -2.0 * (vr * xmu + vgx * yxg[mu] + vgy * yyg[mu] + vgz * yzg[mu]);
-      const double w2x = -2.0 * (xmu * vgx + vt * yxg[mu]);
-      const double w2y = -2.0 * (xmu * vgy + vt * yyg[mu]);
-      const double w2z = -2.0 * (xmu * vgz + vt * yzg[mu]);
-      const double* wrow = c2a + a * ncart;
-      for (std::uint32_t c = 0; c < ncart; ++c) {
-        const double w = wrow[c];
-        if (w == 0.0) continue;
-        c1[c] += w * w1;
-        c2x[c] += w * w2x;
-        c2y[c] += w * w2y;
-        c2z[c] += w * w2z;
-      }
-    }
+  if (active_mask != 0U) {
+    for (std::uint32_t s = 0; s < nshells; ++s) {
+      const DeviceShellDesc sh = shells[s];
+      double sh_g[3]{0.0, 0.0, 0.0};
+      if (active) {
+        const std::uint32_t ncart = sh.ncart;
+        for (std::uint32_t c = 0; c < ncart; ++c) {
+          c1[c] = 0.0;
+          c2x[c] = 0.0;
+          c2y[c] = 0.0;
+          c2z[c] = 0.0;
+        }
+        const double* c2a = cart_to_ao + sh.cart_to_ao_begin;
+        for (std::uint32_t a = 0; a < sh.ao_count; ++a) {
+          const std::size_t mu = sh.ao_begin + a;
+          const double xmu = xg[mu];
+          const double w1 = -2.0 * (vr * xmu + vgx * yxg[mu] + vgy * yyg[mu] + vgz * yzg[mu]);
+          const double w2x = -2.0 * (xmu * vgx + vt * yxg[mu]);
+          const double w2y = -2.0 * (xmu * vgy + vt * yyg[mu]);
+          const double w2z = -2.0 * (xmu * vgz + vt * yzg[mu]);
+          const double* wrow = c2a + a * ncart;
+          for (std::uint32_t c = 0; c < ncart; ++c) {
+            const double w = wrow[c];
+            if (w == 0.0) continue;
+            c1[c] += w * w1;
+            c2x[c] += w * w2x;
+            c2y[c] += w * w2y;
+            c2z[c] += w * w2z;
+          }
+        }
 
-    double base_x, base_y, base_z;
-    min_image_disp_dev(cell, rx, ry, rz, sh.center[0], sh.center[1], sh.center[2], base_x, base_y,
-                       base_z);
+        double base_x, base_y, base_z;
+        min_image_disp_dev(cell, rx, ry, rz, sh.center[0], sh.center[1], sh.center[2], base_x,
+                           base_y, base_z);
 
-    double sh_g[3]{0.0, 0.0, 0.0};
-    for (std::uint32_t it = 0; it < ntrans; ++it) {
-      const DeviceTrans tr = trans[it];
-      if (tr.norm_sq > sh.tr_break_sq) break;
-      const double dx = base_x - tr.x;
-      const double dy = base_y - tr.y;
-      const double dz = base_z - tr.z;
-      const double r2 = dx * dx + dy * dy + dz * dz;
-      if (r2 > sh.cutoff_radius_sq) continue;
+        for (std::uint32_t it = 0; it < ntrans; ++it) {
+          const DeviceTrans tr = trans[it];
+          if (tr.norm_sq > sh.tr_break_sq) break;
+          const double dx = base_x - tr.x;
+          const double dy = base_y - tr.y;
+          const double dz = base_z - tr.z;
+          const double r2 = dx * dx + dy * dy + dz * dz;
+          if (r2 > sh.cutoff_radius_sq) continue;
 
-      double r0 = 0.0, r1 = 0.0, r2d = 0.0;
-      for (std::uint32_t ipr = 0; ipr < sh.prim_count; ++ipr) {
-        const DevicePrim pr = prims[sh.prim_begin + ipr];
-        const double e = pr.coefficient * ::exp(-pr.exponent * r2);
-        const double m2a = -2.0 * pr.exponent;
-        r0 += e;
-        r1 += m2a * e;
-        r2d += m2a * m2a * e;
-      }
-      if (r0 == 0.0 && r1 == 0.0 && r2d == 0.0) continue;
+          double r0 = 0.0, r1 = 0.0, r2d = 0.0;
+          for (std::uint32_t ipr = 0; ipr < sh.prim_count; ++ipr) {
+            const DevicePrim pr = prims[sh.prim_begin + ipr];
+            const double e = pr.coefficient * ::exp(-pr.exponent * r2);
+            const double m2a = -2.0 * pr.exponent;
+            r0 += e;
+            r1 += m2a * e;
+            r2d += m2a * m2a * e;
+          }
+          if (r0 == 0.0 && r1 == 0.0 && r2d == 0.0) continue;
 
-      double px[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-      double py[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-      double pz[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-      for (std::uint32_t k = 1u; k <= sh.l; ++k) {
-        px[k] = px[k - 1u] * dx;
-        py[k] = py[k - 1u] * dy;
-        pz[k] = pz[k - 1u] * dz;
-      }
+          double px[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+          double py[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+          double pz[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+          for (std::uint32_t k = 1u; k <= sh.l; ++k) {
+            px[k] = px[k - 1u] * dx;
+            py[k] = py[k - 1u] * dy;
+            pz[k] = pz[k - 1u] * dz;
+          }
 
-      double img_d[3]{0.0, 0.0, 0.0};
-      for (std::uint32_t c = 0; c < ncart; ++c) {
-        const DeviceCartExp lc = cart_exps[sh.cart_exp_begin + c];
-        const std::uint32_t lx = lc.lx, ly = lc.ly, lz = lc.lz;
-        const double p = px[lx] * py[ly] * pz[lz];
-        const double p_x =
-            (lx > 0u) ? static_cast<double>(lx) * px[lx - 1u] * py[ly] * pz[lz] : 0.0;
-        const double p_y =
-            (ly > 0u) ? static_cast<double>(ly) * px[lx] * py[ly - 1u] * pz[lz] : 0.0;
-        const double p_z =
-            (lz > 0u) ? static_cast<double>(lz) * px[lx] * py[ly] * pz[lz - 1u] : 0.0;
-        const double p_xx =
-            (lx > 1u) ? static_cast<double>(lx * (lx - 1u)) * px[lx - 2u] * py[ly] * pz[lz] : 0.0;
-        const double p_yy =
-            (ly > 1u) ? static_cast<double>(ly * (ly - 1u)) * px[lx] * py[ly - 2u] * pz[lz] : 0.0;
-        const double p_zz =
-            (lz > 1u) ? static_cast<double>(lz * (lz - 1u)) * px[lx] * py[ly] * pz[lz - 2u] : 0.0;
-        const double p_xy = (lx > 0u && ly > 0u)
-                                ? static_cast<double>(lx * ly) * px[lx - 1u] * py[ly - 1u] * pz[lz]
-                                : 0.0;
-        const double p_xz = (lx > 0u && lz > 0u)
-                                ? static_cast<double>(lx * lz) * px[lx - 1u] * py[ly] * pz[lz - 1u]
-                                : 0.0;
-        const double p_yz = (ly > 0u && lz > 0u)
-                                ? static_cast<double>(ly * lz) * px[lx] * py[ly - 1u] * pz[lz - 1u]
-                                : 0.0;
+          double img_d[3]{0.0, 0.0, 0.0};
+          for (std::uint32_t c = 0; c < ncart; ++c) {
+            const DeviceCartExp lc = cart_exps[sh.cart_exp_begin + c];
+            const std::uint32_t lx = lc.lx, ly = lc.ly, lz = lc.lz;
+            const double p = px[lx] * py[ly] * pz[lz];
+            const double p_x =
+                (lx > 0u) ? static_cast<double>(lx) * px[lx - 1u] * py[ly] * pz[lz] : 0.0;
+            const double p_y =
+                (ly > 0u) ? static_cast<double>(ly) * px[lx] * py[ly - 1u] * pz[lz] : 0.0;
+            const double p_z =
+                (lz > 0u) ? static_cast<double>(lz) * px[lx] * py[ly] * pz[lz - 1u] : 0.0;
+            const double p_xx =
+                (lx > 1u) ? static_cast<double>(lx * (lx - 1u)) * px[lx - 2u] * py[ly] * pz[lz]
+                          : 0.0;
+            const double p_yy =
+                (ly > 1u) ? static_cast<double>(ly * (ly - 1u)) * px[lx] * py[ly - 2u] * pz[lz]
+                          : 0.0;
+            const double p_zz =
+                (lz > 1u) ? static_cast<double>(lz * (lz - 1u)) * px[lx] * py[ly] * pz[lz - 2u]
+                          : 0.0;
+            const double p_xy = (lx > 0u && ly > 0u) ? static_cast<double>(lx * ly) * px[lx - 1u] *
+                                                           py[ly - 1u] * pz[lz]
+                                                     : 0.0;
+            const double p_xz = (lx > 0u && lz > 0u) ? static_cast<double>(lx * lz) * px[lx - 1u] *
+                                                           py[ly] * pz[lz - 1u]
+                                                     : 0.0;
+            const double p_yz = (ly > 0u && lz > 0u) ? static_cast<double>(ly * lz) * px[lx] *
+                                                           py[ly - 1u] * pz[lz - 1u]
+                                                     : 0.0;
 
-        const double v_gx = p_x * r0 + p * dx * r1;
-        const double v_gy = p_y * r0 + p * dy * r1;
-        const double v_gz = p_z * r0 + p * dz * r1;
-        const double v_xx = p_xx * r0 + (2.0 * dx * p_x + p) * r1 + p * dx * dx * r2d;
-        const double v_yy = p_yy * r0 + (2.0 * dy * p_y + p) * r1 + p * dy * dy * r2d;
-        const double v_zz = p_zz * r0 + (2.0 * dz * p_z + p) * r1 + p * dz * dz * r2d;
-        const double v_xy = p_xy * r0 + (dy * p_x + dx * p_y) * r1 + p * dx * dy * r2d;
-        const double v_xz = p_xz * r0 + (dz * p_x + dx * p_z) * r1 + p * dx * dz * r2d;
-        const double v_yz = p_yz * r0 + (dz * p_y + dy * p_z) * r1 + p * dy * dz * r2d;
+            const double v_gx = p_x * r0 + p * dx * r1;
+            const double v_gy = p_y * r0 + p * dy * r1;
+            const double v_gz = p_z * r0 + p * dz * r1;
+            const double v_xx = p_xx * r0 + (2.0 * dx * p_x + p) * r1 + p * dx * dx * r2d;
+            const double v_yy = p_yy * r0 + (2.0 * dy * p_y + p) * r1 + p * dy * dy * r2d;
+            const double v_zz = p_zz * r0 + (2.0 * dz * p_z + p) * r1 + p * dz * dz * r2d;
+            const double v_xy = p_xy * r0 + (dy * p_x + dx * p_y) * r1 + p * dx * dy * r2d;
+            const double v_xz = p_xz * r0 + (dz * p_x + dx * p_z) * r1 + p * dx * dz * r2d;
+            const double v_yz = p_yz * r0 + (dz * p_y + dy * p_z) * r1 + p * dy * dz * r2d;
 
-        const double w1 = c1[c];
-        const double w2x = c2x[c];
-        const double w2y = c2y[c];
-        const double w2z = c2z[c];
-        img_d[0] += w1 * v_gx + w2x * v_xx + w2y * v_xy + w2z * v_xz;
-        img_d[1] += w1 * v_gy + w2x * v_xy + w2y * v_yy + w2z * v_yz;
-        img_d[2] += w1 * v_gz + w2x * v_xz + w2y * v_yz + w2z * v_zz;
+            const double w1 = c1[c];
+            const double w2x = c2x[c];
+            const double w2y = c2y[c];
+            const double w2z = c2z[c];
+            img_d[0] += w1 * v_gx + w2x * v_xx + w2y * v_xy + w2z * v_xz;
+            img_d[1] += w1 * v_gy + w2x * v_xy + w2y * v_yy + w2z * v_yz;
+            img_d[2] += w1 * v_gz + w2x * v_xz + w2y * v_yz + w2z * v_zz;
+          }
+
+          if (compute_forces) {
+            sh_g[0] += img_d[0];
+            sh_g[1] += img_d[1];
+            sh_g[2] += img_d[2];
+          }
+          if (compute_stress) {
+            const double r_rel[3]{pt_off[0] - dx, pt_off[1] - dy, pt_off[2] - dz};
+            for (int a = 0; a < 3; ++a) {
+              for (int b = 0; b < 3; ++b) {
+                local_s[3 * a + b] += img_d[a] * r_rel[b];
+              }
+            }
+          }
+        }
       }
 
       if (compute_forces) {
-        sh_g[0] += img_d[0];
-        sh_g[1] += img_d[1];
-        sh_g[2] += img_d[2];
-      }
-      if (compute_stress) {
-        const double r_rel[3]{pt_off[0] - dx, pt_off[1] - dy, pt_off[2] - dz};
-        for (int a = 0; a < 3; ++a) {
-          for (int b = 0; b < 3; ++b) {
-            local_s[3 * a + b] += img_d[a] * r_rel[b];
+        sum_ao[0] += sh_g[0];
+        sum_ao[1] += sh_g[1];
+        sum_ao[2] += sh_g[2];
+        if (__any_sync(0xffffffffU, sh_g[0] != 0.0 || sh_g[1] != 0.0 || sh_g[2] != 0.0)) {
+          const double wg0 = warp_reduce_sum_dev(sh_g[0]);
+          const double wg1 = warp_reduce_sum_dev(sh_g[1]);
+          const double wg2 = warp_reduce_sum_dev(sh_g[2]);
+          if (lane == 0) {
+            atomicAdd(d_grad + 3u * sh.atom_index, wg0);
+            atomicAdd(d_grad + 3u * sh.atom_index + 1u, wg1);
+            atomicAdd(d_grad + 3u * sh.atom_index + 2u, wg2);
           }
         }
       }
     }
 
     if (compute_forces) {
-      atomicAdd(d_grad + 3u * sh.atom_index, sh_g[0]);
-      atomicAdd(d_grad + 3u * sh.atom_index + 1u, sh_g[1]);
-      atomicAdd(d_grad + 3u * sh.atom_index + 2u, sh_g[2]);
-      sum_ao[0] += sh_g[0];
-      sum_ao[1] += sh_g[1];
-      sum_ao[2] += sh_g[2];
+      warp_add_owner_grad_dev(d_grad, owner, active, active_mask, -sum_ao[0], -sum_ao[1],
+                              -sum_ao[2]);
     }
   }
 
-  if (compute_forces) {
-    atomicAdd(d_grad + 3u * owner, -sum_ao[0]);
-    atomicAdd(d_grad + 3u * owner + 1u, -sum_ao[1]);
-    atomicAdd(d_grad + 3u * owner + 2u, -sum_ao[2]);
-  }
   if (compute_stress) {
-    for (int k = 0; k < 9; ++k) {
-      atomicAdd(d_stress + k, local_s[k]);
-    }
+    block_add_stress_dev(d_stress, smem_stress, local_s);
   }
 }
 
 /** GPU kernel for log-space periodic Becke partition weight nuclear and strain
- * derivatives over the shared fixed periodic cluster. */
+ * derivatives over the shared fixed periodic cluster, using coalesced SoA
+ * scratch storage and warp/block force and stress reductions. */
 __global__ void periodic_pbe_becke_deriv_kernel(
     const DeviceBeckeImage* images, std::size_t m_base, std::size_t nat, const double* a_adj_atom,
     const double* inv_rab, const double* inv_rab2, const double* rab_vec, const double* pair_a_adj,
     unsigned iters, const double* pts, const std::uint32_t* owners, const double* owner_shifted,
     const double* xc_derivs, std::size_t count, double* scratch_dists, double* scratch_p,
     double* scratch_w, bool compute_forces, bool compute_stress, double* d_grad, double* d_stress) {
+  constexpr int kWarps = kXcBlockThreads / 32;
+  __shared__ double smem_stress[9 * kWarps];
+  const int lane = threadIdx.x & 31;
   const std::size_t g = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (g >= count) return;
 
-  const double eps_w = xc_derivs[6u * g + 4u];
-  if (eps_w == 0.0) return;
+  bool active = (g < count);
+  const double eps_w = active ? xc_derivs[6u * g + 4u] : 0.0;
+  if (eps_w == 0.0) active = false;
 
   constexpr double kZeroEps = 1.0e-12;
   const std::size_t stride = m_base + 1u;
-  double* dists = scratch_dists + g * stride;
-  double* cell_p = scratch_p + g * stride;
-  double* cell_w = scratch_w + g * stride;
+  // Coalesced SoA indexing [image_idx * count + g] fits inside the exact same
+  // count * (m_base + 1) scratch allocation with contiguous warp accesses.
+  auto dist_at = [&](std::size_t idx) -> double& { return scratch_dists[idx * count + g]; };
+  auto logp_at = [&](std::size_t idx) -> double& { return scratch_p[idx * count + g]; };
+  auto w_at = [&](std::size_t idx) -> double& { return scratch_w[idx * count + g]; };
 
-  const std::uint32_t owner = owners[g];
-  const double rx = pts[3u * g];
-  const double ry = pts[3u * g + 1u];
-  const double rz = pts[3u * g + 2u];
-  const double ox = owner_shifted[3u * g];
-  const double oy = owner_shifted[3u * g + 1u];
-  const double oz = owner_shifted[3u * g + 2u];
-  const double r_owner =
-      ::sqrt((rx - ox) * (rx - ox) + (ry - oy) * (ry - oy) + (rz - oz) * (rz - oz));
-
+  std::uint32_t owner = 0u;
+  double rx = 0.0, ry = 0.0, rz = 0.0;
+  double ox = 0.0, oy = 0.0, oz = 0.0;
   std::size_t owner_local_idx = stride;
-  for (std::size_t a = 0; a < m_base; ++a) {
-    const DeviceBeckeImage im = images[a];
-    const double dx = rx - im.x;
-    const double dy = ry - im.y;
-    const double dz = rz - im.z;
-    dists[a] = ::sqrt(dx * dx + dy * dy + dz * dz);
-    if (owner_local_idx == stride && im.atom == owner) {
-      const double odx = im.x - ox;
-      const double ody = im.y - oy;
-      const double odz = im.z - oz;
-      if (odx * odx + ody * ody + odz * odz < 1.0e-18) owner_local_idx = a;
+  bool extra_owner = false;
+
+  if (active) {
+    owner = owners[g];
+    rx = pts[3u * g];
+    ry = pts[3u * g + 1u];
+    rz = pts[3u * g + 2u];
+    ox = owner_shifted[3u * g];
+    oy = owner_shifted[3u * g + 1u];
+    oz = owner_shifted[3u * g + 2u];
+    const double r_owner =
+        ::sqrt((rx - ox) * (rx - ox) + (ry - oy) * (ry - oy) + (rz - oz) * (rz - oz));
+
+    for (std::size_t a = 0; a < m_base; ++a) {
+      const DeviceBeckeImage im = images[a];
+      const double dx = rx - im.x;
+      const double dy = ry - im.y;
+      const double dz = rz - im.z;
+      dist_at(a) = ::sqrt(dx * dx + dy * dy + dz * dz);
+      logp_at(a) = 0.0;
+      if (owner_local_idx == stride && im.atom == owner) {
+        const double odx = im.x - ox;
+        const double ody = im.y - oy;
+        const double odz = im.z - oz;
+        if (odx * odx + ody * ody + odz * odz < 1.0e-18) owner_local_idx = a;
+      }
+    }
+    extra_owner = (owner_local_idx == stride);
+    const std::size_t m = extra_owner ? (m_base + 1u) : m_base;
+    if (extra_owner) {
+      owner_local_idx = m_base;
+      dist_at(m_base) = r_owner;
+      logp_at(m_base) = 0.0;
+    }
+    if (m <= 1u) {
+      active = false;
+    } else {
+      for (std::size_t a = 0; a < m_base; ++a) {
+        const double ra = dist_at(a);
+        double pa = logp_at(a);
+        const double* inv_row = inv_rab + a * m_base;
+        const double* adj_row = pair_a_adj + a * m_base;
+        for (std::size_t b = 0; b < a; ++b) {
+          const double irab = inv_row[b];
+          if (irab == 0.0) continue;
+          double mu = (ra - dist_at(b)) * irab;
+          mu = (mu < -1.0) ? -1.0 : ((mu > 1.0) ? 1.0 : mu);
+          const double nu = mu + adj_row[b] * (1.0 - mu * mu);
+          double s_ab = becke_step_dev(nu, iters);
+          s_ab = (s_ab < 0.0) ? 0.0 : ((s_ab > 1.0) ? 1.0 : s_ab);
+          pa += (s_ab > 0.0) ? ::log(s_ab) : -1.0e300;
+          logp_at(b) += (s_ab < 1.0) ? ::log1p(-s_ab) : -1.0e300;
+        }
+        logp_at(a) = pa;
+      }
+      if (extra_owner) {
+        const double ra = dist_at(m_base);
+        double pa = logp_at(m_base);
+        for (std::size_t b = 0; b < m_base; ++b) {
+          const DeviceBeckeImage imb = images[b];
+          const double dx = ox - imb.x;
+          const double dy = oy - imb.y;
+          const double dz = oz - imb.z;
+          const double rab = ::sqrt(dx * dx + dy * dy + dz * dz);
+          if (rab < kZeroEps) continue;
+          double mu = (ra - dist_at(b)) / rab;
+          mu = (mu < -1.0) ? -1.0 : ((mu > 1.0) ? 1.0 : mu);
+          const double aij = a_adj_atom[static_cast<std::size_t>(owner) * nat + imb.atom];
+          const double nu = mu + aij * (1.0 - mu * mu);
+          double s_ab = becke_step_dev(nu, iters);
+          s_ab = (s_ab < 0.0) ? 0.0 : ((s_ab > 1.0) ? 1.0 : s_ab);
+          pa += (s_ab > 0.0) ? ::log(s_ab) : -1.0e300;
+          logp_at(b) += (s_ab < 1.0) ? ::log1p(-s_ab) : -1.0e300;
+        }
+        logp_at(m_base) = pa;
+      }
+
+      double max_log = logp_at(0u);
+      for (std::size_t a = 1u; a < m; ++a) {
+        const double lp = logp_at(a);
+        if (lp > max_log) max_log = lp;
+      }
+      double p_sum = 0.0;
+      for (std::size_t a = 0; a < m; ++a) {
+        const double w = ::exp(logp_at(a) - max_log);
+        w_at(a) = w;
+        p_sum += w;
+      }
+      if (!(p_sum > 0.0) || !::isfinite(p_sum)) {
+        active = false;
+      } else {
+        const double inv_p_sum = 1.0 / p_sum;
+        for (std::size_t a = 0; a < m; ++a) w_at(a) *= inv_p_sum;
+      }
     }
   }
-  const bool extra_owner = (owner_local_idx == stride);
-  const std::size_t m = extra_owner ? (m_base + 1u) : m_base;
-  if (extra_owner) {
-    owner_local_idx = m_base;
-    dists[m_base] = r_owner;
-  }
-  if (m <= 1u) return;
 
-  for (std::size_t a = 0; a < m; ++a) cell_p[a] = 0.0;
-  for (std::size_t a = 0; a < m_base; ++a) {
-    const double ra = dists[a];
-    const double* inv_row = inv_rab + a * m_base;
-    const double* adj_row = pair_a_adj + a * m_base;
-    for (std::size_t b = 0; b < a; ++b) {
-      const double irab = inv_row[b];
-      if (irab == 0.0) continue;
-      double mu = (ra - dists[b]) * irab;
-      mu = (mu < -1.0) ? -1.0 : ((mu > 1.0) ? 1.0 : mu);
-      const double nu = mu + adj_row[b] * (1.0 - mu * mu);
-      double s_ab = becke_step_dev(nu, iters);
-      s_ab = (s_ab < 0.0) ? 0.0 : ((s_ab > 1.0) ? 1.0 : s_ab);
-      cell_p[a] += (s_ab > 0.0) ? ::log(s_ab) : -1.0e300;
-      cell_p[b] += (s_ab < 1.0) ? ::log1p(-s_ab) : -1.0e300;
-    }
-  }
-  if (extra_owner) {
-    const double ra = dists[m_base];
-    for (std::size_t b = 0; b < m_base; ++b) {
-      const DeviceBeckeImage imb = images[b];
-      const double dx = ox - imb.x;
-      const double dy = oy - imb.y;
-      const double dz = oz - imb.z;
-      const double rab = ::sqrt(dx * dx + dy * dy + dz * dz);
-      if (rab < kZeroEps) continue;
-      double mu = (ra - dists[b]) / rab;
-      mu = (mu < -1.0) ? -1.0 : ((mu > 1.0) ? 1.0 : mu);
-      const double aij = a_adj_atom[static_cast<std::size_t>(owner) * nat + imb.atom];
-      const double nu = mu + aij * (1.0 - mu * mu);
-      double s_ab = becke_step_dev(nu, iters);
-      s_ab = (s_ab < 0.0) ? 0.0 : ((s_ab > 1.0) ? 1.0 : s_ab);
-      cell_p[m_base] += (s_ab > 0.0) ? ::log(s_ab) : -1.0e300;
-      cell_p[b] += (s_ab < 1.0) ? ::log1p(-s_ab) : -1.0e300;
-    }
-  }
-
-  double max_log = cell_p[0];
-  for (std::size_t a = 1u; a < m; ++a) {
-    if (cell_p[a] > max_log) max_log = cell_p[a];
-  }
-  double p_sum = 0.0;
-  for (std::size_t a = 0; a < m; ++a) {
-    cell_w[a] = ::exp(cell_p[a] - max_log);
-    p_sum += cell_w[a];
-  }
-  if (!(p_sum > 0.0) || !::isfinite(p_sum)) return;
-  const double inv_p_sum = 1.0 / p_sum;
-  for (std::size_t a = 0; a < m; ++a) cell_w[a] *= inv_p_sum;
-
+  double owner_gx = 0.0;
+  double owner_gy = 0.0;
+  double owner_gz = 0.0;
   double local_s[9]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-  auto accumulate_pair = [&](std::size_t a, std::size_t b, std::uint32_t atom_a,
-                             std::uint32_t atom_b, double pax, double pay, double paz, double pbx,
-                             double pby, double pbz, double rab_x, double rab_y, double rab_z,
-                             double irab, double irab2, double aij) {
-    const bool same_owner = (atom_a == atom_b && atom_a == owner);
-    if (!compute_stress && same_owner) return;
-    const bool active_a = (a == owner_local_idx || cell_w[a] > 1.0e-18);
-    const bool active_b = (b == owner_local_idx || cell_w[b] > 1.0e-18);
-    if (!active_a && !active_b) return;
-    if (irab == 0.0) return;
+  const unsigned active_mask = __ballot_sync(0xffffffffU, active);
 
-    const double ra = dists[a];
-    const double rb = dists[b];
-    double mu = (ra - rb) * irab;
-    mu = (mu < -1.0) ? -1.0 : ((mu > 1.0) ? 1.0 : mu);
-    const double nu = mu + aij * (1.0 - mu * mu);
-    const double dnu_dmu = 1.0 - 2.0 * aij * mu;
-    double s_ab = 0.0, ds_dnu = 0.0;
-    becke_step_and_deriv_dev(nu, iters, s_ab, ds_dnu);
-    const double ds_dmu = ds_dnu * dnu_dmu;
-    if (ds_dmu == 0.0) return;
+  if (active_mask != 0U) {
+    for (std::size_t a = 0; a < m_base; ++a) {
+      const DeviceBeckeImage ima = images[a];
+      const double* inv_row = inv_rab + a * m_base;
+      const double* inv2_row = inv_rab2 + a * m_base;
+      const double* adj_row = pair_a_adj + a * m_base;
+      const double* vec_row = rab_vec + 3u * a * m_base;
+      const double ra = active ? dist_at(a) : 0.0;
+      const double wa = active ? w_at(a) : 0.0;
+      const bool active_a = active && (a == owner_local_idx || wa > 1.0e-18);
+      double agx = 0.0;
+      double agy = 0.0;
+      double agz = 0.0;
+      bool any_a = false;
 
-    double gamma = 0.0;
-    if (active_a && s_ab > 1.0e-15) {
-      gamma += ((a == owner_local_idx ? 1.0 : 0.0) - cell_w[a]) * (ds_dmu / s_ab);
-    }
-    if (active_b && 1.0 - s_ab > 1.0e-15) {
-      gamma -= ((b == owner_local_idx ? 1.0 : 0.0) - cell_w[b]) * (ds_dmu / (1.0 - s_ab));
-    }
-    if (gamma == 0.0) return;
+      for (std::size_t b = 0; b < a; ++b) {
+        const double irab = inv_row[b];
+        if (irab == 0.0) continue;
+        const double wb = active ? w_at(b) : 0.0;
+        const bool active_b = active && (b == owner_local_idx || wb > 1.0e-18);
+        if (!__any_sync(0xffffffffU, active_a || active_b)) continue;
 
-    const double scale = eps_w * gamma;
-    double gra_x = -mu * rab_x * irab2;
-    double gra_y = -mu * rab_y * irab2;
-    double gra_z = -mu * rab_z * irab2;
-    if (ra > kZeroEps) {
-      const double inv_ra_rab = irab / ra;
-      gra_x -= (rx - pax) * inv_ra_rab;
-      gra_y -= (ry - pay) * inv_ra_rab;
-      gra_z -= (rz - paz) * inv_ra_rab;
-    }
-    double grb_x = mu * rab_x * irab2;
-    double grb_y = mu * rab_y * irab2;
-    double grb_z = mu * rab_z * irab2;
-    if (rb > kZeroEps) {
-      const double inv_rb_rab = irab / rb;
-      grb_x += (rx - pbx) * inv_rb_rab;
-      grb_y += (ry - pby) * inv_rb_rab;
-      grb_z += (rz - pbz) * inv_rb_rab;
-    }
+        const DeviceBeckeImage imb = images[b];
+        double bgx = 0.0;
+        double bgy = 0.0;
+        double bgz = 0.0;
+        bool has_b = false;
 
-    if (compute_forces && !same_owner) {
-      atomicAdd(d_grad + 3u * atom_a, scale * gra_x);
-      atomicAdd(d_grad + 3u * atom_a + 1u, scale * gra_y);
-      atomicAdd(d_grad + 3u * atom_a + 2u, scale * gra_z);
-      atomicAdd(d_grad + 3u * atom_b, scale * grb_x);
-      atomicAdd(d_grad + 3u * atom_b + 1u, scale * grb_y);
-      atomicAdd(d_grad + 3u * atom_b + 2u, scale * grb_z);
-      atomicAdd(d_grad + 3u * owner, -scale * (gra_x + grb_x));
-      atomicAdd(d_grad + 3u * owner + 1u, -scale * (gra_y + grb_y));
-      atomicAdd(d_grad + 3u * owner + 2u, -scale * (gra_z + grb_z));
-    }
-    if (compute_stress) {
-      const double rel_a[3]{pax - ox, pay - oy, paz - oz};
-      const double rel_b[3]{pbx - ox, pby - oy, pbz - oz};
-      const double gra[3]{gra_x, gra_y, gra_z};
-      const double grb[3]{grb_x, grb_y, grb_z};
-      for (int ax = 0; ax < 3; ++ax) {
-        for (int bx = 0; bx < 3; ++bx) {
-          local_s[3 * ax + bx] += scale * (gra[ax] * rel_a[bx] + grb[ax] * rel_b[bx]);
+        if (active_a || active_b) {
+          const bool same_owner = (ima.atom == imb.atom && ima.atom == owner);
+          if (compute_stress || !same_owner) {
+            const double rb = dist_at(b);
+            double mu = (ra - rb) * irab;
+            mu = (mu < -1.0) ? -1.0 : ((mu > 1.0) ? 1.0 : mu);
+            const double aij = adj_row[b];
+            const double nu = mu + aij * (1.0 - mu * mu);
+            const double dnu_dmu = 1.0 - 2.0 * aij * mu;
+            double s_ab = 0.0, ds_dnu = 0.0;
+            becke_step_and_deriv_dev(nu, iters, s_ab, ds_dnu);
+            const double ds_dmu = ds_dnu * dnu_dmu;
+            if (ds_dmu != 0.0) {
+              double gamma = 0.0;
+              if (active_a && s_ab > 1.0e-15) {
+                gamma += ((a == owner_local_idx ? 1.0 : 0.0) - wa) * (ds_dmu / s_ab);
+              }
+              if (active_b && 1.0 - s_ab > 1.0e-15) {
+                gamma -= ((b == owner_local_idx ? 1.0 : 0.0) - wb) * (ds_dmu / (1.0 - s_ab));
+              }
+              if (gamma != 0.0) {
+                const double scale = eps_w * gamma;
+                const double irab2 = inv2_row[b];
+                const double rab_x = vec_row[3u * b];
+                const double rab_y = vec_row[3u * b + 1u];
+                const double rab_z = vec_row[3u * b + 2u];
+                double gra_x = -mu * rab_x * irab2;
+                double gra_y = -mu * rab_y * irab2;
+                double gra_z = -mu * rab_z * irab2;
+                if (ra > kZeroEps) {
+                  const double inv_ra_rab = irab / ra;
+                  gra_x -= (rx - ima.x) * inv_ra_rab;
+                  gra_y -= (ry - ima.y) * inv_ra_rab;
+                  gra_z -= (rz - ima.z) * inv_ra_rab;
+                }
+                double grb_x = mu * rab_x * irab2;
+                double grb_y = mu * rab_y * irab2;
+                double grb_z = mu * rab_z * irab2;
+                if (rb > kZeroEps) {
+                  const double inv_rb_rab = irab / rb;
+                  grb_x += (rx - imb.x) * inv_rb_rab;
+                  grb_y += (ry - imb.y) * inv_rb_rab;
+                  grb_z += (rz - imb.z) * inv_rb_rab;
+                }
+                if (compute_forces && !same_owner) {
+                  agx += scale * gra_x;
+                  agy += scale * gra_y;
+                  agz += scale * gra_z;
+                  bgx = scale * grb_x;
+                  bgy = scale * grb_y;
+                  bgz = scale * grb_z;
+                  owner_gx -= scale * (gra_x + grb_x);
+                  owner_gy -= scale * (gra_y + grb_y);
+                  owner_gz -= scale * (gra_z + grb_z);
+                  any_a = true;
+                  has_b = true;
+                }
+                if (compute_stress) {
+                  const double rel_a[3]{ima.x - ox, ima.y - oy, ima.z - oz};
+                  const double rel_b[3]{imb.x - ox, imb.y - oy, imb.z - oz};
+                  const double gra[3]{gra_x, gra_y, gra_z};
+                  const double grb[3]{grb_x, grb_y, grb_z};
+                  for (int ax = 0; ax < 3; ++ax) {
+                    for (int bx = 0; bx < 3; ++bx) {
+                      local_s[3 * ax + bx] += scale * (gra[ax] * rel_a[bx] + grb[ax] * rel_b[bx]);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if (compute_forces && __any_sync(0xffffffffU, has_b)) {
+          bgx = warp_reduce_sum_dev(bgx);
+          bgy = warp_reduce_sum_dev(bgy);
+          bgz = warp_reduce_sum_dev(bgz);
+          if (lane == 0) {
+            atomicAdd(d_grad + 3u * imb.atom, bgx);
+            atomicAdd(d_grad + 3u * imb.atom + 1u, bgy);
+            atomicAdd(d_grad + 3u * imb.atom + 2u, bgz);
+          }
+        }
+      }
+
+      if (compute_forces && __any_sync(0xffffffffU, any_a)) {
+        agx = warp_reduce_sum_dev(agx);
+        agy = warp_reduce_sum_dev(agy);
+        agz = warp_reduce_sum_dev(agz);
+        if (lane == 0) {
+          atomicAdd(d_grad + 3u * ima.atom, agx);
+          atomicAdd(d_grad + 3u * ima.atom + 1u, agy);
+          atomicAdd(d_grad + 3u * ima.atom + 2u, agz);
         }
       }
     }
-  };
 
-  for (std::size_t a = 0; a < m_base; ++a) {
-    const DeviceBeckeImage ima = images[a];
-    const double* inv_row = inv_rab + a * m_base;
-    const double* inv2_row = inv_rab2 + a * m_base;
-    const double* adj_row = pair_a_adj + a * m_base;
-    const double* vec_row = rab_vec + 3u * a * m_base;
-    for (std::size_t b = 0; b < a; ++b) {
-      const DeviceBeckeImage imb = images[b];
-      accumulate_pair(a, b, ima.atom, imb.atom, ima.x, ima.y, ima.z, imb.x, imb.y, imb.z,
-                      vec_row[3u * b], vec_row[3u * b + 1u], vec_row[3u * b + 2u], inv_row[b],
-                      inv2_row[b], adj_row[b]);
+    if (active && extra_owner) {
+      const double ra = dist_at(m_base);
+      const double wa = w_at(m_base);
+      for (std::size_t b = 0; b < m_base; ++b) {
+        const DeviceBeckeImage imb = images[b];
+        const bool same_owner = (imb.atom == owner);
+        if (!compute_stress && same_owner) continue;
+        const double wb = w_at(b);
+        const bool active_b = (wb > 1.0e-18);
+        const double dx = ox - imb.x;
+        const double dy = oy - imb.y;
+        const double dz = oz - imb.z;
+        const double d2 = dx * dx + dy * dy + dz * dz;
+        const double d = ::sqrt(d2);
+        if (d < kZeroEps) continue;
+        const double irab = 1.0 / d;
+        const double irab2 = 1.0 / d2;
+        const double rb = dist_at(b);
+        double mu = (ra - rb) * irab;
+        mu = (mu < -1.0) ? -1.0 : ((mu > 1.0) ? 1.0 : mu);
+        const double aij = a_adj_atom[static_cast<std::size_t>(owner) * nat + imb.atom];
+        const double nu = mu + aij * (1.0 - mu * mu);
+        const double dnu_dmu = 1.0 - 2.0 * aij * mu;
+        double s_ab = 0.0, ds_dnu = 0.0;
+        becke_step_and_deriv_dev(nu, iters, s_ab, ds_dnu);
+        const double ds_dmu = ds_dnu * dnu_dmu;
+        if (ds_dmu == 0.0) continue;
+        double gamma = 0.0;
+        if (s_ab > 1.0e-15) gamma += (1.0 - wa) * (ds_dmu / s_ab);
+        if (active_b && 1.0 - s_ab > 1.0e-15) gamma -= (-wb) * (ds_dmu / (1.0 - s_ab));
+        if (gamma == 0.0) continue;
+        const double scale = eps_w * gamma;
+        double grb_x = mu * dx * irab2;
+        double grb_y = mu * dy * irab2;
+        double grb_z = mu * dz * irab2;
+        if (rb > kZeroEps) {
+          const double inv_rb_rab = irab / rb;
+          grb_x += (rx - imb.x) * inv_rb_rab;
+          grb_y += (ry - imb.y) * inv_rb_rab;
+          grb_z += (rz - imb.z) * inv_rb_rab;
+        }
+        if (compute_forces && !same_owner) {
+          // atom_a == owner, so scale * gra + (-scale * (gra + grb)) = -scale * grb on owner.
+          atomicAdd(d_grad + 3u * imb.atom, scale * grb_x);
+          atomicAdd(d_grad + 3u * imb.atom + 1u, scale * grb_y);
+          atomicAdd(d_grad + 3u * imb.atom + 2u, scale * grb_z);
+          owner_gx -= scale * grb_x;
+          owner_gy -= scale * grb_y;
+          owner_gz -= scale * grb_z;
+        }
+        if (compute_stress) {
+          // rel_a = (ox - ox, oy - oy, oz - oz) = 0, so only rel_b contributes to stress.
+          const double rel_b[3]{imb.x - ox, imb.y - oy, imb.z - oz};
+          const double grb[3]{grb_x, grb_y, grb_z};
+          for (int ax = 0; ax < 3; ++ax) {
+            for (int bx = 0; bx < 3; ++bx) {
+              local_s[3 * ax + bx] += scale * grb[ax] * rel_b[bx];
+            }
+          }
+        }
+      }
     }
-  }
-  if (extra_owner) {
-    for (std::size_t b = 0; b < m_base; ++b) {
-      const DeviceBeckeImage imb = images[b];
-      const double dx = ox - imb.x;
-      const double dy = oy - imb.y;
-      const double dz = oz - imb.z;
-      const double d2 = dx * dx + dy * dy + dz * dz;
-      const double d = ::sqrt(d2);
-      if (d < kZeroEps) continue;
-      accumulate_pair(m_base, b, owner, imb.atom, ox, oy, oz, imb.x, imb.y, imb.z, dx, dy, dz,
-                      1.0 / d, 1.0 / d2,
-                      a_adj_atom[static_cast<std::size_t>(owner) * nat + imb.atom]);
+
+    if (compute_forces) {
+      warp_add_owner_grad_dev(d_grad, owner, active, active_mask, owner_gx, owner_gy, owner_gz);
     }
   }
 
   if (compute_stress) {
-    for (int k = 0; k < 9; ++k) {
-      atomicAdd(d_stress + k, local_s[k]);
-    }
+    block_add_stress_dev(d_stress, smem_stress, local_s);
   }
 }
 
@@ -2014,28 +2213,43 @@ __global__ void periodic_xc_ao_deriv_kpoint_kernel(
     const cuDoubleComplex* yy, const cuDoubleComplex* yz, const double* xc_derivs,
     std::size_t count, std::size_t nbf, double kx, double ky, double kz, double wk,
     bool compute_forces, bool compute_stress, double* d_grad, double* d_stress) {
+  constexpr int kWarps = kXcBlockThreads / 32;
+  __shared__ double smem_stress[9 * kWarps];
+  const int lane = threadIdx.x & 31;
   const std::size_t g = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (g >= count) return;
 
-  const double* xcd = xc_derivs + 6u * g;
-  const double vr = xcd[0];
-  const double vgx = xcd[1];
-  const double vgy = xcd[2];
-  const double vgz = xcd[3];
-  const double vt = xcd[5];
-  if (vr == 0.0 && vgx == 0.0 && vgy == 0.0 && vgz == 0.0 && vt == 0.0) return;
+  bool active = (g < count);
+  double vr = 0.0, vgx = 0.0, vgy = 0.0, vgz = 0.0, vt = 0.0;
+  if (active) {
+    const double* xcd = xc_derivs + 6u * g;
+    vr = xcd[0];
+    vgx = xcd[1];
+    vgy = xcd[2];
+    vgz = xcd[3];
+    vt = xcd[5];
+    if (vr == 0.0 && vgx == 0.0 && vgy == 0.0 && vgz == 0.0 && vt == 0.0) active = false;
+  }
 
-  const std::uint32_t owner = owners[g];
-  const double rx = pts[3u * g];
-  const double ry = pts[3u * g + 1u];
-  const double rz = pts[3u * g + 2u];
-  const double pt_off[3]{rx - owner_shifted[3u * g], ry - owner_shifted[3u * g + 1u],
-                         rz - owner_shifted[3u * g + 2u]};
-
-  const cuDoubleComplex* ug = u_dphi + g * nbf;
-  const cuDoubleComplex* yxg = yx + g * nbf;
-  const cuDoubleComplex* yyg = yy + g * nbf;
-  const cuDoubleComplex* yzg = yz + g * nbf;
+  std::uint32_t owner = 0u;
+  double rx = 0.0, ry = 0.0, rz = 0.0;
+  double pt_off[3]{0.0, 0.0, 0.0};
+  const cuDoubleComplex* ug = nullptr;
+  const cuDoubleComplex* yxg = nullptr;
+  const cuDoubleComplex* yyg = nullptr;
+  const cuDoubleComplex* yzg = nullptr;
+  if (active) {
+    owner = owners[g];
+    rx = pts[3u * g];
+    ry = pts[3u * g + 1u];
+    rz = pts[3u * g + 2u];
+    pt_off[0] = rx - owner_shifted[3u * g];
+    pt_off[1] = ry - owner_shifted[3u * g + 1u];
+    pt_off[2] = rz - owner_shifted[3u * g + 2u];
+    ug = u_dphi + g * nbf;
+    yxg = yx + g * nbf;
+    yyg = yy + g * nbf;
+    yzg = yz + g * nbf;
+  }
 
   constexpr std::uint32_t kMaxCart = 15u;
   cuDoubleComplex c1[kMaxCart];
@@ -2046,172 +2260,185 @@ __global__ void periodic_xc_ao_deriv_kpoint_kernel(
   double sum_ao[3]{0.0, 0.0, 0.0};
   double local_s[9]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
   const double m2w = -2.0 * wk;
+  const unsigned active_mask = __ballot_sync(0xffffffffU, active);
 
-  for (std::uint32_t s = 0; s < nshells; ++s) {
-    const DeviceShellDesc sh = shells[s];
-    const std::uint32_t ncart = sh.ncart;
-    for (std::uint32_t c = 0; c < ncart; ++c) {
-      c1[c] = make_z64(0.0, 0.0);
-      c2x[c] = make_z64(0.0, 0.0);
-      c2y[c] = make_z64(0.0, 0.0);
-      c2z[c] = make_z64(0.0, 0.0);
-    }
-    const double* c2a = cart_to_ao + sh.cart_to_ao_begin;
-    for (std::uint32_t a = 0; a < sh.ao_count; ++a) {
-      const std::size_t mu = sh.ao_begin + a;
-      // z_mu = conj(u_mu), y*_mu = conj(Y*_mu).
-      const double zr = ug[mu].x, zi = -ug[mu].y;
-      const double yxr = yxg[mu].x, yxi = -yxg[mu].y;
-      const double yyr = yyg[mu].x, yyi = -yyg[mu].y;
-      const double yzr = yzg[mu].x, yzi = -yzg[mu].y;
+  if (active_mask != 0U) {
+    for (std::uint32_t s = 0; s < nshells; ++s) {
+      const DeviceShellDesc sh = shells[s];
+      double sh_g[3]{0.0, 0.0, 0.0};
+      if (active) {
+        const std::uint32_t ncart = sh.ncart;
+        for (std::uint32_t c = 0; c < ncart; ++c) {
+          c1[c] = make_z64(0.0, 0.0);
+          c2x[c] = make_z64(0.0, 0.0);
+          c2y[c] = make_z64(0.0, 0.0);
+          c2z[c] = make_z64(0.0, 0.0);
+        }
+        const double* c2a = cart_to_ao + sh.cart_to_ao_begin;
+        for (std::uint32_t a = 0; a < sh.ao_count; ++a) {
+          const std::size_t mu = sh.ao_begin + a;
+          // z_mu = conj(u_mu), y*_mu = conj(Y*_mu).
+          const double zr = ug[mu].x, zi = -ug[mu].y;
+          const double yxr = yxg[mu].x, yxi = -yxg[mu].y;
+          const double yyr = yyg[mu].x, yyi = -yyg[mu].y;
+          const double yzr = yzg[mu].x, yzi = -yzg[mu].y;
 
-      const double w1r = m2w * (vr * zr + vgx * yxr + vgy * yyr + vgz * yzr);
-      const double w1i = m2w * (vr * zi + vgx * yxi + vgy * yyi + vgz * yzi);
-      const double w2xr = m2w * (vgx * zr + vt * yxr);
-      const double w2xi = m2w * (vgx * zi + vt * yxi);
-      const double w2yr = m2w * (vgy * zr + vt * yyr);
-      const double w2yi = m2w * (vgy * zi + vt * yyi);
-      const double w2zr = m2w * (vgz * zr + vt * yzr);
-      const double w2zi = m2w * (vgz * zi + vt * yzi);
+          const double w1r = m2w * (vr * zr + vgx * yxr + vgy * yyr + vgz * yzr);
+          const double w1i = m2w * (vr * zi + vgx * yxi + vgy * yyi + vgz * yzi);
+          const double w2xr = m2w * (vgx * zr + vt * yxr);
+          const double w2xi = m2w * (vgx * zi + vt * yxi);
+          const double w2yr = m2w * (vgy * zr + vt * yyr);
+          const double w2yi = m2w * (vgy * zi + vt * yyi);
+          const double w2zr = m2w * (vgz * zr + vt * yzr);
+          const double w2zi = m2w * (vgz * zi + vt * yzi);
 
-      const double* wrow = c2a + a * ncart;
-      for (std::uint32_t c = 0; c < ncart; ++c) {
-        const double w = wrow[c];
-        if (w == 0.0) continue;
-        c1[c].x += w * w1r;
-        c1[c].y += w * w1i;
-        c2x[c].x += w * w2xr;
-        c2x[c].y += w * w2xi;
-        c2y[c].x += w * w2yr;
-        c2y[c].y += w * w2yi;
-        c2z[c].x += w * w2zr;
-        c2z[c].y += w * w2zi;
-      }
-    }
+          const double* wrow = c2a + a * ncart;
+          for (std::uint32_t c = 0; c < ncart; ++c) {
+            const double w = wrow[c];
+            if (w == 0.0) continue;
+            c1[c].x += w * w1r;
+            c1[c].y += w * w1i;
+            c2x[c].x += w * w2xr;
+            c2x[c].y += w * w2xi;
+            c2y[c].x += w * w2yr;
+            c2y[c].y += w * w2yi;
+            c2z[c].x += w * w2zr;
+            c2z[c].y += w * w2zi;
+          }
+        }
 
-    double base_x, base_y, base_z;
-    std::int32_t n0x = 0, n0y = 0, n0z = 0;
-    min_image_disp_shift_dev(cell, rx, ry, rz, sh.center[0], sh.center[1], sh.center[2], base_x,
-                             base_y, base_z, n0x, n0y, n0z);
+        double base_x, base_y, base_z;
+        std::int32_t n0x = 0, n0y = 0, n0z = 0;
+        min_image_disp_shift_dev(cell, rx, ry, rz, sh.center[0], sh.center[1], sh.center[2], base_x,
+                                 base_y, base_z, n0x, n0y, n0z);
 
-    double sh_g[3]{0.0, 0.0, 0.0};
-    for (std::uint32_t it = 0; it < ntrans; ++it) {
-      const DeviceTrans tr = trans[it];
-      if (tr.norm_sq > sh.tr_break_sq) break;
-      const double dx = base_x - tr.x;
-      const double dy = base_y - tr.y;
-      const double dz = base_z - tr.z;
-      const double r2 = dx * dx + dy * dy + dz * dz;
-      if (r2 > sh.cutoff_radius_sq) continue;
+        for (std::uint32_t it = 0; it < ntrans; ++it) {
+          const DeviceTrans tr = trans[it];
+          if (tr.norm_sq > sh.tr_break_sq) break;
+          const double dx = base_x - tr.x;
+          const double dy = base_y - tr.y;
+          const double dz = base_z - tr.z;
+          const double r2 = dx * dx + dy * dy + dz * dz;
+          if (r2 > sh.cutoff_radius_sq) continue;
 
-      double r0 = 0.0, r1 = 0.0, r2d = 0.0;
-      for (std::uint32_t ipr = 0; ipr < sh.prim_count; ++ipr) {
-        const DevicePrim pr = prims[sh.prim_begin + ipr];
-        const double e = pr.coefficient * ::exp(-pr.exponent * r2);
-        const double m2a = -2.0 * pr.exponent;
-        r0 += e;
-        r1 += m2a * e;
-        r2d += m2a * m2a * e;
-      }
-      if (r0 == 0.0 && r1 == 0.0 && r2d == 0.0) continue;
+          double r0 = 0.0, r1 = 0.0, r2d = 0.0;
+          for (std::uint32_t ipr = 0; ipr < sh.prim_count; ++ipr) {
+            const DevicePrim pr = prims[sh.prim_begin + ipr];
+            const double e = pr.coefficient * ::exp(-pr.exponent * r2);
+            const double m2a = -2.0 * pr.exponent;
+            r0 += e;
+            r1 += m2a * e;
+            r2d += m2a * m2a * e;
+          }
+          if (r0 == 0.0 && r1 == 0.0 && r2d == 0.0) continue;
 
-      const double theta =
-          bloch_phase_theta_dev(kx, ky, kz, static_cast<double>(n0x) + static_cast<double>(tr.sx),
-                                static_cast<double>(n0y) + static_cast<double>(tr.sy),
-                                static_cast<double>(n0z) + static_cast<double>(tr.sz));
-      double ph_im = 0.0, ph_re = 1.0;
-      ::sincos(theta, &ph_im, &ph_re);
+          const double theta = bloch_phase_theta_dev(
+              kx, ky, kz, static_cast<double>(n0x) + static_cast<double>(tr.sx),
+              static_cast<double>(n0y) + static_cast<double>(tr.sy),
+              static_cast<double>(n0z) + static_cast<double>(tr.sz));
+          double ph_im = 0.0, ph_re = 1.0;
+          ::sincos(theta, &ph_im, &ph_re);
 
-      double px[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-      double py[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-      double pz[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-      for (std::uint32_t k = 1u; k <= sh.l; ++k) {
-        px[k] = px[k - 1u] * dx;
-        py[k] = py[k - 1u] * dy;
-        pz[k] = pz[k - 1u] * dz;
-      }
+          double px[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+          double py[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+          double pz[6]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+          for (std::uint32_t k = 1u; k <= sh.l; ++k) {
+            px[k] = px[k - 1u] * dx;
+            py[k] = py[k - 1u] * dy;
+            pz[k] = pz[k - 1u] * dz;
+          }
 
-      double img_d[3]{0.0, 0.0, 0.0};
-      for (std::uint32_t c = 0; c < ncart; ++c) {
-        const DeviceCartExp lc = cart_exps[sh.cart_exp_begin + c];
-        const std::uint32_t lx = lc.lx, ly = lc.ly, lz = lc.lz;
-        const double p = px[lx] * py[ly] * pz[lz];
-        const double p_x =
-            (lx > 0u) ? static_cast<double>(lx) * px[lx - 1u] * py[ly] * pz[lz] : 0.0;
-        const double p_y =
-            (ly > 0u) ? static_cast<double>(ly) * px[lx] * py[ly - 1u] * pz[lz] : 0.0;
-        const double p_z =
-            (lz > 0u) ? static_cast<double>(lz) * px[lx] * py[ly] * pz[lz - 1u] : 0.0;
-        const double p_xx =
-            (lx > 1u) ? static_cast<double>(lx * (lx - 1u)) * px[lx - 2u] * py[ly] * pz[lz] : 0.0;
-        const double p_yy =
-            (ly > 1u) ? static_cast<double>(ly * (ly - 1u)) * px[lx] * py[ly - 2u] * pz[lz] : 0.0;
-        const double p_zz =
-            (lz > 1u) ? static_cast<double>(lz * (lz - 1u)) * px[lx] * py[ly] * pz[lz - 2u] : 0.0;
-        const double p_xy = (lx > 0u && ly > 0u)
-                                ? static_cast<double>(lx * ly) * px[lx - 1u] * py[ly - 1u] * pz[lz]
-                                : 0.0;
-        const double p_xz = (lx > 0u && lz > 0u)
-                                ? static_cast<double>(lx * lz) * px[lx - 1u] * py[ly] * pz[lz - 1u]
-                                : 0.0;
-        const double p_yz = (ly > 0u && lz > 0u)
-                                ? static_cast<double>(ly * lz) * px[lx] * py[ly - 1u] * pz[lz - 1u]
-                                : 0.0;
+          double img_d[3]{0.0, 0.0, 0.0};
+          for (std::uint32_t c = 0; c < ncart; ++c) {
+            const DeviceCartExp lc = cart_exps[sh.cart_exp_begin + c];
+            const std::uint32_t lx = lc.lx, ly = lc.ly, lz = lc.lz;
+            const double p = px[lx] * py[ly] * pz[lz];
+            const double p_x =
+                (lx > 0u) ? static_cast<double>(lx) * px[lx - 1u] * py[ly] * pz[lz] : 0.0;
+            const double p_y =
+                (ly > 0u) ? static_cast<double>(ly) * px[lx] * py[ly - 1u] * pz[lz] : 0.0;
+            const double p_z =
+                (lz > 0u) ? static_cast<double>(lz) * px[lx] * py[ly] * pz[lz - 1u] : 0.0;
+            const double p_xx =
+                (lx > 1u) ? static_cast<double>(lx * (lx - 1u)) * px[lx - 2u] * py[ly] * pz[lz]
+                          : 0.0;
+            const double p_yy =
+                (ly > 1u) ? static_cast<double>(ly * (ly - 1u)) * px[lx] * py[ly - 2u] * pz[lz]
+                          : 0.0;
+            const double p_zz =
+                (lz > 1u) ? static_cast<double>(lz * (lz - 1u)) * px[lx] * py[ly] * pz[lz - 2u]
+                          : 0.0;
+            const double p_xy = (lx > 0u && ly > 0u) ? static_cast<double>(lx * ly) * px[lx - 1u] *
+                                                           py[ly - 1u] * pz[lz]
+                                                     : 0.0;
+            const double p_xz = (lx > 0u && lz > 0u) ? static_cast<double>(lx * lz) * px[lx - 1u] *
+                                                           py[ly] * pz[lz - 1u]
+                                                     : 0.0;
+            const double p_yz = (ly > 0u && lz > 0u) ? static_cast<double>(ly * lz) * px[lx] *
+                                                           py[ly - 1u] * pz[lz - 1u]
+                                                     : 0.0;
 
-        const double v_gx = p_x * r0 + p * dx * r1;
-        const double v_gy = p_y * r0 + p * dy * r1;
-        const double v_gz = p_z * r0 + p * dz * r1;
-        const double v_xx = p_xx * r0 + (2.0 * dx * p_x + p) * r1 + p * dx * dx * r2d;
-        const double v_yy = p_yy * r0 + (2.0 * dy * p_y + p) * r1 + p * dy * dy * r2d;
-        const double v_zz = p_zz * r0 + (2.0 * dz * p_z + p) * r1 + p * dz * dz * r2d;
-        const double v_xy = p_xy * r0 + (dy * p_x + dx * p_y) * r1 + p * dx * dy * r2d;
-        const double v_xz = p_xz * r0 + (dz * p_x + dx * p_z) * r1 + p * dx * dz * r2d;
-        const double v_yz = p_yz * r0 + (dz * p_y + dy * p_z) * r1 + p * dy * dz * r2d;
+            const double v_gx = p_x * r0 + p * dx * r1;
+            const double v_gy = p_y * r0 + p * dy * r1;
+            const double v_gz = p_z * r0 + p * dz * r1;
+            const double v_xx = p_xx * r0 + (2.0 * dx * p_x + p) * r1 + p * dx * dx * r2d;
+            const double v_yy = p_yy * r0 + (2.0 * dy * p_y + p) * r1 + p * dy * dy * r2d;
+            const double v_zz = p_zz * r0 + (2.0 * dz * p_z + p) * r1 + p * dz * dz * r2d;
+            const double v_xy = p_xy * r0 + (dy * p_x + dx * p_y) * r1 + p * dx * dy * r2d;
+            const double v_xz = p_xz * r0 + (dz * p_x + dx * p_z) * r1 + p * dx * dz * r2d;
+            const double v_yz = p_yz * r0 + (dz * p_y + dy * p_z) * r1 + p * dy * dz * r2d;
 
-        // Re(w * phase) = w.x * ph_re - w.y * ph_im
-        const double w1 = c1[c].x * ph_re - c1[c].y * ph_im;
-        const double w2x = c2x[c].x * ph_re - c2x[c].y * ph_im;
-        const double w2y = c2y[c].x * ph_re - c2y[c].y * ph_im;
-        const double w2z = c2z[c].x * ph_re - c2z[c].y * ph_im;
-        img_d[0] += w1 * v_gx + w2x * v_xx + w2y * v_xy + w2z * v_xz;
-        img_d[1] += w1 * v_gy + w2x * v_xy + w2y * v_yy + w2z * v_yz;
-        img_d[2] += w1 * v_gz + w2x * v_xz + w2y * v_yz + w2z * v_zz;
+            // Re(w * phase) = w.x * ph_re - w.y * ph_im
+            const double w1 = c1[c].x * ph_re - c1[c].y * ph_im;
+            const double w2x = c2x[c].x * ph_re - c2x[c].y * ph_im;
+            const double w2y = c2y[c].x * ph_re - c2y[c].y * ph_im;
+            const double w2z = c2z[c].x * ph_re - c2z[c].y * ph_im;
+            img_d[0] += w1 * v_gx + w2x * v_xx + w2y * v_xy + w2z * v_xz;
+            img_d[1] += w1 * v_gy + w2x * v_xy + w2y * v_yy + w2z * v_yz;
+            img_d[2] += w1 * v_gz + w2x * v_xz + w2y * v_yz + w2z * v_zz;
+          }
+
+          if (compute_forces) {
+            sh_g[0] += img_d[0];
+            sh_g[1] += img_d[1];
+            sh_g[2] += img_d[2];
+          }
+          if (compute_stress) {
+            const double r_rel[3]{pt_off[0] - dx, pt_off[1] - dy, pt_off[2] - dz};
+            for (int a = 0; a < 3; ++a) {
+              for (int b = 0; b < 3; ++b) {
+                local_s[3 * a + b] += img_d[a] * r_rel[b];
+              }
+            }
+          }
+        }
       }
 
       if (compute_forces) {
-        sh_g[0] += img_d[0];
-        sh_g[1] += img_d[1];
-        sh_g[2] += img_d[2];
-      }
-      if (compute_stress) {
-        const double r_rel[3]{pt_off[0] - dx, pt_off[1] - dy, pt_off[2] - dz};
-        for (int a = 0; a < 3; ++a) {
-          for (int b = 0; b < 3; ++b) {
-            local_s[3 * a + b] += img_d[a] * r_rel[b];
+        sum_ao[0] += sh_g[0];
+        sum_ao[1] += sh_g[1];
+        sum_ao[2] += sh_g[2];
+        if (__any_sync(0xffffffffU, sh_g[0] != 0.0 || sh_g[1] != 0.0 || sh_g[2] != 0.0)) {
+          const double wg0 = warp_reduce_sum_dev(sh_g[0]);
+          const double wg1 = warp_reduce_sum_dev(sh_g[1]);
+          const double wg2 = warp_reduce_sum_dev(sh_g[2]);
+          if (lane == 0) {
+            atomicAdd(d_grad + 3u * sh.atom_index, wg0);
+            atomicAdd(d_grad + 3u * sh.atom_index + 1u, wg1);
+            atomicAdd(d_grad + 3u * sh.atom_index + 2u, wg2);
           }
         }
       }
     }
 
     if (compute_forces) {
-      atomicAdd(d_grad + 3u * sh.atom_index, sh_g[0]);
-      atomicAdd(d_grad + 3u * sh.atom_index + 1u, sh_g[1]);
-      atomicAdd(d_grad + 3u * sh.atom_index + 2u, sh_g[2]);
-      sum_ao[0] += sh_g[0];
-      sum_ao[1] += sh_g[1];
-      sum_ao[2] += sh_g[2];
+      warp_add_owner_grad_dev(d_grad, owner, active, active_mask, -sum_ao[0], -sum_ao[1],
+                              -sum_ao[2]);
     }
   }
 
-  if (compute_forces) {
-    atomicAdd(d_grad + 3u * owner, -sum_ao[0]);
-    atomicAdd(d_grad + 3u * owner + 1u, -sum_ao[1]);
-    atomicAdd(d_grad + 3u * owner + 2u, -sum_ao[2]);
-  }
   if (compute_stress) {
-    for (int k = 0; k < 9; ++k) {
-      atomicAdd(d_stress + k, local_s[k]);
-    }
+    block_add_stress_dev(d_stress, smem_stress, local_s);
   }
 }
 

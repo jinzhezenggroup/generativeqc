@@ -22,6 +22,16 @@ namespace {
 namespace ce = scf::cuda_execution;
 
 constexpr unsigned kBlockThreads = 128;
+constexpr unsigned kVextPrimBatch = 32;
+constexpr unsigned kGradPrimBatch = 16;
+
+__device__ inline double warp_reduce_sum(double val) {
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    val += __shfl_down_sync(0xffffffffu, val, offset);
+  }
+  return val;
+}
 
 struct DeviceCartesianAo {
   std::uint32_t atom_index;
@@ -79,31 +89,59 @@ PackedAoGeometry pack_ao_geometry(const core::System& system) {
 }
 
 template <unsigned MaxL>
-__device__ double eval_coulomb_value(const ce::HermiteCoefficients<double>& hx,
-                                     const ce::HermiteCoefficients<double>& hy,
-                                     const ce::HermiteCoefficients<double>& hz, unsigned ax,
-                                     unsigned ay, unsigned az, unsigned bx, unsigned by,
-                                     unsigned bz, double p, const ce::Vec3<double>& prod,
-                                     const ce::Vec3<double>& center) {
+struct SharedVextPrim {
+  double p;
+  double prod_x;
+  double prod_y;
+  double prod_z;
+  double scale;
+  double ex[MaxL + 1];
+  double ey[MaxL + 1];
+  double ez[MaxL + 1];
+};
+
+template <unsigned MaxLPlus1>
+struct SharedGradPrim {
+  double p;
+  double prod_x;
+  double prod_y;
+  double prod_z;
+  double scale;
+  double ex[MaxLPlus1];
+  double ey[MaxLPlus1];
+  double ez[MaxLPlus1];
+  double dex[MaxLPlus1 + 1];
+  double dey[MaxLPlus1 + 1];
+  double dez[MaxLPlus1 + 1];
+};
+
+template <unsigned MaxL>
+__device__ double eval_coulomb_value_flat(const SharedVextPrim<MaxL>& prim, unsigned tx,
+                                          unsigned ty, unsigned tz,
+                                          const ce::Vec3<double>& center) {
   ce::CoulombAuxiliary<double, MaxL> aux;
-  ce::fill_coulomb<MaxL>(p, prod, center, aux);
+  const ce::Vec3<double> prod{prim.prod_x, prim.prod_y, prim.prod_z};
+  const ce::CoulombComponentDomain domain{tx, ty, tz, true, false};
+  ce::fill_coulomb<MaxL>(prim.p, prod, center, aux, domain);
   double val = 0.0;
-  for (unsigned t = 0; t <= ax + bx; ++t) {
-    const double ex = hx.at(ax, bx, t);
-    for (unsigned u = 0; u <= ay + by; ++u) {
-      const double ex_ey = ex * hy.at(ay, by, u);
-      for (unsigned v = 0; v <= az + bz; ++v) {
-        val += ex_ey * hz.at(az, bz, v) * aux.at(0, t, u, v);
+  for (unsigned t = 0; t <= tx; ++t) {
+    const double ex = prim.ex[t];
+    for (unsigned u = 0; u <= ty; ++u) {
+      const double ex_ey = ex * prim.ey[u];
+      for (unsigned v = 0; v <= tz; ++v) {
+        val += ex_ey * prim.ez[v] * aux.at(0, t, u, v);
       }
     }
   }
-  return (2.0 * ce::kPi / p) * val;
+  return val;
 }
 
 /** One CUDA block per Cartesian AO pair (bucketed by total_l = MaxL) so
  * CoulombAuxiliary<double, MaxL> never over-allocates local memory for low-l
- * pairs, Hermite coefficients are computed once in shared memory per primitive
- * pair, and all kBlockThreads threads parallelize across the MM point charges. */
+ * pairs, active primitive pairs are batched into flat 1D Hermite tables in
+ * shared memory (filled in parallel across x/y/z), and all kBlockThreads
+ * threads stream over MM point charges once per batch with exact component-
+ * domain Coulomb auxiliary pruning. */
 template <unsigned MaxL>
 __global__ void vext_bucket_kernel(std::size_t nbf, std::size_t npairs,
                                    const DeviceActivePair* pairs, const DeviceCartesianAo* aos,
@@ -120,130 +158,164 @@ __global__ void vext_bucket_kernel(std::size_t nbf, std::size_t npairs,
   const ce::Vec3<double> cb{atom_xyz[3 * b.atom_index + 0], atom_xyz[3 * b.atom_index + 1],
                             atom_xyz[3 * b.atom_index + 2]};
   const double angular_norm = a.norm * b.norm;
+  const unsigned tx = a.ax + b.ax;
+  const unsigned ty = a.ay + b.ay;
+  const unsigned tz = a.az + b.az;
 
   __shared__ ce::HermiteCoefficients<double> shx;
   __shared__ ce::HermiteCoefficients<double> shy;
   __shared__ ce::HermiteCoefficients<double> shz;
-  __shared__ double s_red[kBlockThreads];
+  __shared__ SharedVextPrim<MaxL> s_batch[kVextPrimBatch];
+  __shared__ unsigned s_batch_count;
+  __shared__ double s_warp[kBlockThreads / 32];
 
   double thread_sum = 0.0;
   const double dx_ab = ca.x - cb.x;
   const double dy_ab = ca.y - cb.y;
   const double dz_ab = ca.z - cb.z;
   const double r2_ab = dx_ab * dx_ab + dy_ab * dy_ab + dz_ab * dz_ab;
-  for (std::uint32_t pa_i = 0; pa_i < a.prim_count; ++pa_i) {
-    const DevicePrimitive pa = prims[a.prim_offset + pa_i];
-    for (std::uint32_t pb_i = 0; pb_i < b.prim_count; ++pb_i) {
+  const std::uint32_t total_prim_pairs = a.prim_count * b.prim_count;
+  std::uint32_t prim_cursor = 0;
+
+  while (prim_cursor < total_prim_pairs) {
+    unsigned batch_count = 0;
+    while (prim_cursor < total_prim_pairs && batch_count < kVextPrimBatch) {
+      const std::uint32_t pa_i = prim_cursor / b.prim_count;
+      const std::uint32_t pb_i = prim_cursor % b.prim_count;
+      ++prim_cursor;
+      const DevicePrimitive pa = prims[a.prim_offset + pa_i];
       const DevicePrimitive pb = prims[b.prim_offset + pb_i];
       const double p = pa.exponent + pb.exponent;
       // Exact Gaussian product overlap bound: exp(-mu * R_AB^2) < 3e-20 when mu*R^2 > 45.
       const double mu_r2 = (pa.exponent * pb.exponent / p) * r2_ab;
       if (mu_r2 > 45.0) continue;
-      const ce::Vec3<double> prod = ce::product_center(pa.exponent, ca, pb.exponent, cb);
-      if (threadIdx.x == 0) {
-        ce::fill_hermite(a.ax, b.ax, prod.x, ca.x, cb.x, pa.exponent, pb.exponent, shx);
-        ce::fill_hermite(a.ay, b.ay, prod.y, ca.y, cb.y, pa.exponent, pb.exponent, shy);
-        ce::fill_hermite(a.az, b.az, prod.z, ca.z, cb.z, pa.exponent, pb.exponent, shz);
+      if (threadIdx.x < 3) {
+        const ce::Vec3<double> prod = ce::product_center(pa.exponent, ca, pb.exponent, cb);
+        auto& dst = s_batch[batch_count];
+        if (threadIdx.x == 0) {
+          dst.p = p;
+          dst.prod_x = prod.x;
+          dst.prod_y = prod.y;
+          dst.prod_z = prod.z;
+          dst.scale = angular_norm * pa.coefficient * pb.coefficient * (2.0 * ce::kPi / p);
+          ce::fill_hermite(a.ax, b.ax, prod.x, ca.x, cb.x, pa.exponent, pb.exponent, shx);
+          for (unsigned t = 0; t <= tx; ++t) dst.ex[t] = shx.at(a.ax, b.ax, t);
+        } else if (threadIdx.x == 1) {
+          ce::fill_hermite(a.ay, b.ay, prod.y, ca.y, cb.y, pa.exponent, pb.exponent, shy);
+          for (unsigned u = 0; u <= ty; ++u) dst.ey[u] = shy.at(a.ay, b.ay, u);
+        } else {
+          ce::fill_hermite(a.az, b.az, prod.z, ca.z, cb.z, pa.exponent, pb.exponent, shz);
+          for (unsigned v = 0; v <= tz; ++v) dst.ez[v] = shz.at(a.az, b.az, v);
+        }
       }
-      __syncthreads();
+      ++batch_count;
+    }
+    if (threadIdx.x == 0) s_batch_count = batch_count;
+    __syncthreads();
 
-      const double prim_scale = angular_norm * pa.coefficient * pb.coefficient;
-      double prim_acc = 0.0;
+    const unsigned active_count = s_batch_count;
+    if (active_count > 0) {
       for (std::size_t m = threadIdx.x; m < n_mm; m += kBlockThreads) {
         const DevicePointCharge pc = pcs[m];
         if (pc.q == 0.0) continue;
         const ce::Vec3<double> center{pc.x, pc.y, pc.z};
-        prim_acc -= pc.q * eval_coulomb_value<MaxL>(shx, shy, shz, a.ax, a.ay, a.az, b.ax, b.ay,
-                                                    b.az, p, prod, center);
+        double charge_acc = 0.0;
+        for (unsigned k = 0; k < active_count; ++k) {
+          charge_acc +=
+              s_batch[k].scale * eval_coulomb_value_flat<MaxL>(s_batch[k], tx, ty, tz, center);
+        }
+        thread_sum -= pc.q * charge_acc;
       }
-      thread_sum += prim_scale * prim_acc;
       __syncthreads();
     }
   }
 
-  s_red[threadIdx.x] = thread_sum;
+  thread_sum = warp_reduce_sum(thread_sum);
+  const unsigned lane = threadIdx.x & 31u;
+  const unsigned warp = threadIdx.x >> 5;
+  if (lane == 0) s_warp[warp] = thread_sum;
   __syncthreads();
-  for (unsigned stride = kBlockThreads / 2; stride > 0; stride >>= 1) {
-    if (threadIdx.x < stride) s_red[threadIdx.x] += s_red[threadIdx.x + stride];
-    __syncthreads();
-  }
-  if (threadIdx.x == 0) {
-    v_ext[static_cast<std::size_t>(pair.i) * nbf + pair.j] = s_red[0];
-    v_ext[static_cast<std::size_t>(pair.j) * nbf + pair.i] = s_red[0];
+  if (warp == 0) {
+    double block_sum = (lane < (kBlockThreads / 32)) ? s_warp[lane] : 0.0;
+    block_sum = warp_reduce_sum(block_sum);
+    if (lane == 0) {
+      v_ext[static_cast<std::size_t>(pair.i) * nbf + pair.j] = block_sum;
+      v_ext[static_cast<std::size_t>(pair.j) * nbf + pair.i] = block_sum;
+    }
   }
 }
 
 template <unsigned MaxLPlus1>
-__device__ void eval_coulomb_grad_bc(const ce::HermiteCoefficients<double>& hx,
-                                     const ce::HermiteCoefficients<double>& hy,
-                                     const ce::HermiteCoefficients<double>& hz, unsigned ax,
-                                     unsigned ay, unsigned az, unsigned bx, unsigned by,
-                                     unsigned bz, double beta, double p,
-                                     const ce::Vec3<double>& prod, const ce::Vec3<double>& center,
-                                     double dB[3], double dC[3]) {
+__device__ void eval_coulomb_grad_bc_flat(const SharedGradPrim<MaxLPlus1>& prim, unsigned tx,
+                                          unsigned ty, unsigned tz, const ce::Vec3<double>& center,
+                                          double dB[3], double dC[3]) {
   ce::CoulombAuxiliary<double, MaxLPlus1> aux;
-  ce::fill_coulomb<MaxLPlus1>(p, prod, center, aux);
+  const ce::Vec3<double> prod{prim.prod_x, prim.prod_y, prim.prod_z};
+  const ce::CoulombComponentDomain domain{tx, ty, tz, true, true};
+  ce::fill_coulomb<MaxLPlus1>(prim.p, prod, center, aux, domain);
 
-  // dI/dC = -(2*pi/p) * sum E_t E_u E_v R_{0, t+1, u, v} (and u+1, v+1).
+  // Single fused pass over the interior box (0..tx, 0..ty, 0..tz) accumulates
+  // dI/dC and the interior terms of dI/dB simultaneously from shared R_{0,t,u,v}.
   double cx = 0.0, cy = 0.0, cz = 0.0;
-  for (unsigned t = 0; t <= ax + bx; ++t) {
-    const double ex = hx.at(ax, bx, t);
-    for (unsigned u = 0; u <= ay + by; ++u) {
-      const double ex_ey = ex * hy.at(ay, by, u);
-      for (unsigned v = 0; v <= az + bz; ++v) {
-        const double w = ex_ey * hz.at(az, bz, v);
+  double gx = 0.0, gy = 0.0, gz = 0.0;
+  for (unsigned t = 0; t <= tx; ++t) {
+    const double ex_t = prim.ex[t];
+    const double dex_t = prim.dex[t];
+    for (unsigned u = 0; u <= ty; ++u) {
+      const double ey_u = prim.ey[u];
+      const double ex_ey = ex_t * ey_u;
+      const double dex_ey = dex_t * ey_u;
+      const double ex_dey = ex_t * prim.dey[u];
+      for (unsigned v = 0; v <= tz; ++v) {
+        const double ez_v = prim.ez[v];
+        const double r0 = aux.at(0, t, u, v);
+        const double w = ex_ey * ez_v;
+        gx += dex_ey * ez_v * r0;
+        gy += ex_dey * ez_v * r0;
+        gz += ex_ey * prim.dez[v] * r0;
         cx += w * aux.at(0, t + 1, u, v);
         cy += w * aux.at(0, t, u + 1, v);
         cz += w * aux.at(0, t, u, v + 1);
       }
     }
   }
-
-  // dI/dB_x = (2*pi/p) * sum_{t=0}^{ax+bx+1} (2*beta*E^{ax,bx+1}_t - bx*E^{ax,bx-1}_t) * E_y * E_z
-  // * R_{0,t,u,v}
-  double gx = 0.0;
-  for (unsigned t = 0; t <= ax + bx + 1; ++t) {
-    double dex = 2.0 * beta * hx.at(ax, bx + 1, t);
-    if (bx > 0 && t <= ax + bx - 1) dex -= static_cast<double>(bx) * hx.at(ax, bx - 1, t);
-    for (unsigned u = 0; u <= ay + by; ++u) {
-      const double dex_ey = dex * hy.at(ay, by, u);
-      for (unsigned v = 0; v <= az + bz; ++v) {
-        gx += dex_ey * hz.at(az, bz, v) * aux.at(0, t, u, v);
+  // Boundary face t = tx + 1 for dI/dB_x.
+  {
+    const double dex_top = prim.dex[tx + 1];
+    for (unsigned u = 0; u <= ty; ++u) {
+      const double dex_ey = dex_top * prim.ey[u];
+      for (unsigned v = 0; v <= tz; ++v) {
+        gx += dex_ey * prim.ez[v] * aux.at(0, tx + 1, u, v);
       }
     }
   }
-  double gy = 0.0;
-  for (unsigned t = 0; t <= ax + bx; ++t) {
-    const double ex = hx.at(ax, bx, t);
-    for (unsigned u = 0; u <= ay + by + 1; ++u) {
-      double dey = 2.0 * beta * hy.at(ay, by + 1, u);
-      if (by > 0 && u <= ay + by - 1) dey -= static_cast<double>(by) * hy.at(ay, by - 1, u);
-      const double ex_dey = ex * dey;
-      for (unsigned v = 0; v <= az + bz; ++v) {
-        gy += ex_dey * hz.at(az, bz, v) * aux.at(0, t, u, v);
+  // Boundary face u = ty + 1 for dI/dB_y.
+  {
+    const double dey_top = prim.dey[ty + 1];
+    for (unsigned t = 0; t <= tx; ++t) {
+      const double ex_dey = prim.ex[t] * dey_top;
+      for (unsigned v = 0; v <= tz; ++v) {
+        gy += ex_dey * prim.ez[v] * aux.at(0, t, ty + 1, v);
       }
     }
   }
-  double gz = 0.0;
-  for (unsigned t = 0; t <= ax + bx; ++t) {
-    const double ex = hx.at(ax, bx, t);
-    for (unsigned u = 0; u <= ay + by; ++u) {
-      const double ex_ey = ex * hy.at(ay, by, u);
-      for (unsigned v = 0; v <= az + bz + 1; ++v) {
-        double dez = 2.0 * beta * hz.at(az, bz + 1, v);
-        if (bz > 0 && v <= az + bz - 1) dez -= static_cast<double>(bz) * hz.at(az, bz - 1, v);
-        gz += ex_ey * dez * aux.at(0, t, u, v);
+  // Boundary face v = tz + 1 for dI/dB_z.
+  {
+    const double dez_top = prim.dez[tz + 1];
+    for (unsigned t = 0; t <= tx; ++t) {
+      const double ex_t = prim.ex[t];
+      for (unsigned u = 0; u <= ty; ++u) {
+        gz += ex_t * prim.ey[u] * dez_top * aux.at(0, t, u, tz + 1);
       }
     }
   }
 
-  const double pref = 2.0 * ce::kPi / p;
-  dB[0] = pref * gx;
-  dB[1] = pref * gy;
-  dB[2] = pref * gz;
-  dC[0] = -pref * cx;
-  dC[1] = -pref * cy;
-  dC[2] = -pref * cz;
+  dB[0] = gx;
+  dB[1] = gy;
+  dB[2] = gz;
+  dC[0] = -cx;
+  dC[1] = -cy;
+  dC[2] = -cz;
 }
 
 template <unsigned MaxLPlus1>
@@ -263,11 +335,16 @@ __global__ void ext_grad_bucket_kernel(std::size_t npairs, const DeviceActivePai
   const ce::Vec3<double> cb{atom_xyz[3 * b.atom_index + 0], atom_xyz[3 * b.atom_index + 1],
                             atom_xyz[3 * b.atom_index + 2]};
   const double pair_pref = pair.sym_weight * a.norm * b.norm;
+  const unsigned tx = a.ax + b.ax;
+  const unsigned ty = a.ay + b.ay;
+  const unsigned tz = a.az + b.az;
 
   __shared__ ce::HermiteCoefficients<double> shx;
   __shared__ ce::HermiteCoefficients<double> shy;
   __shared__ ce::HermiteCoefficients<double> shz;
-  __shared__ double s_red[6][kBlockThreads];
+  __shared__ SharedGradPrim<MaxLPlus1> s_batch[kGradPrimBatch];
+  __shared__ unsigned s_batch_count;
+  __shared__ double s_warp[6][kBlockThreads / 32];
 
   double acc_a[3] = {0.0, 0.0, 0.0};
   double acc_b[3] = {0.0, 0.0, 0.0};
@@ -275,61 +352,113 @@ __global__ void ext_grad_bucket_kernel(std::size_t npairs, const DeviceActivePai
   const double dy_ab = ca.y - cb.y;
   const double dz_ab = ca.z - cb.z;
   const double r2_ab = dx_ab * dx_ab + dy_ab * dy_ab + dz_ab * dz_ab;
+  const std::uint32_t total_prim_pairs = a.prim_count * b.prim_count;
+  std::uint32_t prim_cursor = 0;
 
-  for (std::uint32_t pa_i = 0; pa_i < a.prim_count; ++pa_i) {
-    const DevicePrimitive pa = prims[a.prim_offset + pa_i];
-    for (std::uint32_t pb_i = 0; pb_i < b.prim_count; ++pb_i) {
+  while (prim_cursor < total_prim_pairs) {
+    unsigned batch_count = 0;
+    while (prim_cursor < total_prim_pairs && batch_count < kGradPrimBatch) {
+      const std::uint32_t pa_i = prim_cursor / b.prim_count;
+      const std::uint32_t pb_i = prim_cursor % b.prim_count;
+      ++prim_cursor;
+      const DevicePrimitive pa = prims[a.prim_offset + pa_i];
       const DevicePrimitive pb = prims[b.prim_offset + pb_i];
       const double p = pa.exponent + pb.exponent;
       const double mu_r2 = (pa.exponent * pb.exponent / p) * r2_ab;
       if (mu_r2 > 45.0) continue;
-      const ce::Vec3<double> prod = ce::product_center(pa.exponent, ca, pb.exponent, cb);
-      if (threadIdx.x == 0) {
-        // Fill Hermite up to b + 1 (fits kHermiteJDimension = 6 for all l <= 3).
-        ce::fill_hermite(a.ax, b.ax + 1, prod.x, ca.x, cb.x, pa.exponent, pb.exponent, shx);
-        ce::fill_hermite(a.ay, b.ay + 1, prod.y, ca.y, cb.y, pa.exponent, pb.exponent, shy);
-        ce::fill_hermite(a.az, b.az + 1, prod.z, ca.z, cb.z, pa.exponent, pb.exponent, shz);
+      if (threadIdx.x < 3) {
+        const ce::Vec3<double> prod = ce::product_center(pa.exponent, ca, pb.exponent, cb);
+        auto& dst = s_batch[batch_count];
+        if (threadIdx.x == 0) {
+          dst.p = p;
+          dst.prod_x = prod.x;
+          dst.prod_y = prod.y;
+          dst.prod_z = prod.z;
+          dst.scale = pair_pref * pa.coefficient * pb.coefficient * (2.0 * ce::kPi / p);
+          // Fill Hermite up to b + 1 (fits kHermiteJDimension = 6 for all l <= 3).
+          ce::fill_hermite(a.ax, b.ax + 1, prod.x, ca.x, cb.x, pa.exponent, pb.exponent, shx);
+          for (unsigned t = 0; t <= tx; ++t) dst.ex[t] = shx.at(a.ax, b.ax, t);
+          for (unsigned t = 0; t <= tx + 1; ++t) {
+            double dex = 2.0 * pb.exponent * shx.at(a.ax, b.ax + 1, t);
+            if (b.ax > 0 && t <= tx - 1)
+              dex -= static_cast<double>(b.ax) * shx.at(a.ax, b.ax - 1, t);
+            dst.dex[t] = dex;
+          }
+        } else if (threadIdx.x == 1) {
+          ce::fill_hermite(a.ay, b.ay + 1, prod.y, ca.y, cb.y, pa.exponent, pb.exponent, shy);
+          for (unsigned u = 0; u <= ty; ++u) dst.ey[u] = shy.at(a.ay, b.ay, u);
+          for (unsigned u = 0; u <= ty + 1; ++u) {
+            double dey = 2.0 * pb.exponent * shy.at(a.ay, b.ay + 1, u);
+            if (b.ay > 0 && u <= ty - 1)
+              dey -= static_cast<double>(b.ay) * shy.at(a.ay, b.ay - 1, u);
+            dst.dey[u] = dey;
+          }
+        } else {
+          ce::fill_hermite(a.az, b.az + 1, prod.z, ca.z, cb.z, pa.exponent, pb.exponent, shz);
+          for (unsigned v = 0; v <= tz; ++v) dst.ez[v] = shz.at(a.az, b.az, v);
+          for (unsigned v = 0; v <= tz + 1; ++v) {
+            double dez = 2.0 * pb.exponent * shz.at(a.az, b.az + 1, v);
+            if (b.az > 0 && v <= tz - 1)
+              dez -= static_cast<double>(b.az) * shz.at(a.az, b.az - 1, v);
+            dst.dez[v] = dez;
+          }
+        }
       }
-      __syncthreads();
+      ++batch_count;
+    }
+    if (threadIdx.x == 0) s_batch_count = batch_count;
+    __syncthreads();
 
-      const double coeff = pair_pref * pa.coefficient * pb.coefficient;
-
+    const unsigned active_count = s_batch_count;
+    if (active_count > 0) {
       for (std::size_t m = threadIdx.x; m < n_mm; m += kBlockThreads) {
         const DevicePointCharge pc = pcs[m];
         if (pc.q == 0.0) continue;
         const ce::Vec3<double> center{pc.x, pc.y, pc.z};
-        double dB[3], dC[3];
-        eval_coulomb_grad_bc<MaxLPlus1>(shx, shy, shz, a.ax, a.ay, a.az, b.ax, b.ay, b.az,
-                                        pb.exponent, p, prod, center, dB, dC);
-        const double scale = -pc.q * coeff;
+        // Accumulate MM charge gradient across all active primitive pairs in the
+        // batch before issuing a single atomicAdd per coordinate (up to 16x fewer
+        // global FP64 atomics on mm_grad).
+        double mm_acc[3] = {0.0, 0.0, 0.0};
+        for (unsigned k = 0; k < active_count; ++k) {
+          double dB[3], dC[3];
+          eval_coulomb_grad_bc_flat<MaxLPlus1>(s_batch[k], tx, ty, tz, center, dB, dC);
+          const double scale = -pc.q * s_batch[k].scale;
+          for (int axis = 0; axis < 3; ++axis) {
+            const double gb = scale * dB[axis];
+            const double gc = scale * dC[axis];
+            acc_a[axis] += -(gb + gc);
+            acc_b[axis] += gb;
+            mm_acc[axis] += gc;
+          }
+        }
         for (int axis = 0; axis < 3; ++axis) {
-          const double gb = scale * dB[axis];
-          const double gc = scale * dC[axis];
-          const double ga = -(gb + gc);
-          acc_a[axis] += ga;
-          acc_b[axis] += gb;
-          atomicAdd(&mm_grad[3 * m + axis], gc);
+          atomicAdd(&mm_grad[3 * m + axis], mm_acc[axis]);
         }
       }
       __syncthreads();
     }
   }
 
+  const unsigned lane = threadIdx.x & 31u;
+  const unsigned warp = threadIdx.x >> 5;
   for (int axis = 0; axis < 3; ++axis) {
-    s_red[axis][threadIdx.x] = acc_a[axis];
-    s_red[3 + axis][threadIdx.x] = acc_b[axis];
+    const double wa = warp_reduce_sum(acc_a[axis]);
+    const double wb = warp_reduce_sum(acc_b[axis]);
+    if (lane == 0) {
+      s_warp[axis][warp] = wa;
+      s_warp[3 + axis][warp] = wb;
+    }
   }
   __syncthreads();
-  for (unsigned stride = kBlockThreads / 2; stride > 0; stride >>= 1) {
-    if (threadIdx.x < stride) {
-      for (int c = 0; c < 6; ++c) s_red[c][threadIdx.x] += s_red[c][threadIdx.x + stride];
-    }
-    __syncthreads();
-  }
-  if (threadIdx.x == 0) {
+  if (warp == 0) {
+    constexpr unsigned kWarps = kBlockThreads / 32;
     for (int axis = 0; axis < 3; ++axis) {
-      atomicAdd(&qm_grad[3 * a.atom_index + axis], s_red[axis][0]);
-      atomicAdd(&qm_grad[3 * b.atom_index + axis], s_red[3 + axis][0]);
+      const double ga = warp_reduce_sum((lane < kWarps) ? s_warp[axis][lane] : 0.0);
+      const double gb = warp_reduce_sum((lane < kWarps) ? s_warp[3 + axis][lane] : 0.0);
+      if (lane == 0) {
+        atomicAdd(&qm_grad[3 * a.atom_index + axis], ga);
+        atomicAdd(&qm_grad[3 * b.atom_index + axis], gb);
+      }
     }
   }
 }

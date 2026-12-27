@@ -952,12 +952,10 @@ jobs:
             hessian_profile: slim
             hessian_profile_meta: slim
     env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache-cuda-backend-${{ matrix.arch }}-${{ matrix.variant }}
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPRESSIONLEVEL: "6"
       CCACHE_BASEDIR: /tmp
       CCACHE_COMPILERCHECK: content
-      GENERATIVEQC_AOT_SOURCE_CACHE: ${{ runner.temp }}/aot-source-cache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -994,6 +992,8 @@ jobs:
 
       - name: Prepare manylinux CUDA backend build environment
         shell: bash
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache-cuda-backend-${{ matrix.arch }}-${{ matrix.variant }}
         run: |
           set -euo pipefail
           bash python/ci/install-ccache.sh
@@ -1008,6 +1008,9 @@ jobs:
       - name: Configure and build single-arch CUDA backend
         timeout-minutes: 325
         shell: bash
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache-cuda-backend-${{ matrix.arch }}-${{ matrix.variant }}
+          GENERATIVEQC_AOT_SOURCE_CACHE: ${{ runner.temp }}/aot-source-cache
         run: |
           set -euo pipefail
           cmake -S . -B /tmp/gqc-cuda-backend-build -G Ninja \
@@ -1037,6 +1040,8 @@ jobs:
         if: always()
         continue-on-error: true
         shell: bash
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache-cuda-backend-${{ matrix.arch }}-${{ matrix.variant }}
         run: ccache --show-stats --verbose || true
 
       - name: Save backend ccache entries

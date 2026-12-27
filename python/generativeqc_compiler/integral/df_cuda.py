@@ -118,9 +118,17 @@ __device__ __forceinline__ void df_rys1_roots(double argument, double* rw) {
       f1 += term / (2 * k + 3);
     }
   } else {
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+    const double inv_sqrt = rsqrt(argument);
+    const double inv_2t = 0.5 * (inv_sqrt * inv_sqrt);
+    f0 = 0.88622692545275801365 * inv_sqrt *
+         (isfinite(argument) ? erf(argument * inv_sqrt) : 1.0);
+#else
     const double sqrt_arg = sqrt(argument);
+    const double inv_2t = 0.5 / argument;
     f0 = 0.88622692545275801365 * erf(sqrt_arg) / sqrt_arg;
-    f1 = (f0 - exp(-argument)) * (0.5 / argument);
+#endif
+    f1 = (f0 - exp(-argument)) * inv_2t;
   }
   rw[0] = f1 / f0;
   rw[1] = f0;

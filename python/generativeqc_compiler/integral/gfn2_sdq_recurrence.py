@@ -463,12 +463,12 @@ def _prefactor_stmts(math_prefix: str) -> tuple[RecurrenceStmt, ...]:
             (AssignScalar("reduced", bra_alpha * ValVar("beta_over_p")),),
         ),
         LocalScalar("r2", v0 * v0 + v1 * v1 + v2 * v2, const=True),
+        # Lower (pi / p)^(3/2) to (pi / p) * sqrt(pi / p), avoiding expensive
+        # transcendental pow() across all 40 GFN2-xTB S/D/Q integral kernels.
+        LocalScalar("pi_inv_p", ValVar("detail::kPi") * ValVar("inv_p"), const=True),
         LocalScalar(
             "prefactor",
-            ValCall(
-                f"{math_prefix}pow",
-                (ValVar("detail::kPi") * ValVar("inv_p"), ValConst(1.5)),
-            )
+            (ValVar("pi_inv_p") * ValCall(f"{math_prefix}sqrt", (ValVar("pi_inv_p"),)))
             * ValCall(
                 f"{math_prefix}exp",
                 (-(ValVar("reduced") * ValVar("r2")),),

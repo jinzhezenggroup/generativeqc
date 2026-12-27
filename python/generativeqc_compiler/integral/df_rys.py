@@ -125,10 +125,16 @@ __device__ __forceinline__ void roots(double argument,double* nodes,double* weig
     if(argument>=48.0) {
       // Generalized Laguerre (alpha=-1/2) limit. At T=48 the omitted
       // relative F3 tail is below 8e-18; lower moments have smaller tails.
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+      const double inv_sqrt=rsqrt(argument);
+      const double inv_arg=inv_sqrt*inv_sqrt;
+#else
+      const double inv_sqrt=1.0/sqrt(argument);
       const double inv_arg=1.0/argument;
+#endif
       nodes[0]=0.27525512860841095090*inv_arg;
       nodes[1]=2.7247448713915890491*inv_arg;
-      const double scale=0.88622692545275801365/sqrt(argument);
+      const double scale=0.88622692545275801365*inv_sqrt;
       weights[0]=0.90824829046386301637*scale;
       weights[1]=0.09175170953613698363*scale;
     } else {
@@ -152,8 +158,14 @@ __device__ __forceinline__ void roots(double argument,double* nodes,double* weig
     return;
   }
   if(argument>=ASYMPTOTIC_ARGUMENT) {
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+    const double inv_sqrt=rsqrt(argument);
+    nodes[0]=0.5*(inv_sqrt*inv_sqrt);
+    weights[0]=0.88622692545275801365*inv_sqrt;
+#else
     nodes[0]=0.5/argument;
     weights[0]=0.88622692545275801365/sqrt(argument);
+#endif
   } else if(argument<0.5) {
     double moments[2]{};
 #pragma unroll
@@ -165,9 +177,17 @@ __device__ __forceinline__ void roots(double argument,double* nodes,double* weig
     }
     nodes[0]=moments[1]/moments[0];weights[0]=moments[0];
   } else {
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+    const double inv_sqrt=rsqrt(argument);
+    const double inv_2t=0.5*(inv_sqrt*inv_sqrt);
+    weights[0]=0.88622692545275801365*inv_sqrt*
+        (isfinite(argument)?erf(argument*inv_sqrt):1.0);
+#else
     const double square_root=sqrt(argument);
+    const double inv_2t=0.5/argument;
     weights[0]=0.88622692545275801365*erf(square_root)/square_root;
-    nodes[0]=(0.5/argument)*(1-exp(-argument)/weights[0]);
+#endif
+    nodes[0]=inv_2t*(1-exp(-argument)/weights[0]);
   }
 }
 } // namespace generativeqc::scf::generated_df_rys

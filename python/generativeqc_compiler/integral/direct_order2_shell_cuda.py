@@ -77,7 +77,11 @@ __device__ inline __noinline__ Order2IntegralVector contracted_eri_cartesian_sou
       const double p = alpha + beta;
       const double inv_p = 1.0 / p;
       const double mu = alpha * beta * inv_p;
-      const Vec3<double> product_p = product_center(alpha, positions[0], beta, positions[1]);
+      const Vec3<double> product_p{
+          (alpha * positions[0].x + beta * positions[1].x) * inv_p,
+          (alpha * positions[0].y + beta * positions[1].y) * inv_p,
+          (alpha * positions[0].z + beta * positions[1].z) * inv_p,
+      };
       const double hp = 0.5 * inv_p;
       const double hp2 = hp * hp;
       const Vec3<double> pa{product_p.x - positions[0].x, product_p.y - positions[0].y,
@@ -88,6 +92,13 @@ __device__ inline __noinline__ Order2IntegralVector contracted_eri_cartesian_sou
       const double first_pair_prefactor = coefficient_a * batch.primitive_coefficients[b] *
                                           34.986836655249725694 * inv_p *
                                           exp(-mu * first_pair_distance);
+      if (first_pair_prefactor == 0.0) continue;
+      const double h_pax = hp * pa.x;
+      const double h_pay = hp * pa.y;
+      const double h_paz = hp * pa.z;
+      const double h_pbx = hp * pb.x;
+      const double h_pby = hp * pb.y;
+      const double h_pbz = hp * pb.z;
       for (std::int64_t c = batch.shell_primitive_offsets[shells[2]];
            c < batch.shell_primitive_offsets[shells[2] + 1]; ++c) {
         const double gamma = batch.primitive_exponents[c];
@@ -105,7 +116,11 @@ __device__ inline __noinline__ Order2IntegralVector contracted_eri_cartesian_sou
           const double inv_sqrt_pq = 1.0 / sqrt(p + q);
 #endif
           const double rho = p * q * (inv_sqrt_pq * inv_sqrt_pq);
-          const Vec3<double> product_q = product_center(gamma, positions[2], delta, positions[3]);
+          const Vec3<double> product_q{
+              (gamma * positions[2].x + delta * positions[3].x) * inv_q,
+              (gamma * positions[2].y + delta * positions[3].y) * inv_q,
+              (gamma * positions[2].z + delta * positions[3].z) * inv_q,
+          };
           const double x = product_p.x - product_q.x;
           const double y = product_p.y - product_q.y;
           const double z = product_p.z - product_q.z;
@@ -121,80 +136,86 @@ __device__ inline __noinline__ Order2IntegralVector contracted_eri_cartesian_sou
             const double hpq = hp * hq;
             const Vec3<double> qc{product_q.x - positions[2].x, product_q.y - positions[2].y,
                                   product_q.z - positions[2].z};
+            const double hq_pax = hq * pa.x;
+            const double hq_pay = hq * pa.y;
+            const double hq_paz = hq * pa.z;
+            const double hp_qcx = hp * qc.x;
+            const double hp_qcy = hp * qc.y;
+            const double hp_qcz = hp * qc.z;
             if ((active_component_mask & (1U << 0)) != 0U) {
-              result.component[0] += common * (pa.x * qc.x * coulomb.c0 + hp * qc.x * coulomb.cx -
-                                               hq * pa.x * coulomb.cx - hpq * coulomb.cxx);
+              result.component[0] += common * (pa.x * qc.x * coulomb.c0 + hp_qcx * coulomb.cx -
+                                               hq_pax * coulomb.cx - hpq * coulomb.cxx);
             }
             if ((active_component_mask & (1U << 1)) != 0U) {
-              result.component[1] += common * (pa.x * qc.y * coulomb.c0 + hp * qc.y * coulomb.cx -
-                                               hq * pa.x * coulomb.cy - hpq * coulomb.cxy);
+              result.component[1] += common * (pa.x * qc.y * coulomb.c0 + hp_qcy * coulomb.cx -
+                                               hq_pax * coulomb.cy - hpq * coulomb.cxy);
             }
             if ((active_component_mask & (1U << 2)) != 0U) {
-              result.component[2] += common * (pa.x * qc.z * coulomb.c0 + hp * qc.z * coulomb.cx -
-                                               hq * pa.x * coulomb.cz - hpq * coulomb.cxz);
+              result.component[2] += common * (pa.x * qc.z * coulomb.c0 + hp_qcz * coulomb.cx -
+                                               hq_pax * coulomb.cz - hpq * coulomb.cxz);
             }
             if ((active_component_mask & (1U << 3)) != 0U) {
-              result.component[3] += common * (pa.y * qc.x * coulomb.c0 + hp * qc.x * coulomb.cy -
-                                               hq * pa.y * coulomb.cx - hpq * coulomb.cxy);
+              result.component[3] += common * (pa.y * qc.x * coulomb.c0 + hp_qcx * coulomb.cy -
+                                               hq_pay * coulomb.cx - hpq * coulomb.cxy);
             }
             if ((active_component_mask & (1U << 4)) != 0U) {
-              result.component[4] += common * (pa.y * qc.y * coulomb.c0 + hp * qc.y * coulomb.cy -
-                                               hq * pa.y * coulomb.cy - hpq * coulomb.cyy);
+              result.component[4] += common * (pa.y * qc.y * coulomb.c0 + hp_qcy * coulomb.cy -
+                                               hq_pay * coulomb.cy - hpq * coulomb.cyy);
             }
             if ((active_component_mask & (1U << 5)) != 0U) {
-              result.component[5] += common * (pa.y * qc.z * coulomb.c0 + hp * qc.z * coulomb.cy -
-                                               hq * pa.y * coulomb.cz - hpq * coulomb.cyz);
+              result.component[5] += common * (pa.y * qc.z * coulomb.c0 + hp_qcz * coulomb.cy -
+                                               hq_pay * coulomb.cz - hpq * coulomb.cyz);
             }
             if ((active_component_mask & (1U << 6)) != 0U) {
-              result.component[6] += common * (pa.z * qc.x * coulomb.c0 + hp * qc.x * coulomb.cz -
-                                               hq * pa.z * coulomb.cx - hpq * coulomb.cxz);
+              result.component[6] += common * (pa.z * qc.x * coulomb.c0 + hp_qcx * coulomb.cz -
+                                               hq_paz * coulomb.cx - hpq * coulomb.cxz);
             }
             if ((active_component_mask & (1U << 7)) != 0U) {
-              result.component[7] += common * (pa.z * qc.y * coulomb.c0 + hp * qc.y * coulomb.cz -
-                                               hq * pa.z * coulomb.cy - hpq * coulomb.cyz);
+              result.component[7] += common * (pa.z * qc.y * coulomb.c0 + hp_qcy * coulomb.cz -
+                                               hq_paz * coulomb.cy - hpq * coulomb.cyz);
             }
             if ((active_component_mask & (1U << 8)) != 0U) {
-              result.component[8] += common * (pa.z * qc.z * coulomb.c0 + hp * qc.z * coulomb.cz -
-                                               hq * pa.z * coulomb.cz - hpq * coulomb.czz);
+              result.component[8] += common * (pa.z * qc.z * coulomb.c0 + hp_qcz * coulomb.cz -
+                                               hq_paz * coulomb.cz - hpq * coulomb.czz);
             }
           } else if constexpr (FirstShellAngular == 1 && SecondShellAngular == 1) {
             const double h = hp;
             const double h2 = hp2;
             if ((active_component_mask & (1U << 0)) != 0U) {
               result.component[0] += common * ((pa.x * pb.x + h) * coulomb.c0 +
-                                               h * (pb.x + pa.x) * coulomb.cx + h2 * coulomb.cxx);
+                                               (h_pbx + h_pax) * coulomb.cx + h2 * coulomb.cxx);
             }
             if ((active_component_mask & (1U << 1)) != 0U) {
-              result.component[1] += common * (pa.x * pb.y * coulomb.c0 + h * pb.y * coulomb.cx +
-                                               h * pa.x * coulomb.cy + h2 * coulomb.cxy);
+              result.component[1] += common * (pa.x * pb.y * coulomb.c0 + h_pby * coulomb.cx +
+                                               h_pax * coulomb.cy + h2 * coulomb.cxy);
             }
             if ((active_component_mask & (1U << 2)) != 0U) {
-              result.component[2] += common * (pa.x * pb.z * coulomb.c0 + h * pb.z * coulomb.cx +
-                                               h * pa.x * coulomb.cz + h2 * coulomb.cxz);
+              result.component[2] += common * (pa.x * pb.z * coulomb.c0 + h_pbz * coulomb.cx +
+                                               h_pax * coulomb.cz + h2 * coulomb.cxz);
             }
             if ((active_component_mask & (1U << 3)) != 0U) {
-              result.component[3] += common * (pa.y * pb.x * coulomb.c0 + h * pb.x * coulomb.cy +
-                                               h * pa.y * coulomb.cx + h2 * coulomb.cxy);
+              result.component[3] += common * (pa.y * pb.x * coulomb.c0 + h_pbx * coulomb.cy +
+                                               h_pay * coulomb.cx + h2 * coulomb.cxy);
             }
             if ((active_component_mask & (1U << 4)) != 0U) {
               result.component[4] += common * ((pa.y * pb.y + h) * coulomb.c0 +
-                                               h * (pb.y + pa.y) * coulomb.cy + h2 * coulomb.cyy);
+                                               (h_pby + h_pay) * coulomb.cy + h2 * coulomb.cyy);
             }
             if ((active_component_mask & (1U << 5)) != 0U) {
-              result.component[5] += common * (pa.y * pb.z * coulomb.c0 + h * pb.z * coulomb.cy +
-                                               h * pa.y * coulomb.cz + h2 * coulomb.cyz);
+              result.component[5] += common * (pa.y * pb.z * coulomb.c0 + h_pbz * coulomb.cy +
+                                               h_pay * coulomb.cz + h2 * coulomb.cyz);
             }
             if ((active_component_mask & (1U << 6)) != 0U) {
-              result.component[6] += common * (pa.z * pb.x * coulomb.c0 + h * pb.x * coulomb.cz +
-                                               h * pa.z * coulomb.cx + h2 * coulomb.cxz);
+              result.component[6] += common * (pa.z * pb.x * coulomb.c0 + h_pbx * coulomb.cz +
+                                               h_paz * coulomb.cx + h2 * coulomb.cxz);
             }
             if ((active_component_mask & (1U << 7)) != 0U) {
-              result.component[7] += common * (pa.z * pb.y * coulomb.c0 + h * pb.y * coulomb.cz +
-                                               h * pa.z * coulomb.cy + h2 * coulomb.cyz);
+              result.component[7] += common * (pa.z * pb.y * coulomb.c0 + h_pby * coulomb.cz +
+                                               h_paz * coulomb.cy + h2 * coulomb.cyz);
             }
             if ((active_component_mask & (1U << 8)) != 0U) {
               result.component[8] += common * ((pa.z * pb.z + h) * coulomb.c0 +
-                                               h * (pb.z + pa.z) * coulomb.cz + h2 * coulomb.czz);
+                                               (h_pbz + h_paz) * coulomb.cz + h2 * coulomb.czz);
             }
           } else {
             static_assert(FirstShellAngular == 2 && SecondShellAngular == 0 &&
@@ -203,27 +224,27 @@ __device__ inline __noinline__ Order2IntegralVector contracted_eri_cartesian_sou
             const double h2 = hp2;
             if ((active_component_mask & (1U << 0)) != 0U) {
               result.component[0] += common * ((pa.x * pa.x + h) * coulomb.c0 +
-                                               2.0 * h * pa.x * coulomb.cx + h2 * coulomb.cxx);
+                                               (2.0 * h_pax) * coulomb.cx + h2 * coulomb.cxx);
             }
             if ((active_component_mask & (1U << 1)) != 0U) {
-              result.component[1] += common * (pa.x * pa.y * coulomb.c0 + h * pa.y * coulomb.cx +
-                                               h * pa.x * coulomb.cy + h2 * coulomb.cxy);
+              result.component[1] += common * (pa.x * pa.y * coulomb.c0 + h_pay * coulomb.cx +
+                                               h_pax * coulomb.cy + h2 * coulomb.cxy);
             }
             if ((active_component_mask & (1U << 2)) != 0U) {
-              result.component[2] += common * (pa.x * pa.z * coulomb.c0 + h * pa.z * coulomb.cx +
-                                               h * pa.x * coulomb.cz + h2 * coulomb.cxz);
+              result.component[2] += common * (pa.x * pa.z * coulomb.c0 + h_paz * coulomb.cx +
+                                               h_pax * coulomb.cz + h2 * coulomb.cxz);
             }
             if ((active_component_mask & (1U << 3)) != 0U) {
               result.component[3] += common * ((pa.y * pa.y + h) * coulomb.c0 +
-                                               2.0 * h * pa.y * coulomb.cy + h2 * coulomb.cyy);
+                                               (2.0 * h_pay) * coulomb.cy + h2 * coulomb.cyy);
             }
             if ((active_component_mask & (1U << 4)) != 0U) {
-              result.component[4] += common * (pa.y * pa.z * coulomb.c0 + h * pa.z * coulomb.cy +
-                                               h * pa.y * coulomb.cz + h2 * coulomb.cyz);
+              result.component[4] += common * (pa.y * pa.z * coulomb.c0 + h_paz * coulomb.cy +
+                                               h_pay * coulomb.cz + h2 * coulomb.cyz);
             }
             if ((active_component_mask & (1U << 5)) != 0U) {
               result.component[5] += common * ((pa.z * pa.z + h) * coulomb.c0 +
-                                               2.0 * h * pa.z * coulomb.cz + h2 * coulomb.czz);
+                                               (2.0 * h_paz) * coulomb.cz + h2 * coulomb.czz);
             }
           }
         }

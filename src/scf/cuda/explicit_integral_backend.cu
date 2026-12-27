@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "generated_integral_ad.cuh"
+#include "runtime/cuda_device_scope.hpp"
 #include "scf/cuda/eigensolver.hpp"
 #include "scf/eigensolver_workspace.hpp"
 #include "scf/explicit_integral_backend.hpp"
@@ -21,6 +22,17 @@ void check(cublasStatus_t status) {
   if (status != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("explicit-integral cuBLAS failure");
 }
 
+struct StreamDrainGuard {
+  cudaStream_t stream{};
+  bool armed{true};
+  ~StreamDrainGuard() {
+    if (armed && stream) {
+      if (cudaStreamSynchronize(stream) != cudaSuccess) (void)cudaGetLastError();
+    }
+  }
+  void disarm() noexcept { armed = false; }
+};
+
 struct Resources {
   int device;
   cudaStream_t stream{};
@@ -30,21 +42,21 @@ struct Resources {
   std::uint8_t* active{};
   explicit Resources(int selected, std::size_t count) : device(selected) {
     try {
-      check(cudaSetDevice(device));
+      runtime::CudaDeviceScope scope(device, check);
       check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
       check(cublasCreate(&blas));
       check(cublasSetStream(blas, stream));
       check(cudaMalloc(&data, count * sizeof(double)));
       check(cudaMalloc(&info, sizeof(int)));
       check(cudaMalloc(&active, 1));
-      check(cudaMemset(active, 1, 1));
+      check(cudaMemsetAsync(active, 1, 1, stream));
     } catch (...) {
       cleanup();
       throw;
     }
   }
   void cleanup() noexcept {
-    cudaSetDevice(device);
+    runtime::CudaDeviceScope scope(device, std::nothrow);
     if (stream) cudaStreamSynchronize(stream);
     if (data) cudaFree(data);
     if (info) cudaFree(info);
@@ -65,6 +77,7 @@ class CudaExplicitIntegrals final : public ExplicitIntegralBackend {
   CudaExplicitIntegrals(int device, std::size_t n, const std::vector<double>& eri,
                         std::size_t budget)
       : n_(n), n2_(n * n), resources_(device, n * n * n * n + 9 * n * n + n) {
+    runtime::CudaDeviceScope scope(resources_.device, check);
     auto* pointer = resources_.data;
     eri_ = pointer;
     pointer += n2_ * n2_;
@@ -87,7 +100,13 @@ class CudaExplicitIntegrals final : public ExplicitIntegralBackend {
     scratch_ = pointer;
     pointer += n2_;
     values_ = pointer;
-    check(cudaMemcpy(eri_, eri.data(), eri.size() * sizeof(double), cudaMemcpyHostToDevice));
+    {
+      StreamDrainGuard drain{resources_.stream};
+      check(cudaMemcpyAsync(eri_, eri.data(), eri.size() * sizeof(double), cudaMemcpyHostToDevice,
+                            resources_.stream));
+      check(cudaStreamSynchronize(resources_.stream));
+      drain.disarm();
+    }
     solver_ = std::make_unique<cuda_execution::OrdinaryStreamEigensolver>(resources_.stream, int(n),
                                                                           matrix_, values_);
     if ((n2_ * n2_ + 9 * n2_ + n) * sizeof(double) + solver_->device_bytes() +
@@ -105,28 +124,36 @@ class CudaExplicitIntegrals final : public ExplicitIntegralBackend {
     for (const auto* density : {&da, &db})
       if (!std::all_of(density->begin(), density->end(), [](double v) { return std::isfinite(v); }))
         throw std::invalid_argument("nonfinite explicit CUDA density");
-    check(cudaSetDevice(resources_.device));
-    check(cudaMemcpy(alpha_, da.data(), n2_ * sizeof(double), cudaMemcpyHostToDevice));
-    if (spin) check(cudaMemcpy(beta_, db.data(), n2_ * sizeof(double), cudaMemcpyHostToDevice));
-    explicit_hf_contract<<<(n2_ + 127) / 128, 128, 0, resources_.stream>>>(n_, eri_, alpha_, beta_,
-                                                                           j_, ka_, kb_, spin);
-    check(cudaGetLastError());
-    check(cudaStreamSynchronize(resources_.stream));
+    runtime::CudaDeviceScope scope(resources_.device, check);
     DirectJkMatrices result;
     result.nbf = n_;
-    if (spec.coulomb.present) {
-      result.coulomb.resize(n2_);
-      check(cudaMemcpy(result.coulomb.data(), j_, n2_ * sizeof(double), cudaMemcpyDeviceToHost));
-    }
-    if (spec.exchange.present) {
-      result.exchange_alpha.resize(n2_);
-      check(cudaMemcpy(result.exchange_alpha.data(), ka_, n2_ * sizeof(double),
-                       cudaMemcpyDeviceToHost));
-      if (spin) {
-        result.exchange_beta.resize(n2_);
-        check(cudaMemcpy(result.exchange_beta.data(), kb_, n2_ * sizeof(double),
-                         cudaMemcpyDeviceToHost));
+    {
+      StreamDrainGuard drain{resources_.stream};
+      check(cudaMemcpyAsync(alpha_, da.data(), n2_ * sizeof(double), cudaMemcpyHostToDevice,
+                            resources_.stream));
+      if (spin)
+        check(cudaMemcpyAsync(beta_, db.data(), n2_ * sizeof(double), cudaMemcpyHostToDevice,
+                              resources_.stream));
+      explicit_hf_contract<<<(n2_ + 127) / 128, 128, 0, resources_.stream>>>(
+          n_, eri_, alpha_, beta_, j_, ka_, kb_, spin);
+      check(cudaGetLastError());
+      if (spec.coulomb.present) {
+        result.coulomb.resize(n2_);
+        check(cudaMemcpyAsync(result.coulomb.data(), j_, n2_ * sizeof(double),
+                              cudaMemcpyDeviceToHost, resources_.stream));
       }
+      if (spec.exchange.present) {
+        result.exchange_alpha.resize(n2_);
+        check(cudaMemcpyAsync(result.exchange_alpha.data(), ka_, n2_ * sizeof(double),
+                              cudaMemcpyDeviceToHost, resources_.stream));
+        if (spin) {
+          result.exchange_beta.resize(n2_);
+          check(cudaMemcpyAsync(result.exchange_beta.data(), kb_, n2_ * sizeof(double),
+                                cudaMemcpyDeviceToHost, resources_.stream));
+        }
+      }
+      check(cudaStreamSynchronize(resources_.stream));
+      drain.disarm();
     }
     // Generated scalar rules reject intermediate overflow. A failed term or
     // overflowing reduction must fail before a partial Fock can reach SCF.
@@ -142,36 +169,45 @@ class CudaExplicitIntegrals final : public ExplicitIntegralBackend {
     if (n != n_ || matrix.size() != n2_ || (overlap == nullptr) != (x == nullptr) ||
         (x && (x->size() != n2_ || overlap->size() != n2_)))
       throw std::invalid_argument("invalid explicit CUDA eigen inputs");
-    check(cudaSetDevice(resources_.device));
-    check(cudaMemcpy(matrix_, matrix.data(), n2_ * sizeof(double), cudaMemcpyHostToDevice));
+    runtime::CudaDeviceScope scope(resources_.device, check);
     const auto gemm = [&](bool transpose, const double* a, const double* b, double* c) {
       if (tensor::cuda::matrix_product(resources_.blas, 1, 1, int(n), a, false, transpose, b, false,
                                        c, 1.0) != GENERATIVEQC_STATUS_SUCCESS)
         throw std::runtime_error("explicit CUDA frame transform failed");
     };
-    if (x) {
-      check(cudaMemcpy(x_, x->data(), n2_ * sizeof(double), cudaMemcpyHostToDevice));
-      gemm(false, matrix_, x_, temp_);
-      gemm(true, x_, temp_, matrix_);
-    }
-    auto status =
-        solver_->launch(1, matrix_, scratch_, values_, resources_.info, resources_.active);
-    if (status != GENERATIVEQC_STATUS_SUCCESS)
-      throw std::runtime_error("explicit CUDA eigensolve failed");
-    auto* output = matrix_;
-    if (x) {
-      gemm(false, x_, matrix_, temp_);
-      output = temp_;
-    }
-    check(cudaStreamSynchronize(resources_.stream));
-    int info;
-    check(cudaMemcpy(&info, resources_.info, sizeof(int), cudaMemcpyDeviceToHost));
-    if (info) throw std::runtime_error("explicit CUDA eigensolve did not converge");
+    int info = 0;
     reference::EigenResult result;
     result.values.resize(n);
     result.vectors.resize(n2_);
-    check(cudaMemcpy(result.values.data(), values_, n * sizeof(double), cudaMemcpyDeviceToHost));
-    check(cudaMemcpy(result.vectors.data(), output, n2_ * sizeof(double), cudaMemcpyDeviceToHost));
+    {
+      StreamDrainGuard drain{resources_.stream};
+      check(cudaMemcpyAsync(matrix_, matrix.data(), n2_ * sizeof(double), cudaMemcpyHostToDevice,
+                            resources_.stream));
+      if (x) {
+        check(cudaMemcpyAsync(x_, x->data(), n2_ * sizeof(double), cudaMemcpyHostToDevice,
+                              resources_.stream));
+        gemm(false, matrix_, x_, temp_);
+        gemm(true, x_, temp_, matrix_);
+      }
+      auto status =
+          solver_->launch(1, matrix_, scratch_, values_, resources_.info, resources_.active);
+      if (status != GENERATIVEQC_STATUS_SUCCESS)
+        throw std::runtime_error("explicit CUDA eigensolve failed");
+      auto* output = matrix_;
+      if (x) {
+        gemm(false, x_, matrix_, temp_);
+        output = temp_;
+      }
+      check(cudaMemcpyAsync(&info, resources_.info, sizeof(int), cudaMemcpyDeviceToHost,
+                            resources_.stream));
+      check(cudaMemcpyAsync(result.values.data(), values_, n * sizeof(double),
+                            cudaMemcpyDeviceToHost, resources_.stream));
+      check(cudaMemcpyAsync(result.vectors.data(), output, n2_ * sizeof(double),
+                            cudaMemcpyDeviceToHost, resources_.stream));
+      check(cudaStreamSynchronize(resources_.stream));
+      drain.disarm();
+    }
+    if (info) throw std::runtime_error("explicit CUDA eigensolve did not converge");
     result.vectors = reference::transpose(result.vectors, n);
     return result;
   }

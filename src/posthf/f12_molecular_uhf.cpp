@@ -99,7 +99,7 @@ void dispatch_uhf_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n,
                        double alpha, const double* a, std::size_t lda, const double* b,
                        std::size_t ldb, double beta, double* c, std::size_t ldc) {
   if (g_uhf_use_compensated_gemm) {
-    std::vector<double> a_buf;
+    thread_local std::vector<double> a_buf;
     const double* a_rows = a;
     std::size_t a_stride = lda;
     if (trans_a) {
@@ -112,7 +112,7 @@ void dispatch_uhf_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n,
       a_rows = a_buf.data();
       a_stride = k;
     }
-    std::vector<double> b_buf;
+    thread_local std::vector<double> b_buf;
     const double* b_rows = b;
     std::size_t b_stride = ldb;
     if (!trans_b) {
@@ -648,11 +648,55 @@ void populate_uhf_obs_corr_df(FullMolecularUhfF12Bundle& bundle,
                        raw_out.data() + p * n_mo * n_mo, 1.0, 0.0, plan);
     }
     b_out.assign(n_aux * n_mo * n_mo, 0.0);
-    tensor::cpu_gemm('N', 'N', n_aux, n_mo * n_mo, n_aux, metric_corr.inverse_square_root.data(),
-                     raw_out.data(), b_out.data(), 1.0, 0.0, plan);
     fit_out.assign(n_aux * n_mo * n_mo, 0.0);
-    tensor::cpu_gemm('T', 'N', n_aux, n_mo * n_mo, n_aux, metric_corr.inverse_square_root.data(),
-                     b_out.data(), fit_out.data(), 1.0, 0.0, plan);
+    const std::size_t cols = n_mo * n_mo;
+    if (metric_corr.used_inverse_cholesky && cols > 0 && n_aux > 0) {
+      // Preserve double-double precision for W * raw_out and W^T (W * raw_out)
+      // when cond(J) > 1e7, matching apply_uhf_coulomb_metric_inverse within a
+      // bounded 4 MiB panel buffer.
+      const double* w = metric_corr.inverse_square_root.data();
+      constexpr std::size_t kScratchBytes = 4ULL * 1024ULL * 1024ULL;
+      const std::size_t max_block_cols =
+          std::max<std::size_t>(1, kScratchBytes / (n_aux * sizeof(CompensatedDouble)));
+      std::vector<CompensatedDouble> whitened_blk(n_aux * std::min(cols, max_block_cols));
+      for (std::size_t c0 = 0; c0 < cols; c0 += max_block_cols) {
+        const std::size_t blk = std::min(max_block_cols, cols - c0);
+        for (std::size_t p = 0; p < n_aux; ++p) {
+          const double* wp = w + p * n_aux;
+          CompensatedDouble* w_row = whitened_blk.data() + p * blk;
+          double* b_row = b_out.data() + p * cols + c0;
+          for (std::size_t j = 0; j < blk; ++j) {
+            CompensatedDouble acc{};
+            const std::size_t c = c0 + j;
+            for (std::size_t q = 0; q <= p; ++q) {
+              if (wp[q] != 0.0) dd_fma(acc, wp[q], raw_out[q * cols + c]);
+            }
+            w_row[j] = acc;
+            b_row[j] = acc.hi + acc.lo;
+          }
+        }
+        for (std::size_t q = 0; q < n_aux; ++q) {
+          double* fit_row = fit_out.data() + q * cols + c0;
+          for (std::size_t j = 0; j < blk; ++j) {
+            CompensatedDouble acc{};
+            for (std::size_t p = q; p < n_aux; ++p) {
+              const double wpq = w[p * n_aux + q];
+              if (wpq != 0.0) {
+                const auto& wv = whitened_blk[p * blk + j];
+                dd_fma(acc, wpq, wv.hi);
+                if (wv.lo != 0.0) dd_fma(acc, wpq, wv.lo);
+              }
+            }
+            fit_row[j] = acc.hi + acc.lo;
+          }
+        }
+      }
+    } else {
+      tensor::cpu_gemm('N', 'N', n_aux, cols, n_aux, metric_corr.inverse_square_root.data(),
+                       raw_out.data(), b_out.data(), 1.0, 0.0, plan);
+      tensor::cpu_gemm('T', 'N', n_aux, cols, n_aux, metric_corr.inverse_square_root.data(),
+                       b_out.data(), fit_out.data(), 1.0, 0.0, plan);
+    }
   };
   build_spin(bundle.state.mo_coefficients_obs_alpha, bundle.raw_coul_obs_alpha,
              bundle.b_mo_corr_alpha, bundle.fit_coul_obs_alpha);
@@ -1189,6 +1233,109 @@ std::vector<double> compute_df_uhf_forces(const DfUhfResult& uhf, const core::Sy
   }
   return forces;
 }
+
+// Block-structured UHF CPHF vo-block Fock response operator:
+// For symmetric pure-vo/ov perturbation matrices X_sigma (zeros on oo and vv),
+// evaluates only the vo blocks of G_alpha(Xa, Xb) and G_beta(Xa, Xb):
+//   J_vo_s(a, i) = sum_A B_vo_s[A](a, i) * (2*<B_vo_a[A], Xa> + 2*<B_vo_b[A], Xb>)
+//   K_vo_s(a, i) = -sum_A [ B_vo_s[A] * (X_s^T * B_vo_s[A]) + (B_vv_s[A] * X_s) * B_oo_s[A] ]
+// reducing per-GMRES-iteration work from 4*naux*n_mo^3 to naux*sum_s(v_s^2*o_s + 3*v_s*o_s^2).
+struct UhfVoFockResponseWorkspace {
+  std::size_t n_occ[2]{0, 0};
+  std::size_t n_vir[2]{0, 0};
+  std::size_t naux{0};
+  std::vector<double> b_oo[2];
+  std::vector<double> b_vo[2];
+  std::vector<double> b_vv[2];
+  mutable std::vector<double> q_aux;
+  mutable std::vector<double> u_oo;
+  mutable std::vector<double> w_vo;
+
+  UhfVoFockResponseWorkspace(const DfUhfResult& uhf, std::size_t n_occ_a, std::size_t n_occ_b)
+      : n_occ{n_occ_a, n_occ_b},
+        n_vir{uhf.n_mo - n_occ_a, uhf.n_mo - n_occ_b},
+        naux(uhf.naux),
+        q_aux(naux, 0.0),
+        u_oo(std::max(n_occ_a * n_occ_a, n_occ_b * n_occ_b), 0.0),
+        w_vo(std::max(n_vir[0] * n_occ_a, n_vir[1] * n_occ_b), 0.0) {
+    const std::size_t n_mo = uhf.n_mo;
+    const std::size_t n_mo_sq = n_mo * n_mo;
+    const std::vector<double>* src[2] = {&uhf.b_mo_alpha, &uhf.b_mo_beta};
+    for (int s = 0; s < 2; ++s) {
+      const std::size_t no = n_occ[s];
+      const std::size_t nv = n_vir[s];
+      b_oo[s].resize(naux * no * no);
+      b_vo[s].resize(naux * nv * no);
+      b_vv[s].resize(naux * nv * nv);
+      for (std::size_t q = 0; q < naux; ++q) {
+        const double* bq = src[s]->data() + q * n_mo_sq;
+        double* oo = b_oo[s].data() + q * no * no;
+        double* vo = b_vo[s].data() + q * nv * no;
+        double* vv = b_vv[s].data() + q * nv * nv;
+        for (std::size_t i = 0; i < no; ++i) {
+          std::copy_n(bq + i * n_mo, no, oo + i * no);
+        }
+        for (std::size_t a = 0; a < nv; ++a) {
+          const double* row = bq + (no + a) * n_mo;
+          std::copy_n(row, no, vo + a * no);
+          std::copy_n(row + no, nv, vv + a * nv);
+        }
+      }
+    }
+  }
+
+  void apply(std::span<const double> x, std::span<double> y, const DfUhfResult& uhf,
+             const tensor::CpuLinalgPlan& plan) const {
+    const std::size_t ov[2] = {n_vir[0] * n_occ[0], n_vir[1] * n_occ[1]};
+    const double* x_ptr[2] = {x.data(), x.data() + ov[0]};
+    double* y_ptr[2] = {y.data(), y.data() + ov[0]};
+    const std::vector<double>* eps[2] = {&uhf.eps_alpha, &uhf.eps_beta};
+
+    // Diagonal orbital-energy gap term: (eps_a - eps_i) * x_{a,i}.
+    for (int s = 0; s < 2; ++s) {
+      const std::size_t no = n_occ[s];
+      const std::size_t nv = n_vir[s];
+      for (std::size_t a = 0; a < nv; ++a) {
+        const double ea = (*eps[s])[no + a];
+        for (std::size_t i = 0; i < no; ++i) {
+          y_ptr[s][a * no + i] = (ea - (*eps[s])[i]) * x_ptr[s][a * no + i];
+        }
+      }
+    }
+
+    // Shared Coulomb response across alpha and beta.
+    std::fill(q_aux.begin(), q_aux.end(), 0.0);
+    for (int s = 0; s < 2; ++s) {
+      if (ov[s] > 0 && naux > 0) {
+        tensor::cpu_gemv('N', naux, ov[s], b_vo[s].data(), x_ptr[s], q_aux.data(), 2.0,
+                         s == 0 ? 0.0 : 1.0, plan);
+      }
+    }
+    for (int s = 0; s < 2; ++s) {
+      if (ov[s] > 0 && naux > 0) {
+        tensor::cpu_gemv('T', naux, ov[s], b_vo[s].data(), q_aux.data(), y_ptr[s], 1.0, 1.0, plan);
+      }
+    }
+
+    // Spin-diagonal exchange response.
+    for (int s = 0; s < 2; ++s) {
+      const std::size_t no = n_occ[s];
+      const std::size_t nv = n_vir[s];
+      if (no == 0 || nv == 0) continue;
+      for (std::size_t q = 0; q < naux; ++q) {
+        const double* oo = b_oo[s].data() + q * no * no;
+        const double* vo = b_vo[s].data() + q * nv * no;
+        const double* vv = b_vv[s].data() + q * nv * nv;
+        // Term 1: -B_vo * (X^T * B_vo)
+        tensor::cpu_gemm('T', 'N', no, no, nv, x_ptr[s], vo, u_oo.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', nv, no, no, vo, u_oo.data(), y_ptr[s], -1.0, 1.0, plan);
+        // Term 2: -(B_vv * X) * B_oo
+        tensor::cpu_gemm('N', 'N', nv, no, nv, vv, x_ptr[s], w_vo.data(), 1.0, 0.0, plan);
+        tensor::cpu_gemm('N', 'N', nv, no, no, w_vo.data(), oo, y_ptr[s], -1.0, 1.0, plan);
+      }
+    }
+  }
+};
 
 // UHF 2-electron Fock response in canonical alpha/beta OBS MO frames:
 //   G_alpha(Xa, Xb) = J(Xa + Xb) - K(Xa),  G_beta(Xa, Xb) = J(Xa + Xb) - K(Xb).
@@ -2065,43 +2212,10 @@ std::vector<double> pullback_uhf_ri_cotangents_to_forces(const FullMolecularUhfF
   // small-gap / near-instability UHF orbital Hessians reliably).
   std::vector<double> z_vo(ov_tot, 0.0);
   if (ov_tot > 0 && any_nonzero(rhs_vo)) {
-    std::vector<double> sym_a(n_mo_obs * n_mo_obs, 0.0);
-    std::vector<double> sym_b(n_mo_obs * n_mo_obs, 0.0);
+    const UhfVoFockResponseWorkspace vo_ws(bundle.uhf, n_occ_a, n_occ_b);
     const response::LinearResponseProblem cphf_problem(
         ov_tot, [&](std::span<const double> x, std::span<double> y) {
-          std::fill(sym_a.begin(), sym_a.end(), 0.0);
-          std::fill(sym_b.begin(), sym_b.end(), 0.0);
-          for (std::size_t a = 0; a < n_vir_a; ++a) {
-            const std::size_t pa = n_occ_a + a;
-            for (std::size_t i = 0; i < n_occ_a; ++i) {
-              const double v = x[a * n_occ_a + i];
-              sym_a[pa * n_mo_obs + i] = v;
-              sym_a[i * n_mo_obs + pa] = v;
-            }
-          }
-          for (std::size_t a = 0; a < n_vir_b; ++a) {
-            const std::size_t pa = n_occ_b + a;
-            for (std::size_t i = 0; i < n_occ_b; ++i) {
-              const double v = x[ov_a + a * n_occ_b + i];
-              sym_b[pa * n_mo_obs + i] = v;
-              sym_b[i * n_mo_obs + pa] = v;
-            }
-          }
-          const auto [ga, gb] = apply_uhf_fock_response_mo(bundle.uhf, sym_a, sym_b, plan);
-          for (std::size_t a = 0; a < n_vir_a; ++a) {
-            const std::size_t pa = n_occ_a + a;
-            for (std::size_t i = 0; i < n_occ_a; ++i) {
-              const double gap = bundle.uhf.eps_alpha[pa] - bundle.uhf.eps_alpha[i];
-              y[a * n_occ_a + i] = gap * x[a * n_occ_a + i] + ga[pa * n_mo_obs + i];
-            }
-          }
-          for (std::size_t a = 0; a < n_vir_b; ++a) {
-            const std::size_t pa = n_occ_b + a;
-            for (std::size_t i = 0; i < n_occ_b; ++i) {
-              const double gap = bundle.uhf.eps_beta[pa] - bundle.uhf.eps_beta[i];
-              y[ov_a + a * n_occ_b + i] = gap * x[ov_a + a * n_occ_b + i] + gb[pa * n_mo_obs + i];
-            }
-          }
+          vo_ws.apply(x, y, bundle.uhf, plan);
         });
     const auto cphf_res =
         detail::solve_symmetric_cphf_host(cphf_problem, diag_precond, rhs_vo, 0, true);

@@ -229,82 +229,215 @@ double search_recip_ewald_cutoff(double alpha, double vol, double tol,
   return hi;
 }
 
+__device__ inline double warp_reduce_sum(double val) {
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    val += __shfl_down_sync(0xffffffffU, val, offset);
+  }
+  return val;
+}
+
+/** One CUDA block processes each atom pair (grid-strided over npairs) while threads
+ * stride across sorted lattice translations. Accumulating pair forces and symmetric
+ * Cauchy strain in registers and reducing once per block eliminates O(ntrans) global
+ * double-precision atomic contention on grad_out and strain_out. */
 __global__ void periodic_ion_ewald_direct_kernel(std::size_t npairs, const DevicePairBase* pairs,
                                                  std::size_t ntrans, const DeviceVec3* dtrans,
                                                  double eta, double dir_cut, double tr_break_sq,
                                                  double* grad_out, double* strain_out) {
-  const std::size_t tid = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  const std::size_t total = npairs * ntrans;
-  if (tid >= total) return;
-  const std::size_t p_idx = tid / ntrans;
-  const std::size_t t_idx = tid - p_idx * ntrans;
-  const DeviceVec3 tr = dtrans[t_idx];
-  if (tr.norm2 > tr_break_sq) return;
-  const DevicePairBase pair = pairs[p_idx];
-  const double dx = pair.bx + tr.x;
-  const double dy = pair.by + tr.y;
-  const double dz = pair.bz + tr.z;
-  const double r2 = dx * dx + dy * dy + dz * dz;
-  const double r = sqrt(r2);
-  if (r < kZeroDistEps || r > dir_cut) return;
+  constexpr int kWarps = kThreadsPerBlock / 32;
+  __shared__ double smem[6 * kWarps];
+  const int lane = threadIdx.x & 31;
+  const int warp = threadIdx.x >> 5;
+
   const double two_eta_over_sqrtpi = 2.0 * eta / kSqrtPi;
-  const double f = -(erfc(eta * r) / r + two_eta_over_sqrtpi * exp(-eta * eta * r2)) / r2;
-  if (grad_out != nullptr && pair.i != pair.j) {
-    const double w = pair.zij * f;
-    atomic_add_f64(grad_out + 3u * pair.i + 0u, w * dx);
-    atomic_add_f64(grad_out + 3u * pair.i + 1u, w * dy);
-    atomic_add_f64(grad_out + 3u * pair.i + 2u, w * dz);
-    atomic_add_f64(grad_out + 3u * pair.j + 0u, -w * dx);
-    atomic_add_f64(grad_out + 3u * pair.j + 1u, -w * dy);
-    atomic_add_f64(grad_out + 3u * pair.j + 2u, -w * dz);
-  }
-  if (strain_out != nullptr) {
-    const double w = pair.pair_fac * pair.zij * f;
-    const double d[3]{dx, dy, dz};
-    for (int a = 0; a < 3; ++a) {
-      for (int b = 0; b < 3; ++b) {
-        atomic_add_f64(strain_out + 3 * a + b, w * d[a] * d[b]);
+  const double neg_eta2 = -eta * eta;
+  const double dir_cut_sq = dir_cut * dir_cut;
+  const double zero_eps_sq = kZeroDistEps * kZeroDistEps;
+
+  double st00 = 0.0;
+  double st01 = 0.0;
+  double st02 = 0.0;
+  double st11 = 0.0;
+  double st12 = 0.0;
+  double st22 = 0.0;
+
+  for (std::size_t p_idx = blockIdx.x; p_idx < npairs; p_idx += gridDim.x) {
+    const DevicePairBase pair = pairs[p_idx];
+    const bool do_grad = (grad_out != nullptr && pair.i != pair.j);
+    double gx = 0.0;
+    double gy = 0.0;
+    double gz = 0.0;
+
+    // dtrans is sorted by ascending norm2 on host, so any translation past
+    // tr_break_sq guarantees all subsequent translations also exceed dir_cut.
+    for (std::size_t t_idx = threadIdx.x; t_idx < ntrans; t_idx += blockDim.x) {
+      const DeviceVec3 tr = dtrans[t_idx];
+      if (tr.norm2 > tr_break_sq) break;
+      const double dx = pair.bx + tr.x;
+      const double dy = pair.by + tr.y;
+      const double dz = pair.bz + tr.z;
+      const double r2 = dx * dx + dy * dy + dz * dz;
+      if (r2 < zero_eps_sq || r2 > dir_cut_sq) continue;
+      const double r = sqrt(r2);
+      const double f = -(erfc(eta * r) / r + two_eta_over_sqrtpi * exp(neg_eta2 * r2)) / r2;
+      const double wf = pair.zij * f;
+      if (do_grad) {
+        gx += wf * dx;
+        gy += wf * dy;
+        gz += wf * dz;
       }
+      if (strain_out != nullptr) {
+        const double ws = pair.pair_fac * wf;
+        st00 += ws * dx * dx;
+        st01 += ws * dx * dy;
+        st02 += ws * dx * dz;
+        st11 += ws * dy * dy;
+        st12 += ws * dy * dz;
+        st22 += ws * dz * dz;
+      }
+    }
+
+    if (do_grad) {
+      gx = warp_reduce_sum(gx);
+      gy = warp_reduce_sum(gy);
+      gz = warp_reduce_sum(gz);
+      if (lane == 0) {
+        smem[0 * kWarps + warp] = gx;
+        smem[1 * kWarps + warp] = gy;
+        smem[2 * kWarps + warp] = gz;
+      }
+      __syncthreads();
+      if (warp == 0 && lane < 3) {
+        double sum = 0.0;
+        for (int w = 0; w < kWarps; ++w) sum += smem[lane * kWarps + w];
+        atomic_add_f64(grad_out + 3u * pair.i + static_cast<unsigned>(lane), sum);
+        atomic_add_f64(grad_out + 3u * pair.j + static_cast<unsigned>(lane), -sum);
+      }
+      __syncthreads();
+    }
+  }
+
+  if (strain_out != nullptr) {
+    const double vals[6] = {warp_reduce_sum(st00), warp_reduce_sum(st01), warp_reduce_sum(st02),
+                            warp_reduce_sum(st11), warp_reduce_sum(st12), warp_reduce_sum(st22)};
+    if (lane == 0) {
+      for (int c = 0; c < 6; ++c) smem[c * kWarps + warp] = vals[c];
+    }
+    __syncthreads();
+    if (warp == 0 && lane < 6) {
+      double sum = 0.0;
+      for (int w = 0; w < kWarps; ++w) sum += smem[lane * kWarps + w];
+      constexpr int kMapA[6] = {0, 0, 0, 1, 1, 2};
+      constexpr int kMapB[6] = {0, 1, 2, 1, 2, 2};
+      const int a = kMapA[lane];
+      const int b = kMapB[lane];
+      atomic_add_f64(strain_out + 3 * a + b, sum);
+      if (a != b) atomic_add_f64(strain_out + 3 * b + a, sum);
     }
   }
 }
 
+/** Reciprocal-space Ewald derivatives using fused sincos(), warp-level force
+ * reductions per atom (32x fewer global atomics on grad_out), and a single
+ * block-level symmetric strain reduction (256x fewer global atomics on strain_out). */
 __global__ void periodic_ion_ewald_recip_kernel(std::size_t ng, const DeviceVec3* gvecs,
                                                 std::size_t nat, const double* xyz,
                                                 const double* charges, double vol, double inv_4eta2,
                                                 double* grad_out, double* strain_out) {
-  const std::size_t g_idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (g_idx >= ng) return;
-  const DeviceVec3 gv = gvecs[g_idx];
-  double s_re = 0.0;
-  double s_im = 0.0;
-  for (std::size_t i = 0; i < nat; ++i) {
-    const double z = charges[i];
-    const double gr = gv.x * xyz[3u * i + 0u] + gv.y * xyz[3u * i + 1u] + gv.z * xyz[3u * i + 2u];
-    s_re += z * cos(gr);
-    s_im += z * sin(gr);
-  }
-  const double exp_g = exp(-gv.norm2 * inv_4eta2) / gv.norm2;
-  if (grad_out != nullptr) {
-    const double coeff = (8.0 * kPi / vol) * exp_g;
-    for (std::size_t i = 0; i < nat; ++i) {
-      const double z = charges[i];
-      const double gr = gv.x * xyz[3u * i + 0u] + gv.y * xyz[3u * i + 1u] + gv.z * xyz[3u * i + 2u];
-      const double fac = coeff * z * (-s_re * sin(gr) + s_im * cos(gr));
-      atomic_add_f64(grad_out + 3u * i + 0u, fac * gv.x);
-      atomic_add_f64(grad_out + 3u * i + 1u, fac * gv.y);
-      atomic_add_f64(grad_out + 3u * i + 2u, fac * gv.z);
+  constexpr int kWarps = kThreadsPerBlock / 32;
+  __shared__ double smem[6 * kWarps];
+  const int lane = threadIdx.x & 31;
+  const int warp = threadIdx.x >> 5;
+
+  double st00 = 0.0;
+  double st01 = 0.0;
+  double st02 = 0.0;
+  double st11 = 0.0;
+  double st12 = 0.0;
+  double st22 = 0.0;
+
+  // Iterate in block-uniform tiles so all lanes in every warp participate in
+  // warp_reduce_sum() and block-level strain reduction.
+  for (std::size_t g_base = static_cast<std::size_t>(blockIdx.x) * blockDim.x; g_base < ng;
+       g_base += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
+    const std::size_t g_idx = g_base + threadIdx.x;
+    const bool active = (g_idx < ng);
+    DeviceVec3 gv{0.0, 0.0, 0.0, 1.0};
+    double s_re = 0.0;
+    double s_im = 0.0;
+    double exp_g = 0.0;
+    if (active) {
+      gv = gvecs[g_idx];
+      for (std::size_t i = 0; i < nat; ++i) {
+        const double z = charges[i];
+        const double gr =
+            gv.x * xyz[3u * i + 0u] + gv.y * xyz[3u * i + 1u] + gv.z * xyz[3u * i + 2u];
+        double sg = 0.0;
+        double cg = 0.0;
+        sincos(gr, &sg, &cg);
+        s_re += z * cg;
+        s_im += z * sg;
+      }
+      exp_g = exp(-gv.norm2 * inv_4eta2) / gv.norm2;
+    }
+
+    if (grad_out != nullptr) {
+      const double coeff = active ? ((8.0 * kPi / vol) * exp_g) : 0.0;
+      for (std::size_t i = 0; i < nat; ++i) {
+        double gx = 0.0;
+        double gy = 0.0;
+        double gz = 0.0;
+        if (active) {
+          const double z = charges[i];
+          const double gr =
+              gv.x * xyz[3u * i + 0u] + gv.y * xyz[3u * i + 1u] + gv.z * xyz[3u * i + 2u];
+          double sg = 0.0;
+          double cg = 0.0;
+          sincos(gr, &sg, &cg);
+          const double fac = coeff * z * (-s_re * sg + s_im * cg);
+          gx = fac * gv.x;
+          gy = fac * gv.y;
+          gz = fac * gv.z;
+        }
+        gx = warp_reduce_sum(gx);
+        gy = warp_reduce_sum(gy);
+        gz = warp_reduce_sum(gz);
+        if (lane == 0) {
+          atomic_add_f64(grad_out + 3u * i + 0u, gx);
+          atomic_add_f64(grad_out + 3u * i + 1u, gy);
+          atomic_add_f64(grad_out + 3u * i + 2u, gz);
+        }
+      }
+    }
+
+    if (strain_out != nullptr && active) {
+      const double e_g = (4.0 * kPi / vol) * exp_g * (s_re * s_re + s_im * s_im);
+      const double ek = e_g * 2.0 * (1.0 / gv.norm2 + inv_4eta2);
+      st00 += ek * gv.x * gv.x - e_g;
+      st01 += ek * gv.x * gv.y;
+      st02 += ek * gv.x * gv.z;
+      st11 += ek * gv.y * gv.y - e_g;
+      st12 += ek * gv.y * gv.z;
+      st22 += ek * gv.z * gv.z - e_g;
     }
   }
+
   if (strain_out != nullptr) {
-    const double e_g = (4.0 * kPi / vol) * exp_g * (s_re * s_re + s_im * s_im);
-    const double k_g = 2.0 * (1.0 / gv.norm2 + inv_4eta2);
-    const double g[3]{gv.x, gv.y, gv.z};
-    for (int a = 0; a < 3; ++a) {
-      atomic_add_f64(strain_out + 3 * a + a, -e_g);
-      for (int b = 0; b < 3; ++b) {
-        atomic_add_f64(strain_out + 3 * a + b, e_g * k_g * g[a] * g[b]);
-      }
+    const double vals[6] = {warp_reduce_sum(st00), warp_reduce_sum(st01), warp_reduce_sum(st02),
+                            warp_reduce_sum(st11), warp_reduce_sum(st12), warp_reduce_sum(st22)};
+    if (lane == 0) {
+      for (int c = 0; c < 6; ++c) smem[c * kWarps + warp] = vals[c];
+    }
+    __syncthreads();
+    if (warp == 0 && lane < 6) {
+      double sum = 0.0;
+      for (int w = 0; w < kWarps; ++w) sum += smem[lane * kWarps + w];
+      constexpr int kMapA[6] = {0, 0, 0, 1, 1, 2};
+      constexpr int kMapB[6] = {0, 1, 2, 1, 2, 2};
+      const int a = kMapA[lane];
+      const int b = kMapB[lane];
+      atomic_add_f64(strain_out + 3 * a + b, sum);
+      if (a != b) atomic_add_f64(strain_out + 3 * b + a, sum);
     }
   }
 }
@@ -423,9 +556,7 @@ bool evaluate_periodic_ion_ewald_derivatives_cuda(const core::PeriodicCell& cell
         !d_dtrans.upload(h_dtrans.data(), h_dtrans.size(), stream.get(), error)) {
       return false;
     }
-    const std::size_t total = h_pairs.size() * h_dtrans.size();
-    const unsigned blocks =
-        static_cast<unsigned>((total + kThreadsPerBlock - 1u) / kThreadsPerBlock);
+    const unsigned blocks = static_cast<unsigned>(std::min<std::size_t>(h_pairs.size(), 65535u));
     periodic_ion_ewald_direct_kernel<<<blocks, kThreadsPerBlock, 0, stream.get()>>>(
         h_pairs.size(), d_pairs.get(), h_dtrans.size(), d_dtrans.get(), eta, dir_cut, tr_break_sq,
         grad_out ? d_grad.get() : nullptr, strain_grad_out ? d_strain.get() : nullptr);
@@ -438,8 +569,8 @@ bool evaluate_periodic_ion_ewald_derivatives_cuda(const core::PeriodicCell& cell
 
   if (!h_gvecs.empty()) {
     if (!d_gvecs.upload(h_gvecs.data(), h_gvecs.size(), stream.get(), error)) return false;
-    const unsigned blocks =
-        static_cast<unsigned>((h_gvecs.size() + kThreadsPerBlock - 1u) / kThreadsPerBlock);
+    const unsigned blocks = static_cast<unsigned>(
+        std::min<std::size_t>((h_gvecs.size() + kThreadsPerBlock - 1u) / kThreadsPerBlock, 65535u));
     const double inv_4eta2 = 0.25 / (eta * eta);
     periodic_ion_ewald_recip_kernel<<<blocks, kThreadsPerBlock, 0, stream.get()>>>(
         h_gvecs.size(), d_gvecs.get(), nat, d_xyz.get(), d_charges.get(), vol, inv_4eta2,

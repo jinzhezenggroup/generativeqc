@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -16,6 +17,21 @@
 #include "tensor/cuda_contraction.cuh"
 
 namespace generativeqc::local_cc {
+
+/** Exception-unwind guard draining a CUDA stream before stack-local host DMA
+ *  buffers or reusable context staging leave scope on error. Zero overhead on
+ *  the normal path; prevents host/pinned/device UAF when a subsequent launch,
+ *  cuBLAS call, or cudaMemcpyAsync throws. */
+struct UnwindStreamDrainGuard {
+  cudaStream_t stream{nullptr};
+  int uncaught{std::uncaught_exceptions()};
+  explicit UnwindStreamDrainGuard(cudaStream_t s) noexcept : stream(s) {}
+  ~UnwindStreamDrainGuard() noexcept {
+    if (stream != nullptr && std::uncaught_exceptions() > uncaught) {
+      (void)cudaStreamSynchronize(stream);
+    }
+  }
+};
 
 /** RAII reusable device buffer ensuring deterministic cudaFree cleanup on normal or error exit. */
 template <typename T>
@@ -249,9 +265,9 @@ struct SparseCudaContext {
     int prev = 0;
     const bool ok = (cudaGetDevice(&prev) == cudaSuccess);
     if (ok && prev != device_id) (void)cudaSetDevice(device_id);
-    if (stream != nullptr) {
-      (void)cudaStreamSynchronize(stream);
-    }
+    // Drain any in-flight kernels or async H2D/D2H transfers before freeing
+    // pinned host staging, device buffers, cuBLAS workspace, or the stream.
+    if (stream != nullptr) (void)cudaStreamSynchronize(stream);
     release_resident_ladder();
     release_resident_exch();
     h_stage_in0.release();
@@ -301,11 +317,13 @@ struct SparseCudaContext {
   std::size_t resident_exch_bytes() const noexcept { return d_exch_e.capacity_bytes(); }
 
   void release_resident_ladder() noexcept {
+    if (stream != nullptr && !resident_ladder.empty()) (void)cudaStreamSynchronize(stream);
     resident_ladder.clear();
     resident_ladder_generation = 0;
   }
 
   void release_resident_exch() noexcept {
+    if (stream != nullptr && d_exch_e.capacity_bytes() > 0) (void)cudaStreamSynchronize(stream);
     d_exch_e.release();
     resident_exch_offsets.clear();
     resident_exch_generation = 0;
@@ -565,6 +583,7 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope dev_scope(ctx->device_id, cuda_scope_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
   std::size_t total_flops = 0;
@@ -749,14 +768,7 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
     }
     if (use_resident) {
       std::vector<double> host_t(total_rr, 0.0), host_r(total_rr, 0.0);
-      // Drain persistent stream before unwinding host_t/host_r if an async transfer,
-      // GEMM, or transpose launch throws prior to cudaStreamSynchronize.
-      struct StreamDrainGuard {
-        cudaStream_t s;
-        ~StreamDrainGuard() noexcept {
-          if (s != nullptr) (void)cudaStreamSynchronize(s);
-        }
-      } drain_guard{stream};
+      UnwindStreamDrainGuard host_dma_drain(stream);
       for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
         if (!buckets[bi].t2.empty()) {
           std::copy(buckets[bi].t2.begin(), buckets[bi].t2.end(), host_t.begin() + t_offsets[bi]);
@@ -812,7 +824,6 @@ std::size_t run_sparse_dlpno_ladder_buckets_cuda(std::vector<SparseCudaLadderBuc
                       "cudaMemcpyAsync(resident r_pp D2H)");
       const auto t_sync0 = Clock::now();
       check_cuda_call(cudaStreamSynchronize(stream), "cudaStreamSynchronize(resident ladder)");
-      drain_guard.s = nullptr;
       const auto t_sync1 = Clock::now();
 
       for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
@@ -969,6 +980,7 @@ std::size_t run_sparse_dlpno_ladder_vjp_buckets_cuda(
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope dev_scope(ctx->device_id, cuda_scope_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
   std::size_t total_flops = 0;
@@ -1135,6 +1147,7 @@ std::size_t run_sparse_dlpno_ladder_vjp_buckets_cuda(
     }
     if (fast_path_fits) {
       std::vector<double> host_br(total_rr, 0.0), host_bt(total_rr, 0.0);
+      UnwindStreamDrainGuard host_dma_drain(stream);
       for (std::size_t bi = 0; bi < buckets.size(); ++bi) {
         if (!buckets[bi].bar_r_pp.empty()) {
           std::copy(buckets[bi].bar_r_pp.begin(), buckets[bi].bar_r_pp.end(),
@@ -1643,6 +1656,7 @@ std::size_t run_sparse_dlpno_strided_gemm_batch_cuda(SparseCudaStridedGemmBatch&
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope dev_scope(ctx->device_id, cuda_scope_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   const std::size_t elems_per = checked_add_cu(
       checked_add_cu(lhs_stride, rhs_stride, "strided lhs+rhs"), out_stride, "strided elems");
   const std::size_t bytes_per = checked_mul_cu(elems_per, sizeof(double), "strided bytes_per");
@@ -1730,6 +1744,7 @@ std::size_t run_sparse_dlpno_exch_ring_batch_cuda(
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope dev_scope(ctx->device_id, cuda_scope_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
 
@@ -1866,6 +1881,7 @@ std::size_t run_sparse_dlpno_exch_ring_batch_cuda(
     }
 
     std::vector<double> host_e(chunk_e, 0.0);
+    UnwindStreamDrainGuard host_dma_drain(stream);
     ctx->h_stage_in0.ensure(chunk_rhs);
     ctx->h_stage_out0.ensure(chunk_out);
     double* host_rhs = ctx->h_stage_in0.data();
@@ -1982,6 +1998,7 @@ std::size_t run_sparse_dlpno_coulomb_ring_batch_cuda(
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope dev_scope(ctx->device_id, cuda_scope_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
 
@@ -2020,6 +2037,7 @@ std::size_t run_sparse_dlpno_coulomb_ring_batch_cuda(
 
     std::vector<double> host_in(chunk_in, 0.0);
     std::vector<double> host_out(chunk_out, 0.0);
+    UnwindStreamDrainGuard host_dma_drain(stream);
     std::vector<std::size_t> in_off(end - pos, 0), out_off(end - pos, 0);
     std::size_t ci = 0, co = 0;
     for (std::size_t k = pos; k < end; ++k) {
@@ -2108,6 +2126,7 @@ std::size_t run_sparse_dlpno_pp_ladder_vjp_batch_cuda(
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope dev_scope(ctx->device_id, cuda_scope_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
 
@@ -2145,6 +2164,7 @@ std::size_t run_sparse_dlpno_pp_ladder_vjp_batch_cuda(
     }
 
     std::vector<double> host_in(chunk_in, 0.0), host_out(chunk_out, 0.0);
+    UnwindStreamDrainGuard host_dma_drain(stream);
     std::vector<std::size_t> in_off(end - pos, 0), out_off(end - pos, 0);
     std::size_t ci = 0, co = 0;
     for (std::size_t k = pos; k < end; ++k) {
@@ -2241,6 +2261,7 @@ std::size_t run_sparse_dlpno_coulomb_ring_vjp_batch_cuda(
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope dev_scope(ctx->device_id, cuda_scope_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
 
@@ -2278,6 +2299,7 @@ std::size_t run_sparse_dlpno_coulomb_ring_vjp_batch_cuda(
     }
 
     std::vector<double> host_in(chunk_in, 0.0), host_out(chunk_out, 0.0);
+    UnwindStreamDrainGuard host_dma_drain(stream);
     std::vector<std::size_t> in_off(end - pos, 0), out_off(end - pos, 0);
     std::size_t ci = 0, co = 0;
     for (std::size_t k = pos; k < end; ++k) {
@@ -2380,6 +2402,7 @@ std::size_t run_sparse_dlpno_x_block_vjp_batch_cuda(
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope dev_scope(ctx->device_id, cuda_scope_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
 
@@ -2417,6 +2440,7 @@ std::size_t run_sparse_dlpno_x_block_vjp_batch_cuda(
     }
 
     std::vector<double> host_in(chunk_in, 0.0), host_out(chunk_out, 0.0);
+    UnwindStreamDrainGuard host_dma_drain(stream);
     std::vector<std::size_t> in_off(end - pos, 0), out_off(end - pos, 0);
     std::size_t ci = 0, co = 0;
     for (std::size_t k = pos; k < end; ++k) {
@@ -2515,6 +2539,7 @@ std::size_t run_sparse_dlpno_triples_spin_energy_batch_cuda(
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope dev_scope(ctx->device_id, cuda_scope_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
 
@@ -2554,6 +2579,7 @@ std::size_t run_sparse_dlpno_triples_spin_energy_batch_cuda(
     }
 
     std::vector<double> host_in(chunk_in, 0.0), host_out(chunk_out, 0.0);
+    UnwindStreamDrainGuard host_dma_drain(stream);
     std::vector<std::size_t> in_off(end - pos, 0), out_off(end - pos, 0);
     std::size_t ci = 0, co = 0;
     for (std::size_t k = pos; k < end; ++k) {
@@ -2665,6 +2691,7 @@ std::size_t run_sparse_dlpno_triples_apply_q_batch_cuda(
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope dev_scope(ctx->device_id, cuda_scope_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   const cudaStream_t stream = ctx->stream;
   const cublasHandle_t handle = ctx->contraction.handle();
 
@@ -2704,6 +2731,7 @@ std::size_t run_sparse_dlpno_triples_apply_q_batch_cuda(
     }
 
     std::vector<double> host_in(chunk_in, 0.0), host_out(chunk_out, 0.0);
+    UnwindStreamDrainGuard host_dma_drain(stream);
     std::vector<std::size_t> in_off(end - pos, 0), out_off(end - pos, 0);
     std::size_t ci = 0, co = 0;
     for (std::size_t k = pos; k < end; ++k) {
@@ -2833,6 +2861,7 @@ std::size_t run_sparse_dlpno_triples_gemm_batch_cuda(SparseCudaTriplesContractio
   }
   auto cuda_scope_throw = [](cudaError_t err) { check_cuda_call(err, "CudaDeviceScope"); };
   runtime::CudaDeviceScope dev_scope(ctx->device_id, cuda_scope_throw);
+  UnwindStreamDrainGuard ctx_unwind_drain(ctx->stream);
   const std::size_t elems_per_triple =
       checked_add_cu(checked_add_cu(lhs_stride, rhs_stride, "triples lhs+rhs"), out_stride,
                      "triples elems_per_triple");

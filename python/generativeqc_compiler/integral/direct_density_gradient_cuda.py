@@ -184,9 +184,15 @@ _KET_PROJECTION = r"""      const bool finite_ket = project_direct_density_force
 
 _CONTRACTION = r"""      const unsigned bra_states = direct_density_hermite_count(li + lj);
       const unsigned ket_states = direct_density_hermite_count(lk + ll);
-      const double prefactor = recurrence.coefficients[0] * recurrence.coefficients[1] *
-          recurrence.coefficients[2] * recurrence.coefficients[3] * 2.0 * pow(kPi, 2.5) /
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+      const double prefactor = (recurrence.coefficients[0] * recurrence.coefficients[1]) *
+          (recurrence.coefficients[2] * recurrence.coefficients[3]) * 34.986836655249725694 *
+          rsqrt(recurrence.p + recurrence.q) / (recurrence.p * recurrence.q);
+#else
+      const double prefactor = (recurrence.coefficients[0] * recurrence.coefficients[1]) *
+          (recurrence.coefficients[2] * recurrence.coefficients[3]) * 34.986836655249725694 /
           (recurrence.p * recurrence.q * sqrt(recurrence.p + recurrence.q));
+#endif
       for (unsigned state = threadIdx.x; state < bra_states * ket_states;
            state += blockDim.x) {
         const unsigned bra_state = state / ket_states, ket_state = state % ket_states;
@@ -197,18 +203,22 @@ _CONTRACTION = r"""      const unsigned bra_states = direct_density_hermite_coun
         const unsigned axis_x = (bra_mapping & 15U) + (ket_mapping & 15U);
         const unsigned axis_y = ((bra_mapping >> 4) & 15U) + ((ket_mapping >> 4) & 15U);
         const unsigned axis_z = ((bra_mapping >> 8) & 15U) + ((ket_mapping >> 8) & 15U);
-        const double sign = (((ket_mapping & 15U) + ((ket_mapping >> 4) & 15U) +
-                             ((ket_mapping >> 8) & 15U)) & 1U) ? -1.0 : 1.0;
+        const double signed_prefactor =
+            (((ket_mapping & 15U) + ((ket_mapping >> 4) & 15U) +
+              ((ket_mapping >> 8) & 15U)) & 1U) ? -prefactor : prefactor;
         const double coulomb = recurrence.coulomb.at(0, axis_x, axis_y, axis_z);
+        const double bra_coulomb = bra_item.value * coulomb;
+        const double ket_coulomb = ket_item.value * coulomb;
+        const double bra_ket = bra_item.value * ket_item.value;
         for (unsigned axis = 0; axis < 3U; ++axis) {
-          const double bra_response = bra_item.derivative[axis] * ket_item.value * coulomb;
-          const double ket_response = bra_item.value * ket_item.derivative[axis] * coulomb;
-          const double product_response = bra_item.value * ket_item.value *
+          const double bra_response = bra_item.derivative[axis] * ket_coulomb;
+          const double ket_response = ket_item.derivative[axis] * bra_coulomb;
+          const double product_response = bra_ket *
               recurrence.coulomb.at(0, axis_x + (axis == 0U), axis_y + (axis == 1U),
                                     axis_z + (axis == 2U));
           for (unsigned center = 0; center + 1U < centers; ++center) {
             const auto* scales = recurrence.response_scales[center];
-            gradients[center][0][axis] += sign * prefactor * (scales[0] * bra_response +
+            gradients[center][0][axis] += signed_prefactor * (scales[0] * bra_response +
                 scales[1] * ket_response + scales[2] * product_response);
           }
         }

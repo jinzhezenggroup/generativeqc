@@ -321,8 +321,24 @@ def test_cuda_emission_and_typed_transcendentals_without_a_device(
             plan = plan_cuda(program, target, schedule=schedule)
             source = emit_cuda(plan)
             suffix = "f" if dtype == "float32" else ""
-            function = "pow" if op == "power" else op
-            assert f"::{function}{suffix}(" in source
+            if op == "power":
+                # Rational exponents with q in {1, 2, 3, 4, 6} lower to typed
+                # algebraic/sqrt/rsqrt/cbrt ops while preserving domain checks.
+                assert (
+                    f"::pow{suffix}(" in source
+                    or f"::sqrt{suffix}(" in source
+                    or f"::rsqrt{suffix}(" in source
+                    or f"::cbrt{suffix}(" in source
+                    or ("__fmul_rn(" if dtype == "float32" else "__dmul_rn(") in source
+                    or ("__fdiv_rn(" if dtype == "float32" else "__ddiv_rn(") in source
+                    or "x > 0.0" in source
+                )
+                if dtype == "float32":
+                    assert "::pow(" not in source
+                    assert "::sqrt(" not in source
+                    assert "::cbrt(" not in source
+            else:
+                assert f"::{op}{suffix}(" in source
             assert "transcendental domain error" in resident_source(plan)
 
 

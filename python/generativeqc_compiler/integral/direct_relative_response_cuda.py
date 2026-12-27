@@ -17,7 +17,7 @@ struct DirectRelativePairDerivativeRecurrence {
   Pair bra[3], ket[3];
   CoulombAuxiliary<double, 9> coulomb;
   Vec3<double> first_product;
-  double p, q, coefficients[4], product_scales[4], response_scales[3][3];
+  double p, q, primitive_prefactor, coefficients[4], product_scales[4], response_scales[3][3];
 };
 static_assert(sizeof(DirectRelativePairDerivativeRecurrence) <= (12U << 10));
 /** Seed one relative pair displacement, independently of atom identity.
@@ -64,30 +64,44 @@ __device__ inline void contract_direct_relative_response_basis(
       const auto left = recurrence.bra[axis].at(first_degree, second_degree, bra);
       for (unsigned ket = 0; ket <= third_degree + fourth_degree; ++ket) {
         const auto right = recurrence.ket[axis].at(third_degree, fourth_degree, ket);
-        const double sign = (ket & 1U) ? -1.0 : 1.0;
+        const double rv = (ket & 1U) ? -right.value : right.value;
+        const double rd = (ket & 1U) ? -right.derivative : right.derivative;
         auto& item = row[bra + ket];
-        item.value += sign * left.value * right.value;
-        item.bra += sign * left.derivative * right.value;
-        item.ket += sign * left.value * right.derivative;
+        item.value += left.value * rv;
+        item.bra += left.derivative * rv;
+        item.ket += left.value * rd;
       }
     }
   }
-  for (unsigned axis_x = 0; axis_x <= degrees[0]; ++axis_x)
-    for (unsigned axis_y = 0; axis_y <= degrees[1]; ++axis_y)
+  // Hoist x and (x, y) axis products out of the innermost z loop so each
+  // (axis_x, axis_y, axis_z) point executes straight-line FMAs with zero
+  // inner-axis branches or redundant products.
+  for (unsigned axis_x = 0; axis_x <= degrees[0]; ++axis_x) {
+    const Weight wx = weights[axis_x];
+    for (unsigned axis_y = 0; axis_y <= degrees[1]; ++axis_y) {
+      const Weight wy = weights[offsets[1] + axis_y];
+      const double xy_val = wx.value * wy.value;
+      const double xy_bra_x = wx.bra * wy.value;
+      const double xy_ket_x = wx.ket * wy.value;
+      const double xy_bra_y = wy.bra * wx.value;
+      const double xy_ket_y = wy.ket * wx.value;
       for (unsigned axis_z = 0; axis_z <= degrees[2]; ++axis_z) {
-        const Weight items[3] = {weights[axis_x], weights[offsets[1] + axis_y],
-                                weights[offsets[2] + axis_z]};
-        const double others[3] = {items[1].value * items[2].value,
-            items[0].value * items[2].value, items[0].value * items[1].value};
-        const double coefficient = others[2] * items[2].value;
+        const Weight wz = weights[offsets[2] + axis_z];
         const double coulomb = recurrence.coulomb.at(0, axis_x, axis_y, axis_z);
-        for (unsigned axis = 0; axis < 3U; ++axis) {
-          responses[0][axis] += items[axis].bra * others[axis] * coulomb;
-          responses[1][axis] += items[axis].ket * others[axis] * coulomb;
-          responses[2][axis] += coefficient * recurrence.coulomb.at(0,
-              axis_x + (axis == 0U), axis_y + (axis == 1U), axis_z + (axis == 2U));
-        }
+        const double z_coulomb = wz.value * coulomb;
+        const double coefficient = xy_val * wz.value;
+        responses[0][0] += xy_bra_x * z_coulomb;
+        responses[1][0] += xy_ket_x * z_coulomb;
+        responses[0][1] += xy_bra_y * z_coulomb;
+        responses[1][1] += xy_ket_y * z_coulomb;
+        responses[0][2] += (xy_val * wz.bra) * coulomb;
+        responses[1][2] += (xy_val * wz.ket) * coulomb;
+        responses[2][0] += coefficient * recurrence.coulomb.at(0, axis_x + 1U, axis_y, axis_z);
+        responses[2][1] += coefficient * recurrence.coulomb.at(0, axis_x, axis_y + 1U, axis_z);
+        responses[2][2] += coefficient * recurrence.coulomb.at(0, axis_x, axis_y, axis_z + 1U);
       }
+    }
+  }
 }
 
 """

@@ -24,6 +24,7 @@ __global__ void md_j_density_bounds(DeviceBatch batch, MdJView md, std::size_t b
   const auto pair = md.pairs[blockIdx.x];
   if (pair.system < begin || pair.system >= end) return;
   const std::size_t offset = static_cast<std::size_t>(pair.system) * batch.nbf * batch.nbf;
+  auto fail_closed_upper = [](double x) { return isfinite(x) ? x : INFINITY; };
   double maximum = 0.0;
   const unsigned components = pair.first_count * pair.second_count;
   for (unsigned component = threadIdx.x; component < components; component += blockDim.x) {
@@ -32,18 +33,20 @@ __global__ void md_j_density_bounds(DeviceBatch batch, MdJView md, std::size_t b
     const auto forward = offset + first * batch.nbf + second;
     double value = fabs(density[forward]);
     if (unrestricted) value = __dadd_ru(value, fabs(beta[forward]));
-    maximum = fmax(maximum, value);
+    maximum = fmax(maximum, fail_closed_upper(value));
     if (pair.first != pair.second) {
       const auto reverse = offset + second * batch.nbf + first;
       value = fabs(density[reverse]);
       if (unrestricted) value = __dadd_ru(value, fabs(beta[reverse]));
-      maximum = fmax(maximum, value);
+      maximum = fmax(maximum, fail_closed_upper(value));
     }
   }
   for (unsigned stride = kMdThreads / 2; stride; stride /= 2)
     maximum = fmax(maximum, __shfl_down_sync(0xffffffff, maximum, stride));
   if (threadIdx.x == 0) {
-    const auto bound = __dmul_ru(maximum, components * (pair.first == pair.second ? 1.0 : 2.0));
+    const double raw_bound =
+        __dmul_ru(maximum, components * (pair.first == pair.second ? 1.0 : 2.0));
+    const double bound = isfinite(raw_bound) ? raw_bound : INFINITY;
     md.density_bounds[blockIdx.x] = bound;
     if (md.primitive_screen)
       atomicMax(reinterpret_cast<unsigned long long*>(&md.primitive_screen->maximum_density),
@@ -58,14 +61,16 @@ __global__ void md_j_bounds(DeviceBatch batch, MdJView md, const double* bounds)
   const std::size_t offset = static_cast<std::size_t>(pair.system) * batch.nbf * batch.nbf;
   for (int first = 0; first < pair.first_count; ++first) {
     for (int second = 0; second < pair.second_count; ++second) {
-      minimum = fmin(
-          minimum, bounds[offset + (pair.first_ao + first) * batch.nbf + pair.second_ao + second]);
-      minimum = fmin(
-          minimum, bounds[offset + (pair.second_ao + second) * batch.nbf + pair.first_ao + first]);
-      maximum = fmax(
-          maximum, bounds[offset + (pair.first_ao + first) * batch.nbf + pair.second_ao + second]);
-      maximum = fmax(
-          maximum, bounds[offset + (pair.second_ao + second) * batch.nbf + pair.first_ao + first]);
+      const double fwd =
+          bounds[offset + (pair.first_ao + first) * batch.nbf + pair.second_ao + second];
+      const double rev =
+          bounds[offset + (pair.second_ao + second) * batch.nbf + pair.first_ao + first];
+      // Fail closed on NaN/Inf: map upper bound to +INFINITY (never screen out)
+      // and lower bound to 0.0 (never misclassify into uniform MD fast-path).
+      minimum = fmin(minimum, isfinite(fwd) ? fwd : 0.0);
+      minimum = fmin(minimum, isfinite(rev) ? rev : 0.0);
+      maximum = fmax(maximum, isfinite(fwd) ? fwd : INFINITY);
+      maximum = fmax(maximum, isfinite(rev) ? rev : INFINITY);
     }
   }
   md.minimum_bounds[blockIdx.x] = minimum;

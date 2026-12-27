@@ -370,3 +370,31 @@ def test_wheels_workflow_builds_and_releases_slim_cuda_hessian_backends() -> Non
     assert 'item["hessian_aot_version"] == 2' in release_job
     assert 'item["hessian_aot_profile"] == "slim"' in release_job
     assert "tools/publish_github_release.py" in release_job
+
+
+def test_workflow_job_env_forbids_disallowed_github_contexts() -> None:
+    """GitHub Actions rejects `runner.*` and `steps.*` inside `jobs.<id>.env`."""
+    yaml = pytest.importorskip("yaml")
+    allowed_job_env_contexts = {
+        "github",
+        "needs",
+        "strategy",
+        "matrix",
+        "vars",
+        "secrets",
+        "inputs",
+    }
+    workflows_dir = ROOT / ".github/workflows"
+    for workflow_path in sorted(workflows_dir.glob("*.yml")):
+        doc = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        for job_name, job in (doc.get("jobs") or {}).items():
+            for env_key, env_val in (job.get("env") or {}).items():
+                for expr in re.findall(r"\$\{\{(.*?)\}\}", str(env_val), re.DOTALL):
+                    for match in re.finditer(
+                        r"(?<![.\w])([a-zA-Z_][a-zA-Z0-9_]*)\s*\.", expr
+                    ):
+                        ctx = match.group(1)
+                        assert ctx in allowed_job_env_contexts, (
+                            f"{workflow_path.name}: jobs.{job_name}.env.{env_key} "
+                            f"references disallowed context '{ctx}' in {{{{ {expr.strip()} }}}}"
+                        )

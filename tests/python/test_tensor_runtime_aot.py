@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import shutil
 from fractions import Fraction
 from pathlib import Path
@@ -115,7 +116,9 @@ def _shape_spec(rep_occ: int, rep_vir: int, rep_cabs: int) -> RuntimeShapeSpec:
     )
 
 
-def _compile_shared(source_path: Path, lib_path: Path, *, cuda: bool = False) -> None:
+def _compile_shared(
+    source_path: Path, lib_path: Path, *, cuda: bool = False, link_cuda: bool = False
+) -> None:
     compiler = shutil.which("nvcc" if cuda else "c++")
     if compiler is None and cuda:
         candidate = Path("/usr/local/cuda-12.4/bin/nvcc")
@@ -148,6 +151,24 @@ def _compile_shared(source_path: Path, lib_path: Path, *, cuda: bool = False) ->
         )
         if link.returncode or link.timed_out:
             raise RuntimeError(link.stderr or link.stdout or "link failed")
+    elif link_cuda:
+        link = run_cached_compiler(
+            [
+                compiler,
+                "-shared",
+                "-arch=sm_89",
+                str(obj_path),
+                "-lcudart",
+                "-lcublas",
+                "-o",
+                str(lib_path),
+            ],
+            300.0,
+            label="runtime_aot cuda link",
+            launcher=launcher,
+        )
+        if link.returncode or link.timed_out:
+            raise RuntimeError(link.stderr or link.stdout or "cuda link failed")
 
 
 def test_runtime_aot_cpu_dynamic_shapes_gemm_and_vjp(tmp_path: Path) -> None:
@@ -1262,3 +1283,494 @@ extern "C" int run_domain_case(int mode) {
         "_run_big_fn_stage0_cuda(n, inputs, arena, handle, stream, cublas_scope);" in s
         for s in big_shards
     )
+
+
+def test_runtime_aot_coalesced_transpose_reduce_and_broadcast_parity(
+    tmp_path: Path,
+) -> None:
+    """Verify CPU and CUDA emission parity across coalesced transposes, reductions, and broadcasts."""
+    from generativeqc_compiler.tensor import broadcast, reduce_sum, transpose
+
+    sa = IndexSpace("sa", "orbital", 3)
+    sb = IndexSpace("sb", "orbital", 4)
+    sc = IndexSpace("sc", "orbital", 5)
+    sd = IndexSpace("sd", "orbital", 6)
+    se = IndexSpace("se", "orbital", 2)
+    ia, ib, ic, id_, ie = (
+        Index("a", sa),
+        Index("b", sb),
+        Index("c", sc),
+        Index("d", sd),
+        Index("e", se),
+    )
+    spec = RuntimeShapeSpec.from_spaces(
+        ("a", "b", "c", "d", "e"),
+        simple_spaces={"sa": "a", "sb": "b", "sc": "c", "sd": "d", "se": "e"},
+    )
+
+    x5 = input_tensor("x5", TensorSpec((ia, ib, ic, id_, ie), role="input"))
+    x4 = input_tensor("x4", TensorSpec((ia, ib, ic, id_), role="input"))
+    x2 = input_tensor("x2", TensorSpec((ic, id_), role="input"))
+    x3 = input_tensor("x3", TensorSpec((ia, ib, ic), role="input"))
+    s0 = input_tensor("s0", TensorSpec((), role="input"))
+    v_lead = input_tensor("v_lead", TensorSpec((ia,), role="input"))
+    v_trail = input_tensor("v_trail", TensorSpec((ib, ic), role="input"))
+    v_mid = input_tensor("v_mid", TensorSpec((ib,), role="input"))
+
+    prog = Program(
+        {
+            "tr2d": transpose(x2, (1, 0)),
+            "tr_batched": transpose(x4, (0, 2, 3, 1)),
+            "tr_gen_tiled": transpose(x4, (1, 0, 3, 2)),
+            "tr_contig_in": transpose(x4, (0, 2, 1, 3)),
+            "tr5_contig": transpose(x5, (2, 3, 0, 1, 4)),
+            "tr5_gen": transpose(x5, (2, 3, 1, 4, 0)),
+            "red_trail": reduce_sum(x3, (1, 2)),
+            "red_lead": reduce_sum(x3, (0, 1)),
+            "red_mid": reduce_sum(x3, (1,)),
+            "bcast_scalar": broadcast(s0, (ia, ib, ic), ()),
+            "bcast_lead": broadcast(v_lead, (ia, ib, ic), (0,)),
+            "bcast_trail": broadcast(v_trail, (ia, ib, ic), (1, 2)),
+            "bcast_mid": broadcast(v_mid, (ia, ib, ic), (1,)),
+        }
+    )
+
+    cpu_hdr = emit_runtime_aot_cpu(
+        (RuntimeAotFunction("ops", prepare_runtime_program(prog, backend="cpu")),),
+        spec,
+        namespace="ops_cpu",
+        fuse_elementwise=False,
+    )
+    cuda_hdr = emit_runtime_aot_cuda(
+        (RuntimeAotFunction("ops", prepare_runtime_program(prog, backend="cuda")),),
+        spec,
+        namespace="ops_cuda",
+        fuse_elementwise=False,
+    )
+
+    (tmp_path / "ops_cpu.hpp").write_text(cpu_hdr)
+    driver = tmp_path / "ops_driver.cpp"
+    driver.write_text(
+        r"""
+#include "ops_cpu.hpp"
+#include <cstring>
+#include <vector>
+
+extern "C" int run_ops(
+    std::size_t a, std::size_t b, std::size_t c, std::size_t d, std::size_t e,
+    const double* s0, const double* v_lead, const double* v_mid, const double* v_trail,
+    const double* x2, const double* x3, const double* x4, const double* x5,
+    double* tr2d, double* tr_batched, double* tr_gen_tiled, double* tr_contig_in,
+    double* tr5_contig, double* tr5_gen,
+    double* red_trail, double* red_lead, double* red_mid,
+    double* bcast_scalar, double* bcast_lead, double* bcast_trail, double* bcast_mid) {
+  try {
+    ops_cpu::ops_Inputs inp{s0, v_lead, v_mid, v_trail, x2, x3, x4, x5};
+    const std::size_t req = ops_cpu::ops_arena_elements(a, b, c, d, e);
+    std::vector<double> arena(req);
+    auto out = ops_cpu::run_ops_cpu(a, b, c, d, e, inp, arena.data(), arena.size());
+    const std::size_t n2 = c * d, n3 = a * b * c, n4 = a * b * c * d, n5 = n4 * e;
+    if (n2) std::memcpy(tr2d, out.tr2d, n2 * sizeof(double));
+    if (n4) {
+      std::memcpy(tr_batched, out.tr_batched, n4 * sizeof(double));
+      std::memcpy(tr_gen_tiled, out.tr_gen_tiled, n4 * sizeof(double));
+      std::memcpy(tr_contig_in, out.tr_contig_in, n4 * sizeof(double));
+    }
+    if (n5) {
+      std::memcpy(tr5_contig, out.tr5_contig, n5 * sizeof(double));
+      std::memcpy(tr5_gen, out.tr5_gen, n5 * sizeof(double));
+    }
+    if (a) std::memcpy(red_trail, out.red_trail, a * sizeof(double));
+    if (c) std::memcpy(red_lead, out.red_lead, c * sizeof(double));
+    if (a * c) std::memcpy(red_mid, out.red_mid, a * c * sizeof(double));
+    if (n3) {
+      std::memcpy(bcast_scalar, out.bcast_scalar, n3 * sizeof(double));
+      std::memcpy(bcast_lead, out.bcast_lead, n3 * sizeof(double));
+      std::memcpy(bcast_trail, out.bcast_trail, n3 * sizeof(double));
+      std::memcpy(bcast_mid, out.bcast_mid, n3 * sizeof(double));
+    }
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+"""
+    )
+    so_path = tmp_path / "ops_driver.so"
+    _compile_shared(driver, so_path, cuda=False)
+    lib = ctypes.CDLL(str(so_path))
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.run_ops.argtypes = (ctypes.c_size_t,) * 5 + (dp,) * 21
+    lib.run_ops.restype = ctypes.c_int
+
+    rng = np.random.default_rng(20261226)
+    # Non-multiple-of-16/32 dimensions plus 5D coalesced and zero-extent reduction cases.
+    for a, b, c, d, e in ((3, 19, 23, 17, 2), (1, 1, 1, 1, 1), (4, 0, 5, 3, 2)):
+        x2_v = np.ascontiguousarray(rng.standard_normal((c, d)))
+        x3_v = np.ascontiguousarray(rng.standard_normal((a, b, c)))
+        x4_v = np.ascontiguousarray(rng.standard_normal((a, b, c, d)))
+        x5_v = np.ascontiguousarray(rng.standard_normal((a, b, c, d, e)))
+        s0_v = np.array(1.75, dtype=np.float64)
+        vl_v = np.ascontiguousarray(rng.standard_normal((a,)))
+        vt_v = np.ascontiguousarray(rng.standard_normal((b, c)))
+        vm_v = np.ascontiguousarray(rng.standard_normal((b,)))
+
+        out_tr2d = np.empty((d, c), dtype=np.float64)
+        out_tb = np.empty((a, c, d, b), dtype=np.float64)
+        out_tg = np.empty((b, a, d, c), dtype=np.float64)
+        out_tc = np.empty((a, c, b, d), dtype=np.float64)
+        out_t5c = np.empty((c, d, a, b, e), dtype=np.float64)
+        out_t5g = np.empty((c, d, b, e, a), dtype=np.float64)
+        out_rt = np.empty((a,), dtype=np.float64)
+        out_rl = np.empty((c,), dtype=np.float64)
+        out_rm = np.empty((a, c), dtype=np.float64)
+        out_bs = np.empty((a, b, c), dtype=np.float64)
+        out_bl = np.empty((a, b, c), dtype=np.float64)
+        out_bt = np.empty((a, b, c), dtype=np.float64)
+        out_bm = np.empty((a, b, c), dtype=np.float64)
+
+        rc = lib.run_ops(
+            a,
+            b,
+            c,
+            d,
+            e,
+            s0_v.ctypes.data_as(dp),
+            vl_v.ctypes.data_as(dp),
+            vm_v.ctypes.data_as(dp),
+            vt_v.ctypes.data_as(dp),
+            x2_v.ctypes.data_as(dp),
+            x3_v.ctypes.data_as(dp),
+            x4_v.ctypes.data_as(dp),
+            x5_v.ctypes.data_as(dp),
+            out_tr2d.ctypes.data_as(dp),
+            out_tb.ctypes.data_as(dp),
+            out_tg.ctypes.data_as(dp),
+            out_tc.ctypes.data_as(dp),
+            out_t5c.ctypes.data_as(dp),
+            out_t5g.ctypes.data_as(dp),
+            out_rt.ctypes.data_as(dp),
+            out_rl.ctypes.data_as(dp),
+            out_rm.ctypes.data_as(dp),
+            out_bs.ctypes.data_as(dp),
+            out_bl.ctypes.data_as(dp),
+            out_bt.ctypes.data_as(dp),
+            out_bm.ctypes.data_as(dp),
+        )
+        assert rc == 0
+        np.testing.assert_array_equal(out_tr2d, x2_v.T)
+        np.testing.assert_array_equal(out_tb, np.transpose(x4_v, (0, 2, 3, 1)))
+        np.testing.assert_array_equal(out_tg, np.transpose(x4_v, (1, 0, 3, 2)))
+        np.testing.assert_array_equal(out_tc, np.transpose(x4_v, (0, 2, 1, 3)))
+        np.testing.assert_array_equal(out_t5c, np.transpose(x5_v, (2, 3, 0, 1, 4)))
+        np.testing.assert_array_equal(out_t5g, np.transpose(x5_v, (2, 3, 1, 4, 0)))
+        np.testing.assert_allclose(
+            out_rt, np.sum(x3_v, axis=(1, 2)), rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            out_rl, np.sum(x3_v, axis=(0, 1)), rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(out_rm, np.sum(x3_v, axis=1), rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(out_bs, np.broadcast_to(s0_v, (a, b, c)))
+        np.testing.assert_array_equal(
+            out_bl, np.broadcast_to(vl_v[:, None, None], (a, b, c))
+        )
+        np.testing.assert_array_equal(
+            out_bt, np.broadcast_to(vt_v[None, :, :], (a, b, c))
+        )
+        np.testing.assert_array_equal(
+            out_bm, np.broadcast_to(vm_v[None, :, None], (a, b, c))
+        )
+
+    # Compile CUDA driver cleanly with nvcc; when GENERATIVEQC_TEST_CUDA=1, execute
+    # every CUDA kernel regime on real GPU hardware (including block-reduce grid-stride
+    # outer > 65535, warp-reduce, split-K leading, 1D leading, and 5D transposes).
+    (tmp_path / "ops_cuda.cuh").write_text(cuda_hdr)
+    cu_driver = tmp_path / "ops_cuda_driver.cu"
+    cu_driver.write_text(
+        r"""
+#include "ops_cuda.cuh"
+#include <cuda_runtime.h>
+
+extern "C" int run_ops_gpu(
+    std::size_t a, std::size_t b, std::size_t c, std::size_t d, std::size_t e,
+    const double* s0, const double* v_lead, const double* v_mid, const double* v_trail,
+    const double* x2, const double* x3, const double* x4, const double* x5,
+    double* tr2d, double* tr_batched, double* tr_gen_tiled, double* tr_contig_in,
+    double* tr5_contig, double* tr5_gen,
+    double* red_trail, double* red_lead, double* red_mid,
+    double* bcast_scalar, double* bcast_lead, double* bcast_trail, double* bcast_mid) {
+  auto alloc_copy = [](const double* h, std::size_t n) -> double* {
+    double* dev = nullptr;
+    if (n == 0) return nullptr;
+    if (cudaMalloc(&dev, n * sizeof(double)) != cudaSuccess) return nullptr;
+    if (cudaMemcpy(dev, h, n * sizeof(double), cudaMemcpyHostToDevice) != cudaSuccess) {
+      cudaFree(dev);
+      return nullptr;
+    }
+    return dev;
+  };
+  const std::size_t n2 = c * d, n3 = a * b * c, n4 = a * b * c * d, n5 = n4 * e;
+  double *ds0 = alloc_copy(s0, 1), *dvl = alloc_copy(v_lead, a), *dvm = alloc_copy(v_mid, b),
+         *dvt = alloc_copy(v_trail, b * c), *dx2 = alloc_copy(x2, n2), *dx3 = alloc_copy(x3, n3),
+         *dx4 = alloc_copy(x4, n4), *dx5 = alloc_copy(x5, n5);
+  double* darena = nullptr;
+  cublasHandle_t handle = nullptr;
+  int rc = 0;
+  try {
+    const std::size_t req = ops_cuda::ops_arena_elements(a, b, c, d, e);
+    if (req && cudaMalloc(&darena, req * sizeof(double)) != cudaSuccess) rc = 2;
+    if (!rc && cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS) rc = 3;
+    if (!rc) {
+      ops_cuda::ops_Inputs inp{ds0, dvl, dvm, dvt, dx2, dx3, dx4, dx5};
+      auto out = ops_cuda::run_ops_cuda(a, b, c, d, e, inp, darena, req, handle);
+      if (cudaDeviceSynchronize() != cudaSuccess) rc = 4;
+      auto d2h = [&](double* dst, const double* src, std::size_t n) {
+        if (!rc && n && cudaMemcpy(dst, src, n * sizeof(double), cudaMemcpyDeviceToHost) != cudaSuccess) rc = 5;
+      };
+      d2h(tr2d, out.tr2d, n2);
+      d2h(tr_batched, out.tr_batched, n4);
+      d2h(tr_gen_tiled, out.tr_gen_tiled, n4);
+      d2h(tr_contig_in, out.tr_contig_in, n4);
+      d2h(tr5_contig, out.tr5_contig, n5);
+      d2h(tr5_gen, out.tr5_gen, n5);
+      d2h(red_trail, out.red_trail, a);
+      d2h(red_lead, out.red_lead, c);
+      d2h(red_mid, out.red_mid, a * c);
+      d2h(bcast_scalar, out.bcast_scalar, n3);
+      d2h(bcast_lead, out.bcast_lead, n3);
+      d2h(bcast_trail, out.bcast_trail, n3);
+      d2h(bcast_mid, out.bcast_mid, n3);
+    }
+  } catch (...) {
+    rc = 6;
+  }
+  if (handle) cublasDestroy(handle);
+  cudaFree(darena);
+  cudaFree(ds0); cudaFree(dvl); cudaFree(dvm); cudaFree(dvt);
+  cudaFree(dx2); cudaFree(dx3); cudaFree(dx4); cudaFree(dx5);
+  return rc;
+}
+"""
+    )
+    run_gpu = os.environ.get("GENERATIVEQC_TEST_CUDA") == "1"
+    cu_so = tmp_path / "ops_cuda_driver.so"
+    _compile_shared(cu_driver, cu_so, cuda=True, link_cuda=run_gpu)
+    if run_gpu:
+        cu_lib = ctypes.CDLL(str(cu_so))
+        cu_lib.run_ops_gpu.argtypes = (ctypes.c_size_t,) * 5 + (dp,) * 21
+        cu_lib.run_ops_gpu.restype = ctypes.c_int
+        gpu_cases = (
+            (17, 41, 37, 35, 2),  # block-reduce + split-K leading + 32x32 tiles + 5D
+            (2100, 3, 5, 2, 1),  # warp-reduce trailing
+            (3, 5, 4200, 2, 1),  # 1D leading reduce
+            (66000, 13, 10, 1, 1),  # outer > 65535 grid-stride block-reduce
+            (4, 0, 5, 3, 2),  # zero-extent reduction
+            (1, 1, 1, 1, 1),  # degenerate unit dims
+        )
+        for a, b, c, d, e in gpu_cases:
+            x2_v = np.ascontiguousarray(rng.standard_normal((c, d)))
+            x3_v = np.ascontiguousarray(rng.standard_normal((a, b, c)))
+            x4_v = np.ascontiguousarray(rng.standard_normal((a, b, c, d)))
+            x5_v = np.ascontiguousarray(rng.standard_normal((a, b, c, d, e)))
+            s0_v = np.array(1.75, dtype=np.float64)
+            vl_v = np.ascontiguousarray(rng.standard_normal((a,)))
+            vt_v = np.ascontiguousarray(rng.standard_normal((b, c)))
+            vm_v = np.ascontiguousarray(rng.standard_normal((b,)))
+
+            out_tr2d = np.empty((d, c), dtype=np.float64)
+            out_tb = np.empty((a, c, d, b), dtype=np.float64)
+            out_tg = np.empty((b, a, d, c), dtype=np.float64)
+            out_tc = np.empty((a, c, b, d), dtype=np.float64)
+            out_t5c = np.empty((c, d, a, b, e), dtype=np.float64)
+            out_t5g = np.empty((c, d, b, e, a), dtype=np.float64)
+            out_rt = np.empty((a,), dtype=np.float64)
+            out_rl = np.empty((c,), dtype=np.float64)
+            out_rm = np.empty((a, c), dtype=np.float64)
+            out_bs = np.empty((a, b, c), dtype=np.float64)
+            out_bl = np.empty((a, b, c), dtype=np.float64)
+            out_bt = np.empty((a, b, c), dtype=np.float64)
+            out_bm = np.empty((a, b, c), dtype=np.float64)
+
+            rc = cu_lib.run_ops_gpu(
+                a,
+                b,
+                c,
+                d,
+                e,
+                s0_v.ctypes.data_as(dp),
+                vl_v.ctypes.data_as(dp),
+                vm_v.ctypes.data_as(dp),
+                vt_v.ctypes.data_as(dp),
+                x2_v.ctypes.data_as(dp),
+                x3_v.ctypes.data_as(dp),
+                x4_v.ctypes.data_as(dp),
+                x5_v.ctypes.data_as(dp),
+                out_tr2d.ctypes.data_as(dp),
+                out_tb.ctypes.data_as(dp),
+                out_tg.ctypes.data_as(dp),
+                out_tc.ctypes.data_as(dp),
+                out_t5c.ctypes.data_as(dp),
+                out_t5g.ctypes.data_as(dp),
+                out_rt.ctypes.data_as(dp),
+                out_rl.ctypes.data_as(dp),
+                out_rm.ctypes.data_as(dp),
+                out_bs.ctypes.data_as(dp),
+                out_bl.ctypes.data_as(dp),
+                out_bt.ctypes.data_as(dp),
+                out_bm.ctypes.data_as(dp),
+            )
+            assert rc == 0
+            np.testing.assert_array_equal(out_tr2d, x2_v.T)
+            np.testing.assert_array_equal(out_tb, np.transpose(x4_v, (0, 2, 3, 1)))
+            np.testing.assert_array_equal(out_tg, np.transpose(x4_v, (1, 0, 3, 2)))
+            np.testing.assert_array_equal(out_tc, np.transpose(x4_v, (0, 2, 1, 3)))
+            np.testing.assert_array_equal(out_t5c, np.transpose(x5_v, (2, 3, 0, 1, 4)))
+            np.testing.assert_array_equal(out_t5g, np.transpose(x5_v, (2, 3, 1, 4, 0)))
+            np.testing.assert_allclose(
+                out_rt, np.sum(x3_v, axis=(1, 2)), rtol=1e-12, atol=1e-12
+            )
+            np.testing.assert_allclose(
+                out_rl, np.sum(x3_v, axis=(0, 1)), rtol=1e-12, atol=1e-12
+            )
+            np.testing.assert_allclose(
+                out_rm, np.sum(x3_v, axis=1), rtol=1e-12, atol=1e-12
+            )
+            np.testing.assert_array_equal(out_bs, np.broadcast_to(s0_v, (a, b, c)))
+            np.testing.assert_array_equal(
+                out_bl, np.broadcast_to(vl_v[:, None, None], (a, b, c))
+            )
+            np.testing.assert_array_equal(
+                out_bt, np.broadcast_to(vt_v[None, :, :], (a, b, c))
+            )
+            np.testing.assert_array_equal(
+                out_bm, np.broadcast_to(vm_v[None, :, None], (a, b, c))
+            )
+
+
+def test_runtime_aot_rational_power_standalone_and_fused_parity(
+    tmp_path: Path,
+) -> None:
+    """Verify runtime_aot rational-power lowering parity and domain guards on CPU and CUDA."""
+    from fractions import Fraction
+
+    from generativeqc_compiler.tensor.ir import add, power
+
+    sp = IndexSpace("n", "orbital", 3)
+    i = Index("i", sp)
+    x = input_tensor("x", TensorSpec((i,), role="input"))
+    y = input_tensor("y", TensorSpec((i,), role="input"))
+
+    exponents = (
+        ("p53", Fraction(5, 3)),
+        ("pm32", Fraction(-3, 2)),
+        ("p74", Fraction(7, 4)),
+        ("pm56", Fraction(-5, 6)),
+        ("p25", Fraction(2, 5)),
+    )
+    outs = {}
+    for name, exp in exponents:
+        # Standalone power output plus fused elementwise (x**exp + y) output.
+        outs[f"s_{name}"] = power(x, exp)
+        outs[f"f_{name}"] = add(power(x, exp), y)
+
+    prog_cpu = prepare_runtime_program(Program(outs), backend="cpu")
+    prog_cuda = prepare_runtime_program(Program(outs), backend="cuda")
+    shape_spec = RuntimeShapeSpec.from_spaces(("n",), simple_spaces={"n": "n"})
+
+    cpu_hdr = emit_runtime_aot_cpu(
+        (RuntimeAotFunction("rpow", prog_cpu),),
+        shape_spec,
+        namespace="rpow_cpu",
+    )
+    cuda_hdr = emit_runtime_aot_cuda(
+        (RuntimeAotFunction("rpow", prog_cuda),),
+        shape_spec,
+        namespace="rpow_cuda",
+    )
+    (tmp_path / "rpow_cpu.hpp").write_text(cpu_hdr)
+    (tmp_path / "rpow_cuda.cuh").write_text(cuda_hdr)
+
+    driver = tmp_path / "rpow_driver.cpp"
+    driver.write_text(
+        r"""
+#include "rpow_cpu.hpp"
+#include <cstring>
+#include <vector>
+
+extern "C" int run_rpow(
+    std::size_t n, const double* x, const double* y,
+    double* s_p53, double* f_p53,
+    double* s_pm32, double* f_pm32,
+    double* s_p74, double* f_p74,
+    double* s_pm56, double* f_pm56,
+    double* s_p25, double* f_p25) {
+  try {
+    const std::size_t arena_n = rpow_cpu::rpow_arena_elements(n);
+    std::vector<double> arena(arena_n, 0.0);
+    rpow_cpu::rpow_Inputs inp{x, y};
+    auto out = rpow_cpu::run_rpow_cpu(n, inp, arena.data(), arena.size(), nullptr);
+    if (n) {
+      std::memcpy(s_p53, out.s_p53, n * sizeof(double));
+      std::memcpy(f_p53, out.f_p53, n * sizeof(double));
+      std::memcpy(s_pm32, out.s_pm32, n * sizeof(double));
+      std::memcpy(f_pm32, out.f_pm32, n * sizeof(double));
+      std::memcpy(s_p74, out.s_p74, n * sizeof(double));
+      std::memcpy(f_p74, out.f_p74, n * sizeof(double));
+      std::memcpy(s_pm56, out.s_pm56, n * sizeof(double));
+      std::memcpy(f_pm56, out.f_pm56, n * sizeof(double));
+      std::memcpy(s_p25, out.s_p25, n * sizeof(double));
+      std::memcpy(f_p25, out.f_p25, n * sizeof(double));
+    }
+    return 0;
+  } catch (const std::runtime_error&) {
+    return 2;
+  } catch (...) {
+    return 1;
+  }
+}
+"""
+    )
+    so_path = tmp_path / "rpow_driver.so"
+    _compile_shared(driver, so_path, cuda=False)
+    lib = ctypes.CDLL(str(so_path))
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.run_rpow.argtypes = (ctypes.c_size_t,) + (dp,) * 12
+    lib.run_rpow.restype = ctypes.c_int
+
+    n = 19
+    x_v = np.linspace(0.05, 7.5, n, dtype=np.float64)
+    y_v = np.linspace(-2.0, 3.0, n, dtype=np.float64)
+    bufs = [np.empty(n, dtype=np.float64) for _ in range(10)]
+    rc = lib.run_rpow(
+        n,
+        x_v.ctypes.data_as(dp),
+        y_v.ctypes.data_as(dp),
+        *(b.ctypes.data_as(dp) for b in bufs),
+    )
+    assert rc == 0
+    for idx, (_, exp) in enumerate(exponents):
+        ref = np.power(x_v, float(exp))
+        np.testing.assert_allclose(bufs[2 * idx], ref, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(bufs[2 * idx + 1], ref + y_v, rtol=1e-13, atol=1e-13)
+
+    # Non-positive base must still raise std::runtime_error cleanly.
+    x_bad = x_v.copy()
+    x_bad[7] = 0.0
+    rc_bad = lib.run_rpow(
+        n,
+        x_bad.ctypes.data_as(dp),
+        y_v.ctypes.data_as(dp),
+        *(b.ctypes.data_as(dp) for b in bufs),
+    )
+    assert rc_bad == 2
+
+    cu_smoke = tmp_path / "rpow_smoke.cu"
+    cu_smoke.write_text(
+        '#include "rpow_cuda.cuh"\n'
+        "void smoke_rpow(cublasHandle_t h, double* arena, std::size_t n) {\n"
+        "  rpow_cuda::rpow_Inputs inp{};\n"
+        "  (void)rpow_cuda::run_rpow_cuda(19, inp, arena, n, h);\n"
+        "}\n"
+    )
+    _compile_shared(cu_smoke, tmp_path / "rpow_smoke.so", cuda=True)
