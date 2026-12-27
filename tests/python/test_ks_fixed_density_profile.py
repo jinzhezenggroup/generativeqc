@@ -120,6 +120,11 @@ void check(int status, const std::string& detail = {}) {
 }
 namespace generativeqc::runtime {
 GUARD;
+struct CudaDeviceScope {
+  int status_{cudaSuccess};
+  CudaDeviceScope(int device, std::nothrow_t) noexcept : status_(cudaSetDevice(device)) {}
+  int status() const noexcept { return status_; }
+};
 class OwnedCudaEvent {
  public:
   explicit OwnedCudaEvent(int device) {

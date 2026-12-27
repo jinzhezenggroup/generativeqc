@@ -428,6 +428,13 @@ static int cudaEventDestroy(cudaEvent_t) {
   trace.push_back("destroy");
   return 0;
 }
+namespace generativeqc::runtime {
+struct CudaDeviceScope {
+  cudaError_t status_{cudaSuccess};
+  CudaDeviceScope(int device, std::nothrow_t) noexcept : status_(cudaSetDevice(device)) {}
+  cudaError_t status() const noexcept { return status_; }
+};
+}
 struct System {
   std::vector<int> atoms{1};
   std::vector<int> ecp_terms;

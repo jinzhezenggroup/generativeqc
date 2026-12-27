@@ -392,9 +392,13 @@ DFSourceResult build_df_source_cuda(
   const auto factors = generated::df_source::pack_cuda(state);
   packing.close();
   int failed = 0;
-  runtime::cuda_resource_check(
-      cudaMemcpyAsync(&failed, error.get(), sizeof(int), cudaMemcpyDeviceToHost, stream));
-  runtime::cuda_resource_check(cudaStreamSynchronize(stream));
+  {
+    runtime::CudaStreamDrainGuard drain(stream, true);
+    runtime::cuda_resource_check(
+        cudaMemcpyAsync(&failed, error.get(), sizeof(int), cudaMemcpyDeviceToHost, stream));
+    runtime::cuda_resource_check(cudaStreamSynchronize(stream));
+    drain.disarm();
+  }
   if (failed) throw std::runtime_error("nonfinite native CUDA DF-CC source factors");
   bmo.reset();
   runtime::OwnedCudaBuffer<double> block(device, layout.largest_block, stream);
@@ -530,6 +534,7 @@ DFMP2Result evaluate_df_mp2_cuda(std::size_t o, std::size_t v, std::size_t q,
   runtime::OwnedCudaBuffer<double> storage(device, input_values, stream.get());
   runtime::OwnedCudaBuffer<double> arena(device, arena_values, stream.get());
   runtime::OwnedCudaBuffer<int> error(device, 1, stream.get());
+  runtime::CudaStreamDrainGuard drain(stream.get(), true);
   runtime::cuda_resource_check(cudaMemsetAsync(error.get(), 0, sizeof(int), stream.get()));
   for (const auto item : {std::pair{bov, std::size_t{0}}, std::pair{eps_o, qov},
                           std::pair{eps_v, checked_add(qov, o)}})
@@ -588,6 +593,7 @@ DFMP2Result evaluate_df_mp2_cuda(std::size_t o, std::size_t v, std::size_t q,
   runtime::cuda_resource_check(
       cudaMemcpyAsync(&failed, error.get(), sizeof(int), cudaMemcpyDeviceToHost, stream.get()));
   runtime::cuda_resource_check(cudaStreamSynchronize(stream.get()));
+  drain.disarm();
   if (failed || !std::isfinite(result.opposite_spin) || !std::isfinite(result.same_spin))
     throw std::runtime_error("nonfinite native DF-MP2 energy/response");
   return result;
@@ -644,6 +650,7 @@ DFFactorResponseResult pullback_df_factors_cuda(std::size_t o, std::size_t v, st
   runtime::OwnedCudaStream stream(device);
   runtime::OwnedCudaBuffer<double> storage(device, checked_add(inputs, arena), stream.get());
   runtime::OwnedCudaBuffer<int> error(device, 1, stream.get());
+  runtime::CudaStreamDrainGuard drain(stream.get(), true);
   gen::ResponseCudaState state;
   state.o = o;
   state.v = v;
@@ -672,6 +679,7 @@ DFFactorResponseResult pullback_df_factors_cuda(std::size_t o, std::size_t v, st
   runtime::cuda_resource_check(
       cudaMemcpyAsync(&failed, error.get(), sizeof(int), cudaMemcpyDeviceToHost, stream.get()));
   runtime::cuda_resource_check(cudaStreamSynchronize(stream.get()));
+  drain.disarm();
   if (failed) throw std::runtime_error("nonfinite native DF factor response arithmetic");
   return result;
 }
@@ -799,9 +807,13 @@ DFSourceResponseDiagnostic pullback_df_source_cuda(std::shared_ptr<DFSourceState
         finish(bar_c, bar_metric, source_stream);
       },
       budget, inner_external);
-  runtime::cuda_resource_check(
-      cudaMemcpyAsync(&failed, error.get(), sizeof(int), cudaMemcpyDeviceToHost, stream));
-  runtime::cuda_resource_check(cudaStreamSynchronize(stream));
+  {
+    runtime::CudaStreamDrainGuard drain(stream, true);
+    runtime::cuda_resource_check(
+        cudaMemcpyAsync(&failed, error.get(), sizeof(int), cudaMemcpyDeviceToHost, stream));
+    runtime::cuda_resource_check(cudaStreamSynchronize(stream));
+    drain.disarm();
+  }
   if (failed) throw std::runtime_error("nonfinite physical DF source/metric response arithmetic");
   if (result.transform.numeric_capacity_bytes > result.numeric_capacity_bytes ||
       result.transform.numeric_capacity_bytes !=
