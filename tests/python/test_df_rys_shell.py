@@ -291,7 +291,14 @@ def test_rys_retains_polynomial_force_contract_across_argument_branches(
                 actual[2], expected[2], atol=8e-11 * scale, rtol=8e-11
             )
         else:
-            np.testing.assert_allclose(actual, expected, atol=8e-11, rtol=8e-11)
+            np.testing.assert_allclose(actual[:2], expected[:2], atol=8e-11, rtol=8e-11)
+            # Translation recovers C = -A - B; when |A|,|B| >> |C| (e.g.
+            # tight/diffuse (1,0,3) with |A|,|B| ~ 1e6 and |C| ~ 5), C inherits
+            # a few ULPs of FP64 rounding from A and B.
+            scale = max(1.0, float(np.max(np.abs(expected[:2]))))
+            np.testing.assert_allclose(
+                actual[2], expected[2], atol=8e-11 + 1e-14 * scale, rtol=8e-11
+            )
         np.testing.assert_allclose(actual.sum(axis=0), 0, atol=8e-11, rtol=0)
 
 

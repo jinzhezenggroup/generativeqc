@@ -374,7 +374,9 @@ __device__ __noinline__ void axis_polynomial(unsigned a,unsigned b,unsigned c,
     return;
   }}
   // 1. Bra 1D McMurchie--Davidson Hermite row E_bra[0..a+b].
+  // Keep both ping-pong buffers in outer scope so e_cur stays valid for odd ab >= 3.
   {t} eb0[{max_bra_degree + 1}];
+  {t} eb1[{max_bra_degree + 1}];
   {t}* e_cur=eb0;
   const unsigned ab=a+b;
   if(ab==0U) {{
@@ -389,7 +391,6 @@ __device__ __noinline__ void axis_polynomial(unsigned a,unsigned b,unsigned c,
     eb0[1]=(s0+s1)*ip;
     eb0[2]=ip*ip;
   }} else {{
-    {t} eb1[{max_bra_degree + 1}];
     {t}* e_nxt=eb1;
     e_cur[0]={one};
     unsigned cur_deg=0U;
