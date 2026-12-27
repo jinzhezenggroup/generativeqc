@@ -353,7 +353,7 @@ void HostKsResponse::apply_density(std::span<const double> density, std::span<do
 
 std::size_t HostKsResponse::batch_workspace_bytes(std::size_t directions) const {
   const auto xc_bytes = HostGgaXcResponse::batch_workspace_bytes(shape_, directions);
-  if (directions == 1 || recycle_rhs_groups_) return 0;
+  if (directions == 1) return 0;
   auto elements = response_checked_multiply(2 * directions * shape_.spins, matrix_size_);
   elements = response_checked_add(
       elements, response_checked_multiply(directions * (shape_.spins == 1 ? 5 : 1), dimension_));
@@ -564,7 +564,10 @@ std::vector<HostKsResponseDiagnostic> HostKsResponse::solve_batch(
   const response::LinearResponseProblem checked(
       dimension_, [this](auto input, auto output) { apply_current(input, output); },
       response::LinearResponseSymmetry::Symmetric, {},
-      [this, workspace](auto actions) { apply_batch_current(actions, workspace); });
+      recycle_rhs_groups_ ? response::BatchLinearOperator{}
+                          : response::BatchLinearOperator([this, workspace](auto actions) {
+                              apply_batch_current(actions, workspace);
+                            }));
   const std::span<const response::ResponseSolveRequest> group(borrowed.data(), count);
   const auto result = [&] {
     if (recycle_rhs_groups_)

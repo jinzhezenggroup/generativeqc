@@ -117,6 +117,8 @@ def native(tmp_path_factory: Any, required_native_cxx: Any, policy_library: Any)
         [ct.c_void_p] + [POINTER] * 4 + [ct.c_size_t] * 2 + [POINTER, SIZE_POINTER]
     )
     loaded.host_ks_batch_resources.argtypes = [ct.c_void_p, ct.c_size_t, SIZE_POINTER]
+    loaded.host_ks_batch_workspace_bytes.argtypes = [ct.c_void_p, ct.c_size_t]
+    loaded.host_ks_batch_workspace_bytes.restype = ct.c_size_t
     loaded.host_ks_batch_apply.argtypes = [
         ct.c_void_p,
         POINTER,
@@ -621,6 +623,32 @@ def test_unresolved_positive_beta_gap_rejects_uks_response(native: Any) -> None:
         status, solution, *_ = _solve(native, handle, rhs)
         assert status in (0, 1)
         np.testing.assert_allclose(_apply(native, handle, solution), rhs, atol=2e-11)
+
+
+def test_recycled_rhs_groups_batch_apply_requires_true_workspace_bytes(
+    native: Any,
+) -> None:
+    """Recycled sequential solve_batch must not make apply_batch slice an empty span."""
+    with _owner(native, 1, mutation=10) as (handle, sizes):
+        resource = _batch_resources(native, handle, 2)
+        assert resource[3] == 0
+        required_bytes = int(native.host_ks_batch_workspace_bytes(handle, 2))
+        assert required_bytes > 0
+        vectors = np.random.default_rng(3991).normal(size=(2, sizes[3])) * 0.01
+        expected = np.stack([_apply(native, handle, v) for v in vectors])
+        output = np.full_like(vectors, -9182.5)
+        with pytest.raises(RuntimeError, match="workspace is too small"):
+            _batch_apply(native, handle, vectors, output, np.empty(0))
+        np.testing.assert_array_equal(output, -9182.5)
+        workspace = np.empty(required_bytes // 8)
+        actual = _batch_apply(native, handle, vectors, output, workspace)
+        np.testing.assert_allclose(actual, expected, atol=2e-14)
+        solved, residuals, _ = _batch_solve(native, handle, vectors)
+        assert np.all(residuals <= 1e-12)
+        for idx in range(2):
+            np.testing.assert_allclose(
+                _apply(native, handle, solved[idx]), vectors[idx], atol=2e-11
+            )
 
 
 def test_missing_method_and_owned_numeric_budget_fail_before_actions(
