@@ -850,3 +850,80 @@ int main() {
         {**os.environ, "OMP_NUM_THREADS": "2"} if with_openmp else dict(os.environ)
     )
     subprocess.run([str(exe)], check=True, timeout=30, env=run_env)
+
+
+def test_host_affine_large_full_reduce_bit_exact_with_openmp(
+    tmp_path: Path, required_native_cxx: Any
+) -> None:
+    """Verify full scalar reduce_sum stays bit-exact between serial and OpenMP builds."""
+    space = IndexSpace("m", "matrix", 2)
+    idx = Index("m0", space)
+    x = input_tensor("x", TensorSpec((idx,), role="input"))
+    progs = {"red": Program({"out": reduce_sum(x, (0,))})}
+    hdr = tmp_path / "large_red.hpp"
+    hdr.write_text(
+        emit_affine_host(progs, namespace="large_red", extents={"m": "nm"}),
+        encoding="utf-8",
+    )
+    drv = tmp_path / "large_red_drv.cpp"
+    drv.write_text(
+        """#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <vector>
+#include "large_red.hpp"
+int main() {
+  using namespace large_red;
+  const std::size_t n = 40000;
+  std::vector<double> x(n);
+  for (std::size_t i = 0; i < n; ++i)
+    x[i] = std::sin(0.123456789 * static_cast<double>(i + 1)) * (i % 2 ? 1e3 : -1e-2);
+  const Extents sh{n};
+  std::size_t bytes = 0;
+  if (!workspace_red(sh, bytes)) return 1;
+  std::vector<double> arena(bytes / sizeof(double) + 1, 0.0);
+  double out = 0.0;
+  std::vector<Input> ins{{x.data(), x.size()}};
+  std::vector<Output> outs{{&out, 1}};
+  if (evaluate_red(sh, ins, outs, arena) != Status::success) return 2;
+  std::uint64_t bits = 0;
+  std::memcpy(&bits, &out, sizeof(bits));
+  std::cout << bits << "\\n";
+  return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    common_args = [
+        "-std=c++20",
+        "-O2",
+        "-fno-fast-math",
+        "-ffp-contract=off",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-I",
+        str(tmp_path),
+    ]
+    exe_seq = required_native_cxx.build_executable(
+        [drv], tmp_path / "large_red_seq", compile_args=tuple(common_args)
+    )
+    exe_omp = required_native_cxx.build_executable(
+        [drv],
+        tmp_path / "large_red_omp",
+        compile_args=(*common_args, "-fopenmp"),
+        link_args=("-fopenmp",),
+    )
+    seq_bits = subprocess.run(
+        [str(exe_seq)], check=True, capture_output=True, text=True, timeout=30
+    ).stdout.strip()
+    omp_bits = subprocess.run(
+        [str(exe_omp)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={**os.environ, "OMP_NUM_THREADS": "4"},
+    ).stdout.strip()
+    assert seq_bits == omp_bits

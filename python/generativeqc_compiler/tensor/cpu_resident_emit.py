@@ -1054,17 +1054,17 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
                 )
 
         d0_lit = _integer(d0, use_i32=use_i32)
-        inner_lit = _integer(inner_size, use_i32=use_i32)
         scatter_lines = [
             f"    for (I c0 = 0; c0 < {d0_lit}; ++c0) {{",
             *map_lines,
             f"        const I dst_base = {dst_base_expr};",
-            f"        const I src_base = c0 * {inner_lit};",
         ]
         if not tail_shape:
             scatter_lines.append(f"        const {ty} val = {_read(src_step, 'c0')};")
             scatter_lines.append(_update("dst_base", "val", "        "))
         elif tail_contiguous:
+            inner_lit = _integer(inner_size, use_i32=use_i32)
+            scatter_lines.append(f"        const I src_base = c0 * {inner_lit};")
             scatter_lines.append(f"        for (I k = 0; k < {inner_lit}; ++k) {{")
             scatter_lines.append(
                 f"            const {ty} val = {_read(src_step, 'src_base + k')};"
@@ -1072,7 +1072,8 @@ def _emit_step_fn(plan: typing.Any, i: int, *, use_i32: bool) -> str:
             scatter_lines.append(_update("dst_base + k", "val", "            "))
             scatter_lines.append("        }")
         else:
-            scatter_lines.append("        I src_off = src_base;")
+            inner_lit = _integer(inner_size, use_i32=use_i32)
+            scatter_lines.append(f"        I src_off = c0 * {inner_lit};")
             ind = "        "
             for t_idx, dim_val in enumerate(tail_shape):
                 dim_lit = _integer(dim_val, use_i32=use_i32)

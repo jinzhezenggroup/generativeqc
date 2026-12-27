@@ -1104,15 +1104,14 @@ inline bool aligned(const double* values) noexcept {
                     )
                     continue
                 if len(red_axes) == src_rank:
-                    # Full reduction to scalar: linear OpenMP sweep.
+                    # Full reduction to scalar: keep strict sequential summation
+                    # order so non-OpenMP and OpenMP builds produce bit-exact
+                    # FP64 results regardless of thread count.
                     text.extend(
                         [
                             " {",
                             f"  const std::size_t r_sz = sizes[{src_idx_pos}];",
                             "  double sum = 0.0;",
-                            "#ifdef _OPENMP",
-                            "#pragma omp parallel for schedule(static) reduction(+:sum) if (r_sz >= 32768)",
-                            "#endif",
                             f"  for (std::size_t i = 0; i < r_sz; ++i) sum += {src_ptr}[i];",
                             f"  value_{index}[0] = sum;",
                             "  if (!std::isfinite(sum)) return Status::nonfinite;",
@@ -1204,89 +1203,70 @@ inline bool aligned(const double* values) noexcept {
                 )
             body_indent = "  " + " " * rank
             out_pos = _address(coordinates, shape)
-            if node.op == "transpose":
-                operands = [f"value_{positions[source]}" for source in node.inputs]
-                source_coordinates = [""] * len(shape)
-                for axis, source_axis in enumerate(node.attrs["axes"]):
-                    source_coordinates[source_axis] = coordinates[axis]
-                expression = f"{operands[0]}[{_address(source_coordinates, node_dims[node.inputs[0]])}]"
-            elif node.op == "broadcast":
-                operands = [f"value_{positions[source]}" for source in node.inputs]
-                source_coordinates = [coordinates[axis] for axis in node.attrs["axes"]]
-                expression = f"{operands[0]}[{_address(source_coordinates, node_dims[node.inputs[0]])}]"
-            else:
-                operands = [f"value_{positions[source]}" for source in node.inputs]
-                if node.op == "reduce":
-                    labels = (tuple(range(len(node.inputs[0].spec.indices))),)
-                    output_labels = tuple(
-                        axis for axis in labels[0] if axis not in node.attrs["axes"]
-                    )
-                else:
-                    labels, output_labels = node.attrs["labels"], node.attrs["output"]
-                label_dimensions: dict[int, str] = {}
-                for source, source_labels in zip(node.inputs, labels, strict=True):
-                    for label, extent in zip(
-                        source_labels, node_dims[source], strict=True
-                    ):
-                        if (
-                            label in label_dimensions
-                            and label_dimensions[label] != extent
-                        ):
-                            raise ValueError(
-                                "host affine contraction binds one label to different runtime spaces"
-                            )
-                        label_dimensions[label] = extent
-                label_coordinates = dict(zip(output_labels, coordinates, strict=True))
-                reduced = sorted(label_dimensions.keys() - label_coordinates.keys())
-                coeff_pair = (
-                    (1, 1) if node.op == "reduce" else node.attrs["coefficient"]
+            operands = [f"value_{positions[source]}" for source in node.inputs]
+            if node.op == "reduce":
+                labels = (tuple(range(len(node.inputs[0].spec.indices))),)
+                output_labels = tuple(
+                    axis for axis in labels[0] if axis not in node.attrs["axes"]
                 )
-                coeff_lit = coefficient(coeff_pair)
-                if reduced:
-                    loop_vars = tuple(
-                        f"reduction_{ordinal}" for ordinal in range(len(reduced))
-                    )
-                    loop_extents = tuple(label_dimensions[lbl] for lbl in reduced)
-                    for lbl, lvar in zip(reduced, loop_vars, strict=True):
-                        label_coordinates[lbl] = lvar
-                    operand_accesses = tuple(
-                        (
-                            operand,
-                            tuple(label_coordinates[lbl] for lbl in source_labels),
-                            node_dims[source],
+            else:
+                labels, output_labels = node.attrs["labels"], node.attrs["output"]
+            label_dimensions: dict[int, str] = {}
+            for source, source_labels in zip(node.inputs, labels, strict=True):
+                for label, extent in zip(source_labels, node_dims[source], strict=True):
+                    if label in label_dimensions and label_dimensions[label] != extent:
+                        raise ValueError(
+                            "host affine contraction binds one label to different runtime spaces"
                         )
-                        for operand, source, source_labels in zip(
-                            operands, node.inputs, labels, strict=True
-                        )
+                    label_dimensions[label] = extent
+            label_coordinates = dict(zip(output_labels, coordinates, strict=True))
+            reduced = sorted(label_dimensions.keys() - label_coordinates.keys())
+            coeff_pair = (1, 1) if node.op == "reduce" else node.attrs["coefficient"]
+            coeff_lit = coefficient(coeff_pair)
+            if reduced:
+                loop_vars = tuple(
+                    f"reduction_{ordinal}" for ordinal in range(len(reduced))
+                )
+                loop_extents = tuple(label_dimensions[lbl] for lbl in reduced)
+                for lbl, lvar in zip(reduced, loop_vars, strict=True):
+                    label_coordinates[lbl] = lvar
+                operand_accesses = tuple(
+                    (
+                        operand,
+                        tuple(label_coordinates[lbl] for lbl in source_labels),
+                        node_dims[source],
                     )
-                    text.extend(
-                        _emit_host_reduction_nest(
-                            indent=body_indent,
-                            loop_vars=loop_vars,
-                            loop_extents=loop_extents,
-                            coeff_pair=coeff_pair,
-                            coeff_literal=coeff_lit,
-                            operands=operand_accesses,
-                            prefix=f"n{index}",
-                        )
+                    for operand, source, source_labels in zip(
+                        operands, node.inputs, labels, strict=True
                     )
+                )
+                text.extend(
+                    _emit_host_reduction_nest(
+                        indent=body_indent,
+                        loop_vars=loop_vars,
+                        loop_extents=loop_extents,
+                        coeff_pair=coeff_pair,
+                        coeff_literal=coeff_lit,
+                        operands=operand_accesses,
+                        prefix=f"n{index}",
+                    )
+                )
+            else:
+                raw_terms = [
+                    f"{operand}[{_address([label_coordinates[lbl] for lbl in source_labels], node_dims[source])}]"
+                    for operand, source, source_labels in zip(
+                        operands, node.inputs, labels, strict=True
+                    )
+                ]
+                if not raw_terms:
+                    rhs = coeff_lit
+                elif Fraction(*coeff_pair) == 1:
+                    rhs = " * ".join(raw_terms)
                 else:
-                    raw_terms = [
-                        f"{operand}[{_address([label_coordinates[lbl] for lbl in source_labels], node_dims[source])}]"
-                        for operand, source, source_labels in zip(
-                            operands, node.inputs, labels, strict=True
-                        )
-                    ]
-                    if not raw_terms:
-                        rhs = coeff_lit
-                    elif Fraction(*coeff_pair) == 1:
-                        rhs = " * ".join(raw_terms)
-                    else:
-                        rhs = " * ".join((coeff_lit, *raw_terms))
-                    text.append(f"{body_indent}double sum = 0.0;")
-                    text.append(f"{body_indent}sum += {rhs};")
-                expression = "sum"
-            text.append(f"{body_indent}value_{index}[{out_pos}] = {expression};")
+                    rhs = " * ".join((coeff_lit, *raw_terms))
+                text.append(f"{body_indent}double sum = 0.0;")
+                text.append(f"{body_indent}sum += {rhs};")
+            text.append(f"{body_indent}value_{index}[{out_pos}] = sum;")
             for axis in range(rank - 1, -1, -1):
                 text.append(f"{'  ' + ' ' * axis}}}")
             text.append(" }")

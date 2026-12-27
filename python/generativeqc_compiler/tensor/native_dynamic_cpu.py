@@ -408,7 +408,11 @@ def _emit_cpu_einsum_gemm(
     check_finite: bool = True,
 ) -> list[str]:
     """Emit zero-heap direct, direct-swap, batched, or stack-tiled DGEMM for one einsum."""
+    if beta not in ("0.0", "1.0"):
+        raise ValueError(f"unsupported CPU einsum GEMM beta literal: {beta!r}")
     g, ta, tb, pack_a, pack_b, swap_output, unpack_c = classification
+    if (pack_a or pack_b or unpack_c) and beta != "0.0":
+        raise ValueError("stack-tiled CPU einsum GEMM only supports beta == '0.0'")
     dims = label_dims(node)
     a_name = names[node.inputs[0]._emit_index]
     b_name = names[node.inputs[1]._emit_index]
@@ -1170,7 +1174,7 @@ def emit_cpu_node(
             f"    const std::size_t out_sz={size};",
             "    if(out_sz){",
             f"      const std::size_t d0={out_dims[0]};",
-            f"      const std::size_t inner_sz={inner_ext};",
+            *([f"      const std::size_t inner_sz={inner_ext};"] if tail_dims else []),
             "      int oob=0;",
             "      #ifdef _OPENMP",
             "      #pragma omp parallel for schedule(static) reduction(|:oob) if (out_sz>=32768)",
@@ -1257,7 +1261,7 @@ def emit_cpu_node(
             f"    const std::size_t src_sz={source_size};",
             "    if(src_sz){",
             f"      const std::size_t d0={src_dims[0]};",
-            f"      const std::size_t inner_sz={inner_ext};",
+            *([f"      const std::size_t inner_sz={inner_ext};"] if tail_dims else []),
             "      for(std::size_t c0=0;c0<d0;++c0){",
         ]
         for axis in sorted(selected):

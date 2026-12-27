@@ -483,12 +483,15 @@ def test_native_dynamic_cpu_coalesced_ops_and_gemm_beta_accum_parity(
         sl_occ = slice_tensor(full_fv, ((0, o_sz), (0, v_sz)))
         sc_add = scatter_add(mat_ov, 0, tuple(range(o_sz)), f0)
 
-        # 5. Runtime indexed select & scatter_add (leading contiguous & middle axis).
+        # 5. Runtime indexed select & scatter_add (1D, leading contiguous & middle axis).
+        sel_1d = runtime_indexed_select(vec_o, ((0, idx_map),), q0)
         sel_lead = runtime_indexed_select(mat_ov, ((0, idx_map),), q0)
         sel_mid = runtime_indexed_select(t3, ((1, idx_map),), q0)
+        scat_1d = runtime_indexed_scatter_add(sel_1d, ((0, idx_map),), (o0,))
         scat_lead = runtime_indexed_scatter_add(t3, ((0, idx_map),), (o0, o1, v0))
 
-        # 6. beta != 0 direct-GEMM accumulation into add (all-GEMM & seeded).
+        # 6. beta != 0 direct-GEMM accumulation into add (all-GEMM, seeded,
+        #    direct-swap, and batched).
         g1 = einsum("ik,kj->ij", mat_ov, mat_vv, coefficient=Fraction(3, 2))
         g2 = einsum("ik,jk->ij", mat_ov, mat_vv, coefficient=Fraction(-1, 2))
         add_all_gemm = add(g1, g2, coefficients=(2, 1))
@@ -496,6 +499,14 @@ def test_native_dynamic_cpu_coalesced_ops_and_gemm_beta_accum_parity(
         g3 = einsum("ik,kj->ij", mat_ov, mat_vv, coefficient=1)
         g4 = einsum("ik,jk->ij", mat_ov, mat_vv, coefficient=Fraction(1, 4))
         add_seeded_gemm = add(seed_ov, g3, g4, coefficients=(1, -1, 2))
+
+        g_swap1 = einsum("ik,jk->ji", mat_ov, mat_vv, coefficient=Fraction(1, 2))
+        g_swap2 = einsum("ik,kj->ji", mat_ov, mat_vv, coefficient=Fraction(-3, 4))
+        add_swap_gemm = add(mat_vo, g_swap1, g_swap2, coefficients=(1, 2, -1))
+
+        g_bat1 = einsum("qik,qjk->qij", t3, t3, coefficient=1)
+        g_bat2 = einsum("qik,qjk->qij", t3, t3, coefficient=Fraction(-1, 4))
+        add_batched_gemm = add(g_bat1, g_bat2, coefficients=(1, 2))
 
         # 7. Seeded GEMM-add where k = o_sz (tests dk == 0 preserving seed when o=0).
         g_k_occ = einsum("ik,kj->ij", mat_vo, mat_ov, coefficient=1)
@@ -517,11 +528,15 @@ def test_native_dynamic_cpu_coalesced_ops_and_gemm_beta_accum_parity(
                 "bc_gen": bc_gen,
                 "sl_occ": sl_occ,
                 "sc_add": sc_add,
+                "sel_1d": sel_1d,
                 "sel_lead": sel_lead,
                 "sel_mid": sel_mid,
+                "scat_1d": scat_1d,
                 "scat_lead": scat_lead,
                 "add_all_gemm": add_all_gemm,
                 "add_seeded_gemm": add_seeded_gemm,
+                "add_swap_gemm": add_swap_gemm,
+                "add_batched_gemm": add_batched_gemm,
                 "add_k_occ": add_k_occ,
             }
         )
@@ -712,3 +727,35 @@ def test_native_dynamic_cpu_coalesced_ops_and_gemm_beta_accum_parity(
         {**os.environ, "OMP_NUM_THREADS": "2"} if with_openmp else dict(os.environ)
     )
     subprocess.run([str(exe)], check=True, timeout=30, env=run_env)
+
+
+def test_native_dynamic_cpu_gemm_beta_validation() -> None:
+    """Fail closed on unsupported beta literals or packed GEMM with beta != 0."""
+    from generativeqc_compiler.tensor.native_dynamic_cpu import (
+        _classify_cpu_gemm,
+        _emit_cpu_einsum_gemm,
+    )
+
+    o_sp = IndexSpace("occ", "occupied", 2)
+    v_sp = IndexSpace("virt", "virtual", 3)
+    o0, o1 = Index("o0", o_sp), Index("o1", o_sp)
+    v0, v1 = Index("v0", v_sp), Index("v1", v_sp)
+    a = input_tensor("a", TensorSpec((o0, v0), role="input"))
+    b = input_tensor("b", TensorSpec((v0, v1), role="input"))
+    c_direct = einsum("ik,kj->ij", a, b)
+    a4 = input_tensor("a4", TensorSpec((o0, v0, o1), role="input"))
+    b4 = input_tensor("b4", TensorSpec((v0, v1), role="input"))
+    c_packed = einsum("ikj,kl->ijl", a4, b4)
+
+    for node in (c_direct, c_packed):
+        for idx, n in enumerate(Program({"out": node}).nodes):
+            object.__setattr__(n, "_emit_index", idx)
+    cls_direct = _classify_cpu_gemm(c_direct)
+    cls_packed = _classify_cpu_gemm(c_packed)
+    assert cls_direct is not None
+    assert cls_packed is not None and (cls_packed[3] or cls_packed[4] or cls_packed[6])
+    names = {0: "a", 1: "b"}
+    with pytest.raises(ValueError, match="unsupported CPU einsum GEMM beta"):
+        _emit_cpu_einsum_gemm(c_direct, "out", "sz", names, cls_direct, beta="2.0")
+    with pytest.raises(ValueError, match="stack-tiled CPU einsum GEMM"):
+        _emit_cpu_einsum_gemm(c_packed, "out", "sz", names, cls_packed, beta="1.0")

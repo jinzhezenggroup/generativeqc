@@ -1217,7 +1217,9 @@ def test_cpu_resident_inner_slab_transpose_and_hoisted_indexed_scatter_parity(
     t4 = input_tensor("t4", _spec((o0, o1, v0, v1), dtype="float64"))
     src_lead = input_tensor("src_lead", _spec((q0, v0, v1), dtype="float64"))
     src_mid = input_tensor("src_mid", _spec((q0, o0, v0), dtype="float64"))
+    src_1d = input_tensor("src_1d", _spec((q0,), dtype="float64"))
     init_max = input_tensor("init_max", _spec((dst_n, v0, v1), dtype="float64"))
+    init_max_1d = input_tensor("init_max_1d", _spec((dst_n,), dtype="float64"))
     idx = input_tensor("idx", _spec((q0,), dtype="int64"))
 
     prog = Program(
@@ -1229,7 +1231,9 @@ def test_cpu_resident_inner_slab_transpose_and_hoisted_indexed_scatter_parity(
             "scat_mid": runtime_indexed_scatter_add(
                 src_mid, ((1, idx),), (o0, dst_n, v0)
             ),
+            "scat_1d": runtime_indexed_scatter_add(src_1d, ((0, idx),), (dst_n,)),
             "max_lead": runtime_indexed_max(init_max, src_lead, ((0, idx),)),
+            "max_1d": runtime_indexed_max(init_max_1d, src_1d, ((0, idx),)),
         }
     )
     plan = plan_cuda(
@@ -1238,13 +1242,36 @@ def test_cpu_resident_inner_slab_transpose_and_hoisted_indexed_scatter_parity(
         schedule=TensorSchedule(views=False, fuse=False),
     )
     bundle = pack_cpu_resident_bundle(plan, prefix="slab_")
-    lib = _compile_resident_so(bundle, tmp_path, required_native_cxx, prefix="slab_")
+    src = tmp_path / "slab_strict.cpp"
+    src.write_text(bundle.cpp_source, encoding="utf-8")
+    so = required_native_cxx.build_shared(
+        [src],
+        tmp_path / "slab_strict.so",
+        compile_args=[
+            "-std=c++17",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            str(ROOT / "src" / "tensor"),
+        ],
+    )
+    lib = ctypes.CDLL(str(so))
+    lib.slab_model_create.restype = ctypes.c_void_p
+    lib.slab_model_destroy.argtypes = [ctypes.c_void_p]
+    lib.slab_model_arena_ptr.argtypes = [ctypes.c_void_p]
+    lib.slab_model_arena_ptr.restype = ctypes.c_void_p
+    lib.slab_model_run.argtypes = [ctypes.c_void_p]
+    lib.slab_model_run.restype = ctypes.c_int
     rng = np.random.default_rng(777)
     feeds = {
         "t4": rng.normal(size=(4, 5, 6, 7)).astype(np.float64),
         "src_lead": rng.normal(size=(8, 6, 7)).astype(np.float64),
         "src_mid": rng.normal(size=(8, 4, 6)).astype(np.float64),
+        "src_1d": rng.normal(size=(8,)).astype(np.float64),
         "init_max": rng.normal(size=(6, 6, 7)).astype(np.float64),
+        "init_max_1d": rng.normal(size=(6,)).astype(np.float64),
         "idx": np.array([2, 0, 2, 5, 1, 5, 3, 2], dtype=np.int64),
     }
     ctx = lib.slab_model_create()
