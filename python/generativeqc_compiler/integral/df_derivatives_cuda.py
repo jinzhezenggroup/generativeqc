@@ -3,8 +3,7 @@
 import typing
 from itertools import product
 
-from .cuda import CudaEmitter
-from .df_derivatives import axis_polynomial, build_df_derivative_ir
+from .df_derivatives import build_df_derivative_ir
 from .ir_serialization import integral_to_payload
 
 
@@ -294,32 +293,255 @@ __device__ __forceinline__ void boys_values(unsigned order,double argument,doubl
     )
 
 
-def emit_df_polynomial_dot_cuda(*, scalar_type: str = "double") -> str:
-    """Integrate the common axis polynomials against exact Boys moments."""
+def emit_df_polynomial_dot_cuda(*, scalar_type: str = "double", slots: int = 20) -> str:
+    """Emit an O(D^2) two-stage factored 3D polynomial-Boys contraction.
+
+    Replaces the O(D^3) triple loop ``sum_{i,j,k} a[i] b[j] c[k] f[i+j+k]``
+    with ``ab = convolve(a, b)`` followed by ``sum_{m,k} ab[m] c[k] f[m+k]``,
+    with O(D) fast paths whenever any Cartesian axis has degree zero.
+    """
     if scalar_type not in ("double", "float"):
         raise ValueError("scalar type must be double or float")
-    source = r"""/** Integrate the product of three polynomials using exact Boys moments. */
-__device__ double dot(unsigned da,const double* a,unsigned db,const double* b,
-    unsigned dc,const double* c,const double* f) {
-  double value=0.0;
-  for(unsigned i=0;i<=da;++i) {
-    const double ai=a[i];
-    for(unsigned j=0;j<=db;++j) {
-      const double ab=ai*b[j];
-      const double* f_row=f+i+j;
-      double inner=0.0;
-      for(unsigned k=0;k<=dc;++k) inner+=c[k]*f_row[k];
-      value+=ab*inner;
-    }
-  }
+    zero = "0.0f" if scalar_type == "float" else "0.0"
+    return f"""/** Integrate the product of three polynomials using exact Boys moments in O(D^2). */
+__device__ {scalar_type} dot(unsigned da,const {scalar_type}* a,unsigned db,const {scalar_type}* b,
+    unsigned dc,const {scalar_type}* c,const {scalar_type}* f) {{
+  {scalar_type} ab[{slots}];
+  const unsigned dab=da+db;
+  if(da==0U) {{
+    const {scalar_type} a0=a[0];
+    for(unsigned j=0U;j<=db;++j) ab[j]=a0*b[j];
+  }} else if(db==0U) {{
+    const {scalar_type} b0=b[0];
+    for(unsigned i=0U;i<=da;++i) ab[i]=a[i]*b0;
+  }} else {{
+    for(unsigned m=0U;m<=dab;++m) ab[m]={zero};
+    for(unsigned i=0U;i<=da;++i) {{
+      const {scalar_type} ai=a[i];
+      for(unsigned j=0U;j<=db;++j) ab[i+j]+=ai*b[j];
+    }}
+  }}
+  {scalar_type} value={zero};
+  if(dc==0U) {{
+    for(unsigned m=0U;m<=dab;++m) value+=ab[m]*f[m];
+    return c[0]*value;
+  }}
+  for(unsigned m=0U;m<=dab;++m) {{
+    {scalar_type} inner={zero};
+    const {scalar_type}* f_row=f+m;
+    for(unsigned k=0U;k<=dc;++k) inner+=c[k]*f_row[k];
+    value+=ab[m]*inner;
+  }}
   return value;
-}
+}}
 """
-    return (
-        source
-        if scalar_type == "double"
-        else source.replace("double", "float").replace("0.0", "0.0f")
-    )
+
+
+def _emit_df_derivative_axis_polynomial_1d(
+    *,
+    slots: int,
+    max_bra_degree: int,
+    auxiliary_maximum: int,
+    maximum_orbital: int,
+    scalar_type: str,
+) -> str:
+    """Emit an O(L^2) 1D Hermite-shift-polynomial evaluator for DF derivatives.
+
+    Replaces the multi-megabyte symbolic ``switch`` tables (up to 16 MB for
+    CABS-i) with exact 1D McMurchie--Davidson bra/ket Hermite recurrences
+    (closed-form zero-shift ket through c=6 with ``(-1)^u`` parity absorbed)
+    and a rolling two-buffer shift-polynomial accumulation in ``scalar_type``.
+    """
+    t = scalar_type
+    zero = "0.0f" if t == "float" else "0.0"
+    one = "1.0f" if t == "float" else "1.0"
+    lit = (lambda x: f"{x}.0f") if t == "float" else (lambda x: f"{x}.0")
+    a_bound = auxiliary_maximum + 2
+    b_bound = maximum_orbital + 2
+    c_bound = auxiliary_maximum + 1
+    return f"""/** Exact coefficients in u=t^2 via O(L^2) 1D Hermite-shift-polynomial recurrence. */
+__device__ __noinline__ void axis_polynomial(unsigned a,unsigned b,unsigned c,
+    {t} pa,{t} pb,{t} dx,{t} sx,{t} sy,{t} ip,{t} iq,{t}* out) {{
+  (void)sy;
+  if(a>={a_bound}U || b>={b_bound}U || c>={c_bound}U ||
+     (a=={maximum_orbital + 1}U && b=={maximum_orbital + 1}U) ||
+     (a>{maximum_orbital + 1}U && b!=0U)) {{
+    out[0]=NAN;
+    return;
+  }}
+  if(a==0U && b==0U && c==0U) {{
+    out[0]={one};
+    return;
+  }}
+  // 1. Bra 1D McMurchie--Davidson Hermite row E_bra[0..a+b].
+  {t} eb0[{max_bra_degree + 1}];
+  {t}* e_cur=eb0;
+  const unsigned ab=a+b;
+  if(ab==0U) {{
+    eb0[0]={one};
+  }} else if(ab==1U) {{
+    eb0[0]=a==1U ? pa : pb;
+    eb0[1]=ip;
+  }} else if(ab==2U) {{
+    const {t} s0=a>=1U ? pa : pb;
+    const {t} s1=b>=1U ? pb : pa;
+    eb0[0]=s0*s1+ip;
+    eb0[1]=(s0+s1)*ip;
+    eb0[2]=ip*ip;
+  }} else {{
+    {t} eb1[{max_bra_degree + 1}];
+    {t}* e_nxt=eb1;
+    e_cur[0]={one};
+    unsigned cur_deg=0U;
+    for(unsigned step=0U;step<a;++step) {{
+      const unsigned nxt_deg=cur_deg+1U;
+      for(unsigned k=0U;k<=nxt_deg;++k) {{
+        {t} v=k<=cur_deg ? pa*e_cur[k] : {zero};
+        if(k>0U) v+=ip*e_cur[k-1U];
+        if(k+1U<=cur_deg) v+=static_cast<{t}>(k+1U)*e_cur[k+1U];
+        e_nxt[k]=v;
+      }}
+      {t}* tmp=e_cur;e_cur=e_nxt;e_nxt=tmp;
+      cur_deg=nxt_deg;
+    }}
+    for(unsigned step=0U;step<b;++step) {{
+      const unsigned nxt_deg=cur_deg+1U;
+      for(unsigned k=0U;k<=nxt_deg;++k) {{
+        {t} v=k<=cur_deg ? pb*e_cur[k] : {zero};
+        if(k>0U) v+=ip*e_cur[k-1U];
+        if(k+1U<=cur_deg) v+=static_cast<{t}>(k+1U)*e_cur[k+1U];
+        e_nxt[k]=v;
+      }}
+      {t}* tmp=e_cur;e_cur=e_nxt;e_nxt=tmp;
+      cur_deg=nxt_deg;
+    }}
+  }}
+
+  // 2. Convolve with closed-form zero-shift ket Hermite E_ket(c; 0, iq)
+  //    with (-1)^u parity absorbed: h[m] = sum_{{k+u=m}} (-1)^u E_bra[k] E_ket[u].
+  const unsigned deg=ab+c;
+  {t} h[{slots}];
+  for(unsigned m=0U;m<=deg;++m) h[m]={zero};
+  switch(c) {{
+    case 0U:
+      for(unsigned k=0U;k<=ab;++k) h[k]=e_cur[k];
+      break;
+    case 1U: {{
+      const {t} k1=-iq;
+      for(unsigned k=0U;k<=ab;++k) h[k+1U]=k1*e_cur[k];
+      break;
+    }}
+    case 2U: {{
+      const {t} k0=iq,k2=iq*iq;
+      for(unsigned k=0U;k<=ab;++k) {{
+        const {t} ek=e_cur[k];
+        h[k]+=k0*ek;
+        h[k+2U]+=k2*ek;
+      }}
+      break;
+    }}
+    case 3U: {{
+      const {t} iq2=iq*iq,k1=-{lit(3)}*iq2,k3=-iq2*iq;
+      for(unsigned k=0U;k<=ab;++k) {{
+        const {t} ek=e_cur[k];
+        h[k+1U]+=k1*ek;
+        h[k+3U]+=k3*ek;
+      }}
+      break;
+    }}
+    case 4U: {{
+      const {t} iq2=iq*iq,iq3=iq2*iq,k0={lit(3)}*iq2,k2={lit(6)}*iq3,k4=iq2*iq2;
+      for(unsigned k=0U;k<=ab;++k) {{
+        const {t} ek=e_cur[k];
+        h[k]+=k0*ek;
+        h[k+2U]+=k2*ek;
+        h[k+4U]+=k4*ek;
+      }}
+      break;
+    }}
+    case 5U: {{
+      const {t} iq2=iq*iq,iq3=iq2*iq,iq4=iq2*iq2;
+      const {t} k1=-{lit(15)}*iq3,k3=-{lit(10)}*iq4,k5=-iq4*iq;
+      for(unsigned k=0U;k<=ab;++k) {{
+        const {t} ek=e_cur[k];
+        h[k+1U]+=k1*ek;
+        h[k+3U]+=k3*ek;
+        h[k+5U]+=k5*ek;
+      }}
+      break;
+    }}
+    case 6U: {{
+      const {t} iq2=iq*iq,iq3=iq2*iq,iq4=iq2*iq2,iq5=iq4*iq;
+      const {t} k0={lit(15)}*iq3,k2={lit(45)}*iq4,k4={lit(15)}*iq5,k6=iq3*iq3;
+      for(unsigned k=0U;k<=ab;++k) {{
+        const {t} ek=e_cur[k];
+        h[k]+=k0*ek;
+        h[k+2U]+=k2*ek;
+        h[k+4U]+=k4*ek;
+        h[k+6U]+=k6*ek;
+      }}
+      break;
+    }}
+    default: {{
+      {t} ek0[{c_bound}]{{}};
+      {t} ek1[{c_bound}]{{}};
+      {t}* k_cur=ek0;
+      {t}* k_nxt=ek1;
+      k_cur[0]={one};
+      for(unsigned step=0U;step<c;++step) {{
+        const unsigned nxt=step+1U;
+        for(unsigned u=0U;u<=nxt;++u) {{
+          {t} v=u>0U ? iq*k_cur[u-1U] : {zero};
+          if(u+1U<=step) v+=static_cast<{t}>(u+1U)*k_cur[u+1U];
+          k_nxt[u]=v;
+        }}
+        {t}* tmp=k_cur;k_cur=k_nxt;k_nxt=tmp;
+      }}
+      for(unsigned u=(c&1U);u<=c;u+=2U) {{
+        const {t} ku=(u&1U) ? -k_cur[u] : k_cur[u];
+        for(unsigned k=0U;k<=ab;++k) h[k+u]+=ku*e_cur[k];
+      }}
+      break;
+    }}
+  }}
+
+  // 3. Accumulate out[n] = sum_m h[m] * S_m(dx, rho_eff; u) in O(deg^2) via
+  //    two rolling 1D buffers updated in descending n order.
+  for(unsigned n=0U;n<=deg;++n) out[n]={zero};
+  out[0]=h[0];
+  if(deg==0U) return;
+  // Since ip = 1/(2*p) and sx = theta*q/(p+q), -2*rho*theta = -sx/ip for full,
+  // long-range (erf), and fitted Slater geminal kernels alike.
+  const {t} c2=-sx/ip;
+  const {t} c1=c2*dx;
+  out[1]+=h[1]*c1;
+  if(deg==1U) return;
+  if(deg==2U) {{
+    const {t} h2=h[2];
+    out[1]+=h2*c2;
+    out[2]+=h2*(c1*c1);
+    return;
+  }}
+  {t} sb0[{slots}]{{}};
+  {t} sb1[{slots}]{{}};
+  {t}* s0=sb0;
+  {t}* s1=sb1;
+  s0[0]={one};
+  s1[1]=c1;
+  for(unsigned m=2U;m<=deg;++m) {{
+    const {t} cm=c2*static_cast<{t}>(m-1U);
+    const {t} hm=h[m];
+    const unsigned lo=(m+1U)>>1;
+    for(unsigned n=m;n>=lo;--n) {{
+      const {t} val=c1*s1[n-1U]+cm*s0[n-1U];
+      s0[n]=val;
+      out[n]+=hm*val;
+    }}
+    s0[lo-1U]={zero};
+    {t}* tmp=s0;s0=s1;s1=tmp;
+  }}
+}}
+"""
 
 
 def emit_df_derivatives_cuda(
@@ -402,51 +624,21 @@ struct Response { double value; Vec3 first,second,third; };
 __device__ __forceinline__ unsigned order(Angular a) { return a.x+a.y+a.z; }
 __device__ __forceinline__ double component(Vec3 a,unsigned i) { return i==0?a.x:i==1?a.y:a.z; }
 __device__ __forceinline__ unsigned power(Angular a,unsigned i) { return i==0?a.x:i==1?a.y:a.z; }
-__DF_BOYS__/** Exact coefficients in u=t^2 of the shared Gaussian-moment value DAG. */
-__device__ __noinline__ void axis_polynomial(unsigned a,unsigned b,unsigned c,
-    __DF_ARITHMETIC__ pa,__DF_ARITHMETIC__ pb,__DF_ARITHMETIC__ dx,__DF_ARITHMETIC__ sx,__DF_ARITHMETIC__ sy,__DF_ARITHMETIC__ ip,__DF_ARITHMETIC__ iq,__DF_ARITHMETIC__* out) {
-  switch(a*20U+b*4U+c) {
-"""
+__DF_BOYS__"""
     if auxiliary_g and auxiliary_h:
         raise ValueError("select one auxiliary derivative domain")
     auxiliary_maximum = 6 if cabs_i else 5 if auxiliary_h else 4 if auxiliary_g else 3
+    slots = max(2 * maximum_orbital + auxiliary_maximum + 2, 2 * auxiliary_maximum + 2)
+    max_bra_degree = max(2 * maximum_orbital + 1, auxiliary_maximum + 1)
     lines = [
-        prefix.replace("__DF_BOYS__", "" if fitted_geminal else emit_df_boys_cuda())
-    ]
-    for a, b, c in product(
-        range(auxiliary_maximum + 2),
-        range(maximum_orbital + 2),
-        range(auxiliary_maximum + 1),
-    ):
-        if a == b == maximum_orbital + 1 or (a > maximum_orbital + 1 and b != 0):
-            continue
-        if cabs_i and a < b:
-            continue
-        graph, roots = axis_polynomial(
-            a,
-            b,
-            c,
-            auxiliary_g_derivative=auxiliary_g,
-            auxiliary_h_derivative=auxiliary_h,
-            auxiliary_i_derivative=cabs_i,
+        prefix.replace("__DF_BOYS__", "" if fitted_geminal else emit_df_boys_cuda()),
+        _emit_df_derivative_axis_polynomial_1d(
+            slots=slots,
+            max_bra_degree=max_bra_degree,
+            auxiliary_maximum=auxiliary_maximum,
             maximum_orbital=maximum_orbital,
-        )
-        emitter = CudaEmitter(graph, {}, scalar_type=scalar_type)
-        emitter.emit(roots)
-        key = (
-            a * (maximum_orbital + 2) * (auxiliary_maximum + 1)
-            + b * (auxiliary_maximum + 1)
-            + c
-        )
-        lines += [f"    case {key}U: {{", *emitter.lines]
-        lines += [
-            f"      out[{i}]={emitter.reference(root)};" for i, root in enumerate(roots)
-        ]
-        lines += ["      return;", "    }"]
-    lines += [
-        "  }",
-        "  out[0]=NAN;",
-        "}",
+            scalar_type=scalar_type,
+        ),
         r"""
 __DF_POLYNOMIAL_DOT__/** One primitive product, independent of the AO components using it. */
 struct Geometry {
@@ -466,8 +658,13 @@ __DF_EVALUATE_GEOMETRY__
   __DF_ARITHMETIC__ base[3][11];
   unsigned degree[3];
   for(unsigned axis=0;axis<3;++axis) {
-    degree[axis]=power(a,axis)+power(b,axis)+power(c,axis);
-    axis_polynomial(power(a,axis),power(b,axis),power(c,axis),pa[axis],pb[axis],dx[axis],sx,sy,ip,iq,base[axis]);
+    const unsigned na=power(a,axis),nb=power(b,axis),nc=power(c,axis);
+    degree[axis]=na+nb+nc;
+    if(degree[axis]==0U) {
+      base[axis][0]=__DF_ONE__;
+    } else {
+      axis_polynomial(na,nb,nc,pa[axis],pb[axis],dx[axis],sx,sy,ip,iq,base[axis]);
+    }
   }
   Response result{};
   if(!responses) {
@@ -482,10 +679,18 @@ __DF_EVALUATE_GEOMETRY__
     __DF_ARITHMETIC__ raised[11],lowered[11],pair_poly[11],axis_weights[11];
     // Pre-convolve base[other] * base[last] and pre-contract with f once per
     // axis so value (on axis 0) and both center derivatives reduce to 1D dots.
-    for(unsigned s=0;s<=d_pair;++s) pair_poly[s]=__DF_ZERO__;
-    for(unsigned i=0;i<=d_other;++i) {
-      const __DF_ARITHMETIC__ bi=base[other][i];
-      for(unsigned j=0;j<=d_last;++j) pair_poly[i+j]+=bi*base[last][j];
+    if(d_other==0U) {
+      const __DF_ARITHMETIC__ b0=base[other][0];
+      for(unsigned j=0U;j<=d_last;++j) pair_poly[j]=b0*base[last][j];
+    } else if(d_last==0U) {
+      const __DF_ARITHMETIC__ b0=base[last][0];
+      for(unsigned i=0U;i<=d_other;++i) pair_poly[i]=base[other][i]*b0;
+    } else {
+      for(unsigned s=0;s<=d_pair;++s) pair_poly[s]=__DF_ZERO__;
+      for(unsigned i=0;i<=d_other;++i) {
+        const __DF_ARITHMETIC__ bi=base[other][i];
+        for(unsigned j=0;j<=d_last;++j) pair_poly[i+j]+=bi*base[last][j];
+      }
     }
     for(unsigned m=0;m<=d+1;++m) {
       const __DF_ARITHMETIC__* f_row=f+m;
@@ -501,7 +706,13 @@ __DF_EVALUATE_GEOMETRY__
     for(unsigned center=0;center<(metric?1U:2U);++center) {
       const unsigned n=center==0?na:nb;
       axis_polynomial(na+(center==0),nb+(center==1),nc,pa[axis],pb[axis],dx[axis],sx,sy,ip,iq,raised);
-      if(n) axis_polynomial(na-(center==0),nb-(center==1),nc,pa[axis],pb[axis],dx[axis],sx,sy,ip,iq,lowered);
+      if(n) {
+        if(d==1U) {
+          lowered[0]=__DF_ONE__;
+        } else {
+          axis_polynomial(na-(center==0),nb-(center==1),nc,pa[axis],pb[axis],dx[axis],sx,sy,ip,iq,lowered);
+        }
+      }
       // Fuse the analytically differentiated Gaussian factor before integrating
       // the remaining axes; exponents and supplied response weights stay fixed.
       __DF_ARITHMETIC__ resp_sum=__DF_ZERO__;
@@ -571,10 +782,11 @@ __device__ __forceinline__ Response three_center(double alpha,Vec3 A,Angular a,
         "\n".join(lines)
         .replace(
             "__DF_POLYNOMIAL_DOT__",
-            emit_df_polynomial_dot_cuda(scalar_type=scalar_type),
+            emit_df_polynomial_dot_cuda(scalar_type=scalar_type, slots=slots),
         )
         .replace("__DF_ARITHMETIC__", scalar_type)
         .replace("__DF_ZERO__", "0.0f" if scalar_type == "float" else "0.0")
+        .replace("__DF_ONE__", "1.0f" if scalar_type == "float" else "1.0")
         .replace(
             "__DF_MOMENT_INPUTS__",
             "float f[11];\n  for(unsigned index=0;index<=order(a)+order(b)+order(c)+1;++index)\n"
@@ -601,7 +813,6 @@ __device__ __forceinline__ Response three_center(double alpha,Vec3 A,Angular a,
                 "GENERATIVEQC_GENERATED_DF_AUXILIARY_G_DERIVATIVES",
             )
             .replace("generated_df_derivatives", "generated_df_auxiliary_g_derivatives")
-            .replace("a*20U+b*4U+c", "a*25U+b*5U+c")
             # Resize declarations only: out[11] is a real coefficient,
             # not a storage bound, in the newly admitted F_11 branches.
             .replace("f[11]", "f[12]")
@@ -616,8 +827,6 @@ __device__ __forceinline__ Response three_center(double alpha,Vec3 A,Angular a,
             )
         )
     if auxiliary_h or cabs_i:
-        slots = 2 * maximum_orbital + auxiliary_maximum + 2
-        extent = auxiliary_maximum + 1
         shell = "i" if cabs_i else "h"
         source = (
             source.replace(
@@ -627,9 +836,6 @@ __device__ __forceinline__ Response three_center(double alpha,Vec3 A,Angular a,
             .replace(
                 "generated_df_derivatives",
                 f"generated_df_auxiliary_{shell}_derivatives",
-            )
-            .replace(
-                "a*20U+b*4U+c", f"a*{(maximum_orbital + 2) * extent}U+b*{extent}U+c"
             )
             .replace("f[11]", f"f[{slots}]")
             .replace("base[3][11]", f"base[3][{slots}]")
@@ -642,16 +848,6 @@ __device__ __forceinline__ Response three_center(double alpha,Vec3 A,Angular a,
                 f"order(a)>(metric?{auxiliary_maximum}U:{maximum_orbital}U) || "
                 f"order(b)>{maximum_orbital} || order(c)>{auxiliary_maximum}",
             )
-        )
-    if cabs_i:
-        # The two orbital/CABS factors share one electronic coordinate. Reusing
-        # the same polynomial for swapped powers and means bounds generated
-        # source size, including both possible first-derivative raises.
-        selector = f"  switch(a*{(maximum_orbital + 2) * extent}U+b*{extent}U+c) {{"
-        source = source.replace(
-            selector,
-            "  if(a<b) { const auto l=a; a=b; b=l; "
-            "const auto center=pa; pa=pb; pb=center; }\n" + selector,
         )
     if scalar_type == "float":
         source = source.replace(
