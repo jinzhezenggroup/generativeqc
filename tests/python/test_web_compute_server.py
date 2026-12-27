@@ -447,3 +447,84 @@ def test_ts_optimization_hcn_hnc() -> None:
         assert -1800.0 < ts["imaginaryFreqCm1"] < -500.0
         assert res["vibrations"] is not None
         assert len(res["vibrations"]["modes"]) == 3
+
+
+def test_post_returns_json_500_on_memory_error_and_key_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MemoryError and KeyError in route handlers must return JSON 500 instead of dropping the socket."""
+    from generativeqc.web_server import ComputeEngine
+
+    with _running_server() as port:
+        for exc_cls, message in (
+            (MemoryError, "harmonic mode workspace exceeds budget"),
+            (KeyError, "missing_field"),
+        ):
+
+            def _raise(
+                _self: Any,
+                _payload: dict[str, Any],
+                _cls: type[Exception] = exc_cls,
+                _msg: str = message,
+            ) -> Any:
+                raise _cls(_msg)
+
+            monkeypatch.setattr(ComputeEngine, "run_vibrations", _raise)
+            status, _, body = _request(
+                port,
+                "/vibrations",
+                method="POST",
+                body={"numbers": [1, 1], "coordinates": [0.0] * 6},
+            )
+            assert status == 500
+            assert body is not None
+            assert message in body["error"]
+
+
+def test_optimize_line_search_rejects_uphill_steps_with_smaller_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Armijo backtracking must never accept an uphill trial step even when force decreases."""
+    from types import SimpleNamespace
+
+    import numpy as np
+    from generativeqc.web_server import ComputeEngine
+
+    class _FakeCalc:
+        def singlepoint(self, atoms: Any, **_kwargs: Any) -> Any:
+            # 1D double-well along atom 1 z-coordinate: at z=0.0, E=0.0, g=-1.0;
+            # at z=1.0 (full step alpha=1.0), E=+0.5 (UPHILL!) with smaller |g|=0.1;
+            # at z=0.5 (alpha=0.5), E=-0.25 (downhill), g=0.0.
+            z = atoms[1].position[2]
+            if z > 0.75:
+                e, gz = 0.5, -0.1
+            elif z > 0.25:
+                e, gz = -0.25, 0.0
+            else:
+                e, gz = 0.0, -1.0
+            forces = np.array([[0.0, 0.0, gz], [0.0, 0.0, -gz]], dtype=np.float64)
+            return SimpleNamespace(
+                energy=e,
+                forces=forces,
+                iterations=1,
+                physical_residual_rms=None,
+                ks_diagnostic=None,
+                correlation=None,
+            )
+
+    engine = ComputeEngine(device="cpu")
+    monkeypatch.setattr(engine, "_build_calculator", lambda _payload: (_FakeCalc(), 5))
+    res = engine.run_optimize(
+        {
+            "numbers": [1, 1],
+            "coordinates": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            "method": "rhf",
+            "basis": "sto-3g",
+            "solverOptions": {"maxOptSteps": 5, "forceTolerance": 1e-4},
+        }
+    )
+    traj_energies = [step["energy"] for step in res["trajectory"]]
+    assert all(
+        traj_energies[i + 1] <= traj_energies[i] for i in range(len(traj_energies) - 1)
+    )
+    assert res["energy"] == pytest.approx(-0.25)
