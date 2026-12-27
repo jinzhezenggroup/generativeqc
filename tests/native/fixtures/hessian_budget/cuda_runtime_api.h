@@ -12,6 +12,7 @@ struct dim3 {};
 enum cudaError_t {
   cudaSuccess,
   cudaErrorInvalidValue,
+  cudaErrorInvalidDevice,
   cudaErrorMemoryAllocation,
   cudaErrorNotSupported,
   cudaErrorUnknown,
@@ -20,11 +21,22 @@ enum cudaError_t {
 enum cudaStreamCaptureStatus { cudaStreamCaptureStatusNone };
 inline constexpr int cudaMemcpyHostToDevice = 1;
 namespace stub {
+inline int current_device{0};
 inline std::unordered_map<void*, std::size_t> allocations;
 inline std::size_t live_bytes{}, peak_bytes{}, allocation_attempts{}, fail_allocation{};
 inline std::size_t physical_device_bytes = static_cast<std::size_t>(-1);
 }  // namespace stub
 inline const char* cudaGetErrorString(cudaError_t) { return "CUDA mock error"; }
+inline cudaError_t cudaGetDevice(int* device) {
+  if (!device) return cudaErrorInvalidValue;
+  *device = stub::current_device;
+  return cudaSuccess;
+}
+inline cudaError_t cudaSetDevice(int device) {
+  if (device < 0) return cudaErrorInvalidDevice;
+  stub::current_device = device;
+  return cudaSuccess;
+}
 inline cudaError_t cudaStreamIsCapturing(cudaStream_t, cudaStreamCaptureStatus* p) {
   *p = cudaStreamCaptureStatusNone;
   return cudaSuccess;
