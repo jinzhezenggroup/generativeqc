@@ -104,6 +104,15 @@ def _product_source(output: str) -> str:
         output=output,
         fields=("gradient", "jvp"),
     )
+    if output in ("directional", "value"):
+        return f"""
+template<unsigned Dimension> GQC_FACTOR_PRODUCT_FUNCTION Jet<Dimension> multiply(
+    const Jet<Dimension>& left, const Jet<Dimension>& right) {{
+  Jet<Dimension> result{{}};
+  {{ {head} }}
+  return result;
+}}
+"""
     return f"""
 template<unsigned Dimension> GQC_FACTOR_PRODUCT_FUNCTION Jet<Dimension> multiply(
     const Jet<Dimension>& left, const Jet<Dimension>& right) {{
@@ -746,7 +755,9 @@ GQC_FACTOR_FUNCTION Jet<12> gaussian_prefactor(const Geometry& geometry, {direct
 
 
 @cache
-def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str:
+def emit_factorized_second(
+    *, backend: str = "cpu", output: str = "full", namespace: str = "factorized_second"
+) -> str:
     """Emit one finite reusable f/g factor library, with no runtime compilation.
 
     ``primitive`` retains every physical center and returns value, gradient and
@@ -771,12 +782,18 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
         ("Geometry,14,0,true", "Geometry,14,8,true", "Geometry,14,10,true")
         if backend == "cpu"
         else (
-            "Geometry,full_eri_sp ? sp_degree+2 : 14,0,full_eri_sp",
-            "Geometry,full_eri_sp ? sp_degree+2 : 14,8",
-            "Geometry,full_eri_sp ? sp_degree+2 : 14,10",
+            "Geometry,max_moments,0,positive_full",
+            "Geometry,max_moments,8,positive_full",
+            "Geometry,max_moments,10,positive_full",
         )
     )
     geometry_target = "geometry" if backend == "cpu" else "local_geometry"
+    jet_struct = {
+        "full": "template<unsigned Dimension> struct Jet { double value{}, directional{}; double gradient[Dimension]{}, jvp[Dimension]{}; };\n",
+        "first": "template<unsigned Dimension> struct Jet { double value{}, directional{}; double gradient[Dimension]{}, jvp[Dimension]{}; };\n",
+        "directional": "template<unsigned Dimension> struct Jet { double value{}, directional{}; };\n",
+        "value": "template<unsigned Dimension> struct Jet { double value{}; };\n",
+    }[output]
     components = []
     for angular in range(5):
         entries = [
@@ -784,6 +801,241 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
             for component in cartesian_components(angular)
         ]
         components.append("{" + ",".join(entries) + "}")
+    cuda_full = backend == "cuda" and output == "full"
+    cuda_compact_eval = backend == "cuda" and output in ("full", "directional")
+    if cuda_full:
+        pair_accum_code = r"""        accumulate_pair_product(target,first[left],second[right],sign);
+"""
+    elif output == "directional":
+        pair_accum_code = r"""        const double lv=first[left].value, ld=first[left].directional;
+        const double rv=second[right].value, rd=second[right].directional;
+        target.value+=sign*(lv*rv);
+        target.directional+=sign*(lv*rd+ld*rv);
+"""
+    elif output == "value":
+        pair_accum_code = r"""        target.value+=sign*(first[left].value*second[right].value);
+"""
+    else:
+        pair_accum_code = r"""        Jet<4> first_jet{}, second_jet{};
+        first_jet.value=first[left].value; first_jet.directional=first[left].directional;
+        second_jet.value=second[right].value; second_jet.directional=second[right].directional;
+        for (unsigned center=0; center<2; ++center) {
+          first_jet.gradient[center]=first[left].gradient[center]; first_jet.jvp[center]=first[left].jvp[center];
+          second_jet.gradient[center+2]=second[right].gradient[center]; second_jet.jvp[center+2]=second[right].jvp[center];
+        }
+        const auto term=multiply(first_jet,second_jet);
+        target.value+=sign*term.value; target.directional+=sign*term.directional;
+        for (unsigned center=0; center<4; ++center) { target.gradient[center]+=sign*term.gradient[center]; target.jvp[center]+=sign*term.jvp[center]; }
+"""
+
+    if cuda_full:
+        axis_loop_code = r"""  Jet<3> separation{};
+  for (unsigned first=0; first<=axis_orders[0] && first<=max_axis_order; ++first)
+    for (unsigned second=0; second<=axis_orders[1] && second<=max_axis_order; ++second)
+      for (unsigned third=0; third<=axis_orders[2] && third<=max_axis_order; ++third) {
+        const auto state=coulomb_state<max_axis_order>(first,second,third,geometry,difference_direction);
+        accumulate_axis_product(result,separation,coefficients[first],
+            coefficients[axis_offsets[1]+second],coefficients[axis_offsets[2]+third],state,axis_orders);
+      }
+  for (unsigned center=0; center<4; ++center) {
+    const double scale=(center<2 ? 1 : -1)*geometry.product_scales[center];
+    for (unsigned axis=0; axis<3; ++axis) {
+      result.gradient[3*center+axis]+=scale*separation.gradient[axis];
+      result.jvp[3*center+axis]+=scale*separation.jvp[axis];
+    }
+  }
+"""
+    elif output == "directional":
+        axis_loop_code = r"""  for (unsigned first=0; first<=axis_orders[0] && first<=max_axis_order; ++first)
+    for (unsigned second=0; second<=axis_orders[1] && second<=max_axis_order; ++second)
+      for (unsigned third=0; third<=axis_orders[2] && third<=max_axis_order; ++third) {
+        const auto& ax=coefficients[first];
+        const auto& ay=coefficients[axis_offsets[1]+second];
+        const auto& az=coefficients[axis_offsets[2]+third];
+        const auto state=coulomb_state<max_axis_order>(first,second,third,geometry,difference_direction);
+        const double xy_v=ax.value*ay.value;
+        const double xy_d=ax.value*ay.directional+ax.directional*ay.value;
+        const double xyz_v=xy_v*az.value;
+        const double xyz_d=xy_v*az.directional+xy_d*az.value;
+        result.value+=xyz_v*state.value;
+        result.directional+=xyz_v*state.directional+xyz_d*state.value;
+      }
+"""
+    elif output == "value":
+        axis_loop_code = r"""  for (unsigned first=0; first<=axis_orders[0] && first<=max_axis_order; ++first)
+    for (unsigned second=0; second<=axis_orders[1] && second<=max_axis_order; ++second)
+      for (unsigned third=0; third<=axis_orders[2] && third<=max_axis_order; ++third) {
+        const auto state=coulomb_state<max_axis_order>(first,second,third,geometry,difference_direction);
+        result.value+=((coefficients[first].value*coefficients[axis_offsets[1]+second].value)*
+            coefficients[axis_offsets[2]+third].value)*state.value;
+      }
+"""
+    else:
+        axis_loop_code = r"""  for (unsigned first=0; first<=axis_orders[0] && first<=max_axis_order; ++first)
+    for (unsigned second=0; second<=axis_orders[1] && second<=max_axis_order; ++second)
+      for (unsigned third=0; third<=axis_orders[2] && third<=max_axis_order; ++third) {
+        const unsigned selected[3]={first,second,third};
+        Jet<12> axes[3]{};
+        for (unsigned axis=0; axis<3; ++axis) {
+          const auto& coefficient=coefficients[axis_offsets[axis]+selected[axis]];
+          axes[axis].value=coefficient.value; axes[axis].directional=coefficient.directional;
+          for (unsigned center=0; center<4; ++center) { axes[axis].gradient[3*center+axis]=coefficient.gradient[center]; axes[axis].jvp[3*center+axis]=coefficient.jvp[center]; }
+        }
+        const auto state=coulomb_state<max_axis_order>(first,second,third,geometry,difference_direction);
+        Jet<12> coulomb{}; coulomb.value=state.value; coulomb.directional=state.directional;
+        for (unsigned center=0; center<4; ++center)
+          for (unsigned axis=0; axis<3; ++axis) {
+            const double scale=(center<2 ? 1 : -1)*geometry.product_scales[center];
+            coulomb.gradient[3*center+axis]=scale*state.gradient[axis]; coulomb.jvp[3*center+axis]=scale*state.jvp[axis];
+          }
+        const auto term=multiply(multiply(multiply(axes[0],axes[1]),axes[2]),coulomb);
+        result.value+=term.value; result.directional+=term.directional;
+        for (unsigned index=0; index<12; ++index) { result.gradient[index]+=term.gradient[index]; result.jvp[index]+=term.jvp[index]; }
+      }
+"""
+
+    if output == "value":
+        pack_output_code = r"""  output[0]=result.value;
+  constexpr unsigned output_size=1;
+"""
+    elif output == "directional":
+        pack_output_code = r"""  output[0]=result.value;
+  output[1]=result.directional;
+  constexpr unsigned output_size=2;
+"""
+    else:
+        pack_output_code = r"""  output[0]=result.value;
+  constexpr unsigned derivative_blocks=emit_jvp ? 2 : 1;
+  const unsigned output_size=1+3*centers*derivative_blocks;
+  for (unsigned index=1; index<output_size; ++index) output[index]=0;
+  for (unsigned center=0; center<4; ++center)
+    for (unsigned axis=0; axis<3; ++axis) {
+      output[1+3*incidence[center]+axis]+=result.gradient[3*center+axis];
+      if constexpr (emit_jvp) output[1+3*centers+3*incidence[center]+axis]+=result.jvp[3*center+axis];
+    }
+"""
+
+    cuda_prepare_eval = ""
+    if cuda_compact_eval:
+        cuda_prepare_eval = (
+            r"""
+template<unsigned sp_degree=5, unsigned FixedFamily=0, int FixedRadial=-1>
+__device__ __forceinline__ bool prepare_df_geometry(unsigned input_family, unsigned input_radial,
+    const unsigned* angular, const double* record, const double* direction, double omega,
+    Geometry& geometry, Jet<12>& prefactor, double* difference_direction, double* motion,
+    unsigned* orders, unsigned* incidence, unsigned& centers) {
+  constexpr bool sp_only=sp_degree<=4;
+  constexpr bool fixed_family=sp_only || FixedFamily!=0;
+  const unsigned family=fixed_family ? FixedFamily : input_family;
+  const unsigned radial=FixedRadial>=0 ? static_cast<unsigned>(FixedRadial) : (sp_only ? 0u : input_radial);
+  if (family>2 || radial>2 || (family && radial==2) || !angular || !record || !direction) return false;
+  if ((fixed_family && input_family!=FixedFamily) || (FixedRadial>=0 && input_radial!=static_cast<unsigned>(FixedRadial))) return false;
+  centers=family==0 ? 4 : family==1 ? 3 : 2;
+  for (unsigned c=0; c<4; ++c) { orders[c]=0; incidence[c]=0; }
+  if (family==0) {
+    for (unsigned center=0; center<4; ++center) { orders[center]=angular[center]; incidence[center]=center; }
+  } else if (family==1) {
+    for (unsigned center=0; center<3; ++center) { orders[center]=angular[center]; incidence[center]=center; }
+    incidence[3]=2;
+  } else {
+    orders[0]=angular[0]; orders[2]=angular[1]; incidence[2]=incidence[3]=1;
+  }
+  for (unsigned center=0; center<centers; ++center)
+    if (angular[center]>(sp_only ? 1u : family && (family==2 || center==2) ? 4u : 3u) ||
+        !std::isfinite(record[center]) || record[center]<=0) return false;
+  double exponents[4]{}, coordinates[12]{};
+  for (unsigned center=0; center<4; ++center) {
+    const bool unit=(family==1 && center==3) || (family==2 && (center==1 || center==3));
+    if (!unit) exponents[center]=record[incidence[center]];
+    for (unsigned axis=0; axis<3; ++axis) {
+      coordinates[3*center+axis]=record[centers+3*incidence[center]+axis];
+      if (!std::isfinite(coordinates[3*center+axis])) return false;
+      motion[3*center+axis]=unit ? 0.0 : direction[3*incidence[center]+axis];
+      if (!std::isfinite(motion[3*center+axis])) return false;
+    }
+  }
+  unsigned maximum_order=2;
+  for (unsigned center=0; center<4; ++center) maximum_order+=orders[center];
+  if constexpr (sp_only) {
+    if (maximum_order!=sp_degree+2) return false;
+    maximum_order=sp_degree+2;
+  }
+  constexpr unsigned max_moments=sp_only ? sp_degree+2 : (FixedFamily==2 ? 10 : FixedFamily==1 ? 12 : 14);
+  constexpr bool positive_full=(FixedRadial<=0);
+  const auto range=radial==0 ? generativeqc::integrals::CoulombRange::Full : radial==1 ? generativeqc::integrals::CoulombRange::Long : generativeqc::integrals::CoulombRange::Short;
+  bool valid=false;
+  if constexpr (!fixed_family || FixedFamily==0)
+    if (family==0) valid=generativeqc::integrals::make_eri_geometry<Geometry,max_moments,0,positive_full>(exponents,coordinates,maximum_order,range,omega,geometry);
+  if constexpr (!fixed_family || FixedFamily==1)
+    if (family==1) valid=generativeqc::integrals::make_eri_geometry<Geometry,max_moments,8,positive_full>(exponents,coordinates,maximum_order,range,omega,geometry);
+  if constexpr (!fixed_family || FixedFamily==2)
+    if (family==2) valid=generativeqc::integrals::make_eri_geometry<Geometry,max_moments,10,positive_full>(exponents,coordinates,maximum_order,range,omega,geometry);
+  if (!valid) return false;
+  for (unsigned axis=0; axis<3; ++axis) difference_direction[axis]=0;
+  for (unsigned center=0; center<4; ++center)
+    for (unsigned axis=0; axis<3; ++axis) difference_direction[axis]+=(center<2 ? 1 : -1)*geometry.product_scales[center]*motion[3*center+axis];
+  prefactor=gaussian_prefactor(geometry,motion);
+  return true;
+}
+
+template<unsigned sp_degree=5, unsigned FixedFamily=0>
+__device__ __forceinline__ bool evaluate_prepared_component(const unsigned* orders,
+    const unsigned* incidence, unsigned centers, const Geometry& geometry,
+    const Jet<12>& prefactor, const double* difference_direction, const double* motion,
+    unsigned component, double* output) {
+  constexpr unsigned powers[5][15][3]={"""
+            + ",".join(components)
+            + r"""};
+  constexpr bool sp_only=sp_degree<=4;
+  unsigned quantums[4][3]{}, sizes[4]{};
+  if constexpr (sp_degree==0) {
+    if (component) return false;
+  } else {
+    for (unsigned center=0; center<4; ++center) sizes[center]=(orders[center]+1)*(orders[center]+2)/2;
+    unsigned remaining=component;
+    for (int center=3; center>=0; --center) {
+      const unsigned selected=remaining%sizes[center]; remaining/=sizes[center];
+      for (unsigned axis=0; axis<3; ++axis) quantums[center][axis]=powers[orders[center]][selected][axis];
+    }
+    if (remaining) return false;
+  }
+  constexpr unsigned max_axis_order=sp_only ? sp_degree : (FixedFamily==2 ? 8 : FixedFamily==1 ? 10 : 12);
+  constexpr unsigned coeff_slots=sp_only ? sp_degree+3 : (FixedFamily==2 ? 11 : FixedFamily==1 ? 13 : 15);
+  Jet<4> coefficients[coeff_slots]{};
+  unsigned axis_orders[3]{}, axis_offsets[3]{};
+  if constexpr (sp_degree==0) {
+    for (unsigned axis=0; axis<3; ++axis) {
+      axis_offsets[axis]=axis;
+      coefficients[axis].value=1;
+    }
+  } else for (unsigned axis=0; axis<3; ++axis) {
+    Jet<2> first[sp_only ? 3 : (FixedFamily==2 ? 5 : 7)]{}, second[sp_only ? 3 : (FixedFamily ? 5 : 7)]{};
+    if (!pair_coefficients<sp_only>(quantums[0][axis],quantums[1][axis],geometry.inverse_two_p,geometry.shifts[0][axis],geometry.shifts[1][axis],geometry.product_scales[0],geometry.product_scales[1],motion[axis],motion[3+axis],first) ||
+        !pair_coefficients<sp_only>(quantums[2][axis],quantums[3][axis],geometry.inverse_two_q,geometry.shifts[2][axis],geometry.shifts[3][axis],geometry.product_scales[2],geometry.product_scales[3],motion[6+axis],motion[9+axis],second)) return false;
+    const unsigned first_order=quantums[0][axis]+quantums[1][axis], second_order=quantums[2][axis]+quantums[3][axis];
+    axis_orders[axis]=first_order+second_order;
+    if (axis) axis_offsets[axis]=axis_offsets[axis-1]+axis_orders[axis-1]+1;
+    for (unsigned left=0; left<=first_order; ++left) {
+      for (unsigned right=0; right<=second_order; ++right) {
+        auto& target=coefficients[axis_offsets[axis]+left+right];
+        const double sign=right%2 ? -1 : 1;
+"""
+            + pair_accum_code
+            + r"""      }
+    }
+  }
+  Jet<12> result{};
+"""
+            + axis_loop_code
+            + r"""  result=multiply(prefactor,result);
+"""
+            + pack_output_code
+            + r"""  for (unsigned index=0; index<output_size; ++index) if (!std::isfinite(output[index])) return false;
+  return true;
+}
+"""
+        )
+
     return (
         '#include "integrals/eri_geometry.hpp"\n#include <cmath>\n'
         f"#define GQC_FACTOR_FUNCTION {qualifier}\n"
@@ -792,11 +1044,11 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
             if backend == "cuda"
             else "#define GQC_FACTOR_PRODUCT_FUNCTION GQC_FACTOR_FUNCTION\n"
         )
-        + "namespace generativeqc::scf::factorized_second {\n"
+        + f"namespace generativeqc::scf::{namespace} {{\n"
         f"constexpr bool emit_gradient={'true' if output in ('full', 'first') else 'false'};\n"
         f"constexpr bool emit_jvp={'true' if output == 'full' else 'false'};\n"
         f"constexpr bool emit_directional={'true' if output in ('full', 'directional') else 'false'};\n"
-        "template<unsigned Dimension> struct Jet { double value{}, directional{}; double gradient[Dimension]{}, jvp[Dimension]{}; };\n"
+        + jet_struct
         + (
             "struct Geometry { double inverse_two_p, inverse_two_q, rho; double difference[3], shifts[4][3], product_scales[4], decay[4][3]; double prefactor, boys[15]; };\n"
             if backend == "cpu"
@@ -805,7 +1057,7 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
         + _product_source(output)
         + (
             _cuda_sp_product_source() + _cuda_sp_pair_product_source()
-            if backend == "cuda" and output == "full"
+            if cuda_full
             else ""
         )
         + _pair_source(output)
@@ -813,13 +1065,14 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
         + _prefactor_source(output)
         + (
             _cuda_prepared_low_degree_source()
-            if backend == "cuda" and output == "full"
+            if cuda_full
             else ""
         )
+        + cuda_prepare_eval
         + (
             "\ntemplate<unsigned sp_degree=5, unsigned FixedFamily=0>\n"
             if backend == "cpu"
-            else "\ntemplate<unsigned sp_degree=5, bool Prepared=false, unsigned FixedFamily=0>\n"
+            else "\ntemplate<unsigned sp_degree=5, bool Prepared=false, unsigned FixedFamily=0, int FixedRadial=-1>\n"
         )
         + "GQC_FACTOR_FUNCTION bool primitive(unsigned input_family, unsigned input_radial, const unsigned* angular, unsigned component, const double* record, const double* direction, double* output"
         + (
@@ -833,15 +1086,19 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
         + "};\n"
         + (
             "  constexpr bool prepared_record=false;\n"
+            "  constexpr int FixedRadial=-1;\n"
             if backend == "cpu"
             else "  constexpr bool prepared_record=Prepared;\n"
         )
         + r"""
-  constexpr bool full_eri_sp=sp_degree<=4;
-  const unsigned family=full_eri_sp ? FixedFamily : input_family;
-  const unsigned radial=full_eri_sp ? 0 : input_radial;
+  constexpr bool sp_only=sp_degree<=4;
+  constexpr bool fixed_family=sp_only || FixedFamily!=0;
+  const unsigned family=fixed_family ? FixedFamily : input_family;
+  const unsigned radial=FixedRadial>=0 ? static_cast<unsigned>(FixedRadial) : (sp_only ? 0u : input_radial);
   if (family>2 || radial>2 || (family && radial==2) || !angular || !record || !direction || !output) return false;
-  if ((full_eri_sp && (input_family!=FixedFamily || input_radial)) ||
+  if ((fixed_family && input_family!=FixedFamily) ||
+      (FixedRadial>=0 && input_radial!=static_cast<unsigned>(FixedRadial)) ||
+      (sp_only && FixedRadial<0 && input_radial) ||
       (prepared_record && !prepared_geometry)) return false;
   const unsigned centers=family==0 ? 4 : family==1 ? 3 : 2;
   unsigned orders[4]{}, incidence[4]{};
@@ -854,7 +1111,7 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
     orders[0]=angular[0]; orders[2]=angular[1]; incidence[2]=incidence[3]=1;
   }
   for (unsigned center=0; center<centers; ++center)
-    if (angular[center]>(full_eri_sp ? 1u : family && (family==2 || center==2) ? 4u : 3u) ||
+    if (angular[center]>(sp_only ? 1u : family && (family==2 || center==2) ? 4u : 3u) ||
         (!prepared_record && (!std::isfinite(record[center]) || record[center]<=0))) return false;
   double exponents[4]{}, coordinates[12]{}, motion[12]{};
   for (unsigned center=0; center<4; ++center) {
@@ -885,7 +1142,7 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
   }
   unsigned maximum_order=2;
   for (unsigned center=0; center<4; ++center) maximum_order+=orders[center];
-  if constexpr (full_eri_sp) {
+  if constexpr (sp_only) {
     // The authenticated shell total bounds all Cartesian component states.
     if (maximum_order!=sp_degree+2) return false;
     maximum_order=sp_degree+2;
@@ -895,8 +1152,10 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
             "  Geometry geometry{};\n"
             if backend == "cpu"
             else "  Geometry local_geometry{};\n"
-            "  static_assert(!Prepared || (full_eri_sp && FixedFamily==0));\n"
+            "  static_assert(!Prepared || (sp_only && FixedFamily==0 && FixedRadial<=0));\n"
             "  const auto& geometry=Prepared ? *prepared_geometry : local_geometry;\n"
+            "  constexpr unsigned max_moments=sp_only ? sp_degree+2 : (FixedFamily==2 ? 10 : FixedFamily==1 ? 12 : 14);\n"
+            "  constexpr bool positive_full=(FixedRadial<=0);\n"
         )
         + r"""
   const auto range=radial==0 ? generativeqc::integrals::CoulombRange::Full : radial==1 ? generativeqc::integrals::CoulombRange::Long : generativeqc::integrals::CoulombRange::Short;
@@ -913,19 +1172,21 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
             if backend == "cpu"
             else "  if constexpr (Prepared) valid=true;\n  else {\n"
         )
-        + f"""  if (family==0) valid=generativeqc::integrals::make_eri_geometry<{geometry_arguments[0]}>(exponents,coordinates,maximum_order,range,omega,{geometry_target});
-  if (family==1) valid=generativeqc::integrals::make_eri_geometry<{geometry_arguments[1]}>(exponents,coordinates,maximum_order,range,omega,{geometry_target});
-  if (family==2) valid=generativeqc::integrals::make_eri_geometry<{geometry_arguments[2]}>(exponents,coordinates,maximum_order,range,omega,{geometry_target});
+        + f"""  if constexpr (!fixed_family || FixedFamily==0)
+    if (family==0) valid=generativeqc::integrals::make_eri_geometry<{geometry_arguments[0]}>(exponents,coordinates,maximum_order,range,omega,{geometry_target});
+  if constexpr (!fixed_family || FixedFamily==1)
+    if (family==1) valid=generativeqc::integrals::make_eri_geometry<{geometry_arguments[1]}>(exponents,coordinates,maximum_order,range,omega,{geometry_target});
+  if constexpr (!fixed_family || FixedFamily==2)
+    if (family==2) valid=generativeqc::integrals::make_eri_geometry<{geometry_arguments[2]}>(exponents,coordinates,maximum_order,range,omega,{geometry_target});
 """
         + "  }\n"
         + r"""  if (!valid) return false;
-  // Four s/p orbitals need at most quartic axis states and quadratic pair
-  // states. A separate instantiation bounds per-thread scratch and branches.
-  constexpr unsigned max_axis_order=full_eri_sp ? sp_degree : 12;
-  // Each orbital contributes at most one Cartesian power, on only one axis.
-  // Consequently the three axis degrees sum to sp_degree; store the three
-  // constant coefficients plus only that many higher coefficients.
-  Jet<4> coefficients[full_eri_sp ? sp_degree+3 : 3*(max_axis_order+1)]{};
+  // Bound per-thread Hermite scratch by the compile-time shell domain.
+  // Because axis_orders[0] + axis_orders[1] + axis_orders[2] equals the shell
+  // total degree, all three axes pack contiguously into degree + 3 slots.
+  constexpr unsigned max_axis_order=sp_only ? sp_degree : (FixedFamily==2 ? 8 : FixedFamily==1 ? 10 : 12);
+  constexpr unsigned coeff_slots=sp_only ? sp_degree+3 : (FixedFamily==2 ? 11 : FixedFamily==1 ? 13 : 15);
+  Jet<4> coefficients[coeff_slots]{};
   unsigned axis_orders[3]{}, axis_offsets[3]{};
   if constexpr (sp_degree==0) {
     // Admission above proved all s shells. Each Hermite pair polynomial
@@ -935,40 +1196,19 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
       coefficients[axis].value=1;
     }
   } else for (unsigned axis=0; axis<3; ++axis) {
-    Jet<2> first[full_eri_sp ? 3 : 7]{}, second[full_eri_sp ? 3 : 7]{};
-    if (!pair_coefficients<full_eri_sp>(quantums[0][axis],quantums[1][axis],geometry.inverse_two_p,geometry.shifts[0][axis],geometry.shifts[1][axis],geometry.product_scales[0],geometry.product_scales[1],motion[axis],motion[3+axis],first) ||
-        !pair_coefficients<full_eri_sp>(quantums[2][axis],quantums[3][axis],geometry.inverse_two_q,geometry.shifts[2][axis],geometry.shifts[3][axis],geometry.product_scales[2],geometry.product_scales[3],motion[6+axis],motion[9+axis],second)) return false;
+    Jet<2> first[sp_only ? 3 : (FixedFamily==2 ? 5 : 7)]{}, second[sp_only ? 3 : (FixedFamily ? 5 : 7)]{};
+    if (!pair_coefficients<sp_only>(quantums[0][axis],quantums[1][axis],geometry.inverse_two_p,geometry.shifts[0][axis],geometry.shifts[1][axis],geometry.product_scales[0],geometry.product_scales[1],motion[axis],motion[3+axis],first) ||
+        !pair_coefficients<sp_only>(quantums[2][axis],quantums[3][axis],geometry.inverse_two_q,geometry.shifts[2][axis],geometry.shifts[3][axis],geometry.product_scales[2],geometry.product_scales[3],motion[6+axis],motion[9+axis],second)) return false;
     const unsigned first_order=quantums[0][axis]+quantums[1][axis], second_order=quantums[2][axis]+quantums[3][axis];
     axis_orders[axis]=first_order+second_order;
-    if constexpr (full_eri_sp) {
-      if (axis) axis_offsets[axis]=axis_offsets[axis-1]+axis_orders[axis-1]+1;
-    } else axis_offsets[axis]=axis*(max_axis_order+1);
+    if (axis) axis_offsets[axis]=axis_offsets[axis-1]+axis_orders[axis-1]+1;
     for (unsigned left=0; left<=first_order; ++left) {
       for (unsigned right=0; right<=second_order; ++right) {
         auto& target=coefficients[axis_offsets[axis]+left+right];
         const double sign=right%2 ? -1 : 1;
 """
-        + (
-            r"""        if constexpr (full_eri_sp) {
-          accumulate_pair_product(target,first[left],second[right],sign);
-          continue;
-        }
-"""
-            if backend == "cuda" and output == "full"
-            else ""
-        )
-        + r"""
-        Jet<4> first_jet{}, second_jet{};
-        first_jet.value=first[left].value; first_jet.directional=first[left].directional;
-        second_jet.value=second[right].value; second_jet.directional=second[right].directional;
-        if constexpr (emit_gradient) for (unsigned center=0; center<2; ++center) {
-          first_jet.gradient[center]=first[left].gradient[center]; first_jet.jvp[center]=first[left].jvp[center];
-          second_jet.gradient[center+2]=second[right].gradient[center]; second_jet.jvp[center+2]=second[right].jvp[center];
-        }
-        const auto term=multiply(first_jet,second_jet);
-        target.value+=sign*term.value; target.directional+=sign*term.directional;
-        if constexpr (emit_gradient) for (unsigned center=0; center<4; ++center) { target.gradient[center]+=sign*term.gradient[center]; target.jvp[center]+=sign*term.jvp[center]; }
-      }
+        + pair_accum_code
+        + r"""      }
     }
   }
   double difference_direction[3]{};
@@ -976,75 +1216,16 @@ def emit_factorized_second(*, backend: str = "cpu", output: str = "full") -> str
     for (unsigned axis=0; axis<3; ++axis) difference_direction[axis]+=(center<2 ? 1 : -1)*geometry.product_scales[center]*motion[3*center+axis];
   Jet<12> result{};
 """
-        + ("  Jet<3> separation{};\n" if backend == "cuda" and output == "full" else "")
-        + r"""  for (unsigned first=0; first<=axis_orders[0] && first<=max_axis_order; ++first)
-    for (unsigned second=0; second<=axis_orders[1] && second<=max_axis_order; ++second)
-      for (unsigned third=0; third<=axis_orders[2] && third<=max_axis_order; ++third) {
-"""
-        + (
-            r"""        if constexpr (full_eri_sp) {
-          const auto state=coulomb_state<sp_degree>(first,second,third,geometry,difference_direction);
-          accumulate_axis_product(result,separation,coefficients[first],
-              coefficients[axis_offsets[1]+second],coefficients[axis_offsets[2]+third],state,axis_orders);
-          continue;
-        }
-"""
-            if backend == "cuda" and output == "full"
-            else ""
-        )
-        + r"""
-        const unsigned selected[3]={first,second,third};
-        Jet<12> axes[3]{};
-        for (unsigned axis=0; axis<3; ++axis) {
-          const auto& coefficient=coefficients[axis_offsets[axis]+selected[axis]];
-          axes[axis].value=coefficient.value; axes[axis].directional=coefficient.directional;
-          if constexpr (emit_gradient) for (unsigned center=0; center<4; ++center) { axes[axis].gradient[3*center+axis]=coefficient.gradient[center]; axes[axis].jvp[3*center+axis]=coefficient.jvp[center]; }
-        }
-        const auto state=coulomb_state<max_axis_order>(first,second,third,geometry,difference_direction);
-        Jet<12> coulomb{}; coulomb.value=state.value; coulomb.directional=state.directional;
-        if constexpr (emit_gradient) for (unsigned center=0; center<4; ++center)
-          for (unsigned axis=0; axis<3; ++axis) {
-            const double scale=(center<2 ? 1 : -1)*geometry.product_scales[center];
-            coulomb.gradient[3*center+axis]=scale*state.gradient[axis]; coulomb.jvp[3*center+axis]=scale*state.jvp[axis];
-          }
-        const auto term=multiply(multiply(multiply(axes[0],axes[1]),axes[2]),coulomb);
-        result.value+=term.value; result.directional+=term.directional;
-        if constexpr (emit_gradient) for (unsigned index=0; index<12; ++index) { result.gradient[index]+=term.gradient[index]; result.jvp[index]+=term.jvp[index]; }
-      }
-"""
-        + (
-            r"""  if constexpr (full_eri_sp) for (unsigned center=0; center<4; ++center) {
-    const double scale=(center<2 ? 1 : -1)*geometry.product_scales[center];
-    for (unsigned axis=0; axis<3; ++axis) {
-      result.gradient[3*center+axis]+=scale*separation.gradient[axis];
-      result.jvp[3*center+axis]+=scale*separation.jvp[axis];
-    }
-  }
-"""
-            if backend == "cuda" and output == "full"
-            else ""
-        )
+        + axis_loop_code
         + r"""  result=multiply(gaussian_prefactor(geometry,motion),result);
-  output[0]=result.value;
 """
-        + (
-            "  constexpr unsigned output_size=1;\n"
-            if output == "value"
-            else r"""  constexpr unsigned derivative_blocks=emit_jvp ? 2 : 1;
-  const unsigned output_size=emit_gradient ? 1+3*centers*derivative_blocks : 2;
-  for (unsigned index=1; index<output_size; ++index) output[index]=0;
-  if constexpr (!emit_gradient) output[1]=result.directional;
-  if constexpr (emit_gradient) for (unsigned center=0; center<4; ++center)
-    for (unsigned axis=0; axis<3; ++axis) {
-      output[1+3*incidence[center]+axis]+=result.gradient[3*center+axis];
-      if constexpr (emit_jvp) output[1+3*centers+3*incidence[center]+axis]+=result.jvp[3*center+axis];
-    }
-"""
-        )
+        + pack_output_code
         + r"""  for (unsigned index=0; index<output_size; ++index) if (!std::isfinite(output[index])) return false;
   return true;
 }
-}  // namespace generativeqc::scf::factorized_second
+}  // namespace generativeqc::scf::"""
+        + namespace
+        + r"""
 #undef GQC_FACTOR_FUNCTION
 #undef GQC_FACTOR_PRODUCT_FUNCTION
 """
@@ -1059,7 +1240,10 @@ def emit_factorized_resident() -> str:
     """
     return (
         '#include "dft/factorized_hessian_radial_pair.hpp"\n'
-        + emit_factorized_second(backend="cuda")
+        + emit_factorized_second(backend="cuda", output="full", namespace="factorized_second")
+        + emit_factorized_second(
+            backend="cuda", output="directional", namespace="factorized_directional"
+        )
         + r"""
 #include "dft/factorized_hessian_integral.hpp"
 #include "dft/factorized_hessian_radial_pair.hpp"
@@ -1072,7 +1256,7 @@ struct FactorizedSelection {
   double omega;
 };
 template<unsigned sp_degree, bool paired=false, bool Prepared=false, bool Indexed=false,
-    unsigned FixedFamily=0>
+    unsigned FixedFamily=0, int FixedRadial=-1>
 __global__ void factorized_integral_kernel(FactorizedSelection selection, const double* records,
     size_t count, const long long* atoms, const double* molecular_direction,
     double* output, int* status, const FactorizedIntegralBatch* batches, long long frozen_atom,
@@ -1138,7 +1322,7 @@ __global__ void factorized_integral_kernel(FactorizedSelection selection, const 
         valid=generativeqc::scf::factorized_second::prepared_low_degree<sp_degree>(
             *geometry,angular,component,direction,values);
       } else {
-        valid=generativeqc::scf::factorized_second::primitive<sp_degree,Prepared,FixedFamily>(selection.family,selection.radial,
+        valid=generativeqc::scf::factorized_second::primitive<sp_degree,Prepared,FixedFamily,FixedRadial>(selection.family,selection.radial,
             angular,component,record,direction,values,selection.omega,geometry);
       }
       for (unsigned index=0; index<outputs; ++index) terms[threadIdx.x][index]=scale*values[index];
@@ -1180,29 +1364,331 @@ __global__ void factorized_integral_kernel(FactorizedSelection selection, const 
     output[blockIdx.x*outputs+threadIdx.x]=result;
   }
 }
+
+// Compute primitive Gaussian geometry and Boys/ERF moments once per primitive
+// and reuse them across all selected components of a DF shell-group tile.
+template<unsigned sp_degree, unsigned FixedFamily, int FixedRadial>
+__global__ void factorized_df_fused_kernel(FactorizedSelection selection,
+    const FactorizedIntegralBatch* batches, const double* molecular_direction, int* status) {
+  static_assert(FixedFamily==1 || FixedFamily==2);
+  constexpr unsigned fixed_centers=FixedFamily==1 ? 3 : 2;
+  constexpr unsigned outputs=1+6*fixed_centers;
+  const auto& batch=batches[blockIdx.x];
+  const double* records=batch.records;
+  const size_t count=batch.count;
+  const long long* atoms=batch.atoms;
+  double* output=batch.output;
+  const double* coordinates=batch.coordinates;
+  if (!count) {
+    for (unsigned c=0; c<selection.component_count; ++c)
+      if (threadIdx.x<outputs) output[c*outputs+threadIdx.x]=0.0;
+    return;
+  }
+  __shared__ double terms[32][outputs];
+  double direction[12]{};
+  for (unsigned center=0; center<fixed_centers; ++center)
+    for (unsigned axis=0; axis<3; ++axis)
+      direction[3*center+axis]=molecular_direction[3*atoms[center]+axis];
+  for (size_t begin=0; begin<count;) {
+    const size_t active=count-begin<32 ? count-begin : 32;
+    bool valid=true;
+    double scale=0.0;
+    generativeqc::scf::factorized_second::Geometry geometry{};
+    generativeqc::scf::factorized_second::Jet<12> prefactor{};
+    double difference_direction[3]{}, motion[12]{};
+    unsigned orders[4]{}, incidence[4]{}, centers=fixed_centers;
+    if (threadIdx.x<active) {
+      double expanded[17];
+      const double* record=records+(begin+threadIdx.x)*(coordinates ? fixed_centers+1 : selection.stride);
+      scale=record[coordinates ? fixed_centers : selection.stride-1];
+      if (coordinates) {
+        for (unsigned center=0; center<fixed_centers; ++center) {
+          expanded[center]=record[center];
+          for (unsigned axis=0; axis<3; ++axis)
+            expanded[fixed_centers+3*center+axis]=coordinates[3*atoms[center]+axis];
+        }
+        expanded[selection.stride-1]=record[fixed_centers];
+        record=expanded;
+      }
+      valid=generativeqc::scf::factorized_second::prepare_df_geometry<sp_degree,FixedFamily,FixedRadial>(
+          selection.family,selection.radial,selection.angular,record,direction,selection.omega,
+          geometry,prefactor,difference_direction,motion,orders,incidence,centers);
+    }
+    if (__syncthreads_or(!valid)) {
+      if (threadIdx.x==0) atomicExch(status,1);
+      return;
+    }
+    for (unsigned c=0; c<selection.component_count; ++c) {
+      bool comp_valid=true;
+      if (threadIdx.x<active) {
+        double values[outputs]{};
+        comp_valid=generativeqc::scf::factorized_second::evaluate_prepared_component<sp_degree,FixedFamily>(
+            orders,incidence,centers,geometry,prefactor,difference_direction,motion,
+            selection.components[c],values);
+        for (unsigned index=0; index<outputs; ++index) terms[threadIdx.x][index]=scale*values[index];
+      }
+      if (__syncthreads_or(!comp_valid)) {
+        if (threadIdx.x==0) atomicExch(status,1);
+        return;
+      }
+      if (threadIdx.x<outputs) {
+        double partial=0.0;
+        for (size_t radial=0; radial<active; ++radial) partial+=terms[radial][threadIdx.x];
+        const double total=(begin==0 ? 0.0 : output[c*outputs+threadIdx.x])+partial;
+        if (!std::isfinite(total)) atomicExch(status,2);
+        output[c*outputs+threadIdx.x]=total;
+      }
+      __syncthreads();
+    }
+    begin+=active;
+  }
+}
+
+// Directional-only (first derivative along molecular_direction) DF kernels
+// using the compact 2-double Jet<D> = {value, directional} representation.
+template<unsigned sp_degree, unsigned FixedFamily, int FixedRadial>
+__global__ void factorized_directional_fused_kernel(FactorizedSelection selection,
+    const FactorizedIntegralBatch* batches, const double* molecular_direction, int* status) {
+  static_assert(FixedFamily==1 || FixedFamily==2);
+  constexpr unsigned fixed_centers=FixedFamily==1 ? 3 : 2;
+  const auto& batch=batches[blockIdx.x];
+  const double* records=batch.records;
+  const size_t count=batch.count;
+  const long long* atoms=batch.atoms;
+  double* output=batch.output;
+  const double* coordinates=batch.coordinates;
+  if (!count) {
+    if (threadIdx.x<selection.component_count) output[threadIdx.x]=0.0;
+    return;
+  }
+  __shared__ double terms[32][16];
+  double direction[12]{};
+  for (unsigned center=0; center<fixed_centers; ++center)
+    for (unsigned axis=0; axis<3; ++axis)
+      direction[3*center+axis]=molecular_direction[3*atoms[center]+axis];
+  double acc=0.0;
+  for (size_t begin=0; begin<count;) {
+    const size_t active=count-begin<32 ? count-begin : 32;
+    bool valid=true;
+    if (threadIdx.x<active) {
+      double expanded[17];
+      const double* record=records+(begin+threadIdx.x)*(coordinates ? fixed_centers+1 : selection.stride);
+      const double scale=record[coordinates ? fixed_centers : selection.stride-1];
+      if (coordinates) {
+        for (unsigned center=0; center<fixed_centers; ++center) {
+          expanded[center]=record[center];
+          for (unsigned axis=0; axis<3; ++axis)
+            expanded[fixed_centers+3*center+axis]=coordinates[3*atoms[center]+axis];
+        }
+        expanded[selection.stride-1]=record[fixed_centers];
+        record=expanded;
+      }
+      generativeqc::scf::factorized_directional::Geometry geometry{};
+      generativeqc::scf::factorized_directional::Jet<12> prefactor{};
+      double difference_direction[3]{}, motion[12]{};
+      unsigned orders[4]{}, incidence[4]{}, centers=fixed_centers;
+      valid=generativeqc::scf::factorized_directional::prepare_df_geometry<sp_degree,FixedFamily,FixedRadial>(
+          selection.family,selection.radial,selection.angular,record,direction,selection.omega,
+          geometry,prefactor,difference_direction,motion,orders,incidence,centers);
+      if (valid) {
+        for (unsigned c=0; c<selection.component_count; ++c) {
+          double values[2]{};
+          if (!generativeqc::scf::factorized_directional::evaluate_prepared_component<sp_degree,FixedFamily>(
+                  orders,incidence,centers,geometry,prefactor,difference_direction,motion,
+                  selection.components[c],values)) {
+            valid=false;
+            break;
+          }
+          terms[threadIdx.x][c]=scale*values[1];
+        }
+      }
+    }
+    if (__syncthreads_or(!valid)) {
+      if (threadIdx.x==0) atomicExch(status,1);
+      return;
+    }
+    if (threadIdx.x<selection.component_count)
+      for (size_t radial=0; radial<active; ++radial) acc+=terms[radial][threadIdx.x];
+    __syncthreads();
+    begin+=active;
+  }
+  if (threadIdx.x<selection.component_count) {
+    if (!std::isfinite(acc)) atomicExch(status,2);
+    output[threadIdx.x]=acc;
+  }
+}
+
+template<unsigned sp_degree, unsigned FixedFamily, int FixedRadial>
+__global__ void factorized_directional_single_kernel(FactorizedSelection selection,
+    const FactorizedIntegralBatch* batches, const double* molecular_direction, int* status) {
+  static_assert(FixedFamily==1 || FixedFamily==2);
+  constexpr unsigned fixed_centers=FixedFamily==1 ? 3 : 2;
+  if (blockIdx.x>=selection.component_count) return;
+  const unsigned component=selection.components[blockIdx.x];
+  const auto& batch=batches[blockIdx.y];
+  const double* records=batch.records;
+  const size_t count=batch.count;
+  const long long* atoms=batch.atoms;
+  double* output=batch.output;
+  const double* coordinates=batch.coordinates;
+  __shared__ double terms[32];
+  double direction[12]{};
+  for (unsigned center=0; center<fixed_centers; ++center)
+    for (unsigned axis=0; axis<3; ++axis)
+      direction[3*center+axis]=molecular_direction[3*atoms[center]+axis];
+  double acc=0.0;
+  for (size_t begin=0; begin<count;) {
+    const size_t active=count-begin<32 ? count-begin : 32;
+    bool valid=true;
+    if (threadIdx.x<active) {
+      double expanded[17];
+      const double* record=records+(begin+threadIdx.x)*(coordinates ? fixed_centers+1 : selection.stride);
+      const double scale=record[coordinates ? fixed_centers : selection.stride-1];
+      if (coordinates) {
+        for (unsigned center=0; center<fixed_centers; ++center) {
+          expanded[center]=record[center];
+          for (unsigned axis=0; axis<3; ++axis)
+            expanded[fixed_centers+3*center+axis]=coordinates[3*atoms[center]+axis];
+        }
+        expanded[selection.stride-1]=record[fixed_centers];
+        record=expanded;
+      }
+      double values[2]{};
+      valid=generativeqc::scf::factorized_directional::primitive<sp_degree,false,FixedFamily,FixedRadial>(
+          selection.family,selection.radial,selection.angular,component,record,direction,values,
+          selection.omega,nullptr);
+      terms[threadIdx.x]=scale*values[1];
+    }
+    if (__syncthreads_or(!valid)) {
+      if (threadIdx.x==0) atomicExch(status,1);
+      return;
+    }
+    if (threadIdx.x==0)
+      for (size_t radial=0; radial<active; ++radial) acc+=terms[radial];
+    __syncthreads();
+    begin+=active;
+  }
+  if (threadIdx.x==0) {
+    if (!std::isfinite(acc)) atomicExch(status,2);
+    output[blockIdx.x]=acc;
+  }
+}
+
 // DF uses the same bounded Cartesian jet as Direct, with the explicit
 // unit-Gaussian embedding supplied by the family. One warp folds each radial
 // chunk in the original order; larger contractions simply take more chunks.
-template<unsigned Family>
-void launch_fitted_sp(FactorizedSelection selection, dim3 grid, unsigned degree,
+template<unsigned Family, int Radial>
+void launch_fitted_sp(FactorizedSelection selection, size_t batch_count, unsigned degree,
     const FactorizedIntegralBatch* batches, const double* direction, int* status,
     cudaStream_t stream) {
-#define GQC_FITTED_DEGREE(degree) \
-  case degree: factorized_integral_kernel<degree,false,false,false,Family><<<grid,32,0,stream>>>( \
-      selection,nullptr,0,nullptr,direction,nullptr,status,batches,-1); break
+  const bool fuse=selection.component_count>1 && batch_count>=64;
+  const dim3 grid(selection.component_count,batch_count);
+#define GQC_FITTED_DEGREE(deg) \
+  case deg: \
+    if (fuse) factorized_df_fused_kernel<deg,Family,Radial><<<static_cast<unsigned>(batch_count),32,0,stream>>>( \
+        selection,batches,direction,status); \
+    else factorized_integral_kernel<deg,false,false,false,Family,Radial><<<grid,32,0,stream>>>( \
+        selection,nullptr,0,nullptr,direction,nullptr,status,batches,-1); \
+    break
   switch (degree) {
-    GQC_FITTED_DEGREE(0);
+    case 0:
+      factorized_integral_kernel<0,false,false,false,Family,Radial><<<grid,32,0,stream>>>(
+          selection,nullptr,0,nullptr,direction,nullptr,status,batches,-1);
+      break;
     GQC_FITTED_DEGREE(1);
     GQC_FITTED_DEGREE(2);
     case 3:
-      if constexpr (Family==1)
-        factorized_integral_kernel<3,false,false,false,Family><<<grid,32,0,stream>>>(
+      if constexpr (Family==1) {
+        if (fuse) factorized_df_fused_kernel<3,Family,Radial><<<static_cast<unsigned>(batch_count),32,0,stream>>>(
+            selection,batches,direction,status);
+        else factorized_integral_kernel<3,false,false,false,Family,Radial><<<grid,32,0,stream>>>(
             selection,nullptr,0,nullptr,direction,nullptr,status,batches,-1);
+      }
       break;
   }
 #undef GQC_FITTED_DEGREE
 }
+
+template<unsigned Family>
+void launch_fitted_general(FactorizedSelection selection, size_t batch_count,
+    const FactorizedIntegralBatch* batches, const double* direction, int* status,
+    cudaStream_t stream) {
+  if (selection.component_count>1 && batch_count>=64) {
+    factorized_df_fused_kernel<5,Family,-1><<<static_cast<unsigned>(batch_count),32,0,stream>>>(
+        selection,batches,direction,status);
+  } else {
+    const dim3 grid(selection.component_count,batch_count);
+    factorized_integral_kernel<5,false,false,false,Family,-1><<<grid,32,0,stream>>>(
+        selection,nullptr,0,nullptr,direction,nullptr,status,batches,-1);
+  }
+}
+
+template<unsigned Family>
+void launch_fitted_directional(FactorizedSelection selection, size_t batch_count, bool sp_only,
+    unsigned degree, const FactorizedIntegralBatch* batches, const double* direction, int* status,
+    cudaStream_t stream) {
+  const bool fuse=selection.component_count>1 && batch_count>=32;
+  const dim3 grid(selection.component_count,batch_count);
+#define GQC_DIR_LAUNCH(deg, rad) \
+  if (fuse) factorized_directional_fused_kernel<deg,Family,rad><<<static_cast<unsigned>(batch_count),32,0,stream>>>( \
+      selection,batches,direction,status); \
+  else factorized_directional_single_kernel<deg,Family,rad><<<grid,32,0,stream>>>( \
+      selection,batches,direction,status)
+  if (sp_only) {
+    if (selection.radial==0) {
+      switch (degree) {
+        case 0: factorized_directional_single_kernel<0,Family,0><<<grid,32,0,stream>>>(selection,batches,direction,status); break;
+        case 1: GQC_DIR_LAUNCH(1, 0); break;
+        case 2: GQC_DIR_LAUNCH(2, 0); break;
+        case 3: if constexpr (Family==1) { GQC_DIR_LAUNCH(3, 0); } break;
+      }
+    } else {
+      switch (degree) {
+        case 0: factorized_directional_single_kernel<0,Family,1><<<grid,32,0,stream>>>(selection,batches,direction,status); break;
+        case 1: GQC_DIR_LAUNCH(1, 1); break;
+        case 2: GQC_DIR_LAUNCH(2, 1); break;
+        case 3: if constexpr (Family==1) { GQC_DIR_LAUNCH(3, 1); } break;
+      }
+    }
+  } else {
+    GQC_DIR_LAUNCH(5, -1);
+  }
+#undef GQC_DIR_LAUNCH
+}
 }  // namespace
+int launch_factorized_df_directional(unsigned family, unsigned radial, double omega,
+    const unsigned* angular, const std::uint32_t* components, size_t component_count,
+    const FactorizedIntegralBatch* batches, size_t batch_count, const double* direction,
+    int* status, cudaStream_t stream) noexcept {
+  if ((family!=1 && family!=2) || (radial!=0 && radial!=1) || !angular || !components ||
+      (radial==0 ? omega!=0 : !std::isfinite(omega) || omega<=0) ||
+      !component_count || component_count>16 || !batches || !batch_count || batch_count>65535 ||
+      !direction || !status) return static_cast<int>(cudaErrorInvalidValue);
+  FactorizedSelection selection{};
+  selection.family=family; selection.radial=radial; selection.omega=omega;
+  selection.centers=family==1 ? 3 : 2;
+  selection.stride=4*selection.centers+1;
+  selection.component_count=static_cast<unsigned>(component_count);
+  size_t size=1;
+  bool sp_only=true;
+  unsigned degree=0;
+  for (unsigned center=0; center<selection.centers; ++center) {
+    if (angular[center]>(family==2 || center==2 ? 4u : 3u))
+      return static_cast<int>(cudaErrorInvalidValue);
+    selection.angular[center]=angular[center];
+    sp_only=sp_only && angular[center]<=1;
+    degree+=angular[center];
+    size*=(angular[center]+1)*(angular[center]+2)/2;
+  }
+  for (size_t index=0; index<component_count; ++index) {
+    if (components[index]>=size || (index && components[index]<=components[index-1]))
+      return static_cast<int>(cudaErrorInvalidValue);
+    selection.components[index]=components[index];
+  }
+  if (family==1) launch_fitted_directional<1>(selection,batch_count,sp_only,degree,batches,direction,status,stream);
+  else launch_fitted_directional<2>(selection,batch_count,sp_only,degree,batches,direction,status,stream);
+  return static_cast<int>(cudaGetLastError());
+}
 int launch_factorized_integral(unsigned family, unsigned radial, double omega, const unsigned* angular,
     const std::uint32_t* components, size_t component_count, const double* records, size_t count,
     const long long* atoms, const double* direction, double* output, int* status,
@@ -1220,13 +1706,13 @@ int launch_factorized_integral(unsigned family, unsigned radial, double omega, c
   selection.stride=4*selection.centers+1;
   selection.component_count=static_cast<unsigned>(component_count);
   size_t size=1;
-  bool full_eri_sp=radial==0;
+  bool sp_only=true;
   unsigned degree=0;
   for (unsigned center=0; center<selection.centers; ++center) {
     if (angular[center]>(family && (family==2 || center==2) ? 4u : 3u))
       return static_cast<int>(cudaErrorInvalidValue);
     selection.angular[center]=angular[center];
-    full_eri_sp=full_eri_sp && angular[center]<=1;
+    sp_only=sp_only && angular[center]<=1;
     degree+=angular[center];
     size*=(angular[center]+1)*(angular[center]+2)/2;
   }
@@ -1237,12 +1723,23 @@ int launch_factorized_integral(unsigned family, unsigned radial, double omega, c
       return static_cast<int>(cudaErrorInvalidValue);
     selection.components[index]=components[index];
   }
-  const dim3 grid(selection.component_count,batch_count);
-  if (full_eri_sp && family && batches) {
-    if (family==1) launch_fitted_sp<1>(selection,grid,degree,batches,direction,status,stream);
-    else launch_fitted_sp<2>(selection,grid,degree,batches,direction,status,stream);
+  if (family && batches) {
+    if (sp_only) {
+      if (family==1) {
+        if (radial==0) launch_fitted_sp<1,0>(selection,batch_count,degree,batches,direction,status,stream);
+        else launch_fitted_sp<1,1>(selection,batch_count,degree,batches,direction,status,stream);
+      } else {
+        if (radial==0) launch_fitted_sp<2,0>(selection,batch_count,degree,batches,direction,status,stream);
+        else launch_fitted_sp<2,1>(selection,batch_count,degree,batches,direction,status,stream);
+      }
+    } else {
+      if (family==1) launch_fitted_general<1>(selection,batch_count,batches,direction,status,stream);
+      else launch_fitted_general<2>(selection,batch_count,batches,direction,status,stream);
+    }
     return static_cast<int>(cudaGetLastError());
   }
+  const dim3 grid(selection.component_count,batch_count);
+  const bool full_eri_sp=radial==0 && sp_only;
   switch (full_eri_sp && !family ? degree : 5) {
 #define GQC_LAUNCH_DEGREE(degree) \
     case degree: factorized_integral_kernel<degree><<<grid,64,0,stream>>>( \

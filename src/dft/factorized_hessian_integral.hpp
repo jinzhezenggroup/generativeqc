@@ -62,6 +62,16 @@ int launch_factorized_integral(unsigned family, unsigned radial, double omega,
                                const FactorizedIntegralBatch* batches = nullptr,
                                std::size_t batch_count = 1, long long frozen_atom = -1) noexcept;
 
+/** Directional-only (first derivative along molecular direction) DF launch.
+ * Emits one double per component into each batch.output[0..component_count-1],
+ * avoiding unused gradient/JVP jets during direction-only value passes. */
+int launch_factorized_df_directional(unsigned family, unsigned radial, double omega,
+                                     const unsigned* angular, const std::uint32_t* components,
+                                     std::size_t component_count,
+                                     const FactorizedIntegralBatch* batches,
+                                     std::size_t batch_count, const double* direction, int* status,
+                                     cudaStream_t stream) noexcept;
+
 /** Distinct constant selectors retain the established context-free leaf ABI.
  * Host-only metadata units instantiate these small forwarders instead of
  * compiling the same high-angular CUDA derivative algebra for every tile.
