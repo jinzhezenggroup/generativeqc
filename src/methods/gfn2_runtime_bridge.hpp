@@ -76,6 +76,7 @@ struct Gfn2RuntimeRequest {
   unsigned multiplicity = 1u;
   bool compute_forces = false;
   bool compute_atomic_charges = false;
+  bool compute_point_charge_forces = false;
   bool compute_orbitals = false;
   Gfn2SccStartMode scc_start_mode = Gfn2SccStartMode::kFresh;
   bool update_warm_state = true;
@@ -86,6 +87,9 @@ struct Gfn2RuntimeRequest {
   double charge_tolerance = 0.0;
   core::PeriodicBoundary periodic{};
   bool compute_stress = false;
+  const core::ExternalElectrostatics* external_electrostatics = nullptr;
+  // GFN2 hydrogen chemical hardness (Hartree); matches libxTB mmhardness=0 convention.
+  double point_charge_hardness = 0.405771;
 };
 
 struct Gfn2RuntimeResult {
@@ -95,6 +99,7 @@ struct Gfn2RuntimeResult {
   std::vector<double> forces;
   std::optional<std::array<double, 9>> stress;
   std::vector<double> atomic_charges;
+  std::vector<double> point_charge_forces;
   std::optional<Gfn2RuntimeOrbitals> orbitals;
   std::optional<Gfn2PeriodicEnergyDiagnostic> periodic_energy_diagnostic;
   unsigned iterations = 0u;

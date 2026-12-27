@@ -1817,13 +1817,23 @@ struct NumericalRefreshState {
   Gfn2ElectricFieldDevicePotentialView field_potential_view{};
 
   double* host_positions = nullptr;
+  double* host_point_positions = nullptr;
+  double* host_point_values = nullptr;
+  double* host_point_gammas = nullptr;
+  double* host_periodic_shifts = nullptr;
+  double* host_periodic_response = nullptr;
 
   /*
-   * Host position submissions first copy synchronously into this pinned image.
-   * The device staging leaf is then populated asynchronously, so queued CUDA
+   * Host submissions first copy synchronously into these pinned images.
+   * The device staging leaves are then populated asynchronously, so queued CUDA
    * work never retains a caller-owned host pointer after return.
    */
   double* owned_host_positions = nullptr;
+  double* owned_host_point_positions = nullptr;
+  double* owned_host_point_values = nullptr;
+  double* owned_host_point_gammas = nullptr;
+  double* owned_host_periodic_shifts = nullptr;
+  double* owned_host_periodic_response = nullptr;
 
   bool host_staging_poisoned = false;
 
@@ -2590,6 +2600,11 @@ struct Gfn2CudaExecutionCache::Impl {
       std::size_t candidate_periodic_shifts = 0u;
       std::size_t candidate_periodic_response = 0u;
       std::size_t host_positions = 0u;
+      std::size_t host_point_positions = 0u;
+      std::size_t host_point_values = 0u;
+      std::size_t host_point_gammas = 0u;
+      std::size_t host_periodic_shifts = 0u;
+      std::size_t host_periodic_response = 0u;
       std::size_t requested = 0u;
       std::size_t eligible = 0u;
       std::size_t committed_generations = 0u;
@@ -2685,6 +2700,11 @@ struct Gfn2CudaExecutionCache::Impl {
 
     struct HostStagingOffsets {
       std::size_t positions = 0u;
+      std::size_t point_positions = 0u;
+      std::size_t point_values = 0u;
+      std::size_t point_gammas = 0u;
+      std::size_t periodic_shifts = 0u;
+      std::size_t periodic_response = 0u;
     } host_offset;
 
     ArenaLayout layout;
@@ -2719,7 +2739,9 @@ struct Gfn2CudaExecutionCache::Impl {
     append_numerical(offset.candidate_positions, offset.candidate_point_positions,
                      offset.candidate_point_values, offset.candidate_point_gammas,
                      offset.candidate_periodic_shifts, offset.candidate_periodic_response);
-    offset.host_positions = layout.append<double>(coordinates);
+    append_numerical(offset.host_positions, offset.host_point_positions, offset.host_point_values,
+                     offset.host_point_gammas, offset.host_periodic_shifts,
+                     offset.host_periodic_response);
     offset.committed_field_attached = layout.append<std::uint8_t>(batch);
     offset.committed_field_vectors = layout.append<double>(3 * batch);
     offset.candidate_field_attached = layout.append<std::uint8_t>(batch);
@@ -2839,6 +2861,12 @@ struct Gfn2CudaExecutionCache::Impl {
 
     ArenaLayout host_layout;
     host_offset.positions = host_layout.append<double>(coordinates);
+    host_offset.point_positions = host_layout.append<double>(point_coordinates);
+    host_offset.point_values = host_layout.append<double>(points);
+    host_offset.point_gammas = host_layout.append<double>(points);
+    host_offset.periodic_shifts = host_layout.append<double>(candidate.host.periodic_enabled ? atoms : 0);
+    host_offset.periodic_response =
+        host_layout.append<double>(candidate.host.periodic_enabled ? response : 0);
     if (!host_layout.valid()) {
       error = "numerical host-staging arena layout overflows size_t";
       return GENERATIVEQC_XTB_STATUS_ALLOCATION_FAILED;
@@ -2936,8 +2964,28 @@ struct Gfn2CudaExecutionCache::Impl {
     auto& numerical = candidate.numerical;
     numerical = {};
     numerical.host_positions = arena_pointer<double>(arena, offset.host_positions);
+    numerical.host_point_positions =
+        arena_pointer_if<double>(arena, offset.host_point_positions, point_coordinates);
+    numerical.host_point_values =
+        arena_pointer_if<double>(arena, offset.host_point_values, points);
+    numerical.host_point_gammas =
+        arena_pointer_if<double>(arena, offset.host_point_gammas, points);
+    numerical.host_periodic_shifts = arena_pointer_if<double>(
+        arena, offset.host_periodic_shifts, candidate.host.periodic_enabled ? atoms : 0);
+    numerical.host_periodic_response = arena_pointer_if<double>(
+        arena, offset.host_periodic_response, candidate.host.periodic_enabled ? response : 0);
     void* const host_arena = candidate.numerical_host_staging_arena.get();
     numerical.owned_host_positions = arena_pointer<double>(host_arena, host_offset.positions);
+    numerical.owned_host_point_positions =
+        arena_pointer_if<double>(host_arena, host_offset.point_positions, point_coordinates);
+    numerical.owned_host_point_values =
+        arena_pointer_if<double>(host_arena, host_offset.point_values, points);
+    numerical.owned_host_point_gammas =
+        arena_pointer_if<double>(host_arena, host_offset.point_gammas, points);
+    numerical.owned_host_periodic_shifts = arena_pointer_if<double>(
+        host_arena, host_offset.periodic_shifts, candidate.host.periodic_enabled ? atoms : 0);
+    numerical.owned_host_periodic_response = arena_pointer_if<double>(
+        host_arena, host_offset.periodic_response, candidate.host.periodic_enabled ? response : 0);
     auto& binding = numerical.preprocessing;
     binding = {};
     binding.plan.abi_version = kGfn2PreprocessingAbiVersion;
@@ -5751,7 +5799,7 @@ struct Gfn2CudaExecutionCache::Impl {
   }
 
   generativeqc_xtb_status_t stage_numerical_ingress_locked(
-      Prepared& current, const generativeqc_xtb_const_buffer_t& positions, bool& host_upload_enqueued,
+      Prepared& current, const generativeqc_xtb_batch_t& batch, bool& host_upload_enqueued,
       std::string& error) {
     host_upload_enqueued = false;
     if (!current.numerical.ready) {
@@ -5772,24 +5820,64 @@ struct Gfn2CudaExecutionCache::Impl {
       return GENERATIVEQC_XTB_STATUS_BACKEND_UNAVAILABLE;
     }
 
-    std::size_t position_bytes = 0u;
-    if (!checked_bytes(device.total_atoms * 3, sizeof(double), position_bytes)) {
-      error = "CUDA GFN2 position extent overflows size_t";
-      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
-    }
-    const bool supported_space = positions.memory_space == GENERATIVEQC_XTB_MEMORY_HOST ||
-                                 positions.memory_space == GENERATIVEQC_XTB_MEMORY_CUDA_DEVICE;
-    if (positions.reserved != 0u || positions.data == nullptr ||
-        positions.size_bytes < position_bytes || !supported_space) {
-      error = "positions is not a sufficiently large host/CUDA buffer";
-      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    struct StagedDoubleInput {
+      const char* name;
+      generativeqc_xtb_const_buffer_t buffer;
+      std::int64_t elements;
+      double* host_dst;
+      double* dev_dst;
+      const double** out_src;
+      std::size_t bytes = 0u;
+      bool is_host = false;
+    };
+    NumericalRefreshDeviceSources sources{};
+    const bool has_points = device.total_point_charges > 0;
+    const bool has_periodic = device.periodic_enabled != 0u;
+    std::array<StagedDoubleInput, 6> inputs{{
+        {"positions", batch.positions, device.total_atoms * 3, numerical.owned_host_positions,
+         numerical.host_positions, &sources.positions},
+        {"point_charge_positions", batch.point_charge_positions,
+         has_points ? device.total_point_charges * 3 : 0, numerical.owned_host_point_positions,
+         numerical.host_point_positions, &sources.point_positions},
+        {"point_charge_values", batch.point_charge_values,
+         has_points ? device.total_point_charges : 0, numerical.owned_host_point_values,
+         numerical.host_point_values, &sources.point_values},
+        {"point_charge_gammas", batch.point_charge_gammas,
+         has_points ? device.total_point_charges : 0, numerical.owned_host_point_gammas,
+         numerical.host_point_gammas, &sources.point_gammas},
+        {"atomic_potential_shifts", batch.atomic_potential_shifts,
+         has_periodic ? device.total_atoms : 0, numerical.owned_host_periodic_shifts,
+         numerical.host_periodic_shifts, &sources.periodic_shifts},
+        {"charge_response_matrix", batch.charge_response_matrix,
+         has_periodic ? device.total_response_elements : 0, numerical.owned_host_periodic_response,
+         numerical.host_periodic_response, &sources.periodic_response},
+    }};
+
+    bool uses_host_staging = false;
+    for (auto& inp : inputs) {
+      if (inp.elements == 0) continue;
+      if (!checked_bytes(inp.elements, sizeof(double), inp.bytes)) {
+        error = std::string("CUDA GFN2 ") + inp.name + " extent overflows size_t";
+        return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+      }
+      const bool supported_space = inp.buffer.memory_space == GENERATIVEQC_XTB_MEMORY_HOST ||
+                                   inp.buffer.memory_space == GENERATIVEQC_XTB_MEMORY_CUDA_DEVICE;
+      if (inp.buffer.reserved != 0u || inp.buffer.data == nullptr ||
+          inp.buffer.size_bytes < inp.bytes || !supported_space) {
+        error = std::string(inp.name) + " is not a sufficiently large host/CUDA buffer";
+        return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+      }
+      inp.is_host = inp.buffer.memory_space == GENERATIVEQC_XTB_MEMORY_HOST;
+      if (inp.is_host) uses_host_staging = true;
     }
 
-    const bool uses_host_staging = positions.memory_space == GENERATIVEQC_XTB_MEMORY_HOST;
     if (uses_host_staging) {
-      if (numerical.host_positions == nullptr || numerical.owned_host_positions == nullptr) {
-        error = "positions has no runtime host-staging projection";
-        return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+      for (const auto& inp : inputs) {
+        if (inp.elements > 0 && inp.is_host &&
+            (inp.dev_dst == nullptr || inp.host_dst == nullptr)) {
+          error = std::string(inp.name) + " has no runtime host-staging projection";
+          return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+        }
       }
       cudaStreamCaptureStatus capture_status = cudaStreamCaptureStatusNone;
       cuda_status = cudaStreamIsCapturing(stream, &capture_status);
@@ -5809,7 +5897,11 @@ struct Gfn2CudaExecutionCache::Impl {
         error = "a previous CUDA numerical host upload is still in flight";
         return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
       }
-      std::memcpy(numerical.owned_host_positions, positions.data, position_bytes);
+      for (const auto& inp : inputs) {
+        if (inp.elements > 0 && inp.is_host) {
+          std::memcpy(inp.host_dst, inp.buffer.data, inp.bytes);
+        }
+      }
     }
 
     const auto seal_host_uploads = [&]() -> cudaError_t {
@@ -5838,23 +5930,25 @@ struct Gfn2CudaExecutionCache::Impl {
       return completion_status;
     };
 
-    NumericalRefreshDeviceSources sources{};
-    if (uses_host_staging) {
-      cuda_status = cudaMemcpyAsync(numerical.host_positions, numerical.owned_host_positions,
-                                    position_bytes, cudaMemcpyHostToDevice, stream);
-      if (cuda_status != cudaSuccess) {
-        const cudaError_t completion_status = seal_host_uploads();
-        error = cuda_error_message("positions", cuda_status);
-        if (completion_status != cudaSuccess) {
-          error += "; host-upload completion enqueue also failed";
+    for (const auto& inp : inputs) {
+      if (inp.elements == 0) continue;
+      if (inp.is_host) {
+        cuda_status =
+            cudaMemcpyAsync(inp.dev_dst, inp.host_dst, inp.bytes, cudaMemcpyHostToDevice, stream);
+        if (cuda_status != cudaSuccess) {
+          const cudaError_t completion_status = seal_host_uploads();
+          error = cuda_error_message(inp.name, cuda_status);
+          if (completion_status != cudaSuccess) {
+            error += "; host-upload completion enqueue also failed";
+          }
+          return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
         }
-        return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+        host_upload_enqueued = true;
+        current.submitted = true;
+        *inp.out_src = inp.dev_dst;
+      } else {
+        *inp.out_src = static_cast<const double*>(inp.buffer.data);
       }
-      host_upload_enqueued = true;
-      current.submitted = true;
-      sources.positions = numerical.host_positions;
-    } else {
-      sources.positions = static_cast<const double*>(positions.data);
     }
 
     std::size_t mask_bytes = 0u;
@@ -6195,11 +6289,11 @@ struct Gfn2CudaExecutionCache::Impl {
   }
 
   generativeqc_xtb_status_t refresh_numerical_locked(Prepared& current,
-                                               const generativeqc_xtb_const_buffer_t& positions,
+                                               const generativeqc_xtb_batch_t& batch,
                                                std::string& error) {
     bool host_upload_enqueued = false;
     generativeqc_xtb_status_t status =
-        stage_numerical_ingress_locked(current, positions, host_upload_enqueued, error);
+        stage_numerical_ingress_locked(current, batch, host_upload_enqueued, error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
     status = execute_numerical_body_locked(current, stream, error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
@@ -7270,7 +7364,7 @@ generativeqc_xtb_status_t execute_restricted_gfn2_cuda_impl(
     }
 
     const bool prior_warm_checkpoint_ready = working->inference.warm_checkpoint_ready;
-    status = implementation.refresh_numerical_locked(*working, batch.positions, error);
+    status = implementation.refresh_numerical_locked(*working, batch, error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return fail_working_transaction(status);
     status = implementation.execute_inference_locked(*working, apply_mask, update_mask, error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return fail_working_transaction(status);

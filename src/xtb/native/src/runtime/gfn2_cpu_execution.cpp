@@ -30,10 +30,12 @@
 #include "model/gfn2/eigensolver.hpp"
 #include "model/gfn2/es2.hpp"
 #include "model/gfn2/es3.hpp"
+#include "model/gfn2/external_point_charges.hpp"
 #include "model/gfn2/force.hpp"
 #include "model/gfn2/h0.hpp"
 #include "model/gfn2/integrals.hpp"
 #include "model/gfn2/mulliken.hpp"
+#include "model/gfn2/periodic_embedding.hpp"
 #include "model/gfn2/repulsion.hpp"
 #include "model/gfn2/scc_driver.hpp"
 #include "model/gfn2/scc_mixer.hpp"
@@ -145,34 +147,75 @@ void publish_to_c_buffer(const std::vector<T>& source, generativeqc_xtb_buffer_t
 struct HostRequest {
   std::int64_t batch_size = 0;
   std::int64_t total_atoms = 0;
+  std::int64_t total_point_charges = 0;
+  std::int64_t total_charge_response_elements = 0;
   std::vector<std::int64_t> atom_offsets;
   std::vector<std::int32_t> atomic_numbers;
   std::vector<double> positions;
   std::vector<double> molecular_charges;
   std::vector<std::int32_t> unpaired_electrons;
   std::vector<std::int32_t> spin_channels;
+  std::vector<std::int64_t> point_charge_offsets;
+  std::vector<double> point_charge_positions;
+  std::vector<double> point_charge_values;
+  std::vector<double> point_charge_gammas;
+  bool shifts_enabled = false;
+  bool response_enabled = false;
+  std::vector<double> atomic_potential_shifts;
+  std::vector<std::int64_t> charge_response_offsets;
+  std::vector<double> charge_response_matrix;
 };
 
 void stage_request(const generativeqc_xtb_batch_t& batch, HostRequest& request) {
   request.batch_size = batch.batch_size;
   request.total_atoms = batch.total_atoms;
-  copy_from_c_buffer(batch.atom_offsets, static_cast<std::size_t>(batch.batch_size) + 1u,
-                     request.atom_offsets);
-  copy_from_c_buffer(batch.atomic_numbers, static_cast<std::size_t>(batch.total_atoms),
-                     request.atomic_numbers);
-  copy_from_c_buffer(batch.positions, 3u * static_cast<std::size_t>(batch.total_atoms),
-                     request.positions);
-  copy_from_c_buffer(batch.molecular_charges, static_cast<std::size_t>(batch.batch_size),
-                     request.molecular_charges);
-  copy_from_c_buffer(batch.unpaired_electrons, static_cast<std::size_t>(batch.batch_size),
-                     request.unpaired_electrons);
+  request.total_point_charges = batch.total_point_charges;
+  request.total_charge_response_elements = batch.total_charge_response_elements;
+  const auto batch_sz = static_cast<std::size_t>(batch.batch_size);
+  const auto atom_sz = static_cast<std::size_t>(batch.total_atoms);
+  copy_from_c_buffer(batch.atom_offsets, batch_sz + 1u, request.atom_offsets);
+  copy_from_c_buffer(batch.atomic_numbers, atom_sz, request.atomic_numbers);
+  copy_from_c_buffer(batch.positions, 3u * atom_sz, request.positions);
+  copy_from_c_buffer(batch.molecular_charges, batch_sz, request.molecular_charges);
+  copy_from_c_buffer(batch.unpaired_electrons, batch_sz, request.unpaired_electrons);
   const bool spin_channels_present =
       batch.struct_size >= GENERATIVEQC_XTB_BATCH_V2_SIZE && batch.spin_channels.data != nullptr;
   if (spin_channels_present) {
-    copy_from_c_buffer(batch.spin_channels, static_cast<std::size_t>(batch.batch_size),
-                       request.spin_channels);
+    copy_from_c_buffer(batch.spin_channels, batch_sz, request.spin_channels);
   } else {
-    request.spin_channels.assign(static_cast<std::size_t>(batch.batch_size), 1);
+    request.spin_channels.assign(batch_sz, 1);
+  }
+  if (batch.total_point_charges > 0) {
+    const auto pc_sz = static_cast<std::size_t>(batch.total_point_charges);
+    copy_from_c_buffer(batch.point_charge_offsets, batch_sz + 1u, request.point_charge_offsets);
+    copy_from_c_buffer(batch.point_charge_positions, 3u * pc_sz, request.point_charge_positions);
+    copy_from_c_buffer(batch.point_charge_values, pc_sz, request.point_charge_values);
+    copy_from_c_buffer(batch.point_charge_gammas, pc_sz, request.point_charge_gammas);
+  } else {
+    request.point_charge_offsets.assign(batch_sz + 1u, 0);
+    request.point_charge_positions.clear();
+    request.point_charge_values.clear();
+    request.point_charge_gammas.clear();
+  }
+  request.shifts_enabled = batch.atomic_potential_shifts.data != nullptr &&
+                           batch.atomic_potential_shifts.size_bytes != 0u;
+  request.response_enabled = batch.total_charge_response_elements > 0 &&
+                             batch.charge_response_matrix.data != nullptr &&
+                             batch.charge_response_matrix.size_bytes != 0u;
+  if (request.shifts_enabled) {
+    copy_from_c_buffer(batch.atomic_potential_shifts, atom_sz, request.atomic_potential_shifts);
+  } else {
+    request.atomic_potential_shifts.clear();
+  }
+  if (request.response_enabled) {
+    copy_from_c_buffer(batch.charge_response_offsets, batch_sz + 1u,
+                       request.charge_response_offsets);
+    copy_from_c_buffer(batch.charge_response_matrix,
+                       static_cast<std::size_t>(batch.total_charge_response_elements),
+                       request.charge_response_matrix);
+  } else {
+    request.charge_response_offsets.clear();
+    request.charge_response_matrix.clear();
   }
 }
 
@@ -223,6 +266,34 @@ generativeqc_xtb_status_t validate_host_descriptors(
     error = "CPU GFN2 spin_channels host buffer is invalid";
     return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
   }
+  const auto total_points = static_cast<std::size_t>(batch.total_point_charges);
+  if (batch.total_point_charges > 0) {
+    if (total_points > std::numeric_limits<std::size_t>::max() / 3u ||
+        !valid_host_const_buffer(batch.point_charge_offsets, batch_size + 1u,
+                                 sizeof(std::int64_t)) ||
+        !valid_host_const_buffer(batch.point_charge_positions, 3u * total_points,
+                                 sizeof(double)) ||
+        !valid_host_const_buffer(batch.point_charge_values, total_points, sizeof(double)) ||
+        !valid_host_const_buffer(batch.point_charge_gammas, total_points, sizeof(double))) {
+      error = "CPU GFN2 external point-charge input host buffers are invalid";
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+  }
+  if ((batch.atomic_potential_shifts.data != nullptr ||
+       batch.atomic_potential_shifts.size_bytes != 0u) &&
+      !valid_host_const_buffer(batch.atomic_potential_shifts, total_atoms, sizeof(double))) {
+    error = "CPU GFN2 atomic_potential_shifts host buffer is invalid";
+    return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+  }
+  if (batch.total_charge_response_elements > 0) {
+    const auto resp_elems = static_cast<std::size_t>(batch.total_charge_response_elements);
+    if (!valid_host_const_buffer(batch.charge_response_offsets, batch_size + 1u,
+                                 sizeof(std::int64_t)) ||
+        !valid_host_const_buffer(batch.charge_response_matrix, resp_elems, sizeof(double))) {
+      error = "CPU GFN2 charge_response host buffers are invalid";
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+  }
   if (!valid_host_output_buffer(result.scc_iterations, batch_size, sizeof(std::int32_t)) ||
       !valid_host_output_buffer(result.scc_converged, batch_size, sizeof(std::uint8_t)) ||
       !valid_host_output_buffer(result.per_system_status, batch_size, sizeof(std::int32_t)) ||
@@ -231,7 +302,10 @@ generativeqc_xtb_status_t validate_host_descriptors(
       ((options.flags & GENERATIVEQC_XTB_COMPUTE_FORCES) != 0u &&
        !valid_host_output_buffer(result.forces, 3u * total_atoms, sizeof(double))) ||
       ((options.flags & GENERATIVEQC_XTB_COMPUTE_ATOMIC_CHARGES) != 0u &&
-       !valid_host_output_buffer(result.atomic_charges, total_atoms, sizeof(double)))) {
+       !valid_host_output_buffer(result.atomic_charges, total_atoms, sizeof(double))) ||
+      ((options.flags & GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES) != 0u &&
+       total_points > 0u &&
+       !valid_host_output_buffer(result.point_charge_forces, 3u * total_points, sizeof(double)))) {
     error = "CPU GFN2 output host buffers are null, misaligned-space, or too small";
     return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
   }
@@ -273,11 +347,45 @@ generativeqc_xtb_status_t validate_host_numerics(const HostRequest& request,
     error = "positions contain NaN or infinity";
     return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
   }
+  if (request.total_point_charges > 0) {
+    if (request.point_charge_offsets.size() != static_cast<std::size_t>(request.batch_size) + 1u ||
+        request.point_charge_offsets.front() != 0 ||
+        request.point_charge_offsets.back() != request.total_point_charges) {
+      error = "point_charge_offsets must span [0, total_point_charges]";
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+    for (std::size_t system = 0u; system < static_cast<std::size_t>(request.batch_size); ++system) {
+      if (request.point_charge_offsets[system + 1u] < request.point_charge_offsets[system]) {
+        error = "point_charge_offsets must be non-decreasing";
+        return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+      }
+    }
+  }
+  if (request.response_enabled) {
+    if (request.charge_response_offsets.size() !=
+            static_cast<std::size_t>(request.batch_size) + 1u ||
+        request.charge_response_offsets.front() != 0 ||
+        request.charge_response_offsets.back() != request.total_charge_response_elements) {
+      error = "charge_response_offsets must span [0, total_charge_response_elements]";
+      return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+    }
+    for (std::size_t system = 0u; system < static_cast<std::size_t>(request.batch_size); ++system) {
+      const std::int64_t nat = request.atom_offsets[system + 1u] - request.atom_offsets[system];
+      const std::int64_t nmat =
+          request.charge_response_offsets[system + 1u] - request.charge_response_offsets[system];
+      if (nmat != nat * nat) {
+        error = "charge_response_offsets entry must equal n_atoms * n_atoms";
+        return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+      }
+    }
+  }
   return GENERATIVEQC_XTB_STATUS_SUCCESS;
 }
 
 struct SystemKey {
   std::vector<std::int32_t> atomic_numbers;
+  std::int64_t point_count = 0;
+  bool periodic_embedding_enabled = false;
   double molecular_charge = 0.0;
   std::int32_t unpaired_electrons = 0;
   std::int32_t spin_channels = 1;
@@ -291,7 +399,8 @@ struct SystemKey {
   generativeqc_xtb_determinism_t determinism = GENERATIVEQC_XTB_DETERMINISM_DEFAULT;
 
   friend bool operator==(const SystemKey& lhs, const SystemKey& rhs) {
-    return lhs.atomic_numbers == rhs.atomic_numbers &&
+    return lhs.atomic_numbers == rhs.atomic_numbers && lhs.point_count == rhs.point_count &&
+           lhs.periodic_embedding_enabled == rhs.periodic_embedding_enabled &&
            lhs.molecular_charge == rhs.molecular_charge &&
            lhs.unpaired_electrons == rhs.unpaired_electrons &&
            lhs.spin_channels == rhs.spin_channels &&
@@ -336,6 +445,9 @@ void make_system_keys(const HostRequest& request, const generativeqc_xtb_compute
     SystemKey& key = keys[index];
     key.atomic_numbers.assign(request.atomic_numbers.begin() + atom_begin,
                               request.atomic_numbers.begin() + atom_end);
+    key.point_count =
+        request.point_charge_offsets[index + 1u] - request.point_charge_offsets[index];
+    key.periodic_embedding_enabled = request.shifts_enabled || request.response_enabled;
     key.molecular_charge = request.molecular_charges[index];
     key.unpaired_electrons = request.unpaired_electrons[index];
     key.spin_channels = request.spin_channels[index];
@@ -357,6 +469,7 @@ struct SystemOutput {
   double energy = std::numeric_limits<double>::quiet_NaN();
   std::vector<double> forces;
   std::vector<double> atomic_charges;
+  std::vector<double> point_forces;
 
   void reset() noexcept {
     status = GENERATIVEQC_XTB_STATUS_EIGENSOLVER_FAILED;
@@ -365,6 +478,7 @@ struct SystemOutput {
     energy = std::numeric_limits<double>::quiet_NaN();
     forces.clear();
     atomic_charges.clear();
+    point_forces.clear();
   }
 };
 
@@ -394,9 +508,25 @@ struct SystemExecution {
   SpinPolarizationPlan spin;
   D4Plan d4;
   bool d4_enabled = false;
+  ExternalPointChargePlan external_point_charges;
+  bool external_point_charges_enabled = false;
+  std::vector<std::int64_t> point_charge_offsets{0, 0};
+  PeriodicEmbeddingPlan periodic_embedding;
+  bool periodic_embedding_enabled = false;
   SccDriverPlan driver;
 
   std::vector<double> positions;
+  std::vector<double> point_positions;
+  std::vector<double> point_charges;
+  std::vector<double> point_hardnesses;
+  std::vector<double> external_point_charge_shell_potential;
+  std::vector<double> periodic_shifts;
+  std::vector<double> periodic_response;
+  std::vector<double> periodic_atomic_potential;
+  std::vector<double> periodic_potential_scratch;
+  std::vector<double> periodic_energy_scratch;
+  std::vector<generativeqc_xtb_status_t> periodic_status_scratch;
+  std::vector<double> point_force_scratch;
 
   std::vector<double> coordination_numbers;
   std::vector<double> overlap;
@@ -546,8 +676,14 @@ struct SystemExecution {
 
   generativeqc_xtb_status_t build(std::string& error);
   generativeqc_xtb_status_t infer(const CpuLinearAlgebraBackend& backend,
-                                  const double* input_positions, std::uint32_t compute_flags,
-                                  bool warm_requested, bool allow_fallback, bool update_checkpoint,
+                                  const double* input_positions,
+                                  const double* input_point_positions,
+                                  const double* input_point_charges,
+                                  const double* input_point_hardnesses,
+                                  const double* input_periodic_shifts,
+                                  const double* input_periodic_response,
+                                  std::uint32_t compute_flags, bool warm_requested,
+                                  bool allow_fallback, bool update_checkpoint,
                                   bool workspace_reused, bool had_prior_topology,
                                   SystemOutput& output, bool& warm_used, bool& warm_fallback,
                                   Gfn2SccDisposition& disposition, std::string& error);
@@ -610,16 +746,47 @@ generativeqc_xtb_status_t SystemExecution::build(std::string& error) {
     status = make_d4_plan(1, atoms, atom_offsets.data(), key.atomic_numbers.data(), d4, error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
   }
-  status = make_scc_driver_plan(wavefunction_layout, mulliken, es2, es3, aes2, eigensolver, mixer,
-                                d4_enabled ? &d4 : nullptr, nullptr,
-                                static_cast<std::uint64_t>(key.maximum_iterations),
-                                key.electronic_temperature, key.energy_tolerance, driver, error);
+  external_point_charges_enabled = key.point_count > 0;
+  if (external_point_charges_enabled) {
+    point_charge_offsets = {0, key.point_count};
+    status = make_external_point_charge_plan(basis, key.atomic_numbers.data(), key.point_count,
+                                             point_charge_offsets.data(), external_point_charges,
+                                             error);
+    if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+  }
+  periodic_embedding_enabled = key.periodic_embedding_enabled;
+  if (periodic_embedding_enabled) {
+    status = make_periodic_embedding_plan(1, atoms, atom_offsets.data(), periodic_embedding, error);
+    if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+  }
+  status =
+      make_scc_driver_plan(wavefunction_layout, mulliken, es2, es3, aes2, eigensolver, mixer,
+                           d4_enabled ? &d4 : nullptr,
+                           periodic_embedding_enabled ? &periodic_embedding : nullptr,
+                           static_cast<std::uint64_t>(key.maximum_iterations),
+                           key.electronic_temperature, key.energy_tolerance, driver, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
 
   const std::size_t atom_count = static_cast<std::size_t>(atoms);
   const std::size_t shells = static_cast<std::size_t>(basis.total_shells);
   const std::size_t matrix = static_cast<std::size_t>(integrals.total_matrix_elements);
   positions.resize(3u * atom_count);
+  if (external_point_charges_enabled) {
+    const auto pc_count = static_cast<std::size_t>(key.point_count);
+    point_positions.resize(3u * pc_count);
+    point_charges.resize(pc_count);
+    point_hardnesses.resize(pc_count);
+    external_point_charge_shell_potential.resize(shells);
+    point_force_scratch.resize(3u * pc_count);
+  }
+  if (periodic_embedding_enabled) {
+    periodic_shifts.assign(atom_count, 0.0);
+    periodic_response.assign(atom_count * atom_count, 0.0);
+    periodic_atomic_potential.assign(atom_count, 0.0);
+    periodic_potential_scratch.assign(atom_count, 0.0);
+    periodic_energy_scratch.assign(1u, 0.0);
+    periodic_status_scratch.assign(1u, GENERATIVEQC_XTB_STATUS_SUCCESS);
+  }
   coordination_numbers.resize(atom_count);
   overlap.resize(matrix);
   dipole_integrals.resize(3u * matrix);
@@ -738,8 +905,8 @@ generativeqc_xtb_status_t SystemExecution::build(std::string& error) {
       static_cast<std::int64_t>(quadrupole_adjoint.size()),
       coordination_adjoint.data(),
       atoms,
-      nullptr,
-      0,
+      external_point_charges_enabled ? point_force_scratch.data() : nullptr,
+      external_point_charges_enabled ? static_cast<std::int64_t>(point_force_scratch.size()) : 0,
       integral_workspace.data(),
       integral_workspace.size(),
       es2_workspace,
@@ -824,6 +991,22 @@ generativeqc_xtb_status_t SystemExecution::refresh_geometry(const CpuLinearAlgeb
   if (d4_enabled) {
     geometry.d4_cache = d4_cache;
   }
+  if (external_point_charges_enabled) {
+    status = evaluate_external_point_charge_potential_cpu(
+        external_point_charges, positions.data(), point_positions.data(), point_charges.data(),
+        point_hardnesses.data(), external_point_charge_shell_potential.data(), error);
+    if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+    geometry.explicit_point_charge_shell_potential = external_point_charge_shell_potential.data();
+    geometry.explicit_point_charge_shell_elements = basis.total_shells;
+  }
+  if (periodic_embedding_enabled) {
+    geometry.periodic_shifts = periodic_shifts.data();
+    geometry.periodic_shift_elements = static_cast<std::int64_t>(periodic_shifts.size());
+    geometry.periodic_response_matrices = periodic_response.data();
+    geometry.periodic_response_elements = static_cast<std::int64_t>(periodic_response.size());
+    geometry.periodic_embedding_generation = geometry_generation;
+    geometry.periodic_plan_identity = periodic_embedding.identity();
+  }
   geometry.geometry_generation = geometry_generation;
   return GENERATIVEQC_XTB_STATUS_SUCCESS;
 }
@@ -903,6 +1086,34 @@ generativeqc_xtb_status_t SystemExecution::refresh_stationary_potentials(std::st
   for (std::size_t atom = 0; atom < atomic_potential.size(); ++atom) {
     atomic_potential[atom] += d4_atomic_potential[atom];
   }
+  if (periodic_embedding_enabled) {
+    PeriodicEmbeddingView pview{};
+    pview.shifts = periodic_shifts.data();
+    pview.shift_elements = static_cast<std::int64_t>(periodic_shifts.size());
+    pview.response_matrices = periodic_response.data();
+    pview.response_elements = static_cast<std::int64_t>(periodic_response.size());
+    pview.atomic_charges = wavefunction.qat;
+    pview.charge_elements = wavefunction_layout.total_atoms;
+    pview.atomic_potentials = periodic_atomic_potential.data();
+    pview.potential_elements = static_cast<std::int64_t>(periodic_atomic_potential.size());
+    pview.energies = periodic_energy_scratch.data();
+    pview.energy_elements = 1;
+    pview.system_statuses = periodic_status_scratch.data();
+    pview.status_elements = 1;
+    pview.plan_identity = periodic_embedding.identity();
+    PeriodicEmbeddingWorkspace pws{periodic_potential_scratch.data(),
+                                   static_cast<std::int64_t>(periodic_potential_scratch.size()),
+                                   periodic_embedding.identity()};
+    status = evaluate_periodic_embedding_system_cpu(periodic_embedding, 0, pview, pws, error);
+    if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
+    if (periodic_status_scratch[0] != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+      error = "periodic embedding stationary potential evaluation failed";
+      return periodic_status_scratch[0];
+    }
+    for (std::size_t atom = 0; atom < atomic_potential.size(); ++atom) {
+      atomic_potential[atom] += periodic_atomic_potential[atom];
+    }
+  }
 #ifdef __EMSCRIPTEN__
   if (generativeqc::runtime::web_solvation::active_xtb()) {
     generativeqc::runtime::web_solvation::evaluate_xtb(wavefunction.qat, atomic_potential.size(),
@@ -912,16 +1123,39 @@ generativeqc_xtb_status_t SystemExecution::refresh_stationary_potentials(std::st
   for (std::size_t shell = 0; shell < scalar_shell_potential.size(); ++shell) {
     const std::size_t atom = static_cast<std::size_t>(basis.shell_to_atom[shell]);
     scalar_shell_potential[shell] += atomic_potential[atom];
+    if (external_point_charges_enabled) {
+      scalar_shell_potential[shell] += external_point_charge_shell_potential[shell];
+    }
   }
   return GENERATIVEQC_XTB_STATUS_SUCCESS;
 }
 
 generativeqc_xtb_status_t SystemExecution::infer(
     const CpuLinearAlgebraBackend& backend, const double* input_positions,
-    std::uint32_t compute_flags, bool warm_requested, bool allow_fallback, bool update_checkpoint,
-    bool workspace_reused, bool had_prior_topology, SystemOutput& output, bool& warm_used,
-    bool& warm_fallback, Gfn2SccDisposition& disposition, std::string& error) {
+    const double* input_point_positions, const double* input_point_charges,
+    const double* input_point_hardnesses, const double* input_periodic_shifts,
+    const double* input_periodic_response, std::uint32_t compute_flags, bool warm_requested,
+    bool allow_fallback, bool update_checkpoint, bool workspace_reused, bool had_prior_topology,
+    SystemOutput& output, bool& warm_used, bool& warm_fallback, Gfn2SccDisposition& disposition,
+    std::string& error) {
   std::copy_n(input_positions, positions.size(), positions.data());
+  if (external_point_charges_enabled) {
+    std::copy_n(input_point_positions, point_positions.size(), point_positions.data());
+    std::copy_n(input_point_charges, point_charges.size(), point_charges.data());
+    std::copy_n(input_point_hardnesses, point_hardnesses.size(), point_hardnesses.data());
+  }
+  if (periodic_embedding_enabled) {
+    if (input_periodic_shifts != nullptr) {
+      std::copy_n(input_periodic_shifts, periodic_shifts.size(), periodic_shifts.data());
+    } else {
+      std::fill(periodic_shifts.begin(), periodic_shifts.end(), 0.0);
+    }
+    if (input_periodic_response != nullptr) {
+      std::copy_n(input_periodic_response, periodic_response.size(), periodic_response.data());
+    } else {
+      std::fill(periodic_response.begin(), periodic_response.end(), 0.0);
+    }
+  }
   warm_used = false;
   warm_fallback = false;
   if (!warm_requested) {
@@ -980,7 +1214,8 @@ generativeqc_xtb_status_t SystemExecution::infer(
                                wavefunction.qat + wavefunction_layout.total_atoms);
 
   const bool need_energy_or_force =
-      (compute_flags & (GENERATIVEQC_XTB_COMPUTE_ENERGY | GENERATIVEQC_XTB_COMPUTE_FORCES)) != 0u;
+      (compute_flags & (GENERATIVEQC_XTB_COMPUTE_ENERGY | GENERATIVEQC_XTB_COMPUTE_FORCES |
+                        GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES)) != 0u;
   if (!need_energy_or_force) {
     return GENERATIVEQC_XTB_STATUS_SUCCESS;
   }
@@ -1019,7 +1254,12 @@ generativeqc_xtb_status_t SystemExecution::infer(
     }
   }
 
+  const bool need_point_forces =
+      external_point_charges_enabled &&
+      (compute_flags & GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES) != 0u;
+  const bool need_any_forces = need_qm_forces || need_point_forces;
   output.forces.assign(need_qm_forces ? positions.size() : 0u, 0.0);
+  output.point_forces.assign(need_point_forces ? point_positions.size() : 0u, 0.0);
   const RestrictedGfn2StationaryInput input{
       positions.data(),
       need_qm_forces ? coordination_numbers.data() : nullptr,
@@ -1027,7 +1267,7 @@ generativeqc_xtb_status_t SystemExecution::infer(
       need_qm_forces ? overlap.data() : nullptr,
       need_qm_forces ? stationary_density.data() : nullptr,
       need_qm_forces ? stationary_energy_weighted_density.data() : nullptr,
-      need_qm_forces ? wavefunction.qsh : nullptr,
+      need_any_forces ? wavefunction.qsh : nullptr,
       wavefunction.qat,
       need_qm_forces ? wavefunction.dipole : nullptr,
       need_qm_forces ? wavefunction.quadrupole : nullptr,
@@ -1035,9 +1275,9 @@ generativeqc_xtb_status_t SystemExecution::infer(
       need_qm_forces ? dipole_potential.data() : nullptr,
       need_qm_forces ? quadrupole_potential.data() : nullptr,
       driver_state.free_energies,
-      nullptr,
-      nullptr,
-      nullptr,
+      (external_point_charges_enabled && need_any_forces) ? point_positions.data() : nullptr,
+      (external_point_charges_enabled && need_any_forces) ? point_charges.data() : nullptr,
+      (external_point_charges_enabled && need_any_forces) ? point_hardnesses.data() : nullptr,
       (need_qm_forces && key.spin_channels == 2) ? stationary_spin_density.data() : nullptr,
       (need_qm_forces && key.spin_channels == 2) ? stationary_spin_shell_potential.data() : nullptr,
   };
@@ -1049,8 +1289,10 @@ generativeqc_xtb_status_t SystemExecution::infer(
 
   status = evaluate_restricted_gfn2_energy_forces_cpu(
       basis, integrals, coordination, repulsion, h0, mulliken, es2, es2_cache, aes2, aes2_cache,
-      d4_enabled ? &d4 : nullptr, d4_enabled ? &d4_cache : nullptr, nullptr, input, &output.energy,
-      need_qm_forces ? output.forces.data() : nullptr, nullptr, {}, composer_workspace, error);
+      d4_enabled ? &d4 : nullptr, d4_enabled ? &d4_cache : nullptr,
+      external_point_charges_enabled ? &external_point_charges : nullptr, input, &output.energy,
+      need_qm_forces ? output.forces.data() : nullptr,
+      need_point_forces ? output.point_forces.data() : nullptr, {}, composer_workspace, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
 #ifdef __EMSCRIPTEN__
   if (need_qm_forces && generativeqc::runtime::web_solvation::active_xtb()) {
@@ -1093,6 +1335,7 @@ struct Gfn2CpuExecutionCache::Impl {
   std::vector<double> energies;
   std::vector<double> forces;
   std::vector<double> atomic_charges;
+  std::vector<double> point_forces;
   std::vector<std::int32_t> iterations;
   std::vector<std::uint8_t> converged;
   std::vector<std::int32_t> system_statuses;
@@ -1153,6 +1396,9 @@ struct Gfn2CpuExecutionCache::Impl {
       const std::size_t atoms = static_cast<std::size_t>(atom_end - atom_begin);
       outputs[index].forces.reserve(3u * atoms);
       outputs[index].atomic_charges.reserve(atoms);
+      const auto pcs = static_cast<std::size_t>(
+          request.point_charge_offsets[index + 1u] - request.point_charge_offsets[index]);
+      outputs[index].point_forces.reserve(3u * pcs);
     }
     system_errors.resize(batch_size);
     inference_statuses.assign(batch_size, GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR);
@@ -1178,6 +1424,12 @@ struct Gfn2CpuExecutionCache::Impl {
       atomic_charges.assign(atom_count, nan);
     } else {
       atomic_charges.clear();
+    }
+    if ((flags & GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES) != 0u &&
+        request.total_point_charges > 0) {
+      point_forces.assign(3u * static_cast<std::size_t>(request.total_point_charges), nan);
+    } else {
+      point_forces.clear();
     }
   }
 
@@ -1220,14 +1472,29 @@ struct Gfn2CpuExecutionCache::Impl {
     const bool reused = owner.workspace_reused[index] != 0u;
 
     const std::int64_t atom_begin = request.atom_offsets[index];
+    const std::int64_t pc_begin = request.point_charge_offsets[index];
+    const std::int64_t pc_count = request.point_charge_offsets[index + 1u] - pc_begin;
+    const double* pc_pos_ptr =
+        pc_count > 0 ? (request.point_charge_positions.data() + 3 * pc_begin) : nullptr;
+    const double* pc_val_ptr =
+        pc_count > 0 ? (request.point_charge_values.data() + pc_begin) : nullptr;
+    const double* pc_gam_ptr =
+        pc_count > 0 ? (request.point_charge_gammas.data() + pc_begin) : nullptr;
+    const double* shift_ptr =
+        request.shifts_enabled ? (request.atomic_potential_shifts.data() + atom_begin) : nullptr;
+    const double* resp_ptr =
+        request.response_enabled
+            ? (request.charge_response_matrix.data() + request.charge_response_offsets[index])
+            : nullptr;
     try {
       bool warm_used = false;
       bool warm_fallback = false;
       Gfn2SccDisposition disposition = Gfn2SccDisposition::kFreshRequested;
       owner.inference_statuses[index] = owner.systems[index]->infer(
-          owner.backend, request.positions.data() + 3 * atom_begin, job.options.flags,
-          warm_requested, allow_fallback, update_checkpoint, reused, job.had_prior_topology, output,
-          warm_used, warm_fallback, disposition, system_error);
+          owner.backend, request.positions.data() + 3 * atom_begin, pc_pos_ptr, pc_val_ptr,
+          pc_gam_ptr, shift_ptr, resp_ptr, job.options.flags, warm_requested, allow_fallback,
+          update_checkpoint, reused, job.had_prior_topology, output, warm_used, warm_fallback,
+          disposition, system_error);
       owner.warm_scc_state_used[index] = warm_used ? 1u : 0u;
       owner.warm_scc_fallback[index] = warm_fallback ? 1u : 0u;
       owner.scc_disposition[index] = disposition;
@@ -1364,6 +1631,12 @@ generativeqc_xtb_status_t execute_restricted_gfn2_cpu(
         std::copy(output.atomic_charges.begin(), output.atomic_charges.end(),
                   implementation.atomic_charges.begin() + atom_begin);
       }
+      if ((options.flags & GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES) != 0u &&
+          !output.point_forces.empty()) {
+        const std::int64_t pc_begin = request.point_charge_offsets[index];
+        std::copy(output.point_forces.begin(), output.point_forces.end(),
+                  implementation.point_forces.begin() + 3 * pc_begin);
+      }
     }
 
     if ((options.flags & GENERATIVEQC_XTB_COMPUTE_ENERGY) != 0u) {
@@ -1375,10 +1648,17 @@ generativeqc_xtb_status_t execute_restricted_gfn2_cpu(
     if ((options.flags & GENERATIVEQC_XTB_COMPUTE_ATOMIC_CHARGES) != 0u) {
       publish_to_c_buffer(implementation.atomic_charges, result.atomic_charges);
     }
+    if ((options.flags & GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES) != 0u &&
+        !implementation.point_forces.empty()) {
+      publish_to_c_buffer(implementation.point_forces, result.point_charge_forces);
+    }
     publish_to_c_buffer(implementation.iterations, result.scc_iterations);
     publish_to_c_buffer(implementation.converged, result.scc_converged);
     publish_to_c_buffer(implementation.system_statuses, result.per_system_status);
-    result.flags = 0u;
+    result.flags = (request.shifts_enabled || request.response_enabled)
+                       ? static_cast<std::uint32_t>(
+                             GENERATIVEQC_XTB_RESULT_FORCES_EXCLUDE_EXTERNAL_OPERATOR_DERIVATIVES)
+                       : 0u;
     if (telemetry != nullptr) {
       telemetry->workspace_reused = implementation.workspace_reused;
       telemetry->warm_scc_state_used = implementation.warm_scc_state_used;

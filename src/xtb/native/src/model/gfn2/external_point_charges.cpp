@@ -275,6 +275,68 @@ generativeqc_xtb_status_t make_external_point_charge_plan(
   }
 }
 
+generativeqc_xtb_status_t evaluate_external_point_charge_potential_cpu(
+    const ExternalPointChargePlan& plan, const double* qm_positions, const double* point_positions,
+    const double* point_charges, const double* point_hardnesses, double* shell_potentials,
+    std::string& error) {
+  generativeqc_xtb_status_t status = validate_plan(plan, error);
+  if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+    return status;
+  }
+  if (shell_potentials == nullptr) {
+    error = "external point-charge shell potential output must not be NULL";
+    return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+  }
+  status = validate_geometry_inputs(plan, qm_positions, point_positions, point_charges,
+                                    point_hardnesses, error);
+  if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+    return status;
+  }
+
+  for (std::int64_t batch = 0; batch < plan.batch_size; ++batch) {
+    const std::size_t batch_index = static_cast<std::size_t>(batch);
+    const std::int64_t shell_begin = plan.batch_shell_offsets[batch_index];
+    const std::int64_t shell_end = plan.batch_shell_offsets[batch_index + 1u];
+    const std::int64_t point_begin = plan.point_charge_offsets[batch_index];
+    const std::int64_t point_end = plan.point_charge_offsets[batch_index + 1u];
+    for (std::int64_t shell = shell_begin; shell < shell_end; ++shell) {
+      const std::size_t shell_index = static_cast<std::size_t>(shell);
+      const std::size_t atom_index = static_cast<std::size_t>(plan.shell_to_atom[shell_index]);
+      double potential = 0.0;
+      for (std::int64_t point = point_begin; point < point_end; ++point) {
+        const std::size_t point_index = static_cast<std::size_t>(point);
+        const double dx = qm_positions[atom_index * 3u] - point_positions[point_index * 3u];
+        const double dy =
+            qm_positions[atom_index * 3u + 1u] - point_positions[point_index * 3u + 1u];
+        const double dz =
+            qm_positions[atom_index * 3u + 2u] - point_positions[point_index * 3u + 2u];
+        if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
+          error = "external point-charge coordinate differences overflow floating-point range";
+          return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+        }
+        const double inverse_average_hardness =
+            2.0 / (plan.shell_hardness[shell_index] + point_hardnesses[point_index]);
+        const double softened_distance =
+            std::hypot(std::hypot(dx, dy), std::hypot(dz, inverse_average_hardness));
+        const double contribution = point_charges[point_index] / softened_distance;
+        if (!(softened_distance > 0.0) || !std::isfinite(softened_distance) ||
+            !std::isfinite(contribution)) {
+          error = "external point-charge shell potential overflowed";
+          return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+        }
+        potential += contribution;
+        if (!std::isfinite(potential)) {
+          error = "external point-charge shell potential sum overflowed";
+          return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+        }
+      }
+      shell_potentials[shell_index] = potential;
+    }
+  }
+  error.clear();
+  return GENERATIVEQC_XTB_STATUS_SUCCESS;
+}
+
 generativeqc_xtb_status_t add_external_point_charge_forces_cpu(
     const ExternalPointChargePlan& plan, const double* qm_positions, const double* point_positions,
     const double* point_charges, const double* point_hardnesses, const double* shell_charges,

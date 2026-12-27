@@ -44,22 +44,36 @@ RunOutput run_single(generativeqc_context* ctx, const std::vector<generativeqc_a
                      const std::vector<double>& mm_xyz, const std::vector<double>& mm_q,
                      const std::vector<double>& b_shift, const std::vector<double>& a_resp,
                      bool compute_forces) {
-  generativeqc_builtin_basis_descriptor_v1 bdesc{};
-  bdesc.struct_size = sizeof(bdesc);
-  bdesc.abi_version = GENERATIVEQC_ABI_VERSION;
-  bdesc.name = basis.c_str();
-  bdesc.name_count = basis.size();
-  bdesc.atoms = atoms.data();
-  bdesc.atom_count = atoms.size();
-  bdesc.representation = repr;
-  bdesc.charge = charge;
-  bdesc.multiplicity = multiplicity;
-
   generativeqc_system* sys = nullptr;
-  auto st = generativeqc_system_create_builtin_basis_v1(ctx, &bdesc, &sys);
-  require(st == GENERATIVEQC_STATUS_SUCCESS && sys != nullptr,
-          std::string("system_create_builtin_basis_v1 failed: ") +
-              generativeqc_context_get_last_detail(ctx));
+  generativeqc_status st = GENERATIVEQC_STATUS_SUCCESS;
+  if (basis.empty()) {
+    generativeqc_system_descriptor sdesc{};
+    sdesc.struct_size = sizeof(sdesc);
+    sdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+    sdesc.atoms = atoms.data();
+    sdesc.atom_count = static_cast<uint32_t>(atoms.size());
+    sdesc.charge = charge;
+    sdesc.multiplicity = multiplicity;
+    sdesc.basis_representation = repr;
+    st = generativeqc_system_create(ctx, &sdesc, &sys);
+    require(st == GENERATIVEQC_STATUS_SUCCESS && sys != nullptr,
+            std::string("system_create failed: ") + generativeqc_context_get_last_detail(ctx));
+  } else {
+    generativeqc_builtin_basis_descriptor_v1 bdesc{};
+    bdesc.struct_size = sizeof(bdesc);
+    bdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+    bdesc.name = basis.c_str();
+    bdesc.name_count = basis.size();
+    bdesc.atoms = atoms.data();
+    bdesc.atom_count = atoms.size();
+    bdesc.representation = repr;
+    bdesc.charge = charge;
+    bdesc.multiplicity = multiplicity;
+    st = generativeqc_system_create_builtin_basis_v1(ctx, &bdesc, &sys);
+    require(st == GENERATIVEQC_STATUS_SUCCESS && sys != nullptr,
+            std::string("system_create_builtin_basis_v1 failed: ") +
+                generativeqc_context_get_last_detail(ctx));
+  }
 
   if (!mm_q.empty() || !b_shift.empty() || !a_resp.empty()) {
     generativeqc_external_electrostatics_descriptor_v1 ext{};
@@ -484,6 +498,10 @@ int main(int argc, char** argv) {
                 0, 1, GENERATIVEQC_METHOD_R2SCAN_RKS, mm_xyz, mm_q, b_h2o, a_h2o, 1e-5);
     verify_case(ctx, "PBE-UKS/sto-3g H2O+ per+pc", h2o, "sto-3g", GENERATIVEQC_BASIS_CARTESIAN, 1,
                 2, GENERATIVEQC_METHOD_PBE_UKS, mm_xyz, mm_q, b_h2o, a_h2o, 1e-5);
+    verify_case(ctx, "GFN2-xTB point-charge", h2o, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+                GENERATIVEQC_METHOD_GFN2_XTB, mm_xyz, mm_q, {}, {}, 1e-6);
+    verify_case(ctx, "GFN2-xTB periodic+pc", h2o, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+                GENERATIVEQC_METHOD_GFN2_XTB, mm_xyz, mm_q, b_h2o, a_h2o, 1e-6);
     verify_case(ctx, "PBE-D4/def2-svp sph per+pc", h2o, "def2-svp", GENERATIVEQC_BASIS_SPHERICAL, 0,
                 1, GENERATIVEQC_METHOD_PBE_D4_RKS, mm_xyz, mm_q, b_h2o, a_h2o, 1e-5);
     verify_case(ctx, "PBE/def2-tzvp (f-shell) per+pc", h2o, "def2-tzvp",
@@ -583,6 +601,12 @@ int main(int argc, char** argv) {
   check_parity("PBE/sto-3g separated-dimer screened", separated_h2_dimer, "sto-3g",
                GENERATIVEQC_BASIS_CARTESIAN, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q, {},
                {});
+  check_parity("GFN2-xTB point-charge", h2o, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+               GENERATIVEQC_METHOD_GFN2_XTB, mm_xyz, mm_q, {}, {});
+  check_parity("GFN2-xTB periodic+pc", h2o, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+               GENERATIVEQC_METHOD_GFN2_XTB, mm_xyz, mm_q, b_h2o, a_h2o);
+  check_parity("GFN2-xTB 512-MM periodic+pc", h2o, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+               GENERATIVEQC_METHOD_GFN2_XTB, many_xyz, many_q, b_h2o, a_h2o);
   if (!cuda_parity_only) {
     verify_case(gpu_ctx, "CUDA PBE/def2-svp periodic+pc", h2o, "def2-svp",
                 GENERATIVEQC_BASIS_SPHERICAL, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q,
@@ -593,6 +617,8 @@ int main(int argc, char** argv) {
     verify_case(gpu_ctx, "CUDA PBE/aug-cc-pvdz diffuse", h2o, "aug-cc-pvdz",
                 GENERATIVEQC_BASIS_SPHERICAL, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q,
                 b_h2o, a_h2o, 1e-5);
+    verify_case(gpu_ctx, "CUDA GFN2-xTB periodic+pc", h2o, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+                GENERATIVEQC_METHOD_GFN2_XTB, mm_xyz, mm_q, b_h2o, a_h2o, 1e-6);
   }
 
   generativeqc_context_destroy(gpu_ctx);

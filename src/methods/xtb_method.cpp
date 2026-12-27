@@ -121,6 +121,7 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
         capabilities_(capabilities),
         atoms_(system.atoms),
         periodic_(system.periodic),
+        external_electrostatics_(system.external_electrostatics),
         charge_(system.charge),
         multiplicity_(system.multiplicity),
         backend_(context.requested_backend),
@@ -181,6 +182,7 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
     }
     const auto positions = geometry::coordinates(atoms_);
 
+    const bool has_qmmm = external_electrostatics_.active();
     Gfn2RuntimeRequest request;
     request.atomic_numbers = atomic_numbers;
     request.positions = positions;
@@ -188,11 +190,22 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
     request.charge = charge_;
     request.multiplicity = multiplicity_;
     request.compute_forces = compute_forces;
+    request.compute_atomic_charges = has_qmmm;
+    request.compute_point_charge_forces = compute_forces && external_electrostatics_.has_point_charges();
     request.compute_stress = compute_stress;
     request.maximum_iterations = static_cast<std::int32_t>(maximum_iterations_);
     request.mixer_history = static_cast<std::int32_t>(mixer_history_);
     request.energy_tolerance = energy_tolerance_;
     request.charge_tolerance = charge_tolerance_;
+    if (has_qmmm) {
+      // Reuse the persistent workspace plan and warm SCC state across MD steps
+      // while falling back cleanly to fresh SAD initialization on first step or
+      // topology change.
+      request.external_electrostatics = &external_electrostatics_;
+      request.scc_start_mode = Gfn2SccStartMode::kWarm;
+      request.allow_warm_fallback = true;
+      request.update_warm_state = true;
+    }
 
     Gfn2RuntimeResult runtime_result = runtime_->execute(request);
     if (runtime_result.status != Gfn2RuntimeStatus::kSuccess)
@@ -202,6 +215,10 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
     result.energy = runtime_result.energy;
     result.forces = std::move(runtime_result.forces);
     result.stress = runtime_result.stress;
+    if (has_qmmm) {
+      result.mulliken_charges = std::move(runtime_result.atomic_charges);
+      result.external_point_forces = std::move(runtime_result.point_charge_forces);
+    }
     result.convergence.iterations = runtime_result.iterations;
     result.convergence.energy_change = std::numeric_limits<double>::quiet_NaN();
     result.convergence.residual_rms = std::numeric_limits<double>::quiet_NaN();
@@ -219,6 +236,7 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
   const Capabilities& capabilities_;
   std::vector<core::Atom> atoms_;
   core::PeriodicBoundary periodic_;
+  core::ExternalElectrostatics external_electrostatics_;
   int charge_{};
   unsigned multiplicity_{1u};
   generativeqc_backend backend_{GENERATIVEQC_BACKEND_CPU_REFERENCE};

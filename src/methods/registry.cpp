@@ -165,11 +165,13 @@ void validate_system(const MethodDefinition& definition, const core::System& sys
                         "external electrostatics is not supported on periodic PBC systems");
     }
     const auto family = definition.provider.domain.family;
+    const auto method = definition.provider.domain.method;
     if (family != GENERATIVEQC_METHOD_FAMILY_HARTREE_FOCK &&
-        family != GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL) {
+        family != GENERATIVEQC_METHOD_FAMILY_DENSITY_FUNCTIONAL &&
+        method != GENERATIVEQC_METHOD_GFN2_XTB) {
       throw MethodError(
           GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-          "external electrostatics is currently supported only for HF and DFT methods");
+          "external electrostatics is currently supported only for HF, DFT, and GFN2-xTB methods");
     }
   }
   std::string detail;

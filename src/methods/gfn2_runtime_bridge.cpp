@@ -211,6 +211,7 @@ struct Gfn2RuntimeBridge::Impl {
 
   std::mutex execution_mutex;
   Gfn2RuntimeBackend backend;
+  std::size_t padded_point_charge_cap = 0u;
   generativeqc::xtb::detail::Gfn2CpuExecutionCache cpu_cache;
   generativeqc::xtb::detail::Gfn2PeriodicCpuExecutionCache periodic_cpu_cache;
 #if defined(GENERATIVEQC_HAS_GFN2_CUDA)
@@ -371,13 +372,74 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
   batch.unpaired_electrons = input_buffer<std::int32_t>(unpaired_electrons);
   batch.spin_channels = input_buffer<std::int32_t>(spin_channels);
 
+  // Keep the completed cache state bound to this request until its optional
+  // orbital snapshot has been detached; also protects monotonic point-charge
+  // slot capacity used to avoid plan rebuilds across MD steps.
+  std::lock_guard<std::mutex> execution_lock(impl_->execution_mutex);
+
+  const core::ExternalElectrostatics* ext = request.external_electrostatics;
+  const bool has_ext_pc = ext != nullptr && ext->has_point_charges();
+  const bool has_ext_per = ext != nullptr && ext->has_periodic_mulliken();
+  const std::size_t n_pc_real = has_ext_pc ? ext->point_charges.size() : 0u;
+  std::size_t n_pc_pad = 0u;
+  std::vector<std::int64_t> pc_offsets;
+  std::vector<double> pc_positions;
+  std::vector<double> pc_values;
+  std::vector<double> pc_gammas;
+  if (has_ext_pc) {
+    const std::size_t bucket = ((n_pc_real + 63u) / 64u) * 64u;
+    if (bucket > impl_->padded_point_charge_cap) {
+      impl_->padded_point_charge_cap = bucket;
+    }
+    n_pc_pad = impl_->padded_point_charge_cap;
+    const double gamma_val =
+        (request.point_charge_hardness > 0.0 && std::isfinite(request.point_charge_hardness))
+            ? request.point_charge_hardness
+            : 0.405771;
+    pc_offsets = {0, static_cast<std::int64_t>(n_pc_pad)};
+    pc_positions.resize(3u * n_pc_pad, 1.0e4);
+    pc_values.assign(n_pc_pad, 0.0);
+    pc_gammas.assign(n_pc_pad, gamma_val);
+    for (std::size_t i = 0u; i < n_pc_real; ++i) {
+      pc_positions[3u * i + 0u] = ext->point_charges[i].position[0];
+      pc_positions[3u * i + 1u] = ext->point_charges[i].position[1];
+      pc_positions[3u * i + 2u] = ext->point_charges[i].position[2];
+      pc_values[i] = ext->point_charges[i].charge;
+    }
+    batch.total_point_charges = static_cast<std::int64_t>(n_pc_pad);
+    batch.point_charge_offsets = input_buffer<std::int64_t>(pc_offsets);
+    batch.point_charge_positions = input_buffer<double>(pc_positions);
+    batch.point_charge_values = input_buffer<double>(pc_values);
+    batch.point_charge_gammas = input_buffer<double>(pc_gammas);
+  }
+
+  std::vector<double> per_shifts;
+  std::vector<std::int64_t> per_resp_offsets;
+  std::vector<double> per_resp_matrix;
+  if (has_ext_per) {
+    const auto nat_sz = static_cast<std::size_t>(atom_count);
+    per_shifts = ext->periodic_mm_shift.empty() ? std::vector<double>(nat_sz, 0.0)
+                                                : ext->periodic_mm_shift;
+    per_resp_matrix = ext->periodic_image_response.empty()
+                          ? std::vector<double>(nat_sz * nat_sz, 0.0)
+                          : ext->periodic_image_response;
+    per_resp_offsets = {0, atom_count * atom_count};
+    batch.total_charge_response_elements = atom_count * atom_count;
+    batch.atomic_potential_shifts = input_buffer<double>(per_shifts);
+    batch.charge_response_offsets = input_buffer<std::int64_t>(per_resp_offsets);
+    batch.charge_response_matrix = input_buffer<double>(per_resp_matrix);
+  }
+
+  const bool want_pc_forces = has_ext_pc && request.compute_point_charge_forces;
   options.model = GENERATIVEQC_XTB_MODEL_GFN2_XTB;
   options.flags =
       static_cast<std::uint32_t>(GENERATIVEQC_XTB_COMPUTE_ENERGY) |
       (request.compute_forces ? static_cast<std::uint32_t>(GENERATIVEQC_XTB_COMPUTE_FORCES) : 0u) |
       (request.compute_atomic_charges
            ? static_cast<std::uint32_t>(GENERATIVEQC_XTB_COMPUTE_ATOMIC_CHARGES)
-           : 0u);
+           : 0u) |
+      (want_pc_forces ? static_cast<std::uint32_t>(GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES)
+                      : 0u);
   options.max_scc_iterations = request.maximum_iterations;
   options.charge_tolerance = request.charge_tolerance;
   options.energy_tolerance = request.energy_tolerance;
@@ -393,12 +455,14 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
   std::vector<double> forces(request.compute_forces ? 3u * request.atomic_numbers.size() : 0u);
   std::vector<double> atomic_charges(request.compute_atomic_charges ? request.atomic_numbers.size()
                                                                     : 0u);
+  std::vector<double> point_charge_forces(want_pc_forces ? 3u * n_pc_pad : 0u);
   std::vector<std::int32_t> iterations(1u);
   std::vector<std::uint8_t> converged(1u);
   std::vector<std::int32_t> statuses(1u);
   output.energies = output_buffer(energies);
   output.forces = output_buffer(forces);
   output.atomic_charges = output_buffer(atomic_charges);
+  output.point_charge_forces = output_buffer(point_charge_forces);
   output.scc_iterations = output_buffer(iterations);
   output.scc_converged = output_buffer(converged);
   output.per_system_status = output_buffer(statuses);
@@ -408,9 +472,6 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
   control.allow_warm_fallback = request.allow_warm_fallback;
   generativeqc::xtb::detail::Gfn2BatchExecutionTelemetry telemetry;
 
-  // Keep the completed cache state bound to this request until its optional
-  // orbital snapshot has been detached; the cache locks each operation alone.
-  std::lock_guard<std::mutex> execution_lock(impl_->execution_mutex);
   std::string execution_error;
   generativeqc_xtb_status_t execution_status = GENERATIVEQC_XTB_STATUS_NOT_IMPLEMENTED;
   if (impl_->backend == Gfn2RuntimeBackend::kCpu) {
@@ -455,6 +516,10 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
   result.energy = energies[0];
   result.forces = std::move(forces);
   result.atomic_charges = std::move(atomic_charges);
+  if (want_pc_forces) {
+    point_charge_forces.resize(3u * n_pc_real);
+    result.point_charge_forces = std::move(point_charge_forces);
+  }
   result.iterations = iterations[0] < 0 ? 0u : static_cast<unsigned>(iterations[0]);
   result.converged = system_status == GENERATIVEQC_XTB_STATUS_SUCCESS && converged[0] != 0u;
   if (request.compute_orbitals && result.converged) {
