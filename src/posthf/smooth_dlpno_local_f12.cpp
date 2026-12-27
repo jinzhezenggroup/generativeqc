@@ -1781,7 +1781,11 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
             if (f_ik == 0.0) continue;
             const std::size_t i_f = active_occ[i], k_f = active_occ[k];
             const std::size_t pid_ij = pair_id(i, j), pid_kj = pair_id(k, j);
-            if (w_pair[pid_ij] == 0.0 || w_pair[pid_kj] == 0.0) continue;
+            if (w_pair[pid_ij] == 0.0 || w_pair[pid_kj] == 0.0 ||
+                !pair_blocks[pid_ij].has_f12_blocks || pair_blocks[pid_ij].m_aux == 0 ||
+                !pair_blocks[pid_kj].has_f12_blocks || pair_blocks[pid_kj].m_aux == 0) {
+              continue;
+            }
             const auto& pa = pair_proj[pid_ij];
             const auto& pb = pair_proj[pid_kj];
             const double f2_dir =
@@ -1866,7 +1870,11 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
             const std::size_t j_f = active_occ[j];
             const std::size_t pid_ij = pair_id(i, j);
             const std::size_t pid_kj = pair_id(k, j);
-            if (w_pair[pid_ij] == 0.0 || w_pair[pid_kj] == 0.0) continue;
+            if (w_pair[pid_ij] == 0.0 || w_pair[pid_kj] == 0.0 ||
+                !pair_blocks[pid_ij].has_f12_blocks || pair_blocks[pid_ij].m_aux == 0 ||
+                !pair_blocks[pid_kj].has_f12_blocks || pair_blocks[pid_kj].m_aux == 0) {
+              continue;
+            }
             orient_gem_blocks(k, j, gk_obs, gk_oc, gk_co);
             orient_gem_blocks(i, j, gi_obs, gi_oc, gi_co);
             const double f2_kj_ij = (k <= j) ? f2_occ_pair[pid_kj][i_f * n_occ_full + j_f]
@@ -3330,9 +3338,13 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
                                                    : std::vector<double>{});
         pullback_compose_f_p_f(p_mp2, bar_w_lo, options.enable_pao_domain, options.enable_mp2_pno,
                                bar_f_pao, bar_p_mp2);
-        if (!bar_w_cc.empty() && need_dense_p_cc) {
-          pullback_compose_f_p_f(p_cc, bar_w_cc, options.enable_pao_domain, cc_pno_needed,
-                                 bar_f_pao, bar_p_cc);
+        // Pull back CC/triples virtual-domain cotangents whenever PAO domains or
+        // dense CC-PNO filters are active; when enable_pao_domain is true and
+        // enable_pno_filter is false, w_cc[pid] == f_pao[pid] and bar_w_cc must
+        // still propagate into bar_f_pao.
+        if (!bar_w_cc.empty() && (options.enable_pao_domain || need_dense_p_cc)) {
+          pullback_compose_f_p_f(p_cc, bar_w_cc, options.enable_pao_domain,
+                                 need_dense_p_cc && cc_pno_needed, bar_f_pao, bar_p_cc);
         }
 
         // Combine bar_p_mp2, bar_p_cc, and optional bar_pair_dens_extra -> bar_d_p -> bar_t2_seed.
@@ -3576,7 +3588,11 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
             const std::size_t i_f = active_occ[i], k_f = active_occ[k];
             const double f_ik = f_oo_act[i * n_act + k];
             const std::size_t pid_ij = pair_id(i, j), pid_kj = pair_id(k, j);
-            if (w_pair[pid_ij] == 0.0 || w_pair[pid_kj] == 0.0) continue;
+            if (w_pair[pid_ij] == 0.0 || w_pair[pid_kj] == 0.0 ||
+                !pair_blocks[pid_ij].has_f12_blocks || pair_blocks[pid_ij].m_aux == 0 ||
+                !pair_blocks[pid_kj].has_f12_blocks || pair_blocks[pid_kj].m_aux == 0) {
+              continue;
+            }
             const auto& pa = pair_proj[pid_ij];
             const auto& pb = pair_proj[pid_kj];
             const double f2_dir =
@@ -3824,7 +3840,11 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
             const std::size_t j_f = active_occ[j];
             const std::size_t pid_ij = pair_id(i, j);
             const std::size_t pid_kj = pair_id(k, j);
-            if (w_pair[pid_ij] == 0.0 || w_pair[pid_kj] == 0.0) continue;
+            if (w_pair[pid_ij] == 0.0 || w_pair[pid_kj] == 0.0 ||
+                !pair_blocks[pid_ij].has_f12_blocks || pair_blocks[pid_ij].m_aux == 0 ||
+                !pair_blocks[pid_kj].has_f12_blocks || pair_blocks[pid_kj].m_aux == 0) {
+              continue;
+            }
             orient_gem_blocks(k, j, gk_obs, gk_oc, gk_co);
             orient_gem_blocks(i, j, gi_obs, gi_oc, gi_co);
             const double f2_kj_ij = (k <= j) ? f2_occ_pair[pid_kj][i_f * n_occ_full + j_f]
@@ -8819,27 +8839,32 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
             act_sel_m[i] = 1.0;
             {
               const std::size_t pid = pair_id(i, i);
-              lf12::pair_local_f12_res_diag_Inputs din{};
-              din.fock_coupling_vv = c_zero_vv.data();
-              din.p_vir = w_cc_ref(pid).data();
-              din.select_m = act_sel_m.data();
-              din.t1 = t1_in.data();
-              din.v_ov = v_ov_raw[pid].data();
-              din.v_vo = v_vo_raw[pid].data();
-              din.v_vv = v_vv_raw[pid].data();
-              din.w_pair = &w_pair[pid];
-              const auto dout = lf12::run_pair_local_f12_res_diag_cpu(
-                  n_aux, n_ri, n_mo_full, c_dim, n_act, n_vir, din, lf12_arena.data(),
-                  lf12_arena.size(), &detail::dispatch_smooth_gemm);
-              total_work += lf12::pair_local_f12_res_diag_contraction_work(n_aux, n_ri, n_mo_full,
-                                                                           c_dim, n_act, n_vir);
-              for (std::size_t a = 0; a < n_vir; ++a) r1_tot[i * n_vir + a] += dout.singles_m[a];
-              for (std::size_t ab = 0; ab < vv; ++ab)
-                r2_tot[(i * n_act + i) * vv + ab] += dout.doubles_mn[ab];
+              if (pair_blocks[pid].has_f12_blocks && pair_blocks[pid].m_aux > 0) {
+                lf12::pair_local_f12_res_diag_Inputs din{};
+                din.fock_coupling_vv = c_zero_vv.data();
+                din.p_vir = w_cc_ref(pid).data();
+                din.select_m = act_sel_m.data();
+                din.t1 = t1_in.data();
+                din.v_ov = v_ov_raw[pid].data();
+                din.v_vo = v_vo_raw[pid].data();
+                din.v_vv = v_vv_raw[pid].data();
+                din.w_pair = &w_pair[pid];
+                const auto dout = lf12::run_pair_local_f12_res_diag_cpu(
+                    n_aux, n_ri, n_mo_full, c_dim, n_act, n_vir, din, lf12_arena.data(),
+                    lf12_arena.size(), &detail::dispatch_smooth_gemm);
+                total_work += lf12::pair_local_f12_res_diag_contraction_work(n_aux, n_ri, n_mo_full,
+                                                                             c_dim, n_act, n_vir);
+                for (std::size_t a = 0; a < n_vir; ++a) r1_tot[i * n_vir + a] += dout.singles_m[a];
+                for (std::size_t ab = 0; ab < vv; ++ab)
+                  r2_tot[(i * n_act + i) * vv + ab] += dout.doubles_mn[ab];
+              }
             }
             for (std::size_t j = i + 1; j < n_act; ++j) {
               const std::size_t pid = pair_id(i, j);
-              if (w_pair[pid] == 0.0) continue;
+              if (w_pair[pid] == 0.0 || !pair_blocks[pid].has_f12_blocks ||
+                  pair_blocks[pid].m_aux == 0) {
+                continue;
+              }
               std::fill(act_sel_n.begin(), act_sel_n.end(), 0.0);
               act_sel_n[j] = 1.0;
               lf12::pair_local_f12_res_offdiag_Inputs oin{};
@@ -9054,85 +9079,87 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
           // Diagonal (i, i)
           {
             const std::size_t pid = pair_id(i, i);
-            lf12::pair_local_f12_c_energy_diag_Inputs cein{};
-            cein.c_vv = c_raw[pid].data();
-            cein.p_vir = w_lo_ref(pid).data();
-            cein.t2_ij = t2.data() + (i * n_act + i) * vv;
-            cein.w_pair = &w_pair[pid];
-            const auto ceout = lf12::run_pair_local_f12_c_energy_diag_cpu(
-                n_aux, n_ri, n_mo_full, c_dim, 1, n_vir, cein, lf12_arena.data(), lf12_arena.size(),
-                &detail::dispatch_smooth_gemm);
-            total_work += lf12::pair_local_f12_c_energy_diag_contraction_work(
-                n_aux, n_ri, n_mo_full, c_dim, 1, n_vir);
-            e_c_couple += ceout.energy[0];
-
-            for (std::size_t a = 0; a < n_vir; ++a) {
-              t1_1[a] = t1[i * n_vir + a];
-              v_ov_1[a] = v_ov_raw[pid][i * n_vir + a];
-              v_vo_1[a] = v_vo_raw[pid][a * n_act + i];
-            }
-            lf12::pair_local_f12b_back_coupling_Inputs bcin{};
-            bcin.p_vir = w_cc_ref(pid).data();
-            bcin.t1 = t1_1.data();
-            bcin.t2 = t2.data() + (i * n_act + i) * vv;
-            bcin.v_ov = v_ov_1.data();
-            bcin.v_vo = v_vo_1.data();
-            bcin.v_vv = v_vv_raw[pid].data();
-            bcin.w_pair = &w_pair[pid];
-            const auto bcout = lf12::run_pair_local_f12b_back_coupling_cpu(
-                n_aux, n_ri, n_mo_full, c_dim, 1, n_vir, bcin, lf12_arena.data(), lf12_arena.size(),
-                &detail::dispatch_smooth_gemm);
-            total_work += lf12::pair_local_f12b_back_coupling_contraction_work(
-                n_aux, n_ri, n_mo_full, c_dim, 1, n_vir);
-            e_v_s_couple += 0.5 * bcout.back_coupling[0];
-
-            if (options.compute_forces) {
-              lf12::pair_local_f12_c_energy_diag_vjp_Inputs cvin{};
-              cvin.bar_energy = &bar_one;
-              cvin.c_vv = cein.c_vv;
-              cvin.p_vir = cein.p_vir;
-              cvin.t2_ij = cein.t2_ij;
-              cvin.w_pair = cein.w_pair;
-              const auto cvout = lf12::run_pair_local_f12_c_energy_diag_vjp_cpu(
-                  n_aux, n_ri, n_mo_full, c_dim, 1, n_vir, cvin, lf12_arena.data(),
+            if (pair_blocks[pid].has_f12_blocks && pair_blocks[pid].m_aux > 0) {
+              lf12::pair_local_f12_c_energy_diag_Inputs cein{};
+              cein.c_vv = c_raw[pid].data();
+              cein.p_vir = w_lo_ref(pid).data();
+              cein.t2_ij = t2.data() + (i * n_act + i) * vv;
+              cein.w_pair = &w_pair[pid];
+              const auto ceout = lf12::run_pair_local_f12_c_energy_diag_cpu(
+                  n_aux, n_ri, n_mo_full, c_dim, 1, n_vir, cein, lf12_arena.data(),
                   lf12_arena.size(), &detail::dispatch_smooth_gemm);
-              total_work += lf12::pair_local_f12_c_energy_diag_vjp_contraction_work(
+              total_work += lf12::pair_local_f12_c_energy_diag_contraction_work(
                   n_aux, n_ri, n_mo_full, c_dim, 1, n_vir);
-              bar_w_pair_cc[pid] += cvout.bar_w_pair[0];
-              for (std::size_t k = 0; k < vv; ++k) {
-                bar_w_lo_cc[pid][k] += cvout.bar_p_vir[k];
-                bar_c_raw_cc[pid][k] += cvout.bar_c_vv[k];
-                grad_t2[(i * n_act + i) * vv + k] += cvout.bar_t2_ij[k];
-              }
+              e_c_couple += ceout.energy[0];
 
-              lf12::pair_local_f12b_back_coupling_vjp_Inputs bvin{};
-              bvin.bar_back_coupling = bar_bc_1.data();
-              bvin.p_vir = bcin.p_vir;
-              bvin.t1 = bcin.t1;
-              bvin.t2 = bcin.t2;
-              bvin.v_ov = bcin.v_ov;
-              bvin.v_vo = bcin.v_vo;
-              bvin.v_vv = bcin.v_vv;
-              bvin.w_pair = bcin.w_pair;
-              const auto bvout = lf12::run_pair_local_f12b_back_coupling_vjp_cpu(
-                  n_aux, n_ri, n_mo_full, c_dim, 1, n_vir, bvin, lf12_arena.data(),
+              for (std::size_t a = 0; a < n_vir; ++a) {
+                t1_1[a] = t1[i * n_vir + a];
+                v_ov_1[a] = v_ov_raw[pid][i * n_vir + a];
+                v_vo_1[a] = v_vo_raw[pid][a * n_act + i];
+              }
+              lf12::pair_local_f12b_back_coupling_Inputs bcin{};
+              bcin.p_vir = w_cc_ref(pid).data();
+              bcin.t1 = t1_1.data();
+              bcin.t2 = t2.data() + (i * n_act + i) * vv;
+              bcin.v_ov = v_ov_1.data();
+              bcin.v_vo = v_vo_1.data();
+              bcin.v_vv = v_vv_raw[pid].data();
+              bcin.w_pair = &w_pair[pid];
+              const auto bcout = lf12::run_pair_local_f12b_back_coupling_cpu(
+                  n_aux, n_ri, n_mo_full, c_dim, 1, n_vir, bcin, lf12_arena.data(),
                   lf12_arena.size(), &detail::dispatch_smooth_gemm);
-              total_work += lf12::pair_local_f12b_back_coupling_vjp_contraction_work(
+              total_work += lf12::pair_local_f12b_back_coupling_contraction_work(
                   n_aux, n_ri, n_mo_full, c_dim, 1, n_vir);
-              bar_w_pair_cc[pid] += bvout.bar_w_pair[0];
-              for (std::size_t k = 0; k < vv; ++k) {
-                bar_w_cc_cc[pid][k] += bvout.bar_p_vir[k];
-                bar_v_vv_cc[pid][k] += bvout.bar_v_vv[k];
-              }
-              for (std::size_t a = 0; a < n_vir; ++a) {
-                grad_t1[i * n_vir + a] += bvout.bar_t1[a];
-                bar_v_ov_cc[pid][i * n_vir + a] += bvout.bar_v_ov[a];
-                bar_v_vo_cc[pid][a * n_act + i] += bvout.bar_v_vo[a];
-              }
-              for (std::size_t a = 0; a < n_vir; ++a) {
-                for (std::size_t b = 0; b < n_vir; ++b) {
-                  grad_t2[(i * n_act + i) * vv + a * n_vir + b] +=
-                      0.5 * (bvout.bar_t2[a * n_vir + b] + bvout.bar_t2[b * n_vir + a]);
+              e_v_s_couple += 0.5 * bcout.back_coupling[0];
+
+              if (options.compute_forces) {
+                lf12::pair_local_f12_c_energy_diag_vjp_Inputs cvin{};
+                cvin.bar_energy = &bar_one;
+                cvin.c_vv = cein.c_vv;
+                cvin.p_vir = cein.p_vir;
+                cvin.t2_ij = cein.t2_ij;
+                cvin.w_pair = cein.w_pair;
+                const auto cvout = lf12::run_pair_local_f12_c_energy_diag_vjp_cpu(
+                    n_aux, n_ri, n_mo_full, c_dim, 1, n_vir, cvin, lf12_arena.data(),
+                    lf12_arena.size(), &detail::dispatch_smooth_gemm);
+                total_work += lf12::pair_local_f12_c_energy_diag_vjp_contraction_work(
+                    n_aux, n_ri, n_mo_full, c_dim, 1, n_vir);
+                bar_w_pair_cc[pid] += cvout.bar_w_pair[0];
+                for (std::size_t k = 0; k < vv; ++k) {
+                  bar_w_lo_cc[pid][k] += cvout.bar_p_vir[k];
+                  bar_c_raw_cc[pid][k] += cvout.bar_c_vv[k];
+                  grad_t2[(i * n_act + i) * vv + k] += cvout.bar_t2_ij[k];
+                }
+
+                lf12::pair_local_f12b_back_coupling_vjp_Inputs bvin{};
+                bvin.bar_back_coupling = bar_bc_1.data();
+                bvin.p_vir = bcin.p_vir;
+                bvin.t1 = bcin.t1;
+                bvin.t2 = bcin.t2;
+                bvin.v_ov = bcin.v_ov;
+                bvin.v_vo = bcin.v_vo;
+                bvin.v_vv = bcin.v_vv;
+                bvin.w_pair = bcin.w_pair;
+                const auto bvout = lf12::run_pair_local_f12b_back_coupling_vjp_cpu(
+                    n_aux, n_ri, n_mo_full, c_dim, 1, n_vir, bvin, lf12_arena.data(),
+                    lf12_arena.size(), &detail::dispatch_smooth_gemm);
+                total_work += lf12::pair_local_f12b_back_coupling_vjp_contraction_work(
+                    n_aux, n_ri, n_mo_full, c_dim, 1, n_vir);
+                bar_w_pair_cc[pid] += bvout.bar_w_pair[0];
+                for (std::size_t k = 0; k < vv; ++k) {
+                  bar_w_cc_cc[pid][k] += bvout.bar_p_vir[k];
+                  bar_v_vv_cc[pid][k] += bvout.bar_v_vv[k];
+                }
+                for (std::size_t a = 0; a < n_vir; ++a) {
+                  grad_t1[i * n_vir + a] += bvout.bar_t1[a];
+                  bar_v_ov_cc[pid][i * n_vir + a] += bvout.bar_v_ov[a];
+                  bar_v_vo_cc[pid][a * n_act + i] += bvout.bar_v_vo[a];
+                }
+                for (std::size_t a = 0; a < n_vir; ++a) {
+                  for (std::size_t b = 0; b < n_vir; ++b) {
+                    grad_t2[(i * n_act + i) * vv + a * n_vir + b] +=
+                        0.5 * (bvout.bar_t2[a * n_vir + b] + bvout.bar_t2[b * n_vir + a]);
+                  }
                 }
               }
             }
@@ -9141,7 +9168,10 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
           // Off-diagonal (i < j)
           for (std::size_t j = i + 1; j < n_act; ++j) {
             const std::size_t pid = pair_id(i, j);
-            if (w_pair[pid] == 0.0) continue;
+            if (w_pair[pid] == 0.0 || !pair_blocks[pid].has_f12_blocks ||
+                pair_blocks[pid].m_aux == 0) {
+              continue;
+            }
             lf12::pair_local_f12_c_energy_offdiag_Inputs cein{};
             cein.c_vv = c_raw[pid].data();
             cein.p_vir = w_lo_ref(pid).data();
@@ -9496,38 +9526,43 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
               act_sel_m[i] = 1.0;
               {
                 const std::size_t pid = pair_id(i, i);
-                lf12::pair_local_f12_res_diag_vjp_Inputs din{};
-                din.bar_doubles_mn = bar_r2_tot.data() + (i * n_act + i) * vv;
-                din.bar_singles_m = bar_r1_tot.data() + i * n_vir;
-                din.fock_coupling_vv = c_zero_vv.data();
-                din.p_vir = w_cc_ref(pid).data();
-                din.select_m = act_sel_m.data();
-                din.t1 = t1.data();
-                din.v_ov = v_ov_raw[pid].data();
-                din.v_vo = v_vo_raw[pid].data();
-                din.v_vv = v_vv_raw[pid].data();
-                din.w_pair = &w_pair[pid];
-                const auto dout = lf12::run_pair_local_f12_res_diag_vjp_cpu(
-                    n_aux, n_ri, n_mo_full, c_dim, n_act, n_vir, din, lf12_arena.data(),
-                    lf12_arena.size(), &detail::dispatch_smooth_gemm);
-                total_work += lf12::pair_local_f12_res_diag_vjp_contraction_work(
-                    n_aux, n_ri, n_mo_full, c_dim, n_act, n_vir);
-                for (std::size_t k = 0; k < ov; ++k) bar_t1_out[k] += dout.bar_t1[k];
-                if (need_integral_vjp) {
-                  bar_w_pair_io[pid] += dout.bar_w_pair[0];
-                  for (std::size_t k = 0; k < vv; ++k) {
-                    bar_w_cc_io[pid][k] += dout.bar_p_vir[k];
-                    bar_v_vv_io[pid][k] += dout.bar_v_vv[k];
-                  }
-                  for (std::size_t k = 0; k < n_act * n_vir; ++k) {
-                    bar_v_ov_io[pid][k] += dout.bar_v_ov[k];
-                    bar_v_vo_io[pid][k] += dout.bar_v_vo[k];
+                if (pair_blocks[pid].has_f12_blocks && pair_blocks[pid].m_aux > 0) {
+                  lf12::pair_local_f12_res_diag_vjp_Inputs din{};
+                  din.bar_doubles_mn = bar_r2_tot.data() + (i * n_act + i) * vv;
+                  din.bar_singles_m = bar_r1_tot.data() + i * n_vir;
+                  din.fock_coupling_vv = c_zero_vv.data();
+                  din.p_vir = w_cc_ref(pid).data();
+                  din.select_m = act_sel_m.data();
+                  din.t1 = t1.data();
+                  din.v_ov = v_ov_raw[pid].data();
+                  din.v_vo = v_vo_raw[pid].data();
+                  din.v_vv = v_vv_raw[pid].data();
+                  din.w_pair = &w_pair[pid];
+                  const auto dout = lf12::run_pair_local_f12_res_diag_vjp_cpu(
+                      n_aux, n_ri, n_mo_full, c_dim, n_act, n_vir, din, lf12_arena.data(),
+                      lf12_arena.size(), &detail::dispatch_smooth_gemm);
+                  total_work += lf12::pair_local_f12_res_diag_vjp_contraction_work(
+                      n_aux, n_ri, n_mo_full, c_dim, n_act, n_vir);
+                  for (std::size_t k = 0; k < ov; ++k) bar_t1_out[k] += dout.bar_t1[k];
+                  if (need_integral_vjp) {
+                    bar_w_pair_io[pid] += dout.bar_w_pair[0];
+                    for (std::size_t k = 0; k < vv; ++k) {
+                      bar_w_cc_io[pid][k] += dout.bar_p_vir[k];
+                      bar_v_vv_io[pid][k] += dout.bar_v_vv[k];
+                    }
+                    for (std::size_t k = 0; k < n_act * n_vir; ++k) {
+                      bar_v_ov_io[pid][k] += dout.bar_v_ov[k];
+                      bar_v_vo_io[pid][k] += dout.bar_v_vo[k];
+                    }
                   }
                 }
               }
               for (std::size_t j = i + 1; j < n_act; ++j) {
                 const std::size_t pid = pair_id(i, j);
-                if (w_pair[pid] == 0.0) continue;
+                if (w_pair[pid] == 0.0 || !pair_blocks[pid].has_f12_blocks ||
+                    pair_blocks[pid].m_aux == 0) {
+                  continue;
+                }
                 std::fill(act_sel_n.begin(), act_sel_n.end(), 0.0);
                 act_sel_n[j] = 1.0;
                 std::vector<double> bar_d_mn(vv, 0.0);

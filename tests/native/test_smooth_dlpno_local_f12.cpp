@@ -954,6 +954,84 @@ void test_cuda_pair_local_f12_and_focal_parity_fd_and_budget() {
 }
 #endif
 
+/** Regression test:
+ * 1. Analytic vs central FD forces when include_ccsd=true, enable_pao_domain=true,
+ *    and enable_pno_filter=false (verifies bar_w_cc -> bar_f_pao pullback is not dropped).
+ * 2. Dense CCSD-F12b with enable_local_fitting=true when a pair has zero active auxiliary
+ *    weight (m_aux == 0) must not dereference empty v_{vv,vo,ov}_raw buffers. */
+void test_pao_without_pno_cc_force_fd_and_zero_fit_guard() {
+  std::cout << "[Test 7] PAO-only CCSD-F12b force FD & dense zero-fit-pair guard...\n";
+  const auto atoms = make_asymmetric_h2o();
+  const std::size_t coord = 3;  // H1 x-displacement
+  const double h = 1.0e-4;
+
+  auto run_pao_only = [&](const std::vector<core::Atom>& geom, bool with_forces) {
+    const auto obs = build_bundled_obs(geom, "6-31G");
+    const auto cabs = build_compact_cabs(geom);
+    const auto aux = build_aux_system(geom, 1.0);
+    SmoothPairLocalF12Options opts{};
+    opts.slater_beta = 1.0;
+    opts.n_frozen_core = 1;
+    opts.enable_f12 = true;
+    opts.include_ccsd = true;
+    opts.compute_forces = with_forces;
+    opts.localize_occupied = true;
+    opts.enable_pao_domain = true;
+    opts.pao_lo = 0.05;
+    opts.pao_hi = 0.55;
+    opts.enable_pno_filter = false;
+    opts.enable_mp2_pno = false;
+    opts.enable_pair_screening = false;
+    opts.enable_local_fitting = false;
+    return compute_smooth_pair_local_f12_cpu(obs, cabs, aux, opts);
+  };
+
+  const auto r0 = run_pao_only(atoms, true);
+  auto gp = atoms;
+  auto gm = atoms;
+  gp[coord / 3].position[coord % 3] += h;
+  gm[coord / 3].position[coord % 3] -= h;
+  const auto rp = run_pao_only(gp, false);
+  const auto rm = run_pao_only(gm, false);
+  const double fd_tot = -(rp.total_energy - rm.total_energy) / (2.0 * h);
+  const double fd_cc =
+      -(rp.delta_local_ccsd_f12b_energy - rm.delta_local_ccsd_f12b_energy) / (2.0 * h);
+  const double err_tot = std::abs(r0.total_forces[coord] - fd_tot);
+  const double err_cc = std::abs(r0.delta_local_ccsd_f12b_forces[coord] - fd_cc);
+  std::cout << std::scientific << std::setprecision(3)
+            << "  PAO-only CCSD-F12b FD: |dF_tot|=" << err_tot << " |dF_dCC|=" << err_cc
+            << " Eh/bohr\n";
+  require(std::isfinite(r0.total_energy) && std::isfinite(r0.delta_local_ccsd_f12b_energy),
+          "PAO-only CCSD-F12b energy must be finite");
+  require(err_tot < 5.0e-7 && err_cc < 5.0e-7,
+          "PAO-only CCSD-F12b analytic force diverged from central FD");
+
+  // Trigger m_aux == 0 in dense CCSD-F12b (use_sparse_cc == false when triples != None,
+  // or with enable_local_fitting=true and fit_lo above every orbital's atom weight).
+  const auto obs = build_bundled_obs(atoms, "6-31G");
+  const auto cabs = build_compact_cabs(atoms);
+  const auto aux = build_aux_system(atoms, 1.0);
+  SmoothPairLocalF12Options zfit{};
+  zfit.slater_beta = 1.0;
+  zfit.n_frozen_core = 1;
+  zfit.enable_f12 = true;
+  zfit.include_ccsd = true;
+  zfit.compute_forces = true;
+  zfit.localize_occupied = true;
+  zfit.enable_pair_screening = false;
+  zfit.enable_pao_domain = false;
+  zfit.enable_pno_filter = false;
+  zfit.enable_local_fitting = true;
+  zfit.fit_lo = 1.5;
+  zfit.fit_hi = 2.0;
+  const auto rz = compute_smooth_pair_local_f12_cpu(obs, cabs, aux, zfit);
+  require(std::isfinite(rz.total_energy) && std::isfinite(rz.delta_local_ccsd_f12b_energy),
+          "dense CCSD-F12b with m_aux==0 pairs must produce finite energy");
+  for (double f : rz.total_forces) {
+    require(std::isfinite(f), "dense CCSD-F12b with m_aux==0 pairs must produce finite forces");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -963,6 +1041,7 @@ int main() {
     test_local_ccsd_f12b_limits_and_fd();
     test_public_p4_two_cardinal_pair_local_f12();
     test_ao_factorized_compressed_ri_trimer_fd();
+    test_pao_without_pno_cc_force_fd_and_zero_fit_guard();
 #if GENERATIVEQC_HAS_CUDA
     if (generativeqc::local_cc::has_visible_cuda_device_sparse()) {
       test_cuda_pair_local_f12_and_focal_parity_fd_and_budget();
