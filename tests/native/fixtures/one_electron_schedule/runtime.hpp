@@ -9,10 +9,6 @@ namespace stub {
 inline std::size_t streams{}, events{};
 inline cudaError_t graph_error = cudaSuccess;
 }  // namespace stub
-inline cudaError_t cudaGetDevice(int* device) {
-  *device = 0;
-  return cudaSuccess;
-}
 inline cudaError_t cudaStreamCreateWithFlags(cudaStream_t* stream, int) {
   *stream = reinterpret_cast<void*>(++stub::streams + 1);
   return cudaSuccess;

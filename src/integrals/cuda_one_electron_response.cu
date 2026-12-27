@@ -10,7 +10,7 @@
 #include "integrals/cuda_one_electron_response.hpp"
 #include "integrals/frozen_one_electron_centers.hpp"
 #include "response/nuclear_integral_response.cuh"
-#include "runtime/cuda_resources.cuh"
+#include "runtime/cuda_device_scope.hpp"
 
 namespace generativeqc::integrals {
 namespace {
