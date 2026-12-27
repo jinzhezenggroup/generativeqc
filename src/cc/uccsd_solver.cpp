@@ -154,12 +154,12 @@ std::vector<Excitation> excitations(const hf::UnrestrictedPhysicalReference& ref
         denominator -= reference.orbital_energies[left][reference.nocc[left] + indices[2]];
         denominator -= reference.orbital_energies[right][reference.nocc[right] + indices[3]];
       }
-      if (!std::isfinite(denominator) || denominator >= -options.denominator_threshold)
+      if (!std::isfinite(denominator) || !(denominator < -options.denominator_threshold))
         throw std::invalid_argument("UCCSD requires separated unshifted occupied/virtual energies");
       minimum = std::min(minimum, -denominator);
       denominator -= (block < 2 ? 1 : 2) * options.level_shift;
-      if (!std::isfinite(denominator))
-        throw std::invalid_argument("nonfinite UCCSD shifted denominator");
+      if (!std::isfinite(denominator) || !(denominator < 0.0))
+        throw std::invalid_argument("nonfinite or nonnegative UCCSD shifted denominator");
       result.push_back({block, indices, denominator});
     }
   }
@@ -419,6 +419,7 @@ std::size_t unrestricted_capacity(std::size_t nbf, std::size_t alpha, std::size_
                                   std::size_t reference_capacity) {
   if (!nbf || alpha > nbf || beta > nbf)
     throw std::invalid_argument("native unrestricted CC requires valid spin populations");
+  validate_options(options);
   const Shape sizes{alpha, beta, nbf - alpha, nbf - beta};
   std::size_t feed_elements = 0;
   std::size_t amplitude_elements = 0;
