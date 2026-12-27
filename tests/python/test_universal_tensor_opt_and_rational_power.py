@@ -715,7 +715,7 @@ def test_cpu_fused_inline_const_transpose_and_runtime_aot_edge_cases(
         TensorSpec((a0, a1, a2), role="constant"),
     )
     prog_tc = Program({"out": add(x, transpose(c_u, (1, 0, 2)))})
-    cpu_src = emit_cpu(prog_tc)
+    cpu_src, _ = emit_cpu(prog_tc)
     assert "t_0_c" not in cpu_src
     compiled = NativeTensorProgram(
         prog_tc,
