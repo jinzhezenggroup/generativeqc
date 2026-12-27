@@ -8,7 +8,7 @@ from functools import cache
 from generativeqc_compiler.common.array_execution import arrays as np
 from generativeqc_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.dft.ao import directional_ao_jets
+from generativeqc_compiler.dft.ao import jet_indices
 from generativeqc_compiler.integral.ecp_grid import harmonic_roots, radial_map_roots
 from generativeqc_compiler.integral.ecp_policy import (
     COARSE_POLAR_POINTS,
@@ -18,9 +18,23 @@ from generativeqc_compiler.integral.ecp_policy import (
     REFINED_RADIAL_POINTS,
 )
 from generativeqc_compiler.integral.ecp_projector import radial_roots
-from generativeqc_compiler.method.stationary_grid_second import density_mixed
 
 from ._dft_gradient import _native_ao_atoms
+
+# Precompute Cartesian derivative slot offsets in the libcint/CCA AO jet layout
+# so ECP directional derivatives avoid materializing (npoint, nao, 3) broadcast
+# tables or looping over all 3*natoms nuclear coordinates per radial layer.
+_JET2_LOOKUP = {index: i for i, index in enumerate(jet_indices(2))}
+_FIRST_JET_INDEX = tuple(
+    _JET2_LOOKUP[tuple(int(i == axis) for i in range(3))] for axis in range(3)
+)
+_SECOND_JET_INDEX = tuple(
+    tuple(
+        _JET2_LOOKUP[tuple(int(i == k) + int(i == j) for i in range(3))]
+        for j in range(3)
+    )
+    for k in range(3)
+)
 
 # A single denser validation grid can distinguish an under-resolved coarse
 # check from an inaccurate native result. It never replaces the 224x44 native
@@ -133,7 +147,9 @@ class ECPSecondOrder:
             return
         self.matrix = immutable(self._integrate("matrix"))
 
-    def _layers(self, radial: int, polar: int) -> typing.Iterator[tuple]:
+    def _layers(
+        self, radial: int, polar: int, *, order: int = 2
+    ) -> typing.Iterator[tuple]:
         radii, radial_weights, sphere, angular_weights, projector = _quadrature(
             radial, polar
         )
@@ -159,7 +175,9 @@ class ECPSecondOrder:
                 if not np.any(potentials[:, index]):
                     continue
                 points = self.centers[center] + radius * sphere
-                jets = self.basis.evaluate(points, 2, budget_bytes=self.budget_bytes)
+                jets = self.basis.evaluate(
+                    points, order, budget_bytes=self.budget_bytes
+                )
                 self.statistics["radial_layers"] += 1
                 self.statistics["ao_points"] += len(points)
                 yield (
@@ -171,17 +189,6 @@ class ECPSecondOrder:
                         np.repeat(potentials[1:, index], (1, 3, 5, 7)),
                     ),
                 )
-
-    def _motion(
-        self, jets: np.ndarray, vector: np.ndarray, center: int, order: int
-    ) -> np.ndarray:
-        return directional_ao_jets(
-            jets,
-            order,
-            ao_atoms=self.ao_atoms,
-            point_motion=np.broadcast_to(vector[center], (jets.shape[1], 3)),
-            center_motion=vector,
-        )
 
     def _integrate(
         self,
@@ -197,49 +204,83 @@ class ECPSecondOrder:
             (2, len(self.centers), 3) if operation == "hvp" else (self.basis.nao,) * 2
         )
         result = np.zeros(shape)
-        for center, jets, projector, weights in self._layers(radial, polar):
-            motion = None if vector is None else self._motion(jets, vector, center, 0)
-            for component, (values, measure) in enumerate(
-                zip(
-                    (jets, np.einsum("mp,jpa->jma", projector, jets)),
-                    weights,
-                    strict=True,
-                )
+        order = 0 if operation == "matrix" else 1 if operation == "frozen" else 2
+        ao_atoms = np.asarray(self.ao_atoms)
+        vector_arr = None
+        if vector is not None:
+            vector_arr = np.asarray(vector)
+            if (
+                vector_arr.ndim != 2
+                or vector_arr.shape[1:] != (3,)
+                or np.iscomplexobj(vector_arr)
+                or not np.isfinite(vector_arr).all()
+                or (ao_atoms.size and int(np.max(ao_atoms)) >= len(vector_arr))
             ):
+                raise ValueError(
+                    "AO directional response requires finite [atom,3] center motion"
+                )
+        density_sym = None
+        delta_density_sym = None
+        ao_totals = None
+        if operation == "hvp":
+            # Symmetrized densities collapse the six bilinear second-derivative
+            # terms of phi^T D phi into two contractions per layer/component
+            # independent of natoms, avoiding 3*natoms coordinate loops.
+            density_sym = density + density.T
+            delta_density_sym = delta_density + delta_density.T
+            ao_totals = np.zeros((2, 3, self.basis.nao))
+
+        for center, jets, projector, weights in self._layers(
+            radial, polar, order=order
+        ):
+            rel = (
+                None
+                if vector_arr is None
+                else vector_arr[center][None, :] - vector_arr[ao_atoms]
+            )
+            for component, measure in enumerate(weights):
                 if not np.any(measure):
                     continue
+                # Angular projection acts strictly along the quadrature-point axis
+                # and therefore commutes with per-AO relative motion vectors.
+                values = jets if component == 0 else projector @ jets
+                val0 = values[0]
                 if operation == "matrix":
-                    result += values[0].T @ (measure[:, None] * values[0])
+                    result += val0.T @ (measure[:, None] * val0)
                     continue
-                right = (
-                    motion
-                    if component == 0
-                    else np.einsum("mp,jpa->jma", projector, motion)
+                right0 = (
+                    values[_FIRST_JET_INDEX[0]] * rel[:, 0]
+                    + values[_FIRST_JET_INDEX[1]] * rel[:, 1]
+                    + values[_FIRST_JET_INDEX[2]] * rel[:, 2]
                 )
                 if operation == "frozen":
-                    block = right[0].T @ (measure[:, None] * values[0])
+                    block = right0.T @ (measure[:, None] * val0)
                     result += block + block.T
                     continue
-                for coordinate in range(vector.size):
-                    left = np.zeros_like(vector)
-                    left.reshape(-1)[coordinate] = 1
-                    left_extended = self._motion(jets, left, center, 1)
-                    mixed = self._motion(left_extended, vector, center, 0)
-                    left_jets = left_extended[:1]
-                    if component:
-                        left_jets = np.einsum("mp,jpa->jma", projector, left_jets)
-                        mixed = np.einsum("mp,jpa->jma", projector, mixed)
-                    mixed_features = density_mixed(
-                        values[0],
-                        density,
-                        left_jets[0],
-                        right[0],
-                        mixed[0],
-                        delta_density,
-                        max_bytes=self.budget_bytes,
+                w_a = measure[:, None] * (val0 @ density_sym)
+                w_b = measure[:, None] * (
+                    val0 @ delta_density_sym + right0 @ density_sym
+                )
+                for axis in range(3):
+                    s0, s1, s2 = _SECOND_JET_INDEX[axis]
+                    mixed_axis = (
+                        values[s0] * rel[:, 0]
+                        + values[s1] * rel[:, 1]
+                        + values[s2] * rel[:, 2]
                     )
-                    result[component].reshape(-1)[coordinate] += np.dot(
-                        measure, mixed_features
+                    ao_contrib = np.sum(
+                        w_a * mixed_axis + w_b * values[_FIRST_JET_INDEX[axis]], axis=0
+                    )
+                    result[component, center, axis] += np.sum(ao_contrib)
+                    ao_totals[component, axis] += ao_contrib
+
+        if operation == "hvp":
+            for component in range(2):
+                for axis in range(3):
+                    np.add.at(
+                        result[component, :, axis],
+                        ao_atoms,
+                        -ao_totals[component, axis],
                     )
         return result
 
