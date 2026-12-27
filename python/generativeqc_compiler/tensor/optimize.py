@@ -2149,10 +2149,6 @@ def _canonicalize_view(node: Node) -> Node:
                     or not node.spec.symmetries
                 ):
                     return value
-                if not node.spec.symmetries and tuple(
-                    i.domain for i in value.spec.indices
-                ) == tuple(i.domain for i in node.spec.indices):
-                    return _canonicalize_view(Node("reshape", (value,), node.spec))
             else:
                 perm = tuple(in_labels.index(lbl) for lbl in out_labels)
                 tr_spec = _infer("transpose", (value,), {"axes": perm}, node.spec)
@@ -2164,10 +2160,6 @@ def _canonicalize_view(node: Node) -> Node:
                     or not node.spec.symmetries
                 ):
                     return tr_node
-                if not node.spec.symmetries and tuple(
-                    i.domain for i in tr_node.spec.indices
-                ) == tuple(i.domain for i in node.spec.indices):
-                    return _canonicalize_view(Node("reshape", (tr_node,), node.spec))
     if node.op == "cast" and node.attrs["dtype"] == value.spec.dtype:
         return value
     if node.op == "reshape":

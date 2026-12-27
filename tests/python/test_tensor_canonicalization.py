@@ -212,7 +212,8 @@ def test_view_canonicalization_lowers_unit_unary_einsums() -> None:
     rw_id = rewrite(Program({"out": id_same}), "view_canonicalization")
     assert rw_id.outputs["out"] is x
 
-    # 2. Index-renaming identity unary einsum lowers to reshape (zero-copy view).
+    # 2. Index-renaming identity unary einsum is preserved rather than wrapped
+    # in a spurious reshape view (preserving explicit reference-input boundaries).
     id_rename = Node(
         "einsum",
         (x,),
@@ -220,7 +221,7 @@ def test_view_canonicalization_lowers_unit_unary_einsums() -> None:
         (("labels", ((0, 1),)), ("output", (0, 1)), ("coefficient", (1, 1))),
     )
     rw_ren = rewrite(Program({"out": id_rename}), "view_canonicalization")
-    assert rw_ren.outputs["out"].op == "reshape"
+    assert rw_ren.outputs["out"].op == "einsum"
     assert rw_ren.outputs["out"].inputs == (x,)
 
     # 3. Pure-permutation unary einsum lowers to transpose and cancels with another transpose.
