@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
@@ -620,7 +621,7 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
       tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, sym_inv_sqrt.data(), t1.data(), err.data(), 1.0,
                        0.0, plan);
       double comm = 0.0;
-      for (double v : err) comm = std::max(comm, std::abs(v));
+      (void)core::finite_max_abs(err, comm);
       const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
       prev_e = energy;
 
@@ -631,7 +632,7 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
         build_d(c_cand, c_occ_cand, d_cand);
         double max_d_diff = 0.0;
         for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
-          max_d_diff = std::max(max_d_diff, std::abs(d_cand[idx] - d_hf[idx]));
+          (void)core::update_finite_max_abs(max_d_diff, d_cand[idx] - d_hf[idx]);
         }
         const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
         if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
@@ -665,7 +666,7 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
             bmat[i * dim + j] = dot;
             bmat[j * dim + i] = dot;
           }
-          max_diag = std::max(max_diag, std::abs(bmat[i * dim + i]));
+          (void)core::update_finite_max_abs(max_diag, bmat[i * dim + i]);
         }
         const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
         for (std::size_t i = 0; i < m; ++i) {
@@ -1525,8 +1526,8 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
       auto ea_vec = build_comm(fa, d_a);
       auto eb_vec = build_comm(fb, d_b);
       double comm = 0.0;
-      for (double v : ea_vec) comm = std::max(comm, std::abs(v));
-      for (double v : eb_vec) comm = std::max(comm, std::abs(v));
+      for (double v : ea_vec) (void)core::update_finite_max_abs(comm, v);
+      for (double v : eb_vec) (void)core::update_finite_max_abs(comm, v);
       const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
       prev_e = energy;
 
@@ -1539,8 +1540,8 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
         build_d(cb_c, n_occ_b, cob_c, db_c);
         double max_d_diff = 0.0;
         for (std::size_t k = 0; k < nbf_sq; ++k) {
-          max_d_diff = std::max(max_d_diff, std::abs(da_c[k] - d_a[k]));
-          max_d_diff = std::max(max_d_diff, std::abs(db_c[k] - d_b[k]));
+          (void)core::update_finite_max_abs(max_d_diff, da_c[k] - d_a[k]);
+          (void)core::update_finite_max_abs(max_d_diff, db_c[k] - d_b[k]);
         }
         const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
         if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
@@ -1582,7 +1583,7 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
             bmat[i * dim + j] = dot;
             bmat[j * dim + i] = dot;
           }
-          max_diag = std::max(max_diag, std::abs(bmat[i * dim + i]));
+          (void)core::update_finite_max_abs(max_diag, bmat[i * dim + i]);
         }
         const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
         for (std::size_t i = 0; i < m; ++i) {

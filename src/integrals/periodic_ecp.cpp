@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "generated_ecp_ao.cuh"
 #include "integrals/ecp.hpp"
 #include "integrals/ecp_grid_cpu.hpp"
@@ -40,7 +41,7 @@ double shell_extent(const core::Shell& shell, double tolerance) noexcept {
   for (const auto& prim : shell.primitives) {
     if (prim.exponent > 0.0) {
       min_alpha = std::min(min_alpha, prim.exponent);
-      max_coeff = std::max(max_coeff, std::abs(prim.coefficient));
+      (void)core::update_finite_max_abs(max_coeff, prim.coefficient);
     }
   }
   if (!std::isfinite(min_alpha) || !(min_alpha > 0.0)) return 0.0;
@@ -65,7 +66,7 @@ double ecp_center_actual_extent(const core::System& system, std::size_t center,
                               rp, static_cast<int>(center), potentials);
     double pot_max = 0.0;
     for (int c = 0; c < generated::ecp_max_projector_angular + 2; ++c) {
-      pot_max = std::max(pot_max, std::abs(potentials[c]));
+      (void)core::update_finite_max_abs(pot_max, potentials[c]);
     }
     if (pot_max > pot_tol) {
       max_r = std::max(max_r, rp.r);
@@ -357,7 +358,7 @@ bool add_periodic_ecp_kpoints(const core::PeriodicCell& cell, const core::System
         int n_pm = 0;
         double pot_max = std::abs(potentials[0]);
         for (int c = 1; c < generated::ecp_max_projector_angular + 2; ++c) {
-          pot_max = std::max(pot_max, std::abs(potentials[c]));
+          (void)core::update_finite_max_abs(pot_max, potentials[c]);
         }
         for (int pm = 0; pm < kProjectorCount; ++pm) {
           const double pot = potentials[projector_channel_slot(pm)];
@@ -387,7 +388,7 @@ bool add_periodic_ecp_kpoints(const core::PeriodicCell& cell, const core::System
                 img.ao, img.ao.shell->primitives.data(), sphere[q], r, c_pos[0], c_pos[1], c_pos[2],
                 /*derivatives=*/false);
             img_vals[q] = jet.v[0];
-            max_abs = std::max(max_abs, std::abs(jet.v[0]));
+            (void)core::update_finite_max_abs(max_abs, jet.v[0]);
           }
           if (max_abs <= 1.0e-18) continue;
 
@@ -739,7 +740,7 @@ bool add_periodic_ecp_kpoints_derivatives(
         int n_pm = 0;
         double pot_max = std::abs(potentials[0]);
         for (int c = 1; c < generated::ecp_max_projector_angular + 2; ++c) {
-          pot_max = std::max(pot_max, std::abs(potentials[c]));
+          (void)core::update_finite_max_abs(pot_max, potentials[c]);
         }
         for (int pm = 0; pm < kProjectorCount; ++pm) {
           const double pot = potentials[projector_channel_slot(pm)];
@@ -778,9 +779,10 @@ bool add_periodic_ecp_kpoints_derivatives(
                 img.ao, img.ao.shell->primitives.data(), sphere[q], r, c_pos[0], c_pos[1], c_pos[2],
                 /*derivatives=*/true);
             one_img_jets[q] = jet;
-            max_val = std::max(max_val, std::abs(jet.v[0]));
-            max_grad = std::max(
-                max_grad, std::max({std::abs(jet.v[1]), std::abs(jet.v[2]), std::abs(jet.v[3])}));
+            (void)core::update_finite_max_abs(max_val, jet.v[0]);
+            (void)core::update_finite_max_abs(max_grad, jet.v[1]);
+            (void)core::update_finite_max_abs(max_grad, jet.v[2]);
+            (void)core::update_finite_max_abs(max_grad, jet.v[3]);
           }
           const bool val_ok = (max_val * pot_weight_bound > active_thresh);
           const bool grad_ok = (max_grad * pot_weight_bound > active_thresh);

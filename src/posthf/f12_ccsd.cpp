@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "f12/generated_f12_cabs_singles_cpu.hpp"
 #include "f12/generated_f12_ccsd_pair_cpu.hpp"
 #include "f12/generated_f12_ccsd_v_tile_cpu.hpp"
@@ -448,10 +449,10 @@ void compute_rhf_amplitude_diagnostics(std::size_t n_occ, std::size_t n_vir,
   max_t1 = 0.0;
   for (double v : t1) {
     t1_sq += v * v;
-    max_t1 = std::max(max_t1, std::abs(v));
+    (void)core::update_finite_max_abs(max_t1, v);
   }
   max_t2 = 0.0;
-  for (double v : t2) max_t2 = std::max(max_t2, std::abs(v));
+  (void)core::finite_max_abs(t2, max_t2);
   t1_diag = n_occ > 0 ? std::sqrt(t1_sq / static_cast<double>(2 * n_occ)) : 0.0;
   d1_diag = 0.0;
   if (n_occ > 0 && n_vir > 0) {
@@ -1385,7 +1386,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_impl(
           bmat[p * dim + q] = dot;
           bmat[q * dim + p] = dot;
         }
-        max_diag = std::max(max_diag, std::abs(bmat[p * dim + p]));
+        (void)core::update_finite_max_abs(max_diag, bmat[p * dim + p]);
       }
       const double scale = max_diag > 1.0e-30 ? (1.0 / max_diag) : 1.0;
       for (std::size_t p = 0; p < m; ++p) {

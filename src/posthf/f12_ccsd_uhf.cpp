@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "f12/generated_f12_ccsd_v_tile_cpu.hpp"
 #include "f12/generated_f12_mp2_opp_spin_cpu.hpp"
 #include "f12/generated_f12_mp2_same_spin_cpu.hpp"
@@ -266,11 +267,11 @@ void compute_uhf_amplitude_diagnostics(std::size_t oa, std::size_t ob, std::size
   max_t1 = 0.0;
   for (double v : t1a) {
     frob_sq += v * v;
-    max_t1 = std::max(max_t1, std::abs(v));
+    (void)core::update_finite_max_abs(max_t1, v);
   }
   for (double v : t1b) {
     frob_sq += v * v;
-    max_t1 = std::max(max_t1, std::abs(v));
+    (void)core::update_finite_max_abs(max_t1, v);
   }
   // Lee-Taylor / Jayatilaka-Lee unrestricted spin-orbital T1 diagnostic:
   //   T1 = sqrt((||t1a||_F^2 + ||t1b||_F^2) / (2 * (oa + ob))),
@@ -278,9 +279,9 @@ void compute_uhf_amplitude_diagnostics(std::size_t oa, std::size_t ob, std::size
   const std::size_t n_elec = oa + ob;
   t1_diag = n_elec > 0 ? std::sqrt(frob_sq / (2.0 * static_cast<double>(n_elec))) : 0.0;
   max_t2 = 0.0;
-  for (double v : t2aa) max_t2 = std::max(max_t2, std::abs(v));
-  for (double v : t2ab) max_t2 = std::max(max_t2, std::abs(v));
-  for (double v : t2bb) max_t2 = std::max(max_t2, std::abs(v));
+  for (double v : t2aa) (void)core::update_finite_max_abs(max_t2, v);
+  for (double v : t2ab) (void)core::update_finite_max_abs(max_t2, v);
+  for (double v : t2bb) (void)core::update_finite_max_abs(max_t2, v);
 
   auto spectral_norm = [&](std::size_t o, std::size_t v, const std::vector<double>& t1) -> double {
     if (o == 0 || v == 0) return 0.0;
@@ -1927,7 +1928,7 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
           bmat[p * dim + q] = dot;
           bmat[q * dim + p] = dot;
         }
-        max_diag = std::max(max_diag, std::abs(bmat[p * dim + p]));
+        (void)core::update_finite_max_abs(max_diag, bmat[p * dim + p]);
       }
       const double scale = max_diag > 1.0e-30 ? (1.0 / max_diag) : 1.0;
       for (std::size_t p = 0; p < m; ++p) {
