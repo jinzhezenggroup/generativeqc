@@ -141,6 +141,7 @@ using cudaStream_t = void*;
 int stream_index(cudaStream_t s) { return s==reinterpret_cast<void*>(8)?0:1; }
 struct Event { int stream=0, generation=0; };
 using cudaEvent_t = Event*;
+using cudaError_t = int;
 constexpr int cudaSuccess=0, cudaEventDisableTiming=1;
 int cudaSetDevice(int) { return 0; }
 int cudaPeekAtLastError() { return mode==7?1:0; }
@@ -166,7 +167,14 @@ int cudaStreamSynchronize(cudaStream_t s) {
 int cudaDeviceSynchronize() { if(mode==21) return 6; completed[0]=submitted[0];completed[1]=submitted[1]; return 0; }
 int cudaEventDestroy(cudaEvent_t e) { delete e; --events; return 0; }
 namespace core { struct System { std::vector<int> ecp_terms; }; }
-namespace runtime { template<class T> std::size_t vector_bytes(const std::vector<T>& v) { return v.capacity()*sizeof(T); } }
+namespace runtime {
+template<class T> std::size_t vector_bytes(const std::vector<T>& v) { return v.capacity()*sizeof(T); }
+struct CudaDeviceScope {
+  cudaError_t status_{cudaSuccess};
+  CudaDeviceScope(int device, std::nothrow_t) noexcept : status_(cudaSetDevice(device)) {}
+  cudaError_t status() const noexcept { return status_; }
+};
+}
 namespace molecule { std::size_t ao_count(const core::System&) { return 2; } }
 namespace posthf {
 std::size_t checked_mul(std::size_t a,std::size_t b) { return a*b; }

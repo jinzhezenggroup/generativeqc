@@ -717,12 +717,12 @@ def test_hf_capability_admission_selects_each_cached_owners_device(
 ) -> None:
     """Execute the driver's selection and capability reads with interleaved devices."""
     source = (ROOT / "src/scf/cuda_rhf.cpp").read_text()
-    selection = source.index(
-        "  cudaError_t cuda_error = options.reference_provider_initialization_owner"
-    )
+    selection = source.index("  std::optional<runtime::CudaDeviceScope> device_scope;")
     # The selected-device transaction ends after its failure return. Other
     # driver setup between it and stack admission is outside this host probe.
-    end = source.index("\n  }", selection) + len("\n  }")
+    end = source.index(
+        "\n  }", source.index("  if (cuda_error != cudaSuccess)", selection)
+    ) + len("\n  }")
     capabilities = source.index("  const auto shared_rys_xy_capabilities =")
     cap_end = source.index(";", capabilities) + 1
     operations = "\n".join(
@@ -738,15 +738,43 @@ def test_hf_capability_admission_selects_each_cached_owners_device(
     probe.write_text(
         r"""
 #include <cassert>
+#include <new>
+#include <optional>
 #include <vector>
 using cudaError_t = int;
 constexpr int cudaSuccess = 0;
 int current = 0, calls = 0, selections = 0, injected = 0;
+int cudaGetDevice(int* device) {
+  if (injected) return injected;
+  *device = current;
+  return cudaSuccess;
+}
 int cudaSetDevice(int device) {
   ++selections;
   if (injected) return injected;
   current = device;
   return cudaSuccess;
+}
+namespace runtime {
+class CudaDeviceScope {
+ public:
+  CudaDeviceScope(int device, std::nothrow_t) noexcept : selected_(device) {
+    status_ = cudaGetDevice(&previous_);
+    if (status_ != cudaSuccess || previous_ == selected_) return;
+    status_ = cudaSetDevice(selected_);
+    restore_ = status_ == cudaSuccess;
+  }
+  ~CudaDeviceScope() {
+    if (restore_) (void)cudaSetDevice(previous_);
+  }
+  cudaError_t status() const noexcept { return status_; }
+
+ private:
+  int previous_{-1};
+  int selected_{-1};
+  cudaError_t status_{cudaSuccess};
+  bool restore_{false};
+};
 }
 int cuda_status(int status) { return status; }
 struct RhfBucketItem { int status = 0; };

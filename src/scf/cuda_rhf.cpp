@@ -621,10 +621,13 @@ std::vector<RhfBucketItem> execute_hf_cuda_bucket(
   }
   // Generated capability registries read CUDA's current device. Re-select
   // before admission on every execution, including interleaved cached owners.
-  cudaError_t cuda_error = options.reference_provider_initialization_owner &&
-                                   options.reference_provider_initialization_owner->identity_bound()
-                               ? cudaSuccess
-                               : cudaSetDevice(device_id);
+  std::optional<runtime::CudaDeviceScope> device_scope;
+  cudaError_t cuda_error = cudaSuccess;
+  if (!(options.reference_provider_initialization_owner &&
+        options.reference_provider_initialization_owner->identity_bound())) {
+    device_scope.emplace(device_id, std::nothrow);
+    cuda_error = device_scope->status();
+  }
   if (cuda_error != cudaSuccess) {
     fill_global_failure(outputs, cuda_status(cuda_error));
     return outputs;
@@ -6405,7 +6408,8 @@ generativeqc_status contract_cuda_weighted_eri_primitives(
       detail = "weighted ERI budget cannot hold one primitive and its outputs";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
-    auto error = cudaSetDevice(device_id);
+    runtime::CudaDeviceScope device_scope(device_id, std::nothrow);
+    auto error = device_scope.status();
     if (error != cudaSuccess) {
       detail = "weighted ERI CUDA device selection failed";
       return cuda_status(error);
