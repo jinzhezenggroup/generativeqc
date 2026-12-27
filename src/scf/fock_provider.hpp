@@ -39,7 +39,12 @@ class CpuFockProviderView {
   FockApproximation approximation() const;
   std::size_t nbf() const;
   std::size_t ncoord() const;
-  bool operator==(const CpuFockProviderView&) const = default;
+  bool operator==(const CpuFockProviderView& other) const {
+    return exact_ == other.exact_ && fitted_ == other.fitted_ && range_eri_ == other.range_eri_ &&
+           packed_eri_ == other.packed_eri_ && shell_eri_ == other.shell_eri_ &&
+           packed_contraction_ == other.packed_contraction_ &&
+           range_operator_ == other.range_operator_ && range_omega_ == other.range_omega_;
+  }
 
  private:
   template <class>
@@ -58,6 +63,10 @@ class CpuFockProviderView {
   PackedEriContraction packed_contraction_{PackedEriContraction::Ordered};
   FockOperator range_operator_{FockOperator::FullRange};
   double range_omega_{};
+  // Per-view validation latch and O(N_bf) column-norm summary populated once
+  // during BasicFockPlanView::validate() for immutable DensityFittingScfData.
+  mutable bool df_three_center_validated_{false};
+  mutable std::vector<double> df_col_b_norm_;
 };
 
 /** Independent J/K binding with preflight of both providers before execution.

@@ -285,6 +285,68 @@ std::vector<double> build_coulomb(const DensityFittingThreeCenter& three_center,
   return coulomb;
 }
 
+std::vector<double> compute_col_b_norms_impl(const DensityFittingThreeCenter& three_center) {
+  const std::size_t nbf = three_center.nbf;
+  const std::size_t naux = three_center.naux;
+  std::vector<double> max_sq;
+  try {
+    max_sq.assign(nbf, 0.0);
+  } catch (const std::bad_alloc&) {
+    return {};
+  }
+  const double* vals = three_center.values.data();
+  const std::size_t total = nbf * nbf * naux;
+  if (total >= 65536 && nbf >= 4) {
+    const unsigned nthreads = runtime::web_threads::worker_count(nbf);
+    std::vector<std::vector<double>> local_max_sq;
+    try {
+      local_max_sq.assign(nthreads, std::vector<double>(nbf, 0.0));
+    } catch (const std::bad_alloc&) {
+      local_max_sq.clear();
+    }
+    if (!local_max_sq.empty()) {
+      std::atomic<bool> nonfinite{false};
+      runtime::web_threads::run_parallel(nthreads, [&](unsigned tid, unsigned active) {
+        const std::size_t mu_begin = (nbf * tid) / active;
+        const std::size_t mu_end = (nbf * (tid + 1)) / active;
+        double* dst = local_max_sq[tid].data();
+        for (std::size_t mu = mu_begin; mu < mu_end; ++mu) {
+          if (nonfinite.load(std::memory_order_relaxed)) return;
+          for (std::size_t lam = 0; lam < nbf; ++lam) {
+            const double* row = vals + (mu * nbf + lam) * naux;
+            double sum_sq = 0.0;
+            for (std::size_t q = 0; q < naux; ++q) sum_sq += row[q] * row[q];
+            if (!std::isfinite(sum_sq)) {
+              nonfinite.store(true, std::memory_order_relaxed);
+              return;
+            }
+            if (sum_sq > dst[lam]) dst[lam] = sum_sq;
+          }
+        }
+      });
+      if (nonfinite.load(std::memory_order_relaxed)) return {};
+      for (const auto& local : local_max_sq) {
+        for (std::size_t lam = 0; lam < nbf; ++lam) {
+          if (local[lam] > max_sq[lam]) max_sq[lam] = local[lam];
+        }
+      }
+      for (std::size_t lam = 0; lam < nbf; ++lam) max_sq[lam] = std::sqrt(max_sq[lam]);
+      return max_sq;
+    }
+  }
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    for (std::size_t lam = 0; lam < nbf; ++lam) {
+      const double* row = vals + (mu * nbf + lam) * naux;
+      double sum_sq = 0.0;
+      for (std::size_t q = 0; q < naux; ++q) sum_sq += row[q] * row[q];
+      if (!std::isfinite(sum_sq)) return {};
+      if (sum_sq > max_sq[lam]) max_sq[lam] = sum_sq;
+    }
+  }
+  for (std::size_t lam = 0; lam < nbf; ++lam) max_sq[lam] = std::sqrt(max_sq[lam]);
+  return max_sq;
+}
+
 // Bound the worst-case exchange perturbation |K(E)_{mu nu}| induced by a density
 // factorization residual E = L L^T - D using Cauchy-Schwarz across auxiliary indices:
 //   |K(E)_{mu nu}| <= sum_{lam, sig} s[lam] * |E_{lam sig}| * s[sig],
@@ -292,30 +354,30 @@ std::vector<double> build_coulomb(const DensityFittingThreeCenter& three_center,
 // residual could perturb K beyond tolerance even when ||B|| is large and ||D|| is tiny.
 bool exchange_residual_within_bound(const DensityFittingThreeCenter& three_center,
                                     const std::vector<double>& density,
-                                    const std::vector<double>& residual) {
+                                    const std::vector<double>& residual,
+                                    std::span<const double> precomputed_col_b_norm = {},
+                                    std::vector<double>* lazy_col_b_norm = nullptr) {
   const std::size_t nbf = three_center.nbf;
-  const std::size_t naux = three_center.naux;
   bool any_nonzero_residual = false;
   for (double r : residual) {
     if (!std::isfinite(r)) return false;
     if (r != 0.0) any_nonzero_residual = true;
   }
   if (!any_nonzero_residual) return true;
-  std::vector<double> col_b_norm;
-  try {
-    col_b_norm.assign(nbf, 0.0);
-  } catch (const std::bad_alloc&) {
-    return false;
-  }
-  const double* vals = three_center.values.data();
-  for (std::size_t mu = 0; mu < nbf; ++mu) {
-    for (std::size_t lam = 0; lam < nbf; ++lam) {
-      const double* row = vals + (mu * nbf + lam) * naux;
-      double sum_sq = 0.0;
-      for (std::size_t q = 0; q < naux; ++q) sum_sq += row[q] * row[q];
-      if (!std::isfinite(sum_sq)) return false;
-      const double norm = std::sqrt(sum_sq);
-      if (norm > col_b_norm[lam]) col_b_norm[lam] = norm;
+  std::vector<double> owned_col_b_norm;
+  std::span<const double> col_b_norm = precomputed_col_b_norm;
+  if (col_b_norm.size() != nbf) {
+    if (lazy_col_b_norm && lazy_col_b_norm->size() == nbf) {
+      col_b_norm = *lazy_col_b_norm;
+    } else {
+      owned_col_b_norm = compute_col_b_norms_impl(three_center);
+      if (owned_col_b_norm.size() != nbf) return false;
+      if (lazy_col_b_norm) {
+        *lazy_col_b_norm = std::move(owned_col_b_norm);
+        col_b_norm = *lazy_col_b_norm;
+      } else {
+        col_b_norm = owned_col_b_norm;
+      }
     }
   }
   double err_k_bound = 0.0;
@@ -343,7 +405,9 @@ bool try_prepare_explicit_factor(const DensityFittingThreeCenter& three_center,
                                  const DensityFittingOccupiedFactor* occupied,
                                  const std::vector<double>& density, std::size_t nbf,
                                  std::size_t max_rank, std::vector<double>& factors_t,
-                                 std::size_t& rank_out) {
+                                 std::size_t& rank_out,
+                                 std::span<const double> precomputed_col_b_norm = {},
+                                 std::vector<double>* lazy_col_b_norm = nullptr) {
   if (!occupied || occupied->nbf != nbf || occupied->nocc > max_rank ||
       !std::isfinite(occupied->occupation_scale) || occupied->occupation_scale < 0.0)
     return false;
@@ -387,7 +451,8 @@ bool try_prepare_explicit_factor(const DensityFittingThreeCenter& three_center,
     }
     check[idx] = diff;
   }
-  if (!exchange_residual_within_bound(three_center, density, check)) {
+  if (!exchange_residual_within_bound(three_center, density, check, precomputed_col_b_norm,
+                                      lazy_col_b_norm)) {
     factors_t.clear();
     return false;
   }
@@ -402,7 +467,9 @@ bool try_prepare_explicit_factor(const DensityFittingThreeCenter& three_center,
 bool try_factor_psd_density(const DensityFittingThreeCenter& three_center,
                             const std::vector<double>& density, std::size_t nbf,
                             std::size_t max_rank, std::vector<double>& factors_t,
-                            std::size_t& rank_out) {
+                            std::size_t& rank_out,
+                            std::span<const double> precomputed_col_b_norm = {},
+                            std::vector<double>* lazy_col_b_norm = nullptr) {
   double max_abs_d = 0.0;
   for (std::size_t i = 0; i < nbf; ++i) {
     max_abs_d = std::max(max_abs_d, std::abs(density[i * nbf + i]));
@@ -473,7 +540,8 @@ bool try_factor_psd_density(const DensityFittingThreeCenter& three_center,
       return false;
     }
   }
-  if (!exchange_residual_within_bound(three_center, density, residual)) {
+  if (!exchange_residual_within_bound(three_center, density, residual, precomputed_col_b_norm,
+                                      lazy_col_b_norm)) {
     factors_t.clear();
     return false;
   }
@@ -566,7 +634,9 @@ bool try_build_exchange_from_factors(const DensityFittingThreeCenter& three_cent
 #endif
 std::vector<double> build_exchange(const DensityFittingThreeCenter& three_center,
                                    const std::vector<double>& density,
-                                   const DensityFittingOccupiedFactor* occupied = nullptr) {
+                                   const DensityFittingOccupiedFactor* occupied = nullptr,
+                                   std::span<const double> precomputed_col_b_norm = {},
+                                   std::vector<double>* lazy_col_b_norm = nullptr) {
 #ifdef __EMSCRIPTEN__
   auto& rik_prof = runtime::web_phase_profile::active();
   ++rik_prof.rik_calls;
@@ -590,9 +660,10 @@ std::vector<double> build_exchange(const DensityFittingThreeCenter& three_center
     std::size_t rank = 0;
     const bool factored =
         try_prepare_explicit_factor(three_center, occupied, density, nbf, max_factor_rank,
-                                    factors_t, rank) ||
+                                    factors_t, rank, precomputed_col_b_norm, lazy_col_b_norm) ||
         (use_dense_provider &&
-         try_factor_psd_density(three_center, density, nbf, max_factor_rank, factors_t, rank));
+         try_factor_psd_density(three_center, density, nbf, max_factor_rank, factors_t, rank,
+                                precomputed_col_b_norm, lazy_col_b_norm));
     if (factored) {
       std::vector<double> exchange;
       if (try_build_exchange_from_factors(three_center, factors_t, rank, exchange)) return exchange;
@@ -1438,11 +1509,21 @@ DensityFittingThreeCenter orthonormalize_density_fitting_three_center(
   return result;
 }
 
-DensityFittingRhfJk build_density_fitting_rhf_jk(const DensityFittingThreeCenter& three_center,
-                                                 const std::vector<double>& density,
-                                                 JkTermSelection terms,
-                                                 const DensityFittingOccupiedFactor* occupied) {
+namespace detail {
+
+void validate_density_fitting_three_center(const DensityFittingThreeCenter& three_center) {
   validate_three_center(three_center);
+}
+
+std::vector<double> compute_density_fitting_col_norms(
+    const DensityFittingThreeCenter& three_center) {
+  return compute_col_b_norms_impl(three_center);
+}
+
+DensityFittingRhfJk build_density_fitting_rhf_jk_validated(
+    const DensityFittingThreeCenter& three_center, std::span<const double> col_b_norm,
+    const std::vector<double>& density, JkTermSelection terms,
+    const DensityFittingOccupiedFactor* occupied) {
   const std::size_t matrix_elements =
       checked_matrix_elements(three_center.nbf, "DF orbital dimension is invalid");
   validate_density(density, matrix_elements);
@@ -1454,18 +1535,17 @@ DensityFittingRhfJk build_density_fitting_rhf_jk(const DensityFittingThreeCenter
     ++result.coulomb_exchange_work.coulomb_applications;
   }
   if (terms.exchange) {
-    result.exchange = build_exchange(three_center, density, occupied);
+    result.exchange = build_exchange(three_center, density, occupied, col_b_norm);
     ++result.coulomb_exchange_work.exchange_applications;
   }
   return result;
 }
 
-DensityFittingUhfJk build_density_fitting_uhf_jk(
-    const DensityFittingThreeCenter& three_center, const std::vector<double>& alpha_density,
-    const std::vector<double>& beta_density, JkTermSelection terms,
-    const DensityFittingOccupiedFactor* alpha_occupied,
+DensityFittingUhfJk build_density_fitting_uhf_jk_validated(
+    const DensityFittingThreeCenter& three_center, std::span<const double> col_b_norm,
+    const std::vector<double>& alpha_density, const std::vector<double>& beta_density,
+    JkTermSelection terms, const DensityFittingOccupiedFactor* alpha_occupied,
     const DensityFittingOccupiedFactor* beta_occupied) {
-  validate_three_center(three_center);
   const std::size_t matrix_elements =
       checked_matrix_elements(three_center.nbf, "DF orbital dimension is invalid");
   validate_density(alpha_density, matrix_elements);
@@ -1484,12 +1564,35 @@ DensityFittingUhfJk build_density_fitting_uhf_jk(
     ++result.coulomb_exchange_work.coulomb_applications;
   }
   if (terms.exchange) {
-    result.alpha_exchange = build_exchange(three_center, alpha_density, alpha_occupied);
+    std::vector<double> lazy_col_b_norm;
+    result.alpha_exchange =
+        build_exchange(three_center, alpha_density, alpha_occupied, col_b_norm, &lazy_col_b_norm);
     ++result.coulomb_exchange_work.exchange_applications;
-    result.beta_exchange = build_exchange(three_center, beta_density, beta_occupied);
+    result.beta_exchange =
+        build_exchange(three_center, beta_density, beta_occupied, col_b_norm, &lazy_col_b_norm);
     ++result.coulomb_exchange_work.exchange_applications;
   }
   return result;
+}
+
+}  // namespace detail
+
+DensityFittingRhfJk build_density_fitting_rhf_jk(const DensityFittingThreeCenter& three_center,
+                                                 const std::vector<double>& density,
+                                                 JkTermSelection terms,
+                                                 const DensityFittingOccupiedFactor* occupied) {
+  validate_three_center(three_center);
+  return detail::build_density_fitting_rhf_jk_validated(three_center, {}, density, terms, occupied);
+}
+
+DensityFittingUhfJk build_density_fitting_uhf_jk(
+    const DensityFittingThreeCenter& three_center, const std::vector<double>& alpha_density,
+    const std::vector<double>& beta_density, JkTermSelection terms,
+    const DensityFittingOccupiedFactor* alpha_occupied,
+    const DensityFittingOccupiedFactor* beta_occupied) {
+  validate_three_center(three_center);
+  return detail::build_density_fitting_uhf_jk_validated(
+      three_center, {}, alpha_density, beta_density, terms, alpha_occupied, beta_occupied);
 }
 
 StreamedCoulombDfScfState prepare_streamed_coulomb_df_scf(const core::System& orbital_system,
