@@ -194,3 +194,63 @@ def test_view_canonicalization_composes_nested_gather_maps() -> None:
     np.testing.assert_array_equal(
         execute(rewritten, {"v": values}).outputs["out"], values[[1, 4]]
     )
+
+
+def test_view_canonicalization_lowers_unit_unary_einsums() -> None:
+    """Identity and pure-permutation unit unary einsums lower to identity/reshape/transpose."""
+    from generativeqc_compiler.tensor import einsum, lower_precision, optimize
+    from generativeqc_compiler.tensor.precision import PrecisionDirective
+
+    sa = IndexSpace("sa", "orbital", 3)
+    sb = IndexSpace("sb", "orbital", 4)
+    i, j = Index("i", sa), Index("j", sb)
+    i2, j2 = Index("i2", sa), Index("j2", sb)
+    x = input_tensor("x", TensorSpec((i, j), role="input"))
+
+    # 1. Exact identity unary einsum collapses directly to x.
+    id_same = einsum("ij->ij", x)
+    rw_id = rewrite(Program({"out": id_same}), "view_canonicalization")
+    assert rw_id.outputs["out"] is x
+
+    # 2. Index-renaming identity unary einsum is preserved rather than wrapped
+    # in a spurious reshape view (preserving explicit reference-input boundaries).
+    id_rename = Node(
+        "einsum",
+        (x,),
+        TensorSpec((i2, j2), role="intermediate"),
+        (("labels", ((0, 1),)), ("output", (0, 1)), ("coefficient", (1, 1))),
+    )
+    rw_ren = rewrite(Program({"out": id_rename}), "view_canonicalization")
+    assert rw_ren.outputs["out"].op == "einsum"
+    assert rw_ren.outputs["out"].inputs == (x,)
+
+    # 3. Pure-permutation unary einsum lowers to transpose and cancels with another transpose.
+    perm_ein = einsum("ij->ji", x)
+    rw_perm = rewrite(Program({"out": perm_ein}), "view_canonicalization")
+    assert rw_perm.outputs["out"].op == "transpose"
+    assert rw_perm.outputs["out"].attrs["axes"] == (1, 0)
+    dbl = einsum("ji->ij", perm_ein)
+    rw_dbl = rewrite(Program({"out": dbl}), "view_canonicalization")
+    assert rw_dbl.outputs["out"] is x
+
+    # 4. Non-unit scaled unary einsum and precision-annotated unary einsum stay intact.
+    scaled = einsum("ij->ij", x, coefficient=2)
+    rw_sc = rewrite(Program({"out": scaled}), "view_canonicalization")
+    assert rw_sc.outputs["out"].op == "einsum"
+
+    p_src = Program({"out": einsum("ij->ji", x)})
+    p_dir = PrecisionDirective("float32", "float32", "float64", qualification="unit/ue")
+    p_prec = lower_precision(p_src, {p_src.debug_names[p_src.outputs["out"]]: p_dir})
+    rw_prec = rewrite(p_prec, "view_canonicalization")
+    assert any(n.op == "einsum" for n in rw_prec.live_nodes)
+    # Exact CSE and full optimize() must also preserve precision-annotated unary einsum.
+    cse_prec = rewrite(p_prec, "exact_cse")
+    opt_prec = optimize(p_prec)
+    assert any(n.op == "einsum" for n in cse_prec.live_nodes)
+    assert any(n.op == "einsum" for n in opt_prec.live_nodes)
+
+    arr = np.arange(12, dtype=np.float64).reshape(3, 4)
+    np.testing.assert_array_equal(execute(rw_perm, {"x": arr}).outputs["out"], arr.T)
+    np.testing.assert_allclose(
+        execute(opt_prec, {"x": arr}).outputs["out"], arr.T.astype(np.float32)
+    )

@@ -1122,3 +1122,204 @@ int main() {
     )
     assert run_res.returncode == 0, run_res.stderr or run_res.stdout
     assert "flag=0" in run_res.stdout
+
+
+def test_innermost_contiguous_transpose_fusion_cpu_and_runtime_aot(
+    tmp_path: Path,
+) -> None:
+    """Verify innermost-contiguous transpose fusion (and non-contiguous guard) across fusion, cpu.py, and runtime_aot."""
+    from fractions import Fraction
+
+    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generativeqc_compiler.tensor import einsum, transpose
+    from generativeqc_compiler.tensor.cpu import NativeTensorProgram
+    from generativeqc_compiler.tensor.runtime_aot import _plan_runtime_program
+
+    so = IndexSpace("occ", "occupied", 3)
+    sv = IndexSpace("vir", "virtual", 4)
+    sk = IndexSpace("aux", "auxiliary", 5)
+    i, j, a, b, k = (
+        Index("i", so),
+        Index("j", so),
+        Index("a", sv),
+        Index("b", sv),
+        Index("k", sk),
+    )
+    t = input_tensor("t", TensorSpec((i, j, a, b), role="input"))
+    t_alt = input_tensor("t_alt", TensorSpec((i, j, a, b), role="input"))
+    u = input_tensor("u", TensorSpec((i, j, k), role="input"))
+    v = input_tensor("v", TensorSpec((k, a, b), role="input"))
+
+    # Innermost-contiguous (1, 0, 2, 3) antisymmetrization MUST be absorbed even
+    # though transpose swaps Index names ('j', 'i') on the same domain `so`.
+    tr_contig = transpose(t, (1, 0, 2, 3))
+    anti = add(t, tr_contig, coefficients=(Fraction(1, 1), Fraction(-1, 1)))
+    # Combined beta!=0 GEMM + absorbed innermost-contiguous transpose in one add!
+    gemm_term = einsum("ijk,kab->ijab", u, v, coefficient=Fraction(3, 4))
+    combo = add(
+        gemm_term,
+        transpose(t_alt, (1, 0, 2, 3)),
+        coefficients=(Fraction(1, 1), Fraction(-1, 2)),
+    )
+    # Non-contiguous innermost axis (0, 1, 3, 2) MUST NOT be absorbed so 32x32 SMEM
+    # / 16x16 cache-tiled transpose kernels continue to handle it.
+    tr_noncontig = transpose(t, (0, 1, 3, 2))
+    noncontig_add = add(t, tr_noncontig)
+
+    prog = Program({"anti": anti, "combo": combo, "noncontig": noncontig_add})
+    fplan = plan_elementwise_fusion(prog)
+    assert tr_contig in fplan.absorbed
+    assert tr_noncontig not in fplan.absorbed
+    assert anti in fplan.groups and combo in fplan.groups
+
+    # 1. Verify tensor/cpu.py NativeTensorProgram bit-exact parity.
+    rng = np.random.default_rng(20261228)
+    t_v = np.ascontiguousarray(rng.standard_normal((3, 3, 4, 4)))
+    t_alt_v = np.ascontiguousarray(rng.standard_normal((3, 3, 4, 4)))
+    u_v = np.ascontiguousarray(rng.standard_normal((3, 3, 5)))
+    v_v = np.ascontiguousarray(rng.standard_normal((5, 4, 4)))
+    cpu_exec = NativeTensorProgram(
+        prog, compiler=CppCompilerAdapter(Path("c++")), cache=tmp_path
+    )
+    got_cpu = cpu_exec.execute({"t": t_v, "t_alt": t_alt_v, "u": u_v, "v": v_v})
+    ref_anti = t_v - np.transpose(t_v, (1, 0, 2, 3))
+    ref_combo = 0.75 * np.einsum("ijk,kab->ijab", u_v, v_v) - 0.5 * np.transpose(
+        t_alt_v, (1, 0, 2, 3)
+    )
+    ref_noncontig = t_v + np.transpose(t_v, (0, 1, 3, 2))
+    np.testing.assert_array_equal(got_cpu["anti"], ref_anti)
+    np.testing.assert_allclose(got_cpu["combo"], ref_combo, rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(got_cpu["noncontig"], ref_noncontig)
+
+    # 2. Verify runtime_aot CPU execution + CUDA compilation at runtime shapes (5, 6, 7).
+    spec = RuntimeShapeSpec.from_spaces(
+        ("o", "v", "k"), simple_spaces={"occ": "o", "vir": "v", "aux": "k"}
+    )
+    prep_cpu = prepare_runtime_program(prog, backend="cpu")
+    prep_cuda = prepare_runtime_program(prog, backend="cuda")
+    rplan = _plan_runtime_program(prep_cpu, spec)
+    assert rplan.fusion is not None and rplan.fusion.absorbed_count >= 2
+    assert len(rplan.gemm_overrides) >= 1
+
+    cpu_hdr = emit_runtime_aot_cpu(
+        (RuntimeAotFunction("tfus", prep_cpu),), spec, namespace="tfus_cpu"
+    )
+    cuda_hdr = emit_runtime_aot_cuda(
+        (RuntimeAotFunction("tfus", prep_cuda),), spec, namespace="tfus_cuda"
+    )
+    (tmp_path / "tfus_cpu.hpp").write_text(cpu_hdr, encoding="utf-8")
+    (tmp_path / "tfus_cuda.cuh").write_text(cuda_hdr, encoding="utf-8")
+    drv = tmp_path / "tfus_drv.cpp"
+    drv.write_text(
+        r"""
+#include "tfus_cpu.hpp"
+#include <cstring>
+#include <vector>
+extern "C" int run_tfus(
+    std::size_t o, std::size_t v, std::size_t k,
+    const double* t, const double* t_alt, const double* u, const double* vv,
+    double* anti, double* combo, double* noncontig) {
+  try {
+    tfus_cpu::tfus_Inputs inp{t, t_alt, u, vv};
+    std::vector<double> arena(tfus_cpu::tfus_arena_elements(o, v, k));
+    auto out = tfus_cpu::run_tfus_cpu(o, v, k, inp, arena.data(), arena.size());
+    const std::size_t n = o * o * v * v;
+    std::memcpy(anti, out.anti, n * sizeof(double));
+    std::memcpy(combo, out.combo, n * sizeof(double));
+    std::memcpy(noncontig, out.noncontig, n * sizeof(double));
+    return 0;
+  } catch (...) {
+    return 1;
+  }
+}
+""",
+        encoding="utf-8",
+    )
+    so_path = tmp_path / "tfus_drv.so"
+    launcher = resolve_compiler_cache()
+    cxx = shutil.which("c++") or "c++"
+    res = run_cached_compiler(
+        [
+            cxx,
+            "-std=c++17",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Wpedantic",
+            "-Werror",
+            "-fPIC",
+            "-shared",
+            str(drv),
+            "-o",
+            str(so_path),
+        ],
+        180.0,
+        label="tfus cpu compile",
+        launcher=launcher,
+    )
+    assert res.returncode == 0 and not res.timed_out, res.stderr or res.stdout
+    lib = ctypes.CDLL(str(so_path))
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.run_tfus.argtypes = (ctypes.c_size_t,) * 3 + (dp,) * 7
+    lib.run_tfus.restype = ctypes.c_int
+
+    o, v_dim, k_dim = 5, 6, 7
+    t2 = np.ascontiguousarray(rng.standard_normal((o, o, v_dim, v_dim)))
+    t2_alt = np.ascontiguousarray(rng.standard_normal((o, o, v_dim, v_dim)))
+    u2 = np.ascontiguousarray(rng.standard_normal((o, o, k_dim)))
+    v2 = np.ascontiguousarray(rng.standard_normal((k_dim, v_dim, v_dim)))
+    o_anti = np.empty_like(t2)
+    o_combo = np.empty_like(t2)
+    o_nc = np.empty_like(t2)
+    rc = lib.run_tfus(
+        o,
+        v_dim,
+        k_dim,
+        t2.ctypes.data_as(dp),
+        t2_alt.ctypes.data_as(dp),
+        u2.ctypes.data_as(dp),
+        v2.ctypes.data_as(dp),
+        o_anti.ctypes.data_as(dp),
+        o_combo.ctypes.data_as(dp),
+        o_nc.ctypes.data_as(dp),
+    )
+    assert rc == 0
+    np.testing.assert_array_equal(o_anti, t2 - np.transpose(t2, (1, 0, 2, 3)))
+    np.testing.assert_allclose(
+        o_combo,
+        0.75 * np.einsum("ijk,kab->ijab", u2, v2)
+        - 0.5 * np.transpose(t2_alt, (1, 0, 2, 3)),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    np.testing.assert_array_equal(o_nc, t2 + np.transpose(t2, (0, 1, 3, 2)))
+
+    nvcc = shutil.which("nvcc")
+    if nvcc:
+        cu_smoke = tmp_path / "tfus_smoke.cu"
+        cu_smoke.write_text(
+            '#include "tfus_cuda.cuh"\n'
+            "void smoke_tfus(cublasHandle_t h, double* arena, std::size_t n) {\n"
+            "  tfus_cuda::tfus_Inputs inp{};\n"
+            "  (void)tfus_cuda::run_tfus_cuda(5, 6, 7, inp, arena, n, h);\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        cu_res = run_cached_compiler(
+            [
+                nvcc,
+                "-std=c++17",
+                "-O2",
+                "-arch=sm_89",
+                "-c",
+                str(cu_smoke),
+                "-o",
+                str(tmp_path / "tfus_smoke.o"),
+            ],
+            180.0,
+            label="tfus cuda compile",
+            launcher=launcher,
+        )
+        assert cu_res.returncode == 0 and not cu_res.timed_out, (
+            cu_res.stderr or cu_res.stdout
+        )

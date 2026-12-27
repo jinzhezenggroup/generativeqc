@@ -6,7 +6,7 @@ import math
 import shutil
 import subprocess
 from fractions import Fraction
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -37,9 +37,6 @@ from generativeqc_compiler.tensor.program import Program
 from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
 from generativeqc_compiler.tensor.webgpu_emit import emit_webgpu_dynamic_bundle
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def test_optimize_collapses_view_broadcast_transpose_slice_sg() -> None:
@@ -617,3 +614,194 @@ def test_unified_arena_packers_for_cpu_static_and_smem() -> None:
     # Peak live floats: max(16+8=24, 8+32=40) -> strip packing hits exact 40!
     assert smem_peak == 40
     assert all(v % 4 == 0 for v in smem_offs.values())
+
+
+def test_tensor_cpu_rational_power_standalone_and_fused_parity(
+    tmp_path: Path,
+) -> None:
+    """Verify tensor/cpu.py unified rational-power lowering matches NumPy across q in {1,2,3,4,6} and fallback."""
+    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generativeqc_compiler.tensor import add
+    from generativeqc_compiler.tensor.cpu import NativeTensorProgram
+
+    sp = IndexSpace("n", "orbital", 16)
+    i = Index("i", sp)
+    x = input_tensor("x", TensorSpec((i,), role="input"))
+    y = input_tensor("y", TensorSpec((i,), role="input"))
+    exps = (
+        ("p53", Fraction(5, 3)),
+        ("pm32", Fraction(-3, 2)),
+        ("p74", Fraction(7, 4)),
+        ("pm56", Fraction(-5, 6)),
+        ("p25", Fraction(2, 5)),
+    )
+    outs = {}
+    for name, exp in exps:
+        outs[f"s_{name}"] = power(x, exp)
+        outs[f"f_{name}"] = add(power(x, exp), y)
+    compiled = NativeTensorProgram(
+        Program(outs), compiler=CppCompilerAdapter(Path("c++")), cache=tmp_path
+    )
+    x_v = np.linspace(0.08, 6.4, 16, dtype=np.float64)
+    y_v = np.linspace(-1.5, 2.5, 16, dtype=np.float64)
+    got = compiled.execute({"x": x_v, "y": y_v})
+    for name, exp in exps:
+        ref = np.power(x_v, float(exp))
+        np.testing.assert_allclose(got[f"s_{name}"], ref, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(got[f"f_{name}"], ref + y_v, rtol=1e-13, atol=1e-13)
+    # Non-positive base must still fail closed.
+    x_bad = x_v.copy()
+    x_bad[3] = 0.0
+    with pytest.raises((ValueError, RuntimeError)):
+        compiled.execute({"x": x_bad, "y": y_v})
+
+
+def test_native_dynamic_cuda_specialized_broadcast_emission() -> None:
+    """Verify scalar, leading-contiguous, and trailing-contiguous dynamic CUDA broadcasts."""
+    from generativeqc_compiler.tensor import broadcast
+    from generativeqc_compiler.tensor.native_dynamic_cuda import emit_cuda_kernel
+
+    sm = IndexSpace("o", "occupied", 4)
+    sn = IndexSpace("v", "virtual", 5)
+    sk = IndexSpace("q", "batch", 6)
+    i, j, k = Index("i", sm), Index("j", sn), Index("k", sk)
+    s0 = input_tensor("s0", TensorSpec((), role="input"))
+    v_lead = input_tensor("v_lead", TensorSpec((i,), role="input"))
+    v_trail = input_tensor("v_trail", TensorSpec((k,), role="input"))
+    v_mid = input_tensor("v_mid", TensorSpec((j,), role="input"))
+    dims = ("o", "v", "q")
+    src_scalar = emit_cuda_kernel(
+        broadcast(s0, (i, j, k), ()), 0, "k_scalar", {}, dimension_names=dims
+    )
+    src_lead = emit_cuda_kernel(
+        broadcast(v_lead, (i, j, k), (0,)), 1, "k_lead", {}, dimension_names=dims
+    )
+    src_trail = emit_cuda_kernel(
+        broadcast(v_trail, (i, j, k), (2,)), 2, "k_trail", {}, dimension_names=dims
+    )
+    src_mid = emit_cuda_kernel(
+        broadcast(v_mid, (i, j, k), (1,)), 3, "k_mid", {}, dimension_names=dims
+    )
+    assert "const double bcast_v=generativeqc_tensor::finite(a0[0]" in src_scalar
+    assert "a0[static_cast<unsigned int>(flat)/inner32]" in src_lead
+    assert "a0[flat/bcast_inner]" in src_lead
+    assert "a0[static_cast<unsigned int>(flat)%inner32]" in src_trail
+    assert "a0[flat%bcast_inner]" in src_trail
+    assert "const std::size_t c1=(flat/q)%v;" in src_mid
+
+
+def test_cpu_fused_inline_const_transpose_and_runtime_aot_edge_cases(
+    tmp_path: Path,
+) -> None:
+    """Verify fused transpose(uniform_const) compiles under -Werror and runtime_aot k==0/overflow guards."""
+    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generativeqc_compiler.tensor import add, einsum, transpose
+    from generativeqc_compiler.tensor.cpu import NativeTensorProgram, emit_cpu
+    from generativeqc_compiler.tensor.runtime_aot import (
+        RuntimeAotFunction,
+        RuntimeShapeSpec,
+        emit_runtime_aot_cpu,
+        prepare_runtime_program,
+    )
+
+    # 1. Fused transpose(uniform_const) in tensor/cpu.py emits no unused stride var and matches NumPy.
+    s0 = IndexSpace("s0", "orbital", 2)
+    s1 = IndexSpace("s1", "orbital", 3)
+    s2 = IndexSpace("s2", "orbital", 4)
+    a0, a1, a2 = Index("a0", s0), Index("a1", s1), Index("a2", s2)
+    x = input_tensor("x", TensorSpec((a1, a0, a2), role="input"))
+    c_u = constant(
+        (Fraction(3, 2),) * (2 * 3 * 4),
+        TensorSpec((a0, a1, a2), role="constant"),
+    )
+    prog_tc = Program({"out": add(x, transpose(c_u, (1, 0, 2)))})
+    cpu_src, _ = emit_cpu(prog_tc)
+    assert "t_0_c" not in cpu_src
+    compiled = NativeTensorProgram(
+        prog_tc,
+        compiler=CppCompilerAdapter(Path("c++")),
+        cache=tmp_path,
+    )
+    xv = np.arange(24, dtype=np.float64).reshape(3, 2, 4)
+    np.testing.assert_allclose(compiled.execute({"x": xv})["out"], xv + 1.5)
+
+    # 2. Overflowing Fraction product in runtime_aot GEMM-add accumulation falls back cleanly.
+    sm = IndexSpace("m", "orbital", 2)
+    sn = IndexSpace("n", "orbital", 3)
+    sk = IndexSpace("k", "orbital", 2)
+    im, in_, ik = Index("im", sm), Index("in", sn), Index("ik", sk)
+    ma = input_tensor("a", TensorSpec((im, ik), role="input"))
+    mb = input_tensor("b", TensorSpec((ik, in_), role="input"))
+    mx = input_tensor("x", TensorSpec((in_, im), role="input"))
+    huge = Fraction(10**200, 1)
+    g_huge = einsum("mk,kn->mn", ma, mb, coefficient=huge)
+    prog_ovf = Program(
+        {"out": add(g_huge, transpose(mx, (1, 0)), coefficients=(huge, 1))}
+    )
+    spec = RuntimeShapeSpec(
+        dimensions=("m", "n", "k"),
+        dimension_for_index=lambda idx: idx.space.name,
+    )
+    hdr_ovf = emit_runtime_aot_cpu(
+        (RuntimeAotFunction("ovf", prepare_runtime_program(prog_ovf, backend="cpu")),),
+        spec,
+        namespace="ovf_ns",
+    )
+    assert "run_ovf_cpu" in hdr_ovf
+
+    # 3. k == 0 beta == 1.0 GEMM must still check std::isfinite(c[idx]) on structural seeds.
+    g_k0 = einsum("mk,kn->mn", ma, mb)
+    prog_k0 = Program({"out": add(transpose(mx, (1, 0)), g_k0)})
+    hdr_k0 = emit_runtime_aot_cpu(
+        (RuntimeAotFunction("k0f", prepare_runtime_program(prog_k0, backend="cpu")),),
+        spec,
+        namespace="k0f_ns",
+    )
+    assert "if (beta == 1.0) return;" not in hdr_k0
+    assert "if (beta != 1.0) c[idx] *= beta;" in hdr_k0
+
+
+def test_cuda_stage_slice_handles_view_aliases_and_gemm_beta_accum() -> None:
+    """Sharded CUDA stage-slice lowering must resolve view aliases and GEMM beta-accum."""
+    from generativeqc_compiler.tensor import add, einsum, reshape, transpose
+    from generativeqc_compiler.tensor.runtime_aot import (
+        RuntimeShapeSpec,
+        _emit_cuda_stage_slice,
+        _plan_runtime_program,
+        prepare_runtime_program,
+    )
+
+    sm = IndexSpace("m", "orbital", 2)
+    sn = IndexSpace("n", "orbital", 3)
+    sk = IndexSpace("k", "orbital", 2)
+    sflat = IndexSpace("flat", "orbital", 4)
+    im, in_, ik, iflat = (
+        Index("im", sm),
+        Index("in", sn),
+        Index("ik", sk),
+        Index("iflat", sflat),
+    )
+    ma_flat = input_tensor("a_flat", TensorSpec((iflat,), role="input"))
+    ma = reshape(ma_flat, (im, ik))
+    mb = input_tensor("b", TensorSpec((ik, in_), role="input"))
+    mx = input_tensor("x", TensorSpec((in_, im), role="input"))
+    out = add(transpose(mx, (1, 0)), einsum("mk,kn->mn", ma, mb))
+    prog = prepare_runtime_program(Program({"out": out}), backend="cuda")
+    spec = RuntimeShapeSpec(
+        dimensions=("m", "n", "k"),
+        derived=(("flat", "m * k"),),
+        dimension_for_index=lambda idx: idx.space.name,
+    )
+    plan = _plan_runtime_program(prog, spec, fuse_elementwise=True)
+    assert plan.view_aliases, "expected reshape view alias"
+    assert plan.gemm_overrides, "expected GEMM beta-accumulation override"
+    mid = len(plan.nodes) // 2
+    kernels0: list[str] = []
+    kernels1: list[str] = []
+    s0, names0 = _emit_cuda_stage_slice(plan, "split_fn", spec, kernels0, 0, mid)
+    s1, names1 = _emit_cuda_stage_slice(
+        plan, "split_fn", spec, kernels1, mid, len(plan.nodes)
+    )
+    combined = "\n".join(s0 + s1)
+    assert "AOT CUDA reshape mismatch" in combined
+    assert names0[prog.outputs["out"]] == names1[prog.outputs["out"]]

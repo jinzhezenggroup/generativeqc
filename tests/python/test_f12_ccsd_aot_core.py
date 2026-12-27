@@ -559,17 +559,22 @@ def test_sharded_runtime_aot_cpu_and_cuda_emitters(tmp_path: Path) -> None:
             def_hits = sum(len(def_pat.findall(shard)) for shard in shards)
             assert def_hits == 1, f"{sym} defined {def_hits} times across shards"
         if suffix == "cuda":
-            # Dominant df_uccsd_core_amp_vjp function splits across 2 stage TUs
-            # so no single shard carries >600 __global__ kernels.
-            stage0_defs = sum(
-                "void _run_df_uccsd_core_amp_vjp_stage0_cuda(" in s
-                and "{"
-                in s.split("void _run_df_uccsd_core_amp_vjp_stage0_cuda(")[
-                    1
-                ].splitlines()[2]
-                for s in shards
+            # No single shard may carry >600 __global__ kernels; if
+            # df_uccsd_core_amp_vjp exceeds the split threshold, its stage0
+            # helper must be defined in exactly one shard.
+            stage0_present = any(
+                "void _run_df_uccsd_core_amp_vjp_stage0_cuda(" in s for s in shards
             )
-            assert stage0_defs == 1
+            if stage0_present:
+                stage0_defs = sum(
+                    "void _run_df_uccsd_core_amp_vjp_stage0_cuda(" in s
+                    and "{"
+                    in s.split("void _run_df_uccsd_core_amp_vjp_stage0_cuda(")[
+                        1
+                    ].splitlines()[2]
+                    for s in shards
+                )
+                assert stage0_defs == 1
             assert max(s.count("__global__ void") for s in shards) <= 600
 
     # End-to-end CLI smoke check for sharded F12 AOT generation.

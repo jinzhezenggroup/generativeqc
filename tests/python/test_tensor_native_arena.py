@@ -442,3 +442,58 @@ def test_cross_size_arena_packs_high_rank_slots_together_before_low_rank() -> No
     assert total_elems(packed) < total_elems(base)
     # Strict dominance: only ONE 3D-scale slot (~100*80*80 = 640_000), not two.
     assert total_elems(packed) < 700_000
+
+
+def test_symbolic_arena_slot_aliases_share_slots_and_validate() -> None:
+    """Verify slot_aliases unify lifetimes across in-place chains and views without overlap."""
+    from generativeqc_compiler.tensor import reshape
+
+    x = _input("x")
+    y = _input("y")
+    z = _input("z")
+    g0 = multiply(x, y)
+    g1 = multiply(x, z)
+    acc = add(g0, g1)
+    # View alias directly onto caller input takes zero arena slots.
+    x2 = reshape(x, (Index("i2", x.spec.indices[0].space),))
+    out = add(acc, x2)
+    prog = Program({"out": out})
+    nodes = prog.live_nodes
+
+    aliased = plan_symbolic_arena(
+        prog,
+        dimension_symbol=_symbol,
+        execution_nodes=nodes,
+        slot_aliases={g0: acc, g1: acc, x2: x},
+    )
+    # g0, g1, and acc all share one physical slot; x2 has no arena slot.
+    acc_slot = aliased.node_slots[nodes.index(acc)]
+    assert aliased.node_slots[nodes.index(g0)] == acc_slot
+    assert aliased.node_slots[nodes.index(g1)] == acc_slot
+    assert nodes.index(x2) not in aliased.node_slots
+    # Total slots shrinks to 2 (acc and out) instead of 4 (g0, g1, acc, x2, out).
+    assert len(aliased.slots) == 2
+
+    # Invalid aliases fail closed.
+    with pytest.raises(ValueError, match="distinct owner"):
+        plan_symbolic_arena(prog, dimension_symbol=_symbol, slot_aliases={acc: acc})
+    with pytest.raises(ValueError, match="canonical root"):
+        plan_symbolic_arena(
+            prog, dimension_symbol=_symbol, slot_aliases={g0: acc, acc: out}
+        )
+    with pytest.raises(ValueError, match="cannot be slot aliases"):
+        plan_symbolic_arena(prog, dimension_symbol=_symbol, slot_aliases={x: acc})
+
+    # Mismatched-dtype aliases must fail closed even when owner is an input or alias is skipped.
+    xf = input_tensor(
+        "xf", TensorSpec((x.spec.indices[0],), role="input", dtype="float32")
+    )
+    xf2 = reshape(xf, (Index("i3", x.spec.indices[0].space),))
+    prog_f = Program({"out": xf2})
+    with pytest.raises(ValueError, match="storage"):
+        plan_symbolic_arena(
+            prog_f,
+            dimension_symbol=_symbol,
+            storage_dtype="float64",
+            slot_aliases={xf2: xf},
+        )

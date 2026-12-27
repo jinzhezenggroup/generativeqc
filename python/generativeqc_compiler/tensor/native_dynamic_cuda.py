@@ -1408,8 +1408,72 @@ def emit_cuda_kernel(
             f"    out[flat]=triples_scaled_bilinear({args},error,{diagnostic_node});",
             "  }",
         ]
+    elif node.op == "broadcast":
+        source = node.inputs[0]
+        axes = tuple(node.attrs["axes"])
+        out_dims = [dim_expr(index) for index in node.spec.indices]
+        src_dims = [dim_expr(index) for index in source.spec.indices]
+        rank = len(out_dims)
+        if not axes:
+            # Scalar broadcast: hoist the single load + finiteness audit outside
+            # the grid-stride loop (zero integer divisions).
+            lines += [
+                f"  if(count){{const double bcast_v=generativeqc_tensor::finite(a0[0],error,{diagnostic_node});",
+                f"  {grid_loop}",
+                "    out[flat]=bcast_v;",
+                "  }}",
+            ]
+        elif axes == tuple(range(len(axes))) and len(axes) < rank:
+            inner_expr = _dim_product_expr(out_dims[len(axes) :])
+            lines += [
+                "  if(count){",
+                f"    const std::size_t bcast_inner={inner_expr};",
+                "    if(count<=0xffff0000U){",
+                "      const unsigned int inner32=static_cast<unsigned int>(bcast_inner);",
+                f"      {grid_loop}",
+                f"        out[flat]=generativeqc_tensor::finite(a0[static_cast<unsigned int>(flat)/inner32],error,{diagnostic_node});",
+                "      }",
+                "    }else{",
+                f"      {grid_loop}",
+                f"        out[flat]=generativeqc_tensor::finite(a0[flat/bcast_inner],error,{diagnostic_node});",
+                "      }",
+                "    }",
+                "  }",
+            ]
+        elif axes == tuple(range(rank - len(axes), rank)) and len(axes) < rank:
+            inner_expr = _dim_product_expr(out_dims[rank - len(axes) :])
+            lines += [
+                "  if(count){",
+                f"    const std::size_t bcast_inner={inner_expr};",
+                "    if(count<=0xffff0000U){",
+                "      const unsigned int inner32=static_cast<unsigned int>(bcast_inner);",
+                f"      {grid_loop}",
+                f"        out[flat]=generativeqc_tensor::finite(a0[static_cast<unsigned int>(flat)%inner32],error,{diagnostic_node});",
+                "      }",
+                "    }else{",
+                f"      {grid_loop}",
+                f"        out[flat]=generativeqc_tensor::finite(a0[flat%bcast_inner],error,{diagnostic_node});",
+                "      }",
+                "    }",
+                "  }",
+            ]
+        else:
+            coords = [f"c{axis}" for axis in range(rank)]
+            dec_hoisted, dec_lines = _emit_coord_decode(
+                "flat", out_dims, coords, set(axes), indent="    ", tag="op_"
+            )
+            src_stride_decls, src_strides = _operand_strides(
+                src_dims, "op_s", range(len(src_dims))
+            )
+            lines += [*dec_hoisted, *src_stride_decls, grid_loop, *dec_lines]
+            index = _linear_offset_expr(
+                [(coords[axis], src_strides[j]) for j, axis in enumerate(axes)]
+            )
+            lines.append(
+                f"    out[flat]=generativeqc_tensor::finite(a0[{index}],error,{diagnostic_node});"
+            )
+            lines.append("  }")
     elif node.op in (
-        "broadcast",
         "reduce",
         "runtime_indexed_select",
         "runtime_indexed_scatter_add",
@@ -1419,7 +1483,7 @@ def emit_cuda_kernel(
         out_dims = [dim_expr(index) for index in node.spec.indices]
         src_dims = [dim_expr(index) for index in source.spec.indices]
         coords = [f"c{axis}" for axis in range(len(out_dims))]
-        used_coords = set(axes) if node.op == "broadcast" else set(range(len(coords)))
+        used_coords = set(range(len(coords)))
         dec_hoisted, dec_lines = _emit_coord_decode(
             "flat", out_dims, coords, used_coords, indent="    ", tag="op_"
         )
@@ -1427,14 +1491,7 @@ def emit_cuda_kernel(
             src_dims, "op_s", range(len(src_dims))
         )
         lines += [*dec_hoisted, *src_stride_decls, grid_loop, *dec_lines]
-        if node.op == "broadcast":
-            index = _linear_offset_expr(
-                [(coords[axis], src_strides[j]) for j, axis in enumerate(axes)]
-            )
-            lines.append(
-                f"    out[flat]=generativeqc_tensor::finite(a0[{index}],error,{diagnostic_node});"
-            )
-        elif node.op == "reduce":
+        if node.op == "reduce":
             remaining = iter(coords)
             out_terms: list[tuple[str, str]] = []
             red_axes = sorted(axes)
