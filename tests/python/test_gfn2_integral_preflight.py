@@ -91,6 +91,8 @@ def test_integral_preflight_cuda(tmp_path: Path) -> None:
             "-I",
             str(tmp_path),
             "-I",
+            str(ROOT / "src"),
+            "-I",
             str(ROOT / "src/xtb/native/src"),
             "-c",
             str(ROOT / "tests/native/test_gfn2_integral_preflight.cu"),
