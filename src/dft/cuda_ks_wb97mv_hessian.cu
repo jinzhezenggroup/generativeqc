@@ -24,6 +24,7 @@
 #include "response/wb97mv_stationary_assembly.cuh"
 #include "runtime/bounded_workspace.hpp"
 #include "runtime/cuda_component_trace.hpp"
+#include "runtime/cuda_resources.cuh"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda_density_fitting_device.hpp"
 #include "scf/fock_prepared.hpp"
@@ -1592,6 +1593,7 @@ struct CudaKsWb97mvHessian::Impl {
   CudaKsWb97mvHessianWork receipt;
   const CudaKsWb97mvHessianMode mode;
   bool has_df{}, has_ecp{}, has_exact{};
+  int device_id{-1};
   cudaStream_t stream{};
   void* arena{};
   void* operator_matrix{};
@@ -1644,7 +1646,10 @@ struct CudaKsWb97mvHessian::Impl {
         mode(preparation_mode),
         remaining(policy.max_device_bytes) {}
   ~Impl() {
+    std::optional<runtime::CudaDeviceScope> device_scope;
+    if (device_id >= 0) device_scope.emplace(device_id, std::nothrow);
     if (stream) (void)cudaStreamSynchronize(stream);
+    xc_relaxation_blas.reset();
     if (operator_matrix) (void)runtime::resource_cuda_free(operator_matrix);
     if (folded_weights) (void)runtime::resource_cuda_free(folded_weights);
     if (grid_batch) (void)runtime::resource_cuda_free(grid_batch);
@@ -2699,7 +2704,9 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
                 lease.device_id == owner->frame.device_id &&
                 reinterpret_cast<void*>(lease.stream) == owner->frame.stream,
             "stationary Hessian requires matching native quadrature and canonical frame");
+    owner->device_id = lease.device_id;
     owner->stream = lease.stream;
+    runtime::CudaDeviceScope device_scope(lease.device_id);
     cudaStreamCaptureStatus capture{};
     check(cudaStreamIsCapturing(owner->stream, &capture));
     require(capture == cudaStreamCaptureStatusNone,

@@ -16,6 +16,7 @@
 #include "dft/dispersion/d4_second_order.hpp"
 #include "dft/hessian_aot.hpp"
 #include "generated_dispersion_scalar.hpp"
+#include "runtime/cuda_device_scope.hpp"
 
 namespace stub {
 inline bool moving_jacobian = false;
@@ -60,6 +61,7 @@ namespace generativeqc::tensor {
 struct CudaContractionContext {
   static constexpr std::size_t kProviderAllowance = 96ULL << 20;
   bool prepare(cudaStream_t) { return false; }
+  void reset() {}
   void* handle() const { return nullptr; }
 };
 }  // namespace generativeqc::tensor
