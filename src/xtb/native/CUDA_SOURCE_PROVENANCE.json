@@ -206,7 +206,7 @@
     "src/backends/cuda/gfn2_external_point_charges.cu": {
       "adapted": true,
       "upstream_sha256": "c281a16ebbf89d9591b63a521a691b35b13872677617599309d015440e9c9790",
-      "vendored_sha256": "1df73899d7356f47009f3c5d01f65371d0f33c779b56bc3fa96585720e2c5b00"
+      "vendored_sha256": "ec98c5c9fcf3bdb687c3cca625331bea82de74a89ed46756940dbd3a4a406271"
     },
     "src/backends/cuda/gfn2_external_point_charges.cuh": {
       "adapted": true,

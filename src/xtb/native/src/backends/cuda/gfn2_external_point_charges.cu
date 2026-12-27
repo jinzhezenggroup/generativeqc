@@ -15,6 +15,76 @@ using generativeqc::runtime::atomic_add_fp64;
 namespace {
 
 constexpr int kThreadsPerBlock = 256;
+constexpr int kWarpSize = 32;
+constexpr int kWarpsPerBlock = kThreadsPerBlock / kWarpSize;
+constexpr int kShellTileSize = 128;
+
+__device__ bool softened_inverse_distance(double dx, double dy, double dz,
+                                          double inverse_average_hardness,
+                                          double* inverse_distance) {
+  if (!isfinite(dx) || !isfinite(dy) || !isfinite(dz) || !isfinite(inverse_average_hardness)) {
+    return false;
+  }
+  const double max_c =
+      fmax(fmax(fabs(dx), fabs(dy)), fmax(fabs(dz), fabs(inverse_average_hardness)));
+  // Fast hardware rsqrt inside the overflow/underflow-safe band [1e-140, 1e140];
+  // outside this band fall back to nested hypot to match the CPU reference envelope.
+  if (max_c >= 1.0e-140 && max_c <= 1.0e140) {
+    const double r2 =
+        dx * dx + dy * dy + dz * dz + inverse_average_hardness * inverse_average_hardness;
+    if (!(r2 > 0.0) || !isfinite(r2)) {
+      return false;
+    }
+    const double inv_r = rsqrt(r2);
+    if (!(inv_r > 0.0) || !isfinite(inv_r)) {
+      return false;
+    }
+    *inverse_distance = inv_r;
+    return true;
+  }
+  const double softened = hypot(hypot(dx, dy), hypot(dz, inverse_average_hardness));
+  const double inv_r = 1.0 / softened;
+  if (!(softened > 0.0) || !isfinite(softened) || !(inv_r > 0.0) || !isfinite(inv_r)) {
+    return false;
+  }
+  *inverse_distance = inv_r;
+  return true;
+}
+
+__device__ bool warp_reduce_checked_sum(double lane_value, bool lane_ok, double* out_sum) {
+  bool ok = __all_sync(0xffffffffu, lane_ok);
+  double val = lane_ok ? lane_value : 0.0;
+  for (int offset = kWarpSize / 2; offset > 0; offset >>= 1) {
+    const double other = __shfl_down_sync(0xffffffffu, val, offset);
+    if (ok) {
+      const double updated = val + other;
+      if (!isfinite(updated)) {
+        ok = false;
+      } else {
+        val = updated;
+      }
+    }
+  }
+  ok = __shfl_sync(0xffffffffu, ok ? 1 : 0, 0) != 0;
+  *out_sum = val;
+  return ok;
+}
+
+unsigned int multi_block_factor(std::int64_t total_work, std::int64_t batch_size,
+                                std::int64_t work_per_block,
+                                std::int64_t max_blocks_per_system = 64) noexcept {
+  if (total_work <= 0 || batch_size <= 0 || work_per_block <= 0) {
+    return 1u;
+  }
+  const std::int64_t avg_work = (total_work + batch_size - 1) / batch_size;
+  const std::int64_t needed = (avg_work + work_per_block - 1) / work_per_block;
+  const std::int64_t clamped_batch = batch_size < 256 ? batch_size : 256;
+  const std::int64_t target_per_sys = 256 / clamped_batch;
+  const std::int64_t cap =
+      target_per_sys < max_blocks_per_system ? target_per_sys : max_blocks_per_system;
+  const std::int64_t blocks = needed < cap ? needed : cap;
+  return blocks > 1 ? static_cast<unsigned int>(blocks) : 1u;
+}
 
 __device__ void record_error(std::uint32_t* device_error,
                              Gfn2ExternalPointChargeDeviceError error) {
@@ -134,9 +204,8 @@ __device__ void validate_geometry(const Gfn2ExternalPointChargeDeviceBatch& batc
   __syncthreads();
 }
 
-__global__ void external_point_charge_potential_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
-                                                       double* shell_potentials,
-                                                       std::uint32_t* device_error) {
+__global__ void external_point_charge_potential_validate_kernel(
+    Gfn2ExternalPointChargeDeviceBatch batch, std::uint32_t* device_error) {
   const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
   __shared__ SystemRanges ranges;
   __shared__ int valid;
@@ -145,46 +214,64 @@ __global__ void external_point_charge_potential_kernel(Gfn2ExternalPointChargeDe
     return;
   }
   validate_geometry(batch, ranges, &valid, device_error);
-  if (valid == 0) {
+}
+
+__global__ void external_point_charge_potential_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
+                                                       double* shell_potentials,
+                                                       std::uint32_t* device_error) {
+  if (atomicAdd(device_error, 0u) !=
+      static_cast<std::uint32_t>(Gfn2ExternalPointChargeDeviceError::kSuccess)) {
     return;
   }
+  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
+  const std::int64_t shell_begin = batch.batch_shell_offsets[system];
+  const std::int64_t shell_end = batch.batch_shell_offsets[system + 1];
+  const std::int64_t point_begin = batch.point_charge_offsets[system];
+  const std::int64_t point_end = batch.point_charge_offsets[system + 1];
 
-  for (std::int64_t shell = ranges.shell_begin + threadIdx.x; shell < ranges.shell_end;
-       shell += blockDim.x) {
+  // Warp-per-shell coalesced sweep over external point charges across gridDim.y.
+  const int lane = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
+  const std::int64_t warp_id =
+      static_cast<std::int64_t>(blockIdx.y) * kWarpsPerBlock + (threadIdx.x >> 5);
+  const std::int64_t warp_stride = static_cast<std::int64_t>(gridDim.y) * kWarpsPerBlock;
+
+  for (std::int64_t shell = shell_begin + warp_id; shell < shell_end; shell += warp_stride) {
     const std::int64_t atom = batch.shell_to_atom[shell];
     const std::int64_t atom_coordinate = atom * 3;
     const double atom_x = batch.qm_positions[atom_coordinate];
     const double atom_y = batch.qm_positions[atom_coordinate + 1];
     const double atom_z = batch.qm_positions[atom_coordinate + 2];
     const double shell_hardness = batch.shell_hardness[shell];
-    double potential = 0.0;
-    bool finite_result = true;
-    for (std::int64_t point = ranges.point_begin; point < ranges.point_end; ++point) {
+    double lane_potential = 0.0;
+    bool lane_ok = true;
+    for (std::int64_t point = point_begin + lane; point < point_end; point += kWarpSize) {
       const std::int64_t point_coordinate = point * 3;
       const double dx = atom_x - batch.point_positions[point_coordinate];
       const double dy = atom_y - batch.point_positions[point_coordinate + 1];
       const double dz = atom_z - batch.point_positions[point_coordinate + 2];
-      if (!isfinite(dx) || !isfinite(dy) || !isfinite(dz)) {
-        finite_result = false;
-        break;
-      }
       const double inverse_average_hardness =
           2.0 / (shell_hardness + batch.point_hardnesses[point]);
-      /* Match the nested-hypot CPU reference, including extreme hardnesses. */
-      const double softened_distance = hypot(hypot(dx, dy), hypot(dz, inverse_average_hardness));
-      const double contribution = batch.point_charges[point] / softened_distance;
-      const double updated_potential = potential + contribution;
-      if (!(softened_distance > 0.0) || !isfinite(softened_distance) || !isfinite(contribution) ||
-          !isfinite(updated_potential)) {
-        finite_result = false;
+      double inv_distance = 0.0;
+      if (!softened_inverse_distance(dx, dy, dz, inverse_average_hardness, &inv_distance)) {
+        lane_ok = false;
         break;
       }
-      potential = updated_potential;
+      const double contribution = batch.point_charges[point] * inv_distance;
+      const double updated_potential = lane_potential + contribution;
+      if (!isfinite(contribution) || !isfinite(updated_potential)) {
+        lane_ok = false;
+        break;
+      }
+      lane_potential = updated_potential;
     }
-    if (!finite_result) {
-      record_error(device_error, Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
-    } else {
-      shell_potentials[shell] = potential;
+    double potential = 0.0;
+    const bool sum_ok = warp_reduce_checked_sum(lane_potential, lane_ok, &potential);
+    if (lane == 0) {
+      if (!sum_ok) {
+        record_error(device_error, Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
+      } else {
+        shell_potentials[shell] = potential;
+      }
     }
   }
 }
@@ -338,17 +425,14 @@ __global__ void pc_scc_plan_preflight_kernel(Gfn2ExternalPointChargeDeviceBatch 
   }
 }
 
-__global__ void pc_scc_potential_cache_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
-                                              Gfn2SccIterationDeviceActivity activity,
-                                              double* shell_scratch, double* shell_cache,
-                                              std::uint32_t* system_errors,
-                                              const std::uint32_t* plan_error) {
+__global__ void pc_scc_potential_validate_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
+                                                 Gfn2SccIterationDeviceActivity activity,
+                                                 std::uint32_t* system_errors,
+                                                 const std::uint32_t* plan_error) {
   const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
   __shared__ int active;
-  __shared__ int valid;
   if (threadIdx.x == 0) {
     active = pc_scc_member_is_active(activity, system_errors, plan_error, system) ? 1 : 0;
-    valid = 1;
   }
   __syncthreads();
   if (active == 0) {
@@ -366,7 +450,6 @@ __global__ void pc_scc_potential_cache_kernel(Gfn2ExternalPointChargeDeviceBatch
     if (atom < atom_begin || atom >= atom_end || !(hardness > 0.0) || !isfinite(hardness)) {
       record_pc_scc_system_error(system_errors, system,
                                  Gfn2ExternalPointChargeDeviceError::kInvalidShellMetadata);
-      atomicExch(&valid, 0);
     }
   }
   for (std::int64_t atom = atom_begin + threadIdx.x; atom < atom_end; atom += blockDim.x) {
@@ -376,7 +459,6 @@ __global__ void pc_scc_potential_cache_kernel(Gfn2ExternalPointChargeDeviceBatch
         !isfinite(batch.qm_positions[coordinate + 2])) {
       record_pc_scc_system_error(system_errors, system,
                                  Gfn2ExternalPointChargeDeviceError::kNonfiniteQmPosition);
-      atomicExch(&valid, 0);
     }
   }
   for (std::int64_t point = point_begin + threadIdx.x; point < point_end; point += blockDim.x) {
@@ -388,46 +470,85 @@ __global__ void pc_scc_potential_cache_kernel(Gfn2ExternalPointChargeDeviceBatch
         !(hardness > 0.0) || !isfinite(hardness)) {
       record_pc_scc_system_error(system_errors, system,
                                  Gfn2ExternalPointChargeDeviceError::kInvalidPointChargeInput);
-      atomicExch(&valid, 0);
     }
   }
+}
+
+__global__ void pc_scc_potential_compute_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
+                                                Gfn2SccIterationDeviceActivity activity,
+                                                double* shell_scratch, std::uint32_t* system_errors,
+                                                const std::uint32_t* plan_error) {
+  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
+  __shared__ int active;
+  if (threadIdx.x == 0) {
+    active = pc_scc_member_is_active(activity, system_errors, plan_error, system) ? 1 : 0;
+  }
   __syncthreads();
-  if (valid == 0) {
+  if (active == 0) {
     return;
   }
-  for (std::int64_t shell = shell_begin + threadIdx.x; shell < shell_end; shell += blockDim.x) {
+  const std::int64_t shell_begin = batch.batch_shell_offsets[system];
+  const std::int64_t shell_end = batch.batch_shell_offsets[system + 1];
+  const std::int64_t point_begin = batch.point_charge_offsets[system];
+  const std::int64_t point_end = batch.point_charge_offsets[system + 1];
+  const int lane = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
+  const std::int64_t warp_id =
+      static_cast<std::int64_t>(blockIdx.y) * kWarpsPerBlock + (threadIdx.x >> 5);
+  const std::int64_t warp_stride = static_cast<std::int64_t>(gridDim.y) * kWarpsPerBlock;
+
+  for (std::int64_t shell = shell_begin + warp_id; shell < shell_end; shell += warp_stride) {
     const std::int64_t atom = batch.shell_to_atom[shell];
     const std::int64_t atom_coordinate = atom * 3;
     const double atom_x = batch.qm_positions[atom_coordinate];
     const double atom_y = batch.qm_positions[atom_coordinate + 1];
     const double atom_z = batch.qm_positions[atom_coordinate + 2];
     const double shell_hardness = batch.shell_hardness[shell];
-    double potential = 0.0;
-    for (std::int64_t point = point_begin; point < point_end; ++point) {
+    double lane_potential = 0.0;
+    bool lane_ok = true;
+    for (std::int64_t point = point_begin + lane; point < point_end; point += kWarpSize) {
       const std::int64_t point_coordinate = point * 3;
       const double dx = atom_x - batch.point_positions[point_coordinate];
       const double dy = atom_y - batch.point_positions[point_coordinate + 1];
       const double dz = atom_z - batch.point_positions[point_coordinate + 2];
       const double inverse_average_hardness =
           2.0 / (shell_hardness + batch.point_hardnesses[point]);
-      const double distance = hypot(hypot(dx, dy), hypot(dz, inverse_average_hardness));
-      const double contribution = batch.point_charges[point] / distance;
-      const double updated = potential + contribution;
-      if (!isfinite(dx) || !isfinite(dy) || !isfinite(dz) || !(distance > 0.0) ||
-          !isfinite(distance) || !isfinite(contribution) || !isfinite(updated)) {
-        record_pc_scc_system_error(system_errors, system,
-                                   Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
-        atomicExch(&valid, 0);
+      double inv_distance = 0.0;
+      if (!softened_inverse_distance(dx, dy, dz, inverse_average_hardness, &inv_distance)) {
+        lane_ok = false;
         break;
       }
-      potential = updated;
+      const double contribution = batch.point_charges[point] * inv_distance;
+      const double updated = lane_potential + contribution;
+      if (!isfinite(contribution) || !isfinite(updated)) {
+        lane_ok = false;
+        break;
+      }
+      lane_potential = updated;
     }
-    shell_scratch[shell] = potential;
+    double potential = 0.0;
+    const bool sum_ok = warp_reduce_checked_sum(lane_potential, lane_ok, &potential);
+    if (lane == 0) {
+      if (!sum_ok) {
+        record_pc_scc_system_error(system_errors, system,
+                                   Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
+      } else {
+        shell_scratch[shell] = potential;
+      }
+    }
   }
-  __syncthreads();
-  if (valid == 0 || atomicAdd(const_cast<std::uint32_t*>(system_errors) + system, 0u) != 0u) {
+}
+
+__global__ void pc_scc_potential_publish_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
+                                                Gfn2SccIterationDeviceActivity activity,
+                                                const double* shell_scratch, double* shell_cache,
+                                                const std::uint32_t* system_errors,
+                                                const std::uint32_t* plan_error) {
+  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
+  if (!pc_scc_member_is_active(activity, system_errors, plan_error, system)) {
     return;
   }
+  const std::int64_t shell_begin = batch.batch_shell_offsets[system];
+  const std::int64_t shell_end = batch.batch_shell_offsets[system + 1];
   for (std::int64_t shell = shell_begin + threadIdx.x; shell < shell_end; shell += blockDim.x) {
     shell_cache[shell] = shell_scratch[shell];
   }
@@ -439,29 +560,70 @@ __global__ void pc_scc_energy_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
                                      double* component_energies, std::uint32_t* system_errors,
                                      const std::uint32_t* plan_error) {
   const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
-  if (threadIdx.x != 0 || !pc_scc_member_is_active(activity, system_errors, plan_error, system)) {
+  __shared__ int active;
+  __shared__ double warp_sums[kWarpsPerBlock];
+  __shared__ int failure_code;
+  if (threadIdx.x == 0) {
+    active = pc_scc_member_is_active(activity, system_errors, plan_error, system) ? 1 : 0;
+    failure_code = 0;
+  }
+  __syncthreads();
+  if (active == 0) {
     return;
   }
   const std::int64_t shell_begin = batch.batch_shell_offsets[system];
   const std::int64_t shell_end = batch.batch_shell_offsets[system + 1];
-  double energy = 0.0;
-  for (std::int64_t shell = shell_begin; shell < shell_end; ++shell) {
+  double local_energy = 0.0;
+  bool lane_ok = true;
+  for (std::int64_t shell = shell_begin + threadIdx.x; shell < shell_end; shell += blockDim.x) {
     const double charge = shell_charges[shell];
     const double potential = shell_potentials[shell];
     if (!isfinite(charge) || !isfinite(potential)) {
-      record_pc_scc_system_error(system_errors, system,
-                                 Gfn2ExternalPointChargeDeviceError::kNonfiniteShellValue);
-      return;
+      atomicCAS(&failure_code, 0,
+                static_cast<int>(Gfn2ExternalPointChargeDeviceError::kNonfiniteShellValue));
+      lane_ok = false;
+      break;
     }
-    const double updated = fma(charge, potential, energy);
+    const double updated = fma(charge, potential, local_energy);
     if (!isfinite(updated)) {
-      record_pc_scc_system_error(system_errors, system,
-                                 Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
-      return;
+      atomicCAS(&failure_code, 0,
+                static_cast<int>(Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic));
+      lane_ok = false;
+      break;
     }
-    energy = updated;
+    local_energy = updated;
   }
-  component_energies[system] = energy;
+  double warp_total = 0.0;
+  const bool warp_ok = warp_reduce_checked_sum(local_energy, lane_ok, &warp_total);
+  const int lane = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
+  const int warp_id = static_cast<int>(threadIdx.x >> 5);
+  if (lane == 0) {
+    if (!warp_ok) {
+      atomicCAS(&failure_code, 0,
+                static_cast<int>(Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic));
+    }
+    warp_sums[warp_id] = warp_total;
+  }
+  __syncthreads();
+  if (threadIdx.x != 0) {
+    return;
+  }
+  double total = 0.0;
+  for (int w = 0; w < kWarpsPerBlock && failure_code == 0; ++w) {
+    const double updated = total + warp_sums[w];
+    if (!isfinite(updated)) {
+      atomicCAS(&failure_code, 0,
+                static_cast<int>(Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic));
+    } else {
+      total = updated;
+    }
+  }
+  if (failure_code != 0) {
+    record_pc_scc_system_error(system_errors, system,
+                               static_cast<Gfn2ExternalPointChargeDeviceError>(failure_code));
+    return;
+  }
+  component_energies[system] = total;
 }
 
 struct PointChargePairForce {
@@ -490,18 +652,16 @@ __device__ bool evaluate_point_charge_pair_force(double atom_x, double atom_y, d
     return true;
   }
   const double inverse_average_hardness = 2.0 / (shell_hardness + point_hardness);
-  const double softened_distance = hypot(hypot(dx, dy), hypot(dz, inverse_average_hardness));
-  const double inverse_distance = 1.0 / softened_distance;
-  return softened_distance > 0.0 && isfinite(softened_distance) && isfinite(inverse_distance) &&
+  double inverse_distance = 0.0;
+  return softened_inverse_distance(dx, dy, dz, inverse_average_hardness, &inverse_distance) &&
          generativeqc::xtb::generated::evaluate_gfn2_external_point_charge_force(
-             inverse_distance, shell_charge, point_charge, dx, dy, dz,
-             force->x, force->y, force->z);
+             inverse_distance, shell_charge, point_charge, dx, dy, dz, force->x, force->y,
+             force->z);
 }
 
-__global__ void external_point_charge_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
-                                                   const double* shell_charges, double* qm_forces,
-                                                   double* point_forces,
-                                                   std::uint32_t* device_error) {
+__global__ void external_point_charge_force_validate_kernel(
+    Gfn2ExternalPointChargeDeviceBatch batch, const double* shell_charges,
+    std::uint32_t* device_error) {
   const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
   __shared__ SystemRanges ranges;
   __shared__ int valid;
@@ -513,21 +673,33 @@ __global__ void external_point_charge_force_kernel(Gfn2ExternalPointChargeDevice
   if (valid == 0) {
     return;
   }
-
   for (std::int64_t shell = ranges.shell_begin + threadIdx.x; shell < ranges.shell_end;
        shell += blockDim.x) {
     if (!isfinite(shell_charges[shell])) {
       record_error(device_error, Gfn2ExternalPointChargeDeviceError::kNonfiniteShellValue);
-      atomicExch(&valid, 0);
     }
   }
-  __syncthreads();
-  if (valid == 0) {
+}
+
+__global__ void external_point_charge_qm_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
+                                                      const double* shell_charges,
+                                                      double* qm_forces,
+                                                      std::uint32_t* device_error) {
+  if (atomicAdd(device_error, 0u) !=
+      static_cast<std::uint32_t>(Gfn2ExternalPointChargeDeviceError::kSuccess)) {
     return;
   }
+  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
+  const std::int64_t shell_begin = batch.batch_shell_offsets[system];
+  const std::int64_t shell_end = batch.batch_shell_offsets[system + 1];
+  const std::int64_t point_begin = batch.point_charge_offsets[system];
+  const std::int64_t point_end = batch.point_charge_offsets[system + 1];
+  const int lane = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
+  const std::int64_t warp_id =
+      static_cast<std::int64_t>(blockIdx.y) * kWarpsPerBlock + (threadIdx.x >> 5);
+  const std::int64_t warp_stride = static_cast<std::int64_t>(gridDim.y) * kWarpsPerBlock;
 
-  for (std::int64_t shell = ranges.shell_begin + threadIdx.x; shell < ranges.shell_end;
-       shell += blockDim.x) {
+  for (std::int64_t shell = shell_begin + warp_id; shell < shell_end; shell += warp_stride) {
     const std::int64_t atom = batch.shell_to_atom[shell];
     const std::int64_t atom_coordinate = atom * 3;
     const double atom_x = batch.qm_positions[atom_coordinate];
@@ -535,12 +707,12 @@ __global__ void external_point_charge_force_kernel(Gfn2ExternalPointChargeDevice
     const double atom_z = batch.qm_positions[atom_coordinate + 2];
     const double shell_hardness = batch.shell_hardness[shell];
     const double shell_charge = shell_charges[shell];
-    double atom_fx = 0.0;
-    double atom_fy = 0.0;
-    double atom_fz = 0.0;
-    bool finite_result = true;
+    double lane_fx = 0.0;
+    double lane_fy = 0.0;
+    double lane_fz = 0.0;
+    bool lane_ok = true;
 
-    for (std::int64_t point = ranges.point_begin; point < ranges.point_end; ++point) {
+    for (std::int64_t point = point_begin + lane; point < point_end; point += kWarpSize) {
       const std::int64_t point_coordinate = point * 3;
       PointChargePairForce force{};
       if (!evaluate_point_charge_pair_force(
@@ -548,37 +720,146 @@ __global__ void external_point_charge_force_kernel(Gfn2ExternalPointChargeDevice
               batch.point_positions[point_coordinate + 1],
               batch.point_positions[point_coordinate + 2], shell_hardness,
               batch.point_hardnesses[point], shell_charge, batch.point_charges[point], &force)) {
-        finite_result = false;
+        lane_ok = false;
         break;
       }
-      const double updated_fx = atom_fx + force.x;
-      const double updated_fy = atom_fy + force.y;
-      const double updated_fz = atom_fz + force.z;
-      if (!isfinite(updated_fx) || !isfinite(updated_fy) || !isfinite(updated_fz)) {
-        finite_result = false;
+      const double nx = lane_fx + force.x;
+      const double ny = lane_fy + force.y;
+      const double nz = lane_fz + force.z;
+      if (!isfinite(nx) || !isfinite(ny) || !isfinite(nz)) {
+        lane_ok = false;
         break;
       }
-      atom_fx = updated_fx;
-      atom_fy = updated_fy;
-      atom_fz = updated_fz;
-      if (point_forces != nullptr) {
-        if (!checked_atomic_add(&point_forces[point_coordinate], -force.x, device_error) ||
-            !checked_atomic_add(&point_forces[point_coordinate + 1], -force.y, device_error) ||
-            !checked_atomic_add(&point_forces[point_coordinate + 2], -force.z, device_error)) {
-          finite_result = false;
-          break;
+      lane_fx = nx;
+      lane_fy = ny;
+      lane_fz = nz;
+    }
+
+    double fx = 0.0;
+    double fy = 0.0;
+    double fz = 0.0;
+    const bool ok_x = warp_reduce_checked_sum(lane_fx, lane_ok, &fx);
+    const bool ok_y = warp_reduce_checked_sum(lane_fy, lane_ok, &fy);
+    const bool ok_z = warp_reduce_checked_sum(lane_fz, lane_ok, &fz);
+    if (lane == 0) {
+      if (!ok_x || !ok_y || !ok_z) {
+        record_error(device_error, Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
+      } else {
+        (void)(checked_atomic_add(&qm_forces[atom_coordinate], fx, device_error) &&
+               checked_atomic_add(&qm_forces[atom_coordinate + 1], fy, device_error) &&
+               checked_atomic_add(&qm_forces[atom_coordinate + 2], fz, device_error));
+      }
+    }
+  }
+}
+
+/* Owner-computes point-charge force pass: each thread owns one MM point charge
+ * and sweeps QM shells tiled in shared memory, eliminating all global FP64
+ * atomics on point_forces. */
+__global__ void external_point_charge_point_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
+                                                         const double* shell_charges,
+                                                         double* point_forces,
+                                                         std::uint32_t* device_error) {
+  if (atomicAdd(device_error, 0u) !=
+      static_cast<std::uint32_t>(Gfn2ExternalPointChargeDeviceError::kSuccess)) {
+    return;
+  }
+  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
+  const std::int64_t shell_begin = batch.batch_shell_offsets[system];
+  const std::int64_t shell_end = batch.batch_shell_offsets[system + 1];
+  const std::int64_t point_begin = batch.point_charge_offsets[system];
+  const std::int64_t point_end = batch.point_charge_offsets[system + 1];
+  const std::int64_t point_count = point_end - point_begin;
+  const std::int64_t tid =
+      static_cast<std::int64_t>(blockIdx.y) * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;
+  const std::int64_t stride =
+      static_cast<std::int64_t>(gridDim.y) * static_cast<std::int64_t>(blockDim.x);
+
+  __shared__ double sh_x[kShellTileSize];
+  __shared__ double sh_y[kShellTileSize];
+  __shared__ double sh_z[kShellTileSize];
+  __shared__ double sh_h[kShellTileSize];
+  __shared__ double sh_q[kShellTileSize];
+
+  for (std::int64_t base = static_cast<std::int64_t>(blockIdx.y) * blockDim.x; base < point_count;
+       base += stride) {
+    const std::int64_t local_point = base + threadIdx.x;
+    const bool has_point = local_point < point_count;
+    const std::int64_t point = point_begin + local_point;
+    double px = 0.0;
+    double py = 0.0;
+    double pz = 0.0;
+    double ph = 1.0;
+    double pq = 0.0;
+    if (has_point) {
+      const std::int64_t pc = point * 3;
+      px = batch.point_positions[pc];
+      py = batch.point_positions[pc + 1];
+      pz = batch.point_positions[pc + 2];
+      ph = batch.point_hardnesses[point];
+      pq = batch.point_charges[point];
+    }
+    double fx = 0.0;
+    double fy = 0.0;
+    double fz = 0.0;
+    bool finite_ok = true;
+
+    for (std::int64_t tile = shell_begin; tile < shell_end; tile += kShellTileSize) {
+      const std::int64_t tile_len =
+          (shell_end - tile) < kShellTileSize ? (shell_end - tile) : kShellTileSize;
+      if (threadIdx.x < tile_len) {
+        const std::int64_t s = tile + threadIdx.x;
+        const std::int64_t ac = batch.shell_to_atom[s] * 3;
+        sh_x[threadIdx.x] = batch.qm_positions[ac];
+        sh_y[threadIdx.x] = batch.qm_positions[ac + 1];
+        sh_z[threadIdx.x] = batch.qm_positions[ac + 2];
+        sh_h[threadIdx.x] = batch.shell_hardness[s];
+        sh_q[threadIdx.x] = shell_charges[s];
+      }
+      __syncthreads();
+      if (has_point && finite_ok) {
+        for (std::int64_t k = 0; k < tile_len; ++k) {
+          PointChargePairForce force{};
+          if (!evaluate_point_charge_pair_force(sh_x[k], sh_y[k], sh_z[k], px, py, pz, sh_h[k], ph,
+                                                sh_q[k], pq, &force)) {
+            finite_ok = false;
+            break;
+          }
+          const double nx = fx - force.x;
+          const double ny = fy - force.y;
+          const double nz = fz - force.z;
+          if (!isfinite(nx) || !isfinite(ny) || !isfinite(nz)) {
+            finite_ok = false;
+            break;
+          }
+          fx = nx;
+          fy = ny;
+          fz = nz;
+        }
+      }
+      __syncthreads();
+    }
+
+    if (has_point) {
+      if (!finite_ok) {
+        record_error(device_error, Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
+      } else {
+        const std::int64_t pc = point * 3;
+        const double ux = point_forces[pc] + fx;
+        const double uy = point_forces[pc + 1] + fy;
+        const double uz = point_forces[pc + 2] + fz;
+        if (!isfinite(point_forces[pc]) || !isfinite(point_forces[pc + 1]) ||
+            !isfinite(point_forces[pc + 2]) || !isfinite(ux) || !isfinite(uy) || !isfinite(uz)) {
+          record_error(device_error, Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
+        } else {
+          point_forces[pc] = ux;
+          point_forces[pc + 1] = uy;
+          point_forces[pc + 2] = uz;
         }
       }
     }
-
-    if (!finite_result) {
-      record_error(device_error, Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
-    } else if (qm_forces != nullptr) {
-      (void)(checked_atomic_add(&qm_forces[atom_coordinate], atom_fx, device_error) &&
-             checked_atomic_add(&qm_forces[atom_coordinate + 1], atom_fy, device_error) &&
-             checked_atomic_add(&qm_forces[atom_coordinate + 2], atom_fz, device_error));
-    }
   }
+  (void)tid;
 }
 
 __global__ void capture_pc_force_sequence_kernel(
@@ -614,7 +895,8 @@ __device__ bool load_pc_force_gate(const Gfn2ForceDeviceActivity& activity, std:
     if (requested > 1u) {
       record_pc_force_system_error(system_errors, system, device_error,
                                    Gfn2ExternalPointChargeDeviceError::kInvalidForceRequest);
-    } else if (requested == 1u && activity.system_statuses[system] == GENERATIVEQC_XTB_STATUS_SUCCESS) {
+    } else if (requested == 1u &&
+               activity.system_statuses[system] == GENERATIVEQC_XTB_STATUS_SUCCESS) {
       *selected = 1;
     }
   }
@@ -622,11 +904,11 @@ __device__ bool load_pc_force_gate(const Gfn2ForceDeviceActivity& activity, std:
   return *selected != 0 && atomicAdd(system_errors + system, 0u) == 0u;
 }
 
-__global__ void pc_gated_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
-                                      Gfn2ForceDeviceActivity activity, const double* shell_charges,
-                                      double* qm_forces, double* point_forces,
-                                      Gfn2ExternalPointChargeForceDeviceWorkspace workspace,
-                                      std::uint32_t* system_errors, std::uint32_t* device_error) {
+__global__ void pc_gated_force_validate_kernel(
+    Gfn2ExternalPointChargeDeviceBatch batch, Gfn2ForceDeviceActivity activity,
+    const double* shell_charges, double* qm_forces, double* point_forces,
+    Gfn2ExternalPointChargeForceDeviceWorkspace workspace, std::uint32_t* system_errors,
+    std::uint32_t* device_error) {
   const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
   __shared__ SystemRanges ranges;
   __shared__ int selected;
@@ -685,7 +967,6 @@ __global__ void pc_gated_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
         !isfinite(batch.qm_positions[coordinate + 2])) {
       record_pc_force_system_error(system_errors, system, device_error,
                                    Gfn2ExternalPointChargeDeviceError::kNonfiniteQmPosition);
-      atomicExch(&valid, 0);
     }
   }
   for (std::int64_t point = ranges.point_begin + threadIdx.x; point < ranges.point_end;
@@ -698,7 +979,6 @@ __global__ void pc_gated_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
         !(hardness > 0.0) || !isfinite(hardness)) {
       record_pc_force_system_error(system_errors, system, device_error,
                                    Gfn2ExternalPointChargeDeviceError::kInvalidPointChargeInput);
-      atomicExch(&valid, 0);
     }
   }
   for (std::int64_t shell = ranges.shell_begin + threadIdx.x; shell < ranges.shell_end;
@@ -709,20 +989,42 @@ __global__ void pc_gated_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
         !isfinite(hardness)) {
       record_pc_force_system_error(system_errors, system, device_error,
                                    Gfn2ExternalPointChargeDeviceError::kInvalidShellMetadata);
-      atomicExch(&valid, 0);
     } else if (!isfinite(shell_charges[shell])) {
       record_pc_force_system_error(system_errors, system, device_error,
                                    Gfn2ExternalPointChargeDeviceError::kNonfiniteShellValue);
-      atomicExch(&valid, 0);
     }
   }
+}
+
+__global__ void pc_gated_qm_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
+                                         Gfn2ForceDeviceActivity activity,
+                                         const double* shell_charges,
+                                         Gfn2ExternalPointChargeForceDeviceWorkspace workspace,
+                                         std::uint32_t* system_errors,
+                                         std::uint32_t* device_error) {
+  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
+  __shared__ int active;
+  if (threadIdx.x == 0) {
+    active = (pc_force_sequence_is_active(workspace) && activity.requested_mask[system] == 1u &&
+              activity.system_statuses[system] == GENERATIVEQC_XTB_STATUS_SUCCESS &&
+              atomicAdd(system_errors + system, 0u) == 0u)
+                 ? 1
+                 : 0;
+  }
   __syncthreads();
-  if (valid == 0) {
+  if (active == 0) {
     return;
   }
+  const std::int64_t shell_begin = batch.batch_shell_offsets[system];
+  const std::int64_t shell_end = batch.batch_shell_offsets[system + 1];
+  const std::int64_t point_begin = batch.point_charge_offsets[system];
+  const std::int64_t point_end = batch.point_charge_offsets[system + 1];
+  const int lane = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
+  const std::int64_t warp_id =
+      static_cast<std::int64_t>(blockIdx.y) * kWarpsPerBlock + (threadIdx.x >> 5);
+  const std::int64_t warp_stride = static_cast<std::int64_t>(gridDim.y) * kWarpsPerBlock;
 
-  for (std::int64_t shell = ranges.shell_begin + threadIdx.x; shell < ranges.shell_end;
-       shell += blockDim.x) {
+  for (std::int64_t shell = shell_begin + warp_id; shell < shell_end; shell += warp_stride) {
     const std::int64_t atom = batch.shell_to_atom[shell];
     const std::int64_t atom_coordinate = atom * 3;
     const double atom_x = batch.qm_positions[atom_coordinate];
@@ -730,11 +1032,11 @@ __global__ void pc_gated_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
     const double atom_z = batch.qm_positions[atom_coordinate + 2];
     const double shell_hardness = batch.shell_hardness[shell];
     const double shell_charge = shell_charges[shell];
-    double atom_fx = 0.0;
-    double atom_fy = 0.0;
-    double atom_fz = 0.0;
-    bool finite_result = true;
-    for (std::int64_t point = ranges.point_begin; point < ranges.point_end; ++point) {
+    double lane_fx = 0.0;
+    double lane_fy = 0.0;
+    double lane_fz = 0.0;
+    bool lane_ok = true;
+    for (std::int64_t point = point_begin + lane; point < point_end; point += kWarpSize) {
       const std::int64_t point_coordinate = point * 3;
       PointChargePairForce force{};
       if (!evaluate_point_charge_pair_force(
@@ -742,40 +1044,168 @@ __global__ void pc_gated_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
               batch.point_positions[point_coordinate + 1],
               batch.point_positions[point_coordinate + 2], shell_hardness,
               batch.point_hardnesses[point], shell_charge, batch.point_charges[point], &force)) {
-        finite_result = false;
+        lane_ok = false;
         break;
       }
-      atom_fx += force.x;
-      atom_fy += force.y;
-      atom_fz += force.z;
-      if (!isfinite(atom_fx) || !isfinite(atom_fy) || !isfinite(atom_fz)) {
-        finite_result = false;
+      lane_fx += force.x;
+      lane_fy += force.y;
+      lane_fz += force.z;
+      if (!isfinite(lane_fx) || !isfinite(lane_fy) || !isfinite(lane_fz)) {
+        lane_ok = false;
         break;
       }
-      if (point_forces != nullptr) {
-        atomic_add_fp64(&workspace.point_scratch[point_coordinate], -force.x);
-        atomic_add_fp64(&workspace.point_scratch[point_coordinate + 1], -force.y);
-        atomic_add_fp64(&workspace.point_scratch[point_coordinate + 2], -force.z);
+    }
+    double fx = 0.0;
+    double fy = 0.0;
+    double fz = 0.0;
+    const bool ok_x = warp_reduce_checked_sum(lane_fx, lane_ok, &fx);
+    const bool ok_y = warp_reduce_checked_sum(lane_fy, lane_ok, &fy);
+    const bool ok_z = warp_reduce_checked_sum(lane_fz, lane_ok, &fz);
+    if (lane == 0) {
+      if (!ok_x || !ok_y || !ok_z) {
+        record_pc_force_system_error(system_errors, system, device_error,
+                                     Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
+      } else {
+        atomic_add_fp64(&workspace.qm_scratch[atom_coordinate], fx);
+        atomic_add_fp64(&workspace.qm_scratch[atom_coordinate + 1], fy);
+        atomic_add_fp64(&workspace.qm_scratch[atom_coordinate + 2], fz);
       }
     }
-    if (!finite_result) {
-      record_pc_force_system_error(system_errors, system, device_error,
-                                   Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
-      atomicExch(&valid, 0);
-    } else if (qm_forces != nullptr) {
-      atomic_add_fp64(&workspace.qm_scratch[atom_coordinate], atom_fx);
-      atomic_add_fp64(&workspace.qm_scratch[atom_coordinate + 1], atom_fy);
-      atomic_add_fp64(&workspace.qm_scratch[atom_coordinate + 2], atom_fz);
-    }
+  }
+}
+
+__global__ void pc_gated_point_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
+                                            Gfn2ForceDeviceActivity activity,
+                                            const double* shell_charges,
+                                            Gfn2ExternalPointChargeForceDeviceWorkspace workspace,
+                                            std::uint32_t* system_errors,
+                                            std::uint32_t* device_error) {
+  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
+  __shared__ int active;
+  if (threadIdx.x == 0) {
+    active = (pc_force_sequence_is_active(workspace) && activity.requested_mask[system] == 1u &&
+              activity.system_statuses[system] == GENERATIVEQC_XTB_STATUS_SUCCESS &&
+              atomicAdd(system_errors + system, 0u) == 0u)
+                 ? 1
+                 : 0;
   }
   __syncthreads();
-  if (valid == 0 || atomicAdd(system_errors + system, 0u) != 0u) {
+  if (active == 0) {
     return;
   }
+  const std::int64_t shell_begin = batch.batch_shell_offsets[system];
+  const std::int64_t shell_end = batch.batch_shell_offsets[system + 1];
+  const std::int64_t point_begin = batch.point_charge_offsets[system];
+  const std::int64_t point_end = batch.point_charge_offsets[system + 1];
+  const std::int64_t point_count = point_end - point_begin;
+  const std::int64_t stride =
+      static_cast<std::int64_t>(gridDim.y) * static_cast<std::int64_t>(blockDim.x);
+
+  __shared__ double sh_x[kShellTileSize];
+  __shared__ double sh_y[kShellTileSize];
+  __shared__ double sh_z[kShellTileSize];
+  __shared__ double sh_h[kShellTileSize];
+  __shared__ double sh_q[kShellTileSize];
+
+  for (std::int64_t base = static_cast<std::int64_t>(blockIdx.y) * blockDim.x; base < point_count;
+       base += stride) {
+    const std::int64_t local_point = base + threadIdx.x;
+    const bool has_point = local_point < point_count;
+    const std::int64_t point = point_begin + local_point;
+    double px = 0.0;
+    double py = 0.0;
+    double pz = 0.0;
+    double ph = 1.0;
+    double pq = 0.0;
+    if (has_point) {
+      const std::int64_t pc = point * 3;
+      px = batch.point_positions[pc];
+      py = batch.point_positions[pc + 1];
+      pz = batch.point_positions[pc + 2];
+      ph = batch.point_hardnesses[point];
+      pq = batch.point_charges[point];
+    }
+    double fx = 0.0;
+    double fy = 0.0;
+    double fz = 0.0;
+    bool finite_ok = true;
+
+    for (std::int64_t tile = shell_begin; tile < shell_end; tile += kShellTileSize) {
+      const std::int64_t tile_len =
+          (shell_end - tile) < kShellTileSize ? (shell_end - tile) : kShellTileSize;
+      if (threadIdx.x < tile_len) {
+        const std::int64_t s = tile + threadIdx.x;
+        const std::int64_t ac = batch.shell_to_atom[s] * 3;
+        sh_x[threadIdx.x] = batch.qm_positions[ac];
+        sh_y[threadIdx.x] = batch.qm_positions[ac + 1];
+        sh_z[threadIdx.x] = batch.qm_positions[ac + 2];
+        sh_h[threadIdx.x] = batch.shell_hardness[s];
+        sh_q[threadIdx.x] = shell_charges[s];
+      }
+      __syncthreads();
+      if (has_point && finite_ok) {
+        for (std::int64_t k = 0; k < tile_len; ++k) {
+          PointChargePairForce force{};
+          if (!evaluate_point_charge_pair_force(sh_x[k], sh_y[k], sh_z[k], px, py, pz, sh_h[k], ph,
+                                                sh_q[k], pq, &force)) {
+            finite_ok = false;
+            break;
+          }
+          fx -= force.x;
+          fy -= force.y;
+          fz -= force.z;
+          if (!isfinite(fx) || !isfinite(fy) || !isfinite(fz)) {
+            finite_ok = false;
+            break;
+          }
+        }
+      }
+      __syncthreads();
+    }
+
+    if (has_point) {
+      if (!finite_ok) {
+        record_pc_force_system_error(system_errors, system, device_error,
+                                     Gfn2ExternalPointChargeDeviceError::kNonfinitePairArithmetic);
+      } else {
+        const std::int64_t pc = point * 3;
+        workspace.point_scratch[pc] = fx;
+        workspace.point_scratch[pc + 1] = fy;
+        workspace.point_scratch[pc + 2] = fz;
+      }
+    }
+  }
+}
+
+__global__ void pc_gated_force_publish_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
+                                              Gfn2ForceDeviceActivity activity, double* qm_forces,
+                                              double* point_forces,
+                                              Gfn2ExternalPointChargeForceDeviceWorkspace workspace,
+                                              std::uint32_t* system_errors,
+                                              std::uint32_t* device_error) {
+  const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
+  __shared__ int active;
+  __shared__ int valid;
+  if (threadIdx.x == 0) {
+    active = (pc_force_sequence_is_active(workspace) && activity.requested_mask[system] == 1u &&
+              activity.system_statuses[system] == GENERATIVEQC_XTB_STATUS_SUCCESS &&
+              atomicAdd(system_errors + system, 0u) == 0u)
+                 ? 1
+                 : 0;
+    valid = 1;
+  }
+  __syncthreads();
+  if (active == 0) {
+    return;
+  }
+  const std::int64_t atom_begin = batch.atom_offsets[system];
+  const std::int64_t atom_end = batch.atom_offsets[system + 1];
+  const std::int64_t point_begin = batch.point_charge_offsets[system];
+  const std::int64_t point_end = batch.point_charge_offsets[system + 1];
 
   if (qm_forces != nullptr) {
-    for (std::int64_t coordinate = ranges.atom_begin * 3 + threadIdx.x;
-         coordinate < ranges.atom_end * 3; coordinate += blockDim.x) {
+    for (std::int64_t coordinate = atom_begin * 3 + threadIdx.x; coordinate < atom_end * 3;
+         coordinate += blockDim.x) {
       const double current = qm_forces[coordinate];
       const double increment = workspace.qm_scratch[coordinate];
       if (!isfinite(current) || !isfinite(increment) || !isfinite(current + increment)) {
@@ -786,8 +1216,8 @@ __global__ void pc_gated_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
     }
   }
   if (point_forces != nullptr) {
-    for (std::int64_t coordinate = ranges.point_begin * 3 + threadIdx.x;
-         coordinate < ranges.point_end * 3; coordinate += blockDim.x) {
+    for (std::int64_t coordinate = point_begin * 3 + threadIdx.x; coordinate < point_end * 3;
+         coordinate += blockDim.x) {
       const double current = point_forces[coordinate];
       const double increment = workspace.point_scratch[coordinate];
       if (!isfinite(current) || !isfinite(increment) || !isfinite(current + increment)) {
@@ -803,14 +1233,14 @@ __global__ void pc_gated_force_kernel(Gfn2ExternalPointChargeDeviceBatch batch,
   }
 
   if (qm_forces != nullptr) {
-    for (std::int64_t coordinate = ranges.atom_begin * 3 + threadIdx.x;
-         coordinate < ranges.atom_end * 3; coordinate += blockDim.x) {
+    for (std::int64_t coordinate = atom_begin * 3 + threadIdx.x; coordinate < atom_end * 3;
+         coordinate += blockDim.x) {
       qm_forces[coordinate] += workspace.qm_scratch[coordinate];
     }
   }
   if (point_forces != nullptr) {
-    for (std::int64_t coordinate = ranges.point_begin * 3 + threadIdx.x;
-         coordinate < ranges.point_end * 3; coordinate += blockDim.x) {
+    for (std::int64_t coordinate = point_begin * 3 + threadIdx.x; coordinate < point_end * 3;
+         coordinate += blockDim.x) {
       point_forces[coordinate] += workspace.point_scratch[coordinate];
     }
   }
@@ -1065,9 +1495,17 @@ cudaError_t evaluate_gfn2_external_point_charge_potential_cuda(
         batch.point_hardnesses == nullptr))) {
     return status == cudaSuccess ? cudaErrorInvalidValue : status;
   }
-  external_point_charge_potential_kernel<<<static_cast<unsigned int>(batch.batch_size),
-                                           kThreadsPerBlock, 0, stream>>>(batch, shell_potentials,
-                                                                          device_error);
+  external_point_charge_potential_validate_kernel<<<static_cast<unsigned int>(batch.batch_size),
+                                                    kThreadsPerBlock, 0, stream>>>(batch,
+                                                                                   device_error);
+  status = cudaGetLastError();
+  if (status != cudaSuccess) {
+    return status;
+  }
+  const dim3 pot_grid(static_cast<unsigned int>(batch.batch_size),
+                      multi_block_factor(batch.total_shells, batch.batch_size, kWarpsPerBlock));
+  external_point_charge_potential_kernel<<<pot_grid, kThreadsPerBlock, 0, stream>>>(
+      batch, shell_potentials, device_error);
   return cudaGetLastError();
 }
 
@@ -1097,10 +1535,35 @@ cudaError_t add_gfn2_external_point_charge_forces_cuda(
         batch.point_hardnesses == nullptr))) {
     return status == cudaSuccess ? cudaErrorInvalidValue : status;
   }
-  external_point_charge_force_kernel<<<static_cast<unsigned int>(batch.batch_size),
-                                       kThreadsPerBlock, 0, stream>>>(
-      batch, shell_charges, qm_forces, point_forces, device_error);
-  return cudaGetLastError();
+  external_point_charge_force_validate_kernel<<<static_cast<unsigned int>(batch.batch_size),
+                                                kThreadsPerBlock, 0, stream>>>(batch, shell_charges,
+                                                                               device_error);
+  status = cudaGetLastError();
+  if (status != cudaSuccess) {
+    return status;
+  }
+  if (qm_forces != nullptr) {
+    const dim3 qm_grid(static_cast<unsigned int>(batch.batch_size),
+                       multi_block_factor(batch.total_shells, batch.batch_size, kWarpsPerBlock));
+    external_point_charge_qm_force_kernel<<<qm_grid, kThreadsPerBlock, 0, stream>>>(
+        batch, shell_charges, qm_forces, device_error);
+    status = cudaGetLastError();
+    if (status != cudaSuccess) {
+      return status;
+    }
+  }
+  if (point_forces != nullptr) {
+    const dim3 pt_grid(
+        static_cast<unsigned int>(batch.batch_size),
+        multi_block_factor(batch.total_point_charges, batch.batch_size, kThreadsPerBlock, 128));
+    external_point_charge_point_force_kernel<<<pt_grid, kThreadsPerBlock, 0, stream>>>(
+        batch, shell_charges, point_forces, device_error);
+    status = cudaGetLastError();
+    if (status != cudaSuccess) {
+      return status;
+    }
+  }
+  return cudaSuccess;
 }
 
 cudaError_t add_gfn2_external_point_charge_gated_forces_cuda(
@@ -1119,9 +1582,37 @@ cudaError_t add_gfn2_external_point_charge_gated_forces_cuda(
   if (status != cudaSuccess) {
     return status;
   }
-  pc_gated_force_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock, 0,
-                          stream>>>(batch, activity, shell_charges, qm_forces, point_forces,
-                                    workspace, system_errors, device_error);
+  pc_gated_force_validate_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock, 0,
+                                   stream>>>(batch, activity, shell_charges, qm_forces,
+                                             point_forces, workspace, system_errors, device_error);
+  status = cudaPeekAtLastError();
+  if (status != cudaSuccess) {
+    return status;
+  }
+  if (qm_forces != nullptr) {
+    const dim3 qm_grid(static_cast<unsigned int>(batch.batch_size),
+                       multi_block_factor(batch.total_shells, batch.batch_size, kWarpsPerBlock));
+    pc_gated_qm_force_kernel<<<qm_grid, kThreadsPerBlock, 0, stream>>>(
+        batch, activity, shell_charges, workspace, system_errors, device_error);
+    status = cudaPeekAtLastError();
+    if (status != cudaSuccess) {
+      return status;
+    }
+  }
+  if (point_forces != nullptr) {
+    const dim3 pt_grid(
+        static_cast<unsigned int>(batch.batch_size),
+        multi_block_factor(batch.total_point_charges, batch.batch_size, kThreadsPerBlock, 128));
+    pc_gated_point_force_kernel<<<pt_grid, kThreadsPerBlock, 0, stream>>>(
+        batch, activity, shell_charges, workspace, system_errors, device_error);
+    status = cudaPeekAtLastError();
+    if (status != cudaSuccess) {
+      return status;
+    }
+  }
+  pc_gated_force_publish_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock, 0,
+                                  stream>>>(batch, activity, qm_forces, point_forces, workspace,
+                                            system_errors, device_error);
   return cudaPeekAtLastError();
 }
 
@@ -1211,9 +1702,23 @@ cudaError_t update_gfn2_external_point_charge_scc_potential_cache_cuda(
   if (status != cudaSuccess) {
     return status;
   }
-  pc_scc_potential_cache_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock, 0,
-                                  stream>>>(batch, activity, workspace.shell_scratch,
-                                            cache.shell_potentials, system_errors, plan_error);
+  pc_scc_potential_validate_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock,
+                                     0, stream>>>(batch, activity, system_errors, plan_error);
+  status = cudaPeekAtLastError();
+  if (status != cudaSuccess) {
+    return status;
+  }
+  const dim3 scc_pot_grid(static_cast<unsigned int>(batch.batch_size),
+                          multi_block_factor(batch.total_shells, batch.batch_size, kWarpsPerBlock));
+  pc_scc_potential_compute_kernel<<<scc_pot_grid, kThreadsPerBlock, 0, stream>>>(
+      batch, activity, workspace.shell_scratch, system_errors, plan_error);
+  status = cudaPeekAtLastError();
+  if (status != cudaSuccess) {
+    return status;
+  }
+  pc_scc_potential_publish_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock,
+                                    0, stream>>>(batch, activity, workspace.shell_scratch,
+                                                 cache.shell_potentials, system_errors, plan_error);
   return cudaPeekAtLastError();
 }
 
@@ -1265,9 +1770,9 @@ cudaError_t evaluate_gfn2_external_point_charge_scc_energy_cuda(
   if (status != cudaSuccess) {
     return status;
   }
-  pc_scc_energy_kernel<<<static_cast<unsigned int>(batch.batch_size), 1, 0, stream>>>(
-      batch, activity, raw_shell_charges, cache.shell_potentials, component_energies, system_errors,
-      plan_error);
+  pc_scc_energy_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock, 0,
+                         stream>>>(batch, activity, raw_shell_charges, cache.shell_potentials,
+                                   component_energies, system_errors, plan_error);
   return cudaPeekAtLastError();
 }
 
