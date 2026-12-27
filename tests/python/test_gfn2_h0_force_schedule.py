@@ -90,6 +90,8 @@ def test_h0_force_cuda_tiled_schedule(tmp_path: Path) -> None:
                 "-I",
                 str(tmp_path),
                 "-I",
+                str(ROOT / "src"),
+                "-I",
                 str(native),
                 "-I",
                 str(native / "src"),
