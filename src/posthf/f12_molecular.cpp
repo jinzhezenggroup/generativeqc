@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "f12/generated_f12_cabs_singles_cpu.hpp"
 #include "f12/generated_f12_coulomb_fit_cpu.hpp"
 #include "f12/generated_f12_mp2_molecular_pair_cpu.hpp"
@@ -55,7 +56,7 @@ tensor::CpuSymmetricEigenResult symmetric_eigen_precise(std::vector<double> matr
                                                         const tensor::CpuLinalgPlan& plan) {
   if (tensor::resolve_cpu_linalg_provider(plan, true) == tensor::CpuLinalgProvider::scalar) {
     double scale = 0.0;
-    for (double v : matrix) scale = std::max(scale, std::abs(v));
+    (void)core::finite_max_abs(matrix, scale);
     if (scale > 0.0 && std::isfinite(scale)) {
       tensor::CpuLinalgPlan scalar_plan = plan;
       scalar_plan.provider = tensor::CpuLinalgProvider::scalar;
@@ -2561,8 +2562,9 @@ std::vector<double> pullback_ri_cotangents_to_forces(const FullMolecularF12Bundl
     double max_skew = 0.0;
     for (std::size_t p = 0; p < n_cabs; ++p) {
       for (std::size_t q = 0; q < n_cabs; ++q) {
-        max_m = std::max(max_m, std::abs(m_check[p * n_cabs + q]));
-        max_skew = std::max(max_skew, std::abs(m_check[p * n_cabs + q] - m_check[q * n_cabs + p]));
+        (void)core::update_finite_max_abs(max_m, m_check[p * n_cabs + q]);
+        (void)core::update_finite_max_abs(max_skew,
+                                          m_check[p * n_cabs + q] - m_check[q * n_cabs + p]);
       }
     }
     if (std::isfinite(max_skew) && max_skew <= 1.0e-9 * max_m) {
@@ -3151,7 +3153,7 @@ void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std
     for (std::size_t q = p + 1; q < n_ri; ++q) {
       const double a = fock_ri[p * n_ri + q];
       const double b = fock_ri[q * n_ri + p];
-      max_skew = std::max(max_skew, std::abs(a - b));
+      (void)core::update_finite_max_abs(max_skew, a - b);
     }
   }
   if (!std::isfinite(max_skew) || max_skew > skew_tol) {
@@ -3245,9 +3247,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cpu(const core::System& obs
       solve_cabs_singles_cpu(n_occ, n_ri, fock_ri, options.compute_forces, options.linalg_plan);
   total_work += cabs.contraction_work;
   double cabs_max_res = 0.0;
-  for (double r : cabs.residual) {
-    cabs_max_res = std::max(cabs_max_res, std::abs(r));
-  }
+  (void)core::finite_max_abs(cabs.residual, cabs_max_res);
 
   // 3. Evaluate all i <= j MP2-F12/3C(FIX) and ordinary DF-MP2 pair energies + optional VJPs
   // (#3200).

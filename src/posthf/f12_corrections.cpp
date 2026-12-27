@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "f12/generated_f12_df_ump2_opp_cpu.hpp"
 #include "f12/generated_f12_df_ump2_same_cpu.hpp"
 #include "f12/generated_f12_ordinary_df_factors_cpu.hpp"
@@ -88,9 +89,7 @@ double orthonormal_commutator_norm_local(std::span<const double> fock,
                    0.0, plan);
 
   double max_val = 0.0;
-  for (double v : ortho_comm) {
-    max_val = std::max(max_val, std::abs(v));
-  }
+  (void)core::finite_max_abs(ortho_comm, max_val);
   return max_val;
 }
 
@@ -401,7 +400,7 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
         // so we never return an energy evaluated on a different occupation than c_mo / d_hf.
         double max_d_diff = 0.0;
         for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
-          max_d_diff = std::max(max_d_diff, std::abs(d_cand[idx] - d_hf[idx]));
+          (void)core::update_finite_max_abs(max_d_diff, d_cand[idx] - d_hf[idx]);
         }
         const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
         if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
@@ -451,7 +450,7 @@ ConvergedDfRhfReference solve_closed_shell_df_rhf_with_hcore(
             bmat[i * dim + j] = dot;
             bmat[j * dim + i] = dot;
           }
-          max_diag = std::max(max_diag, std::abs(bmat[i * dim + i]));
+          (void)core::update_finite_max_abs(max_diag, bmat[i * dim + i]);
         }
         const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
         for (std::size_t i = 0; i < m; ++i) {
@@ -1470,8 +1469,8 @@ ConvergedDfUhfReference solve_open_shell_df_uhf_with_hcore(
         build_d(cb_c, n_occ_b, cob_c, db_c);
         double max_d_diff = 0.0;
         for (std::size_t k = 0; k < nbf_sq; ++k) {
-          max_d_diff = std::max(max_d_diff, std::abs(da_c[k] - d_a[k]));
-          max_d_diff = std::max(max_d_diff, std::abs(db_c[k] - d_b[k]));
+          (void)core::update_finite_max_abs(max_d_diff, da_c[k] - d_a[k]);
+          (void)core::update_finite_max_abs(max_d_diff, db_c[k] - d_b[k]);
         }
         const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
         if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
@@ -1515,7 +1514,7 @@ ConvergedDfUhfReference solve_open_shell_df_uhf_with_hcore(
             bmat[i * dim + j] = dot;
             bmat[j * dim + i] = dot;
           }
-          max_diag = std::max(max_diag, std::abs(bmat[i * dim + i]));
+          (void)core::update_finite_max_abs(max_diag, bmat[i * dim + i]);
         }
         const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
         for (std::size_t i = 0; i < m; ++i) {

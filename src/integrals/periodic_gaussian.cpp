@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "integrals/periodic_ecp.hpp"
 #include "integrals/range_moments.hpp"
 #include "integrals/s_integrals_internal.hpp"
@@ -1006,7 +1007,7 @@ bool evaluate_periodic_ion_ewald(const core::PeriodicCell& cell,
   double sum_z2 = 0.0;
   for (const auto& atom : atoms) {
     const double z = static_cast<double>(atom.ionic_charge());
-    max_z = std::max(max_z, std::abs(z));
+    (void)core::update_finite_max_abs(max_z, z);
     sum_z += z;
     sum_z2 += z * z;
   }
@@ -1121,7 +1122,7 @@ bool build_periodic_one_electron_gamma(const core::PeriodicCell& cell,
   double sum_z = 0.0;
   for (const auto& atom : orbital_system.atoms) {
     const double z = static_cast<double>(atom.ionic_charge());
-    max_z = std::max(max_z, std::abs(z));
+    (void)core::update_finite_max_abs(max_z, z);
     sum_z += z;
   }
   const double min_pair_p = 2.0 * min_exp;
@@ -2155,7 +2156,7 @@ bool evaluate_periodic_ion_ewald_derivatives(const core::PeriodicCell& cell,
   double sum_z = 0.0;
   for (const auto& atom : atoms) {
     const double z = static_cast<double>(atom.ionic_charge());
-    max_z = std::max(max_z, std::abs(z));
+    (void)core::update_finite_max_abs(max_z, z);
     sum_z += z;
   }
   const double z2_scale = std::max(1.0, max_z * max_z);
@@ -2794,7 +2795,7 @@ bool evaluate_periodic_one_electron_derivatives_impl(
   double sum_z = 0.0;
   for (const auto& atom : orbital_system.atoms) {
     const double z = static_cast<double>(atom.ionic_charge());
-    max_z = std::max(max_z, std::abs(z));
+    (void)core::update_finite_max_abs(max_z, z);
     sum_z += z;
   }
   const double bg_coeff = (kPi / (vol * eta * eta)) * sum_z;
@@ -3914,7 +3915,7 @@ bool evaluate_periodic_rs_gdf_derivatives_impl(
       const std::size_t base_off = aux_prim_offsets[sp];
       for (std::size_t ip = 0; ip < aux_shells[sp].primitives.size(); ++ip) {
         double max_hc = 0.0;
-        for (double v : aux_h_contracted[sp][ip]) max_hc = std::max(max_hc, std::abs(v));
+        (void)core::finite_max_abs(aux_h_contracted[sp][ip], max_hc);
         // Scale by |cp| (primitive normalization grows with exponent^((l+3/2)/2) while
         // Hermite expansion entries shrink with (2*gp)^(-l)) so tight high-L auxiliary
         // primitives are never falsely skipped before cp is multiplied in.
@@ -4359,7 +4360,7 @@ bool build_periodic_one_electron_kpoints(const core::PeriodicCell& cell,
   double sum_z = 0.0;
   for (const auto& atom : orbital_system.atoms) {
     const double z = static_cast<double>(atom.ionic_charge());
-    max_z = std::max(max_z, std::abs(z));
+    (void)core::update_finite_max_abs(max_z, z);
     sum_z += z;
   }
   const double eff_eta_sr =
@@ -10440,7 +10441,7 @@ bool evaluate_periodic_ion_ewald_qpoint_hessian(const core::PeriodicCell& cell,
 
   double max_z = 0.0;
   for (const auto& atom : atoms) {
-    max_z = std::max(max_z, std::abs(static_cast<double>(atom.ionic_charge())));
+    (void)core::update_finite_max_abs(max_z, static_cast<double>(atom.ionic_charge()));
   }
   const double z2_scale = std::max(1.0, max_z * max_z);
 
@@ -10699,7 +10700,7 @@ bool build_periodic_qpoint_dfpt_integrals(
   double sum_z = 0.0;
   for (const auto& atom : orbital_system.atoms) {
     const double z = static_cast<double>(atom.ionic_charge());
-    max_z = std::max(max_z, std::abs(z));
+    (void)core::update_finite_max_abs(max_z, z);
     sum_z += z;
   }
   double min_orb_exp = std::numeric_limits<double>::infinity();

@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "f12/generated_f12_coulomb_fit_cpu.hpp"
 #include "f12/generated_f12_mp2_opp_spin_cpu.hpp"
 #include "f12/generated_f12_mp2_same_spin_cpu.hpp"
@@ -57,7 +58,7 @@ tensor::CpuSymmetricEigenResult symmetric_eigen_precise(std::vector<double> matr
                                                         const tensor::CpuLinalgPlan& plan) {
   if (tensor::resolve_cpu_linalg_provider(plan, true) == tensor::CpuLinalgProvider::scalar) {
     double scale = 0.0;
-    for (double v : matrix) scale = std::max(scale, std::abs(v));
+    (void)core::finite_max_abs(matrix, scale);
     if (scale > 0.0 && std::isfinite(scale)) {
       tensor::CpuLinalgPlan scalar_plan = plan;
       scalar_plan.provider = tensor::CpuLinalgProvider::scalar;
@@ -2411,7 +2412,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cpu(
                                            options.linalg_plan);
     cabs_energy += 0.5 * ca.energy;
     total_work += ca.contraction_work;
-    for (double r : ca.residual) cabs_max_res = std::max(cabs_max_res, std::abs(r));
+    for (double r : ca.residual) (void)core::update_finite_max_abs(cabs_max_res, r);
     if (options.compute_forces) {
       for (std::size_t k = 0; k < ca.bar_fock.size(); ++k) {
         cabs_cot_opt->bar_fock_alpha[k] += 0.5 * ca.bar_fock[k];
@@ -2423,7 +2424,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cpu(
                                            options.linalg_plan);
     cabs_energy += 0.5 * cb.energy;
     total_work += cb.contraction_work;
-    for (double r : cb.residual) cabs_max_res = std::max(cabs_max_res, std::abs(r));
+    for (double r : cb.residual) (void)core::update_finite_max_abs(cabs_max_res, r);
     if (options.compute_forces) {
       for (std::size_t k = 0; k < cb.bar_fock.size(); ++k) {
         cabs_cot_opt->bar_fock_beta[k] += 0.5 * cb.bar_fock[k];
