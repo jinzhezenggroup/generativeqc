@@ -103,8 +103,11 @@ def _build_mlip_cuda_bridge(
     dyn_in = core_manifest["dynamic_inputs"]
     outs = core_manifest["outputs"]
     sym_order = core_manifest["symbol_order"]
-    n_sid = sym_order.index("N")
-    e_sid = sym_order.index("E")
+    is_dense_nlist = "extended_coord" in dyn_in and "coord_grad" in outs
+    n_sid = sym_order.index("N") if "N" in sym_order else -1
+    e_sid = sym_order.index("E") if "E" in sym_order else -1
+    m_sid = sym_order.index("M") if "M" in sym_order else -1
+    p_sid = sym_order.index("P") if "P" in sym_order else -1
 
     dst_type_slot = int(dyn_in["dst_type"]["slot"]) if "dst_type" in dyn_in else -1
     edge_vec_slot = int(dyn_in["edge_vec"]["slot"]) if "edge_vec" in dyn_in else -1
@@ -117,9 +120,28 @@ def _build_mlip_cuda_bridge(
         int(dyn_in["src_type_e"]["slot"]) if "src_type_e" in dyn_in else -1
     )
     edge_mask_slot = int(dyn_in["edge_mask"]["slot"]) if "edge_mask" in dyn_in else -1
+    pair_q_slot = int(dyn_in["pair_q"]["slot"]) if "pair_q" in dyn_in else -1
+    pair_k_slot = int(dyn_in["pair_k"]["slot"]) if "pair_k" in dyn_in else -1
+    pair_dst_slot = int(dyn_in["pair_dst"]["slot"]) if "pair_dst" in dyn_in else -1
+    ext_coord_slot = (
+        int(dyn_in["extended_coord"]["slot"]) if "extended_coord" in dyn_in else -1
+    )
+    ext_atype_slot = (
+        int(dyn_in["extended_atype"]["slot"]) if "extended_atype" in dyn_in else -1
+    )
+    local_atype_slot = (
+        int(dyn_in["local_atype"]["slot"]) if "local_atype" in dyn_in else -1
+    )
+    nlist_slot = int(dyn_in["nlist"]["slot"]) if "nlist" in dyn_in else -1
+    nlist_mask_slot = (
+        int(dyn_in["nlist_mask"]["slot"]) if "nlist_mask" in dyn_in else -1
+    )
+    mapping_slot = int(dyn_in["mapping"]["slot"]) if "mapping" in dyn_in else -1
+    local_idx_slot = int(dyn_in["local_idx"]["slot"]) if "local_idx" in dyn_in else -1
     energy_slot = int(outs["energy"]["slot"])
     atom_energy_slot = int(outs["atom_energy"]["slot"]) if "atom_energy" in outs else -1
     edge_grad_slot = int(outs["edge_grad"]["slot"]) if "edge_grad" in outs else -1
+    coord_grad_slot = int(outs["coord_grad"]["slot"]) if "coord_grad" in outs else -1
 
     edge_vec_ctype = (
         "double"
@@ -131,12 +153,41 @@ def _build_mlip_cuda_bridge(
         if ("edge_grad" in outs and outs["edge_grad"]["dtype"] == "float64")
         else "float"
     )
+    ext_coord_ctype = (
+        "double"
+        if (
+            "extended_coord" in dyn_in
+            and dyn_in["extended_coord"]["dtype"] == "float64"
+        )
+        else "float"
+    )
+    coord_grad_ctype = (
+        "double"
+        if ("coord_grad" in outs and outs["coord_grad"]["dtype"] == "float64")
+        else "float"
+    )
     energy_ctype = "double" if outs["energy"]["dtype"] == "float64" else "float"
     atom_energy_ctype = (
         "double"
         if ("atom_energy" in outs and outs["atom_energy"]["dtype"] == "float64")
         else "float"
     )
+
+    nlist_sel = (
+        [int(s) for s in spec.extra_metadata.get("nlist_sel", ())]
+        if is_dense_nlist
+        else []
+    )
+    nlist_mixed_types = (
+        bool(spec.extra_metadata.get("nlist_mixed_types", False))
+        if is_dense_nlist
+        else False
+    )
+    nlist_sel_total = int(sum(nlist_sel))
+    nlist_sel_offsets = [0]
+    for s_val in nlist_sel:
+        nlist_sel_offsets.append(nlist_sel_offsets[-1] + s_val)
+    nlist_sel_offsets_c = ", ".join(str(v) for v in nlist_sel_offsets)
 
     rcut = float(spec.rcut)
     n_types = len(species)
@@ -173,13 +224,31 @@ static constexpr int kSrcIdxSlot = {src_idx_slot};
 static constexpr int kDstTypeESlot = {dst_type_e_slot};
 static constexpr int kSrcTypeESlot = {src_type_e_slot};
 static constexpr int kEdgeMaskSlot = {edge_mask_slot};
+static constexpr int kPairQSlot = {pair_q_slot};
+static constexpr int kPairKSlot = {pair_k_slot};
+static constexpr int kPairDstSlot = {pair_dst_slot};
+static constexpr int kIsDenseNlist = {1 if is_dense_nlist else 0};
+static constexpr int kExtCoordSlot = {ext_coord_slot};
+static constexpr int kExtAtypeSlot = {ext_atype_slot};
+static constexpr int kLocalAtypeSlot = {local_atype_slot};
+static constexpr int kNlistSlot = {nlist_slot};
+static constexpr int kNlistMaskSlot = {nlist_mask_slot};
+static constexpr int kMappingSlot = {mapping_slot};
+static constexpr int kLocalIdxSlot = {local_idx_slot};
+static constexpr int kCoordGradSlot = {coord_grad_slot};
+static constexpr int32_t kNlistSelTotal = {nlist_sel_total};
+static constexpr int kNlistMixedTypes = {1 if nlist_mixed_types else 0};
+static constexpr int32_t kNlistSelCount = {max(1, len(nlist_sel))};
+__device__ __constant__ int32_t kNlistSelOffsets[{len(nlist_sel_offsets)}] = {{ {nlist_sel_offsets_c} }};
 static constexpr int kEnergySlot = {energy_slot};
 static constexpr int kAtomEnergySlot = {atom_energy_slot};
 static constexpr int kEdgeGradSlot = {edge_grad_slot};
 static constexpr int kNSymId = {n_sid};
 static constexpr int kESymId = {e_sid};
+static constexpr int kMSymId = {m_sid};
+static constexpr int kPSymId = {p_sid};
 static constexpr int kCsrFused = {1 if core_manifest.get("csr_edge_fused") else 0};
-static constexpr int kEdgeVecIsF64 = {1 if edge_vec_ctype == "double" else 0};
+static constexpr int kEdgeVecIsF64 = {1 if (edge_vec_ctype == "double" or (is_dense_nlist and ext_coord_ctype == "double")) else 0};
 static constexpr double kInvForceScale = 1.0 / 268435456.0; // 2^-28
 
 static const char* const kTypeNames[{max(1, n_types)}] = {{ {type_list_c or '""'} }};
@@ -1112,6 +1181,206 @@ __global__ void __launch_bounds__(256) fill_generic_edges_kernel(
   }}
 }}
 
+// Model-agnostic same-center edge-pair counts and index builder (P = sum_i deg(i)^2)
+// used by angular 3-body and edge-pair attention models (e.g. SE-E3, DPA1, DPA2, DPA3).
+__global__ void __launch_bounds__(256) count_edge_pairs_kernel(
+    int32_t nlocal,
+    const int32_t* __restrict__ d_row_ptr,
+    int64_t* __restrict__ d_pair_counts) {{
+  const int32_t i = static_cast<int32_t>(blockIdx.x) * static_cast<int32_t>(blockDim.x) +
+                    static_cast<int32_t>(threadIdx.x);
+  if (i >= nlocal) {{
+    if (i == nlocal) d_pair_counts[nlocal] = 0;
+    return;
+  }}
+  const int64_t deg = static_cast<int64_t>(d_row_ptr[i + 1] - d_row_ptr[i]);
+  d_pair_counts[i] = deg * deg;
+}}
+
+__global__ void __launch_bounds__(256) fill_edge_pairs_kernel(
+    int32_t nlocal,
+    const int32_t* __restrict__ d_row_ptr,
+    const int64_t* __restrict__ d_pair_ptr,
+    int64_t* __restrict__ d_pair_q,
+    int64_t* __restrict__ d_pair_k,
+    int64_t* __restrict__ d_pair_dst) {{
+  const int32_t i = static_cast<int32_t>(blockIdx.x) * static_cast<int32_t>(blockDim.x) +
+                    static_cast<int32_t>(threadIdx.x);
+  if (i >= nlocal) return;
+  const int32_t e_beg = d_row_ptr[i];
+  const int32_t deg = d_row_ptr[i + 1] - e_beg;
+  int64_t p = d_pair_ptr[i];
+  for (int32_t a = 0; a < deg; ++a) {{
+    const int64_t eq = static_cast<int64_t>(e_beg + a);
+    for (int32_t b = 0; b < deg; ++b) {{
+      if (d_pair_q) d_pair_q[p] = eq;
+      if (d_pair_k) d_pair_k[p] = static_cast<int64_t>(e_beg + b);
+      if (d_pair_dst) d_pair_dst[p] = static_cast<int64_t>(i);
+      ++p;
+    }}
+  }}
+}}
+
+// Model-agnostic dense-nlist input packers & coordinate-gradient force/virial scatter.
+// Populates extended_coord[0..nall), extended_atype[0..nall), local_atype[0..nlocal),
+// and periodic-ghost owner mapping[0..nall) directly on GPU.
+template <typename TCoord>
+__global__ void __launch_bounds__(256) fill_dense_atoms_kernel(
+    int32_t nlocal,
+    int32_t nall,
+    const void* __restrict__ d_x,
+    int32_t x_is_f32,
+    double coord_scale,
+    const float4* __restrict__ d_x4,
+    const void* __restrict__ d_tag,
+    const int32_t* __restrict__ d_map_array,
+    int32_t tag_size,
+    int32_t map_tag_max,
+    TCoord* __restrict__ d_ext_coord,
+    int64_t* __restrict__ d_ext_atype,
+    int64_t* __restrict__ d_local_atype,
+    int64_t* __restrict__ d_mapping,
+    int64_t* __restrict__ d_local_idx) {{
+  const int32_t k = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (k >= nall) return;
+  if (d_ext_coord) {{
+    double xk, yk, zk;
+    load_pos_angstrom(d_x, x_is_f32, k, coord_scale, xk, yk, zk);
+    d_ext_coord[static_cast<size_t>(k) * 3ULL + 0ULL] = static_cast<TCoord>(xk);
+    d_ext_coord[static_cast<size_t>(k) * 3ULL + 1ULL] = static_cast<TCoord>(yk);
+    d_ext_coord[static_cast<size_t>(k) * 3ULL + 2ULL] = static_cast<TCoord>(zk);
+  }}
+  const int64_t tk = static_cast<int64_t>(__float_as_int(__ldg(d_x4 + k).w));
+  if (d_ext_atype) d_ext_atype[k] = tk;
+  if (k < nlocal && d_local_atype) d_local_atype[k] = tk;
+  if (k < nlocal && d_local_idx) d_local_idx[k] = static_cast<int64_t>(k);
+  if (d_mapping) {{
+    int32_t owner = k;
+    if (k >= nlocal && d_map_array && d_tag) {{
+      const int64_t t = (tag_size == 8)
+                            ? reinterpret_cast<const int64_t*>(d_tag)[k]
+                            : static_cast<int64_t>(reinterpret_cast<const int32_t*>(d_tag)[k]);
+      if (t >= 0 && t <= map_tag_max) {{
+        const int32_t mapped = d_map_array[t];
+        if (mapped >= 0 && mapped < nlocal) owner = mapped;
+      }}
+    }}
+    d_mapping[k] = static_cast<int64_t>((owner >= 0 && owner < nlocal) ? owner : 0);
+  }}
+}}
+
+// Pack active r < rcut CSR neighbors into fixed-width dense nlist[nlocal, kNlistSelTotal]
+// and nlist_mask[nlocal, kNlistSelTotal]. Because d_col_idx is radially binned, overflow
+// beyond sel retains the closest neighbors; padded slots receive index 0 with mask 0.
+__global__ void __launch_bounds__(256) fill_dense_nlist_kernel(
+    int32_t nlocal,
+    const int32_t* __restrict__ d_row_ptr,
+    const int32_t* __restrict__ d_col_idx,
+    const float4* __restrict__ d_x4,
+    int64_t* __restrict__ d_nlist,
+    uint8_t* __restrict__ d_nlist_mask) {{
+  const int32_t i = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= nlocal) return;
+  const size_t base = static_cast<size_t>(i) * static_cast<size_t>(kNlistSelTotal);
+  for (int32_t s = 0; s < kNlistSelTotal; ++s) {{
+    if (d_nlist) d_nlist[base + s] = 0;
+    if (d_nlist_mask) d_nlist_mask[base + s] = 0u;
+  }}
+  const int32_t e_beg = d_row_ptr[i];
+  const int32_t e_end = d_row_ptr[i + 1];
+  if constexpr (kNlistMixedTypes != 0) {{
+    int32_t cnt = 0;
+    for (int32_t e = e_beg; e < e_end && cnt < kNlistSelTotal; ++e) {{
+      if (d_nlist) d_nlist[base + cnt] = static_cast<int64_t>(d_col_idx[e]);
+      if (d_nlist_mask) d_nlist_mask[base + cnt] = 1u;
+      ++cnt;
+    }}
+  }} else if constexpr (kNlistSelCount <= 16) {{
+    int32_t cnt[kNlistSelCount] = {{0}};
+    for (int32_t e = e_beg; e < e_end; ++e) {{
+      const int32_t j = d_col_idx[e];
+      const int32_t tj = __float_as_int(__ldg(d_x4 + j).w);
+      if (tj >= 0 && tj < kNlistSelCount) {{
+        const int32_t pos = kNlistSelOffsets[tj] + cnt[tj];
+        if (pos < kNlistSelOffsets[tj + 1]) {{
+          if (d_nlist) d_nlist[base + pos] = static_cast<int64_t>(j);
+          if (d_nlist_mask) d_nlist_mask[base + pos] = 1u;
+          ++cnt[tj];
+        }}
+      }}
+    }}
+  }} else {{
+    for (int32_t t = 0; t < kNlistSelCount; ++t) {{
+      int32_t pos = kNlistSelOffsets[t];
+      const int32_t lim = kNlistSelOffsets[t + 1];
+      for (int32_t e = e_beg; e < e_end && pos < lim; ++e) {{
+        const int32_t j = d_col_idx[e];
+        if (__float_as_int(__ldg(d_x4 + j).w) == t) {{
+          if (d_nlist) d_nlist[base + pos] = static_cast<int64_t>(j);
+          if (d_nlist_mask) d_nlist_mask[base + pos] = 1u;
+          ++pos;
+        }}
+      }}
+    }}
+  }}
+}}
+
+// Dense-nlist coordinate-gradient -> conservative forces F_k = -dE/dx_k and
+// exact periodic virial W_ab = sum_(k<nall) x_(k,a) * F_(k,b) (translation-invariant).
+template <typename TGrad>
+__global__ void __launch_bounds__(256) scatter_coord_grad_kernel(
+    int32_t nall,
+    const void* __restrict__ d_x,
+    int32_t x_is_f32,
+    double coord_scale,
+    const TGrad* __restrict__ d_coord_grad,
+    TGrad* __restrict__ d_f_buf,
+    double* __restrict__ d_virial6,
+    int32_t compute_virial) {{
+  const int32_t k = static_cast<int32_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  double v0 = 0.0, v1 = 0.0, v2 = 0.0, v3 = 0.0, v4 = 0.0, v5 = 0.0;
+  if (k < nall) {{
+    const TGrad fx = -d_coord_grad[static_cast<size_t>(k) * 3ULL + 0ULL];
+    const TGrad fy = -d_coord_grad[static_cast<size_t>(k) * 3ULL + 1ULL];
+    const TGrad fz = -d_coord_grad[static_cast<size_t>(k) * 3ULL + 2ULL];
+    d_f_buf[static_cast<size_t>(k) * 4ULL + 0ULL] = fx;
+    d_f_buf[static_cast<size_t>(k) * 4ULL + 1ULL] = fy;
+    d_f_buf[static_cast<size_t>(k) * 4ULL + 2ULL] = fz;
+    if (compute_virial) {{
+      double xk, yk, zk;
+      load_pos_angstrom(d_x, x_is_f32, k, coord_scale, xk, yk, zk);
+      const double fxd = static_cast<double>(fx);
+      const double fyd = static_cast<double>(fy);
+      const double fzd = static_cast<double>(fz);
+      v0 = xk * fxd;
+      v1 = yk * fyd;
+      v2 = zk * fzd;
+      v3 = 0.5 * (xk * fyd + yk * fxd);
+      v4 = 0.5 * (xk * fzd + zk * fxd);
+      v5 = 0.5 * (yk * fzd + zk * fyd);
+    }}
+  }}
+  if (compute_virial) {{
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {{
+      v0 += __shfl_down_sync(0xffffffffu, v0, off);
+      v1 += __shfl_down_sync(0xffffffffu, v1, off);
+      v2 += __shfl_down_sync(0xffffffffu, v2, off);
+      v3 += __shfl_down_sync(0xffffffffu, v3, off);
+      v4 += __shfl_down_sync(0xffffffffu, v4, off);
+      v5 += __shfl_down_sync(0xffffffffu, v5, off);
+    }}
+    if ((threadIdx.x & 31) == 0) {{
+      atomicAdd(d_virial6 + 0, v0);
+      atomicAdd(d_virial6 + 1, v1);
+      atomicAdd(d_virial6 + 2, v2);
+      atomicAdd(d_virial6 + 3, v3);
+      atomicAdd(d_virial6 + 4, v4);
+      atomicAdd(d_virial6 + 5, v5);
+    }}
+  }}
+}}
+
 // Generic non-CSR-fused edge gradient -> force & virial scatter kernel.
 // edge_vec_e = x_j - x_i and edge_grad_e = dE/d(x_j - x_i), so F_i += +g and F_j += -g.
 // Preserves full FP64 force precision when TGrad is double.
@@ -1309,10 +1578,13 @@ struct gqc_mlip_cuda_context_t {{
   int32_t cap_edges = 0;
   int32_t cached_nlocal = 0;
   int32_t cached_edges = 0;
+  int64_t cached_pairs = 0;
 
   int32_t* d_counts = nullptr;
   int32_t* d_bcounts = nullptr;
   int32_t* d_row_ptr = nullptr;
+  int64_t* d_pair_counts = nullptr;
+  int64_t* d_pair_ptr = nullptr;
   int32_t* d_dst_type_i32 = nullptr;
   int32_t* d_col_idx = nullptr;
   float4* d_x4 = nullptr;
@@ -1362,6 +1634,7 @@ struct gqc_mlip_cuda_context_t {{
     int32_t nlocal = 0;
     int32_t nall = 0;
     int32_t n_edges = -1;
+    int64_t n_pairs = -1;
     const void* dx = nullptr;
     const int32_t* dtype = nullptr;
     const int32_t* dremap = nullptr;
@@ -1413,6 +1686,8 @@ struct gqc_mlip_cuda_context_t {{
       int32_t* new_counts = nullptr;
       int32_t* new_bcounts = nullptr;
       int32_t* new_row_ptr = nullptr;
+      int64_t* new_pair_counts = nullptr;
+      int64_t* new_pair_ptr = nullptr;
       int32_t* new_dst_type = nullptr;
       void* new_cub_tmp = nullptr;
       size_t req_cub = 0;
@@ -1421,16 +1696,30 @@ struct gqc_mlip_cuda_context_t {{
           cudaMalloc(&new_bcounts, static_cast<size_t>(cap) * 32 * sizeof(int32_t)) == cudaSuccess &&
           cudaMalloc(&new_row_ptr, static_cast<size_t>(cap + 1) * sizeof(int32_t)) == cudaSuccess &&
           cudaMalloc(&new_dst_type, static_cast<size_t>(cap) * sizeof(int32_t)) == cudaSuccess;
+      if (ok && {prefix}bridge::kPSymId >= 0) {{
+        ok =
+            cudaMalloc(&new_pair_counts, static_cast<size_t>(cap + 1) * sizeof(int64_t)) == cudaSuccess &&
+            cudaMalloc(&new_pair_ptr, static_cast<size_t>(cap + 1) * sizeof(int64_t)) == cudaSuccess;
+      }}
       if (ok) {{
+        size_t req_cub_pair = 0;
         if (cub::DeviceScan::ExclusiveSum(nullptr, req_cub, new_counts, new_row_ptr, cap + 1) != cudaSuccess) {{
           ok = false;
-        }} else if (req_cub > cub_tmp_bytes) {{
-          ok = (cudaMalloc(&new_cub_tmp, req_cub) == cudaSuccess);
+        }} else if ({prefix}bridge::kPSymId >= 0 &&
+                   cub::DeviceScan::ExclusiveSum(nullptr, req_cub_pair, new_pair_counts, new_pair_ptr, cap + 1) != cudaSuccess) {{
+          ok = false;
+        }} else {{
+          if (req_cub_pair > req_cub) req_cub = req_cub_pair;
+          if (req_cub > cub_tmp_bytes) {{
+            ok = (cudaMalloc(&new_cub_tmp, req_cub) == cudaSuccess);
+          }}
         }}
       }}
       if (!ok) {{
         if (new_cub_tmp) cudaFree(new_cub_tmp);
         if (new_dst_type) cudaFree(new_dst_type);
+        if (new_pair_ptr) cudaFree(new_pair_ptr);
+        if (new_pair_counts) cudaFree(new_pair_counts);
         if (new_row_ptr) cudaFree(new_row_ptr);
         if (new_bcounts) cudaFree(new_bcounts);
         if (new_counts) cudaFree(new_counts);
@@ -1440,10 +1729,14 @@ struct gqc_mlip_cuda_context_t {{
       if (d_counts) cudaFree(d_counts);
       if (d_bcounts) cudaFree(d_bcounts);
       if (d_row_ptr) cudaFree(d_row_ptr);
+      if (d_pair_counts) cudaFree(d_pair_counts);
+      if (d_pair_ptr) cudaFree(d_pair_ptr);
       if (d_dst_type_i32) cudaFree(d_dst_type_i32);
       d_counts = new_counts;
       d_bcounts = new_bcounts;
       d_row_ptr = new_row_ptr;
+      d_pair_counts = new_pair_counts;
+      d_pair_ptr = new_pair_ptr;
       d_dst_type_i32 = new_dst_type;
       if (new_cub_tmp) {{
         if (d_cub_tmp) cudaFree(d_cub_tmp);
@@ -1458,7 +1751,9 @@ struct gqc_mlip_cuda_context_t {{
       float* new_f = nullptr;
       double* new_f64 = nullptr;
       constexpr bool kNeedF64Force =
-          (!{prefix}bridge::kCsrFused && sizeof({edge_grad_ctype}) == 8);
+          (!{prefix}bridge::kCsrFused &&
+           (({prefix}bridge::kIsDenseNlist && sizeof({coord_grad_ctype}) == 8) ||
+            (!{prefix}bridge::kIsDenseNlist && sizeof({edge_grad_ctype}) == 8)));
       bool ok =
           cudaMalloc(&new_x4, static_cast<size_t>(cap) * sizeof(float4)) == cudaSuccess &&
           cudaMalloc(&new_f, static_cast<size_t>(cap) * 4 * sizeof(float)) == cudaSuccess;
@@ -1639,6 +1934,8 @@ void gqc_mlip_cuda_destroy(gqc_mlip_cuda_handle_t h) {{
   if (h->d_counts) cudaFree(h->d_counts);
   if (h->d_bcounts) cudaFree(h->d_bcounts);
   if (h->d_row_ptr) cudaFree(h->d_row_ptr);
+  if (h->d_pair_counts) cudaFree(h->d_pair_counts);
+  if (h->d_pair_ptr) cudaFree(h->d_pair_ptr);
   if (h->d_dst_type_i32) cudaFree(h->d_dst_type_i32);
   if (h->d_col_idx) cudaFree(h->d_col_idx);
   if (h->d_x4) cudaFree(h->d_x4);
@@ -1690,7 +1987,9 @@ static void {prefix}run_core_pipeline(
         h->d_dst_type_i32, nullptr);
   }}
   constexpr bool kUseF64Force =
-      (!{prefix}bridge::kCsrFused && sizeof({edge_grad_ctype}) == 8);
+      (!{prefix}bridge::kCsrFused &&
+       (({prefix}bridge::kIsDenseNlist && sizeof({coord_grad_ctype}) == 8) ||
+        (!{prefix}bridge::kIsDenseNlist && sizeof({edge_grad_ctype}) == 8)));
   if constexpr (kUseF64Force) {{
     cudaMemsetAsync(h->d_f_f64, 0, static_cast<size_t>(nall) * 4 * sizeof(double), stream);
   }} else {{
@@ -1717,6 +2016,55 @@ static void {prefix}run_core_pipeline(
     {prefix}cuda_set_csr_binding(h->core, bind);
 
     {prefix}cuda_eval(h->core, stream, false);
+  }} else if constexpr ({prefix}bridge::kIsDenseNlist) {{
+    if (nall > 0) {{
+      const int blk_all = (nall + 255) / 256;
+      {ext_coord_ctype}* p_ec = ({prefix}bridge::kExtCoordSlot >= 0)
+          ? reinterpret_cast<{ext_coord_ctype}*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kExtCoordSlot))
+          : nullptr;
+      int64_t* p_ea = ({prefix}bridge::kExtAtypeSlot >= 0)
+          ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kExtAtypeSlot))
+          : nullptr;
+      int64_t* p_la = ({prefix}bridge::kLocalAtypeSlot >= 0)
+          ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kLocalAtypeSlot))
+          : nullptr;
+      int64_t* p_map = ({prefix}bridge::kMappingSlot >= 0)
+          ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kMappingSlot))
+          : nullptr;
+      int64_t* p_lidx = ({prefix}bridge::kLocalIdxSlot >= 0)
+          ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kLocalIdxSlot))
+          : nullptr;
+      {prefix}bridge::fill_dense_atoms_kernel<{ext_coord_ctype}><<<blk_all, 256, 0, stream>>>(
+          nlocal, nall, view->d_x, view->x_is_f32, coord_scale, h->d_x4,
+          view->d_tag, view->d_map_array, view->tag_size, view->map_tag_max,
+          p_ec, p_ea, p_la, p_map, p_lidx);
+    }}
+    if (nlocal > 0 && ({prefix}bridge::kNlistSlot >= 0 || {prefix}bridge::kNlistMaskSlot >= 0)) {{
+      const int blk_n = (nlocal + 255) / 256;
+      int64_t* p_nl = ({prefix}bridge::kNlistSlot >= 0)
+          ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kNlistSlot))
+          : nullptr;
+      uint8_t* p_nlm = ({prefix}bridge::kNlistMaskSlot >= 0)
+          ? reinterpret_cast<uint8_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kNlistMaskSlot))
+          : nullptr;
+      {prefix}bridge::fill_dense_nlist_kernel<<<blk_n, 256, 0, stream>>>(
+          nlocal, h->d_row_ptr, h->d_col_idx, h->d_x4, p_nl, p_nlm);
+    }}
+    {prefix}cuda_eval(h->core, stream, false);
+    if (nall > 0 && {prefix}bridge::kCoordGradSlot >= 0) {{
+      const int blk_all = (nall + 255) / 256;
+      const {coord_grad_ctype}* p_cgrad = reinterpret_cast<const {coord_grad_ctype}*>(
+          {prefix}cuda_slot_ptr(h->core, {prefix}bridge::kCoordGradSlot));
+      if constexpr (kUseF64Force) {{
+        {prefix}bridge::scatter_coord_grad_kernel<double><<<blk_all, 256, 0, stream>>>(
+            nall, view->d_x, view->x_is_f32, coord_scale,
+            reinterpret_cast<const double*>(p_cgrad), h->d_f_f64, h->d_virial6, view->compute_virial);
+      }} else {{
+        {prefix}bridge::scatter_coord_grad_kernel<float><<<blk_all, 256, 0, stream>>>(
+            nall, view->d_x, view->x_is_f32, coord_scale,
+            reinterpret_cast<const float*>(p_cgrad), h->d_f_f32, h->d_virial6, view->compute_virial);
+      }}
+    }}
   }} else {{
     if (nlocal > 0 && h->cached_edges > 0) {{
       const int blk_n = (nlocal + 255) / 256;
@@ -1833,9 +2181,9 @@ int32_t gqc_mlip_cuda_eval_device(
     return -2;
   }}
 
-  if constexpr ({prefix}bridge::kSrcIdxSlot >= 0) {{
+  if constexpr ({prefix}bridge::kSrcIdxSlot >= 0 || {prefix}bridge::kMappingSlot >= 0) {{
     if (nall > nlocal && (!view->d_map_array || !view->d_tag)) {{
-      h->last_error = "generic model using src_idx requires d_tag and d_map_array to map periodic ghosts into [0, nlocal)";
+      h->last_error = "generic model using src_idx/mapping requires d_tag and d_map_array to map periodic ghosts into [0, nlocal)";
       return -8;
     }}
   }}
@@ -1862,8 +2210,12 @@ int32_t gqc_mlip_cuda_eval_device(
     const uint64_t prev_ver = h->core->dyn_offsets_ver;
     if constexpr ({prefix}bridge::kCsrFused) {{
       int64_t sym_pre[{prefix}kNumSyms] = {{}};
-      sym_pre[{prefix}bridge::kNSymId] = nlocal;
-      sym_pre[{prefix}bridge::kESymId] = 0;
+      if constexpr ({prefix}bridge::kNSymId >= 0) {{
+        sym_pre[{prefix}bridge::kNSymId] = nlocal;
+      }}
+      if constexpr ({prefix}bridge::kESymId >= 0) {{
+        sym_pre[{prefix}bridge::kESymId] = 0;
+      }}
       if ({prefix}cuda_prepare(h->core, sym_pre, {prefix}kNumSyms) != 0) {{
         h->invalidate_graph();
         h->last_error = "cuda_prepare failed";
@@ -2028,11 +2380,37 @@ int32_t gqc_mlip_cuda_eval_device(
       return -4;
     }}
 
-    // Prepare dynamic arena with (N, E) for non-CSR-fused models and populate dst_type unconditionally.
+    // Prepare dynamic arena with (N, E[, P]) for non-CSR-fused models and populate dst_type & edge pairs.
+    int64_t total_pairs = 0;
     if constexpr (!{prefix}bridge::kCsrFused) {{
+      if constexpr ({prefix}bridge::kPSymId >= 0) {{
+        if (nlocal > 0) {{
+          const int blk_p = (nlocal + 1 + 255) / 256;
+          {prefix}bridge::count_edge_pairs_kernel<<<blk_p, 256, 0, stream>>>(
+              nlocal, h->d_row_ptr, h->d_pair_counts);
+          size_t cub_p_bytes = h->cub_tmp_bytes;
+          if (cub::DeviceScan::ExclusiveSum(h->d_cub_tmp, cub_p_bytes, h->d_pair_counts, h->d_pair_ptr, nlocal + 1, stream) != cudaSuccess ||
+              cudaMemcpyAsync(&total_pairs, h->d_pair_ptr + nlocal, sizeof(int64_t), cudaMemcpyDeviceToHost, stream) != cudaSuccess ||
+              cudaStreamSynchronize(stream) != cudaSuccess) {{
+            h->invalidate_graph();
+            h->last_error = "GPU edge-pair topology build failed";
+            return -10;
+          }}
+        }}
+      }}
       int64_t sym_full[{prefix}kNumSyms] = {{}};
-      sym_full[{prefix}bridge::kNSymId] = nlocal;
-      sym_full[{prefix}bridge::kESymId] = total_edges;
+      if constexpr ({prefix}bridge::kNSymId >= 0) {{
+        sym_full[{prefix}bridge::kNSymId] = nlocal;
+      }}
+      if constexpr ({prefix}bridge::kESymId >= 0) {{
+        sym_full[{prefix}bridge::kESymId] = total_edges;
+      }}
+      if constexpr ({prefix}bridge::kMSymId >= 0) {{
+        sym_full[{prefix}bridge::kMSymId] = nall;
+      }}
+      if constexpr ({prefix}bridge::kPSymId >= 0) {{
+        sym_full[{prefix}bridge::kPSymId] = total_pairs;
+      }}
       if ({prefix}cuda_prepare(h->core, sym_full, {prefix}kNumSyms) != 0) {{
         h->invalidate_graph();
         h->last_error = "cuda_prepare(full) failed";
@@ -2045,6 +2423,22 @@ int32_t gqc_mlip_cuda_eval_device(
         int64_t* new_dst_i64 = reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kDstTypeSlot));
         const int blk_n = (nlocal + 255) / 256;
         {prefix}bridge::copy_i32_to_i64_kernel<<<blk_n, 256, 0, stream>>>(nlocal, h->d_dst_type_i32, new_dst_i64);
+      }}
+      if constexpr ({prefix}bridge::kPSymId >= 0) {{
+        if (nlocal > 0 && total_pairs > 0) {{
+          int64_t* p_pq = ({prefix}bridge::kPairQSlot >= 0)
+              ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kPairQSlot))
+              : nullptr;
+          int64_t* p_pk = ({prefix}bridge::kPairKSlot >= 0)
+              ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kPairKSlot))
+              : nullptr;
+          int64_t* p_pd = ({prefix}bridge::kPairDstSlot >= 0)
+              ? reinterpret_cast<int64_t*>({prefix}cuda_slot_ptr(h->core, {prefix}bridge::kPairDstSlot))
+              : nullptr;
+          const int blk_n = (nlocal + 255) / 256;
+          {prefix}bridge::fill_edge_pairs_kernel<<<blk_n, 256, 0, stream>>>(
+              nlocal, h->d_row_ptr, h->d_pair_ptr, p_pq, p_pk, p_pd);
+        }}
       }}
     }}
     if ((is_cell_auto ? nlocal : view->inum) > 0 && total_edges > 0) {{
@@ -2085,7 +2479,7 @@ int32_t gqc_mlip_cuda_eval_device(
             view->d_x, view->x_is_f32, coord_scale,
             h->d_x4, h->d_row_ptr, h->d_bcounts, h->d_col_idx);
       }}
-      if constexpr ({prefix}bridge::kSrcIdxSlot >= 0) {{
+      if constexpr ({prefix}bridge::kSrcIdxSlot >= 0 || {prefix}bridge::kMappingSlot >= 0) {{
         if (nall > nlocal) {{
           const bool ghost_cache_hit =
               (view->ago > 0 && h->ghosts_validated &&
@@ -2149,6 +2543,7 @@ int32_t gqc_mlip_cuda_eval_device(
     }}
     h->cached_nlocal = nlocal;
     h->cached_edges = total_edges;
+    h->cached_pairs = total_pairs;
   }}
 
   // Execute core pipeline via persistent whole-step CUDA Graph LRU cache
@@ -2161,6 +2556,7 @@ int32_t gqc_mlip_cuda_eval_device(
     if (ge.exec != nullptr &&
         ge.nlocal == nlocal && ge.nall == nall &&
         ge.n_edges == h->cached_edges &&
+        ge.n_pairs == h->cached_pairs &&
         ge.pack_x4_now == pack_x4_flag &&
         ge.dx == view->d_x && ge.dtype == view->d_type && ge.dremap == view->d_type_remap &&
         ge.df == d_f && ge.deatom == d_e_atom &&
@@ -2222,6 +2618,7 @@ int32_t gqc_mlip_cuda_eval_device(
           ge.nlocal = nlocal;
           ge.nall = nall;
           ge.n_edges = h->cached_edges;
+          ge.n_pairs = h->cached_pairs;
           ge.pack_x4_now = pack_x4_flag;
           ge.dx = view->d_x;
           ge.dtype = view->d_type;
@@ -2498,12 +2895,12 @@ def compile_mlip_cuda_bundle(
     enable_csr_edge_fusion: bool = True,
     enable_node_local_fusion: bool = True,
 ) -> MlipCudaArtifact:
-    """Compile any Array-API traced edge-graph MLIP into a standalone zero-LibTorch CUDA ``.so`` + ``.weights.bin``."""
-    # Validate complete edge-graph CUDA ABI contract before compiling or publishing.
+    """Compile any Array-API traced edge-graph or dense-nlist MLIP into a standalone CUDA ``.so`` + ``.weights.bin``."""
+    # Validate complete edge-graph or dense-nlist CUDA ABI contract before compiling.
     input_names = {nd.attrs["name"] for nd in traced.program.nodes if nd.op == "input"}
     runtime_inputs = input_names - set(traced.weight_feeds.keys()) - {"bar_energy"}
     output_names = set(traced.program.outputs)
-    supported_inputs = {
+    supported_edge_inputs = {
         "edge_vec",
         "dst_idx",
         "src_idx",
@@ -2511,24 +2908,56 @@ def compile_mlip_cuda_bundle(
         "dst_type_e",
         "src_type_e",
         "edge_mask",
+        "pair_q",
+        "pair_k",
+        "pair_dst",
     }
-    unsupported_inputs = sorted(runtime_inputs - supported_inputs)
-    if unsupported_inputs:
-        raise ValueError(
-            "compile_mlip_cuda_bundle requires an edge-graph trace whose runtime "
-            f"inputs are a subset of {sorted(supported_inputs)}; got unsupported "
-            f"inputs {unsupported_inputs}"
-        )
-    if (
-        "edge_vec" not in runtime_inputs
-        or "energy" not in output_names
-        or "edge_grad" not in output_names
-    ):
-        raise ValueError(
-            "compile_mlip_cuda_bundle requires an edge-graph trace with 'edge_vec' "
-            "input and 'energy' + 'edge_grad' outputs; got "
-            f"inputs={sorted(runtime_inputs)}, outputs={sorted(output_names)}"
-        )
+    supported_dense_inputs = {
+        "extended_coord",
+        "extended_atype",
+        "local_atype",
+        "nlist",
+        "nlist_mask",
+        "mapping",
+        "local_idx",
+    }
+    is_dense_nlist = "extended_coord" in runtime_inputs and "coord_grad" in output_names
+    if is_dense_nlist:
+        unsupported_inputs = sorted(runtime_inputs - supported_dense_inputs)
+        if unsupported_inputs:
+            raise ValueError(
+                "compile_mlip_cuda_bundle (dense-nlist mode) requires runtime inputs "
+                f"to be a subset of {sorted(supported_dense_inputs)}; got unsupported "
+                f"inputs {unsupported_inputs}"
+            )
+        if "energy" not in output_names or "coord_grad" not in output_names:
+            raise ValueError(
+                "compile_mlip_cuda_bundle (dense-nlist mode) requires 'energy' + "
+                f"'coord_grad' outputs; got {sorted(output_names)}"
+            )
+        if not spec.extra_metadata.get("nlist_sel"):
+            raise ValueError(
+                "compile_mlip_cuda_bundle (dense-nlist mode) requires non-empty "
+                "spec.extra_metadata['nlist_sel']"
+            )
+    else:
+        unsupported_inputs = sorted(runtime_inputs - supported_edge_inputs)
+        if unsupported_inputs:
+            raise ValueError(
+                "compile_mlip_cuda_bundle requires an edge-graph trace whose runtime "
+                f"inputs are a subset of {sorted(supported_edge_inputs)}; got unsupported "
+                f"inputs {unsupported_inputs}"
+            )
+        if (
+            "edge_vec" not in runtime_inputs
+            or "energy" not in output_names
+            or "edge_grad" not in output_names
+        ):
+            raise ValueError(
+                "compile_mlip_cuda_bundle requires an edge-graph trace with 'edge_vec' "
+                "input and 'energy' + 'edge_grad' outputs; got "
+                f"inputs={sorted(runtime_inputs)}, outputs={sorted(output_names)}"
+            )
 
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)

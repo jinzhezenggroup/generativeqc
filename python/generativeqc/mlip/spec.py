@@ -19,6 +19,7 @@ from pathlib import Path
 from .array_api_trace import (
     ArrayApiTracer,
     TracedMlipProgram,
+    build_dense_nlist_energy_and_grad_program,
     build_edge_energy_and_grad_program,
 )
 
@@ -69,6 +70,10 @@ class EdgeGraphInputs:
     n_atoms: int
     n_edges: int
     src_idx: SymbolicArray | None = None
+    pair_q: SymbolicArray | None = None
+    pair_k: SymbolicArray | None = None
+    pair_dst: SymbolicArray | None = None
+    n_pairs: int = 0
 
     @property
     def xp(self) -> ArrayApiTracer:
@@ -88,8 +93,12 @@ def trace_edge_mlip(
     trace_n_edges: int = 12,
     edge_dtype: str = "float32",
     include_src_idx: bool = False,
+    include_edge_pairs: bool = False,
+    trace_n_pairs: int = 37,
     weight_min_elements: int = 1,
     training_level: str = "",
+    auto_tabulate_radial_rcut: float | None = None,
+    auto_tabulate_spline_step: float = 0.01,
 ) -> tuple[TracedMlipProgram, MlipModelSpec]:
     """Trace any pure Array-API edge-graph MLIP function into a dynamic ``(N, E)`` TensorIR program.
 
@@ -141,9 +150,35 @@ def trace_edge_mlip(
         if include_src_idx
         else None
     )
-    dst_type = tracer.register_input("dst_type", (n_tr,), dtype="int64")
-    dst_type_e = tracer.register_input("dst_type_e", (e_tr,), dtype="int64")
-    src_type_e = tracer.register_input("src_type_e", (e_tr,), dtype="int64")
+    n_species = len(species_tuple)
+    dst_type = tracer.register_input(
+        "dst_type", (n_tr,), dtype="int64", value_bound=n_species
+    )
+    dst_type_e = tracer.register_input(
+        "dst_type_e", (e_tr,), dtype="int64", value_bound=n_species
+    )
+    src_type_e = tracer.register_input(
+        "src_type_e", (e_tr,), dtype="int64", value_bound=n_species
+    )
+    p_tr = int(trace_n_pairs) if include_edge_pairs else 0
+    pair_q = (
+        tracer.register_input("pair_q", (p_tr,), dtype="int64")
+        if include_edge_pairs
+        else None
+    )
+    pair_k = (
+        tracer.register_input("pair_k", (p_tr,), dtype="int64")
+        if include_edge_pairs
+        else None
+    )
+    pair_dst = (
+        tracer.register_input("pair_dst", (p_tr,), dtype="int64")
+        if include_edge_pairs
+        else None
+    )
+    tracer.register_gather_alias(dst_type, dst_idx, dst_type_e)
+    if src_idx is not None:
+        tracer.register_gather_alias(dst_type, src_idx, src_type_e)
 
     graph = EdgeGraphInputs(
         edge_vec=edge_vec,
@@ -155,6 +190,10 @@ def trace_edge_mlip(
         tracer=tracer,
         n_atoms=n_tr,
         n_edges=e_tr,
+        pair_q=pair_q,
+        pair_k=pair_k,
+        pair_dst=pair_dst,
+        n_pairs=p_tr,
     )
     with tracer.activate():
         out = energy_fn(graph)
@@ -179,6 +218,15 @@ def trace_edge_mlip(
     if include_src_idx:
         dyn_axes["src_idx"] = {0: "E"}
         index_targets["src_idx"] = "N"
+    sym_order: tuple[str, ...] = ("N", "E")
+    if include_edge_pairs:
+        dyn_axes["pair_q"] = {0: "P"}
+        dyn_axes["pair_k"] = {0: "P"}
+        dyn_axes["pair_dst"] = {0: "P"}
+        index_targets["pair_q"] = "E"
+        index_targets["pair_k"] = "E"
+        index_targets["pair_dst"] = "N"
+        sym_order = ("N", "E", "P")
 
     traced = build_edge_energy_and_grad_program(
         total_energy,
@@ -186,7 +234,172 @@ def trace_edge_mlip(
         edge_vec_name="edge_vec",
         weight_feeds=tracer.weights,
         dynamic_axes=dyn_axes,
-        symbol_order=("N", "E"),
+        symbol_order=sym_order,
+        index_target_symbols=index_targets,
+        auto_tabulate_radial_rcut=auto_tabulate_radial_rcut,
+        auto_tabulate_spline_step=auto_tabulate_spline_step,
+    )
+    spec = MlipModelSpec(
+        architecture=str(architecture),
+        type_map=species_tuple,
+        rcut=float(rcut),
+        training_level=str(training_level),
+    )
+    return traced, spec
+
+
+@dataclass(frozen=True)
+class DenseNlistInputs:
+    """Symbolic dynamic ``(N, M)`` dense-``nlist`` inputs for ``trace_dense_nlist_mlip``.
+
+    Matches the single-frame Array-API signature of fixed-width neighbor-list
+    models (such as ``deepmd.dpmodel``'s ``BaseAtomicModel.forward_common_atomic``):
+
+    - ``extended_coord``: ``(1, M, 3)`` unwrapped local + ghost coordinates (differentiable).
+    - ``extended_atype``: ``(1, M)`` ``int64`` atom species indices in ``[0, ntypes)``.
+    - ``local_atype``: ``(1, N)`` ``int64`` local atom species indices in ``[0, ntypes)``.
+    - ``nlist``: ``(1, N, nsel)`` ``int64`` neighbor indices in ``[0, M)``, with
+      padding entries tracked via ``nlist_mask``.
+    - ``nlist_mask``: ``(1, N, nsel)`` ``bool`` mask (True for valid neighbors).
+    - ``mapping``: ``(1, M)`` ``int64`` periodic-ghost owner indices in ``[0, N)``.
+    """
+
+    extended_coord: SymbolicArray
+    extended_atype: typing.Any
+    local_atype: typing.Any
+    nlist: typing.Any
+    nlist_mask: SymbolicArray
+    mapping: typing.Any
+    tracer: ArrayApiTracer
+    n_atoms: int
+    n_all: int
+    nsel: int
+
+    @property
+    def xp(self) -> ArrayApiTracer:
+        """Array-API namespace for symbolic tracing."""
+        return self.tracer
+
+
+def trace_dense_nlist_mlip(
+    energy_fn: typing.Callable[
+        [DenseNlistInputs], SymbolicArray | tuple[SymbolicArray, SymbolicArray | None]
+    ],
+    *,
+    rcut: float,
+    species: typing.Sequence[str],
+    sel: typing.Sequence[int] | int,
+    mixed_types: bool = False,
+    architecture: str = "custom-dense-mlip",
+    trace_n_atoms: int = 5,
+    trace_n_all: int = 7,
+    edge_dtype: str = "float32",
+    weight_min_elements: int = 1,
+    training_level: str = "",
+) -> tuple[TracedMlipProgram, MlipModelSpec]:
+    """Trace any pure Array-API dense-``nlist`` MLIP into a dynamic ``(N, M)`` TensorIR program.
+
+    Differentiates energy with respect to unwrapped ``extended_coord`` ``(M, 3)``
+    so conservative forces ``F = -coord_grad`` and exact periodic virials
+    ``W_ab = sum_{k<M} x_{k,a} * F_{k,b}`` are computed automatically by
+    TensorIR reverse-mode AD without model-specific gradient code.
+    """
+    species_tuple = tuple(species)
+    if not species_tuple:
+        raise ValueError("species must contain at least one element symbol")
+    if float(rcut) <= 0.0:
+        raise ValueError("rcut must be strictly positive")
+
+    sel_list = [int(sel)] if isinstance(sel, int) else [int(s) for s in sel]
+    if not sel_list or any(s <= 0 for s in sel_list):
+        raise ValueError(f"sel entries must be positive integers, got {sel!r}")
+    nsel_total = int(sum(sel_list))
+
+    n_tr = int(trace_n_atoms)
+    m_tr = int(trace_n_all)
+    if m_tr < n_tr:
+        raise ValueError(f"trace_n_all ({m_tr}) must be >= trace_n_atoms ({n_tr})")
+
+    n_species = len(species_tuple)
+    tracer = ArrayApiTracer(weight_min_elements=weight_min_elements)
+    ext_coord_raw = tracer.register_input(
+        "extended_coord", (m_tr, 3), dtype=edge_dtype, differentiable=True
+    )
+    ext_atype_raw = tracer.register_input(
+        "extended_atype", (m_tr,), dtype="int64", value_bound=n_species
+    )
+    loc_atype_raw = tracer.register_input(
+        "local_atype", (n_tr,), dtype="int64", value_bound=n_species
+    )
+    nlist_mask_raw = tracer.register_input(
+        "nlist_mask", (n_tr * nsel_total,), dtype="bool"
+    )
+    nlist_raw = tracer.register_input(
+        "nlist",
+        (n_tr * nsel_total,),
+        dtype="int64",
+        valid_mask=nlist_mask_raw,
+    )
+    mapping_raw = tracer.register_input("mapping", (m_tr,), dtype="int64")
+    local_idx_raw = (
+        tracer.register_input("local_idx", (n_tr,), dtype="int64")
+        if m_tr != n_tr
+        else None
+    )
+    if local_idx_raw is not None:
+        tracer.register_prefix_slice(m_tr, local_idx_raw)
+        tracer.register_gather_alias(ext_atype_raw, local_idx_raw, loc_atype_raw)
+
+    with tracer.activate():
+        ext_coord = tracer.reshape(ext_coord_raw, (1, m_tr, 3))
+        ext_atype = tracer.reshape(ext_atype_raw, (1, m_tr))
+        loc_atype = tracer.reshape(loc_atype_raw, (1, n_tr))
+        nlist_mask = tracer.reshape(nlist_mask_raw, (1, n_tr, nsel_total))
+        nlist = tracer.reshape(nlist_raw, (1, n_tr, nsel_total))
+        mapping = tracer.reshape(mapping_raw, (1, m_tr))
+
+        dense_in = DenseNlistInputs(
+            extended_coord=ext_coord,
+            extended_atype=ext_atype,
+            local_atype=loc_atype,
+            nlist=nlist,
+            nlist_mask=nlist_mask,
+            mapping=mapping,
+            tracer=tracer,
+            n_atoms=n_tr,
+            n_all=m_tr,
+            nsel=nsel_total,
+        )
+        out = energy_fn(dense_in)
+
+    if isinstance(out, tuple):
+        if len(out) != 2:
+            raise ValueError(
+                "energy_fn must return total_energy or (total_energy, atom_energy)"
+            )
+        total_energy, atom_energy = out
+    else:
+        total_energy, atom_energy = out, None
+
+    dyn_axes: dict[str, dict[int, str | tuple[str, int]]] = {
+        "extended_coord": {0: "M"},
+        "extended_atype": {0: "M"},
+        "local_atype": {0: "N"},
+        "nlist": {0: ("N", nsel_total)},
+        "nlist_mask": {0: ("N", nsel_total)},
+        "mapping": {0: "M"},
+    }
+    index_targets: dict[str, str] = {"nlist": "M", "mapping": "N"}
+    if local_idx_raw is not None:
+        dyn_axes["local_idx"] = {0: "N"}
+        index_targets["local_idx"] = "M"
+    traced = build_dense_nlist_energy_and_grad_program(
+        total_energy,
+        atom_energy_node=atom_energy,
+        coords_name="extended_coord",
+        weight_feeds=tracer.weights,
+        dynamic_axes=dyn_axes,
+        symbol_order=("N", "M"),
         index_target_symbols=index_targets,
     )
     spec = MlipModelSpec(
@@ -194,6 +407,10 @@ def trace_edge_mlip(
         type_map=species_tuple,
         rcut=float(rcut),
         training_level=str(training_level),
+        extra_metadata={
+            "nlist_sel": sel_list,
+            "nlist_mixed_types": bool(mixed_types),
+        },
     )
     return traced, spec
 
