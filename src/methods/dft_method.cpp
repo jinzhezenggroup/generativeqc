@@ -34,6 +34,7 @@
 #if GENERATIVEQC_HAS_CUDA
 #include "dft/cosx_scf.hpp"
 #include "dft/dispersion/gcp_cuda.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "scf/gradient/hf_gradient.hpp"
 #endif
 #include "dft/grid.hpp"
@@ -2677,26 +2678,29 @@ class KsPreparedState final : public KsSingleOwnerPort {
     // The KS final D is produced on its own stream. The isolated LR gradient
     // kernel must wait on that exact producer before dereferencing resident D.
     // An event records the dependency without a host/device-wide synchronize.
-    auto cuda_status = cudaSetDevice(resident.device_id);
-    if (cuda_status != cudaSuccess) {
-      detail = std::string("mixed RSH-DF device selection: ") + cudaGetErrorString(cuda_status);
-      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
-    }
-    cudaEvent_t density_ready{};
-    cuda_status = cudaEventCreateWithFlags(&density_ready, cudaEventDisableTiming);
-    if (cuda_status != cudaSuccess) {
-      detail = std::string("mixed RSH-DF density event: ") + cudaGetErrorString(cuda_status);
-      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
-    }
-    const auto producer = static_cast<cudaStream_t>(resident.stream);
-    const auto recorded = cudaEventRecord(density_ready, producer);
-    const auto waited = recorded == cudaSuccess
-                            ? cudaStreamWaitEvent(lr_binding.stream, density_ready, 0)
-                            : recorded;
-    (void)cudaEventDestroy(density_ready);
-    if (waited != cudaSuccess) {
-      detail = std::string("mixed RSH-DF LR density dependency: ") + cudaGetErrorString(waited);
-      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    {
+      runtime::CudaDeviceScope device_scope(resident.device_id, std::nothrow);
+      if (device_scope.status() != cudaSuccess) {
+        detail = std::string("mixed RSH-DF device selection: ") +
+                 cudaGetErrorString(device_scope.status());
+        return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+      }
+      cudaEvent_t density_ready{};
+      auto cuda_status = cudaEventCreateWithFlags(&density_ready, cudaEventDisableTiming);
+      if (cuda_status != cudaSuccess) {
+        detail = std::string("mixed RSH-DF density event: ") + cudaGetErrorString(cuda_status);
+        return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+      }
+      const auto producer = static_cast<cudaStream_t>(resident.stream);
+      const auto recorded = cudaEventRecord(density_ready, producer);
+      const auto waited = recorded == cudaSuccess
+                              ? cudaStreamWaitEvent(lr_binding.stream, density_ready, 0)
+                              : recorded;
+      (void)cudaEventDestroy(density_ready);
+      if (waited != cudaSuccess) {
+        detail = std::string("mixed RSH-DF LR density dependency: ") + cudaGetErrorString(waited);
+        return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+      }
     }
 
     std::vector<double> direct_lr;

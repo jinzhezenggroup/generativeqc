@@ -4033,9 +4033,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
         scalar_records, false, false, periodic_mulliken.energy);
     check(cudaGetLastError());
     cuda_ks_detail::Scalars rebased{};
-    check(
-        cudaMemcpyAsync(&rebased, scalar_records, sizeof(rebased), cudaMemcpyDeviceToHost, stream));
-    check(cudaStreamSynchronize(stream));
+    {
+      runtime::CudaStreamDrainGuard drain(stream, true);
+      check(cudaMemcpyAsync(&rebased, scalar_records, sizeof(rebased), cudaMemcpyDeviceToHost,
+                            stream));
+      check(cudaStreamSynchronize(stream));
+      drain.disarm();
+    }
     movement.scalar_d2h_bytes += sizeof(rebased);
     ++movement.synchronizations;
     if (rebased.failure || !std::isfinite(rebased.electronic_energy) ||
@@ -5947,9 +5951,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                     periodic_mulliken.energy);
         check(cudaGetLastError());
         cuda_ks_detail::Scalars scalars{};
-        check(cudaMemcpyAsync(&scalars, storage.scalars, sizeof(scalars), cudaMemcpyDeviceToHost,
-                              stream));
-        check(cudaStreamSynchronize(stream));
+        {
+          runtime::CudaStreamDrainGuard drain(stream, true);
+          check(cudaMemcpyAsync(&scalars, storage.scalars, sizeof(scalars), cudaMemcpyDeviceToHost,
+                                stream));
+          check(cudaStreamSynchronize(stream));
+          drain.disarm();
+        }
         ++movement.synchronizations;
         movement.scalar_d2h_bytes += sizeof(scalars);
         if (resident_applications) {
@@ -6134,9 +6142,13 @@ struct CudaKsPlan::Impl : KsStateStorage {
                                                      tmp1, staged_xc_error);
       check(cudaGetLastError());
       int weights_status{};
-      check(cudaMemcpyAsync(&weights_status, staged_xc_error, sizeof(weights_status),
-                            cudaMemcpyDeviceToHost, stream));
-      check(cudaStreamSynchronize(stream));
+      {
+        runtime::CudaStreamDrainGuard drain(stream, true);
+        check(cudaMemcpyAsync(&weights_status, staged_xc_error, sizeof(weights_status),
+                              cudaMemcpyDeviceToHost, stream));
+        check(cudaStreamSynchronize(stream));
+        drain.disarm();
+      }
       ++movement.synchronizations;
       movement.scalar_d2h_bytes += sizeof(weights_status);
       movement.final_state_d2h_bytes += sizeof(weights_status);
@@ -6856,7 +6868,7 @@ generativeqc_status CudaKsPlan::profile_fixed_density_components(
     // The diagnostic borrows the published owner's mutable J/K/XC buffers.
     // A partial replay cannot retain a lease on those buffers. Drain before
     // revoking all final-state views; the last-good warm seed stays separate.
-    (void)cudaSetDevice(impl_->device);
+    runtime::CudaDeviceScope device_scope(impl_->device, std::nothrow);
     (void)cudaStreamSynchronize(impl_->stream);
     invalidate_final_state();
     profile = {};
