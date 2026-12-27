@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -27,6 +28,7 @@
 #include "response/wb97mv_nuclear_grid.cuh"
 #include "response/wb97x_stationary.cuh"
 #include "runtime/cuda_component_trace.hpp"
+#include "runtime/cuda_resources.cuh"
 #include "runtime/resource_cuda.cuh"
 #include "tensor/cuda_contraction.cuh"
 #include "tensor/cuda_runtime.cuh"
@@ -2203,21 +2205,33 @@ std::size_t CudaWb97mvGridResponse::wide_grid_provider_allowance() noexcept {
 }
 
 CudaWb97mvGridResponse::~CudaWb97mvGridResponse() {
+  std::optional<runtime::CudaDeviceScope> device_scope;
+  if ((nuclear_graph_ || fixed_point_workspace_ || wide_nuclear_products_ || wide_grid_blas_) &&
+      reference_.device_id >= 0) {
+    device_scope.emplace(reference_.device_id, std::nothrow);
+  }
   if (nuclear_graph_) (void)cudaGraphExecDestroy(nuclear_graph_);
   release_point_workspace();
   release_wide_nuclear_products();
-  if (wide_grid_blas_) (void)cudaStreamSynchronize(reference_.stream);
+  if (wide_grid_blas_) {
+    if (reference_.stream) (void)cudaStreamSynchronize(reference_.stream);
+    wide_grid_blas_.reset();
+  }
 }
 
 void CudaWb97mvGridResponse::release_wide_nuclear_products() noexcept {
   if (!wide_nuclear_products_) return;
-  (void)cudaStreamSynchronize(reference_.stream);
+  std::optional<runtime::CudaDeviceScope> device_scope;
+  if (reference_.device_id >= 0) device_scope.emplace(reference_.device_id, std::nothrow);
+  if (reference_.stream) (void)cudaStreamSynchronize(reference_.stream);
   (void)runtime::resource_cuda_free(std::exchange(wide_nuclear_products_, nullptr));
 }
 
 void CudaWb97mvGridResponse::release_point_workspace() noexcept {
   if (!fixed_point_workspace_) return;
-  (void)cudaStreamSynchronize(reference_.stream);
+  std::optional<runtime::CudaDeviceScope> device_scope;
+  if (reference_.device_id >= 0) device_scope.emplace(reference_.device_id, std::nothrow);
+  if (reference_.stream) (void)cudaStreamSynchronize(reference_.stream);
   (void)runtime::resource_cuda_free(std::exchange(fixed_point_workspace_, nullptr));
   fixed_point_bytes_ = 0;
   fixed_point_axes_ = 0;
@@ -2229,10 +2243,21 @@ cudaError_t CudaWb97mvGridResponse::prepare(const CudaWb97mvGridShape& shape,
                                             void* workspace, std::size_t workspace_bytes) noexcept {
   ready_ = false;
   nuclear_ready_ = false;
-  if (nuclear_graph_) (void)cudaGraphExecDestroy(nuclear_graph_);
-  nuclear_graph_ = nullptr;
-  release_point_workspace();
-  release_wide_nuclear_products();
+  {
+    std::optional<runtime::CudaDeviceScope> device_scope;
+    if ((nuclear_graph_ || fixed_point_workspace_ || wide_nuclear_products_ || wide_grid_blas_) &&
+        reference_.device_id >= 0) {
+      device_scope.emplace(reference_.device_id, std::nothrow);
+    }
+    if (nuclear_graph_) (void)cudaGraphExecDestroy(nuclear_graph_);
+    nuclear_graph_ = nullptr;
+    release_point_workspace();
+    release_wide_nuclear_products();
+    if (wide_grid_blas_) {
+      if (reference_.stream) (void)cudaStreamSynchronize(reference_.stream);
+      wide_grid_blas_.reset();
+    }
+  }
   work_ = {};
   Layout plan;
   if (!layout(shape, options, plan) || workspace_bytes < plan.bytes || !reference.authenticate ||

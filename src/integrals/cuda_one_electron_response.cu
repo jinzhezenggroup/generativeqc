@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <vector>
 
 #include "dft/factorized_hessian_integral.hpp"
@@ -9,6 +10,7 @@
 #include "integrals/cuda_one_electron_response.hpp"
 #include "integrals/frozen_one_electron_centers.hpp"
 #include "response/nuclear_integral_response.cuh"
+#include "runtime/cuda_resources.cuh"
 
 namespace generativeqc::integrals {
 namespace {
@@ -849,6 +851,9 @@ struct CudaOneElectronResponse::Impl {
 
   ~Impl() { release_graph(); }
   void release_graph() noexcept {
+    if (!replay && !graph && events.empty() && workers.empty()) return;
+    std::optional<runtime::CudaDeviceScope> device_scope;
+    if (reference.device_id >= 0) device_scope.emplace(reference.device_id, std::nothrow);
     if (replay) (void)cudaGraphExecDestroy(replay);
     if (graph) (void)cudaGraphDestroy(graph);
     for (auto event : events) (void)cudaEventDestroy(event);
