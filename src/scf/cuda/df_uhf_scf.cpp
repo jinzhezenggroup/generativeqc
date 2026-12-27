@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "scf/cuda/df_plan_internal.hpp"
 #include "scf/cuda/df_runtime.hpp"
@@ -89,7 +90,8 @@ generativeqc_status run_cuda_density_fitting_uhf_device_scf(
   final_alpha_density.clear();
   final_beta_density.clear();
   results.assign(batch_size, {});
-  cudaError_t cuda_error = cudaSetDevice(plan->device_id);
+  runtime::CudaDeviceScope device_scope(plan->device_id, std::nothrow);
+  cudaError_t cuda_error = device_scope.status();
   if (cuda_error != cudaSuccess) {
     return cuda_failure(cuda_error, "select CUDA DF device", detail);
   }

@@ -9,6 +9,7 @@
 
 #include "integrals/electron_interaction_source.hpp"
 #include "posthf/capacity.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "runtime/resource_usage.hpp"
 #include "scf/cuda/direct_jk_plan.hpp"
@@ -116,7 +117,7 @@ CudaRhfSourceHandoff detach_rhf_cuda_source(const CudaRhfBucketPlan& owner, core
       plan->diagnostic.nbf = owner.nbf;
       plan->device_bytes = allocation_bytes;
       plan->allocations.resize(1, nullptr);
-      cuda_check(cudaSetDevice(plan->device_id));
+      runtime::CudaDeviceScope device_scope(plan->device_id, cuda_check);
       cuda_check(cudaStreamCreateWithFlags(&plan->stream, cudaStreamNonBlocking));
       cuda_check(runtime::resource_cuda_malloc(&plan->allocations[0], allocation_bytes));
       // Physical-reference publication already fenced the producing RHF stream.

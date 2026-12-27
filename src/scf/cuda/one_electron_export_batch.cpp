@@ -9,6 +9,7 @@
 #include "integrals/ecp_cuda.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/cuda_component_trace.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda/one_electron_export_kernels.hpp"
@@ -107,7 +108,8 @@ generativeqc_status build_cuda_one_electron_integrals_batch_impl(
     return GENERATIVEQC_STATUS_OUT_OF_MEMORY;
   }
 
-  cudaError_t cuda_error = cudaSetDevice(device_id);
+  runtime::CudaDeviceScope device_scope(device_id, std::nothrow);
+  cudaError_t cuda_error = device_scope.status();
   if (cuda_error != cudaSuccess) {
     detail = "CUDA device selection failed while generating one-electron batch";
     return cuda_status(cuda_error);

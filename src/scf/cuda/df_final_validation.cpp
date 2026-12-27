@@ -8,6 +8,7 @@
 
 #include "generativeqc/generativeqc.hpp"
 #include "runtime/cuda_component_trace.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/host_component_trace.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda/df_plan_internal.hpp"
@@ -45,7 +46,8 @@ struct Workspace {
   // writes only scratch storage[5..8] and the ordinary eigensystem.
   std::optional<Resident> weight_resident;
   ~Workspace() {
-    if (device >= 0) (void)cudaSetDevice(device);
+    std::optional<runtime::CudaDeviceScope> device_scope;
+    if (device >= 0) device_scope.emplace(device, std::nothrow);
     (void)runtime::resource_cuda_free(storage);
     (void)runtime::resource_cuda_free(partial);
   }
@@ -61,7 +63,6 @@ void check(generativeqc_status status, const std::string& detail) {
   if (status != GENERATIVEQC_STATUS_SUCCESS) throw generativeqc::Error(status, detail);
 }
 Workspace& prepare(CudaDensityFittingJkPlan& plan) {
-  check(cudaSetDevice(plan.device_id), "select final-validation device");
   cudaStreamCaptureStatus capture{};
   check(cudaStreamIsCapturing(plan.stream, &capture), "inspect final-validation stream");
   if (capture != cudaStreamCaptureStatusNone)
@@ -190,6 +191,8 @@ void physical_fock(CudaDensityFittingJkPlan& plan, Workspace& w,
 }
 std::vector<Matrix> materialize(CudaDensityFittingJkPlan& plan,
                                 const solver::PhysicalFockFrame& fock) {
+  runtime::CudaDeviceScope device_scope(plan.device_id, std::nothrow);
+  check(device_scope.status(), "select final-validation device");
   auto& w = prepare(plan);
   w.resident.reset();
   w.weight_resident.reset();
@@ -272,6 +275,8 @@ bool products(CudaDensityFittingJkPlan& plan, const solver::FinalStateIdentity& 
   trace::TraceOperation trace(
       "final_state_validation", plan.stream,
       {1, plan.nbf, plan.naux, plan.integral_source != nullptr, plan.streamed});
+  runtime::CudaDeviceScope device_scope(plan.device_id, std::nothrow);
+  check(device_scope.status(), "select final-validation device");
   auto& w = prepare(plan);
   w.resident.reset();
   w.weight_resident.reset();
@@ -375,6 +380,8 @@ Matrix project(CudaDensityFittingJkPlan& plan, const reference::EigenResult& orb
   const auto n = plan.nbf, count = n * n;
   if (occupied > n || (!orbitals.vectors.empty() && orbitals.values.size() != n))
     throw std::runtime_error("invalid final-state projection dimensions");
+  runtime::CudaDeviceScope device_scope(plan.device_id, std::nothrow);
+  check(device_scope.status(), "select final-validation device");
   auto& w = prepare(plan);
   w.resident.reset();
   auto in = inputs(plan, w, nullptr, 0, weight);
@@ -412,6 +419,8 @@ std::vector<Matrix> weighted_density(CudaDensityFittingJkPlan& plan,
   if (id != fock.identity || !fock.physical || density.size() != id.occupied.size() ||
       fock.spins.size() != density.size())
     throw std::runtime_error("weighted density has a mismatched physical Fock identity");
+  runtime::CudaDeviceScope device_scope(plan.device_id, std::nothrow);
+  check(device_scope.status(), "select final-validation device");
   auto& w = prepare(plan);
   w.resident.reset();
   const auto staged = w.weight_resident;
@@ -479,6 +488,8 @@ std::optional<solver::FinalFixedPointProbe> fixed_point(
     CudaDensityFittingJkPlan& plan, const solver::FinalStateIdentity& id, const Matrix& overlap,
     const Matrix& hcore, const Matrix& orthogonalizer, const std::vector<Matrix>& density,
     const solver::PhysicalFockFrame& fock, double tolerance, bool canonical) {
+  runtime::CudaDeviceScope device_scope(plan.device_id, std::nothrow);
+  check(device_scope.status(), "select final-validation device");
   auto& w = prepare(plan);
   const auto resident = w.resident;
   w.resident.reset();
@@ -589,6 +600,8 @@ solver::PhysicalFockFrame evaluate_cuda_density_fitting_final_fock(
       FockBackend::Cuda, 1e-12, plan->metric_relative_threshold);
   if (current.model != expected_model)
     throw std::runtime_error("physical device Fock model differs from the prepared HF provider");
+  runtime::CudaDeviceScope device_scope(plan->device_id, std::nothrow);
+  check(device_scope.status(), "select final-validation device");
   auto& w = prepare(*plan);
   w.resident.reset();
   w.weight_resident.reset();
@@ -692,6 +705,8 @@ bool validate_cuda_density_fitting_eigen_frame(CudaDensityFittingJkPlan* plan,
   trace::TraceOperation trace(
       "eigenframe_validation", plan->stream,
       {1, plan->nbf, plan->naux, plan->integral_source != nullptr, plan->streamed});
+  runtime::CudaDeviceScope device_scope(plan->device_id, std::nothrow);
+  check(device_scope.status(), "select final-validation device");
   auto& w = prepare(*plan);
   w.resident.reset();
   w.weight_resident.reset();
