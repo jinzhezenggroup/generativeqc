@@ -86,7 +86,7 @@ ActiveSpace validate_active_space(const hf::UnrestrictedPhysicalReference& ref,
     space.eps_vb[a] = ref.orbital_energies[1][space.ob_full + a];
 
   auto check_denom = [&](double value) {
-    if (!std::isfinite(value) || value >= -denominator_threshold)
+    if (!std::isfinite(value) || !(value < -denominator_threshold))
       throw std::invalid_argument("near-zero or non-negative DF-UCCSD orbital denominator");
     space.minimum_denominator = std::min(space.minimum_denominator, std::abs(value));
   };
@@ -228,7 +228,10 @@ struct SpinAmplitudes {
 
 double max_abs(const std::vector<double>& values) {
   double best = 0.0;
-  for (double value : values) best = std::max(best, std::abs(value));
+  for (double value : values) {
+    if (!std::isfinite(value)) throw std::runtime_error("nonfinite DF-UCCSD residual");
+    best = std::max(best, std::abs(value));
+  }
   return best;
 }
 
@@ -488,6 +491,7 @@ std::vector<double> pullback_nuclear_forces(const DfUccsdRequest& req,
     response::GmresOptions gmres_opts;
     gmres_opts.absolute_tolerance = 1.0e-12;
     gmres_opts.relative_tolerance = 1.0e-11;
+    gmres_opts.max_workspace_bytes = req.options.max_bytes;
     const auto gmres_plan = response::prepare_response(*req.orbital_problem, gmres_opts);
     orbital_response_out =
         response::solve_response(gmres_plan, *req.orbital_problem, rhs, {}, diag);
@@ -511,9 +515,12 @@ std::vector<double> pullback_nuclear_forces(const DfUccsdRequest& req,
   for (unsigned s = 0; s < 2; ++s) {
     for (std::size_t p = 0; p < n; ++p)
       for (std::size_t q = 0; q < n; ++q) {
-        overlap_mo[s][p * n + q] = -0.25 * (grad[s][p * n + q] + grad[s][q * n + p]);
-        stationarity_residual =
-            std::max(stationarity_residual, std::abs(grad[s][p * n + q] - grad[s][q * n + p]));
+        const double g_pq = grad[s][p * n + q];
+        const double g_qp = grad[s][q * n + p];
+        if (!std::isfinite(g_pq) || !std::isfinite(g_qp))
+          throw std::runtime_error("nonfinite DF-UCCSD relaxed Lagrangian gradient");
+        overlap_mo[s][p * n + q] = -0.25 * (g_pq + g_qp);
+        stationarity_residual = std::max(stationarity_residual, std::abs(g_pq - g_qp));
       }
   }
   if (!std::isfinite(stationarity_residual) || stationarity_residual > 1.0e-7)
@@ -662,6 +669,7 @@ std::size_t estimate_df_uccsd_capacity(std::size_t nbf, std::size_t naux, std::s
                                        std::size_t reference_capacity) {
   if (!nbf || !naux || alpha > nbf || beta > nbf || frozen_core > alpha || frozen_core > beta)
     throw std::invalid_argument("invalid DF-UCCSD spin/frozen-core populations");
+  cc::validate_options(options);
   const std::size_t oa = alpha - frozen_core;
   const std::size_t ob = beta - frozen_core;
   const std::size_t va = nbf - alpha;
@@ -926,6 +934,8 @@ DfUccsdResult run_df_uccsd(const DfUccsdRequest& req) {
             step[off + idx] = dt;
           }
 
+    if (!all_finite(step)) throw std::runtime_error("nonfinite DF-UCCSD amplitude update");
+
     if (diis) {
       std::vector<double> state_vec(full_sz, 0.0);
       auto it = state_vec.begin();
@@ -1068,12 +1078,24 @@ DfUccsdResult run_df_uccsd(const DfUccsdRequest& req) {
     eval_vjp(amp, 0.0, lam, dummy_bt, &(*bg));
   }
 
+  // Release the device-resident DF-UCCSD engine and host amplitude buffers before
+  // nuclear-derivative evaluation allocates its own GPU/host derivative scratch.
+#if GENERATIVEQC_HAS_CUDA
+  cuda_engine.reset();
+#endif
+  amp = SpinAmplitudes{};
+  res = SpinAmplitudes{};
+  grad_t = SpinAmplitudes{};
+  zero_r = SpinAmplitudes{};
+  grad_cc = SpinAmplitudes{};
+
   f12::MolecularF12UhfRiCotangents cot;
   cot.bar_fock_alpha.assign(ref.nbf * ref.nbf, 0.0);
   cot.bar_fock_beta.assign(ref.nbf * ref.nbf, 0.0);
   cot.bar_b_mo_corr_alpha.assign(n_aux * ref.nbf * ref.nbf, 0.0);
   cot.bar_b_mo_corr_beta.assign(n_aux * ref.nbf * ref.nbf, 0.0);
   f12::detail::pullback_uccsd_integrals(g, *bg, ref.nbf, cot, plan);
+  bg.reset();
 
   out.forces = pullback_nuclear_forces(req, fock_mo, cot, plan, out.orbital_response);
   return out;
