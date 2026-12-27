@@ -94,6 +94,13 @@ int main() {
     executable = required_native_cxx.build_executable(
         [probe],
         tmp_path / "splitk_probe",
-        compile_args=(f"-std={standard}", "-O0", "-Wall", "-Wextra", "-Werror", "-pedantic-errors"),
+        compile_args=(
+            f"-std={standard}",
+            "-O0",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic-errors",
+        ),
     )
     subprocess.run([str(executable)], check=True, timeout=15)
