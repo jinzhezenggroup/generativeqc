@@ -517,24 +517,44 @@ class CudaCompositeResponse:
             )
         else:
             components["coulomb"] = fitted["coulomb"]
-        for source, radial in (
-            ("exchange_short_range", "short_range"),
-            ("exchange_long_range", "long_range"),
-        ):
-            value = self.sources.contract(
+        if fitted is not None and self.long_exchange != 0.0:
+            # Both exchange_long_range (c_LR * K_LR) and the fitted short-range
+            # correction (c_SR * (K_full - K_LR)) contract the identical
+            # long-range ERI second-derivative stream with weights differing
+            # only by the scalar ratio c_SR / c_LR. Stream long_range once.
+            long_range_value = self.sources.contract(
                 "eri",
                 vector,
-                lambda coordinates, source=source: self.weights(
-                    source, response, coordinates
+                lambda coordinates: self.weights(
+                    "exchange_long_range", response, coordinates
                 ),
-                radial="long_range" if fitted is not None else radial,
+                radial="long_range",
                 omega=self.omega,
             )
-            components[source] = (
-                fitted["exchange"] - value
-                if fitted is not None and source == "exchange_short_range"
-                else value
+            components["exchange_long_range"] = long_range_value
+            components["exchange_short_range"] = (
+                fitted["exchange"]
+                - (self.short_exchange / self.long_exchange) * long_range_value
             )
+        else:
+            for source, radial in (
+                ("exchange_short_range", "short_range"),
+                ("exchange_long_range", "long_range"),
+            ):
+                value = self.sources.contract(
+                    "eri",
+                    vector,
+                    lambda coordinates, source=source: self.weights(
+                        source, response, coordinates
+                    ),
+                    radial="long_range" if fitted is not None else radial,
+                    omega=self.omega,
+                )
+                components[source] = (
+                    fitted["exchange"] - value
+                    if fitted is not None and source == "exchange_short_range"
+                    else value
+                )
         components["nuclear"] = nuclear_repulsion_hvp(
             cp.asarray([atom.position for atom in self.topology.atoms]),
             cp.asarray([atom.atomic_number for atom in self.topology.atoms]),

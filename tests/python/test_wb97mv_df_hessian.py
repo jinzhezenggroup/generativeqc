@@ -392,3 +392,136 @@ def test_cuda_composite_response_fitted_jk_uses_df_fock_program(spins: int) -> N
         - ((float(long_exchange) - float(short_exchange)) / occupation) * k_lr
     )
     np.testing.assert_allclose(actual, expected, atol=1e-12, rtol=1e-12)
+
+
+@pytest.mark.parametrize("spins", (1, 2))
+def test_cuda_composite_response_fitted_apply_streams_long_range_eri_once(
+    spins: int,
+) -> None:
+    """DF-RSH _apply must stream exact long-range ERI second derivatives once."""
+    from types import SimpleNamespace
+
+    from generativeqc.cuda_composite_hessian import CudaCompositeResponse
+
+    rng = np.random.default_rng(100 + spins)
+    natom = 2
+    nao = 2
+    vector = rng.normal(size=(natom, 3))
+    density = rng.normal(size=(spins, nao, nao))
+    density_deriv = rng.normal(size=(spins, nao, nao))
+    weighted_density = rng.normal(size=(spins, nao, nao))
+    weighted_deriv = rng.normal(size=(spins, nao, nao))
+    coords = (
+        np.array([0, 0, 1, 1]),
+        np.array([0, 1, 0, 1]),
+        np.array([0, 0, 1, 1]),
+        np.array([0, 1, 0, 1]),
+    )
+    lr_basis_kernel = rng.normal(size=(len(coords[0]), natom, 3))
+    short_exchange = 0.15
+    long_exchange = 1.0
+    fitted_coulomb = rng.normal(size=(natom, 3))
+    fitted_exchange = rng.normal(size=(natom, 3))
+    grid_xc = rng.normal(size=(natom, 3))
+
+    eri_calls: list[tuple[str | None, float]] = []
+
+    class FakeSources:
+        def contract(
+            self,
+            family: str,
+            vec: np.ndarray,
+            weights_or_fn: object,
+            moving: object = None,
+            *,
+            radial: str | None = None,
+            omega: float = 0.0,
+        ) -> np.ndarray:
+            del vec, moving
+            if family == "eri":
+                eri_calls.append((radial, omega))
+                assert callable(weights_or_fn)
+                w0, w1 = weights_or_fn(coords)
+                return np.einsum("t,tac->ac", w0 + 0.5 * w1, lr_basis_kernel)
+            return np.zeros((natom, 3))
+
+    owner = CudaCompositeResponse.__new__(CudaCompositeResponse)
+    owner.execution = SimpleNamespace(cp=np, check=lambda: None)
+    owner.transform = None
+    owner.fitted = True
+    owner.short_exchange = short_exchange
+    owner.long_exchange = long_exchange
+    owner.omega = 0.3
+    owner.ecp = None
+    owner.device_state = SimpleNamespace(
+        density=density, weighted_density=weighted_density
+    )
+    owner.topology = SimpleNamespace(
+        nbf=nao,
+        atoms=(
+            SimpleNamespace(position=(0.0, 0.0, 0.0), atomic_number=1),
+            SimpleNamespace(position=(0.0, 0.0, 1.4), atomic_number=1),
+        ),
+    )
+    owner.plan = SimpleNamespace(
+        source_names=(
+            "xc",
+            "one_electron",
+            "overlap_pulay",
+            "coulomb",
+            "exchange_short_range",
+            "exchange_long_range",
+            "nuclear",
+        )
+    )
+    owner.sources = FakeSources()
+    owner.grid = SimpleNamespace(hvp=lambda v, dd: {"xc": grid_xc.copy()})
+    owner.df = SimpleNamespace(
+        hvp=lambda v, dd: {
+            "coulomb": fitted_coulomb.copy(),
+            "exchange": fitted_exchange.copy(),
+        }
+    )
+    owner.frozen = lambda v: (None, None)
+    fake_response = SimpleNamespace(
+        density_derivative=density_deriv,
+        energy_weighted_density_derivative=weighted_deriv,
+    )
+    owner.response = SimpleNamespace(solve=lambda *args: fake_response)
+
+    def fake_weights(source: str, resp: object, coordinates: object = None) -> tuple:
+        del resp
+        if source in ("one_electron", "overlap_pulay"):
+            return np.zeros((nao, nao)), np.zeros((nao, nao))
+        assert coordinates is not None
+        first, second, third, fourth = coordinates
+        # Exchange weight is strictly proportional to its range exchange coefficient.
+        coeff = short_exchange if source == "exchange_short_range" else long_exchange
+        w0 = coeff * np.sum(
+            density[:, first, third] * density[:, second, fourth], axis=0
+        )
+        w1 = coeff * np.sum(
+            density_deriv[:, first, third] * density[:, second, fourth]
+            + density[:, first, third] * density_deriv[:, second, fourth],
+            axis=0,
+        )
+        return w0, w1
+
+    owner.weights = fake_weights  # type: ignore[method-assign]
+
+    total, components, _ = owner._apply(vector, options=None)  # type: ignore[arg-type]
+
+    assert eri_calls == [("long_range", 0.3)]
+    w0_sr, w1_sr = fake_weights("exchange_short_range", fake_response, coords)
+    w0_lr, w1_lr = fake_weights("exchange_long_range", fake_response, coords)
+    expected_lr = np.einsum("t,tac->ac", w0_lr + 0.5 * w1_lr, lr_basis_kernel)
+    expected_sr = fitted_exchange - np.einsum(
+        "t,tac->ac", w0_sr + 0.5 * w1_sr, lr_basis_kernel
+    )
+    np.testing.assert_allclose(
+        components["exchange_long_range"], expected_lr, atol=1e-13, rtol=1e-13
+    )
+    np.testing.assert_allclose(
+        components["exchange_short_range"], expected_sr, atol=1e-13, rtol=1e-13
+    )
+    np.testing.assert_allclose(total, sum(components.values()), atol=1e-13, rtol=1e-13)
