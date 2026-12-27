@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.resources import ResourceBudget, plan_resources
+from generative_compiler.common.resources import ResourceBudget, plan_resources
 from generativeqc_compiler.dft.cuda import CudaGrid
 from generativeqc_compiler.dft.plan import plan_tiles
 

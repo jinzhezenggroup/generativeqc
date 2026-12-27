@@ -9,8 +9,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from generative_compiler.common.provenance import canonical_hash, file_hash
+
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
 from generativeqc_compiler.integral.cuda import CudaEmitter
 from generativeqc_compiler.xc.equal_spin import EQUAL_SPIN_BINDINGS, equal_spin_roots
 from generativeqc_compiler.xc.libxc_maple import MapleImportError

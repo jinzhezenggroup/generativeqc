@@ -10,10 +10,8 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from generativeqc_compiler.integral.expr import AlgebraForm, Graph
-from generativeqc_compiler.integral.scalar_python import polynomial_terms
-from generativeqc_compiler.tensor.ad_program import linearize
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor.ad_program import linearize
+from generative_compiler.tensor.ir import (
     Node,
     add,
     constant,
@@ -23,8 +21,11 @@ from generativeqc_compiler.tensor.ir import (
     multiply,
     sqrt,
 )
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
+
+from generativeqc_compiler.integral.expr import AlgebraForm, Graph
+from generativeqc_compiler.integral.scalar_python import polynomial_terms
 
 GFN2_PAIR_RUNTIME_VERSION = "gfn2-runtime-pair-ir-v1"
 GFN2_CN_FIRST_STEEPNESS = 10.0

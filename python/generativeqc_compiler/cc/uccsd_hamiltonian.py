@@ -12,10 +12,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Literal
 
-from generativeqc_compiler.cc.uccsd_equations import build_program
-from generativeqc_compiler.cc.uccsd_layout import BLOCK_NAMES, UCCSDLayout
-from generativeqc_compiler.cc.uccsd_response import RESIDUALS
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     JVPProgram,
@@ -34,7 +31,11 @@ from generativeqc_compiler.tensor import (
     transpose,
     transpose_program,
 )
-from generativeqc_compiler.tensor.ad_program import _rebuild
+from generative_compiler.tensor.ad_program import _rebuild
+
+from generativeqc_compiler.cc.uccsd_equations import build_program
+from generativeqc_compiler.cc.uccsd_layout import BLOCK_NAMES, UCCSDLayout
+from generativeqc_compiler.cc.uccsd_response import RESIDUALS
 
 RAW_INPUTS = ("h_a", "h_b", "g_aa", "g_ab", "g_bb", "rotation_a", "rotation_b")
 

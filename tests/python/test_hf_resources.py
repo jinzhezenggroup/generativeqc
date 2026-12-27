@@ -16,8 +16,8 @@ def test_singlepoint_native_detail_preserves_structured_resource_error(
     monkeypatch: typing.Any, allocation: typing.Any
 ) -> None:
     """Adding context detail must retain the exception's retry/evidence payload."""
+    from generative_compiler.common.resources import ResourceAllocationError
     from generativeqc import resources_native
-    from generativeqc_compiler.common.resources import ResourceAllocationError
 
     calculator = Calculator(resource_budget=ResourceBudget(host_bytes=1 << 30))
     failure = (
@@ -151,7 +151,7 @@ def test_prepared_cpu_budget_gates_before_native_context_and_preserves_results(
 def test_bounded_fleet_samples_every_serial_item_and_restores_thread_scope(
     initial_guess: typing.Any,
 ) -> None:
-    from generativeqc_compiler.common.resources import CpuResourceObservation
+    from generative_compiler.common.resources import CpuResourceObservation
 
     systems = [H2] * 4
     peak = (

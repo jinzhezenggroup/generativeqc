@@ -12,10 +12,9 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
-
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.native_call import checked_native_call
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.native_call import checked_native_call
+from generative_compiler.common.resources import (
     ResourceCandidate,
     ResourceEstimate,
     ResourceIdentity,

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from generative_compiler.tensor.ad_program import linearize
+from generative_compiler.tensor.ir import constant, divide, input_tensor, multiply
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
+
 from generativeqc_compiler.method.scalar_graph_ad import polynomial_partial
-from generativeqc_compiler.tensor.ad_program import linearize
-from generativeqc_compiler.tensor.ir import constant, divide, input_tensor, multiply
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

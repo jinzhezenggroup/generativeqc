@@ -5,8 +5,8 @@ from typing import Literal
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.liveness import EffectKind
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.liveness import EffectKind
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -17,12 +17,12 @@ from generativeqc_compiler.tensor import (
     multiply,
     prepare_for_backend,
 )
-from generativeqc_compiler.tensor.ir import Node
-from generativeqc_compiler.tensor.iteration_reuse import (
+from generative_compiler.tensor.ir import Node
+from generative_compiler.tensor.iteration_reuse import (
     IterationReusePlan,
     analyze_iteration_reuse,
 )
-from generativeqc_compiler.tensor.scf import fock_composition_program
+from generative_compiler.tensor.scf import fock_composition_program
 
 
 def graph() -> tuple[Program, Node, Node]:
@@ -181,8 +181,8 @@ def test_real_ccsd_never_reuses_amplitude_dependents() -> None:
 
 @pytest.mark.parametrize("shape", [(1, 1), (2, 3), (3, 2), (3, 3)])
 def test_real_ccsd_five_replays_match_bitwise(shape: tuple[int, int]) -> None:
+    from generative_compiler.tensor import PackedLayout
     from generativeqc_compiler.cc.native_support import iteration_program
-    from generativeqc_compiler.tensor import PackedLayout
 
     program = prepare_for_backend(iteration_program(*shape), "cpu")
     immutable = tuple(

@@ -16,6 +16,9 @@ from pathlib import Path
 from types import MappingProxyType
 
 import numpy as np
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc.response_problem import ResponseCompatibilityError
 from generativeqc_compiler.cc.gradient_equations import (
     build_ao_eri_weight_block_program,
@@ -33,9 +36,6 @@ from generativeqc_compiler.cc.triples_tiles import (
     _tile_input_feeds,
     build_tile_triples_program,
 )
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.resources import ResourceBudget
 
 from tools.generativeqc_posthf.export import export_rhf
 from tools.generativeqc_posthf.providers import ConventionalProvider

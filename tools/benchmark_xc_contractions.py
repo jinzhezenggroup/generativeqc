@@ -23,11 +23,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
 import numpy as np
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.evidence import block_error
+from generative_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc.autotune import source_identity
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.evidence import block_error
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
-from generativeqc_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.dft.ao import jet_indices
 from generativeqc_compiler.dft.fixtures import basis_arguments

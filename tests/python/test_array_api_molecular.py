@@ -76,7 +76,7 @@ def polynomial_source(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     def forbidden(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("native molecular frontend reached reference interpreter")
 
-    from generativeqc_compiler.tensor import interpreter
+    from generative_compiler.tensor import interpreter
 
     monkeypatch.setattr(xp.MolecularModel, "_calculator", factory)
     monkeypatch.setattr(interpreter, "execute", forbidden)

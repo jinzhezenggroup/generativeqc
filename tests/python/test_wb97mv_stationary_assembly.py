@@ -8,8 +8,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.wb97mv_stationary_assembly import assembly_maps
-from generativeqc_compiler.tensor import execute
 
 from tools.generate_wb97mv_stationary_assembly import generate
 

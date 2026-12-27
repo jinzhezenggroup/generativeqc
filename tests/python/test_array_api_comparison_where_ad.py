@@ -5,12 +5,12 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import autodiff
+from generative_compiler.tensor.ad_program import linearize, transpose_program
+from generative_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.optimize import optimize
+from generative_compiler.tensor.program import Program
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.tensor import autodiff
-from generativeqc_compiler.tensor.ad_program import linearize, transpose_program
-from generativeqc_compiler.tensor.interpreter import execute
-from generativeqc_compiler.tensor.optimize import optimize
-from generativeqc_compiler.tensor.program import Program
 
 COMPARISONS = ("equal", "not_equal", "greater", "greater_equal", "less", "less_equal")
 
@@ -18,7 +18,7 @@ COMPARISONS = ("equal", "not_equal", "greater", "greater_equal", "less", "less_e
 @pytest.fixture(params=("reference", "cpu"))
 def backend(request: Any, monkeypatch: pytest.MonkeyPatch) -> str:
     if request.param == "cpu":
-        from generativeqc_compiler.tensor import interpreter
+        from generative_compiler.tensor import interpreter
 
         def forbidden(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("native selected-branch AD used a reference oracle")
@@ -202,7 +202,7 @@ def test_scalar_transforms_reuse_selected_branch_rules(
 def test_invalid_options_domains_and_legacy_gates_before_compilation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc_compiler.common import cpp_adapter
+    from generative_compiler.common import cpp_adapter
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("invalid selected-branch AD reached compiler discovery")
@@ -399,7 +399,7 @@ def test_comparison_ad_capabilities_are_explicit() -> None:
 def test_resource_budgets_reject_before_toolchain(
     mode: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from generativeqc_compiler.common import cpp_adapter
+    from generative_compiler.common import cpp_adapter
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("resource rejection reached compiler discovery")
@@ -489,7 +489,7 @@ def test_typed_comparison_views_nested_with_external_selector(
 
 
 def test_disconnected_requested_input_domain_remains_checked() -> None:
-    from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
+    from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
     spec = TensorSpec(
         (Index("a", IndexSpace("ao", "ao", 2)),),

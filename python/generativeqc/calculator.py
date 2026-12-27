@@ -614,7 +614,7 @@ class Calculator(
             raise TypeError("target_accuracy must be a TargetAccuracy contract")
         self._target_accuracy = target_accuracy
         if resource_budget is not None:
-            from generativeqc_compiler.common.resources import ResourceBudget
+            from generative_compiler.common.resources import ResourceBudget
 
             if not isinstance(resource_budget, ResourceBudget):
                 raise TypeError("resource_budget must be a ResourceBudget")
@@ -2502,7 +2502,7 @@ class Calculator(
         CPU PBE0/B3LYP and qualified named CUDA corrections and hybrids can plan
         explicit energy separately; those energy-only batches cannot replay forces.
         """
-        from generativeqc_compiler.common.resources import ResourceBudget
+        from generative_compiler.common.resources import ResourceBudget
 
         from .periodic import (
             Cell,

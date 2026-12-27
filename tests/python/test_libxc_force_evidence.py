@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.method import resolve_bulk_ks
 from generativeqc_compiler.xc.libxc_work import LIBXC_WORK_DOMAIN
 

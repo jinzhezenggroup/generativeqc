@@ -24,7 +24,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
-from generativeqc_compiler.common.provenance import atomic_json, canonical_hash
+from generative_compiler.common.provenance import atomic_json, canonical_hash
 from generativeqc_compiler.method import resolve_bulk_ks
 from generativeqc_compiler.xc.endpoint_capability import ENDPOINT_COVERAGE_SCHEMA
 from generativeqc_compiler.xc.libxc_bulk_capabilities import (

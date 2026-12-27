@@ -7,7 +7,8 @@ import re
 import typing
 from pathlib import Path
 
-from ...common.cuda_target import normalize_cuda_architecture
+from generative_compiler.common.cuda_target import normalize_cuda_architecture
+
 from ..df_value_candidates import VALUE_CLASSES
 
 VALUE_MANIFEST = Path(__file__).resolve().parents[1] / "production_df_values.json"

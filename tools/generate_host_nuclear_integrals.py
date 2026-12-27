@@ -11,6 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
+from generative_compiler.tensor.affine_passes import AFFINE_STANDARD_HOST_POLICY
+from generative_compiler.tensor.host_affine import emit_affine_host
 from generativeqc_compiler.method.host_hessian_aot import parse_inventory, programs
 from generativeqc_compiler.method.host_nuclear_integrals import (
     integral_density_response_program,
@@ -19,8 +21,6 @@ from generativeqc_compiler.method.host_nuclear_integrals import (
     quartet_direction_program,
 )
 from generativeqc_compiler.method.spec import resolve_method
-from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_HOST_POLICY
-from generativeqc_compiler.tensor.host_affine import emit_affine_host
 
 from tools.generate_df_kernels import write_if_changed
 

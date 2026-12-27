@@ -5,12 +5,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.geometry.gfn2_pair import (
     build_gfn2_runtime_pair_cartesian_projection_program,
     build_gfn2_runtime_pair_kernel,
     build_gfn2_runtime_pair_primal,
 )
-from generativeqc_compiler.tensor import execute
 
 ROOT = Path(__file__).resolve().parents[2]
 

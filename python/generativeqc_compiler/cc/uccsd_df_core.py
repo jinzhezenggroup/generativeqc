@@ -23,7 +23,7 @@ from dataclasses import replace
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -34,7 +34,7 @@ from generativeqc_compiler.tensor import (
     transpose,
     transpose_program,
 )
-from generativeqc_compiler.tensor.runtime_aot import (
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,
@@ -45,7 +45,7 @@ from generativeqc_compiler.tensor.runtime_aot import (
 )
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.tensor.ir import Node
+    from generative_compiler.tensor.ir import Node
 
 from .f12_residual import assert_virtual_bounded
 from .uccsd_equations import VERSION, Term, _permutations, _SpinLowering

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.compiler_work import (
+from generative_compiler.common.compiler_work import (
     compiler_work_budget,
 )
 from generativeqc_compiler.integral.one_electron_cpu import _hostify
@@ -131,7 +131,7 @@ def test_emitted_value_and_all_parameter_partials_match_libcint(
 
 def test_high_angular_compilation_obeys_symbolic_budget() -> None:
     """Mixed high-angular DAGs must fail finitely before native compilation."""
-    from generativeqc_compiler.common.compiler_work import CompilerWorkLimit
+    from generative_compiler.common.compiler_work import CompilerWorkLimit
 
     with (
         pytest.raises(CompilerWorkLimit, match="budget exhausted"),

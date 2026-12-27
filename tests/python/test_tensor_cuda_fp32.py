@@ -7,9 +7,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     PrecisionDirective,
@@ -33,21 +33,21 @@ from generativeqc_compiler.tensor import (
     slice_tensor,
     transpose,
 )
-from generativeqc_compiler.tensor.cuda_dtype import compile_options, scalar_type
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-from generativeqc_compiler.tensor.cuda_gemm import gemm_contract
-from generativeqc_compiler.tensor.cuda_plan import (
+from generative_compiler.tensor.cuda_dtype import compile_options, scalar_type
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+from generative_compiler.tensor.cuda_gemm import gemm_contract
+from generative_compiler.tensor.cuda_plan import (
     VALIDATION_BYTES,
     TensorSchedule,
     plan_cuda,
 )
-from generativeqc_compiler.tensor.cuda_resident import (
+from generative_compiler.tensor.cuda_resident import (
     PreparedResident,
     compile_resident,
 )
-from generativeqc_compiler.tensor.cuda_resident_emit import resident_source
-from generativeqc_compiler.tensor.resources import tensor_resource_choices
+from generative_compiler.tensor.cuda_resident_emit import resident_source
+from generative_compiler.tensor.resources import tensor_resource_choices
 
 TARGET = cuda_target_info("sm_120")
 DEVICE = pytest.mark.skipif(
@@ -466,7 +466,7 @@ def test_strict_fp32_rejects_arithmetic_environment_overrides(
 
 
 def test_fp32_tuning_requires_independent_promotion_gates() -> None:
-    from generativeqc_compiler.tensor.cuda_tune import tune_cuda
+    from generative_compiler.tensor.cuda_tune import tune_cuda
 
     plan = plan_cuda(Program({"x": tensor("x")}), TARGET)
     with pytest.raises(ValueError, match="qualified only for FP64"):

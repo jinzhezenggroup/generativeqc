@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from generativeqc_compiler.tensor.ad_program import _rebuild, linearize
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor.ad_program import _rebuild, linearize
+from generative_compiler.tensor.ir import (
     Node,
     add,
     broadcast,
@@ -18,8 +18,8 @@ from generativeqc_compiler.tensor.ir import (
     input_tensor,
     multiply,
 )
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 
 def build_ks_cpks_maps(

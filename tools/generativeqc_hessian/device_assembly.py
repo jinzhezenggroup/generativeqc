@@ -8,11 +8,11 @@ import typing
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_runtime import _PREPARATION_LOCK
-from generativeqc_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_runtime import _PREPARATION_LOCK
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import file_hash
 
 from tools.generativeqc_posthf.reference import immutable
 

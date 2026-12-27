@@ -13,10 +13,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
+from generative_compiler.common.resources import checked_bytes
 from generativeqc_compiler.cc.uccsd_hamiltonian import (
     build_hamiltonian_cotangent_program,
 )
-from generativeqc_compiler.common.resources import checked_bytes
 
 from tools.generativeqc_response.implicit import ImplicitSolveError
 

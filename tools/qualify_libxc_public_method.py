@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from generativeqc_compiler.common.provenance import atomic_json
+from generative_compiler.common.provenance import atomic_json
 from generativeqc_compiler.xc.public_method_evidence import build_result, stage_evidence
 
 

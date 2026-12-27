@@ -2,12 +2,12 @@
 
 import numpy as np
 import pytest
-from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api.capabilities import (
+from generative_compiler.array_api.capabilities import (
     SUPPORTED_FUNCTIONS,
     capabilities,
 )
-from generativeqc_compiler.tensor.cpu import CPU_PRIMITIVES, describe_cpu_compilation
+from generative_compiler.tensor.cpu import CPU_PRIMITIVES, describe_cpu_compilation
+from generativeqc.experimental import array_api as xp
 
 # Independent examples exercise the actual frontend-to-TensorIR lowering, rather
 # than assuming that public operation names match native primitive names.

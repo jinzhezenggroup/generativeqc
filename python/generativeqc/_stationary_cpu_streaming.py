@@ -5,10 +5,10 @@ import typing
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.integral.first_derivative_schedule import (
     COMPONENT_LABELS,
     COMPONENT_OPERATORS,

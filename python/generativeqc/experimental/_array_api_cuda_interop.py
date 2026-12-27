@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import typing
 
-from generativeqc_compiler.array_api.interop import (
+from generative_compiler.array_api.interop import (
     DLPackDevice,
     DLPackInteropError,
     dlpack_device,
@@ -12,7 +12,7 @@ from generativeqc_compiler.array_api.interop import (
 )
 
 if typing.TYPE_CHECKING:
-    from generativeqc_compiler.tensor.cuda_resident import PreparedResident
+    from generative_compiler.tensor.cuda_resident import PreparedResident
 
 
 def upload_cuda_dlpack(resident: PreparedResident, name: str, source: object) -> None:
@@ -27,7 +27,7 @@ def upload_cuda_dlpack(resident: PreparedResident, name: str, source: object) ->
     Invalid device/layout/type raises ``DLPackInteropError``; unknown slots or
     an unavailable resident owner fail without falling back to host execution.
     """
-    from generativeqc_compiler.tensor.cuda_resident import PreparedResident
+    from generative_compiler.tensor.cuda_resident import PreparedResident
 
     if not isinstance(resident, PreparedResident):
         raise TypeError("CUDA DLPack upload requires a PreparedResident owner")

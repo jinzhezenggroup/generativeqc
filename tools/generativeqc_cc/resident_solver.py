@@ -21,15 +21,15 @@ from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.native_call import checked_native_call
-from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-from generativeqc_compiler.tensor.cuda_resident import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.native_call import checked_native_call
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+from generative_compiler.tensor.cuda_resident import (
     PreparedResident,
     compile_resident,
 )
+from generativeqc_compiler.common.paths import asset_path
 
 from tools.generativeqc_posthf.reference import ReferenceSnapshot, immutable
 

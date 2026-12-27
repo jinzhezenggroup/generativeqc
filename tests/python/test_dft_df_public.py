@@ -10,9 +10,9 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget, ResourcePlan
 from generativeqc import Atom, Calculator, KsOptions, ResourceAllocationError
 from generativeqc.host_resources import HostResources
-from generativeqc_compiler.common.resources import ResourceBudget, ResourcePlan
 from generativeqc_compiler.dft.grid import GridSpec, MolecularGrid
 
 

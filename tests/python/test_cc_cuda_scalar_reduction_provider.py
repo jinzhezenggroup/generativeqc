@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from generative_compiler.tensor import native_dynamic as dynamic
 from generativeqc_compiler.cc.native_support import iteration_program
-from generativeqc_compiler.tensor import native_dynamic as dynamic
 
 from tools import generate_df_ccsd_core, generate_df_ccsd_hoisted
 

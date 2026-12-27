@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.performance import assess_comparison
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.performance import assess_comparison
 
 from benchmarks.pbe0_xc_cold_pairs import digest, observe_process
 from tools.generativeqc_validation.record import load_publication_record

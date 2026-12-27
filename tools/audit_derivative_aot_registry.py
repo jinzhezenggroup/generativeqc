@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.integral.derivative_aot_registry import (
     AOT_ANGULAR_DOMAIN,
     AOT_COMPONENT_CONTRACTION_CONTRACT,

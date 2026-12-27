@@ -8,21 +8,21 @@ import typing
 import array_api_strict as strict
 import numpy as np
 import pytest
+from generative_compiler.array_api import namespace as compiler_namespace
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.precision import PrecisionDirective
+from generative_compiler.tensor import compare as tensor_compare
+from generative_compiler.tensor import ir
+from generative_compiler.tensor.ad_program import linearize, transpose_program
+from generative_compiler.tensor.autodiff import dot_test, jvp, vjp
+from generative_compiler.tensor.cpu import emit_cpu
+from generative_compiler.tensor.cuda_plan import plan_cuda
+from generative_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.optimize import optimize, prepare_for_backend
+from generative_compiler.tensor.precision import describe_precision, lower_precision
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api import namespace as compiler_namespace
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.precision import PrecisionDirective
-from generativeqc_compiler.tensor import compare as tensor_compare
-from generativeqc_compiler.tensor import ir
-from generativeqc_compiler.tensor.ad_program import linearize, transpose_program
-from generativeqc_compiler.tensor.autodiff import dot_test, jvp, vjp
-from generativeqc_compiler.tensor.cpu import emit_cpu
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
-from generativeqc_compiler.tensor.interpreter import execute
-from generativeqc_compiler.tensor.optimize import optimize, prepare_for_backend
-from generativeqc_compiler.tensor.precision import describe_precision, lower_precision
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 COMPARISONS = (
     ("equal", np.equal),

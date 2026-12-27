@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from generative_compiler.common.provenance import canonical_hash
 
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.xc.bulk_runtime import (
     BulkRuntimeProgram,
     build_bulk_runtime_program,

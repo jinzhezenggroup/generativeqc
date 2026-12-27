@@ -4,8 +4,8 @@ import typing
 from dataclasses import replace
 
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -23,19 +23,19 @@ from generativeqc_compiler.tensor import (
     runtime_indexed_select,
     transpose,
 )
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_plan import (
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_plan import (
     ALIGNMENT,
     Reservations,
     TensorSchedule,
     aligned,
     plan_cuda,
 )
-from generativeqc_compiler.tensor.cuda_reduction import (
+from generative_compiler.tensor.cuda_reduction import (
     cooperative_reduction_provider,
     streamed_reduction_fusion_groups,
 )
-from generativeqc_compiler.tensor.cuda_search import estimate_schedule
+from generative_compiler.tensor.cuda_search import estimate_schedule
 
 TARGET = cuda_target_info("sm_80")
 
@@ -623,8 +623,8 @@ def test_swapped_output_contractions_lower_to_direct_swap_gemm(
 def test_views_schedule_preserves_direct_gemm_operands_and_fuses_bijective_views() -> (
     None
 ):
+    from generative_compiler.tensor import slice_tensor
     from generativeqc.experimental import array_api as xp
-    from generativeqc_compiler.tensor import slice_tensor
 
     # Slice operands feeding a direct batched GEMM must stay materialized under
     # views=True so the contraction stays direct-NN instead of demoting to packed,
@@ -710,7 +710,7 @@ def test_views_schedule_preserves_direct_gemm_operands_and_fuses_bijective_views
     # Oversized broadcast views feeding a direct-eligible GEMM must stay virtual
     # when materializing them would exceed max_bytes, allowing bounded packed
     # panels to admit the plan instead of failing the fixed-budget check.
-    from generativeqc_compiler.tensor import broadcast
+    from generative_compiler.tensor import broadcast
 
     bi = Index("bi", IndexSpace("bi", "batch", 2))
     bk = Index("bk", IndexSpace("bk", "batch", 10_000_000))
@@ -734,7 +734,7 @@ def test_cuda_emit_tiled_transpose_coalesced_reductions_and_zero_sized_edge_case
     None
 ):
     """Verify tiled transpose, coalesced reduction/pack lowering, and safe zero-sized codegen."""
-    from generativeqc_compiler.tensor.ir import atan2, constant
+    from generative_compiler.tensor.ir import atan2, constant
 
     m37 = Index("m37", IndexSpace("m37", "batch", 37))
     n41 = Index("n41", IndexSpace("n41", "batch", 41))
@@ -838,11 +838,11 @@ def test_cuda_emit_optimized_kernels_device_parity(tmp_path: typing.Any) -> None
         pytest.skip("requires an explicitly allocated CUDA device")
 
     import numpy as np
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.tensor import execute, slice_tensor
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.ir import atan2, constant
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.tensor import execute, slice_tensor
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.ir import atan2, constant
 
     nvcc = find_nvcc()
     assert nvcc is not None, "CUDA hardware test requires NVCC"

@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 if TYPE_CHECKING:
     from generativeqc_compiler.method.xtb import XtbParameterSet

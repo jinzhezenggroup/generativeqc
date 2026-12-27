@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from typing import Self
 
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 
 from tools.generativeqc_cc.native_tensor_cuda import CudaCCTensorExecutor
 

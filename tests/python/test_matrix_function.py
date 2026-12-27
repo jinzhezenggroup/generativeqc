@@ -6,11 +6,11 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, execute
 from generativeqc_compiler.method.matrix_function import SymmetricMatrixFunctionSpec
 from generativeqc_compiler.method.matrix_function_cuda import (
     emit_symmetric_matrix_function_vjp_cuda,
 )
-from generativeqc_compiler.tensor import Program, execute
 
 
 def _symmetric(rng: typing.Any, n: typing.Any) -> typing.Any:
@@ -339,7 +339,7 @@ def test_matches_existing_293_metric_response_without_runtime_loading() -> None:
 
 def test_composes_with_generated_objective_vjp() -> None:
     """An ordinary #151 reverse graph supplies the custom matrix-function seed."""
-    from generativeqc_compiler.tensor import (
+    from generative_compiler.tensor import (
         Index,
         IndexSpace,
         TensorSpec,
@@ -374,8 +374,8 @@ def test_composes_with_generated_objective_vjp() -> None:
 
 
 def test_response_graph_can_be_planned_for_cuda_without_a_device() -> None:
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_plan import plan_cuda
 
     program = SymmetricMatrixFunctionSpec(3, "lowering", 0.1).response_program()
     plan = plan_cuda(program, cuda_target_info("sm_80"))

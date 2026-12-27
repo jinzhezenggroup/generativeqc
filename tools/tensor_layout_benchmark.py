@@ -21,10 +21,10 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.provenance import atomic_json
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.provenance import atomic_json
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -33,9 +33,9 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     multiply,
 )
-from generativeqc_compiler.tensor.cuda_execute import tensor_source_identity
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
-from generativeqc_compiler.tensor.cuda_tune import tune_cuda
+from generative_compiler.tensor.cuda_execute import tensor_source_identity
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generative_compiler.tensor.cuda_tune import tune_cuda
 
 
 def fixture(

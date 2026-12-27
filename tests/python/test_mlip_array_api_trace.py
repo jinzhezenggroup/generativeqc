@@ -9,6 +9,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import execute
+from generative_compiler.tensor.cpu_resident_dynamic_emit import (
+    pack_cpu_resident_dynamic_bundle,
+)
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 from generativeqc.mlip.array_api_trace import (
     ArrayApiTracer,
     build_energy_and_forces_program,
@@ -18,12 +24,6 @@ from generativeqc.mlip.wasm_export import (
     _build_molecular_bridge_cpp,
     _write_weight_shards,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import execute
-from generativeqc_compiler.tensor.cpu_resident_dynamic_emit import (
-    pack_cpu_resident_dynamic_bundle,
-)
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = cuda_target_info("sm_80")
@@ -287,7 +287,7 @@ def test_weight_sharding_preserves_bytes_and_sha256(tmp_path: Path) -> None:
 
 def test_const_int64_wigner_monomial_take_along_axis() -> None:
     """Verify constant int64 shape/indexing ops and 1-varying-axis take_along_axis (Wigner-D l>=3)."""
-    from generativeqc_compiler.array_api import SymbolicArray
+    from generative_compiler.array_api import SymbolicArray
 
     e_tr = 5
     # Exponents table mimicking Wigner-D l=3 monomials: shape (M=4, 4) with powers in {0, 1, 2, 3}.
@@ -395,7 +395,7 @@ def test_const_int64_rank0_and_take_along_axis_broadcast() -> None:
         assert gathered.shape == (3, 2, 5)
         total = tracer.sum(tracer.astype(gathered, "float64"))
 
-    from generativeqc_compiler.tensor import Program
+    from generative_compiler.tensor import Program
 
     prog = Program({"total": total.node})
     arr_np = np.arange(12, dtype=np.float32).reshape(3, 4, 1)
@@ -541,7 +541,7 @@ def test_activate_thread_serialization_and_nested_restoration() -> None:
     import time
     from concurrent.futures import ThreadPoolExecutor
 
-    from generativeqc_compiler.array_api import SymbolicArray
+    from generative_compiler.array_api import SymbolicArray
 
     orig_ns = SymbolicArray.__dict__.get("__array_namespace__")
     orig_getitem = SymbolicArray.__getitem__
@@ -721,9 +721,9 @@ def test_auto_tabulate_1d_radial_subgraph_and_static_weight_folding() -> None:
 
 def test_trace_dense_nlist_mlip_and_cuda_bridge_emission() -> None:
     """trace_dense_nlist_mlip produces exact coord_grad forces and emits dense-nlist CUDA bridge."""
+    from generative_compiler.tensor import compile_dynamic_program
     from generativeqc.mlip.cuda_export import _build_mlip_cuda_bridge
     from generativeqc.mlip.spec import DenseNlistInputs, trace_dense_nlist_mlip
-    from generativeqc_compiler.tensor import compile_dynamic_program
 
     def dense_pair_energy(d: DenseNlistInputs) -> tuple[object, object]:
         xp = d.xp

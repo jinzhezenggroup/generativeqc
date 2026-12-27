@@ -15,9 +15,9 @@ from dataclasses import dataclass
 from itertools import product
 
 import numpy as np
+from generative_compiler.tensor import execute
+from generative_compiler.tensor.types import checked_size
 from generativeqc_compiler.mp2.equations import cpu_capacity, energy_program
-from generativeqc_compiler.tensor import execute
-from generativeqc_compiler.tensor.types import checked_size
 
 from tools.generativeqc_posthf.conventions import MOBlock
 from tools.generativeqc_posthf.providers import ConventionalProvider
@@ -161,7 +161,7 @@ class PreparedMP2Energy:
             # this scratch even when the interpreter can consume their views.
             feeds = 32 * math.prod(shape) + 8 * sum(shape) + 64
             if energy_backend == "cuda":
-                from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+                from generative_compiler.tensor.cuda_plan import plan_cuda
 
                 remaining = budget_bytes - provider_peak - feeds
                 if remaining <= 0:
@@ -267,7 +267,7 @@ class PreparedMP2Energy:
                     program = self._programs[shape]
                     hashes.add(program.logical_hash)
                     if self._energy_backend == "cuda":
-                        from generativeqc_compiler.tensor.cuda_execute import (
+                        from generative_compiler.tensor.cuda_execute import (
                             PreparedCuda,
                             compile_cuda,
                         )

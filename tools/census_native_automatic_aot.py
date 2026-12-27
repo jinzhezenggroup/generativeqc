@@ -20,8 +20,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
-from generativeqc_compiler.common.cuda_resources import parse_resources
-from generativeqc_compiler.common.provenance import atomic_json, file_hash
+from generative_compiler.common.cuda_resources import parse_resources
+from generative_compiler.common.provenance import atomic_json, file_hash
 from generativeqc_compiler.xc.libxc_bulk_capabilities import (
     STAGE_EVIDENCE_SCHEMA,
     functional_capability,

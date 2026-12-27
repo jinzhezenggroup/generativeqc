@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.integral.expr import Expr, Graph
 from generativeqc_compiler.xc import bulk_runtime, libxc_bulk
 from generativeqc_compiler.xc.spec import UnsupportedXC

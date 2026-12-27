@@ -14,9 +14,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc._xc_user_expression import _validate_layout as validate_layout
 from generativeqc.extensions import method, xc
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.xc.program import validate_features
 from generativeqc_compiler.xc.spec import UnsupportedXC, functional
 from generativeqc_compiler.xc.user_expression_native import emit_native

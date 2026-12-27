@@ -11,8 +11,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.resources import ResourceBudget
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.dft import DensitySource, density_features
 from generativeqc_compiler.dft.spatial import SpatialPolicy
 from generativeqc_compiler.dft.spatial_prepared import PreparedSpatialGrid

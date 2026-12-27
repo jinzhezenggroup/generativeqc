@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.xc.automatic_cuda import emit_automatic_cuda_provider
 from generativeqc_compiler.xc.automatic_cuda_package import automatic_cuda_package
 from generativeqc_compiler.xc.automatic_semilocal import automatic_functional_code

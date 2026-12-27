@@ -1,6 +1,6 @@
 """Build-time symbolic code generation for shell-class CUDA kernels."""
 
-from generativeqc_compiler.common.backend import (
+from generative_compiler.common.backend import (
     BenchmarkExecutor,
     CompilerAdapter,
     DeviceProbe,
@@ -10,7 +10,7 @@ from generativeqc_compiler.common.backend import (
     TargetInfo,
     TargetScheduleShape,
 )
-from generativeqc_compiler.common.cuda_target import (
+from generative_compiler.common.cuda_target import (
     CUDA_TARGETS,
     CudaArchitecture,
     CudaTargetInfo,
@@ -19,6 +19,7 @@ from generativeqc_compiler.common.cuda_target import (
     normalize_cuda_architecture,
     normalize_cuda_compile_architecture,
 )
+
 from generativeqc_compiler.integral.lowering.legacy import (
     emit_ppps_resident_bra_rys3_cuda,
 )

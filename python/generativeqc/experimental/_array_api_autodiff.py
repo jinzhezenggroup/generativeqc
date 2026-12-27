@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
-from generativeqc_compiler.tensor import Program, linearize, transpose_program
+from generative_compiler.tensor import Program, linearize, transpose_program
 
 from . import _array_api_eager as _eager
 from . import _array_api_symbolic as _symbolic
@@ -88,7 +88,7 @@ def _combine(primal: Program, derivative: Program) -> Program:
         # Fixed-mask derivatives freeze real feeds as non-differentiable execution
         # data. Rebuild the primal against those same canonical inputs before
         # combining; restoring their AD flags would reopen higher-order AD.
-        from generativeqc_compiler.tensor.ad_program import _rebuild
+        from generative_compiler.tensor.ad_program import _rebuild
 
         inputs = {
             node.attrs["name"]: node for node in derivative.nodes if node.op == "input"

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from tools import ci_select_wheel_matrix as wheel_matrix
 from tools import write_stationary_aot_manifest as manifest

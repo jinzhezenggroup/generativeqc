@@ -13,7 +13,7 @@ from collections import defaultdict
 from dataclasses import replace
 from typing import Any
 
-from generativeqc_compiler.common.cuda_time_estimator import (
+from generative_compiler.common.cuda_time_estimator import (
     CudaTimingCalibration,
     estimate_cuda_time,
 )

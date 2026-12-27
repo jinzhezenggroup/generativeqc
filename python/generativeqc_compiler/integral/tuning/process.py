@@ -9,10 +9,11 @@ import os
 import subprocess
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import (
     cuda_target_info,
 )
+
 from generativeqc_compiler.common.paths import asset_path
 
 from ..batch_benchmark import parse_ptxas_resources

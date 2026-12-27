@@ -6,10 +6,10 @@ import copy
 from dataclasses import replace
 
 import pytest
+from generative_compiler.common.cuda_resources import KernelResources
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.gpu_profitability import GpuProfitability
 from generativeqc.autotune import dft_endpoint_gate
-from generativeqc_compiler.common.cuda_resources import KernelResources
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.gpu_profitability import GpuProfitability
 from generativeqc_compiler.dft.grid import (
     GridSpec,
     MolecularGrid,

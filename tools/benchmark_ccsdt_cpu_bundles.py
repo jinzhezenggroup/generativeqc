@@ -82,7 +82,7 @@ def _rss() -> dict[str, int]:
 
 
 def _run_child(mode: str, case: str, cache: Path) -> dict[str, object]:
-    from generativeqc_compiler.tensor.cpu import emit_cpu
+    from generative_compiler.tensor.cpu import emit_cpu
 
     from tools.cc_gradient_fixtures import inputs, source_arguments
     from tools.generativeqc_cc import (

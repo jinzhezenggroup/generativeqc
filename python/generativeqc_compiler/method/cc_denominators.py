@@ -5,9 +5,9 @@ the doubles consumer must not sum already shifted singles: that changes the
 rounding contract. Explicit supplied denominators never use this expression.
 """
 
-from generativeqc_compiler.tensor.ir import TensorSpec, add, input_tensor
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
+from generative_compiler.tensor.ir import TensorSpec, add, input_tensor
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 
 def canonical_denominator_program(*, doubles: bool) -> Program:

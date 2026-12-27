@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.xc import bulk_aot_cache
 
 

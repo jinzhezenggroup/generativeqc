@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.arrays import immutable
 from generativeqc_compiler.dft import NativeAO
 
 

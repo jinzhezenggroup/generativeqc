@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.integral.blocks import (
     BlockRequest,
     BlockStatus,

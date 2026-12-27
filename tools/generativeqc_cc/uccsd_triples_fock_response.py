@@ -17,17 +17,17 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.resources import MAX_BYTES, checked_bytes
+from generative_compiler.tensor.cpu import emit_cpu
+from generative_compiler.tensor.cuda_plan import plan_cuda
 from generativeqc_compiler.cc.uccsd_layout import BLOCK_NAMES
 from generativeqc_compiler.cc.uccsd_triples import channel_shape
 from generativeqc_compiler.cc.uccsd_triples_fock import (
     build_axis_moment_program,
     build_tile_resolvent_program,
 )
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.resources import MAX_BYTES, checked_bytes
-from generativeqc_compiler.tensor.cpu import emit_cpu
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
 
 from .native_tensor_cuda import CudaCCTensorExecutor
 from .uccsd_lambda import _freeze
@@ -40,7 +40,7 @@ from .uccsd_triples_response import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from generativeqc_compiler.tensor import Program
+    from generative_compiler.tensor import Program
     from typing_extensions import Self
 
 

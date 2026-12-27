@@ -101,7 +101,7 @@ def probe_artifact(tmp_path: Path, monkeypatch: Any) -> Any:
 def test_resident_bridge_artifact_hit_needs_no_compiler_cache(
     probe_artifact: Any, monkeypatch: Any, backend_matches: bool
 ) -> None:
-    from generativeqc_compiler.common import compiler_cache
+    from generative_compiler.common import compiler_cache
 
     bridge, binary = probe_artifact
     binary.parent.mkdir()
@@ -146,7 +146,7 @@ def test_resident_bridge_artifact_hit_needs_no_compiler_cache(
 def test_resident_bridge_failed_build_never_publishes_artifact(
     probe_artifact: Any, monkeypatch: Any, stage: str
 ) -> None:
-    from generativeqc_compiler.common import compiler_cache, compiler_process
+    from generative_compiler.common import compiler_cache, compiler_process
 
     bridge, binary = probe_artifact
 

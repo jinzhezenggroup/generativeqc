@@ -4,7 +4,7 @@ import typing
 from dataclasses import replace
 
 import pytest
-from generativeqc_compiler.common.backend import TargetInfo, TargetScheduleShape
+from generative_compiler.common.backend import TargetInfo, TargetScheduleShape
 from generativeqc_compiler.integral.runtime_backend import (
     CompiledArtifactIdentity,
     ExecutionShape,

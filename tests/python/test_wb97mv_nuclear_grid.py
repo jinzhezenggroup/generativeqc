@@ -16,7 +16,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.tensor import execute
 from generativeqc_compiler.common.nonlocal_correlation import NonlocalCorrelationSpec
 from generativeqc_compiler.dft.nonlocal_reference import (
     assemble_nonlocal_potential_reference,
@@ -33,7 +34,6 @@ from generativeqc_compiler.method.wb97mv_nuclear_grid import (
     nuclear_grid_ao_adjoints,
     nuclear_grid_maps,
 )
-from generativeqc_compiler.tensor import execute
 from test_wb97mv_native_grid import (
     _assemble,
     _fields,

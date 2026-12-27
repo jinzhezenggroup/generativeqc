@@ -7,11 +7,12 @@ atom-local W gives E = m.T W m / 2 and potential = dE/dm = W m.
 
 from __future__ import annotations
 
+from generative_compiler.tensor.ad_program import transpose_program
+from generative_compiler.tensor.ir import Node, add, constant, input_tensor, multiply
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
+
 from generativeqc_compiler.method.scalar_graph_ad import polynomial_partial
-from generativeqc_compiler.tensor.ad_program import transpose_program
-from generativeqc_compiler.tensor.ir import Node, add, constant, input_tensor, multiply
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
 
 GFN2_SPIN_RUNTIME_VERSION = "gfn2-spin-runtime-ir-v1"
 

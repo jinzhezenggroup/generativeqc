@@ -7,13 +7,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Node, Program, execute
+from generative_compiler.tensor.ir import input_tensor
+from generative_compiler.tensor.iteration_reuse import analyze_iteration_reuse
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
 from generativeqc_compiler.cc.df_lambda_reduction import (
     build_df_lambda_reduction_programs,
 )
-from generativeqc_compiler.tensor import Node, Program, execute
-from generativeqc_compiler.tensor.ir import input_tensor
-from generativeqc_compiler.tensor.iteration_reuse import analyze_iteration_reuse
 from test_df_cc_lambda import case, run
 from test_df_cc_lambda import probe as _native_probe
 from test_df_lambda_reduction import prepare

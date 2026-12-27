@@ -11,7 +11,7 @@ import typing
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 SCHEMA = "generativeqc.electronic_method_ir"
 VERSION = 1
@@ -564,7 +564,7 @@ def rks_electronic_method_ir(method: typing.Any) -> ElectronicMethodIR:
 
 def rccsd_electronic_method_ir(program: typing.Any) -> ElectronicMethodIR:
     """Wrap audited RCCSD TensorIR equations without importing tools into compiler."""
-    from generativeqc_compiler.tensor import Program
+    from generative_compiler.tensor import Program
 
     if not isinstance(program, Program):
         raise TypeError("RCCSD projection requires a TensorIR Program")

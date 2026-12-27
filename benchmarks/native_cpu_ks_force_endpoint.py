@@ -20,9 +20,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+from generative_compiler.common.resources import CpuResourceObservation
 from generativeqc import Calculator, GridSpec, KsOptions, _native
 from generativeqc.batch import PreparedBatch
-from generativeqc_compiler.common.resources import CpuResourceObservation
 
 try:
     from benchmarks._retention import raw_output_path

@@ -3,15 +3,15 @@
 from collections import defaultdict
 
 import pytest
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     native_dynamic as dynamic,
 )
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     native_dynamic_cpu,
     native_dynamic_cuda,
 )
-from generativeqc_compiler.tensor.native_arena import SymbolicArenaPlan
-from generativeqc_compiler.tensor.program import Program
+from generative_compiler.tensor.native_arena import SymbolicArenaPlan
+from generative_compiler.tensor.program import Program
 
 from tools import generate_rccsd_native as codegen
 

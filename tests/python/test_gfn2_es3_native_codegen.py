@@ -5,11 +5,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.gfn2_es3_runtime import (
     build_gfn2_es3_kernel,
     build_gfn2_es3_primal,
 )
-from generativeqc_compiler.tensor import execute
 
 ROOT = Path(__file__).resolve().parents[2]
 

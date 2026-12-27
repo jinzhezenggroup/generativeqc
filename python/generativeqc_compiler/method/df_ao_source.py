@@ -5,7 +5,7 @@ This map treats its symmetric inverse square root as an independent argument;
 runtime callers compose its cotangent with that exact fixed-rank metric rule.
 """
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,

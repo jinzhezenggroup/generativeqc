@@ -3,9 +3,9 @@
 import typing
 
 import pytest
+from generative_compiler.common.resources import ResourceAllocationError
 from generativeqc import Calculator, ResourceBudget, _native
 from generativeqc.batch import PreparedBatch
-from generativeqc_compiler.common.resources import ResourceAllocationError
 
 
 @pytest.mark.parametrize(

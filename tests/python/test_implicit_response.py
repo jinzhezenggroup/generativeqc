@@ -9,9 +9,7 @@ import typing
 
 import numpy as np
 import pytest
-from generativeqc.response_solver import _HostKrylovEngine
-from generativeqc_compiler.method import ImplicitSolveSpec
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -23,6 +21,8 @@ from generativeqc_compiler.tensor import (
     multiply,
     transpose,
 )
+from generativeqc.response_solver import _HostKrylovEngine
+from generativeqc_compiler.method import ImplicitSolveSpec
 
 from tools.generativeqc_mp2.gradient import (
     canonical_energy_adjoint,

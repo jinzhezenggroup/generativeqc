@@ -15,8 +15,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.wb97mv_fock_response import fock_maps
-from generativeqc_compiler.tensor import execute
 from test_wb97mv_native_grid import _independent_potential, _signed_density_libxc
 
 

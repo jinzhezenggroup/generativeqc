@@ -12,27 +12,27 @@ if typing.TYPE_CHECKING:
 
 import pytest
 from _cc_owner_test_support import compile_owner
-from generativeqc_compiler.cc.native_support import iteration_program
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
+from generative_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     dim_expr as _dim,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     fraction_literal as _fraction,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     packed_direct_gemm as _packed_direct_gemm,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     prepare_production as _prepare_production,
 )
-from generativeqc_compiler.tensor.native_lowering import (
+from generative_compiler.tensor.native_lowering import (
     contraction_initializer,
     projected_contraction_request,
 )
+from generativeqc_compiler.cc.native_support import iteration_program
 
 from tools.generate_df_ccsd_hoisted import batched_auxiliary_program, packed_programs
 from tools.generate_df_lambda import matrix_programs

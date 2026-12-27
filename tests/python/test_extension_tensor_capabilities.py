@@ -5,13 +5,13 @@ from __future__ import annotations
 import shutil
 import subprocess
 
-import generativeqc_compiler.tensor.cpu as tensor_cpu
+import generative_compiler.tensor.cpu as tensor_cpu
 import pytest
+from generative_compiler.common import cpp_adapter
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import cast
+from generative_compiler.tensor.optimize import prepare_for_backend
 from generativeqc.extensions import tensor
-from generativeqc_compiler.common import cpp_adapter
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import cast
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
 
 
 def _program() -> tensor.Program:

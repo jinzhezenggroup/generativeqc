@@ -6,9 +6,9 @@ from dataclasses import FrozenInstanceError, replace
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc.response_problem import ResponseCompatibilityError
 from generativeqc.response_solver import GMRESOptions
-from generativeqc_compiler.tensor import execute
 from test_cc_solver import fixture_problem
 
 from tools.cc_endpoint_fixtures import load, source_arguments

@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib
 import importlib.abc
 import importlib.machinery
+import importlib.util
 import sys
 from typing import TYPE_CHECKING
 
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
 
 _DELEGATED_SUBPACKAGES = ("tensor", "array_api")
 _LOCAL_COMMON_MODULES = frozenset(
-    {"d3_data", "f12_spin", "nonlocal_correlation", "paths"}
+    {"d3_data", "f12_spin", "nonlocal_correlation", "paths", "structure"}
 )
 
 

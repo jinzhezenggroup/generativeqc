@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.doubles import build_ccsd_program
-from generativeqc_compiler.tensor import execute
 
 from tools.cc_endpoint_fixtures import load, snapshot_from_fixture
 from tools.generativeqc_cc.df_ccsdt_oracle import (

@@ -11,7 +11,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.evidence import canonical_hash
 
 from .density_work import DENSITY_WORK_DOMAIN
 from .libxc_bulk_capabilities import (

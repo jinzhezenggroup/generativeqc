@@ -12,8 +12,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from generative_compiler.common.provenance import file_hash
 from generativeqc import _force_active_ao
-from generativeqc_compiler.common.provenance import file_hash
 
 from benchmarks import readme_omol25
 from benchmarks.readme_pbe0 import main as run_endpoint

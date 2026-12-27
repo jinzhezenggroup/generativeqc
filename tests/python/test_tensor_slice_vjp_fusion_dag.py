@@ -10,8 +10,8 @@ import re
 import typing
 
 import numpy as np
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -32,15 +32,15 @@ from generativeqc_compiler.tensor import (
     slice_tensor,
     transpose_program,
 )
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_plan import (
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_plan import (
     TensorSchedule,
     aligned,
     plan_cuda,
 )
-from generativeqc_compiler.tensor.cuda_reduction import cooperative_reduction_eligible
-from generativeqc_compiler.tensor.cuda_resident_emit import _emit_dag_launches
-from generativeqc_compiler.tensor.ir import MAX_CONCAT_INPUTS, concat
+from generative_compiler.tensor.cuda_reduction import cooperative_reduction_eligible
+from generative_compiler.tensor.cuda_resident_emit import _emit_dag_launches
+from generative_compiler.tensor.ir import MAX_CONCAT_INPUTS, concat
 from tensor_resident_host import build_resident_validation_host
 
 if typing.TYPE_CHECKING:

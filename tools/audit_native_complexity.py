@@ -538,15 +538,15 @@ def audit_tensor_ir_contractions() -> list[dict[str, object]]:
     if python_dir not in sys.path:
         sys.path.insert(0, python_dir)
 
+    from generative_compiler.tensor import reassociate_einsums, transpose_program
+    from generative_compiler.tensor.complexity import analyze_complexity
+    from generative_compiler.tensor.optimize import optimize, rewrite
     from generativeqc_compiler.cc import (
         doubles,
         lambda_equations,
         uccsd_equations,
     )
     from generativeqc_compiler.cc import equations as rccsd_equations
-    from generativeqc_compiler.tensor import reassociate_einsums, transpose_program
-    from generativeqc_compiler.tensor.complexity import analyze_complexity
-    from generativeqc_compiler.tensor.optimize import optimize, rewrite
 
     lams = lambda_equations.build_lambda_programs(2, 3)
     # Audit the pre-optimize DF-Lambda transpose IR (matching the other unoptimized

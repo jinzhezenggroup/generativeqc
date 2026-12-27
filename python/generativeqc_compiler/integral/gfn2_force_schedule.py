@@ -7,7 +7,7 @@ repeating metadata scans, introducing launches or changing force reductions.
 
 from __future__ import annotations
 
-from generativeqc_compiler.common.schedule import ScheduleTopology
+from generative_compiler.common.schedule import ScheduleTopology
 
 
 def gfn2_force_preflight_schedule() -> ScheduleTopology:

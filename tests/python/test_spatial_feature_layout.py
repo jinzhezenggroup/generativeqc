@@ -6,11 +6,11 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.dft.ao import jet_indices
 from generativeqc_compiler.dft.spatial import SpatialTask
 from generativeqc_compiler.dft.spatial_prepared import PreparedSpatialGrid
 from generativeqc_compiler.method.indexed_grid import AoGridBlockProgram
-from generativeqc_compiler.tensor import execute
 
 
 @pytest.mark.parametrize("backend", ["cpu", "cuda"])

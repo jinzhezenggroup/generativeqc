@@ -10,8 +10,8 @@ arbitrary supplied initial amplitudes are not assumed symmetric.
 from dataclasses import dataclass
 from fractions import Fraction
 
-from generativeqc_compiler.tensor import Program, TensorSpec, add, input_tensor
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
+from generative_compiler.tensor import Program, TensorSpec, add, input_tensor
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 
 @dataclass(frozen=True)

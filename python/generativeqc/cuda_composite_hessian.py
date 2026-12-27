@@ -16,13 +16,13 @@ from dataclasses import replace
 from types import MappingProxyType, SimpleNamespace
 
 import numpy as np
-from generativeqc_compiler.common.array_execution import array_execution
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.array_execution import array_execution
+from generative_compiler.common.arrays import immutable
+from generative_compiler.tensor import execute
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.method import StationaryHVPPlan, StationaryMeanField
 from generativeqc_compiler.method.nuclear_repulsion_array import nuclear_repulsion_hvp
 from generativeqc_compiler.method.stationary_gradient import SCF_POINT_MODEL
-from generativeqc_compiler.tensor import execute
 from generativeqc_compiler.xc.grid_response import partition_response
 from generativeqc_compiler.xc.potential import assemble_coefficients
 

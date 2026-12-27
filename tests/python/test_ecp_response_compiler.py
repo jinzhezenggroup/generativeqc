@@ -9,14 +9,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.tensor import execute
 from generativeqc_compiler.integral.ecp_fixed_grid import ecp_fixed_quadratures
 from generativeqc_compiler.method.ecp_response import (
     ecp_ao_motion,
     ecp_layer_maps,
     ecp_total_density,
 )
-from generativeqc_compiler.tensor import execute
 
 
 @pytest.mark.parametrize("points,nao", ((3, 2), (5, 4), (16, 7)))

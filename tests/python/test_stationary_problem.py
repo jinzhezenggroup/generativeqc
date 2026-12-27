@@ -10,13 +10,7 @@ from dataclasses import FrozenInstanceError, replace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.method.stationary import (
-    ParameterSource,
-    StationaryDerivativePlan,
-    StationaryProblem,
-    StationaryState,
-)
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -29,6 +23,12 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     multiply,
     reduce_sum,
+)
+from generativeqc_compiler.method.stationary import (
+    ParameterSource,
+    StationaryDerivativePlan,
+    StationaryProblem,
+    StationaryState,
 )
 
 
@@ -575,8 +575,8 @@ def test_large_diagonal_problem_does_not_materialize_state_jacobian() -> None:
 
 
 def test_generated_fragments_reuse_cuda_planning_without_device_or_runtime() -> None:
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_plan import plan_cuda
 
     problem, feeds = _nonsymmetric()
     generated = problem.compile()

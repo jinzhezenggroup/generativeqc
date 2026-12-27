@@ -8,10 +8,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.cc.native_support import iteration_program
-from generativeqc_compiler.tensor import Node, Program
-from generativeqc_compiler.tensor import native_dynamic as dynamic
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor import Node, Program
+from generative_compiler.tensor import native_dynamic as dynamic
+from generative_compiler.tensor.ir import (
     add,
     divide,
     einsum,
@@ -20,7 +19,8 @@ from generativeqc_compiler.tensor.ir import (
     reduce_sum,
     runtime_indexed_select,
 )
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
+from generativeqc_compiler.cc.native_support import iteration_program
 
 from tools import generate_df_ccsd_core, generate_df_ccsd_hoisted
 from tools import generate_rccsd_native as codegen

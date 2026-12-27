@@ -11,7 +11,7 @@ import ctypes
 import json
 import typing
 
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     ResourceCandidate,
     ResourceEstimate,
     ResourceIdentity,

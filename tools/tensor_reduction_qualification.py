@@ -10,22 +10,22 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
-from generativeqc_compiler.common.lowering_contract import LoweringCost
-from generativeqc_compiler.common.lowering_selection import select_lowering_binding
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.specialization import (
+from generative_compiler.common.lowering_contract import LoweringCost
+from generative_compiler.common.lowering_selection import select_lowering_binding
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.specialization import (
     CompilationIdentity,
     TargetCapabilities,
 )
-from generativeqc_compiler.tensor.cuda_providers import (
+from generative_compiler.tensor.cuda_providers import (
     bind_reduction_lowering,
     reduction_provider_candidates,
 )
-from generativeqc_compiler.tensor.cuda_reduction import cooperative_reduction_eligible
+from generative_compiler.tensor.cuda_reduction import cooperative_reduction_eligible
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.tensor.cuda_plan import TensorPlan
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.tensor.cuda_plan import TensorPlan
 
 
 def qualification_reduction_plan(
@@ -45,7 +45,7 @@ def qualification_reduction_plan(
     compiler_hash = canonical_hash("qualification-fixture-only")
     version = "qualification-fixture-only"
     if compiler is not None:
-        from generativeqc_compiler.tensor.cuda_execute import tensor_compiler_identity
+        from generative_compiler.tensor.cuda_execute import tensor_compiler_identity
 
         compiler_hash = tensor_compiler_identity(plan, compiler)
         version = f"prepared-context:{compiler_hash}"

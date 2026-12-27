@@ -8,10 +8,9 @@ from pathlib import Path
 from time import perf_counter
 
 import numpy as np
-from generativeqc.autotune import dft_density_candidates
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
-from generativeqc_compiler.common.reference_sources import reference_source_matches
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.reference_sources import reference_source_matches
+from generative_compiler.common.resources import (
     ResourceBudget,
     ResourceCandidate,
     ResourceEstimate,
@@ -19,6 +18,7 @@ from generativeqc_compiler.common.resources import (
     ResourceRequest,
     plan_resources,
 )
+from generativeqc.autotune import dft_density_candidates
 from generativeqc_compiler.dft import DensitySource, ExplicitGrid, NativeAO
 from generativeqc_compiler.dft.fixtures import basis_arguments
 

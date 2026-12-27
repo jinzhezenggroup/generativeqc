@@ -15,8 +15,8 @@ import typing
 from dataclasses import dataclass
 from pathlib import Path
 
-from generativeqc_compiler.common.compiler_work import compiler_work_budget
-from generativeqc_compiler.common.cuda_target import CudaTargetInfo, cuda_target_info
+from generative_compiler.common.compiler_work import compiler_work_budget
+from generative_compiler.common.cuda_target import CudaTargetInfo, cuda_target_info
 
 from .cuda_schedule import schedule_candidates
 from .fused_schedule import build_fused_shell_plan
@@ -90,7 +90,7 @@ def normalize_capability_architectures(
     boundary requires a corresponding effective-policy inventory so a manifest
     cannot hide a packaging change from the default-promotion gate.
     """
-    from generativeqc_compiler.common.cuda_target import normalize_cuda_architecture
+    from generative_compiler.common.cuda_target import normalize_cuda_architecture
 
     if not isinstance(raw, dict):
         raise TypeError(f"{name} capability_architectures must be an object")

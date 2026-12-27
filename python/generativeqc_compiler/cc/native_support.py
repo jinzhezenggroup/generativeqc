@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from generativeqc_compiler.tensor.ir import add, divide, input_tensor
-from generativeqc_compiler.tensor.iteration_reuse import (
+from generative_compiler.tensor.ir import add, divide, input_tensor
+from generative_compiler.tensor.iteration_reuse import (
     IterationReusePlan,
     analyze_iteration_reuse,
 )
-from generativeqc_compiler.tensor.program import Program
+from generative_compiler.tensor.program import Program
 
 from .doubles import build_ccsd_program
 from .pair_coordinates import cpp_coordinates

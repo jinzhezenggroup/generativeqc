@@ -2,7 +2,7 @@
 
 from fractions import Fraction
 
-from generativeqc_compiler.common.prepared_execution import PreparedExecutionRequest
+from generative_compiler.common.prepared_execution import PreparedExecutionRequest
 from generativeqc_compiler.method import (
     MethodSpec,
     original_nonlocal_correlation,

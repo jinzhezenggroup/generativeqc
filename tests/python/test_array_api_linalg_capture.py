@@ -9,10 +9,10 @@ from typing import TYPE_CHECKING, Any
 import array_api_strict as strict
 import numpy as np
 import pytest
+from generative_compiler.array_api import input_array
+from generative_compiler.tensor import Index, IndexSpace, TensorSpec, interpreter
+from generative_compiler.tensor.program import Program
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api import input_array
-from generativeqc_compiler.tensor import Index, IndexSpace, TensorSpec, interpreter
-from generativeqc_compiler.tensor.program import Program
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -105,7 +105,7 @@ def _linalg_cuts(x: Any) -> dict[str, Any]:
 def _check_native_linalg(
     backend: str, dtype: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.tensor import autodiff
+    from generative_compiler.tensor import autodiff
 
     def forbid_reference(*args: object, **kwargs: object) -> None:
         pytest.fail("native linalg delegated to reference execution")

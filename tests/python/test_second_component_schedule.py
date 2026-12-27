@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.integral.second_derivatives import (
     build_one_electron_second_ir,
 )

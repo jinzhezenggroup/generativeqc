@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.common.native_lowering import native_lowering_portfolio
+from generative_compiler.common.native_lowering import native_lowering_portfolio
 from generativeqc_compiler.dft.xc_density_lowering import density_portfolio
 
 if TYPE_CHECKING:

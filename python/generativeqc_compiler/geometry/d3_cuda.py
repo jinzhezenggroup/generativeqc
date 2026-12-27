@@ -14,16 +14,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-
-from generativeqc_compiler.common.prepared_execution import (
+from generative_compiler.common.prepared_execution import (
     PreparedArtifactBinding,
     PreparedExecutionLease,
     PreparedExecutionRequest,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import Program
-from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-from generativeqc_compiler.tensor.cuda_plan import TensorPlan, plan_cuda
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import Program
+from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+from generative_compiler.tensor.cuda_plan import TensorPlan, plan_cuda
 
 from .d3 import (
     D3CompilerSpec,

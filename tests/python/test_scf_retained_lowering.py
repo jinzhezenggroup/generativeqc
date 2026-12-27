@@ -8,15 +8,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.tensor.history_combination import (
+from generative_compiler.tensor.history_combination import (
     emit_history_combination,
     history_combination_candidate,
 )
-from generativeqc_compiler.tensor.ir import einsum, input_tensor
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.scf import diis_extrapolation_program
-from generativeqc_compiler.tensor.scf_cuda import emit_density_cuda
-from generativeqc_compiler.tensor.weighted_gram import (
+from generative_compiler.tensor.ir import einsum, input_tensor
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.scf import diis_extrapolation_program
+from generative_compiler.tensor.scf_cuda import emit_density_cuda
+from generative_compiler.tensor.weighted_gram import (
     canonical_regions,
     retained_candidate,
 )

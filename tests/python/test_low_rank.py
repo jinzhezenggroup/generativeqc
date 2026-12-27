@@ -5,7 +5,7 @@ from hashlib import sha256
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.resources import ResourceBudget
+from generative_compiler.common.resources import ResourceBudget
 
 from tools.generativeqc_posthf.low_rank import IncrementalCholesky
 from tools.generativeqc_posthf.pair_space import PairSpace

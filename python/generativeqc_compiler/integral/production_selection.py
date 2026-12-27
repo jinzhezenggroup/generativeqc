@@ -6,7 +6,8 @@ import math
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
+
 from generativeqc_compiler.integral.lowering.selection import (
     supports_component_lane_rys,
 )

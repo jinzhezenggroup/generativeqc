@@ -1,7 +1,7 @@
 """Bind GFN2's unchanged ragged kernel envelopes to shared weighted-Gram code."""
 
-from generativeqc_compiler.tensor.weighted_gram import canonical_regions
-from generativeqc_compiler.tensor.weighted_gram_emit import (
+from generative_compiler.tensor.weighted_gram import canonical_regions
+from generative_compiler.tensor.weighted_gram_emit import (
     CheckedPairBindings,
     emit_checked_pair,
 )

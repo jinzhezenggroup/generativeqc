@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from itertools import product
 
 import numpy as np
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.evidence import canonical_hash
 from generativeqc_compiler.integral.shell_spec import cartesian_components
 
 from tools.generate_validation_references import pyscf_molecule

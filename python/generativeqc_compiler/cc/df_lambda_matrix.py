@@ -6,8 +6,8 @@ from dataclasses import replace
 from fractions import Fraction
 from string import ascii_letters
 
-from generativeqc_compiler.tensor import Index, IndexSpace, Node, Program, optimize
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor import Index, IndexSpace, Node, Program, optimize
+from generative_compiler.tensor.ir import (
     add,
     broadcast,
     einsum,

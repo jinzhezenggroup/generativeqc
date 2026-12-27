@@ -18,9 +18,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_runtime import _Metrics
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_runtime import _Metrics
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -31,13 +31,13 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     multiply,
 )
-from generativeqc_compiler.tensor.cuda_plan import ALIGNMENT, plan_cuda
-from generativeqc_compiler.tensor.cuda_resident import (
+from generative_compiler.tensor.cuda_plan import ALIGNMENT, plan_cuda
+from generative_compiler.tensor.cuda_resident import (
     DeviceTensor,
     _check_lease,
     _resident_dependency_logical_name,
 )
-from generativeqc_compiler.tensor.cuda_resident_emit import resident_source
+from generative_compiler.tensor.cuda_resident_emit import resident_source
 from tensor_resident_host import build_resident_host, build_resident_validation_host
 
 TARGET = cuda_target_info("sm_80")
@@ -1171,12 +1171,12 @@ def test_resident_dependency_keys_agree_for_checkout_and_installed_wheel(
 ) -> None:
     """Actual owned paths get the same cache key regardless of install prefix."""
     checkout = tmp_path / "checkout"
-    package = tmp_path / "wheel" / "generativeqc_compiler"
+    package = tmp_path / "wheel" / "generative_compiler"
     for checkout_name, installed_name, expected in (
         (
-            "python/generativeqc_compiler/tensor/cuda_resident_emit.py",
+            "python/generative_compiler/tensor/cuda_resident_emit.py",
             "tensor/cuda_resident_emit.py",
-            "python/generativeqc_compiler/tensor/cuda_resident_emit.py",
+            "python/generative_compiler/tensor/cuda_resident_emit.py",
         ),
         (
             "src/tensor/cuda_resident.cuh",
@@ -1205,11 +1205,11 @@ def test_resident_dependency_keys_agree_for_checkout_and_installed_wheel(
 
 def test_resident_dependency_names_match_real_checkout_or_wheel_assets() -> None:
     """The identity test runs on a CPU host; no NVCC or GPU is needed."""
-    from generativeqc_compiler.common.paths import PACKAGE, asset_path
+    from generative_compiler.common.paths import PACKAGE, asset_path
 
     assert (
         _resident_dependency_logical_name(PACKAGE / "tensor/cuda_resident.py")
-        == "python/generativeqc_compiler/tensor/cuda_resident.py"
+        == "python/generative_compiler/tensor/cuda_resident.py"
     )
     assert (
         _resident_dependency_logical_name(asset_path("src/tensor/cuda_resident.cuh"))
@@ -1270,7 +1270,7 @@ def test_resident_source_emits_graph_entry_point_and_runs_on_host_fixture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Resident ABI exposes resident_run_graph alongside resident_run."""
-    from generativeqc_compiler.common.capture import _GraphMetrics
+    from generative_compiler.common.capture import _GraphMetrics
 
     plan = plan_cuda(_transfer_program("two"), TARGET, max_bytes=1 << 26)
     source = resident_source(plan)

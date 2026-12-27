@@ -8,6 +8,7 @@ from types import MappingProxyType
 import generativeqc_compiler.method.stationary_hvp as stationary_hvp_module
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, execute
 from generativeqc_compiler.method import (
     ExactExchangePrimitive,
     MethodSpec,
@@ -18,7 +19,6 @@ from generativeqc_compiler.method import (
     resolve_method,
 )
 from generativeqc_compiler.method.stationary_gradient import SCF_POINT_MODEL
-from generativeqc_compiler.tensor import Program, execute
 
 
 def plan(

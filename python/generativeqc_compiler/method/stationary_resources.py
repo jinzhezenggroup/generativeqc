@@ -9,7 +9,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TypeVar
 
-from generativeqc_compiler.common.cuda_target import CudaTargetInfo
+from generative_compiler.common.cuda_target import CudaTargetInfo
+
 from generativeqc_compiler.xc.grid_phased import PhasedBeckePlan
 
 GEOMETRY_MAX_LANES = 2048

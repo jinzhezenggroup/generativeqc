@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
-from ..tensor import Index, IndexSpace, Program, TensorSpec, add, einsum, input_tensor
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor import (
+    Index,
+    IndexSpace,
+    Program,
+    TensorSpec,
+    add,
+    einsum,
+    input_tensor,
+)
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,
     emit_runtime_aot_cuda,
     prepare_runtime_program,
 )
+
 from .f12_unrestricted import projected_same_spin_f12_pair
 
 _REP_ELEMENTS = 8

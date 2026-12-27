@@ -11,6 +11,34 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+from generative_compiler.tensor import Program
+from generative_compiler.tensor.native_dynamic import (
+    REPRESENTATIVE,
+    CudaKernelPool,
+    add_cross_size_arena_argument,
+    cross_size_arena_candidate,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_contraction_query as contraction_query,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_ordered_batch_accumulation as ordered_batch_accumulation,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generative_compiler.tensor.native_dynamic import (
+    packed_direct_gemm as _packed_direct_gemm,
+)
+from generative_compiler.tensor.native_dynamic import (
+    size_expr as _size,
+)
 from generativeqc_compiler.cc.df_gemm import pack_df_contractions
 from generativeqc_compiler.cc.df_hoist import (
     AUXILIARY_OUTPUTS,
@@ -23,34 +51,6 @@ from generativeqc_compiler.cc.df_mixed_precision import (
     resolve_warmup_precision_schedule,
 )
 from generativeqc_compiler.cc.native_support import with_jacobi_update
-from generativeqc_compiler.tensor import Program
-from generativeqc_compiler.tensor.native_dynamic import (
-    REPRESENTATIVE,
-    CudaKernelPool,
-    add_cross_size_arena_argument,
-    cross_size_arena_candidate,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_contraction_query as contraction_query,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cpu_function as _cpu_function,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cuda_program as _cuda_program,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_ordered_batch_accumulation as ordered_batch_accumulation,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_required_function as _required_function,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    packed_direct_gemm as _packed_direct_gemm,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    size_expr as _size,
-)
 
 from tools.generate_df_ccsd_core import INPUTS as CORE_INPUTS
 

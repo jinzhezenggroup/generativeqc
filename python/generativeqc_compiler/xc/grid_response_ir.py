@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.integral.expr import AlgebraForm, Expr, Graph
 
 
@@ -23,7 +24,7 @@ class GridResponseProgram:
     identity: str
 
     def evaluate(self, **variables: typing.Any) -> typing.Any:
-        from generativeqc_compiler.common.array_graph import evaluate_array_graph
+        from generative_compiler.common.array_graph import evaluate_array_graph
 
         return evaluate_array_graph(self.graph, self.roots, variables)
 

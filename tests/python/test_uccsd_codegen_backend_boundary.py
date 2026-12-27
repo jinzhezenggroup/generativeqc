@@ -6,8 +6,8 @@ import subprocess
 from typing import TYPE_CHECKING
 
 import numpy as np
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.uccsd_equations import build_program
-from generativeqc_compiler.tensor import execute
 
 from tools import generate_uccsd_native as codegen
 

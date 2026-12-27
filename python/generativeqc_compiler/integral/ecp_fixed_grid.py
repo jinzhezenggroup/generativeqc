@@ -7,8 +7,7 @@ only fixed-measure AO bilinears and does not import integral policy.
 from __future__ import annotations
 
 import numpy as np
-
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.array_graph import evaluate_array_graph
 
 from .ecp_grid import harmonic_roots, radial_map_roots
 from .ecp_policy import (

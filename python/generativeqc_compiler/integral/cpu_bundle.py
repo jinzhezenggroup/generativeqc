@@ -10,8 +10,8 @@ import typing
 from dataclasses import dataclass
 from pathlib import Path
 
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cpu_dispatch import (
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpu_dispatch import (
     CpuDispatchDecision,
     CpuRuntimeFeatures,
     cpu_binary_target_supported,
@@ -19,14 +19,14 @@ from generativeqc_compiler.common.cpu_dispatch import (
     normalize_cpu_architecture,
     select_cpu_target,
 )
-from generativeqc_compiler.common.cpu_target import (
+from generative_compiler.common.cpu_target import (
     AVX2_FMA_TARGET,
     AVX512F_FMA_TARGET,
     GENERIC_CPU_TARGET,
     CpuTargetInfo,
 )
-from generativeqc_compiler.common.cuda_runtime import CudaArtifact
-from generativeqc_compiler.common.provenance import (
+from generative_compiler.common.cuda_runtime import CudaArtifact
+from generative_compiler.common.provenance import (
     atomic_json,
     canonical_hash,
     file_hash,

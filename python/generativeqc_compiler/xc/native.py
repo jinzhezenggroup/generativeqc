@@ -14,12 +14,12 @@ from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.provenance import canonical_hash, file_hash
 
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.native_runtime import compile_runtime
 from generativeqc_compiler.common.paths import source_hashes
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 
 from .contractions import ContractionProgram, _pack

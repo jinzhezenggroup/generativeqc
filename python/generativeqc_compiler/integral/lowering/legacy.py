@@ -20,7 +20,7 @@ from .dispatch import emit_shell_class_fused_cuda
 from .force_resident import _emit_ppps_resident_bra_rys3_force_consumer_cuda
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.common.cuda_target import CudaTargetInfo
+    from generative_compiler.common.cuda_target import CudaTargetInfo
 
 
 def emit_ppps_resident_bra_rys3_cuda(

@@ -9,9 +9,9 @@ import ctypes
 import typing
 from dataclasses import dataclass
 
-from generativeqc_compiler.common.layout import DenseLayout, SymmetricPairLayout
-from generativeqc_compiler.common.native_call import checked_native_call
-from generativeqc_compiler.common.resources import checked_bytes
+from generative_compiler.common.layout import DenseLayout, SymmetricPairLayout
+from generative_compiler.common.native_call import checked_native_call
+from generative_compiler.common.resources import checked_bytes
 
 
 @dataclass(frozen=True)

@@ -14,10 +14,10 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import Calculator, GridSpec, KsOptions
 from generativeqc._ks_snapshot import NativeKsSnapshot
 from generativeqc.basis import BasisProvenance, BasisSet, BasisShell, ElementBasis
-from generativeqc_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.dft.grid import MolecularGrid
 from generativeqc_compiler.method import resolve_method
 from generativeqc_compiler.method.spec import RangeSeparatedExchangePrimitive

@@ -11,35 +11,35 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
-from generativeqc_compiler.method.rhf_orbital_preconditioner import (
-    build_rhf_df_preconditioner,
-)
-from generativeqc_compiler.method.rhf_orbital_response import build_rhf_frame_response
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
     add_cross_size_arena_argument,
     cpu_linalg_include_guard,
     cross_size_arena_candidate,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_contraction_query as contraction_query,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_cpu_function as _cpu_function,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_cuda_program as _cuda_program,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_required_function as _required_function,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     packed_direct_gemm as _packed_direct_gemm,
 )
+from generativeqc_compiler.method.rhf_orbital_preconditioner import (
+    build_rhf_df_preconditioner,
+)
+from generativeqc_compiler.method.rhf_orbital_response import build_rhf_frame_response
 
 if typing.TYPE_CHECKING:
-    from generativeqc_compiler.tensor import Program
-    from generativeqc_compiler.tensor.native_dynamic import PackedDirectGemm
+    from generative_compiler.tensor import Program
+    from generative_compiler.tensor.native_dynamic import PackedDirectGemm
 
 STAGES = ("primal", "potential_seed", "weights", "density_direction", "orbital_action")
 

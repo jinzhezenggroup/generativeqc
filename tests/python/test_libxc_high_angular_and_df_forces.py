@@ -7,11 +7,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc import BasisProvenance, BasisSet, Calculator, ElementBasis
 from generativeqc.automatic_artifacts import read_automatic_artifact_diagnostic
 from generativeqc.basis import BasisShell
 from generativeqc.ks import AUTOMATIC_SCF_DOMAIN
-from generativeqc_compiler.common.provenance import canonical_hash
 
 if TYPE_CHECKING:
     from typing import Any

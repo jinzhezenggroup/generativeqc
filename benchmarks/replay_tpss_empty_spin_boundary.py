@@ -18,9 +18,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-from generativeqc_compiler.common.compiler_cache import run_cached_compiler
-from generativeqc_compiler.common.compiler_process import run_compiler
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.compiler_cache import run_cached_compiler
+from generative_compiler.common.compiler_process import run_compiler
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.xc.automatic_point import emit_automatic_point
 from generativeqc_compiler.xc.libxc_work import automatic_work_policy
 

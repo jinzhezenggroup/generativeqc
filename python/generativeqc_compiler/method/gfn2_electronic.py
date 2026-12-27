@@ -19,11 +19,11 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from generativeqc_compiler.tensor.ad_program import VJPProgram
-    from generativeqc_compiler.tensor.ir import Node
+    from generative_compiler.tensor.ad_program import VJPProgram
+    from generative_compiler.tensor.ir import Node
 
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,

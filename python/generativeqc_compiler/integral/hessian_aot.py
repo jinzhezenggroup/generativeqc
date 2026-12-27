@@ -12,7 +12,7 @@ from functools import cache
 from math import prod
 from typing import Any
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .ir import CoulombKernel, four_center_eri_operator
 from .ir_serialization import integral_to_payload

@@ -12,13 +12,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.compiler_cache import (
+from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,
 )
-from generativeqc_compiler.common.compiler_process import run_compiler
-from generativeqc_compiler.common.cuda_resources import parse_resources
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.compiler_process import run_compiler
+from generative_compiler.common.cuda_resources import parse_resources
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.dft.xc_point_cuda import emit_device_point_value
 from generativeqc_compiler.xc.automatic_cuda import (
     emit_automatic_cuda_descriptor,

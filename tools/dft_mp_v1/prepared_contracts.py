@@ -72,8 +72,8 @@ def check_fitted_geometry(module: ModuleType) -> None:
     until the first reset, after real native staging validation has completed.
     """
     import numpy as np
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc._ks_snapshot import _integral_source_resources
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.method import resolve_method
     from generativeqc_compiler.method.stationary_resources import (
         stationary_cuda_allocation_bytes,

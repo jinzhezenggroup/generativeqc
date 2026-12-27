@@ -12,14 +12,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.evidence import (
     block_error,
     new_evidence,
     outcome,
     write_evidence,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.resources import ResourcePlan
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.resources import ResourcePlan
 
 from tools.generativeqc_validation.publication import publish
 

@@ -12,8 +12,8 @@ from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from generativeqc_compiler.common.compiler_process import CompileResult
-from generativeqc_compiler.common.compiler_work import charge_symbolic_intern
+from generative_compiler.common.compiler_process import CompileResult
+from generative_compiler.common.compiler_work import charge_symbolic_intern
 from generativeqc_compiler.xc import bulk_aot
 
 if TYPE_CHECKING:

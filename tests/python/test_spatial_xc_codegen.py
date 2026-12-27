@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft import ExplicitGrid, NativeAO
 from generativeqc_compiler.dft.ao_cuda import emit_grid_source
 from generativeqc_compiler.dft.xc_kernel import GRID_XC_POINT_TYPE

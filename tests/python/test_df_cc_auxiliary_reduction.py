@@ -6,12 +6,12 @@ from math import prod
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, execute
 from generativeqc_compiler.cc.df_hoist import (
     HOISTED_INTERMEDIATES,
     build_df_auxiliary_reduction_programs,
 )
 from generativeqc_compiler.cc.doubles import build_ccsd_program
-from generativeqc_compiler.tensor import Program, execute
 from test_df_cc_native_solver import _case
 
 from tools.generate_df_ccsd_native import programs as old_programs

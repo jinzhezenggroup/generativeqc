@@ -6,6 +6,11 @@ import typing
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
+from generative_compiler.tensor.cuda_resident_dynamic_emit import (
+    CudaResidentDynamicBundle,
+)
+from generative_compiler.tensor.dynamic_compile import compile_dynamic_program
 from generativeqc.mlip.spec import (
     EdgeGraphInputs,
     list_mlip_frontends,
@@ -13,11 +18,6 @@ from generativeqc.mlip.spec import (
     register_mlip_frontend,
     trace_edge_mlip,
 )
-from generativeqc_compiler.tensor import execute
-from generativeqc_compiler.tensor.cuda_resident_dynamic_emit import (
-    CudaResidentDynamicBundle,
-)
-from generativeqc_compiler.tensor.dynamic_compile import compile_dynamic_program
 
 
 def test_mlip_frontend_registry_is_model_agnostic_and_supports_plugins(
@@ -283,7 +283,7 @@ def test_inline_edge_bss_and_smem_dacc_pure_array_api() -> None:
 @pytest.mark.parametrize("edge_dtype", ["float32", "float64"])
 def test_uniform_gather_and_runtime_indexed_max_cuda_and_cpu(edge_dtype: str) -> None:
     """Uniform-position gather promotion and runtime_indexed_max emit valid CPU & CUDA code."""
-    from generativeqc_compiler.tensor.cpu_resident_emit import CpuResidentBundle
+    from generative_compiler.tensor.cpu_resident_emit import CpuResidentBundle
 
     def _softmax_edge_model(g: EdgeGraphInputs) -> tuple[typing.Any, typing.Any]:
         tr: typing.Any = g.tracer

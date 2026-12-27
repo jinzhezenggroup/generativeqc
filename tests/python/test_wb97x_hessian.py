@@ -202,7 +202,7 @@ def _central_fd_from_forces(
 
 def test_wb97x_xc_point_fxc_matches_fd_and_libxc() -> None:
     """Verify WB97X continued XC energy, v_xc, and f_xc action vs FD and PySCF Libxc."""
-    from generativeqc_compiler.common.array_graph import evaluate_array_graph
+    from generative_compiler.common.array_graph import evaluate_array_graph
     from generativeqc_compiler.xc.host_range_point import (
         build_wb97x_stationary_graph,
         emit_wb97x_stationary_point,
@@ -820,8 +820,8 @@ def test_cuda_wb97x_wide_grid_hessian() -> None:
         pytest.skip("opt-in Slurm CUDA wB97X wide-grid Hessian qualification gate")
     import math
 
+    from generative_compiler.common.resources import ResourceBudget
     from generativeqc import Calculator, GridSpec, KsOptions
-    from generativeqc_compiler.common.resources import ResourceBudget
 
     # Benzene (C6H6, Bohr): 12 atoms, 114 spherical def2-SVP AOs (>96 AO wide-grid threshold).
     r_cc, r_ch = 2.63, 4.68

@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from generative_compiler.common.provenance import atomic_json
 from generativeqc import Calculator
-from generativeqc_compiler.common.provenance import atomic_json
 
 from tools.qualify_libxc_forces import GATES, _endpoint, qualify_forces
 

@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 
 import pytest
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
+from generative_compiler.tensor.native_lowering import projected_contraction_request
 from generativeqc_compiler.method.df_mo_source import build_df_mo_source_program
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
-from generativeqc_compiler.tensor.native_lowering import projected_contraction_request
 
 
 def test_projection_preserves_parent_science_and_physical_input_order() -> None:

@@ -6,15 +6,15 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.tensor.ad_program import (
+from generative_compiler.tensor.ad_program import (
     linearize,
     transpose_program,
 )
-from generativeqc_compiler.tensor.cpu import _classify_binary_einsum, emit_cpu
-from generativeqc_compiler.tensor.cuda_gemm import direct_gemm_kind, gemm_contract
-from generativeqc_compiler.tensor.gemm_lowering import match_direct_gemm
-from generativeqc_compiler.tensor.interpreter import execute
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor.cpu import _classify_binary_einsum, emit_cpu
+from generative_compiler.tensor.cuda_gemm import direct_gemm_kind, gemm_contract
+from generative_compiler.tensor.gemm_lowering import match_direct_gemm
+from generative_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.ir import (
     Node,
     add,
     einsum,
@@ -22,19 +22,19 @@ from generativeqc_compiler.tensor.ir import (
     reshape,
     transpose,
 )
-from generativeqc_compiler.tensor.native_dynamic_common import (
+from generative_compiler.tensor.native_dynamic_common import (
     packed_batched_matrix_gemm,
     packed_direct_gemm,
     packed_matrix_gemm,
 )
-from generativeqc_compiler.tensor.native_dynamic_cpu import _classify_cpu_gemm
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.runtime_aot import (
+from generative_compiler.tensor.native_dynamic_cpu import _classify_cpu_gemm
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.runtime_aot import (
     RuntimeShapeSpec,
     _packed_gemm_recipe,
     pack_gemm_contractions,
 )
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 
 def _space(name: str, size: int, kind: str = "virtual") -> IndexSpace:

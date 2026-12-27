@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import PackedLayout, Program, execute
 from generativeqc_compiler.cc.gradient_equations import (
     build_fock_small_weight_program,
     build_fock_weight_program,
@@ -18,7 +19,6 @@ from generativeqc_compiler.cc.gradient_equations import (
     build_hamiltonian_small_weight_program,
 )
 from generativeqc_compiler.cc.lambda_equations import PARAMETERS
-from generativeqc_compiler.tensor import PackedLayout, Program, execute
 
 
 def _literal(value: float) -> str:

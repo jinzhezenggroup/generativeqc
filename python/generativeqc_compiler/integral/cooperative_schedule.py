@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-from generativeqc_compiler.common.backend import TargetInfo, TargetScheduleShape
-from generativeqc_compiler.common.gpu_profitability import GpuProfitability
-from generativeqc_compiler.common.precision import (
+from generative_compiler.common.backend import TargetInfo, TargetScheduleShape
+from generative_compiler.common.gpu_profitability import GpuProfitability
+from generative_compiler.common.precision import (
     ExecutionPrecisionSchedule,
     uniform_precision_schedule,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.schedule import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.schedule import (
     ScheduleContract,
     ScheduleResources,
     ScheduleTopology,

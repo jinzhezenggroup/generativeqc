@@ -12,11 +12,12 @@ from fractions import Fraction
 from functools import cache
 from typing import TYPE_CHECKING
 
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor.cuda_inline import exact_cuda_literal
+
 from generativeqc_compiler.common.nonlocal_correlation import RVV10
 from generativeqc_compiler.common.paths import asset_path, cached_file_hash
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft._generated_native_semilocal import SEMILOCAL_FAMILIES
-from generativeqc_compiler.tensor.cuda_inline import exact_cuda_literal
 from generativeqc_compiler.xc._generated_split_hybrids import SPLIT_HYBRIDS
 from generativeqc_compiler.xc.automatic_semilocal import (
     automatic_composition_name,

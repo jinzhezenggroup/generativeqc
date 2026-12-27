@@ -20,8 +20,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.common.paths import source_hashes
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.integral.cuda import CudaEmitter
 from generativeqc_compiler.integral.df_derivatives import axis_polynomial
 from generativeqc_compiler.integral.df_rys_shell import (

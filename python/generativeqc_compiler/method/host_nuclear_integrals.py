@@ -6,14 +6,7 @@ from dataclasses import replace
 from functools import cache
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.integral.expr import Graph
-from generativeqc_compiler.method.ordered_quartet import density_incidence
-from generativeqc_compiler.method.stationary_gradient import (
-    SCF_POINT_MODEL,
-    StationaryGradientPlan,
-    StationaryMeanField,
-)
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -23,6 +16,14 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     linearize,
     transpose_program,
+)
+
+from generativeqc_compiler.integral.expr import Graph
+from generativeqc_compiler.method.ordered_quartet import density_incidence
+from generativeqc_compiler.method.stationary_gradient import (
+    SCF_POINT_MODEL,
+    StationaryGradientPlan,
+    StationaryMeanField,
 )
 
 if TYPE_CHECKING:

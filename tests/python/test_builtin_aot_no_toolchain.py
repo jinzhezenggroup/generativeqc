@@ -215,9 +215,9 @@ assert df_res.converged
 assert df_res.forces is not None and np.all(np.isfinite(df_res.forces))
 
 for forbidden in (
-    "generativeqc_compiler.common.cpp_adapter",
-    "generativeqc_compiler.common.cuda_adapter",
-    "generativeqc_compiler.common.compiler_cache",
+    "generative_compiler.common.cpp_adapter",
+    "generative_compiler.common.cuda_adapter",
+    "generative_compiler.common.compiler_cache",
 ):
     assert forbidden not in sys.modules, f"built-in execution imported {forbidden}"
 
@@ -407,9 +407,9 @@ for method in ("rhf", "pbe-rks", "pbe0-rks", "wb97m-v-rks"):
     assert np.all(np.isfinite(res.forces)), method
 
 for forbidden in (
-    "generativeqc_compiler.common.cpp_adapter",
-    "generativeqc_compiler.common.cuda_adapter",
-    "generativeqc_compiler.common.compiler_cache",
+    "generative_compiler.common.cpp_adapter",
+    "generative_compiler.common.cuda_adapter",
+    "generative_compiler.common.compiler_cache",
 ):
     assert forbidden not in sys.modules, f"CUDA built-in imported {forbidden}"
 
@@ -535,9 +535,9 @@ if {expect_cuda!r}:
         assert res.forces is not None and np.all(np.isfinite(res.forces)), method
 
 for forbidden in (
-    "generativeqc_compiler.common.cpp_adapter",
-    "generativeqc_compiler.common.cuda_adapter",
-    "generativeqc_compiler.common.compiler_cache",
+    "generative_compiler.common.cpp_adapter",
+    "generative_compiler.common.cuda_adapter",
+    "generative_compiler.common.compiler_cache",
 ):
     assert forbidden not in sys.modules, f"installed wheel imported {{forbidden}}"
 

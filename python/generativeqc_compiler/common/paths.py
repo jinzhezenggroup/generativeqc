@@ -10,7 +10,7 @@ import os
 import threading
 from pathlib import Path
 
-from .provenance import file_hash
+from generative_compiler.common.provenance import file_hash
 
 PACKAGE = Path(__file__).resolve().parents[1]
 LAYOUT_VERSION = 3

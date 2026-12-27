@@ -916,7 +916,7 @@ def worker(request: Path) -> None:
         started = time.perf_counter()
         validate_config(config)
         record["provenance_verification_wall_seconds"] = time.perf_counter() - started
-        from generativeqc_compiler.common.compiler_cache import resolve_compiler_cache
+        from generative_compiler.common.compiler_cache import resolve_compiler_cache
 
         launcher = resolve_compiler_cache()
         record["launcher"] = {

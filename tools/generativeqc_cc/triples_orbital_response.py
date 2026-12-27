@@ -14,11 +14,11 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 import numpy as np
+from generative_compiler.common.evidence import canonical_hash
 from generativeqc.response_problem import ResponseCompatibilityError
 from generativeqc.response_solver import _vector_norm, resident_vector_slots
 from generativeqc_compiler.cc.gradient_equations import build_fock_weight_program
 from generativeqc_compiler.cc.lambda_equations import PARAMETERS
-from generativeqc_compiler.common.evidence import canonical_hash
 
 from tools.generativeqc_response.implicit import (
     ImplicitSolveError,

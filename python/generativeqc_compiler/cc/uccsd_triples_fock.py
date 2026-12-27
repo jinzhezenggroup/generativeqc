@@ -12,11 +12,7 @@ from fractions import Fraction
 from math import comb
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.cc.uccsd_triples import (
-    _build_tile_program,
-    channel_shape,
-)
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -26,10 +22,16 @@ from generativeqc_compiler.tensor import (
     input_tensor,
 )
 
+from generativeqc_compiler.cc.uccsd_triples import (
+    _build_tile_program,
+    channel_shape,
+)
+
 if TYPE_CHECKING:
+    from generative_compiler.tensor import Node
+
     from generativeqc_compiler.cc.uccsd_layout import UCCSDLayout
     from generativeqc_compiler.cc.uccsd_triples import TriplesTileProgram
-    from generativeqc_compiler.tensor import Node
 
 
 def build_tile_resolvent_program(

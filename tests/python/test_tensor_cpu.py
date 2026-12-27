@@ -6,10 +6,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.native_runtime import compile_runtime_bundle
-from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.native_runtime import compile_runtime_bundle
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -36,7 +35,8 @@ from generativeqc_compiler.tensor import (
     stop_gradient,
     transpose,
 )
-from generativeqc_compiler.tensor.cpu import NativeTensorProgram, emit_cpu
+from generative_compiler.tensor.cpu import NativeTensorProgram, emit_cpu
+from generativeqc_compiler.common.paths import asset_path
 
 
 def tensor(
@@ -377,7 +377,7 @@ from generativeqc_compiler.method import resolve_method
 from generativeqc_compiler.method.stationary_gradient import (
     StationaryGradientPlan, StationaryMeanField, SCF_POINT_MODEL,
 )
-from generativeqc_compiler.tensor.cpu import emit_cpu
+from generative_compiler.tensor.cpu import emit_cpu
 from generativeqc_compiler.xc.grid_native import emit_grid_contraction
 plan = StationaryGradientPlan(resolve_method('PBE'), StationaryMeanField(SCF_POINT_MODEL))
 program = plan.integral_block('coulomb', terms=3).weights
@@ -670,7 +670,7 @@ def test_edge_cases_inline_constants_empty_dims_and_signed_zero(
     """Cover inline constants, empty dims, K=0 GEMM, and IEEE-754 signed-zero parity."""
     import subprocess
 
-    from generativeqc_compiler.tensor.ir import (
+    from generative_compiler.tensor.ir import (
         atan2,
         runtime_indexed_max,
         runtime_indexed_scatter_add,

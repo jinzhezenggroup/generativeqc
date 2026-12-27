@@ -66,6 +66,27 @@ NUMPY_PUBLIC_DTYPES = {
 NUMPY_PUBLIC_CONSTANTS = {"e", "pi", "inf", "nan"}
 
 
+def _external_compiler_root() -> Path | None:
+    """Locate the installed ``generative_compiler`` package directory, if any."""
+    spec = importlib.util.find_spec("generative_compiler")
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return Path(next(iter(spec.submodule_search_locations))).resolve()
+
+
+def _logical_source_path(path: Path, source_root: Path) -> str:
+    """Format a declaration path relative to ``source_root`` or standalone compiler."""
+    try:
+        return path.relative_to(source_root).as_posix()
+    except ValueError:
+        compiler_root = _external_compiler_root()
+        if compiler_root is not None:
+            resolved = path.resolve()
+            if resolved.is_relative_to(compiler_root):
+                return f"generativeqc_compiler/{resolved.relative_to(compiler_root).as_posix()}"
+        raise
+
+
 @dataclass(frozen=True)
 class Declaration:
     """One authoritative source declaration, independent of its public aliases."""
@@ -77,7 +98,7 @@ class Declaration:
 
     def key(self, source_root: Path) -> str:
         """Bind contract inventory to the logical source file and declaration."""
-        return f"{self.path.relative_to(source_root)}:{self.name}"
+        return f"{_logical_source_path(self.path, source_root)}:{self.name}"
 
     @property
     def docstring(self) -> str | None:
@@ -103,6 +124,16 @@ def _module_source(source_root: Path, name: str) -> Path | None:
             if not path.resolve().is_relative_to(source_root.resolve()):
                 raise ExportResolutionError(f"module source escapes root: {name!r}")
             return path
+    if (
+        name == "generative_compiler" or name.startswith("generative_compiler.")
+    ) and source_root.resolve() == PACKAGE.parent.resolve():
+        compiler_root = _external_compiler_root()
+        if compiler_root is not None:
+            parts = name.split(".")[1:]
+            ext_prefix = compiler_root.joinpath(*parts)
+            for path in (ext_prefix.with_suffix(".py"), ext_prefix / "__init__.py"):
+                if path.is_file() and path.resolve().is_relative_to(compiler_root):
+                    return path
     return None
 
 
@@ -683,7 +714,7 @@ def missing_public_docstrings(package: Path | None = None) -> tuple[str, ...]:
                     if error := _doc_error(declaration.docstring):
                         suffix = declaration.name.removeprefix(owner.name)
                         failures.append(
-                            f"{module.name}.{symbol}{suffix} -> {declaration.path.relative_to(package.parent)}: {error}"
+                            f"{module.name}.{symbol}{suffix} -> {_logical_source_path(declaration.path, package.parent)}: {error}"
                         )
             except ExportResolutionError as error:
                 failures.append(f"{module.name}.{symbol}: {error}")

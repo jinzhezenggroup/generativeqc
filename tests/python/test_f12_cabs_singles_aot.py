@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.compiler_cache import (
+from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,
 )

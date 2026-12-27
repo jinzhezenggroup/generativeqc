@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from generative_compiler.tensor import execute, transpose_program
 from generativeqc_compiler.cc.df_lambda import (
     RETAINED_PARAMETERS,
     emit_df_rccsd_core_aot_cpu,
@@ -33,7 +34,6 @@ from generativeqc_compiler.cc.uccsd_f12_residual import (
     uccsd_f12_same_spin_energy,
     uccsd_f12_same_spin_residual,
 )
-from generativeqc_compiler.tensor import execute, transpose_program
 
 
 def _asym4_oovv(arr: np.ndarray) -> np.ndarray:

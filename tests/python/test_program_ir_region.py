@@ -5,18 +5,18 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from generativeqc_compiler.common.gpu_profitability import GpuProfitability
-from generativeqc_compiler.common.liveness import EffectKind
-from generativeqc_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
-from generativeqc_compiler.common.program_region import (
+from generative_compiler.common.gpu_profitability import GpuProfitability
+from generative_compiler.common.liveness import EffectKind
+from generative_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
+from generative_compiler.common.program_region import (
     ProgramRegion,
     ProgramRegionCandidate,
     apply_program_region_candidate,
     derive_program_region,
     select_program_region_candidate,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.schedule import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.schedule import (
     ScheduleContract,
     ScheduleResources,
     ScheduleTopology,

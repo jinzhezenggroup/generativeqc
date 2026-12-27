@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,
@@ -21,9 +21,9 @@ from generativeqc_compiler.tensor import (
     optimize,
     transpose_program,
 )
-from generativeqc_compiler.tensor.cuda_gemm import gemm_contract
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
-from generativeqc_compiler.tensor.native_lowering import contraction_initializer
+from generative_compiler.tensor.cuda_gemm import gemm_contract
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
+from generative_compiler.tensor.native_lowering import contraction_initializer
 
 
 def build_df_mo_source_program(nbf: int, naux: int) -> Program:
@@ -282,7 +282,7 @@ def native_compensated_cuda_header() -> str:
     Semantic contraction counts are unchanged; expansion operations are not
     additional mathematical integral or contraction work.
     """
-    from ..common.fp64_expansion import emit_fp64_expansion
+    from generative_compiler.common.fp64_expansion import emit_fp64_expansion
 
     arithmetic = emit_fp64_expansion().replace(
         "__device__ inline", "static __device__ inline"
@@ -434,18 +434,18 @@ def _native_response_execution_header(
     path reverses that physical transpose, while descriptors retain original
     TensorIR labels and explicit compiler-owned leading-row projections.
     """
-    from generativeqc_compiler.common.lowering_contract import (
+    from generative_compiler.common.lowering_contract import (
         LoweringConstraints,
         LoweringPrecision,
         OperandLayout,
     )
-    from generativeqc_compiler.common.lowering_provider import LoweringRequest
-    from generativeqc_compiler.common.precision import (
+    from generative_compiler.common.lowering_provider import LoweringRequest
+    from generative_compiler.common.precision import (
         ExecutionPrecisionSchedule,
         PrecisionDirective,
     )
-    from generativeqc_compiler.common.provenance import canonical_hash
-    from generativeqc_compiler.tensor.native_lowering import (
+    from generative_compiler.common.provenance import canonical_hash
+    from generative_compiler.tensor.native_lowering import (
         emit_contraction_region_portfolio,
     )
 

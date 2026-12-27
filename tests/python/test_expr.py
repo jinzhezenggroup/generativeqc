@@ -770,7 +770,7 @@ def test_cbrt_primitive_ad_cse_rational_power_lowering_and_chained_fma(
     import subprocess
     from types import SimpleNamespace
 
-    from generativeqc_compiler.common.array_graph import evaluate_array_graph
+    from generative_compiler.common.array_graph import evaluate_array_graph
     from generativeqc_compiler.integral.cpu_lane import CpuLaneEmitter
     from generativeqc_compiler.integral.expr import _real_cbrt
     from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
@@ -969,7 +969,7 @@ int main() {
 
     # Verify AVX-512F prelude (strict -mavx512f -mfma without -mavx512dq) compiles
     # v_neg and v_cbrt cleanly with zero warnings.
-    from generativeqc_compiler.common.cpu_target import (
+    from generative_compiler.common.cpu_target import (
         AVX2_FMA_TARGET,
         AVX512F_FMA_TARGET,
     )

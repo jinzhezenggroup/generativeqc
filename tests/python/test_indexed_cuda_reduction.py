@@ -14,8 +14,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc_compiler.cc.occupied_triples_response import gap_vjp
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     TensorSpec,
@@ -25,22 +24,23 @@ from generativeqc_compiler.tensor import (
     multiply,
     reduce_sum,
 )
-from generativeqc_compiler.tensor.indexed_cuda_reduction import (
+from generative_compiler.tensor.indexed_cuda_reduction import (
     IndexedReductionSchedule,
     emit_indexed_reduction_cuda,
     plan_indexed_reduction,
 )
-from generativeqc_compiler.tensor.interpreter import execute
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.native_dynamic import (
     dim_expr as _dim,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_cuda_program as _cuda_program,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_required_function as _required_function,
 )
-from generativeqc_compiler.tensor.program import Program
+from generative_compiler.tensor.program import Program
+from generativeqc_compiler.cc.occupied_triples_response import gap_vjp
 
 
 def emission(schedule: IndexedReductionSchedule | None = None) -> tuple[str, str, str]:

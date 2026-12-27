@@ -8,10 +8,10 @@ from fractions import Fraction
 from hashlib import sha256
 
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.provenance import canonical_hash
 
-from generativeqc_compiler.common.arrays import immutable
 from generativeqc_compiler.common.nonlocal_correlation import NonlocalCorrelationSpec
-from generativeqc_compiler.common.provenance import canonical_hash
 
 from .ao import NativeAO, jet_indices
 from .density_bilinear_ad import density_gradient_callable, sigma_pullback_callable

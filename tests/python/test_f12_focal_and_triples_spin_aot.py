@@ -9,12 +9,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.cc.explicit_triples_spin import ExplicitTriplesSpinLayout
-from generativeqc_compiler.cc.uccsd_layout import UCCSDLayout
-from generativeqc_compiler.common.compiler_cache import (
+from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,
 )
+from generativeqc_compiler.cc.explicit_triples_spin import ExplicitTriplesSpinLayout
+from generativeqc_compiler.cc.uccsd_layout import UCCSDLayout
 from generativeqc_compiler.method.f12_focal_extrapolation import (
     emit_focal_linear_combine_aot_cpu,
     emit_focal_linear_combine_aot_cuda,

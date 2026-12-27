@@ -80,7 +80,7 @@ def _rhf_hvp_cuda_assembly(
     assembly_max_nuclear_pairs: int | None,
 ) -> RHFHVPResult:
     """Assemble frozen, nuclear and relaxation HVP terms on one CUDA owner."""
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
     from .device_assembly import CudaHVPAccumulator, compile_hvp_assembly
     from .first_order_cuda import generated_rhf_relaxation_contraction_cuda
@@ -331,7 +331,7 @@ def rhf_hvp(
     if relaxation_backend not in ("cpu", "cuda"):
         raise ValueError("relaxation_backend must be cpu or cuda")
     if relaxation_backend == "cuda":
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
         if not isinstance(relaxation_compiler, CudaCompilerAdapter):
             raise TypeError("CUDA relaxation requires an explicit CudaCompilerAdapter")

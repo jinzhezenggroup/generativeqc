@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, cast
 
-from generativeqc_compiler.common.cuda_target import (
+from generative_compiler.common.cuda_target import (
     CudaTargetInfo,
     cuda_target_info,
     normalize_cuda_architecture,

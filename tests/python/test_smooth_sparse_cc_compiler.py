@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from generative_compiler.tensor import Program, execute
 from generativeqc_compiler.cc.smooth_sparse_cc import (
     build_sparse_cc_pair_coulomb_ring_program,
     build_sparse_cc_pair_coulomb_ring_vjp_program,
@@ -23,7 +24,6 @@ from generativeqc_compiler.cc.smooth_sparse_cc import (
     emit_smooth_sparse_cc_aot_cpu,
     emit_smooth_sparse_cc_aot_cuda,
 )
-from generativeqc_compiler.tensor import Program, execute
 
 
 def _check_vjp_fd(

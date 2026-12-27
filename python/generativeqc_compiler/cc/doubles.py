@@ -10,8 +10,8 @@ from fractions import Fraction
 from itertools import product
 from string import ascii_letters
 
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.tensor import (
     Index,
     Program,
     Symmetry,

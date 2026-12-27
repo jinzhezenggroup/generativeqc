@@ -11,7 +11,7 @@ import typing
 from dataclasses import dataclass
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.arrays import immutable
 from generativeqc_compiler.xc.contractions import ExternalPointContraction
 from generativeqc_compiler.xc.grid_response import (
     partition_mixed_response,
@@ -174,7 +174,7 @@ def _validate_partition_provenance(
     point's large atomic measure must not amplify that partition roundoff into
     a false provenance failure. Actual AO integration still uses native weights.
     """
-    from generativeqc_compiler.common.array_execution import arrays as np
+    from generative_compiler.common.array_execution import arrays as np
 
     raw, actual, expected = map(np.asarray, (atomic_weights, weights, fractions))
     if (

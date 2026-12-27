@@ -14,7 +14,7 @@ import re
 import typing
 from dataclasses import dataclass, field
 
-from generativeqc_compiler.common.backend import TargetInfo
+from generative_compiler.common.backend import TargetInfo
 
 from .runtime_backend import (
     ExecutionShape,

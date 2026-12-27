@@ -33,6 +33,7 @@ jobs:
         run: >-
           uvx --with 'numpy>=1.24' --with 'tomli>=2'
           --with 'array-api-compat>=1.15.0' --with 'typing-extensions>=4.0'
+          --with 'generative-compiler'
           ty==0.0.82 check
       - name: Check new benchmark evidence against the PR base
         if: github.event_name == 'pull_request'

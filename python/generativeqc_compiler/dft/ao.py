@@ -9,10 +9,9 @@ from dataclasses import asdict
 from hashlib import sha256
 
 import numpy as np
-
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.native_call import checked_native_call
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.native_call import checked_native_call
+from generative_compiler.common.provenance import canonical_hash
 
 from .grid import checked_int, owned_atoms
 
@@ -61,7 +60,7 @@ def directional_ao_jets(
     independent of any XC functional and reuses the existing normalized native
     jet ordering; no coordinate-by-AO Jacobian is materialized.
     """
-    from generativeqc_compiler.common.array_execution import arrays as np
+    from generative_compiler.common.array_execution import arrays as np
 
     checked_int(order, "AO directional jet order", low=0, high=2)
     values = immutable(jets)

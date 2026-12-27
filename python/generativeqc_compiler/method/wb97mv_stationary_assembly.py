@@ -10,7 +10,7 @@ from __future__ import annotations
 from functools import cache
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -21,10 +21,10 @@ from generativeqc_compiler.tensor import (
     multiply,
     reduce_sum,
 )
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.optimize import prepare_for_backend
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.tensor.ir import Node
+    from generative_compiler.tensor.ir import Node
 
 
 @cache

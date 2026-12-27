@@ -9,10 +9,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.resources import ResourceBudget
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.integral.blocks import TensorLayout, WeightTile
 from generativeqc_compiler.integral.capabilities import query_integral_capability
 from generativeqc_compiler.integral.ir import four_center_eri_operator

@@ -11,6 +11,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
+from generative_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generativeqc_compiler.method.gfn2_external_point_charge_force import (
     GFN2_EXTERNAL_POINT_CHARGE_FORCE_VERSION,
     build_gfn2_external_point_charge_force_projection_program,
@@ -18,8 +20,6 @@ from generativeqc_compiler.method.gfn2_external_point_charge_force import (
     build_gfn2_external_point_charge_pair_primal,
     build_gfn2_external_point_charge_pair_vjp,
 )
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 
 def _host_device(source: str) -> str:

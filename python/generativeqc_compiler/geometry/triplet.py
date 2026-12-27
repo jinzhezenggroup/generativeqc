@@ -11,8 +11,8 @@ import typing
 from dataclasses import dataclass
 from fractions import Fraction
 
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,
@@ -29,7 +29,7 @@ from generativeqc_compiler.tensor import (
     sqrt,
     transpose_program,
 )
-from generativeqc_compiler.tensor.ir import rational
+from generative_compiler.tensor.ir import rational
 
 from .ir import GeometryIR
 

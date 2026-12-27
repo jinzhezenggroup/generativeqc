@@ -12,7 +12,8 @@ from fractions import Fraction
 from functools import cache
 from typing import Any
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.dft.native_semilocal import native_semilocal_record
 from generativeqc_compiler.geometry.d3_column import D3_COLUMN_ARRAYS, d3_column_program
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter

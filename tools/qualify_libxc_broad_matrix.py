@@ -25,7 +25,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
-from generativeqc_compiler.common.provenance import atomic_json
+from generative_compiler.common.provenance import atomic_json
 from generativeqc_compiler.xc.libxc_bulk_capabilities import (
     BulkFunctionalCapability,
     available_capabilities,

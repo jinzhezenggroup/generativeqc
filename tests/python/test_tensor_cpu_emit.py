@@ -11,8 +11,7 @@ import pytest
 
 if typing.TYPE_CHECKING:
     from pathlib import Path
-from generativeqc_compiler.mp2.equations import energy_program
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -30,8 +29,9 @@ from generativeqc_compiler.tensor import (
     sin,
     sqrt,
 )
-from generativeqc_compiler.tensor.cpu_emit import emit_cpu
-from generativeqc_compiler.tensor.ir import atan2
+from generative_compiler.tensor.cpu_emit import emit_cpu
+from generative_compiler.tensor.ir import atan2
+from generativeqc_compiler.mp2.equations import energy_program
 
 
 def _compile_and_load(

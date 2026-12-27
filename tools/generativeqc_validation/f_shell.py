@@ -17,9 +17,9 @@ from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import canonical_hash, file_hash, outcome
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import canonical_hash, file_hash, outcome
 from generativeqc_compiler.integral.batch_benchmark import parse_ptxas_resources
 from generativeqc_compiler.integral.benchmark import emit_shell_class_resource_cuda
 from generativeqc_compiler.integral.capabilities import build_capability_report

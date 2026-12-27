@@ -10,11 +10,11 @@ import numpy as np
 import pytest
 from _stationary_artifact_test_support import stationary_route
 from conftest import cuda_force_limits_query
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import _dft_gradient, _native, _stationary_cuda
 from generativeqc._snapshot_grid_cache import SnapshotGridCache
 from generativeqc.batch import PreparedBatch
 from generativeqc_compiler import dft
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.method import resolve_method
 
 

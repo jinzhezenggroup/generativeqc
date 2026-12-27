@@ -388,7 +388,7 @@ def _minao_numeric_capacity(
     eigensolver arrays, AO/primitive/center inventories and bounded through-g
     overlap scratch. This is an upper bound, not measured whole-process memory.
     """
-    from generativeqc_compiler.common.resources import byte_product, checked_bytes
+    from generative_compiler.common.resources import byte_product, checked_bytes
 
     if type(n) is not int or not 1 <= n <= 2**63 - 1:
         raise ValueError("invalid MINAO target AO topology")
@@ -506,7 +506,7 @@ def _huckel_numeric_capacity(
     eigenframe validation and both nested product temporaries. Atomic cache and
     serialized atomic integral/DIIS storage retain their separate allowances.
     """
-    from generativeqc_compiler.common.resources import byte_product, checked_bytes
+    from generative_compiler.common.resources import byte_product, checked_bytes
 
     if (
         any(
@@ -541,7 +541,7 @@ def _huckel_preparation_capacity(
     resource estimation. A runtime with a missing or rejecting query cannot
     borrow the capacity formula reserved for library-free analysis.
     """
-    from generativeqc_compiler.common.resources import checked_bytes
+    from generative_compiler.common.resources import checked_bytes
 
     if library is None:
         atomic_aos = [0] * len(atoms)
@@ -673,7 +673,7 @@ def _with_native_cpu_preliminary_resources(
         if cpu_owner:
             raise NotImplementedError(f"CPU preliminary inventory requires {symbol}")
         return None
-    from generativeqc_compiler.common.resources import (
+    from generative_compiler.common.resources import (
         ResourceEstimate,
         byte_product,
         checked_bytes,
@@ -875,7 +875,7 @@ def with_initial_guess_resources(
     if native is not None:
         return native
     if policy.kind == "huckel":
-        from generativeqc_compiler.common.resources import (
+        from generative_compiler.common.resources import (
             ResourceEstimate,
             byte_product,
             checked_bytes,
@@ -965,7 +965,7 @@ def with_initial_guess_resources(
             ),
         )
     if policy.kind == "minao":
-        from generativeqc_compiler.common.resources import ResourceEstimate
+        from generative_compiler.common.resources import ResourceEstimate
 
         items = json.loads(request.identity.topology)["items"]
         if len(items) != len(systems):
@@ -1000,7 +1000,7 @@ def with_initial_guess_resources(
             n = item["orbital"]["nbf"]
             if type(n) is not int or n <= 0:
                 raise ValueError("invalid MINAO target AO topology")
-            from generativeqc_compiler.common.resources import (
+            from generative_compiler.common.resources import (
                 byte_product,
                 checked_bytes,
             )

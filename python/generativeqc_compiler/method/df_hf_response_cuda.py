@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from generativeqc_compiler.common.layout import DenseLayout
-from generativeqc_compiler.tensor.cuda_gemm import direct_gemm_kind, gemm_contract
-from generativeqc_compiler.tensor.ir import einsum, input_tensor
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.common.layout import DenseLayout
+from generative_compiler.tensor.cuda_gemm import direct_gemm_kind, gemm_contract
+from generative_compiler.tensor.ir import einsum, input_tensor
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 from .df_hf_response_contract import (
     CONTRACT_IDENTITY,

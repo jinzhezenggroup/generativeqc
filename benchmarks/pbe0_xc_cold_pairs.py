@@ -451,8 +451,8 @@ def main() -> None:
 
 def collect(args: argparse.Namespace, output: TextIO, consumer: Any) -> None:
     """Keep campaign updates on one exclusively reserved evidence file."""
-    from generativeqc_compiler.common.evidence import canonical_hash
-    from generativeqc_compiler.common.performance import assess_comparison
+    from generative_compiler.common.evidence import canonical_hash
+    from generative_compiler.common.performance import assess_comparison
 
     reference = json.loads(args.reference.read_text(encoding="utf-8"))
     source_head = subprocess.check_output(

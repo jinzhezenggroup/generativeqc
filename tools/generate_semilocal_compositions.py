@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.method.spec import METHOD_CATALOG
 from generativeqc_compiler.xc.libxc_bulk_capabilities import available_capabilities
 from generativeqc_compiler.xc.spec import POINTWISE_BULK_COMPONENTS

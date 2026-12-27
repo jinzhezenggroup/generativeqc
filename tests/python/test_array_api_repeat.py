@@ -4,8 +4,8 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.array_api import namespace
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api import namespace
 
 
 @pytest.mark.parametrize("dtype", [np.bool_, np.float32, np.float64])
@@ -94,7 +94,7 @@ def test_repeat_derivatives(
     backend: str, count: int, axis: Any, tmp_path: Any, monkeypatch: Any
 ) -> None:
     if backend == "cpu":
-        from generativeqc_compiler.tensor import autodiff, interpreter
+        from generative_compiler.tensor import autodiff, interpreter
 
         def forbidden(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("native repeat used reference execution or AD")

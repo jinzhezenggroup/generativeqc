@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import tomllib
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.integral.factorized_host import FactorizedERIHost
 from test_factorized_second import DIRECTION, EXPONENTS, POSITIONS, reference
 
@@ -302,7 +302,7 @@ class BlockRuntime(importlib.abc.MetaPathFinder):
             raise AssertionError("compiler consumer imported " + fullname)
 sys.meta_path.insert(0, BlockRuntime())
 import numpy as np
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.common.paths import PACKAGE, asset_path, source_root
 from generativeqc_compiler.integral.factorized_host import FactorizedERIHost
 assert PACKAGE == package_root / "generativeqc_compiler"

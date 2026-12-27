@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.tensor.program import Program
+    from generative_compiler.tensor.program import Program
+from generative_compiler.tensor import execute as eval_program
 from generativeqc_compiler.cc.f12_residual import (
     f12b_geminal_back_coupling,
     fixed_pair_cc_residual,
@@ -30,7 +31,6 @@ from generativeqc_compiler.cc.smooth_local_f12 import (
     emit_smooth_local_f12_aot_cpu,
     emit_smooth_local_f12_aot_cuda,
 )
-from generativeqc_compiler.tensor import execute as eval_program
 
 
 def _eval(program: Program, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:

@@ -8,6 +8,7 @@ from itertools import product
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc.ks import KsOptions, native_ks_options, resolve_ks_options
 from generativeqc.mean_field import (
     assemble_fixed_density_exchange,
@@ -25,7 +26,6 @@ from generativeqc_compiler.method.stationary_gradient import (
     StationaryGradientPlan,
     StationaryMeanField,
 )
-from generativeqc_compiler.tensor import execute
 
 
 def _assert_full_range_exchange_contract(

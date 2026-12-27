@@ -11,7 +11,7 @@ import typing
 from itertools import product
 
 import numpy as np
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generativeqc_compiler.integral.first_directional import (
     DirectionalMatrixTerm,
     directional_identity,
@@ -194,7 +194,7 @@ def generated_rhf_relaxation_contraction_cuda(
         raise TypeError("CUDA RHF relaxation requires an explicit CudaCompilerAdapter")
     if type(component_tile) is not int or not 1 <= component_tile <= 8:
         raise ValueError("relaxation component_tile must be between one and eight")
-    from generativeqc_compiler.common.resources import checked_bytes
+    from generative_compiler.common.resources import checked_bytes
 
     checked_bytes(budget_bytes)
     storage = first_gradient_storage(state.nbf, state.nat, 3, record_capacity)

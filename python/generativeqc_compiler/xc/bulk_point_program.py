@@ -14,7 +14,8 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 
 from . import libxc_bulk

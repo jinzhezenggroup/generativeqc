@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from ..tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -21,15 +21,15 @@ from ..tensor import (
     multiply,
     transpose,
 )
-from ..tensor.ir import divide
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor.ir import divide
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,
     emit_runtime_aot_cuda,
     prepare_runtime_program,
 )
-from ..tensor.scalar_cpp import emit_scalar_cpp
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 _REP_ATOMIC = 5
 _REP_RETAINED = 3

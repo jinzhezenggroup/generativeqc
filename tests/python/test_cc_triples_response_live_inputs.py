@@ -4,9 +4,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.cc.triples_response import accumulate_tile_triples_vjp
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from test_cc_triples_response_cuda import (
     _cc_state,
     _fake_response_owner,

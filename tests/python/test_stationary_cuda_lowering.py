@@ -149,8 +149,8 @@ def test_strict_stationary_cuda_rejects_environment_overrides(
 ) -> None:
     from pathlib import Path
 
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.method import resolve_method, stationary_cuda
     from generativeqc_compiler.method.stationary_gradient import (
         SCF_POINT_MODEL,
@@ -240,7 +240,7 @@ def test_stationary_aot_loader_checks_plan_target_and_binary_identity(
 ) -> None:
     import json
 
-    from generativeqc_compiler.common.provenance import file_hash
+    from generative_compiler.common.provenance import file_hash
     from generativeqc_compiler.method import resolve_method
     from generativeqc_compiler.method.stationary_cuda import (
         load_stationary_aot_artifact,
@@ -445,7 +445,7 @@ def test_global_hybrid_stationary_aot_loader_uses_profile_plan_identity(
 ) -> None:
     import json
 
-    from generativeqc_compiler.common.provenance import file_hash
+    from generative_compiler.common.provenance import file_hash
     from generativeqc_compiler.method.stationary_cuda import (
         _qualified_aot_profile,
         load_stationary_aot_artifact,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import typing
 from dataclasses import dataclass
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .stationary_lifetime import DEVICE_RETAINED
 from .stationary_prepared import StationaryPreparedPlan

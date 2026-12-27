@@ -13,7 +13,7 @@ from importlib import metadata
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.evidence import canonical_hash, file_hash
+from generative_compiler.common.evidence import canonical_hash, file_hash
 
 from tools.generate_validation_references import molecular_data, pyscf_molecule
 from tools.generativeqc_numerics.fixtures import extra_inputs

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.xc import functional
 from generativeqc_compiler.xc.coefficients import coefficient_program
 from generativeqc_compiler.xc.native import NativeContractionProgram

@@ -119,7 +119,7 @@ def test_asarray_copy_flag_preserves_bool_real_boundary(
 def test_asarray_native_identity_keeps_detached_storage(
     dtype: Any, tmp_path: Any, monkeypatch: Any
 ) -> None:
-    from generativeqc_compiler.tensor import interpreter
+    from generative_compiler.tensor import interpreter
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("native asarray used reference execution")

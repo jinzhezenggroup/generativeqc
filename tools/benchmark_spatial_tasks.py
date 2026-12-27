@@ -55,10 +55,10 @@ def main() -> None:
     sys.path[:0] = [str(root / "python"), str(root)]
     os.environ["GENERATIVEQC_LIBRARY"] = str(args.library.resolve())
     import numpy as np
+    from generative_compiler.common.evidence import block_error, canonical_hash
+    from generative_compiler.common.provenance import file_hash, find_nvcc
     from generativeqc import Primitive, Shell
     from generativeqc.autotune import source_identity
-    from generativeqc_compiler.common.evidence import block_error, canonical_hash
-    from generativeqc_compiler.common.provenance import file_hash, find_nvcc
     from generativeqc_compiler.dft import ExplicitGrid, NativeAO
     from generativeqc_compiler.dft.features import density_features
     from generativeqc_compiler.dft.plan import plan_tiles
@@ -73,8 +73,8 @@ def main() -> None:
         raise ValueError("CPU library and source checkout identity differ")
     artifact = None
     if args.backend == "cuda":
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-        from generativeqc_compiler.common.cuda_target import cuda_target_info
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+        from generative_compiler.common.cuda_target import cuda_target_info
         from generativeqc_compiler.dft.cuda import CudaGrid, compile_cuda
 
         nvcc = args.nvcc or find_nvcc()
@@ -86,7 +86,7 @@ def main() -> None:
             CudaCompilerAdapter(nvcc, cuda_target_info(args.cuda_target)), args.cache
         )
     if not args.dense_only:
-        from generativeqc_compiler.common.resources import ResourceBudget
+        from generative_compiler.common.resources import ResourceBudget
         from generativeqc_compiler.dft.spatial import SpatialPolicy
         from generativeqc_compiler.dft.spatial_prepared import PreparedSpatialGrid
 

@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from math import prod
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.resources import (
     ResourceCandidate,
     ResourceEstimate,
     ResourceIdentity,

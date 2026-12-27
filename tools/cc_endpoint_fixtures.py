@@ -5,8 +5,8 @@ import typing
 from pathlib import Path
 
 import numpy as np
+from generative_compiler.common.evidence import canonical_hash
 from generativeqc import Atom
-from generativeqc_compiler.common.evidence import canonical_hash
 
 from tools.generativeqc_posthf import ReferenceSnapshot
 from tools.generativeqc_validation.fixtures import calculator_inputs, molecular_inputs

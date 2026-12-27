@@ -5,8 +5,8 @@ from itertools import pairwise
 from typing import Any
 
 import numpy as np
-from generativeqc_compiler.common.evidence import block_error, canonical_hash
-from generativeqc_compiler.common.performance import assess_comparison
+from generative_compiler.common.evidence import block_error, canonical_hash
+from generative_compiler.common.performance import assess_comparison
 
 
 def verify_pairs(record: dict[str, Any], reference: dict[str, Any]) -> None:

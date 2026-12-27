@@ -13,14 +13,14 @@ from time import perf_counter
 
 import numpy as np
 import pytest
-from generativeqc import Calculator, KsOptions
-from generativeqc._dft_gradient import StationaryKsState
-from generativeqc._ks_snapshot import NativeKsSnapshot
-from generativeqc_compiler.common.provenance import (
+from generative_compiler.common.provenance import (
     atomic_json,
     canonical_hash,
     file_hash,
 )
+from generativeqc import Calculator, KsOptions
+from generativeqc._dft_gradient import StationaryKsState
+from generativeqc._ks_snapshot import NativeKsSnapshot
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.dft.grid import GridSpec
 from generativeqc_compiler.method import resolve_bulk_ks

@@ -9,29 +9,29 @@ from collections import Counter
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, describe_precision, execute
+from generative_compiler.tensor.native_dynamic import (
+    arena_plan as _arena_plan,
+)
+from generative_compiler.tensor.native_dynamic import (
+    cross_size_arena_candidate,
+    validate_dynamic_precision_schedule,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_ordered_batch_accumulation as _ordered_batch_accumulation,
+)
 from generativeqc_compiler.cc.df_hoist import build_df_auxiliary_reduction_programs
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
 from generativeqc_compiler.cc.df_mixed_precision import (
     DF_CC_WARMUP_QUALIFICATION,
     auxiliary_warmup_program,
     resolve_warmup_precision_schedule,
-)
-from generativeqc_compiler.tensor import Program, describe_precision, execute
-from generativeqc_compiler.tensor.native_dynamic import (
-    arena_plan as _arena_plan,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    cross_size_arena_candidate,
-    validate_dynamic_precision_schedule,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cpu_function as _cpu_function,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cuda_program as _cuda_program,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_ordered_batch_accumulation as _ordered_batch_accumulation,
 )
 from test_df_cc_native_solver import _case, _run, _stream
 from test_df_cc_native_solver import solver_probe as _solver_probe

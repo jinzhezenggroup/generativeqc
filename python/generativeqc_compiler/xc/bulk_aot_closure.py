@@ -22,8 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.compiler_process import run_compiler
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.compiler_process import run_compiler
+from generative_compiler.common.provenance import canonical_hash, file_hash
 
 from .bulk_aot_cache import CacheClosure, CacheDependency, closure_from_probe_recipe
 

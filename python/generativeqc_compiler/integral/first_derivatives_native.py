@@ -7,7 +7,7 @@ unit cotangents use the same weighted primitive emitter as native forces.
 import typing
 from itertools import product
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .blocks import RawBlock, WeightedDerivative
 from .bounded_component import emit_bounded_component

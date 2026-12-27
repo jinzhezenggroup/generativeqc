@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import ClassVar
 
-from generativeqc_compiler.common.exact import require_fraction
+from generative_compiler.common.exact import require_fraction
+
 from generativeqc_compiler.common.nonlocal_correlation import (
     RVV10,
     NonlocalCorrelationSpec,

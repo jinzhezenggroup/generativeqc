@@ -23,8 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from generativeqc_compiler.common.cuda_target import normalize_cuda_architecture
-from generativeqc_compiler.common.evidence import file_hash
+from generative_compiler.common.cuda_target import normalize_cuda_architecture
+from generative_compiler.common.evidence import file_hash
 from generativeqc_compiler.integral.shell_class import (
     build_weighted_shell_contraction_kernel,
 )

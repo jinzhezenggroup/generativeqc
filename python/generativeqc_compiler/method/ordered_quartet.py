@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.tensor import Node, Program
+    from generative_compiler.tensor import Node, Program
 
 
 def density_incidence(program: Program, *, exchange: bool) -> Node:

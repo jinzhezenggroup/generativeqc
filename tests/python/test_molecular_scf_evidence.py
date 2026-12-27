@@ -6,7 +6,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.evidence import canonical_hash
 from generativeqc_compiler.xc.endpoint_capability import ENDPOINT_COVERAGE_SCHEMA
 from generativeqc_compiler.xc.libxc_bulk_capabilities import functional_capability
 from generativeqc_compiler.xc.molecular_scf_evidence import (

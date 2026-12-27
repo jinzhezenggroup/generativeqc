@@ -785,7 +785,7 @@ def test_constructor_failure_still_releases_handles(
 def test_supplied_force_plan_and_other_owners_survive_output_changes(
     fake_native: typing.Any,
 ) -> None:
-    from generativeqc_compiler.common.resources import plan_resources
+    from generative_compiler.common.resources import plan_resources
 
     calculator = Calculator(method="pbe-rks")
     force_plan = calculator.estimate_resources([H2], properties=FORCES)

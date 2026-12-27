@@ -11,8 +11,8 @@ import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from generative_compiler.common.array_graph import evaluate_array_graph
 
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.integral.cuda import CudaEmitter
 from generativeqc_compiler.integral.expr import Graph
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter

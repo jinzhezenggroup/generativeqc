@@ -5,13 +5,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import dot_test, execute
 from generativeqc_compiler.method import (
     Gfn2ElectronicTopology,
     build_gfn2_electronic_program,
     build_gfn2_mixed_electronic_program,
     build_gfn2_population_program,
 )
-from generativeqc_compiler.tensor import dot_test, execute
 
 
 def _h2_topology() -> Gfn2ElectronicTopology:
@@ -246,9 +246,9 @@ def test_mixed_spin_generated_sdq_adjoint_passes_dot_test() -> None:
 
 
 def test_new_population_and_mixed_graphs_lower_through_cuda() -> None:
-    from generativeqc_compiler.common.cuda_target import CUDA_TARGETS
-    from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+    from generative_compiler.common.cuda_target import CUDA_TARGETS
+    from generative_compiler.tensor.cuda_emit import emit_cuda
+    from generative_compiler.tensor.cuda_plan import plan_cuda
 
     topology = _two_h2_topology()
     population = build_gfn2_population_program(
@@ -271,11 +271,11 @@ def test_new_population_and_mixed_graphs_lower_through_cuda() -> None:
     reason="requires explicit allocated-GPU opt-in",
 )
 def test_new_population_and_mixed_graphs_execute_on_cuda(tmp_path: Path) -> None:
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.cuda_plan import plan_cuda
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
 
     nvcc = find_nvcc()
     if nvcc is None:

@@ -10,18 +10,18 @@ from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.cc.doubles import build_ccsd_program
-from generativeqc_compiler.cc.equations import amplitude_layouts
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
-from generativeqc_compiler.common.solver_region import (
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
+from generative_compiler.common.solver_region import (
     RegionCarry,
     RegionCheckpoint,
     RegionPredicate,
     SolverRegion,
 )
-from generativeqc_compiler.tensor import Program, execute
-from generativeqc_compiler.tensor.cpu import emit_cpu
+from generative_compiler.tensor import Program, execute
+from generative_compiler.tensor.cpu import emit_cpu
+from generativeqc_compiler.cc.doubles import build_ccsd_program
+from generativeqc_compiler.cc.equations import amplitude_layouts
 
 from tools.generativeqc_posthf import MOBlock, ReferenceSnapshot
 from tools.generativeqc_posthf.providers import ConventionalProvider

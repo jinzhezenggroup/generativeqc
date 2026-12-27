@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 from string import ascii_letters
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     Node,
     Program,

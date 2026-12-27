@@ -11,13 +11,13 @@ from fractions import Fraction
 from itertools import product
 from pathlib import Path
 
-from generativeqc_compiler.common.array_execution import arrays as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.array_execution import arrays as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.tensor import execute
 from generativeqc_compiler.integral.df_second_execute import DFSecondEvaluator
 from generativeqc_compiler.integral.shell_spec import cartesian_components
 from generativeqc_compiler.integral.weight_pullback import normalized_radial_primitives
 from generativeqc_compiler.method.stationary_df_second import df_second_programs
-from generativeqc_compiler.tensor import execute
 
 from .hessian_basis import HessianBasis
 

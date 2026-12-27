@@ -104,7 +104,7 @@ def directional_rhf_response(
     ):
         raise ValueError("response_device_budget_bytes must be a positive int64")
     if first_backend == "cuda":
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
         if not isinstance(first_compiler, CudaCompilerAdapter):
             raise TypeError("first_compiler must be an explicit CudaCompilerAdapter")

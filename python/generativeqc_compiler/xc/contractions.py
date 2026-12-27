@@ -9,8 +9,8 @@ import typing
 from dataclasses import dataclass
 
 import numpy as np
+from generative_compiler.common.arrays import immutable
 
-from generativeqc_compiler.common.arrays import immutable
 from generativeqc_compiler.dft.ao import directional_ao_jets, jet_indices
 from generativeqc_compiler.dft.ao_response_ad import geometry_feature_callable
 from generativeqc_compiler.dft.features import (

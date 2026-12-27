@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompileResult
+from generative_compiler.common.cuda_adapter import CudaCompileResult
 
 from tools.generativeqc_validation import f_shell
 from tools.generativeqc_validation.f_shell_cuda import emit_numerical_driver

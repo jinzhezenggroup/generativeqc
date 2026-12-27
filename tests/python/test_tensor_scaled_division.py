@@ -5,7 +5,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     AD_RULE_VERSION,
     GENERATION_VERSION,
     Index,
@@ -309,11 +309,11 @@ def test_scaled_division_on_allocated_cuda(
 
     if os.environ.get("GENERATIVEQC_TENSOR_CUDA_TEST") != "1":
         pytest.skip("requires explicit allocated-GPU opt-in")
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 
     nvcc = find_nvcc()
     assert nvcc is not None
@@ -378,9 +378,9 @@ def test_scaled_division_on_allocated_cuda(
 
 
 def test_scaled_cuda_source_contract_without_runtime_or_device() -> None:
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-    from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_emit import emit_cuda
+    from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 
     program = linearize(_program(np.float64), ["x", "y"]).program
     for fuse in (False, True):

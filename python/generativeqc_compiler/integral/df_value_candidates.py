@@ -9,7 +9,8 @@ Higher classes always retain the existing exact generic evaluator.
 import typing
 from itertools import product
 
-from ..common.cuda_target import compute_capability_from_architecture
+from generative_compiler.common.cuda_target import compute_capability_from_architecture
+
 from .cuda import CudaEmitter
 from .df_derivatives_cuda import emit_df_geometry_cuda
 from .df_values import (

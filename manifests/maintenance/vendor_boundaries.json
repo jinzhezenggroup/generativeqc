@@ -23,40 +23,6 @@
         "cublasDaxpy": 1
       }
     },
-    "python/generativeqc_compiler/tensor/cuda_emit.py": {
-      "classification": "provider",
-      "contract": "python/generativeqc_compiler/tensor/ir.py",
-      "reason": "TensorIR CUDA provider templates own dense primitives, admitted reductions and provider provenance; scientific generators consume semantic operations.",
-      "references": {
-        "cub::BLOCK_REDUCE_WARP_REDUCTIONS": 1,
-        "cub::BlockReduce": 1,
-        "cublasGetProperty": 3,
-        "cublasSetMathMode": 1
-      }
-    },
-    "python/generativeqc_compiler/tensor/cuda_resident_dynamic_emit.py": {
-      "classification": "provider",
-      "contract": "python/generativeqc_compiler/tensor/ir.py",
-      "reason": "Dynamic-extent TensorIR AOT CUDA provider lowers large symbolic-row contractions via an owned cuBLAS handle and stream; scientific DFT/MLIP frontends consume backend-neutral TensorIR operations.",
-      "references": {
-        "cublasCreate": 1,
-        "cublasDestroy": 1,
-        "cublasGemmEx": 2,
-        "cublasGemmStridedBatchedEx": 4,
-        "cublasSetStream": 1
-      }
-    },
-    "python/generativeqc_compiler/tensor/runtime_aot.py": {
-      "classification": "provider",
-      "contract": "python/generativeqc_compiler/tensor/ir.py",
-      "reason": "Generalized runtime-shape TensorIR AOT CUDA provider lowers binary GEMM and strided-batched GEMM contractions via a caller-owned cuBLAS handle and stream; scientific F12/CC/MP2 generators consume backend-neutral TensorIR operations.",
-      "references": {
-        "cublasDgemm": 1,
-        "cublasDgemmStridedBatched": 1,
-        "cublasGetPointerMode": 1,
-        "cublasGetStream": 1
-      }
-    },
     "src/runtime/nvidia_host_api/generativeqc_nvidia_host_api.h": {
       "classification": "runtime_abi",
       "contract": "#933",

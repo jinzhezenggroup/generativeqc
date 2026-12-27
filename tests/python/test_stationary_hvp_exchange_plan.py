@@ -5,6 +5,7 @@ from itertools import product
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, execute
 from generativeqc_compiler.method import (
     MethodSpec,
     StationaryHVPPlan,
@@ -16,7 +17,6 @@ from generativeqc_compiler.method.stationary_gradient import (
     SCF_POINT_MODEL,
     StationaryGradientPlan,
 )
-from generativeqc_compiler.tensor import Program, execute
 
 
 @pytest.mark.parametrize(

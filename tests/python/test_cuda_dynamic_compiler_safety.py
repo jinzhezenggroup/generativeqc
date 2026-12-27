@@ -7,7 +7,7 @@ import numpy as np
 
 def test_csr_edge_slotted_scalar_fold_keeps_red4_convergent() -> None:
     """Slotted scalar-only fold with C0 % EDGE_W != 0 must not branch around red4()."""
-    from generativeqc_compiler.tensor.cuda_dynamic_edge_fusion import (
+    from generative_compiler.tensor.cuda_dynamic_edge_fusion import (
         FactorizedCsrEdgeMatch,
         emit_factorized_csr_edge_kernels,
     )
@@ -60,14 +60,14 @@ def test_csr_edge_slotted_scalar_fold_keeps_red4_convergent() -> None:
 
 def test_direct_swap_fp16_gemm_sizes_dynamic_fp16_scratch() -> None:
     """direct-swap-* FP16 GEMMs must size fp16_scratch by the dynamic row extent M_g."""
-    from generativeqc_compiler.tensor import (
+    from generative_compiler.tensor import (
         Index,
         IndexSpace,
         Program,
         TensorSpec,
         compile_dynamic_program,
     )
-    from generativeqc_compiler.tensor import ir as tensor_ir
+    from generative_compiler.tensor import ir as tensor_ir
 
     n_ax = Index("n", IndexSpace("atoms", "batch", 8))
     k_ax = Index("k", IndexSpace("in", "batch", 256))
@@ -104,8 +104,8 @@ def test_direct_swap_fp16_gemm_sizes_dynamic_fp16_scratch() -> None:
 
 def test_smem_inlined_transpose_read_emits_syncwarp() -> None:
     """A step writing directly to HBM while reading an SMEM-inlined transpose must sync."""
+    from generative_compiler.tensor import Program, compile_dynamic_program
     from generativeqc.mlip.array_api_trace import ArrayApiTracer
-    from generativeqc_compiler.tensor import Program, compile_dynamic_program
 
     tr = ArrayApiTracer(weight_min_elements=1)
     x = tr.register_input("x", (8, 4, 4), dtype="float32")
@@ -143,8 +143,8 @@ def test_smem_inlined_transpose_read_emits_syncwarp() -> None:
 def test_cross_region_remat_blocks_gemm_beta1_clobber() -> None:
     """Pass 3b-ii rematerialization must register external reads in all_consumers
     so Pass 3e gemm_beta1_alias cannot overwrite a still-live dynamic tensor."""
+    from generative_compiler.tensor import Program, compile_dynamic_program
     from generativeqc.mlip.array_api_trace import ArrayApiTracer
-    from generativeqc_compiler.tensor import Program, compile_dynamic_program
 
     tr = ArrayApiTracer(weight_min_elements=1)
     x = tr.register_input("x", (8, 128), dtype="float32")
@@ -191,7 +191,7 @@ def test_cross_region_remat_blocks_gemm_beta1_clobber() -> None:
 
 def test_csr_edge_fp16_uint4_dual_channel_and_fallback() -> None:
     """Verify FP16 spline channel packing emits 128-bit uint4 pairs + kActP==0 fallback."""
-    from generativeqc_compiler.tensor.cuda_dynamic_edge_fusion import (
+    from generative_compiler.tensor.cuda_dynamic_edge_fusion import (
         FactorizedCsrEdgeMatch,
         emit_factorized_csr_edge_kernels,
     )
@@ -241,8 +241,8 @@ def test_csr_edge_fp16_uint4_dual_channel_and_fallback() -> None:
 
 def test_sparse_static_einsum_and_fp16_fast_mlp_codegen() -> None:
     """Verify sparse constexpr CSR einsum lowering and fp16_fast / BM=80 MLP emission."""
+    from generative_compiler.tensor import Program, compile_dynamic_program
     from generativeqc.mlip.array_api_trace import ArrayApiTracer
-    from generativeqc_compiler.tensor import Program, compile_dynamic_program
 
     # 1. Sparse static matrix contraction (e.g. Clebsch-Gordan / Wigner-3j tensor)
     #    inside a NodeLocal SMEM region must emit constexpr sp_ptr/sp_r/sp_v tables.

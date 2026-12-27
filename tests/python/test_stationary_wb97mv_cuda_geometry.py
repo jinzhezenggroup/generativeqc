@@ -37,9 +37,9 @@ def test_cuda_b97m_geometry_matches_independent_energy_differences(
     if libxc.__version__ != "7.0.0":
         pytest.skip("independent oracle is pinned to Libxc 7.0.0")
     import cupy as cp
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc._stationary_cuda import _CudaSources
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.dft import NativeAO
     from generativeqc_compiler.dft.cuda import CudaGrid
     from generativeqc_compiler.dft.cuda import compile_cuda as compile_grid

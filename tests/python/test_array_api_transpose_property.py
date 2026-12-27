@@ -84,7 +84,7 @@ def test_T_values_and_derivatives(
     backend: str, tmp_path: Any, monkeypatch: Any
 ) -> None:
     if backend == "cpu":
-        from generativeqc_compiler.tensor import autodiff, interpreter
+        from generative_compiler.tensor import autodiff, interpreter
 
         def forbidden(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("native transpose used reference execution or AD")

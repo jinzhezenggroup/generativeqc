@@ -12,6 +12,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generativeqc_compiler.method.gfn2_aes2 import (
     DIPOLE_NAMES,
     FIRST_DIPOLE_NAMES,
@@ -33,7 +34,6 @@ from generativeqc_compiler.method.gfn2_aes2 import (
     build_gfn2_aes2_radius_from_fraction_program,
 )
 from generativeqc_compiler.method.gfn2_aes2_schedule import emit_gfn2_aes2_schedule
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 
 def _inputs(program: typing.Any) -> tuple[str, ...]:

@@ -3,11 +3,11 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from generativeqc_compiler.common.compiler_work import (
+from generative_compiler.common.compiler_work import (
     CompilerWorkLimit,
     compiler_work_budget,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.integral.capabilities import (
     _check_recurrence,
     build_capability_report,

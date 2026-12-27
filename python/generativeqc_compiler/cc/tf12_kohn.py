@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from ..tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -29,7 +29,7 @@ from ..tensor import (
     reduce_sum,
     transpose,
 )
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,

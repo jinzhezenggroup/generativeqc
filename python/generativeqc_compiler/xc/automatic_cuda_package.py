@@ -13,8 +13,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Literal
 
+from generative_compiler.common.provenance import canonical_hash, file_hash
+
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
 from generativeqc_compiler.dft.xc_point_cuda import (
     emit_automatic_point_kernel,
     emit_device_point_value,

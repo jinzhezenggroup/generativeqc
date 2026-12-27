@@ -195,8 +195,8 @@ def test_tile_tensorir_program_roundtrip(
     o: typing.Any, v: typing.Any, seed: typing.Any
 ) -> None:
     """The tile TensorIR program produces the same output after JSON roundtrip."""
-    from generativeqc_compiler.tensor import Program
-    from generativeqc_compiler.tensor import execute as tensor_execute
+    from generative_compiler.tensor import Program
+    from generative_compiler.tensor import execute as tensor_execute
 
     arrays = _random_case(o, v, seed)
     for chunk in ((0, v), (0, v // 2 + 1) if v > 1 else (0, v)):
@@ -213,7 +213,7 @@ def test_tile_tensorir_vs_cpu_reference(
     o: typing.Any, v: typing.Any, seed: typing.Any
 ) -> None:
     """Tile TensorIR matches the CPU tile reference to < 1e-11."""
-    from generativeqc_compiler.tensor import execute as tensor_execute
+    from generative_compiler.tensor import execute as tensor_execute
 
     arrays = _random_case(o, v, seed)
     for chunk_size in [1, 2, v]:
@@ -230,7 +230,7 @@ def test_tile_tensorir_vs_cpu_reference(
 
 def test_partial_tile_tensorir_bounds_labels_but_keeps_full_f_axis() -> None:
     """Partial-tile specs retain full summation axes and bounded label axes."""
-    from generativeqc_compiler.tensor import execute as tensor_execute
+    from generative_compiler.tensor import execute as tensor_execute
 
     o, v = 2, 4
     arrays = _random_case(o, v, 208)
@@ -251,7 +251,7 @@ def test_tile_tensorir_is_differentiable(
     o: typing.Any, v: typing.Any, seed: typing.Any
 ) -> None:
     """The tile TensorIR program passes the adjoint dot test."""
-    from generativeqc_compiler.tensor import dot_test
+    from generative_compiler.tensor import dot_test
 
     arrays = _random_case(o, v, seed)
     feeds = {n: a for n, a in zip(INPUT_NAMES, arrays, strict=True)}
@@ -273,7 +273,7 @@ def test_tile_tensorir_is_differentiable(
 def test_runtime_indexed_tile_program_reuses_one_graph_and_matches_reference(
     o: typing.Any, v: typing.Any, seed: typing.Any, chunk: typing.Any
 ) -> None:
-    from generativeqc_compiler.tensor import execute as tensor_execute
+    from generative_compiler.tensor import execute as tensor_execute
 
     arrays = dict(zip(INPUT_NAMES, _random_case(o, v, seed), strict=True))
     tiles = tuple(TriplesTileEnumerator(o, v, vir_chunk_size=chunk))
@@ -334,8 +334,8 @@ def test_runtime_indexed_graph_size_does_not_scale_with_virtual_triple_count() -
 def test_runtime_indexed_streaming_schedule_bounds_high_rank_intermediates(
     nocc: int, nvir: int, capacity: int
 ) -> None:
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_plan import (
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_plan import (
         TensorSchedule,
         estimated_cuda_launches,
         plan_cuda,
@@ -393,9 +393,9 @@ def test_runtime_indexed_streaming_schedule_bounds_high_rank_intermediates(
 
 
 def test_streamed_generated_reduction_costs_virtual_recomputation() -> None:
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
-    from generativeqc_compiler.tensor.cuda_search import estimate_schedule
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+    from generative_compiler.tensor.cuda_search import estimate_schedule
 
     program = build_runtime_tile_triples_program(2, 3, capacity=6)
     target = cuda_target_info("sm_120")

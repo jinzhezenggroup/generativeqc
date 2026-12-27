@@ -16,7 +16,7 @@ import os
 import typing
 from dataclasses import asdict, dataclass, replace
 
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     MAX_BYTES,
     ResourceBudget,
     ResourceCandidate,

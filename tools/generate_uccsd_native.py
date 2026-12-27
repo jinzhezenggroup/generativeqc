@@ -21,6 +21,32 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.tensor import Program, prepare_for_backend, transpose_program
+from generative_compiler.tensor.native_dynamic import (
+    CudaKernelPool,
+    cpu_linalg_include_guard,
+    emit_work_query,
+)
+from generative_compiler.tensor.native_dynamic import (
+    dim_expr as _dim,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generative_compiler.tensor.native_dynamic import (
+    scaled_bilinear_cpp as _scaled_bilinear_cpp,
+)
+from generative_compiler.tensor.native_dynamic import (
+    size_expr as _size,
+)
+from generative_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
 from generativeqc_compiler.cc.uccsd_equations import build_program
 from generativeqc_compiler.cc.uccsd_hamiltonian import (
     build_hamiltonian_cotangent_program,
@@ -34,33 +60,7 @@ from generativeqc_compiler.cc.uccsd_triples_fock import (
     build_axis_moment_program,
     build_tile_resolvent_program,
 )
-from generativeqc_compiler.common.evidence import canonical_hash
 from generativeqc_compiler.mp2.equations import unrestricted_energy_program
-from generativeqc_compiler.tensor import Program, prepare_for_backend, transpose_program
-from generativeqc_compiler.tensor.native_dynamic import (
-    CudaKernelPool,
-    cpu_linalg_include_guard,
-    emit_work_query,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    dim_expr as _dim,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cpu_function as _cpu_function,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cuda_program as _cuda_program,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_required_function as _required_function,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    scaled_bilinear_cpp as _scaled_bilinear_cpp,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    size_expr as _size,
-)
-from generativeqc_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
 
 DIMENSIONS = ("oa", "ob", "va", "vb")
 PARAMETERS = ",".join(f"std::size_t {name}" for name in DIMENSIONS)

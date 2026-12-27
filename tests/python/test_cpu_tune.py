@@ -6,12 +6,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cpu_dispatch import (
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpu_dispatch import (
     cpu_target_supported,
     detect_cpu_features,
 )
-from generativeqc_compiler.common.cpu_target import (
+from generative_compiler.common.cpu_target import (
     AVX2_FMA_TARGET,
     GENERIC_CPU_TARGET,
 )

@@ -7,8 +7,8 @@ from types import CodeType, FunctionType, SimpleNamespace
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import _stationary_cuda as runtime
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.method.stationary_resources import (
     plan_stationary_cuda_grid_schedule,
     plan_stationary_cuda_grid_work,

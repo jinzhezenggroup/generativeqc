@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 import numpy as np
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc.response_problem import ResponseCompatibilityError
 from generativeqc.response_solver import _vector_norm
 from generativeqc_compiler.cc.triples import _check_denominators, _validate
@@ -31,7 +32,6 @@ from generativeqc_compiler.cc.triples_tiles import (
     TriplesTileEnumerator,
     _tile_input_feeds,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
 
 from tools.generativeqc_response.implicit import (
     ImplicitSolveError,
@@ -106,9 +106,9 @@ class CudaTriplesResponseTiles:
         compiler: typing.Any,
         cache: typing.Any,
     ) -> None:
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-        from generativeqc_compiler.tensor.cuda_plan import plan_cuda
-        from generativeqc_compiler.tensor.cuda_resident import (
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+        from generative_compiler.tensor.cuda_plan import plan_cuda
+        from generative_compiler.tensor.cuda_resident import (
             PreparedResident,
             compile_resident,
         )

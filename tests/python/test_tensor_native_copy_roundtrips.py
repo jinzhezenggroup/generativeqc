@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from _cc_owner_test_support import write_df_cpu_headers
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,
@@ -23,8 +23,8 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     multiply,
 )
-from generativeqc_compiler.tensor import native_dynamic as native
-from generativeqc_compiler.tensor.native_arena import (
+from generative_compiler.tensor import native_dynamic as native
+from generative_compiler.tensor.native_arena import (
     NativeCopyRoundTrips,
     analyze_native_copy_roundtrips,
     plan_symbolic_arena,

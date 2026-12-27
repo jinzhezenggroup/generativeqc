@@ -9,7 +9,7 @@ import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.common.evidence import new_evidence
+from generative_compiler.common.evidence import new_evidence
 
 from tools import compact_evidence_publications as compact
 from tools.generativeqc_validation.publication import validate_publication

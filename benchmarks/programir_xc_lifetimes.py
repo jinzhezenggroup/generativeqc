@@ -17,8 +17,8 @@ from pathlib import Path
 from time import perf_counter
 
 import numpy as np
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.dft.fixtures import basis_arguments
 from generativeqc_compiler.xc import functional

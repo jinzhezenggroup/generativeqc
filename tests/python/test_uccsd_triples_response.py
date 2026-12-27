@@ -525,8 +525,8 @@ def test_empty_response_domains_publish_exact_zero(nmo: int, oa: int, ob: int) -
 def test_real_cuda_all_source_derivatives_against_independent_triangular_oracle(
     channel: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
 
     from tools.generativeqc_cc.native_tensor_cuda import CudaCCTensorExecutor
 
@@ -561,8 +561,8 @@ def test_real_cuda_all_source_derivatives_against_independent_triangular_oracle(
 def test_complete_cuda_response_has_no_cpu_equation_fallback(
     atom: str, spin: int, broken: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
 
     from tools.generativeqc_cc.native_tensor_cuda import CudaCCTensorExecutor
     from tools.generativeqc_posthf.cuda import compile_cuda

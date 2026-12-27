@@ -8,8 +8,8 @@ used to project that energy into equal-and-opposite Cartesian forces.
 
 from __future__ import annotations
 
-from generativeqc_compiler.tensor.ad_program import VJPProgram, transpose_program
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor.ad_program import VJPProgram, transpose_program
+from generative_compiler.tensor.ir import (
     Node,
     add,
     constant,
@@ -18,8 +18,8 @@ from generativeqc_compiler.tensor.ir import (
     multiply,
     sqrt,
 )
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
 
 from .radial_kernel_ad import cached_radial_weight
 

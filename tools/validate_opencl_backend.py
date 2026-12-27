@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import numpy as np
-from generativeqc_compiler.common.evidence import block_error, canonical_hash
+from generative_compiler.common.evidence import block_error, canonical_hash
 from generativeqc_compiler.integral.artifact_cache import LocalArtifactCache
 from generativeqc_compiler.integral.cache import integral_cache_key
 from generativeqc_compiler.integral.df_values import (

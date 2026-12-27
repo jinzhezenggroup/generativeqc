@@ -18,18 +18,20 @@ from itertools import permutations
 from pathlib import Path
 from time import perf_counter
 
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_runtime import CudaArtifact
-from generativeqc_compiler.common.native_runtime import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_runtime import CudaArtifact
+from generative_compiler.common.native_runtime import (
     compile_cuda_object,
     link_cuda_objects,
     replay_cuda_object,
     replay_linked_cuda_runtime,
 )
+from generative_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.semantic_source_cache import cached_sources
+from generative_compiler.common.source_cache import cache_source
+from generative_compiler.tensor.cuda_inline import exact_cuda_literal
+
 from generativeqc_compiler.common.paths import asset_path, source_hashes
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
-from generativeqc_compiler.common.semantic_source_cache import cached_sources
-from generativeqc_compiler.common.source_cache import cache_source
 from generativeqc_compiler.method.stationary_resources import (
     BECKE_COOPERATIVE_CONTROL_BYTES,
     BECKE_COOPERATIVE_THREADS,
@@ -39,7 +41,6 @@ from generativeqc_compiler.method.stationary_resources import (
     GEOMETRY_MAX_SCRATCH_BYTES,
     GEOMETRY_THREADS,
 )
-from generativeqc_compiler.tensor.cuda_inline import exact_cuda_literal
 from generativeqc_compiler.xc.automatic_semilocal import (
     automatic_functional_name,
     automatic_registry_entries,

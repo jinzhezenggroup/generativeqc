@@ -12,13 +12,7 @@ import math
 import typing
 from fractions import Fraction
 
-from generativeqc_compiler.common.nonlocal_correlation import (
-    NONLOCAL_CORRELATION_VERSION,
-    RVV10,
-    VV10,
-    UnsupportedNonlocalCorrelation,
-)
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor.ir import (
     add,
     constant,
     divide,
@@ -26,8 +20,15 @@ from generativeqc_compiler.tensor.ir import (
     multiply,
     power,
 )
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
+
+from generativeqc_compiler.common.nonlocal_correlation import (
+    NONLOCAL_CORRELATION_VERSION,
+    RVV10,
+    VV10,
+    UnsupportedNonlocalCorrelation,
+)
 
 from .nonlocal_pair_ad import (
     local_scale_primal_cpp,

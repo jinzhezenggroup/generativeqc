@@ -17,8 +17,9 @@ from fractions import Fraction
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from generative_compiler.common.provenance import canonical_hash, file_hash
+
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
 from generativeqc_compiler.integral.expr import Expr, Graph
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 

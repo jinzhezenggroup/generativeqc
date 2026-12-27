@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.xc.bulk_aot import SourceVariant
 from generativeqc_compiler.xc.bulk_point_program import SemilocalPointBinding
 

@@ -10,11 +10,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.dft.cuda import CudaGrid, DeviceGridTask, GridTaskView
-from generativeqc_compiler.dft.indexed_layout import AoGridBlockLayout
-from generativeqc_compiler.method.indexed_grid import AoGridBlockProgram
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexedTensorLayout,
     IndexSpace,
@@ -29,8 +26,11 @@ from generativeqc_compiler.tensor import (
     runtime_cartesian_select,
     transpose_program,
 )
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_plan import plan_cuda
+from generativeqc_compiler.dft.cuda import CudaGrid, DeviceGridTask, GridTaskView
+from generativeqc_compiler.dft.indexed_layout import AoGridBlockLayout
+from generativeqc_compiler.method.indexed_grid import AoGridBlockProgram
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -407,13 +407,13 @@ def test_cartesian_cuda_replays_maps_and_recovers_bounds(
     tmp_path: Path, consumer: str
 ) -> None:
     """Qualify generated and resident backends against independent local math."""
-    from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.cuda_resident import (
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.cuda_resident import (
         PreparedResident,
         compile_resident,
     )
+    from generativeqc.profiles import find_nvcc
 
     assert os.environ.get("SLURM_JOB_ID"), (
         "GPU execution must retain its Slurm allocation"

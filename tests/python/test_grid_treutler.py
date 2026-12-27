@@ -6,9 +6,9 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc import Atom
 from generativeqc.ks import KsOptions, resolve_ks_options
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.dft.grid import (
     GridPolicy,
     GridSpec,

@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.geometry.gfn1 import (
     GFN1_HALOGEN_PARAMETER_IDENTITY,
     Gfn1HalogenGeometryProgram,
@@ -19,11 +20,11 @@ from .xtb import GFN1_PARAMETER_SET, XtbMethodIR, XtbPrimitive, resolve_xtb_meth
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from generative_compiler.tensor import Program
     from numpy.typing import ArrayLike
 
     from generativeqc_compiler.geometry.ir import GeometryIR
     from generativeqc_compiler.geometry.triplet import TripletTopology
-    from generativeqc_compiler.tensor import Program
 
 
 GFN1_HALOGEN_METHOD_VERSION = "gfn1-halogen-method-ir-v1"

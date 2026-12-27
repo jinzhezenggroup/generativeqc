@@ -8,24 +8,24 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.method.gfn2_density_lowering import (
-    emit_gfn2_density_contract,
-)
-from generativeqc_compiler.tensor.ir import add, einsum, input_tensor, multiply
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.scf import (
+from generative_compiler.tensor.ir import add, einsum, input_tensor, multiply
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.scf import (
     density_program,
     weighted_density_input_specs,
     weighted_density_program,
 )
-from generativeqc_compiler.tensor.weighted_gram import (
+from generative_compiler.tensor.weighted_gram import (
     canonical_regions,
     recognize_weighted_gram,
     require_pair,
     retained_candidate,
     scalar_programs,
 )
-from generativeqc_compiler.tensor.weighted_gram_emit import emit_occupied
+from generative_compiler.tensor.weighted_gram_emit import emit_occupied
+from generativeqc_compiler.method.gfn2_density_lowering import (
+    emit_gfn2_density_contract,
+)
 
 from tools.generate_gfn2_electronic_cuda import cuda_header
 
@@ -53,7 +53,7 @@ def _mutation(case: str, weighted: bool) -> Program:
         else c
     )
     if case == "cross-domain":
-        from generativeqc_compiler.tensor.types import Index, IndexSpace
+        from generative_compiler.tensor.types import Index, IndexSpace
 
         b, s, p, i = specs["coefficients"].indices
         other = replace(
@@ -105,7 +105,7 @@ def test_wrong_pair_and_wrong_physical_schedule_fail_closed() -> None:
 
 
 def test_candidate_selection_drives_emission(monkeypatch: pytest.MonkeyPatch) -> None:
-    from generativeqc_compiler.tensor import weighted_gram_emit as emitter
+    from generative_compiler.tensor import weighted_gram_emit as emitter
 
     plain, weighted = canonical_regions("cpu")
     selected = retained_candidate(plain, "occupied-cpu")
@@ -201,7 +201,7 @@ def test_generated_paired_loop_against_independent_order_and_math_oracles(
 def test_native_executor_consumes_the_selected_candidate_type(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc_compiler.tensor import weighted_gram_emit as emitter
+    from generative_compiler.tensor import weighted_gram_emit as emitter
 
     generated = emitter.emit_native_header()
     native = (ROOT / "src/tensor/weighted_gram.hpp").read_text()
@@ -227,7 +227,7 @@ def test_native_executor_consumes_the_selected_candidate_type(
 def test_occupied_cuda_candidate_describes_full_square_eigenframes(
     weighted: bool,
 ) -> None:
-    from generativeqc_compiler.tensor import scf_cuda
+    from generative_compiler.tensor import scf_cuda
 
     # Inspect the actual production binding, not a separate square fixture.
     region = scf_cuda._region(weighted)

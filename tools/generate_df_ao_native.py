@@ -10,26 +10,26 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
-from generativeqc_compiler.method.df_ao_source import (
-    factor_block_program,
-    factor_programs,
-)
-from generativeqc_compiler.tensor import prepare_for_backend
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor import prepare_for_backend
+from generative_compiler.tensor.native_dynamic import (
     CudaKernelPool,
     cpu_linalg_include_guard,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_cpu_function as _cpu_function,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_cuda_program as _cuda_program,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_required_function as _required_function,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_work_query as _work,
+)
+from generativeqc_compiler.method.df_ao_source import (
+    factor_block_program,
+    factor_programs,
 )
 
 

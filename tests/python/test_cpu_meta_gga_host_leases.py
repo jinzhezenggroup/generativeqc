@@ -17,9 +17,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import Calculator, GridSpec, KsOptions
 from generativeqc.host_resources import HostResources
-from generativeqc_compiler.common.resources import ResourceBudget
 
 H2O = [
     ("O", (0.0, 0.0, 0.0)),

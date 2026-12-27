@@ -9,7 +9,8 @@ Higher angular classes retain their strict common Rys/polynomial lowering.
 from fractions import Fraction
 from itertools import product
 
-from ..common.fp64_expansion import emit_fp64_expansion
+from generative_compiler.common.fp64_expansion import emit_fp64_expansion
+
 from .cuda import CudaEmitter
 from .df_derivatives_cuda import emit_df_boys_cuda, emit_df_geometry_cuda
 from .df_values import build_df_component_kernel, build_df_value_ir

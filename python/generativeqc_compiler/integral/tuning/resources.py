@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.cuda_cost_model import static_cuda_cost
-from generativeqc_compiler.common.gpu_profitability import GpuProfitability
+from generative_compiler.common.cuda_cost_model import static_cuda_cost
+from generative_compiler.common.gpu_profitability import GpuProfitability
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.common.cuda_target import (
+    from generative_compiler.common.cuda_target import (
         CudaTargetInfo,
     )
 

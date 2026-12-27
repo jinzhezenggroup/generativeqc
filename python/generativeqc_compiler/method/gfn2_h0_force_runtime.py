@@ -8,8 +8,8 @@ arithmetic so value and force endpoints share the same mathematical owner.
 
 from __future__ import annotations
 
-from generativeqc_compiler.tensor.ad_program import _rebuild, transpose_program
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor.ad_program import _rebuild, transpose_program
+from generative_compiler.tensor.ir import (
     Node,
     add,
     constant,
@@ -18,8 +18,8 @@ from generativeqc_compiler.tensor.ir import (
     multiply,
     sqrt,
 )
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
 
 GFN2_H0_FORCE_RUNTIME_VERSION = "gfn2-h0-force-runtime-ir-v1"
 

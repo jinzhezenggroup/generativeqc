@@ -11,12 +11,12 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.cosx_derivative_runtime import (
     build_cosx_esp_derivative_update_program,
     build_cosx_molecular_ao_update_program,
     build_cosx_point_gradient_update_program,
 )
-from generativeqc_compiler.tensor import execute
 
 
 @pytest.fixture(scope="module", params=("interpreter", "cuda"))

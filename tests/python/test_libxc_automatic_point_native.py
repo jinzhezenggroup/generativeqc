@@ -16,13 +16,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.compiler_cache import (
+from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,
 )
-from generativeqc_compiler.common.compiler_process import run_compiler
-from generativeqc_compiler.common.cuda_resources import parse_resources
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.compiler_process import run_compiler
+from generative_compiler.common.cuda_resources import parse_resources
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.dft.ao_cuda import emit_native_xc_contraction_kernels
 from generativeqc_compiler.xc.automatic_point import (
     AutomaticPointSource,

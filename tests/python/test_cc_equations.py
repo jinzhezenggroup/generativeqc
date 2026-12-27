@@ -4,7 +4,7 @@ import typing
 
 import numpy as np
 import pytest
-from generativeqc_compiler.tensor import Program, execute, optimize
+from generative_compiler.tensor import Program, execute, optimize
 
 from tools.generativeqc_cc import amplitude_layouts, build_program
 from tools.generativeqc_cc.oracle import DeterminantOracle, dense_feeds, random_case
@@ -72,7 +72,7 @@ def test_missing_disconnected_terms_and_exchange_factors_are_detected() -> None:
     # Mutate the actual DAG by removing each original contribution. This is
     # not a negative check against a separately fabricated formula.
     original = build_program(2, 2)
-    from generativeqc_compiler.tensor import add
+    from generative_compiler.tensor import add
 
     for key, target, ref in (
         ("energy_t1t1", "correlation_energy", e),

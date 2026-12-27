@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.dft.grid import partition_weights
 from generativeqc_compiler.xc.grid_native import NativeGridContraction
 from generativeqc_compiler.xc.grid_response import partition_response

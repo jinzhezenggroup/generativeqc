@@ -13,8 +13,7 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 
 import numpy as np
-
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .features import _spin_orbitals, density_features, orbital_features, spin_densities
 from .grid import checked_int

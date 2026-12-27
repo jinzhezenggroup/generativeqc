@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass
 from time import perf_counter
 
 import numpy as np
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft.cuda import CudaAoMapAllocationError
 from generativeqc_compiler.dft.indexed_layout import AoGridBlockLayout
 

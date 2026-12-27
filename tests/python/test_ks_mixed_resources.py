@@ -65,7 +65,7 @@ def test_cuda_auto_history_and_resource_identity_include_refinement(
 def test_cuda_retained_force_owner_coexists_with_next_setup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc_compiler.common.resources import ResourceBudget, plan_resources
+    from generative_compiler.common.resources import ResourceBudget, plan_resources
 
     library = _inventory_library(monkeypatch)
     mib = 1 << 20
@@ -170,7 +170,7 @@ def test_unknown_ks_precision_rejected(precision: typing.Any) -> None:
 def test_cuda_retained_force_host_arena_is_not_merged_into_scf_workspace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc_compiler.common.resources import ResourceBudget, plan_resources
+    from generative_compiler.common.resources import ResourceBudget, plan_resources
 
     library = _inventory_library(monkeypatch)
     original = resources_ks._native_host_fleet_inventory
@@ -194,7 +194,7 @@ def test_large_direct_force_cap_coexists_with_ragged_fleet(
     monkeypatch: pytest.MonkeyPatch, atoms: int, force_mib: int
 ) -> None:
     """A larger retained force arena cannot be lent to either fleet member."""
-    from generativeqc_compiler.common.resources import ResourceBudget, plan_resources
+    from generative_compiler.common.resources import ResourceBudget, plan_resources
 
     library = _inventory_library(monkeypatch)
     molecule = [(1, (float(i), 0.0, 0.0)) for i in range(atoms)]
@@ -224,7 +224,7 @@ def test_automatic_cuda_energy_does_not_reserve_unavailable_force_arenas(
     monkeypatch: pytest.MonkeyPatch, atoms: int
 ) -> None:
     """Automatic energy-only owners cannot retain generated force scratch."""
-    from generativeqc_compiler.common.resources import ResourceBudget, plan_resources
+    from generative_compiler.common.resources import ResourceBudget, plan_resources
 
     library = _inventory_library(monkeypatch)
     original = resources_ks._native_host_fleet_inventory

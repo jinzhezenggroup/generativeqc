@@ -9,10 +9,10 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import Calculator, GridSpec, KsOptions, basis_capability, load_basis
 from generativeqc.batch import PreparedBatch
 from generativeqc.calculator import Atom
-from generativeqc_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.method import (
     D3Spec,
     DispersionCorrectionPrimitive,

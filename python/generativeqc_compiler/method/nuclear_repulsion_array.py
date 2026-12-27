@@ -1,7 +1,8 @@
 """Array execution of the shared nuclear Coulomb program and atom incidence."""
 
-from generativeqc_compiler.common.array_execution import arrays as np
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.array_execution import arrays as np
+from generative_compiler.common.array_graph import evaluate_array_graph
+
 from generativeqc_compiler.method.nuclear_repulsion import nuclear_pair_program
 
 

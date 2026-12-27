@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .program import output_set
 from .user_expression import UserExpression
@@ -15,8 +15,9 @@ from .user_expression import UserExpression
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-    from generativeqc_compiler.common.cuda_runtime import CudaArtifact
+    from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generative_compiler.common.cuda_runtime import CudaArtifact
+
     from generativeqc_compiler.integral.expr import Expr, Graph
 
 MAX_DERIVATIVE_GRAPH = 8192

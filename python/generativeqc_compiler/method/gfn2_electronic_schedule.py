@@ -14,7 +14,7 @@ outputs; native admission, root policy and ordered reductions stay unchanged.
 
 from __future__ import annotations
 
-from generativeqc_compiler.common.schedule import ScheduleTopology
+from generative_compiler.common.schedule import ScheduleTopology
 
 
 def gfn2_electronic_schedule() -> ScheduleTopology:

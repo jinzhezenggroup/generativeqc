@@ -9,9 +9,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
+from generative_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
+from generative_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 from generativeqc_compiler.method.wb97mv_df_response import df_response_maps
-from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
-from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 
 from tools.generate_df_kernels import write_if_changed
 

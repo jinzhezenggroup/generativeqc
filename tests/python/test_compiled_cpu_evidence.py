@@ -6,7 +6,7 @@ import shutil
 from copy import deepcopy
 
 import pytest
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.evidence import canonical_hash
 from generativeqc_compiler.xc.bulk_point_program import (
     SemilocalPointBinding,
     bind_runtime_semilocal_point_program,

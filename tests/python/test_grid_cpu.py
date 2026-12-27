@@ -7,8 +7,8 @@ from dataclasses import replace
 import generativeqc_compiler.dft.features as feature_module
 import numpy as np
 import pytest
+from generative_compiler.common.evidence import block_error
 from generativeqc import Atom
-from generativeqc_compiler.common.evidence import block_error
 from generativeqc_compiler.dft import (
     ExplicitGrid,
     GridPolicy,

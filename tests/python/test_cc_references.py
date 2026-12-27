@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.tensor import execute
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.tensor import execute
 
 from tools.generativeqc_cc import build_program, evaluate
 from tools.generativeqc_cc.oracle import DeterminantOracle, dense_feeds, random_case

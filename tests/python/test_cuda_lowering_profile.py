@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from _cpp_source_support import cpp_function_definition
-from generativeqc_compiler.common.native_lowering import native_lowering_portfolio
+from generative_compiler.common.native_lowering import native_lowering_portfolio
 from generativeqc_compiler.dft.xc_density_lowering import density_portfolio
 from generativeqc_compiler.dft.xc_density_provider import emit_density_provider
 from generativeqc_compiler.dft.xc_lowering_profile import emit_indexed_fp64_profile

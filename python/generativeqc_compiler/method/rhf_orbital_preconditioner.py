@@ -6,7 +6,7 @@ and the diagonal of both exchange terms. This approximate matrix is only a
 solver accelerator; its factors never replace an exact response action.
 """
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,

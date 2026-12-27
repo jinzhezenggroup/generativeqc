@@ -7,22 +7,22 @@ from pathlib import Path
 import array_api_strict as strict
 import numpy as np
 import pytest
-from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api import input_array
-from generativeqc_compiler.array_api import namespace as ns
-from generativeqc_compiler.tensor import ir
-from generativeqc_compiler.tensor.ad_program import linearize, transpose_program
-from generativeqc_compiler.tensor.autodiff import jvp, vjp
-from generativeqc_compiler.tensor.complexity import node_complexity
-from generativeqc_compiler.tensor.interpreter import execute
-from generativeqc_compiler.tensor.optimize import optimize, prepare_for_backend
-from generativeqc_compiler.tensor.precision import (
+from generative_compiler.array_api import input_array
+from generative_compiler.array_api import namespace as ns
+from generative_compiler.tensor import ir
+from generative_compiler.tensor.ad_program import linearize, transpose_program
+from generative_compiler.tensor.autodiff import jvp, vjp
+from generative_compiler.tensor.complexity import node_complexity
+from generative_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.optimize import optimize, prepare_for_backend
+from generative_compiler.tensor.precision import (
     PrecisionDirective,
     conservative_precision_variants,
     lower_precision,
 )
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import Index, IndexSpace, Symmetry, TensorSpec
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import Index, IndexSpace, Symmetry, TensorSpec
+from generativeqc.experimental import array_api as xp
 
 
 @pytest.mark.parametrize(
@@ -269,10 +269,10 @@ def test_public_native_endpoint_refuses_before_toolchain_or_device(
     def forbidden(*args: typing.Any, **kwargs: typing.Any) -> None:
         pytest.fail("unsupported where reached toolchain/device/allocation")
 
-    import generativeqc_compiler.common.compiler_cache as cache
+    import generative_compiler.common.compiler_cache as cache
+    from generative_compiler.common import cpp_adapter
+    from generative_compiler.tensor import cuda_execute
     from generativeqc import _cuda_device, profiles
-    from generativeqc_compiler.common import cpp_adapter
-    from generativeqc_compiler.tensor import cuda_execute
 
     monkeypatch.setattr(cpp_adapter, "CppCompilerAdapter", forbidden)
     monkeypatch.setattr(cache, "resolve_compiler_cache", forbidden)
@@ -310,8 +310,8 @@ def test_public_derivative_endpoints_refuse_selection(backend: str) -> None:
 
 
 def test_native_bundle_rejects_before_cache_allocation(tmp_path: Path) -> None:
-    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-    from generativeqc_compiler.tensor.cpu_bundle import NativeTensorProgramBundle
+    from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generative_compiler.tensor.cpu_bundle import NativeTensorProgramBundle
 
     # No adapter discovery/initialization is needed to test IR admission.
     adapter = object.__new__(CppCompilerAdapter)

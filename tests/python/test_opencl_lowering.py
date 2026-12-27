@@ -4,7 +4,7 @@ import typing
 from dataclasses import replace
 
 import pytest
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.evidence import canonical_hash
 from generativeqc_compiler.integral.cache import integral_cache_key
 from generativeqc_compiler.integral.cuda import CudaEmitter
 from generativeqc_compiler.integral.df_values import (

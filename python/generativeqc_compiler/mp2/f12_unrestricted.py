@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from ..tensor.ad_program import transpose_program
-from ..tensor.ir import (
+from generative_compiler.tensor.ad_program import transpose_program
+from generative_compiler.tensor.ir import (
     Node,
     add,
     einsum,
@@ -14,8 +14,8 @@ from ..tensor.ir import (
     slice_tensor,
     transpose,
 )
-from ..tensor.program import Program
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     emit_runtime_aot_cpu,
     emit_runtime_aot_cpu_split,
@@ -23,7 +23,8 @@ from ..tensor.runtime_aot import (
     emit_runtime_aot_cuda_split,
     prepare_runtime_program,
 )
-from ..tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
+
 from .f12_molecular_pair import (
     PAIR_REP_AUX,
     PAIR_REP_CABS,

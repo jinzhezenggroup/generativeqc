@@ -207,7 +207,7 @@ def test_contraction_reference_derivatives(kind: str) -> None:
 def test_contraction_native_derivatives(
     kind: str, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.tensor import autodiff, interpreter
+    from generative_compiler.tensor import autodiff, interpreter
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("native contraction delegated to a reference evaluator")

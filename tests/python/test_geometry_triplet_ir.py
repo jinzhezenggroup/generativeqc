@@ -4,6 +4,7 @@ import typing
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, TensorSpec, execute, input_tensor
 from generativeqc_compiler.geometry.ir import GeometryIR
 from generativeqc_compiler.geometry.triplet import (
     TRIPLET_CONVENTION,
@@ -13,7 +14,6 @@ from generativeqc_compiler.geometry.triplet import (
     lower_triplet_geometry,
     triplet_to_system,
 )
-from generativeqc_compiler.tensor import Program, TensorSpec, execute, input_tensor
 
 
 def _geometry() -> GeometryIR:
@@ -204,9 +204,9 @@ def test_triplet_identity_invalidates_topology_parameter_and_role_changes() -> N
 
 
 def test_primal_and_generated_reverse_lower_through_shared_cuda_tensorir() -> None:
-    from generativeqc_compiler.common.cuda_target import CUDA_TARGETS
-    from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+    from generative_compiler.common.cuda_target import CUDA_TARGETS
+    from generative_compiler.tensor.cuda_emit import emit_cuda
+    from generative_compiler.tensor.cuda_plan import plan_cuda
 
     triplet_program = cosine_angle_program(
         _geometry(),

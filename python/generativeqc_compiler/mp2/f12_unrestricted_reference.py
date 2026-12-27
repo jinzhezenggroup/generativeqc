@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,
@@ -16,7 +16,7 @@ from ..tensor import (
     transpose,
     transpose_program,
 )
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeAotSpecialization,
     RuntimeShapeSpec,

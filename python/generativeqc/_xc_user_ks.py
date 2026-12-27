@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.method.spec import MethodIR, UserExpressionXCPrimitive
 
 from . import _native

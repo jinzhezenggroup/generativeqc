@@ -28,13 +28,13 @@ from time import perf_counter
 from typing import Any
 
 import numpy as np
-from generativeqc import Calculator, GridSpec, KsOptions
-from generativeqc_compiler.common.evidence import block_error, canonical_hash
-from generativeqc_compiler.common.performance import (
+from generative_compiler.common.evidence import block_error, canonical_hash
+from generative_compiler.common.performance import (
     assess_comparison,
     measure_interleaved,
 )
-from generativeqc_compiler.common.timing import interleaved_selection_order
+from generative_compiler.common.timing import interleaved_selection_order
+from generativeqc import Calculator, GridSpec, KsOptions
 
 from benchmarks._support import (
     cuda_accelerator_metadata,

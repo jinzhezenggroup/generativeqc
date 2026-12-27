@@ -7,16 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-
-from generativeqc_compiler.common.cuda_resources import (
+from generative_compiler.common.cuda_resources import (
     KernelResources,
     compiled_gpu_profitability,
 )
-from generativeqc_compiler.common.cuda_runtime import _PREPARATION_LOCK, _Metrics
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.native_call import checked_native_call
-from generativeqc_compiler.common.native_runtime import compile_runtime
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.cuda_runtime import _PREPARATION_LOCK, _Metrics
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.native_call import checked_native_call
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.provenance import canonical_hash, file_hash
+
 from generativeqc_compiler.dft.grid import checked_int
 
 from .cuda_emit import XCSchedule, emit_cuda

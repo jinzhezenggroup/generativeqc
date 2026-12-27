@@ -4,7 +4,7 @@ import typing
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.cuda_adapter import (
+from generative_compiler.common.cuda_adapter import (
     CudaBenchmarkExecutor,
     CudaExecutionProfile,
     resolve_cuda_execution_profile,

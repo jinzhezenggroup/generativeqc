@@ -7,9 +7,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.evidence import block_error
 from generativeqc.profiles import file_hash
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
-from generativeqc_compiler.common.evidence import block_error
 from generativeqc_compiler.dft.features import density_features
 from generativeqc_compiler.integral.cuda import CudaEmitter
 from generativeqc_compiler.integral.expr import AlgebraForm, Graph, Node
@@ -486,7 +486,7 @@ def test_capability_cannot_relabel_cpu_or_failed_blocks_as_cuda_validation(
 ) -> None:
     from types import SimpleNamespace
 
-    from generativeqc_compiler.common.evidence import new_evidence, outcome
+    from generative_compiler.common.evidence import new_evidence, outcome
     from generativeqc_compiler.xc.cuda import XCArtifact
 
     program = build_program(functional("LDA_X"))

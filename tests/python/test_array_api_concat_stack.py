@@ -6,11 +6,11 @@ from typing import Any
 import array_api_strict as strict
 import numpy as np
 import pytest
+from generative_compiler.array_api import input_array
+from generative_compiler.tensor import autodiff, interpreter
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api import input_array
-from generativeqc_compiler.tensor import autodiff, interpreter
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 
 @pytest.mark.parametrize("dtype", (np.float32, np.float64, np.bool_))
@@ -213,9 +213,9 @@ def test_invalid_capture_and_backend_boundaries(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="float64"):
         xp.compile(join, cache=tmp_path)(values.astype(np.float32))
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_emit import emit_cuda
+    from generative_compiler.tensor.cuda_plan import plan_cuda
 
     bool_program = xp.compile(join, backend="cuda", cuda_arch="sm_80").lower(
         values.astype(np.bool_)

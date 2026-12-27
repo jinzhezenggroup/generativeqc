@@ -35,8 +35,8 @@ import typing
 from pathlib import Path
 
 import numpy as np
+from generative_compiler.common.evidence import canonical_hash, file_hash
 from generativeqc_compiler.cc.triples import triples_energy
-from generativeqc_compiler.common.evidence import canonical_hash, file_hash
 
 from tools.cc_endpoint_fixtures import array_hash
 

@@ -188,7 +188,7 @@ def test_native_minimum_fleet_budget_survives_cold_warm_move_and_rollback(
     minimum = next(
         item for item in request.candidates if item.name.endswith("-minimum")
     )
-    from generativeqc_compiler.common.resources import plan_resources
+    from generative_compiler.common.resources import plan_resources
 
     minimum_plan = plan_resources(
         [replace(request, candidates=(minimum,))], ResourceBudget()

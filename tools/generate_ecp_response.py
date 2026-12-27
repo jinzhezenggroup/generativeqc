@@ -10,6 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
+from generative_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
+from generative_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 from generativeqc_compiler.integral.cuda import CudaEmitter
 from generativeqc_compiler.integral.ecp_fixed_grid import ecp_fixed_quadratures
 from generativeqc_compiler.integral.ecp_projector import emit_ecp_quadrature_cpp
@@ -18,8 +20,6 @@ from generativeqc_compiler.method.ecp_response import (
     ecp_layer_maps,
     ecp_total_density,
 )
-from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
-from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 
 from tools.generate_df_kernels import write_if_changed
 

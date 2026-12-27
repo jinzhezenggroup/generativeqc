@@ -5,7 +5,7 @@ import typing
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft.grid import ExplicitGrid
 
 

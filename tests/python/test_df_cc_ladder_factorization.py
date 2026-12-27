@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, add, einsum, execute
 from generativeqc_compiler.cc.df_gemm import pack_df_contractions
 from generativeqc_compiler.cc.df_hoist import build_df_auxiliary_reduction_programs
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
@@ -13,7 +14,6 @@ from generativeqc_compiler.cc.df_spectator_pairs import (
     factor_ladder_dressing,
     fold_occupied_ladder_pairs,
 )
-from generativeqc_compiler.tensor import Program, add, einsum, execute
 from test_df_cc_native_solver import _case
 from test_df_cc_spectator_pairs import _summands
 

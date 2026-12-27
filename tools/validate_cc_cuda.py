@@ -20,15 +20,15 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import block_error, canonical_hash, file_hash
-from generativeqc_compiler.tensor import execute
-from generativeqc_compiler.tensor.cuda_execute import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import block_error, canonical_hash, file_hash
+from generative_compiler.tensor import execute
+from generative_compiler.tensor.cuda_execute import (
     compile_cuda,
     tensor_source_identity,
 )
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 
 from tools.generativeqc_cc.cuda import PreparedRCCSDResidual, rccsd_program
 from tools.generativeqc_cc.oracle import dense_feeds

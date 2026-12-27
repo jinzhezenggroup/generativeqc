@@ -9,9 +9,7 @@ No logarithm or exponential survives in the generated pair arithmetic.
 from fractions import Fraction
 from typing import cast
 
-from generativeqc_compiler.integral.expr import AlgebraForm, Expr, Graph
-from generativeqc_compiler.integral.scalar_ad import _Emitter
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor.ir import (
     Node,
     add,
     constant,
@@ -20,8 +18,11 @@ from generativeqc_compiler.tensor.ir import (
     multiply,
     power,
 )
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
+
+from generativeqc_compiler.integral.expr import AlgebraForm, Expr, Graph
+from generativeqc_compiler.integral.scalar_ad import _Emitter
 
 CONTRACTION_INPUTS = {
     "pair_feature_values": (

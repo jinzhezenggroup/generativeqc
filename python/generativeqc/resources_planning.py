@@ -12,7 +12,7 @@ import math
 import typing
 from dataclasses import replace
 
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     MAX_BYTES,
     ResourceBudget,
     ResourceCandidate,
@@ -23,7 +23,7 @@ from generativeqc_compiler.common.resources import (
     ResourceSession,
     checked_bytes,
 )
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     plan_resources as _portable_plan_resources,
 )
 

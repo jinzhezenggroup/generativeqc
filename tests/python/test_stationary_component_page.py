@@ -64,11 +64,11 @@ def _owner(capacity: int, work_budget: int) -> typing.Any:
 
 
 def test_native_ao_task_borrow_converts_ionic_charges() -> None:
+    from generative_compiler.common.runtime_domain import RuntimeTaskDomain
     from generativeqc._stationary_cuda import (
         _BoundedStationaryTaskExecutor,
         _OrderedAoTaskInput,
     )
-    from generativeqc_compiler.common.runtime_domain import RuntimeTaskDomain
 
     owner = _owner(7, 81)
     domain = RuntimeTaskDomain.rectangular((owner.nao, owner.nao))

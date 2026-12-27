@@ -21,23 +21,22 @@ from statistics import median
 from typing import Any
 
 import numpy as np
-
-from generativeqc_compiler.common.cpu_dispatch import (
+from generative_compiler.common.cpu_dispatch import (
     CpuRuntimeFeatures,
     cpu_target_supported,
     detect_cpu_features,
 )
-from generativeqc_compiler.common.cpu_target import (
+from generative_compiler.common.cpu_target import (
     AVX2_FMA_TARGET,
     AVX512F_FMA_TARGET,
     GENERIC_CPU_TARGET,
     CpuTargetInfo,
 )
-from generativeqc_compiler.common.performance import (
+from generative_compiler.common.performance import (
     assess_comparison,
     measure_interleaved,
 )
-from generativeqc_compiler.common.provenance import atomic_json, canonical_hash
+from generative_compiler.common.provenance import atomic_json, canonical_hash
 
 from .cpu_lane import emit_first_components_cpu_lanes
 from .cpu_lane_execute import (

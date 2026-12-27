@@ -11,13 +11,13 @@ import collections.abc
 import typing
 from dataclasses import asdict, dataclass, replace
 
-from generativeqc_compiler.common.gpu_profitability import GpuProfitability
-from generativeqc_compiler.common.precision import (
+from generative_compiler.common.gpu_profitability import GpuProfitability
+from generative_compiler.common.precision import (
     ExecutionPrecisionSchedule,
     uniform_precision_schedule,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.schedule import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.schedule import (
     ScheduleContract,
     ScheduleResourceLimits,
     ScheduleResources,
@@ -25,7 +25,7 @@ from generativeqc_compiler.common.schedule import (
     rank_schedule_contracts,
     schedule_resource_rejections,
 )
-from generativeqc_compiler.common.storage import (
+from generative_compiler.common.storage import (
     BufferOp,
     BufferValue,
     MemoryEffect,

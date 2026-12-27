@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from _cpp_source_support import cpp_function_definition
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc._stationary_rsh_cpu import RangeExchangeExecutor
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.method import resolve_method
 from generativeqc_compiler.method.spec import RangeSeparatedExchangePrimitive
 

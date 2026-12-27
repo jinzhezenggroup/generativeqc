@@ -7,11 +7,7 @@ import typing
 from types import SimpleNamespace
 
 import pytest
-from generativeqc import Calculator, GridSpec, KsOptions, _native, resources_planning
-from generativeqc.resources_hf import estimate_hf_resources
-from generativeqc.resources_ks import estimate_ks_resources
-from generativeqc.resources_planning import plan_resources
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     MAX_BYTES,
     ResourceBudget,
     ResourceCandidate,
@@ -21,9 +17,13 @@ from generativeqc_compiler.common.resources import (
     ResourceRequest,
     _account,
 )
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     plan_resources as portable_plan_resources,
 )
+from generativeqc import Calculator, GridSpec, KsOptions, _native, resources_planning
+from generativeqc.resources_hf import estimate_hf_resources
+from generativeqc.resources_ks import estimate_ks_resources
+from generativeqc.resources_planning import plan_resources
 
 H2 = [("H", (0, 0, -0.7)), ("H", (0, 0, 0.7))]
 

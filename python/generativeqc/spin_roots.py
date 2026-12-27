@@ -16,7 +16,7 @@ from hashlib import sha256
 from itertools import pairwise
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.arrays import immutable
 
 from . import _native
 from ._api_types import Atom, Result

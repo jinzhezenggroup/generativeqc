@@ -24,10 +24,10 @@ from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.cc.triples import INVENTORY_HASH
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.provenance import canonical_hash
 
 from tools.generativeqc_posthf.reference import ReferenceSnapshot
 

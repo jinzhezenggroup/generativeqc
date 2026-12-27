@@ -10,6 +10,20 @@ from __future__ import annotations
 from dataclasses import replace
 from functools import cache
 
+from generative_compiler.tensor import (
+    Index,
+    IndexSpace,
+    Program,
+    TensorSpec,
+    add,
+    einsum,
+    input_tensor,
+    linearize,
+    reduce_sum,
+    rewrite,
+    transpose_program,
+)
+
 from generativeqc_compiler.common.nonlocal_correlation import (
     original_nonlocal_correlation,
 )
@@ -25,19 +39,6 @@ from generativeqc_compiler.method.stationary_grid_second import (
     feature_programs,
 )
 from generativeqc_compiler.method.wb97mv_grid_response import grid_maps
-from generativeqc_compiler.tensor import (
-    Index,
-    IndexSpace,
-    Program,
-    TensorSpec,
-    add,
-    einsum,
-    input_tensor,
-    linearize,
-    reduce_sum,
-    rewrite,
-    transpose_program,
-)
 
 
 def nuclear_grid_maps(

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import analyze_complexity, execute
 from generativeqc_compiler.cc.df_equations import (
     build_df_virtual_correction_program,
     build_df_virtual_response_programs,
 )
 from generativeqc_compiler.cc.doubles import build_ccsd_program
-from generativeqc_compiler.tensor import analyze_complexity, execute
 
 from tools.generativeqc_cc.df_factorized import virtual_corrections
 

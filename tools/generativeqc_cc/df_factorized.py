@@ -15,10 +15,10 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 
 import numpy as np
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.tensor import Program, execute
 from generativeqc_compiler.cc.doubles import build_ccsd_program
 from generativeqc_compiler.cc.equations import amplitude_layouts
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.tensor import Program, execute
 
 from tools.generativeqc_posthf import MOBlock, ReferenceSnapshot
 from tools.generativeqc_posthf.df import DFProvider

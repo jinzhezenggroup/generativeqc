@@ -2100,7 +2100,7 @@ def _qualify_benchmark_matrix(
                 result["hvp"], expected_matrix @ result["motion"], atol=8e-7, rtol=0
             )
     if directory := os.environ.get("GENERATIVEQC_STATIONARY_RECEIPTS"):
-        from generativeqc_compiler.common.evidence import block_error
+        from generative_compiler.common.evidence import block_error
 
         destination = Path(directory)
         destination.mkdir(parents=True, exist_ok=True)
@@ -2194,7 +2194,7 @@ def _qualify(
         expected = (4 * estimates[1] - estimates[0]) / 3
         np.testing.assert_allclose(actual, expected, atol=8e-7, rtol=3e-5)
         if directory := os.environ.get("GENERATIVEQC_STATIONARY_RECEIPTS"):
-            from generativeqc_compiler.common.evidence import (
+            from generative_compiler.common.evidence import (
                 block_error,
                 canonical_hash,
             )

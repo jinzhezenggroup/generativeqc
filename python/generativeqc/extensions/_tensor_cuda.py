@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.common.cuda_runtime import CudaArtifact
-    from generativeqc_compiler.tensor import Program
-    from generativeqc_compiler.tensor.cuda_plan import TensorPlan
+    from generative_compiler.common.cuda_runtime import CudaArtifact
+    from generative_compiler.tensor import Program
+    from generative_compiler.tensor.cuda_plan import TensorPlan
 
 _OPERATIONS = frozenset(
     {"input", "constant", "add", "multiply", "exp", "reduce", "broadcast"}
@@ -27,9 +27,9 @@ def plan_public_cuda(
     max_nodes: int,
 ) -> tuple[TensorPlan, dict[str, int]]:
     """Apply public-domain restrictions before invoking the canonical planner."""
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
-    from generativeqc_compiler.tensor.types import checked_size
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_plan import plan_cuda
+    from generative_compiler.tensor.types import checked_size
 
     if cuda_arch != "sm_120":
         raise ValueError("public CUDA TensorIR JIT requires cuda_arch='sm_120'")
@@ -63,8 +63,8 @@ def plan_public_cuda(
 
 def describe_public_cuda_source(plan: TensorPlan) -> str:
     """Hash the canonical, external-static-data source used by the CUDA JIT."""
-    from generativeqc_compiler.common.provenance import canonical_hash
-    from generativeqc_compiler.tensor.cuda_emit import emit_cuda
+    from generative_compiler.common.provenance import canonical_hash
+    from generative_compiler.tensor.cuda_emit import emit_cuda
 
     return canonical_hash(emit_cuda(plan, embed_static_data=False))
 
@@ -79,9 +79,9 @@ def build_public_cuda(
     device: int,
 ) -> _CudaTensorProgram:
     """Build or replay a verified artifact without creating a CUDA context."""
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.provenance import find_nvcc
-    from generativeqc_compiler.tensor.cuda_execute import compile_cuda
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.provenance import find_nvcc
+    from generative_compiler.tensor.cuda_execute import compile_cuda
 
     # These global NVCC overrides could replace the fixed arithmetic or target
     # switches of the qualified public slice (even if recorded in the key).
@@ -118,7 +118,7 @@ class _CudaTensorProgram:
         self._lock = threading.Lock()
 
     def execute(self, feeds: Any) -> Any:
-        from generativeqc_compiler.tensor.cuda_execute import PreparedCuda
+        from generative_compiler.tensor.cuda_execute import PreparedCuda
 
         from generativeqc._cuda_runtime import preload_cuda_runtime_libraries
 

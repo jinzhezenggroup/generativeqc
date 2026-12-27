@@ -15,8 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 
-from generativeqc_compiler.common.compiler_process import run_compiler
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.compiler_process import run_compiler
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.integral.second_derivatives import (
     build_eri_second_ir,
     build_one_electron_second_ir,

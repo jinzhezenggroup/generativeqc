@@ -11,6 +11,14 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
+from generative_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
+from generative_compiler.tensor.weighted_gram import (
+    checked_scalar_programs,
+    density_template_hash,
+    weighted_density_template_hash,
+)
+from generative_compiler.tensor.weighted_gram_emit import emit_scalar_stages
 from generativeqc_compiler.method.gfn2_electronic_runtime import (
     GFN2_ELECTRONIC_RUNTIME_VERSION,
     build_gfn2_core_energy_update_program,
@@ -22,14 +30,6 @@ from generativeqc_compiler.method.gfn2_electronic_runtime import (
     build_gfn2_scalar_integral_vjp_program,
     build_gfn2_spin_population_publish_program,
 )
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
-from generativeqc_compiler.tensor.weighted_gram import (
-    checked_scalar_programs,
-    density_template_hash,
-    weighted_density_template_hash,
-)
-from generativeqc_compiler.tensor.weighted_gram_emit import emit_scalar_stages
 
 POPULATION_INPUTS = ("density", "integral", "accumulator")
 CORE_ENERGY_INPUTS = ("density", "h0", "accumulator")

@@ -11,9 +11,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import test_ks_point_batch_resources as point_budget
 from _cpp_source_support import cpp_function_definition, cpp_record_definition
+from generative_compiler.common.resources import plan_resources
 from generativeqc import ResourceBudget, resources_ks
 from generativeqc.resources_native import NativeDeviceLedger
-from generativeqc_compiler.common.resources import plan_resources
 from test_direct_jk_optional_allocation import STUBS
 from test_ks_active_ao_resources import _fleet_probe_library
 

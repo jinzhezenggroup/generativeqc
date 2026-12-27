@@ -13,8 +13,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from generativeqc_compiler.common.resources import MAX_BYTES, checked_bytes
-from generativeqc_compiler.common.source_reuse import uniform_source_reuse_plan
+from generative_compiler.common.resources import MAX_BYTES, checked_bytes
+from generative_compiler.common.source_reuse import uniform_source_reuse_plan
 
 
 def _add(a: int, b: int) -> int:

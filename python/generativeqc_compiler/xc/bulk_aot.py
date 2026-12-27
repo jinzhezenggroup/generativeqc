@@ -17,9 +17,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from generativeqc_compiler.common.compiler_process import run_compiler
-from generativeqc_compiler.common.cuda_resources import parse_resources
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.compiler_process import run_compiler
+from generative_compiler.common.cuda_resources import parse_resources
+from generative_compiler.common.provenance import canonical_hash, file_hash
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -537,10 +537,11 @@ def census_catalog(
     derivative orders. Unsupported registrations and budget-exhausted imports
     are retained as explicit observations; they do not become support claims.
     """
-    from generativeqc_compiler.common.compiler_work import (
+    from generative_compiler.common.compiler_work import (
         CompilerWorkLimit,
         compiler_work_budget,
     )
+
     from generativeqc_compiler.common.paths import asset_path
 
     from . import libxc_bulk

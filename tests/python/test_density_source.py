@@ -6,7 +6,7 @@ from itertools import combinations
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft import DensitySource, density_features, orbital_features
 from generativeqc_compiler.dft.fixtures import NAMES, load_fixture
 

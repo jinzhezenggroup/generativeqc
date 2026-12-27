@@ -14,7 +14,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.evidence import canonical_hash, file_hash
+from generative_compiler.common.evidence import canonical_hash, file_hash
 from generativeqc_compiler.integral.ir import KernelConsumer
 from generativeqc_compiler.integral.production_profile import resolve_production_profile
 

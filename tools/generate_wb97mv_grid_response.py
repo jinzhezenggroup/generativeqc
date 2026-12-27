@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
+from generative_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
+from generative_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 from generativeqc_compiler.dft.nonlocal_policy import (
     MOLECULAR_VV10_DENSITY_THRESHOLD,
     MOLECULAR_VV10_WEIGHT_THRESHOLD,
@@ -24,15 +26,13 @@ from generativeqc_compiler.method.wb97mv_nuclear_grid import (
     nonlocal_field_program,
     nuclear_grid_maps,
 )
-from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
-from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 
 from tools.generate_df_kernels import write_if_changed
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from generativeqc_compiler.tensor import Node, Program
+    from generative_compiler.tensor import Node, Program
 
 
 def _potential_point_product(name: str, root: Node, *, moving: bool) -> str:

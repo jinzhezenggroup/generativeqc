@@ -5,7 +5,7 @@ from __future__ import annotations
 from fractions import Fraction
 
 import pytest
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.method.spec import SemilocalXCPrimitive, resolve_method
 from generativeqc_compiler.xc.semilocal_codegen import (
     build_roots,

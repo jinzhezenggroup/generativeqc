@@ -9,15 +9,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from generativeqc_compiler.cc.uccsd_equations import build_program
-from generativeqc_compiler.cc.uccsd_layout import BLOCK_NAMES, UCCSDLayout
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     JVPProgram,
     Program,
     VJPProgram,
     linearize,
     transpose_program,
 )
+
+from generativeqc_compiler.cc.uccsd_equations import build_program
+from generativeqc_compiler.cc.uccsd_layout import BLOCK_NAMES, UCCSDLayout
 
 RESIDUALS = tuple(name.replace("t", "r", 1) for name in BLOCK_NAMES)
 

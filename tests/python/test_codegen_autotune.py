@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from generativeqc_compiler.common.compiler_process import run_compiler
+from generative_compiler.common.compiler_process import run_compiler
 from generativeqc_compiler.integral import (
     DPDS_SPEC,
     DPPP_SPEC,
@@ -106,7 +106,7 @@ wait "$child_pid"
     monkeypatch.setenv("GENERATIVEQC_TEST_CHILD_PID_FILE", str(child_pid_file))
     # This fake NVCC tests process-tree cancellation, not compiler discovery.
     monkeypatch.setattr(
-        "generativeqc_compiler.common.cuda_adapter.run_cached_compiler",
+        "generative_compiler.common.cuda_adapter.run_cached_compiler",
         run_compiler,
     )
 
@@ -918,7 +918,7 @@ def test_fock_autotune_rejects_candidates_without_baseline_runtime(
         successful_compile,
     )
     monkeypatch.setattr(
-        "generativeqc_compiler.common.cuda_adapter.CudaCompilerAdapter.link",
+        "generative_compiler.common.cuda_adapter.CudaCompilerAdapter.link",
         lambda *args, **kwargs: subprocess.CompletedProcess(
             args=[], returncode=0, stdout="", stderr=""
         ),
@@ -935,7 +935,7 @@ def test_fock_autotune_rejects_candidates_without_baseline_runtime(
         "fused_ms": 1.0,
     }
     monkeypatch.setattr(
-        "generativeqc_compiler.common.cuda_adapter.CudaBenchmarkExecutor.run",
+        "generative_compiler.common.cuda_adapter.CudaBenchmarkExecutor.run",
         lambda *args, **kwargs: subprocess.CompletedProcess(
             args=[],
             returncode=0,

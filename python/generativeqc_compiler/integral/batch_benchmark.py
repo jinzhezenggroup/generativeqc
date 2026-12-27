@@ -23,12 +23,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from generativeqc_compiler.common.cuda_adapter import resolve_cuda_execution_profile
-from generativeqc_compiler.common.cuda_resources import (
+from generative_compiler.common.cuda_adapter import resolve_cuda_execution_profile
+from generative_compiler.common.cuda_resources import (
     KernelResources as KernelResources,
 )
-from generativeqc_compiler.common.cuda_target import CudaTargetInfo, cuda_target_info
-from generativeqc_compiler.common.provenance import find_nvcc
+from generative_compiler.common.cuda_target import CudaTargetInfo, cuda_target_info
+from generative_compiler.common.provenance import find_nvcc
+
 from generativeqc_compiler.integral.production_profile import (
     load_production_fock_manifest,
     load_production_manifest,

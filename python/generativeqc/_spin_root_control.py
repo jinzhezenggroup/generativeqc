@@ -7,7 +7,7 @@ import typing
 from dataclasses import dataclass
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.arrays import immutable
 from scipy.linalg import expm
 
 from ._response_spectrum import _qualify_real_spectrum, _RealSpectrum

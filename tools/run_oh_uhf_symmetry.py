@@ -49,9 +49,9 @@ def main() -> None:
 
     import numpy as np
     import pyscf
+    from generative_compiler.common.resources import ResourceBudget
     from generativeqc import Atom, Calculator
     from generativeqc.progressive import _retained_density
-    from generativeqc_compiler.common.resources import ResourceBudget
     from pyscf import gto, scf
 
     from tools.generate_build_identity import _inventory, _source_identity

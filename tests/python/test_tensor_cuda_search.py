@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.schedule import ScheduleContract
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.schedule import ScheduleContract
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -24,13 +24,13 @@ from generativeqc_compiler.tensor import (
     multiply,
     reduce_sum,
 )
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_plan import (
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_plan import (
     Reservations,
     TensorSchedule,
     plan_cuda,
 )
-from generativeqc_compiler.tensor.cuda_search import (
+from generative_compiler.tensor.cuda_search import (
     TensorScheduleSpace,
     TensorScreeningPolicy,
     TensorSearchLimits,
@@ -40,7 +40,7 @@ from generativeqc_compiler.tensor.cuda_search import (
     plan_schedule_search,
     require_compiled_resources,
 )
-from generativeqc_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.interpreter import execute
 
 from tools.tensor_reduction_qualification import qualification_reduction_plan
 
@@ -338,7 +338,7 @@ def test_default_search_prunes_equivalent_plans_and_preserves_baseline() -> None
 
 
 def test_duplicate_does_not_even_emit_source(monkeypatch: typing.Any) -> None:
-    import generativeqc_compiler.tensor.cuda_search as search
+    import generative_compiler.tensor.cuda_search as search
 
     baseline = plan_cuda(vector_program(), TARGET)
     monkeypatch.setattr(search, "emit_cuda", lambda _: pytest.fail("duplicate emitted"))
@@ -874,8 +874,8 @@ def test_candidate_overflow_fails_before_any_compilation(
 def test_promotion_profiles_use_shared_selector_and_reject_unmeasured_layout(
     tmp_path: typing.Any, fake_cuda: typing.Any
 ) -> None:
-    from generativeqc_compiler.common.backend import TargetInfo
-    from generativeqc_compiler.common.specialization import (
+    from generative_compiler.common.backend import TargetInfo
+    from generative_compiler.common.specialization import (
         CompilationIdentity,
         GuardPredicate,
         ImplementationProfile,
@@ -998,7 +998,7 @@ def test_candidate_numerical_failure_never_creates_a_profile(
 def test_unemittable_candidate_does_not_abort_other_candidates(
     monkeypatch: typing.Any,
 ) -> None:
-    import generativeqc_compiler.tensor.cuda_search as search
+    import generative_compiler.tensor.cuda_search as search
 
     emit = search.emit_cuda
 
@@ -1278,7 +1278,7 @@ def test_cooperative_reduction_is_not_rejected_as_scalar(
 
 
 def test_mixed_accumulation_without_legal_gemm_stays_eligible() -> None:
-    from generativeqc_compiler.tensor import PrecisionDirective, lower_precision
+    from generative_compiler.tensor import PrecisionDirective, lower_precision
 
     index = Index("i", IndexSpace("long_dot", "batch", 4096))
     spec = TensorSpec((index,), role="input")

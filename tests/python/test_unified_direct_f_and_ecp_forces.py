@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc import (
     BasisProvenance,
     BasisSet,
@@ -16,7 +17,6 @@ from generativeqc import (
     KsOptions,
 )
 from generativeqc.basis import BasisShell
-from generativeqc_compiler.common.provenance import canonical_hash
 
 if TYPE_CHECKING:
     from typing import Any

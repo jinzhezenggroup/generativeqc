@@ -12,21 +12,21 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.method.gfn2_history_lowering import (
-    emit_gfn2_history_artifacts,
-    gfn2_history_gram_bindings,
-)
-from generativeqc_compiler.tensor.broyden_cpu_lowering import emit_broyden_cpu_artifacts
-from generativeqc_compiler.tensor.ordered_history import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor.broyden_cpu_lowering import emit_broyden_cpu_artifacts
+from generative_compiler.tensor.ordered_history import (
     ordered_history_candidate,
     ordered_history_program,
     require_history_candidate,
     retained_history_schedule,
 )
-from generativeqc_compiler.tensor.ordered_history_gram import (
+from generative_compiler.tensor.ordered_history_gram import (
     emit_history_gram,
     emit_history_window,
+)
+from generativeqc_compiler.method.gfn2_history_lowering import (
+    emit_gfn2_history_artifacts,
+    gfn2_history_gram_bindings,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -140,7 +140,7 @@ def test_native_generation_uses_the_candidate_selected_by_the_provider_boundary(
     monkeypatch: pytest.MonkeyPatch,
     backend: str,
 ) -> None:
-    from generativeqc_compiler.tensor import ordered_history_artifacts as shared
+    from generative_compiler.tensor import ordered_history_artifacts as shared
 
     bad = replace(
         ordered_history_candidate(ordered_history_program(), "compact-cpu"),

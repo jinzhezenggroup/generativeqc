@@ -11,7 +11,7 @@ from generativeqc.experimental import array_api as xp
 @pytest.fixture(params=("reference", "cpu"))
 def backend(request: Any, monkeypatch: pytest.MonkeyPatch) -> str:
     if request.param == "cpu":
-        from generativeqc_compiler.tensor import autodiff, interpreter
+        from generative_compiler.tensor import autodiff, interpreter
 
         def forbidden(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("native VJP delegated to a reference oracle")
@@ -235,7 +235,7 @@ def test_selected_primals_resolve_omitted_defaults_and_preserve_tuple_abi(
 def test_invalid_admission_fails_before_native_compiler(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from generativeqc_compiler.common import cpp_adapter
+    from generative_compiler.common import cpp_adapter
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("invalid VJP reached compiler discovery")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from generativeqc_compiler.common.resources import checked_bytes
+from generative_compiler.common.resources import checked_bytes
 
 
 @dataclass(frozen=True)

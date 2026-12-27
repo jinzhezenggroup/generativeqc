@@ -3,8 +3,9 @@
 import typing
 from dataclasses import dataclass
 
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.common.paths import LAYOUT_VERSION, asset_path, source_hashes
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.integral.cuda import CudaEmitter
 from generativeqc_compiler.integral.expr import RematerializationPolicy
 

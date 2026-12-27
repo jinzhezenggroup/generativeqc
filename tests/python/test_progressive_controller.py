@@ -474,7 +474,7 @@ def test_physical_audit_admits_provider_and_workspace_before_native_owners(
         pytest.fail("native Fock/basis work started before provider admission")
 
     def estimate(systems: object, **kwargs: object) -> SimpleNamespace:
-        from generativeqc_compiler.common.resources import ResourceBudget
+        from generative_compiler.common.resources import ResourceBudget
 
         budget = kwargs["budget"]
         assert isinstance(budget, ResourceBudget)

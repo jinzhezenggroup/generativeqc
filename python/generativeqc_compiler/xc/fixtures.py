@@ -5,9 +5,9 @@ import typing
 from itertools import combinations_with_replacement
 
 import numpy as np
+from generative_compiler.common.provenance import file_hash
 
 from generativeqc_compiler.common.paths import source_root
-from generativeqc_compiler.common.provenance import file_hash
 
 from .reference import exchange_reference
 

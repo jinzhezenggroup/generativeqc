@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 from _hf_df_legacy_reference import cuda_df_candidates as legacy_candidates
+from generative_compiler.common.resources import ResourceIdentity, ResourceRequest
 from generativeqc import ResourceBudget, _native, resources_hf_df
 from generativeqc.resources_planning import plan_resources
-from generativeqc_compiler.common.resources import ResourceIdentity, ResourceRequest
 
 
 @pytest.fixture(scope="module")

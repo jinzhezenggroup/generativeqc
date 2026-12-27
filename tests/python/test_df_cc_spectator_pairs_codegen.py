@@ -11,9 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from _cc_owner_test_support import write_df_cpu_headers
-from generativeqc_compiler.cc.df_hoist import build_df_auxiliary_reduction_programs
-from generativeqc_compiler.cc.df_spectator_pairs import LADDER_OUTPUT
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -21,15 +19,17 @@ from generativeqc_compiler.tensor import (
     execute,
     input_tensor,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     dim_expr as _dim,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_ordered_batch_accumulation as ordered_batch_accumulation,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     uses_occupied_pairs as _uses_occupied_pairs,
 )
+from generativeqc_compiler.cc.df_hoist import build_df_auxiliary_reduction_programs
+from generativeqc_compiler.cc.df_spectator_pairs import LADDER_OUTPUT
 from test_df_cc_native_solver import _case
 from test_df_cc_spectator_pairs import _summands
 

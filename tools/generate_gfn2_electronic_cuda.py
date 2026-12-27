@@ -9,6 +9,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 
+from generative_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
+from generative_compiler.tensor.weighted_gram import (
+    density_template_hash,
+    weighted_density_template_hash,
+)
+from generative_compiler.tensor.weighted_gram_emit import emit_scalar_stages
 from generativeqc_compiler.method.gfn2_electronic_contract import (
     GFN2_DIPOLE_COMPONENTS,
     GFN2_QUADRUPOLE_COMPONENTS,
@@ -26,13 +33,6 @@ from generativeqc_compiler.method.gfn2_electronic_runtime import (
 from generativeqc_compiler.method.gfn2_electronic_schedule import (
     emit_gfn2_electronic_schedule,
 )
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
-from generativeqc_compiler.tensor.weighted_gram import (
-    density_template_hash,
-    weighted_density_template_hash,
-)
-from generativeqc_compiler.tensor.weighted_gram_emit import emit_scalar_stages
 
 
 def _device(source: str, function_name: str) -> str:

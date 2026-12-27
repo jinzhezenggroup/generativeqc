@@ -11,8 +11,10 @@ from pathlib import Path
 from types import MappingProxyType
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor.cpu import NativeTensorProgram
+from generative_compiler.tensor.types import checked_size
 from generativeqc_compiler.geometry.d3 import (
     D3_REFERENCE_SLOTS,
     D3CompilerSpec,
@@ -28,8 +30,6 @@ from generativeqc_compiler.method.gcp import (
     GeometricCounterpoisePrimitive,
     r2scan3c_gcp,
 )
-from generativeqc_compiler.tensor.cpu import NativeTensorProgram
-from generativeqc_compiler.tensor.types import checked_size
 
 from . import _native
 

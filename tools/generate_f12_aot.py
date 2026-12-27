@@ -20,6 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+from generative_compiler.tensor.robust_density_fit import (
+    emit_robust_df_pair_aot_cpu,
+    emit_robust_df_pair_aot_cuda,
+)
 from generativeqc_compiler.cc.df_lambda import (
     emit_df_rccsd_core_aot_cpu,
     emit_df_rccsd_core_aot_cpu_split,
@@ -128,10 +132,6 @@ from generativeqc_compiler.mp2.unrestricted_df_response import (
     emit_df_ump2_opp_spin_aot_cuda,
     emit_df_ump2_same_spin_aot_cpu,
     emit_df_ump2_same_spin_aot_cuda,
-)
-from generativeqc_compiler.tensor.robust_density_fit import (
-    emit_robust_df_pair_aot_cpu,
-    emit_robust_df_pair_aot_cuda,
 )
 
 HeaderSpec = tuple[str, Callable[[], str]]

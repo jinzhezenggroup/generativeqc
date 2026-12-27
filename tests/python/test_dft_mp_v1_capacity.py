@@ -5118,9 +5118,9 @@ def test_snapshot_range_identity_uses_live_proof_not_environment(
     """Execute real decode/proof transport with a detached host wire fixture."""
     import ctypes as ct
 
+    from generative_compiler.common.provenance import canonical_hash
     from generativeqc._ks_snapshot import NativeKsSnapshot
     from generativeqc.ks import ks_range_exchange_parameters
-    from generativeqc_compiler.common.provenance import canonical_hash
     from test_libxc_snapshot_decode_identity import _decode_fixture
 
     class Source(SimpleNamespace):

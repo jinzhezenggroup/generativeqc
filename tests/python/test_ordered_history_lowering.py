@@ -8,15 +8,15 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.tensor.ir import Node, add, divide, input_tensor, multiply
-from generativeqc_compiler.tensor.ordered_history import (
+from generative_compiler.tensor.ir import Node, add, divide, input_tensor, multiply
+from generative_compiler.tensor.ordered_history import (
     chronological_slots,
     ordered_history_program,
     recognize_ordered_history,
     require_history_schedule,
     retained_history_schedule,
 )
-from generativeqc_compiler.tensor.ordered_history_emit import (
+from generative_compiler.tensor.ordered_history_emit import (
     CorrectionBindings,
     CudaFlagFailure,
     ReturnFalseFailure,
@@ -25,9 +25,9 @@ from generativeqc_compiler.tensor.ordered_history_emit import (
     emit_correction,
     emit_dot_loop,
 )
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp_statement
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp_statement
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / "src/xtb/native/src"
@@ -41,16 +41,16 @@ def test_frozen_cpu_body_and_cuda_diagnostic_source_identity() -> None:
     # Keep the pre-extraction CPU source and its original frozen hash as an
     # independent reference. Only names and caller-status encoding may differ
     # in the relocated numerical body; algebra and operation order cannot.
+    from generative_compiler.tensor.broyden_cpu_lowering import (
+        emit_broyden_cpu_artifacts,
+    )
+    from generative_compiler.tensor.ordered_history_artifacts import (
+        emit_ordered_history_artifacts,
+    )
     from generativeqc_compiler.method.gfn2_history_lowering import (
         emit_gfn2_history_artifacts,
         gfn2_history_correction_bindings,
         gfn2_history_gram_bindings,
-    )
-    from generativeqc_compiler.tensor.broyden_cpu_lowering import (
-        emit_broyden_cpu_artifacts,
-    )
-    from generativeqc_compiler.tensor.ordered_history_artifacts import (
-        emit_ordered_history_artifacts,
     )
 
     frozen = ROOT / "tests/native/fixtures/johnson_prechange_3b97c234"
@@ -453,7 +453,7 @@ def test_unknown_bindings_precision_and_shape_are_rejected() -> None:
 def test_builder_consumes_scalar_lowering_not_cached_backend_bodies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc_compiler.tensor import ordered_history_emit as emitter
+    from generative_compiler.tensor import ordered_history_emit as emitter
 
     p = ordered_history_program()
     seen = []

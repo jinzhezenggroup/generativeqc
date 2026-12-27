@@ -16,8 +16,8 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from ..tensor.ad_program import transpose_program
-from ..tensor.ir import (
+from generative_compiler.tensor.ad_program import transpose_program
+from generative_compiler.tensor.ir import (
     Node,
     add,
     broadcast,
@@ -26,8 +26,8 @@ from ..tensor.ir import (
     input_tensor,
     slice_tensor,
 )
-from ..tensor.program import Program
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     SpacePartition,
@@ -35,7 +35,7 @@ from ..tensor.runtime_aot import (
     emit_runtime_aot_cuda,
     prepare_runtime_program,
 )
-from ..tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 # Distinct representative extents so every slice boundary maps uniquely.
 CABS_REP_OCC = 2

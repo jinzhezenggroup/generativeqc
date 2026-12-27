@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from generativeqc_compiler.common.evidence import file_hash, outcome
+from generative_compiler.common.evidence import file_hash, outcome
 
 from .fixtures import ROOT
 

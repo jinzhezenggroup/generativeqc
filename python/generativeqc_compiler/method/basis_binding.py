@@ -6,7 +6,7 @@ import re
 import typing
 from dataclasses import dataclass
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 BASIS_BINDING_VERSION = "basis-binding-v1"
 

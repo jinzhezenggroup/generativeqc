@@ -15,9 +15,10 @@ from itertools import combinations_with_replacement, permutations, product
 from pathlib import Path
 from time import perf_counter
 
-from generativeqc_compiler.common.cuda_target import CudaTargetInfo
+from generative_compiler.common.cuda_target import CudaTargetInfo
+from generative_compiler.common.semantic_source_cache import cached_sources
+
 from generativeqc_compiler.common.paths import source_hashes
-from generativeqc_compiler.common.semantic_source_cache import cached_sources
 
 from .eri_weights import eri_weight_orbit
 from .first_derivative_native import (

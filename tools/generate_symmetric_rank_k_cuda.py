@@ -13,16 +13,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "python"))
 
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
-from generativeqc_compiler.tensor.scf import density_program, weighted_density_program
-from generativeqc_compiler.tensor.symmetric_rank_k import (
+from generative_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
+from generative_compiler.tensor.scf import density_program, weighted_density_program
+from generative_compiler.tensor.symmetric_rank_k import (
     emit_symmetric_rank_k_old_output_binding,
     emit_symmetric_rank_k_portfolio,
     symmetric_rank_k_scalar_overwrite_program,
     symmetric_rank_k_scalar_update_program,
 )
-from generativeqc_compiler.tensor.weighted_gram_emit import emit_scalar_stages
+from generative_compiler.tensor.weighted_gram_emit import emit_scalar_stages
 
 from tools.generate_build_identity import _inventory, _source_identity
 

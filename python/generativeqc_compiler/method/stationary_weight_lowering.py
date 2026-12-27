@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.tensor.cuda_inline import (
+from generative_compiler.tensor.cuda_inline import (
     InlineCudaOutput,
     lower_inline_cuda_output,
 )

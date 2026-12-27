@@ -6,7 +6,7 @@ import typing
 from dataclasses import asdict, dataclass, replace
 from typing import ClassVar
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from . import _generated_parameters as _parameters
 

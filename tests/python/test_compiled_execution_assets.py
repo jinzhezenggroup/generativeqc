@@ -6,8 +6,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from generative_compiler.tensor.cuda_execute import tensor_source_identity
 from generativeqc_compiler.common import paths
-from generativeqc_compiler.tensor.cuda_execute import tensor_source_identity
 
 ROOT = Path(__file__).resolve().parents[2]
 HEADER = "src/runtime/compiled_execution_region.hpp"

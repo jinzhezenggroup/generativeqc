@@ -16,8 +16,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.cc.doubles import DEFINITIONS, build_ccsd_program
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.evidence import (
     block_error,
     canonical_hash,
     file_hash,
@@ -25,8 +24,10 @@ from generativeqc_compiler.common.evidence import (
     outcome,
     write_evidence,
 )
-from generativeqc_compiler.tensor import execute
+from generative_compiler.tensor import execute
+from generativeqc_compiler.cc.doubles import DEFINITIONS, build_ccsd_program
 
+from tools._compiler_source import iter_compiler_sources
 from tools.generativeqc_cc.oracle import DeterminantOracle, dense_feeds, random_case
 from tools.validate_cc import load_references
 
@@ -62,11 +63,12 @@ def run(output: typing.Any) -> typing.Any:
         for p in [
             *sorted((ROOT / "tools/generativeqc_cc").glob("*.py")),
             *sorted((ROOT / "python/generativeqc_compiler/cc").glob("*.py")),
-            *sorted((ROOT / "python/generativeqc_compiler/tensor").glob("*.py")),
             ROOT / "tools/generate_cc_references.py",
             Path(__file__).resolve(),
         ]
     }
+    for rel, path in iter_compiler_sources(ROOT, "python/generativeqc_compiler/tensor"):
+        sources[rel] = file_hash(path)
     records = []
     for name, arrays, expected in cases:
         x = arrays[2]

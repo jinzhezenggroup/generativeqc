@@ -27,17 +27,9 @@ _BENCHMARKS_DIR = next(
 _compiler_sys.path.insert(0, str(_BENCHMARKS_DIR))
 import numpy as np
 from _retention import raw_output_path
-from generativeqc import Calculator, ResourceBudget, _native
-from generativeqc.autotune import source_identity
-from generativeqc.profiles import file_hash, find_nvcc
-from generativeqc.resources_planning import (
-    ResourcePlan,
-    ResourceSession,
-    plan_resources,
-)
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -46,7 +38,15 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     reduce_sum,
 )
-from generativeqc_compiler.tensor.resources import tensor_resource_choices
+from generative_compiler.tensor.resources import tensor_resource_choices
+from generativeqc import Calculator, ResourceBudget, _native
+from generativeqc.autotune import source_identity
+from generativeqc.profiles import file_hash, find_nvcc
+from generativeqc.resources_planning import (
+    ResourcePlan,
+    ResourceSession,
+    plan_resources,
+)
 
 H2 = [(1, (0, 0, -0.7)), (1, (0, 0, 0.7))]
 WATER = [(8, (0, 0, 0)), (1, (1.43, 0, 1.11)), (1, (-1.43, 0, 1.11))]

@@ -10,8 +10,9 @@ Rationale: .agents/notes/implemented/architecture/2026-09-20-cuda-grid-emitted-t
 
 import typing
 
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.integral.cuda import CudaEmitter
 from generativeqc_compiler.integral.expr import AlgebraForm
 

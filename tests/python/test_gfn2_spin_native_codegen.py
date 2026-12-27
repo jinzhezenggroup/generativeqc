@@ -9,11 +9,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.gfn2_spin_runtime import (
     build_gfn2_spin_atom_primal,
     build_gfn2_spin_atom_vjp,
 )
-from generativeqc_compiler.tensor import execute
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / "src/xtb/native"

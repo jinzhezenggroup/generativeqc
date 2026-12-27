@@ -24,7 +24,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT), str(ROOT / "python"), str(ROOT / "tests/python")]
 
-from generativeqc_compiler.common.materialization import MaterializationRuleRequest
+from generative_compiler.common.materialization import MaterializationRuleRequest
 
 from benchmarks._retention import raw_output_path
 

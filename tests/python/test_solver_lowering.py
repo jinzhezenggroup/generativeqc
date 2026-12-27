@@ -3,9 +3,9 @@
 from dataclasses import replace
 
 import pytest
-from generativeqc_compiler.common.library import LibraryRequest
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.solver_lowering import (
+from generative_compiler.common.library import LibraryRequest
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.solver_lowering import (
     ordinary_eigh_header,
     ordinary_eigh_portfolio,
     symmetric_eigh_request,

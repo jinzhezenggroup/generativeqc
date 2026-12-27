@@ -10,9 +10,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.stationary_df_second import df_second_programs
 from generativeqc_compiler.method.wb97mv_df_response import df_response_maps
-from generativeqc_compiler.tensor import execute
 
 
 def df_oracle(

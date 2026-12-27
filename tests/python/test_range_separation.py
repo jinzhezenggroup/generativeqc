@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.integral.capabilities import query_integral_capability
 from generativeqc_compiler.integral.ir import four_center_eri_operator
 from generativeqc_compiler.integral.ir_serialization import (

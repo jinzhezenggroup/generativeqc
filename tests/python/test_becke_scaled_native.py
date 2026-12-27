@@ -152,7 +152,7 @@ def test_scaled_policy_is_an_authenticated_checkout_and_wheel_input() -> None:
 
 def test_wider_stationary_cooperation_keeps_phased_storage_optional() -> None:
     """Shared-memory cooperation does not itself reserve global phase storage."""
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.method.stationary_resources import (
         plan_stationary_cuda_resources,
     )

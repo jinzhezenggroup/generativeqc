@@ -25,14 +25,14 @@ try:
     from benchmarks._retention import raw_output_path
 except ModuleNotFoundError:
     from _retention import raw_output_path
-from generativeqc import Calculator, Primitive, Shell, _native
-from generativeqc.autotune import source_identity
-from generativeqc_compiler.common.evidence import canonical_hash, file_hash
-from generativeqc_compiler.common.performance import (
+from generative_compiler.common.evidence import canonical_hash, file_hash
+from generative_compiler.common.performance import (
     assess_comparison,
     measure_interleaved,
 )
-from generativeqc_compiler.common.resources import ResourceBudget
+from generative_compiler.common.resources import ResourceBudget
+from generativeqc import Calculator, Primitive, Shell, _native
+from generativeqc.autotune import source_identity
 
 from benchmarks._cases import benchmark_cases
 

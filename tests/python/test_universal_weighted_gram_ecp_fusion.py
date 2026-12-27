@@ -8,10 +8,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
-from generativeqc_compiler.integral.ecp_grid import emit_ecp_grid_cpp
-from generativeqc_compiler.tensor.fusion import plan_elementwise_fusion
-from generativeqc_compiler.tensor.interpreter import execute
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor.fusion import plan_elementwise_fusion
+from generative_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.ir import (
     add,
     broadcast,
     constant,
@@ -21,11 +20,12 @@ from generativeqc_compiler.tensor.ir import (
     multiply,
     reduce_sum,
 )
-from generativeqc_compiler.tensor.native_arena import plan_symbolic_arena
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
-from generativeqc_compiler.tensor.weighted_gram import canonical_regions
-from generativeqc_compiler.tensor.weighted_gram_emit import emit_occupied
+from generative_compiler.tensor.native_arena import plan_symbolic_arena
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.weighted_gram import canonical_regions
+from generative_compiler.tensor.weighted_gram_emit import emit_occupied
+from generativeqc_compiler.integral.ecp_grid import emit_ecp_grid_cpp
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -229,7 +229,7 @@ def test_fusion_absorbs_multi_consumer_uniform_constants_and_respects_guards() -
     # (or has a non-absorbed consumer) must NOT be absorbed across multiple
     # consumers because a consumer at max_inputs would decline absorption and
     # read an eliminated arena buffer.
-    from generativeqc_compiler.tensor.cpu import emit_cpu
+    from generative_compiler.tensor.cpu import emit_cpu
 
     c4 = constant(4)
     four = broadcast(c4, (i, j), ())

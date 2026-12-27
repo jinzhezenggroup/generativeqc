@@ -12,21 +12,21 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
-from generativeqc_compiler.array_api.scf import (
+from generative_compiler.array_api.scf import (
     density_program,
     weighted_density_program,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor.history_combination import emit_history_combination
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
-from generativeqc_compiler.tensor.scf import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor.history_combination import emit_history_combination
+from generative_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.scf import (
     diis_extrapolation_program,
     diis_gram_program,
     diis_new_row_program,
     hf_force_program,
 )
-from generativeqc_compiler.tensor.weighted_gram import recognize_weighted_gram
-from generativeqc_compiler.tensor.weighted_gram_emit import emit_occupied
+from generative_compiler.tensor.weighted_gram import recognize_weighted_gram
+from generative_compiler.tensor.weighted_gram_emit import emit_occupied
 
 
 def _kind_signature(node: typing.Any) -> tuple[str, ...]:

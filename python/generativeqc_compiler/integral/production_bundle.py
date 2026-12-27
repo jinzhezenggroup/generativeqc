@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.cuda_target import normalize_cuda_architecture
+from generative_compiler.common.cuda_target import normalize_cuda_architecture
 
 from .production_cost import _partition_production_selections
 from .production_emission import (

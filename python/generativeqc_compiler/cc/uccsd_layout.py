@@ -13,9 +13,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import prod
 
-from generativeqc_compiler.common.layout import DenseLayout
-from generativeqc_compiler.common.resources import byte_product, checked_bytes
-from generativeqc_compiler.tensor.types import Index, IndexSpace, Symmetry, TensorSpec
+from generative_compiler.common.layout import DenseLayout
+from generative_compiler.common.resources import byte_product, checked_bytes
+from generative_compiler.tensor.types import Index, IndexSpace, Symmetry, TensorSpec
 
 if typing.TYPE_CHECKING:
     import numpy as np

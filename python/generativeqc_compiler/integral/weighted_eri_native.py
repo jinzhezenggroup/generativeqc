@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import typing
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .blocks import WeightedDerivative
 from .ir_serialization import integral_to_payload

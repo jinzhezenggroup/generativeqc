@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.integral import (
     DPDS_SPEC,
     ContractionSpec,

@@ -25,7 +25,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from generativeqc_compiler.common.provenance import atomic_json, canonical_hash
+from generative_compiler.common.provenance import atomic_json, canonical_hash
 from generativeqc_compiler.xc.bulk_runtime import production_candidate_domain
 from generativeqc_compiler.xc.libxc_bulk_capabilities import (
     BulkFunctionalCapability,

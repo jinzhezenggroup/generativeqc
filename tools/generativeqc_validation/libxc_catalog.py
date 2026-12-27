@@ -14,7 +14,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.provenance import canonical_hash, file_hash
 from generativeqc_compiler.xc.capability_catalog import capability_summary
 from generativeqc_compiler.xc.capability_resolution import CapabilityNotQualified
 from generativeqc_compiler.xc.density_work import DENSITY_WORK_DOMAIN

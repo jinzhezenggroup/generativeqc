@@ -7,7 +7,7 @@ from enum import Enum
 from math import comb
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.backend import TargetScheduleShape
+from generative_compiler.common.backend import TargetScheduleShape
 
 from .expr import (
     AlgebraForm,
@@ -26,7 +26,7 @@ from .rys_task import task_parallel_rys_eligible
 from .shell_spec import AXES, ShellClassSpec
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.common.cuda_target import CudaTargetInfo
+    from generative_compiler.common.cuda_target import CudaTargetInfo
 
 
 class ScheduleKind(str, Enum):

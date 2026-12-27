@@ -16,10 +16,10 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
+from generative_compiler.common.provenance import file_hash
 from generativeqc import Calculator, KsOptions, ResourceBudget
 from generativeqc._ks_snapshot import NativeKsSnapshot
 from generativeqc.ks_diagnostics import read_ks_transport_diagnostic
-from generativeqc_compiler.common.provenance import file_hash
 from generativeqc_compiler.dft.grid import GridSpec
 from generativeqc_compiler.method.bulk_ks import resolve_bulk_ks
 from generativeqc_compiler.xc.automatic_cuda import emit_automatic_cuda_provider

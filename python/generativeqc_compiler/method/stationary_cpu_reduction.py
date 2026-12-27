@@ -1,6 +1,6 @@
 """Lower stationary component sums to bounded FP64 CPU tiles at build time."""
 
-from generativeqc_compiler.tensor.cpu import describe_cpu_compilation
+from generative_compiler.tensor.cpu import describe_cpu_compilation
 
 from .stationary_gradient import (
     _ECP_SOURCES,

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc._stationary_cpu_components import ComponentPrimitiveExecutor
 from generativeqc._stationary_cpu_streaming import (
     CompiledComponentExecutor,
@@ -16,7 +17,6 @@ from generativeqc._stationary_cpu_streaming import (
     DoublePointer,
     IndexPointer,
 )
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 
 
 def test_native_failure_is_transactional_and_header_is_revalidated(

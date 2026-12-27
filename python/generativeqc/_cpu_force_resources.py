@@ -9,7 +9,7 @@ and allocator overhead are excluded; this is not a process RSS bound.
 import ctypes
 import typing
 
-from generativeqc_compiler.common.resources import checked_bytes
+from generative_compiler.common.resources import checked_bytes
 from generativeqc_compiler.integral.first_derivative_schedule import (
     DISPATCH_ROWS,
     DISPATCH_WIDTH,

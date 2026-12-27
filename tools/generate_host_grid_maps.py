@@ -9,14 +9,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
+from generative_compiler.tensor import Program, linearize, transpose_program
+from generative_compiler.tensor.affine_passes import AFFINE_STANDARD_HOST_POLICY
+from generative_compiler.tensor.host_affine import emit_affine_host
 from generativeqc_compiler.method.stationary_grid_second import (
     feature_mixed_program,
     feature_programs,
 )
 from generativeqc_compiler.method.wb97mv_nuclear_grid import nuclear_grid_maps
-from generativeqc_compiler.tensor import Program, linearize, transpose_program
-from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_HOST_POLICY
-from generativeqc_compiler.tensor.host_affine import emit_affine_host
 
 from tools.generate_df_kernels import write_if_changed
 

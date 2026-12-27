@@ -5,8 +5,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import Primitive, Shell
-from generativeqc_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.dft import ExplicitGrid, NativeAO
 from generativeqc_compiler.dft.ao import jet_indices
 from generativeqc_compiler.dft.spatial import SpatialPolicy, build_spatial_tasks

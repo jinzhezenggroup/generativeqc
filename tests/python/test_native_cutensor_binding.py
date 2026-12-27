@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from _cc_owner_test_support import compile_owner
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -17,8 +17,8 @@ from generativeqc_compiler.tensor import (
     einsum,
     input_tensor,
 )
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
-from generativeqc_compiler.tensor.native_lowering import affine_contraction_initializer
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
+from generative_compiler.tensor.native_lowering import affine_contraction_initializer
 
 
 def test_general_affine_projection_retains_original_semantics(tmp_path: Path) -> None:

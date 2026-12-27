@@ -4,8 +4,8 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.array_api import namespace
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api import namespace
 
 
 @pytest.mark.parametrize("dtype", [np.bool_, np.float32, np.float64])
@@ -77,7 +77,7 @@ def test_take_default_axis_derivatives(
     backend: str, indices: Any, tmp_path: Any, monkeypatch: Any
 ) -> None:
     if backend == "cpu":
-        from generativeqc_compiler.tensor import autodiff, interpreter
+        from generative_compiler.tensor import autodiff, interpreter
 
         def forbidden(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("native take used reference execution or AD")
@@ -228,7 +228,7 @@ def test_take_negative_bounded_host_adapter(dtype: Any) -> None:
 
 
 def test_take_negative_preserves_selected_scientific_coordinates() -> None:
-    from generativeqc_compiler.tensor import Program, execute
+    from generative_compiler.tensor import Program, execute
 
     ao = xp.IndexSpace("ao", "ao", 8)
     p = xp.Index("p", ao, start=1, stop=7, selection=(6, 2, 4))
@@ -255,7 +255,7 @@ def test_take_negative_derivatives(
     backend: str, shape: Any, axis: Any, indices: Any, tmp_path: Any, monkeypatch: Any
 ) -> None:
     if backend == "cpu":
-        from generativeqc_compiler.tensor import autodiff, interpreter
+        from generative_compiler.tensor import autodiff, interpreter
 
         def forbidden(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("native take used reference execution or AD")

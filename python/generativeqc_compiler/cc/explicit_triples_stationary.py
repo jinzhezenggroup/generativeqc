@@ -13,9 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.tensor import Program, add, linearize, transpose_program
-from generativeqc_compiler.tensor.ad_program import DEFAULT_MAX_ELEMENTS
-from generativeqc_compiler.tensor.runtime_aot import (
+from generative_compiler.tensor import Program, add, linearize, transpose_program
+from generative_compiler.tensor.ad_program import DEFAULT_MAX_ELEMENTS
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,
@@ -26,7 +26,7 @@ from generativeqc_compiler.tensor.runtime_aot import (
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-    from generativeqc_compiler.tensor import JVPProgram, VJPProgram
+    from generative_compiler.tensor import JVPProgram, VJPProgram
 
 
 @dataclass(frozen=True)

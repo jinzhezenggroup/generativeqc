@@ -4,9 +4,9 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import autodiff
+from generative_compiler.tensor.interpreter import execute
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.tensor import autodiff
-from generativeqc_compiler.tensor.interpreter import execute
 
 
 def empty_with_inaccessible_nan(

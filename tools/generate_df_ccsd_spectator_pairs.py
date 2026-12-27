@@ -18,6 +18,42 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+from generative_compiler.tensor.native_arena import analyze_native_copy_roundtrips
+from generative_compiler.tensor.native_dynamic import (
+    CudaKernelPool,
+    add_cross_size_arena_argument,
+    cross_size_arena_candidate,
+)
+from generative_compiler.tensor.native_dynamic import (
+    dim_expr as _dim,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_contraction_query as contraction_query,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_ordered_batch_accumulation as ordered_batch_accumulation,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generative_compiler.tensor.native_dynamic import (
+    execution_nodes as _execution_nodes,
+)
+from generative_compiler.tensor.native_dynamic import (
+    occupied_pair_declaration as _occupied_pair_declaration,
+)
+from generative_compiler.tensor.native_dynamic import (
+    packed_direct_gemm as _packed_direct_gemm,
+)
+from generative_compiler.tensor.native_dynamic import (
+    size_expr as _size,
+)
 from generativeqc_compiler.cc.df_gemm import pack_df_contractions
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
 from generativeqc_compiler.cc.df_spectator_pairs import (
@@ -27,47 +63,11 @@ from generativeqc_compiler.cc.df_spectator_pairs import (
     factor_ladder_dressing,
     fold_occupied_ladder_pairs,
 )
-from generativeqc_compiler.tensor.native_arena import analyze_native_copy_roundtrips
-from generativeqc_compiler.tensor.native_dynamic import (
-    CudaKernelPool,
-    add_cross_size_arena_argument,
-    cross_size_arena_candidate,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    dim_expr as _dim,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_contraction_query as contraction_query,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cpu_function as _cpu_function,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cuda_program as _cuda_program,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_ordered_batch_accumulation as ordered_batch_accumulation,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_required_function as _required_function,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    execution_nodes as _execution_nodes,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    occupied_pair_declaration as _occupied_pair_declaration,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    packed_direct_gemm as _packed_direct_gemm,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    size_expr as _size,
-)
 
 from tools import generate_df_ccsd_hoisted as hoisted
 
 if typing.TYPE_CHECKING:
-    from generativeqc_compiler.tensor import Node, Program
+    from generative_compiler.tensor import Node, Program
 
 FIELDS = hoisted.OUTPUTS["auxiliary"][1]
 INPUTS = (*hoisted.INPUTS, PAIRED_TAU_INPUT)

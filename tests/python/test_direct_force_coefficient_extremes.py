@@ -6,7 +6,7 @@ import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.integral.lowering.dispatch import emit_shell_class_fused_cuda
 from generativeqc_compiler.integral.lowering.fock_accumulation import (
     emit_direct_force_density_coefficient,

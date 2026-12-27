@@ -9,7 +9,7 @@ import hashlib
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.cuda_target import (
+from generative_compiler.common.cuda_target import (
     cuda_target_info,
     normalize_cuda_architecture,
 )

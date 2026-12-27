@@ -1,7 +1,7 @@
 """Canonical symmetric contraction of the existing compact XC work panels."""
 
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -11,7 +11,7 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     transpose,
 )
-from generativeqc_compiler.tensor.symmetric_product import (
+from generative_compiler.tensor.symmetric_product import (
     emit_symmetric_product_portfolio,
 )
 

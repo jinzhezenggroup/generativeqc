@@ -18,7 +18,8 @@ import typing
 from fractions import Fraction
 from pathlib import Path
 
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.provenance import canonical_hash, file_hash
+
 from generativeqc_compiler.integral.expr import Expr, Graph
 
 from . import libxc_maple, wb97mv_maple

@@ -9,12 +9,12 @@ from dataclasses import dataclass
 from itertools import product
 
 import numpy as np
+from generative_compiler.tensor import execute
+from generative_compiler.tensor.types import checked_size
 from generativeqc_compiler.mp2.equations import (
     cpu_capacity,
     unrestricted_energy_program,
 )
-from generativeqc_compiler.tensor import execute
-from generativeqc_compiler.tensor.types import checked_size
 
 from tools.generativeqc_posthf.conventions import SpinMOBlock
 from tools.generativeqc_posthf.providers import ConventionalProvider

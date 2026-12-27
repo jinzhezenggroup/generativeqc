@@ -7,10 +7,10 @@ import os
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import Calculator, GridSpec, KsOptions
 from generativeqc._native_hessian import canonical_cuda_split_hybrid_domain
 from generativeqc.response_solver import GMRESOptions
-from generativeqc_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.method import resolve_method
 
 pytestmark = pytest.mark.skipif(

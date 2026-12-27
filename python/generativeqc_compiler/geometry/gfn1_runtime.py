@@ -10,13 +10,8 @@ formulas.
 
 from __future__ import annotations
 
-from generativeqc_compiler.geometry._gfn1_data import (
-    GFN1_COORDINATION_STEEPNESS,
-    GFN1_HALOGEN_DAMPING,
-    GFN1_PARAMETER_JSON_SHA256,
-)
-from generativeqc_compiler.tensor.ad_program import linearize, transpose_program
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor.ad_program import linearize, transpose_program
+from generative_compiler.tensor.ir import (
     Node,
     add,
     constant,
@@ -27,8 +22,14 @@ from generativeqc_compiler.tensor.ir import (
     power,
     sqrt,
 )
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
+
+from generativeqc_compiler.geometry._gfn1_data import (
+    GFN1_COORDINATION_STEEPNESS,
+    GFN1_HALOGEN_DAMPING,
+    GFN1_PARAMETER_JSON_SHA256,
+)
 
 GFN1_RUNTIME_PAIR_VERSION = "gfn1-runtime-pair-ir-v1"
 GFN1_RUNTIME_HALOGEN_VERSION = "gfn1-runtime-halogen-ir-v1"

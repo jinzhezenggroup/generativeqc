@@ -5,11 +5,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "python"))
 
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor.metric_lowering import metric_header
-from generativeqc_compiler.tensor.vector_lowering import coulomb_header
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor.metric_lowering import metric_header
+from generative_compiler.tensor.vector_lowering import coulomb_header
+
+from tools._compiler_source import resolve_compiler_source
 
 
 def main() -> None:
@@ -30,7 +33,9 @@ def main() -> None:
         "python/generativeqc_compiler/tensor/lowering.py",
         "python/generativeqc_compiler/common/native_lowering.py",
     )
-    identity = canonical_hash({path: (ROOT / path).read_text() for path in paths})
+    identity = canonical_hash(
+        {path: resolve_compiler_source(ROOT, path).read_text() for path in paths}
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(coulomb_header(identity) + "\n" + metric_header(identity))
 

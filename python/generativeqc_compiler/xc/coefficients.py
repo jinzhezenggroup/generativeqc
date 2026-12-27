@@ -10,9 +10,10 @@ import typing
 from dataclasses import dataclass
 from functools import lru_cache
 
-from generativeqc_compiler.common.array_execution import arrays as np
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.array_execution import arrays as np
+from generative_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.arrays import immutable
+
 from generativeqc_compiler.dft.xc_bilinear import ao_pair_bilinear
 from generativeqc_compiler.integral.expr import AlgebraForm, Graph
 

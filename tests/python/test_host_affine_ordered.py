@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -17,7 +17,7 @@ from generativeqc_compiler.tensor import (
     einsum,
     input_tensor,
 )
-from generativeqc_compiler.tensor.host_affine import emit_affine_host
+from generative_compiler.tensor.host_affine import emit_affine_host
 
 ROOT = Path(__file__).resolve().parents[2]
 POINTER = ct.POINTER(ct.c_double)
@@ -331,7 +331,7 @@ def test_batched_scaled_and_multi_axis_host_contractions_preserve_exact_bits(
     tmp_path: Path, required_native_cxx: Any
 ) -> None:
     """Batched multi-axis, multi-scalar, and OpenMP contractions preserve exact uint64 bits."""
-    from generativeqc_compiler.tensor import reduce_sum
+    from generative_compiler.tensor import reduce_sum
 
     b = IndexSpace("batch", "batch", 2)
     m = IndexSpace("row", "orbital", 3)

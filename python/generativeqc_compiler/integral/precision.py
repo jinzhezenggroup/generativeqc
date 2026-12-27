@@ -9,7 +9,7 @@ DFT; it does not enable the route or decide its scientific promotion domain.
 
 from __future__ import annotations
 
-from generativeqc_compiler.common.precision import (
+from generative_compiler.common.precision import (
     ExecutionPrecisionSchedule,
     PrecisionDirective,
     uniform_precision_schedule,

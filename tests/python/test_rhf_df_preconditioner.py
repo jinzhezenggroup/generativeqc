@@ -2,11 +2,11 @@
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.rhf_orbital_preconditioner import (
     build_rhf_df_preconditioner,
 )
 from generativeqc_compiler.method.rhf_orbital_response import build_rhf_frame_response
-from generativeqc_compiler.tensor import execute
 
 
 @pytest.mark.parametrize("o,v,q", [(1, 2, 3), (2, 3, 5), (3, 2, 1)])

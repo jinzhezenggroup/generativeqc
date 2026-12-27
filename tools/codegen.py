@@ -44,7 +44,7 @@ def _load_attr(module_name: str, attr_path: str) -> Callable[[], object]:
 # Single-file targets: target -> (module_path, callable_attr, optional_prefix)
 SINGLE_FILE_TARGETS: dict[str, tuple[str, str, str]] = {
     "basis_transform_cuda": (
-        "generativeqc_compiler.tensor.basis_transform",
+        "generative_compiler.tensor.basis_transform",
         "emit_basis_transform_cuda",
         "",
     ),
@@ -59,7 +59,7 @@ SINGLE_FILE_TARGETS: dict[str, tuple[str, str, str]] = {
         "",
     ),
     "cuda_gmres": (
-        "generativeqc_compiler.tensor.cuda_gmres",
+        "generative_compiler.tensor.cuda_gmres",
         "emit_cuda_gmres",
         "",
     ),
@@ -129,7 +129,7 @@ SINGLE_FILE_TARGETS: dict[str, tuple[str, str, str]] = {
         "",
     ),
     "matrix_product_cuda": (
-        "generativeqc_compiler.tensor.matrix_product",
+        "generative_compiler.tensor.matrix_product",
         "emit_matrix_product_cuda",
         "",
     ),
@@ -149,7 +149,7 @@ SINGLE_FILE_TARGETS: dict[str, tuple[str, str, str]] = {
         "",
     ),
     "scf_density_cuda": (
-        "generativeqc_compiler.tensor.scf_cuda",
+        "generative_compiler.tensor.scf_cuda",
         "emit_density_cuda",
         "",
     ),

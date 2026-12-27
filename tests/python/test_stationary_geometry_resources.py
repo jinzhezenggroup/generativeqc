@@ -9,7 +9,7 @@ from types import CodeType, FunctionType, SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.method.stationary_resources import (
     BECKE_COOPERATIVE_THREADS,
     GEOMETRY_MAX_SCRATCH_BYTES,

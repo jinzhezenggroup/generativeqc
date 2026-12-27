@@ -5,8 +5,8 @@ from __future__ import annotations
 import typing
 from dataclasses import dataclass
 
-from generativeqc_compiler.common.prepared_execution import PreparedExecutionRequest
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.prepared_execution import PreparedExecutionRequest
+from generative_compiler.common.provenance import canonical_hash
 
 from .stationary_execution import (
     StationaryExecutionGraph,

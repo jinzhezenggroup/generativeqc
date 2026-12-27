@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute, prepare_for_backend
 from generativeqc_compiler.cc.df_equations import build_df_virtual_response_programs
 from generativeqc_compiler.cc.df_gemm import pack_df_contractions
-from generativeqc_compiler.tensor import execute, prepare_for_backend
 from test_df_cc_auxiliary_reduction import _contraction_terms
 from test_df_cc_native_solver import _case
 

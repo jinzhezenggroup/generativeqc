@@ -13,8 +13,8 @@ import typing
 from dataclasses import dataclass, field
 
 import numpy as np
+from generative_compiler.common.provenance import canonical_hash
 
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.method.matrix_function import MatrixFunctionEvaluation
 
 VERSION = "fixed-rank-spectral-projector-v2"

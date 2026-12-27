@@ -9,9 +9,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.cc.lambda_equations import build_lambda_programs
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -28,13 +27,14 @@ from generativeqc_compiler.tensor import (
     sqrt,
     transpose,
 )
-from generativeqc_compiler.tensor.cpu_resident_emit import pack_cpu_resident_bundle
-from generativeqc_compiler.tensor.cuda_plan import (
+from generative_compiler.tensor.cpu_resident_emit import pack_cpu_resident_bundle
+from generative_compiler.tensor.cuda_plan import (
     TensorSchedule,
     aligned,
     plan_cuda,
 )
-from generativeqc_compiler.tensor.ir import concat
+from generative_compiler.tensor.ir import concat
+from generativeqc_compiler.cc.lambda_equations import build_lambda_programs
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = cuda_target_info("sm_80")
@@ -353,9 +353,9 @@ def test_lambda_programs_reduce_arena_with_views_fuse_and_donation() -> None:
 )
 def test_virtual_inplace_donation_executes_on_cuda(tmp_path: Path) -> None:
     """Real-GPU CUDA execution parity for virtual-aware donation & alias rejection."""
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
 
     nvcc = find_nvcc()
     assert nvcc is not None

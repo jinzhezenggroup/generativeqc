@@ -19,8 +19,8 @@ from generativeqc._xc_user_ks import CompiledExpressionMethod
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
 API_VERSION = 1
 Coefficient = int | str | Fraction

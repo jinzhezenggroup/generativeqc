@@ -3,4 +3,6 @@
 import importlib
 import sys
 
-sys.modules[__name__] = importlib.import_module("generative_compiler.mlip.array_api_trace")
+sys.modules[__name__] = importlib.import_module(
+    "generative_compiler.mlip.array_api_trace"
+)

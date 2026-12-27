@@ -4,13 +4,13 @@ from itertools import permutations
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.triples import _v, _views, _w, r3, triples_energy
 from generativeqc_compiler.cc.triples_fock_response import (
     build_runtime_triples_resolvent_program,
     build_triples_fock_moment_program,
 )
 from generativeqc_compiler.cc.triples_response import full_triples_vjp
-from generativeqc_compiler.tensor import execute
 
 NAMES = ("ovvv", "ovoo", "ovov", "fov", "t1", "t2")
 SPACES = ("ovvv", "ovoo", "ovov", "ov", "ov", "oovv")

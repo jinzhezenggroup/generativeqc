@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.smooth_uhf_pno import (
     build_smooth_uhf_ab_filter_program,
     build_smooth_uhf_ab_filter_vjp_program,
@@ -13,7 +14,6 @@ from generativeqc_compiler.cc.smooth_uhf_pno import (
     emit_smooth_uhf_pno_aot_cpu,
     emit_smooth_uhf_pno_aot_cuda,
 )
-from generativeqc_compiler.tensor import execute
 
 
 def _rng_mat(rng: np.random.Generator, rows: int, cols: int) -> np.ndarray:

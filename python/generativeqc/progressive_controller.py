@@ -939,7 +939,7 @@ def _audit_target_physical_residual(
 
     def compatibility_admission() -> None:
         """Preserve the full provider and publication budget outside native scope."""
-        from generativeqc_compiler.common.resources import ResourceBudget
+        from generative_compiler.common.resources import ResourceBudget
 
         orbital_count = density.shape[-1]
         spin_channels = 2 if problem.model.method == "uhf" else 1

@@ -268,7 +268,7 @@ class _CalculatorNativeMixin:
             elif self._device_name == "cpu" and hasattr(
                 self._library, "generativeqc_resource_ks_cpu_fleet_v2"
             ):
-                from generativeqc_compiler.common.resources import MAX_BYTES
+                from generative_compiler.common.resources import MAX_BYTES
 
                 # No modeled owner to reserve: native still checks physical
                 # headroom before admitting a large optional cache.

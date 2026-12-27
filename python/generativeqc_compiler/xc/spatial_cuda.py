@@ -10,7 +10,8 @@ import typing
 from dataclasses import replace
 from functools import lru_cache
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.dft.xc_kernel import (
     GridXcConsumer,
     GridXcKernel,

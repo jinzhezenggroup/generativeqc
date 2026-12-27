@@ -158,10 +158,10 @@ def test_cuda_geometry_only_f_nuclear_pair(tmp_path: Path) -> None:
     if os.environ.get("GENERATIVEQC_TEST_WB97MV_CUDA") != "1":
         pytest.skip("set GENERATIVEQC_TEST_WB97MV_CUDA=1 inside Slurm")
     assert os.environ.get("SLURM_JOB_ID"), "real GPU tests require Slurm"
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc._stationary_cuda import _CudaSources
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.dft import NativeAO
     from generativeqc_compiler.integral.first_derivative_native import (
         emit_first_derivative_cuda,

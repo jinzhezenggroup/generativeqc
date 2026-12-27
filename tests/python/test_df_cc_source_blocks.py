@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.df_source import (
     BLOCK_FACTORS,
     block_program,
     factor_program,
 )
-from generativeqc_compiler.tensor import execute
 
 
 @pytest.mark.parametrize("o,v,q", [(1, 1, 2), (2, 3, 4), (3, 2, 1)])

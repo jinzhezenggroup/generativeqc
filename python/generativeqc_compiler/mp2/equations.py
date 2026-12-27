@@ -2,9 +2,9 @@
 
 import typing
 
-from generativeqc_compiler.array_api import SymbolicArray, input_array
-from generativeqc_compiler.array_api import namespace as xp
-from generativeqc_compiler.tensor import (
+from generative_compiler.array_api import SymbolicArray, input_array
+from generative_compiler.array_api import namespace as xp
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,

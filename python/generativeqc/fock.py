@@ -11,8 +11,8 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.provenance import canonical_hash
 
 from . import _native
 

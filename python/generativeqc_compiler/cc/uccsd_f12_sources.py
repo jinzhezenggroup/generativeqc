@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from ..common.f12_spin import pair_frame_spins
-from ..tensor.ad_program import transpose_program
-from ..tensor.ir import Node, add, einsum, input_tensor, slice_tensor, transpose
-from ..tensor.program import Program
-from ..tensor.robust_density_fit import robust_fitted_operator
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor.ad_program import transpose_program
+from generative_compiler.tensor.ir import (
+    Node,
+    add,
+    einsum,
+    input_tensor,
+    slice_tensor,
+    transpose,
+)
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.robust_density_fit import robust_fitted_operator
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     SpacePartition,
@@ -17,7 +23,9 @@ from ..tensor.runtime_aot import (
     emit_runtime_aot_cuda,
     prepare_runtime_program,
 )
-from ..tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
+
+from ..common.f12_spin import pair_frame_spins
 from .f12_residual import _projected_v, assert_virtual_bounded
 from .uccsd_equations import _SpinLowering
 from .uccsd_layout import UCCSDLayout

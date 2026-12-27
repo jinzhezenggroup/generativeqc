@@ -7,7 +7,7 @@ the inverse and accept its tangent from the native fixed-rank metric owner.
 from fractions import Fraction
 from functools import cache
 
-from ..tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,
@@ -22,7 +22,7 @@ from ..tensor import (
     transpose,
     transpose_program,
 )
-from ..tensor.ad_program import _derivative_input, _rebuild
+from generative_compiler.tensor.ad_program import _derivative_input, _rebuild
 
 
 def fitted_coulomb_energy(charge: Node, fitted_charge: Node) -> Node:

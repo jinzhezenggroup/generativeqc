@@ -25,8 +25,8 @@ def test_resident_selected_features_and_density_jets(
 ) -> None:
     assert os.environ.get("SLURM_JOB_ID"), "real GPU tests require finite Slurm"
     import cupy as cp
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.dft import NativeAO
     from generativeqc_compiler.dft.cuda import CudaGrid, compile_cuda
     from generativeqc_compiler.dft.fixtures import basis_arguments, load_fixture

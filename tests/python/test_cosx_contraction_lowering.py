@@ -2,13 +2,13 @@
 
 import numpy as np
 import pytest
+from generative_compiler.tensor.contraction_update import contraction_update_request
+from generative_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
 from generativeqc_compiler.dft.cosx_contraction import (
     cosx_matrix_program,
     emit_cosx_contractions,
 )
-from generativeqc_compiler.tensor.contraction_update import contraction_update_request
-from generativeqc_compiler.tensor.interpreter import execute
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
 
 
 @pytest.mark.parametrize("points,columns", [(1, 1), (7, 13), (17, 5)])

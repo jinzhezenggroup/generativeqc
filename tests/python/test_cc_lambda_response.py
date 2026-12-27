@@ -8,14 +8,14 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from generative_compiler.common.solver_region import RegionDerivative
+from generative_compiler.tensor import PackedLayout, Program, execute
 from generativeqc.response_problem import ResponseCompatibilityError
 from generativeqc_compiler.cc.lambda_equations import (
     PARAMETERS,
     build_lambda_programs,
     build_parameter_vjp,
 )
-from generativeqc_compiler.common.solver_region import RegionDerivative
-from generativeqc_compiler.tensor import PackedLayout, Program, execute
 from test_cc_solver import fixture_problem
 
 from tools.cc_endpoint_fixtures import load, source_arguments

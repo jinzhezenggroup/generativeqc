@@ -23,7 +23,7 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.evidence import (
     GATES,
     block_error,
     canonical_hash,
@@ -32,8 +32,10 @@ from generativeqc_compiler.common.evidence import (
     outcome,
     validate_evidence,
 )
-from generativeqc_compiler.tensor import PASSES, Program, execute, optimize, rewrite
-from generativeqc_compiler.tensor.examples import example_cases
+from generative_compiler.tensor import PASSES, Program, execute, optimize, rewrite
+from generative_compiler.tensor.examples import example_cases
+
+from tools._compiler_source import iter_compiler_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -56,8 +58,10 @@ def run_examples(*, seed: int = 145, equations_dir: Path | None = None) -> list[
     GPU, complete-method, endpoint, memory-performance, or promotion claim.
     """
     source_files = {
-        str(path.relative_to(ROOT)): file_hash(path)
-        for path in sorted((ROOT / "python/generativeqc_compiler/tensor").glob("*.py"))
+        rel: file_hash(path)
+        for rel, path in iter_compiler_sources(
+            ROOT, "python/generativeqc_compiler/tensor"
+        )
     }
     source_files[str(Path(__file__).resolve().relative_to(ROOT))] = file_hash(__file__)
     revision = subprocess.check_output(

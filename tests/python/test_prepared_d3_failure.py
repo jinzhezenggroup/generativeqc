@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.provenance import canonical_hash
 from test_d3_generated_ragged import _PBE, make_spec
 
 

@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from ..tensor.ad_program import transpose_program
-from ..tensor.ir import (
+from generative_compiler.tensor.ad_program import transpose_program
+from generative_compiler.tensor.ir import (
     Node,
     add,
     broadcast,
@@ -21,9 +21,9 @@ from ..tensor.ir import (
     scatter_add,
     slice_tensor,
 )
-from ..tensor.program import Program
-from ..tensor.robust_density_fit import robust_fitted_operator
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.robust_density_fit import robust_fitted_operator
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     SpacePartition,
@@ -33,7 +33,7 @@ from ..tensor.runtime_aot import (
     emit_runtime_aot_cuda_split,
     prepare_runtime_program,
 )
-from ..tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 # Distinct representative boundaries so every alpha/beta slice offset is unique.
 OPP_REP_NA = 2

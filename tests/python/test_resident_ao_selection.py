@@ -16,8 +16,8 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def artifact(tmp_path_factory: pytest.TempPathFactory) -> typing.Any:
     assert os.environ.get("SLURM_JOB_ID"), "real GPU tests require finite Slurm"
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.dft.cuda import compile_cuda
 
     return compile_cuda(

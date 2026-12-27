@@ -14,7 +14,7 @@ import shutil
 import typing
 from pathlib import Path
 
-from generativeqc_compiler.tensor import cuda_resident_emit
+from generative_compiler.tensor import cuda_resident_emit
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests/native/fixtures/tensor_resident_host"

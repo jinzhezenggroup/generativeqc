@@ -44,7 +44,7 @@ except ModuleNotFoundError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
-from generativeqc_compiler.common import materialization
+from generative_compiler.common import materialization
 
 _SOURCE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 

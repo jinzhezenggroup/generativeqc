@@ -2,8 +2,7 @@
 
 import numpy as np
 import pytest
-from generativeqc_compiler.dft.cosx_contraction import cosx_esp_program
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -11,11 +10,12 @@ from generativeqc_compiler.tensor import (
     einsum,
     input_tensor,
 )
-from generativeqc_compiler.tensor.batch_scaled_contraction import (
+from generative_compiler.tensor.batch_scaled_contraction import (
     batch_scaled_contraction_request,
 )
-from generativeqc_compiler.tensor.interpreter import execute
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
+from generative_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
+from generativeqc_compiler.dft.cosx_contraction import cosx_esp_program
 
 
 @pytest.mark.parametrize("points,columns", [(1, 1), (5, 17), (13, 7)])

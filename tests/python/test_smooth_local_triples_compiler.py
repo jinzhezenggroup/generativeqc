@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.smooth_local_triples import (
     build_smooth_triples_apply_q_program,
     build_smooth_triples_apply_q_vjp_program,
@@ -11,7 +12,6 @@ from generativeqc_compiler.cc.smooth_local_triples import (
     emit_smooth_local_triples_aot_cpu,
     emit_smooth_local_triples_aot_cuda,
 )
-from generativeqc_compiler.tensor import execute
 
 
 def test_smooth_triples_apply_q_and_vjp_fd() -> None:

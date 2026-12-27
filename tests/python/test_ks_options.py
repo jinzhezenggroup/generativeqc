@@ -8,6 +8,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc import (
     Atom,
     Calculator,
@@ -18,7 +19,6 @@ from generativeqc import (
 )
 from generativeqc.ks import native_ks_options, resolve_ks_options
 from generativeqc.resources_ks import estimate_ks_resources
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft.grid import (
     GRID_POLICY_RADII_SOURCE,
     GRID_POLICY_UPSTREAM_REVISION,

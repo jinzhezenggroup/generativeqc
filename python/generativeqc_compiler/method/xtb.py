@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import ClassVar
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 XTB_METHOD_IR_VERSION = "xtb-method-ir-v1"
 XTB_METHOD_CATALOG_VERSION = "xtb-method-catalog-v1"

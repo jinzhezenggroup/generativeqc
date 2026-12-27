@@ -51,8 +51,8 @@ def cooperative_becke_qualification(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(scope="module")
 def compiler() -> typing.Any:
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
 
     assert os.environ.get("SLURM_JOB_ID"), "real GPU tests require a Slurm allocation"
     return CudaCompilerAdapter(
@@ -63,12 +63,12 @@ def compiler() -> typing.Any:
 @contextmanager
 def no_cpu_derivatives() -> typing.Any:
     """Fail on the old scientific consumers while allowing native state proofs."""
+    from generative_compiler.common import array_graph
+    from generative_compiler.tensor import interpreter
+    from generative_compiler.tensor.cpu import NativeTensorProgram
     from generativeqc._ks_snapshot import NativeKsSnapshot
     from generativeqc._stationary_cpu import _PrimitiveExecutor
-    from generativeqc_compiler.common import array_graph
     from generativeqc_compiler.dft.ao import NativeAO
-    from generativeqc_compiler.tensor import interpreter
-    from generativeqc_compiler.tensor.cpu import NativeTensorProgram
     from generativeqc_compiler.xc.contractions import ContractionProgram
     from generativeqc_compiler.xc.grid_native import NativeGridContraction
 
@@ -154,9 +154,9 @@ def test_complete_cuda_independent_analytic(
     compiler: typing.Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from generative_compiler.common.provenance import file_hash
     from generativeqc._dft_gradient import StationaryKsState
     from generativeqc._stationary_cuda import _CudaSources
-    from generativeqc_compiler.common.provenance import file_hash
     from generativeqc_compiler.dft import NativeAO
     from test_dft_complete_cpu import ATOMS, independent_gradient
 

@@ -13,18 +13,18 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.paths import source_hashes
-from generativeqc_compiler.common.provenance import (
+from generative_compiler.common.provenance import (
     atomic_json,
     canonical_hash,
     file_hash,
     toolchain_identity,
 )
+from generative_compiler.tensor import execute
+from generativeqc_compiler.common.paths import source_hashes
 from generativeqc_compiler.method.df_mo_source import (
     build_df_mo_source_program,
     build_df_mo_source_vjp_program,
 )
-from generativeqc_compiler.tensor import execute
 
 ROOT = Path(__file__).resolve().parents[2]
 

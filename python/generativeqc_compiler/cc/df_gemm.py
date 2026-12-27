@@ -10,9 +10,9 @@ from __future__ import annotations
 from fractions import Fraction
 from string import ascii_letters
 
-from generativeqc_compiler.tensor import Node, Program, einsum, optimize
-from generativeqc_compiler.tensor.cuda_gemm import GemmContract, gemm_contract
-from generativeqc_compiler.tensor.ir import _infer, transpose
+from generative_compiler.tensor import Node, Program, einsum, optimize
+from generative_compiler.tensor.cuda_gemm import GemmContract, gemm_contract
+from generative_compiler.tensor.ir import _infer, transpose
 
 
 def _unwrap_transpose(

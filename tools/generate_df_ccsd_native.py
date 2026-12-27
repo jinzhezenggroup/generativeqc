@@ -17,38 +17,38 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
-from generativeqc_compiler.cc.df_equations import build_df_virtual_response_programs
-from generativeqc_compiler.cc.df_gemm import pack_df_contractions
-from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
-from generativeqc_compiler.tensor import Program, prepare_for_backend
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor import Program, prepare_for_backend
+from generative_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,
     CudaKernelPool,
     add_cross_size_arena_argument,
     cpu_linalg_include_guard,
     cross_size_arena_candidate,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_contraction_query as contraction_query,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_cpu_function as _cpu_function,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_cuda_program as _cuda_program,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_ordered_batch_accumulation as ordered_batch_accumulation,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_required_function as _required_function,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     packed_direct_gemm as _packed_direct_gemm,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     size_expr as _size,
 )
+from generativeqc_compiler.cc.df_equations import build_df_virtual_response_programs
+from generativeqc_compiler.cc.df_gemm import pack_df_contractions
+from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
 
 INPUTS = (
     "bov",

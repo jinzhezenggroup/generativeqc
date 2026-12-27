@@ -221,7 +221,7 @@ jobs:
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         run: |
           uv venv --python 3.11
-          uv pip install --python .venv/bin/python numpy "generative-compiler @ git+https://github.com/jinzhezenggroup/generative-compiler.git@v0.1.0"
+          uv pip install --python .venv/bin/python numpy generative-compiler
 
       - name: Install CuMetal build prerequisites and ccache
         if: (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')

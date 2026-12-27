@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from types import MappingProxyType
 
-from .exact import require_fraction
-from .provenance import canonical_hash
+from generative_compiler.common.exact import require_fraction
+from generative_compiler.common.provenance import canonical_hash
 
 NONLOCAL_CORRELATION_VERSION = "vv10-rvv10-2010-2013-v1"
 VV10 = "vv10"

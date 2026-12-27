@@ -5,17 +5,18 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.backend import TargetInfo
-from generativeqc_compiler.common.cuda_target import CUDA_TARGETS
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.specialization import WorkloadSignature
+from generative_compiler.common.backend import TargetInfo
+from generative_compiler.common.cuda_target import CUDA_TARGETS
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.specialization import WorkloadSignature
+
 from generativeqc_compiler.integral.cooperative_schedule import (
     CooperativeLaneSchedule,
     cooperative_schedule_contract,
 )
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.common.schedule import ScheduleContract
+    from generative_compiler.common.schedule import ScheduleContract
 
 NUCLEUS_COOPERATIVE_SCHEDULE_CODE = 3
 _PREFERRED_GROUPS_PER_WORKGROUP = 4

@@ -15,7 +15,7 @@ import typing
 from dataclasses import replace
 
 import numpy as np
-from generativeqc_compiler.array_api import (
+from generative_compiler.array_api import (
     DLPACK_INTEROP_VERSION,
     FRONTEND_VERSION,
     SUPPORTED_FUNCTIONS,
@@ -29,12 +29,12 @@ from generativeqc_compiler.array_api import (
     input_array,
     trace,
 )
-from generativeqc_compiler.array_api import (
+from generative_compiler.array_api import (
     capabilities as _compiler_capabilities,
 )
-from generativeqc_compiler.array_api import namespace as _namespace
-from generativeqc_compiler.array_api.trace import active_capture as _active_capture
-from generativeqc_compiler.tensor import (
+from generative_compiler.array_api import namespace as _namespace
+from generative_compiler.array_api.trace import active_capture as _active_capture
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,

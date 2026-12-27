@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.common.compiler_cache import resolve_compiler_cache
-from generativeqc_compiler.common.compiler_process import CompileResult, run_compiler
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.compiler_cache import resolve_compiler_cache
+from generative_compiler.common.compiler_process import CompileResult, run_compiler
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.xc import bulk_aot_closure as c
 from generativeqc_compiler.xc import bulk_aot_store as store
 from test_bulk_aot_closure import compile_controlled, dependency, real_gcc, variant

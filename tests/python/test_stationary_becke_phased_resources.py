@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.method.stationary_becke_phased import (
     emit_stationary_phased_becke_cuda,
 )

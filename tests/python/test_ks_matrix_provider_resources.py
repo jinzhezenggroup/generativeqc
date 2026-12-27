@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from conftest import cuda_force_limits_query
+from generative_compiler.common.resources import plan_resources
+from generative_compiler.tensor.matrix_product import emit_matrix_product_cuda
 from generativeqc import ResourceBudget, _native, resources_ks
-from generativeqc_compiler.common.resources import plan_resources
-from generativeqc_compiler.tensor.matrix_product import emit_matrix_product_cuda
 
 if TYPE_CHECKING:
     from conftest import NativeCxx

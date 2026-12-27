@@ -11,9 +11,19 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
-from generativeqc_compiler.common.source_reuse import (
+from generative_compiler.common.source_reuse import (
     native_header as source_reuse_header,
 )
+from generative_compiler.tensor import (
+    Program,
+    add,
+    execute,
+    linearize,
+    transpose_program,
+)
+from generative_compiler.tensor.cpu import emit_cpu as emit_bounded_cpu
+from generative_compiler.tensor.cpu_emit import emit_cpu
+from generative_compiler.tensor.optimize import prepare_for_backend
 from generativeqc_compiler.method.mp2_schedule import (
     native_header as mp2_schedule_header,
 )
@@ -23,16 +33,6 @@ from generativeqc_compiler.mp2.equations import (
     pair_energy_program,
     unrestricted_energy_program,
 )
-from generativeqc_compiler.tensor import (
-    Program,
-    add,
-    execute,
-    linearize,
-    transpose_program,
-)
-from generativeqc_compiler.tensor.cpu import emit_cpu as emit_bounded_cpu
-from generativeqc_compiler.tensor.cpu_emit import emit_cpu
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
 
 from tools.generativeqc_posthf.plan_spec import native_header as block_capacity_header
 
@@ -330,10 +330,10 @@ def _numeric_architectures(value: typing.Any) -> typing.Any:
 
 
 def cuda_sources(directory: typing.Any, architectures: typing.Any) -> None:
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
-    from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_emit import emit_cuda
+    from generative_compiler.tensor.cuda_plan import plan_cuda
+    from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
     archs = _numeric_architectures(architectures)
     directory.mkdir(parents=True, exist_ok=True)

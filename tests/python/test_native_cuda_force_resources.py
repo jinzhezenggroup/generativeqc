@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import plan_resources
 from generativeqc import (
     Calculator,
     GridSpec,
@@ -20,7 +21,6 @@ from generativeqc import (
 )
 from generativeqc.ks import native_ks_options
 from generativeqc.resources_native import NativeDeviceLedger
-from generativeqc_compiler.common.resources import plan_resources
 
 H2 = [(1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7))]
 HE = [(2, (0.0, 0.0, 0.0))]

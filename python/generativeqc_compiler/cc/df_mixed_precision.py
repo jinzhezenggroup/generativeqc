@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from generativeqc_compiler.common.precision import PrecisionDirective
-from generativeqc_compiler.tensor import Node, Program
-from generativeqc_compiler.tensor.native_dynamic_common import (
+from generative_compiler.common.precision import PrecisionDirective
+from generative_compiler.tensor import Node, Program
+from generative_compiler.tensor.native_dynamic_common import (
     validate_dynamic_precision_schedule,
 )
-from generativeqc_compiler.tensor.precision import PrecisionSchedule, lower_precision
+from generative_compiler.tensor.precision import PrecisionSchedule, lower_precision
 
 DF_CC_WARMUP_QUALIFICATION = "df-ccsd/fp32-auxiliary-warmup-v1"
 DF_LAMBDA_WARMUP_QUALIFICATION = "df-lambda/fp32-auxiliary-warmup-v1"

@@ -24,18 +24,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_runtime import (
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_runtime import (
     _PREPARATION_LOCK,
     CudaArtifact,
     _Metrics,
 )
-from generativeqc_compiler.common.native_runtime import compile_runtime
-from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.resources import (
     ResourceBudget,
     ResourceCandidate,
     ResourceEstimate,
@@ -45,6 +43,8 @@ from generativeqc_compiler.common.resources import (
     checked_bytes,
     plan_resources,
 )
+
+from generativeqc_compiler.common.paths import asset_path
 
 from .ir_serialization import integral_to_payload
 from .second_derivatives import build_second_derivative_kernel, require_second_consumer

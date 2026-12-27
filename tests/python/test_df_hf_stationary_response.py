@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method import DensityFittingRHFResponsePlan
 from generativeqc_compiler.method.df_hf_response_contract import CONTRACT_IDENTITY
 from generativeqc_compiler.method.df_hf_response_cuda import (
@@ -16,7 +17,6 @@ from generativeqc_compiler.method.df_hf_response_cuda import (
     emit_df_hf_response_contract,
     emit_df_hf_response_cuda,
 )
-from generativeqc_compiler.tensor import execute
 
 
 def _fixture() -> typing.Any:

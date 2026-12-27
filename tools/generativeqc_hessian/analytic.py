@@ -17,9 +17,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc.response_operator import RHFResponseOperator
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.integral.blocks import TensorLayout, WeightTile
 from generativeqc_compiler.integral.second_derivatives import (
     build_eri_second_ir,
@@ -418,7 +418,7 @@ def _checked_second_hvp_options(
     if type(budget_bytes) is not int or not 0 < budget_bytes < 2**63:
         raise ValueError("second-integral budget must be a positive int64")
     if backend == "cuda":
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
         if not isinstance(compiler, CudaCompilerAdapter):
             raise TypeError(

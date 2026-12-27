@@ -23,7 +23,7 @@ try:
 except ModuleNotFoundError:
     from _retention import raw_output_path
 
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.evidence import (
     TIERS,
     attach_artifact,
     block_error,
@@ -34,7 +34,7 @@ from generativeqc_compiler.common.evidence import (
     outcome,
     write_evidence,
 )
-from generativeqc_compiler.common.performance import (
+from generative_compiler.common.performance import (
     assess_comparison,
     measure_interleaved,
 )

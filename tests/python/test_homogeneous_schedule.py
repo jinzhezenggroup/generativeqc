@@ -1,8 +1,8 @@
 """Shared compiler scheduling for bounded homogeneous runtime ranges."""
 
 import pytest
-from generativeqc_compiler.common.gpu_profitability import GpuProfitability
-from generativeqc_compiler.common.homogeneous_schedule import (
+from generative_compiler.common.gpu_profitability import GpuProfitability
+from generative_compiler.common.homogeneous_schedule import (
     HomogeneousExecution,
     HomogeneousTaskRange,
     HomogeneousTaskSchedule,

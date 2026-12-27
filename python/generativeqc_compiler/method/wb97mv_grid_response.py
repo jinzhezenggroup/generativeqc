@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from functools import cache
 
+from generative_compiler.tensor import Program, rewrite, transpose_program
+
 from generativeqc_compiler.integral.graph_composition import import_roots
 from generativeqc_compiler.method.spec import resolve_method
 from generativeqc_compiler.method.stationary_grid_second import feature_programs
-from generativeqc_compiler.tensor import Program, rewrite, transpose_program
 from generativeqc_compiler.xc.coefficients import coefficient_program
 from generativeqc_compiler.xc.program import build_program
 from generativeqc_compiler.xc.wb97mv_maple import (

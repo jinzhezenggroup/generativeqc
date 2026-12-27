@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from codegen_fixtures import factored_dppp_variables, sample_variables
-from generativeqc_compiler.common.backend import TargetInfo, TargetScheduleShape
+from generative_compiler.common.backend import TargetInfo, TargetScheduleShape
 from generativeqc_compiler.integral import (
     DDDD_SPEC,
     DDPS_SPEC,

@@ -16,14 +16,14 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.resources import checked_bytes
 from generativeqc.response_solver import GMRESOptions, _vector_norm
 from generativeqc_compiler.cc.uccsd_hamiltonian import (
     build_lagrangian_programs,
     build_raw_hamiltonian,
 )
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.resources import checked_bytes
 
 from tools.generativeqc_posthf.conventions import SpinMOBlock
 from tools.generativeqc_posthf.providers import ConventionalProvider

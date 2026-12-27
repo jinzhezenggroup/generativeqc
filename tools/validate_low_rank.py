@@ -20,10 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "tools")]
 
 import numpy as np
-from generativeqc.fock import FockBuildSpec, FockPlan
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import (
     block_error,
     canonical_hash,
     file_hash,
@@ -31,8 +30,9 @@ from generativeqc_compiler.common.evidence import (
     outcome,
     write_evidence,
 )
-from generativeqc_compiler.common.provenance import find_nvcc
-from generativeqc_compiler.common.resources import ResourceBudget
+from generative_compiler.common.provenance import find_nvcc
+from generative_compiler.common.resources import ResourceBudget
+from generativeqc.fock import FockBuildSpec, FockPlan
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_posthf.coulomb_columns import CoulombColumns
 from generativeqc_posthf.fixtures import load_fixture, source_arguments

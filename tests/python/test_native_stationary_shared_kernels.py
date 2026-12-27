@@ -88,8 +88,8 @@ def test_native_emission_uses_one_shared_reducer(profile: str) -> None:
 def test_native_shared_reduction_rejects_changed_program(
     monkeypatch: pytest.MonkeyPatch, mutation: str
 ) -> None:
+    from generative_compiler.tensor import Program, add, input_tensor
     from generativeqc_compiler.method.stationary_gradient import StationaryGradientPlan
-    from generativeqc_compiler.tensor import Program, add, input_tensor
 
     original = StationaryGradientPlan.reduction_program
 

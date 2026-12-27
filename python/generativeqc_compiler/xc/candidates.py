@@ -13,8 +13,8 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 
 import numpy as np
+from generative_compiler.common.provenance import canonical_hash
 
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft.density_source import DensitySource, DensityStamp
 from generativeqc_compiler.dft.features import spin_densities
 

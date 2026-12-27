@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -32,9 +32,9 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def compiler() -> typing.Any:
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
 
     nvcc = find_nvcc()
     if nvcc is None:
@@ -69,10 +69,10 @@ def test_cuda_primal_jvp_vjp_ordinary_and_resident(
     monkeypatch: typing.Any,
     dtype: str,
 ) -> None:
-    from generativeqc_compiler.tensor import interpreter
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
-    from generativeqc_compiler.tensor.cuda_resident import (
+    from generative_compiler.tensor import interpreter
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+    from generative_compiler.tensor.cuda_resident import (
         PreparedResident,
         compile_resident,
     )
@@ -151,9 +151,9 @@ def test_cuda_primal_jvp_vjp_ordinary_and_resident(
 def test_cuda_error_propagation_recovery_and_no_stale_resident_outputs(
     compiler: typing.Any, cache: typing.Any, kind: typing.Any, dtype: str
 ) -> None:
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda
-    from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
-    from generativeqc_compiler.tensor.cuda_resident import (
+    from generative_compiler.tensor.cuda_execute import PreparedCuda
+    from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+    from generative_compiler.tensor.cuda_resident import (
         PreparedResident,
         compile_resident,
     )

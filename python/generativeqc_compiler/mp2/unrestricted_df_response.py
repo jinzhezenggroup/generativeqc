@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..tensor.ir import (
+from generative_compiler.tensor.ir import (
     Node,
     add,
     broadcast,
@@ -14,15 +14,15 @@ from ..tensor.ir import (
     reduce_sum,
     transpose,
 )
-from ..tensor.program import Program
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,
     emit_runtime_aot_cuda,
     prepare_runtime_program,
 )
-from ..tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 _REP_AUX = 6
 _REP_LOCC = 2
@@ -202,7 +202,7 @@ def df_ump2_pair_response(
     )
     force = add(factor_force, fock_force)
     if source_weights:
-        from ..tensor import reshape, transpose_program
+        from generative_compiler.tensor import reshape, transpose_program
 
         reverse = transpose_program(Program({"force": force}), ("force",)).program
         result = {"energy": energy}

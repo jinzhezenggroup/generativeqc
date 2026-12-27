@@ -16,7 +16,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.tensor import execute
 from generativeqc_compiler.dft.nonlocal_policy import (
     MOLECULAR_VV10_DENSITY_THRESHOLD,
     MOLECULAR_VV10_WEIGHT_THRESHOLD,
@@ -29,7 +30,6 @@ from generativeqc_compiler.method.stationary_grid_second import (
     StationaryGridSecondOrder,
 )
 from generativeqc_compiler.method.wb97mv_grid_response import grid_maps, point_program
-from generativeqc_compiler.tensor import execute
 
 if typing.TYPE_CHECKING:
     from collections.abc import Iterator

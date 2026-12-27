@@ -10,11 +10,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import generativeqc_compiler.tensor.cpu as tensor_cpu
+import generative_compiler.tensor.cpu as tensor_cpu
 import numpy as np
 import pytest
+from generative_compiler.common import cpp_adapter
 from generativeqc.extensions import tensor
-from generativeqc_compiler.common import cpp_adapter
 
 
 def _program() -> tensor.Program:
@@ -255,7 +255,7 @@ def test_unsupported_ir_and_budgets_do_not_discover_toolchain(
         program = tensor.Program({"value": node})
         expected = "float64"
     elif case == "primitive":
-        from generativeqc_compiler.tensor import cast
+        from generative_compiler.tensor import cast
 
         # exp is now supported; dtype-changing cast remains an unsupported
         # canonical primitive and must still reject before toolchain discovery.
@@ -296,10 +296,10 @@ for kwargs in ({'mode': 'aot'}, {'target': 'cuda'}):
     else:
         raise AssertionError('unsupported compilation accepted')
 assert not {
-    'generativeqc_compiler.common.cpp_adapter',
-    'generativeqc_compiler.common.cuda_adapter',
-    'generativeqc_compiler.common.native_runtime',
-    'generativeqc_compiler.tensor.cpu',
+    'generative_compiler.common.cpp_adapter',
+    'generative_compiler.common.cuda_adapter',
+    'generative_compiler.common.native_runtime',
+    'generative_compiler.tensor.cpu',
 } & sys.modules.keys()
 """
     root = Path(__file__).resolve().parents[2]

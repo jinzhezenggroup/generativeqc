@@ -8,14 +8,14 @@ import subprocess
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generativeqc_compiler.cc.occupied_triples import energy_scalar_program, inverse
 from generativeqc_compiler.cc.occupied_triples_response import (
     energy_scalar_vjp,
     fused_tile_program,
 )
 from generativeqc_compiler.cc.triples import _LABELS, VP
-from generativeqc_compiler.tensor import execute
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from test_df_occupied_triples import case
 from test_df_occupied_triples_fock import (
     native_combined_probe,  # noqa: F401 -- pytest fixture

@@ -14,8 +14,8 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.materialization import materialization_diagnostic
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.materialization import materialization_diagnostic
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -369,7 +369,7 @@ def test_long_lived_import_cannot_hash_new_policy_and_execute_old_policy(
     (copy / "case.cpp").write_text(producer(OV), encoding="utf-8")
     script = """
 from pathlib import Path
-from generativeqc_compiler.common import materialization
+from generative_compiler.common import materialization
 from tools.audit_native_work import audit_tree
 root = Path.cwd()
 first = audit_tree(root, paths=('case.cpp',))
@@ -423,7 +423,7 @@ import json, runpy, sys
 sys.argv = ['audit_native_work.py', '--root', sys.argv[1], '--path', '.', '--format', 'json']
 runpy.run_path({str(ROOT / "tools/audit_native_work.py")!r}, run_name='__main__')
 assert not any(name.split('.')[0] in {{'generativeqc', 'numpy', 'pyscf', 'torch', 'cupy'}} for name in sys.modules)
-assert 'generativeqc_compiler.common.materialization' in sys.modules
+assert 'generative_compiler.common.materialization' in sys.modules
 """
     # The tool directory is the normal sys.path[0] of direct script execution.
     environment = {**os.environ, "PYTHONPATH": str(ROOT / "tools")}

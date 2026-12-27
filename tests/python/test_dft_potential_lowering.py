@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, add, execute
+from generative_compiler.tensor.symmetric_product import symmetric_product_request
 from generativeqc_compiler.dft.xc_potential_lowering import potential_panel_program
-from generativeqc_compiler.tensor import Program, add, execute
-from generativeqc_compiler.tensor.symmetric_product import symmetric_product_request
 
 
 @pytest.mark.parametrize("shape", [(1, 1, 1), (1, 31, 19), (4, 33, 17)])

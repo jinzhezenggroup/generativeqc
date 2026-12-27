@@ -354,8 +354,8 @@ def run_cc(args: argparse.Namespace, record: dict) -> None:
     import shutil
 
     import cupy as cp
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
 
     from tools.cc_gradient_fixtures import source_arguments
     from tools.generativeqc_cc import SolverOptions, rccsd_t_energy

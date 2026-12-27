@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 from numbers import Real
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft.ao import NativeAO
 from generativeqc_compiler.dft.grid import ExplicitGrid, MolecularGrid, checked_int
 from generativeqc_compiler.dft.nonlocal_integration import NonlocalGeometry

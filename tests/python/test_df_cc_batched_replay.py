@@ -4,9 +4,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.df_equations import build_df_virtual_correction_program
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
-from generativeqc_compiler.tensor import execute
 from test_df_cc_virtual_equations import _case, _dense_correction
 
 from tools.generate_df_ccsd_native import batched_replay_program, packed_replay_program

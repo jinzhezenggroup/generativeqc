@@ -8,7 +8,7 @@ import typing
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.evidence import block_error, new_evidence, outcome
+from generative_compiler.common.evidence import block_error, new_evidence, outcome
 
 from tools.generativeqc_validation.publication import publish, validate_publication
 from tools.generativeqc_validation.retention import (

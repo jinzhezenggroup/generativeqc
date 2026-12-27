@@ -16,7 +16,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.evidence import (
     block_error,
     canonical_hash,
     file_hash,
@@ -25,6 +25,7 @@ from generativeqc_compiler.common.evidence import (
     write_evidence,
 )
 
+from tools._compiler_source import iter_compiler_sources
 from tools.cc_endpoint_fixtures import ROOT as DATA
 from tools.cc_endpoint_fixtures import load, snapshot_from_fixture, source_arguments
 from tools.generativeqc_cc.solver import SolverOptions, solve
@@ -57,11 +58,12 @@ def run(output: typing.Any) -> typing.Any:
         for folder in (
             "tools/generativeqc_cc",
             "python/generativeqc_compiler/cc",
-            "python/generativeqc_compiler/tensor",
             "tools/generativeqc_posthf",
         )
         for p in sorted((ROOT / folder).glob("*.py"))
     }
+    for rel, path in iter_compiler_sources(ROOT, "python/generativeqc_compiler/tensor"):
+        sources[rel] = file_hash(path)
     sources["tools/validate_cc_solver.py"] = file_hash(__file__)
     for name in ("h2", "he", "h2o", "nh3", "ch4"):
         meta, a = load(name)

@@ -16,15 +16,15 @@ import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from generative_compiler.tensor import Program, optimize
+from generative_compiler.tensor.precision import precision_execution_contracts
+from generative_compiler.tensor.program import node_hashes
 from generativeqc_compiler.cc.occupied_triples_fock import resolvent_scalar_program
 from generativeqc_compiler.cc.occupied_triples_response import (
     fused_tile_program,
     moment_vjp,
     panel_vjp,
 )
-from generativeqc_compiler.tensor import Program, optimize
-from generativeqc_compiler.tensor.precision import precision_execution_contracts
-from generativeqc_compiler.tensor.program import node_hashes
 
 from benchmarks._retention import raw_output_path
 from tools.generate_df_lambda import staged_programs

@@ -7,7 +7,7 @@ result policy; this module adds no allocator, stream or compilation cache.
 
 import typing
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .cuda import CudaEmitter
 from .expr import AlgebraForm, AlgebraFusion, AlgebraOrdering, RematerializationPolicy

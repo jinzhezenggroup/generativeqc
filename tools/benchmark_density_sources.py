@@ -28,21 +28,21 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
 import numpy as np
-from generativeqc.autotune import source_identity
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cuda_adapter import (
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cuda_adapter import (
     CudaCompilerAdapter,
     resolve_cuda_execution_profile,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import (
     block_error,
     new_evidence,
     outcome,
     write_evidence,
 )
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash, find_nvcc
-from generativeqc_compiler.common.resources import ResourceBudget
+from generative_compiler.common.provenance import canonical_hash, file_hash, find_nvcc
+from generative_compiler.common.resources import ResourceBudget
+from generativeqc.autotune import source_identity
 from generativeqc_compiler.dft import DensitySource, NativeAO
 from generativeqc_compiler.dft.cuda import CudaGrid, compile_cuda
 from generativeqc_compiler.dft.fixtures import NAMES, basis_arguments, load_fixture

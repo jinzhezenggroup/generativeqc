@@ -7,8 +7,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget, plan_resources
 from generativeqc.autotune import dft_density_candidates
-from generativeqc_compiler.common.resources import ResourceBudget, plan_resources
 from generativeqc_compiler.dft import DensitySource, NativeAO
 from generativeqc_compiler.dft.cuda import CudaGrid
 from generativeqc_compiler.dft.fixtures import basis_arguments

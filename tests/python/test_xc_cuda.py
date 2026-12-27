@@ -8,9 +8,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import block_error
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import block_error
 from generativeqc_compiler.xc import UnsupportedXC, build_program, functional
 from generativeqc_compiler.xc.capabilities import query_capability
 from generativeqc_compiler.xc.cuda import CudaXC, compile_cuda

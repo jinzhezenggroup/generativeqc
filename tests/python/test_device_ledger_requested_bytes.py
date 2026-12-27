@@ -17,8 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from _cpp_source_support import cpp_function_definition
-from generativeqc.resources_native import NativeDeviceJournal, NativeDeviceLedger
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     ResourceBudget,
     ResourceCandidate,
     ResourceEstimate,
@@ -26,6 +25,7 @@ from generativeqc_compiler.common.resources import (
     ResourceRequest,
     plan_resources,
 )
+from generativeqc.resources_native import NativeDeviceJournal, NativeDeviceLedger
 
 if TYPE_CHECKING:
     from conftest import NativeCxx

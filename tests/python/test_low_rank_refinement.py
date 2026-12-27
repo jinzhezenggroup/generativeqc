@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc.fock import FockBuildSpec, FockPlan
-from generativeqc_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.dft import NativeAO
 from test_low_rank_source import source_for
 

@@ -18,20 +18,20 @@ from pathlib import Path
 from types import MappingProxyType
 
 import numpy as np
-from generativeqc.response_problem import ResponseCompatibilityError
-from generativeqc.response_solver import _vector_norm
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.resources import (
     ResourceBudget,
     ResourceSession,
     plan_resources,
 )
-from generativeqc_compiler.tensor.cuda_resident import (
+from generative_compiler.tensor.cuda_resident import (
     PreparedResident,
     compile_resident,
 )
-from generativeqc_compiler.tensor.resources import tensor_resource_choices
+from generative_compiler.tensor.resources import tensor_resource_choices
+from generativeqc.response_problem import ResponseCompatibilityError
+from generativeqc.response_solver import _vector_norm
 
 from tools.generativeqc_response.implicit import (
     ImplicitSolveError,

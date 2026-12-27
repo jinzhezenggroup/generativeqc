@@ -6,7 +6,7 @@ import subprocess
 from typing import TYPE_CHECKING
 
 import numpy as np
-from generativeqc_compiler.tensor import execute
+from generative_compiler.tensor import execute
 
 from tools import generate_rccsd_native as codegen
 from tools.generativeqc_cc.oracle import dense_feeds, random_case

@@ -9,14 +9,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.paths import source_hashes
-from generativeqc_compiler.common.provenance import (
+from generative_compiler.common.provenance import (
     atomic_json,
     canonical_hash,
     file_hash,
     toolchain_identity,
 )
-from generativeqc_compiler.tensor.cuda_cutlass import CUTLASS_FAMILY
+from generative_compiler.tensor.cuda_cutlass import CUTLASS_FAMILY
+from generativeqc_compiler.common.paths import source_hashes
 
 
 def test_native_cutlass_execution(tmp_path: Path) -> None:

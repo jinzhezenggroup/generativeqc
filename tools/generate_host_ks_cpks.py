@@ -9,9 +9,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
+from generative_compiler.tensor.affine_passes import AFFINE_STANDARD_HOST_POLICY
+from generative_compiler.tensor.host_affine import emit_affine_host
 from generativeqc_compiler.method.ks_cpks import build_ks_cpks_maps
-from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_HOST_POLICY
-from generativeqc_compiler.tensor.host_affine import emit_affine_host
 
 from tools.generate_df_kernels import write_if_changed
 

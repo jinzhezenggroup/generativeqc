@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.occupied_triples import PERMUTATIONS
 from generativeqc_compiler.cc.occupied_triples_fock import (
     moment_program,
@@ -21,7 +22,6 @@ from generativeqc_compiler.cc.triples import _LABELS, VP, triples_energy
 from generativeqc_compiler.cc.triples_fock_response import (
     build_runtime_triples_resolvent_program,
 )
-from generativeqc_compiler.tensor import execute
 from test_cc_triples_fock_response import NAMES, _canonical_energy, _dense_reference
 from test_df_occupied_triples import case
 

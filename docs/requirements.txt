@@ -1,6 +1,7 @@
 sphinx>=8,<9
 myst-parser>=4,<5
 sphinx-book-theme
+generative-compiler
 numpy>=2.1.3
 array-api-compat>=1.15.0
 typing-extensions>=4.0

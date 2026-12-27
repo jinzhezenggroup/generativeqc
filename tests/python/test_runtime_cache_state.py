@@ -116,7 +116,7 @@ class CacheStateTests(unittest.TestCase):
             self.assertFalse(output.exists())
 
     def test_artifact_observer_preserves_shared_library_result(self) -> None:
-        from generativeqc_compiler.common.cuda_runtime import CudaArtifact
+        from generative_compiler.common.cuda_runtime import CudaArtifact
 
         artifact = CudaArtifact(Path("cached.so"), {"compile_seconds": 123.0})
         observer = driver.Observer()
@@ -239,7 +239,7 @@ class CacheStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             observer = driver.Observer()
             with observer:
-                from generativeqc_compiler.common.semantic_source_cache import (
+                from generative_compiler.common.semantic_source_cache import (
                     cached_sources,
                 )
 

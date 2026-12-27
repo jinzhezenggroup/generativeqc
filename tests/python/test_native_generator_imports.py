@@ -126,7 +126,7 @@ class BlockRuntime(importlib.abc.MetaPathFinder):
             raise AssertionError('source generation imported ' + fullname)
 
 sys.meta_path.insert(0, BlockRuntime())
-packages = ('generativeqc_compiler.tensor', 'generativeqc_compiler.method',
+packages = ('generative_compiler.tensor', 'generativeqc_compiler.method',
             'generativeqc_compiler.dft', 'generativeqc_compiler.geometry')
 before = {{name: importlib.import_module(name) for name in packages}} if {preload!r} else {{}}
 load_generator({generator!r})
@@ -137,9 +137,9 @@ for name in packages:
     assert getattr(generativeqc_compiler, name.rsplit('.', 1)[1]) is package
     assert package.__spec__.name == name
     assert package.__file__.endswith('/__init__.py')
-from generativeqc_compiler.tensor import Program, optimize
-from generativeqc_compiler.tensor.program import Program as CanonicalProgram
-from generativeqc_compiler.tensor.optimize import optimize as canonical_optimize
+from generative_compiler.tensor import Program, optimize
+from generative_compiler.tensor.program import Program as CanonicalProgram
+from generative_compiler.tensor.optimize import optimize as canonical_optimize
 assert Program is CanonicalProgram
 assert optimize is canonical_optimize
 assert 'numpy' not in sys.modules
@@ -157,15 +157,15 @@ import importlib
 import runpy
 from pathlib import Path
 {_LOAD_GENERATOR_HELPER}
-tensor = importlib.import_module("generativeqc_compiler.tensor") if {preload!r} else None
+tensor = importlib.import_module("generative_compiler.tensor") if {preload!r} else None
 before = (tensor.execute, tensor.PackedLayout) if tensor is not None else None
 for generator in {GENERATORS!r}:
     load_generator(generator)
-after = importlib.import_module('generativeqc_compiler.tensor')
+after = importlib.import_module('generative_compiler.tensor')
 assert tensor is None or after is tensor
-from generativeqc_compiler.tensor import execute, PackedLayout, Program, constant
-from generativeqc_compiler.tensor.interpreter import execute as canonical_execute
-from generativeqc_compiler.tensor.packing import PackedLayout as CanonicalPackedLayout
+from generative_compiler.tensor import execute, PackedLayout, Program, constant
+from generative_compiler.tensor.interpreter import execute as canonical_execute
+from generative_compiler.tensor.packing import PackedLayout as CanonicalPackedLayout
 assert execute is canonical_execute
 assert PackedLayout is CanonicalPackedLayout
 assert before is None or before == (execute, PackedLayout)

@@ -12,8 +12,7 @@ import math
 import typing
 
 import numpy as np
-
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.arrays import immutable
 
 from .ao import NativeAO, jet_indices
 from .ao_axis import axis_bound_transitions

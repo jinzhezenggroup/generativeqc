@@ -7,14 +7,14 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc._cuda_hessian_execution import CudaHessianExecution
-from generativeqc_compiler.common.array_execution import (
+from generative_compiler.common.array_execution import (
     array_execution,
     arrays,
     current_execution,
 )
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.native_runtime import compile_runtime
+from generativeqc._cuda_hessian_execution import CudaHessianExecution
 from generativeqc_compiler.common.paths import asset_path
 from generativeqc_compiler.integral.array_graph_cuda import emit_array_graph
 from generativeqc_compiler.integral.expr import Graph

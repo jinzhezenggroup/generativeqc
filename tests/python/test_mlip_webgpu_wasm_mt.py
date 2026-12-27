@@ -11,6 +11,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import execute
+from generative_compiler.tensor.cpu_resident_dynamic_emit import (
+    pack_cpu_resident_dynamic_bundle,
+)
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generative_compiler.tensor.webgpu_emit import pack_webgpu_dynamic_bundle
 from generativeqc.mlip.array_api_trace import (
     ArrayApiTracer,
     TracedMlipProgram,
@@ -21,13 +28,6 @@ from generativeqc.mlip.wasm_export import (
     _build_molecular_bridge_cpp,
     export_traced_mlip_bundle,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import execute
-from generativeqc_compiler.tensor.cpu_resident_dynamic_emit import (
-    pack_cpu_resident_dynamic_bundle,
-)
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
-from generativeqc_compiler.tensor.webgpu_emit import pack_webgpu_dynamic_bundle
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = cuda_target_info("sm_80")
@@ -572,8 +572,8 @@ def test_webgpu_emitter_handles_uniform_constant_gemm_and_constant_or_weight_out
     """WebGPU emitter must handle uniform-constant GEMM operands and constant/weight outputs."""
     from fractions import Fraction
 
-    from generativeqc_compiler.tensor import Index, IndexSpace, Program, TensorSpec
-    from generativeqc_compiler.tensor import ir as tensor_ir
+    from generative_compiler.tensor import Index, IndexSpace, Program, TensorSpec
+    from generative_compiler.tensor import ir as tensor_ir
 
     idx_n = Index("n", IndexSpace("n", "atom", 4))
     idx_k = Index("k", IndexSpace("k", "component", 3))

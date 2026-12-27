@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.solver_region import SolverRegion
+from generative_compiler.common.solver_region import SolverRegion
 
 from tools.cc_endpoint_fixtures import load, snapshot_from_fixture, source_arguments
 from tools.generativeqc_cc import PreparedCCSD, SolverOptions, solve

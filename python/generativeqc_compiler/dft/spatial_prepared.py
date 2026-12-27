@@ -14,8 +14,8 @@ import typing
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.resources import (
     MAX_BYTES,
     ResourceBudget,
     ResourceCandidate,

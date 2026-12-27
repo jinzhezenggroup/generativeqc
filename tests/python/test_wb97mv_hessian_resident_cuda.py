@@ -10,14 +10,15 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.common.array_execution import array_execution
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import Program, TensorSpec, execute, input_tensor
 from generativeqc import Calculator, GridSpec, KsOptions, Primitive, Shell
 from generativeqc._cuda_hessian_execution import CudaAO, CudaHessianExecution
 from generativeqc._cuda_hessian_response import resident_gmres
 from generativeqc.response_problem import ResponseSolveError
 from generativeqc.response_solver import GMRESOptions
-from generativeqc_compiler.common.array_execution import array_execution
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.integral.expr import Graph
 from generativeqc_compiler.integral.ir import four_center_eri_operator
@@ -28,7 +29,6 @@ from generativeqc_compiler.integral.weighted_eri import (
     build_weighted_eri_ir,
     build_weighted_eri_kernel,
 )
-from generativeqc_compiler.tensor import Program, TensorSpec, execute, input_tensor
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GENERATIVEQC_WB97MV_HESSIAN_CUDA_TEST") != "1",
@@ -203,7 +203,7 @@ def test_resident_gmres_true_residual_and_failure_gates(
 def test_complete_endpoint_forbids_host_ad_and_has_bounded_device_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.common import array_graph
+    from generative_compiler.common import array_graph
     from generativeqc_compiler.integral.df_second_execute import DFSecondEvaluator
 
     assert os.environ.get("SLURM_JOB_ID"), "real GPU tests require Slurm"

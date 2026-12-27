@@ -15,8 +15,8 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.compiler_process import run_compiler
-from generativeqc_compiler.common.provenance import (
+from generative_compiler.common.compiler_process import run_compiler
+from generative_compiler.common.provenance import (
     atomic_json,
     canonical_hash,
     file_hash,

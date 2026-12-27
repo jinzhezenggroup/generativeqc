@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from generativeqc_compiler.common.gpu_profitability import (
+from generative_compiler.common.gpu_profitability import (
     ENDPOINT_NOISE_FRACTION,
     GpuProfitability,
 )
-from generativeqc_compiler.common.schedule import ScheduleContract, ScheduleTopology
+from generative_compiler.common.schedule import ScheduleContract, ScheduleTopology
 
 from .operator_route_schedule import operator_route_contract, select_operator_route
 

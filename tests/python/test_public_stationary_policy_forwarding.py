@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 from conftest import cuda_force_limits_query
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import (
     _composite_precision,
     _df_precision,
@@ -18,7 +19,6 @@ from generativeqc import (
 )
 from generativeqc.batch import PreparedBatch
 from generativeqc_compiler import dft
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.method import resolve_method
 
 if TYPE_CHECKING:

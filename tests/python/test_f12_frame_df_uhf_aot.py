@@ -8,10 +8,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.compiler_cache import (
+from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,
 )
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.canonical_frame_response import (
     emit_canonical_frame_aot_cpu,
     emit_canonical_frame_aot_cuda,
@@ -42,7 +43,6 @@ from generativeqc_compiler.mp2.f12_unrestricted_reference import (
     emit_unrestricted_df_reference_aot_cpu,
     emit_unrestricted_df_reference_aot_cuda,
 )
-from generativeqc_compiler.tensor import execute
 
 
 def _dptr(arr: np.ndarray) -> ctypes.POINTER(ctypes.c_double):
@@ -266,12 +266,12 @@ def test_phase_a_dimension_guards_and_empty_spin_specializations_aot_cpu(
     tmp_path: Path,
 ) -> None:
     """Verify full-rank CABS, zero-occupied MO sources, empty-spin UHF, and canonical-seed guards."""
+    from generative_compiler.tensor.ad_program import transpose_program
     from generativeqc_compiler.mp2.f12_density_fitting import molecular_orbital_sources
     from generativeqc_compiler.mp2.f12_unrestricted_reference import (
         unrestricted_df_canonical_driver,
         unrestricted_df_orbital_action,
     )
-    from generativeqc_compiler.tensor.ad_program import transpose_program
 
     seed_cuda = emit_canonical_frame_cuda()
     assert "if (overlap && unresolved_torque_squared && p<q)" in seed_cuda

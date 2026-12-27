@@ -325,8 +325,8 @@ def test_wheel_compiler_templates_include_local_dependencies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Exercise JIT source preparation using only the declared wheel payload."""
+    from generative_compiler.tensor.cuda_execute import tensor_source_identity
     from generativeqc_compiler.dft.ao_cuda import emit_grid_source
-    from generativeqc_compiler.tensor.cuda_execute import tensor_source_identity
 
     assets = _compiler_wheel_payload(tmp_path, monkeypatch)
     assert tensor_source_identity()
@@ -350,7 +350,7 @@ def test_wheel_resource_observation_edits_invalidate_jit_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, consumer: str
 ) -> None:
     """Installed JIT artifacts must not reuse a stale transitive ledger input."""
-    from generativeqc_compiler.tensor.cuda_execute import tensor_source_identity
+    from generative_compiler.tensor.cuda_execute import tensor_source_identity
     from generativeqc_compiler.xc import build_program, functional
     from generativeqc_compiler.xc.cuda_emit import emit_cuda
 
@@ -372,10 +372,10 @@ def test_wheel_grid_compiler_links_without_checkout_or_device(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Compile and link the production JIT grid from the wheel payload only."""
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.common.native_runtime import compile_runtime
-    from generativeqc_compiler.common.provenance import find_nvcc
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.native_runtime import compile_runtime
+    from generative_compiler.common.provenance import find_nvcc
     from generativeqc_compiler.dft.ao_cuda import emit_grid_source
 
     compiler = find_nvcc()

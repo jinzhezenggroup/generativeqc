@@ -7,8 +7,7 @@ import typing
 from dataclasses import asdict, dataclass
 
 import numpy as np
-
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .first_derivatives_native import (
     emit_first_component_evaluator,

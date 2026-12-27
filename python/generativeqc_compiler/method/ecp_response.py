@@ -9,8 +9,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from generativeqc_compiler.method.stationary_grid_second import feature_programs
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -21,7 +20,9 @@ from generativeqc_compiler.tensor import (
     reduce_sum,
     transpose_program,
 )
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.optimize import prepare_for_backend
+
+from generativeqc_compiler.method.stationary_grid_second import feature_programs
 from generativeqc_compiler.xc.grid_geometry_response import ao_motion_program
 
 

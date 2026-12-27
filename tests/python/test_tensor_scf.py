@@ -4,8 +4,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from generativeqc_compiler.method import resolve_method
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     density_program,
     diis_extrapolation_program,
     diis_gram_program,
@@ -16,6 +15,7 @@ from generativeqc_compiler.tensor import (
     hf_force_program,
     weighted_density_program,
 )
+from generativeqc_compiler.method import resolve_method
 
 
 def test_density_and_weighted_density_match_rhf_kernel_equations() -> None:
