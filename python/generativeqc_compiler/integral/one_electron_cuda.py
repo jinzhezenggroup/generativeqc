@@ -241,6 +241,34 @@ def _emit_boys_support(
         or not 0 <= maximum_boys_order <= 18
     ):
         raise ValueError("generated Boys support requires maximum order in [0,18]")
+    if not device:
+        return f"""template<unsigned Order>
+inline void boys_values(double argument, double* values) {{
+  static_assert(Order <= {maximum_boys_order});
+  const double decay = exp(-argument);
+  if (argument < 20.0) {{
+    const double two_argument = 2.0 * argument;
+    double term = 1.0 / (2 * Order + 1);
+    double sum = term;
+    for (unsigned k = 1; k < 160; ++k) {{
+      term *= two_argument / (2 * Order + 2 * k + 1);
+      sum += term;
+      if (term < 1.0e-17 * sum) break;
+    }}
+    values[Order] = decay * sum;
+    for (unsigned n = Order; n > 0; --n)
+      values[n - 1] = (two_argument * values[n] + decay) / (2 * n - 1);
+  }} else {{
+    const double root = sqrt(argument);
+    values[0] = (0.88622692545275801365 / root) * erf(root);
+    if constexpr (Order > 0) {{
+      const double inv_two_argument = 0.5 / argument;
+      for (unsigned n = 1; n <= Order; ++n)
+        values[n] = ((2 * n - 1) * values[n - 1] - decay) * inv_two_argument;
+    }}
+  }}
+}}
+"""
     table_len = maximum_boys_order + 160
     inv_odd_rows = ",\n".join(
         "  "
@@ -249,18 +277,14 @@ def _emit_boys_support(
         )
         for start in range(0, table_len, 6)
     )
-    if device:
-        table_decl = (
-            f"\n#if defined(__CUDACC__)\n"
-            f"static __device__ const double kBoysInvOdd[{table_len}] =\n"
-            f"#else\n"
-            f"static const double kBoysInvOdd[{table_len}] =\n"
-            f"#endif\n"
-        )
-        fn_qual = "__device__ __forceinline__"
-    else:
-        table_decl = f"\nstatic const double kBoysInvOdd[{table_len}] =\n"
-        fn_qual = "inline"
+    table_decl = (
+        f"\n#if defined(__CUDACC__)\n"
+        f"static __device__ const double kBoysInvOdd[{table_len}] =\n"
+        f"#else\n"
+        f"static const double kBoysInvOdd[{table_len}] =\n"
+        f"#endif\n"
+    )
+    fn_qual = "__device__ __forceinline__"
     source = f"""{table_decl}{{
 {inv_odd_rows}
 }};

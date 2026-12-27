@@ -29,7 +29,7 @@
   "kernels": {
     "generated_sm120_ddps_shell_class_fock_rhf_kernel": {
       "LOCAL": 0,
-      "REG": 157,
+      "REG": 154,
       "SHARED": 35328,
       "STACK": 112
     },
@@ -41,37 +41,37 @@
     },
     "generated_sm120_ddps_shell_class_fock_rhf_streaming_kernel": {
       "LOCAL": 0,
-      "REG": 190,
+      "REG": 186,
       "SHARED": 38856,
       "STACK": 112
     },
     "generated_sm120_ddps_shell_class_fock_rhf_work_streaming_kernel": {
       "LOCAL": 0,
-      "REG": 188,
+      "REG": 190,
       "SHARED": 41576,
       "STACK": 112
     },
     "generated_sm120_ddps_shell_class_fock_uhf_kernel": {
       "LOCAL": 0,
-      "REG": 157,
+      "REG": 154,
       "SHARED": 35328,
       "STACK": 112
     },
     "generated_sm120_ddps_shell_class_fock_uhf_persistent_kernel": {
       "LOCAL": 0,
-      "REG": 166,
+      "REG": 160,
       "SHARED": 35328,
       "STACK": 112
     },
     "generated_sm120_ddps_shell_class_fock_uhf_streaming_kernel": {
       "LOCAL": 0,
-      "REG": 190,
+      "REG": 186,
       "SHARED": 38856,
       "STACK": 112
     },
     "generated_sm120_ddps_shell_class_fock_uhf_work_streaming_kernel": {
       "LOCAL": 0,
-      "REG": 188,
+      "REG": 190,
       "SHARED": 41576,
       "STACK": 112
     },
@@ -101,7 +101,7 @@
     },
     "generated_sm120_ddps_shell_class_mixed_fock_rhf_kernel": {
       "LOCAL": 0,
-      "REG": 160,
+      "REG": 154,
       "SHARED": 19968,
       "STACK": 56
     },
@@ -113,7 +113,7 @@
     },
     "generated_sm120_ddps_shell_class_mixed_fock_uhf_kernel": {
       "LOCAL": 0,
-      "REG": 160,
+      "REG": 154,
       "SHARED": 19968,
       "STACK": 56
     },
@@ -131,13 +131,13 @@
     },
     "generated_sm120_ddss_shell_class_fock_rhf_persistent_kernel": {
       "LOCAL": 0,
-      "REG": 136,
+      "REG": 138,
       "SHARED": 22784,
       "STACK": 0
     },
     "generated_sm120_ddss_shell_class_fock_rhf_streaming_kernel": {
       "LOCAL": 0,
-      "REG": 154,
+      "REG": 156,
       "SHARED": 26312,
       "STACK": 0
     },
@@ -155,13 +155,13 @@
     },
     "generated_sm120_ddss_shell_class_fock_uhf_persistent_kernel": {
       "LOCAL": 0,
-      "REG": 136,
+      "REG": 138,
       "SHARED": 22784,
       "STACK": 0
     },
     "generated_sm120_ddss_shell_class_fock_uhf_streaming_kernel": {
       "LOCAL": 0,
-      "REG": 154,
+      "REG": 156,
       "SHARED": 26312,
       "STACK": 0
     },
@@ -227,19 +227,19 @@
     },
     "generated_sm120_dsss_shell_class_fock_rhf_persistent_kernel": {
       "LOCAL": 0,
-      "REG": 118,
+      "REG": 168,
       "SHARED": 17408,
       "STACK": 0
     },
     "generated_sm120_dsss_shell_class_fock_rhf_streaming_kernel": {
       "LOCAL": 0,
-      "REG": 254,
+      "REG": 250,
       "SHARED": 24328,
       "STACK": 0
     },
     "generated_sm120_dsss_shell_class_fock_rhf_work_streaming_kernel": {
       "LOCAL": 0,
-      "REG": 252,
+      "REG": 250,
       "SHARED": 29736,
       "STACK": 0
     },
@@ -251,7 +251,7 @@
     },
     "generated_sm120_dsss_shell_class_fock_uhf_persistent_kernel": {
       "LOCAL": 0,
-      "REG": 168,
+      "REG": 111,
       "SHARED": 17408,
       "STACK": 0
     },
@@ -383,13 +383,13 @@
     },
     "generated_sm120_k_block_dsss_shell_class_fock_rhf_persistent_kernel": {
       "LOCAL": 0,
-      "REG": 118,
+      "REG": 168,
       "SHARED": 24576,
       "STACK": 0
     },
     "generated_sm120_k_block_dsss_shell_class_fock_rhf_streaming_kernel": {
       "LOCAL": 0,
-      "REG": 252,
+      "REG": 250,
       "SHARED": 31496,
       "STACK": 0
     },
@@ -401,7 +401,7 @@
     },
     "generated_sm120_k_block_dsss_shell_class_fock_uhf_persistent_kernel": {
       "LOCAL": 0,
-      "REG": 168,
+      "REG": 111,
       "SHARED": 24576,
       "STACK": 0
     },
@@ -641,10 +641,10 @@
     }
   },
   "manifest_sha256": "0b8e367ec3387a07a15f6f922de3c7e9aa0019a9362e34e2fc78f581196a0890",
-  "preprocessed_sha256": "1db8d0060f42f1d9ad7b1be88ba17676ba807270d17bd0fd0fcf0fa506246f52",
+  "preprocessed_sha256": "e5153af79675ca4223c3cc7ec0fd260b3b9fca2076e2ada8641636158f9629af",
   "schema": "generativeqc.direct-jk-aot-resource-ledger",
   "schema_version": 1,
-  "shard_source_sha256": "97be8e07424bffa0266eaa641e6e05227785a817e12e8a0107b04a93fc320e9c",
+  "shard_source_sha256": "2ec27d24ddf7320150081bca1e157a10ee00747a5e9e1f5f6986f78b1f97181d",
   "toolchain": {
     "cuobjdump": "cuobjdump: NVIDIA (R) fat binary listing tool\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Mon_May_19_08:50:03_PDT_2025\nCuda compilation tools, release 12.9, V12.9.82\nBuild cuda_12.9.r12.9/compiler.36001619_0",
     "nvcc": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Tue_May_27_02:21:03_PDT_2025\nCuda compilation tools, release 12.9, V12.9.86\nBuild cuda_12.9.r12.9/compiler.36037853_0",
