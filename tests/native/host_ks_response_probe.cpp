@@ -170,7 +170,7 @@ struct Handle {
           if (!alive || current != expected)
             throw std::runtime_error("native stationary owner or solve epoch expired");
         },
-        budget);
+        budget, 1e-12, mutation == 10);
   }
 };
 }  // namespace
@@ -322,6 +322,15 @@ extern "C" int host_ks_batch_resources(Handle* handle, std::size_t count, std::s
   } catch (const std::exception& failure) {
     error = failure.what();
     return -1;
+  }
+}
+
+extern "C" std::size_t host_ks_batch_workspace_bytes(Handle* handle, std::size_t count) {
+  try {
+    return handle->response->batch_workspace_bytes(count);
+  } catch (const std::exception& failure) {
+    error = failure.what();
+    return std::numeric_limits<std::size_t>::max();
   }
 }
 
