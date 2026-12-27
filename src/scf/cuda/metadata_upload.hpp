@@ -50,6 +50,12 @@ generativeqc_status source_upload(Source& source, const void* host, std::size_t 
   }
   source.device_bytes += bytes;
   error = cudaMemcpy(*device, host, bytes, cudaMemcpyHostToDevice);
+  if (error == cudaSuccess) {
+    // Pageable H2D cudaMemcpy <= 64 KB may return before stream-0 DMA finishes;
+    // drain stream 0 so non-blocking streams subsequently reading this metadata
+    // observe completed device writes.
+    error = cudaStreamSynchronize(nullptr);
+  }
   if (error != cudaSuccess) {
     detail = "CUDA upload failed for bounded DF source metadata";
     return source_cuda_status(error);
