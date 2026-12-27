@@ -167,7 +167,9 @@ def test_native_cpu_coverage_is_explicit_and_float64_only() -> None:
     )
     for name, entry in matrix.items():
         if entry["category"] == "boolean-logic":
-            assert entry["native_cpu_dtypes"] == (("bool",) if name in supported else ())
+            assert entry["native_cpu_dtypes"] == (
+                ("bool",) if name in supported else ()
+            )
             continue
         assert ("float64" in entry["native_cpu_dtypes"]) == (name in supported)
         assert ("bool" in entry["native_cpu_dtypes"]) == (
