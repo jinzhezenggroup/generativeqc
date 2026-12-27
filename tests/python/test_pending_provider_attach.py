@@ -84,6 +84,8 @@ cudaError_t cudaMallocAsync(void**, std::size_t, cudaStream_t);
 cudaError_t cudaFree(void*);
 cudaError_t cudaFreeAsync(void*, cudaStream_t);
 cudaError_t cudaGetDevice(int*);
+cudaError_t cudaGetLastError();
+const char* cudaGetErrorString(cudaError_t);
 cudaError_t cudaRuntimeGetVersion(int*);
 cudaError_t cudaSetDevice(int);
 cudaError_t cudaStreamSynchronize(cudaStream_t);

@@ -50,6 +50,8 @@ CUDA_ABORT(cudaMallocAsync, (void**, std::size_t, cudaStream_t))
 CUDA_ABORT(cudaFree, (void*))
 CUDA_ABORT(cudaFreeAsync, (void*, cudaStream_t))
 CUDA_ABORT(cudaGetDevice, (int*))
+CUDA_ABORT(cudaGetLastError, ())
+const char* cudaGetErrorString(cudaError_t) { unexpected_hardware(); }
 CUDA_ABORT(cudaRuntimeGetVersion, (int*))
 CUDA_ABORT(cudaSetDevice, (int))
 CUDA_ABORT(cudaStreamSynchronize, (cudaStream_t))
