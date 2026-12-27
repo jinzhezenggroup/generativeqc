@@ -1778,10 +1778,15 @@ def emit_cpu_function(
     # matrix write-then-read sweeps while preserving exact arena slot contracts.
     output_ids = {id(val) for val in program.outputs.values()}
     consumer_counts: dict[int, int] = {}
-    for node in nodes:
+    node_last_use: dict[int, int] = {}
+    for number, node in enumerate(nodes):
+        if id(node) in output_ids or id(node) in retained_ids:
+            node_last_use[number] = len(nodes)
         for inp in node.inputs:
             idx = inp._emit_index
             consumer_counts[idx] = consumer_counts.get(idx, 0) + 1
+            if number > node_last_use.get(idx, -1):
+                node_last_use[idx] = number
     selected_flags = [
         node.op != "input"
         and (
@@ -1804,7 +1809,6 @@ def emit_cpu_function(
     for add_idx, node in enumerate(nodes):
         if not selected_flags[add_idx] or node.op != "add":
             continue
-        add_slot = plan.node_slots[add_idx]
         candidates: list[
             tuple[
                 int,
@@ -1830,35 +1834,29 @@ def emit_cpu_function(
             _, _, _, pack_a, pack_b, _, unpack_c = cls
             if pack_a or pack_b or unpack_c:
                 continue
-            # Ensure neither GEMM input shares `add_slot` or is overwritten
-            # between `g_idx` and `add_idx`.
-            inp_slots = {
-                plan.node_slots[child._emit_index]
+            # Prove storage-plan-independent non-aliasing: every non-input GEMM
+            # operand must remain live through at least `add_idx` in the IR
+            # lifetime order so no valid arena plan (baseline or cross-size
+            # reuse) can overwrite it in (g_idx, add_idx) or alias it with
+            # `add_idx`'s output slot.
+            if any(
+                child.op != "input"
+                and node_last_use.get(child._emit_index, -1) < add_idx
                 for child in inp.inputs
-                if child.op != "input"
-            }
-            if add_slot in inp_slots:
-                continue
-            clobbered = False
-            for mid in range(g_idx + 1, add_idx):
-                if (
-                    selected_flags[mid]
-                    and mid not in absorbed_gemms
-                    and plan.node_slots[mid] in inp_slots
-                ):
-                    clobbered = True
-                    break
-            if clobbered:
+            ):
                 continue
             comb = Fraction(*add_coeff) * Fraction(*inp.attrs["coefficient"])
             candidates.append((g_idx, (comb.numerator, comb.denominator), cls))
         if candidates:
-            # Verify no absorbed GEMM writes to a slot needed by another candidate
-            # (all absorbed GEMMs write to `add_slot`, already verified disjoint
-            # from every candidate's `inp_slots`).
             add_absorbed_plan[add_idx] = candidates
             for g_idx, _, _ in candidates:
                 absorbed_gemms.add(g_idx)
+
+    used_slots = {
+        plan.node_slots[number]
+        for number, node in enumerate(nodes)
+        if selected_flags[number] and number not in absorbed_gemms
+    }
 
     lines = [
         f"inline {output_type} {function_name}({dimensions},{signature},double* arena,std::size_t arena_elements){{",
@@ -1883,7 +1881,8 @@ def emit_cpu_function(
         "    double* result=arena+cursor; cursor=next; return result;",
         "  };",
         *[
-            f"  [[maybe_unused]] double* slot{slot}=allocate({size});"
+            f"  double* slot{slot}=allocate({size});"
+            + ("" if slot in used_slots else f" (void)slot{slot};")
             for slot, size in enumerate(plan.sizes)
         ],
     ]
