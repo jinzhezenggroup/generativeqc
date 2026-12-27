@@ -10,6 +10,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -433,6 +434,11 @@ generativeqc_status allocate_device(void** output, std::size_t bytes, const char
 }
 cudaError_t cudaSetDevice(int) { return cudaSuccess; }
 namespace runtime {
+struct CudaDeviceScope {
+  cudaError_t status_{cudaSuccess};
+  CudaDeviceScope(int device, std::nothrow_t) noexcept : status_(cudaSetDevice(device)) {}
+  cudaError_t status() const noexcept { return status_; }
+};
 cudaError_t resource_cuda_malloc_async(void** output, std::size_t bytes, cudaStream_t) {
   std::string detail;
   return allocate_device(output, bytes, "", detail) == GENERATIVEQC_STATUS_SUCCESS
