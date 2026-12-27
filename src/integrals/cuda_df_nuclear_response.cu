@@ -837,9 +837,10 @@ __global__ void store_sp_batch(const DeviceGroup* groups, const std::uint32_t* a
 
 __global__ void build_general_batch(const DeviceGroup* groups, const std::uint32_t* active_groups,
                                     Basis basis, std::size_t begin, std::size_t radial_tile,
-                                    std::size_t stride, double* records, double* raw,
-                                    aot::FactorizedIntegralBatch* batches, long long atom,
-                                    bool skip_one_center, bool filter_atom, int* status) {
+                                    std::size_t stride, std::size_t raw_stride, double* records,
+                                    double* raw, aot::FactorizedIntegralBatch* batches,
+                                    long long atom, bool skip_one_center, bool filter_atom,
+                                    int* status) {
   const auto slot = blockIdx.x;
   const auto* group = groups + (active_groups ? active_groups[slot] : slot);
   std::size_t total_radials = 1;
@@ -853,9 +854,81 @@ __global__ void build_general_batch(const DeviceGroup* groups, const std::uint32
     batches[slot] = {records,
                      chunk,
                      {group->atoms[0], group->atoms[1], group->atoms[2], 0},
-                     raw + slot * sp_raw_stride,
+                     raw + slot * raw_stride,
                      nullptr};
   if (chunk) fill_records(group, basis, begin, chunk, records, status);
+}
+
+__global__ void accumulate_general_batch_directional(const DeviceGroup* groups,
+                                                     const std::uint32_t* active_groups,
+                                                     const DeviceTile* tile,
+                                                     const aot::FactorizedIntegralBatch* batches,
+                                                     const double* raw, double* cache,
+                                                     std::size_t cache_stride, int* status) {
+  if (*status) return;
+  const auto slot = blockIdx.x;
+  if (!batches[slot].count) return;
+  (void)groups;
+  (void)active_groups;
+  const auto* source = raw + slot * 16;
+  auto* target = cache + slot * cache_stride;
+  for (unsigned index = threadIdx.x; index < tile->count; index += blockDim.x)
+    target[tile->components[index]] += source[index];
+}
+
+__global__ void project_general_batch_directional(CudaDfNuclearShape shape,
+                                                  const DeviceGroup* groups,
+                                                  const std::uint32_t* active_groups, Basis basis,
+                                                  const double* cache, std::size_t cache_stride,
+                                                  double* candidate, int* status, long long atom) {
+  if (*status) return;
+  const auto slot = blockIdx.x;
+  const auto* group = groups + (active_groups ? active_groups[slot] : slot);
+  const auto centers = group->centers;
+  if (is_one_center(*group) || !includes_atom(*group, atom)) return;
+  cache += slot * cache_stride;
+  const bool mirror = group->shells[0].ao_begin != group->shells[1].ao_begin;
+  const auto raw_count = shape.nao * shape.nao * shape.naux;
+  const auto metric_count = shape.naux * shape.naux;
+  const auto offset = group->metric ? raw_count : 0;
+  for (std::size_t index = threadIdx.x; index < group->public_components; index += blockDim.x) {
+    const Expansion* expansions[3]{};
+    std::size_t aos[3]{};
+    auto remaining = index;
+    for (unsigned s = centers; s-- > 0;) {
+      const auto shell = group->shells[s];
+      aos[s] = shell.ao_begin + remaining % shell.ao_count;
+      remaining /= shell.ao_count;
+      const auto auxiliary = group->metric || s == 2;
+      expansions[s] = (auxiliary ? basis.auxiliary_expansions : basis.orbital_expansions) + aos[s];
+    }
+    const auto output_index = group->metric ? aos[0] * shape.naux + aos[1]
+                                            : (aos[0] * shape.nao + aos[1]) * shape.naux + aos[2];
+    const auto transpose = group->metric ? aos[1] * shape.naux + aos[0]
+                                         : (aos[1] * shape.nao + aos[0]) * shape.naux + aos[2];
+    double motion = 0.0;
+    for (unsigned first = 0; first < expansions[0]->count; ++first)
+      for (unsigned second = 0; second < expansions[1]->count; ++second)
+        for (unsigned third = 0; third < (centers == 3 ? expansions[2]->count : 1); ++third) {
+          const unsigned terms[3]{first, second, third};
+          std::size_t component{};
+          double projection = 1.0;
+          for (unsigned s = 0; s < centers; ++s) {
+            const auto absolute = expansions[s]->cartesian[terms[s]];
+            const auto auxiliary = group->metric || s == 2;
+            const auto cartesian_base = auxiliary ? shape.cartesian_nao : 0;
+            const auto shell = group->shells[s];
+            const auto extent = (shell.angular + 1) * (shell.angular + 2) / 2;
+            component = component * extent + absolute - shell.cartesian_begin;
+            projection *= expansions[s]->coefficients[terms[s]] *
+                          basis.component_coefficients[cartesian_base + absolute];
+          }
+          motion += projection * cache[component];
+        }
+    if (!isfinite(motion)) atomicExch(status, 1);
+    candidate[raw_count + metric_count + offset + output_index] = motion;
+    if (mirror) candidate[raw_count + metric_count + offset + transpose] = motion;
+  }
 }
 
 __global__ void accumulate_general_batch(const DeviceGroup* groups,
@@ -883,15 +956,17 @@ __global__ void project_general_batch(CudaDfNuclearShape shape, const DeviceGrou
                                       const double* direction, CudaDfNuclearWeights weights,
                                       const double* cache, std::size_t cache_stride,
                                       double* candidate, double* projected, int* status,
-                                      long long atom, bool direction_only) {
+                                      long long atom, bool direction_only,
+                                      std::uint32_t projected_origin = 0) {
   if (*status) return;
   const auto slot = blockIdx.x;
-  const auto* group = groups + (active_groups ? active_groups[slot] : slot);
+  const auto group_index = active_groups ? active_groups[slot] : slot;
+  const auto* group = groups + group_index;
   const auto centers = group->centers, coordinates = 3 * centers;
   const bool one_center = is_one_center(*group);
   const bool moving = includes_atom(*group, atom);
   if constexpr (Contract) {
-    projected += 18 * slot;
+    projected += 18 * (active_groups ? (group_index - projected_origin) : slot);
     if (one_center || (FixedWeights && !moving)) {
       if (threadIdx.x < 18) projected[threadIdx.x] = 0.0;
       return;
@@ -1318,12 +1393,12 @@ struct CudaDfNuclearResponse::Impl {
     retained_ready = false;
     const auto& plan = schedule.layout;
     if constexpr (FixedWeights)
-      if (!plan.batch_sp) return cudaErrorNotSupported;
+      if (!plan.batch_sp && !plan.batch_general) return cudaErrorNotSupported;
     const auto& tape = tape_arena ? tape_layout : plan;
     const bool retain = !Contract && plan.batch_width && (tape_arena || plan.retained_raw);
-    const bool check_unit =
-        ((retain && stationary_ready) || (plan.batch_general && direction_only)) &&
-        shape.atoms <= INT_MAX / 3;
+    const bool check_unit = ((retain && stationary_ready) ||
+                             (plan.batch_general && (direction_only || FixedWeights))) &&
+                            shape.atoms <= INT_MAX / 3;
     if constexpr (!Contract) stationary_ready = false;
     if (receipt.attempted_passes == UINT64_MAX) return cudaErrorInvalidValue;
     ++receipt.attempted_passes;
@@ -1507,72 +1582,110 @@ struct CudaDfNuclearResponse::Impl {
       auto* raw_batch = at<double>(plan.batch_raw);
       auto* cache_batch = at<double>(plan.batch_cache);
       auto* compact = at<double>(plan.batch_projected);
+      const bool directional_only_mode = !Contract && direction_only;
       const bool skip_one_center = Contract || direction_only;
-      const bool filter_atom = (!Contract && direction_only && atom >= 0);
-      const bool compact_forward = filter_atom && plan.active_sp_groups != 0;
+      const bool filter_atom = atom >= 0 && (directional_only_mode || (Contract && FixedWeights));
+      const bool compact_forward =
+          directional_only_mode && filter_atom && plan.active_sp_groups != 0;
+      const bool compact_fixed =
+          Contract && FixedWeights && filter_atom && plan.active_sp_groups != 0;
+      const std::size_t raw_stride = directional_only_mode ? 16 : sp_raw_stride;
       for (std::size_t pos = 0; pos < schedule.general_windows.size();) {
         if (error != cudaSuccess) break;
         const auto& win = schedule.general_windows[pos++];
         if (skip_one_center && !win.has_multi_center) continue;
-        if ((filter_atom || (Contract && FixedWeights && atom >= 0)) &&
-            !win.span(static_cast<std::uint32_t>(atom)))
-          continue;
-        const auto cache_stride = win.components * win.fields;
+        if (filter_atom && !win.span(static_cast<std::uint32_t>(atom))) continue;
+        const auto cache_stride =
+            directional_only_mode ? win.components : win.components * win.fields;
         std::size_t exec_count = win.stop - win.first;
         std::size_t exec_max_radials = skip_one_center ? win.max_multi_radials : win.max_radials;
         std::size_t projections = win.projections;
         std::size_t projection_reductions = win.projection_reductions;
         const DeviceGroup* exec_groups = groups + win.first;
         const std::uint32_t* active_idx = nullptr;
-        if (compact_forward) {
+        if (compact_forward || compact_fixed) {
           const auto* act = win.span(static_cast<std::uint32_t>(atom));
           exec_count = act->count;
           exec_max_radials = act->radials;
           active_idx = at<std::uint32_t>(plan.active_sp_groups) + act->offset;
           exec_groups = groups;
-          // Forward direction_only slots have unique output owners, so coalesce
-          // adjacent same-closure windows for this atom up to win.win_cap.
-          while (pos < schedule.general_windows.size()) {
-            const auto& next = schedule.general_windows[pos];
-            if (next.closure != win.closure) break;
-            const auto* next_act = next.span(static_cast<std::uint32_t>(atom));
-            const auto additional = next_act ? next_act->count : 0;
-            if (additional > win.win_cap - exec_count) break;
-            if (next_act) {
-              exec_count += additional;
-              exec_max_radials = std::max(exec_max_radials, next_act->radials);
+          if (compact_forward) {
+            const auto dir_win_cap = std::max<std::size_t>(
+                1, std::min(plan.batch_width, plan.batch_cache_doubles / win.components));
+            // Forward direction_only slots have unique output owners, so coalesce
+            // adjacent same-closure windows for this atom up to dir_win_cap.
+            while (pos < schedule.general_windows.size()) {
+              const auto& next = schedule.general_windows[pos];
+              if (next.closure != win.closure) break;
+              const auto* next_act = next.span(static_cast<std::uint32_t>(atom));
+              const auto additional = next_act ? next_act->count : 0;
+              if (additional > dir_win_cap - exec_count) break;
+              if (next_act) {
+                exec_count += additional;
+                exec_max_radials = std::max(exec_max_radials, next_act->radials);
+              }
+              projections += next.projections;
+              projection_reductions += next.projection_reductions;
+              ++pos;
             }
-            projections += next.projections;
-            projection_reductions += next.projection_reductions;
-            ++pos;
           }
         }
         error = cudaMemsetAsync(cache_batch, 0, exec_count * cache_stride * sizeof(double), stream);
         if (error != cudaSuccess) break;
+        const auto& desc = schedule.descriptors[win.first];
+        const unsigned family = desc.metric ? 2u : 1u;
+        const unsigned radial = options.range_omega > 0.0 ? 1u : 0u;
+        const unsigned angular[4]{
+            static_cast<unsigned>(desc.shells[0].angular),
+            static_cast<unsigned>(desc.shells[1].angular),
+            desc.centers > 2 ? static_cast<unsigned>(desc.shells[2].angular) : 0u, 0u};
         for (std::size_t begin = 0; begin < exec_max_radials && error == cudaSuccess;
              begin += options.radial_tile) {
           build_general_batch<<<static_cast<unsigned>(exec_count), 32, 0, stream>>>(
               exec_groups, active_idx, reference.basis, begin, options.radial_tile,
-              options.radial_tile * 13, at<double>(plan.batch_records), raw_batch, batches, atom,
-              skip_one_center, filter_atom, status);
+              options.radial_tile * 13, raw_stride, at<double>(plan.batch_records), raw_batch,
+              batches, atom, skip_one_center, filter_atom, status);
           error = cudaGetLastError();
           for (const auto tile_index : schedule.closure[win.closure]) {
             if (error != cudaSuccess) break;
             const auto& tile = schedule.tiles[tile_index];
-            error = static_cast<cudaError_t>(tile.program->integral_batch(
-                options.range_omega, batches, exec_count, direction, -1, status, stream));
-            if (error != cudaSuccess) break;
-            accumulate_general_batch<<<static_cast<unsigned>(exec_count), 128, 0, stream>>>(
-                exec_groups, active_idx, tiles + tile_index, batches, raw_batch, cache_batch,
-                cache_stride, status);
+            if (directional_only_mode) {
+              error = static_cast<cudaError_t>(aot::launch_factorized_df_directional(
+                  family, radial, options.range_omega, angular, tile.device.components,
+                  tile.device.count, batches, exec_count, direction, status, stream));
+              if (error != cudaSuccess) break;
+              accumulate_general_batch_directional<<<static_cast<unsigned>(exec_count), 128, 0,
+                                                     stream>>>(
+                  exec_groups, active_idx, tiles + tile_index, batches, raw_batch, cache_batch,
+                  cache_stride, status);
+            } else {
+              error = static_cast<cudaError_t>(tile.program->integral_batch(
+                  options.range_omega, batches, exec_count, direction, -1, status, stream));
+              if (error != cudaSuccess) break;
+              accumulate_general_batch<<<static_cast<unsigned>(exec_count), 128, 0, stream>>>(
+                  exec_groups, active_idx, tiles + tile_index, batches, raw_batch, cache_batch,
+                  cache_stride, status);
+            }
             error = cudaGetLastError();
           }
         }
         if (error != cudaSuccess) break;
-        project_general_batch<Contract, FixedWeights>
-            <<<static_cast<unsigned>(exec_count), 128, 0, stream>>>(
-                shape, exec_groups, active_idx, reference.basis, direction, weights, cache_batch,
-                cache_stride, candidate, compact, status, atom, direction_only);
+        if (directional_only_mode) {
+          project_general_batch_directional<<<static_cast<unsigned>(exec_count), 128, 0, stream>>>(
+              shape, exec_groups, active_idx, reference.basis, cache_batch, cache_stride, candidate,
+              status, atom);
+        } else {
+          if (compact_fixed && exec_count < win.stop - win.first) {
+            error =
+                cudaMemsetAsync(compact, 0, (win.stop - win.first) * 18 * sizeof(double), stream);
+            if (error != cudaSuccess) break;
+          }
+          project_general_batch<Contract, FixedWeights>
+              <<<static_cast<unsigned>(exec_count), 128, 0, stream>>>(
+                  shape, exec_groups, active_idx, reference.basis, direction, weights, cache_batch,
+                  cache_stride, candidate, compact, status, atom, direction_only,
+                  compact_fixed ? static_cast<std::uint32_t>(win.first) : 0u);
+        }
         error = cudaGetLastError();
         if (error != cudaSuccess) break;
         receipt.projection_terms_bound += projections;
