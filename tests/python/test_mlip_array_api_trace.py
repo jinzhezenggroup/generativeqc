@@ -648,3 +648,174 @@ def test_cubic_spline_1d_accepts_float_lower_and_inv_step() -> None:
     expected_f = -2.0 * (2.0 - 1.0 * t + 0.75 * t**2)
     assert float(out["energy"]) == pytest.approx(expected_e, rel=1e-12, abs=1e-12)
     np.testing.assert_allclose(out["forces"], expected_f, rtol=1e-12, atol=1e-12)
+
+
+def test_auto_tabulate_1d_radial_subgraph_and_static_weight_folding() -> None:
+    """Compiler passes fold static weight subgraphs and tabulate pure 1D radial MLPs."""
+    from generativeqc.mlip.spec import EdgeGraphInputs, trace_edge_mlip
+
+    rng = np.random.default_rng(19)
+    w_rad1 = rng.normal(0.0, 0.3, (1, 8)).astype(np.float64)
+    b_rad1 = rng.normal(0.0, 0.1, (8,)).astype(np.float64)
+    w_rad2 = rng.normal(0.0, 0.3, (8, 4)).astype(np.float64)
+    emb_base = rng.normal(0.0, 0.5, (2, 4)).astype(np.float64)
+    emb_proj = rng.normal(0.0, 0.4, (4, 4)).astype(np.float64)
+
+    def radial_mlp_energy(g: EdgeGraphInputs) -> tuple[object, object]:
+        xp = g.xp
+        r = xp.sqrt(xp.sum(g.edge_vec * g.edge_vec, axis=-1, keepdims=True) + 1e-12)
+        h = xp.tanh(
+            xp.matmul(r, xp.asarray(w_rad1, dtype="float64"))
+            + xp.asarray(b_rad1, dtype="float64")
+        )
+        rad = xp.matmul(h, xp.asarray(w_rad2, dtype="float64"))
+        # Pure static weight matmul folded before runtime_take
+        tbl = xp.matmul(
+            xp.asarray(emb_base, dtype="float64"), xp.asarray(emb_proj, dtype="float64")
+        )
+        w_e = xp.take(tbl, g.dst_type_e, axis=0)
+        e_edge = xp.sum(rad * w_e, axis=-1)
+        e_atom = xp.scatter_add(
+            xp.zeros((g.n_atoms,), dtype="float64"), g.dst_idx, e_edge, axis=0
+        )
+        return xp.sum(e_atom, axis=0), e_atom
+
+    tr_exact, _ = trace_edge_mlip(
+        radial_mlp_energy,
+        rcut=4.0,
+        species=("O", "H"),
+        edge_dtype="float64",
+        trace_n_atoms=3,
+        trace_n_edges=4,
+    )
+    tr_tab, _ = trace_edge_mlip(
+        radial_mlp_energy,
+        rcut=4.0,
+        species=("O", "H"),
+        edge_dtype="float64",
+        trace_n_atoms=3,
+        trace_n_edges=4,
+        auto_tabulate_radial_rcut=4.0,
+        auto_tabulate_spline_step=0.005,
+    )
+    assert any(nd.op == "cubic_spline_1d" for nd in tr_tab.program.nodes)
+    assert any(k.startswith("w_folded_") for k in tr_tab.weight_feeds)
+
+    ev = np.array(
+        [[1.1, 0.2, -0.3], [-0.8, 1.5, 0.4], [0.5, -1.2, 0.9], [2.1, 0.3, -0.7]],
+        dtype=np.float64,
+    )
+    di = np.array([0, 0, 1, 2], dtype=np.int64)
+    dt = np.array([0, 1, 0], dtype=np.int64)
+    dte = dt[di]
+    base_feeds = {"edge_vec": ev, "dst_idx": di, "dst_type_e": dte}
+    res_ex = execute(tr_exact.program, {**base_feeds, **tr_exact.weight_feeds}).outputs
+    res_tb = execute(tr_tab.program, {**base_feeds, **tr_tab.weight_feeds}).outputs
+    assert float(res_tb["energy"]) == pytest.approx(
+        float(res_ex["energy"]), rel=1e-7, abs=1e-7
+    )
+    np.testing.assert_allclose(
+        res_tb["edge_grad"], res_ex["edge_grad"], rtol=1e-5, atol=1e-6
+    )
+
+
+def test_trace_dense_nlist_mlip_and_cuda_bridge_emission() -> None:
+    """trace_dense_nlist_mlip produces exact coord_grad forces and emits dense-nlist CUDA bridge."""
+    from generativeqc.mlip.cuda_export import _build_mlip_cuda_bridge
+    from generativeqc.mlip.spec import DenseNlistInputs, trace_dense_nlist_mlip
+    from generativeqc_compiler.tensor import compile_dynamic_program
+
+    def dense_pair_energy(d: DenseNlistInputs) -> tuple[object, object]:
+        xp = d.xp
+        loc = d.extended_coord[:, : d.n_atoms, :]
+        nbr = xp.take(d.extended_coord[0], d.nlist, axis=0)
+        dv = nbr - loc[:, :, None, :]
+        r2 = xp.sum(dv * dv, axis=-1)
+        r = xp.sqrt(r2 + 1e-12)
+        pair_e = xp.where(d.nlist != -1, xp.exp(-0.7 * r), xp.zeros_like(r))
+        ae = xp.sum(pair_e, axis=-1)[0]
+        return xp.sum(ae, axis=0), ae
+
+    traced, spec = trace_dense_nlist_mlip(
+        dense_pair_energy,
+        rcut=4.0,
+        species=("Ar",),
+        sel=[4],
+        mixed_types=True,
+        trace_n_atoms=3,
+        trace_n_all=5,
+        edge_dtype="float64",
+    )
+    assert "coord_grad" in traced.program.outputs
+    assert spec.extra_metadata["nlist_sel"] == [4]
+    assert spec.extra_metadata["nlist_mixed_types"] is True
+
+    coords = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.2, 0.1, -0.2],
+            [-0.4, 1.3, 0.3],
+            [2.5, 0.2, 0.1],
+            [0.1, -1.8, 0.4],
+        ],
+        dtype=np.float64,
+    )
+    nlist = np.array([[1, 2, 3, 0], [0, 2, 0, 0], [0, 1, 4, 0]], dtype=np.int64)
+    mask = np.array(
+        [
+            [True, True, True, False],
+            [True, True, False, False],
+            [True, True, True, False],
+        ]
+    )
+    feeds = {
+        "extended_coord": coords,
+        "nlist": nlist.reshape(-1),
+        "nlist_mask": mask.reshape(-1),
+        "local_idx": np.arange(3, dtype=np.int64),
+        **traced.weight_feeds,
+    }
+    in_names = {nd.attrs["name"] for nd in traced.program.nodes if nd.op == "input"}
+    feeds = {k: v for k, v in feeds.items() if k in in_names}
+    out = execute(traced.program, feeds).outputs
+    f_ad = -np.asarray(out["coord_grad"], dtype=np.float64)
+    eps = 1e-6
+    f_fd = np.zeros_like(coords)
+    for k in range(len(coords)):
+        for c in range(3):
+            cp, cm = coords.copy(), coords.copy()
+            cp[k, c] += eps
+            cm[k, c] -= eps
+            ep = float(
+                execute(traced.program, {**feeds, "extended_coord": cp}).outputs[
+                    "energy"
+                ]
+            )
+            em = float(
+                execute(traced.program, {**feeds, "extended_coord": cm}).outputs[
+                    "energy"
+                ]
+            )
+            f_fd[k, c] = -(ep - em) / (2.0 * eps)
+    np.testing.assert_allclose(f_ad, f_fd, rtol=1e-6, atol=1e-7)
+
+    core = compile_dynamic_program(
+        traced.program,
+        backend="cuda",
+        dynamic_axes=traced.dynamic_axes,
+        symbol_order=traced.symbol_order,
+        weight_feeds=traced.weight_feeds,
+        index_target_symbols=traced.index_target_symbols,
+        target=TARGET,
+        schedule=SCHED,
+    )
+    bridge = _build_mlip_cuda_bridge(
+        spec,
+        core.manifest,
+        model_id="dense_pair",
+        precision_mode="fp32",
+        species=spec.type_map,
+    )
+    assert "kIsDenseNlist = 1;" in bridge
+    assert "fill_dense_nlist_kernel" in bridge
+    assert "scatter_coord_grad_kernel" in bridge
