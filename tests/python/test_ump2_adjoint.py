@@ -520,7 +520,7 @@ def test_actual_uhf_fixed_orbital_perturbations(case: str) -> None:
 def test_finite_same_space_density_preserves_epsilon_and_repeated_legs(
     occupied: tuple,
 ) -> None:
-    from generativeqc_compiler.tensor import execute
+    from generative_compiler.tensor import execute
 
     from tools.generate_mp2_native import ump2_density_program
 

@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.evidence import canonical_hash
 
 SCHEMA = "generativeqc.libxc-production-domain-profile.v3"
 PROFILE = "semilocal-boundary-matrix/v3"

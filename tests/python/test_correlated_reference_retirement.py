@@ -232,10 +232,10 @@ def test_exact_h2_mp2_capacity_is_restored_after_plan_retirement(
     tmp_path: Path,
 ) -> None:
     from _direct_schedule_test_support import write_direct_policy_headers
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_plan import plan_cuda
+    from generative_compiler.tensor.optimize import prepare_for_backend
     from generativeqc_compiler.mp2.equations import energy_program
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
-    from generativeqc_compiler.tensor.optimize import prepare_for_backend
 
     # Compute the real compiler's tile-1 allocation instead of substituting a
     # guessed kernel allowance. This needs no CUDA compiler or runtime.

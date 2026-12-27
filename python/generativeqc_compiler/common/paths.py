@@ -10,9 +10,10 @@ import os
 import threading
 from pathlib import Path
 
-from .provenance import file_hash
+from generative_compiler.common.provenance import file_hash
 
 PACKAGE = Path(__file__).resolve().parents[1]
+_ORIGINAL_PACKAGE = PACKAGE
 LAYOUT_VERSION = 3
 
 _ORIGINAL_FILE_HASH = file_hash
@@ -60,6 +61,9 @@ def cached_file_hash(path: Path) -> str:
 
 def _family_entries(family: str) -> tuple[tuple[str, Path], ...]:
     """Enumerate sorted (logical_name, path) entries under one compiler family."""
+    import generative_compiler
+
+    gc_package = Path(generative_compiler.__file__).resolve().parent
     cache_key = (PACKAGE, family)
     with _CACHE_LOCK:
         cached = _FAMILY_TREE_CACHE.get(cache_key)
@@ -76,10 +80,20 @@ def _family_entries(family: str) -> tuple[tuple[str, Path], ...]:
         except OSError:
             pass
 
-    root = PACKAGE / family
+    roots: list[tuple[Path, str]] = []
+    if family in ("tensor", "array_api"):
+        roots.append((gc_package / family, f"python/generative_compiler/{family}"))
+    elif family == "common":
+        if PACKAGE == _ORIGINAL_PACKAGE:
+            roots.append((gc_package / "common", "python/generative_compiler/common"))
+        if (PACKAGE / "common").is_dir():
+            roots.append((PACKAGE / "common", "python/generativeqc_compiler/common"))
+    else:
+        roots.append((PACKAGE / family, f"python/generativeqc_compiler/{family}"))
+
     dir_signatures_list: list[tuple[str, int, int, int, int]] = []
     entries_list: list[tuple[str, Path]] = []
-    stack: list[tuple[Path, str]] = [(root, f"python/generativeqc_compiler/{family}")]
+    stack: list[tuple[Path, str]] = list(roots)
     while stack:
         current, logical_prefix = stack.pop()
         st = os.stat(current)
@@ -91,6 +105,8 @@ def _family_entries(family: str) -> tuple[tuple[str, Path], ...]:
                 name = entry.name
                 entry_path = Path(entry.path)
                 if entry.is_dir(follow_symlinks=False):
+                    if name == "__pycache__":
+                        continue
                     stack.append((entry_path, f"{logical_prefix}/{name}"))
                 elif name.endswith((".py", ".json")) and entry.is_file():
                     entries_list.append((f"{logical_prefix}/{name}", entry_path))

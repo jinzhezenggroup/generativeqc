@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.tensor import Program, dot_test, execute, jvp
+from generative_compiler.tensor import Program, dot_test, execute, jvp
 
 INPUT_NAMES = ("ovvv", "ovoo", "ovov", "fov", "t1", "t2", "eps_o", "eps_v")
 
@@ -542,7 +542,7 @@ def test_pinned_ground_truth_regression(name: typing.Any) -> None:
 
 def test_committed_production_reference_provenance() -> None:
     """Keep the independent reference tied to its source and endpoint arrays."""
-    from generativeqc_compiler.common.evidence import canonical_hash
+    from generative_compiler.common.evidence import canonical_hash
 
     from tools.cc_endpoint_fixtures import array_hash
 

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Index, IndexSpace, Program, TensorSpec, execute
 from generativeqc.response_problem import ResponseCompatibilityError
 from generativeqc_compiler.cc.gradient_equations import (
     build_ao_eri_weight_block_program,
@@ -17,7 +18,6 @@ from generativeqc_compiler.cc.gradient_equations import (
     build_hamiltonian_programs,
 )
 from generativeqc_compiler.cc.lambda_equations import PARAMETERS
-from generativeqc_compiler.tensor import Index, IndexSpace, Program, TensorSpec, execute
 
 from tools.cc_gradient_fixtures import CASES, inputs, load, source_arguments
 from tools.generativeqc_cc import BoundCCSDLambda, BoundCCSDResponse, solve

@@ -8,13 +8,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, execute
 from generativeqc_compiler.method.gfn2_external_point_charge_force import (
     build_gfn2_external_point_charge_force_projection_program,
     build_gfn2_external_point_charge_force_weight_program,
     build_gfn2_external_point_charge_pair_primal,
     build_gfn2_external_point_charge_pair_vjp,
 )
-from generativeqc_compiler.tensor import Program, execute
 
 ROOT = Path(__file__).resolve().parents[2]
 

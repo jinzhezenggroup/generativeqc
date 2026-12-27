@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.method.semiempirical import (
     InvalidSemiempiricalMethod,
     ParameterResource,

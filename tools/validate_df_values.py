@@ -25,14 +25,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 import pyscf
-from generativeqc_compiler.common.cuda_adapter import (
+from generative_compiler.common.cuda_adapter import (
     CudaBenchmarkExecutor,
     CudaCompilerAdapter,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import file_hash
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import file_hash
 from generativeqc_compiler.integral.df_cuda import (
     df_program_inventory,
     emit_df_values_cuda,

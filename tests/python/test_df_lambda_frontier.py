@@ -8,24 +8,24 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
-from generativeqc_compiler.cc.df_lambda_reduction import (
-    build_df_lambda_reduction_programs,
-)
-from generativeqc_compiler.tensor import Node, Program, execute
-from generativeqc_compiler.tensor.ir import input_tensor
-from generativeqc_compiler.tensor.iteration_reuse import (
+from generative_compiler.tensor import Node, Program, execute
+from generative_compiler.tensor.ir import input_tensor
+from generative_compiler.tensor.iteration_reuse import (
     analyze_iteration_reuse,
     invariant_frontier,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     arena_plan as _arena_plan,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     cross_size_arena_candidate,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     emit_cuda_program as _cuda_program,
+)
+from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
+from generativeqc_compiler.cc.df_lambda_reduction import (
+    build_df_lambda_reduction_programs,
 )
 from test_df_cc_lambda import case
 from test_df_lambda_reduction import prepare

@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generativeqc.extensions import tensor
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from generativeqc_compiler.tensor.cuda_plan import TensorPlan
+    from generative_compiler.tensor.cuda_plan import TensorPlan
 
 CUDA = {"target": "cuda", "cuda_arch": "sm_120"}
 
@@ -88,7 +88,7 @@ def test_cuda_missing_explicit_toolchain_has_no_fallback(tmp_path: Path) -> None
 def test_cuda_selects_explicit_relative_compiler(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from generativeqc_compiler.tensor import cuda_execute
+    from generative_compiler.tensor import cuda_execute
 
     local = tmp_path / "nvcc"
     fallback = tmp_path / "bin" / "nvcc"

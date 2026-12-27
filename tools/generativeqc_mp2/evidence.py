@@ -10,9 +10,9 @@ import typing
 from dataclasses import asdict
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc.profiles import probe_device
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.evidence import (
     block_error,
     canonical_hash,
     file_hash,
@@ -20,6 +20,7 @@ from generativeqc_compiler.common.evidence import (
     outcome,
     write_evidence,
 )
+from generativeqc.profiles import probe_device
 
 
 def record_public_result(

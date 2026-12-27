@@ -6,6 +6,8 @@ from math import prod
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, execute
+from generative_compiler.tensor.ir import add, einsum, input_tensor, transpose
 from generativeqc_compiler.cc.df_gemm import pack_df_contractions
 from generativeqc_compiler.cc.df_hoist import build_df_auxiliary_reduction_programs
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
@@ -15,8 +17,6 @@ from generativeqc_compiler.cc.df_spectator_pairs import (
     build_ladder_pair_majorant,
     fold_occupied_ladder_pairs,
 )
-from generativeqc_compiler.tensor import Program, execute
-from generativeqc_compiler.tensor.ir import add, einsum, input_tensor, transpose
 from test_df_cc_native_solver import _case
 
 from tools.generativeqc_cc.df_factorized import virtual_corrections

@@ -3,13 +3,13 @@
 from threading import RLock
 
 import pytest
-from generativeqc import _stationary_cuda
-from generativeqc_compiler.common.prepared_execution import (
+from generative_compiler.common.prepared_execution import (
     PreparedArtifactBinding,
     PreparedExecutionLease,
     PreparedExecutionRequest,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+from generativeqc import _stationary_cuda
 
 
 def test_stationary_reentrant_refusal_preserves_active_transaction() -> None:

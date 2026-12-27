@@ -11,12 +11,12 @@ import generativeqc.rks_hessian as rks_hessian_module
 import generativeqc.rks_hessian_directional as rks_directional
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import Calculator, GridSpec, KsOptions, Primitive, Shell
 from generativeqc.response_solver import GMRESOptions
 from generativeqc.rks_hessian import rks_hessian, rks_hvp
 from generativeqc.rks_response import NativeRKSResponse
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.dft import NativeAO
 
 if TYPE_CHECKING:

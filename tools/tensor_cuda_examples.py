@@ -28,10 +28,10 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from generativeqc.profiles import find_nvcc
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import (
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import (
     GATES,
     block_error,
     canonical_hash,
@@ -39,25 +39,26 @@ from generativeqc_compiler.common.evidence import (
     outcome,
     validate_evidence,
 )
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     PrecisionDirective,
     conservative_precision_variants,
     describe_precision,
     lower_precision,
 )
-from generativeqc_compiler.tensor.cuda_execute import (
+from generative_compiler.tensor.cuda_execute import (
     PreparedCuda,
     compile_cuda,
     tensor_source_identity,
 )
-from generativeqc_compiler.tensor.cuda_fixtures import cc_fixtures
-from generativeqc_compiler.tensor.cuda_plan import (
+from generative_compiler.tensor.cuda_fixtures import cc_fixtures
+from generative_compiler.tensor.cuda_plan import (
     Reservations,
     TensorSchedule,
     plan_cuda,
 )
-from generativeqc_compiler.tensor.cuda_tune import tune_cuda
-from generativeqc_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.cuda_tune import tune_cuda
+from generative_compiler.tensor.interpreter import execute
+from generativeqc.profiles import find_nvcc
 
 ROOT = Path(__file__).resolve().parents[1]
 

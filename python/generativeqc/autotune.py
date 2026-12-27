@@ -531,7 +531,7 @@ def run(args: typing.Any) -> dict:
             "loaded compiler differs from --source-dir; install the matching checkout"
         )
 
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.integral.shell_spec import FUSED_SHELL_SPEC_BY_NAME
     from generativeqc_compiler.integral.tuning.cli import argument_parser
     from generativeqc_compiler.integral.tuning.driver import _run_autotune

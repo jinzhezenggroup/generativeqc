@@ -161,9 +161,9 @@ def test_checked_execution_handles_empty_pair_state(
 
 
 def test_d3_primal_and_generated_vjp_lower_through_shared_cuda_tensorir() -> None:
-    from generativeqc_compiler.common.cuda_target import CUDA_TARGETS
-    from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+    from generative_compiler.common.cuda_target import CUDA_TARGETS
+    from generative_compiler.tensor.cuda_emit import emit_cuda
+    from generative_compiler.tensor.cuda_plan import plan_cuda
 
     spec = make_spec(
         s6=1.0,

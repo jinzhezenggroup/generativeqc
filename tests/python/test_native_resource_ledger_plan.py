@@ -9,9 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from generativeqc import _native, resources_native
-from generativeqc.resources_native import NativeDeviceLedger
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     MAX_BYTES,
     ResourceBudget,
     ResourceCandidate,
@@ -22,6 +20,8 @@ from generativeqc_compiler.common.resources import (
     _account,
     plan_resources,
 )
+from generativeqc import _native, resources_native
+from generativeqc.resources_native import NativeDeviceLedger
 
 
 @pytest.fixture(scope="module")

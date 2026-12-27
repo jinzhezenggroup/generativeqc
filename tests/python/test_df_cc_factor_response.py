@@ -13,12 +13,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.df_source import (
     BLOCK_FACTORS,
     PHYSICAL_FACTORS,
     retained_factor_vjp,
 )
-from generativeqc_compiler.tensor import execute
 from test_df_cc_lambda import case as lambda_case
 from test_df_cc_lambda import feeds as lambda_feeds
 from test_df_cc_lambda import probe as lambda_probe  # noqa: F401 -- pytest fixture

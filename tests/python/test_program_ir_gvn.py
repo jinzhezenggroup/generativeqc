@@ -2,9 +2,9 @@
 
 from dataclasses import replace
 
-from generativeqc_compiler.common.liveness import EffectKind
-from generativeqc_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
-from generativeqc_compiler.common.program_optimize import cleanup_program_ir
+from generative_compiler.common.liveness import EffectKind
+from generative_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
+from generative_compiler.common.program_optimize import cleanup_program_ir
 from generativeqc_compiler.xc import functional
 from generativeqc_compiler.xc.contractions import ContractionProgram
 from generativeqc_compiler.xc.program_ir import (

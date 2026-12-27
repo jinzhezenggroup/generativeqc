@@ -10,9 +10,9 @@ from __future__ import annotations
 import typing
 from dataclasses import asdict, dataclass
 
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.library import (
-    LibraryRequest,  # noqa: TC001 -- compatibility export
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.library import (
+    LibraryRequest,  # noqa: TC002 -- compatibility export
 )
 
 

@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 
-from generativeqc_compiler.common.provenance import find_nvcc
+from generative_compiler.common.provenance import find_nvcc
 
 from ..cuda_schedule import (
     ScheduleKind,

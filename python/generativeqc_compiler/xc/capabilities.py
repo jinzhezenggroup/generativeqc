@@ -2,8 +2,8 @@
 
 import typing
 
-from generativeqc_compiler.common.evidence import validate_evidence
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.evidence import validate_evidence
+from generative_compiler.common.provenance import file_hash
 
 from .cuda_emit import emit_cuda
 

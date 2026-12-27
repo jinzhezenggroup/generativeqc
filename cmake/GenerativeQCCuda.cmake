@@ -551,7 +551,7 @@ macro(generativeqc_configure_cuda_backend target)
     )
     set(_generativeqc_stationary_contract_inputs)
     foreach(_input IN LISTS _generativeqc_identity_inputs)
-      if(_input MATCHES "^python/generativeqc_compiler/(common|integral|xc|dft|method|tensor)/.*\\.(py|json)$" OR
+      if(_input MATCHES "^python/generative(qc)?_compiler/(common|integral|xc|dft|method|tensor)/.*\\.(py|json)$" OR
          _input STREQUAL "python/generativeqc_compiler/__init__.py" OR
          _input STREQUAL "python/generativeqc_compiler/method/stationary_resources.py" OR
          _input IN_LIST _generativeqc_stationary_contract_assets)

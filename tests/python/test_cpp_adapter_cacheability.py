@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from generativeqc_compiler.common import cpp_adapter
-from generativeqc_compiler.common.compiler_cache import (
+from generative_compiler.common import cpp_adapter
+from generative_compiler.common.compiler_cache import (
     CompilerCacheLauncher,
     verify_compiler_cache,
 )
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 
 
 @pytest.fixture

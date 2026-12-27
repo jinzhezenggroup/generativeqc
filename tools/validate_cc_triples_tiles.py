@@ -34,11 +34,12 @@ for candidate in (ROOT, Path(os.environ.get("SCRATCH", "")) / "repo"):
 
 _compiler_sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor.cuda_execute import tensor_source_identity
 from generativeqc_compiler.cc.triples import triples_energy
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor.cuda_execute import tensor_source_identity
 
 from tools.generativeqc_cc.triples_cuda import (
     CudaTriplesTiles,
@@ -216,7 +217,7 @@ def run(args: typing.Any) -> None:
                     if args.compile_only:
                         # Use the same budget-driven runtime-domain selection as
                         # production, but stop before device allocation/execution.
-                        from generativeqc_compiler.tensor.cuda_resident import (
+                        from generative_compiler.tensor.cuda_resident import (
                             compile_resident,
                         )
 

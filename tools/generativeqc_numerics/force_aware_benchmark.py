@@ -38,6 +38,8 @@ TRANSITION_FAMILIES = (
     "standard-to-strict-v1",
 )
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc import Calculator, KsOptions, Primitive, Shell, method_capabilities
 from generativeqc._dft_gradient import StationaryKsState
 from generativeqc.force_aware_numerics import (
@@ -50,7 +52,6 @@ from generativeqc.force_aware_numerics import (
     PairedDifferenceEstimator,
     TargetErrorBudget,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft import GridPolicy, MolecularGrid, NativeAO
 from generativeqc_compiler.dft.spatial import SpatialPolicy
 from generativeqc_compiler.dft.spatial_prepared import PreparedSpatialGrid
@@ -143,9 +144,9 @@ def _gpu_resident_mib() -> float | None:
 @lru_cache(maxsize=1)
 def _cuda_force_compiler() -> Any:
     """Resolve the explicit CUDA compiler used by the stationary force diagnostic."""
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
 
     configured = os.environ.get("CUDACXX")
     nvcc = Path(configured) if configured else find_nvcc()

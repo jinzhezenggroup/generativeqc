@@ -20,7 +20,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT), str(ROOT / "tests/python")]
 
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.provenance import canonical_hash, file_hash
 from generativeqc_compiler.xc.libxc_bulk_capabilities import available_capabilities
 
 from tools.generate_build_identity import _inventory, _source_identity

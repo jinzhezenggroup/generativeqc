@@ -7,9 +7,9 @@ import typing
 from hashlib import sha256
 
 import numpy as np
+from generative_compiler.common.provenance import canonical_hash
 
 from generativeqc_compiler.common.paths import source_root
-from generativeqc_compiler.common.provenance import canonical_hash
 
 NAMES = ("h2", "water", "f_cartesian", "f_spherical", "diffuse", "tight")
 

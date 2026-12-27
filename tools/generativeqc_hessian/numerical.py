@@ -7,7 +7,7 @@ sign or factor error shared between the skeleton and the relaxation assembly
 cannot hide from it.
 
 The discipline mirrors
-:func:`generativeqc_compiler.common.evidence.finite_difference`:
+:func:`generative_compiler.common.evidence.finite_difference`:
 
 * at least three distinct positive step sizes, and every one is reported --
   there is no best-step gate and no post-hoc selection;

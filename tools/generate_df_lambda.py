@@ -14,6 +14,39 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor.iteration_reuse import (
+    IterationReusePlan,
+    analyze_iteration_reuse,
+    invariant_frontier,
+)
+from generative_compiler.tensor.native_dynamic import (
+    REPRESENTATIVE,
+    CudaKernelPool,
+    add_cross_size_arena_argument,
+    cross_size_arena_candidate,
+    cross_size_arena_selected,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_contraction_query as contraction_query,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_ordered_batch_accumulation as ordered_batch_accumulation,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generative_compiler.tensor.native_dynamic import (
+    packed_direct_gemm as _packed_direct_gemm,
+)
+from generative_compiler.tensor.native_dynamic import (
+    size_expr as _size,
+)
+from generative_compiler.tensor.program import node_hashes
 from generativeqc_compiler.cc.df_lambda import retained_response_programs
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
 from generativeqc_compiler.cc.df_lambda_reduction import (
@@ -24,44 +57,12 @@ from generativeqc_compiler.cc.df_mixed_precision import (
     lambda_auxiliary_warmup_program,
     resolve_warmup_precision_schedule,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor.iteration_reuse import (
-    IterationReusePlan,
-    analyze_iteration_reuse,
-    invariant_frontier,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    REPRESENTATIVE,
-    CudaKernelPool,
-    add_cross_size_arena_argument,
-    cross_size_arena_candidate,
-    cross_size_arena_selected,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_contraction_query as contraction_query,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cuda_program as _cuda_program,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_ordered_batch_accumulation as ordered_batch_accumulation,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_required_function as _required_function,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    packed_direct_gemm as _packed_direct_gemm,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    size_expr as _size,
-)
-from generativeqc_compiler.tensor.program import node_hashes
 
 from tools.generate_df_ccsd_core import programs as core_programs
 from tools.generate_df_ccsd_native import programs as virtual_programs
 
 if typing.TYPE_CHECKING:
-    from generativeqc_compiler.tensor import Program
+    from generative_compiler.tensor import Program
 
 
 @cache

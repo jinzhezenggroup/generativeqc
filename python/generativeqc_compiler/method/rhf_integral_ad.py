@@ -6,7 +6,7 @@ first derivative of the constrained minimum, including basis/Pulay motion.
 It does not differentiate a frozen unconstrained density or SCF iterations.
 """
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Program,
     TensorSpec,
     add,
@@ -14,7 +14,7 @@ from generativeqc_compiler.tensor import (
     multiply,
     transpose_program,
 )
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 from .df_hf_response_contract import RHF_COULOMB_COEFFICIENT, RHF_EXCHANGE_COEFFICIENT
 
@@ -86,7 +86,7 @@ def emit_spin_integral_weights() -> str:
     """
     from fractions import Fraction
 
-    from generativeqc_compiler.tensor import linearize
+    from generative_compiler.tensor import linearize
 
     state_names = (
         "daab",

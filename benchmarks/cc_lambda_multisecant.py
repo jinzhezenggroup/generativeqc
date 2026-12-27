@@ -19,11 +19,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+from generative_compiler.tensor import execute
 from generativeqc.response_solver import GMRESOptions, solve
 from generativeqc_compiler.cc.equations import amplitude_layouts
 from generativeqc_compiler.cc.lambda_equations import build_lambda_programs
 from generativeqc_compiler.cc.pair_coordinates import RestrictedPairCoordinates
-from generativeqc_compiler.tensor import execute
 
 from benchmarks._support import raw_output_path
 from benchmarks.cc_lambda_multisecant_native import NativeGMRES

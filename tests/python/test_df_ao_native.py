@@ -1,12 +1,12 @@
 """Independent Gram and directional-adjoint oracles for the fitted AO map."""
 
 import numpy as np
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.df_ao_source import (
     factor_block_program,
     factor_programs,
     programs,
 )
-from generativeqc_compiler.tensor import execute
 
 
 def test_fitted_ao_value_and_raw_source_adjoint() -> None:

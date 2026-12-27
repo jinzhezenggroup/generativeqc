@@ -19,7 +19,8 @@ if TYPE_CHECKING:
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
-from generativeqc_compiler.common import materialization
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common import materialization
 
 RULE_ID = "python.structured-zero-materialization"
 # Ordinary NumPy array-construction APIs; exclude asarray/reshape/transpose,

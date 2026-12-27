@@ -14,8 +14,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
-from generativeqc_compiler.common.cuda_adapter import resolve_cuda_execution_profile
-from generativeqc_compiler.common.provenance import find_nvcc
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.cuda_adapter import resolve_cuda_execution_profile
+from generative_compiler.common.provenance import find_nvcc
 
 
 def main() -> typing.Any:

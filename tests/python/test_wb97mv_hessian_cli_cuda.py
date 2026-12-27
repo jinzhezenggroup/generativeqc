@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import Atom, Calculator, GridSpec, KsOptions
 from generativeqc.basis import BasisProvenance, BasisSet, BasisShell, ElementBasis
 from generativeqc.force_aware_numerics import TargetErrorBudget
@@ -20,7 +21,6 @@ from generativeqc.ks_diagnostics import (
     CUDA_SPLIT_HYBRID_STATIONARY_DOMAINS,
 )
 from generativeqc.response_solver import GMRESOptions
-from generativeqc_compiler.common.resources import ResourceBudget
 
 if TYPE_CHECKING:
     from collections.abc import Callable

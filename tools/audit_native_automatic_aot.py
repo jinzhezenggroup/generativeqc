@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 sys.path.insert(0, str(ROOT))
 
-from generativeqc_compiler.common.provenance import atomic_json, file_hash
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.provenance import atomic_json, file_hash
 
 from tools.validate_direct_jk_aot_resources import cuobjdump_resources
 

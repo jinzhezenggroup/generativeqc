@@ -7,10 +7,10 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_plan import plan_cuda
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
 
 
 def _require_slurm_gpu() -> None:
@@ -24,8 +24,8 @@ def _require_slurm_gpu() -> None:
 def test_cuda_derivative_plans_and_missing_toolchain_fail_closed(
     dtype: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from generative_compiler.tensor import interpreter
     from generativeqc import profiles
-    from generativeqc_compiler.tensor import interpreter
 
     def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("CUDA fell back to a CPU oracle")
@@ -59,7 +59,7 @@ def test_cuda_derivative_plans_and_missing_toolchain_fail_closed(
 def test_slurm_native_cuda_primal_and_derivative(
     dtype: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.tensor import autodiff, interpreter
+    from generative_compiler.tensor import autodiff, interpreter
 
     _require_slurm_gpu()
 
@@ -144,7 +144,7 @@ def test_slurm_cuda_joins_and_adjoint(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc_compiler.tensor import autodiff, interpreter
+    from generative_compiler.tensor import autodiff, interpreter
 
     _require_slurm_gpu()
 
@@ -208,12 +208,12 @@ def test_slurm_cuda_joins_and_adjoint(
 )
 def test_slurm_dlpack_resident_same_device_stream_and_lifetime(tmp_path: Path) -> None:
     import cupy as cp
-    from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.tensor.cuda_resident import (
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.tensor.cuda_resident import (
         PreparedResident,
         compile_resident,
     )
+    from generativeqc.profiles import find_nvcc
 
     _require_slurm_gpu()
     nvcc = find_nvcc()

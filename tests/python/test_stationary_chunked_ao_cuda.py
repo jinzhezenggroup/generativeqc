@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.method.stationary_resources import (
     plan_stationary_cuda_resources,
 )

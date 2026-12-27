@@ -18,9 +18,9 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.provenance import canonical_hash
 
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.integral.quadrature import rational_radial_roots
 from generativeqc_compiler.integral.scalar_python import scalar_callable
 

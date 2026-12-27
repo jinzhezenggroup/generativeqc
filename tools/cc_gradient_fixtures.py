@@ -5,7 +5,8 @@ import typing
 from copy import deepcopy
 from pathlib import Path
 
-from generativeqc_compiler.common.evidence import canonical_hash
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.evidence import canonical_hash
 
 from tools.cc_endpoint_fixtures import load as load_endpoint
 from tools.cc_endpoint_fixtures import source_arguments as endpoint_source_arguments

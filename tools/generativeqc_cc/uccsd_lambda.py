@@ -16,18 +16,19 @@ from hashlib import sha256
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.resources import MAX_BYTES, checked_bytes
+from generative_compiler.tensor.cpu import emit_cpu
+from generative_compiler.tensor.cuda_plan import plan_cuda
 from generativeqc.response_solver import GMRESOptions, _vector_norm
 from generativeqc_compiler.cc.uccsd_layout import UCCSDLayout
 from generativeqc_compiler.cc.uccsd_response import (
     build_parameter_vjp,
     build_response_programs,
 )
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.resources import MAX_BYTES, checked_bytes
-from generativeqc_compiler.tensor.cpu import emit_cpu
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
 
 from tools.generativeqc_response.implicit import (
     ImplicitSolveError,

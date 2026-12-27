@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from generativeqc_compiler.common import compiler_cache, cpp_adapter, cuda_adapter
-from generativeqc_compiler.common.compiler_cache import CompilerCacheLauncher
-from generativeqc_compiler.common.compiler_process import CompileResult
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common import compiler_cache, cpp_adapter, cuda_adapter
+from generative_compiler.common.compiler_cache import CompilerCacheLauncher
+from generative_compiler.common.compiler_process import CompileResult
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 
 
 @pytest.fixture(autouse=True)
@@ -276,8 +276,8 @@ def test_sccache_slot_and_array_api_cache_ignore_empty_or_relative_xdg_cache_hom
 ) -> None:
     import time
 
+    from generative_compiler.tensor import cpu as tensor_cpu
     from generativeqc.experimental._array_api_execution import _Executor
-    from generativeqc_compiler.tensor import cpu as tensor_cpu
 
     fake_home = tmp_path / "home"
     fake_home.mkdir()

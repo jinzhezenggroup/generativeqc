@@ -38,10 +38,11 @@ from typing import TYPE_CHECKING, Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "python"), str(ROOT)]
 
-from generativeqc_compiler.common.compiler_cache import verify_compiler_cache
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import (
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.compiler_cache import verify_compiler_cache
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import (
     canonical_hash,
     file_hash,
 )
@@ -49,7 +50,7 @@ from generativeqc_compiler.common.evidence import (
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from generativeqc_compiler.common.compiler_cache import CompilerCacheLauncher
+    from generative_compiler.common.compiler_cache import CompilerCacheLauncher
 
 MANIFEST = (
     ROOT
@@ -77,6 +78,13 @@ QUALIFIED_UNIT_MODE = "stable-shards"
 QUALIFIED_STANDARD = "c++20"
 QUALIFIED_FAST_COMPILE = False
 QUALIFIED_HOST_COMPILER = "nvcc-default"
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
+
 # The production OBJECT library sets POSITION_INDEPENDENT_CODE=ON.
 QUALIFIED_HOST_OPTIONS = ("-Xcompiler=-fPIC",)
 QUALIFIED_CODE_GENERATION = (
@@ -797,7 +805,8 @@ def compile_shard(
     """Compile one shard through the verified cache launcher with a bounded
     identity-keyed object cache; successful hits require matching metadata."""
     implementation_sha256 = {
-        path: file_hash(ROOT / path) for path in COMPILE_IMPLEMENTATIONS
+        path: file_hash(resolve_compiler_source(ROOT, path))
+        for path in COMPILE_IMPLEMENTATIONS
     }
     working_directory = working_directory.resolve()
     source_argument = _relative_compile_source(shard, working_directory)

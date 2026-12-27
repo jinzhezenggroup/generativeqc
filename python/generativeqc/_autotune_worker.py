@@ -21,7 +21,7 @@ def execute_workload(workload: dict, *, profile: bool = False) -> dict:
     is_df = workload.get("kind") == "df-hf"
     options = {}
     if is_dft:
-        from generativeqc_compiler.common.resources import ResourceBudget
+        from generative_compiler.common.resources import ResourceBudget
 
         from .ks import GridSpec, KsOptions
 
@@ -31,7 +31,7 @@ def execute_workload(workload: dict, *, profile: bool = False) -> dict:
         )
         options["resource_budget"] = ResourceBudget()
     elif is_df:
-        from generativeqc_compiler.common.resources import ResourceBudget
+        from generative_compiler.common.resources import ResourceBudget
 
         options.update(
             resource_budget=ResourceBudget(),

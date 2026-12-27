@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
-from generativeqc_compiler.tensor.matrix_product import emit_matrix_product_cuda
+from generative_compiler.tensor.matrix_product import emit_matrix_product_cuda
 
 if TYPE_CHECKING:
     from conftest import NativeCxx

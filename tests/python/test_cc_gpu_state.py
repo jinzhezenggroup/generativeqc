@@ -6,8 +6,8 @@ from itertools import pairwise
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import execute
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import execute
 
 from tools.generativeqc_cc.gpu_state import (
     AmplitudeSnapshot,

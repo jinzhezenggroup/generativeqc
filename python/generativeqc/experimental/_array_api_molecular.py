@@ -20,10 +20,10 @@ from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from generativeqc_compiler.array_api import SymbolicArray, input_array
-from generativeqc_compiler.array_api import namespace as symbolic
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import Program, TensorSpec
+from generative_compiler.array_api import SymbolicArray, input_array
+from generative_compiler.array_api import namespace as symbolic
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import Program, TensorSpec
 from typing_extensions import Self
 
 from . import _array_api_eager as eager
@@ -117,7 +117,7 @@ class MolecularModel:
         are admitted by the selected scientific owner, not by a frontend cap.
         Compiled owners must be closed to release native workspaces.
         """
-        from generativeqc_compiler.common.resources import ResourceBudget
+        from generative_compiler.common.resources import ResourceBudget
         from generativeqc_compiler.method import MethodIR
 
         from generativeqc.elements import atomic_number
@@ -433,7 +433,7 @@ class MolecularModel:
                     "molecular sources require public compile/AD capture"
                 )
             return capture.bind(self, coordinates, parameters)
-        from generativeqc_compiler.array_api.trace import active_capture
+        from generative_compiler.array_api.trace import active_capture
 
         if active_capture():
             raise TypeError("molecular capture requires symbolic coordinates")
@@ -795,8 +795,8 @@ class _MolecularRuntime:
         this binding, so its g*dq term is retained. Reuse the canonical DAG
         rebuilder; no runtime-owned primitive or derivative rule is added.
         """
-        from generativeqc_compiler.tensor import constant
-        from generativeqc_compiler.tensor.ad_program import _rebuild
+        from generative_compiler.tensor import constant
+        from generative_compiler.tensor.ad_program import _rebuild
 
         if not self.sources:
             return program
@@ -892,7 +892,7 @@ class _MolecularRuntime:
                     raise NotImplementedError(
                         "this molecular context has no qualified second-order response"
                     )
-                from generativeqc_compiler.tensor import linearize
+                from generative_compiler.tensor import linearize
 
                 active = tuple(
                     node.attrs["name"]

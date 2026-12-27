@@ -12,10 +12,10 @@ from typing import Any
 
 import pytest
 import test_ks_point_batch_resources as point_budget
+from generative_compiler.common.resources import plan_resources
 from generativeqc import ResourceBudget
 from generativeqc.ks import KsOptions
 from generativeqc.resources_native import NativeDeviceLedger
-from generativeqc_compiler.common.resources import plan_resources
 
 native_probe = point_budget.native_probe
 _request = point_budget._request

@@ -8,11 +8,11 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
+from generative_compiler.common.provenance import file_hash
 from generativeqc.automatic_artifacts import (
     _loaded_artifact,
     read_automatic_artifact_diagnostic,
 )
-from generativeqc_compiler.common.provenance import file_hash
 
 if TYPE_CHECKING:
     from conftest import NativeCxx

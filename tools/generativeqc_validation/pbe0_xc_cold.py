@@ -4,8 +4,9 @@ import math
 import re
 from typing import Any
 
-from generativeqc_compiler.common.evidence import block_error, canonical_hash
-from generativeqc_compiler.common.performance import assess_comparison
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.evidence import block_error, canonical_hash
+from generative_compiler.common.performance import assess_comparison
 
 if not __debug__:
     raise RuntimeError("cold evidence validation requires Python without -O/-OO")

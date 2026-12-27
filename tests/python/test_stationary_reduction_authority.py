@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import pytest
+from generative_compiler.tensor import Program
 from generativeqc_compiler.method import resolve_method
 from generativeqc_compiler.method.stationary_cuda import (
     emit_stationary_scientific_kernels,
@@ -12,7 +13,6 @@ from generativeqc_compiler.method.stationary_gradient import (
     StationaryGradientPlan,
     StationaryMeanField,
 )
-from generativeqc_compiler.tensor import Program
 
 
 def plan(ecp: bool = False) -> StationaryGradientPlan:

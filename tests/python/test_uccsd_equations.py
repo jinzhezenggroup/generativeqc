@@ -10,10 +10,10 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute, linearize, transpose_program
 from generativeqc_compiler.cc.doubles import build_ccsd_program
 from generativeqc_compiler.cc.uccsd_equations import build_program
 from generativeqc_compiler.cc.uccsd_layout import UCCSDLayout
-from generativeqc_compiler.tensor import execute, linearize, transpose_program
 
 
 def _amplitudes(layout: UCCSDLayout, seed: int = 37) -> dict[str, np.ndarray]:
@@ -588,8 +588,8 @@ def test_native_cpu_matches_determinant_oracle(
 def test_real_cuda_matches_determinant_oracle(
     tmp_path: Path, populations: tuple[int, ...]
 ) -> None:
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
 
     from tools.generativeqc_cc.native_tensor_cuda import CudaCCTensorExecutor
 

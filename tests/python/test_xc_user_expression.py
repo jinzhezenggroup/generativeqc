@@ -11,9 +11,9 @@ from fractions import Fraction
 from types import SimpleNamespace
 
 import pytest
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc.batch import PreparedBatch
 from generativeqc.extensions import method, xc
-from generativeqc_compiler.common.provenance import canonical_hash
 
 
 def test_compiled_user_xc_refuses_cuda_batch_plan_before_native_work() -> None:

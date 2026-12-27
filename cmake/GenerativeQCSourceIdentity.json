@@ -65,6 +65,7 @@
     "cmake/GenerativeQCSourceIdentity.cmake",
     "manifests/public_methods.json",
     "cmake/3rdparty/implib_manifest.json",
+    "tools/_compiler_source.py",
     "tools/codegen.py",
     "tools/generate_build_identity.py",
     "tools/generate_cuda_implib.py",

@@ -17,8 +17,8 @@ from fractions import Fraction
 if typing.TYPE_CHECKING:
     import numpy as np
 
-from generativeqc_compiler.common.runtime_domain import RuntimeTaskDomain
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.runtime_domain import RuntimeTaskDomain
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -745,7 +745,7 @@ def runtime_tile_triples_energy_tensorir(
     denominator_threshold: typing.Any = 1e-10,
 ) -> float:
     """CPU-reference execution of one reusable runtime-indexed tile graph."""
-    from generativeqc_compiler.tensor import execute
+    from generative_compiler.tensor import execute
 
     _validate(
         nocc,
@@ -787,7 +787,7 @@ def tile_triples_energy_tensorir(
     denominator_threshold: typing.Any = 1e-10,
 ) -> typing.Any:
     """Build and execute the tile TensorIR lowering; returns the E_T scalar."""
-    from generativeqc_compiler.tensor import execute
+    from generative_compiler.tensor import execute
 
     _validate(nocc, nvir, ovvv, ovoo, ovov, fov, t1, t2, eps_o, eps_v)
     _check_denominators(eps_o, eps_v, denominator_threshold)

@@ -18,6 +18,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
 from tools.check_electronic_structure_boundaries import _cpp_code
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,7 +146,9 @@ def audit_vendor_boundaries(root: Path = ROOT) -> dict[str, typing.Any]:
             errors.append(f"{path}: classification, contract and reason are required")
         elif (
             not entry["contract"].startswith("#")
-            and not (root / entry["contract"]).is_file()
+            and not resolve_compiler_source(
+                root, entry["contract"], allow_installed=(root == ROOT)
+            ).is_file()
         ):
             errors.append(f"{path}: contract does not exist: {entry['contract']}")
         expected = entry.get("references", {})

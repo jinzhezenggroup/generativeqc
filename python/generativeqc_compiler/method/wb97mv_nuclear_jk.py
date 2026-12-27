@@ -11,14 +11,7 @@ from dataclasses import replace
 from fractions import Fraction
 from functools import lru_cache
 
-from generativeqc_compiler.method.ordered_quartet import density_incidence
-from generativeqc_compiler.method.spec import resolve_method
-from generativeqc_compiler.method.stationary_gradient import (
-    SCF_POINT_MODEL,
-    StationaryGradientPlan,
-    StationaryMeanField,
-)
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Program,
     TensorSpec,
     add,
@@ -28,6 +21,14 @@ from generativeqc_compiler.tensor import (
     reshape,
     slice_tensor,
     transpose_program,
+)
+
+from generativeqc_compiler.method.ordered_quartet import density_incidence
+from generativeqc_compiler.method.spec import resolve_method
+from generativeqc_compiler.method.stationary_gradient import (
+    SCF_POINT_MODEL,
+    StationaryGradientPlan,
+    StationaryMeanField,
 )
 
 PARTS = (

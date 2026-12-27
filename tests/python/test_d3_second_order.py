@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc.d3_hessian import NativeD3SecondOrder
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.geometry import compile_d3_bj
 from generativeqc_compiler.method._generated_parameters import d3_parameters
 from generativeqc_compiler.method.dispersion import D3Spec

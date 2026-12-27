@@ -5,8 +5,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc.accuracy import AccuracyAssessment, ObservableTarget, TargetAccuracy
-from generativeqc_compiler.common.resources import ResourceBudget
 from test_low_rank import DenseColumns
 from test_low_rank_source import source_for
 

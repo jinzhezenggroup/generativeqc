@@ -6,6 +6,7 @@ import typing
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute, transpose_program
 from generativeqc_compiler.cc.df_lambda_reduction import (
     build_df_lambda_reduction_programs,
 )
@@ -15,7 +16,6 @@ from generativeqc_compiler.cc.lambda_equations import (
     RESIDUALS,
     build_parameter_vjp,
 )
-from generativeqc_compiler.tensor import execute, transpose_program
 from test_df_cc_auxiliary_reduction import _contraction_terms
 from test_df_cc_native_solver import _case
 

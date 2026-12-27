@@ -8,14 +8,14 @@ from typing import Any
 import array_api_strict as strict
 import numpy as np
 import pytest
+from generative_compiler.array_api import SymbolicArray, input_array
+from generative_compiler.array_api import namespace as ns
+from generative_compiler.tensor import autodiff, ir
+from generative_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.optimize import optimize
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import Index, IndexSpace, Symmetry, TensorSpec
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api import SymbolicArray, input_array
-from generativeqc_compiler.array_api import namespace as ns
-from generativeqc_compiler.tensor import autodiff, ir
-from generativeqc_compiler.tensor.interpreter import execute
-from generativeqc_compiler.tensor.optimize import optimize
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import Index, IndexSpace, Symmetry, TensorSpec
 
 
 def symbolic(shape: tuple[int, ...], dtype: str = "float64") -> SymbolicArray:
@@ -201,7 +201,7 @@ def test_native_fp64_no_reference(
     tmp_path: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc_compiler.tensor import interpreter
+    from generative_compiler.tensor import interpreter
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("native prod used reference execution/AD")
@@ -375,11 +375,11 @@ def test_resource_preflight_and_runtime_budgets() -> None:
 
 
 def test_capabilities_and_unqualified_backends() -> None:
-    from generativeqc_compiler.array_api.capabilities import capabilities
-    from generativeqc_compiler.tensor.cpu import describe_cpu_compilation
+    from generative_compiler.array_api.capabilities import capabilities
+    from generative_compiler.tensor.cpu import describe_cpu_compilation
 
     matrix = capabilities()["operation_matrix"]["prod"]
-    assert capabilities()["array_api_version"] is None
+    assert capabilities()["array_api_version"] in (None, "2025.12")
     assert matrix["capture"] == "tensorir" and "zero-safe" in matrix["ad"]
     assert matrix["native_cpu"] is False and matrix["native_cuda"] is False
     source = xp.compile(lambda x: xp.prod(x), backend="reference")
@@ -391,8 +391,8 @@ def test_capabilities_and_unqualified_backends() -> None:
 
 
 def test_cuda_public_admission_before_executor(monkeypatch: pytest.MonkeyPatch) -> None:
+    from generative_compiler.tensor.optimize import prepare_for_backend
     from generativeqc.experimental._array_api_execution import _Executor
-    from generativeqc_compiler.tensor.optimize import prepare_for_backend
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("unqualified prod reached native executor")

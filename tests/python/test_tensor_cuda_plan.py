@@ -5,8 +5,8 @@ from dataclasses import replace
 from fractions import Fraction
 
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -24,19 +24,19 @@ from generativeqc_compiler.tensor import (
     runtime_indexed_select,
     transpose,
 )
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_plan import (
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_plan import (
     ALIGNMENT,
     Reservations,
     TensorSchedule,
     aligned,
     plan_cuda,
 )
-from generativeqc_compiler.tensor.cuda_reduction import (
+from generative_compiler.tensor.cuda_reduction import (
     cooperative_reduction_provider,
     streamed_reduction_fusion_groups,
 )
-from generativeqc_compiler.tensor.cuda_search import estimate_schedule
+from generative_compiler.tensor.cuda_search import estimate_schedule
 
 TARGET = cuda_target_info("sm_80")
 
@@ -540,6 +540,25 @@ def test_recomputation_can_reduce_retention_with_more_work() -> None:
     assert recomputed.estimated_flops > retained.estimated_flops
 
 
+def _node_for(expression: typing.Any, dimensions: typing.Any) -> typing.Any:
+    inputs, _ = expression.split("->")
+    spaces = {label: IndexSpace(label, "batch", n) for label, n in dimensions.items()}
+    nodes = [
+        input_tensor(
+            f"input_{i}",
+            TensorSpec(
+                tuple(
+                    Index(f"axis_{axis}", spaces[label])
+                    for axis, label in enumerate(labels)
+                ),
+                role="input",
+            ),
+        )
+        for i, labels in enumerate(inputs.split(","))
+    ]
+    return einsum(expression, *nodes, coefficient=Fraction(-3, 4))
+
+
 @pytest.mark.parametrize(
     "equation,expected",
     [
@@ -551,7 +570,7 @@ def test_recomputation_can_reduce_retention_with_more_work() -> None:
     ],
 )
 def test_direct_gemm_flags(equation: typing.Any, expected: typing.Any) -> None:
-    from test_tensor_cuda_gemm import node_for
+    node_for = _node_for
 
     plan = plan_cuda(
         Program({"c": node_for(equation, {"i": 3, "j": 5, "k": 7, "b": 2})}), TARGET
@@ -579,7 +598,7 @@ def test_invalid_types_overflow_and_float32_admission() -> None:
 
 
 def test_cublas_retained_storage_cannot_be_hidden_by_zero_user_workspace() -> None:
-    from test_tensor_cuda_gemm import node_for
+    node_for = _node_for
 
     program = Program({"c": node_for("ik,kj->ij", {"i": 3, "j": 5, "k": 7})})
     plan = plan_cuda(program, TARGET, library_bytes=0)
@@ -608,7 +627,7 @@ def test_cublas_retained_storage_cannot_be_hidden_by_zero_user_workspace() -> No
 def test_swapped_output_contractions_lower_to_direct_swap_gemm(
     equation: typing.Any, expected: typing.Any, expected_dims: tuple[int, int, int, int]
 ) -> None:
-    from test_tensor_cuda_gemm import node_for
+    node_for = _node_for
 
     dims = {"i": 3, "j": 5, "k": 7, "b": 2, "a": 3, "e": 3, "f": 2}
     plan = plan_cuda(Program({"c": node_for(equation, dims)}), TARGET)
@@ -624,8 +643,8 @@ def test_swapped_output_contractions_lower_to_direct_swap_gemm(
 def test_views_schedule_preserves_direct_gemm_operands_and_fuses_bijective_views() -> (
     None
 ):
+    from generative_compiler.tensor import slice_tensor
     from generativeqc.experimental import array_api as xp
-    from generativeqc_compiler.tensor import slice_tensor
 
     # Slice operands feeding a direct batched GEMM must stay materialized under
     # views=True so the contraction stays direct-NN instead of demoting to packed,
@@ -711,7 +730,7 @@ def test_views_schedule_preserves_direct_gemm_operands_and_fuses_bijective_views
     # Oversized broadcast views feeding a direct-eligible GEMM must stay virtual
     # when materializing them would exceed max_bytes, allowing bounded packed
     # panels to admit the plan instead of failing the fixed-budget check.
-    from generativeqc_compiler.tensor import broadcast
+    from generative_compiler.tensor import broadcast
 
     bi = Index("bi", IndexSpace("bi", "batch", 2))
     bk = Index("bk", IndexSpace("bk", "batch", 10_000_000))
@@ -735,7 +754,7 @@ def test_cuda_emit_tiled_transpose_coalesced_reductions_and_zero_sized_edge_case
     None
 ):
     """Verify tiled transpose, coalesced reduction/pack lowering, and safe zero-sized codegen."""
-    from generativeqc_compiler.tensor.ir import atan2, constant
+    from generative_compiler.tensor.ir import atan2, constant
 
     m37 = Index("m37", IndexSpace("m37", "batch", 37))
     n41 = Index("n41", IndexSpace("n41", "batch", 41))
@@ -839,11 +858,11 @@ def test_cuda_emit_optimized_kernels_device_parity(tmp_path: typing.Any) -> None
         pytest.skip("requires an explicitly allocated CUDA device")
 
     import numpy as np
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.tensor import execute, slice_tensor
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.ir import atan2, constant
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.tensor import execute, slice_tensor
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.ir import atan2, constant
 
     nvcc = find_nvcc()
     assert nvcc is not None, "CUDA hardware test requires NVCC"

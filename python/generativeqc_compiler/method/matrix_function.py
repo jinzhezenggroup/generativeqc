@@ -14,9 +14,8 @@ from dataclasses import dataclass, field
 from typing import ClassVar
 
 import numpy as np
-
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,

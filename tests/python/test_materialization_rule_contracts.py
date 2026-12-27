@@ -5,11 +5,11 @@ import typing
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.materialization import (
+from generative_compiler.common.materialization import (
     MaterializationRuleRequest,
     materialization_diagnostic,
 )
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,

@@ -15,10 +15,10 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.compiler_cache import run_cached_compiler
-from generativeqc_compiler.common.compiler_process import run_compiler
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.compiler_cache import run_cached_compiler
+from generative_compiler.common.compiler_process import run_compiler
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.xc.bulk_point_program import (
     bind_runtime_semilocal_point_program,
 )

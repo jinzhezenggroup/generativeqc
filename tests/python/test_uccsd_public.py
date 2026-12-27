@@ -140,7 +140,7 @@ def test_native_unrestricted_endpoint_matches_independent_pyscf(
                 "pyscf",
                 "tools.generativeqc_cc",
                 "generativeqc_compiler.cc",
-                "generativeqc_compiler.tensor",
+                "generative_compiler.tensor",
             )
         ):
             raise AssertionError(

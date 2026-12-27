@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from generativeqc_compiler.common.provenance import atomic_json, file_hash
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.provenance import atomic_json, file_hash
 from generativeqc_compiler.integral.first_derivative_schedule import (
     CPU_AOT_COMPONENTS,
     CPU_AOT_SHARDS,

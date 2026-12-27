@@ -8,13 +8,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc import Primitive, Shell
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cpu_target import (
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpu_target import (
     AVX2_FMA_TARGET,
     AVX512F_FMA_TARGET,
     GENERIC_CPU_TARGET,
 )
+from generativeqc import Primitive, Shell
 from generativeqc_compiler.integral.cpu_lane import emit_first_components_cpu_lanes
 from generativeqc_compiler.integral.cpu_lane_execute import (
     FirstDerivativeCpuLaneShellEvaluator,

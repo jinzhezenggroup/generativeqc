@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.dft import ExplicitGrid, NativeAO
 from generativeqc_compiler.dft.features import density_features
 from generativeqc_compiler.xc import functional

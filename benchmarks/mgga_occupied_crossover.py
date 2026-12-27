@@ -103,9 +103,9 @@ def active_ids(ao: NDArray[np.float64], cutoff: float = 1e-16) -> NDArray[np.int
 
 
 def benchmark(args: argparse.Namespace) -> dict[str, object]:
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.common.provenance import find_nvcc
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.provenance import find_nvcc
     from generativeqc_compiler.dft import DensitySource, NativeAO
     from generativeqc_compiler.dft.cuda import CudaGrid, compile_cuda
 

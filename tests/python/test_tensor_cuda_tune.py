@@ -4,14 +4,14 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_resources import KernelResources, parse_resources
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.integral.tuning.resources import estimate_kernel_occupancy
-from generativeqc_compiler.tensor.cuda_tune import (
+from generative_compiler.common.cuda_resources import KernelResources, parse_resources
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor.cuda_tune import (
     _compiled_cuda_cost,
     _static_compile_shortlist,
     endpoint_gate,
 )
+from generativeqc_compiler.integral.tuning.resources import estimate_kernel_occupancy
 
 
 def test_endpoint_gate_accepts_clear_gain_and_rejects_noise_or_regression() -> None:

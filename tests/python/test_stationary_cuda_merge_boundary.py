@@ -65,8 +65,8 @@ def test_primitive_physical_fixture_uses_real_existing_admission(
     spin: str, atoms: int, molecular_radical: bool
 ) -> None:
     """Dry fixture eligibility is not a replacement for executed GPU selection."""
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc import _stationary_cuda as runtime
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.method.stationary_resources import (
         plan_stationary_cuda_resources,
     )
@@ -359,7 +359,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
 
     class FakeCompiler:
         def __init__(self) -> None:
-            from generativeqc_compiler.common.cuda_target import cuda_target_info
+            from generative_compiler.common.cuda_target import cuda_target_info
 
             self.target = cuda_target_info("sm_120")
 

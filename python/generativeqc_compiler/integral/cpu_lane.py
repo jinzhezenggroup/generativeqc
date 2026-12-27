@@ -12,7 +12,7 @@ import typing
 from fractions import Fraction
 from itertools import product
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .first_derivatives_native import validate_first_components
 from .ir import OperatorFamily
@@ -24,7 +24,7 @@ from .shell_spec import cartesian_components
 if typing.TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from generativeqc_compiler.common.cpu_target import CpuTargetInfo
+    from generative_compiler.common.cpu_target import CpuTargetInfo
 
     from .expr import Expr, Graph, MaterializationPlan
 

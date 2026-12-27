@@ -20,12 +20,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.compiler_work import compiler_work_budget
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.compiler_work import compiler_work_budget
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.source_cache import cache_source
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.source_cache import cache_source
 from generativeqc_compiler.integral.parameter_ad import emit_integral_program
 from generativeqc_compiler.integral.shell_spec import cartesian_components
 from generativeqc_compiler.method.rhf_integral_ad import (
@@ -362,8 +362,8 @@ class IntegralHF:
         )
         options = ("-ffp-contract=off", f"-I{header.parent}")
         if backend == "cuda":
-            from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-            from generativeqc_compiler.common.cuda_target import cuda_target_info
+            from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+            from generative_compiler.common.cuda_target import cuda_target_info
 
             from generativeqc._cuda_device import device_architecture
             from generativeqc.profiles import find_nvcc

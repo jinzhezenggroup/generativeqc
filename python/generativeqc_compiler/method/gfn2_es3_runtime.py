@@ -11,7 +11,7 @@ from generativeqc_compiler.method.onsite_third_order import (
 )
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.tensor.program import Program
+    from generative_compiler.tensor.program import Program
 
 GFN2_ES3_RUNTIME_VERSION = "gfn2-es3-runtime-ir-v1"
 

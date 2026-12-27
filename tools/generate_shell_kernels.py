@@ -14,7 +14,8 @@ import argparse
 import json
 from pathlib import Path
 
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.integral.cuda_emitter import emit_shell_class_fused_cuda
 from generativeqc_compiler.integral.fused_schedule import build_fused_shell_plan
 from generativeqc_compiler.integral.ir import KernelConsumer

@@ -11,13 +11,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.common import compiler_cache
-from generativeqc_compiler.common.compiler_cache import (
+from generative_compiler.common import compiler_cache
+from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,
 )
-from generativeqc_compiler.common.compiler_process import CompileResult
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.compiler_process import CompileResult
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.xc import bulk_aot_closure as collector
 from generativeqc_compiler.xc import bulk_aot_store
 from generativeqc_compiler.xc.bulk_aot_cache import CacheDependency

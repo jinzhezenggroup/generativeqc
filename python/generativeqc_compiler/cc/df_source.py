@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from fractions import Fraction
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -22,7 +22,7 @@ from generativeqc_compiler.tensor import (
     optimize,
     transpose_program,
 )
-from generativeqc_compiler.tensor.ir import slice_tensor, transpose
+from generative_compiler.tensor.ir import slice_tensor, transpose
 
 FACTOR_NAMES = ("boo", "bov", "bvo", "bvv")
 BLOCK_FACTORS = {

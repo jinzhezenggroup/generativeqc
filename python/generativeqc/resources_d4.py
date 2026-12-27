@@ -13,7 +13,7 @@ import json
 from dataclasses import replace
 from typing import Any
 
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     ResourceCandidate,
     ResourceEstimate,
     ResourceIdentity,

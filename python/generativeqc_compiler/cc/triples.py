@@ -70,8 +70,8 @@ import typing
 from fractions import Fraction
 from itertools import permutations
 
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -651,7 +651,7 @@ def triples_energy_tensorir(
     denominator_threshold: typing.Any = 1e-10,
 ) -> typing.Any:
     """Build and execute the TensorIR lowering; returns the E_T scalar."""
-    from generativeqc_compiler.tensor import execute
+    from generative_compiler.tensor import execute
 
     _validate(nocc, nvir, ovvv, ovoo, ovov, fov, t1, t2, eps_o, eps_v)
     _check_denominators(eps_o, eps_v, denominator_threshold)

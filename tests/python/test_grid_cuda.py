@@ -7,9 +7,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import block_error
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import block_error
 from generativeqc_compiler.dft import GridSpec, NativeAO
 from generativeqc_compiler.dft.cuda import CudaGrid, compile_cuda
 from generativeqc_compiler.dft.fixtures import NAMES, basis_arguments, load_fixture

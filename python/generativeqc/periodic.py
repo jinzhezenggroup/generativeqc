@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 import numpy as np
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.periodic import (
     DEFAULT_MAX_IMAGE_CANDIDATES,
     PeriodicCell,

@@ -10,8 +10,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 
 from tools.generativeqc_hessian import (
     NativeRHFState,

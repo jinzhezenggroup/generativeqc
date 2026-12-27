@@ -102,8 +102,8 @@ def test_benchmark_uses_current_density_witness(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Exercise both benchmark routes with real source validation and host features."""
+    from generative_compiler.common import provenance
     from generativeqc_compiler import dft
-    from generativeqc_compiler.common import provenance
     from generativeqc_compiler.dft import DensitySource
     from generativeqc_compiler.dft import cuda as cuda_module
 

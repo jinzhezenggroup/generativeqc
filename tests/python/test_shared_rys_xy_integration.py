@@ -29,7 +29,7 @@ from generativeqc_compiler.integral.production_shared_rys_xy import (
 
 if TYPE_CHECKING:
     from conftest import NativeCxx
-    from generativeqc_compiler.common.resources import ResourceIdentity
+    from generative_compiler.common.resources import ResourceIdentity
     from generativeqc_compiler.integral.production_profile import (
         ResolvedProductionProfile,
     )

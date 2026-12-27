@@ -5,12 +5,12 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.array_api import namespace as ns
+from generative_compiler.array_api.array import SymbolicArray
+from generative_compiler.tensor import Program, dot_test, execute, ir, jvp, vjp
+from generative_compiler.tensor.ad_program import linearize, transpose_program
+from generative_compiler.tensor.autodiff import AD_PRIMITIVES, capabilities
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api import namespace as ns
-from generativeqc_compiler.array_api.array import SymbolicArray
-from generativeqc_compiler.tensor import Program, dot_test, execute, ir, jvp, vjp
-from generativeqc_compiler.tensor.ad_program import linearize, transpose_program
-from generativeqc_compiler.tensor.autodiff import AD_PRIMITIVES, capabilities
 
 
 def capture(function: Any, feeds: dict, names: tuple = ("x", "y")) -> Program:
@@ -315,8 +315,8 @@ def test_unselected_errors_are_retained_and_recover(
 def test_generated_and_public_ad_remain_rejected_before_adapter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc_compiler.common import cpp_adapter
-    from generativeqc_compiler.tensor import cuda_execute
+    from generative_compiler.common import cpp_adapter
+    from generative_compiler.tensor import cuda_execute
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         pytest.fail("where AD reached native compiler/device allocation")

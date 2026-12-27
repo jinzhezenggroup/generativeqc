@@ -17,8 +17,8 @@ from itertools import permutations, product
 from math import prod
 from string import ascii_letters
 
-from generativeqc_compiler.tensor import Index, IndexSpace, Node, Program, TensorSpec
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor import Index, IndexSpace, Node, Program, TensorSpec
+from generative_compiler.tensor.ir import (
     add,
     constant,
     einsum,

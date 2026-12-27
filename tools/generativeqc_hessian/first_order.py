@@ -11,8 +11,9 @@ import typing
 from itertools import product
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.integral.first_derivatives_execute import (
     FirstDerivativeEvaluator,
     compile_first_derivative,

@@ -13,20 +13,11 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cache, lru_cache
 
-from generativeqc_compiler.common.array_execution import arrays as np
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.dft.nonlocal_policy import (
-    MOLECULAR_VV10_DENSITY_THRESHOLD,
-    MOLECULAR_VV10_WEIGHT_THRESHOLD,
-)
-from generativeqc_compiler.integral.expr import Graph
-from generativeqc_compiler.method.nonlocal_pair import (
-    nonlocal_grid_beta,
-    nonlocal_grid_pair_expression,
-)
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.array_execution import arrays as np
+from generative_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -38,6 +29,16 @@ from generativeqc_compiler.tensor import (
     linearize,
     reassociate_einsums,
     rewrite,
+)
+
+from generativeqc_compiler.dft.nonlocal_policy import (
+    MOLECULAR_VV10_DENSITY_THRESHOLD,
+    MOLECULAR_VV10_WEIGHT_THRESHOLD,
+)
+from generativeqc_compiler.integral.expr import Graph
+from generativeqc_compiler.method.nonlocal_pair import (
+    nonlocal_grid_beta,
+    nonlocal_grid_pair_expression,
 )
 from generativeqc_compiler.xc.coefficients import coefficient_program
 from generativeqc_compiler.xc.gqc_rxn3c import GQC_RXN3C_COMPONENTS

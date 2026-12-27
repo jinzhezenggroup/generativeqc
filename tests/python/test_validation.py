@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.evidence import (
     GATES,
     attach_artifact,
     block_error,
@@ -20,7 +20,7 @@ from generativeqc_compiler.common.evidence import (
     validate_evidence,
     write_evidence,
 )
-from generativeqc_compiler.common.performance import (
+from generative_compiler.common.performance import (
     assess_comparison,
     measure_interleaved,
 )

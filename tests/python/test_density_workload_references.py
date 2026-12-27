@@ -9,8 +9,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc.autotune import dft_density_candidates
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.dft.fixtures import basis_arguments
 from generativeqc_compiler.xc.prepared import PreparedXCContractions

@@ -4,11 +4,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from generativeqc_compiler.common.cuda_resources import (
+from generative_compiler.common.cuda_resources import (
     KernelResources,
     compiled_gpu_profitability,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.xc.cuda import XCArtifact, compiled_xc_profitability
 
 

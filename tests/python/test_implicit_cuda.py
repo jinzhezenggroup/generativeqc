@@ -10,10 +10,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc.profiles import find_nvcc
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.resources import ResourceBudget
 from implicit_fixtures import rank_one_problem
 
 from tools.generativeqc_response import GMRESOptions, ResponseCompatibilityError

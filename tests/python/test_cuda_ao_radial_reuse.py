@@ -302,8 +302,8 @@ def test_emitted_ao_cuda_compiles_with_specialized_resources(tmp_path: Path) -> 
     from dataclasses import asdict
     from hashlib import sha256
 
-    from generativeqc_compiler.common.compiler_process import run_compiler
-    from generativeqc_compiler.common.cuda_resources import parse_resources
+    from generative_compiler.common.compiler_process import run_compiler
+    from generative_compiler.common.cuda_resources import parse_resources
 
     compiler = os.environ.get("GENERATIVEQC_NVCC") or shutil.which("nvcc")
     if compiler is None:
@@ -740,7 +740,7 @@ def test_compile_gate_requires_exact_radial_resource_rows_and_retains_report(
     """Synthetic compiler diagnostics validate the gate, not CUDA resources."""
     import json
 
-    from generativeqc_compiler.common import compiler_process
+    from generative_compiler.common import compiler_process
 
     names = [
         "ao_kernel",
@@ -792,7 +792,7 @@ def test_compile_gate_retains_failed_compiler_diagnostics(
 ) -> None:
     import json
 
-    from generativeqc_compiler.common import compiler_process
+    from generative_compiler.common import compiler_process
 
     monkeypatch.setenv("GENERATIVEQC_NVCC", "/synthetic/nvcc")
     monkeypatch.setattr(

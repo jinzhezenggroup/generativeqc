@@ -5,9 +5,9 @@ from __future__ import annotations
 import typing
 from functools import cache
 
-from generativeqc_compiler.common.array_execution import arrays as np
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.array_execution import arrays as np
+from generative_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.arrays import immutable
 from generativeqc_compiler.dft.ao import jet_indices
 from generativeqc_compiler.integral.ecp_grid import harmonic_roots, radial_map_roots
 from generativeqc_compiler.integral.ecp_policy import (

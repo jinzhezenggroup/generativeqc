@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import _stationary_cuda as runtime
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.integral import first_derivative_schedule
 from generativeqc_compiler.integral.first_derivative_schedule import derivative_requests
 from generativeqc_compiler.method import resolve_method

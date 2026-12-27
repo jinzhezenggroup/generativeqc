@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,

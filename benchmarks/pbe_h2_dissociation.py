@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+from generative_compiler.common.provenance import file_hash
 from generativeqc import Calculator, GridSpec, KsOptions, _native
 from generativeqc.spin_roots import SpinRootPolicy, SpinRootUnqualified
-from generativeqc_compiler.common.provenance import file_hash
 from generativeqc_compiler.dft.grid import MolecularGrid
 
 from benchmarks._support import raw_output_path, write_result

@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-from ..tensor.ad_program import transpose_program
-from ..tensor.ir import Node, add, einsum, input_tensor, reshape, slice_tensor
-from ..tensor.program import Program
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor.ad_program import transpose_program
+from generative_compiler.tensor.ir import (
+    Node,
+    add,
+    einsum,
+    input_tensor,
+    reshape,
+    slice_tensor,
+)
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     SpacePartition,
@@ -13,7 +20,8 @@ from ..tensor.runtime_aot import (
     emit_runtime_aot_cuda,
     prepare_runtime_program,
 )
-from ..tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
+
 from .f12_molecular_pair import _fitted_blocks
 
 _REP_OCC = 2

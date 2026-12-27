@@ -11,7 +11,7 @@ from __future__ import annotations
 from fractions import Fraction
 from itertools import product
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,
@@ -25,7 +25,7 @@ from generativeqc_compiler.tensor import (
     transpose,
     transpose_program,
 )
-from generativeqc_compiler.tensor.runtime_aot import (
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,

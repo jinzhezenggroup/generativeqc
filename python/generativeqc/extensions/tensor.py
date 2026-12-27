@@ -15,7 +15,7 @@ import os
 import typing
 from pathlib import Path
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     DenseLayout,
     Index,
     IndexSpace,
@@ -50,8 +50,8 @@ from generativeqc_compiler.tensor import (
     transpose_program,
     vjp,
 )
-from generativeqc_compiler.tensor.program import PRIMITIVE_VERSION
-from generativeqc_compiler.tensor.program import VERSION as SCHEMA_VERSION
+from generative_compiler.tensor.program import PRIMITIVE_VERSION
+from generative_compiler.tensor.program import VERSION as SCHEMA_VERSION
 
 if typing.TYPE_CHECKING:
     from typing_extensions import Self
@@ -221,7 +221,7 @@ def compile_capabilities(
         else:
             if cuda_arch is not None:
                 raise ValueError("cuda_arch applies only to target='cuda'")
-            from generativeqc_compiler.tensor.cpu import describe_cpu_compilation
+            from generative_compiler.tensor.cpu import describe_cpu_compilation
 
             _, _, resources, identity = describe_cpu_compilation(
                 program, symbol="tensor_cpu", **options
@@ -313,8 +313,8 @@ def compile(
     # Import lowering only on an explicit request. The native owner invokes the
     # compiler factory after its semantic/resource checks, so unsupported IR
     # does not probe a toolchain or create cache artifacts.
-    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-    from generativeqc_compiler.tensor.cpu import NativeTensorProgram
+    from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generative_compiler.tensor.cpu import NativeTensorProgram
 
     compiler_path = Path(os.environ.get("CXX", "c++") if compiler is None else compiler)
     if cache is None:

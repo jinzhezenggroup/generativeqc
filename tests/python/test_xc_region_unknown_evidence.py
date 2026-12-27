@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from generativeqc_compiler.common.gpu_profitability import GpuProfitability
+from generative_compiler.common.gpu_profitability import GpuProfitability
 from generativeqc_compiler.dft.xc_schedule import (
     GRID_XC_COMPILED_REGION_STAGES,
     aggregate_grid_xc_compiled_evidence,

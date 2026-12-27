@@ -11,14 +11,8 @@ if typing.TYPE_CHECKING:
     from fractions import Fraction
 
 import numpy as np
-from generativeqc.mlip.array_api_trace import (
-    ArrayApiTracer,
-    build_energy_and_forces_program,
-    build_hvp_program,
-    tabulate_1d_subprogram,
-)
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -32,14 +26,20 @@ from generativeqc_compiler.tensor import (
     transpose_program,
     vjp,
 )
-from generativeqc_compiler.tensor.cpu_resident_dynamic_emit import (
+from generative_compiler.tensor.cpu_resident_dynamic_emit import (
     pack_cpu_resident_dynamic_bundle,
 )
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
-from generativeqc_compiler.tensor.cuda_resident_dynamic_emit import (
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generative_compiler.tensor.cuda_resident_dynamic_emit import (
     pack_cuda_resident_dynamic_bundle,
 )
-from generativeqc_compiler.tensor.webgpu_emit import pack_webgpu_dynamic_bundle
+from generative_compiler.tensor.webgpu_emit import pack_webgpu_dynamic_bundle
+from generativeqc.mlip.array_api_trace import (
+    ArrayApiTracer,
+    build_energy_and_forces_program,
+    build_hvp_program,
+    tabulate_1d_subprogram,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = cuda_target_info("sm_80")
@@ -479,10 +479,10 @@ def test_cuda_dynamic_fused_fp32_mlp_and_smem_remat() -> None:
 
 def test_unified_dynamic_compiler_handles_dft_scf_and_xc_ad() -> None:
     """Prove the SAME TensorIR dynamic compiler compiles DFT SCF, dynamic-grid XC+AD, and MLIPs."""
-    from generativeqc_compiler.array_api import namespace as xp
-    from generativeqc_compiler.array_api import trace as trace_array_api
-    from generativeqc_compiler.array_api.scf import density_program
-    from generativeqc_compiler.tensor import (
+    from generative_compiler.array_api import namespace as xp
+    from generative_compiler.array_api import trace as trace_array_api
+    from generative_compiler.array_api.scf import density_program
+    from generative_compiler.tensor import (
         Index,
         IndexSpace,
         TensorSpec,
@@ -536,9 +536,9 @@ def test_unified_dynamic_compiler_handles_dft_scf_and_xc_ad() -> None:
 
 def test_trace_edge_mlip_generic_non_csr_cuda_and_webgpu_facade() -> None:
     """Verify pure-Array-API custom MLIP traces & lowers via generic CUDA scatter_add + bridge."""
+    from generative_compiler.tensor import compile_dynamic_program, execute
     from generativeqc.mlip.cuda_export import _build_mlip_cuda_bridge
     from generativeqc.mlip.spec import EdgeGraphInputs, trace_edge_mlip
-    from generativeqc_compiler.tensor import compile_dynamic_program, execute
 
     rng = np.random.default_rng(7)
     w1_np = (rng.normal(scale=0.25, size=(4, 16))).astype(np.float32)
@@ -671,11 +671,7 @@ def test_trace_edge_mlip_generic_non_csr_cuda_and_webgpu_facade() -> None:
 
 def test_coderabbit_compiler_edge_cases_and_guards() -> None:
     """Regression tests for CodeRabbit review findings across dynamic CUDA/CPU/WebGPU emitters."""
-    from generativeqc.mlip.array_api_trace import (
-        ArrayApiTracer,
-        build_edge_energy_and_grad_program,
-    )
-    from generativeqc_compiler.tensor import (
+    from generative_compiler.tensor import (
         Index,
         IndexSpace,
         Program,
@@ -683,18 +679,22 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
         compile_dynamic_program,
         execute,
     )
-    from generativeqc_compiler.tensor import ir as tensor_ir
-    from generativeqc_compiler.tensor.cpu_resident_dynamic_emit import (
+    from generative_compiler.tensor import ir as tensor_ir
+    from generative_compiler.tensor.cpu_resident_dynamic_emit import (
         propagate_symbolic_shapes,
     )
-    from generativeqc_compiler.tensor.cuda_dynamic_edge_fusion import (
+    from generative_compiler.tensor.cuda_dynamic_edge_fusion import (
         match_factorized_csr_edge_regions,
     )
-    from generativeqc_compiler.tensor.cuda_dynamic_mlp_fusion import (
+    from generative_compiler.tensor.cuda_dynamic_mlp_fusion import (
         emit_fused_fp32_mlp_kernels,
         match_fused_fp32_mlp_chain,
     )
-    from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+    from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+    from generativeqc.mlip.array_api_trace import (
+        ArrayApiTracer,
+        build_edge_energy_and_grad_program,
+    )
 
     # 1. Constant/linear edge_grad must stay anchored to dynamic symbol "E".
     tr_lin = ArrayApiTracer(weight_min_elements=1)
@@ -1007,12 +1007,12 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
 
 def test_shared_cuda_dag_schedule_and_universal_dynamic_passes() -> None:
     """Verify shared DFT+MLIP 4-stream DAG scheduler and universal dynamic compiler passes."""
-    from generativeqc.mlip.array_api_trace import build_edge_energy_and_grad_program
-    from generativeqc_compiler.tensor import compile_dynamic_program
-    from generativeqc_compiler.tensor.cuda_dag_schedule import (
+    from generative_compiler.tensor import compile_dynamic_program
+    from generative_compiler.tensor.cuda_dag_schedule import (
         DagOp,
         schedule_cuda_dag_lanes,
     )
+    from generativeqc.mlip.array_api_trace import build_edge_energy_and_grad_program
 
     # 1. Shared 4-stream CUDA DAG scheduler: parallel diamond branches + barrier serialization.
     ops = [
@@ -1103,7 +1103,7 @@ def test_cuda_dynamic_symbolic_concat_load_time_invariant_spline_and_inum_guard(
 ):
     """Regression coverage for symbolic concat, node-invariant sreduce/rscatter,
     symbolic-axis reduction load-time guard, virtual spline coeffs, and inum < nlocal."""
-    from generativeqc_compiler.tensor.dynamic_compile import compile_dynamic_program
+    from generative_compiler.tensor.dynamic_compile import compile_dynamic_program
 
     # 1. Symbolic concat along dynamic axis N must use runtime extent sym0, not static factor 1.
     tr_cat = ArrayApiTracer(weight_min_elements=1)
@@ -1176,7 +1176,11 @@ def test_cuda_dynamic_symbolic_concat_load_time_invariant_spline_and_inum_guard(
     runtime_fns = lt_bundle.cuda_source.split("cuda_topo_eval", 1)[1]
     w_sum_step = lt_bundle.manifest["outputs"]["w_sum"]["step"]
     assert f"step_{w_sum_step}_gen<<<" not in load_fn
-    assert f"step_{w_sum_step}_gen<<<" in runtime_fns
+    assert f"step_{w_sum_step}_coop_red<<<" not in load_fn
+    assert (
+        f"step_{w_sum_step}_gen<<<" in runtime_fns
+        or f"step_{w_sum_step}_coop_red<<<" in runtime_fns
+    )
 
     # 4. cubic_spline_1d with a virtual sliced coeffs table must emit without KeyError.
     tr_vsp = ArrayApiTracer(weight_min_elements=1)
@@ -1259,7 +1263,7 @@ def test_cuda_dynamic_symbolic_concat_load_time_invariant_spline_and_inum_guard(
 
 def test_cuda_dynamic_indexed_select_table_not_compacted_to_node_invariant() -> None:
     """Tables gathered by runtime_indexed_select must never be compacted into 1-node static slots."""
-    from generativeqc_compiler.tensor.dynamic_compile import compile_dynamic_program
+    from generative_compiler.tensor.dynamic_compile import compile_dynamic_program
 
     tr = ArrayApiTracer(weight_min_elements=1)
     idx = tr.register_input("idx", (2,), dtype="int64")

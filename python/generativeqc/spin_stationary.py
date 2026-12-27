@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.arrays import immutable
 
 from .profiles import canonical_hash
 from .response_solver import DiagonalPreconditioner, GMRESOptions, solve

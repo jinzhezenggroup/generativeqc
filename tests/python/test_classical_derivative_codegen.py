@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.geometry.dispersion_scalar import (
     SCALAR_PROGRAMS,
     dispersion_scalar_program,

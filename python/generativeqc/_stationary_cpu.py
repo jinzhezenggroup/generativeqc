@@ -18,11 +18,13 @@ from pathlib import Path
 from types import MappingProxyType
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import execute
+from generative_compiler.tensor.cpu import NativeTensorProgram
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft.nonlocal_integration import (
     FixedDensityNonlocalCorrelation,
 )
@@ -44,8 +46,6 @@ from generativeqc_compiler.method.stationary_gradient import (
     StationaryGradientPlan,
     StationaryMeanField,
 )
-from generativeqc_compiler.tensor import execute
-from generativeqc_compiler.tensor.cpu import NativeTensorProgram
 from generativeqc_compiler.xc.contractions import (
     ExternalPointContraction,
 )

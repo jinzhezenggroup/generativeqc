@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.resources import ResourceBudget
+from generative_compiler.tensor import execute as cpu_execute
 from generativeqc.profiles import find_nvcc
 from generativeqc.response_problem import ResponseCompatibilityError
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.resources import ResourceBudget
-from generativeqc_compiler.tensor import execute as cpu_execute
 from test_cc_api import fixture_problem
 
 from tools.generativeqc_cc import (

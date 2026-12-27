@@ -15,8 +15,8 @@ from fractions import Fraction
 from types import MappingProxyType
 from typing import ClassVar
 
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import (
     Program,
     TensorSpec,
     add,
@@ -26,7 +26,7 @@ from generativeqc_compiler.tensor import (
     multiply,
     transpose_program,
 )
-from generativeqc_compiler.tensor.ad_program import _rebuild
+from generative_compiler.tensor.ad_program import _rebuild
 
 if typing.TYPE_CHECKING:
     from collections.abc import Mapping

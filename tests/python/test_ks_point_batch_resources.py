@@ -17,10 +17,10 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from _cpp_source_support import cpp_if_block
+from generative_compiler.common.resources import plan_resources
 from generativeqc import ResourceBudget, _native, resources_ks
 from generativeqc.ks import KsOptions
 from generativeqc.resources_native import NativeDeviceLedger
-from generativeqc_compiler.common.resources import plan_resources
 from generativeqc_compiler.dft.ao_cuda import emit_native_xc_point_dispatch
 from generativeqc_compiler.dft.grid import GridSpec
 from generativeqc_compiler.dft.xc_point_batch_cuda import (

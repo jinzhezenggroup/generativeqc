@@ -18,16 +18,8 @@ from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.array_api.array import SymbolicArray
-from generativeqc_compiler.tensor import (
-    Program,
-    ad_program,
-    optimize,
-    transpose_program,
-)
-from generativeqc_compiler.tensor import ir as tensor_ir
-
-from ..array_api_trace import (
+from generative_compiler.array_api.array import SymbolicArray
+from generative_compiler.mlip.array_api_trace import (
     _TRACE_PATCH_LOCK,
     ArrayApiTracer,
     TracedMlipProgram,
@@ -36,8 +28,18 @@ from ..array_api_trace import (
     build_energy_and_forces_program,
     tabulate_1d_subprogram,
 )
-from ..spec import MlipModelSpec, register_mlip_frontend
-from ..wasm_export import MlipWasmArtifact, export_traced_mlip_bundle
+from generative_compiler.mlip.spec import MlipModelSpec, register_mlip_frontend
+from generative_compiler.mlip.wasm_export import (
+    MlipWasmArtifact,
+    export_traced_mlip_bundle,
+)
+from generative_compiler.tensor import (
+    Program,
+    ad_program,
+    optimize,
+    transpose_program,
+)
+from generative_compiler.tensor import ir as tensor_ir
 
 
 @dataclass(frozen=True)

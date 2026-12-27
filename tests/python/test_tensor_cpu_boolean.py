@@ -9,15 +9,15 @@ from pathlib import Path
 import array_api_strict as strict
 import numpy as np
 import pytest
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.tensor import ir
+from generative_compiler.tensor.cpu import NativeTensorProgram, emit_cpu
+from generative_compiler.tensor.cpu_bundle import NativeTensorProgramBundle
+from generative_compiler.tensor.cpu_emit import emit_cpu as emit_small_cpu
+from generative_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.tensor import ir
-from generativeqc_compiler.tensor.cpu import NativeTensorProgram, emit_cpu
-from generativeqc_compiler.tensor.cpu_bundle import NativeTensorProgramBundle
-from generativeqc_compiler.tensor.cpu_emit import emit_cpu as emit_small_cpu
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 COMPARISONS = ("equal", "not_equal", "greater", "greater_equal", "less", "less_equal")
 

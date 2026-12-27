@@ -5,12 +5,12 @@ from __future__ import annotations
 import typing
 
 import pytest
-from generativeqc._stationary_cuda import _BoundedStationaryTaskExecutor
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.runtime_domain import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.runtime_domain import (
     RuntimeTaskDomain,
     RuntimeTaskPage,
 )
+from generativeqc._stationary_cuda import _BoundedStationaryTaskExecutor
 
 
 @pytest.mark.parametrize(

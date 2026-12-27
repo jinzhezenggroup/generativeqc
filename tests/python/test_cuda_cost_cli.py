@@ -133,7 +133,7 @@ def test_static_cli_does_not_invent_ptxas_provenance(tmp_path: Path) -> None:
 
 def _calibration_file(tmp_path: Path) -> Path:
     """Retain synthetic arithmetic inputs; these are not device measurements."""
-    from generativeqc_compiler.common.cuda_time_estimator import CudaTimingCalibration
+    from generative_compiler.common.cuda_time_estimator import CudaTimingCalibration
 
     calibration = CudaTimingCalibration(
         device="synthetic-device",

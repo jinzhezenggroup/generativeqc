@@ -10,7 +10,10 @@ from itertools import product
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import Program, execute
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 from generativeqc_compiler.method import (
     MethodSpec,
     UnsupportedMethod,
@@ -22,9 +25,6 @@ from generativeqc_compiler.method.stationary_gradient import (
     StationaryGradientPlan,
     StationaryMeanField,
 )
-from generativeqc_compiler.tensor import Program, execute
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 
 
 def plan(spin: typing.Any = "unpolarized", method: typing.Any = "PBE") -> typing.Any:
@@ -681,9 +681,9 @@ class BlockRuntime(importlib.abc.MetaPathFinder):
             raise AssertionError('compiler imported ' + fullname)
 sys.meta_path.insert(0, BlockRuntime())
 from generativeqc_compiler.method import StationaryGradientPlan, StationaryMeanField, resolve_method
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_plan import plan_cuda
 p = StationaryGradientPlan(resolve_method('PBE'), StationaryMeanField('interior-v1'))
 for source in ('one_electron', 'coulomb', 'overlap_pulay'):
     block = p.integral_block(source, terms=2)

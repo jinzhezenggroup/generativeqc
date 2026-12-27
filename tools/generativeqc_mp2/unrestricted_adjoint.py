@@ -12,14 +12,15 @@ from dataclasses import dataclass
 from itertools import product
 from types import MappingProxyType
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.arrays import immutable
+from generative_compiler.tensor import vjp
+from generative_compiler.tensor.types import checked_size
 from generativeqc_compiler.mp2.equations import (
     cpu_capacity,
     unrestricted_energy_program,
 )
-from generativeqc_compiler.tensor import vjp
-from generativeqc_compiler.tensor.types import checked_size
 
 if typing.TYPE_CHECKING:
     from collections.abc import Mapping

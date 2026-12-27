@@ -14,18 +14,18 @@ from contextvars import ContextVar
 from fractions import Fraction
 
 import numpy as np
-from generativeqc_compiler.array_api import (
+from generative_compiler.array_api import (
     ExactScalar,
     SymbolicArray,
     input_array,
 )
-from generativeqc_compiler.array_api import namespace as _namespace
-from generativeqc_compiler.array_api.trace import active_capture as _active_capture
-from generativeqc_compiler.tensor import (
+from generative_compiler.array_api import namespace as _namespace
+from generative_compiler.array_api.trace import active_capture as _active_capture
+from generative_compiler.tensor import (
     Index,
     TensorSpec,
 )
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     cast as _cast,
 )
 

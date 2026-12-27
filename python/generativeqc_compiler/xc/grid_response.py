@@ -11,10 +11,11 @@ import typing
 from dataclasses import dataclass
 from hashlib import sha256
 
-from generativeqc_compiler.common.array_execution import arrays as np
-from generativeqc_compiler.common.array_execution import branch_bytes
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.array_execution import arrays as np
+from generative_compiler.common.array_execution import branch_bytes
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.dft.grid import GridTile, MolecularGrid, checked_int
 
 from .grid_response_ir import (

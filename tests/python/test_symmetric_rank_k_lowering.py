@@ -13,13 +13,13 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from generativeqc_compiler.common.precision import PrecisionDirective
-from generativeqc_compiler.tensor.ir import add, einsum, input_tensor
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
-from generativeqc_compiler.tensor.precision import lower_precision
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.scf import density_program, weighted_density_program
-from generativeqc_compiler.tensor.symmetric_rank_k import (
+from generative_compiler.common.precision import PrecisionDirective
+from generative_compiler.tensor.ir import add, einsum, input_tensor
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
+from generative_compiler.tensor.precision import lower_precision
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.scf import density_program, weighted_density_program
+from generative_compiler.tensor.symmetric_rank_k import (
     emit_symmetric_rank_k_portfolio,
     symmetric_rank_k_overwrite_program,
     symmetric_rank_k_request,
@@ -27,7 +27,7 @@ from generativeqc_compiler.tensor.symmetric_rank_k import (
     symmetric_rank_k_scalar_update_program,
     symmetric_rank_k_update_program,
 )
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 ROOT = Path(__file__).resolve().parents[2]
 

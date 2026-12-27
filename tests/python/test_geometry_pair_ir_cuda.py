@@ -6,12 +6,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.geometry import (
     GeometryIR,
     PairTopology,
     inverse_power_program,
 )
-from generativeqc_compiler.tensor import execute
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GENERATIVEQC_TENSOR_CUDA_TEST") != "1",
@@ -21,9 +21,9 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def compiler() -> typing.Any:
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
 
     nvcc = find_nvcc()
     if nvcc is None:
@@ -45,8 +45,8 @@ def cache(tmp_path_factory: typing.Any) -> typing.Any:
 def test_cuda_energy_and_generated_coordinate_vjp_match_reference_and_fd(
     compiler: typing.Any, cache: typing.Any
 ) -> None:
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 
     pair_program = inverse_power_program(
         GeometryIR((1, 6, 8), parameter_identity="elements-v1"),

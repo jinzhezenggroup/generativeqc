@@ -4,6 +4,15 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, add, einsum, execute, input_tensor
+from generative_compiler.tensor.batch_scaled_contraction import (
+    batch_scaled_contraction_request,
+)
+from generative_compiler.tensor.checked_contraction import (
+    checked_contraction_request,
+    checked_symmetric_right_request,
+)
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
 from generativeqc_compiler.dft.cosx_contraction import (
     cosx_esp_program,
     cosx_jet_projection_program,
@@ -16,15 +25,6 @@ from generativeqc_compiler.method.cosx_derivative_runtime import (
     build_cosx_scale_program,
     build_cosx_symmetric_projection_update_program,
 )
-from generativeqc_compiler.tensor import Program, add, einsum, execute, input_tensor
-from generativeqc_compiler.tensor.batch_scaled_contraction import (
-    batch_scaled_contraction_request,
-)
-from generativeqc_compiler.tensor.checked_contraction import (
-    checked_contraction_request,
-    checked_symmetric_right_request,
-)
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
 
 
 @pytest.mark.parametrize("weighted", (False, True))
@@ -207,7 +207,7 @@ def test_checked_symmetric_region_rejects_changed_half_or_published_intermediate
 def test_checked_native_binding_rejects_nonunit_original_coefficient(
     coefficient: int,
 ) -> None:
-    from generativeqc_compiler.tensor.native_lowering import contraction_initializer
+    from generative_compiler.tensor.native_lowering import contraction_initializer
 
     original = cosx_matrix_program(5, 3, update=False)
     product = einsum(

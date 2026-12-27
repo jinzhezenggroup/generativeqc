@@ -23,7 +23,7 @@ from tools.generativeqc_cc.native_tensor_cpu import NativeCCTensorExecutor
 
 def test_separate_fitted_interaction_does_not_replace_reference_fock() -> None:
     """Exact-reference DF binds independent tensors in the identical spin frame."""
-    from generativeqc_compiler.tensor import execute
+    from generative_compiler.tensor import execute
 
     layout = UCCSDLayout(1, 1, 1, 1)
     inputs = _inputs(layout)

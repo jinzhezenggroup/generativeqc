@@ -18,14 +18,14 @@ try:
     from benchmarks._retention import raw_output_path
 except ModuleNotFoundError:
     from _retention import raw_output_path
-from generativeqc import Calculator
-from generativeqc.autotune import source_identity
-from generativeqc.progressive import _retained_density, projected_singlepoint
-from generativeqc_compiler.common.evidence import canonical_hash, file_hash
-from generativeqc_compiler.common.performance import (
+from generative_compiler.common.evidence import canonical_hash, file_hash
+from generative_compiler.common.performance import (
     assess_comparison,
     measure_interleaved,
 )
+from generativeqc import Calculator
+from generativeqc.autotune import source_identity
+from generativeqc.progressive import _retained_density, projected_singlepoint
 
 CASES = {
     "h2-rhf-small-large": ("rhf", "sto-3g", "def2-svp", 0, 1),

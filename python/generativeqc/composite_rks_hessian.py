@@ -26,8 +26,9 @@ from dataclasses import dataclass, replace
 from functools import partial
 from types import MappingProxyType, SimpleNamespace
 
-from generativeqc_compiler.common.array_execution import arrays as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.array_execution import arrays as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.tensor import execute
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.dft._generated_native_semilocal import (
     SEMILOCAL_FAMILY_BY_CODE,
@@ -48,7 +49,6 @@ from generativeqc_compiler.method.stationary_grid_second import (
     StationaryGridSecondOrder,
     features,
 )
-from generativeqc_compiler.tensor import execute
 from generativeqc_compiler.xc.grid_response import (
     partition_mixed_response,
     partition_response,

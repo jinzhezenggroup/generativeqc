@@ -9,9 +9,9 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_runtime import CudaArtifact
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.resources import ResourceBudget
+from generative_compiler.common.cuda_runtime import CudaArtifact
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.dft import cuda
 
 

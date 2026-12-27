@@ -6,10 +6,10 @@ from dataclasses import FrozenInstanceError
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, execute
 from generativeqc.response_problem import ResponseCompatibilityError
 from generativeqc.response_solver import _HostKrylovEngine
 from generativeqc_compiler.cc.gradient_equations import build_fock_weight_program
-from generativeqc_compiler.tensor import Program, execute
 from test_cc_complete_gradient import _direct_fields, _source
 from test_cc_native_tensor_cuda import _fake_executor
 

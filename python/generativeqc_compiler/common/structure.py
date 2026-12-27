@@ -1,9 +1,13 @@
 """Lightweight source-level enforcement of compiler ownership directions."""
 
+from __future__ import annotations
+
 import ast
 import importlib.util
 import typing
-from pathlib import Path
+
+if typing.TYPE_CHECKING:
+    from pathlib import Path
 
 from .paths import PACKAGE
 
@@ -114,6 +118,8 @@ SCALAR_CLIENTS = {
     },
 }
 
+_COMPILER_PREFIXES = ("generativeqc_compiler.", "generative_compiler.")
+
 
 def audit_structure(package: Path = PACKAGE) -> dict:
     """Report forbidden import edges and module sizes without importing code.
@@ -168,7 +174,7 @@ def audit_structure(package: Path = PACKAGE) -> dict:
                         "." * node.level + target, parent
                     )
                 targets = [target]
-                if target == "generativeqc_compiler":
+                if target in ("generativeqc_compiler", "generative_compiler"):
                     targets = [target + "." + alias.name for alias in node.names]
             elif isinstance(node, ast.Import):
                 targets = [alias.name for alias in node.names]
@@ -176,7 +182,7 @@ def audit_structure(package: Path = PACKAGE) -> dict:
                 targets = []
             for target in targets:
                 location = f"{relative}:{node.lineno}"
-                if target.startswith("generativeqc_compiler."):
+                if target.startswith(_COMPILER_PREFIXES):
                     destination = target.split(".")[1]
                     edges.add((owner, destination))
                     if destination not in ALLOWED[

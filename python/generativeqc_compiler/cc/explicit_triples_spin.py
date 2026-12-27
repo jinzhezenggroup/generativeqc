@@ -8,7 +8,7 @@ from fractions import Fraction
 from itertools import pairwise, product
 from math import comb, factorial, prod
 
-from generativeqc_compiler.tensor.types import (
+from generative_compiler.tensor.types import (
     Index,
     IndexSpace,
     Symmetry,

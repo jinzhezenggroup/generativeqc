@@ -19,11 +19,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_resources import KernelResources, parse_resources
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc.autotune import source_identity
 from generativeqc.profiles import atomic_json
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_resources import KernelResources, parse_resources
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.dft.ao_cuda import emit_grid_source
 from generativeqc_compiler.dft.xc_compiled_resources import (
     GridXcCompiledResourceShape,

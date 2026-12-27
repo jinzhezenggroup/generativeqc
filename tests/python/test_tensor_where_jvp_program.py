@@ -7,9 +7,9 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, dot_test, execute, jvp, optimize, vjp
+from generative_compiler.tensor.ad_program import linearize, transpose_program
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.tensor import Program, dot_test, execute, jvp, optimize, vjp
-from generativeqc_compiler.tensor.ad_program import linearize, transpose_program
 
 
 def capture(function: Any, feeds: dict, names: tuple = ("x", "y")) -> Program:
@@ -25,8 +25,8 @@ def generated(program: Program, names: tuple = ("x", "y"), **options: Any) -> An
 def run(program: Program, feeds: dict, backend: str, cache: Path) -> dict:
     if backend == "reference":
         return execute(program, feeds).outputs
-    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-    from generativeqc_compiler.tensor.cpu import NativeTensorProgram
+    from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generative_compiler.tensor.cpu import NativeTensorProgram
 
     owner = NativeTensorProgram(
         program,
@@ -378,7 +378,7 @@ def test_explicit_domain_and_legacy_controls() -> None:
 
 
 def test_generated_names_and_serialized_backend_boundaries() -> None:
-    from generativeqc_compiler.tensor.optimize import prepare_for_backend
+    from generative_compiler.tensor.optimize import prepare_for_backend
 
     feeds = {"c": np.asarray([True]), "x": np.ones(1), "d_x": np.ones(1)}
     primal = capture(lambda c, x, d_x: {"out": xp.where(c, x, d_x)}, feeds, ("x",))
@@ -480,8 +480,8 @@ def test_unreturned_derivative_overflow_remains_live(
 def test_retained_dead_cartesian_definition(
     tmp_path: Path, backend: str, scatter: bool
 ) -> None:
-    from generativeqc_compiler.tensor import Index, IndexSpace, TensorSpec, input_tensor
-    from generativeqc_compiler.tensor.ir import (
+    from generative_compiler.tensor import Index, IndexSpace, TensorSpec, input_tensor
+    from generative_compiler.tensor.ir import (
         runtime_cartesian_scatter_add,
         runtime_cartesian_select,
     )
@@ -524,7 +524,7 @@ def test_retained_dead_cartesian_definition(
 
 
 def test_scientific_annotation_and_generation_budget_reject() -> None:
-    from generativeqc_compiler.tensor import Index, IndexSpace, TensorSpec, input_tensor
+    from generative_compiler.tensor import Index, IndexSpace, TensorSpec, input_tensor
 
     feeds = {"c": np.asarray([True, False]), "x": np.ones(2), "y": np.ones(2)}
     primal = capture(lambda c, x, y: {"out": xp.where(c, x, y)}, feeds)
@@ -566,11 +566,11 @@ def test_native_typed_abi_budget_failure_recovery_and_owner(
 ) -> None:
     import ctypes as ct
 
+    from generative_compiler.common.compiler_cache import run_cached_compiler
+    from generative_compiler.common.compiler_process import CompileResult
+    from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generative_compiler.tensor.cpu import describe_cpu_compilation
     from generativeqc.experimental._array_api_execution import _Executor
-    from generativeqc_compiler.common.compiler_cache import run_cached_compiler
-    from generativeqc_compiler.common.compiler_process import CompileResult
-    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-    from generativeqc_compiler.tensor.cpu import describe_cpu_compilation
 
     feeds = {"c": np.asarray([True, False, True]), "x": np.ones(3), "y": np.ones(3)}
     primal = capture(lambda c, x, y: {"out": xp.where(c, xp.exp(x), xp.sqrt(y))}, feeds)
@@ -695,7 +695,7 @@ def test_external_mask_vjp_nonlinear_fd_and_adjoint(
     tmp_path: Path, backend: str, shape: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if backend == "native":
-        from generativeqc_compiler.tensor import autodiff, interpreter
+        from generative_compiler.tensor import autodiff, interpreter
 
         def forbidden(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("native VJP used reference execution or AD")
@@ -973,8 +973,8 @@ def test_external_mask_vjp_explicit_domain_and_first_order_boundary() -> None:
 
 
 def test_external_mask_vjp_retains_native_budgets_and_recovery(tmp_path: Path) -> None:
+    from generative_compiler.tensor.cpu import describe_cpu_compilation
     from generativeqc.experimental._array_api_execution import _Executor
-    from generativeqc_compiler.tensor.cpu import describe_cpu_compilation
 
     feeds = {"c": np.array([True, False]), "x": np.ones(2), "y": np.ones(2)}
     graph = reverse(
@@ -1002,7 +1002,7 @@ def test_external_mask_vjp_retains_native_budgets_and_recovery(tmp_path: Path) -
 
 
 def test_external_mask_vjp_checks_disconnected_requested_inputs() -> None:
-    from generativeqc_compiler.tensor import Index, IndexSpace, TensorSpec, input_tensor
+    from generative_compiler.tensor import Index, IndexSpace, TensorSpec, input_tensor
 
     feeds = {"c": np.array([True, False]), "x": np.ones(2), "y": np.ones(2)}
     primal = capture(lambda c, x, y: {"out": xp.where(c, x, y)}, feeds)
@@ -1022,7 +1022,7 @@ def test_external_mask_vjp_checks_disconnected_requested_inputs() -> None:
 def test_external_mask_vjp_prunes_unrequested_incidence_and_rejects_other_backends() -> (
     None
 ):
-    from generativeqc_compiler.tensor.optimize import prepare_for_backend
+    from generative_compiler.tensor.optimize import prepare_for_backend
 
     feeds = {"c": np.ones(20, dtype=bool), "x": np.eye(20), "y": np.array(1.0)}
     primal = capture(

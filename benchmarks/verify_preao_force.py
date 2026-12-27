@@ -6,8 +6,8 @@ import typing
 from pathlib import Path
 from statistics import median
 
-from generativeqc_compiler.common.performance import assess_comparison
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.performance import assess_comparison
+from generative_compiler.common.provenance import canonical_hash
 
 from benchmarks._retention import raw_output_path
 from benchmarks.readme_omol25 import check_record

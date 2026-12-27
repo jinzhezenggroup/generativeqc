@@ -751,15 +751,15 @@ def test_global_resource_plan_requires_the_linked_ledger_contract(
 def test_hessian_resource_plan_counts_scf_and_result_lifetimes() -> None:
     import json
 
-    from generativeqc import _native
-    from generativeqc._hessian_resources import plan_cuda_hessian
-    from generativeqc_compiler.common.resources import (
+    from generative_compiler.common.resources import (
         ResourceBudget,
         ResourceCandidate,
         ResourceEstimate,
         ResourceIdentity,
         ResourceRequest,
     )
+    from generativeqc import _native
+    from generativeqc._hessian_resources import plan_cuda_hessian
 
     library = _native.load_library(device="cpu")
     assert hasattr(library, "generativeqc_resource_compose_device_workspace_v1")

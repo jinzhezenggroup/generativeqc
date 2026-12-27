@@ -9,13 +9,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generativeqc_compiler.method.gfn2_spin_runtime import (
     GFN2_SPIN_RUNTIME_VERSION,
     build_gfn2_spin_atom_vjp,
     build_gfn2_spin_energy_update,
     build_gfn2_spin_potential_update,
 )
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 
 def native_header() -> str:

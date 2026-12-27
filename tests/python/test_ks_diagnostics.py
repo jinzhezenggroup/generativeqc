@@ -162,7 +162,7 @@ def test_cuda_default_complete_endpoint_respects_budget_and_force_override(
     budgeted: bool, force_tile_points: int | None
 ) -> None:
     """Ordinary defaults match explicit 1024; promised owners remain at 256."""
-    from generativeqc_compiler.common.resources import ResourceBudget
+    from generative_compiler.common.resources import ResourceBudget
 
     expected_tile = 256 if budgeted else 1024
     arguments = {

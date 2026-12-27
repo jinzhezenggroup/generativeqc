@@ -20,11 +20,11 @@ import typing
 import zipfile
 from pathlib import Path
 
-from generativeqc_compiler.common.provenance import atomic_json as atomic_json
-from generativeqc_compiler.common.provenance import canonical_hash as canonical_hash
-from generativeqc_compiler.common.provenance import file_hash as file_hash
-from generativeqc_compiler.common.provenance import find_nvcc as find_nvcc
-from generativeqc_compiler.common.provenance import (
+from generative_compiler.common.provenance import atomic_json as atomic_json
+from generative_compiler.common.provenance import canonical_hash as canonical_hash
+from generative_compiler.common.provenance import file_hash as file_hash
+from generative_compiler.common.provenance import find_nvcc as find_nvcc
+from generative_compiler.common.provenance import (
     toolchain_identity as toolchain_identity,
 )
 

@@ -263,8 +263,8 @@ def test_one_byte_short_rejects_before_context_or_preparation(
 def test_failed_preparation_keeps_evidence_and_failed_scf_keeps_samples(
     monkeypatch: typing.Any,
 ) -> None:
+    from generative_compiler.common.resources import ResourceAllocationError
     from generativeqc import _native
-    from generativeqc_compiler.common.resources import ResourceAllocationError
 
     calculator = Calculator(method="pbe-uks", resource_budget=ResourceBudget())
     # CPU allocations have no limiter. Inject the native status at the prepare
@@ -435,7 +435,7 @@ def test_cuda_failed_preparation_retains_ledger_rejection_and_releases_buffers(
 ) -> None:
     """Fault the active admission owner, including old-library compatibility."""
     from _resource_admission_test_support import limit_device_admission
-    from generativeqc_compiler.common.resources import ResourceAllocationError
+    from generative_compiler.common.resources import ResourceAllocationError
 
     calculator = Calculator(
         method="pbe-rks", device="cuda", resource_budget=ResourceBudget()

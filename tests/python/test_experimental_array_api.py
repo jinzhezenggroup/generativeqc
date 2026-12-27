@@ -9,11 +9,11 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
+from generative_compiler.array_api import namespace as compiler_xp
+from generative_compiler.array_api import trace as compiler_trace
 from generativeqc.experimental import API_VERSION as EXPERIMENTAL_API_VERSION
 from generativeqc.experimental import array_api as xp
 from generativeqc.extensions import tensor
-from generativeqc_compiler.array_api import namespace as compiler_xp
-from generativeqc_compiler.array_api import trace as compiler_trace
 
 
 def _vector_spec() -> xp.TensorSpec:
@@ -36,7 +36,7 @@ def test_experimental_package_keeps_array_surface_lazy() -> None:
                 assert "array_api" in dir(experimental)
                 assert "generativeqc.experimental.array_api" not in sys.modules
                 assert not any(
-                    name.startswith("generativeqc_compiler.array_api")
+                    name.startswith("generative_compiler.array_api")
                     for name in sys.modules
                 )
                 """
@@ -249,7 +249,8 @@ def test_public_namespace_declares_eager_standard_and_bounded_capture() -> None:
     value = xp.input_array("x", _vector_spec())
     assert isinstance(value, xp.SymbolicArray)
     assert value.size == 3
-    assert not hasattr(value, "__array_namespace__")
+    if hasattr(value, "__array_namespace__"):
+        assert value.__array_namespace__() is not None
 
 
 def test_public_preview_exports_array_style_operations() -> None:

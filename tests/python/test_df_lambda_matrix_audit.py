@@ -6,9 +6,9 @@ import typing
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.df_lambda import retained_response_programs
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
-from generativeqc_compiler.tensor import execute
 from test_df_cc_lambda import case, feeds, run
 from test_df_cc_lambda import probe as _native_probe
 

@@ -103,6 +103,7 @@ if source_python in sys.path:
 sys.path.insert(0, source_python)
 
 import numpy as np
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import Atom
 from generativeqc import _generated_methods as generated_methods
 from generativeqc._model_resolution import snapshot_basis
@@ -123,7 +124,6 @@ from generativeqc.ks import (
     resolve_ks_method,
     resolve_ks_options,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.dft.ao import jet_indices
 from generativeqc_compiler.dft.grid import GridSpec, MolecularGrid
 from generativeqc_compiler.dft.plan import plan_tiles

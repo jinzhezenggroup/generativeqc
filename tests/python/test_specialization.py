@@ -5,9 +5,9 @@ import typing
 from dataclasses import FrozenInstanceError, replace
 
 import pytest
-from generativeqc_compiler.common.backend import TargetInfo
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.specialization import (
+from generative_compiler.common.backend import TargetInfo
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.specialization import (
     CompilationIdentity,
     GuardPredicate,
     ImplementationProfile,

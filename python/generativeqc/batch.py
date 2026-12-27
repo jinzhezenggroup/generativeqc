@@ -357,7 +357,7 @@ class PreparedBatch:
         if host_resources is not None and not isinstance(host_resources, HostResources):
             raise TypeError("host_resources must be a HostResources instance")
         if host_hessian_workspace_bytes is not None:
-            from generativeqc_compiler.common.resources import checked_bytes
+            from generative_compiler.common.resources import checked_bytes
 
             checked_bytes(host_hessian_workspace_bytes, "host Hessian workspace")
             if not host_hessian_workspace_bytes or host_resources is None:
@@ -683,7 +683,7 @@ class PreparedBatch:
                     else (request, dispersion_request)
                 )
             if resource_plan is None:
-                from generativeqc_compiler.common.resources import ResourceBudget
+                from generative_compiler.common.resources import ResourceBudget
 
                 from .resources_planning import plan_resources
 
@@ -748,7 +748,7 @@ class PreparedBatch:
                 )
         host_hessian_budget = None
         if host_hessian_workspace_bytes is not None:
-            from generativeqc_compiler.common.resources import MAX_BYTES
+            from generative_compiler.common.resources import MAX_BYTES
 
             if resource_native_name is None and native_graph is None:
                 from ._named_ks import select_named_program
@@ -1229,7 +1229,7 @@ class PreparedBatch:
             )
         cpu_direct_host_budget = None
         if self._cpu_direct_host_plan:
-            from generativeqc_compiler.common.resources import MAX_BYTES
+            from generative_compiler.common.resources import MAX_BYTES
 
             cpu_direct_host_budget = (
                 self.resource_plan.budget.limits().get("host", MAX_BYTES),
@@ -1237,7 +1237,7 @@ class PreparedBatch:
                 | (_native.PROPERTY_FORCES if self._cpu_direct_host_force_plan else 0),
             )
         if self._cuda_ks_host_plan:
-            from generativeqc_compiler.common.resources import MAX_BYTES
+            from generative_compiler.common.resources import MAX_BYTES
 
             if native_name is not None:
                 raise NotImplementedError(
@@ -1364,7 +1364,7 @@ class PreparedBatch:
         if _cold_rks_fock is not None:
             raise NotImplementedError("cold RKS Fock damping requires named native KS")
         if self._cpu_hf_host_plan:
-            from generativeqc_compiler.common.resources import MAX_BYTES
+            from generative_compiler.common.resources import MAX_BYTES
 
             prepare_hf_host = getattr(
                 self._library,
@@ -1695,7 +1695,7 @@ class PreparedBatch:
 
     def _stationary_cuda_target(self) -> typing.Any:
         """Resolve the native execution target without discovering a compiler."""
-        from generativeqc_compiler.common.cuda_target import cuda_target_info
+        from generative_compiler.common.cuda_target import cuda_target_info
 
         from .profiles import probe_device
 
@@ -1708,8 +1708,8 @@ class PreparedBatch:
         compiler = getattr(self, "_c2_stationary_compiler", None)
         if compiler is not None:
             return compiler
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-        from generativeqc_compiler.common.cuda_target import cuda_target_info
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+        from generative_compiler.common.cuda_target import cuda_target_info
 
         from .profiles import find_nvcc, probe_device
 

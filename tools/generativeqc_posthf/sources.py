@@ -9,10 +9,11 @@ from dataclasses import asdict
 from itertools import product
 from math import prod
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.native_call import checked_native_call
 from generativeqc import Atom, Calculator, _native
 from generativeqc.profiles import canonical_hash
-from generativeqc_compiler.common.native_call import checked_native_call
 from generativeqc_compiler.integral.blocks import (
     BlockRequest,
     BlockResponse,

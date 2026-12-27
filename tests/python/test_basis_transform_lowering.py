@@ -9,12 +9,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.tensor.basis_transform import (
+from generative_compiler.tensor.basis_transform import (
     basis_transform_program,
     emit_basis_transform_cuda,
 )
-from generativeqc_compiler.tensor.interpreter import execute
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
+from generative_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
 
 
 def _product(left: np.ndarray, right: np.ndarray) -> np.ndarray:

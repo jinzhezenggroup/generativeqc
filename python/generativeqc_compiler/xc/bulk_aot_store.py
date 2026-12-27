@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from generativeqc_compiler.common.provenance import atomic_json, file_hash
+from generative_compiler.common.provenance import atomic_json, file_hash
 
 if TYPE_CHECKING:
     from .bulk_aot_cache import CacheClosure

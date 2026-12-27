@@ -7,10 +7,10 @@ the repeated scalar scientific arithmetic into reusable TensorIR programs.
 
 from __future__ import annotations
 
-from generativeqc_compiler.tensor.ad_program import VJPProgram, transpose_program
-from generativeqc_compiler.tensor.ir import Node, add, input_tensor, multiply
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
+from generative_compiler.tensor.ad_program import VJPProgram, transpose_program
+from generative_compiler.tensor.ir import Node, add, input_tensor, multiply
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
 
 from .gfn2_electronic_contract import (
     GFN2_DIPOLE_COMPONENTS,

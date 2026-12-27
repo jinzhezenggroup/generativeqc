@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.performance import assess_comparison
+from generative_compiler.common.performance import assess_comparison
 
 from benchmarks import pbe0_xc_tile_pairs as benchmark
 from tools.generativeqc_validation.record import load_publication_record

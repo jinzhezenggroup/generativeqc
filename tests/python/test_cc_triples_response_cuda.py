@@ -8,16 +8,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.resources import ResourceBudget
+from generative_compiler.tensor import execute as cpu_execute
 from generativeqc.profiles import find_nvcc
 from generativeqc.response_problem import ResponseCompatibilityError
 from generativeqc_compiler.cc.triples_response import (
     TRIPLES_RESPONSE_INPUTS,
     accumulate_tile_triples_vjp,
 )
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.resources import ResourceBudget
-from generativeqc_compiler.tensor import execute as cpu_execute
 from test_cc_lambda_cuda import _cc_state, _fake_cuda_runtime
 
 import tools.generativeqc_cc.triples_lambda_response as triples_lambda_response_module

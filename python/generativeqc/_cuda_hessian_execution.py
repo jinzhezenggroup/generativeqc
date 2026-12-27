@@ -13,15 +13,15 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.source_cache import cache_source
+from generative_compiler.tensor.interpreter import Execution
+from generative_compiler.tensor.namespace_interpreter import execute_namespace
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.source_cache import cache_source
 from generativeqc_compiler.dft.ao import jet_indices
 from generativeqc_compiler.dft.ao_resident_cuda import emit_resident_ao
 from generativeqc_compiler.integral.array_graph_cuda import emit_array_graph
-from generativeqc_compiler.tensor.interpreter import Execution
-from generativeqc_compiler.tensor.namespace_interpreter import execute_namespace
 
 
 class _Namespace:

@@ -8,8 +8,8 @@ import typing
 import weakref
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft.grid import ExplicitGrid
 
 _CHUNK_VALUES = 1 << 17

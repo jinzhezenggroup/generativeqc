@@ -14,7 +14,7 @@ from generativeqc_compiler.xc.user_expression_program import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+    from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 
 
 def _validate_layout(features: np.ndarray, count: int) -> None:

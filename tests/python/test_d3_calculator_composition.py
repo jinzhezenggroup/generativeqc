@@ -5,9 +5,9 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import Calculator, GridSpec, KsOptions
 from generativeqc.dispersion import evaluate_d3_correction
-from generativeqc_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.method import DispersionCorrectionPrimitive, resolve_method
 
 H2 = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]

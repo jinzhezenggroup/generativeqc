@@ -12,7 +12,7 @@ import typing
 from dataclasses import dataclass
 from fractions import Fraction
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .dispersion import DispersionCorrectionPrimitive
 from .gcp import GeometricCounterpoisePrimitive

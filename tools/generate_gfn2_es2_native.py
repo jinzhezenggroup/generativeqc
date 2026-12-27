@@ -11,6 +11,9 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generativeqc_compiler.method.gfn2_es2_runtime import (
     GFN2_ES2_RUNTIME_VERSION,
     build_gfn2_es2_arithmetic_hardness_program,
@@ -21,8 +24,6 @@ from generativeqc_compiler.method.gfn2_es2_runtime import (
     build_gfn2_es2_pair_vjp,
     build_gfn2_es2_potential_update_program,
 )
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 
 def _host_device(source: str) -> str:

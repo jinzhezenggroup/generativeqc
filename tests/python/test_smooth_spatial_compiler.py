@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.smooth_spatial import (
     build_smooth_spatial_combine_filter_program,
     build_smooth_spatial_combine_filter_vjp_program,
@@ -11,7 +12,6 @@ from generativeqc_compiler.cc.smooth_spatial import (
     emit_smooth_spatial_aot_cpu,
     emit_smooth_spatial_aot_cuda,
 )
-from generativeqc_compiler.tensor import execute
 
 
 def test_smooth_spatial_pao_gram_and_vjp_fd() -> None:

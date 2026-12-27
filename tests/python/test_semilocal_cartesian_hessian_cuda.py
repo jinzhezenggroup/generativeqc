@@ -7,11 +7,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import Calculator, GridSpec, KsOptions
 from generativeqc._dft_gradient import StationaryKsState
 from generativeqc._stationary_cpu import complete_rks_gradient_diagnostic
 from generativeqc.response_solver import GMRESOptions
-from generativeqc_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.dft import NativeAO
 
 if TYPE_CHECKING:

@@ -2,8 +2,9 @@
 
 import typing
 
-from generativeqc_compiler.common.array_execution import arrays as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.array_execution import arrays as np
+from generative_compiler.common.arrays import immutable
+
 from generativeqc_compiler.dft.ao_response_ad import (
     matrix_jvp_callable,
     spatial_panel_jvp_callable,

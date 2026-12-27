@@ -17,9 +17,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.resources import ResourceBudget
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.integral.blocks import TensorLayout, WeightTile
 from generativeqc_compiler.integral.eri_symmetry import (
@@ -557,7 +557,7 @@ def generated_directional_semilocal_rks_integral_first_order_cuda(
     matrix accumulation execute in the common directional first-integral owner.
     XC geometry remains a separate source.
     """
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
     topology.check_current()
     vector = checked_direction(direction, len(topology.atoms))
@@ -720,7 +720,7 @@ def generated_weighted_first_integral_gradient_cuda(
     the two scalar coefficients are supplied by the MethodIR plan consumer.
     No AO-rank-four response-weight tensor is materialized.
     """
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
     topology.check_current()
     if source_name not in ("one_electron", "coulomb", "overlap_pulay"):
@@ -1169,7 +1169,7 @@ def checked_second_hvp_options(
             "integral_budget_bytes (second-integral budget) must be a positive int64"
         )
     if backend == "cuda":
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
         if not isinstance(compiler, CudaCompilerAdapter):
             raise TypeError(

@@ -12,7 +12,7 @@ from generativeqc_compiler.method.onsite_third_order import (
 from generativeqc_compiler.method.xtb import GFN1_PARAMETER_SET
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.tensor.program import Program
+    from generative_compiler.tensor.program import Program
 
 GFN1_ES3_VERSION = "gfn1-es3-atom-ir-v1"
 

@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from generativeqc_compiler.common.homogeneous_schedule import HomogeneousExecution
+from generative_compiler.common.homogeneous_schedule import HomogeneousExecution
 from generativeqc_compiler.integral import df_shell_derivatives as emitter
 
 

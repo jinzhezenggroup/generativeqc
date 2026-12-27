@@ -6,7 +6,7 @@ import json
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     ResourceCandidate,
     ResourceEstimate,
     ResourceIdentity,
@@ -20,7 +20,7 @@ from .resources_planning import (
 )
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.common.resources import ResourceBudget, ResourcePlan
+    from generative_compiler.common.resources import ResourceBudget, ResourcePlan
 
     from ._native_cpu_hessian import _Options as _CpuOptions
     from ._native_hessian import _Options
@@ -237,7 +237,7 @@ def plan_cuda_hessian(
     Conservatively overlap the response with that peak; subtracting an
     assumed post-SCF release would undercharge any live native buffers.
     """
-    from generativeqc_compiler.common.resources import ResourceBudget
+    from generative_compiler.common.resources import ResourceBudget
 
     if not isinstance(budget, ResourceBudget):
         raise TypeError("resource_budget must be a ResourceBudget")

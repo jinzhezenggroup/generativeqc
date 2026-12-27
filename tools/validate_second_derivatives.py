@@ -19,15 +19,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "python"), str(ROOT / "tools")]
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 import pyscf
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cuda_adapter import (
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cuda_adapter import (
     CudaCompilerAdapter,
     resolve_cuda_execution_profile,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import (
     block_error,
     canonical_hash,
     file_hash,

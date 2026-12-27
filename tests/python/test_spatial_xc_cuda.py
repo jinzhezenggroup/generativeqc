@@ -8,10 +8,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.provenance import find_nvcc
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.provenance import find_nvcc
 from generativeqc_compiler.dft import DensitySource
 from generativeqc_compiler.dft.cuda import CudaGrid, compile_cuda
 from generativeqc_compiler.dft.spatial import SpatialPolicy

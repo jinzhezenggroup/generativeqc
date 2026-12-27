@@ -400,10 +400,10 @@ class PythonApiDocumentationTests(unittest.TestCase):
                     self.assertEqual(html.count(f'id="{name}"'), 1)
                     self.assertIn(name, inventory[f"py:{kind}"])
             for name, implementation in (
-                ("Index", "generativeqc_compiler.tensor.types.Index"),
-                ("IndexSpace", "generativeqc_compiler.tensor.types.IndexSpace"),
-                ("Program", "generativeqc_compiler.tensor.program.Program"),
-                ("TensorSpec", "generativeqc_compiler.tensor.types.TensorSpec"),
+                ("Index", "generative_compiler.tensor.types.Index"),
+                ("IndexSpace", "generative_compiler.tensor.types.IndexSpace"),
+                ("Program", "generative_compiler.tensor.program.Program"),
+                ("TensorSpec", "generative_compiler.tensor.types.TensorSpec"),
                 ("FunctionalSpec", "generativeqc_compiler.xc.spec.FunctionalSpec"),
             ):
                 facade = (

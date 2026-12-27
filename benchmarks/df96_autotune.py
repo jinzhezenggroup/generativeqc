@@ -24,11 +24,11 @@ from benchmarks.dft96_autotune import Resident, reference_gate
 
 def worker(workload: dict, configuration: dict, control: socket.socket) -> None:
     """Freeze one independently converged native density, not the CPU oracle."""
+    from generative_compiler.common.resources import ResourceBudget
     from generativeqc._df_autotune import execution_record
     from generativeqc.calculator import Calculator
     from generativeqc.execution_tune import validate_policy
     from generativeqc.profiles import compatibility_identity, probe_device
-    from generativeqc_compiler.common.resources import ResourceBudget
 
     policy = configuration["environment"]
     validate_policy("df", policy)

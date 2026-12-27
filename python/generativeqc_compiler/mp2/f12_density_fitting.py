@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from ..tensor.ad_program import transpose_program
-from ..tensor.ir import Node, add, einsum, input_tensor, slice_tensor, transpose
-from ..tensor.program import Program
-from ..tensor.robust_density_fit import robust_fitted_operator
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor.ad_program import transpose_program
+from generative_compiler.tensor.ir import (
+    Node,
+    add,
+    einsum,
+    input_tensor,
+    slice_tensor,
+    transpose,
+)
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.robust_density_fit import robust_fitted_operator
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeAotSpecialization,
     RuntimeShapeSpec,
@@ -15,7 +22,7 @@ from ..tensor.runtime_aot import (
     emit_runtime_aot_cuda,
     prepare_runtime_program,
 )
-from ..tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 _REP_AO = 7
 _REP_MO = 5

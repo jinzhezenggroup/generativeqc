@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.cuda_target import (
+from generative_compiler.common.cuda_target import (
     normalize_cuda_architecture,
     normalize_cuda_compile_architecture,
 )

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from conftest import NativeCxx
-    from generativeqc_compiler.common.resources import ResourceIdentity
+    from generative_compiler.common.resources import ResourceIdentity
 
 
 @pytest.mark.parametrize(

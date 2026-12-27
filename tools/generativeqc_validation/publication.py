@@ -15,7 +15,8 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
-from generativeqc_compiler.common.evidence import validate_evidence
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.evidence import validate_evidence
 
 from .record import decode_record
 from .retention import MAX_TRACKED_BYTES, RESULT_ROOT, classify, digest, safe_relative

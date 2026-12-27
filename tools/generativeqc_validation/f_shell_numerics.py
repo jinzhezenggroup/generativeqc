@@ -18,8 +18,9 @@ from dataclasses import dataclass
 from itertools import product
 from math import exp, prod, sqrt
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.evidence import block_error, canonical_hash
+from generative_compiler.common.evidence import block_error, canonical_hash
 from generativeqc_compiler.integral.shell_spec import (
     FUSED_SHELL_SPEC_BY_NAME,
     cartesian_components,
@@ -421,12 +422,12 @@ def numerical_matrix(
     subset. Existing GPU visibility is passed through without modification.
     """
     import pyscf
-    from generativeqc_compiler.common.cuda_adapter import (
+    from generative_compiler.common.cuda_adapter import (
         CudaBenchmarkExecutor,
         CudaCompilerAdapter,
     )
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.common.evidence import (
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.evidence import (
         file_hash,
         new_evidence,
         outcome,

@@ -28,17 +28,18 @@ from time import perf_counter
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc.profiles import atomic_json, canonical_hash
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import (
     block_error,
     new_evidence,
     outcome,
     validate_evidence,
 )
-from generativeqc_compiler.common.provenance import find_nvcc
+from generative_compiler.common.provenance import find_nvcc
+from generativeqc.profiles import atomic_json, canonical_hash
 from generativeqc_compiler.xc import build_program, functional
 from generativeqc_compiler.xc.capabilities import query_capability
 from generativeqc_compiler.xc.cuda import (

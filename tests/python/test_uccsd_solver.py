@@ -9,8 +9,8 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 from test_uccsd_equations import (
     _amplitudes,
     _assert_outputs,

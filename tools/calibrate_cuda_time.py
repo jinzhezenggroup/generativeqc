@@ -27,17 +27,25 @@ _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "python"))
 sys.path.insert(0, str(_ROOT))
 
-from generativeqc_compiler.common.cuda_cost_model import (
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.cuda_cost_model import (
     StaticCudaCost,
     static_cuda_cost,
 )
-from generativeqc_compiler.common.cuda_resources import parse_resources
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.cuda_time_estimator import (
+from generative_compiler.common.cuda_resources import parse_resources
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_time_estimator import (
     CudaTimingCalibration,
     estimate_cuda_time,
 )
-from generativeqc_compiler.common.gpu_profitability import GpuProfitability
+from generative_compiler.common.gpu_profitability import GpuProfitability
+
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
 
 # Freeze accuracy gates before collecting data. These qualify only this probe
 # workload, not chemistry endpoints or other instructions/cache/launch regimes.
@@ -152,13 +160,19 @@ def collect(
         "cuda_visible_devices": os.environ["CUDA_VISIBLE_DEVICES"],
         "source_revision": _run(["git", "rev-parse", "HEAD"], cwd=_ROOT).stdout.strip(),
         "source_files": {
-            str(path.relative_to(_ROOT)): _hash(path)
-            for path in (
-                source,
-                Path(__file__).resolve(),
-                _ROOT / "tools/cuda_timing_refined.py",
-                _ROOT / "python/generativeqc_compiler/common/cuda_time_estimator.py",
-            )
+            str(source.relative_to(_ROOT)): _hash(source),
+            str(Path(__file__).resolve().relative_to(_ROOT)): _hash(
+                Path(__file__).resolve()
+            ),
+            "tools/cuda_timing_refined.py": _hash(
+                _ROOT / "tools/cuda_timing_refined.py"
+            ),
+            "python/generativeqc_compiler/common/cuda_time_estimator.py": _hash(
+                resolve_compiler_source(
+                    _ROOT,
+                    "python/generativeqc_compiler/common/cuda_time_estimator.py",
+                )
+            ),
         },
         "binary_sha256": _hash(binary),
         "compiler_version": compiler_version,

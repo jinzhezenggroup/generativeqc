@@ -1131,7 +1131,7 @@ class NativeKsDispersion:
 
     def _gcp_identities(self) -> tuple[str, str]:
         """Present component provenance without constructing a correction owner."""
-        from generativeqc_compiler.common.provenance import canonical_hash
+        from generative_compiler.common.provenance import canonical_hash
 
         query = self.library.generativeqc_r2scan3c_gcp_provider_identity
         query.argtypes, query.restype = [], ct.c_char_p
@@ -1192,7 +1192,7 @@ class NativeKsDispersion:
         Native KS rebuilds an owner on geometry change; these counters describe
         those current owners, not retired correction plans.
         """
-        from generativeqc_compiler.common.provenance import canonical_hash
+        from generative_compiler.common.provenance import canonical_hash
 
         from .dispersion import D3RuntimeDiagnostic, D4RuntimeDiagnostic
 

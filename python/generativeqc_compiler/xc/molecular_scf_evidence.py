@@ -12,7 +12,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.evidence import canonical_hash
 
 from .endpoint_capability import ENDPOINT_COVERAGE_SCHEMA
 from .libxc_bulk_capabilities import (

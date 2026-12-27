@@ -10,8 +10,9 @@ import re
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import file_hash
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import file_hash
 from generativeqc_compiler.integral.production_emission import emit_profile_shard
 from generativeqc_compiler.integral.production_profile import resolve_production_profile
 

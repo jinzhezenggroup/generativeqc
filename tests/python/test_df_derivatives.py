@@ -161,7 +161,7 @@ extern "C" void range_derivative(unsigned count,const double* exponents,const do
   }
 }
 """)
-    from generativeqc_compiler.common.compiler_cache import run_cached_compiler
+    from generative_compiler.common.compiler_cache import run_cached_compiler
 
     result = run_cached_compiler(
         [

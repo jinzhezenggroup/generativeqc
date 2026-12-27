@@ -9,19 +9,20 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
-from generativeqc_compiler.common.cuda_cost_model import static_cuda_cost
-from generativeqc_compiler.common.cuda_resources import (
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.cuda_cost_model import static_cuda_cost
+from generative_compiler.common.cuda_resources import (
     KernelResources,
     compiled_gpu_profitability,
     parse_resources,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.cuda_time_estimator import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_time_estimator import (
     CudaTimingCalibration,
     estimate_cuda_time,
 )
-from generativeqc_compiler.common.gpu_profitability import GpuProfitability
-from generativeqc_compiler.common.ncu_efficiency import (
+from generative_compiler.common.gpu_profitability import GpuProfitability
+from generative_compiler.common.ncu_efficiency import (
     NcuExecutionEvidence,
     assess_ncu_execution,
 )

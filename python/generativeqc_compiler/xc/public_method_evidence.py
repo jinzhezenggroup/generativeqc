@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.evidence import canonical_hash
 
 from .endpoint_capability import (
     ENDPOINT_COVERAGE_SCHEMA,

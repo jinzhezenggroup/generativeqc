@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.lowering_provider import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.lowering_provider import (
     LoweringCandidate,
     LoweringRequest,
     ProviderDescriptor,
     collect_lowering_candidates,
     lowering_diagnostics,
 )
-from generativeqc_compiler.common.schedule import ScheduleContract
-from generativeqc_compiler.common.specialization import TargetCapabilities
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.schedule import ScheduleContract
+from generative_compiler.common.specialization import TargetCapabilities
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -23,13 +23,13 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     reduce_sum,
 )
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
-from generativeqc_compiler.tensor.cuda_providers import (
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generative_compiler.tensor.cuda_providers import (
     CubReductionProvider,
     reduction_provider_candidates,
     tensor_lowering_diagnostics,
 )
-from generativeqc_compiler.tensor.cuda_search import estimate_schedule
+from generative_compiler.tensor.cuda_search import estimate_schedule
 
 from tools.tensor_reduction_qualification import qualification_reduction_plan
 

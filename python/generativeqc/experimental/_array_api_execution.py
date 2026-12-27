@@ -18,7 +18,7 @@ from typing import Any
 
 class _Executor:
     def __init__(self, backend: str, options: dict[str, Any]) -> None:
-        from generativeqc_compiler.tensor.types import checked_size
+        from generative_compiler.tensor.types import checked_size
 
         allowed = {
             "cache",
@@ -70,8 +70,8 @@ class _Executor:
             cache = base / "generativeqc" / "array-api"
         cache = Path(cache) / self.backend
         if self.backend == "cpu":
-            from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-            from generativeqc_compiler.tensor.cpu import NativeTensorProgram
+            from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+            from generative_compiler.tensor.cpu import NativeTensorProgram
 
             return NativeTensorProgram(
                 program,
@@ -84,17 +84,17 @@ class _Executor:
                 max_work=self.options["max_work"],
                 max_nodes=self.options["max_nodes"],
             )
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-        from generativeqc_compiler.common.cuda_target import cuda_target_info
-        from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-        from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+        from generative_compiler.common.cuda_target import cuda_target_info
+        from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+        from generative_compiler.tensor.cuda_plan import plan_cuda
 
         from generativeqc.profiles import find_nvcc
 
         architecture = self.options["cuda_arch"]
         if architecture is None:
-            from generativeqc_compiler.tensor.cuda_dtype import program_precision
-            from generativeqc_compiler.tensor.optimize import prepare_for_backend
+            from generative_compiler.tensor.cuda_dtype import program_precision
+            from generative_compiler.tensor.optimize import prepare_for_backend
 
             from generativeqc._cuda_device import device_architecture
 
@@ -154,7 +154,7 @@ class _Executor:
                     "tensor_snapshot_binding", time.perf_counter_ns() - mark
                 )
             if self.backend == "reference":
-                from generativeqc_compiler.tensor.interpreter import execute
+                from generative_compiler.tensor.interpreter import execute
 
                 return execute(
                     program, feeds, max_bytes=self.options["max_bytes"]

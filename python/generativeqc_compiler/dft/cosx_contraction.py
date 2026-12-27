@@ -5,8 +5,8 @@ These graphs describe the existing dense algebra and weighted publication, inclu
 previous exchange matrix that is donated after its last use.
 """
 
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -16,20 +16,20 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     transpose,
 )
-from generativeqc_compiler.tensor.batch_scaled_contraction import (
+from generative_compiler.tensor.batch_scaled_contraction import (
     batch_scaled_contraction_request,
 )
-from generativeqc_compiler.tensor.checked_contraction import (
+from generative_compiler.tensor.checked_contraction import (
     checked_contraction_request,
     checked_symmetric_right_request,
 )
-from generativeqc_compiler.tensor.checked_contraction_pair import (
+from generative_compiler.tensor.checked_contraction_pair import (
     CheckedTransposePair,
     checked_transpose_pair_request,
 )
-from generativeqc_compiler.tensor.contraction_update import contraction_update_request
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
-from generativeqc_compiler.tensor.native_lowering import (
+from generative_compiler.tensor.contraction_update import contraction_update_request
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
+from generative_compiler.tensor.native_lowering import (
     contraction_initializer,
     emit_contraction_region_portfolio,
     projected_contraction_request,

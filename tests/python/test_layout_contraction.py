@@ -9,8 +9,8 @@ from dataclasses import replace
 
 import pytest
 from _cc_owner_test_support import compile_owner
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.lowering_contract import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.lowering_contract import (
     CandidateExecution,
     LayoutTransfer,
     LoweringConstraints,
@@ -18,21 +18,21 @@ from generativeqc_compiler.common.lowering_contract import (
     LoweringPrecision,
     OperandLayout,
 )
-from generativeqc_compiler.common.lowering_provider import (
+from generative_compiler.common.lowering_provider import (
     LoweringCandidate,
     LoweringRequest,
     ProviderDescriptor,
 )
-from generativeqc_compiler.common.precision import (
+from generative_compiler.common.precision import (
     ExecutionPrecisionSchedule,
     PrecisionDirective,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.specialization import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.specialization import (
     CompilationIdentity,
     TargetCapabilities,
 )
-from generativeqc_compiler.tensor.layout_contraction import (
+from generative_compiler.tensor.layout_contraction import (
     FAMILY,
     emit_layout_contraction_portfolio,
 )

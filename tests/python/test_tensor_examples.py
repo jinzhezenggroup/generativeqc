@@ -8,7 +8,16 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.evidence import validate_evidence
+from generative_compiler.common.evidence import validate_evidence
+from generative_compiler.tensor import (
+    Index,
+    IndexSpace,
+    Program,
+    TensorSpec,
+    add,
+    execute,
+    input_tensor,
+)
 from generativeqc_compiler.integral.blocks import (
     BlockRequest,
     RawBlock,
@@ -29,15 +38,6 @@ from generativeqc_compiler.integral.shell_signature import (
     BasisShell,
     CenterBinding,
     ShellSignature,
-)
-from generativeqc_compiler.tensor import (
-    Index,
-    IndexSpace,
-    Program,
-    TensorSpec,
-    add,
-    execute,
-    input_tensor,
 )
 
 

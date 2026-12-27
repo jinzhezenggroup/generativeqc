@@ -17,8 +17,9 @@ from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.evidence import canonical_hash
 
 from tools.cc_gradient_fixtures import inputs
 from tools.generate_validation_references import pyscf_molecule

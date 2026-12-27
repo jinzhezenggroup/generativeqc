@@ -16,13 +16,13 @@ tests/native/test_f12_3588_part1.cpp). This module verifies:
 from __future__ import annotations
 
 import numpy as np
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.f12_geminal_energy import all_pair_geminal_energy
 from generativeqc_compiler.cc.f12_residual import fixed_pair_cc_residual
 from generativeqc_compiler.cc.uccsd_f12_sources import (
     build_uccsd_f12_correction_program,
 )
 from generativeqc_compiler.cc.uccsd_layout import UCCSDLayout
-from generativeqc_compiler.tensor import execute
 
 
 def test_rhf_ccsd_f12b_residuals_and_energy_match_compiler_ir() -> None:

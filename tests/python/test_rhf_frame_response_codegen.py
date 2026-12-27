@@ -8,8 +8,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.rhf_orbital_response import build_rhf_frame_response
-from generativeqc_compiler.tensor import execute
 
 from tools.generate_rhf_frame_response import (
     STAGES,

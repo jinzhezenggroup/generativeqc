@@ -9,7 +9,7 @@ import typing
 from dataclasses import dataclass
 from itertools import combinations_with_replacement
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .spec import FunctionalSpec, UnsupportedXC
 

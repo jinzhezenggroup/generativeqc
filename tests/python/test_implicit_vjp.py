@@ -8,10 +8,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.method import ImplicitSolveSpec, ImplicitVJPPlan
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     PackedLayout,
@@ -24,7 +23,8 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     multiply,
 )
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generativeqc_compiler.method import ImplicitSolveSpec, ImplicitVJPPlan
 
 from tools.generativeqc_response import GMRESOptions, ResponseCompatibilityError
 from tools.generativeqc_response.implicit import (
@@ -206,7 +206,7 @@ def test_existing_packed_orbit_metric_is_not_an_unweighted_transpose() -> None:
 
 
 def test_scalar_state_can_have_a_differently_shaped_residual() -> None:
-    from generativeqc_compiler.tensor import reshape
+    from generative_compiler.tensor import reshape
 
     spec, feeds = _scalar()
     axis = Index("a", IndexSpace("residual_coordinate", "batch", 1))
@@ -570,7 +570,7 @@ def test_missing_executor_outputs_fail_without_success() -> None:
 
 
 def test_generated_objective_vjp_composes_without_omitting_the_direct_term() -> None:
-    from generativeqc_compiler.tensor import transpose_program
+    from generative_compiler.tensor import transpose_program
 
     spec, feeds = _scalar()
     x, q = _parameter("x"), _parameter("q")
@@ -613,7 +613,7 @@ def test_matrix_free_derivative_storage_is_linear_and_independent_of_iterations(
 def test_cuda_global_admission_fails_before_any_compilation_or_device_probe(
     tmp_path: typing.Any,
 ) -> None:
-    from generativeqc_compiler.common.resources import ResourceBudget
+    from generative_compiler.common.resources import ResourceBudget
 
     from tools.generativeqc_response.implicit_cuda import PreparedImplicitCuda
 

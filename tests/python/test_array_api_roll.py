@@ -4,9 +4,9 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.array_api import namespace
+from generative_compiler.tensor import Index, IndexSpace, TensorSpec
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api import namespace
-from generativeqc_compiler.tensor import Index, IndexSpace, TensorSpec
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.bool_])
@@ -103,7 +103,7 @@ def test_roll_derivatives(
     backend: str, axis: Any, tmp_path: Any, monkeypatch: Any
 ) -> None:
     if backend == "cpu":
-        from generativeqc_compiler.tensor import autodiff, interpreter
+        from generative_compiler.tensor import autodiff, interpreter
 
         def forbidden(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("native roll used reference execution")

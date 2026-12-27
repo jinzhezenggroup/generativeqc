@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 
 from .capabilities import CAPABILITY_MIXED_FOCK, CAPABILITY_STREAMING_FOCK
 from .cuda_schedule import ScheduleKind

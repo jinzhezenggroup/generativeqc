@@ -6,10 +6,10 @@ from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.reference_sources import reference_source_matches
 
 from generativeqc_compiler.common.paths import source_root
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.reference_sources import reference_source_matches
 from generativeqc_compiler.dft import ExplicitGrid
 
 CASES = ("h2", "water", "f_cartesian", "f_spherical")

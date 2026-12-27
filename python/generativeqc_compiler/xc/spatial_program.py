@@ -12,7 +12,8 @@ from fractions import Fraction
 from functools import lru_cache
 from typing import Any
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.dft.cuda import compile_cuda
 from generativeqc_compiler.dft.xc_kernel import GridXcConsumer, GridXcKernel
 

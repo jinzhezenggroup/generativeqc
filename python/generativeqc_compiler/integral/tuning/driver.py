@@ -15,18 +15,18 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from generativeqc_compiler.common.cuda_adapter import (
+from generative_compiler.common.cuda_adapter import (
     CudaBenchmarkExecutor,
     CudaCompilerAdapter,
 )
-from generativeqc_compiler.common.cuda_cost_model import static_cuda_cost
-from generativeqc_compiler.common.cuda_resources import KernelResources
-from generativeqc_compiler.common.cuda_target import (
+from generative_compiler.common.cuda_cost_model import static_cuda_cost
+from generative_compiler.common.cuda_resources import KernelResources
+from generative_compiler.common.cuda_target import (
     CudaTargetInfo,
     cuda_target_info,
     normalize_cuda_architecture,
 )
-from generativeqc_compiler.common.gpu_profitability import (
+from generative_compiler.common.gpu_profitability import (
     ENDPOINT_NOISE_FRACTION,
     GpuProfitability,
 )

@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from generativeqc_compiler.common import compiler_cache
-from generativeqc_compiler.common.compiler_cache import CompilerCacheLauncher
-from generativeqc_compiler.common.compiler_process import CompileResult
+from generative_compiler.common import compiler_cache
+from generative_compiler.common.compiler_cache import CompilerCacheLauncher
+from generative_compiler.common.compiler_process import CompileResult
 
 from tools import validate_direct_jk_aot_resources as validator
 

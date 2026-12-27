@@ -8,7 +8,8 @@ from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.provenance import canonical_hash, file_hash
+
 from generativeqc_compiler.integral.expr import Expr
 from generativeqc_compiler.xc.libxc_bulk import canonicalize_spin_density_coordinates
 from generativeqc_compiler.xc.libxc_maple import MapleImportError

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from generativeqc_compiler.tensor import Program, transpose_program
+from generative_compiler.tensor import Program, transpose_program
 
 from .df_hoist import (
     DFAuxiliaryReductionPrograms,

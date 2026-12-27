@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 from _cpp_source_support import cpp_function_definition, cpp_if_block
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.dft.ao_cuda import emit_grid_source
 from generativeqc_compiler.dft.xc_contraction_cuda import (
     DEFAULT_XC_MATRIX_SCHEDULE,

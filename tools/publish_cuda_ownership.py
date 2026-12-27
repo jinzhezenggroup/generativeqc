@@ -18,17 +18,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 sys.path.insert(0, str(ROOT))
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.cuda_adapter import resolve_cuda_execution_profile
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.cuda_adapter import resolve_cuda_execution_profile
+from generative_compiler.common.evidence import (
     block_error,
     canonical_hash,
     new_evidence,
     outcome,
     write_evidence,
 )
-from generativeqc_compiler.common.performance import assess_comparison
-from generativeqc_compiler.common.timing import interleaved_selection_order
+from generative_compiler.common.performance import assess_comparison
+from generative_compiler.common.timing import interleaved_selection_order
 
 from tools.generativeqc_validation.publication import publish
 

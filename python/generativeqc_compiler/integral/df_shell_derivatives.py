@@ -11,8 +11,8 @@ import typing
 from dataclasses import dataclass
 from itertools import product
 
-from generativeqc_compiler.common.gpu_profitability import GpuProfitability
-from generativeqc_compiler.common.homogeneous_schedule import (
+from generative_compiler.common.gpu_profitability import GpuProfitability
+from generative_compiler.common.homogeneous_schedule import (
     HomogeneousExecution,
     HomogeneousTaskSchedule,
 )

@@ -754,7 +754,7 @@ def test_c_api_conventional_force_is_transactional_across_repeated_execution() -
 
 
 def test_generated_cpu_and_capacity_sources_are_reproducible() -> None:
-    from generativeqc_compiler.common.source_reuse import (
+    from generative_compiler.common.source_reuse import (
         native_header as source_reuse_header,
     )
     from generativeqc_compiler.method.mp2_schedule import (

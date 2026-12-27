@@ -198,7 +198,7 @@ def test_package_audit_cli_runs_from_uninstalled_checkout(tmp_path: Path) -> Non
 def test_package_audit_rejects_real_loader_integrity_failures(tmp_path: Path) -> None:
     import json
 
-    from generativeqc_compiler.common.provenance import file_hash
+    from generative_compiler.common.provenance import file_hash
     from generativeqc_compiler.method.stationary_cuda import (
         STATIONARY_AOT_BUNDLE_SCHEMA,
         stationary_aot_manifest_integrity,

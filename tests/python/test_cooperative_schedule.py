@@ -2,9 +2,9 @@
 
 import re
 
-from generativeqc_compiler.common.backend import TargetInfo
-from generativeqc_compiler.common.cuda_target import CUDA_TARGETS
-from generativeqc_compiler.common.schedule import ScheduleContract
+from generative_compiler.common.backend import TargetInfo
+from generative_compiler.common.cuda_target import CUDA_TARGETS
+from generative_compiler.common.schedule import ScheduleContract
 from generativeqc_compiler.integral.cooperative_schedule import CooperativeLaneSchedule
 from generativeqc_compiler.integral.df_rys_shell import COOPERATIVE_RYS_SHELL_CLASSES
 from generativeqc_compiler.integral.df_shell_derivatives import (

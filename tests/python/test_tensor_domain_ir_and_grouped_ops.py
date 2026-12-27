@@ -11,12 +11,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.compiler_cache import (
+from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,
 )
-from generativeqc_compiler.dft.indexed_layout import AoGridBlockLayout
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     BlockSparseSpec,
     Index,
     IndexSpace,
@@ -39,13 +38,14 @@ from generativeqc_compiler.tensor import (
     runtime_segment_sum,
     transpose_program,
 )
-from generativeqc_compiler.tensor.runtime_aot import (
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,
     emit_runtime_aot_cuda,
     prepare_runtime_program,
 )
+from generativeqc_compiler.dft.indexed_layout import AoGridBlockLayout
 
 
 def _find_nvcc() -> str | None:

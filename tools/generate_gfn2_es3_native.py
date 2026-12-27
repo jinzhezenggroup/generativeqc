@@ -11,14 +11,15 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.tensor.ad_program import linearize
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generativeqc_compiler.method.gfn2_es3_runtime import (
     GFN2_ES3_RUNTIME_VERSION,
     build_gfn2_es3_kernel,
     build_gfn2_es3_primal,
 )
-from generativeqc_compiler.tensor.ad_program import linearize
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 INPUT_ORDER = ("gamma3", "charge")
 

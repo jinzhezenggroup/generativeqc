@@ -10,8 +10,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.df_equations import build_df_virtual_response_programs
-from generativeqc_compiler.tensor import execute
 
 from tools import generate_df_ccsd_native as generator
 

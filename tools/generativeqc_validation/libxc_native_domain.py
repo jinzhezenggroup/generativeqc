@@ -13,12 +13,13 @@ import subprocess
 from pathlib import Path
 from typing import Any, Literal
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.compiler_cache import (
+from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,
 )
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.provenance import canonical_hash, file_hash
 from generativeqc_compiler.xc.automatic_point import emit_automatic_point
 from generativeqc_compiler.xc.libxc_bulk_capabilities import (
     STAGE_EVIDENCE_SCHEMA,

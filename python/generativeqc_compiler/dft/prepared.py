@@ -8,8 +8,7 @@ import typing
 from dataclasses import asdict, dataclass
 
 import numpy as np
-
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from .ao import NativeAO
 from .cuda import CudaGrid

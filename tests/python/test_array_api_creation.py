@@ -6,9 +6,9 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
+from generative_compiler.array_api.trace import active_capture
 from generativeqc.experimental import array_api as xp
 from generativeqc.extensions import tensor
-from generativeqc_compiler.array_api.trace import active_capture
 
 
 @pytest.mark.parametrize("dtype", (xp.float32, xp.float64))

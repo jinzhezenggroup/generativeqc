@@ -7,7 +7,7 @@ import typing
 from time import perf_counter
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.arrays import immutable
 
 from . import _native
 from .response_problem import ResponseUnsupported

@@ -8,17 +8,13 @@ from itertools import combinations
 
 import numpy as np
 import pytest
-from generativeqc_compiler.cc.native_support import (
-    iteration_program,
-    iteration_reuse_plan,
-)
-from generativeqc_compiler.common.storage import (
+from generative_compiler.common.storage import (
     BufferOp,
     BufferValue,
     MemoryEffect,
     analyze_storage,
 )
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,
@@ -31,13 +27,17 @@ from generativeqc_compiler.tensor import (
     multiply,
     native_dynamic_common,
 )
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     native_dynamic as dynamic,
 )
-from generativeqc_compiler.tensor.iteration_reuse import analyze_iteration_reuse
-from generativeqc_compiler.tensor.native_arena import (
+from generative_compiler.tensor.iteration_reuse import analyze_iteration_reuse
+from generative_compiler.tensor.native_arena import (
     SymbolicArenaPlan,
     plan_symbolic_arena,
+)
+from generativeqc_compiler.cc.native_support import (
+    iteration_program,
+    iteration_reuse_plan,
 )
 
 
@@ -446,7 +446,7 @@ def test_cross_size_arena_packs_high_rank_slots_together_before_low_rank() -> No
 
 def test_symbolic_arena_slot_aliases_share_slots_and_validate() -> None:
     """Verify slot_aliases unify lifetimes across in-place chains and views without overlap."""
-    from generativeqc_compiler.tensor import reshape
+    from generative_compiler.tensor import reshape
 
     x = _input("x")
     y = _input("y")

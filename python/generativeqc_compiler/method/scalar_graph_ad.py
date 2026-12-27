@@ -8,10 +8,11 @@ redundant product-rule terms or rounded division-by-three coefficients.
 from collections import Counter
 from fractions import Fraction
 
+from generative_compiler.tensor.ir import Node, constant, multiply
+from generative_compiler.tensor.program import Program
+
 from generativeqc_compiler.integral.expr import Expr, Graph
 from generativeqc_compiler.integral.scalar_python import polynomial_terms
-from generativeqc_compiler.tensor.ir import Node, constant, multiply
-from generativeqc_compiler.tensor.program import Program
 
 
 def scalar_graph(primal: Program) -> tuple[Graph, dict[Node, Expr]]:

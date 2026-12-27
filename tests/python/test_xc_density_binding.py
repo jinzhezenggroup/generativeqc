@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 from _cc_owner_test_support import compile_owner
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.dft.xc_bilinear import density_summand
 from generativeqc_compiler.dft.xc_contraction_cuda import XcMatrixSchedule, _emit_tiled
 from generativeqc_compiler.dft.xc_density_lowering import (

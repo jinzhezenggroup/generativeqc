@@ -1370,7 +1370,7 @@ def test_independent_force_schedule_compiles_with_implicit_fock(
     primitive structs/HRR functions when both consumers happen to use Rys.
     This is a frontend gate and does not execute or qualify GPU performance.
     """
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_target import cuda_target_info
 
     nvcc = os.environ.get("GENERATIVEQC_NVCC")
     if nvcc is None:

@@ -112,10 +112,10 @@ def _reference_basis(mol: Any, expected: dict[str, list[list[Any]]]) -> str:
 def measure(args: argparse.Namespace) -> None:
     """Measure one complete endpoint and authenticate its input and device."""
     import cupy as cp
+    from generative_compiler.common.resources import ResourceBudget
     from generativeqc import Calculator, GridSpec, KsOptions
     from generativeqc._model_resolution import _named_basis_record
     from generativeqc.response_solver import GMRESOptions
-    from generativeqc_compiler.common.resources import ResourceBudget
 
     job = os.environ["SLURM_JOB_ID"]
     if cp.cuda.runtime.getDeviceCount() != 1:

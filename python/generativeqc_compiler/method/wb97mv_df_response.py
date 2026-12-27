@@ -10,12 +10,7 @@ from __future__ import annotations
 
 from functools import cache
 
-from generativeqc_compiler.method.stationary_df_second import (
-    df_second_programs,
-    fitted_coulomb_charge_maps,
-    fitted_pair_map,
-)
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,
@@ -26,7 +21,13 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     transpose,
 )
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.optimize import prepare_for_backend
+
+from generativeqc_compiler.method.stationary_df_second import (
+    df_second_programs,
+    fitted_coulomb_charge_maps,
+    fitted_pair_map,
+)
 
 
 @cache

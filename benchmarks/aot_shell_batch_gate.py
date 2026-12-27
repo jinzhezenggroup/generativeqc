@@ -37,10 +37,10 @@ try:
     from benchmarks._retention import raw_output_path
 except ModuleNotFoundError:
     from _retention import raw_output_path
-from generativeqc_compiler.common.timing import (
+from generative_compiler.common.timing import (
     interleaved_selection_order as interleaved_selection_order,
 )
-from generativeqc_compiler.common.timing import timing_summary as timing_summary
+from generative_compiler.common.timing import timing_summary as timing_summary
 
 _SHELL_ENVIRONMENT = "GENERATIVEQC_AOT_SHELL_CLASSES"
 _FOCK_SHELL_ENVIRONMENT = "GENERATIVEQC_AOT_FOCK_SHELL_CLASSES"

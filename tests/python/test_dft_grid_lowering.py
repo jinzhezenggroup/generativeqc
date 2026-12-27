@@ -14,11 +14,11 @@ if typing.TYPE_CHECKING:
 import numpy as np
 import pytest
 from _cc_owner_test_support import compile_owner
+from generative_compiler.tensor import execute
 from generativeqc_compiler.dft.grid_contraction import (
     emit_grid_contraction,
     grid_panel_program,
 )
-from generativeqc_compiler.tensor import execute
 
 
 @pytest.mark.parametrize("shape", [(1, 1, 1, 1), (3, 7, 5, 2), (4, 31, 17, 9)])
@@ -126,10 +126,10 @@ int main() {
 def fallback_artifact(tmp_path_factory: pytest.TempPathFactory) -> typing.Any:
     if os.environ.get("GENERATIVEQC_GRID_CUDA_TEST") != "1":
         pytest.skip("requires finite Slurm real-device qualification")
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.common.native_runtime import compile_runtime
-    from generativeqc_compiler.common.provenance import find_nvcc
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.native_runtime import compile_runtime
+    from generative_compiler.common.provenance import find_nvcc
     from generativeqc_compiler.dft.ao_cuda import emit_grid_source
 
     directory = tmp_path_factory.mktemp("grid-lowering")

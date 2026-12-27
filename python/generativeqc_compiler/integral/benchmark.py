@@ -24,8 +24,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from generativeqc_compiler.common.cuda_adapter import resolve_cuda_execution_profile
-from generativeqc_compiler.common.cuda_target import CudaTargetInfo, cuda_target_info
+from generative_compiler.common.cuda_adapter import resolve_cuda_execution_profile
+from generative_compiler.common.cuda_target import CudaTargetInfo, cuda_target_info
+
 from generativeqc_compiler.common.paths import asset_path
 from generativeqc_compiler.integral.lowering.legacy import (
     emit_ppps_resident_bra_rys3_cuda,

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from generativeqc_compiler.common.resources import ResourceBudget, plan_resources
+from generative_compiler.common.resources import ResourceBudget, plan_resources
 from generativeqc_compiler.dft.spatial_xc_batch import SpatialXcOptions, batch_request
 
 

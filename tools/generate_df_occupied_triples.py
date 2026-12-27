@@ -12,6 +12,34 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import describe_precision
+from generative_compiler.tensor.cuda_gemm import gemm_contract
+from generative_compiler.tensor.indexed_cuda_reduction import (
+    emit_indexed_reduction_cuda,
+    plan_indexed_reduction,
+)
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
+from generative_compiler.tensor.native_dynamic import (
+    add_cross_size_arena_argument,
+    cross_size_arena_candidate,
+)
+from generative_compiler.tensor.native_dynamic import (
+    dim_expr as _dim,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generative_compiler.tensor.native_dynamic import (
+    size_expr as _size,
+)
+from generative_compiler.tensor.native_lowering import contraction_initializer
+from generative_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generativeqc_compiler.cc.occupied_triples import (
     PERMUTATIONS,
     df_panel_program,
@@ -37,38 +65,11 @@ from generativeqc_compiler.cc.occupied_triples_response import (
     scaled_denominator_vjp,
 )
 from generativeqc_compiler.cc.triples import _LABELS, VP
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import describe_precision
-from generativeqc_compiler.tensor.cuda_gemm import gemm_contract
-from generativeqc_compiler.tensor.indexed_cuda_reduction import (
-    emit_indexed_reduction_cuda,
-    plan_indexed_reduction,
-)
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
-from generativeqc_compiler.tensor.native_dynamic import (
-    add_cross_size_arena_argument,
-    cross_size_arena_candidate,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    dim_expr as _dim,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cuda_program as _cuda_program,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_required_function as _required_function,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    size_expr as _size,
-)
-from generativeqc_compiler.tensor.native_lowering import contraction_initializer
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 if typing.TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from generativeqc_compiler.tensor import Node, Program
+    from generative_compiler.tensor import Node, Program
 
 
 def _inputs(program: Program) -> tuple[str, ...]:

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.df_equations import build_df_virtual_response_programs
 from generativeqc_compiler.cc.df_lambda import (
     RETAINED_PARAMETERS,
@@ -20,7 +21,6 @@ from generativeqc_compiler.cc.lambda_equations import (
     build_lambda_programs,
     build_parameter_vjp,
 )
-from generativeqc_compiler.tensor import execute
 
 from tools.generativeqc_cc.oracle import DeterminantOracle, dense_feeds
 

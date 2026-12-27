@@ -8,7 +8,7 @@ import subprocess
 import typing
 
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.integral import emit_ppps_resident_bra_rys3_cuda
 
 if typing.TYPE_CHECKING:

@@ -9,19 +9,19 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from generativeqc import Calculator, GridSpec, InitialGuessSpec, KsOptions, _native
-from generativeqc.initial_guess import (
-    _minao_numeric_capacity,
-    require_initial_guess_library,
-    with_initial_guess_resources,
-)
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     ResourceBudget,
     ResourceCandidate,
     ResourceEstimate,
     ResourceIdentity,
     ResourceRequest,
     plan_resources,
+)
+from generativeqc import Calculator, GridSpec, InitialGuessSpec, KsOptions, _native
+from generativeqc.initial_guess import (
+    _minao_numeric_capacity,
+    require_initial_guess_library,
+    with_initial_guess_resources,
 )
 
 WATER = [

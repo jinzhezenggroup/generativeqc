@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.doubles import build_ccsd_program
-from generativeqc_compiler.tensor import execute
 
 from tools.generativeqc_cc.oracle import dense_feeds
 from tools.validate_cc import load_references
@@ -45,7 +45,7 @@ def test_pinned_doubles_and_each_shared_intermediate(case: typing.Any) -> None:
 def test_full_evidence_fixes_oracle_and_execution_identity(
     tmp_path: typing.Any,
 ) -> None:
-    from generativeqc_compiler.common.evidence import file_hash
+    from generative_compiler.common.evidence import file_hash
 
     from tools.validate_ccsd import run
 

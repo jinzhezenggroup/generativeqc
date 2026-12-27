@@ -8,12 +8,12 @@ from typing import Any
 
 import pytest
 import tomllib
-from generativeqc_compiler.common import paths
-from generativeqc_compiler.common.cuda_adapter import (
+from generative_compiler.common.cuda_adapter import (
     CudaCompilerAdapter,
     CudaCompileResult,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
+from generativeqc_compiler.common import paths
 from generativeqc_compiler.integral import benchmark
 from generativeqc_compiler.integral.shell_spec import DPDS_SPEC
 from generativeqc_compiler.integral.tuning.policy import supported_schedule_trials

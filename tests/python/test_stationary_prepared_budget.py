@@ -6,9 +6,9 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
+from generative_compiler.common.prepared_execution import PreparedArtifactBinding
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc import _stationary_cuda as runtime
-from generativeqc_compiler.common.prepared_execution import PreparedArtifactBinding
-from generativeqc_compiler.common.provenance import canonical_hash
 
 
 def test_shared_tensor_artifact_is_bound_once_without_hiding_collisions() -> None:

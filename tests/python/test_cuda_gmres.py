@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.tensor.cuda_gmres import emit_cuda_gmres
+from generative_compiler.tensor.cuda_gmres import emit_cuda_gmres
 
 
 def test_generation_without_runtime_imports(tmp_path: Path) -> None:

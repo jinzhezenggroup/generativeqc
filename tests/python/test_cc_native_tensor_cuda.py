@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import execute as cpu_execute
 from generativeqc_compiler.cc.lambda_equations import build_parameter_vjp
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import execute as cpu_execute
 from test_cc_lambda_cuda import _cc_state
 
 from tools.generativeqc_cc import CudaCCTensorExecutor

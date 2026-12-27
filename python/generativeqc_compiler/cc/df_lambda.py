@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Program,
     optimize,
     reassociate_einsums,
@@ -21,7 +21,7 @@ from .doubles import build_ccsd_program
 from .lambda_equations import AMPLITUDES, PARAMETERS, RESIDUALS, build_parameter_vjp
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.tensor.runtime_aot import (
+    from generative_compiler.tensor.runtime_aot import (
         RuntimeAotFunction,
         RuntimeShapeSpec,
     )
@@ -85,7 +85,7 @@ def _df_rccsd_core_aot_functions(
     backend: str,
 ) -> tuple[tuple[RuntimeAotFunction, ...], RuntimeShapeSpec]:
     """Build dynamic-dimension DF-RCCSD core + virtual + Lambda/param VJP AOT specs."""
-    from generativeqc_compiler.tensor.runtime_aot import (
+    from generative_compiler.tensor.runtime_aot import (
         RuntimeAotFunction,
         RuntimeShapeSpec,
         prepare_runtime_program,
@@ -155,7 +155,7 @@ def emit_df_rccsd_core_aot_cpu(
     *, namespace: str = "generativeqc::cc::df_rccsd_core_aot"
 ) -> str:
     """Emit dynamic-dimension BLAS-backed CPU AOT kernels for DF-RCCSD core + Lambda/param VJPs."""
-    from generativeqc_compiler.tensor.runtime_aot import emit_runtime_aot_cpu
+    from generative_compiler.tensor.runtime_aot import emit_runtime_aot_cpu
 
     functions, shape_spec = _df_rccsd_core_aot_functions("cpu")
     return emit_runtime_aot_cpu(
@@ -170,7 +170,7 @@ def emit_df_rccsd_core_aot_cuda(
     *, namespace: str = "generativeqc::cc::df_rccsd_core_aot"
 ) -> str:
     """Emit dynamic-dimension cuBLAS-backed CUDA AOT kernels for DF-RCCSD core + Lambda/param VJPs."""
-    from generativeqc_compiler.tensor.runtime_aot import emit_runtime_aot_cuda
+    from generative_compiler.tensor.runtime_aot import emit_runtime_aot_cuda
 
     functions, shape_spec = _df_rccsd_core_aot_functions("cuda")
     return emit_runtime_aot_cuda(
@@ -188,7 +188,7 @@ def emit_df_rccsd_core_aot_cpu_split(
     namespace: str = "generativeqc::cc::df_rccsd_core_aot",
 ) -> tuple[str, tuple[str, ...]]:
     """Emit compact declaration header + parallel CPU `.cpp` shards for DF-RCCSD core."""
-    from generativeqc_compiler.tensor.runtime_aot import emit_runtime_aot_cpu_split
+    from generative_compiler.tensor.runtime_aot import emit_runtime_aot_cpu_split
 
     functions, shape_spec = _df_rccsd_core_aot_functions("cpu")
     return emit_runtime_aot_cpu_split(
@@ -208,7 +208,7 @@ def emit_df_rccsd_core_aot_cuda_split(
     namespace: str = "generativeqc::cc::df_rccsd_core_aot",
 ) -> tuple[str, tuple[str, ...]]:
     """Emit compact declaration header + parallel CUDA `.cu` shards for DF-RCCSD core."""
-    from generativeqc_compiler.tensor.runtime_aot import emit_runtime_aot_cuda_split
+    from generative_compiler.tensor.runtime_aot import emit_runtime_aot_cuda_split
 
     functions, shape_spec = _df_rccsd_core_aot_functions("cuda")
     return emit_runtime_aot_cuda_split(

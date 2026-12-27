@@ -7,8 +7,8 @@ CPU and CUDA consumers share one equation graph.
 
 from __future__ import annotations
 
-from generativeqc_compiler.tensor.ad_program import VJPProgram, transpose_program
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor.ad_program import VJPProgram, transpose_program
+from generative_compiler.tensor.ir import (
     Node,
     add,
     constant,
@@ -16,8 +16,8 @@ from generativeqc_compiler.tensor.ir import (
     input_tensor,
     multiply,
 )
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
 
 GFN2_AES2_RUNTIME_VERSION = "gfn2-aes2-runtime-ir-v1"
 GFN2_AES2_MULTIPOLE_KEXP = 4.0

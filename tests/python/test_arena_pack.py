@@ -3,28 +3,28 @@
 from __future__ import annotations
 
 import pytest
-from generativeqc_compiler.cc.df_equations import build_df_virtual_correction_program
-from generativeqc_compiler.cc.df_gemm import pack_df_contractions
-from generativeqc_compiler.cc.uccsd_equations import build_program as build_uccsd
-from generativeqc_compiler.common.arena_pack import (
+from generative_compiler.common.arena_pack import (
     ArenaInterval,
     _pack_chronological_best_fit,
     pack_arena_intervals,
     verify_arena_pack,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
-from generativeqc_compiler.common.program_arena import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
+from generative_compiler.common.program_arena import (
     plan_program_arena,
     verify_program_arena,
 )
-from generativeqc_compiler.common.program_storage import ProgramStoragePlan
-from generativeqc_compiler.tensor.cuda_plan import (
+from generative_compiler.common.program_storage import ProgramStoragePlan
+from generative_compiler.tensor.cuda_plan import (
     ALIGNMENT,
     TensorSchedule,
     aligned,
     plan_cuda,
 )
+from generativeqc_compiler.cc.df_equations import build_df_virtual_correction_program
+from generativeqc_compiler.cc.df_gemm import pack_df_contractions
+from generativeqc_compiler.cc.uccsd_equations import build_program as build_uccsd
 
 
 def test_offline_pack_eliminates_chronological_fragmentation() -> None:

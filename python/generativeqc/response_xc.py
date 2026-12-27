@@ -12,7 +12,7 @@ from hashlib import sha256
 from time import perf_counter
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.arrays import immutable
 from generativeqc_compiler.dft import ExplicitGrid, MolecularGrid
 from generativeqc_compiler.dft.features import spin_densities
 from generativeqc_compiler.dft.grid import GridTile, checked_int

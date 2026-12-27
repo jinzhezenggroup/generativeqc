@@ -9,7 +9,8 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from types import MappingProxyType
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.integral.expr import Expr, Graph, ScalarDomain
 
 SCHEMA = "generativeqc.xc-expression.v2"

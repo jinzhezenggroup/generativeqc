@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc import _stationary_rsh_cpu as runtime
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.integral.derivative_aot_registry import (
     AOT_ANGULAR_DOMAIN,
     component_groups,

@@ -14,8 +14,9 @@ from fractions import Fraction
 from types import MappingProxyType
 from typing import ClassVar
 
-from generativeqc_compiler.common.exact import require_fraction
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.exact import require_fraction
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.xc._generated_libxc_methods import (
     LIBXC_METHODS,
 )

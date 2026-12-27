@@ -13,14 +13,13 @@ from dataclasses import asdict, replace
 from time import perf_counter
 
 import numpy as np
-
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.program_storage import (
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.program_storage import (
     CallDonationBinding,
     ProgramStoragePlan,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.resources import (
     MAX_BYTES,
     ResourceBudget,
     ResourceCandidate,
@@ -30,6 +29,7 @@ from generativeqc_compiler.common.resources import (
     byte_product,
     plan_resources,
 )
+
 from generativeqc_compiler.dft import (
     DensitySource,
     ExplicitGrid,

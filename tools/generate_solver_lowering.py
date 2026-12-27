@@ -5,10 +5,19 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "python"))
 
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.solver_lowering import ordinary_eigh_header
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.solver_lowering import ordinary_eigh_header
+
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
 
 
 def main() -> None:
@@ -46,7 +55,9 @@ def main() -> None:
         "python/generativeqc_compiler/common/lowering_contract.py",
         "python/generativeqc_compiler/common/precision.py",
     )
-    identity = canonical_hash({path: (ROOT / path).read_text() for path in sources})
+    identity = canonical_hash(
+        {path: resolve_compiler_source(ROOT, path).read_text() for path in sources}
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(ordinary_eigh_header(identity))
 

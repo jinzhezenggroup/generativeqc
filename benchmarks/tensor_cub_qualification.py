@@ -30,16 +30,16 @@ try:
     from benchmarks._support import environment_metadata, raw_output_path, write_result
 except ModuleNotFoundError:
     from _support import environment_metadata, raw_output_path, write_result
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import (
     canonical_hash,
     file_hash,
     new_evidence,
     outcome,
     write_evidence,
 )
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -47,8 +47,8 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     reduce_sum,
 )
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
-from generativeqc_compiler.tensor.cuda_tune import tune_cuda
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generative_compiler.tensor.cuda_tune import tune_cuda
 
 from tools.tensor_reduction_qualification import qualification_reduction_plan
 

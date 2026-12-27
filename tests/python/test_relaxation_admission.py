@@ -9,8 +9,8 @@ from typing import NoReturn
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.integral.first_gradient_execute import first_gradient_storage
 
 from tools.generativeqc_hessian import first_order_cuda, hvp

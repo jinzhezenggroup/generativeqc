@@ -243,8 +243,8 @@ def test_full_hessian_default_block_size_adapts_to_coordinate_count(
 def test_cuda_relaxation_budget_rejects_before_response_work(
     h2_state: typing.Any, monkeypatch: typing.Any
 ) -> None:
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
 
     from tools.generativeqc_hessian import block
 

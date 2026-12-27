@@ -45,7 +45,7 @@ EMISSION_IMPORTS = {
     "shell_spec",
     "signature",
     "typing",
-    "generativeqc_compiler.common.cuda_target",
+    "generative_compiler.common.cuda_target",
 }
 EXCHANGE_QUEUE_IMPORTS = {"__future__", "collections.abc", "typing"}
 COMPONENT_QUEUE_IMPORTS = {"__future__"}

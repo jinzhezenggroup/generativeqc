@@ -12,13 +12,7 @@ from __future__ import annotations
 from fractions import Fraction
 from functools import cache
 
-from generativeqc_compiler.method.stationary_df_second import (
-    fitted_coulomb_energy,
-    fitted_exchange_energy,
-    solve_fitted_charge,
-    symmetric_fitted_fock,
-)
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,
@@ -31,7 +25,14 @@ from generativeqc_compiler.tensor import (
     reduce_sum,
     transpose,
 )
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.optimize import prepare_for_backend
+
+from generativeqc_compiler.method.stationary_df_second import (
+    fitted_coulomb_energy,
+    fitted_exchange_energy,
+    solve_fitted_charge,
+    symmetric_fitted_fock,
+)
 
 
 @cache

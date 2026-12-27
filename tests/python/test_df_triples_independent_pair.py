@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
 from generativeqc_compiler.cc.occupied_triples import moment_program
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
 
 from tools.generate_df_occupied_triples import _gemm, header, native_execution_header
 

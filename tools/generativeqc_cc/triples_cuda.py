@@ -103,8 +103,8 @@ class CudaTriplesTiles:
     def __init__(
         self, config: typing.Any, compiler: typing.Any, cache: typing.Any
     ) -> None:
-        from generativeqc_compiler.tensor.cuda_plan import plan_cuda
-        from generativeqc_compiler.tensor.cuda_resident import (
+        from generative_compiler.tensor.cuda_plan import plan_cuda
+        from generative_compiler.tensor.cuda_resident import (
             PreparedResident,
             compile_resident,
         )

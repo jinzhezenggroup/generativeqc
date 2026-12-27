@@ -9,14 +9,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.tensor.cpu import (
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.tensor.cpu import (
     NativeTensorProgram,
     describe_cpu_compilation,
 )
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
-from generativeqc_compiler.tensor.program import Program
+from generative_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.program import Program
+from generativeqc.experimental import array_api as xp
 
 
 def native(program: Program, cache: Path, **options: object) -> NativeTensorProgram:
@@ -212,7 +212,7 @@ def test_failed_compile_recovery_and_closed_owner(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc_compiler.common.compiler_process import CompileResult
+    from generative_compiler.common.compiler_process import CompileResult
 
     mask, values = np.asarray([True, False]), np.asarray([1.0, 2.0])
     compiled = xp.compile(

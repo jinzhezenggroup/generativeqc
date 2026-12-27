@@ -7,8 +7,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
-from generativeqc_compiler.common.compiler_process import run_compiler
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.compiler_process import run_compiler
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.xc import bulk_aot, bulk_aot_closure, bulk_aot_store
 from generativeqc_compiler.xc.libxc_bulk import BULK_SEMANTICS, build_bulk_program
 from test_bulk_aot_closure import compile_controlled

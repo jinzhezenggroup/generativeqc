@@ -10,6 +10,30 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.tensor.cuda_gemm import gemm_contract
+from generative_compiler.tensor.native_dynamic import (
+    REPRESENTATIVE,
+    add_cross_size_arena_argument,
+    cpu_linalg_include_guard,
+    cross_size_arena_candidate,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_contraction_query as contraction_query,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cpu_function as _cpu_function,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_cuda_program as _cuda_program,
+)
+from generative_compiler.tensor.native_dynamic import (
+    emit_required_function as _required_function,
+)
+from generative_compiler.tensor.native_dynamic import (
+    label_dims as _label_dims,
+)
+from generative_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
 from generativeqc_compiler.cc.df_source import (
     BLOCK_FACTORS,
     FACTOR_NAMES,
@@ -23,29 +47,6 @@ from generativeqc_compiler.mp2.equations import (
     df_energy_program,
     df_energy_response_program,
 )
-from generativeqc_compiler.tensor.cuda_gemm import gemm_contract
-from generativeqc_compiler.tensor.native_dynamic import (
-    REPRESENTATIVE,
-    add_cross_size_arena_argument,
-    cpu_linalg_include_guard,
-    cross_size_arena_candidate,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_contraction_query as contraction_query,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cpu_function as _cpu_function,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_cuda_program as _cuda_program,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    emit_required_function as _required_function,
-)
-from generativeqc_compiler.tensor.native_dynamic import (
-    label_dims as _label_dims,
-)
-from generativeqc_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
 
 RESPONSE_INPUTS = (
     *PHYSICAL_FACTORS,

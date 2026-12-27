@@ -11,7 +11,7 @@ from generativeqc.experimental import array_api as xp
 
 @pytest.fixture
 def forbid_reference(monkeypatch: pytest.MonkeyPatch) -> None:
-    from generativeqc_compiler.tensor import autodiff, interpreter
+    from generative_compiler.tensor import autodiff, interpreter
 
     def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("native Array API delegated to a reference oracle")
@@ -170,7 +170,7 @@ def test_scientific_rhf_density_gradient_is_fock(
 def test_scientific_domains_and_budgets_fail_before_toolchain(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.common import cpp_adapter
+    from generative_compiler.common import cpp_adapter
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("invalid semantic/resource request reached toolchain")
@@ -216,7 +216,7 @@ def test_transform_validation_and_no_implicit_dtype_promotion(tmp_path: Path) ->
 def test_recompiling_preserves_requested_backend_budget_and_independent_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.common import cpp_adapter
+    from generative_compiler.common import cpp_adapter
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("over-budget recompiled function reached toolchain")

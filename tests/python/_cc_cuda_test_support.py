@@ -3,9 +3,9 @@
 import os
 
 import pytest
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc.profiles import find_nvcc
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 
 
 def response_gradient_compiler() -> CudaCompilerAdapter:

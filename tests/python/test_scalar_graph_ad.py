@@ -2,17 +2,17 @@
 
 import numpy as np
 import pytest
-from generativeqc_compiler.method.scalar_graph_ad import polynomial_partial
-from generativeqc_compiler.tensor import execute
-from generativeqc_compiler.tensor.ir import (
+from generative_compiler.tensor import execute
+from generative_compiler.tensor.ir import (
     constant,
     divide,
     input_tensor,
     multiply,
     sqrt,
 )
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
+from generativeqc_compiler.method.scalar_graph_ad import polynomial_partial
 
 
 @pytest.mark.parametrize("coefficient", ("1/3", "2/3", "-7/3"))

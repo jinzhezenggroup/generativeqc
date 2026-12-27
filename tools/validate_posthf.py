@@ -29,11 +29,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "python")]
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc.profiles import probe_device
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import (
     block_error,
     canonical_hash,
     file_hash,
@@ -41,7 +41,8 @@ from generativeqc_compiler.common.evidence import (
     outcome,
     validate_evidence,
 )
-from generativeqc_compiler.common.provenance import find_nvcc
+from generative_compiler.common.provenance import find_nvcc
+from generativeqc.profiles import probe_device
 
 from tools.generativeqc_posthf.conventions import MOBlock
 from tools.generativeqc_posthf.cuda import compile_cuda

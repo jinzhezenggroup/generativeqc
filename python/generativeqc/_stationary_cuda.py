@@ -23,22 +23,24 @@ from time import perf_counter
 from types import MappingProxyType
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import CudaTargetInfo
-from generativeqc_compiler.common.execution import CompiledExecutionIdentity
-from generativeqc_compiler.common.native_call import checked_native_call
-from generativeqc_compiler.common.prepared_execution import (
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import CudaTargetInfo
+from generative_compiler.common.execution import CompiledExecutionIdentity
+from generative_compiler.common.native_call import checked_native_call
+from generative_compiler.common.prepared_execution import (
     PreparedArtifactBinding,
     PreparedExecutionLease,
     PreparedExecutionMismatch,
     PreparedExecutionRequest,
 )
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
-from generativeqc_compiler.common.runtime_domain import (
+from generative_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.runtime_domain import (
     RuntimeTaskDomain,
     RuntimeTaskPage,
 )
+from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+from generative_compiler.tensor.cuda_plan import plan_cuda
 from generativeqc_compiler.dft._generated_native_semilocal import (
     SEMILOCAL_FAMILY_BY_CODE,
     SEMILOCAL_FAMILY_CODES,
@@ -84,8 +86,6 @@ from generativeqc_compiler.method.stationary_resources import (
     stationary_cuda_requires_native_integrals,
     stationary_native_pair_reserve,
 )
-from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
 from generativeqc_compiler.xc._generated_split_hybrids import SPLIT_HYBRIDS
 
 from ._dft_gradient import (

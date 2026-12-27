@@ -14,6 +14,13 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import (
+    Program,
+    add,
+    execute,
+    linearize,
+    transpose_program,
+)
 from generativeqc_compiler.cc.triples import triples_energy
 from generativeqc_compiler.cc.uccsd_layout import UCCSDLayout
 from generativeqc_compiler.cc.uccsd_triples import (
@@ -22,13 +29,6 @@ from generativeqc_compiler.cc.uccsd_triples import (
     build_tile_program,
     channel_possible,
     channel_shape,
-)
-from generativeqc_compiler.tensor import (
-    Program,
-    add,
-    execute,
-    linearize,
-    transpose_program,
 )
 from test_uccsd_equations import (
     _amplitudes,
@@ -324,8 +324,8 @@ def test_invalid_tile_admission(shape: tuple) -> None:
 def test_real_cuda_tile_matches_independent_channel(
     channel: str, tmp_path: Path
 ) -> None:
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
 
     from tools.generativeqc_cc.native_tensor_cuda import CudaCCTensorExecutor
 

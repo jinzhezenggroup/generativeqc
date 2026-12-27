@@ -15,7 +15,7 @@ from .expr import (
 )
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.common.cpu_target import CpuTargetInfo
+    from generative_compiler.common.cpu_target import CpuTargetInfo
 
 
 class CpuLanePacking(str, Enum):

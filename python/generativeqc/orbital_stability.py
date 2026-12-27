@@ -40,7 +40,7 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.arrays import immutable
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.dft.features import density_features
 from generativeqc_compiler.xc.spec import UnsupportedXC

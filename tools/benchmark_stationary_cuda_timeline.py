@@ -20,21 +20,22 @@ from pathlib import Path
 from time import perf_counter
 from types import MappingProxyType
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.provenance import atomic_json
 from generativeqc import Calculator, GridSpec, KsOptions
 from generativeqc._dft_gradient import StationaryKsState
 from generativeqc._stationary_cuda import (
     PreparedStationaryCudaExecution,
     complete_rks_cuda_gradient_diagnostic,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.provenance import atomic_json
 from generativeqc_compiler.dft import NativeAO
 
 from benchmarks.dft_force_components import normalize_force_work
 
 if typing.TYPE_CHECKING:
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
 SYSTEMS = {
     "h2": [

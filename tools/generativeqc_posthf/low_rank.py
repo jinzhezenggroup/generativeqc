@@ -14,10 +14,10 @@ import typing
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc.profiles import canonical_hash
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.resources import (
     ResourceBudget,
     ResourceCandidate,
     ResourceEstimate,
@@ -26,6 +26,7 @@ from generativeqc_compiler.common.resources import (
     byte_product,
     plan_resources,
 )
+from generativeqc.profiles import canonical_hash
 
 
 @dataclass(frozen=True)

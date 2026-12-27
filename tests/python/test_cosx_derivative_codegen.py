@@ -8,6 +8,7 @@ import typing
 from pathlib import Path
 
 import numpy as np
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.cosx_derivative_runtime import (
     build_cosx_bidirectional_update_program,
     build_cosx_esp_derivative_update_program,
@@ -19,10 +20,9 @@ from generativeqc_compiler.method.cosx_derivative_runtime import (
     build_cosx_scale_program,
     build_cosx_symmetric_projection_update_program,
 )
-from generativeqc_compiler.tensor import execute
 
 if typing.TYPE_CHECKING:
-    from generativeqc_compiler.tensor.program import Program
+    from generative_compiler.tensor.program import Program
 
 ROOT = Path(__file__).resolve().parents[2]
 

@@ -9,9 +9,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -23,9 +24,9 @@ from generativeqc_compiler.tensor import (
     reduce_sum,
     scatter_add,
 )
-from generativeqc_compiler.tensor.cuda_execute import compile_cuda
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
-from generativeqc_compiler.tensor.cuda_resident import compile_resident
+from generative_compiler.tensor.cuda_execute import compile_cuda
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generative_compiler.tensor.cuda_resident import compile_resident
 
 from tools.tensor_reduction_qualification import qualification_reduction_plan
 

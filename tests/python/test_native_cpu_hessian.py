@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import Atom, Calculator, GridSpec, KsOptions
 from generativeqc._native_cpu_hessian import (
     execute_batch,
@@ -16,7 +17,6 @@ from generativeqc._native_cpu_hessian import (
     preflight,
 )
 from generativeqc.response_solver import GMRESOptions
-from generativeqc_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.method import resolve_method
 from test_integral_autodiff_second import require_native_library  # noqa: F401
 

@@ -10,15 +10,15 @@ import os
 import typing
 from dataclasses import asdict
 
+from generative_compiler.common.resources import (
+    ResourceCandidate,
+    ResourceEstimate,
+    checked_bytes,
+)
 from generativeqc.resources_df import (
     density_fitting_diis_bytes,
     density_fitting_source_bytes,
     density_fitting_tile_plan,
-)
-from generativeqc_compiler.common.resources import (
-    ResourceCandidate,
-    ResourceEstimate,
-    checked_bytes,
 )
 
 

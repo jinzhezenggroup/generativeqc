@@ -21,14 +21,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc.profiles import atomic_json, canonical_hash, file_hash
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.evidence import (
     block_error,
     new_evidence,
     outcome,
     validate_evidence,
 )
+from generativeqc.profiles import atomic_json, canonical_hash, file_hash
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.dft.fixtures import basis_arguments
 from generativeqc_compiler.xc import FixedDensityXC, functional

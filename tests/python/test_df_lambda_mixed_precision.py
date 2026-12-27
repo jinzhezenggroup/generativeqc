@@ -6,6 +6,7 @@ import typing
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
 from generativeqc_compiler.cc.df_lambda_reduction import (
     build_df_lambda_reduction_programs,
@@ -15,7 +16,6 @@ from generativeqc_compiler.cc.df_mixed_precision import (
     lambda_auxiliary_warmup_program,
     resolve_warmup_precision_schedule,
 )
-from generativeqc_compiler.tensor import execute
 from test_df_cc_lambda import case, run
 from test_df_cc_lambda import probe as _native_probe
 from test_df_cc_native_solver import _case

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.geometry import (
     GFN1_CUTOFF_BOHR,
     GFN1_HALOGEN_VERSION,
@@ -23,7 +24,6 @@ from generativeqc_compiler.geometry._gfn1_data import (
     GFN1_MINIMUM_DISTANCE_SQUARED_BOHR2,
     GFN1_PARAMETER_JSON_SHA256,
 )
-from generativeqc_compiler.tensor import execute
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -334,9 +334,9 @@ def test_changed_coordinates_crossing_cutoff_require_rebuilt_topology() -> None:
 
 
 def test_gfn1_primal_and_generated_vjps_lower_through_shared_cuda_tensorir() -> None:
-    from generativeqc_compiler.common.cuda_target import CUDA_TARGETS
-    from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+    from generative_compiler.common.cuda_target import CUDA_TARGETS
+    from generative_compiler.tensor.cuda_emit import emit_cuda
+    from generative_compiler.tensor.cuda_plan import plan_cuda
 
     geometry = gfn1_geometry((1, 6, 8))
     coordinates = np.array(

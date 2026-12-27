@@ -12,6 +12,7 @@ import pytest
 if TYPE_CHECKING:
     from pathlib import Path
 
+from tools._compiler_source import resolve_compiler_source
 from tools.check_default_promotion_inventory import (
     DEFAULT_INVENTORY,
     ROOT,
@@ -33,7 +34,7 @@ def _copy_audited_sources(payload: dict, destination_root: Path) -> None:
     for entry in payload["entries"]:
         sources.update(entry["sources"])
     for relative in sorted(sources):
-        source = ROOT / relative
+        source = resolve_compiler_source(ROOT, relative)
         destination = destination_root / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
@@ -486,7 +487,9 @@ def test_fixture_copies_registered_sources_outside_the_audited_scope(
     _copy_audited_sources(payload, tmp_path)
     for entry in payload["entries"]:
         for relative in entry["sources"]:
-            assert (tmp_path / relative).read_bytes() == (ROOT / relative).read_bytes()
+            assert (tmp_path / relative).read_bytes() == resolve_compiler_source(
+                ROOT, relative
+            ).read_bytes()
     assert not validate_inventory(payload, root=tmp_path)
 
 

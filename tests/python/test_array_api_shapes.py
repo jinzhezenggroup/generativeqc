@@ -6,9 +6,9 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
+from generative_compiler.array_api import namespace
 from generativeqc.experimental import array_api as xp
 from generativeqc.extensions import tensor
-from generativeqc_compiler.array_api import namespace
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -375,7 +375,7 @@ def test_tile_jvp_vjp_against_numpy_finite_differences(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     if backend == "cpu":
-        from generativeqc_compiler.tensor import autodiff, interpreter
+        from generative_compiler.tensor import autodiff, interpreter
 
         def forbidden(*args: object, **kwargs: object) -> None:
             raise AssertionError("native tile used reference execution or AD")

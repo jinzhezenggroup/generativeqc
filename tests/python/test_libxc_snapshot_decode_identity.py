@@ -5,6 +5,7 @@ from types import MethodType, SimpleNamespace
 
 import numpy as np
 import pytest
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc._dft_gradient import scf_regularization_identity
 from generativeqc._ks_snapshot import NativeKsSnapshot
 from generativeqc.ks import (
@@ -15,7 +16,6 @@ from generativeqc.ks import (
     resolve_ks_options,
     scf_domain_for_method,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft._generated_native_semilocal import SCF_DOMAIN_BY_VERSION
 from generativeqc_compiler.dft.ao import NativeAO
 from generativeqc_compiler.dft.grid import ExplicitGrid, GridSpec

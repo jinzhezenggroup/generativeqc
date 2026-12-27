@@ -11,14 +11,15 @@ from __future__ import annotations
 import typing
 from dataclasses import replace
 
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.resources import (
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.resources import (
     ResourceBudget,
     ResourceSession,
     plan_resources,
 )
+from generative_compiler.tensor.resources import tensor_resource_choices
 from generativeqc_compiler.method import ImplicitVJPPlan
-from generativeqc_compiler.tensor.resources import tensor_resource_choices
 
 from .implicit import BoundImplicitState, ResponseGMRES
 

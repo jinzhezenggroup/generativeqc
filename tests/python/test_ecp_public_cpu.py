@@ -385,9 +385,9 @@ def test_cpu_force_budget_rejects_before_snapshot_export(
 def check_spd_arbitrary_ordered_weights_against_libcint_energy_differences(
     representation: str,
 ) -> None:
+    from generative_compiler.common.cpp_adapter import CppCompilerAdapter
     from generativeqc._stationary_cpu_components import ComponentPrimitiveExecutor
     from generativeqc._stationary_cpu_streaming import CompiledComponentExecutor
-    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 
     atoms, record, mol = fixture(representation=representation, d_shell=True)
     direction = np.array([[0.17, -0.11, 0.29], [-0.23, 0.31, -0.07]])

@@ -15,12 +15,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
+from generative_compiler.tensor.cuda_affine import emit_affine_cuda
+from generative_compiler.tensor.ir import constant, input_tensor, slice_tensor
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 from generativeqc_compiler.method.ks_cpks import build_ks_cpks_maps
-from generativeqc_compiler.tensor import execute
-from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda
-from generativeqc_compiler.tensor.ir import constant, input_tensor, slice_tensor
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 
 def _symmetric(matrix: np.ndarray) -> np.ndarray:

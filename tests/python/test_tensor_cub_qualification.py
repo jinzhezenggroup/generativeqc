@@ -6,7 +6,7 @@ import tarfile
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.common.evidence import (
+from generative_compiler.common.evidence import (
     canonical_hash,
     file_hash,
     validate_evidence,
@@ -84,8 +84,8 @@ def test_cub_candidate_reads_prepared_lowering_diagnostics() -> None:
 def test_runner_reaches_qualification_with_prepared_provider_neutral_plan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.tensor import cuda_execute
-    from generativeqc_compiler.tensor.cuda_search import plan_schedule_search
+    from generative_compiler.tensor import cuda_execute
+    from generative_compiler.tensor.cuda_search import plan_schedule_search
 
     import benchmarks.tensor_cub_qualification as runner
 

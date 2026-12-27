@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.integral.df_second import emit_df_second
 from generativeqc_compiler.integral.factorized_matrix import emit_factorized_matrix_cpu
 from generativeqc_compiler.integral.factorized_multi_right import (

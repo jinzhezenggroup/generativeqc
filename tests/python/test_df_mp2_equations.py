@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.mp2.equations import (
     df_energy_program,
     df_energy_response_program,
 )
-from generativeqc_compiler.tensor import execute
 
 
 def ordered_energy(inputs: dict[str, np.ndarray]) -> tuple[float, float]:

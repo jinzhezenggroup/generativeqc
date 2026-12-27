@@ -10,12 +10,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.lowering_selection import select_lowering_binding
-from generativeqc_compiler.common.provenance import find_nvcc
-from generativeqc_compiler.common.specialization import TargetCapabilities
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.lowering_selection import select_lowering_binding
+from generative_compiler.common.provenance import find_nvcc
+from generative_compiler.common.specialization import TargetCapabilities
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     PrecisionDirective,
@@ -26,15 +26,15 @@ from generativeqc_compiler.tensor import (
     lower_precision,
     reduce_sum,
 )
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-from generativeqc_compiler.tensor.cuda_plan import TensorPlan, TensorSchedule, plan_cuda
-from generativeqc_compiler.tensor.cuda_providers import (
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+from generative_compiler.tensor.cuda_plan import TensorPlan, TensorSchedule, plan_cuda
+from generative_compiler.tensor.cuda_providers import (
     bind_reduction_lowering,
     reduction_provider_candidates,
     tensor_lowering_diagnostics,
 )
-from generativeqc_compiler.tensor.cuda_search import execution_key
+from generative_compiler.tensor.cuda_search import execution_key
 
 from tools.tensor_reduction_qualification import qualification_reduction_plan
 

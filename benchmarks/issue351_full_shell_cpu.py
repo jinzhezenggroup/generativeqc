@@ -17,8 +17,8 @@ import typing
 from pathlib import Path
 
 import numpy as np
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc import Primitive, Shell
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 from generativeqc_compiler.integral.first_derivatives_execute import (
     FirstDerivativeShellEvaluator,
     compile_first_derivative_shell,

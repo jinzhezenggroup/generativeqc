@@ -17,7 +17,9 @@ import typing
 from dataclasses import asdict, dataclass, field
 from types import MappingProxyType
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.evidence import canonical_hash
 from generativeqc.response_problem import ResponseCompatibilityError
 from generativeqc.response_solver import _vector_norm
 from generativeqc_compiler.cc.gradient_equations import (
@@ -27,7 +29,6 @@ from generativeqc_compiler.cc.gradient_equations import (
     build_hamiltonian_programs,
 )
 from generativeqc_compiler.cc.lambda_equations import PARAMETERS
-from generativeqc_compiler.common.evidence import canonical_hash
 
 from tools.generativeqc_posthf import MOBlock
 from tools.generativeqc_posthf.export import export_rhf

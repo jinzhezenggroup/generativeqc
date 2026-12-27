@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.compiler_cache import run_cached_compiler
+from generative_compiler.common.compiler_cache import run_cached_compiler
 from generativeqc_compiler.integral.df_derivatives_cuda import emit_df_derivatives_cuda
 from generativeqc_compiler.integral.df_policy import emit_df_policy_cuda
 

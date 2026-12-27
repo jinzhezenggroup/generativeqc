@@ -9,7 +9,8 @@ scientific expression independently.
 import typing
 from fractions import Fraction
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.integral.expr import (
     AlgebraForm,
     PowerLowering,

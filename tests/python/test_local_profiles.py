@@ -10,10 +10,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import profiles
 from generativeqc.autotune import endpoint_gate, rank_hotspots, read_xyz
 from generativeqc.ks import KsOptions, profiled_ks_options, resolve_ks_options
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.dft.xc_schedule import (
     HOST_UNFUSED,
     GridXcScientificIdentity,

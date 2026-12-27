@@ -71,12 +71,12 @@ assert not any(name.split(".")[0] in {"numpy", "generativeqc", "pyscf", "torch",
 def test_nonlocal_pair_generation_is_standalone_and_deterministic(
     tmp_path: Path,
 ) -> None:
+    from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
     from generativeqc_compiler.method.nonlocal_pair import (
         PAIR_INPUT_ORDER,
         PAIR_OUTPUT_ORDER,
         build_nonlocal_pair_program,
     )
-    from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
     first = _generate(tmp_path / "first.hpp", hash_seed=1)
     second_directory = tmp_path / "other-cwd"
@@ -133,9 +133,9 @@ def test_nonlocal_pair_generation_is_standalone_and_deterministic(
 def test_nonlocal_pair_roots_are_live_and_demand_specific(
     variant: str, preconditioned: bool, features: bool, geometry: bool
 ) -> None:
+    from generative_compiler.tensor.program import node_hashes
+    from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
     from generativeqc_compiler.method.nonlocal_pair import build_nonlocal_pair_program
-    from generativeqc_compiler.tensor.program import node_hashes
-    from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
     program = build_nonlocal_pair_program(
         variant, preconditioned=preconditioned, features=features, geometry=geometry
@@ -383,8 +383,8 @@ def _evaluate_denominator(
 def test_rational_derivatives_preserve_energy_and_reduce_divisions(
     geometry: bool,
 ) -> None:
+    from generative_compiler.tensor.program import node_hashes
     from generativeqc_compiler.method.nonlocal_pair import build_nonlocal_pair_program
-    from generativeqc_compiler.tensor.program import node_hashes
 
     ordered = build_nonlocal_pair_program("vv10", geometry=geometry)
     shared = build_nonlocal_pair_program(
@@ -405,8 +405,8 @@ def test_rational_derivatives_preserve_energy_and_reduce_divisions(
 
 @pytest.mark.parametrize("geometry", [False, True])
 def test_unit_reciprocal_energy_has_distinct_identity(geometry: bool) -> None:
+    from generative_compiler.tensor.program import node_hashes
     from generativeqc_compiler.method.nonlocal_pair import build_nonlocal_pair_program
-    from generativeqc_compiler.tensor.program import node_hashes
 
     previous = build_nonlocal_pair_program(
         "vv10", geometry=geometry, rational_derivatives=True

@@ -7,12 +7,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method.gfn2_scc_free_energy_runtime import (
     build_gfn2_component_energy_accumulate_program,
     build_gfn2_scc_free_energy_program,
     build_gfn2_scc_internal_energy_program,
 )
-from generativeqc_compiler.tensor import execute
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / "src/xtb/native"

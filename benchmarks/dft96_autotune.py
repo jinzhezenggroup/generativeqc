@@ -51,11 +51,11 @@ def reference_gate(reference: dict) -> dict:
 
 def worker(workload: dict, configuration: dict, control: socket.socket) -> None:
     """Keep one native owner alive, freezing density before any timed request."""
+    from generative_compiler.common.resources import ResourceBudget
     from generativeqc._dft_autotune import execution_record
     from generativeqc.calculator import Calculator
     from generativeqc.ks import GridSpec, KsOptions
     from generativeqc.profiles import compatibility_identity, probe_device
-    from generativeqc_compiler.common.resources import ResourceBudget
 
     stream = control.makefile("rw")
     calculator = Calculator(

@@ -8,9 +8,24 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.compiler_cache import (
+from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,
+)
+from generative_compiler.tensor import (
+    Index,
+    IndexSpace,
+    Program,
+    TensorSpec,
+    input_tensor,
+    transpose_program,
+)
+from generative_compiler.tensor.robust_density_fit import robust_fitted_operator
+from generative_compiler.tensor.runtime_aot import (
+    RuntimeAotFunction,
+    RuntimeShapeSpec,
+    emit_runtime_aot_cpu,
+    prepare_runtime_program,
 )
 from generativeqc_compiler.mp2.f12_molecular_pair import (
     emit_molecular_pair_aot_cpu,
@@ -27,21 +42,6 @@ from generativeqc_compiler.mp2.f12_pairs import (
 from generativeqc_compiler.mp2.f12_unrestricted import (
     emit_same_spin_pair_aot_cpu,
     emit_same_spin_pair_aot_cuda,
-)
-from generativeqc_compiler.tensor import (
-    Index,
-    IndexSpace,
-    Program,
-    TensorSpec,
-    input_tensor,
-    transpose_program,
-)
-from generativeqc_compiler.tensor.robust_density_fit import robust_fitted_operator
-from generativeqc_compiler.tensor.runtime_aot import (
-    RuntimeAotFunction,
-    RuntimeShapeSpec,
-    emit_runtime_aot_cpu,
-    prepare_runtime_program,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -980,8 +980,8 @@ def test_same_spin_ordinary_force_and_opposite_spin_bounds_aot_cpu(
     tmp_path: Path,
 ) -> None:
     """Verify full same-spin force parity (ordinary + F12) and opposite-spin dim guards."""
+    from generative_compiler.tensor.interpreter import execute
     from generativeqc_compiler.mp2.f12_unrestricted_force import polarized_pair_forces
-    from generativeqc_compiler.tensor.interpreter import execute
 
     (tmp_path / "same_spin_aot.hpp").write_text(
         emit_same_spin_pair_aot_cpu(with_df=False)

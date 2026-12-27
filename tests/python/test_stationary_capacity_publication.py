@@ -18,9 +18,9 @@ if TYPE_CHECKING:
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import _stationary_cuda as runtime
 from generativeqc._ks_snapshot import _integral_source_resources
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.method import MethodSpec, resolve_method
 
 

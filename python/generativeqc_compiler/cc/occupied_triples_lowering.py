@@ -7,31 +7,31 @@ runtime strides are validated separately by the shared native tensor executor.
 
 from __future__ import annotations
 
-from generativeqc_compiler.common.backend import TargetInfo
-from generativeqc_compiler.common.lowering_contract import (
+from generative_compiler.common.backend import TargetInfo
+from generative_compiler.common.lowering_contract import (
     CandidateExecution,
     LoweringConstraints,
     LoweringPrecision,
     OperandLayout,
 )
-from generativeqc_compiler.common.lowering_provider import (
+from generative_compiler.common.lowering_provider import (
     LoweringCandidate,
     LoweringRequest,
     ProviderDescriptor,
 )
-from generativeqc_compiler.common.native_lowering import native_lowering_portfolio
-from generativeqc_compiler.common.precision import (
+from generative_compiler.common.native_lowering import native_lowering_portfolio
+from generative_compiler.common.precision import (
     CastBoundary,
     ExecutionPrecisionSchedule,
     PrecisionDirective,
 )
-from generativeqc_compiler.common.schedule import ScheduleTopology
-from generativeqc_compiler.common.specialization import (
+from generative_compiler.common.schedule import ScheduleTopology
+from generative_compiler.common.specialization import (
     CompilationIdentity,
     TargetCapabilities,
 )
-from generativeqc_compiler.tensor import Program
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
+from generative_compiler.tensor import Program
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
 
 from .occupied_triples import DF_TRIPLES_W_FP32_QUALIFICATION, moment_program
 

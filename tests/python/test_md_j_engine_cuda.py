@@ -35,7 +35,7 @@ REFERENCE_SCHEDULE = "md-j-reference/"
 @pytest.fixture(scope="module", autouse=True)
 def _cached_resident_bridge() -> None:
     """The inherited bridge must never silently compile without its cache."""
-    from generativeqc_compiler.common.compiler_cache import resolve_compiler_cache
+    from generative_compiler.common.compiler_cache import resolve_compiler_cache
 
     resolve_compiler_cache(timeout=15)
 

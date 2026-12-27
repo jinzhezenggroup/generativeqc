@@ -10,7 +10,7 @@ diagnostic APIs live in their dedicated submodules (for example
 ``generativeqc.orbital_stability``, and ``generativeqc.progressive_controller``).
 """
 
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     ResourceAllocationError,
     ResourceBudget,
 )

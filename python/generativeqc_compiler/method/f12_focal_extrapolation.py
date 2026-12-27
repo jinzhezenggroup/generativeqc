@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from ..tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -26,7 +26,7 @@ from ..tensor import (
     einsum,
     input_tensor,
 )
-from ..tensor.runtime_aot import (
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,

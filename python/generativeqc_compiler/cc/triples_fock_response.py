@@ -16,7 +16,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -41,7 +41,7 @@ from .triples_tiles import (
 )
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.tensor.ir import Node
+    from generative_compiler.tensor.ir import Node
 
 
 def build_runtime_triples_resolvent_program(

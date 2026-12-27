@@ -6,14 +6,14 @@ from typing import Any
 import array_api_strict as strict
 import numpy as np
 import pytest
+from generative_compiler.array_api import SymbolicArray, input_array
+from generative_compiler.array_api import namespace as ns
+from generative_compiler.tensor import autodiff, ir
+from generative_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.optimize import optimize
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import Index, IndexSpace, Symmetry, TensorSpec
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.array_api import SymbolicArray, input_array
-from generativeqc_compiler.array_api import namespace as ns
-from generativeqc_compiler.tensor import autodiff, ir
-from generativeqc_compiler.tensor.interpreter import execute
-from generativeqc_compiler.tensor.optimize import optimize
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import Index, IndexSpace, Symmetry, TensorSpec
 
 
 def symbolic(name: str, shape: tuple, dtype: str = "float64") -> SymbolicArray:
@@ -322,7 +322,7 @@ def test_tie_branch_is_only_an_opt_in_convention(name: str) -> None:
 def test_native_fp64_forward_jvp_vjp_without_reference(
     name: str, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.tensor import interpreter
+    from generative_compiler.tensor import interpreter
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("native extrema used the reference interpreter")
@@ -360,8 +360,8 @@ def test_native_fp64_forward_jvp_vjp_without_reference(
 
 @pytest.mark.parametrize("name", ("minimum", "maximum"))
 def test_unqualified_capabilities_and_backend_admission(name: str) -> None:
-    from generativeqc_compiler.tensor.cpu import describe_cpu_compilation
-    from generativeqc_compiler.tensor.optimize import prepare_for_backend
+    from generative_compiler.tensor.cpu import describe_cpu_compilation
+    from generative_compiler.tensor.optimize import prepare_for_backend
 
     matrix = xp.capabilities()["operation_matrix"][name]
     assert (

@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import Calculator, GridSpec, KsOptions
 from generativeqc.response_solver import GMRESOptions
-from generativeqc_compiler.common.resources import ResourceBudget
 
 if TYPE_CHECKING:
     from collections.abc import Callable

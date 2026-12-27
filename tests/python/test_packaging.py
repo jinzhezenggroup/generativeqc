@@ -300,6 +300,7 @@ def test_package_installs_cuda_runtime_wrapper() -> None:
 def _compiler_wheel_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Materialize only the declared wheel inventory, without checkout fallback."""
     tomllib = pytest.importorskip("tomllib")
+    from generative_compiler.common import paths as gc_paths
     from generativeqc_compiler.common import paths
 
     root = Path(__file__).resolve().parents[2]
@@ -316,6 +317,7 @@ def _compiler_wheel_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         else:
             shutil.copyfile(root / source, target)
     monkeypatch.setattr(paths, "PACKAGE", package)
+    monkeypatch.setattr(gc_paths, "asset_path", paths.asset_path)
     return package / "assets"
 
 
@@ -323,8 +325,8 @@ def test_wheel_compiler_templates_include_local_dependencies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Exercise JIT source preparation using only the declared wheel payload."""
+    from generative_compiler.tensor.cuda_execute import tensor_source_identity
     from generativeqc_compiler.dft.ao_cuda import emit_grid_source
-    from generativeqc_compiler.tensor.cuda_execute import tensor_source_identity
 
     assets = _compiler_wheel_payload(tmp_path, monkeypatch)
     assert tensor_source_identity()
@@ -348,7 +350,7 @@ def test_wheel_resource_observation_edits_invalidate_jit_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, consumer: str
 ) -> None:
     """Installed JIT artifacts must not reuse a stale transitive ledger input."""
-    from generativeqc_compiler.tensor.cuda_execute import tensor_source_identity
+    from generative_compiler.tensor.cuda_execute import tensor_source_identity
     from generativeqc_compiler.xc import build_program, functional
     from generativeqc_compiler.xc.cuda_emit import emit_cuda
 
@@ -370,10 +372,10 @@ def test_wheel_grid_compiler_links_without_checkout_or_device(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Compile and link the production JIT grid from the wheel payload only."""
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.common.native_runtime import compile_runtime
-    from generativeqc_compiler.common.provenance import find_nvcc
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.native_runtime import compile_runtime
+    from generative_compiler.common.provenance import find_nvcc
     from generativeqc_compiler.dft.ao_cuda import emit_grid_source
 
     compiler = find_nvcc()

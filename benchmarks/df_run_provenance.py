@@ -15,9 +15,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from generative_compiler.common.evidence import file_hash
 from generativeqc import _native
 from generativeqc.autotune import source_identity
-from generativeqc_compiler.common.evidence import file_hash
 
 
 def summarize_profiles(directory: typing.Any) -> typing.Any:

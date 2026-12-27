@@ -13,8 +13,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 from test_cc_api import FixtureProvider, fixture_problem  # noqa: F401  (same fixtures)
 
 from tools.generativeqc_cc.gpu_solver import PreparedGPUSolver, solve_gpu

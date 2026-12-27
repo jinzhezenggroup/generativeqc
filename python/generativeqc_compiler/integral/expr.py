@@ -16,9 +16,9 @@ from fractions import Fraction
 from functools import cache, lru_cache
 from typing import TYPE_CHECKING, cast
 
-from generativeqc_compiler.common.compiler_work import charge_symbolic_intern
-from generativeqc_compiler.common.special_functions import eval_e1_scaled, eval_erfcx
-from generativeqc_compiler.common.value_numbering import (
+from generative_compiler.common.compiler_work import charge_symbolic_intern
+from generative_compiler.common.special_functions import eval_e1_scaled, eval_erfcx
+from generative_compiler.common.value_numbering import (
     ValueNumberingDiagnostics,
     ValueNumberTable,
 )

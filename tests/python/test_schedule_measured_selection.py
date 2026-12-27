@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from generativeqc_compiler.common.gpu_profitability import GpuProfitability
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.schedule import (
+from generative_compiler.common.gpu_profitability import GpuProfitability
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.schedule import (
     ScheduleContract,
     ScheduleResources,
     ScheduleTopology,

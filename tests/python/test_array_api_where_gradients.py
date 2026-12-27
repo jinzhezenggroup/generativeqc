@@ -11,7 +11,7 @@ from generativeqc.experimental import array_api as xp
 @pytest.fixture(params=("reference", "cpu"))
 def backend(request: Any, monkeypatch: pytest.MonkeyPatch) -> str:
     if request.param == "cpu":
-        from generativeqc_compiler.tensor import autodiff, interpreter
+        from generative_compiler.tensor import autodiff, interpreter
 
         def forbidden(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("native gradient used reference execution or AD")
@@ -159,7 +159,7 @@ def test_unselected_domains_survive_gradient_only_and_disconnection(
 def test_default_and_invalid_opt_in_fail_before_toolchain(
     transform: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.common import cpp_adapter
+    from generative_compiler.common import cpp_adapter
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("invalid request reached native compiler discovery")
@@ -253,7 +253,7 @@ def test_capability_reports_separate_scalar_opt_in() -> None:
 def test_generated_execution_boundary_and_detached_results(
     backend: str, with_value: bool, tmp_path: Path
 ) -> None:
-    from generativeqc_compiler.tensor import Program, transpose_program
+    from generative_compiler.tensor import Program, transpose_program
 
     transform = xp.value_and_grad if with_value else xp.grad
     derivative = transform(

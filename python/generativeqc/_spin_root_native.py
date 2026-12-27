@@ -10,8 +10,8 @@ from functools import lru_cache
 from types import SimpleNamespace
 
 import numpy as np
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.arrays import immutable
 from generativeqc_compiler.dft._generated_native_semilocal import (
     SEMILOCAL_FAMILY_BY_CODE,
 )

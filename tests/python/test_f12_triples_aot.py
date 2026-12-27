@@ -8,6 +8,22 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.compiler_cache import (
+    resolve_compiler_cache,
+    run_cached_compiler,
+)
+from generative_compiler.tensor import (
+    Index,
+    IndexSpace,
+    Program,
+    TensorSpec,
+    add,
+    einsum,
+    execute,
+    input_tensor,
+    transpose_program,
+)
+from generative_compiler.tensor.runtime_aot import RuntimeShapeSpec
 from generativeqc_compiler.cc.explicit_triples_stationary import (
     ExplicitTriplesStationaryPrograms,
     build_explicit_triples_stationary_programs,
@@ -20,22 +36,6 @@ from generativeqc_compiler.cc.tplus import (
     emit_tplus_aot_cuda,
     evaluate_tplus,
 )
-from generativeqc_compiler.common.compiler_cache import (
-    resolve_compiler_cache,
-    run_cached_compiler,
-)
-from generativeqc_compiler.tensor import (
-    Index,
-    IndexSpace,
-    Program,
-    TensorSpec,
-    add,
-    einsum,
-    execute,
-    input_tensor,
-    transpose_program,
-)
-from generativeqc_compiler.tensor.runtime_aot import RuntimeShapeSpec
 
 _HOST_GEMM_CPP = r"""
 #include <cstddef>
@@ -688,6 +688,11 @@ void instantiate_triples_cuda(
 
 def test_robust_df_pair_and_rhf_uhf_triples_aot_oracles_and_vjp(tmp_path: Path) -> None:
     """Verify robust-DF pair and RHF/UHF (T) AOT kernels vs oracles, FD VJP, and CPU compile."""
+    from generative_compiler.tensor.robust_density_fit import (
+        build_robust_df_pair_program,
+        emit_robust_df_pair_aot_cpu,
+        emit_robust_df_pair_aot_cuda,
+    )
     from generativeqc_compiler.cc.f12_triples_aot import (
         build_rhf_triple_ijk_program,
         build_uhf_triple_aab_program,
@@ -701,11 +706,6 @@ def test_robust_df_pair_and_rhf_uhf_triples_aot_oracles_and_vjp(tmp_path: Path) 
     )
     from generativeqc_compiler.cc.uccsd_layout import UCCSDLayout
     from generativeqc_compiler.cc.uccsd_triples import build_tile_program
-    from generativeqc_compiler.tensor.robust_density_fit import (
-        build_robust_df_pair_program,
-        emit_robust_df_pair_aot_cpu,
-        emit_robust_df_pair_aot_cuda,
-    )
 
     rng = np.random.default_rng(3604)
     eps = 1.0e-6

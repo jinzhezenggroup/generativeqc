@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from hashlib import sha256
 
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.provenance import canonical_hash
 
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft import ExplicitGrid, MolecularGrid, NativeAO
 from generativeqc_compiler.dft.features import spin_densities
 from generativeqc_compiler.dft.grid import GridTile, checked_int

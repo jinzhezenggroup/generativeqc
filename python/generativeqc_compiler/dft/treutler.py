@@ -16,7 +16,8 @@ import typing
 from functools import lru_cache
 from pathlib import Path
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.integral.quadrature import treutler_radial_roots
 from generativeqc_compiler.integral.scalar_python import scalar_callable
 

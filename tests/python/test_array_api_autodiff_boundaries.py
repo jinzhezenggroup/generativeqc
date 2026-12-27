@@ -5,9 +5,9 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program
+from generative_compiler.tensor.cpu import emit_cpu
 from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.tensor import Program
-from generativeqc_compiler.tensor.cpu import emit_cpu
 
 
 @pytest.mark.parametrize("backend", ("reference", "cpu"))

@@ -14,11 +14,8 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 import numpy as np
-
-from generativeqc_compiler.common.d3_data import load_d3_production_data
-from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     JVPProgram,
@@ -38,6 +35,9 @@ from generativeqc_compiler.tensor import (
     scatter_add,
     transpose_program,
 )
+
+from generativeqc_compiler.common.d3_data import load_d3_production_data
+from generativeqc_compiler.common.paths import asset_path
 
 from .ir import (
     GeometryIR,

@@ -13,8 +13,9 @@ import typing
 from pathlib import Path
 from unittest.mock import patch
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.evidence import canonical_hash
 
 from tools.cc_gradient_fixtures import CASES, ROOT, inputs
 from tools.generate_validation_references import pyscf_molecule

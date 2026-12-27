@@ -6,8 +6,8 @@ from fractions import Fraction
 from hashlib import sha256
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.method import (
     ExactExchangePrimitive,
     MethodIR,

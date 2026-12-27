@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -18,8 +18,8 @@ from generativeqc_compiler.tensor import (
     runtime_indexed_select,
     transpose_program,
 )
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_plan import plan_cuda
 
 TARGET = cuda_target_info("sm_120")
 
@@ -167,13 +167,13 @@ def test_runtime_indexed_generated_ad_matches_runtime_maps() -> None:
 def test_runtime_indexed_cuda_replays_changed_maps_and_recovers_bounds(
     tmp_path: Path,
 ) -> None:
-    from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.cuda_resident import (
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.cuda_resident import (
         PreparedResident,
         compile_resident,
     )
+    from generativeqc.profiles import find_nvcc
 
     nvcc = find_nvcc()
     if nvcc is None:

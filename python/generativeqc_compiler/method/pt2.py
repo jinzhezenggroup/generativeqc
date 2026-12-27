@@ -17,8 +17,8 @@ import typing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
-from generativeqc_compiler.common.exact import require_fraction
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.exact import require_fraction
+from generative_compiler.common.provenance import canonical_hash
 
 if TYPE_CHECKING:
     from fractions import Fraction

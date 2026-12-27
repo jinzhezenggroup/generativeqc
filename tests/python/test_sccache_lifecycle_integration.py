@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from generativeqc_compiler.common import compiler_cache
+from generative_compiler.common import compiler_cache
 
 
 @pytest.fixture

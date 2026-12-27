@@ -247,9 +247,7 @@ def test_method_custom_derivatives_may_emit_tensor_graphs_but_not_the_reverse(
 ) -> None:
     method = tmp_path / "method"
     method.mkdir()
-    (method / "rule.py").write_text(
-        "from generativeqc_compiler.tensor import Program\n"
-    )
+    (method / "rule.py").write_text("from generative_compiler.tensor import Program\n")
     assert audit_structure(tmp_path)["errors"] == []
     tensor = tmp_path / "tensor"
     tensor.mkdir()
@@ -274,7 +272,7 @@ def test_rccsd_generator_imports_canonical_equations_without_tools_package() -> 
         "generativeqc_compiler.cc.gradient_equations",
         "generativeqc_compiler.cc.lambda_equations",
         "generativeqc_compiler.cc.triples_tiles",
-        "generativeqc_compiler.tensor.native_dynamic",
+        "generative_compiler.tensor.native_dynamic",
     } <= imports
     assert not any(name.startswith("tools.generativeqc_cc") for name in imports)
     assert 'types.ModuleType("tools.generativeqc_cc")' not in source
@@ -292,7 +290,7 @@ def test_generators_consume_canonical_dynamic_tensor_backend_not_rccsd_script() 
             ):
                 raise AssertionError(
                     f"{script.name} imports from tools.generate_rccsd_native; "
-                    "use generativeqc_compiler.tensor.native_dynamic or cc.native_support"
+                    "use generative_compiler.tensor.native_dynamic or cc.native_support"
                 )
             if isinstance(node, ast.Import):
                 for alias in node.names:

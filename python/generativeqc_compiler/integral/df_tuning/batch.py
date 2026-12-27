@@ -4,8 +4,12 @@ import typing
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 
-from ...common.cuda_cost_model import static_cuda_cost
-from ...common.cuda_resources import compiled_gpu_profitability, parse_resources
+from generative_compiler.common.cuda_cost_model import static_cuda_cost
+from generative_compiler.common.cuda_resources import (
+    compiled_gpu_profitability,
+    parse_resources,
+)
+
 from ..tuning.resources import _resource_rejections, estimate_kernel_occupancy
 
 

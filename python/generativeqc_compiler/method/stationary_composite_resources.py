@@ -9,7 +9,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from generativeqc_compiler.common.cuda_target import CudaTargetInfo
+from generative_compiler.common.cuda_target import CudaTargetInfo
+
 from generativeqc_compiler.method.stationary_resources import (
     StationaryCudaResources,
     plan_stationary_cuda_grid_schedule,

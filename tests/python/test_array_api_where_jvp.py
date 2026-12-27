@@ -11,7 +11,7 @@ from generativeqc.experimental import array_api as xp
 @pytest.fixture(params=("reference", "cpu"))
 def backend(request: Any, monkeypatch: pytest.MonkeyPatch) -> str:
     if request.param == "cpu":
-        from generativeqc_compiler.tensor import autodiff, interpreter
+        from generative_compiler.tensor import autodiff, interpreter
 
         def forbidden(*args: Any, **kwargs: Any) -> None:
             raise AssertionError("native JVP delegated to a reference oracle")
@@ -221,7 +221,7 @@ def test_requested_disconnected_input_domains_reject(backend: str) -> None:
 
 
 def test_canonical_generation_closes_disconnected_admission_hole() -> None:
-    from generativeqc_compiler.tensor import linearize
+    from generative_compiler.tensor import linearize
 
     specs = {
         "unused": xp.TensorSpec(
@@ -245,7 +245,7 @@ def test_canonical_generation_closes_disconnected_admission_hole() -> None:
 def test_default_and_invalid_admission_before_toolchain(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from generativeqc_compiler.common import cpp_adapter
+    from generative_compiler.common import cpp_adapter
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("invalid JVP reached compiler discovery")
@@ -311,8 +311,8 @@ def test_disconnected_direction_and_primal_validation(backend: str, bad: str) ->
 def test_serialized_combination_preserves_typed_first_order_boundary(
     backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from generative_compiler.tensor import Program, linearize
     from generativeqc.experimental._array_api_execution import _Executor
-    from generativeqc_compiler.tensor import Program, linearize
 
     original = _Executor.execute
 

@@ -4,18 +4,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.tensor.ordered_history_artifacts import (
+from generative_compiler.tensor.ordered_history_artifacts import (
     emit_ordered_history_artifacts,
 )
-from generativeqc_compiler.tensor.ordered_history_emit import (
+from generative_compiler.tensor.ordered_history_emit import (
     CorrectionBindings,
     CudaFlagFailure,
     CudaVisitCounter,
 )
-from generativeqc_compiler.tensor.ordered_history_gram import GramBindings
+from generative_compiler.tensor.ordered_history_gram import GramBindings
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.common.lowering_provider import LoweringCandidate
+    from generative_compiler.common.lowering_provider import LoweringCandidate
 
 
 def gfn2_history_correction_bindings(backend: str) -> CorrectionBindings:

@@ -547,8 +547,8 @@ def test_cached_file_hash_invalidates_on_disk_edit(tmp_path: Path) -> None:
     """Stat-validated file hashing must immediately reflect on-disk edits."""
     import os
 
+    from generative_compiler.common.provenance import file_hash
     from generativeqc_compiler.common import paths
-    from generativeqc_compiler.common.provenance import file_hash
 
     target = tmp_path / "sample.py"
     target.write_bytes(b"value = 1\n")

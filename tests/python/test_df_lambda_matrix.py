@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute, transpose_program
 from generativeqc_compiler.cc.df_lambda_matrix import matrix_program
 from generativeqc_compiler.cc.df_lambda_reduction import (
     build_df_lambda_reduction_programs,
 )
 from generativeqc_compiler.cc.doubles import build_ccsd_program
 from generativeqc_compiler.cc.lambda_equations import AMPLITUDES, RESIDUALS
-from generativeqc_compiler.tensor import execute, transpose_program
 from test_df_cc_native_solver import _case
 from test_df_lambda_reduction import prepare
 
@@ -90,10 +90,10 @@ def test_batched_matrix_adjoint_and_factor_rows(
 
 
 def test_runtime_batch_queries_and_gemm_coverage() -> None:
-    from generativeqc_compiler.tensor.native_dynamic import (
+    from generative_compiler.tensor.native_dynamic import (
         packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
     )
-    from generativeqc_compiler.tensor.native_dynamic import (
+    from generative_compiler.tensor.native_dynamic import (
         packed_matrix_gemm as _packed_matrix_gemm,
     )
 
@@ -125,10 +125,10 @@ def test_runtime_batch_queries_and_gemm_coverage() -> None:
 
 def test_lambda_matrix_actions_avoid_redundant_operand_transposes() -> None:
     """Protect reduced seed traffic without changing the independent actions."""
-    from generativeqc_compiler.tensor.native_dynamic import (
+    from generative_compiler.tensor.native_dynamic import (
         packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
     )
-    from generativeqc_compiler.tensor.native_dynamic import (
+    from generative_compiler.tensor.native_dynamic import (
         packed_matrix_gemm as _packed_matrix_gemm,
     )
 

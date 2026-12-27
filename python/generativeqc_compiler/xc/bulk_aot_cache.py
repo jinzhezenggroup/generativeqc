@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 CACHE_SCHEMA = "generativeqc.libxc-aot-cache/v1"
 BACKENDS = ("cpu", "cuda")

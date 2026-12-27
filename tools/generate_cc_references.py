@@ -12,8 +12,9 @@ from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.evidence import canonical_hash, file_hash
+from generative_compiler.common.evidence import canonical_hash, file_hash
 
 from tools.generativeqc_cc.oracle import random_case
 from tools.generativeqc_posthf.fixtures import fixture_snapshot, load_fixture

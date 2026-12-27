@@ -4,6 +4,12 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, einsum, execute
+from generative_compiler.tensor.checked_contraction_pair import (
+    checked_transpose_pair_request,
+)
+from generative_compiler.tensor.lowering import TensorLoweringAdapter
+from generative_compiler.tensor.native_lowering import contraction_initializer
 from generativeqc_compiler.dft.cosx_contraction import (
     cosx_bidirectional_pair,
     cosx_bidirectional_program,
@@ -11,12 +17,6 @@ from generativeqc_compiler.dft.cosx_contraction import (
 from generativeqc_compiler.method.cosx_derivative_runtime import (
     build_cosx_bidirectional_update_program,
 )
-from generativeqc_compiler.tensor import Program, einsum, execute
-from generativeqc_compiler.tensor.checked_contraction_pair import (
-    checked_transpose_pair_request,
-)
-from generativeqc_compiler.tensor.lowering import TensorLoweringAdapter
-from generativeqc_compiler.tensor.native_lowering import contraction_initializer
 
 
 def test_pair_binds_both_products_and_original_scalar_program() -> None:

@@ -2,15 +2,16 @@
 
 import typing
 
-from generativeqc_compiler.common.layout import DenseLayout
-from generativeqc_compiler.common.liveness import EffectKind
-from generativeqc_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
-from generativeqc_compiler.common.program_optimize import (
+from generative_compiler.common.layout import DenseLayout
+from generative_compiler.common.liveness import EffectKind
+from generative_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
+from generative_compiler.common.program_optimize import (
     ProgramCleanupResult,
     cleanup_program_ir,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.resources import byte_product, checked_bytes
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.resources import byte_product, checked_bytes
+
 from generativeqc_compiler.dft.ao import jet_indices
 from generativeqc_compiler.dft.features import DENSITY_FEATURE_SCALAR_ROWS
 

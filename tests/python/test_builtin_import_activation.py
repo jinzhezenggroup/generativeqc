@@ -72,10 +72,10 @@ import sys
 import generativeqc
 
 forbidden_exact = {
-    "generativeqc_compiler.common.cpp_adapter",
-    "generativeqc_compiler.common.cuda_adapter",
-    "generativeqc_compiler.common.native_runtime",
-    "generativeqc_compiler.common.cuda_runtime",
+    "generative_compiler.common.cpp_adapter",
+    "generative_compiler.common.cuda_adapter",
+    "generative_compiler.common.native_runtime",
+    "generative_compiler.common.cuda_runtime",
 }
 forbidden_prefixes = (
     "generativeqc._stationary_cpu",

@@ -7,11 +7,12 @@ import threading
 import typing
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.native_call import checked_native_call
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.tensor.cuda_execute import _PREPARATION_LOCK, _Metrics
 from generativeqc.profiles import file_hash
-from generativeqc_compiler.common.native_call import checked_native_call
-from generativeqc_compiler.common.native_runtime import compile_runtime
-from generativeqc_compiler.tensor.cuda_execute import _PREPARATION_LOCK, _Metrics
 
 from .reference import immutable
 from .sources import _DOUBLE, _SIZE, pointer

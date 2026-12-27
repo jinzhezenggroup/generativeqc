@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.resources import ResourceBudget
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.dft.fixtures import basis_arguments
 from generativeqc_compiler.dft.spatial import SpatialPolicy
@@ -500,7 +500,7 @@ def test_concurrent_native_source_publication_and_matching_cache_hits(
 ) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
-    from generativeqc_compiler.common.provenance import canonical_hash
+    from generative_compiler.common.provenance import canonical_hash
 
     compiler = shutil.which("c++")
     if compiler is None:

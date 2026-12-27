@@ -8,9 +8,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import Primitive, Shell
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.integral.first_directional import DirectionalMatrixTerm
 from generativeqc_compiler.integral.first_directional_execute import (
     DirectionalFirstAccumulator,

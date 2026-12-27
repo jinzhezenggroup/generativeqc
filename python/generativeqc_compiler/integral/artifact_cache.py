@@ -38,7 +38,7 @@ class LocalArtifactCache:
 
     def install(self, identity: CompiledArtifactIdentity, binary: bytes) -> typing.Any:
         """Publish one complete checksummed executable record with fsync and replace."""
-        from generativeqc_compiler.common.provenance import atomic_json
+        from generative_compiler.common.provenance import atomic_json
 
         if (
             not isinstance(binary, bytes)

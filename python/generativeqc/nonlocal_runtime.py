@@ -15,8 +15,8 @@ from fractions import Fraction
 from hashlib import sha256
 
 import numpy as np
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.common.nonlocal_correlation import NonlocalCorrelationSpec
-from generativeqc_compiler.common.provenance import canonical_hash
 
 from . import _native
 

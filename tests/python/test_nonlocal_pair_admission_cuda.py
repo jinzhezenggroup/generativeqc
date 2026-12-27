@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.compiler_cache import run_cached_compiler
+from generative_compiler.common.compiler_cache import run_cached_compiler
 from test_nonlocal_signed_weight_kernels import _definition
 
 from tools.generate_nonlocal_pair_native import native_header

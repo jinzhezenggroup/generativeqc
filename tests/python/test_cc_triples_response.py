@@ -2,6 +2,9 @@
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import execute, optimize
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 from generativeqc_compiler.cc.triples import triples_energy
 from generativeqc_compiler.cc.triples_response import (
     TRIPLES_RESPONSE_INPUTS,
@@ -11,9 +14,6 @@ from generativeqc_compiler.cc.triples_response import (
     tile_triples_vjp,
 )
 from generativeqc_compiler.cc.triples_tiles import build_tile_triples_program
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import execute, optimize
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 
 INPUT_NAMES = ("ovvv", "ovoo", "ovov", "fov", "t1", "t2", "eps_o", "eps_v")
 

@@ -14,14 +14,15 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from types import MappingProxyType
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.solver_region import SolverRegion
+from generative_compiler.tensor import execute
 from generativeqc.response_problem import ResponseCompatibilityError
 from generativeqc.response_solver import GMRESOptions, _vector_norm
 from generativeqc_compiler.cc.equations import amplitude_layouts
 from generativeqc_compiler.cc.lambda_equations import build_lambda_programs
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.solver_region import SolverRegion
-from generativeqc_compiler.tensor import execute
 
 from tools.generativeqc_posthf import ReferenceSnapshot
 from tools.generativeqc_response.implicit import (

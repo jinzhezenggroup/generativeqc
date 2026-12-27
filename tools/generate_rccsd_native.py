@@ -2,7 +2,7 @@
 
 The emitted CPU and CUDA programs are a productization bridge for #149 C.  They
 consume the same #148 physical residual DAGs as the Python validation path via
-the shared dynamic-shape TensorIR backend in ``generativeqc_compiler.tensor``.
+the shared dynamic-shape TensorIR backend in ``generative_compiler.tensor``.
 """
 
 from __future__ import annotations
@@ -20,6 +20,32 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.tensor import native_dynamic_cpu as _native_dynamic_cpu
+from generative_compiler.tensor.ad_program import transpose_program
+from generative_compiler.tensor.native_dynamic import (
+    REPRESENTATIVE,
+    TRIPLES_RESPONSE_INPUTS,
+    CudaKernelPool,
+    add_cross_size_arena_argument,
+    arena_plan,
+    cpu_linalg_include_guard,
+    cross_size_arena_candidate,
+    cross_size_arena_selected,
+    emit_cpu_function,
+    emit_cuda_program,
+    emit_independent_admission,
+    emit_independent_cpu,
+    emit_independent_cuda,
+    emit_required_function,
+    execution_nodes,
+    packed_direct_gemm,
+    prepare_production,
+    reassociated_independent,
+    scaled_bilinear_cpp,
+)
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
 from generativeqc_compiler.cc.doubles import build_ccsd_program
 from generativeqc_compiler.cc.gradient_equations import (
     build_fock_small_weight_program,
@@ -45,31 +71,6 @@ from generativeqc_compiler.cc.triples_fock_response import (
 )
 from generativeqc_compiler.cc.triples_tiles import build_runtime_tile_triples_program
 from generativeqc_compiler.method.cc_denominators import canonical_denominators_cpp
-from generativeqc_compiler.tensor import native_dynamic_cpu as _native_dynamic_cpu
-from generativeqc_compiler.tensor.ad_program import transpose_program
-from generativeqc_compiler.tensor.native_dynamic import (
-    REPRESENTATIVE,
-    TRIPLES_RESPONSE_INPUTS,
-    CudaKernelPool,
-    add_cross_size_arena_argument,
-    arena_plan,
-    cpu_linalg_include_guard,
-    cross_size_arena_candidate,
-    cross_size_arena_selected,
-    emit_cpu_function,
-    emit_cuda_program,
-    emit_independent_admission,
-    emit_independent_cpu,
-    emit_independent_cuda,
-    emit_required_function,
-    execution_nodes,
-    packed_direct_gemm,
-    prepare_production,
-    reassociated_independent,
-    scaled_bilinear_cpp,
-)
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.scaled_arithmetic import emit_scaled_bilinear
 
 _ORIGINAL_EMIT_CPU_FUNCTION = emit_cpu_function
 _ORIGINAL_EMIT_INDEPENDENT_CPU = emit_independent_cpu

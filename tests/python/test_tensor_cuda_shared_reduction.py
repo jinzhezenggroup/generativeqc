@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -23,14 +23,14 @@ from generativeqc_compiler.tensor import (
     transpose,
     transpose_program,
 )
-from generativeqc_compiler.tensor.cuda_plan import (
+from generative_compiler.tensor.cuda_plan import (
     TensorSchedule,
     estimated_cuda_launches,
     plan_cuda,
 )
-from generativeqc_compiler.tensor.cuda_reduction import streamed_reduction_fusion_groups
-from generativeqc_compiler.tensor.cuda_search import estimate_schedule, execution_key
-from generativeqc_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.cuda_reduction import streamed_reduction_fusion_groups
+from generative_compiler.tensor.cuda_search import estimate_schedule, execution_key
+from generative_compiler.tensor.interpreter import execute
 
 
 def shared_program(
@@ -158,8 +158,8 @@ def test_recursive_scalar_expansion_has_finite_fallback() -> None:
 
 @pytest.mark.parametrize("diamond", [False, True])
 def test_deep_unshared_branch_preserves_shared_emission(diamond: bool) -> None:
-    from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-    from generativeqc_compiler.tensor.cuda_resident_emit import resident_source
+    from generative_compiler.tensor.cuda_emit import emit_cuda
+    from generative_compiler.tensor.cuda_resident_emit import resident_source
 
     axes = (
         Index("q", IndexSpace("q", "batch", 7)),
@@ -196,13 +196,13 @@ def test_deep_unshared_branch_preserves_shared_emission(diamond: bool) -> None:
 def test_source_matched_shared_execution_against_numpy_and_unfused(
     tmp_path: Path, dtype: str, mode: str
 ) -> None:
-    from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.cuda_resident import (
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.cuda_resident import (
         PreparedResident,
         compile_resident,
     )
+    from generativeqc.profiles import find_nvcc
 
     nvcc = find_nvcc()
     assert nvcc is not None
@@ -306,9 +306,9 @@ def response_case(mode: str) -> tuple[Program, dict, dict]:
 )
 @pytest.mark.parametrize("mode", ["jvp", "vjp"])
 def test_generated_responses_execute_on_cuda(tmp_path: Path, mode: str) -> None:
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
 
     nvcc = find_nvcc()
     assert nvcc is not None
@@ -338,7 +338,7 @@ def test_prepared_provider_recipes_preserve_unfused_fallback() -> None:
 
 
 def alias_layout_plan(architecture: str = "sm_80") -> typing.Any:
-    from generativeqc_compiler.common.layout import DenseLayout
+    from generative_compiler.common.layout import DenseLayout
 
     axes = tuple(
         Index(name, IndexSpace(name, "batch", size))
@@ -385,9 +385,9 @@ def test_alias_frontier_layout_is_part_of_execution_identity() -> None:
     reason="requires explicitly allocated GPU",
 )
 def test_shared_alias_layout_and_cuda_graph_replay(tmp_path: Path) -> None:
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
 
     nvcc = find_nvcc()
     assert nvcc is not None
@@ -421,13 +421,13 @@ def test_shared_alias_layout_and_cuda_graph_replay(tmp_path: Path) -> None:
     reason="requires explicitly allocated GPU",
 )
 def test_widened_accumulation_and_cub_oracle(tmp_path: Path) -> None:
-    from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.precision import (
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.precision import (
         PrecisionDirective,
         lower_precision,
     )
+    from generativeqc.profiles import find_nvcc
 
     from tools.tensor_reduction_qualification import qualification_reduction_plan
 

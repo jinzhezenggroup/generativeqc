@@ -9,8 +9,9 @@ import typing
 from functools import cache
 from pathlib import Path
 
+from generative_compiler.common.provenance import file_hash
+
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import file_hash
 
 from . import libxc_maple
 from .libxc_maple import IMPORTER_SEMANTICS, MapleModule, import_maple_file

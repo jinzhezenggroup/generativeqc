@@ -55,7 +55,7 @@ from .shared import _AXIS_INDEX
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from generativeqc_compiler.common.cuda_target import CudaTargetInfo
+    from generative_compiler.common.cuda_target import CudaTargetInfo
 
 
 def _specialize_fock_plan(

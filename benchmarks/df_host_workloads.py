@@ -15,8 +15,8 @@ import typing
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.performance import (
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.performance import (
     assess_comparison,
     measure_interleaved,
 )

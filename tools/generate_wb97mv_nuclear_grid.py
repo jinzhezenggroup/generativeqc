@@ -14,6 +14,9 @@ from typing import TYPE_CHECKING
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
+from generative_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 from generativeqc_compiler.integral.cuda import CudaEmitter
 from generativeqc_compiler.method.spec import resolve_method
 from generativeqc_compiler.method.wb97mv_grid_response import point_field_partials
@@ -22,15 +25,13 @@ from generativeqc_compiler.method.wb97mv_nuclear_grid import (
     nuclear_grid_ao_adjoints,
     nuclear_grid_maps,
 )
-from generativeqc_compiler.tensor.affine_passes import AFFINE_STANDARD_CUDA_POLICY
-from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
 
 from tools.generate_df_kernels import write_if_changed
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from generativeqc_compiler.tensor import Node, Program
+    from generative_compiler.tensor import Node, Program
 
 
 def _ao_adjoint_terms(

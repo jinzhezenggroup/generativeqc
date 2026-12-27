@@ -10,10 +10,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_runtime import CudaArtifact
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_runtime import CudaArtifact
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.integral import first_derivative_schedule as primitives
 from generativeqc_compiler.integral.first_derivative_schedule import derivative_requests
 from generativeqc_compiler.method import resolve_method
@@ -232,10 +232,10 @@ def test_fresh_process_real_pbe0_sources_skip_ir_and_ad(tmp_path: Path) -> None:
     script = r"""
 import json, sys
 from pathlib import Path
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_runtime import CudaArtifact
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_runtime import CudaArtifact
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.method import stationary_cuda as lowering, resolve_method
 from generativeqc_compiler.method.stationary_gradient import SCF_POINT_MODEL, StationaryGradientPlan, StationaryMeanField
 from generativeqc_compiler.integral.first_derivative_schedule import derivative_requests

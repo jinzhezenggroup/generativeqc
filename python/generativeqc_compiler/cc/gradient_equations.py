@@ -9,7 +9,7 @@ import typing
 from dataclasses import dataclass
 from fractions import Fraction
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     JVPProgram,

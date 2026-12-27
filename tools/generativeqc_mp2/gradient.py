@@ -5,9 +5,10 @@ from __future__ import annotations
 import typing
 from dataclasses import dataclass
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.tensor import vjp
 from generativeqc_compiler.mp2.equations import cpu_capacity, energy_program
-from generativeqc_compiler.tensor import vjp
 
 from tools.generativeqc_posthf.reference import immutable
 from tools.generativeqc_response import RHFResponseOperator, solve

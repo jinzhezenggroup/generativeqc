@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.method import build_gfn2_electronic_program
-from generativeqc_compiler.tensor import execute
 from test_gfn2_electronic_ir import _restricted_feeds, _topology
 
 

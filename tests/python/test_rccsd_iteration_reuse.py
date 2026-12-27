@@ -13,16 +13,16 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 from _cc_owner_test_support import compile_owner, write_df_cpu_headers
+from generative_compiler.tensor import native_dynamic as dynamic
 from generativeqc_compiler.cc.native_support import (
     iteration_program,
     iteration_reuse_plan,
 )
-from generativeqc_compiler.tensor import native_dynamic as dynamic
 
 from tools.generativeqc_cc.oracle import DeterminantOracle, dense_feeds, random_case
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.tensor.program import Program
+    from generative_compiler.tensor.program import Program
 
 ROOT = Path(__file__).resolve().parents[2]
 

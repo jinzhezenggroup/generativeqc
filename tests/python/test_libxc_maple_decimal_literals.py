@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.integral.expr import Graph
 from generativeqc_compiler.integral.scalar_c import ScalarCEmitter
 from generativeqc_compiler.xc.libxc_maple import import_maple_source

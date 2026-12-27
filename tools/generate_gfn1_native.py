@@ -11,6 +11,11 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.tensor.ad_program import linearize
+from generative_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generativeqc_compiler.geometry.gfn1_runtime import (
     GFN1_RUNTIME_HALOGEN_VERSION,
     GFN1_RUNTIME_PAIR_VERSION,
@@ -24,10 +29,6 @@ from generativeqc_compiler.method.gfn1_es3 import (
     build_gfn1_es3_kernel,
     build_gfn1_es3_primal,
 )
-from generativeqc_compiler.tensor.ad_program import linearize
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 COORDINATION_INPUT_ORDER = ("distance", "radius", "d_distance")
 COORDINATION_OUTPUT_ORDER = (

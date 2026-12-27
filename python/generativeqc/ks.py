@@ -14,7 +14,7 @@ from fractions import Fraction
 if typing.TYPE_CHECKING:
     from ._named_ks import NamedExecutionPolicy
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft._generated_native_semilocal import (
     SCF_DOMAIN_BY_VERSION,
     SEMILOCAL_FAMILIES,

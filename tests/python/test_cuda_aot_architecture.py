@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.native_runtime import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.native_runtime import (
     compile_cuda_object,
     link_cuda_objects,
 )

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import Calculator, _native
 from generativeqc.checkpoint import (
     _HEADER,
@@ -25,7 +26,6 @@ from generativeqc.checkpoint import (
     _validate_controls,
     inspect_checkpoint,
 )
-from generativeqc_compiler.common.resources import ResourceBudget
 
 DEVICE = os.environ.get("GENERATIVEQC_CHECKPOINT_DEVICE", "cpu")
 H2 = [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))]

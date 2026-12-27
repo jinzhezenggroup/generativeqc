@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from generativeqc_compiler.common.cuda_resources import KernelResources
+from generative_compiler.common.cuda_resources import KernelResources
 from generativeqc_compiler.dft.xc_compiled_resources import (
     GridXcCompiledRegionEvidence,
     GridXcCompiledResourceShape,

@@ -12,9 +12,10 @@ import threading
 import typing
 from pathlib import Path
 
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+from generative_compiler.tensor.cuda_plan import plan_cuda
 
 
 class CudaCCTensorExecutor:

@@ -12,7 +12,7 @@ from __future__ import annotations
 import typing
 from fractions import Fraction
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     PrecisionDirective,
@@ -29,7 +29,7 @@ from generativeqc_compiler.tensor import (
 from .triples import _LABELS, INVENTORY_HASH, OP, R3, SLOW_TABLE, V_TERMS, VP, W_TERMS
 
 if typing.TYPE_CHECKING:
-    from generativeqc_compiler.tensor import Node
+    from generative_compiler.tensor import Node
 
 PERMUTATIONS = tuple(VP[label] for label in _LABELS)
 DF_TRIPLES_W_FP32_QUALIFICATION = "issue1764/df-triples-w-fp32-candidate-v1"

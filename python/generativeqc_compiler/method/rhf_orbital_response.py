@@ -8,7 +8,7 @@ AD composition. No four-index integral or occupied-virtual Hessian is an input.
 from dataclasses import dataclass
 from fractions import Fraction
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,

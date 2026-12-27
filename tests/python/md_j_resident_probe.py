@@ -37,11 +37,11 @@ def _probe_library() -> Any:
     directory.mkdir(parents=True, exist_ok=True)
     binary = directory / "probe.so"
     if not binary.exists():
-        from generativeqc_compiler.common.compiler_cache import (
+        from generative_compiler.common.compiler_cache import (
             resolve_compiler_cache,
             run_cached_compiler,
         )
-        from generativeqc_compiler.common.compiler_process import run_compiler
+        from generative_compiler.common.compiler_process import run_compiler
 
         compiler = os.environ.get("CXX", "c++")
         launcher = resolve_compiler_cache(timeout=15)

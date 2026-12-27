@@ -13,10 +13,11 @@ from types import SimpleNamespace
 import generativeqc.rks_hessian_integrals as second_hvp
 import numpy as np
 import pytest
+from generative_compiler.common.evidence import finite_difference
+from generative_compiler.tensor.autodiff import _vjp_einsum
 from generativeqc import Primitive, Shell
 from generativeqc.response_operator import _BaseResponseOperator
 from generativeqc.response_solver import GMRESOptions, solve_many
-from generativeqc_compiler.common.evidence import finite_difference
 from generativeqc_compiler.dft import ExplicitGrid, NativeAO, partition_weights
 from generativeqc_compiler.dft.nonlocal_reference import (
     nonlocal_explicit_geometry_derivatives_reference,
@@ -24,7 +25,6 @@ from generativeqc_compiler.dft.nonlocal_reference import (
 from generativeqc_compiler.dft.spatial import SpatialPolicy, build_spatial_tasks
 from generativeqc_compiler.integral.second_derivatives import build_eri_second_ir
 from generativeqc_compiler.method import original_nonlocal_correlation
-from generativeqc_compiler.tensor.autodiff import _vjp_einsum
 from generativeqc_compiler.xc.reference import exchange_reference
 
 if typing.TYPE_CHECKING:

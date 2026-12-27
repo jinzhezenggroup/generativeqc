@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.integral.benchmark import (
     emit_ppps_resident_bra_benchmark_cuda,
     emit_shell_class_benchmark_cuda,

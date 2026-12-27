@@ -7,7 +7,7 @@ existing FP64 atomic accumulation, whose inter-pair order is unspecified.
 
 from __future__ import annotations
 
-from generativeqc_compiler.common.schedule import ScheduleTopology
+from generative_compiler.common.schedule import ScheduleTopology
 
 
 def gfn2_h0_force_schedule() -> ScheduleTopology:

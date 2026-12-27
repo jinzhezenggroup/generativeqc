@@ -14,6 +14,13 @@ import re
 import typing
 from pathlib import Path
 
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
+
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = ("runtime", "scientific", "oracle", "fallback", "performance_exception")
 SCIENTIFIC = set(ROLES) - {"runtime"}
@@ -261,7 +268,12 @@ def ownership_report(
         raise ValueError("duplicate generated family name")
     for family in ledger["generated_families"]:
         owner = family.get("owner")
-        if not isinstance(owner, str) or not (root / owner).exists():
+        if (
+            not isinstance(owner, str)
+            or not resolve_compiler_source(
+                root, owner, allow_installed=(root == ROOT)
+            ).exists()
+        ):
             raise ValueError(f"generated family {family['name']} has stale owner path")
         found = []
         if build is not None:

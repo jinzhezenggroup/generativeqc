@@ -14,8 +14,9 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.evidence import canonical_hash
 
 from tools.generativeqc_cc.solver import SolverOptions, solve
 from tools.generativeqc_posthf import MOBlock, ReferenceSnapshot

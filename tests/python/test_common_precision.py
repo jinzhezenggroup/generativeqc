@@ -3,13 +3,25 @@
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.precision import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.precision import (
     PRECISION_SCHEDULE_SCHEMA,
     STRICT_MATH_MODE,
     ExecutionPrecisionSchedule,
     PrecisionDirective,
     uniform_precision_schedule,
+)
+from generative_compiler.tensor import (
+    Index,
+    IndexSpace,
+    Program,
+    TensorSpec,
+    add,
+    describe_precision,
+    input_tensor,
+)
+from generative_compiler.tensor import (
+    PrecisionDirective as TensorPrecisionDirective,
 )
 from generativeqc_compiler.dft.xc_schedule import (
     DEVICE_FUSED,
@@ -22,18 +34,6 @@ from generativeqc_compiler.dft.xc_schedule import (
 from generativeqc_compiler.integral import generated_fock_precision_schedule
 from generativeqc_compiler.integral.one_electron_derivative_policy_cuda import (
     one_electron_derivative_schedule_contract,
-)
-from generativeqc_compiler.tensor import (
-    Index,
-    IndexSpace,
-    Program,
-    TensorSpec,
-    add,
-    describe_precision,
-    input_tensor,
-)
-from generativeqc_compiler.tensor import (
-    PrecisionDirective as TensorPrecisionDirective,
 )
 
 ROOT = Path(__file__).resolve().parents[2]

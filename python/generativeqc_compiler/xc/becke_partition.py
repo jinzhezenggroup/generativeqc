@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.dft.grid import checked_int
 from generativeqc_compiler.xc.grid_partition_ir import (
     grid_partition_domain_program,

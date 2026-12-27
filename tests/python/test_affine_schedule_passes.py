@@ -1,6 +1,6 @@
 """Unit and compiled execution tests for composable affine middle-end passes.
 
-Verifies every generic pass in ``generativeqc_compiler.tensor.affine_passes``
+Verifies every generic pass in ``generative_compiler.tensor.affine_passes``
 both individually and composed together:
 1. Exact CSE preserving AD primal ``program.definitions``.
 2. Elementwise and contraction-epilogue fusion composing with matrix tiling,
@@ -22,11 +22,7 @@ from fractions import Fraction
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.method.ks_cpks import build_ks_cpks_maps
-from generativeqc_compiler.method.wb97mv_df_response import df_response_maps
-from generativeqc_compiler.method.wb97mv_grid_response import grid_maps
-from generativeqc_compiler.method.wb97mv_nuclear_grid import nuclear_grid_ao_adjoints
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     AFFINE_BASELINE_POLICY,
     AFFINE_SCHEDULE_PASSES,
     AFFINE_STANDARD_CUDA_POLICY,
@@ -43,8 +39,12 @@ from generativeqc_compiler.tensor import (
     plan_affine_schedule,
     reduce_sum,
 )
-from generativeqc_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
-from generativeqc_compiler.tensor.host_affine import emit_affine_host
+from generative_compiler.tensor.cuda_affine import emit_affine_cuda, emit_affine_work
+from generative_compiler.tensor.host_affine import emit_affine_host
+from generativeqc_compiler.method.ks_cpks import build_ks_cpks_maps
+from generativeqc_compiler.method.wb97mv_df_response import df_response_maps
+from generativeqc_compiler.method.wb97mv_grid_response import grid_maps
+from generativeqc_compiler.method.wb97mv_nuclear_grid import nuclear_grid_ao_adjoints
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -551,7 +551,7 @@ def test_affine_register_split_uses_static_cuda_cost_and_target_factory() -> Non
 
 def test_affine_for_cuda_target_preserves_custom_limits_and_epilogue_threads() -> None:
     """Custom CudaTargetInfo limits survive in cost/payload and epilogues use 128 threads."""
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_target import cuda_target_info
 
     program, extents = _make_rich_program()
     catalog_target = AffineTargetConfig.for_cuda_target("sm_120")

@@ -561,7 +561,7 @@ def test_df_compile_batch_attaches_static_cost_and_rejects_zero_residency(
 ) -> None:
     from dataclasses import dataclass
 
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc_compiler.integral.df_tuning.batch import compile_batch
     from generativeqc_compiler.integral.ir import KernelConsumer
 

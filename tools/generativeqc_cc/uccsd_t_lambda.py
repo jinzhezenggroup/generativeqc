@@ -15,13 +15,14 @@ from hashlib import sha256
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.resources import checked_bytes
 from generativeqc.response_solver import _vector_norm
 from generativeqc_compiler.cc.uccsd_layout import BLOCK_NAMES
 from generativeqc_compiler.cc.uccsd_response import build_parameter_vjp
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.resources import checked_bytes
 
 from tools.generativeqc_response.implicit import (
     ImplicitSolveError,

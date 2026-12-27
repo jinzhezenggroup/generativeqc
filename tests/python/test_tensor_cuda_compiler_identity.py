@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -22,8 +22,8 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     reduce_sum,
 )
-from generativeqc_compiler.tensor import cuda_compiler_identity as identity
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generative_compiler.tensor import cuda_compiler_identity as identity
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 
 from tools.tensor_reduction_qualification import qualification_reduction_plan
 
@@ -302,7 +302,7 @@ def test_dependency_timeout_must_be_finite_positive(
 def test_runtime_dependency_failure_refuses_identity(
     toolkit: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc_compiler.common.compiler_process import CompileResult
+    from generative_compiler.common.compiler_process import CompileResult
 
     _, _, plan, compiler, _ = toolkit
     original = identity.run_compiler

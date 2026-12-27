@@ -4,7 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft._generated_native_semilocal import SEMILOCAL_FAMILIES
 from generativeqc_compiler.dft.ao_cuda import (
     emit_grid_source,

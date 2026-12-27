@@ -12,8 +12,7 @@ import typing
 from dataclasses import dataclass
 
 import numpy as np
-
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 CELL_SCHEMA = "generativeqc.periodic-cell.v1"
 SYSTEM_SCHEMA = "generativeqc.periodic-system.v1"

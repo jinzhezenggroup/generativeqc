@@ -52,8 +52,12 @@ def test_transitive_resources_participate_in_all_tensor_consumer_identities() ->
         "integral/first_gradient_execute.py",
         "method/stationary_cuda.py",
     )
+    from tools._compiler_source import resolve_compiler_source
+
     for module in modules:
-        text = (ROOT / "python/generativeqc_compiler" / module).read_text()
+        text = resolve_compiler_source(
+            ROOT, f"python/generativeqc_compiler/{module}"
+        ).read_text()
         for header in (
             "bounded_workspace.hpp",
             "cuda_resources.cuh",

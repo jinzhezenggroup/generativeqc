@@ -27,9 +27,10 @@ from dataclasses import asdict, fields
 from hashlib import sha256
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
 
 from tools.generativeqc_posthf.reference import ReferenceSnapshot, immutable
 

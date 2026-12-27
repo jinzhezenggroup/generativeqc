@@ -3,9 +3,10 @@
 import typing
 from dataclasses import dataclass
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.arrays import immutable
 from generativeqc.accuracy import ErrorEvidence, EvidenceKind, ResolvedModel
-from generativeqc_compiler.common.arrays import immutable
 
 from .export import conventional_fock
 from .low_rank_consumers import LowRankProvider

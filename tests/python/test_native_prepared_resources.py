@@ -131,7 +131,7 @@ def prepared_ledger(
 
 def test_d4_plan_diagnostics_are_detached_and_observations_stay_authoritative() -> None:
     """A retained immutable plan must never share mutable public diagnostics."""
-    from generativeqc_compiler.common.resources import (
+    from generative_compiler.common.resources import (
         ResourceBudget,
         ResourceCandidate,
         ResourceEstimate,

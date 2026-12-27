@@ -7,13 +7,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.program import ProgramIR
-from generativeqc_compiler.common.program_storage import (
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.program import ProgramIR
+from generative_compiler.common.program_storage import (
     CallDonationBinding,
     ProgramStoragePlan,
 )
-from generativeqc_compiler.common.resources import MAX_BYTES
+from generative_compiler.common.resources import MAX_BYTES
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.dft.features import density_feature_block, density_features
 from generativeqc_compiler.dft.fixtures import basis_arguments

@@ -13,9 +13,10 @@ import typing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.evidence import canonical_hash, file_hash
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.evidence import canonical_hash, file_hash
 from generativeqc_compiler.integral.benchmark import _CUDA_PRELUDE
 from generativeqc_compiler.integral.fused_schedule import build_fused_shell_plan
 from generativeqc_compiler.integral.ir import KernelConsumer

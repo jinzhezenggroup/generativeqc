@@ -8,17 +8,17 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc._cuda_device import device_architecture
-from generativeqc._cuda_runtime import preload_cuda_runtime_libraries
-from generativeqc.profiles import find_nvcc
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
-from generativeqc_compiler.tensor.cuda_resident import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+from generative_compiler.tensor.cuda_plan import plan_cuda
+from generative_compiler.tensor.cuda_resident import (
     PreparedResident,
     compile_resident,
 )
+from generativeqc._cuda_device import device_architecture
+from generativeqc._cuda_runtime import preload_cuda_runtime_libraries
+from generativeqc.profiles import find_nvcc
 
 from tools.validate_tensor_cuda_compile import _program
 

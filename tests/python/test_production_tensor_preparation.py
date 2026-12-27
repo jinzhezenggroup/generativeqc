@@ -6,10 +6,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import Program, add, constant, multiply
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import Program, add, constant, multiply
+from generative_compiler.tensor.cuda_plan import plan_cuda
+from generative_compiler.tensor.optimize import prepare_for_backend
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -31,11 +31,14 @@ def test_portable_preparation_records_shared_host_device_domain() -> None:
 
 
 def test_prepare_for_backend_is_site_package_independent() -> None:
+    import generative_compiler
+
+    compiler_parent = Path(generative_compiler.__file__).resolve().parents[1]
     script = f"""
 import sys
-sys.path[:0] = [{str(ROOT)!r}, {str(ROOT / "python")!r}]
-from generativeqc_compiler.tensor import Program, add, constant
-from generativeqc_compiler.tensor.optimize import prepare_for_backend
+sys.path[:0] = [{str(ROOT)!r}, {str(ROOT / "python")!r}, {str(compiler_parent)!r}]
+from generative_compiler.tensor import Program, add, constant
+from generative_compiler.tensor.optimize import prepare_for_backend
 program = Program({{"value": add(constant(2), constant(3))}})
 prepared = prepare_for_backend(program, "cpu")
 assert prepared.outputs["value"].op == "constant"
@@ -64,10 +67,10 @@ def test_cuda_planner_runs_exact_shared_preparation_before_lowering() -> None:
 
 
 def test_production_generators_cannot_restore_private_optimizer_bypasses() -> None:
+    from generative_compiler.tensor import native_dynamic_common
+
     rccsd = (ROOT / "tools/generate_rccsd_native.py").read_text()
-    dynamic_common = (
-        ROOT / "python/generativeqc_compiler/tensor/native_dynamic_common.py"
-    ).read_text()
+    dynamic_common = Path(native_dynamic_common.__file__).read_text()
     mp2 = (ROOT / "tools/generate_mp2_native.py").read_text()
 
     assert '"optimize": lambda program: program' not in rccsd

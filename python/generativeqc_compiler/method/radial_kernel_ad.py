@@ -9,11 +9,12 @@ finite-range schedule rather than multiplying the two charges first.
 from fractions import Fraction
 from typing import cast
 
+from generative_compiler.tensor.ir import Node, constant, input_tensor, multiply
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
+
 from generativeqc_compiler.integral.expr import AlgebraForm, Expr
 from generativeqc_compiler.method.scalar_graph_ad import scalar_graph
-from generativeqc_compiler.tensor.ir import Node, constant, input_tensor, multiply
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
 
 
 def cached_radial_weight(primal: Program, scaled_inputs: tuple[str, ...]) -> Node:

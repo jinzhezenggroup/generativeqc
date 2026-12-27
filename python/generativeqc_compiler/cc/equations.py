@@ -3,8 +3,8 @@
 import typing
 from collections import defaultdict
 
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -41,7 +41,7 @@ def amplitude_specs(nocc: typing.Any, nvir: typing.Any) -> typing.Any:
 
 def amplitude_layouts(nocc: typing.Any, nvir: typing.Any) -> typing.Any:
     """Reuse #145 orbit ordering and multiplicity-weighted dense inner product."""
-    from generativeqc_compiler.tensor import PackedLayout
+    from generative_compiler.tensor import PackedLayout
 
     return tuple(PackedLayout.from_spec(s) for s in amplitude_specs(nocc, nvir))
 

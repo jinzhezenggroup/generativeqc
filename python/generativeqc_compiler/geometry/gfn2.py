@@ -15,9 +15,8 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import numpy as np
-
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -49,10 +48,9 @@ from .ir import (
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from generative_compiler.tensor.ad_program import VJPProgram
+    from generative_compiler.tensor.ir import Node
     from numpy.typing import ArrayLike
-
-    from generativeqc_compiler.tensor.ad_program import VJPProgram
-    from generativeqc_compiler.tensor.ir import Node
 
 GFN2_SHORT_RANGE_VERSION = "gfn2-short-range-ir-v1"
 GFN2_XTBLOOM_REVISION = "2cbdf1db8661ccbd5cb7d3d4bfc868a848cbbff3"

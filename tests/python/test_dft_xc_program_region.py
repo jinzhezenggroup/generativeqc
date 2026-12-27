@@ -6,8 +6,8 @@ import typing
 from dataclasses import replace
 
 import pytest
-from generativeqc_compiler.common.cuda_resources import KernelResources
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_resources import KernelResources
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.dft.xc_compiled_resources import (
     GridXcCompiledRegionEvidence,
     GridXcCompiledResourceShape,
@@ -29,7 +29,7 @@ from generativeqc_compiler.dft.xc_schedule import (
 )
 
 if typing.TYPE_CHECKING:
-    from generativeqc_compiler.common.program import ProgramIR
+    from generative_compiler.common.program import ProgramIR
     from generativeqc_compiler.dft.xc_schedule import (
         GridXcCandidateAssessment,
         GridXcExecutionSchedule,

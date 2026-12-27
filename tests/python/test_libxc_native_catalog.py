@@ -36,7 +36,7 @@ def recorded_contract() -> Iterator[dict]:
     validation, profile/cases and exact corruption rejection are not stubbed.
     Current source identity and demotion are tested separately without this seam.
     """
-    from generativeqc_compiler.common.provenance import file_hash
+    from generative_compiler.common.provenance import file_hash
     from generativeqc_compiler.xc import libxc_bulk_capabilities as capabilities
 
     from tools import qualify_libxc_forces as force

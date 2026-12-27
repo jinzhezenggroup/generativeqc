@@ -17,7 +17,13 @@ from itertools import product
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.resources import MAX_BYTES, checked_bytes
+from generative_compiler.tensor.cpu import emit_cpu
+from generative_compiler.tensor.cuda_plan import plan_cuda
 from generativeqc_compiler.cc.uccsd_triples import (
     CHANNELS,
     TriplesTileProgram,
@@ -25,11 +31,6 @@ from generativeqc_compiler.cc.uccsd_triples import (
     channel_possible,
     channel_shape,
 )
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.resources import MAX_BYTES, checked_bytes
-from generativeqc_compiler.tensor.cpu import emit_cpu
-from generativeqc_compiler.tensor.cuda_plan import plan_cuda
 
 from .native_tensor_cuda import CudaCCTensorExecutor
 from .uccsd_solver import PreparedUCCSD, UCCSDResult

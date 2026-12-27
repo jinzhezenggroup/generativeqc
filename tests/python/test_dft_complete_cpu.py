@@ -1201,9 +1201,9 @@ def test_cpu_diagnostic_bounds_and_late_provider_failure(
 ) -> None:
     from pathlib import Path
 
+    from generative_compiler.common.cpp_adapter import CppCompilerAdapter
     from generativeqc import _native
     from generativeqc import _stationary_cpu as module
-    from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
 
     atoms = [("H", (0.1, 0.2, -0.6)), ("H", (0.2, -0.1, 0.8))]
     calc = calculator("pbe-rks")
@@ -1361,7 +1361,7 @@ with calc.prepare_batch([atoms]) as batch, NativeAO(atoms) as basis:
             for name in ('evaluate_array_graph',):
                 if hasattr(module, name):
                     setattr(module, name, blocked)
-            if getattr(module, '__name__', '') in {'generativeqc_compiler.tensor', 'generativeqc_compiler.tensor.interpreter', 'generativeqc_compiler.method.stationary_gradient', 'generativeqc._stationary_cpu'}:
+            if getattr(module, '__name__', '') in {'generative_compiler.tensor', 'generative_compiler.tensor.interpreter', 'generativeqc_compiler.method.stationary_gradient', 'generativeqc._stationary_cpu'}:
                 module.execute = blocked
     result = complete_rks_gradient_diagnostic(state, basis, cache=sys.argv[1], execution="native")
     assert np.isfinite(result.gradient).all()

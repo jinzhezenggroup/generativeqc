@@ -7,9 +7,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor.cuda_resident_emit import resident_source
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor.cuda_resident_emit import resident_source
 from test_cc_api import fixture_problem
 
 from tools.generativeqc_cc.gpu_state import AmplitudeSnapshot, solver_plans

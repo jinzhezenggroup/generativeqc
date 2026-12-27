@@ -7,8 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from generativeqc_compiler.common.cuda_resources import KernelResources
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_resources import KernelResources
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.dft.xc_compiled_resources import (
     GRID_XC_COMPILED_SCOPES,
     GridXcCompiledResourceShape,

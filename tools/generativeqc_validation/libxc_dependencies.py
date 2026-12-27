@@ -12,7 +12,8 @@ import hashlib
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.provenance import canonical_hash, file_hash
 
 from tools.generate_build_identity import _inventory
 

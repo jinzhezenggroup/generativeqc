@@ -14,8 +14,8 @@ import typing
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cpu_target import (
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cpu_target import (
     AVX2_FMA_TARGET,
     AVX512F_FMA_TARGET,
     GENERIC_CPU_TARGET,

@@ -12,7 +12,8 @@ import typing
 from dataclasses import dataclass
 from itertools import combinations_with_replacement
 
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
+
 from generativeqc_compiler.integral.expr import (
     AlgebraForm,
     Expr,
@@ -250,8 +251,7 @@ class BulkRuntimeProgram:
     def evaluate(self, features: typing.Any) -> np.ndarray:
         """Interpret the exact generated Graph without a runtime Libxc call."""
         import numpy as np
-
-        from generativeqc_compiler.common.array_graph import evaluate_array_graph
+        from generative_compiler.common.array_graph import evaluate_array_graph
 
         x, active = self.validate_features(features)
         result = np.zeros((len(self.outputs), x.shape[1]), dtype=np.float64)

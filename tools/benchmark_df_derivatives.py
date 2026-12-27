@@ -19,13 +19,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
-from generativeqc import Atom
-from generativeqc.calculator import _named_basis_shells
-from generativeqc_compiler.common.cuda_adapter import (
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.cuda_adapter import (
     CudaBenchmarkExecutor,
     CudaCompilerAdapter,
 )
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
+from generativeqc import Atom
+from generativeqc.calculator import _named_basis_shells
 from generativeqc_compiler.integral.df_tuning.batch import compile_batch
 from generativeqc_compiler.integral.df_tuning.emission import (
     API,

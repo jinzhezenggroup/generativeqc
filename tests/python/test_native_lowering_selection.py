@@ -9,11 +9,7 @@ from dataclasses import replace
 
 import pytest
 from _cc_owner_test_support import compile_owner
-from generativeqc_compiler.common.lowering_contract import LoweringConstraints
-from generativeqc_compiler.common.lowering_selection import select_lowering_binding
-from generativeqc_compiler.common.native_lowering import native_lowering_portfolio
-from generativeqc_compiler.common.resources import MAX_BYTES
-from test_joint_lowering import (
+from _joint_lowering_fixtures import (
     COMPILATION,
     LIBRARY,
     TARGET,
@@ -22,6 +18,10 @@ from test_joint_lowering import (
     _precision,
     _request,
 )
+from generative_compiler.common.lowering_contract import LoweringConstraints
+from generative_compiler.common.lowering_selection import select_lowering_binding
+from generative_compiler.common.native_lowering import native_lowering_portfolio
+from generative_compiler.common.resources import MAX_BYTES
 
 if typing.TYPE_CHECKING:
     from pathlib import Path

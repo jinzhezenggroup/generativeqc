@@ -6,7 +6,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.method import resolve_method, stationary_cuda
 from generativeqc_compiler.method.stationary_gradient import (
     SCF_POINT_MODEL,

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from functools import cache
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     JVPProgram,
     Program,
@@ -16,7 +16,7 @@ from generativeqc_compiler.tensor import (
     linearize,
     transpose_program,
 )
-from generativeqc_compiler.tensor.runtime_aot import (
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,

@@ -389,8 +389,8 @@ def test_actual_geometry_loop_preserves_offsets_and_stops_at_failed_window(
 
 def _resource_preflight(basis: typing.Any, host_budget: int = 256 << 20) -> dict:
     """Execute the complete dry production admission without CUDA setup."""
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc import _stationary_cuda as runtime
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
 
     layout = runtime._plan_stationary_cuda_tile(
         SimpleNamespace(

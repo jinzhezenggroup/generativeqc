@@ -18,6 +18,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc import Atom, Calculator, KsOptions, Primitive, Shell
 from generativeqc.ks import (
     cuda_mixed_density_fitted_force_eligible,
@@ -42,7 +43,6 @@ from generativeqc_compiler.method.stationary_gradient import (
     StationaryGradientPlan,
     StationaryMeanField,
 )
-from generativeqc_compiler.tensor import execute
 
 CPU_MIXED_SYMBOL = "generativeqc_ks_snapshot_cpu_mixed_integral_gradient_v1"
 

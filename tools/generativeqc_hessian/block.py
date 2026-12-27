@@ -232,7 +232,8 @@ def rhf_hvp_many(
         raise ValueError("relaxation_backend must be cpu or cuda")
     relaxation_storage = None
     if relaxation_backend == "cuda":
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+        import generativeqc_compiler  # noqa: F401
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
         from generativeqc_compiler.integral.first_gradient_execute import (
             first_gradient_storage,
         )
@@ -250,7 +251,7 @@ def rhf_hvp_many(
     elif relaxation_compiler is not None:
         raise ValueError("relaxation_compiler is only meaningful for CUDA relaxation")
     if first_backend == "cuda":
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
         if not isinstance(first_compiler, CudaCompilerAdapter):
             raise TypeError("first_compiler must be an explicit CudaCompilerAdapter")
@@ -259,7 +260,7 @@ def rhf_hvp_many(
 
     cuda_assembly = assembly_backend == "cuda"
     if cuda_assembly:
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
         if (
             jk_backend != "cuda"
@@ -849,7 +850,7 @@ def rhf_hessian(
 
     started = time.perf_counter()
     if assembly_backend == "cuda":
-        from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
+        from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
         from .device_assembly import CudaHessianAccumulator, compile_hvp_assembly
 

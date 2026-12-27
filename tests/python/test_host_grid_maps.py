@@ -8,14 +8,14 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import Program, linearize, transpose_program
+from generative_compiler.tensor.host_affine import emit_affine_host
+from generative_compiler.tensor.interpreter import execute
 from generativeqc_compiler.method.stationary_grid_second import (
     feature_mixed_program,
     feature_programs,
 )
 from generativeqc_compiler.method.wb97mv_nuclear_grid import nuclear_grid_maps
-from generativeqc_compiler.tensor import Program, linearize, transpose_program
-from generativeqc_compiler.tensor.host_affine import emit_affine_host
-from generativeqc_compiler.tensor.interpreter import execute
 
 from tools.generate_host_grid_maps import generate, generate_curvature
 

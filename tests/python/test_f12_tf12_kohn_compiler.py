@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.tf12_kohn import (
     build_kohn_tf12_cabs_energy_program,
     build_kohn_tf12_vir_coupling_program,
     emit_kohn_tf12_aot_cpu,
     emit_kohn_tf12_aot_cuda,
 )
-from generativeqc_compiler.tensor import execute
 
 
 def test_kohn_tf12_tensorir_and_aot_emission() -> None:

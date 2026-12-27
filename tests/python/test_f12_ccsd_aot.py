@@ -8,6 +8,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.compiler_cache import (
+    resolve_compiler_cache,
+    run_cached_compiler,
+)
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.f12_residual import (
     emit_ccsd_f12_pair_aot_cpu,
     emit_ccsd_f12_pair_aot_cuda,
@@ -18,11 +23,6 @@ from generativeqc_compiler.cc.f12_residual import (
     fixed_pair_geminal_energy,
     standard_v_tile,
 )
-from generativeqc_compiler.common.compiler_cache import (
-    resolve_compiler_cache,
-    run_cached_compiler,
-)
-from generativeqc_compiler.tensor import execute
 
 
 def _compile(source: Path, lib: Path, *, cuda: bool = False) -> None:

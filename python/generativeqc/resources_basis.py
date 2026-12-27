@@ -5,7 +5,7 @@ from __future__ import annotations
 import ctypes
 from typing import TYPE_CHECKING, Any
 
-from generativeqc_compiler.common.resources import checked_bytes
+from generative_compiler.common.resources import checked_bytes
 
 from .elements import checked_integer
 

@@ -18,13 +18,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from generativeqc_compiler.cc import (
-    df_lambda,
-    lambda_equations,
-    uccsd_equations,
-)
-from generativeqc_compiler.cc import equations as rccsd_equations
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -38,7 +32,13 @@ from generativeqc_compiler.tensor import (
     rewrite,
     transpose,
 )
-from generativeqc_compiler.tensor.precision import PrecisionDirective, lower_precision
+from generative_compiler.tensor.precision import PrecisionDirective, lower_precision
+from generativeqc_compiler.cc import (
+    df_lambda,
+    lambda_equations,
+    uccsd_equations,
+)
+from generativeqc_compiler.cc import equations as rccsd_equations
 
 
 def _random_symmetric_feeds(
@@ -223,8 +223,8 @@ def test_production_cc_graphs_reduce_contractions_with_exact_parity(
     elif name == "lambda_residual_jvp":
         prog = lambda_equations.build_lambda_programs(2, 3).residual_jvp.program
     elif name == "df_lambda_transpose":
-        from generativeqc_compiler.tensor import transpose_program
-        from generativeqc_compiler.tensor.complexity import reassociate_einsums
+        from generative_compiler.tensor import transpose_program
+        from generative_compiler.tensor.complexity import reassociate_einsums
 
         primal = df_lambda.build_ccsd_program(
             2, 3, form="shared", diagnostics=False, external_virtual_correction=True
@@ -268,7 +268,7 @@ def test_production_cc_graphs_reduce_contractions_with_exact_parity(
 
 def test_contraction_canonicalization_preserves_packed_gemm_layout() -> None:
     """Never degrade packed-GEMM einsums into non-GEMM scalar loops."""
-    from generativeqc_compiler.tensor.native_dynamic import packed_matrix_gemm
+    from generative_compiler.tensor.native_dynamic import packed_matrix_gemm
 
     o = IndexSpace("o", "occupied", 2)
     v = IndexSpace("v", "virtual", 3)
@@ -343,7 +343,7 @@ def test_scale_lifting_skips_overflowing_consumer_coefficients() -> None:
 
 def test_deep_view_chain_liftability_does_not_hit_recursion_limit() -> None:
     """Iterative liftability handles >1000 alternating view nodes without RecursionError."""
-    from generativeqc_compiler.tensor.ir import gather
+    from generative_compiler.tensor.ir import gather
 
     o = IndexSpace("o", "occupied", 2)
     i, j = Index("i", o), Index("j", o)
@@ -367,7 +367,7 @@ def test_multi_use_transpose_folding_preserves_direct_swap_gemm_layout() -> None
     """Do not fold a packing transpose that enables direct-swap CUDA GEMM."""
     from types import SimpleNamespace
 
-    from generativeqc_compiler.tensor.cuda_gemm import direct_gemm_kind, gemm_contract
+    from generative_compiler.tensor.cuda_gemm import direct_gemm_kind, gemm_contract
 
     o = IndexSpace("o", "occupied", 2)
     v = IndexSpace("v", "virtual", 3)
@@ -572,7 +572,7 @@ def test_distributive_factoring_exact_commutativity_and_transpose_alignment() ->
 
 def test_distributive_factoring_preserves_gemm_layout_and_precision_contracts() -> None:
     """Factoring preserves packed GEMM layouts, precision contracts, and rejects unprofitable splits."""
-    from generativeqc_compiler.tensor.native_dynamic import packed_matrix_gemm
+    from generative_compiler.tensor.native_dynamic import packed_matrix_gemm
 
     o = IndexSpace("o", "occupied", 3)
     v = IndexSpace("v", "virtual", 4)
@@ -743,8 +743,8 @@ def test_algebraic_passes_preserve_precision_domain_symmetry_definitions_and_pac
     None
 ):
     """Regression suite covering adversarial precision, domain, symmetry, definition, overflow, and GEMM cases."""
-    from generativeqc_compiler.tensor import divide, exp, multiply
-    from generativeqc_compiler.tensor.native_dynamic import packed_matrix_gemm
+    from generative_compiler.tensor import divide, exp, multiply
+    from generative_compiler.tensor.native_dynamic import packed_matrix_gemm
 
     o = IndexSpace("o", "occupied", 2)
     v = IndexSpace("v", "virtual", 3)

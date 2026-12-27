@@ -6,7 +6,8 @@ import re
 from functools import partial
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
+
 from generativeqc_compiler.integral.lowering.legacy import (
     emit_ppps_resident_bra_rys3_cuda,
 )

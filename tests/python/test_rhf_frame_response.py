@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.gradient_equations import build_hamiltonian_programs
 from generativeqc_compiler.method.rhf_orbital_response import build_rhf_frame_response
-from generativeqc_compiler.tensor import execute
 
 
 def sym(a: np.ndarray) -> np.ndarray:

@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from generativeqc_compiler.common.cuda_target import CudaTargetInfo
+    from generative_compiler.common.cuda_target import CudaTargetInfo
 
     from ..shell_spec import ShellClassSpec
 

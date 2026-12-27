@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.provenance import file_hash
+from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.method import resolve_method
 from generativeqc_compiler.method.stationary_cuda import (
     load_stationary_aot_artifact,

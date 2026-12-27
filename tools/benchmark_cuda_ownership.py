@@ -76,10 +76,11 @@ def worker(args: typing.Any) -> None:
     if capture(["git", "-C", str(args.root), "status", "--porcelain"]):
         raise RuntimeError("endpoint evidence requires a clean source checkout")
     sys.path.insert(0, str(args.root / "python"))
+    import generativeqc_compiler  # noqa: F401
     import numpy as np
+    from generative_compiler.common.resources import ResourceBudget
     from generativeqc import Calculator, Primitive, Shell
     from generativeqc.autotune import source_identity
-    from generativeqc_compiler.common.resources import ResourceBudget
 
     os.environ["GENERATIVEQC_LIBRARY"] = str(args.build / "libgenerativeqc.so")
     if args.domain == "df":
@@ -397,7 +398,7 @@ def collect_runs(args: typing.Any) -> typing.Any:
     is identical. They retain all values and can reconstruct each process record
     losslessly; no samples are dropped, averaged or selected during aggregation.
     """
-    from generativeqc_compiler.common.timing import interleaved_selection_order
+    from generative_compiler.common.timing import interleaved_selection_order
 
     if args.process_scope not in ("inventory", "case") or args.samples < 5:
         raise ValueError("known process scope and at least five samples are required")
@@ -460,8 +461,8 @@ def compare(args: typing.Any) -> None:
     import numpy as np
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-    from generativeqc_compiler.common.evidence import canonical_hash
-    from generativeqc_compiler.common.performance import assess_comparison
+    from generative_compiler.common.evidence import canonical_hash
+    from generative_compiler.common.performance import assess_comparison
 
     if not os.environ.get("SLURM_JOB_ID"):
         raise RuntimeError("compare requires a finite Slurm GPU allocation")

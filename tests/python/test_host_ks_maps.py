@@ -12,8 +12,8 @@ from typing import Any
 import numpy as np
 import pytest
 import test_ks_cpks as reference
+from generative_compiler.tensor.host_affine import emit_affine_host
 from generativeqc_compiler.method.ks_cpks import build_ks_cpks_maps
-from generativeqc_compiler.tensor.host_affine import emit_affine_host
 
 from tools.generate_host_ks_cpks import generate
 

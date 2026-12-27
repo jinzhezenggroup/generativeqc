@@ -7,9 +7,8 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc.experimental import array_api as xp
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -28,15 +27,16 @@ from generativeqc_compiler.tensor import (
     tanh,
     transpose_program,
 )
-from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-from generativeqc_compiler.tensor.cuda_execute import tensor_static_data
-from generativeqc_compiler.tensor.cuda_plan import (
+from generative_compiler.tensor.cuda_emit import emit_cuda
+from generative_compiler.tensor.cuda_execute import tensor_static_data
+from generative_compiler.tensor.cuda_plan import (
     TensorSchedule,
     estimated_cuda_launches,
     plan_cuda,
 )
-from generativeqc_compiler.tensor.cuda_resident_emit import resident_source
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
+from generative_compiler.tensor.cuda_resident_emit import resident_source
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
+from generativeqc.experimental import array_api as xp
 
 if typing.TYPE_CHECKING:
     from pathlib import Path
@@ -331,11 +331,11 @@ def test_runtime_take_and_scatter_add_nonzero_axis_vjp() -> None:
 
 
 def test_review_edge_cases() -> None:
-    from generativeqc_compiler.array_api import namespace as ns
-    from generativeqc_compiler.tensor import add, reduce_sum
-    from generativeqc_compiler.tensor.ad_program import linearize
-    from generativeqc_compiler.tensor.autodiff import jvp, vjp
-    from generativeqc_compiler.tensor.interpreter import execute
+    from generative_compiler.array_api import namespace as ns
+    from generative_compiler.tensor import add, reduce_sum
+    from generative_compiler.tensor.ad_program import linearize
+    from generative_compiler.tensor.autodiff import jvp, vjp
+    from generative_compiler.tensor.interpreter import execute
 
     # 1. Empty eye with huge row dimension must not iterate rows.
     empty_eye = ns.eye(10**9, 0, dtype="float64")

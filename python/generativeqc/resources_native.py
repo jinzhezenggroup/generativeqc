@@ -3,7 +3,7 @@
 import ctypes
 import typing
 
-from generativeqc_compiler.common.resources import ResourceAllocationError, _account
+from generative_compiler.common.resources import ResourceAllocationError, _account
 
 
 def _copy_plan_payload(value: typing.Any) -> typing.Any:
@@ -39,7 +39,7 @@ def observe_method_call(
     survive subsequent execution scopes and failures, while each replay resets
     the ledger peak to the buffers still owned by the prepared calculation.
     """
-    from generativeqc_compiler.common.resources import CpuResourceObservation
+    from generative_compiler.common.resources import CpuResourceObservation
 
     if native_managed and ledger is None:
         raise ValueError(

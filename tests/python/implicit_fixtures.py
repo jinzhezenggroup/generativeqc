@@ -3,8 +3,7 @@
 import typing
 
 import numpy as np
-from generativeqc_compiler.method import ImplicitSolveSpec
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -15,6 +14,7 @@ from generativeqc_compiler.tensor import (
     multiply,
     reduce_sum,
 )
+from generativeqc_compiler.method import ImplicitSolveSpec
 
 
 def rank_one_problem(size: typing.Any = 17) -> typing.Any:

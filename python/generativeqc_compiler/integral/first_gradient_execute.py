@@ -13,14 +13,14 @@ from itertools import product
 from pathlib import Path
 
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_runtime import _PREPARATION_LOCK, CudaArtifact
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.resources import byte_product, checked_bytes
 
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_runtime import _PREPARATION_LOCK, CudaArtifact
-from generativeqc_compiler.common.native_runtime import compile_runtime
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
-from generativeqc_compiler.common.resources import byte_product, checked_bytes
 
 from .first_gradient import (
     FirstGradientTerm,

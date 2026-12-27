@@ -416,8 +416,8 @@ int main() {}
 )
 def test_cuda_compact_uks_and_metagga_tile_selection_and_promises() -> None:
     """Verify live automatic SCF/force tiles, parity, AO cap, and resource promises (#3521)."""
+    from generative_compiler.common.resources import ResourceBudget
     from generativeqc import Calculator, GridSpec, KsOptions
-    from generativeqc_compiler.common.resources import ResourceBudget
 
     from benchmarks._cases import benchmark_cases
     from benchmarks.cosx_rik_crossover import _resolve_auxiliary_basis

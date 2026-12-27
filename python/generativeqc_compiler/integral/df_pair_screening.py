@@ -12,7 +12,7 @@ monomial supremum are elementary; no ERI, Boys function or auxiliary center
 is required. Center derivatives use raised/lowered polynomial envelopes.
 """
 
-from generativeqc_compiler.common.host_device_math import emit_host_device_math_cpp
+from generative_compiler.common.host_device_math import emit_host_device_math_cpp
 
 
 def emit_df_pair_screening_cuda() -> str:

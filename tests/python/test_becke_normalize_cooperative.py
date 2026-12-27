@@ -96,9 +96,9 @@ def physical_normalizer(monkeypatch: pytest.MonkeyPatch, request: Any) -> Any:
         pytest.skip("real-GPU gates require a finite Slurm allocation")
     import ctypes as ct
 
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc import _stationary_cuda as runtime
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
 
     original = runtime._CudaSources.__init__
     selected = request.param

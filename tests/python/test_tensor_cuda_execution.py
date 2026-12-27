@@ -14,10 +14,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc.profiles import find_nvcc
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.tensor import (
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -36,14 +35,15 @@ from generativeqc_compiler.tensor import (
     transpose,
     transpose_program,
 )
-from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-from generativeqc_compiler.tensor.cuda_plan import (
+from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+from generative_compiler.tensor.cuda_plan import (
     Reservations,
     TensorSchedule,
     plan_cuda,
 )
-from generativeqc_compiler.tensor.examples import example_cases
-from generativeqc_compiler.tensor.interpreter import execute
+from generative_compiler.tensor.examples import example_cases
+from generative_compiler.tensor.interpreter import execute
+from generativeqc.profiles import find_nvcc
 
 from tools.tensor_reduction_qualification import qualification_reduction_plan
 
@@ -76,12 +76,12 @@ def test_two_tensor_providers_share_one_global_budget(
     compiler: typing.Any, cache: typing.Any
 ) -> None:
     """A retained neighbor forces an executable recomputation alternative."""
-    from generativeqc_compiler.common.resources import (
+    from generative_compiler.common.resources import (
         ResourceBudget,
         ResourceSession,
         plan_resources,
     )
-    from generativeqc_compiler.tensor.resources import tensor_resource_choices
+    from generative_compiler.tensor.resources import tensor_resource_choices
 
     index = Index("i", IndexSpace("axis", "batch", 8192))
     x = input_tensor("x", TensorSpec((index,), role="input"))
@@ -136,9 +136,9 @@ def test_actual_cuda_allocation_failure_is_typed_and_exhausted_plan_is_recorded(
     compiler: typing.Any, cache: typing.Any
 ) -> None:
     """An impossible native allocation tests rollback without filling GPU RAM."""
+    from generative_compiler.tensor.resources import tensor_resource_choices
     from generativeqc import ResourceAllocationError, ResourceBudget
     from generativeqc.resources_planning import ResourceSession, plan_resources
-    from generativeqc_compiler.tensor.resources import tensor_resource_choices
 
     program = Program({"scalar": constant(3)})
     choices = tensor_resource_choices(
@@ -170,9 +170,9 @@ def test_actual_cuda_allocation_failure_is_typed_and_exhausted_plan_is_recorded(
 def test_direct_hf_and_tensor_share_one_executable_resource_plan(
     compiler: typing.Any, cache: typing.Any
 ) -> None:
+    from generative_compiler.tensor.resources import tensor_resource_choices
     from generativeqc import Calculator, ResourceBudget
     from generativeqc.resources_planning import ResourceSession, plan_resources
-    from generativeqc_compiler.tensor.resources import tensor_resource_choices
 
     atoms = [(1, (0, 0, -0.7)), (1, (0, 0, 0.7))]
     calculator = Calculator(device="cuda")
@@ -431,15 +431,34 @@ def test_examples_and_every_intermediate(
         ("ik,kj->ij", {"i": 0, "j": 5, "k": 7}),
     ],
 )
+def _node_for(expression: typing.Any, dimensions: typing.Any) -> typing.Any:
+    from fractions import Fraction
+
+    inputs, _ = expression.split("->")
+    spaces = {label: IndexSpace(label, "batch", n) for label, n in dimensions.items()}
+    nodes = [
+        input_tensor(
+            f"input_{i}",
+            TensorSpec(
+                tuple(
+                    Index(f"axis_{axis}", spaces[label])
+                    for axis, label in enumerate(labels)
+                ),
+                role="input",
+            ),
+        )
+        for i, labels in enumerate(inputs.split(","))
+    ]
+    return einsum(expression, *nodes, coefficient=Fraction(-3, 4))
+
+
 def test_einsum_layouts_and_partial_tiles(
     expression: typing.Any,
     dimensions: typing.Any,
     compiler: typing.Any,
     cache: typing.Any,
 ) -> None:
-    from test_tensor_cuda_gemm import node_for
-
-    node = node_for(expression, dimensions)
+    node = _node_for(expression, dimensions)
     rng = np.random.default_rng(146)
     feeds = {
         n.attrs["name"]: np.asarray(rng.normal(size=n.spec.shape), dtype=np.float64)
@@ -554,7 +573,7 @@ def test_nonfinite_intermediate_and_minimum_budget(
 def test_shape_buckets_budget_and_concurrent_system_independence(
     compiler: typing.Any, cache: typing.Any
 ) -> None:
-    from generativeqc_compiler.tensor.cuda_batch import PreparedTensorBatch
+    from generative_compiler.tensor.cuda_batch import PreparedTensorBatch
 
     plans, feeds = [], []
     for size in (3, 5, 3):
@@ -720,8 +739,8 @@ def test_graph_arithmetic_failure_is_preserved_and_next_replay_recovers(
 def test_graph_global_budget_falls_back_without_untracked_graph_storage(
     compiler: typing.Any, cache: typing.Any
 ) -> None:
-    from generativeqc_compiler.common.resources import ResourceBudget, plan_resources
-    from generativeqc_compiler.tensor.resources import tensor_resource_choices
+    from generative_compiler.common.resources import ResourceBudget, plan_resources
+    from generative_compiler.tensor.resources import tensor_resource_choices
 
     program = Program({"scalar": constant(3)})
     choices = tensor_resource_choices(program, compiler.target)
@@ -766,8 +785,8 @@ def test_staged_tuning_qualifies_fresh_complete_cuda_endpoints(
     compiler: typing.Any, cache: typing.Any, family: typing.Any
 ) -> None:
     """Real CUDA screens may rank, but only fresh all-input gates may promote."""
-    from generativeqc_compiler.tensor.cuda_search import TensorScreeningPolicy
-    from generativeqc_compiler.tensor.cuda_tune import tune_cuda
+    from generative_compiler.tensor.cuda_search import TensorScreeningPolicy
+    from generative_compiler.tensor.cuda_tune import tune_cuda
 
     i = Index("i", IndexSpace("rows", "batch", 65))
     j = Index("j", IndexSpace("columns", "batch", 47))

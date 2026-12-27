@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.tensor.indexed_layout import IndexedTensorLayout
-from generativeqc_compiler.tensor.ir import Node, einsum, input_tensor, slice_tensor
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import Index, IndexSpace, TensorSpec
+from generative_compiler.tensor.indexed_layout import IndexedTensorLayout
+from generative_compiler.tensor.ir import Node, einsum, input_tensor, slice_tensor
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
 
 if TYPE_CHECKING:
     from generativeqc_compiler.dft.indexed_layout import AoGridBlockLayout

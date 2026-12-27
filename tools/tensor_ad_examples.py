@@ -33,10 +33,10 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from generativeqc.profiles import find_nvcc
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.evidence import (
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.evidence import (
     GATES,
     block_error,
     canonical_hash,
@@ -44,7 +44,7 @@ from generativeqc_compiler.common.evidence import (
     outcome,
     validate_evidence,
 )
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -59,12 +59,13 @@ from generativeqc_compiler.tensor import (
     transpose_program,
     vjp,
 )
-from generativeqc_compiler.tensor.cuda_execute import (
+from generative_compiler.tensor.cuda_execute import (
     PreparedCuda,
     compile_cuda,
     tensor_source_identity,
 )
-from generativeqc_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
+from generativeqc.profiles import find_nvcc
 
 ROOT = Path(__file__).resolve().parents[1]
 

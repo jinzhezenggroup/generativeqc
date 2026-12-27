@@ -14,15 +14,16 @@ from hashlib import sha256
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.evidence import canonical_hash
+from generative_compiler.common.resources import checked_bytes
 from generativeqc_compiler.cc.uccsd_layout import BLOCK_NAMES, UCCSDLayout
 from generativeqc_compiler.cc.uccsd_triples import (
     TriplesTileProgram,
     build_tile_response_program,
 )
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.evidence import canonical_hash
-from generativeqc_compiler.common.resources import checked_bytes
 
 from .uccsd_lambda import _freeze
 from .uccsd_t import PreparedUCCSDT, UCCSDTResult

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.geometry import (
     GFN2_CUTOFF_BOHR,
     GFN2_SHORT_RANGE_PARAMETER_IDENTITY,
@@ -18,7 +19,6 @@ from generativeqc_compiler.geometry import (
     gfn2_element_parameters,
     gfn2_geometry,
 )
-from generativeqc_compiler.tensor import execute
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -535,13 +535,13 @@ def test_changed_geometry_requires_rebuilt_25_bohr_topology() -> None:
 
 
 def test_gfn2_primal_and_generated_vjps_lower_through_shared_cuda_tensorir() -> None:
-    from generativeqc_compiler.common.cuda_target import (
+    from generative_compiler.common.cuda_target import (
         CUDA_TARGETS,
     )
-    from generativeqc_compiler.tensor.cuda_emit import (
+    from generative_compiler.tensor.cuda_emit import (
         emit_cuda,
     )
-    from generativeqc_compiler.tensor.cuda_plan import (
+    from generative_compiler.tensor.cuda_plan import (
         plan_cuda,
     )
 
@@ -574,8 +574,8 @@ def test_gfn2_primal_and_generated_vjps_lower_through_shared_cuda_tensorir() -> 
 
 
 def test_gfn2_integration_preserves_existing_d3_and_scf_history_contracts() -> None:
+    from generative_compiler.tensor import Index, IndexSpace
     from generativeqc_compiler import geometry
-    from generativeqc_compiler.tensor import Index, IndexSpace
 
     assert geometry.D3CompilerSpec is not None
     assert callable(geometry.compile_d3_bj)
@@ -590,11 +590,11 @@ def test_gfn2_integration_preserves_existing_d3_and_scf_history_contracts() -> N
 def test_gfn2_ragged_geometry_primal_and_vjps_execute_on_cuda(
     tmp_path: Path,
 ) -> None:
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.cuda_plan import plan_cuda
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
 
     nvcc = find_nvcc()
     if nvcc is None:
@@ -640,11 +640,11 @@ def test_gfn2_ragged_geometry_primal_and_vjps_execute_on_cuda(
     reason="requires explicit allocated-GPU opt-in",
 )
 def test_gfn2_geometry_primal_and_vjps_execute_on_cuda(tmp_path: Path) -> None:
+    from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+    from generative_compiler.common.cuda_target import cuda_target_info
+    from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
+    from generative_compiler.tensor.cuda_plan import plan_cuda
     from generativeqc.profiles import find_nvcc
-    from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-    from generativeqc_compiler.common.cuda_target import cuda_target_info
-    from generativeqc_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
 
     nvcc = find_nvcc()
     if nvcc is None:

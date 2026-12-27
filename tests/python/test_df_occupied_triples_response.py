@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.occupied_triples import PERMUTATIONS
 from generativeqc_compiler.cc.occupied_triples_response import (
     energy_scalar_vjp,
@@ -19,7 +20,6 @@ from generativeqc_compiler.cc.occupied_triples_response import (
     panel_vjp,
 )
 from generativeqc_compiler.cc.triples import _LABELS, VP, triples_energy
-from generativeqc_compiler.tensor import execute
 from test_df_cc_factor_response import (
     factor_probe,  # noqa: F401 -- pytest fixture
     run_factor,

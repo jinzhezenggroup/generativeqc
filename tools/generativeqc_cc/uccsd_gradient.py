@@ -15,13 +15,14 @@ from dataclasses import dataclass
 from itertools import product
 from typing import TYPE_CHECKING, Any, cast
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
+from generative_compiler.common.arrays import immutable
+from generative_compiler.common.resources import checked_bytes
 from generativeqc_compiler.cc.gradient_equations import (
     build_ao_eri_weight_block_program,
     build_ao_one_electron_weight_program,
 )
-from generativeqc_compiler.common.arrays import immutable
-from generativeqc_compiler.common.resources import checked_bytes
 
 from tools.generativeqc_posthf.sources import NativeSource
 

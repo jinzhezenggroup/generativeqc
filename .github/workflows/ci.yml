@@ -124,8 +124,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/prepare_ci_tools.py python-venv
       - name: Prepare native CPU seed codegen
-        # CMake imports NumPy when enumerating host Hessian sources, before any build.
-        run: uv pip install --python .venv/bin/python numpy
+        # CMake imports NumPy and generative-compiler when enumerating host sources.
+        run: uv pip install --python .venv/bin/python numpy generative-compiler
       - name: Restore general AOT source cache
         continue-on-error: true
         timeout-minutes: 2
@@ -475,7 +475,9 @@ jobs:
             libcusparse-12-9 \
             libnvjitlink-12-9 \
             python3-numpy \
+            python3-pip \
             python3-pytest
+          python3 -m pip install --break-system-packages generative-compiler
           "$CUDACXX" --version
           /usr/local/cuda-12.9/bin/nvprune --version
       - name: Install ccache 4.14
@@ -1019,7 +1021,9 @@ jobs:
             libcusparse-12-9 \
             libnvjitlink-12-9 \
             python3-numpy \
+            python3-pip \
             python3-pytest
+          python3 -m pip install --break-system-packages generative-compiler
           "$CUDACXX" --version
           /usr/local/cuda-12.9/bin/nvprune --version
       - name: Install ccache 4.14
@@ -1262,7 +1266,9 @@ jobs:
             libcusparse-12-9 \
             libnvjitlink-12-9 \
             python3-numpy \
+            python3-pip \
             python3-pytest
+          python3 -m pip install --break-system-packages generative-compiler
           "$CUDACXX" --version
           /usr/local/cuda-12.9/bin/nvprune --version
       - name: Install ccache 4.14
@@ -1894,7 +1900,8 @@ jobs:
         if: env.GENERATIVEQC_CODSPEED_RUN != '0'
         run: |
           uv pip install --python .venv/bin/python \
-            numpy pytest pytest-codspeed==5.0.3
+            numpy pytest pytest-codspeed==5.0.3 \
+            generative-compiler
       - name: Build CPU benchmark library
         if: env.GENERATIVEQC_CODSPEED_RUN != '0'
         run: |
@@ -2270,7 +2277,8 @@ jobs:
             cuda-cccl-12-9 libcublas-dev-12-9 libcusolver-dev-12-9 \
             libcusparse-12-9 libnvjitlink-12-9 \
             libopenblas-dev libarchive-dev libssl-dev nlohmann-json3-dev \
-            python3-numpy python3-pytest
+            python3-numpy python3-pip python3-pytest
+          python3 -m pip install --break-system-packages generative-compiler
           "$CUDACXX" --version
           /usr/local/cuda-12.9/bin/nvprune --version
       - name: Install ccache 4.14
@@ -2806,7 +2814,8 @@ jobs:
             cuda-cccl-12-9 libcublas-dev-12-9 libcusolver-dev-12-9 \
             libcusparse-12-9 libnvjitlink-12-9 \
             libopenblas-dev libarchive-dev libssl-dev nlohmann-json3-dev \
-            python3-numpy python3-pytest
+            python3-numpy python3-pip python3-pytest
+          python3 -m pip install --break-system-packages generative-compiler
           "$CUDACXX" --version
           /usr/local/cuda-12.9/bin/nvprune --version
       - name: Install ccache 4.14

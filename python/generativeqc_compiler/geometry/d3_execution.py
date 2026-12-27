@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-
-from generativeqc_compiler.tensor import execute
+from generative_compiler.tensor import execute
 
 from .d3 import D3GeometryBatchProgram, D3GeometryProgram
 

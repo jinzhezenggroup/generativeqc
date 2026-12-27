@@ -17,7 +17,7 @@ from collections import OrderedDict
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from generativeqc_compiler.common.resources import (
+from generative_compiler.common.resources import (
     ResourceBudget,
     ResourceCandidate,
     ResourceEstimate,

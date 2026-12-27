@@ -9,7 +9,7 @@ import time
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.common import compiler_process
+from generative_compiler.common import compiler_process
 from generativeqc_compiler.xc import bulk_aot
 
 if TYPE_CHECKING:

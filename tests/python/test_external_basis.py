@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.evidence import block_error
 from generativeqc import (
     Atom,
     BasisProvenance,
@@ -22,7 +23,6 @@ from generativeqc import (
 from generativeqc.basis import NORMALIZATION, decimal_text, read_local_json
 from generativeqc.elements import SYMBOLS, electron_state
 from generativeqc.profiles import canonical_hash, file_hash
-from generativeqc_compiler.common.evidence import block_error
 from generativeqc_compiler.dft import GridSpec, MolecularGrid, NativeAO
 
 from tools.generativeqc_posthf.sources import NativeSource

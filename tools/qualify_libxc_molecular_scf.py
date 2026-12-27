@@ -27,12 +27,13 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
-from generativeqc_compiler.common.compiler_cache import (
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,
 )
-from generativeqc_compiler.common.compiler_process import run_compiler
-from generativeqc_compiler.common.evidence import canonical_hash
+from generative_compiler.common.compiler_process import run_compiler
+from generative_compiler.common.evidence import canonical_hash
 from generativeqc_compiler.method.bulk_ks import resolve_bulk_ks_candidate
 from generativeqc_compiler.xc.bulk_point_program import (
     bind_runtime_semilocal_point_program,

@@ -305,8 +305,8 @@ def test_component_subset_loads_real_aot_contract_and_uses_packaged_kind_indices
     """Opaque binary bytes exercise loading/ABI mapping without executing a GPU."""
     import json
 
+    from generative_compiler.common.provenance import file_hash
     from generativeqc._stationary_cuda import _artifact_derivative_requests, _layout
-    from generativeqc_compiler.common.provenance import file_hash
     from generativeqc_compiler.integral.first_derivative_schedule import (
         derivative_requests,
     )

@@ -11,10 +11,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.provenance import canonical_hash
 from generativeqc.profiles import find_nvcc
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.cuda_target import cuda_target_info
-from generativeqc_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.geometry import (
     PreparedD3CudaBatch,
     compile_d3_bj_batch,
@@ -115,10 +115,10 @@ def test_ragged_d3_batch_rebuild_boundary_is_explicit() -> None:
 
 
 def test_ragged_d3_primal_and_batch_vjp_lower_as_one_cuda_program() -> None:
-    from generativeqc_compiler.common.cuda_target import CUDA_TARGETS
+    from generative_compiler.common.cuda_target import CUDA_TARGETS
+    from generative_compiler.tensor.cuda_emit import emit_cuda
+    from generative_compiler.tensor.cuda_plan import plan_cuda
     from generativeqc_compiler.geometry.d3_cuda import _energy_gradient_program
-    from generativeqc_compiler.tensor.cuda_emit import emit_cuda
-    from generativeqc_compiler.tensor.cuda_plan import plan_cuda
 
     cases = _PBE[:2]
     spec = make_spec(**cases[0]["parameters"])

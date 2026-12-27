@@ -13,7 +13,7 @@ from math import isfinite
 from numbers import Real
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -26,7 +26,7 @@ from generativeqc_compiler.tensor import (
     reduce_sum,
     scaled_bilinear,
 )
-from generativeqc_compiler.tensor.runtime_aot import (
+from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,
@@ -38,8 +38,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
     import numpy as np
-
-    from generativeqc_compiler.tensor import Execution
+    from generative_compiler.tensor import Execution
 
 _REP_ACTIVE = 4
 
@@ -168,8 +167,7 @@ def evaluate_tplus(
     response even when all three values happen to vanish at that geometry.
     """
     import numpy as np
-
-    from generativeqc_compiler.tensor import execute
+    from generative_compiler.tensor import execute
 
     names = ("mp2", "f12_increment", "triples")
     operands = {

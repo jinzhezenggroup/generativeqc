@@ -5,12 +5,12 @@ from itertools import product
 from pathlib import Path
 
 import numpy as np
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.source_cache import cache_source
 
-from ..common.cpp_adapter import CppCompilerAdapter
-from ..common.native_runtime import compile_runtime
 from ..common.paths import asset_path
-from ..common.provenance import canonical_hash
-from ..common.source_cache import cache_source
 from .df_second import emit_df_second
 
 

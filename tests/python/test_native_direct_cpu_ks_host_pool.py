@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from generative_compiler.common.resources import ResourceBudget
 from generativeqc import (
     Calculator,
     GridSpec,
@@ -18,7 +19,6 @@ from generativeqc import (
     _native,
 )
 from generativeqc.host_resources import HostResources
-from generativeqc_compiler.common.resources import ResourceBudget
 
 H2 = ((1, (0.0, 0.0, -0.7)), (1, (0.0, 0.0, 0.7)))
 

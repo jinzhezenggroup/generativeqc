@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.common.array_graph import evaluate_array_graph
+from generative_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.integral.expr import Expr, Graph
 from generativeqc_compiler.method.spec import resolve_method
 from generativeqc_compiler.xc import wpbeh_maple

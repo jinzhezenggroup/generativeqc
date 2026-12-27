@@ -32,7 +32,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "python"))
 
-from generativeqc_compiler.common.evidence import file_hash
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.common.evidence import file_hash
 
 from tools.generativeqc_validation.f_shell_numerics import numerical_error
 

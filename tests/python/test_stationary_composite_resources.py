@@ -4,7 +4,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from generativeqc_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc_compiler.dft.plan import plan_tiles
 from generativeqc_compiler.method.stationary_composite_resources import (
     CompositeStationaryCudaResources,

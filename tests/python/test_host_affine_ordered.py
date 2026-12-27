@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -22,7 +22,7 @@ from generativeqc_compiler.tensor import (
     multiply,
     reduce_sum,
 )
-from generativeqc_compiler.tensor.host_affine import emit_affine_host
+from generative_compiler.tensor.host_affine import emit_affine_host
 
 ROOT = Path(__file__).resolve().parents[2]
 POINTER = ct.POINTER(ct.c_double)
@@ -336,7 +336,7 @@ def test_batched_scaled_and_multi_axis_host_contractions_preserve_exact_bits(
     tmp_path: Path, required_native_cxx: Any
 ) -> None:
     """Batched multi-axis, multi-scalar, and OpenMP contractions preserve exact uint64 bits."""
-    from generativeqc_compiler.tensor import reduce_sum
+    from generative_compiler.tensor import reduce_sum
 
     b = IndexSpace("batch", "batch", 2)
     m = IndexSpace("row", "orbital", 3)
@@ -624,12 +624,12 @@ def test_host_affine_fused_elementwise_tiled_transpose_broadcast_and_reduce_pari
 ) -> None:
     """Verify optimized host_affine elementwise, tiled/coalesced transpose,
     broadcast, and vectorized reduce kernels under strict C++20 warnings."""
-    from generativeqc_compiler.tensor import (
+    from generative_compiler.tensor import (
         broadcast,
         transpose,
     )
-    from generativeqc_compiler.tensor.affine_passes import AffineSchedulePolicy
-    from generativeqc_compiler.tensor.ir import constant
+    from generative_compiler.tensor.affine_passes import AffineSchedulePolicy
+    from generative_compiler.tensor.ir import constant
 
     o_sp = IndexSpace("o", "occupied", 2)
     v_sp = IndexSpace("v", "virtual", 3)

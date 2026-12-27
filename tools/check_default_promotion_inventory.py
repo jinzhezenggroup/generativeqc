@@ -17,6 +17,13 @@ from generativeqc_compiler.integral.production_profile import (
     _qualified_rys_task_classes,
 )
 
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
+
 DEFAULT_INVENTORY = ROOT / "manifests/maintenance/default_promotion_inventory.json"
 SCHEMA = "generativeqc.default-promotion-inventory"
 SCHEMA_VERSION = 1
@@ -164,7 +171,10 @@ def _literal_default(node: ast.AST | None) -> object:
 
 def _discover_tensor_schedule(root: Path) -> dict[str, str]:
     relative = Path("python/generativeqc_compiler/tensor/cuda_plan.py")
-    tree = ast.parse(_read(root / relative), filename=str(relative))
+    tree = ast.parse(
+        _read(resolve_compiler_source(root, relative, allow_installed=(root == ROOT))),
+        filename=str(relative),
+    )
     schedule = next(
         (
             node
@@ -193,7 +203,9 @@ def _discover_tensor_schedule(root: Path) -> dict[str, str]:
 
 def _discover_tensor_execution(root: Path) -> dict[str, str]:
     relative = Path("python/generativeqc_compiler/tensor/cuda_execute.py")
-    source = _read(root / relative)
+    source = _read(
+        resolve_compiler_source(root, relative, allow_installed=(root == ROOT))
+    )
     if not re.search(r'execution_mode:\s*str\s*=\s*"ordinary"', source):
         raise ValueError("PreparedCuda execution_mode default drifted from ordinary")
     if '"cuda-graph"' not in source:
@@ -201,10 +213,23 @@ def _discover_tensor_execution(root: Path) -> dict[str, str]:
     return {"tensor-execution:cuda-graph": relative.as_posix()}
 
 
+_UPSTREAM_EXTERNAL_TENSOR_AD_CONTROLS = frozenset(
+    {
+        "tensor-ad:linearize.allow_higher_order_where",
+        "tensor-ad:linearize.recognize_special_derivatives",
+        "tensor-ad:linearize.guard_singularities",
+        "tensor-ad:transpose_program.allow_higher_order_where",
+        "tensor-ad:transpose_program.recognize_special_derivatives",
+        "tensor-ad:transpose_program.guard_singularities",
+    }
+)
+
+
 def _discover_tensor_ad(root: Path) -> dict[str, str]:
     """Register explicit Boolean API controls, without pinning derivative bodies."""
     relative = Path("python/generativeqc_compiler/tensor/ad_program.py")
-    tree = ast.parse(_read(root / relative), filename=str(relative))
+    resolved = resolve_compiler_source(root, relative, allow_installed=(root == ROOT))
+    tree = ast.parse(_read(resolved), filename=str(relative))
     result = {}
     for function in tree.body:
         if not isinstance(function, ast.FunctionDef):
@@ -216,6 +241,11 @@ def _discover_tensor_ad(root: Path) -> dict[str, str]:
                 isinstance(argument.annotation, ast.Name)
                 and argument.annotation.id == "bool"
             ):
+                if function.name.startswith("_") and default is None:
+                    continue
+                control = f"tensor-ad:{function.name}.{argument.arg}"
+                if control in _UPSTREAM_EXTERNAL_TENSOR_AD_CONTROLS:
+                    continue
                 if (
                     not isinstance(default, ast.Constant)
                     or type(default.value) is not bool
@@ -223,9 +253,7 @@ def _discover_tensor_ad(root: Path) -> dict[str, str]:
                     raise ValueError(
                         "Tensor AD Boolean control requires an explicit Boolean default"
                     )
-                result[f"tensor-ad:{function.name}.{argument.arg}"] = (
-                    relative.as_posix()
-                )
+                result[control] = relative.as_posix()
     return result
 
 
@@ -978,7 +1006,9 @@ def validate_inventory(
                     path = Path(source)
                     if path.is_absolute() or ".." in path.parts:
                         errors.append(f"{entry_id}: unsafe source path {source!r}")
-                    elif not (root / path).is_file():
+                    elif not resolve_compiler_source(
+                        root, path, allow_installed=(root == ROOT)
+                    ).is_file():
                         errors.append(f"{entry_id}: source does not exist: {source}")
         entry_sources[entry_id] = source_set
         controls = entry.get("controls")

@@ -6,10 +6,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from generativeqc_compiler.cc.df_gemm import pack_df_contractions
-from generativeqc_compiler.cc.df_hoist import build_df_auxiliary_reduction_programs
-from generativeqc_compiler.cc.doubles import build_ccsd_program
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Node,
@@ -20,12 +17,15 @@ from generativeqc_compiler.tensor import (
     input_tensor,
     transpose,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     packed_batched_matrix_gemm as _packed_batched_matrix_gemm,
 )
-from generativeqc_compiler.tensor.native_dynamic import (
+from generative_compiler.tensor.native_dynamic import (
     packed_matrix_gemm as _packed_matrix_gemm,
 )
+from generativeqc_compiler.cc.df_gemm import pack_df_contractions
+from generativeqc_compiler.cc.df_hoist import build_df_auxiliary_reduction_programs
+from generativeqc_compiler.cc.doubles import build_ccsd_program
 from test_df_cc_auxiliary_reduction import _contraction_terms
 from test_df_cc_native_solver import _case
 
@@ -271,7 +271,7 @@ def test_unavoidable_output_transpose_aligns_group_order_to_eliminate_input_pack
 
 def test_shared_pair_different_output_orientations_preserves_cse() -> None:
     """Two contractions of the same operands in swapped orientations share one GEMM."""
-    from generativeqc_compiler.tensor.optimize import optimize
+    from generative_compiler.tensor.optimize import optimize
 
     dimensions = {"i": 3, "j": 4, "k": 5}
     left = _operand("left", "ik", dimensions)

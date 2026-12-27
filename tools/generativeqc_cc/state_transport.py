@@ -15,8 +15,9 @@ from dataclasses import InitVar, asdict, dataclass, field
 from enum import Enum
 from hashlib import sha256
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
-from generativeqc_compiler.common.provenance import canonical_hash
+from generative_compiler.common.provenance import canonical_hash
 
 from tools.generativeqc_posthf.reference import ReferenceSnapshot, immutable
 

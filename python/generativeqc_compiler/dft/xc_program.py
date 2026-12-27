@@ -17,19 +17,19 @@ import math
 import typing
 from dataclasses import dataclass, replace
 
-from generativeqc_compiler.common.liveness import EffectKind
-from generativeqc_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
-from generativeqc_compiler.common.program_optimize import cleanup_program_ir
-from generativeqc_compiler.common.program_region import (
+from generative_compiler.common.liveness import EffectKind
+from generative_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR
+from generative_compiler.common.program_optimize import cleanup_program_ir
+from generative_compiler.common.program_region import (
     ProgramRegion,
     ProgramRegionCandidate,
     apply_program_region_candidate,
     derive_program_region,
     select_program_region_candidate,
 )
-from generativeqc_compiler.common.provenance import canonical_hash
-from generativeqc_compiler.common.resources import byte_product
-from generativeqc_compiler.common.schedule import ScheduleResources
+from generative_compiler.common.provenance import canonical_hash
+from generative_compiler.common.resources import byte_product
+from generative_compiler.common.schedule import ScheduleResources
 
 from .xc_schedule import (
     GridXcCandidateAssessment,
@@ -43,7 +43,7 @@ from .xc_schedule import (
 if typing.TYPE_CHECKING:
     import collections.abc
 
-    from generativeqc_compiler.common.schedule import ScheduleContract
+    from generative_compiler.common.schedule import ScheduleContract
 
 _HOST_REGION_EFFECTS = {
     "runtime.cuda.ks_xc_density_d2h": EffectKind.PURE,

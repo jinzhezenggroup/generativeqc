@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
-from generativeqc_compiler.common.arrays import immutable
+from generative_compiler.common.arrays import immutable
 from generativeqc_compiler.dft import NativeAO
 from generativeqc_compiler.dft._generated_native_semilocal import (
     SEMILOCAL_FAMILY_BY_CODE,

@@ -7,12 +7,13 @@ from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.common.cpp_adapter import CppCompilerAdapter
-from generativeqc_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generativeqc_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.cpp_adapter import CppCompilerAdapter
+from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
+from generative_compiler.common.native_runtime import compile_runtime
+from generative_compiler.common.provenance import canonical_hash, file_hash
+from generative_compiler.common.source_cache import cache_source
+
 from generativeqc_compiler.common.paths import asset_path
-from generativeqc_compiler.common.provenance import canonical_hash, file_hash
-from generativeqc_compiler.common.source_cache import cache_source
 from generativeqc_compiler.dft.xc_point_cuda import (
     emit_automatic_point_kernel,
     emit_device_point_value,
@@ -25,7 +26,7 @@ from .user_expression import require_physical_domain
 from .user_expression_program import MAX_POINTS, UserExpressionProgram
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.common.cuda_runtime import CudaArtifact
+    from generative_compiler.common.cuda_runtime import CudaArtifact
 
 MAX_SOURCE_BYTES = 262144
 RUNTIME_HEADER = "src/dft/xc_user_expression_point.hpp"

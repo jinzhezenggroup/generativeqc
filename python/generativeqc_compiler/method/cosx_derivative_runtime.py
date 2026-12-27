@@ -7,14 +7,14 @@ the explicit-point and molecular derivative consumers.
 
 from __future__ import annotations
 
-from generativeqc_compiler.tensor.ad_program import (
+from generative_compiler.tensor.ad_program import (
     _rebuild,
     linearize,
     transpose_program,
 )
-from generativeqc_compiler.tensor.ir import Node, add, constant, input_tensor, multiply
-from generativeqc_compiler.tensor.program import Program
-from generativeqc_compiler.tensor.types import TensorSpec
+from generative_compiler.tensor.ir import Node, add, constant, input_tensor, multiply
+from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.types import TensorSpec
 
 COSX_DERIVATIVE_RUNTIME_VERSION = "cosx-derivative-contraction-ir-v1"
 

@@ -167,8 +167,8 @@ def test_integral_ad_rejects_invalid_device_before_native_access(
 def test_array_api_compiles_for_detected_or_explicit_target(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, explicit: str | None
 ) -> None:
-    from generativeqc_compiler.common import cuda_adapter
-    from generativeqc_compiler.tensor import cuda_execute
+    from generative_compiler.common import cuda_adapter
+    from generative_compiler.tensor import cuda_execute
 
     probe = Mock(return_value="sm_86")
     monkeypatch.setattr(_cuda_device, "device_architecture", probe)
@@ -217,7 +217,7 @@ def test_unsupported_ir_is_rejected_before_device_discovery(
     monkeypatch: pytest.MonkeyPatch, explicit: str | None, case: str
 ) -> None:
     """Unsupported or over-budget CUDA IR must fail even when no driver is available."""
-    from generativeqc_compiler.tensor import cuda_execute
+    from generative_compiler.tensor import cuda_execute
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         pytest.fail("unsupported IR reached a device or compiler")

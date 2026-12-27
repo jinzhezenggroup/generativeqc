@@ -11,6 +11,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
+from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generativeqc_compiler.method.nonlocal_correlation import R2SCAN_RVV10
 from generativeqc_compiler.method.nonlocal_pair import (
     NONLOCAL_PAIR_LOWERING_VERSION,
@@ -30,7 +32,6 @@ from generativeqc_compiler.method.nonlocal_pair_ad import (
     build_nonlocal_contraction_program,
 )
 from generativeqc_compiler.method.nonlocal_pair_cuda import native_parallel_pair_cuda
-from generativeqc_compiler.tensor.scalar_cpp import emit_scalar_cpp
 
 
 def native_header() -> str:

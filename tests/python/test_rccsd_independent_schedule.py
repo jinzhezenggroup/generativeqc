@@ -11,10 +11,10 @@ if TYPE_CHECKING:
 
 import numpy as np
 import pytest
-from generativeqc_compiler.tensor import Program, execute, input_tensor, multiply
-from generativeqc_compiler.tensor import native_dynamic as dynamic
-from generativeqc_compiler.tensor.complexity import analyze_complexity
-from generativeqc_compiler.tensor.types import TensorSpec
+from generative_compiler.tensor import Program, execute, input_tensor, multiply
+from generative_compiler.tensor import native_dynamic as dynamic
+from generative_compiler.tensor.complexity import analyze_complexity
+from generative_compiler.tensor.types import TensorSpec
 
 from tools import generate_rccsd_native as codegen
 from tools.generativeqc_cc.oracle import dense_feeds, random_case

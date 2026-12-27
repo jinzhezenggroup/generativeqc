@@ -8,6 +8,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.compiler_cache import (
+    resolve_compiler_cache,
+    run_cached_compiler,
+)
+from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.f12_factor_response import (
     emit_coulomb_gram_factor_response_aot_cpu,
     emit_coulomb_gram_factor_response_aot_cuda,
@@ -39,11 +44,6 @@ from generativeqc_compiler.cc.uccsd_uhf_virtual_panels import (
     emit_uhf_mixed_virtual_panel_aot_cpu,
     emit_uhf_mixed_virtual_panel_aot_cuda,
 )
-from generativeqc_compiler.common.compiler_cache import (
-    resolve_compiler_cache,
-    run_cached_compiler,
-)
-from generativeqc_compiler.tensor import execute
 
 
 def _dptr(arr: np.ndarray) -> ctypes.POINTER(ctypes.c_double):

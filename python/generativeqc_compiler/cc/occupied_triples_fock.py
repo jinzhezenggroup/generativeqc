@@ -11,7 +11,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
-from generativeqc_compiler.tensor import (
+from generative_compiler.tensor import (
     Index,
     IndexSpace,
     Program,
@@ -26,7 +26,7 @@ from .occupied_triples import inverse, occupied_label
 from .triples import _LABELS, INVENTORY_HASH, OP, R3, SLOW_TABLE
 
 if TYPE_CHECKING:
-    from generativeqc_compiler.tensor import Node
+    from generative_compiler.tensor import Node
 
 
 def resolvent_scalar_program() -> Program:
