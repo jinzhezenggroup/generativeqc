@@ -23,6 +23,7 @@ import importlib
 import importlib.abc
 import importlib.machinery
 import importlib.util
+import os
 import sys
 import sysconfig
 from pathlib import Path
@@ -39,9 +40,16 @@ _LOCAL_COMMON_MODULES = frozenset(
 
 
 def _discover_pure_compiler_roots() -> tuple[str, ...]:
-    """Locate pure-Python ``generative_compiler`` roots without importing ``site``."""
+    """Locate pure-Python ``generative_compiler`` roots without importing ``site``.
+
+    Under ``python -S`` / ``python -I -S``, CPython does not execute ``site.py``
+    and therefore does not apply ``pyvenv.cfg`` to ``sys.prefix``; ``sys.executable``
+    still points inside the virtual environment (e.g. ``.venv/bin/python``), so we
+    probe both ``sys.executable``'s prefix and ``sys.prefix`` / ``VIRTUAL_ENV``.
+    """
     roots: list[str] = []
     seen: set[str] = set()
+    seen_sites: set[str] = set()
 
     def _add(parent: Path) -> None:
         if (parent / "generative_compiler" / "__init__.py").is_file():
@@ -50,21 +58,59 @@ def _discover_pure_compiler_roots() -> tuple[str, ...]:
                 seen.add(s)
                 roots.append(s)
 
+    def _scan_site(base: Path) -> None:
+        key = str(base)
+        if key in seen_sites or not base.is_dir():
+            return
+        seen_sites.add(key)
+        _add(base)
+        for pth in sorted(base.glob("*generative*compiler*.pth")):
+            try:
+                for raw in pth.read_text(encoding="utf-8").splitlines():
+                    line = raw.strip()
+                    if line and not line.startswith(("#", "import ")):
+                        _add(Path(line))
+            except OSError:
+                continue
+
+    py_ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    prefixes: list[Path] = []
+    if sys.executable:
+        # Preserve symlink path (do NOT resolve) so `.venv/bin/python` maps to `.venv`.
+        prefixes.append(Path(sys.executable).parent.parent)
+    for raw_pref in (
+        os.environ.get("VIRTUAL_ENV"),
+        sys.prefix,
+        sys.exec_prefix,
+        sys.base_prefix,
+    ):
+        if raw_pref:
+            prefixes.append(Path(raw_pref))
+    prefixes.append(Path(__file__).resolve().parents[2] / ".venv")
+
+    for pref in prefixes:
+        if not pref.is_dir():
+            continue
+        for key in ("purelib", "platlib"):
+            try:
+                p_str = sysconfig.get_path(
+                    key, vars={"base": str(pref), "platbase": str(pref)}
+                )
+            except KeyError:
+                p_str = None
+            if p_str:
+                _scan_site(Path(p_str))
+        for rel in (
+            Path("lib") / py_ver / "site-packages",
+            Path("lib64") / py_ver / "site-packages",
+            Path("Lib") / "site-packages",
+        ):
+            _scan_site(pref / rel)
+
     for key in ("purelib", "platlib"):
         base_str = sysconfig.get_path(key)
-        if not base_str:
-            continue
-        base = Path(base_str)
-        _add(base)
-        if base.is_dir():
-            for pth in sorted(base.glob("*generative*compiler*.pth")):
-                try:
-                    for raw in pth.read_text(encoding="utf-8").splitlines():
-                        line = raw.strip()
-                        if line and not line.startswith(("#", "import ")):
-                            _add(Path(line))
-                except OSError:
-                    continue
+        if base_str:
+            _scan_site(Path(base_str))
     return tuple(roots)
 
 
