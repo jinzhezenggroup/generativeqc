@@ -276,3 +276,23 @@ def test_emitted_full_contracted_and_spherical_blocks(
             rtol=8e-11,
             err_msg=fixture.name,
         )
+
+
+def test_emitted_df_derivatives_stay_compact_across_all_angular_domains() -> None:
+    """Factorized 1D Hermite-shift lowering avoids multi-MB symbolic switch tables."""
+    from generativeqc_compiler.integral.df_derivatives_cuda import (
+        emit_df_derivatives_cuda,
+    )
+
+    for kwargs in (
+        {},
+        {"auxiliary_g": True},
+        {"auxiliary_h": True},
+        {"auxiliary_h": True, "maximum_orbital": 4},
+        {"auxiliary_h": True, "cabs_h": True, "maximum_orbital": 5},
+        {"cabs_i": True, "maximum_orbital": 6},
+    ):
+        source = emit_df_derivatives_cuda(**kwargs)
+        assert len(source) < 30_000, (
+            f"unexpected code blowup for {kwargs}: {len(source)}"
+        )

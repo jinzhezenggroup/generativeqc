@@ -28,7 +28,7 @@ def shell_library(tmp_path_factory: typing.Any) -> typing.Any:
     # Count executed generated operations in the host fixture independently of
     # the compiler's analytical work model. This instrumentation is test-only.
     scalar_source = emit_df_derivatives_cuda().replace(
-        "switch(a*20U+b*4U+c)", "++test_polynomial_calls; switch(a*20U+b*4U+c)"
+        "  (void)sy;\n", "  ++test_polynomial_calls;\n  (void)sy;\n", 1
     )
     shell_source = (
         emit_df_shell_derivatives_cuda()

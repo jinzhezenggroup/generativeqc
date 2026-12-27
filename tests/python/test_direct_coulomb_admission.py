@@ -128,3 +128,161 @@ int main() {
     )
     native_cxx.build_executable([source], binary, compile_args=["-std=c++20"])
     subprocess.run([binary], check=True, timeout=15)
+
+
+def test_materialized_1d_shift_poly_matches_3d_coulomb_reference(
+    tmp_path: Path, native_cxx: "NativeCxx"
+) -> None:
+    """Verify O(L^2) 1D shift-polynomial + Hankel contraction matches 3D MD across orders 3..12."""
+    emitted = emit_direct_pair_materialized_support()
+    helpers = "\n".join(
+        cpp_function_definition(emitted, name, include_template=True)
+        for name in (
+            "materialized_raw",
+            "prepare_materialized_shift_poly",
+            "build_materialized_axis_shift_poly",
+            "contract_materialized_1d_coulomb",
+        )
+    )
+    source, binary = tmp_path / "shift_poly.cpp", tmp_path / "shift_poly"
+    source.write_text(
+        r"""
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <type_traits>
+#define __host__
+#define __device__
+#define __forceinline__ inline
+
+struct MixedPrecisionFloat { float value; };
+template <typename Scalar>
+using MaterializedReal =
+    std::conditional_t<std::is_same_v<Scalar, MixedPrecisionFloat>, float, double>;
+
+struct MockPair {
+  double vals[4][4][7]{};
+  double at(unsigned a, unsigned b, unsigned t) const { return vals[a][b][t]; }
+};
+
+template <unsigned AngularOrder, typename Scalar = double>
+struct MaterializedDirectPairRecurrence {
+  MockPair bra[3], ket[3];
+  MaterializedReal<Scalar> radial_moments[AngularOrder + 1]{};
+  MaterializedReal<Scalar> shift_poly[3][AngularOrder + 1][AngularOrder + 1]{};
+};
+"""
+        + helpers
+        + r"""
+template <unsigned Order>
+int check_order(double dx, double dy, double dz) {
+  MaterializedDirectPairRecurrence<Order, double> shared{};
+  // Synthetic smooth radial moments B_n = (-2*rho)^n * F_n(T) with rho=0.73.
+  const double rho = 0.73;
+  const double tval = rho * (dx * dx + dy * dy + dz * dz);
+  double f = 1.0;
+  for (unsigned n = 0; n <= Order; ++n) {
+    shared.radial_moments[n] = f / (2.0 * n + 1.0) * std::exp(-0.25 * tval);
+    f *= -2.0 * rho;
+  }
+  prepare_materialized_shift_poly<Order>(dx, shared.shift_poly[0]);
+  prepare_materialized_shift_poly<Order>(dy, shared.shift_poly[1]);
+  prepare_materialized_shift_poly<Order>(dz, shared.shift_poly[2]);
+  for (unsigned ax = 0; ax < 3; ++ax)
+    for (unsigned i = 0; i <= 3; ++i)
+      for (unsigned j = 0; j <= 3; ++j)
+        for (unsigned t = 0; t <= i + j; ++t) {
+          shared.bra[ax].vals[i][j][t] = std::sin(0.31 * (ax + 1) + 0.7 * i - 0.5 * j + 0.23 * t);
+          shared.ket[ax].vals[i][j][t] = std::cos(0.41 * (ax + 1) - 0.3 * i + 0.6 * j - 0.19 * t);
+        }
+  // Exact 3D McMurchie-Davidson table R(n, t, u, v) for reference.
+  static double R[13][13][13][13];
+  for (unsigned n = 0; n <= Order; ++n)
+    for (unsigned t = 0; t <= Order; ++t)
+      for (unsigned u = 0; u <= Order; ++u)
+        for (unsigned v = 0; v <= Order; ++v) R[n][t][u][v] = 0.0;
+  for (unsigned n = 0; n <= Order; ++n) R[n][0][0][0] = shared.radial_moments[n];
+  for (int n = int(Order) - 1; n >= 0; --n) {
+    const unsigned max_s = Order - unsigned(n);
+    for (unsigned s = 1; s <= max_s; ++s)
+      for (unsigned t = 0; t <= s; ++t)
+        for (unsigned u = 0; u <= s - t; ++u) {
+          const unsigned v = s - t - u;
+          if (t >= 1)
+            R[n][t][u][v] = dx * R[n + 1][t - 1][u][v] +
+                            (t > 1 ? double(t - 1) * R[n + 1][t - 2][u][v] : 0.0);
+          else if (u >= 1)
+            R[n][t][u][v] = dy * R[n + 1][0][u - 1][v] +
+                            (u > 1 ? double(u - 1) * R[n + 1][0][u - 2][v] : 0.0);
+          else
+            R[n][t][u][v] = dz * R[n + 1][0][0][v - 1] +
+                            (v > 1 ? double(v - 1) * R[n + 1][0][0][v - 2] : 0.0);
+        }
+  }
+  // Test balanced and extreme-axis (including 0-order axis) angular tuples.
+  const unsigned cases[][12] = {
+      {Order >= 3 ? 3U : Order, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+      {0, 0, 0, 0, Order >= 3 ? 3U : Order, 0, 0, 0, 0, 0, 0, 0},
+      {Order / 4, 0, 0, Order / 4, 0, 0, Order / 4, 0, 0, Order / 4, 0, 0},
+      {1, Order >= 4 ? 1U : 0U, 0, 0, 1, Order >= 6 ? 1U : 0U,
+       Order >= 7 ? 2U : 1U, 0, Order >= 8 ? 1U : 0U,
+       Order >= 10 ? 1U : 0U, Order >= 11 ? 1U : 0U, Order >= 12 ? 2U : 0U},
+  };
+  for (const auto& c : cases) {
+    const unsigned ax = c[0], ay = c[1], az = c[2];
+    const unsigned bx = c[3], by = c[4], bz = c[5];
+    const unsigned cx = c[6], cy = c[7], cz = c[8];
+    const unsigned dx_a = c[9], dy_a = c[10], dz_a = c[11];
+    if (ax + ay + az + bx + by + bz + cx + cy + cz + dx_a + dy_a + dz_a > Order) continue;
+    const std::uint32_t packed =
+        ax | (ay << 2U) | (az << 4U) | (bx << 6U) | (by << 8U) | (bz << 10U) |
+        (cx << 12U) | (cy << 14U) | (cz << 16U) | (dx_a << 18U) | (dy_a << 20U) | (dz_a << 22U);
+    const double got = contract_materialized_1d_coulomb<Order, double>(packed, shared);
+    double ref = 0.0;
+    for (unsigned t = 0; t <= ax + bx; ++t)
+      for (unsigned u = 0; u <= ay + by; ++u)
+        for (unsigned v = 0; v <= az + bz; ++v) {
+          const double eb = shared.bra[0].at(ax, bx, t) * shared.bra[1].at(ay, by, u) *
+                            shared.bra[2].at(az, bz, v);
+          for (unsigned tau = 0; tau <= cx + dx_a; ++tau)
+            for (unsigned nu = 0; nu <= cy + dy_a; ++nu)
+              for (unsigned phi = 0; phi <= cz + dz_a; ++phi) {
+                const double sgn = ((tau + nu + phi) & 1U) ? -1.0 : 1.0;
+                const double ek = shared.ket[0].at(cx, dx_a, tau) *
+                                  shared.ket[1].at(cy, dy_a, nu) *
+                                  shared.ket[2].at(cz, dz_a, phi);
+                ref += sgn * eb * ek * R[0][t + tau][u + nu][v + phi];
+              }
+        }
+    const double err = std::abs(got - ref);
+    const double tol = 1e-12 * std::max(1.0, std::abs(ref));
+    if (!(err <= tol)) {
+      std::cerr << "Order " << Order << " mismatch: got=" << got << " ref=" << ref << "\n";
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int main() {
+  for (const auto& d : std::array<std::array<double, 3>, 3>{{
+           {0.0, 0.0, 0.0},
+           {0.63, -0.47, 0.81},
+           {-1.35, 0.92, -0.28},
+       }}) {
+    if (check_order<3>(d[0], d[1], d[2]) || check_order<5>(d[0], d[1], d[2]) ||
+        check_order<8>(d[0], d[1], d[2]) || check_order<9>(d[0], d[1], d[2]) ||
+        check_order<12>(d[0], d[1], d[2]))
+      return 1;
+  }
+  return 0;
+}
+"""
+    )
+    native_cxx.build_executable(
+        [source],
+        binary,
+        compile_args=["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror"],
+    )
+    subprocess.run([binary], check=True, timeout=15)
