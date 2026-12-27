@@ -236,9 +236,12 @@ class CountingSource final : public generativeqc::integrals::ElectronInteraction
              std::to_string(*response_work_limit).c_str(), 1);
     if (fail) throw std::runtime_error("injected source failure");
     raw_.read(op, begin, count, output, elements);
+    if (poison_nan_on_read && reads == *poison_nan_on_read && elements > 0)
+      output[0] = std::numeric_limits<double>::quiet_NaN();
   }
   mutable std::size_t reads{};
   std::optional<std::size_t> response_work_limit;
+  std::optional<std::size_t> poison_nan_on_read;
   bool fail{};
 
  private:
@@ -613,6 +616,22 @@ void force_contract() {
   source.fail = false;
   const auto recovered = evaluate(ref, 256ULL << 20);
   require(recovered.forces == first.forces, "failed force poisoned subsequent replay");
+
+  // Verify nonfinite ERI injection on the final stationarity rotation_gradient
+  // pass is rejected rather than silently swallowed by std::max(0.0, NaN).
+  const auto reads_before_nan = source.reads;
+  (void)evaluate(ref, 256ULL << 20);
+  const auto reads_per_eval = source.reads - reads_before_nan;
+  require(reads_per_eval > 0, "UMP2 force replay performed zero source reads");
+  source.poison_nan_on_read = source.reads + reads_per_eval;
+  rejected = false;
+  try {
+    (void)evaluate(ref, 256ULL << 20);
+  } catch (const std::runtime_error&) {
+    rejected = true;
+  }
+  source.poison_nan_on_read.reset();
+  require(rejected, "nonfinite UMP2 relaxed Lagrangian gradient passed stationarity gate");
   auto nonstationary = ref;
   nonstationary.commutator_residual = 1e-3;
   rejected = false;

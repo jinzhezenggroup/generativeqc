@@ -514,6 +514,7 @@ ConventionalForceResult unrestricted_force_cpu(
   response::GmresOptions options;
   options.absolute_tolerance = 1e-12;
   options.relative_tolerance = 1e-11;
+  options.max_workspace_bytes = budget;
   response::ResponsePlan plan;
   if (problem) plan = response::prepare_response(*problem, options);
   posthf::NativeBlockProvider provider(
@@ -600,6 +601,8 @@ ConventionalForceResult unrestricted_force_cpu(
         for (std::size_t q = frozen_core; q < no; ++q) {
           const auto gap = ref.orbital_energies[spin][p] - ref.orbital_energies[spin][q];
           const auto asym = gradient[spin][p * n + q] - gradient[spin][q * n + p];
+          if (!std::isfinite(gap) || !std::isfinite(asym))
+            throw std::runtime_error("nonfinite frozen-active UMP2 orbital gradient");
           if (std::abs(gap) <= 1e-9) {
             if (std::abs(asym) > 1e-9)
               throw std::runtime_error("nonstationary degenerate frozen-active UMP2 subspace");
@@ -626,6 +629,8 @@ ConventionalForceResult unrestricted_force_cpu(
         for (std::size_t q = p + 1; q < block[1]; ++q) {
           const auto gap = ref.orbital_energies[spin][p] - ref.orbital_energies[spin][q];
           const auto g = gradient[spin][p * n + q] - gradient[spin][q * n + p];
+          if (!std::isfinite(gap) || !std::isfinite(g))
+            throw std::runtime_error("nonfinite UMP2 orbital rotation gradient");
           if (std::abs(gap) <= 1e-9 && std::abs(g) > 1e-9)
             throw std::runtime_error("nonstationary degenerate UMP2 orbital subspace");
         }
@@ -667,9 +672,12 @@ ConventionalForceResult unrestricted_force_cpu(
   for (unsigned spin = 0; spin < 2; ++spin)
     for (std::size_t p = 0; p < n; ++p)
       for (std::size_t q = 0; q < n; ++q) {
-        overlap[spin][p * n + q] = -0.25 * (gradient[spin][p * n + q] + gradient[spin][q * n + p]);
-        residual =
-            std::max(residual, std::abs(gradient[spin][p * n + q] - gradient[spin][q * n + p]));
+        const double g_pq = gradient[spin][p * n + q];
+        const double g_qp = gradient[spin][q * n + p];
+        if (!std::isfinite(g_pq) || !std::isfinite(g_qp))
+          throw std::runtime_error("nonfinite UMP2 relaxed Lagrangian gradient");
+        overlap[spin][p * n + q] = -0.25 * (g_pq + g_qp);
+        residual = std::max(residual, std::abs(g_pq - g_qp));
       }
   if (!std::isfinite(residual) || residual > 1e-7)
     throw std::runtime_error("UMP2 relaxed Lagrangian is not stationary");
