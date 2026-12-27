@@ -327,3 +327,68 @@ def test_explicit_auxiliary_record_keeps_its_own_representation(
     np.testing.assert_allclose(
         np.sum(result.value * left), finite, atol=3e-6, rtol=3e-5
     )
+
+
+@pytest.mark.parametrize("spins", (1, 2))
+def test_cuda_composite_response_fitted_jk_uses_df_fock_program(spins: int) -> None:
+    """Density-fitted CudaCompositeResponse.jk must invoke df.fock_program."""
+    from fractions import Fraction
+    from types import SimpleNamespace
+
+    from generativeqc.cuda_composite_hessian import CudaCompositeResponse
+    from generativeqc_compiler.method.stationary_df_second import df_second_programs
+
+    rng = np.random.default_rng(42 + spins)
+    nao, naux = 3, 4
+    short_exchange = Fraction(15, 100)
+    long_exchange = Fraction(1, 1)
+    _, _, _, fock_program = df_second_programs(nao, naux, spins, short_exchange)
+
+    raw_d = rng.normal(size=(spins, nao, nao))
+    density = 0.5 * (raw_d + np.swapaxes(raw_d, -1, -2))
+    raw_b = rng.normal(size=(nao, nao, naux))
+    three_center = 0.5 * (raw_b + np.swapaxes(raw_b, 0, 1))
+    metric_factor = rng.normal(size=(naux, naux))
+    metric = metric_factor @ metric_factor.T + np.eye(naux)
+    inverse = np.linalg.inv(metric)
+    raw_lr = rng.normal(size=(nao, nao, nao, nao))
+    eri_long = 0.125 * (
+        raw_lr
+        + raw_lr.transpose(1, 0, 2, 3)
+        + raw_lr.transpose(0, 1, 3, 2)
+        + raw_lr.transpose(1, 0, 3, 2)
+        + raw_lr.transpose(2, 3, 0, 1)
+        + raw_lr.transpose(3, 2, 0, 1)
+        + raw_lr.transpose(2, 3, 1, 0)
+        + raw_lr.transpose(3, 2, 1, 0)
+    )
+
+    owner = CudaCompositeResponse.__new__(CudaCompositeResponse)
+    owner.execution = SimpleNamespace(cp=np)
+    owner.transform = None
+    owner.fitted = True
+    owner.resident_eri = True
+    owner.eri_long = eri_long
+    owner.short_exchange = float(short_exchange)
+    owner.long_exchange = float(long_exchange)
+    owner.df = SimpleNamespace(
+        fock_program=fock_program,
+        three_center=three_center,
+        inverse=inverse,
+        ad_budget_bytes=16 << 20,
+    )
+
+    actual = owner.jk(density)
+
+    # Independent reference: fitted full-range J - a_SR/occ * K_DF - (a_LR - a_SR)/occ * K_LR
+    occupation = 1 if spins == 2 else 2
+    eri_df = np.einsum("ijp,pq,klq->ijkl", three_center, inverse, three_center)
+    j_df = np.einsum("ijkl,kl->ij", eri_df, density.sum(axis=0))
+    k_df = np.einsum("ikjl,skl->sij", eri_df, density)
+    k_lr = np.einsum("ikjl,skl->sij", eri_long, density)
+    expected = (
+        j_df[None]
+        - (float(short_exchange) / occupation) * k_df
+        - ((float(long_exchange) - float(short_exchange)) / occupation) * k_lr
+    )
+    np.testing.assert_allclose(actual, expected, atol=1e-12, rtol=1e-12)
