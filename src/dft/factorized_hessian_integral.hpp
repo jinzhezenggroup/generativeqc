@@ -72,6 +72,24 @@ int launch_factorized_df_directional(unsigned family, unsigned radial, double om
                                      std::size_t batch_count, const double* direction, int* status,
                                      cudaStream_t stream) noexcept;
 
+/** Component-parallel all-components JVP-only DF batch launch writing directly into
+ * cache_batch[slot * cache_stride + field * total_components + component] for the
+ * 3*centers JVP fields used by fixed-weight second-derivative contractions. */
+int launch_factorized_df_jvp_all_components(unsigned family, unsigned radial, double omega,
+                                            const unsigned* angular, std::size_t total_components,
+                                            const FactorizedIntegralBatch* batches,
+                                            std::size_t batch_count, const double* direction,
+                                            double* cache_batch, std::size_t cache_stride,
+                                            int* status, cudaStream_t stream) noexcept;
+
+/** Component-parallel all-components directional-only DF batch launch writing directly
+ * into cache_batch[slot * cache_stride + component]. */
+int launch_factorized_df_directional_all_components(
+    unsigned family, unsigned radial, double omega, const unsigned* angular,
+    std::size_t total_components, const FactorizedIntegralBatch* batches, std::size_t batch_count,
+    const double* direction, double* cache_batch, std::size_t cache_stride, int* status,
+    cudaStream_t stream) noexcept;
+
 /** Distinct constant selectors retain the established context-free leaf ABI.
  * Host-only metadata units instantiate these small forwarders instead of
  * compiling the same high-angular CUDA derivative algebra for every tile.

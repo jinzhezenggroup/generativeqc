@@ -1610,13 +1610,203 @@ template<unsigned Family>
 void launch_fitted_general(FactorizedSelection selection, size_t batch_count,
     const FactorizedIntegralBatch* batches, const double* direction, int* status,
     cudaStream_t stream) {
-  if (selection.component_count>1 && batch_count>=64) {
-    factorized_df_fused_kernel<5,Family,-1><<<static_cast<unsigned>(batch_count),32,0,stream>>>(
-        selection,batches,direction,status);
+  const bool fuse=selection.component_count>1 && batch_count>=64;
+  const dim3 grid(selection.component_count,batch_count);
+  if (selection.radial==0) {
+    if (fuse)
+      factorized_df_fused_kernel<5,Family,0><<<static_cast<unsigned>(batch_count),32,0,stream>>>(
+          selection,batches,direction,status);
+    else
+      factorized_integral_kernel<5,false,false,false,Family,0><<<grid,32,0,stream>>>(
+          selection,nullptr,0,nullptr,direction,nullptr,status,batches,-1);
   } else {
-    const dim3 grid(selection.component_count,batch_count);
-    factorized_integral_kernel<5,false,false,false,Family,-1><<<grid,32,0,stream>>>(
-        selection,nullptr,0,nullptr,direction,nullptr,status,batches,-1);
+    if (fuse)
+      factorized_df_fused_kernel<5,Family,1><<<static_cast<unsigned>(batch_count),32,0,stream>>>(
+          selection,batches,direction,status);
+    else
+      factorized_integral_kernel<5,false,false,false,Family,1><<<grid,32,0,stream>>>(
+          selection,nullptr,0,nullptr,direction,nullptr,status,batches,-1);
+  }
+}
+
+// Component-parallel all-components JVP-only DF kernel with 2D grid (batch, comp_tile):
+// prepares up to prim_chunk=8 primitive geometries and Boys/ERF moments in parallel
+// into shared memory, then each thread owns a single Cartesian component and accumulates
+// the 3*centers JVP fields across all primitives in registers before writing once to SoA cache_batch.
+template<unsigned FixedFamily, int FixedRadial>
+__global__ void factorized_df_jvp_all_components_kernel(FactorizedSelection selection,
+    unsigned total_components, const FactorizedIntegralBatch* batches,
+    const double* molecular_direction, double* cache_batch, size_t cache_stride, int* status) {
+  static_assert(FixedFamily==1 || FixedFamily==2);
+  constexpr unsigned fixed_centers=FixedFamily==1 ? 3 : 2;
+  constexpr unsigned full_outputs=1+6*fixed_centers;
+  constexpr unsigned jvp_offset=1+3*fixed_centers;
+  constexpr unsigned out_fields=3*fixed_centers;
+  constexpr unsigned prim_chunk=8;
+  const auto& batch=batches[blockIdx.x];
+  const size_t count=batch.count;
+  if (!count) return;
+  const unsigned c=blockIdx.y*blockDim.x+threadIdx.x;
+  const bool active_comp=c<total_components;
+  const double* records=batch.records;
+  const long long* atoms=batch.atoms;
+  const double* coordinates=batch.coordinates;
+  double* dst=cache_batch+static_cast<size_t>(blockIdx.x)*cache_stride;
+  __shared__ generativeqc::scf::factorized_second::Geometry s_geometry[prim_chunk];
+  __shared__ generativeqc::scf::factorized_second::Jet<12> s_prefactor[prim_chunk];
+  __shared__ double s_diff_dir[prim_chunk][3], s_motion[prim_chunk][12], s_scale[prim_chunk];
+  __shared__ unsigned s_orders[prim_chunk][4], s_incidence[prim_chunk][4], s_centers[prim_chunk];
+  __shared__ double s_direction[12];
+  if (threadIdx.x<3*fixed_centers) {
+    const unsigned center=threadIdx.x/3, axis=threadIdx.x%3;
+    s_direction[threadIdx.x]=molecular_direction[3*atoms[center]+axis];
+  } else if (threadIdx.x<12) {
+    s_direction[threadIdx.x]=0.0;
+  }
+  __syncthreads();
+  double acc[out_fields]{};
+  bool comp_ok=true;
+  for (size_t r0=0; r0<count; r0+=prim_chunk) {
+    const unsigned active_p=static_cast<unsigned>(
+        count-r0<prim_chunk ? count-r0 : prim_chunk);
+    bool valid=true;
+    if (threadIdx.x<active_p) {
+      const unsigned p=threadIdx.x;
+      double expanded[17];
+      const double* record=records+(r0+p)*(coordinates ? fixed_centers+1 : selection.stride);
+      s_scale[p]=record[coordinates ? fixed_centers : selection.stride-1];
+      if (coordinates) {
+        for (unsigned center=0; center<fixed_centers; ++center) {
+          expanded[center]=record[center];
+          for (unsigned axis=0; axis<3; ++axis)
+            expanded[fixed_centers+3*center+axis]=coordinates[3*atoms[center]+axis];
+        }
+        expanded[selection.stride-1]=record[fixed_centers];
+        record=expanded;
+      }
+      unsigned centers=fixed_centers;
+      valid=generativeqc::scf::factorized_second::prepare_df_geometry<5,FixedFamily,FixedRadial>(
+          selection.family,selection.radial,selection.angular,record,s_direction,selection.omega,
+          s_geometry[p],s_prefactor[p],s_diff_dir[p],s_motion[p],s_orders[p],s_incidence[p],
+          centers);
+      s_centers[p]=centers;
+    }
+    if (__syncthreads_or(!valid)) {
+      if (threadIdx.x==0) atomicExch(status,1);
+      return;
+    }
+    if (active_comp && comp_ok) {
+#pragma unroll 1
+      for (unsigned p=0; p<active_p; ++p) {
+        double values[full_outputs]{};
+        if (!generativeqc::scf::factorized_second::evaluate_prepared_component<5,FixedFamily>(
+                s_orders[p],s_incidence[p],s_centers[p],s_geometry[p],s_prefactor[p],
+                s_diff_dir[p],s_motion[p],c,values)) {
+          comp_ok=false;
+          break;
+        }
+        const double scale=s_scale[p];
+        for (unsigned f=0; f<out_fields; ++f) acc[f]+=scale*values[jvp_offset+f];
+      }
+    }
+    __syncthreads();
+  }
+  if (active_comp) {
+    if (!comp_ok) {
+      atomicExch(status,1);
+    } else {
+      for (unsigned f=0; f<out_fields; ++f) {
+        const size_t idx=static_cast<size_t>(f)*total_components+c;
+        const double total=dst[idx]+acc[f];
+        if (!std::isfinite(total)) atomicExch(status,2);
+        dst[idx]=total;
+      }
+    }
+  }
+}
+
+template<unsigned FixedFamily, int FixedRadial>
+__global__ void factorized_directional_all_components_kernel(FactorizedSelection selection,
+    unsigned total_components, const FactorizedIntegralBatch* batches,
+    const double* molecular_direction, double* cache_batch, size_t cache_stride, int* status) {
+  static_assert(FixedFamily==1 || FixedFamily==2);
+  constexpr unsigned fixed_centers=FixedFamily==1 ? 3 : 2;
+  constexpr unsigned prim_chunk=8;
+  const auto& batch=batches[blockIdx.x];
+  const size_t count=batch.count;
+  if (!count) return;
+  const unsigned c=blockIdx.y*blockDim.x+threadIdx.x;
+  const bool active_comp=c<total_components;
+  const double* records=batch.records;
+  const long long* atoms=batch.atoms;
+  const double* coordinates=batch.coordinates;
+  double* dst=cache_batch+static_cast<size_t>(blockIdx.x)*cache_stride;
+  __shared__ generativeqc::scf::factorized_directional::Geometry s_geometry[prim_chunk];
+  __shared__ generativeqc::scf::factorized_directional::Jet<12> s_prefactor[prim_chunk];
+  __shared__ double s_diff_dir[prim_chunk][3], s_motion[prim_chunk][12], s_scale[prim_chunk];
+  __shared__ unsigned s_orders[prim_chunk][4], s_incidence[prim_chunk][4], s_centers[prim_chunk];
+  __shared__ double s_direction[12];
+  if (threadIdx.x<3*fixed_centers) {
+    const unsigned center=threadIdx.x/3, axis=threadIdx.x%3;
+    s_direction[threadIdx.x]=molecular_direction[3*atoms[center]+axis];
+  } else if (threadIdx.x<12) {
+    s_direction[threadIdx.x]=0.0;
+  }
+  __syncthreads();
+  double acc=0.0;
+  bool comp_ok=true;
+  for (size_t r0=0; r0<count; r0+=prim_chunk) {
+    const unsigned active_p=static_cast<unsigned>(
+        count-r0<prim_chunk ? count-r0 : prim_chunk);
+    bool valid=true;
+    if (threadIdx.x<active_p) {
+      const unsigned p=threadIdx.x;
+      double expanded[17];
+      const double* record=records+(r0+p)*(coordinates ? fixed_centers+1 : selection.stride);
+      s_scale[p]=record[coordinates ? fixed_centers : selection.stride-1];
+      if (coordinates) {
+        for (unsigned center=0; center<fixed_centers; ++center) {
+          expanded[center]=record[center];
+          for (unsigned axis=0; axis<3; ++axis)
+            expanded[fixed_centers+3*center+axis]=coordinates[3*atoms[center]+axis];
+        }
+        expanded[selection.stride-1]=record[fixed_centers];
+        record=expanded;
+      }
+      unsigned centers=fixed_centers;
+      valid=generativeqc::scf::factorized_directional::prepare_df_geometry<5,FixedFamily,FixedRadial>(
+          selection.family,selection.radial,selection.angular,record,s_direction,selection.omega,
+          s_geometry[p],s_prefactor[p],s_diff_dir[p],s_motion[p],s_orders[p],s_incidence[p],
+          centers);
+      s_centers[p]=centers;
+    }
+    if (__syncthreads_or(!valid)) {
+      if (threadIdx.x==0) atomicExch(status,1);
+      return;
+    }
+    if (active_comp && comp_ok) {
+#pragma unroll 1
+      for (unsigned p=0; p<active_p; ++p) {
+        double values[2]{};
+        if (!generativeqc::scf::factorized_directional::evaluate_prepared_component<5,FixedFamily>(
+                s_orders[p],s_incidence[p],s_centers[p],s_geometry[p],s_prefactor[p],
+                s_diff_dir[p],s_motion[p],c,values)) {
+          comp_ok=false;
+          break;
+        }
+        acc+=s_scale[p]*values[1];
+      }
+    }
+    __syncthreads();
+  }
+  if (active_comp) {
+    if (!comp_ok) {
+      atomicExch(status,1);
+    } else {
+      const double total=dst[c]+acc;
+      if (!std::isfinite(total)) atomicExch(status,2);
+      dst[c]=total;
+    }
   }
 }
 
@@ -1684,6 +1874,88 @@ int launch_factorized_df_directional(unsigned family, unsigned radial, double om
   }
   if (family==1) launch_fitted_directional<1>(selection,batch_count,sp_only,degree,batches,direction,status,stream);
   else launch_fitted_directional<2>(selection,batch_count,sp_only,degree,batches,direction,status,stream);
+  return static_cast<int>(cudaGetLastError());
+}
+int launch_factorized_df_jvp_all_components(unsigned family, unsigned radial, double omega,
+    const unsigned* angular, size_t total_components, const FactorizedIntegralBatch* batches,
+    size_t batch_count, const double* direction, double* cache_batch, size_t cache_stride,
+    int* status, cudaStream_t stream) noexcept {
+  if ((family!=1 && family!=2) || (radial!=0 && radial!=1) || !angular || !total_components ||
+      (radial==0 ? omega!=0 : !std::isfinite(omega) || omega<=0) || !batches || !batch_count ||
+      batch_count>65535 || !direction || !cache_batch || !status)
+    return static_cast<int>(cudaErrorInvalidValue);
+  FactorizedSelection selection{};
+  selection.family=family; selection.radial=radial; selection.omega=omega;
+  selection.centers=family==1 ? 3 : 2;
+  selection.stride=4*selection.centers+1;
+  size_t size=1;
+  for (unsigned center=0; center<selection.centers; ++center) {
+    if (angular[center]>(family==2 || center==2 ? 4u : 3u))
+      return static_cast<int>(cudaErrorInvalidValue);
+    selection.angular[center]=angular[center];
+    size*=(angular[center]+1)*(angular[center]+2)/2;
+  }
+  if (total_components!=size) return static_cast<int>(cudaErrorInvalidValue);
+  const unsigned tc=static_cast<unsigned>(total_components);
+  const unsigned threads=batch_count<64 ? 32u : (tc<=32 ? 32u : (tc<=64 ? 64u : 128u));
+  const unsigned comp_tiles=(tc+threads-1u)/threads;
+  const dim3 grid(static_cast<unsigned>(batch_count),comp_tiles);
+  if (family==1) {
+    if (radial==0)
+      factorized_df_jvp_all_components_kernel<1,0><<<grid,threads,0,stream>>>(
+          selection,tc,batches,direction,cache_batch,cache_stride,status);
+    else
+      factorized_df_jvp_all_components_kernel<1,1><<<grid,threads,0,stream>>>(
+          selection,tc,batches,direction,cache_batch,cache_stride,status);
+  } else {
+    if (radial==0)
+      factorized_df_jvp_all_components_kernel<2,0><<<grid,threads,0,stream>>>(
+          selection,tc,batches,direction,cache_batch,cache_stride,status);
+    else
+      factorized_df_jvp_all_components_kernel<2,1><<<grid,threads,0,stream>>>(
+          selection,tc,batches,direction,cache_batch,cache_stride,status);
+  }
+  return static_cast<int>(cudaGetLastError());
+}
+int launch_factorized_df_directional_all_components(unsigned family, unsigned radial, double omega,
+    const unsigned* angular, size_t total_components, const FactorizedIntegralBatch* batches,
+    size_t batch_count, const double* direction, double* cache_batch, size_t cache_stride,
+    int* status, cudaStream_t stream) noexcept {
+  if ((family!=1 && family!=2) || (radial!=0 && radial!=1) || !angular || !total_components ||
+      (radial==0 ? omega!=0 : !std::isfinite(omega) || omega<=0) || !batches || !batch_count ||
+      batch_count>65535 || !direction || !cache_batch || !status)
+    return static_cast<int>(cudaErrorInvalidValue);
+  FactorizedSelection selection{};
+  selection.family=family; selection.radial=radial; selection.omega=omega;
+  selection.centers=family==1 ? 3 : 2;
+  selection.stride=4*selection.centers+1;
+  size_t size=1;
+  for (unsigned center=0; center<selection.centers; ++center) {
+    if (angular[center]>(family==2 || center==2 ? 4u : 3u))
+      return static_cast<int>(cudaErrorInvalidValue);
+    selection.angular[center]=angular[center];
+    size*=(angular[center]+1)*(angular[center]+2)/2;
+  }
+  if (total_components!=size) return static_cast<int>(cudaErrorInvalidValue);
+  const unsigned tc=static_cast<unsigned>(total_components);
+  const unsigned threads=batch_count<64 ? 32u : (tc<=32 ? 32u : (tc<=64 ? 64u : 128u));
+  const unsigned comp_tiles=(tc+threads-1u)/threads;
+  const dim3 grid(static_cast<unsigned>(batch_count),comp_tiles);
+  if (family==1) {
+    if (radial==0)
+      factorized_directional_all_components_kernel<1,0><<<grid,threads,0,stream>>>(
+          selection,tc,batches,direction,cache_batch,cache_stride,status);
+    else
+      factorized_directional_all_components_kernel<1,1><<<grid,threads,0,stream>>>(
+          selection,tc,batches,direction,cache_batch,cache_stride,status);
+  } else {
+    if (radial==0)
+      factorized_directional_all_components_kernel<2,0><<<grid,threads,0,stream>>>(
+          selection,tc,batches,direction,cache_batch,cache_stride,status);
+    else
+      factorized_directional_all_components_kernel<2,1><<<grid,threads,0,stream>>>(
+          selection,tc,batches,direction,cache_batch,cache_stride,status);
+  }
   return static_cast<int>(cudaGetLastError());
 }
 int launch_factorized_integral(unsigned family, unsigned radial, double omega, const unsigned* angular,
