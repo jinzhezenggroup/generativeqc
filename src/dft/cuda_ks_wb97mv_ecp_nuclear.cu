@@ -8,6 +8,7 @@
 #include "dft/cuda_ks_wb97mv_ecp_nuclear.hpp"
 #include "dft/cuda_ks_wb97mv_model.hpp"
 #include "response/ecp_density.cuh"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "scf/fock_prepared.hpp"
 
@@ -96,13 +97,17 @@ struct CudaKsWb97mvEcpNuclear::Impl {
       total_offset{}, status_offset{}, sum_terms{};
   unsigned spins{};
   double symmetry_absolute{}, symmetry_relative{};
+  int device_id{-1};
   cudaStream_t stream{};
 
   Impl(methods::PreparedBatch& owner, std::size_t index, CudaKsFinalStateToken token)
       : batch(owner), item(index), expected(std::move(token)), grid(batch, item, expected) {}
   ~Impl() {
-    if (stream) (void)cudaStreamSynchronize(stream);
-    if (arena) (void)runtime::resource_cuda_free(arena);
+    if (device_id >= 0) {
+      runtime::CudaDeviceScope device_scope(device_id, std::nothrow);
+      if (stream) (void)cudaStreamSynchronize(stream);
+      if (arena) (void)runtime::resource_cuda_free(arena);
+    }
   }
   template <class Value = double>
   Value* at(std::size_t offset) {
@@ -227,7 +232,9 @@ generativeqc_status CudaKsWb97mvEcpNuclear::prepare(methods::PreparedBatch& batc
                 owner->fock.stream == reinterpret_cast<void*>(lease.stream),
             "ECP source differs from its actual canonical native KS owners");
     require(!system.ecp_terms.empty(), "ECP source requires residual Gaussian terms");
+    owner->device_id = lease.device_id;
     owner->stream = lease.stream;
+    runtime::CudaDeviceScope device_scope(owner->device_id, check);
     cudaStreamCaptureStatus capture{};
     check(cudaStreamIsCapturing(owner->stream, &capture));
     require(capture == cudaStreamCaptureStatusNone, "ECP source preparation cannot capture");
