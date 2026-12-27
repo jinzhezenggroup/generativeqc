@@ -2695,6 +2695,19 @@ def fold_static_weight_subgraphs(
             if nd.attrs["name"] in weight_names:
                 static_nodes.add(nd)
                 has_weight_ancestor.add(nd)
+        elif nd.op == "broadcast":
+            # Never fold broadcast into a static weight: downstream dynamic
+            # shape propagation may upgrade a broadcast-created axis to N/E.
+            continue
+        elif nd.op in ("gather", "indexed_gather") and (
+            (positions := nd.attrs.get("positions", ()))
+            and len(positions) > 1
+            and all(p == positions[0] for p in positions)
+        ):
+            # Never fold uniform-position gathers: dynamic shape propagation
+            # promotes uniform-position gathers (e.g. taking index 0 N times)
+            # to dynamically-sized broadcast axes.
+            continue
         elif nd.inputs and all(ch in static_nodes for ch in nd.inputs):
             static_nodes.add(nd)
             if any(ch in has_weight_ancestor for ch in nd.inputs):
