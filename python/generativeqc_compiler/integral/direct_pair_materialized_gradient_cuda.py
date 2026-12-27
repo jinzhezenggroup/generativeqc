@@ -459,10 +459,129 @@ contracted_direct_shared_response_gradient(
   return result;
 }
 
-/** Bra Hermite responses and scalar Coulomb states share the same bounded
- * relative-pair response basis as order seven. */
-using MaterializedDirectPairDerivativeRecurrence = DirectRelativePairDerivativeRecurrence;
+/** Bra Hermite responses paired with 1D shift polynomials and 10 radial
+ * moments (replacing the 715-double 3D CoulombAuxiliary<9>). */
+struct MaterializedDirectPairDerivativeRecurrence {
+  using Pair = DirectRelativePairDerivativeRecurrence::Pair;
+  Pair bra[3], ket[3];
+  double radial_moments[10];
+  double shift_poly[3][10][10];
+  Vec3<double> first_product;
+  double p, q, primitive_prefactor, coefficients[4], product_scales[4], response_scales[3][3];
+};
 static_assert(sizeof(MaterializedDirectPairDerivativeRecurrence) <= (32U << 10));
+
+/** Contract all nine order-8 relative-pair nuclear responses in O(L^2) via 1D
+ * shift-polynomial projections and adjoint Hankel contraction, keeping live
+ * thread-local state compact in registers. */
+__device__ inline void contract_materialized_1d_relative_response_basis(
+    const Angular& first, const Angular& second, const Angular& third, const Angular& fourth,
+    const MaterializedDirectPairDerivativeRecurrence& shared, double (&responses)[3][3]) {
+  unsigned deg[3];
+  double p_val[3][9];
+  // Pass 1: build only the three primal 1D shift polynomials p_val[axis][0..L].
+  for (unsigned axis = 0U; axis < 3U; ++axis) {
+    const unsigned a = angular_axis(first, axis);
+    const unsigned b = angular_axis(second, axis);
+    const unsigned c = angular_axis(third, axis);
+    const unsigned d = angular_axis(fourth, axis);
+    const unsigned bra_max = a + b;
+    const unsigned ket_max = c + d;
+    const unsigned total = bra_max + ket_max;
+    deg[axis] = total;
+    if (total == 0U) {
+      p_val[axis][0] = shared.bra[axis].at(0U, 0U, 0U).value *
+                       shared.ket[axis].at(0U, 0U, 0U).value;
+      continue;
+    }
+    double wv[9];
+    for (unsigned s = 0U; s <= total; ++s) wv[s] = 0.0;
+    for (unsigned t = 0U; t <= bra_max; ++t) {
+      const double lv = shared.bra[axis].at(a, b, t).value;
+      for (unsigned tau = 0U; tau <= ket_max; ++tau) {
+        const double prod = lv * shared.ket[axis].at(c, d, tau).value;
+        wv[t + tau] = (tau & 1U) ? (wv[t + tau] - prod) : (wv[t + tau] + prod);
+      }
+    }
+    p_val[axis][0] = wv[0];
+    for (unsigned k = 1U; k <= total; ++k) p_val[axis][k] = 0.0;
+    const auto& sp = shared.shift_poly[axis];
+    for (unsigned s = 1U; s <= total; ++s) {
+      const unsigned lo = (s + 1U) >> 1U;
+      const double vs = wv[s];
+      for (unsigned k = lo; k <= s; ++k) p_val[axis][k] += vs * sp[s][k];
+    }
+  }
+  const unsigned lx = deg[0], ly = deg[1], lz = deg[2];
+  const unsigned lxy = lx + ly;
+  // Adjoint helper: given Hankel vector H[0..total+1], transform by S^T into
+  // T[s] = sum_{k=ceil(s/2)}^s S_s[k] * H[k] and contract directly against
+  // bra/ket Dual Hermite values for all three responses along `axis`.
+  const auto accumulate_axis = [&](unsigned axis, unsigned a, unsigned b, unsigned c, unsigned d,
+                                   const double* h) {
+    const unsigned bra_max = a + b, ket_max = c + d, total = bra_max + ket_max;
+    const auto& sp = shared.shift_poly[axis];
+    double tvec[10];
+    tvec[0] = h[0];
+    for (unsigned s = 1U; s <= total + 1U; ++s) {
+      const unsigned lo = (s + 1U) >> 1U;
+      double acc = 0.0;
+      for (unsigned k = lo; k <= s; ++k) acc += sp[s][k] * h[k];
+      tvec[s] = acc;
+    }
+    double r_bra = 0.0, r_ket = 0.0, r_pq = 0.0;
+    for (unsigned t = 0U; t <= bra_max; ++t) {
+      const auto left = shared.bra[axis].at(a, b, t);
+      for (unsigned tau = 0U; tau <= ket_max; ++tau) {
+        const auto right = shared.ket[axis].at(c, d, tau);
+        const double rv = (tau & 1U) ? -right.value : right.value;
+        const double rd = (tau & 1U) ? -right.derivative : right.derivative;
+        const double ts = tvec[t + tau];
+        const double tsp1 = tvec[t + tau + 1U];
+        r_bra += (left.derivative * rv) * ts;
+        r_ket += (left.value * rd) * ts;
+        r_pq += (left.value * rv) * tsp1;
+      }
+    }
+    responses[0][axis] = r_bra;
+    responses[1][axis] = r_ket;
+    responses[2][axis] = r_pq;
+  };
+  // Stage 1: Gz[m] = sum_{k=0}^{lz} p_val[2][k] * B[m + k], m = 0..lx+ly+1.
+  double gz[10];
+  for (unsigned m = 0U; m <= lxy + 1U; ++m) {
+    double acc = 0.0;
+    for (unsigned k = 0U; k <= lz; ++k) acc += p_val[2][k] * shared.radial_moments[m + k];
+    gz[m] = acc;
+  }
+  double hvec[10];
+  // Axis 0 (X): H[i] = sum_{j=0}^{ly} p_val[1][j] * Gz[i + j], i = 0..lx+1.
+  for (unsigned i = 0U; i <= lx + 1U; ++i) {
+    double acc = 0.0;
+    for (unsigned j = 0U; j <= ly; ++j) acc += p_val[1][j] * gz[i + j];
+    hvec[i] = acc;
+  }
+  accumulate_axis(0U, first.x, second.x, third.x, fourth.x, hvec);
+  // Axis 1 (Y): H[j] = sum_{i=0}^{lx} p_val[0][i] * Gz[i + j], j = 0..ly+1.
+  for (unsigned j = 0U; j <= ly + 1U; ++j) {
+    double acc = 0.0;
+    for (unsigned i = 0U; i <= lx; ++i) acc += p_val[0][i] * gz[i + j];
+    hvec[j] = acc;
+  }
+  accumulate_axis(1U, first.y, second.y, third.y, fourth.y, hvec);
+  // Axis 2 (Z): reuse gz for Wxy = p_val[0] * p_val[1], then H[k] = sum_m Wxy[m] * B[m + k].
+  for (unsigned m = 0U; m <= lxy; ++m) gz[m] = 0.0;
+  for (unsigned i = 0U; i <= lx; ++i) {
+    const double px = p_val[0][i];
+    for (unsigned j = 0U; j <= ly; ++j) gz[i + j] += px * p_val[1][j];
+  }
+  for (unsigned k = 0U; k <= lz + 1U; ++k) {
+    double acc = 0.0;
+    for (unsigned m = 0U; m <= lxy; ++m) acc += gz[m] * shared.radial_moments[m + k];
+    hvec[k] = acc;
+  }
+  accumulate_axis(2U, first.z, second.z, third.z, fourth.z, hvec);
+}
 
 /** Uniform CTA entry; all six packets and atoms share each prepared pair product.
  * Separate preserves independent J'/K' outputs; Combined precontracts their
@@ -587,6 +706,9 @@ __device__ inline void contract_materialized_direct_pair_force(
         prepare_direct_relative_pair(cached,
             batch.primitive_exponents[c], batch.primitive_exponents[d],
             pos2, pos3, shared.ket, 2U, 2U, threadIdx.x);
+        const double delta =
+            vec_axis(shared.first_product, threadIdx.x) - vec_axis(cached.product_center, threadIdx.x);
+        prepare_materialized_shift_poly<9U>(delta, shared.shift_poly[threadIdx.x]);
       }
       if (threadIdx.x == 0) {
         const auto& cached = batch.shell_primitive_pairs[ket];
@@ -604,6 +726,7 @@ __device__ inline void contract_materialized_direct_pair_force(
 #else
         const double inv_sqrt_pq = 1.0 / sqrt(pq_sum);
 #endif
+        const double rho = (shared.p * shared.q) * (inv_sqrt_pq * inv_sqrt_pq);
         shared.primitive_prefactor =
             (shared.coefficients[0] * shared.coefficients[1] *
              shared.coefficients[2] * shared.coefficients[3]) *
@@ -617,35 +740,20 @@ __device__ inline void contract_materialized_direct_pair_force(
               shared.product_scales[2] * double(atoms[2] == atom) -
               shared.product_scales[3] * double(atoms[3] == atom);
         }
-#if defined(__CUDA_ARCH__)
-        seed_coulomb_boys<9>((shared.p * shared.q) / pq_sum,
-                             shared.first_product, cached.product_center, shared.coulomb);
-#else
-        fill_coulomb<9>((shared.p * shared.q) / pq_sum,
-                       shared.first_product, cached.product_center, shared.coulomb);
-#endif
+        seed_materialized_radial_moments<9U, double>(
+            rho, shared.first_product, cached.product_center,
+            generativeqc::integrals::CoulombRange::Full, 0.0, shared.radial_moments);
         if (work) {
           atomicAdd(&work->coulomb_preparations, 1ULL);
           atomicAdd(&work->ket_preparations, 1ULL);
         }
       }
       __syncthreads();
-#if defined(__CUDA_ARCH__)
-      {
-        const auto& ket_cached = batch.shell_primitive_pairs[ket];
-        const Vec3<double> pc{
-            shared.first_product.x - ket_cached.product_center.x,
-            shared.first_product.y - ket_cached.product_center.y,
-            shared.first_product.z - ket_cached.product_center.z};
-        finish_coulomb_recurrence_cooperative<9U, detail::kDirectQuartetTileSize>(
-            pc, shared.coulomb);
-      }
-#endif
       const double primitive_prefactor = shared.primitive_prefactor;
       for (unsigned slot = 0; slot < Slots; ++slot) {
           if (!admitted[slot]) continue;
           double responses[3][3]{};
-          contract_direct_relative_response_basis(ao_angular[slot][0], ao_angular[slot][1],
+          contract_materialized_1d_relative_response_basis(ao_angular[slot][0], ao_angular[slot][1],
               ao_angular[slot][2], ao_angular[slot][3], shared, responses);
           const double prefactor = ao_coefficients[slot] * primitive_prefactor;
           for (unsigned center = 0; center + 1U < centers; ++center) {
