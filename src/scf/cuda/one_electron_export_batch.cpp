@@ -120,6 +120,7 @@ generativeqc_status build_cuda_one_electron_integrals_batch_impl(
   }
   std::vector<void*> allocations;
   auto release = [&]() {
+    if (stream != nullptr) (void)cudaStreamSynchronize(stream);
     for (void* pointer : allocations) (void)runtime::resource_cuda_free(pointer);
     allocations.clear();
     if (stream != nullptr) {
@@ -132,8 +133,8 @@ generativeqc_status build_cuda_one_electron_integrals_batch_impl(
     if (bytes == 0U) return nullptr;
     void* destination = nullptr;
     if (runtime::resource_cuda_malloc(&destination, bytes) != cudaSuccess) return nullptr;
-    if (source != nullptr &&
-        cudaMemcpy(destination, source, bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+    if (source != nullptr && cudaMemcpyAsync(destination, source, bytes, cudaMemcpyHostToDevice,
+                                             stream) != cudaSuccess) {
       (void)runtime::resource_cuda_free(destination);
       return nullptr;
     }
