@@ -13,6 +13,7 @@ from pathlib import Path
 from generative_compiler.common.provenance import file_hash
 
 PACKAGE = Path(__file__).resolve().parents[1]
+_ORIGINAL_PACKAGE = PACKAGE
 LAYOUT_VERSION = 3
 
 _ORIGINAL_FILE_HASH = file_hash
@@ -83,7 +84,8 @@ def _family_entries(family: str) -> tuple[tuple[str, Path], ...]:
     if family in ("tensor", "array_api"):
         roots.append((gc_package / family, f"python/generative_compiler/{family}"))
     elif family == "common":
-        roots.append((gc_package / "common", "python/generative_compiler/common"))
+        if PACKAGE == _ORIGINAL_PACKAGE:
+            roots.append((gc_package / "common", "python/generative_compiler/common"))
         if (PACKAGE / "common").is_dir():
             roots.append((PACKAGE / "common", "python/generativeqc_compiler/common"))
     else:

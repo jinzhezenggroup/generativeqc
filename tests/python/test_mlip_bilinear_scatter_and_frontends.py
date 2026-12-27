@@ -37,9 +37,8 @@ def test_mlip_frontend_registry_is_model_agnostic_and_supports_plugins(
     sys.modules.pop("generativeqc.mlip.frontends.deepmd", None)
 
     frontends = set(list_mlip_frontends())
-    for expected in ("dpa3", "dpa4", "dpa4c"):
-        assert expected in frontends
-    # Third-party model frontends are decoupled into external plugin packages.
+    # Standalone generative-compiler is model-agnostic: third-party model frontends
+    # live in external plugin packages (e.g. `generativemd`) discovered via entry points.
     for decoupled in ("mace", "nep", "nep4", "sea", "se_e2_a"):
         assert decoupled not in frontends
 

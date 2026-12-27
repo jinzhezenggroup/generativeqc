@@ -46,6 +46,7 @@ assert after.outcome('not-run', 'no device')['status'] == 'not-run'
 def test_rccsd_evidence_bootstrap_requires_no_numpy() -> None:
     script = """
 import runpy, sys
+import generativeqc_compiler
 from generative_compiler.common import evidence
 assert 'numpy' not in sys.modules
 runpy.run_path('tools/generate_rccsd_native.py', run_name='review_generator')
