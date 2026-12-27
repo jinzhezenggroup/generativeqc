@@ -2,6 +2,7 @@
 
 import typing
 from dataclasses import replace
+from fractions import Fraction
 
 import pytest
 from generative_compiler.common.cuda_target import cuda_target_info
@@ -744,7 +745,7 @@ def test_cuda_emit_tiled_transpose_coalesced_reductions_and_zero_sized_edge_case
     k1024 = Index("k1024", IndexSpace("k1024", "batch", 1024))
     r32 = Index("r32", IndexSpace("r32", "batch", 32))
 
-    # 1. Materialized 2D, batched 3D, and coalesced 4D transposes use 16x16 shared-memory tiles.
+    # 1. Materialized 2D, batched 3D, and coalesced 4D transposes use 32x32 shared-memory tiles when >=32.
     x2 = input_tensor("x2", TensorSpec((m37, n41), role="input"))
     x3 = input_tensor("x3", TensorSpec((b3, m37, n41), role="input"))
     x4 = input_tensor("x4", TensorSpec((b3, c2, m37, n41), role="input"))
@@ -760,7 +761,7 @@ def test_cuda_emit_tiled_transpose_coalesced_reductions_and_zero_sized_edge_case
         schedule=TensorSchedule(views=False, fuse=False),
     )
     tr_src = emit_cuda(tr_plan)
-    assert tr_src.count("__shared__ double tile_buf[16][17];") == 3
+    assert tr_src.count("__shared__ double tile_buf[32][33];") == 3
     assert "<<<blocks(" in tr_src and ", 256, 0," in tr_src
 
     # 2. Cooperative reduction with >= 1024 extent uses 4x MLP unrolling and elides trailing sync on scalar output.
@@ -971,3 +972,49 @@ def test_cuda_emit_optimized_kernels_device_parity(tmp_path: typing.Any) -> None
             np.testing.assert_array_equal(np.signbit(got_b[name]), np.signbit(exp_val))
         else:
             np.testing.assert_allclose(got_b[name], exp_val, rtol=1e-12, atol=1e-12)
+
+    # Program C: 16x16 & 32x32 N-D general SMEM tiled transposes, 4D innermost-slab
+    # transpose, and unit-coefficient (check_finite) vs scaled (check_scale) direct GEMMs.
+    d20 = Index("d20", IndexSpace("gd20", "batch", 20))
+    d25 = Index("d25", IndexSpace("gd25", "batch", 25))
+    d35 = Index("d35", IndexSpace("gd35", "batch", 35))
+    d37 = Index("d37", IndexSpace("gd37", "batch", 37))
+    d19 = Index("d19", IndexSpace("gd19", "batch", 19))
+    d23 = Index("d23", IndexSpace("gd23", "batch", 23))
+    d5 = Index("d5", IndexSpace("gd5", "batch", 5))
+    d7 = Index("d7", IndexSpace("gd7", "batch", 7))
+    d4 = Index("d4", IndexSpace("gd4", "batch", 4))
+    x_small = input_tensor("x_small", TensorSpec((d20, d25), role="input"))
+    x_nd32 = input_tensor("x_nd32", TensorSpec((c2, b3, d35, d37), role="input"))
+    x_nd16 = input_tensor("x_nd16", TensorSpec((b3, c2, d19, d23), role="input"))
+    x_slab = input_tensor("x_slab", TensorSpec((d5, d7, d4, d16a), role="input"))
+    ga = input_tensor("ga", TensorSpec((d35, d37), role="input"))
+    gb = input_tensor("gb", TensorSpec((d37, d20), role="input"))
+    prog_c = Program(
+        {
+            "tr_16": transpose(x_small, (1, 0)),
+            "tr_nd32": transpose(x_nd32, (0, 3, 1, 2)),
+            "tr_nd16": transpose(x_nd16, (2, 0, 3, 1)),
+            "tr_slab": transpose(x_slab, (1, 0, 2, 3)),
+            "gemm_unit": einsum("ik,kj->ij", ga, gb),
+            "gemm_scaled": einsum("ik,kj->ij", ga, gb, coefficient=Fraction(3, 2)),
+        }
+    )
+    feeds_c = {
+        "x_small": rng.normal(size=(20, 25)),
+        "x_nd32": rng.normal(size=(2, 3, 35, 37)),
+        "x_nd16": rng.normal(size=(3, 2, 19, 23)),
+        "x_slab": rng.normal(size=(5, 7, 4, 16)),
+        "ga": rng.normal(size=(35, 37)),
+        "gb": rng.normal(size=(37, 20)),
+    }
+    plan_c = plan_cuda(
+        prog_c,
+        target,
+        schedule=TensorSchedule(views=False, fuse=False, direct_gemm=True),
+    )
+    with PreparedCuda(plan_c, compile_cuda(plan_c, compiler, tmp_path / "c")) as prep:
+        got_c = prep.execute(feeds_c).outputs
+    ref_c = execute(prog_c, feeds_c).outputs
+    for name, exp_val in ref_c.items():
+        np.testing.assert_allclose(got_c[name], exp_val, rtol=1e-12, atol=1e-12)
