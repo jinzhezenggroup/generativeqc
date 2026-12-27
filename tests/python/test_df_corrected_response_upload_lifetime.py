@@ -48,6 +48,13 @@ int cudaStreamSynchronize(cudaStream_t) {
   for(auto& operation:pending) operation();
   pending.clear(); return 0;
 }
+namespace runtime {
+struct CudaDeviceScope {
+  int status_{cudaSuccess};
+  CudaDeviceScope(int device, std::nothrow_t) noexcept : status_(cudaSetDevice(device)) {}
+  int status() const noexcept { return status_; }
+};
+}
 namespace runtime::cuda_trace {
 struct TraceOperation { TraceOperation(const char*,int,std::initializer_list<std::size_t>) {} };
 template<class T> void trace_counter(const char*,T) {}
