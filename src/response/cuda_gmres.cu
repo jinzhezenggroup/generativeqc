@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 #include "response/cuda_gmres.hpp"
 #include "response/cuda_gmres_kernels.cuh"
@@ -11,8 +12,61 @@ namespace {
 namespace kernels = cuda_gmres_detail;
 using kernels::State;
 
+struct Control {
+  std::size_t verify_actions;
+  int verify;
+};
+
+struct WorkspaceState {
+  State state;
+  Control control;
+};
+
 constexpr std::size_t state_bytes =
-    ((sizeof(State) + alignof(double) - 1) / alignof(double)) * alignof(double);
+    ((sizeof(WorkspaceState) + alignof(double) - 1) / alignof(double)) * alignof(double);
+
+__global__ void decide_verify(State* state, Control* control, const double* target,
+                              std::size_t restart, std::size_t limit,
+                              cudaGraphConditionalHandle verify_condition) {
+  bool run = false;
+  if (!state->code) {
+    // Only form the candidate and evaluate the true unpreconditioned residual
+    // when the Givens-projected residual reaches tolerance (or is nonfinite),
+    // an Arnoldi breakdown occurred, the restart cycle ends, or the iteration
+    // budget is reached. Convergence is still gated strictly on the true norm.
+    const double projected = fabs(target[state->column + 1]);
+    run = !isfinite(projected) || projected <= state->tolerance || state->breakdown != 0 ||
+          state->column + 1 == restart || state->iterations + 1 == limit;
+  }
+  control->verify = run ? 1 : 0;
+  if (run) ++control->verify_actions;
+  cudaGraphSetConditional(verify_condition, run ? 1 : 0);
+}
+
+__global__ void finish_iteration(State* state, const Control* control, std::size_t limit,
+                                 cudaGraphConditionalHandle loop_condition) {
+  ++state->iterations;
+  if (!state->code) {
+    if (control->verify) {
+      if (state->residual_norm <= state->tolerance)
+        state->code = static_cast<int>(CudaGmresStatus::converged);
+      else if (state->breakdown)
+        state->code = static_cast<int>(CudaGmresStatus::breakdown);
+      else if (state->iterations == limit)
+        state->code = static_cast<int>(CudaGmresStatus::iteration_limit);
+      else {
+        // Restart from the verified candidate and true residual after either a
+        // full cycle or a mid-cycle check where the true residual exceeded the
+        // tolerance despite a small projected residual.
+        state->column = 0;
+        ++state->restarts;
+      }
+    } else {
+      ++state->column;
+    }
+  }
+  cudaGraphSetConditional(loop_condition, state->code == 0);
+}
 
 bool add_size(std::size_t left, std::size_t right, std::size_t& output) noexcept {
   if (right > std::numeric_limits<std::size_t>::max() - left) return false;
@@ -68,6 +122,7 @@ struct Panels {
         leading(restart + 1),
         grid(blocks(dimension)),
         state(static_cast<State*>(workspace)),
+        control(&static_cast<WorkspaceState*>(workspace)->control),
         base(reinterpret_cast<double*>(static_cast<unsigned char*>(workspace) + state_bytes)),
         residual(base + dimension),
         work(residual + dimension),
@@ -84,6 +139,7 @@ struct Panels {
   std::size_t restart, leading;
   unsigned grid;
   State* state;
+  Control* control;
   double *base, *residual, *work, *candidate, *image, *basis, *directions, *hessenberg, *cosine,
       *sine, *target, *coefficients;
 };
@@ -185,6 +241,10 @@ cudaError_t build_iteration_graph(const Panels& panels, std::size_t dimension,
   error = cudaGraphConditionalHandleCreate(&condition, loop.graph, device_gate ? 0 : 1,
                                            cudaGraphCondAssignDefault);
   if (error != cudaSuccess) return error;
+  cudaGraphConditionalHandle verify_condition{};
+  error = cudaGraphConditionalHandleCreate(&verify_condition, loop.graph, 0,
+                                           cudaGraphCondAssignDefault);
+  if (error != cudaSuccess) return error;
   cudaGraphNode_t gate{};
   if (device_gate) {
     auto* state = panels.state;
@@ -209,9 +269,9 @@ cudaError_t build_iteration_graph(const Panels& panels, std::size_t dimension,
   error = cudaStreamBeginCaptureToGraph(stream, body, nullptr, nullptr, 0,
                                         cudaStreamCaptureModeThreadLocal);
   if (error != cudaSuccess) return error;
-  const auto record = [&]() noexcept {
-    const auto [restart, leading, grid, state, base, residual, work, candidate, image, basis,
-                directions, hessenberg, cosine, sine, target, coefficients] = panels;
+  const auto record_arnoldi = [&]() noexcept {
+    const auto [restart, leading, grid, state, control, base, residual, work, candidate, image,
+                basis, directions, hessenberg, cosine, sine, target, coefficients] = panels;
     // Action bindings are invariant across restart columns. The old A*x panel
     // is dead after the residual is formed, so it can stage the next A*z input.
     kernels::cycle<<<1, 1, 0, stream>>>(state, target);
@@ -231,25 +291,83 @@ cudaError_t build_iteration_graph(const Panels& panels, std::size_t dimension,
     kernels::normalize<<<grid, kernels::threads, 0, stream>>>(work, basis, dimension, state);
     kernels::rotate<<<1, 1, 0, stream>>>(hessenberg, cosine, sine, target, coefficients, leading,
                                          state);
+    decide_verify<<<1, 1, 0, stream>>>(state, control, target, restart, options.max_iterations,
+                                       verify_condition);
+    return cudaGetLastError();
+  };
+  error = record_arnoldi();
+  cudaGraph_t recorded{};
+  const auto captured = cudaStreamEndCapture(stream, &recorded);
+  if (error != cudaSuccess) return error;
+  if (captured != cudaSuccess) return captured;
+  if (recorded != body) return cudaErrorInvalidResourceHandle;
+
+  // Wire the conditional true-residual verification node after every leaf of
+  // the Arnoldi step (normally just decide_verify).
+  std::size_t node_count = 0;
+  error = cudaGraphGetNodes(body, nullptr, &node_count);
+  if (error != cudaSuccess) return error;
+  std::vector<cudaGraphNode_t> leaves;
+  try {
+    std::vector<cudaGraphNode_t> nodes(node_count);
+    error = cudaGraphGetNodes(body, nodes.data(), &node_count);
+    if (error != cudaSuccess) return error;
+    for (const auto node : nodes) {
+      std::size_t out_count = 0;
+      error = cudaGraphNodeGetDependentNodes(node, nullptr, &out_count);
+      if (error != cudaSuccess) return error;
+      if (out_count == 0) leaves.push_back(node);
+    }
+  } catch (...) {
+    return cudaErrorMemoryAllocation;
+  }
+
+  cudaGraphNodeParams verify_params{};
+  verify_params.type = cudaGraphNodeTypeConditional;
+  verify_params.conditional.handle = verify_condition;
+  verify_params.conditional.type = cudaGraphCondTypeIf;
+  verify_params.conditional.size = 1;
+  cudaGraphNode_t verify_node{};
+  error = cudaGraphAddNode(&verify_node, body, leaves.empty() ? nullptr : leaves.data(),
+                           leaves.size(), &verify_params);
+  if (error != cudaSuccess) return error;
+  const auto verify_body = verify_params.conditional.phGraph_out[0];
+  error = cudaStreamBeginCaptureToGraph(stream, verify_body, nullptr, nullptr, 0,
+                                        cudaStreamCaptureModeThreadLocal);
+  if (error != cudaSuccess) return error;
+  const auto record_verify = [&]() noexcept {
+    const auto [restart, leading, grid, state, control, base, residual, work, candidate, image,
+                basis, directions, hessenberg, cosine, sine, target, coefficients] = panels;
     kernels::candidate<<<grid, kernels::threads, 0, stream>>>(base, directions, coefficients,
                                                               candidate, dimension, state);
-    if ((status = cudaGetLastError()) != cudaSuccess) return status;
+    auto status = cudaGetLastError();
+    if (status != cudaSuccess) return status;
     if ((status = action(context, candidate, image, dimension, stream)) != cudaSuccess)
       return status;
     kernels::residual<<<grid, kernels::threads, 0, stream>>>(rhs, image, residual, dimension,
                                                              state);
     kernels::norm<<<1, kernels::threads, 0, stream>>>(residual, dimension, &state->residual_norm,
                                                       state, CudaGmresStatus::nonfinite_operator);
-    kernels::complete_iteration<<<1, 1, 0, stream>>>(state, restart, options.max_iterations,
-                                                     condition);
     return cudaGetLastError();
   };
-  error = record();
-  cudaGraph_t recorded{};
-  const auto captured = cudaStreamEndCapture(stream, &recorded);
+  error = record_verify();
+  cudaGraph_t verify_recorded{};
+  const auto verify_captured = cudaStreamEndCapture(stream, &verify_recorded);
   if (error != cudaSuccess) return error;
-  if (captured != cudaSuccess) return captured;
-  if (recorded != body) return cudaErrorInvalidResourceHandle;
+  if (verify_captured != cudaSuccess) return verify_captured;
+  if (verify_recorded != verify_body) return cudaErrorInvalidResourceHandle;
+
+  auto* state = panels.state;
+  const auto* control = panels.control;
+  auto limit = options.max_iterations;
+  void* finish_args[]{&state, &control, &limit, &condition};
+  cudaKernelNodeParams finish_launch{};
+  finish_launch.func = reinterpret_cast<void*>(finish_iteration);
+  finish_launch.gridDim = finish_launch.blockDim = dim3(1);
+  finish_launch.kernelParams = finish_args;
+  cudaGraphNode_t finish_node{};
+  error = cudaGraphAddKernelNode(&finish_node, body, &verify_node, 1, &finish_launch);
+  if (error != cudaSuccess) return error;
   return cudaGraphInstantiate(&loop.execution, loop.graph);
 }
 }  // namespace
@@ -327,19 +445,19 @@ cudaError_t solve_cuda_gmres(std::size_t dimension, const CudaGmresOptions& opti
                                       stream, false, loop)) != cudaSuccess ||
        (error = cudaGraphLaunch(loop.execution, stream)) != cudaSuccess))
     return settle(stream, error);
-  CudaGmresDeviceReceipt terminal{};
-  error = cudaMemcpyAsync(&terminal, static_cast<const CudaGmresDeviceReceipt*>(panels.state),
-                          sizeof(terminal), cudaMemcpyDeviceToHost, stream);
+  WorkspaceState terminal{};
+  error =
+      cudaMemcpyAsync(&terminal, panels.state, sizeof(terminal), cudaMemcpyDeviceToHost, stream);
   if ((error = settle(stream, error)) != cudaSuccess) return error;
-  result.status = terminal.code ? static_cast<CudaGmresStatus>(terminal.code)
-                                : CudaGmresStatus::iteration_limit;
-  result.rhs_norm = terminal.rhs_norm;
-  result.residual_norm = terminal.residual_norm;
-  result.tolerance = terminal.tolerance;
-  result.iterations = terminal.iterations;
-  result.restarts = terminal.restarts;
-  result.operator_actions += 2 * terminal.iterations;
-  result.preconditioner_actions = diagonal ? terminal.iterations : 0;
+  result.status = terminal.state.code ? static_cast<CudaGmresStatus>(terminal.state.code)
+                                      : CudaGmresStatus::iteration_limit;
+  result.rhs_norm = terminal.state.rhs_norm;
+  result.residual_norm = terminal.state.residual_norm;
+  result.tolerance = terminal.state.tolerance;
+  result.iterations = terminal.state.iterations;
+  result.restarts = terminal.state.restarts;
+  result.operator_actions += terminal.state.iterations + terminal.control.verify_actions;
+  result.preconditioner_actions = diagonal ? terminal.state.iterations : 0;
   if (result.converged() && dimension) {
     error = cudaMemcpyAsync(solution, checkpoint ? panels.base : panels.candidate,
                             dimension * sizeof(double), cudaMemcpyDeviceToDevice, stream);

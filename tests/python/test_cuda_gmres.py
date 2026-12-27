@@ -143,6 +143,8 @@ def test_coupled_nonsymmetric_solve(
     _accept(result, matrix, rhs)
     if result["iterations"]:
         assert result["operator_actions"] >= result["iterations"]
+        if result["iterations"] > 1 and restart > 1:
+            assert result["operator_actions"] < 2 * result["iterations"]
     if precondition:
         assert result["preconditioner_actions"] > 0
     if dimension > restart and not precondition:
