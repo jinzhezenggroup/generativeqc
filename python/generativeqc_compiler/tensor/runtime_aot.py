@@ -4913,6 +4913,9 @@ def _emit_cuda_stage_slice(
     nodes, fusion, arena = plan.nodes, plan.fusion, plan.arena
     absorbed = frozenset() if fusion is None else fusion.absorbed
     groups = {} if fusion is None else fusion.groups
+    view_aliases = plan.view_aliases
+    gemm_overrides = plan.gemm_overrides
+    residual_adds = plan.residual_adds
     body_lines: list[str] = []
     if arena.slots:
         body_lines.append(f"{indent}  std::size_t arena_cursor = 0;")
@@ -4926,11 +4929,24 @@ def _emit_cuda_stage_slice(
     for idx, node in enumerate(nodes):
         if node.op == "input":
             names[node] = f"inputs.{node.attrs['name']}"
-        elif node not in absorbed:
+        elif node in absorbed:
+            continue
+        elif node in view_aliases:
+            names[node] = names[view_aliases[node]]
+        else:
             names[node] = f"s{arena.node_slots[idx]}"
     for idx in range(start_idx, stop_idx):
         node = nodes[idx]
         if node.op == "input" or node in absorbed:
+            continue
+        if node in view_aliases:
+            if node.op == "reshape":
+                src = node.inputs[0]
+                src_size = _spec_size(src.spec, shape_spec, checked=True)
+                size = _spec_size(node.spec, shape_spec, checked=True)
+                body_lines.append(
+                    f'{indent}  if ({src_size} != {size}) throw std::invalid_argument("AOT CUDA reshape mismatch");'
+                )
             continue
         stmts = (
             _emit_cuda_fused_group(
@@ -4941,10 +4957,19 @@ def _emit_cuda_stage_slice(
                 names,
                 shape_spec,
                 kernels,
+                residual_add=residual_adds.get(node),
             )
             if node in groups
             else _emit_cuda_node(
-                node, idx, kernel_prefix, names[node], names, shape_spec, kernels
+                node,
+                idx,
+                kernel_prefix,
+                names[node],
+                names,
+                shape_spec,
+                kernels,
+                gemm_override=gemm_overrides.get(node),
+                residual_add=residual_adds.get(node),
             )
         )
         for stmt in stmts:
@@ -5089,7 +5114,9 @@ def emit_runtime_aot_cuda_split(
             frozenset() if main_plan.fusion is None else main_plan.fusion.absorbed
         )
         compute_indices = [
-            i for i, n in enumerate(nodes) if n.op != "input" and n not in absorbed
+            i
+            for i, n in enumerate(nodes)
+            if n.op != "input" and n not in absorbed and n not in main_plan.view_aliases
         ]
         if (
             shard_count >= 2

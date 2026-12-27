@@ -759,3 +759,49 @@ def test_cpu_fused_inline_const_transpose_and_runtime_aot_edge_cases(
     )
     assert "if (beta == 1.0) return;" not in hdr_k0
     assert "if (beta != 1.0) c[idx] *= beta;" in hdr_k0
+
+
+def test_cuda_stage_slice_handles_view_aliases_and_gemm_beta_accum() -> None:
+    """Sharded CUDA stage-slice lowering must resolve view aliases and GEMM beta-accum."""
+    from generativeqc_compiler.tensor import add, einsum, reshape, transpose
+    from generativeqc_compiler.tensor.runtime_aot import (
+        RuntimeShapeSpec,
+        _emit_cuda_stage_slice,
+        _plan_runtime_program,
+        prepare_runtime_program,
+    )
+
+    sm = IndexSpace("m", "orbital", 2)
+    sn = IndexSpace("n", "orbital", 3)
+    sk = IndexSpace("k", "orbital", 2)
+    sflat = IndexSpace("flat", "orbital", 4)
+    im, in_, ik, iflat = (
+        Index("im", sm),
+        Index("in", sn),
+        Index("ik", sk),
+        Index("iflat", sflat),
+    )
+    ma_flat = input_tensor("a_flat", TensorSpec((iflat,), role="input"))
+    ma = reshape(ma_flat, (im, ik))
+    mb = input_tensor("b", TensorSpec((ik, in_), role="input"))
+    mx = input_tensor("x", TensorSpec((in_, im), role="input"))
+    out = add(transpose(mx, (1, 0)), einsum("mk,kn->mn", ma, mb))
+    prog = prepare_runtime_program(Program({"out": out}), backend="cuda")
+    spec = RuntimeShapeSpec(
+        dimensions=("m", "n", "k"),
+        derived=(("flat", "m * k"),),
+        dimension_for_index=lambda idx: idx.space.name,
+    )
+    plan = _plan_runtime_program(prog, spec, fuse_elementwise=True)
+    assert plan.view_aliases, "expected reshape view alias"
+    assert plan.gemm_overrides, "expected GEMM beta-accumulation override"
+    mid = len(plan.nodes) // 2
+    kernels0: list[str] = []
+    kernels1: list[str] = []
+    s0, names0 = _emit_cuda_stage_slice(plan, "split_fn", spec, kernels0, 0, mid)
+    s1, names1 = _emit_cuda_stage_slice(
+        plan, "split_fn", spec, kernels1, mid, len(plan.nodes)
+    )
+    combined = "\n".join(s0 + s1)
+    assert "AOT CUDA reshape mismatch" in combined
+    assert names0[prog.outputs["out"]] == names1[prog.outputs["out"]]
