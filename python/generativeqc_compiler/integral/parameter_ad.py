@@ -327,7 +327,7 @@ def emit_primitive_family(
     from .parameter_tape import emit_tape_kernel, emit_tape_support
 
     compact = compact or second_order
-    support = _hostify(_emit_boys_support(18 if second_order else 17))
+    support = _hostify(_emit_boys_support(18 if second_order else 17, device=False))
     lines = [
         "#include <cmath>",
         "#ifndef GQC_AD_FN\n#define GQC_AD_FN static\n#endif",

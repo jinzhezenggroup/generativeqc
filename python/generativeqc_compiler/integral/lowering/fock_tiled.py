@@ -308,6 +308,7 @@ __device__ __forceinline__ void generated_dppp_packed_fock_lane(
     if (!evaluate_components[component] ||
         component_integrals[component] == 0) continue;
 {task_component_setup}
+    (void)unique_ket_component; (void)i; (void)j; (void)k; (void)l;
     component_integrals[component] *=
         static_cast<decltype(component_integrals[0] + 0)>(
             ao_coefficients[task.ao_coefficient_begin[0] + {component_names[0]}] *

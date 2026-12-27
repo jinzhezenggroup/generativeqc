@@ -92,6 +92,8 @@ __device__ inline void seed_range_coulomb_moments(
     double exponent, const Vec3<Scalar>& product, const Vec3<Scalar>& center,
     generativeqc::integrals::CoulombRange range, double omega,
     CoulombAuxiliary<Scalar, MaximumAngular>& auxiliary, double full_range_scale = 0.0) {{
+  static_assert(std::is_same_v<Scalar, double> || std::is_same_v<Scalar, MixedPrecisionFloat>,
+                "cooperative range moments do not propagate derivative tangents");
   constexpr unsigned total = CoulombAuxiliary<Scalar, MaximumAngular>::kStateCount;
   const Scalar argument = exponent * distance_squared(product, center);
   double moments[MaximumAngular + 1];
@@ -302,10 +304,6 @@ __device__ inline void consume_materialized_direct_pair(
   static_assert(!resident_only || (std::is_same_v<Scalar, double> &&
       AngularOrder >= 3 && AngularOrder <= 9));
   constexpr bool mixed = std::is_same_v<Scalar, MixedPrecisionFloat>;
-  // All materialized owners have >= 32 lanes, so three lanes can always
-  // prepare the three independent Cartesian Hermite axes concurrently and
-  // retire at the existing publication barrier.
-  constexpr bool parallel_pair_axes = true;
   if (task.first_pair >= batch.total_shell_pairs || task.second_pair >= batch.total_shell_pairs)
     return;
   const auto first_pair = task.first_pair, second_pair = task.second_pair;
@@ -405,17 +403,14 @@ __device__ inline void consume_materialized_direct_pair(
   const auto nb = batch.shell_primitive_offsets[sj + 1] - batch.shell_primitive_offsets[sj];
   const auto nd = batch.shell_primitive_offsets[sl + 1] - batch.shell_primitive_offsets[sl];
   for (auto bra = bra_begin; bra < batch.shell_pair_primitive_offsets[first_pair + 1]; ++bra) {
-    // Read immutable cached geometry directly: shared.first is not published
-    // until the existing barrier, so other axis owners must not borrow it yet.
-    if constexpr (parallel_pair_axes) {
-      if (threadIdx.x < 3U)
-        prepare_materialized_direct_pair(batch.shell_primitive_pairs[bra], li, lj, first, second,
-                                         shared.bra, threadIdx.x, threadIdx.x + 1U);
-    }
+    // All materialized owners have >= 32 lanes, so threads 0..2 prepare the
+    // three independent Cartesian Hermite axes concurrently from immutable
+    // cached geometry and retire at the existing publication barrier.
+    if (threadIdx.x < 3U)
+      prepare_materialized_direct_pair(batch.shell_primitive_pairs[bra], li, lj, first, second,
+                                       shared.bra, threadIdx.x, threadIdx.x + 1U);
     if (threadIdx.x == 0) {
       shared.first = batch.shell_primitive_pairs[bra];
-      if constexpr (!parallel_pair_axes)
-        prepare_materialized_direct_pair(shared.first, li, lj, first, second, shared.bra);
       const auto a = batch.shell_primitive_offsets[si] + (bra - bra_begin) / nb;
       const auto b = batch.shell_primitive_offsets[sj] + (bra - bra_begin) % nb;
       shared.coefficients[0] = batch.primitive_coefficients[a];
@@ -425,15 +420,11 @@ __device__ inline void consume_materialized_direct_pair(
     sync_lanes();
     for (auto ket = ket_begin; ket < batch.shell_pair_primitive_offsets[second_pair + 1]; ++ket) {
       // All three axes retire with the unchanged Coulomb publication barrier.
-      if constexpr (parallel_pair_axes) {
-        if (threadIdx.x < 3U)
-          prepare_materialized_direct_pair(batch.shell_primitive_pairs[ket], lk, ll, third, fourth,
-                                           shared.ket, threadIdx.x, threadIdx.x + 1U);
-      }
+      if (threadIdx.x < 3U)
+        prepare_materialized_direct_pair(batch.shell_primitive_pairs[ket], lk, ll, third, fourth,
+                                         shared.ket, threadIdx.x, threadIdx.x + 1U);
       if (threadIdx.x == 0) {
         shared.second = batch.shell_primitive_pairs[ket];
-        if constexpr (!parallel_pair_axes)
-          prepare_materialized_direct_pair(shared.second, lk, ll, third, fourth, shared.ket);
         const auto c = batch.shell_primitive_offsets[sk] + (ket - ket_begin) / nd;
         const auto d = batch.shell_primitive_offsets[sl] + (ket - ket_begin) % nd;
         shared.coefficients[2] = batch.primitive_coefficients[c];
