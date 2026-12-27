@@ -6,6 +6,7 @@
 #include <numeric>
 #include <sstream>
 
+#include "core/finite_reductions.hpp"
 #include "scf/solver/validation_products.hpp"
 
 namespace generativeqc::scf::solver {
@@ -132,10 +133,9 @@ static bool validate_eigen_frame_impl(const std::vector<double>& matrix,
       mn.add(matrix[k]);
       cn.add(coefficients[k]);
       bn.add(rhs);
-      diagnostic.maximum_eigen_residual =
-          std::max(diagnostic.maximum_eigen_residual, std::abs(residual));
-      diagnostic.maximum_metric_error = std::max(diagnostic.maximum_metric_error,
-                                                 std::abs(gram[k] - (row == column ? 1.0 : 0.0)));
+      (void)core::update_finite_max_abs(diagnostic.maximum_eigen_residual, residual);
+      (void)core::update_finite_max_abs(diagnostic.maximum_metric_error,
+                                        gram[k] - (row == column ? 1.0 : 0.0));
     }
   }
   residual_norm = rn.value();

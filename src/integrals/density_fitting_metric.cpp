@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "core/finite_reductions.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::integrals {
@@ -489,8 +490,8 @@ std::vector<double> density_fitting_full_rank_inverse_response(
     for (std::size_t j = 0; j < n; ++j) {
       const double sb = std::midpoint(bar_j_inv[i * n + j], bar_j_inv[j * n + i]);
       sym_bar[i * n + j] = sb;
-      max_bar = std::max(max_bar, std::abs(sb));
-      max_w = std::max(max_w, std::abs(factor.inverse_square_root[i * n + j]));
+      (void)core::update_finite_max_abs(max_bar, sb);
+      (void)core::update_finite_max_abs(max_w, factor.inverse_square_root[i * n + j]);
     }
   }
   if (max_bar == 0.0 || max_w == 0.0) {
@@ -509,14 +510,12 @@ std::vector<double> density_fitting_full_rank_inverse_response(
     tensor::cpu_gemm('T', 'N', n, n, n, factor.inverse_square_root.data(),
                      factor.inverse_square_root.data(), j_inv.data(), 1.0, 0.0, plan);
     double max_jinv = 0.0;
-    for (double v : j_inv) {
-      max_jinv = std::max(max_jinv, std::abs(v));
-    }
-    if (max_jinv == 0.0) {
+    const bool jinv_finite = core::finite_max_abs(j_inv, max_jinv);
+    if (jinv_finite && max_jinv == 0.0) {
       return std::vector<double>(elements, 0.0);
     }
     const double denom_tmp = dn * max_jinv;
-    const bool tmp_safe = std::isfinite(denom_tmp) && denom_tmp > 0.0 &&
+    const bool tmp_safe = jinv_finite && std::isfinite(denom_tmp) && denom_tmp > 0.0 &&
                           max_bar <= safe_limit / denom_tmp &&
                           (denom_tmp * max_bar) <= safe_limit / denom_tmp;
     if (tmp_safe) {
@@ -538,7 +537,7 @@ std::vector<double> density_fitting_full_rank_inverse_response(
   for (std::size_t col = 0; col < n; ++col) {
     double col_max = 0.0;
     for (std::size_t row = 0; row < n; ++row) {
-      col_max = std::max(col_max, std::abs(factor.inverse_square_root[row * n + col]));
+      (void)core::update_finite_max_abs(col_max, factor.inverse_square_root[row * n + col]);
     }
     if (col_max > 0.0) {
       col_exp[col] = std::ilogb(col_max);
