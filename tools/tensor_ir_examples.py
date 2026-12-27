@@ -35,7 +35,10 @@ from generative_compiler.common.evidence import (
 from generative_compiler.tensor import PASSES, Program, execute, optimize, rewrite
 from generative_compiler.tensor.examples import example_cases
 
-from tools._compiler_source import iter_compiler_sources
+try:
+    from tools._compiler_source import iter_compiler_sources
+except ModuleNotFoundError:
+    from _compiler_source import iter_compiler_sources  # type: ignore[import-not-found]
 
 ROOT = Path(__file__).resolve().parents[1]
 

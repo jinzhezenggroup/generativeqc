@@ -28,7 +28,10 @@ from generative_compiler.tensor import Program, execute, optimize
 from generativeqc_compiler.cc.equations import amplitude_layouts, build_program
 from generativeqc_compiler.cc.inventory import TERMS
 
-from tools._compiler_source import iter_compiler_sources
+try:
+    from tools._compiler_source import iter_compiler_sources
+except ModuleNotFoundError:
+    from _compiler_source import iter_compiler_sources  # type: ignore[import-not-found]
 from tools.generativeqc_cc.oracle import dense_feeds, homogeneous_groups, random_case
 
 ROOT = Path(__file__).resolve().parents[1]

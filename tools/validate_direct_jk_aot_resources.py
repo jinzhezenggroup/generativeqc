@@ -77,7 +77,12 @@ QUALIFIED_UNIT_MODE = "stable-shards"
 QUALIFIED_STANDARD = "c++20"
 QUALIFIED_FAST_COMPILE = False
 QUALIFIED_HOST_COMPILER = "nvcc-default"
-from tools._compiler_source import resolve_compiler_source
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
 
 # The production OBJECT library sets POSITION_INDEPENDENT_CODE=ON.
 QUALIFIED_HOST_OPTIONS = ("-Xcompiler=-fPIC",)

@@ -14,7 +14,12 @@ import re
 import typing
 from pathlib import Path
 
-from tools._compiler_source import resolve_compiler_source
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = ("runtime", "scientific", "oracle", "fallback", "performance_exception")

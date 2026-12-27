@@ -39,7 +39,12 @@ from generative_compiler.common.cuda_time_estimator import (
 )
 from generative_compiler.common.gpu_profitability import GpuProfitability
 
-from tools._compiler_source import resolve_compiler_source
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
 
 # Freeze accuracy gates before collecting data. These qualify only this probe
 # workload, not chemistry endpoints or other instructions/cache/launch regimes.

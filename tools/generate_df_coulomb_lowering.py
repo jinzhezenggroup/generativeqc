@@ -12,7 +12,12 @@ from generative_compiler.common.provenance import canonical_hash
 from generative_compiler.tensor.metric_lowering import metric_header
 from generative_compiler.tensor.vector_lowering import coulomb_header
 
-from tools._compiler_source import resolve_compiler_source
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
 
 
 def main() -> None:

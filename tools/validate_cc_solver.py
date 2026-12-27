@@ -25,7 +25,10 @@ from generative_compiler.common.evidence import (
     write_evidence,
 )
 
-from tools._compiler_source import iter_compiler_sources
+try:
+    from tools._compiler_source import iter_compiler_sources
+except ModuleNotFoundError:
+    from _compiler_source import iter_compiler_sources  # type: ignore[import-not-found]
 from tools.cc_endpoint_fixtures import ROOT as DATA
 from tools.cc_endpoint_fixtures import load, snapshot_from_fixture, source_arguments
 from tools.generativeqc_cc.solver import SolverOptions, solve

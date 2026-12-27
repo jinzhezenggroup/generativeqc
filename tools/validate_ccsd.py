@@ -27,7 +27,10 @@ from generative_compiler.common.evidence import (
 from generative_compiler.tensor import execute
 from generativeqc_compiler.cc.doubles import DEFINITIONS, build_ccsd_program
 
-from tools._compiler_source import iter_compiler_sources
+try:
+    from tools._compiler_source import iter_compiler_sources
+except ModuleNotFoundError:
+    from _compiler_source import iter_compiler_sources  # type: ignore[import-not-found]
 from tools.generativeqc_cc.oracle import DeterminantOracle, dense_feeds, random_case
 from tools.validate_cc import load_references
 

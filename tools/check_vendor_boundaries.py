@@ -18,7 +18,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tools._compiler_source import resolve_compiler_source
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
 from tools.check_electronic_structure_boundaries import _cpp_code
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -11,7 +11,12 @@ sys.path.insert(0, str(ROOT / "python"))
 from generative_compiler.common.provenance import canonical_hash
 from generative_compiler.common.solver_lowering import ordinary_eigh_header
 
-from tools._compiler_source import resolve_compiler_source
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
 
 
 def main() -> None:

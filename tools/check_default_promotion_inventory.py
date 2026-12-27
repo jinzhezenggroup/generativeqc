@@ -17,7 +17,12 @@ from generativeqc_compiler.integral.production_profile import (
     _qualified_rys_task_classes,
 )
 
-from tools._compiler_source import resolve_compiler_source
+try:
+    from tools._compiler_source import resolve_compiler_source
+except ModuleNotFoundError:
+    from _compiler_source import (
+        resolve_compiler_source,  # type: ignore[import-not-found]
+    )
 
 DEFAULT_INVENTORY = ROOT / "manifests/maintenance/default_promotion_inventory.json"
 SCHEMA = "generativeqc.default-promotion-inventory"
