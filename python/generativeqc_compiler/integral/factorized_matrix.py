@@ -20,10 +20,7 @@ from typing import TYPE_CHECKING
 from .expr import Expr, Graph
 from .factorized_second import _jet_function
 from .second_derivatives import _eri_differentiate
-from .shell_class import (
-    _pair_expansion,
-    build_coulomb_derivative_algebra,
-)
+from .shell_class import _pair_expansion
 from .shell_spec import cartesian_components
 
 if TYPE_CHECKING:
@@ -129,90 +126,6 @@ template<unsigned Dimension> static Jet<Dimension> multiply(
 """
 
 
-def _axis_product_source() -> str:
-    """Compose disjoint Cartesian support before materializing a dense jet.
-
-    The scalar product keeps its incumbent left association. Graph/AD prunes
-    only structurally absent axis derivatives; numerical zeros remain ordinary
-    leaves. Every ordered mixed partial is lowered independently, including
-    cross-axis entries. Coefficient jets can have four lanes for three owners,
-    so their matrix stride must remain separate from the physical dimension.
-    """
-    graph = Graph()
-    names = ("x", "y", "z")
-    leaves = tuple(graph.variable(name) for name in names)
-    value = (leaves[0] * leaves[1]) * leaves[2]
-    variables = {
-        **{name: f"{name}.value" for name in names},
-        **{f"{name}_first": f"{name}.gradient[first]" for name in names},
-        **{f"{name}_second": f"{name}.gradient[second]" for name in names},
-        **{
-            f"{name}_mixed": f"{name}.matrix[CoefficientDimension*first+second]"
-            for name in names
-        },
-    }
-    zero = graph.constant(0)
-    gradients = tuple(
-        graph.differentiate(
-            value,
-            graph.variable("first_coordinate"),
-            {
-                name: graph.variable(f"{name}_first") if axis == selected else zero
-                for axis, name in enumerate(names)
-            },
-        )
-        for selected in range(3)
-    )
-    head = _jet_function(graph, (value,), variables, ("result.value",))
-    first_code = "\n".join(
-        "{ "
-        + _jet_function(
-            graph, (root,), variables, (f"result.gradient[3*first+{axis}]",)
-        )
-        + " }"
-        for axis, root in enumerate(gradients)
-    )
-    second_code = []
-    for first_axis, second_axis in product(range(3), repeat=2):
-        seeds = {
-            **{
-                name: graph.variable(f"{name}_second") if axis == second_axis else zero
-                for axis, name in enumerate(names)
-            },
-            **{
-                f"{name}_first": graph.variable(f"{name}_mixed")
-                if axis == first_axis == second_axis
-                else zero
-                for axis, name in enumerate(names)
-            },
-        }
-        root = graph.differentiate(
-            gradients[first_axis], graph.variable("second_coordinate"), seeds
-        )
-        target = (
-            f"result.matrix[Dimension*(3*first+{first_axis})+3*second+{second_axis}]"
-        )
-        second_code.append(
-            "{ " + _jet_function(graph, (root,), variables, (target,)) + " }"
-        )
-    return f"""
-template<unsigned Owners, unsigned CoefficientDimension>
-static Jet<3*Owners> axis_product(const Jet<CoefficientDimension>& x,
-    const Jet<CoefficientDimension>& y, const Jet<CoefficientDimension>& z) {{
-  constexpr unsigned Dimension=3*Owners;
-  Jet<Dimension> result{{}};
-  {{ {head} }}
-  for (unsigned first=0; first<Owners; ++first) {{
-    {first_code}
-    for (unsigned second=0; second<Owners; ++second) {{
-      {chr(10).join(second_code)}
-    }}
-  }}
-  return result;
-}}
-"""
-
-
 def _pair_source(*, relative: bool = False) -> str:
     """Assign every field of each live pair jet, including structural zeros.
 
@@ -270,62 +183,278 @@ def _pair_source(*, relative: bool = False) -> str:
     )
 
 
-def _coulomb_source(
-    *,
-    maximum_order: int = 12,
-    qualifier: str = "static",
-    output_reference: bool = False,
-    dispatcher_qualifier: str | None = None,
-) -> str:
-    algebra = build_coulomb_derivative_algebra(maximum_order)
-    graph = algebra.graph
-    differentiate = _eri_differentiate(graph, maximum_order + 2)
-    variables = {
-        "rho": "geometry.rho",
-        "first_product_scale": "1.0",
-        **{
-            f"difference_{axis}": f"geometry.difference[{index}]"
-            for index, axis in enumerate("xyz")
-        },
-        **{
-            f"boys_{order}": f"geometry.boys[{order}]"
-            for order in range(maximum_order + 3)
-        },
-    }
-    result_type = "void" if output_reference else "Jet<3>"
-    result_parameter = ", Jet<3>& result" if output_reference else ""
-    result_argument = ", result" if output_reference else ""
-    result_local = "" if output_reference else " Jet<3> result{};"
-    result_return = "" if output_reference else "return result;"
-    cases, functions = [], []
-    for orders, value in algebra.roots:
-        name = "coulomb_" + "_".join(map(str, orders))
-        functions.append(
-            f"{qualifier} {result_type} {name}(const Geometry& geometry{result_parameter}) {{"
-            f"{result_local}\n"
-            + _matrix_jet_code(
-                graph,
-                value,
-                differentiate,
-                tuple((0, axis) for axis in "xyz"),
-                variables,
-                "result",
-            )
-            + f"\n{result_return} }}\n"
-        )
-        code = 169 * orders[0] + 13 * orders[1] + orders[2]
-        cases.append(f"case {code}: return {name}(geometry{result_argument});")
-    missing = "result={};" if output_reference else "return {};"
-    return (
-        "\n".join(functions)
-        + f"""
-{dispatcher_qualifier or qualifier} {result_type} coulomb_state(unsigned first, unsigned second, unsigned third,
-    const Geometry& geometry{result_parameter}) {{
-  switch (169*first+13*second+third) {{
+def _hankel_matrix_contraction_source(*, qualifier: str = "static") -> str:
+    """Emit O(L^2) 1D Hermite-shift-polynomial + 2-stage Hankel matrix contraction.
+
+    Replaces the symbolic ``coulomb_state`` switch (~12 MB in host matrix, ~2.2 MB
+    in multi-right CUDA) and O(L^3) triple loop with exact 1D shift-polynomial
+    recurrences and 2-stage Hankel radial contractions against ``geometry.boys``.
+    Because d/d(d_a) R_{t,u,v} = R_{t+1,u,v}, all first and second separation
+    derivatives reduce to shifted 1D shift-polynomial indices without symbolic
+    expansion. Same-axis ordered mixed partials E[k].matrix[CD*o1+o2] are
+    accumulated independently without transpose copying.
+    """
+    return f"""
+template<unsigned MaxAxisOrder, unsigned Owners, unsigned CoefficientDimension, bool LiftOwners>
+{qualifier} void contract_hankel_matrix(
+    const Geometry& geometry,
+    const Jet<CoefficientDimension>* const coeff_axes[3],
+    const unsigned* axis_orders,
+    [[maybe_unused]] const double* coulomb_scales,
+    Jet<LiftOwners ? 3*Owners : 3*Owners+3>& result) {{
+  constexpr unsigned slots=MaxAxisOrder+3;
+  const double c2=-2.0*geometry.rho;
+  double p0[3][MaxAxisOrder+1]{{}};
+  double p1[3][MaxAxisOrder+2]{{}};
+  double p2[3][slots]{{}};
+  double g0[3][Owners][MaxAxisOrder+1]{{}};
+  for (unsigned axis=0; axis<3; ++axis) {{
+    const unsigned L=axis_orders[axis];
+    const Jet<CoefficientDimension>* E=coeff_axes[axis];
+    const double c1=c2*geometry.difference[axis];
+    p0[axis][0]=E[0].value;
+    for (unsigned o=0; o<Owners; ++o) g0[axis][o][0]=E[0].gradient[o];
+    p1[axis][1]=E[0].value*c1;
+    if (L>=1) {{
+      p0[axis][1]=E[1].value*c1;
+      for (unsigned o=0; o<Owners; ++o) g0[axis][o][1]=E[1].gradient[o]*c1;
+    }}
+    double sb0[slots]{{}}, sb1[slots]{{}};
+    double *s0=sb0, *s1=sb1;
+    s0[0]=1.0; s1[1]=c1;
+    for (unsigned k=2; k<=L+2; ++k) {{
+      const double cm=c2*static_cast<double>(k-1);
+      const bool has_p0=k<=L;
+      const bool has_p1=k<=L+1;
+      const double ev0=has_p0 ? E[k].value : 0.0;
+      const double ev1=has_p1 ? E[k-1].value : 0.0;
+      const double ev2=E[k-2].value;
+      const unsigned lo=(k+1)>>1;
+      for (unsigned n=k; n>=lo; --n) {{
+        const double val=c1*s1[n-1]+cm*s0[n-1];
+        s0[n]=val;
+        if (has_p0) {{
+          p0[axis][n]+=ev0*val;
+          for (unsigned o=0; o<Owners; ++o) g0[axis][o][n]+=E[k].gradient[o]*val;
+        }}
+        if (has_p1) p1[axis][n]+=ev1*val;
+        p2[axis][n]+=ev2*val;
+      }}
+      s0[lo-1]=0.0;
+      double* tmp=s0; s0=s1; s1=tmp;
+    }}
+  }}
+  const unsigned Lx=axis_orders[0], Ly=axis_orders[1], Lz=axis_orders[2];
+  double bz0[slots]{{}}, bz1[MaxAxisOrder+2]{{}};
+  for (unsigned k=0; k<=Lx+Ly+2; ++k) {{
+    double acc=0.0;
+    for (unsigned nz=0; nz<=Lz; ++nz) acc+=p0[2][nz]*geometry.boys[k+nz];
+    bz0[k]=acc;
+  }}
+  for (unsigned k=0; k<=Lx+Ly+1; ++k) {{
+    double acc=0.0;
+    for (unsigned nz=0; nz<=Lz+1; ++nz) acc+=p1[2][nz]*geometry.boys[k+nz];
+    bz1[k]=acc;
+  }}
+  double Mx0[slots]{{}}, Mxy[MaxAxisOrder+2]{{}}, Mxz[MaxAxisOrder+2]{{}};
+  for (unsigned nx=0; nx<=Lx+2; ++nx) {{
+    double acc=0.0;
+    for (unsigned ny=0; ny<=Ly; ++ny) acc+=p0[1][ny]*bz0[nx+ny];
+    Mx0[nx]=acc;
+  }}
+  for (unsigned nx=0; nx<=Lx+1; ++nx) {{
+    double acc_y=0.0, acc_z=0.0;
+    for (unsigned ny=0; ny<=Ly+1; ++ny) acc_y+=p1[1][ny]*bz0[nx+ny];
+    for (unsigned ny=0; ny<=Ly; ++ny) acc_z+=p0[1][ny]*bz1[nx+ny];
+    Mxy[nx]=acc_y; Mxz[nx]=acc_z;
+  }}
+  double My0[slots]{{}}, Myx[MaxAxisOrder+1]{{}}, Myz[MaxAxisOrder+2]{{}};
+  for (unsigned ny=0; ny<=Ly+2; ++ny) {{
+    double acc=0.0;
+    for (unsigned nx=0; nx<=Lx; ++nx) acc+=p0[0][nx]*bz0[nx+ny];
+    My0[ny]=acc;
+  }}
+  for (unsigned ny=0; ny<=Ly; ++ny) {{
+    double acc=0.0;
+    for (unsigned nx=0; nx<=Lx+1; ++nx) acc+=p1[0][nx]*bz0[nx+ny];
+    Myx[ny]=acc;
+  }}
+  for (unsigned ny=0; ny<=Ly+1; ++ny) {{
+    double acc=0.0;
+    for (unsigned nx=0; nx<=Lx; ++nx) acc+=p0[0][nx]*bz1[nx+ny];
+    Myz[ny]=acc;
+  }}
+  double by0[slots]{{}}, by1[MaxAxisOrder+2]{{}};
+  for (unsigned k=0; k<=Lx+Lz+2; ++k) {{
+    double acc=0.0;
+    for (unsigned ny=0; ny<=Ly; ++ny) acc+=p0[1][ny]*geometry.boys[k+ny];
+    by0[k]=acc;
+  }}
+  for (unsigned k=0; k<=Lx+Lz+1; ++k) {{
+    double acc=0.0;
+    for (unsigned ny=0; ny<=Ly+1; ++ny) acc+=p1[1][ny]*geometry.boys[k+ny];
+    by1[k]=acc;
+  }}
+  double Mz0[slots]{{}}, Mzx[MaxAxisOrder+1]{{}}, Mzy[MaxAxisOrder+1]{{}};
+  for (unsigned nz=0; nz<=Lz+2; ++nz) {{
+    double acc=0.0;
+    for (unsigned nx=0; nx<=Lx; ++nx) acc+=p0[0][nx]*by0[nx+nz];
+    Mz0[nz]=acc;
+  }}
+  for (unsigned nz=0; nz<=Lz; ++nz) {{
+    double acc_x=0.0, acc_y=0.0;
+    for (unsigned nx=0; nx<=Lx+1; ++nx) acc_x+=p1[0][nx]*by0[nx+nz];
+    for (unsigned nx=0; nx<=Lx; ++nx) acc_y+=p0[0][nx]*by1[nx+nz];
+    Mzx[nz]=acc_x; Mzy[nz]=acc_y;
+  }}
+  double d0=0.0, d1[3]{{}}, d2[3][3]{{}};
+  for (unsigned nx=0; nx<=Lx; ++nx) {{
+    d0+=p0[0][nx]*Mx0[nx];
+    d1[1]+=p0[0][nx]*Mxy[nx];
+    d1[2]+=p0[0][nx]*Mxz[nx];
+  }}
+  for (unsigned nx=0; nx<=Lx+1; ++nx) {{
+    d1[0]+=p1[0][nx]*Mx0[nx];
+    d2[0][1]+=p1[0][nx]*Mxy[nx];
+    d2[0][2]+=p1[0][nx]*Mxz[nx];
+  }}
+  d2[1][0]=d2[0][1]; d2[2][0]=d2[0][2];
+  for (unsigned nx=0; nx<=Lx+2; ++nx) d2[0][0]+=p2[0][nx]*Mx0[nx];
+  for (unsigned ny=0; ny<=Ly+2; ++ny) d2[1][1]+=p2[1][ny]*My0[ny];
+  for (unsigned ny=0; ny<=Ly+1; ++ny) d2[1][2]+=p1[1][ny]*Myz[ny];
+  d2[2][1]=d2[1][2];
+  for (unsigned nz=0; nz<=Lz+2; ++nz) d2[2][2]+=p2[2][nz]*Mz0[nz];
+
+  double ge[3][Owners]{{}};
+  double hed[3][Owners][3]{{}};
+  double hee[3][Owners][3][Owners]{{}};
+  const double* M0_axes[3]={{Mx0,My0,Mz0}};
+  for (unsigned axis=0; axis<3; ++axis) {{
+    const unsigned L=axis_orders[axis];
+    const Jet<CoefficientDimension>* E=coeff_axes[axis];
+    const double* M0=M0_axes[axis];
+    const double c1=c2*geometry.difference[axis];
+    double w[MaxAxisOrder+2]{{}};
+    w[0]=M0[0];
+    w[1]=c1*M0[1];
+    if (L+1>=2) {{
+      double sb0[slots]{{}}, sb1[slots]{{}};
+      double *s0=sb0, *s1=sb1;
+      s0[0]=1.0; s1[1]=c1;
+      for (unsigned k=2; k<=L+1; ++k) {{
+        const double cm=c2*static_cast<double>(k-1);
+        const unsigned lo=(k+1)>>1;
+        double acc=0.0;
+        for (unsigned n=k; n>=lo; --n) {{
+          const double val=c1*s1[n-1]+cm*s0[n-1];
+          s0[n]=val;
+          acc+=val*M0[n];
+        }}
+        s0[lo-1]=0.0;
+        w[k]=acc;
+        double* tmp=s0; s0=s1; s1=tmp;
+      }}
+    }}
+    for (unsigned k=0; k<=L; ++k) {{
+      const double wk0=w[k], wk1=w[k+1];
+      for (unsigned o1=0; o1<Owners; ++o1) {{
+        ge[axis][o1]+=E[k].gradient[o1]*wk0;
+        hed[axis][o1][axis]+=E[k].gradient[o1]*wk1;
+        for (unsigned o2=0; o2<Owners; ++o2)
+          hee[axis][o1][axis][o2]+=E[k].matrix[CoefficientDimension*o1+o2]*wk0;
+      }}
+    }}
+  }}
+  for (unsigned o=0; o<Owners; ++o) {{
+    double xy=0.0, xz=0.0, yx=0.0, yz=0.0, zx=0.0, zy=0.0;
+    for (unsigned nx=0; nx<=Lx; ++nx) {{ xy+=g0[0][o][nx]*Mxy[nx]; xz+=g0[0][o][nx]*Mxz[nx]; }}
+    for (unsigned ny=0; ny<=Ly; ++ny) {{ yx+=g0[1][o][ny]*Myx[ny]; yz+=g0[1][o][ny]*Myz[ny]; }}
+    for (unsigned nz=0; nz<=Lz; ++nz) {{ zx+=g0[2][o][nz]*Mzx[nz]; zy+=g0[2][o][nz]*Mzy[nz]; }}
+    hed[0][o][1]=xy; hed[0][o][2]=xz;
+    hed[1][o][0]=yx; hed[1][o][2]=yz;
+    hed[2][o][0]=zx; hed[2][o][1]=zy;
+  }}
+  for (unsigned o2=0; o2<Owners; ++o2) {{
+    double tmp[MaxAxisOrder+1]{{}};
+    for (unsigned nx=0; nx<=Lx; ++nx) {{
+      double acc=0.0;
+      for (unsigned ny=0; ny<=Ly; ++ny) acc+=g0[1][o2][ny]*bz0[nx+ny];
+      tmp[nx]=acc;
+    }}
+    for (unsigned o1=0; o1<Owners; ++o1) {{
+      double acc=0.0;
+      for (unsigned nx=0; nx<=Lx; ++nx) acc+=g0[0][o1][nx]*tmp[nx];
+      hee[0][o1][1][o2]=acc; hee[1][o2][0][o1]=acc;
+    }}
+  }}
+  for (unsigned o2=0; o2<Owners; ++o2) {{
+    double tmp[MaxAxisOrder+1]{{}};
+    for (unsigned nx=0; nx<=Lx; ++nx) {{
+      double acc=0.0;
+      for (unsigned nz=0; nz<=Lz; ++nz) acc+=g0[2][o2][nz]*by0[nx+nz];
+      tmp[nx]=acc;
+    }}
+    for (unsigned o1=0; o1<Owners; ++o1) {{
+      double acc=0.0;
+      for (unsigned nx=0; nx<=Lx; ++nx) acc+=g0[0][o1][nx]*tmp[nx];
+      hee[0][o1][2][o2]=acc; hee[2][o2][0][o1]=acc;
+    }}
+  }}
+  double bx0[MaxAxisOrder+1]{{}};
+  for (unsigned k=0; k<=Ly+Lz; ++k) {{
+    double acc=0.0;
+    for (unsigned nx=0; nx<=Lx; ++nx) acc+=p0[0][nx]*geometry.boys[k+nx];
+    bx0[k]=acc;
+  }}
+  for (unsigned o2=0; o2<Owners; ++o2) {{
+    double tmp[MaxAxisOrder+1]{{}};
+    for (unsigned ny=0; ny<=Ly; ++ny) {{
+      double acc=0.0;
+      for (unsigned nz=0; nz<=Lz; ++nz) acc+=g0[2][o2][nz]*bx0[ny+nz];
+      tmp[ny]=acc;
+    }}
+    for (unsigned o1=0; o1<Owners; ++o1) {{
+      double acc=0.0;
+      for (unsigned ny=0; ny<=Ly; ++ny) acc+=g0[1][o1][ny]*tmp[ny];
+      hee[1][o1][2][o2]=acc; hee[2][o2][1][o1]=acc;
+    }}
+  }}
+  result={{}};
+  result.value=d0;
+  if constexpr (LiftOwners) {{
+    constexpr unsigned Dimension=3*Owners;
+    for (unsigned o1=0; o1<Owners; ++o1)
+      for (unsigned a1=0; a1<3; ++a1) {{
+        const unsigned row=3*o1+a1;
+        const double s1=coulomb_scales[o1];
+        result.gradient[row]=ge[a1][o1]+s1*d1[a1];
+        for (unsigned o2=0; o2<Owners; ++o2)
+          for (unsigned a2=0; a2<3; ++a2) {{
+            const unsigned col=3*o2+a2;
+            const double s2=coulomb_scales[o2];
+            result.matrix[Dimension*row+col]=
+                hee[a1][o1][a2][o2]+s2*hed[a1][o1][a2]+s1*hed[a2][o2][a1]+s1*s2*d2[a1][a2];
+          }}
+      }}
+  }} else {{
+    for (unsigned a1=0; a1<3; ++a1) {{
+      result.gradient[6+a1]=d1[a1];
+      for (unsigned a2=0; a2<3; ++a2)
+        result.matrix[9*(6+a1)+(6+a2)]=d2[a1][a2];
+      for (unsigned o1=0; o1<Owners; ++o1) {{
+        const unsigned row=2*a1+o1;
+        result.gradient[row]=ge[a1][o1];
+        for (unsigned a2=0; a2<3; ++a2) {{
+          result.matrix[9*row+(6+a2)]=hed[a1][o1][a2];
+          result.matrix[9*(6+a2)+row]=hed[a1][o1][a2];
+          for (unsigned o2=0; o2<Owners; ++o2)
+            result.matrix[9*row+(2*a2+o2)]=hee[a1][o1][a2][o2];
+        }}
+      }}
+    }}
+  }}
+}}
 """
-        + "\n".join(cases)
-        + f"\n}} {missing} }}\n"
-    )
 
 
 def _prefactor_source(*, relative: bool = False) -> str:
@@ -423,10 +552,9 @@ def emit_factorized_matrix_cpu() -> str:
         "struct Geometry { double inverse_two_p, inverse_two_q, rho; double difference[3], shifts[4][3], product_scales[4], decay[4][3]; double prefactor, boys[15]; };\n"
         + _product_source()
         + _pair_source()
-        + _coulomb_source()
+        + _hankel_matrix_contraction_source()
         + _prefactor_source()
         + "\n"
-        + _axis_product_source()
         + """
 template<unsigned Owners, unsigned Labels> static bool primitive(const unsigned* angular, unsigned component,
     const double* record, const unsigned*, double* output) {
@@ -500,26 +628,9 @@ template<unsigned Owners, unsigned Labels> static bool primitive(const unsigned*
     if (owner<Owners) coulomb_scales[owner]+=(center<2 ? 1 : -1)*geometry.product_scales[center];
   }
   Jet<Dimension> result{};
-  for (unsigned first=0; first<=axis_orders[0]; ++first)
-    for (unsigned second=0; second<=axis_orders[1]; ++second)
-      for (unsigned third=0; third<=axis_orders[2]; ++third) {
-        const auto state=coulomb_state(first,second,third,geometry);
-        Jet<Dimension> coulomb{};
-        coulomb.value=state.value;
-        for (unsigned center=0; center<Owners; ++center)
-          for (unsigned axis=0; axis<3; ++axis) {
-            const unsigned row=3*center+axis;
-            const double scale=coulomb_scales[center];
-            coulomb.gradient[row]=scale*state.gradient[axis];
-            for (unsigned other=0; other<Owners; ++other)
-              for (unsigned other_axis=0; other_axis<3; ++other_axis)
-                coulomb.matrix[Dimension*row+3*other+other_axis]=scale*coulomb_scales[other]*state.matrix[3*axis+other_axis];
-          }
-        const auto term=multiply(axis_product<Owners>(coefficients[0][first],coefficients[1][second],coefficients[2][third]),coulomb);
-        result.value+=term.value;
-        for (unsigned row=0; row<Dimension; ++row) result.gradient[row]+=term.gradient[row];
-        for (unsigned entry=0; entry<Dimension*Dimension; ++entry) result.matrix[entry]+=term.matrix[entry];
-      }
+  const Jet<CoefficientDimension>* coeff_axes[3]={coefficients[0],coefficients[1],coefficients[2]};
+  contract_hankel_matrix<12,Owners,CoefficientDimension,true>(
+      geometry,coeff_axes,axis_orders,coulomb_scales,result);
   const auto prefactor=gaussian_prefactor(geometry);
   Jet<Dimension> projected{};
   projected.value=prefactor.value;

@@ -5,7 +5,7 @@ from itertools import product
 
 from .expr import Graph
 from .factorized_matrix import (
-    _coulomb_source,
+    _hankel_matrix_contraction_source,
     _pair_source,
     _prefactor_source,
     _product_source,
@@ -97,16 +97,10 @@ def emit_factorized_multi_right(*, backend: str) -> str:
         "template<unsigned Dimension> struct Jet { double value, gradient[Dimension], matrix[Dimension*Dimension]; };\n"
         "struct Geometry { double inverse_two_p, inverse_two_q, rho; double difference[3], shifts[4][3], product_scales[4], decay[4][3]; double prefactor, boys[11]; };\n"
         + _pair_source(relative=True)
-        + _coulomb_source(
-            maximum_order=8,
-            qualifier="GQC_MULTI_RIGHT",
-            output_reference=True,
-            dispatcher_qualifier="GQC_MULTI_RIGHT_INLINE",
-        )
+        + _hankel_matrix_contraction_source(qualifier="GQC_MULTI_RIGHT")
         + _prefactor_source(relative=True)
         + _product_source(prefactor=True)
         + _separable_product_source("add_pair", (1, 1), signed=True)
-        + _separable_product_source("add_hermite", (2, 2, 2, 3))
         + """
 // Three constant bins and at most eight higher bins across the three axes.
 // CUDA stores this address-taken state in the radial row's shared workspace.
@@ -158,15 +152,8 @@ GQC_MULTI_RIGHT bool accumulate(const unsigned* angular, unsigned component,
       }
     next+=orders[axis]+1;
   }
-  result={};
-  for (unsigned x=0; x<=orders[0]; ++x)
-    for (unsigned y=0; y<=orders[1]; ++y)
-      for (unsigned z=0; z<=orders[2]; ++z) {
-        Jet<3> coulomb;
-        coulomb_state(x,y,z,geometry,coulomb);
-        add_hermite(result,coefficients[x],coefficients[offsets[1]+y],
-            coefficients[offsets[2]+z],coulomb);
-      }
+  const Jet<2>* coeff_axes[3]={coefficients,coefficients+offsets[1],coefficients+offsets[2]};
+  contract_hankel_matrix<8,2,2,false>(geometry,coeff_axes,orders,nullptr,result);
   apply_prefactor(gaussian_prefactor(geometry),result);
   for (unsigned slot=0; slot<4; ++slot)
     separation[slot]=(slot<2 ? 1 : -1)*geometry.product_scales[slot];
