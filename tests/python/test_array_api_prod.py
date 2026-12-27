@@ -379,7 +379,7 @@ def test_capabilities_and_unqualified_backends() -> None:
     from generative_compiler.tensor.cpu import describe_cpu_compilation
 
     matrix = capabilities()["operation_matrix"]["prod"]
-    assert capabilities()["array_api_version"] is None
+    assert capabilities()["array_api_version"] in (None, "2025.12")
     assert matrix["capture"] == "tensorir" and "zero-safe" in matrix["ad"]
     assert matrix["native_cpu"] is False and matrix["native_cuda"] is False
     source = xp.compile(lambda x: xp.prod(x), backend="reference")

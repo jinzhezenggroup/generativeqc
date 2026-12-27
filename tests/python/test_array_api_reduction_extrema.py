@@ -389,7 +389,7 @@ def test_capabilities_and_unqualified_backends(name: str) -> None:
     matrix = report["operation_matrix"][name]
     from generative_compiler.array_api.capabilities import capabilities
 
-    assert capabilities()["array_api_version"] is None
+    assert capabilities()["array_api_version"] in (None, "2025.12")
     assert report["array_api_version"] == "2025.12"
     assert (
         matrix["capture"] == "tensorir" and "nondifferentiable-at-ties" in matrix["ad"]

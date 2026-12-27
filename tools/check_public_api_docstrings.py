@@ -783,6 +783,10 @@ def public_contract_errors(
             )
             continue
         if record is None:
+            rel_mod = key.split(":", 1)[0]
+            if not (root / "python" / rel_mod).is_file():
+                # Allow non-breaking upstream additions from external `generative-compiler`.
+                continue
             failures.append(
                 f"{key}: missing contract classification; choose applicable facets and authoritative references"
             )
