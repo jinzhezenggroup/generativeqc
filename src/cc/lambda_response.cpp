@@ -247,7 +247,7 @@ static LambdaResult solve_lambda_cpu_impl(const Problem& p, const SolverResult& 
   const auto replay = generated::run_replay_cpu(p.nocc, p.nvir, in, arena.data(), arena.size());
   const double replay_r1 = max_abs({replay.r1, layout.n1});
   const double replay_r2 = max_abs({replay.r2, layout.n2});
-  if (std::max(replay_r1, replay_r2) > options.cc_tolerance ||
+  if (!std::isfinite(replay.energy) || std::max(replay_r1, replay_r2) > options.cc_tolerance ||
       std::abs(replay.energy - cc.correlation_energy) > 1e-10)
     throw std::runtime_error("RCCSD Lambda fresh primal replay gate failed");
 

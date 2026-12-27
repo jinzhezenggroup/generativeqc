@@ -811,6 +811,7 @@ std::size_t unrestricted_force_capacity(std::size_t nbf, std::size_t alpha, std:
   const auto orbital_dimension = add(mul(alpha, nbf - alpha), mul(beta, nbf - beta));
   response::GmresOptions controls;
   controls.absolute_tolerance = 1e-11;
+  controls.max_workspace_bytes = options.max_bytes;
   auto peak = add(primal, add(mul(count, sizeof(double)),
                               std::max(derivative_capacity, posthf::source_scratch_bytes)));
   if (dimension) peak = add(peak, response::prepare_gmres(dimension, controls).workspace_bytes);
@@ -873,15 +874,22 @@ UnrestrictedForce unrestricted_force(
     for (std::size_t flat = 0; flat < n2; ++flat)
       electronic += 0.5 * reference.density[spin][flat] *
                     (reference.hcore[flat] + reference.fock[spin][flat]);
-  if (std::abs(fields.at("reference_electronic_energy")[0] - electronic) > 1e-8)
+  if (!std::isfinite(fields.at("reference_electronic_energy")[0]) || !std::isfinite(electronic) ||
+      std::abs(fields.at("reference_electronic_energy")[0] - electronic) > 1e-8)
     throw std::runtime_error("unrestricted response raw-Hamiltonian/reference mismatch");
   for (unsigned block = 0; block < amplitudes.size(); ++block)
     fields[amplitudes[block]] = parent.amplitudes[block];
   const auto replay = runtime.run("cc", fields);
   double residual = 0;
   for (const auto* name : residuals)
-    for (double value : replay.at(name)) residual = std::max(residual, std::abs(value));
-  if (std::abs(replay.at("correlation_energy")[0] - parent.correlation_energy) > 1e-10 ||
+    for (double value : replay.at(name)) {
+      if (!std::isfinite(value))
+        throw std::runtime_error("unrestricted response failed fresh physical CC replay");
+      residual = std::max(residual, std::abs(value));
+    }
+  const double replay_energy = replay.at("correlation_energy")[0];
+  if (!std::isfinite(replay_energy) ||
+      std::abs(replay_energy - parent.correlation_energy) > 1e-10 ||
       residual > options.residual_tolerance)
     throw std::runtime_error("unrestricted response failed fresh physical CC replay");
   auto lambda_inputs = runtime.zero_inputs("lambda");
@@ -914,6 +922,7 @@ UnrestrictedForce unrestricted_force(
   controls.absolute_tolerance = 1e-11;
   controls.relative_tolerance = 1e-11;
   controls.max_iterations = 300;
+  controls.max_workspace_bytes = options.max_bytes;
   auto bars = runtime.run("lambda", lambda_inputs, controls.max_iterations);
   accumulate(bars, amplitude_bars);
   const auto entries = excitations(runtime);
@@ -962,7 +971,8 @@ UnrestrictedForce unrestricted_force(
   lift(lambda_inputs, result.lambda.solution, entries);
   bars = runtime.run("lambda", lambda_inputs, controls.max_iterations);
   accumulate(bars, amplitude_bars);
-  if (response::stable_norm(pullback(bars, entries)) > 1e-9)
+  const double lambda_stationarity = response::stable_norm(pullback(bars, entries));
+  if (!std::isfinite(lambda_stationarity) || lambda_stationarity > 1e-9)
     throw std::runtime_error("fresh unrestricted Lagrangian amplitude stationarity failed");
   lambda_trace.reset();
   auto physical = runtime.zero_inputs("physical" + suffix);
@@ -1001,8 +1011,11 @@ UnrestrictedForce unrestricted_force(
   weights = runtime.run("physical" + suffix, physical);
   accumulate(weights, correction);
   for (const auto* name : {"stationarity_a", "stationarity_b"})
-    for (double value : weights.at(name))
+    for (double value : weights.at(name)) {
+      if (!std::isfinite(value))
+        throw std::runtime_error("fresh unrestricted full orbital stationarity failed");
       result.stationarity_residual = std::max(result.stationarity_residual, std::abs(value));
+    }
   if (!std::isfinite(result.stationarity_residual) || result.stationarity_residual > 1e-7)
     throw std::runtime_error("fresh unrestricted full orbital stationarity failed");
   if (fitted) {

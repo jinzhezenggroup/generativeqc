@@ -7,6 +7,7 @@
 #include <string>
 
 #include "api/error.hpp"
+#include "cc/uccsd_force.hpp"
 #include "cc/uccsd_solver.hpp"
 #include "core/work_budget.hpp"
 #include "hf/df_reference_status.hpp"
@@ -241,6 +242,53 @@ void scalar_hamiltonian_identity_binds_embedding_and_periodic() {
   require(!periodic_id.matches(periodic_smeared),
           "ScalarHamiltonianIdentity must distinguish periodic smearing");
 }
+
+void uccsd_option_and_force_workspace_validation() {
+  WorkPolicy policy;
+  setenv(variable, "100000000000000", 1);
+  auto expect_invalid = [](const generativeqc::cc::SolverOptions& bad, const char* label) {
+    try {
+      (void)generativeqc::cc::unrestricted_capacity(8, 2, 2, bad, false, 0);
+      throw std::runtime_error(std::string("accepted invalid UCCSD option: ") + label);
+    } catch (const std::invalid_argument&) {
+    }
+  };
+  {
+    generativeqc::cc::SolverOptions bad;
+    bad.denominator_threshold = std::numeric_limits<double>::quiet_NaN();
+    expect_invalid(bad, "NaN denominator_threshold");
+  }
+  {
+    generativeqc::cc::SolverOptions bad;
+    bad.level_shift = -0.1;
+    expect_invalid(bad, "negative level_shift");
+  }
+  {
+    generativeqc::cc::SolverOptions bad;
+    bad.damping = 1.0;
+    expect_invalid(bad, "damping == 1.0");
+  }
+  {
+    generativeqc::cc::SolverOptions bad;
+    bad.diis_size = 1;
+    expect_invalid(bad, "diis_size == 1");
+  }
+  {
+    generativeqc::cc::SolverOptions bad;
+    bad.max_iterations = 0;
+    expect_invalid(bad, "max_iterations == 0");
+  }
+  // Verify unrestricted_force_capacity propagates options.max_bytes to the
+  // GMRES workspace planner instead of capping at the 64 MiB default.
+  // For nbf=48, alpha=beta=12, the packed amplitude dimension is ~270k, whose
+  // GMRES Krylov workspace exceeds 64 MiB while staying well inside 16 GiB.
+  generativeqc::cc::SolverOptions large_budget;
+  large_budget.max_bytes = 16ULL << 30;
+  const auto bytes =
+      generativeqc::cc::unrestricted_force_capacity(48, 12, 12, large_budget, false, 0, false, 0);
+  require(bytes > (64ULL << 20) && bytes <= large_budget.max_bytes,
+          "unrestricted_force_capacity failed to propagate options.max_bytes to GMRES workspace");
+}
 }  // namespace
 
 int main() {
@@ -250,6 +298,7 @@ int main() {
     fock_symmetry();
     unrestricted_df_energy_capacity();
     scalar_hamiltonian_identity_binds_embedding_and_periodic();
+    uccsd_option_and_force_workspace_validation();
     std::cout << "correlation admission/status contracts passed\n";
     return 0;
   } catch (const std::exception& error) {

@@ -808,7 +808,7 @@ LambdaResult solve_impl(const Problem& p, const SolverResult& cc, std::span<cons
   owner.fresh_replay(replay_energy, dense_one, dense_two);
   const double replay_r1 = max_abs(dense_one);
   const double replay_r2 = max_abs(dense_two);
-  if (std::max(replay_r1, replay_r2) > options.cc_tolerance ||
+  if (!std::isfinite(replay_energy) || std::max(replay_r1, replay_r2) > options.cc_tolerance ||
       std::abs(replay_energy - cc.correlation_energy) > 1e-10)
     throw std::runtime_error("RCCSD CUDA Lambda fresh primal replay gate failed");
 
