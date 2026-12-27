@@ -114,6 +114,14 @@ double expected_omega{};
 generativeqc_status source_cuda_status(cudaError_t) { return GENERATIVEQC_STATUS_CUDA_ERROR; }
 const char* cudaGetErrorString(cudaError_t) { return "injected driver failure"; }
 cudaError_t cudaSetDevice(int device) { assert(device == 2); return device_error; }
+namespace runtime {
+struct CudaDeviceScope {
+  cudaError_t status_{cudaSuccess};
+  explicit CudaDeviceScope(int device, const std::nothrow_t&) noexcept
+      : status_(cudaSetDevice(device)) {}
+  cudaError_t status() const noexcept { return status_; }
+};
+}
 cudaError_t cudaStreamIsCapturing(cudaStream_t, cudaStreamCaptureStatus* state) {
   *state = capture_state; return capture_error;
 }
