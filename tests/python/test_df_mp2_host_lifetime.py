@@ -172,6 +172,7 @@ def lifetime_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
     unit = SHIM
     for marker in (
         "class OwnedCudaStream",
+        "class CudaStreamDrainGuard",
         "template <class T>\nstruct BorrowedCudaBuffer",
         "template <class T>\nclass OwnedCudaBuffer",
     ):
