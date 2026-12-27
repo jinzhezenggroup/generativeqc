@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from itertools import product
 from math import exp, prod, sqrt
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.evidence import block_error, canonical_hash
 from generativeqc_compiler.integral.shell_spec import (

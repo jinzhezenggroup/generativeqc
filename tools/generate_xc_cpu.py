@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.provenance import canonical_hash
 from generativeqc_compiler.dft.feature_policy import emit_feature_policy
 from generativeqc_compiler.dft.nonlocal_policy import (

@@ -27,6 +27,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.evidence import canonical_hash, file_hash
 
 from tools.generativeqc_validation.df_gradient import reference_df_matrices

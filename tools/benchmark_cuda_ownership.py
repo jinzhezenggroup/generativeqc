@@ -76,6 +76,7 @@ def worker(args: typing.Any) -> None:
     if capture(["git", "-C", str(args.root), "status", "--porcelain"]):
         raise RuntimeError("endpoint evidence requires a clean source checkout")
     sys.path.insert(0, str(args.root / "python"))
+    import generativeqc_compiler  # noqa: F401
     import numpy as np
     from generative_compiler.common.resources import ResourceBudget
     from generativeqc import Calculator, Primitive, Shell

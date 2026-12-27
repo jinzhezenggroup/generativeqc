@@ -13,6 +13,7 @@ import typing
 from dataclasses import dataclass, field
 from hashlib import sha256
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.arrays import immutable as immutable
 from generativeqc.profiles import canonical_hash

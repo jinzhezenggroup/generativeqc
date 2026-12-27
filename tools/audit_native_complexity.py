@@ -538,6 +538,7 @@ def audit_tensor_ir_contractions() -> list[dict[str, object]]:
     if python_dir not in sys.path:
         sys.path.insert(0, python_dir)
 
+    import generativeqc_compiler  # noqa: F401
     from generative_compiler.tensor import reassociate_einsums, transpose_program
     from generative_compiler.tensor.complexity import analyze_complexity
     from generative_compiler.tensor.optimize import optimize, rewrite

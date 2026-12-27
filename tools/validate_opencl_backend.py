@@ -31,6 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.evidence import block_error, canonical_hash
 from generativeqc_compiler.integral.artifact_cache import LocalArtifactCache

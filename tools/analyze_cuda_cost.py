@@ -9,6 +9,7 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.cuda_cost_model import static_cuda_cost
 from generative_compiler.common.cuda_resources import (
     KernelResources,

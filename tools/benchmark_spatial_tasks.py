@@ -54,6 +54,7 @@ def main() -> None:
         raise RuntimeError("real GPU execution requires finite Slurm allocation")
     sys.path[:0] = [str(root / "python"), str(root)]
     os.environ["GENERATIVEQC_LIBRARY"] = str(args.library.resolve())
+    import generativeqc_compiler  # noqa: F401
     import numpy as np
     from generative_compiler.common.evidence import block_error, canonical_hash
     from generative_compiler.common.provenance import file_hash, find_nvcc

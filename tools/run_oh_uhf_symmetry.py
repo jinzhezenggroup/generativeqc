@@ -47,6 +47,7 @@ def main() -> None:
     if head != a.source_sha:
         raise ValueError("source revision mismatch")
 
+    import generativeqc_compiler  # noqa: F401
     import numpy as np
     import pyscf
     from generative_compiler.common.resources import ResourceBudget

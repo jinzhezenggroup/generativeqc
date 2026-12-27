@@ -13,6 +13,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from types import MappingProxyType
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.evidence import canonical_hash
 from generativeqc.response_problem import ResponseCompatibilityError

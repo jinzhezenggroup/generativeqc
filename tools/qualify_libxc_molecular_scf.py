@@ -27,6 +27,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,
     run_cached_compiler,

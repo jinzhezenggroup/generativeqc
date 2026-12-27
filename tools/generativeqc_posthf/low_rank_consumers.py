@@ -13,6 +13,7 @@ import typing
 from dataclasses import dataclass
 from math import prod
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.arrays import immutable
 from generative_compiler.common.resources import (

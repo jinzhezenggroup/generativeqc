@@ -3,6 +3,7 @@
 import typing
 from hashlib import sha256
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.evidence import canonical_hash
 from generative_compiler.tensor import Program, execute

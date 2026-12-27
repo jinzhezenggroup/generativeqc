@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import numpy as np
-from generative_compiler.common.evidence import block_error, canonical_hash, file_hash
+from generativeqc_compiler.common.evidence import block_error, canonical_hash, file_hash
 
 from tools.generativeqc_validation.fixtures import (
     REFERENCE_VERSION,

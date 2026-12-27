@@ -9,6 +9,7 @@ import typing
 from dataclasses import dataclass
 from fractions import Fraction
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.tensor import Program, add, divide, execute, input_tensor
 from generative_compiler.tensor.cuda_plan import (

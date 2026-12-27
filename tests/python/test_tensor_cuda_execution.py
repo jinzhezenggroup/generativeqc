@@ -431,15 +431,34 @@ def test_examples_and_every_intermediate(
         ("ik,kj->ij", {"i": 0, "j": 5, "k": 7}),
     ],
 )
+def _node_for(expression: typing.Any, dimensions: typing.Any) -> typing.Any:
+    from fractions import Fraction
+
+    inputs, _ = expression.split("->")
+    spaces = {label: IndexSpace(label, "batch", n) for label, n in dimensions.items()}
+    nodes = [
+        input_tensor(
+            f"input_{i}",
+            TensorSpec(
+                tuple(
+                    Index(f"axis_{axis}", spaces[label])
+                    for axis, label in enumerate(labels)
+                ),
+                role="input",
+            ),
+        )
+        for i, labels in enumerate(inputs.split(","))
+    ]
+    return einsum(expression, *nodes, coefficient=Fraction(-3, 4))
+
+
 def test_einsum_layouts_and_partial_tiles(
     expression: typing.Any,
     dimensions: typing.Any,
     compiler: typing.Any,
     cache: typing.Any,
 ) -> None:
-    from test_tensor_cuda_gemm import node_for
-
-    node = node_for(expression, dimensions)
+    node = _node_for(expression, dimensions)
     rng = np.random.default_rng(146)
     feeds = {
         n.attrs["name"]: np.asarray(rng.normal(size=n.spec.shape), dtype=np.float64)

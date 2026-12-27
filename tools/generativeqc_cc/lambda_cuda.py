@@ -17,6 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generative_compiler.common.provenance import canonical_hash

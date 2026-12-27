@@ -2,12 +2,17 @@
 
 The model-agnostic TensorIR, Array API, and shared compiler infrastructure now
 live in the standalone ``generative-compiler`` package (``Apache-2.0 WITH
-LLVM-exception``). This module installs a lightweight ``MetaPathFinder`` shim
-so all existing ``generativeqc_compiler.{tensor,array_api,common}`` imports
-resolve transparently to ``generative_compiler.*`` while keeping quantum-
-chemistry-specific subpackages (``integral``, ``xc``, ``dft``, ``cc``, ``mp2``,
-``method``, ``geometry``, ``periodic``) and QC-local ``common`` data modules
-inside GenerativeQC.
+LLVM-exception``). This module installs lightweight ``MetaPathFinder`` shims so:
+
+1. Under ``python -S`` / ``python -I -S`` (no ``site-packages`` on ``sys.path``),
+   only the pure-Python ``generative_compiler`` package tree is resolved from
+   ``sysconfig`` without exposing runtime dependencies such as ``numpy`` or
+   ``scipy`` on ``sys.path``.
+2. All existing ``generativeqc_compiler.{tensor,array_api,common}`` imports
+   resolve transparently to ``generative_compiler.*`` while keeping quantum-
+   chemistry-specific subpackages (``integral``, ``xc``, ``dft``, ``cc``, ``mp2``,
+   ``method``, ``geometry``, ``periodic``) and QC-local ``common`` data modules
+   inside GenerativeQC.
 
 Importing this package never loads a native library or probes a GPU.
 """
@@ -19,6 +24,8 @@ import importlib.abc
 import importlib.machinery
 import importlib.util
 import sys
+import sysconfig
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -28,6 +35,63 @@ _DELEGATED_SUBPACKAGES = ("tensor", "array_api")
 _LOCAL_COMMON_MODULES = frozenset(
     {"d3_data", "f12_spin", "nonlocal_correlation", "paths", "structure"}
 )
+
+
+def _discover_pure_compiler_roots() -> tuple[str, ...]:
+    """Locate pure-Python ``generative_compiler`` roots without importing ``site``."""
+    roots: list[str] = []
+    seen: set[str] = set()
+
+    def _add(parent: Path) -> None:
+        if (parent / "generative_compiler" / "__init__.py").is_file():
+            s = str(parent)
+            if s not in seen:
+                seen.add(s)
+                roots.append(s)
+
+    for key in ("purelib", "platlib"):
+        base_str = sysconfig.get_path(key)
+        if not base_str:
+            continue
+        base = Path(base_str)
+        _add(base)
+        if base.is_dir():
+            for pth in sorted(base.glob("*generative*compiler*.pth")):
+                try:
+                    for raw in pth.read_text(encoding="utf-8").splitlines():
+                        line = raw.strip()
+                        if line and not line.startswith(("#", "import ")):
+                            _add(Path(line))
+                except OSError:
+                    continue
+    return tuple(roots)
+
+
+class _IsolatedGenerativeCompilerFinder(importlib.abc.MetaPathFinder):
+    """Resolve ``generative_compiler`` under ``python -S`` without adding site-packages to ``sys.path``."""
+
+    def __init__(self) -> None:
+        self._roots: tuple[str, ...] | None = None
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: object = None,
+        target: object = None,
+    ) -> importlib.machinery.ModuleSpec | None:
+        if fullname != "generative_compiler" and not fullname.startswith(
+            "generative_compiler."
+        ):
+            return None
+        # Only step in when standard PathFinder did not find it (e.g., python -S).
+        if importlib.machinery.PathFinder.find_spec(fullname, path, target) is not None:
+            return None
+        if self._roots is None:
+            self._roots = _discover_pure_compiler_roots()
+        if not self._roots:
+            return None
+        search_path = list(path) if path is not None else list(self._roots)
+        return importlib.machinery.PathFinder.find_spec(fullname, search_path, target)
 
 
 class _AliasModuleLoader(importlib.abc.Loader):
@@ -88,10 +152,10 @@ class _GenerativeCompilerAliasFinder(importlib.abc.MetaPathFinder):
 
 
 def _install_alias_finder() -> None:
-    for finder in sys.meta_path:
-        if isinstance(finder, _GenerativeCompilerAliasFinder):
-            return
-    sys.meta_path.insert(0, _GenerativeCompilerAliasFinder())
+    if not any(isinstance(f, _IsolatedGenerativeCompilerFinder) for f in sys.meta_path):
+        sys.meta_path.append(_IsolatedGenerativeCompilerFinder())
+    if not any(isinstance(f, _GenerativeCompilerAliasFinder) for f in sys.meta_path):
+        sys.meta_path.insert(0, _GenerativeCompilerAliasFinder())
 
 
 _install_alias_finder()

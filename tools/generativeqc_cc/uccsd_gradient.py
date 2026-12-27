@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from itertools import product
 from typing import TYPE_CHECKING, Any, cast
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.arrays import immutable
 from generative_compiler.common.resources import checked_bytes

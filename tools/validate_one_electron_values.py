@@ -25,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 import pyscf
 from generative_compiler.common.cuda_adapter import (

@@ -16,6 +16,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.cuda_target import cuda_target_info
 from generative_compiler.common.evidence import canonical_hash, file_hash
 from generativeqc_compiler.integral.capabilities import CAPABILITY_MIXED_FOCK

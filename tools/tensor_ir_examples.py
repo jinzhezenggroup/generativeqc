@@ -23,6 +23,7 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.evidence import (
     GATES,
     block_error,

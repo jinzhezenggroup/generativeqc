@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.arrays import immutable
 from generative_compiler.common.evidence import canonical_hash

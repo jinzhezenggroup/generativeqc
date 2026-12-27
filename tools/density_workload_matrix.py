@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.provenance import canonical_hash, file_hash
 from generative_compiler.common.reference_sources import reference_source_matches

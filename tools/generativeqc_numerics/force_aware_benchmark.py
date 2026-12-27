@@ -38,6 +38,7 @@ TRANSITION_FAMILIES = (
     "standard-to-strict-v1",
 )
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.provenance import canonical_hash
 from generativeqc import Calculator, KsOptions, Primitive, Shell, method_capabilities
 from generativeqc._dft_gradient import StationaryKsState

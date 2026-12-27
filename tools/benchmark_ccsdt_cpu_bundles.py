@@ -82,6 +82,7 @@ def _rss() -> dict[str, int]:
 
 
 def _run_child(mode: str, case: str, cache: Path) -> dict[str, object]:
+    import generativeqc_compiler  # noqa: F401
     from generative_compiler.tensor.cpu import emit_cpu
 
     from tools.cc_gradient_fixtures import inputs, source_arguments

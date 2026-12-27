@@ -20,6 +20,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.tensor import native_dynamic_cpu as _native_dynamic_cpu
 from generative_compiler.tensor.ad_program import transpose_program
 from generative_compiler.tensor.native_dynamic import (

@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.cuda_target import normalize_cuda_architecture
 from generativeqc_compiler.integral.derivative_aot_registry import (
     radial_inventory_from_payload,

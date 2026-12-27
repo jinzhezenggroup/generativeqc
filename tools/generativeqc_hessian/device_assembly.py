@@ -7,6 +7,7 @@ import threading
 import typing
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generative_compiler.common.cuda_runtime import _PREPARATION_LOCK

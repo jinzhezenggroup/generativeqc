@@ -17,6 +17,7 @@ import typing
 from dataclasses import dataclass
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
 from .solver import CCSDResult, solve

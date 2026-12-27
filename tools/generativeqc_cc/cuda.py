@@ -7,6 +7,7 @@ iteration. Equations are constructed only by the audited #148 frontend.
 
 import typing
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.tensor import Program
 from generative_compiler.tensor.cuda_execute import PreparedCuda, compile_cuda
 from generative_compiler.tensor.cuda_plan import plan_cuda

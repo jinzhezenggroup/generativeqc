@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from itertools import product
 from types import MappingProxyType
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.arrays import immutable
 from generative_compiler.tensor import vjp

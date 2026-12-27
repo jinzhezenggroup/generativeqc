@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.provenance import canonical_hash, file_hash
 from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generative_compiler.tensor.scf import density_program, weighted_density_program

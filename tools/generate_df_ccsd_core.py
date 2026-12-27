@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.tensor import Program, optimize, reassociate_einsums
 from generative_compiler.tensor.native_dynamic import (
     REPRESENTATIVE,

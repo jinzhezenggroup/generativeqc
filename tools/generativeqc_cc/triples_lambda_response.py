@@ -13,6 +13,7 @@ import typing
 from dataclasses import dataclass
 from types import MappingProxyType
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.provenance import canonical_hash
 from generative_compiler.tensor import PackedLayout

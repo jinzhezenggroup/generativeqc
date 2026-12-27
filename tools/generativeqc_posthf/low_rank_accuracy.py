@@ -3,6 +3,7 @@
 import typing
 from dataclasses import dataclass
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.arrays import immutable
 from generativeqc.accuracy import ErrorEvidence, EvidenceKind, ResolvedModel

@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.xc import functional
 from generativeqc_compiler.xc.contractions import ContractionProgram

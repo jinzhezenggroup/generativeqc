@@ -3,21 +3,6 @@
 from importlib import import_module
 from typing import TYPE_CHECKING
 
-from .xc_schedule import (
-    DEVICE_FUSED,
-    HOST_UNFUSED,
-    GridXcCandidateAssessment,
-    GridXcCandidateLimits,
-    GridXcCandidateShape,
-    GridXcExecutionSchedule,
-    GridXcScheduleCandidate,
-    GridXcScientificIdentity,
-    assess_grid_xc_schedule,
-    grid_xc_schedule,
-    rank_grid_xc_candidates,
-    rank_grid_xc_schedules,
-)
-
 if TYPE_CHECKING:
     from .ao import NativeAO, directional_ao_jets, jet_indices
     from .density_source import DensitySource, DensityStamp
@@ -45,11 +30,37 @@ if TYPE_CHECKING:
         nonlocal_kernel_matrix_reference,
     )
     from .prepared import PreparedGrid, PreparedGridBatch
+    from .xc_schedule import (
+        DEVICE_FUSED,
+        HOST_UNFUSED,
+        GridXcCandidateAssessment,
+        GridXcCandidateLimits,
+        GridXcCandidateShape,
+        GridXcExecutionSchedule,
+        GridXcScheduleCandidate,
+        GridXcScientificIdentity,
+        assess_grid_xc_schedule,
+        grid_xc_schedule,
+        rank_grid_xc_candidates,
+        rank_grid_xc_schedules,
+    )
 
 
 # Numerical/reference APIs keep their canonical owners but load only on demand.
 # Native AOT generators may import DFT graph modules without NumPy or runtime.
 _LAZY_EXPORTS = {
+    "DEVICE_FUSED": "xc_schedule",
+    "HOST_UNFUSED": "xc_schedule",
+    "GridXcCandidateAssessment": "xc_schedule",
+    "GridXcCandidateLimits": "xc_schedule",
+    "GridXcCandidateShape": "xc_schedule",
+    "GridXcExecutionSchedule": "xc_schedule",
+    "GridXcScheduleCandidate": "xc_schedule",
+    "GridXcScientificIdentity": "xc_schedule",
+    "assess_grid_xc_schedule": "xc_schedule",
+    "grid_xc_schedule": "xc_schedule",
+    "rank_grid_xc_candidates": "xc_schedule",
+    "rank_grid_xc_schedules": "xc_schedule",
     "NativeAO": "ao",
     "directional_ao_jets": "ao",
     "jet_indices": "ao",

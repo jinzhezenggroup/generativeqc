@@ -14,6 +14,7 @@ import typing
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.arrays import immutable
 from generative_compiler.common.resources import (

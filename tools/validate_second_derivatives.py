@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "python"), str(ROOT / "tools")]
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 import pyscf
 from generative_compiler.common.cpp_adapter import CppCompilerAdapter

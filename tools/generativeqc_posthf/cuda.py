@@ -7,6 +7,7 @@ import threading
 import typing
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.native_call import checked_native_call
 from generative_compiler.common.native_runtime import compile_runtime

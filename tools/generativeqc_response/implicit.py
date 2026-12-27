@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field
 from types import MappingProxyType
 from typing import Protocol
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.provenance import canonical_hash
 from generative_compiler.tensor import execute

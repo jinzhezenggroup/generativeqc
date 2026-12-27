@@ -27,6 +27,7 @@ from time import perf_counter
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generative_compiler.common.cuda_adapter import (

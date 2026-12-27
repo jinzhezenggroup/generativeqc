@@ -16,6 +16,7 @@ import typing
 from pathlib import Path
 from types import SimpleNamespace
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generative_compiler.common.resources import ResourceBudget

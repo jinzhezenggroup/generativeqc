@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.lowering_contract import LoweringCost
 from generative_compiler.common.lowering_selection import select_lowering_binding
 from generative_compiler.common.provenance import canonical_hash

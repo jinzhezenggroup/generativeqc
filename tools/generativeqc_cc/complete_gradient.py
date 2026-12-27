@@ -17,6 +17,7 @@ import typing
 from dataclasses import asdict, dataclass, field
 from types import MappingProxyType
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.evidence import canonical_hash
 from generativeqc.response_problem import ResponseCompatibilityError

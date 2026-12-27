@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, fields
 from hashlib import sha256
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.evidence import canonical_hash
 from generative_compiler.common.program import PlanCall, ProgramBuffer, ProgramIR

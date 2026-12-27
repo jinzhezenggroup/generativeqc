@@ -10,6 +10,14 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from _cc_owner_test_support import compile_owner
+from _joint_lowering_fixtures import (
+    COMPILATION,
+    GENERATED,
+    TARGET,
+    _offer,
+    _Provider,
+    _request,
+)
 from generative_compiler.common.lowering_contract import (
     LayoutTransfer,
     LoweringConstraints,
@@ -20,14 +28,6 @@ from generative_compiler.common.lowering_provider import (
 )
 from generative_compiler.common.lowering_selection import select_lowering_binding
 from generative_compiler.common.native_lowering import native_lowering_portfolio
-from test_joint_lowering import (
-    COMPILATION,
-    GENERATED,
-    TARGET,
-    _offer,
-    _Provider,
-    _request,
-)
 
 if typing.TYPE_CHECKING:
     from pathlib import Path

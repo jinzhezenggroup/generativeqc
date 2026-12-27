@@ -11,6 +11,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.tensor.optimize import prepare_for_backend
 from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
 from generative_compiler.tensor.weighted_gram import (

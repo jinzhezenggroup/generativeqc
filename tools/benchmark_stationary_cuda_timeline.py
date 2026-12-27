@@ -20,6 +20,7 @@ from pathlib import Path
 from time import perf_counter
 from types import MappingProxyType
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.cuda_target import cuda_target_info
 from generative_compiler.common.provenance import atomic_json

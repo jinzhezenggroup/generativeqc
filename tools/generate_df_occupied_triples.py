@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.provenance import canonical_hash
 from generative_compiler.tensor import describe_precision
 from generative_compiler.tensor.cuda_gemm import gemm_contract

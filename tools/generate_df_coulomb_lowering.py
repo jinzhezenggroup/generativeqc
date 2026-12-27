@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.provenance import canonical_hash
 from generative_compiler.tensor.metric_lowering import metric_header
 from generative_compiler.tensor.vector_lowering import coulomb_header

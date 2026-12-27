@@ -20,9 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "python")]
 
 import numpy as np
-from generative_compiler.common.provenance import canonical_hash, file_hash
 from generativeqc import Atom, Primitive, Shell
 from generativeqc.calculator import _named_basis_shells
+from generativeqc_compiler.common.provenance import canonical_hash, file_hash
 from generativeqc_compiler.dft.grid import GridSpec, MolecularGrid
 
 from tools.generate_validation_references import pyscf_molecule

@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.evidence import file_hash, outcome
 
 from .fixtures import ROOT

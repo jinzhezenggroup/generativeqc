@@ -80,6 +80,7 @@ def _rhf_hvp_cuda_assembly(
     assembly_max_nuclear_pairs: int | None,
 ) -> RHFHVPResult:
     """Assemble frozen, nuclear and relaxation HVP terms on one CUDA owner."""
+    import generativeqc_compiler  # noqa: F401
     from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 
     from .device_assembly import CudaHVPAccumulator, compile_hvp_assembly

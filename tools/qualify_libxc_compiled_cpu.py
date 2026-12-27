@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.compiler_process import run_compiler
 from generative_compiler.common.provenance import (

@@ -10,6 +10,7 @@ import typing
 from dataclasses import asdict
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.evidence import (
     block_error,

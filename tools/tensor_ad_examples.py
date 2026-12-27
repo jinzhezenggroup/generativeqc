@@ -33,6 +33,7 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generative_compiler.common.cuda_target import cuda_target_info
 from generative_compiler.common.evidence import (

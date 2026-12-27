@@ -4,6 +4,7 @@ import math
 import re
 from typing import Any
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.evidence import block_error, canonical_hash
 from generative_compiler.common.performance import assess_comparison
 

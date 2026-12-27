@@ -12,6 +12,7 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.resources import checked_bytes
 from generativeqc_compiler.cc.uccsd_hamiltonian import (

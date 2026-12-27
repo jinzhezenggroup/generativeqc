@@ -34,6 +34,7 @@ for candidate in (ROOT, Path(os.environ.get("SCRATCH", "")) / "repo"):
 
 _compiler_sys.path.insert(0, str(ROOT / "python"))
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generative_compiler.common.cuda_target import cuda_target_info

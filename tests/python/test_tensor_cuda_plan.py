@@ -540,6 +540,25 @@ def test_recomputation_can_reduce_retention_with_more_work() -> None:
     assert recomputed.estimated_flops > retained.estimated_flops
 
 
+def _node_for(expression: typing.Any, dimensions: typing.Any) -> typing.Any:
+    inputs, _ = expression.split("->")
+    spaces = {label: IndexSpace(label, "batch", n) for label, n in dimensions.items()}
+    nodes = [
+        input_tensor(
+            f"input_{i}",
+            TensorSpec(
+                tuple(
+                    Index(f"axis_{axis}", spaces[label])
+                    for axis, label in enumerate(labels)
+                ),
+                role="input",
+            ),
+        )
+        for i, labels in enumerate(inputs.split(","))
+    ]
+    return einsum(expression, *nodes, coefficient=Fraction(-3, 4))
+
+
 @pytest.mark.parametrize(
     "equation,expected",
     [
@@ -551,7 +570,7 @@ def test_recomputation_can_reduce_retention_with_more_work() -> None:
     ],
 )
 def test_direct_gemm_flags(equation: typing.Any, expected: typing.Any) -> None:
-    from test_tensor_cuda_gemm import node_for
+    node_for = _node_for
 
     plan = plan_cuda(
         Program({"c": node_for(equation, {"i": 3, "j": 5, "k": 7, "b": 2})}), TARGET
@@ -579,7 +598,7 @@ def test_invalid_types_overflow_and_float32_admission() -> None:
 
 
 def test_cublas_retained_storage_cannot_be_hidden_by_zero_user_workspace() -> None:
-    from test_tensor_cuda_gemm import node_for
+    node_for = _node_for
 
     program = Program({"c": node_for("ik,kj->ij", {"i": 3, "j": 5, "k": 7})})
     plan = plan_cuda(program, TARGET, library_bytes=0)
@@ -608,7 +627,7 @@ def test_cublas_retained_storage_cannot_be_hidden_by_zero_user_workspace() -> No
 def test_swapped_output_contractions_lower_to_direct_swap_gemm(
     equation: typing.Any, expected: typing.Any, expected_dims: tuple[int, int, int, int]
 ) -> None:
-    from test_tensor_cuda_gemm import node_for
+    node_for = _node_for
 
     dims = {"i": 3, "j": 5, "k": 7, "b": 2, "a": 3, "e": 3, "f": 2}
     plan = plan_cuda(Program({"c": node_for(equation, dims)}), TARGET)

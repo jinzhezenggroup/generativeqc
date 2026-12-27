@@ -11,6 +11,7 @@ import os
 import threading
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generative_compiler.tensor.cpu import NativeTensorProgram
 from generative_compiler.tensor.cpu_bundle import NativeTensorProgramBundle

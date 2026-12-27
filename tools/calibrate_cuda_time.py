@@ -27,6 +27,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "python"))
 sys.path.insert(0, str(_ROOT))
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.cuda_cost_model import (
     StaticCudaCost,
     static_cuda_cost,

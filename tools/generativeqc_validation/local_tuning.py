@@ -13,6 +13,7 @@ import typing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generative_compiler.common.evidence import canonical_hash, file_hash

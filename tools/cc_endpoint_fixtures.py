@@ -4,6 +4,7 @@ import json
 import typing
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.evidence import canonical_hash
 from generativeqc import Atom

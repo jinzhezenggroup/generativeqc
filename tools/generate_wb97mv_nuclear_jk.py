@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.tensor.cuda_inline import lower_inline_cuda_output
 from generativeqc_compiler.method.wb97mv_nuclear_jk import (
     PARTS,

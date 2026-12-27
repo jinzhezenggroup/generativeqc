@@ -6,6 +6,7 @@ import time
 import typing
 from pathlib import Path
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.arrays import immutable
 from generative_compiler.common.cuda_runtime import _PREPARATION_LOCK, _Metrics

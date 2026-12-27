@@ -10,6 +10,7 @@ from __future__ import annotations
 import typing
 from itertools import product
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generativeqc_compiler.integral.first_directional import (

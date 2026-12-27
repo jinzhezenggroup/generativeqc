@@ -8,6 +8,7 @@ import typing
 from dataclasses import dataclass
 from itertools import product
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.tensor import execute
 from generative_compiler.tensor.types import checked_size

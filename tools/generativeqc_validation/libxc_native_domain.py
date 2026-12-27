@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Literal
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.compiler_cache import (
     resolve_compiler_cache,

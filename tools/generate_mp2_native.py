@@ -11,6 +11,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.source_reuse import (
     native_header as source_reuse_header,
 )

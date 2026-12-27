@@ -5,6 +5,7 @@ import typing
 from dataclasses import dataclass
 from itertools import product
 
+import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.evidence import canonical_hash
 from generativeqc_compiler.integral.shell_spec import cartesian_components

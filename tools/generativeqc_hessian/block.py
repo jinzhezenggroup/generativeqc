@@ -232,6 +232,7 @@ def rhf_hvp_many(
         raise ValueError("relaxation_backend must be cpu or cuda")
     relaxation_storage = None
     if relaxation_backend == "cuda":
+        import generativeqc_compiler  # noqa: F401
         from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
         from generativeqc_compiler.integral.first_gradient_execute import (
             first_gradient_storage,

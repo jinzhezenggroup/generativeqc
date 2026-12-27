@@ -11,6 +11,7 @@ from __future__ import annotations
 import typing
 from dataclasses import replace
 
+import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.provenance import canonical_hash
 from generative_compiler.common.resources import (
     ResourceBudget,

@@ -19,6 +19,7 @@ def main() -> None:
     args.output_directory.mkdir(parents=True, exist_ok=True)
     for backend in ("cpu", "cuda") if args.backend == "both" else (args.backend,):
         if backend == "cpu":
+            import generativeqc_compiler  # noqa: F401
             from generative_compiler.tensor.broyden_cpu_lowering import (
                 emit_broyden_cpu_artifacts,
             )
