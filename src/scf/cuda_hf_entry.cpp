@@ -10,6 +10,7 @@
 #include "integrals/electron_interaction_source.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/capacity.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/cuda/direct_jk_kernels.hpp"
 #include "scf/cuda/rhf_bucket_internal.hpp"
@@ -122,7 +123,8 @@ class CudaRhfReferenceInteractionSource final : public integrals::ElectronIntera
     }
     if (expected != elements)
       throw std::invalid_argument("CUDA RHF reference interaction tile size mismatch");
-    if (cudaSetDevice(device_) != cudaSuccess)
+    runtime::CudaDeviceScope device_scope(device_, std::nothrow);
+    if (device_scope.status() != cudaSuccess)
       throw std::runtime_error("CUDA RHF reference source could not select its device");
     auto stream = static_cast<cudaStream_t>(target.stream);
     // All allocating bookkeeping precedes submission. Mark the use unfenced
@@ -163,7 +165,9 @@ class CudaRhfReferenceInteractionSource final : public integrals::ElectronIntera
   }
 
   bool finish_uses() const noexcept {
-    if (device_ < 0 || cudaSetDevice(device_) != cudaSuccess) return uses_.empty();
+    if (device_ < 0) return uses_.empty();
+    runtime::CudaDeviceScope device_scope(device_, std::nothrow);
+    if (device_scope.status() != cudaSuccess) return uses_.empty();
     bool complete = true;
     for (auto& use : uses_) complete = finish_use(use) && complete;
     return complete;

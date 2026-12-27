@@ -4,10 +4,12 @@
 
 #include <atomic>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "molecule/basis_geometry_identity.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda/df_md_raw.hpp"
 #include "scf/cuda/df_source_domain.hpp"
@@ -61,7 +63,8 @@ struct CudaDensityFittingIntegralSourceImpl {
   std::atomic<std::uint64_t> generated_value_tiles{0};
 
   ~CudaDensityFittingIntegralSourceImpl() {
-    if (device_id >= 0) (void)cudaSetDevice(device_id);
+    std::optional<runtime::CudaDeviceScope> device_scope;
+    if (device_id >= 0) device_scope.emplace(device_id, std::nothrow);
     destroy_cuda_df_md_raw(raw_hermite);
     for (void* pointer : allocations) (void)runtime::resource_cuda_free(pointer);
   }
