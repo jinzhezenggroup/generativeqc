@@ -7,9 +7,11 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <utility>
 
 #include "runtime/cuda_component_trace.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/host_component_trace.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "runtime/resource_usage.hpp"
@@ -39,7 +41,8 @@ struct OrdinaryEigensystem {
   void* workspace{};
   std::vector<unsigned char> host_workspace;
   ~OrdinaryEigensystem() {
-    if (device >= 0) (void)cudaSetDevice(device);
+    std::optional<runtime::CudaDeviceScope> device_scope;
+    if (device >= 0) device_scope.emplace(device, std::nothrow);
     for (void* pointer : {static_cast<void*>(matrix), static_cast<void*>(x),
                           static_cast<void*>(temporary), static_cast<void*>(values),
                           static_cast<void*>(info), static_cast<void*>(active), workspace})
@@ -262,7 +265,8 @@ generativeqc_status solve_cuda_density_fitting_eigen(
         "ordinary CUDA DF eigensolve requires finite symmetric AO inputs (" + input_reason + ")";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
-  auto error = cudaSetDevice(plan->device_id);
+  runtime::CudaDeviceScope device_scope(plan->device_id, std::nothrow);
+  auto error = device_scope.status();
   if (error != cudaSuccess) return cuda_failure(error, "select ordinary DF eigen device", detail);
   // Host validation and synchronous publication are deliberately outside a
   // captured SCF graph. Reject capture before allocating or submitting work.
@@ -364,7 +368,8 @@ generativeqc_status solve_cuda_density_fitting_eigen_resident(
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
   const auto n = plan->nbf;
-  auto error = cudaSetDevice(plan->device_id);
+  runtime::CudaDeviceScope device_scope(plan->device_id, std::nothrow);
+  auto error = device_scope.status();
   if (error != cudaSuccess) return cuda_failure(error, "select resident DF eigen device", detail);
   cudaStreamCaptureStatus capture{};
   error = cudaStreamIsCapturing(plan->stream, &capture);

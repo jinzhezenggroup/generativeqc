@@ -6,6 +6,7 @@
 #include <new>
 
 #include "runtime/cuda_component_trace.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/df_progress_trace.hpp"
 #include "scf/cuda/df_jk_internal.hpp"
 #include "scf/cuda/df_runtime.hpp"
@@ -274,7 +275,8 @@ generativeqc_status try_cuda_density_fitting_final_rhf_jk(CudaDensityFittingJkPl
     TraceOperation trace(
         "final_state_corrected_jk", plan->stream,
         {1, plan->nbf, plan->naux, plan->integral_source != nullptr, plan->streamed});
-    auto error = cudaSetDevice(plan->device_id);
+    runtime::CudaDeviceScope device_scope(plan->device_id, std::nothrow);
+    auto error = device_scope.status();
     if (error != cudaSuccess) return cuda_failure(error, "select corrected final device", detail);
     // Early failures must release the caller's density and the J/K stream lease
     // only after outstanding uploads and partial contractions have drained.
@@ -341,7 +343,8 @@ generativeqc_status try_cuda_density_fitting_final_rhf_jk(CudaDensityFittingJkPl
   TraceOperation trace(
       "final_state_retained_jk", plan->stream,
       {1, plan->nbf, plan->naux, plan->integral_source != nullptr, plan->streamed});
-  auto error = cudaSetDevice(plan->device_id);
+  runtime::CudaDeviceScope device_scope(plan->device_id, std::nothrow);
+  auto error = device_scope.status();
   if (error == cudaSuccess)
     error = cudaMemcpyAsync(plan->primary_density, density.data(), bytes, cudaMemcpyHostToDevice,
                             plan->stream);
@@ -436,7 +439,8 @@ generativeqc_status read_cuda_density_fitting_final_state(CudaDensityFittingJkPl
       detail = "CUDA DF final-state token has stale owner, epoch, generation, model or occupations";
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
-    auto error = cudaSetDevice(plan->device_id);
+    runtime::CudaDeviceScope device_scope(plan->device_id, std::nothrow);
+    auto error = device_scope.status();
     cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
     if (error == cudaSuccess) error = cudaStreamIsCapturing(plan->stream, &capture);
     if (error != cudaSuccess)

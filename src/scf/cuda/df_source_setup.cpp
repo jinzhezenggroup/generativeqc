@@ -8,6 +8,7 @@
 
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/resource_usage.hpp"
 #include "scf/cuda/df_source_internal.hpp"
 #include "scf/cuda/df_source_kernels.hpp"
@@ -180,7 +181,8 @@ generativeqc_status create_cuda_density_fitting_integral_source_impl(
     detail = "bounded DF source dimensions exceed CUDA int32 indexing";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
-  cudaError_t cuda_error = cudaSetDevice(device_id);
+  runtime::CudaDeviceScope device_scope(device_id, std::nothrow);
+  cudaError_t cuda_error = device_scope.status();
   if (cuda_error != cudaSuccess) return source_cuda_status(cuda_error);
   auto candidate = std::unique_ptr<CudaDensityFittingIntegralSourceImpl>(
       new (std::nothrow) CudaDensityFittingIntegralSourceImpl{});

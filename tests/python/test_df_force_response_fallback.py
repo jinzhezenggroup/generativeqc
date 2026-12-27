@@ -44,6 +44,13 @@ void* failing_stream=nullptr;
 int cudaStreamSynchronize(void* stream) {
   return failing_stream && stream==failing_stream ? cudaErrorLaunchFailure : cudaSuccess;
 }
+namespace generativeqc::runtime {
+struct CudaDeviceScope {
+  int status_{cudaSuccess};
+  CudaDeviceScope(int device, std::nothrow_t) noexcept : status_(cudaSetDevice(device)) {}
+  int status() const noexcept { return status_; }
+};
+}
 namespace generativeqc::runtime::cuda_trace {
 struct TraceShape { std::size_t systems,nbf,naux; bool source,streamed; std::size_t offset; };
 struct TraceOperation { TraceOperation(const char*,void*,TraceShape) {} };
@@ -341,6 +348,7 @@ def response_probe(
     (directory / "shim.hpp").write_text(SHIM)
     for name in (
         "runtime/cuda_component_trace.hpp",
+        "runtime/cuda_device_scope.hpp",
         "scf/cuda/df_plan_internal.hpp",
         "scf/cuda/df_runtime.hpp",
         "scf/cuda/df_scf_factor.hpp",

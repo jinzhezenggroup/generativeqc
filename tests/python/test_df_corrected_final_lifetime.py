@@ -43,6 +43,13 @@ int cudaStreamSynchronize(cudaStream_t) {
 struct TraceOperation { TraceOperation(const char*,int,std::initializer_list<std::size_t>) {} };
 template<class T> void trace_counter(const char*,T) {}
 namespace runtime::df_progress { void label(const char*,const char*) {} }
+namespace runtime {
+struct CudaDeviceScope {
+  int st{0};
+  CudaDeviceScope(int d, std::nothrow_t) noexcept : st(cudaSetDevice(d)) {}
+  int status() const noexcept { return st; }
+};
+}
 struct Plan {
   std::size_t nbf=2,naux=2,matrix_elements=4;
   int stream=1,device_id=0;

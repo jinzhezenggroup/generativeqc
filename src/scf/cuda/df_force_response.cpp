@@ -11,6 +11,7 @@
 
 #include "molecule/basis.hpp"
 #include "runtime/cuda_component_trace.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "scf/application_precision.hpp"
 #include "scf/cuda/df_plan_internal.hpp"
 #include "scf/cuda/df_runtime.hpp"
@@ -95,7 +96,8 @@ generativeqc_status select_occupied_response_factors(
   try {
     std::vector<double> canonical(spins * matrix);
     std::uint32_t generations[2]{};
-    auto error = cudaSetDevice(plan.device_id);
+    runtime::CudaDeviceScope device_scope(plan.device_id, std::nothrow);
+    auto error = device_scope.status();
     runtime::cuda_trace::TraceOperation trace("occupied_response_provenance", plan.stream,
                                               {1, plan.nbf, plan.naux, false, false, system});
     const auto copy = [&](void* output, const void* input, std::size_t bytes) {
@@ -201,7 +203,8 @@ generativeqc_status select_corrected_occupied_response_factor(
   runtime::cuda_trace::TraceOperation trace("corrected_response_factor", plan.stream,
                                             {1, plan.nbf, plan.naux, true, true, system});
   const auto bytes = plan.matrix_elements * sizeof(double);
-  auto error = cudaSetDevice(plan.device_id);
+  runtime::CudaDeviceScope device_scope(plan.device_id, std::nothrow);
+  auto error = device_scope.status();
   if (error != cudaSuccess) return cuda_failure(error, "select corrected response device", detail);
   // A later enqueue, eigensolver or host allocation may fail after the H2D
   // upload borrows terms[0].density. Drain before returning/rethrowing so the

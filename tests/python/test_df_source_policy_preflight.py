@@ -345,7 +345,9 @@ def test_source_setup_consumes_the_admitted_policy_without_environment_reads() -
     assert "df_value_mapping_requested" not in setup
     assert "candidate->value_math = policy.value_math;" in setup
     assert "const auto requested_mapping = policy.requested_value_mapping;" in setup
-    assert setup.index("cuda_df_value_domain(") < setup.index("cudaSetDevice(")
+    assert setup.index("cuda_df_value_domain(") < setup.index(
+        "runtime::CudaDeviceScope"
+    )
     method = " ".join((ROOT / "src/methods/rccsd_method.cpp").read_text().split())
     assert (
         "device, caller_bytes, retained_df_response != nullptr, correlation_policy"
