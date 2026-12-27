@@ -93,11 +93,142 @@ struct SharedDirectIndependentGradient {
   double center[3][3];
 };
 
-/** Reuse one scalar L+1 simplex and two compact pair responses per primitive.
- * No AO/primitive tensor, shared allocation, cache lease or queue is required.
- * The retained contraction body consumes response views for all N-1 atoms.
- * L+1 must fit the existing Coulomb bound; order twelve keeps its AD fallback.
- * Optional reachable/convolved algebra is selected by the caller, not here. */
+/** 1D McMurchie--Davidson Hermite row E[0..a+b] and its d/d(A-B) derivative dE.
+ *
+ * Uses O(L^2) scalar registers with no 3D recurrence tables; the Gaussian pair
+ * exponential factor is applied outside this polynomial recurrence. */
+template <unsigned MaxPairOrder>
+__device__ inline void build_direct_pair_md_1d(
+    unsigned a_l, unsigned b_l,
+    double shift_a, double shift_b, double dshift_a, double dshift_b, double inv_2p,
+    double (&E)[MaxPairOrder + 1], double (&dE)[MaxPairOrder + 1]) {
+  E[0] = 1.0;
+  dE[0] = 0.0;
+  unsigned deg = 0U;
+  for (unsigned step = 0U; step < a_l; ++step) {
+    double prev_e = 0.0, prev_de = 0.0;
+    for (unsigned t = 0U; t <= deg; ++t) {
+      const double curr_e = E[t], curr_de = dE[t];
+      const double next_e = (t < deg) ? E[t + 1U] : 0.0;
+      const double next_de = (t < deg) ? dE[t + 1U] : 0.0;
+      const double tp1 = static_cast<double>(t + 1U);
+      E[t] = inv_2p * prev_e + shift_a * curr_e + tp1 * next_e;
+      dE[t] = inv_2p * prev_de + shift_a * curr_de + dshift_a * curr_e + tp1 * next_de;
+      prev_e = curr_e;
+      prev_de = curr_de;
+    }
+    ++deg;
+    E[deg] = inv_2p * prev_e;
+    dE[deg] = inv_2p * prev_de;
+  }
+  for (unsigned step = 0U; step < b_l; ++step) {
+    double prev_e = 0.0, prev_de = 0.0;
+    for (unsigned t = 0U; t <= deg; ++t) {
+      const double curr_e = E[t], curr_de = dE[t];
+      const double next_e = (t < deg) ? E[t + 1U] : 0.0;
+      const double next_de = (t < deg) ? dE[t + 1U] : 0.0;
+      const double tp1 = static_cast<double>(t + 1U);
+      E[t] = inv_2p * prev_e + shift_b * curr_e + tp1 * next_e;
+      dE[t] = inv_2p * prev_de + shift_b * curr_de + dshift_b * curr_e + tp1 * next_de;
+      prev_e = curr_e;
+      prev_de = curr_de;
+    }
+    ++deg;
+    E[deg] = inv_2p * prev_e;
+    dE[deg] = inv_2p * prev_de;
+  }
+}
+
+/** Project 1D bra/ket Hermite rows onto the 1D shift-polynomial basis W, dW1,
+ * dW2, and Wp (d/d(P-Q)) in O(L^2) operations and O(L) stack storage. */
+template <unsigned MaxOrder, unsigned MaxBraOrder, unsigned MaxKetOrder>
+__device__ inline void project_direct_axis_shift_polynomials(
+    unsigned L1, unsigned L2,
+    const double (&E1)[MaxBraOrder + 1], const double (&dE1)[MaxBraOrder + 1],
+    const double (&E2)[MaxKetOrder + 1], const double (&dE2)[MaxKetOrder + 1],
+    double delta,
+    double (&W)[MaxOrder + 1], double (&dW1)[MaxOrder + 1],
+    double (&dW2)[MaxOrder + 1], double (&Wp)[MaxOrder + 2]) {
+  const unsigned L = L1 + L2;
+  double C[MaxOrder + 1];
+  double dC1[MaxOrder + 1];
+  double dC2[MaxOrder + 1];
+  if (L2 == 0U) {
+    for (unsigned t = 0U; t <= L1; ++t) {
+      C[t] = E1[t];
+      dC1[t] = dE1[t];
+      dC2[t] = 0.0;
+    }
+  } else if (L1 == 0U) {
+    for (unsigned t = 0U; t <= L2; ++t) {
+      const double sgn = (t & 1U) ? -1.0 : 1.0;
+      C[t] = sgn * E2[t];
+      dC1[t] = 0.0;
+      dC2[t] = sgn * dE2[t];
+    }
+  } else {
+    for (unsigned t = 0U; t <= L; ++t) {
+      C[t] = 0.0;
+      dC1[t] = 0.0;
+      dC2[t] = 0.0;
+    }
+    for (unsigned t1 = 0U; t1 <= L1; ++t1) {
+      const double e1 = E1[t1], de1 = dE1[t1];
+      for (unsigned t2 = 0U; t2 <= L2; ++t2) {
+        const double sgn = (t2 & 1U) ? -1.0 : 1.0;
+        const double e2 = sgn * E2[t2], de2 = sgn * dE2[t2];
+        C[t1 + t2] += e1 * e2;
+        dC1[t1 + t2] += de1 * e2;
+        dC2[t1 + t2] += e1 * de2;
+      }
+    }
+  }
+
+  for (unsigned m = 0U; m <= L; ++m) {
+    W[m] = 0.0;
+    dW1[m] = 0.0;
+    dW2[m] = 0.0;
+    Wp[m] = 0.0;
+  }
+  Wp[L + 1U] = 0.0;
+
+  double p_buf[2][MaxOrder + 2];
+  for (unsigned m = 0U; m <= L + 1U; ++m) {
+    p_buf[0][m] = 0.0;
+    p_buf[1][m] = 0.0;
+  }
+  unsigned cur = 0U;
+  p_buf[0][0] = 1.0;
+
+  for (unsigned t = 0U; t <= L; ++t) {
+    const unsigned prv = 1U - cur;
+    const unsigned m_lo = (t + 1U) >> 1;
+    const double ct = C[t], dc1t = dC1[t], dc2t = dC2[t];
+    for (unsigned m = m_lo; m <= t; ++m) {
+      const double pm = p_buf[cur][m];
+      W[m] += ct * pm;
+      dW1[m] += dc1t * pm;
+      dW2[m] += dc2t * pm;
+    }
+    const unsigned n_lo = (t + 2U) >> 1;
+    const double dt = static_cast<double>(t);
+    for (unsigned m = t + 1U; m >= n_lo; --m) {
+      const double pn = delta * p_buf[cur][m - 1U] + dt * p_buf[prv][m - 1U];
+      p_buf[prv][m] = pn;
+      Wp[m] += ct * pn;
+    }
+    for (unsigned m = 0U; m < n_lo; ++m) p_buf[prv][m] = 0.0;
+    cur = prv;
+  }
+}
+
+/** Factorized O(L^2) 1D Hermite-shift-polynomial gradient for orders 7..11.
+ *
+ * Replaces the O(L^6) 3D CoulombAuxiliary<double, L+1> + Dual3 tensor
+ * contraction with three 1D shift-polynomial projections and 1D Hankel moment
+ * dots, shrinking per-thread stack by ~8x while computing all independent
+ * atomic center responses in one pass for full-range and range-separated
+ * operators. Exact work counters and invalid-range sentinels are preserved. */
 template <unsigned AngularOrder>
 __device__ inline __noinline__ SharedDirectIndependentGradient
 contracted_direct_shared_response_gradient(
@@ -123,39 +254,97 @@ contracted_direct_shared_response_gradient(
   const double ao_coefficient = batch.direct_ao_coefficients[aos[0]] *
       batch.direct_ao_coefficients[aos[1]] * batch.direct_ao_coefficients[aos[2]] *
       batch.direct_ao_coefficients[aos[3]];
-  DirectHermiteAxisResponse::Pair bra[3], ket[3];
-  CoulombAuxiliary<double, AngularOrder + 1U> coulomb;
+  const double ab_diff[3] = {
+      positions[0].x - positions[1].x,
+      positions[0].y - positions[1].y,
+      positions[0].z - positions[1].z,
+  };
+  const double ab_r2 = ab_diff[0] * ab_diff[0] + ab_diff[1] * ab_diff[1] + ab_diff[2] * ab_diff[2];
+  const double cd_diff[3] = {
+      positions[2].x - positions[3].x,
+      positions[2].y - positions[3].y,
+      positions[2].z - positions[3].z,
+  };
+  const double cd_r2 = cd_diff[0] * cd_diff[0] + cd_diff[1] * cd_diff[1] + cd_diff[2] * cd_diff[2];
+  const unsigned L1[3] = {
+      angular[0].x + angular[1].x,
+      angular[0].y + angular[1].y,
+      angular[0].z + angular[1].z,
+  };
+  const unsigned L2[3] = {
+      angular[2].x + angular[3].x,
+      angular[2].y + angular[3].y,
+      angular[2].z + angular[3].z,
+  };
+  const unsigned L_axis[3] = {L1[0] + L2[0], L1[1] + L2[1], L1[2] + L2[2]};
+  constexpr unsigned MaxPairOrder = 2U * kMaximumAngularMomentum;
+
   for (auto first = batch.shell_primitive_offsets[shells[0]];
        first < batch.shell_primitive_offsets[shells[0] + 1]; ++first) {
+    const double alpha = batch.primitive_exponents[first];
+    const double ca = ao_coefficient * batch.primitive_coefficients[first];
     for (auto second = batch.shell_primitive_offsets[shells[1]];
          second < batch.shell_primitive_offsets[shells[1] + 1]; ++second) {
-      const double alpha = batch.primitive_exponents[first], beta = batch.primitive_exponents[second];
-      const double first_exponent_sum = alpha + beta, inv_first = 1.0 / first_exponent_sum;
-      const double alpha_scale = alpha * inv_first, beta_scale = beta * inv_first;
-      const double bra_weight =
-          ao_coefficient * batch.primitive_coefficients[first] * batch.primitive_coefficients[second];
-      const auto first_product = product_center(alpha, positions[0], beta, positions[1]);
-      prepare_direct_hermite_axis_response(alpha, beta, positions[0], positions[1],
-          batch.shell_angular[shells[0]], batch.shell_angular[shells[1]], bra);
+      const double beta = batch.primitive_exponents[second];
+      const double p = alpha + beta;
+      const double inv_p = 1.0 / p;
+      const double alpha_scale = alpha * inv_p;
+      const double beta_scale = beta * inv_p;
+      const double mu = alpha * beta_scale;
+      const double inv_2p = 0.5 * inv_p;
+      const double bra_decay = exp(-mu * ab_r2);
+      const double bra_coeff =
+          ca * batch.primitive_coefficients[second] * bra_decay * 34.986836655249725694 * inv_p;
+      const Vec3<double> first_product = product_center(alpha, positions[0], beta, positions[1]);
+      const double dshift_a = alpha_scale - 1.0;
+      const double dshift_b = alpha_scale;
+      double E1[3][MaxPairOrder + 1];
+      double dE1[3][MaxPairOrder + 1];
+#if defined(__CUDA_ARCH__)
+#pragma unroll 1
+#endif
+      for (int axis = 0; axis < 3; ++axis) {
+        build_direct_pair_md_1d<MaxPairOrder>(
+            angular_axis(angular[0], axis), angular_axis(angular[1], axis),
+            vec_axis(first_product, axis) - vec_axis(positions[0], axis),
+            vec_axis(first_product, axis) - vec_axis(positions[1], axis),
+            dshift_a, dshift_b, inv_2p, E1[axis], dE1[axis]);
+      }
       if (work) atomicAdd(&work->bra_preparations, 1ULL);
+
       for (auto third = batch.shell_primitive_offsets[shells[2]];
            third < batch.shell_primitive_offsets[shells[2] + 1]; ++third) {
+        const double gamma = batch.primitive_exponents[third];
+        const double cc = bra_coeff * batch.primitive_coefficients[third];
         for (auto fourth = batch.shell_primitive_offsets[shells[3]];
              fourth < batch.shell_primitive_offsets[shells[3] + 1]; ++fourth) {
-          const double gamma = batch.primitive_exponents[third], delta = batch.primitive_exponents[fourth];
-          const double second_exponent_sum = gamma + delta, inv_second = 1.0 / second_exponent_sum;
-          const double gamma_scale = gamma * inv_second, delta_scale = delta * inv_second;
-          const double rho = first_exponent_sum * second_exponent_sum /
-                            (first_exponent_sum + second_exponent_sum);
-          const auto second_product = product_center(gamma, positions[2], delta, positions[3]);
-          prepare_direct_hermite_axis_response(gamma, delta, positions[2], positions[3],
-              batch.shell_angular[shells[2]], batch.shell_angular[shells[3]], ket);
+          const double delta = batch.primitive_exponents[fourth];
+          const double q = gamma + delta;
+          const double inv_q = 1.0 / q;
+          const double gamma_scale = gamma * inv_q;
+          const double delta_scale = delta * inv_q;
+          const double nu = gamma * delta_scale;
+          const double inv_2q = 0.5 * inv_q;
+#if defined(__CUDACC__) && defined(__CUDA_ARCH__)
+          const double inv_sqrt_pq = rsqrt(p + q);
+#else
+          const double inv_sqrt_pq = 1.0 / sqrt(p + q);
+#endif
+          const double rho = p * q * (inv_sqrt_pq * inv_sqrt_pq);
+          const Vec3<double> second_product = product_center(gamma, positions[2], delta, positions[3]);
+          const double diff[3] = {
+              first_product.x - second_product.x,
+              first_product.y - second_product.y,
+              first_product.z - second_product.z,
+          };
+          const double T = rho * (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]);
+          double moments[AngularOrder + 2];
           if (range == generativeqc::integrals::CoulombRange::Full) {
-            fill_coulomb<AngularOrder + 1U>(rho, first_product, second_product, coulomb);
-          } else if (!fill_range_coulomb<AngularOrder + 1U>(
-                         rho, first_product, second_product, range, omega, coulomb)) {
-            for (unsigned center = 0; center + 1U < centers; ++center)
-              for (unsigned axis = 0; axis < 3U; ++axis)
+            boys_values<AngularOrder + 1U>(T, moments);
+          } else if (!generativeqc::integrals::bounded_range_moments<AngularOrder + 1U>(
+                         AngularOrder + 1U, T, rho, range, omega, moments)) {
+            for (unsigned center = 0U; center + 1U < centers; ++center)
+              for (unsigned axis = 0U; axis < 3U; ++axis)
                 result.center[center][axis] = kInvalidDirectSharedResponse;
             return result;
           }
@@ -163,28 +352,103 @@ contracted_direct_shared_response_gradient(
             atomicAdd(&work->ket_preparations, 1ULL);
             atomicAdd(&work->coulomb_preparations, 1ULL);
           }
-          const double weight = bra_weight * batch.primitive_coefficients[third] *
-              batch.primitive_coefficients[fourth];
-          for (unsigned center = 0; center + 1U < centers; ++center) {
+          double r0[AngularOrder + 2];
+          double scale = 1.0;
+          const double neg_two_rho = -2.0 * rho;
+          for (unsigned n = 0U; n <= AngularOrder + 1U; ++n) {
+            r0[n] = scale * moments[n];
+            scale *= neg_two_rho;
+          }
+
+          const double dshift_c = gamma_scale - 1.0;
+          const double dshift_d = gamma_scale;
+          double W[3][AngularOrder + 1];
+          double dW1[3][AngularOrder + 1];
+          double dW2[3][AngularOrder + 1];
+          double Wp[3][AngularOrder + 2];
+#if defined(__CUDA_ARCH__)
+#pragma unroll 1
+#endif
+          for (int axis = 0; axis < 3; ++axis) {
+            double E2[MaxPairOrder + 1];
+            double dE2[MaxPairOrder + 1];
+            build_direct_pair_md_1d<MaxPairOrder>(
+                angular_axis(angular[2], axis), angular_axis(angular[3], axis),
+                vec_axis(second_product, axis) - vec_axis(positions[2], axis),
+                vec_axis(second_product, axis) - vec_axis(positions[3], axis),
+                dshift_c, dshift_d, inv_2q, E2, dE2);
+            project_direct_axis_shift_polynomials<AngularOrder, MaxPairOrder, MaxPairOrder>(
+                L1[axis], L2[axis], E1[axis], dE1[axis], E2, dE2, diff[axis],
+                W[axis], dW1[axis], dW2[axis], Wp[axis]);
+          }
+
+          double value = 0.0;
+          double d_bra[3]{}, d_ket[3]{}, d_pq[3]{};
+#if defined(__CUDA_ARCH__)
+#pragma unroll 1
+#endif
+          for (unsigned axis = 0U; axis < 3U; ++axis) {
+            const unsigned o1 = (axis == 0U) ? 1U : 0U;
+            const unsigned o2 = (axis == 2U) ? 1U : 2U;
+            const unsigned La = L_axis[axis];
+            const unsigned Lo1 = L_axis[o1];
+            const unsigned Lo2 = L_axis[o2];
+            const unsigned Lother = Lo1 + Lo2;
+            double Wother[AngularOrder + 1];
+            if (Lo1 == 0U) {
+              const double w0 = W[o1][0];
+              for (unsigned j = 0U; j <= Lo2; ++j) Wother[j] = w0 * W[o2][j];
+            } else if (Lo2 == 0U) {
+              const double w0 = W[o2][0];
+              for (unsigned i = 0U; i <= Lo1; ++i) Wother[i] = W[o1][i] * w0;
+            } else {
+              for (unsigned m = 0U; m <= Lother; ++m) Wother[m] = 0.0;
+              for (unsigned i = 0U; i <= Lo1; ++i) {
+                const double w1 = W[o1][i];
+                for (unsigned j = 0U; j <= Lo2; ++j) Wother[i + j] += w1 * W[o2][j];
+              }
+            }
+            double val_acc = 0.0, bra_acc = 0.0, ket_acc = 0.0, pq_acc = 0.0;
+            for (unsigned k = 0U; k <= La + 1U; ++k) {
+              double gk = 0.0;
+              const double* rk = r0 + k;
+              for (unsigned m = 0U; m <= Lother; ++m) gk += Wother[m] * rk[m];
+              pq_acc += Wp[axis][k] * gk;
+              if (k <= La) {
+                if (axis == 0U) val_acc += W[0][k] * gk;
+                bra_acc += dW1[axis][k] * gk;
+                ket_acc += dW2[axis][k] * gk;
+              }
+            }
+            if (axis == 0U) value = val_acc;
+            d_bra[axis] = bra_acc;
+            d_ket[axis] = ket_acc;
+            d_pq[axis] = pq_acc;
+          }
+
+          const double ket_decay = exp(-nu * cd_r2);
+          const double prefactor =
+              cc * batch.primitive_coefficients[fourth] * ket_decay * inv_q * inv_sqrt_pq;
+          double R_bra[3], R_ket[3], R_pq[3];
+          for (unsigned axis = 0U; axis < 3U; ++axis) {
+            R_bra[axis] = prefactor * (d_bra[axis] - 2.0 * mu * ab_diff[axis] * value);
+            R_ket[axis] = prefactor * (d_ket[axis] - 2.0 * nu * cd_diff[axis] * value);
+            R_pq[axis] = prefactor * d_pq[axis];
+          }
+
+          for (unsigned center = 0U; center + 1U < centers; ++center) {
             const auto atom = unique_atoms[center];
             const double first_response = double(atoms[0] == atom) - double(atoms[1] == atom);
             const double second_response = double(atoms[2] == atom) - double(atoms[3] == atom);
             const double product_response =
                 alpha_scale * double(atoms[0] == atom) + beta_scale * double(atoms[1] == atom) -
                 gamma_scale * double(atoms[2] == atom) - delta_scale * double(atoms[3] == atom);
-            const DirectHermiteAxisResponse bra_response[3] = {
-                {bra, first_response, 0U}, {bra + 1, first_response, 1U},
-                {bra + 2, first_response, 2U}};
-            const DirectHermiteAxisResponse ket_response[3] = {
-                {ket, second_response, 0U}, {ket + 1, second_response, 1U},
-                {ket + 2, second_response, 2U}};
-            const DirectCoulombSpatialResponse<AngularOrder + 1U> response{coulomb, product_response};
-            const auto component = weight * consume_cartesian_coulomb_states<AngularOrder, Dual3>(
-                first_exponent_sum, second_exponent_sum, angular[0], angular[1], angular[2], angular[3],
-                bra_response, ket_response, response);
-            result.center[center][0] += component.derivative_x;
-            result.center[center][1] += component.derivative_y;
-            result.center[center][2] += component.derivative_z;
+            for (unsigned axis = 0U; axis < 3U; ++axis) {
+              result.center[center][axis] +=
+                  first_response * R_bra[axis] +
+                  second_response * R_ket[axis] +
+                  product_response * R_pq[axis];
+            }
             if (work) atomicAdd(&work->component_contractions, 1ULL);
           }
         }

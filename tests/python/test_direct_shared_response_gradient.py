@@ -36,7 +36,7 @@ def test_shared_response_keeps_bounded_default_and_explicit_fallbacks() -> None:
         "using MaterializedCoulombSpatialResponse = DirectCoulombSpatialResponse<9>"
         in source
     )
-    assert "CoulombAuxiliary<double, AngularOrder + 1U> coulomb" in source
+    assert "project_direct_axis_shift_polynomials<AngularOrder" in source
     assert "if (centers <= 1U) return result" in source
     dispatch = (ROOT / "src/scf/cuda/direct_force_quartet.cuh").read_text()
     assert (
