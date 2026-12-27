@@ -4,6 +4,7 @@
 #include "dft/cuda_ks_grid_reference.hpp"
 #include "dft/cuda_ks_wb97mv_df_response.hpp"
 #include "dft/cuda_ks_wb97mv_model.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda_density_fitting_basis.hpp"
 #include "scf/cuda_density_fitting_device.hpp"
@@ -37,12 +38,16 @@ struct CudaKsWb97mvDfResponse::Impl {
   CudaWb97mvDfResponse response;
   void* arena{};
   std::size_t raw_bytes{};
+  int device_id{-1};
   cudaStream_t stream{};
   Impl(methods::PreparedBatch& owner, std::size_t index, CudaKsFinalStateToken token)
       : batch(owner), item(index), expected(std::move(token)), grid(batch, item, expected) {}
   ~Impl() {
-    if (stream) (void)cudaStreamSynchronize(stream);
-    if (arena) (void)runtime::resource_cuda_free(arena);
+    if (device_id >= 0) {
+      runtime::CudaDeviceScope device_scope(device_id, std::nothrow);
+      if (stream) (void)cudaStreamSynchronize(stream);
+      if (arena) (void)runtime::resource_cuda_free(arena);
+    }
   }
   static cudaError_t authenticate(void* context) noexcept {
     auto& self = *static_cast<Impl*>(context);
@@ -106,7 +111,9 @@ generativeqc_status CudaKsWb97mvDfResponse::prepare(methods::PreparedBatch& batc
                 (!options.coulomb || owner->fitted.stream == lease.stream) &&
                 owner->fock.stream == reinterpret_cast<void*>(lease.stream),
             "fitted response requires matching raw and metric sources away from the SCF cutoff");
+    owner->device_id = lease.device_id;
     owner->stream = lease.stream;
+    runtime::CudaDeviceScope device_scope(owner->device_id, check);
     cudaStreamCaptureStatus capture{};
     check(cudaStreamIsCapturing(owner->stream, &capture));
     require(capture == cudaStreamCaptureStatusNone, "fitted response preparation cannot capture");

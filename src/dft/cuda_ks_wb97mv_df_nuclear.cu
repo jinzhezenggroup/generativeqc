@@ -4,6 +4,7 @@
 #include "dft/cuda_ks_grid_reference.hpp"
 #include "dft/cuda_ks_wb97mv_df_nuclear.hpp"
 #include "dft/cuda_ks_wb97mv_model.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "runtime/resource_cuda.cuh"
 #include "scf/cuda_density_fitting_device.hpp"
 #include "scf/fock_prepared.hpp"
@@ -33,13 +34,17 @@ struct CudaKsWb97mvDfNuclear::Impl {
   integrals::CudaDfNuclearResponse response;
   void* arena{};
   void* tape{};
+  int device_id{-1};
   cudaStream_t stream{};
   Impl(methods::PreparedBatch& owner, std::size_t index, CudaKsFinalStateToken token)
       : batch(owner), item(index), expected(std::move(token)), grid(batch, item, expected) {}
   ~Impl() {
-    if (stream) (void)cudaStreamSynchronize(stream);
-    if (tape) (void)runtime::resource_cuda_free(tape);
-    if (arena) (void)runtime::resource_cuda_free(arena);
+    if (device_id >= 0) {
+      runtime::CudaDeviceScope device_scope(device_id, std::nothrow);
+      if (stream) (void)cudaStreamSynchronize(stream);
+      if (tape) (void)runtime::resource_cuda_free(tape);
+      if (arena) (void)runtime::resource_cuda_free(arena);
+    }
   }
   static cudaError_t authenticate(void* context) noexcept {
     auto& self = *static_cast<Impl*>(context);
@@ -98,7 +103,9 @@ generativeqc_status CudaKsWb97mvDfNuclear::prepare(methods::PreparedBatch& batch
                 (options.range_omega != 0 || owner->fitted.stream == lease.stream) &&
                 owner->fock.stream == reinterpret_cast<void*>(lease.stream),
             "raw DF nuclear source differs from its actual canonical KS owners");
+    owner->device_id = lease.device_id;
     owner->stream = lease.stream;
+    runtime::CudaDeviceScope device_scope(owner->device_id, check);
     cudaStreamCaptureStatus capture{};
     check(cudaStreamIsCapturing(owner->stream, &capture));
     require(capture == cudaStreamCaptureStatusNone, "raw DF nuclear preparation cannot capture");
@@ -165,15 +172,23 @@ generativeqc_status CudaKsWb97mvDfNuclear::prepare(methods::PreparedBatch& batch
 cudaError_t CudaKsWb97mvDfNuclear::retain_directional_source(std::size_t available) {
   if (!impl_) return cudaErrorInvalidResourceHandle;
   auto& owner = *impl_;
+  if (owner.tape) return cudaSuccess;
   const auto bytes = owner.response.directional_source_workspace();
   if (!bytes || bytes > available) return cudaSuccess;
+  runtime::CudaDeviceScope device_scope(owner.device_id, std::nothrow);
+  if (device_scope.status() != cudaSuccess) return device_scope.status();
   auto error = runtime::resource_cuda_malloc(&owner.tape, bytes);
   if (error == cudaErrorMemoryAllocation) {
     if (cudaPeekAtLastError() == cudaErrorMemoryAllocation) (void)cudaGetLastError();
     return cudaSuccess;
   }
   if (error != cudaSuccess) return error;
-  return owner.response.bind_directional_source(owner.tape, bytes);
+  error = owner.response.bind_directional_source(owner.tape, bytes);
+  if (error != cudaSuccess) {
+    (void)runtime::resource_cuda_free(owner.tape);
+    owner.tape = nullptr;
+  }
+  return error;
 }
 cudaError_t CudaKsWb97mvDfNuclear::values(const double* direction,
                                           const integrals::CudaDfNuclearValues& output,
