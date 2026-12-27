@@ -22,6 +22,7 @@
 #include "generated_r2scan_device.cuh"
 #include "integrals/periodic_gaussian.hpp"
 #include "libxc_semilocal_cuda/generated_libxc_semilocal_cuda_registry.hpp"
+#include "runtime/cuda_device_scope.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/diis.hpp"
 #include "tensor/cpu_linalg.hpp"
@@ -5466,9 +5467,10 @@ bool run_periodic_pbe_rks_cuda(const core::System& orbital_system,
     return false;
   }
 
-  const cudaError_t dev_st = cudaSetDevice(device_id);
-  if (dev_st != cudaSuccess) {
-    error = std::string("cudaSetDevice failed in periodic PBE CUDA: ") + cudaGetErrorString(dev_st);
+  runtime::CudaDeviceScope device_scope(device_id, std::nothrow);
+  if (device_scope.status() != cudaSuccess) {
+    error = std::string("cudaSetDevice failed in periodic PBE CUDA: ") +
+            cudaGetErrorString(device_scope.status());
     return false;
   }
 
@@ -6498,8 +6500,10 @@ bool evaluate_periodic_rks_bands_cuda(const core::System& orbital_system,
     error = "periodic band CUDA evaluation requires at least one band k-point";
     return false;
   }
-  if (cudaSetDevice(device_id) != cudaSuccess) {
-    error = "cudaSetDevice failed in periodic band CUDA evaluation";
+  runtime::CudaDeviceScope device_scope(device_id, std::nothrow);
+  if (device_scope.status() != cudaSuccess) {
+    error = std::string("cudaSetDevice failed in periodic band CUDA evaluation: ") +
+            cudaGetErrorString(device_scope.status());
     return false;
   }
 
