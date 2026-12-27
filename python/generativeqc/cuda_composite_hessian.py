@@ -370,7 +370,7 @@ class CudaCompositeResponse:
         )
         if self.fitted:
             fitted = execute(
-                self.df.programs[4],
+                self.df.fock_program,
                 {
                     "density": density,
                     "three_center": self.df.three_center,
