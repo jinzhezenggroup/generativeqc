@@ -1063,11 +1063,7 @@ __device__ __forceinline__ bool evaluate_prepared_component(const unsigned* orde
         + _pair_source(output)
         + _coulomb_source(output)
         + _prefactor_source(output)
-        + (
-            _cuda_prepared_low_degree_source()
-            if cuda_full
-            else ""
-        )
+        + (_cuda_prepared_low_degree_source() if cuda_full else "")
         + cuda_prepare_eval
         + (
             "\ntemplate<unsigned sp_degree=5, unsigned FixedFamily=0>\n"
@@ -1085,8 +1081,7 @@ __device__ __forceinline__ bool evaluate_prepared_component(const unsigned* orde
         + ",".join(components)
         + "};\n"
         + (
-            "  constexpr bool prepared_record=false;\n"
-            "  constexpr int FixedRadial=-1;\n"
+            "  constexpr bool prepared_record=false;\n  constexpr int FixedRadial=-1;\n"
             if backend == "cpu"
             else "  constexpr bool prepared_record=Prepared;\n"
         )
@@ -1240,7 +1235,9 @@ def emit_factorized_resident() -> str:
     """
     return (
         '#include "dft/factorized_hessian_radial_pair.hpp"\n'
-        + emit_factorized_second(backend="cuda", output="full", namespace="factorized_second")
+        + emit_factorized_second(
+            backend="cuda", output="full", namespace="factorized_second"
+        )
         + emit_factorized_second(
             backend="cuda", output="directional", namespace="factorized_directional"
         )
