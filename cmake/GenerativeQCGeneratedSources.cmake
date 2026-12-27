@@ -1,5 +1,17 @@
 include_guard(GLOBAL)
 
+# Resolve the installed standalone generative_compiler package so generated-source
+# DEPENDS track extracted TensorIR / Array API / common modules accurately.
+execute_process(
+  COMMAND "${Python3_EXECUTABLE}" -c "import pathlib, generative_compiler; print(pathlib.Path(generative_compiler.__file__).resolve().parent)"
+  OUTPUT_VARIABLE GENERATIVE_COMPILER_DIR
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  RESULT_VARIABLE _generative_compiler_dir_rc
+)
+if(NOT _generative_compiler_dir_rc EQUAL 0 OR NOT EXISTS "${GENERATIVE_COMPILER_DIR}")
+  message(FATAL_ERROR "Unable to locate standalone generative_compiler package via ${Python3_EXECUTABLE}")
+endif()
+
 # Project-level generated-source declarations. The generic command mechanics
 # live in GenerativeQCGenerated.cmake; this file owns generator inputs/outputs and the
 # target(s) that consume each generated family.
@@ -136,33 +148,33 @@ macro(generativeqc_register_host_generated_sources target)
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
     OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_matrix_product_lowering.hpp"
     DEPENDS
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/matrix_product.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/structured_scf.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/basis_transform.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/symmetric_rank_k.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_lowering.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/lowering.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ir.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/native_lowering.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/lowering_provider.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/lowering_contract.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/matrix_product.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/structured_scf.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/basis_transform.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/symmetric_rank_k.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/native_lowering.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/lowering.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ir.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/program.py"
+      "${GENERATIVE_COMPILER_DIR}/common/native_lowering.py"
+      "${GENERATIVE_COMPILER_DIR}/common/lowering_provider.py"
+      "${GENERATIVE_COMPILER_DIR}/common/lowering_contract.py"
     ARGS matrix_product_cuda --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_matrix_product_lowering.hpp"
     COMMENT "Generating canonical matrix-product lowering portfolios")
   set(_generativeqc_history_dependencies
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ordered_history.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ordered_history_artifacts.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ordered_history_emit.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ordered_history_gram.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ir.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/optimize.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/lowering_contract.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/lowering_provider.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/precision.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/provenance.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/schedule.py")
+      "${GENERATIVE_COMPILER_DIR}/tensor/ordered_history.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ordered_history_artifacts.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ordered_history_emit.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ordered_history_gram.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ir.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/program.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/optimize.py"
+      "${GENERATIVE_COMPILER_DIR}/common/lowering_contract.py"
+      "${GENERATIVE_COMPILER_DIR}/common/lowering_provider.py"
+      "${GENERATIVE_COMPILER_DIR}/common/precision.py"
+      "${GENERATIVE_COMPILER_DIR}/common/provenance.py"
+      "${GENERATIVE_COMPILER_DIR}/common/schedule.py")
   set(_generativeqc_broyden_cpu_outputs)
   foreach(_phase helpers window gram correction)
     list(APPEND _generativeqc_broyden_cpu_outputs
@@ -176,7 +188,7 @@ macro(generativeqc_register_host_generated_sources target)
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_ordered_history_native.py"
     OUTPUTS ${_generativeqc_broyden_cpu_outputs}
     DEPENDS ${_generativeqc_history_dependencies}
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/broyden_cpu_lowering.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/broyden_cpu_lowering.py"
     ARGS --output-directory "${CMAKE_CURRENT_BINARY_DIR}/generated" --backend cpu
     COMMENT "Generating shared CPU Johnson-Broyden algebra")
 
@@ -226,8 +238,8 @@ macro(generativeqc_register_host_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/src/scf/eigensolver_workspace.hpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/lowering_binding.hpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/execution_precision.hpp"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/solver_lowering.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/library.py"
+      "${GENERATIVE_COMPILER_DIR}/common/solver_lowering.py"
+      "${GENERATIVE_COMPILER_DIR}/common/library.py"
     ARGS --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_solver_lowering.hpp"
     COMMENT "Generating shared symmetric eigensolver lowering portfolio")
 
@@ -239,7 +251,7 @@ macro(generativeqc_register_host_generated_sources target)
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_gradient.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_cuda.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/cuda_inline.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/cuda_inline.py"
     ARGS --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_stationary_integral_weights.hpp"
     COMMENT "Generating shared stationary integral AD weights")
 
@@ -337,7 +349,7 @@ macro(generativeqc_register_host_generated_sources target)
       DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_cpu_reduction.py"
         "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/stationary_gradient.py"
-        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/cpu.py"
+        "${GENERATIVE_COMPILER_DIR}/tensor/cpu.py"
       ARGS cpu_force_reduction --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_cpu_force_reduction.cpp"
       COMPILE_OPTIONS
         "${_gqc_cxx_no_fast_math}"
@@ -426,11 +438,11 @@ macro(generativeqc_register_host_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/src/tensor/cuda_vector_contraction.hpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/tensor/native_contraction.hpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/lowering_binding.hpp"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/df_coulomb.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/df_coulomb_metric.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/metric_lowering.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/contraction_update.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/vector_lowering.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/df_coulomb.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/df_coulomb_metric.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/metric_lowering.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/contraction_update.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/vector_lowering.py"
     ARGS --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_df_coulomb_lowering.hpp"
     COMMENT "Generating resident Coulomb canonical contraction bindings")
 
@@ -472,7 +484,7 @@ macro(generativeqc_register_host_generated_sources target)
     OUTPUTS "${GENERATIVEQC_D4_DERIVATIVE_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/d4_derivative.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/provenance.py"
+      "${GENERATIVE_COMPILER_DIR}/common/provenance.py"
     ARGS d4_derivative --output "${GENERATIVEQC_D4_DERIVATIVE_HEADER}"
     COMMENT "Generating compiler-owned D4 EEQ derivative lowering")
 
@@ -616,10 +628,10 @@ macro(generativeqc_register_host_generated_sources target)
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_weighted_gram_native.py"
     OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_weighted_gram_native.hpp"
     DEPENDS
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scf.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/weighted_gram.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/weighted_gram_emit.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_lowering.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scf.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram_emit.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/native_lowering.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/tensor/weighted_gram.hpp"
     ARGS --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_weighted_gram_native.hpp"
     COMMENT "Generating shared checked weighted-Gram scalar stages")
@@ -632,12 +644,12 @@ macro(generativeqc_register_host_generated_sources target)
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_scf_array_native.py"
     OUTPUTS "${GENERATIVEQC_SCF_ARRAY_CPU_HEADER}"
     DEPENDS
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/array_api/scf.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/history_combination.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scf.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/weighted_gram.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/weighted_gram_emit.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_lowering.py"
+      "${GENERATIVE_COMPILER_DIR}/array_api/scf.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/history_combination.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scf.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram_emit.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/native_lowering.py"
     ARGS --output "${GENERATIVEQC_SCF_ARRAY_CPU_HEADER}"
     COMMENT "Generating Array frontend SCF CPU tensor helpers")
 
@@ -658,9 +670,9 @@ macro(generativeqc_register_host_generated_sources target)
       GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_scf_array_native.py"
       OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_scf_diis_cuda.cuh"
       DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scf.py"
-        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/array_api/scf.py"
-        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/history_combination.py"
+        "${GENERATIVE_COMPILER_DIR}/tensor/scf.py"
+        "${GENERATIVE_COMPILER_DIR}/array_api/scf.py"
+        "${GENERATIVE_COMPILER_DIR}/tensor/history_combination.py"
       ARGS --backend cuda-diis --output
         "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_scf_diis_cuda.cuh"
       COMMENT "Generating shared ordered CUDA history contractions")
@@ -670,11 +682,11 @@ macro(generativeqc_register_host_generated_sources target)
       GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
       OUTPUTS "${GENERATIVEQC_SCF_DENSITY_CUDA_HEADER}"
       DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scf.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/weighted_gram.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/weighted_gram_emit.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_lowering.py"
-        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scf_cuda.py"
+        "${GENERATIVE_COMPILER_DIR}/tensor/scf.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram_emit.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/native_lowering.py"
+        "${GENERATIVE_COMPILER_DIR}/tensor/scf_cuda.py"
       ARGS scf_density_cuda --output "${GENERATIVEQC_SCF_DENSITY_CUDA_HEADER}"
       COMMENT "Generating compiler-owned CUDA SCF density kernel")
   endif()
@@ -693,7 +705,7 @@ macro(generativeqc_register_host_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/nonlocal_pair_cuda.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/nonlocal_correlation.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/nonlocal_correlation.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
     ARGS --output "${GENERATIVEQC_NONLOCAL_PAIR_HEADER}"
          --method-parameters "${GENERATIVEQC_NONLOCAL_METHOD_HEADER}"
     COMMENT "Generating shared CPU/CUDA nonlocal correlation pair algebra")
@@ -707,8 +719,8 @@ macro(generativeqc_register_host_generated_sources target)
     OUTPUTS "${GENERATIVEQC_GFN2_PAIR_CPU_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/geometry/gfn2_pair.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ad_program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ad_program.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
     ARGS --output "${GENERATIVEQC_GFN2_PAIR_CPU_HEADER}"
     COMMENT "Generating compiler-owned GFN2 CPU pair kernels")
 
@@ -724,8 +736,8 @@ macro(generativeqc_register_host_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/geometry/gfn1_runtime.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn1_es3.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/onsite_third_order.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ad_program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ad_program.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
     ARGS --output "${GENERATIVEQC_GFN1_NATIVE_HEADER}"
     COMMENT "Generating compiler-owned GFN1 native pair, halogen, and ES3 kernels")
 
@@ -739,8 +751,8 @@ macro(generativeqc_register_host_generated_sources target)
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn2_aes2.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn2_aes2_schedule.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ad_program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ad_program.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
     ARGS --cpu-output "${GENERATIVEQC_GFN2_AES2_CPU_HEADER}"
     COMMENT "Generating compiler-owned GFN2 AES2 CPU kernels")
 
@@ -753,8 +765,8 @@ macro(generativeqc_register_host_generated_sources target)
     OUTPUTS "${GENERATIVEQC_GFN2_ES2_NATIVE_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn2_es2_runtime.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ad_program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ad_program.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
     ARGS --output "${GENERATIVEQC_GFN2_ES2_NATIVE_HEADER}"
     COMMENT "Generating compiler-owned GFN2 ES2 scalar kernels")
 
@@ -767,8 +779,8 @@ macro(generativeqc_register_host_generated_sources target)
     OUTPUTS "${GENERATIVEQC_GFN2_EXTERNAL_POINT_CHARGE_FORCE_NATIVE_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn2_external_point_charge_force.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ad_program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ad_program.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
     ARGS --output "${GENERATIVEQC_GFN2_EXTERNAL_POINT_CHARGE_FORCE_NATIVE_HEADER}"
     COMMENT "Generating compiler-owned GFN2 external point-charge force response")
 
@@ -782,9 +794,9 @@ macro(generativeqc_register_host_generated_sources target)
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn2_h0_force_runtime.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn2_h0_force_schedule.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/schedule.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ad_program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/common/schedule.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ad_program.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
     ARGS --output "${GENERATIVEQC_GFN2_H0_NATIVE_HEADER}"
     COMMENT "Generating compiler-owned GFN2 CPU/CUDA H0 values and adjoints")
   if(TARGET generativeqc_gfn2_cuda)
@@ -800,8 +812,8 @@ macro(generativeqc_register_host_generated_sources target)
     OUTPUTS "${GENERATIVEQC_GFN2_SPIN_NATIVE_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn2_spin_runtime.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ad_program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ad_program.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
     ARGS --output "${GENERATIVEQC_GFN2_SPIN_NATIVE_HEADER}"
     COMMENT "Generating compiler-owned GFN2 CPU/CUDA spin energy/potential")
   if(TARGET generativeqc_gfn2_cuda)
@@ -817,8 +829,8 @@ macro(generativeqc_register_host_generated_sources target)
     OUTPUTS "${GENERATIVEQC_GFN2_ES3_NATIVE_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn2_es3_runtime.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ad_program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ad_program.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
     ARGS --output "${GENERATIVEQC_GFN2_ES3_NATIVE_HEADER}"
     COMMENT "Generating compiler-owned GFN2 ES3 shell energy/potential")
   if(TARGET generativeqc_gfn2_cuda)
@@ -836,7 +848,7 @@ macro(generativeqc_register_host_generated_sources target)
     OUTPUTS "${GENERATIVEQC_GFN2_SCC_FREE_ENERGY_NATIVE_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn2_scc_free_energy_runtime.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
     ARGS --output "${GENERATIVEQC_GFN2_SCC_FREE_ENERGY_NATIVE_HEADER}"
     COMMENT "Generating compiler-owned GFN2 SCC internal/free-energy composition")
   if(TARGET generativeqc_gfn2_cuda)
@@ -854,14 +866,14 @@ macro(generativeqc_register_host_generated_sources target)
     OUTPUTS "${GENERATIVEQC_GFN2_ELECTRONIC_CPU_HEADER}"
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/gfn2_electronic_runtime.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/provenance.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ad_program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scf.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/weighted_gram.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/weighted_gram_emit.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_lowering.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scf_cuda.py"
+      "${GENERATIVE_COMPILER_DIR}/common/provenance.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ad_program.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scf.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram_emit.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/native_lowering.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scf_cuda.py"
     ARGS --output "${GENERATIVEQC_GFN2_ELECTRONIC_CPU_HEADER}"
     COMMENT "Generating compiler-owned GFN2 CPU electronic kernels")
 
@@ -869,17 +881,17 @@ macro(generativeqc_register_host_generated_sources target)
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/tools/generativeqc_cc/*.py")
   list(APPEND GENERATIVEQC_RCCSD_GENERATOR_INPUTS
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/precision.py"
+       "${GENERATIVE_COMPILER_DIR}/common/precision.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/cc_denominators.py"
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/complexity.py"
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/materialization.py"
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic.py"
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic_common.py"
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic_cpu.py"
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_dynamic_cuda.py"
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/optimize.py"
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/precision.py"
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py")
+       "${GENERATIVE_COMPILER_DIR}/tensor/complexity.py"
+       "${GENERATIVE_COMPILER_DIR}/tensor/materialization.py"
+       "${GENERATIVE_COMPILER_DIR}/tensor/native_dynamic.py"
+       "${GENERATIVE_COMPILER_DIR}/tensor/native_dynamic_common.py"
+       "${GENERATIVE_COMPILER_DIR}/tensor/native_dynamic_cpu.py"
+       "${GENERATIVE_COMPILER_DIR}/tensor/native_dynamic_cuda.py"
+       "${GENERATIVE_COMPILER_DIR}/tensor/optimize.py"
+       "${GENERATIVE_COMPILER_DIR}/tensor/precision.py"
+       "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py")
   set(GENERATIVEQC_GFN2_SDQ_CPU_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_gfn2_sdq_native.hpp")
   generativeqc_register_generated_sources(
@@ -899,7 +911,7 @@ macro(generativeqc_register_host_generated_sources target)
 
   # Shared post-HF source traversal is generated for both CPU and CUDA owners.
   file(GLOB GENERATIVEQC_DF_MO_SOURCE_INPUTS CONFIGURE_DEPENDS
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/*.py")
+       "${GENERATIVE_COMPILER_DIR}/tensor/*.py")
   set(GENERATIVEQC_DF_MO_SOURCE_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/df_mo_source_generated.hpp")
   generativeqc_register_generated_sources(
@@ -1030,11 +1042,11 @@ macro(generativeqc_register_host_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/df_hf_response_contract.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/df_hf_response_cuda.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/df_occupied_response_cuda.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/cuda_dtype.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/cuda_gemm.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ir.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/types.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/layout.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/cuda_dtype.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/cuda_gemm.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ir.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/types.py"
+      "${GENERATIVE_COMPILER_DIR}/common/layout.py"
     ARGS --contract-output "${GENERATIVEQC_DF_HF_RESPONSE_CONTRACT_HEADER}")
 
   set(GENERATIVEQC_ECP_HEADER
@@ -1101,7 +1113,7 @@ macro(generativeqc_register_host_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_local_triples_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_uhf_pno_cpu.hpp")
   file(GLOB GENERATIVEQC_F12_AOT_GENERATOR_INPUTS CONFIGURE_DEPENDS
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/*.py"
+       "${GENERATIVE_COMPILER_DIR}/tensor/*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/f12_*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/ordinary_df_factors.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/unrestricted_df_response.py"
@@ -1167,10 +1179,10 @@ macro(generativeqc_register_cuda_generated_sources target)
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_scf_array_native.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/mean_field_setup_cuda.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scf.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/weighted_gram.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/weighted_gram_emit.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/native_lowering.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scf.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram_emit.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/native_lowering.py"
     ARGS --output "${GENERATIVEQC_MEAN_FIELD_SETUP_HEADER}"
     COMMENT "Generating shared CUDA mean-field setup projectors")
 
@@ -1194,11 +1206,11 @@ macro(generativeqc_register_cuda_generated_sources target)
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/df_hf_response_contract.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/df_hf_response_cuda.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/df_occupied_response_cuda.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/cuda_dtype.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/cuda_gemm.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ir.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/types.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/layout.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/cuda_dtype.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/cuda_gemm.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ir.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/types.py"
+      "${GENERATIVE_COMPILER_DIR}/common/layout.py"
     ARGS --cuda-output "${GENERATIVEQC_DF_HF_RESPONSE_CUDA_HEADER}")
 
   set(GENERATIVEQC_DF_GENERATED_HEADER
@@ -1398,11 +1410,11 @@ macro(generativeqc_register_cuda_generated_sources target)
     DEPENDS
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/cosx_derivative_runtime.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/dft/cosx_contraction.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/checked_contraction.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/ir.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/program.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/types.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/checked_contraction.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/ir.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/program.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/types.py"
     ARGS --output "${GENERATIVEQC_COSX_DERIVATIVE_CONTRACTION_HEADER}"
     COMMENT "Generating compiler-owned COSX derivative contractions")
 
@@ -1982,9 +1994,9 @@ macro(generativeqc_register_cuda_generated_sources target)
     OUTPUTS ${GENERATIVEQC_DF_OCCUPIED_TRIPLES_SOURCES}
     DEPENDS
       ${GENERATIVEQC_RCCSD_GENERATOR_INPUTS}
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/indexed_cuda_reduction.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scalar_cpp.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/cuda_gemm.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/indexed_cuda_reduction.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
+      "${GENERATIVE_COMPILER_DIR}/tensor/cuda_gemm.py"
     ARGS ${_generativeqc_native_arena_args} --output-dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
   generativeqc_register_generated_sources(
@@ -2019,9 +2031,9 @@ macro(generativeqc_register_cuda_generated_sources target)
     endforeach()
   endforeach()
   file(GLOB GENERATIVEQC_MP2_GENERATOR_INPUTS CONFIGURE_DEPENDS
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/*.py"
+       "${GENERATIVE_COMPILER_DIR}/tensor/*.py"
        "python/generativeqc_compiler/common/cuda_target.py"
-       "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/common/source_reuse.py"
+       "${GENERATIVE_COMPILER_DIR}/common/source_reuse.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/mp2_schedule.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/tools/generativeqc_mp2/*.py"

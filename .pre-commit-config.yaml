@@ -126,14 +126,16 @@ repos:
         always_run: true
       - id: cuda-ownership
         name: Check native CUDA ownership inventory and source anchors
-        entry: python3 tools/report_cuda_ownership.py --check
-        language: system
+        entry: python tools/report_cuda_ownership.py --check
+        language: python
+        additional_dependencies: [generative-compiler]
         pass_filenames: false
         always_run: true
       - id: default-promotion-inventory
         name: Check performance default-promotion inventory
-        entry: python3 tools/check_default_promotion_inventory.py
-        language: system
+        entry: python tools/check_default_promotion_inventory.py
+        language: python
+        additional_dependencies: [generative-compiler]
         pass_filenames: false
         always_run: true
       - id: scf-structure
@@ -150,8 +152,9 @@ repos:
         always_run: true
       - id: vendor-boundaries
         name: Check CUDA tensor and solver vendor ownership
-        entry: python3 tools/check_vendor_boundaries.py
-        language: system
+        entry: python tools/check_vendor_boundaries.py
+        language: python
+        additional_dependencies: [generative-compiler]
         pass_filenames: false
         always_run: true
       - id: provider-selection-boundaries
@@ -175,6 +178,7 @@ repos:
       - id: ruff
         name: Check public Python contracts and Ruff D1xx
         entry: python tools/check_public_api_docstrings.py --ruff ruff
+        additional_dependencies: [generative-compiler]
         pass_filenames: false
         always_run: true
       - id: ruff-format
