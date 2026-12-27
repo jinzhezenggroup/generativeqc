@@ -7,6 +7,7 @@
 #include <new>
 #include <stdexcept>
 
+#include "core/finite_reductions.hpp"
 #include "core/types.hpp"
 #include "integrals/s_integrals.hpp"
 #include "scf/initial_guess/broken_symmetry.hpp"
@@ -550,7 +551,7 @@ OccupiedCompletionResult complete_occupied_density(const integrals::IntegralData
   for (std::size_t first = 0; first < seeded_occupied; ++first) {
     for (std::size_t second = 0; second < seeded_occupied; ++second) {
       const double expected = first == second ? 1.0 : 0.0;
-      seeded_error = std::max(seeded_error, std::abs(metric_column_dot(first, second) - expected));
+      (void)core::update_finite_max_abs(seeded_error, metric_column_dot(first, second) - expected);
     }
   }
   if (!std::isfinite(seeded_error) || seeded_error > 1.0e-7)
@@ -608,8 +609,8 @@ OccupiedCompletionResult complete_occupied_density(const integrals::IntegralData
   for (std::size_t first = 0; first < target_occupied; ++first) {
     for (std::size_t second = 0; second < target_occupied; ++second) {
       const double expected = first == second ? 1.0 : 0.0;
-      orthogonality_error =
-          std::max(orthogonality_error, std::abs(metric_column_dot(first, second) - expected));
+      (void)core::update_finite_max_abs(orthogonality_error,
+                                        metric_column_dot(first, second) - expected);
     }
   }
   result.metric_orthogonality_error = orthogonality_error;

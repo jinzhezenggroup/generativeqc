@@ -54,6 +54,7 @@ PREFIX = r"""
 #include <string>
 #include <utility>
 #include <vector>
+#include "core/finite_reductions.hpp"
 #include "solver/cpu/symmetric_eigen.hpp"
 namespace trace {
 struct alignas(std::max_align_t) Header { std::size_t bytes, epoch; };

@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "core/finite_reductions.hpp"
 #include "runtime/host_component_trace.hpp"
 #include "scf/reference/mean_field.hpp"
 #include "scf/solver/cpu_target_eigen.hpp"
@@ -185,16 +186,15 @@ static bool validate_final_state_impl(
       for (std::size_t row = 0; row < n; ++row) electrons += ds[row * n + row];
       for (std::size_t k = 0; k < n * n; ++k) {
         drift = std::hypot(drift, reconstructed[k] - density[spin][k]);
-        diagnostic.maximum_commutator =
-            std::max(diagnostic.maximum_commutator, std::abs(residual[k]));
-        diagnostic.maximum_idempotency_error = std::max(
-            diagnostic.maximum_idempotency_error, std::abs(dsd[k] - weight * density[spin][k]));
+        (void)core::update_finite_max_abs(diagnostic.maximum_commutator, residual[k]);
+        (void)core::update_finite_max_abs(diagnostic.maximum_idempotency_error,
+                                          dsd[k] - weight * density[spin][k]);
       }
       diagnostic.density_rms = std::max(diagnostic.density_rms, drift / n);
-      diagnostic.maximum_trace_error =
-          std::max(diagnostic.maximum_trace_error,
-                   std::abs(static_cast<double>(electrons - static_cast<long double>(weight) *
-                                                                current.occupied[spin])));
+      (void)core::update_finite_max_abs(
+          diagnostic.maximum_trace_error,
+          static_cast<double>(electrons -
+                              static_cast<long double>(weight) * current.occupied[spin]));
       if (limits.require_canonicality) {
         const double error =
             maximum_orthonormal_density_error(*overlap_root, reconstructed, density[spin], n);
@@ -210,9 +210,9 @@ static bool validate_final_state_impl(
         }
         for (std::size_t row = 0; row < n; ++row)
           for (std::size_t column = 0; column < n; ++column)
-            diagnostic.maximum_canonical_error = std::max(
+            (void)core::update_finite_max_abs(
                 diagnostic.maximum_canonical_error,
-                std::abs(cfc[row * n + column] - (row == column ? frame.values[row] : 0.0)));
+                cfc[row * n + column] - (row == column ? frame.values[row] : 0.0));
       }
     }
     diagnostic.energy = physical_energy(hcore, nuclear_energy, density, fock);
@@ -474,8 +474,8 @@ FinalStateSelection select_final_state(
               const double delta = projected[spin][k] - density[spin][k];
               norm = std::hypot(norm, delta);
               if (!limits.require_canonicality)
-                diagnostic.maximum_fixed_point_density_error =
-                    std::max(diagnostic.maximum_fixed_point_density_error, std::abs(delta));
+                (void)core::update_finite_max_abs(diagnostic.maximum_fixed_point_density_error,
+                                                  delta);
             }
             if (limits.require_canonicality) {
               const double error = maximum_orthonormal_density_error(

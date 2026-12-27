@@ -23,6 +23,8 @@ PREFIX = r"""
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "core/finite_reductions.hpp"
+namespace core = generativeqc::core;
 using Matrix = std::vector<double>;
 namespace integrals { struct IntegralData { std::size_t nbf; Matrix overlap; }; }
 struct OccupiedCompletionResult {
@@ -109,6 +111,7 @@ def completion_metric_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
             "-std=c++20",
             "-O2",
             "-fsanitize=undefined",
+            "-I" + str(ROOT / "src"),
             str(unit),
             "-o",
             str(executable),

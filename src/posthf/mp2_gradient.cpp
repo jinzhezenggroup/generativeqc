@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "core/finite_reductions.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "posthf/capacity.hpp"
 #include "posthf/native_provider.hpp"
@@ -106,8 +107,8 @@ std::vector<double> canonical_fock(std::span<const double> h, std::span<const do
   double off_diagonal = 0.0;
   for (std::size_t p = 0; p < n; ++p)
     for (std::size_t q = 0; q < n; ++q)
-      if (p != q) off_diagonal = std::max(off_diagonal, std::abs(fock[p * n + q]));
-  if (off_diagonal > 1e-8)
+      if (p != q) (void)core::update_finite_max_abs(off_diagonal, fock[p * n + q]);
+  if (!(off_diagonal <= 1e-8))
     throw std::invalid_argument("MP2 orbital RHS requires a canonical RHF Fock matrix");
   return fock;
 }
@@ -145,8 +146,8 @@ std::vector<double> streamed_fock(std::span<const double> h,
       double off_diagonal = 0.0;
       for (std::size_t p = 0; p < n; ++p)
         for (std::size_t q = 0; q < n; ++q)
-          if (p != q) off_diagonal = std::max(off_diagonal, std::abs(fock[p * n + q]));
-      if (off_diagonal > 1e-8)
+          if (p != q) (void)core::update_finite_max_abs(off_diagonal, fock[p * n + q]);
+      if (!(off_diagonal <= 1e-8))
         throw std::invalid_argument(
             "streamed MP2 orbital RHS requires a canonical RHF Fock matrix");
       return fock;
@@ -164,8 +165,8 @@ std::vector<double> streamed_fock(std::span<const double> h,
   double off_diagonal = 0.0;
   for (std::size_t p = 0; p < n; ++p)
     for (std::size_t q = 0; q < n; ++q)
-      if (p != q) off_diagonal = std::max(off_diagonal, std::abs(fock[p * n + q]));
-  if (off_diagonal > 1e-8)
+      if (p != q) (void)core::update_finite_max_abs(off_diagonal, fock[p * n + q]);
+  if (!(off_diagonal <= 1e-8))
     throw std::invalid_argument("streamed MP2 orbital RHS requires a canonical RHF Fock matrix");
   return fock;
 }

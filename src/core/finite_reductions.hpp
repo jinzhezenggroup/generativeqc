@@ -3,16 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#if __cplusplus >= 202002L
 #include <span>
+#endif
 #include <stdexcept>
 
 namespace generativeqc::core {
-
-/** Return true iff every element in `values` is finite (neither NaN nor +/-Inf). */
-[[nodiscard]] inline bool all_finite(std::span<const double> values) noexcept {
-  return std::all_of(values.begin(), values.end(),
-                     [](double value) { return std::isfinite(value); });
-}
 
 /** Update a non-negative max-abs accumulator while refusing to swallow NaN/Inf.
  *
@@ -38,6 +34,13 @@ inline void update_finite_max_abs_or_throw(
   if (!update_finite_max_abs(accumulator, value)) {
     throw std::runtime_error(error_message);
   }
+}
+
+#if __cplusplus >= 202002L
+/** Return true iff every element in `values` is finite (neither NaN nor +/-Inf). */
+[[nodiscard]] inline bool all_finite(std::span<const double> values) noexcept {
+  return std::all_of(values.begin(), values.end(),
+                     [](double value) { return std::isfinite(value); });
 }
 
 /** Compute max_i |values[i]| without swallowing NaN/Inf.
@@ -67,5 +70,38 @@ inline void update_finite_max_abs_or_throw(
   }
   return best;
 }
+#else
+/** C++17-compatible range overloads for host translation units compiled with -std=c++17. */
+template <class Range>
+[[nodiscard]] inline bool all_finite(const Range& values) noexcept {
+  for (double value : values) {
+    if (!std::isfinite(value)) return false;
+  }
+  return true;
+}
+
+template <class Range>
+[[nodiscard]] inline bool finite_max_abs(const Range& values, double& out) noexcept {
+  double best = 0.0;
+  for (double value : values) {
+    if (!update_finite_max_abs(best, value)) {
+      out = best;
+      return false;
+    }
+  }
+  out = best;
+  return true;
+}
+
+template <class Range>
+[[nodiscard]] inline double finite_max_abs(
+    const Range& values, const char* error_message = "nonfinite value in max-abs reduction") {
+  double best = 0.0;
+  if (!finite_max_abs(values, best)) {
+    throw std::runtime_error(error_message);
+  }
+  return best;
+}
+#endif
 
 }  // namespace generativeqc::core

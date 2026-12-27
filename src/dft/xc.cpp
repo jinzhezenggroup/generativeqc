@@ -20,6 +20,7 @@
 #include <dlfcn.h>
 #endif
 
+#include "core/finite_reductions.hpp"
 #include "dft/gga_panel_workspace.hpp"
 #include "dft/host_force_resources.hpp"
 #include "dft/semilocal_family.hpp"
@@ -425,8 +426,8 @@ bool cartesian_spin_gram_accepted(const double (&gradient)[2][3], double cross_s
   // can be subnormal, where a relative-only check on raw sigma is not valid.
   double scaled[2][3]{};
   for (unsigned spin = 0; spin < 2; ++spin) {
-    double scale{};
-    for (double component : gradient[spin]) scale = std::max(scale, std::abs(component));
+    double scale = 0.0;
+    if (!core::finite_max_abs(gradient[spin], scale)) return false;
     if (scale)
       for (unsigned axis = 0; axis < 3; ++axis) scaled[spin][axis] = gradient[spin][axis] / scale;
   }
@@ -917,7 +918,7 @@ class AoTileScreener {
       }
       double max_weight = 0.0;
       for (unsigned t = 0; t < term_count; ++t)
-        max_weight = std::max(max_weight, std::abs(rec[7 + 4 * t]));
+        (void)core::update_finite_max_abs(max_weight, rec[7 + 4 * t]);
       double r2_cut = -1.0;
       for (std::size_t p = prim_begin; p < prim_begin + prim_count; ++p) {
         const double cut = ao_primitive_r2_cutoff(primitives[2 * p], primitives[2 * p + 1],

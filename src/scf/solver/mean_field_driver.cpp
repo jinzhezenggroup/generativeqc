@@ -8,6 +8,7 @@
 #include <tuple>
 #include <utility>
 
+#include "core/finite_reductions.hpp"
 #include "integrals/external_electrostatics.hpp"
 #include "runtime/host_component_trace.hpp"
 #include "runtime/resource_usage.hpp"
@@ -124,13 +125,11 @@ class ExactIncrementalDirectJk {
         runtime::vector_capacities(delta, delta_beta));
     for (std::size_t i = 0; i < density.size(); ++i) {
       delta[i] = density[i] - anchor_density_[i];
-      diagnostic_.max_abs_delta_density =
-          std::max(diagnostic_.max_abs_delta_density, std::abs(delta[i]));
+      (void)core::update_finite_max_abs(diagnostic_.max_abs_delta_density, delta[i]);
     }
     for (std::size_t i = 0; i < beta.size(); ++i) {
       delta_beta[i] = beta[i] - anchor_beta_[i];
-      diagnostic_.max_abs_delta_density =
-          std::max(diagnostic_.max_abs_delta_density, std::abs(delta_beta[i]));
+      (void)core::update_finite_max_abs(diagnostic_.max_abs_delta_density, delta_beta[i]);
     }
     auto current = plan_.build(delta, delta_beta);
     add_jk_in_place(current, anchor_jk_);

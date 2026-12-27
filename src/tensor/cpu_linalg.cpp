@@ -8,6 +8,7 @@
 #include <numeric>
 #include <stdexcept>
 
+#include "core/finite_reductions.hpp"
 #include "tensor/cpu_gemm_compensated.hpp"
 #ifdef __EMSCRIPTEN__
 #include <new>
@@ -1786,8 +1787,8 @@ void dstedc_merge_pair(const cpu::CpuLinearAlgebraBackend& backend, double* d, d
       q2.shrink_to_fit();
 
       double max_lam = 0.0;
-      for (double v : ws.lam_s) max_lam = std::max(max_lam, std::abs(v));
-      ws.scale_s = std::max(max_lam, rho_eff);
+      (void)core::finite_max_abs(ws.lam_s, max_lam);
+      ws.scale_s = std::isfinite(max_lam) ? std::max(max_lam, rho_eff) : max_lam;
       if (ws.scale_s == 0.0 || rho_eff == 0.0) {
         q1.resize(m * m);
         for (std::size_t c = 0; c < m; ++c) {
@@ -2158,12 +2159,12 @@ bool try_emscripten_parallel_symmetric_eigen(const cpu::CpuLinearAlgebraBackend&
     for (std::size_t i = 0; i < n; ++i) {
       const double diag_val = matrix[i * n + i];
       a[i * n + i] = diag_val;
-      max_abs = std::max(max_abs, std::abs(diag_val));
+      if (!core::update_finite_max_abs(max_abs, diag_val)) return false;
       for (std::size_t j = 0; j < i; ++j) {
         const double val = matrix[i * n + j];
         a[i * n + j] = val;
         a[j * n + i] = val;
-        max_abs = std::max(max_abs, std::abs(val));
+        if (!core::update_finite_max_abs(max_abs, val)) return false;
       }
     }
     if (max_abs == 0.0) {
