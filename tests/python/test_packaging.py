@@ -300,6 +300,7 @@ def test_package_installs_cuda_runtime_wrapper() -> None:
 def _compiler_wheel_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Materialize only the declared wheel inventory, without checkout fallback."""
     tomllib = pytest.importorskip("tomllib")
+    from generative_compiler.common import paths as gc_paths
     from generativeqc_compiler.common import paths
 
     root = Path(__file__).resolve().parents[2]
@@ -316,6 +317,7 @@ def _compiler_wheel_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         else:
             shutil.copyfile(root / source, target)
     monkeypatch.setattr(paths, "PACKAGE", package)
+    monkeypatch.setattr(gc_paths, "asset_path", paths.asset_path)
     return package / "assets"
 
 

@@ -23,6 +23,7 @@ provider = { path = "tools", module = "wheel_metadata" }
 # versioning and omit NVIDIA packages.
 cuda-local-version = "cu129"
 base-dependencies = [
+  "generative-compiler @ git+https://github.com/jinzhezenggroup/generative-compiler.git@v0.1.0",
   "numpy>=2.1.3",
   "array-api-compat>=1.15.0",
   "typing-extensions>=4.0",
