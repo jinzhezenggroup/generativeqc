@@ -623,75 +623,324 @@ GQC_FACTOR_FUNCTION bool pair_coefficients(unsigned left_power, unsigned right_p
     )
 
 
-def _coulomb_source(output: str) -> str:
-    direction_attribute = "[[maybe_unused]] " if output in ("first", "value") else ""
-    algebra = build_coulomb_derivative_algebra(12)
-    graph = algebra.graph
-    differentiate = _eri_differentiate(graph, 14)
-    variables = {
-        "rho": "geometry.rho",
-        "first_product_scale": "1.0",
-        **{
-            f"difference_{axis}": f"geometry.difference[{index}]"
-            for index, axis in enumerate("xyz")
-        },
-        **{f"boys_{order}": f"geometry.boys[{order}]" for order in range(15)},
-        **{
-            f"direction_{axis}": f"direction[{index}]"
-            for index, axis in enumerate("xyz")
-        },
+def _hankel_1d_source(output: str) -> str:
+    """Emit O(L^2) 1D Hermite-shift-polynomial + 2-stage Hankel contraction.
+
+    Replaces the 455-case symbolic ``coulomb_state`` switch (~350K lines) and
+    O(L^3) triple loop with exact 1D shift-polynomial recurrences
+    Phi_k(n; d, rho) = (-2*rho*d)*Phi_{k-1}(n-1) + (-2*rho)*(k-1)*Phi_{k-2}(n-1)
+    and 2-stage Hankel radial contractions against ``geometry.boys``. Because
+    d/d(d_a) R_{t,u,v} = R_{t+1,u,v}, all first and second separation
+    derivatives reduce to shifted 1D shift-polynomial indices without extra
+    recurrences, working uniformly for Full/Long/Short range and ERI/DF3/DF2.
+    """
+    if output == "value":
+        return r"""
+template<unsigned max_axis_order=12>
+GQC_FACTOR_PRODUCT_FUNCTION void contract_hankel_1d(const Geometry& geometry,
+    const Jet<4>* coefficients, const unsigned* axis_orders, const unsigned* axis_offsets,
+    [[maybe_unused]] const double* difference_direction, Jet<12>& result) {
+  constexpr unsigned slots=max_axis_order+1;
+  const double c2=-2.0*geometry.rho;
+  double pv[3][slots]{};
+  for (unsigned axis=0; axis<3; ++axis) {
+    const unsigned L=axis_orders[axis];
+    const Jet<4>* E=coefficients+axis_offsets[axis];
+    pv[axis][0]=E[0].value;
+    if (L==0) continue;
+    const double c1=c2*geometry.difference[axis];
+    pv[axis][1]=E[1].value*c1;
+    if (L==1) continue;
+    double sb0[slots]{}, sb1[slots]{};
+    double *s0=sb0, *s1=sb1;
+    s0[0]=1.0; s1[1]=c1;
+    for (unsigned k=2; k<=L; ++k) {
+      const double cm=c2*static_cast<double>(k-1);
+      const double ev=E[k].value;
+      const unsigned lo=(k+1)>>1;
+      for (unsigned n=k; n>=lo; --n) {
+        const double val=c1*s1[n-1]+cm*s0[n-1];
+        s0[n]=val;
+        pv[axis][n]+=ev*val;
+      }
+      s0[lo-1]=0.0;
+      double* tmp=s0; s0=s1; s1=tmp;
     }
-    cases, functions = [], []
-    for orders, value in algebra.roots:
-        gradient = tuple(differentiate(value, 0, axis) for axis in "xyz")
-        directional = graph.sum(
-            root * graph.variable(f"direction_{axis}")
-            for axis, root in zip("xyz", gradient, strict=True)
-        )
-        jvp = tuple(
-            graph.sum(
-                graph.variable(f"direction_{axis}") * differentiate(root, 0, axis)
-                for axis in "xyz"
-            )
-            for root in gradient
-        )
-        roots = (value, directional, *gradient, *jvp)
-        targets = (
-            "result.value",
-            "result.directional",
-            *(f"result.gradient[{axis}]" for axis in range(3)),
-            *(f"result.jvp[{axis}]" for axis in range(3)),
-        )
-        code = 169 * orders[0] + 13 * orders[1] + orders[2]
-        name = "coulomb_" + "_".join(map(str, orders))
-        functions.append(
-            f"GQC_FACTOR_FUNCTION Jet<3> {name}(const Geometry& geometry, {direction_attribute}const double* direction) {{\nJet<3> result{{}};\n"
-            + _jet_function(
-                graph,
-                roots,
-                variables,
-                targets,
-                output=output,
-                fields=("value", "directional", *("gradient",) * 3, *("jvp",) * 3),
-            )
-            + "\nreturn result; }\n"
-        )
-        cases.append(
-            f"case {code}: if constexpr (maximum_order >= {sum(orders)}) "
-            f"return {name}(geometry,direction); else return {{}};"
-        )
-    return (
-        "\n".join(functions)
-        + """
-template<unsigned maximum_order=12>
-GQC_FACTOR_FUNCTION Jet<3> coulomb_state(unsigned first, unsigned second, unsigned third,
-    const Geometry& geometry, const double* direction) {
-  Jet<3> result{};
-  switch (169*first+13*second+third) {
+  }
+  const unsigned Lx=axis_orders[0], Ly=axis_orders[1], Lz=axis_orders[2];
+  double bz[slots]{};
+  for (unsigned k=0; k<=Lx+Ly; ++k) {
+    double acc=0.0;
+    for (unsigned nz=0; nz<=Lz; ++nz) acc+=pv[2][nz]*geometry.boys[k+nz];
+    bz[k]=acc;
+  }
+  double total=0.0;
+  for (unsigned nx=0; nx<=Lx; ++nx) {
+    double myz=0.0;
+    for (unsigned ny=0; ny<=Ly; ++ny) myz+=pv[1][ny]*bz[nx+ny];
+    total+=pv[0][nx]*myz;
+  }
+  result.value=total;
+}
 """
-        + "\n".join(cases)
-        + "\n} return result; }\n"
-    )
+    if output == "directional":
+        return r"""
+template<unsigned max_axis_order=12>
+GQC_FACTOR_PRODUCT_FUNCTION void contract_hankel_1d(const Geometry& geometry,
+    const Jet<4>* coefficients, const unsigned* axis_orders, const unsigned* axis_offsets,
+    const double* difference_direction, Jet<12>& result) {
+  constexpr unsigned slots=max_axis_order+2;
+  const double c2=-2.0*geometry.rho;
+  double pv[3][max_axis_order+1]{};
+  double pd[3][slots]{};
+  for (unsigned axis=0; axis<3; ++axis) {
+    const unsigned L=axis_orders[axis];
+    const Jet<4>* E=coefficients+axis_offsets[axis];
+    const double delta=difference_direction[axis];
+    const double c1=c2*geometry.difference[axis];
+    pv[axis][0]=E[0].value;
+    pd[axis][0]=E[0].directional;
+    pd[axis][1]=delta*E[0].value*c1;
+    if (L>=1) {
+      pv[axis][1]=E[1].value*c1;
+      pd[axis][1]+=E[1].directional*c1;
+    }
+    if (L>=1) {
+      double sb0[slots]{}, sb1[slots]{};
+      double *s0=sb0, *s1=sb1;
+      s0[0]=1.0; s1[1]=c1;
+      for (unsigned k=2; k<=L+1; ++k) {
+        const double cm=c2*static_cast<double>(k-1);
+        const bool has_k=k<=L;
+        const double ev=has_k ? E[k].value : 0.0;
+        const double ed=(has_k ? E[k].directional : 0.0)+delta*E[k-1].value;
+        const unsigned lo=(k+1)>>1;
+        for (unsigned n=k; n>=lo; --n) {
+          const double val=c1*s1[n-1]+cm*s0[n-1];
+          s0[n]=val;
+          if (has_k) pv[axis][n]+=ev*val;
+          pd[axis][n]+=ed*val;
+        }
+        s0[lo-1]=0.0;
+        double* tmp=s0; s0=s1; s1=tmp;
+      }
+    }
+  }
+  const unsigned Lx=axis_orders[0], Ly=axis_orders[1], Lz=axis_orders[2];
+  double bz_v[slots]{}, bz_d[max_axis_order+1]{};
+  for (unsigned k=0; k<=Lx+Ly+1; ++k) {
+    double acc=0.0;
+    for (unsigned nz=0; nz<=Lz; ++nz) acc+=pv[2][nz]*geometry.boys[k+nz];
+    bz_v[k]=acc;
+  }
+  for (unsigned k=0; k<=Lx+Ly; ++k) {
+    double acc=0.0;
+    for (unsigned nz=0; nz<=Lz+1; ++nz) acc+=pd[2][nz]*geometry.boys[k+nz];
+    bz_d[k]=acc;
+  }
+  double myz_v[slots]{}, myz_d[max_axis_order+1]{};
+  for (unsigned nx=0; nx<=Lx+1; ++nx) {
+    double acc=0.0;
+    for (unsigned ny=0; ny<=Ly; ++ny) acc+=pv[1][ny]*bz_v[nx+ny];
+    myz_v[nx]=acc;
+  }
+  for (unsigned nx=0; nx<=Lx; ++nx) {
+    double acc=0.0;
+    for (unsigned ny=0; ny<=Ly+1; ++ny) acc+=pd[1][ny]*bz_v[nx+ny];
+    for (unsigned ny=0; ny<=Ly; ++ny) acc+=pv[1][ny]*bz_d[nx+ny];
+    myz_d[nx]=acc;
+  }
+  double val=0.0, dir=0.0;
+  for (unsigned nx=0; nx<=Lx; ++nx) {
+    val+=pv[0][nx]*myz_v[nx];
+    dir+=pv[0][nx]*myz_d[nx];
+  }
+  for (unsigned nx=0; nx<=Lx+1; ++nx) dir+=pd[0][nx]*myz_v[nx];
+  result.value=val;
+  result.directional=dir;
+}
+"""
+    return r"""
+template<unsigned max_axis_order=12, unsigned FixedFamily=0>
+GQC_FACTOR_PRODUCT_FUNCTION void contract_hankel_1d(const Geometry& geometry,
+    const Jet<4>* coefficients, const unsigned* axis_orders, const unsigned* axis_offsets,
+    [[maybe_unused]] const double* difference_direction, Jet<12>& result) {
+  constexpr unsigned pad=emit_jvp ? 2u : 1u;
+  constexpr unsigned slots=max_axis_order+3;
+  // For 3-center DF (FixedFamily==1) the ket is paired with a unit Gaussian so
+  // its 1D Hermite polynomial has zero center derivatives; for 2-center metric
+  // (FixedFamily==2) both bra and ket are unit-paired pure scalars.
+  constexpr unsigned active_e_centers=FixedFamily==2 ? 0u : (FixedFamily==1 ? 2u : 4u);
+  const double c2=-2.0*geometry.rho;
+  double pv[3][max_axis_order+1]{};
+  double pd[3][max_axis_order+2]{};
+  for (unsigned axis=0; axis<3; ++axis) {
+    const unsigned L=axis_orders[axis];
+    const Jet<4>* E=coefficients+axis_offsets[axis];
+    const double delta=emit_jvp ? difference_direction[axis] : 0.0;
+    const double c1=c2*geometry.difference[axis];
+    pv[axis][0]=E[0].value;
+    if constexpr (emit_jvp) {
+      pd[axis][0]=E[0].directional;
+      pd[axis][1]=delta*E[0].value*c1;
+    }
+    if (L>=1) {
+      pv[axis][1]=E[1].value*c1;
+      if constexpr (emit_jvp) pd[axis][1]+=E[1].directional*c1;
+    }
+    const unsigned k_hi=L+(emit_jvp ? 1u : 0u);
+    if (k_hi>=2) {
+      double sb0[slots]{}, sb1[slots]{};
+      double *s0=sb0, *s1=sb1;
+      s0[0]=1.0; s1[1]=c1;
+      for (unsigned k=2; k<=k_hi; ++k) {
+        const double cm=c2*static_cast<double>(k-1);
+        const bool has_k=k<=L;
+        const double ev=has_k ? E[k].value : 0.0;
+        const double ed=emit_jvp ? ((has_k ? E[k].directional : 0.0)+delta*E[k-1].value) : 0.0;
+        const unsigned lo=(k+1)>>1;
+        for (unsigned n=k; n>=lo; --n) {
+          const double val=c1*s1[n-1]+cm*s0[n-1];
+          s0[n]=val;
+          if (has_k) pv[axis][n]+=ev*val;
+          if constexpr (emit_jvp) pd[axis][n]+=ed*val;
+        }
+        s0[lo-1]=0.0;
+        double* tmp=s0; s0=s1; s1=tmp;
+      }
+    }
+  }
+  const unsigned Lx=axis_orders[0], Ly=axis_orders[1], Lz=axis_orders[2];
+  double bz_v[slots]{}, bz_d[max_axis_order+2]{};
+  for (unsigned k=0; k<=Lx+Ly+pad; ++k) {
+    double acc=0.0;
+    for (unsigned nz=0; nz<=Lz; ++nz) acc+=pv[2][nz]*geometry.boys[k+nz];
+    bz_v[k]=acc;
+  }
+  if constexpr (emit_jvp) {
+    for (unsigned k=0; k<=Lx+Ly+1; ++k) {
+      double acc=0.0;
+      for (unsigned nz=0; nz<=Lz+1; ++nz) acc+=pd[2][nz]*geometry.boys[k+nz];
+      bz_d[k]=acc;
+    }
+  }
+  double sep_g[3]{}, sep_jvp[3]{};
+  const auto accumulate_axis=[&](unsigned axis, unsigned L, const double* mv, const double* md,
+                                 bool emit_val_dir) {
+    const Jet<4>* E=coefficients+axis_offsets[axis];
+    const double c1=c2*geometry.difference[axis];
+    const double delta=emit_jvp ? difference_direction[axis] : 0.0;
+    double wv[slots]{}, wd[max_axis_order+2]{};
+    wv[0]=mv[0];
+    wv[1]=c1*mv[1];
+    if constexpr (emit_jvp) {
+      wd[0]=md[0];
+      wd[1]=c1*md[1];
+    }
+    const unsigned k_hi=L+pad;
+    if (k_hi>=2) {
+      double sb0[slots]{}, sb1[slots]{};
+      double *s0=sb0, *s1=sb1;
+      s0[0]=1.0; s1[1]=c1;
+      for (unsigned k=2; k<=k_hi; ++k) {
+        const double cm=c2*static_cast<double>(k-1);
+        const unsigned lo=(k+1)>>1;
+        double dv=0.0, dd=0.0;
+        for (unsigned n=k; n>=lo; --n) {
+          const double val=c1*s1[n-1]+cm*s0[n-1];
+          s0[n]=val;
+          dv+=val*mv[n];
+          if constexpr (emit_jvp) if (k<=L+1) dd+=val*md[n];
+        }
+        wv[k]=dv;
+        if constexpr (emit_jvp) if (k<=L+1) wd[k]=dd;
+        s0[lo-1]=0.0;
+        double* tmp=s0; s0=s1; s1=tmp;
+      }
+    }
+    double sg=0.0, sj=0.0;
+    for (unsigned k=0; k<=L; ++k) {
+      const auto& ek=E[k];
+      const double w0=wv[k], w1=wv[k+1];
+      const double dw0=emit_jvp ? (delta*w1+wd[k]) : 0.0;
+      if (emit_val_dir) {
+        result.value+=ek.value*w0;
+        if constexpr (emit_jvp) result.directional+=ek.directional*w0+ek.value*dw0;
+      }
+      sg+=ek.value*w1;
+      if constexpr (emit_jvp) sj+=ek.directional*w1+ek.value*(delta*wv[k+2]+wd[k+1]);
+      if constexpr (active_e_centers>0) {
+        for (unsigned c=0; c<active_e_centers; ++c) {
+          result.gradient[3*c+axis]+=ek.gradient[c]*w0;
+          if constexpr (emit_jvp) result.jvp[3*c+axis]+=ek.jvp[c]*w0+ek.gradient[c]*dw0;
+        }
+      }
+    }
+    sep_g[axis]=sg;
+    if constexpr (emit_jvp) sep_jvp[axis]=sj;
+  };
+  double mv[slots]{}, md[max_axis_order+2]{};
+  // Axis 0 (X): contract Y with Bz.
+  for (unsigned nx=0; nx<=Lx+pad; ++nx) {
+    double acc=0.0;
+    for (unsigned ny=0; ny<=Ly; ++ny) acc+=pv[1][ny]*bz_v[nx+ny];
+    mv[nx]=acc;
+  }
+  if constexpr (emit_jvp) {
+    for (unsigned nx=0; nx<=Lx+1; ++nx) {
+      double acc=0.0;
+      for (unsigned ny=0; ny<=Ly+1; ++ny) acc+=pd[1][ny]*bz_v[nx+ny];
+      for (unsigned ny=0; ny<=Ly; ++ny) acc+=pv[1][ny]*bz_d[nx+ny];
+      md[nx]=acc;
+    }
+  }
+  accumulate_axis(0, Lx, mv, md, true);
+  // Axis 1 (Y): contract X with Bz.
+  for (unsigned ny=0; ny<=Ly+pad; ++ny) {
+    double acc=0.0;
+    for (unsigned nx=0; nx<=Lx; ++nx) acc+=pv[0][nx]*bz_v[nx+ny];
+    mv[ny]=acc;
+  }
+  if constexpr (emit_jvp) {
+    for (unsigned ny=0; ny<=Ly+1; ++ny) {
+      double acc=0.0;
+      for (unsigned nx=0; nx<=Lx+1; ++nx) acc+=pd[0][nx]*bz_v[nx+ny];
+      for (unsigned nx=0; nx<=Lx; ++nx) acc+=pv[0][nx]*bz_d[nx+ny];
+      md[ny]=acc;
+    }
+  }
+  accumulate_axis(1, Ly, mv, md, false);
+  // Axis 2 (Z): convolve X*Y then dot with Boys.
+  double cxy_v[max_axis_order+1]{};
+  for (unsigned nx=0; nx<=Lx; ++nx)
+    for (unsigned ny=0; ny<=Ly; ++ny) cxy_v[nx+ny]+=pv[0][nx]*pv[1][ny];
+  for (unsigned nz=0; nz<=Lz+pad; ++nz) {
+    double acc=0.0;
+    for (unsigned k=0; k<=Lx+Ly; ++k) acc+=cxy_v[k]*geometry.boys[k+nz];
+    mv[nz]=acc;
+  }
+  if constexpr (emit_jvp) {
+    double cxy_d[max_axis_order+2]{};
+    for (unsigned nx=0; nx<=Lx+1; ++nx)
+      for (unsigned ny=0; ny<=Ly; ++ny) cxy_d[nx+ny]+=pd[0][nx]*pv[1][ny];
+    for (unsigned nx=0; nx<=Lx; ++nx)
+      for (unsigned ny=0; ny<=Ly+1; ++ny) cxy_d[nx+ny]+=pv[0][nx]*pd[1][ny];
+    for (unsigned nz=0; nz<=Lz+1; ++nz) {
+      double acc=0.0;
+      for (unsigned k=0; k<=Lx+Ly+1; ++k) acc+=cxy_d[k]*geometry.boys[k+nz];
+      md[nz]=acc;
+    }
+  }
+  accumulate_axis(2, Lz, mv, md, false);
+  for (unsigned center=0; center<4; ++center) {
+    const double scale=(center<2 ? 1.0 : -1.0)*geometry.product_scales[center];
+    for (unsigned axis=0; axis<3; ++axis) {
+      result.gradient[3*center+axis]+=scale*sep_g[axis];
+      if constexpr (emit_jvp) result.jvp[3*center+axis]+=scale*sep_jvp[axis];
+    }
+  }
+}
+"""
 
 
 def _prefactor_source(output: str) -> str:
@@ -828,71 +1077,13 @@ def emit_factorized_second(
         for (unsigned center=0; center<4; ++center) { target.gradient[center]+=sign*term.gradient[center]; target.jvp[center]+=sign*term.jvp[center]; }
 """
 
-    if cuda_full:
-        axis_loop_code = r"""  Jet<3> separation{};
-  for (unsigned first=0; first<=axis_orders[0] && first<=max_axis_order; ++first)
-    for (unsigned second=0; second<=axis_orders[1] && second<=max_axis_order; ++second)
-      for (unsigned third=0; third<=axis_orders[2] && third<=max_axis_order; ++third) {
-        const auto state=coulomb_state<max_axis_order>(first,second,third,geometry,difference_direction);
-        accumulate_axis_product(result,separation,coefficients[first],
-            coefficients[axis_offsets[1]+second],coefficients[axis_offsets[2]+third],state,axis_orders);
-      }
-  for (unsigned center=0; center<4; ++center) {
-    const double scale=(center<2 ? 1 : -1)*geometry.product_scales[center];
-    for (unsigned axis=0; axis<3; ++axis) {
-      result.gradient[3*center+axis]+=scale*separation.gradient[axis];
-      result.jvp[3*center+axis]+=scale*separation.jvp[axis];
-    }
-  }
+    axis_loop_code = (
+        r"""  contract_hankel_1d<max_axis_order,FixedFamily>(geometry,coefficients,axis_orders,axis_offsets,difference_direction,result);
 """
-    elif output == "directional":
-        axis_loop_code = r"""  for (unsigned first=0; first<=axis_orders[0] && first<=max_axis_order; ++first)
-    for (unsigned second=0; second<=axis_orders[1] && second<=max_axis_order; ++second)
-      for (unsigned third=0; third<=axis_orders[2] && third<=max_axis_order; ++third) {
-        const auto& ax=coefficients[first];
-        const auto& ay=coefficients[axis_offsets[1]+second];
-        const auto& az=coefficients[axis_offsets[2]+third];
-        const auto state=coulomb_state<max_axis_order>(first,second,third,geometry,difference_direction);
-        const double xy_v=ax.value*ay.value;
-        const double xy_d=ax.value*ay.directional+ax.directional*ay.value;
-        const double xyz_v=xy_v*az.value;
-        const double xyz_d=xy_v*az.directional+xy_d*az.value;
-        result.value+=xyz_v*state.value;
-        result.directional+=xyz_v*state.directional+xyz_d*state.value;
-      }
+        if output in ("full", "first")
+        else r"""  contract_hankel_1d<max_axis_order>(geometry,coefficients,axis_orders,axis_offsets,difference_direction,result);
 """
-    elif output == "value":
-        axis_loop_code = r"""  for (unsigned first=0; first<=axis_orders[0] && first<=max_axis_order; ++first)
-    for (unsigned second=0; second<=axis_orders[1] && second<=max_axis_order; ++second)
-      for (unsigned third=0; third<=axis_orders[2] && third<=max_axis_order; ++third) {
-        const auto state=coulomb_state<max_axis_order>(first,second,third,geometry,difference_direction);
-        result.value+=((coefficients[first].value*coefficients[axis_offsets[1]+second].value)*
-            coefficients[axis_offsets[2]+third].value)*state.value;
-      }
-"""
-    else:
-        axis_loop_code = r"""  for (unsigned first=0; first<=axis_orders[0] && first<=max_axis_order; ++first)
-    for (unsigned second=0; second<=axis_orders[1] && second<=max_axis_order; ++second)
-      for (unsigned third=0; third<=axis_orders[2] && third<=max_axis_order; ++third) {
-        const unsigned selected[3]={first,second,third};
-        Jet<12> axes[3]{};
-        for (unsigned axis=0; axis<3; ++axis) {
-          const auto& coefficient=coefficients[axis_offsets[axis]+selected[axis]];
-          axes[axis].value=coefficient.value; axes[axis].directional=coefficient.directional;
-          for (unsigned center=0; center<4; ++center) { axes[axis].gradient[3*center+axis]=coefficient.gradient[center]; axes[axis].jvp[3*center+axis]=coefficient.jvp[center]; }
-        }
-        const auto state=coulomb_state<max_axis_order>(first,second,third,geometry,difference_direction);
-        Jet<12> coulomb{}; coulomb.value=state.value; coulomb.directional=state.directional;
-        for (unsigned center=0; center<4; ++center)
-          for (unsigned axis=0; axis<3; ++axis) {
-            const double scale=(center<2 ? 1 : -1)*geometry.product_scales[center];
-            coulomb.gradient[3*center+axis]=scale*state.gradient[axis]; coulomb.jvp[3*center+axis]=scale*state.jvp[axis];
-          }
-        const auto term=multiply(multiply(multiply(axes[0],axes[1]),axes[2]),coulomb);
-        result.value+=term.value; result.directional+=term.directional;
-        for (unsigned index=0; index<12; ++index) { result.gradient[index]+=term.gradient[index]; result.jvp[index]+=term.jvp[index]; }
-      }
-"""
+    )
 
     if output == "value":
         pack_output_code = r"""  output[0]=result.value;
@@ -1055,13 +1246,9 @@ __device__ __forceinline__ bool evaluate_prepared_component(const unsigned* orde
             else "using Geometry=generativeqc::dft::hessian_aot::FactorizedPairGeometry;\n"
         )
         + _product_source(output)
-        + (
-            _cuda_sp_product_source() + _cuda_sp_pair_product_source()
-            if cuda_full
-            else ""
-        )
+        + (_cuda_sp_pair_product_source() if cuda_full else "")
         + _pair_source(output)
-        + _coulomb_source(output)
+        + _hankel_1d_source(output)
         + _prefactor_source(output)
         + (_cuda_prepared_low_degree_source() if cuda_full else "")
         + cuda_prepare_eval
