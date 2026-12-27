@@ -263,7 +263,12 @@ def test_common_provenance_hashes_sources_and_every_analyzer(tmp_path: Path) -> 
         "python/generativeqc_compiler/common/materialization.py",
     }
     for name, digest in hashes.items():
-        path = ROOT / name if name.startswith("python/") else ROOT / "tools" / name
+        if name.startswith("python/"):
+            from tools._compiler_source import resolve_compiler_source
+
+            path = resolve_compiler_source(ROOT, name)
+        else:
+            path = ROOT / "tools" / name
         assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
     assert (
         provenance["scanner_digest"]
@@ -353,6 +358,8 @@ def test_long_lived_import_cannot_hash_new_policy_and_execute_old_policy(
     tmp_path: Path,
 ) -> None:
     copy = tmp_path / "checkout"
+    from tools._compiler_source import resolve_compiler_source
+
     paths = [
         "tools/audit_native_work.py",
         "tools/audit_native_complexity.py",
@@ -360,12 +367,21 @@ def test_long_lived_import_cannot_hash_new_policy_and_execute_old_policy(
         "tools/work_audit_python.py",
         "python/generativeqc_compiler/__init__.py",
         "python/generativeqc_compiler/common/__init__.py",
-        "python/generativeqc_compiler/common/materialization.py",
     ]
     for relative in paths:
         target = copy / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, target)
+    gc_common = copy / "python/generative_compiler/common"
+    gc_common.mkdir(parents=True, exist_ok=True)
+    (copy / "python/generative_compiler/__init__.py").write_text("", encoding="utf-8")
+    (gc_common / "__init__.py").write_text("", encoding="utf-8")
+    shutil.copyfile(
+        resolve_compiler_source(
+            ROOT, "python/generativeqc_compiler/common/materialization.py"
+        ),
+        gc_common / "materialization.py",
+    )
     (copy / "case.cpp").write_text(producer(OV), encoding="utf-8")
     script = """
 from pathlib import Path

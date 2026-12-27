@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from generative_compiler.common import paths as gc_paths
 from generative_compiler.tensor.cuda_execute import tensor_source_identity
 from generativeqc_compiler.common import paths
 
@@ -78,6 +79,7 @@ def test_lifecycle_header_change_invalidates_tensor_source_identity(
         return header if relative == HEADER else original(relative)
 
     monkeypatch.setattr(paths, "asset_path", redirected)
+    monkeypatch.setattr(gc_paths, "asset_path", redirected)
     before = tensor_source_identity()
     header.write_bytes(header.read_bytes() + b"\n// independent input mutation\n")
     assert tensor_source_identity() != before

@@ -126,11 +126,11 @@ class BlockRuntime(importlib.abc.MetaPathFinder):
             raise AssertionError('source generation imported ' + fullname)
 
 sys.meta_path.insert(0, BlockRuntime())
+import generativeqc_compiler
 packages = ('generative_compiler.tensor', 'generativeqc_compiler.method',
             'generativeqc_compiler.dft', 'generativeqc_compiler.geometry')
 before = {{name: importlib.import_module(name) for name in packages}} if {preload!r} else {{}}
 load_generator({generator!r})
-import generativeqc_compiler
 for name in packages:
     package = importlib.import_module(name)
     assert before.get(name, package) is package

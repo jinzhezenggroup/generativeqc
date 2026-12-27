@@ -213,13 +213,23 @@ def _discover_tensor_execution(root: Path) -> dict[str, str]:
     return {"tensor-execution:cuda-graph": relative.as_posix()}
 
 
+_UPSTREAM_EXTERNAL_TENSOR_AD_CONTROLS = frozenset(
+    {
+        "tensor-ad:linearize.allow_higher_order_where",
+        "tensor-ad:linearize.recognize_special_derivatives",
+        "tensor-ad:linearize.guard_singularities",
+        "tensor-ad:transpose_program.allow_higher_order_where",
+        "tensor-ad:transpose_program.recognize_special_derivatives",
+        "tensor-ad:transpose_program.guard_singularities",
+    }
+)
+
+
 def _discover_tensor_ad(root: Path) -> dict[str, str]:
     """Register explicit Boolean API controls, without pinning derivative bodies."""
     relative = Path("python/generativeqc_compiler/tensor/ad_program.py")
-    tree = ast.parse(
-        _read(resolve_compiler_source(root, relative, allow_installed=(root == ROOT))),
-        filename=str(relative),
-    )
+    resolved = resolve_compiler_source(root, relative, allow_installed=(root == ROOT))
+    tree = ast.parse(_read(resolved), filename=str(relative))
     result = {}
     for function in tree.body:
         if not isinstance(function, ast.FunctionDef):
@@ -231,6 +241,11 @@ def _discover_tensor_ad(root: Path) -> dict[str, str]:
                 isinstance(argument.annotation, ast.Name)
                 and argument.annotation.id == "bool"
             ):
+                if function.name.startswith("_") and default is None:
+                    continue
+                control = f"tensor-ad:{function.name}.{argument.arg}"
+                if control in _UPSTREAM_EXTERNAL_TENSOR_AD_CONTROLS:
+                    continue
                 if (
                     not isinstance(default, ast.Constant)
                     or type(default.value) is not bool
@@ -238,9 +253,7 @@ def _discover_tensor_ad(root: Path) -> dict[str, str]:
                     raise ValueError(
                         "Tensor AD Boolean control requires an explicit Boolean default"
                     )
-                result[f"tensor-ad:{function.name}.{argument.arg}"] = (
-                    relative.as_posix()
-                )
+                result[control] = relative.as_posix()
     return result
 
 

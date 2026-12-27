@@ -106,6 +106,13 @@ def _discover_pure_compiler_roots() -> tuple[str, ...]:
             Path("Lib") / "site-packages",
         ):
             _scan_site(pref / rel)
+        # Pure-Python `generative_compiler` is Python-minor-version agnostic; also
+        # probe `.venv/lib/python*/site-packages` when bare `cmake` invokes system python3.
+        for libdir_name in ("lib", "lib64"):
+            libdir = pref / libdir_name
+            if libdir.is_dir():
+                for cand in sorted(libdir.glob("python*/site-packages")):
+                    _scan_site(cand)
 
     for key in ("purelib", "platlib"):
         base_str = sysconfig.get_path(key)
@@ -146,15 +153,23 @@ class _AliasModuleLoader(importlib.abc.Loader):
 
     def __init__(self, target_name: str) -> None:
         self._target_name = target_name
+        self._orig_name: str | None = None
+        self._orig_spec: importlib.machinery.ModuleSpec | None = None
 
     def create_module(self, spec: importlib.machinery.ModuleSpec) -> types.ModuleType:
         target = importlib.import_module(self._target_name)
+        self._orig_name = target.__name__
+        self._orig_spec = target.__spec__
         sys.modules[spec.name] = target
         return target
 
     def exec_module(self, module: types.ModuleType) -> None:
-        # Target module was already executed by importlib.import_module().
-        return None
+        # Target module was already executed by importlib.import_module(); restore
+        # its canonical __name__ / __spec__ after importlib's _init_module_attrs().
+        if self._orig_name is not None:
+            module.__name__ = self._orig_name
+        if self._orig_spec is not None:
+            module.__spec__ = self._orig_spec
 
 
 class _GenerativeCompilerAliasFinder(importlib.abc.MetaPathFinder):
@@ -203,6 +218,13 @@ def _install_alias_finder() -> None:
         sys.meta_path.append(_IsolatedGenerativeCompilerFinder())
     if not any(isinstance(f, _GenerativeCompilerAliasFinder) for f in sys.meta_path):
         sys.meta_path.insert(0, _GenerativeCompilerAliasFinder())
+
+
+def __getattr__(name: str) -> object:
+    """Resolve delegated compiler subpackages (`tensor`, `array_api`) lazily."""
+    if name in _DELEGATED_SUBPACKAGES:
+        return importlib.import_module(f"generativeqc_compiler.{name}")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 _install_alias_finder()

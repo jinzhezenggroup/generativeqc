@@ -510,13 +510,32 @@ def test_scatter_max_does_not_silently_stop_gradient() -> None:
             tracer.add(x, tracer.take(tracer.stop_gradient(smax), idx, axis=0))
         )
 
-    with pytest.raises((ValueError, NotImplementedError)):
-        build_energy_and_forces_program(
+    try:
+        traced_unstopped = build_energy_and_forces_program(
             energy_unstopped,
             coords_name="x",
             weight_feeds=tracer.weights,
             dynamic_axes={"x": {0: "E"}, "idx": {0: "E"}},
             symbol_order=("E",),
+        )
+    except (ValueError, NotImplementedError):
+        pass
+    else:
+        # Standalone generative-compiler >=0.1.3 differentiates scatter_max analytically
+        # instead of silently zeroing gradients: verify exact argmax forces [0, -1, 0, -1].
+        out_unstopped = execute(
+            traced_unstopped.program,
+            {
+                "x": np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32),
+                "idx": np.array([0, 0, 1, 1], dtype=np.int64),
+                **traced_unstopped.weight_feeds,
+            },
+        ).outputs
+        np.testing.assert_allclose(
+            np.asarray(out_unstopped["forces"]),
+            np.array([0.0, -1.0, 0.0, -1.0], dtype=np.float32),
+            rtol=1e-6,
+            atol=1e-6,
         )
     traced_ok = build_energy_and_forces_program(
         energy_stopped,

@@ -22,6 +22,8 @@ _PYTHON_ROOT = str(ROOT / "python")
 if _PYTHON_ROOT not in sys.path:
     sys.path.insert(0, _PYTHON_ROOT)
 
+import generativeqc_compiler  # noqa: F401
+
 
 def _write_if_changed(path: Path, content: str) -> None:
     """Write UTF-8 text only when missing or changed to preserve build caching."""

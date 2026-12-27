@@ -2,8 +2,11 @@ include_guard(GLOBAL)
 
 # Resolve the installed standalone generative_compiler package so generated-source
 # DEPENDS track extracted TensorIR / Array API / common modules accurately.
+if(NOT Python3_EXECUTABLE)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+endif()
 execute_process(
-  COMMAND "${Python3_EXECUTABLE}" -c "import pathlib, generative_compiler; print(pathlib.Path(generative_compiler.__file__).resolve().parent)"
+  COMMAND "${Python3_EXECUTABLE}" -c "import pathlib, sys; sys.path.insert(0, '${CMAKE_CURRENT_LIST_DIR}/../python'); import generativeqc_compiler, generative_compiler; print(pathlib.Path(generative_compiler.__file__).resolve().parent)"
   OUTPUT_VARIABLE GENERATIVE_COMPILER_DIR
   OUTPUT_STRIP_TRAILING_WHITESPACE
   RESULT_VARIABLE _generative_compiler_dir_rc

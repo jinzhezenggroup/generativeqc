@@ -1176,7 +1176,11 @@ def test_cuda_dynamic_symbolic_concat_load_time_invariant_spline_and_inum_guard(
     runtime_fns = lt_bundle.cuda_source.split("cuda_topo_eval", 1)[1]
     w_sum_step = lt_bundle.manifest["outputs"]["w_sum"]["step"]
     assert f"step_{w_sum_step}_gen<<<" not in load_fn
-    assert f"step_{w_sum_step}_gen<<<" in runtime_fns
+    assert f"step_{w_sum_step}_coop_red<<<" not in load_fn
+    assert (
+        f"step_{w_sum_step}_gen<<<" in runtime_fns
+        or f"step_{w_sum_step}_coop_red<<<" in runtime_fns
+    )
 
     # 4. cubic_spline_1d with a virtual sliced coeffs table must emit without KeyError.
     tr_vsp = ArrayApiTracer(weight_min_elements=1)
