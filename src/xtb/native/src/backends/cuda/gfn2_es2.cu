@@ -7,15 +7,50 @@
 
 #include "backends/cuda/gfn2_es2.cuh"
 #include "generated_gfn2_es2_native.hpp"
-#include "runtime/cuda_atomic.cuh"
 
 namespace generativeqc::xtb::detail::cuda {
 
-using generativeqc::runtime::atomic_add_fp64;
 namespace {
 
 constexpr int kThreadsPerBlock = 256;
+constexpr int kEnergyThreadsPerBlock = 1024;
+constexpr int kWarpSize = 32;
+constexpr int kWarpsPerBlock = kThreadsPerBlock / kWarpSize;
+constexpr int kEnergyWarpsPerBlock = kEnergyThreadsPerBlock / kWarpSize;
 constexpr std::int64_t kInt64Maximum = 9223372036854775807LL;
+
+__device__ bool warp_reduce_checked_sum(double lane_value, bool lane_ok, double* out_sum) {
+  bool ok = __all_sync(0xffffffffu, lane_ok);
+  double val = lane_ok ? lane_value : 0.0;
+  for (int offset = kWarpSize / 2; offset > 0; offset >>= 1) {
+    const double other = __shfl_down_sync(0xffffffffu, val, offset);
+    if (ok) {
+      const double updated = val + other;
+      if (!isfinite(updated)) {
+        ok = false;
+      } else {
+        val = updated;
+      }
+    }
+  }
+  ok = __shfl_sync(0xffffffffu, ok ? 1 : 0, 0) != 0;
+  *out_sum = val;
+  return ok;
+}
+
+unsigned int multi_block_factor(std::int64_t total_work, std::int64_t batch_size,
+                                std::int64_t work_per_block) noexcept {
+  if (total_work <= 0 || batch_size <= 0 || work_per_block <= 0) {
+    return 1u;
+  }
+  const std::int64_t avg_work = (total_work + batch_size - 1) / batch_size;
+  const std::int64_t needed = (avg_work + work_per_block - 1) / work_per_block;
+  const std::int64_t clamped_batch = batch_size < 256 ? batch_size : 256;
+  const std::int64_t target_per_sys = 256 / clamped_batch;
+  const std::int64_t cap = target_per_sys < 32 ? target_per_sys : 32;
+  const std::int64_t blocks = needed < cap ? needed : cap;
+  return blocks > 1 ? static_cast<unsigned int>(blocks) : 1u;
+}
 
 __device__ void record_error(std::uint32_t* device_error, Gfn2ES2DeviceError error) {
   atomicCAS(device_error, static_cast<std::uint32_t>(Gfn2ES2DeviceError::kSuccess),
@@ -131,8 +166,8 @@ __device__ void validate_shell_charges(const SystemRanges& ranges, const double*
 }
 
 __device__ bool arithmetic_hardness(double first, double second, double* average) {
-  return generativeqc::xtb::generated::evaluate_gfn2_es2_arithmetic_hardness(
-      first, second, *average);
+  return generativeqc::xtb::generated::evaluate_gfn2_es2_arithmetic_hardness(first, second,
+                                                                             *average);
 }
 
 __device__ bool softened_kernel(double dx, double dy, double dz, double first_hardness,
@@ -141,8 +176,8 @@ __device__ bool softened_kernel(double dx, double dy, double dz, double first_ha
   if (!arithmetic_hardness(first_hardness, second_hardness, &average)) {
     return false;
   }
-  return generativeqc::xtb::generated::evaluate_gfn2_es2_kernel_from_hardness(
-      dx, dy, dz, average, *kernel);
+  return generativeqc::xtb::generated::evaluate_gfn2_es2_kernel_from_hardness(dx, dy, dz, average,
+                                                                              *kernel);
 }
 
 __global__ void geometry_preflight_kernel(Gfn2ES2DeviceBatch batch, const double* positions,
@@ -159,39 +194,51 @@ __global__ void geometry_preflight_kernel(Gfn2ES2DeviceBatch batch, const double
     return;
   }
 
+  // Warp-per-row traversal eliminates 64-bit div/mod, hoists row metadata once
+  // per row, coalesces writes across column_shell, and scales across gridDim.y.
   const std::int64_t shells = ranges.shell_end - ranges.shell_begin;
-  for (std::int64_t packed = ranges.matrix_begin + threadIdx.x; packed < ranges.matrix_end;
-       packed += blockDim.x) {
-    const std::int64_t local = packed - ranges.matrix_begin;
-    const std::int64_t row_shell = ranges.shell_begin + local / shells;
-    const std::int64_t column_shell = ranges.shell_begin + local % shells;
+  const int lane = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
+  const std::int64_t warp_id =
+      static_cast<std::int64_t>(blockIdx.y) * kWarpsPerBlock + (threadIdx.x >> 5);
+  const std::int64_t warp_stride = static_cast<std::int64_t>(gridDim.y) * kWarpsPerBlock;
+
+  for (std::int64_t local_row = warp_id; local_row < shells; local_row += warp_stride) {
+    const std::int64_t row_shell = ranges.shell_begin + local_row;
     const std::int64_t row_atom = batch.shell_to_atom[row_shell];
-    const std::int64_t column_atom = batch.shell_to_atom[column_shell];
     const double row_hardness = batch.shell_hardness[row_shell];
-    const double column_hardness = batch.shell_hardness[column_shell];
-    double kernel = 0.0;
-    bool finite_result = true;
-    if (row_atom == column_atom) {
-      finite_result = arithmetic_hardness(row_hardness, column_hardness, &kernel);
-      if (!finite_result) {
-        record_error(device_error, Gfn2ES2DeviceError::kNonfiniteHardnessArithmetic);
+    const std::int64_t row_coord = row_atom * 3;
+    const double rx = positions[row_coord];
+    const double ry = positions[row_coord + 1];
+    const double rz = positions[row_coord + 2];
+    const std::int64_t row_offset = ranges.matrix_begin + local_row * shells;
+
+    for (std::int64_t local_col = lane; local_col < shells; local_col += kWarpSize) {
+      const std::int64_t column_shell = ranges.shell_begin + local_col;
+      const std::int64_t column_atom = batch.shell_to_atom[column_shell];
+      const double column_hardness = batch.shell_hardness[column_shell];
+      double kernel = 0.0;
+      bool finite_result = true;
+      if (row_atom == column_atom) {
+        finite_result = arithmetic_hardness(row_hardness, column_hardness, &kernel);
+        if (!finite_result) {
+          record_error(device_error, Gfn2ES2DeviceError::kNonfiniteHardnessArithmetic);
+        }
+      } else {
+        const std::int64_t column_coord = column_atom * 3;
+        const double dx = rx - positions[column_coord];
+        const double dy = ry - positions[column_coord + 1];
+        const double dz = rz - positions[column_coord + 2];
+        if (!isfinite(dx) || !isfinite(dy) || !isfinite(dz)) {
+          record_error(device_error, Gfn2ES2DeviceError::kCoordinateDifferenceOverflow);
+          finite_result = false;
+        } else if (!softened_kernel(dx, dy, dz, row_hardness, column_hardness, &kernel)) {
+          record_error(device_error, Gfn2ES2DeviceError::kNonfiniteKernelArithmetic);
+          finite_result = false;
+        }
       }
-    } else {
-      const std::int64_t row_coordinate = row_atom * 3;
-      const std::int64_t column_coordinate = column_atom * 3;
-      const double dx = positions[row_coordinate] - positions[column_coordinate];
-      const double dy = positions[row_coordinate + 1] - positions[column_coordinate + 1];
-      const double dz = positions[row_coordinate + 2] - positions[column_coordinate + 2];
-      if (!isfinite(dx) || !isfinite(dy) || !isfinite(dz)) {
-        record_error(device_error, Gfn2ES2DeviceError::kCoordinateDifferenceOverflow);
-        finite_result = false;
-      } else if (!softened_kernel(dx, dy, dz, row_hardness, column_hardness, &kernel)) {
-        record_error(device_error, Gfn2ES2DeviceError::kNonfiniteKernelArithmetic);
-        finite_result = false;
+      if (finite_result) {
+        matrix_scratch[row_offset + local_col] = kernel;
       }
-    }
-    if (finite_result) {
-      matrix_scratch[packed] = kernel;
     }
   }
 }
@@ -206,37 +253,47 @@ __global__ void potential_preflight_kernel(Gfn2ES2DeviceBatch batch, Gfn2ES2Devi
   if (valid == 0) {
     return;
   }
+
+  // Warp-per-row dot product coalesces coulomb_matrix and shell_charges reads
+  // across the 32 lanes and scales across gridDim.y for large systems.
   const std::int64_t shells = ranges.shell_end - ranges.shell_begin;
-  for (std::int64_t row_shell = ranges.shell_begin + threadIdx.x; row_shell < ranges.shell_end;
-       row_shell += blockDim.x) {
-    double potential = 0.0;
-    bool finite_result = true;
-    const std::int64_t local_row = row_shell - ranges.shell_begin;
-    for (std::int64_t column_shell = ranges.shell_begin; column_shell < ranges.shell_end;
-         ++column_shell) {
-      const std::int64_t matrix_index =
-          ranges.matrix_begin + local_row * shells + column_shell - ranges.shell_begin;
-      const double kernel = cache.coulomb_matrix[matrix_index];
-      const double charge = shell_charges[column_shell];
+  const int lane = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
+  const std::int64_t warp_id =
+      static_cast<std::int64_t>(blockIdx.y) * kWarpsPerBlock + (threadIdx.x >> 5);
+  const std::int64_t warp_stride = static_cast<std::int64_t>(gridDim.y) * kWarpsPerBlock;
+
+  for (std::int64_t local_row = warp_id; local_row < shells; local_row += warp_stride) {
+    const std::int64_t row_offset = ranges.matrix_begin + local_row * shells;
+    double lane_potential = 0.0;
+    bool lane_ok = true;
+    for (std::int64_t local_col = lane; local_col < shells; local_col += kWarpSize) {
+      const double kernel = cache.coulomb_matrix[row_offset + local_col];
+      const double charge = shell_charges[ranges.shell_begin + local_col];
       if (!(kernel > 0.0) || !isfinite(kernel)) {
         record_error(device_error, Gfn2ES2DeviceError::kInvalidCacheMatrix);
-        finite_result = false;
+        lane_ok = false;
         break;
       }
       if (!isfinite(charge)) {
         record_error(device_error, Gfn2ES2DeviceError::kNonfiniteShellCharge);
-        finite_result = false;
+        lane_ok = false;
         break;
       }
-      if (!generativeqc::xtb::generated::accumulate_gfn2_es2_potential(
-              kernel, charge, potential)) {
+      if (!generativeqc::xtb::generated::accumulate_gfn2_es2_potential(kernel, charge,
+                                                                       lane_potential)) {
         record_error(device_error, Gfn2ES2DeviceError::kNonfinitePotentialArithmetic);
-        finite_result = false;
+        lane_ok = false;
         break;
       }
     }
-    if (finite_result) {
-      shell_scratch[row_shell] = potential;
+    const bool all_lanes_ok = __all_sync(0xffffffffu, lane_ok);
+    double row_potential = 0.0;
+    const bool sum_ok = warp_reduce_checked_sum(lane_potential, lane_ok, &row_potential);
+    if (all_lanes_ok && !sum_ok && lane == 0) {
+      record_error(device_error, Gfn2ES2DeviceError::kNonfinitePotentialArithmetic);
+    }
+    if (lane == 0 && sum_ok) {
+      shell_scratch[ranges.shell_begin + local_row] = row_potential;
     }
   }
 }
@@ -247,80 +304,92 @@ __global__ void energy_preflight_kernel(Gfn2ES2DeviceBatch batch, Gfn2ES2DeviceC
   const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
   __shared__ SystemRanges ranges;
   __shared__ int valid;
-  __shared__ double partial_energy[kThreadsPerBlock];
+  __shared__ double partial_energy[kEnergyWarpsPerBlock];
   load_and_validate_system(batch, system, &ranges, &valid, device_error);
   if (valid == 0) {
     return;
   }
 
-  /* Each lane evaluates complete rows in CPU order before the block reduction. */
-  double local_energy = 0.0;
-  bool finite_result = true;
+  // Warp-per-row coalesced matvec with 32 warps per block (1024 threads) to
+  // maximize memory-level parallelism on single-block per-system reductions.
   const std::int64_t shells = ranges.shell_end - ranges.shell_begin;
-  for (std::int64_t row_shell = ranges.shell_begin + threadIdx.x;
-       row_shell < ranges.shell_end && finite_result; row_shell += blockDim.x) {
-    const double row_charge = shell_charges[row_shell];
+  const int lane = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
+  const int warp_id = static_cast<int>(threadIdx.x >> 5);
+  double warp_energy = 0.0;
+  bool warp_ok = true;
+
+  for (std::int64_t local_row = warp_id; local_row < shells; local_row += kEnergyWarpsPerBlock) {
+    const double row_charge = shell_charges[ranges.shell_begin + local_row];
     if (!isfinite(row_charge)) {
-      record_error(device_error, Gfn2ES2DeviceError::kNonfiniteShellCharge);
-      finite_result = false;
+      if (lane == 0) {
+        record_error(device_error, Gfn2ES2DeviceError::kNonfiniteShellCharge);
+      }
+      warp_ok = false;
       break;
     }
-    double potential = 0.0;
-    const std::int64_t local_row = row_shell - ranges.shell_begin;
-    for (std::int64_t column_shell = ranges.shell_begin; column_shell < ranges.shell_end;
-         ++column_shell) {
-      const std::int64_t matrix_index =
-          ranges.matrix_begin + local_row * shells + column_shell - ranges.shell_begin;
-      const double kernel = cache.coulomb_matrix[matrix_index];
-      const double column_charge = shell_charges[column_shell];
+    const std::int64_t row_offset = ranges.matrix_begin + local_row * shells;
+    double lane_potential = 0.0;
+    bool lane_ok = true;
+    for (std::int64_t local_col = lane; local_col < shells; local_col += kWarpSize) {
+      const double kernel = cache.coulomb_matrix[row_offset + local_col];
+      const double column_charge = shell_charges[ranges.shell_begin + local_col];
       if (!(kernel > 0.0) || !isfinite(kernel)) {
         record_error(device_error, Gfn2ES2DeviceError::kInvalidCacheMatrix);
-        finite_result = false;
+        lane_ok = false;
         break;
       }
       if (!isfinite(column_charge)) {
         record_error(device_error, Gfn2ES2DeviceError::kNonfiniteShellCharge);
-        finite_result = false;
+        lane_ok = false;
         break;
       }
-      if (!generativeqc::xtb::generated::accumulate_gfn2_es2_potential(
-              kernel, column_charge, potential)) {
+      if (!generativeqc::xtb::generated::accumulate_gfn2_es2_potential(kernel, column_charge,
+                                                                       lane_potential)) {
         record_error(device_error, Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic);
-        finite_result = false;
+        lane_ok = false;
         break;
       }
     }
-    if (!finite_result) {
+    const bool all_lanes_ok = __all_sync(0xffffffffu, lane_ok);
+    double row_potential = 0.0;
+    const bool sum_ok = warp_reduce_checked_sum(lane_potential, lane_ok, &row_potential);
+    if (!sum_ok) {
+      if (all_lanes_ok && lane == 0) {
+        record_error(device_error, Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic);
+      }
+      warp_ok = false;
       break;
     }
-    if (!generativeqc::xtb::generated::accumulate_gfn2_es2_energy(
-            row_charge, potential, local_energy)) {
-      record_error(device_error, Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic);
-      finite_result = false;
-      break;
+    if (lane == 0 && warp_ok) {
+      if (!generativeqc::xtb::generated::accumulate_gfn2_es2_energy(row_charge, row_potential,
+                                                                    warp_energy)) {
+        record_error(device_error, Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic);
+        warp_ok = false;
+      }
     }
   }
 
-  partial_energy[threadIdx.x] = finite_result ? local_energy : 0.0;
-  __syncthreads();
-  for (int offset = blockDim.x / 2; offset > 0; offset /= 2) {
-    if (threadIdx.x < offset) {
-      const double updated = partial_energy[threadIdx.x] + partial_energy[threadIdx.x + offset];
-      if (!isfinite(updated)) {
-        record_error(device_error, Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic);
-      }
-      partial_energy[threadIdx.x] = updated;
-    }
-    __syncthreads();
+  if (lane == 0) {
+    partial_energy[warp_id] = warp_ok ? warp_energy : 0.0;
   }
+  __syncthreads();
 
   if (threadIdx.x == 0 && sequence_is_valid(device_error)) {
+    double total = 0.0;
+    for (int w = 0; w < kEnergyWarpsPerBlock; ++w) {
+      const double updated = total + partial_energy[w];
+      if (!isfinite(updated)) {
+        record_error(device_error, Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic);
+        return;
+      }
+      total = updated;
+    }
     const double seed = energies[system];
     if (!isfinite(seed)) {
       record_error(device_error, Gfn2ES2DeviceError::kNonfiniteEnergySeed);
       return;
     }
-    const double updated = seed + partial_energy[0];
+    const double updated = seed + total;
     if (!isfinite(updated)) {
       record_error(device_error, Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic);
       return;
@@ -348,83 +417,116 @@ __global__ void gradient_preflight_kernel(Gfn2ES2DeviceBatch batch, Gfn2ES2Devic
     return;
   }
 
-  for (std::int64_t atom = ranges.atom_begin + threadIdx.x; atom < ranges.atom_end;
-       atom += blockDim.x) {
-    gradient_scratch[atom * 3] = 0.0;
-    gradient_scratch[atom * 3 + 1] = 0.0;
-    gradient_scratch[atom * 3 + 2] = 0.0;
-  }
-  __syncthreads();
+  // Warp-per-atom owner-computes traversal: each warp owns first_atom and
+  // sweeps all second_atom != first_atom, exploiting Newton's 3rd law symmetry
+  // (project(w, -dr) == -project(w, dr)) to eliminate all global atomicAdd calls.
   const std::int64_t shells = ranges.shell_end - ranges.shell_begin;
-  for (std::int64_t first_atom = ranges.atom_begin + 1 + threadIdx.x; first_atom < ranges.atom_end;
-       first_atom += blockDim.x) {
+  const int lane = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
+  const std::int64_t warp_id =
+      static_cast<std::int64_t>(blockIdx.y) * kWarpsPerBlock + (threadIdx.x >> 5);
+  const std::int64_t warp_stride = static_cast<std::int64_t>(gridDim.y) * kWarpsPerBlock;
+
+  for (std::int64_t first_atom = ranges.atom_begin + warp_id; first_atom < ranges.atom_end;
+       first_atom += warp_stride) {
+    const std::int64_t first_coord = first_atom * 3;
+    const double fx = positions[first_coord];
+    const double fy = positions[first_coord + 1];
+    const double fz = positions[first_coord + 2];
     const std::int64_t first_shell_begin = batch.atom_shell_offsets[first_atom];
     const std::int64_t first_shell_end = batch.atom_shell_offsets[first_atom + 1];
-    for (std::int64_t second_atom = ranges.atom_begin; second_atom < first_atom; ++second_atom) {
-      const std::int64_t first_coordinate = first_atom * 3;
-      const std::int64_t second_coordinate = second_atom * 3;
-      const double dx = positions[first_coordinate] - positions[second_coordinate];
-      const double dy = positions[first_coordinate + 1] - positions[second_coordinate + 1];
-      const double dz = positions[first_coordinate + 2] - positions[second_coordinate + 2];
+
+    double lane_gx = 0.0;
+    double lane_gy = 0.0;
+    double lane_gz = 0.0;
+    bool lane_ok = true;
+
+    for (std::int64_t second_atom = ranges.atom_begin + lane; second_atom < ranges.atom_end;
+         second_atom += kWarpSize) {
+      if (second_atom == first_atom) {
+        continue;
+      }
+      const std::int64_t second_coord = second_atom * 3;
+      const double dx = fx - positions[second_coord];
+      const double dy = fy - positions[second_coord + 1];
+      const double dz = fz - positions[second_coord + 2];
       if (!isfinite(dx) || !isfinite(dy) || !isfinite(dz)) {
         record_error(device_error, Gfn2ES2DeviceError::kCoordinateDifferenceOverflow);
-        return;
+        lane_ok = false;
+        break;
       }
       const std::int64_t second_shell_begin = batch.atom_shell_offsets[second_atom];
       const std::int64_t second_shell_end = batch.atom_shell_offsets[second_atom + 1];
       double weighted_derivative = 0.0;
-      for (std::int64_t first_shell = first_shell_begin; first_shell < first_shell_end;
+      for (std::int64_t first_shell = first_shell_begin; first_shell < first_shell_end && lane_ok;
            ++first_shell) {
         const double first_charge = shell_charges[first_shell];
+        const std::int64_t row_base =
+            ranges.matrix_begin + (first_shell - ranges.shell_begin) * shells;
         for (std::int64_t second_shell = second_shell_begin; second_shell < second_shell_end;
              ++second_shell) {
           const double second_charge = shell_charges[second_shell];
-          const std::int64_t matrix_index = ranges.matrix_begin +
-                                            (first_shell - ranges.shell_begin) * shells +
-                                            second_shell - ranges.shell_begin;
-          const double kernel = cache.coulomb_matrix[matrix_index];
+          const double kernel =
+              cache.coulomb_matrix[row_base + (second_shell - ranges.shell_begin)];
           if (!(kernel > 0.0) || !isfinite(kernel)) {
             record_error(device_error, Gfn2ES2DeviceError::kInvalidCacheMatrix);
-            return;
+            lane_ok = false;
+            break;
           }
           double shell_weight = 0.0;
           if (!generativeqc::xtb::generated::evaluate_gfn2_es2_cached_gradient_weight(
                   kernel, first_charge, second_charge, shell_weight)) {
             record_error(device_error, Gfn2ES2DeviceError::kNonfiniteGradientArithmetic);
-            return;
+            lane_ok = false;
+            break;
           }
           const double updated = weighted_derivative + shell_weight;
           if (!isfinite(updated)) {
             record_error(device_error, Gfn2ES2DeviceError::kNonfiniteGradientArithmetic);
-            return;
+            lane_ok = false;
+            break;
           }
           weighted_derivative = updated;
         }
       }
+      if (!lane_ok) {
+        break;
+      }
       double pair_gradient[3]{};
       if (!generativeqc::xtb::generated::project_gfn2_es2_gradient(
-              weighted_derivative, dx, dy, dz,
-              pair_gradient[0], pair_gradient[1], pair_gradient[2])) {
+              weighted_derivative, dx, dy, dz, pair_gradient[0], pair_gradient[1],
+              pair_gradient[2])) {
         record_error(device_error, Gfn2ES2DeviceError::kNonfiniteGradientArithmetic);
-        return;
+        lane_ok = false;
+        break;
       }
-      for (std::int64_t axis = 0; axis < 3; ++axis) {
-        const double pair_contribution = pair_gradient[axis];
-        const std::int64_t first_index = first_coordinate + axis;
-        const std::int64_t second_index = second_coordinate + axis;
-        if (!isfinite(pair_contribution)) {
-          record_error(device_error, Gfn2ES2DeviceError::kNonfiniteGradientArithmetic);
-          return;
-        }
-        const double old_first = atomic_add_fp64(gradient_scratch + first_index, pair_contribution);
-        const double old_second =
-            atomic_add_fp64(gradient_scratch + second_index, -pair_contribution);
-        if (!isfinite(old_first) || !isfinite(old_first + pair_contribution) ||
-            !isfinite(old_second) || !isfinite(old_second - pair_contribution)) {
-          record_error(device_error, Gfn2ES2DeviceError::kNonfiniteGradientArithmetic);
-          return;
-        }
+      const double next_gx = lane_gx + pair_gradient[0];
+      const double next_gy = lane_gy + pair_gradient[1];
+      const double next_gz = lane_gz + pair_gradient[2];
+      if (!isfinite(next_gx) || !isfinite(next_gy) || !isfinite(next_gz)) {
+        record_error(device_error, Gfn2ES2DeviceError::kNonfiniteGradientArithmetic);
+        lane_ok = false;
+        break;
       }
+      lane_gx = next_gx;
+      lane_gy = next_gy;
+      lane_gz = next_gz;
+    }
+
+    const bool all_lanes_ok = __all_sync(0xffffffffu, lane_ok);
+    double gx = 0.0;
+    double gy = 0.0;
+    double gz = 0.0;
+    const bool ok_x = warp_reduce_checked_sum(lane_gx, lane_ok, &gx);
+    const bool ok_y = warp_reduce_checked_sum(lane_gy, lane_ok, &gy);
+    const bool ok_z = warp_reduce_checked_sum(lane_gz, lane_ok, &gz);
+    const bool sum_ok = ok_x && ok_y && ok_z;
+    if (all_lanes_ok && !sum_ok && lane == 0) {
+      record_error(device_error, Gfn2ES2DeviceError::kNonfiniteGradientArithmetic);
+    }
+    if (lane == 0 && sum_ok) {
+      gradient_scratch[first_coord] = gx;
+      gradient_scratch[first_coord + 1] = gy;
+      gradient_scratch[first_coord + 2] = gz;
     }
   }
 }
@@ -594,29 +696,46 @@ __global__ void es2_scc_potential_preflight_kernel(
   const std::int64_t shell_end = batch.batch_shell_offsets[system + 1];
   const std::int64_t matrix_begin = batch.matrix_offsets[system];
   const std::int64_t shells = shell_end - shell_begin;
-  for (std::int64_t row = shell_begin + threadIdx.x; row < shell_end; row += blockDim.x) {
-    double potential = 0.0;
-    const std::int64_t local_row = row - shell_begin;
-    for (std::int64_t column = shell_begin; column < shell_end; ++column) {
-      const double kernel =
-          cache.coulomb_matrix[matrix_begin + local_row * shells + column - shell_begin];
-      const double charge = shell_charges[column];
+  const int lane = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
+  const std::int64_t warp_id =
+      static_cast<std::int64_t>(blockIdx.y) * kWarpsPerBlock + (threadIdx.x >> 5);
+  const std::int64_t warp_stride = static_cast<std::int64_t>(gridDim.y) * kWarpsPerBlock;
+
+  for (std::int64_t local_row = warp_id; local_row < shells; local_row += warp_stride) {
+    const std::int64_t row_offset = matrix_begin + local_row * shells;
+    double lane_potential = 0.0;
+    bool lane_ok = true;
+    for (std::int64_t local_col = lane; local_col < shells; local_col += kWarpSize) {
+      const double kernel = cache.coulomb_matrix[row_offset + local_col];
+      const double charge = shell_charges[shell_begin + local_col];
       if (!(kernel > 0.0) || !isfinite(kernel)) {
         record_scc_system_error(system_errors, system, Gfn2ES2DeviceError::kInvalidCacheMatrix);
-        return;
+        lane_ok = false;
+        break;
       }
       if (!isfinite(charge)) {
         record_scc_system_error(system_errors, system, Gfn2ES2DeviceError::kNonfiniteShellCharge);
-        return;
+        lane_ok = false;
+        break;
       }
-      if (!generativeqc::xtb::generated::accumulate_gfn2_es2_potential(
-              kernel, charge, potential)) {
+      if (!generativeqc::xtb::generated::accumulate_gfn2_es2_potential(kernel, charge,
+                                                                       lane_potential)) {
         record_scc_system_error(system_errors, system,
                                 Gfn2ES2DeviceError::kNonfinitePotentialArithmetic);
-        return;
+        lane_ok = false;
+        break;
       }
     }
-    shell_scratch[row] = potential;
+    const bool all_lanes_ok = __all_sync(0xffffffffu, lane_ok);
+    double row_potential = 0.0;
+    const bool sum_ok = warp_reduce_checked_sum(lane_potential, lane_ok, &row_potential);
+    if (all_lanes_ok && !sum_ok && lane == 0) {
+      record_scc_system_error(system_errors, system,
+                              Gfn2ES2DeviceError::kNonfinitePotentialArithmetic);
+    }
+    if (lane == 0 && sum_ok) {
+      shell_scratch[shell_begin + local_row] = row_potential;
+    }
   }
 }
 
@@ -640,7 +759,15 @@ __global__ void es2_scc_energy_preflight_kernel(Gfn2ES2DeviceBatch batch, Gfn2ES
                                                 std::uint32_t* system_errors,
                                                 const std::uint32_t* plan_error) {
   const std::int64_t system = static_cast<std::int64_t>(blockIdx.x);
-  if (!scc_member_is_active(activity, system_errors, plan_error, system)) {
+  __shared__ int active;
+  __shared__ int failure_code;
+  __shared__ double partial[kEnergyWarpsPerBlock];
+  if (threadIdx.x == 0) {
+    active = scc_member_is_active(activity, system_errors, plan_error, system) ? 1 : 0;
+    failure_code = 0;
+  }
+  __syncthreads();
+  if (active == 0) {
     return;
   }
   const std::int64_t shell_begin = batch.batch_shell_offsets[system];
@@ -648,75 +775,88 @@ __global__ void es2_scc_energy_preflight_kernel(Gfn2ES2DeviceBatch batch, Gfn2ES
   const std::int64_t matrix_begin = batch.matrix_offsets[system];
   const std::int64_t shells = shell_end - shell_begin;
 
-  /* Each lane owns a strided row slice and keeps that row's column sweep as a
-   * serial FMA chain (the same per-row order as the CPU oracle); only the
-   * outer row combination becomes a block tree reduction. The former version
-   * executed the whole O(shells^2) sweep on one thread per system, leaving
-   * fewer than a warp of active lanes per block. The reordered outer sum
-   * changes rounding far below every retained parity gate (2e-8 relative in
-   * the production test, 5e-7/1e-6 in public conformance). */
-  __shared__ int failure_code;
-  __shared__ double partial[kThreadsPerBlock];
-  if (threadIdx.x == 0) {
-    failure_code = 0;
-  }
-  __syncthreads();
+  // Warp-per-row coalesced matvec with 32 warps per block (1024 threads) to
+  // maximize memory-level parallelism on single-block per-system reductions.
+  const int lane = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
+  const int warp_id = static_cast<int>(threadIdx.x >> 5);
+  double warp_energy = 0.0;
+  bool warp_ok = true;
 
-  double local_energy = 0.0;
-  for (std::int64_t row = shell_begin + threadIdx.x; row < shell_end; row += blockDim.x) {
-    const double row_charge = shell_charges[row];
+  for (std::int64_t local_row = warp_id; local_row < shells; local_row += kEnergyWarpsPerBlock) {
+    const double row_charge = shell_charges[shell_begin + local_row];
     if (!isfinite(row_charge)) {
-      atomicCAS(&failure_code, 0, static_cast<int>(Gfn2ES2DeviceError::kNonfiniteShellCharge));
-      continue;
+      if (lane == 0) {
+        atomicCAS(&failure_code, 0, static_cast<int>(Gfn2ES2DeviceError::kNonfiniteShellCharge));
+      }
+      warp_ok = false;
+      break;
     }
-    const std::int64_t row_index = (row - shell_begin) * shells;
-    double potential = 0.0;
-    for (std::int64_t column = shell_begin; column < shell_end; ++column) {
-      const double kernel = cache.coulomb_matrix[matrix_begin + row_index + column - shell_begin];
-      const double column_charge = shell_charges[column];
+    const std::int64_t row_offset = matrix_begin + local_row * shells;
+    double lane_potential = 0.0;
+    bool lane_ok = true;
+    for (std::int64_t local_col = lane; local_col < shells; local_col += kWarpSize) {
+      const double kernel = cache.coulomb_matrix[row_offset + local_col];
+      const double column_charge = shell_charges[shell_begin + local_col];
       if (!(kernel > 0.0) || !isfinite(kernel)) {
         atomicCAS(&failure_code, 0, static_cast<int>(Gfn2ES2DeviceError::kInvalidCacheMatrix));
-        continue;
+        lane_ok = false;
+        break;
       }
       if (!isfinite(column_charge)) {
         atomicCAS(&failure_code, 0, static_cast<int>(Gfn2ES2DeviceError::kNonfiniteShellCharge));
-        continue;
+        lane_ok = false;
+        break;
       }
-      if (!generativeqc::xtb::generated::accumulate_gfn2_es2_potential(
-              kernel, column_charge, potential)) {
+      if (!generativeqc::xtb::generated::accumulate_gfn2_es2_potential(kernel, column_charge,
+                                                                       lane_potential)) {
         atomicCAS(&failure_code, 0,
                   static_cast<int>(Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic));
-        continue;
+        lane_ok = false;
+        break;
       }
     }
-    if (!generativeqc::xtb::generated::accumulate_gfn2_es2_energy(
-            row_charge, potential, local_energy)) {
-      atomicCAS(&failure_code, 0, static_cast<int>(Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic));
-      continue;
+    const bool all_lanes_ok = __all_sync(0xffffffffu, lane_ok);
+    double row_potential = 0.0;
+    const bool sum_ok = warp_reduce_checked_sum(lane_potential, lane_ok, &row_potential);
+    if (!sum_ok) {
+      if (all_lanes_ok && lane == 0) {
+        atomicCAS(&failure_code, 0,
+                  static_cast<int>(Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic));
+      }
+      warp_ok = false;
+      break;
+    }
+    if (lane == 0 && warp_ok) {
+      if (!generativeqc::xtb::generated::accumulate_gfn2_es2_energy(row_charge, row_potential,
+                                                                    warp_energy)) {
+        atomicCAS(&failure_code, 0,
+                  static_cast<int>(Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic));
+        warp_ok = false;
+      }
     }
   }
-  partial[threadIdx.x] = local_energy;
+
+  if (lane == 0) {
+    partial[warp_id] = warp_ok ? warp_energy : 0.0;
+  }
   __syncthreads();
-  for (int offset = kThreadsPerBlock / 2; offset > 0; offset /= 2) {
-    if (threadIdx.x < offset) {
-      const double updated = partial[threadIdx.x] + partial[threadIdx.x + offset];
-      if (!isfinite(updated)) {
-        atomicCAS(&failure_code, 0,
-                  static_cast<int>(Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic));
-      } else {
-        partial[threadIdx.x] = updated;
-      }
-    }
-    __syncthreads();
-  }
   if (threadIdx.x != 0) {
     return;
+  }
+  double total = 0.0;
+  for (int w = 0; w < kEnergyWarpsPerBlock && failure_code == 0; ++w) {
+    const double updated = total + partial[w];
+    if (!isfinite(updated)) {
+      atomicCAS(&failure_code, 0, static_cast<int>(Gfn2ES2DeviceError::kNonfiniteEnergyArithmetic));
+    } else {
+      total = updated;
+    }
   }
   if (failure_code != 0) {
     record_scc_system_error(system_errors, system, static_cast<Gfn2ES2DeviceError>(failure_code));
     return;
   }
-  batch_scratch[system] = partial[0];
+  batch_scratch[system] = total;
 }
 
 __global__ void es2_scc_publish_energy_kernel(Gfn2SccIterationDeviceActivity activity,
@@ -964,8 +1104,10 @@ cudaError_t update_gfn2_es2_geometry_cache_cuda(const Gfn2ES2DeviceBatch& batch,
   if (status != cudaSuccess) {
     return status;
   }
-  geometry_preflight_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock, 0,
-                              stream>>>(batch, positions, workspace.matrix_scratch, device_error);
+  const dim3 geom_grid(static_cast<unsigned int>(batch.batch_size),
+                       multi_block_factor(batch.total_shells, batch.batch_size, kWarpsPerBlock));
+  geometry_preflight_kernel<<<geom_grid, kThreadsPerBlock, 0, stream>>>(
+      batch, positions, workspace.matrix_scratch, device_error);
   status = check_launch();
   if (status != cudaSuccess) {
     return status;
@@ -1016,9 +1158,10 @@ cudaError_t evaluate_gfn2_es2_potential_cuda(const Gfn2ES2DeviceBatch& batch,
   if (status != cudaSuccess) {
     return status;
   }
-  potential_preflight_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock, 0,
-                               stream>>>(batch, cache, shell_charges, workspace.shell_scratch,
-                                         device_error);
+  const dim3 pot_grid(static_cast<unsigned int>(batch.batch_size),
+                      multi_block_factor(batch.total_shells, batch.batch_size, kWarpsPerBlock));
+  potential_preflight_kernel<<<pot_grid, kThreadsPerBlock, 0, stream>>>(
+      batch, cache, shell_charges, workspace.shell_scratch, device_error);
   status = check_launch();
   if (status != cudaSuccess) {
     return status;
@@ -1066,7 +1209,7 @@ cudaError_t add_gfn2_es2_energy_cuda(const Gfn2ES2DeviceBatch& batch,
   if (status != cudaSuccess) {
     return status;
   }
-  energy_preflight_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock, 0,
+  energy_preflight_kernel<<<static_cast<unsigned int>(batch.batch_size), kEnergyThreadsPerBlock, 0,
                             stream>>>(batch, cache, shell_charges, energies,
                                       workspace.batch_scratch, device_error);
   status = check_launch();
@@ -1122,9 +1265,10 @@ cudaError_t add_gfn2_es2_gradient_cuda(const Gfn2ES2DeviceBatch& batch,
   if (status != cudaSuccess) {
     return status;
   }
-  gradient_preflight_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock, 0,
-                              stream>>>(batch, cache, positions, shell_charges,
-                                        workspace.gradient_scratch, device_error);
+  const dim3 grad_grid(static_cast<unsigned int>(batch.batch_size),
+                       multi_block_factor(batch.total_atoms, batch.batch_size, kWarpsPerBlock));
+  gradient_preflight_kernel<<<grad_grid, kThreadsPerBlock, 0, stream>>>(
+      batch, cache, positions, shell_charges, workspace.gradient_scratch, device_error);
   status = check_launch();
   if (status != cudaSuccess) {
     return status;
@@ -1180,8 +1324,9 @@ cudaError_t evaluate_gfn2_es2_scc_potential_cuda(
   if (status != cudaSuccess) {
     return status;
   }
-  es2_scc_potential_preflight_kernel<<<static_cast<unsigned int>(batch.batch_size),
-                                       kThreadsPerBlock, 0, stream>>>(
+  const dim3 scc_pot_grid(static_cast<unsigned int>(batch.batch_size),
+                          multi_block_factor(batch.total_shells, batch.batch_size, kWarpsPerBlock));
+  es2_scc_potential_preflight_kernel<<<scc_pot_grid, kThreadsPerBlock, 0, stream>>>(
       batch, cache, activity, mixed_shell_charges, workspace.shell_scratch, system_errors,
       plan_error);
   status = check_launch();
@@ -1234,10 +1379,10 @@ cudaError_t evaluate_gfn2_es2_scc_energy_cuda(
   if (status != cudaSuccess) {
     return status;
   }
-  es2_scc_energy_preflight_kernel<<<static_cast<unsigned int>(batch.batch_size), kThreadsPerBlock,
-                                    0, stream>>>(batch, cache, activity, raw_shell_charges,
-                                                 workspace.batch_scratch, system_errors,
-                                                 plan_error);
+  es2_scc_energy_preflight_kernel<<<static_cast<unsigned int>(batch.batch_size),
+                                    kEnergyThreadsPerBlock, 0, stream>>>(
+      batch, cache, activity, raw_shell_charges, workspace.batch_scratch, system_errors,
+      plan_error);
   status = check_launch();
   if (status != cudaSuccess) {
     return status;
