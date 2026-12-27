@@ -3152,8 +3152,7 @@ const double* CudaWb97mvGridResponse::private_becke_activity() const noexcept {
 const double* CudaWb97mvGridResponse::private_becke_energy() const noexcept {
   Layout plan;
   if (!ready_ || !options_.nuclear_response || shape_.spins != 1 || options_.includes_nonlocal() ||
-      options_.functional_code != semilocal_family_code(SemilocalFamily::R2scan) ||
-      !layout(shape_, options_, plan))
+      !options_.supports_wide_cartesian_grid() || !layout(shape_, options_, plan))
     return nullptr;
   return static_cast<const double*>(workspace_) + plan.base_partial + 5 * shape_.points;
 }

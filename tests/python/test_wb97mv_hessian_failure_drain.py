@@ -188,7 +188,7 @@ std::size_t panels{2};
 double *xc_relaxation{},*df_relaxation{};
 struct{void* handle(){return nullptr;}}xc_relaxation_blas;
 struct{struct Shape{std::size_t nao{2},naux{};};Shape shape()const{return {};}}grid_reference;
-struct{decltype(grid_reference) nuclear;}full_df;
+struct{decltype(grid_reference) nuclear; double* packed_relaxation{}; std::size_t packed_elements{};}full_df, range_df;
 struct{unsigned spins{1};}frame;
 struct{Primary* primary;void* correction{};}fock;Primary primary;
 struct{void collect_dense(const response::CudaCpksDenseReceipt&) {}}cpks_operator;

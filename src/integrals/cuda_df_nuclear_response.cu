@@ -2068,6 +2068,9 @@ cudaError_t CudaDfNuclearResponse::contract_fixed_weights(const double* directio
   const Range range{hvp, 3 * impl_->shape.atoms * sizeof(double)};
   return impl_->execute<true, true>(direction, {three_center, metric}, {&range, 1}, stream);
 }
+bool CudaDfNuclearResponse::supports_fixed_weights() const noexcept {
+  return impl_ && (impl_->schedule.layout.batch_sp || impl_->schedule.layout.batch_general);
+}
 const CudaDfNuclearWork& CudaDfNuclearResponse::work() const noexcept {
   static const CudaDfNuclearWork empty;
   return impl_ ? impl_->receipt : empty;
