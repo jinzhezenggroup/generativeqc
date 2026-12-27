@@ -212,20 +212,214 @@ __host__ __device__ inline constexpr unsigned canonical_materialized_component_s
   return (maximum + lanes - 1) / lanes;
 }
 
+/** Native real scalar matching the recurrence storage precision. */
+template <typename Scalar>
+using MaterializedReal =
+    std::conditional_t<std::is_same_v<Scalar, MixedPrecisionFloat>, float, double>;
+
+template <typename Scalar>
+__device__ __forceinline__ MaterializedReal<Scalar> materialized_raw(Scalar value) {
+  if constexpr (std::is_same_v<Scalar, MixedPrecisionFloat>)
+    return value.value;
+  else
+    return value;
+}
+
 /** One CTA-owned recurrence, bounded independently of primitive contraction
- * length. No primitive/AO quartet tensor or geometry-dependent global cache. */
+ * length. Uses 1D McMurchie-Davidson shift polynomials and radial moments
+ * instead of a 3D 4-simplex, reducing shared memory and per-component work
+ * from O(L^6) to O(L^2). */
 template <unsigned AngularOrder, typename Scalar = double>
 struct MaterializedDirectPairRecurrence {
   static_assert(AngularOrder <= kMaximumCoulombOrder);
   static constexpr unsigned pair_angular =
       AngularOrder < kMaximumAngularMomentum ? AngularOrder : kMaximumAngularMomentum;
   using Pair = ShellPairHermiteCoefficients<Scalar, pair_angular, pair_angular>;
+  using Real = MaterializedReal<Scalar>;
   Pair bra[3], ket[3];
-  CoulombAuxiliary<Scalar, AngularOrder> coulomb;
+  Real radial_moments[AngularOrder + 1];
+  Real shift_poly[3][AngularOrder + 1][AngularOrder + 1];
   PrimitivePairData first, second;
   double coefficients[4];
+  double quartet_prefactor;
 };
 static_assert(sizeof(MaterializedDirectPairRecurrence<12>) <= (48U << 10));
+
+/** Fill 1D Hermite shift-polynomial table S_m(delta, y) for m = 0..AngularOrder.
+ * Satisfies S_0 = 1, S_1 = delta * y, S_m = delta * y * S_{m-1} + (m-1) * y * S_{m-2},
+ * so R^{(0)}_{t,u,v} = sum_n B_n * [y^n](S_t(dx, y) * S_u(dy, y) * S_v(dz, y)). */
+template <unsigned AngularOrder, typename Real>
+__device__ inline void prepare_materialized_shift_poly(
+    Real delta, Real (&poly)[AngularOrder + 1][AngularOrder + 1]) {
+  poly[0][0] = Real(1);
+  if constexpr (AngularOrder >= 1U) {
+    poly[1][0] = Real(0);
+    poly[1][1] = delta;
+  }
+  for (unsigned m = 2U; m <= AngularOrder; ++m) {
+    const unsigned lo = (m + 1U) >> 1U;
+    const Real fm1 = static_cast<Real>(m - 1U);
+    for (unsigned k = 0U; k < lo; ++k) poly[m][k] = Real(0);
+    for (unsigned k = lo; k < m; ++k) {
+      poly[m][k] = delta * poly[m - 1U][k - 1U] + fm1 * poly[m - 2U][k - 1U];
+    }
+    poly[m][m] = delta * poly[m - 1U][m - 1U];
+  }
+}
+
+/** Seed scaled 1D radial moments B_n = (-2 * rho)^n * M_n(T) on lane 0. */
+template <unsigned AngularOrder, typename Scalar>
+__device__ inline void seed_materialized_radial_moments(
+    double rho, const Vec3<double>& first_center, const Vec3<double>& second_center,
+    generativeqc::integrals::CoulombRange range, double omega,
+    MaterializedReal<Scalar> (&radial_moments)[AngularOrder + 1],
+    double full_range_scale = 0.0) {
+  constexpr bool mixed = std::is_same_v<Scalar, MixedPrecisionFloat>;
+  if (range == generativeqc::integrals::CoulombRange::Full) {
+    if constexpr (mixed) {
+      const Vec3<Scalar> bra_center{first_center.x, first_center.y, first_center.z};
+      const Vec3<Scalar> ket_center{second_center.x, second_center.y, second_center.z};
+      const EvaluationReal<Scalar> rho_s{rho};
+      Scalar boys[AngularOrder + 1];
+      boys_values<AngularOrder>(rho_s * distance_squared(bra_center, ket_center), boys);
+      const float neg_2rho = -2.0F * rho_s.value;
+      float factor = 1.0F;
+      for (unsigned n = 0U; n <= AngularOrder; ++n) {
+        radial_moments[n] = factor * boys[n].value;
+        factor *= neg_2rho;
+      }
+    } else {
+      double boys[AngularOrder + 1];
+      boys_values<AngularOrder>(rho * distance_squared(first_center, second_center), boys);
+      const double neg_2rho = -2.0 * rho;
+      double factor = 1.0;
+      for (unsigned n = 0U; n <= AngularOrder; ++n) {
+        radial_moments[n] = factor * boys[n];
+        factor *= neg_2rho;
+      }
+    }
+    return;
+  }
+  double argument = 0.0;
+  if constexpr (mixed) {
+    const Vec3<Scalar> bra_center{first_center.x, first_center.y, first_center.z};
+    const Vec3<Scalar> ket_center{second_center.x, second_center.y, second_center.z};
+    argument = scalar_value(EvaluationReal<Scalar>{rho} * distance_squared(bra_center, ket_center));
+  } else {
+    argument = rho * distance_squared(first_center, second_center);
+  }
+  double moments[AngularOrder + 1];
+  bool ok = generativeqc::integrals::bounded_range_moments<AngularOrder>(
+      AngularOrder, argument, rho, range, omega, moments);
+  if (ok && full_range_scale != 0.0) {
+    if constexpr (mixed) {
+      ok = false;
+    } else if (range != generativeqc::integrals::CoulombRange::Long ||
+               !generativeqc::integrals::range_isfinite(full_range_scale)) {
+      ok = false;
+    } else {
+      double full_moments[AngularOrder + 1];
+      boys_values<AngularOrder>(argument, full_moments);
+      for (unsigned order = 0U; order <= AngularOrder; ++order)
+        moments[order] += full_range_scale * full_moments[order];
+    }
+  }
+  if (!ok) {
+    for (unsigned n = 0U; n <= AngularOrder; ++n)
+      radial_moments[n] = static_cast<MaterializedReal<Scalar>>(NAN);
+    return;
+  }
+  const double neg_2rho = -2.0 * rho;
+  double factor = 1.0;
+  for (unsigned n = 0U; n <= AngularOrder; ++n) {
+    radial_moments[n] = static_cast<MaterializedReal<Scalar>>(factor * moments[n]);
+    factor *= neg_2rho;
+  }
+}
+
+/** Convolve 1D bra and signed ket Hermite coefficients and project onto S_m(delta, y). */
+template <unsigned AngularOrder, typename Scalar, typename Pair>
+__device__ inline void build_materialized_axis_shift_poly(
+    unsigned la, unsigned lb, unsigned lc, unsigned ld,
+    const Pair& bra_pair, const Pair& ket_pair,
+    const MaterializedReal<Scalar> (&shift_poly)[AngularOrder + 1][AngularOrder + 1],
+    MaterializedReal<Scalar>* poly) {
+  using Real = MaterializedReal<Scalar>;
+  const unsigned bra_max = la + lb;
+  const unsigned ket_max = lc + ld;
+  const unsigned total = bra_max + ket_max;
+  if (total == 0U) {
+    poly[0] = materialized_raw(bra_pair.at(0U, 0U, 0U)) *
+              materialized_raw(ket_pair.at(0U, 0U, 0U));
+    return;
+  }
+  Real conv[AngularOrder + 1];
+  for (unsigned s = 0U; s <= total; ++s) conv[s] = Real(0);
+  for (unsigned t = 0U; t <= bra_max; ++t) {
+    const Real eb = materialized_raw(bra_pair.at(la, lb, t));
+    for (unsigned tau = 0U; tau <= ket_max; ++tau) {
+      const Real prod = eb * materialized_raw(ket_pair.at(lc, ld, tau));
+      conv[t + tau] = (tau & 1U) ? (conv[t + tau] - prod) : (conv[t + tau] + prod);
+    }
+  }
+  poly[0] = conv[0];
+  for (unsigned k = 1U; k <= total; ++k) poly[k] = Real(0);
+  for (unsigned s = 1U; s <= total; ++s) {
+    const Real cs = conv[s];
+    const unsigned lo = (s + 1U) >> 1U;
+    for (unsigned k = lo; k <= s; ++k) {
+      poly[k] += cs * shift_poly[s][k];
+    }
+  }
+}
+
+/** Contract one Cartesian quartet component in O(L^2) via three-stage 1D Hankel dot. */
+template <unsigned AngularOrder, typename Scalar>
+__device__ inline double contract_materialized_1d_coulomb(
+    std::uint32_t packed_angular,
+    const MaterializedDirectPairRecurrence<AngularOrder, Scalar>& shared) {
+  using Real = MaterializedReal<Scalar>;
+  const unsigned ax = packed_angular & 3U;
+  const unsigned ay = (packed_angular >> 2U) & 3U;
+  const unsigned az = (packed_angular >> 4U) & 3U;
+  const unsigned bx = (packed_angular >> 6U) & 3U;
+  const unsigned by = (packed_angular >> 8U) & 3U;
+  const unsigned bz = (packed_angular >> 10U) & 3U;
+  const unsigned cx = (packed_angular >> 12U) & 3U;
+  const unsigned cy = (packed_angular >> 14U) & 3U;
+  const unsigned cz = (packed_angular >> 16U) & 3U;
+  const unsigned dx = (packed_angular >> 18U) & 3U;
+  const unsigned dy = (packed_angular >> 20U) & 3U;
+  const unsigned dz = (packed_angular >> 22U) & 3U;
+  const unsigned lx = ax + bx + cx + dx;
+  const unsigned ly = ay + by + cy + dy;
+  const unsigned lz = az + bz + cz + dz;
+  const unsigned lxy = lx + ly;
+  Real poly[AngularOrder + 1];
+  Real hankel[AngularOrder + 1];
+  // Stage 1 (z): hankel[m] = sum_{k=0}^{lz} Pz[k] * B[m + k], m = 0..lx+ly.
+  build_materialized_axis_shift_poly<AngularOrder, Scalar>(
+      az, bz, cz, dz, shared.bra[2], shared.ket[2], shared.shift_poly[2], poly);
+  for (unsigned m = 0U; m <= lxy; ++m) {
+    Real acc = Real(0);
+    for (unsigned k = 0U; k <= lz; ++k) acc += poly[k] * shared.radial_moments[m + k];
+    hankel[m] = acc;
+  }
+  // Stage 2 (y): in-place ascending hankel[i] = sum_{j=0}^{ly} Py[j] * hankel[i + j].
+  build_materialized_axis_shift_poly<AngularOrder, Scalar>(
+      ay, by, cy, dy, shared.bra[1], shared.ket[1], shared.shift_poly[1], poly);
+  for (unsigned i = 0U; i <= lx; ++i) {
+    Real acc = Real(0);
+    for (unsigned j = 0U; j <= ly; ++j) acc += poly[j] * hankel[i + j];
+    hankel[i] = acc;
+  }
+  // Stage 3 (x): sum_{i=0}^{lx} Px[i] * hankel[i].
+  build_materialized_axis_shift_poly<AngularOrder, Scalar>(
+      ax, bx, cx, dx, shared.bra[0], shared.ket[0], shared.shift_poly[0], poly);
+  Real sum = Real(0);
+  for (unsigned i = 0U; i <= lx; ++i) sum += poly[i] * hankel[i];
+  return static_cast<double>(sum);
+}
 
 /** Borrow cached p/mu/P and retain the incumbent axis-Gaussian arithmetic.
  * The cache's combined weighted_coefficient is deliberately not divided to
@@ -394,6 +588,27 @@ __device__ inline void consume_materialized_direct_pair(
     }
   }
   if (!any_lane(any_admitted)) return;
+#if defined(__CUDACC__)
+  static_assert(kMaximumAngularMomentum <= 3U);
+  double slot_coeff[ComponentSlots]{};
+  std::uint32_t packed_ang[ComponentSlots]{};
+  for (unsigned slot = 0; slot < ComponentSlots; ++slot) {
+    if (!admitted[slot]) continue;
+    slot_coeff[slot] = batch.direct_ao_coefficients[ao_begin + i[slot]] *
+        batch.direct_ao_coefficients[ao_begin + j[slot]] *
+        batch.direct_ao_coefficients[ao_begin + k[slot]] *
+        batch.direct_ao_coefficients[ao_begin + l[slot]];
+    const Angular ai = direct_ao_angular(batch, ao_begin + i[slot]);
+    const Angular aj = direct_ao_angular(batch, ao_begin + j[slot]);
+    const Angular ak = direct_ao_angular(batch, ao_begin + k[slot]);
+    const Angular al = direct_ao_angular(batch, ao_begin + l[slot]);
+    packed_ang[slot] =
+        (ai.x & 3U) | ((ai.y & 3U) << 2U) | ((ai.z & 3U) << 4U) |
+        ((aj.x & 3U) << 6U) | ((aj.y & 3U) << 8U) | ((aj.z & 3U) << 10U) |
+        ((ak.x & 3U) << 12U) | ((ak.y & 3U) << 14U) | ((ak.z & 3U) << 16U) |
+        ((al.x & 3U) << 18U) | ((al.y & 3U) << 20U) | ((al.z & 3U) << 22U);
+  }
+#endif
   const auto first = atom_position<double>(batch, batch.shell_atoms[si], -1);
   const auto second = atom_position<double>(batch, batch.shell_atoms[sj], -1);
   const auto third = atom_position<double>(batch, batch.shell_atoms[sk], -1);
@@ -419,10 +634,19 @@ __device__ inline void consume_materialized_direct_pair(
     }
     sync_lanes();
     for (auto ket = ket_begin; ket < batch.shell_pair_primitive_offsets[second_pair + 1]; ++ket) {
-      // All three axes retire with the unchanged Coulomb publication barrier.
-      if (threadIdx.x < 3U)
+      // All three axes prepare ket Hermite tables and 1D shift polynomials in
+      // parallel, retiring together at one publication barrier.
+      if (threadIdx.x < 3U) {
         prepare_materialized_direct_pair(batch.shell_primitive_pairs[ket], lk, ll, third, fourth,
                                          shared.ket, threadIdx.x, threadIdx.x + 1U);
+#if defined(__CUDACC__)
+        using Real = MaterializedReal<Scalar>;
+        const Real delta =
+            static_cast<Real>(vec_axis(shared.first.product_center, threadIdx.x)) -
+            static_cast<Real>(vec_axis(batch.shell_primitive_pairs[ket].product_center, threadIdx.x));
+        prepare_materialized_shift_poly<AngularOrder>(delta, shared.shift_poly[threadIdx.x]);
+#endif
+      }
       if (threadIdx.x == 0) {
         shared.second = batch.shell_primitive_pairs[ket];
         const auto c = batch.shell_primitive_offsets[sk] + (ket - ket_begin) / nd;
@@ -430,30 +654,22 @@ __device__ inline void consume_materialized_direct_pair(
         shared.coefficients[2] = batch.primitive_coefficients[c];
         shared.coefficients[3] = batch.primitive_coefficients[d];
         const auto p = shared.first.exponent_sum, q = shared.second.exponent_sum;
+#if defined(__CUDACC__)
 #if defined(__CUDA_ARCH__)
-        if constexpr (mixed) {
-          const Vec3<Scalar> bra_center{shared.first.product_center.x,
-                                       shared.first.product_center.y,
-                                       shared.first.product_center.z};
-          const Vec3<Scalar> ket_center{shared.second.product_center.x,
-                                       shared.second.product_center.y,
-                                       shared.second.product_center.z};
-          if (range == generativeqc::integrals::CoulombRange::Full)
-            seed_coulomb_boys<AngularOrder>(EvaluationReal<Scalar>{p * q / (p + q)}, bra_center,
-                                            ket_center, shared.coulomb);
-          else
-            seed_range_coulomb_moments<AngularOrder>(p * q / (p + q), bra_center,
-                                                     ket_center, range, omega, shared.coulomb);
-        } else {
-          if (range == generativeqc::integrals::CoulombRange::Full)
-            seed_coulomb_boys<AngularOrder>(p * q / (p + q), shared.first.product_center,
-                                            shared.second.product_center, shared.coulomb);
-          else
-            seed_range_coulomb_moments<AngularOrder>(p * q / (p + q), shared.first.product_center,
-                                                     shared.second.product_center, range, omega,
-                                                     shared.coulomb,
-                                                     resident_only ? resident.full_range_scale : 0.0);
-        }
+        const double inv_sqrt_pq = rsqrt(p + q);
+#else
+        const double inv_sqrt_pq = 1.0 / sqrt(p + q);
+#endif
+        const double rho = (p * q) * (inv_sqrt_pq * inv_sqrt_pq);
+        const double prefactor = (34.986836655249725694 * inv_sqrt_pq) / (p * q);
+        const double raw_prefactor =
+            mixed ? static_cast<double>(static_cast<float>(prefactor)) : prefactor;
+        shared.quartet_prefactor = raw_prefactor *
+            (shared.coefficients[0] * shared.coefficients[1]) *
+            (shared.coefficients[2] * shared.coefficients[3]);
+        seed_materialized_radial_moments<AngularOrder, Scalar>(
+            rho, shared.first.product_center, shared.second.product_center, range, omega,
+            shared.radial_moments, resident_only ? resident.full_range_scale : 0.0);
 #else
         if constexpr (mixed) {
           // Cached geometry and Gaussian bases remain FP64. Only the shared
@@ -486,17 +702,13 @@ __device__ inline void consume_materialized_direct_pair(
         }
       }
       sync_lanes();
-#if defined(__CUDA_ARCH__)
-      {
-        const Vec3<Scalar> pc{
-            Scalar{shared.first.product_center.x} - Scalar{shared.second.product_center.x},
-            Scalar{shared.first.product_center.y} - Scalar{shared.second.product_center.y},
-            Scalar{shared.first.product_center.z} - Scalar{shared.second.product_center.z}};
-        finish_coulomb_recurrence_cooperative<AngularOrder, ComponentLanes>(pc, shared.coulomb);
-      }
-#endif
       for (unsigned slot = 0; slot < ComponentSlots; ++slot) {
         if (!admitted[slot]) continue;
+#if defined(__CUDACC__)
+        const double weight = slot_coeff[slot] * shared.quartet_prefactor;
+        value[slot] += weight * contract_materialized_1d_coulomb<AngularOrder, Scalar>(
+            packed_ang[slot], shared);
+#else
         const double coefficient = batch.direct_ao_coefficients[ao_begin + i[slot]] *
             batch.direct_ao_coefficients[ao_begin + j[slot]] *
             batch.direct_ao_coefficients[ao_begin + k[slot]] *
@@ -508,6 +720,7 @@ __device__ inline void consume_materialized_direct_pair(
             direct_ao_angular(batch, ao_begin + i[slot]), direct_ao_angular(batch, ao_begin + j[slot]),
             direct_ao_angular(batch, ao_begin + k[slot]), direct_ao_angular(batch, ao_begin + l[slot]),
             shared.bra, shared.ket, shared.coulomb));
+#endif
         if (work) atomicAdd(&work->component_contractions, 1ULL);
       }
       // Retire all readers before the next ket replaces the shared recurrence.
