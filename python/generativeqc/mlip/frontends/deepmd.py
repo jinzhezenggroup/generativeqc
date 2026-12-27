@@ -663,9 +663,7 @@ def trace_dpa4c_model(
 
         amplitude = tracer.multiply(amplitude, envelope_col)  # (E, C)
         raw_basis = desc.build_angular_basis(direction)
-        basis = (
-            tracer.multiply(raw_basis, mask_f) if mask_f is not None else raw_basis
-        )
+        basis = tracer.multiply(raw_basis, mask_f) if mask_f is not None else raw_basis
 
         # Exact DescrptDPA4C moment aggregation & invariant readout.
         moments, divisors = desc.aggregate_moments(
@@ -681,9 +679,7 @@ def trace_dpa4c_model(
         center_type_emb = tracer.take(center_type_tbl, atype_node, axis=0)
         if n_blocks > 1:
             assert src_idx is not None
-            mask_1d = (
-                tracer.reshape(mask_f, (e_tr,)) if mask_f is not None else None
-            )
+            mask_1d = tracer.reshape(mask_f, (e_tr,)) if mask_f is not None else None
             for att, b_env_raw in zip(
                 getattr(desc, "attentions", ()), block_envs_raw, strict=True
             ):
