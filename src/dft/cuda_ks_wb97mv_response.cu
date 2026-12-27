@@ -495,11 +495,74 @@ __global__ void symmetrize_inplace(double* panel, std::size_t nao) {
   }
 }
 
+/** Symmetrize every AO matrix slice of a whitened [naux, nao, nao] DF tensor in place.
+ * Whitening by V^{-1/2} can amplify ~1e-14 raw floating-point asymmetry by ~1/sqrt(eps_eig),
+ * breaking exact equality between AO-space W_p D W_p^T replay and MO-projected CPKS blocks. */
+__global__ void symmetrize_whitened_slices(double* panel, std::size_t nao, std::size_t naux) {
+  const std::size_t mat = nao * nao;
+  const std::size_t total = mat * naux;
+  for (std::size_t index = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x; index < total;
+       index += std::size_t{gridDim.x} * blockDim.x) {
+    const std::size_t aux = index / mat;
+    const std::size_t local = index % mat;
+    const std::size_t row = local / nao, col = local % nao;
+    if (row < col) {
+      const std::size_t transpose = aux * mat + col * nao + row;
+      const double avg = 0.5 * (panel[index] + panel[transpose]);
+      panel[index] = avg;
+      panel[transpose] = avg;
+    }
+  }
+}
+
 __global__ void gather_fitted_slice(const double* raw, double* slice, std::size_t pairs,
                                     std::size_t auxiliary, std::size_t naux) {
   for (std::size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < pairs;
        index += static_cast<std::size_t>(gridDim.x) * blockDim.x)
     slice[index] = raw[index * naux + auxiliary];
+}
+
+/** Accumulate Coulomb (coulomb_scale * G_{ai,bj}) and OV-swapped exchange
+ * (exchange_scale * G_{aj,bi}) from the symmetrized Gram matrix G = L_ov L_ov^T
+ * into the dense RKS CPKS operator matrix [rotations, rotations]. */
+__global__ void add_fitted_df_ov_kernel(const double* gram, double* matrix, std::size_t virtuals,
+                                        std::size_t rotations, double coulomb_scale,
+                                        double exchange_scale) {
+  const std::size_t total = rotations * rotations;
+  for (std::size_t index = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x; index < total;
+       index += std::size_t{gridDim.x} * blockDim.x) {
+    const std::size_t r1 = index % rotations;
+    const std::size_t r2 = index / rotations;
+    double value = 0.0;
+    if (coulomb_scale != 0.0)
+      value += coulomb_scale * (0.5 * (gram[index] + gram[r2 + rotations * r1]));
+    if (exchange_scale != 0.0) {
+      const std::size_t a = r1 % virtuals, i = r1 / virtuals;
+      const std::size_t b = r2 % virtuals, j = r2 / virtuals;
+      const std::size_t sw0 = (a + virtuals * j) + rotations * (b + virtuals * i);
+      const std::size_t sw1 = (b + virtuals * i) + rotations * (a + virtuals * j);
+      value += exchange_scale * (0.5 * (gram[sw0] + gram[sw1]));
+    }
+    matrix[index] += value;
+  }
+}
+
+/** Accumulate the VV-OO exchange term (scaled sum_p L_vv[a,b,p] L_oo[i,j,p])
+ * into the dense RKS CPKS operator matrix [rotations, rotations] with explicit symmetry. */
+__global__ void add_fitted_df_oovv_kernel(const double* oovv, double* matrix, std::size_t virtuals,
+                                          std::size_t occupied, std::size_t rotations) {
+  const std::size_t total = rotations * rotations;
+  const std::size_t vv = virtuals * virtuals;
+  for (std::size_t index = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x; index < total;
+       index += std::size_t{gridDim.x} * blockDim.x) {
+    const std::size_t r1 = index % rotations;
+    const std::size_t r2 = index / rotations;
+    const std::size_t a = r1 % virtuals, i = r1 / virtuals;
+    const std::size_t b = r2 % virtuals, j = r2 / virtuals;
+    const double v0 = oovv[(a + virtuals * b) + vv * (i + occupied * j)];
+    const double v1 = oovv[(b + virtuals * a) + vv * (j + occupied * i)];
+    matrix[index] += 0.5 * (v0 + v1);
+  }
 }
 
 /** Expand the packed AO triangle of each slice. On the first transform the
@@ -1427,6 +1490,9 @@ generativeqc_status CudaKsWb97mvResponse::prepare(methods::PreparedBatch& batch,
                 {owner->fitted_coulomb_blas.handle(), true, false, pairs, aux, aux, &one, raw, aux,
                  source.whitening, aux, &zero, output, pairs}) != CUBLAS_STATUS_SUCCESS)
           return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+        symmetrize_whitened_slices<<<maps::blocks(owner->matrix * source.naux), 128, 0,
+                                     lease.stream>>>(output, owner->shape.nao, source.naux);
+        if (cudaGetLastError() != cudaSuccess) return GENERATIVEQC_STATUS_INTERNAL_ERROR;
         return GENERATIVEQC_STATUS_SUCCESS;
       }
       check(maps::launch_whiten(extent, raw, source.whitening, output, owner->map_workspace,
@@ -1682,7 +1748,7 @@ cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::Cuda
   if (owner.transition_workspace || shape.spins != 1 || owner.source.spins != 1 ||
       shape.nao != owner.source.nao || (!complete && (shape.nao < 32 || shape.nao > 96)) ||
       !occupied || occupied >= shape.nao || points < 4096 || (axes != 4 && axes != 5) ||
-      (owner.fitted && axes != 5 && !complete) || owner.source.correction ||
+      (owner.fitted && axes != 5 && !complete) || (owner.source.correction && !complete) ||
       owner.expected.identity.model.nonlocal_grid)
     return cudaSuccess;
   const auto rotations = occupied * (shape.nao - occupied);
@@ -1703,13 +1769,41 @@ cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::Cuda
                            (2 * rows.order * rows.order + rows.order * occupied + tile_rotations) +
                        (rows.ao_transform ? rows.order * shape.nao : 0);
   } else if (complete) {
-    std::size_t half_elements{}, projected_elements{};
-    if (!runtime::checked_multiply(shape.nao, occupied, half_elements) ||
-        !runtime::checked_multiply(owner.fitted.naux, rotations, projected_elements) ||
-        !runtime::checked_add(owner.matrix, half_elements, coulomb_elements) ||
-        !runtime::checked_add(coulomb_elements, projected_elements, coulomb_elements) ||
-        !runtime::checked_add(coulomb_elements, projected_elements, coulomb_elements))
-      return cudaSuccess;
+    const bool primary_exchange = owner.source.primary->strategy().spec.exchange.present;
+    const bool need_whitened_ws = primary_exchange || owner.fitted_range;
+    const bool need_raw_coulomb_ws = !primary_exchange;
+    std::size_t raw_elements{}, whitened_elements{};
+    if (need_raw_coulomb_ws) {
+      std::size_t half_elements{}, projected_elements{};
+      if (!runtime::checked_multiply(shape.nao, occupied, half_elements) ||
+          !runtime::checked_multiply(owner.fitted.naux, rotations, projected_elements) ||
+          !runtime::checked_add(owner.matrix, half_elements, raw_elements) ||
+          !runtime::checked_add(raw_elements, projected_elements, raw_elements) ||
+          !runtime::checked_add(raw_elements, projected_elements, raw_elements))
+        return cudaSuccess;
+    }
+    if (need_whitened_ws) {
+      const auto virtuals = shape.nao - occupied;
+      const auto max_naux = std::max(primary_exchange ? owner.fitted.naux : 0,
+                                     owner.fitted_range ? owner.fitted_range.naux : 0);
+      const auto aux_tile = std::min<std::size_t>(max_naux, 32);
+      std::size_t rot_sq{}, oo{}, vv{}, l_oo{}, half_o{}, l_ov{}, stage1{}, half_v{}, l_vv{},
+          stage2{}, base{};
+      if (!runtime::checked_multiply(rotations, rotations, rot_sq) ||
+          !runtime::checked_multiply(occupied, occupied, oo) ||
+          !runtime::checked_multiply(virtuals, virtuals, vv) ||
+          !runtime::checked_multiply(max_naux, oo, l_oo) ||
+          !runtime::checked_multiply(max_naux, shape.nao * occupied, half_o) ||
+          !runtime::checked_multiply(max_naux, rotations, l_ov) ||
+          !runtime::checked_add(half_o, l_ov, stage1) ||
+          !runtime::checked_multiply(aux_tile, shape.nao * virtuals, half_v) ||
+          !runtime::checked_multiply(aux_tile, vv, l_vv) ||
+          !runtime::checked_add(half_v, l_vv, stage2) ||
+          !runtime::checked_add(rot_sq, l_oo, base) ||
+          !runtime::checked_add(base, std::max(stage1, stage2), whitened_elements))
+        return cudaSuccess;
+    }
+    coulomb_elements = std::max(raw_elements, whitened_elements);
   }
   std::size_t bytes{};
   if (!runtime::checked_multiply(
@@ -1744,13 +1838,31 @@ cudaError_t CudaKsWb97mvResponse::retain_transition_builder(const response::Cuda
 
 bool CudaKsWb97mvResponse::can_seed_fitted_operator(
     const response::CudaCpksShape& shape) const noexcept {
-  if (!impl_ || !impl_->ready || !impl_->options.grid.wide_cartesian_grid || !impl_->fitted ||
-      shape.spins != 1 || shape.nao != impl_->source.nao || shape.nao <= 96 || !shape.occupied[0] ||
-      shape.occupied[0] >= shape.nao || impl_->source.primary->strategy().spec.exchange.present ||
-      impl_->source.correction || impl_->expected.identity.model.nonlocal_correlation ||
+  if (!impl_ || !impl_->ready || !impl_->fitted || shape.spins != 1 ||
+      shape.nao != impl_->source.nao || !shape.occupied[0] || shape.occupied[0] >= shape.nao ||
+      impl_->expected.identity.model.nonlocal_correlation ||
+      impl_->expected.identity.model.nonlocal_grid ||
       !impl_->options.grid.supports_wide_cartesian_grid())
     return false;
+  const bool primary_exchange = impl_->source.primary->strategy().spec.exchange.present;
+  const bool range_df_exchange = impl_->source.correction && impl_->fitted_range;
+  const bool unsupported_correction = impl_->source.correction && !impl_->fitted_range;
+  if (unsupported_correction) return false;
+  const bool hybrid_fitted = primary_exchange || range_df_exchange;
+  if (hybrid_fitted) {
+    const auto occupied = shape.occupied[0];
+    const auto virtuals = shape.nao - occupied;
+    const auto int_max = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    const auto max_naux =
+        std::max(impl_->fitted.naux, impl_->fitted_range ? impl_->fitted_range.naux : 0);
+    if (!impl_->fitted_hybrid_blas || shape.nao < 32 || max_naux > int_max ||
+        occupied > int_max / occupied || virtuals > int_max / virtuals)
+      return false;
+  } else {
+    if (!impl_->options.grid.wide_cartesian_grid || shape.nao <= 96) return false;
+  }
   const auto points = impl_->reference.shape().points;
+  if (points < 4096) return false;
   // Estimate eligibility before fixed points are retained. The builder later
   // validates the actual cached axes and can refuse without publishing a seed.
   const auto code = impl_->options.grid.functional_code;
@@ -1759,9 +1871,10 @@ bool CudaKsWb97mvResponse::can_seed_fitted_operator(
                      cuda_split_hybrid_variational_domain(code) != 0)
                         ? 5
                         : 4;
+  const auto total_naux = impl_->fitted.naux + (impl_->fitted_range ? impl_->fitted_range.naux : 0);
   return projection_capacity::fitted_grid(shape.nao, shape.occupied[0], points, axes,
                                           complete_fitted_product_limit) &&
-         projection_capacity::fitted_coulomb(shape.nao, shape.occupied[0], impl_->fitted.naux,
+         projection_capacity::fitted_coulomb(shape.nao, shape.occupied[0], total_naux,
                                              fitted_coulomb_work_limit);
 }
 
@@ -2123,39 +2236,113 @@ cudaError_t CudaKsWb97mvResponse::seed_fitted_operator(void* context,
   auto& owner = *self.impl_;
   const auto nao = static_cast<int>(shape.nao), occupied = static_cast<int>(shape.occupied[0]);
   const auto virtuals = nao - occupied, rotations = occupied * virtuals;
-  const auto naux = static_cast<int>(owner.fitted.naux);
   const auto half_size = std::size_t(nao) * occupied;
-  auto* slice = static_cast<double*>(owner.transition_workspace);
-  auto* half = slice + owner.matrix;
-  auto* projected = half + half_size;
-  auto* whitened = projected + std::size_t(naux) * rotations;
   const auto* mo = reference.coefficients;
   const auto* virtual_coefficients = mo + half_size;
   constexpr double one = 1, zero = 0, four = 4;
   auto& blas = owner.transition_blas;
-  // The AO slice is symmetric. Project to [virtual,occupied] in column-major
-  // order, exactly the CPKS rotation flattening. RKS P=2CC^T contributes
-  // two mirrored legs, so the kernel in this basis is 4*(WT)^T*(WT).
-  for (int aux = 0; aux < naux; ++aux) {
-    gather_fitted_slice<<<maps::blocks(owner.matrix), 128, 0, stream>>>(owner.fitted_panel, slice,
-                                                                        owner.matrix, aux, naux);
-    if ((error = cudaGetLastError()) != cudaSuccess) break;
-    if (blas.product(false, false, nao, occupied, nao, &one, slice, nao, mo, nao, &zero, half,
-                     nao) != CUBLAS_STATUS_SUCCESS ||
-        blas.product(true, false, virtuals, occupied, nao, &one, virtual_coefficients, nao, half,
-                     nao, &zero, projected + std::size_t(aux) * rotations,
-                     virtuals) != CUBLAS_STATUS_SUCCESS) {
-      error = cudaErrorNotSupported;
-      break;
+  const bool primary_exchange = owner.source.primary->strategy().spec.exchange.present;
+  // Project a whitened [naux, nao, nao] DF tensor into the RKS OV CPKS operator.
+  // In RKS, CPKS supplies total induced density D = 2 (C_v X C_o^T + C_o X^T C_v^T)
+  // and spec.exchange.coefficient stores the signed RKS prefactor k_coeff = -c_x / 2,
+  // so Coulomb contributes +4 * L_ov L_ov^T and exchange contributes
+  // 2 * k_coeff * (L_ov_swap + L_vv L_oo^T) = -c_x * (L_ov_swap + L_vv L_oo^T).
+  const auto accumulate_whitened = [&](const double* whitened_pij, std::size_t naux_size,
+                                       bool add_coulomb, double k_coeff) -> cudaError_t {
+    const auto naux = static_cast<int>(naux_size);
+    const auto mat = static_cast<long long>(owner.matrix);
+    const auto occ_sq = std::size_t(occupied) * occupied;
+    const auto virt_sq = std::size_t(virtuals) * virtuals;
+    const auto rot_sq = std::size_t(rotations) * rotations;
+    auto* buf_g = static_cast<double*>(owner.transition_workspace);
+    auto* buf_l_oo = buf_g + rot_sq;
+    auto* buf_half_o = buf_l_oo + naux_size * occ_sq;
+    auto* buf_l_ov = buf_half_o + naux_size * half_size;
+    if (blas.product_strided(false, false, nao, occupied, nao, &one, whitened_pij, nao, mat, mo,
+                             nao, 0LL, &zero, buf_half_o, nao, static_cast<long long>(half_size),
+                             naux) != CUBLAS_STATUS_SUCCESS ||
+        blas.product_strided(true, false, virtuals, occupied, nao, &one, virtual_coefficients, nao,
+                             0LL, buf_half_o, nao, static_cast<long long>(half_size), &zero,
+                             buf_l_ov, virtuals, static_cast<long long>(rotations),
+                             naux) != CUBLAS_STATUS_SUCCESS ||
+        blas.product(false, true, rotations, rotations, naux, &one, buf_l_ov, rotations, buf_l_ov,
+                     rotations, &zero, buf_g, rotations) != CUBLAS_STATUS_SUCCESS)
+      return cudaErrorNotSupported;
+    add_fitted_df_ov_kernel<<<maps::blocks(rot_sq), 128, 0, stream>>>(
+        buf_g, matrix, static_cast<std::size_t>(virtuals), static_cast<std::size_t>(rotations),
+        add_coulomb ? 4.0 : 0.0, 2.0 * k_coeff);
+    if (const auto launch = cudaGetLastError(); launch != cudaSuccess) return launch;
+    if (k_coeff == 0.0) return cudaSuccess;
+    if (blas.product_strided(true, false, occupied, occupied, nao, &one, mo, nao, 0LL, buf_half_o,
+                             nao, static_cast<long long>(half_size), &zero, buf_l_oo, occupied,
+                             static_cast<long long>(occ_sq), naux) != CUBLAS_STATUS_SUCCESS)
+      return cudaErrorNotSupported;
+    const int aux_tile = std::min(naux, 32);
+    const auto half_v_stride = std::size_t(nao) * virtuals;
+    auto* buf_half_v = buf_l_oo + naux_size * occ_sq;
+    auto* buf_l_vv = buf_half_v + std::size_t(aux_tile) * half_v_stride;
+    const double two_k = 2.0 * k_coeff;
+    for (int a0 = 0; a0 < naux; a0 += aux_tile) {
+      const int ac = std::min(aux_tile, naux - a0);
+      const double beta = a0 == 0 ? 0.0 : 1.0;
+      if (blas.product_strided(
+              false, false, nao, virtuals, nao, &one, whitened_pij + std::size_t(a0) * owner.matrix,
+              nao, mat, virtual_coefficients, nao, 0LL, &zero, buf_half_v, nao,
+              static_cast<long long>(half_v_stride), ac) != CUBLAS_STATUS_SUCCESS ||
+          blas.product_strided(true, false, virtuals, virtuals, nao, &one, virtual_coefficients,
+                               nao, 0LL, buf_half_v, nao, static_cast<long long>(half_v_stride),
+                               &zero, buf_l_vv, virtuals, static_cast<long long>(virt_sq),
+                               ac) != CUBLAS_STATUS_SUCCESS ||
+          blas.product(false, true, static_cast<int>(virt_sq), static_cast<int>(occ_sq), ac, &two_k,
+                       buf_l_vv, static_cast<int>(virt_sq), buf_l_oo + std::size_t(a0) * occ_sq,
+                       static_cast<int>(occ_sq), &beta, buf_g,
+                       static_cast<int>(virt_sq)) != CUBLAS_STATUS_SUCCESS)
+        return cudaErrorNotSupported;
     }
+    add_fitted_df_oovv_kernel<<<maps::blocks(rot_sq), 128, 0, stream>>>(
+        buf_g, matrix, static_cast<std::size_t>(virtuals), static_cast<std::size_t>(occupied),
+        static_cast<std::size_t>(rotations));
+    return cudaGetLastError();
+  };
+  if (primary_exchange) {
+    // Primary fitted_panel is whitened in [naux, nao, nao] layout.
+    const double primary_k = owner.source.primary->strategy().spec.exchange.coefficient;
+    error = accumulate_whitened(owner.fitted_panel, owner.fitted.naux, true, primary_k);
+  } else {
+    // Primary fitted_panel is raw [nao*nao, naux]: project Coulomb via whitening.
+    const auto naux = static_cast<int>(owner.fitted.naux);
+    auto* slice = static_cast<double*>(owner.transition_workspace);
+    auto* half = slice + owner.matrix;
+    auto* projected = half + half_size;
+    auto* whitened = projected + std::size_t(naux) * rotations;
+    // The AO slice is symmetric. Project to [virtual,occupied] in column-major
+    // order, exactly the CPKS rotation flattening. RKS P=2CC^T contributes
+    // two mirrored legs, so the kernel in this basis is 4*(WT)^T*(WT).
+    for (int aux = 0; aux < naux; ++aux) {
+      gather_fitted_slice<<<maps::blocks(owner.matrix), 128, 0, stream>>>(owner.fitted_panel, slice,
+                                                                          owner.matrix, aux, naux);
+      if ((error = cudaGetLastError()) != cudaSuccess) break;
+      if (blas.product(false, false, nao, occupied, nao, &one, slice, nao, mo, nao, &zero, half,
+                       nao) != CUBLAS_STATUS_SUCCESS ||
+          blas.product(true, false, virtuals, occupied, nao, &one, virtual_coefficients, nao, half,
+                       nao, &zero, projected + std::size_t(aux) * rotations,
+                       virtuals) != CUBLAS_STATUS_SUCCESS) {
+        error = cudaErrorNotSupported;
+        break;
+      }
+    }
+    if (error == cudaSuccess &&
+        (blas.product(false, false, rotations, naux, naux, &one, projected, rotations,
+                      owner.fitted.whitening, naux, &zero, whitened,
+                      rotations) != CUBLAS_STATUS_SUCCESS ||
+         blas.product(false, true, rotations, rotations, naux, &four, whitened, rotations, whitened,
+                      rotations, &one, matrix, rotations) != CUBLAS_STATUS_SUCCESS))
+      error = cudaErrorNotSupported;
   }
-  if (error == cudaSuccess &&
-      (blas.product(false, false, rotations, naux, naux, &one, projected, rotations,
-                    owner.fitted.whitening, naux, &zero, whitened,
-                    rotations) != CUBLAS_STATUS_SUCCESS ||
-       blas.product(false, true, rotations, rotations, naux, &four, whitened, rotations, whitened,
-                    rotations, &one, matrix, rotations) != CUBLAS_STATUS_SUCCESS))
-    error = cudaErrorNotSupported;
+  if (error == cudaSuccess && owner.fitted_range) {
+    const double range_k = owner.source.correction->spec.exchange.coefficient;
+    error = accumulate_whitened(owner.range_whitened, owner.fitted_range.naux, false, range_k);
+  }
   const auto settled = cudaStreamSynchronize(stream);
   return settled != cudaSuccess ? settled : error;
 }

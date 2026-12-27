@@ -3652,7 +3652,10 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         }
       }
     }
-    if (owner->has_df) owner->retain_cpks_factor();
+    if (owner->has_df)
+      owner->retain_cpks_factor(
+          owner->induced.can_seed_fitted_operator(owner->cpks_reference.shape()) &&
+          owner->induced.has_transition_builder());
     if (owner->df_relaxation && owner->options.grid.wide_cartesian_grid &&
         owner->frame.spins == 1 && owner->panels <= INT_MAX && coordinates <= INT_MAX) {
       const auto naux = owner->full_df.nuclear.shape().naux;
