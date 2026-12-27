@@ -788,18 +788,21 @@ class ComputeEngine:
                         np.max(np.linalg.norm(trial_g.reshape(-1, 3), axis=1))
                     )
                     evaluations.append([trial_e, trial_max_f])
-                    if (
-                        trial_e <= energy + 1.0e-4 * alpha * slope
-                        or trial_max_f < max_force
+                    if trial_e <= energy + 1.0e-4 * alpha * slope or (
+                        trial_e <= energy and trial_max_f < max_force
                     ):
                         s = trial_x - x
                         y = trial_g - grad
                         sy = float(np.dot(s, y))
                         if sy > 1.0e-12:
                             rho = 1.0 / sy
-                            ident = np.eye(n_dim, dtype=np.float64)
-                            v = ident - rho * np.outer(s, y)
-                            inv_hess = v @ inv_hess @ v.T + rho * np.outer(s, s)
+                            # O(N^2) symmetric rank-2 BFGS update, algebraically
+                            # equivalent to (I - rho s y^T) H (I - rho y s^T) + rho s s^T.
+                            hy = inv_hess @ y
+                            yhy = float(np.dot(y, hy))
+                            inv_hess += (rho * (1.0 + rho * yhy)) * np.outer(
+                                s, s
+                            ) - rho * (np.outer(s, hy) + np.outer(hy, s))
                         x, energy, grad, last_result, max_force = (
                             trial_x,
                             trial_e,
@@ -1294,6 +1297,8 @@ class WebComputeHandler(BaseHTTPRequestHandler):
             RuntimeError,
             NotImplementedError,
             OSError,
+            MemoryError,
+            KeyError,
         ) as exc:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
