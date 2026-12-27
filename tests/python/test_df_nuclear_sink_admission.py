@@ -90,6 +90,9 @@ int cudaStreamDestroy(cudaStream_t) { return cudaSuccess; }
 int cudaMemcpy(void* dst, const void* src, std::size_t n, int) {
   std::memcpy(dst, src, n); return cudaSuccess;
 }
+int cudaMemcpyAsync(void* dst, const void* src, std::size_t n, int, cudaStream_t) {
+  std::memcpy(dst, src, n); return cudaSuccess;
+}
 int cudaMemsetAsync(void* dst, int value, std::size_t n, cudaStream_t) {
   std::memset(dst, value, n); return cudaSuccess;
 }
