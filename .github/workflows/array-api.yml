@@ -58,7 +58,7 @@ jobs:
           "pytest-json-report>=1.5" "tomli>=2" "typing-extensions>=4.0"
           "array-api-strict==2.6.1"
           "sccache>=0.16.0"
-          "generative-compiler"
+          "generative-compiler>=0.1.3,<0.1.6"
       # Native Array API / autodiff tests compile through privately owned JIT
       # sccache workers. Shared-daemon --show-stats can report zero requests
       # even when real JIT compilation ran, so verify the required executable
