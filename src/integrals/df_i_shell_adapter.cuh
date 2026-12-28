@@ -25,9 +25,9 @@
 #include "integrals/df_f12_cuda.hpp"
 #include "integrals/f12_geminal.hpp"
 #include "molecule/basis.hpp"
-#include "posthf/f12_profile.hpp"
 #include "runtime/cuda_device_scope.hpp"
 #include "runtime/cuda_resources.cuh"
+#include "runtime/f12_profile.hpp"
 
 namespace generativeqc::integrals {
 namespace {

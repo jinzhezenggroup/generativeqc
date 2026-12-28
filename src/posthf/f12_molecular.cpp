@@ -347,8 +347,12 @@ DfRhfResult run_closed_shell_df_rhf(const core::System& obs_system,
   scf::DfRhfStabilitySolveOptions scf_opts{};
   scf_opts.metric_relative_threshold = options.metric_relative_threshold;
   scf_opts.scf_energy_tolerance = options.scf_energy_tolerance;
+  // HF energy is stationary to first order in occupied-virtual rotations.
+  // The following correlation energies are not. Require the physical
+  // commutator at the existing tight floor for the default RHF reference,
+  // including energy-only displacements and warm starts.
   scf_opts.scf_orthonormal_commutator_tolerance =
-      std::min(1.0e-8, std::max(1.0e-11, options.scf_density_tolerance));
+      std::min(1.0e-9, std::max(1.0e-12, 0.01 * options.scf_density_tolerance));
   scf_opts.scf_max_iterations = options.scf_max_iterations;
   scf_opts.check_internal_stability = options.enforce_internal_stability;
   scf_opts.follow_instability = options.enforce_internal_stability;

@@ -114,6 +114,9 @@ macro(generativeqc_add_native_tests)
   generativeqc_native_test(generativeqc_saddle_api_tests tests/native/test_saddle_api.cpp)
   generativeqc_native_test(generativeqc_cli_molecular_system_tests
                        tests/native/test_cli_molecular_system.cpp)
+  generativeqc_native_test(generativeqc_rhf_external_bound_tests
+                       tools/rhf_external_bound/verify.cpp)
+  set_tests_properties(generativeqc_rhf_external_bound_tests PROPERTIES TIMEOUT 120)
   generativeqc_native_test(generativeqc_ks_mixed_warmup_tests
                        tests/native/test_ks_mixed_warmup.cpp NO_GENERATIVEQC)
   generativeqc_native_test(generativeqc_cuda_value_work_tests

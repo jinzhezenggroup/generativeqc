@@ -5,6 +5,9 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#ifndef __EMSCRIPTEN__
+#include <thread>
+#endif
 #include <utility>
 
 #include "core/finite_reductions.hpp"
@@ -274,78 +277,169 @@ double compute_whitening_residual(const std::vector<double>& w, const std::vecto
   // cancellation noise (~eps * cond(J)) and sub-ulp tolerances are resolved.
   std::vector<double> tmp_hi(n * n, 0.0);
   std::vector<double> tmp_lo(n * n, 0.0);
-  for (std::size_t i = 0; i < n; ++i) {
-    const double* wi = w.data() + i * n;
-    for (std::size_t k = 0; k < n; ++k) {
-      DoubleDouble acc{};
-      for (std::size_t m = 0; m < n; ++m) {
-        if (wi[m] != 0.0) {
-          dd_fma(acc, wi[m], sym[m * n + k]);
+  auto run_metric_parallel = [&](std::size_t items, auto&& fn) {
+#ifndef __EMSCRIPTEN__
+    const std::size_t hw = std::max<std::size_t>(1, std::thread::hardware_concurrency());
+    const std::size_t nt = (hw > 1 && items >= 32) ? std::min<std::size_t>({items, hw, 16}) : 1;
+    if (nt > 1) {
+      std::vector<std::thread> pool;
+      struct JoinOnExit {
+        std::vector<std::thread>& threads;
+        ~JoinOnExit() noexcept {
+          for (auto& th : threads) {
+            if (th.joinable()) th.join();
+          }
         }
-      }
-      tmp_hi[i * n + k] = acc.hi;
-      tmp_lo[i * n + k] = acc.lo;
+      } join_guard{pool};
+      pool.reserve(nt - 1);
+      for (std::size_t t = 1; t < nt; ++t) pool.emplace_back([&, t] { fn(t, nt); });
+      fn(0, nt);
+      return;
     }
-  }
-  double exact_max_err = 0.0;
-  for (std::size_t i = 0; i < n; ++i) {
-    const double* ti_hi = tmp_hi.data() + i * n;
-    const double* ti_lo = tmp_lo.data() + i * n;
-    for (std::size_t j = 0; j <= i; ++j) {
-      const double* wj = w.data() + j * n;
-      DoubleDouble acc{};
+#endif
+    fn(0, 1);
+  };
+
+  run_metric_parallel(n, [&](std::size_t tid, std::size_t active) {
+    for (std::size_t i = tid; i < n; i += active) {
+      const double* wi = w.data() + i * n;
       for (std::size_t k = 0; k < n; ++k) {
-        if (wj[k] != 0.0) {
-          dd_fma(acc, ti_hi[k], wj[k]);
-          dd_fma(acc, ti_lo[k], wj[k]);
+        DoubleDouble acc{};
+        for (std::size_t m = 0; m < n; ++m) {
+          if (wi[m] != 0.0) {
+            dd_fma(acc, wi[m], sym[m * n + k]);
+          }
         }
+        tmp_hi[i * n + k] = acc.hi;
+        tmp_lo[i * n + k] = acc.lo;
       }
-      if (i == j) {
-        dd_add(acc, -1.0);
-      }
-      const double diff = acc.hi + acc.lo;
-      if (!std::isfinite(diff)) return std::numeric_limits<double>::infinity();
-      exact_max_err = std::max(exact_max_err, std::abs(diff));
     }
-  }
+  });
+  std::vector<double> row_max(n, 0.0);
+  run_metric_parallel(n, [&](std::size_t tid, std::size_t active) {
+    for (std::size_t i = tid; i < n; i += active) {
+      const double* ti_hi = tmp_hi.data() + i * n;
+      const double* ti_lo = tmp_lo.data() + i * n;
+      double local_max = 0.0;
+      for (std::size_t j = 0; j <= i; ++j) {
+        const double* wj = w.data() + j * n;
+        DoubleDouble acc{};
+        for (std::size_t k = 0; k < n; ++k) {
+          if (wj[k] != 0.0) {
+            dd_fma(acc, ti_hi[k], wj[k]);
+            dd_fma(acc, ti_lo[k], wj[k]);
+          }
+        }
+        if (i == j) {
+          dd_add(acc, -1.0);
+        }
+        const double diff = acc.hi + acc.lo;
+        if (!std::isfinite(diff)) {
+          local_max = std::numeric_limits<double>::infinity();
+          break;
+        }
+        local_max = std::max(local_max, std::abs(diff));
+      }
+      row_max[i] = local_max;
+    }
+  });
+  double exact_max_err = 0.0;
+  for (double v : row_max) exact_max_err = std::max(exact_max_err, v);
   return exact_max_err;
+}
+
+inline void dd_sub_product(DoubleDouble& acc, DoubleDouble a, DoubleDouble b) noexcept {
+  dd_fma(acc, -a.hi, b.hi);
+  dd_add(acc, -(a.hi * b.lo + a.lo * b.hi));
+}
+
+inline DoubleDouble dd_quotient(DoubleDouble a, DoubleDouble b) noexcept {
+  const double q = a.hi / b.hi;
+  dd_fma(a, -q, b.hi);
+  return {q, (a.hi + (a.lo - q * b.lo)) / b.hi};
 }
 
 bool compute_inverse_cholesky_whitener(const std::vector<double>& sym, std::size_t n,
                                        std::vector<double>& w_out) {
-  std::vector<double> lower(n * n, 0.0);
+  // Rounding a pivot or an off-diagonal quotient to FP64 before its next
+  // use contaminates small Schur complements even with compensated dots.
+  // Keep the low words until the final public FP64 whitener is written.
+  std::vector<DoubleDouble> lower(n * n);
   for (std::size_t i = 0; i < n; ++i) {
     for (std::size_t j = 0; j <= i; ++j) {
       DoubleDouble acc{sym[i * n + j], 0.0};
       for (std::size_t k = 0; k < j; ++k) {
-        dd_fma(acc, -lower[i * n + k], lower[j * n + k]);
+        dd_sub_product(acc, lower[i * n + k], lower[j * n + k]);
       }
       const double sum = acc.hi + acc.lo;
       if (i == j) {
         if (!std::isfinite(sum) || sum <= 0.0) return false;
-        lower[i * n + i] = std::sqrt(sum);
+        const double root = std::sqrt(sum);
+        dd_fma(acc, -root, root);
+        lower[i * n + i] = {root, (acc.hi + acc.lo) / (2 * root)};
       } else {
-        const double v = sum / lower[j * n + j];
-        if (!std::isfinite(v)) return false;
+        const auto v = dd_quotient(acc, lower[j * n + j]);
+        if (!std::isfinite(v.hi) || !std::isfinite(v.lo)) return false;
         lower[i * n + j] = v;
       }
     }
   }
-  // Invert lower-triangular L to obtain W = L^{-1} satisfying W J W^T = I.
+  // Invert lower-triangular L column-by-column in parallel to obtain W = L^{-1}.
   w_out.assign(n * n, 0.0);
-  for (std::size_t j = 0; j < n; ++j) {
-    const double diag = lower[j * n + j];
-    if (!std::isfinite(diag) || diag <= 0.0) return false;
-    w_out[j * n + j] = 1.0 / diag;
-    for (std::size_t i = j + 1; i < n; ++i) {
-      DoubleDouble acc{};
-      for (std::size_t k = j; k < i; ++k) {
-        dd_fma(acc, -lower[i * n + k], w_out[k * n + j]);
+  std::vector<int> col_ok(n, 1);
+#ifndef __EMSCRIPTEN__
+  const std::size_t hw = std::max<std::size_t>(1, std::thread::hardware_concurrency());
+  const std::size_t nt = (hw > 1 && n >= 32) ? std::min<std::size_t>({n, hw, 16}) : 1;
+#else
+  const std::size_t nt = 1;
+#endif
+  std::vector<DoubleDouble> columns(nt * n);
+  auto invert_cols = [&](std::size_t tid, std::size_t active) {
+    DoubleDouble* column = columns.data() + tid * n;
+    for (std::size_t j = tid; j < n; j += active) {
+      const auto diag = lower[j * n + j];
+      if (!std::isfinite(diag.hi) || diag.hi <= 0.0) {
+        col_ok[j] = 0;
+        continue;
       }
-      const double v = (acc.hi + acc.lo) / lower[i * n + i];
-      if (!std::isfinite(v)) return false;
-      w_out[i * n + j] = v;
+      column[j] = dd_quotient({1.0, 0.0}, diag);
+      w_out[j * n + j] = column[j].hi + column[j].lo;
+      for (std::size_t i = j + 1; i < n; ++i) {
+        DoubleDouble acc{};
+        for (std::size_t k = j; k < i; ++k) {
+          dd_sub_product(acc, lower[i * n + k], column[k]);
+        }
+        column[i] = dd_quotient(acc, lower[i * n + i]);
+        const double v = column[i].hi + column[i].lo;
+        if (!std::isfinite(v)) {
+          col_ok[j] = 0;
+          break;
+        }
+        w_out[i * n + j] = v;
+      }
     }
+  };
+#ifndef __EMSCRIPTEN__
+  if (nt > 1) {
+    std::vector<std::thread> pool;
+    struct JoinOnExit {
+      std::vector<std::thread>& threads;
+      ~JoinOnExit() noexcept {
+        for (auto& th : threads) {
+          if (th.joinable()) th.join();
+        }
+      }
+    } join_guard{pool};
+    pool.reserve(nt - 1);
+    for (std::size_t t = 1; t < nt; ++t) pool.emplace_back([&, t] { invert_cols(t, nt); });
+    invert_cols(0, nt);
+  } else
+#endif
+  {
+    invert_cols(0, 1);
+  }
+  for (int ok : col_ok) {
+    if (!ok) return false;
   }
   return true;
 }
