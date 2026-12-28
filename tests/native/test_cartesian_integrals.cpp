@@ -158,6 +158,23 @@ generativeqc::scf::detail::DirectQuartetTaskLayout direct_task_layout(
 int main() {
   try {
     check_oracle_comparison_contract();
+    {
+      // The i-i primitive pair has p=2. The other nucleus puts t=28.5
+      // between the Boys switches for the value (12) and derivative (13).
+      generativeqc::core::System system;
+      system.basis_representation = generativeqc::core::kSphericalBasis;
+      system.atoms = {{6, {0.0, 0.0, 0.0}}, {6, {std::sqrt(28.5 / 2.0), 0.0, 0.0}}};
+      system.shells = {{0, 6, {{1.0, 1.0}}}, {1, 0, {{1.0, 1.0}}}};
+      std::string detail;
+      require(generativeqc::molecule::validate_and_normalize(system, detail, 6) ==
+                  GENERATIVEQC_STATUS_SUCCESS,
+              "i/s system normalization failed");
+      const auto e = generativeqc::integrals::build_integrals(system, false, false);
+      const auto ef = generativeqc::integrals::build_integrals(system, true, false);
+      require(e.nbf == 14 && ef.nbf == 14 && e.hcore.size() == 196 &&
+                  ef.hcore_derivative.size() == 6 * 196 && e.hcore == ef.hcore,
+              "requesting derivatives changed the Hcore values near a Boys switch");
+    }
     // The generated value-only ERI route must agree with the independent
     // dynamic recurrence for every entry, including normalized contractions,
     // asymmetric geometry, spherical projection, and the derivative fallback.
@@ -399,6 +416,8 @@ int main() {
       const generativeqc::core::System sdf = helium_hydrogen_sdf();
       const generativeqc::integrals::IntegralData production =
           generativeqc::integrals::build_integrals(sdf, true, false);
+      const auto values = generativeqc::integrals::build_integrals(sdf, false, false);
+      require(values.hcore == production.hcore, "s/d/f Hcore depends on the derivative flag");
       const auto [oracle_overlap, oracle_hcore] = raw_one_electron(sdf);
       require(production.overlap.size() == oracle_overlap.size() &&
                   production.hcore.size() == oracle_hcore.size(),

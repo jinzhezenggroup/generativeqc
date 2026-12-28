@@ -12,6 +12,7 @@
 #include "integrals/ecp_f12_catalog.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
+#include "runtime/cuda_resources.cuh"
 #include "runtime/resource_cuda.cuh"
 
 namespace generativeqc::integrals {
@@ -749,8 +750,25 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
     check_grid<<<(2 * stride + 127) / 128, 128, 0, stream>>>(coarse, output, size, stride, failed);
     check(cudaPeekAtLastError());
     int host_failed = 0;
+    runtime::CudaStreamDrainGuard failed_drain(stream, true);
     check(cudaMemcpyAsync(&host_failed, failed, sizeof(int), cudaMemcpyDeviceToHost, stream));
     check(cudaStreamSynchronize(stream));
+    failed_drain.disarm();
+    if (host_failed && is_qualified_small_core_mdf_ecp_system(system)) {
+      // Match CPU checked_ecp_integrals refined retry grid (320,64)/(448,88) for steep
+      // remote Br/I MDF ECP shells under the exact same convergence gate.
+      evaluate_grid(320U, 64U, coarse);
+      evaluate_grid(448U, 88U, output);
+      check(cudaMemsetAsync(failed, 0, sizeof(int), stream));
+      check_grid<<<(2 * stride + 127) / 128, 128, 0, stream>>>(coarse, output, size, stride,
+                                                               failed);
+      check(cudaPeekAtLastError());
+      host_failed = 0;
+      failed_drain.arm();
+      check(cudaMemcpyAsync(&host_failed, failed, sizeof(int), cudaMemcpyDeviceToHost, stream));
+      check(cudaStreamSynchronize(stream));
+      failed_drain.disarm();
+    }
     if (host_failed)
       throw std::runtime_error(
           "ECP quadrature convergence gate failed; input outside validated execution domain");

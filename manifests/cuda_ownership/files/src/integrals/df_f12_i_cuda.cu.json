@@ -1,0 +1,7 @@
+{
+  "path": "src/integrals/df_f12_i_cuda.cu",
+  "reason": "F12 fitted-Slater geminal l<=6 translation unit instantiating the runtime slab adapter over build-time generated_df_auxiliary_i_geminal_cuda.cuh.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "df_derivatives"
+}

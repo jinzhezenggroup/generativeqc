@@ -4938,6 +4938,595 @@ DensityFittingIntegralData transform_density_fitting_integrals(
   return transformed;
 }
 
+namespace {
+
+struct ShellTriple3cValScratch {
+  std::array<HermiteVal, 3> h_ab;
+  std::array<HermiteVal, 3> h_c;
+  CoulombAuxVal aux;
+  std::vector<double> g_val;
+};
+
+template <class FillRadialFn>
+void accumulate_shell_triple_3c_val(
+    const std::vector<AoView>& orbital_aos, const std::vector<AoView>& auxiliary_aos,
+    const CartesianShellSpan& span_i, const CartesianShellSpan& span_j,
+    const CartesianShellSpan& span_p, const std::array<double, 3>& center_i,
+    const std::array<double, 3>& center_j, const std::array<double, 3>& center_p,
+    const core::Shell& shell_i, const core::Shell& shell_j, const core::Shell& shell_p,
+    std::size_t nbf, std::size_t naux, FillRadialFn&& fill_radial, ShellTriple3cValScratch& scratch,
+    std::vector<double>& out_val) {
+  const unsigned la = span_i.angular_momentum;
+  const unsigned lb = span_j.angular_momentum;
+  const unsigned lc = span_p.angular_momentum;
+  const unsigned lab = la + lb;
+  const unsigned max_ang = lab + lc;
+  const unsigned dim_ab = lab + 1;
+  const std::size_t g_stride =
+      static_cast<std::size_t>(dim_ab) * static_cast<std::size_t>(dim_ab) * dim_ab;
+  const bool same_shell = (span_i.shell_index == span_j.shell_index);
+  if (scratch.g_val.size() < g_stride) scratch.g_val.resize(g_stride);
+
+  std::array<double, 32> radial{};
+  for (const core::Primitive& prim_i : shell_i.primitives) {
+    for (const core::Primitive& prim_j : shell_j.primitives) {
+      const double p_exp = prim_i.exponent + prim_j.exponent;
+      const double inv_p = 1.0 / p_exp;
+      const double px = (prim_i.exponent * center_i[0] + prim_j.exponent * center_j[0]) * inv_p;
+      const double py = (prim_i.exponent * center_i[1] + prim_j.exponent * center_j[1]) * inv_p;
+      const double pz = (prim_i.exponent * center_i[2] + prim_j.exponent * center_j[2]) * inv_p;
+      scratch.h_ab[0].fill(la, lb, px, center_i[0], center_j[0], prim_i.exponent, prim_j.exponent);
+      scratch.h_ab[1].fill(la, lb, py, center_i[1], center_j[1], prim_i.exponent, prim_j.exponent);
+      scratch.h_ab[2].fill(la, lb, pz, center_i[2], center_j[2], prim_i.exponent, prim_j.exponent);
+      const double cij = prim_i.coefficient * prim_j.coefficient;
+      const double pcx = px - center_p[0];
+      const double pcy = py - center_p[1];
+      const double pcz = pz - center_p[2];
+      const double pc2 = pcx * pcx + pcy * pcy + pcz * pcz;
+
+      for (const core::Primitive& prim_p : shell_p.primitives) {
+        const double q_exp = prim_p.exponent;
+        const double rho = p_exp * q_exp / (p_exp + q_exp);
+        const double prefactor =
+            2.0 * std::pow(std::numbers::pi, 2.5) / (p_exp * q_exp * std::sqrt(p_exp + q_exp));
+        const double prim_weight = prefactor * cij * prim_p.coefficient;
+        if (prim_weight == 0.0) continue;
+        scratch.h_c[0].fill(lc, 0, center_p[0], center_p[0], center_p[0], q_exp, 0.0);
+        scratch.h_c[1].fill(lc, 0, center_p[1], center_p[1], center_p[1], q_exp, 0.0);
+        scratch.h_c[2].fill(lc, 0, center_p[2], center_p[2], center_p[2], q_exp, 0.0);
+        fill_radial(max_ang, rho, rho * pc2, radial.data());
+        scratch.aux.fill(max_ang, rho, pcx, pcy, pcz, radial.data());
+
+        for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+          const std::size_t p_idx = span_p.ao_begin + lp;
+          const AoView& aux_ao = auxiliary_aos[p_idx];
+          const unsigned cx = aux_ao.angular[0], cy = aux_ao.angular[1], cz = aux_ao.angular[2];
+          const double w_p = prim_weight * aux_ao.component_normalization;
+
+          for (unsigned t = 0; t <= lab; ++t) {
+            for (unsigned u = 0; u + t <= lab; ++u) {
+              for (unsigned v = 0; v + u + t <= lab; ++v) {
+                double acc = 0.0;
+                for (unsigned tau = 0; tau <= cx; ++tau) {
+                  const double ex = scratch.h_c[0].at(cx, 0, tau);
+                  if (ex == 0.0) continue;
+                  for (unsigned nu = 0; nu <= cy; ++nu) {
+                    const double ey = ex * scratch.h_c[1].at(cy, 0, nu);
+                    if (ey == 0.0) continue;
+                    for (unsigned phi = 0; phi <= cz; ++phi) {
+                      const double ez = scratch.h_c[2].at(cz, 0, phi);
+                      if (ez == 0.0) continue;
+                      const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+                      acc += sign * ey * ez * scratch.aux.at(0, t + tau, u + nu, v + phi);
+                    }
+                  }
+                }
+                scratch.g_val[(static_cast<std::size_t>(t) * dim_ab + u) * dim_ab + v] = acc;
+              }
+            }
+          }
+          for (std::size_t li = 0; li < span_i.ao_count; ++li) {
+            const std::size_t i_idx = span_i.ao_begin + li;
+            const AoView& ao_i = orbital_aos[i_idx];
+            const unsigned ax = ao_i.angular[0], ay = ao_i.angular[1], az = ao_i.angular[2];
+            const double w_ip = w_p * ao_i.component_normalization;
+            const std::size_t lj_start = same_shell ? li : 0;
+            for (std::size_t lj = lj_start; lj < span_j.ao_count; ++lj) {
+              const std::size_t j_idx = span_j.ao_begin + lj;
+              const AoView& ao_j = orbital_aos[j_idx];
+              const unsigned bx = ao_j.angular[0], by = ao_j.angular[1], bz = ao_j.angular[2];
+              double sum = 0.0;
+              for (unsigned t = 0; t <= ax + bx; ++t) {
+                const double ex = scratch.h_ab[0].at(ax, bx, t);
+                if (ex == 0.0) continue;
+                for (unsigned u = 0; u <= ay + by; ++u) {
+                  const double ey = ex * scratch.h_ab[1].at(ay, by, u);
+                  if (ey == 0.0) continue;
+                  const double* g_row =
+                      scratch.g_val.data() + (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
+                  for (unsigned v = 0; v <= az + bz; ++v) {
+                    const double ez = scratch.h_ab[2].at(az, bz, v);
+                    if (ez != 0.0) sum += ey * ez * g_row[v];
+                  }
+                }
+              }
+              const double contrib = w_ip * ao_j.component_normalization * sum;
+              out_val[three_center_index(i_idx, j_idx, p_idx, nbf, naux)] += contrib;
+              if (i_idx != j_idx) {
+                out_val[three_center_index(j_idx, i_idx, p_idx, nbf, naux)] += contrib;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Pure-double Helgaker-Jorgensen-Olsen analytic nuclear derivative contraction for
+// weighted 2-center (p|q) and 3-center (ab|c) DF integrals (exact to machine precision,
+// zero Jet allocations, and O(L^3) inner loop hoisted outside prim_p).
+template <class FillRadialFn>
+std::vector<double> contract_weighted_df_deriv_helgaker(
+    const core::System& orbital_system, const core::System& auxiliary_system,
+    std::span<const double> metric_weights, std::span<const double> three_center_weights,
+    FillRadialFn&& fill_radial) {
+  const std::size_t ncoord = checked_product(orbital_system.atoms.size(), std::size_t{3});
+  std::vector<double> result(ncoord, 0.0);
+  if (metric_weights.empty() && three_center_weights.empty()) return result;
+
+  const std::vector<GlobalAoExpansion> public_aos = public_ao_expansions(orbital_system);
+  const std::vector<GlobalAoExpansion> public_auxiliary_aos =
+      public_ao_expansions(auxiliary_system);
+  const std::vector<AoView> orbital_aos = expand_cartesian_aos(orbital_system);
+  const std::vector<AoView> auxiliary_aos = expand_cartesian_aos(auxiliary_system);
+  const std::size_t cartesian_nbf = orbital_aos.size();
+  const std::size_t cartesian_naux = auxiliary_aos.size();
+  const auto aux_spans = group_cartesian_shells(auxiliary_system);
+
+  // 1. Weighted 2-center metric derivative (p|q) via shell-pair parallelism.
+  const bool has_metric_w =
+      !metric_weights.empty() &&
+      std::any_of(metric_weights.begin(), metric_weights.end(), [](double x) { return x != 0.0; });
+  if (has_metric_w) {
+    const std::vector<double> cart_mw =
+        pullback_matrix_weights(metric_weights, cartesian_naux, public_auxiliary_aos);
+    std::vector<std::pair<std::size_t, std::size_t>> m_shell_pairs;
+    for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+      for (std::size_t sq = sp; sq < aux_spans.size(); ++sq) {
+        if (auxiliary_system.shells[sp].atom_index == auxiliary_system.shells[sq].atom_index) {
+          continue;
+        }
+        bool nz = false;
+        const auto& bp = aux_spans[sp];
+        const auto& bq = aux_spans[sq];
+        for (std::size_t lp = 0; lp < bp.ao_count && !nz; ++lp) {
+          const std::size_t p = bp.ao_begin + lp;
+          for (std::size_t lq = 0; lq < bq.ao_count; ++lq) {
+            const std::size_t q = bq.ao_begin + lq;
+            if (cart_mw[matrix_index(p, q, cartesian_naux)] +
+                    cart_mw[matrix_index(q, p, cartesian_naux)] !=
+                0.0) {
+              nz = true;
+              break;
+            }
+          }
+        }
+        if (nz) m_shell_pairs.emplace_back(sp, sq);
+      }
+    }
+    const unsigned nthreads = df_host_worker_count(m_shell_pairs.size());
+    std::vector<std::vector<double>> partials(nthreads, std::vector<double>(ncoord, 0.0));
+    run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
+      auto& local = partials[tid];
+      HermiteVal hp, hq;
+      CoulombAuxVal aux;
+      std::array<double, 32> radial{};
+      for (std::size_t idx = tid; idx < m_shell_pairs.size(); idx += active) {
+        const auto [sp, sq] = m_shell_pairs[idx];
+        const auto& span_p = aux_spans[sp];
+        const auto& span_q = aux_spans[sq];
+        const core::Shell& shell_p = auxiliary_system.shells[sp];
+        const core::Shell& shell_q = auxiliary_system.shells[sq];
+        const std::size_t atom_a = shell_p.atom_index;
+        const std::size_t atom_b = shell_q.atom_index;
+        const auto& ca = auxiliary_system.atoms[atom_a].position;
+        const auto& cb = auxiliary_system.atoms[atom_b].position;
+        const double abx = ca[0] - cb[0], aby = ca[1] - cb[1], abz = ca[2] - cb[2];
+        const double ab2 = abx * abx + aby * aby + abz * abz;
+        const unsigned lp_ang = span_p.angular_momentum;
+        const unsigned lq_ang = span_q.angular_momentum;
+        const unsigned max_ang = lp_ang + 1 + lq_ang;
+        double gx = 0.0, gy = 0.0, gz = 0.0;
+        for (const core::Primitive& prim_p : shell_p.primitives) {
+          const double ap = prim_p.exponent;
+          hp.fill(lp_ang + 1, 0, 0.0, 0.0, 0.0, ap, 0.0);
+          for (const core::Primitive& prim_q : shell_q.primitives) {
+            const double aq = prim_q.exponent;
+            hq.fill(lq_ang, 0, 0.0, 0.0, 0.0, aq, 0.0);
+            const double rho = ap * aq / (ap + aq);
+            const double pref = 2.0 * std::pow(std::numbers::pi, 2.5) /
+                                (ap * aq * std::sqrt(ap + aq)) * prim_p.coefficient *
+                                prim_q.coefficient;
+            if (pref == 0.0) continue;
+            fill_radial(max_ang, rho, rho * ab2, radial.data());
+            aux.fill(max_ang, rho, abx, aby, abz, radial.data());
+            for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+              const std::size_t p = span_p.ao_begin + lp;
+              const AoView& ao_p = auxiliary_aos[p];
+              const unsigned px = ao_p.angular[0], py = ao_p.angular[1], pz = ao_p.angular[2];
+              for (std::size_t lq = 0; lq < span_q.ao_count; ++lq) {
+                const std::size_t q = span_q.ao_begin + lq;
+                const double ext = cart_mw[matrix_index(p, q, cartesian_naux)] +
+                                   cart_mw[matrix_index(q, p, cartesian_naux)];
+                if (ext == 0.0) continue;
+                const AoView& ao_q = auxiliary_aos[q];
+                const unsigned qx = ao_q.angular[0], qy = ao_q.angular[1], qz = ao_q.angular[2];
+                const double w =
+                    ext * pref * ao_p.component_normalization * ao_q.component_normalization;
+                double dx = 0.0, dy = 0.0, dz = 0.0;
+                for (unsigned t = 0; t <= px + 1; ++t) {
+                  const double ex0 = (t <= px) ? hp.at(px, 0, t) : 0.0;
+                  const double dex =
+                      2.0 * ap * hp.at(px + 1, 0, t) -
+                      ((px > 0 && t < px) ? static_cast<double>(px) * hp.at(px - 1, 0, t) : 0.0);
+                  if (ex0 == 0.0 && dex == 0.0) continue;
+                  for (unsigned u = 0; u <= py + 1; ++u) {
+                    const double ey0 = (u <= py) ? hp.at(py, 0, u) : 0.0;
+                    const double dey =
+                        2.0 * ap * hp.at(py + 1, 0, u) -
+                        ((py > 0 && u < py) ? static_cast<double>(py) * hp.at(py - 1, 0, u) : 0.0);
+                    if (ey0 == 0.0 && dey == 0.0) continue;
+                    for (unsigned v = 0; v <= pz + 1; ++v) {
+                      const double ez0 = (v <= pz) ? hp.at(pz, 0, v) : 0.0;
+                      const double dez =
+                          2.0 * ap * hp.at(pz + 1, 0, v) -
+                          ((pz > 0 && v < pz) ? static_cast<double>(pz) * hp.at(pz - 1, 0, v)
+                                              : 0.0);
+                      const double cx_v = dex * ey0 * ez0;
+                      const double cy_v = ex0 * dey * ez0;
+                      const double cz_v = ex0 * ey0 * dez;
+                      if (cx_v == 0.0 && cy_v == 0.0 && cz_v == 0.0) continue;
+                      double gsum = 0.0;
+                      for (unsigned tau = 0; tau <= qx; ++tau) {
+                        const double fx = hq.at(qx, 0, tau);
+                        if (fx == 0.0) continue;
+                        for (unsigned nu = 0; nu <= qy; ++nu) {
+                          const double fxy = fx * hq.at(qy, 0, nu);
+                          if (fxy == 0.0) continue;
+                          for (unsigned phi = 0; phi <= qz; ++phi) {
+                            const double fz = hq.at(qz, 0, phi);
+                            if (fz == 0.0) continue;
+                            const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+                            gsum += sign * fxy * fz * aux.at(0, t + tau, u + nu, v + phi);
+                          }
+                        }
+                      }
+                      dx += cx_v * gsum;
+                      dy += cy_v * gsum;
+                      dz += cz_v * gsum;
+                    }
+                  }
+                }
+                gx += w * dx;
+                gy += w * dy;
+                gz += w * dz;
+              }
+            }
+          }
+        }
+        local[3 * atom_a + 0] += gx;
+        local[3 * atom_a + 1] += gy;
+        local[3 * atom_a + 2] += gz;
+        local[3 * atom_b + 0] -= gx;
+        local[3 * atom_b + 1] -= gy;
+        local[3 * atom_b + 2] -= gz;
+      }
+    });
+    for (const auto& part : partials) {
+      for (std::size_t c = 0; c < ncoord; ++c) result[c] += part[c];
+    }
+  }
+
+  // 2. Weighted 3-center derivative (ab|c) with precontracted Helgaker Hermite weights.
+  const bool has_3c_w = !three_center_weights.empty() &&
+                        std::any_of(three_center_weights.begin(), three_center_weights.end(),
+                                    [](double x) { return x != 0.0; });
+  if (has_3c_w) {
+    const std::vector<double> cart_3cw = pullback_three_center_weights(
+        three_center_weights, cartesian_nbf, cartesian_naux, public_aos, public_auxiliary_aos);
+    const auto orb_spans = group_cartesian_shells(orbital_system);
+    std::vector<std::pair<std::size_t, std::size_t>> shell_pairs;
+    shell_pairs.reserve(orb_spans.size() * (orb_spans.size() + 1) / 2);
+    for (std::size_t si = 0; si < orb_spans.size(); ++si) {
+      for (std::size_t sj = si; sj < orb_spans.size(); ++sj) shell_pairs.emplace_back(si, sj);
+    }
+    const unsigned nthreads = df_host_worker_count(shell_pairs.size());
+    std::vector<std::vector<double>> partials(nthreads, std::vector<double>(ncoord, 0.0));
+    run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
+      auto& local = partials[tid];
+      std::array<HermiteVal, 3> h_ab;
+      HermiteVal h_c;
+      CoulombAuxVal aux;
+      // 6 precontracted Hermite derivative weight arrays [6][span_p.ao_count * g_stride]
+      std::vector<double> d_weights;
+      std::vector<std::uint8_t> lp_nonzero;
+      std::array<double, 32> radial{};
+
+      for (std::size_t idx = tid; idx < shell_pairs.size(); idx += active) {
+        const auto [si, sj] = shell_pairs[idx];
+        const auto& span_i = orb_spans[si];
+        const auto& span_j = orb_spans[sj];
+        const core::Shell& shell_i = orbital_system.shells[si];
+        const core::Shell& shell_j = orbital_system.shells[sj];
+        const std::size_t atom_a = shell_i.atom_index;
+        const std::size_t atom_b = shell_j.atom_index;
+        const auto& ca = orbital_system.atoms[atom_a].position;
+        const auto& cb = orbital_system.atoms[atom_b].position;
+        const unsigned la = span_i.angular_momentum;
+        const unsigned lb = span_j.angular_momentum;
+        const unsigned lab1 = la + lb + 1;
+        const unsigned dim_ab1 = lab1 + 1;
+        const std::size_t g_stride =
+            static_cast<std::size_t>(dim_ab1) * static_cast<std::size_t>(dim_ab1) * dim_ab1;
+        const bool same_shell = (si == sj);
+
+        for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+          const auto& span_p = aux_spans[sp];
+          const core::Shell& shell_p = auxiliary_system.shells[sp];
+          const std::size_t atom_c = shell_p.atom_index;
+          if (atom_a == atom_b && atom_b == atom_c) continue;
+
+          lp_nonzero.assign(span_p.ao_count, 0);
+          bool any_nz = false;
+          for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+            const std::size_t p = span_p.ao_begin + lp;
+            for (std::size_t li = 0; li < span_i.ao_count; ++li) {
+              const std::size_t i = span_i.ao_begin + li;
+              for (std::size_t lj = same_shell ? li : 0; lj < span_j.ao_count; ++lj) {
+                const std::size_t j = span_j.ao_begin + lj;
+                const double ext =
+                    (i == j)
+                        ? cart_3cw[three_center_index(i, j, p, cartesian_nbf, cartesian_naux)]
+                        : (cart_3cw[three_center_index(i, j, p, cartesian_nbf, cartesian_naux)] +
+                           cart_3cw[three_center_index(j, i, p, cartesian_nbf, cartesian_naux)]);
+                if (ext != 0.0) {
+                  lp_nonzero[lp] = 1;
+                  any_nz = true;
+                  break;
+                }
+              }
+              if (lp_nonzero[lp]) break;
+            }
+          }
+          if (!any_nz) continue;
+
+          const auto& cc = auxiliary_system.atoms[atom_c].position;
+          const unsigned lc = span_p.angular_momentum;
+          const unsigned max_ang = lab1 + lc;
+          const std::size_t dw_stride = span_p.ao_count * g_stride;
+          if (d_weights.size() < 6 * dw_stride) d_weights.resize(6 * dw_stride);
+
+          double ga[3] = {0.0, 0.0, 0.0};
+          double gb[3] = {0.0, 0.0, 0.0};
+
+          for (const core::Primitive& prim_i : shell_i.primitives) {
+            const double ai = prim_i.exponent;
+            for (const core::Primitive& prim_j : shell_j.primitives) {
+              const double aj = prim_j.exponent;
+              const double p_exp = ai + aj;
+              const double inv_p = 1.0 / p_exp;
+              const double px = (ai * ca[0] + aj * cb[0]) * inv_p;
+              const double py = (ai * ca[1] + aj * cb[1]) * inv_p;
+              const double pz = (ai * ca[2] + aj * cb[2]) * inv_p;
+              h_ab[0].fill(la + 1, lb + 1, px, ca[0], cb[0], ai, aj);
+              h_ab[1].fill(la + 1, lb + 1, py, ca[1], cb[1], ai, aj);
+              h_ab[2].fill(la + 1, lb + 1, pz, ca[2], cb[2], ai, aj);
+              const double cij = prim_i.coefficient * prim_j.coefficient;
+              if (cij == 0.0) continue;
+
+              // Precontract the 6 Helgaker Hermite derivative tables ONCE outside prim_p.
+              std::fill_n(d_weights.data(), 6 * dw_stride, 0.0);
+              for (std::size_t li = 0; li < span_i.ao_count; ++li) {
+                const std::size_t i = span_i.ao_begin + li;
+                const AoView& ao_i = orbital_aos[i];
+                const unsigned ax = ao_i.angular[0], ay = ao_i.angular[1], az = ao_i.angular[2];
+                for (std::size_t lj = same_shell ? li : 0; lj < span_j.ao_count; ++lj) {
+                  const std::size_t j = span_j.ao_begin + lj;
+                  const AoView& ao_j = orbital_aos[j];
+                  const unsigned bx = ao_j.angular[0], by = ao_j.angular[1], bz = ao_j.angular[2];
+                  const double w_ij =
+                      cij * ao_i.component_normalization * ao_j.component_normalization;
+                  bool pair_nz = false;
+                  for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+                    if (!lp_nonzero[lp]) continue;
+                    const std::size_t p = span_p.ao_begin + lp;
+                    const double ext =
+                        (i == j)
+                            ? cart_3cw[three_center_index(i, j, p, cartesian_nbf, cartesian_naux)]
+                            : (cart_3cw[three_center_index(i, j, p, cartesian_nbf,
+                                                           cartesian_naux)] +
+                               cart_3cw[three_center_index(j, i, p, cartesian_nbf,
+                                                           cartesian_naux)]);
+                    if (ext != 0.0) {
+                      pair_nz = true;
+                      break;
+                    }
+                  }
+                  if (!pair_nz) continue;
+
+                  // Precompute 1D value & Helgaker derivatives for this (li, lj) pair.
+                  double ex0[24], dex_a[24], dex_b[24];
+                  double ey0[24], dey_a[24], dey_b[24];
+                  double ez0[24], dez_a[24], dez_b[24];
+                  const unsigned tx_m = ax + bx + 1;
+                  const unsigned ty_m = ay + by + 1;
+                  const unsigned tz_m = az + bz + 1;
+                  for (unsigned t = 0; t <= tx_m; ++t) {
+                    ex0[t] = (t <= ax + bx) ? h_ab[0].at(ax, bx, t) : 0.0;
+                    dex_a[t] = 2.0 * ai * h_ab[0].at(ax + 1, bx, t) -
+                               ((ax > 0 && t < ax + bx)
+                                    ? static_cast<double>(ax) * h_ab[0].at(ax - 1, bx, t)
+                                    : 0.0);
+                    dex_b[t] = 2.0 * aj * h_ab[0].at(ax, bx + 1, t) -
+                               ((bx > 0 && t < ax + bx)
+                                    ? static_cast<double>(bx) * h_ab[0].at(ax, bx - 1, t)
+                                    : 0.0);
+                  }
+                  for (unsigned u = 0; u <= ty_m; ++u) {
+                    ey0[u] = (u <= ay + by) ? h_ab[1].at(ay, by, u) : 0.0;
+                    dey_a[u] = 2.0 * ai * h_ab[1].at(ay + 1, by, u) -
+                               ((ay > 0 && u < ay + by)
+                                    ? static_cast<double>(ay) * h_ab[1].at(ay - 1, by, u)
+                                    : 0.0);
+                    dey_b[u] = 2.0 * aj * h_ab[1].at(ay, by + 1, u) -
+                               ((by > 0 && u < ay + by)
+                                    ? static_cast<double>(by) * h_ab[1].at(ay, by - 1, u)
+                                    : 0.0);
+                  }
+                  for (unsigned v = 0; v <= tz_m; ++v) {
+                    ez0[v] = (v <= az + bz) ? h_ab[2].at(az, bz, v) : 0.0;
+                    dez_a[v] = 2.0 * ai * h_ab[2].at(az + 1, bz, v) -
+                               ((az > 0 && v < az + bz)
+                                    ? static_cast<double>(az) * h_ab[2].at(az - 1, bz, v)
+                                    : 0.0);
+                    dez_b[v] = 2.0 * aj * h_ab[2].at(az, bz + 1, v) -
+                               ((bz > 0 && v < az + bz)
+                                    ? static_cast<double>(bz) * h_ab[2].at(az, bz - 1, v)
+                                    : 0.0);
+                  }
+
+                  for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+                    if (!lp_nonzero[lp]) continue;
+                    const std::size_t p = span_p.ao_begin + lp;
+                    const double ext =
+                        (i == j)
+                            ? cart_3cw[three_center_index(i, j, p, cartesian_nbf, cartesian_naux)]
+                            : (cart_3cw[three_center_index(i, j, p, cartesian_nbf,
+                                                           cartesian_naux)] +
+                               cart_3cw[three_center_index(j, i, p, cartesian_nbf,
+                                                           cartesian_naux)]);
+                    if (ext == 0.0) continue;
+                    const double w_tot = ext * w_ij * auxiliary_aos[p].component_normalization;
+                    const std::size_t base_lp = lp * g_stride;
+                    double* d0 = d_weights.data() + 0 * dw_stride + base_lp;
+                    double* d1 = d_weights.data() + 1 * dw_stride + base_lp;
+                    double* d2 = d_weights.data() + 2 * dw_stride + base_lp;
+                    double* d3 = d_weights.data() + 3 * dw_stride + base_lp;
+                    double* d4 = d_weights.data() + 4 * dw_stride + base_lp;
+                    double* d5 = d_weights.data() + 5 * dw_stride + base_lp;
+
+                    for (unsigned t = 0; t <= tx_m; ++t) {
+                      for (unsigned u = 0; u <= ty_m && t + u <= lab1; ++u) {
+                        const std::size_t tu =
+                            (static_cast<std::size_t>(t) * dim_ab1 + u) * dim_ab1;
+                        const double w_dxa_y0 = w_tot * dex_a[t] * ey0[u];
+                        const double w_dxb_y0 = w_tot * dex_b[t] * ey0[u];
+                        const double w_x0_dya = w_tot * ex0[t] * dey_a[u];
+                        const double w_x0_dyb = w_tot * ex0[t] * dey_b[u];
+                        const double w_x0_y0 = w_tot * ex0[t] * ey0[u];
+                        const unsigned v_lim = std::min(tz_m, lab1 - t - u);
+                        for (unsigned v = 0; v <= v_lim; ++v) {
+                          const std::size_t gi = tu + v;
+                          d0[gi] += w_dxa_y0 * ez0[v];
+                          d1[gi] += w_x0_dya * ez0[v];
+                          d2[gi] += w_x0_y0 * dez_a[v];
+                          d3[gi] += w_dxb_y0 * ez0[v];
+                          d4[gi] += w_x0_dyb * ez0[v];
+                          d5[gi] += w_x0_y0 * dez_b[v];
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+
+              const double pcx = px - cc[0], pcy = py - cc[1], pcz = pz - cc[2];
+              const double pc2 = pcx * pcx + pcy * pcy + pcz * pcz;
+              for (const core::Primitive& prim_p : shell_p.primitives) {
+                const double q_exp = prim_p.exponent;
+                const double rho = p_exp * q_exp / (p_exp + q_exp);
+                const double pref_p = 2.0 * std::pow(std::numbers::pi, 2.5) /
+                                      (p_exp * q_exp * std::sqrt(p_exp + q_exp)) *
+                                      prim_p.coefficient;
+                if (pref_p == 0.0) continue;
+                h_c.fill(lc, 0, 0.0, 0.0, 0.0, q_exp, 0.0);
+                fill_radial(max_ang, rho, rho * pc2, radial.data());
+                aux.fill(max_ang, rho, pcx, pcy, pcz, radial.data());
+
+                for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
+                  if (!lp_nonzero[lp]) continue;
+                  const AoView& aux_ao = auxiliary_aos[span_p.ao_begin + lp];
+                  const unsigned cx = aux_ao.angular[0], cy = aux_ao.angular[1],
+                                 cz = aux_ao.angular[2];
+                  const std::size_t base_lp = lp * g_stride;
+                  const double* d0 = d_weights.data() + 0 * dw_stride + base_lp;
+                  const double* d1 = d_weights.data() + 1 * dw_stride + base_lp;
+                  const double* d2 = d_weights.data() + 2 * dw_stride + base_lp;
+                  const double* d3 = d_weights.data() + 3 * dw_stride + base_lp;
+                  const double* d4 = d_weights.data() + 4 * dw_stride + base_lp;
+                  const double* d5 = d_weights.data() + 5 * dw_stride + base_lp;
+                  double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0, s4 = 0.0, s5 = 0.0;
+                  for (unsigned t = 0; t <= lab1; ++t) {
+                    for (unsigned u = 0; u + t <= lab1; ++u) {
+                      const std::size_t tu = (static_cast<std::size_t>(t) * dim_ab1 + u) * dim_ab1;
+                      for (unsigned v = 0; v + u + t <= lab1; ++v) {
+                        const std::size_t gi = tu + v;
+                        if (d0[gi] == 0.0 && d1[gi] == 0.0 && d2[gi] == 0.0 && d3[gi] == 0.0 &&
+                            d4[gi] == 0.0 && d5[gi] == 0.0) {
+                          continue;
+                        }
+                        double g = 0.0;
+                        for (unsigned tau = 0; tau <= cx; ++tau) {
+                          const double ex = h_c.at(cx, 0, tau);
+                          if (ex == 0.0) continue;
+                          for (unsigned nu = 0; nu <= cy; ++nu) {
+                            const double ey = ex * h_c.at(cy, 0, nu);
+                            if (ey == 0.0) continue;
+                            for (unsigned phi = 0; phi <= cz; ++phi) {
+                              const double ez = h_c.at(cz, 0, phi);
+                              if (ez == 0.0) continue;
+                              const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
+                              g += sign * ey * ez * aux.at(0, t + tau, u + nu, v + phi);
+                            }
+                          }
+                        }
+                        s0 += d0[gi] * g;
+                        s1 += d1[gi] * g;
+                        s2 += d2[gi] * g;
+                        s3 += d3[gi] * g;
+                        s4 += d4[gi] * g;
+                        s5 += d5[gi] * g;
+                      }
+                    }
+                  }
+                  ga[0] += pref_p * s0;
+                  ga[1] += pref_p * s1;
+                  ga[2] += pref_p * s2;
+                  gb[0] += pref_p * s3;
+                  gb[1] += pref_p * s4;
+                  gb[2] += pref_p * s5;
+                }
+              }
+            }
+          }
+          for (std::size_t axis = 0; axis < 3; ++axis) {
+            local[3 * atom_a + axis] += ga[axis];
+            local[3 * atom_b + axis] += gb[axis];
+            local[3 * atom_c + axis] -= (ga[axis] + gb[axis]);
+          }
+        }
+      }
+    });
+    for (const auto& part : partials) {
+      for (std::size_t c = 0; c < ncoord; ++c) result[c] += part[c];
+    }
+  }
+  return result;
+}
+
+}  // namespace
+
 DensityFittingIntegralData build_f12_density_fitting_integrals(
     const core::System& orbital_system, const core::System& auxiliary_system, GeminalProduct op,
     const FittedSlater& left, const FittedSlater& right, bool include_derivatives) {
@@ -5024,24 +5613,44 @@ DensityFittingIntegralData build_f12_density_fitting_integrals(
     for (std::size_t sj = si; sj < orb_spans.size(); ++sj) shell_pairs.emplace_back(si, sj);
   }
   run_df_host_parallel(shell_pairs.size(), [&](unsigned tid, unsigned active) {
+    ShellTriple3cValScratch val_scratch;
     for (std::size_t idx = tid; idx < shell_pairs.size(); idx += active) {
       const auto [si, sj] = shell_pairs[idx];
       const auto& span_i = orb_spans[si];
       const auto& span_j = orb_spans[sj];
       const core::Shell& shell_i = orbital_system.shells[si];
       const core::Shell& shell_j = orbital_system.shells[sj];
-      const Vec3& center_i = atom_coordinates[shell_i.atom_index];
-      const Vec3& center_j = atom_coordinates[shell_j.atom_index];
-      for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
-        const core::Shell& shell_p = auxiliary_system.shells[sp];
-        const Vec3& center_p = atom_coordinates[shell_p.atom_index];
-        accumulate_shell_triple_3c(
-            orbital_aos, auxiliary_aos, span_i, span_j, aux_spans[sp], center_i, center_j, center_p,
-            shell_i, shell_j, shell_p, cartesian.nbf, cartesian.naux, jet_ncoord,
-            [&](unsigned max_ang, double rho, const Vec3& prod_p, const Vec3& cen_p) {
-              return fill_f12_geminal(max_ang, rho, prod_p, cen_p, op, left, right);
-            },
-            cartesian.three_center, cartesian.three_center_derivative);
+      if (jet_ncoord == 0) {
+        const auto& ci = orbital_system.atoms[shell_i.atom_index].position;
+        const auto& cj = orbital_system.atoms[shell_j.atom_index].position;
+        for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+          const core::Shell& shell_p = auxiliary_system.shells[sp];
+          const auto& cp = auxiliary_system.atoms[shell_p.atom_index].position;
+          accumulate_shell_triple_3c_val(
+              orbital_aos, auxiliary_aos, span_i, span_j, aux_spans[sp], ci, cj, cp, shell_i,
+              shell_j, shell_p, cartesian.nbf, cartesian.naux,
+              [&](unsigned max_ang, double rho, double t_arg, double* rad_out) {
+                if (!fitted_geminal_moments<24>(max_ang, t_arg, rho, op, left, right, rad_out)) {
+                  throw std::runtime_error(
+                      "failed to evaluate fitted Slater geminal radial moments");
+                }
+              },
+              val_scratch, cartesian.three_center);
+        }
+      } else {
+        const Vec3& center_i = atom_coordinates[shell_i.atom_index];
+        const Vec3& center_j = atom_coordinates[shell_j.atom_index];
+        for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
+          const core::Shell& shell_p = auxiliary_system.shells[sp];
+          const Vec3& center_p = atom_coordinates[shell_p.atom_index];
+          accumulate_shell_triple_3c(
+              orbital_aos, auxiliary_aos, span_i, span_j, aux_spans[sp], center_i, center_j,
+              center_p, shell_i, shell_j, shell_p, cartesian.nbf, cartesian.naux, jet_ncoord,
+              [&](unsigned max_ang, double rho, const Vec3& prod_p, const Vec3& cen_p) {
+                return fill_f12_geminal(max_ang, rho, prod_p, cen_p, op, left, right);
+              },
+              cartesian.three_center, cartesian.three_center_derivative);
+        }
       }
     }
   });
@@ -5071,249 +5680,14 @@ std::vector<double> contract_weighted_f12_density_fitting_derivative(
     throw std::invalid_argument("weighted F12 DF derivative requires finite weights");
   }
 
-  const std::size_t ncoord = checked_product(orbital_system.atoms.size(), std::size_t{3});
-  std::vector<double> result(ncoord, 0.0);
-  if (metric_weights.empty() && three_center_weights.empty()) {
-    return result;
-  }
-
-  const std::vector<GlobalAoExpansion> public_aos = public_ao_expansions(orbital_system);
-  const std::vector<GlobalAoExpansion> public_auxiliary_aos =
-      public_ao_expansions(auxiliary_system);
-  const std::vector<AoView> orbital_aos = expand_cartesian_aos(orbital_system);
-  const std::vector<AoView> auxiliary_aos = expand_cartesian_aos(auxiliary_system);
-  const std::size_t cartesian_nbf = orbital_aos.size();
-  const std::size_t cartesian_naux = auxiliary_aos.size();
-  const molecule::CartesianComponent zero_angular{0, 0, 0};
-
-  auto make_local_center = [&](std::size_t atom, std::size_t local_ncoord,
-                               std::size_t slot_offset) {
-    Vec3 position;
-    for (std::size_t axis = 0; axis < 3; ++axis) {
-      position[axis] = Jet::variable(orbital_system.atoms[atom].position[axis], local_ncoord,
-                                     slot_offset + axis);
-    }
-    return position;
-  };
-
-  if (!metric_weights.empty()) {
-    const std::vector<double> cartesian_metric_weights =
-        pullback_matrix_weights(metric_weights, cartesian_naux, public_auxiliary_aos);
-    for (std::size_t p = 0; p < cartesian_naux; ++p) {
-      const AoView& first_aux = auxiliary_aos[p];
-      const std::size_t atom_a = first_aux.shell->atom_index;
-      for (std::size_t q = p; q < cartesian_naux; ++q) {
-        const AoView& second_aux = auxiliary_aos[q];
-        const std::size_t atom_b = second_aux.shell->atom_index;
-        // Translation invariance: two-center integral on a single atom has zero nuclear gradient.
-        if (atom_a == atom_b) continue;
-        const double external =
-            (p == q) ? cartesian_metric_weights[matrix_index(p, q, cartesian_naux)]
-                     : (cartesian_metric_weights[matrix_index(p, q, cartesian_naux)] +
-                        cartesian_metric_weights[matrix_index(q, p, cartesian_naux)]);
-        if (external == 0.0) continue;
-
-        const Vec3 first_center = make_local_center(atom_a, 6, 0);
-        const Vec3 second_center = make_local_center(atom_b, 6, 3);
-        Jet value(0.0, 6);
-        const double component_factor =
-            first_aux.component_normalization * second_aux.component_normalization;
-        for (const core::Primitive& first_primitive : first_aux.shell->primitives) {
-          for (const core::Primitive& second_primitive : second_aux.shell->primitives) {
-            const double weight =
-                component_factor * first_primitive.coefficient * second_primitive.coefficient;
-            value = value + weight * primitive_f12_eri_cartesian(
-                                         first_primitive.exponent, first_center, first_aux.angular,
-                                         0.0, first_center, zero_angular, second_primitive.exponent,
-                                         second_center, second_aux.angular, 0.0, second_center,
-                                         zero_angular, op, left, right);
-          }
+  return contract_weighted_df_deriv_helgaker(
+      orbital_system, auxiliary_system, metric_weights, three_center_weights,
+      [&](unsigned max_ang, double rho, double t_arg, double* rad_out) {
+        if (max_ang > 24 ||
+            !fitted_geminal_moments<24>(max_ang, t_arg, rho, op, left, right, rad_out)) {
+          throw std::runtime_error("failed to evaluate fitted Slater geminal radial moments");
         }
-        for (std::size_t axis = 0; axis < 3; ++axis) {
-          result[3 * atom_a + axis] += external * value.derivative[axis];
-          result[3 * atom_b + axis] += external * value.derivative[3 + axis];
-        }
-      }
-    }
-  }
-
-  if (!three_center_weights.empty()) {
-    const std::vector<double> cartesian_three_center_weights = pullback_three_center_weights(
-        three_center_weights, cartesian_nbf, cartesian_naux, public_aos, public_auxiliary_aos);
-    const auto orb_spans = group_cartesian_shells(orbital_system);
-    const auto aux_spans = group_cartesian_shells(auxiliary_system);
-    std::vector<std::pair<std::size_t, std::size_t>> shell_pairs;
-    shell_pairs.reserve(orb_spans.size() * (orb_spans.size() + 1) / 2);
-    for (std::size_t si = 0; si < orb_spans.size(); ++si) {
-      for (std::size_t sj = si; sj < orb_spans.size(); ++sj) shell_pairs.emplace_back(si, sj);
-    }
-    // Allocate per-worker coordinate buffers up front so workers touch disjoint slices.
-    const unsigned nthreads = df_host_worker_count(shell_pairs.size());
-    std::vector<std::vector<double>> partials(nthreads, std::vector<double>(ncoord, 0.0));
-    run_df_host_parallel_workers(nthreads, [&](unsigned tid, unsigned active) {
-      auto& local = partials[tid];
-      std::vector<Jet> g_jet;
-      for (std::size_t idx = tid; idx < shell_pairs.size(); idx += active) {
-        const auto [si, sj] = shell_pairs[idx];
-        const auto& span_i = orb_spans[si];
-        const auto& span_j = orb_spans[sj];
-        const core::Shell& shell_i = orbital_system.shells[si];
-        const core::Shell& shell_j = orbital_system.shells[sj];
-        const std::size_t atom_a = shell_i.atom_index;
-        const std::size_t atom_b = shell_j.atom_index;
-        const unsigned la = span_i.angular_momentum;
-        const unsigned lb = span_j.angular_momentum;
-        const unsigned lab = la + lb;
-        const unsigned dim_ab = lab + 1;
-        const bool same_shell = (si == sj);
-        const std::size_t g_stride =
-            static_cast<std::size_t>(dim_ab) * static_cast<std::size_t>(dim_ab) * dim_ab;
-        if (g_jet.size() < g_stride) g_jet.resize(g_stride, Jet(0.0, 9));
-
-        const Vec3 first_center = make_local_center(atom_a, 9, 0);
-        const Vec3 second_center = make_local_center(atom_b, 9, 3);
-        for (std::size_t sp = 0; sp < aux_spans.size(); ++sp) {
-          const auto& span_p = aux_spans[sp];
-          const core::Shell& shell_p = auxiliary_system.shells[sp];
-          const std::size_t atom_c = shell_p.atom_index;
-          if (atom_a == atom_b && atom_b == atom_c) continue;
-          // Skip shell triple completely if all contracted weights vanish.
-          bool any_nonzero = false;
-          for (std::size_t li = 0; li < span_i.ao_count && !any_nonzero; ++li) {
-            const std::size_t i = span_i.ao_begin + li;
-            for (std::size_t lj = same_shell ? li : 0; lj < span_j.ao_count && !any_nonzero; ++lj) {
-              const std::size_t j = span_j.ao_begin + lj;
-              for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
-                const std::size_t p = span_p.ao_begin + lp;
-                const double ext = (i == j) ? cartesian_three_center_weights[three_center_index(
-                                                  i, j, p, cartesian_nbf, cartesian_naux)]
-                                            : (cartesian_three_center_weights[three_center_index(
-                                                   i, j, p, cartesian_nbf, cartesian_naux)] +
-                                               cartesian_three_center_weights[three_center_index(
-                                                   j, i, p, cartesian_nbf, cartesian_naux)]);
-                if (ext != 0.0) {
-                  any_nonzero = true;
-                  break;
-                }
-              }
-            }
-          }
-          if (!any_nonzero) continue;
-
-          const unsigned lc = span_p.angular_momentum;
-          const Vec3 auxiliary_center = make_local_center(atom_c, 9, 6);
-          Jet triple_acc(0.0, 9);
-          for (const core::Primitive& prim_i : shell_i.primitives) {
-            for (const core::Primitive& prim_j : shell_j.primitives) {
-              const double p_exp = prim_i.exponent + prim_j.exponent;
-              const Vec3 prod_p =
-                  product_center(prim_i.exponent, first_center, prim_j.exponent, second_center);
-              const std::array<HermiteCoefficients, 3> h_ab{
-                  fill_hermite(la, lb, prod_p[0], first_center[0], second_center[0],
-                               prim_i.exponent, prim_j.exponent),
-                  fill_hermite(la, lb, prod_p[1], first_center[1], second_center[1],
-                               prim_i.exponent, prim_j.exponent),
-                  fill_hermite(la, lb, prod_p[2], first_center[2], second_center[2],
-                               prim_i.exponent, prim_j.exponent)};
-              const double cij = prim_i.coefficient * prim_j.coefficient;
-              for (const core::Primitive& prim_p : shell_p.primitives) {
-                const double q_exp = prim_p.exponent;
-                const double rho = p_exp * q_exp / (p_exp + q_exp);
-                const double prefactor = 2.0 * std::pow(std::numbers::pi, 2.5) /
-                                         (p_exp * q_exp * std::sqrt(p_exp + q_exp));
-                const double prim_weight = prefactor * cij * prim_p.coefficient;
-                const std::array<HermiteCoefficients, 3> h_c{
-                    fill_hermite(lc, 0, auxiliary_center[0], auxiliary_center[0],
-                                 auxiliary_center[0], q_exp, 0.0),
-                    fill_hermite(lc, 0, auxiliary_center[1], auxiliary_center[1],
-                                 auxiliary_center[1], q_exp, 0.0),
-                    fill_hermite(lc, 0, auxiliary_center[2], auxiliary_center[2],
-                                 auxiliary_center[2], q_exp, 0.0)};
-                const CoulombAuxiliary aux =
-                    fill_f12_geminal(lab + lc, rho, prod_p, auxiliary_center, op, left, right);
-
-                for (std::size_t lp = 0; lp < span_p.ao_count; ++lp) {
-                  const std::size_t p = span_p.ao_begin + lp;
-                  const AoView& aux_ao = auxiliary_aos[p];
-                  const unsigned cx = aux_ao.angular[0], cy = aux_ao.angular[1],
-                                 cz = aux_ao.angular[2];
-                  const double w_p = prim_weight * aux_ao.component_normalization;
-                  // Build G_p(t,u,v) once for this auxiliary component.
-                  for (unsigned t = 0; t <= lab; ++t) {
-                    for (unsigned u = 0; u + t <= lab; ++u) {
-                      for (unsigned v = 0; v + u + t <= lab; ++v) {
-                        Jet acc(0.0, 9);
-                        for (unsigned tau = 0; tau <= cx; ++tau) {
-                          const Jet& ex = h_c[0].at(cx, 0, tau);
-                          if (ex.value == 0.0) continue;
-                          for (unsigned nu = 0; nu <= cy; ++nu) {
-                            const Jet& ey = h_c[1].at(cy, 0, nu);
-                            if (ey.value == 0.0) continue;
-                            const Jet exy = ex * ey;
-                            for (unsigned phi = 0; phi <= cz; ++phi) {
-                              const Jet& ez = h_c[2].at(cz, 0, phi);
-                              if (ez.value == 0.0) continue;
-                              const double sign = ((tau + nu + phi) & 1U) == 0 ? 1.0 : -1.0;
-                              acc = acc + sign * exy * ez * aux.at(0, t + tau, u + nu, v + phi);
-                            }
-                          }
-                        }
-                        g_jet[(static_cast<std::size_t>(t) * dim_ab + u) * dim_ab + v] =
-                            std::move(acc);
-                      }
-                    }
-                  }
-                  for (std::size_t li = 0; li < span_i.ao_count; ++li) {
-                    const std::size_t i = span_i.ao_begin + li;
-                    const AoView& ao_i = orbital_aos[i];
-                    const unsigned ax = ao_i.angular[0], ay = ao_i.angular[1], az = ao_i.angular[2];
-                    const double w_ip = w_p * ao_i.component_normalization;
-                    for (std::size_t lj = same_shell ? li : 0; lj < span_j.ao_count; ++lj) {
-                      const std::size_t j = span_j.ao_begin + lj;
-                      const double ext = (i == j)
-                                             ? cartesian_three_center_weights[three_center_index(
-                                                   i, j, p, cartesian_nbf, cartesian_naux)]
-                                             : (cartesian_three_center_weights[three_center_index(
-                                                    i, j, p, cartesian_nbf, cartesian_naux)] +
-                                                cartesian_three_center_weights[three_center_index(
-                                                    j, i, p, cartesian_nbf, cartesian_naux)]);
-                      if (ext == 0.0) continue;
-                      const AoView& ao_j = orbital_aos[j];
-                      const unsigned bx = ao_j.angular[0], by = ao_j.angular[1],
-                                     bz = ao_j.angular[2];
-                      Jet sum(0.0, 9);
-                      for (unsigned t = 0; t <= ax + bx; ++t) {
-                        const Jet& ex = h_ab[0].at(ax, bx, t);
-                        for (unsigned u = 0; u <= ay + by; ++u) {
-                          const Jet exy = ex * h_ab[1].at(ay, by, u);
-                          const Jet* g_row =
-                              g_jet.data() + (static_cast<std::size_t>(t) * dim_ab + u) * dim_ab;
-                          for (unsigned v = 0; v <= az + bz; ++v) {
-                            sum = sum + exy * h_ab[2].at(az, bz, v) * g_row[v];
-                          }
-                        }
-                      }
-                      triple_acc = triple_acc + (ext * w_ip * ao_j.component_normalization) * sum;
-                    }
-                  }
-                }
-              }
-            }
-          }
-          for (std::size_t axis = 0; axis < 3; ++axis) {
-            local[3 * atom_a + axis] += triple_acc.derivative[axis];
-            local[3 * atom_b + axis] += triple_acc.derivative[3 + axis];
-            local[3 * atom_c + axis] += triple_acc.derivative[6 + axis];
-          }
-        }
-      }
-    });
-    for (const auto& local : partials) {
-      for (std::size_t c = 0; c < ncoord; ++c) result[c] += local[c];
-    }
-  }
-
-  return result;
+      });
 }
 
 #ifdef __EMSCRIPTEN__

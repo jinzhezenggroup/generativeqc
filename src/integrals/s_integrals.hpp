@@ -101,7 +101,7 @@ struct EspContractedGeometryDerivative {
  * Other host integral families retain their existing implementation here.
  */
 IntegralData build_integrals(const core::System& system, bool include_derivatives = true,
-                             bool include_eri = true);
+                             bool include_eri = true, int cuda_device_id = -1);
 
 /** Build exact real Cartesian or spherical Coulomb values through f, with no
  * dense molecular tensor.
@@ -433,6 +433,11 @@ DensityFittingIntegralData transform_density_fitting_integrals(
 
 /** Transform Cartesian one-electron tensors into a system's public AO basis. */
 IntegralData transform_integrals(const IntegralData& cartesian, const core::System& system);
+
+/** Test-only switch forcing `build_integrals` and `build_relativistic_one_electron_integrals`
+ * to execute the independent scalar Jet reference path rather than the Helgaker l<=6 engine. */
+void set_one_electron_force_jet_reference_for_test(bool enable) noexcept;
+[[nodiscard]] bool one_electron_force_jet_reference_for_test() noexcept;
 
 }  // namespace generativeqc::integrals
 

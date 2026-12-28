@@ -222,15 +222,24 @@ void test_2_1a_layered_independent_cc_triples_and_weights() {
   require_near(by_name["triples_low"].weight, expected_w_dt_lo, 1.0e-14, "triples_low weight");
   require_near(by_name["triples_high"].weight, expected_w_dt_hi, 1.0e-14, "triples_high weight");
 
+  // The absolute tolerance is below one ULP of this total. Collect the
+  // product and addition errors independently of the runtime GEMM backend.
   double reassembled_e = 0.0;
+  double rounding = 0.0;
   std::vector<double> reassembled_f(9, 0.0);
   for (const auto& comp : res.components) {
-    reassembled_e += comp.weight * comp.energy;
+    const double term = comp.weight * comp.energy;
+    const double sum = reassembled_e + term;
+    rounding += std::fma(comp.weight, comp.energy, -term);
+    rounding += std::abs(reassembled_e) >= std::abs(term) ? (reassembled_e - sum) + term
+                                                          : (term - sum) + reassembled_e;
+    reassembled_e = sum;
     for (std::size_t c = 0; c < 9; ++c) {
       reassembled_f[c] += comp.weight * comp.forces[c];
     }
   }
-  require_near(res.total_energy, reassembled_e, 1.0e-14, "layered focal reassembled energy");
+  require_near(res.total_energy, reassembled_e + rounding, 1.0e-14,
+               "layered focal reassembled energy");
   for (std::size_t c = 0; c < 9; ++c) {
     require_near(res.total_forces[c], reassembled_f[c], 1.0e-14,
                  "layered focal reassembled force[" + std::to_string(c) + "]");

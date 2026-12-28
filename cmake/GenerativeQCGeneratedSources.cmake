@@ -2105,6 +2105,28 @@ macro(generativeqc_register_cuda_generated_sources target)
     ARGS --output-dir "${GENERATIVEQC_F12_GENERATED_DIRECTORY}" --backend cuda --sharded
     COMMENT "Generating dynamic-shape F12 CUDA/cuBLAS AOT headers and shards")
   target_sources(${target} PRIVATE ${GENERATIVEQC_F12_CUDA_AOT_SHARDS})
+
+  # Build-time compiler-owned l<=6 (through i-shell) CUDA DF Coulomb & F12 geminal headers.
+  set(_df_i_deps
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/df_derivatives.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/df_derivatives_cuda.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/cuda.py")
+  generativeqc_register_generated_sources(
+    NAME generativeqc_df_i_coulomb_cuda_codegen
+    TARGET ${target}
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_f12_df_shell_kernels.py"
+    OUTPUTS "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_df_auxiliary_i_coulomb_cuda.cuh"
+    DEPENDS ${_df_i_deps}
+    ARGS --operator coulomb --output "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_df_auxiliary_i_coulomb_cuda.cuh"
+    COMMENT "Generating compiler-owned l<=6 Coulomb DF CUDA AOT header")
+  generativeqc_register_generated_sources(
+    NAME generativeqc_df_i_geminal_cuda_codegen
+    TARGET ${target}
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_f12_df_shell_kernels.py"
+    OUTPUTS "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_df_auxiliary_i_geminal_cuda.cuh"
+    DEPENDS ${_df_i_deps}
+    ARGS --operator geminal --output "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_df_auxiliary_i_geminal_cuda.cuh"
+    COMMENT "Generating compiler-owned l<=6 F12 geminal DF CUDA AOT header")
 endmacro()
 
 macro(generativeqc_add_codegen_pilot)

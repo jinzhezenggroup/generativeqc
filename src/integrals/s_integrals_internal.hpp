@@ -364,6 +364,132 @@ struct HermiteCoefficients {
   }
 };
 
+/** Return true iff scalar FP64 Boys evaluation of order `maximum_order` at `t` uses the series. */
+inline bool boys_scalar_uses_series(unsigned maximum_order, double t) noexcept {
+  return t < static_cast<double>(maximum_order) + 16.0;
+}
+
+/** Evaluate scalar FP64 Boys functions F_0(t)..F_{maximum_order}(t) into `out`. */
+inline void fill_boys_scalar(unsigned maximum_order, double t, double* out) {
+  const double exponential = std::exp(-t);
+  if (boys_scalar_uses_series(maximum_order, t)) {
+    for (unsigned n = 0; n <= maximum_order; ++n) {
+      double term = 1.0 / (2.0 * n + 1.0);
+      double sum = term;
+      for (unsigned k = 1; k < 512; ++k) {
+        term *= 2.0 * t / (2.0 * n + 2.0 * k + 1.0);
+        sum += term;
+        if (term <= sum * 2.0e-16) break;
+      }
+      out[n] = exponential * sum;
+    }
+  } else {
+    out[0] = 0.5 * std::sqrt(std::numbers::pi / t) * std::erf(std::sqrt(t));
+    for (unsigned n = 1; n <= maximum_order; ++n) {
+      out[n] = ((2.0 * n - 1.0) * out[n - 1] - exponential) / (2.0 * t);
+    }
+  }
+}
+
+/** Pure-FP64 1D McMurchie-Davidson Hermite expansion table E_t^{i,j}. */
+struct HermiteVal {
+  unsigned jdim{};
+  unsigned tdim{};
+  std::vector<double> data;
+
+  void fill(unsigned maximum_i, unsigned maximum_j, double product, double center_a,
+            double center_b, double alpha, double beta) {
+    const unsigned idim = maximum_i + 1;
+    jdim = maximum_j + 1;
+    tdim = maximum_i + maximum_j + 2;
+    const std::size_t sz = static_cast<std::size_t>(idim) * jdim * tdim;
+    data.assign(sz, 0.0);
+    const double p = alpha + beta;
+    const double mu = alpha * beta / p;
+    const double ab = center_a - center_b;
+    at(0, 0, 0) = std::exp(-mu * ab * ab);
+    const double pa = product - center_a;
+    const double pb = product - center_b;
+    const double inv2p = 0.5 / p;
+    for (unsigned i = 0; i <= maximum_i; ++i) {
+      for (unsigned j = 0; j <= maximum_j; ++j) {
+        if (i == 0 && j == 0) continue;
+        if (i > 0) {
+          at(i, j, 0) = pa * at(i - 1, j, 0) + at(i - 1, j, 1);
+        } else {
+          at(i, j, 0) = pb * at(i, j - 1, 0) + at(i, j - 1, 1);
+        }
+        for (unsigned t = 1; t <= i + j; ++t) {
+          if (i > 0) {
+            at(i, j, t) = pa * at(i - 1, j, t) + inv2p * at(i - 1, j, t - 1) +
+                          static_cast<double>(t + 1) * at(i - 1, j, t + 1);
+          } else {
+            at(i, j, t) = pb * at(i, j - 1, t) + inv2p * at(i, j - 1, t - 1) +
+                          static_cast<double>(t + 1) * at(i, j - 1, t + 1);
+          }
+        }
+      }
+    }
+  }
+  double& at(unsigned i, unsigned j, unsigned t) {
+    return data[(static_cast<std::size_t>(i) * jdim + j) * tdim + t];
+  }
+  double at(unsigned i, unsigned j, unsigned t) const {
+    return data[(static_cast<std::size_t>(i) * jdim + j) * tdim + t];
+  }
+};
+
+/** Pure-FP64 3D McMurchie-Davidson Hermite Coulomb auxiliary table R_{n,t,u,v}. */
+struct CoulombAuxVal {
+  unsigned dim{};
+  std::vector<double> data;
+
+  void fill(unsigned maximum_angular, double exponent, double pcx, double pcy, double pcz,
+            const double* radial) {
+    dim = maximum_angular + 1;
+    const std::size_t sz = static_cast<std::size_t>(dim) * dim * dim * dim;
+    if (data.size() < sz) data.resize(sz);
+    double factor = 1.0;
+    for (unsigned n = 0; n <= maximum_angular; ++n) {
+      at(n, 0, 0, 0) = factor * radial[n];
+      factor *= -2.0 * exponent;
+    }
+    for (unsigned v = 1; v <= maximum_angular; ++v) {
+      for (unsigned n = 0; n + v <= maximum_angular; ++n) {
+        double val = pcz * at(n + 1, 0, 0, v - 1);
+        if (v > 1) val += static_cast<double>(v - 1) * at(n + 1, 0, 0, v - 2);
+        at(n, 0, 0, v) = val;
+      }
+    }
+    for (unsigned v = 0; v <= maximum_angular; ++v) {
+      for (unsigned u = 1; u + v <= maximum_angular; ++u) {
+        for (unsigned n = 0; n + u + v <= maximum_angular; ++n) {
+          double val = pcy * at(n + 1, 0, u - 1, v);
+          if (u > 1) val += static_cast<double>(u - 1) * at(n + 1, 0, u - 2, v);
+          at(n, 0, u, v) = val;
+        }
+      }
+    }
+    for (unsigned v = 0; v <= maximum_angular; ++v) {
+      for (unsigned u = 0; u + v <= maximum_angular; ++u) {
+        for (unsigned t = 1; t + u + v <= maximum_angular; ++t) {
+          for (unsigned n = 0; n + t + u + v <= maximum_angular; ++n) {
+            double val = pcx * at(n + 1, t - 1, u, v);
+            if (t > 1) val += static_cast<double>(t - 1) * at(n + 1, t - 2, u, v);
+            at(n, t, u, v) = val;
+          }
+        }
+      }
+    }
+  }
+  double& at(unsigned n, unsigned t, unsigned u, unsigned v) {
+    return data[(((static_cast<std::size_t>(n) * dim + t) * dim + u) * dim) + v];
+  }
+  double at(unsigned n, unsigned t, unsigned u, unsigned v) const {
+    return data[(((static_cast<std::size_t>(n) * dim + t) * dim + u) * dim) + v];
+  }
+};
+
 struct CoulombAuxiliary {
   unsigned dim{};
   std::vector<Jet> data;
