@@ -1,0 +1,7 @@
+{
+  "path": "src/tensor/cuda_ozaki_ii.cuh",
+  "reason": "Standalone Ozaki-II CRT+ESC INT8 Tensor Core GEMM, Mode-2 SGEMM, Mode-3 112-bit DD, and RescaleBE Tucker CUDA kernels with per-tile ESC checks and local cuBLAS fallback.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

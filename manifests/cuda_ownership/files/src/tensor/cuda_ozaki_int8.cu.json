@@ -1,0 +1,7 @@
+{
+  "path": "src/tensor/cuda_ozaki_int8.cu",
+  "reason": "Standalone Ozaki-I INT8 Tensor Core FP64 and 112-bit double-double GEMM kernels, bounded workspace tiling, and native cuBLAS fallback; scientific method policy remains in consumers.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

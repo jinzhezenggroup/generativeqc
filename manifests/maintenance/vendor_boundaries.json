@@ -573,6 +573,40 @@
         "cusolverDnXsyevd": 3,
         "cusolverDnXsyevd_bufferSize": 2
       }
+    },
+    "src/tensor/cuda_ozaki_int8.cu": {
+      "classification": "provider",
+      "contract": "src/tensor/cuda_ozaki_int8.cuh",
+      "reason": "Standalone Ozaki-I INT8 Tensor Core FP64 and 112-bit double-double GEMM provider owns bounded workspace tiling, INT8-to-INT32 cuBLAS IMMA submission, and native cublasDgemm fallback on borrowed handles; scientific method admission remains with consumers.",
+      "references": {
+        "cublasDgemm": 6,
+        "cublasGemmEx": 2,
+        "cublasGetPointerMode": 1,
+        "cublasGetStream": 2
+      }
+    },
+    "src/tensor/cuda_ozaki_ii.cu": {
+      "classification": "provider",
+      "contract": "src/tensor/cuda_ozaki_ii.hpp",
+      "reason": "Standalone Ozaki-II CRT+ESC tensor-layer entry points own thread-local bounded workspace pooling, exact-FP64 bypass gating, and borrowed-handle stream/pointer-mode queries with transparent native cuBLAS fallback.",
+      "references": {
+        "cublasDgemm": 3,
+        "cublasGetPointerMode": 1,
+        "cublasGetStream": 5
+      }
+    },
+    "src/tensor/cuda_ozaki_ii.cuh": {
+      "classification": "provider",
+      "contract": "src/tensor/cuda_ozaki_ii.hpp",
+      "reason": "Standalone Ozaki-II CRT+ESC INT8 Tensor Core GEMM, Mode-2 SGEMM, Mode-3 112-bit DD, and RescaleBE Tucker contraction provider owns bounded workspace tiling, per-tile ESC checks, INT8-to-INT32 IMMA submission, and local cuBLAS fallback.",
+      "references": {
+        "cublasDgemm": 4,
+        "cublasDgemmBatched": 1,
+        "cublasDgemmStridedBatched": 6,
+        "cublasGemmEx": 1,
+        "cublasGemmStridedBatchedEx": 6,
+        "cublasSgemm": 1
+      }
     }
   }
 }

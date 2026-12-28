@@ -1,0 +1,7 @@
+{
+  "path": "src/tensor/cuda_ozaki_ii.cu",
+  "reason": "Standalone Ozaki-II CRT+ESC non-inline dispatch entry points, thread-local workspace pooling, and process fallback counters.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}
