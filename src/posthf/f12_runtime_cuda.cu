@@ -15,6 +15,7 @@
 #include "f12/generated_f12_focal_combine_cuda.cuh"
 #include "f12/generated_f12_tplus_cuda.cuh"
 #include "posthf/f12_cabs_singles_refine.hpp"
+#include "posthf/f12_device_nonfinite.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "runtime/cuda_device_scope.hpp"
 #include "tensor/cuda_contraction.cuh"
@@ -137,14 +138,16 @@ void require_finite_inputs(std::span<const double> data, const char* name) {
   }
 }
 
-void audit_device_nonfinite(const DeviceBuffer<int>& flag, cudaStream_t stream,
-                            const char* context) {
+void audit_device_nonfinite(DeviceBuffer<int>& flag, cudaStream_t stream, const char* context) {
   int host_flag = 0;
   check_cuda(cudaMemcpyAsync(&host_flag, flag.data(), sizeof(int), cudaMemcpyDeviceToHost, stream),
              "cudaMemcpyAsync nonfinite flag");
   check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
   if (host_flag != 0) {
-    throw std::runtime_error(std::string(context) + " produced non-finite values on device");
+    // Clear the sticky device flag before throwing so any reused buffer/stream starts clean.
+    check_cuda(cudaMemsetAsync(flag.data(), 0, sizeof(int), stream), "reset runtime nonfinite");
+    check_cuda(cudaStreamSynchronize(stream), "drain runtime nonfinite reset");
+    throw detail::DeviceNonfinite(std::string(context) + " produced non-finite values on device");
   }
 }
 

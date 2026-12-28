@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "posthf/f12_device_nonfinite.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "tensor/cpu_gemm_compensated.hpp"
 
@@ -16,6 +17,7 @@
 #include <cublas_v2.h>
 #include <cuda_runtime_api.h>
 
+#include "posthf/f12_ccsd_cuda_kernels.hpp"
 #endif
 
 namespace {
@@ -495,6 +497,68 @@ int main() {
             worst_parity,
             finite_abs_diff(cpu_fc.total_energy, gpu_fc.total_energy, "focal.total_energy"));
         worst_parity = std::max(worst_parity, max_abs_diff(cpu_fc.total_force, gpu_fc.total_force));
+
+        // Verify sticky DeviceNonfinite flag-and-clear contract on both runtime and CCSD streams:
+        // finite inputs that overflow on device must throw DeviceNonfinite AND leave the stream /
+        // engine unpoisoned for consecutive valid evaluations.
+        {
+          bool caught_runtime_nf = false;
+          try {
+            const std::vector<double> ov_w{1.0, 1.0};
+            const std::vector<double> ov_e{1.0e308, 1.0e308};
+            const std::vector<double> ov_f{0.0, 0.0};
+            static_cast<void>(generativeqc::f12::combine_focal_components_cuda(ov_w, ov_e, ov_f, 1,
+                                                                               handle, stream));
+          } catch (const generativeqc::f12::detail::DeviceNonfinite&) {
+            caught_runtime_nf = true;
+          }
+          require(caught_runtime_nf,
+                  "combine_focal_components_cuda overflow must throw DeviceNonfinite");
+          const auto gpu_fc_after = generativeqc::f12::combine_focal_components_cuda(
+              weights, energies, forces, kCoords, handle, stream);
+          require(finite_abs_diff(cpu_fc.total_energy, gpu_fc_after.total_energy,
+                                  "focal_after_nf") < 1e-12,
+                  "runtime stream must recover cleanly after DeviceNonfinite");
+        }
+        {
+          const std::vector<double> foo{-0.5}, fov{0.0}, fvv{0.5};
+          const std::vector<double> zero1{0.0}, ovov{0.1}, b_oo{0.1}, b_ov{0.1}, b_vv{0.1};
+          generativeqc::f12::detail::RccsdDfIntegralsView view{};
+          view.n_occ = 1;
+          view.n_vir = 1;
+          view.n_aux = 1;
+          view.foo = foo;
+          view.fov = fov;
+          view.fvv = fvv;
+          view.oooo = zero1;
+          view.oovv = ovov;
+          view.ovoo = zero1;
+          view.ovov = ovov;
+          view.ovvo = ovov;
+          view.b_oo = b_oo;
+          view.b_ov = b_ov;
+          view.b_vv = b_vv;
+          generativeqc::f12::detail::RhfCcsdCudaEngine engine(0, view);
+          double e_cc = 0.0;
+          std::vector<double> r1, r2;
+          std::size_t work = 0;
+          bool caught_ccsd_nf = false;
+          try {
+            const std::vector<double> bad_t1{1.0e200};
+            const std::vector<double> bad_t2{1.0e200};
+            engine.eval_residuals(bad_t1, bad_t2, e_cc, r1, r2, work);
+          } catch (const generativeqc::f12::detail::DeviceNonfinite&) {
+            caught_ccsd_nf = true;
+          }
+          require(caught_ccsd_nf,
+                  "RhfCcsdCudaEngine::eval_residuals overflow must throw DeviceNonfinite");
+          const std::vector<double> ok_t1{0.01};
+          const std::vector<double> ok_t2{-0.02};
+          engine.eval_residuals(ok_t1, ok_t2, e_cc, r1, r2, work);
+          require(std::isfinite(e_cc) && r1.size() == 1 && std::isfinite(r1[0]) && r2.size() == 1 &&
+                      std::isfinite(r2[0]),
+                  "RhfCcsdCudaEngine must clear sticky nonfinite flag for consecutive evaluation");
+        }
       } catch (...) {
         cudaStreamDestroy(stream);
         cublasDestroy(handle);

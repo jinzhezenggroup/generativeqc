@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
@@ -574,8 +575,9 @@ void test_rhf_triples_cuda_device_memory_budget() {
 
 void test_cgroup_memory_probe_and_budgeted_diis() {
   namespace fs = std::filesystem;
-  const fs::path base =
-      fs::temp_directory_path() / ("gqc_cg_probe_" + std::to_string(std::size_t(::getpid())));
+  const auto stamp =
+      static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count());
+  const fs::path base = fs::temp_directory_path() / ("gqc_cg_probe_" + std::to_string(stamp));
   const fs::path v2 = base / "v2";
   const fs::path v1 = base / "v1";
   const fs::path empty = base / "empty";
@@ -623,26 +625,29 @@ void test_cgroup_memory_probe_and_budgeted_diis() {
               std::numeric_limits<std::size_t>::max(),
           "cgroup v1 unlimited sentinel must return max size_t");
 
-  // Budgeted DIIS capacity scales gracefully for ~0.9 GiB multi-H UHF amplitude vectors while
-  // preserving full DiisGram::capacity when budget/headroom is ample.
+  // Budgeted DIIS capacity scales gracefully for large amplitude vectors while staying strictly
+  // below live OS/cgroup headroom (including 4 GiB fallback -> 3 GiB headroom on macOS/Windows).
   const std::size_t rss = f12::detail::query_process_rss_bytes();
-  const std::size_t vec_bytes = 900ULL << 20;  // 900 MiB per state/error vector (1.8 GiB/pair)
-  const std::size_t tight_budget = rss + (4ULL << 30);  // ~4 GiB remaining -> 2 pairs
+  const std::size_t live_headroom = f12::detail::resolve_live_host_solver_budget_bytes(0, 0);
+  const std::size_t vec_bytes =
+      std::min<std::size_t>(100ULL << 20, std::max<std::size_t>(1ULL << 20, live_headroom / 8));
+  const std::size_t tight_budget = rss + (vec_bytes * 9) / 2;  // 4.5 * vec_bytes -> 2 pairs
   const std::size_t cap_tight =
       f12::detail::compute_budgeted_diis_capacity(vec_bytes, tight_budget, 8, 0, 0);
   require(
       cap_tight >= 2 && cap_tight <= 3,
-      "tight budget should scale 900 MiB DIIS down to 2-3 pairs, got " + std::to_string(cap_tight));
-  const std::size_t tiny_budget = rss + (1ULL << 30);  // < 2 pairs -> disable new DIIS
+      "tight budget should scale large DIIS down to 2-3 pairs, got " + std::to_string(cap_tight));
+  const std::size_t tiny_budget = rss + vec_bytes;  // < 2 pairs -> disable new DIIS
   require(f12::detail::compute_budgeted_diis_capacity(vec_bytes, tiny_budget, 8, 0, 0) == 0,
           "sub-2-pair budget must disable DIIS cleanly");
   // Already-held slots are preserved for in-place ring reuse without growing RAM.
   require(f12::detail::compute_budgeted_diis_capacity(vec_bytes, tiny_budget, 8, 3, 0) == 3,
           "already-held DIIS slots must stay reusable in-place when extra headroom is 0");
   // Small vectors (1 MiB) keep full capacity even under modest explicit budget.
-  require(
-      f12::detail::compute_budgeted_diis_capacity(1ULL << 20, rss + (512ULL << 20), 8, 0, 0) == 8,
-      "normal-sized vectors must retain full DIIS capacity");
+  const std::size_t modest_budget =
+      rss + std::min<std::size_t>(512ULL << 20, std::max<std::size_t>(32ULL << 20, live_headroom));
+  require(f12::detail::compute_budgeted_diis_capacity(1ULL << 20, modest_budget, 8, 0, 0) == 8,
+          "normal-sized vectors must retain full DIIS capacity");
 
   std::cout << "[PASS] Linux cgroup v1/v2 memory probe & live-RSS budgeted DIIS scaling\n";
 }

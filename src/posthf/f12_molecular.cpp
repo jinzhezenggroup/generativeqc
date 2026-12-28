@@ -1214,7 +1214,12 @@ std::vector<AuxShellTile> plan_auxiliary_shell_tiles(
         (host_budget_bytes / 5) * 4 + ((host_budget_bytes % 5) * 4) / 5;
     // Reserve modest process/BLAS/CUDA-driver overhead on multi-GiB budgets while preserving
     // exact small-budget unit test thresholds.
-    const std::size_t runtime_reserve = (host_budget_bytes >= (4ULL << 30)) ? (1536ULL << 20) : 0;
+    constexpr std::size_t kRuntimeReserveThreshold =
+        sizeof(std::size_t) >= 8 ? static_cast<std::size_t>(4ULL << 30) : std::size_t{0};
+    const std::size_t runtime_reserve =
+        (sizeof(std::size_t) >= 8 && host_budget_bytes >= kRuntimeReserveThreshold)
+            ? (static_cast<std::size_t>(1536) << 20)
+            : 0;
     const std::size_t fixed_bytes = resident_mo_bytes + runtime_reserve;
     const std::size_t min_tile_bytes = bytes_per_row * widest_shell;
     if (fixed_bytes >= allowed_total || min_tile_bytes > (allowed_total - fixed_bytes)) {
