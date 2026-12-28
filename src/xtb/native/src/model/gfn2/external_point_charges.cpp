@@ -134,6 +134,22 @@ generativeqc_xtb_status_t validate_shell_values(const ExternalPointChargePlan& p
   return GENERATIVEQC_XTB_STATUS_SUCCESS;
 }
 
+inline double softened_inv_distance_cpu(double dx, double dy, double dz,
+                                        double inverse_average_hardness) noexcept {
+  // Fast FMA sqrt path for all physical coordinates/hardnesses; fall back to
+  // nested std::hypot only when squaring could overflow or underflow FP64.
+  const double r2 = std::fma(dx, dx, std::fma(dy, dy, std::fma(dz, dz,
+      inverse_average_hardness * inverse_average_hardness)));
+  if (r2 > 1.0e-280 && r2 < 1.0e280) {
+    return 1.0 / std::sqrt(r2);
+  }
+  const double softened =
+      std::hypot(std::hypot(dx, dy), std::hypot(dz, inverse_average_hardness));
+  return (softened > 0.0 && std::isfinite(softened))
+             ? (1.0 / softened)
+             : std::numeric_limits<double>::quiet_NaN();
+}
+
 }  // namespace
 
 generativeqc_xtb_status_t make_external_point_charge_plan(
@@ -275,6 +291,58 @@ generativeqc_xtb_status_t make_external_point_charge_plan(
   }
 }
 
+generativeqc_xtb_status_t evaluate_external_point_charge_potential_cpu(
+    const ExternalPointChargePlan& plan, const double* qm_positions, const double* point_positions,
+    const double* point_charges, const double* point_hardnesses, double* shell_potentials,
+    std::string& error) {
+  generativeqc_xtb_status_t status = validate_plan(plan, error);
+  if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+    return status;
+  }
+  if (shell_potentials == nullptr) {
+    error = "external point-charge shell potential output must not be NULL";
+    return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+  }
+  status = validate_geometry_inputs(plan, qm_positions, point_positions, point_charges,
+                                    point_hardnesses, error);
+  if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) {
+    return status;
+  }
+
+  for (std::int64_t batch = 0; batch < plan.batch_size; ++batch) {
+    const std::size_t batch_index = static_cast<std::size_t>(batch);
+    const std::int64_t shell_begin = plan.batch_shell_offsets[batch_index];
+    const std::int64_t shell_end = plan.batch_shell_offsets[batch_index + 1u];
+    const std::int64_t point_begin = plan.point_charge_offsets[batch_index];
+    const std::int64_t point_end = plan.point_charge_offsets[batch_index + 1u];
+    for (std::int64_t shell = shell_begin; shell < shell_end; ++shell) {
+      const std::size_t shell_index = static_cast<std::size_t>(shell);
+      const std::size_t atom_index = static_cast<std::size_t>(plan.shell_to_atom[shell_index]);
+      const double ax = qm_positions[atom_index * 3u];
+      const double ay = qm_positions[atom_index * 3u + 1u];
+      const double az = qm_positions[atom_index * 3u + 2u];
+      const double sh_gam = plan.shell_hardness[shell_index];
+      double potential = 0.0;
+      for (std::int64_t point = point_begin; point < point_end; ++point) {
+        const std::size_t point_index = static_cast<std::size_t>(point);
+        const double dx = ax - point_positions[point_index * 3u];
+        const double dy = ay - point_positions[point_index * 3u + 1u];
+        const double dz = az - point_positions[point_index * 3u + 2u];
+        const double inv_eta = 2.0 / (sh_gam + point_hardnesses[point_index]);
+        const double inv_r = softened_inv_distance_cpu(dx, dy, dz, inv_eta);
+        potential += point_charges[point_index] * inv_r;
+      }
+      if (!std::isfinite(potential)) {
+        error = "external point-charge shell potential overflowed";
+        return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+      }
+      shell_potentials[shell_index] = potential;
+    }
+  }
+  error.clear();
+  return GENERATIVEQC_XTB_STATUS_SUCCESS;
+}
+
 generativeqc_xtb_status_t add_external_point_charge_forces_cpu(
     const ExternalPointChargePlan& plan, const double* qm_positions, const double* point_positions,
     const double* point_charges, const double* point_hardnesses, const double* shell_charges,
@@ -308,66 +376,69 @@ generativeqc_xtb_status_t add_external_point_charge_forces_cpu(
     for (std::int64_t shell = shell_begin; shell < shell_end; ++shell) {
       const std::size_t shell_index = static_cast<std::size_t>(shell);
       const std::size_t atom_index = static_cast<std::size_t>(plan.shell_to_atom[shell_index]);
+      const double ax = qm_positions[atom_index * 3u];
+      const double ay = qm_positions[atom_index * 3u + 1u];
+      const double az = qm_positions[atom_index * 3u + 2u];
+      const double sh_gam = plan.shell_hardness[shell_index];
+      const double qsh = shell_charges[shell_index];
+      double sum_fx = 0.0;
+      double sum_fy = 0.0;
+      double sum_fz = 0.0;
       for (std::int64_t point = point_begin; point < point_end; ++point) {
         const std::size_t point_index = static_cast<std::size_t>(point);
-        const double dx = qm_positions[atom_index * 3u] - point_positions[point_index * 3u];
-        const double dy =
-            qm_positions[atom_index * 3u + 1u] - point_positions[point_index * 3u + 1u];
-        const double dz =
-            qm_positions[atom_index * 3u + 2u] - point_positions[point_index * 3u + 2u];
-        if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) {
-          error = "external point-charge coordinate differences overflow floating-point range";
-          return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
-        }
-        const double inverse_average_hardness =
-            2.0 / (plan.shell_hardness[shell_index] + point_hardnesses[point_index]);
+        const double dx = ax - point_positions[point_index * 3u];
+        const double dy = ay - point_positions[point_index * 3u + 1u];
+        const double dz = az - point_positions[point_index * 3u + 2u];
         if (dx == 0.0 && dy == 0.0 && dz == 0.0) {
           continue;
         }
-        const double softened_distance =
-            std::hypot(std::hypot(dx, dy), std::hypot(dz, inverse_average_hardness));
-        const double inverse_distance = 1.0 / softened_distance;
+        const double inv_eta = 2.0 / (sh_gam + point_hardnesses[point_index]);
+        const double inv_r = softened_inv_distance_cpu(dx, dy, dz, inv_eta);
         double fx = 0.0;
         double fy = 0.0;
         double fz = 0.0;
-        if (!(softened_distance > 0.0) || !std::isfinite(softened_distance) ||
-            !std::isfinite(inverse_distance) ||
+        if (!std::isfinite(inv_r) ||
             !generativeqc::xtb::generated::evaluate_gfn2_external_point_charge_force(
-                inverse_distance, shell_charges[shell_index], point_charges[point_index],
-                dx, dy, dz, fx, fy, fz)) {
+                inv_r, qsh, point_charges[point_index], dx, dy, dz, fx, fy, fz)) {
           error = "compiler-generated external point-charge force arithmetic failed";
           return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
         }
-        if (qm_forces != nullptr) {
-          const std::size_t coordinate = atom_index * 3u;
-          const double updated_x = qm_forces[coordinate] + fx;
-          const double updated_y = qm_forces[coordinate + 1u] + fy;
-          const double updated_z = qm_forces[coordinate + 2u] + fz;
-          if (!std::isfinite(qm_forces[coordinate]) || !std::isfinite(qm_forces[coordinate + 1u]) ||
-              !std::isfinite(qm_forces[coordinate + 2u]) || !std::isfinite(updated_x) ||
-              !std::isfinite(updated_y) || !std::isfinite(updated_z)) {
-            error = "external point-charge accumulated QM force exceeded floating-point range";
-            return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
-          }
-          qm_forces[coordinate] = updated_x;
-          qm_forces[coordinate + 1u] = updated_y;
-          qm_forces[coordinate + 2u] = updated_z;
-        }
+        sum_fx += fx;
+        sum_fy += fy;
+        sum_fz += fz;
         if (point_forces != nullptr) {
           const std::size_t coordinate = point_index * 3u;
-          const double updated_x = point_forces[coordinate] - fx;
-          const double updated_y = point_forces[coordinate + 1u] - fy;
-          const double updated_z = point_forces[coordinate + 2u] - fz;
-          if (!std::isfinite(point_forces[coordinate]) ||
-              !std::isfinite(point_forces[coordinate + 1u]) ||
-              !std::isfinite(point_forces[coordinate + 2u]) || !std::isfinite(updated_x) ||
-              !std::isfinite(updated_y) || !std::isfinite(updated_z)) {
-            error = "external point-charge accumulated point force exceeded floating-point range";
-            return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
-          }
-          point_forces[coordinate] = updated_x;
-          point_forces[coordinate + 1u] = updated_y;
-          point_forces[coordinate + 2u] = updated_z;
+          point_forces[coordinate] -= fx;
+          point_forces[coordinate + 1u] -= fy;
+          point_forces[coordinate + 2u] -= fz;
+        }
+      }
+      if (!std::isfinite(sum_fx) || !std::isfinite(sum_fy) || !std::isfinite(sum_fz)) {
+        error = "external point-charge force arithmetic failed";
+        return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+      }
+      if (qm_forces != nullptr) {
+        const std::size_t coordinate = atom_index * 3u;
+        const double ux = qm_forces[coordinate] + sum_fx;
+        const double uy = qm_forces[coordinate + 1u] + sum_fy;
+        const double uz = qm_forces[coordinate + 2u] + sum_fz;
+        if (!std::isfinite(ux) || !std::isfinite(uy) || !std::isfinite(uz)) {
+          error = "external point-charge accumulated QM force exceeded floating-point range";
+          return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+        }
+        qm_forces[coordinate] = ux;
+        qm_forces[coordinate + 1u] = uy;
+        qm_forces[coordinate + 2u] = uz;
+      }
+    }
+    if (point_forces != nullptr) {
+      for (std::int64_t point = point_begin; point < point_end; ++point) {
+        const std::size_t coordinate = static_cast<std::size_t>(point) * 3u;
+        if (!std::isfinite(point_forces[coordinate]) ||
+            !std::isfinite(point_forces[coordinate + 1u]) ||
+            !std::isfinite(point_forces[coordinate + 2u])) {
+          error = "external point-charge accumulated point force exceeded floating-point range";
+          return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
         }
       }
     }

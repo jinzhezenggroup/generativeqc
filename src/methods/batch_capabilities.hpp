@@ -125,6 +125,14 @@ class BatchWarmStartControls {
   virtual void set_warm_start_updates(bool enabled) = 0;
 };
 
+/** Optional per-item external electrostatics update facet for QM/MM batches. */
+class BatchExternalElectrostaticsControls {
+ public:
+  virtual ~BatchExternalElectrostaticsControls() = default;
+  virtual void set_item_external_electrostatics(std::size_t index,
+                                                core::ExternalElectrostatics electrostatics) = 0;
+};
+
 /** Methods without an SCF AO-density seed need not implement checkpointing. */
 class BatchWarmStarts : public BatchWarmStartControls {
  public:

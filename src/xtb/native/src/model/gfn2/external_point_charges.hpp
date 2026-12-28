@@ -54,6 +54,17 @@ generativeqc_xtb_status_t make_external_point_charge_plan(const BasisPlan& basis
                                                  ExternalPointChargePlan& plan, std::string& error);
 
 /*
+ * Evaluate the geometry-dependent softened Coulomb potential on every QM shell
+ * due to all external MM point charges:
+ *   V_shell = sum_p q_p / sqrt(|r_atom(shell) - r_p|^2 + (2 / (eta_shell + gamma_p))^2)
+ * Output buffer shell_potentials has plan.total_shells doubles (overwritten).
+ */
+generativeqc_xtb_status_t evaluate_external_point_charge_potential_cpu(
+    const ExternalPointChargePlan& plan, const double* qm_positions, const double* point_positions,
+    const double* point_charges, const double* point_hardnesses, double* shell_potentials,
+    std::string& error);
+
+/*
  * Accumulate explicit external-charge forces for fixed converged shell
  * charges. QM and point-site force buffers use atom/site-major xyz in
  * Hartree/bohr and may independently be NULL. There is no point-charge to

@@ -4937,6 +4937,38 @@
       ],
       "fields": [],
       "field_declarations": []
+    },
+    "generativeqc_batch_set_external_electrostatics_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "07e9e8376f3a80501373969c46b257084870bec9d9356591cb46bd665f610001",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
+    },
+    "generativeqc_batch_get_qmmm_result_v1": {
+      "kind": "c-function",
+      "header": "include/generativeqc/c_api/calculation_batch.h",
+      "signature_sha256": "3d94bef0f81cf6ec90b82c499baf389e32c59013dbc11e11fe0b08b2fae4524c",
+      "required_facets": [
+        "behavior",
+        "errors",
+        "execution",
+        "inputs",
+        "lifetime",
+        "outputs",
+        "units"
+      ],
+      "fields": [],
+      "field_declarations": []
     }
   }
 }

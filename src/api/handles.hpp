@@ -178,6 +178,10 @@ struct generativeqc_batch {
       initial_guesses;
   std::vector<std::optional<generativeqc::methods::DispersionResult>> dispersion;
   std::vector<std::optional<generativeqc::methods::Gfn2SccStateDiagnostic>> gfn2_scc_states;
+  /** Completed-run per-item QM/MM external point-charge forces and Mulliken charges. */
+  std::vector<std::vector<double>> external_point_forces;
+  std::vector<std::vector<double>> mulliken_charges;
+  std::vector<std::uint8_t> qmmm_result_available;
 };
 
 #endif

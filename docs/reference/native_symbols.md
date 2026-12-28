@@ -167,6 +167,8 @@ capability authorities, serialization, and status handling.
 - [generativeqc_batch_set_warm_start_updates](#native-c-generativeqc-batch-set-warm-start-updates)
 - [generativeqc_batch_execute](#native-c-generativeqc-batch-execute)
 - [generativeqc_batch_execute_periodic_v1](#native-c-generativeqc-batch-execute-periodic-v1)
+- [generativeqc_batch_set_external_electrostatics_v1](#native-c-generativeqc-batch-set-external-electrostatics-v1)
+- [generativeqc_batch_get_qmmm_result_v1](#native-c-generativeqc-batch-get-qmmm-result-v1)
 - [generativeqc_d3_table_sha256](#native-c-generativeqc-d3-table-sha256)
 - [generativeqc_d3_radii_sha256](#native-c-generativeqc-d3-radii-sha256)
 - [generativeqc_d3_provider_identity](#native-c-generativeqc-d3-provider-identity)
@@ -5029,6 +5031,77 @@ alive throughout the call.
 **Execution.** Synchronous; serialize execution, queries, and destruction on this owner/context.
 
 **Units.** Coordinates are Bohr, energies Hartree, forces Hartree/Bohr, stress Hartree/Bohr^3.
+
+(native-c-generativeqc-batch-set-external-electrostatics-v1)=
+## generativeqc_batch_set_external_electrostatics_v1
+
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_set_external_electrostatics_v1 ( generativeqc_batch * batch , uint32_t item_index , const generativeqc_external_electrostatics_descriptor_v1 * descriptor ) ;
+```
+
+Update external MM point charges and periodic embedding terms for one prepared batch item.
+
+**Behavior.** Replace or clear the external point-charge and periodic Mulliken embedding
+environment attached to one item of a prepared QM/MM-capable batch prior to its next replay.
+
+**Inputs.** batch must be live and item_index strictly less than the prepared batch size.
+Pass descriptor=NULL to clear external electrostatics on that item; otherwise initialize
+descriptor->struct_size to sizeof(generativeqc_external_electrostatics_descriptor_v1) and
+descriptor->abi_version to GENERATIVEQC_ABI_VERSION. point_xyz_bohr and point_charges must
+both be NULL when point_count is zero and non-NULL otherwise. Optional periodic shift and
+symmetric image-response arrays must have lengths N and N*N respectively for that item.
+
+**Outputs.** Stores a validated deep copy of the external electrostatics for subsequent batch
+replays without recreating the batch handle or discarding warm-start state.
+
+**Errors.** INVALID_ARGUMENT for NULL batch, out-of-range item_index, nonfinite coordinates or
+charges, mismatched pointer/count pairs, or asymmetric image-response matrices; ABI_MISMATCH
+for incompatible descriptor headers; NOT_IMPLEMENTED for batches that do not support dynamic
+external electrostatics updates.
+
+**Lifetime.** Deep-copies all caller arrays before returning; caller buffers need not persist.
+Keep batch and context alive throughout the call.
+
+**Execution.** Synchronous; serialize updates, execution, queries, and destruction on this batch
+and its context.
+
+**Units.** Point coordinates are Bohr, point charges are elementary charges e, periodic MM shifts
+and image-response matrix elements are Hartree.
+
+(native-c-generativeqc-batch-get-qmmm-result-v1)=
+## generativeqc_batch_get_qmmm_result_v1
+
+Source: [calculation_batch.h](../../include/generativeqc/c_api/calculation_batch.h)
+
+```cpp
+GENERATIVEQC_API generativeqc_status generativeqc_batch_get_qmmm_result_v1 ( const generativeqc_batch * batch , uint32_t item_index , generativeqc_qmmm_result_descriptor_v1 * result ) ;
+```
+
+Read QM/MM point-charge forces and Mulliken charges for one item from the latest batch replay.
+
+**Behavior.** Copy converged Mulliken atomic charges and (when forces were computed) external MM
+point-charge forces for one input-indexed item from the latest completed batch execution.
+
+**Inputs.** batch and result are required, and item_index must be strictly less than the prepared
+batch size. Initialize result->struct_size to sizeof(generativeqc_qmmm_result_descriptor_v1)
+and result->abi_version to GENERATIVEQC_ABI_VERSION. Output buffer pointers may be NULL with
+zero capacity to query available counts without copying.
+
+**Outputs.** Populates point_force_count and mulliken_charge_count and copies into any non-NULL
+caller buffers whose capacity is sufficient.
+
+**Errors.** INVALID_ARGUMENT for NULL handles, out-of-range item_index, undersized non-NULL
+buffers, or invalid pointer/capacity pairs; ABI_MISMATCH for incompatible descriptors;
+NOT_IMPLEMENTED when no QM/MM/Mulliken record is available for that item from the latest run.
+
+**Lifetime.** Copies into caller-owned buffers; no native storage is borrowed.
+
+**Execution.** Synchronous; serialize with all calls on batch and its context.
+
+**Units.** point_forces_hartree_bohr are -dE/dR_mm in Hartree/Bohr; mulliken_charges are
+elementary charges e.
 
 (native-c-generativeqc-d3-table-sha256)=
 ## generativeqc_d3_table_sha256

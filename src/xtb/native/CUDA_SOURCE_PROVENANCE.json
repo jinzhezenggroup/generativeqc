@@ -621,7 +621,7 @@
     "src/runtime/gfn2_cuda_execution.cu": {
       "adapted": true,
       "upstream_sha256": "593eb50ce83db6f066748a29f41f09438c3cc142b5fc45408fefccf4fed317af",
-      "vendored_sha256": "eef9e9834ecb01f675684825ba011899ed833714ac7490aae53b0f2639036336"
+      "vendored_sha256": "4da94e5f56d271d81c37fb643a1a42d18cf9b9fc8ba71153e923c6531ee51908"
     },
     "src/runtime/gfn2_cuda_execution.hpp": {
       "adapted": true,

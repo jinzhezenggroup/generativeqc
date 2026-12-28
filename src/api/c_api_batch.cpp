@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -459,6 +460,9 @@ static generativeqc_status prepare_batch(
     candidate->initial_guesses.resize(system_count);
     candidate->dispersion.resize(system_count);
     candidate->gfn2_scc_states.resize(system_count);
+    candidate->external_point_forces.resize(system_count);
+    candidate->mulliken_charges.resize(system_count);
+    candidate->qmmm_result_available.assign(system_count, 0u);
     candidate->plan = generativeqc::methods::prepare_batch(
         context->state, std::move(native_systems), *descriptor, flags,
         generativeqc::api::native_auxiliary_basis(*descriptor),
@@ -1378,6 +1382,9 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
   std::fill(batch->ks_diagnostics.begin(), batch->ks_diagnostics.end(), std::nullopt);
   std::fill(batch->dispersion.begin(), batch->dispersion.end(), std::nullopt);
   std::fill(batch->gfn2_scc_states.begin(), batch->gfn2_scc_states.end(), std::nullopt);
+  for (auto& pf : batch->external_point_forces) pf.clear();
+  for (auto& mc : batch->mulliken_charges) mc.clear();
+  std::fill(batch->qmmm_result_available.begin(), batch->qmmm_result_available.end(), 0u);
   // Method-owned tokens must follow the same invalidation boundary as the
   // cached diagnostics, including malformed descriptors and output counts.
   try {
@@ -1544,6 +1551,12 @@ static generativeqc_status execute_batch(generativeqc_batch* batch,
             item.calculation.gfn2_periodic_energy_diagnostic.has_value())
           batch->gfn2_periodic_energy_diagnostics[i] =
               *item.calculation.gfn2_periodic_energy_diagnostic;
+        if (!item.calculation.mulliken_charges.empty() ||
+            !item.calculation.external_point_forces.empty()) {
+          batch->mulliken_charges[i] = std::move(item.calculation.mulliken_charges);
+          batch->external_point_forces[i] = std::move(item.calculation.external_point_forces);
+          batch->qmmm_result_available[i] = 1u;
+        }
       }
       if (output.status == GENERATIVEQC_STATUS_SUCCESS ||
           output.status == GENERATIVEQC_STATUS_NOT_CONVERGED) {
@@ -1672,6 +1685,140 @@ generativeqc_status generativeqc_batch_get_last_fock_builds(const generativeqc_b
   std::lock_guard<std::recursive_mutex> context_lock(batch->context->mutex);
   *builds = batch->last_fock_builds[index];
   return *builds ? GENERATIVEQC_STATUS_SUCCESS : GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+}
+
+generativeqc_status generativeqc_batch_set_external_electrostatics_v1(
+    generativeqc_batch* batch, uint32_t item_index,
+    const generativeqc_external_electrostatics_descriptor_v1* descriptor) {
+  if (!batch || item_index >= batch->atom_counts.size()) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::recursive_mutex> context_lock(batch->context->mutex);
+  batch->context->last_detail.clear();
+  auto* capability =
+      dynamic_cast<generativeqc::methods::BatchExternalElectrostaticsControls*>(batch->plan.get());
+  if (!capability) {
+    batch->context->last_detail =
+        "prepared batch does not support updating external electrostatics";
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  }
+  if (!descriptor) {
+    try {
+      capability->set_item_external_electrostatics(item_index, {});
+      return GENERATIVEQC_STATUS_SUCCESS;
+    } catch (...) {
+      return generativeqc::api::map_exception(&batch->context->last_detail);
+    }
+  }
+  if (!generativeqc::api::valid_descriptor(descriptor)) {
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  if (descriptor->point_count == 0) {
+    if (descriptor->point_xyz_bohr != nullptr || descriptor->point_charges != nullptr) {
+      batch->context->last_detail =
+          "zero point_count requires NULL point coordinate and charge pointers";
+      return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+  } else if (descriptor->point_xyz_bohr == nullptr || descriptor->point_charges == nullptr) {
+    batch->context->last_detail =
+        "positive point_count requires non-NULL point coordinates and charges";
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  try {
+    generativeqc::core::ExternalElectrostatics ext;
+    ext.point_charges.reserve(descriptor->point_count);
+    for (std::size_t i = 0; i < descriptor->point_count; ++i) {
+      const double x = descriptor->point_xyz_bohr[3 * i + 0];
+      const double y = descriptor->point_xyz_bohr[3 * i + 1];
+      const double z = descriptor->point_xyz_bohr[3 * i + 2];
+      const double q = descriptor->point_charges[i];
+      if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(q)) {
+        batch->context->last_detail = "external point charge has nonfinite coordinate or charge";
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      ext.point_charges.push_back({{x, y, z}, q});
+    }
+    const std::size_t natoms = batch->atom_counts[item_index];
+    if (descriptor->periodic_mm_shift_hartree != nullptr) {
+      ext.periodic_mm_shift.assign(descriptor->periodic_mm_shift_hartree,
+                                   descriptor->periodic_mm_shift_hartree + natoms);
+      for (double v : ext.periodic_mm_shift) {
+        if (!std::isfinite(v)) {
+          batch->context->last_detail = "periodic MM shift contains nonfinite value";
+          return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        }
+      }
+    }
+    if (descriptor->periodic_image_response_hartree != nullptr) {
+      ext.periodic_image_response.assign(
+          descriptor->periodic_image_response_hartree,
+          descriptor->periodic_image_response_hartree + natoms * natoms);
+      for (double v : ext.periodic_image_response) {
+        if (!std::isfinite(v)) {
+          batch->context->last_detail = "periodic image-response matrix contains nonfinite value";
+          return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+        }
+      }
+      constexpr double kImageResponseSymmetryTol = 1.0e-8;
+      for (std::size_t i = 0; i < natoms; ++i) {
+        for (std::size_t j = i + 1; j < natoms; ++j) {
+          const double aij = ext.periodic_image_response[i * natoms + j];
+          const double aji = ext.periodic_image_response[j * natoms + i];
+          const double q_aij = 0.25 * aij;
+          const double q_aji = 0.25 * aji;
+          const double q_scale = 0.25 + std::max(std::abs(q_aij), std::abs(q_aji));
+          if (std::abs(q_aij - q_aji) > kImageResponseSymmetryTol * q_scale) {
+            batch->context->last_detail = "periodic image-response matrix must be symmetric";
+            return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+          }
+          const double avg = 0.5 * aij + 0.5 * aji;
+          if (!std::isfinite(avg)) {
+            batch->context->last_detail =
+                "periodic image-response matrix symmetric average overflowed";
+            return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+          }
+          ext.periodic_image_response[i * natoms + j] = avg;
+          ext.periodic_image_response[j * natoms + i] = avg;
+        }
+      }
+    }
+    capability->set_item_external_electrostatics(item_index, std::move(ext));
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&batch->context->last_detail);
+  }
+}
+
+generativeqc_status generativeqc_batch_get_qmmm_result_v1(
+    const generativeqc_batch* batch, uint32_t item_index,
+    generativeqc_qmmm_result_descriptor_v1* out) {
+  if (!batch || !out || item_index >= batch->qmmm_result_available.size()) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (!generativeqc::api::valid_descriptor(out)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  if ((!out->point_forces_hartree_bohr && out->point_force_capacity != 0) ||
+      (!out->mulliken_charges && out->mulliken_charge_capacity != 0)) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::recursive_mutex> context_lock(batch->context->mutex);
+  if (!batch->qmmm_result_available[item_index]) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  const auto& pforces = batch->external_point_forces[item_index];
+  const auto& mcharges = batch->mulliken_charges[item_index];
+  const std::size_t pf_count = pforces.size();
+  const std::size_t q_count = mcharges.size();
+  if ((out->point_forces_hartree_bohr && out->point_force_capacity < pf_count) ||
+      (out->mulliken_charges && out->mulliken_charge_capacity < q_count)) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  out->point_force_count = pf_count;
+  out->mulliken_charge_count = q_count;
+  if (out->point_forces_hartree_bohr && pf_count > 0) {
+    std::copy(pforces.begin(), pforces.end(), out->point_forces_hartree_bohr);
+  }
+  if (out->mulliken_charges && q_count > 0) {
+    std::copy(mcharges.begin(), mcharges.end(), out->mulliken_charges);
+  }
+  return GENERATIVEQC_STATUS_SUCCESS;
 }
 
 }  // extern "C"
