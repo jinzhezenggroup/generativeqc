@@ -165,6 +165,25 @@ def test_periodic_gfn2_hvp_and_supercell_phonons_cpu() -> None:
     assert isinstance(dos, PhononDosResult)
     area = float(np.trapezoid(dos.dos_per_cm1, dos.frequencies_cm1))
     assert abs(area - 6.0) < 1e-2
+    # Independent mode sum from the full dispersion, including acoustic modes.
+    grid = np.linspace(-300.0, 3000.0, 1511)
+    width = 25.0
+    offsets = grid[None, None, :] - disp_comm.frequencies_cm1[:, :, None]
+    for shape in ("gaussian", "lorentzian"):
+        spectrum = fc_222.phonon_dos(
+            grid, qpoints=comm_q, broadening=shape, sigma_cm1=width
+        )
+        if shape == "gaussian":
+            profile = np.exp(-0.5 * (offsets / width) ** 2) / (
+                width * np.sqrt(2 * np.pi)
+            )
+        else:
+            profile = width / (np.pi * (offsets**2 + width**2))
+        expected = np.asarray(comm_q.weights) @ profile.sum(axis=1)
+        # The two eigensolvers round nearly zero acoustic eigenvalues differently.
+        np.testing.assert_allclose(
+            spectrum.dos_per_cm1, expected, atol=1e-8, rtol=1e-11
+        )
     assert dos.zero_point_energy_eh > 0.0
     assert dos.to_payload()["schema"] == "generativeqc.periodic-phonon-dos.v1"
 

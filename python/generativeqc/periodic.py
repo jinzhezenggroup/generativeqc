@@ -1298,6 +1298,59 @@ _DOS_PAYLOAD_SCHEMA = "generativeqc.periodic-dos.v1"
 _ALLOWED_DOS_BROADENINGS = frozenset({"gaussian", "lorentzian"})
 
 
+def _broaden_spectrum(
+    grid: np.ndarray,
+    levels: np.ndarray,
+    weights: np.ndarray,
+    *,
+    sigma: float,
+    broadening: str,
+    integrated: bool = False,
+    projections: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+    """Sum both electronic bands and phonon modes in bounded state/grid blocks."""
+    energies = levels.reshape(-1)
+    state_weights = np.repeat(weights, levels.shape[1])
+    total = np.zeros(grid.size)
+    cumulative = np.zeros_like(total) if integrated else None
+    projected = None
+    if projections is not None:
+        projections = projections.reshape(energies.size, -1)
+        projected = np.zeros((projections.shape[1], grid.size))
+
+    # Keep each dense broadening temporary within 512 KiB even for very
+    # long grids. A grid slice is reduced over all states before moving on.
+    grid_step = min(4096, grid.size)
+    state_step = 65536 // grid_step
+    for start in range(0, grid.size, grid_step):
+        g = slice(start, start + grid_step)
+        for first in range(0, energies.size, state_step):
+            s = slice(first, first + state_step)
+            x = grid[None, g] - energies[s, None]
+            if broadening == "gaussian":
+                x /= sigma
+                kernel = np.exp(-0.5 * x**2) / (math.sqrt(2.0 * math.pi) * sigma)
+                if cumulative is not None:
+                    x *= -1.0 / math.sqrt(2.0)
+                    cdf = np.fromiter(
+                        map(math.erfc, x.flat), dtype=np.float64, count=x.size
+                    ).reshape(x.shape)
+                    cumulative[g] += 0.5 * (state_weights[s] @ cdf)
+            else:
+                kernel = (sigma / math.pi) / (x * x + sigma * sigma)
+                if cumulative is not None:
+                    # Avoid subtracting two nearly equal half-areas below a band.
+                    cdf = np.arctan2(sigma, -x) / math.pi
+                    cumulative[g] += state_weights[s] @ cdf
+
+            kernel *= state_weights[s, None]
+            total[g] += kernel.sum(axis=0)
+            if projected is not None and projections is not None:
+                projected[:, g] += projections[s].T @ kernel
+
+    return total, cumulative, projected
+
+
 @dataclass(frozen=True)
 class BandStructureResult:
     """Detached non-SCF periodic Kohn-Sham band structure result.
@@ -1373,10 +1426,10 @@ class DensityOfStatesResult:
     """Detached periodic total, integrated, and atom-projected density of states.
 
     ``energies_eh`` is in Hartree, ``total_dos`` and ``projected_dos`` are in
-    states per Hartree per unit cell (spin-paired factor 2 included), and
-    ``integrated_dos`` gives the exact analytic cumulative electron count up to
-    each energy grid point so ``integrated_dos[-1] -> 2 * n_bands`` as
-    ``E -> +inf`` and ``projected_dos.sum(axis=0) == total_dos``.
+    states per Hartree per unit cell. A spatial band contributes two states
+    for a paired calculation and each spin-resolved band contributes one.
+    ``integrated_dos`` gives the analytic cumulative state count up to each
+    energy, including unoccupied bands. Atom projections sum to the total DOS.
     """
 
     energies_eh: np.ndarray
@@ -1901,32 +1954,17 @@ class PeriodicState:
                 hi = float(eigs.max()) + pad
             grid = np.linspace(lo, hi, count, dtype=np.float64)
 
-        weights = np.asarray(dos_kpoints.weights, dtype=np.float64)
-        # Spin-paired factor 2 per spatial band: shape (nk, nbands, 1) vs (1, 1, nE).
-        x = grid[None, None, :] - eigs[:, :, None]
-        if broadening == "gaussian":
-            inv_s = 1.0 / sigma
-            kernel = (inv_s / math.sqrt(2.0 * math.pi)) * np.exp(
-                -0.5 * (x * inv_s) ** 2
-            )
-            from math import erfc
-
-            vec_erfc = np.vectorize(erfc, otypes=[np.float64])
-            cdf = 0.5 * vec_erfc(-x * (inv_s / math.sqrt(2.0)))
-        else:
-            kernel = (sigma / math.pi) / (x * x + sigma * sigma)
-            cdf = 0.5 + (1.0 / math.pi) * np.arctan(x / sigma)
-
         spin_factor = 1.0 if self._spin_polarized else 2.0
-        wk = (spin_factor * weights)[:, None, None]
-        total_dos = np.sum(wk * kernel, axis=(0, 1))
-        integrated_dos = np.sum(wk * cdf, axis=(0, 1))
-
-        projected_dos: np.ndarray | None = None
-        if want_proj and projs is not None:
-            # projs: (nk, nbands, natoms), kernel: (nk, nbands, nE) -> (natoms, nE)
-            weighted_kernel = wk * kernel
-            projected_dos = np.einsum("kba,kbe->ae", projs, weighted_kernel)
+        total_dos, integrated_dos, projected_dos = _broaden_spectrum(
+            grid,
+            eigs,
+            spin_factor * np.asarray(dos_kpoints.weights, dtype=np.float64),
+            sigma=sigma,
+            broadening=broadening,
+            integrated=True,
+            projections=projs,
+        )
+        assert integrated_dos is not None
 
         return DensityOfStatesResult(
             energies_eh=grid,
