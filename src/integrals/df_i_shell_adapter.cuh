@@ -1741,6 +1741,8 @@ inline DensityFittingIntegralData execute_forward_impl(int device_id,
   }
   if (!three_center_ran_on_cuda) {
     // Explicit bounded fallback when a single auxiliary shell exceeds the VRAM slab budget.
+    // Release the unused pre-allocated output tensor first so host RAM is not held twice.
+    std::vector<double>().swap(out.three_center);
 #ifdef GQC_DF_I_OPERATOR_COULOMB
     auto cpu_data = build_density_fitting_integrals(orbital_system, auxiliary_system, false, 0.0);
 #else
