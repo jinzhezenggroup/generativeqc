@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -23,6 +24,9 @@ namespace generativeqc::f12::detail::cc_cuda {
 
 inline void check_cuda(cudaError_t status, const char* context) {
   if (status != cudaSuccess) {
+    // Clear thread-local last error so a caught failure (e.g. cudaMalloc OOM on a speculative
+    // FP32 cache) cannot leak into a subsequent kernel launch's cudaGetLastError() check.
+    (void)cudaGetLastError();
     throw std::runtime_error(std::string(context) + ": " + cudaGetErrorString(status));
   }
 }
@@ -78,6 +82,11 @@ class CcDeviceBuffer {
 
   void ensure_capacity(std::size_t count) {
     if (count <= count_) return;
+    if (ptr_ != nullptr) {
+      cudaFree(ptr_);
+      ptr_ = nullptr;
+      count_ = 0;
+    }
     CcDeviceBuffer<T> next(count);
     *this = std::move(next);
   }
@@ -252,7 +261,7 @@ struct CudaStreamContext {
     check_cuda(cudaStreamSynchronize(stream), label);
     if (nf != 0) {
       // Kernels only ever set this sticky flag; consume and drain the reset before throwing so
-      // a rejected trial cannot poison a subsequent evaluation on the same stream/context.
+      // a rejected precision trial cannot poison a subsequent evaluation on the same stream.
       check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream),
                  "reset CCSD nonfinite flag");
       check_cuda(cudaStreamSynchronize(stream), "drain CCSD nonfinite reset");

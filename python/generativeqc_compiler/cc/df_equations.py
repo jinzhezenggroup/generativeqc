@@ -14,6 +14,7 @@ from string import ascii_letters
 
 from generative_compiler.tensor import (
     Index,
+    IndexSpace,
     JVPProgram,
     Node,
     Program,
@@ -178,3 +179,125 @@ def build_df_virtual_correction_program(nocc: int, nvir: int) -> Program:
                 "DF virtual schedule reconstructed an unbounded virtual block"
             )
     return result
+
+
+def build_df_virtual_tiled_correction_program(
+    nocc: int, nvir: int, naux: int
+) -> Program:
+    """Derive auxiliary-tiled (Q_tile > 1) DF-RCCSD ovvv/vvvv residual terms.
+
+    Inputs are ``bov[q,o,v]``, symmetric ``bvv[q,v,v]``, ``t1[o,v]``, and ``t2[o,o,v,v]``.
+    Every intermediate retains at most two virtual axes (O(Q_tile * O^2 * V^2)),
+    allowing tiled batched cuBLAS contractions instead of single-Q kernel launches.
+    """
+    source = build_ccsd_program(nocc, nvir, form="expanded", diagnostics=False)
+    inputs = {
+        node.attrs["name"]: node for node in source.live_nodes if node.op == "input"
+    }
+    occupied, virtual = (index.space for index in inputs["t1"].spec.indices)
+    aux = IndexSpace("df_aux", "auxiliary", naux)
+    bov = input_tensor(
+        "bov",
+        TensorSpec(
+            (Index("q", aux), Index("i", occupied), Index("a", virtual)),
+            role="parameter",
+            differentiable=True,
+            representation="restricted_spatial",
+        ),
+    )
+    bvv = input_tensor(
+        "bvv",
+        TensorSpec(
+            (Index("q", aux), Index("a", virtual), Index("b", virtual)),
+            symmetries=(Symmetry((0, 2, 1)),),
+            role="parameter",
+            differentiable=True,
+            representation="restricted_spatial",
+        ),
+    )
+    selected: dict[Node, Node | None] = {}
+    for node in source.dependency_order:
+        if node.op == "add":
+            terms: list[Node] = []
+            coefficients: list[Fraction] = []
+            for child, coefficient in zip(
+                node.inputs, node.attrs["coefficients"], strict=True
+            ):
+                selected_child = selected[child]
+                if selected_child is not None:
+                    terms.append(selected_child)
+                    coefficients.append(Fraction(*coefficient))
+            selected[node] = (
+                add(*terms, coefficients=tuple(coefficients)) if terms else None
+            )
+            continue
+        if node.op != "einsum" or not any(
+            child.op == "input" and child.attrs["name"] in ("ovvv", "vvvv")
+            for child in node.inputs
+        ):
+            selected[node] = None
+            continue
+        used_letters: set[str] = set()
+        for indices in node.attrs["labels"]:
+            used_letters.update(ascii_letters[index] for index in indices)
+        q_char = next(c for c in ascii_letters if c not in used_letters)
+        operands: list[Node] = []
+        labels: list[str] = []
+        for child, indices in zip(node.inputs, node.attrs["labels"], strict=True):
+            name = child.attrs["name"]
+            word = "".join(ascii_letters[index] for index in indices)
+            if name in ("ovvv", "vvvv"):
+                operands.extend((bov if name == "ovvv" else bvv, bvv))
+                labels.extend((q_char + word[:2], q_char + word[2:]))
+            else:
+                operands.append(child)
+                labels.append(word)
+        output = "".join(ascii_letters[index] for index in node.attrs["output"])
+        selected[node] = einsum(
+            ",".join(labels) + "->" + output,
+            *operands,
+            coefficient=Fraction(*node.attrs["coefficient"]),
+        )
+    outputs: dict[str, Node] = {}
+    for target, source_name in (
+        ("df_virtual_singles", "singles_residual"),
+        ("df_virtual_doubles", "doubles_residual"),
+    ):
+        selected_output = selected[source.outputs[source_name]]
+        if selected_output is None:
+            raise ValueError("RCCSD inventory has no DF virtual correction")
+        outputs[target] = selected_output
+    program = Program(
+        outputs,
+        provenance={
+            "method": "correlation-DF RCCSD auxiliary-tiled virtual residual",
+            "source_equation": source.logical_hash,
+            "factorization": "g[pqrs] = sum_Q B[Q,pq] B[Q,rs]",
+            "auxiliary_schedule": "auxiliary-tiled slice; caller accumulates disjoint Q tiles",
+            "maximum_intermediate_virtual_axes": 2,
+        },
+    )
+    result = optimize(
+        reassociate_einsums(program, max_intermediate_axes={"virtual": 2})
+    )
+    for node in result.live_nodes:
+        if sum(index.space.kind == "virtual" for index in node.spec.indices) > 2:
+            raise ValueError(
+                "DF tiled virtual schedule reconstructed an unbounded virtual block"
+            )
+    return result
+
+
+def build_df_virtual_tiled_response_programs(
+    nocc: int, nvir: int, naux: int
+) -> DFVirtualResponsePrograms:
+    """Differentiate the auxiliary-tiled DF-RCCSD virtual residual."""
+    primal = build_df_virtual_tiled_correction_program(nocc, nvir, naux)
+    outputs = tuple(primal.outputs)
+    amplitudes = ("t1", "t2")
+    return DFVirtualResponsePrograms(
+        primal,
+        linearize(primal, amplitudes, outputs=outputs),
+        transpose_program(primal, outputs, inputs=amplitudes),
+        transpose_program(primal, outputs, inputs=("bov", "bvv")),
+    )

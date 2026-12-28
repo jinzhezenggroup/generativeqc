@@ -1,0 +1,7 @@
+# Reusing paired virtual products in the RHF Lambda pullback
+
+The unpacker writes the same double to L[i,j,a,b] and L[j,i,b,a]. In the short auxiliary block graph this makes two pairs of products identical. Each pair uses the same virtual factor, contraction layout and coefficient. The compiler checks those identities and feeds one product twice into the existing addition. Block accumulation order and solver iterations are unchanged.
+
+The CUDA caller checks the actual host doubles on each use. Values must be finite and bitwise identical under simultaneous exchange, including the sign of zero. Only a zero energy seed on the amplitude path with an admitted short plan is eligible. Full and remainder blocks must fit the existing workspace and strictly reduce generated contraction work. Other calls retain their original path. Parameter pullbacks are unchanged. The profile distinguishes the paired path. Existing work_acc counts retain the original logical work convention. Use generated paired block counts to estimate executed contraction work.
+
+The Python tests cover primal differences and graph equivalence. The C++ pair_plan test checks rectangular inputs, signed zeros, nonfinite values, one-bit differences, workspace and tail rejection. Host evaluation of the two amplitude gradients on synthetic 12 by 265 inputs agreed bitwise at widths four and one. The SM89 object compiled. GPU numerical checks, actual path coverage, memory, full frame timings and all release gates remain pending.

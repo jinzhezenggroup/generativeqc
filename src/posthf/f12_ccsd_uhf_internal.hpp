@@ -11,6 +11,10 @@
 
 namespace generativeqc::f12::detail {
 
+#if GENERATIVEQC_HAS_CUDA
+class RobustDfPairCudaEvaluator;
+#endif
+
 /** RAII thread-local CPU BLAS plan binder for UHF DF-UCCSD / F12 AOT GEMM callbacks. */
 class ScopedUccsdLinalgPlan {
  public:
@@ -18,12 +22,20 @@ class ScopedUccsdLinalgPlan {
                                  bool use_compensated_pair_gemm = false) noexcept;
   ~ScopedUccsdLinalgPlan() noexcept;
   void set_compensated_pair_gemm(bool enable) noexcept;
+#if GENERATIVEQC_HAS_CUDA
+  void set_cuda_rdf(RobustDfPairCudaEvaluator* eval) noexcept;
+  void set_cuda_device(int dev) noexcept;
+#endif
   ScopedUccsdLinalgPlan(const ScopedUccsdLinalgPlan&) = delete;
   ScopedUccsdLinalgPlan& operator=(const ScopedUccsdLinalgPlan&) = delete;
 
  private:
   const tensor::CpuLinalgPlan* previous_;
   bool previous_compensated_;
+#if GENERATIVEQC_HAS_CUDA
+  RobustDfPairCudaEvaluator* previous_cuda_rdf_;
+  int previous_cuda_device_;
+#endif
 };
 
 void dispatch_uccsd_gemm(bool trans_a, bool trans_b, std::size_t m, std::size_t n, std::size_t k,

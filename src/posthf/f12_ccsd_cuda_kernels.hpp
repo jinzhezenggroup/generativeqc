@@ -46,6 +46,15 @@ struct UccsdIntegralsView {
   std::span<const double> bb_ov, bb_vv;
 };
 
+// For small blocks the generated Q-tiled ladder amortizes launches much
+// better than one matmul per auxiliary. Choose once for the full solve,
+// including its workspace and anchor policy. Nine same-spin orbitals
+// already exceed 32 distinct pairs. Short-circuit before multiplying sizes.
+constexpr bool use_large_uhf_ccsd_primal(std::size_t oa, std::size_t ob, std::size_t va,
+                                         std::size_t vb) noexcept {
+  return va >= 128 || vb >= 128 || oa >= 9 || ob >= 9 || oa * ob >= 32;
+}
+
 /** Mutable view of canonical DF-UCCSD integral cotangents (ZERO bar_govvv!). */
 struct UccsdIntegralCotangentsView {
   std::span<double> bar_foo_a, bar_fov_a, bar_fvv_a;
@@ -59,6 +68,77 @@ struct UccsdIntegralCotangentsView {
 };
 
 #if GENERATIVEQC_HAS_CUDA
+
+/** Outputs of compiler-generated CUDA UHF MP2-F12 pair primal evaluation. */
+struct UhfMp2F12PairsCudaOutput {
+  double f12_energy{0.0};
+  std::vector<double> e_f12_occ_alpha;
+  std::vector<double> e_f12_occ_beta;
+};
+
+/**
+ * Evaluate active open-shell UHF MP2-F12/3C(FIX) same-spin (aa, bb) and opposite-spin (ab)
+ * pair energies and/or VJPs on GPU using build-time compiler-generated CUDA AOT kernels
+ * (`generated_f12_mp2_same_spin_cuda.cuh`, `generated_f12_mp2_opp_spin_cuda.cuh`).
+ */
+UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
+    int device_id, const PreparedMolecularUhfF12State& state,
+    const std::vector<std::size_t>& active_occ_a, const std::vector<std::size_t>& active_occ_b,
+    bool run_primal, std::span<const double> w_ord_a, std::span<const double> w_ord_b,
+    std::span<const double> w_f12_a, std::span<const double> w_f12_b,
+    MolecularF12UhfRiCotangents* mp2_ord_cot_out, MolecularF12UhfRiCotangents* mp2_f12_cot_out,
+    MolecularF12UhfRiCotangents* weighted_cot_out, std::size_t& work_acc);
+
+/**
+ * Device-resident CUDA AOT evaluator for UHF CCSD-F12b coupling residuals, coupling energy,
+ * and exact reverse-mode VJPs (`generated_f12_ucc_f12_ss_cuda.cuh`,
+ * `generated_f12_ucc_f12_ab_cuda.cuh`).
+ */
+class UhfF12CouplingCudaEvaluator {
+ public:
+  UhfF12CouplingCudaEvaluator(int device_id, std::size_t oa, std::size_t ob, std::size_t va,
+                              std::size_t vb, std::span<const double> c_aa,
+                              std::span<const double> v_aa, std::span<const double> v_vo_aa,
+                              std::span<const double> c_bb, std::span<const double> v_bb,
+                              std::span<const double> v_vo_bb, std::span<const double> c_ab,
+                              std::span<const double> v_ab, std::span<const double> v_vo_ab,
+                              std::span<const double> v_ov_ab);
+  ~UhfF12CouplingCudaEvaluator() noexcept;
+
+  UhfF12CouplingCudaEvaluator(const UhfF12CouplingCudaEvaluator&) = delete;
+  UhfF12CouplingCudaEvaluator& operator=(const UhfF12CouplingCudaEvaluator&) = delete;
+
+  void eval_res(std::span<const double> t1a, std::span<const double> t1b, std::vector<double>& r1a,
+                std::vector<double>& r1b, std::vector<double>& r2aa, std::vector<double>& r2ab,
+                std::vector<double>& r2bb, std::size_t& work_acc);
+
+  void eval_ene(std::span<const double> t1a, std::span<const double> t1b,
+                std::span<const double> t2aa, std::span<const double> t2ab,
+                std::span<const double> t2bb, bool do_vjp, double& e_c_out, double& e_v_out,
+                double& e_s_out, std::vector<double>* grad_t1a, std::vector<double>* grad_t1b,
+                std::vector<double>* grad_t2aa, std::vector<double>* grad_t2ab,
+                std::vector<double>* grad_t2bb, std::vector<double>* bar_c_aa,
+                std::vector<double>* bar_c_bb, std::vector<double>* bar_c_ab,
+                std::vector<double>* bar_v_aa, std::vector<double>* bar_v_bb,
+                std::vector<double>* bar_v_ab, std::vector<double>* bar_v_vo_aa,
+                std::vector<double>* bar_v_vo_bb, std::vector<double>* bar_v_vo_ab,
+                std::vector<double>* bar_v_ov_ab, std::size_t& work_acc);
+
+  void eval_res_vjp(std::span<const double> t1a, std::span<const double> t1b,
+                    std::span<const double> l1a, std::span<const double> l1b,
+                    std::span<const double> l2aa, std::span<const double> l2ab,
+                    std::span<const double> l2bb, std::vector<double>* bt1a,
+                    std::vector<double>* bt1b, std::vector<double>* bc_aa,
+                    std::vector<double>* bc_bb, std::vector<double>* bc_ab,
+                    std::vector<double>* bv_aa, std::vector<double>* bv_bb,
+                    std::vector<double>* bv_ab, std::vector<double>* bv_vo_aa,
+                    std::vector<double>* bv_vo_bb, std::vector<double>* bv_vo_ab,
+                    std::vector<double>* bv_ov_ab, std::size_t& work_acc);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
 
 /** Outputs of compiler-generated CUDA MP2-F12 pair primal evaluation for RHF CCSD-F12b. */
 struct RhfMp2F12PairsCudaOutput {
@@ -120,13 +200,60 @@ class RhfCcsdCudaEngine {
                       std::vector<double>& r1_out, std::vector<double>& r2_out,
                       std::size_t& work_acc);
 
+  /**
+   * Evaluate DF-RCCSD residuals using the compiler-generated FP32 mixed-precision auxiliary
+   * reduction (`dfhoist::run_mixed_auxiliary_cuda`) accumulated in FP64 followed by the FP64
+   * core residual (`dfhoist::run_iteration_cuda`). Intended strictly as a warm-start
+   * preconverger before exact FP64 polishing to full tolerance.
+   * Returns false without modifying outputs if mixed precision is unavailable within budget.
+   */
+  bool eval_residuals_fp32_virtual(std::span<const double> t1, std::span<const double> t2,
+                                   double& e_conv_out, std::vector<double>& r1_out,
+                                   std::vector<double>& r2_out, std::size_t& work_acc);
+
+  /**
+   * Exact-anchored FP32-delta refinement: keeps all non-D05, H_p, and dt1 cross-terms in exact
+   * FP64 and evaluates only the O(O^2 Q V^3) linear increment M_0 * (tau_p - tau_p0) * M_0^T in
+   * batched FP32 around the most recent exact FP64 anchor (error <= 1e-7 * ||dtau||).
+   * Callers must always certify final convergence with an exact full-FP64 `eval_residuals` call.
+   */
+  bool eval_residuals_fp32_delta_anchored(std::span<const double> t1, std::span<const double> t2,
+                                          double& e_conv_out, std::vector<double>& r1_out,
+                                          std::vector<double>& r2_out, std::size_t& work_acc);
+
+  /** Release temporary FP32 warm-start device caches prior to FP64 polishing / (T) / Lambda. */
+  void release_fp32_cache() noexcept;
+
   void eval_residual_vjp(std::span<const double> t1, std::span<const double> t2, double bar_energy,
                          std::span<const double> bar_r1, std::span<const double> bar_r2,
                          std::span<double> bar_t1_out, std::span<double> bar_t2_out,
                          MolecularF12RiCotangents* cot_out,
                          const std::vector<std::size_t>& active_occ, std::size_t n_occ_full,
                          std::size_t n_mo_full, std::size_t n_ri, const tensor::CpuLinalgPlan& plan,
-                         std::size_t& work_acc);
+                         std::size_t& work_acc, bool allow_hoisted = true);
+
+  /**
+   * Evaluate amplitude-only DF-RCCSD Lambda Jacobian-transpose action (`bar_energy == 0`,
+   * `cot_out == nullptr`) using strict IEEE FP32 (`CUBLAS_PEDANTIC_MATH`) AOT kernels with
+   * FP64 accumulation across auxiliary tiles. Intended strictly for inner defect-correction
+   * solves whose outer residual and convergence certificate remain full FP64.
+   * Returns false without poisoning device state if budget/memory or finiteness fails.
+   */
+  bool eval_residual_vjp_fp32(std::span<const double> t1, std::span<const double> t2,
+                              std::span<const double> bar_r1, std::span<const double> bar_r2,
+                              std::span<double> bar_t1_out, std::span<double> bar_t2_out,
+                              std::size_t& work_acc, bool reuse_t_cache = false,
+                              bool allow_hoisted = true);
+
+  /** Release temporary FP32 Lambda device caches immediately after Lambda convergence. */
+  void release_lambda_fp32_cache() noexcept;
+
+  /** Enable or disable budget-adaptive resident symmetric 4-center vvvv contraction. */
+  void set_resident_vvvv_enabled(bool enabled) noexcept;
+  [[nodiscard]] bool has_resident_vvvv_f64() const noexcept;
+  [[nodiscard]] bool has_resident_vvvv_f32() const noexcept;
+  [[nodiscard]] std::size_t resident_vvvv_bytes() const noexcept;
+  void release_resident_vvvv_cache() noexcept;
 
   void eval_triples_primal(std::span<const double> eps_occ, std::span<const double> eps_vir,
                            std::span<const double> t1, std::span<const double> t2,
@@ -163,6 +290,10 @@ class RhfCcsdCudaEngine {
   std::unique_ptr<Impl> impl_;
 };
 
+// The E+F driver already has the forward result before it forms the occupied weights.
+// WeightedAdjoint returns zero energy outputs. The combined pass is a parity reference.
+enum class UhfTriplesPass { Energy, WeightedAdjoint, EnergyAndWeightedAdjoint };
+
 /**
  * Device-resident CUDA engine for open-shell DF-UCCSD, Lambda Jacobian-transpose-vector products,
  * parameter VJPs, and spin-blocked (T)/(T+) triples + VJP across aaa, bbb, aab, abb (#3602 §4).
@@ -174,7 +305,8 @@ class RhfCcsdCudaEngine {
  */
 class UhfCcsdCudaEngine {
  public:
-  UhfCcsdCudaEngine(int device_id, const UccsdIntegralsView& g);
+  UhfCcsdCudaEngine(int device_id, const UccsdIntegralsView& g,
+                    std::size_t device_memory_budget_bytes = 0);
   ~UhfCcsdCudaEngine() noexcept;
 
   UhfCcsdCudaEngine(const UhfCcsdCudaEngine&) = delete;
@@ -186,6 +318,28 @@ class UhfCcsdCudaEngine {
                       std::vector<double>& r1a, std::vector<double>& r1b, std::vector<double>& r2aa,
                       std::vector<double>& r2ab, std::vector<double>& r2bb, std::size_t& work_acc);
 
+  bool eval_residuals_fp32_virtual(std::span<const double> t1a, std::span<const double> t1b,
+                                   std::span<const double> t2aa, std::span<const double> t2ab,
+                                   std::span<const double> t2bb, std::size_t aux_tile,
+                                   double& e_conv_out, std::vector<double>& r1a,
+                                   std::vector<double>& r1b, std::vector<double>& r2aa,
+                                   std::vector<double>& r2ab, std::vector<double>& r2bb,
+                                   std::size_t& work_acc);
+
+  bool eval_residuals_fp32_delta_anchored(std::span<const double> t1a, std::span<const double> t1b,
+                                          std::span<const double> t2aa,
+                                          std::span<const double> t2ab,
+                                          std::span<const double> t2bb, std::size_t aux_tile,
+                                          double& e_conv_out, std::vector<double>& r1a,
+                                          std::vector<double>& r1b, std::vector<double>& r2aa,
+                                          std::vector<double>& r2ab, std::vector<double>& r2bb,
+                                          std::size_t& work_acc);
+
+  void release_fp32_cache() noexcept;
+
+  // parameters_only requests the final residual-to-integral pullback with zero
+  // energy seed. Clears amplitude outputs even on the bounded full-VJP fallback.
+  // packed_lambda requires the same-spin doubles seeds from the antisymmetric Lambda unpack.
   void eval_residual_vjp(std::span<const double> t1a, std::span<const double> t1b,
                          std::span<const double> t2aa, std::span<const double> t2ab,
                          std::span<const double> t2bb, double bar_energy,
@@ -195,16 +349,35 @@ class UhfCcsdCudaEngine {
                          std::vector<double>& bar_t1a, std::vector<double>& bar_t1b,
                          std::vector<double>& bar_t2aa, std::vector<double>& bar_t2ab,
                          std::vector<double>& bar_t2bb, UccsdIntegralCotangentsView* bg,
-                         std::size_t& work_acc);
+                         std::size_t& work_acc, bool packed_lambda = false,
+                         bool parameters_only = false);
+
+  /**
+   * Evaluate amplitude-only DF-UCCSD Lambda Jacobian-transpose action (`bar_energy == 0`,
+   * `bg == nullptr`) using strict IEEE FP32 (`CUBLAS_PEDANTIC_MATH`) hoisted AOT kernels and
+   * batched SGEMM same-spin/opposite-spin ladders with FP64 accumulation across tiles.
+   * Returns false without poisoning device state on budget refusal or non-finite values.
+   */
+  bool eval_residual_vjp_fp32(std::span<const double> t1a, std::span<const double> t1b,
+                              std::span<const double> t2aa, std::span<const double> t2ab,
+                              std::span<const double> t2bb, std::span<const double> bar_r1a,
+                              std::span<const double> bar_r1b, std::span<const double> bar_r2aa,
+                              std::span<const double> bar_r2ab, std::span<const double> bar_r2bb,
+                              std::vector<double>& bar_t1a, std::vector<double>& bar_t1b,
+                              std::vector<double>& bar_t2aa, std::vector<double>& bar_t2ab,
+                              std::vector<double>& bar_t2bb, std::size_t& work_acc,
+                              bool packed_lambda = false);
+
+  void release_lambda_fp32_cache() noexcept;
 
   void eval_triples(std::span<const double> eps_oa, std::span<const double> eps_va,
                     std::span<const double> eps_ob, std::span<const double> eps_vb,
                     std::span<const double> t1a, std::span<const double> t1b,
                     std::span<const double> t2aa, std::span<const double> t2ab,
                     std::span<const double> t2bb, std::span<const double> fov_a,
-                    std::span<const double> fov_b, bool do_rev, std::span<const double> w_occ_a,
-                    std::span<const double> w_occ_b, double& e_total_out,
-                    std::array<double, 4>& sector_energies_out,
+                    std::span<const double> fov_b, UhfTriplesPass pass,
+                    std::span<const double> w_occ_a, std::span<const double> w_occ_b,
+                    double& e_total_out, std::array<double, 4>& sector_energies_out,
                     std::array<double, 4>& sector_triples_out, std::vector<double>& e_occ_a_out,
                     std::vector<double>& e_occ_b_out, std::vector<double>* bar_t1a,
                     std::vector<double>* bar_t1b, std::vector<double>* bar_t2aa,
@@ -217,6 +390,78 @@ class UhfCcsdCudaEngine {
   [[nodiscard]] static std::size_t estimate_device_bytes(const UccsdIntegralsView& g,
                                                          std::size_t aux_tile, bool with_forces,
                                                          bool with_triples) noexcept;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+/**
+ * GPU-accelerated projected V-block evaluator and reverse-mode VJP for RHF/UHF CCSD-F12b.
+ *
+ * Scientific approximation disclosure (#4025):
+ * Evaluates the CCSD-F12b V-coupling block under the OBS-only two-electron projector
+ *   Q_12^{OBS} = 1 - P_OBS(1) P_OBS(2),
+ * i.e. V[u, v] = fg_obs[u, v] - sum_{p,r,s} b_left[p, u, r] * gem_obs[r, s] * b_right[p, v, s],
+ * omitting the occupied x CABS cross terms (-O(1) P_CABS(2) - P_CABS(1) O(2)) of the full
+ * strong-orthogonality projector (MP2-F12/3C(FIX) pair blocks remain on the full OBS+CABS RI
+ * projector). Forward evaluation and `pullback_full` are exact derivatives of this same functional.
+ * Uses symmetrically whitened OBS Coulomb DF factors `b_mo_corr` (cond ~ sqrt(cond(J))),
+ * auxiliary-tiled to strictly bound device memory while staying resident when small.
+ */
+class ProjectedVBlockCudaEvaluator {
+ public:
+  ProjectedVBlockCudaEvaluator(int device_id, std::size_t n_aux, std::size_t n_mo_l,
+                               std::size_t n_mo_r, std::span<const double> b_left,
+                               std::span<const double> b_right,
+                               std::size_t device_memory_budget_bytes = 0);
+  ~ProjectedVBlockCudaEvaluator() noexcept;
+
+  ProjectedVBlockCudaEvaluator(const ProjectedVBlockCudaEvaluator&) = delete;
+  ProjectedVBlockCudaEvaluator& operator=(const ProjectedVBlockCudaEvaluator&) = delete;
+
+  [[nodiscard]] bool usable() const noexcept;
+
+  void eval_full(std::span<const double> gem_obs, std::span<const double> fg_obs,
+                 std::vector<double>& v_full_out, std::size_t& work_acc);
+
+  void pullback_full(std::span<const double> gem_obs, std::span<const double> bar_v_full,
+                     std::span<double> bar_gem_obs_acc, std::span<double> bar_fg_obs_acc,
+                     std::span<double> bar_b_left_host_acc, std::span<double> bar_b_right_host_acc,
+                     std::size_t& work_acc);
+
+  void flush_bar_b(std::span<double> bar_b_left_host_acc, std::span<double> bar_b_right_host_acc);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+/**
+ * GPU-accelerated Dunlap robust DF pair matrix evaluator and reverse-mode VJP,
+ * automatically using exact IEEE-754 double-double GEMM under ill-conditioned
+ * inverse-Cholesky whitening and standard cuBLAS DGEMM otherwise.
+ */
+class RobustDfPairCudaEvaluator {
+ public:
+  explicit RobustDfPairCudaEvaluator(int device_id, bool use_compensated = false);
+  ~RobustDfPairCudaEvaluator() noexcept;
+
+  RobustDfPairCudaEvaluator(const RobustDfPairCudaEvaluator&) = delete;
+  RobustDfPairCudaEvaluator& operator=(const RobustDfPairCudaEvaluator&) = delete;
+
+  std::vector<double> eval(std::size_t n_aux, std::size_t n_rows, std::size_t n_cols,
+                           std::span<const double> fit_i, std::span<const double> fit_j,
+                           std::span<const double> raw_i, std::span<const double> raw_j,
+                           std::span<const double> metric);
+
+  void pullback(std::size_t n_aux, std::size_t n_rows, std::size_t n_cols,
+                std::span<const double> bar_m, std::span<const double> fit_i,
+                std::span<const double> fit_j, std::span<const double> raw_i,
+                std::span<const double> raw_j, std::span<const double> metric,
+                std::vector<double>& bar_fit_i, std::vector<double>& bar_raw_i,
+                std::vector<double>& bar_fit_j, std::vector<double>& bar_raw_j,
+                std::vector<double>& bar_metric);
 
  private:
   struct Impl;

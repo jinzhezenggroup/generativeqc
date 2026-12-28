@@ -39,7 +39,6 @@ from generative_compiler.tensor.runtime_aot import (
     RuntimeShapeSpec,
     emit_runtime_aot_cpu,
     emit_runtime_aot_cpu_split,
-    emit_runtime_aot_cuda,
     emit_runtime_aot_cuda_split,
     prepare_runtime_program,
 )
@@ -48,6 +47,7 @@ if TYPE_CHECKING:
     from generative_compiler.tensor.ir import Node
 
 from .f12_residual import assert_virtual_bounded
+from .f12_runtime_aot import emit_f12_runtime_aot_cuda
 from .uccsd_equations import VERSION, Term, _permutations, _SpinLowering
 from .uccsd_layout import BLOCK_NAMES, UCCSDLayout
 
@@ -562,6 +562,365 @@ def _df_uccsd_core_shape_spec() -> RuntimeShapeSpec:
     )
 
 
+def _build_df_uccsd_hoisted_programs(
+    oa: int, ob: int, va: int, vb: int, aux_slice: int
+) -> tuple[Program, Program]:
+    """Build Q-tiled hoisted DF-UCCSD auxiliary cuts (ZERO O(Q O^2 V^3)) and once-per-iter core combine.
+
+    Splits the ovvv residual into:
+      1. `hoist_aux`: Q-tiled O(Q O^2 V^2) cuts (`fvv_a, fvv_b, r1a_ovvv, r1b_ovvv,
+         r2aa_lin_wc, r2bb_lin_wc, r2ab_lin_wc, wex_aa, wex_bb, wex_ba_b, wex_ab_a`),
+         omitting `Xooov` which is algebraically fused into the symmetric `M = B_vv - B_t1` ladder.
+      2. `hoist_core`: once-per-iteration contraction of summed `fvv` and `wex` with `t1`/`t2`.
+    """
+    layout = UCCSDLayout(oa, ob, va, vb)
+    aux = IndexSpace("df_ovvv_auxiliary", "auxiliary", aux_slice)
+
+    t1a = input_tensor(
+        "t1a", replace(layout.blocks[0].spec, symmetries=(), differentiable=True)
+    )
+    t1b = input_tensor(
+        "t1b", replace(layout.blocks[1].spec, symmetries=(), differentiable=True)
+    )
+    t2aa = input_tensor(
+        "t2aa", replace(layout.blocks[2].spec, symmetries=(), differentiable=True)
+    )
+    t2ab = input_tensor(
+        "t2ab", replace(layout.blocks[3].spec, symmetries=(), differentiable=True)
+    )
+    t2bb = input_tensor(
+        "t2bb", replace(layout.blocks[4].spec, symmetries=(), differentiable=True)
+    )
+
+    oa_sp, va_sp = (idx.space for idx in t1a.spec.indices)
+    ob_sp, vb_sp = (idx.space for idx in t1b.spec.indices)
+
+    def _df_in(name: str, s1: IndexSpace, s2: IndexSpace) -> Node:
+        return input_tensor(
+            name,
+            TensorSpec(
+                (Index("P", aux), Index("p", s1), Index("q", s2)),
+                representation="spin_orbital",
+                role="parameter",
+                differentiable=True,
+            ),
+        )
+
+    ba_ov = _df_in("ba_ov", oa_sp, va_sp)
+    ba_vv = _df_in("ba_vv", va_sp, va_sp)
+    bb_ov = _df_in("bb_ov", ob_sp, vb_sp)
+    bb_vv = _df_in("bb_vv", vb_sp, vb_sp)
+
+    c_tot = add(
+        einsum("mf,Pmf->P", t1a, ba_ov),
+        einsum("mf,Pmf->P", t1b, bb_ov),
+        coefficients=(1, 1),
+    )
+    ya = einsum("ie,Pae->Pia", t1a, ba_vv)
+    yb = einsum("ie,Pae->Pia", t1b, bb_vv)
+    ka = einsum("jf,Pmf->Pmj", t1a, ba_ov)
+    kb = einsum("jf,Pmf->Pmj", t1b, bb_ov)
+
+    fvv_a = add(
+        einsum("P,Pae->ae", c_tot, ba_vv),
+        einsum("Pma,Pme->ae", ya, ba_ov),
+        coefficients=(1, -1),
+    )
+    fvv_b = add(
+        einsum("P,Pae->ae", c_tot, bb_vv),
+        einsum("Pma,Pme->ae", yb, bb_ov),
+        coefficients=(1, -1),
+    )
+
+    u_aa = einsum("imef,Pme->Pif", t2aa, ba_ov)
+    u_ab_a = einsum("imef,Pmf->Pie", t2ab, bb_ov)
+    u_bb = einsum("imef,Pme->Pif", t2bb, bb_ov)
+    u_ab_b = einsum("mife,Pmf->Pie", t2ab, ba_ov)
+    r1a_ovvv = add(
+        einsum("Pif,Paf->ia", u_aa, ba_vv),
+        einsum("Pie,Pae->ia", u_ab_a, ba_vv),
+        coefficients=(-1, 1),
+    )
+    r1b_ovvv = add(
+        einsum("Pif,Paf->ia", u_bb, bb_vv),
+        einsum("Pie,Pae->ia", u_ab_b, bb_vv),
+        coefficients=(-1, 1),
+    )
+
+    def _p_ab(node: Node) -> Node:
+        return add(node, transpose(node, (0, 1, 3, 2)), coefficients=(1, -1))
+
+    def _p_ij(node: Node) -> Node:
+        return add(node, transpose(node, (1, 0, 2, 3)), coefficients=(1, -1))
+
+    def _p_ij_ab(node: Node) -> Node:
+        return _p_ij(_p_ab(node))
+
+    m_a = add(
+        einsum("imae,Pme->Pia", t2aa, ba_ov),
+        einsum("imae,Pme->Pia", t2ab, bb_ov),
+        coefficients=(1, 1),
+    )
+    m_b = add(
+        einsum("imae,Pme->Pia", t2bb, bb_ov),
+        einsum("miea,Pme->Pia", t2ab, ba_ov),
+        coefficients=(1, 1),
+    )
+    ba_ov_plus_ma = add(ba_ov, m_a, coefficients=(1, 1))
+    bb_ov_plus_mb = add(bb_ov, m_b, coefficients=(1, 1))
+    r2aa_lin_wc = _p_ij_ab(einsum("Pia,Pjb->ijab", ya, ba_ov_plus_ma))
+    r2bb_lin_wc = _p_ij_ab(einsum("Pia,Pjb->ijab", yb, bb_ov_plus_mb))
+    r2ab_lin_wc = add(
+        einsum("Pia,Pjb->ijab", ya, bb_ov_plus_mb),
+        einsum("Pia,Pjb->ijab", ba_ov_plus_ma, yb),
+        coefficients=(1, 1),
+    )
+
+    wex_aa = einsum("Pmj,Pbe->mjbe", ka, ba_vv)
+    wex_bb = einsum("Pmj,Pbe->mjbe", kb, bb_vv)
+    wex_ba_b = einsum("Pmj,Pae->mjae", kb, ba_vv)
+    wex_ab_a = einsum("Pmi,Pbe->mibe", ka, bb_vv)
+
+    hoist_aux = Program(
+        {
+            "fvv_a": fvv_a,
+            "fvv_b": fvv_b,
+            "r1a_ovvv": r1a_ovvv,
+            "r1b_ovvv": r1b_ovvv,
+            "r2aa_lin_wc": r2aa_lin_wc,
+            "r2ab_lin_wc": r2ab_lin_wc,
+            "r2bb_lin_wc": r2bb_lin_wc,
+            "wex_aa": wex_aa,
+            "wex_bb": wex_bb,
+            "wex_ba_b": wex_ba_b,
+            "wex_ab_a": wex_ab_a,
+        },
+        provenance={"method": "DF-UCCSD hoisted auxiliary cuts (zero O(Q O^2 V^3))"},
+    )
+    assert_virtual_bounded(hoist_aux, max_virtual_rank=2)
+
+    def _cut_in(name: str, spaces: tuple[IndexSpace, ...]) -> Node:
+        labels = ("p", "q", "r", "s")[: len(spaces)]
+        return input_tensor(
+            name,
+            TensorSpec(
+                tuple(Index(lbl, sp) for lbl, sp in zip(labels, spaces, strict=True)),
+                representation="spin_orbital",
+                role="parameter",
+                differentiable=True,
+            ),
+        )
+
+    fvv_a_in = _cut_in("fvv_a", (va_sp, va_sp))
+    fvv_b_in = _cut_in("fvv_b", (vb_sp, vb_sp))
+    wex_aa_in = _cut_in("wex_aa", (oa_sp, oa_sp, va_sp, va_sp))
+    wex_bb_in = _cut_in("wex_bb", (ob_sp, ob_sp, vb_sp, vb_sp))
+    wex_ba_b_in = _cut_in("wex_ba_b", (ob_sp, ob_sp, va_sp, va_sp))
+    wex_ab_a_in = _cut_in("wex_ab_a", (oa_sp, oa_sp, vb_sp, vb_sp))
+
+    r1a_h = einsum("ie,ae->ia", t1a, fvv_a_in)
+    r1b_h = einsum("ie,ae->ia", t1b, fvv_b_in)
+    r2aa_h = add(
+        _p_ab(einsum("ijae,be->ijab", t2aa, fvv_a_in)),
+        _p_ij_ab(einsum("imae,mjbe->ijab", t2aa, wex_aa_in)),
+        coefficients=(1, -1),
+    )
+    r2bb_h = add(
+        _p_ab(einsum("ijae,be->ijab", t2bb, fvv_b_in)),
+        _p_ij_ab(einsum("imae,mjbe->ijab", t2bb, wex_bb_in)),
+        coefficients=(1, -1),
+    )
+    r2ab_h = add(
+        einsum("ijae,be->ijab", t2ab, fvv_b_in),
+        einsum("ijeb,ae->ijab", t2ab, fvv_a_in),
+        einsum("imae,mjbe->ijab", t2ab, wex_bb_in),
+        einsum("mjeb,miae->ijab", t2ab, wex_aa_in),
+        einsum("imeb,mjae->ijab", t2ab, wex_ba_b_in),
+        einsum("mjae,mibe->ijab", t2ab, wex_ab_a_in),
+        coefficients=(1, 1, -1, -1, -1, -1),
+    )
+    hoist_core = Program(
+        {
+            "r1a": r1a_h,
+            "r1b": r1b_h,
+            "r2aa": r2aa_h,
+            "r2ab": r2ab_h,
+            "r2bb": r2bb_h,
+        },
+        provenance={"method": "DF-UCCSD hoisted core combine (fvv + wex)"},
+    )
+    assert_virtual_bounded(hoist_core, max_virtual_rank=2)
+    return hoist_aux, hoist_core
+
+
+def _build_df_uccsd_sym_ladder_ss_programs(
+    npair: int = 16, nocc: int = 8, nvir: int = 80, aux_slice: int = 16
+) -> tuple[Program, Program, Program]:
+    """Combined same-spin (aa/bb) ladder + Xooov on strict i < j pairs via M = B_vv - B_t1."""
+    p_sp = IndexSpace("pair", "pair", npair)
+    o_sp = IndexSpace("occupied", "occupied", nocc)
+    v_sp = IndexSpace("virtual", "virtual", nvir)
+    q_sp = IndexSpace("df_aux", "auxiliary", aux_slice)
+
+    bov = input_tensor(
+        "bov",
+        TensorSpec(
+            (Index("q", q_sp), Index("m", o_sp), Index("e", v_sp)),
+            role="parameter",
+            differentiable=True,
+            representation="spin_orbital",
+        ),
+    )
+    bvv = input_tensor(
+        "bvv",
+        TensorSpec(
+            (Index("q", q_sp), Index("a", v_sp), Index("e", v_sp)),
+            role="parameter",
+            differentiable=True,
+            representation="spin_orbital",
+        ),
+    )
+    t1 = input_tensor(
+        "t1",
+        TensorSpec(
+            (Index("m", o_sp), Index("a", v_sp)),
+            role="parameter",
+            differentiable=True,
+            representation="spin_orbital",
+        ),
+    )
+    tau_p = input_tensor(
+        "tau_p",
+        TensorSpec(
+            (Index("p", p_sp), Index("e", v_sp), Index("f", v_sp)),
+            role="parameter",
+            differentiable=True,
+            representation="spin_orbital",
+        ),
+    )
+    bt1 = einsum("ma,qme->qae", t1, bov)
+    m_eff = add(bvv, bt1, coefficients=(Fraction(1), Fraction(-1)))
+    x_mid = einsum("qae,pef->paqf", m_eff, tau_p)
+    y_p = einsum("paqf,qbf->pab", x_mid, m_eff)
+    g_mid = einsum("qme,pef->pmqf", bov, tau_p)
+    h_p = einsum("pmqf,qnf->pmn", g_mid, bov)
+    tile_prog = Program(
+        {"y_p": y_p, "h_p": h_p}, provenance={"method": "DF-UCCSD ss sym ladder tile"}
+    )
+    assert_virtual_bounded(tile_prog, max_virtual_rank=2)
+    hp_prog = Program(
+        {"h_p": h_p}, provenance={"method": "DF-UCCSD ss sym ladder hp-only"}
+    )
+    assert_virtual_bounded(hp_prog, max_virtual_rank=2)
+
+    y_in = input_tensor(
+        "y_p",
+        TensorSpec(
+            (Index("p", p_sp), Index("a", v_sp), Index("b", v_sp)),
+            role="parameter",
+            differentiable=True,
+            representation="spin_orbital",
+        ),
+    )
+    h_in = input_tensor(
+        "h_p",
+        TensorSpec(
+            (Index("p", p_sp), Index("m", o_sp), Index("n", o_sp)),
+            role="parameter",
+            differentiable=True,
+            representation="spin_orbital",
+        ),
+    )
+    t1_f = input_tensor(
+        "t1",
+        TensorSpec(
+            (Index("m", o_sp), Index("a", v_sp)),
+            role="parameter",
+            differentiable=True,
+            representation="spin_orbital",
+        ),
+    )
+    r2_p = add(
+        y_in,
+        einsum("ma,nb,pmn->pab", t1_f, t1_f, h_in),
+        coefficients=(Fraction(1), Fraction(-1)),
+    )
+    fin_prog = Program(
+        {"r2_p": r2_p}, provenance={"method": "DF-UCCSD ss sym ladder finalize"}
+    )
+    assert_virtual_bounded(fin_prog, max_virtual_rank=2)
+    return tile_prog, fin_prog, hp_prog
+
+
+def _build_df_uccsd_sym_ladder_ab_programs(
+    npair: int = 16,
+    oa: int = 8,
+    ob: int = 7,
+    va: int = 80,
+    vb: int = 80,
+    aux_slice: int = 16,
+) -> tuple[Program, Program, Program]:
+    """Combined opposite-spin (ab) ladder + Xooov tiled over pair chunks via Ma, Mb."""
+    p_sp = IndexSpace("pair", "pair", npair)
+    oa_sp = IndexSpace("oa", "occupied", oa, spin="alpha")
+    ob_sp = IndexSpace("ob", "occupied", ob, spin="beta")
+    va_sp = IndexSpace("va", "virtual", va, spin="alpha")
+    vb_sp = IndexSpace("vb", "virtual", vb, spin="beta")
+    q_sp = IndexSpace("df_aux", "auxiliary", aux_slice)
+
+    def _in(name: str, spaces: tuple[IndexSpace, ...]) -> Node:
+        labels = ("q", "p", "r")[: len(spaces)]
+        return input_tensor(
+            name,
+            TensorSpec(
+                tuple(Index(lbl, sp) for lbl, sp in zip(labels, spaces, strict=True)),
+                role="parameter",
+                differentiable=True,
+                representation="spin_orbital",
+            ),
+        )
+
+    ba_ov = _in("ba_ov", (q_sp, oa_sp, va_sp))
+    ba_vv = _in("ba_vv", (q_sp, va_sp, va_sp))
+    bb_ov = _in("bb_ov", (q_sp, ob_sp, vb_sp))
+    bb_vv = _in("bb_vv", (q_sp, vb_sp, vb_sp))
+    t1a = _in("t1a", (oa_sp, va_sp))
+    t1b = _in("t1b", (ob_sp, vb_sp))
+    tau_p = _in("tau_p", (p_sp, va_sp, vb_sp))
+
+    bt1_a = einsum("ma,qme->qae", t1a, ba_ov)
+    bt1_b = einsum("nb,qnf->qbf", t1b, bb_ov)
+    ma_eff = add(ba_vv, bt1_a, coefficients=(Fraction(1), Fraction(-1)))
+    mb_eff = add(bb_vv, bt1_b, coefficients=(Fraction(1), Fraction(-1)))
+    x_mid = einsum("qae,pef->paqf", ma_eff, tau_p)
+    y_p = einsum("paqf,qbf->pab", x_mid, mb_eff)
+    g_mid = einsum("qme,pef->pmqf", ba_ov, tau_p)
+    h_p = einsum("pmqf,qnf->pmn", g_mid, bb_ov)
+    tile_prog = Program(
+        {"y_p": y_p, "h_p": h_p}, provenance={"method": "DF-UCCSD ab sym ladder tile"}
+    )
+    assert_virtual_bounded(tile_prog, max_virtual_rank=2)
+    hp_prog = Program(
+        {"h_p": h_p}, provenance={"method": "DF-UCCSD ab sym ladder hp-only"}
+    )
+    assert_virtual_bounded(hp_prog, max_virtual_rank=2)
+
+    y_in = _in("y_p", (p_sp, va_sp, vb_sp))
+    h_in = _in("h_p", (p_sp, oa_sp, ob_sp))
+    t1a_f = _in("t1a", (oa_sp, va_sp))
+    t1b_f = _in("t1b", (ob_sp, vb_sp))
+    r2_p = add(
+        y_in,
+        einsum("ma,nb,pmn->pab", t1a_f, t1b_f, h_in),
+        coefficients=(Fraction(1), Fraction(-1)),
+    )
+    fin_prog = Program(
+        {"r2_p": r2_p}, provenance={"method": "DF-UCCSD ab sym ladder finalize"}
+    )
+    assert_virtual_bounded(fin_prog, max_virtual_rank=2)
+    return tile_prog, fin_prog, hp_prog
+
+
 def _df_uccsd_core_aot_functions(backend: str) -> tuple[RuntimeAotFunction, ...]:
     core_primal = build_df_uccsd_core_program(_REP_OA, _REP_OB, _REP_VA, _REP_VB)
     core_outputs = ("correlation_energy", "r1a", "r1b", "r2aa", "r2ab", "r2bb")
@@ -612,16 +971,249 @@ def emit_df_uccsd_core_aot_cpu(
     )
 
 
+def _df_uccsd_cuda_extension_blocks(
+    core_fns: tuple[RuntimeAotFunction, ...], namespace: str
+) -> str:
+    """Emit FP32, hoisted, and symmetric-ladder CUDA namespaces for DF-UCCSD."""
+    core_amp_vjp_fn = next(fn for fn in core_fns if fn.name == "df_uccsd_core_amp_vjp")
+    core_fp32_header = emit_f12_runtime_aot_cuda(
+        (RuntimeAotFunction("df_uccsd_core_amp_vjp_fp32", core_amp_vjp_fn.program),),
+        _df_uccsd_core_shape_spec(),
+        namespace=f"{namespace}::fp32",
+        scalar_type="float",
+        include_header_preamble=False,
+    )
+
+    hoist_aux, hoist_core = _build_df_uccsd_hoisted_programs(8, 7, 80, 80, 16)
+    hoist_aux_outs = tuple(hoist_aux.outputs.keys())
+    hoist_core_outs = tuple(hoist_core.outputs.keys())
+    hoist_core_inputs = (
+        *BLOCK_NAMES,
+        "fvv_a",
+        "fvv_b",
+        "wex_aa",
+        "wex_bb",
+        "wex_ba_b",
+        "wex_ab_a",
+    )
+    hoist_aux_amp_vjp = transpose_program(
+        hoist_aux, hoist_aux_outs, inputs=BLOCK_NAMES
+    ).program
+    hoist_aux_fac_vjp = transpose_program(
+        hoist_aux, hoist_aux_outs, inputs=OVVV_TILE_FACTOR_PARAMETERS
+    ).program
+    hoist_core_vjp = transpose_program(
+        hoist_core, hoist_core_outs, inputs=hoist_core_inputs
+    ).program
+
+    hoist_aux_prep = prepare_runtime_program(
+        hoist_aux, backend="cuda", preserve_reduction_order=False
+    )
+    hoist_aux_amp_vjp_prep = prepare_runtime_program(
+        hoist_aux_amp_vjp, backend="cuda", preserve_reduction_order=False
+    )
+    hoist_core_vjp_prep = prepare_runtime_program(
+        hoist_core_vjp, backend="cuda", preserve_reduction_order=False
+    )
+    hoist_fns = (
+        RuntimeAotFunction("df_uccsd_hoist_aux_tiled", hoist_aux_prep),
+        RuntimeAotFunction("df_uccsd_hoist_aux_amp_vjp", hoist_aux_amp_vjp_prep),
+        RuntimeAotFunction(
+            "df_uccsd_hoist_aux_factor_vjp",
+            prepare_runtime_program(
+                hoist_aux_fac_vjp, backend="cuda", preserve_reduction_order=False
+            ),
+        ),
+        RuntimeAotFunction(
+            "df_uccsd_hoist_core_combine",
+            prepare_runtime_program(
+                hoist_core, backend="cuda", preserve_reduction_order=False
+            ),
+        ),
+        RuntimeAotFunction("df_uccsd_hoist_core_combine_vjp", hoist_core_vjp_prep),
+    )
+    hoist_fp64_header = emit_f12_runtime_aot_cuda(
+        hoist_fns,
+        _df_uccsd_core_shape_spec(),
+        namespace=f"{namespace}::hoist",
+        include_header_preamble=False,
+    )
+    hoist_fp32_header = emit_f12_runtime_aot_cuda(
+        (
+            RuntimeAotFunction("df_uccsd_hoist_aux_tiled_fp32", hoist_aux_prep),
+            RuntimeAotFunction(
+                "df_uccsd_hoist_aux_amp_vjp_fp32", hoist_aux_amp_vjp_prep
+            ),
+            RuntimeAotFunction(
+                "df_uccsd_hoist_core_combine_vjp_fp32", hoist_core_vjp_prep
+            ),
+        ),
+        _df_uccsd_core_shape_spec(),
+        namespace=f"{namespace}::hoist_fp32",
+        scalar_type="float",
+        include_header_preamble=False,
+    )
+
+    ss_tile, ss_fin, ss_hp = _build_df_uccsd_sym_ladder_ss_programs(16, 8, 80, 16)
+    ss_tile_prep = prepare_runtime_program(
+        ss_tile, backend="cuda", preserve_reduction_order=False
+    )
+    ss_fin_vjp = transpose_program(
+        ss_fin, ("r2_p",), inputs=("y_p", "h_p", "t1")
+    ).program
+    ss_fin_vjp_prep = prepare_runtime_program(
+        ss_fin_vjp, backend="cuda", preserve_reduction_order=False
+    )
+    ss_tile_amp_vjp = transpose_program(
+        ss_tile, ("y_p", "h_p"), inputs=("tau_p", "t1")
+    ).program
+    ss_tile_fac_vjp = transpose_program(
+        ss_tile, ("y_p", "h_p"), inputs=("bov", "bvv")
+    ).program
+    ss_shape = RuntimeShapeSpec.from_spaces(
+        dimensions=("npair", "nocc", "nvir", "aux_slice"),
+        simple_spaces={
+            "pair": "npair",
+            "occupied": "nocc",
+            "virtual": "nvir",
+            "df_aux": "aux_slice",
+        },
+    )
+    ss_fp64_header = emit_f12_runtime_aot_cuda(
+        (
+            RuntimeAotFunction("df_uccsd_ladder_ss_tile", ss_tile_prep),
+            RuntimeAotFunction(
+                "df_uccsd_ladder_ss_hp_tile",
+                prepare_runtime_program(
+                    ss_hp, backend="cuda", preserve_reduction_order=False
+                ),
+            ),
+            RuntimeAotFunction(
+                "df_uccsd_ladder_ss_finalize",
+                prepare_runtime_program(
+                    ss_fin, backend="cuda", preserve_reduction_order=False
+                ),
+            ),
+            RuntimeAotFunction("df_uccsd_ladder_ss_finalize_vjp", ss_fin_vjp_prep),
+            RuntimeAotFunction(
+                "df_uccsd_ladder_ss_tile_amp_vjp",
+                prepare_runtime_program(
+                    ss_tile_amp_vjp, backend="cuda", preserve_reduction_order=False
+                ),
+            ),
+            RuntimeAotFunction(
+                "df_uccsd_ladder_ss_tile_factor_vjp",
+                prepare_runtime_program(
+                    ss_tile_fac_vjp, backend="cuda", preserve_reduction_order=False
+                ),
+            ),
+        ),
+        ss_shape,
+        namespace=f"{namespace}::ladder_ss",
+        include_header_preamble=False,
+    )
+    ss_fp32_header = emit_f12_runtime_aot_cuda(
+        (
+            RuntimeAotFunction("df_uccsd_ladder_ss_tile_fp32", ss_tile_prep),
+            RuntimeAotFunction("df_uccsd_ladder_ss_finalize_vjp_fp32", ss_fin_vjp_prep),
+        ),
+        ss_shape,
+        namespace=f"{namespace}::ladder_ss_fp32",
+        scalar_type="float",
+        include_header_preamble=False,
+    )
+
+    ab_tile, ab_fin, ab_hp = _build_df_uccsd_sym_ladder_ab_programs(
+        16, 8, 7, 80, 80, 16
+    )
+    ab_tile_prep = prepare_runtime_program(
+        ab_tile, backend="cuda", preserve_reduction_order=False
+    )
+    ab_fin_vjp = transpose_program(
+        ab_fin, ("r2_p",), inputs=("y_p", "h_p", "t1a", "t1b")
+    ).program
+    ab_fin_vjp_prep = prepare_runtime_program(
+        ab_fin_vjp, backend="cuda", preserve_reduction_order=False
+    )
+    ab_tile_amp_vjp = transpose_program(
+        ab_tile, ("y_p", "h_p"), inputs=("tau_p", "t1a", "t1b")
+    ).program
+    ab_tile_fac_vjp = transpose_program(
+        ab_tile, ("y_p", "h_p"), inputs=("ba_ov", "ba_vv", "bb_ov", "bb_vv")
+    ).program
+    ab_shape = RuntimeShapeSpec.from_spaces(
+        dimensions=("npair", "oa", "ob", "va", "vb", "aux_slice"),
+        simple_spaces={
+            "pair": "npair",
+            "oa": "oa",
+            "ob": "ob",
+            "va": "va",
+            "vb": "vb",
+            "df_aux": "aux_slice",
+        },
+    )
+    ab_fp64_header = emit_f12_runtime_aot_cuda(
+        (
+            RuntimeAotFunction("df_uccsd_ladder_ab_tile", ab_tile_prep),
+            RuntimeAotFunction(
+                "df_uccsd_ladder_ab_hp_tile",
+                prepare_runtime_program(
+                    ab_hp, backend="cuda", preserve_reduction_order=False
+                ),
+            ),
+            RuntimeAotFunction(
+                "df_uccsd_ladder_ab_finalize",
+                prepare_runtime_program(
+                    ab_fin, backend="cuda", preserve_reduction_order=False
+                ),
+            ),
+            RuntimeAotFunction("df_uccsd_ladder_ab_finalize_vjp", ab_fin_vjp_prep),
+            RuntimeAotFunction(
+                "df_uccsd_ladder_ab_tile_amp_vjp",
+                prepare_runtime_program(
+                    ab_tile_amp_vjp, backend="cuda", preserve_reduction_order=False
+                ),
+            ),
+            RuntimeAotFunction(
+                "df_uccsd_ladder_ab_tile_factor_vjp",
+                prepare_runtime_program(
+                    ab_tile_fac_vjp, backend="cuda", preserve_reduction_order=False
+                ),
+            ),
+        ),
+        ab_shape,
+        namespace=f"{namespace}::ladder_ab",
+        include_header_preamble=False,
+    )
+    ab_fp32_header = emit_f12_runtime_aot_cuda(
+        (
+            RuntimeAotFunction("df_uccsd_ladder_ab_tile_fp32", ab_tile_prep),
+            RuntimeAotFunction("df_uccsd_ladder_ab_finalize_vjp_fp32", ab_fin_vjp_prep),
+        ),
+        ab_shape,
+        namespace=f"{namespace}::ladder_ab_fp32",
+        scalar_type="float",
+        include_header_preamble=False,
+    )
+    return (
+        f"{core_fp32_header}\n{hoist_fp64_header}\n{hoist_fp32_header}\n"
+        f"{ss_fp64_header}\n{ss_fp32_header}\n{ab_fp64_header}\n{ab_fp32_header}"
+    )
+
+
 def emit_df_uccsd_core_aot_cuda(
     *, namespace: str = "generativeqc::cc::df_uccsd_core_cuda_aot"
 ) -> str:
-    """Emit dynamic-dimension cuBLAS-backed CUDA AOT kernels for DF-UCCSD core + ovvv tiles."""
-    return emit_runtime_aot_cuda(
-        _df_uccsd_core_aot_functions("cuda"),
+    """Emit dynamic-dimension cuBLAS-backed CUDA AOT kernels for DF-UCCSD core, hoisted cuts, and sym ladders."""
+    core_fns = _df_uccsd_core_aot_functions("cuda")
+    base_header = emit_f12_runtime_aot_cuda(
+        core_fns,
         _df_uccsd_core_shape_spec(),
         namespace=namespace,
         banner="Generated by generativeqc_compiler.cc.uccsd_df_core; do not edit.",
     )
+    ext_blocks = _df_uccsd_cuda_extension_blocks(core_fns, namespace)
+    return f"{base_header}\n{ext_blocks}"
 
 
 def emit_df_uccsd_core_aot_cpu_split(
@@ -648,11 +1240,25 @@ def emit_df_uccsd_core_aot_cuda_split(
     namespace: str = "generativeqc::cc::df_uccsd_core_cuda_aot",
 ) -> tuple[str, tuple[str, ...]]:
     """Emit compact declaration header + parallel CUDA `.cu` shards for DF-UCCSD core."""
-    return emit_runtime_aot_cuda_split(
-        _df_uccsd_core_aot_functions("cuda"),
+    core_fns = _df_uccsd_core_aot_functions("cuda")
+    hdr, shards = emit_runtime_aot_cuda_split(
+        core_fns,
         _df_uccsd_core_shape_spec(),
         namespace=namespace,
         header_include=header_include,
         shard_count=shard_count,
         banner="Generated by generativeqc_compiler.cc.uccsd_df_core; do not edit.",
     )
+    ext_blocks = _df_uccsd_cuda_extension_blocks(core_fns, namespace)
+    full_hdr = (
+        f"{hdr}\n"
+        "#ifndef GENERATIVEQC_AOT_SHARD_IMPLEMENTATION\n"
+        "#include <cmath>\n"
+        "#include <string>\n"
+        f"{ext_blocks}\n"
+        "#endif  // GENERATIVEQC_AOT_SHARD_IMPLEMENTATION\n"
+    )
+    guarded_shards = tuple(
+        f"#define GENERATIVEQC_AOT_SHARD_IMPLEMENTATION 1\n{shard}" for shard in shards
+    )
+    return full_hdr, guarded_shards

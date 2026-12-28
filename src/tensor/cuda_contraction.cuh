@@ -1242,4 +1242,44 @@ class PreparedContractions {
 
 #endif  // defined(__CUDACC__)
 
+/** Borrowed-handle strict-IEEE BLAS submission helpers for callers that already own a
+ * prepared CudaContractionContext handle on an admitted stream. */
+inline cublasStatus_t borrowed_set_pedantic_math(cublasHandle_t handle) {
+  return cublasSetMathMode(handle, CUBLAS_PEDANTIC_MATH);
+}
+
+inline cublasStatus_t borrowed_dgemm(cublasHandle_t handle, cublasOperation_t op_a,
+                                     cublasOperation_t op_b, int m, int n, int k, double alpha,
+                                     const double* a, int lda, const double* b, int ldb,
+                                     double beta, double* c, int ldc) {
+  return cublasDgemm(handle, op_a, op_b, m, n, k, &alpha, a, lda, b, ldb, &beta, c, ldc);
+}
+
+inline cublasStatus_t borrowed_sgemm(cublasHandle_t handle, cublasOperation_t op_a,
+                                     cublasOperation_t op_b, int m, int n, int k, float alpha,
+                                     const float* a, int lda, const float* b, int ldb, float beta,
+                                     float* c, int ldc) {
+  return cublasSgemm(handle, op_a, op_b, m, n, k, &alpha, a, lda, b, ldb, &beta, c, ldc);
+}
+
+inline cublasStatus_t borrowed_dgemm_strided_batched(cublasHandle_t handle, cublasOperation_t op_a,
+                                                     cublasOperation_t op_b, int m, int n, int k,
+                                                     double alpha, const double* a, int lda,
+                                                     long long stride_a, const double* b, int ldb,
+                                                     long long stride_b, double beta, double* c,
+                                                     int ldc, long long stride_c, int batch) {
+  return cublasDgemmStridedBatched(handle, op_a, op_b, m, n, k, &alpha, a, lda, stride_a, b, ldb,
+                                   stride_b, &beta, c, ldc, stride_c, batch);
+}
+
+inline cublasStatus_t borrowed_sgemm_strided_batched(cublasHandle_t handle, cublasOperation_t op_a,
+                                                     cublasOperation_t op_b, int m, int n, int k,
+                                                     float alpha, const float* a, int lda,
+                                                     long long stride_a, const float* b, int ldb,
+                                                     long long stride_b, float beta, float* c,
+                                                     int ldc, long long stride_c, int batch) {
+  return cublasSgemmStridedBatched(handle, op_a, op_b, m, n, k, &alpha, a, lda, stride_a, b, ldb,
+                                   stride_b, &beta, c, ldc, stride_c, batch);
+}
+
 }  // namespace generativeqc::tensor
