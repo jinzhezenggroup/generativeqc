@@ -2025,7 +2025,9 @@ FullMolecularF12Bundle build_full_molecular_f12_bundle(
       const double v = bundle.c_ri[mu * n_ri + p];
       s2 += v * v;
     }
-    c_ri_max_col_norm = std::max(c_ri_max_col_norm, std::sqrt(s2));
+    if (!core::update_finite_max_abs(c_ri_max_col_norm, std::sqrt(s2))) {
+      throw std::runtime_error("RHF C_RI frame contains non-finite column norm");
+    }
   }
   // The AO projector has its own trigger. Keep the established RI guard
   // for both the forward contractions and their adjoints.

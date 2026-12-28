@@ -1451,6 +1451,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
                                           d_pair_arena.size(), handle, stream, d_nonfinite.data());
       k_accum_f12_diag_energy<<<1, 1, 0, stream>>>(
           d_f12_energy.data(), d_orb_f12_energies.data() + ia, dout.pair_energy);
+      check_cuda(cudaGetLastError(), "k_accum_f12_diag_energy");
       total_work += pair_aot::mp2_f12_diag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
 
       launch_rhf_mp2_ord_pair_diag(
@@ -1527,6 +1528,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
         k_accum_f12_offdiag_energy<<<1, 1, 0, stream>>>(
             d_f12_energy.data(), d_orb_f12_energies.data() + ia, d_orb_f12_energies.data() + ja,
             oout.pair_energy);
+        check_cuda(cudaGetLastError(), "k_accum_f12_offdiag_energy");
         total_work += pair_aot::mp2_f12_offdiag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
 
         launch_rhf_mp2_ord_pair_offdiag(

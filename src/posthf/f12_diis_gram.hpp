@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <exception>
+#include <limits>
 #include <stdexcept>
 #ifndef __EMSCRIPTEN__
 #include <mutex>
@@ -244,9 +245,17 @@ class DiisGramT {
     if (matrix.size() != dim * dim) throw std::logic_error("inconsistent DIIS system");
     double max_diag = 0.0;
     for (std::size_t i = 0; i < size_; ++i) {
-      for (std::size_t j = 0; j < size_; ++j) matrix[i * dim + j] = dots_[i][j];
+      for (std::size_t j = 0; j < size_; ++j) {
+        const double entry = dots_[i][j];
+        if (!std::isfinite(entry)) {
+          // Signal non-finite Gram entries via NaN so DIIS callers can trim history or fall back
+          // cleanly to GMRES / pure FP64 instead of aborting the outer solver.
+          return std::numeric_limits<double>::quiet_NaN();
+        }
+        matrix[i * dim + j] = entry;
+      }
       if (!core::update_finite_max_abs(max_diag, dots_[i][i])) {
-        throw std::runtime_error("non-finite DIIS Gram diagonal");
+        return std::numeric_limits<double>::quiet_NaN();
       }
       matrix[i * dim + size_] = matrix[size_ * dim + i] = -1.0;
     }
@@ -279,25 +288,27 @@ inline bool solve_guarded_pulay_diis(DiisGramT<MaxCap>& gram,
     std::vector<double> bmat(dim * dim, 0.0);
     std::vector<double> rhs(dim, 0.0);
     const double max_diag = gram.fill_augmented(bmat);
-    const double scale = max_diag > 1.0e-30 ? (1.0 / max_diag) : 1.0;
-    for (std::size_t p = 0; p < m; ++p) {
-      for (std::size_t q = 0; q < m; ++q) bmat[p * dim + q] *= scale;
-      if (guarded) bmat[p * dim + p] += 1.0e-12;
-    }
-    rhs[m] = -1.0;
-    if (solve_fn(bmat, rhs, dim)) {
-      double w_l1 = 0.0;
-      bool all_finite = true;
+    if (std::isfinite(max_diag)) {
+      const double scale = max_diag > 1.0e-30 ? (1.0 / max_diag) : 1.0;
       for (std::size_t p = 0; p < m; ++p) {
-        if (!std::isfinite(rhs[p])) {
-          all_finite = false;
-          break;
-        }
-        w_l1 += std::abs(rhs[p]);
+        for (std::size_t q = 0; q < m; ++q) bmat[p * dim + q] *= scale;
+        if (guarded) bmat[p * dim + p] += 1.0e-12;
       }
-      if (all_finite && (!guarded || w_l1 <= max_weight_l1)) {
-        weights_out.assign(rhs.begin(), rhs.begin() + static_cast<std::ptrdiff_t>(m));
-        return true;
+      rhs[m] = -1.0;
+      if (solve_fn(bmat, rhs, dim)) {
+        double w_l1 = 0.0;
+        bool all_finite = true;
+        for (std::size_t p = 0; p < m; ++p) {
+          if (!std::isfinite(rhs[p])) {
+            all_finite = false;
+            break;
+          }
+          w_l1 += std::abs(rhs[p]);
+        }
+        if (all_finite && (!guarded || w_l1 <= max_weight_l1)) {
+          weights_out.assign(rhs.begin(), rhs.begin() + static_cast<std::ptrdiff_t>(m));
+          return true;
+        }
       }
     }
     if (!guarded) return false;

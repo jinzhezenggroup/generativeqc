@@ -1871,7 +1871,9 @@ FullMolecularUhfF12Bundle build_full_molecular_uhf_f12_bundle(
         const double v = (*cmat)[mu * n_ri + p];
         s2 += v * v;
       }
-      c_ri_max_col_norm = std::max(c_ri_max_col_norm, std::sqrt(s2));
+      if (!core::update_finite_max_abs(c_ri_max_col_norm, std::sqrt(s2))) {
+        throw std::runtime_error("UHF C_RI frame contains non-finite column norm");
+      }
     }
   }
   // The AO projector has its own trigger. Keep the established RI guard

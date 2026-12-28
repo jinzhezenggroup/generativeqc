@@ -37,7 +37,11 @@ inline std::size_t query_cgroup_available_memory_bytes(
   auto read_u64 = [](const std::string& path, std::uint64_t& out) -> bool {
     std::ifstream ifs(path);
     std::string tok;
-    if (!(ifs >> tok) || tok == "max") return false;
+    if (!(ifs >> tok) || tok.empty() || tok == "max") return false;
+    // Reject signs and non-digits explicitly because std::stoull wraps negative tokens modulo 2^64.
+    for (char ch : tok) {
+      if (ch < '0' || ch > '9') return false;
+    }
     try {
       std::size_t pos = 0;
       const unsigned long long v = std::stoull(tok, &pos, 10);
@@ -163,8 +167,9 @@ inline std::size_t resolve_live_host_solver_budget_bytes(
     std::size_t explicit_host_budget_bytes,
     std::size_t reserve_bytes = kDefaultHostSolverReserveBytes) {
   const std::size_t avail = query_available_host_memory_bytes();
+  // Use avail - avail / 4 instead of (avail * 3) / 4 to avoid size_t multiplication overflow.
   const std::size_t os_headroom =
-      (avail > reserve_bytes) ? std::min((avail * 3) / 4, avail - reserve_bytes) : (avail / 2);
+      (avail > reserve_bytes) ? std::min(avail - (avail / 4), avail - reserve_bytes) : (avail / 2);
   if (explicit_host_budget_bytes > 0) {
     const std::size_t rss = query_process_rss_bytes();
     const std::size_t budget_rem =
@@ -185,7 +190,8 @@ inline std::size_t compute_budgeted_diis_capacity(
   if (vec_bytes == 0 || max_cap < 2) return max_cap;
   const std::size_t headroom =
       resolve_live_host_solver_budget_bytes(explicit_host_budget_bytes, reserve_bytes);
-  const std::size_t extra_slots = headroom / (2ULL * vec_bytes);
+  // Divide before halving so 2 * vec_bytes cannot overflow or wrap to zero.
+  const std::size_t extra_slots = (headroom / vec_bytes) / 2;
   const std::size_t capped_extra = std::min(extra_slots, max_cap);
   const std::size_t total_slots =
       (already_held_slots >= max_cap || capped_extra >= max_cap - already_held_slots)
@@ -535,7 +541,7 @@ inline LambdaSolveResult solve_lambda_budgeted_diis_or_gmres(
               }
               double ext_norm_sq = 0.0;
               for (std::size_t k = 0; k < dim; ++k) ext_norm_sq += delta[k] * delta[k];
-              if (std::isfinite(ext_norm_sq) &&
+              if (std::isfinite(ext_norm_sq) && std::isfinite(x_next_norm_sq) &&
                   ext_norm_sq <= 100.0 * std::max(1.0, x_next_norm_sq)) {
                 x.swap(delta);
               }
@@ -809,7 +815,7 @@ inline LambdaSolveResult solve_lambda_mixed_precision_ir(
                         }
                         return s;
                       });
-                  if (std::isfinite(ext_norm_sq) &&
+                  if (std::isfinite(ext_norm_sq) && std::isfinite(dx_next_norm_sq) &&
                       ext_norm_sq <= 100.0 * std::max(1.0, dx_next_norm_sq)) {
                     dx.swap(delta);
                   }

@@ -119,6 +119,10 @@ bool detail::refine_cabs_singles_if_needed(std::size_t n_occ, std::size_t n_ri,
                                            const tensor::CpuSymmetricEigenResult& eig_occ,
                                            const tensor::CpuSymmetricEigenResult& eig_ext,
                                            CabsSinglesResult& result) {
+  double max_foo = 0.0;
+  if (!core::finite_max_abs(eig_occ.values, max_foo)) {
+    throw std::runtime_error("cabs_singles_refine encountered non-finite occupied eigenvalue");
+  }
   double max_fee = 0.0;
   if (!core::finite_max_abs(eig_ext.values, max_fee)) {
     throw std::runtime_error("cabs_singles_refine encountered non-finite external eigenvalue");
