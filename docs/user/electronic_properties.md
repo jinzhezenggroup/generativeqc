@@ -153,5 +153,10 @@ PySCF:
   `analyze_fukui`, `evaluate_fukui_fields`): Mulliken/Lowdin/SCPA orbital
   composition with Gaussian or Lorentzian TDOS/PDOS broadening, plus condensed
   and real-space Fukui functions (`f+`, `f-`, `f0`, dual descriptor).
+  `compute_dos` accepts real or complex orbital coefficients and Hermitian
+  overlap matrices. Rephasing an orbital leaves the atomic weights unchanged.
+  Each orbital must have finite, positive total weight.
+  Both Fukui functions require the same nuclear geometry and charges
+  `q`, `q + 1`, `q - 1` in that order. The reference charge `q` can be nonzero.
 - **Interoperability** (`write_molden`): exports spherical (`[5D]`/`[7F]`) or
   Cartesian (`[6D]`/`[10F]`) `.molden` files for external visualization tools.

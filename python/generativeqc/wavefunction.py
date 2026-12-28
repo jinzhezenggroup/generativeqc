@@ -1415,10 +1415,16 @@ def compute_dos(
     method: str = "mulliken",
     n_points: int = 400,
 ) -> DosAnalysis:
-    """Compute orbital atomic composition (Mulliken/Lowdin/SCPA) and TDOS/PDOS curves."""
+    """Compute orbital atomic composition (Mulliken/Lowdin/SCPA) and TDOS/PDOS curves.
+
+    MO coefficients and the Hermitian AO overlap may be real or complex.
+    The real-valued populations are invariant under orbital and AO rephasing.
+    """
     energies = np.asarray(orbital_energies, dtype=np.float64)
-    coeffs = np.asarray(orbital_coefficients, dtype=np.float64)
-    ovlp = np.asarray(overlap, dtype=np.float64)
+    complex_input = np.iscomplexobj(orbital_coefficients) or np.iscomplexobj(overlap)
+    dtype = np.complex128 if complex_input else np.float64
+    coeffs = np.asarray(orbital_coefficients, dtype=dtype)
+    ovlp = np.asarray(overlap, dtype=dtype)
     atoms = np.asarray(ao_atoms, dtype=np.int64)
     if energies.ndim != 1 or coeffs.ndim != 2 or ovlp.ndim != 2:
         raise ValueError("expected 1D energies and 2D coefficient/overlap matrices")
@@ -1436,20 +1442,19 @@ def compute_dos(
 
     natom = int(atoms.max()) + 1 if atoms.size else 0
     if method == "mulliken":
-        ao_weights = coeffs * (ovlp @ coeffs)  # (nao, nmo)
+        # The diagonal of the symmetrized Mulliken population is real.
+        ao_weights = (coeffs.conj() * (ovlp @ coeffs)).real
     elif method == "lowdin":
         eigvals, eigvecs = np.linalg.eigh(ovlp)
         if eigvals[0] <= 0.0:
             raise ValueError(
                 "Lowdin orbital composition requires positive-definite overlap"
             )
-        s_half = (eigvecs * np.sqrt(eigvals)) @ eigvecs.T
-        ao_weights = (s_half @ coeffs) ** 2
+        s_half = (eigvecs * np.sqrt(eigvals)) @ eigvecs.conj().T
+        ao_weights = np.abs(s_half @ coeffs) ** 2
     else:
-        # Ros-Schuit / SCPA: w_{mu, i} = c_{mu, i}^2 / sum_nu c_{nu, i}^2
-        c2 = coeffs**2
-        col_sum = np.maximum(c2.sum(axis=0, keepdims=True), 1e-30)
-        ao_weights = c2 / col_sum
+        # SCPA uses squared amplitudes, normalized after summing by atom.
+        ao_weights = np.abs(coeffs) ** 2
 
     composition = np.zeros((nmo, natom), dtype=np.float64)
     for atom in range(natom):
@@ -1458,8 +1463,9 @@ def compute_dos(
             composition[:, atom] = ao_weights[mask].sum(axis=0)
     # Normalize slight floating-point drift so every orbital row sums cleanly to 1.
     row_sums = composition.sum(axis=1, keepdims=True)
-    nonzero = row_sums[:, 0] > 0.0
-    composition[nonzero] /= row_sums[nonzero]
+    if not np.all(np.isfinite(row_sums) & (row_sums > 0.0)):
+        raise ValueError("each orbital must have finite, positive total weight")
+    composition /= row_sums
 
     if energy_grid is None:
         if type(n_points) is not int or n_points < 2:
@@ -1524,7 +1530,7 @@ def _validate_fukui_triplet(
     cation: ElectronicDensity,
     anion: ElectronicDensity,
 ) -> None:
-    """Verify that N, N-1, and N+1 densities share the same molecular geometry."""
+    """Verify the common geometry and relative charges of the three densities."""
     for name, obj in (("neutral", neutral), ("cation", cation), ("anion", anion)):
         if not isinstance(obj, ElectronicDensity):
             raise TypeError(f"{name} must be an ElectronicDensity instance")
@@ -1550,6 +1556,12 @@ def _validate_fukui_triplet(
             raise ValueError(
                 f"nuclear geometry mismatch at atom {idx}; Fukui requires fixed geometry"
             )
+    q = neutral._charge
+    if cation._charge != q + 1 or anion._charge != q - 1:
+        raise ValueError(
+            f"Fukui densities require charges ({q}, {q + 1}, {q - 1}), "
+            f"got ({q}, {cation._charge}, {anion._charge})"
+        )
 
 
 def analyze_fukui(

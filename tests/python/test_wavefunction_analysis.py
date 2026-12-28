@@ -417,6 +417,44 @@ def test_esp_surface_polar_vs_nonpolar_descriptors() -> None:
     assert np.median(np.abs(vertex_rho - 0.001)) < 2e-4
 
 
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        ("mulliken", (13 / 41, 28 / 41)),
+        ("lowdin", (16 / 41, 25 / 41)),
+        ("scpa", (1 / 5, 4 / 5)),
+    ],
+)
+def test_dos_preserves_complex_orbital_and_ao_phases(
+    method: str, expected: tuple[float, float]
+) -> None:
+    # In the real AO basis S^(1/2) = [[1, 1/2], [1/2, 1]]. Acting on
+    # (1, 2) gives (2, 5/2), while S gives (13/4, 7/2).
+    overlap = np.array([[1.25, 1.0], [1.0, 1.25]])
+    coeff = np.array([[1.0], [2.0]]) / math.sqrt(41 / 4)
+    for phases in (np.eye(2), np.diag([1.0, 1j])):
+        for phase in (1.0, 1j):
+            result = compute_dos(
+                [0.0],
+                phase * phases.conj().T @ coeff,
+                phases.conj().T @ overlap @ phases,
+                [0, 1],
+                method=method,
+                n_points=31,
+            )
+            np.testing.assert_allclose(
+                result.orbital_composition[0], expected, atol=1e-13
+            )
+            np.testing.assert_allclose(result.pdos.sum(axis=0), result.tdos, atol=1e-13)
+            assert np.isrealobj(result.pdos)
+
+
+@pytest.mark.parametrize("method", ["mulliken", "lowdin", "scpa"])
+def test_dos_rejects_zero_orbital(method: str) -> None:
+    with pytest.raises(ValueError, match="orbital"):
+        compute_dos([0.0], np.zeros((2, 1)), np.eye(2), [0, 1], method=method)
+
+
 def test_dos_orbital_composition_and_sum_rules() -> None:
     """TDOS integrates to N_MO, PDOS sums to TDOS, and orbital rows sum to 1."""
     mol = _pyscf_mol(WATER, "sto-3g")
@@ -464,6 +502,24 @@ def test_fukui_indices_and_real_space_fields_sum_rules() -> None:
     d_anion = calc_u.singlepoint(
         WATER, charge=-1, multiplicity=2, properties=("energy", "density")
     ).density
+
+    for cation, anion in (
+        (d_anion, d_cation),
+        (d_neutral, d_anion),
+        (d_cation, d_neutral),
+    ):
+        with pytest.raises(ValueError, match="charge"):
+            analyze_fukui(d_neutral, cation, anion)
+        with pytest.raises(ValueError, match="charge"):
+            evaluate_fukui_fields(d_neutral, cation, anion, [[0.0, 0.0, 0.5]])
+
+    # A charged reference has the same one-electron sum rules.
+    d_dication = calc_n.singlepoint(
+        WATER, charge=2, multiplicity=1, properties=("energy", "density")
+    ).density
+    charged = analyze_fukui(d_cation, d_dication, d_neutral)
+    assert charged.f_plus.sum() == pytest.approx(1.0, abs=1e-10)
+    assert charged.f_minus.sum() == pytest.approx(1.0, abs=1e-10)
 
     fukui = analyze_fukui(d_neutral, d_cation, d_anion, method="lowdin")
     assert fukui.f_plus.sum() == pytest.approx(1.0, abs=1e-10)
