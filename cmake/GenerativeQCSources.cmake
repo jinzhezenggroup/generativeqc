@@ -318,6 +318,15 @@ function(generativeqc_add_integrals_scf_sources target)
       src/scf/cuda/eigensolver_kernels.cu
       src/scf/cuda/explicit_integral_backend.cu
       src/scf/cuda_hf_entry.cpp)
+    if(GENERATIVEQC_CUDA_PROVIDER STREQUAL "nvidia")
+      target_sources(${target} PRIVATE
+        src/tensor/cuda_ozaki_int8.cu
+        src/tensor/cuda_ozaki_ii.cu)
+    else()
+      target_sources(${target} PRIVATE
+        src/tensor/cuda_ozaki_int8_stub.cpp
+        src/tensor/cuda_ozaki_ii_stub.cpp)
+    endif()
     if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND NOT APPLE
        AND NOT CMAKE_SCRIPT_MODE_FILE
        AND NOT GENERATIVEQC_CUDA_PROVIDER STREQUAL "cumetal")
@@ -354,7 +363,9 @@ function(generativeqc_add_integrals_scf_sources target)
       src/integrals/ecp_cuda_stub.cpp
       src/scf/cuda_direct_jk_stub.cpp
       src/scf/cuda_density_fitting_integrals_stub.cpp
-      src/scf/cuda_weighted_eri_stub.cpp)
+      src/scf/cuda_weighted_eri_stub.cpp
+      src/tensor/cuda_ozaki_int8_stub.cpp
+      src/tensor/cuda_ozaki_ii_stub.cpp)
   endif()
 endfunction()
 

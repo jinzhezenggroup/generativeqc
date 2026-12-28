@@ -1,0 +1,7 @@
+{
+  "path": "src/tensor/cuda_ozaki_int8.hpp",
+  "reason": "Shared Ozaki-I/II configuration, admission thresholds, and bounded ledger-tracked CUDA workspace slab owner.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

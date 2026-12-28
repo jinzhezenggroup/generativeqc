@@ -1,0 +1,7 @@
+{
+  "path": "src/tensor/cuda_ozaki_int8.cuh",
+  "reason": "Public tensor-layer interface and bounded workspace declarations for standalone Ozaki-I INT8 Tensor Core GEMM provider.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}
