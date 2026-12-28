@@ -966,6 +966,10 @@ void test_host_budget_and_gmres_headroom() {
     try {
       (void)lcc::compute_smooth_pair_local_f12_uhf_cpu(fx0.obs, empty_cabs, fx0.aux_corr,
                                                        opt_mp2_only);
+    } catch (const f12::HostBudgetCapacityError&) {
+      // MolecularUhfF12ForceSession::prepare enforces host_memory_budget_bytes before 3c panel
+      // allocation and may fail closed earlier when resident MO tensors already exceed the budget.
+      rejected_mp2_base = true;
     } catch (const std::runtime_error& ex) {
       rejected_mp2_base =
           std::string(ex.what()).find("host_memory_budget_bytes exceeded") != std::string::npos;

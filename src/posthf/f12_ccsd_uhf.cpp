@@ -789,11 +789,20 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
       !options.skip_f12_ccsd_amplitudes) {
     MolecularDfCcsdF12Options f12_opts = options;
     f12_opts.triples_model = F12TriplesModel::None;
+    if (f12_opts.fused_force_weights.has_value()) {
+      f12_opts.fused_force_weights->w_triples = 0.0;
+    }
     auto res = compute_molecular_df_ccsd_f12b_uhf_cpu(obs_system, cabs_system, df_aux_system,
                                                       f12_opts, cuda_device_id);
 
     MolecularDfCcsdF12Options tp_opts = options;
     tp_opts.skip_f12_ccsd_amplitudes = true;
+    tp_opts.skip_mp2_cabs_force_pullback = true;
+    tp_opts.skip_delta_ccsd_force_pullback = true;
+    if (tp_opts.fused_force_weights.has_value()) {
+      const double wt = tp_opts.fused_force_weights->w_triples;
+      tp_opts.fused_force_weights = MolecularDfCcsdF12Options::FusedForceWeights{0, 0, 0, 0, 0, wt};
+    }
     auto tp = compute_molecular_df_ccsd_f12b_uhf_cpu(obs_system, cabs_system, df_aux_system,
                                                      tp_opts, cuda_device_id);
 
@@ -816,9 +825,15 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
     res.total_energy += res.triples_energy;
     res.contraction_work += tp.contraction_work;
     if (options.mp2_f12.compute_forces) {
-      res.triples_forces = std::move(tp.triples_forces);
-      for (std::size_t c = 0; c < res.total_forces.size(); ++c) {
-        res.total_forces[c] += res.triples_forces[c];
+      if (options.fused_force_weights.has_value()) {
+        for (std::size_t c = 0; c < res.total_forces.size(); ++c) {
+          res.total_forces[c] += tp.total_forces[c];
+        }
+      } else {
+        res.triples_forces = std::move(tp.triples_forces);
+        for (std::size_t c = 0; c < res.total_forces.size(); ++c) {
+          res.total_forces[c] += res.triples_forces[c];
+        }
       }
     }
     return res;
@@ -1317,6 +1332,32 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
   std::optional<MolecularF12UhfRiCotangents> mp2_f12_cot;
   std::optional<MolecularF12UhfRiCotangents> delta_cc_cot;
   if (compute_forces) {
+    const std::size_t eff_host_budget = resolve_f12_host_budget_bytes(
+        options.mp2_f12.host_budget_mib, options.mp2_f12.host_memory_budget_bytes);
+    if (eff_host_budget > 0) {
+      const std::size_t host_allowed = (eff_host_budget / 5) * 4;
+      const std::size_t n_mo_sq = n_mo * n_mo;
+      const std::size_t occ_tot = oa_full + ob_full;
+      const std::size_t cot_ri_elems =
+          5 * n_ri * n_ri + 6 * n_aux * occ_tot * n_ri + 4 * n_aux * n_aux;
+      const bool will_alloc_triples_cot =
+          (options.triples_model == F12TriplesModel::ConventionalT ||
+           options.triples_model == F12TriplesModel::TPlus ||
+           options.triples_model == F12TriplesModel::TPlusConventionalAmplitudes);
+      const std::size_t resident_session_elems =
+          6 * n_aux * n_mo_sq + 2 * state.n_aux_jk * occ_tot * n_ri +
+          (3 + (options.enable_f12 ? 4 : 0)) * n_aux * occ_tot * n_ri;
+      const std::size_t n_cot_bundles = 3 + (will_alloc_triples_cot ? 1 : 0);
+      const std::size_t cot_obs_df_elems =
+          (6 + (will_alloc_triples_cot ? (ccsd_f12_coupling ? 6 : 2) : 0)) * n_aux * n_mo_sq;
+      const std::size_t required_bytes =
+          sizeof(double) *
+          (resident_session_elems + n_cot_bundles * cot_ri_elems + cot_obs_df_elems);
+      if (required_bytes > host_allowed) {
+        throw HostBudgetCapacityError("f12_uhf_ccsd_force_cotangents", required_bytes,
+                                      host_allowed);
+      }
+    }
     mp2_ord_cot.emplace(oa_full, ob_full, n_ri, n_aux);
     mp2_f12_cot.emplace(oa_full, ob_full, n_ri, n_aux);
     delta_cc_cot.emplace(oa_full, ob_full, n_ri, n_aux);
@@ -3126,37 +3167,81 @@ MolecularDfCcsdF12Result compute_molecular_df_ccsd_f12b_uhf_cpu(
 
     // 10c. Pull back each requested component to exact Cartesian forces (-dE/dR).
     const std::size_t ncoord = session.ncoord();
-    res.hf_forces = session.hf_forces();
-    if (options.enable_f12 && need_mp2_cabs_forces) {
-      MolecularF12UhfRiCotangents cabs_cot(oa_full, ob_full, n_ri, n_aux);
-      cabs_cot.bar_fock_alpha = bar_fock_cabs_a;
-      cabs_cot.bar_fock_beta = bar_fock_cabs_b;
-      res.cabs_singles_forces = session.pullback_forces(cabs_cot, total_work);
-      res.mp2_f12_correction_forces = session.pullback_forces(*mp2_f12_cot, total_work);
-    } else {
+    if (options.fused_force_weights.has_value()) {
+      const auto& fw = *options.fused_force_weights;
+      if (fw.w_hf != 0.0) {
+        res.hf_forces = session.hf_forces();
+      } else {
+        res.hf_forces.assign(ncoord, 0.0);
+      }
+      MolecularF12UhfRiCotangents fused_cot = std::move(*delta_cc_cot);
+      delta_cc_cot.reset();
+      scale_uhf_ri_cotangents(fused_cot, need_delta_cc_forces ? fw.w_delta_cc : 0.0);
+      if (options.enable_f12 && need_mp2_cabs_forces) {
+        if (fw.w_cabs != 0.0) {
+          for (std::size_t k = 0; k < bar_fock_cabs_a.size(); ++k) {
+            fused_cot.bar_fock_alpha[k] += fw.w_cabs * bar_fock_cabs_a[k];
+          }
+          for (std::size_t k = 0; k < bar_fock_cabs_b.size(); ++k) {
+            fused_cot.bar_fock_beta[k] += fw.w_cabs * bar_fock_cabs_b[k];
+          }
+        }
+        if (fw.w_mp2_f12 != 0.0) axpy_uhf_ri_cotangents(fused_cot, fw.w_mp2_f12, *mp2_f12_cot);
+      }
+      mp2_f12_cot.reset();
+      if (need_mp2_cabs_forces && fw.w_mp2_ord != 0.0) {
+        axpy_uhf_ri_cotangents(fused_cot, fw.w_mp2_ord, *mp2_ord_cot);
+      }
+      mp2_ord_cot.reset();
+      if (triples_cot.has_value() && fw.w_triples != 0.0) {
+        axpy_uhf_ri_cotangents(fused_cot, fw.w_triples, *triples_cot);
+      }
+      triples_cot.reset();
+      const auto fused_corr_forces = is_zero_uhf_ri_cotangents(fused_cot)
+                                         ? std::vector<double>(ncoord, 0.0)
+                                         : session.pullback_subspace_forces(fused_cot, total_work);
       res.cabs_singles_forces.assign(ncoord, 0.0);
-      res.mp2_f12_correction_forces.assign(ncoord, 0.0);
-    }
-    if (need_mp2_cabs_forces) {
-      res.mp2_ordinary_forces = session.pullback_forces(*mp2_ord_cot, total_work);
-    } else {
       res.mp2_ordinary_forces.assign(ncoord, 0.0);
-    }
-    if (need_delta_cc_forces) {
-      res.delta_ccsd_f12b_forces = session.pullback_forces(*delta_cc_cot, total_work);
-    } else {
+      res.mp2_f12_correction_forces.assign(ncoord, 0.0);
       res.delta_ccsd_f12b_forces.assign(ncoord, 0.0);
-    }
-    if (triples_cot.has_value()) {
-      res.triples_forces = session.pullback_forces(*triples_cot, total_work);
-    } else {
       res.triples_forces.assign(ncoord, 0.0);
-    }
-    res.total_forces.assign(ncoord, 0.0);
-    for (std::size_t c = 0; c < ncoord; ++c) {
-      res.total_forces[c] = res.hf_forces[c] + res.cabs_singles_forces[c] +
-                            res.mp2_ordinary_forces[c] + res.mp2_f12_correction_forces[c] +
-                            res.delta_ccsd_f12b_forces[c] + res.triples_forces[c];
+      res.total_forces.assign(ncoord, 0.0);
+      for (std::size_t c = 0; c < ncoord; ++c) {
+        res.total_forces[c] = fw.w_hf * res.hf_forces[c] + fused_corr_forces[c];
+      }
+    } else {
+      res.hf_forces = session.hf_forces();
+      if (options.enable_f12 && need_mp2_cabs_forces) {
+        MolecularF12UhfRiCotangents cabs_cot(oa_full, ob_full, n_ri, n_aux);
+        cabs_cot.bar_fock_alpha = bar_fock_cabs_a;
+        cabs_cot.bar_fock_beta = bar_fock_cabs_b;
+        res.cabs_singles_forces = session.pullback_subspace_forces(cabs_cot, total_work);
+        res.mp2_f12_correction_forces = session.pullback_subspace_forces(*mp2_f12_cot, total_work);
+      } else {
+        res.cabs_singles_forces.assign(ncoord, 0.0);
+        res.mp2_f12_correction_forces.assign(ncoord, 0.0);
+      }
+      if (need_mp2_cabs_forces) {
+        res.mp2_ordinary_forces = session.pullback_subspace_forces(*mp2_ord_cot, total_work);
+      } else {
+        res.mp2_ordinary_forces.assign(ncoord, 0.0);
+      }
+      if (need_delta_cc_forces) {
+        res.delta_ccsd_f12b_forces = session.pullback_subspace_forces(*delta_cc_cot, total_work);
+      } else {
+        res.delta_ccsd_f12b_forces.assign(ncoord, 0.0);
+      }
+      if (triples_cot.has_value()) {
+        res.triples_forces = session.pullback_subspace_forces(*triples_cot, total_work);
+      } else {
+        res.triples_forces.assign(ncoord, 0.0);
+      }
+      res.total_forces.assign(ncoord, 0.0);
+      for (std::size_t c = 0; c < ncoord; ++c) {
+        res.total_forces[c] = res.hf_forces[c] + res.cabs_singles_forces[c] +
+                              res.mp2_ordinary_forces[c] + res.mp2_f12_correction_forces[c] +
+                              res.delta_ccsd_f12b_forces[c] + res.triples_forces[c];
+      }
     }
   }
 

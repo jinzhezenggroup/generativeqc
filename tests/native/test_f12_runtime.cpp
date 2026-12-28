@@ -1,17 +1,23 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "posthf/f12_device_nonfinite.hpp"
 #include "posthf/f12_runtime.hpp"
+#include "tensor/cpu_gemm_compensated.hpp"
 
 #if GENERATIVEQC_HAS_CUDA
 #include <cublas_v2.h>
 #include <cuda_runtime_api.h>
+
+#include "posthf/f12_ccsd_cuda_kernels.hpp"
 #endif
 
 namespace {
@@ -131,6 +137,30 @@ void test_cabs_singles_cpu(const std::vector<double>& fock, std::size_t n_occ, s
   require_throws_invalid_argument(
       [&]() { (void)generativeqc::f12::solve_cabs_singles_cpu(n_occ, n_ri, bad_fock, false); },
       "NaN fock");
+}
+
+// The compensated residual alternates at its rounding floor for these two
+// scalar Sylvester solves. One triggers refinement solely by the residual
+// threshold, the other also exceeds the extended Fock eigenvalue threshold.
+constexpr std::array<std::array<double, 4>, 2> kStiffSinglesFocks{{
+    {394.09823, 1.681, 1.681, 394.1},
+    {10281.59696, 1.6, 1.6, 10281.6},
+}};
+
+void check_refined_cabs_singles(const std::array<double, 4>& fock,
+                                const generativeqc::f12::CabsSinglesResult& result) {
+  using generativeqc::tensor::cpu_gemm_compensated;
+  const double t = result.amplitudes.at(0);
+  double r = fock[1];
+  cpu_gemm_compensated(false, false, 1, 1, 1, 1.0, &t, 1, &fock[3], 1, 1.0, &r, 1);
+  cpu_gemm_compensated(false, false, 1, 1, 1, -1.0, &fock[0], 1, &t, 1, 1.0, &r, 1);
+  require(finite_abs_diff(r, result.residual.at(0), "refined singles residual") < 1.0e-14,
+          "CABS singles residual must correspond to the final amplitude");
+
+  const double energy = 2.0 * t * (fock[1] + r);
+  const double energy_tol = 8.0 * std::numeric_limits<double>::epsilon() * std::abs(energy);
+  require(finite_abs_diff(energy, result.energy, "refined singles energy") < energy_tol,
+          "CABS singles stationary energy must use the final residual");
 }
 
 std::vector<double> make_spd_metric(std::size_t n) {
@@ -309,13 +339,12 @@ void test_tplus_cpu() {
 }
 
 void test_focal_combine_cpu(const std::vector<double>& weights, const std::vector<double>& energies,
-                            const std::vector<double>& forces, std::size_t n_coords) {
+                            const std::vector<double>& forces, std::size_t n_coords,
+                            double ref_energy) {
   const auto res =
       generativeqc::f12::combine_focal_components_cpu(weights, energies, forces, n_coords);
-  double ref_energy = 0.0;
   std::vector<double> ref_force(n_coords, 0.0);
   for (std::size_t m = 0; m < weights.size(); ++m) {
-    ref_energy += weights[m] * energies[m];
     for (std::size_t k = 0; k < n_coords; ++k) {
       ref_force[k] += weights[m] * forces[m * n_coords + k];
     }
@@ -332,6 +361,10 @@ int main() {
     constexpr std::size_t kRi = 12;
     const auto fock = make_test_fock(kOcc, kRi);
     test_cabs_singles_cpu(fock, kOcc, kRi);
+    for (const auto& stiff_fock : kStiffSinglesFocks) {
+      check_refined_cabs_singles(stiff_fock,
+                                 generativeqc::f12::solve_cabs_singles_cpu(1, 2, stiff_fock, true));
+    }
 
     constexpr std::size_t kAux = 9;
     constexpr std::size_t kPairs = 15;
@@ -359,7 +392,10 @@ int main() {
     const std::vector<double> energies{-76.342, -76.289, -76.351, -76.294};
     constexpr std::size_t kCoords = 9;
     const auto forces = deterministic_vector(weights.size() * kCoords, 0.2, 53);
-    test_focal_combine_cpu(weights, energies, forces, kCoords);
+    // Correctly rounded exact dot of the binary64 inputs above. A naive
+    // left-to-right sum is one ULP away, larger than the 1e-14 gate.
+    test_focal_combine_cpu(weights, energies, forces, kCoords, -152.68875);
+    test_focal_combine_cpu({1.0, 1.0, -1.0}, {0x1p54, 1.0, 0x1p54}, {0., 0., 0.}, 1, 1.0);
 
     std::cout << "[PASS] CPU F12 native runtime (CABS singles + VJP, Dunlap DF, CCSD-F12 V tile "
                  "+ VJP, (T+), focal combine)\n";
@@ -378,6 +414,13 @@ int main() {
 
       double worst_parity = 0.0;
       try {
+        for (const auto& stiff_fock : kStiffSinglesFocks) {
+          for (bool compute_vjp : {false, true}) {
+            check_refined_cabs_singles(
+                stiff_fock, generativeqc::f12::solve_cabs_singles_cuda(1, 2, stiff_fock, handle,
+                                                                       stream, compute_vjp));
+          }
+        }
         const auto cpu_cabs = generativeqc::f12::solve_cabs_singles_cpu(kOcc, kRi, fock, true);
         const auto gpu_cabs =
             generativeqc::f12::solve_cabs_singles_cuda(kOcc, kRi, fock, handle, stream, true);
@@ -454,6 +497,68 @@ int main() {
             worst_parity,
             finite_abs_diff(cpu_fc.total_energy, gpu_fc.total_energy, "focal.total_energy"));
         worst_parity = std::max(worst_parity, max_abs_diff(cpu_fc.total_force, gpu_fc.total_force));
+
+        // Verify sticky DeviceNonfinite flag-and-clear contract on both runtime and CCSD streams:
+        // finite inputs that overflow on device must throw DeviceNonfinite AND leave the stream /
+        // engine unpoisoned for consecutive valid evaluations.
+        {
+          bool caught_runtime_nf = false;
+          try {
+            const std::vector<double> ov_w{1.0, 1.0};
+            const std::vector<double> ov_e{1.0e308, 1.0e308};
+            const std::vector<double> ov_f{0.0, 0.0};
+            static_cast<void>(generativeqc::f12::combine_focal_components_cuda(ov_w, ov_e, ov_f, 1,
+                                                                               handle, stream));
+          } catch (const generativeqc::f12::detail::DeviceNonfinite&) {
+            caught_runtime_nf = true;
+          }
+          require(caught_runtime_nf,
+                  "combine_focal_components_cuda overflow must throw DeviceNonfinite");
+          const auto gpu_fc_after = generativeqc::f12::combine_focal_components_cuda(
+              weights, energies, forces, kCoords, handle, stream);
+          require(finite_abs_diff(cpu_fc.total_energy, gpu_fc_after.total_energy,
+                                  "focal_after_nf") < 1e-12,
+                  "runtime stream must recover cleanly after DeviceNonfinite");
+        }
+        {
+          const std::vector<double> foo{-0.5}, fov{0.0}, fvv{0.5};
+          const std::vector<double> zero1{0.0}, ovov{0.1}, b_oo{0.1}, b_ov{0.1}, b_vv{0.1};
+          generativeqc::f12::detail::RccsdDfIntegralsView view{};
+          view.n_occ = 1;
+          view.n_vir = 1;
+          view.n_aux = 1;
+          view.foo = foo;
+          view.fov = fov;
+          view.fvv = fvv;
+          view.oooo = zero1;
+          view.oovv = ovov;
+          view.ovoo = zero1;
+          view.ovov = ovov;
+          view.ovvo = ovov;
+          view.b_oo = b_oo;
+          view.b_ov = b_ov;
+          view.b_vv = b_vv;
+          generativeqc::f12::detail::RhfCcsdCudaEngine engine(0, view);
+          double e_cc = 0.0;
+          std::vector<double> r1, r2;
+          std::size_t work = 0;
+          bool caught_ccsd_nf = false;
+          try {
+            const std::vector<double> bad_t1{1.0e200};
+            const std::vector<double> bad_t2{1.0e200};
+            engine.eval_residuals(bad_t1, bad_t2, e_cc, r1, r2, work);
+          } catch (const generativeqc::f12::detail::DeviceNonfinite&) {
+            caught_ccsd_nf = true;
+          }
+          require(caught_ccsd_nf,
+                  "RhfCcsdCudaEngine::eval_residuals overflow must throw DeviceNonfinite");
+          const std::vector<double> ok_t1{0.01};
+          const std::vector<double> ok_t2{-0.02};
+          engine.eval_residuals(ok_t1, ok_t2, e_cc, r1, r2, work);
+          require(std::isfinite(e_cc) && r1.size() == 1 && std::isfinite(r1[0]) && r2.size() == 1 &&
+                      std::isfinite(r2[0]),
+                  "RhfCcsdCudaEngine must clear sticky nonfinite flag for consecutive evaluation");
+        }
       } catch (...) {
         cudaStreamDestroy(stream);
         cublasDestroy(handle);

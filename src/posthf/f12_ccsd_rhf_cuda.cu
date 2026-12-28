@@ -3,6 +3,7 @@
 #include "f12/generated_f12_df_rccsd_core_cuda.cuh"
 #include "f12/generated_f12_mp2_molecular_pair_cuda.cuh"
 #include "f12/generated_f12_rhf_triples_cuda.cuh"
+#include "generativeqc/generativeqc.hpp"
 #include "posthf/f12_ccsd_cuda_common.cuh"
 #include "posthf/f12_ccsd_cuda_kernels.hpp"
 
@@ -46,6 +47,39 @@ __global__ void k_cc_accum_triple_energy(const double* e_triple, double mult, st
   }
 }
 
+inline std::size_t checked_add_elems(std::size_t a, std::size_t b, const char* phase) {
+  if (a > std::numeric_limits<std::size_t>::max() - b) {
+    throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                              std::string("CUDA ") + phase + " element count overflow");
+  }
+  return a + b;
+}
+
+inline std::size_t checked_mul_elems(std::size_t a, std::size_t b, const char* phase) {
+  if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+    throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                              std::string("CUDA ") + phase + " element count overflow");
+  }
+  return a * b;
+}
+
+inline std::size_t checked_double_bytes(std::size_t elems, const char* phase) {
+  return checked_mul_elems(elems, sizeof(double), phase);
+}
+
+inline void enforce_device_budget_elems(std::size_t total_elems, std::size_t budget_bytes,
+                                        const char* phase) {
+  if (budget_bytes == 0) return;
+  const std::size_t req_bytes = checked_double_bytes(total_elems, phase);
+  if (req_bytes > budget_bytes) {
+    throw generativeqc::Error(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                              std::string("CUDA ") + phase +
+                                  " device memory budget exceeded: required " +
+                                  std::to_string(req_bytes) + " bytes > budget " +
+                                  std::to_string(budget_bytes) + " bytes");
+  }
+}
+
 }  // namespace
 
 // ===========================================================================
@@ -55,6 +89,7 @@ __global__ void k_cc_accum_triple_energy(const double* e_triple, double mult, st
 struct RhfCcsdCudaEngine::Impl {
   CudaStreamContext ctx;
   std::size_t o{0}, v{0}, n_aux{0};
+  std::size_t device_memory_budget_bytes{0};
   CcDeviceBuffer<double> d_foo, d_fov, d_fvv;
   CcDeviceBuffer<double> d_oooo, d_oovv, d_ovoo, d_ovov, d_ovvo;
   CcDeviceBuffer<double> d_b_oo, d_b_ov, d_b_vv;
@@ -70,6 +105,42 @@ struct RhfCcsdCudaEngine::Impl {
     return std::chrono::duration<double>(t1 - t0).count();
   }
 
+  static std::size_t initial_resident_elems(const RccsdDfIntegralsView& g) {
+    const char* phase = "RHF CCSD resident integrals";
+    std::size_t elems = 1;  // d_bar_e
+    for (std::size_t sz :
+         {g.foo.size(), g.fov.size(), g.fvv.size(), g.oooo.size(), g.oovv.size(), g.ovoo.size(),
+          g.ovov.size(), g.ovvo.size(), g.b_oo.size(), g.b_ov.size(), g.b_vv.size()}) {
+      elems = checked_add_elems(elems, sz, phase);
+    }
+    return elems;
+  }
+
+  std::size_t projected_resident_elems(std::size_t need_t1, std::size_t need_t2,
+                                       std::size_t need_bar_r1, std::size_t need_bar_r2,
+                                       std::size_t need_arena, const char* phase) const {
+    std::size_t elems = 0;
+    for (std::size_t sz :
+         {d_foo.size(), d_fov.size(), d_fvv.size(), d_oooo.size(), d_oovv.size(), d_ovoo.size(),
+          d_ovov.size(), d_ovvo.size(), d_b_oo.size(), d_b_ov.size(), d_b_vv.size(), d_bar_e.size(),
+          std::max(d_t1.size(), need_t1), std::max(d_t2.size(), need_t2),
+          std::max(d_bar_r1.size(), need_bar_r1), std::max(d_bar_r2.size(), need_bar_r2),
+          std::max(d_arena.size(), need_arena)}) {
+      elems = checked_add_elems(elems, sz, phase);
+    }
+    return elems;
+  }
+
+  void check_budget(std::size_t extra_elems, std::size_t need_t1, std::size_t need_t2,
+                    std::size_t need_bar_r1, std::size_t need_bar_r2, std::size_t need_arena,
+                    const char* phase) const {
+    if (device_memory_budget_bytes == 0) return;
+    const std::size_t res_elems =
+        projected_resident_elems(need_t1, need_t2, need_bar_r1, need_bar_r2, need_arena, phase);
+    const std::size_t total = checked_add_elems(res_elems, extra_elems, phase);
+    enforce_device_budget_elems(total, device_memory_budget_bytes, phase);
+  }
+
   std::size_t base_allocated_bytes() const noexcept {
     const std::size_t elems = d_foo.size() + d_fov.size() + d_fvv.size() + d_oooo.size() +
                               d_oovv.size() + d_ovoo.size() + d_ovov.size() + d_ovvo.size() +
@@ -80,8 +151,14 @@ struct RhfCcsdCudaEngine::Impl {
            ctx.d_nonfinite.size() * sizeof(int);
   }
 
-  Impl(int device_id, const RccsdDfIntegralsView& g)
-      : ctx(device_id), o(g.n_occ), v(g.n_vir), n_aux(g.n_aux) {
+  Impl(int device_id, const RccsdDfIntegralsView& g, std::size_t budget_bytes)
+      : ctx(device_id),
+        o(g.n_occ),
+        v(g.n_vir),
+        n_aux(g.n_aux),
+        device_memory_budget_bytes(budget_bytes) {
+    enforce_device_budget_elems(initial_resident_elems(g), device_memory_budget_bytes,
+                                "RHF CCSD resident integrals");
     // Drain stream before unwinding destroys any already-uploaded device buffers
     // or caller host spans if a later allocation or async H2D fails.
     StreamSyncOnUnwind ctor_guard(ctx.stream);
@@ -116,8 +193,9 @@ struct RhfCcsdCudaEngine::Impl {
   }
 };
 
-RhfCcsdCudaEngine::RhfCcsdCudaEngine(int device_id, const RccsdDfIntegralsView& g)
-    : impl_(std::make_unique<Impl>(device_id, g)) {}
+RhfCcsdCudaEngine::RhfCcsdCudaEngine(int device_id, const RccsdDfIntegralsView& g,
+                                     std::size_t device_memory_budget_bytes)
+    : impl_(std::make_unique<Impl>(device_id, g, device_memory_budget_bytes)) {}
 
 RhfCcsdCudaEngine::~RhfCcsdCudaEngine() noexcept = default;
 
@@ -145,6 +223,13 @@ void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<con
   const std::size_t o = st.o, v = st.v, n_aux = st.n_aux;
   const std::size_t ov = o * v, vv = v * v, oovv_sz = o * o * vv;
 
+  const char* res_phase = "RHF CCSD residuals";
+  const std::size_t virt_sz = core_aot::df_rccsd_virtual_primal_arena_elements(o, v);
+  const std::size_t core_sz = core_aot::df_rccsd_core_primal_arena_elements(o, v);
+  const std::size_t base_arena = std::max(virt_sz, core_sz);
+  const std::size_t extra_res = checked_add_elems(ov, oovv_sz, res_phase);
+  st.check_budget(extra_res, t1.size(), t2.size(), 0, 0, base_arena, res_phase);
+
   const auto t_h2d0 = Impl::Clock::now();
   StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
   upload_into(st.d_t1, t1, st.ctx.stream);
@@ -154,9 +239,7 @@ void RhfCcsdCudaEngine::eval_residuals(std::span<const double> t1, std::span<con
   auto d_df_s = make_zero_buf(ov, st.ctx.stream);
   auto d_df_d = make_zero_buf(oovv_sz, st.ctx.stream);
   StreamSyncOnUnwind dev_sync_guard(st.ctx.stream);
-  const std::size_t virt_sz = core_aot::df_rccsd_virtual_primal_arena_elements(o, v);
-  const std::size_t core_sz = core_aot::df_rccsd_core_primal_arena_elements(o, v);
-  st.d_arena.ensure_capacity(std::max(virt_sz, core_sz));
+  st.d_arena.ensure_capacity(base_arena);
   st.peak_forward_bytes =
       std::max(st.peak_forward_bytes,
                st.base_allocated_bytes() + (d_df_s.size() + d_df_d.size()) * sizeof(double));
@@ -235,30 +318,21 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   const std::size_t o = st.o, v = st.v, n_aux = st.n_aux;
   const std::size_t oo = o * o, ov = o * v, vv = v * v, oovv_sz = oo * vv;
 
-  const std::size_t work_start = work_acc;
-  std::size_t rev_kernels = 0;
-  const auto t_rh2d0 = Impl::Clock::now();
-  StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
-  upload_into(st.d_t1, t1, st.ctx.stream);
-  upload_into(st.d_t2, t2, st.ctx.stream);
-  upload_into(st.d_bar_r1, bar_r1, st.ctx.stream);
-  upload_into(st.d_bar_r2, bar_r2, st.ctx.stream);
-  check_cuda(cudaMemcpyAsync(st.d_bar_e.data(), &bar_energy, sizeof(double), cudaMemcpyHostToDevice,
-                             st.ctx.stream),
-             "cudaMemcpyAsync bar_energy");
-  const auto t_rk0 = Impl::Clock::now();
-  st.rev_tel.h2d_bytes +=
-      (t1.size() + t2.size() + bar_r1.size() + bar_r2.size() + 1) * sizeof(double);
-  st.rev_tel.h2d_sec += Impl::elapsed_sec(t_rh2d0, t_rk0);
-
-  auto d_bt1 = make_zero_buf(ov, st.ctx.stream);
-  auto d_bt2 = make_zero_buf(oovv_sz, st.ctx.stream);
-  StreamSyncOnUnwind amp_dev_guard(st.ctx.stream);
-
   const bool has_bar_r =
       std::any_of(bar_r1.begin(), bar_r1.end(), [](double x) { return x != 0.0; }) ||
       std::any_of(bar_r2.begin(), bar_r2.end(), [](double x) { return x != 0.0; });
 
+  const char* vjp_phase = "RHF CCSD VJP";
+  std::size_t extra_vjp = checked_add_elems(ov, oovv_sz, vjp_phase);
+  if (cot_out != nullptr) {
+    extra_vjp = checked_add_elems(extra_vjp, checked_mul_elems(n_aux, oo, vjp_phase), vjp_phase);
+    extra_vjp = checked_add_elems(extra_vjp, checked_mul_elems(n_aux, ov, vjp_phase), vjp_phase);
+    extra_vjp = checked_add_elems(extra_vjp, checked_mul_elems(n_aux, vv, vjp_phase), vjp_phase);
+    if (n_aux > 0) {
+      extra_vjp = checked_add_elems(extra_vjp, checked_mul_elems(ov, ov, vjp_phase), vjp_phase);
+      extra_vjp = checked_add_elems(extra_vjp, checked_mul_elems(n_aux, ov, vjp_phase), vjp_phase);
+    }
+  }
   std::size_t need_arena = core_aot::df_rccsd_core_rhs_arena_elements(o, v);
   if (has_bar_r) {
     need_arena = std::max(need_arena, core_aot::df_rccsd_core_transpose_arena_elements(o, v));
@@ -279,6 +353,31 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
         core_aot::df_rccsd_virtual_factor_vjp_arena_elements(o, v),
     });
   }
+  if (st.device_memory_budget_bytes > 0 && st.d_arena.size() > need_arena) {
+    st.d_arena = {};
+  }
+  st.check_budget(extra_vjp, t1.size(), t2.size(), bar_r1.size(), bar_r2.size(), need_arena,
+                  vjp_phase);
+
+  const std::size_t work_start = work_acc;
+  std::size_t rev_kernels = 0;
+  const auto t_rh2d0 = Impl::Clock::now();
+  StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
+  upload_into(st.d_t1, t1, st.ctx.stream);
+  upload_into(st.d_t2, t2, st.ctx.stream);
+  upload_into(st.d_bar_r1, bar_r1, st.ctx.stream);
+  upload_into(st.d_bar_r2, bar_r2, st.ctx.stream);
+  check_cuda(cudaMemcpyAsync(st.d_bar_e.data(), &bar_energy, sizeof(double), cudaMemcpyHostToDevice,
+                             st.ctx.stream),
+             "cudaMemcpyAsync bar_energy");
+  const auto t_rk0 = Impl::Clock::now();
+  st.rev_tel.h2d_bytes +=
+      (t1.size() + t2.size() + bar_r1.size() + bar_r2.size() + 1) * sizeof(double);
+  st.rev_tel.h2d_sec += Impl::elapsed_sec(t_rh2d0, t_rk0);
+
+  auto d_bt1 = make_zero_buf(ov, st.ctx.stream);
+  auto d_bt2 = make_zero_buf(oovv_sz, st.ctx.stream);
+  StreamSyncOnUnwind amp_dev_guard(st.ctx.stream);
   st.d_arena.ensure_capacity(need_arena);
   st.peak_reverse_bytes =
       std::max(st.peak_reverse_bytes,
@@ -654,6 +753,18 @@ void RhfCcsdCudaEngine::eval_triples_primal(
         e_ijk_host.push_back(e_ijk);
       }
 
+  const char* primal_phase = "RHF (T) primal";
+  const std::size_t primal_arena = t_aot::rhf_triple_primal_arena_elements(o, v);
+  std::size_t extra_primal = 0;
+  for (std::size_t sz : {eps_vir.size(), ovov_oo.size(), vo_oov.size(), e_ijk_host.size(),
+                         std::size_t{1}, o, checked_mul_elems(3, vvv, primal_phase)}) {
+    extra_primal = checked_add_elems(extra_primal, sz, primal_phase);
+  }
+  if (st.device_memory_budget_bytes > 0 && st.d_arena.size() > primal_arena) {
+    st.d_arena = {};
+  }
+  st.check_budget(extra_primal, t1.size(), t2.size(), 0, 0, primal_arena, primal_phase);
+
   StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
   upload_into(st.d_t1, t1, st.ctx.stream);
   upload_into(st.d_t2, t2, st.ctx.stream);
@@ -667,7 +778,7 @@ void RhfCcsdCudaEngine::eval_triples_primal(
   // Only 3 per-occupied O(V^3) slabs on GPU (ZERO O(OV^3) allocation!).
   CcDeviceBuffer<double> d_v_i(vvv), d_v_j(vvv), d_v_k(vvv);
   StreamSyncOnUnwind dev_sync_guard(st.ctx.stream);
-  st.d_arena.ensure_capacity(t_aot::rhf_triple_primal_arena_elements(o, v));
+  st.d_arena.ensure_capacity(primal_arena);
   st.peak_forward_bytes =
       std::max(st.peak_forward_bytes,
                st.base_allocated_bytes() +
@@ -769,6 +880,22 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
         bar_e_host.push_back(mult * w_ijk);
       }
 
+  const char* vjp_tri_phase = "RHF (T) VJP";
+  const std::size_t vjp_arena = t_aot::rhf_triple_vjp_arena_elements(o, v);
+  std::size_t extra_tri_vjp = 0;
+  for (std::size_t sz :
+       {eps_vir.size(), ovov_oo.size(), vo_oov.size(), e_ijk_host.size(), bar_e_host.size(), ov,
+        checked_mul_elems(oo, vv, vjp_tri_phase), checked_mul_elems(oo, vv, vjp_tri_phase),
+        checked_mul_elems(oo, ov, vjp_tri_phase), checked_mul_elems(n_aux, ov, vjp_tri_phase),
+        checked_mul_elems(n_aux, vv, vjp_tri_phase), o, v,
+        checked_mul_elems(6, vvv, vjp_tri_phase)}) {
+    extra_tri_vjp = checked_add_elems(extra_tri_vjp, sz, vjp_tri_phase);
+  }
+  if (st.device_memory_budget_bytes > 0 && st.d_arena.size() > vjp_arena) {
+    st.d_arena = {};
+  }
+  st.check_budget(extra_tri_vjp, t1.size(), t2.size(), 0, 0, vjp_arena, vjp_tri_phase);
+
   StreamSyncOnUnwind entry_sync_guard(st.ctx.stream);
   upload_into(st.d_t1, t1, st.ctx.stream);
   upload_into(st.d_t2, t2, st.ctx.stream);
@@ -790,7 +917,7 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
   CcDeviceBuffer<double> d_v_i(vvv), d_v_j(vvv), d_v_k(vvv);
   CcDeviceBuffer<double> d_bv_i(vvv), d_bv_j(vvv), d_bv_k(vvv);
   StreamSyncOnUnwind dev_sync_guard(st.ctx.stream);
-  st.d_arena.ensure_capacity(t_aot::rhf_triple_vjp_arena_elements(o, v));
+  st.d_arena.ensure_capacity(vjp_arena);
   st.peak_reverse_bytes = std::max(
       st.peak_reverse_bytes,
       st.base_allocated_bytes() +

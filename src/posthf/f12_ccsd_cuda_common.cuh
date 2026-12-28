@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "posthf/f12_device_nonfinite.hpp"
 #include "runtime/cuda_device_scope.hpp"
 #include "runtime/cuda_stack_lease.hpp"
 #include "tensor/cuda_contraction.cuh"
@@ -250,7 +251,12 @@ struct CudaStreamContext {
         "cudaMemcpyAsync nonfinite");
     check_cuda(cudaStreamSynchronize(stream), label);
     if (nf != 0) {
-      throw std::runtime_error(std::string(label) + ": non-finite device value detected");
+      // Kernels only ever set this sticky flag; consume and drain the reset before throwing so
+      // a rejected trial cannot poison a subsequent evaluation on the same stream/context.
+      check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream),
+                 "reset CCSD nonfinite flag");
+      check_cuda(cudaStreamSynchronize(stream), "drain CCSD nonfinite reset");
+      throw DeviceNonfinite(std::string(label) + ": non-finite device value detected");
     }
   }
 };

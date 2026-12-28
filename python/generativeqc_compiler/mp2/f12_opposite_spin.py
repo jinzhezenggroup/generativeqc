@@ -249,7 +249,7 @@ def _opposite_spin_aot_functions(
         if with_df
         else ()
     )
-    return (
+    functions = (
         RuntimeAotFunction(
             "mp2_f12_opp_spin",
             prepare_runtime_program(primal, backend=backend),
@@ -258,6 +258,22 @@ def _opposite_spin_aot_functions(
         RuntimeAotFunction(
             "mp2_f12_opp_spin_vjp",
             prepare_runtime_program(vjp, backend=backend),
+            runtime_checks=extra_checks,
+        ),
+    )
+    if backend != "cpu" or not with_df:
+        return functions
+
+    ordinary = Program(
+        {"ordinary_pair_energy": primal.outputs["ordinary_pair_energy"]},
+        provenance=primal.provenance,
+    )
+    ordinary_vjp = transpose_program(ordinary, ("ordinary_pair_energy",)).program
+    return (
+        *functions,
+        RuntimeAotFunction(
+            "mp2_f12_opp_spin_ordinary_vjp",
+            prepare_runtime_program(ordinary_vjp, backend=backend),
             runtime_checks=extra_checks,
         ),
     )

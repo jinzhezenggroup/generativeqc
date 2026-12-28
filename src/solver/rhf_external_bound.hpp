@@ -176,7 +176,8 @@ inline Report inspect(size_t k, size_t m, size_t o, span<const double> eps, span
     return r;
   r.dimension = o * (m - o);
   r.workspace_bytes = need;
-  if (bytes < need) {
+  constexpr size_t kMaxAuditWorkspaceBytes = size_t{1} << 30;
+  if (std::min(bytes, kMaxAuditWorkspaceBytes) < need) {
     r.outcome = Outcome::Budget;
     return r;
   }

@@ -622,6 +622,58 @@ GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_execute_v2(
     generativeqc_f12_focal_component_v1* components, size_t force_count, double* total_forces,
     double* component_forces, generativeqc_f12_focal_report_v1** out_report);
 
+/** Borrowed geometry and primary DF-UHF identity used to follow one electronic root. */
+typedef struct generativeqc_f12_focal_uhf_reference_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  const double* positions_bohr;
+  size_t position_count;
+  double df_hf_energy;
+  double homo_alpha;
+  /** Use zero for an empty beta occupied space. */
+  double homo_beta;
+  double energy_tolerance;
+  double minimum_occupied_overlap;
+} generativeqc_f12_focal_uhf_reference_v1;
+
+/** Reproduced reference identity and overlap with the converged displaced occupied spaces. */
+typedef struct generativeqc_f12_focal_uhf_reference_result_v1 {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  double df_hf_energy;
+  double homo_alpha;
+  double homo_beta;
+  double s_squared;
+  double occupied_overlap_alpha;
+  double occupied_overlap_beta;
+} generativeqc_f12_focal_uhf_reference_result_v1;
+
+/** @native-contract generativeqc_f12_focal_execute_with_uhf_reference_v1
+ * @behavior Follow the reference-geometry primary UHF root in one canonical energy-only focal
+ * transaction. Replay the primary DF-UHF at the supplied geometry with its OBS, JK basis, and
+ * solver controls. Check its energy and spin HOMOs, project both occupied density blocks to
+ * the target, then verify both converged primary occupied subspaces by cross-geometry overlap.
+ * @inputs Current-ABI v2 focal request with warm starts and internal stability enabled, finite
+ * reference positions in primary atom order (3 * natoms), finite DF-UHF energy and spin HOMOs,
+ * positive energy tolerance, overlap in (0, 1], and current-ABI output descriptors. Caller
+ * host and device memory budgets must be zero because the reference solve is not budgeted.
+ * @outputs v2 energy and optional report, plus required reference diagnostics. An empty beta
+ * occupied space has unit overlap. Failed identity or continuity checks reject the result.
+ * @errors INVALID_ARGUMENT for invalid controls, nonzero budgets, or unsupported force or
+ * closed-shell requests, ABI_MISMATCH for invalid headers, NUMERICAL_FAILURE for a different
+ * root or failed projection, NOT_IMPLEMENTED for CUDA on CPU-only builds.
+ * @lifetime Synchronously borrows all inputs. Destroy optional report with the v1 destroy API.
+ * @execution Serialized by the context lock. The reference DF-UHF runs before focal energy work.
+ * @units Coordinates are Bohr and energies are Hartree. Overlaps are dimensionless.
+ */
+GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_execute_with_uhf_reference_v1(
+    generativeqc_context* context, const generativeqc_f12_focal_request_v2* request,
+    const generativeqc_f12_focal_uhf_reference_v1* reference,
+    generativeqc_f12_focal_result_v1* output, size_t component_capacity,
+    generativeqc_f12_focal_component_v1* components,
+    generativeqc_f12_focal_uhf_reference_result_v1* reference_result,
+    generativeqc_f12_focal_report_v1** out_report);
+
 /** Release an opaque per-call focal diagnostic report handle (NULL-safe). */
 GENERATIVEQC_API void generativeqc_f12_focal_report_destroy_v1(
     generativeqc_f12_focal_report_v1* report);

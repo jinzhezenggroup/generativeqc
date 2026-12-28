@@ -75,7 +75,8 @@ struct MolecularDfCcsdF12Options {
   bool skip_delta_ccsd_force_pullback{false};
   /** CCSD amplitude residual RMS convergence threshold. Effective threshold is capped at
    * `std::min(amplitude_tolerance, 1.0e-11)` for both energy-only and force runs so finite
-   * differences and analytic gradients share identical amplitude convergence. */
+   * differences and analytic gradients share identical amplitude convergence.
+   * RHF additionally requires a final FP64 absolute residual L2 norm below 1e-12. */
   double amplitude_tolerance{1.0e-10};
   /** CCSD correlation energy convergence threshold (Hartree). Effective threshold is capped at
    * `std::min(energy_tolerance, 1.0e-12)` for both energy-only and force runs. */
@@ -86,6 +87,19 @@ struct MolecularDfCcsdF12Options {
   std::size_t ladder_aux_tile{16};
   /** Virtual block tile size for the build-time AOT `cc_f12_v_tile` kernel. */
   std::size_t v_tile_size{16};
+  /** Optional linear weights for fused single-pullback force evaluation (`total_forces` only).
+   * When set, all non-zero component RI cotangents are linearly combined before pullback so only
+   * 1 CPHF solve and 1 nuclear derivative contraction run for the entire slot.
+   * All fields have no default values and must be explicitly specified by the caller. */
+  struct FusedForceWeights {
+    double w_hf;
+    double w_cabs;
+    double w_mp2_ord;
+    double w_mp2_f12;
+    double w_delta_cc;
+    double w_triples;
+  };
+  std::optional<FusedForceWeights> fused_force_weights{};
 };
 
 /** Complete energy breakdown, optional analytic nuclear forces, and diagnostics of a native

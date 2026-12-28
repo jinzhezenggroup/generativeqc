@@ -14,6 +14,8 @@
 #include "f12/generated_f12_coulomb_fit_cuda.cuh"
 #include "f12/generated_f12_focal_combine_cuda.cuh"
 #include "f12/generated_f12_tplus_cuda.cuh"
+#include "posthf/f12_cabs_singles_refine.hpp"
+#include "posthf/f12_device_nonfinite.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "runtime/cuda_device_scope.hpp"
 #include "tensor/cuda_contraction.cuh"
@@ -136,14 +138,16 @@ void require_finite_inputs(std::span<const double> data, const char* name) {
   }
 }
 
-void audit_device_nonfinite(const DeviceBuffer<int>& flag, cudaStream_t stream,
-                            const char* context) {
+void audit_device_nonfinite(DeviceBuffer<int>& flag, cudaStream_t stream, const char* context) {
   int host_flag = 0;
   check_cuda(cudaMemcpyAsync(&host_flag, flag.data(), sizeof(int), cudaMemcpyDeviceToHost, stream),
              "cudaMemcpyAsync nonfinite flag");
   check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
   if (host_flag != 0) {
-    throw std::runtime_error(std::string(context) + " produced non-finite values on device");
+    // Clear the sticky device flag before throwing so any reused buffer/stream starts clean.
+    check_cuda(cudaMemsetAsync(flag.data(), 0, sizeof(int), stream), "reset runtime nonfinite");
+    check_cuda(cudaStreamSynchronize(stream), "drain runtime nonfinite reset");
+    throw detail::DeviceNonfinite(std::string(context) + " produced non-finite values on device");
   }
 }
 
@@ -251,7 +255,18 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
   enqueue_download(result.residual, eval_out.residual, stream);
   result.contraction_work += aot::cabs_singles_eval_contraction_work(n_occ, n_ext, kUnusedAux);
 
+  // The initial residual is needed for the same refinement decision as on CPU.
+  audit_device_nonfinite(d_nonfinite, stream, "solve_cabs_singles_cuda");
+  result.energy = energy_vec[0];
+  const bool refined =
+      detail::refine_cabs_singles_if_needed(n_occ, n_ri, fock, eig_occ, eig_ext, result);
+
   if (compute_fock_vjp) {
+    if (refined) {
+      check_cuda(cudaMemcpyAsync(d_amplitudes.data(), result.amplitudes.data(),
+                                 occ_ext * sizeof(double), cudaMemcpyHostToDevice, stream),
+                 "cudaMemcpyAsync refined amplitudes H2D");
+    }
     aot::cabs_singles_fock_vjp_Inputs vjp_in{};
     vjp_in.amplitudes = d_amplitudes.data();
     vjp_in.bar_energy = d_bar_energy.data();
@@ -262,12 +277,11 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
     enqueue_download(result.bar_fock_sym, vjp_out.bar_fock_sym, stream);
     result.contraction_work +=
         aot::cabs_singles_fock_vjp_contraction_work(n_occ, n_ext, kUnusedAux);
+    audit_device_nonfinite(d_nonfinite, stream, "solve_cabs_singles_cuda");
   }
 
-  audit_device_nonfinite(d_nonfinite, stream, "solve_cabs_singles_cuda");
   device_drain.disarm();
   host_drain.disarm();
-  result.energy = energy_vec[0];
   return result;
 }
 

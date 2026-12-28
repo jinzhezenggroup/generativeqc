@@ -238,10 +238,7 @@ void test_2_1a_layered_independent_cc_triples_and_weights() {
       reassembled_f[c] += comp.weight * comp.forces[c];
     }
   }
-  // At |E| ~ 75 Eh, 1 ULP is ~1.42e-14 Eh and f12_focal.cpp accumulates
-  // component energies in plain FP64 without compensated summation, so allow
-  // ~3.5 ULPs across GCC/Clang/FMA codegen while keeping tight parity.
-  require_near(res.total_energy, reassembled_e + rounding, 5.0e-14,
+  require_near(res.total_energy, reassembled_e + rounding, 1.0e-14,
                "layered focal reassembled energy");
   for (std::size_t c = 0; c < 9; ++c) {
     require_near(res.total_forces[c], reassembled_f[c], 1.0e-14,
@@ -637,6 +634,37 @@ void test_2_2b_uhf_warm_start_stability_spin_and_d1_quarantine() {
   require(res.slot_continuity_states.size() == 6,
           "expected 6 continuity states (primary, high_cardinal, ccsd, delta_cv, delta_sr_nr, "
           "delta_sr_x2c)");
+  {
+    const F12FocalSlotContinuityState* nr_st = nullptr;
+    const F12FocalSlotContinuityState* x2c_st = nullptr;
+    for (const auto& st : res.slot_continuity_states) {
+      if (st.slot_name == "delta_sr_nr") nr_st = &st;
+      if (st.slot_name == "delta_sr_x2c") x2c_st = &st;
+    }
+    const F12FocalSlotStabilityRecord* x2c_rec = nullptr;
+    for (const auto& sr : res.diagnostics.slot_stability_reports) {
+      if (sr.slot_name == "delta_sr_x2c") x2c_rec = &sr;
+    }
+    require(nr_st != nullptr && x2c_st != nullptr && x2c_rec != nullptr,
+            "missing delta_sr_nr / delta_sr_x2c continuity or stability records");
+    const double ref_sigma_a =
+        check_same_root_continuity_cpu(req.delta_sr_slot->obs_system, nr_st->mo_coefficients_obs,
+                                       nr_st->n_occ, 0, req.delta_sr_slot->obs_system,
+                                       x2c_st->mo_coefficients_obs, 0, 0.99, false)
+            .min_occupied_singular_value;
+    const double ref_sigma_b =
+        check_same_root_continuity_cpu(
+            req.delta_sr_slot->obs_system, nr_st->mo_coefficients_obs_beta, nr_st->n_occ_beta, 0,
+            req.delta_sr_slot->obs_system, x2c_st->mo_coefficients_obs_beta, 0, 0.99, false)
+            .min_occupied_singular_value;
+    require_near(x2c_rec->projection_min_singular_value, ref_sigma_a, 1.0e-12,
+                 "delta_sr_x2c alpha projection_min_singular_value must match real SVD");
+    require_near(x2c_rec->projection_min_singular_value_beta, ref_sigma_b, 1.0e-12,
+                 "delta_sr_x2c beta projection_min_singular_value must match real SVD");
+    require(x2c_rec->projection_min_singular_value < 1.0 &&
+                x2c_rec->projection_min_singular_value_beta < 1.0,
+            "delta_sr_x2c SVD singular values must reflect real X2C relaxation (< 1.0)");
+  }
 
   // 4b. UHF internal stability downhill restart on stretched singlet H2 (r = 3.5 bohr).
   const std::vector<generativeqc::core::Atom> h2_atoms{

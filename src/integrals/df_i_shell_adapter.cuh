@@ -303,6 +303,30 @@ __device__ __noinline__ bool prepare_shell_geometry(const ShellBlockMeta& shell,
 #ifdef GQC_DF_I_OPERATOR_COULOMB
   (void)op;
   (void)fit;
+  if (shell.metric) {
+    // 2-center Coulomb metrics can reach cond(J) > 1e10 (e.g., diffuse Al RIFIT bases), where
+    // CUDA rsqrt(p + q) + hoisted reciprocal multi-rounding (2-4 ULP) shifts inverse-Cholesky
+    // DF energies by O(1e-9) Ha. Evaluate the tiny O(naux^2) 2-center geometry with IEEE-754
+    // correctly rounded divisions and sqrt(p + q) matching the CPU reference.
+    const double p = alpha;
+    const double q = gamma_e;
+    const double sum = p + q;
+    const double rho = (p * q) / sum;
+    geom.sx = q / sum;
+    geom.sy = p / sum;
+    geom.ip = 0.5 / p;
+    geom.iq = 0.5 / q;
+    geom.pa[0] = geom.pa[1] = geom.pa[2] = 0.0;
+    geom.pb[0] = geom.pb[1] = geom.pb[2] = 0.0;
+    geom.dx[0] = shell.A.x - shell.C.x;
+    geom.dx[1] = shell.A.y - shell.C.y;
+    geom.dx[2] = shell.A.z - shell.C.z;
+    const double distance =
+        geom.dx[0] * geom.dx[0] + geom.dx[1] * geom.dx[1] + geom.dx[2] * geom.dx[2];
+    df_poly::boys_values(total + 1U, rho * distance, geom.f, nullptr);
+    geom.prefactor = 34.986836655249725694 / (p * q * sqrt(sum));
+    return true;
+  }
   df_poly::prepare_geometry(alpha, shell.A, beta_e, shell.B, gamma_e, shell.C, total, geom, nullptr,
                             0.0);
   return true;

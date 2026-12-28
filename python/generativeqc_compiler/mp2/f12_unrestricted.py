@@ -159,12 +159,27 @@ def _same_spin_aot_functions(
         prefactored_metric=prefactored_metric,
     )
     vjp = transpose_program(primal, ("pair_energy", "ordinary_pair_energy")).program
-    return (
+    functions = (
         RuntimeAotFunction(
             "mp2_f12_same_spin", prepare_runtime_program(primal, backend=backend)
         ),
         RuntimeAotFunction(
             "mp2_f12_same_spin_vjp", prepare_runtime_program(vjp, backend=backend)
+        ),
+    )
+    if backend != "cpu" or auxiliaries is None:
+        return functions
+
+    ordinary = Program(
+        {"ordinary_pair_energy": primal.outputs["ordinary_pair_energy"]},
+        provenance=primal.provenance,
+    )
+    ordinary_vjp = transpose_program(ordinary, ("ordinary_pair_energy",)).program
+    return (
+        *functions,
+        RuntimeAotFunction(
+            "mp2_f12_same_spin_ordinary_vjp",
+            prepare_runtime_program(ordinary_vjp, backend=backend),
         ),
     )
 
