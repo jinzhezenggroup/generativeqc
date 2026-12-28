@@ -61,7 +61,7 @@ repos:
         name: Check generated rational Libxc execution recipes
         entry: python tools/generate_semilocal_compositions.py --check
         language: python
-        additional_dependencies: [generative-compiler]
+        additional_dependencies: ["generative-compiler>=0.1.3,<0.1.6"]
         pass_filenames: false
         always_run: true
       - id: native-api-contracts
@@ -74,21 +74,21 @@ repos:
         name: Check packaged Graph-generated XC point arithmetic
         entry: python tools/generate_xc_point_ad.py --check
         language: python
-        additional_dependencies: [generative-compiler]
+        additional_dependencies: ["generative-compiler>=0.1.3,<0.1.6"]
         pass_filenames: false
         files: ^(python/generativeqc_compiler/(xc/point_ad|integral/(expr|scalar_c))\.py|tools/generate_xc_point_ad\.py|src/dft/generated_point_ad\.hpp)$
       - id: integral-scalar-ad
         name: Check packaged Graph-generated integral arithmetic
         entry: python tools/generate_integral_scalar_ad.py --check
         language: python
-        additional_dependencies: [generative-compiler]
+        additional_dependencies: ["generative-compiler>=0.1.3,<0.1.6"]
         pass_filenames: false
         files: ^(python/generativeqc_compiler/integral/(scalar_ad|expr|scalar_c)\.py|tools/generate_integral_scalar_ad\.py|src/integrals/generated_scalar_ad\.hpp)$
       - id: ao-axis-ad
         name: Check packaged Graph-generated AO jet arithmetic
         entry: python tools/generate_ao_axis.py --check
         language: python
-        additional_dependencies: [generative-compiler]
+        additional_dependencies: ["generative-compiler>=0.1.3,<0.1.6"]
         pass_filenames: false
         files: ^(python/generativeqc_compiler/(dft/ao_axis|integral/(expr|scalar_c|shell_spec))\.py|tools/generate_ao_axis\.py|src/dft/generated_ao_axis\.hpp)$
       - id: native-api-boundaries
@@ -101,7 +101,7 @@ repos:
         name: Check scientific compiler dependency directions
         entry: python tools/check_compiler_structure.py
         language: python
-        additional_dependencies: [generative-compiler]
+        additional_dependencies: ["generative-compiler>=0.1.3,<0.1.6"]
         pass_filenames: false
         always_run: true
       - id: wheel-jit-assets
@@ -133,14 +133,14 @@ repos:
         name: Check native CUDA ownership inventory and source anchors
         entry: python tools/report_cuda_ownership.py --check
         language: python
-        additional_dependencies: [generative-compiler]
+        additional_dependencies: ["generative-compiler>=0.1.3,<0.1.6"]
         pass_filenames: false
         always_run: true
       - id: default-promotion-inventory
         name: Check performance default-promotion inventory
         entry: python tools/check_default_promotion_inventory.py
         language: python
-        additional_dependencies: [generative-compiler]
+        additional_dependencies: ["generative-compiler>=0.1.3,<0.1.6"]
         pass_filenames: false
         always_run: true
       - id: scf-structure
@@ -159,7 +159,7 @@ repos:
         name: Check CUDA tensor and solver vendor ownership
         entry: python tools/check_vendor_boundaries.py
         language: python
-        additional_dependencies: [generative-compiler]
+        additional_dependencies: ["generative-compiler>=0.1.3,<0.1.6"]
         pass_filenames: false
         always_run: true
       - id: provider-selection-boundaries
@@ -183,7 +183,7 @@ repos:
       - id: ruff
         name: Check public Python contracts and Ruff D1xx
         entry: python tools/check_public_api_docstrings.py --ruff ruff
-        additional_dependencies: [generative-compiler]
+        additional_dependencies: ["generative-compiler>=0.1.3,<0.1.6"]
         pass_filenames: false
         always_run: true
       - id: ruff-format

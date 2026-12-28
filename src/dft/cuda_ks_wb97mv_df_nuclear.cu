@@ -210,6 +210,9 @@ cudaError_t CudaKsWb97mvDfNuclear::contract_fixed_weights(const double* directio
              ? impl_->response.contract_fixed_weights(direction, three_center, metric, hvp, stream)
              : cudaErrorInvalidResourceHandle;
 }
+bool CudaKsWb97mvDfNuclear::supports_fixed_weights() const noexcept {
+  return impl_ && impl_->response.supports_fixed_weights();
+}
 cudaError_t CudaKsWb97mvDfNuclear::private_frozen_sweep(const double* charge,
                                                         CudaDfFrozenTables output,
                                                         std::size_t max_scratch_bytes, int* status,

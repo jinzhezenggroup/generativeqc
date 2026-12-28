@@ -98,6 +98,8 @@ void* handle;bool transpose_left,transpose_right;int rows,cols,inner;
 const double *alpha,*left;int left_stride;const double* right;int right_stride;
 const double* beta;double* output;int output_stride;};
 int submit_column_gemm(const ColumnGemm&){throw std::runtime_error("unexpected BLAS call");}
+struct SplitKColumnGemm{void* h;cudaStream_t s;bool ta,tb;int m,n,k;const double* a;const double* A;int lda;const double* B;int ldb;const double* b;double* C;int ldc;double* scratch;std::size_t scratch_elements;int max_splits=64;int min_chunk=4096;};
+int submit_splitk_column_gemm(const SplitKColumnGemm&,cudaError_t* = nullptr,int* = nullptr){throw std::runtime_error("unexpected BLAS call");}
 }
 const char* rhs_failure_reason(int){return "invalid upstream RHS";}
 // Instrument staging destruction without dereferencing storage after its lifetime.
@@ -188,7 +190,7 @@ std::size_t panels{2};
 double *xc_relaxation{},*df_relaxation{};
 struct{void* handle(){return nullptr;}}xc_relaxation_blas;
 struct{struct Shape{std::size_t nao{2},naux{};};Shape shape()const{return {};}}grid_reference;
-struct{decltype(grid_reference) nuclear;}full_df;
+struct{decltype(grid_reference) nuclear; double* packed_relaxation{}; std::size_t packed_elements{};}full_df, range_df;
 struct{unsigned spins{1};}frame;
 struct{Primary* primary;void* correction{};}fock;Primary primary;
 struct{void collect_dense(const response::CudaCpksDenseReceipt&) {}}cpks_operator;

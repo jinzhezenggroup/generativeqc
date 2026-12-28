@@ -107,6 +107,52 @@ __global__ void add_fitted_range(double* total, const double* range, std::size_t
     total[index] += range[index];
 }
 
+__device__ __forceinline__ void unpack_lower_triangle(std::size_t pair, std::size_t& row,
+                                                      std::size_t& col) {
+  row = static_cast<std::size_t>((sqrt(8.0 * static_cast<double>(pair) + 1.0) - 1.0) * 0.5);
+  while ((row + 1) * (row + 2) / 2 <= pair) ++row;
+  while (row * (row + 1) / 2 > pair) --row;
+  col = pair - row * (row + 1) / 2;
+}
+
+/** Pack symmetric (dB, dM) and fixed-density (dW_B, dW_M) for one column so
+ * the all-column relaxation term dB_L : dW_B_fixed_R + dM_L : dW_M_fixed_R
+ * evaluates via one cuBLAS GEMM after all columns finish CPKS. */
+__global__ void pack_df_relaxation_column(std::size_t nao, std::size_t naux, std::size_t raw_pairs,
+                                          std::size_t metric_pairs,
+                                          const double* delta_three_center,
+                                          const double* delta_metric,
+                                          const double* delta_weight_three_center,
+                                          const double* delta_weight_metric, double* left_column,
+                                          double* right_column) {
+  const std::size_t raw_packed = raw_pairs * naux;
+  const std::size_t total = raw_packed + metric_pairs;
+  for (std::size_t idx = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x; idx < total;
+       idx += std::size_t{gridDim.x} * blockDim.x) {
+    if (idx < raw_packed) {
+      const std::size_t pair = idx / naux;
+      const std::size_t aux = idx % naux;
+      std::size_t row{}, col{};
+      unpack_lower_triangle(pair, row, col);
+      const std::size_t idx0 = (row * nao + col) * naux + aux;
+      const std::size_t idx1 = (col * nao + row) * naux + aux;
+      left_column[idx] = delta_three_center[idx0];
+      right_column[idx] = col == row
+                              ? delta_weight_three_center[idx0]
+                              : (delta_weight_three_center[idx0] + delta_weight_three_center[idx1]);
+    } else {
+      const std::size_t pair = idx - raw_packed;
+      std::size_t row{}, col{};
+      unpack_lower_triangle(pair, row, col);
+      const std::size_t idx0 = row * naux + col;
+      const std::size_t idx1 = col * naux + row;
+      left_column[idx] = delta_metric[idx0];
+      right_column[idx] = col == row ? delta_weight_metric[idx0]
+                                     : (delta_weight_metric[idx0] + delta_weight_metric[idx1]);
+    }
+  }
+}
+
 __device__ inline double d4_warp_sum(double value) {
   for (unsigned offset = 16u; offset > 0u; offset >>= 1u) {
     value += __shfl_down_sync(0xffffffffu, value, offset);
@@ -1580,6 +1626,8 @@ struct CudaKsWb97mvHessian::Impl {
     CudaKsWb97mvDfResponse response;
     CudaKsWb97mvDfNuclear nuclear;
     std::size_t raw{}, metric{}, values{}, weights{}, energy{}, fock{}, direction{};
+    double* packed_relaxation{};
+    std::size_t packed_relaxation_bytes{}, packed_elements{};
   } full_df, range_df;
   CudaKsWb97mvEcpNuclear ecp;
   methods::detail::KsHessianCorrections corrections;
@@ -1657,6 +1705,8 @@ struct CudaKsWb97mvHessian::Impl {
     if (frozen_core) (void)runtime::resource_cuda_free(frozen_core);
     if (xc_relaxation) (void)runtime::resource_cuda_free(xc_relaxation);
     if (df_relaxation) (void)runtime::resource_cuda_free(df_relaxation);
+    if (full_df.packed_relaxation) (void)runtime::resource_cuda_free(full_df.packed_relaxation);
+    if (range_df.packed_relaxation) (void)runtime::resource_cuda_free(range_df.packed_relaxation);
     if (frozen_df) (void)runtime::resource_cuda_free(frozen_df);
     cpks_factor_solver.reset();
     if (cpks_factor) (void)runtime::resource_cuda_free(cpks_factor);
@@ -1949,6 +1999,10 @@ struct CudaKsWb97mvHessian::Impl {
     if (!disjoint(destination, {arena, bytes}) ||
         (xc_relaxation && !disjoint(destination, {xc_relaxation, xc_relaxation_bytes})) ||
         (df_relaxation && !disjoint(destination, {df_relaxation, df_relaxation_bytes})) ||
+        (full_df.packed_relaxation &&
+         !disjoint(destination, {full_df.packed_relaxation, full_df.packed_relaxation_bytes})) ||
+        (range_df.packed_relaxation &&
+         !disjoint(destination, {range_df.packed_relaxation, range_df.packed_relaxation_bytes})) ||
         (frozen_df && !disjoint(destination, {frozen_df, frozen_df_bytes})) ||
         (cpks_factor && !disjoint(destination, {cpks_factor, cpks_factor_bytes})) ||
         (frozen_core && !disjoint(destination, {frozen_core, receipt.frozen_core_bytes})) ||
@@ -1958,6 +2012,10 @@ struct CudaKsWb97mvHessian::Impl {
          (!disjoint(source, {arena, bytes}) || !disjoint(source, destination) ||
           (xc_relaxation && !disjoint(source, {xc_relaxation, xc_relaxation_bytes})) ||
           (df_relaxation && !disjoint(source, {df_relaxation, df_relaxation_bytes})) ||
+          (full_df.packed_relaxation &&
+           !disjoint(source, {full_df.packed_relaxation, full_df.packed_relaxation_bytes})) ||
+          (range_df.packed_relaxation &&
+           !disjoint(source, {range_df.packed_relaxation, range_df.packed_relaxation_bytes})) ||
           (frozen_df && !disjoint(source, {frozen_df, frozen_df_bytes})) ||
           (cpks_factor && !disjoint(source, {cpks_factor, cpks_factor_bytes})) ||
           (frozen_core && !disjoint(source, {frozen_core, receipt.frozen_core_bytes})) ||
@@ -2282,6 +2340,18 @@ struct CudaKsWb97mvHessian::Impl {
                               result.failure_check, factor_df, column);
       }
       if (error != cudaSuccess) return error;
+      if (source->packed_relaxation && repeated_rhs && column < coordinates) {
+        const auto df_shape = source->nuclear.shape();
+        const auto raw_pairs = df_shape.nao * (df_shape.nao + 1) / 2;
+        const auto metric_pairs = df_shape.naux * (df_shape.naux + 1) / 2;
+        const auto* weight = at(source->weights);
+        pack_df_relaxation_column<<<maps::blocks(source->packed_elements), 128, 0, stream>>>(
+            df_shape.nao, df_shape.naux, raw_pairs, metric_pairs, values + raw + metric,
+            values + 2 * raw + metric, weight + raw + metric, weight + 2 * raw + metric,
+            source->packed_relaxation + column * source->packed_elements,
+            source->packed_relaxation + (coordinates + column) * source->packed_elements);
+        if ((error = cudaGetLastError()) != cudaSuccess) return error;
+      }
     }
     fitted_rhs_trace.finish();
     if (range_df.raw) {
@@ -2458,12 +2528,18 @@ struct CudaKsWb97mvHessian::Impl {
         if (error != cudaSuccess) return error;
         continue;
       }
-      if (factor_df) {
-        // With q=M^-1(B:D), this is q^T b_LR - (q^T M_LR q)/2.
-        // The auxiliary-solve relaxation and F_L : D'_R are folded later.
+      if (factor_df || (source->packed_relaxation && repeated_rhs && column < coordinates)) {
+        // Fixed-weight second-derivative curvature only touches shell groups
+        // incident to the moving atom. Both the fixed-density aux/metric
+        // relaxation and F_L : D'_R are folded once via cuBLAS GEMM.
         result.failure_check = "fitted nuclear fixed-weight contraction";
-        error = source->nuclear.contract_fixed_weights(at(direction), weight, weight + source->raw,
-                                                       output, stream);
+        {
+          trace::TraceRegion df_con_trace(
+              source == &full_df ? "hessian_df_full_contract" : "hessian_df_range_contract",
+              stream);
+          error = source->nuclear.contract_fixed_weights(at(direction), weight,
+                                                         weight + source->raw, output, stream);
+        }
         if (error != cudaSuccess) return error;
         continue;
       }
@@ -2509,9 +2585,14 @@ struct CudaKsWb97mvHessian::Impl {
       // every column passes its physical CPKS check.
       error = cudaMemcpyAsync(xc_relaxation + column * panels, at(xc_direction),
                               panels * sizeof(double), cudaMemcpyDeviceToDevice, stream);
-      if (error == cudaSuccess && factor_df) {
+      if (error == cudaSuccess && (factor_df || (full_df.packed_relaxation &&
+                                                 (!range_df.raw || range_df.packed_relaxation)))) {
         add_fitted_range<<<maps::blocks(panels), 128, 0, stream>>>(xc_relaxation + column * panels,
                                                                    at(full_df.direction), panels);
+        error = cudaGetLastError();
+      } else if (error == cudaSuccess && range_df.packed_relaxation) {
+        add_fitted_range<<<maps::blocks(panels), 128, 0, stream>>>(xc_relaxation + column * panels,
+                                                                   at(range_df.direction), panels);
         error = cudaGetLastError();
       }
       if (error == cudaSuccess)
@@ -3604,12 +3685,17 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
                                    owner->has_exact && !owner->has_ecp && !owner->fock.correction &&
                                    !owner->fock.primary->strategy().spec.exchange.present;
     // Local/semilocal XC relaxation (partial F_xc/partial R_L) : D'_R holds for
-    // every non-VV10 wide-grid functional (including GQC-Rxn-3c, r2SCAN, wB97X,
-    // B3LYP, PBE0, PBE, LDA), replacing 3N moving-grid covector sweeps with one GEMM.
+    // every non-VV10 local/semilocal functional (including GQC-Rxn-3c, r2SCAN,
+    // wB97X, B3LYP, PBE0, PBE, LDA), replacing 3N moving-grid covector sweeps
+    // with one GEMM. Keep the medium-AO B3LYP direct grid-batch route intact.
+    const bool b3lyp_medium_batch =
+        !owner->has_df && !owner->has_ecp && !owner->corrections.d3 && !owner->corrections.d4 &&
+        shape.spins == 1 && shape.nao > 64 && shape.nao <= 96 &&
+        owner->options.grid.functional_code == semilocal_family_code(SemilocalFamily::B3lyp) &&
+        has_wide_dense_cuda_hessian_lease(owner->options);
     if (dense && (owner->has_df || direct_relaxation || owner->has_exact) && !separate &&
-        owner->options.grid.wide_cartesian_grid &&
-        owner->options.grid.supports_wide_cartesian_grid() && coordinates <= INT_MAX &&
-        owner->panels <= INT_MAX) {
+        !b3lyp_medium_batch && owner->options.grid.supports_wide_cartesian_grid() &&
+        coordinates <= INT_MAX && owner->panels <= INT_MAX) {
       const auto table_bytes = product(product(coordinates, owner->panels), 2 * sizeof(double));
       const auto provider_bytes = owner->xc_relaxation_blas.handle()
                                       ? 0
@@ -3633,7 +3719,7 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
         }
       }
     }
-    if (owner->xc_relaxation && !owner->range_df.raw &&
+    if (owner->xc_relaxation && owner->options.grid.wide_cartesian_grid && !owner->range_df.raw &&
         owner->full_df.response.work().split_coulomb_action) {
       // The same BLAS lease folds both the AO and auxiliary tables. If the
       // extra table cannot be retained, keep the complete cotangent replay.
@@ -3649,6 +3735,38 @@ generativeqc_status CudaKsWb97mvHessian::prepare(methods::PreparedBatch& batch, 
           (void)cudaGetLastError();
         } else {
           check(allocation, "stationary Hessian fitted relaxation table");
+        }
+      }
+    }
+    if (owner->xc_relaxation && !owner->df_relaxation) {
+      // For hybrid/RSH DF sources, decouple all-atom contract() into atom-filtered
+      // contract_fixed_weights() plus a packed fixed-density GEMM and F_L : D'_R
+      // folded into xc_relaxation. Prioritize range_df first so tight budgets
+      // accelerate the slower ERF source without mis-splitting full_df.direction.
+      for (auto* source : {&owner->range_df, &owner->full_df}) {
+        if (!source->raw || source->response.work().split_coulomb_action ||
+            !source->nuclear.supports_fixed_weights())
+          continue;
+        if (source == &owner->full_df && owner->range_df.raw && !owner->range_df.packed_relaxation)
+          continue;
+        const auto df_shape = source->nuclear.shape();
+        const auto raw_pairs = df_shape.nao * (df_shape.nao + 1) / 2;
+        const auto metric_pairs = df_shape.naux * (df_shape.naux + 1) / 2;
+        const auto packed_elements = product(raw_pairs, df_shape.naux) + metric_pairs;
+        if (!packed_elements || packed_elements > INT_MAX) continue;
+        const auto table_bytes = product(product(coordinates, packed_elements), 2 * sizeof(double));
+        if (table_bytes <= owner->remaining) {
+          const auto allocation = runtime::resource_cuda_malloc(
+              reinterpret_cast<void**>(&source->packed_relaxation), table_bytes);
+          if (allocation == cudaSuccess) {
+            source->packed_relaxation_bytes = table_bytes;
+            source->packed_elements = packed_elements;
+            owner->charge(table_bytes);
+          } else if (allocation == cudaErrorMemoryAllocation) {
+            (void)cudaGetLastError();
+          } else {
+            check(allocation, "stationary Hessian hybrid DF relaxation table");
+          }
         }
       }
     }
@@ -3941,6 +4059,29 @@ cudaError_t CudaKsWb97mvHessian::hessian_attempt(double* output, cudaStream_t st
              owner.df_relaxation, naux, rhs, naux, &one, owner.at(owner.complete), coordinates});
         if (fit != CUBLAS_STATUS_SUCCESS) {
           result.failure_check = "dense Hessian auxiliary solve relaxation contraction";
+          return collect_columns(cudaErrorUnknown);
+        }
+      }
+      for (const auto* source : {&owner.full_df, &owner.range_df}) {
+        if (!source->packed_relaxation) continue;
+        runtime::cuda_trace::TraceRegion df_relax_trace("hessian_df_relaxation", stream);
+        const auto packed = static_cast<int>(source->packed_elements);
+        const auto* right = source->packed_relaxation + owner.coordinates * source->packed_elements;
+        // Tall-skinny [coords, coords] = [coords, K] * [K, coords] with K >> coords
+        // uses the canonical deterministic split-K column GEMM primitive, borrowing
+        // the finished xc_relaxation buffer for partial products.
+        cudaError_t reduction_error = cudaSuccess;
+        const auto fit = generativeqc_tensor::submit_splitk_column_gemm(
+            {owner.xc_relaxation_blas.handle(), stream, true, false, coordinates, coordinates,
+             packed, &one, right, packed, source->packed_relaxation, packed, &one,
+             owner.at(owner.complete), coordinates, owner.xc_relaxation,
+             2 * owner.coordinates * owner.panels},
+            &reduction_error);
+        if (reduction_error != cudaSuccess) {
+          if ((error = collect_columns(reduction_error)) != cudaSuccess) return error;
+        }
+        if (fit != CUBLAS_STATUS_SUCCESS) {
+          result.failure_check = "dense Hessian hybrid DF relaxation contraction";
           return collect_columns(cudaErrorUnknown);
         }
       }

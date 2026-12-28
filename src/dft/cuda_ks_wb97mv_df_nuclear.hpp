@@ -46,6 +46,7 @@ class CudaKsWb97mvDfNuclear {
   cudaError_t contract_fixed_weights(const double* direction, const double* three_center,
                                      const double* metric, double* hvp,
                                      cudaStream_t stream) noexcept;
+  bool supports_fixed_weights() const noexcept;
   integrals::CudaDfNuclearShape shape() const noexcept;
   const integrals::CudaDfNuclearWork& work() const noexcept;
   /** Optional dense full-range source pass; never used for an arbitrary HVP. */
