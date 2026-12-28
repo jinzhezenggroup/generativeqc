@@ -17,6 +17,19 @@ SYSTEMS = [
 ]
 
 
+def test_one_shot_output_selection_preserves_defaults() -> None:
+    calculator = Calculator(method="rhf", device="cpu")
+    energy_only = calculator.batch_singlepoint(
+        SYSTEMS, properties=iter(("energy",)), strict=True
+    )
+    default = calculator.batch_singlepoint(SYSTEMS, strict=True)
+    np.testing.assert_allclose(
+        energy_only.energies, default.energies, atol=1e-10, rtol=0
+    )
+    assert all(item.forces is None for item in energy_only.items)
+    assert all(item.forces is not None for item in default.items)
+
+
 @pytest.mark.parametrize("method", ["rhf", "uhf"])
 @pytest.mark.parametrize(
     "route", ["cpu-direct", "cpu-df", "cuda-direct", "cuda-df", "cuda-source"]
