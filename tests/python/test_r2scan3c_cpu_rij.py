@@ -326,7 +326,7 @@ def test_streamed_matrix_free_rij_matches_dense_df_and_fd(
     multiplicity: int,
     fd_target: tuple[int, int] | None,
 ) -> None:
-    """Streamed matrix-free RI-J matches dense DF (<1e-11 Ha E, <1e-10 F) and FD (<1e-6)."""
+    """Streamed matrix-free RI-J matches dense DF (<5e-11 Ha E, <1e-10 F) and FD (<1e-6)."""
     common_kwargs: dict[str, object] = {
         "method": method,
         "device": "cpu",

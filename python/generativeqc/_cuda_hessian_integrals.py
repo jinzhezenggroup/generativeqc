@@ -241,7 +241,7 @@ class CudaIntegralSources:
                         for axis in "xyz"
                     )
                     coordinates = tuple(
-                        int(offset[slot] + component)
+                        int(offset[slot]) + int(component)
                         for offset, slot, component in zip(
                             offsets, slots, components, strict=True
                         )

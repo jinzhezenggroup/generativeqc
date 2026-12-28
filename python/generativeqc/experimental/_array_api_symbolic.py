@@ -71,6 +71,22 @@ def _check_host_values(value: object) -> frozenset[str]:
                 continue
             children = item.flat
             child_count = item.size
+        elif type(item) is builtins.bool or isinstance(item, np.bool_):
+            # NumPy >= 2.6 scalars expose __dlpack_device__(); classify host
+            # NumPy scalars before rejecting external DLPack device objects.
+            kinds.add("bool")
+            continue
+        elif type(item) in (int, float, complex, str, Fraction) or isinstance(
+            item, np.generic
+        ):
+            kinds.add("real")
+            continue
+        elif isinstance(item, type) and issubclass(item, np.generic):
+            # NumPy >= 2.6 scalar classes also carry the __dlpack_device__
+            # descriptor; classify them as unknown host types so dtype helpers
+            # (_dtype_of) stay unblocked without accepting scalar types in asarray.
+            kinds.add("unknown" if depth == 0 else "unknown-nested")
+            continue
         else:
             if callable(getattr(item, "__dlpack_device__", None)) or (
                 inspect.getattr_static(item, "__cuda_array_interface__", None)
@@ -81,14 +97,7 @@ def _check_host_values(value: object) -> frozenset[str]:
                     "use import_dlpack for an explicit handoff"
                 )
             if not isinstance(item, (list, tuple)):
-                if type(item) is builtins.bool or isinstance(item, np.bool_):
-                    kinds.add("bool")
-                elif type(item) in (int, float, complex, str, Fraction) or isinstance(
-                    item, np.generic
-                ):
-                    kinds.add("real")
-                else:
-                    kinds.add("unknown" if depth == 0 else "unknown-nested")
+                kinds.add("unknown" if depth == 0 else "unknown-nested")
                 continue
             children = item
             child_count = len(item)
