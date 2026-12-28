@@ -16,9 +16,12 @@ struct OzakiInt8Config {
   int max_k_tile{65536};
   std::size_t min_flops_for_ozaki{2ULL * 1024ULL * 1024ULL * 1024ULL};
   int min_dim_for_ozaki{96};
-  std::size_t max_workspace_bytes{512ULL << 20};      // Hard scratch pool cap (512 MiB)
-  std::size_t vram_headroom_bytes{2048ULL << 20};     // Keep >= 2 GiB free headroom
-  std::size_t max_device_used_bytes{40000ULL << 20};  // Stay well below < 42,000 MiB ceiling
+  std::size_t max_workspace_bytes{512ULL << 20};   // Hard scratch pool cap (512 MiB)
+  std::size_t vram_headroom_bytes{2048ULL << 20};  // Keep >= 2 GiB free headroom
+  std::size_t max_device_used_bytes{
+      sizeof(std::size_t) >= 8
+          ? static_cast<std::size_t>(40000ULL << 20)
+          : ~static_cast<std::size_t>(0)};  // Stay well below < 42,000 MiB ceiling
   bool force_ozaki{false};
 };
 

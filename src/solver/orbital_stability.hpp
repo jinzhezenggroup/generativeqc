@@ -24,6 +24,26 @@ enum class OrbitalStabilityStatus {
   InconclusiveSubspaceLimit,
 };
 
+/** Optional lower bound on the entire whitened external Hessian.
+ * Lower, skew, reconstruction and rounding are evidence only for Outcome::Positive.
+ * A nonpositive Cholesky pivot does not by itself certify an instability.
+ */
+struct RhfExternalBound {
+  enum class Outcome {
+    Disabled,
+    NotApplicable,
+    Budget,
+    Invalid,
+    NonpositivePivot,
+    Unresolved,
+    Positive
+  };
+  Outcome outcome{Outcome::Disabled};
+  std::size_t dimension{}, workspace_bytes{};
+  int pivot{};
+  double skew{}, reconstruction{}, rounding{}, lower{};
+};
+
 /** Controls for Seeger-Pople internal/external orbital stability analysis (#3203, #3528). */
 struct UhfStabilityOptions {
   /** Maximum number of occupied-virtual rotation directions searched in Davidson. */
@@ -47,6 +67,10 @@ struct UhfStabilityOptions {
   std::size_t max_davidson_iterations{100};
   /** Host linear algebra plan (OpenBLAS / scalar). */
   tensor::CpuLinalgPlan linalg_plan{};
+  /** Opt in only for the closed-shell external check on the final whitened DF state.
+   * Budget counts additional dense arrays, excluding BLAS provider internals.
+   * Zero leaves the original matrix-free path unchanged. */
+  std::size_t external_bound_bytes{0};
 };
 
 /** Result of a Seeger-Pople internal or external orbital stability check. */
@@ -63,6 +87,8 @@ struct UhfStabilityResult {
    * - RHF internal/external: spatial `[n_occ * n_vir]`
    */
   std::vector<double> lowest_eigenvector;
+  // Additional evidence only. The original external verdict is preserved.
+  RhfExternalBound external_bound;
 };
 
 /** Matrix-free linear operator interface for generic stability checks (including
@@ -172,6 +198,8 @@ struct DfUhfStabilitySolveOptions {
   const std::vector<double>* initial_density_beta{nullptr};
   UhfStabilityOptions stability{};
   tensor::CpuLinalgPlan linalg_plan{};
+  /** Optional CUDA device id (>=0 enables build-time AOT l<=6 GPU 3-center DF integrals). */
+  int cuda_device_id{-1};
 };
 
 /** Complete converged DF-UHF state with orthonormal commutator and stability diagnostics. */
@@ -191,6 +219,7 @@ struct DfUhfStabilitySolveResult {
   std::vector<double> c_beta;     // [nbf, n_mo]
   std::vector<double> eps_alpha;  // [n_mo]
   std::vector<double> eps_beta;   // [n_mo]
+  std::vector<double> overlap;    // [nbf, nbf]
 };
 
 /** Solve DF-UHF on CPU with symmetric-orthogonalizer commutator convergence and
@@ -217,6 +246,8 @@ struct DfRhfStabilitySolveOptions {
   const std::vector<double>* initial_density{nullptr};
   UhfStabilityOptions stability{};
   tensor::CpuLinalgPlan linalg_plan{};
+  /** Optional CUDA device id (>=0 enables build-time AOT l<=6 GPU 3-center DF integrals). */
+  int cuda_device_id{-1};
 };
 
 /** Complete converged closed-shell DF-RHF state with internal/external stability diagnostics
@@ -234,8 +265,9 @@ struct DfRhfStabilitySolveResult {
   UhfStabilityResult internal_stability;
   bool external_stability_checked{false};
   UhfStabilityResult external_stability;
-  std::vector<double> c_mo;  // [nbf, n_mo]
-  std::vector<double> eps;   // [n_mo]
+  std::vector<double> c_mo;     // [nbf, n_mo]
+  std::vector<double> eps;      // [n_mo]
+  std::vector<double> overlap;  // [nbf, nbf]
 };
 
 /** Solve closed-shell DF-RHF on CPU with internal RHF->RHF stability checking,

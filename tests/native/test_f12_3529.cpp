@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -15,9 +17,12 @@
 #include "integrals/ecp_f12_catalog.hpp"
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
+#include "posthf/f12_ao_mo_cuda.hpp"
 #include "posthf/f12_ccsd.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_molecular.hpp"
+#include "posthf/f12_pair_metric.hpp"
+#include "posthf/f12_pair_parallel.hpp"
 #include "scf/cuda/df_spin_domain.hpp"
 #include "scf/initial_guess/huckel.hpp"
 #include "scf/mean_field.hpp"
@@ -44,6 +49,357 @@ void require_near(double actual, double ref, double tol, const std::string& labe
     throw std::runtime_error("test_f12_3529 failure: " + oss.str());
   }
 }
+
+void test_pair_metric_products() {
+  using generativeqc::f12::detail::PairMetricProducts;
+  using generativeqc::f12::detail::run_ordered_parallel_pairs;
+  using Size = std::size_t;
+  constexpr Size aux = 33, ri = 35;
+  const std::vector<Size> active{3, 1};
+  std::vector<double> a(aux * aux), a2(aux * aux);
+  std::vector<std::vector<double>> fits(4, std::vector<double>(aux * ri));
+  for (Size i = 0; i < a.size(); ++i) {
+    a[i] = int(i % 29) - 13;
+    a2[i] = int(i % 47) - 24;
+  }
+  for (Size j = 0; j < fits.size(); ++j) {
+    for (Size i = 0; i < fits[j].size(); ++i) fits[j][i] = int((j + i) % 19) - 8;
+  }
+  // The independent integer oracle is exact in both FP64 and DD.
+  std::atomic<Size> launches{0};
+  auto check = [&](const double* lhs, const double* rhs, bool transpose, double alpha,
+                   double beta) {
+    std::vector<double> c(aux * ri, 2.0);
+    PairMetricProducts::apply(
+        transpose, false, aux, ri, aux, alpha, lhs, aux, rhs, ri, beta, c.data(), ri, [&] {
+          ++launches;
+#if GENERATIVEQC_HAS_CUDA
+          generativeqc::f12::dd_gemm_cuda(0, transpose, false, aux, ri, aux, alpha, lhs, aux, rhs,
+                                          ri, beta, c.data(), ri);
+#else
+      for (Size i = 0; i < aux; ++i) {
+        for (Size j = 0; j < ri; ++j) {
+          auto& dst = c[i * ri + j];
+          dst *= beta;
+          for (Size t = 0; t < aux; ++t) {
+            dst += alpha * lhs[transpose ? t * aux + i : i * aux + t] * rhs[t * ri + j];
+          }
+        }
+      }
+#endif
+        });
+    for (Size i = 0; i < aux; ++i) {
+      for (Size j = 0; j < ri; ++j) {
+        int expected = 0;
+        for (Size k = 0; k < aux; ++k) {
+          expected += int(lhs[transpose ? k * aux + i : i * aux + k]) * int(rhs[k * ri + j]);
+        }
+        if (c[i * ri + j] != expected * alpha + 2.0 * beta) {
+          throw std::runtime_error("wrong RHF metric product");
+        }
+      }
+    }
+  };
+  for (int round = 0; round < 2; ++round) {
+    fits[3][0] += round;
+    PairMetricProducts pool(aux, ri, a, a2, fits, active, 8192, 4);
+    PairMetricProducts tiny(aux, ri, a, a2, fits, active, 1, 4);
+    launches = 0;
+    {
+      PairMetricProducts::Scope bind(pool);
+      bool threw = false;
+      std::vector<double> scratch(aux * ri);
+      try {
+        PairMetricProducts::apply(false, false, aux, ri, aux, 1.0, a.data(), aux, fits[3].data(),
+                                  ri, 0.0, scratch.data(), ri,
+                                  [] { throw std::runtime_error("failed before publication"); });
+      } catch (const std::runtime_error&) {
+        threw = true;
+      }
+      require(threw, "failed producer must propagate");
+    }
+    run_ordered_parallel_pairs(16, 4, [&](Size worker, Size workers, auto&& commit) {
+      PairMetricProducts::Scope bind(pool);
+      for (Size p = worker; p < 16; p += workers) {
+        for (auto j : active) {
+          check(a.data(), fits[j].data(), false, 1, 0);
+          check(a2.data(), fits[j].data(), false, 1, 0);
+        }
+        commit(p, [] {});
+      }
+    });
+    require(launches == 4, "publish one immutable product per metric and fit");
+    {
+      PairMetricProducts::Scope bind(pool);
+      {
+        PairMetricProducts::Scope disable(tiny);
+        check(a.data(), fits[3].data(), false, 1, 0);
+        check(a.data(), fits[3].data(), false, 1, 0);
+      }
+      check(a.data(), fits[3].data(), false, 1, 0);
+      check(a.data(), fits[0].data(), false, 1, 0);
+      check(a.data(), fits[3].data(), true, 1, 0);
+      check(a.data(), fits[3].data(), false, -1, 0);
+      check(a.data(), fits[3].data(), false, 1, 1);
+      const auto other = a;
+      check(other.data(), fits[3].data(), false, 1, 0);
+    }
+    check(a.data(), fits[3].data(), false, 1, 0);
+    require(launches == 12, "RHF metric budget, lifetime or identity fallback");
+  }
+  std::cout << "[PASS] RHF pair metric reuse, failed producer and bounded fallback\n";
+}
+
+#if GENERATIVEQC_HAS_CUDA
+void test_cuda_dd_gemm_update() {
+  using generativeqc::f12::dd_gemm_cuda;
+  using generativeqc::f12::dd_gemm_hilo_cuda;
+
+  // The dot product is 1 + 2^-54, which rounds to 1 in FP64 before subtraction.
+  constexpr double m[] = {1.0, 0x1p-27};
+  constexpr double s_xx = 1.0 + 0x1p-52;
+  constexpr double s_perp = 3.0 * 0x1p-54;
+  double hi = s_xx;
+  dd_gemm_cuda(0, true, false, 1, 1, 2, -1.0, m, 1, m, 1, 1.0, &hi, 1);
+  require_near(hi, s_perp, 0.0, "CUDA DD scalar writeback after cancellation");
+
+  hi = s_xx;
+  dd_gemm_hilo_cuda(0, true, false, 1, 1, 2, -1.0, m, nullptr, 1, m, nullptr, 1, 1.0, &hi, nullptr,
+                    1);
+  require_near(hi, s_perp, 0.0, "CUDA DD hilo GEMM with scalar writeback after cancellation");
+
+  hi = std::numeric_limits<double>::quiet_NaN();
+  double lo = hi;
+  dd_gemm_hilo_cuda(0, true, false, 1, 1, 2, 1.0, m, nullptr, 1, m, nullptr, 1, 0.0, &hi, &lo, 1);
+  require_near(hi, 1.0, 0.0, "CUDA DD hilo GEMM overwrite high part");
+  require_near(lo, 0x1p-54, 0.0, "CUDA DD hilo GEMM overwrite low part");
+
+  hi = s_xx;
+  lo = 0x1p-55;
+  dd_gemm_hilo_cuda(0, true, false, 1, 1, 2, -1.0, m, nullptr, 1, m, nullptr, 1, 1.0, &hi, &lo, 1);
+  require_near(hi, s_perp + 0x1p-55, 0.0, "CUDA DD hilo GEMM update with destination low part");
+  require_near(lo, 0.0, 0.0, "CUDA DD hilo GEMM exact low part after cancellation");
+}
+
+void test_cuda_dense_metric_inverse() {
+  using generativeqc::f12::apply_dense_metric_inverse_dd_cuda;
+  using generativeqc::f12::dd_gemm_cuda;
+
+  // The first row of W * rhs is 1 + 2^-54. Carrying an unrounded low component
+  // into W^T would survive the exact cancellation with the initial destination.
+  constexpr double w_small[] = {1.0, 0x1p-27, 1.0, 0.0};
+  constexpr double x_small[] = {1.0, 0x1p-27};
+  double y_small[] = {-2.0, -0x1p-27};
+  apply_dense_metric_inverse_dd_cuda(0, 2, 1, w_small, x_small, y_small, 1.0, 1.0);
+  require_near(y_small[0], 0.0, 0.0, "dense DD metric first product FP64 rounding");
+  require_near(y_small[1], 0.0, 0.0, "dense DD metric transpose and update");
+
+  constexpr std::size_t n = 37, cols = 67, column_bytes = 2 * n * sizeof(double);
+  std::vector<double> w(n * n), rhs(n * cols);
+  for (std::size_t i = 0; i < w.size(); ++i) w[i] = std::cos(0.29 * i);
+  for (std::size_t i = 0; i < rhs.size(); ++i) rhs[i] = std::sin(0.17 * (i + 1));
+  for (const bool in_place : {false, true}) {
+    for (const double beta : {0.0, -0.375}) {
+      constexpr double alpha = -1.125;
+      std::vector<double> initial = rhs;
+      if (!in_place) {
+        for (double& x : initial) {
+          x = beta == 0.0 ? std::numeric_limits<double>::quiet_NaN() : x + 2;
+        }
+      }
+      auto expected = initial;
+      std::vector<double> mid(rhs.size());
+      dd_gemm_cuda(0, false, false, n, cols, n, 1.0, w.data(), n, rhs.data(), cols, 0.0, mid.data(),
+                   cols);
+      dd_gemm_cuda(0, true, false, n, cols, n, alpha, w.data(), n, mid.data(), cols, beta,
+                   expected.data(), cols);
+      require(
+          std::all_of(expected.begin(), expected.end(), [](double x) { return std::isfinite(x); }),
+          "dense DD metric reference contains non-finite values");
+      // Full width, a partial final slab and the minimum two-panel allocation.
+      for (const auto bytes : {std::size_t{0}, 32 * column_bytes, column_bytes}) {
+        auto actual = initial;
+        const double* input = in_place ? actual.data() : rhs.data();
+        apply_dense_metric_inverse_dd_cuda(0, n, cols, w.data(), input, actual.data(), alpha, beta,
+                                           bytes);
+        require(std::memcmp(expected.data(), actual.data(), rhs.size() * sizeof(double)) == 0,
+                "dense DD metric must match both standalone GEMMs bitwise");
+      }
+    }
+  }
+  std::cout << "[PASS] Dense DD metric rounding, in-place updates and bitwise slab parity\n";
+}
+
+void test_cuda_dense_metric_inverse_bounds() {
+  using generativeqc::f12::apply_dense_metric_inverse_dd_cuda;
+  // Invalid capacities and byte-size overflow must be caught before touching the destination.
+  constexpr std::size_t n = 2, column_bytes = 2 * n * sizeof(double);
+  constexpr double w[] = {1.0, 0.0, 0.0, 1.0}, rhs[] = {0.0, 1.0};
+  double sentinel[] = {12.0, 24.0};
+  apply_dense_metric_inverse_dd_cuda(0, n, 0, nullptr, nullptr, sentinel, 1.0, 0.0);
+  apply_dense_metric_inverse_dd_cuda(0, 0, n, nullptr, nullptr, sentinel, 1.0, 0.0);
+  bool rejected = false;
+  try {
+    apply_dense_metric_inverse_dd_cuda(0, n, 1, w, rhs, sentinel, 1.0, 0.0, column_bytes - 1);
+  } catch (const std::invalid_argument&) {
+    rejected = true;
+  }
+  require(rejected && sentinel[0] == 12.0 && sentinel[1] == 24.0,
+          "dense DD metric undersized panel");
+  rejected = false;
+  try {
+    apply_dense_metric_inverse_dd_cuda(0, n, std::numeric_limits<std::size_t>::max(), w, rhs,
+                                       sentinel, 1.0, 0.0);
+  } catch (const std::overflow_error&) {
+    rejected = true;
+  }
+  require(rejected && sentinel[0] == 12.0 && sentinel[1] == 24.0,
+          "dense DD metric dimension overflow");
+}
+
+void test_cuda_occ_ri_three_center_transpose() {
+  using generativeqc::f12::pullback_occ_ri_three_center_cuda;
+  using generativeqc::f12::transform_occ_ri_three_center_cuda;
+
+  constexpr std::size_t n_ao = 3, n_occ = 2, n_ri = 3, n_aux = 3, n_occ_ao = 2;
+  // AO entries are stored with the auxiliary index varying fastest.
+  const std::vector<double> asymmetric = {1, 5, 0,  2, 6,  -3, 1,  -4, 3,  3,  -2, 4, 4, 7,
+                                          2, 6, -1, 4, -2, 3,  -5, -4, -2, -6, 5,  1, 8};
+  auto symmetric = asymmetric;
+  auto triangular = asymmetric;
+  for (std::size_t mu = 0; mu < n_ao; ++mu) {
+    for (std::size_t nu = 0; nu < mu; ++nu) {
+      const auto lower = (mu * n_ao + nu) * n_aux;
+      const auto upper = (nu * n_ao + mu) * n_aux;
+      std::copy_n(symmetric.data() + upper, n_aux, symmetric.data() + lower);
+      std::fill_n(triangular.data() + lower, n_aux, 0.0);
+    }
+  }
+  constexpr double c_occ[] = {2, -1, -1, 2, 0, 0};
+  constexpr double c_ri[] = {2, -1, 1, -1, 2, -2, 0, 0, 3};
+  constexpr double bar_t[] = {3, -2, 5, 4, -1, 6, 2, 1, -4, -3, 1, 2, -5, 2, -3, 1, 4, -2};
+
+  auto check = [&](const std::vector<double>& ao, const std::string& label) {
+    std::vector<std::vector<double>> expected_t(n_occ, std::vector<double>(n_aux * n_ri));
+    std::vector<double> expected_ao(n_ao * n_ao * n_aux);
+    std::vector<double> expected_c(n_ao * n_ri);
+    std::vector<double> inactive_bar_occ(n_ao * n_ri);
+    for (std::size_t mu = 0; mu < n_ao; ++mu) {
+      for (std::size_t nu = 0; nu < n_ao; ++nu) {
+        for (std::size_t a = 0; a < n_aux; ++a) {
+          const std::size_t mnq = (mu * n_ao + nu) * n_aux + a;
+          for (std::size_t i = 0; i < n_occ; ++i) {
+            const double left_c = c_occ[mu * n_occ + i];
+            for (std::size_t p = 0; p < n_ri; ++p) {
+              const double seed = bar_t[(a * n_occ + i) * n_ri + p];
+              const double right_c = c_ri[nu * n_ri + p];
+              const double bar_left = ao[mnq] * right_c * seed;
+              expected_t[i][a * n_ri + p] += left_c * ao[mnq] * right_c;
+              expected_ao[mnq] += left_c * right_c * seed;
+              expected_c[mu * n_ri + i] += bar_left;
+              expected_c[nu * n_ri + p] += left_c * ao[mnq] * seed;
+              if (mu >= n_occ_ao) inactive_bar_occ[mu * n_ri + i] += bar_left;
+            }
+          }
+        }
+      }
+    }
+
+    for (bool compensated : {false, true}) {
+      const auto tag = label + (compensated ? " DD" : " FP64");
+      std::vector<std::vector<double>> full_t;
+      transform_occ_ri_three_center_cuda(0, ao.data(), n_ao, n_aux, c_occ, c_ri, n_occ, n_ri,
+                                         full_t, 0, compensated);
+      require(full_t == expected_t, tag + " full occupied RI forward");
+
+      std::vector<std::vector<double>> prefix_t;
+      transform_occ_ri_three_center_cuda(0, ao.data(), n_ao, n_aux, c_occ, c_ri, n_occ, n_ri,
+                                         prefix_t, 0, compensated, n_occ_ao);
+      require(prefix_t == full_t, tag + " rectangular occupied RI forward");
+
+      for (const auto rows : {n_ao, n_occ_ao}) {
+        std::vector<double> bar_c(n_ao * n_ri);
+        std::vector<double> bar_c_lo(n_ao * n_ri);
+        for (std::size_t a = 0; a < n_aux;) {
+          // Test both individual and batched auxiliary rows using the full MO seed.
+          const auto count = a == 0 ? std::size_t{1} : n_aux - a;
+          std::vector<double> ao_tile(rows * n_ao * count);
+          std::vector<double> bar_ao_tile(n_ao * n_ao * count, -0.0);
+          for (std::size_t mn = 0; mn < rows * n_ao; ++mn) {
+            std::copy_n(ao.data() + mn * n_aux + a, count, ao_tile.data() + mn * count);
+          }
+          pullback_occ_ri_three_center_cuda(0, bar_t, ao_tile.data(), n_ao, a, count, c_occ, c_ri,
+                                            n_occ, n_ri, bar_c, bar_ao_tile, 0, compensated,
+                                            compensated ? &bar_c_lo : nullptr, rows);
+          for (std::size_t mn = 0; mn < n_ao * n_ao; ++mn) {
+            for (std::size_t q = 0; q < count; ++q) {
+              const double actual = bar_ao_tile[mn * count + q];
+              require_near(actual, expected_ao[mn * n_aux + a + q], 0.0, tag + " AO adjoint");
+              if (mn >= rows * n_ao) require(std::signbit(actual), tag + " inactive AO row");
+            }
+          }
+          a += count;
+        }
+        for (std::size_t k = 0; k < bar_c.size(); ++k) {
+          const double expected = expected_c[k] - (rows == n_occ_ao ? inactive_bar_occ[k] : 0.0);
+          require_near(bar_c[k] + bar_c_lo[k], expected, 0.0, tag + " coefficient adjoint");
+        }
+      }
+    }
+  };
+
+  check(symmetric, "symmetric AO slab");
+  check(triangular, "triangular AO slab");
+  check(asymmetric, "asymmetric AO slab");
+}
+
+void test_cuda_occ_ri_three_center_slabs() {
+  using generativeqc::f12::pullback_occ_ri_three_center_cuda;
+  using generativeqc::f12::transform_occ_ri_three_center_cuda;
+
+  // A pair of 6 MiB AO panels per aux forces a slab split with the 64 MiB staging floor.
+  constexpr std::size_t n_ao = 1024, n_occ_ao = 768, n_occ = 1, n_ri = 2, n_aux = 6;
+  constexpr std::size_t mu = n_occ_ao - 1, nu = n_ao - 1;
+  constexpr std::size_t mnq = (mu * n_ao + nu) * n_aux;
+  std::vector<double> ao(n_occ_ao * n_ao * n_aux);
+  std::vector<double> c_occ(n_ao), c_ri(n_ao * n_ri), bar_t(n_aux * n_ri);
+  c_occ[mu] = c_ri[mu * n_ri] = 2.0;
+  c_ri[nu * n_ri + 1] = 3.0;
+  double bar_left = 0.0, bar_right_0 = 0.0, bar_right_1 = 0.0;
+  for (std::size_t q = 0; q < n_aux; ++q) {
+    const double raw = static_cast<double>(q) + 1.0;
+    ao[mnq + q] = raw;
+    bar_t[q * n_ri] = raw + 1.0;
+    bar_t[q * n_ri + 1] = 2.0 - raw;
+    bar_left += raw * 3.0 * bar_t[q * n_ri + 1];
+    bar_right_0 += 2.0 * raw * bar_t[q * n_ri];
+    bar_right_1 += 2.0 * raw * bar_t[q * n_ri + 1];
+  }
+  for (bool compensated : {false, true}) {
+    std::vector<std::vector<double>> t;
+    transform_occ_ri_three_center_cuda(0, ao.data(), n_ao, n_aux, c_occ, c_ri, n_occ, n_ri, t, 1,
+                                       compensated, n_occ_ao);
+    std::vector<double> bar_c(n_ao * n_ri), bar_c_lo(n_ao * n_ri);
+    std::vector<double> bar_ao(n_ao * n_ao * n_aux, -0.0);
+    pullback_occ_ri_three_center_cuda(0, bar_t.data(), ao.data(), n_ao, 0, n_aux, c_occ, c_ri,
+                                      n_occ, n_ri, bar_c, bar_ao, 1, compensated,
+                                      compensated ? &bar_c_lo : nullptr, n_occ_ao);
+    for (std::size_t q = 0; q < n_aux; ++q) {
+      require_near(t[0][q * n_ri], 0.0, 0.0, "rectangular multi-slab forward (occupied)");
+      require_near(t[0][q * n_ri + 1], 6.0 * ao[mnq + q], 0.0, "rectangular multi-slab forward");
+      require_near(bar_ao[mnq + q], 6.0 * bar_t[q * n_ri + 1], 0.0,
+                   "rectangular multi-slab AO adjoint");
+    }
+    require_near(bar_c[mu * n_ri] + bar_c_lo[mu * n_ri], bar_left, 0.0,
+                 "rectangular multi-slab occupied coefficient adjoint");
+    require_near(bar_c[nu * n_ri] + bar_c_lo[nu * n_ri], bar_right_0, 0.0,
+                 "rectangular multi-slab RI coefficient adjoint (occupied)");
+    require_near(bar_c[nu * n_ri + 1] + bar_c_lo[nu * n_ri + 1], bar_right_1, 0.0,
+                 "rectangular multi-slab RI coefficient adjoint (virtual)");
+    require(std::signbit(bar_ao.back()), "rectangular multi-slab inactive AO row");
+  }
+}
+#endif
 
 generativeqc::core::System make_normalized_system(std::vector<generativeqc::core::Atom> atoms,
                                                   std::vector<generativeqc::core::Shell> shells,
@@ -363,6 +719,14 @@ void test_item3_inverse_cholesky_ri_whitening_and_al_oracles() {
   require(factor.used_inverse_cholesky, "cond=3.33e10 metric must trigger inverse-Cholesky retry");
   require(factor.effective_rank == 3, "inverse-Cholesky retry must preserve full rank");
   require(factor.whitening_residual <= 2.0e-7, "inverse-Cholesky residual must satisfy 2e-7 guard");
+
+  // With J11 = J12 = 3 the second Cholesky pivot is exactly 2^-14.
+  // A rounded sqrt(3) reused in L21 can spoil the cancellation in J22-L21^2.
+  const auto exact_pivot = generativeqc::integrals::factor_density_fitting_metric_ri_whitener(
+      {3.0, 3.0, 3.0, 3.0 + 0x1p-28}, 2, 1.0e-10, 1.0e-12, 2.0e-7);
+  require(exact_pivot.used_inverse_cholesky, "near-parallel metric must use triangular whitening");
+  require_near(exact_pivot.inverse_square_root[2], -16384.0, 2.0e-11, "inverse L21");
+  require_near(exact_pivot.inverse_square_root[3], 16384.0, 2.0e-11, "inverse L22");
 
   // Moderately ill-conditioned metric (cond=1e9, e.g. Br/I def2-universal-JKFIT with
   // lambda_min/lambda_max = 1e-9 > 1e-10) must also upgrade to DoubleDouble inverse-Cholesky
@@ -1131,6 +1495,23 @@ void test_item4_shallow_semicore_z13_and_l5_ri_pairing() {
       generativeqc::f12::compute_molecular_df_mp2_f12_cpu(h2o_obs, h2o_cabs, h2o_aux, f12_opts);
   require(std::isfinite(f12_res.total_energy) && f12_res.f12_correction_energy < 0.0,
           "H2O l=5 (h-shell) RI DF-MP2-F12 must produce finite negative F12 correction");
+  // Focal defaults must reproduce the tight physical RHF reference even
+  // when the SCF energy itself is insensitive to orbital rotations.
+  for (const double displacement : {-0.0016, 0.0016}) {
+    auto o = h2o_obs, c = h2o_cabs, a = h2o_aux;
+    for (auto* sys : {&o, &c, &a}) sys->atoms[1].position[1] += displacement;
+    const auto normal = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(o, c, a, f12_opts);
+    auto tight_opts = f12_opts;
+    tight_opts.scf_density_tolerance = 1.0e-11;
+    const auto tight = generativeqc::f12::compute_molecular_df_mp2_f12_cpu(o, c, a, tight_opts);
+    require(normal.orbital_energies_obs.size() == normal.n_occ + normal.n_vir &&
+                normal.orbital_energies_obs.size() == tight.orbital_energies_obs.size(),
+            "F12 displaced RHF orbital energy count");
+    for (std::size_t k = 0; k < normal.orbital_energies_obs.size(); ++k) {
+      require_near(normal.orbital_energies_obs[k], tight.orbital_energies_obs[k], 1.0e-13,
+                   "F12 default RHF vs tight canonical orbital energies");
+    }
+  }
   std::cout << "[PASS] #3529 item 4: Z<=13 1s-only frozen-core (AlH3 dCV=0) & l=5 RI pairing "
                "(H2O E_F12="
             << f12_res.f12_correction_energy << " Ha)\n";
@@ -1141,6 +1522,16 @@ void test_item4_shallow_semicore_z13_and_l5_ri_pairing() {
 int main() {
   try {
     const bool cuda_skipped = test_item1_br_i_ecp_spherical_g_and_uhf_admission();
+#if GENERATIVEQC_HAS_CUDA
+    test_cuda_dense_metric_inverse_bounds();
+    if (!cuda_skipped) {
+      test_cuda_dd_gemm_update();
+      test_cuda_dense_metric_inverse();
+      test_cuda_occ_ri_three_center_transpose();
+      test_cuda_occ_ri_three_center_slabs();
+    }
+#endif
+    if (!cuda_skipped) test_pair_metric_products();
     test_item2_huckel_zero_primitive_pruning();
     test_item3_inverse_cholesky_ri_whitening_and_al_oracles();
     test_item4_shallow_semicore_z13_and_l5_ri_pairing();

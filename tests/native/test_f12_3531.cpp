@@ -1,9 +1,11 @@
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <iostream>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -13,6 +15,9 @@
 #include "integrals/ecp_workers.hpp"
 #include "integrals/x2c_1e.hpp"
 #include "molecule/basis.hpp"
+#include "posthf/f12_bar_q.hpp"
+#include "posthf/f12_cabs_response.hpp"
+#include "posthf/f12_canonical_response.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_molecular.hpp"
 #include "response/resident_krylov.hpp"
@@ -245,6 +250,21 @@ void test_host_budget_tiling_and_capacity_error() {
                  "tiled F12 force coord " + std::to_string(c));
   }
 
+  // This budget fits the regular frame's one AO response matrix and a panel.
+  // Reserving a second matrix unconditionally rejects the force calculation.
+  auto regular_opts = untiled_opts;
+  regular_opts.host_memory_budget_bytes = 773000;
+  const auto regular =
+      generativeqc::f12::compute_molecular_df_mp2_f12_cpu(fix.obs, fix.cabs, fix.aux, regular_opts);
+  require(regular.aux_tile_count_jk > 1 && regular.aux_tile_count_corr > 1,
+          "tight regular RHF budget must select auxiliary tiling");
+  require_near(regular.total_energy, untiled.total_energy, 1.0e-13,
+               "regular RHF tight-budget energy");
+  for (std::size_t c = 0; c < untiled.total_forces.size(); ++c) {
+    require_near(regular.total_forces[c], untiled.total_forces[c], 1.0e-12,
+                 "regular RHF tight-budget force");
+  }
+
   // 2b. Separate JK auxiliary: untiled vs tiled E+F parity.
   untiled_opts.df_jk_aux_system = &fix.jk_aux;
   tiled_opts.df_jk_aux_system = &fix.jk_aux;
@@ -453,6 +473,364 @@ void test_ozaki_cabs_overlap_condition_gating() {
                "H2O direct full-rank CABS F12 force vs Richardson FD");
 
   std::cout << "[PASS] #3531 condition-gated Ozaki-4 full-rank CABS overlap cotangent\n";
+}
+
+void test_fock_coefficient_adjoint() {
+  using generativeqc::f12::detail::project_fock_adjoint;
+  // x=(2,-1), dx=(1,3). Compare the derivative of x^T A x to
+  // 2 dx^T sym(A) x, using an exactly representable central difference.
+  std::vector<double> a{2., 5., -3., 7.};
+  auto quadratic = [&](double t) {
+    const double x = 2 + t, y = -1 + 3 * t;
+    return x * (a[0] * x + a[1] * y) + y * (a[2] * x + a[3] * y);
+  };
+  const double exact = (quadratic(1.) - quadratic(-1.)) / 2;
+  project_fock_adjoint(2, a);
+  require(2 * ((2 * a[0] - a[1]) + 3 * (2 * a[2] - a[3])) == exact, "skew AO coefficient VJP");
+
+  a = {2., 1., 1. + 0x1p-52, 3.};
+  std::vector<double> low{0., -0x1p-55, 0x1p-56, 0.};
+  project_fock_adjoint(2, a, low);
+  require(a[1] == 1. && a[1] == a[2] && low[1] == low[2] && low[1] == 0x1p-53 - 0x1p-57,
+          "symmetrization lost the average residual");
+}
+
+void test_compensated_charge_adjoint() {
+  using generativeqc::f12::detail::compute_compensated_bar_q_cpu;
+  constexpr double weights[]{1., 1., -1.};
+  for (std::size_t cols : {1u, 4u, 7u, 32u, 65u}) {
+    std::vector<double> tile(3 * cols, 0x1p60);
+    std::vector<double> out(cols + 2, -1.);
+    for (std::size_t a = 0; a < cols; ++a) tile[cols + a] = static_cast<double>(a + 1);
+    compute_compensated_bar_q_cpu(3, cols, tile.data(), weights, out.data() + 1);
+    for (std::size_t a = 0; a < cols; ++a) {
+      require(out[a + 1] == tile[cols + a], "compensated charge reduction lost low word");
+    }
+    require(out.front() == -1. && out.back() == -1., "charge tile overrun");
+    compute_compensated_bar_q_cpu(0, cols, nullptr, nullptr, out.data() + 1);
+    for (std::size_t a = 0; a < cols; ++a) require(out[a + 1] == 0., "empty charge reduction");
+  }
+}
+
+void test_resolved_orbital_rotation() {
+  using generativeqc::f12::detail::canonical_rotation_density;
+  // Two virtual orbitals separated by 2e-6 Eh. With a 6e-14 seed the
+  // symmetric off-diagonal response is 1.5e-8. The occupied-virtual
+  // element belongs to CPHF and cannot contribute to this block.
+  std::vector<double> eps{-1., 0., 2.e-6};
+  std::vector<double> l(9, 0.);
+  l[1] = 1.;
+  l[5] = 6.e-14;
+  const auto p = canonical_rotation_density(l, eps, 3, 1);
+  require(std::abs(p[5] - 1.5e-8) < 1.e-22 && p[7] == p[5] && p[1] == 0.,
+          "small resolved virtual rotation must survive");
+  l[5] *= 2.;
+  const auto twice = canonical_rotation_density(l, eps, 3, 1);
+  require(twice[5] == 2. * p[5], "resolved rotations must be linear in the seed");
+  eps[2] = eps[1];
+  require(canonical_rotation_density(l, eps, 3, 1)[5] == 0., "degenerate invariant rotation");
+  l[5] = 1.;
+  bool rejected = false;
+  try {
+    (void)canonical_rotation_density(l, eps, 3, 0);
+  } catch (const std::runtime_error&) {
+    rejected = true;
+  }
+  require(rejected, "non-invariant rotation must still fail at degeneracy");
+
+  // A symmetry multiplet of high virtuals may be split by more than
+  // 1e-10 Eh while being unresolved at the scale of the two energies.
+  eps = {-1., 7.5, 7.5 + 1.4e-10};
+  l[5] = 2.e-16;
+  require(canonical_rotation_density(l, eps, 3, 1)[5] == 0.,
+          "roundoff must not rotate an unresolved high virtual pair");
+  l[5] = 0.1;
+  rejected = false;
+  try {
+    (void)canonical_rotation_density(l, eps, 3, 1);
+  } catch (const std::runtime_error&) {
+    rejected = true;
+  }
+  require(rejected, "high virtual non-invariant rotation must fail closed");
+  // The three SiH4 high virtuals straddle an absolute 1e-10 Eh cutoff.
+  // All three intra-multiplet directions must be treated together.
+  eps = {4.748613545051929, 4.748613545080064, 4.748613545185482};
+  l[1] = 2.e-16;
+  l[2] = -3.e-16;
+  l[5] = 5.e-16;
+  const auto multiplet = canonical_rotation_density(l, eps, 3, 0);
+  require(multiplet[1] == 0. && multiplet[2] == 0. && multiplet[5] == 0.,
+          "virtual multiplet split by absolute cutoff");
+  // A distant core level cannot change the resolution of a valence pair.
+  eps = {-100., 0.125, 0.125 + 2.e-9};
+  l[5] = 2.e-16;
+  require(canonical_rotation_density(l, eps, 3, 1)[5] == 0.5 * l[5] / (eps[2] - eps[1]),
+          "resolve local gaps independently of deep core levels");
+}
+
+void test_rank_truncated_cabs_response() {
+  using generativeqc::f12::detail::accumulate_cabs_frame_gradient;
+  using generativeqc::f12::detail::build_accurate_cabs_projector;
+  using generativeqc::f12::detail::cabs_gemm_hilo_cpu;
+  using generativeqc::f12::detail::CabsObjective;
+  namespace tensor = generativeqc::tensor;
+  constexpr tensor::CpuLinalgPlan plan{tensor::CpuLinalgProvider::scalar};
+  constexpr std::size_t no = 2, nx = 3, nr = no + nx, square = nr * nr;
+  using ObsBlock = std::array<std::array<double, no>, no>;
+  using CrossBlock = std::array<std::array<double, nx>, no>;
+  using Spectrum = std::array<double, nx>;
+  using Overlap = std::array<double, square>;
+  constexpr ObsBlock soo{{{1.25, 0.25}, {0.25, 1.125}}};
+  constexpr CrossBlock projector{{{0.375, -0.25, 0.125}, {-0.125, 0.3125, 0.25}}};
+  constexpr std::array<Spectrum, nx> modes{{{0.8, 0.6, 0}, {-0.6, 0.8, 0}, {0, 0, 1}}};
+  constexpr std::array<double, nr> w{0.625, -0.375, 0.5, -0.75, 0.875};
+
+  // Prescribe P = Soo^-1 Sox and the spectrum of S_perp = Sxx - Sox^T P independently.
+  const auto overlap = [&](const Spectrum& lambda) {
+    Overlap s{};
+    for (std::size_t i = 0; i < no; ++i) {
+      for (std::size_t j = 0; j < no; ++j) s[i * nr + j] = soo[i][j];
+      for (std::size_t j = 0; j < nx; ++j) {
+        s[i * nr + no + j] = s[(no + j) * nr + i] =
+            soo[i][0] * projector[0][j] + soo[i][1] * projector[1][j];
+      }
+    }
+    for (std::size_t i = 0; i < nx; ++i) {
+      for (std::size_t j = i; j < nx; ++j) {
+        double value = s[no + i] * projector[0][j] + s[nr + no + i] * projector[1][j];
+        for (std::size_t k = 0; k < nx; ++k) value += lambda[k] * modes[k][i] * modes[k][j];
+        s[(no + i) * nr + no + j] = s[(no + j) * nr + no + i] = value;
+      }
+    }
+    return s;
+  };
+  const auto build = [&](const Overlap& s, double cutoff) {
+    return build_accurate_cabs_projector(
+        s, no, nx, cutoff, plan, cabs_gemm_hilo_cpu,
+        [](std::vector<double> matrix, std::size_t n, const tensor::CpuLinalgPlan& eig_plan) {
+          return tensor::cpu_symmetric_eigen(std::move(matrix), n, eig_plan);
+        });
+  };
+
+  enum Direction { discarded_mix, obs_cabs, obs_obs, retained_mix, ncoord };
+  constexpr std::array<const char*, ncoord> directions{
+      "retained/discarded mixing", "OBS-CABS overlap", "OBS overlap", "retained mixing"};
+  constexpr CrossBlock d_sox{{{0.25, -0.375, 0.125}, {0.25, -0.125, -0.5}}};
+  constexpr ObsBlock d_soo{{{0.25, -0.125}, {-0.125, -0.25}}};
+  CrossBlock d_soo_p{};
+  std::array<double, ncoord * square> ds{};
+  const auto entry = [&](Direction dir, std::size_t i, std::size_t j) -> double& {
+    return ds[dir * square + i * nr + j];
+  };
+  for (std::size_t i = 0; i < no; ++i) {
+    for (std::size_t j = 0; j < no; ++j) entry(obs_obs, i, j) = d_soo[i][j];
+    for (std::size_t j = 0; j < nx; ++j) {
+      entry(obs_cabs, i, no + j) = entry(obs_cabs, no + j, i) = d_sox[i][j];
+      d_soo_p[i][j] = d_soo[i][0] * projector[0][j] + d_soo[i][1] * projector[1][j];
+    }
+  }
+  for (std::size_t i = 0; i < nx; ++i) {
+    for (std::size_t j = 0; j < nx; ++j) {
+      entry(discarded_mix, no + i, no + j) = modes[0][i] * modes[1][j] + modes[1][i] * modes[0][j];
+      entry(retained_mix, no + i, no + j) = modes[1][i] * modes[2][j] + modes[2][i] * modes[1][j];
+      // These Sxx derivatives cancel the first-order changes of S_perp from Sox and Soo.
+      for (std::size_t o = 0; o < no; ++o) {
+        entry(obs_cabs, no + i, no + j) +=
+            d_sox[o][i] * projector[o][j] + projector[o][i] * d_sox[o][j];
+        entry(obs_obs, no + i, no + j) -= projector[o][i] * d_soo_p[o][j];
+      }
+    }
+  }
+  const auto displaced = [&](Overlap s, std::size_t coord, double step) {
+    for (std::size_t i = 0; i < square; ++i) s[i] += step * ds[coord * square + i];
+    return s;
+  };
+
+  // For W = w w^T, trace(C^T W C) = sum_k (w^T C_k)^2 in any retained frame.
+  const auto coefficients = [](const auto& frame) {
+    auto c = frame.c_cabs_top;
+    for (std::size_t i = 0; i < c.size(); ++i) c[i] += frame.c_cabs_top_lo[i];
+    for (std::size_t i = 0; i < frame.v_cabs.size(); ++i) {
+      c.push_back(frame.v_cabs[i] + frame.v_cabs_lo[i]);
+    }
+    return c;
+  };
+  const auto weights = [&](const std::vector<double>& c, std::size_t rank) {
+    std::vector<double> values(rank);
+    for (std::size_t i = 0; i < nr; ++i) {
+      for (std::size_t k = 0; k < rank; ++k) values[k] += w[i] * c[i * rank + k];
+    }
+    return values;
+  };
+  const auto norm_sq = [](const auto& values) {
+    return std::inner_product(values.begin(), values.end(), values.begin(), 0.0);
+  };
+
+  // Independent two-by-two inverse for the response of w_x - P^T w_o.
+  const double det = soo[0][0] * soo[1][1] - soo[0][1] * soo[1][0];
+  const std::array<double, no> z{(soo[1][1] * w[0] - soo[0][1] * w[1]) / det,
+                                 (soo[0][0] * w[1] - soo[1][0] * w[0]) / det};
+  Spectrum tail{}, tail_ox{}, tail_oo{};
+  for (std::size_t i = 0; i < nx; ++i) {
+    tail[i] = w[no + i];
+    for (std::size_t o = 0; o < no; ++o) {
+      tail[i] -= w[o] * projector[o][i];
+      tail_ox[i] -= z[o] * d_sox[o][i];
+      tail_oo[i] += z[o] * d_soo_p[o][i];
+    }
+  }
+  const auto mode_weight = [&](std::size_t k, const Spectrum& values) {
+    return std::inner_product(modes[k].begin(), modes[k].end(), values.begin(), 0.0);
+  };
+
+  constexpr double h = 2.0e-5;
+  const auto check_response = [&](const Spectrum& lambda, double cutoff, std::size_t rank,
+                                  const std::string& label) {
+    const auto s = overlap(lambda);
+    const auto frame = build(s, cutoff);
+    require(frame.kept_cabs.size() == rank, label + " CABS rank");
+    const auto c = coefficients(frame);
+    std::vector<double> sc(nr * rank), gram(rank * rank);
+    tensor::cpu_gemm('N', 'N', nr, rank, nr, s.data(), c.data(), sc.data(), 1.0, 0.0, plan);
+    tensor::cpu_gemm('T', 'N', rank, rank, nr, c.data(), sc.data(), gram.data(), 1.0, 0.0, plan);
+    for (std::size_t i = 0; i < no * rank; ++i) {
+      require_near(sc[i], 0.0, 2.0e-14, label + " OBS orthogonality");
+    }
+    for (std::size_t i = 0; i < rank; ++i) {
+      for (std::size_t j = 0; j < rank; ++j) {
+        require_near(gram[i * rank + j], i == j ? 1.0 : 0.0, 2.0e-14, label + " CABS metric");
+      }
+    }
+
+    std::array<double, ncoord> exact{};
+    Spectrum projected_weight{};
+    double expected_value = 0.0;
+    for (std::size_t k = 0; k < nx; ++k) {
+      projected_weight[k] = mode_weight(k, tail);
+      if (lambda[k] <= cutoff) continue;
+      const double p_over_lambda = projected_weight[k] / lambda[k];
+      expected_value += projected_weight[k] * p_over_lambda;
+      exact[obs_cabs] += 2.0 * p_over_lambda * mode_weight(k, tail_ox);
+      exact[obs_obs] += 2.0 * p_over_lambda * mode_weight(k, tail_oo);
+    }
+    const double low_inverse = rank == nx ? 1.0 / lambda[0] : 0.0;
+    exact[discarded_mix] = 2.0 * projected_weight[0] * projected_weight[1] *
+                           (1.0 / lambda[1] - low_inverse) / (lambda[1] - lambda[0]);
+    exact[retained_mix] =
+        -2.0 * projected_weight[1] * projected_weight[2] / (lambda[1] * lambda[2]);
+    const auto wc = weights(c, rank);
+    require_near(norm_sq(wc), expected_value, 2.0e-14, label + " trace(C^T W C)");
+
+    std::vector<double> bar_top(no * rank), bar_bottom(nx * rank);
+    for (std::size_t k = 0; k < rank; ++k) {
+      for (std::size_t i = 0; i < no; ++i) bar_top[i * rank + k] = 2.0 * w[i] * wc[k];
+      for (std::size_t i = 0; i < nx; ++i) bar_bottom[i * rank + k] = 2.0 * w[no + i] * wc[k];
+    }
+    const std::vector<double> zeros_top(no * rank), zeros_bottom(nx * rank);
+    std::array<double, ncoord> gradient{};
+    accumulate_cabs_frame_gradient(frame, s, ds, no, nx, bar_top, zeros_top, bar_bottom,
+                                   zeros_bottom, gradient, plan, cabs_gemm_hilo_cpu, nullptr,
+                                   CabsObjective::invariant_subspace);
+
+    for (std::size_t d = 0; d < ncoord; ++d) {
+      const auto test = label + " " + directions[d];
+      const auto objective = [&](double step) {
+        const auto moved = build(displaced(s, d, step), cutoff);
+        require(moved.kept_cabs.size() == rank, test + " FD rank");
+        return norm_sq(weights(coefficients(moved), rank));
+      };
+      const double coarse = (objective(h) - objective(-h)) / (2.0 * h);
+      const double fine = (objective(h / 2.0) - objective(-h / 2.0)) / h;
+      require_near(gradient[d], exact[d], 2.0e-13, test + " analytic slope");
+      require_near(coarse, exact[d], 2.0e-8, test + " coarse FD slope");
+      require_near(fine, exact[d], 5.0e-9, test + " fine FD slope");
+      require_near(gradient[d], (4.0 * fine - coarse) / 3.0, 2.0e-10,
+                   test + " Richardson FD slope");
+      // A frozen retained subspace or a frozen P gives zero for its isolated direction.
+      if (rank < nx && d != retained_mix) {
+        require(std::abs(fine) > 0.05, test + " must reject a zero slope");
+      }
+    }
+  };
+
+  check_response({0.125, 0.75, 1.375}, 0.25, 2, "truncated CABS");
+  check_response({0.125, 0.75, 1.375}, 0.0625, 3, "full-rank CABS");
+  check_response({0.125, 0.75, 0.75 + 1.0e-13}, 0.25, 2, "near-degenerate retained CABS");
+
+  // Two small independent cotangents must give the same response separately
+  // and after addition. An absolute skew gate would discard each term but
+  // retain their sum. The off-diagonal eigenvector derivative is dS_ij/gap.
+  {
+    constexpr double la = 1.0e-7, lb = 1.2e-7, dx = 1.0e-5;
+    const std::array<double, 9> diagonal{1., 0., 0., 0., la, 0., 0., 0., lb};
+    const std::array<double, 9> derivative{0., 0., 0., 0., 0., dx, 0., dx, 0.};
+    const auto frame = build_accurate_cabs_projector(
+        diagonal, 1, 2, 1.0e-8, plan, cabs_gemm_hilo_cpu,
+        [](std::vector<double> matrix, std::size_t n, const tensor::CpuLinalgPlan& eigen_plan) {
+          return tensor::cpu_symmetric_eigen(std::move(matrix), n, eigen_plan);
+        });
+    const auto pullback = [&](double skew) {
+      const std::array<double, 2> top{};
+      const std::array<double, 4> bottom{0., skew / frame.v_cabs[0], 0., 0.}, zero{};
+      std::array<double, 1> grad{};
+      accumulate_cabs_frame_gradient(frame, diagonal, derivative, 1, 2, top, top, bottom, zero,
+                                     grad, plan, cabs_gemm_hilo_cpu);
+      return grad[0];
+    };
+    constexpr double skew = 9.0e-10;
+    const double expected = skew * (frame.v_cabs[3] / frame.v_cabs[0]) * dx / (lb - la);
+    require_near(pullback(skew), expected, 1.e-18, "small separated CABS rotation");
+    require_near(pullback(2 * skew), 2 * pullback(skew), 1.e-18, "linear CABS pullback");
+  }
+
+  // At fixed rank a rotation of the retained vectors cannot change a scalar
+  // subspace objective. A roundoff-size antisymmetric residue divided by the
+  // small resolved gap would otherwise produce a finite force.
+  {
+    const std::array<double, 9> s{1., 0., 0., 0., 1., 0., 0., 0., 1. + 4.e-12};
+    const std::array<double, 9> ds{0., 0., 0., 0., 0., 1., 0., 1., 0.};
+    const auto frame = build_accurate_cabs_projector(
+        s, 1, 2, 1.e-8, plan, cabs_gemm_hilo_cpu,
+        [](std::vector<double> matrix, std::size_t n, const tensor::CpuLinalgPlan& eigen_plan) {
+          return tensor::cpu_symmetric_eigen(std::move(matrix), n, eigen_plan);
+        });
+    require(!generativeqc::f12::detail::needs_cabs_vector_rotation(
+                CabsObjective::individual_vectors, 1., 1., 1., 0., 1.),
+            "legacy MO vector response must freeze an unresolved rotation");
+    const auto rotate = [&](double seed, CabsObjective objective) {
+      const std::array<double, 2> top{};
+      const std::array<double, 4> bottom{0., seed / frame.v_cabs[0], -seed / frame.v_cabs[3], 0.};
+      const std::array<double, 4> zero{};
+      std::array<double, 1> grad{};
+      accumulate_cabs_frame_gradient(frame, s, ds, 1, 2, top, top, bottom, zero, grad, plan,
+                                     cabs_gemm_hilo_cpu, nullptr, objective);
+      return grad[0];
+    };
+    require(std::abs(rotate(1.e-16, CabsObjective::individual_vectors)) > 1.e-5,
+            "the control must resolve individual CABS vectors");
+    require_near(rotate(1.e-16, CabsObjective::invariant_subspace), 0., 1.e-20,
+                 "retained CABS rotation must not amplify roundoff");
+    bool rejected = false;
+    try {
+      (void)rotate(1.e-7, CabsObjective::invariant_subspace);
+    } catch (const std::runtime_error&) {
+      rejected = true;
+    }
+    require(rejected, "a non-invariant CABS seed must be rejected");
+  }
+
+  constexpr double small_cutoff = 1.0e-8;
+  for (double side : {-1.0, 1.0}) {
+    const double low = small_cutoff + side * 1.0e-11;
+    const auto s = overlap({low, 0.75, 1.375});
+    const std::size_t rank = side < 0.0 ? 2 : 3;
+    for (double step : {-1.0e-7, -5.0e-8, 0.0, 5.0e-8, 1.0e-7}) {
+      const auto frame = build(displaced(s, discarded_mix, step), small_cutoff);
+      require(frame.kept_cabs.size() == rank, "CABS rank changed near the small cutoff");
+      require_near(frame.cabs_eig.values.front(), low, 2.0e-14, "near-cutoff CABS eigenvalue");
+    }
+  }
+  std::cout << "[PASS] #3531 rank-truncated CABS frame and overlap cotangent\n";
 }
 
 // Test 4: Resident MINRES unit contract + CPU/CUDA ΔCV & ΔSR parity, warm-start, & Richardson FD.
@@ -753,6 +1131,10 @@ int main() {
     test_ecp_strided_workers_and_determinism();
     test_host_budget_tiling_and_capacity_error();
     test_ozaki_cabs_overlap_condition_gating();
+    test_fock_coefficient_adjoint();
+    test_compensated_charge_adjoint();
+    test_resolved_orbital_rotation();
+    test_rank_truncated_cabs_response();
     test_minres_and_delta_cv_sr();
     std::cout << "All #3531 CUDA ΔSR/ΔCV, tiling, Ozaki-4, and ECP runtime tests passed!\n";
     return 0;

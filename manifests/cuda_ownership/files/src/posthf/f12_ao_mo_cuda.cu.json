@@ -1,0 +1,7 @@
+{
+  "path": "src/posthf/f12_ao_mo_cuda.cu",
+  "role": "runtime",
+  "subsystem": "runtime",
+  "reason": "Bounded cuBLAS strided-batched GEMM staging, layout-transpose helpers, and 106-bit IEEE-754 double-double compensated whitening/GEMM primitives for F12 three-center AO<->MO and ill-conditioned inverse-Cholesky RI metrics.",
+  "regions": []
+}

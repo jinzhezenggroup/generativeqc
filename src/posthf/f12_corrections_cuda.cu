@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iomanip>
 #include <limits>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -14,8 +16,10 @@
 #include "core/finite_reductions.hpp"
 #include "generativeqc/generativeqc.hpp"
 #include "integrals/density_fitting_metric.hpp"
+#include "integrals/df_f12_cuda.hpp"
 #include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
+#include "posthf/f12_ao_mo_cuda.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_corrections_cuda_kernels.hpp"
 #include "posthf/f12_linear_solver_utils.hpp"
@@ -25,6 +29,7 @@
 #include "runtime/cuda_device_scope.hpp"
 #include "runtime/cuda_stack_lease.hpp"
 #include "solver/dense_linear.hpp"
+#include "tensor/cpu_gemm_compensated.hpp"
 #include "tensor/cuda_contraction.cuh"
 #include "tensor/cuda_dense_operations.hpp"
 
@@ -132,6 +137,18 @@ CorrDeviceBuffer<double> upload_host_vec(std::span<const double> host, cudaStrea
   return dev;
 }
 
+CorrDeviceBuffer<double> upload_host_vec_sync(std::span<const double> host, cudaStream_t stream) {
+  CorrDeviceBuffer<double> dev(host.size());
+  if (!host.empty()) {
+    UnwindStreamDrainGuard drain(stream);
+    check_cuda_corr(cudaMemcpyAsync(dev.data(), host.data(), host.size() * sizeof(double),
+                                    cudaMemcpyHostToDevice, stream),
+                    "cudaMemcpyAsync H2D");
+    check_cuda_corr(cudaStreamSynchronize(stream), "cudaStreamSynchronize H2D");
+  }
+  return dev;
+}
+
 void copy_h2d(double* dst, std::span<const double> src, cudaStream_t stream) {
   if (!src.empty()) {
     check_cuda_corr(cudaMemcpyAsync(dst, src.data(), src.size() * sizeof(double),
@@ -213,6 +230,176 @@ void gpu_diag_scale(const tensor::CudaDenseOperations& ops, std::size_t dim, con
                     "CudaDenseOperations::product_strided (diag)");
 }
 
+// Regularized Pulay DIIS solver: applies 1e-13 diagonal Tikhonov stabilization to prevent
+// near-singular Gram blowup near convergence (comm ~ 1e-10) and enforces ||w||_1 <= 20 by
+// dropping oldest history vectors until the extrapolated weights are well-conditioned.
+template <typename DropOldestFn>
+bool solve_regularized_diis_weights(const std::vector<std::vector<double>>& diis_e,
+                                    std::vector<double>& weights_out, DropOldestFn&& drop_oldest) {
+  while (diis_e.size() >= 2) {
+    const std::size_t m = diis_e.size();
+    const std::size_t dim = m + 1;
+    const std::size_t err_len = diis_e[0].size();
+    std::vector<double> bmat(dim * dim, 0.0), rhs(dim, 0.0);
+    double max_diag = 0.0;
+    for (std::size_t i = 0; i < m; ++i) {
+      for (std::size_t j = i; j < m; ++j) {
+        double dot = 0.0;
+        for (std::size_t k = 0; k < err_len; ++k) dot += diis_e[i][k] * diis_e[j][k];
+        bmat[i * dim + j] = dot;
+        bmat[j * dim + i] = dot;
+      }
+      (void)core::update_finite_max_abs(max_diag, bmat[i * dim + i]);
+    }
+    const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
+    for (std::size_t i = 0; i < m; ++i) {
+      for (std::size_t j = 0; j < m; ++j) bmat[i * dim + j] *= inv_scale;
+      bmat[i * dim + i] += 1.0e-13;
+      bmat[i * dim + m] = -1.0;
+      bmat[m * dim + i] = -1.0;
+    }
+    rhs[m] = -1.0;
+    if (solver::solve_dense_linear_in_place(bmat, rhs, dim)) {
+      double l1_w = 0.0;
+      bool all_finite = true;
+      for (std::size_t i = 0; i < m; ++i) {
+        if (!std::isfinite(rhs[i])) {
+          all_finite = false;
+          break;
+        }
+        l1_w += std::abs(rhs[i]);
+      }
+      if (all_finite && l1_w <= 20.0) {
+        weights_out.assign(rhs.begin(), rhs.begin() + static_cast<std::ptrdiff_t>(m));
+        return true;
+      }
+    }
+    drop_oldest();
+  }
+  return false;
+}
+
+// Compute Pulay's fixed-basis orthonormal commutator S^{-1/2}(F D S - S D F)S^{-1/2} via the
+// algebraically identical MO orbital gradient F_ov = C_occ^T F C_vir mapped back through
+// V = S^{1/2} C (which has ||S^{1/2}|| = O(1), completely avoiding O(cond(S)) rounding
+// amplification of AO-basis (FDS - SDF) on diffuse/X2C bases like PH3).
+std::vector<double> build_orthonormal_commutator_mo(const std::vector<double>& fock,
+                                                    const std::vector<double>& c_mo,
+                                                    const std::vector<double>& sym_sqrt,
+                                                    std::size_t nbf, std::size_t n_mo,
+                                                    std::size_t n_occ_s,
+                                                    const tensor::CpuLinalgPlan& plan) {
+  std::vector<double> err(nbf * nbf, 0.0);
+  if (n_occ_s == 0 || n_occ_s >= n_mo) return err;
+  const std::size_t n_vir = n_mo - n_occ_s;
+  std::vector<double> c_occ(nbf * n_occ_s, 0.0), c_vir(nbf * n_vir, 0.0);
+  for (std::size_t mu = 0; mu < nbf; ++mu) {
+    for (std::size_t i = 0; i < n_occ_s; ++i) c_occ[mu * n_occ_s + i] = c_mo[mu * n_mo + i];
+    for (std::size_t a = 0; a < n_vir; ++a) c_vir[mu * n_vir + a] = c_mo[mu * n_mo + n_occ_s + a];
+  }
+  std::vector<double> f_cocc(nbf * n_occ_s, 0.0), f_ov(n_occ_s * n_vir, 0.0);
+  // Multiply F * C_occ first (|eps_occ| << |eps_vir_max|, avoiding ~15,000 Ha X2C tight-virtual
+  // cancellation in F * C_vir) and accumulate in 106-bit double-double precision.
+  tensor::cpu_gemm_compensated(false, false, nbf, n_occ_s, nbf, 1.0, fock.data(), nbf, c_occ.data(),
+                               n_occ_s, 0.0, f_cocc.data(), n_occ_s);
+  tensor::cpu_gemm_compensated(true, false, n_occ_s, n_vir, nbf, 1.0, f_cocc.data(), n_occ_s,
+                               c_vir.data(), n_vir, 0.0, f_ov.data(), n_vir);
+  std::vector<double> v_occ(nbf * n_occ_s, 0.0), v_vir(nbf * n_vir, 0.0);
+  tensor::cpu_gemm('N', 'N', nbf, n_occ_s, nbf, sym_sqrt.data(), c_occ.data(), v_occ.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('N', 'N', nbf, n_vir, nbf, sym_sqrt.data(), c_vir.data(), v_vir.data(), 1.0, 0.0,
+                   plan);
+  std::vector<double> v_occ_fov(nbf * n_vir, 0.0), asym(nbf * nbf, 0.0);
+  tensor::cpu_gemm('N', 'N', nbf, n_vir, n_occ_s, v_occ.data(), f_ov.data(), v_occ_fov.data(), 1.0,
+                   0.0, plan);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, n_vir, v_occ_fov.data(), v_vir.data(), asym.data(), 1.0, 0.0,
+                   plan);
+  for (std::size_t i = 0; i < nbf; ++i) {
+    for (std::size_t j = 0; j < nbf; ++j) {
+      err[i * nbf + j] = asym[j * nbf + i] - asym[i * nbf + j];
+    }
+  }
+  return err;
+}
+
+std::string format_scf_nonconv_msg(const char* prefix, std::size_t iter, double de, double comm,
+                                   double max_d_diff) {
+  std::ostringstream oss;
+  oss << prefix << " (iter=" << iter << ", de=" << std::scientific << std::setprecision(3) << de
+      << ", comm=" << comm << ", max_d_diff=" << max_d_diff << ")";
+  return oss.str();
+}
+
+// Diagonalize AO Fock matrix in the canonical orthogonalized basis with 106-bit projection and
+// one 106-bit Rayleigh-Schrodinger occupied-virtual subspace polish step. On stiff X2C bases
+// (e.g. PH3 x2c-TZVPall-s where tight virtuals reach +15,000 Ha), LAPACK dsyevd leaves a
+// ~1.6e-10 Householder backward residual in C_occ^T F C_vir; one O(theta) = O(1e-14) polish step
+// eliminates it down to ~1e-15 while preserving C^T S C = I to O(theta^2) ~ 1e-28.
+void diag_fock_polished_host(const std::vector<double>& f, const std::vector<double>& ortho,
+                             std::size_t nbf, std::size_t n_mo, std::size_t n_occ_s,
+                             std::vector<double>& c, std::vector<double>& eps,
+                             const tensor::CpuLinalgPlan& plan) {
+  std::vector<double> tmp(nbf * n_mo, 0.0), fo(n_mo * n_mo, 0.0);
+  tensor::cpu_gemm_compensated(false, false, nbf, n_mo, nbf, 1.0, f.data(), nbf, ortho.data(), n_mo,
+                               0.0, tmp.data(), n_mo);
+  tensor::cpu_gemm_compensated(true, false, n_mo, n_mo, nbf, 1.0, ortho.data(), n_mo, tmp.data(),
+                               n_mo, 0.0, fo.data(), n_mo);
+  for (std::size_t i = 0; i < n_mo; ++i) {
+    for (std::size_t j = i + 1; j < n_mo; ++j) {
+      const double sym = 0.5 * (fo[i * n_mo + j] + fo[j * n_mo + i]);
+      fo[i * n_mo + j] = sym;
+      fo[j * n_mo + i] = sym;
+    }
+  }
+  const auto eig = tensor::cpu_symmetric_eigen(std::move(fo), n_mo, plan);
+  eps = eig.values;
+  c.assign(nbf * n_mo, 0.0);
+  tensor::cpu_gemm_compensated(false, false, nbf, n_mo, n_mo, 1.0, ortho.data(), n_mo,
+                               eig.vectors.data(), n_mo, 0.0, c.data(), n_mo);
+
+  if (n_occ_s > 0 && n_occ_s < n_mo) {
+    const std::size_t n_vir = n_mo - n_occ_s;
+    std::vector<double> c_occ(nbf * n_occ_s, 0.0), c_vir(nbf * n_vir, 0.0);
+    for (std::size_t mu = 0; mu < nbf; ++mu) {
+      for (std::size_t i = 0; i < n_occ_s; ++i) c_occ[mu * n_occ_s + i] = c[mu * n_mo + i];
+      for (std::size_t a = 0; a < n_vir; ++a) c_vir[mu * n_vir + a] = c[mu * n_mo + n_occ_s + a];
+    }
+    std::vector<double> f_cocc(nbf * n_occ_s, 0.0), r_ov(n_occ_s * n_vir, 0.0);
+    tensor::cpu_gemm_compensated(false, false, nbf, n_occ_s, nbf, 1.0, f.data(), nbf, c_occ.data(),
+                                 n_occ_s, 0.0, f_cocc.data(), n_occ_s);
+    tensor::cpu_gemm_compensated(true, false, n_occ_s, n_vir, nbf, 1.0, f_cocc.data(), n_occ_s,
+                                 c_vir.data(), n_vir, 0.0, r_ov.data(), n_vir);
+    double max_r = 0.0;
+    const bool r_finite = core::finite_max_abs(r_ov, max_r);
+    if (r_finite && max_r > 1.0e-12 && max_r < 1.0e-4) {
+      std::vector<double> theta(n_occ_s * n_vir, 0.0);
+      double max_theta = 0.0;
+      bool theta_finite = true;
+      for (std::size_t i = 0; i < n_occ_s; ++i) {
+        for (std::size_t a = 0; a < n_vir; ++a) {
+          const double gap = eps[n_occ_s + a] - eps[i];
+          if (gap > 1.0e-4) {
+            const double t = -r_ov[i * n_vir + a] / gap;
+            theta[i * n_vir + a] = t;
+            theta_finite &= core::update_finite_max_abs(max_theta, t);
+          }
+        }
+      }
+      if (theta_finite && max_theta > 0.0 && max_theta < 1.0e-6) {
+        std::vector<double> dc_occ(nbf * n_occ_s, 0.0), dc_vir(nbf * n_vir, 0.0);
+        tensor::cpu_gemm_compensated(false, true, nbf, n_occ_s, n_vir, 1.0, c_vir.data(), n_vir,
+                                     theta.data(), n_vir, 0.0, dc_occ.data(), n_occ_s);
+        tensor::cpu_gemm_compensated(false, false, nbf, n_vir, n_occ_s, -1.0, c_occ.data(), n_occ_s,
+                                     theta.data(), n_vir, 0.0, dc_vir.data(), n_vir);
+        for (std::size_t mu = 0; mu < nbf; ++mu) {
+          for (std::size_t i = 0; i < n_occ_s; ++i) c[mu * n_mo + i] += dc_occ[mu * n_occ_s + i];
+          for (std::size_t a = 0; a < n_vir; ++a)
+            c[mu * n_mo + n_occ_s + a] += dc_vir[mu * n_vir + a];
+        }
+      }
+    }
+  }
+}
 integrals::DensityFittingMetricFactor build_metric_spectral_gpu(const std::vector<double>& metric,
                                                                 std::size_t naux,
                                                                 double rel_threshold,
@@ -234,6 +421,41 @@ integrals::DensityFittingMetricFactor build_metric_spectral_gpu(const std::vecto
   return integrals::factor_density_fitting_metric(metric, naux, rel_threshold);
 }
 
+CorrDeviceBuffer<double> build_whitened_b_ao_gpu(
+    int device_id, const tensor::CudaDenseOperations& ops, cudaStream_t stream,
+    const integrals::DensityFittingIntegralData& df,
+    const integrals::DensityFittingMetricFactor& j_spec, std::size_t nbf) {
+  const std::size_t naux = df.naux;
+  const std::size_t nbf_sq = nbf * nbf;
+  if (j_spec.used_inverse_cholesky && naux > 0 && nbf_sq > 0) {
+    std::vector<double> b_ao_host(naux * nbf_sq, 0.0);
+    whiten_triangular_dd_cuda(device_id, naux, nbf_sq, j_spec.inverse_square_root.data(),
+                              df.three_center.data(), /*trans_rhs=*/true,
+                              /*upper_transpose=*/false, b_ao_host.data());
+    return upload_host_vec_sync(b_ao_host, stream);
+  }
+  if (std::isfinite(j_spec.condition_number) && j_spec.condition_number > 1.0e7 && naux > 0 &&
+      nbf_sq > 0) {
+    std::vector<double> b_ao_host(naux * nbf_sq, 0.0);
+    dd_gemm_cuda(device_id, false, true, naux, nbf_sq, naux, 1.0, j_spec.inverse_square_root.data(),
+                 naux, df.three_center.data(), naux, 0.0, b_ao_host.data(), nbf_sq);
+    return upload_host_vec_sync(b_ao_host, stream);
+  }
+  // Declare device buffers before the unwind guard so exception unwinding
+  // drains the stream before any async-referenced buffer is freed.
+  CorrDeviceBuffer<double> d_jinv;
+  CorrDeviceBuffer<double> d_raw_a;
+  CorrDeviceBuffer<double> d_b_ao;
+  UnwindStreamDrainGuard drain(stream);
+  d_jinv = upload_host_vec(j_spec.inverse_square_root, stream);
+  d_raw_a = upload_host_vec(df.three_center, stream);
+  d_b_ao = CorrDeviceBuffer<double>(naux * nbf_sq);
+  gpu_rm_gemm(ops, false, true, naux, nbf_sq, naux, 1.0, d_jinv.data(), d_raw_a.data(), 0.0,
+              d_b_ao.data());
+  check_cuda_corr(cudaStreamSynchronize(stream), "build_whitened_b_ao_gpu sync");
+  return d_b_ao;
+}
+
 void accumulate_df_b_derivative_gpu(const core::System& obs_system,
                                     const core::System& df_aux_system,
                                     const std::vector<double>& y_b,
@@ -245,14 +467,27 @@ void accumulate_df_b_derivative_gpu(const core::System& obs_system,
   const std::size_t naux = j_spec.dimension;
   const std::size_t nbf_sq = nbf * nbf;
 
+  int cur_dev = 0;
+  const bool have_dev = (cudaGetDevice(&cur_dev) == cudaSuccess);
+
   // bar_A[Q, mu, nu] = (W^T Y_B)[Q, mu, nu] (W = L^{-1} is lower-triangular on Cholesky retry).
   std::vector<double> bar_a(naux * nbf_sq, 0.0);
-  tensor::cpu_gemm(j_spec.used_inverse_cholesky ? 'T' : 'N', 'N', naux, nbf_sq, naux,
-                   j_spec.inverse_square_root.data(), y_b.data(), bar_a.data(), 1.0, 0.0, plan);
+  if (j_spec.used_inverse_cholesky && have_dev && naux > 0 && nbf_sq > 0) {
+    whiten_triangular_dd_cuda(cur_dev, naux, nbf_sq, j_spec.inverse_square_root.data(), y_b.data(),
+                              /*trans_rhs=*/false, /*upper_transpose=*/true, bar_a.data());
+  } else {
+    tensor::cpu_gemm(j_spec.used_inverse_cholesky ? 'T' : 'N', 'N', naux, nbf_sq, naux,
+                     j_spec.inverse_square_root.data(), y_b.data(), bar_a.data(), 1.0, 0.0, plan);
+  }
 
   std::vector<double> bar_w(naux * naux, 0.0);
-  tensor::cpu_gemm('N', 'N', naux, naux, nbf_sq, y_b.data(), raw_a.data(), bar_w.data(), 1.0, 0.0,
-                   plan);
+  if (j_spec.used_inverse_cholesky && have_dev && naux > 0 && nbf_sq > 0) {
+    dd_gemm_cuda(cur_dev, false, false, naux, naux, nbf_sq, 1.0, y_b.data(), nbf_sq, raw_a.data(),
+                 naux, 0.0, bar_w.data(), naux);
+  } else {
+    tensor::cpu_gemm('N', 'N', naux, naux, nbf_sq, y_b.data(), raw_a.data(), bar_w.data(), 1.0, 0.0,
+                     plan);
+  }
   const auto bar_j =
       (j_spec.effective_rank == naux && j_spec.response_valid &&
        (j_spec.used_inverse_cholesky || !j_spec.eigenvalues.empty()))
@@ -268,8 +503,11 @@ void accumulate_df_b_derivative_gpu(const core::System& obs_system,
       bar_a_ao_aux[ij * naux + q] = src[ij];
     }
   }
-  const auto df_grad = integrals::contract_weighted_density_fitting_derivative(
-      obs_system, df_aux_system, bar_j, bar_a_ao_aux);
+  const bool use_gpu_df = have_dev && integrals::supports_df_i_cuda(obs_system, df_aux_system);
+  const auto df_grad = use_gpu_df ? integrals::contract_weighted_density_fitting_derivative_cuda(
+                                        cur_dev, obs_system, df_aux_system, bar_j, bar_a_ao_aux)
+                                  : integrals::contract_weighted_density_fitting_derivative(
+                                        obs_system, df_aux_system, bar_j, bar_a_ao_aux);
   for (std::size_t c = 0; c < grad.size(); ++c) {
     grad[c] += df_grad[c];
   }
@@ -469,16 +707,17 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
   }
   const auto s_eig = tensor::cpu_symmetric_eigen(std::move(s_sym), nbf, plan);
   std::vector<std::size_t> kept;
-  std::vector<double> scaled_s(nbf_sq, 0.0);
+  std::vector<double> scaled_s_pos(nbf_sq, 0.0);
   for (std::size_t k = 0; k < nbf; ++k) {
     if (s_eig.values[k] <= 1.0e-10) continue;
     kept.push_back(k);
-    const double w = 1.0 / std::sqrt(s_eig.values[k]);
-    for (std::size_t i = 0; i < nbf; ++i) scaled_s[i * nbf + k] = s_eig.vectors[i * nbf + k] * w;
+    const double wp = std::sqrt(s_eig.values[k]);
+    for (std::size_t i = 0; i < nbf; ++i)
+      scaled_s_pos[i * nbf + k] = s_eig.vectors[i * nbf + k] * wp;
   }
-  std::vector<double> sym_inv_sqrt(nbf_sq, 0.0);
-  tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, scaled_s.data(), s_eig.vectors.data(),
-                   sym_inv_sqrt.data(), 1.0, 0.0, plan);
+  std::vector<double> sym_sqrt(nbf_sq, 0.0);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, scaled_s_pos.data(), s_eig.vectors.data(),
+                   sym_sqrt.data(), 1.0, 0.0, plan);
   const std::size_t n_mo = kept.size();
   if (n_mo <= n_occ) {
     throw std::invalid_argument("insufficient virtual orbitals in CUDA DF-RHF reference");
@@ -497,22 +736,7 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
 
   auto diag_fock = [&](const std::vector<double>& f, std::vector<double>& c,
                        std::vector<double>& eps) {
-    std::vector<double> tmp(nbf * n_mo, 0.0), fo(n_mo * n_mo, 0.0);
-    tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, f.data(), ortho.data(), tmp.data(), 1.0, 0.0, plan);
-    tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ortho.data(), tmp.data(), fo.data(), 1.0, 0.0,
-                     plan);
-    for (std::size_t i = 0; i < n_mo; ++i) {
-      for (std::size_t j = i + 1; j < n_mo; ++j) {
-        const double sym = 0.5 * (fo[i * n_mo + j] + fo[j * n_mo + i]);
-        fo[i * n_mo + j] = sym;
-        fo[j * n_mo + i] = sym;
-      }
-    }
-    const auto eig = tensor::cpu_symmetric_eigen(std::move(fo), n_mo, plan);
-    eps = eig.values;
-    c.assign(nbf * n_mo, 0.0);
-    tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ortho.data(), eig.vectors.data(), c.data(), 1.0,
-                     0.0, plan);
+    diag_fock_polished_host(f, ortho, nbf, n_mo, n_occ, c, eps, plan);
   };
   auto build_d = [&](const std::vector<double>& c, std::vector<double>& c_occ,
                      std::vector<double>& d) {
@@ -579,114 +803,146 @@ GpuDfRhfState solve_closed_shell_df_rhf_cuda(
   CorrDeviceBuffer<double> d_b_mo(naux * n_mo * n_mo);
 
   for (std::size_t stab_attempt = 0;; ++stab_attempt) {
-    std::vector<std::vector<double>> diis_f, diis_e;
-    double prev_e = std::numeric_limits<double>::quiet_NaN();
+    const std::vector<double> d_start_save = d_hf;
+    const std::vector<double> cocc_start_save = c_occ;
+    const std::vector<double> cmo_start_save = c_mo;
+    const std::vector<double> eps_start_save = eps;
     bool converged = false;
+    // Retry schedule: 0.0 = pure regularized DIIS, 0.3 / 0.8 = shifted-DIIS (virtual level
+    // shift with Pulay DIIS active, released once comm < 5e-3), -1.0 = 12-iter 0.5-damping
+    // warmup followed by pure regularized DIIS.
+    constexpr double kRetryShifts[] = {0.0, 0.3, 0.8, -1.0};
+    double last_de = 0.0, last_comm = 0.0, last_d_diff = -1.0;
+    std::size_t last_iter = 0;
 
-    for (std::size_t iter = 1; iter <= options.scf_max_iterations; ++iter) {
-      copy_h2d(d_dens.data(), d_hf, stream);
-      copy_h2d(d_cocc.data(), c_occ, stream);
-      // J = B^T (2 * B * D) on GPU.
-      gpu_rm_gemv(handle, false, naux, nbf_sq, 2.0, d_b_ao.data(), d_dens.data(), 0.0,
-                  d_aux_q.data());
-      gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0,
-                  d_jmat.data());
-      // K = sum_p (C_occ^T B_p)^T (C_occ^T B_p) in ONE batched GEMM + ONE tall-skinny GEMM!
-      gpu_rm_gemm_batched(handle, true, false, n_occ, nbf, nbf, 1.0, d_cocc.data(), 0,
-                          d_b_ao.data(), sq_stride, 0.0, d_half_k.data(), occ_stride, naux);
-      gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ, 1.0, d_half_k.data(),
-                  d_half_k.data(), 0.0, d_kmat.data());
-      copy_d2h_sync(j_host, d_jmat.data(), stream);
-      copy_d2h_sync(k_host, d_kmat.data(), stream);
-
-      double elec = 0.0;
-      for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
-        fock[idx] = hcore[idx] + j_host[idx] - k_host[idx];
-        elec += d_hf[idx] * (hcore[idx] + fock[idx]);
+    for (double init_shift : kRetryShifts) {
+      if (init_shift != 0.0) {
+        d_hf = d_start_save;
+        c_occ = cocc_start_save;
+        c_mo = cmo_start_save;
+        eps = eps_start_save;
       }
-      const double energy = nuclear_repulsion + elec;
+      double cur_shift = (init_shift > 0.0) ? init_shift : 0.0;
+      const bool use_damp_warmup = (init_shift < 0.0);
+      const std::size_t max_iters = (init_shift == 0.0)
+                                        ? options.scf_max_iterations
+                                        : std::max<std::size_t>(options.scf_max_iterations, 256);
+      std::vector<std::vector<double>> diis_f, diis_e;
+      std::vector<double> prev_fock;
+      double prev_e = std::numeric_limits<double>::quiet_NaN();
 
-      // Orthonormal commutator error S^{-1/2} (F D S - S D F) S^{-1/2}.
-      std::vector<double> fd(nbf_sq, 0.0), fds(nbf_sq, 0.0), cm(nbf_sq, 0.0), t1(nbf_sq, 0.0),
-          err(nbf_sq, 0.0);
-      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fock.data(), d_hf.data(), fd.data(), 1.0, 0.0,
-                       plan);
-      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fd.data(), overlap.data(), fds.data(), 1.0, 0.0,
-                       plan);
-      for (std::size_t i = 0; i < nbf; ++i) {
-        for (std::size_t j = 0; j < nbf; ++j) cm[i * nbf + j] = fds[i * nbf + j] - fds[j * nbf + i];
-      }
-      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, cm.data(), sym_inv_sqrt.data(), t1.data(), 1.0, 0.0,
-                       plan);
-      tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, sym_inv_sqrt.data(), t1.data(), err.data(), 1.0,
-                       0.0, plan);
-      double comm = 0.0;
-      (void)core::finite_max_abs(err, comm);
-      const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
-      prev_e = energy;
+      for (std::size_t iter = 1; iter <= max_iters; ++iter) {
+        copy_h2d(d_dens.data(), d_hf, stream);
+        copy_h2d(d_cocc.data(), c_occ, stream);
+        // J = B^T (2 * B * D) on GPU.
+        gpu_rm_gemv(handle, false, naux, nbf_sq, 2.0, d_b_ao.data(), d_dens.data(), 0.0,
+                    d_aux_q.data());
+        gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0,
+                    d_jmat.data());
+        // K = sum_p (C_occ^T B_p)^T (C_occ^T B_p) in ONE batched GEMM + ONE tall-skinny GEMM!
+        gpu_rm_gemm_batched(handle, true, false, n_occ, nbf, nbf, 1.0, d_cocc.data(), 0,
+                            d_b_ao.data(), sq_stride, 0.0, d_half_k.data(), occ_stride, naux);
+        gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ, 1.0, d_half_k.data(),
+                    d_half_k.data(), 0.0, d_kmat.data());
+        copy_d2h_sync(j_host, d_jmat.data(), stream);
+        copy_d2h_sync(k_host, d_kmat.data(), stream);
 
-      if (iter > 1 && de < options.scf_energy_tolerance &&
-          comm < options.scf_commutator_tolerance) {
-        std::vector<double> c_cand, eps_cand, c_occ_cand, d_cand;
-        diag_fock(fock, c_cand, eps_cand);
-        build_d(c_cand, c_occ_cand, d_cand);
-        double max_d_diff = 0.0;
+        long double elec = 0.0L;
         for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
-          (void)core::update_finite_max_abs(max_d_diff, d_cand[idx] - d_hf[idx]);
+          fock[idx] = hcore[idx] + j_host[idx] - k_host[idx];
+          elec += static_cast<long double>(d_hf[idx]) *
+                  (static_cast<long double>(hcore[idx]) + static_cast<long double>(fock[idx]));
         }
-        const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
-        if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
-          c_mo = std::move(c_cand);
-          eps = std::move(eps_cand);
-          c_occ = std::move(c_occ_cand);
-          d_hf = std::move(d_cand);
-          scf_iters += iter;
-          final_energy = energy;
-          converged = true;
-          break;
-        }
-      }
+        const double energy =
+            static_cast<double>(static_cast<long double>(nuclear_repulsion) + elec);
 
-      if (diis_f.size() == kMaxDiis) {
-        diis_f.erase(diis_f.begin());
-        diis_e.erase(diis_e.begin());
-      }
-      diis_f.push_back(fock);
-      diis_e.push_back(std::move(err));
-      std::vector<double> f_use = fock;
-      if (diis_f.size() >= 2) {
-        const std::size_t m = diis_f.size();
-        const std::size_t dim = m + 1;
-        std::vector<double> bmat(dim * dim, 0.0), rhs(dim, 0.0);
-        double max_diag = 0.0;
-        for (std::size_t i = 0; i < m; ++i) {
-          for (std::size_t j = i; j < m; ++j) {
-            double dot = 0.0;
-            for (std::size_t k = 0; k < nbf_sq; ++k) dot += diis_e[i][k] * diis_e[j][k];
-            bmat[i * dim + j] = dot;
-            bmat[j * dim + i] = dot;
+        // Orthonormal commutator error S^{-1/2} (F D S - S D F) S^{-1/2} via MO orbital gradient.
+        std::vector<double> err =
+            build_orthonormal_commutator_mo(fock, c_mo, sym_sqrt, nbf, n_mo, n_occ, plan);
+        double comm = 0.0;
+        const bool comm_finite = core::finite_max_abs(err, comm);
+        if (!comm_finite) comm = std::numeric_limits<double>::infinity();
+        const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
+        prev_e = energy;
+        last_iter = iter;
+        last_de = de;
+        last_comm = comm;
+
+        if (cur_shift > 0.0 && comm < 5.0e-3) {
+          // Smoothly release virtual level-shift and polish with pure unshifted DIIS.
+          cur_shift = 0.0;
+          diis_f.clear();
+          diis_e.clear();
+        }
+
+        if (iter > 1 && cur_shift == 0.0 && de < options.scf_energy_tolerance &&
+            comm < options.scf_commutator_tolerance) {
+          std::vector<double> c_cand, eps_cand, c_occ_cand, d_cand;
+          diag_fock(fock, c_cand, eps_cand);
+          build_d(c_cand, c_occ_cand, d_cand);
+          double max_d_diff = 0.0;
+          bool d_diff_finite = true;
+          for (std::size_t idx = 0; idx < nbf_sq; ++idx) {
+            d_diff_finite &= core::update_finite_max_abs(max_d_diff, d_cand[idx] - d_hf[idx]);
           }
-          (void)core::update_finite_max_abs(max_diag, bmat[i * dim + i]);
-        }
-        const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
-        for (std::size_t i = 0; i < m; ++i) {
-          for (std::size_t j = 0; j < m; ++j) bmat[i * dim + j] *= inv_scale;
-          bmat[i * dim + m] = -1.0;
-          bmat[m * dim + i] = -1.0;
-        }
-        rhs[m] = -1.0;
-        if (solver::solve_dense_linear_in_place(bmat, rhs, dim)) {
-          std::fill(f_use.begin(), f_use.end(), 0.0);
-          for (std::size_t i = 0; i < m; ++i) {
-            for (std::size_t k = 0; k < nbf_sq; ++k) f_use[k] += rhs[i] * diis_f[i][k];
+          if (!d_diff_finite) max_d_diff = std::numeric_limits<double>::infinity();
+          last_d_diff = max_d_diff;
+          const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
+          if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
+            c_mo = std::move(c_cand);
+            eps = std::move(eps_cand);
+            c_occ = std::move(c_occ_cand);
+            d_hf = std::move(d_cand);
+            scf_iters += iter;
+            final_energy = energy;
+            converged = true;
+            break;
           }
         }
+
+        std::vector<double> f_use = fock;
+        if (use_damp_warmup && iter <= 12) {
+          if (!prev_fock.empty()) {
+            for (std::size_t k = 0; k < nbf_sq; ++k) f_use[k] = 0.5 * fock[k] + 0.5 * prev_fock[k];
+          }
+          prev_fock = f_use;
+        } else {
+          if (diis_f.size() == kMaxDiis) {
+            diis_f.erase(diis_f.begin());
+            diis_e.erase(diis_e.begin());
+          }
+          diis_f.push_back(fock);
+          diis_e.push_back(std::move(err));
+          std::vector<double> w_diis;
+          if (solve_regularized_diis_weights(diis_e, w_diis, [&]() {
+                diis_f.erase(diis_f.begin());
+                diis_e.erase(diis_e.begin());
+              })) {
+            std::fill(f_use.begin(), f_use.end(), 0.0);
+            for (std::size_t i = 0; i < w_diis.size(); ++i) {
+              for (std::size_t k = 0; k < nbf_sq; ++k) f_use[k] += w_diis[i] * diis_f[i][k];
+            }
+          }
+          if (cur_shift > 0.0) {
+            // Shifted-DIIS: apply virtual level-shift to extrapolated Fock matrix.
+            std::vector<double> sd(nbf_sq, 0.0), sds(nbf_sq, 0.0);
+            tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, overlap.data(), d_hf.data(), sd.data(), 1.0,
+                             0.0, plan);
+            tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, sd.data(), overlap.data(), sds.data(), 1.0,
+                             0.0, plan);
+            for (std::size_t k = 0; k < nbf_sq; ++k) {
+              f_use[k] += cur_shift * (overlap[k] - sds[k]);
+            }
+          }
+        }
+        diag_fock(f_use, c_mo, eps);
+        build_d(c_mo, c_occ, d_hf);
       }
-      diag_fock(f_use, c_mo, eps);
-      build_d(c_mo, c_occ, d_hf);
+      if (converged) break;
     }
     if (!converged) {
-      throw std::runtime_error("closed-shell CUDA DF-RHF failed to converge");
+      throw std::runtime_error(format_scf_nonconv_msg("closed-shell CUDA DF-RHF failed to converge",
+                                                      last_iter, last_de, last_comm, last_d_diff));
     }
 
     // Batched MO transform B_mo[p] = C_mo^T B_ao[p] C_mo on GPU!
@@ -1330,16 +1586,17 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
   }
   const auto s_eig = tensor::cpu_symmetric_eigen(std::move(s_sym), nbf, plan);
   std::vector<std::size_t> kept;
-  std::vector<double> scaled_s(nbf_sq, 0.0);
+  std::vector<double> scaled_s_pos(nbf_sq, 0.0);
   for (std::size_t k = 0; k < nbf; ++k) {
     if (s_eig.values[k] <= 1.0e-10) continue;
     kept.push_back(k);
-    const double w = 1.0 / std::sqrt(s_eig.values[k]);
-    for (std::size_t i = 0; i < nbf; ++i) scaled_s[i * nbf + k] = s_eig.vectors[i * nbf + k] * w;
+    const double wp = std::sqrt(s_eig.values[k]);
+    for (std::size_t i = 0; i < nbf; ++i)
+      scaled_s_pos[i * nbf + k] = s_eig.vectors[i * nbf + k] * wp;
   }
-  std::vector<double> sym_inv_sqrt(nbf_sq, 0.0);
-  tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, scaled_s.data(), s_eig.vectors.data(),
-                   sym_inv_sqrt.data(), 1.0, 0.0, plan);
+  std::vector<double> sym_sqrt(nbf_sq, 0.0);
+  tensor::cpu_gemm('N', 'T', nbf, nbf, nbf, scaled_s_pos.data(), s_eig.vectors.data(),
+                   sym_sqrt.data(), 1.0, 0.0, plan);
   const std::size_t n_mo = kept.size();
   if (n_mo <= n_occ_a) {
     throw std::invalid_argument("insufficient virtual orbitals in CUDA DF-UHF reference");
@@ -1356,24 +1613,9 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
     }
   }
 
-  auto diag_fock = [&](const std::vector<double>& f, std::vector<double>& c,
+  auto diag_fock = [&](const std::vector<double>& f, std::size_t n_occ_s, std::vector<double>& c,
                        std::vector<double>& eps) {
-    std::vector<double> tmp(nbf * n_mo, 0.0), fo(n_mo * n_mo, 0.0);
-    tensor::cpu_gemm('N', 'N', nbf, n_mo, nbf, f.data(), ortho.data(), tmp.data(), 1.0, 0.0, plan);
-    tensor::cpu_gemm('T', 'N', n_mo, n_mo, nbf, ortho.data(), tmp.data(), fo.data(), 1.0, 0.0,
-                     plan);
-    for (std::size_t i = 0; i < n_mo; ++i) {
-      for (std::size_t j = i + 1; j < n_mo; ++j) {
-        const double sym = 0.5 * (fo[i * n_mo + j] + fo[j * n_mo + i]);
-        fo[i * n_mo + j] = sym;
-        fo[j * n_mo + i] = sym;
-      }
-    }
-    const auto eig = tensor::cpu_symmetric_eigen(std::move(fo), n_mo, plan);
-    eps = eig.values;
-    c.assign(nbf * n_mo, 0.0);
-    tensor::cpu_gemm('N', 'N', nbf, n_mo, n_mo, ortho.data(), eig.vectors.data(), c.data(), 1.0,
-                     0.0, plan);
+    diag_fock_polished_host(f, ortho, nbf, n_mo, n_occ_s, c, eps, plan);
   };
   auto build_d = [&](const std::vector<double>& c, std::size_t n_occ_s, std::vector<double>& c_occ,
                      std::vector<double>& d) {
@@ -1386,20 +1628,9 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
     tensor::cpu_gemm('N', 'T', nbf, nbf, n_occ_s, c_occ.data(), c_occ.data(), d.data(), 1.0, 0.0,
                      plan);
   };
-  auto build_comm = [&](const std::vector<double>& f, const std::vector<double>& d) {
-    std::vector<double> fd(nbf_sq, 0.0), fds(nbf_sq, 0.0), cm(nbf_sq, 0.0), t1(nbf_sq, 0.0),
-        err(nbf_sq, 0.0);
-    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, f.data(), d.data(), fd.data(), 1.0, 0.0, plan);
-    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, fd.data(), overlap.data(), fds.data(), 1.0, 0.0,
-                     plan);
-    for (std::size_t i = 0; i < nbf; ++i) {
-      for (std::size_t j = 0; j < nbf; ++j) cm[i * nbf + j] = fds[i * nbf + j] - fds[j * nbf + i];
-    }
-    tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, cm.data(), sym_inv_sqrt.data(), t1.data(), 1.0, 0.0,
-                     plan);
-    tensor::cpu_gemm('T', 'N', nbf, nbf, nbf, sym_inv_sqrt.data(), t1.data(), err.data(), 1.0, 0.0,
-                     plan);
-    return err;
+  auto build_comm = [&](const std::vector<double>& f, const std::vector<double>& c,
+                        std::size_t n_occ_s) {
+    return build_orthonormal_commutator_mo(f, c, sym_sqrt, nbf, n_mo, n_occ_s, plan);
   };
 
   std::vector<double> c_a, c_b, eps_a, eps_b, c_occ_a, c_occ_b, d_a, d_b;
@@ -1456,12 +1687,12 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
       fa[k] = hcore[k] + j_host[k] - ka_host[k];
       fb[k] = hcore[k] + j_host[k] - kb_host[k];
     }
-    diag_fock(fa, c_a, eps_a);
-    diag_fock(fb, c_b, eps_b);
+    diag_fock(fa, n_occ_a, c_a, eps_a);
+    diag_fock(fb, n_occ_b, c_b, eps_b);
     build_d(c_a, n_occ_a, c_occ_a, d_a);
     build_d(c_b, n_occ_b, c_occ_b, d_b);
   } else {
-    diag_fock(hcore, c_a, eps_a);
+    diag_fock(hcore, n_occ_a, c_a, eps_a);
     c_b = c_a;
     eps_b = eps_a;
     build_d(c_a, n_occ_a, c_occ_a, d_a);
@@ -1479,137 +1710,193 @@ GpuDfUhfState solve_open_shell_df_uhf_cuda(
   const long long occ_b_stride = static_cast<long long>(n_occ_b * nbf);
 
   for (std::size_t stab_attempt = 0;; ++stab_attempt) {
-    std::vector<std::vector<double>> diis_fa, diis_fb, diis_e;
-    double prev_e = std::numeric_limits<double>::quiet_NaN();
+    const std::vector<double> da_save = d_a, db_save = d_b;
+    const std::vector<double> coa_save = c_occ_a, cob_save = c_occ_b;
+    const std::vector<double> ca_save = c_a, cb_save = c_b;
+    const std::vector<double> ea_save = eps_a, eb_save = eps_b;
     bool converged = false;
+    constexpr double kRetryShifts[] = {0.0, 0.3, 0.8, -1.0};
+    double last_de = 0.0, last_comm = 0.0, last_d_diff = -1.0;
+    std::size_t last_iter = 0;
 
-    for (std::size_t iter = 1; iter <= options.scf_max_iterations; ++iter) {
-      for (std::size_t k = 0; k < nbf_sq; ++k) d_tot[k] = d_a[k] + d_b[k];
-      copy_h2d(d_dtot.data(), d_tot, stream);
-      gpu_rm_gemv(handle, false, naux, nbf_sq, 1.0, d_b_ao.data(), d_dtot.data(), 0.0,
-                  d_aux_q.data());
-      gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0,
-                  d_jmat.data());
-
-      if (n_occ_a > 0) {
-        copy_h2d(d_cocc_a.data(), c_occ_a, stream);
-        gpu_rm_gemm_batched(handle, true, false, n_occ_a, nbf, nbf, 1.0, d_cocc_a.data(), 0,
-                            d_b_ao.data(), sq_stride, 0.0, d_half_ka.data(), occ_a_stride, naux);
-        gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_a, 1.0, d_half_ka.data(),
-                    d_half_ka.data(), 0.0, d_ka.data());
-      } else {
-        check_cuda_corr(cudaMemsetAsync(d_ka.data(), 0, nbf_sq * sizeof(double), stream),
-                        "cudaMemsetAsync ka");
+    for (double init_shift : kRetryShifts) {
+      if (init_shift != 0.0) {
+        d_a = da_save;
+        d_b = db_save;
+        c_occ_a = coa_save;
+        c_occ_b = cob_save;
+        c_a = ca_save;
+        c_b = cb_save;
+        eps_a = ea_save;
+        eps_b = eb_save;
       }
-      if (n_occ_b > 0) {
-        copy_h2d(d_cocc_b.data(), c_occ_b, stream);
-        gpu_rm_gemm_batched(handle, true, false, n_occ_b, nbf, nbf, 1.0, d_cocc_b.data(), 0,
-                            d_b_ao.data(), sq_stride, 0.0, d_half_kb.data(), occ_b_stride, naux);
-        gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_b, 1.0, d_half_kb.data(),
-                    d_half_kb.data(), 0.0, d_kb.data());
-      } else {
-        check_cuda_corr(cudaMemsetAsync(d_kb.data(), 0, nbf_sq * sizeof(double), stream),
-                        "cudaMemsetAsync kb");
-      }
-      copy_d2h_sync(j_host, d_jmat.data(), stream);
-      copy_d2h_sync(ka_host, d_ka.data(), stream);
-      copy_d2h_sync(kb_host, d_kb.data(), stream);
+      double cur_shift = (init_shift > 0.0) ? init_shift : 0.0;
+      const bool use_damp_warmup = (init_shift < 0.0);
+      const std::size_t max_iters = (init_shift == 0.0)
+                                        ? options.scf_max_iterations
+                                        : std::max<std::size_t>(options.scf_max_iterations, 256);
+      std::vector<std::vector<double>> diis_fa, diis_fb, diis_e;
+      std::vector<double> prev_fa, prev_fb;
+      double prev_e = std::numeric_limits<double>::quiet_NaN();
 
-      double elec = 0.0;
-      for (std::size_t k = 0; k < nbf_sq; ++k) {
-        fa[k] = hcore[k] + j_host[k] - ka_host[k];
-        fb[k] = hcore[k] + j_host[k] - kb_host[k];
-        elec += 0.5 * (d_a[k] * (hcore[k] + fa[k]) + d_b[k] * (hcore[k] + fb[k]));
-      }
-      const double energy = nuclear_repulsion + elec;
+      for (std::size_t iter = 1; iter <= max_iters; ++iter) {
+        for (std::size_t k = 0; k < nbf_sq; ++k) d_tot[k] = d_a[k] + d_b[k];
+        copy_h2d(d_dtot.data(), d_tot, stream);
+        gpu_rm_gemv(handle, false, naux, nbf_sq, 1.0, d_b_ao.data(), d_dtot.data(), 0.0,
+                    d_aux_q.data());
+        gpu_rm_gemv(handle, true, naux, nbf_sq, 1.0, d_b_ao.data(), d_aux_q.data(), 0.0,
+                    d_jmat.data());
 
-      auto ea_vec = build_comm(fa, d_a);
-      auto eb_vec = build_comm(fb, d_b);
-      double comm = 0.0;
-      for (double v : ea_vec) (void)core::update_finite_max_abs(comm, v);
-      for (double v : eb_vec) (void)core::update_finite_max_abs(comm, v);
-      const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
-      prev_e = energy;
+        if (n_occ_a > 0) {
+          copy_h2d(d_cocc_a.data(), c_occ_a, stream);
+          gpu_rm_gemm_batched(handle, true, false, n_occ_a, nbf, nbf, 1.0, d_cocc_a.data(), 0,
+                              d_b_ao.data(), sq_stride, 0.0, d_half_ka.data(), occ_a_stride, naux);
+          gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_a, 1.0, d_half_ka.data(),
+                      d_half_ka.data(), 0.0, d_ka.data());
+        } else {
+          check_cuda_corr(cudaMemsetAsync(d_ka.data(), 0, nbf_sq * sizeof(double), stream),
+                          "cudaMemsetAsync ka");
+        }
+        if (n_occ_b > 0) {
+          copy_h2d(d_cocc_b.data(), c_occ_b, stream);
+          gpu_rm_gemm_batched(handle, true, false, n_occ_b, nbf, nbf, 1.0, d_cocc_b.data(), 0,
+                              d_b_ao.data(), sq_stride, 0.0, d_half_kb.data(), occ_b_stride, naux);
+          gpu_rm_gemm(handle, true, false, nbf, nbf, naux * n_occ_b, 1.0, d_half_kb.data(),
+                      d_half_kb.data(), 0.0, d_kb.data());
+        } else {
+          check_cuda_corr(cudaMemsetAsync(d_kb.data(), 0, nbf_sq * sizeof(double), stream),
+                          "cudaMemsetAsync kb");
+        }
+        copy_d2h_sync(j_host, d_jmat.data(), stream);
+        copy_d2h_sync(ka_host, d_ka.data(), stream);
+        copy_d2h_sync(kb_host, d_kb.data(), stream);
 
-      if (iter > 1 && de < options.scf_energy_tolerance &&
-          comm < options.scf_commutator_tolerance) {
-        std::vector<double> ca_c, cb_c, ea_c, eb_c, coa_c, cob_c, da_c, db_c;
-        diag_fock(fa, ca_c, ea_c);
-        diag_fock(fb, cb_c, eb_c);
-        build_d(ca_c, n_occ_a, coa_c, da_c);
-        build_d(cb_c, n_occ_b, cob_c, db_c);
-        double max_d_diff = 0.0;
+        long double elec = 0.0L;
         for (std::size_t k = 0; k < nbf_sq; ++k) {
-          (void)core::update_finite_max_abs(max_d_diff, da_c[k] - d_a[k]);
-          (void)core::update_finite_max_abs(max_d_diff, db_c[k] - d_b[k]);
+          fa[k] = hcore[k] + j_host[k] - ka_host[k];
+          fb[k] = hcore[k] + j_host[k] - kb_host[k];
+          elec +=
+              0.5L * (static_cast<long double>(d_a[k]) *
+                          (static_cast<long double>(hcore[k]) + static_cast<long double>(fa[k])) +
+                      static_cast<long double>(d_b[k]) *
+                          (static_cast<long double>(hcore[k]) + static_cast<long double>(fb[k])));
         }
-        const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
-        if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
-          c_a = std::move(ca_c);
-          c_b = std::move(cb_c);
-          eps_a = std::move(ea_c);
-          eps_b = std::move(eb_c);
-          d_a = std::move(da_c);
-          d_b = std::move(db_c);
-          scf_iters += iter;
-          final_energy = energy;
-          converged = true;
-          break;
-        }
-      }
+        const double energy =
+            static_cast<double>(static_cast<long double>(nuclear_repulsion) + elec);
 
-      std::vector<double> joint_e(2 * nbf_sq, 0.0);
-      std::copy(ea_vec.begin(), ea_vec.end(), joint_e.begin());
-      std::copy(eb_vec.begin(), eb_vec.end(),
-                joint_e.begin() + static_cast<std::ptrdiff_t>(nbf_sq));
-      if (diis_fa.size() == kMaxDiis) {
-        diis_fa.erase(diis_fa.begin());
-        diis_fb.erase(diis_fb.begin());
-        diis_e.erase(diis_e.begin());
-      }
-      diis_fa.push_back(fa);
-      diis_fb.push_back(fb);
-      diis_e.push_back(std::move(joint_e));
-      std::vector<double> fa_use = fa, fb_use = fb;
-      if (diis_fa.size() >= 2) {
-        const std::size_t m = diis_fa.size();
-        const std::size_t dim = m + 1;
-        std::vector<double> bmat(dim * dim, 0.0), rhs(dim, 0.0);
-        double max_diag = 0.0;
-        for (std::size_t i = 0; i < m; ++i) {
-          for (std::size_t j = i; j < m; ++j) {
-            double dot = 0.0;
-            for (std::size_t k = 0; k < 2 * nbf_sq; ++k) dot += diis_e[i][k] * diis_e[j][k];
-            bmat[i * dim + j] = dot;
-            bmat[j * dim + i] = dot;
+        auto ea_vec = build_comm(fa, c_a, n_occ_a);
+        auto eb_vec = build_comm(fb, c_b, n_occ_b);
+        double comm = 0.0;
+        bool comm_finite = true;
+        for (double v : ea_vec) comm_finite &= core::update_finite_max_abs(comm, v);
+        for (double v : eb_vec) comm_finite &= core::update_finite_max_abs(comm, v);
+        if (!comm_finite) comm = std::numeric_limits<double>::infinity();
+        const double de = std::isfinite(prev_e) ? std::abs(energy - prev_e) : 1.0;
+        prev_e = energy;
+        last_iter = iter;
+        last_de = de;
+        last_comm = comm;
+
+        if (cur_shift > 0.0 && comm < 5.0e-3) {
+          cur_shift = 0.0;
+          diis_fa.clear();
+          diis_fb.clear();
+          diis_e.clear();
+        }
+
+        if (iter > 1 && cur_shift == 0.0 && de < options.scf_energy_tolerance &&
+            comm < options.scf_commutator_tolerance) {
+          std::vector<double> ca_c, cb_c, ea_c, eb_c, coa_c, cob_c, da_c, db_c;
+          diag_fock(fa, n_occ_a, ca_c, ea_c);
+          diag_fock(fb, n_occ_b, cb_c, eb_c);
+          build_d(ca_c, n_occ_a, coa_c, da_c);
+          build_d(cb_c, n_occ_b, cob_c, db_c);
+          double max_d_diff = 0.0;
+          bool d_diff_finite = true;
+          for (std::size_t k = 0; k < nbf_sq; ++k) {
+            d_diff_finite &= core::update_finite_max_abs(max_d_diff, da_c[k] - d_a[k]);
+            d_diff_finite &= core::update_finite_max_abs(max_d_diff, db_c[k] - d_b[k]);
           }
-          (void)core::update_finite_max_abs(max_diag, bmat[i * dim + i]);
+          if (!d_diff_finite) max_d_diff = std::numeric_limits<double>::infinity();
+          last_d_diff = max_d_diff;
+          const double aufbau_tol = std::max(1.0e-9, 10.0 * options.scf_commutator_tolerance);
+          if (std::isfinite(max_d_diff) && max_d_diff <= aufbau_tol) {
+            c_a = std::move(ca_c);
+            c_b = std::move(cb_c);
+            eps_a = std::move(ea_c);
+            eps_b = std::move(eb_c);
+            c_occ_a = std::move(coa_c);
+            c_occ_b = std::move(cob_c);
+            d_a = std::move(da_c);
+            d_b = std::move(db_c);
+            scf_iters += iter;
+            final_energy = energy;
+            converged = true;
+            break;
+          }
         }
-        const double inv_scale = (max_diag > 1.0e-30) ? (1.0 / max_diag) : 1.0;
-        for (std::size_t i = 0; i < m; ++i) {
-          for (std::size_t j = 0; j < m; ++j) bmat[i * dim + j] *= inv_scale;
-          bmat[i * dim + m] = -1.0;
-          bmat[m * dim + i] = -1.0;
-        }
-        rhs[m] = -1.0;
-        if (solver::solve_dense_linear_in_place(bmat, rhs, dim)) {
-          std::fill(fa_use.begin(), fa_use.end(), 0.0);
-          std::fill(fb_use.begin(), fb_use.end(), 0.0);
-          for (std::size_t i = 0; i < m; ++i) {
+
+        std::vector<double> fa_use = fa, fb_use = fb;
+        if (use_damp_warmup && iter <= 12) {
+          if (!prev_fa.empty()) {
             for (std::size_t k = 0; k < nbf_sq; ++k) {
-              fa_use[k] += rhs[i] * diis_fa[i][k];
-              fb_use[k] += rhs[i] * diis_fb[i][k];
+              fa_use[k] = 0.5 * fa[k] + 0.5 * prev_fa[k];
+              fb_use[k] = 0.5 * fb[k] + 0.5 * prev_fb[k];
             }
           }
+          prev_fa = fa_use;
+          prev_fb = fb_use;
+        } else {
+          std::vector<double> joint_e(2 * nbf_sq, 0.0);
+          std::copy(ea_vec.begin(), ea_vec.end(), joint_e.begin());
+          std::copy(eb_vec.begin(), eb_vec.end(),
+                    joint_e.begin() + static_cast<std::ptrdiff_t>(nbf_sq));
+          if (diis_fa.size() == kMaxDiis) {
+            diis_fa.erase(diis_fa.begin());
+            diis_fb.erase(diis_fb.begin());
+            diis_e.erase(diis_e.begin());
+          }
+          diis_fa.push_back(fa);
+          diis_fb.push_back(fb);
+          diis_e.push_back(std::move(joint_e));
+          std::vector<double> w_diis;
+          if (solve_regularized_diis_weights(diis_e, w_diis, [&]() {
+                diis_fa.erase(diis_fa.begin());
+                diis_fb.erase(diis_fb.begin());
+                diis_e.erase(diis_e.begin());
+              })) {
+            std::fill(fa_use.begin(), fa_use.end(), 0.0);
+            std::fill(fb_use.begin(), fb_use.end(), 0.0);
+            for (std::size_t i = 0; i < w_diis.size(); ++i) {
+              for (std::size_t k = 0; k < nbf_sq; ++k) {
+                fa_use[k] += w_diis[i] * diis_fa[i][k];
+                fb_use[k] += w_diis[i] * diis_fb[i][k];
+              }
+            }
+          }
+          if (cur_shift > 0.0) {
+            auto add_vshift = [&](std::vector<double>& fs, const std::vector<double>& ds) {
+              std::vector<double> sd(nbf_sq, 0.0), sds(nbf_sq, 0.0);
+              tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, overlap.data(), ds.data(), sd.data(), 1.0,
+                               0.0, plan);
+              tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, sd.data(), overlap.data(), sds.data(), 1.0,
+                               0.0, plan);
+              for (std::size_t k = 0; k < nbf_sq; ++k) fs[k] += cur_shift * (overlap[k] - sds[k]);
+            };
+            add_vshift(fa_use, d_a);
+            add_vshift(fb_use, d_b);
+          }
         }
+        diag_fock(fa_use, n_occ_a, c_a, eps_a);
+        diag_fock(fb_use, n_occ_b, c_b, eps_b);
+        build_d(c_a, n_occ_a, c_occ_a, d_a);
+        build_d(c_b, n_occ_b, c_occ_b, d_b);
       }
-      diag_fock(fa_use, c_a, eps_a);
-      diag_fock(fb_use, c_b, eps_b);
-      build_d(c_a, n_occ_a, c_occ_a, d_a);
-      build_d(c_b, n_occ_b, c_occ_b, d_b);
+      if (converged) break;
     }
     if (!converged) {
-      throw std::runtime_error("open-shell CUDA DF-UHF failed to converge");
+      throw std::runtime_error(format_scf_nonconv_msg("open-shell CUDA DF-UHF failed to converge",
+                                                      last_iter, last_de, last_comm, last_d_diff));
     }
 
     // Batched MO transform B_mo_{alpha,beta} on GPU.
@@ -2100,37 +2387,12 @@ GpuDfMp2CorrResult evaluate_frozen_core_df_ump2_cuda(
     }
 
   if (ov_tot > 0) {
-    std::vector<double> sym_a(n_mo_sq, 0.0), sym_b(n_mo_sq, 0.0);
+    int cur_dev = 0;
+    check_cuda_corr(cudaGetDevice(&cur_dev), "cudaGetDevice for UHF CPHF");
+    UhfOrbitalHessianCuda gpu_uhf_cphf(cur_dev, ref.b_mo_alpha, ref.b_mo_beta, ref.eps_alpha,
+                                       ref.eps_beta, naux_jk, n_mo, oa, ob);
     response::LinearResponseProblem cphf_problem{
-        ov_tot, [&](std::span<const double> x, std::span<double> y) {
-          std::fill(sym_a.begin(), sym_a.end(), 0.0);
-          std::fill(sym_b.begin(), sym_b.end(), 0.0);
-          for (std::size_t i = 0; i < oa; ++i)
-            for (std::size_t a = 0; a < va; ++a) {
-              const double v = x[i * va + a];
-              sym_a[(oa + a) * n_mo + i] = v;
-              sym_a[i * n_mo + (oa + a)] = v;
-            }
-          for (std::size_t i = 0; i < ob; ++i)
-            for (std::size_t a = 0; a < vb; ++a) {
-              const double v = x[ov_a + i * vb + a];
-              sym_b[(ob + a) * n_mo + i] = v;
-              sym_b[i * n_mo + (ob + a)] = v;
-            }
-          const auto [ga, gb] = build_uhf_fock_resp_gpu(sym_a, sym_b);
-          for (std::size_t i = 0; i < oa; ++i)
-            for (std::size_t a = 0; a < va; ++a) {
-              const std::size_t pa = oa + a;
-              y[i * va + a] =
-                  (ref.eps_alpha[pa] - ref.eps_alpha[i]) * x[i * va + a] + ga[pa * n_mo + i];
-            }
-          for (std::size_t i = 0; i < ob; ++i)
-            for (std::size_t a = 0; a < vb; ++a) {
-              const std::size_t pa = ob + a;
-              y[ov_a + i * vb + a] =
-                  (ref.eps_beta[pa] - ref.eps_beta[i]) * x[ov_a + i * vb + a] + gb[pa * n_mo + i];
-            }
-        }};
+        ov_tot, [&](std::span<const double> x, std::span<double> y) { gpu_uhf_cphf.apply(x, y); }};
     const auto cphf_res =
         detail::solve_symmetric_cphf_host(cphf_problem, diag_precond, rhs_z, 0, true);
     if (!cphf_res.converged) {
@@ -2387,19 +2649,18 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
       }
       const auto one_e = integrals::build_integrals(obs_system, options.compute_forces, false);
       const auto df_jk =
-          integrals::build_density_fitting_integrals(obs_system, jk_aux_system, false, 0.0);
+          integrals::supports_df_i_cuda(obs_system, jk_aux_system)
+              ? integrals::build_density_fitting_integrals_cuda(device_id, obs_system,
+                                                                jk_aux_system, true, true)
+              : integrals::build_density_fitting_integrals(obs_system, jk_aux_system, false, 0.0);
       const std::size_t nbf = one_e.nbf;
       const std::size_t naux_jk = df_jk.naux;
       const auto j_spec_jk =
           build_metric_spectral_gpu(df_jk.metric, naux_jk, options.metric_relative_threshold,
                                     options.compute_forces, options.linalg_plan);
 
-      // Build whitened B_ao_jk = W_jk A_jk^T on GPU in one CudaDenseOperations product.
-      const auto d_jinv_jk = upload_host_vec(j_spec_jk.inverse_square_root, stream);
-      const auto d_raw_a_jk = upload_host_vec(df_jk.three_center, stream);
-      CorrDeviceBuffer<double> d_b_ao_jk(naux_jk * nbf * nbf);
-      gpu_rm_gemm(ops, false, true, naux_jk, nbf * nbf, naux_jk, 1.0, d_jinv_jk.data(),
-                  d_raw_a_jk.data(), 0.0, d_b_ao_jk.data());
+      // Build whitened B_ao_jk = W_jk A_jk^T on GPU (106-bit DD when inverse Cholesky).
+      const auto d_b_ao_jk = build_whitened_b_ao_gpu(device_id, ops, stream, df_jk, j_spec_jk, nbf);
 
       const bool use_uhf = options.unrestricted || (obs_system.multiplicity != 1);
       DeltaCvResult out;
@@ -2413,16 +2674,16 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
         integrals::DensityFittingMetricFactor j_spec_corr_owned;
         std::vector<double> b_mo_corr_a_owned, b_mo_corr_b_owned;
         if (separate_jk_corr) {
-          df_corr_owned =
-              integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
+          df_corr_owned = integrals::supports_df_i_cuda(obs_system, df_aux_system)
+                              ? integrals::build_density_fitting_integrals_cuda(
+                                    device_id, obs_system, df_aux_system, true, true)
+                              : integrals::build_density_fitting_integrals(
+                                    obs_system, df_aux_system, false, 0.0);
           j_spec_corr_owned = build_metric_spectral_gpu(
               df_corr_owned.metric, df_corr_owned.naux, options.metric_relative_threshold,
               options.compute_forces, options.linalg_plan);
-          const auto d_jinv_c = upload_host_vec(j_spec_corr_owned.inverse_square_root, stream);
-          const auto d_raw_a_c = upload_host_vec(df_corr_owned.three_center, stream);
-          CorrDeviceBuffer<double> d_b_ao_c(df_corr_owned.naux * nbf * nbf);
-          gpu_rm_gemm(ops, false, true, df_corr_owned.naux, nbf * nbf, df_corr_owned.naux, 1.0,
-                      d_jinv_c.data(), d_raw_a_c.data(), 0.0, d_b_ao_c.data());
+          const auto d_b_ao_c = build_whitened_b_ao_gpu(device_id, ops, stream, df_corr_owned,
+                                                        j_spec_corr_owned, nbf);
           b_mo_corr_a_owned = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref.c_alpha,
                                                   df_corr_owned.naux, nbf, ref.n_mo);
           b_mo_corr_b_owned = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref.c_beta,
@@ -2563,16 +2824,16 @@ DeltaCvResult compute_delta_cv_df_mp2_cuda_device(const core::System& obs_system
         integrals::DensityFittingMetricFactor j_spec_corr_owned;
         std::vector<double> b_mo_corr_owned;
         if (separate_jk_corr) {
-          df_corr_owned =
-              integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
+          df_corr_owned = integrals::supports_df_i_cuda(obs_system, df_aux_system)
+                              ? integrals::build_density_fitting_integrals_cuda(
+                                    device_id, obs_system, df_aux_system, true, true)
+                              : integrals::build_density_fitting_integrals(
+                                    obs_system, df_aux_system, false, 0.0);
           j_spec_corr_owned = build_metric_spectral_gpu(
               df_corr_owned.metric, df_corr_owned.naux, options.metric_relative_threshold,
               options.compute_forces, options.linalg_plan);
-          const auto d_jinv_c = upload_host_vec(j_spec_corr_owned.inverse_square_root, stream);
-          const auto d_raw_a_c = upload_host_vec(df_corr_owned.three_center, stream);
-          CorrDeviceBuffer<double> d_b_ao_c(df_corr_owned.naux * nbf * nbf);
-          gpu_rm_gemm(ops, false, true, df_corr_owned.naux, nbf * nbf, df_corr_owned.naux, 1.0,
-                      d_jinv_c.data(), d_raw_a_c.data(), 0.0, d_b_ao_c.data());
+          const auto d_b_ao_c = build_whitened_b_ao_gpu(device_id, ops, stream, df_corr_owned,
+                                                        j_spec_corr_owned, nbf);
           b_mo_corr_owned = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref.c_mo, df_corr_owned.naux,
                                                 nbf, ref.n_mo);
         }
@@ -2744,18 +3005,17 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
         }
       }
       const auto df_jk =
-          integrals::build_density_fitting_integrals(obs_system, jk_aux_system, false, 0.0);
+          integrals::supports_df_i_cuda(obs_system, jk_aux_system)
+              ? integrals::build_density_fitting_integrals_cuda(device_id, obs_system,
+                                                                jk_aux_system, true, true)
+              : integrals::build_density_fitting_integrals(obs_system, jk_aux_system, false, 0.0);
       const std::size_t nbf = x2c.nbf;
       const std::size_t naux_jk = df_jk.naux;
       const auto j_spec_jk =
           build_metric_spectral_gpu(df_jk.metric, naux_jk, options.metric_relative_threshold,
                                     options.compute_forces, options.linalg_plan);
 
-      const auto d_jinv_jk = upload_host_vec(j_spec_jk.inverse_square_root, stream);
-      const auto d_raw_a_jk = upload_host_vec(df_jk.three_center, stream);
-      CorrDeviceBuffer<double> d_b_ao_jk(naux_jk * nbf * nbf);
-      gpu_rm_gemm(ops, false, true, naux_jk, nbf * nbf, naux_jk, 1.0, d_jinv_jk.data(),
-                  d_raw_a_jk.data(), 0.0, d_b_ao_jk.data());
+      const auto d_b_ao_jk = build_whitened_b_ao_gpu(device_id, ops, stream, df_jk, j_spec_jk, nbf);
 
       const bool use_uhf = options.unrestricted || (obs_system.multiplicity != 1);
       DeltaSrResult out;
@@ -2789,16 +3049,16 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
         integrals::DensityFittingMetricFactor j_spec_corr_owned;
         std::vector<double> b_mo_nr_a, b_mo_nr_b, b_mo_x2c_a, b_mo_x2c_b;
         if (separate_jk_corr) {
-          df_corr_owned =
-              integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
+          df_corr_owned = integrals::supports_df_i_cuda(obs_system, df_aux_system)
+                              ? integrals::build_density_fitting_integrals_cuda(
+                                    device_id, obs_system, df_aux_system, true, true)
+                              : integrals::build_density_fitting_integrals(
+                                    obs_system, df_aux_system, false, 0.0);
           j_spec_corr_owned = build_metric_spectral_gpu(
               df_corr_owned.metric, df_corr_owned.naux, options.metric_relative_threshold,
               options.compute_forces, options.linalg_plan);
-          const auto d_jinv_c = upload_host_vec(j_spec_corr_owned.inverse_square_root, stream);
-          const auto d_raw_a_c = upload_host_vec(df_corr_owned.three_center, stream);
-          CorrDeviceBuffer<double> d_b_ao_c(df_corr_owned.naux * nbf * nbf);
-          gpu_rm_gemm(ops, false, true, df_corr_owned.naux, nbf * nbf, df_corr_owned.naux, 1.0,
-                      d_jinv_c.data(), d_raw_a_c.data(), 0.0, d_b_ao_c.data());
+          const auto d_b_ao_c = build_whitened_b_ao_gpu(device_id, ops, stream, df_corr_owned,
+                                                        j_spec_corr_owned, nbf);
           b_mo_nr_a = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_nr.c_alpha, df_corr_owned.naux,
                                           nbf, ref_nr.n_mo);
           b_mo_nr_b = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_nr.c_beta, df_corr_owned.naux,
@@ -2947,16 +3207,16 @@ DeltaSrResult compute_delta_sr_df_mp2_cuda_device(const core::System& obs_system
         integrals::DensityFittingMetricFactor j_spec_corr_owned;
         std::vector<double> b_mo_nr_own, b_mo_x2c_own;
         if (separate_jk_corr) {
-          df_corr_owned =
-              integrals::build_density_fitting_integrals(obs_system, df_aux_system, false, 0.0);
+          df_corr_owned = integrals::supports_df_i_cuda(obs_system, df_aux_system)
+                              ? integrals::build_density_fitting_integrals_cuda(
+                                    device_id, obs_system, df_aux_system, true, true)
+                              : integrals::build_density_fitting_integrals(
+                                    obs_system, df_aux_system, false, 0.0);
           j_spec_corr_owned = build_metric_spectral_gpu(
               df_corr_owned.metric, df_corr_owned.naux, options.metric_relative_threshold,
               options.compute_forces, options.linalg_plan);
-          const auto d_jinv_c = upload_host_vec(j_spec_corr_owned.inverse_square_root, stream);
-          const auto d_raw_a_c = upload_host_vec(df_corr_owned.three_center, stream);
-          CorrDeviceBuffer<double> d_b_ao_c(df_corr_owned.naux * nbf * nbf);
-          gpu_rm_gemm(ops, false, true, df_corr_owned.naux, nbf * nbf, df_corr_owned.naux, 1.0,
-                      d_jinv_c.data(), d_raw_a_c.data(), 0.0, d_b_ao_c.data());
+          const auto d_b_ao_c = build_whitened_b_ao_gpu(device_id, ops, stream, df_corr_owned,
+                                                        j_spec_corr_owned, nbf);
           b_mo_nr_own = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_nr.c_mo, df_corr_owned.naux,
                                             nbf, ref_nr.n_mo);
           b_mo_x2c_own = build_corr_b_mo_gpu(ops, stream, d_b_ao_c, ref_x2c.c_mo,
