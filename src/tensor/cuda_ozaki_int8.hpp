@@ -85,7 +85,9 @@ struct Config {
   int min_effective_bits{0};
   /** Strict device-used VRAM ceiling (bytes, 0 disables; 40,000 MiB protects 46 GiB L20 headroom).
    */
-  std::size_t max_device_used_bytes{40000ULL << 20};
+  std::size_t max_device_used_bytes{sizeof(std::size_t) >= 8
+                                        ? static_cast<std::size_t>(40000ULL << 20)
+                                        : ~static_cast<std::size_t>(0)};
   /** Check device NaN/Inf/extreme-exponent/ESC flag before modifying C (transparent cuBLAS
    * fallback; automatically bypassed while stream-capturing a CUDA graph). */
   bool enable_anomaly_fallback{true};
@@ -336,7 +338,9 @@ class Workspace {
     // Keep >= 32 MiB VRAM margin and respect strict max_device_used_bytes (< 40,000 MiB on L20)
     // so optional Ozaki-II scratch never destabilizes surrounding post-HF phases.
     constexpr std::size_t kMargin = 32ULL << 20;
-    constexpr std::size_t kHardUsedCap = 40000ULL << 20;
+    constexpr std::size_t kHardUsedCap = sizeof(std::size_t) >= 8
+                                             ? static_cast<std::size_t>(40000ULL << 20)
+                                             : ~static_cast<std::size_t>(0);
     std::size_t avail = (free_bytes > kMargin) ? (free_bytes - kMargin) : 0;
     const std::size_t used_bytes = (total_bytes > free_bytes) ? (total_bytes - free_bytes) : 0;
     if (used_bytes + kMargin >= kHardUsedCap) {
