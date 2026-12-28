@@ -1730,6 +1730,24 @@ _MOLDEN_CART_ORDER: dict[int, tuple[int, ...]] = {
 _ANGULAR_LETTERS = ("s", "p", "d", "f")
 
 
+def _molden_real_array(values: Any, name: str) -> np.ndarray:
+    """Validate data before opening a real-valued Molden output file."""
+    raw = np.asarray(values)
+    if np.iscomplexobj(raw):
+        if np.any(raw.imag != 0.0):
+            raise ValueError(f"{name} must be real for Molden export")
+        raw = raw.real
+    if raw.dtype == object and any(np.iscomplexobj(item) for item in raw.flat):
+        raise ValueError(f"{name} must be real for Molden export")
+    try:
+        array = np.asarray(raw, dtype=np.float64)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must contain finite real numbers") from exc
+    if not np.isfinite(array).all():
+        raise ValueError(f"{name} must contain only finite values")
+    return array
+
+
 def write_molden(
     path: str | Path,
     density: ElectronicDensity,
@@ -1744,7 +1762,9 @@ def write_molden(
     When canonical MO coefficients/occupations are omitted, exports the natural
     orbitals and natural occupations of ``density`` (exact density-matrix
     reproduction). Supports spherical (``[5D]``/``[7F]``) and Cartesian s/p/d/f
-    basis sets.
+    basis sets. Supply finite real coefficients of shape ``(nao, nmo)`` and
+    one occupation and energy per orbital when given. Invalid orbital data
+    raise ``ValueError`` before the destination is opened.
     """
     if not isinstance(density, ElectronicDensity):
         raise TypeError("density must be an ElectronicDensity instance")
@@ -1755,32 +1775,27 @@ def write_molden(
     nao = density.matrix.shape[0]
     if orbital_coefficients is None:
         pop = analyze_populations(density)
-        mo_coeff = np.asarray(pop.natural_orbitals, dtype=np.float64)
-        mo_occ = (
-            np.asarray(orbital_occupations, dtype=np.float64)
-            if orbital_occupations is not None
-            else np.asarray(pop.natural_occupations, dtype=np.float64)
+        orbital_coefficients = pop.natural_orbitals
+        if orbital_occupations is None:
+            orbital_occupations = pop.natural_occupations
+
+    mo_coeff = _molden_real_array(orbital_coefficients, "orbital_coefficients")
+    if mo_coeff.ndim != 2 or mo_coeff.shape[0] != nao or mo_coeff.shape[1] == 0:
+        raise ValueError(
+            f"orbital_coefficients must have shape ({nao}, nmo) with nmo > 0"
         )
-        mo_ene = (
-            np.asarray(orbital_energies, dtype=np.float64)
-            if orbital_energies is not None
-            else np.zeros(mo_coeff.shape[1], dtype=np.float64)
-        )
-    else:
-        mo_coeff = np.asarray(orbital_coefficients, dtype=np.float64)
-        if mo_coeff.ndim != 2 or mo_coeff.shape[0] != nao:
-            raise ValueError(f"orbital_coefficients must have shape ({nao}, nmo)")
-        nmo = mo_coeff.shape[1]
-        mo_occ = (
-            np.asarray(orbital_occupations, dtype=np.float64)
-            if orbital_occupations is not None
-            else np.zeros(nmo, dtype=np.float64)
-        )
-        mo_ene = (
-            np.asarray(orbital_energies, dtype=np.float64)
-            if orbital_energies is not None
-            else np.zeros(nmo, dtype=np.float64)
-        )
+    nmo = mo_coeff.shape[1]
+
+    def orbital_vector(values: Any, name: str) -> np.ndarray:
+        if values is None:
+            return np.zeros(nmo, dtype=np.float64)
+        array = _molden_real_array(values, name)
+        if array.shape != (nmo,):
+            raise ValueError(f"{name} must have shape ({nmo},)")
+        return array
+
+    mo_occ = orbital_vector(orbital_occupations, "orbital_occupations")
+    mo_ene = orbital_vector(orbital_energies, "orbital_energies")
 
     # Build AO permutation and per-AO Cartesian normalization conversion to Molden convention.
     # Molden expects primitives to be unnormalized (contraction coefficients as stored in basis),
@@ -1832,6 +1847,8 @@ def write_molden(
     perm_arr = np.asarray(perm, dtype=np.int64)
     scale_arr = np.asarray(ao_scale, dtype=np.float64)
     mo_molden = mo_coeff[perm_arr, :] * scale_arr[:, None]
+    if not np.isfinite(mo_molden).all():
+        raise ValueError("orbital_coefficients must remain finite after Molden scaling")
 
     with Path(path).open("w", encoding="ascii") as out:
         out.write("[Molden Format]\n")
